@@ -188,6 +188,14 @@ PICTURE_NOTES_SEC = 120      # ... this long (WeChat may download a record's pic
 CARD_WAIT_SEC = 45           # PRM_CARD_WAYBILL: a courier card's job waits this long at most for the card's picture
 CARD_WAITS_MAX = 16          # ... for this many cards at a time
 CARD_NOT_HERE = "its picture is not on this PC"     # (``_card_words``: what makes a card's job wait)
+# 资料卡 · 图上的号 (PRM_ACCOUNT_CARD + PRM_PICTURE_TEXT, 2026-12-03): a plain picture the boss (her side, ours) posts in
+# her linked group is read for her platform account (``_card_picture``); one not on this PC yet is looked for again
+CARD_PICTURE_WAIT_SEC = 600  # ... this long at most (达人的平台号自己找 searches nobody by name meanwhile) ...
+CARD_PICTURE_ROUND_SEC = 15  # ... this often
+CARD_PICTURES_MAX = 16       # ... this many at a time
+CARD_PICTURES_DONE = 200     # pictures read (chat, message id) remembered: never read twice
+CARD_SHOT_PAIR_SEC = 1800    # PRM_BOSS_PREMISE: a boss's plain picture this close to a record about her is about her ...
+CARD_SHOTS_MAX = 3           # ... the newest this many of his chat looked at a look
 OUTBOUND_TOLD = 6            # a draft job is told the deal's last this many replies (what really went out)
 OUTBOUND_CHARS = 500
 APPROVED_EXPIRE_SEC = 1800   # an approved draft not sent by then (the bot was stopped) is not sent
@@ -2172,6 +2180,11 @@ class PrmService:
         # 10 s on the PC, 2026-11-27): its draft job waits CARD_WAIT_SEC at most while each round looks again
         # (``sweep_card_waits``); {(chat, message id, hidden): what it needs}
         self._card_waits: dict = {}
+        # 资料卡 · 图上的号 (PRM_ACCOUNT_CARD + PRM_PICTURE_TEXT): the plain pictures of her linked groups not on this PC yet
+        # ({(chat, message id): what the card needs}, ``sweep_card_pictures``) and those read already
+        self._card_pictures: dict = {}
+        self._card_pictures_done: dict = {}
+        self._card_pictures_at = 0.0
         self._sample_lock = threading.Lock()       # one round's job queued, or one answer applied, at a time
         self._sample_errors = 0                    # failed rounds in a row (SAMPLE_ERRORS)
         self._sample_said = ""                     # what the deals were last told of a round that could not be made
@@ -3183,6 +3196,113 @@ class PrmService:
         except Exception:
             logger.exception("PRM: 资料卡: a boss's ask about party %d could not be handed to her card", party["id"])
 
+    def _card_picture(self, party: dict, msg: dict, chat_id: str, who: str, now: float) -> None:
+        """PRM_ACCOUNT_CARD with PRM_PICTURE_TEXT (2026-12-03; the real case: the boss's FIRST message in the new group was
+        the creator's 抖音 QR card, 「… 抖音号：… 打开抖音搜索页扫一扫」, and 10 minutes later 找平台号 still searched 聚水潭 by
+        her name): a plain picture the boss, her side or ours posts in her linked group is read (the backend's
+        ``chat_image``: only that message's file, a thumbnail when only that is here; never the screen) and its words
+        handed to her card as read off a picture (``AccountCard.heard``: labelled numbers only, 「老板在群里发的（图上认出
+        来的）」, the picture's own time and the group).  Not on this PC yet: looked for again (``sweep_card_pictures``,
+        CARD_PICTURE_WAIT_SEC at most; 达人的平台号自己找 holds its search by name meanwhile, ``card_pictures_pending``).
+        A picture is read once.  Nothing when either switch is off, for any other message, without the backend's
+        ``chat_image``.  Never raises."""
+        try:
+            if (not who or self.picture_text is None or not self.account_card.on or _queued(msg)
+                    or attachment_kind(msg) != "image"):
+                return
+            message_id = str(msg.get("message_id") or "")
+            if not message_id or not callable(getattr(self.boss_groups.backend, "chat_image", None)):
+                return
+            key = (str(chat_id), message_id)
+            with self._picture_lock:
+                if key in self._card_pictures_done or key in self._card_pictures:
+                    return
+            item = {"party": int(party["id"]), "chat": str(chat_id), "id": message_id, "who": who,
+                    "at": float(msg.get("timestamp", 0) or 0) or now, "name": str(msg.get("group_name") or ""),
+                    "since": now}
+            if not self._card_picture_read(item):
+                with self._picture_lock:
+                    self._card_pictures[key] = item
+                    while len(self._card_pictures) > CARD_PICTURES_MAX:
+                        self._card_pictures.pop(next(iter(self._card_pictures)))
+                logger.info("PRM: 资料卡: a picture in group %s… (party %d) is not on this PC yet; looked for again",
+                            str(chat_id)[:8], party["id"])
+        except Exception:
+            logger.exception("PRM: 资料卡: a picture of party %s's group could not be read", (party or {}).get("id"))
+
+    def _card_picture_read(self, item: dict) -> bool:
+        """One picture of ``_card_picture`` looked for and, when here, read and handed to her card.  True when it is done
+        with (read, or its party gone); False: not on this PC yet."""
+        chat, message_id = item["chat"], item["id"]
+        try:
+            path = self.boss_groups.backend.chat_image(chat, message_id)
+        except Exception:
+            logger.warning("PRM: 资料卡: a picture in group %s… could not be looked for", chat[:8], exc_info=True)
+            path = None
+        if not path:
+            return False
+        with self._picture_lock:
+            self._card_pictures_done[(chat, message_id)] = self._clock()
+            while len(self._card_pictures_done) > CARD_PICTURES_DONE:
+                self._card_pictures_done.pop(next(iter(self._card_pictures_done)))
+        reader = self.picture_text
+        words = reader.read(str(path), reader.budget()) if reader is not None else ""
+        party = self._store.party(int(item["party"]))
+        changed = 0
+        if words and party is not None:
+            changed = self.account_card.heard(party, [(words, {"picture": True})], chat_id=chat, who=item["who"],
+                                              at=float(item["at"]), chat_name=item.get("name") or "")
+            if changed:
+                self.account_find.wake(party["id"])    # (PRM_ACCOUNT_FIND: that number first, at its next round)
+        logger.info("PRM: 资料卡: a picture in group %s… (party %s) read: %d character(s), %d number(s) new", chat[:8],
+                    item["party"], len(words or ""), changed)
+        return True
+
+    def sweep_card_pictures(self) -> int:
+        """PRM_ACCOUNT_CARD, every CARD_PICTURE_ROUND_SEC: the pictures of ``_card_picture`` that were not on this PC
+        looked for again; one still not here CARD_PICTURE_WAIT_SEC after it was seen is let go (one log line).  How many
+        were read."""
+        now = self._clock()
+        if now - self._card_pictures_at < CARD_PICTURE_ROUND_SEC:
+            return 0
+        self._card_pictures_at = now
+        with self._picture_lock:
+            waiting = list(self._card_pictures.items())
+        done = 0
+        for key, item in waiting:
+            if self._card_picture_read(item):
+                done += 1
+            elif now - float(item["since"]) < CARD_PICTURE_WAIT_SEC:
+                continue
+            else:
+                logger.info("PRM: 资料卡: a picture in group %s… did not come in %d s; not read", key[0][:8],
+                            int(now - float(item["since"])))
+            with self._picture_lock:
+                self._card_pictures.pop(key, None)
+        return done
+
+    def card_pictures_pending(self, party_id) -> bool:
+        """达人的平台号自己找 (``AccountFind._picture_due``): is a picture of a chat of hers still to be read for her card
+        (PRM_ACCOUNT_CARD and PRM_PICTURE_TEXT on): one not on this PC yet (``_card_pictures``), or a group linked to her
+        within CARD_PICTURE_WAIT_SEC whose lines from before the take-over the backend has not handed on yet (its
+        catch-up, ``BossGroups.group_read``: the boss's first picture is among them)?  Never raises."""
+        if not self.account_card.on or self.picture_text is None:
+            return False
+        try:
+            pid = int(party_id)
+            with self._picture_lock:
+                if any(int(item["party"]) == pid for item in self._card_pictures.values()):
+                    return True
+            now = self._clock()
+            for row in self._store.boss_groups((BOSS_LINKED,)):
+                if (row.get("party_id") is not None and int(row["party_id"]) == pid
+                        and now - float(row.get("found_at") or 0) < CARD_PICTURE_WAIT_SEC
+                        and not self.boss_groups.group_read(row["chat"])):
+                    return True
+        except Exception:
+            logger.exception("PRM: 资料卡: whether party %s's pictures are still being read could not be said", party_id)
+        return False
+
     # ── 老板私聊转来的聊天记录也算前提 (PRM_BOSS_PREMISE, src/prm/premise.py) ──────────────────────────────────────
 
     def _premise_at_link(self, party: dict, row: dict) -> None:
@@ -3246,11 +3366,16 @@ class PrmService:
         stored = dict(before)
         budget = self.picture_text.budget() if self.picture_text is not None else None
         found, failed, kept, taken = 0, False, 0, 0
+        # (PRM_ACCOUNT_CARD with PRM_PICTURE_TEXT, 2026-12-03: his plain pictures about her go to her card too)
+        card_shots = self.account_card.on and self.picture_text is not None
         for boss in sorted(self.boss_groups.boss_ids(row)):
-            records = self._premise_records(boss, people, start)
+            shots: Optional[list] = [] if card_shots else None
+            records = self._premise_records(boss, people, start, shots)
             if records is None:
                 failed = True
                 continue
+            if shots:
+                self._premise_shots(party, boss, people, records, shots, now, budget)
             for line, record in records:
                 found += 1
                 k = premise.key(boss, line.get("id"))
@@ -3283,7 +3408,7 @@ class PrmService:
                         len(premise.told(stored)), "; a boss's chat could not be read" if failed else "")
         return None if failed else found
 
-    def _premise_records(self, boss: str, people: list, start: float) -> Optional[list]:
+    def _premise_records(self, boss: str, people: list, start: float, shots: Optional[list] = None) -> Optional[list]:
         """``[(line, record)]``: the forwarded 聊天记录 the boss himself sent in his private chat with this account
         (``boss``: his wxid, that chat's id), written at ``start`` or later (this PC's clock), whose people include one of
         ``people`` (``premise.of_her_side``), the newest first, at most premise.RECORDS_MAX.  Read by the reader of 读聊天
@@ -3306,6 +3431,18 @@ class PrmService:
             logger.info("PRM: the private chat %s… of a boss cannot be read now (PRM_BOSS_PREMISE)", boss[:8])
             return None
         out = []
+        if shots is not None:                          # (PRM_ACCOUNT_CARD: his own plain pictures too, newest first)
+            for line in reversed(got["lines"]):
+                if not isinstance(line, dict) or line.get("kind") != "image" or not str(line.get("id") or ""):
+                    continue
+                if (str(line.get("sender") or "") != boss) if "sender" in line else line.get("who") in ("me", "", None):
+                    continue
+                try:
+                    at = float(line.get("at") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if at and self._local(at) >= start:
+                    shots.append(line)
         for line in reversed(got["lines"]):
             if not isinstance(line, dict) or line.get("kind") != "record":
                 continue
@@ -3326,6 +3463,52 @@ class PrmService:
                 if len(out) >= premise.RECORDS_MAX:
                     break
         return out
+
+    def _premise_shots(self, party: dict, boss: str, people: list, records: list, shots: list, now: float,
+                       budget: Optional[picture_text.Budget]) -> int:
+        """PRM_ACCOUNT_CARD with PRM_PICTURE_TEXT (2026-12-03; the real case: the boss sent the creator's 聚水潭 card
+        screenshot, 「<昵称> 抖音号：<号> …」, in his private chat with us beside a record of her group, and 找平台号 searched
+        by name): his own plain pictures of the look (``_premise_records``' ``shots``, the newest CARD_SHOTS_MAX not read
+        before) are read (the backend's ``chat_image``), and one is about her when it was sent within CARD_SHOT_PAIR_SEC
+        of a record of his about her side (``records``) or its words name one of her people (``people``' names, 2
+        characters at least): its words go to her card as his, read off a picture (source boss_dm, his chat, its own
+        time).  Never her deal's premise (the card's rules: unverified until checked / confirmed).  How many pictures
+        were read.  Never raises."""
+        image = getattr(self.boss_groups.backend, "chat_image", None)
+        reader = self.picture_text
+        if not callable(image) or reader is None:
+            return 0
+        read = 0
+        try:
+            times = [self._local(float(line.get("at") or 0)) for line, _ in records]
+            names = [premise.name_key(p.get("name")) for p in people if len(premise.name_key(p.get("name"))) >= 2]
+            fresh = [line for line in shots if (boss, str(line["id"])) not in self._card_pictures_done]
+            for line in fresh[:CARD_SHOTS_MAX]:
+                key = (boss, str(line["id"]))
+                try:
+                    path = image(boss, str(line["id"]))
+                except Exception:
+                    logger.warning("PRM: 资料卡: a picture of a boss's chat could not be found", exc_info=True)
+                    path = None
+                if not path:
+                    continue                           # (not on this PC yet: the next look tries it again)
+                with self._picture_lock:
+                    self._card_pictures_done[key] = now
+                    while len(self._card_pictures_done) > CARD_PICTURES_DONE:
+                        self._card_pictures_done.pop(next(iter(self._card_pictures_done)))
+                words = reader.read(str(path), budget) or ""
+                read += 1
+                at = self._local(float(line.get("at") or 0)) or now
+                near = any(abs(at - t) <= CARD_SHOT_PAIR_SEC for t in times)
+                named = any(n in premise.name_key(words) for n in names)
+                if words and (near or named):
+                    self._card_boss(party, boss, float(line.get("at") or 0) or now, [(words, {"picture": True})])
+                    self.account_find.wake(party["id"])
+                logger.info("PRM: 资料卡: a picture of a boss's chat %s… read for party %d: %d character(s), %s",
+                            boss[:8], party["id"], len(words), "about her" if words and (near or named) else "not hers")
+        except Exception:
+            logger.exception("PRM: 资料卡: the pictures of a boss's chat could not be read for party %d", party["id"])
+        return read
 
     def _premise_pictures(self, boss: str, line: dict, record: dict, party: dict, now: float,
                           budget: Optional[picture_text.Budget]) -> tuple:
@@ -4227,9 +4410,12 @@ class PrmService:
         if speaker != party["wxid"] and not side:
             who = self.boss_groups.who(row, str(msg.get("sender_id") or ""), str(msg.get("sender_name") or ""))
             if self.account_card.on:                   # (PRM_ACCOUNT_CARD: the boss's, ours, her side's (whatever
+                card_who = self.account_card.who_of(speaker, str(msg.get("sender_name") or ""), party, row,
+                                                    own_line=bool(msg.get("is_own")))
                 self._card_heard(party, msg, chat_id,  # PRM_GROUP_HER_SIDE says) numbers there, before all)
-                                 self.account_card.who_of(speaker, str(msg.get("sender_name") or ""), party, row,
-                                                          own_line=bool(msg.get("is_own"))), notes=notes)
+                                 card_who, notes=notes)
+                # (2026-12-03: and with PRM_PICTURE_TEXT the words of a plain picture of theirs: the boss's QR card)
+                self._card_picture(party, msg, chat_id, card_who, now)
             # (PRM_BOSS_ASKS: a 聊天记录 the boss forwards into the group is his ask too, no @ needed: ``_record_ask``)
             record_ask = self._boss_asks and who == BOSS_WHO and self._record_ask(msg, now)
             # (PRM_RECORD_PICTURES: the pictures of the record he hands over stay with its line: the 开场白 that answers
@@ -12086,6 +12272,11 @@ class PrmService:
                 self.sweep_card_waits()
             except Exception:
                 logger.exception("PRM: looking again for the pictures of cards failed; tried again next round")
+        if self._card_pictures:                        # PRM_ACCOUNT_CARD: a picture of her group that came late
+            try:
+                self.sweep_card_pictures()
+            except Exception:
+                logger.exception("PRM: 资料卡: looking again for the pictures of her groups failed; tried again later")
         self.alerts.sweep()                            # PRM_WECHAT_ALERTS: the reminders due (sent by the queue below)
         self.takeover_tell.sweep()                     # PRM_TAKEOVER_TELL: her lines in a takeover (the queue below)
         self.boss_at_tell.sweep()                      # PRM_BOSS_AT_TELL: a boss's @ nobody saw to (the queue below)

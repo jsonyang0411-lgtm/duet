@@ -16,7 +16,11 @@ the contract the users of the card and the owner's assistant build on).  Nothing
    (老板), ours (我们: an operator by hand, PRM_GROUP_OURS' people; never the bot's own drafts, they only repeat).  Its own
    words, the items of a forwarded 聊天记录 (``detail.record``) and the words PRM_PICTURE_TEXT read off its pictures
    (``detail.picture``, source ``picture``); what a boss forwards to this account privately about her (the records
-   PRM_BOSS_PREMISE takes, the asks PRM_BOSS_DM reads; source ``boss_dm``).  A number is what the repo's tested patterns
+   PRM_BOSS_PREMISE takes, the asks PRM_BOSS_DM reads; source ``boss_dm``).  With PRM_PICTURE_TEXT (2026-12-03) also the
+   words of a plain picture the boss, her side or ours posts in her linked group (PrmService ``_card_picture``: his 抖音
+   QR card) and of a boss's own plain picture in his private chat sent near a record about her (or naming her side:
+   ``_premise_shots``).  The numbers read off a picture nobody settled yet (``picture_ids``) are what 达人的平台号自己找
+   asks the admin about first; its 「不是这个号」 rejects one (``refuse``).  A number is what the repo's tested patterns
    read (``numbers_in``): a labelled 小红书号 / 抖音号 / UID (``premise.accounts_in`` and the bot-side twin of the worker's
    ``typed_accounts``, ``tasks._LABELLED``), or a line that is nothing but one account-like token (``tasks._BARE_TOKEN``,
    as ``tasks.typed_account`` reads one: 6–30 letters and digits, one digit at least, not 1–5 digits alone).  Never a
@@ -505,6 +509,62 @@ class AccountCard:
         if not said:
             return FROM_PICTURE if detail.get("picture") else CHAT_FROM[(HER, where)]
         return said + (IN_RECORD if detail.get("record") else "") + (ON_PICTURE if detail.get("picture") else "")
+
+    # ── the numbers read off a picture (达人的平台号自己找 asks about them first, 2026-12-03) ──────────────
+
+    @staticmethod
+    def picture_said(fact: dict) -> str:
+        """Who sent the picture a row was read off, and where, as the admin's chat says it before 「图上的…」: 「老板在群里发的」,
+        「老板私聊发来的」, 「她在私聊里发的」 …, 「…聊天记录里」 for a record's picture."""
+        detail = fact.get("detail") or {}
+        if fact.get("source") == BOSS_DM:
+            said = "老板私聊发来的"
+        else:
+            where = GROUP if str(fact.get("chat_id") or "").endswith("@chatroom") else PRIVATE
+            said = (CHAT_FROM.get((fact.get("who"), where)) or CHAT_FROM.get((fact.get("who"), GROUP))
+                    or CHAT_FROM[(HER, where)])
+        return said + ("聊天记录里" if detail.get("record") else "")
+
+    def picture_ids(self, party_id) -> list:
+        """The numbers of hers read off a picture (PRM_PICTURE_TEXT: a boss's, her side's, her own picture in a chat of
+        hers, a picture of a record, one a boss sent privately) that nobody settled yet: rows ``heard`` or ``checked``
+        (聚水潭 knows exactly one creator by it: still not known to be HERS) with ``detail.picture``, none another active
+        creator has.  ``[{"kind", "value", "state", "said", "said_at"}]``, the newest first; [] with the switch off.
+        达人的平台号自己找 looks each up by the number and asks the admin about THAT one before any search by name.
+        Never raises."""
+        if not self.on:
+            return []
+        try:
+            pid = int(party_id)
+            out = []
+            for fact in self._service.store.facts(pid, states=(HEARD, CHECKED)):
+                detail = fact["detail"] or {}
+                if (not detail.get("picture") or detail.get("shared") or fact["kind"] not in KINDS
+                        or self._taken(pid, fact["kind"], fact["value"])):
+                    continue
+                out.append({"kind": fact["kind"], "value": str(fact["value"]), "state": fact["state"],
+                            "said": self.picture_said(fact), "said_at": _num(fact["said_at"]) or 0.0})
+            out.sort(key=lambda p: p["said_at"], reverse=True)
+            return out
+        except Exception:
+            logger.exception("PRM: 资料卡: the numbers read off pictures of party %s could not be read", party_id)
+            return []
+
+    def refuse(self, party_id, kind: str, value) -> bool:
+        """The admin said a number read off a picture is not hers (达人的平台号自己找's 「不是这个号 N」): her row of it
+        ``rejected`` (never one the owner confirmed).  Whether a row changed.  Never raises."""
+        if not self.on:
+            return False
+        try:
+            row = self._service.store.fact(int(party_id), kind, str(value or ""))
+            if row is None or row["state"] in (REJECTED, CONFIRMED):
+                return False
+            self._service.store.update_fact(row["id"], state=REJECTED)
+            logger.info("PRM: 资料卡: party %d: %s %s rejected (the admin, 找平台号)", int(party_id), kind, tail(value))
+            return True
+        except Exception:
+            logger.exception("PRM: 资料卡: a number of party %s could not be rejected", party_id)
+            return False
 
     # ── whose a number is ─────────────────────────────────────────────────
 

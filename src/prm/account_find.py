@@ -44,7 +44,18 @@ linked to no account.  This module looks it up and asks the admin ONE question; 
 
 With the 达人资料卡 on (PRM_ACCOUNT_CARD, src/prm/card_use.py, 2026-12-02): no ``wanted`` while her card holds any
 entry (its own line says what may be asked), no new by-name search on a platform it has a usable entry for; a question
-already open stays.
+already open stays.  And (2026-12-03; the real case: the boss's first message in the new group was her 抖音 QR card, and
+10 minutes later this still searched by her name and asked about 4 namesakes, one of them the number on his picture) a
+number of hers read off a picture (``AccountCard.picture_ids``: the boss's, her side's, her own, a record's, one a boss
+sent privately; heard or checked, nobody settled it) comes first, before any name (``_picture_due``): looked up by the
+number (``how`` ``{"card", "no", "said"}``) and put to the admin as HEAD_CARD (「老板在群里发的图上的抖音号 …1234」); no
+search by name while such a number is unsettled (its look-up to be tried again, its question open) or a picture of a
+chat of hers is still being read (``PrmService.card_pictures_pending``: not on this PC yet, a group linked a moment ago
+whose earlier lines are not handed on yet); the sweep holds her deal (WAIT) instead of resting it.  Its question takes
+over a by-name question of hers still open (DROPPED, DROPPED_LINE); 「不是这个号」 to every candidate takes the number off
+her card (``AccountCard.refuse``).  A by-name question that ran anyway lists a candidate whose 号 / UID is on her card
+first, marked (SAME_AS_CARD 「（和老板在群里发的图上的号一样）」, SAME_AS_CARD_OTHER), and a number off a picture it names
+is not asked about again on its own.
 
 5. 主页链接里的编号认号 (2026-12-02; the owner: a profile an agency shared found five same-name accounts, and he had to open
    it by hand to tell which): a profile link's 小红书 user id (24 hex, lower case: a full profile address, a 小红书 mini
@@ -138,6 +149,18 @@ _VOICE = re.compile(r"^\[语音\]\s*(.*)$", re.S)
 HEAD_ONE = "{who}的平台号机器人还不知道：{how}在聚水潭里找到 1 个号，是她的吗？"
 HEAD_MANY = "{who}的平台号机器人还不知道：{how}在聚水潭里找到 {n} 个号，哪个是她的？"
 HEAD_TYPED = "{who}在聊天里打了{label} {tail}（还没核实）：在聚水潭里找到了这个号，是她的吗？"
+# 资料卡上图里认出来的号 (PRM_ACCOUNT_CARD + PRM_PICTURE_TEXT, 2026-12-03): a number read off a picture (the boss's QR card in
+# her group, a 聚水潭 card screenshot he sent privately) is looked up by the number and asked about first
+HEAD_CARD = "{who}的平台号机器人还不知道：{said}图上的{label} {tail}（图上认出来的，还没核实）：在聚水潭里找到了这个号，是她的吗？"
+HEAD_CARD_MANY = ("{who}的平台号机器人还不知道：{said}图上的{label} {tail}（图上认出来的，还没核实）：在聚水潭里找到 {n} 个号，"
+                  "哪个是她的？")
+DROPPED_LINE = "之前按名字问的 {nums} 不用回了：先看这条（图上的号）"
+SAME_AS_CARD = "（和{said}图上的号一样）"
+SAME_AS_CARD_OTHER = "（资料卡上也有这个号：{said}）"
+CARD_KINDS = {"dy_no": ("DY", "no", "抖音号"), "dy_uid": ("DY", "uid", "抖音 UID"), "xhs_no": ("XHS", "no", "小红书号")}
+WAIT = "wait"                        # a deal's entry: a number read off a picture (or a picture still being read) holds
+#                                      the search by name back this round (``_due``); never kept
+DROPPED = "dropped"                  # a question's state: a by-name question a number off a picture took over
 YES_ONE = "是她的号就回「是这个号 {n}」：记到她的合作单上，以后寄样单、口令直接用"
 NO_ONE = "不是就回「不是这个号 {n}」：以后不再问这个号"
 YES_MANY = "是哪个就回「是这个号 编号」，比如「是这个号 {n}」：记到她的合作单上（两个平台的号都是她的就分开回）"
@@ -731,6 +754,16 @@ class AccountFind:
                                       "by": KIND_BY[kind]}], "key": key, "how": {"typed": kind}}
         if typed:
             return None                                # (a number she typed: no search by name)
+        # (PRM_ACCOUNT_CARD, 2026-12-03: a number of hers read off a picture is looked up by the number first, and no
+        # search by name runs while one is unsettled or a picture of a chat of hers is still being read)
+        pictures = self._card_pictures(party)
+        if pictures is not None:
+            due, hold = self._picture_due(deal, party, entry, pictures, free)
+            if due is not None:
+                return due
+            if hold:
+                entry[WAIT] = now
+                return None
         # (PRM_ACCOUNT_CARD, 2026-12-02: no new search by name on a platform her card has a usable entry for)
         card = card_use.covered(card_use.entries(self._service, party["id"]) or [])
         wanted = [p for p in platforms.FIND_PLATFORMS if LINK_PLATFORM.get(p) not in card]
@@ -743,6 +776,87 @@ class AccountFind:
                 return {"searches": [{"platform": p, "query": name, "by": "name"} for p in wanted],
                         "key": key, "how": {"from": source, "name": name}}
         return None
+
+    # ── the numbers read off a picture on her card (PRM_ACCOUNT_CARD, 2026-12-03) ──
+
+    def _card_pictures(self, party: dict) -> Optional[list]:
+        """None while 达人资料卡 is off (or its reader has no ``picture_ids``: everything as before); else the numbers of
+        hers read off a picture nobody settled yet (``AccountCard.picture_ids``), each of a kind it knows."""
+        card = card_use.reader(self._service)
+        look = getattr(card, "picture_ids", None) if card is not None else None
+        if not callable(look):
+            return None
+        try:
+            got = look(party["id"])
+        except Exception:
+            logger.exception("PRM: 找平台号: the card's numbers off pictures could not be read")
+            return []
+        return [p for p in got if isinstance(p, dict) and p.get("kind") in CARD_KINDS and str(p.get("value") or "")
+                ] if isinstance(got, list) else []
+
+    @staticmethod
+    def _card_key(kind: str, value) -> str:
+        return f"card:{kind}:{str(value or '').strip().casefold()}"
+
+    def _picture_due(self, deal: dict, party: dict, entry: dict, pictures: list, free: Callable) -> tuple:
+        """``(due, hold)``: the look-up of the first number off a picture not looked up lately (by the number; ``how``
+        ``{"card", "no", "said"}``), or None; ``hold``: none due, but one is still unsettled (its look-up waits to be
+        tried again, its question is open) or a picture of a chat of hers is still being read
+        (``PrmService.card_pictures_pending``: a picture not on this PC yet, a group whose catch-up has not run): no
+        search by name this round."""
+        refused = set(entry.get("no") or [])
+        state = self._load()
+        questions = self._open_of(state, deal["id"])
+        open_nos = {str(q["how"].get("no") or "").casefold() for q in questions if (q.get("how") or {}).get("card")}
+        # (an open question of any kind that lists the account of a number off a picture holds the search too)
+        open_nos |= {str((q.get("c") or {}).get(f) or "").strip().casefold() for q in questions
+                     for f in ("account", "uid")} - {""}
+        hold = False
+        for p in pictures:
+            platform, by, _ = CARD_KINDS[p["kind"]]
+            value = str(p["value"]).strip()
+            if by == "no" and f"{platform}:{value.casefold()}" in refused:
+                continue
+            key = self._card_key(p["kind"], value)
+            if free(key):
+                return {"searches": [{"platform": platform, "query": value, "by": by}], "key": key,
+                        "how": {"card": p["kind"], "no": value, "said": str(p.get("said") or "")}}, False
+            if not (entry.get("looked") or {}).get(key) or value.casefold() in open_nos:
+                hold = True
+        pending = getattr(self._service, "card_pictures_pending", None)
+        if not hold and callable(pending):
+            try:
+                hold = bool(pending(party["id"]))
+            except Exception:
+                logger.exception("PRM: 找平台号: whether her pictures are still being read could not be asked")
+        return None, hold
+
+    def _card_marks(self, party: dict) -> dict:
+        """The numbers on her card (PRM_ACCOUNT_CARD), each with what a candidate of a by-name question that has it says
+        (SAME_AS_CARD for one read off a picture, with its look-up's key; SAME_AS_CARD_OTHER else, two sayings of one
+        platform included: that platform is searched): ``{(platform, by, key): (mark, card key or "")}``, platform XHS /
+        DY, by no / uid, key a 号 (case aside) or a UID.  {} while the card is off."""
+        marks: dict = {}
+        for p in self._card_pictures(party) or []:
+            platform, by, _ = CARD_KINDS[p["kind"]]
+            marks.setdefault((platform, by, str(p["value"]).strip().casefold()),
+                             (SAME_AS_CARD.format(said=str(p.get("said") or "")), self._card_key(p["kind"], p["value"])))
+        for e in card_use.entries(self._service, party["id"]) or []:
+            platform = "XHS" if e["platform"] == "xhs" else "DY"
+            mark = (SAME_AS_CARD_OTHER.format(said=e["from"] or "机器人记着的"), "")
+            if e["no"]:
+                marks.setdefault((platform, "no", e["no"].casefold()), mark)
+            if e["uid"]:
+                marks.setdefault((platform, "uid", e["uid"].casefold()), mark)
+        return marks
+
+    @staticmethod
+    def _mark_of(c: dict, marks: dict) -> tuple:
+        """``(mark, card key)`` of a candidate (``_card_marks``), ``("", "")`` for none."""
+        platform = c.get("platform")
+        return (marks.get((platform, "no", str(c.get("account") or "").strip().casefold()))
+                or (marks.get((platform, "uid", str(c.get("uid") or "").strip().casefold())) if c.get("uid") else None)
+                or ("", ""))
 
     def sweep(self, now: Optional[float] = None) -> Optional[int]:
         """One round when due (ROUND_SEC): a job nobody answered in WAIT_SEC cancelled; then, at most one job a GAP_SEC
@@ -793,6 +907,8 @@ class AccountFind:
                     if due is not None:
                         entry.pop("idle", None)
                         return self._queue(state, int(deal_id), due, now)
+                    if entry.pop(WAIT, None):          # (PRM_ACCOUNT_CARD: a number off a picture holds it: next round)
+                        continue
                     entry["idle"] = now
                     idle = True
                 if idle:
@@ -820,6 +936,10 @@ class AccountFind:
                 entry["noted"] = now
                 entry.pop("idle", None)
                 due = self._due(str(int(deal_id)), entry, now)
+                if due is None and entry.pop(WAIT, None):
+                    entry[SOON] = now                  # (PRM_ACCOUNT_CARD: held by a number off a picture: next round)
+                    self._save()
+                    return True
                 if due is None:
                     entry.pop(SOON, None)
                     self._save()
@@ -836,6 +956,20 @@ class AccountFind:
             logger.exception("PRM: 找平台号: deal %s could not be looked up now", deal_id)
             return False
 
+    def wake(self, party_id) -> None:
+        """PRM_ACCOUNT_CARD (PrmService ``_card_picture_read``, 2026-12-03): a number of hers was just read off a picture:
+        her deal noted here is looked at again at the next round (not rested for IDLE_SEC).  Never raises."""
+        if not self.on:
+            return
+        try:
+            deal = self._service.store.deal_of(int(party_id), self._clock())
+            with self._lock:
+                entry = self._entry(deal["id"], make=False)
+                if entry is not None and entry.pop("idle", None) is not None:
+                    self._save()
+        except Exception:
+            logger.exception("PRM: 找平台号: party %s could not be woken", party_id)
+
     def _forget(self, state: dict, now: float) -> None:
         for key in [k for k, e in state["deals"].items()
                     if now - float(e.get("noted") or 0) > max(AGAIN_SEC, NOTED_DAYS * 86400) * 4
@@ -851,7 +985,8 @@ class AccountFind:
         state["queued_at"] = now
         self._save()
         logger.info("PRM: 找平台号: job #%d looks deal %d up in 聚水潭 (%s, %d search(es))", job_id, deal_id,
-                    "a number she typed" if "typed" in due["how"] else f"by name, {due['how']['from']}",
+                    "a number she typed" if "typed" in due["how"] else
+                    "a number read off a picture" if "card" in due["how"] else f"by name, {due['how']['from']}",
                     len(due["searches"]))
         return int(job_id)
 
@@ -904,7 +1039,7 @@ class AccountFind:
             asked = self._ask(state, mine, candidates, now)
             if asked:
                 entry.pop("wanted", None)              # (a question is open: the admin first, she is not asked meanwhile)
-            elif not stops and not mine["how"].get("typed"):
+            elif not stops and not mine["how"].get("typed") and not mine["how"].get("card"):
                 deal = self._service.store.deal(int(mine["deal"]))
                 refused = set(entry.get("no") or [])
                 left = [c for c in candidates if self._key(c) not in refused
@@ -912,7 +1047,8 @@ class AccountFind:
                 # nothing of hers left to ask about (none found, every one refused or another creator's), no question
                 # open and no other name of hers still to search: her next draft asks her
                 if (not left and not self._open_of(state, mine["deal"])
-                        and self._due(str(int(mine["deal"])), entry, now) is None):
+                        and self._due(str(int(mine["deal"])), entry, now) is None
+                        and not entry.pop(WAIT, None)):
                     entry["wanted"] = entry.get("wanted") or now
             self._save()
         logger.info("PRM: 找平台号: job #%d: %d match(es), %d asked about, %s", job["id"], len(candidates), asked,
@@ -936,7 +1072,9 @@ class AccountFind:
         if not deal or not party:
             return 0
         entry = self._entry(deal["id"])
-        seen = set(entry.get("asked") or []) | set(entry.get("no") or [])
+        card = bool(job["how"].get("card"))
+        # (a number off a picture: asked about even when a by-name question named the same account; never twice)
+        seen = set((entry.get("card_asked") if card else entry.get("asked")) or []) | set(entry.get("no") or [])
         fresh = []
         for c in candidates:
             key = self._key(c)
@@ -951,6 +1089,9 @@ class AccountFind:
         ids = self._link_ids(entry)
         if ids:                                        # (the account of a profile link of hers first)
             fresh.sort(key=lambda c: not self._linked(c, ids))
+        marks = self._card_marks(party) if not card else {}
+        if marks:                                      # (PRM_ACCOUNT_CARD: the account a number on her card names first)
+            fresh.sort(key=lambda c: not self._mark_of(c, marks)[0])
         fresh = fresh[:NOTICE_MAX]
         if not fresh:
             return 0
@@ -965,8 +1106,26 @@ class AccountFind:
         for n in numbers:
             state["questions"][str(n)]["first"] = numbers[0]
         entry["asked"] = [*(entry.get("asked") or []), *(self._key(c) for c in fresh)][-200:]
-        self._service.boss_groups.owe(f"account_find:{numbers[0]}", self.ask_text(deal, party, job["how"],
-                                                                                  list(zip(numbers, fresh))), TAG)
+        dropped: list = []
+        # (a number off a picture this by-name question names already: asked here, never asked about again on its own)
+        keys = [self._mark_of(c, marks)[1] for c in fresh if marks]
+        for key in [k for k in keys if k]:
+            entry.setdefault("looked", {})[key] = now
+            entry["card_asked"] = [*(entry.get("card_asked") or []),
+                                   *(self._key(c) for c in fresh if self._mark_of(c, marks)[1] == key)][-200:]
+        if card:
+            entry["card_asked"] = [*(entry.get("card_asked") or []), *(self._key(c) for c in fresh)][-200:]
+            # (a by-name question of hers still open: the number off the picture takes it over)
+            for key, q in sorted(state["questions"].items(), key=lambda kv: int(kv[0])):
+                if (q.get("deal") == deal["id"] and q.get("state") == "open" and int(key) not in numbers
+                        and not (q.get("how") or {}).get("typed") and not (q.get("how") or {}).get("card")):
+                    q["state"] = DROPPED
+                    dropped.append(int(key))
+        self._service.boss_groups.owe(f"account_find:{numbers[0]}", self.ask_text(
+            deal, party, job["how"], list(zip(numbers, fresh)), marks=marks, dropped=dropped), TAG)
+        if dropped:
+            logger.info("PRM: 找平台号: deal %d: %d by-name question(s) taken over by a number off a picture", deal["id"],
+                        len(dropped))
         return len(fresh)
 
     def _active(self, party_id) -> bool:
@@ -990,15 +1149,32 @@ class AccountFind:
             return f"{name}（群「{group}」）"
         return name
 
-    def ask_text(self, deal: dict, party: dict, how: dict, numbered: list) -> str:
+    def ask_text(self, deal: dict, party: dict, how: dict, numbered: list, *, marks: Optional[dict] = None,
+                 dropped: tuple = ()) -> str:
         """The question (``service.notice_lines``): who she is (her 称呼 as the admin's chat shows it, the group linked
-        to her deal), what was searched, the candidates, one line an answer."""
+        to her deal), what was searched, the candidates, one line an answer.  PRM_ACCOUNT_CARD: a number read off a
+        picture says whose picture it was (HEAD_CARD) and which by-name questions it took over (``dropped``,
+        DROPPED_LINE); a candidate of a by-name question whose account is on her card says so (``marks``)."""
         from .service import notice_lines               # (the service imports this module)
         who = self._who(deal, party)
-        points = [candidate_line(n, c) for n, c in numbered]
+
+        def line(n: int, c: dict) -> str:
+            return candidate_line(n, c) + (self._mark_of(c, marks)[0] if marks else "")
+
+        points = [line(n, c) for n, c in numbered]
         first = numbered[0][0]
         nums = " ".join(str(n) for n, _ in numbered)
         entry = self._entry(deal["id"], make=False) or {}
+        if how.get("card"):
+            label = CARD_KINDS.get(how["card"], ("", "", "平台号"))[2]
+            head = (HEAD_CARD if len(numbered) == 1 else HEAD_CARD_MANY).format(
+                who=who, said=str(how.get("said") or ""), label=label, tail=tail(how.get("no")), n=len(numbered))
+            if len(numbered) == 1:
+                answers = (YES_ONE.format(n=first), NO_ONE.format(n=first))
+            else:
+                answers = (YES_MANY.format(n=first), NO_MANY.format(nums=nums))
+            gone = DROPPED_LINE.format(nums="、".join(str(n) for n in dropped)) if dropped else ""
+            return notice_lines(head, points, (*answers, gone, FANS_NOTE))
         if how.get("typed"):
             kind = how["typed"]
             typed = (entry.get("typed") or {}).get(kind) or {}
@@ -1021,12 +1197,12 @@ class AccountFind:
                 head = HEAD_LINK.format(who=who, name=name, this=this)
             else:
                 head = HEAD_LINK_OTHER.format(who=who, how=said, n=len(numbered), this=this)
-            text = notice_lines(head, [candidate_line(n, c) for n, c in linked])
+            text = notice_lines(head, [line(n, c) for n, c in linked])
             if others:
                 platforms_of = {c.get("platform") for _, c in others}
                 label = f"{PLATFORM_LABELS.get(platforms_of.pop(), '')}号" if len(platforms_of) == 1 else "号"
                 text += "\n" + notice_lines(OTHERS_HEAD.format(label=label, n=len(others)),
-                                            [candidate_line(n, c) for n, c in others])
+                                            [line(n, c) for n, c in others])
             return text + "\n" + notice_lines(YES_LINK.format(n=linked[0][0]),
                                               answers=(NO_LINK.format(nums=nums, these=these), FANS_NOTE))
         if len(numbered) == 1:
@@ -1119,7 +1295,8 @@ class AccountFind:
         store.add_event(deal["id"], party["id"], EVENT,
                         {"platform": platform, "tail": tail(c["account"]), "uid_tail": tail(c.get("uid")),
                          "question": int(n), "typed": bool(q["how"].get("typed")),
-                         "from": str(q["how"].get("from") or ""), **({"link": True} if q.get("link") else {})},
+                         "from": str(q["how"].get("from") or ""), **({"link": True} if q.get("link") else {}),
+                         **({"card": True} if q["how"].get("card") else {})},
                         actor=ACTOR, now=now)
         q["state"], q["answered_at"] = "yes", now
         entry = self._entry(deal["id"])
@@ -1160,6 +1337,13 @@ class AccountFind:
             q["state"], q["answered_at"] = "no", self._clock()
             done.append(str(n))
             siblings = [x for x in state["questions"].values() if x.get("first") == q.get("first")]
+            if q["how"].get("card"):
+                # (PRM_ACCOUNT_CARD: the number off the picture names nobody of hers: off her card, no by-name hold)
+                if party is not None and all(x.get("state") == "no" for x in siblings):
+                    refuse = getattr(card_use.reader(self._service), "refuse", None)
+                    if callable(refuse):
+                        refuse(party["id"], q["how"]["card"], q["how"].get("no"))
+                continue
             if (not q["how"].get("typed") and siblings and all(x.get("state") == "no" for x in siblings)
                     and party is not None and not self.known(deal, party)):
                 entry["wanted"] = entry.get("wanted") or self._clock()
