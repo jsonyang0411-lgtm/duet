@@ -4627,9 +4627,9 @@ def _execute_sampled_plan(action: dict, cfg: dict, plan: dict, run_one, record: 
 def named_products(styles, catalog) -> tuple:
     """``(products, problems)``: the 小红书 product of each style named (``_code_index``: a SKU code of the 小红书
     catalogue that starts with the style), in the styles' order, ``[{"item_id", "title", "price", "image_file",
-    "styles", "codes": [{"code", "colour", "order": "", "sku_name"}]}]`` (two styles of one product: one entry).  A style
-    no 小红书 product has (only another platform's, or none), or one two 小红书 products share: a problem each, saying
-    which (the preview stops: never a guess)."""
+    "styles", "codes": [{"code", "colour", "order": "", "sku_name", "sku_id"}]}]`` (two styles of one product: one
+    entry).  A style no 小红书 product has (only another platform's, or none), or one two 小红书 products share: a
+    problem each, saying which (the preview stops: never a guess)."""
     index = _code_index(catalog)
     elsewhere: dict = {}
     for platform in CATALOG_PLATFORMS:
@@ -4665,8 +4665,16 @@ def named_products(styles, catalog) -> tuple:
         for code, _, sku in found:
             if not any(c["code"] == code for c in entry["codes"]):
                 name = _clip((sku or {}).get("name") or "", 30)
-                entry["codes"].append({"code": code, "colour": name, "order": "", "sku_name": name})
+                entry["codes"].append({"code": code, "colour": name, "order": "", "sku_name": name,
+                                       "sku_id": str((sku or {}).get("id") or "")})
     return list(products.values()), problems
+
+
+# A named 口令's preview, for the worker's check of where each style comes from (worker.py ``named_gate``): {style:
+# {"item": its 小红书 product, "skus": [[sku id, code], …] of its SKUs whose code starts with the style]}, as the preview
+# found them (review of 8f453df #4: never resolved again from a catalogue the nightly sync may have rewritten since);
+# the worker takes it off the block, the bot never keeps it (``check_block``)
+NAMED_ITEMS = "named_items"
 
 
 def _named_fact(n: int, product: dict, rate: str, more: str = "") -> dict:
@@ -4697,6 +4705,9 @@ def _preview_named_plan(action: dict, cfg: dict, run_one, block: dict, context: 
         return
     step["verdict"] = "ready"
     step["raw"] = json.dumps([{"styles": p["styles"], "item": p["item_id"][-4:]} for p in products], ensure_ascii=False)
+    block[NAMED_ITEMS] = {style: {"item": p["item_id"], "skus": [[c["sku_id"], c["code"]] for c in p["codes"]
+                                                                  if c["code"].startswith(style)]}
+                          for p in products for style in p["styles"]}
     held = reserved_problem(action, cfg, context.get("catalog"), ids=context.get("douyin_ids") or (),
                             items=[p["item_id"] for p in products])
     if held:                                     # (独享款: a style kept for another creator, before her buyer and plans)
@@ -4737,10 +4748,14 @@ def _preview_named_plan(action: dict, cfg: dict, run_one, block: dict, context: 
 def _existing_named(action: dict, cfg: dict, run_one, block: dict, buyer: dict, hers: list, products: list,
                     sheet: dict, coupons: Optional[dict] = None) -> None:
     """She has running plans (PLAN_READ_MAX at most, read product by product): the newest that holds every style named
-    and has a 口令 is only its code (run ("code",)); else the newest with a 口令 gets the lacking ones added (run ("add",
-    "code"), the add through the read-only full run of `direct-plan --action item-add`: the page's own checks, nothing
-    sent); none with a 口令, or a plan that would hold more than PLAN_ITEMS_MAX: blocked.  ``coupons`` as the 口令
-    shape's (an added product is a new row of her plan: no coupon there yet)."""
+    and has a 口令 is only its code (run ("code",): nothing written, a plan she shares with other buyers too); else the
+    lacking ones are added (run ("add", "code"), the add through the read-only full run of `direct-plan --action
+    item-add`: the page's own checks, nothing sent) to the plan of hers ALONE (review of 8f453df #1: an item added to a
+    plan of several buyers is every one of theirs at that rate) with a 口令 that holds the most of them (the newest of
+    equals).  Blocked, in plain words: no plan of hers alone with a 口令 (SHARED_PLAN when one is shared; never a second
+    plan made instead), a lacking style already in another running plan of hers (review #5: never placed twice, maybe
+    at two rates), a plan that would hold more than PLAN_ITEMS_MAX.  ``coupons`` as the 口令 shape's (an added product
+    is a new row of her plan: no coupon there yet)."""
     coupons = coupons or {}
     rate = action["commission_rate"]
     mine = [p["item_id"] for p in products]
@@ -4758,14 +4773,27 @@ def _existing_named(action: dict, cfg: dict, run_one, block: dict, buyer: dict, 
             return
         read.append((group, got))
     whole = next(((g, got) for g, got in read if got["has_code"] and set(mine) <= set(got["items"])), None)
-    target = whole or next(((g, got) for g, got in read if got["has_code"]), None)
+    alone = [(g, got) for g, got in read if got["has_code"] and set(g["buyers"]) == {buyer["id"]}]
+    # (her plan alone that holds the most of them: ``max`` keeps the first of equals, the newest)
+    target = whole or (max(alone, key=lambda c: len(set(mine) & set(c[1]["items"]))) if alone else None)
     if target is None:
         rec = block["steps"][-1]
         rec["verdict"] = "blocked"
-        for group, _ in read:
-            rec["problems"].append(f"她已有的定向计划「{group['name']}」没有口令（平台没给邀请码）：请运营在千帆里看")
+        for group, got in read:
+            rec["problems"].append(SHARED_PLAN.format(name=group["name"]) if got["has_code"] else
+                                   f"她已有的定向计划「{group['name']}」没有口令（平台没给邀请码）：请运营在千帆里看")
         return
     group, got = target
+    elsewhere = {item: g for g, other in read if g["id"] != group["id"] for item in mine
+                 if item in other["items"] and item not in got["items"]}
+    if not whole and elsewhere:
+        rec = block["steps"][-1]
+        rec["verdict"] = "blocked"
+        titles_of = {p["item_id"]: p["title"] or p["item_id"][-4:] for p in products}
+        for item, g in elsewhere.items():
+            rec["problems"].append(PLACED_ELSEWHERE.format(what=_clip(titles_of.get(item) or item[-4:], 30),
+                                                           name=g["name"], target=group["name"]))
+        return
     rates = {item: _rate_text(got["items"].get(item), "") for item in mine if item in got["items"]}
     lacking = [item for item in mine if item not in got["items"]]
     if len(got["items"]) + len(lacking) > PLAN_ITEMS_MAX:
@@ -4817,6 +4845,13 @@ def _existing_named(action: dict, cfg: dict, run_one, block: dict, buyer: dict, 
     _xhs_dry_run(action, cfg, run_one, block, plan)
 
 
+# Why a named 口令 adds nothing to a plan (review of 8f453df #1, #5): one that designates other buyers too (an item added
+# is theirs as well, at that rate), a style that sits in another running plan of hers already
+SHARED_PLAN = "她的定向计划「{name}」还指定了别的买手：加款会让别的买手也拿到这款；请运营在千帆里处理"
+PLACED_ELSEWHERE = ("点名的「{what}」已经在她的另一个定向计划「{name}」里了：不往「{target}」里再加一遍（一个口令带不全这几款）；"
+                    "请运营在千帆里看（放进同一个计划，或者分开发两个口令）")
+
+
 def _execute_named_plan(action: dict, cfg: dict, plan: dict, run_one, record: dict) -> None:
     """The named 口令, approved.  ("create", "code"[, "coupons"]) and ("code"[, "coupons"]): as the 口令 shape's
     (``_execute_sampled_plan``: the shop's plans read once more before a create).  ("add", "code"[, "coupons"]): her plan
@@ -4835,10 +4870,14 @@ def _execute_named_plan(action: dict, cfg: dict, plan: dict, run_one, record: di
     if groups is None:
         record["problems"].append("没有执行：加商品之前读不到她现在的定向计划，平台没有动")
         return
-    group = next((g for g in _her_live(groups, plan["buyer_id"]) if g["id"] == plan["group_id"]), None)
+    hers = _her_live(groups, plan["buyer_id"])
+    group = next((g for g in hers if g["id"] == plan["group_id"]), None)
     if group is None:
         record["problems"].append(f"没有执行：她的定向计划「{plan['name']}」现在不在推广中了（或者不再指定她），没有加商品；"
                                   "点「重新预览」")
+        return
+    if set(group["buyers"]) != {plan["buyer_id"]}:          # (review of 8f453df #1: never into a plan of other buyers)
+        record["problems"].append("没有执行：" + SHARED_PLAN.format(name=plan["name"]) + "（平台没有动）")
         return
     got = _plan_items_read(cfg, run_one, record, group)
     if got is None:
@@ -4850,6 +4889,20 @@ def _execute_named_plan(action: dict, cfg: dict, plan: dict, run_one, record: di
         record["problems"].append(f"没有执行：她的计划预览以后变了（要加的 {len(there)} 款已经在计划里了），没有再加；"
                                   "点「重新预览」，都在的话预览会改成只发它的口令")
         return
+    others = [g for g in hers if g["id"] != group["id"]]
+    if len(hers) > PLAN_READ_MAX:
+        record["problems"].append(f"没有执行：她现在有 {len(hers)} 个在跑的定向计划，没有加商品；请运营在千帆里看")
+        return
+    for other in others:                                     # (review #5: a style placed in another plan of hers since)
+        theirs = _plan_items_read(cfg, run_one, record, other)
+        if theirs is None:
+            record["problems"].append("没有执行：加商品之前读不到她另一个定向计划里有哪些商品，平台没有动")
+            return
+        twice = [item for item in wanted if item in theirs["items"]]
+        if twice:
+            record["problems"].append(f"没有执行：要加的 {len(twice)} 款现在已经在她的另一个定向计划「{other['name']}」里了，"
+                                      "没有再加；点「重新预览」")
+            return
     run = run_one([cfg["node"], CLI_FILES["xhs"], *_xhs_plan_options(action, plan), "--execute"], "xhs", True)
     data = parse_json(run.stdout)
     rec = _step("add", XHS_STEPS["add"], run, True)

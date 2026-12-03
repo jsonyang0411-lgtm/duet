@@ -4994,7 +4994,20 @@ NAMED_NO_PHOTO = ("{style} 不是有人打的编码，起草时也没有对图�
                   "（不要按商品标题、名字找）")
 NAMED_NO_CONTEXT = "机器人起草时没开对图（PRM_DRAFT_CONTEXT）"
 NAMED_NO_MODULE = "这个 worker 没有 draft_context.py"
-_PICTURE_WORDS = re.compile(r"（图里的字：[^）]*）")      # (the bot's reading of a picture: never her typing)
+# (review of 8f453df #4: a style the photo check cannot take up is held, never let through unchecked)
+NAMED_UNRESOLVED = "{style}：预览没给出它的小红书商品和 SKU，没法对图：不能按它建口令；点「重新预览」，还不行就发「建链接 名字 编码… 小红书」"
+# Her typing in a draft job's text (review of 8f453df #3): the bot writes each of her (her side's) messages as one line
+# 「[MM-DD HH:MM] <words>」 (src/prm/service.py ``_clock_text``), her side's with HER_SIDE_MARK before the words; whatever
+# else it puts there is never her typing: a boss's line (〔老板交代〕, 〔老板私聊交代〕: any 〔…〕 mark before the words), a
+# picture / record / file / link / card / voice line (「[图片]…」, 「[聊天记录…」, 「[链接…」…: a line that starts with a
+# bracket), its notes (「（图里的字：…）」, 「（卡片上的字：…）」, 「（聊天记录里第 N 条的图…）」, 「（她引用了我方的话：…）」…: each
+# starts with 「（」, to the end of its line, a line of its own or after her words).  So: only a stamped line's words (and
+# the lines that continue that message), up to the first 「（」, a line that starts with a bracket or 〔 left out whole.
+# Her words in 「（…）」 are lost so (the safe way: the photo check, or the admin's 建链接, then).
+_HER_LINE = re.compile(r"^\[\d{2}-\d{2} \d{2}:\d{2}\] ?")
+_NOT_TYPED_HEAD = "（([【〔"
+# A code as a person types one: a whole word of letters, digits, - or _ (platforms' named style shape), never a part
+_TYPED_CODE = re.compile(r"(?<![0-9A-Z_-])[0-9A-Z][0-9A-Z_-]{7,63}(?![0-9A-Z_-])")
 
 
 def step_styles(meta: dict) -> list:
@@ -5005,13 +5018,81 @@ def step_styles(meta: dict) -> list:
     return [str(s).strip().upper() for s in styles if isinstance(s, str) and str(s).strip()][:6]
 
 
-def typed_styles(styles, text) -> list:
-    """The styles of ``styles`` a person typed in ``text`` (her words, her side's: the job's text; a picture's words the
-    bot read, 「（图里的字：…）」, never count): the style itself, not after a letter or digit (she may have typed the
-    whole SKU code it starts)."""
+def her_typing(text) -> list:
+    """What she (or her side) typed in a draft job's text (``_HER_LINE``'s rule): the words of each of her stamped lines
+    and of the lines that continue that message, each cut at its first 「（」; a boss's line, a picture's / record's /
+    card's / link's line, the bot's notes left out."""
+    out: list = []
+    hers = False
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        head = _HER_LINE.match(line)
+        if head:
+            line = line[head.end():].lstrip()
+            if line.startswith(HER_SIDE_MARK):
+                line = line[len(HER_SIDE_MARK):].lstrip()
+            hers = not line[:1] or line[0] not in _NOT_TYPED_HEAD     # (a boss's, a picture's … message: none of it)
+        if not hers or not line or line[0] in _NOT_TYPED_HEAD:
+            continue
+        line = line.split("（", 1)[0]
+        if line.strip():
+            out.append(line)
+    return out
+
+
+def typed_styles(styles, text, items=None, catalog=None) -> list:
+    """The styles of ``styles`` a person typed in ``text`` (the job's text: her typing only, ``her_typing``): a style
+    she typed as a whole code (``_TYPED_CODE``: never as a part of a longer one, review of 8f453df #3), or a code she
+    typed that is the same 小红书 product (``platforms.named_products`` in ``catalog``: exactly one product, the one the
+    preview found for the style, ``items`` {style: item id}).  Upper case and NFKC (her full-width letters) both
+    ways."""
     import unicodedata
-    plain = unicodedata.normalize("NFKC", _PICTURE_WORDS.sub("", str(text or ""))).upper()
-    return [s for s in styles if re.search(rf"(?<![0-9A-Z]){re.escape(str(s).upper())}", plain)]
+    tokens: list = []
+    for line in her_typing(text):
+        for token in _TYPED_CODE.findall(unicodedata.normalize("NFKC", line).upper()):
+            if token not in tokens:
+                tokens.append(token)
+    items = items if isinstance(items, dict) else {}
+    product: dict = {}
+
+    def item_of(token: str) -> str:
+        if token not in product:
+            product[token] = ""
+            if platforms is not None and catalog:
+                try:
+                    found, problems = platforms.named_products([token], catalog)
+                except Exception:                        # (a catalogue it cannot read: no product)
+                    found, problems = [], ["?"]
+                if len(found) == 1 and not problems:
+                    product[token] = str(found[0].get("item_id") or "")
+        return product[token]
+    out = []
+    for style in styles:
+        style = str(style).upper()
+        item = str(items.get(style) or "")
+        if style in tokens or (item and any(item_of(t) == item for t in tokens)):
+            out.append(style)
+    return out
+
+
+def named_found(block) -> dict | None:
+    """The preview's own products of a named 口令's styles (``platforms.NAMED_ITEMS``: {style: {"item", "skus": [[sku id,
+    code], …]}}), as ``{style: (item id, [(sku id, CODE), …])}`` with only the SKUs whose code starts with the style;
+    a style without a product or a SKU is left out.  None when the preview says none (it stopped before them)."""
+    found = block.get(platforms.NAMED_ITEMS) if isinstance(block, dict) and platforms is not None else None
+    if not isinstance(found, dict):
+        return None
+    out: dict = {}
+    for style, entry in found.items():
+        style = str(style).upper()
+        if not isinstance(entry, dict) or not str(entry.get("item") or ""):
+            continue
+        skus = [(str(s[0]), str(s[1]).upper()) for s in entry.get("skus") or []
+                if isinstance(s, (list, tuple)) and len(s) == 2 and str(s[0] or "")
+                and str(s[1] or "").upper().startswith(style)]
+        if skus:
+            out[style] = (str(entry["item"]), skus)
+    return out
 
 
 def named_ok(settings: dict, client: RelayClient, meta: dict, plan) -> bool:
@@ -5043,16 +5124,23 @@ def named_gate(settings: dict, workspace: Path, block, context, client: RelayCli
     action as it is).  ``vouched``: the styles a person typed that the job knows of (the admin's, ``step_styles``; a new
     preview's, the draft's ``named_vouched`` the bot kept: ``kept``); ``text``: her words (``typed_styles``).  Those
     need no photo (a fact each); the others are checked by photo exactly as a sample order's hats (``draft_context.
-    named_order`` + ``sample_order_gate``: the same gate, its sheets, its marks: held, confirmed, ``photo_hats``); without
-    the photo check (PRM_DRAFT_CONTEXT off, no module) each of them stops the preview (NAMED_NO_PHOTO).  ``marks`` has
-    ``named_vouched``: the styles a person typed (the bot keeps them for the new previews)."""
+    named_order`` on the products and SKUs the preview itself found, ``named_found``, + ``sample_order_gate``: the same
+    gate, its sheets, its marks: held, confirmed, ``photo_hats``); one the check cannot take up (no product or SKU of
+    the preview's) stops a ready preview (NAMED_UNRESOLVED: review of 8f453df #4, never let through); without the photo
+    check (PRM_DRAFT_CONTEXT off, no module) each of them stops the preview (NAMED_NO_PHOTO).  ``marks`` has
+    ``named_vouched``: the styles a person typed (the bot keeps them for the new previews).  The preview's
+    ``platforms.NAMED_ITEMS`` is taken off the block."""
     action = block.get("action") if isinstance(block, dict) else None
     if platforms is None or not platforms.plan_named(action):
         return block, [], {}
+    found = named_found(block)                           # (the preview's own products: never resolved again here)
+    block = {k: v for k, v in block.items() if k != platforms.NAMED_ITEMS}     # (the bot never keeps it)
     styles = [str(s).upper() for s in action.get("styles") or []]
     known = {str(v).upper() for v in vouched or ()}
     given = [s for s in styles if s in known]
-    typed = [s for s in typed_styles(styles, text) if s not in given]
+    catalog = platforms.load_catalog(workspace) if text else None
+    typed = [s for s in typed_styles(styles, text, {s: v[0] for s, v in (found or {}).items()}, catalog)
+             if s not in given]
     rest = [s for s in styles if s not in given and s not in typed]
     block = {**block, "facts": list(block.get("facts") or []), "problems": list(block.get("problems") or [])}
     marks = {NAMED_VOUCHED: given + typed} if given or typed else {}
@@ -5064,6 +5152,13 @@ def named_gate(settings: dict, workspace: Path, block, context, client: RelayCli
     if not rest:
         log.info("#%s named 口令: %d style(s) a person typed, no photo check", job_id, len(styles))
         return block, [], marks
+
+    def held(out: dict, lost: list) -> dict:             # (review of 8f453df #4: an unchecked style never passes)
+        for style in lost:
+            out["problems"] = [*(out.get("problems") or []), NAMED_UNRESOLVED.format(style=style)]
+        if lost and out.get("verdict") == "ready":
+            out["verdict"] = "blocked"
+        return out
     if draft_context is None or context is None:
         why = NAMED_NO_MODULE if draft_context is None else NAMED_NO_CONTEXT
         for style in rest:
@@ -5072,11 +5167,16 @@ def named_gate(settings: dict, workspace: Path, block, context, client: RelayCli
             block["verdict"] = "blocked"
         log.info("#%s named 口令: %d style(s) neither typed nor checkable by photo: held", job_id, len(rest))
         return block, [], marks
-    catalog = platforms.load_catalog(workspace)
+    if found is None:                                    # (the preview stopped before the products: it says why)
+        log.info("#%s named 口令: the preview found no product of the styles: no photo check", job_id)
+        return held(block, rest if block.get("verdict") == "ready" else []), [], marks
     opts = {**draft_context.options(settings), "stock": False}       # (a 口令 sends nothing: no stock read)
-    pseudo, codes = draft_context.named_order(rest, catalog, context, opts)
-    if not pseudo.get("items"):                          # (no style found its 小红书 product: the preview said so)
-        return block, [], marks
+    resolved = {style: found[style] for style in rest if style in found}
+    pseudo, codes = draft_context.named_order(resolved, context, opts) if resolved else ({"items": []}, {})
+    lost = [style for style in rest if style not in codes]
+    if not pseudo.get("items"):
+        log.info("#%s named 口令: %d style(s) without a product to check by photo: held", job_id, len(lost))
+        return held(block, lost), [], marks
     checked, files, gate_marks = sample_order_gate(settings, workspace, {**block, "action": pseudo}, context, client,
                                                    job_id, opts=opts)
     out = {**checked, "action": action}
@@ -5084,9 +5184,9 @@ def named_gate(settings: dict, workspace: Path, block, context, client: RelayCli
         if style in codes:
             out.setdefault("facts", []).append({"label": NAMED_LABEL,
                                                 "value": NAMED_PHOTO.format(style=style, code=codes[style])})
-    log.info("#%s named 口令: %d style(s) typed, %d checked by photo: verdict %s", job_id, len(styles) - len(rest),
-             len(rest), out.get("verdict"))
-    return out, files, {**gate_marks, **marks}
+    log.info("#%s named 口令: %d style(s) typed, %d checked by photo, %d without a product: verdict %s", job_id,
+             len(styles) - len(rest), len(rest) - len(lost), len(lost), out.get("verdict"))
+    return held(out, lost), files, {**gate_marks, **marks}
 
 
 def held_sheet_name(job_id: int, part: int = 1) -> str:

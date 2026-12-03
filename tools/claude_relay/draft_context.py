@@ -2224,38 +2224,33 @@ def _given_left(code: str, given: dict, photos: list, workspace: Path, picked: O
     return {**candidate, "given": dict(given)} if candidate is not None else None
 
 
-def named_order(styles, catalog, context: Optional[Context], opts: Optional[dict] = None) -> tuple:
+def named_order(resolved: dict, context: Optional[Context], opts: Optional[dict] = None) -> tuple:
     """A 口令 of named styles (xhs.direct_plan's ``items_from`` "named", 2026-12-03) checked by photo exactly as a sample
     order's hats (``gate``): ``(action, codes)``, ``action`` a jst.sample_order of the 小红书 shop with one SKU a style
-    (the gate checks it line by line), ``codes`` {style: the code its line stands for}.  A style's code: of its 小红书
-    product's SKUs whose code starts with it, the one a sure picture of hers stands for (``photo_of``), else one an
-    operator confirmed (「对过图了」), else one of her earlier orders that went out, else the first; the same for the same
-    pictures and confirmations, so a confirmation of the held one lets it go in the next preview.  A style without
-    exactly one 小红书 product has no line (the preview stopped on it already)."""
+    (the gate checks it line by line), ``codes`` {style: the code its line stands for}.  ``resolved``: {style: (its
+    小红书 product, [(sku id, code), …] of that product's SKUs whose code starts with the style)}, as the preview found
+    the product (the worker's ``named_gate``: never resolved again here).  A style's code: the one a sure picture of
+    hers stands for (``photo_of``), else one an operator confirmed (「对过图了」), else one of her earlier orders that
+    went out, else the first; the same for the same pictures and confirmations, so a confirmation of the held one lets
+    it go in the next preview.  A style with no SKU has no line (the caller holds it)."""
     opts = opts or DEFAULTS
-    part = (((catalog or {}).get("platforms") or {}).get("xhs") or {}) if isinstance(catalog, dict) else {}
     photos = ((context.photos or {}).get("photos") or []) if context is not None else []
     confirmed = set(context.confirmed) if context is not None else set()
     earlier = confirmed_codes(context.samples) if context is not None else {}
     items: dict = {}
     codes: dict = {}
-    for style in styles:
-        style = str(style).upper()
-        found = []
-        for item in part.get("items") or []:
-            for sku in (item.get("skus") or []) if isinstance(item, dict) else []:
-                code = str(sku.get("code") or "").strip().upper() if isinstance(sku, dict) else ""
-                if code.startswith(style) and _CODE.match(code):
-                    found.append((str(item.get("id")), str(sku.get("id")), code))
-        if len({f[0] for f in found}) != 1:
+    for style, (item, skus) in resolved.items():
+        found = [(str(item), str(sku), str(code).upper()) for sku, code in skus
+                 if sku and _CODE.match(str(code or "").upper())]
+        if not found:
             continue
         pick = (next((f for f in found if photo_of(f[2], photos, opts)[0] is not None), None)
                 or next((f for f in found if f[2] in confirmed), None)
                 or next((f for f in found if f[2] in earlier), None) or found[0])
-        codes[style] = pick[2]
-        skus = items.setdefault(pick[0], [])
-        if pick[1] not in skus:
-            skus.append(pick[1])
+        codes[str(style).upper()] = pick[2]
+        chosen = items.setdefault(pick[0], [])
+        if pick[1] not in chosen:
+            chosen.append(pick[1])
     return ({"action": "jst.sample_order", "shop": "xhs",
              "items": [{"item_id": item, "skus": [{"sku_id": sku, "qty": 1} for sku in skus]}
                        for item, skus in items.items()]}, codes)

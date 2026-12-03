@@ -16,7 +16,8 @@ from src.prm import platforms
 
 from platform_fakes import (
     DRY_STDERR, JST_UID, XHS_BUYER, XHS_CODE, XHS_CODE2, XHS_GROUP, XHS_GROUP2, XHS_INVITE, XHS_ITEM, XHS_ITEM2,
-    XHS_ITEM3, XHS_NO, FakeNode, plan_row_id, rule, xhs_api_answer, xhs_buyers, xhs_catalog, xhs_coupon, xhs_coupons,
+    XHS_ITEM3, XHS_NO, XHS_SKU, XHS_SKU2, FakeNode, plan_row_id, rule, xhs_api_answer, xhs_buyers, xhs_catalog,
+    xhs_coupon, xhs_coupons,
     xhs_group_row, xhs_group_view, xhs_groups, xhs_item_prices, xhs_plan_made,
 )
 
@@ -174,7 +175,7 @@ def test_each_style_is_one_xiaohongshu_product_by_its_codes_never_by_a_title():
     products, problems = platforms.named_products([STYLE1, STYLE2], xhs_catalog())
     assert problems == [] and [p["item_id"] for p in products] == [XHS_ITEM, XHS_ITEM2]
     assert products[0]["styles"] == [STYLE1] and products[0]["codes"] == [
-        {"code": XHS_CODE, "colour": "咖啡色", "order": "", "sku_name": "咖啡色"}]
+        {"code": XHS_CODE, "colour": "咖啡色", "order": "", "sku_name": "咖啡色", "sku_id": XHS_SKU}]
     two, _ = platforms.named_products([XHS_CODE, STYLE1], xhs_catalog())        # (two styles of one product: one)
     assert len(two) == 1 and two[0]["styles"] == [XHS_CODE, STYLE1]
     cat = xhs_catalog()
@@ -209,6 +210,10 @@ def test_without_a_plan_of_hers_a_new_plan_of_the_styles(node, cfg):
     bot = platforms.check_block(block)
     assert bot["run"] == block["run"] and bot["action"]["styles"] == [STYLE1, STYLE2] and "plan_sheet" not in bot
     assert XHS_INVITE not in json.dumps(block, ensure_ascii=False)
+    # (review of 8f453df #4: the worker's photo check gets the products as THIS preview found them; the bot never)
+    assert block[platforms.NAMED_ITEMS] == {STYLE1: {"item": XHS_ITEM, "skus": [[XHS_SKU, XHS_CODE]]},
+                                            STYLE2: {"item": XHS_ITEM2, "skus": [[XHS_SKU2, XHS_CODE2]]}}
+    assert platforms.NAMED_ITEMS not in bot
 
 
 def test_her_plan_with_every_style_is_only_its_code(node, cfg):
@@ -279,6 +284,57 @@ def test_her_plans_without_a_code_and_two_buyers_stop_it(node, cfg):
     node.rules([rule([f"--find-buyer={XHS_NO}"], xhs_buyers((XHS_BUYER, "测试买手"), ("5e9a8b7c6d5e4f3a2b1c0d9f", "测试买手2")))])
     block = preview(cfg)
     assert block["verdict"] == "blocked" and "不能确定是哪一位" in texts(block)
+
+
+OTHER_BUYER = "5e9a8b7c6d5e4f3a2b1c0aaa"
+OTHER = "她的另一个计划"
+
+
+def test_a_plan_she_shares_with_other_buyers_gets_nothing_added_and_no_second_plan(node, cfg):
+    """Review of 8f453df #1: an item added to a plan that designates other buyers too is theirs as well, at that rate:
+    never added there, never a second plan made instead: blocked in plain words, nothing tried (no dry run)."""
+    row = xhs_group_row(XHS_GROUP, MINE, 2, [XHS_BUYER, OTHER_BUYER], [XHS_ITEM])
+    view = rule([f"--group-id={XHS_GROUP}"], xhs_group_view(XHS_GROUP, MINE, 2, [XHS_ITEM]))
+    node.rules(found(groups=[row], group_views=[view], dry=item_add([XHS_ITEM2])))
+    block = preview(cfg)
+    assert block["verdict"] == "blocked" and platforms.check_block(block)["run"] == {}
+    assert ("她的定向计划「她的计划 1款」还指定了别的买手：加款会让别的买手也拿到这款；请运营在千帆里处理"
+            == platforms.SHARED_PLAN.format(name=MINE)) and platforms.SHARED_PLAN.format(name=MINE) in texts(block)
+    assert not argvs(node, "tools/dry-execute.mjs") and not argvs(node, "--action=create")
+    whole = xhs_group_row(XHS_GROUP, MINE, 2, [XHS_BUYER, OTHER_BUYER], [XHS_ITEM, XHS_ITEM2])
+    node.rules(found(groups=[whole], group_views=[rule([f"--group-id={XHS_GROUP}"],
+                                                       xhs_group_view(XHS_GROUP, MINE, 2, [XHS_ITEM, XHS_ITEM2]))]))
+    block = preview(cfg)                                    # (one that holds them all: only its code, nothing written)
+    assert block["verdict"] == "ready" and block["run"]["steps"] == ["code"] and block["run"]["group_id"] == XHS_GROUP
+
+
+def test_a_style_in_another_plan_of_hers_is_never_placed_twice(node, cfg):
+    """Review of 8f453df #5: two running plans of hers, the lacking style sits in the other one: not added again (maybe
+    at another rate), blocked with why; nothing tried."""
+    rows = [xhs_group_row(XHS_GROUP, MINE, 2, [XHS_BUYER], [XHS_ITEM]),
+            xhs_group_row(XHS_GROUP2, OTHER, 2, [XHS_BUYER], [XHS_ITEM2])]
+    views = [rule([f"--group-id={XHS_GROUP2}"], xhs_group_view(XHS_GROUP2, OTHER, 2, [XHS_ITEM2])),
+             rule([f"--group-id={XHS_GROUP}"], xhs_group_view(XHS_GROUP, MINE, 2, [XHS_ITEM]))]
+    node.rules(found(groups=rows, group_views=views, dry=item_add([XHS_ITEM2])))
+    block = preview(cfg)
+    assert block["verdict"] == "blocked" and not argvs(node, "tools/dry-execute.mjs")
+    said = texts(block)
+    assert "点名的「测试小众药盒帽 手工蝴蝶结」已经在她的另一个定向计划「她的另一个计划」里了：不往「她的计划 1款」里再加一遍" in said, said
+
+
+def test_the_lacking_style_goes_to_her_own_plan_that_holds_the_most(node, cfg):
+    """Several plans of hers alone, none holding them all: the one holding the most of the styles gets the lacking ones
+    (a plan she shares, with more of them, is never the one)."""
+    rows = [xhs_group_row(XHS_GROUP2, OTHER, 2, [XHS_BUYER], [XHS_ITEM3]),
+            xhs_group_row(XHS_GROUP, MINE, 2, [XHS_BUYER], [XHS_ITEM])]
+    views = [rule([f"--group-id={XHS_GROUP2}"], xhs_group_view(XHS_GROUP2, OTHER, 2, [XHS_ITEM3])),
+             rule([f"--group-id={XHS_GROUP}"], xhs_group_view(XHS_GROUP, MINE, 2, [XHS_ITEM]))]
+    node.rules(found(groups=rows, group_views=views, dry=item_add([XHS_ITEM2])))
+    block = preview(cfg)
+    assert block["verdict"] == "ready", block
+    assert block["run"]["group_id"] == XHS_GROUP and block["run"]["add"] == [{"item_id": XHS_ITEM2, "rate": "25"}]
+    (dry,) = argvs(node, "tools/dry-execute.mjs")
+    assert f"--group-id={XHS_GROUP}" in dry
 
 
 def test_a_style_kept_for_another_creator_is_blocked_before_her_buyer(node):
@@ -363,6 +419,24 @@ def test_a_plan_changed_since_the_preview_is_never_written(node, cfg, tmp_path, 
     out = execute(cfg, tmp_path)
     assert out["outcome"] == "NOT_RUN" and words in " ".join(out["problems"]), out["problems"]
     assert not argvs(node, "--execute") and not out["steps"][-1].get("execute")
+
+
+def test_the_execution_never_adds_into_a_plan_shared_since_or_a_style_placed_in_another_plan(node, cfg, tmp_path):
+    """Review of 8f453df #1 and #5 at the recheck before the write: her plan now designates another buyer too, or the
+    style to add sits in another running plan of hers now: NOT_RUN, nothing written."""
+    node.rules(added(buyers=(XHS_BUYER, OTHER_BUYER)))
+    out = execute(cfg, tmp_path)
+    assert out["outcome"] == "NOT_RUN" and not argvs(node, "--execute")
+    assert "没有执行：" + platforms.SHARED_PLAN.format(name=MINE) + "（平台没有动）" in out["problems"]
+    rows = xhs_groups(xhs_group_row(XHS_GROUP, MINE, 2, [XHS_BUYER], [XHS_ITEM]),
+                      xhs_group_row(XHS_GROUP2, OTHER, 2, [XHS_BUYER], [XHS_ITEM2]))
+    node.rules([rule(["direct-plan", "--action=item-add"], item_add([XHS_ITEM2], "VERIFIED_SUCCESS"), execute=True),
+                rule([f"--group-id={XHS_GROUP2}"], xhs_group_view(XHS_GROUP2, OTHER, 2, [XHS_ITEM2])),
+                rule([f"--group-id={XHS_GROUP}"], xhs_group_view(XHS_GROUP, MINE, 2, [XHS_ITEM])),
+                rule(["direct-plans", "--all", "--raw"], rows)])
+    out = execute(cfg, tmp_path, key="8" * 32)
+    assert out["outcome"] == "NOT_RUN" and not argvs(node, "--execute")
+    assert f"没有执行：要加的 1 款现在已经在她的另一个定向计划「{OTHER}」里了，没有再加；点「重新预览」" in out["problems"]
 
 
 def test_an_add_not_read_back_in_the_plan_is_not_a_success(node, cfg, tmp_path):
@@ -662,3 +736,74 @@ def test_an_add_whose_code_was_not_read_says_which_plan_and_never_twice(bot):  #
     assert plan_writes(red["platform"]) == {"plan"} and not reads_only(red["platform"])
     code_only = {"action": platforms.check_action(ASK), "preview": {"run": {"steps": ["code"]}}}
     assert reads_only(code_only) and plan_writes(code_only) == set()
+
+
+# ── a named add after an earlier 口令 of hers (review of 8f453df #2) ─────────────────────────────────────
+
+def _earlier(bot, items, verified=True):  # noqa: F811
+    """An earlier 口令 of hers (the samples shape: a new plan of ``items``), approved and verified, or still running."""
+    from test_prm_xhs_plan import ASK as SAMPLES
+    run = {"steps": ["create", "code"], "buyer_id": XHS_BUYER, "name": "测试买手 1款 定向25%",
+           "items": [{"item_id": i, "rate": "25"} for i in items]}
+    first = drafted(bot, preview=block(SAMPLES, run=run), reply=REPLY)
+    job = approve(bot, first)
+    if verified:
+        mac_runs(bot, job, record(invite_code=XHS_INVITE, item_count=str(len(items)), group_id=XHS_GROUP,
+                                  plan_name=MINE))
+    else:
+        assert bot.relay.next_job(0, ("prm",))["id"] == job["id"]      # (the Mac has it, running)
+    return bot.prm.store.packet(first["id"])
+
+
+def test_a_named_add_of_other_products_than_an_earlier_verified_口令_is_approved(bot):  # noqa: F811
+    """The main case: her plan made from her samples (verified), later a style she bought herself added to it: the
+    earlier 口令 put other products in, so nothing of these is opened twice."""
+    from src.prm.service import platform_state
+    first = _earlier(bot, [XHS_ITEM])
+    assert platform_state(first) == "verified"
+    second = drafted(bot, preview=named_block(), reply=REPLY)          # (adds XHS_ITEM2 only)
+    out = bot.prm.decide(second["id"], "execute")
+    assert out["ok"], out
+
+
+def test_a_named_add_of_a_product_an_earlier_verified_口令_put_in_is_refused_with_its_tail(bot):  # noqa: F811
+    first = _earlier(bot, [XHS_ITEM2])
+    second = drafted(bot, preview=named_block(), reply=REPLY)
+    out = bot.prm.decide(second["id"], "execute")
+    assert not out["ok"]
+    assert out["error"].startswith(f"达人 {XHS_NO} 的口令（点名的款：商品尾号 {XHS_ITEM2[-4:]}）：商品尾号 {XHS_ITEM2[-4:]} "
+                                   f"已经在 #{first['id']}（"), out
+    assert "放进她的定向计划了，平台上核验成功，不能再放一次" in out["error"] and "商品  给" not in out["error"]
+
+
+def test_a_named_add_while_an_earlier_口令_runs_waits_whatever_its_products(bot):  # noqa: F811
+    first = _earlier(bot, [XHS_ITEM], verified=False)
+    second = drafted(bot, preview=named_block(), reply=REPLY)
+    out = bot.prm.decide(second["id"], "execute")
+    assert not out["ok"] and f"正在执行（#{first['id']}" in out["error"], out
+
+
+def test_the_samples_shapes_refusal_names_no_empty_product(bot):  # noqa: F811
+    """(Its rule as before: a verified 口令 of hers stops a new plan; the text no more says 「商品  给达人」.)"""
+    from test_prm_xhs_plan import ASK as SAMPLES
+    _earlier(bot, [XHS_ITEM])
+    run = {"steps": ["create", "code"], "buyer_id": XHS_BUYER, "name": "测试买手 1款 定向25%",
+           "items": [{"item_id": XHS_ITEM3, "rate": "25"}]}
+    second = drafted(bot, preview=block(SAMPLES, run=run), reply=REPLY)
+    out = bot.prm.decide(second["id"], "execute")
+    assert not out["ok"] and out["error"].startswith(f"达人 {XHS_NO} 的「小红书 · 定向计划（给达人专属佣金）」已经在 #"), out
+
+
+# ── 建链接: what routes to 小红书 (review of 8f453df #6) ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("refs", ["02", "3000000000000000101", f"{CODE_A} 05"],
+                         ids=["huopan", "dy-item", "code-and-huopan"])
+def test_a_huopan_number_or_a_douyin_item_without_the_platform_word_is_douyins_as_before(desk, refs):
+    """Her 抖音 UID unknown, her 小红书号 known: only codes are taken as a 小红书 口令's styles; a 货盘序号 or a 抖店商品 ID
+    (with codes or not) goes the 抖音 way it went before 8f453df (her UID asked for), never to 小红书's refusal."""
+    from test_prm_link_cmd import WHO, note, step_jobs
+    from src.prm import link_cmd as lc
+    note(desk, f"小红书号 {XHS_NO}")
+    answer = desk.admin(f"建链接 小美 {refs}")
+    assert answer.startswith(f"{WHO}：不知道她的抖音 UID（开专属佣金、绑专属链接要它），没起草") and lc.XHS_REFS_TEXT not in answer
+    assert step_jobs(desk) == []

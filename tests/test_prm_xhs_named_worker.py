@@ -24,8 +24,8 @@ from test_prm_draft_context_worker import CLOSE, CODE_A, CODE_B, CODE_C, HOW, SU
 from test_prm_plan_on_worker import HEAD, plan
 
 from platform_fakes import (
-    DRY_STDERR, XHS_BUYER, XHS_GROUP, XHS_INVITE, XHS_ITEM, XHS_ITEM2, XHS_NO, rule, xhs_buyers, xhs_catalog,
-    xhs_group_view, xhs_groups, xhs_plan_made,
+    DRY_STDERR, XHS_BUYER, XHS_GROUP, XHS_INVITE, XHS_ITEM, XHS_ITEM2, XHS_NO, XHS_SKU, XHS_SKU2, rule, xhs_buyers,
+    xhs_catalog, xhs_group_view, xhs_groups, xhs_plan_made,
 )
 from src.prm import platforms
 
@@ -257,6 +257,88 @@ def test_a_code_she_typed_needs_no_photo_and_stays_so_in_a_new_preview(worker, b
     assert worker.typed_styles([CODE_C, "A7269901009A-M"], "（图里的字：A7269901009A-M）买了") == []   # (a picture's words)
 
 
+# ── what counts as typed (review of 8f453df #3): her own (her side's) typing only, a whole code ─────────────────────
+
+ITEMS = {STYLE: XHS_ITEM, CODE_C: XHS_ITEM2}
+AT = "[12-03 10:05] "
+
+
+@pytest.mark.parametrize("text", [
+    f"{AT}[图片]（图里的字：{CODE_C}）",
+    f"{AT}这款\n（聊天记录里第 2 条的图，图里的字：{CODE_C}）",
+    f"{AT}[图片]（图里的字：价格）{CODE_C}）",
+    f"{AT}要这款（图里的字：款号）{CODE_C} 现货）",
+    f"{AT}[链接] 测试商品 （卡片上的字：{CODE_C}）",
+    f"{AT}测试商品卡片（卡片上的运单号：没读到）（卡片上的字：{CODE_C}）",
+    f"{AT}好的\n（她引用了我方的话：{CODE_C} 这款有现货）",
+    f"{AT}好的\n（她那边的人引用了我方的话：{CODE_C}）",
+    f"{AT}〔老板交代〕@测试号 给她开 {CODE_C} 的口令",
+    f"{AT}〔老板交代〕〔她那边的人〕{CODE_C}",
+    f"{AT}〔老板交代〕给她开口令\n{CODE_C}",
+    f"{AT}〔老板私聊交代〕{CODE_C}",
+    f"{AT}[聊天记录：测试和她的聊天记录] 她：{CODE_C} 这款",
+    f"{AT}[聊天记录]（老板私聊转给我们的） 她：{CODE_C}",
+    f"{AT}[语音] {CODE_C}",
+    f"{CODE_C} 这款（没有她的那一行）",
+    f"{AT}要 {STYLE}2A-F",
+    f"{AT}要 {STYLE}9Z-F 这款",
+], ids=["picture-words", "record-picture", "picture-words-with-paren", "her-line-then-words-with-paren", "card",
+        "card-without-bracket", "quote", "her-side-quote", "boss-ask", "boss-ask-her-side", "boss-ask-next-line",
+        "boss-dm", "record", "premise-record", "voice", "no-stamp", "prefix-of-another-product", "prefix-of-nothing"])
+def test_only_her_own_typing_of_a_whole_code_counts_as_typed(worker, text):  # noqa: F811
+    """Never the bot's notes (a picture's, a record picture's, a card's words, even with 「）」 inside), what she quotes,
+    a boss's line (an @, his private word, the rest of his message), a forwarded record, voice, a line that is not a
+    message of hers; never a style that is only the start of a longer code she typed (another product's, or none)."""
+    cat = named_catalog()
+    cat["platforms"]["xhs"]["items"][2]["skus"][0]["code"] = f"{STYLE}2A-F"     # (another product's code starts so)
+    assert worker.typed_styles([STYLE, CODE_C], text, ITEMS, cat) == []
+
+
+@pytest.mark.parametrize("text, styles", [
+    (f"{AT}{CODE_C.lower()} 这款我买了，给个口令", [CODE_C]),
+    (f"{AT}〔她那边的人〕要 {CODE_C}", [CODE_C]),
+    (f"{AT}我买了这两款\n{CODE_C}", [CODE_C]),
+    (f"{AT}这款 {CODE_A}", [STYLE]),
+    (f"{AT}" + "".join(chr(ord(c) + 0xFEE0) for c in CODE_C), [CODE_C]),
+    (f"{AT}{CODE_C} 这款（图里的字：{CODE_A}）", [CODE_C]),
+], ids=["lower-case", "her-side", "her-next-line", "sku-of-the-styles-product", "full-width", "words-before-a-note"])
+def test_her_typing_of_a_code_of_the_styles_product_counts(worker, text, styles):  # noqa: F811
+    assert worker.typed_styles([STYLE, CODE_C], text, ITEMS, named_catalog()) == styles
+    assert worker.HER_SIDE_MARK == "〔她那边的人〕"
+
+
+# ── a style the photo check cannot take up is held (review of 8f453df #4) ────────────────────────────────────────
+
+def test_a_ready_named_preview_without_its_products_for_the_photo_check_is_held(worker, tmp_path):  # noqa: F811
+    ctx = worker.draft_context.Context("", {}, {"photos": []}, {})
+    ready = {"action": platforms.check_action(named(STYLE)), "verdict": "ready", "facts": [], "problems": []}
+    out, files, _ = worker.named_gate({}, tmp_path, ready, ctx, None, 9)
+    assert out["verdict"] == "blocked" and files == []
+    assert out["problems"] == [worker.NAMED_UNRESOLVED.format(style=STYLE)]
+    stopped = {**ready, "verdict": "blocked", "problems": ["编码 … 在商品目录里找不到"]}          # (it said why already)
+    assert worker.named_gate({}, tmp_path, stopped, ctx, None, 9)[0]["problems"] == stopped["problems"]
+    no_sku = {**ready, platforms.NAMED_ITEMS: {STYLE: {"item": XHS_ITEM, "skus": [["", CODE_A]]}}}
+    out, _, _ = worker.named_gate({}, tmp_path, no_sku, ctx, None, 9)
+    assert out["verdict"] == "blocked" and out["problems"] == [worker.NAMED_UNRESOLVED.format(style=STYLE)]
+    assert platforms.NAMED_ITEMS not in out
+
+
+def test_one_style_checked_by_photo_and_one_without_a_sku_to_check_holds_the_whole_preview(worker, bot, nmac):  # noqa
+    cat = named_catalog()
+    cat["platforms"]["xhs"]["items"][1]["skus"][0]["id"] = ""               # (CODE_C's SKU: no id to check it by)
+    (nmac.workspace / "kb" / "products.json").write_text(json.dumps(cat, ensure_ascii=False), encoding="utf-8")
+    nmac.hats.answers(match={"图片-1.jpg": SURE})
+    nmac.claude.answers(intent="要口令", message_kind="money", reply_draft=REPLY, platform_action=named(STYLE, CODE_C),
+                        slots={}, stage_proposal="", reason="她的图")
+    rules(nmac.node, items=(XHS_ITEM, XHS_ITEM2))
+    asking(bot, nmac)
+    run_one(worker, bot, nmac.settings)
+    preview = the_packet(bot)["platform"]["preview"]
+    assert preview["verdict"] == "blocked", preview
+    assert worker.NAMED_UNRESOLVED.format(style=CODE_C) in preview["problems"]
+    assert f"{STYLE}：按她发的图核（编码 {CODE_A}，见「对图」）" in [f["value"] for f in preview["facts"]]
+
+
 def test_without_the_photo_check_only_a_typed_style_goes(worker, bot, nmac):  # noqa: F811
     bot.prm._draft_context = False                        # (PRM_DRAFT_CONTEXT off: nothing can be matched by photo)
     asking(bot, nmac)
@@ -333,10 +415,15 @@ def test_the_named_check_runs_on_the_macs_own_python(tmp_path):
         "w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)\n"
         f"cat = json.load(open({str(cat)!a}, encoding='utf-8'))\n"
         f"ctx = w.draft_context.Context('', {{}}, {{'photos': []}}, {{}}, confirmed=[{CODE_B!a}])\n"
-        f"action, codes = w.draft_context.named_order([{STYLE!a}, {CODE_C!a}], cat, ctx)\n"
+        f"resolved = {{{STYLE!a}: ({XHS_ITEM!a}, [({XHS_SKU!a}, {CODE_A!a}), "
+        f"('64f1a2b3c4d5e6f7a8b9c0d3', {CODE_B!a})]), {CODE_C!a}: ({XHS_ITEM2!a}, [({XHS_SKU2!a}, {CODE_C!a})])}}\n"
+        "action, codes = w.draft_context.named_order(resolved, ctx)\n"
         f"assert codes == {{{STYLE!a}: {CODE_B!a}, {CODE_C!a}: {CODE_C!a}}}, codes\n"
         "assert action['shop'] == 'xhs' and len(action['items']) == 2\n"
-        f"assert w.typed_styles([{STYLE!a}], '\\u8fd9\\u6b3e ' + {CODE_A.lower()!a}) == [{STYLE!a}]\n"
+        f"said = '[12-03 10:05] \\u8fd9\\u6b3e ' + {CODE_A.lower()!a}\n"
+        f"assert w.typed_styles([{STYLE!a}], said, {{{STYLE!a}: {XHS_ITEM!a}}}, cat) == [{STYLE!a}]\n"
+        f"assert w.typed_styles([{STYLE!a}], said) == []\n"
+        f"assert w.typed_styles([{STYLE!a}], '[12-03 10:05] ' + {STYLE!a} + '9Z-F') == []\n"
         f"shaped, _ = w.plan_stage.draft_plan({ {'plan': plan(CODE)} !a})\n"
         "assert w.plan_stage.IN_CODE_NAMED.format(what='x')[:5] in w.plan_stage.draft_block(shaped, named=True)\n"
         "assert w.prm_schema(named=True)['properties']['platform_action'] is w.platforms.NAMED_ACTION_SCHEMA\n"

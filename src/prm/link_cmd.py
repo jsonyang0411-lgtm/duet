@@ -445,7 +445,9 @@ class LinkCommand:
             return self._no("refs", TOO_MANY_TEXT)
         note = str(deal.get("draft_note") or "")
         read = read_note(note)
-        platform, problem = self._platform(next(iter(said), ""), bool(products), deal, party, note, read)
+        # (review of 8f453df #6: only codes may be a 小红书 口令's styles; a 货盘序号 or a 抖店商品 ID is 抖店's, as before)
+        codes = bool(products) and all(w[0] == "code" for w in products)
+        platform, problem = self._platform(next(iter(said), ""), bool(products), deal, party, note, read, codes=codes)
         if problem:
             return self._no("account", problem)
         if platform == "dy":
@@ -624,14 +626,16 @@ class LinkCommand:
             break
         return made
 
-    def _platform(self, said: str, typed: bool, deal: dict, party: dict, note: str, read: dict) -> tuple:
-        """``(platform, problem)``: the one typed; else 抖音 when codes were typed or the note names products and her UID is
-        known (codes are 抖店 products); else her newest sample order's shop; else the one account of hers the bot knows
-        (two: asked); ``problem`` the line that says what is missing ("" when nothing is)."""
+    def _platform(self, said: str, typed: bool, deal: dict, party: dict, note: str, read: dict,
+                  codes: bool = False) -> tuple:
+        """``(platform, problem)``: the one typed; else 抖音 when products were typed or the note names products and her
+        UID is known (codes are 抖店 products); else her newest sample order's shop; else the one account of hers the bot
+        knows (two: asked); ``problem`` the line that says what is missing ("" when nothing is).  ``codes``: what was
+        typed is codes only (2026-12-03: with her 抖音 UID unknown and her 小红书号 known, the 口令 of those styles; a
+        货盘序号 or a 抖店商品 ID among them: 抖音, as before)."""
         uid, _ = self._uid(deal, party, note)
         xhs, _ = self._xhs_no(deal, party, note)
-        # (codes typed, her 抖音 UID unknown and her 小红书号 known: the 口令 of those styles, 2026-12-03)
-        platform = said or ("dy" if (typed and (uid or not xhs)) or (read["refs"] and uid) else "")
+        platform = said or ("dy" if (typed and (uid or not xhs or not codes)) or (read["refs"] and uid) else "")
         if not platform:
             newest = self._newest_order(deal)
             platform = (newest or {}).get("shop") or ""

@@ -9375,15 +9375,23 @@ class PrmService:
         if not mine:
             return "", []                        # (the 口令 of a plan she has, nothing to make: nothing is written)
         item, creators = action_target(action, data)
-        what = (f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」" if "plan" in mine
-                else f"达人 {action.get('creator_platform_id')} 计划里的直播价券（买手专属券）")
+        # (点名的款的口令, review of 8f453df #2: its products are its run's, not one item_id: it collides only with a draft
+        # that put one of them into a plan of hers, or one still running or not known; the text names them, never "")
+        named = platforms.plan_named(action)
+        products = plan_items_written(data) if named else None
+        creator = action.get("creator_platform_id")
+        what = (f"达人 {creator} 的口令（点名的款：商品尾号 {tails_text(products)}）" if named and "plan" in mine
+                else f"商品 {item} 给达人 {creator} 的「{platforms.label(name)}」" if "plan" in mine and item
+                else f"达人 {creator} 的「{platforms.label(name)}」" if "plan" in mine
+                else f"达人 {creator} 计划里的直播价券（买手专属券）")
         unsure = []
         for other in self._store.deal_packets(packet["deal_id"], tools=(name,),
                                               statuses=(EXECUTING, APPROVED, SENDING, SENT, FAILED)):
             theirs = other["platform"] or {}
             their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
             shared = mine & plan_writes(theirs)
-            if other["id"] == packet["id"] or their_item != item or not (creators & their_creators) or not shared:
+            if (other["id"] == packet["id"] or (their_item != item and not named) or not (creators & their_creators)
+                    or not shared):
                 continue
             state = platform_state(other)
             if state == "running":
@@ -9397,6 +9405,14 @@ class PrmService:
                 continue
             if state == "verified":
                 at = float(other.get("sent_at") or other.get("decided_at") or other["created_at"])
+                if named:
+                    put = plan_items_written(theirs)
+                    both = None if products is None or put is None else products & put
+                    if both is not None and not both:
+                        continue                 # (other products of hers, verified before: nothing of these twice)
+                    which = f"商品尾号 {tails_text(both)} 已经" if both else "这几款可能已经"      # (its products unknown)
+                    return (f"{what}：{which}在 #{other['id']}（{_date_text(at)}）放进她的定向计划了，平台上核验成功，"
+                            f"不能再放一次。{REOPEN_HINT}", [])
                 return f"{what}已经在 #{other['id']}（{_date_text(at)}）开过了，平台上核验成功，不能再开一次。{REOPEN_HINT}", []
             if state == "uncertain" and not _released(other, packet["id"]):
                 unsure.append(other)
@@ -13074,6 +13090,29 @@ def plan_writes(data: Optional[dict]) -> set:
     if "coupons" in steps and ((run.get("coupons") or {}).get("make")):
         out.add("coupons")
     return out
+
+
+def plan_items_written(data: Optional[dict]) -> Optional[set]:
+    """The 千帆 products a 口令 draft's approval puts into a plan of hers (``data`` the packet's ``platform``): a single
+    item's 口令 its ``item_id``; else its run's: a create's ``items``, an add's ``add`` (the named styles, 2026-12-03),
+    none for the 口令 of a plan she has.  None when it is not known (no run, no item)."""
+    action = (data or {}).get("action") or {}
+    if not platforms.system_items(action):
+        item = str(action.get("item_id") or "").strip()
+        return {item} if item else None
+    run = ((data or {}).get("preview") or {}).get("run") or {}
+    steps = list(run.get("steps") or [])
+    if not steps:
+        return None
+    key = {"create": "items", "add": "add"}.get(steps[0])
+    if key is None:
+        return set()
+    return {str(i["item_id"]) for i in run.get(key) or [] if isinstance(i, dict) and i.get("item_id")}
+
+
+def tails_text(items) -> str:
+    """Products by their ids' last four (「c0d1、c0e1」), 「（不知道）」 for none known."""
+    return "、".join(sorted(str(i)[-4:] for i in items)) if items else "（不知道）"
 
 
 def coupons_unsure(data: Optional[dict]) -> bool:
