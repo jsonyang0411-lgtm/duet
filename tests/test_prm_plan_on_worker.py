@@ -467,18 +467,25 @@ def test_the_rules_leave_questions_about_the_shop_to_the_knowledge_base_and_answ
 
 
 def test_the_rules_say_a_share_of_her_own_post_is_her_showing_it(worker):  # noqa: F811
-    """The brain's first evening on real messages (2026-12-02): the day after her 专属链接 were made a creator sent
-    the share text of her own 抖音 post and nothing else; the brain read 「没有明确说要办什么」, sure low, asked the
-    admin, and the draft was a holding line.  The wording that read it right three times out of three on the real
-    model (a short line of praise, sure high, nothing asked), kept a share WITH a request to the request, and kept
-    the eleven reconstructed cases right."""
+    """The brain's first evening on real messages (2026-12-02), the same creator twice.  (1) The day after her 专属链接
+    were sent she shared her own 抖音 post and nothing else: read 「没有明确说要办什么」, sure low, the admin asked.
+    (2) An hour on: another share, the hat's name alone (「别针冷帽」: which hat the post shows), then that the two
+    other hats look bad on her and she sends them back: read as wanting that hat's 专属链接 (already sent), 「建链接」
+    started; the owner answered the return by hand.  The wording that read both right three times out of three on the
+    real model, kept a share WITH a request to the request, and kept the eleven reconstructed cases right."""
     rules = worker.PLAN_RULES_FILE.read_text(encoding="utf-8")
     reply = rules.split("## 回她的话怎么写（reply）\n", 1)[1].split("\n## ", 1)[0]
-    assert ('- 她发来自己的作品（抖音、小红书的分享：「复制打开抖音，看看【她的作品】…」「发布了一篇小红书笔记…」，后面带一串口令和链接），\n'
-            '  别的什么都没说：是视频、笔记发出来了，给我们看一眼。不用办事，actions 不提，不用问管理员，sure 写 "high"；\n'
-            '  reply 回一句看到了、夸一句的短话（比如「老师视频看到了，拍得很好看～」）。分享里的那串口令、数字不是她的号，也不是单号。\n'
-            '  她分享的同时还说了别的（问有没有同款、要投流、要链接…）：那多半不是来交作业的，照她说的那件事办，\n'
-            '  reply 里不要写「视频看到了」「拍得很好看」这类夸视频的话。\n') in reply
+    assert ('- 她发来作品分享（抖音、小红书的：「复制打开抖音，看看【某某的作品】…」「发布了一篇小红书笔记…」，后面带一串口令和链接；\n'
+            '  那串口令、数字不是她的号，也不是单号）。先看这一轮她还说了别的没有：\n'
+            '  · 还说了别的（问有没有同款、要投流、要链接、说哪几款不合适要寄回…）：照她说的那件事办，分享只是背景，\n'
+            '    reply 里不要写「视频看到了」「拍得很好看」这类夸视频的话。\n'
+            '  · 整轮只有分享，最多再跟一个款名（「别针冷帽」）：是她自己的视频、笔记发出来了，给我们看一眼，款名是说拍的是哪一款，\n'
+            '    不是要链接、也不是要寄样。不用办事，actions 不提，不用问管理员，sure 写 "high"，'
+            'reply 回「老师视频看到了，拍得很好看～」这样一句短话。\n'
+            '- 聊天里我们已经把这款的专属链接发给她了（我们说过「专属链接建好了」、发过链接）：这款不再提 exclusive_link，\n'
+            '  她提到这款的名字也不是在要链接。\n'
+            '- 她说有几款不合适、不带了、要寄回（还没给运单号）：这是常规的事，不用问管理员，sure 写 "high"，actions 不提\n'
+            '  （return_order 等她发来寄回的运单号再提）；reply 写空字符串，起草的人会照知识库把寄回的地址和办法告诉她。\n') in reply
 
 
 def test_the_deciding_prompt_gives_the_new_rules_what_they_need(worker):  # noqa: F811
