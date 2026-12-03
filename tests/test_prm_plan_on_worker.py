@@ -428,7 +428,8 @@ def test_the_rules_file_has_the_five_rules_each_with_its_case(worker):  # noqa: 
     assert ('- 老板或我们在聊天里答应过要发的东西还没发（「稍后我们把货盘表发到这个群里」「货盘等下发您」，情况里货盘没发过）：\n'
             '  这是我们欠她那边的。她那边只回了「好的」「好的哦」也要办：提 send_assets 发货盘，reply 写一句把货盘发过去的短话\n'
             '  （比如「老师，这是我们的货盘，您看看有没有喜欢的款～」），不要因为她只说了「好的」就什么都不做。\n') in section
-    assert section.count("（出过的事：") == 7
+    # (2026-12-03: one more, the 口令 of the styles she bought herself: tests/test_prm_xhs_named_worker.py pins it)
+    assert section.count("（出过的事：") == 8
     assert "一位机构运营" in section and "一位达人" in section
     assert "什么都不执行" in rules and "PRM_PLAN=on" in rules
 

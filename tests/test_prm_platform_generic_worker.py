@@ -193,9 +193,9 @@ def test_the_bot_refuses_a_cli_run_with_its_switch_off(tmp_path):
         off.relay.stop()
 
 
-# ── off = unchanged: the 93c4bc0 worker and platforms, from git ─────────────────────────────────────────────────────
+# ── off = unchanged: the worker and platforms before 万能工具 (b155ecf = 93c4bc0 + 点名的款的口令), from git ─────────────────────────────────────────────────────
 
-BASE = "93c4bc0"
+BASE = "b155ecf"                  # (93c4bc0 until the merge with xhs-named, 2026-12-03)
 
 
 def old_tree(tmp_path):

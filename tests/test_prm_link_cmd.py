@@ -592,7 +592,8 @@ def test_an_order_products_draft_of_another_product_is_flagged(desk):
 
 def test_her_xhs_plan_is_asked_for_and_its_code_goes_to_her_after_执行(desk):
     note(desk, f"小红书号 {XHS_NO}，{CODE1} 也要")
-    assert desk.admin(f"建链接 小美 小红书 {CODE1}") == f"{WHO}：{lc.XHS_CODES_TEXT}"
+    # (2026-12-03: codes typed name the 口令's styles now, tests/test_prm_xhs_named.py; a 【前缀】 is still none of 小红书's)
+    assert desk.admin("建链接 小美 小红书 【小美专属】") == f"{WHO}：{lc.XHS_REFS_TEXT}"
     assert step_jobs(desk) == []
     answer = desk.admin("建链接 小美")
     assert answer == (f"{WHO}：准备小红书口令计划（小红书号 …{XHS_NO[-4:]}）：按「她最近的寄样单」（聚水潭里她发出去过的全部款，"

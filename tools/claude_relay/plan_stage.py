@@ -548,6 +548,9 @@ OUT_LINK = "专属佣金和专属链接（{what}）：机器人照「建链接�
 OUT_FIND = "找她的{which}：机器人在聚水潭里找，找到了先问运营"
 IN_SAMPLE = "寄样单（{what}）：商品、颜色、数量和收件信息都确认了才填 jst.sample_order，没齐就在回复里问缺的那一样"
 IN_CODE = "小红书口令（{what}）：填 xhs.direct_plan（照平台动作里「她要口令」的写法）"
+# ... when the job may name the 口令's styles (the worker's ``named_ok``, 2026-12-03: either shape of xhs.direct_plan)
+IN_CODE_NAMED = ("小红书口令（{what}）：填 xhs.direct_plan：要的是她寄样拿到的款，照平台动作里「她要口令」的写法；"
+                 "要的是她自己买的、她图上的或她打出编码的那几款，照「点名的款的口令」那一段的写法")
 IN_RETURN = "退样单（{what}）：填 jst.return_order"
 IN_HUOPAN = "货盘：照 kb/ 的「货盘」那一节，把货盘图写进 attachments_to_send"
 IN_CARDS = "直播手卡：填 handcards（照【直播手卡】那一段）"
@@ -710,12 +713,12 @@ def _outside_words(action: dict) -> str:
     return OUT_FIND.format(which=FIND_WHICH.get(action["args"].get("platform", ""), "平台号"))
 
 
-def _inside_words(action: dict, cards: bool) -> str:
+def _inside_words(action: dict, cards: bool, named: bool = False) -> str:
     tool = action["tool"]
     if tool == "sample_order":
         return IN_SAMPLE.format(what=_what(action))
     if tool == "xhs_code":
-        return IN_CODE.format(what=_what(action))
+        return (IN_CODE_NAMED if named else IN_CODE).format(what=_what(action))
     if tool == "return_order":
         return IN_RETURN.format(what=_what(action))
     if tool == GENERIC_TOOL:
@@ -730,13 +733,14 @@ def _inside_words(action: dict, cards: bool) -> str:
     return IN_ASSETS
 
 
-def draft_block(plan: dict, tasks_on: bool = False, cards: bool = False) -> str:
+def draft_block(plan: dict, tasks_on: bool = False, cards: bool = False, named: bool = False) -> str:
     """The draft prompt's ONE block of the plan (``draft_plan``'s): what she is asking for (``read``), the plan's own
     reply as a reference, what the bot starts by itself (each tool in plain Chinese), what this draft carries, and what
     it must and must not do (``layout``): a sample order a short acknowledgement and never the 货盘 (with ``tasks_on``
     no jst.sample_order); a 口令 / 退样单 / 货盘 / 手卡 / 选款链接 of the plan exactly that; nothing the plan does not
     name, started or promised; ``ask_admin`` or ``sure`` low a short holding reply only.  ``cards``: this job offers
-    直播手卡 (its 【直播手卡】 rule)."""
+    直播手卡 (its 【直播手卡】 rule).  ``named`` (2026-12-03, the worker's ``named_ok``): the job may name a 口令's styles:
+    its 口令 line says both shapes (IN_CODE_NAMED); without it, as before."""
     shape = layout(plan, tasks_on)
     out = [BLOCK_HEAD, BLOCK_READ.format(read=_plain(plan["read"], READ_CHARS))]
     reply = _plain(plan["reply"], REPLY_CHARS)
@@ -749,7 +753,7 @@ def draft_block(plan: dict, tasks_on: bool = False, cards: bool = False) -> str:
     else:
         out.append(BLOCK_NOTHING)
     if shape["inside"]:
-        out.append(BLOCK_CARRY.format(items="；".join(_inside_words(a, cards) for a in shape["inside"])))
+        out.append(BLOCK_CARRY.format(items="；".join(_inside_words(a, cards, named) for a in shape["inside"])))
     out.append(BLOCK_RULES)
     if shape["hold"]:
         out.append("- " + RULE_HOLD.format(why=shape["hold"]))
@@ -779,7 +783,8 @@ def is_huopan(rel) -> bool:
 def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False) -> tuple:
     """The model's draft held to the plan in code, after it answered and before anything is uploaded, made or
     previewed: ``(cards, reason, done)``.  ``draft`` is changed in place: a platform action the plan does not allow
-    (``layout``'s ``actions``) is taken out; files of a kind it does not allow (the 货盘's) are taken out of
+    (``layout``'s ``actions``, by name: xhs_code allows xhs.direct_plan in either shape, her samples' or the named
+    styles', 2026-12-03) is taken out; files of a kind it does not allow (the 货盘's) are taken out of
     ``attachments_to_send`` (a holding reply: every file); ``cards`` (the draft's 直播手卡 request) comes back None when
     the plan does not allow them; the draft's ``task`` vote for a sample order the plan does not want goes (silently).
     A tool the plan requires and the draft lacks (a 口令, a 退样单, the 货盘 / 手卡 / 选款链接 it names) is flagged, never

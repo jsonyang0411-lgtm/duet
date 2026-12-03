@@ -1436,7 +1436,7 @@ def platform_out(p: dict) -> Optional[dict]:
     name = (action or {}).get("action") or p.get("tool")
     return {
         "name": name, "label": platforms.label(name), "platform": (platforms.ACTIONS.get(name) or {}).get("platform"),
-        "effect": (platforms.ACTIONS.get(name) or {}).get("effect", ""),
+        "effect": platforms.effect_of(action if platforms.plan_named(action) else name),
         "caveat": (platforms.ACTIONS.get(name) or {}).get("caveat", ""),
         "makes_link": bool((platforms.ACTIONS.get(name) or {}).get("link")),
         "placeholders": [{"name": k, "label": platforms.PLACEHOLDER_LABELS.get(k, k)}
@@ -1570,7 +1570,9 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
         platform = platform_out(p)
         held: list = []
         by_site = site_picked(p)                       # 选款网站的单: no photo check (``_approve_execute`` skips the same)
-        if photo_check and not by_site and p.get("tool") == "jst.sample_order" and p["status"] == PENDING:
+        # (a 口令 of named styles too, 2026-12-03: its styles from her pictures are held the same way)
+        named = draft_context.photo_checked((p.get("platform") or {}).get("action")) and p.get("tool") != SAMPLE_TOOL
+        if photo_check and not by_site and (p.get("tool") == "jst.sample_order" or named) and p["status"] == PENDING:
             # PRM_DRAFT_CONTEXT: the hats its last preview held for photos (「对过图了，用 <编码>」) or let go only by a
             # confirmation (「撤销」); one taken back holds the draft until a new preview
             held = draft_context.held_out(p, confirmed_of(p["deal_id"]))
@@ -1582,7 +1584,7 @@ def snapshot(store: PrmStore, *, running: bool, extra: Optional[dict] = None, li
                 and platform["can_execute"] and draft_context.sheets_gone(p)):
             # its 对图单 gone from this PC: off, why, as ``_approve_execute`` refuses it (final check 2026-11-10 B)
             platform = {**platform, "can_execute": False, "problems": [*platform["problems"], draft_context.SHEET_GONE]}
-        if (p.get("tool") == "jst.sample_order" and not by_site and p["status"] == PENDING and platform
+        if ((p.get("tool") == "jst.sample_order" or named) and not by_site and p["status"] == PENDING and platform
                 and platform["can_execute"]):
             # a hat its last preview held that nobody confirmed since: off, why, the switch on or off, as
             # ``_approve_execute`` refuses it (review 2026-11-10 A-L4; 合并 fix1110-s: the switch off too)
@@ -2028,6 +2030,10 @@ class PrmService:
         # draft, her waybill registered nowhere)
         if isinstance(features, list) and platforms.RETURN_FEATURE not in features:
             features.append(platforms.RETURN_FEATURE)
+        # ... and the 口令 of named styles (2026-12-03, ``items_from`` "named": ``styles``, the run's ``add``; an older bot
+        # would refuse the action and keep the reply with {口令} as a plain draft)
+        if isinstance(features, list) and platforms.PLAN_NAMED_FEATURE not in features:
+            features.append(platforms.PLAN_NAMED_FEATURE)
         # ... and that it keeps a draft the Mac marks ``hold`` waiting for a person (GET /relay/health ``"hold": true``,
         # result.HOLD_HEALTH_KEY: a picture job the 备用起草模型 drafted; a newer Mac makes no such draft at night for
         # an older bot)
@@ -3866,6 +3872,8 @@ class PrmService:
                     packet_meta[k] = list(codes)
             if draft.photo_held and draft.photo_hats is not None and draft.platform is not None:
                 packet_meta[draft_context.PHOTO_HATS] = list(draft.photo_hats)
+        if draft.named_vouched and draft.platform is not None:
+            packet_meta[draft_context.NAMED_VOUCHED] = list(draft.named_vouched)
         tool, platform = MESSAGE_TOOL, None
         if draft.platform is not None:
             action = draft.platform.get("action")
@@ -7060,6 +7068,9 @@ class PrmService:
             if draft.photo_held and draft.photo_hats is not None and draft.platform is not None:
                 # where an operator sees each held hat, as the Mac's data (微信里「对过图」 numbers them by it)
                 packet_meta[draft_context.PHOTO_HATS] = list(draft.photo_hats)
+        if draft.named_vouched and draft.platform is not None:
+            # (a named 口令: the styles a person typed, for its new previews: 2026-12-03)
+            packet_meta[draft_context.NAMED_VOUCHED] = list(draft.named_vouched)
         tool, platform = MESSAGE_TOOL, None
         if draft.platform is not None:
             action = draft.platform.get("action")
@@ -7132,7 +7143,7 @@ class PrmService:
             self._owe_step(deal, f"#{job['id']} {step_word(meta)}这一步的草稿没进待审批", str(meta["system_note"]),
                            step.get("packet"), bool(step.get("delivered")), now, item=step.get("item") or "",
                            action=step.get("action") or "", prefix=step.get("prefix") or "", uid=step.get("uid") or "",
-                           tries=int(step.get("tries") or 0))
+                           tries=int(step.get("tries") or 0), styles=step.get("styles") or ())
         elif lane == LANE_SYSTEM and state == SUPERSEDED:
             attention.append(f"#{job['id']} {step_word(meta)}这一步的草稿没进待审批（又有了新的一步），请运营核对")
         if short:
@@ -7896,7 +7907,9 @@ class PrmService:
             return {"ok": False, "error": "没有找到这张合作单"}
         if packet is None or packet["deal_id"] != deal["id"]:
             return {"ok": False, "error": "没有找到这份草稿"}
-        if packet.get("tool") != "jst.sample_order":
+        # (a sample order; and a 口令 of named styles, 2026-12-03: a style from her picture is held the same way)
+        if packet.get("tool") != "jst.sample_order" and not draft_context.photo_checked(
+                (packet.get("platform") or {}).get("action")):
             return {"ok": False, "error": "这份草稿不是寄样单"}
         if packet["status"] != PENDING:
             return {"ok": False, "error": "这份草稿已经处理过了"}
@@ -8507,7 +8520,8 @@ class PrmService:
                            step.get("packet"), bool(step.get("delivered")), now, item=str(step.get("item") or ""),
                            action=str(step.get("action") or ""), prefix=str(step.get("prefix") or ""),
                            uid=str(step.get("uid") or ""), retry_at=now + STEP_RETRY_SEC, tries=tries,
-                           why=f"Mac 问不到 Windows 上的机器人（网络不通？），{STEP_RETRY_SEC // 60} 分钟后系统再派一次")
+                           why=f"Mac 问不到 Windows 上的机器人（网络不通？），{STEP_RETRY_SEC // 60} 分钟后系统再派一次",
+                           styles=step.get("styles") or ())
         logger.warning("PRM: job #%d: the Mac could not ask the bot what it knows; the step is %s", job["id"],
                        "given up on" if tries > STEP_UNASKED_TRIES else "asked again later")
         self._chain_refresh(deal["id"], now)
@@ -9258,7 +9272,7 @@ class PrmService:
             # its 对图单 is not on this PC any more: nobody can look at it now (final check 2026-11-10 B)
             return {"ok": False, "error": draft_context.SHEET_GONE}
         held = (draft_context.held_unconfirmed(packet, self._confirmed_codes(packet["deal_id"]))
-                if action.get("action") == SAMPLE_TOOL and not by_site else [])
+                if draft_context.photo_checked(action) and not by_site else [])     # (a named 口令's styles too)
         if held:
             # its last preview held a hat for photos nobody confirmed since: never run, whatever the verdict says (review
             # 2026-11-10 A-L4: a second line, the switch on or off; a ready preview holds none)
@@ -9402,11 +9416,18 @@ class PrmService:
         if not mine:
             return "", []                        # (the 口令 of a plan she has, nothing to make: nothing is written)
         item, creators = action_target(action, data)
+        # (点名的款的口令, review of 8f453df #2: its products are its run's, not one item_id: it collides only with a draft
+        # that put one of them into a plan of hers, or one still running or not known; the text names them, never "")
+        named = name != generic_.CLI_RUN and platforms.plan_named(action)
+        products = plan_items_written(data) if named else None
+        creator = action.get("creator_platform_id")
         if name == generic_.CLI_RUN:
             what = f"同一款给这位达人的「{generic_.FAMILY_TABLE[action['family']]['label']}」"
         else:
-            what = (f"商品 {item} 给达人 {action.get('creator_platform_id')} 的「{platforms.label(name)}」" if "plan" in mine
-                    else f"达人 {action.get('creator_platform_id')} 计划里的直播价券（买手专属券）")
+            what = (f"达人 {creator} 的口令（点名的款：商品尾号 {tails_text(products)}）" if named and "plan" in mine
+                    else f"商品 {item} 给达人 {creator} 的「{platforms.label(name)}」" if "plan" in mine and item
+                    else f"达人 {creator} 的「{platforms.label(name)}」" if "plan" in mine
+                    else f"达人 {creator} 计划里的直播价券（买手专属券）")
         unsure = []
         for other in self._store.deal_packets(packet["deal_id"], tools=tools,
                                               statuses=(EXECUTING, APPROVED, SENDING, SENT, FAILED)):
@@ -9420,7 +9441,7 @@ class PrmService:
             else:
                 their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
                 shared = mine & plan_writes(theirs)
-                if their_item != item or not (creators & their_creators) or not shared:
+                if (their_item != item and not named) or not (creators & their_creators) or not shared:
                     continue
             state = platform_state(other)
             if state == "running":
@@ -9434,6 +9455,14 @@ class PrmService:
                 continue
             if state == "verified":
                 at = float(other.get("sent_at") or other.get("decided_at") or other["created_at"])
+                if named and (theirs.get("action") or {}).get("action") != generic_.CLI_RUN:
+                    put = plan_items_written(theirs)
+                    both = None if products is None or put is None else products & put
+                    if both is not None and not both:
+                        continue                 # (other products of hers, verified before: nothing of these twice)
+                    which = f"商品尾号 {tails_text(both)} 已经" if both else "这几款可能已经"      # (its products unknown)
+                    return (f"{what}：{which}在 #{other['id']}（{_date_text(at)}）放进她的定向计划了，平台上核验成功，"
+                            f"不能再放一次。{REOPEN_HINT}", [])
                 return f"{what}已经在 #{other['id']}（{_date_text(at)}）开过了，平台上核验成功，不能再开一次。{REOPEN_HINT}", []
             if state == "uncertain" and not _released(other, packet["id"]):
                 unsure.append(other)
@@ -9622,13 +9651,17 @@ class PrmService:
         if site_picked(packet):
             # 选款网站的单: the Mac previews it without its photo check and plans the audit again (worker.do_platform_job)
             meta[SITE_ORDER] = {"id": (packet["meta"][SITE_ORDER] or {}).get("id")}
-        elif self._draft_context and action.get("action") == "jst.sample_order":
+        elif self._draft_context and draft_context.photo_checked(action):
             # PRM_DRAFT_CONTEXT: the Mac checks the sample order by photo again (with the codes an operator confirmed for
-            # the deal, 「对过图了」; and her deal's 起草备注, as a draft job carries it)
+            # the deal, 「对过图了」; and her deal's 起草备注, as a draft job carries it); a 口令 of named styles the same
+            # (2026-12-03)
             meta[draft_context.KEY] = self._draft_context_meta(packet["deal_id"])
             deal = self._store.deal(packet["deal_id"])
             if deal is not None:
                 self._with_note(meta, deal, now)
+        vouched = draft_context.vouched_of(packet.get("meta") or {}) if platforms.plan_named(action) else []
+        if vouched:                                    # (a named 口令: the styles a person typed need no photo again)
+            meta[draft_context.NAMED_VOUCHED] = vouched
         if (action.get("action") == "jst.sample_order" and not site_picked(packet)
                 and isinstance((packet.get("meta") or {}).get(task_stage.PACKET_KEY), dict)):
             # 「做事」 (PRM_TASKS, 2026-11-27): an order a task prepared is audited right after it is made (the owner's
@@ -9741,7 +9774,7 @@ class PrmService:
             new = {**data, "previewing": None, "previews": int(data.get("previews") or 0) + 1,
                    **({"preview": block} if block else {})}
             marks = None
-            if answered and not by_site and (block.get("action") or {}).get("action") == "jst.sample_order" and (
+            if answered and not by_site and draft_context.photo_checked(block.get("action")) and (
                     self._draft_context or draft_context.KEY in (packet.get("meta") or {})):
                 # PRM_DRAFT_CONTEXT: the packet keeps whether its last preview was checked by photo (approving asks); once
                 # it has a mark, with the switch off too (a preview nothing checked never keeps an older one's mark); and
@@ -9899,14 +9932,15 @@ class PrmService:
         elif action.get("action") == LINK_ACTION and leftover_of({"platform": executed}):
             # the channel product is there and not bound: which one, and the two ways back (review 2026-11-09 F3)
             error = leftover_text(outcome, why, record.get("created") or {})
-        elif platforms.plan_from_samples(action) and (record.get("created") or {}).get("invite_code"):
+        elif platforms.system_items(action) and (record.get("created") or {}).get("invite_code"):
             # the 口令 read, her 直播价券 not all verified (2026-11-25): which, and never a second one
             error = plan_coupon_text(outcome, why, record.get("created") or {})
-        elif platforms.plan_from_samples(action) and ((record.get("created") or {}).get("group_id")
-                                                       or reads_only(packet.get("platform"))):
+        elif platforms.system_items(action) and ((record.get("created") or {}).get("group_id")
+                                                  or reads_only(packet.get("platform"))):
             # the 口令: the plan made (or maybe made), its code not read: which plan, and never a second one; only the
-            # code of her plan, not read: nothing was written
-            error = plan_code_text(outcome, why, record.get("created") or {}, reads=reads_only(packet.get("platform")))
+            # code of her plan, not read: nothing was written; the named styles added to her plan (2026-12-03): which
+            error = plan_code_text(outcome, why, record.get("created") or {}, reads=reads_only(packet.get("platform")),
+                                   added=plan_adds(packet.get("platform")))
         elif action.get("action") == platforms.RETURN_ACTION:
             # 退样单: whether it may be there, and never to make a second one unchecked
             error = return_text(outcome, why, action, written_state(record, packet.get("outcome", "")))
@@ -9969,28 +10003,32 @@ class PrmService:
 
     def _owe_step(self, deal: dict, head: str, note: str, packet_id, delivered: bool, now: float,
                   item: str = "", action: str = "", prefix: str = "", uid: str = "", why: str = "",
-                  retry_at: float = 0.0, tries: int = 0) -> None:
+                  retry_at: float = 0.0, tries: int = 0, styles=()) -> None:
         """The deal's ``step`` notice: «``head``：why it waits» (``why``, else ``_step_blocked``'s), and what
         ``sweep_owed_steps`` needs to ask for it (the ``system_note``, the packet it follows, whether it waits for the
         signature, the product, whether it is a 专属链接 step: ``action``; not before ``retry_at``, and how many times
-        the Mac could not draft it already: ``tries``, review 2026-11-09 N1)."""
+        the Mac could not draft it already: ``tries``, review 2026-11-09 N1; a 建链接 口令 step's ``styles``: the admin's
+        codes, 2026-12-03)."""
         party = self._store.party(deal["party_id"]) or {}
         why = why or self._step_blocked(deal, party, now) or "系统一会儿就起草"
         self._store.set_notice(deal["id"], "step", f"{head}：{why}", now, head=head, note=note, packet=packet_id,
                                delivered=bool(delivered), item=str(item or ""), action=str(action or ""),
                                prefix=str(prefix or ""), uid=str(uid or ""), retry_at=float(retry_at or 0),
-                               tries=int(tries or 0))
+                               tries=int(tries or 0), **({"styles": list(styles)} if styles else {}))
 
     def _dispatch_step(self, deal: dict, party: dict, note: str, packet_id, delivered: bool, now: float,
-                       item: str = "", action: str = "", prefix: str = "", uid: str = "", tries: int = 0) -> int:
+                       item: str = "", action: str = "", prefix: str = "", uid: str = "", tries: int = 0,
+                       styles=()) -> int:
         """The draft job of a 专属佣金 (or 专属链接: ``action``) step (``meta.system_note``; ``meta.step`` says which
         packet it follows, whether it waited for the signature, the product it asks for and, for a link, its action,
-        should it be owed again); returns its id."""
+        should it be owed again; ``styles``: a 建链接 口令 step's codes the admin typed, which the Mac's named 口令 may
+        take without a photo, 2026-12-03); returns its id."""
         link = {"action": action, "prefix": str(prefix or ""), **({"uid": str(uid)} if uid else {})} if action else {}
         asked = self._boss_ask_group(packet_id, party)     # (PRM_BOSS_ASKS: it follows a boss's ask: into his group)
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"], "system_note": note,
                 "step": {"packet": packet_id, "delivered": bool(delivered), "item": str(item or ""), **link,
-                         **({"tries": int(tries)} if tries else {}), **({BOSS_ASK: True} if asked is not None else {})}}
+                         **({"tries": int(tries)} if tries else {}), **({BOSS_ASK: True} if asked is not None else {}),
+                         **({"styles": [str(c) for c in styles]} if styles else {})}}
         creator = self._creator_ids(deal["id"])
         if creator:
             meta["creator"] = creator
@@ -10196,7 +10234,8 @@ class PrmService:
                         self._dispatch_step(deal, party, str(owed.get("note") or ""), owed.get("packet"),
                                             bool(owed.get("delivered")), now, item=str(owed.get("item") or ""),
                                             action=str(owed.get("action") or ""), prefix=str(owed.get("prefix") or ""),
-                                            uid=str(owed.get("uid") or ""), tries=int(owed.get("tries") or 0))
+                                            uid=str(owed.get("uid") or ""), tries=int(owed.get("tries") or 0),
+                                            styles=owed.get("styles") or ())
                         asked += 1
             self._chain_refresh(deal["id"], now)
         return asked
@@ -13092,7 +13131,13 @@ def reads_only(data: Optional[dict]) -> bool:
     """Does this platform draft's approval only read (xhs.direct_plan's 口令 of a plan she has already: run ("code",))?
     Such a draft opens nothing: ``_opened_before`` neither stops it nor counts it."""
     run = (((data or {}).get("preview") or {}).get("run") or {})
-    return platforms.plan_from_samples((data or {}).get("action")) and list(run.get("steps") or []) == ["code"]
+    return platforms.system_items((data or {}).get("action")) and list(run.get("steps") or []) == ["code"]
+
+
+def plan_adds(data: Optional[dict]) -> bool:
+    """Does this 口令 draft's approval add the named styles to the plan she has (its run ("add", "code" …), 2026-12-03)?"""
+    run = (((data or {}).get("preview") or {}).get("run") or {})
+    return platforms.plan_named((data or {}).get("action")) and (list(run.get("steps") or []) or [""])[0] == "add"
 
 
 def plan_writes(data: Optional[dict]) -> set:
@@ -13101,16 +13146,39 @@ def plan_writes(data: Optional[dict]) -> set:
     whose run is not known), ``{"coupons"}`` (the 口令's 直播价券 of a plan she has, 2026-11-25: no plan), both, or none
     (``reads_only``, or her plan's coupons all there: only read)."""
     action = (data or {}).get("action") or {}
-    if not platforms.plan_from_samples(action):
+    if not platforms.system_items(action):
         return {"plan"}
     run = ((data or {}).get("preview") or {}).get("run") or {}
     steps = list(run.get("steps") or [])
     out = set()
-    if not steps or "create" in steps:
+    if not steps or "create" in steps or "add" in steps:      # (the named styles added to her plan: it writes it)
         out.add("plan")
     if "coupons" in steps and ((run.get("coupons") or {}).get("make")):
         out.add("coupons")
     return out
+
+
+def plan_items_written(data: Optional[dict]) -> Optional[set]:
+    """The 千帆 products a 口令 draft's approval puts into a plan of hers (``data`` the packet's ``platform``): a single
+    item's 口令 its ``item_id``; else its run's: a create's ``items``, an add's ``add`` (the named styles, 2026-12-03),
+    none for the 口令 of a plan she has.  None when it is not known (no run, no item)."""
+    action = (data or {}).get("action") or {}
+    if not platforms.system_items(action):
+        item = str(action.get("item_id") or "").strip()
+        return {item} if item else None
+    run = ((data or {}).get("preview") or {}).get("run") or {}
+    steps = list(run.get("steps") or [])
+    if not steps:
+        return None
+    key = {"create": "items", "add": "add"}.get(steps[0])
+    if key is None:
+        return set()
+    return {str(i["item_id"]) for i in run.get(key) or [] if isinstance(i, dict) and i.get("item_id")}
+
+
+def tails_text(items) -> str:
+    """Products by their ids' last four (「c0d1、c0e1」), 「（不知道）」 for none known."""
+    return "、".join(sorted(str(i)[-4:] for i in items)) if items else "（不知道）"
 
 
 def coupons_unsure(data: Optional[dict]) -> bool:
@@ -13135,15 +13203,21 @@ def plan_coupon_text(outcome: str, why: str, created: dict) -> str:
             "可以先复制给她")[:500]
 
 
-def plan_code_text(outcome: str, why: str, created: dict, reads: bool = False) -> str:
+def plan_code_text(outcome: str, why: str, created: dict, reads: bool = False, added: bool = False) -> str:
     """Why a 口令's reply did not go although the plan was made, or may have been (its id known): which plan, and that
     nobody makes a second one (a create is not idempotent).  ``reads``: only the code of a plan she has was to be read
-    (nothing written): what to do now."""
+    (nothing written): what to do now.  ``added`` (the named styles added to her plan, 2026-12-03): the add went, or
+    may have: which plan, never added twice."""
     if reads:
         return (f"她已有的定向计划的口令没读到（{outcome}" + (f"：{why}" if why else "") + "），平台上什么都没写，回复没有发出。"
                 "点「重新预览」再看她现在的计划再批准；急的话到千帆「商品合作 › 定向计划」里打开她的计划，把口令复制给她")[:500]
-    made = "已经建好" if outcome == "PARTIAL" else "可能已经建好"
     name = f"「{created['plan_name']}」，" if created.get("plan_name") else ""
+    if added:
+        done = "加进去了" if outcome == "PARTIAL" else "可能已经加进去了"
+        return (f"点名的款{done}她的定向计划（{name}计划 ID {created['group_id']}），但口令没读到（{outcome}："
+                f"{platforms.outcome_text(outcome)}" + (f"：{why}" if why else "") + "），回复没有自动发出。不要再加一次："
+                "到千帆「商品合作 › 定向计划」里打开这个计划核对商品，把口令复制给她；或者点「重新预览」，都在的话预览会改成只发它的口令")[:500]
+    made = "已经建好" if outcome == "PARTIAL" else "可能已经建好"
     return (f"定向计划{made}（{name}计划 ID {created['group_id']}），但口令没读到（{outcome}：{platforms.outcome_text(outcome)}"
             + (f"：{why}" if why else "") + "），回复没有自动发出。不要再建一个：到千帆「商品合作 › 定向计划」里打开这个计划，"
             "把口令复制给她；或者等她再要一次口令，系统会认出这个计划、只发它的口令")[:500]
