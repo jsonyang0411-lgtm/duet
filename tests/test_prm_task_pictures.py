@@ -59,13 +59,17 @@ def prepare_job(b):
     return take(b, ts.PREPARE_OP)
 
 
-def quote_of(server_id, sender=""):
+OWN = "wxid_bot"
+
+
+def quote_of(server_id, sender=OWN):
     return {"quoted_server_id": server_id, "quoted_type": "3", "quoted_content": "<msg><img length=\"1\"/></msg>",
             "quoted_sender_id": sender}
 
 
 def test_our_picture_she_quotes_goes_to_the_task_and_what_we_answered_of_hers_too(clock, tmp_path):
     b = make(clock, tmp_path)
+    b.prm._own_wxid = lambda: OWN
     try:
         picture = with_pictures(b, tmp_path)
         picture("her-1")
@@ -109,6 +113,7 @@ def Path_name(f):
 
 def test_without_a_quote_our_pictures_change_nothing_the_task_is_given(clock, tmp_path):
     b = make(clock, tmp_path)
+    b.prm._own_wxid = lambda: OWN
     try:
         picture = with_pictures(b, tmp_path)
         picture("her-1")
@@ -134,8 +139,12 @@ def test_without_a_quote_our_pictures_change_nothing_the_task_is_given(clock, tm
         stop(b)
 
 
-def test_the_bots_own_huopan_picture_is_kept_with_its_line_and_marked(clock, tmp_path):
+def test_each_picture_of_the_bots_draft_is_a_line_of_its_own_and_gets_its_id_on_read_back(clock, tmp_path):
+    """Review 2026-12-03 #2 / #1: a draft with two pictures is two lines (a quote of one never takes the other); WeChat's
+    id of each comes when it is read back (in the order sent; one read back before its line was heard waits for it);
+    the Excel is no picture."""
     b = make(clock, tmp_path)
+    b.prm._own_wxid = lambda: OWN
     try:
         b.prm.handle(b.msg("辛苦发一下货盘"))
         for _ in range(10):                                                # (her draft first: sent, as ever)
@@ -155,17 +164,52 @@ def test_the_bots_own_huopan_picture_is_kept_with_its_line_and_marked(clock, tmp
                 break
             b.finish(job["id"], text=json.dumps({**SPOT, "tasks": []}) if job["meta"].get("op") == ts.SPOT_OP
                      else None, draft=None if job["meta"].get("op") == ts.SPOT_OP else draft(reply_draft="好的稍等~"))
-        for name, body in FILES:
+        files = (*FILES, ("ACE7CN秋冬上新.jpg", b"jpg2"))
+        for name, body in files:
             assert b.relay.outfile(job["id"], name, io.BytesIO(body).read, len(body))
-        b.finish(job["id"], huopan_draft())
+        b.finish(job["id"], huopan_draft(files=files))
         packet = b.prm.store.packet_for_job(job["id"])
         assert b.prm.decide(packet["id"], "send")["ok"]
+        b.prm.tasks.own_read_back(packet["id"], {"server_id": "s-first", "msg_type": 3})   # (read back early)
         b.prm.send_approved()
+        b.prm.tasks.own_read_back(packet["id"], {"server_id": "s-second", "msg_type": 3})
         state = json.loads(b.prm.store.meta_value(ts.STATE))
-        [line] = [x for x in state["deals"][str(deal(b)["id"])]["lines"] if x["who"] == "us" and x.get("files")]
-        assert [f[0] for f in line["files"]] == [PICTURE] and line["huopan"] is True   # (the picture; never the Excel)
-        assert ts.picture_count(line) == 0                                 # (not hers until she quotes it)
-        assert ts.picture_count({**line, "quoted": True}) == 1
+        lines = [x for x in state["deals"][str(deal(b)["id"])]["lines"] if x["who"] == "us" and x.get("files")]
+        assert [([f[0] for f in x["files"]], x["sid"], x["packet"]) for x in lines] == [
+            ([PICTURE], "s-first", packet["id"]), (["ACE7CN秋冬上新.jpg"], "s-second", packet["id"])]
+        assert all("huopan" not in x for x in lines)                      # (the worker knows the kb's 货盘 pictures)
+        assert ts.picture_count(lines[0]) == 0 and ts.picture_count({**lines[0], "quoted": True}) == 1
+    finally:
+        stop(b)
+
+
+def test_a_quote_names_its_picture_by_id_or_by_the_only_one_without_an_id_else_nothing(clock, tmp_path):
+    """Review 2026-12-03 #1 / #9: ``_quoted_line`` never takes the newest picture of a side for another one."""
+    b = make(clock, tmp_path)
+    tasks = b.prm.tasks
+    try:
+        def line(n, who, sid="", files=1, lost=0):
+            return {"n": n, "who": who, "chat": CREATOR, "text": "[图片]", "lost": lost,
+                    "files": [[f"图片-{n}-{k}.jpg", "/x", 1] for k in range(files)], **({"sid": sid} if sid else {})}
+
+        item = {"n": 9, "chat": CREATOR}
+        her_quote = {"quoted_server_id": "s-2", "quoted_type": "3", "quoted_content": "<img/>", "quoted_sender_id": OWN}
+        two = [line(1, "us", "s-1"), line(2, "us", "s-2")]
+        assert tasks._quoted_line(two, item, her_quote, False) is None                  # (no wxid of ours: none)
+        b.prm._own_wxid = lambda: OWN
+        assert tasks._quoted_line(two, item, her_quote, False)["n"] == 2                 # (its id)
+        assert tasks._quoted_line([line(1, "us", "s-1"), line(2, "us")], item, her_quote, False)["n"] == 2
+        assert tasks._quoted_line([line(1, "us"), line(2, "us")], item, her_quote, False) is None   # (two without)
+        assert tasks._quoted_line([line(1, "us", "s-1")], item, her_quote, False) is None   # (another id: not it)
+        assert tasks._quoted_line([line(1, "us", files=2)], item, her_quote, False) is None  # (several: by id only)
+        no_id = {**her_quote, "quoted_server_id": ""}
+        assert tasks._quoted_line([line(1, "us"), line(2, "us", "s-2")], item, no_id, False)["n"] == 1
+        assert tasks._quoted_line(two, item, {**her_quote, "quoted_sender_id": ""}, False) is None  # (who: not known)
+        # ours quoting hers: her side's pictures, a lost one too
+        ours_quote = {**her_quote, "quoted_sender_id": CREATOR, "quoted_server_id": "h-1"}
+        hers = [line(1, "her", lost=1, files=0), line(2, "her", "h-2")]
+        assert tasks._quoted_line(hers, item, ours_quote, True)["n"] == 1
+        assert tasks._quoted_line(hers, item, her_quote, True) is None                  # (we quote ourselves)
     finally:
         stop(b)
 
@@ -238,8 +282,13 @@ def test_a_picture_fetched_again_has_its_words_read(clock, tmp_path):
         try:
             picture = with_pictures(b, tmp_path)
             if reading:
-                b.prm.picture_text = type("Reader", (), {"read": lambda self, path, budget=None: "01 贝雷帽 / 02 药盒帽",
-                                                         "budget": lambda self: None})()
+                tasks_lock = b.prm.tasks._lock
+
+                def read(self, path, budget=None):
+                    assert not tasks_lock._is_owned()                     # (never under the Tasks lock: 12-03 #8)
+                    return "01 贝雷帽 / 02 药盒帽"
+
+                b.prm.picture_text = type("Reader", (), {"read": read, "budget": lambda self: None})()
             b.prm.handle(b.msg("[图片]", msg_type=3, message_id="late-1", media_names=["0123456789abcdef" * 2]))
             b.clock.now += 5
             her(b, "这两个款")

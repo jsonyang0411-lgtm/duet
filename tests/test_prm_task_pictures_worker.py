@@ -70,11 +70,15 @@ def test_what_a_pictures_words_say_it_is(worker):  # noqa: F811
     t = worker.task_stage
     cat = catalogue(worker)
     assert t.huopan_shot(HUOPAN_WORDS, cat) == ["01", "02", "03", "04", "05"]
-    assert t.huopan_shot("贝雷帽 药盒帽", cat) == ["01", "02"]                  # (two of its names)
-    assert t.huopan_shot("01 03 07", cat) == ["01", "03", "07"]               # (three numbers written 0N)
-    assert t.huopan_shot("报童帽 05 04", cat) == ["04", "05", "07"]            # (a name and two numbers)
-    assert t.huopan_shot("报童帽 05 06", cat) == []                            # (06 is none of the 货盘's)
-    for other in ("", "¥399 / 测试贝雷帽 / 均码 白色", "12:30 / 85% / 贝雷帽", "01 03", "¥199 / 已售 12 / 13 14 15",
+    assert t.huopan_shot("01 贝雷帽 02 药盒帽", cat) == ["01", "02"]            # (two labels: a number, its name)
+    assert t.huopan_shot("01 贝雷帽 / 药盒帽", cat) == ["01", "02"]             # (a label and another name)
+    assert t.huopan_shot("贝雷帽 药盒帽 八角帽", cat) == ["01", "02", "03"]     # (three names, no listing's price)
+    # (numbers by a price, a count, a size are no labels; review 2026-12-03)
+    assert t.huopan_shot("01 贝雷帽 02 药盒帽 满30减10 已售 03 2件 05cm", cat) == ["01", "02"]
+    for other in ("", "¥399 / 测试贝雷帽 / 均码 白色", "12:30 / 85% / 贝雷帽", "01 03 07", "01 03",
+                  "¥199 / 已售 12 / 13 14 15", "贝雷帽 药盒帽", "贝雷帽 药盒帽 八角帽 ¥399",
+                  # (our own listing's screenshot, the review's: one title, a price, 满30减10, 已售 23)
+                  "ACE7CN 英伦复古羊毛飞碟贝雷帽女秋冬 ¥399 满30减10 已售 23", "01 贝雷帽 ¥399 满30减10 已售 02",
                   ACCOUNT_WORDS, RESERVED_WORDS):
         assert t.huopan_shot(other, cat) == [], other
     assert t.huopan_shot(HUOPAN_WORDS, t.Catalog(burst_catalog(), burst_skus(), ())) == []   # (no 货盘 table: never)
@@ -85,7 +89,13 @@ def test_what_a_pictures_words_say_it_is(worker):  # noqa: F811
     assert t.ids_said(t.account_shot(ACCOUNT_WORDS)) == "抖音号 …x_99、UID …1234"
     for said, verdict in (("这款也可以", "yes"), ("可以", "yes"), ("要这个", "yes"), ("这款这期安排不了哈", "no"),
                           ("不可以哦", "no"), ("这个多少钱", ""), ("〔她那边的人〕好的\n（她引用了一张我方发的图片）", "yes"),
-                          ("[图片]（图里的字：可以）", "")):
+                          ("[图片]（图里的字：可以）", ""), ("不要", "no"), ("这款不要了", "no"), ("算了", "no"),
+                          ("这期安排不了", "no"), ("好的", "yes"), ("收到", "yes"), ("行", "yes"),
+                          # (the review 2026-12-03: questions, weak words not alone, remarks after the main word)
+                          ("这款也可以吗？", ""), ("这顶有黑色吗", ""), ("这款行吗", ""), ("好的收到", ""),
+                          ("好的我看看", ""), ("这款可以，不要白色", "yes"), ("可以不要", ""),
+                          ("这款没问题，不用担心", "yes"), ("可以的，下次直播用", "yes"), ("这款可以的 白色没有了", "yes"),
+                          ("算了还是要这个吧", ""), ("要不要这个", ""), ("这款可以\n不要了", "yes")):
         assert t.said_verdict(said) == verdict, said
 
 
@@ -157,17 +167,21 @@ def test_a_reserved_screenshot_is_said_never_replaced_and_never_a_candidate(work
     line = f"{BURST_STYLES[6]} 是独享款（{NOTE}），不能寄给她"
     look_alikes = [bhat(5, 1.16, "A"), bhat(2, 1.15, "A"), bhat(3, 1.14, "B")]
     out = run(worker, [{"name": "图片-1.jpg", "no": 1, "hats": look_alikes, "words": RESERVED_WORDS, "sure": False},
-                       {"name": "图片-2.jpg", "no": 2, "hats": [bhat(6, 1.17, "A"), bhat(1, 1.16, "A"),
+                       {"name": "图片-2.jpg", "no": 2, "hats": [bhat(1, 1.17, "A"), bhat(6, 1.16, "A"),
+                                                                 bhat(2, 1.15, "A")], "sure": False},
+                       # (a photo of the 独享款 itself: the index's best candidate, nothing offered in its place, 12-03)
+                       {"name": "图片-3.jpg", "no": 3, "hats": [bhat(6, 1.17, "A"), bhat(5, 1.16, "A"),
                                                                  bhat(2, 1.15, "A")], "sure": False}],
               reserved=kept(worker), pick=pick)
-    assert notes_of(out) == {1: (t.RESERVED_SHOT.format(line=line), False)}
-    assert out["caution"] == line                                       # (the draft's 要注意 says it)
-    # (picture 2: style 6 is never a candidate: the model compares the two others only)
-    assert seen == [[bhat(1, 1.16, "A")["family"], bhat(2, 1.15, "A")["family"]]]
+    assert notes_of(out) == {1: (t.RESERVED_SHOT.format(line=line), False),
+                             3: (t.RESERVED_LIKE.format(line=line), False)}
+    assert out["caution"] == line                                       # (the draft's 要注意 says it, once)
+    # (picture 2: style 6 is never a candidate: the model compares the two others only; picture 3 never compared)
+    assert seen == [[bhat(1, 1.17, "A")["family"], bhat(2, 1.15, "A")["family"]]]
     assert [(i["no"], i["style"], i["how"]) for i in out["items"]] == [(2, BURST_STYLES[1], "模型比图两次一致")]
     assert all(i["style"] != BURST_STYLES[6] for i in out["items"])
     assert all(x["style"] != BURST_STYLES[6] for u in out["unresolved"] for x in u["top"])
-    assert 1 not in [u["no"] for u in out["unresolved"]] and 1 not in [i["no"] for i in out["items"]]
+    assert not {1, 3} & {u["no"] for u in out["unresolved"]} and not {1, 3} & {i["no"] for i in out["items"]}
     # nothing reserved here: the screenshot is a picture as ever (its look-alikes asked about)
     before = run(worker, [{"name": "图片-1.jpg", "no": 1, "hats": look_alikes, "words": RESERVED_WORDS, "sure": False}])
     assert "picture_notes" not in before and [u["no"] for u in before["unresolved"]] == [1]
@@ -327,3 +341,93 @@ def test_her_account_screenshot_never_reaches_the_hat_index_and_her_order_is_bui
 def worker_creator():
     from test_prm_worker import CREATOR
     return CREATOR
+
+
+def test_only_her_numbers_of_that_huopan_settle_it_and_a_reserved_number_is_never_offered(worker):  # noqa: F811
+    """Review 2026-12-03 #5 / #7: her typed pick that is no number or short name of what the 货盘 screenshot shows (a
+    code, another number) leaves it asked about; the 独享款's 货盘 number is never in the question."""
+    t = worker.task_stage
+    kb6 = KB.replace("| 05 | 3.5 | 渔夫帽 |\n", "| 05 | 3.5 | 渔夫帽 |\n| 06 | 3.6 | 鸭舌帽 |\n")
+    cat = worker.task_stage.Catalog(burst_catalog(), burst_skus(), (kb6,))
+    words = "05 渔夫帽 ¥220 / 06 鸭舌帽 ¥239 / 07 报童帽 ¥172"
+    photos = [{"name": "图片-1.jpg", "no": 1, "hats": [bhat(2, 1.16, "A")], "words": words}]
+    other = run(worker, photos, [{"at": 2, "who": "her", "text": "要01，还有这个"}], cat=cat,
+                picks_text=[{"ref": "01", "colour": ""}])
+    assert [u["no"] for u in other["unresolved"]] == [1] and [i["style"] for i in other["items"]] == [BURST_STYLES[1]]
+    code = run(worker, photos, [{"at": 2, "who": "her", "text": f"要 {burst_code(5, 'A')}"}], cat=cat,
+               picks_text=[{"ref": burst_code(5, "A"), "colour": ""}])
+    assert [u["no"] for u in code["unresolved"]] == [1]
+    mine = run(worker, photos, [{"at": 2, "who": "her", "text": "要07"}], cat=cat, picks_text=[{"ref": "07", "colour": ""}])
+    assert mine["unresolved"] == [] and notes_of(mine) == {1: (t.HUOPAN_BY_HER.format(refs="07"), True)}
+    asked = run(worker, photos, cat=cat, reserved=kept(worker))
+    [u] = asked["unresolved"]
+    assert [h["no"] for h in u["huopan"]] == ["05", "07"]                  # (06, the 独享款: never offered)
+
+
+def test_ours_go_to_the_index_only_when_she_took_them_the_kb_huopan_never_and_none_is_remembered(worker, stage):  # noqa: F811
+    """Review 2026-12-03 #6 / #10, the real worker: a picture of ours she quoted 「这款不要」 never reaches the hat index;
+    the one she took does and is in the order; our 货盘 picture (the kb's file under assets/货盘/) she quoted 「这两个款」
+    is our 货盘 (asked by its numbers), never matched; none of ours stays in her photo memory."""
+    import json
+    import time
+    from pathlib import Path
+    from test_prm_tasks_worker import STYLE_2, run as run_job, settle, tasks_jobs
+    from test_prm_draft_context_worker import CODE_A, CODE_C, STYLE_1, hat
+    from src.prm import tasks as ts
+    st = stage
+    st.bot.prm._own_wxid = lambda: "wxid_bot"
+    (st.workspace / "kb" / "products.md").write_text(KB, encoding="utf-8")
+    huopan = st.workspace / "assets" / "货盘" / "测试秋冬货盘.jpg"
+    huopan.parent.mkdir(parents=True, exist_ok=True)
+    huopan.write_bytes(b"\xff\xd8\xff the huopan")
+    st.hats.answers(match={"图片-1.jpg": [hat(STYLE_1, "测试药盒帽", 1.25, ("驼色", CODE_A, 2.0))],
+                           "我们的-2.jpg": [hat(STYLE_2, "测试药盒帽二", 1.25, ("粉色", CODE_C, 2.0))]})
+    st.ds.answers.update(spot={"tasks": [{"kind": "sample_order", "who": "她", "asked": "要寄样", "quote": "寄"}]},
+                         extract=extract(REC))
+    party = st.bot.prm.store.party_by_wxid(worker_creator())
+    folder = Path(str(st.bot.relay._files_dir)) / "in"
+    folder.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+
+    def picture(name, body, *, ours=False, sid=""):
+        path = folder / name
+        path.write_bytes(body)
+        st.bot.prm.tasks.heard(party, "[图片]", now, chat_id=worker_creator(), ours=ours,
+                               files=((name, str(path), path.stat().st_size),),
+                               msg={"message_id": f"m-{name}", "msg_type": 3, "server_id": sid})
+
+    def quoting(text, sid):
+        st.bot.prm.tasks.heard(party, text, now, chat_id=worker_creator(),
+                               msg={"message_id": f"q-{sid}", "msg_type": 1, "content": text, "quoted_server_id": sid,
+                                    "quoted_type": "3", "quoted_content": "<msg><img/></msg>",
+                                    "quoted_sender_id": "wxid_bot"})
+
+    picture("图片-1.jpg", b"\xff\xd8\xff hers")
+    picture("我们的-2.jpg", b"\xff\xd8\xff ours taken", ours=True, sid="s-2")
+    picture("我们的-3.jpg", b"\xff\xd8\xff ours refused", ours=True, sid="s-3")
+    picture("测试秋冬货盘.jpg", huopan.read_bytes(), ours=True, sid="s-4")
+    quoting("这款也可以", "s-2")
+    quoting("这款不要", "s-3")
+    quoting("这两个款", "s-4")
+    st.bot.prm.handle({"message_id": f"m{time.time_ns()}", "chat_id": worker_creator(), "sender_id": worker_creator(),
+                       "sender_name": "小美", "content": RECEIVER_LINE, "msg_type": 1, "is_group": False,
+                       "timestamp": now})
+    settle(st.bot)
+    run_job(worker, st)                                  # (the spot)
+    settle(st.bot)
+    run_job(worker, st)                                  # (the preparation)
+    prep = [j for j in tasks_jobs(st.bot) if j["meta"]["op"] == ts.PREPARE_OP]
+    assert prep and prep[-1]["status"] == "done", prep
+    calls = [json.loads(x) for x in (st.hats.dir / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    matched = {Path(p).name
+               for c in calls if c["args"][0] == "match" for p in c["args"][1:c["args"].index("--top")]}
+    assert any(n.endswith("图片-1.jpg") for n in matched) and any(n.endswith("我们的-2.jpg") for n in matched)
+    assert not any(n.endswith("我们的-3.jpg") or n.endswith("货盘.jpg") for n in matched)
+    [task] = st.bot.prm.store.tasks()
+    assert sorted(i["code"] for i in task["items"]) == sorted([CODE_A, CODE_C])
+    said = {p["no"]: p["text"] for p in task["fields"]["pictures_said"]}
+    assert said[3] == worker.task_stage.OURS_REFUSED.format(said="这款不要")
+    assert [u["no"] for u in task["fields"]["unresolved"]] == [4]
+    memory = worker.draft_context.folder(worker.HOME_DIR) / "photos" / f"party-{party['id']}.json"
+    remembered = json.loads(memory.read_text(encoding="utf-8"))["photos"] if memory.exists() else []
+    assert [Path(e["rel"]).name for e in remembered] == ["图片-1.jpg"]

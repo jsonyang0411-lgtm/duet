@@ -121,6 +121,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib.util
 import ipaddress
 import calendar
@@ -5702,9 +5703,25 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     table = meta.get("pictures") if isinstance(meta.get("pictures"), list) else None
     places = task_stage.picture_places(rels, meta.get("lines"), table)
     # (2026-12-03: a picture whose words say it is our 货盘 or her account screenshot is no hat: never sent to the hat
-    # index (nor kept in her photo memory as one of her hats); ``prepare`` says what it is by its words)
+    # index (nor kept in her photo memory as one of her hats); ``prepare`` says what it is by its words.  A picture of
+    # ours: one of the kb's 货盘 pictures is that 货盘; only one she took quoting it goes to the index, and it is never
+    # kept in her photo memory (``forget_photos`` after the job))
+    verdicts = task_stage.quote_verdicts(meta.get("lines"))
+    kb_huopan = task_stage.huopan_pictures(workspace, cat) if any(p.get("ours") for p in places.values()) else set()
+    ours_shas: list = []
+    for rel, place in places.items():
+        if not place.get("ours"):
+            continue
+        try:
+            sha = hashlib.sha256((workspace / rel).read_bytes()).hexdigest()
+        except OSError:
+            sha = ""
+        ours_shas.append(sha)
+        if Path(rel).name.casefold() in cat.huopan_files or (sha and sha in kb_huopan):
+            place["huopan"] = True
     not_hats = [r for r, p in places.items()
-                if task_stage.huopan_shot(p.get("words"), cat) or task_stage.account_shot(p.get("words"))]
+                if task_stage.huopan_shot(p.get("words"), cat) or task_stage.account_shot(p.get("words"))
+                or (p.get("ours") and (p.get("huopan") or task_stage.her_word(verdicts, p["no"])[0] != "yes"))]
     context = None
     if draft_context is not None and isinstance(meta.get("draft_context"), dict):
         try:
@@ -5797,6 +5814,8 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
               # (the couriers this PC's sample orders may use, codes: the bot refuses 「任务 T 顺丰」 when SF is none)
               "couriers": [str(c) for c in cfg.get("jst_logistics") or []][:10],
               **({"sheets": sheets} if sheets else {})}
+    if draft_context is not None and ours_shas:      # (ours are never hers to remember, 2026-12-03)
+        draft_context.forget_photos(HOME_DIR, party_id, ours_shas)
     log.info("#%s task %s prepared: %d hat(s), %d unresolved, gaps %s, %s", job_id, task_id, len(out["items"]),
              len(out["unresolved"]), ",".join(out["gaps"]) or "none",
              f"preview {draft['platform'].get('verdict')}" if draft else

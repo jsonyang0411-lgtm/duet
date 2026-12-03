@@ -6466,6 +6466,8 @@ class PrmService:
         if matched:
             if packet_id is not None:
                 self._confirm(packet_id, msg, self._local(sent_at) or now, now)
+                if self.tasks.on and attachment_kind(msg) == "image":     # (PRM_TASKS: its picture's WeChat id)
+                    self.tasks.own_read_back(packet_id, msg)
             return
         deal = self._store.deal_of(party["id"], now)
         if chat_id != party["wxid"] or self.boss_groups.party_has_group(party["id"]):
@@ -12732,14 +12734,15 @@ class PrmService:
         if self.tasks.on and not is_boss_dm(packet):   # (PRM_TASKS: what we sent is a task's context)
             sent_party = self._store.party(packet["party_id"])
             if sent_party is not None:
-                # (2026-12-03: its pictures too, kept with the line: she may take one quoting it; the 货盘 picture said)
-                shown = [a for a in files if isinstance(a, dict) and str(a.get("path") or "").lower().endswith(
-                    task_stage.PICTURE_SUFFIXES) and Path(str(a.get("path") or "")).is_file()]
-                pictures = tuple((str(a.get("name") or Path(str(a["path"])).name), str(a["path"]),
-                                  int(a.get("size") or 0)) for a in shown)
-                self.tasks.heard(sent_party, final or ("[图片]" if pictures else ""), now, chat_id=packet["chat_id"],
-                                 ours=True, files=pictures,
-                                 huopan=any("货盘" in str(a.get("name") or "") for a in shown))
+                self.tasks.heard(sent_party, final, now, chat_id=packet["chat_id"], ours=True)
+                # (2026-12-03: each of its pictures a line of its own, kept with its file: she may take one quoting it;
+                # WeChat's id of it comes when it is read back, ``Tasks.own_read_back``)
+                for a in files:
+                    path = str(a.get("path") or "") if isinstance(a, dict) else ""
+                    if path.lower().endswith(task_stage.PICTURE_SUFFIXES) and Path(path).is_file():
+                        self.tasks.heard(sent_party, "[图片]", now, chat_id=packet["chat_id"], ours=True,
+                                         files=((str(a.get("name") or Path(path).name), path,
+                                                 int(a.get("size") or 0)),), packet=int(packet["id"]))
         if is_boss_dm(packet):                         # (PRM_BOSS_DM: read back in his chat it is the bot's line)
             for part in parts:
                 self.boss_dm.sent_here(packet["chat_id"], part, now)

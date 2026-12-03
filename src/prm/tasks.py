@@ -113,6 +113,7 @@ import uuid
 from typing import Callable, Optional
 
 from ..edge import text as edge_text
+from ..relay.attachments import attachment_kind
 from . import card_use
 from .store import APPROVED, DROPPED, EXECUTING, FAILED, PENDING, SENDING, SENT, SUPERSEDED
 from .task_words import WORDS_OP, TaskWords
@@ -607,6 +608,7 @@ class Tasks:
         self._last = 0.0
         self._woke = 0.0                               # (the last look for an account known from elsewhere, WAKE_SEC)
         self._said: set = set()
+        self._sids: dict = {}                          # (packet -> WeChat ids of its pictures read back before heard)
         # (a trial order's 对图单 while its preparation's answer is handled: job id -> ``[{"name", "path", "why"}]``,
         # never deleted by ``_drop_files`` there, they go with its notice; 2026-11-28)
         self._trial_sheets: dict = {}
@@ -668,15 +670,16 @@ class Tasks:
 
     def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False, boss: bool = False,
               files: tuple = (), msg: Optional[dict] = None, ours: bool = False, lost: int = 0,
-              planned: bool = False, huopan: bool = False) -> None:
+              planned: bool = False, packet: Optional[int] = None) -> None:
         """A line in a chat of hers the bot reads (drafted or not): kept masked for the next judgement (``ours``: a
         line of ours, context only, never judged) and joined to a live task of her deal (which prepares again; one
         executing gets one admin line, 4.3).  ``lost``: how many pictures of the message did not reach this PC (the
         caller knows: a picture message the relay brought no file for, a record's pictures not here; 2026-12-01, the words
         were read for it and a relay problem's words were not: such a picture had no number and no count).  ``planned``
         (大脑, PRM_PLAN=on): the plan answers this line: no 认事 for it until the plan settles it (``plan_done``; a live
-        task hears it exactly as ever).  2026-12-03: a line of ours keeps its pictures (``files``: one we sent by hand,
-        the bot's own; ``huopan``: the bot's 货盘 picture), counted only once quoted; a line that quotes a picture
+        task hears it exactly as ever).  2026-12-03: a line of ours keeps its picture (``files``: one we sent by hand,
+        one of the bot's draft, one line a picture: ``packet`` its draft, its WeChat id comes on read-back,
+        ``own_read_back``), counted only once quoted; a line that quotes a picture
         (``msg``: WeChat's 引用) is tied to the line it quotes (``_quoted_line``): hers quoting ours makes our picture the
         task's (``quoted``), ours quoting hers says what we answered of it, and a live task prepares again.  Never
         raises."""
@@ -706,9 +709,14 @@ class Tasks:
                     item["msg"] = kept_msg
                 if planned and not ours:
                     item[PLAN_MARK] = True             # (大脑: 认事 waits for the plan, ``plan_done``)
-                if huopan and ours:
-                    item["huopan"] = True              # (the bot's 货盘 picture, 2026-12-03)
                 sid = str((msg or {}).get("server_id") or "").strip() if isinstance(msg, dict) else ""
+                if ours and isinstance(msg, dict) and attachment_kind(msg) == "image":
+                    item["pic"] = True                 # (a picture of ours by hand, fetched or not: a quote's candidate)
+                if packet is not None and ours:
+                    item["packet"] = int(packet)       # (a picture of the bot's draft: its id on read-back)
+                    owed = self._sids.get(int(packet)) or []
+                    if owed and not sid:
+                        sid = owed.pop(0)              # (read back before it was heard: in the order sent)
                 if sid:
                     item["sid"] = sid
                 entry = self._entry(deal["id"])
@@ -747,8 +755,11 @@ class Tasks:
     def _quoted_line(self, lines: list, item: dict, msg: Optional[dict], ours: bool, her: str = "") -> Optional[dict]:
         """The line (of ``lines``, older than ``item``, in its chat) whose picture ``item`` quotes (WeChat's 引用 of a
         picture, ``msg``; 2026-12-03): hers (her side's) quoting a picture of ours, or ours quoting one of hers (a quote
-        of one's own side's picture says nothing).  By WeChat's server id of the quoted line when a kept line has it, else
-        the newest line of that side with a picture; None for any other line."""
+        of one's own side's picture says nothing).  Who wrote the quoted line by its sender against this account's
+        wxid: not known (no wxid of ours, no sender): None.  The line WeChat's server id names; none of the kept lines
+        has it (or none is named): only when exactly one picture line of that side has no id of its own (one that has
+        another id is not it); a line of several pictures only by its id.  None otherwise (no verdict: the notice asks the
+        admin; review 2026-12-03: the newest picture of a side was another hat)."""
         if not isinstance(msg, dict):
             return None
         try:
@@ -759,26 +770,66 @@ class Tasks:
             return None
         sender = edge_text.quote_sender(msg)
         own = str(self._service._own_wxid() or "") if hasattr(self._service, "_own_wxid") else ""
-        if sender and own and (sender == own or own.startswith(sender) or sender.startswith(own)):
-            side = "us"
-        elif sender and (own or sender == her):
-            side = "theirs"
-        else:                                          # (not known who: the other side of whoever quotes)
-            side = "theirs" if ours else "us"
+        if not own or not sender:
+            return None
+        side = "us" if sender == own or own.startswith(sender) or sender.startswith(own) else "theirs"
         if (side == "us") == ours:
             return None
 
+        def pictures(x: dict) -> int:
+            return sum(1 for f in x.get("files") or [] if isinstance(f, list) and len(f) == 3
+                       and str(f[0]).lower().endswith(PICTURE_SUFFIXES))
+
         def pictured(x: dict) -> bool:
-            files = [f for f in x.get("files") or [] if isinstance(f, list) and len(f) == 3
-                     and str(f[0]).lower().endswith(PICTURE_SUFFIXES)]
             if side == "us":
-                return x.get("who") == "us" and bool(files)
-            return x.get("who") in ("her", "her_side") and bool(files or int(x.get("lost") or 0))
+                return x.get("who") == "us" and bool(pictures(x) or x.get("pic"))
+            return x.get("who") in ("her", "her_side") and bool(pictures(x) or int(x.get("lost") or 0))
 
         found = [x for x in lines if x.get("chat") == item["chat"] and int(x.get("n") or 0) < item["n"] and pictured(x)]
         wanted = str(msg.get("quoted_server_id") or "").strip()
         exact = next((x for x in reversed(found) if wanted and x.get("sid") == wanted), None)
-        return exact if exact is not None else (found[-1] if found else None)
+        if exact is not None:
+            return exact
+        bare = [x for x in found if not x.get("sid")]
+        if len(bare) != 1 or pictures(bare[0]) + int(bare[0].get("lost") or 0) > 1:
+            return None
+        return bare[0]
+
+    def own_read_back(self, packet_id, msg: dict) -> None:
+        """A picture of the bot's draft read back (``PrmService._own_line``, 2026-12-03): WeChat's id of it goes on the
+        first line of that draft's pictures that has none yet, in the order they were sent (one read back before its line
+        was heard waits for it, ``heard``'s ``packet``).  Never raises."""
+        if not self.on:
+            return
+        try:
+            sid = str((msg or {}).get("server_id") or "").strip()
+            if not sid or packet_id is None:
+                return
+            with self._lock:
+                state = self._load()
+                for entry in state["deals"].values():
+                    line = next((x for x in entry.get("lines") or [] if x.get("packet") == int(packet_id)
+                                 and not x.get("sid")), None)
+                    if line is not None:
+                        line["sid"] = sid
+                        self._save()
+                        self._sid_on_tasks(int(line["n"]), sid)
+                        return
+                self._sids.setdefault(int(packet_id), []).append(sid)
+                for old in list(self._sids)[:-20]:      # (a few drafts' worth at most)
+                    self._sids.pop(old, None)
+        except Exception:
+            logger.exception("PRM: 「做事」: a picture of ours read back could not be noted")
+
+    def _sid_on_tasks(self, n: int, sid: str) -> None:
+        """The id a kept line got (``own_read_back``) on the live tasks' copies of it too.  Under ``_lock``."""
+        store = self._service.store
+        for task in store.tasks(LIVE, limit=50):
+            lines = task.get("lines") or []
+            hit = next((x for x in lines if int(x.get("n") or 0) == n and not x.get("sid")), None)
+            if hit is not None:
+                hit["sid"] = sid
+                store.update_task(task["id"], self._clock(), lines=lines)
 
     def _quote_prepares(self, task_id: int, now: float, why: str) -> None:
         """A quote that settles a picture of the live task (hers taking ours, ours refusing hers; 2026-12-03): it prepares
@@ -841,7 +892,7 @@ class Tasks:
     @staticmethod
     def _task_line(x: dict) -> dict:
         return {k: x[k] for k in ("n", "at", "who", "text", "chat", "files", "lost", "msg", "pics", "sid", "quote",
-                                  "quoted", "huopan") if k in x}
+                                  "quoted", "pic", "packet") if k in x}
 
     def _live(self, deal_id, kind: str) -> Optional[dict]:
         rows = self._service.store.tasks(LIVE, deal_id=int(deal_id), kind=kind, limit=1)
@@ -1226,9 +1277,9 @@ class Tasks:
         files, brought, left, pictures = [], [], 0, []
         for i, x in enumerate(lines):
             n, k, pics = 0, 0, list(x.get("pics") or [])
-            # (2026-12-03: a line of ours brings its pictures only once she quoted it, marked ``ours``; the bot's 货盘
-            # picture ``huopan`` too)
-            flags = {"ours": True, **({"huopan": True} if x.get("huopan") else {})} if x.get("who") == "us" else {}
+            # (2026-12-03: a line of ours brings its picture only once she quoted it, marked ``ours``; the worker knows the
+            # kb's 货盘 pictures itself)
+            flags = {"ours": True} if x.get("who") == "us" else {}
             for f in (x.get("files") or []) if x.get("who") != "us" or x.get("quoted") else ():
                 if not (isinstance(f, list) and len(f) == 3):
                     continue
@@ -2599,7 +2650,7 @@ class Tasks:
                 picks = [f"回「任务 {n} {said}」：第 {marked[0][0]} 张图是 {marked[0][1]}、第 {marked[1][0]} 张图是 "
                          f"{marked[1][1]}（引用这条回「{said}」也行）"]
             if huopan:                                 # (「任务 T 货盘 01 04」: the styles of those numbers)
-                example = " ".join(h["no"] for h in huopan[0][:2]) or "01 04"
+                example = " ".join(h["no"] for h in huopan[0][:2]) or "序号"
                 picks.insert(0, f"回「任务 {n} 货盘 {example}」：寄货盘上她圈的这几款（照你看到的写序号；颜色照她说的，"
                                 "没说就问她）")
             return _lines(f"{trial}任务 {n} {name}要寄 {len(items) + len(unresolved)} 顶，{len(unresolved)} 顶我认不准，"
@@ -2931,6 +2982,8 @@ class Tasks:
                     f"（{self._name(task, party)}那边我不回）")
         if task["state"] == "executing":               # (its order is being made: a change would prepare nothing, 4.3)
             return f"任务 {task_id} 的寄样单 #{task.get('packet_id')} 已经在建了，这一单不再改：{self._change_note(task)}"
+        # (「好了」: the pictures fetched again and their words read before ``_lock``, review 2026-12-03)
+        fetched = self._fetch_again(task, now) if verb == "word" else {}
         if verb in HAT_VERBS and len(args) - (verb == "code") > CODES_MAX:
             return f"任务 {task_id}：一次最多给 {CODES_MAX} 个编码，分几次发"
         with self._lock:                               # (a preparation's answer writes ``fields`` too: one at a time)
@@ -2941,7 +2994,7 @@ class Tasks:
             answered = dict(fields.get("answered") or {})
             reply, again = "", True
             if verb == "word":                         # 「好了」
-                self._recollect(task, now)
+                self._recollect(task, now, fetched)
                 reply = f"好的，任务 {task_id} 我再认一次图"
             elif verb == "pick":
                 n = int(args[0])
@@ -3183,48 +3236,58 @@ class Tasks:
             return "要改请马上到聚水潭看（建好接着就审核，审过仓库就发货）"
         return "要改请到聚水潭改（待审核的单能改）"
 
-    def _recollect(self, task: dict, now: float) -> None:
-        """「任务 T 好了」: the pictures that did not reach this PC are fetched again from their messages: only one whose
-        message names its file (MSG_KEPT's ``media_names``: found by that name or not at all, never by its time)."""
-        from ..relay.attachments import Held, attachment_kind
-        lines = task["lines"]
-        for x in lines:
+    def _fetch_again(self, task: dict, now: float) -> dict:
+        """「任务 T 好了」, the slow part, never under ``_lock`` (review 2026-12-03): the pictures that did not reach this PC
+        fetched again from their messages (only one whose message names its file, MSG_KEPT's ``media_names``: found by
+        that name or not at all, never by its time), and PRM_PICTURE_TEXT's words of each read as her line has them when
+        it came in time (``PrmService._picture_words``: 「（图里的字：…）」, masked), all of them within one reader's
+        budget (picture_text's JOB_SEC): ``{line n: (files, words)}``.  Never raises."""
+        from ..relay.attachments import Held
+        from .picture_text import HER_NOTE
+        svc = self._service
+        reader = getattr(svc, "picture_text", None)
+        budget = None
+        out: dict = {}
+        for x in task.get("lines") or []:
             msg = x.get("msg")
             if not isinstance(msg, dict) or x.get("files") or not msg.get("media_names"):
                 continue
-            kind = attachment_kind(msg)
-            if kind != "image":
+            if attachment_kind(msg) != "image":
                 continue
             try:
-                collected, problems = self._service._relay.collect([Held(kind, msg, now)])
+                collected, problems = svc._relay.collect([Held("image", msg, now)])
             except Exception:
                 logger.exception("PRM: 「做事」: a picture of task %d could not be fetched again", task["id"])
                 continue
-            if collected:                              # (its number stays: ``pics``, 2026-12-01)
-                x["files"] = [list(f) for f in collected][:TASK_FILES]
-                x["lost"] = 0
-                x["text"] = _LOST.sub("）", x["text"]) + self._words_again(task, x, tuple(collected), now)
+            if not collected:
+                continue
+            words = ""
+            if reader is not None and HER_NOTE.split("{")[0] not in str(x.get("text") or ""):
+                try:
+                    budget = budget or reader.budget()
+                    party = svc.store.party(task["party_id"]) or {"id": task["party_id"]}
+                    hidden = str(x.get("chat") or "").endswith("@chatroom")      # (a group's: bosses' names hidden)
+                    words = svc._picture_words("image", tuple(collected), party, hidden, now, budget)[0]
+                except Exception:
+                    logger.exception("PRM: 「做事」: the words of a picture of task %d fetched again could not be read",
+                                     task["id"])
+            out[int(x.get("n") or 0)] = ([list(f) for f in collected][:TASK_FILES], words)
+        return out
+
+    def _recollect(self, task: dict, now: float, fetched: Optional[dict] = None) -> None:
+        """「任务 T 好了」 under ``_lock``: what ``_fetch_again`` found (outside the lock) written on the lines still without
+        their picture, by line; a 聊天记录's pictures looked for again (``_recollect_kept``)."""
+        lines = task["lines"]
+        for x in lines:
+            got = (fetched or {}).get(int(x.get("n") or 0))
+            if got is None or x.get("files"):
+                continue
+            files, words = got                         # (its number stays: ``pics``, 2026-12-01)
+            x["files"] = files
+            x["lost"] = 0
+            x["text"] = _LOST.sub("）", x["text"]) + words
         self._recollect_kept(task, lines, now)        # (老板私聊交代的事: a 聊天记录's pictures, the service looks again)
         self._service.store.update_task(task["id"], now, lines=lines)
-
-    def _words_again(self, task: dict, line: dict, files: tuple, now: float) -> str:
-        """PRM_PICTURE_TEXT: the words of a picture fetched again (「任务 T 好了」, 2026-12-03: our 货盘 screenshot or her
-        account screenshot is known by them, the worker never sends such a one to the hat index), as her line has them
-        when it came in time (``PrmService._picture_words``: 「（图里的字：…）」, masked); "" when off, read already, nothing
-        read, or anything goes wrong."""
-        svc = self._service
-        reader = getattr(svc, "picture_text", None)
-        from .picture_text import HER_NOTE
-        if reader is None or HER_NOTE.split("{")[0] in str(line.get("text") or ""):
-            return ""
-        try:
-            party = svc.store.party(task["party_id"]) or {"id": task["party_id"]}
-            hidden = str(line.get("chat") or "").endswith("@chatroom")      # (a group's: the bosses' names hidden)
-            return svc._picture_words("image", files, party, hidden, now, reader.budget())[0]
-        except Exception:
-            logger.exception("PRM: 「做事」: the words of a picture of task %d fetched again could not be read",
-                             task["id"])
-            return ""
 
     def _recollect_kept(self, task: dict, lines: list, now: float) -> None:
         """「任务 T 好了」 for a boss's line whose pictures the service knows where to look for again (老板私聊交代的事,

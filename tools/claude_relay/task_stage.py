@@ -765,20 +765,34 @@ HUOPAN_BY_HER = "是我们发的货盘截图：照她说的 {refs}"
 HUOPAN_BY_ADMIN = "是我们发的货盘截图：照你回的 {nos}"
 ACCOUNT_SHOT = "是她的账号截图（{ids}），不是帽子：号交给找号那一步"
 RESERVED_SHOT = "是独享款的截图：{line}，没找像的款替它"
+RESERVED_LIKE = "像独享款：{line}，没找像的款替它"
 OURS_TAKEN = "是我们发的图，她说「{said}」：照寄"
 OURS_REFUSED = "是我们发的图，她说「{said}」：不寄"
 OURS_UNSAID = "是我们发的图，她引用了没说要不要：不寄（要寄回「任务 {task} {no} 编码」）"
 WE_REFUSED = "我们回了她「{said}」：不寄"
-# Her words quoting our picture (or ours quoting hers): a refusal is read first (「不可以」 is no 「可以」)
-REFUSE_WORDS = re.compile(r"安排不了|安排不上|不能|不行|不可以|不要|不用|算了|没法|没办法|这期不|暂时不|先不|下次|不考虑|不喜欢"
-                          r"|不太|放不出|没有了|不合适")
-ACCEPT_WORDS = re.compile(r"可以|要这|就这|这个吧|这款吧|这顶|好的|好呀|好滴|好哒|行|喜欢|要了|没问题|ok|要的|想要|也要|选这",
-                          re.I)
+# Her words quoting our picture (or ours quoting hers), review 2026-12-03: when in doubt no verdict (the notice line then
+# asks the admin).  A question is none (「这款也可以吗？」「这顶有黑色吗」「这款行吗」); a weak word (好的 / 收到 / 行 / 嗯 /
+# ok) only as the whole message; the main statement is the first clause (「这款可以，不要白色」 takes it: the rest is a
+# colour remark); a refusal only at its start (「不要」「这款不要了」「这期安排不了」「算了」), and a clause with both a
+# refusal and an acceptance in it (「可以不要」「算了还是要这个吧」) is none.
+REFUSE_WORDS = re.compile(r"安排不了|安排不上|不能|不行|不可以|不要|不用|算了|没法|没办法|不考虑|不喜欢|放不出|不合适|不太")
+REFUSE_MAIN = re.compile(r"^(?:这款|这个|这顶|那款|那个|那顶|这)?(?:这期|这次|暂时|先|就|还是)?"
+                         r"(?:不要|不用|安排不了|安排不上|不行|不可以|算了|不考虑|不喜欢|没法|没办法|放不出|不合适)")
+ACCEPT_WORDS = re.compile(r"(?<!不)可以|(?<!不)要这|就这|这个吧|这款吧|(?<!不)要了|没问题|(?<!不)要的|(?<!不)想要|也要|选这"
+                          r"|(?<!不)喜欢", re.I)
+WEAK_ACCEPT = ("好的", "好", "好呀", "好滴", "好哒", "好嘞", "收到", "行", "嗯", "嗯嗯", "ok", "okk", "可")
+QUESTION = re.compile(r"[吗？?呢么]|要不要|行不行|可不可以|能不能|有没有|是不是")
+_PARTICLES = re.compile(r"[哈呀啊啦嘛哦噢喔~～!！。.…\s]+$")
+_CLAUSE = re.compile(r"[，,。；;！!\s]+")
 _QUOTE_NOTES = ("（她引用", "（她那边的人引用", PICTURE_NOTE, RECORD_NOTE_HEAD)
 _MARK_HEAD = re.compile(r"^(?:〔[^〕]{1,8}〕)+")
-# A 货盘 cell's number as it is read off the picture: two digits standing alone (a time's 「12:30」, a price's 「¥399」,
-# 「3.5」 never)
-_HUOPAN_NO = re.compile(r"(?<![0-9.:：¥￥])(\d{2})(?![0-9.:：%])")
+# A 货盘 cell's number as it is read off the picture: two digits standing alone, never one a price, a count or a size
+# stands by (「¥399」「满30减10」「已售 23」「2件」「56cm」「12:30」「85%」, review 2026-12-03)
+_HUOPAN_NO = re.compile(r"(?<![0-9.:：])(\d{2})(?![0-9.:：])")
+_NOT_LABEL_BEFORE = "¥￥满减售价约共第券送"
+_NOT_LABEL_AFTER = "件元个顶色折万+%cCmM号"
+# A picture file a kb line names (「assets/货盘/ACE7CN秋冬货盘.jpg」, 「`ACE7CN秋冬上新.jpg`」)
+_KB_PICTURE = re.compile(r"([^\s`'\"“”「」（）()<>|,，、]+\.(?:jpe?g|png|webp))", re.I)
 HUOPAN_SHOWN = 12                   # 货盘 numbers a notice names at most
 RESERVED_SCORE, RESERVED_PRICED, RESERVED_MARGIN = 0.6, 0.4, 0.1
 
@@ -795,11 +809,25 @@ def said_words(text) -> str:
 
 
 def said_verdict(text) -> str:
-    """"no" (a refusal: REFUSE_WORDS), "yes" (ACCEPT_WORDS), else ""."""
+    """"no", "yes" or "" (no verdict: the notice asks the admin) of what a line says of the picture it quotes (its first
+    line only, ``said_words``): a question none; a weak word (WEAK_ACCEPT) only as the whole message; else its first
+    clause: a refusal at its start (REFUSE_MAIN) with no acceptance in it "no", an acceptance (ACCEPT_WORDS) with no
+    refusal in it "yes", both or neither none."""
     said = said_words(text)
-    if REFUSE_WORDS.search(said):
+    if not said or QUESTION.search(said):
+        return ""
+    whole = _PARTICLES.sub("", said).casefold()
+    if whole in WEAK_ACCEPT:
+        return "yes"
+    first = _PARTICLES.sub("", next((c for c in _CLAUSE.split(said.strip()) if c), ""))
+    if not first:
+        return ""
+    accepts = bool(ACCEPT_WORDS.search(first))
+    if REFUSE_MAIN.match(first) and not accepts:
         return "no"
-    return "yes" if ACCEPT_WORDS.search(said) else ""
+    if accepts and not REFUSE_WORDS.search(first):
+        return "yes"
+    return ""
 
 
 def quote_verdicts(lines) -> dict:
@@ -813,6 +841,13 @@ def quote_verdicts(lines) -> dict:
             if isinstance(no, int) and not isinstance(no, bool) and no > 0:
                 out.setdefault(no, []).append((line["who"], said_verdict(line.get("text")), said_words(line.get("text"))))
     return out
+
+
+def her_word(verdicts: dict, no: int) -> tuple:
+    """``(verdict, said)``: her (her side's) last word on picture ``no`` quoting it (``quote_verdicts``), ("", "") for
+    none."""
+    theirs = [q for q in verdicts.get(no) or [] if q[0] in ("her", "her_side")]
+    return (theirs[-1][1], theirs[-1][2]) if theirs else ("", "")
 
 
 def account_shot(words) -> list:
@@ -838,20 +873,39 @@ def ids_said(found: list) -> str:
     return "、".join(f"{labels.get(k, '号')} …{str(no)[-4:]}" for k, no in found[:3])
 
 
+def _huopan_numbers(text: str, table: set) -> list:
+    """The two-digit numbers of the 货盘 table in ``text`` that stand as a cell's label: nothing of a price, a count or a
+    size right before or after (spaces skipped), in the order read."""
+    out = []
+    for m in _HUOPAN_NO.finditer(text):
+        before = text[:m.start()].rstrip()[-1:]
+        after = text[m.end():].lstrip()[:1]
+        if before and before in _NOT_LABEL_BEFORE or after and after in _NOT_LABEL_AFTER:
+            continue
+        no = f"{int(m.group(1)):02d}"
+        if no in table and no not in out:
+            out.append(no)
+    return out
+
+
 def huopan_shot(words, cat: "Catalog") -> list:
     """The 货盘 numbers a picture's words show when it is (a screenshot of) our 货盘 picture (the kb's 「货盘（11-16 版）的
-    序号」 table, ``Catalog.huopan``): two of its short names in the words, one and two of its numbers, or three of its
-    numbers 01–09 written so.  ``[number]`` in order (the names' and the numbers'), [] for any other picture (a shop page,
-    an account screenshot, no words)."""
+    序号」 and 「上新图」 tables, ``Catalog.huopan``), review 2026-12-03: labels (a cell's number followed within a few
+    characters by THAT number's short name) two of them, or one and another short name; or three short names and the page
+    no single listing (a ¥ price or two and one title is a listing screenshot, never a 货盘).  ``[number]`` (the
+    labels', the names', the clean numbers'), [] for any other picture."""
     if not cat.huopan or not str(words or "").strip():
         return []
     text = unicodedata.normalize("NFKC", str(words))
     flat = _norm(text)
     named = [no for no, name in sorted(cat.huopan_names.items()) if len(_norm(name)) >= 2 and _norm(name) in flat]
-    nums = sorted({f"{int(m.group(1)):02d}" for m in _HUOPAN_NO.finditer(text)} & set(cat.huopan))
-    if not (len(named) >= 2 or (named and len(nums) >= 2) or len([n for n in nums if n < "10"]) >= 3):
+    labelled = [no for no in named
+                if re.search(rf"(?<![0-9]){no}(?![0-9])\D{{0,6}}?{re.escape(_norm(cat.huopan_names[no]))}", flat)]
+    prices = len(re.findall(r"[¥￥]\s*\d", text))
+    listing = 1 <= prices <= 2
+    if not (len(labelled) >= 2 or (labelled and len(named) >= 2) or (len(named) >= 3 and not listing)):
         return []
-    return sorted(set(named) | set(nums))
+    return sorted(set(named) | set(labelled) | set(_huopan_numbers(text, set(cat.huopan))))
 
 
 def _grams(text) -> set:
@@ -904,6 +958,25 @@ def reserved_shot(words, kept: list, others: list) -> str:
         return ""
     rival = max((len(g & have) / len(g) for g in others if len(g) >= 4), default=0.0)
     return best["line"] if best_score >= rival + RESERVED_MARGIN else ""
+
+
+def huopan_pictures(workspace, cat: "Catalog") -> set:
+    """The sha256 of the kb's 货盘 / 上新 pictures on this PC (review 2026-12-03): the files under the workspace's
+    ``assets/`` the kb names (``Catalog.huopan_files``) and every picture in ``assets/货盘/``; set() when none."""
+    import hashlib
+    out: set = set()
+    root = Path(str(workspace)) / "assets"
+    try:
+        found = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES
+                 and (p.name.casefold() in cat.huopan_files or p.parent.name == "货盘")]
+    except OSError:
+        return out
+    for p in found[:50]:
+        try:
+            out.add(hashlib.sha256(p.read_bytes()).hexdigest())
+        except OSError:
+            continue
+    return out
 
 
 def picture_places(rels: list, lines, pictures=None) -> dict:
@@ -1105,6 +1178,9 @@ class Catalog:
                 self.synced[shop] = (at, part.get("ok") is not False)
         self.huopan: dict = {}
         self.huopan_names: dict = {}
+        # (the kb's 货盘 / 上新 picture files, by their names as a kb line about them writes them: the bot's own picture of
+        # one she quotes is our 货盘, review 2026-12-03)
+        self.huopan_files: set = set()
         for text in kb_texts:
             self._read_kb(text)
 
@@ -1183,6 +1259,10 @@ class Catalog:
         return style
 
     def _read_kb(self, text: str) -> None:
+        for line in text.splitlines():
+            if "货盘" in line or "上新" in line:
+                for m in _KB_PICTURE.finditer(line):
+                    self.huopan_files.add(Path(m.group(1)).name.casefold())
         sec_ids: dict = {}
         for m in re.finditer(r"^### (3\.\d+) .*?$(.*?)(?=^### |^## |\Z)", text, re.S | re.M):
             sec_ids[m.group(1)] = re.findall(r"(?:抖店商品|小红书商品) `([0-9A-Za-z]+)`", m.group(2))
@@ -1203,6 +1283,16 @@ class Catalog:
                         self.huopan[no] = style
                         self.huopan_names[no] = name.strip()
                         break
+
+    def huopan_no(self, ref: str) -> str:
+        """The 货盘 number a reference of hers names (its number, else the short name it is), "" for none."""
+        m = re.search(r"(?<!\d)(\d{1,2})(?!\d)", unicodedata.normalize("NFKC", str(ref or "")))
+        if m and f"{int(m.group(1)):02d}" in self.huopan:
+            return f"{int(m.group(1)):02d}"
+        r = _norm(ref)
+        hits = [no for no, name in self.huopan_names.items()
+                if r and (_norm(name) == r or (len(r) >= 6 and r in _norm(name)))]
+        return hits[0] if len(hits) == 1 else ""
 
     def huopan_ref(self, ref: str) -> str:
         """「02」「2号」「第 3 款」「货盘02」 -> the style of that 货盘 number (11-16 numbering), else ""."""
@@ -1667,7 +1757,8 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         if style not in style_kept:
             lines_ = [reserved(c, style, r["item_id"], her_ids) for c in cat.style_codes(style)
                       for r in cat.by_code.get(c) or []]
-            style_kept[style] = lines_[0] if lines_ and all(lines_) else ""
+            # (said by the style when the entry keeps the whole style, else by its first code)
+            style_kept[style] = ((reserved("", style, "", her_ids) or lines_[0]) if lines_ and all(lines_) else "")
         return style_kept[style]
 
     verdicts = quote_verdicts(meta.get("lines"))
@@ -1782,16 +1873,15 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         if entry.get("ours"):
             # (a picture we sent: a hat of the order only when she (her side) quoted it and took it, 「这款也可以」; her
             # last word on it counts)
-            theirs = [q for q in quotes if q[0] in ("her", "her_side")]
-            verdict, words_ = (theirs[-1][1], theirs[-1][2]) if theirs else ("", "")
+            verdict, words_ = her_word(verdicts, hat_no)
             if verdict == "no":
                 aside(hat_no, OURS_REFUSED.format(said=words_[:20]))
                 continue
+            if entry.get("huopan"):                  # (our 货盘 picture she quoted, 「这两个款」: its numbers asked for)
+                huopan_pics.append((hat_no, picture, []))
+                continue
             if verdict != "yes":
                 aside(hat_no, OURS_UNSAID.format(task=int((meta.get("task") or {}).get("id") or 0), no=hat_no))
-                continue
-            if entry.get("huopan"):                  # (our 货盘 picture itself: its numbers, as her screenshot's)
-                huopan_pics.append((hat_no, picture, []))
                 continue
             ours_taken[hat_no] = words_[:20]
         else:
@@ -1825,7 +1915,13 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         hats = entry.get("hats") or []
         certain = sure(entry)
         if not certain:                              # (a sure one that is a 独享款: the order's check below says it)
-            # (a 独享款 she may not have is never a candidate offered, picked or guessed: 2026-12-03)
+            # (a 独享款 she may not have is never a candidate offered, picked or guessed: 2026-12-03; the index's best
+            # candidate one, or every one: the picture is said to look like it, nothing offered in its place)
+            kept_line = style_reserved(family_style(hats[0].get("family"))) if hats else ""
+            if kept_line:
+                aside(hat_no, RESERVED_LIKE.format(line=kept_line))
+                reserved_seen.append(kept_line)
+                continue
             hats = [h for h in hats if not style_reserved(family_style(h.get("family")))]
         sold = [h for h in hats if cat.sells(family_style(h.get("family")), shop or None)]
         page = shop_page(entry.get("words"))         # (a screenshot of a shop page: the words the bot read off it)
@@ -1896,7 +1992,11 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         if not style:
             notes.append(f"她说的「{ref[:12]}」没认出来")
             continue
-        typed_picks.append(ref[:12])                 # (her words name it: our 货盘 screenshot needs no more, 12-03)
+        # (a 货盘 number or short name of hers: the 货盘 screenshot that shows it needs no more, 12-03; a code, a title
+        # never settles a 货盘 screenshot)
+        no_ = cat.huopan_no(ref) if not cat.code_ref(ref) and how == "货盘序号或款名" else ""
+        if no_:
+            typed_picks.append((ref[:12], no_))
         if style in styles or style in excluded:
             continue
         styles.append(style)
@@ -1923,15 +2023,16 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             put(first_no, {}, first_pic, {"family": style}, PICK_HOW, False, "", None, seen_note=False)
         for no, _, _ in huopan_pics:
             picture_notes.append({"no": no, "text": HUOPAN_BY_ADMIN.format(nos="、".join(huopan_nos)), "kept": True})
-    elif huopan_pics and typed_picks:
-        for no, _, _ in huopan_pics:
-            picture_notes.append({"no": no, "text": HUOPAN_BY_HER.format(refs="、".join(typed_picks[:6])),
-                                  "kept": True})
     else:
         for no, pic, seen in huopan_pics:
+            hers = [ref for ref, n in typed_picks if not seen or n in seen]
+            if hers:
+                picture_notes.append({"no": no, "text": HUOPAN_BY_HER.format(refs="、".join(hers[:6])), "kept": True})
+                continue
+            shown = [n for n in seen if not style_reserved(cat.huopan.get(n, ""))]   # (a 独享款's number never)
             unresolved.append({"no": no, "picture": pic, "top": [], "why": HUOPAN_WHY,
                                "huopan": [{"no": n, "name": cat.huopan_names.get(n, "")[:12]}
-                                          for n in seen[:HUOPAN_SHOWN]]})
+                                          for n in shown[:HUOPAN_SHOWN]]})
     for item in items:                               # (our picture she took: said with its hats, 12-03)
         if item.get("no") in ours_taken and item.get("picture"):
             item["ours"] = True

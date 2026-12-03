@@ -1065,6 +1065,23 @@ def _save_memory(home: Path, party_id: int, entries: list) -> None:
     os.replace(str(part), str(path))
 
 
+def forget_photos(home: Path, party_id: int, shas) -> None:
+    """Pictures that are not hers out of her memory (2026-12-03: a picture of ours she took in a 「做事」 task is matched
+    for that order only, never remembered as one she sent).  Nothing when none of them is there; never raises."""
+    shas = {str(s) for s in shas or () if s}
+    if not shas:
+        return
+    path = _memory_path(home, party_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        photos = data.get("photos") if isinstance(data, dict) and isinstance(data.get("photos"), list) else []
+        keep = [e for e in photos if not (isinstance(e, dict) and e.get("sha256") in shas)]
+        if len(keep) != len(photos):
+            _save_memory(home, party_id, keep)
+    except (OSError, ValueError):
+        return
+
+
 def record_mark(info) -> Optional[dict]:
     """A picture's ``record`` (PRM_RECORD_PICTURES: a forwarded 聊天记录's): ``{"place", "who", "by", "at"}`` checked (a
     ``who`` not known is 别人, a ``by`` not known "", a place or a time not of their shape ""), or None: no such
