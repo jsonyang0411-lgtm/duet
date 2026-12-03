@@ -3203,9 +3203,28 @@ class Tasks:
             if collected:                              # (its number stays: ``pics``, 2026-12-01)
                 x["files"] = [list(f) for f in collected][:TASK_FILES]
                 x["lost"] = 0
-                x["text"] = _LOST.sub("）", x["text"])
+                x["text"] = _LOST.sub("）", x["text"]) + self._words_again(task, x, tuple(collected), now)
         self._recollect_kept(task, lines, now)        # (老板私聊交代的事: a 聊天记录's pictures, the service looks again)
         self._service.store.update_task(task["id"], now, lines=lines)
+
+    def _words_again(self, task: dict, line: dict, files: tuple, now: float) -> str:
+        """PRM_PICTURE_TEXT: the words of a picture fetched again (「任务 T 好了」, 2026-12-03: our 货盘 screenshot or her
+        account screenshot is known by them, the worker never sends such a one to the hat index), as her line has them
+        when it came in time (``PrmService._picture_words``: 「（图里的字：…）」, masked); "" when off, read already, nothing
+        read, or anything goes wrong."""
+        svc = self._service
+        reader = getattr(svc, "picture_text", None)
+        from .picture_text import HER_NOTE
+        if reader is None or HER_NOTE.split("{")[0] in str(line.get("text") or ""):
+            return ""
+        try:
+            party = svc.store.party(task["party_id"]) or {"id": task["party_id"]}
+            hidden = str(line.get("chat") or "").endswith("@chatroom")      # (a group's: the bosses' names hidden)
+            return svc._picture_words("image", files, party, hidden, now, reader.budget())[0]
+        except Exception:
+            logger.exception("PRM: 「做事」: the words of a picture of task %d fetched again could not be read",
+                             task["id"])
+            return ""
 
     def _recollect_kept(self, task: dict, lines: list, now: float) -> None:
         """「任务 T 好了」 for a boss's line whose pictures the service knows where to look for again (老板私聊交代的事,

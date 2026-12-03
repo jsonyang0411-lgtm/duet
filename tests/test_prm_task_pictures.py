@@ -227,3 +227,30 @@ def test_the_notices_say_what_each_picture_is(clock, tmp_path):
         assert any(x.startswith("图：第 2 张我们回了她") for x in lines)
     finally:
         stop(b)
+
+
+def test_a_picture_fetched_again_has_its_words_read(clock, tmp_path):
+    """「任务 T 好了」 (2026-12-03): her picture that had not reached this PC is fetched again and, PRM_PICTURE_TEXT on,
+    its words read as they would have been in time (the worker knows our 货盘 screenshot or her account screenshot by
+    them); off: as before."""
+    for reading in (True, False):
+        b = make(clock, tmp_path / str(reading))
+        try:
+            picture = with_pictures(b, tmp_path)
+            if reading:
+                b.prm.picture_text = type("Reader", (), {"read": lambda self, path, budget=None: "01 贝雷帽 / 02 药盒帽",
+                                                         "budget": lambda self: None})()
+            b.prm.handle(b.msg("[图片]", msg_type=3, message_id="late-1", media_names=["0123456789abcdef" * 2]))
+            b.clock.now += 5
+            her(b, "这两个款")
+            answer_spot(b)
+            [task] = b.prm.store.tasks()
+            assert task["lines"][0]["lost"] == 1
+            picture("late-1")
+            b.prm.tasks.admin_command(f"任务 {task['id']} 好了", None)()
+            line = b.prm.store.task(task["id"])["lines"][0]
+            assert line["files"] and line["lost"] == 0
+            # (「（图片没取到）」 becomes 「（图片）」, as ever; the words after it)
+            assert line["text"] == "[图片]（图片）" + ("（图里的字：01 贝雷帽 / 02 药盒帽）" if reading else "")
+        finally:
+            stop(b)
