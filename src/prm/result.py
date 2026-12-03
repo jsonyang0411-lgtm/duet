@@ -134,6 +134,9 @@ class Draft:
     # Why it waits for a person whatever its gate, the 下班时段, 自动模式 or 开场白自动发 would do (the Mac's ``hold``:
     # a picture job drafted by the 备用起草模型); "" = nothing of it.
     hold: str = ""
+    # A named 口令's styles a person typed (the Mac's ``named_vouched``, 2026-12-03: no photo needed): kept with the
+    # draft, a new preview of it takes them back (draft_context.vouched_of); [] for any other draft.
+    named_vouched: list = field(default_factory=list)
 
 
 def _text(value, limit: int) -> str:
@@ -229,4 +232,6 @@ def parse_draft(raw: str) -> Draft:
                          else []),
         photo_hats=draft_context.hat_marks(data) if draft_context.gated_of(data) else None,
         hold=" ".join(data["hold"].split())[:HOLD_CHARS] if isinstance(data.get("hold"), str) else "",
+        named_vouched=(draft_context.vouched_of(data) if platform is not None
+                       and platforms.plan_named(platform.get("action")) else []),
     )

@@ -225,6 +225,7 @@ RECALL_WORDS = "撤回了一条消息"   # ... a recall's note in a draft's 要�
 # 微信里「对过图」 (2026-11-10): the held hats of a sample order a notification numbers (``WechatReview._hats``), confirmed
 # by an answer quoting it, 「对过图 1」 (``_photo_parts``, ``_on_photo``)
 SAMPLE_TOOL = "jst.sample_order"
+NAMED_TOOL = "xhs.direct_plan"          # (its 口令 of named styles, 2026-12-03: checked by photo as a sample order is)
 HATS_MAX = 8                # held hats a notification numbers at most (more: the console's 「对过图了」 only)
 HAT_WHY_CHARS = 30          # ... each one's reason cut to this many characters
 HATS_ROOM = 120             # ... and only while this much of NOTICE_CHARS is left for the platform lines
@@ -328,6 +329,12 @@ QUEUE_RETRY = "没能排进 Mac 的任务队列，平台没有动，可以再回
 QUEUE_UNSURE = "排进 Mac 的任务队列时出了错，不知道排进去没有：平台上可能已经写了，先到平台后台核对，别重做；回复没有发"
 UNCERTAIN = "结果不确定，平台上可能已经写了：先到平台后台核对，别重做"
 VERIFIED_SEND_HEAD, VERIFIED_SEND_TAIL = "平台动作已经核验成功，但回复没发出去：", "；请在微信里手动发给达人"  # (service.py)
+
+
+def _photo_tool(packet: dict) -> bool:
+    """A draft the Mac checks by photo: a sample order, or a 口令 of named styles (``draft_context.photo_checked``)."""
+    return packet.get("tool") == SAMPLE_TOOL or (packet.get("tool") == NAMED_TOOL and draft_context.photo_checked(
+        (packet.get("platform") or {}).get("action")))
 
 
 def _cut(text, limit: int) -> str:
@@ -1582,7 +1589,9 @@ class WechatReview:
             previewing = bool((packet.get("platform") or {}).get("previewing"))
             # (the held hats a sheet sent with it shows, numbered: an answer quoting it confirms them, 「对过图 1」)
             numbered = self._hats(packet, every) if photo and not previewing and not missing else []
-            told = "\n".join(self._hat_lines(numbered, ids, below=bool(pictures))) if numbered else ""
+            told = "\n".join(self._hat_lines(numbered, ids, below=bool(pictures),
+                                              what="这个口令" if packet.get("tool") == NAMED_TOOL else "这张寄样单")
+                             ) if numbered else ""
             if numbered and NOTICE_CHARS - len("\n".join(lines)) - len(told) - 2 < HATS_ROOM:
                 numbered, told = [], ""                    # (no room left to list them: the console's)
             if previewing:
@@ -1815,7 +1824,7 @@ class WechatReview:
         ``_pictures``, every one of them sendable; exactly one sheet of that kind), and its hold does not say there
         is no picture of its code.  [] when it numbers none: no hat held, more than HATS_MAX, or none left that an
         answer could confirm (then the last line is the console's, ``_photo_stop``)."""
-        if not self._draft_context or packet.get("tool") != SAMPLE_TOOL or packet.get("status") != PENDING:
+        if not self._draft_context or not _photo_tool(packet) or packet.get("status") != PENDING:
             return []
         hats = draft_context.held_hats(packet)
         if not hats or len(hats) > HATS_MAX:
@@ -1838,13 +1847,14 @@ class WechatReview:
         return out if any(h["ok"] and not h["confirmed"] for h in out) else []
 
     @staticmethod
-    def _hat_lines(hats: list, ids: list, *, below: bool) -> list:
+    def _hat_lines(hats: list, ids: list, *, below: bool, what: str = "这张寄样单") -> list:
         """The notification's last lines for the hats it numbers (``_hats``): how many are held, 「第 1 顶 <编码>（为什么
         扣着；哪张对图单第几行）」 each (one no sheet shows: the console's), and how to confirm them, quoting it.
-        ``below``: its pictures go right after it (else they went with an earlier notice)."""
+        ``below``: its pictures go right after it (else they went with an earlier notice); ``what``: what it makes (a
+        口令 of named styles: 「这个口令」, 2026-12-03)."""
         waiting = [h for h in hats if not h["confirmed"]]
         able = [i for i, h in enumerate(hats, 1) if h["ok"] and not h["confirmed"]]
-        lines = [f"有 {len(waiting)} 顶帽子扣着（没对上图），对上了才能建这张寄样单："]
+        lines = [f"有 {len(waiting)} 顶帽子扣着（没对上图），对上了才能建{what}："]
         # (more than one 「扣着的」 sheet, 2026-11-28; also when the held hats are all on the first one, 12-01)
         several = any(int(h.get("part") or 1) > 1 or h.get("several") for h in hats)
         for i, hat in enumerate(hats, 1):
@@ -1884,7 +1894,7 @@ class WechatReview:
         refuses these two whatever the notification said).  ``row``: the draft's notification row; when its latest
         notice numbered hats an answer can still confirm (``_hats_open``), it says so instead of sending the admin to
         the console."""
-        if packet.get("tool") != SAMPLE_TOOL or packet.get("status") != PENDING:
+        if not _photo_tool(packet) or packet.get("status") != PENDING:
             return ""
         if site_picked(packet):
             return ""                              # 选款网站的单 (sample_site.py): she picked our codes, no photo check
@@ -2425,10 +2435,11 @@ class WechatReview:
         """The sample orders told here that wait with hats their preview holds for photos: their numbers."""
         out = []
         for row in self._store.wechat_reviews_open():
-            if row.get("tool") != SAMPLE_TOOL:
+            if row.get("tool") not in (SAMPLE_TOOL, NAMED_TOOL):
                 continue
             packet = self._store.packet(row["packet_id"])
-            if packet is not None and draft_context.codes_of(packet.get("meta") or {}, draft_context.PHOTO_HELD):
+            if packet is not None and _photo_tool(packet) and draft_context.codes_of(packet.get("meta") or {},
+                                                                                   draft_context.PHOTO_HELD):
                 out.append(int(row["packet_id"]))
         return out
 
@@ -2669,7 +2680,7 @@ class WechatReview:
                 return self._mismatch(number, asked_for, "执行")
             return self._for_claude(self._execute_status(packet, row))
         photo = _photo_parts(text)
-        if photo is not None and packet.get("tool") == SAMPLE_TOOL:
+        if photo is not None and _photo_tool(packet):
             return self._on_photo(row, packet, photo, head, notice)     # (「对过图 1」: the held hats it numbered)
         if packet["status"] == SUPERSEDED:
             return self._outdated_answer(row, packet, text, head, asked)   # (「改 …」 still sends the admin's words)

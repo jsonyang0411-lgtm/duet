@@ -59,6 +59,11 @@ COUNT = "{款数}"
 # back from the coupon, only when her plan has one item (``_execute_coupons``: never a price nobody verified).
 LIVE = "{直播价}"
 PLAN_FROM_SAMPLES = "samples"      # xhs.direct_plan's ``items_from``: the products are hers by her sample orders
+# ... and "named" (2026-12-03, ``plan_named``): the products are the styles the action names (``styles``: SKU-code
+# prefixes or whole codes, each one 小红书 product of the catalogue): one she bought herself, one on her picture, the
+# admin's 「建链接 <名字> <编码…> 小红书」
+PLAN_NAMED = "named"
+NAMED_MAX = 6                       # styles one named 口令 names at most
 _BRACED = re.compile(r"\{[^{}\s]{1,12}\}")
 # What a reply may name, per action: placeholder -> the field of the execution's ``created``
 # that replaces it after VERIFIED_SUCCESS.
@@ -149,6 +154,9 @@ ACTIONS = {
         # 聚水潭 sample orders, the rate the cap unless given; required then only creator_platform_id (``check_action``)
         "platform": "xhs", "label": "小红书 · 定向计划（给达人专属佣金）",
         "required": ("item_id", "creator_platform_id", "commission_rate"), "optional": ("items_from", "coupon_discount"),
+        # the named shape's own key (``items_from`` "named", 2026-12-03): only in the schema of a job that may name styles
+        # (``NAMED_ACTION_SCHEMA``), so the others' schema stays as it was
+        "named": ("styles",),
         "link": False,
         "effect": "新建一个长期有效的定向计划：指定这位买手带这个商品，按这个佣金率结算（买手可见，对买手有约束力；停止后不能恢复）。"
                   "要口令时（items_from）商品由系统按她的小红书寄样单挑、全放进一个计划，执行后读出口令填进回复；"
@@ -233,7 +241,12 @@ PARAM_LABELS = {
     "creator_account": "达人号码（抖音号 / 小红书号）", "receiver": "收货信息", "logistics": "快递",
     "items_from": "商品", "coupon_discount": "直播价券的折扣",
     "waybills": "她寄回的运单号", "comments": "退样单备注（写进聚水潭）",
+    "styles": "点名的款（编码）",
 }
+# What the console's card says a named 口令 does (``effect_of``; the action's own ``effect`` stays the other shapes')
+NAMED_EFFECT = ("按点名的款（编码）在商品目录里找到小红书的商品：她还没有在跑的定向计划就新建一个（长期有效，每款按公司定的佣金），"
+                "执行后读出口令填进回复；她已经有在跑的计划，含这几款就只读出口令，缺哪几款就先把缺的加进去（加商品，读回核验），"
+                "再读出口令。这台电脑开了直播价券时，同一次批准还给计划里还没有券的每款建一张买手专属券；每一步都读回核验")
 SHOPS = ("dy", "xhs")                                   # a sample order sends one of this Mac's two shops' products
 RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
 BID_TARGETS = {"display_pay": "成交", "display_cart": "加购", "display_click": "点击"}
@@ -298,6 +311,15 @@ ACTION_SCHEMA = {
     },
     "required": ["action"],              # the item: each action's own (a sample order may name several)
     "additionalProperties": False,
+}
+# ... and the schema of a draft job that may name a 口令's styles (the worker's ``named_ok``: the Mac has 小红书's CLI, the
+# bot announces PLAN_NAMED_FEATURE, the job asks for a 口令: the brain's ``xhs_code``, the admin's 建链接 小红书 编码):
+# ``items_from`` "named" and ``styles`` too.  Every other job's schema is ACTION_SCHEMA, as before.
+NAMED_ACTION_SCHEMA = {
+    **ACTION_SCHEMA,
+    "properties": {**ACTION_SCHEMA["properties"],
+                   "items_from": {"type": "string", "enum": [PLAN_FROM_SAMPLES, PLAN_NAMED]},
+                   "styles": {"type": "array", "items": {"type": "string"}}},
 }
 
 # 公司定的专属佣金上限（handoff D5、D37：抖音、小红书都是 25%）。Mac 的 config.json 只能往低调，
@@ -387,6 +409,10 @@ PLAN_FEATURE = "xhs.direct_plan:2"
 # ``live_price``): a worker with the coupons on puts no 口令 into a draft for a bot that does not say so (an older bot
 # refuses such a preview whole, ``check_plan``, and would lose the draft), and previews none with coupons for it.
 PLAN_COUPON_FEATURE = "xhs.direct_plan:3"
+# ... and that it knows the 口令 of named styles (``items_from`` "named", 2026-12-03: ``styles``, the run's ``add`` step,
+# the console's 「对过图了」 for it): a worker puts none into a draft for a bot that does not say so (an older bot refuses
+# the action and keeps the reply with {口令} as a plain draft).  A bot that says it knows the coupons too.
+PLAN_NAMED_FEATURE = "xhs.direct_plan:4"
 # ... and that it knows jst.return_order (退样单, 2026-11-20): a worker puts none into a draft for a bot that does not say
 # so (an older bot refuses the action and keeps the reply as a plain draft: her waybill would go unregistered); the
 # draft then waits for a person, the waybills in its reason.
@@ -400,6 +426,26 @@ def plan_from_samples(action) -> bool:
     """Is this the 口令 shape of xhs.direct_plan (``items_from`` "samples": the system picks her products)?"""
     return (isinstance(action, dict) and action.get("action") == "xhs.direct_plan"
             and action.get("items_from") == PLAN_FROM_SAMPLES)
+
+
+def plan_named(action) -> bool:
+    """Is this the named shape of xhs.direct_plan (``items_from`` "named": the products are the styles it names)?"""
+    return (isinstance(action, dict) and action.get("action") == "xhs.direct_plan"
+            and action.get("items_from") == PLAN_NAMED)
+
+
+def system_items(action) -> bool:
+    """A 口令 of xhs.direct_plan whose products the system finds (her samples, or the styles named): its 口令 is read
+    back and said to her ({口令}, {款数}); never the old shape of one product the draft names."""
+    return plan_from_samples(action) or plan_named(action)
+
+
+def effect_of(action) -> str:
+    """What the console's card says the action does (its ``effect``; a named 口令's NAMED_EFFECT)."""
+    if plan_named(action):
+        return NAMED_EFFECT
+    name = action.get("action") if isinstance(action, dict) else action
+    return (ACTIONS.get(name) or {}).get("effect", "")
 
 
 def _err(code: str, message: str) -> ActionError:
@@ -469,11 +515,13 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
     if name not in ACTIONS:
         raise _err("unknown_action", f"不认识的平台动作：{str(name)[:40]}")
     spec = ACTIONS[name]
-    allowed = {"action", "note", *spec["required"], *spec["optional"], *spec.get("internal", ())}
+    allowed = {"action", "note", *spec["required"], *spec["optional"], *spec.get("internal", ()),
+               *spec.get("named", ())}
     extra = sorted(k for k in raw if k not in allowed)
     if extra:
         raise _err("extra_param", f"{name} 不接受这些参数：{'、'.join(extra)}")
     sampled = name == "xhs.direct_plan" and raw.get("items_from") not in (None, "")
+    named = sampled and raw.get("items_from") == PLAN_NAMED
     required = ("creator_platform_id",) if sampled else spec["required"]
     missing = [k for k in required if raw.get(k) in (None, "", [])]
     if missing:
@@ -481,6 +529,11 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
     lim = _limits(limits)
     platform = spec["platform"]
     out: dict = {"action": name}
+    if named:                                   # the named shape: the styles the draft names (``_named_plan``)
+        out.update(_named_plan(raw, lim))
+        return _with_note(out, raw)
+    if raw.get("styles") not in (None, "", []):
+        raise _err("bad_styles", "styles 只跟 items_from = \"named\"（点名的款）一起写")
     if sampled:                                 # the 口令 shape: no product of the draft's (``_sampled_plan``)
         out.update(_sampled_plan(raw, lim))
         return _with_note(out, raw)
@@ -654,6 +707,53 @@ def _sampled_plan(raw: dict, lim: dict) -> dict:
     out = {"creator_platform_id": who, "items_from": PLAN_FROM_SAMPLES, "commission_rate": _plain(rate)}
     ratio = coupon_ratio_of(raw.get("coupon_discount"), lim)
     if ratio != COUPON_DEFAULT:                 # (the default 9 折 is not written: the action stays as it was)
+        out["coupon_discount"] = ratio
+    return out
+
+
+# A style a named 口令 names: a SKU-code prefix of a style (at least 8 characters, as 独享款's) or a whole SKU code
+_NAMED_STYLE = re.compile(r"^[0-9A-Z][0-9A-Z_-]{7,63}$")
+
+
+def named_styles(value) -> list:
+    """A named 口令's ``styles`` as the action keeps them: 1–NAMED_MAX texts, each a SKU-code prefix or code (upper
+    case, 8–64 letters, digits, - or _), each once; else ``ActionError`` (``bad_styles``)."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not (1 <= len(value) <= NAMED_MAX):
+        raise _err("bad_styles", f"点名的款（styles）要是 1–{NAMED_MAX} 个编码的列表")
+    out: list = []
+    for one in value:
+        text = str(one).strip().upper() if isinstance(one, str) else ""
+        if not _NAMED_STYLE.match(text):
+            raise _err("bad_styles", f"「{_clip(one, 30)}」不是款的编码（要照商品目录里的编码写：一整款的编码，或者带颜色的 SKU 编码）")
+        if text in out:
+            raise _err("bad_styles", f"编码 {text} 写了两次")
+        out.append(text)
+    return out
+
+
+def _named_plan(raw: dict, lim: dict) -> dict:
+    """The parameters of xhs.direct_plan's named shape (``items_from`` "named", 2026-12-03): her 小红书号 (her buyer is
+    found by it, as the 口令 shape's: never a 24-character userId), the styles (``named_styles``; each is resolved
+    through the catalogue to one 小红书 product in the preview, ``named_products``), the rate (the cap unless lower), the
+    coupons' 折 as the 口令 shape's.  No ``item_id``: the products are the styles'."""
+    if raw.get("item_id") not in (None, ""):
+        raise _err("bad_items", "写了 items_from = \"named\" 就不写 item_id：商品按 styles 里的编码在商品目录里找")
+    who = _text_id(raw["creator_platform_id"], _CREATOR_NO, "bad_creator", "达人的小红书号")
+    if _HEX24.match(who):
+        raise _err("bad_creator", "items_from = \"named\" 要写她的小红书号（不是 24 位的 userId）：系统按小红书号找她的买手")
+    styles = named_styles(raw.get("styles"))
+    if raw.get("commission_rate") in (None, ""):
+        rate = Decimal(str(lim["max_commission_rate"])).quantize(Decimal("0.1"), rounding=ROUND_FLOOR)
+    else:
+        rate = _decimal(raw["commission_rate"], "bad_rate", "佣金率", 1)
+    if not (Decimal(0) < rate <= Decimal(80)):
+        raise _err("bad_rate", f"小红书定向计划的佣金率要大于 0、最多 80（%），收到 {_plain(rate)}")
+    _cap_rate(rate, lim)
+    out = {"creator_platform_id": who, "items_from": PLAN_NAMED, "styles": styles, "commission_rate": _plain(rate)}
+    ratio = coupon_ratio_of(raw.get("coupon_discount"), lim)
+    if ratio != COUPON_DEFAULT:
         out["coupon_discount"] = ratio
     return out
 
@@ -1048,7 +1148,7 @@ def reply_fields(action, run=None) -> dict:
     a coupon back); with ``run`` (the preview's: what an approval runs) {直播价} only when it makes the coupons."""
     name = action.get("action") if isinstance(action, dict) else action
     fields = dict(REPLY_FIELDS.get(name, {}))
-    if name == "xhs.direct_plan" and not plan_from_samples(action):
+    if name == "xhs.direct_plan" and not system_items(action):
         for key in (CODE, COUNT, LIVE):
             fields.pop(key, None)
     if isinstance(run, dict) and not coupon_run(run):
@@ -1085,7 +1185,7 @@ def reply_problems(text: str, action: Optional[dict], run=None) -> list:
     text = str(text or "")
     out = []
     name = (action or {}).get("action")
-    sampled = plan_from_samples(action)
+    sampled = system_items(action)              # (the 口令 shape and the named one alike, 2026-12-03)
     if blank_reply(text) and (name not in QUIET_ACTIONS or sampled):
         out.append("回复是空的：执行成功以后要发给达人的话要写上")
     fields = reply_fields(action or name, run)
@@ -1170,8 +1270,12 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
                      f"{value.get('province')}{value.get('city')}{value.get('district') or ''} {value.get('address')}")
         elif key in ("shop", "creator_platform"):
             value = f"{PLATFORMS.get(value, value)}（{value}）"
+        elif key == "items_from" and value == PLAN_NAMED:
+            value = "点名的款：按编码在商品目录里找小红书的商品（每款是哪个商品、新建还是加进她的计划，预览里列出来）"
         elif key == "items_from":
             value = "系统按她的小红书寄样单挑（她拿过的每一款，预览里列出来），全放进一个计划"
+        elif key == "styles":
+            value = "、".join(value)
         elif key == "coupon_discount":
             value = f"{value} 折（直播价券；平常是 9 折）"
         out.append({"label": PARAM_LABELS.get(key, key), "value": str(value)})
@@ -2733,7 +2837,10 @@ PLANS = {
     # and its invite code read back, or only the code of the running plan she has already (nothing written); with
     # "coupons" (2026-11-25, ``platforms.xhs_plan_coupons``): then the 直播价券 of every item of her plan that has none
     # (``("code", "coupons")`` is also the repair: she says the live price is missing)
-    "xhs.direct_plan": (("create",), ("create", "code"), ("code",), ("create", "code", "coupons"), ("code", "coupons")),
+    # ("add", "code"[, "coupons"]): the named shape's only (2026-12-03, ``plan_named``) — her running plan lacks some of
+    # the styles named: those are added to it (`direct-plan --action item-add`), then its code read (and its coupons)
+    "xhs.direct_plan": (("create",), ("create", "code"), ("code",), ("create", "code", "coupons"), ("code", "coupons"),
+                        ("add", "code"), ("add", "code", "coupons")),
     "xhs.channel_item": (("create",),),
     "dy.designated_commission": (("designated",), ("promotion", "designated")),
     "dy.channel_goods": (("create", "bind"),),
@@ -2820,7 +2927,7 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
     # 独享款 (``platforms.reserved``): a 专属佣金, a 专属链接, a 计划 of one product kept for another creator stops here, before
     # any command (a sample order is checked after its read-only preview, a 口令 once her products are known)
     held = reserved_problem(action, cfg, catalog, ids=(context or {}).get("douyin_ids") or ()) \
-        if name in RESERVED_EARLY and not plan_from_samples(action) else ""
+        if name in RESERVED_EARLY and not system_items(action) else ""
     if held:
         block["steps"].append(_reserved_step(held))
         block["verdict"] = "blocked"
@@ -2855,14 +2962,20 @@ def check_plan(action: dict, plan) -> dict:
         raise _err("bad_plan", f"{action['action']} 不能这样执行：{'、'.join(map(str, steps))}")
     out = {"steps": list(steps)}
     if action["action"] == "xhs.direct_plan":
-        if plan_from_samples(action) != (steps != ("create",)):
+        if system_items(action) != (steps != ("create",)):
             raise _err("bad_plan", "定向计划的执行步骤和动作对不上（只有系统挑商品的口令才读口令）")
+        if steps[0] == "add" and not plan_named(action):
+            raise _err("bad_plan", "只有点名的款（items_from = named）才往她已有的定向计划里加商品")
         out["buyer_id"] = _text_id(plan.get("buyer_id"), _HEX24, "bad_plan", "买手 userId")
         out["name"] = _plan_name(plan.get("name"))
-        if plan_from_samples(action):
+        if system_items(action):
             out["items"] = _plan_items(plan.get("items"), action, made=steps[0] == "create")
-            if steps[0] == "code":
+            if steps[0] in ("code", "add"):
                 out["group_id"] = _text_id(plan.get("group_id"), _HEX24, "bad_plan", "计划 ID")
+            if steps[0] == "add":                # the styles her plan lacks: each at the action's rate, all hers
+                out["add"] = _plan_items(plan.get("add"), action, made=True)
+                if not {i["item_id"] for i in out["add"]} <= {i["item_id"] for i in out["items"]}:
+                    raise _err("bad_plan", "要加进她计划的商品不在这一份的商品里")
             if "coupons" in steps:
                 out["coupons"] = _coupon_plan(plan.get("coupons"), action, out["items"], made=steps[0] == "create")
     elif action["action"] == "tb.campaign":
@@ -3274,7 +3387,7 @@ def _reserved_run(action: dict, approved: dict, cfg: dict, catalog, context: Opt
     if name not in RESERVED_ACTIONS:
         return ""
     if name != "jst.sample_order":
-        items = [i["item_id"] for i in approved.get("items") or []] if plan_from_samples(action) else None
+        items = [i["item_id"] for i in approved.get("items") or []] if system_items(action) else None
         return reserved_problem(action, cfg, catalog, ids=(context or {}).get("douyin_ids") or (), items=items)
     line = reserved_problem(action, cfg, catalog)
     unknown = any(not _sku_codes(catalog, action["shop"], item["item_id"]).get(sku["sku_id"])
@@ -3785,6 +3898,11 @@ XHS_STEPS = {
     "plan_items": "千帆 · 她已有的定向计划里有哪些商品（只读）",
     "recheck": "千帆 · 建之前再看一次她有没有在跑的定向计划（只读）",
     "code": "千帆 · 读出定向计划的口令（只读，不写平台）",
+    # the named shape (``plan_named``, 2026-12-03)
+    "styles": "商品目录 · 点名的款各是小红书的哪个商品（只读）",
+    "add_plan": "千帆 · 往她的定向计划里加商品（只读整条演练：读平台、做页面的检查，不发送）",
+    "add_recheck": "千帆 · 加商品之前再看一次她的定向计划（只读）",
+    "add": "千帆 · 往她的定向计划里加商品",
     # the 口令's 直播价券 (2026-11-25, ``_coupon_spec`` / ``_execute_coupons``)
     "coupon_setting": "这台电脑 · 直播价券（买手专属券）",
     "coupon_prices": "千帆 · 读每款现在的售价（只读，算直播价券）",
@@ -3807,8 +3925,11 @@ def _plan_name(value) -> str:
 def _xhs_plan_options(action: dict, plan: dict) -> list:
     """The create's options: the old shape's one product at its rate, the 口令 shape's every product of the approval
     (``plan["items"]``) in one ``--item``."""
-    items = plan["items"] if plan_from_samples(action) else [{"item_id": action["item_id"],
-                                                              "rate": action["commission_rate"]}]
+    if (plan.get("steps") or [""])[0] == "add":   # (the named shape: her plan's lacking products, 2026-12-03)
+        return ["direct-plan", "--action=item-add", f"--group-id={plan['group_id']}",
+                "--item=" + ",".join(f"{i['item_id']}:{i['rate']}" for i in plan["add"])]
+    items = plan["items"] if system_items(action) else [{"item_id": action["item_id"],
+                                                         "rate": action["commission_rate"]}]
     return ["direct-plan", "--action=create", f"--name={plan['name']}", f"--buyer-id={plan['buyer_id']}",
             "--item=" + ",".join(f"{i['item_id']}:{i['rate']}" for i in items), "--long-term"]
 
@@ -3879,6 +4000,9 @@ def _preview_xhs_direct_plan(action: dict, cfg: dict, run_one, block: dict, cont
     if plan_from_samples(action):                # the 口令: her products, her running plan (``_preview_sampled_plan``)
         _preview_sampled_plan(action, cfg, run_one, block, context)
         return
+    if plan_named(action):                       # the named styles' 口令 (``_preview_named_plan``, 2026-12-03)
+        _preview_named_plan(action, cfg, run_one, block, context)
+        return
     who = action["creator_platform_id"]
     if _HEX24.match(who):
         buyer = {"id": who, "nick": ""}
@@ -3908,7 +4032,7 @@ def _xhs_dry_run(action: dict, cfg: dict, run_one, block: dict, plan: dict) -> N
     run = run_one([cfg["node"], XHS_DRY_RUN, *_xhs_plan_options(action, plan)], "xhs", False)
     data = parse_json(run.stdout)
     rows = _rows(data)
-    rec = _step("plan", XHS_STEPS["plan"], run, False)
+    rec = _step("plan", XHS_STEPS["add_plan" if (plan.get("steps") or [""])[0] == "add" else "plan"], run, False)
     block["steps"].append(rec)
     refused = re.search(r"writes refused:\s*(\d+)", str(run.stderr or ""))
     code = _code_of(data, run.stderr)
@@ -4412,11 +4536,13 @@ def _code_problem(run: CliRun, data, group_id: str, plan: dict) -> str:
     return ""
 
 
-def _read_code(cfg: dict, run_one, record: dict, group_id: str, plan: dict, existing: bool) -> None:
+def _read_code(cfg: dict, run_one, record: dict, group_id: str, plan: dict, existing: bool,
+               keep_name: bool = False) -> None:
     """The plan's 口令 (`xhs direct-plans --group-id … --raw`, read-only), checked (``_code_problem``) into ``created``
     (``invite_code``, ``item_count``: how many of her products, ``group_id``, and the plan's name when it was hers
-    already).  The step keeps neither the code nor the buyers.  ``existing`` (run ("code",)): the step is the run's only
-    one, so it counts as its execution (``execute`` true; a failure is FAILED: a read writes nothing)."""
+    already: ``existing``, or ``keep_name``, the named shape's plan she had and the styles were added to).  The step
+    keeps neither the code nor the buyers.  ``existing`` (run ("code",)): the step is the run's only one, so it counts as
+    its execution (``execute`` true; a failure is FAILED: a read writes nothing)."""
     run = run_one([cfg["node"], CLI_FILES["xhs"], "direct-plans", f"--group-id={group_id}", "--raw"], "xhs", False)
     data = parse_json(run.stdout)
     rec = _step("code", XHS_STEPS["code"], run, existing)
@@ -4431,7 +4557,7 @@ def _read_code(cfg: dict, run_one, record: dict, group_id: str, plan: dict, exis
     rec["outcome"] = VERIFIED
     record["created"].update({"group_id": group_id, "invite_code": str(data["raw"]["inviteCode"]),
                               "item_count": str(len(plan["items"]))})
-    if existing:
+    if existing or keep_name:
         record["created"]["plan_name"] = _clip(group.get("name") or plan["name"], 40)
     rec["facts"].append(_fact("计划", f"「{group.get('name')}」（{PLAN_LIVE[group['status']]}，"
                                      f"{data.get('itemCount')} 款，含她的 {len(plan['items'])} 款）"))
@@ -4484,6 +4610,258 @@ def _execute_sampled_plan(action: dict, cfg: dict, plan: dict, run_one, record: 
     _read_code(cfg, run_one, record, record["created"]["group_id"], plan, existing=False)
     if coupons and record["steps"][-1].get("outcome") in _DONE:
         _execute_coupons(cfg, plan, run_one, record, record["created"]["group_id"])
+    elif coupons:
+        record["problems"].append(NO_COUPONS_YET)
+
+
+# ── 小红书 口令 of named styles (2026-12-03): xhs.direct_plan with ``items_from`` "named" ───────────────────────────
+# The owner: 「我们不是做了大脑吗？…大脑判断需要调用什么工具，然后…去帮这个达人建口令」.  A creator who bought a hat herself
+# asked for a 口令; she had no sample order, so the 口令 shape had nothing to pick.  The named shape names the styles
+# (``styles``: SKU-code prefixes or codes, from her picture matched surely, from her own words, from the admin's
+# 「建链接 <名字> <编码…> 小红书」: the worker checks where they come from, tools/claude_relay/worker.py ``named_gate``);
+# each is ONE 小红书 product of the catalogue (``named_products``: by its SKU codes, never by a title).  Her buyer and
+# her running plans are read as the 口令 shape reads them: none → one new plan of them (create, code, coupons as
+# before); one that holds them all → its code; one that lacks some → the lacking ones are ADDED to it (`direct-plan
+# --action item-add`, the run's ``add`` step, read back), then its code.  Every write behind the preview and 「执行」.
+
+def named_products(styles, catalog) -> tuple:
+    """``(products, problems)``: the 小红书 product of each style named (``_code_index``: a SKU code of the 小红书
+    catalogue that starts with the style), in the styles' order, ``[{"item_id", "title", "price", "image_file",
+    "styles", "codes": [{"code", "colour", "order": "", "sku_name"}]}]`` (two styles of one product: one entry).  A style
+    no 小红书 product has (only another platform's, or none), or one two 小红书 products share: a problem each, saying
+    which (the preview stops: never a guess)."""
+    index = _code_index(catalog)
+    elsewhere: dict = {}
+    for platform in CATALOG_PLATFORMS:
+        if platform == "xhs":
+            continue
+        for item in (((catalog or {}).get("platforms") or {}).get(platform) or {}).get("items") or []:
+            for sku in (item.get("skus") or []) if isinstance(item, dict) else []:
+                code = str(sku.get("code") or "").strip().upper() if isinstance(sku, dict) else ""
+                if code:
+                    elsewhere.setdefault(platform, set()).add(code)
+    products: dict = {}
+    problems: list = []
+    for style in styles:
+        found = [(code, item, sku) for code, rows in index.items() if code.startswith(style) for item, sku in rows]
+        ids = list(dict.fromkeys(str(item["id"]) for _, item, _ in found))
+        if not ids:
+            where = [PLATFORMS[p] for p in CATALOG_PLATFORMS if any(c.startswith(style) for c in elsewhere.get(p, ()))]
+            problems.append(f"编码 {style} 只对上{'、'.join(where)}的商品，小红书的商品目录里没有它：这款可能没在小红书上架，"
+                            "或者商品目录旧了（先同步商品目录）" if where else
+                            f"编码 {style} 在商品目录里找不到：核对编码，或者先同步商品目录")
+            continue
+        if len(ids) > 1:
+            titles = "、".join(f"{_clip(next(i.get('title') for _, i, _ in found if str(i['id']) == x) or '?', 20)}"
+                              f"（ID 尾号 {x[-4:]}）" for x in ids[:3])
+            problems.append(f"编码 {style} 对上小红书的 {len(ids)} 个商品（{titles}）：不知道是哪一个，"
+                            "写全一点的编码（带颜色的 SKU 编码）")
+            continue
+        item = found[0][1]
+        entry = products.setdefault(ids[0], {
+            "item_id": ids[0], "title": _clip(item.get("title") or "", 80), "price": str(item.get("price") or ""),
+            "image_file": str(item.get("image_file") or ""), "styles": [], "codes": []})
+        entry["styles"].append(style)
+        for code, _, sku in found:
+            if not any(c["code"] == code for c in entry["codes"]):
+                name = _clip((sku or {}).get("name") or "", 30)
+                entry["codes"].append({"code": code, "colour": name, "order": "", "sku_name": name})
+    return list(products.values()), problems
+
+
+def _named_fact(n: int, product: dict, rate: str, more: str = "") -> dict:
+    """One product of a named 口令 for the operator (the card, 微信里审批草稿's notice): the styles named, its title, id's
+    last four, price, rate, and what happens to it (``more``)."""
+    price = f"，售价 {product['price']} 元" if product.get("price") else ""
+    return _fact(f"商品 {n}", f"{'、'.join(product['styles'])} → {product['title'] or '（目录里没有标题）'}"
+                             f"（ID 尾号 {product['item_id'][-4:]}{price}）：佣金 {rate}%" + (f"；{more}" if more else ""))
+
+
+def _preview_named_plan(action: dict, cfg: dict, run_one, block: dict, context: dict) -> None:
+    """The named 口令's preview (read only): each style its 小红书 product (``named_products``; a step of its own,
+    「styles」), the 独享款 lock, her buyer, her running plans (as the 口令 shape's).  None of hers: a new plan of them
+    (``sampled_plan_name`` with their count; create, code, coupons, through the read-only full run); hers: only its code,
+    or the lacking ones added to it (``_existing_named``).  ``block["plan_sheet"]``: the comparison sheet's data (with
+    ``named``: her picture, the listing's photo, the style's own photo)."""
+    who = action["creator_platform_id"]
+    tail, rate = who[-4:], action["commission_rate"]
+    coupons = _coupon_mode(action, cfg, context, block)
+    if coupons is None:
+        return
+    step = _note_step("styles")
+    block["steps"].append(step)
+    products, problems = named_products(action["styles"], context.get("catalog"))
+    if problems:
+        step["verdict"] = "blocked"
+        step["problems"].extend(p + "；这一份不建" for p in problems[:NAMED_MAX])
+        return
+    step["verdict"] = "ready"
+    step["raw"] = json.dumps([{"styles": p["styles"], "item": p["item_id"][-4:]} for p in products], ensure_ascii=False)
+    held = reserved_problem(action, cfg, context.get("catalog"), ids=context.get("douyin_ids") or (),
+                            items=[p["item_id"] for p in products])
+    if held:                                     # (独享款: a style kept for another creator, before her buyer and plans)
+        block["steps"].append(_reserved_step(held))
+        return
+    sheet = {"name": "", "mode": "", "tail": tail, "rate": rate, "rows": [dict(p) for p in products], "named": True}
+    block["plan_sheet"] = sheet
+    buyer = _find_buyer(cfg, action, run_one, block, hint="这一份请运营在千帆手动开计划")
+    if buyer is None:
+        return
+    groups = _plan_groups(cfg, run_one, block)
+    if groups is None:
+        return
+    mine = [p["item_id"] for p in products]
+    hers = _her_live(groups, buyer["id"])
+    if hers:
+        _existing_named(action, cfg, run_one, block, buyer, hers, products, sheet,
+                        coupons={**context, "on": coupons == "on", "tail": tail})
+        return
+    name = sampled_plan_name(buyer["nick"], len(products), rate, {g["name"] for g in groups},
+                             fallback=_system_plan_name(context))
+    plan = {"steps": ["create", "code"], "buyer_id": buyer["id"], "name": name,
+            "items": [{"item_id": item, "rate": rate} for item in mine]}
+    sheet.update(name=name, mode="create")
+    block["facts"].append(_fact("口令", f"她还没有在跑的定向计划：新建「{name}」（长期有效，{len(mine)} 款点名的款，每款 {rate}%），"
+                                       "执行成功后读出它的口令填进回复"))
+    block["facts"].extend(_named_fact(n, p, rate, "放进新计划") for n, p in enumerate(products, 1))
+    if coupons == "on":
+        spec = _coupon_spec(action, cfg, run_one, block, buyer, tail, [(p["item_id"], p["title"]) for p in products],
+                            None, context)
+        if spec is None:
+            return
+        plan["steps"].append("coupons")
+        plan["coupons"] = spec
+    _xhs_dry_run(action, cfg, run_one, block, plan)
+
+
+def _existing_named(action: dict, cfg: dict, run_one, block: dict, buyer: dict, hers: list, products: list,
+                    sheet: dict, coupons: Optional[dict] = None) -> None:
+    """She has running plans (PLAN_READ_MAX at most, read product by product): the newest that holds every style named
+    and has a 口令 is only its code (run ("code",)); else the newest with a 口令 gets the lacking ones added (run ("add",
+    "code"), the add through the read-only full run of `direct-plan --action item-add`: the page's own checks, nothing
+    sent); none with a 口令, or a plan that would hold more than PLAN_ITEMS_MAX: blocked.  ``coupons`` as the 口令
+    shape's (an added product is a new row of her plan: no coupon there yet)."""
+    coupons = coupons or {}
+    rate = action["commission_rate"]
+    mine = [p["item_id"] for p in products]
+    titles = {p["item_id"]: p["title"] for p in products}
+    if len(hers) > PLAN_READ_MAX:
+        rec = _note_step("plan_items")
+        rec["verdict"] = "blocked"
+        rec["problems"].append(f"她有 {len(hers)} 个在跑的定向计划：太多了，不知道发哪个的口令；请运营在千帆里看")
+        block["steps"].append(rec)
+        return
+    read = []
+    for group in hers:
+        got = _plan_items_read(cfg, run_one, block, group)
+        if got is None:
+            return
+        read.append((group, got))
+    whole = next(((g, got) for g, got in read if got["has_code"] and set(mine) <= set(got["items"])), None)
+    target = whole or next(((g, got) for g, got in read if got["has_code"]), None)
+    if target is None:
+        rec = block["steps"][-1]
+        rec["verdict"] = "blocked"
+        for group, _ in read:
+            rec["problems"].append(f"她已有的定向计划「{group['name']}」没有口令（平台没给邀请码）：请运营在千帆里看")
+        return
+    group, got = target
+    rates = {item: _rate_text(got["items"].get(item), "") for item in mine if item in got["items"]}
+    lacking = [item for item in mine if item not in got["items"]]
+    if len(got["items"]) + len(lacking) > PLAN_ITEMS_MAX:
+        rec = block["steps"][-1]
+        rec["verdict"] = "blocked"
+        rec["problems"].append(f"她的定向计划「{group['name']}」已经有 {len(got['items'])} 款，再加 {len(lacking)} 款就超过一个计划"
+                               f"最多的 {PLAN_ITEMS_MAX} 款：请运营在千帆里看")
+        return
+    items = [{"item_id": item, **({"rate": rates[item]} if rates.get(item) else {})} if item in got["items"]
+             else {"item_id": item, "rate": rate} for item in mine]
+    state = PLAN_LIVE[group["status"]]
+    for row in sheet["rows"]:
+        row["rate"] = rates.get(row["item_id"]) or rate
+    if not lacking:
+        block["run"] = {"steps": ["code"], "group_id": group["id"], "buyer_id": buyer["id"], "name": group["name"],
+                        "items": items}
+        sheet.update(name=group["name"], mode="code")
+        block["facts"].append(_fact("口令", f"她已经有在跑的定向计划「{group['name']}」（{state}，{len(got['items'])} 款，"
+                                           f"含点名的全部 {len(mine)} 款）：不新建、不加，执行时只读出它的口令填进回复"
+                                           + ("" if coupons.get("on") else "（不写平台）")))
+        block["facts"].extend(_named_fact(n, p, rates.get(p["item_id"]) or "?", "已经在她的计划里")
+                              for n, p in enumerate(products, 1))
+        if coupons.get("on"):
+            spec = _coupon_spec(action, cfg, run_one, block, buyer, coupons.get("tail") or "",
+                                [(item, titles.get(item, "")) for item in got["rows"]], got["rows"], coupons)
+            if spec is None:
+                block["run"] = {}
+                return
+            block["run"]["steps"].append("coupons")
+            block["run"]["coupons"] = spec
+        return
+    plan = {"steps": ["add", "code"], "group_id": group["id"], "buyer_id": buyer["id"], "name": group["name"],
+            "items": items, "add": [{"item_id": item, "rate": rate} for item in lacking]}
+    sheet.update(name=group["name"], mode="add")
+    block["facts"].append(_fact("口令", f"她已经有在跑的定向计划「{group['name']}」（{state}，{len(got['items'])} 款），"
+                                       f"少了点名的 {len(lacking)} 款：不新建，执行时先把这 {len(lacking)} 款加进这个计划"
+                                       f"（每款 {rate}%，加完读回核验），再读出它的口令填进回复"))
+    block["facts"].extend(_named_fact(n, p, rates.get(p["item_id"]) or rate,
+                                      "要加进她的计划" if p["item_id"] in lacking else "已经在她的计划里")
+                          for n, p in enumerate(products, 1))
+    if coupons.get("on"):                        # (the added ones: new rows of her plan, no coupon yet)
+        rows = {**got["rows"], **{item: {"known": True, "coupons": 0, "plan_id": "new"} for item in lacking}}
+        spec = _coupon_spec(action, cfg, run_one, block, buyer, coupons.get("tail") or "",
+                            [(item, titles.get(item, "")) for item in rows], rows, coupons)
+        if spec is None:
+            return
+        plan["steps"].append("coupons")
+        plan["coupons"] = spec
+    _xhs_dry_run(action, cfg, run_one, block, plan)
+
+
+def _execute_named_plan(action: dict, cfg: dict, plan: dict, run_one, record: dict) -> None:
+    """The named 口令, approved.  ("create", "code"[, "coupons"]) and ("code"[, "coupons"]): as the 口令 shape's
+    (``_execute_sampled_plan``: the shop's plans read once more before a create).  ("add", "code"[, "coupons"]): her plan
+    read once more first (``add_recheck``: still running and hers, the same products still lacking; anything else, or
+    not knowing: nothing is written, NOT_RUN), the one item-add of the lacking products, then the plan's 口令 read back
+    (``_read_code``: every product of the approval in it now, or it is not a success), then the coupons."""
+    if plan["steps"][0] != "add":
+        _execute_sampled_plan(action, cfg, plan, run_one, record)
+        return
+    coupons = "coupons" in plan["steps"]
+    if coupons and not cfg.get("xhs_plan_coupons"):
+        record["problems"].append("没有执行：这一份批准里带着直播价券，可这台电脑的直播价券开关（config.json 的 platforms."
+                                  "xhs_plan_coupons）现在关着，平台没有动；要建券就打开它，不要就点「重新预览」（预览会不带券）")
+        return
+    groups = _plan_groups(cfg, run_one, record, "add_recheck")
+    if groups is None:
+        record["problems"].append("没有执行：加商品之前读不到她现在的定向计划，平台没有动")
+        return
+    group = next((g for g in _her_live(groups, plan["buyer_id"]) if g["id"] == plan["group_id"]), None)
+    if group is None:
+        record["problems"].append(f"没有执行：她的定向计划「{plan['name']}」现在不在推广中了（或者不再指定她），没有加商品；"
+                                  "点「重新预览」")
+        return
+    got = _plan_items_read(cfg, run_one, record, group)
+    if got is None:
+        record["problems"].append("没有执行：加商品之前读不到她计划里有哪些商品，平台没有动")
+        return
+    wanted = [i["item_id"] for i in plan["add"]]
+    there = [item for item in wanted if item in got["items"]]
+    if there:
+        record["problems"].append(f"没有执行：她的计划预览以后变了（要加的 {len(there)} 款已经在计划里了），没有再加；"
+                                  "点「重新预览」，都在的话预览会改成只发它的口令")
+        return
+    run = run_one([cfg["node"], CLI_FILES["xhs"], *_xhs_plan_options(action, plan), "--execute"], "xhs", True)
+    data = parse_json(run.stdout)
+    rec = _step("add", XHS_STEPS["add"], run, True)
+    rec["outcome"] = _execute_outcome(run, data, _rows(data), rec)
+    record["steps"].append(rec)
+    if rec["outcome"] not in NOT_WRITTEN:        # (her plan's id, where the add went or may have gone: never twice)
+        record["created"]["group_id"] = plan["group_id"]
+    if rec["outcome"] not in _DONE:
+        return
+    _read_code(cfg, run_one, record, plan["group_id"], plan, existing=False, keep_name=True)
+    if coupons and record["steps"][-1].get("outcome") in _DONE:
+        _execute_coupons(cfg, plan, run_one, record, plan["group_id"])
     elif coupons:
         record["problems"].append(NO_COUPONS_YET)
 
@@ -5105,7 +5483,7 @@ def _execute_coupons(cfg: dict, plan: dict, run_one, record: dict, group_id: str
     spec = plan["coupons"]
     nick = spec["nick"]
     coupon_name = f"{nick}专属券"
-    existing = plan["steps"][0] == "code"
+    existing = plan["steps"][0] in ("code", "add")      # (her plan was there: the named shape's ``add`` too)
     order = [*(e["item_id"] for e in spec["make"]), *spec["have"], *(s["item_id"] for s in spec["skip"])]
     results: dict = {}                            # item -> (outcome, text)
     read = _note_step("coupon_read")
@@ -5329,6 +5707,9 @@ def _execute_xhs(action: dict, cfg: dict, plan: dict, run_one, record: dict) -> 
     name = action["action"]
     if plan_from_samples(action):                # the 口令: read again, create, read its code (or only the code)
         _execute_sampled_plan(action, cfg, plan, run_one, record)
+        return
+    if plan_named(action):                       # the named styles' 口令: as it, or add the lacking ones (2026-12-03)
+        _execute_named_plan(action, cfg, plan, run_one, record)
         return
     if name == "xhs.direct_plan":
         argv = [cfg["node"], CLI_FILES["xhs"], *_xhs_plan_options(action, plan), "--execute"]

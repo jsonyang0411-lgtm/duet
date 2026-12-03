@@ -71,6 +71,11 @@ OLD_RULE = "这份是旧版 Mac 按旧规则核的：更新、重启 Mac 的 wor
 PHOTO_HELD = "photo_held"
 PHOTO_CONFIRMED = "photo_confirmed"
 PHOTO_HATS = "photo_hats"           # ... and where an operator sees each held code (``hat_marks``, 2026-11-10)
+# A 口令 of named styles (xhs.direct_plan's ``items_from`` "named", 2026-12-03) is checked by photo as a sample order is
+# (``photo_checked``): a style taken from her picture is held until the photo match is sure or an operator confirmed it
+# (「对过图了」); the styles a person typed (she in her words, the admin in 「建链接 … 编码」) need no photo: the Mac names
+# them (``named_vouched``), the packet keeps them, a new preview of the draft takes them back
+NAMED_VOUCHED = "named_vouched"
 CONFIRM_HOW = "对过图后，在控制台这份草稿上点这顶旁边的「对过图了」"
 MAX_HELD = 50                       # codes of one preview (held, or let go by a confirmation)
 MAX_CONFIRMED = 100                 # codes confirmed for one deal that go with a job (the Mac's MAX_CONFIRMED)
@@ -177,6 +182,19 @@ def codes_of(value, key: str) -> list:
     codes = value.get(key) if isinstance(value, dict) else None
     out = [str(c).strip().upper() for c in codes if isinstance(c, str)] if isinstance(codes, list) else []
     return [c for c in dict.fromkeys(out) if _CODE.match(c)][:MAX_HELD]
+
+
+def photo_checked(action) -> bool:
+    """An action the Mac checks by photo (its held hats, the console's 「对过图了」, a new preview that takes the
+    confirmations): a jst.sample_order, and a 口令 of named styles (xhs.direct_plan's ``items_from`` "named")."""
+    return isinstance(action, dict) and (action.get("action") == "jst.sample_order" or (
+        action.get("action") == "xhs.direct_plan" and action.get("items_from") == "named"))
+
+
+def vouched_of(value) -> list:
+    """The styles of a named 口令 a person typed (``NAMED_VOUCHED`` of the Mac's answer or a packet's meta: ``value`` a
+    dict or its JSON text): as ``codes_of``, six at most."""
+    return codes_of(value, NAMED_VOUCHED)[:6]
 
 
 def code_of(value) -> str:

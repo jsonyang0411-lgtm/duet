@@ -2224,6 +2224,43 @@ def _given_left(code: str, given: dict, photos: list, workspace: Path, picked: O
     return {**candidate, "given": dict(given)} if candidate is not None else None
 
 
+def named_order(styles, catalog, context: Optional[Context], opts: Optional[dict] = None) -> tuple:
+    """A 口令 of named styles (xhs.direct_plan's ``items_from`` "named", 2026-12-03) checked by photo exactly as a sample
+    order's hats (``gate``): ``(action, codes)``, ``action`` a jst.sample_order of the 小红书 shop with one SKU a style
+    (the gate checks it line by line), ``codes`` {style: the code its line stands for}.  A style's code: of its 小红书
+    product's SKUs whose code starts with it, the one a sure picture of hers stands for (``photo_of``), else one an
+    operator confirmed (「对过图了」), else one of her earlier orders that went out, else the first; the same for the same
+    pictures and confirmations, so a confirmation of the held one lets it go in the next preview.  A style without
+    exactly one 小红书 product has no line (the preview stopped on it already)."""
+    opts = opts or DEFAULTS
+    part = (((catalog or {}).get("platforms") or {}).get("xhs") or {}) if isinstance(catalog, dict) else {}
+    photos = ((context.photos or {}).get("photos") or []) if context is not None else []
+    confirmed = set(context.confirmed) if context is not None else set()
+    earlier = confirmed_codes(context.samples) if context is not None else {}
+    items: dict = {}
+    codes: dict = {}
+    for style in styles:
+        style = str(style).upper()
+        found = []
+        for item in part.get("items") or []:
+            for sku in (item.get("skus") or []) if isinstance(item, dict) else []:
+                code = str(sku.get("code") or "").strip().upper() if isinstance(sku, dict) else ""
+                if code.startswith(style) and _CODE.match(code):
+                    found.append((str(item.get("id")), str(sku.get("id")), code))
+        if len({f[0] for f in found}) != 1:
+            continue
+        pick = (next((f for f in found if photo_of(f[2], photos, opts)[0] is not None), None)
+                or next((f for f in found if f[2] in confirmed), None)
+                or next((f for f in found if f[2] in earlier), None) or found[0])
+        codes[style] = pick[2]
+        skus = items.setdefault(pick[0], [])
+        if pick[1] not in skus:
+            skus.append(pick[1])
+    return ({"action": "jst.sample_order", "shop": "xhs",
+             "items": [{"item_id": item, "skus": [{"sku_id": sku, "qty": 1} for sku in skus]}
+                       for item, skus in items.items()]}, codes)
+
+
 def gate(block: dict, context: Context, *, platforms, cfg: Optional[dict], opts: dict, catalog, workspace: Path,
          home: Path, beat=None, sleep: Callable[[float], None] = time.sleep,
          clock: Callable[[], float] = time.time) -> dict:
@@ -2845,7 +2882,9 @@ def plan_sheet(data: dict, *, workspace: Path, home: Path, party_id: int, opts: 
     f_big, f_mid, f_small = _font(ImageFont, 32), _font(ImageFont, 24), _font(ImageFont, 20)
     name = str(data.get("name") or "")
     draw.text((pad, 20), f"定向计划对比图：{name}" if name else "定向计划对比图", font=f_big, fill="#111")
-    mode = {"create": "新建，等你批准", "code": "她已经有这个计划：不新建，只发口令"}.get(str(data.get("mode") or ""), "预览没走完")
+    mode = {"create": "新建，等你批准", "code": "她已经有这个计划：不新建，只发口令",
+            "add": "她已经有这个计划：把缺的几款加进去，再发口令"}.get(str(data.get("mode") or ""), "预览没走完")
+    named = data.get("named") is True                  # (a 口令 of named styles, 2026-12-03: no sample order of hers)
     draw.text((pad, 68), f"买手 1 位（小红书号尾号 {data.get('tail') or '?'}）· 长期有效 · {mode}", font=f_small, fill="#555")
 
     def wrap(text: str, font, room: int) -> list:
@@ -2882,7 +2921,7 @@ def plan_sheet(data: dict, *, workspace: Path, home: Path, party_id: int, opts: 
         for label, file, words in (("她发来的图", her["path"] if her else None, "没有她发来、对得上这一款的图"),
                                    ("小红书这个商品的主图", _inside(workspace, row.get("image_file"), "assets"),
                                     "商品目录里没有主图（先同步商品目录）"),
-                                   ("寄给她的那个颜色" + ("（整款图）" if whole else ""), sku,
+                                   (("点名的这一款" if named else "寄给她的那个颜色") + ("（整款图）" if whole else ""), sku,
                                     "帽子图库里没有这个编码的图")):
             draw.text((x, y), label, font=f_small, fill="#888")
             picture(file, x, y + 34, words)
@@ -2893,7 +2932,8 @@ def plan_sheet(data: dict, *, workspace: Path, home: Path, party_id: int, opts: 
         lines.append((f"{price}佣金 {row.get('rate') or data.get('rate') or '?'}%", f_small, "#111"))
         lines.append((f"商品 ID 尾号 {str(row.get('item_id') or '')[-4:]}", f_small, "#555"))
         for c in codes[:3]:
-            lines.append((f"寄样单 {c.get('order')}：{c.get('code')}（{c.get('colour') or '颜色不知道'}）", f_small, "#111"))
+            lines.append((f"点名的编码：{c.get('code')}（{c.get('colour') or '颜色不知道'}）" if named and not c.get("order")
+                          else f"寄样单 {c.get('order')}：{c.get('code')}（{c.get('colour') or '颜色不知道'}）", f_small, "#111"))
             if c.get("sku_name"):
                 lines.append((f"√ 商品目录：这个商品的「{c['sku_name']}」就是这个编码", f_small, "#1a7f37"))
         if her:
