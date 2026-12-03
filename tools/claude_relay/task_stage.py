@@ -1394,7 +1394,8 @@ def boss_said_offline(lines) -> str:
 
 def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, sure: Callable, sure_codes: Callable,
             pick: Optional[Callable], picture_url: Optional[Callable], cat: Catalog, couriers: list,
-            brand: str = "", time_left: Optional[Callable[[], float]] = None) -> dict:
+            brand: str = "", time_left: Optional[Callable[[], float]] = None,
+            reserved: Optional[Callable] = None) -> dict:
     """D1–D10 of a sample order (no preview: the worker does D11 with the existing preview and photo gate).
 
     ``meta``: the bot's job (``lines``, ``pictures`` lost count, ``deal_accounts``, ``names``, ``answered``,
@@ -1414,6 +1415,9 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     ``unresolved`` too (``lost``: only such ones and nothing else, the ``picture_lost`` gap of before); ``time_left()``
     (seconds; the worker's budget) below PICK_LEFT_SEC: a picture is not compared (NO_TIME_WHY with its candidates);
     ``meta.cut`` (lines of theirs the bot had to leave out): every hat held, ``caution`` says so (the draft's 要注意).
+    ``reserved(code, style, item_id, ids)`` (the worker's ``platforms.reserved``, 独享款, 2026-12-03; None: none): a hat
+    kept for another creator (her account known, ``ids`` hers) is not put in the order, whoever gave it; its line
+    (「<编码> 是独享款（…），不能寄给她」) is the first of ``notes`` and of ``caution`` (the draft's 要注意), the rest goes on.
     Returns ``{"fields", "extracted", "account", "candidates", "account_why",
     "account_how", "searched", "items", "unresolved", "lost", "gaps", "notes", "action", "receiver_missing", "ask_her",
     "offline", "sold", "caution"}`` (``account_how``: where the look-up for her account ended, ``find_account``'s
@@ -1689,6 +1693,21 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     for item in items:                               # (each hat's colour as the shop names it: the notice says it)
         if item.get("code"):
             item["colour_name"] = cat.colour.get(item["code"], "")
+    # (独享款, 2026-12-03: a hat the boss keeps for another creator never goes into her order, whoever gave it; its line
+    # is told, the rest of the order goes on.  Her account not known yet: nothing is built anyway, nothing said)
+    kept_from: list = []
+    if reserved is not None and account is not None:
+        ids = [account.get("account"), account.get("uid"),
+               *(a.get(k) for a in meta.get("deal_accounts") or [] if isinstance(a, dict) for k in ("account", "uid"))]
+        kept = []
+        for item in items:
+            listing = cat.listing(item["code"], shop) if shop and item.get("code") else None
+            line = reserved(item.get("code") or "", item.get("style") or "", (listing or {}).get("item_id") or "", ids)
+            if not line:
+                kept.append(item)
+            elif line not in kept_from:
+                kept_from.append(line)
+        items = kept
     # D10: the codes -> the shop's product and SKU ids, one each
     lost = int(meta.get("lost") or 0)
     gaps = []
@@ -1765,6 +1784,9 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         for item in items:
             item["held"] = True
         notes.insert(0, caution)
+    if kept_from:                                    # (独享款: first in the notes, and the draft's 要注意)
+        notes[:0] = kept_from
+        caution = "；".join([*kept_from, *([caution] if caution else [])])
     # (how many colours the shop sells of each style the order has: the notice says 「寄了 4/13 色」 when she asked 齐色)
     sold = {}
     for item in items:

@@ -668,6 +668,11 @@ def load_settings(path: Path, warn: bool = True) -> dict:
         settings[SETTINGS_WARNINGS].append(said)
         if warn:
             _warn_once(said)
+    if warn and platforms is not None and isinstance(settings.get("platforms"), dict):
+        # 独享款: an entry of platforms.reserved that is not used, once a start (its place and the mistake, never a value;
+        # ``--check`` says them under its own line)
+        for said in platforms.reserved_of(settings["platforms"].get("reserved"))[1]:
+            _warn_once(f"{said} (in {path})")
     return settings
 
 
@@ -3698,6 +3703,81 @@ def draft_plan_of(meta: dict) -> tuple:
     return plan_stage.draft_plan(meta)
 
 
+# 独享款 (this Mac's config.json ``platforms.reserved``, 2026-12-03: 「老板说这个帽子暂时给一个达人独享了」): a style the boss
+# keeps for one creator.  The preview blocks any sample order, 专属佣金, 专属链接 or 口令 of it for anybody else
+# (``platforms.reserved_problem``); the drafting model is told not to offer it: ONE line, before ``mac_context``, naming the
+# styles she may not have by their SKU-code prefix and the catalogue's title.  Her ids are what the job carries about her
+# from a source the bot trusts (``her_ids``); none known: she counts as nobody's.  Nothing reserved, or she may have every
+# reserved style: no line, the prompt as before.  The line never names the creator a style is kept for, nor its note.
+RESERVED_LINE = ("这几款是独享款，不对她放出：{styles}。不要推荐这几款，也不要答应给她寄这几款的样品、开专属链接、专属佣金"
+                 "或者给口令；她要的是其中一款时，回一句简短的话接住、不说为什么，needs_attention 为 true，"
+                 "reason 写「她要的是独享款」。")
+RESERVED_STYLES_MAX = 12
+
+
+def her_ids(meta: dict) -> list:
+    """Her platform ids as the job carries them from a source the bot trusts: ``meta.creator`` (her verified sample
+    orders' 抖音号 and UID, the 抖音号 an operator linked), her card's (``meta.card_accounts``, not the ones only heard in
+    a chat), the bot's ``meta.draft_context.accounts``, a boss's forwarded ones (``meta.premise_accounts``), the ones an
+    admin confirmed (``meta.account_find.found``).  Never the ones she only typed: anybody can type another's id."""
+    if not isinstance(meta, dict):
+        return []
+    out: list = []
+
+    def add(value) -> None:
+        if isinstance(value, str) and value.strip() and value.strip() not in out:
+            out.append(value.strip())
+
+    creator = meta.get("creator") if isinstance(meta.get("creator"), dict) else {}
+    for value in creator.get("douyin_ids") if isinstance(creator.get("douyin_ids"), list) else []:
+        add(value)
+    add(creator.get("uid"))
+    for item in meta.get(CARD_KEY) if isinstance(meta.get(CARD_KEY), list) else []:
+        if isinstance(item, dict) and item.get("state") in ("confirmed", "checked"):
+            add(item.get("no"))
+            add(item.get("uid"))
+    context = meta.get("draft_context") if isinstance(meta.get("draft_context"), dict) else {}
+    for item in context.get("accounts") if isinstance(context.get("accounts"), list) else []:
+        if isinstance(item, dict):
+            add(item.get("no"))
+    for item in meta.get(PREMISE_KEY) if isinstance(meta.get(PREMISE_KEY), list) else []:
+        if isinstance(item, dict):
+            add(item.get("no"))
+    found = meta.get(ACCOUNT_FIND_KEY) if isinstance(meta.get(ACCOUNT_FIND_KEY), dict) else {}
+    for item in found.get("found") if isinstance(found.get("found"), list) else []:
+        if isinstance(item, dict):
+            add(item.get("no"))
+            add(item.get("uid"))
+    return out
+
+
+def reserved_line(settings: dict, workspace: Path, meta: dict) -> str:
+    """The prompt's line of the 独享款 she may not have (RESERVED_LINE), or "" (nothing reserved here, a 百应 draft, she
+    may have every one, no platform module)."""
+    if platforms is None or not isinstance(meta, dict) or meta.get("channel") == "buyin":
+        return ""
+    section = settings.get("platforms") if isinstance(settings.get("platforms"), dict) else {}
+    entries, _ = platforms.reserved_of(section.get("reserved"))
+    if not entries:
+        return ""
+    styles = platforms.reserved_styles(entries, her_ids(meta), platforms.load_catalog(workspace))
+    if not styles:
+        return ""
+    return RESERVED_LINE.format(styles="、".join(_untagged(s) for s in styles[:RESERVED_STYLES_MAX])
+                                + ("等" if len(styles) > RESERVED_STYLES_MAX else ""))
+
+
+def reserved_check_line(cfg: dict) -> str:
+    """``--check``'s line on ``platforms.reserved``: how many styles are kept, never a code, a product or an id."""
+    entries = cfg.get("reserved") or []
+    unused = len(cfg.get("reserved_problems") or [])
+    nobody = sum(1 for e in entries if not e["only"])
+    return (f"reserved styles (platforms.reserved, 独享款): {len(entries)} kept from other creators"
+            + (f" ({nobody} of them from everybody)" if nobody else "")
+            + " - no sample order, 专属佣金, 专属链接 or 口令 of them for anybody else, and drafts do not offer them"
+            + (f"; {unused} line(s) below" if unused else ""))
+
+
 def plan_line(meta: dict, cards: bool = False) -> str:
     """The prompt's block of the plan (``plan_stage.draft_block``; ``cards``: the job offers 直播手卡, its 【直播手卡】
     rule; 「做事」 prepares a sample order when the job carries ``meta.task_note``); "" without a usable plan."""
@@ -3709,7 +3789,7 @@ def plan_line(meta: dict, cards: bool = False) -> str:
 
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
-               record_note: str = "") -> str:
+               record_note: str = "", reserved: str = "") -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
     <invite_background> ("" for none); ``card_rule`` / ``card_ask``: 直播手卡's rule and an operator's 「做手卡」
     (``handcards_rule``, ``handcards_line``; "" for none: the prompt as before); ``mac_context``: PRM_DRAFT_CONTEXT's
@@ -3737,7 +3817,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
     before ``picture_note`` ("" for none: the prompt as before).  The plan the bot's 「大脑」 decided for this burst (its
     PRM_PLAN on: ``meta.plan``, ``plan_line``) is ONE block after ``mac_context``, right before her message (no such key,
-    or one of another shape: the prompt as before)."""
+    or one of another shape: the prompt as before).  ``reserved``: the line of the 独享款 she may not have (this Mac's
+    ``platforms.reserved``: ``reserved_line``), right before ``mac_context`` ("" for none: the prompt as before)."""
     title = " ".join(str(name).split())[:30] or f"达人 {party_id}"
     lines = [f"合作单：{title}（编号 {party_id}），案卷是 {case_rel}。"]
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
@@ -3853,6 +3934,8 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
               if not (card and (line == ACCOUNT_WANTED_LINE or line.startswith(_ACCOUNT_TYPED_HEAD)))]
     if card:
         lines.append(card)
+    if reserved:                                         # (this Mac's platforms.reserved: styles kept from her)
+        lines.append(reserved)
     if mac_context:
         lines.append(mac_context)
     planned = plan_line(meta, cards=bool(card_rule))     # (the bot's PRM_PLAN on: what this burst is to get)
@@ -4253,7 +4336,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     task = {**job, "text": prm_prompt(job, party_id, str(meta.get("name") or ""), case_rel, got, failed, invite=invite,
                                       card_rule=card_rule, card_ask=card_ask,
                                       mac_context=context.text if context is not None else "",
-                                      picture_note=picture_note, record_note=record_pictures_line(records))}
+                                      picture_note=picture_note, record_note=record_pictures_line(records),
+                                      reserved=reserved_line(settings, workspace, meta))}
     timeout = float(settings.get("prm_timeout_min") or 10)
     # The guard hook (a child of claude) lets this job reach only its own creator's case file and
     # its own attachments: it learns which from the environment.
@@ -5280,7 +5364,10 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     out = task_stage.prepare({**meta, "lost": int(meta.get("lost") or 0) + len(failed)}, asker=asker, find=find,
                              photos=photos, sure=sure, sure_codes=sure_codes, pick=pick, picture_url=picture_url,
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""),
-                             time_left=time_left)
+                             time_left=time_left,
+                             # (独享款, this Mac's platforms.reserved: a hat kept for another creator is left out, said)
+                             **({"reserved": lambda code, style, item_id, ids: platforms.reserved_hat(
+                                 cfg, code=code, style=style, item_id=item_id, ids=ids)} if cfg.get("reserved") else {}))
     if cancelled:                                        # (the bot cancelled it: nothing previewed, nothing sent)
         log.info("#%s task %s: cancelled by the bot while its pictures were compared", job_id, task_id)
         return {"ok": False, "text": "", "error": "任务取消了", "duration_s": round(time.monotonic() - started, 1)}
@@ -6918,6 +7005,10 @@ def main(argv: list[str] | None = None) -> int:
                 print("product catalogue: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(catalog["synced_at"]))
                                                if catalog and catalog.get("synced_at") else
                                                "none yet (python3 tools/claude_relay/worker.py --sync-products)"))
+            if cfg.get("reserved") or cfg.get("reserved_problems"):     # (独享款: how many, never an id)
+                print(reserved_check_line(cfg))
+                for said in cfg.get("reserved_problems") or []:
+                    print(f"  WARNING: {said}")
         hours = _sync_hours(settings.get("products_sync_hours")) or 0    # (what load_settings took)
         night = "%02d:00-%02d:00" % PRODUCTS_SYNC_NIGHT
         print("products sync (products_sync_hours): " + (

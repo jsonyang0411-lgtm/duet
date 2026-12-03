@@ -1283,11 +1283,16 @@ def config(settings: dict) -> dict:
          "limits": {…}, "env": {…}, "dy_expect_shop_id": "…", "dy_invite_phone": "…", "dy_invite_wechat": "…",
          "tb_shop": "…",
          "jst_expect_uid": "…", "jst_shops": {"dy": "…", "xhs": "…"}, "jst_logistics": ["SF", …],
-         "xhs_plan_coupons": False, "preview_timeout_sec": 300, "execute_timeout_sec": 900}
+         "xhs_plan_coupons": False, "reserved": [{…}], "reserved_problems": ["…"],
+         "preview_timeout_sec": 300, "execute_timeout_sec": 900}
 
     ``xhs_plan_coupons`` (default off; only a JSON ``true`` turns it on): the 口令 shape of xhs.direct_plan also makes
     her plan's 直播价券 (``_coupon_spec`` / ``_execute_coupons``); off, it is the 口令 as before 2026-11-25, and an
     approval made with coupons is not run (switched off since its preview).
+
+    ``reserved`` (独享款, 2026-12-03; ``reserved_of``): the styles the boss keeps for one creator (or for nobody yet), the
+    entries that are usable; ``reserved_problems`` one line for each entry not used (the worker says them once a start).
+    Missing, empty or ``[]``: both empty, and nothing of it happens anywhere.
 
     聚水潭 (jst): several people send samples from one company account, each with a sub-account
     of their own and their own shops; ``jst_shops`` are this Mac's (聚水潭's shop ids, not the
@@ -1336,6 +1341,8 @@ def config(settings: dict) -> dict:
     couriers = raw.get("jst_logistics")
     couriers = [couriers] if isinstance(couriers, str) else couriers if isinstance(couriers, list) else []
     out["jst_logistics"] = [c for c in couriers if isinstance(c, str) and _LOGISTICS.match(c)][:10]
+    # 独享款 (2026-12-03): the styles kept for one creator (``reserved_of``); a wrong entry is not used, said once a start
+    out["reserved"], out["reserved_problems"] = reserved_of(raw.get("reserved"))
     out["node"] = find_node(str(raw.get("node_bin") or ""))
     for platform, cli in CLI_FILES.items():
         folder = str(raw.get(platform) or "").strip()
@@ -2810,6 +2817,15 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
         block["problems"].append(cfg.get("missing", {}).get(platform)
                                  or f"这台 Mac 的 config.json 里没有配置{PLATFORMS[platform]}的命令行项目（platforms.{platform}）")
         return block
+    # 独享款 (``platforms.reserved``): a 专属佣金, a 专属链接, a 计划 of one product kept for another creator stops here, before
+    # any command (a sample order is checked after its read-only preview, a 口令 once her products are known)
+    held = reserved_problem(action, cfg, catalog, ids=(context or {}).get("douyin_ids") or ()) \
+        if name in RESERVED_EARLY and not plan_from_samples(action) else ""
+    if held:
+        block["steps"].append(_reserved_step(held))
+        block["verdict"] = "blocked"
+        block["problems"].append(held)
+        return block
     _PREVIEWS[name](action, cfg, _runner(cfg, heartbeat), block,
                     {**(context or {}), "catalog_entry": entry or None, "catalog": catalog})
     verdict = "ready"
@@ -3013,6 +3029,12 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
         out["problems"].append("没有执行：" + (cfg.get("missing", {}).get(platform)
                                             or f"这台 Mac 没有配置{PLATFORMS[platform]}的命令行项目"))
         return out
+    # 独享款 (``platforms.reserved``): checked again right before anything is written (the setting may have changed since
+    # the preview); reserved now and she is not the creator it is kept for: NOT_RUN, the key not taken
+    held = _reserved_run(action, approved, cfg, catalog, context, _runner(cfg, heartbeat)) if cfg.get("reserved") else ""
+    if held:
+        out["problems"].append(f"没有执行：{held}（平台没有动）")
+        return out
     if cancelled is not None and _says_cancel(cancelled):
         out["problems"].append("没有执行：任务在开始写平台之前被取消了，平台没有动")
         return out
@@ -3059,6 +3081,269 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
                                  "record": {k: v for k, v in without_code(out).items() if k != "steps"}, **kept})
         except Exception:                        # the entry stays "started" (never run again); the outcome
             pass                                 # stands: a ledger that cannot be written changes nothing done
+    return out
+
+
+# ── 独享款 (platforms.reserved, 2026-12-03) ───────────────────────────────
+# The owner: 「老板说这个帽子暂时给一个达人独享了，让我们不要给其他达人放出来」.  config.json's ``platforms.reserved`` lists
+# such styles, each ``{"codes": [SKU-code prefixes], "items": [platform product ids], "only": [her 抖音号 / 抖音 UID /
+# 小红书号], "note": "one line for the operator"}``; ``only`` empty: nobody may have it yet.  A sample order, a 专属佣金, a
+# 专属链接 or a 口令 that would give such a style to a creator none of whose platform ids is in ``only`` is blocked in its
+# preview (a step of its own, RESERVED_STEP: never approvable) and not run (``execute``: checked again right before
+# anything is written; NOT_RUN, the ledger key not taken).  The creator in ``only``: not a byte changes for her.  The
+# problem line names the code or the product, never a creator's id.  Missing, empty or []: nothing of this happens.
+
+RESERVED_ACTIONS = ("jst.sample_order", "dy.designated_commission", "dy.channel_goods", "xhs.direct_plan")
+RESERVED_EARLY = ("dy.designated_commission", "dy.channel_goods", "xhs.direct_plan")    # checked before any command
+RESERVED_STEP = "reserved"
+RESERVED_LABEL = "独享款（这台电脑 config.json 的 platforms.reserved）"
+RESERVED_NOTE_MAX = 60
+RESERVED_KEYS = ("codes", "items", "only", "note")
+_RESERVED_CODE = re.compile(r"^[0-9A-Z][0-9A-Z_-]{7,63}$")      # a SKU-code prefix (upper case): 8–64, a style's at least
+
+
+def reserved_of(raw) -> tuple:
+    """``(entries, problems)`` of config.json's ``platforms.reserved``.  Each entry usable as ``{"codes": [prefix, upper
+    case], "items": [product id, lower case], "only": [platform id, lower case], "note": "…"}``; ``problems`` one line
+    for each entry not used, naming its place and the kind of mistake, never a value of it (not an object, a list that
+    is not one, a code that is no SKU-code prefix, an item that is no product id, no code and no item, an id in ``only``
+    that is no platform id, a note that is not one line of RESERVED_NOTE_MAX characters).  ``None``, ``""``, ``[]``,
+    ``{}``: ``([], [])`` (off)."""
+    if raw is None or (isinstance(raw, (str, list, dict)) and not raw):
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["platforms.reserved is not a list ([{codes, items, only, note}, …]): not used, no style is reserved"]
+    entries, problems = [], []
+    for n, value in enumerate(raw):
+        entry, why = _reserved_entry(value)
+        if why:
+            problems.append(f"platforms.reserved[{n}]: {why}: this entry is not used (its style is not reserved)")
+            continue
+        if isinstance(value, dict) and set(value) - set(RESERVED_KEYS):
+            problems.append(f"platforms.reserved[{n}]: a key other than {', '.join(RESERVED_KEYS)} is left out "
+                            "(the entry is used)")
+        entries.append(entry)
+    return entries, problems
+
+
+def _reserved_entry(value) -> tuple:
+    """``(entry, "")`` of one ``platforms.reserved`` entry, or ``(None, why)``."""
+    if not isinstance(value, dict):
+        return None, "not an object"
+    out: dict = {}
+    for key in ("codes", "items", "only"):
+        given = value.get(key)
+        if given is None:
+            out[key] = []
+            continue
+        if not isinstance(given, list):
+            return None, f"{key} is not a list"
+        texts = []
+        for one in given:
+            text = str(one).strip() if isinstance(one, (str, int)) and not isinstance(one, bool) else ""
+            if key == "codes":
+                text = text.upper()
+                if not (isinstance(one, str) and _RESERVED_CODE.match(text)):
+                    return None, "a code is no SKU-code prefix (8 to 64 letters, digits, - or _; a style's code at least)"
+            elif key == "items":
+                if not (_DIGITS.match(text) or _XHS_ID.match(text)):
+                    return None, "an item is no platform product id (抖店: digits; 小红书: 24 letters and digits)"
+                text = text.lower()
+            else:
+                if not _CREATOR_NO.match(text):
+                    return None, "an id in only is no platform id (抖音号, 抖音 UID or 小红书号)"
+                text = text.lower()
+            if text not in texts:
+                texts.append(text)
+        out[key] = texts
+    if not out["codes"] and not out["items"]:
+        return None, "no code and no item"
+    note = value.get("note")
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note.strip()) > RESERVED_NOTE_MAX or _CONTROL.search(note.strip()) \
+            or " " in note or " " in note:
+        return None, f"note is not one line of {RESERVED_NOTE_MAX} characters at most"
+    out["note"] = note.strip()
+    return out, ""
+
+
+def _ids_of(values) -> set:
+    """Her platform ids as ``only`` holds them (strings, lower case)."""
+    out = set()
+    for value in values or ():
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            text = str(value).strip().lower()
+            if text:
+                out.add(text)
+    return out
+
+
+def _sku_codes(catalog, platform: str, item_id) -> dict:
+    """``{sku id: its 商品编码 (upper case)}`` of a catalogue product ("" for a SKU without one)."""
+    item = catalog_item(catalog, platform, str(item_id)) or {}
+    return {str(s.get("id")): str(s.get("code") or "").strip().upper()
+            for s in item.get("skus") or [] if isinstance(s, dict)}
+
+
+def _reserved_kind(entry: dict) -> str:
+    """How an entry is said to the operator: kept for another creator, or for nobody yet; its note."""
+    kind = "留给别的达人的独享款" if entry["only"] else "暂时不放出来的独享款"
+    return kind + (f"（{entry['note']}）" if entry["note"] else "")
+
+
+def _said(label: str) -> str:
+    """「<label> 是」: a space after an ASCII end (a code, an id), none after 「）」."""
+    return f"{label} 是" if label[-1:].isascii() else f"{label}是"
+
+
+def reserved_problem(action: dict, cfg: dict, catalog, *, ids=(), codes=(), items=None) -> str:
+    """The problem line of an action that would give a reserved style to a creator it is not kept for ("" for none):
+    ``jst.sample_order`` by each SKU's code (the catalogue's, and ``codes``: 聚水潭's of the preview) or its product, her
+    ids the action's and ``ids`` (聚水潭's resolution); a 专属佣金 / 专属链接 / 计划 by its product (``items``: a 口令's,
+    the products of her plan) or any catalogue SKU code of it, her ids the action's and ``ids`` (her 抖音号 the job
+    knows).  RESERVED_ACTIONS only; nothing without ``cfg["reserved"]``."""
+    entries = cfg.get("reserved") or []
+    name = action.get("action")
+    if not entries or name not in RESERVED_ACTIONS:
+        return ""
+    if name == "jst.sample_order":
+        mine = _ids_of([action.get("creator_uid"), action.get("creator_account"), *ids])
+        skus = []
+        for item in action.get("items") or [{"item_id": action.get("item_id"), "skus": action.get("skus") or []}]:
+            known = _sku_codes(catalog, action.get("shop") or "", item.get("item_id"))
+            skus += [(known.get(str(s.get("sku_id")), ""), str(item.get("item_id"))) for s in item.get("skus") or []]
+        skus += [(str(c).strip().upper(), "") for c in codes if str(c).strip()]
+        hits, held = [], []
+        for entry in entries:
+            if mine & set(entry["only"]):
+                continue
+            labels = []
+            for code, item_id in skus:
+                label = (code if code and any(code.startswith(p) for p in entry["codes"])
+                         else f"商品 {item_id}" if item_id and item_id.lower() in entry["items"] else "")
+                if label and label not in labels and label not in held:
+                    labels.append(label)
+            if labels:
+                held += labels
+                hits.append(_said("、".join(labels)) + _reserved_kind(entry))
+        return ("；".join(hits) + f"，不能寄给她：寄样单把{'这几顶' if len(held) > 1 else '这顶'}去掉再建"
+                if hits else "")
+    platform = "xhs" if name == "xhs.direct_plan" else "dy"
+    mine = _ids_of([action.get("creator_platform_id"), *ids])
+    products = [str(i) for i in (items if items is not None else [action.get("item_id")]) if i]
+    hits = []
+    for entry in entries:
+        if mine & set(entry["only"]):
+            continue
+        labels = []
+        for item_id in dict.fromkeys(products):
+            matched = list(dict.fromkeys(p for code in _sku_codes(catalog, platform, item_id).values() if code
+                                         for p in entry["codes"] if code.startswith(p)))
+            if matched or item_id.lower() in entry["items"]:
+                labels.append(f"商品 {item_id}" + (f"（{'、'.join(matched)}）" if matched else ""))
+        if labels:
+            hits.append(_said("、".join(labels)) + _reserved_kind(entry))
+    return "；".join(hits) + "，不能给她：这一份不发" if hits else ""
+
+
+def _reserved_step(line: str) -> dict:
+    """The preview's step of a reserved style: no command, blocked (``preview`` makes the verdict of it)."""
+    return {"name": RESERVED_STEP, "label": RESERVED_LABEL, "execute": False, "command": "", "exit_code": None,
+            "seconds": 0, "verdict": "blocked", "outcome": "", "problems": [line], "facts": [], "raw": ""}
+
+
+def _jst_found(data) -> tuple:
+    """``(ids, codes)`` of a ``jst sample-create`` answer: the creator 聚水潭 resolved (her 抖音号 / 小红书号, her UID) and
+    the 商品编码 of each SKU of the order."""
+    if not isinstance(data, dict):
+        return [], []
+    daren = data.get("daren") if isinstance(data.get("daren"), dict) else {}
+    ids = [daren.get(k) for k in ("platformNo", "platformUid", "referrerId") if daren.get(k)]
+    codes = [str(k.get("itemCode") or "") for g in data.get("goods") or [] if isinstance(g, dict)
+             for k in g.get("skus") or [] if isinstance(k, dict) and k.get("itemCode")]
+    return ids, codes
+
+
+def _reserved_run(action: dict, approved: dict, cfg: dict, catalog, context: Optional[dict], run_one) -> str:
+    """``execute``'s check of an approval (``reserved_problem`` as it stands now), "" when it may run.  A sample order
+    whose SKUs' codes are not all in the catalogue, or that only 聚水潭's resolution of the creator could let through,
+    is read once without --execute (`jst sample-create`, as its preview) for them; a read that does not come back while
+    a code is unknown or the order is held: held (``RESERVED_UNREAD``)."""
+    name = action["action"]
+    if name not in RESERVED_ACTIONS:
+        return ""
+    if name != "jst.sample_order":
+        items = [i["item_id"] for i in approved.get("items") or []] if plan_from_samples(action) else None
+        return reserved_problem(action, cfg, catalog, ids=(context or {}).get("douyin_ids") or (), items=items)
+    line = reserved_problem(action, cfg, catalog)
+    unknown = any(not _sku_codes(catalog, action["shop"], item["item_id"]).get(sku["sku_id"])
+                  for item in action.get("items") or [] for sku in item["skus"])
+    if not line and not unknown:
+        return ""
+    if line and not unknown and not any(entry["only"] for entry in cfg["reserved"]):
+        return line                          # (kept from everybody: who 聚水潭 finds her to be changes nothing)
+    try:
+        spec = _jst_spec(action, cfg, catalog, execute=False)
+    except ActionError:
+        return line                          # (the run stops at the same check, saying so: nothing is written)
+    run = _jst_run(cfg, spec, run_one, execute=False)
+    data = parse_json(run.stdout)
+    ids, codes = _jst_found(data)
+    if unknown and not codes:
+        return line or RESERVED_UNREAD.format(why=_exit_problem(run) if run.exit_code or run.error or run.stopped
+                                              else "答复里没有商品编码")
+    return reserved_problem(action, cfg, catalog, ids=ids, codes=codes)
+
+
+RESERVED_UNREAD = "核对不了这张寄样单里有没有独享款（商品目录里没有它的商品编码，聚水潭也没读出来：{why}）"
+
+
+def reserved_hat(cfg: dict, *, code: str = "", style: str = "", item_id: str = "", ids=()) -> str:
+    """「做事」's line for one hat of the order it prepares (``task_stage.prepare``'s ``reserved``): 「<编码> 是独享款
+    （<note>），不能寄给她」 when the hat (its code, its style when it has no code yet, its product) is reserved for a
+    creator none of ``ids`` is; "" otherwise."""
+    mine = _ids_of(ids)
+    code, style = str(code or "").strip().upper(), str(style or "").strip().upper()
+    for entry in cfg.get("reserved") or []:
+        if mine & set(entry["only"]):
+            continue
+        if ((code and any(code.startswith(p) for p in entry["codes"]))
+                or (not code and style and any(style.startswith(p) for p in entry["codes"]))
+                or (item_id and str(item_id).lower() in entry["items"])):
+            return f"{code or style} 是独享款" + (f"（{entry['note']}）" if entry["note"] else "") + "，不能寄给她"
+    return ""
+
+
+def reserved_styles(entries: list, ids, catalog) -> list:
+    """The styles of ``entries`` none of ``ids`` may have, as the draft prompt names them (the worker's
+    ``reserved_line``): each prefix 「A7…（<title>）」, each product 「商品 …（<title>）」; a title the catalogue has (one
+    with 「专属」 in it never: it may name a creator), cut to 30 characters."""
+    mine = _ids_of(ids)
+    out: list = []
+
+    def title(found) -> str:
+        names = [str(i.get("title") or "").strip() for i in found if isinstance(i, dict)]
+        name = next((n for n in names if n and "专属" not in n), "")
+        return _clip(" ".join(name.split()), 30) if name else ""
+
+    every = [i for p in CATALOG_PLATFORMS for i in (((catalog or {}).get("platforms") or {}).get(p) or {}).get("items") or []
+             if isinstance(i, dict)]
+    for entry in entries or []:
+        if mine & set(entry["only"]):
+            continue
+        for prefix in entry["codes"]:
+            found = [i for i in every if any(str(s.get("code") or "").strip().upper().startswith(prefix)
+                                             for s in i.get("skus") or [] if isinstance(s, dict))]
+            name = title(found)
+            said = f"{prefix}（{name}）" if name else prefix
+            if said not in out:
+                out.append(said)
+        for item_id in entry["items"]:
+            name = title([i for i in every if str(i.get("id") or "").lower() == item_id])
+            said = f"商品 {item_id}（{name}）" if name else f"商品 {item_id}"
+            if said not in out:
+                out.append(said)
     return out
 
 
@@ -4009,6 +4294,12 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
         step["problems"].extend(p + "；这一份请运营在千帆手动开计划" for p in problems[:10])
         return
     step["verdict"] = "ready"
+    # 独享款 (``platforms.reserved``): a product of hers kept for another creator stops the 口令 before her buyer and plans
+    held = reserved_problem(action, cfg, context.get("catalog"), ids=context.get("douyin_ids") or (),
+                            items=[p["item_id"] for p in products])
+    if held:
+        block["steps"].append(_reserved_step(held))
+        return
     sheet = {"name": "", "mode": "", "tail": tail, "rate": rate, "rows": [dict(p) for p in products]}
     block["plan_sheet"] = sheet
     buyer = _find_buyer(cfg, action, run_one, block, hint="这一份请运营在千帆手动开计划")
@@ -5395,6 +5686,12 @@ def _preview_jst(action: dict, cfg: dict, run_one, block: dict, context: dict) -
     else:
         rec["problems"].append(_exit_problem(run) if run.exit_code else "预览没有给出结果")
         rec["verdict"] = "error"
+    # 独享款 (``platforms.reserved``): a SKU of a style kept for another creator, by the catalogue's code or 聚水潭's, she
+    # being who the action names or who 聚水潭 found
+    ids, codes = _jst_found(data)
+    held = reserved_problem(action, cfg, context.get("catalog"), ids=ids, codes=codes)
+    if held:
+        block["steps"].append(_reserved_step(held))
 
 
 def _jst_outcome(run: CliRun, data, rec: dict) -> str:
