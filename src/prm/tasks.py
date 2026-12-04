@@ -398,6 +398,15 @@ _QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")      # (wechat_review's
 HOW_WORDS["截图上的价格"] = "按截图上的价格和颜色猜的"           # (a guess the admin looks at, 2026-12-01)
 COLOUR_WORDS["chip"] = "截图上选的颜色"
 HOW_WORDS[PICK_HOW] = PICK_HOW                                  # (a candidate the admin picked, 2026-12-01 r2)
+# (2026-12-04: a zoomed screenshot of one item of our 货盘 picture, named by its printed name and price: the worker's
+# task_stage.HUOPAN_HOW, held as a 货盘 number she typed; a test keeps them in step)
+HUOPAN_HOW = "货盘上的款名和价格"
+HOW_WORDS[HUOPAN_HOW] = HUOPAN_HOW
+# 窗口里点开图 for a task (PRM_OPEN_PICTURES on, 2026-12-04, a real case: her side's picture in a boss's group came in on the
+# WCDB poll thread, where no window chore may run, so its opening was dropped and the admin was asked to open it by hand):
+# before a task is prepared, PRM's sender thread opens its pictures not on this PC in the window (``_open_lost``), one
+# each round (PictureOpening's GAP_SEC between two), the preparation waiting for them OPEN_HOLD_SEC at most
+OPEN_HOLD_SEC = 120
 AGAIN_WHY["courier"] = "你刚改了快递"
 AGAIN_WHY["ours"] = "我们刚回了她的图"                           # (a quote of ours on her picture, 2026-12-03)
 
@@ -618,6 +627,12 @@ class Tasks:
         self._pics_lock = threading.Lock()
         self._pics_state: Optional[dict] = None
         self._pics_busy: set = set()
+        # (PRM_OPEN_PICTURES, 2026-12-04: the lines whose picture a round looked at, (task, line n); the ones the window
+        # was opened for and whose file still did not come (the worker says so: ``tried``); since when a task's
+        # preparation waits for its openings: ``_open_lost``)
+        self._opened: set = set()
+        self._tried: set = set()
+        self._hold: dict = {}
         if service.store.meta_value(STATE) and not self.on:
             service.store.set_meta_value(STATE, "")     # (switched off: what an earlier run kept goes)
         if service.store.meta_value(PICS_STATE) and not self.on:
@@ -1064,6 +1079,7 @@ class Tasks:
             return
         self._last = now
         try:
+            self._open_lost(now)                       # (PRM_OPEN_PICTURES: the pictures not here, opened first, 12-04)
             with self._lock:
                 state = self._load()
                 expired = self._expire(state, now)
@@ -1086,6 +1102,78 @@ class Tasks:
         except Exception:
             logger.exception("PRM: 「做事」: the round failed; again in %d s", ROUND_SEC)
         self.words.sweep(now)                          # (PRM_TASK_WORDS: an understanding nobody answered; never raises)
+
+    @staticmethod
+    def _openable(x: dict) -> bool:
+        """A line of theirs whose picture did not reach this PC and whose message names its file (MSG_KEPT)."""
+        msg = x.get("msg")
+        return (x.get("who") != "us" and not x.get("files") and int(x.get("lost") or 0) > 0 and isinstance(msg, dict)
+                and bool(msg.get("media_names")) and attachment_kind(msg) == "image")
+
+    def _open_lost(self, now: float) -> None:
+        """PRM_OPEN_PICTURES on (2026-12-04): the pictures of the task due to be prepared next that did not reach this PC
+        are opened in the WeChat window first, here on PRM's sender thread outside every lock (her side's picture in a
+        watched group comes in on the WCDB poll thread, where no window chore may run: its opening was dropped there,
+        and the admin was asked to open it by hand), through the opening the drafts use (``PrmService._held_of``:
+        PictureOpening.picture, its chats, its limits, the window lock: never while a reply is typed), then written on
+        their lines as 「任务 T 好了」 writes them (``_fetch_again``, ``_apply_fetched``).  One picture a round (the
+        opening's GAP_SEC between two): while more wait, the task's preparation waits too, OPEN_HOLD_SEC at most.  Each
+        line is tried once by these rounds (PictureOpening keeps its own tries too); one whose file did not come stays a
+        picture not on this PC, its preparation told so (``tried``).  Off: nothing.  Never raises."""
+        svc = self._service
+        opener = getattr(svc, "open_pictures", None)
+        if opener is None or getattr(opener, "on", False) is not True or not callable(getattr(svc, "_held_of", None)):
+            return
+        try:
+            with self._lock:
+                state = self._load()
+                if now < float(state.get("pause") or 0) or state.get("prep") is not None:
+                    return
+                due = sorted((t, int(k)) for k, t in state["due"].items() if t <= now)
+            if not due:
+                return
+            task_id = due[0][1]
+            task = svc.store.task(task_id)
+            if task is None or task["state"] not in LIVE or task["kind"] not in PREPARED:
+                return
+            todo = [x for x in task["lines"] if self._openable(x) and (task_id, int(x.get("n") or 0)) not in self._opened
+                    and float(x.get("at") or 0) >= float(task.get("window_from") or 0)]   # (the preparation's lines)
+            if not todo:
+                self._hold.pop(task_id, None)
+                return
+            since = self._hold.setdefault(task_id, now)
+            first = todo[0]
+            msg = first["msg"]
+            if now - since < OPEN_HOLD_SEC and opener.picture_waits(str(msg.get("chat_id") or ""),
+                                                                     str(msg.get("message_id") or "")):
+                self._hold_due(task_id, now)           # (another opening a moment ago: its turn next round)
+                return
+            n = int(first.get("n") or 0)
+            self._opened.add((task_id, n))
+            fetched = self._fetch_again(task, now, window=True, only={n})
+            with self._lock:
+                task = svc.store.task(task_id)
+                if task is not None and task["state"] in LIVE and fetched:
+                    lines = task["lines"]
+                    self._apply_fetched(lines, fetched)
+                    svc.store.update_task(task_id, now, lines=lines)
+            logger.info("PRM: 「做事」: task %d: a picture not on this PC opened in the window before its preparation: %s",
+                        task_id, "its file came" if fetched else "no file (see the 窗口里点开图 lines above)")
+            if len(todo) > 1 and now - since < OPEN_HOLD_SEC:
+                self._hold_due(task_id, now)           # (the next one next round; the preparation waits for it)
+            else:
+                self._hold.pop(task_id, None)
+        except Exception:
+            logger.exception("PRM: 「做事」: the pictures not on this PC could not be opened; the preparation goes on")
+
+    def _hold_due(self, task_id: int, now: float) -> None:
+        """The task's preparation one round later (``_open_lost``: an opening still to come)."""
+        with self._lock:
+            state = self._load()
+            key = str(int(task_id))
+            if key in state["due"]:
+                state["due"][key] = max(float(state["due"][key]), now + ROUND_SEC)
+                self._save()
 
     def _expire(self, state: dict, now: float) -> list:
         """The task jobs nobody answered, cancelled: a spot WAIT_SEC after it was queued; a preparation WAIT_SEC after it
@@ -1340,7 +1428,9 @@ class Tasks:
                     if k < len(pics):
                         pictures.append({"no": pics[k], "line": i, "left": True, **flags})
                 k += picture
-            pictures += [{"no": p, "line": i, "lost": True, **flags} for p in pics[k:]]
+            # (2026-12-04: one the bot opened in the window and whose file did not come: ``tried``, the notice says so)
+            tried = {"tried": True} if (task["id"], int(x.get("n") or 0)) in self._tried else {}
+            pictures += [{"no": p, "line": i, "lost": True, **flags, **tried} for p in pics[k:]]
             brought.append(n)
         # (a line that quotes a picture: the numbers of the pictures of the line it quotes, 2026-12-03)
         pics_of = {int(x.get("n") or 0): list(x.get("pics") or []) for x in numbered}
@@ -3047,7 +3137,8 @@ class Tasks:
         if task["state"] == "executing":               # (its order is being made: a change would prepare nothing, 4.3)
             return f"任务 {task_id} 的寄样单 #{task.get('packet_id')} 已经在建了，这一单不再改：{self._change_note(task)}"
         # (「好了」: the pictures fetched again and their words read before ``_lock``, review 2026-12-03)
-        fetched = self._fetch_again(task, now) if verb == "word" else {}
+        # (2026-12-04: one still not here is opened in the window as a draft's is, PRM_OPEN_PICTURES on)
+        fetched = self._fetch_again(task, now, window=True) if verb == "word" else {}
         if verb in HAT_VERBS and len(args) - (verb == "code") > CODES_MAX:
             return f"任务 {task_id}：一次最多给 {CODES_MAX} 个编码，分几次发"
         with self._lock:                               # (a preparation's answer writes ``fields`` too: one at a time)
@@ -3300,30 +3391,41 @@ class Tasks:
             return "要改请马上到聚水潭看（建好接着就审核，审过仓库就发货）"
         return "要改请到聚水潭改（待审核的单能改）"
 
-    def _fetch_again(self, task: dict, now: float) -> dict:
+    def _fetch_again(self, task: dict, now: float, window: bool = False, only: Optional[set] = None) -> dict:
         """「任务 T 好了」, the slow part, never under ``_lock`` (review 2026-12-03): the pictures that did not reach this PC
         fetched again from their messages (only one whose message names its file, MSG_KEPT's ``media_names``: found by
         that name or not at all, never by its time), and PRM_PICTURE_TEXT's words of each read as her line has them when
         it came in time (``PrmService._picture_words``: 「（图里的字：…）」, masked), all of them within one reader's
-        budget (picture_text's JOB_SEC): ``{line n: (files, words)}``.  Never raises."""
+        budget (picture_text's JOB_SEC): ``{line n: (files, words)}``.  Never raises.  ``window`` (2026-12-04,
+        PRM_OPEN_PICTURES on): one still not found is opened in the WeChat window as a draft's is (``PrmService.
+        _held_of``: off, as before); ``only``: these lines' only (``_open_lost``)."""
         from ..relay.attachments import Held
         from .picture_text import HER_NOTE
         svc = self._service
         reader = getattr(svc, "picture_text", None)
         budget = None
         out: dict = {}
+        held_of = getattr(svc, "_held_of", None) if window else None
         for x in task.get("lines") or []:
             msg = x.get("msg")
             if not isinstance(msg, dict) or x.get("files") or not msg.get("media_names"):
                 continue
-            if attachment_kind(msg) != "image":
+            if attachment_kind(msg) != "image" or (only is not None and int(x.get("n") or 0) not in only):
                 continue
             try:
-                collected, problems = svc._relay.collect([Held("image", msg, now)])
+                held = held_of("image", msg, now) if callable(held_of) else Held("image", msg, now)
+                collected, problems = svc._relay.collect([held])
             except Exception:
                 logger.exception("PRM: 「做事」: a picture of task %d could not be fetched again", task["id"])
                 continue
             if not collected:
+                opener = getattr(svc, "open_pictures", None) if callable(held_of) else None
+                try:                                   # (the window opened for it and still no file: said, 12-04)
+                    if opener is not None and opener.window_opened(str(msg.get("chat_id") or ""),
+                                                                   str(msg.get("message_id") or "")):
+                        self._tried.add((int(task["id"]), int(x.get("n") or 0)))
+                except Exception:
+                    pass
                 continue
             words = ""
             if reader is not None and HER_NOTE.split("{")[0] not in str(x.get("text") or ""):
@@ -3342,6 +3444,13 @@ class Tasks:
         """「任务 T 好了」 under ``_lock``: what ``_fetch_again`` found (outside the lock) written on the lines still without
         their picture, by line; a 聊天记录's pictures looked for again (``_recollect_kept``)."""
         lines = task["lines"]
+        self._apply_fetched(lines, fetched)
+        self._recollect_kept(task, lines, now)        # (老板私聊交代的事: a 聊天记录's pictures, the service looks again)
+        self._service.store.update_task(task["id"], now, lines=lines)
+
+    @staticmethod
+    def _apply_fetched(lines: list, fetched: Optional[dict]) -> None:
+        """What ``_fetch_again`` found written on the lines still without their picture (in place), by line."""
         for x in lines:
             got = (fetched or {}).get(int(x.get("n") or 0))
             if got is None or x.get("files"):
@@ -3350,8 +3459,6 @@ class Tasks:
             x["files"] = files
             x["lost"] = 0
             x["text"] = _LOST.sub("）", x["text"]) + words
-        self._recollect_kept(task, lines, now)        # (老板私聊交代的事: a 聊天记录's pictures, the service looks again)
-        self._service.store.update_task(task["id"], now, lines=lines)
 
     def _recollect_kept(self, task: dict, lines: list, now: float) -> None:
         """「任务 T 好了」 for a boss's line whose pictures the service knows where to look for again (老板私聊交代的事,

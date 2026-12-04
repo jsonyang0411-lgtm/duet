@@ -72,11 +72,13 @@ class PictureOpening:
 
     def __init__(self, config, backend: Callable[[], object], may: Callable[[str], bool], *,
                  monotonic: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-                 blocked: Callable[[], bool] = lambda: False, store=None, clock: Callable[[], float] = time.time):
+                 blocked: Callable[[], bool] = lambda: False, store=None, clock: Callable[[], float] = time.time,
+                 blocked_why: Optional[Callable[[], str]] = None):
         self.on = switch_on(config)
         self._backend = backend
         self._may = may
         self._blocked = blocked
+        self._blocked_why = blocked_why              # (what ``blocked`` saw, for the log line only: 2026-12-04)
         self._deferred: dict = {}
         self._monotonic = monotonic
         self._sleep = sleep
@@ -85,6 +87,7 @@ class PictureOpening:
         self._lock = threading.Lock()
         self._tries: dict = self._load_tries() if self.on else {}
         self._opened: deque = deque()
+        self._outcomes: dict = {}                    # (key -> "opened" once the window was opened for it: 2026-12-04)
 
     # ── the tries, kept in prm_meta ───────────────────────────────────────────────────────────────────────────
 
@@ -177,15 +180,20 @@ class PictureOpening:
             blocked = True
         if not blocked:
             return False
+        # (2026-12-04, the diagnosis on the PC: which of the reasons, ``blocked_why``; a picture of a watched group's
+        # line comes in on the WCDB poll thread: a 「做事」 task opens it before its preparation, src/prm/tasks.py)
+        try:
+            where = str(self._blocked_why() or "") if self._blocked_why is not None else ""
+        except Exception:
+            where = ""
+        where = f"the window may not be driven here{': ' + where if where else ''}"
         if key[0] == "record":
             with self._lock:
                 if key not in self._deferred and len(self._deferred) < DEFERRED_MAX:
                     self._deferred[key] = present
-            logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is opened later (the window may not be driven here)",
-                        key[1][:8])
+            logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is opened later (%s)", key[1][:8], where)
         else:
-            logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (the window may not be driven here)",
-                        key[1][:8])
+            logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", key[1][:8], where)
         return True
 
     def run_deferred(self) -> int:
@@ -218,6 +226,26 @@ class PictureOpening:
             logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is not opened (%s)", chat[:8], why)
             return False
         return self._run(method, key, present, "a 聊天记录")
+
+    def window_opened(self, chat: str, message_id: str) -> bool:
+        """Was the window opened for the picture message ``message_id`` of ``chat`` (the backend touched it: no
+        NOT_TOUCHED answer), whatever came of it?  (2026-12-04: a task's notice then says the bot opened it.)"""
+        with self._lock:
+            return self._outcomes.get(self._key_text(("picture", chat, message_id))) == "opened"
+
+    def _outcome(self, key: tuple, what: str) -> None:
+        with self._lock:
+            self._outcomes[self._key_text(key)] = what
+            while len(self._outcomes) > KEYS_KEPT:
+                self._outcomes.pop(next(iter(self._outcomes)))
+
+    def picture_waits(self, chat: str, message_id: str) -> bool:
+        """Would the picture message ``message_id`` of ``chat`` be opened a little later but not now: another opening
+        a moment ago (GAP_SEC) is the only reason (2026-12-04: a task's preparation waits for its turn, src/prm/tasks.py
+        ``_open_lost``)?  Nothing counted."""
+        if not self.on or not chat:
+            return False
+        return self._why_not(("picture", chat, message_id)) == "another opening a moment ago"
 
     def picture(self, chat: str, message_id: str, present: Callable[[], bool]) -> bool:
         """The picture message ``message_id`` of ``chat``: may it be opened at all (the limits asked first, review
@@ -258,6 +286,7 @@ class PictureOpening:
             logger.info("PRM: 窗口里点开图: %s of %s… not opened (%s): no try counted", what, chat[:8],
                         out.get("reason"))
             return False
+        self._outcome(key, "opened")
         ok = bool(out.get("ok"))
         logger.info("PRM: 窗口里点开图: %s of %s… opened in the window: %s (%s)", what, chat[:8],     # (one line a
                     "its file came" if ok else "no file", out.get("reason") or "?")                      # wait)

@@ -1219,6 +1219,9 @@ def test_the_admins_hats_show_his_pictures_every_hat_gets_a_row_and_the_question
     st = stage
     dc = worker.draft_context
     monkeypatch.setattr(dc, "MAX_HELD_ROWS", 2)
+    # (2026-12-04: the candidates are drawn on a sheet of their own with Pillow, tests/test_prm_task_huopan_zoom_worker.py;
+    # without Pillow, as here, the index's sheets as before)
+    monkeypatch.setattr(dc, "candidate_sheets", lambda *a, **kw: ([], "这台电脑的 Python 没有 Pillow"))
     four_hats(st)
     st.hats.answers(match={"图片-1.jpg": UNSURE_1, "图片-1-2.jpg": UNSURE_2, "图片-1-3.jpg": UNSURE_3,
                            "图片-1-4.jpg": SURE_4})

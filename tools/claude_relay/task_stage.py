@@ -99,6 +99,9 @@ LEFT_OUT_MAX = 20                   # pictures the bot left out asked about one 
 # A picture the bot numbered that is not on this PC (2026-12-01: it was a note the on-mode notices never showed), one the
 # index cannot read (a GIF), one there was no time to compare (the worker's budget; 「认不准」 with its candidates)
 LOST_WHY = "没到这台电脑上：在电脑微信里点开它（聊天记录里的要点开那份记录），再回「任务 {task} 好了」"
+# ... one the bot opened in the WeChat window itself before the preparation and whose file still did not come (the bot's
+# ``tried``, PRM_OPEN_PICTURES on, 2026-12-04)
+LOST_TRIED_WHY = "没到这台电脑上，机器人在微信窗口里点开过也没下载下来：请在电脑微信里点开它，再回「任务 {task} 好了」"
 UNREADABLE_WHY = "这种图（{suffix}）读不了"
 NO_TIME = "没来得及比"
 NO_TIME_WHY = "认不准（没来得及比）"
@@ -908,6 +911,187 @@ def huopan_shot(words, cat: "Catalog") -> list:
     return sorted(set(named) | set(labelled) | set(_huopan_numbers(text, set(cat.huopan))))
 
 
+# ── a zoomed screenshot of ONE item of our 货盘 picture (2026-12-04, a real case; every name here is made up) ─────────
+# Her side sent four phone screenshots, each a zoom of one item of the 货盘 picture the bot had sent the day before: its
+# photo (or a 2×2 collage of its colours), its printed short name 「南洋某某麂皮褶边八角帽」, 「¥290 佣金 25%」, its
+# colours, its size, with cut-off pieces of the neighbours (the item above's colour and style lines, the badge of the item
+# below).  The OCR read the words; ``huopan_shot`` wants two 「序号 短名」 and missed it; the index guessed three wrong
+# styles for two of them and the admin got 「a 像 …，b 也像 …，c 也像 …」 twice.  Now a picture whose words print exactly
+# one 货盘 item's name and its price IS that item (``huopan_item``; HUOPAN_HOW, held for 「对过图」 as a 货盘 number she
+# typed); the index's sure verdict that names another style is no certainty then (HUOPAN_INDEX_OFF: both asked).
+HUOPAN_HOW = "货盘上的款名和价格"      # an item's ``how`` when a 货盘 item's printed name (and price) named its style
+HUOPAN_ONE = "是我们货盘的截图：{no}「{name}」，照货盘上的款名和价格"
+HUOPAN_PRICE_OFF = "截图上的款名像货盘 {no}「{name}」，价格却是 ¥{read}（货盘上是 ¥{price}），没按款名定"
+HUOPAN_INDEX_OFF = "图库认成 {index}，截图上货盘的款名和价格是 {no}「{name}」"
+NAME_PART_MIN = 6                   # a part of a 货盘 name counts from this many characters (and two thirds of it) ...
+NAME_NEAR_MIN = 8                   # ... one character read wrong or missed, in a name this long at least
+PRICE_AFTER = 12                    # a name's price: the first ¥ price starting within this many characters after it
+# (what a name and the words lose before they are compared: spaces, the separators a 货盘 line or the OCR puts in)
+_NAME_DROP = re.compile(r"[\s·・•‧∙、,，。:：;；|｜/\\_\"'“”‘’()（）\[\]【】<>《》「」]+")
+_WORD_PRICE = re.compile(r"¥\s*(\d{1,5}(?:\.\d{1,2})?)(?![0-9])")
+
+
+def _flat_map(text) -> tuple:
+    """``(flat, spaced, places)``: the words NFKC (「￥」 is 「¥」, 「％」 is 「%」) and case-folded, each run of spaces and
+    separators (_NAME_DROP) one space (``spaced``: a price is read there, never glued to the next number, 「¥220 / 06」),
+    and without them (``flat``: names are compared there), ``places`` each flat character's place in ``spaced``."""
+    spaced = _NAME_DROP.sub(" ", unicodedata.normalize("NFKC", str(text or "")).casefold())
+    places = [i for i, ch in enumerate(spaced) if ch != " "]
+    return "".join(spaced[i] for i in places), spaced, places
+
+
+def _name_norm(text) -> str:
+    """A 货盘 name or a picture's words as they are compared (``_flat_map``'s ``flat``)."""
+    return _flat_map(text)[0]
+
+
+def _occurrences(needle: str, text: str) -> list:
+    out, at = [], text.find(needle) if needle else -1
+    while at >= 0:
+        out.append(at)
+        at = text.find(needle, at + 1)
+    return out
+
+
+def _name_spans(name: str, text: str, others: list) -> list:
+    """``[(start, end, how)]`` where a 货盘 name (``_name_norm``) stands in a picture's words (``_name_norm``), the
+    careful fuzzy rule of 2026-12-04: ``whole``, the whole name; else ``part``, a piece of it that keeps its start or
+    its end (the screenshot cut it at an edge, the OCR lost its first or last characters), NAME_PART_MIN characters and two
+    thirds of the name at least, and in NO other name of the table (the shop's names share long beginnings, 「北欧某某
+    毛呢…」: such a piece names none of them); else ``near``, the whole name with one character read wrong or missed
+    (NAME_NEAR_MIN characters at least).  The longest piece found wins; a name shorter than NAME_PART_MIN only whole."""
+    n = len(name)
+    if n < 2:
+        return []
+    found = [(at, at + n, "whole") for at in _occurrences(name, text)]
+    if found:
+        return found
+    if n >= NAME_PART_MIN:
+        least = max(NAME_PART_MIN, -(-2 * n // 3))
+        for size in range(n - 1, least - 1, -1):
+            for piece in dict.fromkeys((name[n - size:], name[:size])):
+                if any(piece in other for other in others):
+                    continue
+                spans = [(at, at + size, "part") for at in _occurrences(piece, text)]
+                if spans:
+                    return spans
+    if n < NAME_NEAR_MIN:
+        return []
+    half = n // 2
+    heads, tails = _occurrences(name[:half], text), _occurrences(name[half:], text)
+    out = []
+    for start in sorted({*heads, *(q - half for q in tails), *(q - half + 1 for q in tails)}):
+        if start < 0:
+            continue
+        window = text[start:start + n]
+        if len(window) == n and sum(a != b for a, b in zip(window, name)) == 1:
+            out.append((start, start + n, "near"))
+            continue
+        short = text[start:start + n - 1]
+        if len(short) == n - 1 and any(name[:k] + name[k + 1:] == short for k in range(n)):
+            out.append((start, start + n - 1, "near"))
+    return out
+
+
+def huopan_item(words, cat: "Catalog") -> dict:
+    """What a picture's words say of the 货盘 items printed on it (2026-12-04): ``{"no": the one item it shows ("" for
+    none), "how": how its name was read (whole / part / near), "two": [the numbers of two WHOLE items or more], "off":
+    [(no, the price read, its price)]}``.  An item is WHOLE when its name stands in the words (``_name_spans``; never a
+    match inside another name's longer one) and the first ¥ price starting within PRICE_AFTER characters after it (no
+    other name between) is its own: the table's 「售价」, else one of its style's catalogue prices; a name with no price
+    read after it (or whose price nothing knows) is named only, with another price it is ``off``.  The item: the one
+    WHOLE item; else, none WHOLE and none ``off``, the one item named by its whole name (a price the OCR missed).  Two
+    WHOLE items: ``two`` (our 货盘 screenshot, asked as on 12-03).  The neighbours' fragments a zoom shows (their colour
+    and style lines, their number badge) name nothing: they never count.  No 货盘 table, no words: nothing."""
+    out: dict = {"no": "", "how": "", "two": [], "off": []}
+    if not cat.huopan or not str(words or "").strip():
+        return out
+    text, spaced, places = _flat_map(words)
+    names = {no: _name_norm(name) for no, name in cat.huopan_names.items() if no in cat.huopan and _name_norm(name)}
+    hits = []
+    for no, name in sorted(names.items()):
+        others = [v for k, v in names.items() if k != no]
+        hits += [(start, end, how, no) for start, end, how in _name_spans(name, text, others)]
+    hits = [h for h in hits if not any(o[3] != h[3] and o[0] <= h[0] and h[1] <= o[1] and o[1] - o[0] > h[1] - h[0]
+                                       for o in hits)]
+    rank = {"whole": 3, "named": 2, "off": 1}
+    best: dict = {}
+    for start, end, how, no in hits:
+        known = ({cat.huopan_prices[no]} if no in cat.huopan_prices else cat.style_prices(cat.huopan[no]))
+        after = places[end - 1] + 1                  # (right after the name, in the spaced words)
+        m = _WORD_PRICE.search(spaced[after:after + PRICE_AFTER + 12])
+        read = price_of(m.group(1)) if m and m.start() <= PRICE_AFTER else None
+        if read is not None and any(after <= places[o[0]] < after + m.start() for o in hits if o[3] != no):
+            read = None                              # (another name stands between: its price)
+        state = "whole" if read is not None and read in known else "off" if read is not None and known else "named"
+        had = best.get(no)
+        if had is None or rank[state] > rank[had["state"]] or (rank[state] == rank[had["state"]] and how == "whole"):
+            best[no] = {"state": state, "how": how, "read": read, "price": min(known) if known else None}
+    whole = sorted(no for no, b in best.items() if b["state"] == "whole")
+    named = sorted(no for no, b in best.items() if b["state"] == "named")
+    out["off"] = [(no, b["read"], b["price"]) for no, b in sorted(best.items()) if b["state"] == "off"]
+    if len(whole) >= 2:
+        out["two"] = whole
+    elif whole:
+        out["no"], out["how"] = whole[0], best[whole[0]]["how"]
+    elif len(named) == 1 and not out["off"] and best[named[0]]["how"] == "whole":
+        out["no"], out["how"] = named[0], "whole"
+    return out
+
+
+# ── a screenshot of a courier's waybill (2026-12-04, the owner: 「运单号 / 账号截图当信息读」): no hat ───────────────────
+# The words read off it (PRM_PICTURE_TEXT) show a waybill as src/prm/card_waybill.py ``in_words`` reads one off a card's
+# picture (a test keeps the two in step): a courier's prefix and its digits anywhere (SF + 12–15, JD / JDV… / JDX + 10–15,
+# YT + 10–15), other numbers (12–15 digits, or 2–4 letters and 9–16 digits) only right after a label (运单号, 快递单号,
+# 物流单号, 面单号, 单号 alone: never 订单号); never a mobile number.  A shop page (a ¥ price on it) is never one.
+WAYBILL_SHOT = "是快递单的截图（{nos}），不是帽子：单号当信息记着，退样时用"
+_WAYBILL_PREFIXED = re.compile(r"(?<![0-9A-Za-z])(?:SF\d{12,15}|JD(?:V[A-Za-z]?|X)?\d{10,15}|YT\d{10,15})"
+                               r"(?![0-9A-Za-z])", re.I)
+_WAYBILL_LABEL = re.compile(
+    r"(?:(?:运|快递|物流|面)单(?:编号|号码|号)?|(?:快递|物流)(?:编号|号码|号)|(?<![一-鿿])单号)"
+    r"[\s:：#＃=＝/|｜]*(?:(?:是|为)[\s:：]*)?(?:[（(][^（）()]{1,8}[）)][\s:：]*)?"
+    r"(?P<v>[A-Za-z0-9](?:[ \-]?[A-Za-z0-9]){7,40})")
+_WAYBILL_KNOWN = re.compile(r"^(?:SF|JD|YT)")
+_WAYBILL_SHAPE = re.compile(r"^(?:SF\d{12,15}|JD(?:V[A-Z]?|X)?\d{10,15}|YT\d{10,15})$")
+_WAYBILL_OTHER = re.compile(r"^(?:[A-Z]{2,4}\d{9,16}|\d{12,15})$")
+_WAYBILL_PHONE = re.compile(r"^[A-Z]{0,4}(?:86)?1[3-9]\d{9}$")
+
+
+def _waybill(value) -> str:
+    text = re.sub(r"[\s\-]", "", str(value or "")).upper()
+    if not text or _WAYBILL_PHONE.match(text):
+        return ""
+    return text if (_WAYBILL_SHAPE if _WAYBILL_KNOWN.match(text) else _WAYBILL_OTHER).match(text) else ""
+
+
+def waybills_in(words) -> list:
+    """The waybills in a picture's words, in order of their place, each once, three at most (``WAYBILL_SHOT``)."""
+    text = unicodedata.normalize("NFKC", str(words or ""))
+    hits = [(m.start(), _waybill(m.group(0))) for m in _WAYBILL_PREFIXED.finditer(text)]
+    for m in _WAYBILL_LABEL.finditer(text):
+        value = m.group("v")
+        hits.append((m.start("v"), _waybill(value) or _waybill(re.split(r"[ \-]", value)[0])))
+    out: list = []
+    for _, got in sorted(hits, key=lambda h: h[0]):
+        if got and got not in out:
+            out.append(got)
+    return out[:3]
+
+
+def waybill_shot(words) -> list:
+    """The waybills a picture's words show when it is no shop page (no ¥ price on it): a courier's screenshot, its
+    numbers information (the notice says them by their last four), never a hat; [] for any other picture."""
+    page = shop_page(words)
+    if page is None or page["prices"]:
+        return []
+    return waybills_in(words)
+
+
+def waybills_said(numbers: list) -> str:
+    """「运单号 SF…1234」: each by its letters and its last four digits."""
+    return "、".join("运单号 " + re.sub(r"\d+$", "", n)[:4] + "…" + n[-4:] for n in numbers[:3])
+
+
 def _grams(text) -> set:
     t = _norm(text).replace("ace7cn", "")
     return {t[i:i + 2] for i in range(len(t) - 1)}
@@ -1030,7 +1214,8 @@ def absent_pictures(pictures, task: int, cap: int) -> list:
             continue
         if p.get("lost") is True:
             out.append({"no": p["no"], "name": "", "hats": [], "error": "lost", "lost": True,
-                        "why": LOST_WHY.format(task=task), **picture_flags(p)})
+                        "why": (LOST_TRIED_WHY if p.get("tried") is True else LOST_WHY).format(task=task),
+                        **picture_flags(p)})
         elif p.get("left") is True:
             out.append({"no": p["no"], "name": "", "hats": [], "error": "left out", "why": LEFT_OUT_WHY.format(n=cap),
                         **picture_flags(p)})
@@ -1178,6 +1363,9 @@ class Catalog:
                 self.synced[shop] = (at, part.get("ok") is not False)
         self.huopan: dict = {}
         self.huopan_names: dict = {}
+        # (the price the table's 4th column 「售价（元）」 prints for a number, as on the 货盘 picture: 2026-12-04, a zoomed
+        # screenshot of one 货盘 item names it by its printed name and price, ``huopan_item``; an older table has none)
+        self.huopan_prices: dict = {}
         # (the kb's 货盘 / 上新 picture files, by their names as a kb line about them writes them: the bot's own picture of
         # one she quotes is our 货盘, review 2026-12-03)
         self.huopan_files: set = set()
@@ -1268,8 +1456,9 @@ class Catalog:
             sec_ids[m.group(1)] = re.findall(r"(?:抖店商品|小红书商品) `([0-9A-Za-z]+)`", m.group(2))
         for block in re.finditer(r"\*\*(货盘（11-16 版）的序号|上新图（11-16 版）的序号)[：:]?\*\*.*?\n\n(.*?)(?:\n\n|\Z)",
                                  text, re.S):
-            for row in re.finditer(r"^\| (\d{2}) \| (3\.\d+) \| ([^|]+) \|", block.group(2), re.M):
-                no, sec, name = row.groups()
+            for row in re.finditer(r"^\| (\d{2}) \| (3\.\d+) \| ([^|]+) \|(?: *([0-9]{1,5}(?:\.[0-9]{1,2})?) *\|)?",
+                                   block.group(2), re.M):
+                no, sec, name, price = row.groups()
                 for item_id in sec_ids.get(sec, []):
                     style = ""
                     for shop in ("dy", "xhs"):
@@ -1282,6 +1471,8 @@ class Catalog:
                     if style:
                         self.huopan[no] = style
                         self.huopan_names[no] = name.strip()
+                        if price_of(price) is not None:
+                            self.huopan_prices[no] = price_of(price)
                         break
 
     def huopan_no(self, ref: str) -> str:
@@ -1729,6 +1920,11 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     (``account_shot``) and a screenshot of a 独享款 she may not have (``reserved_shot``: also in ``caution``) are not
     sent, our 货盘 screenshot (``huopan_shot``) goes by her 货盘 numbers or the admin's (``answered.huopan``), else it is
     one of ``unresolved`` with the numbers it shows (``huopan``); a 独享款 is never a candidate.
+    2026-12-04: a zoomed screenshot of ONE 货盘 item is that item by its printed name and price (``huopan_item``: no index
+    guess, no model pick, never 「认不准」; HUOPAN_HOW, held as a 货盘 number she typed, colours by the rules of any
+    picture's hat; a 独享款 said; two whole items our 货盘 screenshot as above); the index sure of another style is no
+    certainty then (HUOPAN_INDEX_OFF, both candidates); a name whose price is another's is said and offered first; a
+    courier's screenshot (``waybill_shot``) is one line of ``picture_notes``, no hat.
     Returns ``{"fields", "extracted", "account", "candidates", "account_why",
     "account_how", "searched", "items", "unresolved", "lost", "gaps", "notes", "action", "receiver_missing", "ask_her",
     "offline", "sold", "caution"}`` (``account_how``: where the look-up for her account ended, ``find_account``'s
@@ -1924,6 +2120,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             put(hat_no, entry, picture, hat or {"family": style}, PICK_HOW, False, "", shop_page(entry.get("words")))
             continue
         quotes = verdicts.get(hat_no) or []
+        word_style = ""                              # (a 货盘 name read off it whose price was not its own: 12-04)
         if entry.get("ours"):
             # (a picture we sent: a hat of the order only when she (her side) quoted it and took it, 「这款也可以」; her
             # last word on it counts)
@@ -1951,15 +2148,56 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             if shown_ids:
                 aside(hat_no, ACCOUNT_SHOT.format(ids=ids_said(shown_ids)))
                 continue
-            seen = huopan_shot(entry.get("words"), cat)
-            if seen:
-                huopan_pics.append((hat_no, picture, seen))
+            bills = waybill_shot(entry.get("words"))        # (a courier's screenshot: information, no hat; 12-04)
+            if bills:
+                aside(hat_no, WAYBILL_SHOT.format(nos=waybills_said(bills)))
                 continue
-            held_line = reserved_shot(entry.get("words"), kept_listings, other_titles)
+            # (2026-12-04: one 货盘 item's printed name and price name it; two whole items are our 货盘 screenshot)
+            printed = huopan_item(entry.get("words"), cat)
+            seen = huopan_shot(entry.get("words"), cat)
+            if printed["two"] or (seen and not printed["no"]):
+                huopan_pics.append((hat_no, picture, sorted(set(seen) | set(printed["two"]))))
+                continue
+            if printed["no"]:
+                hp_style = cat.huopan[printed["no"]]
+                hp_name = cat.huopan_names.get(printed["no"], "")[:12]
+                kept_line = style_reserved(hp_style)
+                if kept_line:                        # (a 独享款 of the 货盘: said, nothing in its place)
+                    aside(hat_no, RESERVED_SHOT.format(line=kept_line))
+                    reserved_seen.append(kept_line)
+                    continue
+                index_hats = entry.get("hats") or []
+                index_style = family_style(index_hats[0].get("family")) if index_hats else ""
+                index_sure = bool(index_style) and not entry.get("error") and sure(entry)
+                if index_sure and index_style != hp_style:
+                    # (the index is sure of another style: no certainty then, both for a person)
+                    why = HUOPAN_INDEX_OFF.format(index=index_style, no=printed["no"], name=hp_name)
+                    notes.append(f"第 {hat_no} 张图：{why}")
+                    top = [{"style": hp_style, "name": hp_name}]
+                    if not style_reserved(index_style):
+                        top.append({"style": index_style, "name": str(index_hats[0].get("name") or "")[:20]})
+                    unresolved.append({"no": hat_no, "picture": picture, "top": top, "why": why})
+                    continue
+                if not index_sure:                   # (the index sure of the same style: as ever, below)
+                    hat = next((h for h in index_hats if family_style(h.get("family")) == hp_style), None)
+                    put(hat_no, entry, picture, hat or {"family": hp_style}, HUOPAN_HOW, True, "",
+                        shop_page(entry.get("words")))
+                    picture_notes.append({"no": hat_no, "text": HUOPAN_ONE.format(no=printed["no"], name=hp_name),
+                                          "kept": True})
+                    notes.append(f"第 {hat_no} 张图：{HUOPAN_HOW}（{printed['no']}「{hp_name}」），要你看一眼")
+                    continue
+            # (a 货盘 item named, not kept, the index sure of it too: no 独享款 by its title's look-alike)
+            held_line = "" if printed["no"] else reserved_shot(entry.get("words"), kept_listings, other_titles)
             if held_line:
                 aside(hat_no, RESERVED_SHOT.format(line=held_line))
                 reserved_seen.append(held_line)
                 continue
+            for no_, read, price in printed["off"][:1]:
+                off_style = cat.huopan.get(no_, "")
+                notes.append(f"第 {hat_no} 张图：" + HUOPAN_PRICE_OFF.format(
+                    no=no_, name=cat.huopan_names.get(no_, "")[:12], read=_yuan(read), price=_yuan(price)))
+                if off_style and not style_reserved(off_style):
+                    word_style = off_style
         if entry.get("error"):
             # (the index did not match it, or the bot left it out of the job: asked about, never left out; 2026-11-28)
             unresolved.append({"no": hat_no, "picture": picture, "top": [],
@@ -2008,9 +2246,12 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
             if why:
                 notes.append(f"第 {hat_no} 张图：{why}")
         if hat is None:
-            unresolved.append({"no": hat_no, "picture": picture,
-                               "top": [{"style": family_style(h.get("family")), "name": str(h.get("name") or "")[:20]}
-                                       for h in top[:3]],
+            named_top = [{"style": family_style(h.get("family")), "name": str(h.get("name") or "")[:20]} for h in top]
+            if word_style:                           # (the 货盘 name it shows, first: its price was not the 货盘's)
+                named_top = [{"style": word_style, "name": next((cat.huopan_names[k][:20] for k, v in cat.huopan.items()
+                                                                if v == word_style), "")},
+                             *(t for t in named_top if t["style"] != word_style)]
+            unresolved.append({"no": hat_no, "picture": picture, "top": named_top[:3],
                                **({"why": why} if why in (NO_TIME_WHY,) or why.startswith("模型比图挑的") else {})})
             continue
         put(hat_no, entry, picture, hat, how, held, chip, page)
@@ -2180,7 +2421,11 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
     elif "colour" in gaps and shop:
         gap_item = next(i for i in items if i.get("colour") == "gap")
         options = list(cat.style_colours(gap_item["style"], shop))
-        ask_her = ASK_COLOUR.format(name=cat.title_of(gap_item["style"]), colours="、".join(options[:4]))
+        ask_name = cat.title_of(gap_item["style"])
+        if gap_item.get("how") == HUOPAN_HOW:        # (her screenshot of our 货盘: the name printed on it, 12-04)
+            ask_name = next((cat.huopan_names[k] for k, v in sorted(cat.huopan.items()) if v == gap_item["style"]),
+                            ask_name)
+        ask_her = ASK_COLOUR.format(name=ask_name, colours="、".join(options[:4]))
     action = None
     if not gaps and entries:
         by_item: dict = {}
@@ -2387,46 +2632,69 @@ def question_rows(prepared: dict, photos, cat: Optional["Catalog"] = None) -> li
     要你看一眼 (``held``, never one the admin named).  ``[{"entry", "code", "label"}]``: her picture (the one the line
     names: its number in ``numbered_pictures``, its file name between two of one number), the code whose photo goes on
     the right (``_candidate_code``), the row's red words (at most 80 characters).  A candidate with no code to show is
-    left out."""
+    left out.  2026-12-04: each row says which it is (``kind``: ``candidate`` of an unsure picture, ``held`` a hat to
+    look at) and its picture's number (``no``): the worker draws the candidates of one picture on one row of its own
+    sheet (``candidate_groups``) and hands only the rest to the index's sheet."""
     shown = numbered_pictures(photos)
     shop = SHOP_OF.get(((prepared.get("account") or {}).get("platform") or ""), "") or None
-
-    def picture(no, name="") -> Optional[dict]:
-        try:
-            n = int(no)
-        except (TypeError, ValueError):
-            return None
-        these = [e for k, e in shown if k == n and n > 0]
-        return next((e for e in these if name and str(e.get("name") or "") == str(name)), these[0] if these else None)
-
     rows = []
-    for u in prepared.get("unresolved") or []:
-        entry = picture(u.get("no"), u.get("picture")) if isinstance(u, dict) else None
-        if entry is None:
-            continue
-        for k, top in enumerate([t for t in u.get("top") or [] if isinstance(t, dict)][:QUESTION_TOP]):
-            style = str(top.get("style") or "")
-            code = _candidate_code(entry, style, cat, shop)
-            if code:
-                name = " ".join(str(top.get("name") or "").split())[:20]
-                mark = str(top.get("mark") or "")         # (its letter as the notice says it: 「第 3 张图：a 像 …」)
-                mark = f"{mark} " if len(mark) == 1 and mark in MARKS else ""
-                rows.append({"entry": entry, "code": code,
-                             "label": f"第 {u['no']} 张图：{mark}{'像' if k == 0 else '也像'} {style}"
-                                      + (f"「{name}」" if name else "")})
+    for group in candidate_groups(prepared, photos, cat):
+        for k, c in enumerate(group["cands"]):
+            mark = f"{c['mark']} " if c["mark"] else ""     # (its letter as the notice says it: 「第 3 张图：a 像 …」)
+            rows.append({"entry": group["entry"], "code": c["code"], "kind": "candidate", "no": group["no"],
+                         "label": f"第 {group['no']} 张图：{mark}{'像' if k == 0 else '也像'} {c['style']}"
+                                  + (f"「{c['name']}」" if c["name"] else "")})
     for item in prepared.get("items") or []:
         if (not isinstance(item, dict) or not item.get("held") or not item.get("code") or item.get("missing")
                 or item.get("colour") in ("admin", "added")):
             continue
-        entry = picture(item.get("no"), item.get("picture"))
+        entry = _picture_of(shown, item.get("no"), item.get("picture"))
         if entry is None:
             continue
         colour = " ".join(str(item.get("colour_name") or "").split())[:10]
-        rows.append({"entry": entry, "code": str(item["code"]),
+        rows.append({"entry": entry, "code": str(item["code"]), "kind": "held", "no": item.get("no"),
                      "label": f"第 {item['no']} 张图：{item['code']}" + (f" {colour}" if colour else "") + "（要你看一眼）"})
     for row in rows:
         row["label"] = row["label"][:80]
     return rows
+
+
+def _picture_of(shown: list, no, name="") -> Optional[dict]:
+    """Her picture N of ``numbered_pictures`` (``shown``), the one of that file name between two of one number."""
+    try:
+        n = int(no)
+    except (TypeError, ValueError):
+        return None
+    these = [e for k, e in shown if k == n and n > 0]
+    return next((e for e in these if name and str(e.get("name") or "") == str(name)), these[0] if these else None)
+
+
+def candidate_groups(prepared: dict, photos, cat: Optional["Catalog"] = None) -> list:
+    """The unsure pictures of the question about her pictures, each ONCE with its candidates (2026-12-04: the sheet had
+    her picture again on a row of its own for every candidate, which the owner read as 「两张图放大成了 7 张，全都一样」):
+    ``[{"entry", "no", "why", "cands": [{"mark", "style", "name", "code"}]}]`` in the notice's order, QUESTION_TOP
+    candidates a picture at most, each with its letter (``mark_candidates``; "" without one), its short name and the code
+    whose shop photo stands for it (``_candidate_code``); a candidate with no code to show is left out, a picture with
+    none left is none."""
+    shown = numbered_pictures(photos)
+    shop = SHOP_OF.get((((prepared or {}).get("account") or {}).get("platform") or ""), "") or None
+    out = []
+    for u in (prepared or {}).get("unresolved") or []:
+        entry = _picture_of(shown, u.get("no"), u.get("picture")) if isinstance(u, dict) else None
+        if entry is None:
+            continue
+        cands = []
+        for top in [t for t in u.get("top") or [] if isinstance(t, dict)][:QUESTION_TOP]:
+            style = str(top.get("style") or "")
+            code = _candidate_code(entry, style, cat, shop)
+            if code:
+                mark = str(top.get("mark") or "")
+                cands.append({"mark": mark if len(mark) == 1 and mark in MARKS else "", "style": style,
+                              "name": " ".join(str(top.get("name") or "").split())[:20], "code": code})
+        if cands:
+            out.append({"entry": entry, "no": u["no"], "why": " ".join(str(u.get("why") or "").split())[:60],
+                        "cands": cands})
+    return out
 
 
 def jpeg_url(path, short: int = 448) -> str:

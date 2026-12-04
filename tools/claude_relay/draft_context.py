@@ -2735,17 +2735,29 @@ QUESTION_WHY = "她的图和店里的图并排，每一行写着第几张图、�
 
 def question_sheets(platforms, cfg: Optional[dict], opts: dict, workspace: Path, rows: list, *, home: Path, beat=None,
                     sleep: Callable[[float], None] = time.sleep, deadline: Optional[float] = None,
-                    clock: Callable[[], float] = time.time, most: int = OPERATOR_FILES_MAX) -> tuple:
+                    clock: Callable[[], float] = time.time, most: int = OPERATOR_FILES_MAX,
+                    groups: Optional[list] = None) -> tuple:
     """The sheets of a question about her pictures: ``rows`` ``[{"entry", "code", "label"}]`` (task_stage
     ``question_rows``: her picture, a hat's code, its words) as ``hat_match.py sheet`` rows, her picture on the left, the
     code's own photo on the right (``_make_sheet``), the label in red in place of the index's check; MAX_HELD_ROWS rows a
     sheet (longer past ``most``: ``_parts``), each within ``deadline`` (SHEET_PART_MIN_SEC left at least; a run the budget
-    cut short leaves the index as it is).  ``([{"part", "path"}], problem)``: the sheets made, the first problem met
-    ("" none).  Never raises."""
+    cut short leaves the index as it is).  ``([{"part", "path", "why"}], problem)``: the sheets made, the first problem met
+    ("" none).  Never raises.  2026-12-04: ``groups`` (task_stage ``candidate_groups``: each unsure picture once with its
+    candidates) are drawn here first, one row a picture (``candidate_sheets``: Pillow), and the rows of a ``candidate``
+    kind then go to no index sheet; not drawn (no Pillow, a failure): every row as before."""
     made, problem = [], ""
     try:
         good = [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("entry"), dict) and r.get("code")]
-        for part, kept in enumerate(_parts(good, most), 1):
+        if groups:
+            held = any(r.get("kind") != "candidate" for r in good)
+            drawn, why = candidate_sheets(groups, workspace=Path(workspace), home=home, opts=opts,
+                                          most=max(1, most - (1 if held else 0)))
+            if drawn:
+                made += [{"part": part, "path": path, "why": CANDIDATE_WHY} for part, path in enumerate(drawn, 1)]
+                good = [r for r in good if r.get("kind") != "candidate"]
+            else:
+                log.info("draft context: the candidates' sheet was not drawn (%s): the index's sheet as before", why)
+        for part, kept in enumerate(_parts(good, max(1, most - len(made))), len(made) + 1):
             path, _, why = _make_sheet(platforms, cfg or {}, opts, Path(workspace),
                                        [(str(r["code"]), {"entry": r["entry"]}) for r in kept], home=home, beat=beat,
                                        sleep=sleep, deadline=deadline, clock=clock,
@@ -2754,11 +2766,132 @@ def question_sheets(platforms, cfg: Optional[dict], opts: dict, workspace: Path,
             if why:
                 problem = problem or why
                 continue
-            made.append({"part": part, "path": path})
+            made.append({"part": part, "path": path, "why": QUESTION_WHY})
     except Exception as e:
         log.exception("draft context: the question's sheet failed")
         problem = problem or type(e).__name__
     return made, problem
+
+
+# ── 3c. the candidates' sheet of that question (2026-12-04) ─────────────────────────────────────────────────────────
+# The real case: two unsure pictures, three candidates each, came as six rows of the index's sheet, her picture repeated on
+# every row (one row a candidate); the owner read it as 「它只认了两张图，放大成了 7 张，全都一样，全都不对」.  Now each
+# unsure picture is ONE row: her picture once on the left, then its candidates a / b / c side by side, each with its
+# letter, its style and its short name (as the notice says them), the shop's photo of the code that stands for it
+# (``sku_picture``: the index's SKU photo, else its style's whole photo).  Drawn here with Pillow (as the 口令's
+# comparison sheet, its fonts: ``_font``); no Pillow, or a sheet not written: the index's sheet as before.
+CANDIDATE_WHY = "她的每张图一行，右边并排是候选 a、b、c 在店里的图；字母和「任务」通知里的一样；只给运营看，不发给达人"
+CAND_TILE = 300                     # a picture's square on the sheet (px)
+CAND_PAD = 20
+CAND_HEAD = 80                      # the sheet's title
+CAND_LABEL = 44                     # a row's first line: 「第 3 张图：…」
+CAND_CAPTION = 68                   # under a picture: its letter and style, its short name
+CAND_GAP = 40                       # between her picture and the candidates (a line in it)
+CAND_COLUMNS = 3                    # candidates a row (task_stage QUESTION_TOP)
+CAND_ROWS = 6                       # rows a sheet (more rows than the job's files allow: longer sheets, none left out)
+CAND_ROW_H = CAND_LABEL + CAND_TILE + CAND_CAPTION + CAND_PAD
+
+
+def candidate_sheets(groups: list, *, workspace: Path, home: Path, opts: dict, most: int = OPERATOR_FILES_MAX,
+                     name: str = "") -> tuple:
+    """The candidates' sheet(s) of a question about her pictures (``groups``: task_stage ``candidate_groups``), CAND_ROWS
+    rows a sheet, never more than ``most`` sheets (longer ones then): ``([paths], "")`` written under the sheets folder,
+    or ``([], why)`` when not one could be (no Pillow, nothing to draw, a sheet not written: the ones written are
+    deleted).  Never raises."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageOps   # noqa: F401  (Pillow in this Python?)
+    except Exception:
+        return [], "这台电脑的 Python 没有 Pillow"
+    good = [g for g in groups or [] if isinstance(g, dict) and isinstance(g.get("entry"), dict)
+            and [c for c in g.get("cands") or [] if isinstance(c, dict) and c.get("code")]]
+    if not good:
+        return [], "没有要画的图"
+    size = max(CAND_ROWS, -(-len(good) // max(1, int(most))))
+    out: list = []
+    tag = name or f"认款-{time.time_ns()}"
+    try:
+        entries = index_entries(opts)
+        for k in range(0, len(good), size):
+            path = folder(home) / "sheets" / f"{tag}-{k // size + 1}.jpg"
+            done, why = _candidate_sheet(good[k:k + size], workspace=Path(workspace), opts=opts, entries=entries,
+                                         path=path)
+            if done is None:
+                raise RuntimeError(why)
+            out.append(done)
+    except Exception as e:
+        for path in out:
+            try:
+                Path(path).unlink()
+            except OSError:
+                pass
+        return [], f"候选的对图单没画成（{str(e)[:40] or type(e).__name__}）"
+    return out, ""
+
+
+def _candidate_sheet(groups: list, *, workspace: Path, opts: dict, entries: list, path: Path) -> tuple:
+    """One candidates' sheet (``candidate_sheets``): ``(path, "")`` or ``(None, why)``."""
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    width = CAND_PAD + CAND_TILE + CAND_GAP + CAND_COLUMNS * (CAND_TILE + CAND_PAD)
+    sheet = Image.new("RGB", (width, CAND_HEAD + len(groups) * CAND_ROW_H + CAND_PAD), "white")
+    draw = ImageDraw.Draw(sheet)
+    f_big, f_mid, f_small = _font(ImageFont, 32), _font(ImageFont, 24), _font(ImageFont, 20)
+    draw.text((CAND_PAD, 20), "认不准的图：每行左边是她的图，右边是像的几款", font=f_big, fill="#111")
+
+    def fit(text: str, font, room: int) -> str:
+        text = " ".join(str(text or "").split())
+        while text and draw.textlength(text, font=font) > room:
+            text = text[:-1]
+        return text
+
+    def tile(file, x: int, y: int, missing: str) -> None:
+        draw.rectangle([x, y, x + CAND_TILE - 1, y + CAND_TILE - 1], fill="#f3f3f3")
+        im = None
+        if file is not None:
+            try:
+                with Image.open(str(file)) as opened:
+                    try:
+                        im = ImageOps.exif_transpose(opened)
+                    except Exception:
+                        im = opened
+                    im = im.convert("RGB")
+            except Exception:
+                im, missing = None, "图打不开"
+        if im is None:
+            draw.text((x + 14, y + CAND_TILE // 2 - 12), fit(missing, f_small, CAND_TILE - 28), font=f_small,
+                      fill="#999")
+            return
+        scale = min(CAND_TILE / max(1, im.width), CAND_TILE / max(1, im.height))
+        im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))))
+        sheet.paste(im, (x + (CAND_TILE - im.width) // 2, y + (CAND_TILE - im.height) // 2))
+
+    for k, group in enumerate(groups):
+        y = CAND_HEAD + k * CAND_ROW_H
+        draw.line([(CAND_PAD, y), (width - CAND_PAD, y)], fill="#ddd", width=2)
+        why = str(group.get("why") or "")
+        label = f"第 {group.get('no')} 张图" + (f"：{why}" if why else "：像哪一款我认不准")
+        draw.text((CAND_PAD, y + 10), fit(label, f_mid, width - 2 * CAND_PAD), font=f_mid, fill="#c00000")
+        top = y + CAND_LABEL
+        rel = str(group["entry"].get("rel") or "")
+        her = _inside(workspace, rel, "inbox")
+        tile(her, CAND_PAD, top, "她的图已经清掉了")
+        draw.text((CAND_PAD, top + CAND_TILE + 8), "她的图", font=f_mid, fill="#111")
+        x = CAND_PAD + CAND_TILE + CAND_GAP
+        draw.line([(x - CAND_GAP // 2, top), (x - CAND_GAP // 2, top + CAND_TILE)], fill="#bbb", width=2)
+        for c in [c for c in group.get("cands") or [] if isinstance(c, dict) and c.get("code")][:CAND_COLUMNS]:
+            file, whole = sku_picture(str(c["code"]), entries, opts.get("hat_index"))
+            tile(file, x, top, "帽子图库里没有这一款的图")
+            mark = str(c.get("mark") or "")
+            head = (f"{mark}  " if mark else "") + str(c.get("style") or "") + ("（整款图）" if whole else "")
+            draw.text((x, top + CAND_TILE + 6), fit(head, f_mid, CAND_TILE), font=f_mid, fill="#111")
+            draw.text((x, top + CAND_TILE + 38), fit(c.get("name") or "", f_small, CAND_TILE), font=f_small,
+                      fill="#555")
+            x += CAND_TILE + CAND_PAD
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(str(path), "JPEG", quality=88)
+    except Exception as e:
+        return None, f"写不了（{type(e).__name__}）"
+    return path, ""
 
 
 # ── 4. the 口令's comparison sheet (xhs.direct_plan's ``items_from``, 2026-11-20) ─────────────────────────────────

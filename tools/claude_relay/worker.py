@@ -5514,13 +5514,14 @@ QUESTION_BY_SEC = 420                # ... while the preparation runs no longer 
 
 
 def question_sheet_files(settings: dict, workspace: Path, rows: list, client: RelayClient, job_id: int, beat,
-                         started: float) -> list:
+                         started: float, groups=None) -> list:
     """「做事」 (2026-11-28): the sheet(s) that go with the task's question about her pictures (``task_stage.question_rows``;
     ``draft_context.question_sheets``: her pictures next to the hats the notice names, labelled its way), made within
     QUESTION_BUDGET_SEC (none once the preparation ran QUESTION_BY_SEC: the bot cancels one that takes 10 minutes) and
     sent back on the operator-only channel as ``对图单-<job>-认款.jpg`` (``-认款-2.jpg`` …): ``[{"name", "why",
     "sha256"}]`` (the answer's ``sheets``; the bot sends them right after its 「任务 T」 notice).  One not made or not
-    sent is only logged: the question goes as words.  Never raises."""
+    sent is only logged: the question goes as words.  Never raises.  2026-12-04: ``groups`` (``task_stage.
+    candidate_groups``): each unsure picture ONE row, her picture once and its candidates beside it (Pillow, here)."""
     if draft_context is None or platforms is None or not rows:
         return []
     opts = draft_context.options(settings)
@@ -5530,7 +5531,8 @@ def question_sheet_files(settings: dict, workspace: Path, rows: list, client: Re
         return []
     try:
         made, problem = draft_context.question_sheets(platforms, platforms.config(settings), opts, workspace, rows,
-                                                      home=HOME_DIR, beat=beat, deadline=time.time() + room)
+                                                      home=HOME_DIR, beat=beat, deadline=time.time() + room,
+                                                      **({"groups": groups} if groups else {}))
     except Exception as e:                               # (the sheet is a help, never a reason to lose the answer)
         log.warning("#%s the question's sheet failed: %s", job_id, _short(e, 120))
         return []
@@ -5552,7 +5554,7 @@ def question_sheet_files(settings: dict, workspace: Path, rows: list, client: Re
             except Exception as e:
                 log.warning("#%s the question's sheet %s did not go back: %s", job_id, name, _short(e, 120))
                 continue
-            files.append({"name": name, "why": draft_context.QUESTION_WHY,
+            files.append({"name": name, "why": sheet.get("why") or draft_context.QUESTION_WHY,
                           "sha256": str((answer or {}).get("sha256") or "")})
     log.info("#%s the question about her pictures: %d row(s), %d sheet(s) sent back", job_id, len(rows), len(files))
     return files
@@ -5905,8 +5907,11 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         ours_shas.append(sha)
         if Path(rel).name.casefold() in cat.huopan_files or (sha and sha in kb_huopan):
             place["huopan"] = True
+    # (2026-12-04: a courier's screenshot, and one showing two whole 货盘 items, neither; a zoom of ONE 货盘 item still
+    # goes: the index's sure verdict of another style makes it 「认不准」, and its colours are a picture's)
     not_hats = [r for r, p in places.items()
                 if task_stage.huopan_shot(p.get("words"), cat) or task_stage.account_shot(p.get("words"))
+                or task_stage.waybill_shot(p.get("words")) or task_stage.huopan_item(p.get("words"), cat)["two"]
                 or (p.get("ours") and (p.get("huopan") or task_stage.her_word(verdicts, p["no"])[0] != "yes"))]
     context = None
     if draft_context is not None and isinstance(meta.get("draft_context"), dict):
@@ -5993,7 +5998,7 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         # (the question about her pictures, 2026-11-28: its sheet goes right after the 「任务 T」 notice, the admin on
         # the phone sees each picture next to the hats the notice names)
         sheets = question_sheet_files(settings, workspace, task_stage.question_rows(out, photos, cat), client, job_id,
-                                      beat, started)
+                                      beat, started, groups=task_stage.candidate_groups(out, photos, cat))
     out.pop("action", None)
     answer = {"version": 1, "op": TASK_PREPARE_OP, "task": task_id, **out, "draft": draft,
               "titles": {i["style"]: cat.title_of(i["style"]) for i in out["items"] if i.get("style")},
