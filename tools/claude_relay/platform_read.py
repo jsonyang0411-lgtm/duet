@@ -80,6 +80,13 @@ class Server:
         except ValueError:
             self.deadline = None
         self.day_lock = env.get("PRM_READ_DAY_LOCK") or ""
+        # (the replay's lower per-job budget, tools/claude_relay/generic_replay.py; a drafting job never sets it.  Not a
+        # whole number: no reads at all, never more than READS_PER_JOB)
+        raw_budget = env.get("PRM_READ_BUDGET")
+        try:
+            self.budget = None if raw_budget is None else max(0, int(raw_budget))
+        except ValueError:
+            self.budget = 0
         self.closed = False                              # (stdin closed: no new CLI starts)
 
     def call(self, name: str, args: dict) -> tuple:
@@ -93,7 +100,8 @@ class Server:
                 return self.P.CliLock(self.home / "platform" / "cli.lock", wait=wait)
             return self.G.do_read(args.get("view"), args.get("args"), cfg=self.cfg, gen=self.gen, home=self.home,
                                   job_id=self.job, catalog=catalog, lock=lock, known=self.known,
-                                  deadline=self.deadline, day_lock=self.day_lock)
+                                  deadline=self.deadline, day_lock=self.day_lock,
+                                  **({"budget": self.budget} if self.budget is not None else {}))
         if name == self.G.HELP_TOOL:
             return self.G.do_help(args.get("cli"), args.get("command"), cfg=self.cfg)
         return f"没有这个工具：{str(name)[:40]}", True

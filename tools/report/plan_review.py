@@ -61,7 +61,7 @@ WORDS = {OK: "照办了", OPEN: "还没结果", VOID: "草稿没用上", RECORDE
          EDITED: "你改了再发", HAND: "你自己回的", OVERRULED: "你没照它办", FALLBACK: "没答上"}
 QUIET = (OK, OPEN, VOID, RECORDED)            # not listed in full without ``--all``
 TOOL_WORDS = {"sample_order": "寄样", "exclusive_link": "专属链接", "xhs_code": "小红书口令", "return_order": "退样单",
-              "send_assets": "发资料", "find_account": "找她的平台号"}
+              "send_assets": "发资料", "find_account": "找她的平台号", "platform_other": "别的平台操作（万能工具）"}
 FALLBACK_WORDS = {"timeout": "40 秒没答", "failed": "答不了", "no_worker": "没有 worker 接"}
 STATUS_WORDS = {"sent": "发出去了", "dropped": "你点了不发", "superseded": "被顶掉、没发", "pending": "还在等你",
                 "approved": "批了、还没发", "sending": "正在发", "executing": "平台上正在执行", "failed": "没发出去",
