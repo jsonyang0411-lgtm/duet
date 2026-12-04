@@ -266,6 +266,9 @@ NO_ACCOUNT_TEXT = ("不知道她的抖音 UID，也不知道她的小红书号�
                    "把号写进起草备注（或者在达人名单里填上）再发「建链接 名字」")
 NO_UID_TEXT = ("不知道她的抖音 UID（开专属佣金、绑专属链接要它）{known}，没起草：用「备注 名字：UID 一串数字」写进起草备注"
                "（或者在达人名单里填她的平台 UID）再发「建链接 名字」")
+# (review 2026-12-04 L-h) her card holds two trusted accounts of one platform: never the first of them silently
+TWO_XHS_TEXT = "她有 {n} 个小红书号（{tails}），不知道用哪个，没起草：用「备注 名字：小红书号 …」写进起草备注定下用哪个，再发「建链接」"
+TWO_UID_TEXT = "她有 {n} 个抖音 UID（{tails}），不知道用哪个，没起草：用「备注 名字：UID 一串数字」写进起草备注定下用哪个，再发「建链接」"
 NO_XHS_TEXT = ("不知道她的小红书号（建口令计划要它）{known}，没起草：用「备注 名字：小红书号 …」写进起草备注"
                "（或者在达人名单里填上）再发「建链接 名字」")
 FOREIGN_UID_TEXT = "备注里的 UID {uid} 机器人记在另一位达人名下，没起草：核对后再发"
@@ -582,6 +585,16 @@ class LinkCommand:
                 return str(value).strip()
         return ""
 
+    def _two(self, party: dict, platform: str, uid: str, xhs: str) -> str:
+        """The line when the account this run needs is not known otherwise and her card holds two trusted ones of that
+        platform (review 2026-12-04 L-h: never the first of them silently); "" else."""
+        for want, missing, field, text in (("xhs", not xhs, "no", TWO_XHS_TEXT), ("dy", not uid, "uid", TWO_UID_TEXT)):
+            if missing and platform in (want, ""):
+                values = card_use.trusted(self._service, party["id"], want, field)
+                if len(values) > 1:
+                    return text.format(n=len(values), tails="、".join("尾号 " + tail(v) for v in values[:3]))
+        return ""
+
     def _directory(self, party: dict) -> list:
         """The 达人名单's rows of her wxid (none when it cannot be read)."""
         directory = getattr(self._service, "creator_directory", None)
@@ -650,6 +663,9 @@ class LinkCommand:
         carded, _ = card_use.card_no(self._service, party["id"], "dy", without_uid=True)
         # (PRM_ACCOUNT_CARD: two sayings of her 抖音 account on her card: the owner settles them, 「号 名字 …」)
         clash = any(e["platform"] == "dy" and e["conflict"] for e in card_use.entries(self._service, party["id"]) or [])
+        two = self._two(party, platform, uid, xhs)
+        if two:
+            return "", two
         if not platform:
             if clash:
                 return "", NO_UID_CLASH_TEXT

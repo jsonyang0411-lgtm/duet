@@ -83,13 +83,16 @@ def test_review_l3_a_plan_naming_styles_never_gets_her_samples_code(worker):  # 
     """Review 2026-12-04 (L3): the plan's ``what`` names styles of her own choosing (a code, her picture's, ones she
     bought): the samples-shaped 口令 would carry other products; nothing is filled, the line says what a person sends."""
     p = worker.plan_stage
-    for what in ("A7260727099 黑色那款", "她截图里的那两款", "她自己买的贝雷帽", "点名的三款", "贝雷帽和渔夫帽"):
+    for what in ("A7260727099 黑色那款", "她截图里的那两款", "她自己买的贝雷帽", "点名的三款", "她自己拍的那两款",
+                 "这几款（她发的图）", "编码 A7 开头那几个"):
         named = {**CODE, "args": {"what": what}}
         draft, _, reason, done = held(worker, plan(named), answer(reply_draft="好的老师～"))
         assert "platform_action" not in draft and draft["reply_draft"] == "好的老师～", what
         assert reason == REASON + f"大脑要发点名的小红书口令（{what}）：请发「建链接 名字 编码… 小红书」", what
         assert done == ["lacks xhs.direct_plan (named)"]
-    for what in ("", "她拿到的四款", "寄样的那几款", "她收到的样品"):
+    # (review of the review 2026-12-04: named only on positive evidence; any other wording is her samples')
+    for what in ("", "她拿到的四款", "寄样的那几款", "她收到的样品", "续口令", "她要口令", "口令搜不到了", "全部款",
+                 "之前那个口令过期了", "贝雷帽和渔夫帽", "这几款"):
         assert p.named_what(what) is False, what
         draft, _, _, _ = held(worker, plan({**CODE, "args": {"what": what}}), answer())
         assert draft["platform_action"]["items_from"] == "samples", what

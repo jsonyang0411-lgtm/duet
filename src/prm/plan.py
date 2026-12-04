@@ -240,6 +240,8 @@ DOWN_TEXT = TAG_WORD + "大脑这会儿答不上来，先按老办法"
 ON_LATER_REFUSED = TAG_WORD + "{name}：大脑定的{what}没派出去：{why}"
 ON_LATER_LATE = TAG_WORD + "{name}：大脑定的{what}等了 {hours} 小时，她的草稿一直没处理完，没派；要的话在控制台点「{button}」"
 ON_LATER_DECLINED = TAG_WORD + "{name}：大脑定的{what}没做：她这份草稿（#{draft}）你点了不发；还要的话在控制台点{buttons}"
+# ... a newer plan of her later lines does not name it (review 2026-12-04 L-i: once, whichever came first)
+ON_LATER_DROPPED = TAG_WORD + "{name}：大脑定的{what}没做：她后来又说了话，新的决定里没有它；还要的话在控制台点{buttons}"
 UP_TEXT = TAG_WORD + "大脑又答得上来了，照它办"
 LOW_HELD = "大脑没把握：这份草稿等你看过再发"    # (a draft's hold, PrmService._hand_hold: its card says it)
 # ... the problem of an ``on`` row that fell back
@@ -1719,12 +1721,18 @@ class Plan:
             was = owed.get(key) or {}
             had = [k for k in was.get("kinds") or [] if k in LATER]
             old_jobs = {int(j) for j in was.get("jobs") or []}
+            # (review 2026-12-04 L-i: the jobs plans named, never the drafts ``_later_due`` followed a supersede to: the
+            # replacing draft is the newer plan's own job, and whether the round followed it first must not matter;
+            # an entry of before keeps its jobs as its own)
+            own = {int(j) for j in (was["own"] if isinstance(was.get("own"), list) else was.get("jobs") or [])}
             newer = int(row["id"]) > int(was.get("plan") or 0)
             since = float(was.get("at") or now)
-            if not was or set(jobs) & old_jobs:
+            if not was or set(jobs) & own:
                 kinds = [k for k in LATER if k in had or k in later]
+                own |= {int(j) for j in jobs}
             elif newer:
                 kinds, since = [k for k in LATER if k in later], now       # (a new decision: its own wait)
+                own = {int(j) for j in jobs}
             else:
                 return                                 # (an older plan settled late: the newer decision stands)
             gone = [k for k in had if k not in kinds]
@@ -1735,11 +1743,15 @@ class Plan:
             else:
                 owed[key] = {"deal": int(row["deal_id"]), "party": int(row["party_id"]),
                              "plan": max(int(row["id"]), int(was.get("plan") or 0)), "kinds": kinds,
-                             "jobs": sorted({*old_jobs, *(int(j) for j in jobs)}), "at": since}
+                             "jobs": sorted({*old_jobs, *(int(j) for j in jobs)}), "own": sorted(own), "at": since}
             self._save()
         if gone:
             logger.info("PRM: 大脑: deal %s: the owed %s dropped: the newer plan %d does not name it", key,
                         "、".join(gone), row["id"])
+            # (L-i: a decided kind dropped is told once, as a 「不发」 is: never only a log line)
+            self._later_told(key, {**was, "deal": int(row["deal_id"]), "party": int(row["party_id"])}, "dropped",
+                             ON_LATER_DROPPED.format(name="{name}", what="、".join(LATER_WORDS[k] for k in gone),
+                                                     buttons="".join(f"「{LATER_BUTTONS[k]}」" for k in gone)))
 
     def _replacement(self, packet: dict) -> Optional[dict]:
         """The draft that replaced one put out of date (review 2026-12-04, M4): her next reply draft of the same chat

@@ -4699,9 +4699,11 @@ def loan_read(run) -> tuple:
     return "error", data, [platforms._exit_problem(run) if run.exit_code else "预览没有给出结果"]
 
 
-def loan_facts(data: Optional[dict], action: dict) -> list:
+def loan_facts(data: Optional[dict], action: dict, coarse: bool = False) -> list:
     """What the operator sees of the CLI's answer (its receiver comes masked; no stock, ever: the warehouse's 可用库存 and
-    the notes on it are left out, the shop's rule)."""
+    the notes on it are left out, the shop's rule).  ``coarse`` (an execution's record: the ledger and logs/platform keep
+    it for good; review 2026-12-04 L-j): the receiver as a sample order's is kept (``platforms.coarse_receiver``: the
+    name's first character, the province and the city, the address cleared): the studio's street never stays."""
     if not isinstance(data, dict):
         return []
     out = []
@@ -4710,6 +4712,8 @@ def loan_facts(data: Optional[dict], action: dict) -> list:
         out.append("聚水潭里的线下达人：" + (f"已有「{d.get('nickName') or action['studio']}」，用这一位" if d.get("inLibrary")
                                          else f"还没有「{action['studio']}」：执行时新建（自建达人 · 线下，和页面一样只导入、没有跟进人）"))
     r = data.get("receiver") if isinstance(data.get("receiver"), dict) else None
+    if r and coarse:
+        r = platforms.coarse_receiver(r)
     if r:
         out.append(f"收件（聚水潭预览的样子）：{r.get('name') or ''} {r.get('region') or ''} {r.get('address') or ''}"
                    + (f"（{r['source']}）" if r.get("source") else ""))
@@ -4847,7 +4851,7 @@ def loan_execute(env: dict, action: dict, key: str) -> dict:
         rec["outcome"] = platforms._jst_outcome(run, data, rec)
         out["outcome"] = rec["outcome"]
         if isinstance(data, dict):
-            out["facts"] = [{"label": "借样单", "value": f} for f in loan_facts(data, action)]
+            out["facts"] = [{"label": "借样单", "value": f} for f in loan_facts(data, action, coarse=True)]
             if _ORDER.match(str(data.get("orderNo") or "")):
                 out["created"]["sample_order_no"] = str(data["orderNo"])
         if out["outcome"] != "VERIFIED_SUCCESS":

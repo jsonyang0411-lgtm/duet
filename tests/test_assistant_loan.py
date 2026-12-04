@@ -223,6 +223,12 @@ def test_create_makes_the_loan_once_and_never_audits_it(tool, pc, capsys):
     (entry,) = [json.loads(p.read_text(encoding="utf-8")) for p in ledger.glob("*.json")]
     assert entry["status"] == "done" and entry["record"]["outcome"] == "VERIFIED_SUCCESS"
     assert PHONE not in json.dumps(entry, ensure_ascii=False) and STREET not in json.dumps(entry, ensure_ascii=False)
+    # (review 2026-12-04 L-j: the studio's receiver kept for good as a sample order's: province and city only, the start
+    # of its street and its district never)
+    logs = [p.read_text(encoding="utf-8") for p in (pc.home / "logs" / "platform").glob("*.json")]
+    assert logs
+    for kept in [json.dumps(entry, ensure_ascii=False), *logs]:
+        assert "测试大道" not in kept and "南海区" not in kept and "广东省 佛山市" in kept
     made = (pc.home / "assistant" / "made.jsonl").read_text(encoding="utf-8")
     assert STUDIO not in made and '"kind": "jst.loan_order"' in made and LOAN_ORDER in made and BACK_BY in made
     code, out = run(tool, capsys, "create", name, "--loan", "--yes-i-read-this", fp)

@@ -97,11 +97,28 @@ def draft_accounts(items) -> list:
             if e["state"] in TRUSTED and e["no"]]
 
 
+def trusted(service, party_id, platform: str, field: str = "no") -> list:
+    """Review 2026-12-04 L-h: her card's distinct 号 (``field`` "no") or UIDs ("uid") on ``platform`` of the entries
+    ``checked`` / ``confirmed`` that can be used, best first, each once (any case).  Two or more: nobody takes "the"
+    account of her card silently (``card_no`` / ``card_uid`` give none; the worker's ``code_ids`` refuses two the same
+    way); the caller says she has two and asks which."""
+    out: list = []
+    for e in usable(entries(service, party_id)):
+        value = str(e.get(field) or "")
+        if e["platform"] == platform and e["state"] in TRUSTED and value and value.casefold() not in [
+                o.casefold() for o in out]:
+            out.append(value)
+    return out
+
+
 def card_uid(service, party_id, platform: str = "dy") -> tuple:
     """``(uid, from)``: the best UID her card knows on ``platform`` (``account_card.uid``) and where the bot has it from
-    (its entry's ``from``); ``("", "")`` when the switch is off, there is none, or its platform's sayings disagree."""
+    (its entry's ``from``); ``("", "")`` when the switch is off, there is none, its platform's sayings disagree, or the
+    card holds two trusted UIDs of hers there (review 2026-12-04 L-h: never one of them silently, ``trusted``)."""
     card = reader(service)
     if card is None:
+        return "", ""
+    if len(trusted(service, party_id, platform, "uid")) > 1:
         return "", ""
     try:
         uid = str(card.uid(int(party_id), platform) or "").strip()
@@ -119,7 +136,10 @@ def card_uid(service, party_id, platform: str = "dy") -> tuple:
 
 def card_no(service, party_id, platform: str, *, without_uid: bool = False) -> tuple:
     """``(号, from)`` of her card's first usable entry on ``platform`` with a 号 (``without_uid``: one whose UID is not
-    known); ``("", "")`` for none or the switch off."""
+    known); ``("", "")`` for none, the switch off, or two trusted 号 of hers there (review 2026-12-04 L-h: never the
+    first of them silently, ``trusted``)."""
+    if len(trusted(service, party_id, platform)) > 1:
+        return "", ""
     for e in usable(entries(service, party_id)):
         if e["platform"] == platform and e["no"] and not (without_uid and e["uid"]):
             return e["no"], e["from"] or "机器人记着的"

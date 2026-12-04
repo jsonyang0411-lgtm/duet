@@ -296,6 +296,53 @@ def usable_name(name) -> str:
     return query
 
 
+def _kept_entry(store, deal_id) -> dict:
+    """A deal's entry as this feature last saved it (prm_meta STATE), read without its lock (review 2026-12-04 N1: the
+    card asks it under its own lock; this one takes the card's in ``_picture_due``: never the two the other way round);
+    {} for none (the switch off clears the state at start)."""
+    try:
+        raw = json.loads(store.meta_value(STATE) or "{}")
+        deals = raw.get("deals") if isinstance(raw, dict) else None
+        entry = deals.get(str(int(deal_id))) if isinstance(deals, dict) else None
+    except (ValueError, TypeError):
+        return {}
+    return entry if isinstance(entry, dict) else {}
+
+
+def refused_in(store, deal_id) -> dict:
+    """The accounts the admin said are not hers here (「不是这个号 N」, an account a boss's link recorded and taken off
+    again) as kept: ``{"keys": ["XHS:<号>", …], "uids": [...]}`` (达人资料卡's ``_taken``, review 2026-12-04 N1)."""
+    entry = _kept_entry(store, deal_id)
+    return {"keys": [str(k) for k in entry.get("no") or [] if isinstance(k, str)],
+            "uids": [str(u).lower() for u in entry.get("no_uids") or [] if isinstance(u, str)]}
+
+
+def own_ids_in(store, deal_id) -> set:
+    """The 小红书 user ids of her own profile links and of a boss's ``sure`` one, as kept (lower case; review 2026-12-04
+    N1: a number a model read whose UID is one of them is tied to her)."""
+    entry = _kept_entry(store, deal_id)
+    out = set()
+    for item in entry.get("names") or []:
+        if isinstance(item, dict) and not item.get("boss"):
+            out |= {str(i).lower() for i in [item.get("id"), *(item.get("ids") or [])] if i}
+        elif isinstance(item, dict) and item.get("sure") and item.get("bid"):
+            out.add(str(item["bid"]).lower())
+    out |= {str(i.get("id") or "").lower() for i in entry.get("ids") or [] if isinstance(i, dict) and not i.get("boss")}
+    return {i for i in out if profile_links.XHS_USER_ID.match(i)} - set(str(u).lower() for u in entry.get("no_uids") or [])
+
+
+def own_names_in(store, deal_id) -> list:
+    """The names this feature keeps of her (review 2026-12-04 N1, 达人资料卡's ``her_names``): her WeChat name in her own
+    chat (``shown``), her own profile links' names and a boss's ``sure`` one's (never one that is not: it may be another
+    creator he recommends)."""
+    entry = _kept_entry(store, deal_id)
+    out = [str(entry.get("shown") or "")]
+    for item in entry.get("names") or []:
+        if isinstance(item, dict) and (not item.get("boss") or item.get("sure")):
+            out.append(str(item.get("name") or ""))
+    return [n for n in out if n.strip()]
+
+
 def _fans(value) -> str:
     if not isinstance(value, int) or isinstance(value, bool):
         return ""
@@ -696,6 +743,13 @@ class AccountFind:
                      if not any(w in str(n).casefold() for w in AGENCY_WORDS)} - {""}
             named = {platforms.find_key(n) for n in self._service.boss_groups.title_whole(chat_id)
                      if not any(w in str(n).casefold() for w in AGENCY_WORDS)} - {""}
+            if len(whole) >= 2:
+                # (review 2026-12-04 M2a: 「aaa.x&bbb.y」 names two creators: the title alone proves neither; a card of
+                # one is ``sure`` only when that name is also her deal's 称呼 / her own name; else asked, its account
+                # first, as a ``named`` one)
+                own = {platforms.find_key(party.get("name")),
+                       platforms.find_key(self._service.wechat_review.creator_name(party, deal["id"]))} - {""}
+                whole = whole & own
         except Exception:
             logger.exception("PRM: 找平台号: the name of a group of deal %d could not be read", deal["id"])
             whole, named = set(), set()
@@ -1225,13 +1279,16 @@ class AccountFind:
             return True
         now = self._clock()
         owed: list = []
+        # (review 2026-12-04 L-k: what ``_taken`` reads of every sample order and the 达人名单 is read here, before the
+        # lock, not once a candidate under it)
+        others = self._others()
         try:
-            return self._on_result(job, now, owed)
+            return self._on_result(job, now, owed, others)
         finally:
             for key, text in owed:
                 self._service.boss_groups.owe(key, text, TAG)
 
-    def _on_result(self, job: dict, now: float, owed: list) -> bool:
+    def _on_result(self, job: dict, now: float, owed: list, others: Optional[dict] = None) -> bool:
         with self._lock:
             state = self._load()
             mine = state.get("job")
@@ -1260,7 +1317,7 @@ class AccountFind:
                             job["id"], aside)
             # (6., 2026-12-04: the account a boss's own profile link in her group proves: recorded, one line, no question)
             try:
-                auto = self._boss_auto(entry, mine, candidates)
+                auto = self._boss_auto(entry, mine, candidates, others)
             except Exception:
                 logger.exception("PRM: 找平台号: job #%d: whether the boss's link proves an account could not be told",
                                  job["id"])
@@ -1273,7 +1330,7 @@ class AccountFind:
                 deal = self._service.store.deal(int(mine["deal"]))
                 refused = set(entry.get("no") or [])
                 left = [c for c in candidates if self._key(c) not in refused
-                        and not (deal and self._taken(c, deal["party_id"]))]
+                        and not (deal and self._taken(c, deal["party_id"], others))]
                 # nothing of hers left to ask about (none found, every one refused or another creator's), no question
                 # open and no other name of hers still to search: her next draft asks her
                 if (not left and not self._open_of(state, mine["deal"])
@@ -1358,7 +1415,7 @@ class AccountFind:
                         len(dropped))
         return len(fresh)
 
-    def _boss_auto(self, entry: dict, job: dict, candidates: list) -> Optional[dict]:
+    def _boss_auto(self, entry: dict, job: dict, candidates: list, others: Optional[dict] = None) -> Optional[dict]:
         """(under ``_lock``; 6.) The candidate a boss's own profile link in her group proves to be hers, or None: the
         search was by a name of a ``sure`` boss's link (his card, its name the group's name for her) that has its id
         (``bid``), and exactly one 小红书 candidate's UID is that id; it is not refused nor another active creator's, and
@@ -1383,7 +1440,7 @@ class AccountFind:
         party = store.party(deal["party_id"]) if deal else None
         if not deal or not party or not party.get("active") or self._key(c) in set(entry.get("no") or []):
             return None
-        if self._taken(c, party["id"]) or self.known(deal, party):
+        if self._taken(c, party["id"], others) or self.known(deal, party):
             return None
         return c
 
@@ -1421,10 +1478,31 @@ class AccountFind:
         party = self._service.store.party(int(party_id))
         return bool(party and party.get("active"))
 
-    def _taken(self, c: dict, party_id) -> bool:
+    def _others(self) -> dict:
+        """What ``_taken`` reads besides the links and the card's rows (review 2026-12-04 L-k: read once, outside the
+        lock): ``{"rows": the 达人名单, "orders": [(party id, platform, {account, …})]}`` of the bot's sample orders."""
+        store = self._service.store
+        directory = getattr(self._service, "creator_directory", None)
+        try:
+            rows = list(directory() or []) if directory is not None else []
+        except Exception:
+            logger.exception("PRM: 找平台号: the creator list could not be read")
+            rows = []
+        orders = []
+        for order in store.sample_orders():
+            packet = store.packet(int(order["packet_id"])) if order.get("packet_id") else None
+            data = (packet or {}).get("platform") or {}
+            action, created = data.get("action") or {}, (data.get("execution") or {}).get("created") or {}
+            orders.append((int(order["party_id"]), str(action.get("creator_platform") or ""),
+                           {str(created.get("creator_account") or "").casefold(),
+                            str(action.get("creator_account") or "").casefold()} - {""}))
+        return {"rows": rows, "orders": orders}
+
+    def _taken(self, c: dict, party_id, others: Optional[dict] = None) -> bool:
         """Is this candidate's account another active creator's (never asked about for her: ``_ask``; never recorded
         for her: ``_boss_auto``): linked to her, on her card checked or confirmed (达人资料卡: her sample orders in
-        聚水潭 too), her row of the 达人名单, her verified sample order (review of 0fc1231: the links only before)?"""
+        聚水潭 too), her row of the 达人名单, her verified sample order (review of 0fc1231: the links only before)?
+        ``others``: ``_others`` read before (L-k), else read now."""
         store = self._service.store
         platform = LINK_PLATFORM.get(c.get("platform"), "")
         account = str(c.get("account") or "").strip()
@@ -1437,27 +1515,16 @@ class AccountFind:
         if any(int(f["party_id"]) != int(party_id) and self._active(f["party_id"])
                for f in store.facts(kind=kind, value=account, states=("checked", "confirmed"))):
             return True
-        directory = getattr(self._service, "creator_directory", None)
-        try:
-            rows = list(directory() or []) if directory is not None else []
-        except Exception:
-            logger.exception("PRM: 找平台号: the creator list could not be read")
-            rows = []
-        for row in rows:
+        others = self._others() if others is None else others
+        for row in others["rows"]:
             if (isinstance(row, dict) and str(row.get("platform") or "").strip().upper() == c.get("platform")
                     and str(row.get("platform_no") or "").strip().casefold() == account.casefold()):
                 other = store.party_by_wxid(str(row.get("wxid") or ""))
                 if other is not None and int(other["id"]) != int(party_id) and other.get("active"):
                     return True
-        for order in store.sample_orders():
-            if int(order["party_id"]) == int(party_id) or not self._active(order["party_id"]):
-                continue
-            packet = store.packet(int(order["packet_id"])) if order.get("packet_id") else None
-            data = (packet or {}).get("platform") or {}
-            action, created = data.get("action") or {}, (data.get("execution") or {}).get("created") or {}
-            if (str(action.get("creator_platform") or "") == platform and account.casefold() in {
-                    str(created.get("creator_account") or "").casefold(),
-                    str(action.get("creator_account") or "").casefold()}):
+        for pid, where, accounts in others["orders"]:
+            if (pid != int(party_id) and where == platform and account.casefold() in accounts
+                    and self._active(pid)):
                 return True
         return False
 
@@ -1777,6 +1844,28 @@ class AccountFind:
             entry = self._entry(deal_id, make=False) or {}
             keys, uids = list(entry.get("no") or [])[-100:], list(entry.get("no_uids") or [])[-100:]
         return {k: v for k, v in (("keys", keys), ("uids", uids)) if v}
+
+    def unrefuse(self, deal_id, account: dict) -> bool:
+        """The admin gave this account himself (「任务 T 小红书 号码」, checked in 聚水潭; review 2026-12-04 L-a): an earlier
+        「不是这个号」 of it here goes (its key, its UID).  Whether one went.  Nothing while off."""
+        if not self.on or not isinstance(account, dict):
+            return False
+        key = self._key({"platform": account.get("platform"), "account": account.get("account")})
+        uid = str(account.get("uid") or "").strip().lower()
+        with self._lock:
+            entry = self._entry(deal_id, make=False)
+            if not entry:
+                return False
+            no, uids = list(entry.get("no") or []), list(entry.get("no_uids") or [])
+            entry["no"] = [k for k in no if str(k).casefold() != key.casefold()]
+            entry["no_uids"] = [u for u in uids if not uid or str(u).lower() != uid]
+            changed = (len(entry["no"]), len(entry["no_uids"])) != (len(no), len(uids))
+            if changed:
+                self._save()
+        if changed:
+            logger.info("PRM: 找平台号: deal %s: an account refused before is the admin's own answer now: no longer refused",
+                        deal_id)
+        return changed
 
     def note_asked(self, deal_id, candidates: list) -> None:
         """The candidates a task asked the admin about (``tasks.Tasks._gap_text``): never asked about here again."""
