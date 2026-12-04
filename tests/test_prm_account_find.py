@@ -309,6 +309,32 @@ def test_the_names_she_goes_by_come_in_order_title_link_then_her_wechat_name(clo
         stop(b)
 
 
+def test_a_dotted_nickname_of_the_groups_name_comes_first_as_written_and_a_bosss_card_before_all(clock, tmp_path):
+    """2026-12-04 (the real case: her 聚水潭 nickname is exactly the group's 「mumu.qq」, never 「mumu qq」「mumu」「qq」): the
+    name as written first, its pieces after it as before; a profile card the boss posted in her group goes before all
+    (tests/test_prm_boss_link.py has the rest)."""
+    chat = "400000001@chatroom"
+    b = make(clock, tmp_path, prm_friend_add_brand="测试品牌")
+    try:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        b.prm.store.add_boss_group(chat, name="测试品牌✖️mumu.qq", found_at=clock.now, state="pending",
+                                   members=[{"wxid": CREATOR, "name": "小美"}], boss=[])
+        assert b.prm.boss_groups.title_whole(chat) == []                   # (not linked: no name of hers)
+        b.prm.store.update_boss_group(chat, clock.now, state="linked", party_id=party["id"], deal_id=deal(b)["id"])
+        assert b.prm.boss_groups.title_names(deal(b)["id"]) == ["mumu.qq", "mumu qq", "mumu", "qq"]
+        assert b.prm.boss_groups.title_whole(chat) == ["mumu.qq", "mumu qq"]
+        entry = b.prm.account_find._entry(deal(b)["id"])
+        assert b.prm.account_find.names(deal(b), party, entry) == [("title", "mumu.qq"), ("title", "mumu qq"),
+                                                                   ("title", "mumu"), ("title", "qq")]
+        card = link_msg(b, "@lala.mm的个人主页", XHS_URL)
+        b.prm.account_find.boss_heard({**card, "chat_id": chat, "is_group": True}, party, chat, at=clock.now)
+        entry = b.prm.account_find._entry(deal(b)["id"])
+        assert b.prm.account_find.names(deal(b), party, entry)[:2] == [("boss_link", "lala.mm"), ("title", "mumu.qq")]
+        assert b.prm.account_find.boss_links(deal(b)["id"]) == [{"name": "lala.mm", "ids": [XHS_UID]}]
+    finally:
+        stop(b)
+
+
 def test_a_name_is_looked_up_at_most_once_a_week(clock, tmp_path):
     b = make(clock, tmp_path)
     try:

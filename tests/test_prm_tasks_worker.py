@@ -910,6 +910,84 @@ def test_a_name_this_task_looked_up_already_is_not_asked_of_jushuitan_again(work
     assert stopped["stopped"] is True and stopped["why"] == "聚水潭要验证"
 
 
+def test_the_bosss_profile_link_picks_her_account_by_its_uid_and_its_name_goes_first(worker):  # noqa: F811
+    """2026-12-04 (the real case; names, ids and numbers invented): the boss's first message in her group was her 小红书
+    profile card 「@mumu.qq的个人主页」; a day later her side asked for samples and the preparation searched 「mumu qq」「mumu」
+    (4 namesakes) and asked.  ``meta.boss_links`` now: its name searched first, the namesake whose UID is its id hers
+    outright; such a name's namesakes whose UID is another id are other people; without the key all is as before."""
+    t = worker.task_stage
+    link_id, other = "65b1c2d3e4f5061728394a5b", "5e1f2a3b4c5d6e7f8091a2b3"
+    mine = {"platform": "XHS", "account": "mm_test_1204", "uid": link_id, "nickname": "mumu.qq", "fans": 23000}
+    stranger = {"platform": "XHS", "account": "mm_other_9901", "uid": other, "nickname": "mumu.qq", "fans": 300}
+    four = [{"platform": "XHS", "account": f"mm_name_{n}", "uid": f"5f{n:022d}", "nickname": "mumu"} for n in range(4)]
+    asked = []
+
+    def find(searches, hits):
+        asked.append(searches[0]["query"])
+        return {"searches": [{**s, "candidates": [c for c in hits.get(s["query"], []) if c["platform"] == s["platform"]],
+                              "stopped": None} for s in searches]}
+
+    links = {"boss_links": [{"name": "mumu.qq", "ids": [link_id.upper()]}, {"name": "", "ids": ["not-an-id"]}, "x"]}
+    assert t.boss_links(links["boss_links"]) == [{"name": "mumu.qq", "ids": [link_id]}]
+    names = ["mumu qq", "mumu", "qq", "mumu.qq"]              # (the caller's order: the boss's name goes first anyway)
+    out = t.find_account(lambda s: find(s, {"mumu.qq": [stranger, mine], "mumu": four}), links, [], names)
+    assert asked == ["mumu.qq"] and out["account"]["account"] == "mm_test_1204"
+    assert out["account"]["source"] == t.BOSS_LINK_SOURCE and out["account"]["name"] == "mumu.qq"
+    # a search by another name: the namesake with the link's id wins among several
+    asked.clear()
+    out = t.find_account(lambda s: find(s, {"mumu": [*four, mine]}), links, [], ["mumu"])
+    assert asked == ["mumu"] and out["account"]["account"] == "mm_test_1204"
+    # the question an earlier preparation left: the link's account in it wins before anything is looked up
+    asked.clear()
+    looked = {"names": ["mumu qq", "mumu"], "candidates": [*four, mine], "why": "按「mumu」查到 5 位"}
+    out = t.find_account(lambda s: find(s, {}), {**links, "looked": looked}, [], ["mumu qq", "mumu"])
+    assert asked == [] and out["account"]["source"] == t.BOSS_LINK_SOURCE
+    # the link's name searched before that question stands; its namesakes of other ids are other people
+    out = t.find_account(lambda s: find(s, {"mumu.qq": [stranger]}),
+                         {**links, "looked": {**looked, "candidates": four}}, [], ["mumu qq", "mumu", "mumu.qq"])
+    assert asked == ["mumu.qq"] and out["account"] is None and len(out["candidates"]) == 4
+    # her deal's account first, as ever; a number she typed before any name
+    deal = [{"platform": "DY", "account": "dy_deal_0001", "uid": "", "source": "deal"}]
+    assert t.find_account(lambda s: find(s, {}), {**links, "deal_accounts": deal}, [], names)["account"]["source"] == \
+        "deal"
+    asked.clear()
+    typed = t.find_account(lambda s: find(s, {"dy_typed_0009": [{"platform": "DY", "account": "dy_typed_0009"}]}),
+                           links, [{"kind": "douyin", "no": "dy_typed_0009"}], names)
+    assert asked == ["dy_typed_0009"] and typed["account"]["source"] == "typed"
+    # without the key: as before (the first name searched first, the namesakes asked)
+    asked.clear()
+    before = t.find_account(lambda s: find(s, {"mumu": [*four, mine]}), {}, [], ["mumu"])
+    assert before["account"] is None and len(before["candidates"]) == 5 and before["why"] == "按「mumu」查到 5 位"
+
+
+def test_a_preparation_searches_the_bosss_link_name_first_whatever_its_window(worker):  # noqa: F811
+    """``prepare``: the boss's link names, then the links in its lines, then her groups' names and her 称呼."""
+    t = worker.task_stage
+    lines = [{"at": time.time(), "who": "her_side", "text": "老师这里辛苦安排寄样", "new": False}]
+    asked = []
+
+    def find(searches):
+        asked.append(searches[0]["query"])
+        return {"searches": [{**x, "candidates": [], "stopped": None} for x in searches]}
+
+    real = t.extract
+    t.extract = lambda asker, ls: (extract(None), True)
+    try:
+        meta = {"lines": lines, "names": ["mumu qq", "mumu", "qq"],
+                "boss_links": [{"name": "mumu.qq", "ids": ["65b1c2d3e4f5061728394a5b"]}]}
+        out = t.prepare(meta, asker={"host": "h", "model": "m", "key": "k"}, find=find, photos=[],
+                        sure=lambda e: False, sure_codes=lambda e: [], pick=None, picture_url=None,
+                        cat=catalogue(worker), couriers=["ZTO"])
+        assert asked == ["mumu.qq", "mumu qq", "mumu"] and out["searched"] == asked
+        asked.clear()
+        t.prepare({k: v for k, v in meta.items() if k != "boss_links"}, asker={"host": "h", "model": "m", "key": "k"},
+                  find=find, photos=[], sure=lambda e: False, sure_codes=lambda e: [], pick=None, picture_url=None,
+                  cat=catalogue(worker), couriers=["ZTO"])
+        assert asked == ["mumu qq", "mumu", "qq"]                               # (without it: as before)
+    finally:
+        t.extract = real
+
+
 def test_a_loan_whose_look_up_could_not_run_is_the_account_gap_never_an_offline_order(worker):  # noqa: F811
     """「借样 + 没查到号」 ends in the offline line; a look-up that stopped (a login lapsed, a wall) found nothing OUT:
     the account gap, with why."""

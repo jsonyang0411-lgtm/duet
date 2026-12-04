@@ -216,7 +216,9 @@ ACCOUNT_LABELS = {"XHS": "小红书", "DY": "抖音"}
 SOURCE_WORDS = {"deal": "合作单上记着的", "typed": "她发的", "link": "她的主页链接", "admin": "你给的、在聚水潭核过",
                 "name": "按「{name}」在聚水潭查到", "premise": "老板转来的聊天记录里的、在聚水潭核过",
                 # (PRM_ACCOUNT_CARD: a number off her card; the notice says where the bot has it from, ``said``)
-                "card": "{said}、在聚水潭核过"}
+                "card": "{said}、在聚水潭核过",
+                # (PRM_ACCOUNT_FIND, 2026-12-04: the boss's profile link in her group: its id is this account's UID)
+                "boss_link": "老板在群里发的主页链接（编号和聚水潭里这个号的 UID 一样）"}
 END_REASONS = {"timeout_her": "48 小时没等到她的收件信息", "timeout_admin": "48 小时没等到你的回答",
                "preview": "平台预览一直不过：{why}", "worker": "Windows 上的 worker 一直没准备好：{why}",
                "lost": "她的图在电脑上打不开"}
@@ -1362,6 +1364,11 @@ class Tasks:
         creator = svc._creator_ids(task["deal_id"])
         if creator:
             meta["creator"] = creator
+        # (PRM_ACCOUNT_FIND, 2026-12-04: her profile links the boss posted in her group, however long before this task's
+        # window: their names searched first, a candidate whose UID is one of their ids is hers outright)
+        boss_links = self._boss_links(task["deal_id"])
+        if boss_links:
+            meta["boss_links"] = boss_links
         premise, card = self._told_accounts(task)
         if premise:                                    # (PRM_BOSS_PREMISE: checked in 聚水潭 like a number she typed)
             meta["premise_accounts"] = premise
@@ -1398,7 +1405,8 @@ class Tasks:
         return out[:6]
 
     def _names(self, deal: Optional[dict], party: dict) -> list:
-        """The names she goes by for a look-up: her groups' names (BossGroups ``title_names``), her 称呼."""
+        """The names she goes by for a look-up: her groups' names (BossGroups ``title_names``: since 2026-12-04 her
+        nickname as the group's name writes it first), her 称呼."""
         out = []
         try:
             out += list(self._service.boss_groups.title_names(deal["id"])) if deal else []
@@ -1407,7 +1415,19 @@ class Tasks:
         name = " ".join(str(party.get("name") or "").split())
         if name and name not in out and not name.startswith(("新好友", "群里的达人")):
             out.append(name)
-        return [n for n in out if len(n) >= 2][:4]
+        return [n for n in out if len(n) >= 2][:5]
+
+    def _boss_links(self, deal_id) -> list:
+        """PRM_ACCOUNT_FIND (2026-12-04): the profile links a boss posted in her group (``AccountFind.boss_links``:
+        ``[{"name", "ids"}]``); [] when off, none, or they cannot be read."""
+        finder = getattr(self._service, "account_find", None)
+        if finder is None or not finder.on:
+            return []
+        try:
+            return list(finder.boss_links(deal_id))
+        except Exception:
+            logger.exception("PRM: 「做事」: the boss's profile links of deal %s could not be read", deal_id)
+            return []
 
     def _had_order(self, deal_id: int) -> bool:
         store = self._service.store
@@ -2120,7 +2140,7 @@ class Tasks:
                                                                     task["deal_id"]))
         if source == "card":                           # (PRM_ACCOUNT_CARD: 「这个号：她在群里发的、在聚水潭核过」)
             how = how.format(said=" ".join(str(acct.get("said") or "").split())[:30] or "机器人记着的")
-        if source in ("name", "typed", "premise", "card") and acct.get("fans") is not None:
+        if source in ("name", "typed", "premise", "card", "boss_link") and acct.get("fans") is not None:
             how += f"，粉丝 {acct['fans']}"
         return f"这个号：{how}"
 

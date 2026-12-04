@@ -301,6 +301,23 @@ def test_off_every_draft_job_notice_and_reminder_is_byte_identical_to_c0376f6(cl
 
 # ── the spot ──────────────────────────────────────────────────────────────────────────────────────────────────
 
+def test_the_names_of_a_preparation_start_with_the_groups_nickname_as_written_and_keep_her_call(clock, tmp_path):
+    """2026-12-04: a group 「<牌子>✖️mumu.qq」 gives 「mumu.qq」 before its pieces; her 称呼 still has room (five names); the
+    boss's profile links only with PRM_ACCOUNT_FIND on (tests/test_prm_boss_link.py: on)."""
+    chat = "400000001@chatroom"
+    b = make(clock, tmp_path, account=False, prm_friend_add_brand="测试品牌")
+    try:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        b.prm.store.add_boss_group(chat, name="测试品牌✖️mumu.qq", found_at=clock.now, state="linked",
+                                   members=[{"wxid": CREATOR, "name": "小美"}], boss=[])
+        b.prm.store.update_boss_group(chat, clock.now, party_id=party["id"], deal_id=deal(b)["id"])
+        assert b.prm.tasks._names(deal(b), party) == ["mumu.qq", "mumu qq", "mumu", "qq", "小美"]
+        assert b.prm.account_find.on is False and b.prm.tasks._boss_links(deal(b)["id"]) == []
+        assert ts.SOURCE_WORDS["boss_link"] == "老板在群里发的主页链接（编号和聚水潭里这个号的 UID 一样）"
+    finally:
+        stop(b)
+
+
 def test_a_spotted_request_opens_one_task_with_who_and_the_window(clock, tmp_path):
     b = make(clock, tmp_path)
     try:

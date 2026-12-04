@@ -1512,6 +1512,24 @@ def admin_courier(want: str, allowed: list) -> tuple:
 # ── 3.2 the preparation of a sample order (D1–D13; worker.py's ``do_task_prepare_job`` runs it) ────────────────
 
 _PROFILE_LINE = re.compile(r"\[链接：(小红书|抖音)主页「([^」]{1,40})」\]")
+_XHS_ID = re.compile(r"^[0-9a-f]{24}$")             # a 小红书 user id as a profile address has it (src/edge/profile_links)
+BOSS_LINK_SOURCE = "boss_link"                       # an account the boss's profile link in her group proves
+
+
+def boss_links(value) -> list:
+    """``meta.boss_links`` (the bot's, 2026-12-04: her profile links the boss posted in her group, whatever this task's
+    window of lines) as ``[{"name", "ids"}]``: a name of 2 to 40 characters or "", each id a 小红书 user id (lower case);
+    an item with neither, or of another shape, left out; at most 5."""
+    out = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())
+        name = name if 2 <= len(name) <= 40 else ""
+        ids = [str(i).lower() for i in item.get("ids") or [] if isinstance(i, str) and _XHS_ID.match(str(i).lower())]
+        if name or ids:
+            out.append({"name": name, "ids": list(dict.fromkeys(ids))})
+    return out[:5]
 
 
 def profile_names(lines) -> list:
@@ -1540,7 +1558,12 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     that stopped (login, risk wall …): no account, ``why`` says so (``stopped`` True).  Never "no account": nothing found
     is the gap.  ``meta.looked`` (the bot's: ``{"names", "candidates", "why"}`` of this task's earlier preparations that
     found no account): those names are not looked up again (every line of hers prepares again; 聚水潭's search has its
-    limits and the invitations use it too), what they found then stands; a name that is new is looked up."""
+    limits and the invitations use it too), what they found then stands; a name that is new is looked up.
+    ``meta.boss_links`` (2026-12-04, the bot's PRM_ACCOUNT_FIND: her profile links the boss posted in her group,
+    ``boss_links``): after her deal's accounts and the numbers, a 小红书 candidate (of the question that stands, or of any
+    search by name) whose UID is one of their ids is her account outright (source BOSS_LINK_SOURCE); their names are
+    searched first, before the question that stands; such a name's 小红书 namesakes whose UIDs are all of the id's shape
+    and none of them its id are other people (left out)."""
     answered = meta.get("answered") if isinstance(meta.get("answered"), dict) else {}
     given = answered.get("account") if isinstance(answered.get("account"), dict) else None
     if given and given.get("no"):
@@ -1577,12 +1600,30 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     before = [n for n in looked.get("names") or [] if isinstance(n, str) and n.strip()]
     kept = [_cand(c) for c in looked.get("candidates") or [] if isinstance(c, dict) and (c.get("account") or c.get("uid"))]
     searched = list(before)
+    # (2026-12-04: the boss's profile links in her group, ``meta.boss_links``: a 小红书 candidate whose UID is one of
+    # their ids is hers outright, however many were found; their names are searched before the question that stands)
+    links = boss_links(meta.get("boss_links"))
+    boss_ids = {i for link in links for i in link["ids"]}
+    link_ids = {link["name"]: set(link["ids"]) for link in links if link["name"]}
+
+    def proven(cands: list, query: str = "") -> dict:
+        hit = [c for c in cands if c.get("platform") == "XHS" and str(c.get("uid") or "").strip().lower() in boss_ids]
+        if len(hit) == 1:
+            return {"account": {**_cand(hit[0]), "source": BOSS_LINK_SOURCE, **({"name": query} if query else {})},
+                    "candidates": [], "how": "name", "why": "", "searched": searched}
+        return {}
+
+    if proven(kept):
+        return proven(kept)
     # (each number's group with where it came from: she typed it, a boss's forwarded record named it, her card holds it
     # (``said``: where the bot has it from), ``from``)
     typed = [(g, n.get("from") or "typed", str(n.get("said") or ""))
              for g, n in zip(account_searches(numbers, []), numbers)]
-    by_name = [(g, "name", "") for g in account_searches([], [n for n in names if n not in before])]
-    for group, source, said in [*typed, (None, "", ""), *by_name]:
+    fresh = [n for n in names if n not in before]
+    fresh = [n for n in fresh if n in link_ids] + [n for n in fresh if n not in link_ids]   # (the boss's first)
+    by_name = [(g, "name", "") for g in account_searches([], fresh)]
+    first = len([n for n in fresh[:NAMES_SEARCHED] if n in link_ids])
+    for group, source, said in [*typed, *by_name[:first], (None, "", ""), *by_name[first:]]:
         if group is None:                            # (the numbers she typed first, as ever; then, before any new name:)
             if kept:                                 # the candidates an earlier look-up found are the question that stands
                 return {"account": None, "candidates": kept[:5], "how": "name", "why": str(looked.get("why") or "")[:80],
@@ -1595,6 +1636,16 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
         if got["stopped"]:
             return {"account": None, "candidates": [], "how": group[0]["by"], "why": got["stopped"],
                     "searched": searched, "stopped": True}
+        if group[0]["by"] == "name" and boss_ids:
+            if proven(got["candidates"], query):
+                return proven(got["candidates"], query)
+            xhs = [c for c in got["candidates"] if c.get("platform") == "XHS"]
+            if (link_ids.get(query) and xhs
+                    and all(_XHS_ID.match(str(c.get("uid") or "").strip().lower()) for c in xhs)):
+                # (a name of the boss's link: same-name 小红书 accounts whose UID is not its id are other people)
+                got["candidates"] = [c for c in got["candidates"] if c.get("platform") != "XHS"]
+                if not got["candidates"]:
+                    continue
         if len(got["candidates"]) == 1:
             c = got["candidates"][0]
             return {"account": {**_cand(c), "source": source, **({"name": query} if source == "name" else {}),
@@ -1702,7 +1753,10 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
                 if n["no"].casefold() not in {x["no"].casefold() for x in numbers}]
     numbers += [n for n in premise_numbers(meta.get("premise_accounts"))
                 if n["no"].casefold() not in {x["no"].casefold() for x in numbers}]
-    names = [n for _, n in profile_names(lines)]
+    # (2026-12-04: the names of the boss's profile links in her group first, then the links in this task's lines, then
+    # her groups' names and her 称呼)
+    names = [link["name"] for link in boss_links(meta.get("boss_links")) if link["name"]]
+    names += [n for _, n in profile_names(lines) if n not in names]
     for n in meta.get("names") or []:
         if isinstance(n, str) and n.strip() and n.strip() not in names:
             names.append(n.strip())
