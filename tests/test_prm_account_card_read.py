@@ -23,6 +23,7 @@ from test_prm_account_find import frow
 from test_prm_boss_groups import BOSS_ID, GROUP, MEMBER, Backend, gmsg
 
 from src.prm import account_card as ac
+from src.prm import boss_groups as bg
 from src.prm import account_find as af
 from src.prm.service import SETTLE_SEC
 from src.relay.service import job_meta
@@ -498,12 +499,17 @@ def test_review_ld_a_clean_up_drops_her_look_up_in_flight_and_its_answer_writes_
     assert XHS_A not in json.dumps(kept, ensure_ascii=False)
 
 
-def test_review_n1_a_number_whose_uid_is_her_own_profile_links_id_is_tied_to_her(clock, tmp_path, made):
+@pytest.mark.parametrize("whose", ["hers", "boss_sure"])
+def test_fix4_only_a_sure_boss_links_id_ties_a_number_never_a_profile_link_she_shared(clock, tmp_path, made, whose):
+    """第四次复查 2026-12-05 (H1): a creator shares OTHER creators' profiles (「这个达人可以合作啵」): the id of a profile
+    link she shared ties nothing (the number is asked about); a boss's ``sure`` link's id ties (tie source d)."""
     b = setup(clock, tmp_path, made, backend=Backend(), group=False, prm_account_find="on")
     finder = b.prm.account_find
+    item = {"name": "mumu.qq", "platform": "XHS", "at": b.clock.now, "id": STAR_UID}
+    if whose == "boss_sure":
+        item.update(boss=True, sure=True, bid=STAR_UID)
     with finder._lock:
-        finder._entry(b.prm.store.deal_of(pid(b))["id"])["names"] = [
-            {"name": "mumu.qq", "platform": "XHS", "at": b.clock.now, "id": STAR_UID, "own": True}]  # (she shared it)
+        finder._entry(b.prm.store.deal_of(pid(b))["id"])["names"] = [item]
         finder._save()
     her(b, f"我的号 {STAR_NICK}(id：{STAR})")
     sweep(b)
@@ -511,7 +517,10 @@ def test_review_n1_a_number_whose_uid_is_her_own_profile_links_id_is_tied_to_her
     sweep(b)
     answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
     row = facts(b)[(ac.XHS_NO, STAR)]
-    assert row["state"] == "checked" and row["detail"]["tie"] == "name"
+    if whose == "hers":
+        assert row["state"] == "heard" and row["detail"]["untied"] is True and card(b).known(pid(b)) == []
+    else:
+        assert row["state"] == "checked" and row["detail"]["tie"] == "name"
 
 
 def test_review_n1_an_untied_number_she_then_types_with_its_label_is_heard_as_any_other(clock, tmp_path, made):
@@ -548,13 +557,18 @@ def test_review_h1_the_other_creators_name_in_her_groups_title_never_ties_a_numb
     assert card(b).known(pid(b)) == []
     sweep(b)
     assert len(untied_lines(b)) == 1
-    # a group's name that names her alone still gives her name (as written too)
+    # a group's name that names her alone gives her name (as written) only when the deal was hung on the group by
+    # that name (第四次复查 2026-12-05: tie source b); she was linked as a creator registered before: her 称呼 only
     b.prm.store.update_boss_group(GROUP, b.clock.now, name="老板测试✖️mei.qq")
-    assert card(b).her_name_list(pid(b)) == ["小美", "mei.qq", "mei qq"]
+    assert card(b).her_name_list(pid(b)) == ["小美"]
+    b.prm.store.update_boss_group(GROUP, b.clock.now, picked=bg.PICK_TITLE)
+    assert card(b).her_name_list(pid(b)) == ["小美", "mei.qq"]
+    b.prm.store.update_boss_group(GROUP, b.clock.now, name="老板测试✖️美&mei.qq")     # (two creators: no single one)
+    assert card(b).her_name_list(pid(b)) == ["小美"]
 
 
-def test_review_h1_only_profile_links_she_shared_tie_a_number_her_sides_are_names_to_search_by(clock, tmp_path,
-                                                                                                 made):
+def test_fix4_no_profile_link_she_or_her_side_shared_ties_a_number_they_are_names_to_search_by(clock, tmp_path,
+                                                                                                made):
     b = setup(clock, tmp_path, made, backend=Backend(), group=False, prm_account_find="on")
     finder = b.prm.account_find
     deal = b.prm.store.deal_of(pid(b))
@@ -566,10 +580,15 @@ def test_review_h1_only_profile_links_she_shared_tie_a_number_her_sides_are_name
     finder.heard(msg, party, "[链接]", side=True)                          # (her agency shares another's profile)
     assert [n["name"] for n in finder._entry(deal["id"])["names"]] == [STAR_NICK]   # (a name to search by)
     assert STAR_NICK not in card(b).her_name_list(pid(b))
-    assert af.own_ids_in(b.prm.store, deal["id"]) == set()
-    finder.heard({**msg, "message_id": "m-star-2", "sender_id": CREATOR, "sender_name": "小美"}, party, "[链接]")
-    assert STAR_NICK in card(b).her_name_list(pid(b))                       # (she shares it herself)
-    assert af.own_ids_in(b.prm.store, deal["id"]) == {STAR_UID}
+    assert af.sure_boss_in(b.prm.store, deal["id"]) == ([], set())
+    # (第四次复查 2026-12-05: the real case 2026-12-02, 「这个达人可以合作啵」: SHE shares another creator's profile; her
+    # WeChat name is no tie either; the kept name has no mark of whose it was, as before 6f4aa47)
+    finder.heard({**msg, "message_id": "m-star-2", "sender_id": CREATOR, "sender_name": "小美的微信名"}, party,
+                 "[链接]")
+    assert card(b).her_name_list(pid(b)) == ["小美"]
+    assert af.sure_boss_in(b.prm.store, deal["id"]) == ([], set())
+    assert finder._entry(deal["id"])["names"] == [{"name": STAR_NICK, "platform": "xhs", "at": b.clock.now,
+                                                    "id": STAR_UID}]
 
 
 def test_review_l1_a_number_asked_about_once_is_never_asked_about_again(clock, tmp_path, made):
@@ -615,7 +634,7 @@ def test_review_m3_one_answer_confirms_several_numbers_a_model_read(clock, tmp_p
         b.prm.store.add_fact(party, ac.DY_NO, value, state="heard", source="private", who="她", chat_id=CREATOR,
                              said_at=b.clock.now)
     card(b)._load()["ask"][str(party)] = {"kind": ac.DY_NO, "values": ["dy_mei_0001", "dy_mei_0002"], "at": b.clock.now}
-    assert command(b, "号 小美 1 2") == ac.UNTIED_ONE_ONLY.format(name="小美", n=2)
+    assert command(b, "号 小美 1 2") == ac.UNTIED_ONE_ONLY.format(name="小美", n=2, sep=" ")
     assert facts(b)[(ac.DY_NO, "dy_mei_0001")]["state"] == "heard"
 
 

@@ -355,7 +355,8 @@ def test_the_account_answers_never_cross_the_other_commands(clock, tmp_path, mon
             ("选 1", [], None),
             ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
             ("是这个号 1", ["found:yes"], "好的，记到小美的合作单上了：小红书号 …0427"),
-            ("不是这个号 1", ["found:no"], "1 已经记到她的合作单上了"),
+            # (第四次复查 2026-12-05 M4: his 「是这个号 1」 then 「不是这个号 1」: the newer word wins, the link goes)
+            ("不是这个号 1", ["found:no"], "1 不是她的号：已经从她的合作单上去掉了"),
             ("不是这个号 9、10", ["found:no"], "没有编号 9、10 的平台号问题"),
             ("不是她 1", ["friend:no"], "没有加微信 #1 这一条"),
         ]

@@ -622,6 +622,9 @@ _ADDED_COLUMNS = (
     # 大脑正式版 (PRM_PLAN=on, 2026-12-02, src/prm/plan.py): what a plan of mode ``on`` started and how each start ended
     # (``{"task", "link", "find", "asked", "draft", "fallback"}``); "{}" for every row of shadow (and one not settled yet)
     ("plans", "done", "TEXT NOT NULL DEFAULT '{}'"),
+    # 第四次复查 2026-12-05 (review fix 4, M4): when a link was made in the store's own monotonic order (``next_seq``: a
+    # refusal newer than the link wins, whatever this PC's clock said); 0 for a link of before (its ``created_at`` then)
+    ("creator_links", "seq", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # What the creators wrote, or our side's own words, waiting for the next draft job.
@@ -2585,13 +2588,37 @@ class PrmStore:
         ``confirmed_by``); the first link of an account stays.  True when it is new."""
         now = time.time() if now is None else now
         with self._lock:
+            if self._conn.execute("SELECT 1 FROM creator_links WHERE party_id = ? AND platform = ? AND account = ?",
+                                  (int(party_id), platform, str(account))).fetchone() is not None:
+                return False                       # (the first link of an account stays; no number of the order used)
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO creator_links (party_id, platform, account, uid, uid_source, nickname, source,"
-                " add_id, created_at, confirmed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " add_id, created_at, confirmed_by, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(party_id), platform, str(account), str(uid or ""), str(uid_source or ""), str(nickname or ""),
-                 str(source), add_id, now, str(confirmed_by or "")))
+                 str(source), add_id, now, str(confirmed_by or ""), self._next_seq()))
             self._conn.commit()
             return cur.rowcount == 1
+
+    SEQ_KEY = "account_seq"
+
+    def next_seq(self) -> int:
+        """The store's own monotonic counter (第四次复查 2026-12-05, M4): which of a link, an answer about an account and a
+        refusal of it came last, whatever this PC's clock said (it can be corrected backwards).  Never the same twice."""
+        with self._lock:
+            seq = self._next_seq()
+            self._conn.commit()
+            return seq
+
+    def _next_seq(self) -> int:
+        """(under ``_lock``, the caller commits) ``next_seq``."""
+        row = self._conn.execute("SELECT value FROM prm_meta WHERE key = ?", (self.SEQ_KEY,)).fetchone()
+        try:
+            seq = int(row["value"]) + 1 if row is not None else 1
+        except (TypeError, ValueError):
+            seq = 1
+        self._conn.execute("INSERT INTO prm_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET"
+                           " value = excluded.value", (self.SEQ_KEY, str(seq)))
+        return seq
 
     def confirm_photo(self, deal_id: int, code: str, packet_id: Optional[int], now: float) -> bool:
         """An operator's 「对过图了」 for ``code`` on the deal (PRM_DRAFT_CONTEXT); True when it was not confirmed yet."""

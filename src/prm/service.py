@@ -521,14 +521,16 @@ def link_creator(store: PrmStore, party: dict, link: dict, *, now: float, actor:
 
 
 def unlink_creator(store: PrmStore, party_id: int, account: str, *, now: float, actor: str = "console") -> dict:
-    """An operator says a creator's 抖音 link was wrong (取消关联): it goes, her deal says so (``creator_unlinked``)."""
+    """An operator says a creator's 抖音 link was wrong (取消关联): it goes, her deal says so (``creator_unlinked``, with
+    its place in the store's order, ``seq``: 第四次复查 2026-12-05, a refusal newer than an answer or a link wins)."""
     party = store.party(int(party_id))
     if party is None:
         return {"ok": False, "error": "没有找到这个达人"}
     if not store.delete_creator_link(party["id"], str(account or "").strip()):
         return {"ok": False, "error": "这位达人没有关联这个抖音号"}
     deal = store.deal_of(party["id"], now)
-    store.add_event(deal["id"], party["id"], "creator_unlinked", {"account": str(account).strip()}, actor=actor, now=now)
+    store.add_event(deal["id"], party["id"], "creator_unlinked", {"account": str(account).strip(),
+                                                                  "seq": store.next_seq()}, actor=actor, now=now)
     creator_ids_notice(store, deal["id"], now)
     return {"ok": True}
 
@@ -7974,6 +7976,11 @@ class PrmService:
         out = unlink_creator(self._store, party_id, account, now=self._clock(), actor=actor)
         if out.get("ok"):
             logger.info("PRM: party %d unlinked from a 抖音号 (%s)", int(party_id), actor)
+            # (第四次复查 2026-12-05 M4: a refusal of that account: her card's rows of it too, the switch on)
+            if getattr(self.account_card, "on", False):
+                from .account_find import refuse_account
+                refuse_account(self._store, int(party_id), platform="dy", account=str(account or "").strip(),
+                               how="console", now=self._clock(), card=True)
         return out
 
     def take_new_friend(self, chat_id: str, messages: list[dict], *, verify_until: float = 0.0, how: str = "",
