@@ -4,7 +4,8 @@
    jst.return_order: before, one reason line (``LACK``) and no 退样单 ever.  Now ``plan_stage.enforce`` with ``facts``
    (``worker.fill_facts``) builds the action from the plan's waybills that are really in her live lines and her ONE
    trusted platform id (``fill_return``), and the draft carries it to the existing preview and the operator's 「执行」;
-   when it cannot, the reason says exactly what is missing.  Only return_order (``FILL_ON``); the other kinds as before.
+   when it cannot, the reason says exactly what is missing.  (The 口令 and the 货盘 the same day:
+   tests/test_prm_plan_fill_worker.py.)
 2. 她撤回的那一句.  A job of a deal whose creator took a message back carries ``meta.recall`` (the bot's
    src/prm/recall_drop.py): one prompt line a recall, and in code a 退样单 never carries a waybill of the line taken
    back, nor, when the bot could not tell which line it was, one she did not send after the recall.
@@ -113,7 +114,7 @@ def test_her_trusted_ids_never_a_uid_nor_one_she_only_typed(worker):  # noqa: F8
     assert worker.return_ids({}) == []
 
 
-def test_enforce_fills_only_return_order_the_other_kinds_as_before(worker):  # noqa: F811
+def test_enforce_fills_return_order_and_says_what_the_others_lack(worker):  # noqa: F811
     shaped, _ = worker.plan_stage.draft_plan({"plan": plan(RETURN_AB)})
     draft = answer(reply_draft="收到")
     _, reason, done = worker.plan_stage.enforce(draft, None, shaped, facts=facts(f"[12-04 17:38] {B}"))
@@ -129,10 +130,14 @@ def test_enforce_fills_only_return_order_the_other_kinds_as_before(worker):  # n
     for tool, lack in ((RETURN, "大脑要建退样单，草稿里没有"), (CODE, "大脑要发小红书口令，草稿里没有")):
         draft, _, reason, done = held(worker, plan(tool), answer())
         assert reason == REASON + lack and "platform_action" not in draft
-    # the kinds not switched on, with facts: as before
-    assert worker.plan_stage.FILL_ON == ("return_order",)
-    for tool, lack, missing in ((CODE, "大脑要发小红书口令，草稿里没有", "lacks xhs.direct_plan"),
-                                (HUOPAN, "大脑要发货盘，草稿里没附", "lacks huopan"),
+    # the other kinds (the same day, tests/test_prm_plan_fill_worker.py): with facts that hold nothing to fill them
+    # from, each notice says what is missing; the 选款链接 the bot does not send itself: as before
+    assert worker.plan_stage.FILL_ON == ("return_order", "xhs_code", "huopan")
+    for tool, lack, missing in ((CODE, "大脑要发小红书口令，草稿里没有，没能自己补上：不知道她确认过的小红书号；"
+                                       "请发「建链接 名字 小红书」（机器人会照寄样单、达人名单、资料卡去找）",
+                                 "lacks xhs.direct_plan (not filled)"),
+                                (HUOPAN, "大脑要发货盘，草稿里没附，没能自己补上：这台电脑的 assets/ 里没有货盘图"
+                                         "（文件名带「货盘」的图片）", "lacks huopan (not filled)"),
                                 (SITE, "大脑要发选款链接，草稿发不了：请在控制台点「发选款链接」", "lacks site_link")):
         shaped_other, _ = worker.plan_stage.draft_plan({"plan": plan(tool)})
         draft = answer()

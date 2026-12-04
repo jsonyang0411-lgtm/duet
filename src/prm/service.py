@@ -867,6 +867,18 @@ def opening_note(opening: dict) -> str:
 
 HUOPAN_NOTE = "运营点了「补发货盘」：这份是我们主动补发的货盘，要人看过再发"
 HANDCARDS_NOTE = "运营点了「做手卡」：这份是我们主动发的手卡，要人看过再发"
+# ... the 「做手卡」 the brain's plan owed (src/prm/plan.py ``later``, 2026-12-04: her draft did not carry the cards)
+PLAN_HANDCARDS_NOTE = "大脑定了要发直播手卡（她那份草稿没带）：机器人照「做手卡」做的这一份，要人看过再发"
+PLAN_ACTOR = "plan"                    # (plan.ACTOR: the deal events and the jobs the brain's plan started)
+# Why a job of ours (补发货盘, 做手卡, 选款链接) is not drafted now while a draft of hers is (the brain's owed jobs wait on
+# exactly these: plan.py ``_start_later``)
+DRAFT_WRITING = "她的草稿正在写，写好会出现在「待审批」里"
+DRAFT_WAITING = "「待审批」里已经有她的草稿：先处理那一份"
+
+
+def handcards_note(asked) -> str:
+    """The note of a 「做手卡」 draft (``meta.handcards``): the brain's (``by`` plan) or an operator's click."""
+    return PLAN_HANDCARDS_NOTE if isinstance(asked, dict) and asked.get("by") == PLAN_ACTOR else HANDCARDS_NOTE
 
 
 def gap_notes(meta: dict) -> list[str]:
@@ -887,7 +899,7 @@ def gap_notes(meta: dict) -> list[str]:
     if isinstance(meta.get(HUOPAN), dict):
         notes.append(HUOPAN_NOTE)
     if isinstance(meta.get(HANDCARDS), dict):
-        notes.append(HANDCARDS_NOTE)
+        notes.append(handcards_note(meta[HANDCARDS]))
     if isinstance(meta.get(SITE_LINK), dict):          # 选款链接: ours, never out by a gate, the night or 自动模式
         notes.append(site_link_note(meta[SITE_LINK]))  # (PRM_SAMPLE_SITE_TIERS: and the 档位 it was made by)
     return notes
@@ -1365,7 +1377,7 @@ def event_out(ev: dict) -> dict:
     elif ev["kind"] == HUOPAN and detail.get("job"):
         name = f"派补发货盘的任务 #{detail['job']}（运营点的）"
     elif ev["kind"] == HANDCARDS and detail.get("job"):
-        name = (f"派做手卡的任务 #{detail['job']}（运营点的，"
+        name = (f"派做手卡的任务 #{detail['job']}（{'大脑定的' if ev.get('actor') == PLAN_ACTOR else '运营点的'}，"
                 + (f"{detail['items']} 款）" if detail.get("items") else "按案卷里她选的款）"))
     elif ev["kind"] == BOSS_EVENT and detail.get("gone") and detail.get("read_only"):
         name = "不接这个群了（运营说的），群里她的消息不再起草：它还是她的三方群，机器人只读"
@@ -7515,10 +7527,12 @@ class PrmService:
         if state == NO_REPLY and isinstance(meta.get(HANDCARDS), dict):
             # 「做手卡」 the Mac made nothing of (it could not tell which products, say): the deal says why
             why = "；".join((draft.handcards or {}).get("problems") or []) or draft.reason or "Mac 没说为什么"
-            attention = [*(n for n in notes if n != HANDCARDS_NOTE), f"「做手卡」这次没做：{why[:200]}"]
+            attention = [*(n for n in notes if n not in (HANDCARDS_NOTE, PLAN_HANDCARDS_NOTE)),
+                         f"「做手卡」这次没做：{why[:200]}"]
         elif cards is not None:
             # 直播手卡: the deal says the cards wait for a person (or why none came), once
-            attention = [*(n for n in attention if n != HANDCARDS_NOTE), handcards.attention(cards)]
+            attention = [*(n for n in attention if n not in (HANDCARDS_NOTE, PLAN_HANDCARDS_NOTE)),
+                         handcards.attention(cards)]
         # (her recall: its own notice on the deal says so, the draft's reason too)
         # The draft job of her lines that had no draft before (or this job itself, back late): seen to; and a 开场白, a
         # 补发货盘 or a 签收后问一句 that was not written, by any later reply draft.
@@ -8085,7 +8099,7 @@ class PrmService:
         if chat is None:
             return f"{UNREACHABLE_TEXT}，开场白发不出去"
         if self._relay.store.latest_open(chat or party["wxid"], drafts_only=True, system=False) is not None:
-            return "她的草稿正在写，写好会出现在「待审批」里"
+            return DRAFT_WRITING
         if any((p.get("meta") or {}).get("lane") not in (LANE_SYSTEM, LANE_BUYIN)
                for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED, SENDING))):
             return "「待审批」里已经有她的草稿"
@@ -8159,10 +8173,10 @@ class PrmService:
         if chat is None:
             return f"{UNREACHABLE_TEXT}，货盘发不出去"
         if self._relay.store.latest_open(chat or party["wxid"], drafts_only=True, system=False) is not None:
-            return "她的草稿正在写，写好会出现在「待审批」里"
+            return DRAFT_WRITING
         if any((p.get("meta") or {}).get("lane") not in (LANE_SYSTEM, LANE_BUYIN)
                for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED, SENDING))):
-            return "「待审批」里已经有她的草稿：先处理那一份"
+            return DRAFT_WAITING
         return ""
 
     def ask_handcards(self, deal_id, items=None, actor: str = "console") -> dict:
@@ -8200,7 +8214,7 @@ class PrmService:
         order = sample_items(self._store, deal["id"])
         known = {i["item_id"]: i for i in (order or {}).get("items") or []} if (order or {}).get("shop") == "dy" else {}
         picked = list(known.values()) if ids is None else [known.get(i) or {"item_id": i, "sku_ids": []} for i in ids]
-        ask = {"by": "console", "items": picked}
+        ask = {"by": PLAN_ACTOR if actor == PLAN_ACTOR else "console", "items": picked}   # (the brain's: plan.py later)
         if order and order["order"] and any(i["item_id"] in known for i in picked):
             ask["order"] = order["order"]
         meta = {"party_id": party["id"], "deal_id": deal["id"], "name": party["name"], HANDCARDS: ask}
@@ -8243,10 +8257,10 @@ class PrmService:
         if chat is None:
             return f"{UNREACHABLE_TEXT}，手卡发不出去"
         if self._relay.store.latest_open(chat or party["wxid"], drafts_only=True, system=False) is not None:
-            return "她的草稿正在写，写好会出现在「待审批」里"
+            return DRAFT_WRITING
         if any((p.get("meta") or {}).get("lane") not in (LANE_SYSTEM, LANE_BUYIN)
                for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED, SENDING))):
-            return "「待审批」里已经有她的草稿：先处理那一份"
+            return DRAFT_WAITING
         return ""
 
     def set_draft_note(self, deal_id, text, actor: str = "console") -> dict:
