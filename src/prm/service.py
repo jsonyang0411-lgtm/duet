@@ -4434,6 +4434,10 @@ class PrmService:
                 and self.boss_groups.her_side(row, party, speaker, str(msg.get("sender_name") or "")))
         if speaker != party["wxid"] and not side:
             who = self.boss_groups.who(row, str(msg.get("sender_id") or ""), str(msg.get("sender_name") or ""))
+            if who == BOSS_WHO and self.account_find.on and not msg.get("is_own"):
+                # (PRM_ACCOUNT_FIND, 2026-12-04: her profile link the boss posts in her group: his first message there,
+                # often; kept on her deal as his, src/prm/account_find.py ``boss_heard``)
+                self.account_find.boss_heard(msg, party, chat_id, at=self._local(written) if written else now)
             if self.account_card.on:                   # (PRM_ACCOUNT_CARD: the boss's, ours, her side's (whatever
                 card_who = self.account_card.who_of(speaker, str(msg.get("sender_name") or ""), party, row,
                                                     own_line=bool(msg.get("is_own")))
@@ -4986,6 +4990,10 @@ class PrmService:
                 if who == GROUP_US and not self._answers_nothing(msg):   # (one of our own people, PRM_GROUP_OURS:
                     ours_at = max(ours_at, written)                      # ours, it answers her too)
                 items.append((msg, written, "boss" if who == BOSS_WHO else "us" if who == GROUP_US else "member"))
+        if self.account_find.on:                       # (PRM_ACCOUNT_FIND, 2026-12-04: her profile link the boss posted
+            for msg, written, who in items:           # there, often his first message: a takeover reads it only here)
+                if who == "boss":
+                    self.account_find.boss_heard(msg, party, chat, at=self._local(written) if written else now)
         waiting = [msg for msg, written, who in items if who in ("creator", "side") and written > ours_at]
         tail = {id(msg) for msg in waiting[-LINK_TAIL:]}
         sided = {id(msg) for msg, _, who in items if who == "side"}

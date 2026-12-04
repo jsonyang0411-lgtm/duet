@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Optional
 
+from ..edge import profile_links
 from ..edge import text as edge_text
 from . import cards, chat_record
 from .base import AbstractWeChatBackend, MessageCallback
@@ -2186,7 +2187,9 @@ class WcdbBackend(AbstractWeChatBackend):
         the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
         WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
         ``quote_parts``, ``quote_sender``), a forwarded 聊天记录 ``parsed`` (chat_record ``parse``'s shape, as the poll loop
-        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py).  ``mentions`` (PRM only,
+        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py), a creator's profile link its
+        ``profile`` (src/edge/text.py ``profile_of``; a 小红书 short link's ``ref``: 达人的平台号自己找 reads a boss's link
+        back so, 2026-12-04).  ``mentions`` (PRM only,
         老板在群里 @ 我们没人管时提醒管理员, src/prm/boss_at_tell.py: the boss groups the route does not read): each line of a
         group also has ``at_me``, the poller's own test of an @ of this account (``_at_me``: the message source, else
         「@」 + this account's nickname or BOT_DISPLAY_NAME as a whole name); nothing else changes."""
@@ -2515,6 +2518,13 @@ class WcdbBackend(AbstractWeChatBackend):
                 # (PRM_BOSS_PREMISE: the record as the poll loop hands it on, chat_record ``parse``: the ids WeChat wrote
                 # of each person besides the names, src/prm/premise.py)
                 line["parsed"] = special.get("record")
+            profile = edge_text.profile_of(standardized) if kind in ("link", "other") else None
+            if profile is not None:
+                # (PRM_ACCOUNT_FIND, 2026-12-04: a creator's profile link read back, as the poll loop hands one on: its
+                # platform, title and 小红书 user id; a 小红书 short link by a key of this process only, its address kept
+                # in memory, src/edge/profile_links.py ``remember_short``)
+                ref = profile_links.remember_short(edge_text._url(standardized)) if profile.get("short") else ""
+                line["profile"] = {**profile, **({"ref": ref} if ref else {})}
             if "quote" in line:
                 quoted_kind, quoted_words = edge_text.quote_parts(standardized)
                 line.update(quote_kind=quoted_kind, quote_text=quoted_words[:PEEK_TEXT_CHARS],

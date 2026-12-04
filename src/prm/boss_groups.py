@@ -479,6 +479,11 @@ MAYBE_PICK_WHY = ("拿不准是不是新拉的群；群里不止一个人可能�
 TITLE_WORDS = ("小红书", "视频号", "抖音", "快手", "淘宝", "天猫", "京东", "微信", "达人", "主播", "博主", "合作", "对接", "沟通",
                "交流", "商务", "带货", "直播", "选品", "寄样", "样品", "项目", "工作", "官方", "品牌", "群聊", "群")
 _TITLE_SPLIT = re.compile(r"[\W_和与跟]+")
+# 群名里她的昵称照原样 (2026-12-04; the real case: a group named 「<牌子>✖️aaa.bbb」, her 小红书 nickname exactly 「aaa.bbb」:
+# 聚水潭 was searched by 「aaa bbb」「aaa」「bbb」 and never by the nickname as written): a 「.」「_」「-」「·」 inside a name keeps
+# it whole (``title_written``); every other sign, white space and 和 / 与 / 跟 still cut as ``title_parts`` cuts
+_WRITTEN_SPLIT = re.compile(r"(?:[^\w.\-·]|[和与跟])+")
+_JOINERS = "._-·"
 
 
 def mask_name(text) -> str:
@@ -574,6 +579,30 @@ def title_parts(text, drop=()) -> list[str]:
     pattern = "|".join(r"\s*".join(re.escape(ch) for ch in w) for w in words)
     text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
     return [p for p in _TITLE_SPLIT.split(text) if p]
+
+
+def title_written(text, drop=()) -> list[str]:
+    """达人的平台号自己找 (2026-12-04): the nicknames a group's name gives her AS WRITTEN, before ``title_parts`` cuts them:
+    cleaned as ``title_parts`` cleans one (NFKC, ``drop`` and TITLE_WORDS out), then cut only where a name cannot go on
+    (white space, any sign but 「.」「_」「-」「·」, 和 / 与 / 跟), those four signs off each end, a leading 「@」 and a profile
+    title's affixes off (src/edge/profile_links.py TITLE_AFFIXES: 「aaa.bbb的个人主页」 is 「aaa.bbb」).  Only the pieces
+    ``title_parts`` would cut in two or more (one of the four signs inside) and that hold a letter (「12.01」 is a date):
+    「<牌子>✖️aaa.bbb」 → [「aaa.bbb」]; 「<牌子> x 小美」 → [] (``title_parts`` has it whole already).  In order, each once."""
+    from ..edge.profile_links import TITLE_AFFIXES          # (light: the edge package's, standard library only)
+    text = unicodedata.normalize("NFKC", str(text or ""))
+    # (a profile title's affixes first: 「的小红书主页」 is one, before TITLE_WORDS takes 「小红书」 out of it)
+    text = re.sub("|".join(re.escape(a) for a in sorted(TITLE_AFFIXES, key=len, reverse=True)), " ", text)
+    names = {"".join(unicodedata.normalize("NFKC", str(n or "")).split()) for n in drop or ()}
+    words = sorted({n for n in names if len(n) >= 2} | set(TITLE_WORDS), key=len, reverse=True)
+    pattern = "|".join(r"\s*".join(re.escape(ch) for ch in w) for w in words)
+    text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
+    out: list[str] = []
+    for piece in _WRITTEN_SPLIT.split(text):
+        piece = piece.strip(_JOINERS)
+        if (len([p for p in _TITLE_SPLIT.split(piece) if p]) >= 2 and any(ch.isalpha() for ch in piece)
+                and piece not in out):
+            out.append(piece)
+    return out
 
 
 def title_call(parts) -> str:
@@ -2439,15 +2468,30 @@ class BossGroups:
         """达人的平台号自己找 (PRM_ACCOUNT_FIND, src/prm/account_find.py): the names the groups linked to this deal give her
         by their name, as the pick reads one (``title_parts`` cleaned of our brand, the bosses', our own people's and the
         names of the members who are not hers: ``_drop_words``; pieces of one character left out): the 称呼 the whole name
-        gives (``title_call``), then each piece of it when there are several; each once.  [] for none."""
+        gives (``title_call``), then each piece of it when there are several; each once.  [] for none.  2026-12-04: first
+        of all her nickname as the name writes it when a 「.」「_」「-」「·」 inside it would cut it (``title_written``:
+        「<牌子>✖️aaa.bbb」 gives 「aaa.bbb」, then 「aaa bbb」「aaa」「bbb」 as before)."""
         out: list = []
         for row in self._store.boss_groups((LINKED,), deal_id=int(deal_id)):
-            parts = [p for p in title_parts(row.get("name"), self._drop_words(row, row.get("members") or []))
+            drop = self._drop_words(row, row.get("members") or [])
+            parts = [p for p in title_parts(row.get("name"), drop)
                      if len(p) >= 2]               # (a single 「x」 between two names is no part of hers)
-            for name in [title_call(parts), *(parts if len(parts) > 1 else [])]:
+            for name in [*title_written(row.get("name"), drop), title_call(parts), *(parts if len(parts) > 1 else [])]:
                 if name and name not in out:
                     out.append(name)
         return out
+
+    def title_whole(self, chat) -> list:
+        """达人的平台号自己找 (2026-12-04): the names this linked group's name gives her as a WHOLE (no piece of one): her
+        nickname as written (``title_written``) and the 称呼 of the whole name (``title_call``); [] for a group not linked
+        or a name with nothing of hers left.  A boss's profile link whose name is one of them names her account
+        (src/prm/account_find.py ``boss_heard``)."""
+        row = self._store.boss_group(str(chat or ""))
+        if row is None or row.get("state") != LINKED:
+            return []
+        drop = self._drop_words(row, row.get("members") or [])
+        parts = [p for p in title_parts(row.get("name"), drop) if len(p) >= 2]
+        return [n for n in dict.fromkeys([*title_written(row.get("name"), drop), title_call(parts)]) if n]
 
     def _pick_one(self, row: dict, info: Optional[dict], own: str, now: float) -> int:
         """One such group (``info``: the session list's ``{"name", "last_at"}`` of it, or None): its members read now

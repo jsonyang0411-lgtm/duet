@@ -916,6 +916,10 @@ class AccountCard:
             who = HER
         else:
             who = self.who_of(sender, str(line.get("who") or ""), party, context.get("row") or {})
+            finder = getattr(self._service, "account_find", None)
+            if who == BOSS and finder is not None and finder.on:
+                # (PRM_ACCOUNT_FIND, 2026-12-04: a profile link the boss posted in her group before it was read live)
+                finder.boss_line(line, party, chat)
         self.heard(party, said, chat_id=chat, who=who, at=at)
 
     @staticmethod
