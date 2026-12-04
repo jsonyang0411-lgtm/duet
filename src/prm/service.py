@@ -150,6 +150,8 @@ from .sample_site import (LINK as SITE_LINK, LOOKUP_OP as SITE_LOOKUP_OP, NO_LIN
                           ORDER_OP as SITE_ORDER_OP, PULL_OP as SITE_PULL_OP, SampleSite, has_link as site_has_link,
                           link_card as site_link_card, link_note as site_link_note, picked as site_picked)
 from . import recent_chat
+from . import recall_drop
+from .recall_drop import Recalls
 from . import picture_text
 from . import parcels
 from . import card_waybill
@@ -744,9 +746,13 @@ def missed_note(count: int, earliest: float) -> str:
     return f"{count} 条消息在机器人没在读微信时收到（最早 {_clock_text(earliest)}），没有起草，请看一下"
 
 
-def recall_note(at: float) -> str:
-    """The deal's attention (and a draft's reason) when the creator took a message back."""
-    return f"达人撤回了一条消息（{_clock_text(at)}），待审批的草稿可能是按撤回的内容写的，发之前请核对"
+def recall_note(at: float, said: Optional[float] = None, known: Optional[bool] = None) -> str:
+    """The deal's attention (and a draft's reason) when the creator took a message back.  ``known`` (2026-12-04,
+    src/prm/recall_drop.py): True, the line she took back (written at ``said``) is out of her later drafts; False, the
+    bot cannot tell which line it was; None (a draft's reason later on): as before."""
+    words = recall_drop.note_words(at, said, known)
+    return (f"达人撤回了一条消息（{_clock_text(at)}）{words}{'；' if words else '，'}"
+            "待审批的草稿可能是按撤回的内容写的，发之前请核对")
 
 
 def _skew_text(skew: float) -> str:
@@ -2409,6 +2415,9 @@ class PrmService:
         if self.tasks.on:
             self.wechat_review.task_answers = self.tasks      # (a quoted 「任务 T」 notice: its answers, never a draft's)
             self.boss_groups.told_hook = self.tasks.told      # (... and its 对图单 right after it, 2026-11-28)
+        # 她撤回的那一句 (2026-12-04, always on; src/prm/recall_drop.py): the lines handed to draft jobs by message id, so her
+        # recall takes exactly that line out of the jobs, the brain's and 「做事」's lines; the deals' recall marks
+        self.recalls = Recalls(self._store, clock=self._clock)
         # 大脑试运行 (PRM_PLAN off / shadow, default off; src/prm/plan.py, 2026-12-01): each burst of her lines also goes,
         # with what the bot knows of her deal, to ONE deciding step on the worker; its plan is only recorded (``plans``)
         # and compared with what the existing flows did; off: nothing of it at run time
@@ -2629,6 +2638,13 @@ class PrmService:
         card = card_use.entries(self, self._card_party(meta))
         if card:                                       # (PRM_ACCOUNT_CARD: her accounts on her card, never asked again)
             meta[card_use.KEY] = card_use.job_accounts(card)
+        try:                                           # (her recalls: which line is out, or that it cannot be told;
+            told = self.recalls.job_meta(int(meta["deal_id"])) if meta.get("deal_id") is not None else []   # 12-04)
+        except Exception:
+            logger.exception("PRM: the recalls of a draft job could not be read")
+            told = []
+        if told:
+            meta[recall_drop.META] = told
         return meta
 
     def _card_party(self, meta: dict):
@@ -5430,10 +5446,12 @@ class PrmService:
                         chat_id[:8], f" (job #{job_id})" if job_id else f"; not: {why}")
         return True
 
-    def on_chat_notice(self, chat_id: str, text: str, at: Optional[float] = None, event_id=None) -> None:
+    def on_chat_notice(self, chat_id: str, text: str, at: Optional[float] = None, event_id=None,
+                       recalled_id=None) -> None:
         """Mac 端（edge 后端）：Windows 的微信边缘报来的私聊系统提示（``chat_notice``：撤回、拍一拍…；
         新好友那几句提示也是这样报的）。和 Windows 本机读到的系统行一样处理（``_system_line``）；
-        新好友的提示照旧不管。"""
+        新好友的提示照旧不管。``recalled_id``：微信原地改写的撤回报来的 ``recalled_message_id``（撤回的是哪一条，
+        2026-12-04 src/prm/recall_drop.py）。"""
         chat_id = str(chat_id or "")
         if not self.is_party_chat(chat_id):
             return
@@ -5441,6 +5459,8 @@ class PrmService:
         msg = {"chat_id": chat_id, "msg_type": edge_text.SYSTEM_TYPE, "content": str(text or ""),
                "special": {"kind": "system", "title": str(text or "")}, "timestamp": at or 0, "is_group": False,
                "edge_event_id": event_id if event_id not in (None, "") else "chat_notice"}
+        if recalled_id not in (None, ""):
+            msg["recalled_id"] = str(recalled_id)
         if party is None or is_friend_notice(msg):
             return
         self._system_line(msg, party, str(text or ""))
@@ -5449,7 +5469,9 @@ class PrmService:
         """One of WeChat's own lines in a creator's chat (win review F1): never a draft, and the drafts
         waiting stay as they are (it is no new message from her).  Her recall: the drafts not sent yet
         wait for a person (they may answer what she took back), so does the draft of a job made before
-        it (``on_result``), and the deal says so.  Our own recall (「你撤回了一条消息」, ``own``: handed
+        it (``on_result``), and the deal says so; the line she took back is out of what her drafts, the brain and 「做事」
+        read when the bot can tell which it was, and the deal and her jobs say so when it cannot (``_recall_drop``,
+        2026-12-04).  Our own recall (「你撤回了一条消息」, ``own``: handed
         on as this account's line) is only recorded; any other line (拍一拍, a red packet notice) only
         logged.  Older than a message of hers would still be drafted (PRM_CATCHUP_HOURS): history."""
         now = self._clock()
@@ -5472,11 +5494,113 @@ class PrmService:
             if ours:
                 logger.info("PRM: an operator recalled a line in party %d's chat; recorded", party["id"])
                 return
-            note = recall_note(written)
+            # (2026-12-04: the line she took back goes out of what the drafts and the brain read, when the bot can tell
+            # which it was; else the notice and the jobs say it cannot: src/prm/recall_drop.py)
+            owed: list = []
+            said = self._recall_drop(msg, party, deal, written, now, owed)
+            note = recall_note(written, said=said, known=said is not None)
             held = self._store.hold_for_review(deal["id"], note, now)
             # until an operator decides on one of her drafts or answers her by hand (``_person_decided``)
             self._store.set_notice(deal["id"], "recall", note, now, recalled_at=written)
-        logger.info("PRM: party %d recalled a message; %d draft(s) not sent yet wait for a person", party["id"], held)
+        for forget in owed:                            # (the brain's and 「做事」's lines: their own locks, not this one)
+            forget()
+        logger.info("PRM: party %d recalled a message (%s); %d draft(s) not sent yet wait for a person", party["id"],
+                    "the line is out of the drafts" if said is not None else "which line is not known", held)
+
+    def _return_doubt(self, deal_id: int, action: dict) -> str:
+        """A jst.return_order draft whose waybill is in another 退样单 draft of the deal not dropped nor out of date (one
+        waiting, approved, being made, made, or failed: perhaps made): why a person looks, "" otherwise (2026-12-04)."""
+        if not isinstance(action, dict) or action.get("action") != platforms.RETURN_ACTION:
+            return ""
+        mine = {str(w).upper() for w in action.get("waybills") or [] if isinstance(w, (str, int))}
+        try:
+            others = self._store.deal_packets(int(deal_id), tools=(platforms.RETURN_ACTION,))
+        except Exception:
+            logger.exception("PRM: deal %s: its 退样单 drafts could not be read", deal_id)
+            return ""
+        words = {PENDING: "在等人批", APPROVED: "批准了", SENDING: "批准了", EXECUTING: "正在建", SENT: "建过了",
+                 FAILED: "没核验成功，可能已经建了"}
+        for packet in others:
+            if packet["status"] not in words:
+                continue
+            theirs = ((packet.get("platform") or {}).get("action") or {}).get("waybills") or []
+            same = sorted(mine & {str(w).upper() for w in theirs if isinstance(w, (str, int))})
+            if same:
+                return (f"运单号 {'、'.join(same)} 已经在退样单草稿 #{packet['id']} 里（{words[packet['status']]}）："
+                        "同一个运单号不要再建一张，先核对")
+        return ""
+
+    def _recall_keep(self, msg: dict, party: dict, chat_id: str, line: str, at: float, took, hidden: bool,
+                     now: float) -> None:
+        """(under ``_handle_lock``) Her line that went into a draft job (``_submit``'s ``took``), kept by its message ids
+        for her recall (src/prm/recall_drop.py ``Recalls.heard``): a burst's bubbles each with its own words, as the job's
+        line has them (the bosses' names hidden where her words are).  Never raises."""
+        try:
+            ids = recent_chat.message_ids(msg)
+            if not ids or not took:
+                return
+            contents = msg.get("_burst_contents")
+            pieces = None
+            if len(ids) > 1 and isinstance(contents, list) and len(contents) == len(ids):
+                pieces = [self.boss_groups.hide(str(c)) if hidden else str(c) for c in contents]
+            deal = self._store.deal_of(party["id"], now)
+            self.recalls.heard(ids, party_id=party["id"], deal_id=deal["id"], chat=chat_id, at=at, line=line,
+                               job=int(took[1] or 0), pieces=pieces)
+        except Exception:
+            logger.exception("PRM: party %d: a line could not be kept for a recall", party["id"])
+
+    def _recall_drop(self, msg: dict, party: dict, deal: dict, written: float, now: float,
+                     owed: Optional[list] = None) -> Optional[float]:
+        """(under ``_handle_lock``) Her recall (``_system_line``): the line WeChat took back (the backend's
+        ``recalled_id``, ``Recalls.find``) out of the draft job not taken yet that has it (a job left with no line of hers
+        and nothing else to answer is cancelled), out of the brain's lines not asked yet (``Plan.forget``) and 「做事」's
+        (``Tasks.forget``: both put on ``owed``, run after the lock); the deal's mark keeps the change for the lines later jobs carry (``Recalls.clean``) and the
+        numbers like a waybill in it for the worker (``meta.recall``).  When it went into the jobs is returned.  None when
+        the bot cannot tell which line it was (no id, an id it did not keep, a bubble it cannot place, a job that does not
+        have the line as kept): the mark says so, nothing is guessed.  Never raises."""
+        chat = str(msg.get("chat_id") or party["wxid"])
+        try:
+            found = self.recalls.find(msg.get("recalled_id"), chat, marks=(HER_SIDE_MARK, BOSS_ASK_MARK))
+            holder = found["holder"] if found is not None else None
+            if found is not None and holder["deal"] != deal["id"]:
+                found = None
+            if found is not None:
+                stamp = f"[{_clock_text(holder['at'])}] "
+                old = self._mask(party["id"], stamp + found["old"], now)
+                new = self._mask(party["id"], stamp + found["new"], now) if found["new"] else ""
+                job = self._relay.store.get(holder["job"]) if holder["job"] else None
+                if job is None or old not in self._job_lines(job):
+                    found = None                       # (the job has it otherwise now: a card's line read since …)
+            if found is None:
+                self.recalls.mark(deal["id"], at=written, known=False)
+                logger.info("PRM: party %d: which line was taken back is not known (%s)", party["id"],
+                            "a recall WeChat wrote over a line" if msg.get("recalled_id") else "no recalled id")
+                return None
+            changed = self._relay.store.rewrite_pending(chat, PRM, old,
+                                                        lambda text: recall_drop.replaced(text, old, new)[0])
+            if changed is not None and not changed[1].strip():
+                pending = self._relay.store.get(changed[0]) or {}
+                if not (job_meta(pending).get("history") or []):
+                    self._relay.store.cancel_if_pending(changed[0], now)
+                    logger.info("PRM: party %d: draft job #%d had only the line taken back: cancelled", party["id"],
+                                changed[0])
+            self.recalls.moved(found)
+            self.recalls.mark(deal["id"], at=written, known=True, said=holder["at"], pairs=[(old, new)],
+                              waybills=recall_drop.waybills_in(found["gone"]))
+            gone_line, left = found["old"], found["new"]
+            if owed is not None:
+                owed.append(lambda: self.plan.forget(party, chat, holder["at"], gone_line, left))
+                owed.append(lambda: self.tasks.forget(party, chat, holder["at"], gone_line, left))
+            logger.info("PRM: party %d: the line taken back is out of %s", party["id"],
+                        f"draft job #{changed[0]}" if changed is not None else "the drafts to come")
+            return float(holder["at"])
+        except Exception:
+            logger.exception("PRM: party %d: the line taken back could not be taken out", party["id"])
+            try:
+                self.recalls.mark(deal["id"], at=written, known=False)
+            except Exception:
+                pass
+            return None
 
     def _recalled_since(self, deal: dict, since: float) -> Optional[float]:
         """When the creator took a message back, if a draft made at ``since`` must wait for a person for
@@ -5595,6 +5719,7 @@ class PrmService:
                 took = self._submit(party, chat_id, line, files, at, age, late, now, group=group, at_link=at_link,
                                     side=side, ids=recent_chat.message_ids(msg), boss_ask=boss,
                                     boss_record=boss_record, boss_ack=boss_ack, record=pictures, words=words)
+                self._recall_keep(msg, party, chat_id, line, at, took, hidden, now)   # (her recall finds it: 2026-12-04)
         if self.plan.hears(late, at_link):             # (PRM_PLAN: her line as the draft got it, after it: no new
             self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,   # placeholder of the trial's)
                             **({"job": took} if planned else {}))
@@ -5794,6 +5919,7 @@ class PrmService:
         text = self._mask(party["id"], f"[{_clock_text(at)}] {line}", now) if line is not None else ""
         if recorded:
             text = "\n".join(str((ev.get("detail") or {}).get("text") or "") for ev in recorded)
+            text = self.recalls.clean(deal["id"], text)    # (a line she took back meanwhile: recall_drop)
         # (an approved draft waiting for its group's name is put out of date as a pending one: ``name_waiting``)
         waiting = [p for p in self._store.deal_packets(deal["id"], statuses=(PENDING, APPROVED))
                    if p["status"] == PENDING or name_waiting(p)]
@@ -5880,6 +6006,9 @@ class PrmService:
                           and self._job_in(n.get("job"), chat_id, party)), key=lambda n: int(n.get("job") or 0))
         earlier = sorted([*((int(n.get("job") or 0), str(n["lines"])) for n in carried if n.get("lines")),
                           *((int(job["id"]), lines) for _, job, lines in outdated if lines)], key=lambda pair: pair[0])
+        # (2026-12-04: a line she took back since those jobs were made stays out: src/prm/recall_drop.py)
+        earlier = [(n, kept) for n, kept in ((n, self.recalls.clean(deal["id"], lines)) for n, lines in earlier)
+                   if kept.strip()]
         if earlier:
             text = "\n".join([*(lines for _, lines in earlier), *([text] if text else [])])
         if carried:
@@ -7154,6 +7283,10 @@ class PrmService:
         # mapping from the Mac: a person looks
         link_asked, asked_doubt = self.link_cmd.asked(job, meta, draft) if lane == LANE_SYSTEM else ("", "")
         doubts = "；".join(d for d in (doubts, asked_doubt) if d)
+        # 退样单 (2026-12-04: the worker may fill one from the brain's decision): a waybill another 退样单 draft of hers has
+        # already (waiting, being made, made): a person looks (聚水潭's own check refuses a second one once it is made)
+        if draft.platform is not None:
+            doubts = "；".join(d for d in (doubts, self._return_doubt(deal_id, draft.platform.get("action") or {})) if d)
         # She took a message back after this job was made (the draft may answer what she recalled), or
         # nobody has seen to her recall yet: a person decides.
         recalled = self._recalled_since(deal, float(job.get("created_at") or 0)) if lane == LANE_REPLY else None
@@ -9462,6 +9595,10 @@ class PrmService:
             return
         if (packet.get("meta") or {}).get("lane") != LANE_SYSTEM and packet.get("job_id") is not None:
             self._store.drop_notices(packet["deal_id"], lambda n: n["key"] == "recall", now)
+            try:                                       # (a recall the bot could not place is no longer told: 12-04)
+                self.recalls.seen(int(packet["deal_id"]))
+            except Exception:
+                logger.exception("PRM: deal %s: its recalls could not be marked seen", packet.get("deal_id"))
 
     # ── platform actions (platforms.py; the CLIs run on the Mac) ───────────
 
@@ -13062,6 +13199,7 @@ class PrmService:
         # (PRM_PLAN: its rows' lines, plans and problems, her lines waiting; not in ``counts``: the purge's record of
         # the deal stays as it is without the trial, its own log line says it)
         self.plan.purge(deal["id"])
+        self.recalls.purge(deal["id"])                 # (her recalls' marks: the masked lines she took back)
         group = deal.get("three_party") or {}
         if group.get("name") or group.get("chat"):     # 三方群: WeChat's name for it holds hers
             self._store.update_deal(deal["id"], now, three_party={k: group[k] for k in ("state", "at", "by") if k in group})

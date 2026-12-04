@@ -803,7 +803,8 @@ class Bot:
             Windows 重启后补交的带 written_at（写的时间），按它算晚了多久；at 是转过来的时间。"""
             if event.get("type") == P.CHAT_NOTICE:
                 prm.on_chat_notice(str(event.get("chat_id") or ""), str(event.get("text") or ""),
-                                   event.get("written_at") or event.get("at"), event.get("id"))
+                                   event.get("written_at") or event.get("at"), event.get("id"),
+                                   recalled_id=event.get("recalled_message_id"))
 
         backend.add_event_hook(chat_notice)
         if influencer_store is None:

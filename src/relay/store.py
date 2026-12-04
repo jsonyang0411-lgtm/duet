@@ -325,6 +325,20 @@ class RelayStore:
             self._conn.commit()
             return int(row["id"])
 
+    def rewrite_pending(self, chat_id: str, kind: str, part: str,
+                        rewrite: Callable[[str], str]) -> Optional[tuple]:
+        """In this chat's newest job of ``kind`` no worker has taken yet whose text has ``part``, the text becomes
+        ``rewrite(its text)``; ``(its id, the new text)``, None when there is no such job (a worker took it first).  One
+        step under the lock.  src/prm's 撤回 (src/prm/recall_drop.py): the line she took back goes out of the job."""
+        with self._tx():
+            row = self._pending_with(chat_id, kind, part)
+            if row is None:
+                return None
+            text = str(rewrite(row["text"] or ""))
+            self._conn.execute("UPDATE relay_jobs SET text = ? WHERE id = ? AND status = 'pending'", (text, row["id"]))
+            self._conn.commit()
+            return int(row["id"]), text
+
     def hold(self, job_id: int, until: float) -> bool:
         """src/prm's 大脑 (PRM_PLAN=on, 2026-12-02): a job no worker has taken yet is not handed out before ``until``,
         whatever its ``ready_at`` says (a later line joining it re-times ``ready_at`` only), until ``release``; the hold

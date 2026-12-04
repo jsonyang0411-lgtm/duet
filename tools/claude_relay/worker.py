@@ -1280,6 +1280,7 @@ class Conversation:
         # What was written, in order ("creator": the task and her follow-ups; "reask"), and how many turns ended: a
         # turn answers the messages written before it, one each (run_claude hands both to do_prm_job)
         self.written: list = []
+        self.told: list = []         # the follow-ups' texts written to claude (her lines a filled 退样单 may use)
         self.results = 0
         self.background = 0          # commands claude runs in the background right now
         self.turn_ended = False
@@ -1312,6 +1313,7 @@ class Conversation:
                 if int(row.get("id", 0)) <= self.upto or not self._write(self.wrap(str(row.get("text", "")))):
                     continue
                 self.upto = int(row["id"])
+                self.told.append(str(row.get("text", "")))
                 log.info("#%s follow-up %s handed to claude", self.job_id, row["id"])
 
     def close(self) -> None:
@@ -1503,7 +1505,7 @@ def run_claude(settings: dict, job: dict, cwd: Path, client: RelayClient, stoppe
         "stdout": "".join(lines), "stderr": "".join(errors),
         "returncode": proc.returncode, "stopped": stopped_because,
         "duration_s": round(time.monotonic() - started, 1), "reasked": conversation.reasked,
-        "written": list(conversation.written),
+        "written": list(conversation.written), "told": list(conversation.told),
     }
 
 
@@ -3907,6 +3909,105 @@ def plan_line(meta: dict, cards: bool = False, named: bool = False) -> str:
     return plan_stage.draft_block(plan, tasks_on=meta.get(TASK_NOTE_KEY) is True, cards=cards)
 
 
+# 她撤回的那一句 (the bot's src/prm/recall_drop.py, 2026-12-04): a draft job of a deal whose creator took a message back
+# carries ``meta.recall`` (RECALL_KEY, the bot's recall_drop.META: a test keeps them in step; ``plan_stage.recalls_of``
+# reads it).  The bot took the line out of her lines when it could tell which it was (known); else it says it cannot.
+# ONE line a recall in the prompt (``recall_line``), and in code (``recall_guard``): a jst.return_order of the draft never
+# carries a waybill of a line taken back, nor, with a recall the bot could not place, one she did not send after it.  No
+# such key (every job before, every deal without a recall): the prompt and the result as before.
+RECALL_KEY = "recall"
+RECALL_KNOWN_LINE = ("她 {at} 撤回了一条消息（她 {said} 发的那一句）：机器人已经把那一句从她的话里拿掉了，不算她说过的话，"
+                     "不要照它回、也不要照它办事{bills}；案卷里要是记了那一句说的事，改掉。")
+RECALL_UNKNOWN_LINE = ("她 {at} 撤回了一条消息，机器人认不出撤回的是哪一句：这之前她（她那边的人）发的运单号、平台号、地址、电话都先不要当真，"
+                       "不要照着填平台动作（jst.return_order 只用她撤回以后又发的单号）；拿不准就 needs_attention 设为 true，"
+                       "reason 写清楚。")
+RECALL_CUT = "退样单去掉了运单号 {bills}（她撤回的，或撤回前发的、后来没再发）"
+RECALL_TOOK = "去掉了退样单：运单号 {bills} 是她撤回的，或撤回前发的、后来没再发"
+
+
+def recall_line(meta: dict) -> str:
+    """The prompt's lines of her recalls (``meta.recall``): RECALL_KNOWN_LINE / RECALL_UNKNOWN_LINE each; "" for none, or a
+    worker without plan_stage.py."""
+    if plan_stage is None:
+        return ""
+    said = [plan_stage.recall_words(r, RECALL_KNOWN_LINE, RECALL_UNKNOWN_LINE) for r in plan_stage.recalls_of(meta)]
+    return "\n".join(s for s in said if s)
+
+
+def her_texts(job: dict, told=()) -> list:
+    """Her lines a draft job had, as texts: the job's text, the follow-ups handed to the model (``told``), her lines
+    recorded while a person had the chat (``meta.history``, ``who`` creator)."""
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    texts = [job.get("text"), *told]
+    history = meta.get("history")
+    texts += [h.get("text") for h in history if isinstance(h, dict) and h.get("who") == "creator"] \
+        if isinstance(history, list) else []
+    return [t for t in texts if isinstance(t, str) and t.strip()]
+
+
+def return_ids(meta: dict) -> list:
+    """Her platform numbers (抖音号 / 小红书号: never a UID, never one she only typed) from sources the bot trusts, for a
+    退样单 the worker fills (``plan_stage.fill_return``): ``meta.creator.douyin_ids`` (her verified sample orders', the
+    ones an operator linked), her card's confirmed / checked ones without a conflict (``meta.card_accounts``), the ones an
+    admin confirmed (``meta.account_find.found``); each once, any case."""
+    out: list = []
+
+    def add(value) -> None:
+        value = value.strip() if isinstance(value, str) else ""
+        if value and _ACCOUNT_NO.match(value) and value.lower() not in [o.lower() for o in out]:
+            out.append(value)
+
+    meta = meta if isinstance(meta, dict) else {}
+    creator = meta.get("creator") if isinstance(meta.get("creator"), dict) else {}
+    for value in creator.get("douyin_ids") if isinstance(creator.get("douyin_ids"), list) else []:
+        add(value)
+    for item in meta.get(CARD_KEY) if isinstance(meta.get(CARD_KEY), list) else []:
+        if (isinstance(item, dict) and item.get("platform") in ("dy", "xhs")
+                and item.get("state") in ("confirmed", "checked") and item.get("conflict") is not True):
+            add(item.get("no"))
+    found = meta.get(ACCOUNT_FIND_KEY) if isinstance(meta.get(ACCOUNT_FIND_KEY), dict) else {}
+    for item in found.get("found") if isinstance(found.get("found"), list) else []:
+        if isinstance(item, dict) and item.get("kind") in _ACCOUNT_LABELS:
+            add(item.get("no"))
+    return out
+
+
+def fill_facts(job: dict, told=()) -> dict:
+    """What ``plan_stage.enforce`` may fill a platform action from: her live lines (``her_texts``), her platform ids
+    (``return_ids``), her recalls (``meta.recall``)."""
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    return {"texts": her_texts(job, told), "ids": return_ids(meta),
+            "recalls": plan_stage.recalls_of(meta) if plan_stage is not None else []}
+
+
+def recall_guard(draft: dict, job: dict, told=()) -> str:
+    """Her recalls (``meta.recall``) against the draft's jst.return_order, in code: a waybill of a line taken back (known)
+    that she did not send again, and with a recall the bot could not place any waybill she did not send after it, are
+    taken out; none left: the action goes.  The reason line ("" when nothing was taken)."""
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    raw = draft.get("platform_action")
+    if plan_stage is None or not isinstance(raw, dict) or raw.get("action") != "jst.return_order":
+        return ""
+    recalls = plan_stage.recalls_of(meta)
+    if not recalls:
+        return ""
+    given = raw.get("waybills")
+    given = given if isinstance(given, list) else [given]
+    bills = [plan_stage._waybill(w) for w in given]
+    live = plan_stage.live_waybills(her_texts(job, told), recalls)
+    taken = {w for r in recalls if r["known"] for w in r["waybills"]}
+    unknown = any(not r["known"] for r in recalls)
+    bad = [w for w in bills if w and w not in live and (unknown or w in taken)]
+    if not bad:
+        return ""
+    keep = [g for g, w in zip(given, bills) if w not in bad]
+    if any(plan_stage._waybill(g) for g in keep):
+        raw["waybills"] = keep
+        return RECALL_CUT.format(bills="、".join(bad))
+    draft.pop("platform_action", None)
+    return RECALL_TOOK.format(bills="、".join(bad))
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
                record_note: str = "", reserved: str = "", named: bool = False) -> str:
@@ -4044,6 +4145,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     absent = record_absent_line(job)                     # (a record's picture not on the bot's PC: never ask for it)
     if absent:
         lines.append(absent)
+    recalled = recall_line(meta)                         # (the bot's recall_drop: a line of hers taken back, 12-04)
+    if recalled:
+        lines.append(recalled)
     card = card_line(meta)                               # (the bot's PRM_ACCOUNT_CARD: her card; she is not asked)
     # (the bot's PRM_BOSS_PREMISE: her accounts on the deal; her card has them, heard: with its line, not this one)
     premise = "" if card else premise_line(meta)
@@ -4522,10 +4626,18 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             # (one that names no product is none: a plain reply goes its usual way)
             log.info("#%s the draft's 手卡 request names no product: left out", job["id"])
             request = None
+        told = run.get("told") or []                     # (her follow-ups handed to the model while it wrote)
+        recalled = recall_guard(draft, job, told)        # (her recall: no waybill of a line taken back, 2026-12-04)
+        if recalled:
+            draft["needs_attention"] = True
+            draft["reason"] = "；".join(r for r in (recalled, str(draft.get("reason") or "").strip()) if r)
+            log.info("#%s a waybill of her recalled line taken out of the draft's 退样单", job["id"])
         if plan is not None:
             # 「大脑」正式版: held to the plan before anything is sent back, made or previewed: what it does not allow
-            # is taken out, what it requires and the draft lacks is flagged (never made up); one reason line
-            request, said, done = plan_stage.enforce(draft, request, plan, tasks_on=meta.get(TASK_NOTE_KEY) is True)
+            # is taken out, what it requires and the draft lacks is flagged, or (a kind of plan_stage.FILL_ON: the
+            # 退样单, 2026-12-04) built from the plan checked against her lines and ids; one reason line
+            request, said, done = plan_stage.enforce(draft, request, plan, tasks_on=meta.get(TASK_NOTE_KEY) is True,
+                                                     facts=fill_facts(job, told))
             if said:
                 draft["needs_attention"] = True
                 draft["reason"] = "；".join(r for r in (said, str(draft.get("reason") or "").strip()) if r)

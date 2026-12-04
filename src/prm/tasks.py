@@ -752,6 +752,50 @@ class Tasks:
         except Exception:
             logger.exception("PRM: 「做事」: a line could not be kept")
 
+    def forget(self, party: dict, chat: str, at: float, line: str, left: str = "") -> int:
+        """Her line taken back (2026-12-04, ``PrmService._recall_drop``; ``line`` as ``heard`` had it, ``left`` what is
+        left of it: a burst's other bubbles, "" for none): out of the lines kept for the next judgement and out of the
+        lines of a live task of her deal that took it (an executing one too: what it does is decided already; a ready
+        order stays as it is, the recall's notice is there).  Returns how many places changed; never raises."""
+        if not self.on:
+            return 0
+        try:
+            store, now = self._service.store, self._clock()
+            deal = store.deal_of(party["id"], now)
+
+            def told(text) -> str:
+                return self._service._mask(party["id"], " ".join(str(text or "").split()), now)[:LINE_CHARS]
+
+            was, to = told(line), (told(left) if left else "")
+            changed = 0
+            with self._lock:
+                entry = self._entry(deal["id"])
+                hit = next((x for x in entry.get("lines") or []
+                            if x.get("who") != "us" and str(x.get("chat") or "") == str(chat or "")
+                            and x.get("text") == was and abs(float(x.get("at") or 0) - float(at or 0)) < 1), None)
+                if hit is None:
+                    return 0
+                n = int(hit.get("n") or 0)
+                if to:
+                    hit["text"] = to
+                else:
+                    entry["lines"] = [x for x in entry["lines"] if x is not hit]
+                changed += 1
+                for task in store.tasks(LIVE, deal_id=int(deal["id"])):
+                    lines = task.get("lines") or []
+                    if not any(int(x.get("n") or 0) == n for x in lines):
+                        continue
+                    lines = ([{**x, "text": to} if int(x.get("n") or 0) == n else x for x in lines] if to
+                             else [x for x in lines if int(x.get("n") or 0) != n])
+                    store.update_task(task["id"], now, lines=lines)
+                    changed += 1
+                self._save()
+            logger.info("PRM: 「做事」: a line of party %d taken back is out (%d place(s))", party["id"], changed)
+            return changed
+        except Exception:
+            logger.exception("PRM: 「做事」: a line taken back of party %s could not be dropped", (party or {}).get("id"))
+            return 0
+
     def _quoted_line(self, lines: list, item: dict, msg: Optional[dict], ours: bool, her: str = "") -> Optional[dict]:
         """The line (of ``lines``, older than ``item``, in its chat) whose picture ``item`` quotes (WeChat's 引用 of a
         picture, ``msg``; 2026-12-03): hers (her side's) quoting a picture of ours, or ours quoting one of hers (a quote
