@@ -270,16 +270,17 @@ def test_pictures_it_cannot_take_are_refused_one_line_each(tool, pc, index, caps
 
 def test_the_index_missing_failing_or_slow_is_one_line(tool, pc, index, capsys, monkeypatch):
     """No hat_match.py: said, nothing run; the index failing (an exit code, no JSON) or out of time: one line, exit 1,
-    the empty folder gone."""
+    the empty folder gone.  The timeout stops the run: the fake would sleep a minute, the run ends long before (the
+    margin is wide: under a loaded full suite Python's own start took seconds and a 4.5 s bound once failed)."""
     index.answers(exit=3, stdout="Traceback (most recent call last): …")
     code, out = run(tool, capsys, "match", "图片/1.jpg")
     assert (code, out.strip()) == (1, "看图认款没做成：帽子图库出错（退出码 3）") and match_folders(pc) == []
-    index.answers(sleep=5)
+    index.answers(sleep=60)
     monkeypatch.setattr(tool, "MATCH_TIMEOUT_MAX", 1)
-    started = time.time()
+    started = time.monotonic()
     code, out = run(tool, capsys, "match", "图片/1.jpg")
     assert (code, out.strip()) == (1, "看图认款没做成：帽子图库超时了（1 秒）：图多就分几次认") and match_folders(pc) == []
-    assert time.time() - started < 4.5
+    assert time.monotonic() - started < 30
     (pc.index / "hat_match.py").unlink()
     code, out = run(tool, capsys, "match", "图片/1.jpg")
     assert code == 1 and out.startswith("看图认款没做成：") and "没有帽子图库" in out and "请店主找装电脑的人修好图库" in out

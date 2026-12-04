@@ -26,7 +26,8 @@
 
 ## 2. 要店主先说「建」的
 
-- `create`：建寄样单（建好会接着审核、读回核对），或者建退样单。
+- `create`：建寄样单（建好会接着审核、读回核对），或者建退样单；老板亲口要借给造型工作室 / 明星的**借样单**（线下单）是
+  `create … --loan`（建好**不审核**，第 5.12 节）。
 - `create-again`：她 7 天内已经有寄样单、老板 / 店主明说「再寄一张」时，建她的第二张（先 `preview-again`）。
 - `settle`：一次建单的结果不确定，店主到聚水潭看过以后，照他说的记下「建了（单号）」或「没建」。
 - `doc fill … --write --page-checked --fingerprint <指纹>`：把演练过的 plan 写进机构的腾讯文档在线表（第 5.6 节）。
@@ -43,7 +44,8 @@
 - 不碰微信窗口，不给任何人发消息。读聊天只用 `chats` / `chat`，不去翻微信的文件夹、聊天记录文件。
 - 不 `git push`，不装软件（pip、npm），不上网。
 - 不把达人的完整手机号、地址写进 `记录\`；单子文件里有她的收件信息：助手 7 天后自动删掉（`寄样单\` 里的 `.json`），建好以后也可以请店主删掉。
-- 不建线下单（不挂平台账号的寄样单）。她没有平台号，先问店主。
+- 不建线下单（不挂平台账号的寄样单）。她没有平台号，先问店主。唯一的例外：老板亲口要借给造型工作室 / 明星的借样单
+  （第 5.12 节，`preview … --loan`）；达人、机构要的样品从来不是借样。
 - 不在金山文档（kdocs、wps）、Excel 的页面里打字、点格子：只给店主粘贴的字（第 5.6 节）。腾讯文档只用 `doc` 写，从不开浏览器去填。
 - 不读 token 文件（`tencent-docs.token`），不把它的内容写到任何地方。
 
@@ -74,6 +76,8 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py returns --creator <
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py returns
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py her-orders --creator <她的抖音号、小红书号或完整的昵称>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py her-orders --creator <她的号> --pages 20
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py her-orders --creator <她的号> --still-out
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py her-orders --creator <她的号> --still-out --back <编码> --back <编码>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py return-match 图片/<她寄回的图>.jpg 图片/<另一张>.jpg --creator <她的号>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py find-creator <她的名字>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py find-creator <她的号> --by no --full
@@ -87,6 +91,9 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py preview 寄样单/<
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py create 寄样单/<文件名>.json --yes-i-read-this <指纹>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py preview-again 寄样单/<文件名>.json
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py create-again 寄样单/<文件名>.json --yes-i-read-this <指纹>
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py template loan
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py preview 寄样单/<文件名>.json --loan
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py create 寄样单/<文件名>.json --loan --yes-i-read-this <指纹>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py settle <编号> made <YP单号>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py settle <编号> not-made
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc info "<在线表的链接>"
@@ -101,7 +108,7 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
 - 一次只跑一条，不用 `&&`、`;`、`|` 接别的命令。
 - 命令不设时限（timeout），不放到后台（run in background）。查东西的命令一般几秒到一分钟。
 - 「最近 10 分钟助手已经读了 N 次平台」：停下，告诉店主过几分钟再查，不要换个命令接着查。
-- `template` 还有 `return`（退样单）、`commission`（专属佣金）、`link`（专属链接）、`koulin`（口令）。
+- `template` 还有 `return`（退样单）、`loan`（借样单，第 5.12 节）、`commission`（专属佣金）、`link`（专属链接）、`koulin`（口令）。
 - `doc` 的链接：店主给的腾讯文档链接（`https://docs.qq.com/sheet/<文件ID>?tab=<子表ID>`）照抄，加引号；`&` 和它后面的、`#` 和它后面的都去掉
   （命令里不能有 `&`）。没有 `?tab=` 而文件有几个子表：先 `doc info` 看子表，再加 `--tab <子表ID>`。
 - 读聊天：先 `chats`（或 `chats <名字里的字>`）找到她的聊天，记下那一行开头的 ref（12 个字母数字），再 `chat <ref>`。名字也能用，
@@ -139,6 +146,8 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
 - `her-orders`：她的**每一张**寄样单（只读；所有状态、不管是哪个子账号建的）。`orders` 只看我们子账号最近 100 张，`her-orders` 一页一页往前读
   聚水潭全公司的单（默认 120 天、最多 10 页，每一页算一次读平台），每张单一顶一行：「第 n 顶 编码「店里的叫法」颜色 × 件数」。
   最后写「只看到 … 以后的」时还有更早的单没看（照它说的加 `--pages`）。一张都没有：不说「她没有单」，问店主。
+  加 `--still-out`：再读一次她的退样单（聚水潭「退样管理」，仓库收到的按编码减掉），每张单写还有哪几顶没退回、一共几顶；
+  这次寄回、店主说了「对」、仓库还没收到的那几顶，每一顶加一个 `--back <编码>`。借样单（线下）也能这样查：`--creator <借给的名字>`。
 - `return-match`：她寄回来的帽子的图 × 她的每一张寄样单（只读，第 5.7 节）。每张图像她哪张单的哪一顶（只是候选，写着图库排第几、有没有把握），
   一张对图单（左边她寄回的图，右边她单里那一顶），最后每张单一顶一行、像它的图标在后面。**一张图只能有一顶帽子**：摆在一起拍的先 `cut`。
 
@@ -241,6 +250,9 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
 3. 每一顶写「来自哪张单、第几顶」，每张单写还没退回的几顶；店主没说「对」的只写「看着像」。
 4. 面单上两个号码差一两位的是同一张面单（主联和存根）：用印得清楚的那个，不问店主；SF 加一串数字、单独的 3 位城市代码（769 = 东莞）都正常。
 5. `returns --waybill <单号>` 看有没有退样单；没有再 `template return` → `preview`（备注写哪张单、哪几顶）→ 店主说「建」→ `create`。
+   她的单都不在我们子账号最近的单里时，预览自己往前读全公司的单找她（预览里写着），照常给店主看。
+6. 每张单还剩哪几顶没退回：`her-orders --creator <她的号> --still-out --back <这次寄回、店主认过的编码> …`，照它写的告诉店主，不自己算。
+7. 借样（线下）单寄回来：退样单这里建不了，请店主在聚水潭「退样管理」页面手建；还剩哪几顶没回照样用第 6 步。
 
 店主问「XX 的那个退样登记了吗」：先 `returns --waybill <她寄回的运单号>`（运单号不知道就 `returns --creator <她的号>`）。
 有：告诉店主退样单号、状态、仓库收到了什么；没有：照上面建一张（先 preview 给店主看）。
@@ -305,6 +317,22 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
 5. 输出说「机器人还没有「资料卡」的记录」：机器人的 `PRM_ACCOUNT_CARD` 没开，或者机器人还没更新。照实告诉店主；上面「机器人认定的」照样能用，
    别的照以前的路找（读聊天、`find-creator`、问店主）。你不改机器人的设置。
 
+### 5.12 「老板要借几顶给 XX 工作室 / 明星，建个单」（借样单，线下单）
+
+照 `rules\寄样.md`「借样」。**只有老板亲口要借给造型工作室 / 明星 / 剧组的**才走这一条：达人、机构要样品，她「没有平台号」，都不是借样，
+照第 5.3 节先问她的平台和号。拿不准是不是借样：问店主。
+
+1. 先凑齐（缺哪样问店主，一次问完）：借给谁（工作室 / 艺人的称呼）、谁要借的（老板，在哪儿说的、哪天）、借去做什么、**哪天前寄回**
+   （老板没说就请店主问老板，你不替他定）、每一顶的编码（老板发的图照第 5.2 节 `match` / `sheet` 对过图，店主说「对」的；老板 / 店主亲口给的编码可以不带图）、
+   收件人 / 手机 / 省市区 / 地址（照老板转来的原话抄，手机号照写〈手机N〉，第 5.3 节）、快递（默认中通 ZTO；老板说顺丰才写顺丰的代码）。
+2. `template loan` 看单子的样子，在 `寄样单\` 写一个文件（比如 `寄样单/1204-借样-XX工作室.json`）。
+3. `preview 寄样单/<文件名>.json --loan`。把预览**原样**给店主看：借给谁、谁要的、哪天前寄回、每一顶、收件、聚水潭认的快递（顺丰有好几种，念给他核对）、
+   对图单路径、「聚水潭里的线下达人：已有 / 执行时新建」。
+4. 店主说「建」：照预览最后那条 `create 寄样单/<文件名>.json --loan --yes-i-read-this <指纹>` 原样跑（电脑会弹框）。和第 5.4 节一样等它出结果。
+5. 建好以后**不审核**：告诉店主单子停在「待审核」，老板 / 店主说审核才在聚水潭「寄样管理」点「审核通过」；待审核时还能在页面上「编辑」换快递。
+   把输出里「借样登记」那一行原样给店主（他转给老板），也照抄进 `记录\借样.md`，跟进寄回用。
+6. 单子里有 `loan` 却没加 `--loan`、加了 `--loan` 单子里却没有 `loan`：工具都不建，照它说的改。结果不确定：同第 5.4 节第 6 条（`settle`）。
+
 ## 6. 工具出错的时候
 
 - 停下，不重试。把出错那一行原样贴给店主。
@@ -320,6 +348,8 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
   - 「机器人还没有「大脑试运行」的记录」：机器人的 `PRM_PLAN` 没开或者机器人还没更新，告诉店主就行；「大脑的规矩…还没有」：照 `rules\` 来。
   - 「机器人还没有「资料卡」的记录」：机器人的 `PRM_ACCOUNT_CARD` 没开或者机器人还没更新，告诉店主就行（第 5.11 节第 5 条）。
   - 「看图认款没做成」（没有帽子图库、图库出错、超时）：请店主找装电脑的人；这之前请店主自己认款，你不按标题、名字去找编码。
+  - 「对图单没做成：hat_match.py …」：后面写着是哪一种（退出码几、什么都没印、印的不是 JSON、JSON 里少了什么、说的文件不在…）和它最后说的几行。
+    整行原样给店主，请他转给装电脑的人（这一行就是他们要的），不重试；这之前请店主自己对着图认。
     「超时了」：图多就分几次 `match`（只再试一次）。
   - 「…不认」「…不切」（找不到这张图、不在工作目录里、不是图片）：路径照 `chat` 印的或 `图片/` 里的文件名改对再跑。
   - 「腾讯文档的 token 没放好」「腾讯文档不认这个 token」：请店主找装电脑的人（安装.md「在线表」那一步）；这之前照第 5.6 节第 5 条把每一格列出来给他自己填。
@@ -329,7 +359,7 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
 
 ## 7. 规矩（先看对应的那一份再干活）
 
-- `rules\寄样.md`：寄样单要什么、寄几顶、快递、7 天、不拆单、不建线下单
+- `rules\寄样.md`：寄样单要什么、寄几顶、快递、7 天、不拆单、不建线下单；借样（老板要借给造型工作室 / 明星的线下单，`--loan`）
 - `rules\对图.md`：每一顶按图对（`match`、`cut`、`sheet`），绝不按名字、标题
 - `rules\填表.md`：机构提报表、直播机制问卷的标准答案，在线表怎么写（`doc`）
 - `rules\口令和专属链接.md`：佣金、口令、专属链接、价格底线

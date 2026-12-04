@@ -68,11 +68,16 @@ import os
 import re
 import secrets
 import sqlite3
+import struct
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 import types
 import unicodedata
 import urllib.parse
+import zlib
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -142,6 +147,7 @@ SPEC_FOLDER = "寄样单"
 ATTEMPTS_MAX = 20                         # ledger keys of one order tried (a definite failure frees the next)
 SAMPLE, RETURN = "jst.sample_order", "jst.return_order"
 WRITABLE = (SAMPLE, RETURN)               # what ``create`` makes; every other action is previewed only
+LOAN = "jst.loan_order"                   # the tool's own kind: a 线下 借样单 (preview / create --loan), never the bot's
 TASK_LIVE = ("open", "preparing", "ready", "waiting_admin", "waiting_creator", "executing")   # (src/prm/tasks.py LIVE)
 SHOP_NAMES = {"dy": "抖店", "xhs": "小红书店", "tb": "淘宝"}
 PLATFORM_NAMES = {"dy": "抖音", "xhs": "小红书", "DY": "抖音", "XHS": "小红书", "KS": "快手", "WXSPH": "视频号"}
@@ -278,11 +284,22 @@ def when(at) -> str:
         return ""
 
 
+def shown_phone(phone: str) -> str:
+    """A receiver's phone as the screen shows it: 139****1111; another number (a 借样单's may be 香港 / 澳门 / 台湾's)
+    its first three and last four characters; a placeholder (〈手机1〉) as it is."""
+    phone = str(phone or "")
+    if re.fullmatch(r"1\d{10}", phone):
+        return pii.masked_value(pii.PHONE, phone)
+    if pii.TOKEN.fullmatch(phone) or len(phone) < 8:
+        return phone
+    return phone[:3] + "****" + phone[-4:]
+
+
 def masked_receiver(receiver: dict) -> str:
     """A receiver as 聚水潭's own preview shows one: the name's first character, the phone masked, the region, the first
     six characters of the street address and its length."""
     phone = str(receiver.get("phone") or "")
-    shown = pii.masked_value(pii.PHONE, phone) if re.fullmatch(r"1\d{10}", phone) else phone
+    shown = shown_phone(phone)
     name = str(receiver.get("name") or "")
     address = str(receiver.get("address") or "")
     region = " ".join(str(receiver.get(k) or "") for k in ("province", "city", "district") if receiver.get(k))
@@ -583,6 +600,10 @@ def cmd_doctor(env: dict, args) -> int:
                                                         else f"能用（{opts['hat_index']}）"))
     say("切图（cut）：" + ("能用（跑助手的 Python 有 Pillow）" if has_pillow()
                           else "用不了：跑助手的 Python 没有 Pillow（装电脑的人在这个 Python 里装上 pillow）"))
+    if not args.offline:                                 # (a real sheet run: it loads the index's models, ~10–30 s)
+        line, failed = sheet_trial(env)
+        say(line)
+        ok = ok and not failed
     db, why = bot_db_open(env)
     if db is None:
         say(f"机器人的数据库：{why}（建不了单：不知道机器人有没有在给同一位达人建单）")
@@ -973,17 +994,166 @@ def her_none(env: dict, wants: list, found: dict, days: int, json_out: bool) -> 
     return 1
 
 
+# ── her-orders --still-out: which of her pieces are still out (2026-12-04) ────────────────────────────────────────────
+# The 退样 recipe (rules/退样.md step 3) asked the window to work out by hand, per order, what was sent, what came back
+# and what is still out.  ``--still-out`` does it: her orders (every one, ``her_orders``) × her 退样单 among 聚水潭's
+# newest (`jst returns`, one read: the warehouse's 退回的商品 of each, by item code) × the pieces the owner said back this
+# time and not yet in the warehouse (``--back <code>``, once a piece).  A code in several of her orders is counted back
+# into the OLDEST first (said so).  A 退样单 still 退回中 with nothing scanned shows its 备注 (what it says is coming).
+
+STILL_OUT_SHOWN = 30                         # items of one order listed as still out, at most
+
+
+def her_return_rows(env: dict, wants: list, entries: list) -> tuple:
+    """``(rows | None, why)``: her 退样单 among 聚水潭's newest (`jst returns`, read only): a row with a 抖音号 / 小红书号
+    by it (one given, or one on her orders as 聚水潭 has it: never another creator of the same nickname); a row without
+    one (a 线下 creator's: a 借样单's) by its nickname (given, or on her orders)."""
+    names = {str(w).strip().casefold() for w in wants}
+    for entry in entries:
+        daren = entry.get("daren") or {}
+        names |= {str(v).strip().casefold() for v in (daren.get("platform_no"), daren.get("nickname")) if v}
+    names.discard("")
+    try:
+        reads_left(env)
+        data = locked(env, lambda: jst_read(env, [], command="returns"))
+    except Refused as e:
+        return None, str(e)
+    rows = []
+    for row in data["rows"]:
+        if not isinstance(row, dict):
+            continue
+        account = str(row.get("platformNo") or "").strip().casefold()
+        if (account in names) if account else (str(row.get("daren") or "").strip().casefold() in names):
+            rows.append(row)
+            hide(row.get("platformNo"))
+    return rows, ""
+
+
+def still_out(entries: list, returns: list, back: list) -> dict:
+    """Her pieces still out: every order of hers that went out (``draft_context.SENT_STATES``), oldest first, each item's
+    pieces sent less the ones the warehouse got back (her 退样单's items, by code) less the ones said back this time
+    (``back``: codes, once a piece).  ``{"orders": [{"entry", "out", "items": [{"item", "sent", "got", "back", "left"}]}],
+    "left", "got_extra", "back_extra", "shared"}``."""
+    got: dict = {}
+    for row in returns:
+        for item in row.get("items") or []:
+            code = str((item or {}).get("itemCode") or "").strip().upper() if isinstance(item, dict) else ""
+            count = item.get("count") if isinstance(item, dict) else None
+            if code:
+                got[code] = got.get(code, 0) + (count if isinstance(count, int) and not isinstance(count, bool)
+                                                and count > 0 else 1)
+    now: dict = {}
+    for code in back:
+        now[code] = now.get(code, 0) + 1
+    left_got, left_now, orders, holders = dict(got), dict(now), [], {}
+    for entry in sorted(entries, key=lambda e: e.get("applied_at") or 0):
+        went = entry.get("status") in draft_context.SENT_STATES
+        items = []
+        for item in entry.get("items") or []:
+            code = str(item.get("code") or "").upper()
+            sent = item.get("sent") if isinstance(item.get("sent"), int) else item.get("count")
+            sent = sent if went and isinstance(sent, int) and sent > 0 else 0
+            g = min(sent, left_got.get(code, 0)) if code else 0
+            b = min(sent - g, left_now.get(code, 0)) if code else 0
+            if code:
+                left_got[code] = left_got.get(code, 0) - g
+                left_now[code] = left_now.get(code, 0) - b
+                if sent:
+                    holders[code] = holders.get(code, 0) + 1
+            items.append({"item": item, "sent": sent, "got": g, "back": b, "left": sent - g - b})
+        orders.append({"entry": entry, "out": went, "items": items})
+    shared = sorted(c for c, n in holders.items() if n > 1 and (got.get(c) or now.get(c)))
+    return {"orders": orders[::-1], "left": sum(i["left"] for o in orders for i in o["items"]),
+            "got_extra": {c: n for c, n in left_got.items() if n > 0},
+            "back_extra": {c: n for c, n in left_now.items() if n > 0}, "shared": shared}
+
+
+def still_out_lines(result: dict, returns: Optional[list], why: str) -> list:
+    """``still_out`` in the shop's words: an order a block (sent, got back, back now, still out, each piece still out),
+    the total, her 退样单 that are still on their way, what could not be put on an order."""
+    lines = ["还没退回的（她的每一张单 × 聚水潭退样管理里她的退样单（仓库收到的）× 这次店主认过寄回的 --back）："]
+    if why:
+        lines.append(f"  （她的退样单没读成：{why}；下面只减了 --back 写的，仓库以前收到的没算进去）")
+    holding = 0
+    for o in result["orders"]:
+        entry = o["entry"]
+        head = f"  {entry.get('order_no')} · {_day(entry.get('applied_at')) or '?'} 申请"
+        if not o["out"]:
+            status = entry.get("status") or ""
+            lines.append(f"{head} · {draft_context.STATUS_WORDS.get(status) or status or '状态不明'}：还没寄出（不算）")
+            continue
+        sent = sum(i["sent"] for i in o["items"])
+        got = sum(i["got"] for i in o["items"])
+        back = sum(i["back"] for i in o["items"])
+        left = [i for i in o["items"] if i["left"] > 0]
+        parts = [f"寄出 {sent} 顶"] + ([f"仓库收到 {got}"] if got else []) + ([f"这次寄回 {back}"] if back else [])
+        if not left:
+            lines.append(f"{head} · " + "，".join(parts) + "：都退回了")
+            continue
+        holding += 1
+        count = sum(i["left"] for i in left)
+        lines.append(f"{head} · " + "，".join(parts) + (f"，还没退回 {count} 顶：" if got or back else "：一顶都还没退回："))
+        for i in left[:STILL_OUT_SHOWN]:
+            item = i["item"]
+            name = f"「{item['title']}」" if item.get("title") else ""
+            lines.append(f"    第 {item.get('n', '?')} 顶 {item.get('code') or '（没有编码）'}{name} "
+                         f"{item.get('colour') or ''}" + (f" × {i['left']}" if i["left"] > 1 else ""))
+        if len(left) > STILL_OUT_SHOWN:
+            lines.append(f"    ……还有 {len(left) - STILL_OUT_SHOWN} 行")
+    lines.append(f"  一共还没退回 {result['left']} 顶" + (f"（在 {holding} 张单里）。" if holding else "。"))
+    for row in returns or []:
+        if not [i for i in row.get("items") or [] if isinstance(i, dict)]:
+            note = " ".join(str(row.get("comments") or "").split())[:120]
+            status = str(row.get("status") or "")
+            lines.append(f"  她的退样单 {row.get('orderNo') or '?'}：{platforms.RETURN_STATES.get(status, status or '状态不知道')}，"
+                         "仓库还没收到（退回的商品还没显示，上面没算它）" + (f"；备注「{note}」" if note else ""))
+    for code in result["shared"]:
+        lines.append(f"  （{code} 在她几张单里都有：退回的先算在早的那张）")
+    if result["got_extra"]:
+        lines.append("  （仓库收到了、可她的单里没有（或者已经算满了）的编码："
+                     + "、".join(f"{c}×{n}" for c, n in sorted(result["got_extra"].items()))
+                     + "：她更早的单这次没读到，或者不是她的货，请店主看）")
+    if result["back_extra"]:
+        lines.append("  （--back 写了、可她寄出的单里没有（或者已经算满了）："
+                     + "、".join(f"{c}×{n}" for c, n in sorted(result["back_extra"].items())) + "：核对编码）")
+    lines.append("  （聚水潭退样管理只读最近 250 张退样单；店主还没说「对」的那几顶不要写进 --back）")
+    return lines
+
+
 def cmd_her_orders(env: dict, args) -> int:
-    """Every sample order of hers (read only): the company's list read page after page (``her_orders``)."""
+    """Every sample order of hers (read only): the company's list read page after page (``her_orders``); with
+    ``--still-out`` her 退样单 too and what is still out (``still_out``)."""
     wants = her_wants(args.creator)
+    back = []
+    for value in args.back or []:
+        code = str(value or "").strip().upper()
+        if not _CODE.match(code):
+            raise Refused(f"--back「{value}」要写编码（这次寄回、店主认过的一顶，一顶写一次）")
+        back.append(code)
+    if back and not args.still_out:
+        raise Refused("--back 要和 --still-out 一起用")
     days = max(1, min(HER_DAYS_MAX, args.days))
     pages = max(1, min(HER_PAGES_MAX, args.pages))
     found = her_orders(env, wants, days, pages, time.time())
     entries = her_entries(found["rows"], code_names(env["catalog"]))
+    returns, why, result = None, "", None
+    if args.still_out and entries:
+        returns, why = her_return_rows(env, wants, entries)
+        result = still_out(entries, returns or [], back)
     if args.json:
-        show_json({"orders": entries, "count": len(entries), "pages": found["pages"], "seen": found["seen"],
-                   "oldest": found["oldest"], "complete": found["complete"], "stop": found["stop"],
-                   "close": sorted(found["close"])})
+        out = {"orders": entries, "count": len(entries), "pages": found["pages"], "seen": found["seen"],
+               "oldest": found["oldest"], "complete": found["complete"], "stop": found["stop"],
+               "close": sorted(found["close"])}
+        if result is not None:
+            out["still_out"] = {"left": result["left"], "returns_why": why, "shared": result["shared"],
+                                "got_extra": result["got_extra"], "back_extra": result["back_extra"],
+                                "orders": [{"order_no": o["entry"].get("order_no"), "out": o["out"],
+                                            "items": [{"n": i["item"].get("n"), "code": i["item"].get("code"),
+                                                       "sent": i["sent"], "got": i["got"], "back": i["back"],
+                                                       "left": i["left"]} for i in o["items"]]}
+                                           for o in result["orders"]],
+                                "returns": [r.get("orderNo") for r in returns or []]}
+        show_json(out)
         return 0 if entries else 1
     if not entries:
         return her_none(env, wants, found, days, args.json)
@@ -994,8 +1164,13 @@ def cmd_her_orders(env: dict, args) -> int:
         say(*her_order_lines(entry))
     if not found["complete"]:
         say(f"（{found['stop']}）")
+    if result is not None:
+        say("", *still_out_lines(result, returns, why))
+        if not found["complete"]:
+            say("  （她更早的单这次没读到：上面「还没退回」只算了读到的这几张）")
+        return 0
     say("（她寄回来的帽子要和每一张单比，不只是最新那张：return-match <她的图…> --creator <她的号>；"
-        "以前退回过什么：returns --creator <她的号>）")
+        "以前退回过什么、还剩哪几顶没回：her-orders --creator <她的号> --still-out）")
     return 0
 
 
@@ -1927,41 +2102,351 @@ def sheets_dir(env: dict, make: bool = True) -> Path:
     return path
 
 
-def make_sheet(env: dict, pairs: list) -> tuple:
+# ── the hat index's runs (sheet, match): what came back, and every way a zero exit can still be a failure ─────────────
+# The real case 2026-12-04 on the PC: `sheet` of six ordinary pictures and their codes said only 「对图单没做成：
+# hat_match.py 出错（退出码 0）」; the same pictures and codes made a sheet on the Mac.  That one line folded every failure
+# together.  Now:
+#  - the child runs with PYTHONUTF8=1 / PYTHONIOENCODING=utf-8 (``HAT_ENV``: this tool's own ``-X utf8`` never reaches
+#    its children, and a child Python on a Chinese Windows writes its pipe in GBK unless told; the worker sets these for
+#    its whole process, oscompat.utf8_environment, so its own sheets never met this);
+#  - what it printed is read as bytes and decoded UTF-8 (a BOM dropped), else GBK (``decoded``);
+#  - the JSON document is found among lines printed before or after it (``json_found``: a library's warning on stdout);
+#  - the --out folder is absolute (a relative ``sheets_dir`` was resolved by the child against the hat index's folder, its
+#    cwd, and by this tool against the work folder) and a sheet path that does not open is looked for in the run's own
+#    new --out folder (``located``: a path mangled on the way, or relative);
+#  - every case left says which one it is, with the sizes and the last lines of stderr, user folders and phone numbers
+#    masked (``hat_problem``).
+# doctor runs one real sheet of a generated grey picture (``sheet_trial``) and says ok or the case.
+
+HAT_ENV = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+STDERR_LINES = 3                          # stderr's last lines said with a failure
+STDERR_LINE_CHARS = 160
+STDOUT_HEAD_CHARS = 80                    # what stdout began with, said when it was not JSON
+SHEET_FILES = "sheet-*.jpg"               # what hat_match.py sheet writes into --out (its ``save``)
+TRIAL_PREFIX = "助手自检"                  # doctor's grey picture's folder (图片/助手自检-<time>/), removed after the run
+TRIAL_PICTURE = "自检 灰图.png"            # (Chinese and a space in its name: as a real picture's path may have)
+_USER_DIR = re.compile(r"(?i)((?:[a-z]:)?[\\/]+(?:users|home)[\\/]+)[^\\/\s\"'<>|:]+")
+
+
+def decoded(data: bytes) -> tuple:
+    """``(text, encoding)`` of what a child printed: UTF-8 (a BOM dropped), else GBK (gb18030: a Windows console's
+    code page 936), else UTF-8 with what does not decode replaced (encoding "?")."""
+    if not data:
+        return "", ""
+    try:
+        return data.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("gb18030"), "gbk"
+    except UnicodeDecodeError:
+        return data.decode("utf-8", "replace"), "?"
+
+
+class HatRun:
+    """One run of hat_match.py: its exit, what it printed (bytes counted, text decoded), how it ended."""
+
+    def __init__(self, argv: list, exit_code: Optional[int], out: bytes, err: bytes, seconds: float, *,
+                 timeout: float = 0.0, stopped: str = "", error: str = ""):
+        self.argv, self.exit_code, self.seconds, self.timeout = argv, exit_code, seconds, timeout
+        self.stopped, self.error = stopped, error
+        self.out_bytes, self.err_bytes = len(out or b""), len(err or b"")
+        self.stdout, self.out_encoding = decoded(out or b"")
+        self.stderr, _ = decoded(err or b"")
+
+
+def run_hat(argv: list, cwd, *, timeout: float, env: Optional[dict]) -> HatRun:
+    """``argv`` (no shell: a path with spaces or Chinese is one argument) to its end, as ``platforms.run_cli`` runs a
+    command (its own process group, stopped at ``timeout`` the same way, ``platforms._stop``), what it printed kept as
+    bytes (``HatRun`` decodes them: run_cli's text is UTF-8 with the rest replaced, GBK lost for good)."""
+    started = time.monotonic()
+    try:
+        proc = subprocess.Popen([str(a) for a in argv], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, **platforms.oscompat.new_group())
+    except OSError as e:
+        return HatRun(argv, None, b"", b"", 0.0, timeout=timeout, error=f"启动不了：{masked_line(str(e), 200)}")
+    proc.webot_own_group = True
+    with platforms._RUNNING_LOCK:
+        platforms._RUNNING.add(proc)
+    chunks = {"out": b"", "err": b""}
+
+    def read(name, stream):
+        chunks[name] = stream.read()
+
+    readers = [threading.Thread(target=read, args=("out", proc.stdout), daemon=True),
+               threading.Thread(target=read, args=("err", proc.stderr), daemon=True)]
+    for t in readers:
+        t.start()
+    stopped = ""
+    try:
+        try:
+            proc.wait(timeout=max(0.05, float(timeout)))
+        except subprocess.TimeoutExpired:
+            stopped = "timeout"
+            platforms._stop(proc)
+        except BaseException:                            # (Ctrl+C: never left running)
+            platforms._stop(proc)
+            raise
+    finally:
+        with platforms._RUNNING_LOCK:
+            platforms._RUNNING.discard(proc)
+    for t in readers:
+        t.join(timeout=getattr(platforms, "STOP_GRACE_SEC", 20))
+    return HatRun(argv, proc.returncode, chunks["out"], chunks["err"], round(time.monotonic() - started, 1),
+                  timeout=timeout, stopped=stopped)
+
+
+def json_found(text: str, keys: tuple) -> tuple:
+    """``(document | None, around)``: the JSON object a tool printed, whole; else the last line of it that is one with
+    one of ``keys`` (hat_match.py prints its document on one line; a library may print a warning before or after it);
+    else one starting at any ``{`` (a document over several lines, glued to text).  ``around``: what else it printed
+    ("" when nothing)."""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return None, ""
+    try:
+        whole = json.loads(stripped)
+        if isinstance(whole, dict):
+            return whole, ""
+    except ValueError:
+        pass
+    lines = [line.strip() for line in stripped.splitlines() if line.strip()]
+    for line in reversed(lines):
+        if line.startswith("{"):
+            try:
+                doc = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(doc, dict) and any(k in doc for k in keys):
+                return doc, f"JSON 前后还印了 {len(lines) - 1} 行别的"
+    decoder = json.JSONDecoder()
+    for n, m in enumerate(re.finditer(r"\{", stripped)):
+        if n >= 200:
+            break
+        try:
+            doc, _ = decoder.raw_decode(stripped, m.start())
+        except ValueError:
+            continue
+        if isinstance(doc, dict) and any(k in doc for k in keys):
+            return doc, "JSON 前后还印了别的字"
+    return None, ""
+
+
+def masked_line(text: str, limit: int = STDERR_LINE_CHARS) -> str:
+    """One line of a child's output as the screen may show it: one line, user folders (C:\\Users\\<name>,
+    /Users/<name>) as <用户>, phone and ID numbers and labelled WeChat ids masked (before it is clipped: never half a
+    number), control characters out, clipped to ``limit``."""
+    row = " ".join(str(text or "").split())
+    row = _USER_DIR.sub(lambda m: m.group(1) + "<用户>", row)
+    row = re.sub(r"[\x00-\x1f\x7f]", "", contact.mask_contacts(pii.mask_numbers(row)))
+    return row if len(row) <= limit else row[:limit] + "…"
+
+
+def masked_tail(text: str, count: int = STDERR_LINES) -> str:
+    """The last ``count`` lines of a child's stderr (``masked_line`` each), joined by 「｜」."""
+    rows = [line for line in str(text or "").splitlines() if line.strip()]
+    return " ｜ ".join(masked_line(row) for row in rows[-count:])
+
+
+def _said(run: HatRun) -> str:
+    """「；stderr（N 字节）最后几行：…」 of a run, "" when it wrote nothing there."""
+    tail = masked_tail(run.stderr)
+    return f"；stderr（{run.err_bytes} 字节）最后几行：{tail}" if tail else ""
+
+
+def hat_problem(run: HatRun, who: str, doc) -> str:
+    """Why a run of the hat index gave nothing usable, the case named ("" when its exit and document are fine): it did
+    not start, it timed out, an exit code, an exit 0 that printed nothing, that printed no JSON (its size, encoding and
+    first characters), or a document that says an error.  ``who``: 「hat_match.py」 or 「帽子图库」."""
+    if run.error:
+        return f"{who}起不来（{run.error}）"
+    if run.stopped == "timeout":
+        return ""                                         # (the callers say a timeout in their own words)
+    said = (f"，说「{' '.join(str(doc['error']).split())[:160]}」" if isinstance(doc, dict) and doc.get("error") else "")
+    if run.exit_code != 0:
+        return f"{who}出错（退出码 {run.exit_code}）{said}{_said(run)}"
+    if not run.stdout.strip():
+        return f"{who}退出码 0，可什么都没印（stdout 是空的{_said(run)}）"
+    if doc is None:
+        head = masked_line(run.stdout.strip()[:STDOUT_HEAD_CHARS * 4], STDOUT_HEAD_CHARS)
+        coded = {"gbk": "，是 GBK 编码", "?": "，编码认不出"}.get(run.out_encoding, "")
+        return f"{who}退出码 0，可印出来的不是 JSON（stdout {run.out_bytes} 字节{coded}，开头是「{head}」{_said(run)}）"
+    if said:
+        return f"{who}退出码 0{said}{_said(run)}"
+    return ""
+
+
+def located(given, out: Path, cwd: Path) -> tuple:
+    """``(path | None, how)`` of the sheet a run says it wrote: its path as given (relative: the child's cwd's), else
+    the newest sheet-*.jpg in the run's own new --out folder (``how`` says so: the path given did not open)."""
+    text = str(given or "").strip()
+    if text:
+        path = Path(text)
+        path = path if path.is_absolute() else Path(cwd) / path
+        try:
+            if path.is_file():
+                return path, ""
+        except (OSError, ValueError):
+            pass
+    try:
+        found = sorted(Path(out).glob(SHEET_FILES), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        found = []
+    if found:
+        return found[-1], ("hat_match.py 给的路径打不开" + ("（里面有解不开的字：输出的编码不对）" if "\ufffd" in text else "")
+                           + "，用的是它写在这次文件夹里的那张")
+    return None, ""
+
+
+def new_sheet_folder(env: dict) -> Path:
+    """A new <sheets_dir>/<time>/ for one sheet run, absolute (``OSError`` when it cannot be made)."""
+    root = Path(os.path.abspath(str(sheets_dir(env))))
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out, n = root / stamp, 1
+    while out.exists():
+        n += 1
+        out = root / f"{stamp}-{n}"
+    out.mkdir(parents=True)
+    return out
+
+
+def _remove_folder(folder: Path) -> None:
+    """A folder this tool made for one run, with the files in it (never one with a folder inside)."""
+    try:
+        for inner in folder.glob("*"):
+            if inner.is_file():
+                inner.unlink()
+        folder.rmdir()
+    except OSError:
+        pass
+
+
+def sheet_run(env: dict, pairs: list, *, trial: bool = False) -> tuple:
     """``hat_match.py sheet <her picture>=<code> … --json --out <sheets>/<time>`` (the bot's own sheet: her picture,
     the shop's model photos of that hat, the colour's own photo; 「！要再看」 on a row that does not look right), under
-    the platform CLI lock (it may ask 聚水潭 for a SKU photo).  ``(path | None, rows, problem)``."""
-    if draft_context is None:
-        return None, [], "worker 的 draft_context 模块没加载"
+    the platform CLI lock (it may ask 聚水潭 for a SKU photo; counted as a read).  ``trial`` (doctor's): HAT_NO_JST=1
+    (hat_match.py asks 聚水潭 nothing), not counted.  ``(path | None, rows, problem, notes)``: ``notes`` what was got
+    round on the way (a GBK answer, lines around the JSON, a path that did not open)."""
+    if draft_context is None or platforms is None:
+        return None, [], "worker 的 draft_context 模块没加载", []
     opts = draft_context.options(env["settings"])
     problem = draft_context.tool_problem(opts)
     if problem:
-        return None, [], problem
+        return None, [], problem, []
     missing = [str(p) for p, _ in pairs if not Path(p).is_file()]
     if missing:
-        return None, [], "这几张图找不到：" + "、".join(missing)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    out = sheets_dir(env) / stamp
-    n = 1
-    while out.exists():
-        n += 1
-        out = sheets_dir(env) / f"{stamp}-{n}"
-    out.mkdir(parents=True)
+        return None, [], "这几张图找不到：" + "、".join(missing), []
+    try:
+        out = new_sheet_folder(env)
+    except OSError as e:
+        return None, [], f"放对图单的文件夹建不了（{sheets_dir(env, make=False)}：{type(e).__name__}）", []
     argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "sheet",
             *(f"{Path(p).resolve()}={code}" for p, code in pairs), "--json", "--out", str(out)]
     cfg = env["cfg"]
-    tool_env = draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None)
+    tool_env = {**draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None), **HAT_ENV,
+                **({"HAT_NO_JST": "1"} if trial else {})}
+    timeout = float(opts["sheet_timeout_sec"])
     try:
-        run = locked(env, lambda: platforms.run_cli(argv, opts["hat_index"], timeout=float(opts["sheet_timeout_sec"]),
-                                                    env=tool_env, interruptible=True))
+        run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
     except Refused as e:
-        return None, [], str(e)
-    data = platforms.parse_json(run.stdout)
-    rows = data.get("rows") if isinstance(data, dict) and isinstance(data.get("rows"), list) else None
-    path = Path(str(data.get("sheet") or "")) if isinstance(data, dict) and data.get("sheet") else None
-    if run.exit_code != 0 or rows is None or path is None or not path.is_file():
-        return None, [], "超时" if run.stopped == "timeout" else f"hat_match.py 出错（退出码 {run.exit_code}）"
-    return path, [r if isinstance(r, dict) else {} for r in rows], ""
+        _remove_folder(out)
+        return None, [], str(e), []
+    if not trial:
+        note_read()
+    path, rows, problem, notes = sheet_answer(run, len(pairs), out, Path(opts["hat_index"]))
+    if problem:
+        _remove_folder(out)
+    return path, rows, problem, notes
+
+
+def sheet_answer(run: HatRun, wanted: int, out: Path, cwd: Path) -> tuple:
+    """``(path | None, rows, problem, notes)`` of one sheet run (``sheet_run``): every case a zero exit can still fail
+    by is its own ``problem``."""
+    if run.stopped == "timeout":
+        return None, [], f"超时（hat_match.py 跑了 {int(run.timeout)} 秒还没完，停下了）", []
+    doc, around = json_found(run.stdout, ("rows", "sheet", "error"))
+    problem = hat_problem(run, "hat_match.py ", doc)
+    if problem:
+        return None, [], problem, []
+    rows = doc.get("rows")
+    if not isinstance(rows, list):
+        keys = "、".join(str(k) for k in list(doc)[:8]) or "什么都没有"
+        return None, [], f"hat_match.py 退出码 0，可它的 JSON 里没有 rows（有：{keys}）{_said(run)}", []
+    if len(rows) != wanted:
+        return None, [], f"hat_match.py 给了 {len(rows)} 行，要的是 {wanted} 行（一张图配一个编码一行）{_said(run)}", []
+    path, how = located(doc.get("sheet"), out, cwd)
+    if path is None:
+        given = str(doc.get("sheet") or "").strip()
+        if not given:
+            return None, [], (f"hat_match.py 退出码 0，可它的 JSON 里没有 sheet（对图单的路径），这次的文件夹 "
+                              f"{masked_line(str(out))} 里也没有对图单{_said(run)}"), []
+        mangled = "；路径里有解不开的字（输出的编码不对）" if "\ufffd" in given else ""
+        return None, [], (f"hat_match.py 说对图单在「{masked_line(given)}」，这台电脑上没有这个文件，这次的文件夹 "
+                          f"{masked_line(str(out))} 里也没有{mangled}{_said(run)}"), []
+    notes = [n for n in ({"gbk": "hat_match.py 的输出是 GBK 编码，按 GBK 读了"}.get(run.out_encoding, ""), around and
+                         f"hat_match.py {around}，挑出了 JSON", how) if n]
+    return path, [r if isinstance(r, dict) else {} for r in rows], "", notes
+
+
+def make_sheet(env: dict, pairs: list) -> tuple:
+    """``sheet_run`` as the commands use it: ``(path | None, rows, problem)``."""
+    path, rows, problem, _ = sheet_run(env, pairs)
+    return path, rows, problem
+
+
+def grey_png(size: int = 64, level: int = 200) -> bytes:
+    """A small grey PNG, standard library only (doctor's sheet trial: no Pillow needed in this Python)."""
+    raw = b"".join(b"\x00" + bytes([level]) * (size * 3) for _ in range(size))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def trial_code(catalog: Optional[dict]) -> str:
+    """A code of the catalogue for doctor's sheet trial (its first 抖店 one, else 小红书's)."""
+    codes = draft_context.catalog_codes(catalog) if draft_context is not None and catalog is not None else {}
+    return next(iter(codes), "")
+
+
+def sheet_trial(env: dict) -> tuple:
+    """doctor's line on the comparison sheet: one real `hat_match.py sheet` of a generated grey picture and a code of
+    the catalogue (HAT_NO_JST=1: 聚水潭 is asked nothing), in the folders a real one uses (the work folder's 图片/ when
+    run from it, the picture's name with Chinese and a space; ``sheets_dir``), the way ``sheet`` runs it; 「能做」 and
+    what was got round, or the exact case it failed by.  Its picture and its sheet are removed afterwards.
+    ``(line, failed)``."""
+    head = "对图单试跑（一张灰图）："
+    if draft_context is None or platforms is None:
+        return head + "没跑（worker 的模块没加载）", False
+    if draft_context.tool_problem(draft_context.options(env["settings"])):
+        return head + "没跑（帽子图库用不了，见上面那一行）", False
+    code = trial_code(env["catalog"])
+    if not code:
+        return head + "没跑（商品目录里没有带编码的商品）", False
+    here = Path.cwd()
+    root = here / WORK_PICTURES if (here / WORK_PICTURES).is_dir() else scratch()
+    folder = root / f"{TRIAL_PREFIX}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    picture = folder / TRIAL_PICTURE
+    try:
+        folder.mkdir(parents=True)
+        picture.write_bytes(grey_png())
+    except OSError as e:
+        _remove_folder(folder)
+        return head + f"灰图写不了（{type(e).__name__}）", True
+    started = time.monotonic()
+    try:
+        path, _, problem, notes = sheet_run(env, [(str(picture), code)], trial=True)
+    finally:
+        _remove_folder(folder)
+    sheets = Path(os.path.abspath(str(sheets_dir(env, make=False))))
+    if path is not None and Path(path).parent.parent == sheets and _STAMP.match(Path(path).parent.name):
+        _remove_folder(Path(path).parent)                 # (the run's own new folder only)
+    if problem:
+        return head + f"没做成（编码 {code}）：{problem}", True
+    return (head + f"能做（编码 {code}，{time.monotonic() - started:.0f} 秒）"
+            + (f"；路上绕过了：{'；'.join(notes)}" if notes else "")), False
 
 
 def sheet_lines(path, rows: list, pairs: list, problem: str) -> list:
@@ -2111,23 +2596,26 @@ def run_match(env: dict, opts: dict, pictures: list, out: Path, top: int = MATCH
     argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "match", *(str(p) for p in pictures),
             "--top", str(top), "--no-stock", "--json", "--out", str(out)]
     cfg = env["cfg"]
-    tool_env = draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None)
+    tool_env = {**draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None), **HAT_ENV}
     timeout = min(float(MATCH_TIMEOUT_MAX),
                   float(opts["match_timeout_sec"]) * math.ceil(len(pictures) / MATCH_PER_TIMEOUT))
-    runner = getattr(platforms.run_cli, "_assistant_real", platforms.run_cli)
-    try:
-        run = locked(env, lambda: runner(argv, opts["hat_index"], timeout=timeout, env=tool_env, interruptible=True))
+    try:                                         # (run_hat: what it printed as bytes, ``HAT_ENV``: as sheet's)
+        run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
     except Refused as e:
         return None, str(e)
-    data = platforms.parse_json(run.stdout)
-    photos = data.get("photos") if isinstance(data, dict) and isinstance(data.get("photos"), list) else None
-    if run.exit_code == 0 and photos is not None and len(photos) == len(pictures):
-        return photos, ""
     if run.stopped == "timeout":
         return None, f"帽子图库超时了（{int(timeout)} 秒）：图多就分几次认"
-    if getattr(run, "error", None):
-        return None, f"帽子图库起不来（{run.error}）"
-    return None, f"帽子图库出错（退出码 {run.exit_code}）"
+    doc, _ = json_found(run.stdout, ("photos", "error"))
+    problem = hat_problem(run, "帽子图库", doc)
+    if problem:
+        return None, problem
+    photos = doc.get("photos")
+    if not isinstance(photos, list):
+        keys = "、".join(str(k) for k in list(doc)[:8]) or "什么都没有"
+        return None, f"帽子图库退出码 0，可它的 JSON 里没有 photos（有：{keys}）{_said(run)}"
+    if len(photos) != len(pictures):
+        return None, f"帽子图库给了 {len(photos)} 张图的结果，要的是 {len(pictures)} 张{_said(run)}"
+    return photos, ""
 
 
 def match_candidates(hats: list, opts: dict) -> list:
@@ -2506,7 +2994,7 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
 def phone_origin(phone: str) -> str:
     """The preview's line on where the receiver's phone came from (read it out to the owner): the chats it was seen in
     (``Numbers``), or that no chat read showed it."""
-    shown = pii.masked_value(pii.PHONE, phone) if re.fullmatch(r"1\d{10}", phone) else phone
+    shown = shown_phone(phone)
     token, entry = Numbers.read().find(phone)
     if entry is None:
         return f"手机 {shown}：不是从读聊天来的（单子里直接写的号码）"
@@ -2543,7 +3031,9 @@ def action_of(spec: dict, env: dict) -> tuple:
             action = platforms.check_action(spec, catalog=env["catalog"] if kind not in platforms.NO_CATALOG_ACTIONS
                                             else None, limits=env["cfg"].get("limits"))
         except platforms.ActionError as e:
-            raise Refused(f"单子不对：{e}") from None
+            # (a name where her 抖音号 / 小红书号 goes: a 线下 order's, a 借样单's: no 退样单 through here)
+            named = kind == RETURN and re.search(r"[^\x00-\x7f]", str(spec.get("creator_platform_id") or ""))
+            raise Refused(f"单子不对：{e}" + (f"。{LOAN_NO_RETURN}" if named else "")) from None
         hide(*[action.get(k) for k in ("creator_platform_id", "creator_douyin_id")])
         rows = []
     left = sorted({m.group(0) for m in pii.TOKEN.finditer(json.dumps(action, ensure_ascii=False))})
@@ -2697,7 +3187,8 @@ def bot_checks(env: dict, kind: str, ids: list, now: float) -> tuple:
 
 
 def label(kind: str) -> str:
-    return {SAMPLE: "寄样单", RETURN: "退样单"}.get(kind, platforms.label(kind) if platforms is not None else kind)
+    return {SAMPLE: "寄样单", RETURN: "退样单", LOAN: "借样单"}.get(kind, platforms.label(kind) if platforms is not None
+                                                                  else kind)
 
 
 # ── commands: plans (the 「大脑」's record in the bot's database, read only; plan contracts v1 and v2) ─────────────────
@@ -3667,6 +4158,10 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
         raise Refused("平台模块没加载（src/prm/platforms.py）")
     spec = read_spec(args.spec)
     note_spec(args.spec)
+    if "loan" in spec or getattr(args, "loan", False):   # (a 借样单: its own path, both halves or neither)
+        if again:
+            raise Refused(LOAN_NO_AGAIN)
+        return loan_preview(env, args, spec)
     kind, action, rows = action_of(spec, env)
     if again and kind != SAMPLE:
         raise Refused("preview-again 只给寄样单用（她 7 天内已经有寄样单、要再寄一张时）")
@@ -3678,6 +4173,9 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     context = {**worker.invite_context(env["settings"], None), **({"audit": True} if kind == SAMPLE else {})}
     pairs = [(r["photo"], r["code"]) for r in rows if r.get("photo")]
     block = locked(env, lambda: platforms.preview(shown, cfg, catalog=env["catalog"], context=context))
+    wider = ""
+    if kind == RETURN and return_not_ours(block):        # (her orders all older, or another sub-account's: 2026-12-04)
+        block, wider = return_wider(env, shown, context, block, now)
     also = found_ids(block)
     every = sorted({*ids, *also})
     ready = block.get("verdict") == "ready"
@@ -3718,6 +4216,7 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     command = "create-again" if again else "create"
     if args.json:
         show_json({"kind": kind, "mode": mode, "verdict": block.get("verdict"), "problems": block.get("problems"),
+                   **({"wider": wider} if wider else {}),
                    "facts": [f for s in block.get("steps") or [] for f in s.get("facts") or []] + block.get("facts", []),
                    "blocks": blocks, "recent": [item["line"] for item in recent], "bot_db": why, "jst_recent": jst_why,
                    "sheet": str(sheet[0]) if sheet[0] else None,
@@ -3727,6 +4226,8 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     if again:
         say("这是她的第二张寄样单：她 7 天内已经有的单在下面列着，老板 / 店主要明说再寄一张。", "")
     say(*what_lines(kind, action, rows, env["catalog"], cfg))
+    if wider:
+        say("", wider)
     say("", f"聚水潭 / 平台说：{platforms.VERDICTS.get(block.get('verdict'), block.get('verdict'))}")
     for step in block.get("steps") or []:
         for fact in step.get("facts") or []:
@@ -3766,6 +4267,53 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     return 0
 
 
+# ── a 退样单's preview that reads further back (2026-12-04) ────────────────────────────────────────────────────────
+# The bot's 退样单 preview (``platforms._preview_return``) finds her nickname and platform in 聚水潭 by her number among
+# OUR sub-account's newest sample orders (`samples --mine`, 3 pages).  When none of hers is there (all older, or made by
+# another sub-account: the colleague's), it stops: 「…请运营在聚水潭「退样管理」页面手动建」.  The assistant already
+# reads the company's whole list for her (``her_orders``): it does, and previews again with her rows from it (her
+# nickname, platform and number as 聚水潭 has them, the waybills of our orders to her); everything else of the bot's
+# preview is as it is (a 线下 creator is refused there, a waybill of ours to her too), and so is the approval it gives
+# (``platforms.execute`` runs ``return-create`` with that plan).
+
+RETURN_NOT_OURS = "我们子账号最新的寄样单"     # (the bot's words when her number is not among our newest orders)
+
+
+def return_not_ours(block: dict) -> bool:
+    return block.get("verdict") != "ready" and any(RETURN_NOT_OURS in str(p) for p in block.get("problems") or [])
+
+
+def return_wider(env: dict, shown: dict, context: dict, block: dict, now: float) -> tuple:
+    """``(block, said)``: the 退样单 previewed again with her orders read from the company's list (``her_orders`` by her
+    number, HER_DAYS_MAX back), in place of our sub-account's newest (``platforms._mine_rows`` for this one preview
+    only); ``said`` says how far it read.  None of hers there either, or the list could not be read: the bot's block
+    as it was, ``said`` says so."""
+    account = str(shown.get("creator_platform_id") or "")
+    try:
+        found = her_orders(env, [account], HER_DAYS_MAX, HER_PAGES, now)
+    except Refused as e:
+        return block, f"她的单不在我们子账号最近的寄样单里；全公司的单没读成（{e}）"
+    rows = [r for r in found["rows"] if same_account(_her_daren(r)[1], account)]
+    if not rows:
+        return block, (f"她的单不在我们子账号最近的寄样单里；全公司的单也往前读了（{her_reach(found, HER_DAYS_MAX)}），"
+                       "还是没有这个号的单：先核对她的抖音号 / 小红书号")
+    real = platforms._mine_rows
+
+    def wide(cfg, run_one, step):
+        time.sleep(GAP_SEC)
+        step["command"] = f"jst samples（全公司的单，助手往前读了 {found['pages']} 页、{found['seen']} 张）"
+        step["exit_code"], step["seconds"] = 0, 0.0
+        return list(rows)
+
+    platforms._mine_rows = wide
+    try:
+        block = locked(env, lambda: platforms.preview(shown, env["cfg"], catalog=env["catalog"], context=context))
+    finally:
+        platforms._mine_rows = real
+    return block, (f"她的单不在我们子账号最近的寄样单里：助手往前读了全公司的单（{found['pages']} 页、{found['seen']} 张），"
+                   f"按她的号找到 {len(rows)} 张，照它们认出她在聚水潭里是谁")
+
+
 # ── commands: create, create-again ───────────────────────────────────────────────────────────────────────────────
 
 LOCK_BUSY_CREATE = ("机器人那边正在用平台（worker 在跑平台命令）：什么都没建。过一分钟照原样再跑这一条 create，"
@@ -3777,6 +4325,10 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
         raise Refused("平台模块没加载（src/prm/platforms.py）")
     spec = read_spec(args.spec)
     note_spec(args.spec)
+    if "loan" in spec or getattr(args, "loan", False):   # (a 借样单: its own path, both halves or neither)
+        if again:
+            raise Refused(LOAN_NO_AGAIN)
+        return loan_create(env, args, spec)
     kind, action, rows = action_of(spec, env)
     if kind not in WRITABLE:
         raise Refused(f"{label(kind)}助手只能预览，不能建：请在机器人那边办")
@@ -3918,25 +4470,503 @@ def cmd_settle(env: dict, args) -> int:
         raise Refused(f"编号 {ref} 不是结果不确定的那种（{ {'made': '已经记着建好了', 'not_done': '已经记着没建'}.get(entry['state'], entry['state']) }）：不用再记")
     if args.what == "made":
         number_ = str(args.order_no or "").strip().upper()
-        if not (_ORDER.match(number_) if entry.get("kind") == SAMPLE else re.fullmatch(r"[0-9A-Z-]{4,40}", number_)):
-            raise Refused("建了的话要写聚水潭的单号（寄样单 YP 开头）：settle <编号> made <单号>")
-        if entry.get("kind") == SAMPLE:
+        orders = (SAMPLE, LOAN)                          # (a 借样单 is a sample order too: YP…)
+        if not (_ORDER.match(number_) if entry.get("kind") in orders else re.fullmatch(r"[0-9A-Z-]{4,40}", number_)):
+            raise Refused("建了的话要写聚水潭的单号（寄样单、借样单 YP 开头）：settle <编号> made <单号>")
+        if entry.get("kind") in orders:
             reads_left(env)
             data = locked(env, lambda: jst_read(env, [f"--order-no={number_}", "--page-size=50"]))
             rows = [r for r in data["rows"] if isinstance(r, dict) and str(r.get("orderNo") or "").upper() == number_]
             if not rows:
                 raise Refused(f"聚水潭这次没给 {number_}：单号对吗？什么都没记")
             daren = (platforms.mine_sample_info(rows[0]) or {}).get("daren") or {}
-            if id_hash(daren.get("platform_no")) not in set(entry.get("ids") or []):
-                raise Refused(f"{number_} 不是她的单（聚水潭里那张单的达人号对不上）：什么都没记")
+            # (a 借样单's creator is the 线下 one, by its name: it has no 抖音号 / 小红书号)
+            whose = daren.get("nickname") if entry.get("kind") == LOAN else daren.get("platform_no")
+            if id_hash(whose) not in set(entry.get("ids") or []):
+                raise Refused(f"{number_} 不是借给这一位的单（聚水潭里那张单的线下达人的名字对不上）：什么都没记"
+                              if entry.get("kind") == LOAN else
+                              f"{number_} 不是她的单（聚水潭里那张单的达人号对不上）：什么都没记")
         remember({"at": time.time(), "key": key, "kind": entry.get("kind"), "ids": entry.get("ids") or [],
                   "settled": "made", "order_no": number_})
-        say(f"记下了：编号 {ref} 建好了，单号 {number_}（7 天内算她的一张寄样单）。")
+        say(f"记下了：编号 {ref} 建好了，单号 {number_}" + ("。" if entry.get("kind") == LOAN
+                                                     else "（7 天内算她的一张寄样单）。"))
     else:
         remember({"at": time.time(), "key": key, "kind": entry.get("kind"), "ids": entry.get("ids") or [],
                   "settled": "not_made"})
         say(f"记下了：编号 {ref} 没建成。要建可以重新预览。")
     return 0
+
+
+# ── 借样单: preview --loan, create --loan (a 线下 sample order lent to a styling studio / a celebrity, 2026-12-04) ──────
+# The real case 2026-12-04: the boss asked in his private chat for an order for a celebrity's styling studio (hats lent
+# for a TV production: the receiver's name, phone and address, six pictures of the hats, 「建个单，顺丰空运」, back by a
+# date).  The window could not: ``preview`` refuses every order without a platform account (the standing rule: no
+# offline order for a creator; her platform + id first, never inferred) and that stays as it is.  The one exception the
+# owner allows is a loan to a styling studio or a celebrity when the boss's own words ask for it: its own path, never the
+# creator's.  The order file says ``loan`` (lent to whom, who asked, for what, back by when) AND the command says
+# ``--loan`` (the window's statement that the boss asked for exactly this); either one alone is refused.  The order is
+# 聚水潭's 线下 one, as the order was made by hand that day: ``jst sample-create`` with ``daren: {platform: "OFFLINE",
+# name}`` (the CLI uses the 自建达人 · 线下 of that name, or makes one), the warehouse's goods by their codes (``{platform:
+# "ERP", sku, qty}``: no shop), the receiver given (a 〈手机N〉 of a chat read as for a creator's order), the courier given
+# or ZTO.  The CLI's order file is 0600 in a temp file, removed after the run; the preview goes without the phone (the
+# CLI takes none then) and nothing prints it whole.  A hat with a picture gets the same sheet as a creator's order (no
+# sheet: no fingerprint).  The create runs once (the ledger, the tool's record, ``settle``: as ``create``) and is NOT
+# audited: it stays 待审核 until the owner says so (the courier can still be changed then); it prints a line to copy for
+# the return follow-up (order number, pieces, back by).  Its 退样单 cannot be made here (`jst return-create` takes
+# platform creators only): said so.
+
+LOAN_KEYS = {"loan", "hats", "receiver", "logistics", "from_chat"}
+LOAN_FIELDS = {"studio": "借给谁（造型工作室 / 艺人的称呼：聚水潭里线下达人的名字）", "asked_by": "谁要借的（老板，在哪儿说的）",
+               "for": "借去做什么", "return_by": "哪天前寄回（YYYY-MM-DD）"}
+LOAN_OPTIONS = {"same_name_ok": "聚水潭里已经有同名的平台达人，确认还是新建这位线下达人",
+                "repeat_ok": "这位线下达人借过同样的货，确认还要借"}
+LOAN_COURIER = "ZTO"                      # (the shop's rule: 中通 unless the boss / owner says another)
+LOAN_NAME_MAX = 30                        # (the CLI's daren.name)
+LOAN_TEXT_MAX = 120
+LOAN_DAYS_MAX = 366                       # back by a day within a year
+LOAN_STEP = "聚水潭 · 建借样单（线下达人，仓库的货）"
+_LOAN_COURIER = re.compile(r"^[A-Z0-9_.-]{1,30}$")
+LOAN_NEEDS_FLAG = ("这是借样单（单子里有 loan）：线下单只给老板亲口要借给造型工作室 / 明星的那种（rules/寄样.md「借样」）。"
+                   "老板说了的话，预览和建都要加 --loan")
+LOAN_NEEDS_SPEC = ("--loan 只给借样单用：单子里要写 loan（借给谁、谁要借的、借去做什么、哪天前寄回；样子看 template loan）。"
+                   "给达人的寄样单不加 --loan，也从不建成线下单：她没有平台号就问店主")
+LOAN_NO_AGAIN = "借样单没有「再寄一张」：每一批是一张新的借样单，照 rules/寄样.md「借样」用 preview <单子> --loan"
+LOAN_NO_RETURN = ("借样（线下）单寄回来时，退样单在这里建不了（聚水潭的退样单命令只给抖音、小红书这些平台的达人建）："
+                  "请店主在聚水潭「退样管理」页面手建；寄回了哪几顶、还有哪几顶没回：her-orders --creator <借给的名字> --still-out")
+
+
+def loan_gate(spec: dict, flag: bool) -> None:
+    """The two halves of a loan go together: ``loan`` in the order file and ``--loan`` on the command."""
+    if "loan" in spec and not flag:
+        raise Refused(LOAN_NEEDS_FLAG)
+    if flag and "loan" not in spec:
+        raise Refused(LOAN_NEEDS_SPEC)
+
+
+def _loan_text(value, what: str, limit: int) -> str:
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    if not text:
+        raise Refused(f"loan 里要写 {what}")
+    if re.search(r"[\x00-\x1f\x7f]", text) or len(text) > limit:
+        raise Refused(f"{what} 写一行、最多 {limit} 个字")
+    return text
+
+
+def loan_day(value, now: float) -> str:
+    """``return_by``: a day (YYYY-MM-DD) from today to LOAN_DAYS_MAX days on."""
+    text = str(value or "").strip() if isinstance(value, str) else ""
+    try:
+        day = time.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        raise Refused("return_by 写哪天前寄回：YYYY-MM-DD（比如 2026-12-31）；老板没说哪天，先问他") from None
+    at = time.mktime(day)
+    today = time.mktime(time.strptime(time.strftime("%Y-%m-%d", time.localtime(now)), "%Y-%m-%d"))
+    if at < today:
+        raise Refused(f"寄回的日子 {text} 已经过了：问老板寄回的日子")
+    if at > today + LOAN_DAYS_MAX * 86400:
+        raise Refused(f"寄回的日子 {text} 在一年以后：写对了吗？问老板")
+    return time.strftime("%Y-%m-%d", day)
+
+
+def loan_hats(hats, env: dict) -> list:
+    """The loan's hats: each a code (``{"code", "photo"?, "qty"?}`` or the code alone), one line each, the warehouse's
+    goods by that code (``_CODE``; the catalogue's name when it has it, said when it has not: 聚水潭 finds the code in
+    the warehouse); a code twice, a count past the limits (config.json's ``platforms``: max_sample_qty, max_sample_skus):
+    ``Refused``.  Never a hat by its name."""
+    if not isinstance(hats, list) or not hats:
+        raise Refused("hats 要列出借哪几顶：每顶写它的编码（对过图的，或者老板 / 店主亲口给的）")
+    limits = {**platforms.DEFAULT_LIMITS, **(env["cfg"].get("limits") or {})}
+    qty_max = max(1, min(99, int(limits.get("max_sample_qty") or 1)))
+    names = code_names(env["catalog"])
+    rows, seen = [], set()
+    for hat in hats:
+        hat = {"code": hat} if isinstance(hat, str) else hat
+        if not isinstance(hat, dict) or set(hat) - {"code", "photo", "qty"}:
+            raise Refused("hats 的每一顶写成编码，或者 {\"code\": 编码, \"photo\": 老板发的那张图}（还可以有 qty）")
+        code = str(hat.get("code") or "").strip().upper()
+        if not _CODE.match(code):
+            raise Refused(f"「{hat.get('code')}」不像聚水潭的编码")
+        if code in seen:
+            raise Refused(f"编码 {code} 写了两次：一顶借几件写 qty")
+        seen.add(code)
+        qty = hat.get("qty", 1)
+        if isinstance(qty, bool) or not isinstance(qty, int) or not 1 <= qty <= qty_max:
+            raise Refused(f"编码 {code} 的件数（qty）要是 1–{qty_max} 的整数")
+        title, sku_name = names.get(code, ("", ""))
+        rows.append({"code": code, "qty": qty, "photo": str(hat.get("photo") or "").strip(), "title": title,
+                     "sku_name": sku_name, "known": code in names})
+    cap = max(1, min(50, int(limits.get("max_sample_skus") or 1)))
+    if len(rows) > cap:
+        raise Refused(f"一张借样单最多 {cap} 个编码（这次 {len(rows)} 个）：分成几张")
+    return rows
+
+
+def loan_action(spec: dict, env: dict, now: float) -> tuple:
+    """``(action, rows)``: the loan as the tool keeps it (what is hashed into its fingerprint and ledger key, and what the
+    CLI's order is made of): lent to whom (``studio``), who asked, for what, back by when, the two confirmations, the
+    warehouse's goods, the receiver with the real phone, the courier (ZTO when not written)."""
+    extra = sorted(set(spec) - LOAN_KEYS)
+    if extra:
+        raise Refused("借样单里不认识这些项：" + "、".join(extra) + "（照 template loan 写）")
+    loan = spec.get("loan")
+    if not isinstance(loan, dict):
+        raise Refused("loan 要写成 {\"studio\", \"asked_by\", \"for\", \"return_by\"}（template loan）")
+    unknown = sorted(set(loan) - set(LOAN_FIELDS) - set(LOAN_OPTIONS))
+    if unknown:
+        raise Refused("loan 里不认识这些项：" + "、".join(unknown) + "（照 template loan 写）")
+    studio = _loan_text(loan.get("studio"), "studio（" + LOAN_FIELDS["studio"] + "）", LOAN_NAME_MAX)
+    if len(studio) < 2:
+        raise Refused("studio 至少两个字（聚水潭里线下达人的名字）")
+    asked = _loan_text(loan.get("asked_by"), "asked_by（" + LOAN_FIELDS["asked_by"] + "）", LOAN_TEXT_MAX)
+    purpose = _loan_text(loan.get("for"), "for（" + LOAN_FIELDS["for"] + "）", LOAN_TEXT_MAX)
+    back = loan_day(loan.get("return_by"), now)
+    for key, what in LOAN_OPTIONS.items():
+        if key in loan and not isinstance(loan[key], bool):
+            raise Refused(f"loan 的 {key}（{what}）只能是 true 或 false")
+    receiver = chat_numbers(spec, receiver_of(spec.get("receiver")))
+    phone = re.sub(r"[\s-]", "", str(receiver.get("phone") or ""))
+    if not (re.fullmatch(r"(?:\+?86)?1[3-9]\d{9}", phone) or re.fullmatch(r"\+?(?:852|853)\d{8}|\+?8860?9\d{8}", phone)):
+        raise Refused("receiver 的 phone 要是 11 位手机号（香港、澳门、台湾的写 +852 / +853 / +886 加号码），或者读聊天给的〈手机N〉")
+    receiver["phone"] = re.sub(r"^\+?86(?=1\d{10}$)", "", phone)
+    rows = loan_hats(spec.get("hats"), env)
+    courier = str(spec.get("logistics") or "").strip().upper() or LOAN_COURIER
+    if not _LOAN_COURIER.match(courier):
+        raise Refused("logistics 写快递代码（ZTO、SF 这样的，聚水潭的代码）；没写就是中通 ZTO")
+    action = {"action": LOAN, "studio": studio, "asked_by": asked, "for": purpose, "return_by": back,
+              "same_name_ok": loan.get("same_name_ok") is True, "repeat_ok": loan.get("repeat_ok") is True,
+              "goods": [{"platform": "ERP", "sku": r["code"], "qty": r["qty"]} for r in rows],
+              "receiver": receiver, "logistics": courier}
+    left = sorted({m.group(0) for m in pii.TOKEN.finditer(json.dumps(action, ensure_ascii=False))})
+    if left:
+        raise Refused(f"借样单里还有换不回号码的占位符 {'、'.join(left)}：只有收件的 phone 能写读聊天给的〈手机N〉")
+    return action, rows
+
+
+def loan_order(action: dict, *, execute: bool) -> dict:
+    """The CLI's order file of a loan (``jst sample-create --spec``): its 线下 creator by name, the warehouse's goods,
+    the receiver (the phone only when it is executed: the preview goes without it), the courier."""
+    r = action["receiver"]
+    daren = {"platform": "OFFLINE", "name": action["studio"], **({"allowSameName": True} if action["same_name_ok"] else {})}
+    order = {"daren": daren, "logistics": action["logistics"],
+             "receiver": {"name": r["name"], "phone": r["phone"] if execute else None, "state": r["province"],
+                          "city": r["city"], "district": r.get("district") or "", "address": r["address"]},
+             "goods": [dict(g) for g in action["goods"]]}
+    if action["repeat_ok"]:
+        order["allowRepeat"] = True
+    return order
+
+
+def loan_cli(env: dict, action: dict, *, execute: bool):
+    """One `jst sample-create --spec=<a 0600 temp file> [--expect-uid] [--execute]` of the loan (the file removed
+    right after, however it ended), as ``platforms.run_cli`` (counted as a read)."""
+    cfg = env["cfg"]
+    fd, path = tempfile.mkstemp(prefix="webot-loan-", suffix=".json")      # (0600: the receiver's phone at execute)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(loan_order(action, execute=execute), f, ensure_ascii=False)
+        who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
+        argv = [cfg["node"], platforms.CLI_FILES["jst"], "sample-create", f"--spec={path}", *who,
+                *(["--execute"] if execute else [])]
+        return platforms.run_cli(argv, cfg["dirs"]["jst"],
+                                 timeout=cfg.get("execute_timeout_sec" if execute else "preview_timeout_sec", 300),
+                                 env=platforms.cli_env(cfg), interruptible=not execute)
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def loan_read(run) -> tuple:
+    """``(verdict, data, problems)`` of a loan's preview run: ready (PREVIEW), blocked (the CLI's reasons), the login
+    words of 76 / 77 / 79, the CLI refusing the order (2: its line), or an error."""
+    data = platforms.parse_json(run.stdout)
+    data = data if isinstance(data, dict) else None
+    if run.error:
+        return "error", data, [f"聚水潭命令行起不来（{run.error}）"]
+    if run.stopped:
+        return "error", data, ["聚水潭命令超时了：过一会儿再预览"]
+    if run.exit_code in (76, 77, 79):
+        return {77: "login", 76: "wall", 79: "wrong_account"}[run.exit_code], data, [EXIT_WORDS[run.exit_code]]
+    if run.exit_code == 2:
+        line = re.sub(r"^\[[A-Z_]+\]\s*", "", platforms._stderr_line(run.stderr))
+        return "invalid", data, [f"聚水潭的命令不收这张单：{line or '参数不对'}"]
+    if data is not None and data.get("outcome") == "PREVIEW" and run.exit_code == 0:
+        return "ready", data, []
+    if data is not None and data.get("outcome") == "FAILED":
+        return "blocked", data, [" ".join(str(b).split())[:300] for b in data.get("blocked") or [data.get("note") or
+                                                                                              "命令说不能建"]]
+    return "error", data, [platforms._exit_problem(run) if run.exit_code else "预览没有给出结果"]
+
+
+def loan_facts(data: Optional[dict], action: dict) -> list:
+    """What the operator sees of the CLI's answer (its receiver comes masked; no stock, ever: the warehouse's 可用库存 and
+    the notes on it are left out, the shop's rule)."""
+    if not isinstance(data, dict):
+        return []
+    out = []
+    d = data.get("daren") if isinstance(data.get("daren"), dict) else None
+    if d:
+        out.append("聚水潭里的线下达人：" + (f"已有「{d.get('nickName') or action['studio']}」，用这一位" if d.get("inLibrary")
+                                         else f"还没有「{action['studio']}」：执行时新建（自建达人 · 线下，和页面一样只导入、没有跟进人）"))
+    r = data.get("receiver") if isinstance(data.get("receiver"), dict) else None
+    if r:
+        out.append(f"收件（聚水潭预览的样子）：{r.get('name') or ''} {r.get('region') or ''} {r.get('address') or ''}"
+                   + (f"（{r['source']}）" if r.get("source") else ""))
+    lg = data.get("logistics") if isinstance(data.get("logistics"), dict) else None
+    if lg:
+        out.append(f"快递：{lg.get('name') or '?'}（{lg.get('code') or action['logistics']}）")
+    for g in data.get("goods") or []:
+        if not isinstance(g, dict):
+            continue
+        for k in g.get("skus") or []:
+            if isinstance(k, dict):
+                spec_ = k.get("properties") or " ".join(str(x) for x in (k.get("colour"), k.get("spec")) if x)
+                out.append(f"仓库的货：{k.get('itemCode') or '?'} {spec_ or ''} × {k.get('qty')}「{g.get('title') or ''}」")
+    if isinstance(data.get("repeat"), list) and data["repeat"]:
+        hits = [str(h.get("orderNo") or h.get("productId")) for h in data["repeat"] if isinstance(h, dict)]
+        out.append("借过同样的货：" + "、".join(hits))
+    if data.get("willDo"):
+        out.append("执行时会做：" + "、".join(map(str, data["willDo"])))
+    for note in data.get("notes") or []:
+        if "库存" not in str(note) and "stock" not in str(note).lower():
+            out.append(f"说明：{note}")
+    return out
+
+
+def loan_lines(action: dict, rows: list) -> list:
+    """What the loan makes, in the shop's words (the receiver masked as 聚水潭's preview, the phone's origin)."""
+    lines = ["要建的借样单（线下单：不挂平台账号；仓库的货，不挂店铺）：",
+             f"  借给：「{action['studio']}」",
+             f"  谁要借的：{action['asked_by']}",
+             f"  借去做什么：{action['for']}",
+             f"  哪天前寄回：{action['return_by']}",
+             f"  帽子 {sum(r['qty'] for r in rows)} 件："]
+    for n, row in enumerate(rows, 1):
+        name = f" {row['sku_name']}「{row['title'][:40]}」" if row["known"] else "（商品目录里没有这个编码：聚水潭按编码找仓库的货）"
+        lines.append(f"    {n}. {row['code']}{name} × {row['qty']}")
+    lines.append(f"  收件：{masked_receiver(action['receiver'])}")
+    lines.append(f"  {phone_origin(str(action['receiver'].get('phone') or ''))}")
+    lines.append(f"  快递：{action['logistics']}" + ("（没写就是中通）" if action["logistics"] == LOAN_COURIER else "（单子里写的）"))
+    lines.append("  建好以后：不审核，单子停在「待审核」（老板 / 店主说审核才在聚水潭点「审核通过」；待审核时还能改快递）")
+    return lines
+
+
+def loan_copy_line(action: dict, rows: list, made: str, courier: str) -> str:
+    """The line to copy for the return follow-up (记录\\, the boss): order number, lent to, pieces, courier, back by."""
+    pieces = sum(r["qty"] for r in rows)
+    codes = "、".join(f"{r['code']}×{r['qty']}" for r in rows)
+    return (f"借样 {made} · 借给「{action['studio']}」 · {pieces} 件（{codes}） · 快递 {courier} · "
+            f"{time.strftime('%m-%d')} 建、待审核 · {action['return_by']} 前寄回 · {action['asked_by']}：{action['for']}")
+
+
+def loan_preview(env: dict, args, spec: dict) -> int:
+    """``preview <单子> --loan``: the CLI's own preview (read only, no phone), the sheet of the hats with a picture, the
+    tool's record (a create of this 线下 creator whose result is not known blocks until settled; the same order made
+    before), a fingerprint for ``create … --loan``."""
+    loan_gate(spec, bool(getattr(args, "loan", False)))
+    now = time.time()
+    action, rows = loan_action(spec, env, now)
+    cfg = env["cfg"]
+    if "jst" not in cfg.get("dirs", {}):
+        raise Refused("这台电脑没配聚水潭的命令行：" + (cfg.get("missing", {}).get("jst") or "config.json 的 platforms.jst"))
+    reads_left(env)
+    run = locked(env, lambda: loan_cli(env, action, execute=False))
+    verdict, data, problems = loan_read(run)
+    pairs = [(r["photo"], r["code"]) for r in rows if r["photo"]]
+    sheet = make_sheet(env, pairs) if pairs else (None, [], "")
+    ids = [action["studio"]]
+    blocks, recent = tool_checks(LOAN, ids, now)
+    if pairs and sheet[2]:                                # (the same gate as a creator's order: no sheet, no order)
+        blocks.append(f"对图单没做成（{sheet[2]}）：先把它弄好再预览；编码是老板 / 店主亲口给的，就把那几顶的 photo 去掉")
+    if verdict == "ready":
+        _, key_why = ledger_key(action, [])
+        if key_why:
+            blocks.append(key_why)
+    can_make = verdict == "ready" and not blocks
+    record = {"v": 2, "fp": "", "full": "", "at": now, "kind": LOAN, "mode": "loan", "spec_hash": digest(action),
+              "run": {"steps": ["create"]}, "verdict": verdict, "ids": [id_hash(i) for i in ids], "also_ids": [],
+              "again": [], "can_make": can_make}
+    full = digest({"spec_hash": record["spec_hash"], "verdict": verdict, "mode": "loan", "at": now})
+    record["fp"], record["full"] = full[:12], full
+    save_record(record)
+    facts = loan_facts(data, action)
+    if args.json:
+        show_json({"kind": LOAN, "mode": "loan", "verdict": verdict, "problems": problems, "facts": facts,
+                   "blocks": blocks, "recent": [item["line"] for item in recent],
+                   "sheet": str(sheet[0]) if sheet[0] else None, "fingerprint": record["fp"] if can_make else None})
+        return 0 if can_make else 1
+    say("借样单的预览（只读：什么都没建；线下单只给老板亲口要借给造型工作室 / 明星的那种）", "")
+    say(*loan_lines(action, rows))
+    say("", f"聚水潭说：{platforms.VERDICTS.get(verdict, verdict)}", *[f"  {f}" for f in facts],
+        *[f"  问题：{p}" for p in problems])
+    if pairs:
+        say("", *sheet_lines(sheet[0], sheet[1], pairs, sheet[2]))
+    missing = [r["code"] for r in rows if not r["photo"]]
+    if missing:
+        say("没有图对过的编码：" + "、".join(missing) + "（要么老板 / 店主亲口给的编码，要么先用 sheet 对过图；按名字认的不算）")
+    if recent:
+        say("", "以前借给这一位的（借样一批一批的，不挡这一张）：", *[f"  {item['line']}" for item in recent])
+    if blocks:
+        say("", "不能建：", *[f"  {b}" for b in blocks])
+    say("")
+    if not can_make:
+        say("现在不能建：先把上面说的问题处理了，再预览一次。")
+        return 1
+    minutes = int(number(env["mine"], "preview_minutes", PREVIEW_MINUTES, 5, 240))
+    say(f"指纹：{record['fp']}（{minutes} 分钟内、单子不改才有效）",
+        "要建：先把上面这些（借给谁、谁要借的、哪天前寄回、每一顶、收件、快递）给店主看，他说「建」以后再运行（电脑还会再问一次）：",
+        f"  python -X utf8 {Path(__file__).resolve().as_posix()} create {args.spec} --loan --yes-i-read-this {record['fp']}")
+    return 0
+
+
+def loan_execute(env: dict, action: dict, key: str) -> dict:
+    """The loan, approved: its ledger key taken (``platforms.claim``: a key taken before is never run again), one
+    `jst sample-create … --execute` (sent once, never again), its outcome as the bot reads a sample-create's
+    (``platforms._jst_outcome``: an order number, VERIFIED only when the CLI read it back), the ledger entry settled.
+    No audit (the owner audits it when he says so).  The record: ``platforms.record``'s shape (``written_state``)."""
+    ledger = Path(worker.platform_ledger())
+    out = platforms.record("NOT_RUN")
+    out["key"] = key
+    run_plan = {"steps": ["create"]}
+    try:
+        earlier = platforms.claim(ledger, key, {"key": key, "status": "started", "started_at": time.time(),
+                                                "action": platforms.ledger_action(action), "run": run_plan})
+    except (platforms.ActionError, OSError) as e:
+        out["problems"].append(f"没有执行：执行台账写不了（{e}）")
+        return out
+    if earlier is not None:
+        out["outcome"] = "ALREADY_RUN"
+        out["problems"].append("这张借样单已经执行过（或者执行到一半中断了），不会再执行；结果以聚水潭为准")
+        return out
+    try:
+        run = loan_cli(env, action, execute=True)
+        data = platforms.parse_json(run.stdout)
+        rec = platforms._step("create", LOAN_STEP, run, True)
+        out["steps"].append(rec)
+        rec["outcome"] = platforms._jst_outcome(run, data, rec)
+        out["outcome"] = rec["outcome"]
+        if isinstance(data, dict):
+            out["facts"] = [{"label": "借样单", "value": f} for f in loan_facts(data, action)]
+            if _ORDER.match(str(data.get("orderNo") or "")):
+                out["created"]["sample_order_no"] = str(data["orderNo"])
+        if out["outcome"] != "VERIFIED_SUCCESS":
+            number_ = out["created"].get("sample_order_no")
+            note = " ".join(str((data or {}).get("note") or "").split())[:300] if isinstance(data, dict) else ""
+            out["problems"] += [*rec["problems"][:3], *([f"聚水潭借样单 {number_}"] if number_ else []), *([note] if note else [])]
+    except Exception as e:                               # (a bug here: what the CLI did is not known)
+        out["outcome"] = "INDETERMINATE"
+        out["problems"].append(f"建的时候出错了（{type(e).__name__}）：先到聚水潭寄样管理核对")
+    finally:
+        out["finished_at"] = time.time()
+        try:
+            platforms.settle(ledger, key, {"key": key, "status": "done", "action": platforms.ledger_action(action),
+                                           "run": run_plan, "finished_at": out["finished_at"],
+                                           "record": {k: v for k, v in out.items() if k != "steps"}})
+        except Exception:                                # (the entry stays "started": never run again)
+            pass
+    return out
+
+
+def loan_create(env: dict, args, spec: dict) -> int:
+    """``create <单子> --loan --yes-i-read-this <指纹>``: the fingerprint of ``preview … --loan`` (that mode, in its
+    minutes, the order not changed, ready), every check again in the lock (the tool's record, the ledger), the one
+    write (``loan_execute``), the read-back, no audit; the line to copy for the return follow-up."""
+    loan_gate(spec, bool(getattr(args, "loan", False)))
+    now = time.time()
+    action, rows = loan_action(spec, env, now)
+    cfg = env["cfg"]
+    if "jst" not in cfg.get("dirs", {}):
+        raise Refused("这台电脑没配聚水潭的命令行：" + (cfg.get("missing", {}).get("jst") or "config.json 的 platforms.jst"))
+    fp = str(args.yes or "").strip().lower()
+    if not fp:
+        say(*loan_lines(action, rows))
+        raise Refused("没有 --yes-i-read-this <指纹>：先 preview <单子> --loan，给店主看过、他说「建」，再带上预览给的指纹")
+    if not _FP.match(fp):
+        raise Refused("指纹是预览最后给的那 12 个字母数字")
+    record = load_record(fp)
+    if record is None:
+        raise Refused("没有这个指纹的预览（指纹抄错了，或者是一天以前的）：重新预览")
+    if record.get("mode") != "loan":
+        raise Refused("这个指纹不是借样单的预览（preview … --loan）给的：照预览最后给的那条命令跑")
+    minutes = number(env["mine"], "preview_minutes", PREVIEW_MINUTES, 5, 240)
+    if now - float(record.get("at") or 0) > minutes * 60:
+        raise Refused(f"这份预览是 {when(record.get('at'))} 的，超过 {int(minutes)} 分钟了：重新预览再给店主看")
+    if record.get("kind") != LOAN or record.get("spec_hash") != digest(action):
+        raise Refused("单子在预览以后改过了（或者不是预览的那一份）：重新预览再给店主看")
+    if not record.get("can_make") or record.get("verdict") != "ready":
+        raise Refused("预览的时候就不能建：先处理预览说的问题，再预览一次")
+    ids = [action["studio"]]
+    say(*loan_lines(action, rows))
+    out: dict = {}
+
+    def work():
+        blocks, _ = tool_checks(LOAN, ids, now)          # (in the lock, right before the write: as ``create``)
+        if blocks:
+            raise Refused("不建：" + "；".join(blocks))
+        key, why = ledger_key(action, [])
+        if key is None:
+            raise Refused(why)
+        out["key"] = key
+        time.sleep(GAP_SEC)
+        say("", "开始建（只发一次，不重试）…")
+        _STATE["started"] = key[:8]
+        remember({"at": time.time(), "fp": fp, "key": key, "kind": LOAN, "ids": [id_hash(i) for i in ids],
+                  "again": False, "started": True})
+        out["record"] = loan_execute(env, action, key)
+
+    wait = number(env["mine"], "create_lock_wait_sec", CREATE_LOCK_WAIT_SEC, 1, 90)
+    locked(env, work, wait=wait, busy=LOCK_BUSY_CREATE)
+    record_out, key = out["record"], out["key"]
+    made = (record_out.get("created") or {}).get("sample_order_no") or ""
+    if made:                                             # (the read-back: a short hold of its own; never the outcome)
+        try:
+            time.sleep(GAP_SEC)
+            out["after"] = locked(env, lambda: platforms.sample_statuses(cfg, [made], gap=GAP_SEC), wait=wait)
+        except Exception as e:
+            out["after"] = {"stopped": {"message": type(e).__name__}}
+    try:
+        worker.save_platform_log({"id": f"assistant-loan-{fp}"}, record_out)
+    except Exception:                                    # (the write is done: its log changes nothing)
+        pass
+    outcome = record_out.get("outcome") or "UNKNOWN"
+    written = "made" if made or outcome in DONE else platforms.written_state(record_out)
+    written = {"verified": "made"}.get(written, written)
+    remember({"at": time.time(), "fp": fp, "key": key, "kind": LOAN, "ids": [id_hash(i) for i in ids], "again": False,
+              "outcome": outcome, "written": written, "order_no": made, "pieces": sum(r["qty"] for r in rows),
+              "return_by": action["return_by"]})
+    _STATE["started"] = None
+    say("", f"结果：{platforms.outcome_text(outcome)}（{outcome}）")
+    for problem in record_out.get("problems") or []:
+        say(f"  {problem}")
+    info = ((out.get("after") or {}).get("orders") or {}).get(made)
+    if made:
+        say(f"  借样单号：{made}（内部单号）")
+        say(f"  读回：聚水潭现在写着「{draft_context.STATUS_WORDS.get(info.get('status'), info.get('status'))}」" if info
+            else f"  读回：这次没读到（聚水潭调得太快会给空的），过一会儿 order {made} 再看")
+    if outcome == "ALREADY_RUN":
+        say("这张借样单已经建过一次了，不会再建。要看结果：order <单号>。")
+        return 1
+    if not made:
+        if written == "not_done":
+            say("聚水潭没有建（什么都没写）：把上面的原因告诉店主；问题解决了可以重新预览再建。")
+        else:
+            say(f"结果不确定：不要再建一张。请店主到聚水潭寄样管理看这一张建了没有；看过以后由他决定记下："
+                f"建了 → settle {key[:8]} made <YP单号>；没建 → settle {key[:8]} not-made")
+        return 1
+    courier = next((f["value"][3:] for f in record_out.get("facts") or [] if str(f.get("value", "")).startswith("快递：")),
+                   action["logistics"])
+    if outcome not in DONE:
+        say(f"借样单 {made} 已经建了，可聚水潭没核对完：不要再建一张，请店主到聚水潭寄样管理看一眼这张单。")
+    else:
+        say(f"建好了。借样单 {made} 没有审核：停在「待审核」，老板 / 店主说审核才审。")
+    say("  要发货：店主在聚水潭「寄样管理」找到这张单，点「审核通过」（审过仓库就发货）。",
+        "  要换快递（比如顺丰的另一种）：只能在「待审核」时改：在寄样管理里点这张单的「编辑」，换快递再保存；审核过的要先「转为待审核」。",
+        "借样登记（复制给老板、记进 记录\\，跟进寄回用）：",
+        f"  {loan_copy_line(action, rows, made, courier)}",
+        LOAN_NO_RETURN,
+        f"单子文件里有收件信息，{SPEC_KEEP_DAYS} 天后自动删掉，也可以现在删。")
+    return 0 if outcome in DONE else 1
 
 
 # ── commands: template ───────────────────────────────────────────────────────────────────────────────────────────
@@ -3949,6 +4979,13 @@ TEMPLATES = {
                "logistics": "ZTO"},
     "return": {"action": RETURN, "creator_platform_id": "她的抖音号或小红书号", "waybills": ["她寄回的运单号"],
                "comments": "寄回了哪几件（她说了才写）"},
+    "loan": {"loan": {"studio": "借给谁：造型工作室 / 艺人的称呼（聚水潭里线下达人的名字，30 字以内）",
+                      "asked_by": "老板（在哪儿说的：私聊，哪天）", "for": "借去做什么（比如某个拍摄的造型）",
+                      "return_by": "2026-12-31"},
+             "hats": [{"code": "A7260000000A-F", "photo": "图片/老板发的第1张图.jpg"}, "A7260000000B-F"],
+             "receiver": {"name": "收件人", "phone": "11 位手机号", "province": "广东省", "city": "广州市",
+                          "district": "天河区", "address": "街道门牌"},
+             "logistics": "ZTO"},
     "commission": {"action": "dy.designated_commission", "item_id": "抖店商品 ID", "creator_platform_id": "她的抖音 UID（数字）",
                    "commission_rate": 25},
     "link": {"action": "dy.channel_goods", "item_id": "抖店商品 ID", "creator_platform_id": "她的抖音 UID（数字）",
@@ -4186,6 +5223,10 @@ def parser() -> argparse.ArgumentParser:
                     help="她的抖音号 / 小红书号，或者完整的昵称（可以写两三次：号和昵称）")
     ho.add_argument("--days", type=int, default=HER_DAYS, help=f"往前看几天（最多 {HER_DAYS_MAX}）")
     ho.add_argument("--pages", type=int, default=HER_PAGES, help=f"最多读几页（一页 {MINE_PAGE} 张，最多 {HER_PAGES_MAX}）")
+    ho.add_argument("--still-out", action="store_true",
+                    help="再读她的退样单（聚水潭退样管理，一次读平台）：每张单还有哪几顶没退回")
+    ho.add_argument("--back", action="append", default=[], metavar="编码",
+                    help="这次寄回、店主认过、仓库还没收到的一顶（一顶写一次；和 --still-out 一起用）")
     ho.add_argument("--json", action="store_true")
     rm = add("return-match", "她寄回来的帽子的图 × 她的每一张寄样单：每张图像她哪一顶（只是候选）和对图单（只读）")
     rm.add_argument("pictures", nargs="+", metavar="图", help="工作目录里的图（一张图一顶帽子：几顶摆在一起的先 cut）")
@@ -4238,14 +5279,19 @@ def parser() -> argparse.ArgumentParser:
     ct.add_argument("picture", metavar="图")
     ct.add_argument("box", metavar="左,上,右,下", help="四个 0 到 1 的数：占图的宽、高的几分之几")
     ct.add_argument("--grid", default="1x1", metavar="列x行", help=f"把这一块平分成几格（各 1 到 {CUT_GRID_MAX}）")
+    loan_help = "借样单（线下单）：只有老板亲口要借给造型工作室 / 明星时，单子里写 loan 再加这个（rules/寄样.md「借样」）"
     for name, help_ in (("preview", "预览一份单子（只读）"), ("preview-again", "她 7 天内已经有寄样单、要再寄一张时的预览（只读）")):
         v = add(name, help_)
         v.add_argument("spec")
         v.add_argument("--json", action="store_true")
+        if name == "preview":
+            v.add_argument("--loan", action="store_true", help=loan_help)
     for name, help_ in (("create", "照预览过的单子建（会先问人）"), ("create-again", "照 preview-again 预览过的单子建她的第二张寄样单")):
         c = add(name, help_)
         c.add_argument("spec")
         c.add_argument("--yes-i-read-this", dest="yes", default="", metavar="指纹")
+        if name == "create":
+            c.add_argument("--loan", action="store_true", help=loan_help)
     st = add("settle", "结果不确定的那一次，店主到聚水潭看过以后记下建没建成（会先问人）")
     st.add_argument("ref", metavar="编号")
     st.add_argument("what", choices=("made", "not-made"))
