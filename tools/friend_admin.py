@@ -26,7 +26,8 @@ Usage:
     python tools/friend_admin.py --open-try "达人的聊天名" --what picture
 
     # 新群自动起名 (PRM_GROUP_AUTO_NAME), a try: opens the group with no name from the session list, its 「聊天信息」,
-    # clicks 「群聊名称」 and closes WITHOUT typing.  「list」: the groups with no name, numbered (no names printed).
+    # clicks 「群聊名称」 and closes WITHOUT typing.  「list」: the groups with no name, numbered (no names printed), the one
+    # active last first, with about where each is in the session list (pick one likely on its first screen).
     # The pictures of each step: data/name-try/<time>/ on this PC.
     python tools/friend_admin.py --name-try list
     python tools/friend_admin.py --name-try 1
@@ -152,6 +153,8 @@ def main() -> None:
 PICTURES_KEPT = 5                 # --group-try keeps the pictures of this many runs (data/group-try/<time>/)
 TRY_WAIT_SEC = 3.0                # --open-try: the viewer stays open this long
 TRY_GROUP_NAME = "试一下起名"     # --name-try: the name checked (never typed)
+FIRST_SCREEN_ROWS = 8             # --name-try list: the session list's first screen shows about this many chats
+SCROLL_REACH = 2                  # … and the try's scrolls reach about this many screens more (chat_chores, a guess)
 
 
 STATUS_URL = "http://127.0.0.1:7327/api/status"   # the bot's console (src/web/server.py)
@@ -236,14 +239,35 @@ def _open_try(backend, chat: str, what: str, out) -> dict | None:
 
 
 def _name_try(backend, which: str, out) -> dict | None:
-    """--name-try: ``list`` prints the groups with no name (numbered, the id's last 8 characters and how many are in
-    it); a number picks one of that list, else ``which`` is a group id."""
+    """--name-try: ``list`` prints the groups with no name, the one active last first (numbered, the id's last 8
+    characters, how many are in it, when it was active last, about where it is in the session list and whether it is
+    likely on its first screen: real PC 2026-12-04, the newest group with no name was further down); a number picks one
+    of that list, else ``which`` is a group id."""
     groups = [g for g in backend.recent_groups(limit=0) or [] if not g.get("name")]
+    groups.sort(key=lambda g: -(g.get("last_at") or 0))
     if which == "list":
-        out(f"{len(groups)} group(s) with no name, newest first:")
+        try:
+            chats = backend.recent_chats(limit=0) or []
+        except Exception:
+            chats = []
+        place = {c.get("chat"): n for n, c in enumerate(chats, 1)}
+        out(f"{len(groups)} group(s) with no name, the one active last first (the place: about, among the chats active "
+            f"later; pinned chats come on top of it):")
         for n, group in enumerate(groups, 1):
-            out(f"  {n}. …{group['chat'][-8:]} ({group.get('size') or '?'} members)")
-        return {"ok": True, "reason": "listed", "message": "run --name-try N with one of these numbers"}
+            at = group.get("last_at")
+            where = place.get(group["chat"])
+            if where is None:
+                reach = "its place in the session list not known"
+            elif where <= FIRST_SCREEN_ROWS:
+                reach = f"about row {where} of the session list: likely on its first screen"
+            elif where <= FIRST_SCREEN_ROWS * (1 + SCROLL_REACH):
+                reach = f"about row {where} of the session list: not on its first screen, the try scrolls down for it"
+            else:
+                reach = f"about row {where} of the session list: further down than the try scrolls"
+            out(f"  {n}. …{_tail(group['chat'])} ({group.get('size') or '?'} members, last active "
+                f"{time.strftime('%m-%d %H:%M', time.localtime(at)) if at else '?'}; {reach})")
+        return {"ok": True, "reason": "listed", "message": "run --name-try N with one of these numbers (best: one "
+                                                           "likely on the first screen)"}
     if which.isdigit():
         if not 1 <= int(which) <= len(groups):
             out("FAIL no such number: run --name-try list")
@@ -251,8 +275,13 @@ def _name_try(backend, which: str, out) -> dict | None:
         chat = groups[int(which) - 1]["chat"]
     else:
         chat = which
-    out(f"Trying to name group …{chat[-8:]} up to the 群聊名称 field; nothing is typed, nothing changed...")
+    out(f"Trying to name group …{_tail(chat)} up to the 群聊名称 field; nothing is typed, nothing changed...")
     return backend.name_group(chat, TRY_GROUP_NAME, dry_run=True)
+
+
+def _tail(chat: str) -> str:
+    """A group's id for the output: the last 8 characters of its number (not of 「@chatroom」, the same for all)."""
+    return str(chat or "").split("@")[0][-8:]
 
 
 def _pictures_folder(root: Path | None = None, now: float | None = None) -> Path:

@@ -55,6 +55,10 @@ PEEK_TEXT_CHARS = 10000
 PEEK_PICTURE_MAX_BYTES = 20 * 1024 * 1024
 PEEK_PICTURES_KEEP = 500        # verified (message, picture of its 聊天记录) -> file answers remembered (record_picture)
 GROUP_OTHERS_MAX = 200           # 给群起名: more groups with no name than this: not named (each one is compared)
+# 给群起名: a group this far down WeChat's session list (its place among the chats by their last activity, about) is not
+# tried: the window chore scrolls the list a few screens at most (chat_chores SCROLL_STEPS_MAX; real PC 2026-12-04: the
+# group asked for was not on the first screen); the new groups the feature names are at its top
+NAME_PLACE_MAX = 60
 # an appmsg's kind (special.type) -> a peeked line's kind; a file (6) and a 聊天记录 (19) are told apart before this
 PEEK_APPMSG_KINDS = {"4": "link", "5": "link"}
 MAX_CONSECUTIVE_ERRORS = 5   # trigger reinit after this many consecutive failures
@@ -2824,6 +2828,29 @@ class WcdbBackend(AbstractWeChatBackend):
                         "message": "这个聊天在微信里没有能搜到的名字（没有名字，或者和别的聊天重名），没有打开"}
         return name, None
 
+    def _chore_others(self, chat: str) -> dict:
+        """``{"is_group", "others"}`` for a window chore in this chat (chat_chores ``title_match``, real PC 2026-12-04): is
+        it a group, and every other chat this account knows by a name (read by this run, the session list, the console's
+        list of private chats), as ``(name, is_group)``: a title read with an OCR slip is taken only when none of them
+        reads as well (as the send path's SEND_VERIFY_CHAT compares, ``_open_chat_check``)."""
+        known = [(str(t), str(n or "")) for names in (self._chat_names, getattr(self, "_session_names", None) or {},
+                                                        self._listed_private_names())
+                 for t, n in list(names.items()) if str(t) != chat]
+        others = list(dict.fromkeys(
+            (n, bool(t.endswith("@chatroom") or self._chat_is_group.get(t))) for t, n in known if n and n != t))
+        return {"is_group": bool(chat.endswith("@chatroom") or self._chat_is_group.get(chat)), "others": others}
+
+    def _session_place(self, chat: str) -> Optional[int]:
+        """Where this chat is in WeChat's session list, about (1: the one active last; ``recent_chats``: groups and
+        people only, pinned chats not known); None when it cannot be told."""
+        chats = self.recent_chats(limit=0)
+        if not chats:
+            return None
+        for n, row in enumerate(chats, 1):
+            if row.get("chat") == chat:
+                return n
+        return None
+
     def _newest_record_titled(self, chat: str, title: str) -> str:
         """The message id of the newest forwarded 聊天记录 of this chat titled ``title`` (among its latest PEEK_SCAN_MAX
         rows), "" when none is read."""
@@ -2868,7 +2895,8 @@ class WcdbBackend(AbstractWeChatBackend):
         except Exception:
             logger.warning("窗口里点开图: the record of %s… could not be looked up", chat[:8], exc_info=True)
             return {"ok": False, "reason": "error", "message": ""}
-        return chores.open_record(name, title, present, newest=newest, **({"wait": wait} if wait is not None else {}))
+        return chores.open_record(name, title, present, newest=newest, **self._chore_others(chat),
+                                  **({"wait": wait} if wait is not None else {}))
 
     def open_chat_picture(self, chat: str, message_id: str, present, *, wait: Optional[float] = None) -> dict:
         """PRM_OPEN_PICTURES: the picture message ``message_id`` of this chat opened in the WeChat window so WeChat
@@ -2888,14 +2916,15 @@ class WcdbBackend(AbstractWeChatBackend):
         except Exception:
             logger.warning("窗口里点开图: the picture of %s… could not be looked up", chat[:8], exc_info=True)
             return {"ok": False, "reason": "error", "message": ""}
-        return chores.open_picture(name, present, lambda: self.chat_image(chat, wanted),
+        return chores.open_picture(name, present, lambda: self.chat_image(chat, wanted), **self._chore_others(chat),
                                    **({"wait": wait} if wait is not None else {}))
 
     def name_group(self, chat: str, name: str, *, dry_run: bool = False) -> dict:
         """PRM_GROUP_AUTO_NAME: a group nobody named (WeChat's database gives it no name, read now) named ``name`` in
         the WeChat window (``ChatChores.name_group``: opened from the session list by the name WeChat makes of its
         members, checked by its title's member count and by its info panel).  Refused, nothing touched: a group with a
-        name (``has_name``), a name another chat has (``namesake``), the members not readable (``unreadable``).
+        name (``has_name``), a name another chat has (``namesake``), the members not readable (``unreadable``), a group
+        further down the session list than NAME_PLACE_MAX (``too_far``: the chore scrolls a few screens at most).
         ``others``: the members of the other groups with no name (GROUP_OTHERS_MAX of the newest).  Never raises."""
         chores = getattr(self, "_window_chores", None)
         chat, name = str(chat or "").strip(), " ".join(str(name or "").split())
@@ -2911,6 +2940,10 @@ class WcdbBackend(AbstractWeChatBackend):
                 return {"ok": False, "reason": "has_name", "message": "这个群已经有群名了"}
             if self._namesake(chat, name):
                 return {"ok": False, "reason": "namesake", "message": "已经有别的聊天叫这个名字"}
+            place = self._session_place(chat)
+            if place is not None and place > NAME_PLACE_MAX:
+                return {"ok": False, "reason": "too_far",
+                        "message": f"这个群在聊天列表里太靠下了（第 {place} 个左右），往下翻也找不到，没有动窗口"}
             members = self.group_members(chat)
             if not members:
                 return {"ok": False, "reason": "unreadable", "message": "群成员读不了"}

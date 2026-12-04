@@ -34,7 +34,8 @@ chore given up, and a log line per step with shapes only (never a name, never a 
    - Ctrl+1 (the chats); the session list read (OCR); the ONE row whose text is the name WeChat makes for a group with no
      name — its members' names joined by 「、」 (``auto_name_fits``: every name in it one of THIS group's members, at
      least two, a last one cut off by 「…」 a beginning of one) — and that no other group with no name could show too
-     (``others``: their members); none or more: nothing clicked;
+     (``others``: their members); two or more: nothing clicked; none: the list scrolled down and read again (at most
+     SCROLL_STEPS_MAX times, only with no ``others``), none still: nothing clicked;
    - the row clicked; the chat's title read back: that name with the group's member count 「(N)」, else Esc;
    - the chat's 「…」 (its info) clicked where OCR reads it on the title's line (not read: nothing is clicked); the
      panel that opens recognised: 「群聊名称」 read, and at least two of the group's members' names (the panel lists
@@ -57,6 +58,15 @@ click and the thing clicked must be at the same spot (``_click_again``); the 「
 names); the name typed must read back as the field's whole text; a window that appears while typing into the panel stops
 it; with SEND_QUIET the quiet session begins before WeChat is activated (``_ui_session``).
 
+Real PC 2026-12-04 (WeChat 4.1, 200 %, Windows OCR), both tries with the bot stopped: (1) the right group opened, its
+title read with one latin letter more in its brand, 「％」 for 「%」 and 「（9）」 after it, and was refused: the title is
+now judged by ``title_match`` (NFKC, a member count whole or cut off, no case, no space; a slip or two in its latin
+letters only, never in a digit or a Han character, only with the title's shape right and only when no other chat of this
+account — the backend hands them on, groups and private chats — reads as well); (2) the group to name was not on the
+session list's first screen: ``name_group`` scrolls the list down (the mouse wheel over it, SCROLL_STEPS_MAX times at
+most, each screen read again, stopping at the end of the list) when no other group with no name looks like it, and
+scrolls it back up at the end (``_leftovers``).
+
 Windows only; WeChat 4 only (the main window's class).  Names are never logged.
 """
 
@@ -65,6 +75,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 from contextlib import contextmanager
 from typing import Callable, Iterable, Iterator, Optional
 
@@ -81,6 +92,9 @@ CHAT_TAB = 0x31                   # Ctrl+1: WeChat 4's chats, with the session l
 HEADER_Y1 = 0.10                   # the chat's title bar: rows that start above this (of the window's height)
 TITLE_JOIN_GAP = 0.05              # two blocks of the title bar closer than this are one title (reader._title_parts)
 LIST_X1_MAX = 0.45                 # the session list ends left of this
+SCROLL_STEPS_MAX = 3               # name_group: the session list scrolled down this many times at most to find the row
+SCROLL_NOTCHES = 6                 # a scroll: this many notches of the mouse wheel over the session list
+WHEEL_DELTA = 120                  # one notch (WM_MOUSEWHEEL)
 INPUT_Y0 = 0.72                    # the chat's input box: rows that start below this, left of the panel
 LOOK_SEC = 1.0                     # how often ``present`` is asked while waiting
 SETTLE_SEC = 2.0                   # what opening the chat alone brings is waited for this long
@@ -173,6 +187,10 @@ def header_title(rows: list[dict]) -> tuple[str, list]:
 
 
 _COUNT = re.compile(r"^(.*?)\s*[(（]\s*(\d+)\s*(?:人)?\s*[)）]$")
+# A member count at the end of a title (after NFKC: the full-width brackets are half-width then), whole or cut off by
+# OCR: 「(9)」「(12人)」「(9」「(」 (src/wechat/wcdb_backend.py ``_CUT_COUNT``, the send path's)
+_TAIL_COUNT = re.compile(r"\s*\(\s*(?:\d+\s*人?\s*)?\)?\s*$")
+NEAR_PER_CHARS = 8                 # one OCR slip in the chat's title allowed per this many characters of its name
 
 
 def split_count(title: str) -> tuple[str, Optional[int]]:
@@ -186,6 +204,87 @@ def names_chat(title: str, name: str) -> bool:
     an emoji or a space OCR does not read does not matter)?"""
     text, _ = split_count(title)
     return bool(_name_key(name)) and _name_key(text) == _name_key(name)
+
+
+def _title_key(text: str) -> str:
+    """A chat's name as OCR reads it back, for ``title_match``: NFKC (full-width letters, digits and signs as half-width:
+    「％」 is 「%」), then letters, digits and CJK only, no case (``_name_key``: a sign, an emoji, a space OCR drops or
+    adds does not matter)."""
+    return _name_key(unicodedata.normalize("NFKC", str(text or "")))
+
+
+def _cut_count(title: str) -> tuple[str, bool]:
+    """``(the title without a member count at its end, whether it had one)``: NFKC first, a count whole or cut off by
+    OCR (``_TAIL_COUNT``)."""
+    raw = " ".join(unicodedata.normalize("NFKC", str(title or "")).split())
+    cut = _TAIL_COUNT.sub("", raw)
+    return cut, cut != raw
+
+
+def _latin(ch: str) -> bool:
+    return "a" <= ch <= "z"
+
+
+def ocr_distance(read: str, want: str, cap: int) -> Optional[int]:
+    """How far the key of a title read (``_title_key``) is from a chat name's key in OCR slips, ``cap`` at most (None:
+    further, or not reachable): a latin letter added, dropped or read as another latin letter is one slip; every other
+    character (a digit, a Han character, any other script) must be there, in its place, as it is — a digit, a Han
+    character never slips (two chats differing by a number, 「…25%」 and 「…35%」, or by one Han character, 「小美」 and
+    「小米」, are two chats; a letter OCR splits in two, the real PC's brand of six read with a letter more, is one)."""
+    if abs(len(read) - len(want)) > cap:
+        return None
+    big = cap + 1
+    previous = [0] * (len(want) + 1)
+    for j in range(1, len(want) + 1):
+        previous[j] = min(big, previous[j - 1] + 1) if _latin(want[j - 1]) else big
+    for i in range(1, len(read) + 1):
+        current = [min(big, previous[0] + 1) if _latin(read[i - 1]) else big] + [0] * len(want)
+        for j in range(1, len(want) + 1):
+            a, b = read[i - 1], want[j - 1]
+            same = previous[j - 1] if a == b else (previous[j - 1] + 1 if _latin(a) and _latin(b) else big)
+            drop = previous[j] + 1 if _latin(a) else big            # a letter OCR added
+            add = current[j - 1] + 1 if _latin(b) else big           # a letter OCR dropped
+            current[j] = min(big, same, drop, add)
+        previous = current
+    return previous[-1] if previous[-1] <= cap else None
+
+
+def title_match(title: str, name: str, *, is_group: Optional[bool] = None,
+                others: Iterable[tuple] = ()) -> tuple[str, int]:
+    """Is the chat title read off the screen (after WeChat's search opened a chat) the chat ``name``?  ``(verdict,
+    slips)``; the verdicts:
+
+    - ``ok``: it reads as the name (``_title_key``: NFKC, letters, digits and CJK only, no case; a member count at its
+      end, whole or cut off, is not part of it);
+    - ``near``: it reads as the name with a few OCR slips (``ocr_distance``: latin letters only, at most one per
+      NEAR_PER_CHARS characters of the name: none for a name shorter than that), only with the title's shape right
+      (a group asked for, ``is_group``: its member count read; a private chat: none read);
+    - ``other``: another chat this account has (``others``: ``(name, is_group)``; a group with no name has no name)
+      reads as well or better: a group only when the title shows a member count (a private chat's title never does),
+      either kind when it shows none (a group's count OCR lost) — never a guess between two chats, also when it reads
+      as the name exactly;
+    - ``no``: anything else (nothing read, too far, a Han character or a digit not the name's).
+
+    Real PC 2026-12-04 (WeChat 4.1, 200 %, Windows OCR): the group 「<brand of six letters and digits>&<four Han
+    characters><two digits>%」 read as 「<seven: a letter more>&<the same four><the same two>％（9）」: ``near``."""
+    want = _title_key(name)
+    shown, counted = _cut_count(title)
+    read = _title_key(shown)
+    if not want or not read:
+        return "no", 0
+    slips = ocr_distance(read, want, len(want) // NEAR_PER_CHARS)
+    if slips is None:
+        return "no", 0
+    if slips and is_group is not None and counted != bool(is_group):
+        return "no", slips
+    for other, other_group in others or ():
+        key = _title_key(other)
+        if not key or (counted and other_group is False):
+            continue
+        theirs = ocr_distance(read, key, slips)
+        if theirs is not None and theirs <= slips:
+            return "other", slips
+    return ("ok" if slips == 0 else "near"), slips
 
 
 def auto_name_fits(text: str, members: Iterable[str]) -> bool:
@@ -426,6 +525,7 @@ class ChatChores(FriendManager):
             return _result(False, "unsupported", "只在 Windows 的微信上做", steps=steps)
         self._mine: set = set()
         self._viewer_seen: dict = {}
+        self._scrolled = 0                             # notches the session list was scrolled down (``_scroll_list``)
         try:
             with self._ui_session() as hwnd:
                 if hwnd is None:
@@ -474,6 +574,53 @@ class ChatChores(FriendManager):
                 self._key(hwnd, VK_ESCAPE, exact=True)
         except Exception:
             pass
+        if getattr(self, "_scrolled", 0):              # (the session list put back as it was: scrolled up again)
+            notches, self._scrolled = self._scrolled, 0
+            try:
+                if not self._window._foreground_matches(hwnd):
+                    steps.append("at the end: the session list NOT scrolled back (WeChat not in front)")
+                    return
+                self._scroll_list(hwnd, getattr(self, "_list_edge", 0.0), notches)
+                steps.append(f"at the end: the session list scrolled back up ({notches} notches)")
+            except Exception:
+                steps.append("at the end: the session list could not be scrolled back")
+
+    def _scroll_list(self, hwnd: int, edge: float, notches: int) -> None:
+        """The session list scrolled by the mouse wheel (``notches`` > 0: up, < 0: down), the pointer put over the
+        list's middle (left of ``edge``, the list's right: ``list_edge``), only while WeChat's main window is in front (the
+        guarded input: ``_foreground``, exact); the notches scrolled down are kept (``_scrolled``: ``_leftovers``
+        scrolls them back up).  _Abort when it is not in front or the wheel was not delivered."""
+        self._foreground(hwnd, True)
+        try:
+            left, top, right, bottom = self._rect_of(hwnd)
+        except Exception as e:
+            raise _Abort(f"the window position is unknown ({e})") from e
+        width = max(1, right - left)
+        x = left + int(max(0.05, min(float(edge or 0.25), LIST_X1_MAX)) / 2 * width)
+        y = top + int(0.55 * max(1, bottom - top))
+        self._list_edge = edge
+        if not self._send_wheel(x, y, notches):
+            raise _Abort("the scroll was not delivered")
+        if notches < 0:
+            self._scrolled = getattr(self, "_scrolled", 0) - notches
+        self._sleep(0.5)
+
+    def _send_wheel(self, x: int, y: int, notches: int) -> bool:
+        """The pointer at (x, y) on the screen, then ``notches`` notches of the wheel (> 0 up).  Windows only."""
+        if fm.sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+            ctypes.windll.user32.SetCursorPos(int(x), int(y))
+            self._sleep(0.05)
+            step = WHEEL_DELTA if notches > 0 else -WHEEL_DELTA
+            for _ in range(abs(int(notches))):
+                ctypes.windll.user32.mouse_event(0x0800, 0, 0, ctypes.c_uint32(step).value, 0)   # MOUSEEVENTF_WHEEL
+                self._sleep(0.03)
+            return True
+        except Exception as e:
+            logger.warning("Window chores: the session list could not be scrolled: %s", type(e).__name__)
+            return False
 
     def _post_close(self, h: int) -> None:
         """WM_CLOSE posted to a window (no focus, no key).  Never raises."""
@@ -526,12 +673,14 @@ class ChatChores(FriendManager):
                 self._sleep(LOOK_SEC)
         return False
 
-    def _open_chat(self, hwnd: int, name: str, steps: list) -> int:
+    def _open_chat(self, hwnd: int, name: str, steps: list, is_group: Optional[bool] = None,
+                   others: Iterable[tuple] = ()) -> int:
         """The chat ``name`` opened by WeChat's search the way the send path opens one (``navigate_to_chat``: the
         contacts tab, Ctrl+F, the name pasted into the search box, Enter on the first result), here through the guarded
         keys (only while WeChat's main window is in front, and quiet: the send path logs the name) and its title read
-        back (the session list's search box read too: the title is what is right of it); Esc and _Stop when it is not
-        that chat, or nothing is read."""
+        back (the session list's search box read too: the title is what is right of it) and judged (``title_match``:
+        the name, or the name with an OCR slip or two in its latin letters when no other chat of ``others`` reads as
+        well; real PC 2026-12-04); Esc and _Stop when it is not that chat, or nothing is read."""
         try:
             self._window._goto_contacts_tab(hwnd)
         except Exception:
@@ -545,12 +694,18 @@ class ChatChores(FriendManager):
         self._sleep(0.8)
         rows = self._capture_ocr(hwnd)
         title, _ = header_title(rows)
-        if not list_edge(rows) or not names_chat(title, name):
-            self._step(steps, f"the chat opened, its title read as {_shape(title) or 'nothing'}"
-                              f"{'' if list_edge(rows) else ' (the session list not read)'}: not the chat", rows)
+        verdict, slips = title_match(title, name, is_group=is_group, others=others) if list_edge(rows) else ("no", 0)
+        if verdict not in ("ok", "near"):
+            why = ("the session list not read" if not list_edge(rows) else
+                   "another chat of this account reads as well" if verdict == "other" else "not the chat")
+            self._step(steps, f"the chat opened, its title read as {_shape(title) or 'nothing'} "
+                              f"(the name: {_shape(name)}): {why}", rows)
             self._dismiss_quietly(hwnd)
-            raise _Stop("wrong_chat", "搜出来打开的不是这个聊天（标题对不上），什么都没点")
-        self._step(steps, "the chat opened by the search and its title read back", rows)
+            raise _Stop("wrong_chat", "搜出来打开的不是这个聊天（标题对不上），什么都没点" if verdict != "other" else
+                        "搜出来打开的聊天标题和别的聊天也对得上，分不清，什么都没点")
+        self._step(steps, "the chat opened by the search and its title read back" if verdict == "ok" else
+                   f"the chat opened by the search; its title read as {_shape(title)} (the name: {_shape(name)}): "
+                   f"{slips} OCR slip(s) in its latin letters, no other chat reads as close: taken", rows)
         return hwnd
 
     def _new_window(self, hwnd: int, before: set, recognise: Callable[[int, str], bool],
@@ -634,19 +789,21 @@ class ChatChores(FriendManager):
     # ── 1. opening a picture ───────────────────────────────────────────────────────────────────────────────────
 
     def open_record(self, name: str, title: str, present: Callable[[], bool], *, newest: bool = True,
-                    wait: float = FILE_WAIT_SEC) -> dict:
+                    wait: float = FILE_WAIT_SEC, is_group: Optional[bool] = None, others: Iterable[tuple] = ()) -> dict:
         """The forwarded 聊天记录 titled ``title`` of the chat ``name`` opened in its viewer, so WeChat downloads its
         pictures, until ``present()`` says the file wanted is there (``wait`` seconds at most), then the viewer closed.
         ``newest``: the record is the chat's newest of that title (the lowest card of that title is it); not: nothing is
-        clicked.  ``ok`` True when ``present()`` said so."""
+        clicked.  ``is_group`` / ``others`` (the other chats of this account: ``(name, is_group)``): how the chat's
+        title is judged (``title_match``).  ``ok`` True when ``present()`` said so."""
         name, title = " ".join(str(name or "").split()), " ".join(str(title or "").split())
+        others = list(others or ())
         if not name or not title:
             return _result(False, "invalid", "没有聊天名或聊天记录的标题", steps=[])
         return self._chore("open a record", lambda hwnd, steps: self._open_record(hwnd, name, title, present, newest,
-                                                                                  wait, steps))
+                                                                                  wait, steps, is_group, others))
 
-    def _open_record(self, hwnd, name, title, present, newest, wait, steps) -> dict:
-        hwnd = self._open_chat(hwnd, name, steps)
+    def _open_record(self, hwnd, name, title, present, newest, wait, steps, is_group=None, others=()) -> dict:
+        hwnd = self._open_chat(hwnd, name, steps, is_group, others)
         if self._wait(present, SETTLE_SEC):
             self._step(steps, "the file came with the chat opened")
             return _result(True, "chat", "打开聊天以后图就有了")
@@ -692,18 +849,21 @@ class ChatChores(FriendManager):
                        "打开过聊天记录，图下载下来了" if got else "打开过聊天记录，图还是没下载下来")
 
     def open_picture(self, name: str, present: Callable[[], bool], thumb: Callable[[], Optional[str]], *,
-                     wait: float = FILE_WAIT_SEC) -> dict:
+                     wait: float = FILE_WAIT_SEC, is_group: Optional[bool] = None,
+                     others: Iterable[tuple] = ()) -> dict:
         """The picture message of the chat ``name`` whose thumbnail is the file ``thumb()`` gives opened in its viewer,
         so WeChat downloads it, until ``present()`` says so (``wait`` seconds at most), then the viewer closed.  The
-        chat opened alone may be enough (``present`` asked first).  ``ok`` True when ``present()`` said so."""
+        chat opened alone may be enough (``present`` asked first).  ``is_group`` / ``others``: as ``open_record``.
+        ``ok`` True when ``present()`` said so."""
         name = " ".join(str(name or "").split())
+        others = list(others or ())
         if not name:
             return _result(False, "invalid", "没有聊天名", steps=[])
         return self._chore("open a picture", lambda hwnd, steps: self._open_picture(hwnd, name, present, thumb, wait,
-                                                                                    steps))
+                                                                                    steps, is_group, others))
 
-    def _open_picture(self, hwnd, name, present, thumb, wait, steps) -> dict:
-        hwnd = self._open_chat(hwnd, name, steps)
+    def _open_picture(self, hwnd, name, present, thumb, wait, steps, is_group=None, others=()) -> dict:
+        hwnd = self._open_chat(hwnd, name, steps, is_group, others)
         if self._wait(present, SETTLE_SEC):
             self._step(steps, "the file came with the chat opened")
             return _result(True, "chat", "打开聊天以后图就有了")
@@ -796,13 +956,31 @@ class ChatChores(FriendManager):
             alike = [r for r in fits if any(auto_name_fits(r.get("t", ""), group) for group in others)]
             return listed, fits, alike
 
-        listed, fits, alike = fitting(rows)
-        self._step(steps, f"session list read: {len(listed)} row(s), {len(fits)} fit the group, {len(alike)} fit "
-                          "another group with no name too", rows)
-        if alike or len(fits) > 1:
-            raise _Stop("ambiguous", "聊天列表里不止一个没名字的群像它，分不清，什么都没点")
-        if not fits:
-            raise _Stop("not_listed", "聊天列表里（第一屏）没找到这个没名字的群，什么都没点")
+        screen, seen = 1, set()
+        while True:
+            listed, fits, alike = fitting(rows)
+            texts = {_clean_text(r.get("t", "")) for r in listed}
+            where = f" (screen {screen}, after {screen - 1} scroll(s))" if screen > 1 else ""
+            self._step(steps, f"session list read{where}: {len(listed)} row(s){f' ({len(texts - seen)} new)' if screen > 1 else ''}, "
+                              f"{len(fits)} fit the group, {len(alike)} fit another group with no name too", rows)
+            if alike or len(fits) > 1:
+                raise _Stop("ambiguous", "聊天列表里不止一个没名字的群像它，分不清，什么都没点")
+            if fits:
+                break
+            if others:            # (another group with no name could show a row like it lower down: no scrolling)
+                raise _Stop("not_listed", "聊天列表里（第一屏）没找到这个没名字的群；另有成员相像的没名字的群，"
+                                          "不往下翻，什么都没点")
+            if screen > SCROLL_STEPS_MAX:
+                raise _Stop("not_listed", f"聊天列表里往下翻了 {SCROLL_STEPS_MAX} 次也没找到这个没名字的群，什么都没点")
+            if screen > 1 and not texts - seen:
+                raise _Stop("not_listed", "聊天列表翻到底了也没找到这个没名字的群，什么都没点")
+            seen |= texts
+            self._scroll_list(hwnd, edge, -SCROLL_NOTCHES)
+            screen += 1
+            rows = self._capture_ocr(hwnd)
+            if not list_edge(rows):
+                self._step(steps, "the session list was not read after a scroll", rows)
+                raise _Stop("no_list", "往下翻以后没认出微信的聊天列表，什么都没点")
         self._click_again(hwnd, fits[0], lambda now: [r for r in fitting(now)[1] if not fitting(now)[2]], steps,
                           "the group's row")
         self._sleep(0.4)

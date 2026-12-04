@@ -301,3 +301,22 @@ def test_without_a_brand_the_group_is_not_named(clock, tmp_path):
         assert r.admin_lines() and r.admin_lines()[0].startswith("老板拉的群（群里有：老板、小美）还没有群名")
     finally:
         r.stop()
+
+
+def test_a_day_the_window_did_not_find_the_groups_row_is_no_try(clock, tmp_path):
+    """Real PC 2026-12-04: the group was not on the session list's first screen (``not_listed``; too far down:
+    ``too_far``): nothing was clicked, so it is tried again the next day without using up one of the TRIES_MAX."""
+    backend = Naming(answer={"ok": False, "reason": "not_listed"})
+    r = rig_with(clock, tmp_path, backend)
+    try:
+        for reason in ("not_listed", "too_far", "not_listed", "refused", "refused", "refused"):
+            backend.answer = {"ok": False, "reason": reason}
+            r.round()
+            r.later()
+            r.round()                                                       # (once a day all the same)
+            clock.now += 86400
+        assert [n[0] for n in backend.named] == [GROUP] * (3 + gan.TRIES_MAX)
+        assert json.loads(r.prm.store.meta_value(gan.STATE))[GROUP]["tries"] == gan.TRIES_MAX
+        assert r.admin_lines() == [NONAME_LINE.format(after=AFTER_ON)]      # (the admin's line, once, as before)
+    finally:
+        r.stop()

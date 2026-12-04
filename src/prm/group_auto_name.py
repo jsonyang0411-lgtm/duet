@@ -11,7 +11,8 @@ from WeChat's database (BossGroups ``group_named``): only that name there counts
 - The name (``title_for``): PRM_GROUP_NAME_TEMPLATE (default 「{品牌}&{称呼}」), {品牌} PRM_FRIEND_ADD_BRAND, {称呼} the
   deal's party's name cleaned (``clean_call``: no phone numbers, no masked number, no ids, no 「抖音-」 prefix), at most
   NAME_MAX characters in all (her name cut); no name left: nothing is tried.
-- One try a group a day, TRIES_MAX in all (prm_meta STATE, a restart between too; this PC's day).  No brand set while the
+- One try a group a day, TRIES_MAX in all (prm_meta STATE, a restart between too; this PC's day); a day its row was
+  not found in the session list (NOT_A_TRY: nothing clicked) is no try of them.  No brand set while the
   template has {品牌}: not named (the group would carry her private chat's name).  WeChat refusing (only the owner may
   rename: a toast, or no change in the database after READ_BACK_SEC), the window not recognised, anything else: the
   admin's line about a group with no name, as before, unchanged.
@@ -39,6 +40,9 @@ CALL_MIN = 1                       # her name keeps at least this many character
 TRIES_MAX = 2                      # tries a group at most (one a day): WeChat refusing, it is left to a person
 READ_BACK_SEC = 180                # a name typed is in WeChat's database within this long, or it did not take
 TYPED, NAMED, FAILED = "typed", "named", "failed"
+# The window did not find the group's row (too far down the session list, not on the screens looked at: real PC
+# 2026-12-04), nothing was clicked: tried again the next day, not one of the TRIES_MAX (WeChat refusing is)
+NOT_A_TRY = ("too_far", "not_listed")
 KEPT_DAYS = 30                     # a group's state is forgotten after this long
 
 _PHONE = re.compile(r"(?:\+?86[\s-]*)?1[3-9]\d(?:[\s-]*\d){8}")
@@ -153,6 +157,8 @@ class GroupAutoName:
             logger.exception("PRM: 新群自动起名: group %s… could not be named", chat[:8])
             out = {}
         ok = bool(out.get("ok")) and out.get("reason") == "typed"
+        if not ok and out.get("reason") in NOT_A_TRY:
+            tries -= 1                             # (nothing clicked: the row was not found; again tomorrow)
         state = self._state()
         state[chat] = {"day": self._day(now), "at": self._clock(), "state": TYPED if ok else FAILED, "name": name,
                        "tries": tries}

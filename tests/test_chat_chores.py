@@ -18,7 +18,8 @@ from PIL import Image, ImageDraw
 from test_friend_manager import CTRL, HWND, KEY_A, KEY_V, VK_BACK, VK_ESCAPE, VK_RETURN, DialogTestCase, FakeOcr, row
 
 from src.wechat import chat_chores, friend_manager
-from src.wechat.chat_chores import ChatChores, auto_name_fits, find_picture, header_title, record_cards, split_count
+from src.wechat.chat_chores import (ChatChores, auto_name_fits, find_picture, header_title, record_cards, split_count,
+                                    title_match)
 from src.wechat.wcdb_backend import WcdbBackend
 
 KEY_F = 0x46
@@ -52,6 +53,13 @@ class ChoresTestCase(DialogTestCase):
         chores._is_window_visible = lambda h: h in self.desktop.windows
         self.posted = []
         chores._post_close = lambda h: self.posted.append(h) or self.desktop.windows.pop(h, None)
+        self.wheels = []                              # (x, y, notches, the window in front) of each scroll
+
+        def wheel(x, y, notches):
+            self.wheels.append((x, y, notches, self.window.front))
+            self.events.append(("wheel", notches, self.window.front))
+            return True
+        chores._send_wheel = wheel
         return chores
 
     def typed(self):
@@ -105,6 +113,62 @@ def test_the_title_bar_is_read_right_of_the_session_list_and_its_count_split_off
     assert split_count("老板测试、小美测试(3)") == ("老板测试、小美测试", 3)
     assert split_count("小美测试（12人）") == ("小美测试", 12) and split_count("小美测试") == ("小美测试", None)
     assert header_title([SEARCH]) == ("", [])
+
+
+# The real PC's group, 2026-12-04, as shapes (a = latin letter, 9 = digit, 中 = Han): 「aaa9aa&中中中中99%」, its title
+# read as 「aaaa9aa&中中中中99％（9）」 (a letter more, a full-width 「％」, the member count).  Made-up names of that shape:
+PC_GROUP = "ABC7DE&小美直播25%"
+PC_TITLE = "ABCC7DE&小美直播25％（9）"
+
+
+def test_a_title_read_with_an_ocr_slip_in_its_latin_letters_is_the_chat_when_nothing_else_reads_as_well():
+    assert title_match(PC_TITLE, PC_GROUP, is_group=True) == ("near", 1)                    # the real PC's case
+    assert title_match("ABCC7DE&小美直播25％（9", PC_GROUP, is_group=True) == ("near", 1)     # its count cut off
+    assert title_match("ABCC7DE&小美直播25％（", PC_GROUP, is_group=True) == ("near", 1)
+    assert title_match("ABCC7DE&小美直播25%(12人)", PC_GROUP, is_group=True) == ("near", 1)
+    assert title_match("ABD7DE 小美直播25 (9)", PC_GROUP, is_group=True) == ("near", 1)       # a letter read as another
+    assert title_match("AB7DE&小美直播25%(9)", PC_GROUP, is_group=True) == ("near", 1)        # a letter not read
+    assert title_match("ABC7DE&小美直播25%(9)", PC_GROUP, is_group=True)[0] == "ok"
+    assert title_match("abc7de & 小美直播25 %(9)", PC_GROUP, is_group=True)[0] == "ok"        # case, spaces, signs
+    assert title_match("ＡＢＣ７ＤＥ＆小美直播２５％（９）", PC_GROUP, is_group=True)[0] == "ok"   # full width (NFKC)
+    assert title_match("ABC7DE&小美直播25%", PC_GROUP, is_group=True)[0] == "ok"              # (a count lost: as before)
+    assert title_match("ABCC7DE小美直播25", "ABC7DE小美直播25", is_group=False) == ("near", 1)  # a private chat
+
+
+def test_a_near_miss_is_still_refused():
+    for title in ("ABC7DE&小米直播25%(9)",             # another Han character: another group
+                  "ABC7DE&小美直播间25%(9)",           # a Han character more
+                  "ABC7DE&美直播25%(9)",               # one less
+                  "ABC7DE&小美直播35%(9)",             # another digit: never a slip (25 % and 35 % are two groups)
+                  "ABC7DE&小美直播255%(9)",            # a digit more
+                  "ABC79DE&小美直播25%(9)",            # a digit for nothing
+                  "ABCCC7DE&小美直播25%(9)",           # two slips in a name of 12: one per 8 characters only
+                  "XBCC7DE&小美直播25%(9)",
+                  "", "（9）"):
+        assert title_match(title, PC_GROUP, is_group=True)[0] == "no", title
+    assert title_match("ABCC7DE&小美直播25%", PC_GROUP, is_group=True)[0] == "no"       # no count: a private chat's
+    assert title_match("ABCC7DE小美直播25(3)", "ABC7DE小美直播25", is_group=False)[0] == "no"   # a group's, for a person
+    assert title_match("Amyy小美", "Amy小美", is_group=False)[0] == "no"                   # a short name: no slip at all
+    assert title_match("Amy小美", "Amy小美", is_group=False)[0] == "ok"
+
+
+def test_a_title_another_chat_of_this_account_reads_as_well_is_never_taken():
+    private = ("ABC7DE小美直播25", False)               # her private chat: the same letters, digits and Han
+    other_group = ("ABC7DF&小美直播25%", True)           # another group, a letter apart
+    # a private chat of the same reading: the title without a count could be it (exactly or near)
+    assert title_match("ABC7DE&小美直播25%", PC_GROUP, is_group=True, others=[private])[0] == "other"
+    assert title_match("ABC7DE&小美直播25%(9)", PC_GROUP, is_group=True, others=[private])[0] == "ok"   # (a count)
+    assert title_match(PC_TITLE, PC_GROUP, is_group=True, others=[private])[0] == "near"
+    # a group one slip from both: never a guess
+    assert title_match("ABC7DX&小美直播25%(9)", PC_GROUP, is_group=True, others=[other_group])[0] == "other"
+    assert title_match("ABC7DF&小美直播25%(9)", PC_GROUP, is_group=True, others=[other_group])[0] == "other"
+    assert title_match(PC_TITLE, PC_GROUP, is_group=True, others=[other_group])[0] == "near"   # (two from it)
+    # another group of the same reading, a private chat asked for: the same
+    assert title_match("ABC7DE&小美直播25%(9)", PC_GROUP, is_group=True, others=[("ABC7DE小美直播25%", True)])[0] \
+        == "other"
+    assert title_match("ABCC7DE小美直播25", "ABC7DE小美直播25", is_group=False,
+                       others=[("ABC7DE小美直播25%", False)])[0] == "other"
+    assert title_match(PC_TITLE, PC_GROUP, is_group=True, others=[("小美直播", False), ("", True)])[0] == "near"
 
 
 def test_a_record_card_is_its_title_with_its_foot_under_it():
@@ -211,6 +275,34 @@ class OpenRecordTests(ChoresTestCase):
         self.assertEqual(result["reason"], "wrong_chat")
         self.assertEqual(self.clicks, [])
         self.assertEqual(self.typed()[-1], ("key", VK_ESCAPE))
+
+    def test_the_real_pcs_title_read_with_a_letter_more_opens_the_record(self):
+        """Real PC 2026-12-04: the group opened, its title read 「aaaa9aa&中中中中99％（9）」 for 「aaa9aa&中中中中99%」."""
+        chores = self.make_chores([SEARCH, title_row(PC_TITLE)], [SEARCH, title_row(PC_TITLE), *card()])
+        self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title="聊天记录", rect=(200, 100, 800, 700))]
+        result = self.run_win32(lambda: chores.open_record(PC_GROUP, TITLE, Present(self.desktop), is_group=True,
+                                                           others=[("ABC7DE小美直播25", False), ("别的群", True)]))
+        self.assertEqual((result["ok"], result["reason"]), (True, "opened"), result)
+        self.assertEqual(result["steps"][0], "the chat opened by the search; its title read as aaaa9aa&中中中中99％（9） "
+                                             "(the name: aaa9aa&中中中中99%): 1 OCR slip(s) in its latin letters, no "
+                                             "other chat reads as close: taken")
+        self.assertNotIn("ABC", " ".join(result["steps"]))
+        self.assertEqual(self.clicks, [self.at(card()[0])])
+
+    def test_a_title_another_group_reads_as_well_or_a_han_character_apart_clicks_nothing(self):
+        for title, others in (("ABC7DX&小美直播25％（9）", [("ABC7DF&小美直播25%", True)]),
+                              ("ABC7DE&小米直播25％（9）", []),
+                              ("ABCC7DE&小美直播25", [])):                 # (no count: no group's title)
+            self.setUp()
+            chores = self.make_chores([SEARCH, title_row(title)], [SEARCH, title_row(title), *card()])
+            result = self.run_win32(lambda: chores.open_record(PC_GROUP, TITLE, Present(always=False), is_group=True,
+                                                               others=others))
+            self.assertEqual(result["reason"], "wrong_chat", title)
+            self.assertEqual(self.clicks, [])
+            self.assertEqual(self.typed()[-1], ("key", VK_ESCAPE))
+        self.assertIn("分不清", self.run_win32(lambda: self.make_chores([SEARCH, title_row("ABC7DX&小美直播25％（9）")])
+                                               .open_record(PC_GROUP, TITLE, Present(always=False), is_group=True,
+                                                            others=[("ABC7DF&小美直播25%", True)]))["message"])
 
     def test_a_title_read_without_the_session_list_is_not_trusted(self):
         """(the search box still holding the name typed: what it shows is no title)"""
@@ -442,6 +534,69 @@ class NameGroupTests(ChoresTestCase):
         self.assertEqual(result["reason"], "ambiguous")
         self.assertEqual(self.clicks, [])
 
+    @staticmethod
+    def screen(*names, at=0.12):
+        """A screen of the session list: these chats' rows, one under the other."""
+        return [SEARCH] + [row(n, 0.06, at + 0.08 * i, 0.24, at + 0.08 * i + 0.03) for i, n in enumerate(names)]
+
+    def test_a_group_not_on_the_first_screen_is_found_by_scrolling_down_and_the_list_scrolled_back(self):
+        """Real PC 2026-12-04: 「step 1: session list read: 9 row(s), 0 fit the group」; the group was further down."""
+        first = self.screen("测试群", "别人一", "别人二")
+        second = self.screen("别人二", "别人三", AUTO)
+        found = second[-1]
+        result = self.name([first, second, second, OPENED, [*OPENED, *PANEL], [*OPENED, *PANEL]], dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertEqual(self.clicks[0], self.at(found))                               # the row on the second screen
+        self.assertEqual([w[2:] for w in self.wheels], [(-chat_chores.SCROLL_NOTCHES, HWND),
+                                                        (chat_chores.SCROLL_NOTCHES, HWND)])   # down, then back up
+        x, y = self.wheels[0][:2]
+        self.assertTrue(0 < x < 250 and 300 < y < 600)                                  # over the session list
+        self.assertEqual([e[0] for e in self.events][-2:], ["key", "wheel"])            # (the Esc first, then back up)
+        self.assertIn("session list read (screen 2, after 1 scroll(s)): 3 row(s) (2 new), 1 fit the group, 0 fit "
+                      "another group with no name too", result["steps"])
+        self.assertIn(f"at the end: the session list scrolled back up ({chat_chores.SCROLL_NOTCHES} notches)",
+                      result["steps"])
+        self.assertEqual(self.window.pasted, [])
+        self.assertNotIn(AUTO, " ".join(result["steps"]))
+
+    def test_the_list_is_scrolled_down_at_most_three_times_and_never_further_than_its_end(self):
+        screens = [self.screen(f"别人{n}a", f"别人{n}b") for n in range(6)]
+        result = self.name(screens)
+        self.assertEqual(result["reason"], "not_listed")
+        self.assertIn("翻了 3 次", result["message"])
+        down = -chat_chores.SCROLL_NOTCHES
+        self.assertEqual([w[2] for w in self.wheels], [down] * chat_chores.SCROLL_STEPS_MAX + [-down * 3])
+        self.assertEqual((self.clicks, self.window.pasted), ([], []))
+        self.assertEqual(self.ocr.captures, 1 + chat_chores.SCROLL_STEPS_MAX)
+        self.setUp()
+        same = self.screen("测试群", "别人一")
+        result = self.name([same, same])                                                # (the end of the list)
+        self.assertEqual(result["reason"], "not_listed")
+        self.assertIn("翻到底", result["message"])
+        self.assertEqual([w[2] for w in self.wheels], [down, -down])
+        self.assertEqual(self.clicks, [])
+
+    def test_two_rows_on_a_later_screen_or_another_unnamed_group_like_it_click_nothing(self):
+        result = self.name([self.screen("测试群"), self.screen(AUTO, "别人", AUTO)])
+        self.assertEqual(result["reason"], "ambiguous")
+        self.assertEqual(self.clicks, [])
+        self.assertEqual([w[2] for w in self.wheels], [-chat_chores.SCROLL_NOTCHES, chat_chores.SCROLL_NOTCHES])
+        self.setUp()
+        # another group with no name shares two of its members: a row like it could be lower down: never scrolled
+        result = self.name([self.screen("测试群"), self.screen(AUTO)], others=[["老板测试", "小美测试", "别人测试"]])
+        self.assertEqual(result["reason"], "not_listed")
+        self.assertEqual((self.wheels, self.clicks), ([], []))
+
+    def test_nothing_is_scrolled_while_wechat_is_not_in_front(self):
+        chores = self.make_chores(self.screen("测试群"), self.screen(AUTO))
+
+        def another_window_comes_in_front(captures):
+            self.window.front, self.focusable = 777, False
+        self.ocr._after = another_window_comes_in_front
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual(result["reason"], "aborted")
+        self.assertEqual((self.wheels, self.clicks), ([], []))
+
     def test_a_session_list_not_read_stops_before_anything_is_clicked(self):
         result = self.name([[row(AUTO, 0.06, 0.20, 0.24, 0.23)]])
         self.assertEqual(result["reason"], "no_list")
@@ -576,6 +731,7 @@ class FakeChores:
 
 GROUP = "12345678901@chatroom"
 OTHER = "98765432101@chatroom"
+OLD = "55555555501@chatroom"
 
 
 @pytest.fixture
@@ -641,8 +797,8 @@ def test_the_backend_opens_a_record_by_its_chats_name_and_title_and_says_whether
     with patch.object(backend, "_peek_message", return_value=(record, {})), \
          patch.object(backend, "_newest_record_titled", return_value="m9"):
         backend.open_record_pictures("wxid_her01", "m1", lambda: False)
-    assert chores.calls == [("record", CHAT, TITLE, {"newest": True, "wait": 3}),
-                            ("record", CHAT, TITLE, {"newest": False})]
+    assert chores.calls == [("record", CHAT, TITLE, {"newest": True, "wait": 3, "is_group": False, "others": []}),
+                            ("record", CHAT, TITLE, {"newest": False, "is_group": False, "others": []})]
     with patch.object(backend, "_peek_message", return_value=({"msg_type": 1, "content": "好"}, {})):
         assert backend.open_record_pictures("wxid_her01", "m1", lambda: False)["reason"] == "not_found"
     with patch.object(backend, "_peek_message", return_value=(record, {})), \
@@ -659,9 +815,54 @@ def test_the_backend_opens_a_picture_with_its_own_thumbnail(backend):
          patch.object(backend, "chat_image", return_value="/tmp/thumb.jpg") as image:
         assert backend.open_chat_picture("wxid_her01", "m2", lambda: False)["ok"] is True
     image.assert_called_with("wxid_her01", "m2")
-    assert chores.calls == [("picture", CHAT, "/tmp/thumb.jpg", {})]
+    assert chores.calls == [("picture", CHAT, "/tmp/thumb.jpg", {"is_group": False, "others": []})]
     with patch.object(backend, "_peek_message", return_value=({"msg_type": 1}, {})):
         assert backend.open_chat_picture("wxid_her01", "m2", lambda: False)["reason"] == "not_found"
+
+
+def test_the_backend_hands_the_chore_the_other_chats_it_knows_to_judge_the_title_by(backend):
+    """Real PC 2026-12-04: a title read with an OCR slip is the chat only when no other chat reads as well; the
+    backend knows the others (read by this run, the session list, the console's list), groups and private chats."""
+    chores = FakeChores()
+    backend.set_window_chores(chores)
+    backend._chat_names.update({"named@chatroom": PC_GROUP, "wxid_her01": "ABC7DE小美直播25"})
+    backend._chat_is_group["named@chatroom"] = True
+    backend._session_names = {"wxid_sis01": "ABC7DF&小美直播25%", "named@chatroom": PC_GROUP}
+    record = {"msg_type": 49, "content": "[文件]", "file_name": "",
+              "special": {"type": "19", "record": {"title": TITLE, "items": [{"name": "小美测试", "text": "[图片]"}]}}}
+    with patch.object(backend, "_peek_message", return_value=(record, {})), \
+         patch.object(backend, "_newest_record_titled", return_value="m1"), \
+         patch.object(backend, "_listed_private_names", return_value={"wxid_x01": "别人测试"}):
+        backend.open_record_pictures("named@chatroom", "m1", lambda: False)
+    (_, name, _, kw), = chores.calls
+    assert name == PC_GROUP and kw["is_group"] is True
+    assert sorted(kw["others"]) == sorted([("ABC7DE小美直播25", False), ("ABC7DF&小美直播25%", False),
+                                           ("别人测试", False)])         # (not itself, not a group known by its id)
+
+
+def test_the_backend_never_tries_a_group_too_far_down_the_session_list(backend):
+    """Real PC 2026-12-04: the group asked for was not on the first screen; the chore scrolls a few screens at most."""
+    chores = FakeChores()
+    backend.set_window_chores(chores)
+    members = [{"wxid": "wxid_boss01", "name": "老板测试"}, {"wxid": "wxid_her01", "name": "小美测试"}]
+    far = [{"chat": f"wxid_x{n:03d}"} for n in range(70)]
+    for chats, want in ((far[:5] + [{"chat": GROUP}], "typed"), (far + [{"chat": GROUP}], "too_far"),
+                        (None, "typed"), (far, "typed")):                 # (not known where it is: tried)
+        with patch.object(backend, "_display_names", return_value={}), \
+             patch.object(backend, "group_members", return_value=members), \
+             patch.object(backend, "recent_groups", return_value=[]), \
+             patch.object(backend, "recent_chats", return_value=chats):
+            out = backend.name_group(GROUP, NEW_NAME)
+        assert out["reason"] == want, (len(chats or []), out)
+    assert len(chores.calls) == 3 and "71" in backend_too_far_message(backend, far, members)
+
+
+def backend_too_far_message(backend, far, members):
+    with patch.object(backend, "_display_names", return_value={}), \
+         patch.object(backend, "group_members", return_value=members), \
+         patch.object(backend, "recent_groups", return_value=[]), \
+         patch.object(backend, "recent_chats", return_value=far + [{"chat": GROUP}]):
+        return backend.name_group(GROUP, NEW_NAME)["message"]
 
 
 def test_the_backend_knows_its_poll_thread_and_a_refusal_never_carries_the_chats_name(backend):
@@ -712,14 +913,20 @@ class ToolBackend:
         self.chores = chores
 
     def recent_chats(self, limit=0, query=""):
-        return [{"chat": "wxid_her01", "name": CHAT, "kind": "private"}]
+        # (the session list, the one active last first: the group with no name 2nd, the old one 30th)
+        chats = [{"chat": "wxid_her01", "name": CHAT, "kind": "private"}, {"chat": GROUP, "name": "", "kind": "group"}]
+        chats += [{"chat": f"wxid_x{n:02d}", "name": f"别人{n}", "kind": "private"} for n in range(27)]
+        chats += [{"chat": OLD, "name": "", "kind": "group"}, {"chat": "named@chatroom", "name": "测试群", "kind": "group"}]
+        return [c for c in chats if not query or query in c["name"]]
 
     def chat_lines(self, chat, last):
         return {"lines": [{"id": "r1", "kind": "record", "at": 1_700_000_000}, {"id": "p1", "kind": "image", "at": 0},
                           {"id": "t1", "kind": "text", "at": 0}]}
 
     def recent_groups(self, limit=0):
-        return [{"chat": GROUP, "name": "", "size": 3}, {"chat": "named@chatroom", "name": "测试群", "size": 5}]
+        return [{"chat": OLD, "name": "", "size": 4, "last_at": 1_600_000_000},
+                {"chat": GROUP, "name": "", "size": 3, "last_at": 1_700_000_000},
+                {"chat": "named@chatroom", "name": "测试群", "size": 5, "last_at": 1_700_000_500}]
 
     def open_record_pictures(self, chat, message_id, present, wait=None):
         self.calls.append(("record", chat, message_id, wait))
@@ -800,9 +1007,14 @@ def test_a_name_try_lists_the_groups_with_no_name_and_tries_one_by_its_number_as
     backend = ToolBackend()
     code, out = run_tool(tool, backend, name_try="list")
     assert code == 0 and "测试群" not in out and backend.calls == []
-    assert f"…{GROUP[-8:]} (3 members)" in out
+    # (real PC 2026-12-04: the one picked was not on the first screen; the one active last first, with its place)
+    first, second = [line for line in out.splitlines() if line.startswith("  ")]
+    assert first.startswith("  1. …45678901 (3 members, last active ")
+    assert first.endswith("about row 2 of the session list: likely on its first screen)")
+    assert second.startswith("  2. …55555501 (4 members, ")
+    assert second.endswith("about row 30 of the session list: further down than the try scrolls)")
     code, out = run_tool(tool, backend, name_try="1")
-    assert code == 0 and backend.calls == [("name", GROUP, True)]
+    assert code == 0 and backend.calls == [("name", GROUP, True)] and "…45678901" in out
     code, out = run_tool(tool, backend, name_try="7")
     assert code == 1 and "no such number" in out
 
