@@ -2263,7 +2263,8 @@ class PrmService:
         # the Mac's edge side: off): a picture this bot needs that WeChat has not downloaded is opened in the window by
         # the backend (``_held_of``, ``_record_find`` …), only for the chats it drafts for (``_may_open``)
         self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open,
-                                            blocked=self._window_blocked, store=self._store, clock=clock)
+                                            blocked=self._window_blocked, store=self._store, clock=clock,
+                                            blocked_why=self._window_blocked_why)
         # ... PRM_LINKED_GROUPS_AUTO (off, the default; a config object without it: off): its drafts always wait for a
         # person (``_hand_hold``); on: they go by the gates, the 下班时段 and 自动模式 as a 老板拉的群's
         self._linked_groups_auto = (str(getattr(config, "prm_linked_groups_auto", "off") or "off").strip().lower()
@@ -5814,6 +5815,22 @@ class PrmService:
             return bool(callable(poll) and poll())
         except Exception:
             return True
+
+    def _window_blocked_why(self) -> str:
+        """Which of ``_window_blocked``'s reasons holds now, for PRM_OPEN_PICTURES' log line (2026-12-04: on the PC a
+        group's picture was never opened and nothing said why): "" when none."""
+        try:
+            if self.boss_groups.lock_held():
+                return "BossGroups' lock held"
+            owned = getattr(self._premise_lock, "_is_owned", None)
+            if callable(owned) and owned():
+                return "the premise lock held"
+            poll = getattr(self.boss_groups.backend, "on_poll_thread", None)
+            if callable(poll) and poll():
+                return "the WCDB poll thread (a watched group's line); a 「做事」 task opens it before its preparation"
+        except Exception:
+            return "not known"
+        return ""
 
     def _may_open(self, chat: str) -> bool:
         """PRM_OPEN_PICTURES: is ``chat`` one the bot drafts for, where it may open a picture in the window: a group it

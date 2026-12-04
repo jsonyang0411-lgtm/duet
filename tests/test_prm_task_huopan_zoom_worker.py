@@ -1,0 +1,437 @@
+"""「做事」: a zoomed screenshot of ONE item of our 货盘 picture, the worker's side (2026-12-04; tools/claude_relay/
+task_stage.py ``huopan_item`` / ``prepare`` / ``waybill_shot`` / ``candidate_groups``, draft_context.py
+``candidate_sheets`` / ``question_sheets``).
+
+The real case (a boss's group, PRM_TASKS on, PRM_PICTURE_TEXT on): her side sent four phone screenshots, each a zoom of one
+item of the 货盘 picture the bot had sent the day before (the item's photo or a 2×2 collage, its printed short name, its
+price and commission, its colours, its size), with cut-off pieces of the neighbours (the item above's colour and style
+lines, the badge of the item below).  Picture 1 was not on that PC; picture 3 (the collage) went right; pictures 2 and 4
+got three wrong candidates each although the 货盘 table holds exactly the name and the price printed on them; the 对图单
+showed each unsure picture three times.  Here ``prepare`` runs on its own (as tests/test_prm_task_pictures_worker.py),
+the words the bot read off each picture given as its ``words``.  Every name, code, price and line here is made up.
+
+What these cannot prove: the PC's OCR of a real zoomed screenshot (how much of a name at the cut edge it reads, whether it
+reads 「¥」 as one), the real hat index's photos on the sheet (the shop's photos are fakes here).
+"""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from test_prm_worker import worker  # noqa: F401
+from test_prm_platform_worker import node  # noqa: F401
+from test_prm_tasks_worker import (BURST_STYLES, REC, RECEIVER_LINE, bhat, burst_catalog, burst_code, burst_skus,  # noqa: F401
+                                   deepseek, extract, hats, stage, workspace)
+from test_prm_task_pictures_worker import kept, notes_of
+
+ROOT = Path(__file__).resolve().parents[1]
+ACCOUNT = "test_daren_01"
+# The 货盘 table as the kb writes it since 11-16 (序号, 第 3 节编号, 货盘上的名字, 售价): long names sharing beginnings like
+# the shop's (「北欧测试慵懒毛呢…」), each the burst catalogue's style n at its price (06 is the 独享款 of ``kept``)
+NAMES = {1: "北欧测试慵懒毛呢飞碟贝雷帽", 2: "北欧测试慵懒毛呢混纺药盒帽", 3: "南洋测试小众麂皮褶边八角帽",
+         4: "北欧测试慵懒毛呢针织毛线帽", 5: "米兰测试格纹编织渔夫帽", 6: "北欧测试慵懒毛呢长檐鸭舌帽",
+         7: "南洋测试手工绒面报童帽"}
+PRICES = {1: 399, 2: 260, 3: 270, 4: 199, 5: 220, 6: 239, 7: 172}
+KB = "".join(f"### 3.{n} 测试款{n}\n抖店商品 `30000000000000002{n:02d}`\n\n" for n in NAMES) + (
+    "**货盘（11-16 版）的序号**（01–07）：\n\n| 货盘序号 | 第 3 节编号 | 货盘上的名字 | 售价（元） |\n|---|---|---|---|\n"
+    + "".join(f"| {n:02d} | 3.{n} | {NAMES[n]} | {PRICES[n]} |\n" for n in NAMES) + "\n")
+
+
+def zoom(n, *, cut=0, price=None, before="风格: 复古 通勤 / 颜色: 灰色 · 卡其", after_badge="", name=None):
+    """The words the PC reads off a zoom of item n: the item above's colour / style lines, the item's name (its first
+    ``cut`` characters lost at the edge), its price and commission, its colours and size, the next item's badge."""
+    shown = (name if name is not None else NAMES[n])[cut:]
+    price = PRICES[n] if price is None else price
+    return (f"{before} / {shown} / " + (f"¥{price} 佣金 25% / " if price else "佣金 25% / ")
+            + "颜色: 摩卡咖 · 黑色 · 芥末黄 / 尺码: M (56-58cm) / 风格: 学院" + (f" / {after_badge}" if after_badge else ""))
+
+
+def catalogue(worker, kb=KB):  # noqa: F811
+    return worker.task_stage.Catalog(burst_catalog(), burst_skus(), (kb,))
+
+
+def run(worker, photos, lines=(), *, answered=None, reserved=None, pick=None, cat=None, sure=None, **fields):  # noqa: F811
+    t = worker.task_stage
+    real = t.extract
+    t.extract = lambda asker, ls: (extract(REC, **fields), True)
+    try:
+        return t.prepare({"lines": [{"at": 1, "who": "her", "text": RECEIVER_LINE}, *lines],
+                          "answered": answered or {}, "task": {"id": 7},
+                          "deal_accounts": [{"platform": "DY", "account": ACCOUNT, "uid": "", "source": "deal"}]},
+                         asker={"host": "h", "model": "m", "key": "k"}, find=lambda s: {"searches": []}, photos=photos,
+                         sure=sure or (lambda e: bool(e.get("hats")) and not e.get("error") and e.get("sure", True)),
+                         sure_codes=lambda e: [e["hats"][0]["colours"][0]["codes"][0]], pick=pick, picture_url=None,
+                         cat=cat or catalogue(worker), couriers=["ZTO"],
+                         **({"reserved": reserved} if reserved is not None else {}))
+    finally:
+        t.extract = real
+
+
+def never_pick(seen):
+    def pick(entry):
+        seen.append([h["family"] for h in entry["hats"]])
+        return {"picks": [{"family": entry["hats"][0]["family"]}] * 2}, ""
+    return pick
+
+
+WRONG = [bhat(2, 1.16, "A"), bhat(1, 1.155, "A"), bhat(5, 1.15, "A")]     # (the index's three wrong look-alikes)
+
+
+# ── the words: which 货盘 item a picture prints ──────────────────────────────────────────────────────────────────
+
+def test_the_table_s_price_column_is_read_and_an_older_table_without_it_still_works(worker):  # noqa: F811
+    cat = catalogue(worker)
+    assert cat.huopan == {f"{n:02d}": BURST_STYLES[n] for n in NAMES}
+    assert {k: int(v) for k, v in cat.huopan_prices.items()} == {f"{n:02d}": PRICES[n] for n in NAMES}
+    old = KB.replace(" 售价（元） |", "").replace("|---|---|---|---|", "|---|---|---|")
+    for n in NAMES:
+        old = old.replace(f" | {PRICES[n]} |\n", " |\n")
+    cat_old = catalogue(worker, old)
+    assert cat_old.huopan == cat.huopan and cat_old.huopan_names == cat.huopan_names and cat_old.huopan_prices == {}
+    # (the catalogue's prices stand in for the table's: the same answer)
+    assert worker.task_stage.huopan_item(zoom(3), cat_old)["no"] == "03"
+
+
+def test_one_zoomed_item_is_named_by_its_printed_name_and_price_through_ocr_noise(worker):  # noqa: F811
+    t = worker.task_stage
+    cat = catalogue(worker)
+    plain = t.huopan_item(zoom(3, after_badge="04"), cat)
+    assert plain == {"no": "03", "how": "whole", "two": [], "off": []}
+    variants = {
+        "first characters lost at the cut edge": zoom(5, cut=2),
+        "last characters lost": zoom(3, name=NAMES[3][:-2]),
+        "spaces and dots inside": zoom(3, name="南洋测试 小众·麂皮 褶边八角帽"),
+        "one character misread in the middle": zoom(3, name=NAMES[3][:6] + "戎" + NAMES[3][7:]),
+        "one character missed": zoom(3, name=NAMES[3][:7] + NAMES[3][8:]),
+        "a fullwidth yen sign": zoom(3).replace("¥", "￥"),
+        "the price with fen": zoom(3, price="270.00"),
+    }
+    for why, words in variants.items():
+        got = t.huopan_item(words, cat)
+        assert got["no"] in ("03", "05") and not got["two"], (why, got)
+    assert t.huopan_item(zoom(5, cut=2), cat)["no"] == "05"
+    assert t.huopan_item(zoom(3, name=NAMES[3][:6] + "戎" + NAMES[3][7:]), cat)["how"] == "near"
+    # a piece every 「北欧测试慵懒毛呢…」 name shares names none of them, priced or not
+    assert t.huopan_item("北欧测试慵懒毛呢 ¥399", cat)["no"] == ""
+    # nothing of the 货盘: no table, no words, a neighbour's fragments only (its colour / style lines, its badge)
+    assert t.huopan_item(zoom(3), t.Catalog(burst_catalog(), burst_skus(), ()))["no"] == ""
+    assert t.huopan_item("", cat)["no"] == ""
+    assert t.huopan_item("风格: 复古 / 颜色: 灰色 · 卡其 / 04 / 佣金 25%", cat)["no"] == ""
+
+
+def test_name_without_price_price_mismatch_and_two_whole_items(worker):  # noqa: F811
+    t = worker.task_stage
+    cat = catalogue(worker)
+    # the OCR missed the price: the whole name alone names it; a piece of a name alone does not
+    assert t.huopan_item(zoom(3, price=0), cat)["no"] == "03"
+    assert t.huopan_item(zoom(5, cut=2, price=0), cat)["no"] == ""
+    # another price right after the name: not this item, said
+    off = t.huopan_item(zoom(3, price=299), cat)
+    assert off["no"] == "" and [(no, int(r), int(p)) for no, r, p in off["off"]] == [("03", 299, 270)]
+    # two whole items (name and price each): our 货盘 screenshot, as on 12-03
+    two = t.huopan_item(zoom(3) + " / " + NAMES[7] + " / ¥172 佣金 25%", cat)
+    assert two["two"] == ["03", "07"] and two["no"] == ""
+    # one whole item and a neighbour's name with no price under it (cut off): the whole one
+    assert t.huopan_item(zoom(3) + " / " + NAMES[7], cat)["no"] == "03"
+    # a price is never glued to the badge after it (「¥270 / 07」 is 270, not 27007)
+    assert t.huopan_item(f"{NAMES[3]} / ¥270 / 07 / {NAMES[7]}", cat)["no"] == "03"
+
+
+# ── prepare ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_real_case_four_zoomed_screenshots(worker):  # noqa: F811
+    """1 not on this PC; 2 a zoom of item 03 (the index's three look-alikes all wrong); 3 a collage of item 07 the index is
+    sure of; 4 a zoom of item 05 whose first characters the screenshot cut off.  No model pick, no 「认不准」 a/b/c."""
+    t = worker.task_stage
+    seen = []
+    photos = [{"no": 1, "name": "", "hats": [], "error": "lost", "lost": True, "why": t.LOST_WHY.format(task=7)},
+              {"no": 2, "name": "图片-2.jpg", "hats": WRONG, "words": zoom(3, after_badge="04"), "sure": False},
+              {"no": 3, "name": "图片-3.jpg", "hats": [bhat(7, 1.3, "B", "A")], "words": zoom(7)},
+              {"no": 4, "name": "图片-4.jpg", "hats": WRONG, "words": zoom(5, cut=2, before="风格: 学院 / 黑色"),
+               "sure": False}]
+    out = run(worker, photos, [{"at": 2, "who": "her_side", "text": "老师这几款可以寄吗"}], pick=never_pick(seen))
+    assert seen == []                                                   # (no model pick)
+    assert [(i["no"], i["style"], i["how"], i["held"]) for i in out["items"]] == [
+        (2, BURST_STYLES[3], t.HUOPAN_HOW, True), (3, BURST_STYLES[7], "对图有把握", False),
+        (4, BURST_STYLES[5], t.HUOPAN_HOW, True)]
+    assert [(u["no"], u["top"]) for u in out["unresolved"]] == [(1, [])]          # (only the one not on this PC)
+    assert notes_of(out) == {2: (t.HUOPAN_ONE.format(no="03", name=NAMES[3][:12]), True),
+                             4: (t.HUOPAN_ONE.format(no="05", name=NAMES[5][:12]), True)}
+    # the index's colour of a style it never ranked: none, so the colour question (her colours listed)
+    # (picture 4's style is among the index's look-alikes: the colour it ranks first of it, held as ever)
+    assert [(i["no"], i["code"], i["colour"]) for i in out["items"] if i["no"] in (2, 4)] == [
+        (2, None, "gap"), (4, burst_code(5, "A"), "index")]
+    assert out["gaps"] == ["pictures", "colour"]
+    # (asked by the name printed on the 货盘 she has: 「老师，<货盘上的名字>要哪个颜色呀？有…～」)
+    assert out["ask_her"] == t.ASK_COLOUR.format(name=NAMES[3], colours="棕咖、白色")
+
+
+def test_her_typed_colour_wins_and_the_index_s_colour_of_that_style_is_used(worker):  # noqa: F811
+    t = worker.task_stage
+    photos = [{"no": 1, "name": "图片-1.jpg", "hats": [bhat(2, 1.16, "A"), bhat(3, 1.155, "B")],
+               "words": zoom(3), "sure": False}]
+    typed = run(worker, photos, [{"at": 2, "who": "her", "text": "要棕咖的"}], colours=[{"colour": "棕咖", "of": ""}])
+    assert [(i["code"], i["colour"], i["how"], i["held"]) for i in typed["items"]] == [
+        (burst_code(3, "A"), "named", t.HUOPAN_HOW, True)]
+    # nothing typed: the colour the index ranks first of that style for her picture (held, as ever)
+    index = run(worker, photos)
+    assert [(i["code"], i["colour"]) for i in index["items"]] == [(burst_code(3, "B"), "index")]
+    assert index["unresolved"] == [] and index["action"] is not None and index["gaps"] == []
+
+
+def test_a_price_that_is_not_the_items_is_said_and_offered_first(worker):  # noqa: F811
+    t = worker.task_stage
+    photos = [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": zoom(3, price=299), "sure": False}]
+    out = run(worker, photos, pick=lambda e: (None, "没有模型比图"))
+    assert out["items"] == []
+    [u] = out["unresolved"]
+    assert [x["style"] for x in u["top"]] == [BURST_STYLES[3], BURST_STYLES[2], BURST_STYLES[1]]
+    assert [x["mark"] for x in u["top"]] == ["a", "b", "c"]
+    assert "第 1 张图：" + t.HUOPAN_PRICE_OFF.format(no="03", name=NAMES[3][:12], read="299", price="270") in out["notes"]
+
+
+def test_two_whole_items_are_our_huopan_screenshot_as_before(worker):  # noqa: F811
+    t = worker.task_stage
+    words = zoom(3) + " / " + NAMES[7] + " / ¥172 佣金 25%"
+    out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": words, "sure": False}])
+    [u] = out["unresolved"]
+    assert u["why"] == t.HUOPAN_WHY and [h["no"] for h in u["huopan"]] == ["03", "07"] and out["items"] == []
+    typed = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": words, "sure": False}],
+                [{"at": 2, "who": "her", "text": "要03"}], picks_text=[{"ref": "03", "colour": ""}])
+    assert typed["unresolved"] == [] and notes_of(typed) == {1: (t.HUOPAN_BY_HER.format(refs="03"), True)}
+
+
+def test_a_reserved_item_is_said_and_never_replaced(worker):  # noqa: F811
+    t = worker.task_stage
+    seen = []
+    line = f"{BURST_STYLES[6]} 是独享款（12-03 老板：暂时独享），不能寄给她"
+    out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": zoom(6), "sure": False}],
+              reserved=kept(worker), pick=never_pick(seen))
+    assert notes_of(out) == {1: (t.RESERVED_SHOT.format(line=line), False)}
+    assert out["items"] == [] and out["unresolved"] == [] and seen == [] and out["caution"] == line
+
+
+def test_the_index_sure_of_another_style_is_no_certainty_then(worker):  # noqa: F811
+    t = worker.task_stage
+    sure_wrong = [bhat(2, 1.3, "A"), bhat(1, 1.0, "A")]
+    out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": sure_wrong, "words": zoom(3)}])
+    assert out["items"] == []
+    [u] = out["unresolved"]
+    why = t.HUOPAN_INDEX_OFF.format(index=BURST_STYLES[2], no="03", name=NAMES[3][:12])
+    assert u["why"] == why and [(x["style"], x["mark"]) for x in u["top"]] == [(BURST_STYLES[3], "a"),
+                                                                                  (BURST_STYLES[2], "b")]
+    # sure of the same style: as ever (the index's sure hat, not held)
+    same = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": [bhat(3, 1.3, "B")], "words": zoom(3)}])
+    assert [(i["code"], i["how"], i["held"]) for i in same["items"]] == [(burst_code(3, "B"), "对图有把握", False)]
+
+
+def test_without_words_or_a_table_nothing_changes(worker):  # noqa: F811
+    """No words (PRM_PICTURE_TEXT off, the Mac) or no 货盘 table: the pictures as before (the model compares)."""
+    seen = []
+    photos = [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "sure": False}]
+    plain = run(worker, photos, pick=never_pick(seen))
+    assert seen and [i["how"] for i in plain["items"]] == ["模型比图两次一致"]
+    seen.clear()
+    no_table = run(worker, [{**photos[0], "words": zoom(3)}], pick=never_pick(seen),
+                   cat=worker.task_stage.Catalog(burst_catalog(), burst_skus(), ()))
+    assert seen and "picture_notes" not in no_table
+
+
+def test_a_courier_screenshot_is_information_never_a_hat(worker):  # noqa: F811
+    t = worker.task_stage
+    words = "顺丰速运 / 已签收 / 运单号：SF1234567890123 / 寄件人 王* / 收件人 李*"
+    out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": words, "sure": False},
+                       {"no": 2, "name": "图片-2.jpg", "hats": [bhat(5, 1.3, "A")]}])
+    assert notes_of(out) == {1: (t.WAYBILL_SHOT.format(nos="运单号 SF…0123"), False)}
+    assert [i["no"] for i in out["items"]] == [2] and out["unresolved"] == []
+    assert "SF1234567890123" not in json.dumps(out["picture_notes"], ensure_ascii=False)
+    for other in ("订单号 123456789012345", "¥299 / 快递单号 773012345678901", "手机 13812345678", "测试贝雷帽 均码 白色"):
+        assert t.waybill_shot(other) == [], other
+    assert t.waybill_shot("快递单号 77 3012 3456 7890") == ["77301234567890"]
+
+
+def test_the_waybill_reading_keeps_in_step_with_the_bots_card_reader(worker):  # noqa: F811
+    from src.prm import card_waybill
+    for words in ("运单号：SF1234567890123", "中通 快递单号 773012345678901 已揽收", "JDX0012345678901 京东",
+                  "单号 YT1234567890123", "物流单号: 12345678901", "订单号 123456789012345", "电话 8613812345678",
+                  "面单号（中通） 7730 1234 5678"):
+        assert worker.task_stage.waybills_in(words) == card_waybill.in_words(words)[:3], words
+
+
+def test_both_sides_name_the_how_alike(worker):  # noqa: F811
+    from src.prm import tasks as ts
+    assert ts.HUOPAN_HOW == worker.task_stage.HUOPAN_HOW and ts.HOW_WORDS[ts.HUOPAN_HOW] == ts.HUOPAN_HOW
+
+
+def test_a_picture_the_bot_opened_in_vain_says_so(worker):  # noqa: F811
+    """The bot's ``tried`` (PRM_OPEN_PICTURES: the window was opened, no file came): the notice says the bot opened it
+    and the admin's way on; without it, today's line word for word."""
+    t = worker.task_stage
+    table = [{"no": 1, "line": 0, "lost": True, "tried": True}, {"no": 2, "line": 1, "lost": True}]
+    got = {e["no"]: e["why"] for e in t.absent_pictures(table, 7, 0)}
+    assert got == {1: t.LOST_TRIED_WHY.format(task=7), 2: t.LOST_WHY.format(task=7)}
+    assert got[2] == "没到这台电脑上：在电脑微信里点开它（聊天记录里的要点开那份记录），再回「任务 7 好了」"
+    assert len(got[1]) <= 60                                            # (the notice shows 60 characters of a why)
+
+
+# ── the candidates' sheet: each unsure picture ONE row ────────────────────────────────────────────────────────────
+
+def _solid(path, rgb, size=(240, 180)):
+    from PIL import Image
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, rgb).save(str(path), "JPEG", quality=95)
+    return path
+
+
+def _sheet_case(worker, tmp_path):  # noqa: F811
+    """Two unsure pictures (red and orange), each with three candidates whose shop photos are blue, green and grey."""
+    ws = tmp_path / "ws"
+    index = tmp_path / "hat-index"
+    _solid(ws / "inbox" / "job-9" / "图片-2.jpg", (230, 20, 20))
+    _solid(ws / "inbox" / "job-9" / "图片-4.jpg", (240, 140, 0))
+    entries = []
+    for n, rgb in ((2, (20, 40, 230)), (1, (20, 200, 40)), (5, (128, 128, 128))):
+        photo = _solid(index / "images" / f"sku-{n}.jpg", rgb)
+        entries.append({"kind": "sku", "codes": [burst_code(n, "A")], "style": BURST_STYLES[n], "path": str(photo)})
+    index.mkdir(parents=True, exist_ok=True)
+    (index / "entries.json").write_text(json.dumps(entries), encoding="utf-8")
+    photos = [{"no": 2, "name": "图片-2.jpg", "rel": "inbox/job-9/图片-2.jpg", "hats": WRONG},
+              {"no": 4, "name": "图片-4.jpg", "rel": "inbox/job-9/图片-4.jpg", "hats": WRONG}]
+    unresolved = [{"no": n, "picture": f"图片-{n}.jpg", "top": [
+        {"style": BURST_STYLES[s], "name": f"测试款{s}", "mark": m} for s, m in ((2, "a"), (1, "b"), (5, "c"))]}
+        for n in (2, 4)]
+    prepared = {"account": {"platform": "DY"}, "unresolved": unresolved, "items": []}
+    return ws, index, photos, prepared
+
+
+def test_the_groups_and_rows_say_each_picture_once_with_its_lettered_candidates(worker, tmp_path):  # noqa: F811
+    t = worker.task_stage
+    ws, index, photos, prepared = _sheet_case(worker, tmp_path)
+    cat = catalogue(worker)
+    groups = t.candidate_groups(prepared, photos, cat)
+    assert [(g["no"], g["entry"]["name"], [(c["mark"], c["style"], c["code"]) for c in g["cands"]]) for g in groups] == [
+        (n, f"图片-{n}.jpg", [("a", BURST_STYLES[2], burst_code(2, "A")), ("b", BURST_STYLES[1], burst_code(1, "A")),
+                             ("c", BURST_STYLES[5], burst_code(5, "A"))]) for n in (2, 4)]
+    rows = t.question_rows(prepared, photos, cat)
+    assert [(r["kind"], r["no"], r["label"]) for r in rows][:3] == [
+        ("candidate", 2, f"第 2 张图：a 像 {BURST_STYLES[2]}「测试款2」"),
+        ("candidate", 2, f"第 2 张图：b 也像 {BURST_STYLES[1]}「测试款1」"),
+        ("candidate", 2, f"第 2 张图：c 也像 {BURST_STYLES[5]}「测试款5」")]
+
+
+def test_the_candidates_sheet_shows_her_picture_once_a_row(worker, tmp_path):  # noqa: F811
+    from PIL import Image
+    t, dc = worker.task_stage, worker.draft_context
+    ws, index, photos, prepared = _sheet_case(worker, tmp_path)
+    groups = t.candidate_groups(prepared, photos, catalogue(worker))
+    paths, why = dc.candidate_sheets(groups, workspace=ws, home=tmp_path / "home", opts={"hat_index": index})
+    assert why == "" and len(paths) == 1
+    with Image.open(paths[0]) as im:
+        im = im.convert("RGB")
+        width = dc.CAND_PAD + dc.CAND_TILE + dc.CAND_GAP + dc.CAND_COLUMNS * (dc.CAND_TILE + dc.CAND_PAD)
+        assert im.size == (width, dc.CAND_HEAD + 2 * dc.CAND_ROW_H + dc.CAND_PAD)
+
+        def runs(y, test):
+            """The stretches of a row of pixels that pass ``test`` (her picture's colour, a candidate's)."""
+            out, inside = 0, False
+            for x in range(im.width):
+                hit = test(im.getpixel((x, y)))
+                out += hit and not inside
+                inside = hit
+            return out
+
+        red = lambda p: p[0] > 180 and p[1] < 80 and p[2] < 80          # noqa: E731
+        orange = lambda p: p[0] > 200 and 100 < p[1] < 180 and p[2] < 60  # noqa: E731
+        blue = lambda p: p[2] > 180 and p[0] < 80 and p[1] < 100        # noqa: E731
+        green = lambda p: p[1] > 160 and p[0] < 80 and p[2] < 80        # noqa: E731
+        for k, (hers, other) in enumerate(((red, orange), (orange, red))):
+            y = dc.CAND_HEAD + k * dc.CAND_ROW_H + dc.CAND_LABEL + dc.CAND_TILE // 2
+            assert runs(y, hers) == 1 and runs(y, other) == 0              # (her picture once on its own row)
+            assert runs(y, blue) == 1 and runs(y, green) == 1              # (candidates a and b beside it, once each)
+            assert hers(im.getpixel((dc.CAND_PAD + dc.CAND_TILE // 2, y)))  # (hers on the left)
+    # no Pillow, nothing to draw: none, and why
+    assert dc.candidate_sheets([], workspace=ws, home=tmp_path / "home", opts={})[0] == []
+
+
+def test_the_question_s_sheets_draw_the_candidates_and_give_only_the_rest_to_the_index(worker, tmp_path,  # noqa: F811
+                                                                                       monkeypatch):
+    t, dc = worker.task_stage, worker.draft_context
+    ws, index, photos, prepared = _sheet_case(worker, tmp_path)
+    prepared["items"] = [{"no": 2, "code": burst_code(3, "A"), "held": True, "colour_name": "棕咖"}]
+    cat = catalogue(worker)
+    given = []
+    monkeypatch.setattr(dc, "_make_sheet", lambda platforms, cfg, opts, workspace, pairs, **kw: (
+        given.append([code for code, _ in pairs]) or (tmp_path / "held.jpg", [], "")))
+    rows, groups = t.question_rows(prepared, photos, cat), t.candidate_groups(prepared, photos, cat)
+    made, problem = dc.question_sheets(object(), {}, {"hat_index": index}, ws, rows, home=tmp_path / "home",
+                                       groups=groups)
+    assert problem == "" and [m["why"] for m in made] == [dc.CANDIDATE_WHY, dc.QUESTION_WHY]
+    assert given == [[burst_code(3, "A")]]                              # (only the held hat: the index's sheet)
+    # not drawn (no Pillow here): every row to the index's sheet, as before
+    given.clear()
+    monkeypatch.setattr(dc, "candidate_sheets", lambda *a, **kw: ([], "这台电脑的 Python 没有 Pillow"))
+    made, _ = dc.question_sheets(object(), {}, {"hat_index": index}, ws, rows, home=tmp_path / "home", groups=groups)
+    assert [len(g) for g in given] == [6, 1] and [m["why"] for m in made] == [dc.QUESTION_WHY] * 2
+
+
+def test_end_to_end_the_question_carries_one_candidates_sheet_and_the_index_draws_none_of_it(worker, stage):  # noqa: F811
+    """The real worker (test_prm_tasks_worker's stage, its 2026-11-28 case: the index unsure of three pictures, sure of
+    the fourth): the question's sheet is ONE candidates' sheet (each unsure picture a row), sent right after the notice;
+    the fake hat_match.py draws no sheet for the candidates."""
+    import time as time_
+    from test_prm_tasks_worker import (ADMIN, CREATOR, SPOT, SURE_4, UNSURE_1, UNSURE_2, UNSURE_3, admin_lines,
+                                       four_hats, hat_runs, says, spot_and_prepare, tasks_jobs)
+    from src.prm import tasks as ts
+    st = stage
+    four_hats(st)
+    st.hats.answers(match={"图片-1.jpg": UNSURE_1, "图片-1-2.jpg": UNSURE_2, "图片-1-3.jpg": UNSURE_3,
+                           "图片-1-4.jpg": SURE_4})
+    st.ds.answers.update(spot=SPOT, extract=extract(REC))
+    says(st.bot, "老师这几顶都要")
+    for n in range(4):
+        path = Path(str(st.bot.relay._files_dir)) / f"in-{time_.time_ns()}-图片-1.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xd8\xff her picture %d" % n)
+        st.bot.prm.tasks.heard(st.party, "[图片]", time_.time(), chat_id=CREATOR,
+                               files=(("图片-1.jpg", str(path), path.stat().st_size),))
+    says(st.bot, RECEIVER_LINE)
+    spot_and_prepare(worker, st)
+    [task] = st.bot.prm.store.tasks()
+    assert [g["name"] for g in task["gaps"]] == ["pictures"]
+    [prep] = [j for j in tasks_jobs(st.bot) if j["meta"]["op"] == ts.PREPARE_OP]
+    assert hat_runs(st) == []                                           # (no index sheet for the candidates)
+    [notice] = [t for t in admin_lines(st.bot) if "认不准" in t]
+    assert notice.splitlines()[-1] == "（后面附 1 张对图单：她的每张图一行，右边并排是候选 a、b、c 在店里的图）"
+    sent = [(kind, value) for kind, chat, value in st.bot.order if chat == ADMIN]
+    at = sent.index(("text", notice))
+    assert sent[at + 1:] == [("file", f"对图单-{prep['id']}-认款.jpg")]
+
+
+def test_the_new_steps_run_on_the_macs_python_39(tmp_path):
+    """Mac 自带的 Python 3.9 (``-I``: no Pillow there) runs the new steps; the sheet says it has no Pillow."""
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, sys, pathlib\n"
+        f"spec = importlib.util.spec_from_file_location('t', {str(ROOT / 'tools/claude_relay/task_stage.py')!a})\n"
+        "t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)\n"
+        f"spec = importlib.util.spec_from_file_location('d', {str(ROOT / 'tools/claude_relay/draft_context.py')!a})\n"
+        "d = importlib.util.module_from_spec(spec); sys.modules['d'] = d; spec.loader.exec_module(d)\n"
+        f"cat = t.Catalog({burst_catalog()!a}, {burst_skus()!a}, ({KB!a},))\n"
+        f"assert t.huopan_item({zoom(5, cut=2)!a}, cat)['no'] == '05'\n"
+        "assert t.waybill_shot('运单号：SF1234567890123') == ['SF1234567890123']\n"
+        "photos = [{'no': 1, 'name': 'a.jpg', 'rel': 'inbox/job-1/a.jpg', 'hats': []}]\n"
+        f"prep = {{'unresolved': [{{'no': 1, 'picture': 'a.jpg', 'top': [{{'style': {BURST_STYLES[2]!a}, 'mark': 'a'}}]}}]}}\n"
+        "g = t.candidate_groups(prep, photos, cat)\n"
+        "assert [(x['no'], [c['mark'] for c in x['cands']]) for x in g] == [(1, ['a'])], g\n"
+        "paths, why = d.candidate_sheets(g, workspace=pathlib.Path('.'), home=pathlib.Path('.'), opts={})\n"
+        "print('ok', paths, why)\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    got = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
+    assert got.returncode == 0, got.stderr
+    assert got.stdout.startswith("ok []")
