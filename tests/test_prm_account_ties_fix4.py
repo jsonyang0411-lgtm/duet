@@ -434,3 +434,22 @@ def test_the_tasks_question_says_which_number_her_name_ties_and_which_only_rode_
         assert "2. 小红书号 …5678（测试乙，粉丝 21000；同一句里的，不一定是她）" in line
     finally:
         stop(b)
+
+
+def test_closing_review_a_refusal_kept_without_its_time_never_hides_a_link_that_still_exists():
+    """Closing review 2026-12-05 (M1): every refusal made before the times were kept has neither a time nor a place in
+    the store's order.  A link that still exists was made after it (the old flows never linked a refused number, an
+    unlink deleted the link): a person's later confirmation stands.  A refusal of the new kind still wins by the
+    store's order, or by the clock when the link is an old row (seq 0)."""
+    from src.prm import account_find as af
+    old_link = {"platform": "dy", "account": "test_daren_01", "seq": 0, "created_at": 1000.0}
+    new_link = {"platform": "dy", "account": "test_daren_01", "seq": 7, "created_at": 1000.0}
+    assert af.refused_after((None, 0), old_link) is False
+    assert af.refused_after((None, 0), new_link) is False
+    assert af.refused_after((2000.0, 0), old_link) is True           # (a timed refusal, later by the clock)
+    assert af.refused_after((500.0, 0), old_link) is False
+    assert af.refused_after((500.0, 9), new_link) is True            # (the store's order beats a clock set back)
+    assert af.refused_after((5000.0, 3), new_link) is False
+    marks = {("dy", "test_daren_01"): (None, 0)}
+    assert af.link_refused(old_link, marks) is False
+

@@ -200,7 +200,8 @@ def test_no_takes_the_account_off_her_deal_again_and_it_is_never_asked_about(clo
     answer(b, real_rows())
     tick(b)
     assert told(b) == [AUTO_LINE]
-    assert admin_says(b, "不是这个号 1") == "好的：1 不是她的号：已经从她的合作单上去掉了，以后不再问这个号"
+    assert admin_says(b, "不是这个号 1") == ("好的：1 不是她的号：已经从她的合作单上去掉了，以后不再问这个号"
+                                         "（去掉的是 mumu qq 的）")     # (whose deal lost it: a mistyped N shows)
     assert her_links(b) == []
     [undo] = b.prm.store.events(deal(b)["id"], limit=None, kinds=(af.UNDO_EVENT,))
     assert undo["detail"] == {"platform": "xhs", "tail": "…1204", "question": 1, "removed": True}

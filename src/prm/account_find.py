@@ -439,13 +439,16 @@ def refusals(store, party_id: int, *, card: bool = True, find: bool = True, cons
 
 def refused_after(mark: tuple, link: dict) -> bool:
     """Is this refusal (``refusals``' ``(at, seq)``) newer than ``link`` (a ``creator_links`` row)?  By the store's
-    order when both have one; else by this PC's clock (a refusal kept without its time counts as the newer)."""
+    order when both have one; else by this PC's clock.  A refusal kept without its time (every one made before the
+    times were kept, 2026-12-05) is the OLDER one (closing review 2026-12-05): a link that still exists was made after
+    it (the old flows never linked a number refused before, and an unlink deleted the link), so a person's later
+    confirmation stands and is not hidden by it."""
     at, seq = mark
     made = int(link.get("seq") or 0)
     if seq and made:
         return seq > made
     if at is None:
-        return True
+        return False
     return float(at) >= float(link.get("created_at") or 0)
 
 
@@ -1865,7 +1868,7 @@ class AccountFind:
         state = self._load()
         store = self._service.store
         card = card_use.reader(self._service) is not None
-        missing, done, undone = [], [], []
+        missing, done, undone, whose = [], [], [], []
         for n in numbers:
             q, deal, party = self._question(n)
             if q is None or deal is None:
@@ -1877,6 +1880,10 @@ class AccountFind:
             elif q.get("state") == "yes":
                 # (第四次复查 2026-12-05 M4: his 「是这个号」 then 「不是这个号」: the newer word wins, the link goes)
                 undone.append(str(n))
+            if str(n) in undone and party is not None:  # (closing review: whose deal lost an account, said back)
+                name = self._service.wechat_review.shown(str(party.get("name") or ""), party, deal["id"])
+                if name and name not in whose:
+                    whose.append(name)
             entry = self._entry(deal["id"])
             key = self._key(q["c"])
             entry["no"] = sorted(set(entry.get("no") or []) | {key})
@@ -1924,7 +1931,8 @@ class AccountFind:
             bits.append(f"好的：{'、'.join(done)} 不是她的号，以后不再问" + ("这个号" if len(done) == 1 else "这几个号"))
         if undone:                                     # (6.: recorded by a boss's link, taken off again)
             bits.append(("" if done else "好的：") + UNDONE_TEXT.format(nums="、".join(undone))
-                        + ("这个号" if len(undone) == 1 else "这几个号"))
+                        + ("这个号" if len(undone) == 1 else "这几个号")
+                        + (f"（去掉的是 {'、'.join(whose)} 的）" if whose else ""))
         if missing:
             bits.append(f"没有编号 {'、'.join(missing)} 的平台号问题")
         if done or undone:
