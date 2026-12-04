@@ -1041,17 +1041,21 @@ def _hers(view: str, args: dict, known, entries: list) -> str:
 
 
 def do_read(view, args, *, cfg: dict, gen: dict, home, job_id, catalog=None, lock=None, run_one=None,
-            now=time.time, known=(), deadline: Optional[float] = None, day_lock=None) -> tuple:
+            now=time.time, known=(), deadline: Optional[float] = None, day_lock=None,
+            budget: Optional[int] = None) -> tuple:
     """One read for the drafting model: ``(text, is_error)``.  The view and its args checked (a creator argument only
     one of hers); a CLI cooling down after any job's 76 / 77 / 79, the job's deadline, the batch invite's day run, this
     job's budget and an earlier stop of it, the global rate; the CLI under the shared lock (``lock(wait)``: a context
     manager, held by the CLI too until it exits; busy: BUSY; the budget looked at again inside), never --execute; the
-    answer projected (``safe``, ``fit``; a 退样单 only hers) and logged (argv, ids, who)."""
+    answer projected (``safe``, ``fit``; a 退样单 only hers) and logged (argv, ids, who).  ``budget`` (the replay's
+    PRM_READ_BUDGET, tools/claude_relay/generic_replay.py; never set by a drafting job): a lower per-job budget than
+    READS_PER_JOB."""
     try:
         view, args = check_read(view, args)
     except Exception as e:
         return f"查不了：{e}", True
     spec = VIEWS[view]
+    limit = READS_PER_JOB if budget is None else max(0, min(READS_PER_JOB, int(budget)))
     if deadline is not None and now() > deadline:
         return LATE, True
     if spec["cli"]:
@@ -1067,8 +1071,8 @@ def do_read(view, args, *, cfg: dict, gen: dict, home, job_id, catalog=None, loc
         stop = next((e["stop"] for e in rows if e.get("stop")), None)
         if stop:
             return f"这个任务的平台查询已经停了：{stop}。不要再查，照已经知道的起草（needs_attention 设为 true）"
-        if sum(1 for e in rows if e.get("view")) >= READS_PER_JOB:
-            return f"这个任务最多查 {READS_PER_JOB} 次，已经查满了：照已经知道的起草"
+        if sum(1 for e in rows if e.get("view")) >= limit:
+            return f"这个任务最多查 {limit} 次，已经查满了：照已经知道的起草"
         return ""
 
     if spent(entries):
