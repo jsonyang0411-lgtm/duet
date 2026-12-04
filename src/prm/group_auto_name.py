@@ -42,7 +42,7 @@ READ_BACK_SEC = 180                # a name typed is in WeChat's database within
 TYPED, NAMED, FAILED = "typed", "named", "failed"
 # The window did not find the group's row (too far down the session list, not on the screens looked at: real PC
 # 2026-12-04), nothing was clicked: tried again the next day, not one of the TRIES_MAX (WeChat refusing is)
-NOT_A_TRY = ("too_far", "not_listed", "list_did_not_move", "click_no_effect", "not_in_front")
+NOT_A_TRY = ("too_far", "not_listed", "list_did_not_move", "click_no_effect", "not_in_front", "off_screen")
 KEPT_DAYS = 30                     # a group's state is forgotten after this long
 
 _PHONE = re.compile(r"(?:\+?86[\s-]*)?1[3-9]\d(?:[\s-]*\d){8}")

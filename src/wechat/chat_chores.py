@@ -85,6 +85,13 @@ is in the steps; a session row's click that leaves the title as it was is ``clic
 once while open (VIEWER_LOOK_SEC, what it says of VIEWER_NOTICES); the scroll back is seen on fresh pictures
 (``_scroll_back_down``) or the result says it was not.
 
+Real PC 2026-12-04, try 5: the session row's click (the same helper as the picture's, which worked) at the right
+point changed nothing, three pictures alike.  So: each click says the monitor, its work area, the virtual screen and
+where the pointer was read back; a point on no work area is not clicked (``off_screen``), a row below the screen is
+scrolled up first (``_work_band``); after a row's click the window is read twice (0.4 s, then CLICK_LOOK_AGAIN_SEC
+later, each with how long after the click), and when nothing changed and the row is where it was, one slow click more
+(``_slow_clicker``: the pointer moved away and back, resting, one press: never a double click).
+
 Windows only; WeChat 4 only (the main window's class).  Names are never logged.
 """
 
@@ -112,6 +119,10 @@ TITLE_JOIN_GAP = 0.05              # two blocks of the title bar closer than thi
 LIST_X1_MAX = 0.45                 # the session list ends left of this
 SCROLL_STEPS_MAX = 3               # name_group: the session list scrolled down this many times at most to find the row
 SCROLL_NOTCHES = 6                 # a scroll: this many notches of the mouse wheel over the session list
+SLOW_AWAY_PX = 40                  # a slow click (a second try on a session row): the pointer this far above first
+SLOW_REST_SEC = 0.3                # … then on the point, resting this long
+SLOW_PRESS_SEC = 0.08              # … the button held this long
+CLICK_LOOK_AGAIN_SEC = 1.0         # a session row's click that shows nothing: looked at again after this long
 WHEEL_DELTA = 120                  # one notch (WM_MOUSEWHEEL)
 INPUT_Y0 = 0.72                    # the chat's input box: rows that start below this, left of the panel
 LOOK_SEC = 1.0                     # how often ``present`` is asked while waiting
@@ -327,6 +338,15 @@ def title_match(title: str, name: str, *, is_group: Optional[bool] = None,
         if theirs is not None and theirs <= slips:
             return "other", slips
     return ("ok" if slips == 0 else "near"), slips
+
+
+def _facts_said(facts: dict) -> str:
+    """``ChatChores._screen_facts`` for the steps: numbers only."""
+    def rect(r) -> str:
+        return f"({r[0]},{r[1]})-({r[2]},{r[3]})" if r else "none"
+    v = facts.get("virtual") or (0, 0, 0, 0)
+    return (f"the monitor {rect(facts.get('monitor'))}, its work area {rect(facts.get('work'))}, the virtual screen "
+            f"{v[2]}x{v[3]} at ({v[0]},{v[1]})")
 
 
 def _same_picture(a, b, box: Optional[tuple] = None) -> bool:
@@ -838,6 +858,7 @@ class ChatChores(FriendManager):
         self._steps = steps                            # (``_click_row`` writes its click point there)
         self._scrolled = 0                             # notches the session list was scrolled down (``_scroll_list``)
         self._convo_moved, self._convo_up = False, 0   # the conversation scrolled (``_scroll_conversation``)
+        self._band = None                              # the part of the window on the screen (``_work_band``)
         try:
             with self._ui_session() as hwnd:
                 if hwnd is None:
@@ -971,7 +992,9 @@ class ChatChores(FriendManager):
         was the left rail, and the wheel moved the conversation); the notches scrolled down are kept (``_scrolled``:
         ``_leftovers`` scrolls them back up)."""
         self._list_x = fx
-        self._wheel_at(hwnd, fx, 0.55, notches)
+        band = getattr(self, "_band", None)              # (on the screen: a window taller than it, its bottom off it)
+        fy = 0.55 if band is None else min(max(0.55, band[1] + 0.05), max(band[1] + 0.05, band[3] - 0.05))
+        self._wheel_at(hwnd, fx, fy, notches)
         if notches < 0:
             self._scrolled = getattr(self, "_scrolled", 0) - notches
 
@@ -1005,12 +1028,15 @@ class ChatChores(FriendManager):
             raise _Abort("the scroll was not delivered")
         self._sleep(0.5)
 
-    def _click_row(self, hwnd: int, row: dict, exact: bool = False) -> None:
+    def _click_row(self, hwnd: int, row: dict, exact: bool = False, slow: bool = False) -> None:
         """A click on ``row`` (fractions of the window ``hwnd``) as the friend manager clicks (one click at the row's
-        middle in screen pixels), here only while that very window is in front (exact, whatever ``exact`` says) AND
-        the screen point is that window's (``_point_is_wechats``: no other window covers it), the point written down in
-        the steps (window fractions, screen pixels, the row's box: numbers only).  Real PC 2026-12-04: a click on a
-        session row changed nothing on the screen."""
+        middle in screen pixels: ``_clicker``; ``slow``: ``_slow_clicker``, the pointer moved away and back and left to
+        rest first), here only while that very window is in front (exact, whatever ``exact`` says), the screen point is
+        that window's (``_point_is_wechats``: no other window covers it) and on a monitor's work area (``_screen_facts``:
+        a window larger than the screen, or under the taskbar: ``off_screen``).  The steps say the point (window
+        fractions, screen pixels, the row's box), the monitor's and work area's rectangles, the virtual screen and where
+        the pointer was read back after the click: numbers only.  Real PC 2026-12-04: a click on a session row low in a
+        window 1935 pixels high changed nothing on the screen."""
         self._foreground(hwnd, True)
         rx, ry = _centre(row)
         try:
@@ -1020,14 +1046,92 @@ class ChatChores(FriendManager):
         x = left + int(rx * max(1, right - left))
         y = top + int(ry * max(1, bottom - top))
         self._point_is_wechats(hwnd, x, y, "the click")
+        facts = self._screen_facts(x, y)
         steps = getattr(self, "_steps", None)
-        if steps is not None:
-            steps.append(f"click at ({rx:.3f},{ry:.3f}) of the window = screen ({x},{y}); the row's box "
-                         f"({float(row.get('x0', 0)):.3f},{float(row.get('y0', 0)):.3f})-"
-                         f"({float(row.get('x1', 0)):.3f},{float(row.get('y1', 0)):.3f}); the window at "
-                         f"({left},{top})-({right},{bottom})")
-        if not self._clicker(x, y):
+        said = (f"{'slow ' if slow else ''}click at ({rx:.3f},{ry:.3f}) of the window = screen ({x},{y}); the row's box "
+                f"({float(row.get('x0', 0)):.3f},{float(row.get('y0', 0)):.3f})-"
+                f"({float(row.get('x1', 0)):.3f},{float(row.get('y1', 0)):.3f}); the window at "
+                f"({left},{top})-({right},{bottom})" + (f"; {_facts_said(facts)}" if facts else ""))
+        if facts and not facts.get("inside"):
+            if steps is not None:
+                steps.append(said + ": the point is on no monitor's work area: not clicked")
+            raise _Stop("off_screen", "要点的地方不在屏幕上（窗口比屏幕大，或者被任务栏挡着），什么都没点")
+        if not (self._slow_clicker if slow else self._clicker)(x, y):
             raise _Abort("the click was not delivered")
+        self._clicked_at = time.monotonic()
+        pointer = self._pointer()
+        if steps is not None:
+            steps.append(said + (f"; the pointer read back at ({pointer[0]},{pointer[1]})" if pointer else ""))
+
+    def _slow_clicker(self, x: int, y: int) -> bool:
+        """One click at (x, y) the slow way (a session row of Qt's list: the pointer arriving and resting first): the
+        pointer put SLOW_AWAY_PX above it, then on it, left there SLOW_REST_SEC, the button pressed, SLOW_PRESS_SEC,
+        released.  One click only, never two (two on a session row open the chat in a window of its own).  Windows
+        only."""
+        if fm.sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+            import win32con
+            fm._ensure_dpi_aware()
+            ctypes.windll.user32.SetCursorPos(int(x), int(y) - SLOW_AWAY_PX)
+            self._sleep(0.15)
+            ctypes.windll.user32.SetCursorPos(int(x), int(y))
+            self._sleep(SLOW_REST_SEC)
+            ctypes.windll.user32.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            self._sleep(SLOW_PRESS_SEC)
+            ctypes.windll.user32.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            return True
+        except Exception as e:
+            logger.warning("Window chores: a slow click failed: %s", type(e).__name__)
+            return False
+
+    def _pointer(self) -> Optional[tuple]:
+        """Where the pointer is on the screen (GetCursorPos); None when it cannot be told."""
+        if fm.sys.platform != "win32":
+            return None
+        try:
+            import win32api
+            x, y = win32api.GetCursorPos()
+            return int(x), int(y)
+        except Exception:
+            return None
+
+    def _screen_facts(self, x: int, y: int) -> Optional[dict]:
+        """The screen around the point (x, y): ``{"monitor", "work": (l, t, r, b) or None, "virtual": (x, y, w, h),
+        "inside": on the work area of a monitor}``; None when it cannot be told (not Windows)."""
+        if fm.sys.platform != "win32":
+            return None
+        try:
+            import win32api
+            virtual = tuple(int(win32api.GetSystemMetrics(i)) for i in (76, 77, 78, 79))
+            try:
+                monitor = win32api.MonitorFromPoint((int(x), int(y)), 0)          # MONITOR_DEFAULTTONULL
+            except Exception:
+                monitor = None
+            if not monitor:
+                return {"monitor": None, "work": None, "virtual": virtual, "inside": False}
+            info = win32api.GetMonitorInfo(monitor)
+            work = tuple(int(v) for v in info.get("Work"))
+            return {"monitor": tuple(int(v) for v in info.get("Monitor")), "work": work, "virtual": virtual,
+                    "inside": work[0] <= x < work[2] and work[1] <= y < work[3]}
+        except Exception:
+            return None
+
+    def _work_band(self, hwnd: int) -> Optional[tuple]:
+        """The part of the window ``hwnd`` on its monitor's work area, in fractions of the window (x0, y0, x1, y1);
+        None when it cannot be told or all of it is there."""
+        try:
+            left, top, right, bottom = self._rect_of(hwnd)
+            facts = self._screen_facts((left + right) // 2, (top + bottom) // 2)
+        except Exception:
+            return None
+        if not facts or not facts.get("work"):
+            return None
+        wl, wt, wr, wb = facts["work"]
+        w, h = max(1, right - left), max(1, bottom - top)
+        band = (max(0.0, (wl - left) / w), max(0.0, (wt - top) / h), min(1.0, (wr - left) / w), min(1.0, (wb - top) / h))
+        return None if band == (0.0, 0.0, 1.0, 1.0) else band
 
     def _point_is_wechats(self, hwnd: int, x: int, y: int, what: str) -> None:
         """The screen point (x, y) shows the window ``hwnd`` (``_point_root``: the root window under it), else _Stop
@@ -1433,17 +1537,32 @@ class ChatChores(FriendManager):
             return listed, fits, alike
 
         twins = sum(1 for group in others if rows_alike(members, group))
+        band = self._work_band(hwnd)                    # (PC try 5: the window 1935 pixels high, its bottom off screen)
+        self._band = band
+
+        def on_screen(r: dict) -> bool:
+            return band is None or band[1] + 0.005 <= _centre(r)[1] <= band[3] - 0.005
+
         screen, seen = 1, set()
         while True:
             listed, fits, alike = fitting(rows)
             texts = {_clean_text(r.get("t", "")) for r in listed}
             where = f" (screen {screen}, after {screen - 1} scroll(s))" if screen > 1 else ""
-            self._step(steps, f"session list read{where}: {len(listed)} row(s){f' ({len(texts - seen)} new)' if screen > 1 else ''}, "
+            hidden = sum(1 for r in listed if not on_screen(r))
+            self._step(steps, f"session list read{where}: {len(listed)} row(s)"
+                              f"{f' ({len(texts - seen)} new)' if screen > 1 else ''}"
+                              f"{f', {hidden} below the screen' if hidden else ''}, "
                               f"{len(fits)} fit the group, {len(alike)} fit another group with no name too", rows)
             if alike or len(fits) > 1:
                 raise _Stop("ambiguous", "聊天列表里不止一个没名字的群像它，分不清，什么都没点")
-            if fits:
+            if fits and on_screen(fits[0]):
                 break
+            if fits:                  # (it is there, under the screen's edge: the list scrolled to bring it up)
+                self._step(steps, f"its row is at {_centre(fits[0])[1]:.3f} of the window, the screen shows "
+                                  f"{band[1]:.3f}-{band[3]:.3f} of it: scrolling to bring it up")
+                if twins:
+                    raise _Stop("off_screen", "这个群那一行在屏幕外面（窗口比屏幕高），另有没名字的群会显示得和它一样，"
+                                              "不往下翻，什么都没点")
             if twins:             # (another group with no name could show a row reading as its: no scrolling)
                 raise _Stop("not_listed", "聊天列表里（第一屏）没找到这个没名字的群；另有没名字的群在列表里会显示得"
                                           "和它一样，不往下翻，什么都没点")
@@ -1462,17 +1581,25 @@ class ChatChores(FriendManager):
                 raise _Stop("no_list", "往下翻以后没认出微信的聊天列表，什么都没点")
         before_title, _ = header_title(rows)
         before_image = getattr(self._ocr, "last_image", None)
-        self._click_again(hwnd, fits[0], lambda now: [r for r in fitting(now)[1] if not fitting(now)[2]], steps,
-                          "the group's row")
-        self._sleep(0.4)
-        rows = self._capture_ocr(hwnd)
+        unchanged = (lambda t: t == before_title and not auto_name_fits(split_count(before_title)[0], members))
+        still = (lambda now: [r for r in fitting(now)[1] if not fitting(now)[2]])
+        self._click_again(hwnd, fits[0], still, steps, "the group's row")
+        rows, title = self._after_click(hwnd, steps, 1, unchanged, before_image)
+        if unchanged(title):                  # (PC try 5: no effect: once more, the slow way, if all is as it was)
+            now = self._capture_ocr(hwnd)
+            again = [r for r in still(now) if abs(_centre(r)[0] - _centre(fits[0])[0]) < SAME_SPOT
+                     and abs(_centre(r)[1] - _centre(fits[0])[1]) < SAME_SPOT]
+            if not again or header_title(now)[0] != before_title:
+                self._step(steps, "the row is not where it was any more: not clicked again", now)
+                raise _Stop("click_no_effect", "点了聊天列表里那一行，微信没有反应（打开的还是原来的聊天），什么都没改")
+            self._click_row(hwnd, again[0], exact=True, slow=True)
+            rows, title = self._after_click(hwnd, steps, 2, unchanged, before_image)
+            if unchanged(title):
+                raise _Stop("click_no_effect", "点了两次聊天列表里那一行（第二次慢慢点），微信都没有反应（打开的还是原来的聊天），"
+                                               "什么都没改")
+            self._step(steps, "the second (slow) click worked")
         title, title_rows = header_title(rows)
         text, shown = split_count(title)
-        if title == before_title and not auto_name_fits(split_count(before_title)[0], members):
-            same = _same_picture(before_image, getattr(self._ocr, "last_image", None))
-            self._step(steps, "after the click the chat's title is the one before"
-                              f"{' and the window looks exactly as before' if same else ''}: the click had no effect", rows)
-            raise _Stop("click_no_effect", "点了聊天列表里那一行，微信没有反应（打开的还是原来的聊天），什么都没改")
         if shown != count or not auto_name_fits(text, members):
             self._step(steps, f"the chat opened, its title read as {_shape(title) or 'nothing'} ({shown} member(s), "
                               f"{count} expected): not the group", rows)
@@ -1483,6 +1610,26 @@ class ChatChores(FriendManager):
         self._open_panel(hwnd, rows, title_rows, steps)
         target, label, rows = self._read_panel(hwnd, members, steps)
         return self._rename(hwnd, target, label, rows, name, seen, dry_run, steps)
+
+    def _after_click(self, hwnd: int, steps: list, attempt: int, unchanged, before_image) -> tuple:
+        """The window read after the click on a session row (``attempt``: the first, the second): after a moment, and
+        once more CLICK_LOOK_AGAIN_SEC later when the title is still the one before (a repaint may lag); each read
+        said with how long after the click it was taken and whether the window looks exactly as before.
+        ``(rows, title)`` of the last read."""
+        rows, title = [], ""
+        for look, pause in enumerate((0.4, CLICK_LOOK_AGAIN_SEC)):
+            self._sleep(pause)
+            rows = self._capture_ocr(hwnd)
+            title = header_title(rows)[0]
+            ms = int((time.monotonic() - getattr(self, "_clicked_at", time.monotonic())) * 1000)
+            same = _same_picture(before_image, getattr(self._ocr, "last_image", None))
+            if not unchanged(title):
+                self._step(steps, f"click {attempt}: read {ms} ms after it: the chat's title changed", rows)
+                return rows, title
+            self._step(steps, f"click {attempt}: read {ms} ms after it: the chat's title is the one before"
+                              f"{', the window looks exactly as before' if same else ''}"
+                              f"{': the click had no effect' if look else ''}", rows)
+        return rows, title
 
     def _open_panel(self, hwnd: int, rows: list, title_rows: list, steps: list) -> None:
         """The chat's 「…」 clicked where OCR reads it on the title's line right of the title; not read: nothing is clicked

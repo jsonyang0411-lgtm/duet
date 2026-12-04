@@ -62,6 +62,13 @@ class ChoresTestCase(DialogTestCase):
         chores._send_wheel = wheel
         self.covering = None                          # a window covering the screen point clicked / turned (None: none)
         chores._point_root = lambda x, y: self.covering or self.window.front
+        self.work = None                              # the monitor's work area ((l, t, r, b); None: not told)
+        chores._screen_facts = lambda x, y: None if self.work is None else {
+            "monitor": (0, 0, 1000, 1000), "work": self.work, "virtual": (0, 0, 1000, 1000),
+            "inside": self.work[0] <= x < self.work[2] and self.work[1] <= y < self.work[3]}
+        chores._pointer = lambda: (self.clicks[-1] if self.clicks else None)
+        self.slow = []                                # the slow clicks (a second try on a session row)
+        chores._slow_clicker = lambda x, y: (self.slow.append((x, y)), self.click(x, y))[-1]
         return chores
 
     def typed(self):
@@ -631,6 +638,15 @@ class OpenPictureTests(ChoresTestCase):
         self.assertEqual(result["reason"], "not_in_front")
         self.assertEqual((self.wheels, self.clicks), ([], []))
 
+    def test_a_point_on_no_monitors_work_area_is_never_clicked(self):
+        """PC try 5, 2026-12-04: a window taller than the screen; a point below the work area is never clicked."""
+        chores = self.make_chores([SEARCH, title_row(CHAT)], image=window_picture((pattern((120, 90)), (500, 400))))
+        self.work = (0, 0, 1000, 420)                                             # (the picture's middle is below)
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
+        self.assertEqual(result["reason"], "off_screen")
+        self.assertEqual(self.clicks, [])
+        self.assertIn("the point is on no monitor's work area: not clicked", " ".join(result["steps"]))
+
     def test_the_viewer_is_pictured_while_open_and_what_it_says_is_told(self):
         """PC try 4: the viewer opened (a title of 5 characters) and the file did not come; nothing said why."""
         shown = pattern((120, 90))
@@ -868,14 +884,48 @@ class NameGroupTests(ChoresTestCase):
         chores = self.make_chores(before, before, before, image=Image.new("RGB", (1000, 800), (237, 237, 237)))
         result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
         self.assertEqual(result["reason"], "click_no_effect")
-        self.assertEqual(len(self.clicks), 1)
+        self.assertIn("点了两次", result["message"])
+        # (PC try 5: read again a second later, then one slow click more at the same row, single clicks only)
+        self.assertEqual(len(self.clicks), 2)
+        self.assertEqual(self.slow, [self.clicks[0]])
         self.assertEqual(self.window.pasted, [])
         click = [st for st in result["steps"] if st.startswith("click at (")]
         self.assertTrue(click and "the row's box (0.060,0.200)-(0.240,0.230)" in click[0], result["steps"])
-        self.assertIn("the window looks exactly as before", " ".join(result["steps"]))
+        self.assertIn(f"the pointer read back at ({self.clicks[0][0]},{self.clicks[0][1]})", click[0])
+        self.assertTrue(any(st.startswith("slow click at (") for st in result["steps"]))
+        reads = [st for st in result["steps"] if st.startswith("click ") and " ms after it" in st]
+        self.assertEqual(len(reads), 4, result["steps"])                     # (two reads after each click)
+        self.assertTrue(reads[1].endswith("the window looks exactly as before: the click had no effect"), reads)
         self.setUp()
         result = self.name(self.flow())                                         # (the group's title after it: on)
         self.assertNotEqual(result["reason"], "click_no_effect")
+
+    def test_a_second_slow_click_that_works_goes_on(self):
+        before = [*self.session(), title_row("别的群测试(6)")]
+        result = self.name([before, before, before, before, before, OPENED, [*OPENED, *PANEL], [*OPENED, *PANEL]],
+                           dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertEqual(len(self.slow), 1)
+        self.assertIn("the second (slow) click worked", result["steps"])
+        self.assertIn("click 2: read 0 ms after it: the chat's title changed", " ".join(result["steps"]))
+
+    def test_a_row_below_the_screen_is_scrolled_up_and_a_point_off_the_screen_never_clicked(self):
+        """PC try 5, 2026-12-04: the window (1935 pixels high at 200 %) went below the screen's work area; the row was
+        low in the list.  A row there is scrolled up into the screen first; a point on no work area is never
+        clicked (``off_screen``)."""
+        low = [SEARCH, row("测试群", 0.06, 0.12, 0.2, 0.15), row(AUTO, 0.06, 0.80, 0.24, 0.83)]
+        up = [SEARCH, row("别人一", 0.06, 0.12, 0.2, 0.15), row(AUTO, 0.06, 0.40, 0.24, 0.43)]
+        chores = self.make_chores(low, up, up, OPENED, [*OPENED, *PANEL], [*OPENED, *PANEL])
+        self.work = (0, 0, 1000, 600)                                             # (the window is 800 high)
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME, dry_run=True))
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertIn("session list read: 2 row(s), 1 below the screen, 1 fit the group, 0 fit another group with no "
+                      "name too", result["steps"])
+        self.assertEqual(self.clicks[0], self.at(up[2]))
+        self.assertTrue(all(w[1] < 600 for w in self.wheels))                   # (the wheel on the screen too)
+        click = [st for st in result["steps"] if st.startswith("click at (")][0]
+        self.assertIn("the monitor (0,0)-(1000,1000), its work area (0,0)-(1000,600), the virtual screen 1000x1000",
+                      click)
 
     def test_a_session_row_another_window_covers_is_never_clicked(self):
         chores = self.make_chores(*self.flow())
