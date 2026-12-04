@@ -244,7 +244,7 @@ def test_the_task_of_her_sides_sample_ask_is_told_the_bosss_link_and_its_worker_
             b.finish(job["id"], draft())
     assert spot is not None and prepare is not None
     meta = prepare["meta"]
-    assert meta["boss_links"] == [{"name": NICK, "ids": [LINK_ID]}]
+    assert meta["boss_links"] == [{"name": NICK, "ids": [LINK_ID], "sure": True}]
     assert meta["names"][:4] == [NICK, "mumu qq", "mumu", "qq"]
     assert not [x for x in meta["lines"] if NICK in x["text"]]               # (his card is not in its window)
     asked = []
@@ -264,7 +264,7 @@ def test_the_task_of_her_sides_sample_ask_is_told_the_bosss_link_and_its_worker_
     assert asked == [NICK]
     assert b.prm.tasks._account_line({"account": {**out["account"], "fans": 23000}, "party_id": deal(b)["party_id"],
                                       "deal_id": deal(b)["id"]}) == (
-        "这个号：老板在群里发的主页链接（编号和聚水潭里这个号的 UID 一样），粉丝 23000")
+        f"这个号：老板在群里发的主页链接（编号和聚水潭里这个号的 UID 一样），号的昵称「{NICK}」，粉丝 23000")
 
 
 def test_after_the_record_the_tasks_preparation_has_her_account_on_her_deal(clock, tmp_path, made):
@@ -274,7 +274,8 @@ def test_after_the_record_the_tasks_preparation_has_her_account_on_her_deal(cloc
     answer(b, real_rows())
     tick(b)
     accounts = b.prm.tasks._deal_accounts(deal(b), b.prm.store.party(deal(b)["party_id"]))
-    assert accounts == [{"platform": "XHS", "account": XHS_NO, "uid": LINK_ID, "source": "deal"}]
+    # (review of 0fc1231: recorded by the boss's link by itself: it says so down to the task's notice)
+    assert accounts == [{"platform": "XHS", "account": XHS_NO, "uid": LINK_ID, "source": "boss_link", "nickname": NICK}]
 
 
 # ── the short link ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -328,46 +329,52 @@ def test_a_short_link_that_never_answers_holds_the_search_five_minutes_at_most(c
 # ── every other case asks, the boss's link's account first ─────────────────────────────────────────────────────
 
 def test_a_card_of_another_name_than_the_groups_asks_with_the_links_account_first(clock, tmp_path, made):
+    """(review of 0fc1231) A card of another name than the group's may be another creator the boss recommends there: it
+    is never ``sure``, its name goes after the group's names, and the question about its account says it may not be hers
+    and keeps the 「别的达人」 answer."""
     b = bot(clock, tmp_path, made)
     assert boss_makes(b, first=lambda b, ts: card_msg(b, ts, title="@lala.mm的个人主页")) == 1
     [name] = entry(b)["names"]
-    assert (name["name"], name.get("sure"), name["bid"]) == ("lala.mm", None, LINK_ID)
+    assert (name["name"], name.get("sure"), name.get("named"), name["bid"]) == ("lala.mm", None, None, LINK_ID)
     tick(b)
-    assert searches(b) == [("XHS", "lala.mm"), ("DY", "lala.mm")]           # (the boss's link's name first)
+    assert searches(b) == [("XHS", NICK), ("DY", NICK)]                    # (the group's name first)
+    for _ in range(4):
+        answer(b, {})
+        tick(b)
+    assert searches(b)[-2:] == [("XHS", "lala.mm"), ("DY", "lala.mm")]
     answer(b, {"XHS": [frow(XHS_NO, "lala.mm", uid=LINK_ID, fans=23000, level=4),
                        frow(OTHER_NO, "lala.mm", uid=OTHER_ID)],
                "DY": [frow("dy_lala_0001", "lala.mm", platform="DY")]})
     tick(b)
     assert told(b) == [
-        f"{WHO}的平台号机器人还不知道：老板在群里发的主页「lala.mm」就是聚水潭里的这个号（主页链接里的编号对上了）：\n"
+        f"{WHO}的平台号机器人还不知道：老板在群里发的主页「lala.mm」就是聚水潭里的这个号（主页链接里的编号对上了），"
+        "可主页的名字和群名对不上，不一定是她：\n"
         "· 1：小红书「lala.mm」，号 …1204，UID …4a5b，粉丝 2.3万，LV4，直播场均 5w-10w，还没加进我的达人\n"
         "同名的抖音号还有 1 个（链接证明不了，只是同名）：\n"
         "· 2：抖音「lala.mm」，号 …0001，粉丝 1.2万，LV3，近 30 天销售额 5w-10w，还没加进我的达人\n"
-        "是她的号就回「是这个号 1」：记到她的合作单上，以后寄样单、口令直接用\n"
-        "不是她的号就回「不是这个号 1 2」：以后不再问这几个号\n" + FANS_NOTE]
+        "是她自己的号就回「是这个号 1」：记到她的合作单上\n"
+        "主页是老板推荐的别的达人、不是她自己的号：回「不是这个号 1 2」，以后不再问这几个号\n" + FANS_NOTE]
     assert her_links(b) == []
     assert admin_says(b, "是这个号 1").startswith("好的，记到mumu qq的合作单上了：小红书号 …1204（UID …4a5b）")
 
 
 def test_a_title_name_search_finding_the_links_account_says_it_is_the_bosss(clock, tmp_path, made):
-    """The card's name is not the group's and its own search found nothing: the group's name's search finds the link's
-    account among others; the question says which is the boss's link's, first."""
+    """The card's name is not the group's: the group's name's search finds the link's account among others; the question
+    says which is the boss's link's, first, and that it may not be hers (review of 0fc1231)."""
     b = bot(clock, tmp_path, made)
     assert boss_makes(b, first=lambda b, ts: card_msg(b, ts, title="@lala.mm的个人主页")) == 1
     tick(b)
-    answer(b, {})
-    tick(b)
-    assert searches(b)[2:] == [("XHS", NICK), ("DY", NICK)]
+    assert searches(b) == [("XHS", NICK), ("DY", NICK)]
     answer(b, real_rows())
     tick(b)
     [question] = told(b)
     assert question.split("\n")[:4] == [
-        f"{WHO}的平台号机器人还不知道：按群名里她的名字「{NICK}」在聚水潭里找到 2 个号，这个号就是老板在群里发的主页"
-        "（主页链接里的编号对上了）：",
+        f"{WHO}的平台号机器人还不知道：老板在群里发的主页「lala.mm」就是聚水潭里的这个号（主页链接里的编号对上了），"
+        "可主页的名字和群名对不上，不一定是她：",
         "· 1：小红书「mumu.qq」，号 …1204，UID …4a5b，粉丝 2.3万，LV4，直播场均 5w-10w，还没加进我的达人",
         "同名的小红书号还有 1 个（链接证明不了，只是同名）：",
         "· 2：小红书「mumu.qq」，号 …9901，UID …a2b3，粉丝 300，LV3，直播场均 5w-10w，还没加进我的达人"]
-    assert "介绍的别的达人" not in question and her_links(b) == []
+    assert "老板推荐的别的达人" in question and her_links(b) == []
 
 
 def test_a_card_without_an_id_asks_by_its_name_saying_it_is_the_bosss(clock, tmp_path, made):
@@ -426,7 +433,7 @@ def test_a_live_card_of_the_boss_in_a_group_taken_over_as_before_is_kept_and_her
                              sender=SIDE), "message_id": "live-2"})
     names = {n["name"]: n for n in entry(b)["names"]}
     assert "boss" not in names["lala.mm"] and names["lala.mm"]["id"] == OTHER_ID
-    assert b.prm.account_find.boss_links(deal(b)["id"]) == [{"name": NICK, "ids": [LINK_ID]}]
+    assert b.prm.account_find.boss_links(deal(b)["id"]) == [{"name": NICK, "ids": [LINK_ID], "sure": True}]
 
 
 def test_a_card_read_back_by_the_card_back_fill_is_kept_as_the_bosss(clock, tmp_path, made):

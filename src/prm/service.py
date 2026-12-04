@@ -7104,6 +7104,8 @@ class PrmService:
             return self.sample_site.on_pull(job, meta)
         if meta.get("op") == account_find.OP and self.account_card.mine(job):
             return self.account_card.on_result(job, meta)   # 达人资料卡: a number heard, checked in 聚水潭 (same op)
+        if meta.get("op") == account_card.READ_OP:      # 达人资料卡 读号: the numbers a line names, read (no creator)
+            return self.account_card.on_read(job, meta)
         if meta.get("op") == account_find.OP:          # 达人的平台号自己找: 聚水潭's matches of a name, no creator, no draft
             return self.account_find.on_result(job, meta)
         if meta.get("op") in (task_stage.SPOT_OP, task_stage.PREPARE_OP, task_stage.WORDS_OP):   # 「做事」: a judgement, a

@@ -2481,17 +2481,18 @@ class BossGroups:
                     out.append(name)
         return out
 
-    def title_whole(self, chat) -> list:
+    def title_whole(self, chat, written: bool = False) -> list:
         """达人的平台号自己找 (2026-12-04): the names this linked group's name gives her as a WHOLE (no piece of one): her
         nickname as written (``title_written``) and the 称呼 of the whole name (``title_call``); [] for a group not linked
-        or a name with nothing of hers left.  A boss's profile link whose name is one of them names her account
-        (src/prm/account_find.py ``boss_heard``)."""
+        or a name with nothing of hers left.  ``written`` (review of 0fc1231): her nickname as written only (the one a
+        boss's profile link must have to name her account, src/prm/account_find.py ``boss_heard``)."""
         row = self._store.boss_group(str(chat or ""))
         if row is None or row.get("state") != LINKED:
             return []
         drop = self._drop_words(row, row.get("members") or [])
         parts = [p for p in title_parts(row.get("name"), drop) if len(p) >= 2]
-        return [n for n in dict.fromkeys([*title_written(row.get("name"), drop), title_call(parts)]) if n]
+        names = [*title_written(row.get("name"), drop), *([] if written else [title_call(parts)])]
+        return [n for n in dict.fromkeys(names) if n]
 
     def _pick_one(self, row: dict, info: Optional[dict], own: str, now: float) -> int:
         """One such group (``info``: the session list's ``{"name", "last_at"}`` of it, or None): its members read now

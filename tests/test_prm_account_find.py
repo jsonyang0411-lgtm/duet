@@ -329,7 +329,10 @@ def test_a_dotted_nickname_of_the_groups_name_comes_first_as_written_and_a_bosss
         card = link_msg(b, "@lala.mm的个人主页", XHS_URL)
         b.prm.account_find.boss_heard({**card, "chat_id": chat, "is_group": True}, party, chat, at=clock.now)
         entry = b.prm.account_find._entry(deal(b)["id"])
-        assert b.prm.account_find.names(deal(b), party, entry)[:2] == [("boss_link", "lala.mm"), ("title", "mumu.qq")]
+        # (review of 0fc1231: a card of his whose name is not the group's goes after the group's names)
+        assert b.prm.account_find.names(deal(b), party, entry) == [("title", "mumu.qq"), ("title", "mumu qq"),
+                                                                   ("title", "mumu"), ("title", "qq"),
+                                                                   ("boss_link", "lala.mm")]
         assert b.prm.account_find.boss_links(deal(b)["id"]) == [{"name": "lala.mm", "ids": [XHS_UID]}]
     finally:
         stop(b)

@@ -97,6 +97,14 @@ is not asked about again on its own.
    - 「做事」 (PRM_TASKS, src/prm/tasks.py): ``boss_links`` hands the task's preparation these names and ids whatever its
      window of lines (``meta.boss_links``; tools/claude_relay/task_stage.py ``find_account``).
    Her own and her side's links stay as above (they may introduce another creator).
+   Review of 0fc1231 (2026-12-04): ``sure`` is only her nickname as the group's name WRITES it (``title_whole(written=
+   True)``), never a name with an agency's word (AGENCY_WORDS), never when the name has an id of hers (or another of his)
+   besides his: only then recorded by itself and, in a task, proof (``boss_links``' ``sure``; a refused or undone
+   account's UID left out, ``refused``: the task never takes those); ``named`` (the group's 称呼 as a whole too) is the
+   boss's wording of a question, never a record; a card of any other name is asked about as perhaps another creator he
+   recommends (HEAD_BOSS_UNSURE, NO_BOSS_OTHER), its name searched after the group's, evicted before any of hers
+   (``_trim``); ``_taken`` sees another creator's account on her card, the 达人名单 and her orders too; the admin's line is
+   made before anything is recorded.
 
 Switch off: nothing kept, looked up, asked or added to a job (a state kept by an earlier run is dropped at the start,
 and its lines queued for the admin's chat with it).  The admin's chat and the log never hold an account whole
@@ -209,6 +217,14 @@ HEAD_BOSS_LINK_OTHER = ("{who}的平台号机器人还不知道：{how}在聚水
                         "（主页链接里的编号对上了）：")
 YES_BOSS_LINK = "是她的号就回「是这个号 {n}」：记到她的合作单上，以后寄样单、口令直接用"
 NO_BOSS_LINK = "不是她的号就回「不是这个号 {nums}」：以后不再问{these}"
+# ... (review of 0fc1231, 2026-12-04) a boss's link whose name is NOT the group's name for her as written (not ``sure``): it
+# may be another creator he recommends there; the account it proves is listed first, the 「别的达人」 answer kept
+HEAD_BOSS_UNSURE = ("{who}的平台号机器人还不知道：老板在群里发的主页「{name}」就是聚水潭里的{this}（主页链接里的编号对上了），"
+                    "可主页的名字和群名对不上，不一定是她：")
+NO_BOSS_OTHER = "主页是老板推荐的别的达人、不是她自己的号：回「不是这个号 {nums}」，以后不再问{these}"
+# A group's name that names an agency (an MCN, a studio …) names no creator: a boss's card of that name is never ``sure``
+AGENCY_WORDS = ("mcn", "传媒", "文化", "机构", "工作室", "经纪", "公司", "商务", "团队", "studio", "网络", "科技", "官方",
+                "旗舰", "品牌", "集团", "娱乐", "影视")
 # ... certain: recorded without a question, one line (``_boss_auto``); 「不是这个号 N」 takes it off again
 AUTO_TEXT = ("{who}的小红书号自己记到合作单上了：号 {no}（UID {uid}）。怎么知道的：老板在群里发了她的主页「{name}」，和群名一样，"
              "主页链接里的编号就是聚水潭里这个号的 UID。不是她的号就回「不是这个号 {n}」：从合作单上去掉，以后不再问这个号")
@@ -552,20 +568,24 @@ class AccountFind:
             logger.exception("PRM: 找平台号: her line could not be looked at")
 
     def _keep_links(self, entry: dict, profiles: list, pasted: list, shorts: list, now: float, *, boss: bool = False,
-                    whole=()) -> list:
+                    whole=(), named=()) -> list:
         """(under ``_lock``) The profile links of a line of hers kept on her deal as names (and ids) to search her by;
         returns the short links to ask where they go (PRM_LINK_RESOLVE).  ``boss`` (2026-12-04, 6.): a boss's line in
         her group: each name and id kept is marked ``boss``, a name's id from his link is its ``bid`` (a short link's,
         once it is known: ``_resolved``; meanwhile ``resolving``); a profile given as ``(profile, url, True)`` (his own
-        card, not an item of a record) whose name is one of ``whole`` (the group's name for her, ``find_key``s) is
-        ``sure`` too."""
+        card, not an item of a record) whose name is one of ``whole`` (her nickname as the group's name writes it,
+        ``find_key``s) is ``sure`` too; one of ``named`` (the group's name for her as a whole, its 称呼 too) ``named``
+        (review of 0fc1231: only ``sure`` proves her account, recorded without a question; ``named`` is the boss's
+        wording of the question; never an agency's name)."""
         asks: list = []
         names = [n for n in entry.get("names") or [] if isinstance(n, dict)]
         for item in profiles:
             p, url = item[0], item[1]
             name = usable_name(profile_links.title_name(p.get("title")))
             same = [n for n in names if name and platforms.find_key(n.get("name")) == platforms.find_key(name)]
-            sure = boss and len(item) > 2 and bool(item[2]) and bool(name) and platforms.find_key(name) in whole
+            own = boss and len(item) > 2 and bool(item[2]) and bool(name)
+            sure = own and platforms.find_key(name) in whole
+            called = own and (sure or platforms.find_key(name) in named)
             if name and not same:
                 names.append({"name": name, "platform": str(p.get("platform") or ""), "at": now,
                               **({"id": p["id"]} if p.get("id") else {})})
@@ -579,6 +599,8 @@ class AccountFind:
                 same[0]["boss"] = True
                 if sure:
                     same[0]["sure"] = True
+                if called:
+                    same[0]["named"] = True
                 if p.get("id") and profile_links.XHS_USER_ID.match(str(p["id"]).lower()):
                     same[0].setdefault("bid", str(p["id"]).lower())
                 elif short and not same[0].get("bid"):
@@ -593,11 +615,13 @@ class AccountFind:
 
     @staticmethod
     def _trim(names: list) -> list:
-        """At most NAMES_KEPT names, the oldest of hers going first (a boss's stays while there is room)."""
+        """At most NAMES_KEPT names: a boss's go first, his oldest not ``sure`` before a ``sure`` one; her own only when
+        none of his is left (review of 0fc1231: her own names were evicted for a boss's)."""
         names = list(names)
         while len(names) > NAMES_KEPT:
-            mine = [n for n in names if not n.get("boss")]
-            names.remove(mine[0] if mine else names[0])
+            unsure = [n for n in names if n.get("boss") and not n.get("sure") and not n.get("named")]
+            boss = [n for n in names if n.get("boss")]
+            names.remove(unsure[0] if unsure else boss[0] if boss else names[0])
         return names
 
     def _ask_links(self, deal_id: int, asks: list) -> None:
@@ -665,13 +689,19 @@ class AccountFind:
         now = self._clock()
         deal = self._service.store.deal_of(party["id"], now)
         try:
-            whole = {platforms.find_key(n) for n in self._service.boss_groups.title_whole(chat_id)} - {""}
+            # (review of 0fc1231: only her nickname as the group's name WRITES it, never the 称呼 of the whole name, nor a
+            # name with an agency's word in it: a boss's card of an agency's own account in a group named after it is
+            # no proof of her account)
+            whole = {platforms.find_key(n) for n in self._service.boss_groups.title_whole(chat_id, written=True)
+                     if not any(w in str(n).casefold() for w in AGENCY_WORDS)} - {""}
+            named = {platforms.find_key(n) for n in self._service.boss_groups.title_whole(chat_id)
+                     if not any(w in str(n).casefold() for w in AGENCY_WORDS)} - {""}
         except Exception:
             logger.exception("PRM: 找平台号: the name of a group of deal %d could not be read", deal["id"])
-            whole = set()
+            whole, named = set(), set()
         with self._lock:
             entry = self._entry(deal["id"])
-            asks = self._keep_links(entry, profiles, pasted, shorts, now, boss=True, whole=whole)
+            asks = self._keep_links(entry, profiles, pasted, shorts, now, boss=True, whole=whole, named=named)
             heard = min(float(at), now) if at else now
             if now - heard <= NOTED_DAYS * 86400 and heard > float(entry.get("noted") or 0):
                 entry["noted"] = heard                 # (the boss introduces her: looked up without a draft of hers)
@@ -768,13 +798,14 @@ class AccountFind:
         entry["ids"] = [*[i for i in entry.get("ids") or [] if isinstance(i, dict)],
                         {"id": pid, "at": now, **({"boss": True} if boss else {})}][-NAMES_KEPT:]
 
-    def _boss_ids(self, entry: dict) -> set:
-        """The user ids of a boss's profile links in her group (6.): a name's ``bid``, an id without a name marked so."""
+    def _boss_ids(self, entry: dict, *, sure: bool = False) -> set:
+        """The user ids of a boss's profile links in her group (6.): a name's ``bid``, an id without a name marked so;
+        ``sure``: only a ``sure`` or ``named`` name's (his card, its name the group's name for her)."""
         out = set()
         for item in (entry or {}).get("names") or []:
-            if isinstance(item, dict) and item.get("boss"):
+            if isinstance(item, dict) and item.get("boss") and (item.get("sure") or item.get("named") or not sure):
                 out.add(str(item.get("bid") or "").lower())
-        for item in (entry or {}).get("ids") or []:
+        for item in (entry or {}).get("ids") or [] if not sure else ():
             if isinstance(item, dict) and item.get("boss"):
                 out.add(str(item.get("id") or "").lower())
         return {i for i in out if profile_links.XHS_USER_ID.match(i)}
@@ -874,13 +905,17 @@ class AccountFind:
                 out.append((source, name))
 
         for item in entry.get("names") or []:
-            if isinstance(item, dict) and item.get("boss"):
+            if isinstance(item, dict) and item.get("boss") and (item.get("sure") or item.get("named")):
                 add(FROM_BOSS, item.get("name"))
         try:
             for name in self._service.boss_groups.title_names(deal["id"]):
                 add(FROM_TITLE, name)
         except Exception:
             logger.exception("PRM: 找平台号: the names of deal %d's groups could not be read", deal["id"])
+        for item in entry.get("names") or []:              # (review of 0fc1231: a boss's link whose name is not the
+            if (isinstance(item, dict) and item.get("boss") and not item.get("sure")   # group's: after the group's)
+                    and not item.get("named")):
+                add(FROM_BOSS, item.get("name"))
         for item in entry.get("names") or []:
             if isinstance(item, dict) and not item.get("boss"):
                 add(FROM_LINK, item.get("name"))
@@ -998,6 +1033,14 @@ class AccountFind:
                 hold = bool(pending(party["id"]))
             except Exception:
                 logger.exception("PRM: 找平台号: whether her pictures are still being read could not be asked")
+        # (读号, 2026-12-04: a line of hers still being read for numbers, or a number it found still waiting for its
+        # check in 聚水潭: no search by name meanwhile, the card's READ_HOLD_SEC at most)
+        reading = getattr(card_use.reader(self._service), "reading", None)
+        if not hold and callable(reading):
+            try:
+                hold = bool(reading(party["id"]))
+            except Exception:
+                logger.exception("PRM: 找平台号: whether her lines are still being read could not be asked")
         return None, hold
 
     def _card_marks(self, party: dict) -> dict:
@@ -1323,10 +1366,16 @@ class AccountFind:
         how = job.get("how") or {}
         if how.get("typed") or how.get("card") or not how.get("name"):
             return None
-        ids = {str(i.get("bid") or "").lower() for i in self._link_names(entry, how["name"])
-               if i.get("boss") and i.get("sure") and i.get("bid")}
+        items = self._link_names(entry, how["name"])
+        ids = {str(i.get("bid") or "").lower() for i in items if i.get("boss") and i.get("sure") and i.get("bid")}
         hits = [c for c in candidates if self._linked(c, ids)]
         if len(hits) != 1 or not str(hits[0].get("account") or "").strip():
+            return None
+        # (review of 0fc1231: an id of that name that is not the boss's (her own card's, another card of his) is other
+        # evidence: never recorded by itself, asked instead)
+        if any(set(self._item_ids(i)) - ids for i in items):
+            return None
+        if str(hits[0].get("uid") or "").lower() in set(entry.get("no_uids") or []):
             return None
         c = hits[0]
         store = self._service.store
@@ -1347,6 +1396,9 @@ class AccountFind:
         party = store.party(deal["party_id"])
         entry = self._entry(deal["id"])
         n = int(state.get("next") or 1)
+        # (review of 0fc1231, L6: the admin's line is made first: nothing is recorded without it and its undo number)
+        name = self._service.wechat_review.shown(str(job["how"].get("name") or ""), party, deal["id"])
+        text = AUTO_TEXT.format(who=self._who(deal, party), no=tail(c["account"]), uid=tail(c.get("uid")), name=name, n=n)
         state["next"] = n + 1
         state["questions"][str(n)] = {"deal": deal["id"], "c": c, "state": "yes", "at": now, "answered_at": now,
                                       "first": n, "how": job["how"], "link": True, "auto": True}
@@ -1360,9 +1412,7 @@ class AccountFind:
                          "auto": True}, actor="system", now=now)
         entry.pop("wanted", None)
         entry.pop("typed", None)
-        name = self._service.wechat_review.shown(str(job["how"].get("name") or ""), party, deal["id"])
-        owed.append((f"account_find:{n}", AUTO_TEXT.format(
-            who=self._who(deal, party), no=tail(c["account"]), uid=tail(c.get("uid")), name=name, n=n)))
+        owed.append((f"account_find:{n}", text))
         logger.info("PRM: 找平台号: deal %d: %s recorded by the boss's own profile link in her group (question %d)",
                     deal["id"], tail(c["account"]), n)
         return 1
@@ -1372,10 +1422,44 @@ class AccountFind:
         return bool(party and party.get("active"))
 
     def _taken(self, c: dict, party_id) -> bool:
-        """Is this candidate's account linked to another active creator (never asked about for her: ``_ask``)?"""
+        """Is this candidate's account another active creator's (never asked about for her: ``_ask``; never recorded
+        for her: ``_boss_auto``): linked to her, on her card checked or confirmed (达人资料卡: her sample orders in
+        聚水潭 too), her row of the 达人名单, her verified sample order (review of 0fc1231: the links only before)?"""
+        store = self._service.store
         platform = LINK_PLATFORM.get(c.get("platform"), "")
-        return any(l.get("platform") == platform and l["party_id"] != int(party_id) and self._active(l["party_id"])
-                   for l in self._service.store.creator_links(account=c.get("account")))
+        account = str(c.get("account") or "").strip()
+        if any(l.get("platform") == platform and l["party_id"] != int(party_id) and self._active(l["party_id"])
+               for l in store.creator_links(account=account)):
+            return True
+        if not account:
+            return False
+        kind = "xhs_no" if platform == "xhs" else "dy_no"
+        if any(int(f["party_id"]) != int(party_id) and self._active(f["party_id"])
+               for f in store.facts(kind=kind, value=account, states=("checked", "confirmed"))):
+            return True
+        directory = getattr(self._service, "creator_directory", None)
+        try:
+            rows = list(directory() or []) if directory is not None else []
+        except Exception:
+            logger.exception("PRM: 找平台号: the creator list could not be read")
+            rows = []
+        for row in rows:
+            if (isinstance(row, dict) and str(row.get("platform") or "").strip().upper() == c.get("platform")
+                    and str(row.get("platform_no") or "").strip().casefold() == account.casefold()):
+                other = store.party_by_wxid(str(row.get("wxid") or ""))
+                if other is not None and int(other["id"]) != int(party_id) and other.get("active"):
+                    return True
+        for order in store.sample_orders():
+            if int(order["party_id"]) == int(party_id) or not self._active(order["party_id"]):
+                continue
+            packet = store.packet(int(order["packet_id"])) if order.get("packet_id") else None
+            data = (packet or {}).get("platform") or {}
+            action, created = data.get("action") or {}, (data.get("execution") or {}).get("created") or {}
+            if (str(action.get("creator_platform") or "") == platform and account.casefold() in {
+                    str(created.get("creator_account") or "").casefold(),
+                    str(action.get("creator_account") or "").casefold()}):
+                return True
+        return False
 
     # ── what the admin's chat is told ─────────────────────────────────────
 
@@ -1427,17 +1511,27 @@ class AccountFind:
             # (主页链接里的编号认号: the name came from a profile link she shared; the account of one of her links.  6.: or
             # from a boss's link in her group: his, so never 「她介绍的别的达人」)
             items = self._link_names(entry, how.get("name"))
-            by_boss = how.get("from") == FROM_BOSS or any(i.get("boss") for i in items)
-            shared = not by_boss and (how.get("from") == FROM_LINK or bool(items))
+            # (review of 0fc1231: the boss's wording only for his ``sure`` card; a card of his of another name may be
+            # another creator he recommends: the 「别的达人」 answer stays)
+            by_boss = any(i.get("boss") and (i.get("sure") or i.get("named")) for i in items)
+            shared = not by_boss and (how.get("from") in (FROM_LINK, FROM_BOSS) or bool(items))
             ids = self._link_ids(entry)
-            boss_ids = self._boss_ids(entry)
+            boss_ids = self._boss_ids(entry, sure=True)
+            unsure_ids = self._boss_ids(entry) - boss_ids
             linked = [(n, c) for n, c in numbered if self._linked(c, ids)]
         these = "这个号" if len(numbered) == 1 else "这几个号"
         if linked:
             others = [(n, c) for n, c in numbered if all(n != m for m, _ in linked)]
             this = "这个号" if len(linked) == 1 else f"这 {len(linked)} 个号"
             boss = bool(boss_ids) and all(self._linked(c, boss_ids) for _, c in linked)
-            if boss and by_boss:
+            unsure = not boss and bool(unsure_ids) and all(self._linked(c, unsure_ids) for _, c in linked)
+            if unsure:
+                uids = {str(c.get("uid") or "").strip().lower() for _, c in linked}
+                card = next((str(i.get("name") or "") for i in entry.get("names") or [] if isinstance(i, dict)
+                             and i.get("boss") and str(i.get("bid") or "").lower() in uids), "")
+                head = HEAD_BOSS_UNSURE.format(who=who, this=this,
+                                               name=self._service.wechat_review.shown(card, party, deal["id"]))
+            elif boss and by_boss:
                 head = HEAD_BOSS_LINK.format(who=who, name=name, this=this)
             elif boss:
                 head = HEAD_BOSS_LINK_OTHER.format(who=who, how=said, n=len(numbered), this=this)
@@ -1451,7 +1545,8 @@ class AccountFind:
                 label = f"{PLATFORM_LABELS.get(platforms_of.pop(), '')}号" if len(platforms_of) == 1 else "号"
                 text += "\n" + notice_lines(OTHERS_HEAD.format(label=label, n=len(others)),
                                             [line(n, c) for n, c in others])
-            yes, no = (YES_BOSS_LINK, NO_BOSS_LINK) if boss else (YES_LINK, NO_LINK)
+            yes, no = ((YES_BOSS_LINK, NO_BOSS_LINK) if boss else (YES_LINK, NO_BOSS_OTHER) if unsure
+                       else (YES_LINK, NO_LINK))
             return text + "\n" + notice_lines(yes.format(n=linked[0][0]),
                                               answers=(no.format(nums=nums, these=these), FANS_NOTE))
         if len(numbered) == 1:
@@ -1581,6 +1676,9 @@ class AccountFind:
             entry = self._entry(deal["id"])
             key = self._key(q["c"])
             entry["no"] = sorted(set(entry.get("no") or []) | {key})
+            uid = str(q["c"].get("uid") or "").strip().lower()
+            if uid:                                    # (review of 0fc1231: its UID too, a boss's link's id is no proof)
+                entry["no_uids"] = sorted(set(entry.get("no_uids") or []) | {uid})[-200:]
             kind = q["how"].get("typed")
             if kind and str(((entry.get("typed") or {}).get(kind) or {}).get("no") or "").casefold() == str(
                     q["c"]["account"] if kind != "uid" else q["c"].get("uid")).casefold():
@@ -1652,17 +1750,33 @@ class AccountFind:
             return []
         with self._lock:
             entry = self._entry(deal_id, make=False) or {}
+            refused = set(entry.get("no_uids") or [])
             out = []
             for item in entry.get("names") or []:
                 if isinstance(item, dict) and item.get("boss") and usable_name(item.get("name")):
                     bid = str(item.get("bid") or "").lower()
+                    # (review of 0fc1231: ``sure`` says whether his id may prove her account in the worker; an id whose
+                    # account the admin refused, or took off again, is left out; her own evidence for the name too)
+                    sure = bool(item.get("sure")) and not set(self._item_ids(item)) - {bid}
                     out.append({"name": usable_name(item.get("name")),
-                                "ids": [bid] if profile_links.XHS_USER_ID.match(bid) else []})
+                                "ids": [bid] if profile_links.XHS_USER_ID.match(bid) and bid not in refused else [],
+                                **({"sure": True} if sure else {})})
             for item in entry.get("ids") or []:
                 pid = str(item.get("id") or "").lower() if isinstance(item, dict) and item.get("boss") else ""
-                if profile_links.XHS_USER_ID.match(pid):
+                if profile_links.XHS_USER_ID.match(pid) and pid not in refused:
                     out.append({"name": "", "ids": [pid]})
             return out[-NAMES_KEPT:]
+
+    def refused(self, deal_id) -> dict:
+        """「做事」's preparation (review of 0fc1231): the accounts the admin said are not hers here (「不是这个号 N」, an
+        account a boss's link recorded and taken off again), ``{"keys": ["XHS:<号>", …], "uids": [...]}``: the worker never
+        takes one of them; {} when off or none."""
+        if not self.on:
+            return {}
+        with self._lock:
+            entry = self._entry(deal_id, make=False) or {}
+            keys, uids = list(entry.get("no") or [])[-100:], list(entry.get("no_uids") or [])[-100:]
+        return {k: v for k, v in (("keys", keys), ("uids", uids)) if v}
 
     def note_asked(self, deal_id, candidates: list) -> None:
         """The candidates a task asked the admin about (``tasks.Tasks._gap_text``): never asked about here again."""
