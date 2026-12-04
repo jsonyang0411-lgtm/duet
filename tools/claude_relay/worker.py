@@ -4521,6 +4521,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         return do_task_prepare_job(settings, job, client, meta)
     if meta.get("op") == TASK_WORDS_OP:          # ... the admin's own words understood (one DeepSeek request)
         return do_task_words_job(settings, job, client, meta)
+    if meta.get("op") == ACCOUNT_READ_OP:        # 达人资料卡 读号: the numbers a few lines name (one DeepSeek request)
+        return do_account_read_job(settings, job, client, meta)
     if meta.get("op") == ROUTE_OP:               # 对接人的私聊: which creator a burst is about (one DeepSeek request)
         return do_route_job(settings, job, client, meta)
     workspace, problem = prm_workspace_dir(settings)
@@ -6007,6 +6009,28 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
              f"preview {draft['platform'].get('verdict')}" if draft else
              f"no preview, {len(sheets)} question sheet(s)" if sheets else "no preview")
     return {"ok": True, "text": json.dumps(answer, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+ACCOUNT_READ_OP = "account_read"                # (task_stage.READ_OP, the bot's account_card.READ_OP; a test keeps them)
+
+
+def do_account_read_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "account_read"`` (the bot's PRM_ACCOUNT_CARD, 2026-12-04, 读号): ONE small-model request over the few
+    lines the bot sends (``meta.lines``: who and a snippet of the words, her phones as 〈手机N〉; no name of hers, no
+    creator), asking only which platform accounts they name and whose (``task_stage.read_accounts``: a candidate stands
+    only when it is in its line as it is and of an account's shape; the bot checks each again and in 聚水潭).  The asker
+    is 「做事」's (``tasks_settings``): a worker without ``tasks.enabled`` answers ``TASKS_OFF`` and the bot stops asking
+    for a while.  The log has counts, never words or numbers."""
+    started = time.monotonic()
+    asker, why = tasks_settings(settings)
+    if asker is None:
+        log.warning("#%s account read not run: %s", job["id"], why)
+        return {"ok": False, "text": "", "error": why, "duration_s": 0}
+    result = task_stage.read_accounts(asker, meta.get("lines"))
+    log.info("#%s account read: %d line(s), %s", job["id"], len(meta.get("lines") or []),
+             f"{len(result['found'])} candidate(s)" if result["ok"] else f"not read ({result['why']})")
+    return {"ok": True, "text": json.dumps({"version": 1, "op": ACCOUNT_READ_OP, **result}, ensure_ascii=False),
+            "duration_s": round(time.monotonic() - started, 1)}
 
 
 def do_task_words_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:

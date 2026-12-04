@@ -251,6 +251,132 @@ def numbers_in(text, *, bare: bool = True) -> list:
     return out
 
 
+# ── 读号 (2026-12-04): a number no fixed pattern settles ─────────────────────────────────────────────────────────
+# The real case: her side typed 「口令绑定2个号：昵称甲(id：abc_host)、昵称乙(id：12345678)」 in the very message that opened a
+# task; no label the patterns know, not a line of one token, so the card heard nothing and the task asked the admin about
+# namesakes.  Such a line goes (masked, a snippet) to ONE small extraction request on the worker (READ_OP, the worker's
+# task_stage.read_accounts); what it names is only a candidate (``read_found``): its value must be in the line as it is,
+# of an account's shape, never a phone / hat code / waybill / order number, and hers; then it waits apart like a bare token
+# (prm_meta) and becomes a row only through the check in 聚水潭 (``_look``: exactly one creator with exactly that number).
+# The pre-filter (``read_tokens``; the worker's twin: task_stage.read_tokens, a test keeps them in step) is conservative:
+# a token of letters, digits and 「_ . -」 (5–30; digits alone 6–25) right after an account word in its clause (id / uid /
+# 账号 / 主页 / 绑定 / 抖音 / 小红书 / 红书 / 快手 / 号, READ_CUE_CHARS before it), or alone in brackets after a name
+# (「昵称(abc_host)」); never one in a clause that says 微信 / 手机 / 单号 / 快递 / 订单 / 链接 … (READ_NOT), never after
+# 「@ / . #」 (a mention, a link), never one the fixed patterns settle.
+READ_OP = "account_read"             # the worker's task_stage.READ_OP (a test keeps them in step)
+READ_CHAT = "prm:account-read"       # the extraction job's chat id: no WeChat chat, never a draft
+READ_BATCH = 6                       # lines of one request at most (one creator's, the newest first)
+READ_HOUR_MAX = 6                    # requests an hour at most (one in flight)
+READ_DAY_MAX = 12                    # lines of one creator read a day at most
+READ_QUEUE_MAX = 60                  # lines waiting at most (the newest), a creator READ_PARTY_MAX of them
+READ_PARTY_MAX = 12
+READ_SEEN_KEPT = 3000                # lines remembered as read (never the same line twice)
+READ_TRIES = 3                       # a line whose request failed is asked again this often in all
+READ_CHARS = 240                     # a line's snippet at most
+READ_CUE_CHARS = 16
+READ_HOLD_SEC = 1800                 # a line of hers still being read holds 达人的平台号自己找's search by name this long
+READ_WHO = {HER: "她", SIDE: "她那边", BOSS: "老板", US: "我们"}
+_READ_TOKEN = re.compile(r"(?<![A-Za-z0-9_.\-@/=#])([A-Za-z0-9][A-Za-z0-9_.\-]{4,29})(?![A-Za-z0-9_.\-])")
+_READ_CUE = re.compile(r"(?i)(?<![a-z])u?id(?![a-z])|账号|帐号|主页|绑定|抖音|小红书|红书|快手"
+                       r"|(?<![0-9一二三四五六七八九十两几楼栋室门牌])号")      # (「36号」「门牌号」: an address)
+_READ_NOT = re.compile(r"(?i)微信|vx|wx|v信|威信|手机|电话|单号|运单|快递|订单|物流|货号|编码|款号|色号|型号|编号|链接|http"
+                       r"|qq|邮箱|密码|顺丰|中通|圆通|申通|韵达|极兔|京东|邮政|德邦|店铺|商品|设备|验证码|远程|会议")
+_READ_CLAUSE = re.compile(r"[，。；！？,;!?、\n]")
+_READ_BRACKET = re.compile(r"[^\s（(：:，,。、；;]{1,20}[（(]\s*(?:[A-Za-z]{1,3}\s*[:：]\s*)?$")
+
+
+def _read_shape(token: str) -> bool:
+    """An account's shape for the pre-filter: digits alone 6–25 of them, else one letter at least."""
+    if re.fullmatch(r"[0-9]+", token):
+        return 6 <= len(token) <= 25
+    return bool(re.search(r"[A-Za-z]", token)) and not re.fullmatch(r"[0-9._\-]+", token)
+
+
+def _read_other(token: str) -> bool:
+    """Something else by its shape, for the reading: a phone, a hat code, a 聚水潭 sample order's number, a courier's
+    waybill (``card_waybill``'s courier shapes; a bare 12–15 digits is no waybill here: the clause names no courier, and
+    the check in 聚水潭 says what it is)."""
+    upper = token.upper()
+    return bool(_PHONE.match(token) or _HAT.fullmatch(token) or _ORDER_NO.match(token) or card_waybill._SHAPE.match(upper))
+
+
+def read_tokens(text) -> list:
+    """The tokens of a line worth a reading (see READ_OP): each once, in order; none settled by ``numbers_in``, none of a
+    phone's, a hat code's, a waybill's or an order number's shape."""
+    line = unicodedata.normalize("NFKC", str(text or ""))
+    settled = {v.casefold() for _, v in numbers_in(line)}
+    out: list = []
+    for m in _READ_TOKEN.finditer(line):
+        token = m.group(1).rstrip("._-")
+        if (len(token) < 5 or not _read_shape(token) or token.casefold() in settled or line[m.end():].startswith(":/")
+                or token.casefold() in ("https", "http", "www")
+                or token.casefold() in {t.casefold() for t in out} or _read_other(token)):
+            continue
+        before = line[max(0, m.start() - READ_CUE_CHARS):m.start()]
+        clause = _READ_CLAUSE.split(before)[-1]
+        if _READ_NOT.search(clause):
+            continue
+        bracket = _READ_BRACKET.search(line[max(0, m.start() - 30):m.start()]) and re.match(r"\s*[)）]",
+                                                                                         line[m.end():])
+        if _READ_CUE.search(clause) or bracket:
+            out.append(token)
+    return out
+
+
+def read_snippet(text, tokens: list) -> str:
+    """The piece of a line a reading sends (READ_CHARS at most, around its tokens; NFKC, one line)."""
+    line = " ".join(unicodedata.normalize("NFKC", str(text or "")).split())
+    if len(line) <= READ_CHARS:
+        return line
+    spots = [line.find(t) for t in tokens if line.find(t) >= 0]
+    if not spots:
+        return line[:READ_CHARS]
+    start = max(0, min(spots) - 80)
+    return line[start:start + READ_CHARS]
+
+
+def read_found(items: list, found) -> list:
+    """The candidates an answer of the reading names that stand (the model's word is never more than that):
+    ``[(n, value, hint, nickname)]`` (``n`` the line's place in ``items``, the lines sent: ``[{"text", …}]``; ``hint``
+    dy / xhs / ""): ``whose`` hers; the value in that line as it is (a token of its own there), of an account's shape
+    (4–30 of letters, digits, 「_ . -」; digits alone 6–25), never a phone, a placeholder, a hat code, a waybill or an order
+    number (digits of a UID's length only as a 抖音 / unknown one); each once."""
+    out, seen = [], set()
+    for f in found if isinstance(found, list) else []:
+        if not isinstance(f, dict) or f.get("whose") != "hers":
+            continue
+        n, value = f.get("line"), str(f.get("value") or "").strip()
+        if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= len(items) or value.casefold() in seen:
+            continue
+        text = str((items[n - 1] or {}).get("text") or "")
+        if not re.search(r"(?<![A-Za-z0-9_.\-])" + re.escape(value) + r"(?![A-Za-z0-9_.\-])", text):
+            continue
+        hint = {"dy": "dy", "xhs": "xhs"}.get(str(f.get("platform") or ""), "")
+        digits = re.fullmatch(r"[0-9]+", value) is not None
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{3,29}", value) or _read_other(value)
+                or (digits and not 6 <= len(value) <= 25) or (digits and len(value) >= 16 and hint == "xhs")
+                or (not digits and not platforms.creator_account_ok(value))):
+            continue
+        seen.add(value.casefold())
+        nick = contact.clean_name(f.get("nickname"), NICK_CHARS) if f.get("nickname") else ""
+        out.append((n, value, hint, nick))
+    return out
+
+
+def read_searches(value: str, hint: str) -> list:
+    """The look-ups of a candidate the reading found (``_due``): its platform's 号 (a 抖音 one of digits also as a UID, a
+    UID's length only as one), both platforms when it is not known."""
+    digits = re.fullmatch(r"[0-9]+", value) is not None
+    if digits and len(value) >= 16:
+        return [{"platform": "DY", "query": value, "by": "uid"}]
+    uid = [{"platform": "DY", "query": value, "by": "uid"}] if digits and len(value) >= 10 and hint != "xhs" else []
+    if hint == "xhs":
+        return [{"platform": "XHS", "query": value, "by": "no"}]
+    if hint == "dy":
+        return [{"platform": "DY", "query": value, "by": "no"}, *uid]
+    return [{"platform": p, "query": value, "by": "no"} for p in platforms.FIND_PLATFORMS] + uid
+
+
 def said_of(msg: dict) -> list:
     """What a message says for the card, ``[(text, flags)]``: the items of a forwarded 聊天记录 (``flags`` record), else its
     own words (src/edge/text.py ``message_text``: a reply's own words, never what it quotes)."""
@@ -325,7 +451,14 @@ class AccountCard:
                        "retry": of("retry", dict), "job": raw.get("job") if isinstance(raw.get("job"), dict) else None,
                        "pause": _num(raw.get("pause")) or 0.0, "jobs": [t for t in of("jobs", list) if _num(t)],
                        "bare": of("bare", dict), "ask": of("ask", dict), "asked": [str(k) for k in of("asked", list)],
-                       "jst_at": _num(raw.get("jst_at")) or 0.0}
+                       "jst_at": _num(raw.get("jst_at")) or 0.0,
+                       # (读号, 2026-12-04: the lines waiting for a reading, the one in flight, what was read, the pace)
+                       "read": [u for u in of("read", list) if isinstance(u, dict)],
+                       "read_job": raw.get("read_job") if isinstance(raw.get("read_job"), dict) else None,
+                       "read_seen": [str(k) for k in of("read_seen", list)],
+                       "read_jobs": [t for t in of("read_jobs", list) if _num(t)],
+                       "read_day": of("read_day", dict), "read_pause": _num(raw.get("read_pause")) or 0.0,
+                       "read_fill": _num(raw.get("read_fill"))}
         return self._state
 
     def _save(self) -> None:
@@ -688,6 +821,9 @@ class AccountCard:
                                   said_at=float(at or now), detail=detail, now=now):
                         changed += 1
                         tails.append(f"{kind} {tail(value)}")
+                if not picture:                    # (读号: a number no fixed pattern settles; never a picture's words)
+                    self._queue_read(pid, text, {"said_at": float(at or now), "source": src, "who": who,
+                                                 "chat": str(chat_id or ""), "detail": detail}, now)
             if tails:
                 logger.info("PRM: 资料卡: party %d: %s heard (%s, %s)", pid, ", ".join(tails), source or where, who)
             return changed
@@ -708,18 +844,181 @@ class AccountCard:
             state["bare"][str(pid)] = [*kept, {"value": value, **entry}][-BARE_KEPT:]
             self._save()
 
+    # ── 读号: the lines no fixed pattern settles, read by the worker's small model (2026-12-04) ──────────────────
+
+    @staticmethod
+    def _read_key(pid: int, text: str) -> str:
+        flat = "".join(unicodedata.normalize("NFKC", str(text or "")).split()).casefold()
+        return hashlib.sha256(f"{pid}|{flat}".encode("utf-8")).hexdigest()[:16]
+
+    def _queue_read(self, pid: int, text: str, entry: dict, now: float) -> bool:
+        """A line of hers worth a reading (``read_tokens``: none of its tokens a row of hers already, a waybill or an
+        order number the bot keeps) queued once (never the same line twice: ``read_seen``), as its snippet with her
+        phones as her placeholders; the newest READ_QUEUE_MAX (a creator READ_PARTY_MAX) wait.  Whether it was queued."""
+        tokens = [t for t in read_tokens(text) if not self._noisy(t)
+                  and not any(self._service.store.fact(pid, kind, t) for kind in KINDS)]
+        if not tokens:
+            return False
+        key = self._read_key(pid, text)
+        mask = getattr(self._service, "_mask", None)
+        snippet = read_snippet(text, tokens)
+        try:
+            snippet = mask(pid, snippet, now) if callable(mask) else snippet
+        except Exception:
+            logger.exception("PRM: 资料卡: a line of party %d could not be masked; not read", pid)
+            return False
+        with self._lock:
+            state = self._load()
+            if key in state["read_seen"]:
+                return False
+            state["read_seen"] = [*state["read_seen"], key][-READ_SEEN_KEPT:]
+            mine = [u for u in state["read"] if u.get("party") == pid]
+            state["read"].append({"party": pid, "key": key, "text": snippet, "tries": 0, **entry})
+            if len(mine) + 1 > READ_PARTY_MAX:
+                oldest = min(mine, key=lambda u: float(u.get("said_at") or 0))
+                state["read"].remove(oldest)
+            state["read"] = sorted(state["read"], key=lambda u: float(u.get("said_at") or 0))[-READ_QUEUE_MAX:]
+            self._save()
+        logger.info("PRM: 资料卡: party %d: a line with %d number(s) no pattern settles waits for a reading", pid,
+                    len(tokens))
+        return True
+
+    def _read(self, now: float) -> None:
+        """One reading when due (READ_OP, the worker's small model, no creator in the job): a job nobody answered in
+        WAIT_SEC cancelled (its lines asked again); none while one is in flight, during a pause, after READ_HOUR_MAX in
+        the last hour; the creator of the newest line first, her newest lines (READ_BATCH, within READ_DAY_MAX a day)."""
+        with self._lock:
+            state = self._load()
+            job = state.get("read_job")
+            if job:
+                if now - float(job.get("at") or now) < WAIT_SEC:
+                    return
+                self._service._relay.store.cancel(int(job["id"]), now)
+                state["read_job"] = None
+                self._read_again(state, job, now)
+                self._save()
+                logger.warning("PRM: 资料卡: reading job #%s had no answer in %d s; cancelled, its lines later",
+                               job.get("id"), WAIT_SEC)
+                return
+            state["read_jobs"] = [t for t in state["read_jobs"] if now - float(t) < 3600]
+            day = {k: [t for t in v if now - float(t) < 86400] for k, v in state["read_day"].items()
+                   if isinstance(v, list)}
+            state["read_day"] = {k: v for k, v in day.items() if v}
+            if (not state["read"] or now < float(state.get("read_pause") or 0)
+                    or len(state["read_jobs"]) >= READ_HOUR_MAX):
+                return
+            gone = [u for u in state["read"] if not self._active(u.get("party"))]
+            state["read"] = [u for u in state["read"] if u not in gone]
+            pick = None
+            for u in sorted(state["read"], key=lambda u: float(u.get("said_at") or 0), reverse=True):
+                room = READ_DAY_MAX - len(state["read_day"].get(str(u["party"])) or [])
+                if room > 0:
+                    pick = (int(u["party"]), room)
+                    break
+            if pick is None:
+                if gone:
+                    self._save()
+                return
+            pid, room = pick
+            items = sorted([u for u in state["read"] if u.get("party") == pid],
+                           key=lambda u: float(u.get("said_at") or 0), reverse=True)[:min(READ_BATCH, room)]
+            lines = [{"who": READ_WHO.get(u.get("who"), "她"), "text": str(u.get("text") or "")} for u in items]
+            _, job_id = self._service._relay.submit(READ_CHAT, READ_CHAT, "读达人的平台号", kind="prm",
+                                                    meta={"op": READ_OP, "lines": lines}, fresh=True, input_closed=True)
+            state["read"] = [u for u in state["read"] if u not in items]
+            state["read_job"] = {"id": int(job_id), "at": now, "party": pid, "items": items}
+            state["read_jobs"].append(now)
+            state["read_day"][str(pid)] = [*(state["read_day"].get(str(pid)) or []), *([now] * len(items))]
+            self._save()
+        logger.info("PRM: 资料卡: job #%d reads %d line(s) of party %d for numbers", job_id, len(items), pid)
+
+    @staticmethod
+    def _read_again(state: dict, job: dict, now: float) -> None:
+        """A reading that gave nothing to read: its lines back in the queue (READ_TRIES in all), the readings paused."""
+        back = [{**u, "tries": int(u.get("tries") or 0) + 1} for u in job.get("items") or [] if isinstance(u, dict)
+                and int(u.get("tries") or 0) + 1 < READ_TRIES]
+        state["read"] = sorted([*state["read"], *back], key=lambda u: float(u.get("said_at") or 0))[-READ_QUEUE_MAX:]
+        state["read_pause"] = now + PAUSE_SEC
+
+    def on_read(self, job: dict, meta: dict) -> bool:
+        """The worker's answer to a reading (PrmService.on_result, by READ_OP): an older worker without the op (its
+        「达人编号」 complaint), one whose small model is off or unusable, a failure: its lines later, every reading paused
+        PAUSE_SEC, nothing else (the card as before).  Else each candidate that stands (``read_found``) waits apart like a
+        bare token, with its platform's hint and the nickname next to it, for its check in 聚水潭 (``_look``).  An
+        earlier job's late answer counts for nothing."""
+        if job["status"] in ("pending", "running") or not self.on:
+            return True
+        now = self._clock()
+        with self._lock:
+            state = self._load()
+            mine = state.get("read_job")
+            if not mine or int(mine.get("id") or 0) != int(job["id"]):
+                return True
+            state["read_job"] = None
+            answer = None
+            if job["status"] == "done":
+                try:
+                    answer = json.loads(job.get("result_text") or "")
+                except ValueError:
+                    answer = None
+            if not isinstance(answer, dict) or answer.get("op") != READ_OP or answer.get("ok") is not True:
+                from .service import _job_error           # (the service imports this module)
+                why = (str(answer.get("why") or "") if isinstance(answer, dict) else "") or (
+                    _job_error(job) if job["status"] != "done" else "答复读不懂")
+                self._read_again(state, mine, now)
+                self._save()
+                logger.warning("PRM: 资料卡: reading job #%d gave nothing (%s); readings again in %d s", job["id"],
+                               "an older worker" if "达人编号" in why else why[:60], PAUSE_SEC)
+                return True
+            self._save()
+        items = [u for u in mine.get("items") or [] if isinstance(u, dict)]
+        found = read_found(items, answer.get("found"))
+        pid = int(mine["party"])
+        for n, value, hint, nick in found:
+            item = items[n - 1]
+            detail = {**(item.get("detail") or {}), "read": True, **({"said_nick": nick} if nick else {})}
+            self._keep_bare(pid, value, {"said_at": float(item.get("said_at") or now), "source": item.get("source"),
+                                         "who": item.get("who"), "chat": str(item.get("chat") or ""), "detail": detail,
+                                         "hint": hint, "read": now})
+        logger.info("PRM: 资料卡: job #%d read %d line(s) of party %d: %d number(s) to check%s", job["id"], len(items),
+                    pid, len(found), (" (" + ", ".join(tail(v) for _, v, _, _ in found) + ")") if found else "")
+        return True
+
+    def reading(self, party_id) -> bool:
+        """Is a line of hers still being read for numbers (queued, in flight), or a number a reading found still waiting
+        for its check in 聚水潭, all within READ_HOLD_SEC (达人的平台号自己找 holds its search by name meanwhile)?  False
+        with the switch off.  Never raises."""
+        if not self.on:
+            return False
+        try:
+            pid, now = int(party_id), self._clock()
+            with self._lock:
+                state = self._load()
+                job = state.get("read_job") or {}
+                if job and int(job.get("party") or 0) == pid and now - float(job.get("at") or 0) < READ_HOLD_SEC:
+                    return True
+                if any(u.get("party") == pid and now - float(u.get("said_at") or 0) < READ_HOLD_SEC
+                       and now >= float(state.get("read_pause") or 0) for u in state["read"]):
+                    return True
+                return any(isinstance(b, dict) and b.get("read") and now - float(b["read"]) < READ_HOLD_SEC
+                           for b in state["bare"].get(str(pid)) or [])
+        except Exception:
+            logger.exception("PRM: 资料卡: whether party %s is being read could not be told", party_id)
+            return False
+
     # ── the sweep (PrmService.tick) ───────────────────────────────────────
 
     def sweep(self, now: Optional[float] = None) -> None:
         """One round when due (ROUND_SEC): the back-fill (queued the first time, and for a group linked to her since),
-        聚水潭's own (every JST_EVERY_SEC), one look-up when due, one conflict asked when due.  Never raises."""
+        聚水潭's own (every JST_EVERY_SEC), one reading when due (读号), one look-up when due, one conflict asked when
+        due.  Never raises."""
         if not self.on:
             return
         now = self._clock() if now is None else now
         if self._last and now - self._last < ROUND_SEC:
             return
         self._last = now
-        for step in (self._fill, self._jst, self._look, self._ask_round):
+        for step in (self._fill, self._jst, self._read, self._look, self._ask_round):
             try:
                 step(now)
             except Exception:
@@ -771,15 +1070,53 @@ class AccountCard:
                         "the switch's first run" if first else "a group linked since")
         return queued
 
+    def _queue_again(self, state: dict) -> int:
+        """读号 (2026-12-04): the chats the back-fill read before the reading existed, read back once more (each line heard
+        again: a number noted already stays as it is; a line worth a reading is queued for it, the newest first), as the
+        first time: every active creator's private chat and 三方群, her linked groups and their bosses' private chats."""
+        store, groups = self._service.store, self._service.boss_groups
+        active = {p["id"]: p for p in store.parties()}
+        units: list = []
+
+        def put(chat: str, kind: str, pid: Optional[int]) -> None:
+            key = f"read|{chat}|{pid if pid is not None else ''}"
+            if chat and key not in state["filled"] and not any(u.get("chat") == chat and u.get("party") == pid
+                                                              for u in state["fill"] + units):
+                state["filled"].append(key)
+                units.append({"chat": chat, "kind": kind, "party": pid, "before": None, "lines": 0, "tries": 0})
+
+        for pid, party in active.items():
+            if not made_up(party["wxid"]):
+                put(str(party["wxid"]), "private", pid)
+            chat = str((store.deal_of(pid, self._clock()).get("three_party") or {}).get("chat") or "")
+            if chat.endswith("@chatroom"):
+                put(chat, "three", pid)
+        for row in store.boss_groups(("linked",)):
+            if row.get("party_id") and int(row["party_id"]) in active:
+                put(str(row["chat"]), "group", int(row["party_id"]))
+                for boss in sorted(groups.boss_ids(row)):
+                    put(str(boss), "boss", None)
+        state["fill"].extend(units)
+        if units:
+            logger.info("PRM: 资料卡: %d chat(s) read back once more for the reading of numbers (读号)", len(units))
+        return len(units)
+
     def _fill(self, now: float) -> None:
         """One back-fill round: the queue brought up to date, then FILL_PER_ROUND chats at most (none started after
         FILL_BUDGET_SEC), each read back a page or two (``_fill_one``) outside the lock; where it got to kept."""
         with self._lock:
             state = self._load()
-            before = json.dumps([state["fill"], state["filled"], state["first"]], sort_keys=True, default=str)
+            before = json.dumps([state["fill"], state["filled"], state["first"], state["read_fill"]], sort_keys=True,
+                                default=str)
+            first = state.get("first") is None
             self._queue(state, now)
+            if state.get("read_fill") is None:     # (读号, 2026-12-04: a card that read its history before the reading
+                if not first:                      # existed reads it once more, for the lines no pattern settles)
+                    self._queue_again(state)
+                state["read_fill"] = now
             units = [u for u in state["fill"] if float(u.get("retry") or 0) <= now][:FILL_PER_ROUND]
-            if json.dumps([state["fill"], state["filled"], state["first"]], sort_keys=True, default=str) != before:
+            if json.dumps([state["fill"], state["filled"], state["first"], state["read_fill"]], sort_keys=True,
+                          default=str) != before:
                 self._save()
         if not units:
             return
@@ -1032,10 +1369,12 @@ class AccountCard:
                 continue
             for item in kept or []:
                 value = str((item or {}).get("value") or "")
-                keys = [self._key(p, "no", value) for p in platforms.FIND_PLATFORMS]
+                # (读号: a number a reading found, by its platform's hint: ``read_searches``)
+                searches = (read_searches(value, str(item.get("hint") or "")) if (item or {}).get("read") else
+                            [{"platform": p, "query": value, "by": "no"} for p in platforms.FIND_PLATFORMS])
+                keys = [self._key(s["platform"], s["by"], value) for s in searches]
                 if value and all(self._free(state, k, now) for k in keys):
-                    return {"searches": [{"platform": p, "query": value, "by": "no"} for p in platforms.FIND_PLATFORMS],
-                            "keys": keys, "bare": value, "entry": dict(item), "party": int(pid)}
+                    return {"searches": searches, "keys": keys, "bare": value, "entry": dict(item), "party": int(pid)}
         return None
 
     def _look(self, now: float) -> None:
@@ -1134,13 +1473,21 @@ class AccountCard:
             if one is None:
                 return ""
             entry = mine.get("entry") or {}
+            bare = str(mine["bare"])
             kind = XHS_NO if one["platform"] == "XHS" else DY_NO
-            detail = {**(entry.get("detail") or {}), "checked_at": now, "found": 1,
-                      **({"uid": one["uid"]} if one.get("uid") else {}), **({"nickname": nick} if nick else {})}
-            self._note(pid, kind, str(mine["bare"]), state=CHECKED, source=str(entry.get("source") or PRIVATE),
-                       who=str(entry.get("who") or HER), chat_id=str(entry.get("chat") or ""),
-                       said_at=float(entry.get("said_at") or now), detail=detail, now=now)
-            return f"; a bare number is a {kind}"
+            # (读号: a 抖音 UID the reading found: the UID's row, and its 号 a row of its own paired by ``detail.uid``)
+            by_uid = one["platform"] == "DY" and str(one.get("uid") or "") == bare and (
+                str(one.get("account") or "").casefold() != bare.casefold())
+            said = {"source": str(entry.get("source") or PRIVATE), "who": str(entry.get("who") or HER),
+                    "chat_id": str(entry.get("chat") or ""), "said_at": float(entry.get("said_at") or now)}
+            base = {**(entry.get("detail") or {}), "checked_at": now, "found": 1, **({"nickname": nick} if nick else {})}
+            if by_uid:
+                self._note(pid, DY_UID, bare, state=CHECKED, detail=base, now=now, **said)
+                self._note(pid, DY_NO, str(one["account"]), state=CHECKED, detail={**base, "uid": bare}, now=now, **said)
+                return "; a number read is a dy_uid"
+            detail = {**base, **({"uid": one["uid"]} if one.get("uid") else {})}
+            self._note(pid, kind, bare, state=CHECKED, detail=detail, now=now, **said)
+            return f"; a {'number read' if entry.get('read') else 'bare number'} is a {kind}"
         fact = next((f for f in store.facts(int(mine["party"])) if int(f["id"]) == int(mine["fact"])), None)
         if fact is None or fact["state"] == REJECTED:
             return ""
@@ -1414,14 +1761,20 @@ class AccountCard:
                 state["bare"].pop(str(pid), None)
                 state["ask"].pop(str(pid), None)
                 state["fill"] = [u for u in state["fill"] if u.get("party") != pid]
+                state["read"] = [u for u in state["read"] if u.get("party") != pid]     # (读号: her lines waiting)
+                state["read_day"].pop(str(pid), None)
+                job = state.get("read_job") or {}
+                if job and int(job.get("party") or 0) == pid:
+                    state["read_job"] = {**job, "items": []}
                 self._save()
         if dropped:
             logger.info("PRM: 资料卡: deal %d cleaned up: %d number(s) of her card deleted", deal["id"], dropped)
         return dropped
 
     def status(self) -> dict:
-        """``{"on", "job", "pause", "fill", "asks"}`` (tests, the log)."""
+        """``{"on", "job", "pause", "fill", "asks", "reading"}`` (tests, the log)."""
         with self._lock:
             state = self._load() if self.on else {"job": None, "pause": 0, "fill": [], "ask": {}}
             return {"on": self.on, "job": (state.get("job") or {}).get("id"), "pause": state.get("pause") or 0,
-                    "fill": len(state.get("fill") or []), "asks": sorted(int(k) for k in state.get("ask") or {})}
+                    "fill": len(state.get("fill") or []), "asks": sorted(int(k) for k in state.get("ask") or {}),
+                    "reading": len(state.get("read") or [])}

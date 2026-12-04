@@ -998,6 +998,14 @@ class AccountFind:
                 hold = bool(pending(party["id"]))
             except Exception:
                 logger.exception("PRM: 找平台号: whether her pictures are still being read could not be asked")
+        # (读号, 2026-12-04: a line of hers still being read for numbers, or a number it found still waiting for its
+        # check in 聚水潭: no search by name meanwhile, the card's READ_HOLD_SEC at most)
+        reading = getattr(card_use.reader(self._service), "reading", None)
+        if not hold and callable(reading):
+            try:
+                hold = bool(reading(party["id"]))
+            except Exception:
+                logger.exception("PRM: 找平台号: whether her lines are still being read could not be asked")
         return None, hold
 
     def _card_marks(self, party: dict) -> dict:
