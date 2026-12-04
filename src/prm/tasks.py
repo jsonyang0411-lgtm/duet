@@ -247,6 +247,10 @@ SAME_NAME_WORD = "同名"
 # forwarded to her groups tell a loan (``meta.boss_records``: task_stage.loan_said; LOAN_GUESS its ``offline``)
 READ_KEY = "read_accounts"
 HERS = "hers"
+# 第四次复查 2026-12-05: a question of her accounts with a number read in the same line as the one her name ties
+# (the worker's ``rider``): the tied one and the others said apart (the card's wording, account_card.UNTIED_RIDE)
+TIED_NOTE = "；对得上她的名字"
+RIDER_NOTE = "；同一句里的，不一定是她"
 LOAN_GUESS = "看着是借样（拍摄用、要归还）"
 RECEIVER_DAYS = 60
 RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
@@ -1336,7 +1340,8 @@ class Tasks:
         answered = fields.get("answered") if isinstance(fields.get("answered"), dict) else {}
         if not answered.get("account") or fields.get("account_how") != "admin" or fields.get("find_stopped"):
             return fields
-        return {**fields, "answered": {k: v for k, v in answered.items() if k not in ("account", "account_at")}}
+        return {**fields, "answered": {k: v for k, v in answered.items()
+                                       if k not in ("account", "account_at", "account_seq")}}
 
     @staticmethod
     def _known(deal_accounts: list, premise: list, card: Optional[list] = None) -> list:
@@ -1447,48 +1452,51 @@ class Tasks:
         """Review 2026-12-05 M4: the admin's answers about her account (``answered.account`` 「任务 T 小红书 号码」,
         ``answered.candidate`` 「任务 T 1」) that a refusal of that very account made AFTER the answer undoes: the card's
         ``rejected`` row (「号 名字 不对」, 「不是这个号 N」 of a number off a picture), 找平台号's 「不是这个号 N」, the
-        console's 取消关联 (``creator_unlinked``).  An answer without its time (given before it was kept) loses to any
-        refusal; a refusal without its time (made before) never undoes an answer that has one.  Never raises."""
-        store, out = self._service.store, []
+        console's 取消关联 (``creator_unlinked``).  第四次复查: which came last by the store's own order (``<key>_seq``,
+        the refusal's ``seq``) when both have one, this PC's clock only as the fallback (it can be corrected
+        backwards): an answer without its time (given before it was kept) loses to any refusal; a refusal without its
+        time (made before) never undoes an answer that has one.  Never raises."""
         if not any(isinstance(answered.get(key), dict) for key in ANSWER_KEYS):
             return []
         try:
-            card = card_use.reader(self._service)
-            card_times = card.refused_times(int(task["party_id"])) if card is not None else {}
-            from .account_find import refused_times
-            find_times = refused_times(store, task["deal_id"])
-            unlinked = [(str((ev.get("detail") or {}).get("account") or "").casefold(), float(ev.get("at") or 0))
-                        for ev in store.events(int(task["deal_id"]), limit=200, kinds=("creator_unlinked",))]
+            from .account_find import refusals
+            marks = refusals(self._service.store, int(task["party_id"]),
+                             card=card_use.reader(self._service) is not None)
         except Exception:
             logger.exception("PRM: 「做事」: the refusals of task %s could not be read", task.get("id"))
             return []
+        out = []
         for key in ANSWER_KEYS:
             value = answered.get(key)
             if not isinstance(value, dict):
                 continue
             if key == "account":
                 kind, no = str(value.get("kind") or ""), str(value.get("no") or "").strip().casefold()
-                platform = "DY" if kind in ("uid", "douyin") else "XHS"
-                nos, uids = ([] if kind == "uid" else [no]), ([no] if kind == "uid" else [])
+                keys = [("uid", no)] if kind == "uid" else [("dy" if kind == "douyin" else "xhs", no)]
             else:
-                platform = "XHS" if value.get("platform") == "XHS" else "DY"
-                nos = [str(value.get("account") or "").strip().casefold()]
-                uids = [str(value.get("uid") or "").strip().casefold()]
-            nos, uids = [n for n in nos if n], [u for u in uids if u]
-            card_kind = "xhs_no" if platform == "XHS" else "dy_no"
-            times = [card_times[(card_kind, n)] for n in nos if (card_kind, n) in card_times]
-            times += [card_times[("dy_uid", u)] for u in uids if ("dy_uid", u) in card_times]
-            keys = [f"{platform}:{n}".casefold() for n in nos]
-            times += [find_times[k] for k in keys if k in find_times]
-            times += [find_times["uid:" + u] for u in uids if "uid:" + u in find_times]
-            times += [at for account, at in unlinked if account in nos]
-            if not times:
+                platform = "xhs" if value.get("platform") == "XHS" else "dy"
+                keys = [(platform, str(value.get("account") or "").strip().casefold()),
+                        ("uid", str(value.get("uid") or "").strip().casefold())]
+            found = [marks[k] for k in keys if k[1] and k in marks]
+            if not found:
                 continue
             given = answered.get(f"{key}_at")
             given = float(given) if isinstance(given, (int, float)) and not isinstance(given, bool) else None
-            if given is None or any(t is not None and t > given for t in times):
+            seq = answered.get(f"{key}_seq")
+            seq = int(seq) if isinstance(seq, int) and not isinstance(seq, bool) else 0
+            if any(self._newer(mark, given, seq) for mark in found):
                 out.append(key)
         return out
+
+    @staticmethod
+    def _newer(mark: tuple, given: Optional[float], seq: int) -> bool:
+        """Is this refusal (``(at, seq)``) newer than an answer given at ``given`` (``seq`` in the store's order)?"""
+        at, mseq = mark
+        if seq and mseq:
+            return mseq > seq
+        if given is None:
+            return True
+        return at is not None and at > given
 
     def _drop_refused(self, task: dict, now: float) -> dict:
         """(under ``_lock``) The task with the answers ``_refused_since`` says a later refusal undid dropped (kept so):
@@ -1499,8 +1507,8 @@ class Tasks:
         if not gone:
             return task
         for key in gone:
-            answered.pop(key, None)
-            answered.pop(f"{key}_at", None)
+            for field in (key, f"{key}_at", f"{key}_seq"):
+                answered.pop(field, None)
         fields["answered"] = answered
         self._service.store.update_task(task["id"], now, fields=fields)
         logger.info("PRM: 「做事」: task %d: the admin's answer about her account was refused since; dropped",
@@ -1562,7 +1570,8 @@ class Tasks:
                 "lost": sum(int(x.get("lost") or 0) for x in lines),
                 "deal_accounts": self._deal_accounts(deal, party), "names": self._names(deal, party),
                 # (the times of his answers are the bot's own, review 2026-12-05 M4: the worker's meta as before)
-                "answered": {k: v for k, v in answered.items() if k not in {f"{a}_at" for a in ANSWER_KEYS}},
+                "answered": {k: v for k, v in answered.items()
+                             if k not in {f"{a}_{w}" for a in ANSWER_KEYS for w in ("at", "seq")}},
                 "same_address_ok": self._had_order(task["deal_id"]),
                 "draft_context": context, **({"brand": self._brand} if self._brand else {}),
                 **({"looked": looked} if isinstance(looked, dict) else {}),
@@ -1579,6 +1588,13 @@ class Tasks:
         refused = self._refused(task["deal_id"])
         if refused:                                    # (review of 0fc1231: 「不是这个号 N」 never comes back in a task)
             meta["refused"] = refused
+            if isinstance(meta.get("looked"), dict):  # (第四次复查: nor in the question that stands, an older worker's)
+                keys = {k.casefold() for k in refused.get("keys") or []}
+                uids = {u.lower() for u in refused.get("uids") or []}
+                meta["looked"] = {**meta["looked"], "candidates": [
+                    c for c in meta["looked"].get("candidates") or [] if not isinstance(c, dict) or (
+                        f"{c.get('platform')}:{c.get('account') or ''}".casefold() not in keys
+                        and str(c.get("uid") or "").strip().lower() not in uids)]}
         premise, card = self._told_accounts(task)
         if premise:                                    # (PRM_BOSS_PREMISE: checked in 聚水潭 like a number she typed)
             meta["premise_accounts"] = premise
@@ -1684,7 +1700,38 @@ class Tasks:
                         (uids[0] if uids else ""), "source": "deal"})
         if not any(a["platform"] == "DY" for a in out) and uids:
             out.append({"platform": "DY", "account": "", "uid": uids[0], "source": "deal"})
-        return out[:6]
+        # (第四次复查 2026-12-05 M4: an account the admin refused after it was linked is never handed on as hers)
+        refused = self._refused_marks(int(party["id"]))
+        return [a for a in out if not self._still_refused(a, refused, links)][:6]
+
+    def _refused_marks(self, party_id: int) -> dict:
+        """Her refusals as 「做事」 heeds them (``account_find.refusals``): her card's (its switch on), 找平台号's (its
+        switch on), the console's 取消关联 (either on); {} when both are off, or they cannot be read."""
+        card = card_use.reader(self._service) is not None
+        finder = getattr(self._service, "account_find", None)
+        find = bool(finder is not None and finder.on)
+        if not (card or find):
+            return {}
+        try:
+            from .account_find import refusals
+            return refusals(self._service.store, int(party_id), card=card, find=find, console=True)
+        except Exception:
+            logger.exception("PRM: 「做事」: the refusals of party %s could not be read", party_id)
+            return {}
+
+    @staticmethod
+    def _still_refused(account: dict, marks: dict, links: list) -> bool:
+        """Is this account of hers refused (``marks``) and not linked again since (a link of it newer than the
+        refusal: a person linked it after)?"""
+        from .account_find import link_keys, refused_after
+        platform = "xhs" if account.get("platform") == "XHS" else "dy"
+        keys = [(platform, str(account.get("account") or "").strip().casefold()),
+                ("uid", str(account.get("uid") or "").strip().casefold())]
+        hits = [marks[k] for k in keys if k[1] and k in marks]
+        if not hits:
+            return False
+        mine = [l for l in links if set(link_keys(l)) & {k for k in keys if k[1]}]
+        return not any(all(not refused_after(m, l) for m in hits) for l in mine)
 
     def _names(self, deal: Optional[dict], party: dict) -> list:
         """The names she goes by for a look-up: her groups' names (BossGroups ``title_names``: since 2026-12-04 her
@@ -1712,30 +1759,31 @@ class Tasks:
             return []
 
     def _refused(self, deal_id) -> dict:
-        """The accounts the admin said are not hers: PRM_ACCOUNT_FIND's (review of 0fc1231, ``AccountFind.refused``), and
-        (review 2026-12-04 L-b) PRM_ACCOUNT_CARD's rows he refused (「号 名字 不对」: ``rejected``) as ``{"keys":
-        ["XHS:<号>", …], "uids": [...]}``; {} when both are off, none, or they cannot be read."""
-        out: dict = {}
-        finder = getattr(self._service, "account_find", None)
-        if finder is not None and finder.on and callable(getattr(finder, "refused", None)):
-            try:
-                out = {k: list(v) for k, v in dict(finder.refused(deal_id) or {}).items()}
-            except Exception:
-                logger.exception("PRM: 「做事」: the accounts refused for deal %s could not be read", deal_id)
-        if card_use.reader(self._service) is not None:
-            try:
-                deal = self._service.store.deal(int(deal_id)) or {}
-                keys, uids = list(out.get("keys") or []), list(out.get("uids") or [])
-                for fact in self._service.store.facts(int(deal["party_id"]), states=("rejected",)) if deal else []:
-                    value = str(fact["value"] or "").strip()
-                    if fact["kind"] == "dy_uid":
-                        uids.append(value.lower())
-                    elif fact["kind"] in ("xhs_no", "dy_no"):
-                        keys.append(f"{'XHS' if fact['kind'] == 'xhs_no' else 'DY'}:{value}")
-                out = {k: list(dict.fromkeys(v))[-100:] for k, v in (("keys", keys), ("uids", uids)) if v}
-            except Exception:
-                logger.exception("PRM: 「做事」: the numbers refused on the card of deal %s could not be read", deal_id)
-        return {k: v for k, v in out.items() if v}
+        """The accounts the admin said are not hers (``meta.refused``): PRM_ACCOUNT_FIND's 「不是这个号 N」 (review of
+        0fc1231), PRM_ACCOUNT_CARD's rows he refused (「号 名字 不对」: ``rejected``, review 2026-12-04 L-b), the console's
+        取消关联 (第四次复查 2026-12-05 M4), as ``{"keys": ["XHS:<号>", …], "uids": [...]}``; one a person linked again
+        after he refused it is left out (``_refused_marks``, ``account_find.link_refused``); {} when both switches are
+        off, none, or they cannot be read."""
+        from .account_find import link_keys, refused_after
+        try:
+            deal = self._service.store.deal(int(deal_id)) or {}
+            if not deal:
+                return {}
+            marks = self._refused_marks(int(deal["party_id"]))
+            links = self._service.store.creator_links(int(deal["party_id"]))
+        except Exception:
+            logger.exception("PRM: 「做事」: the accounts refused for deal %s could not be read", deal_id)
+            return {}
+        keys, uids = [], []
+        for (where, value), mark in marks.items():
+            if any(not refused_after(mark, l) for l in links if (where, value) in link_keys(l)):
+                continue                               # (linked again after the refusal: a person's newer word)
+            if where == "uid":
+                uids.append(value.lower())
+            else:
+                keys.append(f"{'XHS' if where == 'xhs' else 'DY'}:{value}")
+        out = {k: list(dict.fromkeys(v))[-100:] for k, v in (("keys", keys), ("uids", uids)) if v}
+        return out
 
     def _had_order(self, deal_id: int) -> bool:
         store = self._service.store
@@ -3093,14 +3141,19 @@ class Tasks:
         if gap == "account" and fields.get("account_how") == HERS and fields.get("candidates"):
             # (2026-12-04: several accounts, each hers and found once in 聚水潭: a sample order needs one)
             cands = fields["candidates"]
+            riders = any(c.get("rider") is True for c in cands)
             points = [self._asked_point(task), f"已经准备好：{'、'.join(done)}" if done else "",
                       " ".join(str(fields.get("account_why") or "").split())[:60] + "：" if fields.get("account_why")
                       else ""]
             for i, c in enumerate(cands, 1):
+                # (第四次复查 2026-12-05: a number read in the same line as the one her name ties is no proof of hers:
+                # said so (the card's wording); picking it is the admin's own choice)
+                said = (RIDER_NOTE if c.get("rider") is True else TIED_NOTE) if riders else ""
                 points.append(f"{i}. {ACCOUNT_LABELS.get(c.get('platform'), '')}号 {tail(c.get('account') or c.get('uid'))}"
                               f"（{self._service.wechat_review.shown(str(c.get('nickname') or ''), party, task['deal_id'])}"
-                              + (f"，粉丝 {c['fans']}" if c.get("fans") is not None else "") + "）")
-            return _lines(f"{trial}任务 {n} {name}要寄样，她有 {len(cands)} 个号，这一单用哪个", points,
+                              + (f"，粉丝 {c['fans']}" if c.get("fans") is not None else "") + said + "）")
+            head = (f"同一句里发了 {len(cands)} 个号" if riders else f"她有 {len(cands)} 个号") + "，这一单用哪个"
+            return _lines(f"{trial}任务 {n} {name}要寄样，{head}", points,
                           [f"回「任务 {n} 1」：用第 1 个号建单（第 2 个回「任务 {n} 2」）",
                            f"回「任务 {n} 小红书 号码」或「任务 {n} 抖音 号码」：用别的号", stop])
         if gap == "account" and fields.get("written") and len(fields.get("candidates") or []) > 1:
@@ -3557,9 +3610,10 @@ class Tasks:
                 if not 1 <= n <= len(cands):
                     return f"任务 {task_id} 没有第 {n} 位：回「任务 {task_id} 小红书 号码」直接给号"
                 answered["candidate"] = cands[n - 1]
-                answered["candidate_at"] = now         # (review 2026-12-05 M4: a refusal after it wins)
-                answered.pop("account", None)
-                answered.pop("account_at", None)
+                answered["candidate_at"] = now         # (review 2026-12-05 M4: a refusal after it wins; the fourth:
+                answered["candidate_seq"] = store.next_seq()    # in the store's own order, whatever the clock says)
+                for gone in ("account", "account_at", "account_seq"):
+                    answered.pop(gone, None)
                 c = cands[n - 1]
                 reply = (f"好的，任务 {task_id} 用第 {n} 位（{ACCOUNT_LABELS.get(c.get('platform'), '')}号 "
                          f"{tail(c.get('account') or c.get('uid'))}），记到她的合作单上")
@@ -3570,8 +3624,9 @@ class Tasks:
                 kind = "uid" if label.lower() == "uid" else "xhs" if label == "小红书" else "douyin"
                 answered["account"] = {"kind": kind, "no": number}
                 answered["account_at"] = now
-                answered.pop("candidate", None)
-                answered.pop("candidate_at", None)
+                answered["account_seq"] = store.next_seq()
+                for gone in ("candidate", "candidate_at", "candidate_seq"):
+                    answered.pop(gone, None)
                 reply = f"好的，任务 {task_id} 用{label} {tail(number)}（我在聚水潭核一下）"
             elif verb == "drop":
                 j = int(args[0])

@@ -377,6 +377,10 @@ PICK_BESIDE = "beside"
 # (合作单挂在群上, PRM_GROUP_ANCHOR: nobody there carries the name the group's name gives her: the deal hangs on the group,
 # its party's wxid the group's anchor, src/prm/anchor.py)
 PICK_GROUP = "group"
+# 第四次复查 2026-12-05: the picks that hang a deal on a group BY its name (or on the group itself): the one creator's name
+# that group's name holds ties a number to her (``title_ties``); any other pick (the first to speak, a person's 「是她」)
+# says nothing of whose that name is
+TIE_PICKS = (PICK_TITLE, PICK_GROUP, PICK_ONLY)
 PICK_HOW = {PICK_TITLE: "群名里有她的名字", PICK_FIRST: "她那边第一个在群里说话的人", PICK_ONLY: "群里除了我们和老板只有她",
             PICK_OWN_FIRST: "她那边说过话的人里，在别的群里出现最少的那位",
             PICK_OWN: "她那边在别的群里出现最少的那位（说过话的人都在更多的群里）",
@@ -608,12 +612,15 @@ def title_written(text, drop=()) -> list[str]:
 def title_creators(text, drop=()) -> list[str]:
     """Review 2026-12-05 (H1, M2): the names of creators a group's name holds, each once: her nickname as written
     (``title_written``: 「mumu.qq」 is one name, never two) and every other piece ``title_parts`` leaves (two characters
-    at least, a letter in it: 「12.01」 is a date) that is no piece of one of those.  「<牌子>✖️mumu.qq」 → [「mumu.qq」];
+    at least, or one that is no lone 「x」; a letter in it: 「12.01」 is a date) that is no piece of one of those.
+    「<牌子>✖️mumu.qq」 → [「mumu.qq」];
     「<牌子>&小美&mumu.qq」 → [「mumu.qq」, 「小美」]; 「老板、小美、星星」 (the boss in ``drop``) → [「小美」, 「星星」]."""
     written = title_written(text, drop)
     inside = {p.casefold() for name in written for p in title_parts(name, drop)}
+    # (第四次复查 2026-12-05: a piece of one character is a name too (「<牌子>×美&星星」 names two creators, never one);
+    # never a lone 「x」 between two names, a letter that stands for 「×」)
     rest = [p for p in title_parts(text, drop)
-            if len(p) >= 2 and any(ch.isalpha() for ch in p) and p.casefold() not in inside]
+            if any(ch.isalpha() for ch in p) and (len(p) >= 2 or p.casefold() != "x") and p.casefold() not in inside]
     return list(dict.fromkeys([*written, *rest]))
 
 
@@ -2515,21 +2522,23 @@ class BossGroups:
         return title_creators(row.get("name"), self._drop_words(row, row.get("members") or []))
 
     def title_ties(self, deal_id, call: str = "") -> list:
-        """Review 2026-12-05 H1: the names the groups linked to this deal give her that may TIE a number a model read to
-        her (达人资料卡 ``her_name_list``; the names to SEARCH her by stay ``title_names``): a group's name that names one
-        creator only (``title_creators``) gives that name as written and its 称呼 (``title_call``); one that names
-        several gives only a name of them that is her 称呼 (``call``), never another one of them (her agency's other
-        creator, her side's people: 「老板、小美、星星」 gives 「星星」 nothing).  Each once; [] for none."""
+        """第四次复查 2026-12-05 (H1, tie source b): the names the groups linked to this deal give her that may TIE a number
+        a model read to her (达人资料卡 ``her_name_list``; the names to SEARCH her by stay ``title_names``): the one
+        creator's name a group's name holds (``title_creators``, one-character pieces counted, an agency's name none),
+        as written, and only when the deal was hung on that group by its name or as its anchor (the row's ``picked``
+        TIE_PICKS); any other group gives only a name of it that is her 称呼 ``call`` (tie source a; "" when her 称呼
+        ties nothing: then nothing).  Each once; [] for none."""
+        from .account_find import AGENCY_WORDS            # (account_find never imports this module)
         out: list = []
         key = _key(call)
         for row in self._store.boss_groups((LINKED,), deal_id=int(deal_id)):
             drop = self._drop_words(row, row.get("members") or [])
             names = title_creators(row.get("name"), drop)
-            if len(names) == 1:
-                parts = [p for p in title_parts(row.get("name"), drop) if len(p) >= 2]
-                picks = [names[0], title_call(parts)]
+            people = [n for n in names if not any(w in str(n).casefold() for w in AGENCY_WORDS)]
+            if len(people) == 1 and str(row.get("picked") or "") in TIE_PICKS and len(people[0]) >= 2:
+                picks = [people[0]]
             else:
-                picks = [n for n in names if key and _key(n) == key]
+                picks = [n for n in people if key and _key(n) == key]
             for name in picks:
                 if name and name not in out:
                     out.append(name)

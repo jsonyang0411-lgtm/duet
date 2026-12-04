@@ -317,32 +317,22 @@ def refused_in(store, deal_id) -> dict:
             "uids": [str(u).lower() for u in entry.get("no_uids") or [] if isinstance(u, str)]}
 
 
-def own_ids_in(store, deal_id) -> set:
-    """The 小红书 user ids of the profile links SHE HERSELF shared (``own``; review 2026-12-05 H1: never her side's, a
-    profile her agency shares may be another creator's) and of a boss's ``sure`` one, as kept (lower case; review
-    2026-12-04 N1: a number a model read whose UID is one of them is tied to her)."""
+def sure_boss_in(store, deal_id) -> tuple:
+    """Review 2026-12-05 (the fourth review, H1): what this feature keeps of her that TIES a number a model read to her
+    (达人资料卡's ``her_name_list`` / ``_tie``): only a boss's ``sure`` profile link (his own card, its name her
+    nickname as the group's name writes it, ``_boss_keep``): ``(names, ids)``, its name and its user id (lower case;
+    none the admin refused).  Never a profile link she or her side shared (a creator shares OTHER creators' profiles:
+    「这个达人可以合作啵」, the real case of 2026-12-02), never her WeChat name: those are names to SEARCH her by."""
     entry = _kept_entry(store, deal_id)
-    out = set()
+    names, ids = [], set()
     for item in entry.get("names") or []:
-        if isinstance(item, dict) and item.get("own"):
-            out |= {str(i).lower() for i in [item.get("id"), *(item.get("ids") or [])] if i}
-        if isinstance(item, dict) and item.get("boss") and item.get("sure") and item.get("bid"):
-            out.add(str(item["bid"]).lower())
-    out |= {str(i.get("id") or "").lower() for i in entry.get("ids") or [] if isinstance(i, dict) and i.get("own")}
-    return {i for i in out if profile_links.XHS_USER_ID.match(i)} - set(str(u).lower() for u in entry.get("no_uids") or [])
-
-
-def own_names_in(store, deal_id) -> list:
-    """The names this feature keeps of her that TIE a number to her (review 2026-12-04 N1, 达人资料卡's ``her_names``):
-    her WeChat name in her own chat (``shown``), the names of the profile links SHE HERSELF shared and the plan did not
-    drop (``own``; review 2026-12-05 H1: never her side's, never one kept before the mark existed) and a boss's ``sure``
-    one's (never one that is not: it may be another creator he recommends)."""
-    entry = _kept_entry(store, deal_id)
-    out = [str(entry.get("shown") or "")]
-    for item in entry.get("names") or []:
-        if isinstance(item, dict) and (item.get("own") or (item.get("boss") and item.get("sure"))):
-            out.append(str(item.get("name") or ""))
-    return [n for n in out if n.strip()]
+        if isinstance(item, dict) and item.get("boss") and item.get("sure"):
+            names.append(str(item.get("name") or ""))
+            if item.get("bid"):
+                ids.add(str(item["bid"]).lower())
+    refused = {str(u).lower() for u in entry.get("no_uids") or []}
+    return ([n for n in names if n.strip()],
+            {i for i in ids if profile_links.XHS_USER_ID.match(i)} - refused)
 
 
 def refused_times(store, deal_id) -> dict:
@@ -359,6 +349,118 @@ def refused_times(store, deal_id) -> dict:
         if isinstance(uid, str):
             out["uid:" + uid.lower()] = _at(at.get("uid:" + uid.lower()))
     return out
+
+
+# 第四次复查 2026-12-05 (M4): a refusal of an account must really stop it.  The links the bot's own flows made for a
+# number (「任务 T 1」 / 「任务 T 抖音 号码」: tasks' "task"; 「是这个号 N」: SOURCE; a boss's sure link: BOSS_SOURCE) go when
+# the admin refuses that number afterwards (「不是这个号 N」, 「号 名字 不对」 or a conflict's other numbers, the console's
+# 取消关联); a link a person makes later stands (its ``seq`` is newer).  Order: the store's own counter (``next_seq``)
+# where both sides have one, this PC's clock only as the fallback (a link or a refusal of before it).
+BOT_LINK_SOURCES = ("task", SOURCE, BOSS_SOURCE)
+REFUSED_EVENT = "account_refused"    # the deal's record: a refusal of an account and the bot's links it took off (tails)
+_CARD_KINDS = {("xhs", "no"): "xhs_no", ("dy", "no"): "dy_no", ("dy", "uid"): "dy_uid"}
+
+
+def refuse_account(store, party_id: int, *, platform: str, account: str = "", uid: str = "", how: str, now: float,
+                   card: bool = False, seq: Optional[int] = None) -> tuple:
+    """The admin refused this account of hers (``platform`` "xhs" / "dy"; its 号 ``account`` and / or ``uid``): the
+    links of it the bot's own flows made (BOT_LINK_SOURCES) go, her card's rows of it are ``rejected`` (``card``: the
+    switch PRM_ACCOUNT_CARD on; a row he confirmed before too: the newer word wins), one deal event (REFUSED_EVENT, tails
+    only).  ``seq``: the refusal's place in the store's order (``next_seq`` when None).  Returns ``(seq, links gone)``."""
+    platform = "xhs" if str(platform).lower() == "xhs" else "dy"
+    account, uid = str(account or "").strip(), str(uid or "").strip()
+    seq = store.next_seq() if seq is None else int(seq)
+    gone = 0
+    for link in store.creator_links(int(party_id)):
+        if (link.get("platform") or "dy") != platform or str(link.get("source") or "") not in BOT_LINK_SOURCES:
+            continue
+        same = (account and str(link.get("account") or "").casefold() == account.casefold()) or (
+            uid and str(link.get("uid") or "").strip().casefold() == uid.casefold())
+        if same and store.delete_creator_link(int(party_id), link["account"], platform=platform):
+            gone += 1
+    if card:
+        for by, value in (("no", account), ("uid", uid if platform == "dy" else "")):
+            row = store.fact(int(party_id), _CARD_KINDS[(platform, by)], value) if value else None
+            if row is not None and row["state"] != "rejected":
+                store.update_fact(row["id"], state="rejected", detail={
+                    **(row["detail"] or {}), "rejected_at": now, "rejected_seq": seq})
+    deal = store.deal_of(int(party_id), now)
+    store.add_event(deal["id"], int(party_id), REFUSED_EVENT,
+                    {"platform": platform, "tail": tail(account or uid), "how": str(how), "removed": gone, "seq": seq},
+                    actor=ACTOR, now=now)
+    if gone:
+        logger.info("PRM: 找平台号: party %d: %s %s refused (%s); %d link(s) the bot made taken off", int(party_id),
+                    platform, tail(account or uid), how, gone)
+    return seq, gone
+
+
+def refusals(store, party_id: int, *, card: bool = True, find: bool = True, console: bool = True) -> dict:
+    """Every refusal of an account of hers as kept, the newest of each: ``{("xhs" | "dy", 号 case folded) or ("uid",
+    UID case folded): (at, seq)}`` (``at`` this PC's clock or None when not kept, ``seq`` the store's order or 0): her
+    card's ``rejected`` rows (``card``), 找平台号's 「不是这个号 N」 (``find``), the console's 取消关联 (``console``)."""
+    out: dict = {}
+
+    def put(key, at, seq) -> None:
+        at = _at(at)
+        try:
+            seq = int(seq or 0)
+        except (TypeError, ValueError):
+            seq = 0
+        was = out.get(key)
+        if was is None or (seq and was[1] and seq > was[1]) or (not (seq and was[1]) and (at or 0) > (was[0] or 0)):
+            out[key] = (at, seq)
+
+    if card:
+        for fact in store.facts(int(party_id), states=("rejected",)):
+            detail = fact["detail"] or {}
+            value = str(fact["value"] or "").strip().casefold()
+            key = ("uid", value) if fact["kind"] == "dy_uid" else ("xhs" if fact["kind"] == "xhs_no" else "dy", value)
+            put(key, detail.get("rejected_at"), detail.get("rejected_seq"))
+    for deal in store.party_deals(int(party_id)):
+        if find:
+            entry = _kept_entry(store, deal["id"])
+            at = entry.get("no_at") if isinstance(entry.get("no_at"), dict) else {}
+            seqs = entry.get("no_seq") if isinstance(entry.get("no_seq"), dict) else {}
+            for key in entry.get("no") or []:
+                if isinstance(key, str) and ":" in key:
+                    label, no = key.split(":", 1)
+                    put(("xhs" if label.upper() == "XHS" else "dy", no.strip().casefold()), at.get(key.casefold()),
+                        seqs.get(key.casefold()))
+            for u in entry.get("no_uids") or []:
+                if isinstance(u, str) and u.strip():
+                    put(("uid", u.strip().casefold()), at.get("uid:" + u.lower()), seqs.get("uid:" + u.lower()))
+        if console:
+            for ev in store.events(int(deal["id"]), limit=200, kinds=("creator_unlinked",)):
+                detail = ev.get("detail") or {}
+                if str(detail.get("account") or "").strip():
+                    put(("dy", str(detail["account"]).strip().casefold()), ev.get("at"), detail.get("seq"))
+    return out
+
+
+def refused_after(mark: tuple, link: dict) -> bool:
+    """Is this refusal (``refusals``' ``(at, seq)``) newer than ``link`` (a ``creator_links`` row)?  By the store's
+    order when both have one; else by this PC's clock (a refusal kept without its time counts as the newer)."""
+    at, seq = mark
+    made = int(link.get("seq") or 0)
+    if seq and made:
+        return seq > made
+    if at is None:
+        return True
+    return float(at) >= float(link.get("created_at") or 0)
+
+
+def link_keys(link: dict) -> list:
+    """The ``refusals`` keys a link answers to: its 号 on its platform and its UID."""
+    platform = "xhs" if link.get("platform") == "xhs" else "dy"
+    keys = [(platform, str(link.get("account") or "").strip().casefold())]
+    if str(link.get("uid") or "").strip():
+        keys.append(("uid", str(link["uid"]).strip().casefold()))
+    return [k for k in keys if k[1]]
+
+
+def link_refused(link: dict, marks: dict) -> bool:
+    """Has this link a refusal newer than it (``marks``: ``refusals``)?"""
+    return any(k in marks and refused_after(marks[k], link) for k in link_keys(link))
 
 
 def _at(value) -> Optional[float]:
@@ -609,11 +711,11 @@ class AccountFind:
                 if planned and (profiles or pasted or shorts):
                     # (大脑: whether these links are hers to search by is the plan's to say, ``plan_done``)
                     entry[HELD] = [*(entry.get(HELD) or []), {
-                        "heard": now, "pasted": list(pasted), "shorts": list(shorts), "side": bool(side),
+                        "heard": now, "pasted": list(pasted), "shorts": list(shorts),
                         "profiles": [{**{k: p.get(k) for k in ("title", "platform", "id", "short")}, "url": url or ""}
                                      for p, url in profiles]}][-HELD_KEPT:]
                 else:
-                    asks = self._keep_links(entry, profiles, pasted, shorts, now, side=side)
+                    asks = self._keep_links(entry, profiles, pasted, shorts, now)
                 if shown:
                     entry["shown"] = shown
                 typed = dict(entry.get("typed") or {})
@@ -640,7 +742,7 @@ class AccountFind:
             logger.exception("PRM: 找平台号: her line could not be looked at")
 
     def _keep_links(self, entry: dict, profiles: list, pasted: list, shorts: list, now: float, *, boss: bool = False,
-                    whole=(), named=(), side: bool = False) -> list:
+                    whole=(), named=()) -> list:
         """(under ``_lock``) The profile links of a line of hers kept on her deal as names (and ids) to search her by;
         returns the short links to ask where they go (PRM_LINK_RESOLVE).  ``boss`` (2026-12-04, 6.): a boss's line in
         her group: each name and id kept is marked ``boss``, a name's id from his link is its ``bid`` (a short link's,
@@ -648,11 +750,9 @@ class AccountFind:
         card, not an item of a record) whose name is one of ``whole`` (her nickname as the group's name writes it,
         ``find_key``s) is ``sure`` too; one of ``named`` (the group's name for her as a whole, its 称呼 too) ``named``
         (review of 0fc1231: only ``sure`` proves her account, recorded without a question; ``named`` is the boss's
-        wording of the question; never an agency's name).  Review 2026-12-05 H1: a name or id of a link SHE shared (not
-        a boss's, not her side's: ``side``) is marked ``own``: only those tie a number a model read to her
-        (``own_names_in``, ``own_ids_in``); her side's are names to search by only."""
+        wording of the question; never an agency's name).  Review 2026-12-05, the fourth: a link she or her side shared
+        is a name to search her by only, never proof of her account (``sure_boss_in``: a boss's ``sure`` one only)."""
         asks: list = []
-        own_line = not boss and not side
         names = [n for n in entry.get("names") or [] if isinstance(n, dict)]
         for item in profiles:
             p, url = item[0], item[1]
@@ -668,9 +768,7 @@ class AccountFind:
             elif p.get("id") and same:
                 self._name_id(same[0], p["id"])
             elif p.get("id"):
-                self._add_id(entry, p["id"], now, boss=boss, own=own_line)    # (an id without a usable name)
-            if own_line and name and same:
-                same[0]["own"] = True
+                self._add_id(entry, p["id"], now, boss=boss)    # (an id without a usable name)
             short = (self.resolver is not None and url and p.get("short") and p.get("platform") == profile_links.XHS)
             if boss and name and same:
                 same[0]["boss"] = True
@@ -686,7 +784,7 @@ class AccountFind:
                 asks.append((url, name, True) if boss else (url, name))
         entry["names"] = self._trim(names)
         for pid in pasted:
-            self._add_id(entry, pid, now, boss=boss, own=own_line)
+            self._add_id(entry, pid, now, boss=boss)
         asks += [((url, "", True) if boss else (url, "")) for url in shorts]
         return asks
 
@@ -826,11 +924,9 @@ class AccountFind:
                     for h in due:
                         profiles = [({k: p.get(k) for k in ("title", "platform", "id", "short")}, p.get("url") or "")
                                     for p in h.get("profiles") or [] if isinstance(p, dict)]
-                        # (review 2026-12-05 H1: a held line of her side's, or one held before it said whose, is
-                        # never hers to tie a number by: names to search by only)
                         asks += self._keep_links(entry, profiles, list(h.get("pasted") or []),
                                                  list(h.get("shorts") or []) if self.resolver is not None else [],
-                                                 float(h.get("heard") or now), side=h.get("side") is not False)
+                                                 float(h.get("heard") or now))
                 self._save()
             logger.info("PRM: 找平台号: deal %s: the profile links of %d line(s) %s (the plan)", deal_id, len(due),
                         "kept" if keep else "dropped: not hers to search by")
@@ -874,20 +970,19 @@ class AccountFind:
         else:
             item["ids"] = [*(item.get("ids") or []), pid][-NAMES_KEPT:]
 
-    def _add_id(self, entry: dict, pid: str, now: float, *, boss: bool = False, own: bool = False) -> None:
+    def _add_id(self, entry: dict, pid: str, now: float, *, boss: bool = False) -> None:
         """A user id of a profile link of hers without a usable name (``ids``), unless she has it already (``boss``: a
-        boss's link, 6.: marked so, one kept already too; ``own``: one SHE shared, review 2026-12-05 H1)."""
+        boss's link, 6.: marked so, one kept already too)."""
         pid = str(pid or "").lower()
         if not profile_links.XHS_USER_ID.match(pid):
             return
         if pid in self._link_ids(entry):
-            for item in entry.get("ids") or [] if (boss or own) else ():
+            for item in entry.get("ids") or [] if boss else ():
                 if isinstance(item, dict) and str(item.get("id") or "").lower() == pid:
-                    item["boss" if boss else "own"] = True
+                    item["boss"] = True
             return
         entry["ids"] = [*[i for i in entry.get("ids") or [] if isinstance(i, dict)],
-                        {"id": pid, "at": now, **({"boss": True} if boss else {}), **({"own": True} if own else {})}
-                        ][-NAMES_KEPT:]
+                        {"id": pid, "at": now, **({"boss": True} if boss else {})}][-NAMES_KEPT:]
 
     def _boss_ids(self, entry: dict, *, sure: bool = False) -> set:
         """The user ids of a boss's profile links in her group (6.): a name's ``bid``, an id without a name marked so;
@@ -1763,9 +1858,14 @@ class AccountFind:
 
     def admin_no(self, numbers: list) -> str:
         """「不是这个号 N …」: each candidate remembered as not hers (never asked again); one she typed is no longer told.
-        One a boss's profile link recorded without a question (6., ``auto``) is taken off her deal again (UNDO_EVENT)."""
+        One a boss's profile link recorded without a question (6., ``auto``) is taken off her deal again (UNDO_EVENT).
+        第四次复查 2026-12-05 (M4): every refusal takes off the links the bot's own flows made of that account
+        (``refuse_account``: 「任务 T 1」's, an earlier 「是这个号」's, a boss link's) and, the card on, rejects her card's
+        rows of it; his own earlier 「是这个号 N」 to the same question is undone the same way (the newer word wins)."""
         state = self._load()
-        missing, done, kept, undone = [], [], [], []
+        store = self._service.store
+        card = card_use.reader(self._service) is not None
+        missing, done, undone = [], [], []
         for n in numbers:
             q, deal, party = self._question(n)
             if q is None or deal is None:
@@ -1775,20 +1875,29 @@ class AccountFind:
                 self._undo(q, deal, party, int(n))
                 undone.append(str(n))
             elif q.get("state") == "yes":
-                kept.append(str(n))
-                continue
+                # (第四次复查 2026-12-05 M4: his 「是这个号」 then 「不是这个号」: the newer word wins, the link goes)
+                undone.append(str(n))
             entry = self._entry(deal["id"])
             key = self._key(q["c"])
             entry["no"] = sorted(set(entry.get("no") or []) | {key})
             uid = str(q["c"].get("uid") or "").strip().lower()
             if uid:                                    # (review of 0fc1231: its UID too, a boss's link's id is no proof)
                 entry["no_uids"] = sorted(set(entry.get("no_uids") or []) | {uid})[-200:]
-            # (review 2026-12-05 M4: when, so a 「任务 T …」 answer older than this refusal never undoes it)
-            at = dict(entry.get("no_at") or {})
+            # (review 2026-12-05 M4: when, so a 「任务 T …」 answer older than this refusal never undoes it; the fourth
+            # review: in the store's own order too, ``no_seq``, and the links the bot made of it go: ``refuse_account``)
+            seq = 0
+            if party is not None:
+                seq, _ = refuse_account(store, party["id"], platform=LINK_PLATFORM.get(q["c"].get("platform"), "dy"),
+                                        account=str(q["c"].get("account") or ""), uid=uid, how="find",
+                                        now=self._clock(), card=card)
+            at, seqs = dict(entry.get("no_at") or {}), dict(entry.get("no_seq") or {})
             at[key.casefold()] = self._clock()
+            seqs[key.casefold()] = seq
             if uid:
                 at["uid:" + uid] = self._clock()
+                seqs["uid:" + uid] = seq
             entry["no_at"] = dict(sorted(at.items(), key=lambda kv: float(kv[1] or 0))[-300:])
+            entry["no_seq"] = {k: v for k, v in seqs.items() if k in entry["no_at"]}
             kind = q["how"].get("typed")
             if kind and str(((entry.get("typed") or {}).get(kind) or {}).get("no") or "").casefold() == str(
                     q["c"]["account"] if kind != "uid" else q["c"].get("uid")).casefold():
@@ -1816,8 +1925,6 @@ class AccountFind:
         if undone:                                     # (6.: recorded by a boss's link, taken off again)
             bits.append(("" if done else "好的：") + UNDONE_TEXT.format(nums="、".join(undone))
                         + ("这个号" if len(undone) == 1 else "这几个号"))
-        if kept:
-            bits.append(f"{'、'.join(kept)} 已经记到她的合作单上了：要取消请到控制台这张合作单上「取消关联」")
         if missing:
             bits.append(f"没有编号 {'、'.join(missing)} 的平台号问题")
         if done or undone:
@@ -1903,9 +2010,10 @@ class AccountFind:
             entry["no"] = [k for k in no if str(k).casefold() != key.casefold()]
             entry["no_uids"] = [u for u in uids if not uid or str(u).lower() != uid]
             changed = (len(entry["no"]), len(entry["no_uids"])) != (len(no), len(uids))
-            if changed and isinstance(entry.get("no_at"), dict):
-                entry["no_at"] = {k: v for k, v in entry["no_at"].items()
-                                  if k != key.casefold() and (not uid or k != "uid:" + uid)}
+            for field in ("no_at", "no_seq"):
+                if changed and isinstance(entry.get(field), dict):
+                    entry[field] = {k: v for k, v in entry[field].items()
+                                    if k != key.casefold() and (not uid or k != "uid:" + uid)}
             if changed:
                 self._save()
         if changed:

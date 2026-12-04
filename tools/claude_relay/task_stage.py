@@ -1962,14 +1962,15 @@ def profile_names(lines) -> list:
 
 
 def _cand(c: dict) -> dict:
-    return {k: c.get(k) for k in ("platform", "account", "uid", "nickname", "fans", "level", "band", "added")
+    return {k: c.get(k) for k in ("platform", "account", "uid", "nickname", "fans", "level", "band", "added", "rider")
             if c.get(k) not in (None, "")}
 
 
 # Review 2026-12-04 N1: a number the model read is hers only when 聚水潭's nickname of it is the nickname written next to
-# it and that is one of her names (or another number of the same line of hers is: ``_read_found``).  Her names (review
-# 2026-12-05 H1): the bot's ``meta.her_names`` ONLY (达人资料卡's names that identify her: her 称呼, a group's name that
-# names her alone, her member name, her own / a sure boss profile link's, her confirmed accounts'), never ``meta.names``
+# it and that is one of her names (another number of the same line of hers only rides along in the question: ``_read_found``,
+# 第四次复查 2026-12-05).  Her names (review 2026-12-05 H1): the bot's ``meta.her_names`` ONLY (达人资料卡's ``_ties``: her
+# 称呼, the one name of a group's name her deal was hung on by that name, the accounts a person confirmed or a verified
+# order of the bot's was built on, a sure boss profile link's; a UID ties only by a sure boss link's id), never ``meta.names``
 # (every piece of every group's name: another creator of her agency's too) nor the profile links in the task's lines (one
 # her side shares may be another creator's): those are names to SEARCH by.  An older bot (no ``her_names``): nothing ties
 # by name, every number read is a question.  Names compare as the bot's platforms.find_key does (NFKC, a 「抖音-」 head
@@ -2036,8 +2037,12 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list, mine: O
     if picked and picked.get("account"):
         return {"account": {**_cand(picked), "source": "admin"}, "candidates": [], "how": "admin", "why": "",
                 "searched": []}
+    # (第四次复查 2026-12-05 M4: an account the admin refused is never hers from her deal either, whatever an older bot
+    # handed on; the bot leaves out one linked again after the refusal)
     have = [a for a in meta.get("deal_accounts") or [] if isinstance(a, dict) and a.get("platform") in SHOP_OF
-            and (a.get("account") or a.get("uid"))]
+            and (a.get("account") or a.get("uid"))
+            and f"{a.get('platform')}:{a.get('account') or ''}".casefold() not in refused_keys
+            and str(a.get("uid") or "").strip().lower() not in refused_uids]
     platforms_had = sorted({a["platform"] for a in have})
     if len(platforms_had) == 1:
         best = sorted(have, key=lambda a: (not a.get("uid"), not a.get("account")))[0]
@@ -2053,7 +2058,10 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list, mine: O
                 "how": "deal", "why": "合作单上她有两个平台的号", "searched": []}
     looked = meta.get("looked") if isinstance(meta.get("looked"), dict) else {}
     before = [n for n in looked.get("names") or [] if isinstance(n, str) and n.strip()]
-    kept = [_cand(c) for c in looked.get("candidates") or [] if isinstance(c, dict) and (c.get("account") or c.get("uid"))]
+    # (第四次复查 2026-12-05 M4: a candidate of the question that stands the admin refused since is in it no more)
+    kept = [_cand(c) for c in looked.get("candidates") or [] if isinstance(c, dict) and (c.get("account") or c.get("uid"))
+            and f"{c.get('platform')}:{c.get('account') or ''}".casefold() not in refused_keys
+            and str(c.get("uid") or "").strip().lower() not in refused_uids]
     searched = list(before)
     # (2026-12-04: the boss's profile links in her group, ``meta.boss_links``: a 小红书 candidate whose UID is one of
     # their ids is hers outright, however many were found; their names are searched before the question that stands)
@@ -2183,17 +2191,22 @@ def _read_found(find: Callable, reads: list, searched: list, mine: frozenset = f
 
     tied = [(c, n) for c, n in hits if same(c, n) and tie(c)]
     lines = {n.get("line") for _, n in tied if n.get("line") is not None}
-    tied += [(c, n) for c, n in hits if all(c is not t for t, _ in tied) and same(c, n)
-             and n.get("line") in lines and n.get("who") in ("her", "her_side")]
-    if len(tied) == 1:
+    # (第四次复查 2026-12-05: another number of a line whose number her name ties is no proof of hers (her 商务 may list
+    # another creator's beside hers): it rides along in the question only, said so, ``rider``; never an account)
+    riders = [(c, n) for c, n in hits if all(c is not t for t, _ in tied) and same(c, n)
+              and n.get("line") in lines and n.get("who") in ("her", "her_side")]
+    if len(tied) == 1 and not riders:
         c, n = tied[0]
         # (review 2026-12-05 L3: ``tie`` says how it is tied to her; the bot takes no read account without it)
         return {"account": {**_cand(c), "source": "read", **({"said_nick": n["nick"]} if n.get("nick") else {}),
                             **({"said_by": WHO[n["who"]]} if n.get("who") in WHO else {}), "tie": tie(c)},
                 "candidates": [], "how": "read", "why": "", "searched": searched}
     if tied:
-        return {"account": None, "candidates": [_cand(c) for c, _ in tied][:5], "how": HERS,
-                "why": f"她那边发了 {len(tied)} 个号，在聚水潭都核过", "searched": searched}
+        who = WHO.get((tied + riders)[0][1].get("who"), "她那边")
+        return {"account": None, "candidates": ([_cand(c) for c, _ in tied]
+                                                + [{**_cand(c), "rider": True} for c, _ in riders])[:5],
+                "how": HERS, "why": (f"{who}同一句里发了 {len(tied) + len(riders)} 个号，在聚水潭都核过" if riders
+                                     else f"{who}发了 {len(tied)} 个号，在聚水潭都核过"), "searched": searched}
     if hits:
         who = WHO.get(hits[0][1].get("who"), "她那边")
         return {"account": None, "candidates": [_cand(c) for c, _ in hits][:5], "how": "read",

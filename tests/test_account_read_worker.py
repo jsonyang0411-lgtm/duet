@@ -161,7 +161,9 @@ def test_the_real_case_two_accounts_in_the_opening_line_end_in_which_of_hers_nev
     assert got.asked == [[("XHS", XHS_A, "no")], [("XHS", XHS_B, "no"), ("DY", XHS_B, "no")]]   # (no name searched)
     assert out["account"] is None and out["account_how"] == "hers" and "account" in out["gaps"]
     assert [c["account"] for c in out["candidates"]] == [XHS_A, XHS_B]
-    assert out["account_why"] == "她那边发了 2 个号，在聚水潭都核过" and out["searched"] == []
+    # (第四次复查 2026-12-05: 乙 rides along with 甲, whom her name ties: said so, never hers by itself)
+    assert [c.get("rider") for c in out["candidates"]] == [None, True]
+    assert out["account_why"] == "她那边同一句里发了 2 个号，在聚水潭都核过" and out["searched"] == []
     # one of them in 聚水潭: her account, said to be read
     got = prepared(worker, lines, extra=hers_, rows=[ROW_A], fields={"receiver": REC},
                    read=found((1, XHS_A, "xhs", NICK_A), (1, XHS_B, "unknown", NICK_B)))
@@ -438,6 +440,10 @@ def test_the_reading_and_the_loan_work_on_the_macs_own_python(tmp_path):
         f"assert t.find_account(lambda s: {{'searches': []}}, {{}}, [], [], {{'x'}})['how'] == 'none'\n"
         f"assert t.last_receiver({LAST!a}) == {LAST!a}\n"
         f"assert t.read_searches('1234567890', 'dy')[1]['by'] == 'uid'\n"
+        # (第四次复查 2026-12-05: a refused deal account is no account of hers; a rider says so)
+        "assert t.find_account(lambda s: {'searches': []}, {'deal_accounts': [{'platform': 'DY', 'account': 'dy_x_01'}],"
+        " 'refused': {'keys': ['DY:dy_x_01']}}, [], [])['account'] is None\n"
+        "assert t._cand({'platform': 'XHS', 'account': 'a', 'rider': True})['rider'] is True\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")
     env = {k: v for k, v in {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}.items() if v}
     run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
