@@ -231,9 +231,17 @@ def test_the_picture_is_found_by_its_own_thumbnail_and_nothing_else_is_taken_for
     assert none is None and why.startswith("no block of the conversation is the picture (differences: ")
     # (PC 2026-12-04: what was looked at, numbers only, for the next time it is not found)
     assert "thumbnail 160x120 (shape 1.33); window 1000x800; pane " in why
-    assert "of its shape (within 20%, 24 px at least); best " in why and "120x90@(" in why
+    assert "of its shape (within 20%, 24 px at least), 0 cut off by the pane's top or bottom; best " in why
+    assert "120x90@(" in why
     assert "wanted 22 at most and 6 better than the second; largest blocks: " in why
     assert find_picture(image, rows, pattern((90, 160)))[0] is None                      # another shape
+    tall = pattern((120, 260))                                                           # cut off by the top
+    box, why, edge = chat_chores.match_picture(window_picture((tall, (500, -16)), bubble=False), rows,
+                                               pattern((100, 217)))
+    assert box is None and edge == "top" and "cut at the top" in why and "1 cut off by the pane's top" in why
+    box, why, edge = chat_chores.match_picture(window_picture((tall, (500, 150)), bubble=False), rows,
+                                               pattern((100, 217)))
+    assert box is not None and edge is None
     twice = window_picture((shown, (500, 300)), (shown, (500, 450)))
     none, why = find_picture(twice, rows, pattern((160, 120)))
     assert none is None and "two blocks" in why                                         # two alike: none
@@ -460,6 +468,71 @@ class OpenPictureTests(ChoresTestCase):
         result = self.open(window_picture((shown, (500, 300)), (shown, (500, 450))))
         self.assertEqual(result["reason"], "not_visible")
         self.assertEqual(self.clicks, [])
+
+    def cut_off(self, shown, after=None):
+        """Real PC 2026-12-04: the picture at the top of the conversation, its upper 37 % above the pane (the pane
+        starts at y 80 of 800): a tall thumbnail (100 x 217) shown 120 x 260 from y -16; ``after`` the window's picture
+        once the conversation was scrolled up (else the same)."""
+        pattern((100, 217)).save(self.thumb)
+        image = window_picture((shown, (500, -16)), bubble=False)
+        chores = self.make_chores([SEARCH, title_row(CHAT)], image=image)
+        self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title="图片查看", rect=(100, 50, 900, 750))]
+        recorded = chores._send_wheel
+
+        def wheel(x, y, notches):
+            if notches > 0 and after is not None:
+                self.ocr.last_image = after
+            return recorded(x, y, notches)
+        chores._send_wheel = wheel
+        return chores
+
+    def test_a_picture_cut_off_at_the_top_is_scrolled_into_view_clicked_and_the_conversation_scrolled_back(self):
+        shown = pattern((120, 260))
+        chores = self.cut_off(shown, after=window_picture((shown, (500, 150)), bubble=False))
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(self.desktop), lambda: str(self.thumb)))
+        self.assertEqual((result["ok"], result["reason"]), (True, "opened"), result)
+        self.assertIn("the picture is cut off at the top of the conversation", result["steps"][1])
+        self.assertTrue(result["steps"][2].startswith("after 1 scroll(s) of the conversation (up, 2 notches each): "
+                                                      "found"), result["steps"])
+        n = chat_chores.PICTURE_NOTCHES
+        self.assertEqual([w[2:] for w in self.wheels], [(n, HWND), (-(n + chat_chores.PICTURE_BACK_EXTRA), HWND)])
+        x, y = self.wheels[0][:2]
+        self.assertTrue(280 < x < 1000 and 80 < y < 576)                    # over the conversation, not the list
+        self.assertEqual(len(self.clicks), 1)
+        cx, cy = self.clicks[0]
+        self.assertTrue(500 <= cx <= 620 and 150 <= cy <= 410, self.clicks)   # where it is whole now
+        self.assertEqual([e[0] for e in self.events][-1], "wheel")              # (back to the newest at the end)
+        self.assertIn(f"at the end: the conversation scrolled back down ({n + chat_chores.PICTURE_BACK_EXTRA} notches)",
+                      result["steps"])
+
+    def test_a_cut_off_picture_is_never_clicked_and_a_block_only_like_it_is_not_taken(self):
+        shown = pattern((120, 260))
+        chores = self.cut_off(shown)                                          # (scrolling does not bring it down)
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
+        self.assertEqual(result["reason"], "not_visible")
+        self.assertIn("被截掉了，翻了 3 次", result["message"])
+        self.assertEqual(self.clicks, [])
+        n = chat_chores.PICTURE_NOTCHES
+        self.assertEqual([w[2] for w in self.wheels], [n] * chat_chores.PICTURE_SCROLLS_MAX
+                         + [-(n * chat_chores.PICTURE_SCROLLS_MAX + chat_chores.PICTURE_BACK_EXTRA)])
+        self.setUp()
+        other = pattern((120, 260)).transpose(Image.FLIP_TOP_BOTTOM)          # another picture cut off there
+        chores = self.cut_off(other, after=window_picture((other, (500, 150)), bubble=False))
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
+        self.assertEqual(result["reason"], "not_visible")
+        self.assertEqual(self.clicks, [])
+        self.assertIn("no block of the conversation is the picture", result["steps"][1])
+
+    def test_the_conversation_is_never_scrolled_while_wechat_is_not_in_front(self):
+        chores = self.cut_off(pattern((120, 260)))
+
+        def another_window_comes_in_front(captures):
+            if captures >= 2:
+                self.window.front, self.focusable = 777, False
+        self.ocr._after = another_window_comes_in_front
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
+        self.assertEqual(result["reason"], "aborted")
+        self.assertEqual((self.wheels, self.clicks), ([], []))
 
     def test_a_picture_that_moved_before_the_click_is_not_clicked(self):
         """Review 2026-12-03 #4: the picture found again in the picture read right before the click, at the same spot."""

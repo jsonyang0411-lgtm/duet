@@ -23,7 +23,11 @@ chore given up, and a log line per step with shapes only (never a name, never a 
      found by what it shows: the message's own thumbnail (``thumb``: the backend's file of THAT message, a thumbnail
      allowed) compared with every block of the conversation pane (``find_picture``: a block of the pane's colour-change
      of about the thumbnail's shape whose picture is the thumbnail's, clearly better than any other); no thumbnail, no
-     such block, two alike: nothing clicked.  The block clicked once; the window that opens (a new window of WeChat's,
+     such block, two alike: nothing clicked.  A block cut off by the pane's top or bottom edge is compared as the part
+     of the thumbnail it shows (``match_picture``); the best one cut off, or none like it: the conversation scrolled a
+     little (PICTURE_NOTCHES, PICTURE_SCROLLS_MAX times at most: up for one cut at the top or none seen, down for one cut
+     at the bottom) and read again; only a whole block is clicked; the conversation scrolled back down to its newest
+     messages at the end (``_leftovers``; real PC 2026-12-04: the picture's upper 37 % above the pane).  The block clicked once; the window that opens (a new window of WeChat's,
      not titled like a chat, big enough: the viewer of the picture just proven) waited for, the file waited for, the
      viewer closed (none opened: Esc, nothing more).
 
@@ -137,6 +141,11 @@ BLOCK_MIN_PX = 24                  # a block at least this wide and high (an ico
 BACKGROUND_TOLERANCE = 12          # a pixel this close to the pane's colour is background
 SCAN_STEP = 2                      # the pane is looked at every this many pixels
 PICTURE_DETAIL_BLOCKS = 5          # a picture not found: the log names this many of the pane's largest blocks
+EDGE_PX = 2                        # a block this close to the pane's top / bottom is cut off by it (match_picture)
+CLIP_MIN_RATIO = 0.25              # a cut-off block showing less of the picture's height than this is not compared
+PICTURE_SCROLLS_MAX = 3            # open_picture: the conversation scrolled this many times at most to show it whole
+PICTURE_NOTCHES = 2                # … each time this many notches of the wheel
+PICTURE_BACK_EXTRA = 10            # … and at the end scrolled down this many notches more than up (the newest shown)
 
 
 class _Stopped(Exception):
@@ -437,19 +446,32 @@ def _difference(a, b) -> float:
 
 
 def find_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str]:
-    """Where the conversation shows the picture ``thumb`` (a PIL image: the message's own thumbnail): ``(row, why)``,
-    ``row`` a box in fractions of the window (as an OCR row: what ``_click_row`` clicks) or None and ``why`` for the
-    log (counts and numbers only).  Every block of the pane (``_blocks``) of the thumbnail's shape (ASPECT_SLACK) and
-    BLOCK_MIN_PX at least is compared with it (``_difference``); the best one counts when it is within MATCH_MAX and
-    MATCH_MARGIN better than the next.  When none counts, ``why`` says what was looked at (``_picture_detail``: sizes,
-    places and numbers only, never a pixel's content: real PC 2026-12-04, 「differences: 73.1」 alone did not say why)."""
+    """Where the conversation shows the picture ``thumb`` (a PIL image: the message's own thumbnail), whole: ``(row,
+    why)`` (``match_picture`` without the edge)."""
+    box, why, _ = match_picture(image, rows, thumb)
+    return box, why
+
+
+def match_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str, Optional[str]]:
+    """Where the conversation shows the picture ``thumb`` (a PIL image: the message's own thumbnail): ``(row, why,
+    edge)``, ``row`` a box in fractions of the window (as an OCR row: what ``_click_row`` clicks) or None, ``why`` for the
+    log (counts and numbers only), ``edge`` "top" / "bottom" when the best block is the picture cut off by that edge of
+    the conversation pane (it is never clicked: the caller scrolls and looks again), else None.
+
+    Every block of the pane (``_blocks``) BLOCK_MIN_PX at least is compared with it (``_difference``): a block clear of
+    the pane's top and bottom edges of the thumbnail's shape (ASPECT_SLACK) whole; a block touching the top (bottom)
+    edge as the thumbnail's bottom (top) part, as much of it as the block shows at the block's width (real PC 2026-12-04:
+    the newest picture at the top of the conversation, its upper 37 % above the pane: whole, no block was it).  The best
+    one counts when it is within MATCH_MAX and MATCH_MARGIN better than the next; a cut one only says where to scroll.
+    When none counts, ``why`` says what was looked at (``_picture_detail``: sizes, places and numbers only, never a
+    pixel's content)."""
     if image is None or thumb is None:
-        return None, "no picture of the window" if image is None else "no thumbnail"
+        return None, "no picture of the window" if image is None else "no thumbnail", None
     try:
         width, height = image.size
         box = _pane_box(rows, width, height)
         if box is None:
-            return None, "the chat's title was not read"
+            return None, "the chat's title was not read", None
         pane = image.crop(box)
         background = _background(pane)
         tw, th = thumb.size
@@ -458,30 +480,43 @@ def find_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str]:
         scored = []
         for x0, y0, x1, y1 in blocks:
             w, h = x1 - x0, y1 - y0
-            if w < BLOCK_MIN_PX or h < BLOCK_MIN_PX or abs(w / max(1, h) - aspect) > ASPECT_SLACK * aspect:
+            if w < BLOCK_MIN_PX or h < BLOCK_MIN_PX:
                 continue
-            scored.append((_difference(pane.crop((x0, y0, x1, y1)), thumb), (x0, y0, x1, y1)))
+            edge = "top" if y0 <= EDGE_PX else "bottom" if y1 >= pane.height - EDGE_PX else None
+            if edge is None:
+                if abs(w / max(1, h) - aspect) > ASPECT_SLACK * aspect:
+                    continue
+                part = thumb
+            else:
+                shown = h / max(1.0, w / aspect)               # (how much of the picture's height the block shows)
+                if not CLIP_MIN_RATIO <= shown <= 1 + ASPECT_SLACK:
+                    continue
+                cut = max(1, min(th, int(round(th * min(1.0, shown)))))
+                part = thumb.crop((0, th - cut, tw, th)) if edge == "top" else thumb.crop((0, 0, tw, cut))
+            scored.append((_difference(pane.crop((x0, y0, x1, y1)), part), (x0, y0, x1, y1), edge))
     except Exception as e:                                  # (a picture of another shape: no guess is made)
-        return None, f"the window's picture could not be looked at ({type(e).__name__})"
+        return None, f"the window's picture could not be looked at ({type(e).__name__})", None
     scored.sort(key=lambda s: s[0])
-    seen = ", ".join(f"{s:.1f}" for s, _ in scored[:4]) or "none of its shape"
+    seen = ", ".join(f"{s:.1f}" + (f" (cut at the {e})" if e else "") for s, _, e in scored[:4]) or "none of its shape"
+    detail = (lambda: _picture_detail((width, height), pane.size, (tw, th), blocks, scored))
     if not scored or scored[0][0] > MATCH_MAX:
-        return None, (f"no block of the conversation is the picture (differences: {seen}); "
-                      + _picture_detail((width, height), pane.size, (tw, th), blocks, scored))
+        return None, f"no block of the conversation is the picture (differences: {seen}); {detail()}", None
     if len(scored) > 1 and scored[1][0] - scored[0][0] < MATCH_MARGIN:
-        return None, (f"two blocks of the conversation look like the picture (differences: {seen}); "
-                      + _picture_detail((width, height), pane.size, (tw, th), blocks, scored))
+        return None, f"two blocks of the conversation look like the picture (differences: {seen}); {detail()}", None
+    if scored[0][2]:
+        return None, (f"the picture is cut off at the {scored[0][2]} of the conversation (differences: {seen}); "
+                      f"{detail()}"), scored[0][2]
     x0, y0, x1, y1 = scored[0][1]
     left, top = box[0], box[1]
     return ({"t": "", "x0": (left + x0) / width, "x1": (left + x1) / width, "y0": (top + y0) / height,
-             "y1": (top + y1) / height}, f"found (difference {scored[0][0]:.1f}; others: {seen})")
+             "y1": (top + y1) / height}, f"found (difference {scored[0][0]:.1f}; others: {seen})", None)
 
 
 def _picture_detail(window: tuple, pane: tuple, thumb: tuple, blocks: list, scored: list) -> str:
-    """For the log of a picture not found (``find_picture``), numbers only: the thumbnail's size and shape, the window's
-    and the pane's size, how many blocks the pane has and how many are of the thumbnail's shape, the best and the
-    second best of those (difference, size, where in the pane), the thresholds, and the PICTURE_DETAIL_BLOCKS largest
-    blocks of any shape (size, shape, where): a picture shown at another shape, or cut by the pane's edge, shows there."""
+    """For the log of a picture not found (``match_picture``), numbers only: the thumbnail's size and shape, the
+    window's and the pane's size, how many blocks the pane has and how many were compared (whole, or cut off by the
+    pane's top or bottom edge), the best and the second best of those (difference, size, where in the pane, the edge
+    that cuts it), the thresholds, and the PICTURE_DETAIL_BLOCKS largest blocks of any shape (size, shape, where)."""
     pw, ph = max(1, pane[0]), max(1, pane[1])
 
     def where(b: tuple) -> str:
@@ -489,11 +524,12 @@ def _picture_detail(window: tuple, pane: tuple, thumb: tuple, blocks: list, scor
         return f"{x1 - x0}x{y1 - y0}@({x0 / pw:.2f},{y0 / ph:.2f})"
 
     tw, th = thumb
+    cut = sum(1 for item in scored if item[2])
     parts = [f"thumbnail {tw}x{th} (shape {tw / max(1, th):.2f})", f"window {window[0]}x{window[1]}",
-             f"pane {pane[0]}x{pane[1]}", f"{len(blocks)} block(s), {len(scored)} of its shape (within "
-             f"{ASPECT_SLACK:.0%}, {BLOCK_MIN_PX} px at least)"]
+             f"pane {pane[0]}x{pane[1]}", f"{len(blocks)} block(s), {len(scored) - cut} of its shape (within "
+             f"{ASPECT_SLACK:.0%}, {BLOCK_MIN_PX} px at least), {cut} cut off by the pane's top or bottom"]
     for label, item in zip(("best", "second"), scored[:2]):
-        parts.append(f"{label} {item[0]:.1f} {where(item[1])}")
+        parts.append(f"{label} {item[0]:.1f} {where(item[1])}" + (f" cut at the {item[2]}" if item[2] else ""))
     parts.append(f"wanted {MATCH_MAX:.0f} at most and {MATCH_MARGIN:.0f} better than the second")
     largest = sorted(blocks, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))[:PICTURE_DETAIL_BLOCKS]
     parts.append("largest blocks: " + (", ".join(f"{where(b)} shape {(b[2] - b[0]) / max(1, b[3] - b[1]):.2f}"
@@ -582,6 +618,7 @@ class ChatChores(FriendManager):
         self._mine: set = set()
         self._viewer_seen: dict = {}
         self._scrolled = 0                             # notches the session list was scrolled down (``_scroll_list``)
+        self._convo_moved, self._convo_up = False, 0   # the conversation scrolled (``_scroll_conversation``)
         try:
             with self._ui_session() as hwnd:
                 if hwnd is None:
@@ -630,6 +667,17 @@ class ChatChores(FriendManager):
                 self._key(hwnd, VK_ESCAPE, exact=True)
         except Exception:
             pass
+        if getattr(self, "_convo_moved", False):       # (the conversation back at its newest messages, as it was)
+            down, self._convo_moved, self._convo_up = getattr(self, "_convo_up", 0) + PICTURE_BACK_EXTRA, False, 0
+            try:
+                if not self._window._foreground_matches(hwnd):
+                    steps.append("at the end: the conversation NOT scrolled back down (WeChat not in front)")
+                else:
+                    fx, fy = self._convo_point
+                    self._wheel_at(hwnd, fx, fy, -down)
+                    steps.append(f"at the end: the conversation scrolled back down ({down} notches)")
+            except Exception:
+                steps.append("at the end: the conversation could not be scrolled back down")
         if getattr(self, "_scrolled", 0):              # (the session list put back as it was: scrolled up again)
             notches, self._scrolled = self._scrolled, 0
             try:
@@ -643,22 +691,40 @@ class ChatChores(FriendManager):
 
     def _scroll_list(self, hwnd: int, edge: float, notches: int) -> None:
         """The session list scrolled by the mouse wheel (``notches`` > 0: up, < 0: down), the pointer put over the
-        list's middle (left of ``edge``, the list's right: ``list_edge``), only while WeChat's main window is in front (the
-        guarded input: ``_foreground``, exact); the notches scrolled down are kept (``_scrolled``: ``_leftovers``
-        scrolls them back up).  _Abort when it is not in front or the wheel was not delivered."""
+        list's middle (left of ``edge``, the list's right: ``list_edge``; ``_wheel_at``); the notches scrolled down are
+        kept (``_scrolled``: ``_leftovers`` scrolls them back up)."""
+        self._list_edge = edge
+        self._wheel_at(hwnd, max(0.05, min(float(edge or 0.25), LIST_X1_MAX)) / 2, 0.55, notches)
+        if notches < 0:
+            self._scrolled = getattr(self, "_scrolled", 0) - notches
+
+    def _scroll_conversation(self, hwnd: int, rows: list, notches: int) -> None:
+        """The conversation scrolled by the mouse wheel (``notches`` > 0: up, to older messages), the pointer over the
+        middle of its pane (right of the title's left edge, between the title bar and the input box: ``_pane_box``);
+        ``_leftovers`` scrolls it back down to the newest messages (``_convo_up`` notches and PICTURE_BACK_EXTRA more).
+        _Stop when the pane is not known (the title not read): nothing is scrolled."""
+        _, title_rows = header_title(rows)
+        if not title_rows:
+            raise _Stop("not_visible", "没认出聊天区在哪儿，没有翻，什么都没点")
+        left = max(0.0, float(title_rows[0]["x0"]) - 0.02)
+        point = ((left + 1.0) / 2, (HEADER_Y1 + INPUT_Y0) / 2)
+        self._wheel_at(hwnd, point[0], point[1], notches)
+        self._convo_point, self._convo_moved = point, True
+        self._convo_up = getattr(self, "_convo_up", 0) + max(0, notches)
+
+    def _wheel_at(self, hwnd: int, fx: float, fy: float, notches: int) -> None:
+        """``notches`` of the mouse wheel (> 0 up) with the pointer at (``fx``, ``fy``) of WeChat's main window, only
+        while it is in front (the guarded input: ``_foreground``, exact).  _Abort when it is not in front or the wheel
+        was not delivered."""
         self._foreground(hwnd, True)
         try:
             left, top, right, bottom = self._rect_of(hwnd)
         except Exception as e:
             raise _Abort(f"the window position is unknown ({e})") from e
-        width = max(1, right - left)
-        x = left + int(max(0.05, min(float(edge or 0.25), LIST_X1_MAX)) / 2 * width)
-        y = top + int(0.55 * max(1, bottom - top))
-        self._list_edge = edge
+        x = left + int(fx * max(1, right - left))
+        y = top + int(fy * max(1, bottom - top))
         if not self._send_wheel(x, y, notches):
             raise _Abort("the scroll was not delivered")
-        if notches < 0:
-            self._scrolled = getattr(self, "_scrolled", 0) - notches
         self._sleep(0.5)
 
     def _send_wheel(self, x: int, y: int, notches: int) -> bool:
@@ -675,7 +741,7 @@ class ChatChores(FriendManager):
                 self._sleep(0.03)
             return True
         except Exception as e:
-            logger.warning("Window chores: the session list could not be scrolled: %s", type(e).__name__)
+            logger.warning("Window chores: the wheel could not be turned: %s", type(e).__name__)
             return False
 
     def _post_close(self, h: int) -> None:
@@ -941,18 +1007,28 @@ class ChatChores(FriendManager):
             self._dismiss_quietly(hwnd)
             raise _Stop("no_thumbnail", "缩略图读不了，什么都没点") from None
         rows = self._capture_ocr(hwnd)
-        box, why = find_picture(getattr(self._ocr, "last_image", None), rows, picture)
+        box, why, edge = match_picture(getattr(self._ocr, "last_image", None), rows, picture)
         self._step(steps, f"the picture in the conversation: {why}", rows)
+        scrolls = 0                       # (real PC 2026-12-04: the picture cut off by the top of the conversation)
+        while box is None and scrolls < PICTURE_SCROLLS_MAX and (edge or why.startswith("no block")):
+            up = edge != "bottom"         # (cut at the top, or not seen at all: the older messages above)
+            self._scroll_conversation(hwnd, rows, PICTURE_NOTCHES if up else -PICTURE_NOTCHES)
+            scrolls += 1
+            rows = self._capture_ocr(hwnd)
+            box, why, edge = match_picture(getattr(self._ocr, "last_image", None), rows, picture)
+            self._step(steps, f"after {scrolls} scroll(s) of the conversation ({'up' if up else 'down'}, "
+                              f"{PICTURE_NOTCHES} notches each): {why}", rows)
         if box is None:
             self._dismiss_quietly(hwnd)
-            raise _Stop("not_visible", "聊天里没认准这张图在哪儿，什么都没点")
+            raise _Stop("not_visible", f"这张图在聊天区的{'上' if edge == 'top' else '下'}边被截掉了，翻了 {scrolls} 次还是"
+                        "没露全，什么都没点" if edge else "聊天里没认准这张图在哪儿，什么都没点")
         before = self._window_snapshot(hwnd)
         if before is None:
             self._dismiss_quietly(hwnd)
             raise _Stop("no_windows", "列不出微信的窗口，什么都没点")
 
-        def found_again(now: list) -> list:              # (the picture of this capture: the same box again)
-            again, _ = find_picture(getattr(self._ocr, "last_image", None), now, picture)
+        def found_again(now: list) -> list:              # (the picture of this capture: the same box again, whole)
+            again, _, _ = match_picture(getattr(self._ocr, "last_image", None), now, picture)
             return [again] if again is not None else []
 
         self._click_again(hwnd, box, found_again, steps, "the picture")
