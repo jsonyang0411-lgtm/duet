@@ -356,3 +356,155 @@ def test_her_orders_runs_on_the_system_python_39(pc):
     out = done.stdout.decode("utf-8")
     assert done.returncode == 0 and OLD_ORDER in out and NEW_ORDER in out, (out, done.stderr.decode("utf-8"))
     assert re.search(r"第 10 顶 ", out)
+
+
+# ── her-orders --still-out (2026-12-04: what is still out after a return) ────────────────────────────────────────────
+
+RET_LATE = "TY0000000000071"                 # her 退样单 the warehouse has scanned (made up)
+RET_WAY = "TY0000000000072"                  # her 退样单 still on its way (made up)
+
+
+def her_returns(*extra) -> dict:
+    """`jst returns` (viewReturn): her 退样单 the warehouse got (CODE_A, CODE_C and one code not in her orders), her
+    退样单 still on its way (no items, its 备注), another creator's (never counted)."""
+    rows = [{"orderNo": RET_LATE, "status": "INIT", "daren": NICK, "platformNo": ACCOUNT, "logisticsLid": "SF0000000000501",
+             "comments": "", "applyTime": "2026-11-20 10:00:00", "afterSale": [{"no": "AS1", "status": "完成"}],
+             "items": [{"itemCode": CODE_A, "name": "x", "sku": "颜色1", "count": 1},
+                       {"itemCode": CODE_C, "name": "x", "sku": "颜色3", "count": 1},
+                       {"itemCode": CODE_X, "name": "x", "sku": "x", "count": 1}]},
+            {"orderNo": RET_WAY, "status": "INIT", "daren": NICK, "platformNo": ACCOUNT, "logisticsLid": "SF0000000000502",
+             "comments": "测试：第二批 2 顶", "applyTime": "2026-12-03 10:00:00", "afterSale": [], "items": []},
+            {"orderNo": "TY0000000000073", "status": "INIT", "daren": "别人0", "platformNo": f"{OTHER}0",
+             "logisticsLid": "SF0000000000503", "comments": "", "applyTime": "2026-12-03 10:00:00", "afterSale": [],
+             "items": [{"itemCode": NEW_CODES[0], "name": "x", "sku": "x", "count": 1}]}, *extra]
+    return {"command": "returns", "total": len(rows), "rows": rows}
+
+
+def test_her_orders_still_out_says_what_is_still_out_per_order(tool, pc, capsys):
+    """--still-out: one `jst returns` (read only) besides her pages; per order sent, what the warehouse got back (her
+    退样单's items, by code), what the owner said back this time (--back, once a piece), each piece still out by its
+    line; the total; her 退样单 still on its way with its 备注; a code got back that none of her orders has; another
+    creator's 退样单 never counted."""
+    pc.node.rules(her_pages() + [rule(["returns"], her_returns())])
+    code, out = run(tool, capsys, "her-orders", "--creator", ACCOUNT, "--still-out",
+                    "--back", OLD_CODES[3], "--back", NEW_CODES[1].lower(), "--back", "A7269901077A-F")
+    assert code == 0, out
+    (ret,) = [c["argv"] for c in pc.node.calls() if "returns" in c["argv"]]
+    assert not any(a.startswith("--lid") or a == "--execute" for a in ret) and f"--expect-uid={JST_UID}" in ret
+    lines = out.splitlines()
+    old = next(l for l in lines if l.startswith(f"  {OLD_ORDER} · "))
+    assert "寄出 10 顶，仓库收到 2，这次寄回 1，还没退回 7 顶：" in old, old
+    new = next(l for l in lines if l.startswith(f"  {NEW_ORDER} · "))
+    assert "寄出 6 顶，这次寄回 1，还没退回 5 顶：" in new, new
+    block = out[out.index("还没退回的（"):]
+    assert f"第 2 顶 {CODE_B}「测试贝雷帽" in block and f"第 1 顶 {CODE_A}" not in block
+    assert f"第 3 顶 {CODE_C}" not in block and f"第 4 顶 {OLD_CODES[3]}" not in block
+    assert f"第 2 顶 {NEW_CODES[1]}" not in block and f"第 1 顶 {NEW_CODES[0]}" in block
+    assert "一共还没退回 12 顶（在 2 张单里）。" in out
+    assert f"她的退样单 {RET_WAY}：退回中，仓库还没收到" in out and "备注「测试：第二批 2 顶」" in out
+    assert f"{CODE_X}×1" in out and "A7269901077A-F×1" in out and "核对编码" in out
+    assert ACCOUNT not in out and "TY0000000000073" not in out
+    assert len(tool._reads(time.time())) == 4
+
+
+def test_still_out_counts_a_code_of_two_orders_into_the_older_first(tool):
+    """A code in two of her orders, one piece back: counted into the older order (said so); an order not sent yet is
+    not out; nothing back: every piece of every sent order is out."""
+    old = {"order_no": "YP1", "status": "SIGNED", "applied_at": 100,
+           "items": [{"n": 1, "code": CODE_A, "count": 1, "sent": 1}, {"n": 2, "code": CODE_B, "count": 2, "sent": 2}]}
+    new = {"order_no": "YP2", "status": "SENT", "applied_at": 200, "items": [{"n": 1, "code": CODE_A, "count": 1,
+                                                                             "sent": 1}]}
+    waiting = {"order_no": "YP3", "status": "WAITING_SEND", "applied_at": 300,
+               "items": [{"n": 1, "code": CODE_C, "count": 1, "sent": 0}]}
+    result = tool.still_out([new, waiting, old], [{"items": [{"itemCode": CODE_A, "count": 1}]}], [CODE_B])
+    by = {o["entry"]["order_no"]: o for o in result["orders"]}
+    assert [i["left"] for i in by["YP1"]["items"]] == [0, 1] and [i["back"] for i in by["YP1"]["items"]] == [0, 1]
+    assert [i["left"] for i in by["YP2"]["items"]] == [1] and not by["YP3"]["out"]
+    assert result["left"] == 2 and result["shared"] == [CODE_A] and not result["got_extra"]
+    lines = tool.still_out_lines(result, [], "")
+    assert any("YP3" in l and "还没寄出（不算）" in l for l in lines)
+    assert any(f"{CODE_A} 在她几张单里都有：退回的先算在早的那张" in l for l in lines)
+    assert tool.still_out([old], [], [])["left"] == 3
+
+
+def test_her_orders_still_out_when_the_returns_cannot_be_read(tool, pc, capsys):
+    """The 退样单 list not read (a login lapsed): said, and the count is of her orders less --back only; --back needs
+    --still-out and a code; the json has it all."""
+    pc.node.rules(her_pages() + [rule(["returns"], {}, exit=77, stderr="[NOT_LOGGED_IN] login\n")])
+    code, out = run(tool, capsys, "her-orders", "--creator", ACCOUNT, "--still-out", "--back", OLD_CODES[0])
+    assert code == 0 and "她的退样单没读成：聚水潭登录失效了" in out and "一共还没退回 15 顶" in out, out
+    calls = len(pc.node.calls())
+    assert "--back 要和 --still-out 一起用" in run(tool, capsys, "her-orders", "--creator", ACCOUNT, "--back", CODE_A)[1]
+    assert "要写编码" in run(tool, capsys, "her-orders", "--creator", ACCOUNT, "--still-out", "--back", "贝雷帽")[1]
+    assert len(pc.node.calls()) == calls
+    pc.node.rules(her_pages() + [rule(["returns"], her_returns())])
+    code, out = run(tool, capsys, "her-orders", "--creator", ACCOUNT, "--still-out", "--json")
+    data = json.loads(out)
+    assert code == 0 and data["still_out"]["left"] == 14 and data["still_out"]["returns"] == [RET_LATE, RET_WAY]
+    old = next(o for o in data["still_out"]["orders"] if o["order_no"] == OLD_ORDER)
+    assert [i["got"] for i in old["items"]][:3] == [1, 0, 1]
+
+
+# ── a 退样单's preview reads further back (2026-12-04) ─────────────────────────────────────────────────────────────
+
+WAYBILL = "SF0000000000601"                  # her return parcel (made up)
+
+
+def test_a_return_order_of_a_creator_not_in_our_newest_orders_is_found_further_back(tool, pc, capsys, monkeypatch):
+    """The bot's 退样单 preview looks for her among OUR sub-account's newest orders only; none of hers there (all made
+    by another sub-account, or older): the assistant reads the company's list (as her-orders), previews again with her
+    rows (her nickname, platform and number as 聚水潭 has them), says so, and the fingerprint's create runs
+    return-create --execute with them, once."""
+    from platform_fakes import ret_done, ret_list, ret_preview, ret_row
+    monkeypatch.setattr(tool.platforms, "PLAN_SAMPLES_GAP_SEC", 0)
+    monkeypatch.setattr(tool.platforms, "RETURN_READBACK_GAP_SEC", 0)
+    stranger = order_row("YP2612010000999", [CODE_X], applied=time.time() - DAY, account=f"{OTHER}9", nick="别人9")
+    pc.node.rules([rule(["samples", "--mine"], {"total": 1, "hasNext": False, "rows": [stranger]}), *her_pages(),
+                   rule(["return-create"], ret_preview(WAYBILL), execute=False),
+                   rule(["return-create"], ret_done(lids=(WAYBILL,)), execute=True),
+                   rule(["returns"], ret_list(ret_row(lids=WAYBILL, no=ACCOUNT, nick=NICK)))])
+    (pc.ws / "退样.json").write_text(json.dumps({"action": "jst.return_order", "creator_platform_id": ACCOUNT,
+                                                "waybills": [WAYBILL], "comments": f"{OLD_ORDER} 第 1、3 顶"},
+                                               ensure_ascii=False), encoding="utf-8")
+    code, out = run(tool, capsys, "preview", "退样.json")
+    assert code == 0, out
+    assert "她的单不在我们子账号最近的寄样单里：助手往前读了全公司的单（3 页、10 张），按她的号找到 2 张" in out
+    (preview,) = [c["argv"] for c in pc.node.calls() if "return-create" in c["argv"]]
+    assert f"--daren={NICK}" in preview and f"--no={ACCOUNT}" in preview and "--platform=DY" in preview
+    fp = re.search(r"指纹：([0-9a-f]{12})", out).group(1)
+    code, out = run(tool, capsys, "create", "退样.json", "--yes-i-read-this", fp)
+    assert code == 0 and "退样单号" in out, out
+    (write,) = [c["argv"] for c in pc.node.calls() if "return-create" in c["argv"] and "--execute" in c["argv"]]
+    assert f"--daren={NICK}" in write and f"--no={ACCOUNT}" in write and f"--lid={WAYBILL}" in write
+
+
+def test_a_return_order_found_nowhere_or_for_a_name_says_so_plainly(tool, pc, capsys, monkeypatch):
+    """Not in the company's list either: the bot's refusal stands and the tool says how far it read; a 退样单 for a
+    name (a 线下 order: a 借样单's studio) is refused before anything runs, with where it is made by hand."""
+    monkeypatch.setattr(tool.platforms, "PLAN_SAMPLES_GAP_SEC", 0)
+    pc.node.rules([rule(["samples", "--mine"], {"total": 0, "hasNext": False, "rows": [
+        order_row("YP2612010000999", [CODE_X], applied=time.time() - DAY, account=f"{OTHER}9", nick="别人9")]}),
+        *her_pages()])
+    (pc.ws / "退样.json").write_text(json.dumps({"action": "jst.return_order", "creator_platform_id": "nobody_1234",
+                                                "waybills": [WAYBILL]}), encoding="utf-8")
+    code, out = run(tool, capsys, "preview", "退样.json")
+    assert code == 1 and "全公司的单也往前读了" in out and "还是没有这个号的单" in out and "指纹" not in out
+    assert not [c for c in pc.node.calls() if "return-create" in c["argv"]]
+    calls = len(pc.node.calls())
+    (pc.ws / "退样.json").write_text(json.dumps({"action": "jst.return_order", "creator_platform_id": "测试造型工作室",
+                                                "waybills": [WAYBILL]}, ensure_ascii=False), encoding="utf-8")
+    code, out = run(tool, capsys, "preview", "退样.json")
+    assert code == 1 and "单子不对" in out and "退样单在这里建不了" in out and "退样管理」页面手建" in out
+    assert len(pc.node.calls()) == calls
+
+
+def test_the_kit_says_the_still_out_and_the_wider_return():
+    """rules/退样.md and CLAUDE.md: --still-out (with --back for the pieces the owner said 「对」), a 线下 / 借样 return
+    made by hand; README lists them."""
+    rules = (KIT / "rules" / "退样.md").read_text(encoding="utf-8")
+    for words in ("--still-out", "--back", "借样", "页面手建"):
+        assert words in rules, words
+    text = (KIT / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "assist.py her-orders --creator <她的号> --still-out" in text
+    readme = (TOOL.parent / "README.md").read_text(encoding="utf-8")
+    assert "--still-out" in readme and "全公司的单" in readme

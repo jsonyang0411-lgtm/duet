@@ -9,14 +9,14 @@ python -X utf8 tools/assistant/assist.py <命令> …
 
 | 命令 | 做什么 | 写不写 |
 |---|---|---|
-| `doctor [--offline] [--config 文件]` | 配置、各平台命令行、子账号核对、店铺和快递、商品目录多旧、帽子图库、机器人的数据库、执行台账；不带 `--offline` 再各读一行看登录 | 只读 |
+| `doctor [--offline] [--config 文件]` | 配置、各平台命令行、子账号核对、店铺和快递、商品目录多旧、帽子图库、机器人的数据库、执行台账；不带 `--offline` 再各读一行看登录，再「对图单试跑」一次（见下面「帽子图库的输出怎么读」） | 只读（试跑的灰图和对图单跑完就删） |
 | `chats [字 …] [--limit N]` | 这个微信号最近的聊天（机器人的「读聊天」：`GET /relay/chats`，经 `tools/claude_relay/peek.py` 的客户端；只读）：`ref  群聊/私聊  时间  名字`，夹在两行标记中间，没有 wxid | 只写自己的文件夹 |
 | `chat 名字\|ref [--last N] [--before 时间戳] [--no-images]` | 一个聊天最近的话（`GET /relay/chat`，最多 200 条，旧的在前；什么都不记成已读）：时间、谁说的（这个号的是 `我们`、微信自己的 `（微信）`，别人的名字一律在「」里）、话，转发的聊天记录一条一行；夹在带这次编号的两行标记中间；老板的名字换成 `PRM_BOSS_CALL`、`PRM_GROUP_OURS` 的名字换成「我们的同事」（机器人的 .env 和它数据库里认出的老板名字）；手机号是助手那一张号码表里的占位符（〈手机3〉：哪次读都是同一个号码，`numbers.json`），最后几行写每个占位符的号码是谁发的、在哪个聊天里；聊天里本来就有的「〈手机1〉」写成「[原文:手机1]」；证件号打码、不记；带标签的微信号打码；图片（和聊天记录里的图）存进工作目录的 `图片/<ref>-<时间>/NN.jpg`，路径写在那条下面；机器人中途不回答了：后面的图不再取 | 只写自己的文件夹和那个图片文件夹 |
 | `returns [--creator X] [--waybill 运单号] [--limit N] [--json]` | 聚水潭「退样管理」（`jst returns`，`--lid` 按运单号；只读，读最近 250 张）：退样单号、状态（机器人的说法：`platforms.RETURN_STATES`）、谁的（号只写最后 4 位）、退回单号、哪天建的、仓库收到的商品、售后单；`--creator` 只认一模一样的号或昵称（按名字一张都没对上时再印她资料卡上的号）；一张都没有时说照 rules/退样.md 建 | 只读 |
 | `plans [--days N] [--name 字] [--differs] [--limit N] [--json] [--rules]` | 机器人「大脑」（试运行 `PRM_PLAN=shadow`、正式版 `on`）记在它数据库 `plans` 表里的计划（经 `bot_db_open` 只读打开，名字从 `parties`）：第一行今天（`--days N`：从 N-1 天前的半夜起，最多 30）几个、一样 / 不一样 / 还没比 / 没出成各几个；一个计划一段，新的在前（`--limit`，默认 30），夹在带这次编号的两行标记中间：时间、谁、私聊 / 群、她的话（每句截到 60 字，最多最近 8 句，占位符照存的印）、大脑 / 会回 / 会做（机器人通知的说法）/ 要问你 / 把握、现在的流程（`old`）、对比；JSON 读不出的一条只写「（这一条读不出）」；没有这张表一句话、退出码 0；正式版的计划（`mode` 是 `on`、表里有 `done` 列）不比、没有「现在的流程」「对比」，多一行「办了：…」（`done`：开了寄样任务 T几、建链接：开始了 / 为什么没开始、去找她的平台号了、问了你一句、草稿 #几；`fallback` 时「没答上来，按老办法办的（超时 / 出错 / worker 不在）」），第一行多「大脑办的 N」，`--json` 带 `mode`、`done` 和 `summary.on`；没有 `done` 列的老库一字不差；`--differs` 只列不一样的（正式版的不列）；`--rules` 原样印 `tools/claude_relay/plan_rules.md`（机器人的「大脑」读的同一份；工作目录的窗口读不到文件夹外面） | 只读 |
 | `card 名字 [--id N] [--full] [--json]` | 机器人给达人记的「资料卡」（`PRM_ACCOUNT_CARD`，约定 v1：它数据库的 `creator_facts`，经 `bot_db_open` 只读打开，名字从 `parties`）：先是机器人认定的（她核验过的寄样单上的号：`action_packets` 里的 `jst.sample_order`；`creator_links`，百应会话编号不当 UID；放进她合作单的手动建的单 `hand_samples`），一个号一行；再是资料卡上不是 `rejected` 的，好的在前（你确认过 / 聚水潭查到 / 聊天里说过、还没核，同一种里新说的在前）：种类、号（最后 4 位，`--full` 放开抖音号 / 小红书号，UID 照旧 4 位）、聚水潭查到的 UID 和昵称（`detail`）、在哪儿（私聊 / 群「…」（`boss_groups` 的群名，没有就是记下时的 `detail.chat_name`，都没有「群里」）/ 老板私聊转来的记录 / 图上认出来的 / 聚水潭的寄样单 …尾号 / 你在微信里告诉机器人的）、哪天、谁说的；说过不对的只数个数；同一种两个以上聊天里的说法、没有更好的：一行说机器人在等店主回「号 <名字> 1」；什么都没有：「机器人没有记下她的平台号」和机器人的「号 <名字> 抖音号 <号码>」（助手自己从不写）；没有这张表一句话、退出码 0、机器人认定的照印；`detail` 读不出的不带它；名字整个对上的那一位，不然名字里有这几个字的：几位就列出来、退出码 1（同名的用 `--id`） | 只读 |
 | `orders [--creator X] [--limit N] [--json]` | `jst samples --mine`：我们子账号在公司最新 100 张里的寄样单，机器人 `<sample_status>` 的说法（只打了面单的「已出单号、还没发出」）；`--creator` 只认一模一样的号或昵称，只对上名字的一部分时列出那几个昵称、请人认；一张都没对上时再印她资料卡上的号（`card_offer`） | 只读 |
-| `her-orders --creator X [--creator Y] [--days N] [--pages N] [--json]` | 她的**每一张**寄样单（2026-12-04：助手只看了她最新的一张就说寄回的 5 顶「对不上」，其实都在她更早的那张里）：`jst samples` 不能按达人查，就一页一页读全公司的单（`--page=N --page-size=100`，不带 `--mine`、不带 `--raw`、带 `--expect-uid`，所有状态，每页各拿一次平台命令锁、中间停 `GAP_SEC`），读到 `--days`（默认 120，最多 365）以前、或者读完、或者读满 `--pages`（默认 10，最多 20）为止；她的号或完整的昵称一模一样才算（`--creator` 最多 3 个），只对上昵称一部分的列出来请人认；每张单：状态、她的号（最后 4 位）、申请 / 发出 / 签收、几顶、我们寄给她的运单号，每一顶一行「第 n 顶 编码「店里的叫法」颜色 × 件数（发出、签收）」（叫法从商品目录按编码来，没有就写聚水潭名并说一声）；没读全说读到哪天、怎么多读；一张都没有时说「没找到不等于没寄」，像 UID 的号指到 `card` / `find-creator --by uid`（寄样单上没有 UID）；第一页空的再问一次、还空就拒绝，后面的页读不了就停在那里并说为什么；每一页算一次读平台 | 只读 |
+| `her-orders --creator X [--creator Y] [--days N] [--pages N] [--still-out [--back 编码 …]] [--json]` | 她的**每一张**寄样单（2026-12-04：助手只看了她最新的一张就说寄回的 5 顶「对不上」，其实都在她更早的那张里）：`jst samples` 不能按达人查，就一页一页读全公司的单（`--page=N --page-size=100`，不带 `--mine`、不带 `--raw`、带 `--expect-uid`，所有状态，每页各拿一次平台命令锁、中间停 `GAP_SEC`），读到 `--days`（默认 120，最多 365）以前、或者读完、或者读满 `--pages`（默认 10，最多 20）为止；她的号或完整的昵称一模一样才算（`--creator` 最多 3 个），只对上昵称一部分的列出来请人认；每张单：状态、她的号（最后 4 位）、申请 / 发出 / 签收、几顶、我们寄给她的运单号，每一顶一行「第 n 顶 编码「店里的叫法」颜色 × 件数（发出、签收）」（叫法从商品目录按编码来，没有就写聚水潭名并说一声）；没读全说读到哪天、怎么多读；一张都没有时说「没找到不等于没寄」，像 UID 的号指到 `card` / `find-creator --by uid`（寄样单上没有 UID）；第一页空的再问一次、还空就拒绝，后面的页读不了就停在那里并说为什么；每一页算一次读平台。`--still-out`（2026-12-04）：再读一次 `jst returns`（最近 250 张，按她的号或昵称、也按她单上聚水潭写的号和昵称认她的退样单），每张寄出过的单（`draft_context.SENT_STATES`）一顶一顶减掉仓库收到的（退样单的商品，按编码）和 `--back`（这次寄回、店主认过、还没入库的，一顶写一次），一张单一段：寄出几顶、仓库收到几、这次寄回几、还没退回的每一顶（第几顶、编码、叫法、颜色）；一共还没退回几顶；一个编码在她几张单里都有时先算进早的那张并说一句；还在路上的退样单写备注；对不上任何一张单的编码列出来；退样单读不了就说、只减 `--back`；`--back` 没有 `--still-out` 拒绝；借样（线下）单按借给的名字一样查 | 只读 |
 | `return-match 图 … --creator X [--days N] [--pages N] [--json]` | 她寄回来的帽子的图 × 她的每一张寄样单：先照 `her-orders` 读她所有的单，再一次 `hat_match.py match <图…> --top 20 --no-stock --json --out 图片/认款-<时间>/`（照 `match` 的跑法）；每张图在图库排名里找她单里的款（编码在这一款的颜色里：这个颜色排第几、色差；只是同一款：颜色没比），话照排名说（第 1 名而且图库有把握 / 第 1 名但图库没把握 / 「排第 N，前面几款都不在她的单里」/ 前 20 名里一款都没有：不猜），从不说「就是这一顶」；每张图最像的两个她单里的编码做一张对图单（`hat_match.py sheet`，她的图 | 她单里那一顶），最后每张单一顶一行、像它的图标在后面；一张照片里摆着几顶的它分不开（第一段就这么说：先 `cut`）；最多 12 张，图不在工作目录里、图库没有：什么都不读；她一张单都没有：不认 | 只写 `图片/认款-<时间>/` 和对图单 |
 | `order YP… [--json]` | 一张单：状态、几个包裹、每个运单号发没发出、帽子 | 只读 |
 | `find-creator 名字 [--by name\|no\|uid] [--platform DY\|XHS\|both] [--full]` | 机器人自己找平台号的那一路（`platforms.daren_find`：`jst find`，只认一模一样的昵称 / 号码）；按名字找时先印她资料卡上的号（`card_offer`：机器人认定的、你确认过、聚水潭查到的「可以用」，聊天里说过的「还没核」），再照旧去聚水潭找 | 只读 |
@@ -24,12 +24,14 @@ python -X utf8 tools/assistant/assist.py <命令> …
 | `sheet 图=编码 …` | `hat_match.py sheet`（她的图、店里这一款的模特图、这个颜色的图） | 只写自己的文件夹 |
 | `match 图 … [--json]` | 看图认款（2026-12-02；店主：「按标题找我们以前已经犯过错误了，找得特别不准确」）：`hat_match.py match <图…> --top 5 --no-stock --json --out 图片/认款-<时间>/`，照 `sheet` 的跑法（图库的 Python、模型离线、平台命令锁、worker 的 `match_timeout_sec`，每 4 张一份、最多 900 秒），本地、不碰平台、不算进读平台的次数；每张图最多 3 款：名次、款号、店里的叫法、分数（和第 1 款分数一样 / 差不多的标出来）、颜色（最像的在前）和编码；判断是 worker 的 `draft_context.verdict` / `cell_verdict`，门槛是 `config.json` 的 `draft_context`（`photo_min_score`、`photo_min_margin`、`colour_max_de`、`colour_min_gap`）；截图的商品小图（`cells`）一格一行，小图路径相对工作目录、只认 `--out` 里的，`same` 写「和店里这一款自己的图是同一张」；「候选并排图」（图库的 match 图）；每张最后一行说只是候选、还要 `sheet` 和店主的眼睛；最多 12 张，不在、不在工作目录里、不是图片的一张一行、什么都不认；图库没有 / 出错 / 超时一行、退出码 1 | 只写 `图片/认款-<时间>/` |
 | `cut 图 左,上,右,下 [--grid 列x行]` | 把 `图片/` 里一张图的一块（四个 0–1 的数：宽、高的几分之几；0 ≤ 左 < 右 ≤ 1、0 ≤ 上 < 下 ≤ 1、宽高至少 0.05）切下来，`--grid`（各 1–4）平分，存成原图旁边的 `<原名>-切-<n>.jpg`（从左到右、从上到下；原图从不写，再切一次盖掉自己的块、去掉上次多出来的块），一块一行：路径、第几行第几列、多大；要 Pillow（没有就一句话） | 只写 `图片/` |
-| `preview 单子.json [--json]` | 寄样单（`hats` 按编码）或机器人的任何平台动作：`platforms.preview`（不带 `--execute`），寄样单还出对图单、查重；能建的给一个指纹（她 7 天内已经有寄样单时不给，指到 `preview-again`） | 只写自己的文件夹 |
+| `preview 单子.json [--json]` | 寄样单（`hats` 按编码）或机器人的任何平台动作：`platforms.preview`（不带 `--execute`），寄样单还出对图单、查重；能建的给一个指纹（她 7 天内已经有寄样单时不给，指到 `preview-again`）。退样单：机器人的预览只在我们子账号最近的寄样单里找她，找不到时助手往前读全公司的单（照 `her-orders`）再预览一次（见下面「退样单往前找她」） | 只写自己的文件夹 |
+| `preview 单子.json --loan [--json]` | 借样单（2026-12-04，见下面「借样单」）：单子里有 `loan`，命令带 `--loan`，缺一个都拒绝；`jst sample-create` 不带 `--execute`（线下达人、仓库的货、不带电话），对图单，能建的给一个指纹 | 只写自己的文件夹 |
 | `preview-again 单子.json [--json]` | 她 7 天内已经有寄样单、老板 / 店主明说再寄一张：同样的预览，列出她已有的单，给 `create-again` 的指纹（指纹记着这几张单：之后她又多了单就不建） | 只写自己的文件夹 |
 | `create 单子.json --yes-i-read-this 指纹` | 只有寄样单（建好接着审核、读回）和退样单；没有放宽的参数 | 写平台 |
+| `create 单子.json --loan --yes-i-read-this 指纹` | 只认 `preview --loan` 的指纹；建一次、读回、**不审核** | 写平台 |
 | `create-again 单子.json --yes-i-read-this 指纹` | 只认 `preview-again` 的指纹 | 写平台 |
 | `settle 编号 made YP… \| settle 编号 not-made` | 结果不确定（或者「开始建」以后停了）的那一次：店主到聚水潭看过以后记下；`made` 先读聚水潭核对这张单在、是她的 | 只写自己的记录 |
-| `template sample\|return\|commission\|link\|koulin` | 单子的样子（编的值） | 不写 |
+| `template sample\|return\|loan\|commission\|link\|koulin` | 单子的样子（编的值） | 不写 |
 | `doc info\|read\|check-empty\|verify <链接> …` | 机构的腾讯文档在线表（`tdocs.py`，照 Mac 的 `td_sheet.py`）：子表；这几行读得出什么、哪些被遮住（`*******`：空的和别人填的都这样读，「读不出」不等于「空」）；`check-empty` 有内容是退出码 1；`verify --plan` 逐格核对 | 只读 |
 | `doc fill <链接> --plan 填表/x.json` | 演练：每一行每一格写什么（列字母、表头的名字、值、文字 / 数字、现在是什么）、这一行另外被遮住的列、样式；别家的行（品牌列是别的牌子）、品牌列空着 / 读不出而别的格子已经有字的行整份不写（退出码 2）；能写时给一个 12 位指纹（`assistant/docs/<指纹>.json`：文件、子表、plan 的哈希、那几行现在的样子的哈希，不存格子里的字）和那条 `--write` 命令。金山文档（kdocs / wps）的链接：「金山文档写不了：我把每一格列出来，你粘贴」和每一行一段 Tab 隔开的字，不连网 | 只写自己的文件夹 |
 | `doc fill <链接> --plan … --write --page-checked --fingerprint <指纹>` | 写（见下面「写在线表」） | 写机构的在线表 |
@@ -44,6 +46,54 @@ python -X utf8 tools/assistant/assist.py <命令> …
 - 结果怎么读：`platforms.written_state`（和机器人的 `service.written_state` 是同一个函数：ALREADY_RUN 也算不确定）。
 - 寄样单的说法：`draft_context.order_entry` / `_order_lines` / `STATUS_WORDS` / `WINDOW`；对图单：`draft_context.options` / `tool_problem` / `_tool_env`；看图认款（`match`）：`draft_context.trimmed` / `trimmed_cells` / `_crop_of` / `verdict` / `cell_verdict` / `index_families`（import 来用，不抄一份：门槛和机器人的 worker 一样跟着 `config.json` 走）。
 - 读聊天：`tools/claude_relay/peek.py`（按路径加载）的 `load_settings`（worker 的 `config.json` 的 `relay_url`、`token` / `token_file`）、`Bot`（`check`：`/relay/health` 要有 `chat_peek:1`；`json`；429 等一会儿再问）、`picture` / `record_picture` / `record_rows`；号码的打法是机器人交给自己起草模型的那一套：`src/prm/pii.py` 的 `mask`（〈手机1〉）和 `src/prm/contact.py` 的 `mask_contacts`（按路径加载，放在一个自己的包 `webot_assistant_prm` 里）。机器人说不（开关关着或旧版、名单外、同名、没有这个聊天、连不上、token 不对）各一句话，从不叫人改机器人的 `.env`。
+
+## 借样单（`preview --loan` / `create --loan`，2026-12-04）
+
+真实的那一回：老板私聊交代给一个明星的造型工作室借样（拍剧用：收件人、电话、地址、六张帽子的图、「建个单，顺丰空运」、哪天前寄回），
+助手的 `preview` 不收没有平台号的单（给达人的规矩：没有线下单，先问她的平台和号，从不推断），是手建的。给达人的路一个字没改（线下照旧拒绝）；
+借样是另一条路，只给老板亲口要借给造型工作室 / 明星的（`workfolder/rules/寄样.md`「借样」）：
+
+- **两半都要**：单子里 `loan`（`studio` 借给谁、`asked_by` 谁要借的、`for` 借去做什么、`return_by` 哪天前寄回，YYYY-MM-DD、今天到一年内；
+  可选 `same_name_ok`、`repeat_ok` 两个 true / false），命令带 `--loan`（窗口说「这是老板要的借样」）；缺一个都拒绝，`preview-again` / `create-again` 也拒绝。
+- **单子**：`hats` 按编码（`{code, photo?, qty?}`，从不按名字；件数和编码个数照 `platforms` 的上限），`receiver` 六项（`phone` 可以写〈手机N〉），
+  `logistics` 快递代码，没写就是 `ZTO`。
+- **聚水潭的单**：`jst sample-create --spec`，`daren: {platform: "OFFLINE", name: <studio>, allowSameName?}`，`goods: [{platform: "ERP", sku: <编码>, qty}]`
+  （仓库的货，不挂店铺），`receiver`（省写进 `state`），`logistics`，`allowRepeat?`；单子文件 0600 的临时文件，跑完就删；预览时 `phone` 是 null（CLI 预览不要电话）。
+  预览里只说聚水潭认出的线下达人（已有 / 执行时新建）、收件（它打码的样子）、快递的名字、每一顶，**不说库存**（CLI 写的可用库存和没货的提醒都去掉）。
+- **检查**：带图的那几顶出对图单，做不成不给指纹（和寄样单同一道闸）；助手自己的记录：借给同一位的上一张结果不确定就挡着到 `settle`
+  （借过的只列出来、不挡：借样一批一批的）；执行台账：同一张单只建一次。不查机器人的数据库（借样不是达人的单）。
+- **建**：指纹（`preview --loan` 给的、`preview_minutes` 内、单子没改）→ 在平台命令锁里再查一遍记录和台账 →「开始建」→ `platforms.claim` →
+  `sample-create --execute` 一次 → 结果照机器人读 sample-create 的读法（`platforms._jst_outcome`）→ 台账 `settle` → 读回状态。**不审核**：
+  印「待审核」、怎么审核（页面「审核通过」）、怎么换快递（待审核时页面「编辑」）、一行「借样登记」（单号、借给谁、几件和编码、快递、哪天建、
+  哪天前寄回、谁要的）和「退样单这里建不了，请店主在页面手建」。`made.jsonl` 记 `kind` `jst.loan_order`、件数、`return_by`，借给的名字只记哈希；
+  `settle … made YP…` 按聚水潭那张单的线下达人名字核对。
+- 寄回来：`jst return-create` 只给平台达人建，借样（线下）的退样单请店主在页面手建；还剩几顶：`her-orders --creator <借给的名字> --still-out`。
+
+## 退样单往前找她（2026-12-04）
+
+机器人的退样单预览（`platforms._preview_return`）按她的号在**我们子账号**最近的寄样单（`samples --mine`，3 页）里找她在聚水潭里的昵称和平台；
+她的单都是别的子账号建的、或者都很早，就停在「…请运营在聚水潭「退样管理」页面手动建」。助手看到这一句时，照 `her-orders` 往前读**全公司的单**
+（`HER_DAYS_MAX` 天、`HER_PAGES` 页，按她的号），再用这些单预览一次（只在这一次预览里把 `platforms._mine_rows` 换成这些单）：机器人的预览别的一样不变
+（线下达人照旧拒绝、我们寄给她的运单号照旧拒绝），给出的执行计划（她的平台、昵称、号码）照常交给 `platforms.execute`。预览里多一行说读了几页、找到几张；
+全公司的单里也没有：照旧不能建，并说读到了哪儿。退样单的号写成了名字（线下单、借样）：「单子不对」后面说这里建不了、去页面手建。
+
+## 帽子图库的输出怎么读（`sheet`、`match`、`return-match`、预览的对图单，2026-12-04）
+
+真实的那一回：店里电脑上 `sheet` 六张普通的图只说「对图单没做成：hat_match.py 出错（退出码 0）」，同样的图和编码在 Mac 上做得出。以前一句话盖住了所有情况。现在：
+
+- 子进程带 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`（`HAT_ENV`：助手自己的 `-X utf8` 传不到子进程，中文 Windows 上子进程的 Python 往管道里写 GBK；
+  worker 给自己整个进程设了这两个，所以机器人自己的对图单没碰到过）；
+- 输出按字节读（`run_hat`：和 `platforms.run_cli` 一样的进程组、超时一样停），先按 UTF-8（去掉 BOM）、不行按 GBK（`decoded`）；
+- JSON 前后多印的行（库的警告）跳过（`json_found`：整段、最后一行像 JSON 的、任何一个 `{` 起的）；
+- `--out` 是绝对路径（`sheets_dir` 写成相对的「对图单」时，以前子进程在图库的文件夹里、助手在工作目录里各认各的，永远找不到）；它说的对图单路径打不开时
+  （编码弄坏了、相对它自己的文件夹），用它写在这次新文件夹里的 `sheet-*.jpg`（`located`）；
+- 剩下的每一种各一句（`hat_problem`、`sheet_answer`）：起不来；超时；退出码几（它的 JSON 里的 `error`、stderr 最后几行）；退出码 0 却什么都没印；
+  印的不是 JSON（多少字节、是不是 GBK、开头是什么）；JSON 里的 `error`；没有 `rows`（有哪些键）；行数不对；没有 `sheet`；说的文件不在（路径里有解不开的字时说编码不对）。
+  stderr 和 stdout 的字里用户文件夹换成 `<用户>`、手机号和证件号、带标签的微信号打码；做不成时这次的文件夹删掉。
+- `doctor`（不带 `--offline`）跑一次真的 `sheet`：一张现做的灰色 PNG（不用 Pillow；在工作目录的 `图片/助手自检-<时间>/自检 灰图.png`，
+  名字里有中文和空格，和真的图一样）配商品目录里的一个编码，`HAT_NO_JST=1`（不问聚水潭），放进 `sheets_dir`，照 `sheet` 的跑法；
+  一行「对图单试跑（一张灰图）：能做（编码 …，N 秒）」（路上绕过了什么也写：GBK、JSON 前后的字、打不开的路径），或者「没做成（编码 …）：<上面那一种>」
+  （结论变成「有的事做不了」）；灰图和这次的对图单跑完就删，不算读平台。
 
 ## 建单的两把锁
 
@@ -98,6 +148,9 @@ python -X utf8 tools/assistant/assist.py <命令> …
 
 ## 没做的
 
-- 线下单、仓库货（只在淘宝店的款）、专属佣金 / 专属链接 / 口令的执行：只预览或不做，交给机器人或人。
+- 给达人的线下单、仓库货（只在淘宝店的款）、专属佣金 / 专属链接 / 口令的执行：只预览或不做，交给机器人或人（线下单只有老板要的借样单能建：`--loan`）。
+- 借样单的审核、改快递，借样（线下）单的退样单：店主在聚水潭页面上做。
 - 写机构的 Excel、金山文档（只给粘贴的字）；读淘宝、现读链接上的最新标题和价。
-- 测试：`tests/test_assistant_doc.py`（`doc`：127.0.0.1 上的假腾讯文档 MCP 服务，JSON 和 SSE、会话、报错、被遮住的格子；系统 Python 3.9 冒烟），`tests/test_assistant_tool.py`（假 `node`、假 `hat_match.py`、真的 PrmStore；看图认款和切图在 `tests/test_assistant_match.py`，真的 Pillow 图；Windows 的锁和编码在 Mac 上模拟；钩子和权限规则照文档写的匹配法模拟，真的 Claude Code 怎么弹框只有在店里的电脑上试，见 `workfolder/安装.md` 第 6 步）。
+- 测试：`tests/test_assistant_loan.py`（借样单：假 `node` 记下每个 `--spec` 文件和它的权限）、`tests/test_assistant_sheet.py`（帽子图库的输出：
+  假 hat_match.py 照测试给的字节印：GBK、前后多的行、路径、退出码、stderr；`doctor` 的试跑）、`tests/test_assistant_returns.py`（`--still-out`、退样单往前找她）、
+  `tests/test_assistant_doc.py`（`doc`：127.0.0.1 上的假腾讯文档 MCP 服务，JSON 和 SSE、会话、报错、被遮住的格子；系统 Python 3.9 冒烟），`tests/test_assistant_tool.py`（假 `node`、假 `hat_match.py`、真的 PrmStore；看图认款和切图在 `tests/test_assistant_match.py`，真的 Pillow 图；Windows 的锁和编码在 Mac 上模拟；钩子和权限规则照文档写的匹配法模拟，真的 Claude Code 怎么弹框只有在店里的电脑上试，见 `workfolder/安装.md` 第 6 步）。
