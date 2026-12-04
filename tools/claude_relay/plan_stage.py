@@ -32,6 +32,7 @@ import importlib.util
 import json
 import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -316,7 +317,69 @@ def state_lines(state: dict, where: str = "", now: Optional[float] = None) -> li
     last = state.get("last_ours") if isinstance(state.get("last_ours"), dict) else None
     if last is not None and _one(last.get("text"), LAST_OURS_CHARS):
         out.append(f"我们最后说的一句：[{_hm(last.get('at'))}] {_one(last.get('text'), LAST_OURS_CHARS)}")
+    out += [line for line in (recall_words(r, STATE_RECALL_KNOWN, STATE_RECALL_UNKNOWN) for r in recalls_of(state))
+            if line]
     return out
+
+
+# ── 她撤回的那一句 (the bot's src/prm/recall_drop.py, 2026-12-04) ─────────────────────────────────────────────────────
+#
+# Her recalls as the bot tells them (the request's ``state.recall``, a draft job's ``meta.recall``: RECALL_KEY), newest
+# last: ``{"at", "known"}`` and, known, ``said`` (when the line taken back was written) and ``waybills`` (the numbers like a
+# waybill in it).  Known: the bot took that line out of her lines; the numbers in it are not hers to act on unless she
+# sends them again.  Not known: one of her lines before ``at`` was taken back, which is not known: nothing from before it
+# is acted on unless she sends it again (a 退样单 the worker fills takes only waybills she sent after it).
+
+RECALL_KEY = "recall"
+RECALLS_MAX = 3
+STATE_RECALL_KNOWN = ("她 {at} 撤回了一条消息（她 {said} 发的那一句）：机器人已经把那一句从她的话里拿掉了，不算她说过的话"
+                      "{bills}")
+STATE_RECALL_UNKNOWN = ("她 {at} 撤回了一条消息，机器人认不出撤回的是哪一句：这之前她（她那边）发的运单号、平台号、地址先不要当真，"
+                        "退样单只用她撤回以后又发的单号；拿不准就 sure 写 low")
+RECALL_BILLS = "；里面的运单号 {bills} 不能用，除非她后来又发了一次"
+
+
+def recalls_of(holder) -> list:
+    """The recalls a request's state or a draft job's meta carries (RECALL_KEY), each of its shape (a time, ``known`` a
+    bool; ``waybills`` short strings), newest last, RECALLS_MAX at most; [] for none or anything else."""
+    items = holder.get(RECALL_KEY) if isinstance(holder, dict) else None
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("known"), bool):
+            continue
+        try:
+            at = float(item.get("at"))
+        except (TypeError, ValueError):
+            continue
+        if not at > 0:
+            continue
+        said = item.get("said")
+        said = float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) and said > 0 else at
+        bills = [_waybill(w) for w in item.get("waybills") or []] if isinstance(item.get("waybills"), list) else []
+        out.append({"at": at, "known": item["known"], "said": said,
+                    "waybills": [b for i, b in enumerate(bills) if b and b not in bills[:i]][:WAYBILLS_MAX]})
+    return out[-RECALLS_MAX:]
+
+
+def recall_words(recall: dict, known: str, unknown: str) -> str:
+    """One recall (``recalls_of``'s) in words: ``known`` / ``unknown`` with its times and the waybills taken back."""
+    if not recall["known"]:
+        return unknown.format(at=_hm(recall["at"]))
+    bills = RECALL_BILLS.format(bills="、".join(recall["waybills"])) if recall["waybills"] else ""
+    return known.format(at=_hm(recall["at"]), said=_hm(recall["said"]), bills=bills)
+
+
+def _waybill(value) -> str:
+    """One 退回运单号 as jst.return_order takes it (the bot's platforms ``return_waybill``; a test keeps them in step):
+    the spaces and dashes typed between its parts out, full-width characters as ASCII, upper case; "" when it is not
+    8–30 letters or digits then, or not text."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    text = re.sub(r"[\s\-－—–]", "", unicodedata.normalize("NFKC", str(value))).upper()
+    return text if _WAYBILL.match(text) else ""
+
+
+_WAYBILL = re.compile(r"^[A-Za-z0-9]{8,30}$")
 
 
 def _render(lines: list) -> str:
@@ -780,7 +843,113 @@ def is_huopan(rel) -> bool:
     return isinstance(rel, str) and HUOPAN_MARK in rel
 
 
-def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False) -> tuple:
+# ── 大脑定了、草稿没带：worker 照大脑定的补上 (2026-12-04) ─────────────────────────────────────────────────────────
+#
+# The owner (2026-12-04, a creator's assistant sent two sample hats back with a waybill, the brain decided return_order
+# twice, both drafts were only 「收到」 with a reason line, and no 退样单 was ever made): 「这种时候不就应该是大脑判断，然后我们
+# 去走寄样退样的那个通道吗？」  A tool the plan requires and the model's draft lacks was a LACK line only.  Now a kind of
+# FILL_ON is built by the worker itself (FILLERS: ``(planned action, facts) -> (raw action | None, words)``) from the
+# plan's args checked against the facts the bot gave (``facts``, the worker's ``fill_facts``: her live lines, her
+# platform ids, her recalls), never from the plan's words alone, and carried by the draft to the existing preview and the
+# operator's 「执行」 (nothing is executed or sent here).  When it cannot be filled safely the LACK line says exactly what
+# is missing (FILL_MISSING).  The other kinds of LACK stay as they were (a filler of theirs can join FILLERS / FILL_ON).
+
+FILL_ON = ("return_order",)
+FILL_MISSING = "，没能自己补上：{why}"
+FILL_OTHER = "草稿已经带了{what}，一份草稿只能带一个平台动作"
+FILLED_RETURN = "退样单是机器人照大脑定的补上的（运单号 {bills}）"
+FILLED_LEFT_OUT = "；大脑说的 {bills} 不在她没撤回的话里，没放进去"
+RETURN_NO_WAYBILL = "大脑没写运单号"
+RETURN_NOT_HERS = "大脑说的运单号 {bills} 不在她没撤回的话里；请看她的消息，在聚水潭「退样管理」手动建"
+RETURN_NO_ID = "不知道她的抖音号或小红书号；请在聚水潭「退样管理」按运单号 {bills} 手动建"
+RETURN_TWO_IDS = "她有 {n} 个号（{tails}），不知道记在哪个；请在聚水潭「退样管理」按运单号 {bills} 手动建"
+BOSS_ASK_MARK = "〔老板交代〕"           # a boss's ask in her job's text (the bot's service.BOSS_ASK_MARK; a test keeps them)
+_LINE_STAMP = re.compile(r"^\[(\d{2})-(\d{2}) (\d{2}):(\d{2})\]\s?")
+_RUN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|[ \-–—](?=[A-Za-z0-9]))*")
+
+
+def _minute(at: float) -> tuple:
+    t = time.localtime(float(at))
+    return t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min
+
+
+def _after(stamp: tuple, cut: tuple) -> bool:
+    """Was a line stamped 「MM-DD HH:MM」 (``stamp``) written after the minute ``cut`` (a year's turn counted)?"""
+    if stamp[0] == 1 and cut[0] == 12:
+        return True
+    if stamp[0] == 12 and cut[0] == 1:
+        return False
+    return stamp > cut
+
+
+def live_waybills(texts, recalls=()) -> list:
+    """The waybills (``_waybill``'s form) in her live lines: ``texts`` are job texts (「[MM-DD HH:MM] …」 a line, the lines
+    after it without a time its own), a boss's ask (BOSS_ASK_MARK) left out; with a recall the bot could not place
+    (``recalls``, ``recalls_of``'s) only the lines written after its minute (one at that very minute may be the line taken
+    back).  Each number she typed with spaces or dashes counts whole and each part on its own; each once."""
+    cuts = [_minute(r["at"]) for r in recalls or () if not r.get("known")]
+    cut = max(cuts) if cuts else None
+    out: list = []
+    for text in texts or ():
+        stamp, boss = None, False
+        for raw in str(text or "").split("\n"):
+            m = _LINE_STAMP.match(raw)
+            body = raw
+            if m:
+                stamp = tuple(int(g) for g in m.groups())
+                body = raw[m.end():]
+                boss = body.startswith(BOSS_ASK_MARK)
+            if boss or (cut is not None and (stamp is None or not _after(stamp, cut))):
+                continue
+            for run in _RUN.findall(unicodedata.normalize("NFKC", body)):
+                for part in [run, *re.split(r"[ \-–—]", run)]:
+                    got = _waybill(part)
+                    if got and got not in out:
+                        out.append(got)
+    return out
+
+
+def _tail(value: str) -> str:
+    return str(value)[-4:]
+
+
+def fill_return(planned: dict, facts: dict) -> tuple:
+    """return_order's filler: ``(jst.return_order, the reason line)`` from the plan's ``waybills`` that are in her live
+    lines (``live_waybills`` of ``facts["texts"]`` and ``facts["recalls"]``; one only the plan names is never used) and her
+    ONE platform id (``facts["ids"]``: the numbers the bot trusts, never a UID); else ``(None, what is missing)``."""
+    wanted = []
+    for raw in planned["args"].get("waybills") or []:
+        got = _waybill(raw)
+        if got and got not in wanted:
+            wanted.append(got)
+    if not wanted:
+        return None, RETURN_NO_WAYBILL
+    live = live_waybills(facts.get("texts") or (), facts.get("recalls") or ())
+    bills = [w for w in wanted if w in live][:WAYBILLS_MAX]
+    left_out = [w for w in wanted if w not in live]
+    if not bills:
+        return None, RETURN_NOT_HERS.format(bills="、".join(left_out))
+    ids = []
+    for value in facts.get("ids") or ():
+        value = str(value or "").strip()
+        if value and value.lower() not in [i.lower() for i in ids]:
+            ids.append(value)
+    if not ids:
+        return None, RETURN_NO_ID.format(bills="、".join(bills))
+    if len(ids) > 1:
+        return None, RETURN_TWO_IDS.format(n=len(ids), tails="、".join("尾号 " + _tail(i) for i in ids),
+                                           bills="、".join(bills))
+    raw = {"action": ACTION_OF["return_order"], "creator_platform_id": ids[0], "waybills": bills}
+    words = FILLED_RETURN.format(bills="、".join(bills))
+    if left_out:
+        words += FILLED_LEFT_OUT.format(bills="、".join(left_out))
+    return raw, words
+
+
+FILLERS = {"return_order": fill_return}
+
+
+def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False, facts: Optional[dict] = None) -> tuple:
     """The model's draft held to the plan in code, after it answered and before anything is uploaded, made or
     previewed: ``(cards, reason, done)``.  ``draft`` is changed in place: a platform action the plan does not allow
     (``layout``'s ``actions``, by name: xhs_code allows xhs.direct_plan in either shape, her samples' or the named
@@ -788,8 +957,11 @@ def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False) -> tuple:
     ``attachments_to_send`` (a holding reply: every file); ``cards`` (the draft's 直播手卡 request) comes back None when
     the plan does not allow them; the draft's ``task`` vote for a sample order the plan does not want goes (silently).
     A tool the plan requires and the draft lacks (a 口令, a 退样单, the 货盘 / 手卡 / 选款链接 it names) is flagged, never
-    made up.  ``reason``: one Chinese line of all of it ("" when nothing was taken out or is lacking; the caller marks
-    the draft needs_attention with it); ``done``: short English words for the log (kinds only)."""
+    made up; with ``facts`` (the worker's ``fill_facts``: her live lines, her platform ids, her recalls; 2026-12-04) a kind
+    of FILL_ON is built by its filler (FILLERS) from the plan's args checked against the facts and carried to the
+    preview, or its LACK line says what is missing (``fill_return``).  ``reason``: one Chinese line of all of it (""
+    when nothing was taken out, filled or is lacking; the caller marks the draft needs_attention with it); ``done``:
+    short English words for the log (kinds only)."""
     shape = layout(plan, tasks_on)
     tools = [a["tool"] for a in plan["actions"]]
     said, done = [], []
@@ -831,9 +1003,25 @@ def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False) -> tuple:
     action = draft.get("platform_action")
     carried = action.get("action") if isinstance(action, dict) else None
     for tool in shape["required"]:
-        if carried != ACTION_OF[tool]:
-            said.append(LACK[tool])
-            done.append(f"lacks {ACTION_OF[tool]}")
+        if carried == ACTION_OF[tool]:
+            continue
+        if tool in FILL_ON and facts is not None:
+            # 大脑定了、草稿没带 (2026-12-04): the worker builds the action from the plan and the facts, or says what is
+            # missing; one platform action a draft: another one there already leaves this one to a person
+            planned = next(a for a in shape["inside"] if a["tool"] == tool)
+            raw, words = (None, FILL_OTHER.format(what=ACTION_WORDS.get(carried, "平台动作"))) if carried \
+                else FILLERS[tool](planned, facts)
+            if raw is not None:
+                draft["platform_action"] = raw
+                carried = raw["action"]
+                said.append(words)
+                done.append(f"filled {ACTION_OF[tool]}")
+                continue
+            said.append(LACK[tool] + FILL_MISSING.format(why=words))
+            done.append(f"lacks {ACTION_OF[tool]} (not filled)")
+            continue
+        said.append(LACK[tool])
+        done.append(f"lacks {ACTION_OF[tool]}")
     left = draft.get("attachments_to_send") if isinstance(draft.get("attachments_to_send"), list) else []
     for need in shape["needs"]:
         has = {"huopan": any(is_huopan(f) for f in left), "handcards": cards is not None, "site_link": False}

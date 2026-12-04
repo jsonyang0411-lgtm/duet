@@ -196,7 +196,8 @@ def test_our_own_line_rewritten_in_place_is_an_operators_recall_and_takes_nothin
 
 
 def test_a_recall_of_a_line_the_burst_still_holds_hands_the_line_on_first(world):
-    """她发完马上撤回（连发合并还没交出去）：那一行先交出去，再交撤回，草稿等人看。"""
+    """她发完马上撤回（连发合并还没交出去）：那一行先交出去，再交撤回。2026-12-04 起（src/prm/recall_drop.py）：
+    撤回的就是任务里唯一的那一句，任务还没被 Mac 取走：那一句拿掉、任务取消，什么都不起草；合作单说撤回的是哪一句。"""
     world.register()
     run = world.run()
     world.wechat.say(CREATOR, CREATOR, "电话 13800001111", world.clock.now)
@@ -205,11 +206,10 @@ def test_a_recall_of_a_line_the_burst_still_holds_hands_the_line_on_first(world)
     take_back(world.wechat, CREATOR, "电话 13800001111")
     run.poll(flush=False)
     [job] = world.jobs()
-    assert text_lines(job) == ["电话 〈手机1〉"]
+    assert job["text"] == "" and job["status"] == "cancelled", "撤回的那一句不再起草"
     assert [e["detail"]["by"] for e in world.events("recall")] == ["creator"]
-    world.mac_drafts(run, draft(reply_draft="收到", message_kind="other", slots={}))
-    [packet] = world.prm_store.packets(("pending",))
-    assert packet["needs_attention"] and packet["reason"].startswith("达人撤回了一条消息")
+    assert run.relay.next_job(0, ("prm",)) is None
+    assert "撤回的是" in world.prm_store.deal(1)["attention"]
 
 
 def test_only_lines_the_bot_read_lately_in_a_watched_chat_are_looked_at(world):

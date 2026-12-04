@@ -591,6 +591,53 @@ class Plan:
         except Exception:
             logger.exception("PRM: 大脑试运行: a line of party %s could not be kept", (party or {}).get("id"))
 
+    def forget(self, party: dict, chat: str, at: float, line: str, left: str = "") -> int:
+        """Her line taken back (2026-12-04, ``PrmService._recall_drop``; ``line`` as ``heard`` had it, ``left`` what is
+        left of it: a burst's other bubbles, "" for none): out of her lines not asked about yet (one asked already is in
+        its request: the draft job and the worker hold the line out of what follows).  Her lines all gone while a draft
+        job waits for their plan and none is in flight: the job goes on as the old flows (``_release``).  Returns how many
+        lines changed; never raises."""
+        if not self.on:
+            return 0
+        try:
+            store, now = self._service.store, self._clock()
+            deal = store.deal_of(party["id"], now)
+
+            def told(text) -> str:
+                text = str(text or "")
+                for mark in self._marks():
+                    if text.startswith(mark):
+                        text = text[len(mark):]
+                return cut(self._safe(text, party, deal), LINE_CHARS)
+
+            was, now_text = told(line), (told(left) if left else "")
+            release = False
+            with self._lock:
+                entry = self._load()["parties"].get(str(int(party["id"])))
+                if not entry:
+                    return 0
+                kept, hit = [], 0
+                for x in entry.get("lines") or []:
+                    if (not hit and str(x.get("chat") or "") == str(chat or "") and x.get("text") == was
+                            and abs(float(x.get("at") or 0) - float(at or 0)) < 1):
+                        hit = 1
+                        if now_text:
+                            kept.append({**x, "text": now_text})
+                        continue
+                    kept.append(x)
+                if not hit:
+                    return 0
+                entry["lines"] = kept
+                release = not kept and not entry.get("job") and bool(entry.get("hold"))
+                self._save()
+            if release:
+                self._release(int(party["id"]), 0, None, now)
+            logger.info("PRM: 大脑: a line of party %d taken back is out of the lines waiting for a plan", party["id"])
+            return hit
+        except Exception:
+            logger.exception("PRM: 大脑: a line taken back of party %s could not be dropped", (party or {}).get("id"))
+            return 0
+
     def _hold(self, entry: dict, job: tuple, chat: str, now: float) -> None:
         """(under ``_lock``) ``on``: the draft job her line went into (queued, or joined while no worker took it) waits for
         her burst's plan; the relay's own last resort (``held_until``) is the plan's deadline and HOLD_SLACK_SEC more.
@@ -916,7 +963,10 @@ class Plan:
                   # (对接人的私聊, PRM_STAFF_CHAT: the private chat of one of her side's people, not hers: the reply
                   # goes to that 对接人; no such key elsewhere)
                   ("staff_chat", lambda: True if self._staff(party, chat) else None),
-                  ("last_ours", lambda: self._last_ours(deal, mask)))
+                  ("last_ours", lambda: self._last_ours(deal, mask)),
+                  # (2026-12-04, src/prm/recall_drop.py: her recalls, which line is out of her lines or that it cannot
+                  # be told; no such key without one)
+                  ("recall", lambda: self._recalls(deal)))
         out: dict = {}
         for key, build in pieces:
             try:
@@ -928,6 +978,12 @@ class Plan:
             if value is not None:
                 out[key] = value
         return out
+
+    def _recalls(self, deal: dict) -> Optional[list]:
+        """``state.recall``: the deal's recalls as a draft job has them (``Recalls.job_meta``), None for none."""
+        recalls = getattr(self._service, "recalls", None)
+        told = recalls.job_meta(int(deal["id"])) if recalls is not None else []
+        return told or None
 
     def _staff(self, party: dict, chat: str) -> bool:
         """对接人的私聊 (PRM_STAFF_CHAT on): is ``chat`` a private chat that is not her own (a 对接人's, ``_take`` routed
