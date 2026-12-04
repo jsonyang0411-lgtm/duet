@@ -64,6 +64,14 @@ the contract the users of the card and the owner's assistant build on).  Nothing
 
 7. Clean-up: the deal's 8.2 purge deletes her rows and what prm_meta keeps of her; a creator set inactive keeps them.
 
+8. 读号 (2026-12-04, READ_OP): a line no tested pattern settles but with an account-like token next to an account word
+   (``read_tokens``) is read by the worker's small model, a few lines of one creator a request (READ_BATCH, READ_HOUR_MAX,
+   READ_DAY_MAX; never the same line twice); what it names stands only in its line as it is (``read_found``) and waits
+   apart like a bare token, with its platform's hint, for its check in 聚水潭 (``_look``, ``read_searches``): a row only
+   when exactly one creator has exactly it.  An older worker, one without 「做事」's model: readings paused, nothing else.
+   A card that read its history before reads it once more for this (``_queue_again``).  An account a boss's link recorded
+   by itself (account_find BOSS_SOURCE) is ``checked`` and says so (FROM_BOSS_LINK), never ``confirmed``.
+
 Switch off: nothing is heard, read, looked up, asked or stored; the reader gives nothing (``on`` False, ``known`` [],
 ``uid`` "", ``text`` []); the commands are no commands.  The admin's chat and the log show a number only by its last TAIL
 characters (``tail``); full numbers live in prm.db.
@@ -113,6 +121,7 @@ HER, SIDE, BOSS, US = "她", "她那边", "老板", "我们"
 # ``known``'s ``from`` (fixed wordings, the contract's)
 FROM_ORDER, FROM_LINK, FROM_LIST, FROM_OWNER = "寄样单", "合作单上关联的", "达人名单", "你确认过的"
 FROM_FOUND, FROM_JST, FROM_BOSS_RECORD, FROM_PICTURE = "聚水潭查到的", "聚水潭的寄样单上的", "老板转来的聊天记录里的", "图上认出来的"
+FROM_BOSS_LINK = "老板在群里发的主页（机器人自己记的）"
 CHAT_FROM = {(HER, PRIVATE): "她在私聊里发的", (HER, GROUP): "她在群里发的", (SIDE, GROUP): "她那边在群里发的",
              (SIDE, PRIVATE): "她那边的对接人在私聊里发的",    # (对接人的私聊, PRM_STAFF_CHAT: a 对接人's private chat)
              (BOSS, GROUP): "老板在群里发的", (US, GROUP): "我们在群里发的", (US, PRIVATE): "我们在私聊里发的"}
@@ -555,7 +564,11 @@ class AccountCard:
                     kept.get("at"))
         for link in store.creator_links(pid):
             platform = "xhs" if link.get("platform") == "xhs" else "dy"
-            add(platform, link.get("account"), link.get("uid"), 3, FROM_LINK, link.get("created_at"))
+            # (review of 0fc1231: one a boss's profile link recorded by itself is no person's word: checked, said so;
+            # 「不是这个号 N」 deletes the link, and with it this entry everywhere)
+            boss = link.get("source") == account_find.BOSS_SOURCE
+            add(platform, link.get("account"), link.get("uid"), 2 if boss else 3, FROM_BOSS_LINK if boss else FROM_LINK,
+                link.get("created_at"))
         rows: list = []
         directory = getattr(self._service, "creator_directory", None)
         if directory is not None:

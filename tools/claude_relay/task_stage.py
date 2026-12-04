@@ -1716,8 +1716,10 @@ BOSS_LINK_SOURCE = "boss_link"                       # an account the boss's pro
 
 def boss_links(value) -> list:
     """``meta.boss_links`` (the bot's, 2026-12-04: her profile links the boss posted in her group, whatever this task's
-    window of lines) as ``[{"name", "ids"}]``: a name of 2 to 40 characters or "", each id a 小红书 user id (lower case);
-    an item with neither, or of another shape, left out; at most 5."""
+    window of lines) as ``[{"name", "ids", "sure"}]``: a name of 2 to 40 characters or "", each id a 小红书 user id (lower
+    case), ``sure`` (review of 0fc1231: the bot's word that its name is her nickname as the group's name writes it: only
+    then is its id proof of her account; else it only orders the search); an item with neither, or of another shape,
+    left out; at most 5."""
     out = []
     for item in value if isinstance(value, list) else []:
         if not isinstance(item, dict):
@@ -1726,8 +1728,18 @@ def boss_links(value) -> list:
         name = name if 2 <= len(name) <= 40 else ""
         ids = [str(i).lower() for i in item.get("ids") or [] if isinstance(i, str) and _XHS_ID.match(str(i).lower())]
         if name or ids:
-            out.append({"name": name, "ids": list(dict.fromkeys(ids))})
+            out.append({"name": name, "ids": list(dict.fromkeys(ids)), "sure": item.get("sure") is True})
     return out[:5]
+
+
+def refused_of(value) -> tuple:
+    """``meta.refused`` (the bot's, review of 0fc1231: the accounts the admin said are not hers, 「不是这个号 N」, and an
+    account a boss's link recorded and taken off again) as ``(keys, uids)``: keys 「XHS:<号>」 case folded, UIDs lower
+    case; never a candidate of hers."""
+    value = value if isinstance(value, dict) else {}
+    keys = {str(k).casefold() for k in value.get("keys") or [] if isinstance(k, str) and ":" in k}
+    uids = {str(u).strip().lower() for u in value.get("uids") or [] if isinstance(u, str) and u.strip()}
+    return keys, uids
 
 
 def profile_names(lines) -> list:
@@ -1764,6 +1776,9 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     and none of them its id are other people (left out)."""
     answered = meta.get("answered") if isinstance(meta.get("answered"), dict) else {}
     given = answered.get("account") if isinstance(answered.get("account"), dict) else None
+    refused_keys, refused_uids = refused_of(meta.get("refused"))
+    if refused_keys or refused_uids:                 # (review of 0fc1231: what the admin said is not hers never comes back)
+        find = _without(find, refused_keys, refused_uids)
     if given and given.get("no"):
         kind = str(given.get("kind") or "")
         by = "uid" if kind == "uid" else "no"
@@ -1787,9 +1802,12 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     platforms_had = sorted({a["platform"] for a in have})
     if len(platforms_had) == 1:
         best = sorted(have, key=lambda a: (not a.get("uid"), not a.get("account")))[0]
+        # (review of 0fc1231: one a boss's link recorded by itself says so all the way to the notice)
+        source = BOSS_LINK_SOURCE if best.get("source") == BOSS_LINK_SOURCE else "deal"
         return {"account": {"platform": best["platform"], "account": str(best.get("account") or ""),
-                            "uid": str(best.get("uid") or ""), "source": "deal"}, "candidates": [], "how": "deal",
-                "why": "", "searched": []}
+                            "uid": str(best.get("uid") or ""), "source": source,
+                            **({"nickname": str(best["nickname"])[:40]} if best.get("nickname") else {})},
+                "candidates": [], "how": "deal", "why": "", "searched": []}
     if len(platforms_had) > 1:
         return {"account": None, "candidates": [{"platform": a["platform"], "account": a.get("account") or "",
                                                  "uid": a.get("uid") or ""} for a in have][:5],
@@ -1801,8 +1819,10 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     # (2026-12-04: the boss's profile links in her group, ``meta.boss_links``: a 小红书 candidate whose UID is one of
     # their ids is hers outright, however many were found; their names are searched before the question that stands)
     links = boss_links(meta.get("boss_links"))
-    boss_ids = {i for link in links for i in link["ids"]}
-    link_ids = {link["name"]: set(link["ids"]) for link in links if link["name"]}
+    # (review of 0fc1231: only a ``sure`` link's id proves her account; another link of his (a creator he recommends in
+    # her group) only orders the search; an id whose account the admin refused never proves anything)
+    boss_ids = {i for link in links if link["sure"] for i in link["ids"]} - refused_uids
+    link_ids = {link["name"]: set(link["ids"]) - refused_uids for link in links if link["name"] and link["sure"]}
 
     def proven(cands: list, query: str = "") -> dict:
         hit = [c for c in cands if c.get("platform") == "XHS" and str(c.get("uid") or "").strip().lower() in boss_ids]
@@ -1811,8 +1831,6 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
                     "candidates": [], "how": "name", "why": "", "searched": searched}
         return {}
 
-    if proven(kept):
-        return proven(kept)
     # (each number's group with where it came from: she typed it, a boss's forwarded record named it, her card holds it
     # (``said``: where the bot has it from), ``from``; D2b: the numbers the reading found, ``read``, looked up together)
     typed = [(g, n.get("from") or "typed", str(n.get("said") or ""))
@@ -1829,6 +1847,8 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
             got = _read_found(find, reads, searched)     # name: the numbers the reading found, all of them looked up)
             if got:
                 return got
+            if proven(kept):                         # (review of 0fc1231: after the numbers she typed, never before)
+                return proven(kept)
             if looked.get("how") == HERS and kept:   # (the question that stands: which of her accounts)
                 return {"account": None, "candidates": kept[:5], "how": HERS, "why": str(looked.get("why") or "")[:80],
                         "searched": searched}
@@ -1927,6 +1947,19 @@ def _card_more(find: Callable, typed: list, group: list, platform_of: dict, firs
             seen.add(str(c.get("account") or "").casefold())
             out.append(_cand(c))
     return out
+
+
+def _without(find: Callable, keys: set, uids: set) -> Callable:
+    """``find`` whose answers never hold a candidate of ``keys`` (「XHS:<号>」, case folded) or ``uids``."""
+    def wrapped(searches):
+        result = find(searches)
+        for s in (result or {}).get("searches") or []:
+            if isinstance(s, dict) and isinstance(s.get("candidates"), list):
+                s["candidates"] = [c for c in s["candidates"] if not isinstance(c, dict) or (
+                    f"{c.get('platform')}:{c.get('account') or ''}".casefold() not in keys
+                    and str(c.get("uid") or "").strip().lower() not in uids)]
+        return result
+    return wrapped
 
 
 def _run_find(find: Callable, searches: list) -> dict:
@@ -2079,11 +2112,15 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         numbers += read
     # (2026-12-04: the names of the boss's profile links in her group first, then the links in this task's lines, then
     # her groups' names and her 称呼)
-    names = [link["name"] for link in boss_links(meta.get("boss_links")) if link["name"]]
+    names = [link["name"] for link in boss_links(meta.get("boss_links")) if link["name"] and link["sure"]]
     names += [n for _, n in profile_names(lines) if n not in names]
     for n in meta.get("names") or []:
         if isinstance(n, str) and n.strip() and n.strip() not in names:
             names.append(n.strip())
+    # (review of 0fc1231: a boss's link that is not ``sure`` (another creator he recommends?) after her own names: never
+    # one that uses up the names searched)
+    names += [link["name"] for link in boss_links(meta.get("boss_links"))
+              if link["name"] and not link["sure"] and link["name"] not in names]
     if receiver and receiver.get("name") and receiver["name"] not in names:
         names.append(receiver["name"])
     found = find_account(find, meta, numbers, names)

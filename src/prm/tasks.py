@@ -217,8 +217,10 @@ SOURCE_WORDS = {"deal": "合作单上记着的", "typed": "她发的", "link": "
                 "name": "按「{name}」在聚水潭查到", "premise": "老板转来的聊天记录里的、在聚水潭核过",
                 # (PRM_ACCOUNT_CARD: a number off her card; the notice says where the bot has it from, ``said``)
                 "card": "{said}、在聚水潭核过",
-                # (PRM_ACCOUNT_FIND, 2026-12-04: the boss's profile link in her group: its id is this account's UID)
+                # (PRM_ACCOUNT_FIND, 2026-12-04: the boss's profile link in her group: its id is this account's UID;
+                # review of 0fc1231: with the account's nickname, the admin sees whose it is)
                 "boss_link": "老板在群里发的主页链接（编号和聚水潭里这个号的 UID 一样）",
+                "boss_link_nick": "老板在群里发的主页链接（编号和聚水潭里这个号的 UID 一样），号的昵称「{nick}」",
                 # (PRM_ACCOUNT_CARD 读号, 2026-12-04: a number no pattern settled, read by the small model)
                 "read": "她那边在聊天里发的（机器人读出来的）、在聚水潭核过"}
 # 达人资料卡 (PRM_ACCOUNT_CARD) in a preparation (2026-12-04): the worker reads the numbers no pattern settles in the
@@ -1383,6 +1385,9 @@ class Tasks:
         boss_links = self._boss_links(task["deal_id"])
         if boss_links:
             meta["boss_links"] = boss_links
+        refused = self._refused(task["deal_id"])
+        if refused:                                    # (review of 0fc1231: 「不是这个号 N」 never comes back in a task)
+            meta["refused"] = refused
         premise, card = self._told_accounts(task)
         if premise:                                    # (PRM_BOSS_PREMISE: checked in 聚水潭 like a number she typed)
             meta["premise_accounts"] = premise
@@ -1458,8 +1463,12 @@ class Tasks:
         for account in sorted(known.get("xhs") or ()):
             link = next((l for l in links if l.get("platform") == "xhs"
                          and str(l.get("account") or "").casefold() == account), {})
+            # (review of 0fc1231: one a boss's link recorded by itself says so: its notice shows it, its undo is seen)
+            by_link = link.get("source") == "boss_link"
             out.append({"platform": "XHS", "account": str(link.get("account") or account),
-                        "uid": str(link.get("uid") or ""), "source": "deal"})
+                        "uid": str(link.get("uid") or ""), "source": "boss_link" if by_link else "deal",
+                        **({"nickname": str(link.get("nickname") or "")[:40]} if by_link and link.get("nickname")
+                           else {})})
         uids = sorted(known.get("uid") or ())
         for account in sorted(known.get("douyin") or ()):
             link = next((l for l in links if l.get("platform") == "dy"
@@ -1495,6 +1504,18 @@ class Tasks:
         except Exception:
             logger.exception("PRM: 「做事」: the boss's profile links of deal %s could not be read", deal_id)
             return []
+
+    def _refused(self, deal_id) -> dict:
+        """PRM_ACCOUNT_FIND (review of 0fc1231): the accounts the admin said are not hers (``AccountFind.refused``);
+        {} when off, none, or they cannot be read."""
+        finder = getattr(self._service, "account_find", None)
+        if finder is None or not finder.on or not callable(getattr(finder, "refused", None)):
+            return {}
+        try:
+            return dict(finder.refused(deal_id) or {})
+        except Exception:
+            logger.exception("PRM: 「做事」: the accounts refused for deal %s could not be read", deal_id)
+            return {}
 
     def _had_order(self, deal_id: int) -> bool:
         store = self._service.store
@@ -2247,6 +2268,10 @@ class Tasks:
                                                                     task["deal_id"]))
         if source == "card":                           # (PRM_ACCOUNT_CARD: 「这个号：她在群里发的、在聚水潭核过」)
             how = how.format(said=" ".join(str(acct.get("said") or "").split())[:30] or "机器人记着的")
+        if source == "boss_link" and acct.get("nickname"):
+            how = SOURCE_WORDS["boss_link_nick"].format(nick=self._service.wechat_review.shown(
+                " ".join(str(acct["nickname"]).split())[:30], self._service.store.party(task["party_id"]),
+                task["deal_id"]))
         if source in ("name", "typed", "premise", "card", "boss_link", "read") and acct.get("fans") is not None:
             how += f"，粉丝 {acct['fans']}"
         return f"这个号：{how}"

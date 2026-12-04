@@ -927,8 +927,9 @@ def test_the_bosss_profile_link_picks_her_account_by_its_uid_and_its_name_goes_f
         return {"searches": [{**s, "candidates": [c for c in hits.get(s["query"], []) if c["platform"] == s["platform"]],
                               "stopped": None} for s in searches]}
 
-    links = {"boss_links": [{"name": "mumu.qq", "ids": [link_id.upper()]}, {"name": "", "ids": ["not-an-id"]}, "x"]}
-    assert t.boss_links(links["boss_links"]) == [{"name": "mumu.qq", "ids": [link_id]}]
+    links = {"boss_links": [{"name": "mumu.qq", "ids": [link_id.upper()], "sure": True}, {"name": "", "ids": ["not-an-id"]},
+                            "x"]}
+    assert t.boss_links(links["boss_links"]) == [{"name": "mumu.qq", "ids": [link_id], "sure": True}]
     names = ["mumu qq", "mumu", "qq", "mumu.qq"]              # (the caller's order: the boss's name goes first anyway)
     out = t.find_account(lambda s: find(s, {"mumu.qq": [stranger, mine], "mumu": four}), links, [], names)
     assert asked == ["mumu.qq"] and out["account"]["account"] == "mm_test_1204"
@@ -958,6 +959,25 @@ def test_the_bosss_profile_link_picks_her_account_by_its_uid_and_its_name_goes_f
     asked.clear()
     before = t.find_account(lambda s: find(s, {"mumu": [*four, mine]}), {}, [], ["mumu"])
     assert before["account"] is None and len(before["candidates"]) == 5 and before["why"] == "按「mumu」查到 5 位"
+    # (review of 0fc1231) a link the bot is not sure of (a card of another name than the group's: another creator he
+    # recommends?) proves nothing and goes first in nothing: the namesakes are asked about
+    unsure = {"boss_links": [{"name": "mumu.qq", "ids": [link_id]}]}
+    asked.clear()
+    out = t.find_account(lambda s: find(s, {"mumu": [*four, mine], "mumu.qq": [stranger, mine]}), unsure, [],
+                         ["mumu", "mumu.qq"])
+    assert asked == ["mumu"] and out["account"] is None and len(out["candidates"]) == 5
+    out = t.find_account(lambda s: find(s, {}), {**unsure, "looked": looked}, [], ["mumu qq", "mumu"])
+    assert out["account"] is None and out["how"] == "name"                  # (the question stands, unproven)
+    # an id whose account the admin refused (「不是这个号 N」, an auto-record taken off) proves nothing, nor is it taken
+    refused = {"refused": {"keys": ["XHS:mm_test_1204"], "uids": [link_id]}}
+    asked.clear()
+    out = t.find_account(lambda s: find(s, {"mumu.qq": [stranger, mine]}), {**links, **refused}, [], ["mumu.qq"])
+    assert out["account"]["account"] == "mm_other_9901" and out["account"]["source"] == "name"
+    # the question an earlier preparation left wins only after the numbers she typed (never before)
+    asked.clear()
+    typed = t.find_account(lambda s: find(s, {"dy_typed_0009": [{"platform": "DY", "account": "dy_typed_0009"}]}),
+                           {**links, "looked": looked}, [{"kind": "douyin", "no": "dy_typed_0009"}], ["mumu"])
+    assert asked == ["dy_typed_0009"] and typed["account"]["source"] == "typed"
 
 
 def test_a_preparation_searches_the_bosss_link_name_first_whatever_its_window(worker):  # noqa: F811
@@ -974,7 +994,7 @@ def test_a_preparation_searches_the_bosss_link_name_first_whatever_its_window(wo
     t.extract = lambda asker, ls: (extract(None), True)
     try:
         meta = {"lines": lines, "names": ["mumu qq", "mumu", "qq"],
-                "boss_links": [{"name": "mumu.qq", "ids": ["65b1c2d3e4f5061728394a5b"]}]}
+                "boss_links": [{"name": "mumu.qq", "ids": ["65b1c2d3e4f5061728394a5b"], "sure": True}]}
         out = t.prepare(meta, asker={"host": "h", "model": "m", "key": "k"}, find=find, photos=[],
                         sure=lambda e: False, sure_codes=lambda e: [], pick=None, picture_url=None,
                         cat=catalogue(worker), couriers=["ZTO"])
@@ -984,6 +1004,12 @@ def test_a_preparation_searches_the_bosss_link_name_first_whatever_its_window(wo
                   find=find, photos=[], sure=lambda e: False, sure_codes=lambda e: [], pick=None, picture_url=None,
                   cat=catalogue(worker), couriers=["ZTO"])
         assert asked == ["mumu qq", "mumu", "qq"]                               # (without it: as before)
+        # (review of 0fc1231) a link of his the bot is not sure of goes after her own names: it never uses them up
+        asked.clear()
+        t.prepare({**meta, "boss_links": [{"name": "lala.mm", "ids": ["65b1c2d3e4f5061728394a5b"]}]},
+                  asker={"host": "h", "model": "m", "key": "k"}, find=find, photos=[], sure=lambda e: False,
+                  sure_codes=lambda e: [], pick=None, picture_url=None, cat=catalogue(worker), couriers=["ZTO"])
+        assert asked == ["mumu qq", "mumu", "qq"]
     finally:
         t.extract = real
 
