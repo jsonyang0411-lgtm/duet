@@ -26,7 +26,7 @@ from src.prm import account_card as ac
 from src.prm import card_use
 from src.prm import tasks as ts
 
-NICK_A, NICK_B = "测试甲", "测试乙"
+NICK_A, NICK_B = "小美", "测试乙"          # (the real case: 昵称甲 is her known name, 昵称乙 her second account)
 XHS_A, XHS_B = "mei_host_a", "87654321"
 TWO = f"这款12.25播，帮忙完善2个点：2.口令绑定2个号：{NICK_A}(id：{XHS_A})、{NICK_B}(id：{XHS_B}) 3.上播的款式补寄齐色"
 ASKER = {"host": "h", "model": "m", "key": "k"}
@@ -152,7 +152,8 @@ def test_the_op_on_the_worker_and_without_tasks_enabled(worker, deepseek, monkey
 
 def test_the_real_case_two_accounts_in_the_opening_line_end_in_which_of_hers_never_a_name(worker):  # noqa: F811
     lines = [{"at": 1, "who": "her_side", "text": TWO}, {"at": 2, "who": "her", "text": RECEIVER_LINE}]
-    got = prepared(worker, lines, extra={ts.READ_KEY: True}, rows=[ROW_A, ROW_B], fields={"receiver": REC},
+    hers_ = {ts.READ_KEY: True, "names": [NICK_A]}                     # (小美: her 称呼, the bot's ``names``)
+    got = prepared(worker, lines, extra=hers_, rows=[ROW_A, ROW_B], fields={"receiver": REC},
                    read=found((1, XHS_A, "xhs", NICK_A), (1, XHS_B, "unknown", NICK_B)))
     out = got.out
     assert [s["text"] for s in got.calls[0]] == [unicodedata.normalize("NFKC", TWO)]
@@ -162,9 +163,9 @@ def test_the_real_case_two_accounts_in_the_opening_line_end_in_which_of_hers_nev
     assert [c["account"] for c in out["candidates"]] == [XHS_A, XHS_B]
     assert out["account_why"] == "她那边发了 2 个号，在聚水潭都核过" and out["searched"] == []
     # one of them in 聚水潭: her account, said to be read
-    got = prepared(worker, lines, extra={ts.READ_KEY: True}, rows=[ROW_A], fields={"receiver": REC},
+    got = prepared(worker, lines, extra=hers_, rows=[ROW_A], fields={"receiver": REC},
                    read=found((1, XHS_A, "xhs", NICK_A), (1, XHS_B, "unknown", NICK_B)))
-    assert got.out["account"] == {**ROW_A, "source": "read", "said_nick": NICK_A}
+    assert got.out["account"] == {**ROW_A, "source": "read", "said_nick": NICK_A, "said_by": "她那边"}
     assert "account" not in got.out["gaps"]
     # none of them: the names, as before
     got = prepared(worker, lines, extra={ts.READ_KEY: True, "names": ["小美"]}, rows=[], fields={"receiver": REC},
@@ -214,14 +215,16 @@ NAMESAKES = [{"platform": "XHS", "account": f"xm_same_{n}", "uid": "", "nickname
 def test_the_bosss_borrow_for_a_shoot_is_a_loan_guess_not_her_account(worker):  # noqa: F811
     t = worker.task_stage
     lines = [{"at": 1, "who": "boss", "text": "〔老板私聊交代〕小杨 这个借拍建下单"}, {"at": 2, "who": "boss", "text": "[图片]"}]
-    got = prepared(worker, lines, extra={"names": ["小美"]}, rows=NAMESAKES, fields={"offline": {
-        "loan": True, "boss_offline": True, "no_account": False, "return_date": ""}})
+    got = prepared(worker, lines, extra={"names": ["小美"]}, rows=[])
     assert got.out["offline"] == t.LOAN_GUESS == "看着是借样（拍摄用、要归还）"
     assert got.out["gaps"][0] == "boss_word" and "account" not in got.out["gaps"]
+    # (review 2026-12-04 N3: namesakes found by her name are the question, as the old branch always had it)
+    got = prepared(worker, lines, extra={"names": ["小美"]}, rows=NAMESAKES)
+    assert got.out["offline"] == "" and "account" in got.out["gaps"] and len(got.out["candidates"]) == 3
     # her side's record forwarded to her group with a shoot and a return date, the boss asking 「建下单」
     record = ("[聊天记录] 她：演员测试x杂志封面拍摄 拍摄时间：12.06 归还时间：12.09晚寄出 收件地址：某某市某某路1号 王小美 〈手机1〉")
     lines = [{"at": 1, "who": "boss", "text": "〔老板私聊交代〕这个建下单"}]
-    got = prepared(worker, lines, extra={"boss_records": [record]}, rows=NAMESAKES)
+    got = prepared(worker, lines, extra={"boss_records": [record]}, rows=[])
     assert got.out["offline"] == t.LOAN_GUESS
     for not_loan, extra in (([{"at": 1, "who": "boss", "text": "先下单"}, {"at": 2, "who": "her", "text": "我没有带货号"}], {}),
                             ([{"at": 1, "who": "her", "text": "拍摄时间：12.06 借样"}], {}),        # (no boss)
@@ -256,6 +259,106 @@ def test_her_last_orders_receiver_goes_again_only_when_the_lines_say_none(worker
     assert t.last_receiver(LAST) == LAST and t.last_receiver(None) is None
 
 
+# ── review 2026-12-04: a number the model read, a boss's card not sure, a loan, the admin's own answer ───────────
+
+STAR = {"platform": "XHS", "account": "star_2024", "uid": "5f0a1b2c3d4e5f6a7b8c9d09", "nickname": "星星", "fans": 900}
+
+
+def test_review_n1_a_number_read_that_nothing_ties_to_her_is_a_question_never_her_account(worker):  # noqa: F811
+    t = worker.task_stage
+    line = "我们另一个达人 星星(id：star_2024) 也想要一顶"
+    assert t.read_tokens(line) == ["star_2024"]
+    for who in ("her_side", "boss"):
+        got = prepared(worker, [{"at": 1, "who": who, "text": line}],
+                       extra={ts.READ_KEY: True, "names": ["小美"]}, rows=[STAR], fields={"receiver": REC},
+                       read=found((1, "star_2024", "unknown", "星星")))
+        out = got.out
+        assert out["account"] is None and out["account_how"] == "read" and "account" in out["gaps"], who
+        assert [c["account"] for c in out["candidates"]] == ["star_2024"]
+        assert out["account_why"] == f"{t.WHO[who]}在聊天里发的号，聚水潭里的昵称和她的名字对不上，不一定是她"
+    # her name next to it, and 聚水潭 calls it so: hers; 聚水潭 calls it something else: a question
+    mine = [{"at": 1, "who": "her_side", "text": "她的号 小美(id：star_2024)"}]
+    got = prepared(worker, mine, extra={ts.READ_KEY: True, "her_names": ["小美"]}, rows=[{**STAR, "nickname": "小美"}],
+                   fields={"receiver": REC}, read=found((1, "star_2024", "unknown", "小美")))
+    assert got.out["account"]["source"] == "read" and got.out["account"]["said_nick"] == "小美"
+    got = prepared(worker, mine, extra={ts.READ_KEY: True, "her_names": ["小美"]}, rows=[STAR],
+                   fields={"receiver": REC}, read=found((1, "star_2024", "unknown", "小美")))
+    assert got.out["account"] is None and got.out["account_how"] == "read"
+
+
+def test_review_n1_only_a_line_of_hers_lets_its_other_numbers_ride_along(worker):  # noqa: F811
+    boss = [{"at": 1, "who": "boss", "text": TWO}]
+    got = prepared(worker, boss, extra={ts.READ_KEY: True, "names": [NICK_A]}, rows=[ROW_A, ROW_B],
+                   fields={"receiver": REC}, read=found((1, XHS_A, "xhs", NICK_A), (1, XHS_B, "unknown", NICK_B)))
+    assert got.out["account"] == {**ROW_A, "source": "read", "said_nick": NICK_A, "said_by": "老板"}   # (not 乙)
+
+
+def test_review_n1_the_model_never_names_a_word_the_pre_filter_did_not_take(worker):  # noqa: F811
+    t = worker.task_stage
+    text = f"{NICK_A}的id：{XHS_A}，另外 mei_free_word 是暗号"
+    got = t.read_found([{"text": text}], t.check_read({"accounts": [
+        {"line": 1, "value": XHS_A, "whose": "hers"}, {"line": 1, "value": "mei_free_word", "whose": "hers"}]}))
+    assert [f["value"] for f in got] == [XHS_A]
+    from src.prm import platforms
+    for name in ("小美", " 小 美 ", "抖音-小美", "ＸＩＡＯ美", "Mei\u200b Mei", "小红书—Lucy"):
+        assert t.nick_key(name) == platforms.find_key(name), name
+
+
+def test_review_n2_a_boss_card_that_is_not_sure_only_makes_a_question_also_later(worker):  # noqa: F811
+    t = worker.task_stage
+    red = {"platform": "XHS", "account": "redno1", "uid": "b" * 24, "nickname": "小红", "fans": 100}
+    meta = {"boss_links": [{"name": "小红", "ids": ["b" * 24]}]}
+    got = prepared(worker, [{"at": 1, "who": "her", "text": "老师寄样"}], rows=[red], fields={"receiver": REC},
+                   extra={**meta, "names": ["小美", "小美穿搭"]})
+    out = got.out
+    assert out["account"] is None and out["account_how"] == "boss_name" and "account" in out["gaps"]
+    assert out["account_why"] == "按老板在群里发的主页的名字「小红」查到 1 位，可主页的名字和群名对不上，不一定是她"
+    assert [c["account"] for c in out["candidates"]] == ["redno1"]
+    # a later preparation: her names were searched, the boss's name is the question that stands
+    looked = {"names": out["searched"], "candidates": out["candidates"], "why": out["account_why"], "how": "boss_name"}
+    got = prepared(worker, [{"at": 1, "who": "her", "text": "老师寄样"}], rows=[red], fields={"receiver": REC},
+                   extra={**meta, "names": ["小美", "小美穿搭"], "looked": looked})
+    assert got.out["account"] is None and got.out["account_how"] == "boss_name" and got.asked == []
+    # an older record of the same: only her own names searched before, the boss's name first now: a question too
+    got = prepared(worker, [{"at": 1, "who": "her", "text": "老师寄样"}], rows=[red], fields={"receiver": REC},
+                   extra={**meta, "names": ["小美", "小美穿搭"], "looked": {"names": ["小美", "小美穿搭"]}})
+    assert got.out["account"] is None and got.out["account_how"] == "boss_name"
+    assert got.asked == [[("XHS", "小红", "name"), ("DY", "小红", "name")]]
+    # the boss's card that IS her name (one of hers): searched as hers, as before
+    got = prepared(worker, [{"at": 1, "who": "her", "text": "老师寄样"}], rows=[red], fields={"receiver": REC},
+                   extra={**meta, "names": ["小红"]})
+    assert got.out["account"]["account"] == "redno1" and got.out["account"]["source"] == "name"
+
+
+@pytest.mark.parametrize("lines, records, loan", [
+    ([("boss", "@我们 给她寄几顶"), ("her", "我们拍摄时间12.15，直播12.20")], None, False),     # (a selling creator)
+    ([("boss", "安排一下"), ("her_side", "造型那边要看看，拍 12.10 的视频")], None, False),        # (her shoot date)
+    ([("boss", "这几款借用她的图做主图，给她寄样")], None, False),                                  # (借用 her picture)
+    ([("boss", "这个借拍建下单")], None, True),
+    ([("boss", "借用两顶帽子给剧组")], None, True),
+    ([("boss", "安排一下，拍摄时间12.15")], None, True),                                           # (his own date)
+    ([("boss", "这个建下单")], ["[聊天记录] 她：杂志封面拍摄 拍摄时间：12.06 归还时间：12.09"], True),
+    ([("boss", "这个借拍建下单"), ("her", "好的，到时候直播挂车")], None, False),                    # (she sells it)
+])
+def test_review_n3_a_loan_is_the_bosss_word_never_a_selling_creators_shoot(worker, lines, records, loan):  # noqa: F811
+    t = worker.task_stage
+    got = t.loan_said([{"who": w, "text": x, "at": 1000 + i, "n": i + 1} for i, (w, x) in enumerate(lines)], records)
+    assert got is loan
+
+
+def test_review_la_the_admins_own_account_wins_over_an_earlier_refusal(worker):  # noqa: F811
+    t = worker.task_stage
+    uid = "c" * 24
+    mei = {"platform": "XHS", "account": "meino1", "uid": uid, "nickname": "小美", "fans": 10}
+    find, asked = _finder([mei])
+    meta = {"refused": {"keys": ["XHS:meino1"], "uids": [uid]}, "answered": {"account": {"kind": "xhs", "no": "meino1"}}}
+    got = t.find_account(find, meta, [], ["小美"])
+    assert got["account"] == {**mei, "source": "admin"} and got["how"] == "admin"
+    # anything else still never takes a refused account
+    got = t.find_account(find, {"refused": meta["refused"]}, [], ["小美"])
+    assert got["account"] is None and got["candidates"] == []
+
+
 # ── the Mac's own Python 3.9 ──────────────────────────────────────────────────────────────────────────────────
 
 def test_the_reading_and_the_loan_work_on_the_macs_own_python(tmp_path):
@@ -272,6 +375,9 @@ def test_the_reading_and_the_loan_work_on_the_macs_own_python(tmp_path):
         f"    {{'line': 1, 'value': {XHS_A!a}, 'whose': 'hers'}}, {{'line': 1, 'value': 'nope_9999', 'whose': 'hers'}}]}}))]"
         f" == [{XHS_A!a}]\n"
         f"assert t.loan_said([{{'at': 1, 'who': 'boss', 'text': {'这个借拍建下单'!a}}}])\n"
+        f"assert not t.loan_said([{{'at': 1, 'who': 'boss', 'text': {'借用她的图'!a}}}])\n"
+        f"assert t.nick_key({' 抖音-小 美'!a}) == {'小美'!a}\n"
+        f"assert t.find_account(lambda s: {{'searches': []}}, {{}}, [], [], {{'x'}})['how'] == 'none'\n"
         f"assert t.last_receiver({LAST!a}) == {LAST!a}\n"
         f"assert t.read_searches('1234567890', 'dy')[1]['by'] == 'uid'\n"
         "print('ok', sys.version_info[:2])\n", encoding="utf-8")

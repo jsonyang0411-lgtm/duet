@@ -623,6 +623,8 @@ def read_found(lines: list, found) -> list:
         text = unicodedata.normalize("NFKC", str((lines[n - 1] or {}).get("text") or ""))
         if not re.search(r"(?<![A-Za-z0-9_.\-])" + re.escape(value) + r"(?![A-Za-z0-9_.\-])", text):
             continue
+        if value not in read_tokens(text):           # (review 2026-12-04 N1: one the pre-filter took, next to an
+            continue                                 # account word: never any word of the line the model liked)
         platform = f.get("platform") if f.get("platform") in ("dy", "xhs") else "unknown"
         digits = re.fullmatch(r"[0-9]+", value) is not None
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{3,29}", value) or _read_other(value)
@@ -658,8 +660,10 @@ def read_accounts(asker: dict, lines) -> dict:
 def read_numbers(asker: Optional[dict], lines, have: list) -> tuple:
     """D2b in a preparation: ``(numbers, asked)``: the lines of hers (her side's, the boss's) with a token worth a reading
     that no number of ``have`` is (READ_LINES, the newest), read once (``read_accounts``); each candidate as D2's number
-    ``{"kind": "read", "no", "platform", "nick", "from": "read", "searches"}`` (its look-ups by its platform: a 抖音 one of
-    digits also as a UID).  ``asked``: whether the request was made.  No asker, nothing worth it: ``([], False)``."""
+    ``{"kind": "read", "no", "platform", "nick", "from": "read", "searches", "line", "who"}`` (its look-ups by its
+    platform: a 抖音 one of digits also as a UID; ``line``: which line it was read in, ``who`` that line's writer: her,
+    her_side, boss; review 2026-12-04 N1).  ``asked``: whether the request was made.  No asker, nothing worth it:
+    ``([], False)``."""
     if asker is None:
         return [], False
     known = {str(n.get("no") or "").casefold() for n in have}
@@ -667,17 +671,19 @@ def read_numbers(asker: Optional[dict], lines, have: list) -> tuple:
     for line in clean_lines(lines, PREPARE_LINES):
         if line["who"] in ("her", "her_side", "boss") and any(t.casefold() not in known for t in read_tokens(
                 line["text"])):
-            worth.append({"who": WHO[line["who"]], "text": read_snippet(_READ_NOTES.sub("", line["text"]),
-                                                                        read_tokens(line["text"]))})
+            worth.append({"who": WHO[line["who"]], "role": line["who"],
+                          "text": read_snippet(_READ_NOTES.sub("", line["text"]), read_tokens(line["text"]))})
     if not worth:
         return [], False
-    got = read_accounts(asker, worth[-READ_LINES:])
+    sent = worth[-READ_LINES:]
+    got = read_accounts(asker, [{"who": w["who"], "text": w["text"]} for w in sent])
     out = []
     for f in got["found"]:
         if f["value"].casefold() in known or f["value"].casefold() in {x["no"].casefold() for x in out}:
             continue
         out.append({"kind": "read", "no": f["value"], "platform": f["platform"], "nick": f["nickname"],
-                    "from": "read", "searches": read_searches(f["value"], f["platform"])})
+                    "from": "read", "searches": read_searches(f["value"], f["platform"]), "line": f["line"],
+                    "who": sent[f["line"] - 1]["role"] if 1 <= f["line"] <= len(sent) else ""})
     return out[:3], True
 
 
@@ -1960,7 +1966,36 @@ def _cand(c: dict) -> dict:
             if c.get(k) not in (None, "")}
 
 
-def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict:
+# Review 2026-12-04 N1: a number the model read is hers only when 聚水潭's nickname of it is the nickname written next to
+# it and that is one of her names (or another number of the same line of hers is: ``_read_found``).  Her names: the
+# bot's ``meta.her_names`` (达人资料卡's: her 称呼, her groups' names, her WeChat name, her own / a sure boss profile link's
+# name, her linked accounts'), its ``meta.names``, the names of a ``sure`` boss link, the profile links in her (her side's)
+# own lines.  Names compare as the bot's platforms.find_key does (NFKC, a 「抖音-」 head off, no blank nor format
+# character, case folded).
+_NICK_PREFIX = re.compile(r"^(?:抖音|小红书|红书|快手|视频号|douyin|dy|xhs)\s*[-_—–~:·•|/]+\s*", re.IGNORECASE)
+READ_UNTIED_WHY = "{who}在聊天里发的号，聚水潭里的昵称和她的名字对不上，不一定是她"
+BOSS_NAME_WHY = "按老板在群里发的主页的名字「{name}」查到 {n} 位，可主页的名字和群名对不上，不一定是她"
+
+
+def nick_key(text) -> str:
+    """A nickname as two are compared (the bot's ``platforms.find_key``, word for word in effect: a test keeps them in
+    step); "" for nothing left."""
+    text = _NICK_PREFIX.sub("", unicodedata.normalize("NFKC", str(text or "")).strip(), count=1)
+    return "".join(ch for ch in text if not ch.isspace() and unicodedata.category(ch) != "Cf").casefold()
+
+
+def her_names(meta: dict, lines) -> set:
+    """Her names as ``nick_key``s (two characters at least): see above."""
+    names = [n for n in meta.get("her_names") or [] if isinstance(n, str)]
+    names += [n for n in meta.get("names") or [] if isinstance(n, str)]
+    names += [link["name"] for link in boss_links(meta.get("boss_links")) if link["name"] and link["sure"]]
+    for line in clean_lines(lines, PREPARE_LINES):
+        if line["who"] in ("her", "her_side"):
+            names += [m.group(2).strip() for m in _PROFILE_LINE.finditer(line["text"])]
+    return {k for k in (nick_key(n) for n in names) if len(k) >= 2}
+
+
+def find_account(find: Callable, meta: dict, numbers: list, names: list, mine: Optional[set] = None) -> dict:
     """D3: ``{"account": {"platform", "account", "uid", "source", "name"} | None, "candidates": [...], "how", "why",
     "searched": [names]}``.  In order, stopping at the first that answers: the admin's answer (checked in 聚水潭 by its
     number: one match only), the accounts on her deal (one platform), the numbers typed in the chat (D2; then her card's,
@@ -1974,17 +2009,22 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     ``boss_links``): after her deal's accounts and the numbers, a 小红书 candidate (of the question that stands, or of any
     search by name) whose UID is one of their ids is her account outright (source BOSS_LINK_SOURCE); their names are
     searched first, before the question that stands; such a name's 小红书 namesakes whose UIDs are all of the id's shape
-    and none of them its id are other people (left out)."""
+    and none of them its id are other people (left out).  Review 2026-12-04: a number the reading found is hers only when
+    tied to her (``_read_found``, ``mine``: her names, ``her_names``); a name of a boss's link that is NOT ``sure`` (N2:
+    maybe another creator he recommends) never makes an account: what it finds is a question (``how`` "boss_name"),
+    also when a later preparation finds it as the question that stands."""
+    mine = her_names(meta, []) if mine is None else mine
     answered = meta.get("answered") if isinstance(meta.get("answered"), dict) else {}
     given = answered.get("account") if isinstance(answered.get("account"), dict) else None
     refused_keys, refused_uids = refused_of(meta.get("refused"))
-    if refused_keys or refused_uids:                 # (review of 0fc1231: what the admin said is not hers never comes back)
-        find = _without(find, refused_keys, refused_uids)
-    if given and given.get("no"):
+    asked = find                                     # (review 2026-12-04 L-a: the admin's own answer is checked as is:
+    if refused_keys or refused_uids:                 # it wins over an earlier refusal, the bot clears that one)
+        find = _without(find, refused_keys, refused_uids)   # (review of 0fc1231: what the admin said is not hers
+    if given and given.get("no"):                           # never comes back from anywhere else)
         kind = str(given.get("kind") or "")
         by = "uid" if kind == "uid" else "no"
         plat = "DY" if kind in ("uid", "douyin") else "XHS"
-        got = _run_find(find, [{"platform": plat, "query": str(given["no"]), "by": by}])
+        got = _run_find(asked, [{"platform": plat, "query": str(given["no"]), "by": by}])
         if got["stopped"]:
             return {"account": None, "candidates": [], "how": "admin", "why": got["stopped"], "searched": [],
                     "stopped": True}
@@ -2024,6 +2064,9 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     # her group) only orders the search; an id whose account the admin refused never proves anything)
     boss_ids = {i for link in links if link["sure"] for i in link["ids"]} - refused_uids
     link_ids = {link["name"]: set(link["ids"]) - refused_uids for link in links if link["name"] and link["sure"]}
+    # (review 2026-12-04 N2: a boss's link whose name is not ``sure`` and none of hers: what its name finds is asked)
+    unsure = {link["name"] for link in links if link["name"] and not link["sure"]
+              and nick_key(link["name"]) not in mine}
 
     def proven(cands: list, query: str = "") -> dict:
         hit = [c for c in cands if c.get("platform") == "XHS" and str(c.get("uid") or "").strip().lower() in boss_ids]
@@ -2045,7 +2088,7 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
     first = len([n for n in fresh[:NAMES_SEARCHED] if n in link_ids])
     for group, source, said in [*typed, ("read", "", ""), *by_name[:first], (None, "", ""), *by_name[first:]]:
         if group == "read":                          # (D2b: after the numbers typed, the card's and a boss's, before any
-            got = _read_found(find, reads, searched)     # name: the numbers the reading found, all of them looked up)
+            got = _read_found(find, reads, searched, mine, boss_ids)   # name: the numbers read, all looked up)
             if got:
                 return got
             if proven(kept):                         # (review of 0fc1231: after the numbers she typed, never before)
@@ -2056,7 +2099,8 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
             continue
         if group is None:                            # (the numbers she typed first, as ever; then, before any new name:)
             if kept:                                 # the candidates an earlier look-up found are the question that stands
-                return {"account": None, "candidates": kept[:5], "how": "name", "why": str(looked.get("why") or "")[:80],
+                how = looked.get("how") if looked.get("how") in ("boss_name", "read") else "name"
+                return {"account": None, "candidates": kept[:5], "how": how, "why": str(looked.get("why") or "")[:80],
                         "searched": searched}
             continue
         got = _run_find(find, group)
@@ -2076,6 +2120,11 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list) -> dict
                 got["candidates"] = [c for c in got["candidates"] if c.get("platform") != "XHS"]
                 if not got["candidates"]:
                     continue
+        if group[0]["by"] == "name" and query in unsure and got["candidates"]:
+            # (review 2026-12-04 N2: found only by the name of a boss's card that the group's name does not give her:
+            # never her account, a question that says why)
+            return {"account": None, "candidates": got["candidates"], "how": "boss_name",
+                    "why": BOSS_NAME_WHY.format(name=query[:20], n=len(got["candidates"])), "searched": searched}
         if len(got["candidates"]) == 1:
             c = got["candidates"][0]
             if source == "card" and platform_of.get(id(group)):
@@ -2101,10 +2150,15 @@ HERS = "hers"                       # ``find_account``'s ``how``: several accoun
 _PLATFORM_WORD = {"XHS": "小红书", "DY": "抖音"}
 
 
-def _read_found(find: Callable, reads: list, searched: list) -> dict:
-    """D2b: the numbers the reading found, each looked up by its own searches: exactly one of them found once → her
-    account (source ``read``, the nickname next to it in the line kept as ``said_nick``); two or more found, each once
-    and each another account → none, the candidates for the admin to pick (``how`` HERS); a stop → the stop; else {}."""
+def _read_found(find: Callable, reads: list, searched: list, mine: frozenset = frozenset(),
+                ids: frozenset = frozenset()) -> dict:
+    """D2b: the numbers the reading found, each looked up by its own searches (each found once, another account), and
+    whether each is hers (review 2026-12-04 N1: the model's 「hers」 is no proof): tied when 聚水潭's nickname of it is
+    the nickname written next to it and one of her names (``mine``), or, in a line of hers / her side's, another number
+    of that same line is tied so (a line listing her accounts).  Exactly one tied → her account (source ``read``,
+    ``said_nick``, ``said_by``: who wrote the line); two or more → the candidates for the admin to pick (``how`` HERS);
+    found but none tied → the candidates as a question (``how`` "read", READ_UNTIED_WHY), never an account; a stop →
+    the stop; else {}."""
     hits: list = []
     for group, n in reads:
         got = _run_find(find, group)
@@ -2117,13 +2171,29 @@ def _read_found(find: Callable, reads: list, searched: list) -> dict:
         if all((h.get("platform"), str(h.get("account") or "").casefold())
                != (c.get("platform"), str(c.get("account") or "").casefold()) for h, _ in hits):
             hits.append((c, n))
-    if len(hits) == 1:
-        c, n = hits[0]
-        return {"account": {**_cand(c), "source": "read", **({"said_nick": n["nick"]} if n.get("nick") else {})},
+
+    def same(c: dict, n: dict) -> bool:
+        said = nick_key(n.get("nick"))
+        return bool(said) and said == nick_key(c.get("nickname"))
+
+    # (``ids``: the user ids of a boss's ``sure`` link: a 小红书 account whose UID is one is tied to her as well)
+    tied = [(c, n) for c, n in hits if same(c, n) and (nick_key(c.get("nickname")) in mine or (
+        c.get("platform") == "XHS" and str(c.get("uid") or "").strip().lower() in ids))]
+    lines = {n.get("line") for _, n in tied if n.get("line") is not None}
+    tied += [(c, n) for c, n in hits if all(c is not t for t, _ in tied) and same(c, n)
+             and n.get("line") in lines and n.get("who") in ("her", "her_side")]
+    if len(tied) == 1:
+        c, n = tied[0]
+        return {"account": {**_cand(c), "source": "read", **({"said_nick": n["nick"]} if n.get("nick") else {}),
+                            **({"said_by": WHO[n["who"]]} if n.get("who") in WHO else {})},
                 "candidates": [], "how": "read", "why": "", "searched": searched}
+    if tied:
+        return {"account": None, "candidates": [_cand(c) for c, _ in tied][:5], "how": HERS,
+                "why": f"她那边发了 {len(tied)} 个号，在聚水潭都核过", "searched": searched}
     if hits:
-        return {"account": None, "candidates": [_cand(c) for c, _ in hits][:5], "how": HERS,
-                "why": f"她那边发了 {len(hits)} 个号，在聚水潭都核过", "searched": searched}
+        who = WHO.get(hits[0][1].get("who"), "她那边")
+        return {"account": None, "candidates": [_cand(c) for c, _ in hits][:5], "how": "read",
+                "why": READ_UNTIED_WHY.format(who=who), "searched": searched}
     return {}
 
 
@@ -2198,33 +2268,44 @@ def _grid(asker: dict, picture_url: Callable, entry: dict, name: str, options: l
 # word for a loan, or a shoot / styling word with a shoot or return date in the lines (and the records the boss forwarded
 # to her groups, the bot's ``meta.boss_records``), the boss among the lines' writers.  Only a guess the admin answers.
 LOAN_GUESS = "看着是借样（拍摄用、要归还）"
-LOAN_BOSS_WORDS = ("借样", "借拍", "借用", "借穿", "借几顶", "拍完还", "用完还", "拍完寄回", "用完寄回")
-LOAN_WORDS = ("借样", "借拍", "借用", "借穿", "拍摄", "封面", "造型", "杂志", "剧组", "片场", "试装", "fitting", "明星", "艺人",
+LOAN_BOSS_WORDS = ("借样", "借拍", "借穿", "借几顶", "拍完还", "用完还", "拍完寄回", "用完寄回")
+LOAN_WORDS = ("借样", "借拍", "借穿", "拍摄", "封面", "造型", "杂志", "剧组", "片场", "试装", "fitting", "明星", "艺人",
               "演员", "归还")
+# (review 2026-12-04 N3: 「借用她的图做主图」 is no loan: 「借用」 only right before a hat / a sample, 「借用两顶帽子」)
+_LOAN_BORROW = re.compile(r"借用(?:[一两二三四五六七八九十几\d]+\s*[顶个件款])?\s*(?:的)?\s*(?:帽|样|款|顶)")
 _LOAN_DATE = re.compile(r"(?:归还|还样|寄回|返还|拍摄|拍|试装|fitting|露出)(?:时间|日期)?\s*[:：]?\s*"
                         r"(?:\d{1,4}\s*[./年月-]\s*\d{1,2}|\d{1,2}\s*[号日]|周[一二三四五六日天]|明天|后天|今天|当天)", re.I)
+# (N3: her own selling words: a creator who goes live with it is no loan, whatever else is said)
+LOAN_SELLING_WORDS = ("直播", "带货", "佣金", "口令", "链接", "开播", "上播", "挂车")
 RECORDS_MAX = 3
 
 
 def loan_said(lines, records=None) -> bool:
     """Does the task look like a styling / shoot loan the boss asked for: a line of the boss's (his private ask too) and
-    either his own word for a loan (LOAN_BOSS_WORDS) or, in the lines or a record he forwarded (``records``: the bot's
-    ``meta.boss_records``, at most RECORDS_MAX), a loan word with a shoot or return date (``_LOAN_DATE``)?"""
+    either his own word for a loan (LOAN_BOSS_WORDS; 「借用」 only for a hat / a sample, ``_LOAN_BORROW``) or, in HIS lines
+    or a record he forwarded (``records``: the bot's ``meta.boss_records``, at most RECORDS_MAX), a loan word with a
+    shoot or return date (``_LOAN_DATE``)?  Review 2026-12-04 N3: never when she (her side) speaks of selling it
+    (LOAN_SELLING_WORDS: 直播, 带货, 佣金, 口令, 链接 …): a selling creator's shoot date is no loan; her own words never
+    make one."""
     kept = clean_lines(lines, PREPARE_LINES)
     if not any(line["who"] == "boss" for line in kept):
         return False
-    if any(line["who"] == "boss" and any(w in line["text"] for w in LOAN_BOSS_WORDS) for line in kept):
+    if any(line["who"] in ("her", "her_side") and any(w in line["text"] for w in LOAN_SELLING_WORDS) for line in kept):
+        return False
+    boss = [unicodedata.normalize("NFKC", line["text"]) for line in kept if line["who"] == "boss"]
+    if any(any(w in text for w in LOAN_BOSS_WORDS) or _LOAN_BORROW.search(text) for text in boss):
         return True
-    texts = [line["text"] for line in kept if line["who"] in ("her", "her_side", "boss")]
-    texts += [" ".join(str(r).split())[:2000] for r in (records if isinstance(records, list) else [])[:RECORDS_MAX]
-              if isinstance(r, str)]
+    texts = boss + [" ".join(str(r).split())[:2000] for r in (records if isinstance(records, list) else [])[:RECORDS_MAX]
+                    if isinstance(r, str)]
     said = unicodedata.normalize("NFKC", "\n".join(texts))
     return any(w in said.lower() for w in LOAN_WORDS) and bool(_LOAN_DATE.search(said))
 
 
 def last_receiver(value) -> Optional[dict]:
     """The receiver of her last order the bot sends (``meta.last_receiver``, PRM_ACCOUNT_CARD): each of RECEIVER_KEYS
-    a non-empty string, the phone one of the bot's placeholders; None for anything else."""
+    a non-empty string, the phone one of the bot's placeholders; None for anything else.  (Review 2026-12-04 L-g, known
+    and left so: only the TASK's lines are read for a newer receiver; one she gave elsewhere before this task's window is
+    not seen.  The bot's notice says the receiver went again by its province and city and to have her send it again.)"""
     if not isinstance(value, dict):
         return None
     out = {k: " ".join(str(value.get(k) or "").split())[:120] for k in RECEIVER_KEYS}
@@ -2329,7 +2410,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
               if link["name"] and not link["sure"] and link["name"] not in names]
     if receiver and receiver.get("name") and receiver["name"] not in names:
         names.append(receiver["name"])
-    found = find_account(find, meta, numbers, names)
+    found = find_account(find, meta, numbers, names, her_names(meta, lines))
     account = found["account"]
     # 5.1, phase 1: no offline order is ever built; a loan with no account, or the boss's 「线下」: a person makes it
     offline = ""
@@ -2341,6 +2422,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
                 and not found.get("stopped"):        # (a look-up that could not run found nothing out: the account gap)
             offline = "借样" + (f"，{fields['offline']['return_date']}还" if fields["offline"].get("return_date") else "")
         elif (not numbers and not meta.get("deal_accounts") and found["how"] not in ("admin", HERS)
+              and not found["candidates"]               # (review 2026-12-04 N3: namesakes found are the question, as ever)
               and not found.get("stopped") and loan_said(lines, meta.get("boss_records"))):
             # (2026-12-04: a styling / shoot loan the boss asked for, no selling account anywhere: not 「只差她的平台号」;
             # the bot's notice says it looks like a loan and how to answer; nothing is built)

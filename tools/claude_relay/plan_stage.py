@@ -991,7 +991,10 @@ CODE_REPLY_MAX = 1400                   # (the bot takes a draft of 1500 charact
 CODE_NAMED_HEAD = "大脑要发点名的小红书口令"
 CODE_NAMED = CODE_NAMED_HEAD + "（{what}）：请发「建链接 名字 编码… 小红书」"
 CODE_SAMPLE_WORDS = ("寄样", "样品", "拿到", "收到", "寄给", "寄的", "寄来", "签收")
-CODE_NAMED_WORDS = ("点名", "自己买", "买的", "图上", "图里", "截图", "编码", "链接里")
+# (review 2026-12-04 L3: named only on positive evidence: 「续口令」「她要口令」「口令搜不到了」「全部款」 are her samples')
+CODE_NAMED_WORDS = ("点名", "自己买", "自己拍", "编码", "图上", "图里", "截图")
+CODE_THESE_WORDS = ("这几款", "那几款", "这些款")             # ... only with a code or a picture of them
+_PICTURE_REF = re.compile(r"图|照片|第\s*[0-9一二三四五六七八九十]+\s*张")
 _STYLE_CODE = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]{1,3}[0-9]{6,}")
 CODE_NO_ID = "不知道她确认过的小红书号；请发「建链接 名字 小红书」（机器人会照寄样单、达人名单、资料卡去找）"
 CODE_TWO_IDS = "她有 {n} 个小红书号（{tails}），不知道用哪个；定了以后发「建链接 名字 小红书」"
@@ -1013,15 +1016,17 @@ def _one_id(values) -> list:
 
 
 def named_what(what) -> bool:
-    """Does a plan's xhs_code ``what`` name styles of her own choosing (review 2026-12-04, L3), not her samples'?  A style
-    code, or words of a choice (CODE_NAMED_WORDS: 点名, 自己买, 图上 …); else anything said that is not about her samples
-    (CODE_SAMPLE_WORDS: 寄样, 拿到 …).  Empty (「说不清写空字符串」): her samples'."""
+    """Does a plan's xhs_code ``what`` name styles of her own choosing (review 2026-12-04, L3), not her samples'?  Only on
+    positive evidence: a style code, or words of a choice (CODE_NAMED_WORDS: 点名, 自己买, 自己拍, 编码, 图上, 截图),
+    or 「这几款」 with a code or a picture of them.  Anything else (「续口令」「她要口令」「口令搜不到了」「全部款」, empty):
+    her samples', filled as before."""
     what = _one(what, READ_CHARS) if isinstance(what, str) else ""
     if not what:
         return False
-    if _STYLE_CODE.search(unicodedata.normalize("NFKC", what)) or any(w in what for w in CODE_NAMED_WORDS):
+    plain = unicodedata.normalize("NFKC", what)
+    if _STYLE_CODE.search(plain) or any(w in plain for w in CODE_NAMED_WORDS):
         return True
-    return not any(w in what for w in CODE_SAMPLE_WORDS)
+    return any(w in plain for w in CODE_THESE_WORDS) and bool(_PICTURE_REF.search(plain))
 
 
 def code_reply(reply) -> tuple:

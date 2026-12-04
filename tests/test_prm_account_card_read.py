@@ -15,8 +15,8 @@ import json
 import logging
 
 from test_prm import ADMIN, CREATOR, draft
-from test_prm_account_card import (CardBackend, answer, card, card_jobs, clock, facts, her, made, pid, setup,  # noqa: F401
-                                   sweep, text_line)
+from test_prm_account_card import (CardBackend, answer, card, card_jobs, clock, command, facts, her, made, pid,  # noqa: F401
+                                   setup, sweep, text_line, told)
 from test_prm_account_find import frow
 from test_prm_boss_groups import BOSS_ID, GROUP, MEMBER, Backend, gmsg
 
@@ -25,7 +25,7 @@ from src.prm import account_find as af
 from src.prm.service import SETTLE_SEC
 from src.relay.service import job_meta
 
-NICK_A, NICK_B = "测试甲", "测试乙"
+NICK_A, NICK_B = "小美", "测试乙"          # (the real case: 昵称甲 is her known name, 昵称乙 her second account)
 XHS_A, XHS_B = "mei_host_a", "87654321"
 TWO = f"这款12.25播，帮忙完善2个点：2.口令绑定2个号：{NICK_A}(id：{XHS_A})、{NICK_B}(id：{XHS_B}) 3.上播的款式补寄齐色"
 
@@ -146,9 +146,9 @@ def test_a_candidate_nobody_or_two_creators_have_in_jst_is_never_a_row(clock, tm
 
 def test_a_uid_the_reading_found_is_its_row_and_its_number_a_row_of_its_own(clock, tmp_path, made):
     b = setup(clock, tmp_path, made, group=False)
-    her(b, "我的 id：5100000000000123（抖音的）")
+    her(b, "我的抖音 小美 id：5100000000000123")
     sweep(b)
-    answer_read(b, [hers(1, "5100000000000123", platform="dy")])
+    answer_read(b, [hers(1, "5100000000000123", platform="dy", nickname="小美")])
     sweep(b)
     look = answer(b, {"DY": [frow("dy_mei_0123", "小美", uid="5100000000000123", platform="DY")]})
     assert look["meta"]["searches"] == [{"platform": "DY", "query": "5100000000000123", "by": "uid"}]
@@ -185,7 +185,9 @@ def test_one_reading_at_a_time_a_few_an_hour_a_creators_lines_a_day_and_never_a_
     answer_read(b, [])
     sweep(b, 3600)
     assert len(read_jobs(b)) == 3                                # (5 lines a day: 2 + 2 + 1, then none)
-    assert sorted(len(j["meta"]["lines"]) for j in read_jobs(b)) == [1, 2, 2]
+    # (a job handled keeps counts only: review 2026-12-04 L-c)
+    assert sorted(len(j["meta"]["lines"]) if "lines" in j["meta"] else j["meta"]["summary"]["lines"]
+                  for j in read_jobs(b)) == [1, 2, 2]
     sweep(b, 86400)
     assert len(read_jobs(b)) == 4
 
@@ -284,3 +286,203 @@ def test_account_find_holds_its_search_by_name_while_a_line_of_hers_is_read(cloc
     due, hold = finder._picture_due(deal, party, {}, [], lambda key: True)
     assert not hold
     assert af.OP == "account_find" and ADMIN and BOSS_ID and GROUP
+
+
+# ── review 2026-12-04 N1: a number the model read is hers only on proof ─────────────────────────────────────────────
+# The model's 「hers」 is only a word: in her group her agency writes of another creator of theirs, or the boss of one he
+# recommends.  A reading becomes checked only when 聚水潭's nickname of the number is the nickname written next to it and
+# that nickname is one of her names (or another number of the same line of hers is); else the row stays heard, nobody
+# uses it, and the admin gets one question with its last characters, 聚水潭's nickname and who said it.
+
+STAR, STAR_NICK = "star_2024", "星星"
+STAR_UID = "5f0a1b2c3d4e5f6a7b8c9d09"
+
+
+def untied_lines(b):
+    return [t for t in told(b) if "机器人读出来的" in t]
+
+
+def test_review_n1_another_creator_her_side_names_in_her_group_is_never_hers_without_proof(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, f"我们另一个达人 {STAR_NICK}(id：{STAR}) 也想要一顶", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, STAR, platform="unknown", nickname=STAR_NICK)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)], "DY": []})
+    row = facts(b)[(ac.XHS_NO, STAR)]
+    assert row["state"] == "heard" and row["detail"]["untied"] is True and row["detail"]["nickname"] == STAR_NICK
+    assert card(b).known(pid(b)) == [] and card(b).text(pid(b)) == [ac.EMPTY_CARD]   # (nobody takes it)
+    sweep(b)
+    assert untied_lines(b) == [
+        "小美：她那边在聊天里发的小红书号 …2024（机器人读出来的，聚水潭里叫「星星」），是她的吗\n"
+        "是她的回「号 小美 1」｜不是回「号 小美 不对」"]
+    sweep(b, 600)
+    assert len(untied_lines(b)) == 1                                   # (asked once)
+    assert command(b, "号 小美 不对") == "好的，这 1 个号不是小美的，以后也不再记"
+    assert facts(b)[(ac.XHS_NO, STAR)]["state"] == "rejected" and card(b).known(pid(b)) == []
+    sweep(b, 600)
+    assert len(untied_lines(b)) == 1
+
+
+def test_review_n1_the_bosss_line_of_another_creator_is_asked_and_a_yes_makes_it_hers(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, f"这位也可以寄 id：{STAR}", sender=BOSS_ID))
+    sweep(b)
+    answer_read(b, [hers(1, STAR, platform="xhs")])                    # (no nickname next to it: nothing ties it)
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    assert facts(b)[(ac.XHS_NO, STAR)]["state"] == "heard" and card(b).known(pid(b)) == []
+    sweep(b)
+    [line] = untied_lines(b)
+    assert line.startswith("小美：老板在聊天里发的小红书号 …2024（机器人读出来的，聚水潭里叫「星星」），是她的吗")
+    assert command(b, "号 小美 1") == "好的，…2024 记成小美的小红书号（你确认的）"
+    [entry] = card(b).known(pid(b))
+    assert (entry["no"], entry["state"], entry["from"]) == (STAR, "confirmed", ac.FROM_OWNER)
+
+
+def test_review_n1_a_nickname_jst_does_not_give_as_written_is_no_proof_even_when_it_is_her_name(clock, tmp_path,
+                                                                                               made):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, f"口令绑定 小美(id：{XHS_A})", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, XHS_A, nickname="小美")])
+    sweep(b)
+    answer(b, {"XHS": [frow(XHS_A, "别的名字", uid=STAR_UID)]})         # (聚水潭 calls it something else)
+    assert facts(b)[(ac.XHS_NO, XHS_A)]["state"] == "heard" and card(b).known(pid(b)) == []
+    sweep(b)
+    assert "聚水潭里叫「别的名字」" in untied_lines(b)[0]
+
+
+def test_review_n1_the_other_number_of_her_line_rides_along_whichever_is_checked_first(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, TWO, sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, XHS_B, platform="unknown", nickname=NICK_B), hers(1, XHS_A, nickname=NICK_A)])
+    sweep(b)
+    look = answer(b, {"XHS": [frow(XHS_B, NICK_B, uid="5f0a1b2c3d4e5f6a7b8c9d02")], "DY": []})
+    assert [s["query"] for s in look["meta"]["searches"]] == [XHS_B, XHS_B]      # (her second account first)
+    assert facts(b)[(ac.XHS_NO, XHS_B)]["state"] == "heard"
+    sweep(b)                                                           # (its look-up queued: the question waits)
+    assert untied_lines(b) == []                                       # (the other number of the line is not checked)
+    answer(b, {"XHS": [frow(XHS_A, NICK_A, uid="5f0a1b2c3d4e5f6a7b8c9d01")]})
+    got = facts(b)
+    assert {v: (f["state"], f["detail"].get("tie")) for (k, v), f in got.items()} == {
+        XHS_A: ("checked", "name"), XHS_B: ("checked", "line")}
+    sweep(b, 600)
+    assert untied_lines(b) == [] and len(card(b).known(pid(b))) == 2
+
+
+def test_review_n1_the_boss_cannot_make_numbers_ride_along_and_another_creators_list_row_wins(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    b.prm.creator_directory = lambda: [{"wxid": "wxid_creator09", "platform": "XHS", "platform_no": XHS_A}]
+    other = b.prm.register("wxid_creator09", "小兰", "测试达人")
+    assert other["active"]
+    b.prm.handle(gmsg(b, TWO, sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, XHS_A, nickname=NICK_A)])
+    sweep(b)
+    answer(b, {"XHS": [frow(XHS_A, NICK_A, uid="5f0a1b2c3d4e5f6a7b8c9d01")]})
+    row = facts(b)[(ac.XHS_NO, XHS_A)]
+    assert row["state"] == "heard" and row["detail"]["shared"] is True and card(b).known(pid(b)) == []
+
+
+def test_review_n1_a_read_row_says_it_was_read_and_its_nickname_wherever_the_card_is_shown(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, TWO, sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, XHS_A, nickname=NICK_A)])
+    sweep(b)
+    answer(b, {"XHS": [frow(XHS_A, NICK_A, uid="5f0a1b2c3d4e5f6a7b8c9d01")]})
+    [entry] = card(b).known(pid(b))
+    assert entry["from"] == "她那边在群里发的、机器人读出来的，聚水潭里叫「小美」"
+    [line] = card(b).text(pid(b))
+    assert line.startswith("小红书号 …st_a（UID …9d01）：聚水潭查到（她那边在群里发的、机器人读出来的，聚水潭里叫「小美」，")
+
+
+def test_review_n1_a_value_the_pre_filter_never_took_is_no_candidate():
+    items = [{"text": f"{NICK_A}的id：{XHS_A}，另外 mei_free_word 是暗号"}]
+    assert ac.read_tokens(items[0]["text"]) == [XHS_A]
+    assert ac.read_found(items, [hers(1, XHS_A), hers(1, "mei_free_word")]) == [(1, XHS_A, "xhs", "")]
+
+
+# ── review 2026-12-04 L-c / L-d: the relay keeps no line of hers, a clean-up stops what is in flight ───────────────
+
+def test_review_lc_a_reading_sends_masked_words_and_keeps_counts_only(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, f"老板测试说了，口令绑定 {NICK_A}(id：{XHS_A}) 有事加微信 meiwechat77", sender=MEMBER))
+    sweep(b)
+    job = take_read(b)
+    said = job["meta"]["lines"][0]["text"]
+    assert "老板测试" not in said and "meiwechat77" not in said and XHS_A in said and NICK_A in said
+    b.finish(job["id"], text=json.dumps({"version": 1, "op": ac.READ_OP, "ok": True, "why": "",
+                                         "found": [hers(1, XHS_A, nickname=NICK_A)]}, ensure_ascii=False))
+    [kept] = read_jobs(b)
+    assert kept["meta"] == {"op": ac.READ_OP, "summary": {"lines": 1}}
+    assert json.loads(kept["result_text"]) == {"op": ac.READ_OP, "summary": {"ok": True, "found": 1}}
+    assert XHS_A not in json.dumps(kept, ensure_ascii=False) and NICK_A not in json.dumps(kept, ensure_ascii=False)
+    # (a reading nobody took is cut when it is cancelled too)
+    b.prm.handle(gmsg(b, f"另一个号 {NICK_A}(id：mei_host_c)", sender=MEMBER))
+    sweep(b, 3600)
+    [second] = [j for j in read_jobs(b) if j["id"] != kept["id"]]
+    sweep(b, ac.WAIT_SEC)
+    [second] = [j for j in read_jobs(b) if j["id"] == second["id"]]
+    assert second["status"] == "cancelled" and second["meta"] == {"op": ac.READ_OP, "summary": {"lines": 1}}
+
+
+def test_review_ld_a_clean_up_drops_her_look_up_in_flight_and_its_answer_writes_nothing(clock, tmp_path, made,
+                                                                                         monkeypatch):
+    b = setup(clock, tmp_path, made)
+    # (the worker's answer was on its way already: the cancel the clean-up asks for comes too late for it)
+    monkeypatch.setattr(b.relay.store, "cancel", lambda job_id, now=None: "requested")
+    b.prm.handle(gmsg(b, TWO, sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, XHS_A, nickname=NICK_A)])
+    sweep(b)
+    [look] = [j for j in card_jobs(b) if j["status"] == "pending"]
+    b.clock.now += SETTLE_SEC + 1
+    for _ in range(10):                                                # (the worker takes it: it runs)
+        taken = b.relay.next_job(0, ("prm",))
+        if taken["id"] == look["id"]:
+            break
+        b.finish(taken["id"], draft())
+    card(b).purge(b.prm.store.deal_of(pid(b)))
+    b.finish(look["id"], text=json.dumps(
+        {"version": 1, "op": af.OP, "checked_at": 1764000000.0, "searches": [
+            {**s, "candidates": [{"platform": "XHS", "account": XHS_A, "uid": "5f0a1b2c3d4e5f6a7b8c9d01",
+                                  "nickname": NICK_A}], "rows": 1, "stopped": None}
+            for s in look["meta"]["searches"]]}, ensure_ascii=False))
+    assert facts(b) == {} and card(b)._load()["job"] is None
+    [kept] = [j for j in card_jobs(b) if j["id"] == look["id"]]
+    assert XHS_A not in json.dumps(kept, ensure_ascii=False)
+
+
+def test_review_n1_a_number_whose_uid_is_her_own_profile_links_id_is_tied_to_her(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made, backend=Backend(), group=False, prm_account_find="on")
+    finder = b.prm.account_find
+    with finder._lock:
+        finder._entry(b.prm.store.deal_of(pid(b))["id"])["names"] = [
+            {"name": "mumu.qq", "platform": "XHS", "at": b.clock.now, "id": STAR_UID}]     # (a link she shared)
+        finder._save()
+    her(b, f"我的号 {STAR_NICK}(id：{STAR})")
+    sweep(b)
+    answer_read(b, [hers(1, STAR, platform="xhs", nickname=STAR_NICK)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    row = facts(b)[(ac.XHS_NO, STAR)]
+    assert row["state"] == "checked" and row["detail"]["tie"] == "name"
+
+
+def test_review_n1_an_untied_number_she_then_types_with_its_label_is_heard_as_any_other(clock, tmp_path, made):
+    """The reading's number waits untied; she then writes it as the fixed patterns read it (「小红书号：…」): it is a
+    number heard as any other (the rule of a labelled one, as before the review): its check in 聚水潭 stands."""
+    b = setup(clock, tmp_path, made, group=False)
+    her(b, f"另一个 {STAR_NICK}(id：{STAR}) 也看看")
+    sweep(b)
+    answer_read(b, [hers(1, STAR, platform="xhs", nickname=STAR_NICK)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    assert facts(b)[(ac.XHS_NO, STAR)]["detail"]["untied"] is True
+    her(b, f"小红书号：{STAR}")
+    row = facts(b)[(ac.XHS_NO, STAR)]
+    assert row["state"] == "checked" and not row["detail"].get("untied") and row["who"] == "她"
+    assert [e["no"] for e in card(b).known(pid(b))] == [STAR]

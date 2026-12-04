@@ -340,7 +340,8 @@ def test_an_account_found_off_her_card_says_where_the_bot_has_it_from(clock, tmp
         answer["account"].update(said="她在群里发的", fans=900, nickname="小美")
         b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
         [line] = TK.ready_notices(b)
-        assert "· 这个号：她在群里发的、在聚水潭核过，粉丝 900" in line.splitlines()
+        # (review 2026-12-04 N1: 聚水潭's nickname of it too: a wrong creator at a glance)
+        assert "· 这个号：她在群里发的、在聚水潭核过，聚水潭里叫「小美」，粉丝 900" in line.splitlines()
         assert TK.ACCOUNT not in line
         # an answer without its words (an odd worker): the bot's own
         assert b.prm.tasks._account_line({"account": {"source": "card"}}) == "这个号：机器人记着的、在聚水潭核过"
@@ -416,6 +417,25 @@ def test_a_uid_off_the_card_the_bot_knows_as_another_creators_is_refused(desk):
     assert desk.admin(f"建链接 小美 {LC.CODE1}") == (
         f"{LC.WHO}：机器人记着的 UID …{DY_UID[-4:]}（她在群里发的）记在另一位达人名下，没起草：核对后再发")
     assert LC.step_jobs(desk) == []
+
+
+def test_review_lh_two_checked_accounts_of_one_platform_are_asked_about_never_the_first_taken(desk):
+    """Review 2026-12-04 L-h: two 小红书号 of hers checked on her card (not a conflict: both 聚水潭-checked): 「建链接」
+    never takes the first of them silently; it says she has two and how to settle it (the worker's ``code_ids``
+    refuses two alike); two UIDs the same; one trusted and one heard: the trusted one, as before."""
+    second = entry("xhs", "xm_mei_0043", state="checked", said="聚水潭查到的")
+    card_of(desk.prm, LISTED_XHS, second)
+    want = lc.TWO_XHS_TEXT.format(n=2, tails="尾号 …0042、尾号 …0043")
+    assert desk.admin("建链接 小美") == f"{LC.WHO}：{want}" and LC.step_jobs(desk) == []
+    assert want == ("她有 2 个小红书号（尾号 …0042、尾号 …0043），不知道用哪个，没起草：用「备注 名字：小红书号 …」写进起草备注"
+                    "定下用哪个，再发「建链接」")
+    assert card_use.card_no(desk.prm, desk.prm.store.party_by_wxid(CREATOR)["id"], "xhs") == ("", "")
+    card_of(desk.prm, entry("dy", uid=DY_UID, state="checked"), entry("dy", uid="5100000000000099", state="confirmed"))
+    assert desk.admin(f"建链接 小美 {LC.CODE1}") == f"{LC.WHO}：" + lc.TWO_UID_TEXT.format(
+        n=2, tails=f"尾号 …{DY_UID[-4:]}、尾号 …0099")
+    assert LC.step_jobs(desk) == []
+    card_of(desk.prm, LISTED_XHS, entry("xhs", "xm_mei_0043"))       # (the other only heard: the trusted one)
+    assert desk.admin("建链接 小美").startswith(f"{LC.WHO}：准备小红书口令计划（小红书号 …0042（达人名单））")
 
 
 def test_off_the_card_changes_no_answer(desk):

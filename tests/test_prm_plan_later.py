@@ -72,7 +72,7 @@ def test_the_names_are_the_workers_and_the_consoles(worker):  # noqa: F811
                                                                                           ["site_link"])])
     assert merged["later"] == ["handcards", "site_link"]
     assert "later" not in pl.combined([pl.draft_meta(1, PLAN), pl.draft_meta(2, PLAN)])
-    for text in (pl.ON_LATER_REFUSED, pl.ON_LATER_LATE):
+    for text in (pl.ON_LATER_REFUSED, pl.ON_LATER_LATE, pl.ON_LATER_DROPPED):
         assert text.startswith(pl.TAG_WORD) and "！" not in text
 
 
@@ -300,7 +300,8 @@ def test_review_m4_a_declined_draft_drops_the_owed_link_with_one_line(clock, tmp
 
 def test_review_m4_a_newer_plan_that_does_not_name_the_link_removes_it(clock, tmp_path):
     """Her burst's plan owed the link; she wrote again (the draft out of date) and the newer plan of her new lines no
-    longer sends it: the link is not started once her new draft is sent."""
+    longer sends it: the link is not started once her new draft is sent; the admin hears once that it was decided and
+    is not done (review of the review 2026-12-04 L-i: never only a log line)."""
     b = make(clock, tmp_path, prm_sample_site_min=5)
     try:
         her(b, "老师，有选款的链接吗")
@@ -312,9 +313,39 @@ def test_review_m4_a_newer_plan_that_does_not_name_the_link_removes_it(clock, tm
         sent(b, second)
         tick(b, pl.LATER_EVERY_SEC + 1)
         tick(b, pl.LATER_EVERY_SEC + 1)
-        assert link_jobs(b) == [] and not [t for t in brain(b) if "选款链接" in t]
+        assert link_jobs(b) == [] and [t for t in brain(b) if "选款链接" in t] == [DROPPED]
     finally:
         stop(b)
+
+
+DROPPED = "（大脑）小美：大脑定的选款链接没做：她后来又说了话，新的决定里没有它；还要的话在控制台点「发选款链接」"
+
+
+def test_review_li_a_newer_plan_drops_an_owed_kind_whether_or_not_the_round_followed_her_draft_first(clock, tmp_path):
+    """Review 2026-12-04 L-i: her burst's plan owed the link (job 11); she wrote again, her draft was put out of date and
+    the newer plan (its own job 12, the draft that replaced it) does not name the link.  Whether the round followed the
+    out-of-date draft to job 12 before the newer plan settled or after, the link is dropped and said once."""
+    for followed in (False, True):
+        b = make(clock, tmp_path / str(followed), prm_sample_site_min=5)
+        try:
+            plan, d = b.prm.plan, deal(b)
+            key = str(d["id"])
+            plan._owe_later({"id": 1, "deal_id": d["id"], "party_id": d["party_id"]}, ["site_link"], [11],
+                            b.clock.now)
+            if followed:                                 # (``_later_due`` followed the supersede to job 12 first)
+                plan._later_write(key, dict(plan._load()["later"][key]), jobs=[12])
+                assert plan._load()["later"][key]["jobs"] == [12]
+            plan._owe_later({"id": 2, "deal_id": d["id"], "party_id": d["party_id"]}, [], [12], b.clock.now)
+            assert not plan._load().get("later"), followed
+            assert [t for t in brain(b) if "选款链接" in t] == [DROPPED], followed
+            # (the same burst's other plan, its jobs shared: added to, as before)
+            plan._owe_later({"id": 3, "deal_id": d["id"], "party_id": d["party_id"]}, ["site_link"], [13],
+                            b.clock.now)
+            plan._owe_later({"id": 4, "deal_id": d["id"], "party_id": d["party_id"]}, ["handcards"], [13],
+                            b.clock.now)
+            assert plan._load()["later"][key]["kinds"] == ["handcards", "site_link"]
+        finally:
+            stop(b)
 
 
 def test_review_m4_a_draft_out_of_date_carries_the_owed_cards_to_the_one_that_replaces_it(clock, tmp_path):

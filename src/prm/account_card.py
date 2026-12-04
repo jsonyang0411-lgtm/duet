@@ -71,6 +71,17 @@ the contract the users of the card and the owner's assistant build on).  Nothing
    when exactly one creator has exactly it.  An older worker, one without 「做事」's model: readings paused, nothing else.
    A card that read its history before reads it once more for this (``_queue_again``).  An account a boss's link recorded
    by itself (account_find BOSS_SOURCE) is ``checked`` and says so (FROM_BOSS_LINK), never ``confirmed``.
+   Review 2026-12-04 N1: the model's ``whose`` is no proof.  A number read becomes ``checked`` only when 聚水潭's
+   nickname of it is the nickname written next to it (``said_nick``, ``platforms.find_key``) AND that nickname is one of
+   her names (``her_names``: her groups' names, her 称呼, her WeChat name, her own / a sure boss profile link's name, her
+   linked accounts'); or, in a line of hers / her side's that lists her accounts, another number of that same line is
+   (``detail.line``: the others ride along, ``_ride``).  Else the row stays ``heard`` with ``detail.untied``: hidden from
+   ``known`` (no user takes it) and ONE question to the admin (``_untied_due`` / ``_untied_text``: its last characters, 聚水潭's nickname,
+   who said it; 「号 名字 1」 / 「号 名字 不对」).  A row a model read says so wherever it is shown (``_from``: 「机器人读出来的」
+   and 聚水潭's nickname).  Whose a number is (``_taken``) also counts the 达人名单, other creators' sample orders and
+   找平台号's refusals of her (「不是这个号 N」).  A reading's relay job keeps counts only once handled (``_cut_read``);
+   its lines go masked as 「做事」's other requests (``_scrub``: phones, labelled WeChat ids, the bosses' and our own
+   people's names).
 
 Switch off: nothing is heard, read, looked up, asked or stored; the reader gives nothing (``on`` False, ``known`` [],
 ``uid`` "", ``text`` []); the commands are no commands.  The admin's chat and the log show a number only by its last TAIL
@@ -292,6 +303,15 @@ _READ_NOT = re.compile(r"(?i)微信|vx|wx|v信|威信|手机|电话|单号|运�
                        r"|qq|邮箱|密码|顺丰|中通|圆通|申通|韵达|极兔|京东|邮政|德邦|店铺|商品|设备|验证码|远程|会议")
 _READ_CLAUSE = re.compile(r"[，。；！？,;!?、\n]")
 _READ_BRACKET = re.compile(r"[^\s（(：:，,。、；;]{1,20}[（(]\s*(?:[A-Za-z]{1,3}\s*[:：]\s*)?$")
+# (review 2026-12-04 N1) a number a model read that is not tied to her: one question to the admin (``_untied_text``)
+READ_FROM = "机器人读出来的"
+UNTIED_ONE = "{who}：{said}在聊天里发的{label} {tail}（机器人读出来的，{nick}），是她的吗"
+UNTIED_HEAD = "{who}：机器人读出来的号，聚水潭里的昵称对不上她的名字，是她的吗："
+UNTIED_POINT = "{n}. {said}在聊天里发的{label} {tail}（{nick}）"
+UNTIED_ANSWER_ONE = "是她的回「号 {name} 1」｜不是回「号 {name} 不对」"
+UNTIED_ANSWER_MANY = "哪个是她的回「号 {name} 编号」（比如「号 {name} 1」）｜都不是回「号 {name} 不对」"
+UNTIED_NICK = "聚水潭里叫「{nick}」"
+UNTIED_NO_NICK = "聚水潭里没写昵称"
 
 
 def _read_shape(token: str) -> bool:
@@ -347,9 +367,10 @@ def read_snippet(text, tokens: list) -> str:
 def read_found(items: list, found) -> list:
     """The candidates an answer of the reading names that stand (the model's word is never more than that):
     ``[(n, value, hint, nickname)]`` (``n`` the line's place in ``items``, the lines sent: ``[{"text", …}]``; ``hint``
-    dy / xhs / ""): ``whose`` hers; the value in that line as it is (a token of its own there), of an account's shape
-    (4–30 of letters, digits, 「_ . -」; digits alone 6–25), never a phone, a placeholder, a hat code, a waybill or an order
-    number (digits of a UID's length only as a 抖音 / unknown one); each once."""
+    dy / xhs / ""): ``whose`` hers; the value in that line as it is and one of the line's tokens the pre-filter takes
+    (``read_tokens``: next to an account word; review 2026-12-04 N1), of an account's shape (4–30 of letters, digits,
+    「_ . -」; digits alone 6–25), never a phone, a placeholder, a hat code, a waybill or an order number (digits of a
+    UID's length only as a 抖音 / unknown one); each once."""
     out, seen = [], set()
     for f in found if isinstance(found, list) else []:
         if not isinstance(f, dict) or f.get("whose") != "hers":
@@ -359,6 +380,8 @@ def read_found(items: list, found) -> list:
             continue
         text = str((items[n - 1] or {}).get("text") or "")
         if not re.search(r"(?<![A-Za-z0-9_.\-])" + re.escape(value) + r"(?![A-Za-z0-9_.\-])", text):
+            continue
+        if value not in read_tokens(text):
             continue
         hint = {"dy": "dy", "xhs": "xhs"}.get(str(f.get("platform") or ""), "")
         digits = re.fullmatch(r"[0-9]+", value) is not None
@@ -533,6 +556,7 @@ class AccountCard:
 
         rejected = set()
         facts = store.facts(pid)
+        ctx: dict = {}                                  # (``_others`` read once for this card: ``_taken``)
         for fact in facts:
             if fact["state"] == REJECTED:
                 rejected.add((PLATFORM_OF.get(fact["kind"]), str(fact["value"]).casefold()))
@@ -557,7 +581,7 @@ class AccountCard:
                 if not kind or not isinstance(kept, dict) or name in (stored.get("conflict") or {}):
                     continue
                 value = str(kept.get("no") or "")
-                if (PLATFORM_OF[kind], value.casefold()) in rejected or self._taken(pid, kind, value):
+                if (PLATFORM_OF[kind], value.casefold()) in rejected or self._taken(pid, kind, value, ctx):
                     continue
                 said = FROM_BOSS_RECORD + (ON_PICTURE if kept.get("source") == premise.PICTURE else "")
                 add(PLATFORM_OF[kind], value if kind != DY_UID else "", value if kind == DY_UID else "", 1, said,
@@ -588,8 +612,10 @@ class AccountCard:
                 continue
             detail = fact["detail"] or {}
             # (another active creator's number: never shown, a row checked before she got it neither; only the
-            # owner's own word stands: 「号 … N」, 「号 <名字> 抖音号 …」)
-            if level < 3 and (detail.get("shared") or self._taken(pid, fact["kind"], fact["value"])):
+            # owner's own word stands: 「号 … N」, 「号 <名字> 抖音号 …」; review 2026-12-04 N1: a number a model read
+            # that nothing ties to her neither, until the admin answers its question)
+            if level < 3 and (detail.get("shared") or detail.get("untied")
+                              or self._taken(pid, fact["kind"], fact["value"], ctx)):
                 continue
             if fact["kind"] == DY_UID:
                 add("dy", "", fact["value"], level, self._from(fact), fact["said_at"])
@@ -646,6 +672,14 @@ class AccountCard:
         state, source, detail = fact["state"], fact["source"], fact.get("detail") or {}
         if state == CONFIRMED:
             return FROM_OWNER
+        if detail.get("read") and source not in (JST, ADMIN):
+            # (review 2026-12-04 N1: a number a model read says so, with 聚水潭's nickname of it: a wrong creator is
+            # caught at a glance wherever the card's line is shown)
+            where = GROUP if str(fact.get("chat_id") or "").endswith("@chatroom") else PRIVATE
+            said = (CHAT_FROM.get((fact.get("who"), where)) or CHAT_FROM.get((fact.get("who"), GROUP))
+                    or CHAT_FROM[(HER, where)])
+            nick = " ".join(str(detail.get("nickname") or "").split())
+            return f"{said}、{READ_FROM}" + (f"，聚水潭里叫「{nick}」" if nick else "")
         if state == CHECKED:
             return FROM_JST if source == JST else FROM_FOUND
         if source == BOSS_DM:
@@ -712,15 +746,41 @@ class AccountCard:
             logger.exception("PRM: 资料卡: a number of party %s could not be rejected", party_id)
             return False
 
+    def unrefuse(self, party_id, account: dict) -> int:
+        """The admin gave this account himself and 聚水潭 found it (「做事」's 「任务 T 小红书 号码」; review 2026-12-04 L-a):
+        her rows of it he refused before (``rejected``) are his word now (``confirmed``, source admin).  How many rows.
+        Never raises."""
+        if not self.on or not isinstance(account, dict):
+            return 0
+        try:
+            pid, n = int(party_id), 0
+            platform = "xhs" if account.get("platform") == "XHS" else "dy"
+            pairs = [(XHS_NO if platform == "xhs" else DY_NO, str(account.get("account") or "").strip())]
+            if platform == "dy" and str(account.get("uid") or "").strip():
+                pairs.append((DY_UID, str(account["uid"]).strip()))
+            for kind, value in pairs:
+                row = self._service.store.fact(pid, kind, value) if value else None
+                if row is not None and row["state"] == REJECTED:
+                    self._service.store.update_fact(row["id"], state=CONFIRMED, source=ADMIN)
+                    n += 1
+            if n:
+                logger.info("PRM: 资料卡: party %d: %d number(s) refused before are the admin's own answer now", pid, n)
+            return n
+        except Exception:
+            logger.exception("PRM: 资料卡: a refusal of party %s could not be cleared", party_id)
+            return 0
+
     # ── whose a number is ─────────────────────────────────────────────────
 
     def _active(self, party_id) -> bool:
         party = self._service.store.party(int(party_id))
         return bool(party and party.get("active"))
 
-    def _taken(self, pid: int, kind: str, value) -> bool:
+    def _taken(self, pid: int, kind: str, value, ctx: Optional[dict] = None) -> bool:
         """Does another active creator have this number: her ``creator_links`` (a 号, or the UID of one), her rows
-        ``checked`` / ``confirmed``?"""
+        ``checked`` / ``confirmed``; review 2026-12-04 N1, as 找平台号's ``_taken``: her row of the 达人名单, her sample
+        orders the bot made; or did the admin say it is not THIS one's (找平台号's 「不是这个号 N」, ``no`` / ``no_uids``
+        of her deals)?  ``ctx``: one dict a caller passes for several numbers (``_others`` read once)."""
         store = self._service.store
         value = str(value or "").strip()
         if not value:
@@ -732,8 +792,97 @@ class AccountCard:
             links = [l for l in store.creator_links(account=value) if (l.get("platform") or "dy") == platform]
         if any(int(l["party_id"]) != int(pid) and self._active(l["party_id"]) for l in links):
             return True
-        return any(int(f["party_id"]) != int(pid) and self._active(f["party_id"])
-                   for f in store.facts(kind=kind, value=value, states=(CHECKED, CONFIRMED)))
+        if any(int(f["party_id"]) != int(pid) and self._active(f["party_id"])
+               for f in store.facts(kind=kind, value=value, states=(CHECKED, CONFIRMED))):
+            return True
+        ctx = {} if ctx is None else ctx
+        if "others" not in ctx:
+            ctx["others"] = self._others(int(pid))
+        others = ctx["others"]
+        key = value.casefold()
+        if kind == DY_UID:
+            return key in others["uids"] or key in others["refused_uids"]
+        label = "XHS" if platform == "xhs" else "DY"
+        return (platform, key) in others["nos"] or f"{label}:{key}".casefold() in others["refused_keys"]
+
+    def _others(self, pid: int) -> dict:
+        """What other active creators have and what the admin refused for her (``_taken``): ``{"nos": {(platform, 号)},
+        "uids": {UID}, "refused_keys": {"XHS:<号>"}, "refused_uids": {UID}}``, case folded.  The 达人名单's rows of
+        another wxid, the accounts on the sample orders the bot made for another creator, 找平台号's refusals of her deals
+        (read from its kept state: no lock of its taken here; nothing while it is off)."""
+        store, svc = self._service.store, self._service
+        out = {"nos": set(), "uids": set(), "refused_keys": set(), "refused_uids": set()}
+        party = store.party(int(pid)) or {}
+        rows: list = []
+        directory = getattr(svc, "creator_directory", None)
+        if directory is not None:
+            try:
+                rows = list(directory() or [])
+            except Exception:
+                logger.exception("PRM: 资料卡: the creator list could not be read")
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("wxid") or "") == str(party.get("wxid") or ""):
+                continue
+            other = store.party_by_wxid(str(row.get("wxid") or ""))
+            if other is None or int(other["id"]) == int(pid) or not other.get("active"):
+                continue
+            where = str(row.get("platform") or "").strip().lower()
+            if where in ("dy", "xhs") and str(row.get("platform_no") or "").strip():
+                out["nos"].add((where, str(row["platform_no"]).strip().casefold()))
+            if where == "dy" and str(row.get("platform_uid") or "").strip():
+                out["uids"].add(str(row["platform_uid"]).strip().casefold())
+        for order in store.sample_orders():
+            if int(order["party_id"]) == int(pid) or not self._active(order["party_id"]):
+                continue
+            packet = store.packet(int(order["packet_id"])) if order.get("packet_id") else None
+            data = (packet or {}).get("platform") or {}
+            action, created = data.get("action") or {}, (data.get("execution") or {}).get("created") or {}
+            where = str(action.get("creator_platform") or "")
+            for no in (created.get("creator_account"), action.get("creator_account")):
+                if where in ("dy", "xhs") and str(no or "").strip():
+                    out["nos"].add((where, str(no).strip().casefold()))
+            for uid in (created.get("creator_uid"), action.get("creator_uid")):
+                if where == "dy" and str(uid or "").strip():
+                    out["uids"].add(str(uid).strip().casefold())
+        finder = getattr(svc, "account_find", None)
+        if finder is not None and getattr(finder, "on", False):
+            for deal in store.party_deals(int(pid)):
+                refused = account_find.refused_in(store, deal["id"])
+                out["refused_keys"] |= {str(k).casefold() for k in refused.get("keys") or []}
+                out["refused_uids"] |= {str(u).casefold() for u in refused.get("uids") or []}
+        return out
+
+    def her_names(self, pid: int) -> set:
+        """The names she goes by (review 2026-12-04 N1: what ties a number a model read to her) as
+        ``platforms.find_key``s (``her_name_list``)."""
+        return {platforms.find_key(n) for n in self.her_name_list(pid)} - {""}
+
+    def her_name_list(self, pid: int) -> list:
+        """The names she goes by, usable ones only (``account_find.usable_name``: never a generic word), each once: her
+        称呼, the names her deals' groups give her (``BossGroups.title_names``: as written too), her name as a member
+        there, the names of her own profile links and of a boss's ``sure`` one (找平台号's kept state), the nicknames of
+        her linked accounts and of the rows the admin confirmed.  「做事」 hands them to the worker (``meta.her_names``)."""
+        store, svc = self._service.store, self._service
+        party = store.party(int(pid)) or {}
+        wxid = str(party.get("wxid") or "")
+        names = [party.get("name")]
+        for deal in store.party_deals(int(pid)):
+            try:
+                names += list(svc.boss_groups.title_names(deal["id"]))
+                for row in store.boss_groups(deal_id=int(deal["id"])):
+                    names += [m.get("name") for m in row.get("members") or []
+                              if isinstance(m, dict) and wxid and str(m.get("wxid") or "") == wxid]
+            except Exception:
+                logger.exception("PRM: 资料卡: the names of deal %s could not be read", deal.get("id"))
+            names += account_find.own_names_in(store, deal["id"])
+        names += [link.get("nickname") for link in store.creator_links(int(pid))]
+        names += [(f["detail"] or {}).get("nickname") for f in store.facts(int(pid), states=(CONFIRMED,))]
+        out: list = []
+        for name in names:
+            usable = account_find.usable_name(name)
+            if usable and platforms.find_key(usable) not in {platforms.find_key(o) for o in out}:
+                out.append(usable)
+        return out
 
     def _noisy(self, value: str) -> bool:
         """Is ``value`` a waybill or an order number the bot keeps (``store.order_numbers``; read again a minute on)?"""
@@ -777,6 +926,15 @@ class AccountCard:
                               detail={**kept, **detail})
             return "better"
         if state == HEARD and row["state"] == HEARD:
+            if old.get("untied") and not detail.get("read"):
+                # (review 2026-12-04 N1: a number a model read and nothing tied to her, now said in a way the fixed
+                # patterns read: a number heard as any other; its check in 聚水潭 stands: one creator, checked)
+                taken = self._taken(pid, kind, value)
+                done = old.get("found") == 1 and bool(old.get("checked_at")) and not taken
+                store.update_fact(row["id"], state=CHECKED if done else HEARD, source=source, who=who,
+                                  chat_id=chat_id, said_at=said_at,
+                                  detail={**kept, **detail, **({"shared": True} if taken else {})})
+                return "better"
             if old.get("picture") and not detail.get("picture"):
                 store.update_fact(row["id"], source=source, who=who, chat_id=chat_id, said_at=said_at,
                                   detail={**kept, **detail})
@@ -873,10 +1031,9 @@ class AccountCard:
         if not tokens:
             return False
         key = self._read_key(pid, text)
-        mask = getattr(self._service, "_mask", None)
         snippet = read_snippet(text, tokens)
         try:
-            snippet = mask(pid, snippet, now) if callable(mask) else snippet
+            snippet = self._scrub(pid, snippet, now)
         except Exception:
             logger.exception("PRM: 资料卡: a line of party %d could not be masked; not read", pid)
             return False
@@ -896,6 +1053,54 @@ class AccountCard:
                     len(tokens))
         return True
 
+    def _scrub(self, pid: int, text: str, now: float) -> str:
+        """A line as a reading sends it (review 2026-12-04 L-c: as 「做事」's other DeepSeek requests mask theirs): her
+        phones and ID numbers as her placeholders (PrmService ``_mask``), a labelled WeChat id masked
+        (``contact.mask_contacts``), the bosses' names as PRM_BOSS_CALL (``BossGroups.hide``), our own people's
+        (PRM_GROUP_OURS) as 「我们」.  Her names stay: they are what ties a number to her (``her_names``)."""
+        mask = getattr(self._service, "_mask", None)
+        text = mask(pid, text, now) if callable(mask) else str(text or "")
+        text = contact.mask_contacts(text)
+        groups = getattr(self._service, "boss_groups", None)
+        hide = getattr(groups, "hide", None)
+        if callable(hide):
+            text = hide(text)
+        ours = sorted({" ".join(str(n or "").split()) for n in getattr(groups, "_ours_names", None) or ()}
+                      - {""}, key=len, reverse=True)
+        for name in ours:
+            if len(name) >= 2:
+                text = re.sub(r"\s*".join(re.escape(ch) for ch in name if not ch.isspace()), US, text,
+                              flags=re.IGNORECASE)
+        return text
+
+    def _cut_read(self, job_id) -> None:
+        """A reading's relay job once it is handled (or cancelled, failed, its creator cleaned up; review 2026-12-04
+        L-c): its meta and result keep counts only, never her lines nor the numbers found (the relay's shared chat
+        READ_CHAT, which the 8.2 clean-up never reaches).  Never raises."""
+        try:
+            store = self._service._relay.store
+            job = store.get(int(job_id)) or {}
+            try:
+                meta = json.loads(job.get("meta") or "{}") if isinstance(job.get("meta"), str) else (job.get("meta") or {})
+            except ValueError:
+                meta = {}
+            meta = meta if isinstance(meta, dict) else {}
+            op = READ_OP if meta.get("op") != OP else OP            # (a look-up of a purged creator's too, L-d)
+            key = "lines" if op == READ_OP else "searches"
+            if "summary" not in meta:
+                store.replace_meta(int(job_id), {"op": op, "summary": {
+                    key: len(meta[key]) if isinstance(meta.get(key), list) else 0}})
+            if str(job.get("result_text") or "").strip() and '"summary"' not in str(job.get("result_text"))[:40]:
+                try:
+                    answer = json.loads(job.get("result_text") or "")
+                except ValueError:
+                    answer = None
+                found = answer.get("found") if isinstance(answer, dict) and isinstance(answer.get("found"), list) else []
+                store.replace_result(int(job_id), json.dumps({"op": op, "summary": {
+                    "ok": isinstance(answer, dict) and answer.get("ok") is True, "found": len(found)}}))
+        except Exception:
+            logger.exception("PRM: 资料卡: what reading job #%s held could not be cut to a summary", job_id)
+
     def _read(self, now: float) -> None:
         """One reading when due (READ_OP, the worker's small model, no creator in the job): a job nobody answered in
         WAIT_SEC cancelled (its lines asked again); none while one is in flight, during a pause, after READ_HOUR_MAX in
@@ -907,6 +1112,7 @@ class AccountCard:
                 if now - float(job.get("at") or now) < WAIT_SEC:
                     return
                 self._service._relay.store.cancel(int(job["id"]), now)
+                self._cut_read(job["id"])              # (cancelled while queued: no answer will come, L-c)
                 state["read_job"] = None
                 self._read_again(state, job, now)
                 self._save()
@@ -958,14 +1164,26 @@ class AccountCard:
         「达人编号」 complaint), one whose small model is off or unusable, a failure: its lines later, every reading paused
         PAUSE_SEC, nothing else (the card as before).  Else each candidate that stands (``read_found``) waits apart like a
         bare token, with its platform's hint and the nickname next to it, for its check in 聚水潭 (``_look``).  An
-        earlier job's late answer counts for nothing."""
-        if job["status"] in ("pending", "running") or not self.on:
+        earlier job's late answer counts for nothing.  Whatever it was, the job keeps counts only afterwards
+        (``_cut_read``, review 2026-12-04 L-c)."""
+        if job["status"] in ("pending", "running"):
+            return True
+        try:
+            return self._on_read(job)
+        finally:
+            self._cut_read(job["id"])
+
+    def _on_read(self, job: dict) -> bool:
+        if not self.on:
             return True
         now = self._clock()
         with self._lock:
             state = self._load()
             mine = state.get("read_job")
-            if not mine or int(mine.get("id") or 0) != int(job["id"]):
+            if not mine or int(mine.get("id") or 0) != int(job["id"]) or mine.get("purged"):
+                if mine and int(mine.get("id") or 0) == int(job["id"]):
+                    state["read_job"] = None             # (her deal was cleaned up meanwhile: nothing of it, L-d)
+                    self._save()
                 return True
             state["read_job"] = None
             answer = None
@@ -989,7 +1207,10 @@ class AccountCard:
         pid = int(mine["party"])
         for n, value, hint, nick in found:
             item = items[n - 1]
-            detail = {**(item.get("detail") or {}), "read": True, **({"said_nick": nick} if nick else {})}
+            # (``line``: the line it was read in; review 2026-12-04 N1: the numbers of one line of hers ride along with
+            # one of them tied to her, ``_ride``)
+            detail = {**(item.get("detail") or {}), "read": True, **({"said_nick": nick} if nick else {}),
+                      **({"line": str(item["key"])} if item.get("key") else {})}
             self._keep_bare(pid, value, {"said_at": float(item.get("said_at") or now), "source": item.get("source"),
                                          "who": item.get("who"), "chat": str(item.get("chat") or ""), "detail": detail,
                                          "hint": hint, "read": now})
@@ -1370,7 +1591,9 @@ class AccountCard:
             detail = fact["detail"] or {}
             if fact["state"] == CONFIRMED and (fact["source"] != ADMIN or detail.get("checked_at")):
                 continue
-            if detail.get("shared") or not self._active(fact["party_id"]):
+            # (review 2026-12-04 N1: a number a model read and nothing ties to her waits for the admin, never checked
+            # again into a row of hers)
+            if detail.get("shared") or detail.get("untied") or detail.get("read") or not self._active(fact["party_id"]):
                 continue
             platform, by = SEARCH_OF[fact["kind"]]
             key = self._key(platform, by, fact["value"])
@@ -1445,30 +1668,36 @@ class AccountCard:
             if not mine or int(mine.get("id") or 0) != int(job["id"]):
                 return True
             state["job"] = None
+            purged = bool(mine.get("purged"))          # (her deal was cleaned up meanwhile: nothing of it, L-d)
             result, verdict = account_find.read_find(job, mine["searches"])
             stops = [s["stopped"]["verdict"] for s in (result or {}).get("searches") or [] if s.get("stopped")]
+            candidates: list = []
             if result is None or stops:
                 verdict = verdict or next((v for v in stops if v in platforms.FIND_HALTS), stops[0])
                 for key in mine.get("keys") or []:
                     state["retry"][key] = now + PAUSE_SEC
                 if verdict in platforms.FIND_HALTS or verdict == "old_worker":
                     state["pause"] = now + PAUSE_SEC
-                self._save()
                 logger.warning("PRM: 资料卡: look-up job #%d stopped (%s); again in %d s", job["id"], verdict, PAUSE_SEC)
-                return True
-            for key in mine.get("keys") or []:
-                state["looked"][key] = now
-            candidates = []
-            for s in result["searches"]:
-                for c in s["candidates"]:
-                    if all(not (x["platform"] == c["platform"] and x["account"].casefold() == c["account"].casefold())
-                           for x in candidates):
-                        candidates.append(c)
-            if mine.get("bare"):
-                state["bare"][str(mine["party"])] = [
-                    b for b in state["bare"].get(str(mine["party"])) or []
-                    if str((b or {}).get("value") or "").casefold() != str(mine["bare"]).casefold()]
+            else:
+                for key in mine.get("keys") or []:
+                    state["looked"][key] = now
+                for s in result["searches"]:
+                    for c in s["candidates"]:
+                        if all(not (x["platform"] == c["platform"] and x["account"].casefold() == c["account"].casefold())
+                               for x in candidates):
+                            candidates.append(c)
+                if mine.get("bare") and not purged:
+                    state["bare"][str(mine["party"])] = [
+                        b for b in state["bare"].get(str(mine["party"])) or []
+                        if str((b or {}).get("value") or "").casefold() != str(mine["bare"]).casefold()]
             self._save()
+        if purged:
+            self._cut_read(job["id"])
+            logger.info("PRM: 资料卡: job #%d answered after its creator was cleaned up; nothing kept", job["id"])
+            return True
+        if result is None or stops:
+            return True
         said = self._found(mine, candidates, now)
         logger.info("PRM: 资料卡: job #%d: %d match(es) in 聚水潭%s", job["id"], len(candidates), said)
         return True
@@ -1494,13 +1723,28 @@ class AccountCard:
             said = {"source": str(entry.get("source") or PRIVATE), "who": str(entry.get("who") or HER),
                     "chat_id": str(entry.get("chat") or ""), "said_at": float(entry.get("said_at") or now)}
             base = {**(entry.get("detail") or {}), "checked_at": now, "found": 1, **({"nickname": nick} if nick else {})}
+            state, how = CHECKED, ""
+            if entry.get("read"):
+                # (review 2026-12-04 N1: the model's 「hers」 is no proof: tied to her by 聚水潭's nickname, or riding
+                # with a number of the same line of hers that is; else heard, hidden, the admin asked once)
+                how = self._tie(pid, nick, base, said["who"], str(one.get("uid") or ""))
+                if how in ("name", "line"):
+                    base["tie"] = how
+                else:
+                    state = HEARD
+                    base.update(untied=True, **({"same": True} if how == "same" else {}))
             if by_uid:
-                self._note(pid, DY_UID, bare, state=CHECKED, detail=base, now=now, **said)
-                self._note(pid, DY_NO, str(one["account"]), state=CHECKED, detail={**base, "uid": bare}, now=now, **said)
-                return "; a number read is a dy_uid"
-            detail = {**base, **({"uid": one["uid"]} if one.get("uid") else {})}
-            self._note(pid, kind, bare, state=CHECKED, detail=detail, now=now, **said)
-            return f"; a {'number read' if entry.get('read') else 'bare number'} is a {kind}"
+                self._note(pid, DY_UID, bare, state=state, detail=base, now=now, **said)
+                self._note(pid, DY_NO, str(one["account"]), state=state, detail={**base, "uid": bare}, now=now, **said)
+            else:
+                detail = {**base, **({"uid": one["uid"]} if one.get("uid") else {})}
+                self._note(pid, kind, bare, state=state, detail=detail, now=now, **said)
+            if how == "name" and base.get("line"):
+                self._ride(pid, str(base["line"]), now)
+            what = DY_UID if by_uid else kind
+            if entry.get("read"):
+                return f"; a number read is a {what} ({'tied: ' + how if state == CHECKED else 'not tied to her: asked'})"
+            return f"; a bare number is a {kind}"
         fact = next((f for f in store.facts(int(mine["party"])) if int(f["id"]) == int(mine["fact"])), None)
         if fact is None or fact["state"] == REJECTED:
             return ""
@@ -1525,6 +1769,120 @@ class AccountCard:
                                **({"chat_name": detail["chat_name"]} if detail.get("chat_name") else {})}, now=now)
         return f"; {fact['kind']} {tail(fact['value'])} {state}"
 
+    def _tie(self, pid: int, nick: str, detail: dict, who: str, uid: str = "") -> str:
+        """Whether a number a model read is hers (review 2026-12-04 N1): "name" (聚水潭's nickname of it is the one
+        written next to it, ``said_nick``, and one of her names: ``her_names``, or its UID is the user id of her own
+        profile link or of a boss's ``sure`` one: 找平台号's kept ids), "line" (the nickname matches what was
+        written, the line is hers or her side's and another number of that very line is tied by her name: a line that
+        lists her accounts, 「口令绑定2个号：昵称甲(id：…)、昵称乙(id：…)」), "same" (the nickname matches, nothing ties it to
+        her yet), "other" (it does not even match what was written next to it)."""
+        said = str(detail.get("said_nick") or "")
+        key = platforms.find_key(nick)
+        if not key or not said or key != platforms.find_key(said):
+            return "other"
+        if key in self.her_names(pid):
+            return "name"
+        ids = set()
+        for deal in self._service.store.party_deals(int(pid)) if uid else ():
+            ids |= account_find.own_ids_in(self._service.store, deal["id"])
+        if uid and uid.lower() in ids:
+            return "name"
+        line = str(detail.get("line") or "")
+        if line and who in (HER, SIDE) and any(
+                str((f["detail"] or {}).get("line") or "") == line and (f["detail"] or {}).get("tie") == "name"
+                for f in self._service.store.facts(int(pid), states=(CHECKED, CONFIRMED))):
+            return "line"
+        return "same"
+
+    def _ride(self, pid: int, line: str, now: float) -> int:
+        """A number of a line of hers (her side's) got tied to her by her name: the others of that line whose 聚水潭
+        nickname matched what was written next to them, waiting untied, are hers too (``checked``, ``tie`` "line";
+        never another creator's).  How many."""
+        store, n = self._service.store, 0
+        for fact in store.facts(int(pid), states=(HEARD,)):
+            detail = fact["detail"] or {}
+            if (str(detail.get("line") or "") != line or not detail.get("untied") or not detail.get("same")
+                    or fact["who"] not in (HER, SIDE) or detail.get("shared")):
+                continue
+            kept = {k: v for k, v in detail.items() if k not in ("untied", "same")}
+            if self._taken(int(pid), fact["kind"], fact["value"]):
+                store.update_fact(fact["id"], detail={**kept, "untied": True, "shared": True})
+                continue
+            store.update_fact(fact["id"], state=CHECKED, detail={**kept, "tie": "line", "checked_at": now})
+            n += 1
+        if n:
+            logger.info("PRM: 资料卡: party %d: %d more number(s) of the same line of hers are hers too", pid, n)
+        return n
+
+    # ── a number a model read that nothing ties to her: ask the owner once (review 2026-12-04 N1) ─────────────────
+
+    def _untied_due(self, state: dict, now: float) -> Optional[tuple]:
+        """(under ``_lock``) The creator whose numbers a model read wait untied and are all settled (no other number of
+        their lines still waiting for its look-up, or ASK_WAIT_SEC after the newest), none of them asked about, no
+        question of hers open: ``(pid, facts, key)``, the facts of her question (the newest ASK_MAX; a 抖音 UID's own row
+        when its 号's row is among them: one number), or None."""
+        store = self._service.store
+        by_party: dict = {}
+        for fact in store.facts(states=(HEARD,)):
+            detail = fact["detail"] or {}
+            if detail.get("untied") and not detail.get("shared") and fact["kind"] in KINDS:
+                by_party.setdefault(int(fact["party_id"]), []).append(fact)
+        for pid, facts in sorted(by_party.items()):
+            if not self._active(pid):
+                continue
+            open_ask = state["ask"].get(str(pid))
+            if open_ask and now - float(open_ask.get("at") or 0) < ASK_REPLACE_SEC:
+                continue
+            facts = [f for f in facts if not self._taken(pid, f["kind"], f["value"])]
+            paired = {str((f["detail"] or {}).get("uid") or "") for f in facts if f["kind"] == DY_NO}
+            facts = [f for f in facts if not (f["kind"] == DY_UID and str(f["value"]) in paired)]
+            if not facts:
+                continue
+            lines = {str((f["detail"] or {}).get("line") or "") for f in facts} - {""}
+            job = state.get("job") or {}
+            waiting = any(isinstance(b, dict) and b.get("read")
+                          and str((b.get("detail") or {}).get("line") or "") in lines
+                          for b in state["bare"].get(str(pid)) or [])
+            waiting = waiting or (bool(job.get("bare")) and int(job.get("party") or 0) == pid and str(
+                ((job.get("entry") or {}).get("detail") or {}).get("line") or "") in lines)
+            newest = max(float(f["noted_at"]) for f in facts)
+            if waiting and now - newest < ASK_WAIT_SEC:
+                continue
+            facts = sorted(facts, key=lambda f: float(f["said_at"]))[-ASK_MAX:]
+            key = f"{pid}:untied:" + hashlib.sha256(
+                "|".join(sorted(f"{f['kind']}:{str(f['value']).casefold()}" for f in facts)).encode("utf-8")
+            ).hexdigest()[:16]
+            if key in state["asked"]:
+                continue
+            return pid, facts, key
+        return None
+
+    def _untied_text(self, party: dict, facts: list) -> str:
+        """The question (fixed wording, UNTIED_*): her name, each number by its last characters with who said it and
+        聚水潭's nickname of it, how to answer (「号 名字 1」 / 「号 名字 不对」)."""
+        name = self._name(party)
+        deal = self._service.store.deal_of(party["id"], self._clock())
+
+        def nick_of(fact: dict) -> str:
+            nick = " ".join(str((fact["detail"] or {}).get("nickname") or "").split())
+            shown = self._service.wechat_review.shown(nick, party, deal["id"]) if nick else ""
+            return UNTIED_NICK.format(nick=shown) if shown else UNTIED_NO_NICK
+
+        def said_of(fact: dict) -> str:
+            return READ_WHO.get(fact["who"], "她")
+
+        if len(facts) == 1:
+            f = facts[0]
+            return "\n".join([UNTIED_ONE.format(who=name, said=said_of(f), label=KIND_LABELS[f["kind"]],
+                                                tail=tail(f["value"]), nick=nick_of(f)),
+                              UNTIED_ANSWER_ONE.format(name=name)])
+        rows = [UNTIED_HEAD.format(who=name)]
+        for n, f in enumerate(facts, 1):
+            rows.append(UNTIED_POINT.format(n=n, said=said_of(f), label=KIND_LABELS[f["kind"]], tail=tail(f["value"]),
+                                            nick=nick_of(f)))
+        rows.append(UNTIED_ANSWER_MANY.format(name=name))
+        return "\n".join(rows)
+
     # ── a conflict: ask the owner once ────────────────────────────────────
 
     def _ask_round(self, now: float) -> None:
@@ -1541,13 +1899,29 @@ class AccountCard:
             return
         heard: dict = {}
         for fact in svc.store.facts(states=(HEARD,)):
-            if (fact["detail"] or {}).get("shared"):
-                continue
+            if (fact["detail"] or {}).get("shared") or (fact["detail"] or {}).get("untied"):
+                continue                               # (an untied number a model read has a question of its own)
             heard.setdefault((int(fact["party_id"]), fact["kind"]), []).append(fact)
         asking = None
         with self._lock:
             state = self._load()
-            for (pid, kind), facts in sorted(heard.items()):
+            untied = self._untied_due(state, now)
+            if untied is not None:                     # (review 2026-12-04 N1: before any conflict, one at a time)
+                pid, facts, key = untied
+                text = self._untied_text(svc.store.party(pid), facts)
+                paired = {f["kind"] + ":" + str(f["value"]): [
+                    [o["kind"], str(o["value"])] for o in svc.store.facts(pid, kind=DY_UID, states=(HEARD,))
+                    if f["kind"] == DY_NO and str(o["value"]) == str((f["detail"] or {}).get("uid") or "")
+                    and (o["detail"] or {}).get("untied")] for f in facts}
+                state["asked"] = [*state["asked"], key][-ASKED_KEPT:]
+                state["ask"][str(pid)] = {"kind": facts[0]["kind"], "values": [str(f["value"]) for f in facts],
+                                          "kinds": [f["kind"] for f in facts], "untied": True, "at": now,
+                                          "also": [paired[f["kind"] + ":" + str(f["value"])] for f in facts]}
+                self._save()
+                logger.info("PRM: 资料卡: party %d: %d number(s) a model read are not tied to her (%s); the admin is "
+                            "asked once", pid, len(facts), ", ".join(tail(f["value"]) for f in facts))
+                asking = (f"account_card:{pid}:untied", text)
+            for (pid, kind), facts in sorted(heard.items()) if asking is None else ():
                 if len({str(f["value"]).casefold() for f in facts}) < 2 or not self._active(pid):
                     continue
                 open_ask = state["ask"].get(str(pid))
@@ -1744,6 +2118,8 @@ class AccountCard:
         label = _spaced(KIND_LABELS.get(kind, "平台号"))
         if n is not None and not 1 <= n <= len(values):
             return f"没有第 {n} 个：回「号 {who} 1」到「号 {who} {len(values)}」，都不对回「号 {who} 不对」"
+        if asked.get("untied"):
+            return self._untied_pick(party, asked, n)
         now = self._clock()
         for i, value in enumerate(values, 1):
             row = store.fact(int(party["id"]), kind, value)
@@ -1761,6 +2137,34 @@ class AccountCard:
             return f"好的，{who}的这 {len(values)} 个{label.rstrip()}都不用了，以后也不再记"
         return f"好的，{who}的{label}用第 {n} 个：{tail(values[n - 1])}，另外的不用了"
 
+    def _untied_pick(self, party: dict, asked: dict, n: Optional[int]) -> str:
+        """「号 <名字> N」 / 「号 <名字> 不对」 to a question about numbers a model read (review 2026-12-04 N1): that one is
+        hers (``confirmed``; its UID's own row with it), the others stay as they are (hidden, never asked again); or none
+        is (all ``rejected``: 「做事」 never takes them either, ``tasks._refused``)."""
+        store = self._service.store
+        who = self._name(party)
+        values = [str(v) for v in asked.get("values") or []]
+        kinds = [str(k) for k in asked.get("kinds") or []] or [asked["kind"]] * len(values)
+        also = asked.get("also") or [[] for _ in values]
+        for i, (kind, value) in enumerate(zip(kinds, values), 1):
+            if n is not None and n != i:
+                continue
+            for k, v in [[kind, value], *(also[i - 1] if i - 1 < len(also) else [])]:
+                row = store.fact(int(party["id"]), k, v)
+                if row is None:
+                    continue
+                kept = {key: val for key, val in (row["detail"] or {}).items() if key not in ("untied", "same")}
+                store.update_fact(row["id"], state=CONFIRMED if n else REJECTED, detail=kept)
+        state = self._load()
+        state["ask"].pop(str(party["id"]), None)
+        self._save()
+        logger.info("PRM: 资料卡: party %d: the admin %s", party["id"],
+                    f"says {tail(values[n - 1])} (read by a model) is hers" if n else
+                    f"says the {len(values)} number(s) read by a model are not hers")
+        if n is None:
+            return f"好的，这 {len(values)} 个号不是{who}的，以后也不再记"
+        return f"好的，{tail(values[n - 1])} 记成{who}的{KIND_LABELS.get(kinds[n - 1], '平台号')}（你确认的）"
+
     # ── clean-up, status ──────────────────────────────────────────────────
 
     def purge(self, deal: dict) -> int:
@@ -1768,6 +2172,7 @@ class AccountCard:
         still to read back).  Whatever the switch says.  Returns how many rows went."""
         pid = int(deal["party_id"])
         dropped = self._service.store.delete_facts(pid)
+        cut: list = []
         if self._service.store.meta_value(STATE):
             with self._lock:
                 state = self._load()
@@ -1778,8 +2183,20 @@ class AccountCard:
                 state["read_day"].pop(str(pid), None)
                 job = state.get("read_job") or {}
                 if job and int(job.get("party") or 0) == pid:
-                    state["read_job"] = {**job, "items": []}
+                    state["read_job"] = {**job, "items": [], "purged": True}
+                    cut.append(int(job["id"]))
+                # (review 2026-12-04 L-d: a look-up of hers in flight writes nothing when it answers)
+                look = state.get("job") or {}
+                if look and int(look.get("party") or 0) == pid:
+                    state["job"] = {**look, "purged": True, "entry": {}, "bare": ""}
+                    cut.append(int(look["id"]))
                 self._save()
+        for job_id in cut:                             # (her lines and numbers out of the relay's shared chats)
+            try:
+                self._service._relay.store.cancel(job_id, self._clock())
+            except Exception:
+                logger.exception("PRM: 资料卡: job #%d could not be cancelled at the clean-up", job_id)
+            self._cut_read(job_id)
         if dropped:
             logger.info("PRM: 资料卡: deal %d cleaned up: %d number(s) of her card deleted", deal["id"], dropped)
         return dropped

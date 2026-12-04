@@ -166,3 +166,20 @@ def test_the_as_written_name_goes_first_in_a_tasks_names_whatever_account_find_s
     assert b.prm.tasks._names(deal(b), party)[:2] == [NICK, NICK.replace(".", " ")]
     assert b.prm.tasks._boss_links(deal(b)["id"]) == [] and b.prm.tasks._refused(deal(b)["id"]) == {}
     assert json.dumps(entry(b)) == "{}"
+
+
+def test_review_m2a_a_group_name_of_two_creators_proves_neither_by_itself(clock, tmp_path, made):
+    """「<牌子>✖️mumu.qq&lily.w」 (review 2026-12-04 M2a): the group's name writes two creators' nicknames; the boss's card
+    of 「lily.w」 in it is no proof of HER account (the deal is the group's): never recorded by itself; asked once, its
+    account first, in the boss's wording."""
+    b = bot(clock, tmp_path, made)
+    title = f"{BRAND}✖️{NICK}&lily.w"
+    assert boss_makes(b, title=title, first=lambda b, ts: card_msg(b, ts, title="@lily.w的个人主页")) == 1
+    [name] = entry(b)["names"]
+    assert not name.get("sure") and name.get("named") is True
+    tick(b)
+    answer(b, {"XHS": [frow(XHS_NO, "lily.w", uid=LINK_ID)]})
+    tick(b)
+    assert her_links(b) == [] and all("自己记到合作单上" not in t for t in told(b))
+    [question] = [t for t in told(b) if "老板在群里发的主页「lily.w」" in t]
+    assert "是她的号就回「是这个号 1」" in question
