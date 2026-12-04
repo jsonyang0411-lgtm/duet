@@ -21,14 +21,16 @@ chore given up, and a log line per step with shapes only (never a name, never a 
      (``present``, up to FILE_WAIT_SEC); the viewer closed.
    - ``open_picture``: the chat opened and read back the same way; ``present`` waited for; then the picture's bubble
      found by what it shows: the message's own thumbnail (``thumb``: the backend's file of THAT message, a thumbnail
-     allowed) compared with every block of the conversation pane (``find_picture``: a block of the pane's colour-change
-     of about the thumbnail's shape whose picture is the thumbnail's, clearly better than any other); no thumbnail, no
-     such block, two alike: nothing clicked.  A block cut off by the pane's top or bottom edge is compared as the part
-     of the thumbnail it shows (``match_picture``); the best one cut off, or none like it: the conversation scrolled a
-     little (PICTURE_NOTCHES, PICTURE_SCROLLS_MAX times at most: up for one cut at the top or none seen, down for one cut
-     at the bottom) and read again; only a whole block is clicked; the conversation scrolled back down to its newest
-     messages at the end (``_leftovers``; real PC 2026-12-04: the picture's upper 37 % above the pane).  The block clicked once; the window that opens (a new window of WeChat's,
-     not titled like a chat, big enough: the viewer of the picture just proven) waited for, the file waited for, the
+     allowed) looked for in the conversation pane (``match_picture``: at every size, the places compared exactly, a
+     place of its own with the pane's colour around it, clearly better than any other); no thumbnail, no such place,
+     two alike: nothing clicked.  The thumbnail's part looked for at the pane's top / bottom edge too; the best place
+     cut off (or touching the edge), or none like it: the conversation scrolled a little (PICTURE_NOTCHES,
+     PICTURE_SCROLLS_MAX times at most: up for one cut at the top or none seen, down for one cut at the bottom) and
+     read again; only a whole place is clicked; the conversation scrolled back down to its newest messages at the end
+     (``_leftovers``, WeChat brought in front again for it: ``_front_again``; not done: said in the result).  Real
+     PC 2026-12-04: the picture's upper 37 % above the pane; then whole, but a phone screenshot's white bottom ran into
+     the background and the scroll bar joined every message: cutting the pane into blocks never found it.  The place
+     clicked once; the window that opens (a new window of WeChat's,
      viewer closed (none opened: Esc, nothing more).
 
 2. Naming a group (PRM_GROUP_AUTO_NAME, src/prm/group_auto_name.py).  The shop owner, 2026-12-03: 「这个取名能不能自动
@@ -132,17 +134,29 @@ NAME_REFUSED = ("仅群主", "只有群主", "群主或管理员", "群主、管
                 "无法修改", "不支持修改")
 PANEL_MEMBERS_MIN = 2              # the panel shows at least this many of the group's members' names (fewer members: all)
 NAME_MAX_CHARS = 30
-# find_picture: the conversation pane's blocks against the message's own thumbnail
+# match_picture: the conversation pane's places against the message's own thumbnail
 MATCH_SIZE = 24                    # both compared at this many pixels a side, grey
-MATCH_MAX = 22.0                   # mean difference (0-255) a block may have from the thumbnail at most
-MATCH_MARGIN = 6.0                 # the best block is clearly better than the next: by this much
-ASPECT_SLACK = 0.20                # a block's width / height within this of the thumbnail's
-BLOCK_MIN_PX = 24                  # a block at least this wide and high (an icon, a letter is no picture)
-BACKGROUND_TOLERANCE = 12          # a pixel this close to the pane's colour is background
-SCAN_STEP = 2                      # the pane is looked at every this many pixels
-PICTURE_DETAIL_BLOCKS = 5          # a picture not found: the log names this many of the pane's largest blocks
-EDGE_PX = 2                        # a block this close to the pane's top / bottom is cut off by it (match_picture)
-CLIP_MIN_RATIO = 0.25              # a cut-off block showing less of the picture's height than this is not compared
+MATCH_MAX = 22.0                   # mean difference (0-255) a place may have from the thumbnail at most
+MATCH_MARGIN = 6.0                 # the best place is clearly better than the next: by this much
+PICTURE_DETAIL_PLACES = 4          # a picture not found: the log names this many of the best places looked at
+EDGE_PX = 2                        # a place this close to the pane's top / bottom is cut off by it (match_picture)
+PART_MIN_SPREAD = 12               # a thumbnail (or the part of it looked for) showing less than this is not looked for
+FIND_CHECKED = 60                  # the coarse places compared exactly, the best first
+CLIP_RATIOS = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)   # how much of a picture cut off by an edge is looked for
+FIND_WIDTH = 240                   # the pane is searched at this many pixels wide first (coarse), the thumbnail with it
+FIND_GRID = 8                      # … the thumbnail sampled on this many points a side there (C-level image sums only)
+FIND_STEP = 1.08                   # … at sizes this far apart (the picture's width on the screen is not known)
+FIND_MIN_SIDE = 6                  # … its shorter side at least this many coarse pixels
+FIND_MAX_WIDTH = 0.6               # … its width at most this much of the pane's, its height at most the pane's
+FIND_KEEP = 2                      # … the best places of each size kept for the exact comparison
+RING_FAR = 0.04                    # a picture of its own: the pane's colour this far (of its width) around it
+RING_MIN_PX = 3                    # … this many pixels at least
+RING_SHARE = 0.7                   # … at this share of the ring's points
+RING_TOLERANCE = 12                # … within this many greys
+PANE_TOP_GAP = 0.015               # the conversation starts this far (of the window's height) under the title's row
+PANE_RIGHT = 0.985                 # … and ends here (of the window's width): its scroll bar is no part of it
+INPUT_LINE_SAMPLES = 24            # the input box's top border: an even grey row across the pane's width
+INPUT_LINE_GAPS = 2                # … these many of its points may differ (a bubble's edge, the cursor)
 PICTURE_SCROLLS_MAX = 3            # open_picture: the conversation scrolled this many times at most to show it whole
 PICTURE_NOTCHES = 2                # … each time this many notches of the wheel
 PICTURE_BACK_EXTRA = 10            # … and at the end scrolled down this many notches more than up (the newest shown)
@@ -300,6 +314,15 @@ def title_match(title: str, name: str, *, is_group: Optional[bool] = None,
     return ("ok" if slips == 0 else "near"), slips
 
 
+def _list_middle(listed: list, edge: float) -> float:
+    """Where the session list's middle is (x, of the window's width): halfway between where its rows' texts begin and
+    end (the rows of the list read: their avatars are left of the texts, the left rail further left); without rows,
+    half the list's search word's right edge, never in the left rail (LIST_X1_MAX / 3 at least)."""
+    if listed:
+        return (min(float(r.get("x0", 0.0)) for r in listed) + max(float(r.get("x1", 0.0)) for r in listed)) / 2
+    return max(LIST_X1_MAX / 3, float(edge or 0.0) / 2)
+
+
 def rows_alike(members: Iterable[str], other: Iterable[str]) -> bool:
     """Could another group with no name (``other``: its members' names) show a session row that reads as this one's
     (``members``)?  WeChat shows a group with no name as its members' names joined by 「、」 (``auto_name_fits``), in an
@@ -380,61 +403,39 @@ def record_cards(rows: list[dict], title: str) -> list[dict]:
     return sorted(found, key=lambda r: float(r.get("y0", 0.0)))
 
 
-def _pane_box(rows: list[dict], width: int, height: int) -> Optional[tuple]:
-    """The conversation pane in pixels: right of the session list (the title's left edge, a little less), below the
-    title bar, above the input box.  None when the title is not read."""
+def _pane_box(rows: list[dict], width: int, height: int, image=None) -> Optional[tuple]:
+    """The conversation pane in pixels: right of the session list (the title's left edge, a little less), from just
+    under the title's row (PANE_TOP_GAP) to the input box's top border (``_input_top``: read off the window's picture;
+    INPUT_Y0 when none is seen), left of the scroll bar (PANE_RIGHT).  None when the title is not read.  Real PC
+    2026-12-04 (200 %): the pane was taken as y 0.10–0.72 of the window where the conversation is 0.08–0.85."""
     _, title_rows = header_title(rows)
     if not title_rows:
         return None
-    left = max(0.0, float(title_rows[0]["x0"]) - 0.02)
-    return int(left * width), int(HEADER_Y1 * height), width, int(INPUT_Y0 * height)
+    left = int(max(0.0, float(title_rows[0]["x0"]) - 0.02) * width)
+    top = int(min(HEADER_Y1, max(float(r.get("y1", 0.0)) for r in title_rows) + PANE_TOP_GAP) * height)
+    right = max(left + 1, int(PANE_RIGHT * width))
+    bottom = _input_top(image, left, right, top) if image is not None else None
+    return left, top, right, bottom if bottom else int(INPUT_Y0 * height)
 
 
-def _background(pane) -> tuple:
-    """The pane's own colour: the commonest one."""
-    small = pane.convert("RGB").resize((max(1, pane.width // 8), max(1, pane.height // 8)))
-    colours = small.getcolors(small.width * small.height) or [(1, (255, 255, 255))]
-    return max(colours)[1]
-
-
-def _blocks(pane, background: tuple) -> list[tuple]:
-    """The blocks of the pane that are not its colour: rectangles ``(x0, y0, x1, y1)`` (pane pixels) of rows of the
-    pane that differ from it, split where a column of it is all background (a picture beside its avatar)."""
-    from PIL import Image, ImageChops
-
-    rgb = pane.convert("RGB")
-    diff = ImageChops.difference(rgb, Image.new("RGB", rgb.size, background)).convert("L")
-    mask = diff.point(lambda v: 255 if v > BACKGROUND_TOLERANCE else 0)
-    width, height = mask.size
-    bands, start = [], None
-    for y in range(0, height, SCAN_STEP):
-        busy = mask.crop((0, y, width, min(height, y + SCAN_STEP))).getbbox() is not None
-        if busy and start is None:
-            start = y
-        elif not busy and start is not None:
-            bands.append((start, y))
-            start = None
-    if start is not None:
-        bands.append((start, height))
-    out = []
-    for top, bottom in bands:
-        band = mask.crop((0, top, width, bottom))
-        x, run = 0, None
-        while x < width:
-            busy = band.crop((x, 0, min(width, x + SCAN_STEP), bottom - top)).getbbox() is not None
-            if busy and run is None:
-                run = x
-            elif not busy and run is not None:
-                box = band.crop((run, 0, x, bottom - top)).getbbox()
-                if box:
-                    out.append((run + box[0], top + box[1], run + box[2], top + box[3]))
-                run = None
-            x += SCAN_STEP
-        if run is not None:
-            box = band.crop((run, 0, width, bottom - top)).getbbox()
-            if box:
-                out.append((run + box[0], top + box[1], run + box[2], top + box[3]))
-    return out
+def _input_top(image, left: int, right: int, top: int) -> Optional[int]:
+    """The y (window pixels) of the input box's top border: the first row under the middle of the window, inside the
+    pane's width, that is one even grey across (all but INPUT_LINE_GAPS of INPUT_LINE_SAMPLES points within 3 of each
+    other) and not the pane's own colour; None when none is."""
+    try:
+        grey = image.convert("L")
+        w, h = grey.size
+        xs = [left + (right - left) * (k + 1) // (INPUT_LINE_SAMPLES + 1) for k in range(INPUT_LINE_SAMPLES)]
+        background = grey.getpixel((xs[len(xs) // 2], max(top, h // 2)))
+        for y in range(max(top + 1, h // 2), int(h * 0.97)):
+            values = [grey.getpixel((x, y)) for x in xs]
+            middle = sorted(values)[len(values) // 2]
+            even = sum(1 for v in values if abs(v - middle) <= 3)
+            if even >= INPUT_LINE_SAMPLES - INPUT_LINE_GAPS and abs(middle - background) > 6:
+                return y
+    except Exception:
+        return None
+    return None
 
 
 def _difference(a, b) -> float:
@@ -455,85 +456,273 @@ def find_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str]:
 def match_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str, Optional[str]]:
     """Where the conversation shows the picture ``thumb`` (a PIL image: the message's own thumbnail): ``(row, why,
     edge)``, ``row`` a box in fractions of the window (as an OCR row: what ``_click_row`` clicks) or None, ``why`` for the
-    log (counts and numbers only), ``edge`` "top" / "bottom" when the best block is the picture cut off by that edge of
-    the conversation pane (it is never clicked: the caller scrolls and looks again), else None.
+    log (sizes and numbers only), ``edge`` "top" / "bottom" when the best place is the picture cut off by that edge of the
+    conversation pane (it is never clicked: the caller scrolls and looks again), else None.
 
-    Every block of the pane (``_blocks``) BLOCK_MIN_PX at least is compared with it (``_difference``): a block clear of
-    the pane's top and bottom edges of the thumbnail's shape (ASPECT_SLACK) whole; a block touching the top (bottom)
-    edge as the thumbnail's bottom (top) part, as much of it as the block shows at the block's width (real PC 2026-12-04:
-    the newest picture at the top of the conversation, its upper 37 % above the pane: whole, no block was it).  The best
-    one counts when it is within MATCH_MAX and MATCH_MARGIN better than the next; a cut one only says where to scroll.
-    When none counts, ``why`` says what was looked at (``_picture_detail``: sizes, places and numbers only, never a
-    pixel's content)."""
+    The thumbnail is looked for, not cut out of the pane (real PC 2026-12-04: a phone screenshot's white bottom ran into
+    the light background, the scroll bar joined every message: the picture was no block of its own): the pane and the
+    thumbnail in grey, the pane at FIND_WIDTH pixels wide, the thumbnail at every size FIND_STEP apart that fits
+    (``_places``: the mean difference on FIND_GRID x FIND_GRID of its points at every place, by image sums), the
+    FIND_KEEP best places of each size, and the thumbnail's bottom (top) part at the pane's top (bottom) edge, as much of
+    it as CLIP_RATIOS say; then each of those compared exactly as before (``_difference``, around the place and its size
+    a little), the same places merged.  The best one counts when it is within MATCH_MAX and MATCH_MARGIN better than the
+    best one elsewhere; one at the pane's top or bottom edge (cut off, or touching it) only says where to scroll."""
     if image is None or thumb is None:
         return None, "no picture of the window" if image is None else "no thumbnail", None
     try:
         width, height = image.size
-        box = _pane_box(rows, width, height)
+        box = _pane_box(rows, width, height, image)
         if box is None:
             return None, "the chat's title was not read", None
-        pane = image.crop(box)
-        background = _background(pane)
-        tw, th = thumb.size
-        aspect = tw / max(1, th)
-        blocks = _blocks(pane, background)
-        scored = []
-        for x0, y0, x1, y1 in blocks:
-            w, h = x1 - x0, y1 - y0
-            if w < BLOCK_MIN_PX or h < BLOCK_MIN_PX:
-                continue
-            edge = "top" if y0 <= EDGE_PX else "bottom" if y1 >= pane.height - EDGE_PX else None
-            if edge is None:
-                if abs(w / max(1, h) - aspect) > ASPECT_SLACK * aspect:
-                    continue
-                part = thumb
-            else:
-                shown = h / max(1.0, w / aspect)               # (how much of the picture's height the block shows)
-                if not CLIP_MIN_RATIO <= shown <= 1 + ASPECT_SLACK:
-                    continue
-                cut = max(1, min(th, int(round(th * min(1.0, shown)))))
-                part = thumb.crop((0, th - cut, tw, th)) if edge == "top" else thumb.crop((0, 0, tw, cut))
-            scored.append((_difference(pane.crop((x0, y0, x1, y1)), part), (x0, y0, x1, y1), edge))
+        pane = image.crop(box).convert("L")
+        picture = thumb.convert("L")
+        found, sizes = _find_places(pane, picture)
     except Exception as e:                                  # (a picture of another shape: no guess is made)
         return None, f"the window's picture could not be looked at ({type(e).__name__})", None
-    scored.sort(key=lambda s: s[0])
-    seen = ", ".join(f"{s:.1f}" + (f" (cut at the {e})" if e else "") for s, _, e in scored[:4]) or "none of its shape"
-    detail = (lambda: _picture_detail((width, height), pane.size, (tw, th), blocks, scored))
-    if not scored or scored[0][0] > MATCH_MAX:
-        return None, f"no block of the conversation is the picture (differences: {seen}); {detail()}", None
-    if len(scored) > 1 and scored[1][0] - scored[0][0] < MATCH_MARGIN:
-        return None, f"two blocks of the conversation look like the picture (differences: {seen}); {detail()}", None
-    if scored[0][2]:
-        return None, (f"the picture is cut off at the {scored[0][2]} of the conversation (differences: {seen}); "
-                      f"{detail()}"), scored[0][2]
-    x0, y0, x1, y1 = scored[0][1]
+    seen = ", ".join(f"{d:.1f}" + (f" (cut at the {e})" if e else "") for d, _, e in found[:4]) or "nothing"
+    detail = (lambda: _picture_detail((width, height), box, picture.size, sizes, found))
+    if not found or found[0][0] > MATCH_MAX:
+        return None, f"no place of the conversation is the picture (differences: {seen}); {detail()}", None
+    if len(found) > 1 and found[1][0] - found[0][0] < MATCH_MARGIN:
+        return None, f"two places of the conversation look like the picture (differences: {seen}); {detail()}", None
+    if found[0][2]:
+        return None, (f"the picture is cut off at the {found[0][2]} of the conversation (differences: {seen}); "
+                      f"{detail()}"), found[0][2]
+    x0, y0, x1, y1 = found[0][1]
     left, top = box[0], box[1]
     return ({"t": "", "x0": (left + x0) / width, "x1": (left + x1) / width, "y0": (top + y0) / height,
-             "y1": (top + y1) / height}, f"found (difference {scored[0][0]:.1f}; others: {seen})", None)
+             "y1": (top + y1) / height}, f"found (difference {found[0][0]:.1f}; others: {seen})", None)
 
 
-def _picture_detail(window: tuple, pane: tuple, thumb: tuple, blocks: list, scored: list) -> str:
+def _find_places(pane, picture) -> tuple[list, int]:
+    """``([(difference, (x0, y0, x1, y1) in the pane, edge or None)], sizes looked at)``: the places of the pane (grey)
+    that could be the picture (grey), best first, one a place (``_same_place``), each compared exactly
+    (``_difference``); ``edge`` when it is at the pane's top / bottom edge (cut off by it, or touching it)."""
+    from PIL import Image
+
+    pw, ph = pane.size
+    tw, th = picture.size
+    if pw < 8 or ph < 8 or tw < 2 or th < 2:
+        return [], 0
+    f = min(1.0, FIND_WIDTH / pw)
+    coarse = pane.resize((max(8, round(pw * f)), max(8, round(ph * f))), Image.BOX)
+    cw, chh = coarse.size
+    aspect = tw / th
+    guesses = []                                        # (coarse difference, x, y, w, h, edge, part) coarse pixels
+    sizes = 0
+    w = float(max(FIND_MIN_SIDE, FIND_MIN_SIDE * aspect))
+    while w <= cw * FIND_MAX_WIDTH:
+        h = w / aspect
+        iw, ih = int(round(w)), int(round(h))
+        if min(iw, ih) >= FIND_MIN_SIDE:
+            small = picture.resize((iw, ih), Image.BOX)
+            if ih <= chh and _spread(small) >= PART_MIN_SPREAD:
+                sizes += 1
+                for d, x, y in _places(coarse, small, None, FIND_KEEP):
+                    guesses.append((d, x, y, iw, ih, None, 1.0))
+            for ratio in CLIP_RATIOS:                   # (cut off: a part of it at the top / bottom edge)
+                part = max(FIND_MIN_SIDE // 2, int(round(ih * ratio)))
+                if part > chh or part >= ih:
+                    continue
+                for edge, crop in (("top", small.crop((0, ih - part, iw, ih))), ("bottom", small.crop((0, 0, iw, part)))):
+                    if _spread(crop) < PART_MIN_SPREAD:
+                        continue                        # (a part that shows nothing: the background would match it)
+                    for d, x, y in _places(coarse, crop, edge, 1):
+                        guesses.append((d, x, y, iw, part, edge, ratio))
+        w *= FIND_STEP
+    guesses.sort(key=lambda g: g[0])
+    distinct: list = []                                 # (the same coarse place at about one size: once, its best)
+    for g in guesses:
+        here = (g[1], g[2], g[1] + g[3], g[2] + g[4])
+        if not any(o[5] == g[5] and abs(o[3] - g[3]) <= 0.1 * g[3] and abs(o[4] - g[4]) <= 0.1 * g[4]
+                   and _same_place(here, (o[1], o[2], o[1] + o[3], o[2] + o[4])) for o in distinct):
+            distinct.append(g)
+        if len(distinct) >= FIND_CHECKED:
+            break
+    guesses = distinct
+    histogram = pane.histogram()
+    background = max(range(256), key=lambda v: histogram[v])
+    found: list = []
+    for d, x, y, iw, ih, edge, ratio in guesses:
+        exact = _exact(pane, picture, (x / f, y / f, (x + iw) / f, (y + ih) / f), edge, ratio)
+        if exact is None:
+            continue
+        diff, (x0, y0, x1, y1) = exact
+        if edge is None and (y0 <= EDGE_PX or y1 >= ph - EDGE_PX):
+            edge = "top" if y0 <= EDGE_PX else "bottom"          # (touching the edge: maybe cut off, never clicked)
+        if not _ringed(pane, (x0, y0, x1, y1), edge, background):
+            continue                                             # (a part of something bigger: no picture of its own)
+        place = (diff, (x0, y0, x1, y1), edge)
+        same = [i for i, other in enumerate(found) if _same_place(other[1], place[1])]
+        if same:
+            if all(diff < found[i][0] for i in same):
+                found = [o for i, o in enumerate(found) if i not in same] + [place]
+            continue
+        found.append(place)
+    found.sort(key=lambda p: p[0])
+    return found, sizes
+
+
+def _places(coarse, template, edge: Optional[str], keep: int) -> list:
+    """The ``keep`` best places of ``template`` in ``coarse`` (both grey, the same scale): ``[(mean difference, x, y)]``
+    on FIND_GRID x FIND_GRID of its points, every place (``edge`` "top": only at y 0; "bottom": only at the bottom),
+    by image sums alone (no numpy in the packaged bot: build.spec excludes it): for each point, the pane shifted under
+    it, its difference from the point's grey, the differences averaged two by two."""
+    from PIL import Image, ImageChops
+
+    cw, ch = coarse.size
+    tw, th = template.size
+    ow = cw - tw + 1
+    if ow < 1 or th > ch:
+        return []
+    if edge == "top":
+        y_from, oh = 0, 1
+    elif edge == "bottom":
+        y_from, oh = ch - th, 1
+    else:
+        y_from, oh = 0, ch - th + 1
+    points = sorted({(min(tw - 1, int((i + 0.5) * tw / FIND_GRID)), min(th - 1, int((j + 0.5) * th / FIND_GRID)))
+                     for i in range(FIND_GRID) for j in range(FIND_GRID)})
+    layers, flat = [], {}
+    for i, j in points:
+        t = template.getpixel((i, j))
+        if t not in flat:
+            flat[t] = Image.new("L", (ow, oh), t)
+        layers.append(ImageChops.difference(coarse.crop((i, y_from + j, i + ow, y_from + j + oh)), flat[t]))
+    while len(layers) > 1:
+        nxt = [ImageChops.add(layers[k], layers[k + 1], scale=2.0) for k in range(0, len(layers) - 1, 2)]
+        if len(layers) % 2:
+            nxt.append(layers[-1])
+        layers = nxt
+    acc = layers[0]
+    out = []
+    for _ in range(keep):
+        low = acc.getextrema()[0]
+        if low >= 255:
+            break
+        hit = acc.point(lambda v, low=low: 255 if v <= low else 0).getbbox()
+        if not hit:
+            break
+        cut = acc.crop(hit)
+        index = cut.tobytes().index(int(low))
+        x, y = hit[0] + index % cut.size[0], hit[1] + index // cut.size[0]
+        out.append((float(low), x, y_from + y))
+        acc.paste(255, (max(0, x - tw // 2), max(0, y - th // 2), min(ow, x + tw // 2 + 1), min(oh, y + th // 2 + 1)))
+    return out
+
+
+def _exact(pane, picture, guess: tuple, edge: Optional[str], ratio: float) -> Optional[tuple]:
+    """The exact comparison of a coarse place (``guess``: x0, y0, x1, y1 in pane pixels; ``edge`` for a picture cut
+    off by the pane's top / bottom): ``(difference, box)``, the least ``_difference`` with the thumbnail (cut off: with
+    the part of it the pane shows: its bottom when cut at the top, as much of it as the box's height is of the
+    picture's at that width), the place moved a little one way after the other (the picture's end in the pane for a cut
+    one: real PC 2026-12-04, 63 % of it shown, 60 % or 70 % compared did not match), then its size; None when nothing
+    fits, or when the place shows much less than the thumbnail (``_spread``: the pane's own colour is no picture)."""
+    pw, ph = pane.size
+    tw, th = picture.size
+    x0, y0, x1, y1 = guess
+    step = max(1.0, (x1 - x0) / 24)
+
+    def judge(x: float, y: float, w: float, end: float) -> Optional[tuple]:
+        """The place at x of width w: whole at y (``end`` unused), or cut off with its far end at ``end``."""
+        full = w * th / tw
+        if edge is None:
+            box = (int(round(x)), int(round(y)), int(round(x + w)), int(round(y + full)))
+            part = picture
+        else:
+            shown = (end if edge == "top" else ph - end) / max(1.0, full)
+            if not 0.2 <= shown <= 1.0:
+                return None
+            box = (int(round(x)), 0, int(round(x + w)), int(round(end))) if edge == "top" else \
+                (int(round(x)), int(round(end)), int(round(x + w)), ph)
+            cut = max(1, min(th, int(round(th * shown))))
+            part = picture.crop((0, th - cut, tw, th)) if edge == "top" else picture.crop((0, 0, tw, cut))
+        if box[0] < 0 or box[1] < 0 or box[2] > pw or box[3] > ph or box[2] - box[0] < 4 or box[3] - box[1] < 4:
+            return None
+        region = pane.crop(box)
+        if _spread(region) < 0.5 * _spread(part):
+            return None
+        return _difference(region, part), box
+
+    w = x1 - x0
+    end = y1 if edge == "top" else y0 if edge == "bottom" else 0.0
+    best = judge(x0, y0, w, end)
+    moves = ([("y", d) for d in (-step, step)] if edge is None else
+             [("end", d * step / 2) for d in (-4, -3, -2, -1, 1, 2, 3, 4)])
+    moves += [("x", -step), ("x", step), ("w", -0.04 * w), ("w", -0.02 * w), ("w", 0.02 * w), ("w", 0.04 * w)]
+    for _ in range(2):                                  # (one way after the other, twice over)
+        for what, d in moves:
+            nx, ny, nw, ne = x0, y0, w, end
+            if what == "x":
+                nx += d
+            elif what == "y":
+                ny += d
+            elif what == "end":
+                ne += d
+            else:
+                nx, nw = nx - d / 2, nw + d
+            tried = judge(nx, ny, nw, ne)
+            if tried is not None and (best is None or tried[0] < best[0]):
+                best, (x0, y0, w, end) = tried, (nx, ny, nw, ne)
+    return best
+
+
+def _spread(image) -> float:
+    """How much a grey picture shows: the standard deviation of its greys."""
+    from PIL import ImageStat
+    return float(ImageStat.Stat(image).stddev[0])
+
+
+def _ringed(pane, box: tuple, edge: Optional[str], background: int) -> bool:
+    """Is the place ``box`` a picture of its own: the pane's colour around it (RING_SHARE of the points of a ring
+    RING_FAR of its width outside it, at least RING_MIN_PX, within RING_TOLERANCE greys of ``background``), the side
+    at the pane's ``edge`` and the sides outside the pane not looked at?  A part of a bigger picture never is."""
+    pw, ph = pane.size
+    x0, y0, x1, y1 = box
+    far = max(RING_MIN_PX, int(RING_FAR * (x1 - x0)))
+    points = []
+    step = max(1, (y1 - y0) // 24)
+    for x in (x0 - far, x1 - 1 + far):
+        if 0 <= x < pw:
+            points += [(x, y) for y in range(max(0, y0), min(ph, y1), step)]
+    step = max(1, (x1 - x0) // 24)
+    for y, side in ((y0 - far, "top"), (y1 - 1 + far, "bottom")):
+        if 0 <= y < ph and edge != side:
+            points += [(x, y) for x in range(max(0, x0), min(pw, x1), step)]
+    if not points:
+        return True
+    near = sum(1 for p in points if abs(pane.getpixel(p) - background) <= RING_TOLERANCE)
+    return near >= RING_SHARE * len(points)
+
+
+def _same_place(a: tuple, b: tuple) -> bool:
+    """Two boxes of the pane are one place: they overlap by half the smaller one or more."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return False
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return w * h >= 0.5 * max(1, smaller)
+
+
+def _picture_detail(window: tuple, pane: tuple, thumb: tuple, sizes: int, found: list) -> str:
     """For the log of a picture not found (``match_picture``), numbers only: the thumbnail's size and shape, the
-    window's and the pane's size, how many blocks the pane has and how many were compared (whole, or cut off by the
-    pane's top or bottom edge), the best and the second best of those (difference, size, where in the pane, the edge
-    that cuts it), the thresholds, and the PICTURE_DETAIL_BLOCKS largest blocks of any shape (size, shape, where)."""
-    pw, ph = max(1, pane[0]), max(1, pane[1])
+    window's size and the pane's place, how many sizes were searched and how many places compared, the
+    PICTURE_DETAIL_PLACES best of those (difference, size, where in the pane, the edge that cuts it) and the thresholds."""
+    pw, ph = max(1, pane[2] - pane[0]), max(1, pane[3] - pane[1])
 
     def where(b: tuple) -> str:
         x0, y0, x1, y1 = b
         return f"{x1 - x0}x{y1 - y0}@({x0 / pw:.2f},{y0 / ph:.2f})"
 
     tw, th = thumb
-    cut = sum(1 for item in scored if item[2])
+    cut = sum(1 for item in found if item[2])
     parts = [f"thumbnail {tw}x{th} (shape {tw / max(1, th):.2f})", f"window {window[0]}x{window[1]}",
-             f"pane {pane[0]}x{pane[1]}", f"{len(blocks)} block(s), {len(scored) - cut} of its shape (within "
-             f"{ASPECT_SLACK:.0%}, {BLOCK_MIN_PX} px at least), {cut} cut off by the pane's top or bottom"]
-    for label, item in zip(("best", "second"), scored[:2]):
-        parts.append(f"{label} {item[0]:.1f} {where(item[1])}" + (f" cut at the {item[2]}" if item[2] else ""))
+             f"pane {pw}x{ph} at ({pane[0]},{pane[1]})", f"{sizes} size(s) searched, {len(found)} place(s) compared, "
+             f"{cut} at the pane's top or bottom"]
+    for n, item in enumerate(found[:PICTURE_DETAIL_PLACES], 1):
+        parts.append(f"#{n} {item[0]:.1f} {where(item[1])}" + (f" at the {item[2]}" if item[2] else ""))
     parts.append(f"wanted {MATCH_MAX:.0f} at most and {MATCH_MARGIN:.0f} better than the second")
-    largest = sorted(blocks, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))[:PICTURE_DETAIL_BLOCKS]
-    parts.append("largest blocks: " + (", ".join(f"{where(b)} shape {(b[2] - b[0]) / max(1, b[3] - b[1]):.2f}"
-                                                 for b in largest) or "none"))
     return "; ".join(parts)
 
 
@@ -628,18 +817,21 @@ class ChatChores(FriendManager):
                 start = self._window_snapshot(hwnd)
                 if start is None:
                     return _result(False, "no_windows", "列不出微信的窗口，什么都没做", steps=steps)
+                self._unrestored = []
                 try:
-                    out = run(hwnd, steps)
+                    res = {**run(hwnd, steps), "steps": steps}
                 except _Stop as stop:
-                    logger.info("Window chores: %s stopped at %s (steps: %s)", what, stop.reason, ", ".join(steps))
-                    return _result(False, stop.reason, stop.message, steps=steps)
+                    res = _result(False, stop.reason, stop.message, steps=steps)
                 except _Abort as e:
-                    logger.warning("Window chores: %s stopped: %s (steps: %s)", what, e, ", ".join(steps))
-                    return _result(False, "aborted", f"微信窗口状态异常，已中止：{e}", steps=steps)
+                    res = _result(False, "aborted", f"微信窗口状态异常，已中止：{e}", steps=steps)
                 finally:
                     self._leftovers(hwnd, start, steps)
-                logger.info("Window chores: %s: %s (steps: %s)", what, out.get("reason"), ", ".join(steps))
-                return {**out, "steps": steps}
+                if self._unrestored:                   # (said in the result too, not only in the log: PC 2026-12-04)
+                    res["message"] = f"{res.get('message') or ''}（另外：{'；'.join(self._unrestored)}）"
+                    res["restored"] = False
+                logger.log(logging.WARNING if res.get("reason") == "aborted" else logging.INFO,
+                           "Window chores: %s: %s (steps: %s)", what, res.get("reason"), ", ".join(steps))
+                return res
         except _Stopped:
             return _result(False, "stopped", "机器人在停，什么都没做", steps=steps)
         except Exception:
@@ -670,31 +862,52 @@ class ChatChores(FriendManager):
         if getattr(self, "_convo_moved", False):       # (the conversation back at its newest messages, as it was)
             down, self._convo_moved, self._convo_up = getattr(self, "_convo_up", 0) + PICTURE_BACK_EXTRA, False, 0
             try:
-                if not self._window._foreground_matches(hwnd):
+                if not self._front_again(hwnd, steps):
                     steps.append("at the end: the conversation NOT scrolled back down (WeChat not in front)")
+                    self._unrestored.append("聊天停在往上翻过的地方，没能翻回最新的消息（微信切不到最前面）")
                 else:
                     fx, fy = self._convo_point
                     self._wheel_at(hwnd, fx, fy, -down)
                     steps.append(f"at the end: the conversation scrolled back down ({down} notches)")
             except Exception:
                 steps.append("at the end: the conversation could not be scrolled back down")
+                self._unrestored.append("聊天停在往上翻过的地方，没能翻回最新的消息")
         if getattr(self, "_scrolled", 0):              # (the session list put back as it was: scrolled up again)
             notches, self._scrolled = self._scrolled, 0
             try:
-                if not self._window._foreground_matches(hwnd):
+                if not self._front_again(hwnd, steps):
                     steps.append("at the end: the session list NOT scrolled back (WeChat not in front)")
+                    self._unrestored.append("聊天列表停在往下翻过的地方，没能翻回去（微信切不到最前面）")
                     return
-                self._scroll_list(hwnd, getattr(self, "_list_edge", 0.0), notches)
+                self._scroll_list(hwnd, getattr(self, "_list_x", 0.15), notches)
                 steps.append(f"at the end: the session list scrolled back up ({notches} notches)")
             except Exception:
                 steps.append("at the end: the session list could not be scrolled back")
+                self._unrestored.append("聊天列表停在往下翻过的地方，没能翻回去")
 
-    def _scroll_list(self, hwnd: int, edge: float, notches: int) -> None:
-        """The session list scrolled by the mouse wheel (``notches`` > 0: up, < 0: down), the pointer put over the
-        list's middle (left of ``edge``, the list's right: ``list_edge``; ``_wheel_at``); the notches scrolled down are
-        kept (``_scrolled``: ``_leftovers`` scrolls them back up)."""
-        self._list_edge = edge
-        self._wheel_at(hwnd, max(0.05, min(float(edge or 0.25), LIST_X1_MAX)) / 2, 0.55, notches)
+    def _front_again(self, hwnd: int, steps: list) -> bool:
+        """WeChat's main window in front for the scroll back at the end: as it is, or brought there the way the chore
+        brought it at its start (the window controller's ``_activate_for_send``; real PC 2026-12-04: the viewer closing
+        left another window in front, and the conversation stayed scrolled up).  Never raises."""
+        try:
+            if self._window._foreground_matches(hwnd):
+                return True
+            self._window._activate_for_send(hwnd)
+            self._sleep(0.2)
+            if self._window._foreground_matches(hwnd):
+                steps.append("at the end: WeChat brought in front again")
+                return True
+        except Exception:
+            logger.debug("Window chores: WeChat could not be brought in front again", exc_info=True)
+        return False
+
+    def _scroll_list(self, hwnd: int, fx: float, notches: int) -> None:
+        """The session list scrolled by the mouse wheel (``notches`` > 0: up, < 0: down), the pointer put on the list's
+        middle (``fx``: ``_list_middle``, of the window's width; real PC 2026-12-04: half the search word's right edge
+        was the left rail, and the wheel moved the conversation); the notches scrolled down are kept (``_scrolled``:
+        ``_leftovers`` scrolls them back up)."""
+        self._list_x = fx
+        self._wheel_at(hwnd, fx, 0.55, notches)
         if notches < 0:
             self._scrolled = getattr(self, "_scrolled", 0) - notches
 
@@ -1010,7 +1223,7 @@ class ChatChores(FriendManager):
         box, why, edge = match_picture(getattr(self._ocr, "last_image", None), rows, picture)
         self._step(steps, f"the picture in the conversation: {why}", rows)
         scrolls = 0                       # (real PC 2026-12-04: the picture cut off by the top of the conversation)
-        while box is None and scrolls < PICTURE_SCROLLS_MAX and (edge or why.startswith("no block")):
+        while box is None and scrolls < PICTURE_SCROLLS_MAX and (edge or why.startswith("no place")):
             up = edge != "bottom"         # (cut at the top, or not seen at all: the older messages above)
             self._scroll_conversation(hwnd, rows, PICTURE_NOTCHES if up else -PICTURE_NOTCHES)
             scrolls += 1
@@ -1081,8 +1294,13 @@ class ChatChores(FriendManager):
             self._step(steps, "the session list was not read (no search box)", rows)
             raise _Stop("no_list", "没认出微信的聊天列表，什么都没点")
 
+        _, title_rows = header_title(rows)              # (the list ends where the conversation's title begins)
+        right = (float(title_rows[0]["x0"]) - 0.005 if title_rows and float(title_rows[0]["x0"]) > edge
+                 else max(edge + 0.02, LIST_X1_MAX))
+        right = min(LIST_X1_MAX, right)
+
         def fitting(read: list) -> tuple:
-            listed = [r for r in read if float(r.get("x1", 1.0)) <= min(LIST_X1_MAX, edge + 0.02)
+            listed = [r for r in read if float(r.get("x1", 1.0)) <= right
                       and float(r.get("y0", 0.0)) > 0.06 and not _is_search_placeholder(r.get("t", ""))]
             fits = [r for r in listed if auto_name_fits(r.get("t", ""), members)]
             alike = [r for r in fits if any(auto_name_fits(r.get("t", ""), group) for group in others)]
@@ -1105,10 +1323,12 @@ class ChatChores(FriendManager):
                                           "和它一样，不往下翻，什么都没点")
             if screen > SCROLL_STEPS_MAX:
                 raise _Stop("not_listed", f"聊天列表里往下翻了 {SCROLL_STEPS_MAX} 次也没找到这个没名字的群，什么都没点")
-            if screen > 1 and not texts - seen:
+            if screen == 2 and not texts - seen:  # (the first scroll moved nothing: the wheel missed the list)
+                raise _Stop("list_did_not_move", "往下翻了一次，聊天列表一点没动（滚轮可能没落在列表上），什么都没点")
+            if screen > 2 and not texts - seen:
                 raise _Stop("not_listed", "聊天列表翻到底了也没找到这个没名字的群，什么都没点")
             seen |= texts
-            self._scroll_list(hwnd, edge, -SCROLL_NOTCHES)
+            self._scroll_list(hwnd, _list_middle(listed, edge), -SCROLL_NOTCHES)
             screen += 1
             rows = self._capture_ocr(hwnd)
             if not list_edge(rows):

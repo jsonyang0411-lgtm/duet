@@ -309,7 +309,7 @@ def test_a_day_the_window_did_not_find_the_groups_row_is_no_try(clock, tmp_path)
     backend = Naming(answer={"ok": False, "reason": "not_listed"})
     r = rig_with(clock, tmp_path, backend)
     try:
-        for reason in ("not_listed", "too_far", "not_listed", "refused", "refused", "refused"):
+        for reason in ("not_listed", "too_far", "list_did_not_move", "refused", "refused", "refused"):
             backend.answer = {"ok": False, "reason": reason}
             r.round()
             r.later()

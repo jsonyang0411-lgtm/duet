@@ -205,6 +205,29 @@ def pattern(size=(160, 120), seed=0):
     return image
 
 
+def phone(size):
+    """A phone screenshot: a picture at the top, a white bottom (a shade lighter than the chat's grey) with a few
+    lines of small dark writing and an orange button."""
+    w, h = size
+    image = Image.new("RGB", size, (246, 246, 246))
+    image.paste(pattern((w, int(h * 0.62))), (0, 0))
+    draw = ImageDraw.Draw(image)
+    for k in range(3):
+        y = int(h * (0.68 + 0.07 * k))
+        draw.rectangle((int(w * 0.08), y, int(w * (0.85 - 0.15 * k)), y + max(1, h // 80)), fill=(60, 60, 60))
+    draw.rectangle((int(w * 0.45), int(h * 0.92), int(w * 0.95), int(h * 0.97)), fill=(240, 120, 30))
+    return image
+
+
+def stripes(size, every=10):
+    """Another picture: dark and light stripes across."""
+    image = Image.new("RGB", size, (240, 240, 240))
+    draw = ImageDraw.Draw(image)
+    for x in range(0, size[0], every * 2):
+        draw.rectangle((x, 0, x + every - 1, size[1]), fill=(20, 20, 60))
+    return image
+
+
 def window_picture(*pictures, bubble=True):
     """The main window (1000 x 800): the chat's grey, an avatar and a white text bubble, and ``pictures``
     ((image, (x, y)) pasted at their size)."""
@@ -228,23 +251,22 @@ def test_the_picture_is_found_by_its_own_thumbnail_and_nothing_else_is_taken_for
     assert box is not None, why
     assert abs(box["x0"] - 0.500) < 0.01 and abs(box["y0"] - 0.500) < 0.01 and abs(box["x1"] - 0.620) < 0.01
     none, why = find_picture(image, rows, pattern((160, 120), seed=3))                  # another picture
-    assert none is None and why.startswith("no block of the conversation is the picture (differences: ")
+    assert none is None and why.startswith("no place of the conversation is the picture (differences: ")
     # (PC 2026-12-04: what was looked at, numbers only, for the next time it is not found)
-    assert "thumbnail 160x120 (shape 1.33); window 1000x800; pane " in why
-    assert "of its shape (within 20%, 24 px at least), 0 cut off by the pane's top or bottom; best " in why
-    assert "120x90@(" in why
-    assert "wanted 22 at most and 6 better than the second; largest blocks: " in why
+    assert "thumbnail 160x120 (shape 1.33); window 1000x800; pane 706x516 at (279,60); " in why
+    assert " size(s) searched, " in why and "; #1 " in why
+    assert why.endswith("; wanted 22 at most and 6 better than the second")
     assert find_picture(image, rows, pattern((90, 160)))[0] is None                      # another shape
     tall = pattern((120, 260))                                                           # cut off by the top
     box, why, edge = chat_chores.match_picture(window_picture((tall, (500, -16)), bubble=False), rows,
                                                pattern((100, 217)))
-    assert box is None and edge == "top" and "cut at the top" in why and "1 cut off by the pane's top" in why
+    assert box is None and edge == "top" and "cut at the top" in why and "at the top" in why
     box, why, edge = chat_chores.match_picture(window_picture((tall, (500, 150)), bubble=False), rows,
                                                pattern((100, 217)))
     assert box is not None and edge is None
     twice = window_picture((shown, (500, 300)), (shown, (500, 450)))
     none, why = find_picture(twice, rows, pattern((160, 120)))
-    assert none is None and "two blocks" in why                                         # two alike: none
+    assert none is None and "two places" in why                                         # two alike: none
     assert find_picture(image, [SEARCH], pattern((160, 120)))[0] is None               # no title: no pane
     assert find_picture(None, rows, pattern())[0] is None
 
@@ -516,12 +538,58 @@ class OpenPictureTests(ChoresTestCase):
         self.assertEqual([w[2] for w in self.wheels], [n] * chat_chores.PICTURE_SCROLLS_MAX
                          + [-(n * chat_chores.PICTURE_SCROLLS_MAX + chat_chores.PICTURE_BACK_EXTRA)])
         self.setUp()
-        other = pattern((120, 260)).transpose(Image.FLIP_TOP_BOTTOM)          # another picture cut off there
+        other = stripes((120, 260))                                           # another picture cut off there
         chores = self.cut_off(other, after=window_picture((other, (500, 150)), bubble=False))
         result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
         self.assertEqual(result["reason"], "not_visible")
         self.assertEqual(self.clicks, [])
-        self.assertIn("no block of the conversation is the picture", result["steps"][1])
+        self.assertIn("no place of the conversation is the picture", result["steps"][1])
+
+    def test_a_phone_screenshot_with_a_white_bottom_beside_bubbles_and_the_scroll_bar_is_found(self):
+        """PC try 3, 2026-12-04: the picture (a phone screenshot) had a white bottom running into the light background,
+        bubbles close under it and the scroll bar beside every message: cut out of the pane it was no block of its own
+        (「17 block(s), 0 of its shape」).  Looked for, it is found."""
+        shot = phone((120, 260))
+        phone((100, 217)).save(self.thumb)
+        image = window_picture((shot, (500, 120)), bubble=False)
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((970, 90, 976, 570), fill=(200, 200, 200))                  # the scroll bar
+        draw.rectangle((500, 386, 700, 420), fill=(255, 255, 255))                 # a bubble right under it
+        draw.rectangle((500, 430, 640, 464), fill=(255, 255, 255))
+        chores = self.make_chores([SEARCH, title_row(CHAT)], image=image)
+        self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title="图片查看", rect=(100, 50, 900, 750))]
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(self.desktop), lambda: str(self.thumb)))
+        self.assertEqual((result["ok"], result["reason"]), (True, "opened"), result)
+        x, y = self.clicks[0]
+        self.assertTrue(500 <= x <= 620 and 120 <= y <= 380, self.clicks)
+        self.assertEqual(self.wheels, [])                                       # (whole on the screen: no scroll)
+
+    def test_wechat_not_in_front_at_the_end_is_brought_back_to_scroll_the_conversation_down(self):
+        """PC try 3: the viewer closed, another window came in front, and the conversation stayed scrolled up."""
+        shown = pattern((120, 260))
+        chores = self.cut_off(shown, after=window_picture((shown, (500, 150)), bubble=False))
+        chores._close_window = lambda h: (self.closed.append(h), self.desktop.windows.pop(h, None),
+                                          setattr(self.window, "front", 777))
+        brought = []
+        self.window._activate_for_send = lambda h: brought.append(h) or setattr(self.window, "front", h) or True
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(self.desktop), lambda: str(self.thumb)))
+        self.assertEqual((result["ok"], result["reason"]), (True, "opened"), result)
+        self.assertEqual(brought, [HWND, HWND])                                  # (at the start, and again)
+        self.assertIn("at the end: WeChat brought in front again", result["steps"])
+        n = chat_chores.PICTURE_NOTCHES
+        self.assertEqual(self.wheels[-1][2:], (-(n + chat_chores.PICTURE_BACK_EXTRA), HWND))
+        self.assertNotIn("restored", result)
+        self.setUp()
+        chores = self.cut_off(shown, after=window_picture((shown, (500, 150)), bubble=False))
+        chores._close_window = lambda h: (self.closed.append(h), self.desktop.windows.pop(h, None),
+                                          setattr(self.window, "front", 777))
+        calls = []                                                              # (at the start yes, at the end not)
+        self.window._activate_for_send = lambda h: calls.append(h) or len(calls) == 1
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(self.desktop), lambda: str(self.thumb)))
+        self.assertTrue(result["ok"], result)
+        self.assertIs(result["restored"], False)
+        self.assertIn("没能翻回最新的消息", result["message"])                    # (in the result, not only the log)
+        self.assertEqual([w[2] for w in self.wheels], [n])                       # (up once, never back: not in front)
 
     def test_the_conversation_is_never_scrolled_while_wechat_is_not_in_front(self):
         chores = self.cut_off(pattern((120, 260)))
@@ -615,7 +683,7 @@ class NameGroupTests(ChoresTestCase):
 
     def test_no_row_or_two_rows_or_a_row_another_unnamed_group_fits_is_never_clicked(self):
         result = self.name([[SEARCH, row("测试群", 0.06, 0.12, 0.2, 0.15)]])
-        self.assertEqual(result["reason"], "not_listed")
+        self.assertEqual(result["reason"], "list_did_not_move")                         # (the list never moved)
         self.assertEqual(self.clicks, [])
         self.setUp()
         result = self.name([self.session(row(AUTO, 0.06, 0.30, 0.24, 0.33))])
@@ -642,7 +710,7 @@ class NameGroupTests(ChoresTestCase):
         self.assertEqual([w[2:] for w in self.wheels], [(-chat_chores.SCROLL_NOTCHES, HWND),
                                                         (chat_chores.SCROLL_NOTCHES, HWND)])   # down, then back up
         x, y = self.wheels[0][:2]
-        self.assertTrue(0 < x < 250 and 300 < y < 600)                                  # over the session list
+        self.assertTrue(x == 150 and 300 < y < 600)                                     # the session list's middle
         self.assertEqual([e[0] for e in self.events][-2:], ["key", "wheel"])            # (the Esc first, then back up)
         self.assertIn("session list read (screen 2, after 1 scroll(s)): 3 row(s) (2 new), 1 fit the group, 0 fit "
                       "another group with no name too", result["steps"])
@@ -661,12 +729,36 @@ class NameGroupTests(ChoresTestCase):
         self.assertEqual((self.clicks, self.window.pasted), ([], []))
         self.assertEqual(self.ocr.captures, 1 + chat_chores.SCROLL_STEPS_MAX)
         self.setUp()
-        same = self.screen("测试群", "别人一")
-        result = self.name([same, same])                                                # (the end of the list)
+        first, last = self.screen("测试群", "别人一"), self.screen("别人一", "别人二")
+        result = self.name([first, last, last])                                         # (the end of the list)
         self.assertEqual(result["reason"], "not_listed")
         self.assertIn("翻到底", result["message"])
-        self.assertEqual([w[2] for w in self.wheels], [down, -down])
+        self.assertEqual([w[2] for w in self.wheels], [down, down, -down * 2])
         self.assertEqual(self.clicks, [])
+
+    def test_a_list_the_first_scroll_did_not_move_is_said_so_not_taken_for_its_end(self):
+        """PC try 3, 2026-12-04: the wheel moved the conversation, the list read 「10 row(s) (0 new)」 after it and that
+        was taken for the end of the list."""
+        same = self.screen("测试群", "别人一")
+        result = self.name([same, same])
+        self.assertEqual(result["reason"], "list_did_not_move")
+        self.assertIn("聊天列表一点没动", result["message"])
+        self.assertEqual(self.clicks, [])
+        down = -chat_chores.SCROLL_NOTCHES
+        self.assertEqual([w[2] for w in self.wheels], [down, -down])                   # (put back all the same)
+
+    def test_the_wheel_goes_to_the_middle_of_the_session_list_not_left_of_it(self):
+        """PC try 3: half the search word's right edge (0.10 of the window there) is the left rail; the list's middle
+        is halfway between where its rows' texts begin and end; its right end is where the title begins."""
+        search = row("搜索", 0.07, 0.05, 0.10, 0.07)                                     # (the word only, as read)
+        title = title_row(AUTO + "(3)", x0=0.26)
+        first = [search, title, row("测试群", 0.09, 0.12, 0.18, 0.15), row("昨天 17:17", 0.19, 0.12, 0.23, 0.15)]
+        second = [search, title, row("别人一", 0.09, 0.12, 0.15, 0.15), row(AUTO, 0.09, 0.30, 0.23, 0.33)]
+        result = self.name([first, second, second, OPENED, [*OPENED, *PANEL], [*OPENED, *PANEL]], dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        x = self.wheels[0][0]
+        self.assertEqual(x, int((0.09 + 0.23) / 2 * 1000))                               # the list's middle
+        self.assertEqual(self.wheels[-1][0], x)                                          # (back up at the same place)
 
     def test_two_rows_on_a_later_screen_or_another_unnamed_group_like_it_click_nothing(self):
         result = self.name([self.screen("测试群"), self.screen(AUTO, "别人", AUTO)])
