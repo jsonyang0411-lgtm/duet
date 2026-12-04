@@ -125,8 +125,9 @@ def test_one_zoomed_item_is_named_by_its_printed_name_and_price_through_ocr_nois
 def test_name_without_price_price_mismatch_and_two_whole_items(worker):  # noqa: F811
     t = worker.task_stage
     cat = catalogue(worker)
-    # the OCR missed the price: the whole name alone names it; a piece of a name alone does not
-    assert t.huopan_item(zoom(3, price=0), cat)["no"] == "03"
+    # the OCR missed the price (no ¥ anywhere): the whole name alone names it, said so (NAME_ONLY); a piece of a name
+    # alone does not
+    assert t.huopan_item(zoom(3, price=0), cat) == {"no": "03", "how": t.NAME_ONLY, "two": [], "off": []}
     assert t.huopan_item(zoom(5, cut=2, price=0), cat)["no"] == ""
     # another price right after the name: not this item, said
     off = t.huopan_item(zoom(3, price=299), cat)
@@ -134,10 +135,69 @@ def test_name_without_price_price_mismatch_and_two_whole_items(worker):  # noqa:
     # two whole items (name and price each): our 货盘 screenshot, as on 12-03
     two = t.huopan_item(zoom(3) + " / " + NAMES[7] + " / ¥172 佣金 25%", cat)
     assert two["two"] == ["03", "07"] and two["no"] == ""
-    # one whole item and a neighbour's name with no price under it (cut off): the whole one
-    assert t.huopan_item(zoom(3) + " / " + NAMES[7], cat)["no"] == "03"
-    # a price is never glued to the badge after it (「¥270 / 07」 is 270, not 27007)
-    assert t.huopan_item(f"{NAMES[3]} / ¥270 / 07 / {NAMES[7]}", cat)["no"] == "03"
+    # a price is never glued to the badge after it (「¥270 / 07」 is 270, not 27007): it still reads 03 at 270
+    assert t.huopan_item(f"{NAMES[3]} / ¥270 / 07", cat)["no"] == "03"
+
+
+def test_review_m3_two_names_a_competitors_page_and_the_huopan_reader_never_decide_one(worker):  # noqa: F811
+    """Review 2026-12-04 (M3): a name alone decided nothing safe.  Two items named (one priced, the neighbour's price
+    lost; or a cut name beside a whole one): our 货盘 screenshot's question, never the priced one.  Another shop's page
+    whose title holds our short name, its own price elsewhere in the words: nothing decided (the index as ever)."""
+    t = worker.task_stage
+    cat = catalogue(worker)
+    for words in (zoom(3) + " / " + NAMES[7],                                   # (07's price lost by the OCR)
+                  f"{NAMES[3]} / ¥270 / 07 / {NAMES[7]}",
+                  zoom(3) + " / " + NAMES[5][2:]):                             # (05's name cut at the edge)
+        got = t.huopan_item(words, cat)
+        assert got["no"] == "" and len(got["two"]) == 2, (words, got)
+    page = f"同款爆款 {NAMES[3]} 秋冬新款 / 已售 2000+ / 店铺优惠 / 到手价 / ¥159 / 包邮"
+    assert t.huopan_item(page, cat) == {"no": "", "how": "", "two": [], "off": []}
+    # prepare: the page goes to the index (here its sure verdict), the two names to the 货盘 question
+    out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": [bhat(2, 1.3, "A")], "words": page},
+                       {"no": 2, "name": "图片-2.jpg", "hats": WRONG, "words": zoom(3) + " / " + NAMES[7],
+                        "sure": False}])
+    assert [(i["no"], i["style"], i["how"]) for i in out["items"]] == [(1, BURST_STYLES[2], "对图有把握")]
+    [u] = out["unresolved"]
+    assert u["no"] == 2 and u["why"] == t.HUOPAN_WHY and [h["no"] for h in u["huopan"]] == ["03", "07"]
+
+
+def test_review_m3_the_huopan_reader_showing_other_numbers_wins_over_one_printed_item(worker):  # noqa: F811
+    t = worker.task_stage
+    cat = catalogue(worker)
+    words = zoom(3) + " / 01 北欧测试慵懒毛呢飞碟贝雷帽 / 02 北欧测试慵懒毛呢混纺药盒帽"
+    assert t.huopan_shot(words, cat)
+    out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": words, "sure": False}])
+    assert out["items"] == []
+    [u] = out["unresolved"]
+    assert u["why"] == t.HUOPAN_WHY and {"01", "02", "03"} <= {h["no"] for h in u["huopan"]}
+    # (the rule itself: one item printed, the reader showing others: the question, whatever ``huopan_item`` says)
+    real = t.huopan_item
+    t.huopan_item = lambda w, c: {"no": "03", "how": "whole", "two": [], "off": []}
+    try:
+        out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": words, "sure": False}])
+    finally:
+        t.huopan_item = real
+    assert out["items"] == [] and [u["why"] for u in out["unresolved"]] == [t.HUOPAN_WHY]
+
+
+def test_review_m3_a_name_without_any_price_says_so_and_is_held(worker):  # noqa: F811
+    t = worker.task_stage
+    out = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": zoom(3, price=0), "sure": False}],
+              [{"at": 2, "who": "her", "text": "要棕咖的"}], colours=[{"colour": "棕咖", "of": ""}])
+    assert not [n for n in out["notes"] if "款名和价格" in n]                     # (no price was read: never said so)
+    assert [(i["style"], i["how"], i["held"]) for i in out["items"]] == [(BURST_STYLES[3], t.HUOPAN_NAME_HOW, True)]
+    assert notes_of(out) == {1: (t.HUOPAN_NAME_ONE.format(no="03", name=NAMES[3][:12]), True)}
+    assert t.HUOPAN_NAME_ONE.endswith("照货盘上的款名（价格没读到）")
+    assert not [n for n in out["notes"] if t.HUOPAN_HOW in n]
+    assert f"第 1 张图：{t.HUOPAN_NAME_HOW}（03「{NAMES[3][:12]}」），要你看一眼" in out["notes"]
+    # the index sure of another style: both asked, the line says no price was read
+    other = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": [bhat(2, 1.3, "A"), bhat(1, 1.0, "A")],
+                          "words": zoom(3, price=0)}])
+    [u] = other["unresolved"]
+    assert u["why"] == t.HUOPAN_NAME_INDEX_OFF.format(index=BURST_STYLES[2], no="03", name=NAMES[3][:12])
+    # nothing typed: the colour question asks by the 货盘's own name, as with a price
+    asked = run(worker, [{"no": 1, "name": "图片-1.jpg", "hats": WRONG, "words": zoom(3, price=0), "sure": False}])
+    assert asked["ask_her"] == t.ASK_COLOUR.format(name=NAMES[3], colours="棕咖、白色")
 
 
 # ── prepare ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -264,6 +324,7 @@ def test_the_waybill_reading_keeps_in_step_with_the_bots_card_reader(worker):  #
 def test_both_sides_name_the_how_alike(worker):  # noqa: F811
     from src.prm import tasks as ts
     assert ts.HUOPAN_HOW == worker.task_stage.HUOPAN_HOW and ts.HOW_WORDS[ts.HUOPAN_HOW] == ts.HUOPAN_HOW
+    assert ts.HUOPAN_NAME_HOW == worker.task_stage.HUOPAN_NAME_HOW and ts.HOW_WORDS[ts.HUOPAN_NAME_HOW] == ts.HUOPAN_NAME_HOW
 
 
 def test_a_picture_the_bot_opened_in_vain_says_so(worker):  # noqa: F811

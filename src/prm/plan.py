@@ -209,6 +209,14 @@ LATER_EVERY_SEC = 30                  # an owed job is tried at most this often
 LATER_MAX_SEC = 6 * 3600              # ... and given up (one line) this long after the plan settled
 LATER_WORDS = {"handcards": "直播手卡", "site_link": "选款链接"}
 LATER_BUTTONS = {"handcards": "做手卡", "site_link": "发选款链接"}
+# Review 2026-12-04 (M4, L4): what is owed follows her burst's draft.  A person's 「不发」 on it drops the owed kinds (one
+# line, ON_LATER_DECLINED); a draft put out of date carries them to the draft that replaces it (her next one of the
+# same reply lane, once); a newer bound plan of the deal that does not name a kind removes it; the kinds go only when
+# the worker that wrote the draft read ``later`` (its packet's LATER_MARK 1: the answer's plan block, result.Draft
+# ``plan_later``; 0: an older worker told the operator to do it by hand, the bot owes nothing).  The state is written
+# back under ``_lock`` from what is there then (``_settle_row`` runs on the relay's delivery thread): only the kinds
+# this round handled go.
+LATER_MARK = "plan_later"             # a packet's meta: 1 / 0 when its job carried ``later`` (service.on_result)
 # ... a job of the bot's own (a step of the chain or 「建链接」, a 补发货盘, 做手卡, 签收后问一句, 选款链接, a no-model op) her line
 # joined is never held nor given ``meta.plan``: the worker takes out of a bound draft every platform action its plan does
 # not name (the worker side, 2026-12-02), a step's own action included
@@ -231,6 +239,7 @@ DOWN_TEXT = TAG_WORD + "大脑这会儿答不上来，先按老办法"
 # ... an owed 手卡 / 选款链接 the bot could not start (``_later_due``)
 ON_LATER_REFUSED = TAG_WORD + "{name}：大脑定的{what}没派出去：{why}"
 ON_LATER_LATE = TAG_WORD + "{name}：大脑定的{what}等了 {hours} 小时，她的草稿一直没处理完，没派；要的话在控制台点「{button}」"
+ON_LATER_DECLINED = TAG_WORD + "{name}：大脑定的{what}没做：她这份草稿（#{draft}）你点了不发；还要的话在控制台点{buttons}"
 UP_TEXT = TAG_WORD + "大脑又答得上来了，照它办"
 LOW_HELD = "大脑没把握：这份草稿等你看过再发"    # (a draft's hold, PrmService._hand_hold: its card says it)
 # ... the problem of an ``on`` row that fell back
@@ -1576,18 +1585,9 @@ class Plan:
         # (a plan that asks the admin first holds the draft to a short reply: nothing of it is done later either)
         later = self._later_kinds(plan) if sure and not plan.get("ask_admin") else []
         jobs = self._release(row["party_id"], row["id"], draft_meta(row["id"], plan, later) if bound else None, now)
+        if bound:
+            self._owe_later(row, later, jobs, now)
         if later:
-            # (2026-12-04) what of it lives in a job of its own: started once her draft is handled (``_later_due``)
-            # (one entry a deal: a later plan of the same burst adds to it, never a second start of the same kind)
-            with self._lock:
-                owed = self._on("later")
-                was = owed.get(str(row["deal_id"])) or {}
-                owed[str(row["deal_id"])] = {
-                    "deal": int(row["deal_id"]), "party": int(row["party_id"]), "plan": int(row["id"]),
-                    "kinds": [k for k in LATER if k in (was.get("kinds") or []) or k in later],
-                    "jobs": sorted({*(int(j) for j in was.get("jobs") or []), *jobs}),
-                    "at": float(was.get("at") or now)}
-                self._save()
             done["later"] = list(later)
         tell, ask = [], False
         if bound:
@@ -1708,6 +1708,101 @@ class Plan:
                 "site_link": bool(getattr(getattr(svc, "sample_site", None), "enabled", False))}
         return [k for k in LATER if k in named and able[k]]
 
+    def _owe_later(self, row: dict, later: list, jobs: list, now: float) -> None:
+        """A bound plan settled: what the deal owes (prm_meta ``later``, one entry a deal; 2026-12-04).  The first: its
+        ``later``.  Another plan of the same burst (its held jobs shared): added to, never a second start of a kind.  A
+        newer plan of a later burst (review 2026-12-04, M4): its ``later`` only, a kind it does not name removed (one
+        unsure or asking the admin first owes nothing); an older plan settled late changes nothing."""
+        key = str(int(row["deal_id"]))
+        with self._lock:
+            owed = self._on("later")
+            was = owed.get(key) or {}
+            had = [k for k in was.get("kinds") or [] if k in LATER]
+            old_jobs = {int(j) for j in was.get("jobs") or []}
+            newer = int(row["id"]) > int(was.get("plan") or 0)
+            since = float(was.get("at") or now)
+            if not was or set(jobs) & old_jobs:
+                kinds = [k for k in LATER if k in had or k in later]
+            elif newer:
+                kinds, since = [k for k in LATER if k in later], now       # (a new decision: its own wait)
+            else:
+                return                                 # (an older plan settled late: the newer decision stands)
+            gone = [k for k in had if k not in kinds]
+            if not kinds:
+                if not was:
+                    return
+                owed.pop(key, None)
+            else:
+                owed[key] = {"deal": int(row["deal_id"]), "party": int(row["party_id"]),
+                             "plan": max(int(row["id"]), int(was.get("plan") or 0)), "kinds": kinds,
+                             "jobs": sorted({*old_jobs, *(int(j) for j in jobs)}), "at": since}
+            self._save()
+        if gone:
+            logger.info("PRM: 大脑: deal %s: the owed %s dropped: the newer plan %d does not name it", key,
+                        "、".join(gone), row["id"])
+
+    def _replacement(self, packet: dict) -> Optional[dict]:
+        """The draft that replaced one put out of date (review 2026-12-04, M4): her next reply draft of the same chat
+        (a job's draft, not a 百应 one, not a boss's private ask, not a step of the bot's lane, not a job of the bot's own:
+        NOT_HELD), the oldest after it; None while it is not there."""
+        from ..relay.service import job_meta
+        from .store import BUYIN_TOOL, LANE_SYSTEM
+        relay = self._service._relay.store
+        for other in sorted(self._service.store.deal_packets(int(packet["deal_id"])), key=lambda p: int(p["id"])):
+            if int(other["id"]) <= int(packet["id"]) or not other.get("job_id") or other["chat_id"] != packet["chat_id"]:
+                continue
+            if (other.get("tool") == BUYIN_TOOL or other.get("route") == "boss_dm"
+                    or (other.get("meta") or {}).get("lane") == LANE_SYSTEM):
+                continue
+            try:
+                meta = job_meta(relay.get(int(other["job_id"])) or {})
+            except Exception:
+                meta = {}
+            if not any(meta.get(k) for k in NOT_HELD):
+                return other
+        return None
+
+    def _burst(self, owed: dict) -> tuple:
+        """``(jobs, packets, moved)``: her burst's draft jobs as they stand (review 2026-12-04, M4): a draft put out of
+        date followed to the one that replaced it (``_replacement``; each once: the entry's jobs are written so), and
+        their drafts (one out of date still waiting for its replacement among them); ``moved``: one was followed."""
+        from .store import SUPERSEDED
+        store = self._service.store
+        jobs, packets, moved = [], [], False
+        for job_id in [int(j) for j in owed.get("jobs") or []]:
+            packet = store.packet_for_job(job_id)
+            if packet is not None and packet["status"] == SUPERSEDED:
+                other = self._replacement(packet)
+                if other is not None:
+                    job_id, packet, moved = int(other["job_id"]), other, True
+            if job_id not in jobs:
+                jobs.append(job_id)
+                if packet is not None:
+                    packets.append(packet)
+        return jobs, packets, moved
+
+    def _later_write(self, key: str, owed: dict, handled=(), jobs: Optional[list] = None,
+                     next_at: Optional[float] = None) -> None:
+        """The deal's owed entry written back under ``_lock`` from what is there NOW (review 2026-12-04, M4: a plan
+        settled on the relay's thread meanwhile may have added kinds or jobs): the ``handled`` kinds removed; ``jobs``
+        (followed drafts) only when nobody changed them since ``owed`` was read; ``next_at`` when kinds wait."""
+        with self._lock:
+            entry = self._on("later")
+            now_owed = entry.get(key)
+            if now_owed is None:
+                return
+            kinds = [k for k in now_owed.get("kinds") or [] if k in LATER and k not in handled]
+            if not kinds:
+                entry.pop(key, None)
+            else:
+                now_owed["kinds"] = kinds
+                if jobs is not None and [int(j) for j in now_owed.get("jobs") or []] == [
+                        int(j) for j in owed.get("jobs") or []]:
+                    now_owed["jobs"] = list(jobs)
+                if next_at is not None:
+                    now_owed["next"] = next_at
+            self._save()
+
     def _carried(self, kind: str, packets: list) -> bool:
         """Did one of her burst's drafts carry this kind (手卡: cards were asked for on it, made or not; 选款链接: a link of
         the site, or a link draft)?"""
@@ -1745,19 +1840,48 @@ class Plan:
     def _later_due(self, now: float) -> None:
         """Each owed 手卡 / 选款链接 (``later``): once her burst's draft came (or its job ended, or WATCH_SEC passed) and did
         not carry it, its job is started (``_start_later``); a wait is tried again in LATER_EVERY_SEC; a refusal, or
-        LATER_MAX_SEC without a chance, is one line in the admin's own chat (``_later_told``); nothing else is said."""
-        store = self._service.store
+        LATER_MAX_SEC without a chance, is one line in the admin's own chat (``_later_told``); nothing else is said.
+        Review 2026-12-04 (M4, L4): her draft waiting for a person is waited for (LATER_MAX_SEC at most); one put out of
+        date is followed to the draft that replaced it (``_burst``; WATCH_SEC for it to come); a draft an older worker
+        wrote (LATER_MARK 0) owes nothing; a person's 「不发」 on it (no draft of the burst went out) drops the kinds
+        with one line (ON_LATER_DECLINED); the entry is written back from what it holds then (``_later_write``)."""
+        from .store import DROPPED, PENDING, SUPERSEDED, name_waiting
         with self._lock:
             owed = {k: dict(v) for k, v in self._on("later").items()}
         for key, o in owed.items():
-            jobs = [int(j) for j in o.get("jobs") or []]
-            packets = [p for p in (store.packet_for_job(j) for j in jobs) if p is not None]
+            owned = [k for k in o.get("kinds") or [] if k in LATER]
+            jobs, packets, moved = self._burst(o)
+            if moved:                                  # (a draft put out of date: its replacement's now, M4)
+                self._later_write(key, o, jobs=jobs)
+                o = {**o, "jobs": jobs}
             age = now - float(o.get("at") or now)
             if jobs and not packets and not all(self._ended(j) for j in jobs) and age < WATCH_SEC:
                 continue                               # (her burst's draft is not here yet)
             if now < float(o.get("next") or 0):
                 continue
-            kinds = [k for k in o.get("kinds") or [] if k in LATER and not self._carried(k, packets)]
+            live = [p for p in packets if p["status"] != SUPERSEDED]
+            if any((p.get("meta") or {}).get(LATER_MARK) == 0 for p in live):
+                # (the worker that wrote it never read ``later``: its draft told the operator to do it by hand, L4)
+                logger.info("PRM: 大脑: deal %s: the owed %s dropped: an older worker wrote the draft", key,
+                            "、".join(owned))
+                self._later_write(key, o, handled=owned)
+                continue
+            if any(p["status"] == PENDING or name_waiting(p) for p in packets) and age < LATER_MAX_SEC:
+                continue                               # (her burst's draft not handled yet: a 「不发」 may come, M4)
+            if any(p["status"] == SUPERSEDED for p in packets) and age < WATCH_SEC:
+                continue                               # (put out of date: the draft that replaces it not here yet)
+            carried = [k for k in owned if self._carried(k, live)]
+            kinds = [k for k in owned if k not in carried]
+            declined = [p for p in live if p["status"] == DROPPED and p.get("outcome") != "covered"]
+            if kinds and declined and all(p["status"] == DROPPED for p in live):
+                # (a person said 「不发」 to her burst's draft: what it was to bring is not done either; one line, M4)
+                logger.info("PRM: 大脑: deal %s: the owed %s dropped: her draft #%s was declined", key,
+                            "、".join(kinds), declined[0]["id"])
+                self._later_told(key, o, "declined", ON_LATER_DECLINED.format(
+                    name="{name}", what="、".join(LATER_WORDS[k] for k in kinds), draft=declined[0]["id"],
+                    buttons="".join(f"「{LATER_BUTTONS[k]}」" for k in kinds)))
+                self._later_write(key, o, handled=owned)
+                continue
             left = []
             for kind in kinds:
                 if age >= LATER_MAX_SEC:
@@ -1776,13 +1900,9 @@ class Plan:
                     logger.info("PRM: 大脑: deal %s: the owed %s refused", key, kind)
                     self._later_told(key, o, kind, ON_LATER_REFUSED.format(name="{name}", what=LATER_WORDS[kind],
                                                                            why=out.get("error") or "没说为什么"))
-            with self._lock:
-                entry = self._on("later")
-                if left:
-                    entry[key] = {**o, "kinds": left, "next": now + LATER_EVERY_SEC}
-                else:
-                    entry.pop(key, None)
-                self._save()
+            # (only what this round handled goes: a plan settled meanwhile keeps what it added, M4)
+            self._later_write(key, o, handled=[k for k in owned if k not in left],
+                              next_at=now + LATER_EVERY_SEC if left else None)
 
     def _later_told(self, key: str, owed: dict, kind: str, text: str) -> None:
         """One line of an owed kind not started, in the admin's own chat (none without one); her name as the admin's

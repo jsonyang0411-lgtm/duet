@@ -402,6 +402,8 @@ HOW_WORDS[PICK_HOW] = PICK_HOW                                  # (a candidate t
 # task_stage.HUOPAN_HOW, held as a 货盘 number she typed; a test keeps them in step)
 HUOPAN_HOW = "货盘上的款名和价格"
 HOW_WORDS[HUOPAN_HOW] = HUOPAN_HOW
+HUOPAN_NAME_HOW = "货盘上的款名（价格没读到）"                  # (its name alone, no ¥ price read: review 2026-12-04 M3)
+HOW_WORDS[HUOPAN_NAME_HOW] = HUOPAN_NAME_HOW
 # 窗口里点开图 for a task (PRM_OPEN_PICTURES on, 2026-12-04, a real case: her side's picture in a boss's group came in on the
 # WCDB poll thread, where no window chore may run, so its opening was dropped and the admin was asked to open it by hand):
 # before a task is prepared, PRM's sender thread opens its pictures not on this PC in the window (``_open_lost``), one
@@ -1119,7 +1121,15 @@ class Tasks:
         their lines as 「任务 T 好了」 writes them (``_fetch_again``, ``_apply_fetched``).  One picture a round (the
         opening's GAP_SEC between two): while more wait, the task's preparation waits too, OPEN_HOLD_SEC at most.  Each
         line is tried once by these rounds (PictureOpening keeps its own tries too); one whose file did not come stays a
-        picture not on this PC, its preparation told so (``tried``).  Off: nothing.  Never raises."""
+        picture not on this PC, its preparation told so (``tried``).  Review 2026-12-04 (L1): only a real try counts (the
+        opening allowed, or tried enough already); one the hour's cap (PER_HOUR) or the gap refused is not tried, the
+        preparation goes on without waiting for the cap, and a later preparation of the task tries it again.
+        The sender thread this holds, a round at most (PRM's tick: this is ``tasks.sweep``, before ``send_approved`` in
+        the same tick, so an approved reply waits for one picture's opening at most, never two): the usual wait
+        (FIRST_WAIT_SEC, 3 s), the chat opened and settled (chat_chores SETTLE_SEC 2 s plus the clicks and the window
+        lock), the file waited for (FILE_WAIT_SEC 12 s, the viewer looked at 2 s more), the words read (picture_text
+        PICTURE_SEC 8 s): about 30 s in the worst case.  Off: nothing.  Never raises."""
+        from .open_pictures import GAP_WHY, HOUR_WHY
         svc = self._service
         opener = getattr(svc, "open_pictures", None)
         if opener is None or getattr(opener, "on", False) is not True or not callable(getattr(svc, "_held_of", None)):
@@ -1144,12 +1154,18 @@ class Tasks:
             since = self._hold.setdefault(task_id, now)
             first = todo[0]
             msg = first["msg"]
-            if now - since < OPEN_HOLD_SEC and opener.picture_waits(str(msg.get("chat_id") or ""),
-                                                                     str(msg.get("message_id") or "")):
+            refused = opener.picture_refusal(str(msg.get("chat_id") or ""), str(msg.get("message_id") or ""))
+            if refused == GAP_WHY and now - since < OPEN_HOLD_SEC:
                 self._hold_due(task_id, now)           # (another opening a moment ago: its turn next round)
                 return
+            if refused in (GAP_WHY, HOUR_WHY):
+                # (no opening now, no try: prepared as it is; a later preparation of the task tries it again, L1)
+                self._hold.pop(task_id, None)
+                logger.info("PRM: 「做事」: task %d: a picture not on this PC is not opened before its preparation "
+                            "(%s); tried again later", task_id, refused)
+                return
             n = int(first.get("n") or 0)
-            self._opened.add((task_id, n))
+            self._opened.add((task_id, n))             # (a real try: the opening allowed, or tried enough already)
             fetched = self._fetch_again(task, now, window=True, only={n})
             with self._lock:
                 task = svc.store.task(task_id)

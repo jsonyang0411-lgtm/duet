@@ -582,6 +582,9 @@ DRAFT_PLAN_V = 2                        # (the request and the answer stay PLAN_
 # 「发选款链接」, each its existing job (always reviewed).  The bot names a kind only while its own path is on.
 DRAFT_LATER_KEY = "later"
 LATER = ("handcards", "site_link")
+# ... a draft's answer says this worker reads it (the worker's ``plan`` block ``{"v": 2, "later": ANSWER_LATER_V}``; the
+# bot's result.PLAN_LATER_V, review 2026-12-04 L4): a worker without it told the operator to do it by hand
+ANSWER_LATER_V = 1
 
 # Where each tool lives.  The bot starts these itself, each through its existing pipeline (preview + 「执行」):
 # 「建链接」 for exclusive_link, the account finder for find_account, 「做事」 for sample_order when PRM_TASKS is on
@@ -977,7 +980,19 @@ def fill_return(planned: dict, facts: dict) -> tuple:
 CODE_MARK = "{口令}"                    # the 口令's placeholder (the bot's platforms.CODE; a test keeps them in step)
 CODE_REPLY = "老师，口令是 {口令}，{款数} 款都加进去了～"   # (the worker's own example of the 口令 reply)
 FILLED_CODE = "小红书口令是机器人照大脑定的补上的（她寄样拿到的款，小红书号尾号 {tail}）"
-FILLED_CODE_REPLY = "；回复换成了报口令的那一句"
+# ... (review 2026-12-04, L3) a reply without {口令}: the model's own words kept, the 口令 sentence after them (its own
+# message: PRM_REPLY_PARTS splits at the blank line); an empty reply (or one too long for it) is the sentence alone
+FILLED_CODE_REPLY = "；回复后面加了报口令的那一句"
+FILLED_CODE_REPLY_ALONE = "；回复换成了报口令的那一句"
+CODE_REPLY_MAX = 1400                   # (the bot takes a draft of 1500 characters at most: result.MAX_DRAFT_CHARS)
+# ... and a plan whose ``what`` names styles of her own choosing (her picture's, ones she bought, codes: 「点名口令」,
+# xhs.direct_plan's ``items_from`` "named") is never filled as her samples' 口令: the named shape needs the styles a
+# person typed or her picture's sure match (the worker's ``named_gate``), which a plan's words are not
+CODE_NAMED_HEAD = "大脑要发点名的小红书口令"
+CODE_NAMED = CODE_NAMED_HEAD + "（{what}）：请发「建链接 名字 编码… 小红书」"
+CODE_SAMPLE_WORDS = ("寄样", "样品", "拿到", "收到", "寄给", "寄的", "寄来", "签收")
+CODE_NAMED_WORDS = ("点名", "自己买", "买的", "图上", "图里", "截图", "编码", "链接里")
+_STYLE_CODE = re.compile(r"(?<![0-9A-Za-z])[A-Za-z]{1,3}[0-9]{6,}")
 CODE_NO_ID = "不知道她确认过的小红书号；请发「建链接 名字 小红书」（机器人会照寄样单、达人名单、资料卡去找）"
 CODE_TWO_IDS = "她有 {n} 个小红书号（{tails}），不知道用哪个；定了以后发「建链接 名字 小红书」"
 HUOPAN_MAX = 3                          # 货盘 pictures one draft carries at most (more: which ones is not known)
@@ -997,11 +1012,38 @@ def _one_id(values) -> list:
     return out
 
 
+def named_what(what) -> bool:
+    """Does a plan's xhs_code ``what`` name styles of her own choosing (review 2026-12-04, L3), not her samples'?  A style
+    code, or words of a choice (CODE_NAMED_WORDS: 点名, 自己买, 图上 …); else anything said that is not about her samples
+    (CODE_SAMPLE_WORDS: 寄样, 拿到 …).  Empty (「说不清写空字符串」): her samples'."""
+    what = _one(what, READ_CHARS) if isinstance(what, str) else ""
+    if not what:
+        return False
+    if _STYLE_CODE.search(unicodedata.normalize("NFKC", what)) or any(w in what for w in CODE_NAMED_WORDS):
+        return True
+    return not any(w in what for w in CODE_SAMPLE_WORDS)
+
+
+def code_reply(reply) -> tuple:
+    """``(the reply of a filled 口令, the words of the reason line)``: one with {口令} as it is (""); else the model's
+    words kept and CODE_REPLY after them (FILLED_CODE_REPLY), the sentence alone for an empty reply or one too long
+    (FILLED_CODE_REPLY_ALONE)."""
+    reply = str(reply or "").strip()
+    if CODE_MARK in reply:
+        return reply, ""
+    if not reply or len(reply) + 2 + len(CODE_REPLY) > CODE_REPLY_MAX:
+        return CODE_REPLY, FILLED_CODE_REPLY_ALONE
+    return f"{reply}\n\n{CODE_REPLY}", FILLED_CODE_REPLY
+
+
 def fill_code(planned: dict, facts: dict) -> tuple:
     """xhs_code's filler: ``(xhs.direct_plan of her samples, the reason line)`` for her ONE trusted 小红书号
-    (``facts["xhs_ids"]``); else ``(None, what is missing)``.  The plan's ``what`` names no product here: the 口令 shape's
-    preview takes the products of her shipped 小红书 sample orders and says them (a 口令 of other styles is the
-    named shape, a person's: 「建链接 名字 编码… 小红书」)."""
+    (``facts["xhs_ids"]``); else ``(None, what is missing)``.  The 口令 shape's preview takes the products of her
+    shipped 小红书 sample orders and says them; a plan whose ``what`` names other styles (``named_what``) is never
+    filled so: CODE_NAMED says what a person sends (the named shape: 「建链接 名字 编码… 小红书」; review 2026-12-04 L3)."""
+    what = (planned.get("args") or {}).get("what")
+    if named_what(what):
+        return None, CODE_NAMED.format(what=_plain(what, READ_CHARS))
     ids = _one_id(facts.get("xhs_ids"))
     if not ids:
         return None, CODE_NO_ID
@@ -1013,14 +1055,15 @@ def fill_code(planned: dict, facts: dict) -> tuple:
 
 def fill_huopan(facts: dict) -> tuple:
     """huopan's filler: ``(the 货盘 pictures to attach, the reason line)`` from ``facts["huopan"]`` (rel paths under
-    assets/ the worker checked: pictures whose file name says 「货盘」), at most HUOPAN_MAX; else ``(None, what is
-    missing)``."""
+    assets/ the worker checked and chose: pictures whose file name says 「货盘」, the kb's, else the only one; review
+    2026-12-04 L2), at most HUOPAN_MAX; else ``(None, what is missing)``: the worker's ``facts["huopan_why"]`` (several
+    and none named by the kb, the kb's not here), else HUOPAN_NONE."""
     files = []
     for rel in facts.get("huopan") or ():
         if is_huopan(rel) and HUOPAN_MARK in Path(str(rel)).name and rel not in files:
             files.append(rel)
     if not files:
-        return None, HUOPAN_NONE
+        return None, str(facts.get("huopan_why") or "") or HUOPAN_NONE
     if len(files) > HUOPAN_MAX:
         return None, HUOPAN_MANY.format(n=len(files))
     return files, FILLED_HUOPAN.format(names="、".join(Path(f).name for f in files))
@@ -1098,11 +1141,16 @@ def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False, facts: Optio
                 draft["platform_action"] = raw
                 carried = raw["action"]
                 if tool == "xhs_code" and CODE_MARK not in str(draft.get("reply_draft") or ""):
-                    # (the 口令 is what she asked for: a reply without it cannot go with the action, the bot refuses it)
-                    draft["reply_draft"] = CODE_REPLY
-                    words += FILLED_CODE_REPLY
+                    # (the 口令 is what she asked for: a reply without it cannot go with the action, the bot refuses
+                    # it; the model's words stay, the 口令 sentence after them: review 2026-12-04 L3)
+                    draft["reply_draft"], more = code_reply(draft.get("reply_draft"))
+                    words += more
                 said.append(words)
                 done.append(f"filled {ACTION_OF[tool]}")
+                continue
+            if tool == "xhs_code" and words.startswith(CODE_NAMED_HEAD):
+                said.append(words)                     # (a named 口令: a person's, the line says exactly what to send)
+                done.append(f"lacks {ACTION_OF[tool]} (named)")
                 continue
             said.append(LACK[tool] + FILL_MISSING.format(why=words))
             done.append(f"lacks {ACTION_OF[tool]} (not filled)")
