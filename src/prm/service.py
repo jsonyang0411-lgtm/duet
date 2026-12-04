@@ -7505,6 +7505,10 @@ class PrmService:
         if draft.named_vouched and draft.platform is not None:
             # (a named 口令: the styles a person typed, for its new previews: 2026-12-03)
             packet_meta[draft_context.NAMED_VOUCHED] = list(draft.named_vouched)
+        if (plan_stage.bound_plan(meta) or {}).get(plan_stage.LATER_KEY):
+            # (its job told the worker what the bot does itself once it is handled: did the worker read that? an older
+            # one told the operator to do it by hand: the bot then owes nothing, review 2026-12-04 L4)
+            packet_meta[plan_stage.LATER_MARK] = 1 if draft.plan_later else 0
         tool, platform = MESSAGE_TOOL, None
         if draft.platform is not None:
             action = draft.platform.get("action")

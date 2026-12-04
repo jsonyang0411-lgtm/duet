@@ -50,6 +50,10 @@ FIRST_WAIT_EVERY = 0.5
 KEYS_KEPT = 500                 # pictures remembered (their tries)
 DEFERRED_MAX = 8                # openings put off (blocked) kept for the sender thread
 TRIES_STATE = "open_pictures_tries"   # prm_meta: {"<kind> <chat> <message id>": [tries, when]} (a restart keeps them)
+# Why an opening is not made now (``_why_not``; the words of the log lines)
+TRIED_ENOUGH = "tried enough"
+GAP_WHY = "another opening a moment ago"
+HOUR_WHY = "enough openings this hour"
 TRIES_KEPT_SEC = 7 * 86400
 # What the backend answers before the window is touched (its cheap preconditions): such an answer is no try and no
 # opening (review 2026-12-03 #8: they are given back)
@@ -121,11 +125,11 @@ class PictureOpening:
             while self._opened and now - self._opened[0] >= 3600:
                 self._opened.popleft()
             if (self._tries.get(self._key_text(key)) or [0])[0] >= TRIES:
-                return "tried enough"
+                return TRIED_ENOUGH
             if self._opened and now - self._opened[-1] < GAP_SEC:
-                return "another opening a moment ago"
+                return GAP_WHY
             if len(self._opened) >= PER_HOUR:
-                return "enough openings this hour"
+                return HOUR_WHY
             return ""
 
     def _allowed(self, key: tuple) -> str:
@@ -206,7 +210,7 @@ class PictureOpening:
         for key, present in owed.items():
             _, chat, message_id = key
             why = self._why_not(key)
-            if why == "another opening a moment ago" or why == "enough openings this hour":
+            if why in (GAP_WHY, HOUR_WHY):
                 with self._lock:
                     self._deferred.setdefault(key, present)
                 continue
@@ -243,9 +247,15 @@ class PictureOpening:
         """Would the picture message ``message_id`` of ``chat`` be opened a little later but not now: another opening
         a moment ago (GAP_SEC) is the only reason (2026-12-04: a task's preparation waits for its turn, src/prm/tasks.py
         ``_open_lost``)?  Nothing counted."""
+        return self.picture_refusal(chat, message_id) == GAP_WHY
+
+    def picture_refusal(self, chat: str, message_id: str) -> str:
+        """Why the picture message ``message_id`` of ``chat`` would not be opened now: GAP_WHY, HOUR_WHY, TRIED_ENOUGH;
+        "" when it would be, "off" when nothing is opened at all (review 2026-12-04 L1: a task's round counts a try only
+        when the window may be opened).  Nothing counted."""
         if not self.on or not chat:
-            return False
-        return self._why_not(("picture", chat, message_id)) == "another opening a moment ago"
+            return "off"
+        return self._why_not(("picture", chat, message_id))
 
     def picture(self, chat: str, message_id: str, present: Callable[[], bool]) -> bool:
         """The picture message ``message_id`` of ``chat``: may it be opened at all (the limits asked first, review

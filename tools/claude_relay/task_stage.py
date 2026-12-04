@@ -1115,10 +1115,17 @@ def huopan_shot(words, cat: "Catalog") -> list:
 # styles for two of them and the admin got 「a 像 …，b 也像 …，c 也像 …」 twice.  Now a picture whose words print exactly
 # one 货盘 item's name and its price IS that item (``huopan_item``; HUOPAN_HOW, held for 「对过图」 as a 货盘 number she
 # typed); the index's sure verdict that names another style is no certainty then (HUOPAN_INDEX_OFF: both asked).
-HUOPAN_HOW = "货盘上的款名和价格"      # an item's ``how`` when a 货盘 item's printed name (and price) named its style
+HUOPAN_HOW = "货盘上的款名和价格"      # an item's ``how`` when a 货盘 item's printed name and price named its style
 HUOPAN_ONE = "是我们货盘的截图：{no}「{name}」，照货盘上的款名和价格"
 HUOPAN_PRICE_OFF = "截图上的款名像货盘 {no}「{name}」，价格却是 ¥{read}（货盘上是 ¥{price}），没按款名定"
 HUOPAN_INDEX_OFF = "图库认成 {index}，截图上货盘的款名和价格是 {no}「{name}」"
+# ... (review 2026-12-04, M3) its whole name alone, the words holding no ¥ price at all (the OCR lost it): said so, held
+# the same; a name alone with a price elsewhere in the words (another shop's page whose title holds our short name) names
+# nothing (NAME_ONLY: ``huopan_item``'s ``how`` then)
+HUOPAN_NAME_HOW = "货盘上的款名（价格没读到）"
+HUOPAN_NAME_ONE = "是我们货盘的截图：{no}「{name}」，照货盘上的款名（价格没读到）"
+HUOPAN_NAME_INDEX_OFF = "图库认成 {index}，截图上货盘的款名是 {no}「{name}」（价格没读到）"
+NAME_ONLY = "name only"
 NAME_PART_MIN = 6                   # a part of a 货盘 name counts from this many characters (and two thirds of it) ...
 NAME_NEAR_MIN = 8                   # ... one character read wrong or missed, in a name this long at least
 PRICE_AFTER = 12                    # a name's price: the first ¥ price starting within this many characters after it
@@ -1191,14 +1198,17 @@ def _name_spans(name: str, text: str, others: list) -> list:
 
 def huopan_item(words, cat: "Catalog") -> dict:
     """What a picture's words say of the 货盘 items printed on it (2026-12-04): ``{"no": the one item it shows ("" for
-    none), "how": how its name was read (whole / part / near), "two": [the numbers of two WHOLE items or more], "off":
-    [(no, the price read, its price)]}``.  An item is WHOLE when its name stands in the words (``_name_spans``; never a
-    match inside another name's longer one) and the first ¥ price starting within PRICE_AFTER characters after it (no
-    other name between) is its own: the table's 「售价」, else one of its style's catalogue prices; a name with no price
-    read after it (or whose price nothing knows) is named only, with another price it is ``off``.  The item: the one
-    WHOLE item; else, none WHOLE and none ``off``, the one item named by its whole name (a price the OCR missed).  Two
-    WHOLE items: ``two`` (our 货盘 screenshot, asked as on 12-03).  The neighbours' fragments a zoom shows (their colour
-    and style lines, their number badge) name nothing: they never count.  No 货盘 table, no words: nothing."""
+    none), "how": how its name was read (whole / part / near; NAME_ONLY: its whole name alone), "two": [the numbers of
+    two items or more], "off": [(no, the price read, its price)]}``.  An item is WHOLE when its name stands in the words
+    (``_name_spans``; never a match inside another name's longer one) and the first ¥ price starting within PRICE_AFTER
+    characters after it (no other name between) is its own: the table's 「售价」, else one of its style's catalogue
+    prices; a name with no price read after it (or whose price nothing knows) is named only, with another price it is
+    ``off``.  The item: the one item named when it is WHOLE; else, it is not ``off`` and the words hold no ¥ price at
+    all (the OCR missed it), when its whole name stands there (NAME_ONLY).  Review 2026-12-04 (M3): two items named or
+    more (whole, cut or one character off, priced or not): ``two`` (our 货盘 screenshot, asked as on 12-03), never one of
+    them decided; a name alone with a price elsewhere in the words (another shop's page whose title holds our short
+    name) names nothing.  The neighbours' fragments a zoom shows (their colour and style lines, their number badge) name
+    nothing: they never count.  No 货盘 table, no words: nothing."""
     out: dict = {"no": "", "how": "", "two": [], "off": []}
     if not cat.huopan or not str(words or "").strip():
         return out
@@ -1223,15 +1233,15 @@ def huopan_item(words, cat: "Catalog") -> dict:
         had = best.get(no)
         if had is None or rank[state] > rank[had["state"]] or (rank[state] == rank[had["state"]] and how == "whole"):
             best[no] = {"state": state, "how": how, "read": read, "price": min(known) if known else None}
-    whole = sorted(no for no, b in best.items() if b["state"] == "whole")
-    named = sorted(no for no, b in best.items() if b["state"] == "named")
+    if len(best) >= 2:
+        out["two"] = sorted(best)                    # (two items or more: which one she means is a person's, M3)
+        return out
     out["off"] = [(no, b["read"], b["price"]) for no, b in sorted(best.items()) if b["state"] == "off"]
-    if len(whole) >= 2:
-        out["two"] = whole
-    elif whole:
-        out["no"], out["how"] = whole[0], best[whole[0]]["how"]
-    elif len(named) == 1 and not out["off"] and best[named[0]]["how"] == "whole":
-        out["no"], out["how"] = named[0], "whole"
+    for no, b in best.items():
+        if b["state"] == "whole":
+            out["no"], out["how"] = no, b["how"]
+        elif b["state"] == "named" and b["how"] == "whole" and not _WORD_PRICE.search(spaced):
+            out["no"], out["how"] = no, NAME_ONLY     # (no ¥ price anywhere: the OCR lost it; said so, held)
     return out
 
 
@@ -2519,14 +2529,17 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
                 aside(hat_no, WAYBILL_SHOT.format(nos=waybills_said(bills)))
                 continue
             # (2026-12-04: one 货盘 item's printed name and price name it; two whole items are our 货盘 screenshot)
+            # (review 2026-12-04, M3: the 货盘-screenshot reader showing numbers other than the item's wins over it)
             printed = huopan_item(entry.get("words"), cat)
             seen = huopan_shot(entry.get("words"), cat)
-            if printed["two"] or (seen and not printed["no"]):
+            if printed["two"] or (seen and (not printed["no"] or set(seen) - {printed["no"]})):
                 huopan_pics.append((hat_no, picture, sorted(set(seen) | set(printed["two"]))))
                 continue
             if printed["no"]:
                 hp_style = cat.huopan[printed["no"]]
                 hp_name = cat.huopan_names.get(printed["no"], "")[:12]
+                name_only = printed["how"] == NAME_ONLY  # (no price read: the notes say so, M3)
+                hp_how = HUOPAN_NAME_HOW if name_only else HUOPAN_HOW
                 kept_line = style_reserved(hp_style)
                 if kept_line:                        # (a 独享款 of the 货盘: said, nothing in its place)
                     aside(hat_no, RESERVED_SHOT.format(line=kept_line))
@@ -2537,7 +2550,8 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
                 index_sure = bool(index_style) and not entry.get("error") and sure(entry)
                 if index_sure and index_style != hp_style:
                     # (the index is sure of another style: no certainty then, both for a person)
-                    why = HUOPAN_INDEX_OFF.format(index=index_style, no=printed["no"], name=hp_name)
+                    why = (HUOPAN_NAME_INDEX_OFF if name_only else HUOPAN_INDEX_OFF).format(
+                        index=index_style, no=printed["no"], name=hp_name)
                     notes.append(f"第 {hat_no} 张图：{why}")
                     top = [{"style": hp_style, "name": hp_name}]
                     if not style_reserved(index_style):
@@ -2546,11 +2560,12 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
                     continue
                 if not index_sure:                   # (the index sure of the same style: as ever, below)
                     hat = next((h for h in index_hats if family_style(h.get("family")) == hp_style), None)
-                    put(hat_no, entry, picture, hat or {"family": hp_style}, HUOPAN_HOW, True, "",
+                    put(hat_no, entry, picture, hat or {"family": hp_style}, hp_how, True, "",
                         shop_page(entry.get("words")))
-                    picture_notes.append({"no": hat_no, "text": HUOPAN_ONE.format(no=printed["no"], name=hp_name),
+                    one = HUOPAN_NAME_ONE if name_only else HUOPAN_ONE
+                    picture_notes.append({"no": hat_no, "text": one.format(no=printed["no"], name=hp_name),
                                           "kept": True})
-                    notes.append(f"第 {hat_no} 张图：{HUOPAN_HOW}（{printed['no']}「{hp_name}」），要你看一眼")
+                    notes.append(f"第 {hat_no} 张图：{hp_how}（{printed['no']}「{hp_name}」），要你看一眼")
                     continue
             # (a 货盘 item named, not kept, the index sure of it too: no 独享款 by its title's look-alike)
             held_line = "" if printed["no"] else reserved_shot(entry.get("words"), kept_listings, other_titles)
@@ -2788,7 +2803,7 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         gap_item = next(i for i in items if i.get("colour") == "gap")
         options = list(cat.style_colours(gap_item["style"], shop))
         ask_name = cat.title_of(gap_item["style"])
-        if gap_item.get("how") == HUOPAN_HOW:        # (her screenshot of our 货盘: the name printed on it, 12-04)
+        if gap_item.get("how") in (HUOPAN_HOW, HUOPAN_NAME_HOW):   # (her screenshot of our 货盘: its printed name)
             ask_name = next((cat.huopan_names[k] for k, v in sorted(cat.huopan.items()) if v == gap_item["style"]),
                             ask_name)
         ask_her = ASK_COLOUR.format(name=ask_name, colours="、".join(options[:4]))

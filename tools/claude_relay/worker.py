@@ -411,6 +411,9 @@ PLAN_RULES_FILE = PLAN_STAGE_FILE.parent / "plan_rules.md"     # (plan_stage.RUL
 # 「大脑」正式版 (the bot's PRM_PLAN ``on``, 2026-12-02): a draft job's ``meta.plan`` (``{"v": 2, …}``) is the plan the
 # draft follows (``plan_line``, ``do_prm_job``); plan_stage.DRAFT_PLAN_KEY, here too for a worker without that module
 PLAN_DRAFT_KEY = "plan"
+# ... and the draft's answer says what of it this worker reads (``{"v": 2, "later": 1}``, review 2026-12-04 L4: the bot
+# owes the kinds of ``meta.plan.later`` only when the worker that wrote the draft says so; the bot's result.PLAN_LATER_V)
+PLAN_ANSWER_KEY = "plan"
 
 
 def _load_plan_stage():
@@ -4029,14 +4032,44 @@ def huopan_files(workspace) -> list:
     return out
 
 
+HUOPAN_KB_MISSING = "kb 里写的货盘图（{names}）不在这台电脑的 assets/ 里"
+
+
+def huopan_choice(workspace) -> tuple:
+    """``(the 货盘 pictures to attach, why none "")`` for a 货盘 the worker fills (review 2026-12-04, L2: an old 货盘 kept
+    beside the current one was sent too): of ``huopan_files``, the ones the kb names (``task_stage.Catalog``'s
+    ``huopan_files``: the file names its 货盘 / 上新 lines write); the kb naming none, the name rule only when exactly ONE
+    picture has it (several: plan_stage.HUOPAN_MANY, nothing attached); the kb naming some none of which is here:
+    HUOPAN_KB_MISSING.  ``([], "")``: none at all (plan_stage.HUOPAN_NONE)."""
+    found = huopan_files(workspace)
+    named: set = set()
+    if workspace is not None and task_stage is not None:
+        try:
+            named = set(task_stage.Catalog(None, None, task_stage.kb_texts(workspace)).huopan_files)
+        except Exception as e:                           # (the kb unreadable: as if it named none)
+            log.warning("the kb's 货盘 pictures could not be read: %s", e)
+    if named:
+        mine = [rel for rel in found if Path(rel).name.casefold() in named]
+        if mine:
+            return mine, ""
+        listed = sorted(n for n in named if plan_stage is not None and plan_stage.HUOPAN_MARK in n)
+        if listed:
+            return [], HUOPAN_KB_MISSING.format(names="、".join(listed[:3]))
+    if len(found) > 1 and plan_stage is not None:
+        return [], plan_stage.HUOPAN_MANY.format(n=len(found))
+    return found, ""
+
+
 def fill_facts(job: dict, told=(), workspace=None, cards_why: str = "") -> dict:
     """What ``plan_stage.enforce`` may fill a platform action from: her live lines (``her_texts``), her platform ids
     (``return_ids``), her recalls (``meta.recall``); 2026-12-04: her 小红书号 (``code_ids``), the 货盘 pictures on this
-    computer (``huopan_files``), why this job cannot make cards ("" when it can)."""
+    computer (``huopan_choice``: the kb's, else the only one named so; ``huopan_why`` why none), why this job cannot make
+    cards ("" when it can)."""
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    huopan, huopan_why = huopan_choice(workspace)
     return {"texts": her_texts(job, told), "ids": return_ids(meta),
             "recalls": plan_stage.recalls_of(meta) if plan_stage is not None else [],
-            "xhs_ids": code_ids(meta), "huopan": huopan_files(workspace), "cards_why": cards_why}
+            "xhs_ids": code_ids(meta), "huopan": huopan, "huopan_why": huopan_why, "cards_why": cards_why}
 
 
 def cards_lack(meta: dict, cards_cfg, cards_why: str) -> str:
@@ -4757,6 +4790,11 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         draft.pop("photo_hats", None)
         draft.pop(NAMED_VOUCHED, None)                   # (which styles a person typed: this script says, never the model)
         draft.pop("hold", None)
+        draft.pop(PLAN_ANSWER_KEY, None)                 # (the plan block: this script's word, never the model's)
+        if plan is not None:
+            # this worker reads the plan's ``later`` (the bot does those kinds itself once the draft is handled): the
+            # bot owes them only then (review 2026-12-04 L4: an older worker told the operator to do it by hand)
+            draft[PLAN_ANSWER_KEY] = {"v": plan_stage.DRAFT_PLAN_V, "later": plan_stage.ANSWER_LATER_V}
         if hold:
             # 备用起草模型 and her picture: it waits for a person, whatever the gate, the 下班时段 or 自动模式 say (``hold``:
             # the bot's HOLD_HEALTH_KEY; ``needs_attention`` and the reason first for an older one and the card)

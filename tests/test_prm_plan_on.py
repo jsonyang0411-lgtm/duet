@@ -114,6 +114,8 @@ def work(b, plan=None, spot=(), keep_plans=False, reply="好的老师～我确�
             body = draft(reply_draft=reply, message_kind=kind, slots={}, stage_proposal="")
             if task is not None:
                 body["task"] = task
+            if isinstance(job["meta"].get("plan"), dict):
+                body["plan"] = {"v": 2, "later": 1}    # (the worker's word that it reads ``later``: review 12-04 L4)
             b.finish(job["id"], body)
 
 

@@ -158,6 +158,65 @@ def test_the_wait_is_short_and_a_picture_is_tried_once_by_the_rounds(clock, tmp_
         stop(b)
 
 
+def test_review_l1_a_picture_the_hours_cap_refused_is_not_counted_tried_and_is_opened_later(clock, tmp_path):  # noqa: F811
+    """Review 2026-12-04 (L1): the hour's cap (PER_HOUR) refused the opening: no try (the window untouched), the
+    preparation does not wait for the cap, and once the hour passed a later preparation of the task opens it."""
+    b = make(clock, tmp_path, prm_open_pictures="on")
+    try:
+        window = Window()
+        finder, mono = with_window(b, tmp_path, window)
+        task = opened(b)
+        lost_picture(b, "m-1")
+        opener = b.prm.open_pictures
+        opener._opened.extend([mono.now - 3000.0 + i for i in range(op.PER_HOUR)])     # (this hour's openings, used)
+        assert opener._why_not(("picture", CREATOR, "m-1")) == "enough openings this hour"
+        with patch("src.wechat.media.find_recent_image_path", side_effect=finder):
+            tick(b)
+            assert window.calls == [] and b.prm.tasks._load()["prep"] is not None   # (prepared at once, as it is)
+            assert b.prm.tasks._opened == set()
+            # the hour passed; the task due to be prepared again: the picture is opened now
+            mono.now += 3600
+            state = b.prm.tasks._load()
+            state["prep"] = None
+            state["due"][str(task["id"])] = b.clock.now
+            b.prm.tasks._save()
+            b.prm.tasks._open_lost(b.clock.now)
+        assert window.calls == [("picture", CREATOR, "m-1")]
+        assert b.prm.store.task(task["id"])["lines"][-1]["files"]
+    finally:
+        stop(b)
+
+
+def test_review_l1_an_approved_reply_goes_out_before_the_next_picture_is_opened(clock, tmp_path):  # noqa: F811
+    """One picture a round, and PRM's tick sends the approved replies after the task's round: a reply approved while
+    two pictures wait goes out right after the first opening, before the second (the sender thread is held for one
+    picture's opening at most: ``_open_lost``'s docstring has the worst case)."""
+    b = make(clock, tmp_path, prm_open_pictures="on")
+    try:
+        window = Window(brings=False)
+        finder, mono = with_window(b, tmp_path, window)
+        events: list = []
+        opening = window.open_chat_picture
+        window.open_chat_picture = lambda chat, mid, present: events.append(("open", mid)) or opening(chat, mid, present)
+        sending = b.prm._send
+        b.prm._send = lambda chat, text: events.append(("send", text)) or sending(chat, text)
+        opened(b)
+        lost_picture(b, "m-1")
+        lost_picture(b, "m-2")
+        [packet] = [p for p in b.prm.store.packets() if p["status"] == "pending"]
+        assert b.prm.decide(packet["id"], "send")["ok"]
+        with patch("src.wechat.media.find_recent_image_path", side_effect=finder):
+            tick(b)
+            assert ("open", "m-1") in events and ("send", packet["text"]) in events
+            assert events.index(("open", "m-1")) < events.index(("send", packet["text"]))
+            assert b.prm.store.packet(packet["id"])["status"] == "sent" and ("open", "m-2") not in events
+            mono.now += op.GAP_SEC + 1
+            tick(b, ts.ROUND_SEC + 1)
+        assert events.index(("send", packet["text"])) < events.index(("open", "m-2"))
+    finally:
+        stop(b)
+
+
 def test_off_nothing_is_opened_and_the_job_is_as_before(clock, tmp_path):  # noqa: F811
     b = make(clock, tmp_path)
     try:

@@ -137,6 +137,19 @@ class Draft:
     # A named 口令's styles a person typed (the Mac's ``named_vouched``, 2026-12-03: no photo needed): kept with the
     # draft, a new preview of it takes them back (draft_context.vouched_of); [] for any other draft.
     named_vouched: list = field(default_factory=list)
+    # The worker read the plan's ``later`` (its answer's ``plan: {"v": 2, "later": 1}``, review 2026-12-04 L4: a worker
+    # older than that told the operator to start the 选款链接 by hand while the bot queued one too); False: no such word.
+    plan_later: bool = False
+
+
+def _plan_later(data: dict) -> bool:
+    """The answer's plan block says the worker reads ``meta.plan.later`` (PLAN_LATER_V; a bool is no version)."""
+    block = data.get("plan")
+    value = block.get("later") if isinstance(block, dict) else None
+    return isinstance(value, int) and not isinstance(value, bool) and value == PLAN_LATER_V
+
+
+PLAN_LATER_V = 1                         # (the worker's plan_stage.ANSWER_LATER_V; a test keeps them in step)
 
 
 def _text(value, limit: int) -> str:
@@ -235,4 +248,5 @@ def parse_draft(raw: str, generic=None) -> Draft:
         hold=" ".join(data["hold"].split())[:HOLD_CHARS] if isinstance(data.get("hold"), str) else "",
         named_vouched=(draft_context.vouched_of(data) if platform is not None
                        and platforms.plan_named(platform.get("action")) else []),
+        plan_later=_plan_later(data),
     )

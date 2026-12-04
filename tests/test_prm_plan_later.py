@@ -27,6 +27,7 @@ SITE = {"tool": "send_assets", "args": {"which": "site_link"}, "why": "她要选
 CARDS = {"tool": "send_assets", "args": {"which": "handcards"}, "why": "她要手卡"}
 HUOPAN = {"tool": "send_assets", "args": {"which": "huopan"}, "why": "她要看款"}
 LINK_TEXT = "老师，这是您的专属选款链接：https://site.example/s/AbCdEfGhIjKlMnOpQrStUv 选好提交就行～"
+WORKER_READS_LATER = {"v": 2, "later": 1}          # (the answer's plan block of a worker that reads ``later``, L4)
 
 
 def the_draft(b, took):
@@ -228,7 +229,8 @@ def test_cards_the_draft_asked_for_are_never_asked_for_again(clock, tmp_path):
         job = b.relay.next_job(0, ("prm",))
         assert job["meta"]["plan"]["later"] == ["handcards"]
         b.finish(job["id"], draft(reply_draft="老师，手卡整理好啦～", message_kind="material", slots={}, stage_proposal="",
-                                  handcards_made=handcards.made_block(False, problems=["这台电脑做不了手卡：测试"])))
+                                  handcards_made=handcards.made_block(False, problems=["这台电脑做不了手卡：测试"]),
+                                  plan=WORKER_READS_LATER))
         packet = b.prm.store.packet_for_job(job["id"])
         assert isinstance(packet["meta"].get(svc_mod.HANDCARDS), dict)
         assert b.prm.decide(packet["id"], "drop")["ok"]
@@ -272,5 +274,148 @@ def test_one_owed_kind_a_deal_whatever_plans_answered(clock, tmp_path):
         tick(b, pl.LATER_EVERY_SEC + 1)
         tick(b, pl.LATER_EVERY_SEC + 1)
         assert len(link_jobs(b)) == 1
+    finally:
+        stop(b)
+
+
+# ── review 2026-12-04: what is owed follows her burst's draft (M4), and the worker's word (L4) ────────────────────
+
+def test_review_m4_a_declined_draft_drops_the_owed_link_with_one_line(clock, tmp_path):
+    """The admin said 「不发」 to her burst's draft: the brain's 选款链接 is not started behind his back; one line says what
+    was decided, why it was not done and how to do it by hand; nothing more after."""
+    b = make(clock, tmp_path, prm_sample_site_min=5)
+    try:
+        her(b, "老师，有选款的链接吗")
+        _, packet = the_draft(b, bound(b, plan={"actions": [SITE], "read": "她要选款链接"}))
+        assert b.prm.decide(packet["id"], "drop")["ok"]
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        assert link_jobs(b) == [] and not b.prm.plan._load().get("later")
+        assert [t for t in brain(b) if "选款链接" in t] == [
+            f"（大脑）小美：大脑定的选款链接没做：她这份草稿（#{packet['id']}）你点了不发；还要的话在控制台点「发选款链接」"]
+        assert pl.ON_LATER_DECLINED.startswith(pl.TAG_WORD) and "！" not in pl.ON_LATER_DECLINED
+    finally:
+        stop(b)
+
+
+def test_review_m4_a_newer_plan_that_does_not_name_the_link_removes_it(clock, tmp_path):
+    """Her burst's plan owed the link; she wrote again (the draft out of date) and the newer plan of her new lines no
+    longer sends it: the link is not started once her new draft is sent."""
+    b = make(clock, tmp_path, prm_sample_site_min=5)
+    try:
+        her(b, "老师，有选款的链接吗")
+        _, first = the_draft(b, bound(b, plan={"actions": [SITE], "read": "她要选款链接"}))
+        her(b, "算了不用链接了，我直接看看图")
+        assert b.prm.store.packet(first["id"])["status"] == "superseded"
+        _, second = the_draft(b, bound(b, plan={"actions": [], "read": "她不要链接了"}))
+        assert not b.prm.plan._load().get("later")
+        sent(b, second)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        assert link_jobs(b) == [] and not [t for t in brain(b) if "选款链接" in t]
+    finally:
+        stop(b)
+
+
+def test_review_m4_a_draft_out_of_date_carries_the_owed_cards_to_the_one_that_replaces_it(clock, tmp_path):
+    """Her draft asked for the cards (they were on it), then she wrote again: that draft never went out.  Her new lines'
+    plan did not answer in time (the old flows): the draft that replaced it carries what was owed; once it is sent, the
+    bot's own 「做手卡」 runs, once.  (Before: the draft out of date counted as having carried the cards.)"""
+    b = make(clock, tmp_path, prm_handcards="on")
+    try:
+        her(b, "老师，手卡能发我一份吗")
+        tick(b)
+        plan_job = b.relay.next_job(0, ("prm",))
+        b.finish(plan_job["id"], text=answer_text(actions=[CARDS], read="她要直播手卡"))
+        job = b.relay.next_job(0, ("prm",))
+        b.finish(job["id"], draft(reply_draft="老师，手卡整理好啦～", message_kind="material", slots={}, stage_proposal="",
+                                  handcards_made=handcards.made_block(False, problems=["这台电脑做不了手卡：测试"]),
+                                  plan=WORKER_READS_LATER))
+        first = b.prm.store.packet_for_job(job["id"])
+        assert isinstance(first["meta"].get(svc_mod.HANDCARDS), dict) and first["status"] == "pending"
+        her(b, "好的，我先看看是哪几款")
+        assert b.prm.store.packet(first["id"])["status"] == "superseded"
+        tick(b)
+        work(b, keep_plans=True)                                         # (her new lines' plan: no answer)
+        tick(b, pl.PLAN_WAIT_SEC + 1)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        assert card_jobs(b) == []                                        # (the replacing draft is not handled yet)
+        took = work(b)
+        [replacing] = took["drafts"]
+        second = b.prm.store.packet_for_job(replacing["id"])
+        assert second["status"] == "pending"
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        assert card_jobs(b) == []
+        sent(b, second)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        [cards] = card_jobs(b)
+        assert cards["meta"][svc_mod.HANDCARDS]["by"] == "plan"
+    finally:
+        stop(b)
+
+
+def test_review_m4_a_kind_a_plan_adds_meanwhile_is_kept_by_the_rounds_write(clock, tmp_path):
+    """A plan of the same burst settles on the relay's thread while the sender thread starts the link: the 手卡 it adds
+    is not overwritten by the round's write; the next round starts it."""
+    b = make(clock, tmp_path, prm_sample_site_min=5, prm_handcards="on")
+    try:
+        her(b, "老师，有选款的链接吗")
+        _, packet = the_draft(b, bound(b, plan={"actions": [SITE], "read": "她要选款链接"}))
+        sent(b, packet)
+        plan, key = b.prm.plan, str(deal(b)["id"])
+        real = plan._start_later
+
+        def start(kind, deal_id):
+            with plan._lock:                         # (another thread's settle, between the snapshot and the write)
+                plan._on("later")[key]["kinds"].append("handcards")
+                plan._save()
+            plan._start_later = real
+            return real(kind, deal_id)
+        plan._start_later = start
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        assert len(link_jobs(b)) == 1
+        assert plan._load()["later"][key]["kinds"] == ["handcards"]
+    finally:
+        stop(b)
+
+
+def test_review_l4_an_older_worker_told_the_operator_so_the_bot_owes_nothing(clock, tmp_path):
+    """A worker older than ``later`` (no plan block in its answer) told the operator to click 「发选款链接」: the bot
+    starts no second link draft, and says nothing (the draft's own line says what to do)."""
+    from src.prm import result
+    b = make(clock, tmp_path, prm_sample_site_min=5)
+    try:
+        her(b, "老师，有选款的链接吗")
+        tick(b)
+        plan_job = b.relay.next_job(0, ("prm",))
+        b.finish(plan_job["id"], text=answer_text(actions=[SITE], read="她要选款链接"))
+        job = b.relay.next_job(0, ("prm",))
+        assert job["meta"]["plan"]["later"] == ["site_link"]
+        b.finish(job["id"], draft(reply_draft="好的老师～", message_kind="greeting", slots={}, stage_proposal="",
+                                  needs_attention=True, reason="大脑要发选款链接：请在控制台点「发选款链接」"))
+        packet = b.prm.store.packet_for_job(job["id"])
+        sent(b, packet)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        tick(b, pl.LATER_EVERY_SEC + 1)
+        assert link_jobs(b) == [] and not b.prm.plan._load().get("later")
+        assert not [t for t in brain(b) if "选款链接" in t]
+        assert b.prm.store.packet(packet["id"])["meta"]["plan_later"] == 0 and pl.LATER_MARK == "plan_later"
+    finally:
+        stop(b)
+    base = draft(reply_draft="好的", message_kind="greeting", slots={}, stage_proposal="")
+    assert result.parse_draft(json.dumps({**base, "plan": WORKER_READS_LATER})).plan_later is True
+    for odd in ({"v": 2, "later": True}, {"v": 2, "later": 2}, {"v": 2, "later": "1"}, {"v": 2}, [1], "later", None):
+        assert result.parse_draft(json.dumps({**base, "plan": odd})).plan_later is False, odd
+    assert result.parse_draft(json.dumps(base)).plan_later is False
+
+
+def test_review_l4_the_marker_is_only_on_a_draft_whose_job_carried_later(clock, tmp_path):
+    """The packet's LATER_MARK only when its job told the worker about ``later``: every other draft's meta as before."""
+    b = make(clock, tmp_path, prm_sample_site_min=5)
+    try:
+        her(b, "老师好")
+        _, packet = the_draft(b, bound(b, plan={"actions": [], "read": "打招呼"}))
+        assert pl.LATER_MARK not in packet["meta"]
     finally:
         stop(b)
