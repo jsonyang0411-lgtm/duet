@@ -605,6 +605,18 @@ def title_written(text, drop=()) -> list[str]:
     return out
 
 
+def title_creators(text, drop=()) -> list[str]:
+    """Review 2026-12-05 (H1, M2): the names of creators a group's name holds, each once: her nickname as written
+    (``title_written``: 「mumu.qq」 is one name, never two) and every other piece ``title_parts`` leaves (two characters
+    at least, a letter in it: 「12.01」 is a date) that is no piece of one of those.  「<牌子>✖️mumu.qq」 → [「mumu.qq」];
+    「<牌子>&小美&mumu.qq」 → [「mumu.qq」, 「小美」]; 「老板、小美、星星」 (the boss in ``drop``) → [「小美」, 「星星」]."""
+    written = title_written(text, drop)
+    inside = {p.casefold() for name in written for p in title_parts(name, drop)}
+    rest = [p for p in title_parts(text, drop)
+            if len(p) >= 2 and any(ch.isalpha() for ch in p) and p.casefold() not in inside]
+    return list(dict.fromkeys([*written, *rest]))
+
+
 def title_call(parts) -> str:
     """The deal's 称呼 from a group's name (``title_parts``): its pieces with a space between, at most NAME_MAX
     characters; "" when nothing usable is left (under two characters, or digits only: the hook's own name then)."""
@@ -2493,6 +2505,35 @@ class BossGroups:
         parts = [p for p in title_parts(row.get("name"), drop) if len(p) >= 2]
         names = [*title_written(row.get("name"), drop), *([] if written else [title_call(parts)])]
         return [n for n in dict.fromkeys(names) if n]
+
+    def title_creators(self, chat) -> list:
+        """Review 2026-12-05 M2: the creators' names this linked group's name holds (``title_creators``, cleaned of our
+        brand, the bosses', our own people's: ``_drop_words``); [] for a group not linked."""
+        row = self._store.boss_group(str(chat or ""))
+        if row is None or row.get("state") != LINKED:
+            return []
+        return title_creators(row.get("name"), self._drop_words(row, row.get("members") or []))
+
+    def title_ties(self, deal_id, call: str = "") -> list:
+        """Review 2026-12-05 H1: the names the groups linked to this deal give her that may TIE a number a model read to
+        her (达人资料卡 ``her_name_list``; the names to SEARCH her by stay ``title_names``): a group's name that names one
+        creator only (``title_creators``) gives that name as written and its 称呼 (``title_call``); one that names
+        several gives only a name of them that is her 称呼 (``call``), never another one of them (her agency's other
+        creator, her side's people: 「老板、小美、星星」 gives 「星星」 nothing).  Each once; [] for none."""
+        out: list = []
+        key = _key(call)
+        for row in self._store.boss_groups((LINKED,), deal_id=int(deal_id)):
+            drop = self._drop_words(row, row.get("members") or [])
+            names = title_creators(row.get("name"), drop)
+            if len(names) == 1:
+                parts = [p for p in title_parts(row.get("name"), drop) if len(p) >= 2]
+                picks = [names[0], title_call(parts)]
+            else:
+                picks = [n for n in names if key and _key(n) == key]
+            for name in picks:
+                if name and name not in out:
+                    out.append(name)
+        return out
 
     def _pick_one(self, row: dict, info: Optional[dict], own: str, now: float) -> int:
         """One such group (``info``: the session list's ``{"name", "last_at"}`` of it, or None): its members read now

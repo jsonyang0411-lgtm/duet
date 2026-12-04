@@ -14,6 +14,8 @@ gives.  Every name, account, UID and line here is made up.
 import json
 import logging
 
+import pytest
+
 from test_prm import ADMIN, CREATOR, draft
 from test_prm_account_card import (CardBackend, answer, card, card_jobs, clock, command, facts, her, made, pid,  # noqa: F401
                                    setup, sweep, text_line, told)
@@ -95,7 +97,15 @@ def test_what_a_reading_names_stands_only_in_its_line_of_a_numbers_shape_and_her
 
 # ── the real case: two accounts of hers in one sentence ─────────────────────────
 
-def test_her_sides_two_accounts_in_one_sentence_are_read_checked_and_both_on_her_card(clock, tmp_path, made, caplog):
+RIDE_QUESTION = ("小美：她那边同一句里发了几个号（机器人读出来的）：小红书号 …st_a（聚水潭里叫「小美」）对得上她的名字，已记下；"
+                 "同一句里还有小红书号 …4321（聚水潭里叫「测试乙」），也是她的吗\n"
+                 "是她的回「号 小美 1」｜不是回「号 小美 不对」")
+
+
+def test_her_sides_two_accounts_in_one_sentence_cost_the_admin_one_answer(clock, tmp_path, made, caplog):
+    """Review 2026-12-05 M3: the number her name ties is checked; the other one of the same line is never hers by itself
+    (the line may as well name another creator's): ONE question names it with what tied the first, 「号 小美 1」 puts
+    it on her card."""
     caplog.set_level(logging.INFO, logger="src.prm")
     b = setup(clock, tmp_path, made)
     b.prm.handle(gmsg(b, TWO + " 有事打13800001234", sender=MEMBER))
@@ -125,10 +135,17 @@ def test_her_sides_two_accounts_in_one_sentence_are_read_checked_and_both_on_her
     got = facts(b)
     assert {v: (f["state"], f["who"], f["source"], f["detail"]["nickname"], f["detail"]["read"])
             for (k, v), f in got.items()} == {XHS_A: ("checked", "她那边", "group", NICK_A, True),
-                                             XHS_B: ("checked", "她那边", "group", NICK_B, True)}
-    assert sorted((e["platform"], e["no"], e["state"], e["conflict"]) for e in card(b).known(pid(b))) == [
-        ("xhs", XHS_B, "checked", False), ("xhs", XHS_A, "checked", False)]
+                                             XHS_B: ("heard", "她那边", "group", NICK_B, True)}
+    assert got[(ac.XHS_NO, XHS_B)]["detail"]["untied"] is True
+    assert [(e["no"], e["state"]) for e in card(b).known(pid(b))] == [(XHS_A, "checked")]
     assert not card(b).reading(pid(b))
+    sweep(b)
+    assert untied_lines(b) == [RIDE_QUESTION]
+    assert command(b, "号 小美 1") == "好的，…4321 记成小美的小红书号（你确认的）"
+    assert sorted((e["platform"], e["no"], e["state"], e["conflict"]) for e in card(b).known(pid(b))) == [
+        ("xhs", XHS_B, "confirmed", False), ("xhs", XHS_A, "checked", False)]
+    sweep(b, 600)
+    assert len(untied_lines(b)) == 1
     assert XHS_A not in caplog.text and XHS_B not in caplog.text      # (the log: last 4 only)
 
 
@@ -353,7 +370,8 @@ def test_review_n1_a_nickname_jst_does_not_give_as_written_is_no_proof_even_when
     assert "聚水潭里叫「别的名字」" in untied_lines(b)[0]
 
 
-def test_review_n1_the_other_number_of_her_line_rides_along_whichever_is_checked_first(clock, tmp_path, made):
+def test_review_m3_the_other_number_of_her_line_is_asked_with_what_tied_the_first_whichever_is_checked_first(
+        clock, tmp_path, made):
     b = setup(clock, tmp_path, made)
     b.prm.handle(gmsg(b, TWO, sender=MEMBER))
     sweep(b)
@@ -367,9 +385,33 @@ def test_review_n1_the_other_number_of_her_line_rides_along_whichever_is_checked
     answer(b, {"XHS": [frow(XHS_A, NICK_A, uid="5f0a1b2c3d4e5f6a7b8c9d01")]})
     got = facts(b)
     assert {v: (f["state"], f["detail"].get("tie")) for (k, v), f in got.items()} == {
-        XHS_A: ("checked", "name"), XHS_B: ("checked", "line")}
+        XHS_A: ("checked", "name"), XHS_B: ("heard", None)}
     sweep(b, 600)
-    assert untied_lines(b) == [] and len(card(b).known(pid(b))) == 2
+    assert untied_lines(b) == [RIDE_QUESTION] and len(card(b).known(pid(b))) == 1
+
+
+def test_review_m3_her_agencys_other_creator_in_her_line_never_rides_along(clock, tmp_path, made):
+    """「小美(id：a)、星星(id：b) 都要寄样」 (her 商务 lists two creators): a is hers by her name; b is never checked, never
+    on her card, never a 「做事」 account (the card's numbers go to its preparation): one question, 「不对」 ends it."""
+    b = setup(clock, tmp_path, made)
+    line = f"{NICK_A}(id：{XHS_A})、{STAR_NICK}(id：{STAR}) 都要寄样"
+    b.prm.handle(gmsg(b, line, sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, XHS_A, nickname=NICK_A), hers(1, STAR, nickname=STAR_NICK)])
+    sweep(b)
+    answer(b, {"XHS": [frow(XHS_A, NICK_A, uid="5f0a1b2c3d4e5f6a7b8c9d01")]})
+    sweep(b, 600)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    assert facts(b)[(ac.XHS_NO, STAR)]["state"] == "heard"
+    assert [e["no"] for e in card(b).known(pid(b))] == [XHS_A]
+    from src.prm import card_use
+    assert card_use.trusted(b.prm, pid(b), "xhs") == [XHS_A]
+    sweep(b, 600)
+    [question] = untied_lines(b)
+    assert "同一句里还有小红书号 …2024（聚水潭里叫「星星」），也是她的吗" in question
+    assert command(b, "号 小美 不对") == "好的，这 1 个号不是小美的，以后也不再记"
+    assert facts(b)[(ac.XHS_NO, STAR)]["state"] == "rejected"
+    assert facts(b)[(ac.XHS_NO, XHS_A)]["state"] == "checked"
 
 
 def test_review_n1_the_boss_cannot_make_numbers_ride_along_and_another_creators_list_row_wins(clock, tmp_path, made):
@@ -461,7 +503,7 @@ def test_review_n1_a_number_whose_uid_is_her_own_profile_links_id_is_tied_to_her
     finder = b.prm.account_find
     with finder._lock:
         finder._entry(b.prm.store.deal_of(pid(b))["id"])["names"] = [
-            {"name": "mumu.qq", "platform": "XHS", "at": b.clock.now, "id": STAR_UID}]     # (a link she shared)
+            {"name": "mumu.qq", "platform": "XHS", "at": b.clock.now, "id": STAR_UID, "own": True}]  # (she shared it)
         finder._save()
     her(b, f"我的号 {STAR_NICK}(id：{STAR})")
     sweep(b)
@@ -486,3 +528,189 @@ def test_review_n1_an_untied_number_she_then_types_with_its_label_is_heard_as_an
     row = facts(b)[(ac.XHS_NO, STAR)]
     assert row["state"] == "checked" and not row["detail"].get("untied") and row["who"] == "她"
     assert [e["no"] for e in card(b).known(pid(b))] == [STAR]
+
+
+# ── review 2026-12-05 (the third review): her names, the riders, the questions, whose numbers once a round ─────────
+
+def test_review_h1_the_other_creators_name_in_her_groups_title_never_ties_a_number(clock, tmp_path, made):
+    """The group renamed 「老板测试、小美、星星」: 星星 is no name of hers (another creator of her agency); her side writes
+    「我们另一个达人 星星(id：…)」 and 聚水潭 calls the number 「星星」: never checked, never known, one question."""
+    b = setup(clock, tmp_path, made)
+    b.prm.store.update_boss_group(GROUP, b.clock.now, name="老板测试、小美、星星")
+    assert card(b).her_name_list(pid(b)) == ["小美"]
+    b.prm.handle(gmsg(b, f"我们另一个达人 {STAR_NICK}(id：{STAR}) 也想要一顶", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, STAR, platform="unknown", nickname=STAR_NICK)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)], "DY": []})
+    row = facts(b)[(ac.XHS_NO, STAR)]
+    assert row["state"] == "heard" and row["detail"]["untied"] is True and "tie" not in row["detail"]
+    assert card(b).known(pid(b)) == []
+    sweep(b)
+    assert len(untied_lines(b)) == 1
+    # a group's name that names her alone still gives her name (as written too)
+    b.prm.store.update_boss_group(GROUP, b.clock.now, name="老板测试✖️mei.qq")
+    assert card(b).her_name_list(pid(b)) == ["小美", "mei.qq", "mei qq"]
+
+
+def test_review_h1_only_profile_links_she_shared_tie_a_number_her_sides_are_names_to_search_by(clock, tmp_path,
+                                                                                                 made):
+    b = setup(clock, tmp_path, made, backend=Backend(), group=False, prm_account_find="on")
+    finder = b.prm.account_find
+    deal = b.prm.store.deal_of(pid(b))
+    party = b.prm.store.party(pid(b))
+    msg = {"message_id": "m-star", "chat_id": GROUP, "sender_id": MEMBER, "sender_name": "测试达人", "content": "[文件]",
+           "msg_type": 49, "is_group": True, "timestamp": b.clock.now,
+           "special": {"kind": "appmsg", "type": "5", "title": f"@{STAR_NICK}的个人主页",
+                       "url": f"https://www.xiaohongshu.com/user/profile/{STAR_UID}"}}
+    finder.heard(msg, party, "[链接]", side=True)                          # (her agency shares another's profile)
+    assert [n["name"] for n in finder._entry(deal["id"])["names"]] == [STAR_NICK]   # (a name to search by)
+    assert STAR_NICK not in card(b).her_name_list(pid(b))
+    assert af.own_ids_in(b.prm.store, deal["id"]) == set()
+    finder.heard({**msg, "message_id": "m-star-2", "sender_id": CREATOR, "sender_name": "小美"}, party, "[链接]")
+    assert STAR_NICK in card(b).her_name_list(pid(b))                       # (she shares it herself)
+    assert af.own_ids_in(b.prm.store, deal["id"]) == {STAR_UID}
+
+
+def test_review_l1_a_number_asked_about_once_is_never_asked_about_again(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    moon, moon_nick = "moon_3035", "月亮"
+    b.prm.handle(gmsg(b, f"{STAR_NICK}(id：{STAR})、{moon_nick}(id：{moon}) 都要一顶", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, STAR, nickname=STAR_NICK), hers(1, moon, nickname=moon_nick)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    sweep(b, 600)
+    answer(b, {"XHS": [frow(moon, moon_nick, uid="5f0a1b2c3d4e5f6a7b8c9d08")]})
+    sweep(b, 600)
+    [question] = untied_lines(b)
+    assert "1. 她那边在聊天里发的小红书号 …2024（聚水潭里叫「星星」）" in question
+    assert "几个都是就写几个（比如「号 小美 1 2」）" in question
+    assert command(b, "号 小美 1") == "好的，…2024 记成小美的小红书号（你确认的）"
+    for _ in range(3):
+        sweep(b, 600)
+    sweep(b, ac.ASK_REPLACE_SEC)
+    assert len(untied_lines(b)) == 1                                   # (…3035 was asked about: never again)
+    assert facts(b)[(ac.XHS_NO, moon)]["state"] == "heard" and [e["no"] for e in card(b).known(pid(b))] == [STAR]
+
+
+def test_review_m3_one_answer_confirms_several_numbers_a_model_read(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    moon, moon_nick = "moon_3035", "月亮"
+    b.prm.handle(gmsg(b, f"{STAR_NICK}(id：{STAR})、{moon_nick}(id：{moon}) 都是她的号", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, STAR, nickname=STAR_NICK), hers(1, moon, nickname=moon_nick)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    sweep(b, 600)
+    answer(b, {"XHS": [frow(moon, moon_nick, uid="5f0a1b2c3d4e5f6a7b8c9d08")]})
+    sweep(b, 600)
+    assert len(untied_lines(b)) == 1
+    assert command(b, "号 小美 1 3") == "没有第 3 个：回「号 小美 1」到「号 小美 2」，都不对回「号 小美 不对」"
+    assert command(b, "号 小美 1 2") == "好的，…2024、…3035 都记成小美的号（你确认的）"
+    assert sorted((e["no"], e["state"]) for e in card(b).known(pid(b))) == [(moon, "confirmed"), (STAR, "confirmed")]
+    # a conflict (two 号 of one kind) takes one only
+    party = pid(b)
+    for value in ("dy_mei_0001", "dy_mei_0002"):
+        b.prm.store.add_fact(party, ac.DY_NO, value, state="heard", source="private", who="她", chat_id=CREATOR,
+                             said_at=b.clock.now)
+    card(b)._load()["ask"][str(party)] = {"kind": ac.DY_NO, "values": ["dy_mei_0001", "dy_mei_0002"], "at": b.clock.now}
+    assert command(b, "号 小美 1 2") == ac.UNTIED_ONE_ONLY.format(name="小美", n=2)
+    assert facts(b)[(ac.DY_NO, "dy_mei_0001")]["state"] == "heard"
+
+
+def test_review_l2_a_number_the_task_linked_is_no_question_of_the_card(clock, tmp_path, made):
+    """The admin answered the TASK's question about the number (「任务 T 1」: linked to her deal): the card never asks
+    「号 名字 1」 about it again; its row is confirmed."""
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, f"另一个 {STAR_NICK}(id：{STAR}) 也看看", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, STAR, nickname=STAR_NICK)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    assert facts(b)[(ac.XHS_NO, STAR)]["detail"]["untied"] is True
+    b.prm.store.add_creator_link(pid(b), STAR, platform="xhs", uid=STAR_UID, nickname=STAR_NICK, source="task",
+                                 confirmed_by="admin", now=b.clock.now)
+    sweep(b, 600)
+    assert untied_lines(b) == []
+    row = facts(b)[(ac.XHS_NO, STAR)]
+    assert row["state"] == "confirmed" and not row["detail"].get("untied") and row["detail"]["tie"] == "known"
+
+
+@pytest.mark.parametrize("who", ["boss", "picture", "her"])
+def test_review_a_labelled_mention_unties_a_number_only_when_she_or_her_side_writes_it(clock, tmp_path, made, who):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, f"另一个 {STAR_NICK}(id：{STAR}) 也看看", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, STAR, nickname=STAR_NICK)])
+    sweep(b)
+    answer(b, {"XHS": [frow(STAR, STAR_NICK, uid=STAR_UID)]})
+    said = f"小红书号：{STAR}"
+    if who == "boss":
+        b.prm.handle(gmsg(b, said, sender=BOSS_ID))
+    elif who == "picture":
+        card(b).heard(b.prm.store.party(pid(b)), [(said, {"picture": True})], chat_id=GROUP, who=ac.SIDE,
+                      at=b.clock.now)
+    else:
+        b.prm.handle(gmsg(b, said, sender=MEMBER))
+    row = facts(b)[(ac.XHS_NO, STAR)]
+    if who == "her":
+        assert row["state"] == "checked" and not row["detail"].get("untied")
+    else:
+        assert row["state"] == "heard" and row["detail"]["untied"] is True and card(b).known(pid(b)) == []
+
+
+def test_review_l5_jsts_nickname_is_masked_at_the_source():
+    fact = {"state": "checked", "source": "group", "who": ac.SIDE, "chat_id": GROUP, "value": XHS_A,
+            "detail": {"read": True, "uid": "5100000000000099",
+                       "nickname": f"{XHS_A}的店 UID 5100000000000099 抖音号 dy_mei_0042"}}
+    said = ac.AccountCard._from(fact)
+    assert XHS_A not in said and "5100000000000099" not in said and "dy_mei_0042" not in said
+    assert said == "她那边在群里发的、机器人读出来的，聚水潭里叫「…st_a的店 UID …0099 抖音号 …0042」"
+
+
+def test_review_m1_whose_numbers_are_read_once_a_sweep_not_once_a_number(clock, tmp_path, made, monkeypatch):
+    """The owners of every number (the 达人名单, every sample order the bot made and its packet) are read ONCE a round:
+    a 聚水潭 round over many orders, many untied numbers of many creators, numbers asked about and never answered."""
+    from src.prm import platforms
+    b = setup(clock, tmp_path, made, group=False)
+    store = b.prm.store
+    for i in range(5):
+        other = b.prm.register(f"wxid_creator1{i}", f"测试达人{i}", "测试达人")
+        deal = store.deal_of(other["id"], b.clock.now)
+        for j in range(3):
+            store.add_fact(other["id"], ac.XHS_NO, f"xhs_other_{i}{j}", state="heard", source="group", who=ac.SIDE,
+                           chat_id=GROUP, said_at=b.clock.now, detail={"read": True, "untied": True}, now=b.clock.now)
+        for j in range(4):
+            blob = {"action": {"creator_platform": "xhs", "creator_account": f"xhs_order_{i}{j}"},
+                    "execution": {"outcome": platforms.VERIFIED, "created": {"creator_account": f"xhs_order_{i}{j}"}}}
+            packet = store.add_packet(deal_id=deal["id"], party_id=other["id"], job_id=None, chat_id="c", kind="k",
+                                      text="t", attachments=[], intent="", slots={}, stage_proposal="",
+                                      needs_attention=False, reason="", tool="jst.sample_order", platform=blob,
+                                      now=b.clock.now)
+            store.add_sample_order(f"YP20261205{i}{j}", packet_id=packet, deal_id=deal["id"], party_id=other["id"],
+                                   made_at=b.clock.now)
+    for value in ("dy_mei_0001", "dy_mei_0002"):                     # (and two 抖音号 of hers: a conflict)
+        store.add_fact(pid(b), ac.DY_NO, value, state="heard", source="private", who=ac.HER, chat_id=CREATOR,
+                       said_at=b.clock.now - 7200, now=b.clock.now - 7200)
+    builds = []
+    real = card(b)._others
+    monkeypatch.setattr(card(b), "_others", lambda *a: builds.append(1) or real(*a))
+    sweep(b)                                                           # (the 聚水潭 round: 20 orders; 15 untied numbers)
+    assert len(builds) == 1
+    assert len([f for f in store.facts(states=("checked",)) if f["source"] == ac.JST]) == 20
+    assert len(untied_lines(b)) == 1
+    for _ in range(7):                                                 # (the rounds after: once each at most)
+        del builds[:]
+        sweep(b, 600)
+        assert len(builds) <= 1
+        untied_lines(b)                                                # (the admin's queue sends a few a round)
+    assert len(untied_lines(b)) == 5                                   # (one question a creator, one at a time)
+    assert len([t for t in told(b) if "有两个说法" in t]) == 1
+    del builds[:]
+    sweep(b)                                                           # (no 聚水潭 round due)
+    assert builds == []                                                # (everything asked about: nothing read)
+    sweep(b, ac.ASK_REPLACE_SEC)                                       # (her question unanswered a day: looked at
+    del builds[:]                                                      # once more, nothing new: quiet after)
+    sweep(b)
+    assert builds == [] and len([t for t in told(b) if "有两个说法" in t]) == 1

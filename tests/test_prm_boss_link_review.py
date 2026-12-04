@@ -183,3 +183,26 @@ def test_review_m2a_a_group_name_of_two_creators_proves_neither_by_itself(clock,
     assert her_links(b) == [] and all("自己记到合作单上" not in t for t in told(b))
     [question] = [t for t in told(b) if "老板在群里发的主页「lily.w」" in t]
     assert "是她的号就回「是这个号 1」" in question
+
+
+def test_review_m2_a_title_of_a_plain_name_and_a_written_one_proves_neither_by_itself(clock, tmp_path, made):
+    """「<牌子>&小美&mumu.qq」 (review 2026-12-05 M2): only 「mumu.qq」 is written with 「.」, yet the title names two
+    creators: the boss's card of 「mumu.qq」 is no proof of THIS deal's account: never recorded by itself, asked once."""
+    b = bot(clock, tmp_path, made)
+    title = f"{BRAND}&小美&{NICK}"
+    assert boss_makes(b, title=title, first=lambda b, ts: card_msg(b, ts)) == 1
+    [name] = entry(b)["names"]
+    assert not name.get("sure")
+    tick(b)
+    answer(b, {"XHS": [frow(XHS_NO, NICK, uid=LINK_ID)]})
+    tick(b)
+    assert her_links(b) == [] and all("自己记到合作单上" not in t for t in told(b))
+    assert [t for t in told(b) if f"老板在群里发的主页「{NICK}」" in t]
+    # the title of her alone: as before, recorded by itself
+    b2 = bot(clock, tmp_path / "alone", made)
+    assert boss_makes(b2, title=TITLE, first=lambda b, ts: card_msg(b, ts)) == 1
+    [name] = entry(b2)["names"]
+    assert name.get("sure") is True
+    from src.prm import boss_groups as bg
+    assert bg.title_creators(f"{BRAND}&小美&{NICK}", [BRAND]) == [NICK, "小美"]
+    assert bg.title_creators(f"{BRAND}✖️{NICK} 12.01", [BRAND]) == [NICK]

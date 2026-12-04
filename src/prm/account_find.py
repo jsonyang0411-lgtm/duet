@@ -318,29 +318,54 @@ def refused_in(store, deal_id) -> dict:
 
 
 def own_ids_in(store, deal_id) -> set:
-    """The 小红书 user ids of her own profile links and of a boss's ``sure`` one, as kept (lower case; review 2026-12-04
-    N1: a number a model read whose UID is one of them is tied to her)."""
+    """The 小红书 user ids of the profile links SHE HERSELF shared (``own``; review 2026-12-05 H1: never her side's, a
+    profile her agency shares may be another creator's) and of a boss's ``sure`` one, as kept (lower case; review
+    2026-12-04 N1: a number a model read whose UID is one of them is tied to her)."""
     entry = _kept_entry(store, deal_id)
     out = set()
     for item in entry.get("names") or []:
-        if isinstance(item, dict) and not item.get("boss"):
+        if isinstance(item, dict) and item.get("own"):
             out |= {str(i).lower() for i in [item.get("id"), *(item.get("ids") or [])] if i}
-        elif isinstance(item, dict) and item.get("sure") and item.get("bid"):
+        if isinstance(item, dict) and item.get("boss") and item.get("sure") and item.get("bid"):
             out.add(str(item["bid"]).lower())
-    out |= {str(i.get("id") or "").lower() for i in entry.get("ids") or [] if isinstance(i, dict) and not i.get("boss")}
+    out |= {str(i.get("id") or "").lower() for i in entry.get("ids") or [] if isinstance(i, dict) and i.get("own")}
     return {i for i in out if profile_links.XHS_USER_ID.match(i)} - set(str(u).lower() for u in entry.get("no_uids") or [])
 
 
 def own_names_in(store, deal_id) -> list:
-    """The names this feature keeps of her (review 2026-12-04 N1, 达人资料卡's ``her_names``): her WeChat name in her own
-    chat (``shown``), her own profile links' names and a boss's ``sure`` one's (never one that is not: it may be another
-    creator he recommends)."""
+    """The names this feature keeps of her that TIE a number to her (review 2026-12-04 N1, 达人资料卡's ``her_names``):
+    her WeChat name in her own chat (``shown``), the names of the profile links SHE HERSELF shared and the plan did not
+    drop (``own``; review 2026-12-05 H1: never her side's, never one kept before the mark existed) and a boss's ``sure``
+    one's (never one that is not: it may be another creator he recommends)."""
     entry = _kept_entry(store, deal_id)
     out = [str(entry.get("shown") or "")]
     for item in entry.get("names") or []:
-        if isinstance(item, dict) and (not item.get("boss") or item.get("sure")):
+        if isinstance(item, dict) and (item.get("own") or (item.get("boss") and item.get("sure"))):
             out.append(str(item.get("name") or ""))
     return [n for n in out if n.strip()]
+
+
+def refused_times(store, deal_id) -> dict:
+    """Review 2026-12-05 M4: when the admin refused an account here (「不是这个号 N」), as kept: ``{"XHS:<号>" or
+    "uid:<UID>" (case folded): time}``; a refusal kept before its time was (``no`` / ``no_uids`` without one) has none
+    (``None``): it is older than any answer that has one."""
+    entry = _kept_entry(store, deal_id)
+    at = entry.get("no_at") if isinstance(entry.get("no_at"), dict) else {}
+    out: dict = {}
+    for key in entry.get("no") or []:
+        if isinstance(key, str):
+            out[key.casefold()] = _at(at.get(key.casefold()))
+    for uid in entry.get("no_uids") or []:
+        if isinstance(uid, str):
+            out["uid:" + uid.lower()] = _at(at.get("uid:" + uid.lower()))
+    return out
+
+
+def _at(value) -> Optional[float]:
+    try:
+        return float(value) if value is not None and not isinstance(value, bool) else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _fans(value) -> str:
@@ -584,11 +609,11 @@ class AccountFind:
                 if planned and (profiles or pasted or shorts):
                     # (大脑: whether these links are hers to search by is the plan's to say, ``plan_done``)
                     entry[HELD] = [*(entry.get(HELD) or []), {
-                        "heard": now, "pasted": list(pasted), "shorts": list(shorts),
+                        "heard": now, "pasted": list(pasted), "shorts": list(shorts), "side": bool(side),
                         "profiles": [{**{k: p.get(k) for k in ("title", "platform", "id", "short")}, "url": url or ""}
                                      for p, url in profiles]}][-HELD_KEPT:]
                 else:
-                    asks = self._keep_links(entry, profiles, pasted, shorts, now)
+                    asks = self._keep_links(entry, profiles, pasted, shorts, now, side=side)
                 if shown:
                     entry["shown"] = shown
                 typed = dict(entry.get("typed") or {})
@@ -615,7 +640,7 @@ class AccountFind:
             logger.exception("PRM: 找平台号: her line could not be looked at")
 
     def _keep_links(self, entry: dict, profiles: list, pasted: list, shorts: list, now: float, *, boss: bool = False,
-                    whole=(), named=()) -> list:
+                    whole=(), named=(), side: bool = False) -> list:
         """(under ``_lock``) The profile links of a line of hers kept on her deal as names (and ids) to search her by;
         returns the short links to ask where they go (PRM_LINK_RESOLVE).  ``boss`` (2026-12-04, 6.): a boss's line in
         her group: each name and id kept is marked ``boss``, a name's id from his link is its ``bid`` (a short link's,
@@ -623,8 +648,11 @@ class AccountFind:
         card, not an item of a record) whose name is one of ``whole`` (her nickname as the group's name writes it,
         ``find_key``s) is ``sure`` too; one of ``named`` (the group's name for her as a whole, its 称呼 too) ``named``
         (review of 0fc1231: only ``sure`` proves her account, recorded without a question; ``named`` is the boss's
-        wording of the question; never an agency's name)."""
+        wording of the question; never an agency's name).  Review 2026-12-05 H1: a name or id of a link SHE shared (not
+        a boss's, not her side's: ``side``) is marked ``own``: only those tie a number a model read to her
+        (``own_names_in``, ``own_ids_in``); her side's are names to search by only."""
         asks: list = []
+        own_line = not boss and not side
         names = [n for n in entry.get("names") or [] if isinstance(n, dict)]
         for item in profiles:
             p, url = item[0], item[1]
@@ -640,7 +668,9 @@ class AccountFind:
             elif p.get("id") and same:
                 self._name_id(same[0], p["id"])
             elif p.get("id"):
-                self._add_id(entry, p["id"], now, boss=boss)    # (an id without a usable name)
+                self._add_id(entry, p["id"], now, boss=boss, own=own_line)    # (an id without a usable name)
+            if own_line and name and same:
+                same[0]["own"] = True
             short = (self.resolver is not None and url and p.get("short") and p.get("platform") == profile_links.XHS)
             if boss and name and same:
                 same[0]["boss"] = True
@@ -656,7 +686,7 @@ class AccountFind:
                 asks.append((url, name, True) if boss else (url, name))
         entry["names"] = self._trim(names)
         for pid in pasted:
-            self._add_id(entry, pid, now, boss=boss)
+            self._add_id(entry, pid, now, boss=boss, own=own_line)
         asks += [((url, "", True) if boss else (url, "")) for url in shorts]
         return asks
 
@@ -743,7 +773,11 @@ class AccountFind:
                      if not any(w in str(n).casefold() for w in AGENCY_WORDS)} - {""}
             named = {platforms.find_key(n) for n in self._service.boss_groups.title_whole(chat_id)
                      if not any(w in str(n).casefold() for w in AGENCY_WORDS)} - {""}
-            if len(whole) >= 2:
+            # (review 2026-12-05 M2: every creator's name of the title counts, not only those written with 「. _ - ·」:
+            # 「<牌子>&小美&mumu.qq」 names two as well; an agency's name is none)
+            creators = {platforms.find_key(n) for n in self._service.boss_groups.title_creators(chat_id)
+                        if not any(w in str(n).casefold() for w in AGENCY_WORDS)} - {""}
+            if len(whole) >= 2 or (whole and creators - whole):
                 # (review 2026-12-04 M2a: 「aaa.x&bbb.y」 names two creators: the title alone proves neither; a card of
                 # one is ``sure`` only when that name is also her deal's 称呼 / her own name; else asked, its account
                 # first, as a ``named`` one)
@@ -792,9 +826,11 @@ class AccountFind:
                     for h in due:
                         profiles = [({k: p.get(k) for k in ("title", "platform", "id", "short")}, p.get("url") or "")
                                     for p in h.get("profiles") or [] if isinstance(p, dict)]
+                        # (review 2026-12-05 H1: a held line of her side's, or one held before it said whose, is
+                        # never hers to tie a number by: names to search by only)
                         asks += self._keep_links(entry, profiles, list(h.get("pasted") or []),
                                                  list(h.get("shorts") or []) if self.resolver is not None else [],
-                                                 float(h.get("heard") or now))
+                                                 float(h.get("heard") or now), side=h.get("side") is not False)
                 self._save()
             logger.info("PRM: 找平台号: deal %s: the profile links of %d line(s) %s (the plan)", deal_id, len(due),
                         "kept" if keep else "dropped: not hers to search by")
@@ -838,19 +874,20 @@ class AccountFind:
         else:
             item["ids"] = [*(item.get("ids") or []), pid][-NAMES_KEPT:]
 
-    def _add_id(self, entry: dict, pid: str, now: float, *, boss: bool = False) -> None:
+    def _add_id(self, entry: dict, pid: str, now: float, *, boss: bool = False, own: bool = False) -> None:
         """A user id of a profile link of hers without a usable name (``ids``), unless she has it already (``boss``: a
-        boss's link, 6.: marked so, one kept already too)."""
+        boss's link, 6.: marked so, one kept already too; ``own``: one SHE shared, review 2026-12-05 H1)."""
         pid = str(pid or "").lower()
         if not profile_links.XHS_USER_ID.match(pid):
             return
         if pid in self._link_ids(entry):
-            for item in entry.get("ids") or [] if boss else ():
+            for item in entry.get("ids") or [] if (boss or own) else ():
                 if isinstance(item, dict) and str(item.get("id") or "").lower() == pid:
-                    item["boss"] = True
+                    item["boss" if boss else "own"] = True
             return
         entry["ids"] = [*[i for i in entry.get("ids") or [] if isinstance(i, dict)],
-                        {"id": pid, "at": now, **({"boss": True} if boss else {})}][-NAMES_KEPT:]
+                        {"id": pid, "at": now, **({"boss": True} if boss else {}), **({"own": True} if own else {})}
+                        ][-NAMES_KEPT:]
 
     def _boss_ids(self, entry: dict, *, sure: bool = False) -> set:
         """The user ids of a boss's profile links in her group (6.): a name's ``bid``, an id without a name marked so;
@@ -1746,6 +1783,12 @@ class AccountFind:
             uid = str(q["c"].get("uid") or "").strip().lower()
             if uid:                                    # (review of 0fc1231: its UID too, a boss's link's id is no proof)
                 entry["no_uids"] = sorted(set(entry.get("no_uids") or []) | {uid})[-200:]
+            # (review 2026-12-05 M4: when, so a 「任务 T …」 answer older than this refusal never undoes it)
+            at = dict(entry.get("no_at") or {})
+            at[key.casefold()] = self._clock()
+            if uid:
+                at["uid:" + uid] = self._clock()
+            entry["no_at"] = dict(sorted(at.items(), key=lambda kv: float(kv[1] or 0))[-300:])
             kind = q["how"].get("typed")
             if kind and str(((entry.get("typed") or {}).get(kind) or {}).get("no") or "").casefold() == str(
                     q["c"]["account"] if kind != "uid" else q["c"].get("uid")).casefold():
@@ -1860,6 +1903,9 @@ class AccountFind:
             entry["no"] = [k for k in no if str(k).casefold() != key.casefold()]
             entry["no_uids"] = [u for u in uids if not uid or str(u).lower() != uid]
             changed = (len(entry["no"]), len(entry["no_uids"])) != (len(no), len(uids))
+            if changed and isinstance(entry.get("no_at"), dict):
+                entry["no_at"] = {k: v for k, v in entry["no_at"].items()
+                                  if k != key.casefold() and (not uid or k != "uid:" + uid)}
             if changed:
                 self._save()
         if changed:

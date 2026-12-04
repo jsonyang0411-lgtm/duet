@@ -12,6 +12,8 @@ Every name, account, address and line here is made up.
 
 import json
 
+import pytest
+
 from test_prm import ADMIN, CREATOR
 from test_prm_tasks import (REC, admin, answer_prepare, clock, make, next_prep, opened, preview_block,  # noqa: F401
                             prepared, ready_notices, stop, take, tick)
@@ -266,7 +268,7 @@ def test_review_n1_an_account_read_says_who_wrote_it_and_its_jst_nickname(clock,
         tick(b, ts.ANSWER_SETTLE_SEC + 1)
         job = take(b, ts.PREPARE_OP)
         answer = {**prepared(job, draft_block=preview_block(), account="read")}
-        answer["account"].update(said_nick="小美", said_by="老板", nickname="小美", fans=2700)
+        answer["account"].update(said_nick="小美", said_by="老板", nickname="小美", fans=2700, tie="name")
         b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
         [line] = ready_notices(b)
         assert ("· 这个号：老板在聊天里发的（机器人读出来的）、在聚水潭核过，聚水潭里叫「小美」，粉丝 2700"
@@ -286,7 +288,7 @@ def test_review_n1_an_account_the_bot_knows_as_another_creators_is_a_question_ne
         tick(b, ts.ANSWER_SETTLE_SEC + 1)
         job = take(b, ts.PREPARE_OP)
         answer = prepared(job, draft_block=preview_block(), account="read")
-        answer["account"].update(said_nick="小兰", nickname="小兰", fans=50)
+        answer["account"].update(said_nick="小兰", nickname="小兰", fans=50, tie="name")
         b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
         assert ready_notices(b) == [] and all(p.get("tool") != "jst.sample_order" for p in b.prm.store.packets())
         [line] = [t for t in admin(b) if "只差她的平台号" in t]
@@ -368,5 +370,185 @@ def test_review_la_the_admins_own_account_clears_his_earlier_refusals(clock, tmp
                                             ensure_ascii=False))
         assert finder.refused(task["deal_id"]) == {}
         assert b.prm.store.fact(pid, "dy_no", "test_daren_01")["state"] == "confirmed"
+    finally:
+        stop(b)
+
+
+# ── review 2026-12-05 (the third review) ──────────────────────────────────────────────────────────────────────────
+
+GROUP_CHAT = "200000009@chatroom"
+
+
+def test_review_h1_her_names_tie_only_names_of_hers_the_search_names_stay_as_they_were(clock, tmp_path):
+    """Her group renamed 「老板测试、小美、星星」: 星星 (another creator of her agency) is still a name to SEARCH by
+    (``meta.names``, unchanged), never one that ties a number read to her (``meta.her_names``)."""
+    b = make(clock, tmp_path, account=False, prm_account_card="on", prm_group_with="老板测试")
+    try:
+        pid = party(b)["id"]
+        deal = b.prm.store.deal_of(pid)
+        b.prm.store.add_boss_group(GROUP_CHAT, name="老板测试、小美、星星", found_at=b.clock.now, state="linked",
+                                   members=[{"wxid": CREATOR, "name": "小美"}, {"wxid": "wxid_boss01", "name": "老板测试"}],
+                                   boss=[{"wxid": "wxid_boss01", "name": "老板测试"}])
+        b.prm.store.update_boss_group(GROUP_CHAT, b.clock.now, party_id=pid, deal_id=deal["id"])
+        opened(b)
+        meta = next_prep(b)["meta"]
+        assert "星星" in meta["names"] and "小美" in meta["names"]
+        assert meta["her_names"] == ["小美"]
+    finally:
+        stop(b)
+
+
+def test_review_l3_a_number_an_older_worker_read_without_its_tie_is_a_question(clock, tmp_path):
+    b = make(clock, tmp_path, account=False, prm_account_card="on")
+    try:
+        task = opened(b)
+        tick(b, ts.ANSWER_SETTLE_SEC + 1)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block(), account="read")
+        answer["account"].update(said_nick="星星", nickname="星星", fans=900)        # (no ``said_by``, no ``tie``)
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        assert ready_notices(b) == [] and all(p.get("tool") != "jst.sample_order" for p in b.prm.store.packets())
+        [line] = [t for t in admin(b) if "只差她的平台号" in t]
+        assert f"· {ts.READ_OLD_WHY}：" in line.splitlines() and "· 1. 抖音号 …n_01（星星，粉丝 900）" in line.splitlines()
+        fields = b.prm.store.task(task["id"])["fields"]
+        assert fields["account_how"] == "read" and b.prm.store.creator_links(party(b)["id"]) == []
+    finally:
+        stop(b)
+
+
+def test_review_l6_another_creators_account_keeps_its_reason_on_the_next_preparation(clock, tmp_path):
+    b = make(clock, tmp_path, account=False, prm_account_card="on")
+    try:
+        other = b.prm.register("wxid_creator02", "小兰", "测试达人")
+        b.prm.store.add_creator_link(other["id"], "test_daren_01", platform="dy", source="register")
+        task = opened(b)
+        tick(b, ts.ANSWER_SETTLE_SEC + 1)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block(), account="read")
+        answer["account"].update(said_nick="小兰", nickname="小兰", fans=50, tie="name")
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        looked = b.prm.store.task(task["id"])["fields"]["looked"]
+        assert looked["how"] == "taken" and looked["why"] == ts.TAKEN_WHY
+        # prepared again: the worker gives the question that stands back (an older worker calls it "name")
+        for how in ("taken", "name"):
+            b.prm.tasks._answer(task["id"], "word", ("好了",))
+            job = next_prep(b)
+            assert job["meta"]["looked"]["how"] == "taken"
+            again = prepared(job, gaps=["account"], account=None, candidates=looked["candidates"],
+                             searched=looked["names"])
+            again.update(account_how=how, account_why=looked["why"])
+            b.finish(job["id"], text=json.dumps(again, ensure_ascii=False))
+            fields = b.prm.store.task(task["id"])["fields"]
+            assert fields["account_how"] == "taken" and fields["looked"]["how"] == "taken", how
+        [*_, line] = [t for t in admin(b) if "只差她的平台号" in t]
+        assert f"· {ts.TAKEN_WHY}：" in line.splitlines()
+    finally:
+        stop(b)
+
+
+def test_review_m2_an_account_a_boss_link_proved_is_checked_for_another_creators_too(clock, tmp_path):
+    b = make(clock, tmp_path, account=False, prm_account_card="on", prm_account_find="on")
+    try:
+        other = b.prm.register("wxid_creator02", "小兰", "测试达人")
+        b.prm.store.add_creator_link(other["id"], "test_daren_01", platform="dy", source="register")
+        task = opened(b)
+        tick(b, ts.ANSWER_SETTLE_SEC + 1)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block(), account="boss_link")
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        assert ready_notices(b) == [] and b.prm.store.task(task["id"])["fields"]["account_how"] == "taken"
+    finally:
+        stop(b)
+
+
+@pytest.mark.parametrize("how", ["console_and_card", "console", "account_find"])
+def test_review_m4_a_refusal_after_the_admins_answer_wins_and_is_never_undone(clock, tmp_path, how):
+    """The admin picks X (「任务 T 1」: linked); later X is taken off her deal in the console (and refused on her card,
+    or 「不是这个号」 in 找平台号); the task is prepared again: his old answer is dropped, X is not linked again, the
+    refusal stays."""
+    b = make(clock, tmp_path, account=False, prm_account_card="on", prm_account_find="on")
+    try:
+        pid = party(b)["id"]
+        task = opened(b)
+        x = {"platform": "DY", "account": "test_daren_01", "uid": "", "nickname": "小美", "fans": 20}
+        answer_with(b, gaps=["account"], account=None, candidates=[x], searched=["小美"])
+        n = task["id"]
+        msg = {**b.msg(f"任务 {n} 1", chat=ADMIN), "sender_id": ADMIN}
+        assert b.prm.tasks.admin_command(msg["content"], msg)().startswith(f"好的，任务 {n} 用第 1 位")
+        assert [l["account"] for l in b.prm.store.creator_links(pid)] == ["test_daren_01"]
+        job = next_prep(b)
+        assert job["meta"]["answered"]["candidate"]["account"] == "test_daren_01"
+        b.finish(job["id"], text=json.dumps(prepared(job, gaps=["receiver"], account="admin"), ensure_ascii=False))
+        b.clock.now += 3600
+        if how.startswith("console"):
+            assert b.prm.unlink_creator(pid, "test_daren_01")["ok"]              # (the console: 取消关联)
+        if how == "console_and_card":
+            b.prm.store.add_fact(pid, "dy_no", "test_daren_01", state="heard", source="private", who="她",
+                                 said_at=b.clock.now, now=b.clock.now)
+            assert b.prm.account_card.refuse(pid, "dy_no", "test_daren_01")     # (refused on her card)
+        if how == "account_find":
+            finder = b.prm.account_find
+            with finder._lock:
+                finder._entry(task["deal_id"]).update(no=["DY:test_daren_01"],
+                                                      no_at={"dy:test_daren_01": b.clock.now})
+                finder._save()
+            b.prm.store.delete_creator_link(pid, "test_daren_01")               # (gone without the console's event)
+        b.prm.tasks._answer(n, "word", ("好了",))
+        job = next_prep(b)
+        assert "candidate" not in job["meta"]["answered"] and "candidate_at" not in job["meta"]["answered"]
+        b.finish(job["id"], text=json.dumps(prepared(job, gaps=["account"], account=None), ensure_ascii=False))
+        assert b.prm.store.creator_links(pid) == []
+        if how == "console_and_card":
+            assert b.prm.store.fact(pid, "dy_no", "test_daren_01")["state"] == "rejected"
+        if how == "account_find":
+            assert b.prm.account_find.refused(task["deal_id"]) == {"keys": ["DY:test_daren_01"]}
+        assert "candidate" not in b.prm.store.task(n)["fields"]["answered"]
+    finally:
+        stop(b)
+
+
+def test_review_m4_a_refusal_while_the_preparation_ran_wins_over_its_result(clock, tmp_path):
+    b = make(clock, tmp_path, account=False, prm_account_card="on")
+    try:
+        pid = party(b)["id"]
+        task = opened(b)
+        n = task["id"]
+        msg = {**b.msg(f"任务 {n} 抖音 test_daren_01", chat=ADMIN), "sender_id": ADMIN}
+        assert b.prm.tasks.admin_command(msg["content"], msg)().startswith(f"好的，任务 {n} 用抖音")
+        job = next_prep(b)
+        assert job["meta"]["answered"]["account"] == {"kind": "douyin", "no": "test_daren_01"}
+        b.clock.now += 60
+        b.prm.store.add_fact(pid, "dy_no", "test_daren_01", state="heard", source="private", who="她",
+                             said_at=b.clock.now, now=b.clock.now)
+        assert b.prm.account_card.refuse(pid, "dy_no", "test_daren_01")
+        b.finish(job["id"], text=json.dumps(prepared(job, draft_block=preview_block(), account="admin"),
+                                            ensure_ascii=False))
+        assert ready_notices(b) == [] and b.prm.store.creator_links(pid) == []
+        assert b.prm.store.fact(pid, "dy_no", "test_daren_01")["state"] == "rejected"
+    finally:
+        stop(b)
+
+
+def test_review_m4_the_refusals_keep_when_they_were_made(clock, tmp_path):
+    b = make(clock, tmp_path, account=False, prm_account_card="on", prm_account_find="on")
+    try:
+        from src.prm import account_find as af
+        pid = party(b)["id"]
+        deal = b.prm.store.deal_of(pid)
+        finder = b.prm.account_find
+        with finder._lock:
+            state = finder._load()
+            state["questions"]["7"] = {"deal": deal["id"], "state": "open", "at": b.clock.now, "first": 7, "how": {},
+                                       "c": {"platform": "XHS", "account": "xm_no_0007", "uid": "c" * 24}}
+            finder._save()
+        assert finder.admin_no([7]).startswith("好的：7 不是她的号")
+        assert af.refused_times(b.prm.store, deal["id"]) == {"xhs:xm_no_0007": b.clock.now,
+                                                             "uid:" + "c" * 24: b.clock.now}
+        assert finder.unrefuse(deal["id"], {"platform": "XHS", "account": "xm_no_0007", "uid": "c" * 24})
+        assert af.refused_times(b.prm.store, deal["id"]) == {}
+        b.prm.store.add_fact(pid, "xhs_no", "xm_no_0008", state="heard", source="private", who="她",
+                             said_at=b.clock.now, now=b.clock.now)
+        assert b.prm.account_card.refuse(pid, "xhs_no", "xm_no_0008")
+        assert b.prm.account_card.refused_times(pid) == {("xhs_no", "xm_no_0008"): b.clock.now}
     finally:
         stop(b)
