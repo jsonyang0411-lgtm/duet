@@ -948,6 +948,71 @@ class NameGroupTests(ChoresTestCase):
         result = self.name([self.session(), self.session(), [*OPENED[:2], title_row("别的群(3)"), MORE]])
         self.assertEqual(result["reason"], "wrong_chat")
 
+    def test_a_title_read_with_one_stray_latin_letter_is_the_group_when_names_and_count_are_exact(self):
+        """PC try 6, 2026-12-04: the right group opened, its title 「中中、中中中 (3)」 read as 「a中中、中中中（3）」."""
+        opened = [*OPENED[:2], title_row("a" + AUTO + "（3）"), MORE]
+        flow = self.flow()
+        flow[2] = opened
+        result = self.name(flow, dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertIn("the group opened: its title read as a中中中中、中中中中（9） with 1 stray latin letter, taken because "
+                      "the names and the member count (3) are exact and no other group with no name reads as close",
+                      result["steps"])
+        for title in ("a" + AUTO + "(4)",                 # the count not the group's
+                      "ab" + AUTO + "(3)",                # two letters
+                      "老板测试、小美测试试(3)",            # a Han character more
+                      "a" + AUTO,                         # no count read: not relaxed
+                      "老板测试、小美测(3)"):               # one less
+            self.setUp()
+            flow = self.flow()
+            flow[2] = [*OPENED[:2], title_row(title), MORE]
+            result = self.name(flow, dry_run=True)
+            self.assertEqual(result["reason"], "wrong_chat", title)
+        self.setUp()
+        # another group with no name whose row the slipped title fits as well: refused
+        session = [SEARCH, row("测试群", 0.06, 0.12, 0.2, 0.15), row(AUTO + "、商务号…", 0.06, 0.20, 0.24, 0.23)]
+        result = self.name([session, session, [*OPENED[:2], title_row("a" + AUTO + "(3)"), MORE]],
+                           others=[["老板测试", "小美测试", "别人测试"]])
+        self.assertEqual(result["reason"], "wrong_chat")
+        self.assertIn("another group with no name reads as close", " ".join(result["steps"]))
+
+    def test_the_more_button_wechat_draws_as_three_dots_is_found_by_its_picture(self):
+        """PC try 6: the 「…」 is an icon; OCR may not read it.  Three small dark dots side by side at the title bar's
+        right end are it; nothing else is clicked for it."""
+        image = Image.new("RGB", (1000, 800), (250, 250, 250))
+        draw = ImageDraw.Draw(image)
+        for k in range(3):
+            draw.rectangle((950 + 6 * k, 30, 952 + 6 * k, 33), fill=(40, 40, 40))      # (3 x 4 dots, 3 apart)
+        draw.rectangle((880, 22, 900, 42), fill=(40, 40, 40))                            # (another icon)
+        flow = self.flow()
+        flow[2] = OPENED[:3]                                                             # (no 「…」 read)
+        chores = self.make_chores(*flow, image=image)
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME, dry_run=True))
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertIn("the chat's 「…」 found by its picture (three dots) at (0.958,0.040)", result["steps"])
+        self.assertEqual(self.clicks[1], (957, 32))                                     # (the middle dot)
+        dots = chat_chores._more_by_picture(image, [title_row(AUTO + "(3)")])
+        assert dots is not None
+        two = Image.new("RGB", (1000, 800), (250, 250, 250))
+        draw = ImageDraw.Draw(two)
+        for k in range(2):                                                               # (two dots: not it)
+            draw.rectangle((950 + 6 * k, 30, 952 + 6 * k, 33), fill=(40, 40, 40))
+        self.assertIsNone(chat_chores._more_by_picture(two, [title_row(AUTO + "(3)")]))
+        self.assertIsNone(chat_chores._more_by_picture(None, [title_row(AUTO + "(3)")]))
+
+    def test_the_panel_counts_cut_and_slipped_member_names_and_says_what_it_read(self):
+        assert chat_chores._member_read("小美…", {"小美测试", "老板测试"}) == "小美测试"
+        assert chat_chores._member_read("a小美测试", {"小美测试"}) == "小美测试"
+        assert chat_chores._member_read("小…", {"小美测试", "小红测试"}) == ""        # (two begin so)
+        assert chat_chores._member_read("别人测试", {"小美测试"}) == ""
+        panel = [row("老板…", 0.75, 0.15, 0.82, 0.18), row("b小美测试", 0.84, 0.15, 0.91, 0.18), LABEL, VALUE]
+        result = self.name(self.flow(panel=[*OPENED, *panel]), dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        steps = " ".join(result["steps"])
+        self.assertIn("the panel: 群聊名称 read at (0.800,0.415), 5 row(s) in its column, 2 of the group's members' names "
+                      "read in it (2 needed)", steps)
+        self.assertIn("群聊名称's value: 中中中中、中中中中 at (0.850,0.455) (under the label)", steps)
+
     def test_a_panel_without_its_label_or_the_groups_members_is_not_used(self):
         result = self.name(self.flow(panel=[*OPENED, row("老板测试", 0.75, 0.15, 0.82, 0.18)]))
         self.assertEqual(result["reason"], "no_panel")

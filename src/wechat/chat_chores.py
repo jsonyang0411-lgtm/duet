@@ -92,6 +92,12 @@ scrolled up first (``_work_band``); after a row's click the window is read twice
 later, each with how long after the click), and when nothing changed and the row is where it was, one slow click more
 (``_slow_clicker``: the pointer moved away and back, resting, one press: never a double click).
 
+Real PC 2026-12-04, try 6: the row's click took; the right group's title read with a stray latin letter in front
+(「a中中、中中中（3）」): a group with no name is taken with one latin slip when the names (every Han character, every
+digit) and the member count are exact and no other group with no name reads so (``auto_name_slips``); the info panel
+counts a member's name cut off or with a stray letter (``_member_read``); the 「…」 is found by its picture (three dots,
+``_more_by_picture``) when OCR does not read it; each panel step says what it read, where, and where it clicked.
+
 Windows only; WeChat 4 only (the main window's class).  Names are never logged.
 """
 
@@ -158,6 +164,8 @@ NAME_REFUSED = ("仅群主", "只有群主", "群主或管理员", "群主、管
                 "无法修改", "不支持修改")
 PANEL_MEMBERS_MIN = 2              # the panel shows at least this many of the group's members' names (fewer members: all)
 NAME_MAX_CHARS = 30
+MORE_DOT_MAX_W = 0.006             # the 「…」 found by its picture: each dot this wide at most (of the window's width)
+MORE_DOT_CONTRAST = 60             # … this many greys darker / lighter than the title bar
 # match_picture: the conversation pane's places against the message's own thumbnail
 MATCH_SIZE = 24                    # both compared at this many pixels a side, grey
 MATCH_MAX = 22.0                   # mean difference (0-255) a place may have from the thumbnail at most
@@ -421,6 +429,91 @@ def auto_name_fits(text: str, members: Iterable[str]) -> bool:
             return False
         return len(parts) >= 2
     return len(whole) >= 2
+
+
+def auto_name_slips(text: str, members: Iterable[str]) -> Optional[int]:
+    """How far ``text`` is from a name WeChat makes for a group with no name of these ``members``
+    (``auto_name_fits``): 0 when it is one, 1 when it is one with ONE latin letter taken out of it (an OCR slip
+    anywhere: a stray letter read in front of the first name, real PC 2026-12-04: 「a中中、中中中（3）」 for 「中中、中中中
+    (3)」), None otherwise.  Full and half width alike (NFKC); every other character (Han, digits, the names'
+    own letters) exactly as WeChat shows it."""
+    text = unicodedata.normalize("NFKC", str(text or ""))
+    if auto_name_fits(text, members):
+        return 0
+    for at, ch in enumerate(text):
+        if "a" <= ch.lower() <= "z" and ch.isascii() and auto_name_fits(text[:at] + text[at + 1:], members):
+            return 1
+    return None
+
+
+def _member_read(text: str, keys: set) -> str:
+    """The member (of ``keys``: ``_name_key``) a row of the info panel reads as: the same, cut off with 「…」 (its
+    beginning, two characters at least: the panel cuts long names), or with one stray latin letter OCR added; "" none."""
+    raw = " ".join(unicodedata.normalize("NFKC", str(text or "")).split())
+    cut = any(raw.endswith(m) for m in CUT_MARKS)
+    key = _name_key(raw)
+    if not key:
+        return ""
+    if key in keys:
+        return key
+    if cut and len(key) >= 2:
+        starts = [k for k in keys if k.startswith(key)]
+        if len(starts) == 1:
+            return starts[0]
+    for at, ch in enumerate(key):
+        if "a" <= ch <= "z" and key[:at] + key[at + 1:] in keys:
+            return key[:at] + key[at + 1:]
+    return ""
+
+
+def _more_by_picture(image, title_rows: list, height_reach: float = 0.02) -> Optional[dict]:
+    """The chat's 「…」 found by its picture when OCR does not read it (an icon: real PC 2026-12-04 shows three dots of
+    6 pixels, 6 apart, at the title bar's right end): on the title's line right of the title, the rightmost three
+    small dark marks of one size, side by side at even gaps (MORE_DOT_MAX_W of the window's width at most each);
+    an OCR-like row of their box, or None.  Never a place guessed: no such three marks, nothing."""
+    if image is None or not title_rows:
+        return None
+    try:
+        grey = image.convert("L")
+        w, h = grey.size
+        cy = _centre(title_rows[0])[1] * h
+        y0, y1 = max(0, int(cy - height_reach * h)), min(h, int(cy + height_reach * h) + 1)
+        x_from = int(float(title_rows[-1]["x1"]) * w) + 1
+        band = grey.crop((x_from, y0, w, y1))
+        hist = band.histogram()
+        background = max(range(256), key=lambda v: hist[v])
+        dark = band.point(lambda v, b=background: 255 if abs(v - b) > MORE_DOT_CONTRAST else 0)
+        bw, bh = dark.size
+        runs, start = [], None
+        for x in range(bw):
+            busy = dark.crop((x, 0, x + 1, bh)).getbbox() is not None
+            if busy and start is None:
+                start = x
+            elif not busy and start is not None:
+                runs.append((start, x))
+                start = None
+        if start is not None:
+            runs.append((start, bw))
+        boxes = []
+        for a, b in runs:
+            box = dark.crop((a, 0, b, bh)).getbbox()
+            if box:
+                boxes.append((a, box[1], b, box[3]))
+        limit = max(2, int(MORE_DOT_MAX_W * w))
+        for k in range(len(boxes) - 3, -1, -1):
+            three = boxes[k:k + 3]
+            widths = [b[2] - b[0] for b in three]
+            heights = [b[3] - b[1] for b in three]
+            gaps = [three[1][0] - three[0][2], three[2][0] - three[1][2]]
+            if (max(widths) <= limit and max(widths) - min(widths) <= 2 and max(heights) <= 2 * max(widths)
+                    and max(abs(b[1] - three[0][1]) for b in three) <= 2 and min(gaps) >= 1
+                    and max(gaps) - min(gaps) <= 2 and max(gaps) <= 3 * max(widths)):
+                x0, x1 = x_from + three[0][0], x_from + three[2][2]
+                yy0, yy1 = y0 + min(b[1] for b in three), y0 + max(b[3] for b in three)
+                return {"t": "…", "x0": x0 / w, "x1": x1 / w, "y0": yy0 / h, "y1": yy1 / h}
+    except Exception:
+        return None
+    return None
 
 
 def record_cards(rows: list[dict], title: str) -> list[dict]:
@@ -1600,12 +1693,17 @@ class ChatChores(FriendManager):
             self._step(steps, "the second (slow) click worked")
         title, title_rows = header_title(rows)
         text, shown = split_count(title)
-        if shown != count or not auto_name_fits(text, members):
+        slips = auto_name_slips(text, members) if shown == count else None
+        rival = slips == 1 and any(auto_name_slips(text, group) is not None for group in others)
+        if slips is None or rival:
             self._step(steps, f"the chat opened, its title read as {_shape(title) or 'nothing'} ({shown} member(s), "
-                              f"{count} expected): not the group", rows)
+                              f"{count} expected): "
+                              + ("another group with no name reads as close" if rival else "not the group"), rows)
             self._dismiss_quietly(hwnd)
             raise _Stop("wrong_chat", "点开的聊天标题对不上这个群（名字或人数），什么都没改")
-        self._step(steps, f"the group opened: its title fits, {count} members")
+        self._step(steps, f"the group opened: its title fits, {count} members" if not slips else
+                   f"the group opened: its title read as {_shape(title)} with 1 stray latin letter, taken because the "
+                   f"names and the member count ({count}) are exact and no other group with no name reads as close")
         seen = {_clean_text(r.get("t", "")) for r in rows}
         self._open_panel(hwnd, rows, title_rows, steps)
         target, label, rows = self._read_panel(hwnd, members, steps)
@@ -1636,14 +1734,21 @@ class ChatChores(FriendManager):
         (review 2026-12-03 #3: never a place near the window's own buttons), Esc and _Stop."""
         line = title_rows[0]
         cy = _centre(line)[1]
-        more = [r for r in rows if _clean_text(r.get("t", "")) in MORE_TEXTS and abs(_centre(r)[1] - cy) < 0.03
-                and float(r["x0"]) > float(title_rows[-1]["x1"])]
+        right = [r for r in rows if abs(_centre(r)[1] - cy) < 0.03 and float(r["x0"]) > float(title_rows[-1]["x1"])]
+        more = [r for r in right if _clean_text(r.get("t", "")) in MORE_TEXTS]
+        how = "where OCR read it"
+        if not more:                      # (an icon OCR may not read: its three dots, by the picture)
+            found = _more_by_picture(getattr(self._ocr, "last_image", None), title_rows)
+            more, how = ([found], "by its picture (three dots)") if found else ([], "")
         if not more:
-            self._step(steps, "the chat's 「…」 was not read: nothing clicked", rows)
+            said = "; ".join(f"{_shape(r.get('t'))}@({_centre(r)[0]:.3f},{_centre(r)[1]:.3f})" for r in right) or "none"
+            self._step(steps, f"the chat's 「…」 was not read nor seen: nothing clicked (on the title's line right of it: "
+                              f"{said})", rows)
             self._dismiss_quietly(hwnd)
             raise _Stop("no_more_button", "没认出聊天右上角的「…」，什么都没点")
-        self._click_row(hwnd, max(more, key=lambda r: float(r["x0"])), exact=True)
-        self._step(steps, "the chat's 「…」 clicked where it was read")
+        button = max(more, key=lambda r: float(r["x0"]))
+        self._step(steps, f"the chat's 「…」 found {how} at ({_centre(button)[0]:.3f},{_centre(button)[1]:.3f})")
+        self._click_row(hwnd, button, exact=True)
         self._sleep(0.6)
 
     def _read_panel(self, hwnd: int, members: list, steps: list) -> tuple:
@@ -1658,11 +1763,18 @@ class ChatChores(FriendManager):
         read = set()
         if label is not None:
             for r in rows:
-                if float(r.get("x0", 0.0)) >= float(label["x0"]) - 0.05 and _name_key(r.get("t")) in keys:
-                    read.add(_name_key(r.get("t")))
+                if float(r.get("x0", 0.0)) >= float(label["x0"]) - 0.05:
+                    member = _member_read(r.get("t"), keys)
+                    if member:
+                        read.add(member)
         need = min(PANEL_MEMBERS_MIN, len(keys))
-        self._step(steps, f"the panel: 群聊名称 {'read' if label is not None else 'NOT read'}, {len(read)} of the "
-                          f"group's members' names read in it ({need} needed)", rows)
+        panel = [r for r in rows if label is not None and float(r.get("x0", 0.0)) >= float(label["x0"]) - 0.05]
+        self._step(steps, f"the panel: 群聊名称 {'read' if label is not None else 'NOT read'}"
+                          + (f" at ({_centre(label)[0]:.3f},{_centre(label)[1]:.3f}), {len(panel)} row(s) in its column"
+                             if label is not None else
+                             f" ({len([r for r in rows if float(r.get('x0', 0.0)) > 0.6])} row(s) right of 0.6: "
+                             + ", ".join(_label_text(r) for r in rows if _label_text(r) in PANEL_LABELS)[:200] + ")")
+                          + f", {len(read)} of the group's members' names read in it ({need} needed)", rows)
         if label is None or len(read) < need:
             self._dismiss_quietly(hwnd)
             raise _Stop("no_panel", "没认出这个群的「聊天信息」（没读到「群聊名称」或群成员），已关掉，什么都没改")
@@ -1673,11 +1785,15 @@ class ChatChores(FriendManager):
         value = min(below, key=lambda r: float(r["y0"])) if below else (min(beside, key=lambda r: float(r["x0"]))
                                                                           if beside else None)
         shown = " ".join(str((value or {}).get("t", "")).split())
+        if value is not None:
+            self._step(steps, f"群聊名称's value: {_shape(shown) or 'empty'} at ({_centre(value)[0]:.3f},"
+                              f"{_centre(value)[1]:.3f}) ({'under' if below else 'beside'} the label)")
         if value is None or _label_text(value) in PANEL_LABELS:
-            self._step(steps, "群聊名称's value was not read (nothing, or another row of the panel)")
+            self._step(steps, "群聊名称's value was not read (nothing, or another row of the panel: "
+                              f"{_label_text(value) if value is not None else 'nothing'})")
             self._dismiss_quietly(hwnd)
             raise _Stop("no_field", "没认出「群聊名称」那一栏，什么都没改")
-        if _clean_text(shown) not in NO_NAME_VALUES and not auto_name_fits(shown, members):
+        if _clean_text(shown) not in NO_NAME_VALUES and auto_name_slips(shown, members) is None:
             self._step(steps, f"群聊名称 shows a name ({_shape(shown)}): not renamed")
             self._dismiss_quietly(hwnd)
             raise _Stop("has_name", "「群聊名称」那一栏已经有名字了，不改")
