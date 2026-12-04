@@ -35,7 +35,8 @@ chore given up, and a log line per step with shapes only (never a name, never a 
      name — its members' names joined by 「、」 (``auto_name_fits``: every name in it one of THIS group's members, at
      least two, a last one cut off by 「…」 a beginning of one) — and that no other group with no name could show too
      (``others``: their members); two or more: nothing clicked; none: the list scrolled down and read again (at most
-     SCROLL_STEPS_MAX times, only with no ``others``), none still: nothing clicked;
+     SCROLL_STEPS_MAX times, only when no other group with no name could show a row reading as its: ``rows_alike``,
+     the expected rows compared, not the members shared), none still: nothing clicked;
    - the row clicked; the chat's title read back: that name with the group's member count 「(N)」, else Esc;
    - the chat's 「…」 (its info) clicked where OCR reads it on the title's line (not read: nothing is clicked); the
      panel that opens recognised: 「群聊名称」 read, and at least two of the group's members' names (the panel lists
@@ -64,8 +65,10 @@ now judged by ``title_match`` (NFKC, a member count whole or cut off, no case, n
 letters only, never in a digit or a Han character, only with the title's shape right and only when no other chat of this
 account — the backend hands them on, groups and private chats — reads as well); (2) the group to name was not on the
 session list's first screen: ``name_group`` scrolls the list down (the mouse wheel over it, SCROLL_STEPS_MAX times at
-most, each screen read again, stopping at the end of the list) when no other group with no name looks like it, and
-scrolls it back up at the end (``_leftovers``).
+most, each screen read again, stopping at the end of the list) when no other group with no name could show a row that
+reads as its (``rows_alike``: the rows WeChat makes of the members' names compared; the second PC try the same day: all
+five groups with no name were the boss, this account and one creator, sharing two members, and sharing was too
+strict), and scrolls it back up at the end (``_leftovers``).
 
 Windows only; WeChat 4 only (the main window's class).  Names are never logged.
 """
@@ -133,6 +136,7 @@ ASPECT_SLACK = 0.20                # a block's width / height within this of the
 BLOCK_MIN_PX = 24                  # a block at least this wide and high (an icon, a letter is no picture)
 BACKGROUND_TOLERANCE = 12          # a pixel this close to the pane's colour is background
 SCAN_STEP = 2                      # the pane is looked at every this many pixels
+PICTURE_DETAIL_BLOCKS = 5          # a picture not found: the log names this many of the pane's largest blocks
 
 
 class _Stopped(Exception):
@@ -287,6 +291,30 @@ def title_match(title: str, name: str, *, is_group: Optional[bool] = None,
     return ("ok" if slips == 0 else "near"), slips
 
 
+def rows_alike(members: Iterable[str], other: Iterable[str]) -> bool:
+    """Could another group with no name (``other``: its members' names) show a session row that reads as this one's
+    (``members``)?  WeChat shows a group with no name as its members' names joined by 「、」 (``auto_name_fits``), in an
+    order not known here and cut off with 「…」 when long: the two rows can read alike when the names of one group are
+    all names of the other (the same names, OCR's way: ``_title_key``, or a slip apart: ``ocr_distance``), either way
+    round: the same names, a group of fewer of the same names (its row fits this group), or of more (its row cut off
+    may show only these).  Two groups sharing some names and each with one of its own (the shop's: the boss, this
+    account and one creator each; real PC 2026-12-04) never read alike: their rows differ in that name."""
+    def keys(names) -> set:
+        return {k for k in (_title_key(n) for n in names or ()) if k}
+
+    ours, theirs = keys(members), keys(other)
+    if not ours or not theirs:
+        return False
+
+    def same(a: str, b: str) -> bool:
+        return a == b or ocr_distance(a, b, max(len(a), len(b)) // NEAR_PER_CHARS) is not None
+
+    def within(names: set, others: set) -> bool:
+        return all(any(same(a, b) for b in others) for a in names)
+
+    return within(ours, theirs) or within(theirs, ours)
+
+
 def auto_name_fits(text: str, members: Iterable[str]) -> bool:
     """Could ``text`` be the name WeChat makes for a group nobody named whose members are ``members`` (the names this
     account sees them by)?  Its members' names joined by 「、」, cut off with 「…」 when long: every whole part one of
@@ -413,7 +441,8 @@ def find_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str]:
     ``row`` a box in fractions of the window (as an OCR row: what ``_click_row`` clicks) or None and ``why`` for the
     log (counts and numbers only).  Every block of the pane (``_blocks``) of the thumbnail's shape (ASPECT_SLACK) and
     BLOCK_MIN_PX at least is compared with it (``_difference``); the best one counts when it is within MATCH_MAX and
-    MATCH_MARGIN better than the next."""
+    MATCH_MARGIN better than the next.  When none counts, ``why`` says what was looked at (``_picture_detail``: sizes,
+    places and numbers only, never a pixel's content: real PC 2026-12-04, 「differences: 73.1」 alone did not say why)."""
     if image is None or thumb is None:
         return None, "no picture of the window" if image is None else "no thumbnail"
     try:
@@ -425,8 +454,9 @@ def find_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str]:
         background = _background(pane)
         tw, th = thumb.size
         aspect = tw / max(1, th)
+        blocks = _blocks(pane, background)
         scored = []
-        for x0, y0, x1, y1 in _blocks(pane, background):
+        for x0, y0, x1, y1 in blocks:
             w, h = x1 - x0, y1 - y0
             if w < BLOCK_MIN_PX or h < BLOCK_MIN_PX or abs(w / max(1, h) - aspect) > ASPECT_SLACK * aspect:
                 continue
@@ -436,13 +466,39 @@ def find_picture(image, rows: list[dict], thumb) -> tuple[Optional[dict], str]:
     scored.sort(key=lambda s: s[0])
     seen = ", ".join(f"{s:.1f}" for s, _ in scored[:4]) or "none of its shape"
     if not scored or scored[0][0] > MATCH_MAX:
-        return None, f"no block of the conversation is the picture (differences: {seen})"
+        return None, (f"no block of the conversation is the picture (differences: {seen}); "
+                      + _picture_detail((width, height), pane.size, (tw, th), blocks, scored))
     if len(scored) > 1 and scored[1][0] - scored[0][0] < MATCH_MARGIN:
-        return None, f"two blocks of the conversation look like the picture (differences: {seen})"
+        return None, (f"two blocks of the conversation look like the picture (differences: {seen}); "
+                      + _picture_detail((width, height), pane.size, (tw, th), blocks, scored))
     x0, y0, x1, y1 = scored[0][1]
     left, top = box[0], box[1]
     return ({"t": "", "x0": (left + x0) / width, "x1": (left + x1) / width, "y0": (top + y0) / height,
              "y1": (top + y1) / height}, f"found (difference {scored[0][0]:.1f}; others: {seen})")
+
+
+def _picture_detail(window: tuple, pane: tuple, thumb: tuple, blocks: list, scored: list) -> str:
+    """For the log of a picture not found (``find_picture``), numbers only: the thumbnail's size and shape, the window's
+    and the pane's size, how many blocks the pane has and how many are of the thumbnail's shape, the best and the
+    second best of those (difference, size, where in the pane), the thresholds, and the PICTURE_DETAIL_BLOCKS largest
+    blocks of any shape (size, shape, where): a picture shown at another shape, or cut by the pane's edge, shows there."""
+    pw, ph = max(1, pane[0]), max(1, pane[1])
+
+    def where(b: tuple) -> str:
+        x0, y0, x1, y1 = b
+        return f"{x1 - x0}x{y1 - y0}@({x0 / pw:.2f},{y0 / ph:.2f})"
+
+    tw, th = thumb
+    parts = [f"thumbnail {tw}x{th} (shape {tw / max(1, th):.2f})", f"window {window[0]}x{window[1]}",
+             f"pane {pane[0]}x{pane[1]}", f"{len(blocks)} block(s), {len(scored)} of its shape (within "
+             f"{ASPECT_SLACK:.0%}, {BLOCK_MIN_PX} px at least)"]
+    for label, item in zip(("best", "second"), scored[:2]):
+        parts.append(f"{label} {item[0]:.1f} {where(item[1])}")
+    parts.append(f"wanted {MATCH_MAX:.0f} at most and {MATCH_MARGIN:.0f} better than the second")
+    largest = sorted(blocks, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))[:PICTURE_DETAIL_BLOCKS]
+    parts.append("largest blocks: " + (", ".join(f"{where(b)} shape {(b[2] - b[0]) / max(1, b[3] - b[1]):.2f}"
+                                                 for b in largest) or "none"))
+    return "; ".join(parts)
 
 
 def _refusal(rows: list[dict], seen=frozenset()) -> str:
@@ -956,6 +1012,7 @@ class ChatChores(FriendManager):
             alike = [r for r in fits if any(auto_name_fits(r.get("t", ""), group) for group in others)]
             return listed, fits, alike
 
+        twins = sum(1 for group in others if rows_alike(members, group))
         screen, seen = 1, set()
         while True:
             listed, fits, alike = fitting(rows)
@@ -967,9 +1024,9 @@ class ChatChores(FriendManager):
                 raise _Stop("ambiguous", "聊天列表里不止一个没名字的群像它，分不清，什么都没点")
             if fits:
                 break
-            if others:            # (another group with no name could show a row like it lower down: no scrolling)
-                raise _Stop("not_listed", "聊天列表里（第一屏）没找到这个没名字的群；另有成员相像的没名字的群，"
-                                          "不往下翻，什么都没点")
+            if twins:             # (another group with no name could show a row reading as its: no scrolling)
+                raise _Stop("not_listed", "聊天列表里（第一屏）没找到这个没名字的群；另有没名字的群在列表里会显示得"
+                                          "和它一样，不往下翻，什么都没点")
             if screen > SCROLL_STEPS_MAX:
                 raise _Stop("not_listed", f"聊天列表里往下翻了 {SCROLL_STEPS_MAX} 次也没找到这个没名字的群，什么都没点")
             if screen > 1 and not texts - seen:

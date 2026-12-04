@@ -171,6 +171,20 @@ def test_a_title_another_chat_of_this_account_reads_as_well_is_never_taken():
     assert title_match(PC_TITLE, PC_GROUP, is_group=True, others=[("小美直播", False), ("", True)])[0] == "near"
 
 
+def test_two_groups_with_no_name_read_alike_only_when_their_rows_can():
+    from src.wechat.chat_chores import rows_alike
+    ours = ["老板测试", "商务号测试", "小美测试"]
+    assert not rows_alike(ours, ["老板测试", "商务号测试", "小红测试"])        # (the shop's: one creator each)
+    assert not rows_alike(ours, ["别人测试", "小红测试"])
+    assert rows_alike(ours, ["小美测试", "老板测试", "商务号测试"])            # the same names, any order
+    assert rows_alike(ours, ["老板 测试", "商务号测试", "小美测试🌸"])         # OCR's way the same
+    assert rows_alike(["Lucy小美", "老板测试"], ["Lucyy小美", "老板测试"]) is False   # (short: no slip)
+    assert rows_alike(["Abcdefgh小美", "老板测试"], ["Abcdefghh小美", "老板测试"])  # a slip in a long name's letters
+    assert rows_alike(ours, ["老板测试", "商务号测试"])                       # fewer: its row fits this group
+    assert rows_alike(ours, ["老板测试", "商务号测试", "小美测试", "小红测试"])   # more: its row cut off may show these
+    assert not rows_alike(ours, []) and not rows_alike([], ours)
+
+
 def test_a_record_card_is_its_title_with_its_foot_under_it():
     rows = [SEARCH, title_row(CHAT), *card(), *card(y=0.20), row(TITLE, 0.35, 0.40, 0.7, 0.43)]   # (a line, no foot)
     assert [r["y0"] for r in record_cards(rows, TITLE)] == [0.20, 0.50]
@@ -213,7 +227,12 @@ def test_the_picture_is_found_by_its_own_thumbnail_and_nothing_else_is_taken_for
     box, why = find_picture(image, rows, pattern((160, 120)))
     assert box is not None, why
     assert abs(box["x0"] - 0.500) < 0.01 and abs(box["y0"] - 0.500) < 0.01 and abs(box["x1"] - 0.620) < 0.01
-    assert find_picture(image, rows, pattern((160, 120), seed=3))[0] is None             # another picture
+    none, why = find_picture(image, rows, pattern((160, 120), seed=3))                  # another picture
+    assert none is None and why.startswith("no block of the conversation is the picture (differences: ")
+    # (PC 2026-12-04: what was looked at, numbers only, for the next time it is not found)
+    assert "thumbnail 160x120 (shape 1.33); window 1000x800; pane " in why
+    assert "of its shape (within 20%, 24 px at least); best " in why and "120x90@(" in why
+    assert "wanted 22 at most and 6 better than the second; largest blocks: " in why
     assert find_picture(image, rows, pattern((90, 160)))[0] is None                      # another shape
     twice = window_picture((shown, (500, 300)), (shown, (500, 450)))
     none, why = find_picture(twice, rows, pattern((160, 120)))
@@ -582,10 +601,34 @@ class NameGroupTests(ChoresTestCase):
         self.assertEqual(self.clicks, [])
         self.assertEqual([w[2] for w in self.wheels], [-chat_chores.SCROLL_NOTCHES, chat_chores.SCROLL_NOTCHES])
         self.setUp()
-        # another group with no name shares two of its members: a row like it could be lower down: never scrolled
-        result = self.name([self.screen("测试群"), self.screen(AUTO)], others=[["老板测试", "小美测试", "别人测试"]])
-        self.assertEqual(result["reason"], "not_listed")
-        self.assertEqual((self.wheels, self.clicks), ([], []))
+        # another group with no name of the same names (or of fewer of them, or OCR's way the same): its row could read as
+        # this one's lower down: never scrolled (PC try 2, 2026-12-04: same rows, not shared members, decide)
+        for twin in (["老板测试", "小美测试", "商务号测试"], ["老板测试", "小美测试"], ["老板 测试", "小美测试🌸", "商务号测试"],
+                     ["老板测试", "小美测试", "商务号测试", "别人测试"]):
+            self.setUp()
+            result = self.name([self.screen("测试群"), self.screen(AUTO)], others=[twin])
+            self.assertEqual(result["reason"], "not_listed", twin)
+            self.assertIn("显示得和它一样", result["message"])
+            self.assertEqual((self.wheels, self.clicks), ([], []))
+        self.setUp()
+        # the same names on the first screen: two groups would show that row: never clicked
+        result = self.name([self.session()], others=[["老板测试", "小美测试", "商务号测试"]])
+        self.assertEqual(result["reason"], "ambiguous")
+        self.assertEqual(self.clicks, [])
+
+    def test_groups_of_the_boss_this_account_and_one_creator_each_are_told_apart_and_scrolled_for(self):
+        """PC try 2, 2026-12-04: every group with no name was the boss, this account and one creator (all sharing two
+        members); refusing to scroll for that blocked every real case.  Their rows differ in the creator's name."""
+        others = [["老板测试", "商务号测试", f"达人{n}测试"] for n in "一二三四"]
+        first = self.screen("老板测试、达人一测试", "测试群", "老板测试、达人二测试")
+        second = self.screen("老板测试、达人二测试", "老板测试、达人三测试", AUTO, "老板测试、达人四测试")
+        found = second[3]
+        result = self.name([first, second, second, OPENED, [*OPENED, *PANEL], [*OPENED, *PANEL]], dry_run=True,
+                           others=others)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertEqual(self.clicks[0], self.at(found))
+        self.assertEqual([w[2] for w in self.wheels], [-chat_chores.SCROLL_NOTCHES, chat_chores.SCROLL_NOTCHES])
+        self.assertEqual(self.window.pasted, [])
 
     def test_nothing_is_scrolled_while_wechat_is_not_in_front(self):
         chores = self.make_chores(self.screen("测试群"), self.screen(AUTO))
