@@ -229,7 +229,14 @@ NICK_SOURCES = ("card", "read")
 NICK_POINT = "，聚水潭里叫「{nick}」"
 # (review 2026-12-04 N1) an account the worker found by itself that the bot knows as another active creator's: a question
 TAKEN_WHY = "这个号机器人记在另一位在用的达人名下，不一定是她"
-TAKEN_SOURCES = ("read", "card", "name", "typed", "premise")
+# (review 2026-12-05 M2: an account a boss's link proved, ``proven``, too: it may be another creator's he recommends)
+TAKEN_SOURCES = ("read", "card", "name", "typed", "premise", "boss_link")
+# (review 2026-12-05 L3) the worker's mark that a number it read is tied to her (task_stage ``_read_found``: by her name
+# or by a sure boss link's id); a ``read`` account without it is an older worker's: a question, never an account
+READ_TIES = ("name", "uid")
+READ_OLD_WHY = "机器人读出来的号，旧版 worker 没核对是不是她的，不一定是她"
+# (review 2026-12-05 M4) the admin's answers about her account, each with when it was given (``<key>_at``)
+ANSWER_KEYS = ("account", "candidate")
 # (review 2026-12-04) the account questions whose reason says itself what was found and why it is not certain
 WHY_HOWS = ("read", "boss_name", "taken")
 # (review 2026-12-04 L-f) several namesakes, one of them her name exactly as written: the others on 「任务 T 同名」
@@ -1329,7 +1336,7 @@ class Tasks:
         answered = fields.get("answered") if isinstance(fields.get("answered"), dict) else {}
         if not answered.get("account") or fields.get("account_how") != "admin" or fields.get("find_stopped"):
             return fields
-        return {**fields, "answered": {k: v for k, v in answered.items() if k != "account"}}
+        return {**fields, "answered": {k: v for k, v in answered.items() if k not in ("account", "account_at")}}
 
     @staticmethod
     def _known(deal_accounts: list, premise: list, card: Optional[list] = None) -> list:
@@ -1415,6 +1422,7 @@ class Tasks:
                 state["due"].pop(str(task_id), None)
                 state.setdefault("batch", {}).pop(str(task_id), None)
                 continue
+            task = self._drop_refused(task, now)      # (review 2026-12-05 M4: a refusal newer than his answer wins)
             meta, files = self._prepare_meta(task, now)
             _, job_id = self._service._relay.submit(PREPARE_CHAT, PREPARE_CHAT, f"准备任务 {task_id}", kind="prm",
                                                     meta=meta, files=tuple(tuple(f) for f in files), fresh=True,
@@ -1434,6 +1442,70 @@ class Tasks:
             logger.info("PRM: 「做事」: job #%d prepares task %d (%d line(s), %d file(s))", job_id, task_id,
                         len(meta["lines"]), len(files))
             return
+
+    def _refused_since(self, task: dict, answered: dict) -> list:
+        """Review 2026-12-05 M4: the admin's answers about her account (``answered.account`` 「任务 T 小红书 号码」,
+        ``answered.candidate`` 「任务 T 1」) that a refusal of that very account made AFTER the answer undoes: the card's
+        ``rejected`` row (「号 名字 不对」, 「不是这个号 N」 of a number off a picture), 找平台号's 「不是这个号 N」, the
+        console's 取消关联 (``creator_unlinked``).  An answer without its time (given before it was kept) loses to any
+        refusal; a refusal without its time (made before) never undoes an answer that has one.  Never raises."""
+        store, out = self._service.store, []
+        if not any(isinstance(answered.get(key), dict) for key in ANSWER_KEYS):
+            return []
+        try:
+            card = card_use.reader(self._service)
+            card_times = card.refused_times(int(task["party_id"])) if card is not None else {}
+            from .account_find import refused_times
+            find_times = refused_times(store, task["deal_id"])
+            unlinked = [(str((ev.get("detail") or {}).get("account") or "").casefold(), float(ev.get("at") or 0))
+                        for ev in store.events(int(task["deal_id"]), limit=200, kinds=("creator_unlinked",))]
+        except Exception:
+            logger.exception("PRM: 「做事」: the refusals of task %s could not be read", task.get("id"))
+            return []
+        for key in ANSWER_KEYS:
+            value = answered.get(key)
+            if not isinstance(value, dict):
+                continue
+            if key == "account":
+                kind, no = str(value.get("kind") or ""), str(value.get("no") or "").strip().casefold()
+                platform = "DY" if kind in ("uid", "douyin") else "XHS"
+                nos, uids = ([] if kind == "uid" else [no]), ([no] if kind == "uid" else [])
+            else:
+                platform = "XHS" if value.get("platform") == "XHS" else "DY"
+                nos = [str(value.get("account") or "").strip().casefold()]
+                uids = [str(value.get("uid") or "").strip().casefold()]
+            nos, uids = [n for n in nos if n], [u for u in uids if u]
+            card_kind = "xhs_no" if platform == "XHS" else "dy_no"
+            times = [card_times[(card_kind, n)] for n in nos if (card_kind, n) in card_times]
+            times += [card_times[("dy_uid", u)] for u in uids if ("dy_uid", u) in card_times]
+            keys = [f"{platform}:{n}".casefold() for n in nos]
+            times += [find_times[k] for k in keys if k in find_times]
+            times += [find_times["uid:" + u] for u in uids if "uid:" + u in find_times]
+            times += [at for account, at in unlinked if account in nos]
+            if not times:
+                continue
+            given = answered.get(f"{key}_at")
+            given = float(given) if isinstance(given, (int, float)) and not isinstance(given, bool) else None
+            if given is None or any(t is not None and t > given for t in times):
+                out.append(key)
+        return out
+
+    def _drop_refused(self, task: dict, now: float) -> dict:
+        """(under ``_lock``) The task with the answers ``_refused_since`` says a later refusal undid dropped (kept so):
+        the preparation goes back to her account's gap, never the account he refused since."""
+        fields = dict(task.get("fields") or {})
+        answered = dict(fields.get("answered") or {})
+        gone = self._refused_since(task, answered)
+        if not gone:
+            return task
+        for key in gone:
+            answered.pop(key, None)
+            answered.pop(f"{key}_at", None)
+        fields["answered"] = answered
+        self._service.store.update_task(task["id"], now, fields=fields)
+        logger.info("PRM: 「做事」: task %d: the admin's answer about her account was refused since; dropped",
+                    task["id"])
+        return {**task, "fields": fields}
 
     def _prepare_meta(self, task: dict, now: float) -> tuple:
         svc, store = self._service, self._service.store
@@ -1489,7 +1561,9 @@ class Tasks:
                 **({"cut": cut} if cut else {}),
                 "lost": sum(int(x.get("lost") or 0) for x in lines),
                 "deal_accounts": self._deal_accounts(deal, party), "names": self._names(deal, party),
-                "answered": answered, "same_address_ok": self._had_order(task["deal_id"]),
+                # (the times of his answers are the bot's own, review 2026-12-05 M4: the worker's meta as before)
+                "answered": {k: v for k, v in answered.items() if k not in {f"{a}_at" for a in ANSWER_KEYS}},
+                "same_address_ok": self._had_order(task["deal_id"]),
                 "draft_context": context, **({"brand": self._brand} if self._brand else {}),
                 **({"looked": looked} if isinstance(looked, dict) else {}),
                 # (every letter each picture's candidates were offered under: the worker keeps them, 2026-12-01)
@@ -2029,6 +2103,21 @@ class Tasks:
         account = answer.get("account") if isinstance(answer.get("account"), dict) else {}
         items = [i for i in answer.get("items") or [] if isinstance(i, dict)][:ITEMS_KEPT]
         gaps = [g for g in answer.get("gaps") or [] if g in GAP_WORDS]
+        if account.get("source") == "read" and account.get("tie") not in READ_TIES:
+            # (review 2026-12-05 L3: a number an older worker read and took as hers without tying it to her: a question)
+            logger.info("PRM: 「做事」: task %d: a number an older worker read (%s) is asked about, never used",
+                        task["id"], tail(account.get("account") or account.get("uid")))
+            answer = {**answer, "account": None, "candidates": [account], "account_how": "read",
+                      "account_why": READ_OLD_WHY, "draft": None}
+            gaps = [*gaps, "account"] if "account" not in gaps else gaps
+            account = {}
+        current = self._service.store.task(task["id"]) or task
+        if account.get("source") == "admin" and self._refused_since(task, (current.get("fields") or {}).get("answered")
+                                                                     or {}):
+            # (review 2026-12-05 M4: refused after his answer while this preparation ran: not his account any more)
+            answer = {**answer, "account": None, "candidates": [], "account_how": "", "account_why": "", "draft": None}
+            gaps = [*gaps, "account"] if "account" not in gaps else gaps
+            account = {}
         if self._taken_account(task, account):
             # (review 2026-12-04 N1: an account the worker found by itself that the bot knows as another active
             # creator's is no account of hers: its question, never its order)
@@ -2167,6 +2256,11 @@ class Tasks:
             {"no": int(p["no"]), "text": " ".join(str(p.get("text") or "").split())[:80], "kept": p.get("kept") is True}
             for p in answer.get("picture_notes") or [] if isinstance(p, dict) and isinstance(p.get("no"), int)
             and not isinstance(p.get("no"), bool) and str(p.get("text") or "").strip()][:20]
+        before = fields.get("looked") if isinstance(fields.get("looked"), dict) else {}
+        if (fields["account_how"] == "name" and not account and before.get("how") == "taken"
+                and [c.get("account") for c in fields["candidates"]]
+                == [c.get("account") for c in before.get("candidates") or [] if isinstance(c, dict)]):
+            fields["account_how"] = "taken"            # (review 2026-12-05 L6: an older worker says "name" of it)
         if isinstance(couriers, list):                 # (an older worker says nothing of them: not known, as before)
             fields["couriers"] = [str(c).upper() for c in couriers if isinstance(c, str) and c.strip()][:10]
         if not account and answer.get("find_stopped") is not True and (fields["searched"] or fields["candidates"]):
@@ -2177,8 +2271,9 @@ class Tasks:
                                 "why": fields["account_why"],
                                 # (review 2026-12-04: a question of a number read or of a boss's card that is not sure
                                 # stands as such in the next preparation, its reason with it)
-                                **({"how": fields["account_how"]} if fields["account_how"] in (HERS, "read", "boss_name")
-                                   else {})}
+                                # (review 2026-12-05 L6: and of an account another active creator has, ``taken``)
+                                **({"how": fields["account_how"]}
+                                   if fields["account_how"] in (HERS, "read", "boss_name", "taken") else {})}
         # (PRM_ACCOUNT_CARD, 2026-12-04: her last order's receiver went again: its province and city for the notice)
         reused = answer.get("receiver_reused") if isinstance(answer.get("receiver_reused"), dict) else {}
         _keep(fields, "receiver_reused", {k: " ".join(str(reused.get(k) or "").split())[:12]
@@ -3462,7 +3557,9 @@ class Tasks:
                 if not 1 <= n <= len(cands):
                     return f"任务 {task_id} 没有第 {n} 位：回「任务 {task_id} 小红书 号码」直接给号"
                 answered["candidate"] = cands[n - 1]
+                answered["candidate_at"] = now         # (review 2026-12-05 M4: a refusal after it wins)
                 answered.pop("account", None)
+                answered.pop("account_at", None)
                 c = cands[n - 1]
                 reply = (f"好的，任务 {task_id} 用第 {n} 位（{ACCOUNT_LABELS.get(c.get('platform'), '')}号 "
                          f"{tail(c.get('account') or c.get('uid'))}），记到她的合作单上")
@@ -3472,7 +3569,9 @@ class Tasks:
                 label, number = args
                 kind = "uid" if label.lower() == "uid" else "xhs" if label == "小红书" else "douyin"
                 answered["account"] = {"kind": kind, "no": number}
+                answered["account_at"] = now
                 answered.pop("candidate", None)
+                answered.pop("candidate_at", None)
                 reply = f"好的，任务 {task_id} 用{label} {tail(number)}（我在聚水潭核一下）"
             elif verb == "drop":
                 j = int(args[0])

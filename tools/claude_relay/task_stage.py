@@ -1967,11 +1967,13 @@ def _cand(c: dict) -> dict:
 
 
 # Review 2026-12-04 N1: a number the model read is hers only when 聚水潭's nickname of it is the nickname written next to
-# it and that is one of her names (or another number of the same line of hers is: ``_read_found``).  Her names: the
-# bot's ``meta.her_names`` (达人资料卡's: her 称呼, her groups' names, her WeChat name, her own / a sure boss profile link's
-# name, her linked accounts'), its ``meta.names``, the names of a ``sure`` boss link, the profile links in her (her side's)
-# own lines.  Names compare as the bot's platforms.find_key does (NFKC, a 「抖音-」 head off, no blank nor format
-# character, case folded).
+# it and that is one of her names (or another number of the same line of hers is: ``_read_found``).  Her names (review
+# 2026-12-05 H1): the bot's ``meta.her_names`` ONLY (达人资料卡's names that identify her: her 称呼, a group's name that
+# names her alone, her member name, her own / a sure boss profile link's, her confirmed accounts'), never ``meta.names``
+# (every piece of every group's name: another creator of her agency's too) nor the profile links in the task's lines (one
+# her side shares may be another creator's): those are names to SEARCH by.  An older bot (no ``her_names``): nothing ties
+# by name, every number read is a question.  Names compare as the bot's platforms.find_key does (NFKC, a 「抖音-」 head
+# off, no blank nor format character, case folded).
 _NICK_PREFIX = re.compile(r"^(?:抖音|小红书|红书|快手|视频号|douyin|dy|xhs)\s*[-_—–~:·•|/]+\s*", re.IGNORECASE)
 READ_UNTIED_WHY = "{who}在聊天里发的号，聚水潭里的昵称和她的名字对不上，不一定是她"
 BOSS_NAME_WHY = "按老板在群里发的主页的名字「{name}」查到 {n} 位，可主页的名字和群名对不上，不一定是她"
@@ -1984,14 +1986,10 @@ def nick_key(text) -> str:
     return "".join(ch for ch in text if not ch.isspace() and unicodedata.category(ch) != "Cf").casefold()
 
 
-def her_names(meta: dict, lines) -> set:
-    """Her names as ``nick_key``s (two characters at least): see above."""
+def her_names(meta: dict, lines=None) -> set:
+    """Her names that tie a number to her as ``nick_key``s (two characters at least): the bot's ``meta.her_names`` only
+    (see above; ``lines`` is no source of them any more, review 2026-12-05 H1)."""
     names = [n for n in meta.get("her_names") or [] if isinstance(n, str)]
-    names += [n for n in meta.get("names") or [] if isinstance(n, str)]
-    names += [link["name"] for link in boss_links(meta.get("boss_links")) if link["name"] and link["sure"]]
-    for line in clean_lines(lines, PREPARE_LINES):
-        if line["who"] in ("her", "her_side"):
-            names += [m.group(2).strip() for m in _PROFILE_LINE.finditer(line["text"])]
     return {k for k in (nick_key(n) for n in names) if len(k) >= 2}
 
 
@@ -2099,7 +2097,8 @@ def find_account(find: Callable, meta: dict, numbers: list, names: list, mine: O
             continue
         if group is None:                            # (the numbers she typed first, as ever; then, before any new name:)
             if kept:                                 # the candidates an earlier look-up found are the question that stands
-                how = looked.get("how") if looked.get("how") in ("boss_name", "read") else "name"
+                # (review 2026-12-05 L6: one another active creator has keeps its reason too, ``taken``)
+                how = looked.get("how") if looked.get("how") in ("boss_name", "read", "taken") else "name"
                 return {"account": None, "candidates": kept[:5], "how": how, "why": str(looked.get("why") or "")[:80],
                         "searched": searched}
             continue
@@ -2177,15 +2176,20 @@ def _read_found(find: Callable, reads: list, searched: list, mine: frozenset = f
         return bool(said) and said == nick_key(c.get("nickname"))
 
     # (``ids``: the user ids of a boss's ``sure`` link: a 小红书 account whose UID is one is tied to her as well)
-    tied = [(c, n) for c, n in hits if same(c, n) and (nick_key(c.get("nickname")) in mine or (
-        c.get("platform") == "XHS" and str(c.get("uid") or "").strip().lower() in ids))]
+    def tie(c: dict) -> str:
+        if nick_key(c.get("nickname")) in mine:
+            return "name"
+        return "uid" if c.get("platform") == "XHS" and str(c.get("uid") or "").strip().lower() in ids else ""
+
+    tied = [(c, n) for c, n in hits if same(c, n) and tie(c)]
     lines = {n.get("line") for _, n in tied if n.get("line") is not None}
     tied += [(c, n) for c, n in hits if all(c is not t for t, _ in tied) and same(c, n)
              and n.get("line") in lines and n.get("who") in ("her", "her_side")]
     if len(tied) == 1:
         c, n = tied[0]
+        # (review 2026-12-05 L3: ``tie`` says how it is tied to her; the bot takes no read account without it)
         return {"account": {**_cand(c), "source": "read", **({"said_nick": n["nick"]} if n.get("nick") else {}),
-                            **({"said_by": WHO[n["who"]]} if n.get("who") in WHO else {})},
+                            **({"said_by": WHO[n["who"]]} if n.get("who") in WHO else {}), "tie": tie(c)},
                 "candidates": [], "how": "read", "why": "", "searched": searched}
     if tied:
         return {"account": None, "candidates": [_cand(c) for c, _ in tied][:5], "how": HERS,
@@ -2277,6 +2281,10 @@ _LOAN_DATE = re.compile(r"(?:归还|还样|寄回|返还|拍摄|拍|试装|fitti
                         r"(?:\d{1,4}\s*[./年月-]\s*\d{1,2}|\d{1,2}\s*[号日]|周[一二三四五六日天]|明天|后天|今天|当天)", re.I)
 # (N3: her own selling words: a creator who goes live with it is no loan, whatever else is said)
 LOAN_SELLING_WORDS = ("直播", "带货", "佣金", "口令", "链接", "开播", "上播", "挂车")
+# (review 2026-12-05 L4: the bot's own renderings in a line are none of her words: 「[链接：小红书主页「…」]」 of any link card,
+# a 聊天记录's head, 「[图片]」 …, the words it read off a picture (``_READ_NOTES``); taken out before her selling words are
+# looked for)
+_RENDERED = re.compile(r"\[(?:链接|聊天记录|图片|视频|文件|语音|表情|名片|位置|小程序|消息|引用消息|笔记|音乐)[^\[\]]*\]")
 RECORDS_MAX = 3
 
 
@@ -2290,7 +2298,8 @@ def loan_said(lines, records=None) -> bool:
     kept = clean_lines(lines, PREPARE_LINES)
     if not any(line["who"] == "boss" for line in kept):
         return False
-    if any(line["who"] in ("her", "her_side") and any(w in line["text"] for w in LOAN_SELLING_WORDS) for line in kept):
+    if any(line["who"] in ("her", "her_side") and any(w in _READ_NOTES.sub(" ", _RENDERED.sub(" ", line["text"]))
+                                                      for w in LOAN_SELLING_WORDS) for line in kept):
         return False
     boss = [unicodedata.normalize("NFKC", line["text"]) for line in kept if line["who"] == "boss"]
     if any(any(w in text for w in LOAN_BOSS_WORDS) or _LOAN_BORROW.search(text) for text in boss):
