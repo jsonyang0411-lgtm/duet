@@ -18,6 +18,10 @@
                           （tools/claude_relay/plan_rules.md，机器人和这个窗口照同一份）
   card 名字 [--id N] [--full]   她的「资料卡」（机器人数据库的 creator_facts、creator_links 和她的寄样单，只读）：机器人认定的号，
                           资料卡上记下的号（你确认过 / 聚水潭查到 / 聊天里说过、还没核，在哪儿、哪天、谁说的），你说过不对的几个
+  her-orders --creator X  她的每一张寄样单（全公司的单一页一页往前读，所有状态；默认 120 天、最多 10 页）：
+                          每张单一顶一顶列出来（编码、店里的叫法、颜色、几件、发出 / 签收）
+  return-match 图 … --creator X   她寄回来的帽子的图 × 她的每一张寄样单：每张图在图库的排名里像她单里的哪一顶
+                          （只是候选）、对图单（她的图 | 她单里那一顶），每张单哪几顶有图像它
   order YP…               一张寄样单：状态、包裹、快递和运单号（只打了面单的写「已出单号、还没发出」）、帽子
   find-creator 名字|号码   在聚水潭达人广场按名字 / 号码找她的平台号（只认一模一样的；按名字找时先印她资料卡上的号）
   products 编码|款号|字    商品目录（kb/products.json）：编码、颜色、每家店的价，从不说库存
@@ -769,6 +773,422 @@ def cmd_returns(env: dict, args) -> int:
     say(f"{said}退样单一共 {len(rows)} 张，新的在前" + (f"，列了 {len(shown)} 张：" if len(shown) < len(rows) else "："))
     for row in shown:
         say(*return_lines(row))
+    return 0
+
+
+# ── commands: her-orders (every sample order of one creator), return-match (her returned hats against them) ────────
+# The real case 2026-12-04: asked to register a 退样单, the window looked at her NEWEST sample order only (6 hats) and
+# said the 5 hats in her photo "do not match"; they were all in her OLDER order (10 hats).  `jst samples` cannot ask by
+# creator (its flags: --status, --order-no, --page, --page-size, --mine), so the company's list is read page after page
+# (newest first, every sub-account's, every status) until it reaches back --days, or it ends, or --pages are read; her
+# orders are the rows whose creator is her exact account or her whole nickname.  Read only, no receiver (no --raw).
+
+HER_DAYS, HER_DAYS_MAX = 120, 365           # how far back her orders are looked for (applyTime)
+HER_PAGES, HER_PAGES_MAX = 10, 20           # pages of MINE_PAGE orders read at most (each one platform read)
+HER_IDS_MAX = 3                             # --creator given this many times at most (an account and her nickname …)
+RETURN_TOP = 20                             # hats of the index's ranking a returned hat is looked for her orders' among
+RETURN_SHOWN = 3                            # her orders' candidates printed for one picture
+RETURN_SHEET_EACH = 2                       # rows of the comparison sheet for one picture (her best candidates)
+RETURN_SHEET_MAX = 24
+RETURN_PILE = ("一张照片里摆着几顶帽子的（摊在床上、桌上一起拍的）：图库只会当成一顶认，这样认出来的不可信。先自己打开图看，"
+               "用 cut 把每一顶切成一张（cut 图片/<图> <左,上,右,下>），再把切出来的几张交给这一条；"
+               "袋子里的小配件、不是帽子的东西图库认不了，请店主看")
+
+
+def _her_daren(row: dict) -> tuple:
+    """A row's creator as 聚水潭 gives it: ``(platform, account, nickname)``, raw (only control characters out)."""
+    d = row.get("daren") if isinstance(row.get("daren"), dict) else {}
+    account = str(d.get("platformNo") or "").strip()
+    nick = re.sub(r"[\x00-\x1f\x7f]", "", str(d.get("nickName") or "")).strip()
+    return str(d.get("platform") or row.get("platform") or "").strip().upper(), account, nick
+
+
+def her_wants(values: list) -> list:
+    wants = []
+    for value in values or []:
+        text = " ".join(str(value or "").split())
+        if text and text.casefold() not in [w.casefold() for w in wants]:
+            wants.append(text)
+    if not wants:
+        raise Refused("要写她是谁：--creator <她的抖音号 / 小红书号，或者完整的昵称>")
+    if len(wants) > HER_IDS_MAX:
+        raise Refused(f"--creator 最多写 {HER_IDS_MAX} 个（她的号、她的昵称）")
+    for want in wants:
+        if platforms.creator_account_ok(want):
+            hide(want)
+    return wants
+
+
+def her_orders(env: dict, wants: list, days: int, pages: int, now: float,
+               sleep: Callable[[float], None] = time.sleep) -> dict:
+    """Her sample orders among the company's newest (`jst samples --page=N --page-size=100`, no --mine, no --raw, each
+    page under the platform CLI lock on its own, GAP_SEC apart), page after page until a page reaches back ``days``, or
+    the list ends, or ``pages`` were read.  ``{"rows": her rows, "close": nicknames that only contain a want, "pages",
+    "seen", "oldest" (the oldest applyTime read), "complete", "stop" (why it stopped early, "" when complete)}``.  The
+    first page empty: asked once more, still empty: ``Refused`` (never read as 「she has none」); a later page that
+    cannot be read (the read limit, a login …) ends it there, said in ``stop``."""
+    folded = [w.casefold() for w in wants]
+    cutoff = now - days * 86400
+    out = {"rows": [], "close": set(), "pages": 0, "seen": 0, "oldest": None, "complete": False, "stop": ""}
+    for page in range(1, pages + 1):
+        words = [f"--page={page}", f"--page-size={MINE_PAGE}"]
+        try:
+            if page > 1:
+                sleep(GAP_SEC)
+            reads_left(env)
+            data = locked(env, lambda: jst_read(env, words))
+            if page == 1 and not data.get("rows"):
+                sleep(EMPTY_RETRY_SEC)
+                reads_left(env)
+                data = locked(env, lambda: jst_read(env, words))
+                if not data.get("rows"):
+                    raise Refused("聚水潭给的寄样单列表是空的（多半是调得太快了）：不能当成「她一张都没有」，过一分钟再查")
+        except Refused as e:
+            if page == 1:
+                raise
+            out["stop"] = str(e)
+            return out
+        rows = [r for r in data["rows"] if isinstance(r, dict)]
+        out["pages"], out["seen"] = page, out["seen"] + len(rows)
+        for row in rows:
+            _, account, nick = _her_daren(row)
+            if account.casefold() in folded or nick.casefold() in folded:
+                out["rows"].append(row)
+            elif nick and any(len(w) >= 2 and w in nick.casefold() for w in folded):
+                out["close"].add(nick)
+        times = [t for t in (platforms.jst_time(r.get("applyTime")) for r in rows) if t is not None]
+        if times:
+            out["oldest"] = min(times) if out["oldest"] is None else min(out["oldest"], min(times))
+        if not data.get("hasNext") or not rows:
+            out["complete"] = True
+            return out
+        if times and min(times) < cutoff:
+            out["complete"] = True
+            return out
+    out["stop"] = (f"读了 {pages} 页（{out['seen']} 张）还没读到 {days} 天以前：更早的单这次没看"
+                   f"（要看更早的：加 --pages {min(HER_PAGES_MAX, pages * 2)}，最多 {HER_PAGES_MAX}）")
+    return out
+
+
+def code_names(catalog: Optional[dict]) -> dict:
+    """Item code (upper case) -> ``(the shop's title, the SKU's name)`` from the catalogue (抖店, 小红书, 淘宝)."""
+    out: dict = {}
+    for shop in ("dy", "xhs", "tb"):
+        part = ((catalog or {}).get("platforms") or {}).get(shop) if isinstance(catalog, dict) else None
+        for item in (part or {}).get("items") or [] if isinstance(part, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            for sku in item.get("skus") or []:
+                code = str((sku or {}).get("code") or "").strip().upper() if isinstance(sku, dict) else ""
+                if code and code not in out:
+                    out[code] = (" ".join(str(item.get("title") or "").split())[:40],
+                                 " ".join(str(sku.get("name") or "").split())[:30])
+    return out
+
+
+def her_entries(rows: list, names: dict) -> list:
+    """Her orders as the tool says them (draft_context.order_entry: no creator, no receiver), newest first, each item
+    numbered in its order (``n``: 「第 n 顶」 means this line) with the shop's title of its code (the catalogue)."""
+    entries = []
+    for row in rows:
+        entry = entry_of(row)
+        if entry is None:
+            continue
+        for n, item in enumerate(entry.get("items") or [], 1):
+            title, sku_name = names.get(str(item.get("code") or "").upper(), ("", ""))
+            item.update(n=n, title=title, colour=item.get("sku") or sku_name)
+        entries.append(entry)
+    entries.sort(key=lambda e: -(e.get("applied_at") or 0))
+    return entries
+
+
+def _day(at) -> str:
+    try:
+        return time.strftime("%m-%d", time.localtime(float(at))) if at else ""
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def her_order_lines(entry: dict, marks: Optional[dict] = None) -> list:
+    """One order: number, status (the bot's words), whose (her account by its tail), applied / sent / signed, how
+    many; a line per item: 第 n 顶, code, the shop's title (else 聚水潭's name, said so), colour, count, sent / signed;
+    ``marks``: (order, n) -> words after an item (return-match's candidates)."""
+    status = entry.get("status") or ""
+    daren = entry.get("daren") or {}
+    who = " ".join(x for x in (PLATFORM_NAMES.get(daren.get("platform"), daren.get("platform") or ""),
+                               tail(daren.get("platform_no")), daren.get("nickname") or "") if x)
+    times = "，".join(f"{w} {_day(entry.get(k))}" for w, k in (("申请", "applied_at"), ("发出", "sent_at"),
+                                                              ("签收", "signed_at")) if _day(entry.get(k)))
+    items = entry.get("items") or []
+    total = sum(i.get("count") or 0 for i in items)
+    head = " · ".join(x for x in (entry.get("order_no"), draft_context.STATUS_WORDS.get(status) or status or "状态不明",
+                                  who, times, f"{total} 顶" if total else "") if x)
+    lines = [head]
+    if entry.get("reason"):
+        lines.append(f"  聚水潭写的原因：{entry['reason']}")
+    ships = "；".join(f"{s.get('carrier') or '快递'} {s.get('waybill')}" for s in entry.get("ships") or []
+                     if s.get("waybill"))
+    if ships:
+        lines.append(f"  我们寄给她的运单号：{ships}（她寄回来的不是这几个）")
+    for item in items:
+        name = f"「{item['title']}」" if item.get("title") else (f"（聚水潭名「{item['name']}」，商品目录里没有这个编码）"
+                                                               if item.get("name") else "（商品目录里没有这个编码）")
+        count = item.get("count")
+        done = []
+        if item.get("sent") is not None and status in ("SENT", "SIGNED"):
+            done.append(f"发出 {item['sent']}")
+        if item.get("signed"):
+            done.append(f"签收 {item['signed']}")
+        mark = (marks or {}).get((entry.get("order_no"), item["n"]), "")
+        lines.append(f"  第 {item['n']} 顶 {item.get('code') or '（没有编码）'}{name} {item.get('colour') or ''} × "
+                     f"{count if count is not None else '?'}" + (f"（{'，'.join(done)}）" if done else "")
+                     + (f"  ← {mark}" if mark else ""))
+    return lines
+
+
+def her_reach(found: dict, days: int) -> str:
+    oldest = _day(found.get("oldest")) or "?"
+    if found["complete"]:
+        return f"读了 {found['pages']} 页（全公司最新的 {found['seen']} 张，到 {oldest}），{days} 天里的都看了"
+    return f"只看到 {oldest} 以后的（读了 {found['pages']} 页、{found['seen']} 张）：{found['stop']}"
+
+
+def her_none(env: dict, wants: list, found: dict, days: int, json_out: bool) -> int:
+    """No order of hers: the nicknames that only contain what was given (ask which one), a number that may be a UID
+    (聚水潭's sample orders carry no UID), her card's ids; exit 1 when it must be asked, else 0."""
+    said = "、".join(f"「{w}」" for w in wants)
+    if found["close"]:
+        say(f"没有号码或昵称正好是{said}的寄样单。名字里有这几个字的有：{'、'.join(sorted(found['close'])[:8])}。"
+            "问店主是哪一位，再用她的抖音号 / 小红书号（或者完整的昵称）查。", her_reach(found, days))
+        return 1
+    lines = [f"聚水潭里没找到{said}的寄样单（{her_reach(found, days)}）。没找到不等于没寄："
+             "她换过号、昵称改过、单子比这更早都会这样；不能说「她没有单」，问店主。"]
+    if any(w.isdigit() and len(w) >= 8 for w in wants):
+        lines.append("寄样单上只有抖音号 / 小红书号和昵称，没有 UID：写的是 UID 的话，先 card <她的名字> 或 "
+                     "find-creator <UID> --by uid 找她的抖音号，再查")
+    if not json_out:
+        for want in wants:
+            lines += card_offer(env, want)
+    say(*lines)
+    return 1
+
+
+def cmd_her_orders(env: dict, args) -> int:
+    """Every sample order of hers (read only): the company's list read page after page (``her_orders``)."""
+    wants = her_wants(args.creator)
+    days = max(1, min(HER_DAYS_MAX, args.days))
+    pages = max(1, min(HER_PAGES_MAX, args.pages))
+    found = her_orders(env, wants, days, pages, time.time())
+    entries = her_entries(found["rows"], code_names(env["catalog"]))
+    if args.json:
+        show_json({"orders": entries, "count": len(entries), "pages": found["pages"], "seen": found["seen"],
+                   "oldest": found["oldest"], "complete": found["complete"], "stop": found["stop"],
+                   "close": sorted(found["close"])})
+        return 0 if entries else 1
+    if not entries:
+        return her_none(env, wants, found, days, args.json)
+    say(f"聚水潭寄样管理（{time.strftime('%m-%d %H:%M')} 读的，全公司每个子账号的单，所有状态）：{her_reach(found, days)}。",
+        f"{'、'.join(f'「{w}」' for w in wants)}的寄样单一共 {len(entries)} 张，新的在前（每一顶都列出来；"
+        "「第 n 顶」是这张单里的第 n 行）：")
+    for entry in entries:
+        say(*her_order_lines(entry))
+    if not found["complete"]:
+        say(f"（{found['stop']}）")
+    say("（她寄回来的帽子要和每一张单比，不只是最新那张：return-match <她的图…> --creator <她的号>；"
+        "以前退回过什么：returns --creator <她的号>）")
+    return 0
+
+
+def _item_style(item: dict) -> set:
+    code = str(item.get("code") or "").upper()
+    out = {draft_context._style_guess(code)} if code else set()
+    if item.get("style"):
+        out.add(str(item["style"]).upper())
+    return {s for s in out if s}
+
+
+def order_candidates(hats: list, entries: list, top_score) -> list:
+    """The hats of one picture's ranking (raw, best first) that are in her orders: ``[{"rank", "family", "name",
+    "score", "gap", "items": [{"order", "n", "code", "colour", "how", "colour_rank", "de"}]}]``.  An item is in a hat
+    when its code is one of the hat's colours' codes (``how`` "code": then where that colour ranks, its ΔE), or its style
+    is the hat's (``how`` "style": the colour not ranked by the index)."""
+    out = []
+    for rank, hat in enumerate(hats, 1):
+        if not isinstance(hat, dict):
+            continue
+        styles = {str(s).upper() for s in [hat.get("family"), *(hat.get("styles") or [])] if s}
+        colours = [c for c in hat.get("colours") or [] if isinstance(c, dict)]
+        items = []
+        for entry in entries:
+            for item in entry.get("items") or []:
+                code = str(item.get("code") or "").upper()
+                if not code:
+                    continue
+                at = next((j for j, c in enumerate(colours, 1)
+                           if code in [str(k).upper() for k in c.get("codes") or []]), None)
+                if at is not None:
+                    items.append({"order": entry.get("order_no"), "n": item["n"], "code": code,
+                                  "colour": item.get("colour") or "", "how": "code", "colour_rank": at,
+                                  "de": colours[at - 1].get("de"), "own": bool(colours[at - 1].get("own"))})
+                elif _item_style(item) & styles:
+                    items.append({"order": entry.get("order_no"), "n": item["n"], "code": code,
+                                  "colour": item.get("colour") or "", "how": "style", "colour_rank": None, "de": None,
+                                  "own": False})
+        if items:
+            items.sort(key=lambda i: (i["how"] != "code", i["colour_rank"] or 99))
+            score = hat.get("score")
+            gap = (round(top_score - score, 3) if isinstance(top_score, (int, float)) and isinstance(score, (int, float))
+                   else None)
+            out.append({"rank": rank, "family": str(hat.get("family") or ""), "name": str(hat.get("name") or ""),
+                        "score": score, "gap": gap, "items": items})
+    return out
+
+
+def returned_words(p: dict, top: int) -> str:
+    """What the tool may say of one picture against her orders: never more than the ranking supports."""
+    cands = p["candidates"]
+    if not cands:
+        return (f"图库最像的前 {top} 款里没有一款在她的单里：认不出是她哪一顶（也可能不是她的单里的、"
+                "或者一张图里有几顶）。不要猜：自己看图、看她的单，请店主认")
+    first = cands[0]
+    if first["rank"] == 1 and p["verdict"] == draft_context.SURE:
+        return "图库最像的就是她单里的这一款（图库有把握）：还要看对图单、店主说「对」才算"
+    if first["rank"] == 1:
+        return f"图库最像的是她单里的这一款，可图库自己的判断是「{p['verdict']}」：看对图单、请店主认"
+    return (f"她单里的款在图库的排名里排第 {first['rank']}（前面 {first['rank'] - 1} 款都不在她的单里）：只是候选，"
+            "看对图单、请店主认")
+
+
+def returned_lines(p: dict, top: int) -> list:
+    head = f"第 {p['n']} 张 {p['picture']}"
+    if p.get("error"):
+        return [f"{head}：图库读不出这张图（{p['error']}）"]
+    best = p.get("best") or {}
+    lines = [f"{head}：{returned_words(p, top)}",
+             f"  图库只看图（不看她的单）：{p['verdict']}；最像的是 款 {best.get('family') or '?'}「{best.get('name') or ''}」"
+             + (f" 分数 {best['score']:.3f}" if isinstance(best.get("score"), (int, float)) else "")]
+    for c in p["candidates"][:RETURN_SHOWN]:
+        score = f"{c['score']:.3f}" if isinstance(c.get("score"), (int, float)) else "?"
+        gap = f"，比第 1 名低 {c['gap']:.3f}" if c.get("gap") else ""
+        lines.append(f"  图库第 {c['rank']} 名 款 {c['family']}「{c['name']}」 分数 {score}{gap}，在她的单里：")
+        for i in c["items"][:6]:
+            if i["how"] == "code":
+                how = (f"这个颜色在这一款里排第 {i['colour_rank']}"
+                       + (f"（色差 {i['de']:.0f}）" if isinstance(i.get("de"), (int, float)) else "（颜色没比）"))
+            else:
+                how = "同一款，这个颜色图库没排（颜色要看图）"
+            lines.append(f"    {i['order']} 第 {i['n']} 顶 {i['code']} {i['colour']}：{how}")
+    if len(p["candidates"]) > RETURN_SHOWN:
+        lines.append(f"  （她的单里还有 {len(p['candidates']) - RETURN_SHOWN} 款也排进了前 {top}，分数更低）")
+    if p.get("cells"):
+        lines.append(f"  图库在这张图里找到 {len(p['cells'])} 个小块（它是按截图找的，对摊开拍的帽子不一定准）："
+                     + "、".join(c for c in p["cells"] if c) + "：要的话把这几块当单独的图再跑一次")
+    return lines
+
+
+def cmd_return_match(env: dict, args) -> int:
+    """Which of her ordered hats each returned-hat picture may be (read only): ALL her sample orders (``her_orders``),
+    the index's ``match`` with a wider ranking (RETURN_TOP), each picture's hats that are in her orders (by code, else by
+    style), a comparison sheet (her picture | that ordered item: ``hat_match.py sheet``) for the operator to look at,
+    and every order's items with the pictures that look like them.  Only candidates: never 「这一顶就是」."""
+    work = work_folder()
+    if len(args.pictures) > MATCH_MAX:
+        raise Refused(f"一次最多认 {MATCH_MAX} 张图（这次 {len(args.pictures)} 张）：分几次认")
+    pictures, bad = [], []
+    for given in args.pictures:
+        path, why = picture_in(work, given, work, "工作目录")
+        if path is None:
+            bad.append(f"「{given}」{why}，不认")
+        else:
+            pictures.append(path)
+    if bad:
+        say(*bad, "什么都没认：把上面几张改对（路径照 chat 印的、或者 图片/ 里的文件名）或者去掉，再跑一次")
+        return 1
+    wants = her_wants(args.creator)
+    if draft_context is None:
+        raise Refused("对退回的帽子没做成：worker 的模块没加载（draft_context）")
+    opts = draft_context.options(env["settings"])
+    problem = draft_context.tool_problem(opts)
+    if problem:
+        raise Refused(f"对退回的帽子没做成：{problem}。请店主找装电脑的人修好图库；这之前请店主自己对着她的单认")
+    days = max(1, min(HER_DAYS_MAX, args.days))
+    pages = max(1, min(HER_PAGES_MAX, args.pages))
+    found = her_orders(env, wants, days, pages, time.time())
+    entries = her_entries(found["rows"], code_names(env["catalog"]))
+    if not entries:
+        if args.json:
+            show_json({"orders": [], "pictures": [], "pages": found["pages"], "complete": found["complete"],
+                       "stop": found["stop"], "close": sorted(found["close"])})
+            return 1
+        her_none(env, wants, found, days, args.json)
+        say("没有她的单，就没法对：什么都没认")
+        return 1
+    out = match_folder(work)
+    photos, problem = run_match(env, opts, pictures, out, top=RETURN_TOP)
+    if problem:
+        try:
+            out.rmdir()
+        except OSError:
+            pass
+        raise Refused(f"对退回的帽子没做成：{problem}")
+    result = []
+    for n, (path, answer) in enumerate(zip(pictures, photos), 1):
+        p = {"n": n, "picture": shown_path(work, path), "path": str(path)}
+        if not isinstance(answer, dict) or answer.get("error"):
+            why = answer.get("error") if isinstance(answer, dict) else ""
+            p["error"] = " ".join(str(why or "").split())[:120] or "没有回答"
+            result.append(p)
+            continue
+        raw = [h for h in answer.get("hats") or [] if isinstance(h, dict)]
+        kept = draft_context.trimmed(raw, MATCH_TOP)
+        p.update(verdict=draft_context.verdict(kept, opts),
+                 best={"family": kept[0]["family"], "name": kept[0]["name"], "score": kept[0]["score"]} if kept else {},
+                 candidates=order_candidates(raw, entries, raw[0].get("score") if raw else None))
+        cells = draft_context.trimmed_cells(answer.get("cells"), MATCH_TOP, out)
+        if cells:
+            p["cells"] = [shown_path(work, c.get("crop")) for c in cells]
+        result.append(p)
+    pairs = []
+    for p in result:
+        codes = []
+        for c in p.get("candidates") or []:
+            for i in c["items"]:
+                if i["code"] not in codes:
+                    codes.append(i["code"])
+        pairs += [(p["path"], code) for code in codes[:RETURN_SHEET_EACH]]
+    pairs = pairs[:RETURN_SHEET_MAX]
+    sheet, rows, sheet_problem = make_sheet(env, pairs) if pairs else (None, [], "")
+    marks: dict = {}
+    for p in result:
+        for c in p.get("candidates") or []:
+            for i in c["items"]:
+                key = (i["order"], i["n"])
+                word = f"第 {p['n']} 张图（图库第 {c['rank']} 名" + ("，只是同款，颜色没比）" if i["how"] == "style" else "）")
+                if word not in marks.get(key, ""):
+                    marks[key] = (marks[key] + "、" if key in marks else "像") + word
+    if args.json:
+        show_json({"orders": entries, "pages": found["pages"], "complete": found["complete"], "stop": found["stop"],
+                   "pictures": [{k: v for k, v in p.items() if k != "path"} for p in result],
+                   "sheet": str(sheet) if sheet else None, "sheet_rows": rows, "sheet_problem": sheet_problem,
+                   "note": RETURN_PILE})
+        return 0
+    say(f"她寄回来的帽子 × 她的寄样单（{time.strftime('%m-%d %H:%M')}；她的单：{her_reach(found, days)}，一共 {len(entries)} 张）。",
+        "下面只是按图找的候选：哪一顶对哪一张单，要店主看过对图单说「对」才算。",
+        f"先看：{RETURN_PILE}（这条命令不会自己把摆在一起的几顶分开）")
+    for p in result:
+        say(*returned_lines(p, RETURN_TOP))
+    if pairs:
+        say(*sheet_lines(sheet, rows, pairs, sheet_problem))
+        if sheet:
+            say("  （对图单的左边是她寄回来的图，右边是她单里那一顶：一行一行请店主看，「！要再看」的行更要看）")
+    else:
+        say("对图单：没做（没有一张图在她的单里找到候选）。请店主自己对着下面她的单认，"
+            "或者认出是哪一款以后再 sheet 图片/<图>=<编码>")
+    say("她的每一张单（← 是这次图里像它的；没有 ← 的不等于没寄回，只是图库没往这边认）：")
+    for entry in entries:
+        say(*her_order_lines(entry, marks))
+    if not found["complete"]:
+        say(f"（{found['stop']}）")
     return 0
 
 
@@ -1683,13 +2103,13 @@ def match_folder(work: Path) -> Path:
     return folder.resolve()
 
 
-def run_match(env: dict, opts: dict, pictures: list, out: Path) -> tuple:
+def run_match(env: dict, opts: dict, pictures: list, out: Path, top: int = MATCH_TOP) -> tuple:
     """``hat_match.py match <pictures…> --top MATCH_TOP --no-stock --json --out <out>`` as ``sheet`` runs its own: the
     index's Python, models offline (``draft_context._tool_env``), under the platform CLI lock, the worker's
     ``match_timeout_sec`` (for every MATCH_PER_TIMEOUT pictures).  Local, no platform: not counted as a read.
     ``(photos | None, problem)``."""
     argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "match", *(str(p) for p in pictures),
-            "--top", str(MATCH_TOP), "--no-stock", "--json", "--out", str(out)]
+            "--top", str(top), "--no-stock", "--json", "--out", str(out)]
     cfg = env["cfg"]
     tool_env = draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None)
     timeout = min(float(MATCH_TIMEOUT_MAX),
@@ -3761,6 +4181,19 @@ def parser() -> argparse.ArgumentParser:
     rt.add_argument("--waybill", default="", help="她寄回的那个运单号：有没有这一包的退样单")
     rt.add_argument("--limit", type=int, default=RETURNS_SHOWN)
     rt.add_argument("--json", action="store_true")
+    ho = add("her-orders", "她的每一张寄样单（所有状态、所有子账号的；只读）：一顶一顶列出来")
+    ho.add_argument("--creator", action="append", default=[], required=True,
+                    help="她的抖音号 / 小红书号，或者完整的昵称（可以写两三次：号和昵称）")
+    ho.add_argument("--days", type=int, default=HER_DAYS, help=f"往前看几天（最多 {HER_DAYS_MAX}）")
+    ho.add_argument("--pages", type=int, default=HER_PAGES, help=f"最多读几页（一页 {MINE_PAGE} 张，最多 {HER_PAGES_MAX}）")
+    ho.add_argument("--json", action="store_true")
+    rm = add("return-match", "她寄回来的帽子的图 × 她的每一张寄样单：每张图像她哪一顶（只是候选）和对图单（只读）")
+    rm.add_argument("pictures", nargs="+", metavar="图", help="工作目录里的图（一张图一顶帽子：几顶摆在一起的先 cut）")
+    rm.add_argument("--creator", action="append", default=[], required=True,
+                    help="她的抖音号 / 小红书号，或者完整的昵称（可以写两三次）")
+    rm.add_argument("--days", type=int, default=HER_DAYS, help=f"她的单往前看几天（最多 {HER_DAYS_MAX}）")
+    rm.add_argument("--pages", type=int, default=HER_PAGES, help=f"最多读几页（最多 {HER_PAGES_MAX}）")
+    rm.add_argument("--json", action="store_true")
     one = add("order", "一张寄样单")
     one.add_argument("order_no")
     one.add_argument("--json", action="store_true")
@@ -3843,7 +4276,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"doctor": cmd_doctor, "orders": cmd_orders, "order": cmd_order, "find-creator": cmd_find,
-            "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "plans": cmd_plans, "card": cmd_card,
+            "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "her-orders": cmd_her_orders,
+            "return-match": cmd_return_match, "plans": cmd_plans, "card": cmd_card,
             "products": cmd_products, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
             "preview-again": lambda env, args: cmd_preview(env, args, again=True), "create": cmd_create,
             "create-again": lambda env, args: cmd_create(env, args, again=True), "settle": cmd_settle,

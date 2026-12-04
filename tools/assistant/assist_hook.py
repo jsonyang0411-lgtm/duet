@@ -21,8 +21,9 @@ from pathlib import Path
 
 TOOL = Path(__file__).resolve().with_name("assist.py")
 SHELLS = ("Bash", "PowerShell")
-READS = ("doctor", "orders", "order", "returns", "find-creator", "chats", "chat", "plans", "card", "products", "sheet",
-         "match", "cut", "preview", "preview-again", "template", "doc")  # (cut writes only pictures in 图片/)
+READS = ("doctor", "orders", "order", "returns", "her-orders", "return-match", "find-creator", "chats", "chat", "plans",
+         "card", "products", "sheet", "match", "cut", "preview", "preview-again", "template",
+         "doc")  # (cut writes only pictures in 图片/)
 WRITES = ("create", "create-again", "settle")
 DOC = ("info", "read", "check-empty", "fill", "verify")                 # doc <these>; only `doc fill … --write` writes
 INTERPRETERS = ("python", "python3", "py", "python.exe", "python3.exe", "py.exe")

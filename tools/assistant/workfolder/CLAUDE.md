@@ -17,7 +17,7 @@
 
 ## 1. 你可以自己做的
 
-- 跑只读的助手命令：`doctor`、`chats`、`chat`、`plans`、`card`、`orders`、`order`、`find-creator`、`products`、`sheet`、`match`、`cut`、`preview`、`preview-again`、`template`（`cut` 只往 `图片\` 里写切出来的图），
+- 跑只读的助手命令：`doctor`、`chats`、`chat`、`plans`、`card`、`orders`、`order`、`her-orders`、`return-match`、`find-creator`、`products`、`sheet`、`match`、`cut`、`preview`、`preview-again`、`template`（`cut` 只往 `图片\` 里写切出来的图），
   和腾讯文档在线表的 `doc info`、`doc read`、`doc check-empty`、`doc verify`、不带 `--write` 的 `doc fill`（演练，什么都不写）。
 - 读这个文件夹里的文件、`图片\` 里的图（店主放进来的，`chat`、`match`、`cut` 存进来的）。
 - 在 `寄样单\` 里写单子文件（只能是 `.json`），在 `填表\` 里写在线表的 plan（只能是 `.json`），在 `记录\` 里记笔记（只能是 `.md`）。这三个文件夹里的东西从不拿来「跑」。
@@ -72,6 +72,9 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py order <YP开头的�
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py returns --waybill <她寄回的运单号>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py returns --creator <她的抖音号、小红书号或完整的昵称>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py returns
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py her-orders --creator <她的抖音号、小红书号或完整的昵称>
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py her-orders --creator <她的号> --pages 20
+python -X utf8 C:/webot-win-worker/tools/assistant/assist.py return-match 图片/<她寄回的图>.jpg 图片/<另一张>.jpg --creator <她的号>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py find-creator <她的名字>
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py find-creator <她的号> --by no --full
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py products <编码、款号或标题里的字>
@@ -133,6 +136,11 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
   框里是一排一样大的格子：加 `--grid <列x行>`（各 1 到 4，比如 `--grid 3x1` 是一行三格）平分。切出来的存在原图旁边：
   `图片/<原名>-切-1.jpg`、`-切-2.jpg`…（从左到右、从上到下数），输出一块一行，写着它是第几行第几列、多大；同一张图再切一次，
   旧的那几块被这次的盖掉。
+- `her-orders`：她的**每一张**寄样单（只读；所有状态、不管是哪个子账号建的）。`orders` 只看我们子账号最近 100 张，`her-orders` 一页一页往前读
+  聚水潭全公司的单（默认 120 天、最多 10 页，每一页算一次读平台），每张单一顶一行：「第 n 顶 编码「店里的叫法」颜色 × 件数」。
+  最后写「只看到 … 以后的」时还有更早的单没看（照它说的加 `--pages`）。一张都没有：不说「她没有单」，问店主。
+- `return-match`：她寄回来的帽子的图 × 她的每一张寄样单（只读，第 5.7 节）。每张图像她哪张单的哪一顶（只是候选，写着图库排第几、有没有把握），
+  一张对图单（左边她寄回的图，右边她单里那一顶），最后每张单一顶一行、像它的图标在后面。**一张图只能有一顶帽子**：摆在一起拍的先 `cut`。
 
 ## 5. 常见的事，一步一步
 
@@ -227,6 +235,13 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
 
 照 `rules\退样.md`：她要寄回 → 给她顺丰到付的地址（店主发）；她发来寄回的运单号（可以在 `chat <ref>` 里看到）→ `template return` 写单子 → `preview` → 店主说「建」→ `create`。
 
+她寄回来了、要登记（店主 2026-12-04 那一次助手只看了她最新的一张单就说「对不上」）：照 `rules\退样.md`「登记退样单的步骤」：
+1. `her-orders --creator <她的号>`：**先列出她所有的寄样单**，不只看最新那张。
+2. 她寄回的照片：几顶摆在一起的先 `cut` 一顶切一张，再 `return-match <图…> --creator <她的号>`，对图单给店主看。
+3. 每一顶写「来自哪张单、第几顶」，每张单写还没退回的几顶；店主没说「对」的只写「看着像」。
+4. 面单上两个号码差一两位的是同一张面单（主联和存根）：用印得清楚的那个，不问店主；SF 加一串数字、单独的 3 位城市代码（769 = 东莞）都正常。
+5. `returns --waybill <单号>` 看有没有退样单；没有再 `template return` → `preview`（备注写哪张单、哪几顶）→ 店主说「建」→ `create`。
+
 店主问「XX 的那个退样登记了吗」：先 `returns --waybill <她寄回的运单号>`（运单号不知道就 `returns --creator <她的号>`）。
 有：告诉店主退样单号、状态、仓库收到了什么；没有：照上面建一张（先 preview 给店主看）。
 
@@ -318,7 +333,7 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doc verify "<在线
 - `rules\对图.md`：每一顶按图对（`match`、`cut`、`sheet`），绝不按名字、标题
 - `rules\填表.md`：机构提报表、直播机制问卷的标准答案，在线表怎么写（`doc`）
 - `rules\口令和专属链接.md`：佣金、口令、专属链接、价格底线
-- `rules\退样.md`：退样地址、退样单
+- `rules\退样.md`：退样地址、退样单、她寄回来以后怎么对每一顶（`her-orders`、`return-match`）、面单上的单号
 - `rules\话术.md`：给达人的话怎么写
 - `C:/webot-win-worker/tools/claude_relay/plan_rules.md`：机器人「大脑」的规矩，判断「她这几句该怎么办」时先看（用 `plans --rules` 看，第 5.10 节）
 
