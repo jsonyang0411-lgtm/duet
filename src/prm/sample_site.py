@@ -68,6 +68,8 @@ TRIES = 3                               # an order that could not be drafted: tr
 RETRY_SEC = 3600                        # ... then once in this long
 MAX_HATS = 10
 LINK_NOTE = "运营要的「选款链接」：这份是我们主动发的，要人看过再发"
+# ... one the brain's plan owed (src/prm/plan.py ``later``, ``by`` plan: her draft cannot carry a link, 2026-12-04)
+PLAN_LINK_NOTE = "大脑定了要发「选款链接」：机器人照「发选款链接」做的这一份，要人看过再发"
 OFF_TEXT = "选款网站没打开（设置里 PRM_SAMPLE_SITE_MIN 是 0）"
 GROUP_TEXT = "她现在只能在群里联系：选款链接是她一个人的，不往群里发（私聊能发时再点；要发群里用老板的通用链接）"
 NO_PHOTO_CHECK = "她在选款网站上自己点的款，编码是我们目录里的：不用对图"
@@ -125,6 +127,20 @@ NO_NUMBER = ("达人名单、寄样单、加微信关联里都没有她的抖音
              "先在「达人名单」里给她填上抖音号（或者在合作单里关联），再点「发选款链接」会先查她的档位")
 
 
+def _template(text: str) -> "re.Pattern":
+    """A refusal's template (``{who}`` …) as a pattern of the words it gives."""
+    return re.compile("^" + re.sub(r"\\\{[a-z]+\\\}", ".*?", re.escape(text)) + "$")
+
+
+_LOOKING = tuple(_template(t) for t in (LOOKUP_STARTED, LOOKUP_RUNNING, LOOKUP_OTHER, LOOKUP_STUCK))
+
+
+def looking_up(why) -> bool:
+    """Is ``ask_link``'s refusal one that passes once her 档位 is looked up (a look-up started, running, another's, not
+    answered yet)?  The brain's owed 选款链接 waits on it (src/prm/plan.py ``_start_later``)."""
+    return isinstance(why, str) and any(p.match(why) for p in _LOOKING)
+
+
 def picked(packet: Optional[dict]) -> bool:
     """Is this draft a 选款网站 order (the creator picked our own codes herself: no photo check)?"""
     return isinstance(((packet or {}).get("meta") or {}).get(ORDER), dict)
@@ -171,7 +187,8 @@ def link_note(asked) -> str:
     """A link draft's note on its card and deal (``gap_notes``): LINK_NOTE, and the 档位 the link was made by
     (``meta.site_link.tier``, PRM_SAMPLE_SITE_TIERS on); without one LINK_NOTE alone, as before."""
     line = tier_line(asked.get("tier"), asked.get("label"), asked.get("max")) if isinstance(asked, dict) else ""
-    return f"{LINK_NOTE}；{line}" if line else LINK_NOTE
+    note = PLAN_LINK_NOTE if isinstance(asked, dict) and asked.get("by") == "plan" else LINK_NOTE
+    return f"{note}；{line}" if line else note
 
 
 def check_pull(value) -> dict:
@@ -586,7 +603,7 @@ class SampleSite:
         """Why no 选款链接 is drafted for her now ("" = it is): as ``PrmService._no_huopan`` (off the list, a person has
         the chat, she cannot be reached, a draft of hers is being written or waits), and never into a group."""
         svc = self._svc
-        from .service import UNREACHABLE_TEXT
+        from .service import DRAFT_WAITING, DRAFT_WRITING, UNREACHABLE_TEXT
 
         if not party.get("active"):
             return "这位达人已经停用（不在达人名单里），不发选款链接"
@@ -597,10 +614,10 @@ class SampleSite:
         if group is not None:
             return GROUP_TEXT
         if svc._relay.store.latest_open(chat or party["wxid"], drafts_only=True, system=False) is not None:
-            return "她的草稿正在写，写好会出现在「待审批」里"
+            return DRAFT_WRITING
         if any((p.get("meta") or {}).get("lane") not in (LANE_SYSTEM, LANE_BUYIN) and p.get("job_id") is not None
                for p in svc.store.deal_packets(deal["id"], statuses=(PENDING, APPROVED, SENDING))):
-            return "「待审批」里已经有她的草稿：先处理那一份"
+            return DRAFT_WAITING
         return ""
 
     def accounts(self, party: dict, deal: Optional[dict] = None) -> list:

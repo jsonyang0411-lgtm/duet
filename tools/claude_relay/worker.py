@@ -3043,6 +3043,9 @@ def handcards_rule(meta: dict, ready: bool) -> str:
     return on_this_computer(HANDCARDS_RULE, HANDCARDS_RULE.replace("【直播手卡】这台 Mac 能", "【直播手卡】这台电脑能", 1))
 
 
+HANDCARDS_BY_PLAN = "机器人的大脑定了要给她发直播手卡（上一份草稿没带，机器人照「做手卡」派了这一份）"
+
+
 def handcards_line(meta: dict, products: list, joined: bool = False) -> str:
     """The prompt's line for 「做手卡」 (the bot's ``meta.handcards`` = ``{"by": "console", "items"}``): an operator asked
     for cards of these products (``products``: ``handcards.describe_asked``; none: the ones she picked, as the case
@@ -3050,7 +3053,8 @@ def handcards_line(meta: dict, products: list, joined: bool = False) -> str:
     it (the prompt as before)."""
     if not isinstance(meta.get("handcards"), dict):
         return ""
-    head = "运营在控制台点了「做手卡」"
+    # (by "plan", 2026-12-04: the bot's brain decided the cards and her draft did not carry them; the bot's plan.py)
+    head = HANDCARDS_BY_PLAN if meta["handcards"].get("by") == "plan" else "运营在控制台点了「做手卡」"
     if products:
         what = "给她做这几款的直播手卡（handcards 照上面【直播手卡】的规矩填，一款一项，就这几款）：" + "；".join(products) + "。"
     else:
@@ -3972,12 +3976,80 @@ def return_ids(meta: dict) -> list:
     return out
 
 
-def fill_facts(job: dict, told=()) -> dict:
+def code_ids(meta: dict) -> list:
+    """Her 小红书号 from sources the bot trusts, for a 口令 the worker fills (``plan_stage.fill_code``, 2026-12-04): her
+    card's 小红书 entries confirmed / checked without a conflict (``meta.card_accounts``), the ones an admin confirmed
+    (``meta.account_find.found`` of kind xhs); never a userId (24 hex), never one she only typed or a boss forwarded
+    (heard, ``typed``, ``premise_accounts``); each once, any case."""
+    out: list = []
+
+    def add(value) -> None:
+        value = value.strip() if isinstance(value, str) else ""
+        if (value and _ACCOUNT_NO.match(value) and not re.fullmatch(r"[0-9a-fA-F]{24}", value)
+                and value.lower() not in [o.lower() for o in out]):
+            out.append(value)
+
+    meta = meta if isinstance(meta, dict) else {}
+    for item in meta.get(CARD_KEY) if isinstance(meta.get(CARD_KEY), list) else []:
+        if (isinstance(item, dict) and item.get("platform") == "xhs"
+                and item.get("state") in ("confirmed", "checked") and item.get("conflict") is not True):
+            add(item.get("no"))
+    found = meta.get(ACCOUNT_FIND_KEY) if isinstance(meta.get(ACCOUNT_FIND_KEY), dict) else {}
+    for item in found.get("found") if isinstance(found.get("found"), list) else []:
+        if isinstance(item, dict) and item.get("kind") == "xhs":
+            add(item.get("no"))
+    return out
+
+
+HUOPAN_FOUND_MAX = 20                   # 货盘 pictures looked at at most (``plan_stage.fill_huopan`` takes 3 at most)
+
+
+def huopan_files(workspace) -> list:
+    """The 货盘 pictures on this computer, for a 货盘 the worker fills (``plan_stage.fill_huopan``, 2026-12-04): the
+    pictures (PICTURE_SUFFIXES but a GIF) under the workspace's assets/ whose FILE name says 「货盘」 (the 上新 picture and
+    the Excel are the kb's to add), each one ``prm_asset_check`` lets go (inside assets/, no link out, not too big), as
+    the draft names files (「assets/…」), sorted; [] without a workspace or assets/."""
+    if workspace is None:
+        return []
+    root = Path(workspace) / "assets"
+    out: list = []
+    if plan_stage is None:
+        return out
+    try:
+        found = sorted(path for path in root.rglob("*")
+                       if plan_stage.HUOPAN_MARK in path.name and path.suffix.lower() in PICTURE_SUFFIXES
+                       and path.suffix.lower() != ".gif" and path.is_file())
+    except OSError as e:
+        log.warning("the 货盘 pictures could not be looked for: %s", e)
+        return out
+    for path in found[:HUOPAN_FOUND_MAX]:
+        rel = "assets/" + path.relative_to(root).as_posix()
+        if prm_asset_check(Path(workspace), rel)[0] is not None:
+            out.append(rel)
+    return out
+
+
+def fill_facts(job: dict, told=(), workspace=None, cards_why: str = "") -> dict:
     """What ``plan_stage.enforce`` may fill a platform action from: her live lines (``her_texts``), her platform ids
-    (``return_ids``), her recalls (``meta.recall``)."""
+    (``return_ids``), her recalls (``meta.recall``); 2026-12-04: her 小红书号 (``code_ids``), the 货盘 pictures on this
+    computer (``huopan_files``), why this job cannot make cards ("" when it can)."""
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
     return {"texts": her_texts(job, told), "ids": return_ids(meta),
-            "recalls": plan_stage.recalls_of(meta) if plan_stage is not None else []}
+            "recalls": plan_stage.recalls_of(meta) if plan_stage is not None else [],
+            "xhs_ids": code_ids(meta), "huopan": huopan_files(workspace), "cards_why": cards_why}
+
+
+def cards_lack(meta: dict, cards_cfg, cards_why: str) -> str:
+    """Why this draft job cannot make 直播手卡 ("" when it can): this computer (no handcards.json …), or the bot did not
+    switch them on (PRM_HANDCARDS: no ``meta.handcards_ok``)."""
+    if cards_cfg is None:
+        return on_this_computer(f"这台 Mac 做不了手卡：{cards_why}", f"这台电脑做不了手卡：{cards_why}")
+    if meta.get("handcards_ok") is not True and not isinstance(meta.get("handcards"), dict):
+        return CARDS_OFF_BOT
+    return ""
+
+
+CARDS_OFF_BOT = "机器人没打开手卡（Windows 的 PRM_HANDCARDS）"
 
 
 def recall_guard(draft: dict, job: dict, told=()) -> str:
@@ -4635,9 +4707,11 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         if plan is not None:
             # 「大脑」正式版: held to the plan before anything is sent back, made or previewed: what it does not allow
             # is taken out, what it requires and the draft lacks is flagged, or (a kind of plan_stage.FILL_ON: the
-            # 退样单, 2026-12-04) built from the plan checked against her lines and ids; one reason line
+            # 退样单, the 口令, the 货盘, 2026-12-04) built from the plan checked against her lines, ids and this
+            # computer's files; one reason line
             request, said, done = plan_stage.enforce(draft, request, plan, tasks_on=meta.get(TASK_NOTE_KEY) is True,
-                                                     facts=fill_facts(job, told))
+                                                     facts=fill_facts(job, told, workspace,
+                                                                      cards_lack(meta, cards_cfg, cards_why)))
             if said:
                 draft["needs_attention"] = True
                 draft["reason"] = "；".join(r for r in (said, str(draft.get("reason") or "").strip()) if r)

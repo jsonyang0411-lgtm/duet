@@ -577,6 +577,11 @@ def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, tim
 
 DRAFT_PLAN_KEY = "plan"                 # the draft job's meta key (the bot's; a test keeps them in step)
 DRAFT_PLAN_V = 2                        # (the request and the answer stay PLAN_V 1)
+# 大脑定了、草稿没带 (2026-12-04): what of the plan's send_assets the bot does itself once this draft is handled, when the
+# draft lacks it (``meta.plan.later``, the bot's plan.py LATER_KEY / LATER: a test keeps them in step): 「做手卡」 and
+# 「发选款链接」, each its existing job (always reviewed).  The bot names a kind only while its own path is on.
+DRAFT_LATER_KEY = "later"
+LATER = ("handcards", "site_link")
 
 # Where each tool lives.  The bot starts these itself, each through its existing pipeline (preview + 「执行」):
 # 「建链接」 for exclusive_link, the account finder for find_account, 「做事」 for sample_order when PRM_TASKS is on
@@ -619,6 +624,9 @@ IN_HUOPAN = "货盘：照 kb/ 的「货盘」那一节，把货盘图写进 atta
 IN_CARDS = "直播手卡：填 handcards（照【直播手卡】那一段）"
 IN_NO_CARDS = "直播手卡：这一份做不了手卡，needs_attention 设为 true，reason 写「大脑要发直播手卡，这一份做不了」"
 IN_SITE = ("选款链接：草稿发不了，needs_attention 设为 true，reason 写「大脑要发选款链接：请在控制台点「发选款链接」」")
+# ... when the bot sends it itself once this draft is handled (the plan's ``later``, 2026-12-04: its 「发选款链接」 job)
+IN_SITE_LATER = ("选款链接：这份草稿不发；这份草稿处理完，机器人自己去「发选款链接」（带链接的那句话另起一份草稿，运营看过才发）："
+                 "回复里不写、不编链接，不用为它设 needs_attention")
 IN_ASSETS = "货盘、直播手卡或选款链接（大脑没说哪一样）：照她的话和 kb/ 定"
 IN_OTHER = "平台上要办的事（{what}）：先查清楚她的号、商品、她现在的计划，再填 cli.run；现成的动作能办的用现成的"
 RULE_SAMPLE = "回复只写一句短短的接住的话，说样品在安排了（照 kb/ 的说法）：不写寄几顶、不写任何数字，不再问她已经说过的事"
@@ -701,8 +709,13 @@ def draft_plan(meta) -> tuple:
         kept.append({"tool": a["tool"].strip(), "args": _args(a["tool"].strip(), a.get("args")),
                      "why": _one(why, WHY_CHARS) if isinstance(why, str) else ""})
     plan_id = raw.get("plan_id")
+    # (2026-12-04) the kinds the bot starts itself once this draft is handled when the draft lacks them (LATER): only
+    # when the bot says so; anything else of the key is none (the plan as before)
+    later = raw.get(DRAFT_LATER_KEY)
+    later = [k for k in LATER if k in later] if isinstance(later, list) else []
     return {"plan_id": plan_id if isinstance(plan_id, int) and not isinstance(plan_id, bool) else None,
-            "read": read, "reply": texts["reply"], "actions": kept, "ask_admin": texts["ask_admin"], "sure": sure}, ""
+            "read": read, "reply": texts["reply"], "actions": kept, "ask_admin": texts["ask_admin"], "sure": sure,
+            **({"later": later} if later else {})}, ""
 
 
 def _hold_why(plan: dict) -> str:
@@ -776,7 +789,7 @@ def _outside_words(action: dict) -> str:
     return OUT_FIND.format(which=FIND_WHICH.get(action["args"].get("platform", ""), "平台号"))
 
 
-def _inside_words(action: dict, cards: bool, named: bool = False) -> str:
+def _inside_words(action: dict, cards: bool, named: bool = False, later=()) -> str:
     tool = action["tool"]
     if tool == "sample_order":
         return IN_SAMPLE.format(what=_what(action))
@@ -792,7 +805,7 @@ def _inside_words(action: dict, cards: bool, named: bool = False) -> str:
     if which == "handcards":
         return IN_CARDS if cards else IN_NO_CARDS
     if which == "site_link":
-        return IN_SITE
+        return IN_SITE_LATER if "site_link" in later else IN_SITE
     return IN_ASSETS
 
 
@@ -803,7 +816,8 @@ def draft_block(plan: dict, tasks_on: bool = False, cards: bool = False, named: 
     no jst.sample_order); a 口令 / 退样单 / 货盘 / 手卡 / 选款链接 of the plan exactly that; nothing the plan does not
     name, started or promised; ``ask_admin`` or ``sure`` low a short holding reply only.  ``cards``: this job offers
     直播手卡 (its 【直播手卡】 rule).  ``named`` (2026-12-03, the worker's ``named_ok``): the job may name a 口令's styles:
-    its 口令 line says both shapes (IN_CODE_NAMED); without it, as before."""
+    its 口令 line says both shapes (IN_CODE_NAMED); without it, as before.  The plan's ``later`` (2026-12-04): a 选款链接
+    the bot sends itself once this draft is handled (IN_SITE_LATER)."""
     shape = layout(plan, tasks_on)
     out = [BLOCK_HEAD, BLOCK_READ.format(read=_plain(plan["read"], READ_CHARS))]
     reply = _plain(plan["reply"], REPLY_CHARS)
@@ -816,7 +830,8 @@ def draft_block(plan: dict, tasks_on: bool = False, cards: bool = False, named: 
     else:
         out.append(BLOCK_NOTHING)
     if shape["inside"]:
-        out.append(BLOCK_CARRY.format(items="；".join(_inside_words(a, cards, named) for a in shape["inside"])))
+        later = plan.get("later") or ()
+        out.append(BLOCK_CARRY.format(items="；".join(_inside_words(a, cards, named, later) for a in shape["inside"])))
     out.append(BLOCK_RULES)
     if shape["hold"]:
         out.append("- " + RULE_HOLD.format(why=shape["hold"]))
@@ -852,9 +867,22 @@ def is_huopan(rel) -> bool:
 # plan's args checked against the facts the bot gave (``facts``, the worker's ``fill_facts``: her live lines, her
 # platform ids, her recalls), never from the plan's words alone, and carried by the draft to the existing preview and the
 # operator's 「执行」 (nothing is executed or sent here).  When it cannot be filled safely the LACK line says exactly what
-# is missing (FILL_MISSING).  The other kinds of LACK stay as they were (a filler of theirs can join FILLERS / FILL_ON).
+# is missing (FILL_MISSING).
+#
+# The same day, the other kinds (the owner's rule: 「大脑定的事要由系统的路去办，不能只剩一行提醒」):
+# - xhs_code (``fill_code``): xhs.direct_plan's 口令 shape (``items_from`` "samples": the preview picks the products of her
+#   shipped 小红书 sample orders, a plan she has already is reused, reserved styles are refused there) for her ONE trusted
+#   小红书号 (``facts["xhs_ids"]``: her card's confirmed / checked ones, an admin's confirmed find; never a userId, never
+#   one she only typed); the reply says {口令} (CODE_REPLY in place of one that does not: the 口令 is what she asked for).
+# - huopan (``fill_huopan``, an attachment kind: ASSET_FILLERS): the 货盘 pictures on this computer (``facts["huopan"]``:
+#   the pictures under assets/ whose file name says 「货盘」, the worker's ``huopan_files``); the Excel and the 上新
+#   picture stay the kb's (a person adds them).
+# - handcards and site_link: their cards / link need a job of their own (「做手卡」's model run, the site's link by her
+#   档位): when the bot says it does that job once this draft is handled (the plan's ``later``), the draft carries
+#   nothing and no line is said (``done`` notes it); else the LACK line as before, for handcards with what this job
+#   lacks to make cards (``facts["cards_why"]``).
 
-FILL_ON = ("return_order",)
+FILL_ON = ("return_order", "xhs_code", "huopan")
 FILL_MISSING = "，没能自己补上：{why}"
 FILL_OTHER = "草稿已经带了{what}，一份草稿只能带一个平台动作"
 FILLED_RETURN = "退样单是机器人照大脑定的补上的（运单号 {bills}）"
@@ -946,7 +974,60 @@ def fill_return(planned: dict, facts: dict) -> tuple:
     return raw, words
 
 
-FILLERS = {"return_order": fill_return}
+CODE_MARK = "{口令}"                    # the 口令's placeholder (the bot's platforms.CODE; a test keeps them in step)
+CODE_REPLY = "老师，口令是 {口令}，{款数} 款都加进去了～"   # (the worker's own example of the 口令 reply)
+FILLED_CODE = "小红书口令是机器人照大脑定的补上的（她寄样拿到的款，小红书号尾号 {tail}）"
+FILLED_CODE_REPLY = "；回复换成了报口令的那一句"
+CODE_NO_ID = "不知道她确认过的小红书号；请发「建链接 名字 小红书」（机器人会照寄样单、达人名单、资料卡去找）"
+CODE_TWO_IDS = "她有 {n} 个小红书号（{tails}），不知道用哪个；定了以后发「建链接 名字 小红书」"
+HUOPAN_MAX = 3                          # 货盘 pictures one draft carries at most (more: which ones is not known)
+FILLED_HUOPAN = "货盘是机器人照大脑定的补上的（{names}）"
+HUOPAN_NONE = "这台电脑的 assets/ 里没有货盘图（文件名带「货盘」的图片）"
+HUOPAN_MANY = "assets/ 里有 {n} 张文件名带「货盘」的图片，不知道发哪几张"
+_HEX24 = re.compile(r"^[0-9a-fA-F]{24}$")
+
+
+def _one_id(values) -> list:
+    """Her ids, each once (any case), as written; a 24-hex 小红书 userId is no 小红书号."""
+    out: list = []
+    for value in values or ():
+        value = str(value or "").strip()
+        if value and not _HEX24.match(value) and value.lower() not in [o.lower() for o in out]:
+            out.append(value)
+    return out
+
+
+def fill_code(planned: dict, facts: dict) -> tuple:
+    """xhs_code's filler: ``(xhs.direct_plan of her samples, the reason line)`` for her ONE trusted 小红书号
+    (``facts["xhs_ids"]``); else ``(None, what is missing)``.  The plan's ``what`` names no product here: the 口令 shape's
+    preview takes the products of her shipped 小红书 sample orders and says them (a 口令 of other styles is the
+    named shape, a person's: 「建链接 名字 编码… 小红书」)."""
+    ids = _one_id(facts.get("xhs_ids"))
+    if not ids:
+        return None, CODE_NO_ID
+    if len(ids) > 1:
+        return None, CODE_TWO_IDS.format(n=len(ids), tails="、".join("尾号 " + _tail(i) for i in ids))
+    return ({"action": ACTION_OF["xhs_code"], "creator_platform_id": ids[0], "items_from": "samples"},
+            FILLED_CODE.format(tail=_tail(ids[0])))
+
+
+def fill_huopan(facts: dict) -> tuple:
+    """huopan's filler: ``(the 货盘 pictures to attach, the reason line)`` from ``facts["huopan"]`` (rel paths under
+    assets/ the worker checked: pictures whose file name says 「货盘」), at most HUOPAN_MAX; else ``(None, what is
+    missing)``."""
+    files = []
+    for rel in facts.get("huopan") or ():
+        if is_huopan(rel) and HUOPAN_MARK in Path(str(rel)).name and rel not in files:
+            files.append(rel)
+    if not files:
+        return None, HUOPAN_NONE
+    if len(files) > HUOPAN_MAX:
+        return None, HUOPAN_MANY.format(n=len(files))
+    return files, FILLED_HUOPAN.format(names="、".join(Path(f).name for f in files))
+
+
+FILLERS = {"return_order": fill_return, "xhs_code": fill_code}
+ASSET_FILLERS = {"huopan": fill_huopan}
 
 
 def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False, facts: Optional[dict] = None) -> tuple:
@@ -957,9 +1038,11 @@ def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False, facts: Optio
     ``attachments_to_send`` (a holding reply: every file); ``cards`` (the draft's 直播手卡 request) comes back None when
     the plan does not allow them; the draft's ``task`` vote for a sample order the plan does not want goes (silently).
     A tool the plan requires and the draft lacks (a 口令, a 退样单, the 货盘 / 手卡 / 选款链接 it names) is flagged, never
-    made up; with ``facts`` (the worker's ``fill_facts``: her live lines, her platform ids, her recalls; 2026-12-04) a kind
-    of FILL_ON is built by its filler (FILLERS) from the plan's args checked against the facts and carried to the
-    preview, or its LACK line says what is missing (``fill_return``).  ``reason``: one Chinese line of all of it (""
+    made up; with ``facts`` (the worker's ``fill_facts``: her live lines, her platform ids, her recalls, the 货盘 files,
+    why this job cannot make cards; 2026-12-04) a kind of FILL_ON is built by its filler (FILLERS, ASSET_FILLERS) from
+    the plan's args checked against the facts and carried to the preview (a filled 口令's reply says {口令}), or its LACK
+    line says what is missing; a kind the bot does itself once the draft is handled (the plan's ``later``: 手卡, 选款链接)
+    is said nowhere.  ``reason``: one Chinese line of all of it (""
     when nothing was taken out, filled or is lacking; the caller marks the draft needs_attention with it); ``done``:
     short English words for the log (kinds only)."""
     shape = layout(plan, tasks_on)
@@ -1014,6 +1097,10 @@ def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False, facts: Optio
             if raw is not None:
                 draft["platform_action"] = raw
                 carried = raw["action"]
+                if tool == "xhs_code" and CODE_MARK not in str(draft.get("reply_draft") or ""):
+                    # (the 口令 is what she asked for: a reply without it cannot go with the action, the bot refuses it)
+                    draft["reply_draft"] = CODE_REPLY
+                    words += FILLED_CODE_REPLY
                 said.append(words)
                 done.append(f"filled {ACTION_OF[tool]}")
                 continue
@@ -1023,9 +1110,33 @@ def enforce(draft: dict, cards, plan: dict, tasks_on: bool = False, facts: Optio
         said.append(LACK[tool])
         done.append(f"lacks {ACTION_OF[tool]}")
     left = draft.get("attachments_to_send") if isinstance(draft.get("attachments_to_send"), list) else []
+    later = plan.get("later") or ()
     for need in shape["needs"]:
         has = {"huopan": any(is_huopan(f) for f in left), "handcards": cards is not None, "site_link": False}
         if (has["huopan"] or has["handcards"]) if need == "any" else has[need]:
+            continue
+        if need in ASSET_FILLERS and need in FILL_ON and facts is not None:
+            # 大脑定了、草稿没带 (2026-12-04): the files on this computer, or what is missing
+            files, words = ASSET_FILLERS[need](facts)
+            if files:
+                left = [*left, *[f for f in files if f not in left]]
+                draft["attachments_to_send"] = left
+                said.append(words)
+                done.append(f"filled {need}")
+                continue
+            said.append(LACK[need] + FILL_MISSING.format(why=words))
+            done.append(f"lacks {need} (not filled)")
+            continue
+        cannot = str((facts or {}).get("cards_why") or "") if need == "handcards" else ""
+        if cannot:
+            # this job cannot make cards (this computer, the bot's switch): the line says so; a later 「做手卡」 of the
+            # bot would run here as well
+            said.append(LACK[need] + FILL_MISSING.format(why=cannot))
+            done.append(f"lacks {need} (cannot)")
+            continue
+        if need in later:
+            # the bot starts its own job for it once this draft is handled (``meta.plan.later``): nothing to say here
+            done.append(f"later {need}")
             continue
         said.append(LACK[need])
         done.append(f"lacks {need}")

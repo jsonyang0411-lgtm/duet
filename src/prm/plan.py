@@ -74,6 +74,10 @@ assistant reads ``plans`` read-only.  The contract the three share is fixed (nam
      NEEDS_ACCOUNT (``AccountFind.plan_done``; not bound: kept as ever).  ``sure`` low: nothing started, the draft waits for a
      person (LOW_HELD, ``PrmService._hand_hold``), the admin's line says what it read and would do.  Every start ends in
      the existing preview and 「执行」; nothing is sent to her by any new path.
+   - What lives in a job of its own (2026-12-04, LATER: a 手卡, a 选款链接 of the plan's send_assets; sure high, no
+     question for the admin, its path on): her draft job carries ``meta.plan.later``; once her burst's draft came without
+     it and no draft of hers waits, the bot starts 「做手卡」 / 「发选款链接」 itself (``_later_due``), always reviewed; a
+     refusal is one line in the admin's chat.  (The 口令, the 货盘, the 退样单 the worker fills in the draft.)
    - The admin's line (one a plan, TAG_WORD first, ``_tells_due``): waits for the burst's draft (its number) at most
      TELL_WAIT_SEC; v1's caps (TELL_PARTY_SEC, TELL_HOUR_MAX), only with an admin's own chat.
    - A person has her deal (人工接管, 暂停), she is inactive: as ``shadow`` (recorded, nothing started or told).
@@ -188,7 +192,23 @@ WATCH_SEC = 3600                      # a released job's draft is looked for thi
 DOWN_AFTER, DOWN_EVERY_SEC = 3, 3600  # fallbacks in a row before the admin hears it, and at most once this long
 ACTOR = "plan"                        # the deal events of what it starts (「建链接」's run)
 FALLBACKS = ("timeout", "failed", "no_worker")
-ON_KEYS = ("asked", "tell", "watch", "down")    # prm_meta keys only ``on`` writes (and the parties' ``hold``)
+ON_KEYS = ("asked", "tell", "watch", "down", "later")   # prm_meta keys only ``on`` writes (and the parties' ``hold``)
+# 大脑定了、草稿没带 (2026-12-04; the owner: a brain decision is carried out by a system path, never left as a notice):
+# what of a plan's send_assets lives in a job of its own, not in her draft (its cards made by 「做手卡」's model run, her
+# 选款链接 made on the site by her 档位).  When a bound plan (sure high) sends one of these and the bot's own path for it is
+# on (PRM_HANDCARDS; the 选款网站, PRM_SAMPLE_SITE_MIN), her draft job carries ``meta.plan.later`` (LATER_KEY: the worker's
+# plan_stage.DRAFT_LATER_KEY, a test keeps them in step) and the bot owes it (prm_meta ``later``): once her burst's draft
+# came without it (手卡: no cards on it; 选款链接: a draft never carries one) and no draft of hers is being written or
+# waits (the console's own refusal says so), the bot starts the existing job as the console's button does (``actor``
+# ACTOR: 「做手卡」 of her latest 抖店 sample order's products, 「发选款链接」 by her 档位), its draft always reviewed.  A
+# refusal that is not a wait (switched off since, she is in a group only, no 档位 …) or LATER_MAX_SEC without a chance:
+# one line in the admin's own chat saying exactly why, nothing started.
+LATER_KEY = "later"
+LATER = ("handcards", "site_link")
+LATER_EVERY_SEC = 30                  # an owed job is tried at most this often
+LATER_MAX_SEC = 6 * 3600              # ... and given up (one line) this long after the plan settled
+LATER_WORDS = {"handcards": "直播手卡", "site_link": "选款链接"}
+LATER_BUTTONS = {"handcards": "做手卡", "site_link": "发选款链接"}
 # ... a job of the bot's own (a step of the chain or 「建链接」, a 补发货盘, 做手卡, 签收后问一句, 选款链接, a no-model op) her line
 # joined is never held nor given ``meta.plan``: the worker takes out of a bound draft every platform action its plan does
 # not name (the worker side, 2026-12-02), a step's own action included
@@ -208,6 +228,9 @@ ON_TASK = "· 开了寄样任务 T{task}"
 ON_ASK = "· 要问你：{ask}"
 ON_DRAFT = "· 草稿 #{id} 在等你看"
 DOWN_TEXT = TAG_WORD + "大脑这会儿答不上来，先按老办法"
+# ... an owed 手卡 / 选款链接 the bot could not start (``_later_due``)
+ON_LATER_REFUSED = TAG_WORD + "{name}：大脑定的{what}没派出去：{why}"
+ON_LATER_LATE = TAG_WORD + "{name}：大脑定的{what}等了 {hours} 小时，她的草稿一直没处理完，没派；要的话在控制台点「{button}」"
 UP_TEXT = TAG_WORD + "大脑又答得上来了，照它办"
 LOW_HELD = "大脑没把握：这份草稿等你看过再发"    # (a draft's hold, PrmService._hand_hold: its card says it)
 # ... the problem of an ``on`` row that fell back
@@ -232,13 +255,18 @@ def mode_of(config) -> str:
     return value
 
 
-def draft_meta(plan_id: int, plan: dict) -> dict:
-    """A draft job's ``meta.plan`` (the contract v2) of one plan as ``read_answer`` gave it."""
-    return {"v": DRAFT_V, "plan_id": int(plan_id), "read": str(plan.get("read") or ""),
-            "actions": [{"tool": a.get("tool"), "args": dict(a.get("args") or {}), "why": str(a.get("why") or "")}
-                        for a in plan.get("actions") or [] if isinstance(a, dict)],
-            "ask_admin": str(plan.get("ask_admin") or ""), "sure": "low" if plan.get("sure") == "low" else "high",
-            "reply": str(plan.get("reply") or "")}
+def draft_meta(plan_id: int, plan: dict, later=()) -> dict:
+    """A draft job's ``meta.plan`` (the contract v2) of one plan as ``read_answer`` gave it; ``later`` (2026-12-04): the
+    kinds of LATER the bot does itself once the draft is handled (LATER_KEY; none: no such key, as before)."""
+    out = {"v": DRAFT_V, "plan_id": int(plan_id), "read": str(plan.get("read") or ""),
+           "actions": [{"tool": a.get("tool"), "args": dict(a.get("args") or {}), "why": str(a.get("why") or "")}
+                       for a in plan.get("actions") or [] if isinstance(a, dict)],
+           "ask_admin": str(plan.get("ask_admin") or ""), "sure": "low" if plan.get("sure") == "low" else "high",
+           "reply": str(plan.get("reply") or "")}
+    later = [k for k in LATER if k in (later or ())]
+    if later:
+        out[LATER_KEY] = later
+    return out
 
 
 def bound_plan(meta) -> Optional[dict]:
@@ -267,8 +295,13 @@ def combined(metas: list) -> dict:
                 have.add(a.get("tool"))
                 actions.append(a)
     ask = next((str(m.get("ask_admin")) for m in reversed(metas) if m.get("ask_admin")), "")
-    return {**newest, "actions": actions[:ACTIONS_MAX], "ask_admin": ask,
-            "sure": "low" if any(m.get("sure") == "low" for m in metas) else "high"}
+    out = {**newest, "actions": actions[:ACTIONS_MAX], "ask_admin": ask,
+           "sure": "low" if any(m.get("sure") == "low" for m in metas) else "high"}
+    later = [k for k in LATER if any(k in (m.get(LATER_KEY) or ()) for m in metas)]
+    out.pop(LATER_KEY, None)
+    if later:
+        out[LATER_KEY] = later
+    return out
 
 
 def tail(value) -> str:
@@ -710,7 +743,7 @@ class Plan:
         self._last = now
         if self.mode == ON:
             for step in (self._expire, self._wait_due, self._ask_due_on, self._settle_rows, self._watch_due,
-                         self._tells_due):
+                         self._tells_due, self._later_due):
                 try:
                     step(now)
                 except Exception:
@@ -1540,7 +1573,22 @@ class Plan:
             done["task"] = int(task_id)
         svc.account_find.plan_done(row["deal_id"], upto, now=now,     # (her profile links: hers to search by?)
                                    keep=not bound or any(tool in actions for tool in NEEDS_ACCOUNT))
-        jobs = self._release(row["party_id"], row["id"], draft_meta(row["id"], plan) if bound else None, now)
+        # (a plan that asks the admin first holds the draft to a short reply: nothing of it is done later either)
+        later = self._later_kinds(plan) if sure and not plan.get("ask_admin") else []
+        jobs = self._release(row["party_id"], row["id"], draft_meta(row["id"], plan, later) if bound else None, now)
+        if later:
+            # (2026-12-04) what of it lives in a job of its own: started once her draft is handled (``_later_due``)
+            # (one entry a deal: a later plan of the same burst adds to it, never a second start of the same kind)
+            with self._lock:
+                owed = self._on("later")
+                was = owed.get(str(row["deal_id"])) or {}
+                owed[str(row["deal_id"])] = {
+                    "deal": int(row["deal_id"]), "party": int(row["party_id"]), "plan": int(row["id"]),
+                    "kinds": [k for k in LATER if k in (was.get("kinds") or []) or k in later],
+                    "jobs": sorted({*(int(j) for j in was.get("jobs") or []), *jobs}),
+                    "at": float(was.get("at") or now)}
+                self._save()
+            done["later"] = list(later)
         tell, ask = [], False
         if bound:
             mask = self._masker(party, deal)
@@ -1649,6 +1697,104 @@ class Plan:
                                        str(out.get("text") or ""))
         said = " ".join(said.split())
         return ("started" if out.get("ok") else cut(said, 80)), said
+
+    def _later_kinds(self, plan: dict) -> list:
+        """The kinds of LATER a bound plan sends (its send_assets naming one) whose job the bot can start: 手卡 with
+        PRM_HANDCARDS on, 选款链接 with the 选款网站 on (a kind whose path is off keeps the draft's own line)."""
+        svc = self._service
+        named = {(a.get("args") or {}).get("which") for a in plan.get("actions") or []
+                 if isinstance(a, dict) and a.get("tool") == "send_assets"}
+        able = {"handcards": bool(getattr(svc, "_handcards", False)),
+                "site_link": bool(getattr(getattr(svc, "sample_site", None), "enabled", False))}
+        return [k for k in LATER if k in named and able[k]]
+
+    def _carried(self, kind: str, packets: list) -> bool:
+        """Did one of her burst's drafts carry this kind (手卡: cards were asked for on it, made or not; 选款链接: a link of
+        the site, or a link draft)?"""
+        from .sample_site import has_link
+        from .service import HANDCARDS, SITE_LINK
+        for packet in packets:
+            meta = packet.get("meta") or {}
+            if kind == "handcards" and isinstance(meta.get(HANDCARDS), dict):
+                return True
+            if kind == "site_link" and (meta.get(SITE_LINK) or has_link(packet.get("text"))):
+                return True
+        return False
+
+    def _start_later(self, kind: str, deal_id: int) -> dict:
+        """The existing job of an owed kind, as the console's button starts it (actor ACTOR): ``{"ok", "job"}`` or
+        ``{"ok": False, "error", "wait"}`` (``wait``: a draft of hers is being written or waits, her 档位 is being looked
+        up: try again later)."""
+        from .sample_site import looking_up
+        from .service import DRAFT_WAITING, DRAFT_WRITING
+        svc = self._service
+        try:
+            if kind == "handcards":
+                out = svc.ask_handcards(deal_id, None, actor=ACTOR)
+            else:
+                out = svc.sample_site.ask_link(deal_id, actor=ACTOR)
+        except Exception:
+            logger.exception("PRM: 大脑: deal %d: the owed %s could not be started", deal_id, kind)
+            return {"ok": False, "error": "出错了（详见日志）", "wait": False}
+        if out.get("ok"):
+            return out
+        why = str(out.get("error") or "")
+        return {"ok": False, "error": why,
+                "wait": why in (DRAFT_WRITING, DRAFT_WAITING) or (kind == "site_link" and looking_up(why))}
+
+    def _later_due(self, now: float) -> None:
+        """Each owed 手卡 / 选款链接 (``later``): once her burst's draft came (or its job ended, or WATCH_SEC passed) and did
+        not carry it, its job is started (``_start_later``); a wait is tried again in LATER_EVERY_SEC; a refusal, or
+        LATER_MAX_SEC without a chance, is one line in the admin's own chat (``_later_told``); nothing else is said."""
+        store = self._service.store
+        with self._lock:
+            owed = {k: dict(v) for k, v in self._on("later").items()}
+        for key, o in owed.items():
+            jobs = [int(j) for j in o.get("jobs") or []]
+            packets = [p for p in (store.packet_for_job(j) for j in jobs) if p is not None]
+            age = now - float(o.get("at") or now)
+            if jobs and not packets and not all(self._ended(j) for j in jobs) and age < WATCH_SEC:
+                continue                               # (her burst's draft is not here yet)
+            if now < float(o.get("next") or 0):
+                continue
+            kinds = [k for k in o.get("kinds") or [] if k in LATER and not self._carried(k, packets)]
+            left = []
+            for kind in kinds:
+                if age >= LATER_MAX_SEC:
+                    self._later_told(key, o, kind, ON_LATER_LATE.format(
+                        name="{name}", what=LATER_WORDS[kind], hours=LATER_MAX_SEC // 3600, button=LATER_BUTTONS[kind]))
+                    continue
+                out = self._start_later(kind, int(o["deal"]))
+                if out.get("ok"):
+                    logger.info("PRM: 大脑: deal %s: the owed %s started (job #%s, plan %s)", key, kind, out.get("job"),
+                                o.get("plan"))
+                    if o.get("plan"):
+                        self._done(int(o["plan"]), **{f"later_{kind}": int(out.get("job") or 0)})
+                elif out.get("wait"):
+                    left.append(kind)
+                else:
+                    logger.info("PRM: 大脑: deal %s: the owed %s refused", key, kind)
+                    self._later_told(key, o, kind, ON_LATER_REFUSED.format(name="{name}", what=LATER_WORDS[kind],
+                                                                           why=out.get("error") or "没说为什么"))
+            with self._lock:
+                entry = self._on("later")
+                if left:
+                    entry[key] = {**o, "kinds": left, "next": now + LATER_EVERY_SEC}
+                else:
+                    entry.pop(key, None)
+                self._save()
+
+    def _later_told(self, key: str, owed: dict, kind: str, text: str) -> None:
+        """One line of an owed kind not started, in the admin's own chat (none without one); her name as the admin's
+        chat shows it, her numbers masked by the line's own words (``wechat_review._hide``)."""
+        svc = self._service
+        if not svc.admin_chat_ok():
+            return
+        party = svc.store.party(int(owed.get("party") or 0)) or {"id": int(owed.get("party") or 0)}
+        name = svc.wechat_review.creator_name(party, int(owed["deal"]))
+        said = svc.wechat_review._hide({"party_id": party["id"], "deal_id": int(owed["deal"]), "meta": {}},
+                                       text.replace("{name}", name, 1))
+        svc.boss_groups.owe(f"plan:later:{owed.get('plan') or key}:{kind}", " ".join(said.split()), TAG)
 
     def _watch_due(self, now: float) -> None:
         """The draft of a released job came (``done.draft``: its number), or never will (its job ended without one, or
