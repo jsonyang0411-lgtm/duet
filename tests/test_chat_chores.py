@@ -60,6 +60,8 @@ class ChoresTestCase(DialogTestCase):
             self.events.append(("wheel", notches, self.window.front))
             return True
         chores._send_wheel = wheel
+        self.covering = None                          # a window covering the screen point clicked / turned (None: none)
+        chores._point_root = lambda x, y: self.covering or self.window.front
         return chores
 
     def typed(self):
@@ -491,10 +493,11 @@ class OpenPictureTests(ChoresTestCase):
         self.assertEqual(result["reason"], "not_visible")
         self.assertEqual(self.clicks, [])
 
-    def cut_off(self, shown, after=None):
+    def cut_off(self, shown, after=None, back=True):
         """Real PC 2026-12-04: the picture at the top of the conversation, its upper 37 % above the pane (the pane
         starts at y 80 of 800): a tall thumbnail (100 x 217) shown 120 x 260 from y -16; ``after`` the window's picture
-        once the conversation was scrolled up (else the same)."""
+        once the conversation was scrolled up (else the same); ``back``: scrolled down, the first picture again (else
+        the window's picture never changes: the scroll back cannot be seen)."""
         pattern((100, 217)).save(self.thumb)
         image = window_picture((shown, (500, -16)), bubble=False)
         chores = self.make_chores([SEARCH, title_row(CHAT)], image=image)
@@ -504,6 +507,8 @@ class OpenPictureTests(ChoresTestCase):
         def wheel(x, y, notches):
             if notches > 0 and after is not None:
                 self.ocr.last_image = after
+            elif notches < 0 and back:
+                self.ocr.last_image = image               # (down again: the newest messages, as at the start)
             return recorded(x, y, notches)
         chores._send_wheel = wheel
         return chores
@@ -517,15 +522,33 @@ class OpenPictureTests(ChoresTestCase):
         self.assertTrue(result["steps"][2].startswith("after 1 scroll(s) of the conversation (up, 2 notches each): "
                                                       "found"), result["steps"])
         n = chat_chores.PICTURE_NOTCHES
-        self.assertEqual([w[2:] for w in self.wheels], [(n, HWND), (-(n + chat_chores.PICTURE_BACK_EXTRA), HWND)])
+        back = n + chat_chores.PICTURE_BACK_EXTRA
+        # up once; at the end back down, then once more to see it is at its end (nothing moved: its newest messages)
+        self.assertEqual([w[2:] for w in self.wheels], [(n, HWND), (-back, HWND),
+                                                        (-chat_chores.BACK_CHECK_NOTCHES, HWND)])
         x, y = self.wheels[0][:2]
-        self.assertTrue(280 < x < 1000 and 80 < y < 576)                    # over the conversation, not the list
+        self.assertTrue(280 < x < 1000 and 60 < y < 576)                    # over the conversation, not the list
         self.assertEqual(len(self.clicks), 1)
         cx, cy = self.clicks[0]
         self.assertTrue(500 <= cx <= 620 and 150 <= cy <= 410, self.clicks)   # where it is whole now
         self.assertEqual([e[0] for e in self.events][-1], "wheel")              # (back to the newest at the end)
-        self.assertIn(f"at the end: the conversation scrolled back down ({n + chat_chores.PICTURE_BACK_EXTRA} notches)",
-                      result["steps"])
+        self.assertIn(f"at the end: the conversation scrolled back down ({back} notches): verified, it moved and is at "
+                      "its newest messages", result["steps"])
+        self.assertNotIn("restored", result)
+        click = [st for st in result["steps"] if st.startswith("click at (")]
+        self.assertEqual(len(click), 1)
+        self.assertIn(f"= screen ({cx},{cy}); the row's box (", click[0])      # (where it clicked: numbers only)
+
+    def test_a_scroll_back_the_window_does_not_show_is_said_not_claimed(self):
+        """PC try 4, 2026-12-04: 「scrolled back down (12 notches)」 was said, and the next try found the conversation
+        still up: the scroll back is seen on a fresh picture of the window, or the result says it was not."""
+        shown = pattern((120, 260))
+        chores = self.cut_off(shown, after=window_picture((shown, (500, 150)), bubble=False), back=False)
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(self.desktop), lambda: str(self.thumb)))
+        self.assertTrue(result["ok"], result)
+        self.assertIn("could not verify, the window's picture of it did not change", " ".join(result["steps"]))
+        self.assertIs(result["restored"], False)
+        self.assertIn("看不出有动静", result["message"])
 
     def test_a_cut_off_picture_is_never_clicked_and_a_block_only_like_it_is_not_taken(self):
         shown = pattern((120, 260))
@@ -535,7 +558,8 @@ class OpenPictureTests(ChoresTestCase):
         self.assertIn("被截掉了，翻了 3 次", result["message"])
         self.assertEqual(self.clicks, [])
         n = chat_chores.PICTURE_NOTCHES
-        self.assertEqual([w[2] for w in self.wheels], [n] * chat_chores.PICTURE_SCROLLS_MAX
+        self.assertEqual([w[2] for w in self.wheels][:chat_chores.PICTURE_SCROLLS_MAX + 1],
+                         [n] * chat_chores.PICTURE_SCROLLS_MAX
                          + [-(n * chat_chores.PICTURE_SCROLLS_MAX + chat_chores.PICTURE_BACK_EXTRA)])
         self.setUp()
         other = stripes((120, 260))                                           # another picture cut off there
@@ -577,7 +601,7 @@ class OpenPictureTests(ChoresTestCase):
         self.assertEqual(brought, [HWND, HWND])                                  # (at the start, and again)
         self.assertIn("at the end: WeChat brought in front again", result["steps"])
         n = chat_chores.PICTURE_NOTCHES
-        self.assertEqual(self.wheels[-1][2:], (-(n + chat_chores.PICTURE_BACK_EXTRA), HWND))
+        self.assertEqual(self.wheels[1][2:], (-(n + chat_chores.PICTURE_BACK_EXTRA), HWND))
         self.assertNotIn("restored", result)
         self.setUp()
         chores = self.cut_off(shown, after=window_picture((shown, (500, 150)), bubble=False))
@@ -590,6 +614,38 @@ class OpenPictureTests(ChoresTestCase):
         self.assertIs(result["restored"], False)
         self.assertIn("没能翻回最新的消息", result["message"])                    # (in the result, not only the log)
         self.assertEqual([w[2] for w in self.wheels], [n])                       # (up once, never back: not in front)
+
+    def test_a_point_another_window_covers_is_never_clicked_nor_turned(self):
+        """PC try 4, 2026-12-04: before every click and every turn of the wheel the screen point must be WeChat's
+        (another window there, or WeChat not in front: ``not_in_front``, nothing done)."""
+        chores = self.make_chores([SEARCH, title_row(CHAT)], image=window_picture((pattern((120, 90)), (500, 400))))
+        self.covering = 4242
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
+        self.assertEqual(result["reason"], "not_in_front")
+        self.assertEqual(self.clicks, [])
+        self.assertIn("another window is there, not WeChat's: nothing done", " ".join(result["steps"]))
+        self.setUp()
+        chores = self.cut_off(pattern((120, 260)))
+        self.covering = 4242
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb)))
+        self.assertEqual(result["reason"], "not_in_front")
+        self.assertEqual((self.wheels, self.clicks), ([], []))
+
+    def test_the_viewer_is_pictured_while_open_and_what_it_says_is_told(self):
+        """PC try 4: the viewer opened (a title of 5 characters) and the file did not come; nothing said why."""
+        shown = pattern((120, 90))
+        screens = [[SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT)], [SEARCH, title_row(CHAT)],
+                   [row("图片已过期或已被清理", 0.3, 0.45, 0.7, 0.5)]]
+        chores = self.make_chores(*screens, image=window_picture((shown, (500, 400))))
+        self.desktop.on_click = [lambda: self.desktop.add(VIEWER, title="图片查看器", rect=(100, 50, 900, 750))]
+        result = self.run_win32(lambda: chores.open_picture(CHAT, Present(always=False), lambda: str(self.thumb),
+                                                            wait=4))
+        self.assertEqual(result["reason"], "not_downloaded")
+        self.assertIn("the picture's viewer opened (title the viewer's 「图片查看器」)", result["steps"])
+        said = [st for st in result["steps"] if st.startswith("the viewer 2 s after it opened")]
+        self.assertEqual(said, ["the viewer 2 s after it opened: 1 text row(s) read, it says 「已过期」「过期」「已被清理」"])
+        self.assertEqual(self.ocr.hwnds[3], VIEWER)                             # (that picture is of the viewer)
+        self.assertIn("the file did not come while the viewer was open (4 s at most)", result["steps"])
 
     def test_the_conversation_is_never_scrolled_while_wechat_is_not_in_front(self):
         chores = self.cut_off(pattern((120, 260)))
@@ -804,6 +860,29 @@ class NameGroupTests(ChoresTestCase):
         result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
         self.assertEqual(result["reason"], "aborted")
         self.assertEqual((self.wheels, self.clicks), ([], []))
+
+    def test_a_click_on_the_row_that_changes_nothing_is_said_so(self):
+        """PC try 4, 2026-12-04: the row was read and clicked, and the chat open before (another group) stayed open:
+        its own reason, ``click_no_effect``, not ``wrong_chat``; where it clicked is in the steps."""
+        before = [*self.session(), title_row("别的群测试(6)")]
+        chores = self.make_chores(before, before, before, image=Image.new("RGB", (1000, 800), (237, 237, 237)))
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual(result["reason"], "click_no_effect")
+        self.assertEqual(len(self.clicks), 1)
+        self.assertEqual(self.window.pasted, [])
+        click = [st for st in result["steps"] if st.startswith("click at (")]
+        self.assertTrue(click and "the row's box (0.060,0.200)-(0.240,0.230)" in click[0], result["steps"])
+        self.assertIn("the window looks exactly as before", " ".join(result["steps"]))
+        self.setUp()
+        result = self.name(self.flow())                                         # (the group's title after it: on)
+        self.assertNotEqual(result["reason"], "click_no_effect")
+
+    def test_a_session_row_another_window_covers_is_never_clicked(self):
+        chores = self.make_chores(*self.flow())
+        self.covering = 4242
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME, dry_run=True))
+        self.assertEqual(result["reason"], "not_in_front")
+        self.assertEqual(self.clicks, [])
 
     def test_a_session_list_not_read_stops_before_anything_is_clicked(self):
         result = self.name([[row(AUTO, 0.06, 0.20, 0.24, 0.23)]])
@@ -1073,6 +1152,51 @@ def backend_too_far_message(backend, far, members):
         return backend.name_group(GROUP, NEW_NAME)["message"]
 
 
+def test_a_picture_that_did_not_come_is_diagnosed_without_a_name(backend, tmp_path):
+    """PC try 4, 2026-12-04: 「the file did not come」; did it come late, elsewhere, or not at all?  The message's own
+    files before and after (kind, size, time) and the files written meanwhile (where, kind): numbers only."""
+    import hashlib
+    import os
+    chat = "wxid_her01"
+    name = "a" * 32
+    attach = tmp_path / "wxid_me01_ab12" / "msg" / "attach"
+    folder = attach / hashlib.md5(chat.encode()).hexdigest() / "2026-12" / "Img"
+    folder.mkdir(parents=True)
+    (folder / f"{name}_t.dat").write_bytes(b"x" * 300)
+    os.utime(folder / f"{name}_t.dat", (1_796_300_000, 1_796_300_000))      # (the thumbnail: there since the message)
+    old = folder.parent.parent / "old.dat"
+    old.write_bytes(b"y" * 300)
+    os.utime(old, (1_700_000_000, 1_700_000_000))
+
+    class Late(FakeChores):
+        def open_picture(self, name_, present, thumb, **kw):
+            (folder / f"{name}_h.dat").write_bytes(b"z" * 500)                  # (it came, under the HD name)
+            return {"ok": False, "reason": "not_downloaded", "message": "", "steps": ["the viewer closed"]}
+
+    backend.set_window_chores(Late())
+    backend._chat_names[chat] = CHAT
+    message = {"msg_type": 3, "media_names": [name], "timestamp": 1_796_300_000}             # (2026-12-03)
+    with patch.object(backend, "_peek_message", return_value=(message, {})), \
+         patch.object(backend, "chat_image", return_value=None), \
+         patch.object(backend, "_peek_attach_roots", return_value=[attach]):
+        out = backend.open_chat_picture(chat, "m2", lambda: False)
+    before, written = out["steps"][1], out["steps"][2]
+    assert before.startswith("diagnosis: the message's own files before: _t 300 B at ") and "; after: _h 500 B" in before
+    assert written == ("diagnosis: files written under WeChat's account folder since the window was touched: "
+                       "1 _h .dat in this chat's attach")
+    assert name not in " ".join(out["steps"]) and CHAT not in " ".join(out["steps"])
+
+
+def test_the_backend_says_whether_a_pictures_own_file_is_there(backend):
+    with patch.object(backend, "_peek_message", return_value=({"msg_type": 3}, {})), \
+         patch("src.wechat.media.find_recent_image_path", side_effect=["/tmp/full.jpg", ""]) as lookup:
+        assert backend.picture_present("wxid_her01", "m2") is True
+        assert backend.picture_present("wxid_her01", "m2") is False
+    assert lookup.call_args[0][0].image_allow_thumbnail is False               # (a thumbnail is not the picture)
+    with patch.object(backend, "_peek_message", return_value=({"msg_type": 1}, {})):
+        assert backend.picture_present("wxid_her01", "m2") is False
+
+
 def test_the_backend_knows_its_poll_thread_and_a_refusal_never_carries_the_chats_name(backend):
     """Review 2026-12-03 #6: ``on_poll_thread`` (PRM never drives the window from there); #11: the namesake refusal's
     words hold the chat's name: they are never handed on."""
@@ -1141,8 +1265,12 @@ class ToolBackend:
         return {"ok": True, "reason": "opened", "message": "打开过聊天记录", "steps": ["the chat opened", "closed"]}
 
     def open_chat_picture(self, chat, message_id, present, wait=None):
-        self.calls.append(("picture", chat, message_id, wait))
+        self.calls.append(("picture", chat, message_id, wait, present()))
         return {"ok": False, "reason": "not_visible", "message": "聊天里没认准这张图在哪儿", "steps": []}
+
+    def picture_present(self, chat, message_id):
+        self.asked = getattr(self, "asked", 0) + 1
+        return False
 
     def name_group(self, chat, name, dry_run=False):
         self.calls.append(("name", chat, dry_run))
@@ -1164,7 +1292,10 @@ def test_an_open_try_opens_the_newest_record_by_the_chats_name_and_prints_no_nam
     assert "step 1: the chat opened" in out and "Result: ok=True, reason=opened" in out
     assert CHAT not in out and "wxid_her01" not in out and isinstance(backend.chores, ChatChores)
     code, out = run_tool(tool, backend, open_try="wxid_her01", what="picture")
-    assert code == 1 and backend.calls[-1] == ("picture", "wxid_her01", "p1", tool.TRY_WAIT_SEC)
+    # (PC try 4: the try asked nothing and said 「did not come」 always; it asks whether the picture's file is there)
+    assert code == 1 and backend.calls[-1] == ("picture", "wxid_her01", "p1", tool.TRY_WAIT_SEC, False)
+    assert tool.TRY_WAIT_SEC >= 10 and backend.asked == 2
+    assert "closed once the picture's file is on this PC" in out
     code, out = run_tool(tool, backend, open_try="别人测试")
     assert code == 1 and "give its id" in out
 

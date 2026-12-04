@@ -76,6 +76,15 @@ reads as its (``rows_alike``: the rows WeChat makes of the members' names compar
 five groups with no name were the boss, this account and one creator, sharing two members, and sharing was too
 strict), and scrolls it back up at the end (``_leftovers``).
 
+Real PC 2026-12-04, try 4: the picture found, clicked, its viewer opened, 「the file did not come」 (the try asked
+nothing: tools/friend_admin.py now asks the backend's ``picture_present`` for 12 s at most, and the backend says what
+came and where: ``open_chat_picture``'s diagnosis); the scroll back said and not seen; a click on a session row that
+changed nothing taken for the wrong chat.  So: before every click and turn of the wheel the window must be in front and
+the screen point WeChat's (``_click_row`` / ``_wheel_at`` → ``_point_is_wechats``: ``not_in_front``), the click's point
+is in the steps; a session row's click that leaves the title as it was is ``click_no_effect``; the viewer is pictured
+once while open (VIEWER_LOOK_SEC, what it says of VIEWER_NOTICES); the scroll back is seen on fresh pictures
+(``_scroll_back_down``) or the result says it was not.
+
 Windows only; WeChat 4 only (the main window's class).  Names are never logged.
 """
 
@@ -123,6 +132,10 @@ NO_NAME_VALUES = ("未命名", "未命名群聊", "")     # what 群聊名称 ma
 # The picture viewer (2026-12-03 review #5): only a window titled so, or titled plainly 「微信」 that shows none of the words
 # of a call (a voice / video call window is never taken for it, nor closed); its real title not read on the PC yet
 VIEWER_TITLES = ("图片查看", "图片查看器", "图片和视频", "图片", "Image Viewer", "Photo Viewer")
+VIEWER_LOOK_SEC = 2.0              # the viewer is pictured this long after it opened when the file did not come yet
+# What a viewer may say instead of showing the picture (WeChat's own words; any read is said in the steps)
+VIEWER_NOTICES = ("已过期", "过期", "已被清理", "已清理", "已失效", "无法查看", "加载失败", "下载失败", "加载中",
+                  "正在加载", "原图")
 CALL_WORDS = ("接听", "挂断", "拒绝", "语音通话", "视频通话", "通话中", "邀请你", "等待对方接受", "静音", "免提")
 NAME_DIALOG_TITLES = ("修改群聊名称", "群聊名称", "修改群名称", "编辑群聊名称", "修改群名")
 NAME_CONFIRM = ("确定", "保存", "完成")
@@ -159,6 +172,8 @@ INPUT_LINE_SAMPLES = 24            # the input box's top border: an even grey ro
 INPUT_LINE_GAPS = 2                # … these many of its points may differ (a bubble's edge, the cursor)
 PICTURE_SCROLLS_MAX = 3            # open_picture: the conversation scrolled this many times at most to show it whole
 PICTURE_NOTCHES = 2                # … each time this many notches of the wheel
+BACK_CHECKS = 3                    # … then this many more turns of BACK_CHECK_NOTCHES at most to see it at its end
+BACK_CHECK_NOTCHES = 3
 PICTURE_BACK_EXTRA = 10            # … and at the end scrolled down this many notches more than up (the newest shown)
 
 
@@ -312,6 +327,20 @@ def title_match(title: str, name: str, *, is_group: Optional[bool] = None,
         if theirs is not None and theirs <= slips:
             return "other", slips
     return ("ok" if slips == 0 else "near"), slips
+
+
+def _same_picture(a, b, box: Optional[tuple] = None) -> bool:
+    """Do two pictures of the window show the same (``box``: only that part, window pixels)?  False when one is
+    missing or they differ in size."""
+    if a is None or b is None or a.size != b.size:
+        return False
+    try:
+        from PIL import ImageChops
+        if box is not None:
+            a, b = a.crop(box), b.crop(box)
+        return ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox() is None
+    except Exception:
+        return False
 
 
 def _list_middle(listed: list, edge: float) -> float:
@@ -806,6 +835,7 @@ class ChatChores(FriendManager):
             return _result(False, "unsupported", "只在 Windows 的微信上做", steps=steps)
         self._mine: set = set()
         self._viewer_seen: dict = {}
+        self._steps = steps                            # (``_click_row`` writes its click point there)
         self._scrolled = 0                             # notches the session list was scrolled down (``_scroll_list``)
         self._convo_moved, self._convo_up = False, 0   # the conversation scrolled (``_scroll_conversation``)
         try:
@@ -866,9 +896,7 @@ class ChatChores(FriendManager):
                     steps.append("at the end: the conversation NOT scrolled back down (WeChat not in front)")
                     self._unrestored.append("聊天停在往上翻过的地方，没能翻回最新的消息（微信切不到最前面）")
                 else:
-                    fx, fy = self._convo_point
-                    self._wheel_at(hwnd, fx, fy, -down)
-                    steps.append(f"at the end: the conversation scrolled back down ({down} notches)")
+                    self._scroll_back_down(hwnd, down, steps)
             except Exception:
                 steps.append("at the end: the conversation could not be scrolled back down")
                 self._unrestored.append("聊天停在往上翻过的地方，没能翻回最新的消息")
@@ -884,6 +912,42 @@ class ChatChores(FriendManager):
             except Exception:
                 steps.append("at the end: the session list could not be scrolled back")
                 self._unrestored.append("聊天列表停在往下翻过的地方，没能翻回去")
+
+    def _scroll_back_down(self, hwnd: int, down: int, steps: list) -> None:
+        """The conversation scrolled back down ``down`` notches and that seen on fresh pictures of the window (real PC
+        2026-12-04: 「scrolled back down (12 notches)」 was said and the conversation stayed up): it moved (its pane is
+        not as before), then BACK_CHECK_NOTCHES more until nothing moves (its newest messages: BACK_CHECKS times at
+        most).  The steps say what was seen; not seen to move: said in the result too (``_unrestored``)."""
+        fx, fy = self._convo_point
+        self._capture_ocr(hwnd)
+        before = getattr(self._ocr, "last_image", None)
+        self._wheel_at(hwnd, fx, fy, -down)
+        rows = self._capture_ocr(hwnd)
+        now = getattr(self._ocr, "last_image", None)
+        box = _pane_box(rows, *now.size, now) if now is not None else None
+        moved = before is not None and now is not None and not _same_picture(before, now, box)
+        newest = False
+        for _ in range(BACK_CHECKS):
+            self._wheel_at(hwnd, fx, fy, -BACK_CHECK_NOTCHES)
+            self._capture_ocr(hwnd)
+            later = getattr(self._ocr, "last_image", None)
+            if later is None or now is None:
+                break
+            if _same_picture(now, later, box):
+                newest = True
+                break
+            moved, now = True, later
+        if moved and newest:
+            steps.append(f"at the end: the conversation scrolled back down ({down} notches): verified, it moved and "
+                         "is at its newest messages")
+        elif moved:
+            steps.append(f"at the end: the conversation scrolled back down ({down} notches): it moved, its end "
+                         f"not seen after {BACK_CHECKS} more")
+            self._unrestored.append("聊天往下翻回去了，但没看到翻到最新的消息")
+        else:
+            steps.append(f"at the end: the conversation scrolled back down ({down} notches): could not verify, the "
+                         "window's picture of it did not change")
+            self._unrestored.append("聊天往下翻了，可截图上看不出有动静，可能还停在往上翻过的地方")
 
     def _front_again(self, hwnd: int, steps: list) -> bool:
         """WeChat's main window in front for the scroll back at the end: as it is, or brought there the way the chore
@@ -936,9 +1000,57 @@ class ChatChores(FriendManager):
             raise _Abort(f"the window position is unknown ({e})") from e
         x = left + int(fx * max(1, right - left))
         y = top + int(fy * max(1, bottom - top))
+        self._point_is_wechats(hwnd, x, y, "the wheel")
         if not self._send_wheel(x, y, notches):
             raise _Abort("the scroll was not delivered")
         self._sleep(0.5)
+
+    def _click_row(self, hwnd: int, row: dict, exact: bool = False) -> None:
+        """A click on ``row`` (fractions of the window ``hwnd``) as the friend manager clicks (one click at the row's
+        middle in screen pixels), here only while that very window is in front (exact, whatever ``exact`` says) AND
+        the screen point is that window's (``_point_is_wechats``: no other window covers it), the point written down in
+        the steps (window fractions, screen pixels, the row's box: numbers only).  Real PC 2026-12-04: a click on a
+        session row changed nothing on the screen."""
+        self._foreground(hwnd, True)
+        rx, ry = _centre(row)
+        try:
+            left, top, right, bottom = self._rect_of(hwnd)
+        except Exception as e:
+            raise _Abort(f"the window position is unknown ({e})") from e
+        x = left + int(rx * max(1, right - left))
+        y = top + int(ry * max(1, bottom - top))
+        self._point_is_wechats(hwnd, x, y, "the click")
+        steps = getattr(self, "_steps", None)
+        if steps is not None:
+            steps.append(f"click at ({rx:.3f},{ry:.3f}) of the window = screen ({x},{y}); the row's box "
+                         f"({float(row.get('x0', 0)):.3f},{float(row.get('y0', 0)):.3f})-"
+                         f"({float(row.get('x1', 0)):.3f},{float(row.get('y1', 0)):.3f}); the window at "
+                         f"({left},{top})-({right},{bottom})")
+        if not self._clicker(x, y):
+            raise _Abort("the click was not delivered")
+
+    def _point_is_wechats(self, hwnd: int, x: int, y: int, what: str) -> None:
+        """The screen point (x, y) shows the window ``hwnd`` (``_point_root``: the root window under it), else _Stop
+        ``not_in_front`` and nothing is clicked or turned: another window covers it, or WeChat is not in front.  When
+        it cannot be told (not Windows), as before: the foreground check alone."""
+        root = self._point_root(x, y)
+        if root is not None and root != hwnd:
+            steps = getattr(self, "_steps", None)
+            if steps is not None:
+                steps.append(f"{what} at screen ({x},{y}): another window is there, not WeChat's: nothing done")
+            raise _Stop("not_in_front", "要点的地方不是微信的窗口（微信不在最前面，或者被别的窗口挡着），什么都没点")
+
+    def _point_root(self, x: int, y: int) -> Optional[int]:
+        """The root window under the screen point (x, y) (WindowFromPoint, GetAncestor GA_ROOT); None when it cannot be
+        told."""
+        if fm.sys.platform != "win32":
+            return None
+        try:
+            import win32gui
+            under = win32gui.WindowFromPoint((int(x), int(y)))
+            return int(win32gui.GetAncestor(under, 2)) if under else None
+        except Exception:
+            return None
 
     def _send_wheel(self, x: int, y: int, notches: int) -> bool:
         """The pointer at (x, y) on the screen, then ``notches`` notches of the wheel (> 0 up).  Windows only."""
@@ -1254,13 +1366,27 @@ class ChatChores(FriendManager):
             return _result(got, "no_viewer" if not got else "chat", "点了图，没打开查看图片的窗口" if not got
                            else "打开聊天以后图就有了")
         try:
-            got = self._wait(present, wait)
-            self._step(steps, f"the file {'came' if got else 'did not come'} while the viewer was open")
+            got = self._wait(present, min(wait, VIEWER_LOOK_SEC))
+            if not got:                       # (a picture of the viewer while it is open: the try keeps it)
+                shown = self._capture_ocr(viewer)
+                notices = [w for w in VIEWER_NOTICES if any(w in _clean_text(r.get("t", "")) for r in shown)]
+                self._step(steps, f"the viewer {VIEWER_LOOK_SEC:.0f} s after it opened: {len(shown)} text row(s) read"
+                                  + (f", it says 「{'」「'.join(notices)}」" if notices else ""), shown)
+                got = self._wait(present, max(0.0, wait - VIEWER_LOOK_SEC))
+            self._step(steps, f"the file {'came' if got else 'did not come'} while the viewer was open "
+                              f"({wait:.0f} s at most)")
         finally:
             self._close_window(viewer)
             self._step(steps, "the viewer closed")
         return _result(got, "opened" if got else "not_downloaded",
                        "点开过这张图，下载下来了" if got else "点开过这张图，还是没下载下来")
+
+    def _title_kind(self, title: str) -> str:
+        """``FriendManager._title_kind``, and a viewer's title (VIEWER_TITLES: WeChat's own words, never a name) said."""
+        title = str(title or "").strip()
+        if title in VIEWER_TITLES:
+            return f"the viewer's 「{title}」"
+        return super()._title_kind(title)
 
     def _dismiss_quietly(self, hwnd: int) -> None:
         try:
@@ -1334,12 +1460,19 @@ class ChatChores(FriendManager):
             if not list_edge(rows):
                 self._step(steps, "the session list was not read after a scroll", rows)
                 raise _Stop("no_list", "往下翻以后没认出微信的聊天列表，什么都没点")
+        before_title, _ = header_title(rows)
+        before_image = getattr(self._ocr, "last_image", None)
         self._click_again(hwnd, fits[0], lambda now: [r for r in fitting(now)[1] if not fitting(now)[2]], steps,
                           "the group's row")
         self._sleep(0.4)
         rows = self._capture_ocr(hwnd)
         title, title_rows = header_title(rows)
         text, shown = split_count(title)
+        if title == before_title and not auto_name_fits(split_count(before_title)[0], members):
+            same = _same_picture(before_image, getattr(self._ocr, "last_image", None))
+            self._step(steps, "after the click the chat's title is the one before"
+                              f"{' and the window looks exactly as before' if same else ''}: the click had no effect", rows)
+            raise _Stop("click_no_effect", "点了聊天列表里那一行，微信没有反应（打开的还是原来的聊天），什么都没改")
         if shown != count or not auto_name_fits(text, members):
             self._step(steps, f"the chat opened, its title read as {_shape(title) or 'nothing'} ({shown} member(s), "
                               f"{count} expected): not the group", rows)

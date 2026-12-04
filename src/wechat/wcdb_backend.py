@@ -59,6 +59,13 @@ GROUP_OTHERS_MAX = 200           # 给群起名: more groups with no name than t
 # tried: the window chore scrolls the list a few screens at most (chat_chores SCROLL_STEPS_MAX; real PC 2026-12-04: the
 # group asked for was not on the first screen); the new groups the feature names are at its top
 NAME_PLACE_MAX = 60
+WRITTEN_SCAN = 60000             # 窗口里点开图's diagnosis: files of WeChat's account folders looked at, at most
+
+
+def _files_said(files: list) -> str:
+    """A picture message's files for the log (``_picture_files``): kind, size, when written; or 「none」."""
+    return ", ".join(f"{kind} {size} B at {time.strftime('%m-%d %H:%M:%S', time.localtime(at))}"
+                     for kind, size, at in files) or "none"
 # an appmsg's kind (special.type) -> a peeked line's kind; a file (6) and a 聊天记录 (19) are told apart before this
 PEEK_APPMSG_KINDS = {"4": "link", "5": "link"}
 MAX_CONSECUTIVE_ERRORS = 5   # trigger reinit after this many consecutive failures
@@ -2916,8 +2923,92 @@ class WcdbBackend(AbstractWeChatBackend):
         except Exception:
             logger.warning("窗口里点开图: the picture of %s… could not be looked up", chat[:8], exc_info=True)
             return {"ok": False, "reason": "error", "message": ""}
-        return chores.open_picture(name, present, lambda: self.chat_image(chat, wanted), **self._chore_others(chat),
-                                   **({"wait": wait} if wait is not None else {}))
+        before, started = self._picture_files(chat, wanted, found[0]), time.time()
+        out = chores.open_picture(name, present, lambda: self.chat_image(chat, wanted), **self._chore_others(chat),
+                                  **({"wait": wait} if wait is not None else {}))
+        if isinstance(out, dict) and out.get("reason") in ("not_downloaded", "no_viewer"):
+            try:                                   # (real PC 2026-12-04: did it come late, come elsewhere, or not?)
+                after = self._picture_files(chat, wanted, found[0])
+                lines = [f"diagnosis: the message's own files before: {_files_said(before)}; after: "
+                         f"{_files_said(after)}",
+                         f"diagnosis: files written under WeChat's account folder since the window was touched: "
+                         f"{self._written_since(chat, started)}"]
+                out = {**out, "steps": [*(out.get("steps") or []), *lines]}
+                logger.info("窗口里点开图: the picture of %s… did not come: %s", chat[:8], " | ".join(lines))
+            except Exception:
+                logger.warning("窗口里点开图: the picture's files could not be looked at", exc_info=True)
+        return out
+
+    def picture_present(self, chat: str, message_id: str) -> bool:
+        """Is the picture message ``message_id``'s own full picture (not its thumbnail) on this PC now (as the relay
+        looks for it: attachments ``resolve``)?  For tools/friend_admin.py --open-try (real PC 2026-12-04: the try
+        asked nothing and always said 「not downloaded」).  Quiet; never raises."""
+        from ..relay.attachments import picture_lookup
+        from .media import find_recent_image_path, quietly
+
+        try:
+            found = self._peek_message(str(chat or ""), str(message_id or ""))
+            if found is None or int(found[0].get("msg_type") or 0) != 3:
+                return False
+            with quietly():
+                return bool(find_recent_image_path(picture_lookup(self._config), [found[0]]))
+        except Exception:
+            return False
+
+    def _picture_files(self, chat: str, wanted: str, message: dict) -> list:
+        """The files of this picture message in the chat's attach folders (named by the message: ``media_names`` /
+        ``media_hint``), as ``(kind, size, mtime)``: kind 「_h」 (HD), 「plain」, 「_t」 (thumbnail).  Nothing of a
+        name or a path."""
+        from .media import _stem_and_rank, _walk_pictures
+
+        names = [str(n).lower() for n in message.get("media_names") or [] if n]
+        hint = re.sub(r"[^0-9a-zA-Z]", "", str(message.get("media_hint") or "")).lower()
+        if not names and not hint:
+            return []
+        out = []
+        for folder in self._peek_attach_folders(chat):
+            for picture in _walk_pictures(folder, target_ts=int(message.get("timestamp") or time.time()),
+                                          lookback_sec=0, hint=hint, budget=[20000], names=names):
+                _, rank = _stem_and_rank(picture.path.name)
+                try:
+                    size = picture.path.stat().st_size
+                except OSError:
+                    size = -1
+                out.append((("_h", "plain", "_t")[rank], size, picture.mtime))
+        return sorted(out)
+
+    def _written_since(self, chat: str, since: float) -> str:
+        """How many files below WeChat's account folders were written since ``since`` (a second before it), by where
+        (this chat's attach folder, another chat's, elsewhere) and by kind (「_h」 / 「_t」 / 「plain」 .dat, other
+        suffix): counts only.  At most WRITTEN_SCAN files are looked at."""
+        digest = hashlib.md5(chat.encode("utf-8")).hexdigest()
+        counts: dict = {}
+        looked = 0
+        for root in {str(r.parent.parent): r.parent.parent for r in self._peek_attach_roots()}.values():
+            for dirpath, dirnames, filenames in os.walk(root):
+                for filename in filenames:
+                    looked += 1
+                    if looked > WRITTEN_SCAN:
+                        break
+                    path = os.path.join(dirpath, filename)
+                    try:
+                        if os.path.getmtime(path) < since - 1:
+                            continue
+                    except OSError:
+                        continue
+                    low = path.lower().replace("\\", "/")
+                    where = ("this chat's attach" if f"/attach/{digest}/" in low else
+                             "another chat's attach" if "/msg/attach/" in low else
+                             "the cache" if "/cache/" in low else "elsewhere")
+                    stem, ext = os.path.splitext(filename.lower())
+                    kind = (("_h" if stem.endswith("_h") else "_t" if stem.endswith("_t") else "plain") + " .dat"
+                            if ext == ".dat" else ext or "(no suffix)")
+                    counts[(where, kind)] = counts.get((where, kind), 0) + 1
+                if looked > WRITTEN_SCAN:
+                    break
+        said = ", ".join(f"{n} {kind} in {where}" for (where, kind), n in sorted(counts.items())) or "none"
+        return said + (f" (only the first {WRITTEN_SCAN} files looked at)" if looked > WRITTEN_SCAN else "")
+
 
     def name_group(self, chat: str, name: str, *, dry_run: bool = False) -> dict:
         """PRM_GROUP_AUTO_NAME: a group nobody named (WeChat's database gives it no name, read now) named ``name`` in

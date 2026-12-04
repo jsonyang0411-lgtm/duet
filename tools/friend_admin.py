@@ -151,7 +151,7 @@ def main() -> None:
 
 
 PICTURES_KEPT = 5                 # --group-try keeps the pictures of this many runs (data/group-try/<time>/)
-TRY_WAIT_SEC = 3.0                # --open-try: the viewer stays open this long
+TRY_WAIT_SEC = 12.0               # --open-try: the viewer stays open this long at most (closed once the file is there)
 TRY_GROUP_NAME = "试一下起名"     # --name-try: the name checked (never typed)
 FIRST_SCREEN_ROWS = 8             # --name-try list: the session list's first screen shows about this many chats
 SCROLL_REACH = 2                  # … and the try's scrolls reach about this many screens more (chat_chores, a guess)
@@ -230,12 +230,19 @@ def _open_try(backend, chat: str, what: str, out) -> dict | None:
         out(f"FAIL no {'forwarded 聊天记录' if what == 'record' else 'picture'} among the chat's latest 60 lines")
         return None
     target = lines[-1]
+    message_id = str(target.get("id") or "")
+    asks = what == "picture" and callable(getattr(backend, "picture_present", None))
+    if asks and backend.picture_present(chat, message_id):
+        out("NOTE the picture's own file is on this PC already: the try opens nothing then")
     out(f"Trying to open the newest {'聊天记录' if what == 'record' else 'picture'} of the "
         f"{'group' if chat.endswith('@chatroom') else 'private chat'} "
-        f"({time.strftime('%m-%d %H:%M', time.localtime(target.get('at') or 0))}); it is closed after "
-        f"{TRY_WAIT_SEC:.0f} s, nothing is typed into the chat...")
+        f"({time.strftime('%m-%d %H:%M', time.localtime(target.get('at') or 0))}); "
+        + (f"the viewer is closed once the picture's file is on this PC, after {TRY_WAIT_SEC:.0f} s at most"
+           if asks else f"it is closed after {TRY_WAIT_SEC:.0f} s (whether the files came is not looked at)")
+        + ", nothing is typed into the chat...")
     opener = backend.open_record_pictures if what == "record" else backend.open_chat_picture
-    return opener(chat, str(target.get("id") or ""), lambda: False, wait=TRY_WAIT_SEC)
+    present = (lambda: backend.picture_present(chat, message_id)) if asks else (lambda: False)
+    return opener(chat, message_id, present, wait=TRY_WAIT_SEC)
 
 
 def _name_try(backend, which: str, out) -> dict | None:

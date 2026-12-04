@@ -320,3 +320,5 @@ def test_a_day_the_window_did_not_find_the_groups_row_is_no_try(clock, tmp_path)
         assert r.admin_lines() == [NONAME_LINE.format(after=AFTER_ON)]      # (the admin's line, once, as before)
     finally:
         r.stop()
+    # (PC try 4: a click with no effect, a point another window covered: nothing changed either)
+    assert {"click_no_effect", "not_in_front"} <= set(gan.NOT_A_TRY)
