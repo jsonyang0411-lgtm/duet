@@ -472,15 +472,30 @@ def _member_read(text: str, keys: set) -> str:
     return ""
 
 
-def _members_read(text: str, keys: set) -> set:
-    """The members a row of the info panel reads as: the whole row one member (``_member_read``), or, the names under
-    the pictures being one line to OCR when it joins them (real PC 2026-12-05: 「名字 名字 ACE 添加」, one of two names
-    counted), each word of it that is a member by the same rule."""
+def _members_read(text: str, keys: set, joined: bool = False) -> set:
+    """The members a row of the info panel reads as: the whole row one member (``_member_read``); ``joined`` (a row
+    above 群聊名称, where the names stand under the pictures): every member whose name stands in it.  Real PC
+    2026-12-05, twice: OCR reads those names as ONE line (「名字 名字 ACE 添加」) and gives a Chinese line with a space
+    after every character, so nothing in the text says where one name ends; the one member counted both times was
+    this account's own name, read under 我在本群的昵称.  A name of two characters at least, whole; or cut off with
+    「…」 (the panel cuts long names): the three characters or more before the mark the beginning of one member only."""
     whole = _member_read(text, keys)
-    if whole:
-        return {whole}
-    words = unicodedata.normalize("NFKC", str(text or "")).split()
-    return {m for m in (_member_read(w, keys) for w in words) if m} if len(words) > 1 else set()
+    if whole or not joined:
+        return {whole} if whole else set()
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    row = _name_key(raw)
+    found = {k for k in keys if len(k) >= 2 and k in row}
+    marks = sorted(CUT_MARKS, key=len, reverse=True)
+    pieces = re.split("|".join(re.escape(m) for m in marks), raw)[:-1]
+    for piece in pieces:                                   # (what stands before each 「…」)
+        said = _name_key(piece)
+        for size in range(min(len(said), max((len(k) for k in keys), default=0)), 2, -1):
+            starts = [k for k in keys if k.startswith(said[-size:]) and k != said[-size:]]
+            if starts:
+                if len(starts) == 1:
+                    found.add(starts[0])
+                break
+    return found
 
 
 def no_name_hint(text: str) -> bool:
@@ -1787,7 +1802,7 @@ class ChatChores(FriendManager):
         if label is not None:
             for r in rows:
                 if float(r.get("x0", 0.0)) >= float(label["x0"]) - 0.05:
-                    read |= _members_read(r.get("t"), keys)
+                    read |= _members_read(r.get("t"), keys, joined=float(r.get("y1", 0.0)) <= float(label["y0"]))
         need = min(PANEL_MEMBERS_MIN, len(keys))
         panel = [r for r in rows if label is not None and float(r.get("x0", 0.0)) >= float(label["x0"]) - 0.05]
         self._step(steps, f"the panel: 群聊名称 {'read' if label is not None else 'NOT read'}"

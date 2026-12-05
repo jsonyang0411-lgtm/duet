@@ -1014,32 +1014,42 @@ class NameGroupTests(ChoresTestCase):
         self.assertIn("群聊名称's value: 中中中中、中中中中 at (0.850,0.455) (under the label)", steps)
 
     def test_the_panel_of_the_real_pc_reads_joined_names_and_the_hint_for_no_name(self):
-        """Real PC 2026-12-05 (the first try that reached the panel): the names under the pictures were one line to
-        OCR (one of two counted: no_panel), and under 群聊名称 stood WeChat's grey hint, no name."""
-        keys = {"小美测试", "老板测试"}
-        assert chat_chores._members_read("老板测试 小美测试 ACE 添加", keys) == keys
-        assert chat_chores._members_read("老板测试", keys) == {"老板测试"}
-        assert chat_chores._members_read("别人测试 路人测试 添加", keys) == set()
-        assert chat_chores._members_read("老板测试小美测试", keys) == set()            # (no space: not two names)
-        assert chat_chores.no_name_hint("修改后，将在群内通知其他成员")
+        """Real PC 2026-12-05 (the first tries that reached the panel, twice ``no_panel`` with 1 of 2 names): the names
+        under the pictures are one line to OCR, a space after every Chinese character (Windows gives a line so), and
+        the one member counted was this account's own name under 我在本群的昵称; under 群聊名称 stood WeChat's grey
+        hint, no name."""
+        keys = {"小美测试", "老板测试", "商务号测试"}
+        read = chat_chores._members_read
+        assert read("老 板 测 试 小 美 测 试 商 务 号 测 试 添 加", keys, joined=True) == keys
+        assert read("老 板 测 试 小 美 测 试 商 务 号 测 试 添 加", keys) == set()        # (not above the label: whole rows)
+        assert read("老 板 测 试", keys) == {"老板测试"} == read("老 板 测 试", keys, joined=True)
+        assert read("别 人 测 试 路 人 测 试 添 加", keys, joined=True) == set()
+        assert read("老 板 测 试 小 美 测 … 添 加", keys, joined=True) == {"老板测试", "小美测试"}     # (a name cut off)
+        assert read("老 板 测 试 小 美 … 添 加", keys, joined=True) == {"老板测试"}       # (two characters before it: not enough)
+        assert read("小 美 测 … 添 加", {"小美测试", "小美测验"}, joined=True) == set()   # (two begin so)
+        assert read("A 添 加", {"a", "老板测试"}, joined=True) == set()                   # (one character: never by a part)
+        assert chat_chores.no_name_hint("修 改 后 ， 将 在 群 内 通 知 其 他 成 员")
         assert chat_chores.no_name_hint("修改后,将在群内通知其他成页")                  # (one character slipped)
         for name in ("测试帽子&小美测试", "老板测试、小美测试", "群内通知", "", "修改"):
             assert not chat_chores.no_name_hint(name), name
-        joined = row("老板测试 b小美测试 ACE 添加", 0.75, 0.15, 0.95, 0.18)
-        hint = row("修改后，将在群内通知其他成员", 0.75, 0.44, 0.95, 0.47)
-        result = self.name(self.flow(panel=[*OPENED, joined, LABEL, hint]), dry_run=True)
+        grid = row("老 板 测 试 小 美 测 试 商 务 号 测 试 添 加", 0.75, 0.15, 0.95, 0.18)
+        hint = row("修 改 后 ， 将 在 群 内 通 知 其 他 成 员", 0.75, 0.44, 0.95, 0.47)
+        mine = [row("我 在 本 群 的 昵 称", 0.75, 0.60, 0.85, 0.63), row("商 务 号 测 试", 0.75, 0.64, 0.85, 0.67)]
+        result = self.name(self.flow(panel=[*OPENED, grid, LABEL, hint, *mine]), dry_run=True)
         self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
-        self.assertIn("2 of the group's members' names read in it (2 needed)", " ".join(result["steps"]))
+        self.assertIn("3 of the group's members' names read in it (2 needed)", " ".join(result["steps"]))
         self.setUp()
-        named = row("测试帽子&小美测试", 0.75, 0.44, 0.95, 0.47)                        # (a name stands there: not renamed)
-        result = self.name(self.flow(panel=[*OPENED, joined, LABEL, named]))
+        named = row("测 试 帽 子 & 小 美 测 试", 0.75, 0.44, 0.95, 0.47)                # (a name stands there: not renamed)
+        result = self.name(self.flow(panel=[*OPENED, grid, LABEL, named, *mine]))
         self.assertEqual(result["reason"], "has_name")
         self.setUp()
-        one = row("老板测试 路人 ACE 添加", 0.75, 0.15, 0.95, 0.18)                    # (one name only: says what stood there)
-        result = self.name(self.flow(panel=[*OPENED, one, LABEL, hint]))
+        other = row("别 人 测 试 路 人 测 试 添 加", 0.75, 0.15, 0.95, 0.18)            # (another group's panel: our own name only)
+        result = self.name(self.flow(panel=[*OPENED, other, LABEL, hint, *mine]))
         self.assertEqual(result["reason"], "no_panel")
-        self.assertIn("the panel above 群聊名称 read as: ", " ".join(result["steps"]))
-        self.assertNotIn("老板测试", " ".join(result["steps"]))
+        steps = " ".join(result["steps"])
+        self.assertIn("1 of the group's members' names read in it (2 needed)", steps)
+        self.assertIn("the panel above 群聊名称 read as: ", steps)
+        self.assertNotIn("别人", steps.replace(" ", ""))
 
     def test_a_panel_without_its_label_or_the_groups_members_is_not_used(self):
         result = self.name(self.flow(panel=[*OPENED, row("老板测试", 0.75, 0.15, 0.82, 0.18)]))
