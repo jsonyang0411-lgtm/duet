@@ -2019,6 +2019,47 @@ def mac_executes(b, packet_id, outcome=platforms.VERIFIED, **created):
     raise AssertionError("no execution job")
 
 
+def test_an_order_with_more_than_eight_held_hats_is_still_confirmed_in_wechat(clock, tmp_path):
+    """Real case 2026-12-05 (details made up): two shop-page screenshots, ten hats, every one held: the notice said
+    「微信里不能执行：请到控制台对过图」 because it numbered eight held hats at most.  Nine held on two held hats' sheets
+    are numbered (which sheet, which row) and 「对过图 全部」 quoting the notice confirms them all."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        assert wr.HATS_MAX >= 16
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        items = [{**i, "held": True} for i in nine_hats()]
+        nine = [i["code"] for i in items]
+        answer = prepared(job, draft_block=preview_block("blocked", codes=nine), items=items)
+        sheets = []
+        for part in (1, 2):
+            name = f"对图单-{job['id']}-扣着的{'' if part == 1 else f'-{part}'}.jpg"
+            body = f"\xff\xd8 held sheet {part} of job {job['id']}".encode()
+            sent = b.relay.operator_file(job["id"], name, io.BytesIO(body).read, len(body))
+            sheets.append({"name": name, "why": "扣着的那几顶", "sha256": sent["sha256"]})
+        marks = [{"code": c, "sheet": "held", "row": n % 6 + 1, "part": n // 6 + 1, "no_photo": False, "why": "模型比图挑的"}
+                 for n, c in enumerate(nine)]
+        answer["draft"].update(photo_held=nine, needs_attention=True, operator_files=sheets, photo_hats=marks)
+        answer["sold"] = {STYLE_1: 3, STYLE_2: 3, STYLE_3: 3}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        number = b.prm.store.task(task["id"])["packet_id"]
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{number} 草稿")]
+        assert "控制台" not in notice, notice
+        assert f"要你看一眼的 9 顶（对上了才能建单）：第 1 顶 {nine[0]}" in notice
+        assert f"第 9 顶 {nine[8]} 蓝色（「扣着的」第 2 张第 3 行）" in notice
+        assert notice.splitlines()[-1].startswith("看过下面的对图单，对上了就引用这条回「对过图 1 2 3 4」（都对上了回「对过图 全部」）")
+        assert len(notice) <= wr.NOTICE_CHARS
+        assert len(json.loads(b.prm.store.wechat_review(number)["hats"])) == 9
+        matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "对过图 全部", notice))
+        assert matched and reply.startswith(f"#{number} 已确认第 1 顶 {nine[0]}"), reply
+        assert f"第 9 顶 {nine[8]}" in reply
+    finally:
+        stop(b)
+
+
 def test_a_nine_hat_orders_notice_is_a_few_short_lines_its_held_hats_numbered_and_执行_runs_it(clock, tmp_path):
     """The real case of 2026-11-28 (details made up): a 9-hat order's notice ran to ~45 lines, the send limit cut it,
     and 「执行」 was refused (「通知里没列全」).  Now: 「#N 草稿」 first, the order in one line, the hats by style (the

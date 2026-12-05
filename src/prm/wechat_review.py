@@ -226,7 +226,8 @@ RECALL_WORDS = "撤回了一条消息"   # ... a recall's note in a draft's 要�
 # by an answer quoting it, 「对过图 1」 (``_photo_parts``, ``_on_photo``)
 SAMPLE_TOOL = "jst.sample_order"
 NAMED_TOOL = "xhs.direct_plan"          # (its 口令 of named styles, 2026-12-03: checked by photo as a sample order is)
-HATS_MAX = 8                # held hats a notification numbers at most (more: the console's 「对过图了」 only)
+# (2026-12-05, the shop's user about a 10-hat order all held: 「为什么一定要去控制台审核？我微信不能审核吗？」: it was 8)
+HATS_MAX = 16               # held hats a notification numbers at most (more: the console's 「对过图了」 only)
 HAT_WHY_CHARS = 30          # ... each one's reason cut to this many characters
 HATS_ROOM = 120             # ... and only while this much of NOTICE_CHARS is left for the platform lines
 PHOTO_ALL = "全部"
