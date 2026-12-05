@@ -447,8 +447,31 @@ HOW_WORDS[HUOPAN_NAME_HOW] = HUOPAN_NAME_HOW
 # before a task is prepared, PRM's sender thread opens its pictures not on this PC in the window (``_open_lost``), one
 # each round (PictureOpening's GAP_SEC between two), the preparation waiting for them OPEN_HOLD_SEC at most
 OPEN_HOLD_SEC = 120
+# Look again by name (2026-12-05; two first pictures of a burst on the PC, 2026-12-04, told 「没到这台电脑上」 and never
+# looked for again, though one was on the PC 17 minutes later): a picture of the task's lines that did not reach this PC
+# and whose message names its file (``_openable``) is looked for again by that name only (media ``find_named_image_path``:
+# a file look-up, never the window, never another picture by its time), on PRM's sender thread outside every lock:
+# - right before each preparation of the task (``_look_again``, at most once in LOOK_DUE_GAP while it is held for the
+#   window's openings): one found goes in under its own number (``pics``), no notice of its own;
+# - every LOOK_EVERY while the task waits for the admin over her pictures (the ``pictures`` / ``picture_lost`` gap), a
+#   picture he has not answered for: one found goes in under its own number and the task prepares again by itself, as
+#   for an account known from elsewhere (``_wake_accounts``): its result is the one notice (``_tell_once``: nothing when
+#   nothing changed).
+# Bounded: LOOK_MAX looks a round in all, a picture LOOK_SEC after its message at most, none once the task is over (a
+# task waiting that long ends, END_SEC).  The admin's line for such a picture says the true thing (LOOK_WHY: WeChat
+# fetches a picture once the chat shows it; scrolling to it is enough, the bot finds it by itself; 「任务 T 好了」 still
+# works).  A step that scrolls the chat to a picture above the part shown would go before these looks; not built (mouse
+# input from the bot's process has not taken effect on the PC, a keyboard way is unproven).
+LOOK_EVERY = WAKE_SEC
+LOOK_DUE_GAP = 20
+LOOK_MAX = 8
+LOOK_SEC = 48 * 3600
+LOOK_GAPS = ("pictures", "picture_lost")
+LOOK_WHY = "没到这台电脑上：在电脑微信里把聊天翻到这张图（露出来就行，不用点开），机器人会自己再找它"
+LOOK_POINT = "在这台电脑的微信里把聊天翻到那几张图（露出来就行，不用点开），机器人会自己再找到它们"
 AGAIN_WHY["courier"] = "你刚改了快递"
 AGAIN_WHY["ours"] = "我们刚回了她的图"                           # (a quote of ours on her picture, 2026-12-03)
+AGAIN_WHY["found"] = "没到电脑上的图到了，在重新认图"             # (look again by name, 2026-12-05)
 
 
 def mode_of(config) -> str:
@@ -673,6 +696,10 @@ class Tasks:
         self._opened: set = set()
         self._tried: set = set()
         self._hold: dict = {}
+        # (look again by name, 2026-12-05: the last round over the tasks waiting for the admin, LOOK_EVERY; a task due to
+        # be prepared and when its pictures were looked for, LOOK_DUE_GAP; this run's only: a restart looks again)
+        self._looked = 0.0
+        self._due_looked: dict = {}
         if service.store.meta_value(STATE) and not self.on:
             service.store.set_meta_value(STATE, "")     # (switched off: what an earlier run kept goes)
         if service.store.meta_value(PICS_STATE) and not self.on:
@@ -1119,6 +1146,7 @@ class Tasks:
             return
         self._last = now
         try:
+            self._look_again(now)                      # (a picture not here looked for again by its name, 2026-12-05)
             self._open_lost(now)                       # (PRM_OPEN_PICTURES: the pictures not here, opened first, 12-04)
             with self._lock:
                 state = self._load()
@@ -1142,6 +1170,124 @@ class Tasks:
         except Exception:
             logger.exception("PRM: 「做事」: the round failed; again in %d s", ROUND_SEC)
         self.words.sweep(now)                          # (PRM_TASK_WORDS: an understanding nobody answered; never raises)
+
+    # ── look again by name (2026-12-05, LOOK_WHY's comment) ───────────────
+
+    def _look_again(self, now: float) -> None:
+        """The pictures not on this PC of the task due to be prepared next (at most once in LOOK_DUE_GAP), and every
+        LOOK_EVERY those of the tasks waiting for the admin over her pictures (``_lookable``), looked for by the names
+        their messages give their files (``_here``: a file look-up, never the window), LOOK_MAX looks a round, here on
+        PRM's sender thread outside every lock.  One found is fetched as 「任务 T 好了」 fetches it and written on its line
+        (``_found``).  Never raises."""
+        store = self._service.store
+        try:
+            looks = []
+            due = self._next_due(now)
+            if due is not None and now - self._due_looked.get(due["id"], -LOOK_DUE_GAP - 1.0) >= LOOK_DUE_GAP:
+                self._due_looked = {k: v for k, v in self._due_looked.items() if now - v < LOOK_DUE_GAP}
+                self._due_looked[due["id"]] = now
+                looks.append((due, False))
+            if now - self._looked >= LOOK_EVERY:
+                self._looked = now
+                looks += [(t, True) for t in store.tasks(("waiting_admin",), kind="sample_order", limit=50)
+                          if any(isinstance(g, dict) and g.get("name") in LOOK_GAPS for g in t.get("gaps") or [])]
+            left, seen = LOOK_MAX, set()
+            for task, waiting in looks:
+                if left <= 0 or task["id"] in seen:
+                    continue
+                seen.add(task["id"])
+                found = set()
+                for x in self._lookable(task, now, waiting):
+                    if left <= 0:
+                        break
+                    left -= 1
+                    if self._here(x["msg"]):
+                        found.add(int(x.get("n") or 0))
+                if found:
+                    self._found(task, found, now, waiting)
+        except Exception:
+            logger.exception("PRM: 「做事」: looking again for the pictures not on this PC failed; again later")
+
+    def _next_due(self, now: float) -> Optional[dict]:
+        """The task ``_queue_prepare`` would prepare now (none while paused or while a preparation is in flight)."""
+        with self._lock:
+            state = self._load()
+            if now < float(state.get("pause") or 0) or state.get("prep") is not None:
+                return None
+            due = sorted((t, int(k)) for k, t in state["due"].items() if t <= now)
+        for _, task_id in due:
+            task = self._service.store.task(task_id)
+            if (task is not None and task["kind"] in PREPARED
+                    and task["state"] in ("open", "preparing", "waiting_admin", "waiting_creator", "ready")):
+                return task
+        return None
+
+    def _lookable(self, task: dict, now: float, waiting: bool = False) -> list:
+        """The task's lines whose picture is looked for again by its name: not on this PC and named (``_openable``), given
+        to its preparations (``window_from``), written less than LOOK_SEC ago; ``waiting`` (the task waits for the
+        admin): not one whose pictures he answered for already (a code, a candidate, 「去掉」)."""
+        given: set = set()
+        if waiting:
+            answered = (task.get("fields") or {}).get("answered") or {}
+            for key in ("codes", "styles"):
+                given |= {str(k) for k in (answered.get(key) if isinstance(answered.get(key), dict) else {})}
+            given |= {str(k) for k in (answered.get("drop") if isinstance(answered.get("drop"), list) else [])}
+        return [x for x in task.get("lines") or [] if self._openable(x)
+                and float(x.get("at") or 0) >= float(task.get("window_from") or 0)
+                and now - float(x.get("at") or 0) < LOOK_SEC
+                and not (given and x.get("pics") and all(str(p) in given for p in x["pics"]))]
+
+    def _watched(self, task: dict) -> set:
+        """The numbers of the task's pictures the bot looks for again by itself while it waits for the admin (LOOK_WHY)."""
+        try:
+            return {p for x in self._lookable(task, self._clock(), True) for p in x.get("pics") or []}
+        except Exception:
+            return set()
+
+    def _here(self, msg: dict) -> bool:
+        """Is the full picture this kept message names on this PC now (media ``find_named_image_path``: by its name
+        only, never its thumbnail, never another picture by its time; quietly)?"""
+        from ..relay.attachments import picture_lookup
+        from ..wechat import media
+        try:
+            with media.quietly():
+                return bool(media.find_named_image_path(picture_lookup(getattr(self._service, "_config", None)), msg))
+        except Exception:
+            logger.warning("PRM: 「做事」: a picture could not be looked for by its name", exc_info=True)
+            return False
+
+    def _found(self, task: dict, found: set, now: float, waiting: bool) -> None:
+        """The pictures of these lines (``found``) are on this PC now: fetched as 「任务 T 好了」 fetches them (outside
+        ``_lock``: copied, their words read) and written on their lines under it (``_apply_fetched``: their numbers
+        stay).  A task waiting for the admin (``waiting``) then prepares again by itself (``_wake_accounts``' way: its
+        preparation's result is the one notice, said only when it changed); one due to be prepared is just given them."""
+        store = self._service.store
+        fetched = self._fetch_again(task, now, only=found)
+        if not fetched:
+            return
+        again = False
+        with self._lock:
+            fresh = store.task(task["id"])
+            if fresh is None or fresh["state"] not in LIVE or fresh["state"] == "executing":
+                return
+            lines = fresh["lines"]
+            self._apply_fetched(lines, fetched)
+            again = waiting and fresh["state"] == "waiting_admin"
+            if again:
+                state = self._load()
+                fields = self._again_fields(fresh, fresh.get("fields") or {}, "found", now)
+                self._cancel_prep(state, fresh["id"], now)
+                store.update_task(fresh["id"], now, lines=lines, state="open",
+                                  fields={**fields, "gen": int(fields.get("gen") or 0) + 1})
+                self._set_due(state, fresh["id"], now)
+                self._save()
+            else:
+                store.update_task(fresh["id"], now, lines=lines)
+        if again:
+            store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "found": len(fetched)},
+                            actor="system", now=now)
+        logger.info("PRM: 「做事」: task %d: %d picture(s) not on this PC are here now (looked for by name)%s", task["id"],
+                    len(fetched), "; prepared again" if again else "")
 
     @staticmethod
     def _openable(x: dict) -> bool:
@@ -3200,9 +3346,12 @@ class Tasks:
             points = self._hat_lines(task)             # (the hats it is sure of: code, colour, how; 2026-11-27)
             marked = []                                # (pictures whose candidates have letters: (no, first letter))
             huopan = []                                # (our 货盘 screenshots: the numbers they show, 2026-12-03)
+            watched = self._watched(task)              # (not on this PC, looked for again by itself: LOOK_WHY)
             for u in unresolved:
                 top = [t for t in u.get("top") or [] if isinstance(t, dict)][:3]
                 why = " ".join(str(u.get("why") or "").split())[:60]
+                if u.get("lost") and not top and u.get("no") in watched:
+                    why = LOOK_WHY
                 letters = [str(t.get("mark") or "") for t in top]
                 shown = [h for h in u.get("huopan") or []
                          if isinstance(h, dict) and re.fullmatch(r"\d{2}", str(h.get("no")))]
@@ -3251,7 +3400,7 @@ class Tasks:
             if kept:
                 return kept
             return _lines(f"{trial}任务 {n} {name}发的 {fields.get('lost') or 1} 张图没到电脑上，认不了款",
-                          [self._asked_point(task)],
+                          [self._asked_point(task), LOOK_POINT if self._watched(task) else ""],
                           [f"回「任务 {n} 好了」：你在电脑微信里点开过那几张图了，我再认一次", stop])
         if gap == "items":
             return _lines(f"{trial}任务 {n} {name}要寄样，我不知道寄哪几款", [

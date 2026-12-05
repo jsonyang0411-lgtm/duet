@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,36 @@ MAX_FILE_BYTES = 2 * 1024 ** 3       # larger ones are not sent to the Mac (WeCh
                                      # downloads files up to 1 GB without a click)
 MAX_PICTURE_BYTES = 50 * 1024 * 1024
 KINDS = {"image": "图片", "file": "文件"}
+
+# Look again by name (2026-12-05; two pictures on the PC, 2026-12-04, each the first of a burst, called 「没到这台电脑上」).
+# WeChat 4.1 writes a picture's thumbnail (<name>_t.dat) first and its plain file (<name>.dat, the one taken) when the
+# picture is fetched: case 1, the plain file landed in the very second the bot looked and found only the thumbnail; case
+# 2, the plain files of a burst came the moment the chat came on screen for the bot's screenshot (WeChat fetches what the
+# chat pane shows; the first picture, above the part shown, stayed a thumbnail until a person scrolled to it).  So a
+# picture message handled as it comes (it carries ``_capture_media_screenshot``: never one read late, never one of ours)
+# whose message names its file (``media_names``) and whose plain file is not there at the first look:
+# - is looked for again by that name only (media ``find_named_image_path``: never another picture by its time) every
+#   NAMED_WAIT_EVERY for NAMED_WAIT_SEC before it is called missing (the window opening of PRM_OPEN_PICTURES then skips
+#   its own first wait: ``present.waited``);
+# - after the chat-screenshot fallback (the chat is on screen now) once at once and again every NAMED_WAIT_EVERY for
+#   NAMED_WAIT_SEC: the real picture goes instead of the screenshot, which is deleted (it is the whole chat pane, never
+#   her picture: the task stage counts it as a picture not on this PC, the drafting model would see other people's
+#   lines on it);
+# - a chat whose wait after its screenshot found nothing within SHOWN_QUIET_SEC (shown and still not fetched: above the
+#   part of the chat shown, or WeChat not fetching) gets no wait before its next picture's screenshot and one look after
+#   it: a burst never waits NAMED_WAIT_SEC twice per picture.
+# Where this runs: the thread that hands the message on (the backend's callback pool for a private chat, the WCDB poll
+# thread for a watched group's line, the relay's queueing of a cc task), outside every lock (the window lock is let go
+# when the screenshot returns).  What it adds: nothing when the picture is there at the first look; at most NAMED_WAIT_SEC
+# (6 looks) before and NAMED_WAIT_SEC (7 looks) after the screenshot for a named picture still missing, about 6 s once a
+# minute per chat in a burst that stays missing, each look a walk of that chat's attach folder for the month.
+NAMED_WAIT_SEC = 3.0
+NAMED_WAIT_EVERY = 0.5
+SHOWN_QUIET_SEC = 60.0
+_sleep = time.sleep                  # (seams for tests)
+_monotonic = time.monotonic
+_SHOWN_MISSED: dict = {}             # chat id -> when (``_monotonic``) a wait after its screenshot found nothing
+_MISSED_LOCK = threading.Lock()
 
 
 @dataclass
@@ -79,6 +110,15 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
         if path:
             logger.info("Relay picture %d: the picture file of the message (%s)", number, Path(path).name)
             return path, f"图片-{number}{Path(path).suffix.lower() or '.jpg'}", ""
+        capture = held.msg.get("_capture_media_screenshot")
+        # (look again by name, 2026-12-05: a named picture handled as it comes; see NAMED_WAIT_SEC)
+        live = callable(capture) and bool(held.msg.get("media_names"))
+        if live:
+            path = _wait_named(config, held.msg)
+            if path:
+                logger.info("Relay picture %d: the picture file of the message came after the first look (%s)", number,
+                            Path(path).name)
+                return path, f"图片-{number}{Path(path).suffix.lower() or '.jpg'}", ""
         opener = held.msg.get("_open_picture")
         if callable(opener):
             # 窗口里点开没下载的图 (PRM_OPEN_PICTURES, src/prm/open_pictures.py): PRM put this on a picture of a chat it
@@ -90,6 +130,8 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
             def present() -> bool:                    # (asked once a second while the window waits: quietly)
                 with quietly():
                     return bool(find_recent_image_path(lookup, [held.msg]))
+            if live:                                  # (waited for above: the opening skips its own first wait)
+                present.waited = True                 # type: ignore[attr-defined]
             try:
                 if opener(present):
                     path = find_recent_image_path(lookup, [held.msg])
@@ -103,13 +145,25 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
         logger.warning("Relay picture %d: no picture file found for the message (chat %s, base %s); "
                        "see the 'Picture' lines above for why", number, held.msg.get("chat_id", "?"),
                        held.msg.get("media_base_dir") or getattr(config, "wechat_data_dir", "") or "(none)")
-        capture = held.msg.get("_capture_media_screenshot")
         if callable(capture):
             try:
                 path = str(capture() or "")
             except Exception:
                 path = ""
             if path:
+                came = _wait_named(config, held.msg, shown=True) if live else ""
+                if came:                              # (the chat on screen brought it: the screenshot is not needed)
+                    try:
+                        Path(path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    logger.info("Relay picture %d: the picture file of the message came once the chat was on screen "
+                                "for its screenshot (%s); the picture goes, not the screenshot", number, Path(came).name)
+                    return came, f"图片-{number}{Path(came).suffix.lower() or '.jpg'}", ""
+                # (a picture above the part of the chat the window shows stays a thumbnail, 2026-12-04 case 2: a step
+                # that scrolls the chat pane up to it would go here.  Not built: mouse input from the bot's process has
+                # not taken effect on the PC and a keyboard way is unproven.  PRM's 「做事」 looks again by name by
+                # itself while its task waits: src/prm/tasks.py ``_look_again``)
                 logger.warning("Relay picture %d: a screenshot of the chat window goes to the Mac instead", number)
                 return path, f"聊天截图-{number}.jpg", ""
         return "", "", "一张图片在电脑上没找到（可能还没下载完），没带上"
@@ -125,6 +179,45 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
     if found is None:
         return "", "", f"文件「{name}」在电脑上没找到（要先在电脑微信里点一下它，下载完再发任务），没带上"
     return str(found), name, ""
+
+
+def _named_look(config, msg: dict) -> str:
+    """One look for the full picture the message names, by that name only (quietly: a miss is a DEBUG line)."""
+    from ..wechat.media import find_named_image_path, quietly
+    try:
+        with quietly():
+            return find_named_image_path(picture_lookup(config), msg)
+    except Exception:
+        logger.warning("Relay picture: looking again by name failed", exc_info=True)
+        return ""
+
+
+def _wait_named(config, msg: dict, shown: bool = False) -> str:
+    """Look again by name (NAMED_WAIT_SEC's comment): before the screenshot (``shown`` False) a look every
+    NAMED_WAIT_EVERY for NAMED_WAIT_SEC; after it (``shown``, the chat on screen) one at once, then the same.  A chat
+    whose wait after its screenshot found nothing within SHOWN_QUIET_SEC: no wait before, one look after.  The picture
+    found, or ""."""
+    chat = str(msg.get("chat_id") or "")
+    now = _monotonic()
+    with _MISSED_LOCK:
+        quiet = now - _SHOWN_MISSED.get(chat, -SHOWN_QUIET_SEC - 1.0) < SHOWN_QUIET_SEC
+    if quiet:
+        return _named_look(config, msg) if shown else ""
+    if shown:
+        path = _named_look(config, msg)
+        if path:
+            return path
+    for _ in range(max(1, int(round(NAMED_WAIT_SEC / NAMED_WAIT_EVERY)))):
+        _sleep(NAMED_WAIT_EVERY)
+        path = _named_look(config, msg)
+        if path:
+            return path
+    if shown:
+        with _MISSED_LOCK:
+            _SHOWN_MISSED[chat] = _monotonic()
+            for key in [k for k, at in _SHOWN_MISSED.items() if _monotonic() - at >= SHOWN_QUIET_SEC]:
+                _SHOWN_MISSED.pop(key, None)
+    return ""
 
 
 def _data_dirs(config, msg: dict) -> list[Path]:

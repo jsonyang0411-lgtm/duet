@@ -260,7 +260,9 @@ class PictureOpening:
     def picture(self, chat: str, message_id: str, present: Callable[[], bool]) -> bool:
         """The picture message ``message_id`` of ``chat``: may it be opened at all (the limits asked first, review
         2026-12-03 #8), the usual wait (FIRST_WAIT_SEC, ``present()`` asked, nothing touched), then opened in the window
-        (TRIES at most) until ``present()``: True when it says so.  Never raises."""
+        (TRIES at most) until ``present()``: True when it says so.  A ``present`` marked ``waited`` (src/relay/
+        attachments.py: a named picture was looked for again by its name for a while already, 2026-12-05) is asked
+        once instead of the usual wait.  Never raises."""
         key = ("picture", chat, message_id)
         method = self._gate(chat, "open_chat_picture")
         if method is None or self._put_off(key, present):
@@ -269,7 +271,7 @@ class PictureOpening:
         if why:
             logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", chat[:8], why)
             return False
-        looks = int(FIRST_WAIT_SEC / FIRST_WAIT_EVERY) + 1
+        looks = 1 if getattr(present, "waited", False) is True else int(FIRST_WAIT_SEC / FIRST_WAIT_EVERY) + 1
         for look in range(looks):
             try:
                 if present():

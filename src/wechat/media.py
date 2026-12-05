@@ -277,6 +277,33 @@ def find_recent_image_path(config: Any, media_records: list[dict]) -> str:
     return ""
 
 
+def find_named_image_path(config: Any, record: dict) -> str:
+    """The full picture a message names (``media_names``), found by that name only, never by its time (2026-12-05,
+    look again by name: a picture message whose plain file was not there yet when it was handled, its thumbnail only,
+    is looked for again later; before any name has named a file this run, ``find_recent_image_path`` would take the
+    picture nearest in time, another message's of the same burst).  In the bases ``find_recent_image_path`` looks in
+    (its ``media_path``, a fixed path the first look tried already, is not looked at); never a thumbnail.  "" when the
+    message names none, or no such file is here."""
+    if not _names_of(record):
+        return ""
+    max_bytes = int(getattr(config, "image_vision_max_bytes", DEFAULT_MAX_IMAGE_BYTES) or DEFAULT_MAX_IMAGE_BYTES)
+    wechat_data_dir = str(getattr(config, "wechat_data_dir", "") or "")
+    seen: set[str] = set()
+    for base in (str(record.get("media_base_dir", "") or "").strip(), wechat_data_dir):
+        if not base or base.lower() in seen:
+            continue
+        seen.add(base.lower())
+        located = locate_recent_image_file(
+            wechat_data_dir=base, timestamp=int(record.get("timestamp", 0) or 0),
+            lookback_sec=int(getattr(config, "image_vision_lookback_sec", 900) or 900), max_bytes=max_bytes,
+            cache_dir=CACHE_DIR, media_hint=str(record.get("media_hint", "") or ""),
+            chat_id=str(record.get("chat_id", "") or ""), allow_thumbnail=False, names=_names_of(record),
+            owner=str(record.get("message_id", "") or ""), by_name=True)
+        if located:
+            return located
+    return ""
+
+
 def _names_of(record: dict) -> list[str]:
     """The names the message carries for its picture's files (``media_names``, set by the backend from
     ``packed_names``); a string of several, as a database row would keep them, is split."""
@@ -367,6 +394,7 @@ def locate_recent_image_file(
     allow_thumbnail: bool = True,
     names: Iterable[str] = (),
     owner: str = "",
+    by_name: bool = False,
 ) -> str:
     """Find a recent image-like file in WeChat's local media cache and make it readable.
 
@@ -385,7 +413,8 @@ def locate_recent_image_file(
       is wanted, no key for it) the answer is "", never a neighbour's picture.
     - ``names`` given and no file called so: once a name out of a message has named a file on this PC
       (this run), the picture is not on this PC (not downloaded yet) and the answer is "".  Before
-      that (a WeChat whose names are not the files') the next rule decides.
+      that (a WeChat whose names are not the files') the next rule decides; ``by_name`` (``find_named_image_path``,
+      a look again by name): "" all the same, never a picture by its time.
     - else the nearest in time, as before; a candidate that cannot be decoded (a sticker in WeChat's
       own wxgf format, a missing key) is skipped for the next one.  With ``owner`` (the message's id)
       the picture found is that message's from then on: asked again it gets the same one, another
@@ -440,7 +469,7 @@ def locate_recent_image_file(
     if any(stem in wanted for stem in groups):
         with _CLAIMS_LOCK:
             _NAMES_WORK[0] = True
-    absent = bool(wanted) and not own and _NAMES_WORK[0]
+    absent = bool(wanted) and not own and (_NAMES_WORK[0] or bool(by_name))
     if own:
         how = "named by the message"
         candidates = sorted(own, key=nearness)
