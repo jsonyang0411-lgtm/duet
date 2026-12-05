@@ -38,7 +38,7 @@ KINDS = {"image": "图片", "file": "文件"}
 #   NAMED_WAIT_EVERY for NAMED_WAIT_SEC before it is called missing (the window opening of PRM_OPEN_PICTURES then skips
 #   its own first wait: ``present.waited``);
 # - after the chat-screenshot fallback (the chat is on screen now) once at once and again every NAMED_WAIT_EVERY for
-#   NAMED_WAIT_SEC: the real picture goes instead of the screenshot, which is deleted (it is the whole chat pane, never
+#   SHOWN_WAIT_SEC: the real picture goes instead of the screenshot, which is deleted (it is the whole chat pane, never
 #   her picture: the task stage counts it as a picture not on this PC, the drafting model would see other people's
 #   lines on it);
 # - a chat whose wait after its screenshot found nothing within SHOWN_QUIET_SEC (shown and still not fetched: above the
@@ -47,9 +47,13 @@ KINDS = {"image": "图片", "file": "文件"}
 # Where this runs: the thread that hands the message on (the backend's callback pool for a private chat, the WCDB poll
 # thread for a watched group's line, the relay's queueing of a cc task), outside every lock (the window lock is let go
 # when the screenshot returns).  What it adds: nothing when the picture is there at the first look; at most NAMED_WAIT_SEC
-# (6 looks) before and NAMED_WAIT_SEC (7 looks) after the screenshot for a named picture still missing, about 6 s once a
+# (3 looks) before and SHOWN_WAIT_SEC (7 looks) after the screenshot for a named picture still missing, about 4.5 s once a
 # minute per chat in a burst that stays missing, each look a walk of that chat's attach folder for the month.
-NAMED_WAIT_SEC = 3.0
+# (review 2026-12-05: before the screenshot only the race is waited out — on the PC the plain file was written in the
+# same second as its thumbnail, a second after it at most — so that the chat comes on screen soon: in case 2 every
+# second let another picture of the burst push the first one further above the part of the chat shown)
+NAMED_WAIT_SEC = 1.5                 # before the screenshot (the race)
+SHOWN_WAIT_SEC = 3.0                 # after it (the chat on screen: WeChat fetching what it shows)
 NAMED_WAIT_EVERY = 0.5
 SHOWN_QUIET_SEC = 60.0
 _sleep = time.sleep                  # (seams for tests)
@@ -207,7 +211,7 @@ def _wait_named(config, msg: dict, shown: bool = False) -> str:
         path = _named_look(config, msg)
         if path:
             return path
-    for _ in range(max(1, int(round(NAMED_WAIT_SEC / NAMED_WAIT_EVERY)))):
+    for _ in range(max(1, int(round((SHOWN_WAIT_SEC if shown else NAMED_WAIT_SEC) / NAMED_WAIT_EVERY)))):
         _sleep(NAMED_WAIT_EVERY)
         path = _named_look(config, msg)
         if path:

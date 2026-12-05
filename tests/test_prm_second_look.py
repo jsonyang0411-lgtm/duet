@@ -154,10 +154,12 @@ def test_one_that_never_comes_is_the_screenshot_after_bounded_looks_and_its_chat
     cfg = SimpleNamespace(wechat_data_dir=str(base))
     with patch.object(media, "find_named_image_path", side_effect=counted):
         path, name, _ = resolve(cfg, Held("image", named_msg(shot=shooter(tmp_path, calls)), 0), 1)
-        steps = int(at.NAMED_WAIT_SEC / at.NAMED_WAIT_EVERY)
+        steps = int((at.NAMED_WAIT_SEC + at.SHOWN_WAIT_SEC) / at.NAMED_WAIT_EVERY)
         assert name == "聊天截图-1.jpg" and path == str(tmp_path / "chat-1.jpg")
-        assert sum(works.slept) == pytest.approx(2 * at.NAMED_WAIT_SEC)        # (3 s before, 3 s after: the bound)
-        assert looks == ["m-1"] * (2 * steps + 1)
+        # (the bound: the race waited out before the screenshot, WeChat's fetch of what the chat shows after it)
+        assert sum(works.slept) == pytest.approx(at.NAMED_WAIT_SEC + at.SHOWN_WAIT_SEC)
+        assert at.NAMED_WAIT_SEC < at.SHOWN_WAIT_SEC   # (the chat comes on screen soon: review 2026-12-05)
+        assert looks == ["m-1"] * (steps + 1)
         # the next picture of the burst, still missing: no wait before its screenshot, one look after it
         looks.clear()
         works.slept.clear()
@@ -166,7 +168,7 @@ def test_one_that_never_comes_is_the_screenshot_after_bounded_looks_and_its_chat
         # a minute later the chat's pictures are waited for again
         works.now += at.SHOWN_QUIET_SEC
         _, name, _ = resolve(cfg, Held("image", named_msg(NAME_2, "m-3", shot=shooter(tmp_path, calls)), 0), 3)
-        assert sum(works.slept) == pytest.approx(2 * at.NAMED_WAIT_SEC)
+        assert sum(works.slept) == pytest.approx(at.NAMED_WAIT_SEC + at.SHOWN_WAIT_SEC)
 
 
 def test_a_picture_with_no_name_or_read_late_is_as_before_no_wait(tmp_path, works):
