@@ -2043,15 +2043,19 @@ class Context:
     hats the admin named, each with the picture of hers he named it for, ``{code: {"no", "rel", "sha"}}`` (``rel`` "":
     none, 「任务 T 加 编码」): its row of the held hats' sheet shows that picture, never one the index ranks; {} for a
     draft.  ``named`` (2026-12-01, the job's ``draft_context.named``): the confirmed codes the admin gave in 「任务 T」
-    answers, not clicked in the console: 「你给的编码」 when ``given`` does not say which picture."""
+    answers, not clicked in the console: 「你给的编码」 when ``given`` does not say which picture.  ``stage`` (2026-12-05,
+    task_stage ``stage_pictures``): every other hat of a 「做事」 order with the picture of hers the stage took it from and
+    how it decided it, ``{code: {"no", "rel", "sha", "how"}}``: its held row shows that picture and says so, never one
+    another picture's ranking chose; what is held stays as strict as ever; {} for a draft."""
 
     def __init__(self, text: str, samples: dict, photos: dict, codes: dict, confirmed=(), picking: bool = False,
-                 given: Optional[dict] = None, named=()):
+                 given: Optional[dict] = None, named=(), stage: Optional[dict] = None):
         self.text, self.samples, self.photos, self.codes = text, samples, photos, codes
         self.confirmed = [str(c).upper() for c in confirmed or ()]
         self.picking = bool(picking)
         self.given = dict(given or {})
         self.named = [str(c).upper() for c in named or ()]
+        self.stage = dict(stage or {})
 
 
 def build(platforms, cfg: Optional[dict], opts: dict, *, workspace: Path, job: dict, meta: dict, got: list, home: Path,
@@ -2241,6 +2245,30 @@ def _given_left(code: str, given: dict, photos: list, workspace: Path, picked: O
     return {**candidate, "given": dict(given)} if candidate is not None else None
 
 
+def _stage_candidate(stage: dict, photos: list, workspace: Optional[Path] = None) -> dict:
+    """The held hats' sheet's left side for a hat a 「做事」 preparation chose (``Context.stage``, 2026-12-05): the picture
+    of hers it took the hat from, found as the admin's are (``_given_candidate``: by its bytes, its place, its file);
+    ``entry`` None for a hat tied to no picture or one not here (the grey square, ``_stage_words`` says which).  It
+    carries ``stage``, never ``given``: the hat is the stage's, not one the admin named."""
+    found = _given_candidate(stage, photos, workspace)
+    return {**{k: v for k, v in found.items() if k != "given"},
+            "stage": {**found["given"], "here": found["entry"] is not None}}
+
+
+def _stage_words(stage: dict) -> str:
+    """Why a held hat a 「做事」 preparation chose needs a look, as its row says it (the task notices' words): 「第 2 张图，
+    模型比图，拼图上的颜色，要你看一眼」; its picture not here (``here`` False, ``_stage_candidate``): 「第 2 张图不在这台电脑上，
+    …」; tied to no picture: 「她说的款，不跟图，要你看一眼」."""
+    try:
+        no = int(stage.get("no") or 0)
+    except (TypeError, ValueError):
+        no = 0
+    where = "" if no <= 0 else f"第 {no} 张图" if stage.get("here") else f"第 {no} 张图不在{_HERE['this']}上"
+    how = " ".join(str(stage.get("how") or "").split())
+    parts = [where, how] if no > 0 else [how, "不跟图"]
+    return "，".join(p for p in parts if p) + "，要你看一眼"
+
+
 def named_order(resolved: dict, context: Optional[Context], opts: Optional[dict] = None) -> tuple:
     """A 口令 of named styles (xhs.direct_plan's ``items_from`` "named", 2026-12-03) checked by photo exactly as a sample
     order's hats (``gate``): ``(action, codes)``, ``action`` a jst.sample_order of the 小红书 shop with one SKU a style
@@ -2292,7 +2320,9 @@ def gate(block: dict, context: Context, *, platforms, cfg: Optional[dict], opts:
     side-by-side one, or "" with ``row`` 0 when it is on neither; ``no_photo``: nothing shows that code's own picture;
     ``why``: the short reason.  The bot numbers the hats for 微信里「对过图」 by it, 2026-11-10: as data, never read back
     out of the facts' words, which carry her picture's file name).  A hat the admin named for a picture of hers
-    (``Context.given``, 「做事」) shows that picture on its held row.  Within ``gate_budget_sec``.  Never raises."""
+    (``Context.given``, 「做事」) shows that picture on its held row; any other hat of a 「做事」 order (``Context.stage``,
+    2026-12-05) the picture the preparation took it from, its reason how it was chosen (``_stage_words``).  Within
+    ``gate_budget_sec``.  Never raises."""
     action = block.get("action") if isinstance(block, dict) else None
     if not isinstance(action, dict) or action.get("action") != "jst.sample_order":
         return {"block": block, "sheet": None, "why": "", "held_sheet": None, "held_sheets": [], "held_why": "",
@@ -2338,6 +2368,7 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
     # (2026-12-01: a code he gave in a 「任务 T」 answer is 「你给的编码」 also where its picture is not known here, never
     # 「运营在控制台点了」; one line a hat: its row of a held hats' sheet, else one fact, ``alone``)
     named = set(getattr(context, "named", None) or ())
+    stages = getattr(context, "stage", None) or {}   # (2026-12-05: the other hats of a 「做事」 order, task_stage's)
     alone: list = []                                 # (fact's place, code, given): filled once the held sheets are made
     pairs, facts, styles, problems, holds, others = [], [], {}, [], {}, []
     held_at, used_at = [], []                        # (line, code): the console's buttons, what 「撤销」 holds
@@ -2356,6 +2387,11 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
             continue
         given = givens.get(code) if isinstance(givens.get(code), dict) else {"named": True} if code in named else None
         picked = pick_of(code, photos, opts) if picking and (given is None or given.get("named")) else None
+        # (「做事」, 2026-12-05: a hat the preparation chose shows the picture of hers it was chosen from, with how; never
+        # the picture another one's ranking puts first.  The admin's own hats stay his; what is held does not change)
+        staged = stages.get(code) if isinstance(stages.get(code), dict) and (
+            given is None or given.get("named")) else None
+        staged_left = _stage_candidate(staged, photos, workspace) if staged is not None else None
         if code in noted:
             if given is None:
                 facts.append(f"{code}：运营在控制台点了「对过图了」（没有图对）")
@@ -2363,8 +2399,11 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
                 alone.append((len(facts), code, given))
                 facts.append("")
             used_at.append((n, code))
-            candidate = (_given_left(code, given, photos, workspace, picked) if given is not None
-                         else picked or candidate_of(code, photos))
+            if given is not None:
+                candidate = _given_left(code, given, photos, workspace,
+                                        staged_left if staged_left is not None and staged_left["entry"] else picked)
+            else:
+                candidate = staged_left or picked or candidate_of(code, photos)
             if candidate is not None:                # (its row in the held hats' sheet, for whoever approves it)
                 others.append((code, candidate, ""))
         elif code in earlier:
@@ -2376,7 +2415,10 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
             holds[code] = {"n": n, "what": f"{code}（{name}）对图没把握（{why_picked}）：先核对再建", "no_photo": False,
                            "picked": True}
             held_at.append((n, code))
-            others.append((code, picked, why_picked))
+            if staged_left is not None and given is None:
+                others.append((code, staged_left, _stage_words(staged_left["stage"])))
+            else:
+                others.append((code, picked, why_picked))
             continue
         else:
             name = line["name"] or line["sku"]
@@ -2384,9 +2426,13 @@ def _gate(block: dict, action: dict, context: Context, *, platforms, cfg: dict, 
                            else f"{code}（{name}）这顶没有照片对过，先核对再建", "no_photo": False}
             held_at.append((n, code))
             if given is not None:                    # (his, its 「对过图了」 taken back since: still his picture)
-                candidate = _given_left(code, given, photos, workspace, None)
+                candidate = _given_left(code, given, photos, workspace,
+                                        staged_left if staged_left is not None and staged_left["entry"] else None)
                 if candidate is not None:
                     others.append((code, candidate, f"{_given_words(given)}，还没确认"))
+                continue
+            if staged_left is not None:              # (the preparation's picture and how it chose the hat, 12-05)
+                others.append((code, staged_left, _stage_words(staged_left["stage"])))
                 continue
             candidate = candidate_of(code, photos)
             if candidate is not None:
@@ -2503,7 +2549,8 @@ def _held_sheets(platforms, cfg: dict, opts: dict, workspace: Path, others: list
                  home: Path, beat, sleep, deadline: float, clock: Callable[[], float],
                  placed: Optional[dict] = None, most: int = OPERATOR_FILES_MAX) -> list:
     """The held hats' sheets (2026-11-10): her picture (``candidate_of``; a hat the admin named: the picture of hers he
-    named it for, ``_given_candidate``, or none) next to each held code's own photo, and next to each code an operator
+    named it for, ``_given_candidate``, or none; 2026-12-05, any other hat of a 「做事」 order: the picture the preparation
+    took it from, ``_stage_candidate``, or none) next to each held code's own photo, and next to each code an operator
     let go by 「对过图了」 (``hat_match.py sheet``: the SKU's own photo, else the style's main photo, 「（整款图…）」),
     MAX_HELD_ROWS rows a sheet, as many sheets as the rows take (2026-11-28; longer ones past ``most``: ``_parts``),
     each within what is left of the job's budget (``_make_sheet``; one after the first only with SHEET_PART_MIN_SEC
@@ -2945,14 +2992,17 @@ HELD_ROWS_WHY = "她的每张图一行，右边是店里这一款的图和要寄
 def _held_picture(workspace: Path, candidate: dict) -> dict:
     """Which picture of hers a held hats' sheet's row shows (``_held_sheets``' candidate): ``{"key", "no"}``, ``key`` its
     file (None: no picture of hers, the grey square, a row of its own), ``no`` 「第 N 张图」 when the admin named it so
-    (``Context.given``), else None."""
+    (``Context.given``) or the 「做事」 preparation took the hat from it (``Context.stage``, 2026-12-05), else None."""
     entry = candidate.get("entry") if isinstance(candidate, dict) else None
     if not isinstance(entry, dict) or not entry.get("rel"):
         return {"key": None, "no": None}
     given = candidate.get("given") if isinstance(candidate.get("given"), dict) else {}
-    no = given.get("no")
+    no = given.get("no") if not given.get("named") else None
+    if not given or given.get("named"):
+        stage = candidate.get("stage") if isinstance(candidate.get("stage"), dict) else {}
+        no = stage.get("no") if stage.get("here") else None
     return {"key": str(_left_file(workspace, {"entry": entry})),
-            "no": no if isinstance(no, int) and not isinstance(no, bool) and no > 0 and not given.get("named") else None}
+            "no": no if isinstance(no, int) and not isinstance(no, bool) and no > 0 else None}
 
 
 def _one_row_a_picture(path, rows: list, hats: Callable[[], list], note: str = ""):

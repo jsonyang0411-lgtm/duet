@@ -1785,6 +1785,45 @@ def test_the_admins_pictures_go_with_the_task_s_draft_and_its_new_preview(clock,
         stop(b)
 
 
+def test_the_stages_pictures_of_its_other_hats_go_with_the_draft_and_its_new_preview(clock, tmp_path):
+    """2026-12-05: the worker names every other hat of the order with the picture of hers the stage took it from and how
+    it chose it (``photo_from``): the packet keeps it (only what is of its shape, ``how`` one short line) and every new
+    preview of the order sends it back, the admin's ``photo_given`` alongside; a draft without it sends none."""
+    b = make(clock, tmp_path)
+    try:
+        opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block())
+        staged = {CODE_A: {"no": 2, "rel": "inbox/job-3/图片-2.jpg", "sha": "cd" * 32, "how": "模型比图，拼图上的颜色"},
+                  "A7269901002A-F": {"no": 0, "rel": "", "sha": "", "how": "她说的款，她要齐色"}}
+        answer["draft"]["photo_from"] = {**staged, "x": {"no": 1, "rel": "", "how": "?"},
+                                         "A7269901003A-F": {"no": 2, "rel": "../evil.jpg", "how": "模型比图"}}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        packet = b.prm.store.packet(b.prm.store.tasks()[0]["packet_id"])
+        assert packet["meta"]["photo_from"] == staged and "photo_given" not in packet["meta"]
+        assert b.prm._repreview(packet, clock.now)["ok"]
+        [again] = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
+        assert job_meta(again)["photo_from"] == staged and "photo_given" not in job_meta(again)
+    finally:
+        stop(b)
+    b = make(clock, tmp_path / "older")                  # (an older worker's draft: none kept, none sent)
+    try:
+        opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        b.finish(job["id"], text=json.dumps(prepared(job, draft_block=preview_block()), ensure_ascii=False))
+        packet = b.prm.store.packet(b.prm.store.tasks()[0]["packet_id"])
+        assert "photo_from" not in packet["meta"]
+        assert b.prm._repreview(packet, clock.now)["ok"]
+        [again] = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
+        assert "photo_from" not in job_meta(again)
+    finally:
+        stop(b)
+
+
 def test_a_deals_clean_up_deletes_the_sheets_waiting_to_go(clock, tmp_path):
     b = make(clock, tmp_path)
     try:

@@ -292,6 +292,11 @@ _LOOK_AGAIN = re.compile(rf"^(?P<code>{_CODE_PART}) 对图要再看（(?P<why>.+
 # for (the Mac's ``photo_given``, kept with the draft): a new preview of it shows those pictures again (``given_of``)
 PHOTO_GIVEN = "photo_given"
 _GIVEN_REL = re.compile(r"^inbox/[^\x00-\x1f\x7f]{1,240}$")
+# ... and every other hat of that order with the picture of hers the 「做事」 stage took it from and how it decided it (the
+# Mac's ``photo_from``, 2026-12-05: its held row shows that picture and says how, never a picture another one's ranking
+# chose; ``from_of``): kept with the draft and sent back with a new preview the same way
+PHOTO_FROM = "photo_from"
+FROM_HOW_CHARS = 40
 
 
 def is_held_sheet(name) -> bool:
@@ -345,6 +350,26 @@ def given_of(value) -> dict:
         sha = str(entry.get("sha") or "").lower() if isinstance(entry.get("sha"), str) else ""
         if rel is not None:
             out[code] = {"no": no, "rel": rel, "sha": sha if _SHA.match(sha) else ""}
+    return out
+
+
+def from_of(value) -> dict:
+    """The Mac's ``photo_from`` of a task's order (2026-12-05: ``{code: {"no", "rel", "sha", "how"}}``, the picture each
+    hat the 「做事」 stage chose came from, and how) as the bot keeps and sends it back: ``given_of``'s checks, ``how`` one
+    short line of words (anything else: "")."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    out = given_of(value)
+    for key, entry in (value.items() if isinstance(value, dict) else []):
+        code = code_of(key)
+        if code in out and isinstance(entry, dict) and "how" not in out[code]:
+            how = " ".join(entry.get("how").split()) if isinstance(entry.get("how"), str) else ""
+            out[code]["how"] = "" if re.search(r"[\x00-\x1f\x7f]", how) else how[:FROM_HOW_CHARS]
+    for entry in out.values():
+        entry.setdefault("how", "")
     return out
 
 

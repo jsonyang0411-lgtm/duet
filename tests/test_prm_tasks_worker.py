@@ -2158,8 +2158,8 @@ def test_each_candidate_gets_a_letter_and_a_letter_never_names_another_style(wor
 def test_a_picked_candidate_is_its_style_held_as_a_photo_sure_match_is(worker):  # noqa: F811
     """「任务 T 1 b」 (the bot sends ``answered.styles``): picture 1's hat is that style; its colours by the rules of any
     hat, held exactly as a photo-sure match's (review of b737566 #5): the colour her picture shows of that style (the
-    index's best colour of it for her picture) goes, any other (one she named, 齐色's others) is held for 「对过图」; only
-    the ones that go are ``picked_codes`` (this job's gate, this draft).  A style the shop does not sell is asked again
+    index's best colour of it for her picture) goes, any other (one she named) is held for 「对过图」 (2026-12-05: 齐色 adds
+    no colour her picture does not show); only the ones that go are ``picked_codes`` (this job's gate, this draft).  A style the shop does not sell is asked again
     with why and takes no style a word of hers would name; a picture not here keeps the pick (no colour a photo
     showed: held)."""
     t = worker.task_stage
@@ -2176,8 +2176,8 @@ def test_a_picked_candidate_is_its_style_held_as_a_photo_sure_match_is(worker): 
     assert hats(out) == [(1, CODE_B, t.PICK_HOW, "named", False)] and t.picked_codes(out["items"]) == [CODE_B]
     assert t.admin_pictures(picked, UNSURE_PIC, out["items"]) == {
         CODE_B: {"no": 1, "rel": "inbox/job-9/图片-1.jpg", "sha": "01" * 32}}
-    out = _prepared(worker, picked, photos=UNSURE_PIC, all_colours=True)
-    assert hats(out) == [(1, CODE_A, t.PICK_HOW, "all", True), (1, CODE_B, t.PICK_HOW, "all", False)]
+    out = _prepared(worker, picked, photos=UNSURE_PIC, all_colours=True)     # (2026-12-05: her picture's colour, not 齐色)
+    assert hats(out) == [(1, CODE_B, t.PICK_HOW, "index", False)]
     out = _prepared(worker, picked, photos=UNSURE_PIC)
     assert hats(out) == [(1, CODE_B, t.PICK_HOW, "index", False)] and t.picked_codes(out["items"]) == [CODE_B]
     out = _prepared(worker, {"styles": {"1": "A7269901099"}}, photos=UNSURE_PIC, said={"picks_text": [
@@ -2203,8 +2203,8 @@ def test_a_picked_candidate_is_its_style_held_as_a_photo_sure_match_is(worker): 
 
 def test_a_letter_holds_a_colour_her_photo_never_showed_as_a_photo_match_does(worker):  # noqa: F811
     """The reviewer's case (b737566 #5): her picture shows style 1 in 咖啡, she typed 米白 with no picture to it.  The
-    photo-sure match holds 米白 for a look; the letter for the same style does the same now, and 齐色 holds the colours
-    the picture did not show, picked or matched alike."""
+    photo-sure match holds 米白 for a look; the letter for the same style does the same now.  齐色 (2026-12-05: what her
+    picture shows wins over it) sends the colour the picture shows, picked or matched alike."""
     t = worker.task_stage
     photo = [{"name": "图片-1.jpg", "hats": [hat(STYLE_1, "测试药盒帽", 1.25, ("咖啡", CODE_B, 2.0)),
                                              hat(STYLE_2, "测试药盒帽二", 1.24, ("粉色", CODE_C, 9.0))]}]
@@ -2228,8 +2228,8 @@ def test_a_letter_holds_a_colour_her_photo_never_showed_as_a_photo_match_does(wo
     assert [(i["code"], i["held"]) for i in matched["items"]] == [(CODE_A, True)]
     assert [(i["code"], i["held"]) for i in picked["items"]] == [(CODE_A, True)] and t.picked_codes(picked["items"]) == []
     matched, picked = run(None, True, all_colours=True), run({"styles": {"1": "A7269901001"}}, False, all_colours=True)
-    assert {(i["code"], i["held"]) for i in matched["items"]} == {(CODE_A, True), (CODE_B, False)}
-    assert {(i["code"], i["held"]) for i in picked["items"]} == {(CODE_A, True), (CODE_B, False)}
+    assert {(i["code"], i["held"]) for i in matched["items"]} == {(CODE_B, False)}
+    assert {(i["code"], i["held"]) for i in picked["items"]} == {(CODE_B, False)}
     assert t.picked_codes(picked["items"]) == [CODE_B]
 
 
