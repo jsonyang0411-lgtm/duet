@@ -1148,7 +1148,7 @@ class ChatChores(FriendManager):
         self._list_x = fx
         band = getattr(self, "_band", None)              # (on the screen: a window taller than it, its bottom off it)
         fy = 0.55 if band is None else min(max(0.55, band[1] + 0.05), max(band[1] + 0.05, band[3] - 0.05))
-        self._wheel_at(hwnd, fx, fy, notches)
+        self._wheel_at(hwnd, fx, fy, notches, say=True)  # (where: real PC 2026-12-05, the list did not move)
         if notches < 0:
             self._scrolled = getattr(self, "_scrolled", 0) - notches
 
@@ -1166,7 +1166,7 @@ class ChatChores(FriendManager):
         self._convo_point, self._convo_moved = point, True
         self._convo_up = getattr(self, "_convo_up", 0) + max(0, notches)
 
-    def _wheel_at(self, hwnd: int, fx: float, fy: float, notches: int) -> None:
+    def _wheel_at(self, hwnd: int, fx: float, fy: float, notches: int, say: bool = False) -> None:
         """``notches`` of the mouse wheel (> 0 up) with the pointer at (``fx``, ``fy``) of WeChat's main window, only
         while it is in front (the guarded input: ``_foreground``, exact).  _Abort when it is not in front or the wheel
         was not delivered."""
@@ -1178,6 +1178,9 @@ class ChatChores(FriendManager):
         x = left + int(fx * max(1, right - left))
         y = top + int(fy * max(1, bottom - top))
         self._point_is_wechats(hwnd, x, y, "the wheel")
+        steps = getattr(self, "_steps", None)
+        if say and steps is not None:                  # (numbers only: where the wheel was turned)
+            steps.append(f"wheel {notches:+d} notch(es) at ({fx:.3f},{fy:.3f}) of the window = screen ({x},{y})")
         if not self._send_wheel(x, y, notches):
             raise _Abort("the scroll was not delivered")
         self._sleep(0.5)
@@ -1723,6 +1726,8 @@ class ChatChores(FriendManager):
             if screen > SCROLL_STEPS_MAX:
                 raise _Stop("not_listed", f"聊天列表里往下翻了 {SCROLL_STEPS_MAX} 次也没找到这个没名字的群，什么都没点")
             if screen == 2 and not texts - seen:  # (the first scroll moved nothing: the wheel missed the list)
+                self._scrolled = 0                # (… so nothing is scrolled back: the wheel may be going elsewhere)
+                self._step(steps, "the list did not move: nothing is scrolled back")
                 raise _Stop("list_did_not_move", "往下翻了一次，聊天列表一点没动（滚轮可能没落在列表上），什么都没点")
             if screen > 2 and not texts - seen:
                 raise _Stop("not_listed", "聊天列表翻到底了也没找到这个没名字的群，什么都没点")
@@ -1735,7 +1740,19 @@ class ChatChores(FriendManager):
                 raise _Stop("no_list", "往下翻以后没认出微信的聊天列表，什么都没点")
         before_title, _ = header_title(rows)
         before_image = getattr(self._ocr, "last_image", None)
-        unchanged = (lambda t: t == before_title and not auto_name_fits(split_count(before_title)[0], members))
+
+        def is_group(title: str) -> bool:
+            """The title of this group's chat, read as it is taken below (the count, a stray latin letter, no rival)."""
+            text, shown = split_count(title)
+            slips = auto_name_slips(text, members) if shown == count else None
+            return slips is not None and not (slips == 1 and any(auto_name_slips(text, g) is not None for g in others))
+
+        # Real PC 2026-12-05 (the bot's first own try, ``click_no_effect``): the group's chat was open already (the try
+        # before had left it open) and its title read with a stray letter, so the click "changed nothing".
+        already = is_group(before_title)
+        if already:
+            self._step(steps, "the group's chat is open already (the title fits before the click)")
+        unchanged = (lambda t: t == before_title and not already)
         still = (lambda now: [r for r in fitting(now)[1] if not fitting(now)[2]])
         self._click_again(hwnd, fits[0], still, steps, "the group's row")
         rows, title = self._after_click(hwnd, steps, 1, unchanged, before_image)

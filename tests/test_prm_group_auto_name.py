@@ -167,16 +167,42 @@ def test_a_name_given_by_a_person_meanwhile_is_not_the_bots(clock, tmp_path):
 
 
 def test_a_try_is_kept_across_a_restart(clock, tmp_path):
-    backend = Naming(answer={"ok": False, "reason": "not_listed"})
+    backend = Naming(answer={"ok": False, "reason": "refused"})
     r = rig_with(clock, tmp_path, backend)
     try:
         r.round()
+        clock.now += 600
         r.restart()
         r.backend.named = backend.named
         r.backend.answer = backend.answer
         r.later()
         r.round()
         assert len(backend.named) == 1
+    finally:
+        r.stop()
+
+
+def test_a_try_that_clicked_nothing_is_made_once_more_after_a_restart(clock, tmp_path):
+    """Real PC 2026-12-05: the bot's first own tries clicked nothing (``click_no_effect``, ``list_did_not_move``); the
+    fix came with an update and a restart the same day: tried once more then, and not again that day."""
+    backend = Naming(answer={"ok": False, "reason": "click_no_effect"})
+    r = rig_with(clock, tmp_path, backend)
+    try:
+        r.round()
+        r.later()
+        r.round()
+        assert len(backend.named) == 1                                      # (once a day while the bot runs)
+        clock.now += 600
+        r.restart()
+        r.backend.named = backend.named
+        r.backend.answer = backend.answer
+        r.round()
+        assert len(backend.named) == 2                                      # (after the restart: once more)
+        r.later()
+        r.round()
+        assert len(backend.named) == 2
+        entry = json.loads(r.prm.store.meta_value(gan.STATE))[GROUP]
+        assert (entry["tries"], entry["missed"]) == (0, True)
     finally:
         r.stop()
 

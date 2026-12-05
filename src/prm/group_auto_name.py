@@ -12,7 +12,8 @@ from WeChat's database (BossGroups ``group_named``): only that name there counts
   deal's party's name cleaned (``clean_call``: no phone numbers, no masked number, no ids, no 「抖音-」 prefix), at most
   NAME_MAX characters in all (her name cut); no name left: nothing is tried.
 - One try a group a day, TRIES_MAX in all (prm_meta STATE, a restart between too; this PC's day); a day its row was
-  not found in the session list (NOT_A_TRY: nothing clicked) is no try of them.  No brand set while the
+  not found in the session list (NOT_A_TRY: nothing clicked) is no try of them, and such a group is tried once more
+  the same day after the bot was restarted (real PC 2026-12-05: the fix came with the restart).  No brand set while the
   template has {品牌}: not named (the group would carry her private chat's name).  WeChat refusing (only the owner may
   rename: a toast, or no change in the database after READ_BACK_SEC), the window not recognised, anything else: the
   admin's line about a group with no name, as before, unchanged.
@@ -99,6 +100,7 @@ class GroupAutoName:
         self._store = store
         self._backend = backend
         self._clock = clock
+        self._started = clock()                    # (a try that clicked nothing is made once more after a restart)
         self._template = str(getattr(config, "prm_group_name_template", "") or "").strip() or DEFAULT_TEMPLATE
         self._brand = " ".join(str(getattr(config, "prm_friend_add_brand", "") or "").split())
 
@@ -141,7 +143,11 @@ class GroupAutoName:
         now = self._clock()
         state = self._state()
         entry = state.get(chat) or {}
-        if (entry.get("day") == self._day(now) or entry.get("state") in (TYPED, NAMED)
+        # (a day's try that clicked nothing — NOT_A_TRY: ``missed``, or an entry of before 2026-12-05 that failed with
+        # no try counted — is made once more after a restart of the bot: an update may be why it was restarted)
+        missed = entry.get("state") == FAILED and (entry.get("missed") or not int(entry.get("tries") or 0))
+        again = bool(missed) and float(entry.get("at") or 0) < self._started
+        if ((entry.get("day") == self._day(now) and not again) or entry.get("state") in (TYPED, NAMED)
                 or int(entry.get("tries") or 0) >= TRIES_MAX):
             return ""                              # (TRIES_MAX days tried: left to a person, review 2026-12-03 #11)
         name = self.name_for(call)
@@ -157,11 +163,12 @@ class GroupAutoName:
             logger.exception("PRM: 新群自动起名: group %s… could not be named", chat[:8])
             out = {}
         ok = bool(out.get("ok")) and out.get("reason") == "typed"
-        if not ok and out.get("reason") in NOT_A_TRY:
+        missed = not ok and out.get("reason") in NOT_A_TRY
+        if missed:
             tries -= 1                             # (nothing clicked: the row was not found; again tomorrow)
         state = self._state()
         state[chat] = {"day": self._day(now), "at": self._clock(), "state": TYPED if ok else FAILED, "name": name,
-                       "tries": tries}
+                       "tries": tries, **({"missed": True} if missed else {})}
         self._save(state, self._clock())
         logger.info("PRM: 新群自动起名: group %s…: %s (%s)", chat[:8],
                     "the name typed in WeChat, read back next" if ok else "not named", out.get("reason") or "?")

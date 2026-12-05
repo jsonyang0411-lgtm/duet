@@ -817,7 +817,11 @@ class NameGroupTests(ChoresTestCase):
         self.assertIn("聊天列表一点没动", result["message"])
         self.assertEqual(self.clicks, [])
         down = -chat_chores.SCROLL_NOTCHES
-        self.assertEqual([w[2] for w in self.wheels], [down, -down])                   # (put back all the same)
+        # (real PC 2026-12-05: nothing is scrolled back when the list did not move: a wheel that went into the
+        # conversation, at its newest messages, moved nothing down and would move it up)
+        self.assertEqual([w[2] for w in self.wheels], [down])
+        self.assertIn("the list did not move: nothing is scrolled back", result["steps"])
+        self.assertTrue(any(st.startswith(f"wheel {down:+d} notch(es) at (") for st in result["steps"]), result["steps"])
 
     def test_the_wheel_goes_to_the_middle_of_the_session_list_not_left_of_it(self):
         """PC try 3: half the search word's right edge (0.10 of the window there) is the left rail; the list's middle
@@ -899,6 +903,23 @@ class NameGroupTests(ChoresTestCase):
         self.setUp()
         result = self.name(self.flow())                                         # (the group's title after it: on)
         self.assertNotEqual(result["reason"], "click_no_effect")
+
+    def test_the_groups_chat_open_already_is_no_click_without_effect(self):
+        """Real PC 2026-12-05 (the bot's first own try): the try before had left the group's chat open, its title read
+        with a stray latin letter in front (an avatar), and the click on its row, which changed nothing, ended the
+        chore ``click_no_effect``.  The chat open before the click is the group: on to its panel."""
+        opened = [SEARCH, row(AUTO, 0.06, 0.20, 0.24, 0.23), title_row("a" + AUTO + "(3)"), MORE]
+        panel = [*opened, *PANEL]
+        result = self.name([opened, opened, opened, panel, panel, panel, opened], dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertIn("the group's chat is open already (the title fits before the click)", result["steps"])
+        self.assertEqual(self.slow, [])
+        self.assertEqual(self.clicks[:2], [self.at(row(AUTO, 0.06, 0.20, 0.24, 0.23)), self.at(MORE)])
+        self.setUp()                                   # another chat open and nothing changing: as before
+        other = [SEARCH, row(AUTO, 0.06, 0.20, 0.24, 0.23), title_row("a别的群测试(3)"), MORE]
+        chores = self.make_chores(other, other, other, image=Image.new("RGB", (1000, 800), (237, 237, 237)))
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual(result["reason"], "click_no_effect")
 
     def test_a_second_slow_click_that_works_goes_on(self):
         before = [*self.session(), title_row("别的群测试(6)")]
