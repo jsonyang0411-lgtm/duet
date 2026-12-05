@@ -1807,13 +1807,31 @@ def picture_colours(asker: dict, url: str, name: str, options: list) -> list:
 
 # ── 3.5 the colour rule (the owner's, 2026-11-26) ─────────────────────────────────────────────────────────────
 
+NO_FILE_ERRORS = ("not fetched", "lost", "left out")     # (``place_photos`` / ``absent_pictures``: no file of it here)
+
+
+def has_picture(entry) -> bool:
+    """Is there a picture of hers to go by for a hat's colours (``colours_for``'s ``pictured``): an entry of one whose
+    file is here (the index may have failed on it); none for a hat with no picture ({}: a 货盘 number, a style named in
+    words, a picture the admin picked a style for that is not here), one not fetched, not on this PC, left out, or a
+    picture of ours she took (``ours``: the colour it shows is the one we showed, never one she chose)."""
+    return (isinstance(entry, dict) and bool(entry) and str(entry.get("error") or "") not in NO_FILE_ERRORS
+            and not entry.get("ours"))
+
+
 def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool, grid: Callable[[], list], index_code: str,
-                cat: Catalog, asker: Optional[dict], notes: list, chip: str = "") -> tuple:
+                cat: Catalog, asker: Optional[dict], notes: list, chip: str = "", pictured: bool = False) -> tuple:
     """``(codes, how)``: 1. the colours she (her side, the boss) named win (a word to exactly one catalogue colour, else
-    M4 asked twice); 2. 齐色 = every colour the shop sells of it; 3. the colour a screenshot of the shop page shows on
+    M4 asked twice); 2. 齐色 = every colour the shop sells of it, only for a hat no picture of hers goes with
+    (``pictured`` False: a 货盘 number, a code, a name in words); 3. the colour a screenshot of the shop page shows on
     its SKU chip (``chip``, a colour name of the style: ``chip_colour``; 2026-11-28, it wins over the photo's colour);
     4. a grid picture (M5, ``grid()``) its colours; 5. one colour: the hat index's (``index_code``); 6. nothing:
-    ``([], "gap")``.  One code a colour (its first size).  Stock is never a condition."""
+    ``([], "gap")``.  One code a colour (its first size).  Stock is never a condition.
+    2026-12-05 (the shop's rule, the boss's: she picks the colours, no 齐色 by default; the real case: 「尽量齐色」 in an
+    agency's template and her collage of four colours, the order took all six the shop sells, 「只要记图中 4 个颜色就行」):
+    for a hat of a picture of hers (``pictured``) what the picture shows wins over 齐色 (3, 4, 5), a grid not decided
+    (the two answers differ) included: then 5 or 6 as with no 齐色 said, never every colour; 齐色 there only makes the
+    bot's notice say how many of the shop's colours went and how to add one (src/prm/tasks.py ``_colour_point``)."""
     options = cat.style_colours(style, shop)
     if not options:
         return [], "no_sku"
@@ -1832,7 +1850,7 @@ def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool,
                 notes.append(f"{style}：她说的「{word}」对不上这一款的颜色")
         if codes:
             return list(dict.fromkeys(codes)), "named"
-    if all_colours:
+    if all_colours and not pictured:
         return [codes[0] for codes in options.values()], "all"
     if chip and chip in options:
         return [options[chip][0]], CHIP
@@ -2537,12 +2555,13 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
         mine = named + [c["colour"] for c in said if c.get("of") and c["of"] in (
             str(hat.get("name") or ""), style, f"第{hat_no}张", f"第 {hat_no} 张")]
         grid = None
-        if (not mine and not chip and not fields.get("all_colours") and picture_url is not None and asker is not None
+        # (2026-12-05: 齐色 asks the grid too: what her picture shows wins over it, ``colours_for``)
+        if (not mine and not chip and picture_url is not None and asker is not None
                 and entry and not (time_left is not None and time_left() < PICK_LEFT_SEC)):   # (no time: the index's)
             options = list(cat.style_colours(style, shop or None))
             grid = (lambda e=entry, o=options, s=style: _grid(asker, picture_url, e, cat.title_of(s), o))
         codes, chow = colours_for(style, shop or None, mine, bool(fields.get("all_colours")), grid, index_code, cat,
-                                  asker, notes, chip=chip)
+                                  asker, notes, chip=chip, pictured=has_picture(entry))
         if how == PICK_HOW and chow == "no_sku":
             # (the admin picked a style her shop does not sell: asked again with why, never in the order, and never a
             # style taken that a style she named in words would then not be; review of b737566)
@@ -3087,6 +3106,70 @@ def given_of(value) -> dict:
             continue
         sha = entry.get("sha")
         out[code] = {"no": no, "rel": rel, "sha": sha if isinstance(sha, str) and _SHA.match(sha) else ""}
+    return out
+
+
+# 2026-12-05 (a real case: two screenshots of hers, each a collage of ONE style, both unsure to the index; the stage took
+# style X from her picture 1 and style Y from her picture 2, and the held hats' sheet put her picture 1 next to every
+# hat of Y, 「不是她的图最像的那一款（这一款排第 6）」: the gate picked the picture whose ranking had the code best).  The
+# stage knows which picture each hat of its order came from and how it was decided: ``stage_pictures`` hands that to the
+# gate (draft_context ``Context.stage``), kept with the draft (``photo_from``, apart from the admin's ``photo_given``: an
+# older bot drops a key it does not know, its new preview then shows today's picture, never the admin's words) and sent
+# back with a new preview.  The gate holds exactly what it held before; only the picture and the reason a held row shows
+# change.  The words are the task notices' (the bot's src/prm/tasks.py HOW_WORDS / COLOUR_WORDS: a test keeps them alike)
+HOW_WORDS = {"对图有把握": "对图有把握", "模型比图两次一致": "模型比图", "你给的编码": "你给的编码", "你加的": "你加的",
+             "货盘序号或款名": "她说的款", "款名对标题（模型两次一致）": "她说的款名", TEXT_HOW: TEXT_GUESS, PICK_HOW: PICK_HOW,
+             HUOPAN_HOW: HUOPAN_HOW, HUOPAN_NAME_HOW: HUOPAN_NAME_HOW}
+COLOUR_WORDS = {"named": "她点名的颜色", "all": "她要齐色", "grid": "拼图上的颜色", "index": "颜色照图", CHIP: "截图上选的颜色"}
+PHOTO_FROM = "photo_from"            # (the draft's key; worker.PHOTO_FROM, the bot's draft_context.PHOTO_FROM)
+STAGE_HOW_CHARS = 40                 # how a hat was decided, as the gate says it, at most
+
+
+def stage_how(item: dict) -> str:
+    """How the stage decided a hat of its order, as the task notices say it (the bot's ``_hat_line`` without the
+    picture's number and 「要你看一眼」, which the gate adds): 「模型比图，拼图上的颜色」, 「她说的款，她要齐色」 …"""
+    how = str(item.get("how") or "")
+    words = [HOW_WORDS.get(how, how[:12])]
+    words.append(COLOUR_WORDS.get(str(item.get("colour") or ""), ""))
+    if item.get("ours"):
+        words.append("我们发的图，她说要")
+    return " ".join("，".join(w for w in words if w).split())[:STAGE_HOW_CHARS]
+
+
+def stage_pictures(items, photos, given=None) -> dict:
+    """The picture of hers each hat of the stage's order came from, and how it was decided: ``{code: {"no", "rel", "sha",
+    "how"}}`` (``no`` its picture's number, 0 for a hat tied to no picture (a style she named in words); ``rel`` / ``sha``
+    the picture by its place and its bytes, as ``admin_pictures`` gives them, "" when it is not here; ``how``
+    ``stage_how``).  The picture is the one the question's sheet shows for the same hat (``_picture_of``, by number and
+    file name: ``question_rows``).  The admin's own hats (``given``, ``admin_pictures``; 「你给的编码」 / 「你加的」) are his
+    and none of these; a hat the shop does not sell is in no order."""
+    shown = numbered_pictures(photos)
+    given = given if isinstance(given, dict) else {}
+    out: dict = {}
+    for item in items or []:
+        if not isinstance(item, dict) or item.get("missing"):
+            continue
+        code = str(item.get("code") or "").upper()
+        if not CODE.match(code) or code in out or code in given or item.get("colour") in ("admin", "added"):
+            continue
+        no = item.get("no")
+        no = no if isinstance(no, int) and not isinstance(no, bool) and 0 <= no <= 99 else 0
+        entry = _picture_of(shown, no, item.get("picture")) if no else None
+        out[code] = {"no": no, "rel": str((entry or {}).get("rel") or ""), "sha": _sha_of(entry),
+                     "how": stage_how(item)}
+    return out
+
+
+def from_of(value) -> dict:
+    """``stage_pictures``' mapping as it comes back with a new preview of the order (the bot keeps the draft's
+    ``photo_from`` and sends it as the job's ``meta.photo_from``): ``given_of``'s checks, and ``how`` one short line
+    (anything else: "")."""
+    out = given_of(value)
+    for code, entry in out.items():
+        how = next((v.get("how") for k, v in value.items() if str(k or "").strip().upper() == code
+                    and isinstance(v, dict)), "")
+        how = " ".join(str(how).split()) if isinstance(how, str) else ""
+        entry["how"] = "" if re.search(r"[\x00-\x1f\x7f]", how) else how[:STAGE_HOW_CHARS]
     return out
 
 

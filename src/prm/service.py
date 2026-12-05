@@ -10121,6 +10121,9 @@ class PrmService:
             given = draft_context.given_of((packet.get("meta") or {}).get(draft_context.PHOTO_GIVEN))
             if given:                                  # (2026-11-28: the admin's hats next to his pictures again)
                 meta[draft_context.PHOTO_GIVEN] = given
+            staged = draft_context.from_of((packet.get("meta") or {}).get(draft_context.PHOTO_FROM))
+            if staged:                                 # (2026-12-05: the other hats next to the stage's pictures again)
+                meta[draft_context.PHOTO_FROM] = staged
             picked = draft_context.picked_of(packet)
             if picked and isinstance(meta.get(draft_context.KEY), dict):
                 # (2026-12-01, review of b737566 #5: what the admin's picks let go for this order, again for its gate;

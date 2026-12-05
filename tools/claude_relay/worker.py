@@ -5230,6 +5230,9 @@ GATED = {"v": 3, "gated": True}
 # gave it for (``task_stage.admin_pictures``); the bot keeps it (its draft_context.PHOTO_GIVEN) and sends it back with a
 # new preview of that order, whose held hats' sheet shows the same pictures
 PHOTO_GIVEN = "photo_given"
+# ... and every other hat of its order with the picture of hers the stage took it from and how it decided it
+# (``task_stage.stage_pictures``, 2026-12-05): kept and sent back alike, under a key of its own (an older bot drops it)
+PHOTO_FROM = "photo_from"
 
 
 OLD_BOT = "Windows 的机器人还是旧版"   # (no operator-only channel: the sheet never goes as an attachment instead)
@@ -5678,6 +5681,8 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
             # (「做事」, 2026-11-28: the hats the admin named, next to the pictures of hers he named them for, as when it
             # was prepared: the bot sends the draft's ``photo_given`` back)
             context.given = task_stage.given_of(meta.get(PHOTO_GIVEN))
+            # (2026-12-05: the other hats next to the pictures the preparation took them from, ``photo_from``)
+            context.stage = task_stage.from_of(meta.get(PHOTO_FROM))
         if named:                                        # (the styles a person typed: the bot kept them with the draft)
             block, files, marks = named_gate(settings, workspace, block, context, client, int(job["id"]),
                                              vouched=meta.get(NAMED_VOUCHED) if isinstance(meta.get(NAMED_VOUCHED),
@@ -6022,8 +6027,11 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         block = platform_preview(settings, workspace, out["action"], client, job_id, party_id,
                                  creator=meta.get("creator"), audit=True)
         given = task_stage.admin_pictures(meta.get("answered"), photos, out["items"])
+        # (2026-12-05: every other hat with the picture of hers it was chosen from and how: its held row says so)
+        staged = task_stage.stage_pictures(out["items"], photos, given)
         if context is not None:                          # (the admin's hats: her picture N on their held rows, 11-28)
             context.given = given
+            context.stage = staged
             # (2026-12-01: a candidate he picked, in the colour her picture shows of it, goes as a photo-sure match's
             # would: this job's gate lets it go, the bot keeps it with this draft only; any other colour is held)
             picked = task_stage.picked_codes(out["items"])
@@ -6033,6 +6041,8 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         block, files, marks = sample_order_gate(settings, workspace, block, context, client, job_id)
         if given and marks:                              # (kept with the draft: its new preview shows them so again)
             marks = {**marks, PHOTO_GIVEN: given}
+        if staged and marks:
+            marks = {**marks, PHOTO_FROM: staged}
         draft = task_stage.ready_draft(block, files, marks, f"「做事」任务 {task_id}：寄样单")
     elif task_stage.asks_pictures(out["gaps"]):
         # (the question about her pictures, 2026-11-28: its sheet goes right after the 「任务 T」 notice, the admin on

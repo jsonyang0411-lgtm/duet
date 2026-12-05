@@ -3071,7 +3071,7 @@ class Tasks:
 
     # (the packet's meta a preparation writes: a refilled draft gets these anew, keeps any other key of its own)
     REFILLED = (PACKET_KEY, "operator_files", "draft_context", "photo_held", "photo_confirmed", "photo_hats",
-                "photo_given", "channel", "group_name", "group_manual")
+                "photo_given", "photo_from", "channel", "group_name", "group_manual")
 
     def _refill(self, task: dict, old: dict, parsed, action: dict, block: dict, packet_meta: dict, attention: bool,
                 reason: str, mark: dict) -> int:
@@ -3107,7 +3107,10 @@ class Tasks:
         preview, whose held hats' sheet shows those pictures again; {} for none."""
         from . import draft_context
         given = draft_context.given_of((draft or {}).get(draft_context.PHOTO_GIVEN))
-        return {draft_context.PHOTO_GIVEN: given} if given else {}
+        # (2026-12-05: every other hat with the picture of hers the stage took it from and how, ``photo_from``)
+        staged = draft_context.from_of((draft or {}).get(draft_context.PHOTO_FROM))
+        return {**({draft_context.PHOTO_GIVEN: given} if given else {}),
+                **({draft_context.PHOTO_FROM: staged} if staged else {})}
 
     def _group_meta(self, task: dict) -> dict:
         """A draft for her group goes as the group's drafts go (``channel``, the group's name for the console and the
