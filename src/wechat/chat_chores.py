@@ -1810,6 +1810,9 @@ class ChatChores(FriendManager):
         button = max(more, key=lambda r: float(r["x0"]))
         self._step(steps, f"the chat's 「…」 found {how} at ({_centre(button)[0]:.3f},{_centre(button)[1]:.3f})")
         self._more = button                             # (``_close_panel`` clicks it once more)
+        if _panel_open(rows):         # (left open by a person or an earlier run: a click now would close it)
+            self._step(steps, "the panel is open already: 「…」 not clicked")
+            return
         self._click_row(hwnd, button, exact=True)
         self._sleep(0.6)
 

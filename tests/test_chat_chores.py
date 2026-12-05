@@ -1074,6 +1074,12 @@ class NameGroupTests(ChoresTestCase):
         result = self.name([self.session(), self.session(), OPENED, shown, field], dry_run=True)
         self.assertEqual(self.clicks[2:], [self.at(hint), self.at(MORE)])
         self.assertIn("the panel is STILL OPEN after Esc and 「…」: left as it is", result["steps"])
+        self.setUp()                                   # the panel open already (left so): 「…」 only to close it
+        result = self.name([self.session(), self.session(), shown, shown, field, field, OPENED], dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertEqual(self.clicks[1:], [self.at(hint), self.at(MORE)])
+        self.assertIn("the panel is open already: 「…」 not clicked", result["steps"])
+        self.assertEqual(result["steps"][-2], "the panel closed")
         self.setUp()                                   # a real rename ends the same way
         typed = [*OPENED, *PANEL[:3], row(NEW_NAME, 0.75, 0.44, 0.92, 0.47), *rest]
         result = self.name([self.session(), self.session(), OPENED, shown, field, typed, typed, typed, OPENED])
