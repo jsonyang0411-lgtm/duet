@@ -114,7 +114,7 @@ from typing import Callable, Iterable, Iterator, Optional
 from . import friend_manager as fm
 from .friend_manager import (DIALOG_CLASS, GENERIC_DIALOG_TITLES, SAME_SPOT, VK_A, VK_BACK, VK_CONTROL, VK_ESCAPE,
                              FriendManager, _Abort, _centre, _clean_text, _is_search_placeholder, _label_text,
-                             _name_key, _picker_shapes, _risk_line, _safe_ensure_default_desktop, _shape, _still_there)
+                             _name_key, _risk_line, _safe_ensure_default_desktop, _shape, _still_there)
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +168,12 @@ NAME_REACH = 0.08                  # 群聊名称's value: a row at most this fa
 # click, any of them stops the chore (``refused``: the admin's line about a group with no name stays as it is).
 NAME_REFUSED = ("仅群主", "只有群主", "群主或管理员", "群主、管理员", "群主和管理员", "没有权限", "无权修改", "不能修改",
                 "无法修改", "不支持修改")
+# Real PC 2026-12-05 (try 10, the first that reached the name's field): Esc cancels the field and leaves the panel open;
+# the chat's 「…」 clicked once more closes it.  The panel counts as open while this many of its own rows read right of
+# PANEL_X0_MIN (it is the window's right fifth).
+PANEL_OPEN_MIN = 2
+PANEL_X0_MIN = 0.6
+SHAPE_WORDS = frozenset(PANEL_LABELS) | {"搜索", "搜索群成员"}     # what a step's rows may show as read in the log
 PANEL_MEMBERS_MIN = 2              # the panel shows at least this many of the group's members' names (fewer members: all)
 NAME_MAX_CHARS = 30
 MORE_DOT_MAX_W = 0.006             # the 「…」 found by its picture: each dot this wide at most (of the window's width)
@@ -916,8 +922,25 @@ def _refusal(rows: list[dict], seen=frozenset()) -> str:
 
 
 def _shapes(rows: list[dict], names: Iterable[str] = ()) -> str:
-    """Every row for the log, names hidden (``_picker_shapes``)."""
-    return _picker_shapes(rows, names)
+    """Every row for the log with no name in it: a row that is one of the window's own words and nothing else
+    (SHAPE_WORDS; a stray first character allowed: the search box's glass reads as 「0」) as read, any other row as its
+    shape (``_shape``), each with L / R and where it is, GROUP_SHAPE_ROWS at most.  Real PC 2026-12-05: with the group
+    picker's words (a row *holding* 「群聊」 printed as read) WeChat's own line 「"…"邀请你和"…"加入了群聊」 went into
+    the log with its two names."""
+    out = []
+    for r in rows[:fm.GROUP_SHAPE_ROWS]:
+        label = _label_text(r)
+        text = label if label in SHAPE_WORDS or label[1:] in SHAPE_WORDS else _shape(_clean_text(r.get("t", "")))
+        x, y = _centre(r)
+        out.append(f"{'L' if x < fm.GROUP_SPLIT_X else 'R'} {text}@({x:.2f},{y:.2f})")
+    more = len(rows) - fm.GROUP_SHAPE_ROWS
+    return "; ".join(out) + (f"; and {more} more" if more > 0 else "") if out else "no row"
+
+
+def _panel_open(rows: list[dict]) -> bool:
+    """The group's info panel shows: PANEL_OPEN_MIN of its own rows (PANEL_LABELS) read right of the conversation."""
+    return len({_label_text(r) for r in rows or [] if _label_text(r) in PANEL_LABELS
+                and float(r.get("x0", 0.0)) >= PANEL_X0_MIN}) >= PANEL_OPEN_MIN
 
 
 class ChatChores(FriendManager):
@@ -1786,6 +1809,7 @@ class ChatChores(FriendManager):
             raise _Stop("no_more_button", "没认出聊天右上角的「…」，什么都没点")
         button = max(more, key=lambda r: float(r["x0"]))
         self._step(steps, f"the chat's 「…」 found {how} at ({_centre(button)[0]:.3f},{_centre(button)[1]:.3f})")
+        self._more = button                             # (``_close_panel`` clicks it once more)
         self._click_row(hwnd, button, exact=True)
         self._sleep(0.6)
 
@@ -1816,7 +1840,7 @@ class ChatChores(FriendManager):
             self._step(steps, "the panel above 群聊名称 read as: "
                               + (" | ".join(_shape(" ".join(str(r.get("t", "")).split())) for r in above[:12]) or "nothing"))
         if label is None or len(read) < need:
-            self._dismiss_quietly(hwnd)
+            self._close_panel(hwnd)
             raise _Stop("no_panel", "没认出这个群的「聊天信息」（没读到「群聊名称」或群成员），已关掉，什么都没改")
         below = [r for r in rows if r is not label and 0 <= float(r["y0"]) - float(label["y1"]) <= NAME_REACH
                  and float(r["x0"]) < float(label["x1"]) + 0.15 and float(r["x1"]) > float(label["x0"]) - 0.02]
@@ -1831,12 +1855,12 @@ class ChatChores(FriendManager):
         if value is None or _label_text(value) in PANEL_LABELS:
             self._step(steps, "群聊名称's value was not read (nothing, or another row of the panel: "
                               f"{_label_text(value) if value is not None else 'nothing'})")
-            self._dismiss_quietly(hwnd)
+            self._close_panel(hwnd)
             raise _Stop("no_field", "没认出「群聊名称」那一栏，什么都没改")
         if (_clean_text(shown) not in NO_NAME_VALUES and not no_name_hint(shown)
                 and auto_name_slips(shown, members) is None):
             self._step(steps, f"群聊名称 shows a name ({_shape(shown)}): not renamed")
-            self._dismiss_quietly(hwnd)
+            self._close_panel(hwnd)
             raise _Stop("has_name", "「群聊名称」那一栏已经有名字了，不改")
         return value, label, rows
 
@@ -1916,11 +1940,10 @@ class ChatChores(FriendManager):
         refused = _refusal(after, seen) or _risk_line(after, seen)
         if dialog is not None and self._is_window_visible(dialog):
             self._close_window(dialog)
-        self._dismiss_quietly(hwnd)
+        self._close_panel(hwnd)
         if refused:
             self._step(steps, "WeChat refused the rename")
             raise _Stop("refused", "微信不让改群名（可能只有群主能改）")
-        self._step(steps, "the panel closed")
         return _result(True, "typed", "群名输进去并确认了（要等微信数据库里有了才算）")
 
     def _still_alone(self, dialog: Optional[int], hwnd: int, before: set, steps: list, typed: bool = False,
@@ -1937,12 +1960,37 @@ class ChatChores(FriendManager):
         raise _Stop("unknown_window", "输入群名的时候冒出了别的窗口，已停下，什么都没改")
 
     def _close_dialog(self, dialog: Optional[int], hwnd: int) -> None:
-        """Cancel the name's field (Esc) or close its dialog, then the panel (Esc)."""
+        """Cancel the name's field (Esc) or close its dialog, then the panel (``_close_panel``)."""
         if dialog is not None and self._is_window_visible(dialog):
             self._close_window(dialog)
         else:
             self._dismiss_quietly(hwnd)
+        self._close_panel(hwnd)
+
+    def _close_panel(self, hwnd: int) -> None:
+        """The group's info panel closed and seen closed: Esc, the window read, and while the panel still shows
+        (``_panel_open``: WeChat 4.1 keeps it open after Esc, real PC 2026-12-05) the chat's 「…」 clicked once more
+        where it was clicked to open it, the window read again.  What was seen is a step (``self._steps``); never
+        raises (it runs right before a chore's own end or _Stop)."""
+        steps = getattr(self, "_steps", None)
+        say = (lambda text: steps.append(text)) if steps is not None else (lambda text: None)
         self._dismiss_quietly(hwnd)
+        button, self._more = getattr(self, "_more", None), None
+        try:
+            self._sleep(0.3)
+            if not _panel_open(self._capture_ocr(hwnd)):
+                say("the panel closed")
+                return
+            if button is None:
+                say("the panel is still open after Esc (no 「…」 known to click)")
+                return
+            say("the panel is still open after Esc: the chat's 「…」 clicked once more")
+            self._click_row(hwnd, button, exact=True)
+            self._sleep(0.6)
+            say("the panel closed" if not _panel_open(self._capture_ocr(hwnd)) else
+                "the panel is STILL OPEN after Esc and 「…」: left as it is")
+        except (_Abort, _Stop) as e:
+            say(f"the panel may still be open ({getattr(e, 'reason', None) or type(e).__name__})")
 
 
 def wait_for(present: Callable[[], bool], seconds: float, sleep: Callable[[float], None] = time.sleep,

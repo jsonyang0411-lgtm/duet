@@ -1051,6 +1051,47 @@ class NameGroupTests(ChoresTestCase):
         self.assertIn("the panel above 群聊名称 read as: ", steps)
         self.assertNotIn("别人", steps.replace(" ", ""))
 
+    def test_the_panel_esc_leaves_open_is_closed_by_the_more_button_and_seen_closed(self):
+        """Real PC 2026-12-05 (try 10, ``tried``): Esc cancelled the name's field and WeChat 4.1 kept 聊天信息 open: the
+        chat's 「…」 is clicked once more, and what the window shows after is said, never assumed."""
+        rest = [row("群 公 告", 0.75, 0.50, 0.82, 0.53), row("备 注", 0.75, 0.56, 0.80, 0.59),
+                row("消 息 免 打 扰", 0.75, 0.70, 0.85, 0.73)]
+        hint = row("修 改 后 ， 将 在 群 内 通 知 其 他 成 员", 0.75, 0.44, 0.95, 0.47)
+        shown = [*OPENED, *PANEL[:3], hint, *rest]
+        field = [*OPENED, *PANEL[:3], *rest]                                           # (the field in edit: the hint gone)
+        result = self.name([self.session(), self.session(), OPENED, shown, field, field, OPENED], dry_run=True)
+        self.assertEqual((result["ok"], result["reason"]), (True, "tried"), result)
+        self.assertEqual(self.clicks[2:], [self.at(hint), self.at(MORE)])
+        self.assertEqual(self.window.pasted, [])
+        steps = result["steps"]
+        self.assertIn("the panel is still open after Esc: the chat's 「…」 clicked once more", steps)
+        self.assertEqual(steps[-2:], ["the panel closed", "a try: closed without typing"])
+        self.setUp()                                   # Esc alone closed it (another WeChat): 「…」 is not clicked again
+        result = self.name([self.session(), self.session(), OPENED, shown, field, OPENED], dry_run=True)
+        self.assertEqual(self.clicks[2:], [self.at(hint)])
+        self.assertIn("the panel closed", result["steps"])
+        self.setUp()                                   # still there after both: said so, nothing more clicked
+        result = self.name([self.session(), self.session(), OPENED, shown, field], dry_run=True)
+        self.assertEqual(self.clicks[2:], [self.at(hint), self.at(MORE)])
+        self.assertIn("the panel is STILL OPEN after Esc and 「…」: left as it is", result["steps"])
+        self.setUp()                                   # a real rename ends the same way
+        typed = [*OPENED, *PANEL[:3], row(NEW_NAME, 0.75, 0.44, 0.92, 0.47), *rest]
+        result = self.name([self.session(), self.session(), OPENED, shown, field, typed, typed, typed, OPENED])
+        self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
+        self.assertEqual(self.clicks[2:], [self.at(hint), self.at(MORE)])
+        self.assertEqual(result["steps"][-1], "the panel closed")
+
+    def test_a_steps_rows_in_the_log_show_only_the_windows_own_words(self):
+        """Real PC 2026-12-05: WeChat's line 「"…"邀请你和"…"加入了群聊」 was logged as read (it holds 「群聊」)."""
+        rows = [row("0搜索群成员", 0.75, 0.10, 0.95, 0.13), LABEL, row("群 公 告", 0.75, 0.50, 0.82, 0.53),
+                row('"老板测试"邀请你和"小美测试"加入了群聊', 0.4, 0.14, 0.8, 0.16), row("小美测试的群聊", 0.3, 0.3, 0.5, 0.33),
+                row("搜索小美测试", 0.05, 0.03, 0.25, 0.06)]
+        said = chat_chores._shapes(rows)
+        for word in ("搜索群成员", "群聊名称", "群公告"):
+            self.assertIn(word, said)
+        for name in ("老板", "小美", "测试", "邀请", "群聊@"):
+            self.assertNotIn(name, said)
+
     def test_a_panel_without_its_label_or_the_groups_members_is_not_used(self):
         result = self.name(self.flow(panel=[*OPENED, row("老板测试", 0.75, 0.15, 0.82, 0.18)]))
         self.assertEqual(result["reason"], "no_panel")
@@ -1065,7 +1106,7 @@ class NameGroupTests(ChoresTestCase):
         notice = row("群公告", 0.75, 0.44, 0.85, 0.47)
         result = self.name(self.flow(panel=[*OPENED, *PANEL[:3], notice]))
         self.assertEqual(result["reason"], "no_field")
-        self.assertEqual(len(self.clicks), 2)
+        self.assertEqual(self.clicks[2:], [self.at(MORE)])          # (never the notice: 「…」 once more, to close the panel)
         self.setUp()
         named = row("老板起的群名", 0.75, 0.44, 0.95, 0.47)
         result = self.name(self.flow(panel=[*OPENED, *PANEL[:3], named]))
