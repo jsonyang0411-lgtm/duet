@@ -249,7 +249,7 @@ run 2 的选项（和脚本的头部注释、用法行一致；标「新」的�
 2. **第二批之后的复验与缺口**（依赖：你逐项点头；run 2 的权限规则还在，用不用由你定）：① 在真实平台上复验或补验：图片删除（解析器按抓包改过，之后只有测试）、`material-rename` 的耐心读回（加在那次运行之后，没有真实跑过）、`material-tags-set` 的耐心读回（第 5 次运行里用过，12.5 秒不够：图片行的标签比它还晚出现，所以这一步即使耐心也可能停在 `ACCEPTED_UNVERIFIED`，要事后独立读那个对象；更长的等待（已加：最多 117.5 秒，离线）有没有用，未知，由下一次真实运行的 `tagsSeen` 来量）；② `audience-package-copy` 被平台拒绝的原因：原话没存，要复现得再新建一个一次性定向包，现在脚本会把完整应答存下来；③ `plan-edit-aigc`、`audience-package-create` 的请求细节没存档（当时脚本还不存完整应答）；④ 还没有真实执行的千川写命令见第一节 3；⑤ 没验过的情形：标签还挂在素材上时删除标签（第二批删标签时两张图都已删掉）、图片删除失败时应答的样子（`failUris` 非空没见过）、导出任务的状态应答和导出文件的内容（没记录）；范围只有一个账户、一个会话，没有对任何现有对象写过。**现有 26 条计划一条都不碰**（AIGC 全是关着的，放量计划平台不允许编辑）。
 3. **其他模块的第一批真实执行**：抖店用 `product-create --mode draft`（复制一个已有商品存草稿）→ `product-edit` → `product-draft-delete` 走一个闭环；罗盘的关注 / 取消关注商品是可逆的；百应要先选一个可以安全开关的计划。每一项先书面约定对象、允许的变化、预期读回与复原；做法照第二批（第一节 4：脚本即计划、逐命令存完整应答、`--identity-from`、续跑默认不新建对象）。
 4. **写入底座**：第四轮与二次修复已并入（`b24cd58`；3 条发现留作设计备忘）；[VALIDATION 第十四节](VALIDATION.md) 写明二次修复（R4R-01）之后还缺一次对它的复审，没有记录这次复审做过；`src/interrupt.mjs`（已并入，`capture` 与写入底座都用它的钩子：写请求在途时的中断快照，[VALIDATION 第二十五节](VALIDATION.md)，没有对真实平台或 Chrome 跑过）。**下一步**：把快照的窗口从「答案到手」延到整次运行结束（SAF-1：读回、`asset-upload-image` 两次运行之间、出结果期间现在只有通用一句，退出码 130 与「写之前停下」相同，被打断后没有结果 JSON）。
-5. **文档**：每轮结束按 [MODULE-MAP 第十节](MODULE-MAP.md) 的清单核对；总数写在 README（项目首页；`test/playbook-commands.test.mjs` 拿它的数和注册表对）、[参考](REFERENCE.md)（2026-10-10 之前的 README）、ARCHITECTURE、FEATURE-MAP、QIANCHUAN-CRUD、CLAUDE.md 里，注册新命令时一起更新（用 `node -e` 数 `SITE_COMMANDS`，读 / 写按 `options` 里有没有 `execute`）。
+5. **文档**：每轮结束按 [MODULE-MAP 第十节](MODULE-MAP.md) 的清单核对；总数写在 README（项目首页；`test/playbook-commands.test.mjs` 拿它的数和注册表对）、[参考](REFERENCE.md)（2026-10-10 之前的 README）、ARCHITECTURE、FEATURE-MAP、QIANCHUAN-CRUD 里，注册新命令时一起更新（用 `node -e` 数 `SITE_COMMANDS`，读 / 写按 `options` 里有没有 `execute`）。
 6. **商品乘方计划（`qc-overall-scene` 并入后留下的）**（依赖：你逐项点头；第一次对乘方计划的真实写入要先约定一个工具自建的乘方对象）：
    - 乘方表的 `list-optional` 请求与默认指标集（`getUserConfAndDataSet`）没抓过：乘方行没有诊断标签；成绩列自 2026-10-12 起默认是乘方页自己的 30 / 14 列（第五十八节，`--overall-columns cost` 是原来的一个成绩 `stat_cost_for_roi2`）。空视图的 `list-required` 应答第三十九节读到了（`adInfos` 是空列表，映射都是空对象，`pagination` 只有页码与页大小）。
    - 乘方列表的 `complete` 是对 `list-summary` 的总数而言（页面翻页用的就是这个数）：表里比总数多、而总数恰为页大小整数倍时发现不了。补救（多问一页）没做：平台对越过表尾的页怎么答不知道（拒绝或夹到最后一页，都会把一次成功的读变成失败）。
@@ -327,7 +327,7 @@ run 2 的选项（和脚本的头部注释、用法行一致；标「新」的�
 
 | 文档 | 用途 |
 |---|---|
-| [CLAUDE.md](../CLAUDE.md) | 约定与开发日志（最新在最上面） |
+| [CLAUDE.md](../CLAUDE.md) | 约定（进展只记在本文件页首和 VALIDATION） |
 | [README.md](../README.md) | 项目首页：是什么、能做什么、上手、写入的规则与退出码、真实验收到哪一步、文档索引（2026-10-10 起；一百来行，示例里的写命令都是预览、不带 `--execute`，`test/playbook-commands.test.mjs` 管它的命令行、命令数和长度） |
 | [REFERENCE.md](REFERENCE.md) | 工具契约、全部命令的示例、HTTP 直连的逐命令表（2026-10-10 之前它是根目录的 README：更早的记录里说的「README 的某一节」「README 逐命令表」指的是它） |
 | [PLAYBOOK.md](PLAYBOOK.md) | 新电脑上手手册：识别全部商品和销售数据 → 找出能上计划的商品 → 建计划 → 逐项调整 → 看结果 → 删除；每步的命令、期望输出、停止条件、真实跑过没有；`test/playbook-commands.test.mjs` 把手册里的命令行过一遍参数解析（不发请求） |

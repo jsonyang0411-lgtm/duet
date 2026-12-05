@@ -119,7 +119,7 @@ Windows 上请手动带参数启动 Chrome，写法在 [参考](docs/REFERENCE.m
 | [docs/HANDOFF.md](docs/HANDOFF.md) | 当前状态、缺口、约定——接手开发先读这一份 |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | 验证记录：每次真实读写做了什么、结论与边界 |
 | [docs/MODULE-MAP.md](docs/MODULE-MAP.md)、[docs/FEATURE-MAP.md](docs/FEATURE-MAP.md) | 功能总图与接口进度 |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/WRITE-PLAN.md](docs/WRITE-PLAN.md)、[CLAUDE.md](CLAUDE.md) | 两种传输的取舍与证据；写命令的契约；开发约定与历次进展 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/WRITE-PLAN.md](docs/WRITE-PLAN.md)、[CLAUDE.md](CLAUDE.md) | 两种传输的取舍与证据；写命令的契约；开发约定 |
 
 ## 开发
 
