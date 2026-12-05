@@ -103,6 +103,7 @@ Windows only; WeChat 4 only (the main window's class).  Names are never logged.
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 import time
@@ -146,6 +147,11 @@ PANEL_LABELS = ("群聊名称", "群公告", "备注", "我在本群的昵称", 
                 "置顶聊天", "保存到通讯录", "折叠该群聊", "查找聊天内容", "清空聊天记录", "退出群聊", "删除并退出", "投诉",
                 "群聊邀请确认", "群成员", "添加", "移出", "查看全部群成员", "聊天信息")
 NO_NAME_VALUES = ("未命名", "未命名群聊", "")     # what 群聊名称 may show for a group nobody named (or its members' names)
+# … and what WeChat 4.1 shows there (real PC 2026-12-05, the first try that reached the panel): the grey hint under the
+# label, no name at all.  Read with its punctuation dropped; NO_NAME_HINT_FIT of it is enough (small grey text: OCR may
+# slip a character), which no name of a group comes near.
+NO_NAME_HINT = "修改后将在群内通知其他成员"
+NO_NAME_HINT_FIT = 0.8
 # The picture viewer (2026-12-03 review #5): only a window titled so, or titled plainly 「微信」 that shows none of the words
 # of a call (a voice / video call window is never taken for it, nor closed); its real title not read on the PC yet
 VIEWER_TITLES = ("图片查看", "图片查看器", "图片和视频", "图片", "Image Viewer", "Photo Viewer")
@@ -464,6 +470,23 @@ def _member_read(text: str, keys: set) -> str:
         if "a" <= ch <= "z" and key[:at] + key[at + 1:] in keys:
             return key[:at] + key[at + 1:]
     return ""
+
+
+def _members_read(text: str, keys: set) -> set:
+    """The members a row of the info panel reads as: the whole row one member (``_member_read``), or, the names under
+    the pictures being one line to OCR when it joins them (real PC 2026-12-05: 「名字 名字 ACE 添加」, one of two names
+    counted), each word of it that is a member by the same rule."""
+    whole = _member_read(text, keys)
+    if whole:
+        return {whole}
+    words = unicodedata.normalize("NFKC", str(text or "")).split()
+    return {m for m in (_member_read(w, keys) for w in words) if m} if len(words) > 1 else set()
+
+
+def no_name_hint(text: str) -> bool:
+    """Is ``text`` WeChat's hint under 群聊名称 for a group nobody named (NO_NAME_HINT)?"""
+    said = "".join(ch for ch in unicodedata.normalize("NFKC", str(text or "")) if ch.isalnum())
+    return bool(said) and difflib.SequenceMatcher(None, said, NO_NAME_HINT).ratio() >= NO_NAME_HINT_FIT
 
 
 def _more_by_picture(image, title_rows: list, height_reach: float = 0.02) -> Optional[dict]:
@@ -1764,9 +1787,7 @@ class ChatChores(FriendManager):
         if label is not None:
             for r in rows:
                 if float(r.get("x0", 0.0)) >= float(label["x0"]) - 0.05:
-                    member = _member_read(r.get("t"), keys)
-                    if member:
-                        read.add(member)
+                    read |= _members_read(r.get("t"), keys)
         need = min(PANEL_MEMBERS_MIN, len(keys))
         panel = [r for r in rows if label is not None and float(r.get("x0", 0.0)) >= float(label["x0"]) - 0.05]
         self._step(steps, f"the panel: 群聊名称 {'read' if label is not None else 'NOT read'}"
@@ -1775,6 +1796,10 @@ class ChatChores(FriendManager):
                              f" ({len([r for r in rows if float(r.get('x0', 0.0)) > 0.6])} row(s) right of 0.6: "
                              + ", ".join(_label_text(r) for r in rows if _label_text(r) in PANEL_LABELS)[:200] + ")")
                           + f", {len(read)} of the group's members' names read in it ({need} needed)", rows)
+        if label is not None and len(read) < need:      # (what stood where the names are: shapes only, never a name)
+            above = [r for r in panel if float(r.get("y1", 0.0)) <= float(label["y0"])]
+            self._step(steps, "the panel above 群聊名称 read as: "
+                              + (" | ".join(_shape(" ".join(str(r.get("t", "")).split())) for r in above[:12]) or "nothing"))
         if label is None or len(read) < need:
             self._dismiss_quietly(hwnd)
             raise _Stop("no_panel", "没认出这个群的「聊天信息」（没读到「群聊名称」或群成员），已关掉，什么都没改")
@@ -1793,7 +1818,8 @@ class ChatChores(FriendManager):
                               f"{_label_text(value) if value is not None else 'nothing'})")
             self._dismiss_quietly(hwnd)
             raise _Stop("no_field", "没认出「群聊名称」那一栏，什么都没改")
-        if _clean_text(shown) not in NO_NAME_VALUES and auto_name_slips(shown, members) is None:
+        if (_clean_text(shown) not in NO_NAME_VALUES and not no_name_hint(shown)
+                and auto_name_slips(shown, members) is None):
             self._step(steps, f"群聊名称 shows a name ({_shape(shown)}): not renamed")
             self._dismiss_quietly(hwnd)
             raise _Stop("has_name", "「群聊名称」那一栏已经有名字了，不改")
