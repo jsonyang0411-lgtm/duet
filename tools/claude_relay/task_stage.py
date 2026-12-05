@@ -1830,8 +1830,10 @@ def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool,
     2026-12-05 (the shop's rule, the boss's: she picks the colours, no 齐色 by default; the real case: 「尽量齐色」 in an
     agency's template and her collage of four colours, the order took all six the shop sells, 「只要记图中 4 个颜色就行」):
     for a hat of a picture of hers (``pictured``) what the picture shows wins over 齐色 (3, 4, 5), a grid not decided
-    (the two answers differ) included: then 5 or 6 as with no 齐色 said, never every colour; 齐色 there only makes the
-    bot's notice say how many of the shop's colours went and how to add one (src/prm/tasks.py ``_colour_point``)."""
+    (the two answers differ) included: then 5 as with no 齐色 said; 齐色 there only makes the bot's notice say how many
+    of the shop's colours went and how to add one (src/prm/tasks.py ``_colour_point``).  Only when her picture tells no
+    colour at all (no chip, no grid, no colour of the index's) is 齐色 every colour again, in place of the gap (review
+    2026-12-05: she said it; asking her which colours would be a question she answered already)."""
     options = cat.style_colours(style, shop)
     if not options:
         return [], "no_sku"
@@ -1863,6 +1865,8 @@ def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool,
         same = [cs[0] for cs in options.values() if index_code in cs]
         if same:
             return same, "index"
+    if all_colours:               # (review 2026-12-05: her picture tells no colour and she said 齐色: what she said,
+        return [codes[0] for codes in options.values()], "all"   # rather than a question to her about colours)
     return [], "gap"
 
 

@@ -363,7 +363,7 @@ def test_a_collage_with_qise_sends_the_collages_colours_and_the_bot_says_n_of_m_
 def test_qise_is_every_colour_only_where_no_picture_goes_and_her_words_still_win(worker):  # noqa: F811
     """齐色 with only a 货盘 number (no picture): every colour the shop sells, as before.  Colours she named in words win
     over the collage and 齐色.  A grid the two answers do not agree on, with 齐色: what it is without 齐色 (the index's
-    colour; with none, the colour gap), never every colour."""
+    colour); a picture that tells no colour at all, with 齐色: every colour (what she said), not a question to her."""
     t = worker.task_stage
     out = prepare(t, [], lines=[{"at": 2, "who": "her", "text": "老师要01，齐色"}], all_colours=True,
                   picks_text=[{"ref": "01", "colour": ""}])
@@ -377,10 +377,10 @@ def test_qise_is_every_colour_only_where_no_picture_goes_and_her_words_still_win
     assert colours_of(undecided) == colours_of(prepare(t, collage, grid={"a.jpg": []})) == [
         (1, burst_code(1, "A"), "index")]
     # ... and a picture with no colour of the index's to go by (a style the admin picked for it, the index never ranked
-    # it): the colour gap there, as with no 齐色; the same pick for a picture not on this PC: every colour
+    # it): nothing of the picture tells a colour, 齐色 said: every colour; the same pick for a picture not on this PC too
     bare = [{"name": "c.jpg", "no": 1, "hats": [bhat(2, 1.16, "A"), bhat(3, 1.155, "A")], "sure": False}]
     real = t.extract
-    for photos, want in ((bare, [(1, None, "gap")]),
+    for photos, want in ((bare, [(1, burst_code(1, x), "all") for x in "ABC"]),
                          ([{"name": "", "no": 1, "hats": [], "error": "lost", "lost": True}],
                           [(1, burst_code(1, x), "all") for x in "ABC"])):
         t.extract = lambda asker, ls: (extract(REC, all_colours=True), True)
@@ -403,7 +403,8 @@ def test_qise_is_every_colour_only_where_no_picture_goes_and_her_words_still_win
 
 def test_the_colour_rule_with_a_picture_in_its_order(worker):  # noqa: F811
     """``colours_for`` itself: with ``pictured`` the picture's chip, grid, index colour win over 齐色; with none of them
-    the gap; without a picture 齐色 is every colour (the call without ``pictured`` keeps today's answer)."""
+    齐色 is every colour (no 齐色: the gap); without a picture 齐色 is every colour (the call without ``pictured`` keeps
+    today's answer)."""
     t = worker.task_stage
     cat = burst_cat(t)
     style, a, b, c = BURST_STYLES[1], burst_code(1, "A"), burst_code(1, "B"), burst_code(1, "C")
@@ -411,7 +412,8 @@ def test_the_colour_rule_with_a_picture_in_its_order(worker):  # noqa: F811
         [a, b], "grid")
     assert t.colours_for(style, "dy", [], True, lambda: [], b, cat, None, [], pictured=True) == ([b], "index")
     assert t.colours_for(style, "dy", [], True, None, "", cat, None, [], chip="黑色", pictured=True) == ([c], t.CHIP)
-    assert t.colours_for(style, "dy", [], True, lambda: [], "", cat, None, [], pictured=True) == ([], "gap")
+    assert t.colours_for(style, "dy", [], True, lambda: [], "", cat, None, [], pictured=True) == ([a, b, c], "all")
+    assert t.colours_for(style, "dy", [], False, lambda: [], "", cat, None, [], pictured=True) == ([], "gap")
     assert t.colours_for(style, "dy", ["咖啡"], True, lambda: ["米白"], a, cat, None, [], pictured=True) == ([b], "named")
     assert t.colours_for(style, "dy", [], True, None, "", cat, None, []) == ([a, b, c], "all")
     assert t.colours_for(style, "dy", [], True, lambda: ["米白"], a, cat, None, []) == ([a, b, c], "all")
