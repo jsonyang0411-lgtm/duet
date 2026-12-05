@@ -496,3 +496,244 @@ def test_the_new_steps_run_on_the_macs_python_39(tmp_path):
     got = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
     assert got.returncode == 0, got.stderr
     assert got.stdout.startswith("ok []")
+
+
+# ── the held hats' sheet: one row a picture of hers (2026-12-05) ──────────────────────────────────────────────────────
+# The real case (2026-12-04): her picture 2, a 2×2 collage of one style in four colours, filled rows 1–4 of the index's
+# sheet with the very same picture of hers and the very same two shop pictures.  Here a fake hat_match.py draws its sheet
+# in the PC's 2026-11-25 layout (her picture | the hat's shop pictures | the SKU's), and the worker redraws it one row a
+# picture.  Every code, style, name and colour here is made up; the pictures are flat colours.
+
+FAKE_DRAWN = """\
+import json, os, sys
+from PIL import Image, ImageDraw
+args = sys.argv[1:]
+root = os.path.dirname(os.path.abspath(__file__))
+answers = json.load(open(os.path.join(root, "answers.json"), encoding="utf-8"))
+out = args[args.index("--out") + 1]
+os.makedirs(out, exist_ok=True)
+pairs = [a.rpartition("=") for a in args[1:args.index("--json")]]
+labelled = "--labels" in args
+labels = json.loads(args[args.index("--labels") + 1]) if labelled else [None] * len(pairs)
+S, strip, head, shots = 360, 112, 44, 2
+sheet = Image.new("RGB", (S * (2 + shots), head + (S + strip) * len(pairs)), "white")
+d = ImageDraw.Draw(sheet)
+rows = []
+for r, ((photo, _, code), label) in enumerate(zip(pairs, labels)):
+    y = head + r * (S + strip)
+    sheet.paste(Image.open(photo).convert("RGB").resize((S, S)), (0, y))
+    a = answers[code]
+    for k, rgb in enumerate(a.get("shots") or []):
+        sheet.paste(Image.new("RGB", (S, S), tuple(rgb)), (S * (1 + k), y))
+    if a.get("sku"):
+        sheet.paste(Image.new("RGB", (S, S), tuple(a["sku"])), (S * (1 + shots), y))
+    for k in range(1, 2 + shots):
+        d.line([(S * k, y), (S * k, y + S)], fill="#eee", width=1)
+    rows.append(dict({"n": r + 1, "photo": photo, "code": code, "colour": a["colour"], "style": a["style"],
+                      "name": a["name"], "sku_photo": bool(a.get("sku")), "ok": False, "note": "！要再看：图最像别的款",
+                      "shop_photos": len(a.get("shots") or [])}, **({"label": label} if labelled else {})))
+path = os.path.join(out, "sheet-%d.jpg" % len(os.listdir(out)))
+sheet.save(path, quality=88)
+print(json.dumps({"version": 1, "rows": rows, "sheet": path}, ensure_ascii=False))
+"""
+
+PALETTE = {"her2": (240, 140, 0), "her4": (0, 200, 220), "blue": (20, 40, 230), "green": (40, 200, 40),
+           "yellow": (230, 220, 30), "pink": (250, 120, 200), "brown": (140, 80, 20), "violet": (100, 0, 160),
+           "teal": (0, 120, 120), "sand": (200, 200, 120), "olive": (90, 90, 0), "rose": (255, 180, 180),
+           "navy": (0, 0, 90)}
+S1, S3, S4 = "ACE7CN202699010001", "ACE7CN202699010003", "ACE7CN202699010004"
+# her picture 2: four colours of style 1 (two shop pictures); her picture 4: style 3 (one shop picture) and style 4
+HELD = [(2, "A7269901001A-F", S1, "白色", "violet"), (2, "A7269901001B-F", S1, "米灰色", "teal"),
+        (2, "A7269901001C-F", S1, "驼色", "sand"), (2, "A7269901001D-F", S1, "黑色", "olive"),
+        (4, "A7269901003A-M", S3, "黑色", "rose"), (4, "A7269901004A-M", S4, "棕色", "navy")]
+SHOTS = {S1: ["blue", "green"], S3: ["yellow"], S4: ["pink", "brown"]}
+
+
+def _drawn_index(tmp_path, held=HELD):
+    """The fake index (FAKE_DRAWN) with its answers for ``held``, her pictures 2 and 4 in an inbox, the options."""
+    import sys
+    dc_dir = tmp_path / "hat-drawn"
+    dc_dir.mkdir()
+    (dc_dir / "hat_match.py").write_text(FAKE_DRAWN, encoding="utf-8")
+    (dc_dir / "answers.json").write_text(json.dumps({code: {
+        "colour": colour, "style": style, "name": f"测试款{style[-1]}", "sku": PALETTE[sku],
+        "shots": [PALETTE[s] for s in SHOTS[style]]} for _, code, style, colour, sku in held}, ensure_ascii=False),
+        encoding="utf-8")
+    ws = tmp_path / "ws"
+    entries = {n: {"no": n, "name": f"图片-{n}.jpg", "rel": f"inbox/job-9/图片-{n}.jpg", "hats": []} for n in (2, 4)}
+    for n in (2, 4):
+        _solid(ws / entries[n]["rel"], PALETTE[f"her{n}"])
+    return dc_dir, ws, entries, {"hat_index": dc_dir, "hat_python": sys.executable}
+
+
+def _opts(worker, index):  # noqa: F811
+    return {**worker.draft_context.options({"draft_context": {"hat_index": str(index["hat_index"]),
+                                                              "hat_python": index["hat_python"]}}),
+            "stock": False, "gap_sec": 0.0}
+
+
+def _runs(im, points):
+    """The flat colours of PALETTE met along ``points`` (each at least 50 px long), in order."""
+    out, last, length = [], None, 0
+    for p in list(points) + [None]:
+        px = im.getpixel(p) if p is not None else None
+        name = next((k for k, rgb in PALETTE.items() if px is not None
+                     and all(abs(a - b) <= 30 for a, b in zip(px, rgb))), None)
+        if name == last:
+            length += 1
+            continue
+        if last is not None and length >= 50:
+            out.append(last)
+        last, length = name, 1
+    return out
+
+
+def test_the_held_hats_rows_of_one_picture_are_one_row_of_the_sheet(worker, tmp_path):  # noqa: F811
+    """A 「做事」 question's hats to look at (the real case): her picture 2's four colours are ONE row, her picture once on
+    the left, the style's two shop pictures once, then the four colours side by side (three squares a line), each its
+    own colour's photo; her picture 4 with hats of two styles: a row each; the index's own sheet is replaced (deleted)
+    and the sheet's reason says it is one row a picture."""
+    from PIL import Image
+    dc = worker.draft_context
+    index_dir, ws, entries, index = _drawn_index(tmp_path)
+    rows = [{"entry": entries[no], "code": code, "kind": "held", "no": no,
+             "label": f"第 {no} 张图：{code} {colour}（要你看一眼）"} for no, code, _, colour, _ in HELD]
+    home = tmp_path / "home"
+    made, problem = dc.question_sheets(worker.platforms, {}, _opts(worker, index), ws, rows, home=home,
+                                       sleep=lambda _: None)
+    assert problem == "" and len(made) == 1 and made[0]["why"] == dc.HELD_ROWS_WHY
+    path = Path(made[0]["path"])
+    assert path.name.endswith("-rows.jpg") and path.is_file()
+    assert [p.name for p in path.parent.iterdir() if p.suffix == ".jpg"] == [path.name]   # (the index's own: gone)
+    T, P = dc.ROWS_TILE, dc.ROWS_PAD
+    right = P + T + dc.ROWS_GAP
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        assert im.width == right + dc.ROWS_COLUMNS * (T + P)
+        # her pictures down the left: picture 2 once, picture 4 once a row of its two styles
+        assert _runs(im, ((P + T // 2, y) for y in range(im.height))) == ["her2", "her4", "her4"]
+        # down the right's columns: each row's shop pictures once, then its colours (three squares a line)
+        column = [_runs(im, ((right + k * (T + P) + T // 2, y) for y in range(im.height))) for k in range(3)]
+        assert column[0] == ["blue", "teal", "yellow", "pink"]
+        assert column[1] == ["green", "sand", "brown"]       # (style 3 has one shop picture: words in the second)
+        assert column[2] == ["violet", "olive", "rose", "navy"]
+        # along her picture 2's row: hers once, the two shop pictures once, its first colour; then the other three
+        top = next(y for y in range(im.height) if _runs(im, [(P + T // 2, y)] * 60) == ["her2"])
+        assert _runs(im, ((x, top + T // 2) for x in range(im.width))) == ["her2", "blue", "green", "violet"]
+        below = next(y for y in range(top + T, im.height) if _runs(im, [(right + T // 2, y)] * 60) == ["teal"])
+        assert _runs(im, ((x, below + T // 2) for x in range(im.width))) == ["teal", "sand", "olive"]
+    # the same rows, numbered as the index's sheet numbered them (1 the first): one row a picture and a style
+    plan = dc.picture_rows([{"key": str(ws / entries[no]["rel"]), "no": no} for no, *_ in HELD],
+                           [{"code": code, "style": style, "colour": colour, "name": "x"} for _, code, style, colour, _
+                            in HELD])
+    assert [(g["no"], g["styles"], [c["n"] for c in g["cells"]]) for g in plan] == [
+        (2, [S1], [1, 2, 3, 4]), (4, [S3], [5]), (4, [S4], [6])]
+    # the red words say what the row and the cell do not: 「要你看一眼」
+    cell = {"code": "A7269901001A-F", "colour": "白色", "label": "第 2 张图：A7269901001A-F 白色（要你看一眼）", "ok": False}
+    assert dc._cell_words(cell, 2) == ("要你看一眼", True)
+    assert dc._cell_words({**cell, "colour": "米白"}, 2) == ("白色（要你看一眼）", True)
+    assert dc._cell_words({**cell, "label": "扣着：同款别的颜色"}, 2) == ("扣着：同款别的颜色", True)
+    assert dc._cell_words({**cell, "label": "", "note": "√ 图对得上（款第 1，颜色第 1）", "ok": True}, None) == (
+        "√ 图对得上（款第 1，颜色第 1）", False)
+
+
+def test_the_held_sheet_s_numbers_are_the_ones_the_notice_says(worker, tmp_path, monkeypatch):  # noqa: F811
+    """The sample order's held hats' sheet (``_held_sheets``): the hats of one picture under one row, a hat the admin
+    added with no picture of hers a row of its own; each hat's number on the sheet is its row in ``placed`` (what the
+    gate's ``hats`` and so the bot's 「「扣着的」第 N 行」 say), the facts word for word as with the index's sheet; one-colour
+    styles of one hat (A…B / A…A) are one row; not drawn (no Pillow, another layout): the index's sheet as it is."""
+    dc = worker.draft_context
+    b, a = "A72599146B-M", "A72599146A-M"                 # (two one-colour styles of one hat: hatlib.PER_COLOUR)
+    held = [(2, b, "A72599146B", "白色", "violet"), (2, a, "A72599146A", "黑色", "teal"),
+            (0, "A7269901004A-M", S4, "棕色", "navy")]
+    SHOTS.update({"A72599146B": ["blue", "green"], "A72599146A": ["blue", "green"]})
+    try:
+        index_dir, ws, entries, index = _drawn_index(tmp_path, held)
+    finally:
+        SHOTS.pop("A72599146B")
+        SHOTS.pop("A72599146A")
+    home = tmp_path / "home"
+    others = [(b, {"entry": entries[2], "hat": 1, "colour": 2, "ranked": True}, "同款别的颜色（她的图最像的是黑色）"),
+              (a, {"entry": entries[2], "hat": 1, "colour": 1, "ranked": True}, "颜色没把握"),
+              ("A7269901004A-M", {"entry": None, "hat": None, "colour": None, "ranked": False,
+                                  "given": {"no": 0, "rel": ""}}, "")]
+    holds = {b: {"n": 0, "what": "", "no_photo": False}, a: {"n": 1, "what": "", "no_photo": False}}
+    import time
+    plans = []
+    real = dc.picture_rows
+    monkeypatch.setattr(dc, "picture_rows", lambda hats, rows: plans.append(real(hats, rows)) or plans[-1])
+
+    def held_sheets():
+        facts, placed = [], {}
+        made = dc._held_sheets(worker.platforms, {}, _opts(worker, index), ws, others, {k: dict(v) for k, v in
+                                                                                        holds.items()}, facts,
+                               home=home, beat=None, sleep=lambda _: None, deadline=time.time() + 120,
+                               clock=time.time, placed=placed)
+        return made, facts, placed
+
+    made, facts, placed = held_sheets()
+    [plan] = plans
+    assert [(g["key"] is not None, g["styles"], [(c["n"], c["code"]) for c in g["cells"]]) for g in plan] == [
+        (True, ["A72599146B", "A72599146A"], [(1, b), (2, a)]), (False, [S4], [(3, "A7269901004A-M")])]
+    assert {code: p["row"] for code, p in placed.items()} == {c["code"]: c["n"] for g in plan for c in g["cells"]}
+    assert Path(made[0]["path"]).name.endswith("-rows.jpg")
+    # the bot numbers the held hats by these rows (photo_hats): 「第 1 顶 …（「扣着的」第 1 行）」 is the sheet's 「1.」
+    marks = {"photo_held": [b, a], "photo_hats": [{"code": c, "sheet": "held", "row": placed[c]["row"],
+                                                   "no_photo": False, "why": "x"} for c in (b, a)]}
+    assert [(h["code"], h["row"]) for h in bot_held_hats(marks)] == [(b, 1), (a, 2)]
+    # not drawn: the index's sheet, the same facts and rows
+    monkeypatch.setattr(dc, "picture_rows_sheet", lambda *a, **k: (None, "这台电脑的 Python 没有 Pillow"))
+    kept, kept_facts, kept_placed = held_sheets()
+    assert Path(kept[0]["path"]).name.startswith("sheet-") and Path(kept[0]["path"]).is_file()
+    assert kept_facts == facts and kept_placed == placed
+
+
+def bot_held_hats(meta):
+    from src.prm import draft_context as bot_dc
+    return bot_dc.held_hats({"meta": meta, "platform": {"preview": {}}})
+
+
+def test_a_sheet_of_another_layout_or_rows_that_do_not_fit_stay_the_index_s(worker, tmp_path):  # noqa: F811
+    """The Mac's older index draws her picture | the SKU's | words (no shop pictures, no ``shop_photos``): never cut;
+    a sheet that is not a picture, rows that do not match the hats: the index's as it is (None and why)."""
+    from PIL import Image
+    dc = worker.draft_context
+    old = tmp_path / "sheet-old.jpg"
+    Image.new("RGB", (360 * 2 + 520, 360 * 2), "white").save(str(old), "JPEG")
+    rows = [{"code": "A7269901001A-F", "style": S1}, {"code": "A7269901001B-F", "style": S1}]
+    hats = [{"key": "x", "no": 1}] * 2
+    assert dc.sheet_layout((1240, 720), rows) == 0
+    assert dc.picture_rows_sheet(old, rows, hats)[0] is None and old.is_file()
+    assert dc.sheet_layout((1440, 44 + 2 * 472), [{**r, "shop_photos": 2} for r in rows]) == 2
+    assert dc.sheet_layout((1440, 44 + 2 * 472), [{**r, "shop_photos": 3} for r in rows]) == 0
+    assert dc.sheet_layout((1440, 44 + 3 * 472), [{**r, "shop_photos": 1} for r in rows]) == 0
+    fake = tmp_path / "sheet-fake.jpg"
+    fake.write_bytes(b"\xff\xd8\xff fake sheet")
+    assert dc.picture_rows_sheet(fake, [{**r, "shop_photos": 2} for r in rows], hats)[0] is None
+    assert dc.picture_rows_sheet(old, rows, hats[:1]) == (None, "没有要画的行")
+    assert not list(tmp_path.glob("*-rows.jpg*"))
+
+
+def test_the_held_rows_steps_run_on_the_macs_python_39(tmp_path):
+    """Mac 自带的 Python 3.9 (``-I``: no Pillow there) plans the rows; the sheet says it has no Pillow."""
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, sys, pathlib\n"
+        f"spec = importlib.util.spec_from_file_location('d', {str(ROOT / 'tools/claude_relay/draft_context.py')!a})\n"
+        "d = importlib.util.module_from_spec(spec); sys.modules['d'] = d; spec.loader.exec_module(d)\n"
+        "rows = [{'code': 'A7269901001A-F', 'style': 'ACE7CN202699010001', 'shop_photos': 2},\n"
+        "        {'code': 'A7269901003A-M', 'style': '', 'shop_photos': 0},\n"
+        "        {'code': 'A7269901001B-F', 'style': 'ACE7CN202699010001', 'shop_photos': 2}]\n"
+        "hats = [{'key': 'a', 'no': 2}, {'key': None, 'no': None}, {'key': 'a', 'no': 2}]\n"
+        "plan = d.picture_rows(hats, rows)\n"
+        "assert [[c['n'] for c in g['cells']] for g in plan] == [[1, 3], [2]], plan\n"
+        "assert d.sheet_layout((1440, 44 + 3 * 472), rows) == 2\n"
+        "path, why = d.picture_rows_sheet(pathlib.Path('none.jpg'), rows, hats)\n"
+        "print('ok', path, why)\n", encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    got = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
+    assert got.returncode == 0, got.stderr
+    assert got.stdout.startswith("ok None 这台电脑的 Python 没有 Pillow")

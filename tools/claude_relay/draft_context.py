@@ -2509,6 +2509,9 @@ def _held_sheets(platforms, cfg: dict, opts: dict, workspace: Path, others: list
     each within what is left of the job's budget (``_make_sheet``; one after the first only with SHEET_PART_MIN_SEC
     left).  Every row carries a label the sheet shows in red in place of hat_match's own check (``--labels``,
     ``_held_label``); a held hat never reads 「√ 图对得上」 (hat_match judges only the colours with a photo of their own).
+    2026-12-05: a sheet made is redrawn one row a picture of hers (``picture_rows_sheet``: her picture once, the hat's
+    shop pictures once, each hat under its colour with its row number here, the one ``placed`` and the WeChat notice
+    say); not redrawn (no Pillow, another layout of the index's sheet): the index's sheet as it is.
     Each row is a fact in ``facts`` saying why the code is held (or who let it go), which picture of hers is on the left
     (NO_HER_PICTURE: none, a grey crossed square there) and what is on the right, on which sheet (「扣着的那张对图单」;
     several: 「扣着的第 2 张对图单」); a held code with no photo at all gets NO_CODE_PHOTO on its hold (``holds``).  They
@@ -2533,6 +2536,10 @@ def _held_sheets(platforms, cfg: dict, opts: dict, workspace: Path, others: list
             facts.append(f"{where}没做成（{problem}）：{'、'.join(code for code, _, _ in kept)} 请自己找图核对" if several
                          else f"扣着的那几顶的对图单没做成（{problem}），请自己找图核对")
             continue
+        # (2026-12-05: one row a picture of hers, every hat under its colour with its number here,
+        # ``picture_rows_sheet``; not drawn: the index's sheet as it is)
+        path = _one_row_a_picture(path, rows, lambda: [_held_picture(workspace, cand) for _, cand, _ in kept],
+                                  HELD_ROWS_NOTE)
         for i, ((code, candidate, why), row) in enumerate(zip(kept, rows), 1):
             missing = not row["sku_photo"] and not row["whole"]
             right = "没有这个编码的图" if missing else "这一款的整款图（没有这个颜色的单独图）" if row["whole"] else "这个编码自己的图"
@@ -2607,7 +2614,9 @@ def _make_sheet(platforms, cfg: dict, opts: dict, workspace: Path, pairs: list, 
     """``hat_match.py sheet <her photo>=<code> … --json`` under the CLI lock (it may ask 聚水潭 for a SKU photo or a
     colour, read-only), ``labels`` (a text per pair, or None) shown in red in place of a row's √ / ！ check:
     ``(sheet path | None, rows, problem)``; each row ``{"ok", "sku_photo", "whole", "note"}`` (a row
-    whose SKU picture is only the whole style's, 「（整款图…」, counts as none: ``sku_photo`` False, ``whole`` True).  A
+    whose SKU picture is only the whole style's, 「（整款图…」, counts as none: ``sku_photo`` False, ``whole`` True; and,
+    2026-12-05, for ``picture_rows_sheet``: its ``code``, ``colour``, ``style``, ``name``, ``label``, ``sku_tile`` (the
+    index put a picture in its SKU column), ``shop_photos`` (how many shop pictures, None from an older index)).  A
     pair's picture is her ``entry``'s, or a ``file`` (``_left_file``: NO_PICTURE_FILE).  Not when the index timed out
     lately or less than ``least`` of the budget is left; a run that times out trips the breaker (``trip_any`` False:
     only one that had the whole ``sheet_timeout_sec``, not one the budget cut short)."""
@@ -2656,8 +2665,15 @@ def _make_sheet(platforms, cfg: dict, opts: dict, workspace: Path, pairs: list, 
     for r in rows:
         r = r if isinstance(r, dict) else {}
         whole = WHOLE_STYLE in str(r.get("colour") or "")   # (hat_match: 「（整款图，没有这个颜色的单独图）」)
+        shots = r.get("shop_photos")
         clean.append({"ok": bool(r.get("ok")) if r else False, "sku_photo": bool(r.get("sku_photo", True)) and not whole
-                      if r else False, "whole": whole, "note": _clean(r.get("note"), 120)})
+                      if r else False, "whole": whole, "note": _clean(r.get("note"), 120),
+                      # (2026-12-05, what a row of one picture shows, ``picture_rows_sheet``: the row's own words, and
+                      # whether the index put a picture in its SKU column / how many shop pictures, 11-25 on)
+                      "code": _clean(r.get("code"), 64), "colour": _clean(r.get("colour"), 60),
+                      "style": _clean(r.get("style"), 64), "name": _clean(r.get("name"), 40),
+                      "label": _clean(r.get("label"), 80), "sku_tile": r.get("sku_photo") is True,
+                      "shop_photos": shots if isinstance(shots, int) and not isinstance(shots, bool) else None})
     return path, clean, ""
 
 
@@ -2744,7 +2760,9 @@ def question_sheets(platforms, cfg: Optional[dict], opts: dict, workspace: Path,
     cut short leaves the index as it is).  ``([{"part", "path", "why"}], problem)``: the sheets made, the first problem met
     ("" none).  Never raises.  2026-12-04: ``groups`` (task_stage ``candidate_groups``: each unsure picture once with its
     candidates) are drawn here first, one row a picture (``candidate_sheets``: Pillow), and the rows of a ``candidate``
-    kind then go to no index sheet; not drawn (no Pillow, a failure): every row as before."""
+    kind then go to no index sheet; not drawn (no Pillow, a failure): every row as before.  2026-12-05: a sheet of the
+    hats to look at alone (``held`` rows) is one row a picture of hers too (``picture_rows_sheet``, HELD_ROWS_WHY); not
+    drawn: the index's sheet as before."""
     made, problem = [], ""
     try:
         good = [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("entry"), dict) and r.get("code")]
@@ -2758,15 +2776,20 @@ def question_sheets(platforms, cfg: Optional[dict], opts: dict, workspace: Path,
             else:
                 log.info("draft context: the candidates' sheet was not drawn (%s): the index's sheet as before", why)
         for part, kept in enumerate(_parts(good, max(1, most - len(made))), len(made) + 1):
-            path, _, why = _make_sheet(platforms, cfg or {}, opts, Path(workspace),
-                                       [(str(r["code"]), {"entry": r["entry"]}) for r in kept], home=home, beat=beat,
-                                       sleep=sleep, deadline=deadline, clock=clock,
-                                       labels=[str(r.get("label") or "")[:80] for r in kept], least=SHEET_PART_MIN_SEC,
-                                       trip_any=False)
+            path, sheet_rows, why = _make_sheet(platforms, cfg or {}, opts, Path(workspace),
+                                                [(str(r["code"]), {"entry": r["entry"]}) for r in kept], home=home,
+                                                beat=beat, sleep=sleep, deadline=deadline, clock=clock,
+                                                labels=[str(r.get("label") or "")[:80] for r in kept],
+                                                least=SHEET_PART_MIN_SEC, trip_any=False)
             if why:
                 problem = problem or why
                 continue
-            made.append({"part": part, "path": path, "why": QUESTION_WHY})
+            what = QUESTION_WHY
+            if all(r.get("kind") == "held" for r in kept):   # (2026-12-05: the hats to look at, one row a picture)
+                drawn = _one_row_a_picture(path, sheet_rows, lambda: [
+                    {"key": str(_left_file(Path(workspace), {"entry": r["entry"]})), "no": r.get("no")} for r in kept])
+                path, what = drawn, (HELD_ROWS_WHY if drawn != path else what)
+            made.append({"part": part, "path": path, "why": what})
     except Exception as e:
         log.exception("draft context: the question's sheet failed")
         problem = problem or type(e).__name__
@@ -2892,6 +2915,273 @@ def _candidate_sheet(groups: list, *, workspace: Path, opts: dict, entries: list
     except Exception as e:
         return None, f"写不了（{type(e).__name__}）"
     return path, ""
+
+
+# ── 3d. the held hats' sheet: one row a picture of hers (2026-12-05) ───────────────────────────────────────────────────
+# The real case (2026-12-04, a 「做事」 question): her picture 2 was a 2×2 collage of one style in four colours; the
+# index's sheet, one row a hat, showed rows 1–4 with the very same picture of hers and the very same two shop pictures,
+# only the last column and the code differing; the operator read it as 「机器人每次都拿同一张图」.  Now the hats of one
+# picture of hers and one hat of the index (a style, or the one-colour styles of it: ``_family``) are ONE row: her
+# picture once on the left, that hat's shop pictures once, then the colours that would be sent side by side, each with
+# its number (its row on the index's sheet: 「扣着的」第 N 行 as the WeChat notice and ``placed`` say it), code, colour
+# and red words (its label: why it is held, 「第 N 张图：…（要你看一眼）」).  A picture with hats of two hats: a row each;
+# a hat no picture of hers goes with (「任务 T 加 编码」): a row of its own.  The pictures are the index's own:
+# ``hat_match.py sheet`` draws its sheet as before (its JSON says the facts; the facts, ``placed`` and the numbers stay
+# as they were), and its tiles are cut out of that picture where its 2026-11-25 layout puts them (HAT_TILE …: the PC's
+# hat_match.py ``cmd_sheet``; the shop pictures it picks with its models are only in its picture, its JSON counts them,
+# ``shop_photos``).  A sheet of another layout (an older index), no Pillow, a sheet not written: the index's sheet,
+# byte for byte as before.
+HAT_TILE, HAT_STRIP, HAT_HEAD = 360, 112, 44     # hat_match.py sheet (2026-11-25): a tile, the words under a row, the
+HAT_SHOTS_MAX = 4                                # header; its width is HAT_TILE × (2 + its SHOTS, 2 today)
+ROWS_TILE = 300                     # a picture's square on the sheet (px), as the candidates' sheet's
+ROWS_PAD = 20
+ROWS_GAP = 40                       # between her picture and the shop's
+ROWS_LABEL = 44                     # a row's first line: 「第 2 张图 · 款：… · 名字」
+ROWS_COLUMNS = 3                    # squares a line on the right: the shop's pictures, then the colours (wrapping)
+HELD_ROWS_NOTE = "每顶下面的「N.」就是微信通知里说的「扣着的」对图单第 N 行"
+HELD_ROWS_WHY = "她的每张图一行，右边是店里这一款的图和要寄的几个颜色；每顶写着编码、颜色和为什么要看；只给运营看，不发给达人"
+
+
+def _held_picture(workspace: Path, candidate: dict) -> dict:
+    """Which picture of hers a held hats' sheet's row shows (``_held_sheets``' candidate): ``{"key", "no"}``, ``key`` its
+    file (None: no picture of hers, the grey square, a row of its own), ``no`` 「第 N 张图」 when the admin named it so
+    (``Context.given``), else None."""
+    entry = candidate.get("entry") if isinstance(candidate, dict) else None
+    if not isinstance(entry, dict) or not entry.get("rel"):
+        return {"key": None, "no": None}
+    given = candidate.get("given") if isinstance(candidate.get("given"), dict) else {}
+    no = given.get("no")
+    return {"key": str(_left_file(workspace, {"entry": entry})),
+            "no": no if isinstance(no, int) and not isinstance(no, bool) and no > 0 and not given.get("named") else None}
+
+
+def _one_row_a_picture(path, rows: list, hats: Callable[[], list], note: str = ""):
+    """The held hats' sheet redrawn one row a picture (``picture_rows_sheet``; ``hats()`` its rows' pictures) in place
+    of the index's ``path`` (that one deleted), else ``path`` as it is.  Never raises."""
+    try:
+        drawn, why = picture_rows_sheet(path, rows, hats(), note=note)
+    except Exception as e:                           # (a help for the eye: never a reason to lose the index's sheet)
+        drawn, why = None, type(e).__name__
+    if drawn is None:
+        log.info("draft context: the held hats' sheet stays the index's (%s)", why)
+        return path
+    try:
+        Path(str(path)).unlink()
+    except OSError:
+        pass
+    return drawn
+
+
+def sheet_layout(size, rows: list) -> int:
+    """How many shop pictures a row of the index's sheet has room for (its SHOTS), when a picture of ``size`` is
+    ``hat_match.py sheet``'s 2026-11-25 layout of ``rows`` (each saying how many it shows, ``shop_photos``); 0: it is
+    not (an older index: no shop pictures, no ``shop_photos``; another size)."""
+    try:
+        width, height = int(size[0]), int(size[1])
+    except (TypeError, ValueError, IndexError):
+        return 0
+    if not rows or width % HAT_TILE or height != HAT_HEAD + len(rows) * (HAT_TILE + HAT_STRIP):
+        return 0
+    shots = width // HAT_TILE - 2
+    if not 1 <= shots <= HAT_SHOTS_MAX:
+        return 0
+    for row in rows:
+        shown = row.get("shop_photos") if isinstance(row, dict) else None
+        if not isinstance(shown, int) or isinstance(shown, bool) or not 0 <= shown <= shots:
+            return 0
+    return shots
+
+
+def picture_rows(hats: list, rows: list) -> list:
+    """The rows of the sheet of one row a picture (``picture_rows_sheet``): ``hats`` the pictures of the index sheet's
+    rows in its order (``{"key", "no"}``: her picture's file, None for none: a row of its own; its number 「第 N 张图」
+    or None), ``rows`` its rows (``_make_sheet``'s).  ``[{"key", "no", "styles", "name", "cells"}]``, a picture's rows
+    in the order its first hat comes (its hats of one ``_family`` together, in their order), each cell a row of the
+    index's sheet with ``n``, its number there (1 the first: as ``placed`` and the WeChat notice number it), and ``at``
+    (its place, 0 the first).  Every row of the index's sheet is a cell, once."""
+    pictures: list = []                              # [[group, …] a picture]
+    found: dict = {}
+    for at, (hat, row) in enumerate(zip(hats, rows)):
+        hat = hat if isinstance(hat, dict) else {}
+        row = row if isinstance(row, dict) else {}
+        code = str(row.get("code") or "")
+        style = str(row.get("style") or "") or _style_guess(code.upper())
+        key = hat.get("key")
+        if key is None:                              # (no picture of hers: a row of its own)
+            groups: list = []
+            pictures.append(groups)
+        else:
+            groups = found.get(key)
+            if groups is None:
+                groups = found[key] = []
+                pictures.append(groups)
+        family = _family(style)
+        group = next((g for g in groups if g["family"] == family), None)
+        if group is None:
+            group = {"key": key, "family": family, "no": None, "styles": [], "name": "", "cells": []}
+            groups.append(group)
+        no = hat.get("no")
+        if group["no"] is None and isinstance(no, int) and not isinstance(no, bool) and 0 < no < 1000:
+            group["no"] = no
+        if style and style not in group["styles"]:
+            group["styles"].append(style)
+        group["name"] = group["name"] or str(row.get("name") or "")
+        group["cells"].append({**row, "code": code, "style": style, "n": at + 1, "at": at})
+    return [{k: v for k, v in g.items() if k != "family"} for groups in pictures for g in groups]
+
+
+def _cell_words(cell: dict, no) -> tuple:
+    """A cell's red (or green) words: its label (hat_match's check when it has none), without what its row and cell say
+    already (「第 2 张图：<code> <颜色>（要你看一眼）」 under 「第 2 张图」 and that code and colour: 「要你看一眼」).
+    ``(words, red)``."""
+    label = str(cell.get("label") or "")
+    words = label or str(cell.get("note") or "")
+    head = f"第 {no} 张图：{cell.get('code') or ''}" if no else ""
+    if label and head and label.startswith(head):
+        rest = label[len(head):].strip()
+        colour = str(cell.get("colour") or "")
+        if colour and rest.startswith(colour):
+            rest = rest[len(colour):].strip()
+        if rest.startswith("（") and rest.endswith("）") and rest.count("（") == 1:
+            rest = rest[1:-1]
+        words = rest or label
+    return words, bool(label) or not cell.get("ok")
+
+
+def picture_rows_sheet(sheet, rows: list, hats: list, *, note: str = "") -> tuple:
+    """The held hats' sheet one row a picture of hers (2026-12-05, the section above) from the index's own sheet
+    ``sheet`` and its ``rows`` (``_make_sheet``'s, in its order), ``hats`` each row's picture (``picture_rows``), written
+    next to it (「<its name>-rows.jpg」): ``(path, "")``, or ``(None, why)`` when not (no Pillow, nothing to draw, a
+    sheet that is not the index's 2026-11-25 layout, it could not be drawn or written).  ``note``: one more line under
+    the title (HELD_ROWS_NOTE: the numbers are the notice's).  Never raises."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont   # noqa: F401  (Pillow in this Python?)
+    except Exception:
+        return None, "这台电脑的 Python 没有 Pillow"
+    if not sheet or not rows or not isinstance(rows, list) or not isinstance(hats, list) or len(rows) != len(hats):
+        return None, "没有要画的行"
+    source = Path(str(sheet))
+    out = source.with_name(source.stem + "-rows.jpg")
+    part = out.with_name(out.name + ".part")
+    try:
+        with Image.open(str(source)) as opened:
+            index = opened.convert("RGB")
+        shots = sheet_layout(index.size, rows)
+        if not shots:
+            return None, f"帽子图库的对图单不是认得的版面（{index.width}×{index.height}）"
+        drawn = _picture_rows_drawn(index, shots, picture_rows(hats, rows), note=note)
+        drawn.save(str(part), "JPEG", quality=88)
+        os.replace(str(part), str(out))
+    except Exception as e:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        return None, f"一张图一行的对图单没画成（{type(e).__name__}）"
+    return out, ""
+
+
+def _picture_rows_drawn(index, shots: int, groups: list, *, note: str):
+    """The picture of ``picture_rows_sheet``: ``index`` the index's sheet (RGB), ``shots`` its shop pictures a row,
+    ``groups`` ``picture_rows``'."""
+    from PIL import Image, ImageDraw, ImageFont
+    tile_w, pad, columns = ROWS_TILE, ROWS_PAD, ROWS_COLUMNS
+    right = pad + tile_w + ROWS_GAP                 # (where the shop's pictures and the colours start)
+    width = right + columns * (tile_w + pad)
+    probe = ImageDraw.Draw(Image.new("RGB", (8, 8), "white"))
+    f_big, f_mid, f_text, f_small = (_font(ImageFont, size) for size in (32, 24, 20, 18))
+
+    def wrap(text, font, room: int, most: int) -> list:
+        lines, line = [], ""
+        for ch in " ".join(str(text or "").split()):
+            if line and probe.textlength(line + ch, font=font) > room:
+                lines.append(line)
+                line = ch
+            else:
+                line += ch
+        lines += [line] if line else []
+        if len(lines) > most:
+            lines, last = lines[:most], lines[most - 1]
+            while last and probe.textlength(last + "…", font=font) > room:
+                last = last[:-1]
+            lines[-1] = last + "…"
+        return lines
+
+    def tile(at: int, column: int):
+        """The index sheet's square ``column`` of its row ``at`` (0 her picture, 1… the shop's, shots + 1 the SKU's),
+        inside the 1 px lines it draws between them, at this sheet's size."""
+        x, y = HAT_TILE * column, HAT_HEAD + at * (HAT_TILE + HAT_STRIP)
+        return index.crop((x + 1, y + 1, x + HAT_TILE - 1, y + HAT_TILE - 1)).resize((tile_w, tile_w))
+
+    def caption(cell: dict, no, several: bool) -> list:
+        """A colour's lines under its picture: ``[(text, font, colour, height)]``."""
+        lines = [(f"{cell['n']}. {cell.get('code') or '?'}", f_mid, "#111", 34)]
+        lines += [(t, f_text, "#111", 28) for t in wrap(f"颜色：{cell.get('colour') or '?'}", f_text, tile_w, 2)]
+        if several:                              # (one-colour styles of one hat: each its own style)
+            lines += [(t, f_text, "#555", 28) for t in wrap(f"款：{cell.get('style') or '?'}", f_text, tile_w, 1)]
+        words, red = _cell_words(cell, no)
+        lines += [(t, f_small, "#c00000" if red else "#1a7f37", 25) for t in wrap(words, f_small, tile_w, 3)]
+        return lines
+
+    subtitle = wrap(f"左边是她的图；右边先是店里这一款的图（和她的图最像的 {shots} 张），接着是要寄的颜色，一顶一格"
+                    + (f"；{note}" if note else ""), f_text, width - 2 * pad, 3)
+    head = 70 + 30 * len(subtitle) + 10
+    lead = min(shots, columns - 1)               # (the shop's squares first on a row's first line, then the colours)
+    plans = []                                   # (group, [line of slots, …], [its height …], row height)
+    for group in groups:
+        several = len(group["styles"]) > 1
+        shop_words = [(t, f_text, "#555", 30) for t in wrap(f"店里这一款的图（和她的图最像的 {shots} 张）", f_text,
+                                                             lead * (tile_w + pad) - pad, 2)]
+        slots = [("shop", k, shop_words if k == 0 else []) for k in range(lead)]
+        slots += [("cell", c, caption(c, group["no"], several)) for c in group["cells"]]
+        lines = [slots[k:k + columns] for k in range(0, len(slots), columns)]
+        heights = [tile_w + 8 + max(sum(h for *_, h in words) for *_, words in line) + pad // 2 for line in lines]
+        plans.append((group, lines, heights, ROWS_LABEL + max(tile_w + 40, sum(heights)) + pad))
+    sheet = Image.new("RGB", (width, head + sum(p[3] for p in plans) + pad), "white")
+    draw = ImageDraw.Draw(sheet)
+    draw.text((pad, 18), "对图单：她的每张图一行", font=f_big, fill="#111")
+    for k, line in enumerate(subtitle):
+        draw.text((pad, 70 + 30 * k), line, font=f_text, fill="#555")
+
+    def blank(x: int, y: int, words: str, colour: str) -> None:
+        draw.rectangle([x, y, x + tile_w - 1, y + tile_w - 1], fill="#f3f3f3")
+        for k, text in enumerate(wrap(words, f_text, tile_w - 28, 2)):
+            draw.text((x + 14, y + tile_w // 2 - 14 + 28 * k), text, font=f_text, fill=colour)
+
+    y = head
+    for group, lines, heights, height in plans:
+        cells = group["cells"]
+        draw.line([(pad, y), (width - pad, y)], fill="#ddd", width=2)
+        where = (f"第 {group['no']} 张图" if group["no"] else "她的图" if group["key"] is not None else "没有她的图")
+        title = "  ·  ".join(x for x in (where, f"款：{'、'.join(group['styles']) or '?'}", group["name"]) if x)
+        draw.text((pad, y + 10), wrap(title, f_mid, width - 2 * pad, 1)[0], font=f_mid, fill="#111")
+        top = y + ROWS_LABEL
+        sheet.paste(tile(cells[0]["at"], 0), (pad, top))     # (her picture, once: the index's own square of it)
+        draw.text((pad, top + tile_w + 8), "她的图" if group["key"] is not None else "没有她的图", font=f_mid,
+                  fill="#111")
+        draw.line([(right - ROWS_GAP // 2, top), (right - ROWS_GAP // 2, y + height - pad)], fill="#bbb", width=2)
+        # (the hat's shop pictures, once: the index's own pick for the row of this hat that shows the most of them)
+        source = max(cells, key=lambda c: (int(c.get("shop_photos") or 0), -c["at"]))
+        shown = min(int(source.get("shop_photos") or 0), lead)
+        yy = top
+        for line, line_h in zip(lines, heights):
+            for k, (kind, what, words) in enumerate(line):
+                x = right + k * (tile_w + pad)
+                if kind == "shop" and what < shown:
+                    sheet.paste(tile(source["at"], 1 + what), (x, yy))
+                elif kind == "shop" and what == shown:
+                    blank(x, yy, "这一款没有别的店铺图" if shown else "图库里没有这一款的店铺图", "#888")
+                elif kind == "cell" and what.get("sku_tile"):
+                    sheet.paste(tile(what["at"], 1 + shots), (x, yy))
+                elif kind == "cell":             # (no photo of this code: words only, never another colour's)
+                    blank(x, yy, "没有这个编码的图", "#c00000")
+                ty = yy + tile_w + 8
+                for text, font, colour, h in words:
+                    draw.text((x, ty), text, font=font, fill=colour)
+                    ty += h
+            yy += line_h
+        y += height
+    return sheet
 
 
 # ── 4. the 口令's comparison sheet (xhs.direct_plan's ``items_from``, 2026-11-20) ─────────────────────────────────
