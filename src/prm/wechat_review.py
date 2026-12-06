@@ -2064,9 +2064,9 @@ class WechatReview:
         head = [f"平台动作：{platforms.label(name)}（{platforms.VERDICTS.get(verdict, verdict)}）"]
         if data.get("previewing"):
             head.append("· 正在重新预览，结果出来以前不能执行")
-        facts = [f for f in preview.get("facts") or [] if isinstance(f, dict)]
-        facts += [f for step in preview.get("steps") or [] if isinstance(step, dict)
-                  for f in step.get("facts") or [] if isinstance(f, dict)]
+        top = [f for f in preview.get("facts") or [] if isinstance(f, dict)]
+        facts = top + [f for step in preview.get("steps") or [] if isinstance(step, dict)
+                       for f in step.get("facts") or [] if isinstance(f, dict)]
         shown: list = []
         if name == "jst.sample_order":
             goods = [_SALE.sub("", str(f.get("value") or "")).strip() for f in facts if f.get("label") == "商品"]
@@ -2084,10 +2084,25 @@ class WechatReview:
             shown += [(f.get("label"), f.get("value")) for f in facts
                       if f.get("label") not in ("商品", "快递", platforms.RECEIPT_LABEL)]
         else:
+            # One line a subject (2026-12-06: a 2-SKU 专属链接 came to 37 lines, past NOTICE_CHARS, and could only be
+            # run from the console): the preview's own summary (its top facts: the console's card) says 标题前缀,
+            # 渠道类型, 有效期, each SKU and the page's hints once; the action's parameter and a command's fact of
+            # the SAME label say it again in other words (the console keeps those behind 「看预览明细」).  A label
+            # the summary has is listed once, as the summary says it; every other line as before; a line said
+            # twice word for word is listed once.
             skip = (platforms.PARAM_LABELS["receiver"], platforms.PARAM_LABELS["note"])
-            shown += [(p["label"], p["value"]) for p in platforms.describe(action, preview.get("catalog"))
-                      if p["label"] not in skip]
-            shown += [(f.get("label"), f.get("value")) for f in facts]
+            said = {str(f.get("label") or "") for f in top}
+            lines_of = [(p["label"], p["value"]) for p in platforms.describe(action, preview.get("catalog"))
+                        if p["label"] not in skip and p["label"] not in said]
+            lines_of += [(f.get("label"), f.get("value")) for f in top]
+            lines_of += [(f.get("label"), f.get("value")) for f in facts[len(top):]
+                         if str(f.get("label") or "") not in said]
+            seen: set = set()
+            for label, value in lines_of:
+                key = (str(label), str(value))
+                if key not in seen:
+                    seen.add(key)
+                    shown.append((label, value))
         problems = [p for p in preview.get("problems") or [] if isinstance(p, str)]
         problems += [p for step in preview.get("steps") or [] if isinstance(step, dict)
                      for p in step.get("problems") or [] if isinstance(p, str) and p not in problems]

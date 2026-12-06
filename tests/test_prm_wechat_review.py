@@ -2305,6 +2305,61 @@ def test_a_long_platform_action_lists_every_line_or_cannot_run_from_wechat(desk)
     assert desk.executions() == []
 
 
+def test_a_link_whose_commands_repeat_its_summary_is_listed_once_and_runs_from_wechat(desk):
+    """2026-12-06 (the real one): a 2-SKU 专属链接 came with its summary (the preview's top facts: the console's card)
+    AND its three commands' facts, each saying 标题前缀 / 渠道类型 / 有效期 / every SKU / the page's hints again: 37
+    lines, past NOTICE_CHARS, 「还有 6 项，见控制台」 and no 执行 in WeChat.  A label the summary has is listed once, as
+    the summary says it (the parameter's and the commands' lines of that label go); what only a command says stays."""
+    hints = [{"label": "页面提示", "value": f"测试的页面提示 {n}：" + "创建渠道商品后请及时核对主商品的优惠" * 2} for n in (1, 2, 3)]
+    skus = [(f"{DY_SKU}1 均码白色", 206), (f"{DY_SKU}2 均码黑色", 203)]
+    top = [{"label": "渠道类型", "value": "专属达人带货：只绑这一位达人，库存不共享"},
+           {"label": "标题前缀", "value": "【小美专属】（10/12 个字符，汉字算 2 个）"},
+           {"label": "有效期", "value": "长期有效"},
+           {"label": "SKU", "value": "2 个；渠道价按日常价 9 折取整到元；库存一共 200 件（每个颜色最多 100 件，可分的不够就全分）"},
+           *hints,
+           *[{"label": f"SKU {name}", "value": f"日常价 299.00 元 → 渠道价 269.00 元；库存 100 件（主商品可分 {left} 件）"}
+             for name, left in skus],
+           {"label": "批准以后", "value": "先再查一次她是不是已经绑在这个商品的渠道品上、按这份约定再预览一次，再建渠道品；"
+                                       "建好、读回核验通过、拿到推广链接以后，预览并绑定达人；两步都核验通过才把推广链接发给达人"}]
+
+    def step(name, label, facts):
+        return {"name": name, "label": label, "execute": False, "command": "node bin/fxg.mjs", "exit_code": 0,
+                "seconds": 2.0, "verdict": "ready", "outcome": "", "problems": [], "raw": "{}", "facts": facts}
+
+    steps = [step("bound", "抖店 · 查她绑没绑", [{"label": "查过", "value": "她还没绑在这个商品的渠道品上"}]),
+             step("read", "抖店 · 读主商品", [{"label": "标题前缀", "value": "【小美专属】（10/12 个字符，这个商品的上限）"},
+                                           {"label": "读到", "value": "2 个 SKU 的日常价和主商品可分的库存"}]),
+             step("create", "抖店 · 建渠道品", [
+                 {"label": "将写入", "value": "create a 专属达人带货 channel product of the main product with 2 SKU(s) "
+                                           "(channel price set; 增 stock set; 长期有效; title prefix 【小美专属】)"},
+                 {"label": "渠道类型", "value": "专属达人带货"},
+                 {"label": "标题前缀", "value": "【小美专属】（10/12 个字符）"},
+                 *[{"label": f"SKU {name}", "value": f"主品价 299.00 元 → 渠道价 269.00；库存 增 100（可划 {left}）"}
+                   for name, left in skus],
+                 {"label": "有效期", "value": "长期有效"}, *hints])]
+    her_uid_known(desk)
+    packet = platform_waiting(desk, block({**CHANNEL, "stock_per_sku": 100, "exclusive": True}, facts=top, steps=steps),
+                              text="老师，这款的专属链接给您建好啦：{链接}，审核通过后就能用～")
+    number = packet["id"]
+    lines = notice_of(desk, number)
+    text = "\n".join(lines)
+    assert len(text) <= NOTICE_CHARS and "见控制台" not in text
+    for fact in top:                                                     # (the summary: every line, once)
+        assert lines.count(f"· {fact['label']}：{fact['value']}") == 1, fact
+    for label in ("标题前缀", "渠道类型", "有效期"):                       # (said once: not the parameter's, not a command's)
+        assert len([line for line in lines if line.startswith(f"· {label}：")]) == 1, label
+    assert len([line for line in lines if line.startswith("· 页面提示：")]) == 3
+    assert len([line for line in lines if line.startswith(f"· SKU {DY_SKU}")]) == 2
+    assert "主品价 299.00 元" not in text                                # (a command's SKU line: the summary's instead)
+    assert {"· 查过：她还没绑在这个商品的渠道品上", "· 读到：2 个 SKU 的日常价和主商品可分的库存",
+            "· 每个颜色的库存（件）：100 件（主商品这个颜色可分的不够就全分）"} <= set(lines)
+    assert any(line.startswith("· 将写入：create a 专属达人带货 channel product") for line in lines)
+    assert lines[-2].startswith("引用这条回「执行」")                     # (listed whole: WeChat may run it)
+    assert desk.prm.store.wechat_review(number)["preview"] != ""
+    reply = desk.admin("执行", quote=head(desk, number))
+    assert "没列全" not in reply and len(desk.executions()) == 1
+
+
 def test_a_notification_too_long_in_characters_cannot_run_from_wechat_either(desk):
     """Under LINES_MAX lines, but longer than NOTICE_CHARS: the lines that fit, 「还有 N 项」, and 「执行」 is the console's."""
     facts = [{"label": f"SKU {DY_SKU}{i:02d} 颜色{i}", "value": "日常价 315.00 元 → 渠道价 283.00 元；" + "库存充足，" * 8}
