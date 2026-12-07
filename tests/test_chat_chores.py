@@ -1183,6 +1183,85 @@ class NameGroupTests(ChoresTestCase):
         self.assertEqual(result["reason"], "not_typed")
         self.assertNotIn(("key", VK_RETURN), self.typed())
 
+    # WeChat 4.1's question after Enter (real PC 2026-12-06, the owner's screenshot 2026-12-07): 「修改群聊名称？」, a green
+    # 修改 and a grey 取消 side by side under it; the name sat in the field until the owner clicked 修改.
+    ASK = [row("修改群聊名称？", 0.40, 0.42, 0.62, 0.46), row("修改", 0.38, 0.52, 0.48, 0.56),
+           row("取消", 0.52, 0.52, 0.62, 0.56)]
+
+    def test_wechat_asking_whether_to_rename_gets_its_修改_clicked(self):
+        screens = self.flow(after=[*OPENED, *PANEL, *self.ASK])
+        result = self.name([*screens, [*OPENED, *PANEL]])
+        self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
+        self.assertEqual(self.clicks[3], self.at(self.ASK[1]))                       # 修改, where it was read
+        self.assertNotIn(self.at(self.ASK[2]), self.clicks)                          # (never 取消)
+        self.assertIn("WeChat asked 「修改群聊名称？」: 修改 clicked", result["steps"])
+        self.assertEqual(self.typed()[:4], [("combo", CTRL, 0x31), ("combo", CTRL, KEY_A), ("combo", CTRL, KEY_V),
+                                            ("key", VK_RETURN)])
+
+    def test_the_question_in_a_window_of_its_own_gets_its_修改_clicked_there(self):
+        """The main window's picture (PrintWindow) does not show a window on top of it: the question may be one."""
+        ask_window = 704
+        chores = self.make_chores(*self.flow(), self.ASK, [*OPENED, *PANEL])
+        real = self._key_event
+
+        def key(event):
+            real(event)
+            if event == ("key", VK_RETURN):
+                self.desktop.add(ask_window, title="微信", rect=(300, 250, 700, 450))
+        self._key_event = key
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
+        self.assertEqual(self.clicks[3], self.at(self.ASK[1], (300, 250, 700, 450)))
+        self.assertIn(ask_window, self.ocr.hwnds)
+        self.assertIn("WeChat's question is a window of its own (title generic)", result["steps"])
+
+    def test_a_chat_window_that_opens_is_never_read_for_the_question(self):
+        chores = self.make_chores(*self.flow(), self.ASK, [*OPENED, *PANEL])
+        real = self._key_event
+
+        def key(event):
+            real(event)
+            if event == ("key", VK_RETURN):
+                self.desktop.add(705, title="达人朋友群", rect=(300, 250, 700, 450))       # a chat's own window
+        self._key_event = key
+        result = self.run_win32(lambda: chores.name_group(MEMBERS, 3, NEW_NAME))
+        self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
+        self.assertNotIn(705, self.ocr.hwnds)
+        self.assertNotIn(self.at(self.ASK[1], (300, 250, 700, 450)), self.clicks)    # (nothing clicked in it)
+        self.assertIn(705, self.desktop.windows)                                     # (nor closed)
+
+    def test_the_question_without_its_修改_read_clicks_nothing_and_cancels(self):
+        for ask in ([self.ASK[0]], [self.ASK[0], self.ASK[1]],                       # no button; 修改 with no 取消 by it
+                    [self.ASK[0], row("修改", 0.38, 0.30, 0.48, 0.34), self.ASK[2]],    # 修改 above the question
+                    [self.ASK[0], row("修改", 0.05, 0.52, 0.10, 0.56), row("取消", 0.06, 0.60, 0.12, 0.64)]):
+            self.setUp()
+            result = self.name(self.flow(after=[*OPENED, *PANEL, *ask]))
+            self.assertEqual(result["reason"], "ask_unanswered", ask)
+            self.assertEqual(len([c for c in self.clicks if c in (self.at(r) for r in ask)]), 0)
+            self.assertIn(("key", VK_ESCAPE), self.typed()[4:])
+            self.assertIn("群名没改", result["message"])
+
+    def test_the_question_still_there_after_修改_is_cancelled_and_said(self):
+        screens = self.flow(after=[*OPENED, *PANEL, *self.ASK])
+        result = self.name([*screens, [*OPENED, *PANEL, *self.ASK]])
+        self.assertEqual(result["reason"], "ask_stays")
+        self.assertEqual(self.clicks[3], self.at(self.ASK[1]))
+        self.assertIn("还在问", result["message"])
+
+    def test_the_panels_own_label_and_the_name_dialog_are_never_the_question(self):
+        """「群聊名称」 (the panel's label) has no 修改 in it; the name's own dialog titled 「修改群聊名称」 with 确定 / 取消
+        is the dialog, not the question (its 确定 is clicked once, as before)."""
+        self.assertEqual(chat_chores.name_ask([*PANEL, row("取消", 0.52, 0.52, 0.62, 0.56)]), (None, None))
+        self.assertEqual(chat_chores.name_ask([row("修改群聊名称?", 0.4, 0.42, 0.6, 0.46)])[0]["t"], "修改群聊名称?")
+        dialog_rows = [row("修改群聊名称", 0.1, 0.05, 0.5, 0.12), row("确定", 0.4, 0.8, 0.55, 0.9),
+                       row("取消", 0.6, 0.8, 0.75, 0.9)]
+        typed = [*dialog_rows, row(NEW_NAME, 0.1, 0.4, 0.6, 0.45)]
+        result = self.name([self.session(), self.session(), OPENED, [*OPENED, *PANEL], dialog_rows, typed, typed],
+                           dialog="修改群聊名称")
+        self.assertEqual((result["ok"], result["reason"]), (True, "typed"), result)
+        dialog_clicks = [c for c in self.clicks if c == self.at(dialog_rows[1], (300, 200, 700, 500))]
+        self.assertEqual(len(dialog_clicks), 1)
+
     def test_a_refusal_after_confirming_says_so(self):
         result = self.name(self.flow(after=[*OPENED, *PANEL, row("只有群主才能修改群名称", 0.4, 0.5, 0.7, 0.53)]))
         self.assertEqual(result["reason"], "refused")

@@ -162,6 +162,16 @@ VIEWER_NOTICES = ("已过期", "过期", "已被清理", "已清理", "已失效
 CALL_WORDS = ("接听", "挂断", "拒绝", "语音通话", "视频通话", "通话中", "邀请你", "等待对方接受", "静音", "免提")
 NAME_DIALOG_TITLES = ("修改群聊名称", "群聊名称", "修改群名称", "编辑群聊名称", "修改群名")
 NAME_CONFIRM = ("确定", "保存", "完成")
+# WeChat 4.1 (real PC 2026-12-06, the owner's screenshot 2026-12-07): Enter in the panel's name field does not rename yet;
+# WeChat asks 「修改群聊名称？」 with a green 「修改」 and a grey 「取消」 side by side under it.  The bot never read it:
+# the name sat in the field, unconfirmed, until the owner clicked 修改 by hand.  The question is a row whose text, the
+# question mark aside, is one of NAME_ASK; its yes is a row reading one of NAME_ASK_YES below it, on the line of a
+# 取消 (NAME_ASK_NO), both under the question's span; nothing else is ever clicked for it.
+NAME_ASK = ("修改群聊名称", "修改群聊名称吗", "确定修改群聊名称", "确认修改群聊名称", "修改群名称", "修改群名")
+NAME_ASK_YES = ("修改", "确定", "确认")
+NAME_ASK_NO = ("取消",)
+ASK_LINE = 0.03                    # the yes and the 取消 rows' middles at most this far apart (of the window's height)
+ASK_REACH = 0.30                   # ... and their line at most this far below the question
 NAME_REACH = 0.08                  # 群聊名称's value: a row at most this far below the label (of the window's height)
 # What WeChat says when this account may not rename the group (only the owner / admins may: 群管理 → 仅群主或管理员可修改
 # 群名称).  Guessed from WeChat's wording, none read on this account yet: read in a text that was not there before the
@@ -910,6 +920,28 @@ def _picture_detail(window: tuple, pane: tuple, thumb: tuple, sizes: int, found:
         parts.append(f"#{n} {item[0]:.1f} {where(item[1])}" + (f" at the {item[2]}" if item[2] else ""))
     parts.append(f"wanted {MATCH_MAX:.0f} at most and {MATCH_MARGIN:.0f} better than the second")
     return "; ".join(parts)
+
+
+def name_ask(rows: list[dict]) -> tuple[Optional[dict], Optional[dict]]:
+    """``(question, yes)``: WeChat's 「修改群聊名称？」 among the OCR rows (NAME_ASK) and its 修改 button (NAME_ASK_YES:
+    below the question, at most ASK_REACH, with a 取消 on its line, both reaching under the question's span); the
+    question read without such a button: ``(question, None)``; no question: ``(None, None)``.  The panel's own label
+    「群聊名称」 is never the question (no 修改 in it)."""
+    def cy(r):
+        return (float(r.get("y0", 0.0)) + float(r.get("y1", 0.0))) / 2
+
+    asks = [r for r in rows if _label_text(r).rstrip("?？").rstrip("吗") in NAME_ASK
+            or _label_text(r).rstrip("?？") in NAME_ASK]
+    if not asks:
+        return None, None
+    ask = asks[0]
+    left, right = float(ask["x0"]) - 0.25, float(ask["x1"]) + 0.25
+    under = [r for r in rows if r is not ask and 0 < cy(r) - float(ask["y1"]) <= ASK_REACH
+             and float(r["x1"]) >= left and float(r["x0"]) <= right]
+    noes = [r for r in under if _label_text(r) in NAME_ASK_NO]
+    yeses = [r for r in under if _label_text(r) in NAME_ASK_YES
+             and any(abs(cy(r) - cy(no)) <= ASK_LINE for no in noes)]
+    return ask, (min(yeses, key=cy) if yeses else None)
 
 
 def _refusal(rows: list[dict], seen=frozenset()) -> str:
@@ -1946,6 +1978,7 @@ class ChatChores(FriendManager):
             raise _Stop("typed_elsewhere" if in_box else "not_typed",
                         "群名没输进「群聊名称」（已清掉，什么都没发、没改）" if in_box else "输入以后没读到群名，已取消，什么都没改")
         self._still_alone(dialog, hwnd, before, steps, typed=True, where=where)
+        asked_before = self._window_snapshot(hwnd)
         if dialog is not None:
             confirm = [r for r in rows if _label_text(r) in NAME_CONFIRM]
             if confirm:
@@ -1957,6 +1990,7 @@ class ChatChores(FriendManager):
         self._step(steps, "confirmed")
         self._sleep(0.8)
         after = self._capture_ocr(where if dialog is not None and self._is_window_visible(dialog) else hwnd)
+        after = self._answer_ask(hwnd, dialog, asked_before, after, steps)
         refused = _refusal(after, seen) or _risk_line(after, seen)
         if dialog is not None and self._is_window_visible(dialog):
             self._close_window(dialog)
@@ -1965,6 +1999,62 @@ class ChatChores(FriendManager):
             self._step(steps, "WeChat refused the rename")
             raise _Stop("refused", "微信不让改群名（可能只有群主能改）")
         return _result(True, "typed", "群名输进去并确认了（要等微信数据库里有了才算）")
+
+    def _answer_ask(self, hwnd: int, dialog: Optional[int], before: Optional[set], rows: list, steps: list) -> list:
+        """WeChat 4.1's 「修改群聊名称？」 after the name was confirmed (NAME_ASK; real PC 2026-12-06: the name sat in the
+        field until the owner clicked 修改).  Looked for in ``rows`` (the window read after the confirmation), else in
+        each window of WeChat's that appeared since right before the confirmation (``before``) and is not a chat's: a
+        question in a window of its own is not in the main window's picture.  Its 修改 read (``name_ask``): clicked
+        where it is read, the window read again; the question still there: cancelled, ``_Stop`` ``ask_stays``.  The
+        question read without its 修改: nothing clicked, cancelled (Esc / the window closed), ``_Stop``
+        ``ask_unanswered``.  No question: ``rows`` as they were (WeChat renamed on Enter, as before).  Returns the rows
+        read last (for the refusal's check)."""
+        where = dialog if dialog is not None and self._is_window_visible(dialog) else hwnd
+        # (the name's own dialog still open reads 「修改群聊名称」 as its title and 确定 / 取消: never taken for the question)
+        ask, yes = name_ask(rows) if where == hwnd else (None, None)
+        if ask is None and before is not None:
+            for h in self._new_windows(hwnd, before, 0):
+                if h == dialog or not self._is_window_visible(h):
+                    continue
+                try:
+                    import win32gui
+                    title = str(win32gui.GetWindowText(h) or "").strip()
+                except Exception:
+                    continue
+                if self._is_chat_title(title):
+                    continue
+                looked = self._capture_ocr(h)
+                ask, yes = name_ask(looked)
+                if ask is not None:
+                    where, rows = h, looked
+                    self._mine.add(h)
+                    self._step(steps, f"WeChat's question is a window of its own (title {self._title_kind(title)})")
+                    break
+        if ask is None:
+            return rows
+
+        def cancel() -> None:
+            if where != hwnd and self._is_window_visible(where):
+                self._close_window(where)
+            else:
+                self._dismiss_quietly(where)
+            self._close_panel(hwnd)
+
+        if yes is None:
+            self._step(steps, "WeChat asked 「修改群聊名称？」 and its 修改 was not read: nothing clicked", rows)
+            cancel()
+            raise _Stop("ask_unanswered", "微信问「修改群聊名称？」，没认出「修改」按钮，没点，已取消，群名没改")
+        if where != hwnd:
+            self._focus_window(where)                   # (a click goes only into the window in front: ``exact``)
+        self._click_row(where, yes, exact=True)
+        self._step(steps, "WeChat asked 「修改群聊名称？」: 修改 clicked", rows)
+        self._sleep(0.8)
+        again = self._capture_ocr(where if self._is_window_visible(where) else hwnd)
+        if name_ask(again)[0] is not None:
+            self._step(steps, "the question still shows after 修改 was clicked", again)
+            cancel()
+            raise _Stop("ask_stays", "点了「修改」以后微信还在问「修改群聊名称？」，已取消，群名可能没改")
+        return again
 
     def _still_alone(self, dialog: Optional[int], hwnd: int, before: set, steps: list, typed: bool = False,
                      where: Optional[int] = None) -> None:
