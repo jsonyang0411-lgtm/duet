@@ -737,3 +737,29 @@ def test_the_held_rows_steps_run_on_the_macs_python_39(tmp_path):
     got = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
     assert got.returncode == 0, got.stderr
     assert got.stdout.startswith("ok None 这台电脑的 Python 没有 Pillow")
+
+
+# ── the PC's OCR reads 「1」 as 「]」 (2026-12-07) ──────────────────────────────────────────────────────────────────
+
+def test_the_pcs_ocr_reading_one_as_a_bracket_still_names_the_item(worker):  # noqa: F811
+    """The real case: her zoom of 货盘 item 13 printed 「¥188」; the PC read 「] 3 / 热卖 / <name> / ¥ ] 88 佣金 25 ％」 (its
+    OCR reads the 货盘 font's 1 as 「]」: 「¥ ] 90」, 「] 00 ％羊毛」 in its task lines), no price was read, the item went to
+    the model pick and got one colour.  The words of a line (``picture_words``) put the 1 back; a 「]」 closing a 「[」, an
+    I in a word, a price glued to the next number: as they were."""
+    t = worker.task_stage
+    cat = catalogue(worker)
+    line = f"[图片]（图里的字：0 / 热卖 / {NAMES[7]} / ¥ ] 72 佣金 25 ％ / 颜色：黑色 · 卡其 / ] 3）"
+    words = t.picture_words(line)
+    assert words == f"0 / 热卖 / {NAMES[7]} / ¥ 172 佣金 25 ％ / 颜色：黑色 · 卡其 / 13"
+    assert t.huopan_item(words, cat) == {"no": "07", "how": "whole", "two": [], "off": []}
+    assert t.huopan_item(line.split("：", 1)[1], cat)["no"] == ""              # (as the PC read it: no price, a ¥)
+    # two whole items whose names begin 「100%」, read 「] 00 ％」: both found
+    kb = KB.replace(NAMES[1], "100%测试羊毛毡马术帽").replace(NAMES[4], "100%测试羊毛巴拿马帽")
+    two = t.picture_words("[图片]（图里的字：01 / 02 / ] 00 ％测试羊毛毡马术帽 / ] 00 ％测试羊毛巴拿马帽 / "
+                          "¥ 399 佣金 25 ％ / ¥ ] 99 佣金 25 ％）")
+    assert t.huopan_item(two, catalogue(worker, kb))["two"] == ["01", "04"]
+    for read, meant in (("¥ I88", "¥ 188"), ("¥ l 88", "¥ 188"), ("¥ | 88", "¥ 188"), ("2]9", "219"),
+                        ("[图片]1", "[图片]1"), ("[截图] 2", "[截图] 2"), ("查看原图 I.4MB", "查看原图 I.4MB"),
+                        ("¥220 / 06", "¥220 / 06"), ("Il1", "Il1"), ("尺码：M（56 一 58cm）", "尺码：M（56 一 58cm）")):
+        assert t.ocr_ones(read) == meant, read
+    assert t.picture_words("没有字") == ""
