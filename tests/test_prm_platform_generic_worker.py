@@ -222,6 +222,14 @@ def load(path, name):
     return module
 
 
+LINK_RULE = (
+    "  选款链接是一个让她自己挑款的网页：只在她说要「选款链接」、要自己挑款、要一个能选款的地方时提。\n"
+    "  她发来一款的图（商品页截图、我们货盘上的一格、我们发的图）说「这个品不错」「发一下店铺链接」「这款的链接」「购买链接」：\n"
+    "  要的是这一款的普通商品链接，不是选款链接，也不是专属链接：不提 send_assets，回复里直接写这一款的商品链接\n"
+    "  （知识库商品清单里这一款的链接，她是抖音的就给抖店的，小红书的就给小红书的）；认不出是哪一款，在 ask_admin 里问是哪一款。\n"
+    "  （出过的事：达人圈了货盘第 20 款说「发一下店铺链接」，机器人当成要选款链接，草稿只说「链接马上发您」，链接一直没发。）\n")
+
+
 @pytest.mark.parametrize("gen", ["absent", {}, {"reads": False, "families": []}])
 def test_with_the_switch_off_the_command_schema_note_and_preview_are_the_old_ones(worker, tmp_path, monkeypatch, gen):  # noqa: F811
     from platform_fakes import dy_designated_preview, catalog
@@ -255,7 +263,11 @@ def test_with_the_switch_off_the_command_schema_note_and_preview_are_the_old_one
            "state": {}, "tools": list(plan_old.PLAN_TOOLS), "brand": ""}
     rules, _ = worker.plan_stage.read_rules()
     old_rules, _ = plan_old.read_rules()
-    assert worker.plan_stage.plan_prompt(req, rules, now=1.0) == plan_old.plan_prompt(req, old_rules, now=1.0)
+    # (the rules' text is tuned from real cases since: 2026-12-07 says a product's own link is no 选款链接; with those lines
+    # taken out the prompt is the old one word for word, and they are in today's)
+    assert LINK_RULE in rules and LINK_RULE in worker.plan_stage.plan_prompt(req, rules, now=1.0)
+    then = rules.replace(LINK_RULE, "")
+    assert worker.plan_stage.plan_prompt(req, then, now=1.0) == plan_old.plan_prompt(req, old_rules, now=1.0)
 
 
 def test_the_rules_say_seven_things_only_when_the_seventh_is_offered(worker):  # noqa: F811

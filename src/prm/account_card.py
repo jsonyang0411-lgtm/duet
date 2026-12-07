@@ -2050,8 +2050,9 @@ class AccountCard:
         (it does not even match what was written next to it).  第四次复查: a profile link she or her side shared, her
         WeChat name, a member's name tie nothing any more (``_ties``)."""
         said = str(detail.get("said_nick") or "")
-        key = platforms.find_key(nick)
-        if not key or not said or key != platforms.find_key(said):
+        key = platforms.find_key(said)
+        # (2026-12-07: 聚水潭's nickname may be the one written with a live's notice hung on it: ``nickname_fits``)
+        if not platforms.find_key(nick) or not key or not platforms.nickname_fits(nick, said):
             return "other"
         names, uids = self._ties(pid)
         if key in {platforms.find_key(n) for n in names} - {""}:

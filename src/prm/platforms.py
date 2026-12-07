@@ -7411,14 +7411,38 @@ def find_argv(cfg: dict, platform: str, query: str) -> list:
             *who]
 
 
+# 2026-12-07 (the real case: her 抖音 nickname 「<her name>—发劵啦！6号6点降温大上新」, a live's notice hung on her name;
+# written 「<her name>」 next to her 抖音号, and searched by that name: neither her number's check nor the search took it): a
+# nickname that is the name and then one of these marks and more is that name too (``nickname_fits``); never another
+# letter or character right after the name (「小美美」), never a space (「小美 穿搭」: as before), never the name inside
+NICK_DECOR = "—–-_|｜丨·•/／(（[【〔「<《~～!！"
+
+
+def nickname_fits(nickname, name) -> bool:
+    """Is ``nickname`` (聚水潭's, a platform's) the name ``name`` written for her: the same (``find_key``), or the name
+    followed right away by one of NICK_DECOR and anything (a 抖音 live's notice hung on it)?  A name of 2 characters
+    at least."""
+    key = find_key(name)
+    if len(key) < 2:
+        return False
+    if find_key(nickname) == key:
+        return True
+    nick = _FIND_PREFIX.sub("", unicodedata.normalize("NFKC", str(nickname or "")).strip(), count=1)
+    said = _FIND_PREFIX.sub("", unicodedata.normalize("NFKC", str(name or "")).strip(), count=1)
+    said = "".join(ch for ch in said if not ch.isspace() and unicodedata.category(ch) != "Cf")
+    if not said or len(nick) <= len(said) or nick[:len(said)].casefold() != said.casefold():
+        return False
+    return nick[len(said)] in NICK_DECOR
+
+
 def find_matches(row, by: str, query: str) -> bool:
-    """Is this row of `jst find` the one a search asked for: its nickname EQUALS the name (``find_key``), or its
-    platform number (any case) / its UID IS the one she typed?  Never a part of either."""
+    """Is this row of `jst find` the one a search asked for: its nickname is the name (``nickname_fits``: the same, or
+    the name with a live's notice hung on it after a mark), or its platform number (any case) / its UID IS the one she
+    typed?  Never another name the name is part of."""
     if not isinstance(row, dict):
         return False
     if by == "name":
-        key = find_key(query)
-        return len(key) >= 2 and find_key(row.get("nickName", row.get("nickname"))) == key
+        return nickname_fits(row.get("nickName", row.get("nickname")), query)
     if by == "no":
         number = str(row.get("platformNo", row.get("account")) or "").strip()
         return bool(number) and number.casefold() == str(query or "").strip().casefold()

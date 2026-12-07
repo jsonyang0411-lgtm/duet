@@ -733,3 +733,43 @@ def test_review_m1_whose_numbers_are_read_once_a_sweep_not_once_a_number(clock, 
     del builds[:]                                                      # once more, nothing new: quiet after)
     sweep(b)
     assert builds == [] and len([t for t in told(b) if "有两个说法" in t]) == 1
+
+
+# ── 2026-12-07: 聚水潭's nickname with a live's notice hung on her name ──────────────────────────────────────────────
+# The real case: a boss forwarded her side's 「<her name> ID：<抖音号>」; 聚水潭's nickname of that number was her name, a
+# dash and the next live's notice (「<her name>—发劵啦！6号6点上新」); the reading's tie asked for the very nickname, the
+# number was no proof, and the bot searched by her name, finding another platform's namesake.
+
+def test_a_nickname_with_a_live_notice_hung_on_her_name_is_her_name_and_nothing_looser_is():
+    from src.prm import platforms
+    fits = platforms.nickname_fits
+    assert fits("小美nono", "小美nono") and fits("小美NONO", "小美nono")
+    for decorated in ("小美nono—发劵啦！6号6点上新", "小美nono-6号7点 专场", "小美nono｜男装专场", "小美nono(日更)",
+                      "小美nono【直播中】", "抖音-小美nono—6号上新", "小美nono丨上新", "小美nono · 穿搭"[:0] + "小美nono·穿搭"):
+        assert fits(decorated, "小美nono"), decorated
+    for other in ("小美nono2", "小美nonoA—上新", "小美nono 穿搭", "我是小美nono", "小美no—上新", "小", ""):
+        assert not fits(other, "小美nono"), other
+    assert not fits("小—上新", "小")                                    # (a name of 2 characters at least)
+    # a search by her name takes such a row too (account_find, 「做事」's look-ups)
+    assert platforms.find_matches({"nickName": "小美nono—6号上新", "platformNo": "dy_x"}, "name", "小美nono")
+    assert not platforms.find_matches({"nickName": "小美nono美", "platformNo": "dy_x"}, "name", "小美nono")
+
+
+def test_a_number_read_next_to_her_name_is_hers_when_jsts_nickname_is_her_name_with_a_notice(clock, tmp_path, made):
+    b = setup(clock, tmp_path, made)
+    b.prm.handle(gmsg(b, f"小美 ID：{XHS_A}", sender=MEMBER))
+    sweep(b)
+    answer_read(b, [hers(1, XHS_A, nickname="小美")])
+    sweep(b)
+    answer(b, {"XHS": [frow(XHS_A, "小美—发劵啦！6号6点上新", uid=STAR_UID)]})
+    row = facts(b)[(ac.XHS_NO, XHS_A)]
+    assert row["state"] == "checked" and row["detail"].get("tie") == "name"
+    assert [e["no"] for e in card(b).known(pid(b))] == [XHS_A]
+    # a longer name that only begins with hers is no proof (another creator's 「小美美」)
+    b2 = setup(clock, tmp_path / "2", made)
+    b2.prm.handle(gmsg(b2, f"小美 ID：{XHS_B}", sender=MEMBER))
+    sweep(b2)
+    answer_read(b2, [hers(1, XHS_B, nickname="小美")])
+    sweep(b2)
+    answer(b2, {"XHS": [frow(XHS_B, "小美美—上新", uid=STAR_UID)]})
+    assert facts(b2)[(ac.XHS_NO, XHS_B)]["state"] == "heard" and card(b2).known(pid(b2)) == []
