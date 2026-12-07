@@ -498,7 +498,7 @@ class DealCommands:
                 logger.info("PRM: 合作单指令 note: the blank form reads as a question; nothing written")
                 return QUESTION_TEXT.format(name=_echo(typed.name)) + (QUESTION_CC if self._relay_only else "")
         size = len(_key(typed.name))
-        if size < NAME_MIN:
+        if size < NAME_MIN and not self.name_ok(typed.name):
             return SHORT_TEXT
         if size > NAME_MAX:
             return LONG_TEXT + (CC_HINT if self._relay_only else "")
@@ -523,7 +523,7 @@ class DealCommands:
 
     def _note_named(self, typed: Typed) -> bool:
         """Does a reading of this 备注 line name a live creator (``_find``)?"""
-        return any(NAME_MIN <= len(_key(name)) <= NAME_MAX and self._find(name).live for name, _, _ in typed.readings)
+        return any(self.name_ok(name) and self._find(name).live for name, _, _ in typed.readings)
 
     def _note_reading(self, typed: Typed) -> tuple:
         """备注: ``(typed, found, colon)``: the reading whose name matches a live creator, the longest such name (her name
@@ -534,7 +534,7 @@ class DealCommands:
         best = dead = None
         for name, words, by_colon in typed.readings:
             size = len(_key(name))
-            if not NAME_MIN <= size <= NAME_MAX:
+            if not self.name_ok(name):
                 continue
             found = self._find(name)
             if found.live and (best is None or size > len(_key(best[0]))):
@@ -553,7 +553,7 @@ class DealCommands:
         """建链接: the reading whose name is a creator's (``link_cmd.readings``: the longest name first): her whole name,
         else a piece of a live one, else a stopped creator's or a cleaned deal's whole name (refused so); none: the name
         without the codes (``parse``'s)."""
-        names = [(name, refs) for name, refs in typed.readings if NAME_MIN <= len(_key(name)) <= NAME_MAX]
+        names = [(name, refs) for name, refs in typed.readings if self.name_ok(name)]
         for test in (lambda f: f.whole, lambda f: f.live, lambda f: f.dead_whole):
             for name, refs in names:
                 if test(self._find(name)):
@@ -635,6 +635,13 @@ class DealCommands:
         asked["done"] = True
         return self._do(typed, party, deal)
 
+    def name_ok(self, name: str) -> bool:
+        """Is ``name`` long enough to look a creator up by: NAME_MIN to NAME_MAX characters (``_key``), or ONE that is
+        exactly one creator's whole 称呼 (2026-12-07: a member of a boss's group taken as her went by a one-character
+        WeChat name and 「号 <it> 抖音号 …」 was refused; a piece of a longer name never)."""
+        size = len(_key(name))
+        return NAME_MIN <= size <= NAME_MAX or (size == 1 and len(self._find(name).whole) == 1)
+
     def _find(self, name: str) -> Found:
         """Who ``name`` matches (``Found``): each creator's newest deal, live (on the list, not cleaned up: 8.2) or not,
         by her 称呼 with and without the platform's prefix (``_key``), whole or holding it."""
@@ -671,7 +678,7 @@ class DealCommands:
         then, src/prm/takeover_tell.py)?  The switch on, NAME_MIN to NAME_MAX characters, and her live deal among the ones
         it matches as ``_run`` takes them: her whole 称呼, or a piece of it with no stopped creator's whole name in the way
         (listed, 「选 N」).  A name shown masked (a number in it) finds nobody: False."""
-        if not self.on or not NAME_MIN <= len(_key(name)) <= NAME_MAX:
+        if not self.on or not self.name_ok(name):
             return False
         found = self._find(name)
         if found.whole:

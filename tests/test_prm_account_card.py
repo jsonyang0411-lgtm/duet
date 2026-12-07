@@ -765,6 +765,22 @@ def test_the_card_and_the_owners_number_in_wechat(clock, tmp_path, made):
     assert command(b, "资料卡 小红") == "没有达人对得上「小红」（只找名单里在用的达人）"
 
 
+def test_a_one_character_name_that_is_a_creators_whole_name_is_taken(clock, tmp_path, made):
+    """2026-12-07 (the real case: a member of a boss's group taken as her went by a one-character WeChat name; 「号 <it>
+    抖音号 …」 got 「名字至少写两个字」): one character is taken when it is exactly one creator's whole 称呼; a piece of a
+    longer name (「美」 of 小美) still is not, nor one two creators share."""
+    b = setup(clock, tmp_path, made, group=False)
+    b.prm.register("wxid_creator_one", "芊", "")
+    assert command(b, f"号 芊 抖音号 {DY}") == "好的，芊的抖音号记成 …0001（你确认的）：机器人以后用这个"
+    assert facts(b, "wxid_creator_one")[(ac.DY_NO, DY)]["state"] == "confirmed"
+    assert command(b, "资料卡 芊").startswith("芊的资料卡：")
+    assert command(b, f"号 美 抖音号 {DY}") == "名字至少写两个字（她在名单里的名字）：没做"
+    b.prm.register("wxid_creator_one2", "芊", "")
+    assert command(b, "资料卡 芊") == "名字至少写两个字（她在名单里的名字）：没做"
+    # (合作单指令 the same: her deal by her one-character name)
+    assert b.prm.deal_commands.name_ok("芊") is False and b.prm.deal_commands.name_ok("小美") is True
+
+
 @pytest.mark.parametrize("line", ["资料卡 小美？", "资料卡 小美…", "号 小美 1？", "号 小美 不对…", "号 小美 抖音号 dy_x_0001?",
                                   "资料卡", "号 小美", "号 小美 抖音号", "资料卡小美", "号小美 1", "资料卡 小美吗"])
 def test_a_question_a_hesitation_or_a_half_line_is_no_command(clock, tmp_path, made, line):

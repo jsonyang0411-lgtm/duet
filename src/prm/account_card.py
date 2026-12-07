@@ -2457,7 +2457,7 @@ class AccountCard:
             name, arg = arg[-1]                        # (nobody answers to it: as before, said of the shortest name)
         shown = contact.clean_name(name, 20)
         size = len(_key(name))
-        if size < NAME_MIN:
+        if size < NAME_MIN and not self._service.deal_commands.name_ok(name):     # (one character: a whole 称呼 only)
             return "名字至少写两个字（她在名单里的名字）：没做"
         if size > NAME_MAX:
             return f"名字太长了（最多 {NAME_MAX} 个字，只写她在名单里的名字）：没做"
@@ -2495,7 +2495,7 @@ class AccountCard:
         whole: list = []
         shared = ""
         for name, picks in splits:
-            if not NAME_MIN <= len(_key(name)) <= NAME_MAX:
+            if not self._service.deal_commands.name_ok(name):
                 continue
             found = self._service.deal_commands._find(name)
             if len(found.whole) != 1:
