@@ -19,6 +19,7 @@ import * as qcAudiencePackages from './commands/qianchuan/audience-packages.mjs'
 import * as qcAutoRules from './commands/qianchuan/auto-rules.mjs';
 import { toolsCommands as qcToolsCommands } from './commands/qianchuan/tools-commands.mjs';
 import * as qcAwemeAccounts from './commands/qianchuan/aweme-accounts.mjs';
+import * as qcAwemeAuthApply from './commands/qianchuan/aweme-auth-apply.mjs';
 import * as qcBalance from './commands/qianchuan/balance.mjs';
 import * as qcBatchTasks from './commands/qianchuan/batch-tasks.mjs';
 import * as qcBoost from './commands/qianchuan/boost.mjs';
@@ -363,11 +364,27 @@ import * as qcAssetUploadAudio from './commands/qianchuan/asset-upload-audio.mjs
 import * as qcBoostPlans from './commands/qianchuan/boost-plans.mjs';
 import * as qcBoostStart from './commands/qianchuan/boost-start.mjs';
 import * as qcBoostStop from './commands/qianchuan/boost-stop.mjs';
+import * as qcBoostEdit from './commands/qianchuan/boost-edit.mjs';
 import * as qcHeatStart from './commands/qianchuan/heat-start.mjs';
 import * as qcBoostTasks from './commands/qianchuan/boost-tasks.mjs';
 import * as qcHeatTasks from './commands/qianchuan/heat-tasks.mjs';
 import * as qcHeatStop from './commands/qianchuan/heat-stop.mjs';
 import * as qcHeatBid from './commands/qianchuan/heat-bid.mjs';
+import * as qcHeatSwitch from './commands/qianchuan/heat-switch.mjs';
+import * as qcHeatEdit from './commands/qianchuan/heat-edit.mjs';
+import * as qcPlanLiveVideoAdd from './commands/qianchuan/plan-live-video-add.mjs';
+import * as qcPlanLiveVideoRemove from './commands/qianchuan/plan-live-video-remove.mjs';
+import * as qcPlanLiveVideos from './commands/qianchuan/plan-live-videos.mjs';
+import * as qcSearchBoostTasks from './commands/qianchuan/search-boost-tasks.mjs';
+import * as qcProductVideos from './commands/qianchuan/product-videos.mjs';
+import * as qcSearchBoostStart from './commands/qianchuan/search-boost-start.mjs';
+import * as qcSearchBoostEditRoi from './commands/qianchuan/search-boost-edit-roi.mjs';
+import * as qcSearchBoostSwitch from './commands/qianchuan/search-boost-switch.mjs';
+import * as qcHeatingList from './commands/qianchuan/heating-list.mjs';
+import * as qcHeatingCreate from './commands/qianchuan/heating-create.mjs';
+import * as qcHeatingSwitch from './commands/qianchuan/heating-switch.mjs';
+import * as qcHeatingBid from './commands/qianchuan/heating-bid.mjs';
+import * as qcHeatingEdit from './commands/qianchuan/heating-edit.mjs';
 import * as qcDictAudienceEstimate from './commands/qianchuan/dict-audience-estimate.mjs';
 import * as qcDictFanTargets from './commands/qianchuan/dict-fan-targets.mjs';
 import * as qcPlanProductCandidates from './commands/qianchuan/plan-product-candidates.mjs';
@@ -416,7 +433,7 @@ export const SITE_COMMANDS = {
         ...qcToolsCommands,
         ...qcTools2Commands,
         'uni-campaigns': qcUniCampaigns, campaigns: qcCampaigns, materials: qcMaterials,
-        'audience-packages': qcAudiencePackages, 'auto-rules': qcAutoRules, 'aweme-accounts': qcAwemeAccounts,
+        'audience-packages': qcAudiencePackages, 'auto-rules': qcAutoRules, 'aweme-accounts': qcAwemeAccounts, 'aweme-auth-apply': qcAwemeAuthApply,
         balance: qcBalance, 'batch-tasks': qcBatchTasks, boost: qcBoost, budget: qcBudget,
         'campaign-detail': qcCampaignDetail, diagnosis: qcDiagnosis, 'guide-products': qcGuideProducts, quota: qcQuota,
         report: qcReport, 'material-atlases': qcMaterialAtlases, 'material-delete': qcMaterialDelete,
@@ -438,10 +455,16 @@ export const SITE_COMMANDS = {
         'plan-create-shop': qcPlanCreateShop,
         'asset-create-atlas': qcAssetCreateAtlas, 'asset-upload-image': qcAssetUploadImage, 'asset-upload-video': qcAssetUploadVideo, 'asset-upload-audio': qcAssetUploadAudio,
         'boost-plans': qcBoostPlans,
-        'boost-start': qcBoostStart, 'boost-stop': qcBoostStop, 'boost-tasks': qcBoostTasks,
+        'boost-start': qcBoostStart, 'boost-stop': qcBoostStop, 'boost-edit': qcBoostEdit, 'boost-tasks': qcBoostTasks,
         'heat-start': qcHeatStart,
         'heat-tasks': qcHeatTasks,
-        'heat-stop': qcHeatStop, 'heat-bid': qcHeatBid,
+        'heat-stop': qcHeatStop, 'heat-bid': qcHeatBid, 'heat-switch': qcHeatSwitch, 'heat-edit': qcHeatEdit,
+        'plan-live-video-add': qcPlanLiveVideoAdd, 'plan-live-video-remove': qcPlanLiveVideoRemove, 'plan-live-videos': qcPlanLiveVideos,
+        'product-videos': qcProductVideos,
+        'search-boost-tasks': qcSearchBoostTasks, 'search-boost-start': qcSearchBoostStart,
+        'search-boost-edit-roi': qcSearchBoostEditRoi, 'search-boost-switch': qcSearchBoostSwitch,
+        'heating-list': qcHeatingList, 'heating-create': qcHeatingCreate, 'heating-switch': qcHeatingSwitch,
+        'heating-bid': qcHeatingBid, 'heating-edit': qcHeatingEdit,
         'dict-audience-estimate': qcDictAudienceEstimate, 'dict-fan-targets': qcDictFanTargets,
         'plan-product-candidates': qcPlanProductCandidates,
         'shop-plan-excluded': qcShopPlanExcluded,

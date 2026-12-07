@@ -38,6 +38,12 @@
 // ended in the page. What protects the live plan here is the corroboration above: a detail that lists no task is called "nothing to stop" only when the 起量任务 list shows no task whose window holds
 // the present moment (a running one BLOCKS the plan). Note that list is asked with InterfereType 1 (raise) only — no code of the page asks for a 一键控量 history (InterfereType 2), so a running
 // 一键控量 is seen by neither read: the result's note says so for a live plan.
+// A 推直播间 PLAN — REALLY RUN 2026-12-02 (docs/VALIDATION.md section 85; this paragraph outranks what is said of live plans above): the page's 结束调控 of a live plan's 一键起量 task was
+// captured four times — POST batch_update_operation { objects: [{ objectID: <task id>, type: 1 }], optType: 6 }, answered data.results[{ flag: true, object: { objectId, type: 1 } }] — this
+// command's body. The plan's DETAIL carried no assistTaskInfoMap while the task ran: the task is in the 调控 tab's 一键调速 list (boost-common.mjs readLiveRaiseTasks, seen on the wire).
+// So for a live plan whose detail lists no task this command reads THAT list: the one row that is not ended (adDeliveryType not 51 / 12 / 56, not deleted) is the plan's task; none —
+// nothing to stop (NO_CHANGE_NEEDED, said of the list read today); two or more — BLOCKED. The read-back is the list again: FINISHED only when the task's row then reads an ended code
+// (51 「已终止」 was seen after each of the four stops); a row that is gone is not called finished.
 // Not covered: the older path above, a 一键控量 task, pause / resume / delete of a task, HTTP (a write never goes over it).
 
 import { usageError } from '../../errors.mjs';
@@ -48,7 +54,8 @@ import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
 import {
-    BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, OPT_FINISH, PATHS, assistShape, beijingNowText, boostShape, finishBody, finishFlagWarning, readBoostState, readLatestInterfere, unitsYuan, windowContains,
+    BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, OPT_FINISH, PATHS, assistShape, beijingNowText, boostShape, finishBody, finishFlagWarning, readBoostState, readLatestInterfere, readLiveRaiseTasks, unitsYuan,
+    windowContains,
 } from './boost-common.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
@@ -61,9 +68,9 @@ export const FINISHED = 'finished';
  * What the result says of a 推直播间 plan (outcome.notes, preview and run alike): which of the two ways the page ends a live task this command takes, and what neither of its reads can see
  * (header: THE OLDER PATH, NOT SENT).
  */
-export const LIVE_STOP_NOTE = 'the plan is a 推直播间 plan: this command ends only a 一键起量 task that the plan\'s detail lists (the 结束调控 of the live 一键调速 cell: batch_update_operation optType 6 on the '
-    + 'task id). A row the plan table shows in its older 一键调速 panel (interfereToolInfo Raising / Slowing) is stopped by another request (set-roi2-raise / set_roi2_budget_slow on the plan id) '
-    + 'that this tool does not send — end it in the page; and a 一键控量 task is in neither read here (the 起量任务 list is asked for raise tasks only), so what this run says of "no task" is said of 一键起量 only';
+export const LIVE_STOP_NOTE = 'the plan is a 推直播间 plan: its 一键起量 task is read from the plan\'s detail and, when the detail lists none, from the 调控 tab\'s 一键调速 list (where a live plan\'s task was '
+    + 'seen on 2026-12-02), and ended as the page\'s 结束调控 ends it (batch_update_operation optType 6 on the task id; really run that day). A 一键控量 task is in neither read, so "no task" is said of 一键起量 only; '
+    + 'the older 一键调速 panel\'s requests (set-roi2-raise / set_roi2_budget_slow) are not sent';
 
 export const options = {
     id: { type: 'string' }, from: { type: 'string' },
@@ -93,6 +100,9 @@ The plan's kind is not tested (the finish dialog does not depend on it): a task 
 is stopped by another request (POST set-roi2-raise or set_roi2_budget_slow with { adId: <plan id>, interfereOptType: 2 }); which path a live task gets is not known and this tool reads neither row
 field — end it in the page. A live plan whose detail lists no task is still never called "nothing to stop" while its 起量任务 list shows a task running now (BLOCKED, as above); a 一键控量 task is in
 neither read (the list is asked for raise tasks only), so for a live plan "nothing to stop" speaks of 一键起量 only (the result's notes say so).
+A 推直播间 plan — REALLY RUN on 2026-12-02: the plan's detail listed no task while one ran, so for a live plan whose detail lists none this command reads the 调控 tab's 一键调速 list
+(list-required, AssistTaskScene 1; seen on the wire): its one row that is not ended is the task; none is NO_CHANGE_NEEDED; the read-back is that list again, finished = the row reads an
+ended status (51 「已终止」). This outranks what the paragraph above says of live plans.
 A 乘方 plan (adlabScene 1) has the same 调控工具 column in its own table: the command runs as for a 全域 plan and says the scene (plan.adlabScene, plan.scene and one note).
 ${BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}`;
 
@@ -118,6 +128,16 @@ export function stopValue(after, taskId, before = null) {
     return 'still listed (its entry does not say whether the finish is still offered)';
 }
 
+/** What the 一键调速 list shows of the task after the write: FINISHED only on an ended code; a row that is gone or still not ended is said as it is. */
+export function liveStopValue(row) {
+    if (row === null) return 'not in the 一键调速 list any more (whether it was finished cannot be told)';
+    if (row.ended) return FINISHED;
+    if (row.deleted) return 'reads as deleted';
+    return `still listed as not ended (adDeliveryType ${row.deliveryType}${row.deliveryName === null ? '' : ` ${row.deliveryName}`})`;
+}
+
+const safeName = (name) => (typeof name === 'string' ? name.slice(0, 40) : '');
+
 export async function run(opts, ctx) {
     const site = SITES.qianchuan;
     // Every check of the arguments comes before a transport exists: nothing is opened, nothing is asked. The account option is the first of them.
@@ -130,11 +150,22 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const before = await readBoostState(t, account, id);
-        const task = before.assist.raise;
+        let task = before.assist.raise;
         const blocked = [];
         const warnings = [];
         let corroboration = null;
-        if (task === null) {
+        // A live plan whose detail lists no task: its task is in the 一键调速 list (header: A 推直播间 PLAN).
+        const fromList = task === null && before.state.kind === 'live';
+        const liveRunning = async () => (await readLiveRaiseTasks(t, account, id)).tasks.filter((x) => x.running);
+        let liveList = null;
+        if (fromList) {
+            const listing = await readLiveRaiseTasks(t, account, id);
+            const running = listing.tasks.filter((x) => x.running);
+            liveList = { day: listing.day, listed: listing.tasks.length, running: running.map((x) => x.id) };
+            if (running.length === 1) [task] = running;
+            else if (running.length > 1) blocked.push(`the plan's 一键调速 list shows ${running.length} tasks that are not ended (${running.map((x) => x.id).join(', ')}): the platform allows one, so this tool cannot tell which to end; nothing is sent — end them in the page`);
+        }
+        if (task === null && !fromList) {
             // "Nothing to stop" rests on a reading of the detail nobody has seen answer with a task (and the page's own cell reads the task from the plan-table row: boost-common.mjs, point 3), so it is
             // claimed ONLY when the plan's own 起量任务 list corroborates it — the list is empty, or its newest entry's window does not contain the present moment. Everything else BLOCKS the plan
             // (nothing is sent): an entry running now (the two reads disagree), an entry whose times cannot be placed against the present moment (a form that was never seen) and a list that cannot be read.
@@ -160,7 +191,7 @@ export async function run(opts, ctx) {
                     + 'does not claim it. Nothing is sent: read the plan in the page, or qianchuan boost-tasks, and end a running task there (this tool ends only a task the plan\'s detail lists)');
                 ctx.note?.(`note: the plan's 起量任务 list could not be read (${said}), so "no task is running" cannot be confirmed: the plan is blocked, nothing is sent`);
             }
-        } else {
+        } else if (task !== null && !fromList) {
             const warning = finishFlagWarning(task);
             if (warning !== null) {
                 warnings.push(warning);
@@ -172,11 +203,12 @@ export async function run(opts, ctx) {
         const plan = {
             id, current: task === null ? NO_TASK : task.id, desired: FINISHED, noChange,
             ...(blocked.length ? { blocked } : {
-                previewDetail: task === null ? 'no 一键起量 task is listed on the plan'
-                    : `will end the plan's 一键起量 task ${task.id} (结束调控)${warnings.length ? ' — WARNING: the platform\'s own finish flag for this task reads false (see warnings); it will most likely refuse' : ''}`,
+                previewDetail: task === null ? (fromList ? `no running 一键起量 task is in the plan's 一键调速 list (${liveList.listed} listed for ${liveList.day}, none running)` : 'no 一键起量 task is listed on the plan')
+                    : `will end the plan's 一键起量 task ${task.id}${fromList ? ` 「${safeName(task.name)}」, read from the 一键调速 list` : ''} (结束调控)${warnings.length ? ' — WARNING: the platform\'s own finish flag for this task reads false (see warnings); it will most likely refuse' : ''}`,
             }),
             approvedCurrent: from ?? undefined,
-            conflictCheck: async () => (await readBoostState(t, account, id)).assist.raise?.id ?? NO_TASK,
+            conflictCheck: fromList ? async () => { const now = await liveRunning(); return now.length === 1 ? now[0].id : now.length === 0 ? NO_TASK : `${now.length} running tasks`; }
+                : async () => (await readBoostState(t, account, id)).assist.raise?.id ?? NO_TASK,
         };
         let answered = null;
         let parts = null;
@@ -192,7 +224,11 @@ export async function run(opts, ctx) {
                 return sent;
             },
             parse: parseOperationAnswer,
-            verify: async () => {
+            verify: fromList ? async () => {
+                const row = (await readLiveRaiseTasks(t, account, id)).tasks.find((x) => x.id === task.id) ?? null;
+                observed = { value: liveStopValue(row), shape: null, task: row === null ? null : { ...summaryOf(row), deliveryType: row.deliveryType, deliveryName: row.deliveryName } };
+                return new Map([[id, observed]]);
+            } : async () => {
                 const after = await readBoostState(t, account, id);
                 observed = { value: stopValue(after, task.id, before), shape: assistShape(after.assist), task: summaryOf(after.assist.raise) };
                 return new Map([[id, observed]]);
@@ -211,9 +247,13 @@ export async function run(opts, ctx) {
                 plan: { id, marGoal: before.state.marGoal, kind: before.state.kind, adlabScene: before.state.adlabScene, scene: before.state.scene, deleted: before.state.deleted },
                 task: summaryOf(task), detailShape: assistShape(before.assist), ...(warnings.length ? { warnings } : {}),
                 ...(corroboration === null ? {} : { queue: corroboration }),
+                ...(liveList === null ? {} : { liveList }),
                 ...(answered === null ? {} : { answerShape: answered }),
                 ...(observed === null ? {} : { readBack: { detailShape: observed.shape, task: observed.task } }),
-                evidence: parts === null ? null : {
+                evidence: parts === null ? null : fromList ? {
+                    grade: 'A', seenOnTheWire: true,
+                    basis: 'the page\'s own 结束调控 of a 推直播间 plan\'s 一键起量 task was captured four times on 2026-12-02 with exactly this body and answered flag true; the task and its ended state (adDeliveryType 51) were read from the 一键调速 list (docs/VALIDATION.md section 85)',
+                } : {
                     grade: 'B', seenOnTheWire: false,
                     basis: 'the plan table\'s 「结束调控」 dialog builds exactly this request (uni-pmc index~28 module 117122 @51538 → module 203714 @6040 → batch_update_operation)',
                 },

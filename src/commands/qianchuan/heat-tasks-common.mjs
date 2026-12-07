@@ -390,14 +390,17 @@ function metricsOf(stats, metrics, at, what, { strict = false } = {}) {
 const TASK_MODES = Object.freeze([MODES.custom.code, MODES.nobid.code]);
 
 /**
- * Whether a row is a 素材追投 task as the tab's own cells need one: its own assistTaskMaterialInfoMap entry, a NON-EMPTY material list (the 素材 cell reads `materialList[0]`, ~15 @5716, and
- * the bid editor `materialList[0].roomMaterial`, ~14 @63011 ff.), and a smartBidType of 0 or 7. Null when it is; else why not. The answer carries nothing that ties a row to its primary plan (see
- * the header, point 5a): this is the only check of membership the answer allows besides the row that is the plan itself.
+ * Whether a row is a 素材追投 task as the tab's own cells need one: its own assistTaskMaterialInfoMap entry and a smartBidType of 0 or 7.
+ * Normally `materialList` is non-empty, EXCEPT the platform's Module 30 (AssistTaskMaterialHeat) intermittently returns an empty array `[]` for genuine assist tasks (captured on
+ * 2026-12-02 and 2026-12-03 across 62/62 and 99/99 rows). Those genuine rows still carry their task-level `assistTaskInfoMap["2"].operation` block (such as `statistics`, `finish`,
+ * `pause`, `start`, `edit`, `delete` — never the primary plan's `create`). A row with `materials === null` (no map entry at all), or with `materials: []` and no task-level operation
+ * block, stays unrecognised and is never written.
  */
 export function unrecognisedBecause(row) {
     const reasons = [];
+    const hasTaskOps = row.operations !== null && Object.keys(row.operations).length > 0 && !Object.hasOwn(row.operations, 'create');
     if (row.materials === null) reasons.push('the answer carries no assistTaskMaterialInfoMap entry for it');
-    else if (row.materials.length === 0) reasons.push('its material list is empty');
+    else if (row.materials.length === 0 && !hasTaskOps) reasons.push('its material list is empty');
     if (!TASK_MODES.includes(row.mode.code)) reasons.push(`its smartBidType is ${row.mode.code ?? 'absent'}, neither 0 (控成本追投) nor 7 (放量追投)`);
     return reasons.length ? reasons.join('; ') : null;
 }
@@ -550,14 +553,18 @@ export function metricsOption(opts) {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 // The list
 
-/** The list body of one page (see the header, point 3): the builder's keys in the builder's order, nothing the serialiser would drop. */
-export function heatListBody({ aavid, dataSetKey, planId, day, smartBidType = null, statusFilter = null, spent = null, metrics, page, pageSize }) {
+/** The list body of one page (see the header, point 3): the builder's keys in the builder's order, nothing the serialiser would drop. Optional `taskIds` (AssistTaskFilter.AssistTaskIDs) and `search` (Params.SearchFilter { Type: 1, Keyword }) were verified read-only against the real platform on 2026-12-03. */
+export function heatListBody({ aavid, dataSetKey, planId, day, smartBidType = null, statusFilter = null, spent = null, taskIds = null, search = null, metrics, page, pageSize }) {
     if (typeof planId !== 'string' || !ID.test(planId)) throw new TypeError('heatListBody: planId must be a plan id as text');
     if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new TypeError('heatListBody: day must be YYYY-MM-DD');
     if (typeof dataSetKey !== 'string' || dataSetKey === '') throw new TypeError('heatListBody: dataSetKey must be text');
     if (smartBidType !== null && !Object.values(MODES).some((m) => m.code === smartBidType)) throw new TypeError('heatListBody: smartBidType is 0, 7 or null');
     if (statusFilter !== null && !Object.values(STATUS_FILTERS).some((s) => s.code === statusFilter)) throw new TypeError('heatListBody: statusFilter is not a value the tab sends');
     if (spent !== null && !Object.hasOwn(SPENT, spent)) throw new TypeError('heatListBody: spent is yes, no or null');
+    if (taskIds !== null && (!Array.isArray(taskIds) || taskIds.length === 0 || taskIds.some((id) => typeof id !== 'string' || !ID.test(id)))) {
+        throw new TypeError('heatListBody: taskIds must be a non-empty list of task ids as text, or null');
+    }
+    if (search !== null && (typeof search !== 'string' || search === '')) throw new TypeError('heatListBody: search must be non-empty text, or null');
     if (!Array.isArray(metrics) || metrics.length === 0 || metrics.some((m) => typeof m !== 'string' || !METRIC_NAME.test(m)) || new Set(metrics).size !== metrics.length) {
         throw new TypeError('heatListBody: metrics must be distinct metric names, at least one');
     }
@@ -566,12 +573,13 @@ export function heatListBody({ aavid, dataSetKey, planId, day, smartBidType = nu
     if (smartBidType !== null) adFilter.SmartBidType = smartBidType;
     if (statusFilter !== null) adFilter.AdStatusFilterType = statusFilter;
     adFilter.DataTimeRange = { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` };
-    adFilter.AssistTaskFilter = { PrimaryAID: planId, AssistTaskScene: SCENE_MATERIAL_HEAT };
+    adFilter.AssistTaskFilter = { PrimaryAID: planId, AssistTaskScene: SCENE_MATERIAL_HEAT, ...(taskIds === null ? {} : { AssistTaskIDs: [...taskIds] }) };
     const params = {
         SophonxDataSetKey: dataSetKey, AdFilter: adFilter, OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: page, PageSize: pageSize },
         Metrics: [...metrics], ListAdsModules: [...LIST_MODULES],
     };
     if (spent !== null) params.HavingFilter = { IsZero: SPENT[spent], Metric: COST_METRIC };
+    if (search !== null) params.SearchFilter = { Type: 1, Keyword: search };
     return { _origin_ajax_: 1, UseNewChain: true, Params: params, aavid };
 }
 
@@ -628,7 +636,7 @@ export const planFacts = (state) => ({ id: state.id, name: state.name, marGoal: 
 
 /** See THE READER'S CONTRACT in the header. */
 export async function readHeatTasks(t, account, {
-    planId, day, status = null, mode = null, spent = null, metrics = null, metricsGiven = false, pageSize = DEFAULT_PAGE_SIZE, limit = null, maxPages = 10, raw = false,
+    planId, day, status = null, mode = null, spent = null, taskIds = null, search = null, metrics = null, metricsGiven = false, pageSize = DEFAULT_PAGE_SIZE, limit = null, maxPages = 10, raw = false,
     config = null, plan = null, strictNumbers = false, [LIST_OUTPUT]: output = null,
 } = {}) {
     if (typeof planId !== 'string' || !ID.test(planId)) throw new TypeError('readHeatTasks: planId must be a plan id as text');
@@ -653,7 +661,7 @@ export async function readHeatTasks(t, account, {
                 site, method: 'POST', path: LIST_PATH, query: accountQuery(account),
                 body: heatListBody({
                     aavid: account.aavid, dataSetKey: conf.dataSetKey, planId, day, smartBidType: mode === null ? null : MODES[mode].code,
-                    statusFilter: status === null ? null : STATUS_FILTERS[status].code, spent, metrics: names, page, pageSize: size,
+                    statusFilter: status === null ? null : STATUS_FILTERS[status].code, spent, taskIds, search, metrics: names, page, pageSize: size,
                 }),
             });
             const answer = heatPage(await readJson(t, site, request, { what }), what);
@@ -675,10 +683,14 @@ export async function readHeatTasks(t, account, {
     if (!reported && list.returned > 0) notes.push('the answer carried no pagination.totalNum: the listing ends on a page with fewer rows than the page size, and "complete" rests on that alone');
     if (list.totalExceeded) notes.push(`the answer's own total (${list.totalExceeded.reported}) is below the rows it gave (${list.totalExceeded.returned}): 千川 totals lag behind a write, so the listing is kept and called not complete`);
     const entries = [...byId.values()];
+    const emptyMaterialRecognised = entries.filter((e) => e.row.recognised && Array.isArray(e.row.materials) && e.row.materials.length === 0).length;
+    if (emptyMaterialRecognised) {
+        notes.push(`${emptyMaterialRecognised} recognised task${emptyMaterialRecognised > 1 ? 's carried' : ' carried'} an empty material list (assistTaskMaterialInfoMap[id] = [], transient Module 30 behaviour) and ${emptyMaterialRecognised > 1 ? 'were' : 'was'} confirmed by assistTaskInfoMap["2"].operation`);
+    }
     const unrecognised = entries.filter((e) => !e.row.recognised).map((e) => e.row.id);
     if (unrecognised.length) {
         notes.push(`NOT A 素材追投 TASK AS THE TAB KNOWS ONE: ${unrecognised.length} row${unrecognised.length > 1 ? 's' : ''} of the answer (${unrecognised.slice(0, 5).join(', ')}${unrecognised.length > 5 ? ' …' : ''}) `
-            + 'lack their own non-empty material list or a smartBidType of 0 / 7 — the answer names no primary plan for a row, so they may be ads the AssistTaskFilter did not keep out; '
+            + 'lack their own material list entry (or task operation flags) or a smartBidType of 0 / 7 — the answer names no primary plan for a row, so they may be ads the AssistTaskFilter did not keep out; '
             + 'they are listed (recognised false, notRecognisedBecause) and the listing is not called complete; no write touches them');
     }
     const withoutStats = entries.filter((e) => e.row.statsSent === false).length;
@@ -691,7 +703,13 @@ export async function readHeatTasks(t, account, {
     ];
     return {
         plan: planFacts(state), config: conf, metrics: asked,
-        request: { status: status === null ? null : { name: status, code: STATUS_FILTERS[status].code }, mode: mode === null ? null : { name: mode, code: MODES[mode].code }, spent, day },
+        request: {
+            status: status === null ? null : { name: status, code: STATUS_FILTERS[status].code },
+            mode: mode === null ? null : { name: mode, code: MODES[mode].code },
+            spent, day,
+            ...(taskIds === null ? {} : { taskIds: [...taskIds] }),
+            ...(search === null ? {} : { search }),
+        },
         total: list.total, totalReported: reported, returned: list.returned, complete: list.complete && unrecognised.length === 0, readToEnd: list.complete, pages: list.pages,
         ...(incompleteBecause.length ? { incompleteBecause } : {}),
         ...(unrecognised.length ? { unrecognised } : {}), tasksWithoutStats: withoutStats,

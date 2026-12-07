@@ -13,7 +13,7 @@ import * as planDelete from '../src/commands/qianchuan/plan-delete.mjs';
 import * as planRename from '../src/commands/qianchuan/plan-rename.mjs';
 import * as planRoi from '../src/commands/qianchuan/plan-roi.mjs';
 import * as planSwitch from '../src/commands/qianchuan/plan-switch.mjs';
-import { DELIVERY_DELETED, OPT_TYPE_NAMES, lockReason, planStateFrom, readPlanState, switchText, unclassifiedReason } from '../src/commands/qianchuan/plan-state.mjs';
+import { DELIVERY_DELETED, OPT_TYPE_NAMES, OPT_TYPE_SYSTEM_PAUSED, SYSTEM_PAUSED_TEXT, lockReason, planStateFrom, readPlanState, switchText, unclassifiedReason } from '../src/commands/qianchuan/plan-state.mjs';
 import { SITES } from '../src/sites.mjs';
 import { sendWrite } from '../src/write-plan.mjs';
 import { A, AAVID, B, GFVERSION, OFF, ON, SHOP, WRITE_PATHS, detailOf, fresh, pageFactory, plan, platform, raw, runCommand } from './qianchuan-plan-helpers.mjs';
@@ -23,13 +23,17 @@ import { A, AAVID, B, GFVERSION, OFF, ON, SHOP, WRITE_PATHS, detailOf, fresh, pa
 
 const stateOf = (over, id = A) => planStateFrom(detailOf(id, plan(over)), id, 'x');
 
-test('plan-state: the switch is adOptType (0 on, 1 off); any other code is an unknown state, never on or off; a missing or mistyped one is SCHEMA_MISMATCH', () => {
+test('plan-state: the switch is adOptType (0 on, 1 off, 4 系统暂停); any other code is an unknown state, never on or off; a missing or mistyped one is SCHEMA_MISMATCH', () => {
     assert.equal(stateOf({ ...ON }).switch, 'on');
     assert.equal(stateOf({ ...OFF }).switch, 'off');
+    assert.equal(OPT_TYPE_SYSTEM_PAUSED, 4);
+    assert.equal(SYSTEM_PAUSED_TEXT, '(系统暂停: adOptType 4)');
+    assert.equal(stateOf({ adOptType: 4, adDeliveryType: 52, adDeliveryName: '系统暂停' }).switch, '(系统暂停: adOptType 4)');
     assert.equal(stateOf({ adOptType: -1 }).switch, '(unknown: adOptType -1)');
     assert.equal(stateOf({ adOptType: 7 }).switch, '(unknown: adOptType 7)');
     assert.equal(switchText(0), 'on');
     assert.equal(switchText(1), 'off');
+    assert.equal(switchText(4), '(系统暂停: adOptType 4)');
     for (const bad of [undefined, null, '0', 0.5, true, [0], {}]) {
         for (const field of ['adOptType', 'marGoal']) {
             const json = detailOf(A, plan());
@@ -106,10 +110,13 @@ test('plan-state: a plan reads as deleted exactly when adDeliveryType is the pag
     }
 });
 
-test('unclassifiedReason names only the page\'s own AdOptType entries; a code sent as text never reaches Object.prototype', () => {
+test('unclassifiedReason names only the page\'s own AdOptType entries; adOptType 4 (系统暂停) is allowed only with allowSystemPaused; a code sent as text never reaches Object.prototype', () => {
     assert.equal(unclassifiedReason(0), null);
     assert.equal(unclassifiedReason(1), null);
+    assert.equal(unclassifiedReason(4, { allowSystemPaused: true }), null);
+    assert.match(unclassifiedReason(4), /adOptType 4 \(系统暂停 \/ UniPromDisable in the page's AdOptType enum\).*--to off.*--to on/);
     assert.match(unclassifiedReason(5), /adOptType 5 \(SystemDisable in the page's AdOptType enum\), neither on \(0\) nor off \(1\)/);
+    assert.match(unclassifiedReason(5, { allowSystemPaused: true }), /adOptType 5 \(SystemDisable in the page's AdOptType enum\)/);
     assert.match(unclassifiedReason(-1), /\(Unknown in the page's AdOptType enum\)/);
     assert.doesNotMatch(unclassifiedReason(9), /in the page's AdOptType enum/, 'a code nobody knows has no name');
     for (const odd of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {

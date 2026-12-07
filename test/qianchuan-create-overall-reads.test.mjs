@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DyError } from '../src/errors.mjs';
 import { SITES } from '../src/sites.mjs';
 import {
-    OVERALL_PATHS, installmentMode, multiAwemeRow, overallFlagsOf, pairsSuggestionInput, readDeliveryType, readPairRow, readPairsRoiSuggestion, readShippingInsuranceSwitch, roiCapProblem, roiWarning,
+    ALLIANCE_ROI_GUARD_AB_VARIABLE, OVERALL_PATHS, installmentMode, multiAwemeRow, overallFlagsOf, pairsSuggestionInput, readDeliveryType, readPairRow, readPairsRoiSuggestion, readShippingInsuranceSwitch, roiCapProblem, roiWarning,
     routeProblems, shippingInsuranceMode,
 } from '../src/commands/qianchuan/create-reads-overall.mjs';
 import {
@@ -90,21 +90,37 @@ test('overallFlagsOf: a flag that is neither true nor false (a number, text, a l
     assert.throws(() => flagsOf({ hitCommissionFreeUpgrade: 'yes' }), /"hitCommissionFreeUpgrade"/);
 });
 
-test('routeProblems: the account\'s whitelist must send the 新建 button to the multi form this command builds — and says why not otherwise', () => {
-    assert.deepEqual(routeProblems(flagsOf(OVERALL_WHITELIST)), [], 'the account this command was written for');
+test('overallFlagsOf: reads /create-ad/overall-product flags (inGoodsPaymentQcpx, inStarOrAllianceWhiteList) and qianchuan-alliance-roi-guard A/B versions 1/2', () => {
+    const info = (parameters) => ({ abInfo: { rspType: 1, parameters: JSON.stringify(parameters) } });
+    assert.equal(ALLIANCE_ROI_GUARD_AB_VARIABLE, 'qianchuan-alliance-roi-guard');
+    const f0 = overallFlagsOf({ inStarOrAllianceWhiteList: true, inGoodsPaymentQcpx: false }, info({ [ALLIANCE_ROI_GUARD_AB_VARIABLE]: { version: 0 } }));
+    assert.deepEqual([f0.inStarOrAllianceWhiteList, f0.inGoodsPaymentQcpx, f0.allianceRoiGuardV1, f0.allianceRoiGuardV2, f0.allianceDefaultEnabled], [true, false, false, false, false]);
+    const f1 = overallFlagsOf({}, info({ [ALLIANCE_ROI_GUARD_AB_VARIABLE]: { version: 1 } }));
+    assert.deepEqual([f1.allianceRoiGuardV1, f1.allianceRoiGuardV2, f1.allianceDefaultEnabled], [true, false, true]);
+    const f2 = overallFlagsOf({}, info({ [ALLIANCE_ROI_GUARD_AB_VARIABLE]: { version: 2 } }));
+    assert.deepEqual([f2.allianceRoiGuardV1, f2.allianceRoiGuardV2, f2.allianceDefaultEnabled], [false, true, true]);
+    assert.throws(() => flagsOf({ inGoodsPaymentQcpx: 'yes' }), /"inGoodsPaymentQcpx" is a string, not a boolean/);
+    assert.throws(() => flagsOf({ inStarOrAllianceWhiteList: 1 }), /"inStarOrAllianceWhiteList" is a number, not a boolean/);
+});
+
+test('routeProblems: the account\'s whitelist must send the 新建 button to a modelled form (/uni-creation/overall-product-multi or /create-ad/overall-product) — and says why not otherwise', () => {
+    assert.deepEqual(routeProblems(flagsOf(OVERALL_WHITELIST)), [], 'the legacy multi-抖音号 account');
     const only = (white) => routeProblems(flagsOf({ ...OVERALL_WHITELIST, ...white }));
+    // create_ad_migrate_product alone is now modelled (/create-ad/overall-product, Evidence Grade B)
+    assert.deepEqual(only({ create_ad_migrate_product: true }), [], 'migrated /create-ad/overall-product without unverified switches passes route check');
     const single = only({ inMultiAwemeWhiteList: false });
     assert.equal(single.length, 1);
     assert.match(single[0], /inMultiAwemeWhiteList is not true/);
     assert.match(single[0], /SINGLE-抖音号 form/);
     assert.match(single[0], /does not build/);
-    for (const flag of ['create_ad_migrate_product', 'Hit24PurPayROI']) {
-        const moved = only({ [flag]: true });
-        assert.equal(moved.length, 1, flag);
-        assert.match(moved[0], /\/create-ad\/overall-product/);
-        assert.match(moved[0], new RegExp(flag));
-        assert.match(moved[0], /not in the saved bundles/);
-    }
+    const hit24 = only({ Hit24PurPayROI: true });
+    assert.equal(hit24.length, 1);
+    assert.match(hit24[0], /Hit24PurPayROI/);
+    assert.match(hit24[0], /deepExternalAction 606/);
+    const goodsQcpx = only({ inGoodsPaymentQcpx: true });
+    assert.equal(goodsQcpx.length, 1);
+    assert.match(goodsQcpx[0], /inGoodsPaymentQcpx/);
+    assert.match(goodsQcpx[0], /goodsPaymentQcpxMode/);
     // neither migration flag: the router guard sends the visit to the legacy creation app
     const legacy = only({ uni_live_migration: false, inFrozenStarWhiteList: false });
     assert.equal(legacy.length, 1);
@@ -118,7 +134,7 @@ test('routeProblems: the account\'s whitelist must send the 新建 button to the
     assert.equal(cofunded.length, 1);
     assert.match(cofunded[0], /onlyCofundedAd/);
     // several at once are all named
-    assert.equal(only({ inMultiAwemeWhiteList: false, inStarWhiteList: true, isHitCofundedAdWhiteList: true }).length, 3);
+    assert.equal(only({ inMultiAwemeWhiteList: false, inStarWhiteList: true, isHitCofundedAdWhiteList: true, Hit24PurPayROI: true, inGoodsPaymentQcpx: true }).length, 5);
 });
 
 // ---- the 抖音号 list of the multi form (action 11, with the productId) -----------------------------------------------------------------------------------------------
@@ -212,6 +228,10 @@ test('readPairRow: an answer of another shape is SCHEMA_MISMATCH naming the fiel
 test('multiAwemeRow is the contract alone (no request): the projection of a good row and the same errors — an id as a JSON number has lost digits and is not an id', () => {
     const projected = multiAwemeRow(pairRow(U1, PA), 'a row', { awemeUid: U1 });
     assert.equal(projected.userId, U1);
+    assert.equal(typeof projected.awemeName, 'string');
+    assert.ok(projected.awemeName.length > 0, 'awemeName carries awemeUserInfo.name');
+    assert.equal(multiAwemeRow({ ...pairRow(U1, PA), awemeUserInfo: { id: U1 } }, 'a row', { awemeUid: U1 }).awemeName, '', 'missing awemeUserInfo.name becomes empty string');
+    assert.throws(() => multiAwemeRow({ ...pairRow(U1, PA), awemeUserInfo: { id: U1, name: 123 } }, 'a row', { awemeUid: U1 }), (err) => err.code === 'SCHEMA_MISMATCH' && /"awemeUserInfo\.name" is a number, not a string/.test(err.message));
     assert.throws(() => multiAwemeRow(pairRow(U1, PA, { authTypes: null }), 'a row', { awemeUid: U1 }), (err) => err.code === 'SCHEMA_MISMATCH');
     assert.throws(() => multiAwemeRow({ ...pairRow(U1, PA), userId: 7, awemeUserInfo: { id: '7' } }, 'a row', { awemeUid: '7' }), (err) => err.code === 'SCHEMA_MISMATCH' && /"userId" is a number, not a string of digits/.test(err.message));
     assert.throws(() => multiAwemeRow(pairRow(U2, PA), 'a row', { awemeUid: U1 }), (err) => err.code === 'SCHEMA_MISMATCH' && /is not the 抖音号 asked for/.test(err.message));

@@ -75,7 +75,9 @@ function tokenStopError(t, site, what, r, request) {
  * PLATFORM_ERROR (1) with the platform's own code and message when the business code is not 0.
  * HTTP 200, an empty body and missing fields are never success.
  * `nested` and `okCodes` change how ONE endpoint's envelope is read (see readEnvelope): a gateway that keeps its code inside
- * `data`, or that answers success with a code other than 0. Both default to nothing.
+ * `data`, or that answers success with a code other than 0. Both default to nothing. `returnCodes` lists business codes whose
+ * answer is handed back AS IT IS instead of thrown (the caller reads the code and decides): for an endpoint whose page reads the
+ * data whatever the code says (千川 roi2-goal/batch-get-suggestion answers 3001 together with its outputs). Default: none.
  *
  * A request that stopped at the anti-forgery token step (r.stage 'csrf-handshake') was NOT sent: the token request's own
  * result (r.handshake) is judged by tokenStopKind, and its status is never taken for the request's.
@@ -86,7 +88,7 @@ export function readJson(t, site, request, opts = {}) {
     return policy === null ? readJsonOnce(t, site, request, opts) : retryRead(() => readJsonOnce(t, site, request, opts), policy, opts.what);
 }
 
-async function readJsonOnce(t, site, request, { what, timeoutMs = 30000, nested = null, okCodes = [] } = {}) {
+async function readJsonOnce(t, site, request, { what, timeoutMs = 30000, nested = null, okCodes = [], returnCodes = [] } = {}) {
     const r = await t.request(request, { timeoutMs });
     if (r.stage === 'csrf-handshake' && r.handshake) throw tokenStopError(t, site, what, r, request);
     if (!r.sent) throw new DyError('NOT_SENT', `${what}: the request could not be sent (${r.error})`);
@@ -140,6 +142,7 @@ async function readJsonOnce(t, site, request, { what, timeoutMs = 30000, nested 
         // An error status whose JSON body has no failing business code to report (none at all, or a success code).
         throw new DyError('HTTP_STATUS', `${what}: HTTP ${r.status}${env.ok === true ? `, although the body says ${env.codeField} ${env.code}` : ' with no business code in the body'}`, { httpStatus: r.status });
     }
+    if (env.ok !== true && r.status < 400 && env.json !== null && returnCodes.includes(env.code)) return env.json;
     if (env.ok !== true) {
         const hint = refusedDatesHint(site, env);
         throw new DyError('PLATFORM_ERROR',

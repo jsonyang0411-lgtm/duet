@@ -30,6 +30,8 @@ export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
 export const EXISTS_PATH = '/ad/api/creation/v1/ad/isOrderNameExist';
 export const TEXT_PATH = '/ad/api/creation/v1/material/check-text';
 export const IDENTITY_PATH = '/ad/api/v1/account/user/info';
+export const ROI_SUGGEST_PATH = '/ad/api/creation/v1/roi2-goal/batch-get-suggestion';
+export const SHOPS_PATH = '/ad/api/creation/v1/new-customer/get-shop-list-by-adv-id';
 export { CONFIG_PATH };
 
 export const L = '1000000000000000201'; // a 控成本 live plan
@@ -42,6 +44,8 @@ export const V2 = '7400000000000000502';
 export const FAN1 = '7500000000000000601';
 export const FAN2 = '7500000000000000602';
 export const CAT1 = '7600000000000000701';
+export const GSHOP1 = '900000101'; // an authorised shop for 店铺新客 (made up)
+export const GSHOP2 = '900000102';
 
 /** The flags the account holds unless a test gives its own: the audience flag on, the quota flag off, nothing that adds an optional module beyond the plain ones. */
 export const DEFAULT_FLAGS = Object.freeze({ roi2_live_add_assist_audience: true, live_r2_assist_task_material_heat_quota: false, inOverallMarketingWhiteList: false, isHitLiveCofundedAdWhiteList: false });
@@ -75,6 +79,9 @@ export function freshHeat(write = 'ok', over = {}) {
         suggestBid: 2500000,
         quota: { maxQuota: 100, currentQuota: 10 },
         invalidFans: [],
+        // the ROI suggestion's second (净成交ROI) output; the platform answered 3001 with its outputs on 2026-12-04 (`roiCode`)
+        roiSuggest: { ecpRoi2Goal: 5.31, roi2UpperBound: 8.32, whiteListMap: {} }, roiCode: 3001, roiBodies: [],
+        guestShops: [GSHOP1],
         flags: { ...DEFAULT_FLAGS },
         taken: new Set(), flagged: [], tasks: {}, nextTask: 1, write,
         bodies: [], optionalBodies: [], materialBodies: [], precheckQueries: [], suggestBodies: [], taskList: {}, ...over,
@@ -147,6 +154,15 @@ export function heatPlatform(state) {
         if (p === LIMIT_PATH) return okBody(state.limit);
         if (p === SUGGEST_PATH) { state.suggestBodies.push(body); return okBody({ suggestBid: state.suggestBid }); }
         if (p === QUOTA_PATH) return okBody({ checkResult: state.quota });
+        if (p === ROI_SUGGEST_PATH) {
+            state.roiBodies.push(body);
+            return { status_code: state.roiCode, message: state.roiCode === 0 ? 'success' : '提示项场景错误', data: { getSuggestedRoiGoalOutputs: [{ ecpRoi2Goal: 0, isEmpty: true }, state.roiSuggest] } };
+        }
+        if (p === SHOPS_PATH) {
+            const page = Number(q.page);
+            const rows = state.guestShops.slice((page - 1) * 10, page * 10).map((shopId) => ({ ecpShopInfo: { shopId, shopSubjectCode: shopId, shopName: '测试店铺', shopAvatar: { urlList: [] } } }));
+            return okBody({ ecpShopAuthorications: rows, pagination: { page: String(page), pageSize: '10', totalPage: String(Math.max(1, Math.ceil(state.guestShops.length / 10))), totalNum: String(state.guestShops.length) } });
+        }
         if (p === PRECHECK_PATH) {
             state.precheckQueries.push(q);
             return okBody({ InvalidAwemeInfos: state.invalidFans.map((id) => ({ ID: id, Name: '测试达人' })) });
@@ -159,13 +175,14 @@ export function heatPlatform(state) {
             if (state.write === 'refuse') return { status_code: 40001, message: `操作失败 ${state.shop ?? SHOP}` };
             if (state.write === 'refusereason') return { status_code: 40011, message: '部分素材无法追投', data: { failedReason: { [body.Mids?.[0] ?? 'x']: { reason: '素材已删除' } } } };
             if (state.write === 'login') return { status_code: 40101, message: '登录信息已失效，请重新登录' };
+            let createdId = null;
             if (state.write !== 'ignored') {
                 const now = Math.floor(Date.now() / 1000);
-                const id = String(8000000000000000000n + BigInt(state.nextTask++));
+                createdId = String(8000000000000000000n + BigInt(state.nextTask++));
                 // the row of the 调控 tab the platform would list (the heat-tasks fake's shape: budget / bid in 1/100000 yuan as digits, times Unix seconds as digits)
                 const task = taskRow({
-                    id, name: body.Name, adDeliveryType: 0, smartBidType: body.SmartBidType, budget: String(state.write === 'renamed' ? body.Budget + 100000 : body.Budget),
-                    bid: body.Bid === undefined ? '' : String(body.Bid), ecpRoi2Goal: null, externalAction: body.ExternalAction ?? null, deepExternalAction: body.DeepExternalAction ?? null,
+                    id: createdId, name: body.Name, adDeliveryType: 0, smartBidType: body.SmartBidType, budget: String(state.write === 'renamed' ? body.Budget + 100000 : body.Budget),
+                    bid: body.Bid === undefined ? '' : String(body.Bid), ecpRoi2Goal: body.EcpRoi2Goal ?? null, externalAction: body.ExternalAction ?? null, deepExternalAction: body.DeepExternalAction ?? null,
                     deepBidType: body.SmartBidType === 0 ? 0 : null, startTime: String(now), endTime: body.Duration === undefined ? '' : String(now + body.Duration), createTime: String(now),
                 });
                 // what the list shows for its next `lagReads` reads: the rows from before (the heat-tasks fake's lag)
@@ -177,7 +194,7 @@ export function heatPlatform(state) {
             if (state.write === 'lost') throw lostConnection();
             if (state.write === 'empty') return raw({ sent: true, status: 200, text: '', contentType: 'application/json', headerNames: [] });
             if (state.write === 'failedreason') return okBody({ failedReason: { [body.Mids?.[0] ?? 'x']: { reason: '素材不可用' } } });
-            return okBody({});
+            return okBody(createdId === null || state.createNoId ? {} : { id: createdId });
         }
         return { status_code: 999, message: `unexpected ${p}` };
     };

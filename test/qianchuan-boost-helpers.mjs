@@ -18,11 +18,13 @@ export {
 };
 
 export const CREATE_PATH = '/ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task';
+export const UPDATE_BUDGET_PATH = '/ad/api/pmc/v1/batch_update_budget';
+export const UPDATE_SCHEDULE_PATH = '/ad/api/pmc/v1/batch_update_schedule_type';
 export const LIST_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-required';
 export const EXISTS_PATH = '/ad/api/creation/v1/ad/isOrderNameExist';
 export const TEXT_PATH = '/ad/api/creation/v1/material/check-text';
 export const LATEST_PATH = '/ad/api/data/agw/uni/prom/get-ad-lab-interfere-list';
-export const WRITE_PATHS = [CREATE_PATH, OP_PATH];
+export const WRITE_PATHS = [CREATE_PATH, OP_PATH, UPDATE_BUDGET_PATH, UPDATE_SCHEDULE_PATH];
 export const C = '1000000000000000003';
 export const LIVE = '1000000000000000004';
 /** A 放量 推直播间 plan (smartBidType 7): its row is listed without module 29, so it carries no assistTaskInfoMap["1"]. */
@@ -69,7 +71,43 @@ export const historyEntry = (over = {}) => ({ StartTime: '2026-09-20 09:10:11', 
  *   liveEcho: false makes a live create's task entry carry no externalAction and its 起量任务 entry no RaiseTarget / ChildAdID (what the page reads there was never seen either)
  *   liveRows[id]: the list-optional extras of a live plan's row (`undefined` values are left out; assistTaskInfoMap["1"] only when module 29 is asked); flags: get-whitelist's map;
  *   liveHidden: ids the live search does not find; optionalBroken(body): replaces list-optional's answer when it returns one
+ *   liveRaise[planId]: the rows of a live plan's 一键调速 list (raiseRow; the shape captured 2026-12-02), newest first; a finish of one of them sets adDeliveryType 51 「已终止」 and takes
+ *   its finish away, as the captured row of an ended task reads (`liveFinish: 'stay'` leaves it running, 'gone' removes the row); `liveRaiseBroken(body)` replaces the answer
  */
+/** A row of a live plan's 一键调速 list: the fields the captured answer carries that this tool reads. Running by default (adDeliveryType 0 is a stand-in: no running row was captured). */
+export const raiseRow = (over = {}) => ({
+    id: TASK, name: '测试起量任务', budget: '30000000', startTime: '1795000000', endTime: '1795014400', createTime: '1794999900', modifyTime: '1795000000', dailyDeliverySeconds: '14400',
+    marGoal: 2, smartBidType: 7, externalAction: 169, externalActionName: '直播间支付', adOptType: 0, adDeliveryType: 0, adDeliveryName: '调控中',
+    operation: { editOperation: { editable: true, code: 0, msg: '' }, budgetEditOperation: { editable: true, msg: '' } },
+    assistTaskInfoMap: { 1: { operation: { statistics: { visible: true, editable: true }, finish: { visible: true, editable: true }, delete: { visible: true, editable: true } } } }, ...over,
+});
+export const endedRaiseRow = (over = {}) => raiseRow({
+    adOptType: 1, adDeliveryType: 51, adDeliveryName: '已终止',
+    operation: { editOperation: { editable: false, code: 0, msg: '已删除或调控结束的任务无法编辑' }, budgetEditOperation: { editable: true, msg: '' } },
+    assistTaskInfoMap: { 1: { operation: { statistics: { visible: true, editable: true }, delete: { visible: true, editable: true } } } }, ...over,
+});
+
+/** Fabricated adStatsMap[taskId] entry with all 14 live_roi2_onekeyspeed camelCase metrics (made-up numbers). */
+export const raiseStats = (over = {}) => ({
+    metrics: {
+        showCntForRoi2Assist: { value: 1200, controlType: 1, valueStr: '1,200' },
+        clickCntForRoi2Assist: { value: 120, controlType: 1, valueStr: '120' },
+        ctrForRoi2Assist: { value: 0.1, controlType: 1, valueStr: '10.00%' },
+        convertRateForRoi2Assist: { value: 0.05, controlType: 1, valueStr: '5.00%' },
+        statCostForRoi2Assist: { value: 123.45, controlType: 1, valueStr: '123.45' },
+        totalPayOrderCountForRoi2Assist: { value: 6, controlType: 1, valueStr: '6' },
+        totalPayOrderGmvIncludeCouponForRoi2Assist: { value: 600, controlType: 1, valueStr: '600.00' },
+        totalPrepayAndPayOrderRoi2Assist: { value: 4.86, controlType: 1, valueStr: '4.86' },
+        totalCostPerPayOrderForRoi2Assist: { value: 20.58, controlType: 1, valueStr: '20.58' },
+        totalPayOrderGmvForRoi2Assist: { value: 580, controlType: 1, valueStr: '580.00' },
+        totalPayOrderCouponAmountForRoi2Assist: { value: 20, controlType: 1, valueStr: '20.00' },
+        totalOrderSettleAmountForRoi21HAssist: { value: 540, controlType: 1, valueStr: '540.00' },
+        totalPrepayAndPaySettleRoi21HAssist: { value: 4.37, controlType: 1, valueStr: '4.37' },
+        totalRefundOrderGmvForRoi21HRateAssist: { value: 0.1, controlType: 1, valueStr: '10.00%' },
+        ...over,
+    },
+});
+
 export function freshBoost(write = 'ok', over = {}) {
     return {
         plans: {
@@ -80,7 +118,8 @@ export function freshBoost(write = 'ok', over = {}) {
             [LIVE_NOBID]: plan({ name: '测试直播计划N', marGoal: 2, smartBidType: 7, budget: '50000000', view: 1 }),
         },
         liveRows: { [LIVE]: liveRow(), [LIVE_NOBID]: liveRow() }, flags: { ...LIVE_FLAGS },
-        tasks: {}, gate: {}, history: {}, taken: new Set(), flagged: [], write, finish: 'gone', detail: 'map', latest: 'ok', nextTask: 103,
+        tasks: {}, gate: {}, history: {}, liveRaise: {}, liveRaiseStats: {}, raiseLists: [], taken: new Set(), flagged: [], write, finish: 'gone', detail: 'map', latest: 'ok', nextTask: 103,
+        lagReads: 0, sinceWrite: null,
         bodies: [], reads: [], texts: [], names: [], latests: [], rowReads: [], liveSearches: [], optionalBodies: [], whitelistReads: 0, ...over,
     };
 }
@@ -114,6 +153,30 @@ export function boostPlatform(state) {
             return out;
         }
         if (p === WHITELIST_PATH) { state.whitelistReads += 1; return okBody(state.flags); }
+        if (p === LIST_PATH && body.Params?.AdFilter?.AssistTaskFilter?.AssistTaskScene === 1) {
+            // a live plan's 一键调速 list (boost-common.mjs readLiveRaiseTasks): the captured request, answered in the captured shape
+            state.raiseLists.push(body);
+            if (state.sinceWrite !== null) state.sinceWrite += 1;
+            if (state.liveRaiseBroken) { const out = state.liveRaiseBroken(body, state.raiseLists.length); if (out !== undefined) return out; }
+            const pid = body.Params.AdFilter.AssistTaskFilter.PrimaryAID;
+            const lagging = state.sinceWrite !== null && state.sinceWrite <= state.lagReads && state.liveRaiseBefore;
+            const rows = (lagging ? state.liveRaiseBefore : state.liveRaise[pid]) ?? [];
+            const page = body.Params.PageParams?.Page ?? 1;
+            const pageSize = body.Params.PageParams?.PageSize ?? 10;
+            const first = (page - 1) * pageSize;
+            const slice = rows.slice(first, first + pageSize);
+            const statsForPlan = state.liveRaiseStats?.[pid] ?? {};
+            const adStatsMap = Object.fromEntries(slice.filter((r) => Object.hasOwn(statsForPlan, r.id)).map((r) => [r.id, statsForPlan[r.id]]));
+            const adDimensionsMap = Object.fromEntries(slice.map((r) => [r.id, { dimensions: { assistAid: { value: r.id, valueStr: r.id } } }]));
+            return okBody({
+                adInfos: structuredClone(slice),
+                adStatsMap: structuredClone(adStatsMap),
+                adDimensionsMap,
+                moduleErrors: {},
+                sessionId: '',
+                pagination: { page, pageSize, totalPage: Math.ceil(rows.length / pageSize), totalNum: String(rows.length) },
+            });
+        }
         if (p === LIST_PATH && body.mar_goal === 2) {
             // the live view's own search by plan id (readHeatRow): the plan's row when its kind and bid type are the view's
             state.liveSearches.push(body);
@@ -184,9 +247,11 @@ export function boostPlatform(state) {
             // the platform enforces its own create flag (a plain `enforceGate: false` makes the fake ignore it, to show nothing is blocked on this side)
             const flag = state.gate[body.PrimaryAID];
             if (state.enforceGate !== false && flag && (flag.editable === false || flag.visible === false)) return { status_code: 40012, message: flag.reason || '无法再创建' };
+            let createdId = null;
             if (state.write !== 'ignored') {
                 const now = Math.floor(Date.now() / 1000);
                 const id = String(2000000000000000000n + BigInt(state.nextTask++));
+                createdId = id;
                 const live = body.MarGoal === 2 && state.liveEcho !== false;
                 state.tasks[body.PrimaryAID] = taskEntry({
                     id, name: body.Name, budget: String(body.Budget), startTime: String(now), endTime: String(now + body.Duration), ...(live ? { externalAction: body.ExternalAction } : {}),
@@ -194,14 +259,47 @@ export function boostPlatform(state) {
                 const entry = historyEntry({ StartTime: bj(now), EndTime: bj(now + body.Duration), Budget: body.Budget, ...(live ? { RaiseTarget: body.ExternalAction === 492 ? 2 : 1, ChildAdID: CHILD } : {}) });
                 if (body.MarGoal === 2 && state.liveEcho === false) delete entry.RaiseTarget;
                 state.history[body.PrimaryAID] = [entry, ...(state.history[body.PrimaryAID] ?? [])];
+                if (body.MarGoal === 2 && !state.liveRaiseSkip) {
+                    state.liveRaiseBefore = structuredClone(state.liveRaise[body.PrimaryAID] ?? []);
+                    state.sinceWrite = 0;
+                    const row = raiseRow({
+                        id, name: body.Name, budget: String(body.Budget), startTime: String(now), endTime: String(now + body.Duration),
+                        ...(live ? { externalAction: body.ExternalAction } : { externalAction: undefined }),
+                    });
+                    if (!live) delete row.externalAction;
+                    state.liveRaise[body.PrimaryAID] = [state.liveTamper ? state.liveTamper(row) : row, ...(state.liveRaise[body.PrimaryAID] ?? [])];
+                }
                 if (state.tamper) state.tasks[body.PrimaryAID] = state.tamper(state.tasks[body.PrimaryAID]);
                 if (state.historyTamper) state.history[body.PrimaryAID][0] = state.historyTamper(state.history[body.PrimaryAID][0]);
             }
             if (state.write === 'lost') throw lostConnection();
             if (state.write === 'empty') return raw({ sent: true, status: 200, text: '', contentType: 'application/json', headerNames: [] });
             if (state.write === 'failedreason') return okBody({ failedReason: { 7: { reason: '素材不可用' } } });
-            if (state.createData) return okBody(state.createData(body));
-            return okBody({});
+            if (state.createData) return okBody(state.createData(body, createdId));
+            return okBody(body.MarGoal === 2 && createdId !== null && !state.liveCreateNoId ? { id: createdId } : {});
+        }
+        if (p === UPDATE_BUDGET_PATH || p === UPDATE_SCHEDULE_PATH) {
+            const stepMode = (p === UPDATE_SCHEDULE_PATH && state.scheduleWrite !== undefined) ? state.scheduleWrite : state.write;
+            state.bodies.push(body);
+            if (stepMode === 'wall') return raw({ sent: true, status: 429, text: '{}', headerNames: [] });
+            if (stepMode === 'refuse') return { status_code: 40001, message: `操作失败 ${state.shop ?? SHOP}` };
+            if (stepMode === 'login') return { status_code: 40101, message: '登录信息已失效，请重新登录' };
+            const ad = body.AdsData?.[0];
+            const id = ad?.AdId;
+            const pid = Object.keys(state.liveRaise).find((k) => state.liveRaise[k].some((row) => row.id === id)) ?? null;
+            if (pid !== null && stepMode !== 'ignored' && stepMode !== 'resultfail') {
+                state.liveRaiseBefore = structuredClone(state.liveRaise[pid]);
+                state.sinceWrite = 0;
+                const row = state.liveRaise[pid].find((x) => x.id === id);
+                if (p === UPDATE_BUDGET_PATH) row.budget = String(ad.AdBudget);
+                else row.endTime = String(ad.Schedule.EndTime);
+            }
+            if (stepMode === 'lost') throw lostConnection();
+            if (stepMode === 'empty') return raw({ sent: true, status: 200, text: '', contentType: 'application/json', headerNames: [] });
+            const res = stepMode === 'resultfail'
+                ? { objId: id, status: 3, error: { errorMessage: '预算不可修改' } }
+                : { objId: stepMode === 'stranger' ? '2000000000000000999' : id, status: 2, extra: {} };
+            return okBody({ isAsync: false, taskId: '0', results: [res] });
         }
         if (p === OP_PATH) {
             const early = preface(body);
@@ -210,6 +308,11 @@ export function boostPlatform(state) {
             const pid = planOfTask(ids[0]);
             const finishFlag = pid === null ? null : state.tasks[pid]?.operation?.finish;
             if (state.enforceGate !== false && finishFlag && (finishFlag.editable === false || finishFlag.visible === false)) return { status_code: 40013, message: '当前任务不支持结束调控' };
+            const raised = Object.values(state.liveRaise).flat().find((row) => row.id === ids[0]) ?? null;
+            if (state.write !== 'ignored' && state.write !== 'partial' && raised !== null && state.liveFinish !== 'stay') {
+                if (state.liveFinish === 'gone') for (const k of Object.keys(state.liveRaise)) state.liveRaise[k] = state.liveRaise[k].filter((row) => row.id !== ids[0]);
+                else { raised.adDeliveryType = 51; raised.adDeliveryName = '已终止'; delete raised.assistTaskInfoMap[1].operation.finish; }
+            }
             if (state.write !== 'ignored' && state.write !== 'partial' && pid !== null) {
                 if (state.finish === 'gone') delete state.tasks[pid];
                 else if (state.finish === 'flag') state.tasks[pid].operation.finish.visible = false;

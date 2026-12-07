@@ -15,7 +15,8 @@ export const LIST_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-required';
 export const OP_PATH = '/ad/api/pmc/v1/batch_update_operation';
 export const BID_PATH = '/ad/api/promotion/v1/batch_update_bid';
 export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
-export const WRITE_PATHS = [OP_PATH, BID_PATH];
+export const UPDATE_PATH = '/ad/api/pmc/v1/uni-promotion/ad/update-uni-prom-assist-task';
+export const WRITE_PATHS = [OP_PATH, BID_PATH, UPDATE_PATH];
 export const MODULE = '7396885770868359178';
 export const DATASET = 'site_promotion_live_combine_heat';
 
@@ -113,12 +114,15 @@ export const CAPTURED_NAMES = capturedConfig().data.ModuleInfo.DataSetInfo.DataS
 const allowed = () => ({ visible: true, editable: true, reason: '' });
 /** The op block of a running task as the row's assistTaskInfoMap[2].operation may carry it (each key its own object). */
 export const runningOps = () => ({ statistics: allowed(), pause: allowed(), finish: allowed(), edit: allowed(), delete: allowed() });
+/** The op block of a task that is paused by hand: the row offers 「继续调控」 (start) in place of 「暂停调控」 (pause). */
+export const pausedOps = () => ({ statistics: allowed(), start: allowed(), finish: allowed(), edit: allowed(), delete: allowed() });
 
 /** A task row of the list (the fields the tab reads); `over` replaces fields. Budget / bid in 1/100000 yuan as strings of digits, times Unix seconds as strings. */
 export const task = (over = {}) => ({
     id: T1, name: '测试追投任务A', adDeliveryType: 0, smartBidType: 0, budget: '30000000', bid: '3000000', ecpRoi2Goal: 0, externalAction: 169, deepExternalAction: 0, deepBidType: 0,
     startTime: '1795000000', endTime: '1795086400', createTime: '1795000123', marGoal: 2,
-    operation: { editOperation: { editable: true, msg: '' } }, assistTaskInfoMap: { 2: { showStatus: 0, operation: runningOps() } }, ...over,
+    operation: { editOperation: { editable: true, msg: '' } }, assistTaskInfoMap: { 2: { showStatus: 0, operation: runningOps() } },
+    audience: { gender: '2', age: [3, 4, 5], district: 'all', locationType: 0, autoExtendEnabled: 0, qcLimitedRegion: 1, ecomGuestType: 0, audienceType: 2 }, ...over,
 });
 
 /** The four tasks of LIVE (newest first, as the tab sorts create_time desc). */
@@ -253,7 +257,9 @@ export function heatPlatform(state) {
             const rows = source
                 .filter((tk) => keeps(f.AdStatusFilterType, tk.adDeliveryType))
                 .filter((tk) => f.SmartBidType === undefined || tk.smartBidType === f.SmartBidType)
-                .filter((tk) => params.HavingFilter === undefined || (params.HavingFilter.IsZero ? cost(tk) === 0 : cost(tk) > 0));
+                .filter((tk) => params.HavingFilter === undefined || (params.HavingFilter.IsZero ? cost(tk) === 0 : cost(tk) > 0))
+                .filter((tk) => state.ignoreTaskIdFilter || f.AssistTaskFilter?.AssistTaskIDs === undefined || f.AssistTaskFilter.AssistTaskIDs.includes(tk.id))
+                .filter((tk) => state.ignoreTaskIdFilter || params.SearchFilter === undefined || tk.id === params.SearchFilter.Keyword || (typeof tk.name === 'string' && tk.name.includes(params.SearchFilter.Keyword)));
             const { Page, PageSize } = params.PageParams;
             const page = rows.slice((Page - 1) * PageSize, Page * PageSize).map((tk) => structuredClone(tk));
             if (typeof state.listMode === 'function') return state.listMode(body, page, rows);
@@ -278,7 +284,17 @@ export function heatPlatform(state) {
             if (early) return early;
             const objects = body.objects ?? body.Objects;
             const ids = objects.map((o) => o.objectID);
+            const opt = body.optType ?? body.OptType;
             state.before = structuredClone(state.tasks[LIVE]);
+            // OperationType 2 (Pause) and 1 (Enable), the hand switch of heat-switch: the status words (`pausedCode` / `resumedCode` stand in for a room that is not live), the row's adOptType
+            // when the task carries one, and the row's own icons when it carries flags. Anything else is the 结束调控 (6, Frozen) this fake always applied.
+            const flip = (off) => (tk) => {
+                tk.adDeliveryType = off ? (state.pausedCode ?? 5) : (state.resumedCode ?? 0);
+                if (Object.hasOwn(tk, 'adOptType')) tk.adOptType = off ? 1 : 0;
+                if (tk.assistTaskInfoMap?.[2]?.operation) tk.assistTaskInfoMap = { 2: { showStatus: 0, operation: off ? pausedOps() : runningOps() } };
+            };
+            if (opt === 2) return finish(ids, flip(true));
+            if (opt === 1) return finish(ids, flip(false));
             return finish(ids, (tk) => { tk.adDeliveryType = 51; tk.assistTaskInfoMap = { 2: { operation: { statistics: allowed(), delete: allowed() } } }; });
         }
         if (p === BID_PATH) {
@@ -288,6 +304,27 @@ export function heatPlatform(state) {
             state.before = structuredClone(state.tasks[LIVE]);
             const values = new Map(body.updateBidInfos.map((b) => [b.id, b.value]));
             return finish(ids, (tk) => { tk.bid = String(values.get(tk.id)); if (state.sideEffect) tk.budget = '40000000'; });
+        }
+        if (p === UPDATE_PATH) {
+            // The task modal's Edit submit (heat-edit): updates budget and duration / bid / ROI of the task named by AssistTaskID; captured success shape is status_code 0, data.noticeInfos [].
+            const early = preface(body);
+            if (early) return early;
+            state.before = structuredClone(state.tasks[LIVE]);
+            if (state.write !== 'ignored' && state.write !== 'flagfalse') {
+                const at = locate(state, body.AssistTaskID);
+                if (at !== null) {
+                    const tk = state.tasks[at.pid][at.i];
+                    tk.budget = String(body.Budget);
+                    if (body.Duration !== undefined) tk.endTime = String(Number(tk.startTime) + body.Duration);
+                    if (body.Bid !== undefined) tk.bid = String(body.Bid);
+                    if (body.EcpRoi2Goal !== undefined) tk.ecpRoi2Goal = body.EcpRoi2Goal;
+                    if (state.sideEffect) tk.name = `${tk.name}改`;
+                }
+                state.sinceWrite = 0;
+            }
+            if (state.write === 'lost') throw lostConnection();
+            if (state.write === 'empty') return raw({ sent: true, status: 200, text: '', contentType: 'application/json', headerNames: [] });
+            return okBody({ noticeInfos: [] });
         }
         return { status_code: 999, message: `unexpected ${p}` };
     };

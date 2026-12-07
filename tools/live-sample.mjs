@@ -61,6 +61,9 @@ export const HELD = {
     'qianchuan report-download-fetch': 'writes a local file the operator names and needs a finished export task of the operator\'s own: it is exercised by the written acceptance of the export chain, not by the sampler',
     'qianchuan report-file-parse': 'a local command: it reads a file on disk and sends nothing, so there is no platform to sample',
     'qianchuan heat-tasks': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
+    'qianchuan search-boost-tasks': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
+    'qianchuan plan-live-videos': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
+    'qianchuan product-videos': 'requires a product and the 抖音号 uid the operator chose (the product of a 商品乘方 plan): neither can be taken from an earlier result',
 };
 
 /** Why every write command is held back: found by its --execute option, so a newly registered write command needs no entry here. */

@@ -376,8 +376,8 @@ test('the write changes something it was not asked to (the ROI goal): CHANGED_WI
     assert.match(item(r).detail, /ecpRoi2Goal: 2.5 -> 3.5/);
 });
 
-test('a switch that reads a code other than 0 (on) or 1 (off) — the page\'s Unknown -1, Frozen 2, QuotaDisable 3, UniPromDisable 4, SystemDisable 5, or a code nobody knows — is BLOCKED: shown in a preview, FAILED and never sent in a run, in either direction, with no way back offered', async () => {
-    for (const code of [-1, 2, 3, 4, 5, 7]) {
+test('a switch that reads a code other than 0 (on), 1 (off) or 4 (系统暂停) — the page\'s Unknown -1, Frozen 2, QuotaDisable 3, SystemDisable 5, or a code nobody knows — is BLOCKED: shown in a preview, FAILED and never sent in a run, in either direction, with no way back offered', async () => {
+    for (const code of [-1, 2, 3, 5, 7]) {
         for (const to of ['on', 'off']) {
             const state = fresh('ok', { [A]: plan({ adOptType: code, editable: false, lockMessage: '计划审核中，暂不可操作' }), [B]: plan() });
             const preview = await go(['--id', A, '--to', to], state);
@@ -403,6 +403,140 @@ test('a switch that reads a code other than 0 (on) or 1 (off) — the page\'s Un
             assert.equal(state.plans[A].adOptType, code, 'the plan is untouched');
         }
     }
+});
+
+test('系统暂停 (adOptType 4): --to on previews and executes with optType 1, explicitly marks previous state as 系统暂停, verifies read-back, and keeps restore empty for it', async () => {
+    const SYS_PAUSED = { adOptType: 4, adDeliveryType: 52, adDeliveryName: '系统暂停' };
+    const preview = await go(['--id', A, '--to', 'on'], fresh('ok', { [A]: plan(SYS_PAUSED), [B]: plan() }));
+    assert.equal(preview.code, 0, preview.err);
+    const pj = preview.json();
+    assert.deepEqual([pj.executed, pj.overall, pj.platformWrites], [false, 'PREVIEW_ONLY', 0]);
+    assert.deepEqual([item(preview).outcome, item(preview).blocked, item(preview).currentValue, item(preview).desiredValue], ['PREVIEW', false, '(系统暂停: adOptType 4)', 'on']);
+    assert.match(item(preview).detail, /原状态为「系统暂停」\(adOptType 4\)，开启将恢复投放（optType 1）/);
+    assert.match(item(preview).detail, /a run asks the platform's pre-check/);
+    assert.deepEqual(pj.request.body, { objects: [{ objectID: A, type: 1 }], optType: 1 });
+    assert.equal(pj.state[0].switch, '(系统暂停: adOptType 4)');
+    assert.equal(pj.state[0].adOptType, 4);
+    assert.equal(pj.state[0].delivery, '系统暂停');
+    assert.match(pj.notes.join(' '), new RegExp(`计划 ${A} 原状态为「系统暂停」\\(adOptType 4\\)`));
+    assert.equal(writes(preview).length, 0);
+
+    // Execute: identity -> read -> pre-check -> ONE signed POST (optType 1) -> read-back on
+    const state = fresh('ok', { [A]: plan(SYS_PAUSED), [B]: plan(OFF) });
+    const exec = await go(['--id', A, '--to', 'on', '--execute', '--expect-shop-id', SHOP, '--expect-aavid', AAVID], state);
+    assert.equal(exec.code, 0, exec.err);
+    assert.deepEqual(exec.seen, [
+        'GET /ad/api/v1/account/user/info', `GET ${DETAIL_PATH}`, `POST ${PRECHECK_PATH}`, `POST ${OP_PATH}`, `GET ${DETAIL_PATH}`,
+    ]);
+    assert.equal(writes(exec).length, 1);
+    assert.equal(writes(exec)[0].body, JSON.stringify({ objects: [{ objectID: A, type: 1 }], optType: 1 }));
+    assertSignedPost(writes(exec)[0]);
+    const ej = exec.json();
+    assert.equal(ej.overall, 'VERIFIED');
+    assert.equal(ej.platformWrites, 1);
+    assert.deepEqual([item(exec).outcome, item(exec).currentValue, item(exec).desiredValue, item(exec).observedValue], ['VERIFIED_SUCCESS', '(系统暂停: adOptType 4)', 'on', 'on']);
+    assert.equal(item(exec).restore, null, 'cannot restore back to 系统暂停 (adOptType 4)');
+    assert.deepEqual(ej.restore, []);
+    assert.match(item(exec).detail, /adDeliveryType: 52 -> 45; adDeliveryName: 系统暂停 -> 投放中/);
+    assert.match(ej.notes.join(' '), new RegExp(`计划 ${A} 原状态为「系统暂停」\\(adOptType 4\\).*restore 不含该计划`));
+    assert.equal(state.plans[A].adOptType, 0);
+    noSecrets(exec);
+
+    // Mixed batch: B is manual off, A is 系统暂停 — both start together, restore contains ONLY B (manual off), notes names ONLY A
+    const mixed = fresh('ok', { [A]: plan(SYS_PAUSED), [B]: plan({ ...OFF, name: '测试计划B', budget: '5500000' }) });
+    const both = await go(['--id', `${A},${B}`, '--to', 'on', '--execute'], mixed);
+    assert.equal(both.code, 0, both.err);
+    assert.equal(item(both, A).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(item(both, A).currentValue, '(系统暂停: adOptType 4)');
+    assert.equal(item(both, A).restore, null);
+    assert.equal(item(both, B).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(item(both, B).currentValue, 'off');
+    assert.deepEqual(both.json().restore, [{ targetId: B, to: 'off', from: 'on' }]);
+    assert.match(both.json().notes.join(' '), new RegExp(`计划 ${A} 原状态为「系统暂停」`));
+    assert.doesNotMatch(both.json().notes.join(' '), new RegExp(B));
+});
+
+test('系统暂停 (adOptType 4): --from system-paused compare-and-set, --to off is BLOCKED, and lock/deleted/invalid-material/pre-check/ignored/76/77/79 guards all still hold', async () => {
+    const SYS_PAUSED = { adOptType: 4, adDeliveryType: 52, adDeliveryName: '系统暂停' };
+    // --from system-paused matches adOptType 4 and catches drift before write
+    const okCas = await go(['--id', A, '--to', 'on', '--from', 'system-paused', '--execute'], fresh('ok', { [A]: plan(SYS_PAUSED) }));
+    assert.equal(okCas.code, 0, okCas.err);
+    assert.equal(item(okCas).outcome, 'VERIFIED_SUCCESS');
+    const wrongFrom = await go(['--id', A, '--to', 'on', '--from', 'off', '--execute'], fresh('ok', { [A]: plan(SYS_PAUSED) }));
+    assert.equal(wrongFrom.code, 1);
+    assert.equal(item(wrongFrom).outcome, 'STATE_CONFLICT');
+    assert.match(item(wrongFrom).detail, /approved baseline was off, but this target currently reads \(系统暂停: adOptType 4\)/);
+    assert.deepEqual(writes(wrongFrom), []);
+    const drifted = fresh('ok', { [A]: plan(SYS_PAUSED) });
+    let reads = 0;
+    drifted.readBroken = (id) => { reads += 1; return detailOf(id, plan(reads >= 2 ? ON : SYS_PAUSED)); };
+    const driftRes = await go(['--id', A, '--to', 'on', '--from', 'system-paused', '--execute'], drifted);
+    assert.equal(driftRes.code, 1);
+    assert.equal(item(driftRes).outcome, 'STATE_CONFLICT');
+    assert.match(item(driftRes).detail, /state changed after approval \(approved \(系统暂停: adOptType 4\), now on\)/);
+    assert.deepEqual(writes(driftRes), []);
+    // --agreement with from: 'system-paused' works
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-sys-paused-'));
+    const agreeFile = path.join(dir, 'resume.json');
+    fs.writeFileSync(agreeFile, JSON.stringify({ targets: [{ id: A, to: 'on', from: 'system-paused' }] }));
+    const agreed = await go(['--agreement', agreeFile, '--execute'], fresh('ok', { [A]: plan(SYS_PAUSED) }));
+    assert.equal(agreed.code, 0, agreed.err);
+    assert.equal(item(agreed).outcome, 'VERIFIED_SUCCESS');
+
+    // --to off on 系统暂停 (adOptType 4): BLOCKED in preview and FAILED/notSent in execute, never sends optType 2
+    for (const extra of [[], ['--execute']]) {
+        const state = fresh('ok', { [A]: plan(SYS_PAUSED) });
+        const off = await go(['--id', A, '--to', 'off', ...extra], state);
+        assert.equal(off.code, extra.length ? 1 : 0, extra.join(' '));
+        assert.equal(item(off).currentValue, '(系统暂停: adOptType 4)');
+        assert.equal(item(off).outcome, extra.length ? 'FAILED' : 'PREVIEW');
+        assert.equal(item(off).blocked, true);
+        if (extra.length) assert.equal(item(off).notSent, true);
+        else assert.equal(off.json().request, undefined);
+        assert.match(item(off).detail, /adOptType 4 \(系统暂停 \/ UniPromDisable.*--to off.*--to on/);
+        assert.deepEqual(writes(off), []);
+        assert.equal(state.plans[A].adOptType, 4);
+    }
+
+    // Platform lock, deleted, invalid material (live), pre-check refusal still block adOptType 4 --to on
+    const locked = await go(['--id', A, '--to', 'on', '--execute'], fresh('ok', { [A]: plan({ ...SYS_PAUSED, editable: false, lockMessage: '系统锁定' }) }));
+    assert.equal(locked.code, 1);
+    assert.equal(item(locked).outcome, 'FAILED');
+    assert.equal(item(locked).notSent, true);
+    assert.match(item(locked).detail, /系统锁定/);
+    assert.deepEqual(writes(locked), []);
+
+    const deleted = await go(['--id', A, '--to', 'on', '--execute'], fresh('ok', { [A]: plan({ adOptType: 4, adDeliveryType: 4, adDeliveryName: '已删除' }) }));
+    assert.equal(deleted.code, 1);
+    assert.equal(item(deleted).outcome, 'FAILED');
+    assert.match(item(deleted).detail, /reads as deleted/);
+    assert.deepEqual(writes(deleted), []);
+
+    const invalidLive = await go(['--id', A, '--to', 'on', '--execute'], fresh('ok', { [A]: plan({ ...SYS_PAUSED, marGoal: 2, hasInvalidMaterial: true }) }));
+    assert.equal(invalidLive.code, 1);
+    assert.equal(item(invalidLive).outcome, 'FAILED');
+    assert.match(item(invalidLive).detail, /invalid materials/);
+    assert.deepEqual(writes(invalidLive), []);
+
+    const preRefused = await go(['--id', A, '--to', 'on', '--execute'], fresh('ok', { [A]: plan(SYS_PAUSED) }, { precheck: { [A]: { availableType: 2, optUnavailableReason: '商品已下架' } } }));
+    assert.equal(preRefused.code, 1);
+    assert.equal(item(preRefused).outcome, 'STATE_CONFLICT');
+    assert.match(item(preRefused).detail, /商品已下架/);
+    assert.deepEqual(writes(preRefused), []);
+
+    // Platform accepts but read-back still shows adOptType 4: ACCEPTED_UNVERIFIED, sent once (no retry)
+    const ignored = await go(['--id', A, '--to', 'on', '--execute'], fresh('ignored', { [A]: plan(SYS_PAUSED) }));
+    assert.equal(ignored.code, 1);
+    assert.equal(item(ignored).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.equal(item(ignored).observedValue, '(系统暂停: adOptType 4)');
+    assert.equal(writes(ignored).length, 1);
+
+    // Exit codes 76 / 77 / 79 preserved
+    assert.equal((await go(['--id', A, '--to', 'on', '--execute'], fresh('wall', { [A]: plan(SYS_PAUSED) }))).code, 76);
+    assert.equal((await go(['--id', A, '--to', 'on', '--execute'], fresh('login', { [A]: plan(SYS_PAUSED) }))).code, 77);
+    const badId = await go(['--id', A, '--to', 'on', '--execute', '--expect-shop-id', SHOP], fresh('ok', { [A]: plan(SYS_PAUSED) }, { shop: OTHER_SHOP }));
+    assert.equal(badId.code, 79);
+    assert.deepEqual(writes(badId), []);
 });
 
 test('a blocked plan does not hold the others back: the plan that reads on or off is written alone (with the ROW shape), the blocked one is FAILED and is not in the request — PARTIAL, exit 1', async () => {
@@ -834,9 +968,9 @@ test('usage errors come before anything is made or sent: no transport, no reques
         [[], '--id is required'], [['--id', A], '--to is required'], [['--to', 'off'], '--id is required'],
         [['--id', 'abc', '--to', 'off'], 'not an id'], [['--id', `${A},${A}`, '--to', 'off'], 'the same id twice'],
         [['--id', Array.from({ length: 11 }, (_, i) => String(3000000000000000001n + BigInt(i))).join(','), '--to', 'off'], 'at most 10'],
-        [['--id', A, '--to', 'paused'], '--to must be on or off'], [['--id', A, '--to', ''], '--to must be on or off'],
+        [['--id', A, '--to', 'paused'], '--to must be on or off'], [['--id', A, '--to', 'system-paused'], '--to must be on or off'], [['--id', A, '--to', ''], '--to must be on or off'],
         [['--id', A, '--to', 'constructor'], '--to must be on or off'], [['--id', A, '--to', '__proto__'], '--to must be on or off'], [['--id', A, '--to', 'toString'], '--to must be on or off'],
-        [['--id', A, '--to', 'off', '--from', 'running'], '--from must be on or off'], [['--id', A, '--to', 'off', '--from', 'hasOwnProperty'], '--from must be on or off'],
+        [['--id', A, '--to', 'off', '--from', 'running'], '--from must be on, off or system-paused'], [['--id', A, '--to', 'off', '--from', 'hasOwnProperty'], '--from must be on, off or system-paused'],
         [['--id', 'constructor', '--to', 'off'], 'not an id'],
         [['--id', A, '--to', 'off', '--aavid', 'abc'], '--aavid must be digits'],
         [['--id', A, '--to', 'off', '--transport', 'http'], '--transport http is not available for this write command'],
@@ -845,7 +979,7 @@ test('usage errors come before anything is made or sent: no transport, no reques
         [['--id', A, '--to', 'off', '--bogus'], 'unknown option'],
         [['--id', A, '--to', 'off', '--out', '/nonexistent-dy-dir/result.json'], '--out /nonexistent-dy-dir/result.json: its directory does not exist'],
         [['--agreement', mixed], 'one run writes one direction'], [['--agreement', badTo], '"to" must be "on" or "off"'],
-        [['--agreement', badFrom], '"from" must be "on" or "off"'], [['--agreement', numeric], '"to" must be "on" or "off"'],
+        [['--agreement', badFrom], '"from" must be "on", "off" or "system-paused"'], [['--agreement', numeric], '"to" must be "on" or "off"'],
         [['--agreement', tooMany], 'at most 10'], [['--agreement', '/nonexistent/agreement.json'], 'cannot read --agreement'],
         [['--agreement', mixed, '--id', A], 'not both'], [['--agreement', mixed, '--to', 'off'], 'not both'], [['--agreement', mixed, '--from', 'on'], 'not both'],
     ];

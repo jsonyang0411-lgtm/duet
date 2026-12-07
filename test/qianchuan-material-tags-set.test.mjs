@@ -1439,3 +1439,554 @@ test('a restore entry is offered only for a baseline that was READ or that the c
     // the help says it where it says what a row without a tags key does
     assert.match(tagsSet.help.replace(/\s+/g, ' '), /a write to it has NO restore entry \(restoreNote names it\) unless --from approved a baseline: an entry that says "no tags" would clear tags nobody read/);
 });
+
+// =====================================================================================================================
+// 计划内达人主页视频打标签（--plan 模式）与严格写后读回校验测试（全部 ID、标题、标签名均为编造数据）
+
+const PLAN_DETAIL_PATH = '/ad/api/creation/v1/ad/ad-detail-plus';
+const PLAN_LIST_PATH = tagsSet.PLAN_MATERIAL_LIST_PATH;
+const LIVE_PLAN_ID = '7000000000000000001';
+const PROD_PLAN_ID = '7000000000000000002';
+const AWEME_UID = '9000000000000000001';
+const PM = (n) => String(7100000000000000100n + BigInt(n));
+const PV = (n) => `v0300fg10000tplan${n}abcdefghijklm`;
+const PITEM = (n) => String(7200000000000000100n + BigInt(n));
+const planWritesOf = (r) => r.factory.sent.filter((s) => s.path === PATHS.update.video);
+
+/** 构造一条编造的计划内达人主页视频行状态（用于模拟 POST material/list-required）。 */
+function planVideoFixture(n, over = {}) {
+    return {
+        materialId: PM(n),
+        videoId: PV(n),
+        awemeItemId: PITEM(n),
+        title: `测试达人主页视频${n}`,
+        tags: [],
+        hasTagsDim: true,
+        ...over,
+    };
+}
+
+/** 将内部视频状态序列化为真实抓取形态的 SophonX dimensions 行。 */
+function toPlanListRow(v) {
+    const playObj = {
+        ...(v.videoId === null ? {} : { VideoId: v.videoId }),
+        AwemeItemId: Number(v.awemeItemId),
+        Title: v.title,
+        VideoDuration: 15.5,
+        CreateTime: '2026-12-01 12:00:00',
+    };
+    const playStr = JSON.stringify(playObj).replace(/"AwemeItemId":\d+/, `"AwemeItemId":${v.awemeItemId}`);
+    const dimensions = {
+        materialId: { value: v.materialId, valueStr: v.materialId },
+        roi2MaterialStatus: { value: '1', valueStr: '投放中' },
+        roi2MaterialVideoType: { value: '2', valueStr: '自选投放视频' },
+        roi2MaterialVideoName: { value: v.title, valueStr: v.title },
+        roi2MaterialVideoPlayInfo: { value: playStr, valueStr: '' },
+        roi2MaterialShowStatus: { value: '1', valueStr: '正常' },
+        roi2MaterialShowStatusReason: { value: 'null', valueStr: '' },
+        roi2MaterialUploadTime: { value: '2026-12-01 12:00:00', valueStr: '2026-12-01 12:00:00' },
+        ...(v.hasTagsDim ? {
+            materialTagList: v.rawTagDim !== undefined
+                ? v.rawTagDim
+                : { value: JSON.stringify(v.tags), valueStr: v.tags.length ? v.tags.join('、') : '[]' },
+        } : {}),
+    };
+    return { dimensions, metrics: { statCostForRoi2: { value: 0, valueStr: '0.00' } } };
+}
+
+/** 构造模拟的 ad-detail-plus 计划详情响应（编造字段）。 */
+function planDetailAnswer({
+    id = LIVE_PLAN_ID,
+    marGoal = 2,
+    smartBidType = 0,
+    awemeId = AWEME_UID,
+    adDeliveryType = 1,
+    adlabScene = 0,
+    name = '测试全域计划',
+} = {}) {
+    return {
+        status_code: 0,
+        message: 'success',
+        data: {
+            adDetailInfo: {
+                id,
+                name,
+                adOptType: 0,
+                marGoal,
+                smartBidType,
+                adDeliveryType,
+                adDeliveryName: adDeliveryType === 4 ? '已删除' : '投放中',
+                adlabScene,
+                overallRoiCostItems: [],
+            },
+            boundUser: awemeId === null ? [] : [{ id: awemeId, name: '测试达人账号' }],
+        },
+    };
+}
+
+/**
+ * 构造计划模式测试状态：素材库 videos 置空（证明不依赖素材库），所有计划视频仅存在于
+ * `ad-detail-plus` + `POST /ad/api/pmc/v1/uni-promotion/material/list-required`。
+ * `planWriteMode` 支持：'ok' | 'ignored' | 'lag' | 'partial-ignored' | 'wrong-tags' | 'sideeffect-name' | 'refuse' | 'lost' | 'wall' | 'login'。
+ */
+function freshPlanState({
+    plan = {},
+    planVideos = [planVideoFixture(1, { tags: [] }), planVideoFixture(2, { tags: [T(1)] })],
+    tags = LIB,
+    planWriteMode = 'ok',
+    planListOverride = null,
+    shop = undefined,
+} = {}) {
+    const planInfo = { id: LIVE_PLAN_ID, marGoal: 2, smartBidType: 0, awemeId: AWEME_UID, ...plan };
+    const state = freshState({ videos: [], images: [], atlases: [], tags, shop });
+    state.planVideos = planVideos;
+    state.planListCalls = [];
+    state.planDetailCalls = [];
+    let pendingApply = null;
+    let lagReads = 0;
+    const tick = () => {
+        if (!pendingApply) return;
+        if (lagReads > 0) lagReads -= 1;
+        else { pendingApply(); pendingApply = null; }
+    };
+    state.custom = ({ path: p, method, url, body }) => {
+        if (p === PLAN_DETAIL_PATH) {
+            state.planDetailCalls.push({ method, query: Object.fromEntries(url.searchParams) });
+            return planDetailAnswer({ ...planInfo, id: url.searchParams.get('adid') });
+        }
+        if (p === PLAN_LIST_PATH) {
+            tick();
+            const callIndex = state.planListCalls.length + 1;
+            state.planListCalls.push({ method, query: Object.fromEntries(url.searchParams), body });
+            if (planListOverride) {
+                const custom = planListOverride({ callIndex, url, body, planVideos: state.planVideos });
+                if (custom !== undefined) return custom;
+            }
+            const limit = body?.PageParams?.Limit ?? 50;
+            const offset = body?.PageParams?.Offset ?? 0;
+            const slice = state.planVideos.slice(offset, offset + limit).map(toPlanListRow);
+            return {
+                status_code: 0,
+                message: 'success',
+                data: { statsData: { rows: slice, totals: {}, totalCount: state.planVideos.length } },
+            };
+        }
+        if (p === PATHS.update.video) {
+            state.bodies.push({ kind: 'update', type: 'video', body });
+            state.writes.push(p);
+            if (planWriteMode === 'wall') return raw({ sent: true, status: 429, text: '{}', headerNames: [] });
+            if (planWriteMode === 'login') return { status_code: 40101, message: '登录信息已失效，请重新登录' };
+            if (planWriteMode === 'refuse') return { status_code: 40001, message: `操作失败 ${state.shop ?? SHOP}` };
+            const apply = () => {
+                for (const el of body.video_update_list) {
+                    const row = state.planVideos.find((v) => v.materialId === el.material_id && v.videoId === el.video_id);
+                    if (!row) continue;
+                    if (planWriteMode === 'ignored') continue;
+                    if (planWriteMode === 'partial-ignored' && el.material_id === PM(2)) continue;
+                    if (planWriteMode === 'wrong-tags') {
+                        row.tags = [T(5)];
+                        continue;
+                    }
+                    row.tags = [...el.tags];
+                    if (planWriteMode === 'sideeffect-name') row.title = `${row.title}（被动过）`;
+                }
+            };
+            if (planWriteMode === 'lag') {
+                pendingApply = apply;
+                lagReads = 1;
+            } else {
+                apply();
+            }
+            if (planWriteMode === 'lost') throw lostConnection();
+            return { status_code: 0, message: 'success', data: {} };
+        }
+        return undefined;
+    };
+    return state;
+}
+
+test('plan mode specOf: supports --plan with --id / --material-id / --video-id / --agreement, and explicitly rejects missing --plan or invalid combinations (exit 2)', () => {
+    // 缺 --type 时，有 --plan 自动默认 video
+    assert.deepEqual(
+        tagsSet.specOf({ plan: LIVE_PLAN_ID, id: PM(1), add: 'a' }),
+        { type: 'video', planId: LIVE_PLAN_ID, ids: [PM(1)], mode: 'add', add: ['a'], remove: [], set: [], from: null },
+    );
+    assert.deepEqual(
+        tagsSet.specOf({ plan: LIVE_PLAN_ID, type: 'video', 'material-id': PM(1), 'video-id': PV(1), set: 'a,b' }),
+        { type: 'video', planId: LIVE_PLAN_ID, ids: [PM(1)], videoId: PV(1), mode: 'set', add: [], remove: [], set: ['a', 'b'], from: null },
+    );
+    assert.deepEqual(
+        tagsSet.specOf({ plan: LIVE_PLAN_ID, 'video-id': PV(1), clear: true }),
+        { type: 'video', planId: LIVE_PLAN_ID, ids: [], videoId: PV(1), mode: 'clear', add: [], remove: [], set: [], from: null },
+    );
+    // 缺少 --plan 时显式拒绝 --video-id / --material-id（无法定位写后读回源）
+    for (const [opts, expected] of [
+        [{ 'video-id': PV(1), add: 'a' }, '--video-id requires --plan <planId>'],
+        [{ 'material-id': PM(1), add: 'a' }, '--material-id requires --plan <planId>'],
+        [{ 'video-id': PV(1), 'material-id': PM(1), add: 'a' }, '--video-id requires --plan <planId>'],
+        [{ type: 'video', 'video-id': PV(1), 'material-id': PM(1), add: 'a' }, '--video-id requires --plan <planId>'],
+        [{ plan: '', id: PM(1), add: 'a' }, '--plan needs a plan id'],
+        [{ plan: 'abc', id: PM(1), add: 'a' }, '--plan: "abc" is not an id'],
+        [{ plan: '007', id: PM(1), add: 'a' }, 'no leading zeros'],
+        [{ plan: `${LIVE_PLAN_ID},${PROD_PLAN_ID}`, id: PM(1), add: 'a' }, 'at most 1'],
+        [{ plan: LIVE_PLAN_ID, type: 'image', id: PM(1), add: 'a' }, '--plan is only supported for video materials'],
+        [{ plan: LIVE_PLAN_ID, type: 'atlas', id: PM(1), add: 'a' }, '--plan is only supported for video materials'],
+        [{ plan: LIVE_PLAN_ID, id: PM(1), 'material-id': PM(1), add: 'a' }, 'give --id or --material-id, not both'],
+        [{ plan: LIVE_PLAN_ID, add: 'a' }, '--id / --material-id or --video-id is required'],
+        [{ plan: LIVE_PLAN_ID, 'material-id': '', add: 'a' }, '--material-id needs at least one material id'],
+        [{ plan: LIVE_PLAN_ID, 'video-id': '', add: 'a' }, '--video-id must be a single video id'],
+        [{ plan: LIVE_PLAN_ID, 'video-id': 'v1', add: 'a' }, '--video-id must be a single video id'],
+        [{ plan: LIVE_PLAN_ID, 'video-id': `${PV(1)},${PV(2)}`, add: 'a' }, '--video-id must be a single video id'],
+        [{ plan: LIVE_PLAN_ID, 'video-id': 'bad video id', add: 'a' }, '--video-id must be a single video id'],
+        [{ plan: LIVE_PLAN_ID, id: `${PM(1)},${PM(2)}`, 'video-id': PV(1), add: 'a' }, '--video-id can only be used with a single material'],
+    ]) {
+        assert.throws(() => tagsSet.specOf(opts), (e) => e.exitCode === 2 && e.message.includes(expected), `${JSON.stringify(opts)} → ${expected}`);
+    }
+    // 即使带 --plan，--type audio 依然首先走 audioTypeRefusal
+    assert.throws(() => tagsSet.specOf({ plan: LIVE_PLAN_ID, type: 'audio', id: PM(1), add: 'a' }), (e) => e.exitCode === 2 && /audio|音频/.test(e.message));
+});
+
+test('plan mode missing --plan exits 2 before making any transport (fail-closed when read-back source is absent)', async () => {
+    const state = freshPlanState();
+    const r = await go(['--video-id', PV(1), '--material-id', PM(1), '--add', T(1), '--execute'], state, { expectMade: 0 });
+    assert.equal(r.code, 2);
+    assert.match(r.err, /--video-id requires --plan <planId>/);
+    assert.deepEqual(r.factory.sent, []);
+});
+
+test('plan mode preview (推直播间达人主页视频，不在素材库): reads plan detail + list-required + tag library, writes nothing, previews video_id + material_id payload', async () => {
+    const state = freshPlanState();
+    const r = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2)], state);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.seen, [`GET ${PLAN_DETAIL_PATH}`, `POST ${PLAN_LIST_PATH}`, `GET ${PATHS.tags}`]);
+    assert.deepEqual(planWritesOf(r), []);
+    // 校验 list-required 请求体精确对齐推直播间抓包
+    assert.equal(state.planListCalls.length, 1);
+    const listCall = state.planListCalls[0];
+    assert.equal(listCall.query.reqFrom, 'uni-prom-creative-tab-list');
+    assert.equal(listCall.body.DataSetKey, 'site_promotion_post_data_video');
+    assert.equal(listCall.body.reqFrom, 'uni-prom-creative-tab-list');
+    assert.deepEqual(listCall.body.Filters.Conditions, [
+        { Field: 'query_type', Operator: 7, Values: ['all'] },
+        { Field: 'roi2_material_type_v3', Operator: 7, Values: ['1001'] },
+        { Field: 'marketing_goal', Operator: 7, Values: ['2'] },
+        { Field: 'aggregate_smart_bid_type', Operator: 7, Values: ['0'] },
+        { Field: 'roi2_material_status', Operator: 7, Values: ['1'] },
+        { Field: 'anchor_id', Operator: 7, Values: [AWEME_UID] },
+        { Field: 'roi2_material_video_type', Operator: 7, Values: ['11'] },
+    ]);
+    assert.ok(listCall.body.Dimensions.includes('material_tag_list'));
+    assert.ok(listCall.body.Dimensions.includes('roi2_material_video_play_info'));
+    const res = r.json();
+    assert.equal(res.executed, false);
+    assert.equal(res.overall, 'PREVIEW_ONLY');
+    assert.equal(res.platformWrites, 0);
+    assert.equal(res.plan.id, LIVE_PLAN_ID);
+    assert.equal(res.plan.marGoal, 2);
+    assert.deepEqual(res.materials, [{
+        id: PM(1), videoId: PV(1), name: '测试达人主页视频1', nameField: 'roi2MaterialVideoName',
+        tagsKey: 'present', tagsBefore: [], tagsAfter: [T(2)],
+    }]);
+    assert.deepEqual(res.request, {
+        method: 'POST',
+        path: PATHS.update.video,
+        query: { aavid: '<digits>', gfversion: GFVERSION },
+        body: {
+            video_update_list: [{ video_id: PV(1), material_id: PM(1), tags: [T(2)], skip_empty_tags: false }],
+            aavid: '<digits>',
+        },
+    });
+    noSecrets(r);
+});
+
+test('plan mode REQUEST FIDELITY & verified read-back success (推直播间): sends exact { video_id, material_id, tags, skip_empty_tags } + aavid, reads back via list-required, supports --material-id / --video-id / lag / --agreement restore', async () => {
+    // 1. 直接用 --plan --id 执行并立即读回成功
+    const state = freshPlanState();
+    const r = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute', '--expect-shop-id', SHOP, '--expect-aavid', AAVID], state);
+    assert.equal(r.code, 0, r.err);
+    const [w, ...more] = planWritesOf(r);
+    assert.equal(more.length, 0, '只发一次写请求，绝不重试');
+    assert.equal(w.method, 'POST');
+    assert.equal(w.path, '/ad/api/tool/v1/material/update-video-info');
+    assert.deepEqual(w.query, { aavid: AAVID, gfversion: GFVERSION });
+    assertSigned(assert, w);
+    // 精确校验请求体键名、键序和类型（video_id + material_id + tags + skip_empty_tags，外层末尾 aavid）
+    assert.equal(w.body, JSON.stringify({
+        video_update_list: [{ video_id: PV(1), material_id: PM(1), tags: [T(2)], skip_empty_tags: false }],
+        aavid: AAVID,
+    }));
+    const parsedBody = JSON.parse(w.body);
+    assert.deepEqual(Object.keys(parsedBody), ['video_update_list', 'aavid']);
+    assert.deepEqual(Object.keys(parsedBody.video_update_list[0]), ['video_id', 'material_id', 'tags', 'skip_empty_tags']);
+    assert.equal(typeof parsedBody.video_update_list[0].material_id, 'string');
+    const res = r.json();
+    assert.equal(res.overall, 'VERIFIED');
+    assert.equal(res.platformWrites, 1);
+    assert.equal(item(r, PM(1)).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(item(r, PM(1)).observedValue, T(2));
+    assert.deepEqual(res.restore, [{ targetId: PM(1), to: '', from: T(2) }]);
+    assert.deepEqual(state.planVideos[0].tags, [T(2)]);
+    assert.deepEqual(r.waits, []);
+    noSecrets(r);
+
+    // 2. 用上一步的 restore 构造 --agreement 配合 --plan 回滚清空标签
+    const agFile = path.join(fs.mkdtempSync(path.join(TMP, 'plan-agreement-')), 'restore.json');
+    fs.writeFileSync(agFile, JSON.stringify({ targets: res.restore.map((x) => ({ id: x.targetId, to: x.to, from: x.from })) }));
+    const undo = await go(['--plan', LIVE_PLAN_ID, '--agreement', agFile, '--execute'], state);
+    assert.equal(undo.code, 0, undo.err);
+    assert.equal(item(undo, PM(1)).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(state.planVideos[0].tags, []);
+
+    // 3. 仅用 --plan --video-id 反查定位并写入（自动解析出 material_id 并随请求体提交）
+    const byVidState = freshPlanState();
+    const byVid = await go(['--plan', LIVE_PLAN_ID, '--video-id', PV(2), '--add', T(3), '--execute'], byVidState);
+    assert.equal(byVid.code, 0, byVid.err);
+    assert.equal(item(byVid, PM(2)).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(JSON.parse(planWritesOf(byVid)[0].body).video_update_list, [
+        { video_id: PV(2), material_id: PM(2), tags: [T(1), T(3)], skip_empty_tags: false },
+    ]);
+
+    // 4. 用 --plan --material-id --video-id 同时交叉校验并允许读回滞后 1 轮后匹配成功
+    const lagState = freshPlanState({ planWriteMode: 'lag' });
+    const lag = await go(['--plan', LIVE_PLAN_ID, '--material-id', PM(1), '--video-id', PV(1), '--add', T(4), '--execute'], lagState);
+    assert.equal(lag.code, 0, lag.err);
+    assert.equal(item(lag, PM(1)).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(lag.waits, [2500]);
+    assert.equal(lag.json().readBack.reads, 2);
+    assert.equal(planWritesOf(lag).length, 1);
+});
+
+test('plan mode (推商品 marGoal 1): uses product dataset + ad_id filter in list-required, sends video_id + material_id, verifies read-back', async () => {
+    const state = freshPlanState({ plan: { id: PROD_PLAN_ID, marGoal: 1, awemeId: null, smartBidType: 0 } });
+    const r = await go(['--plan', PROD_PLAN_ID, '--id', PM(1), '--add', T(1), '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r, PM(1)).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(r.json().plan.marGoal, 1);
+    assert.equal(state.planListCalls[0].body.DataSetKey, 'overall_roi_promotion_matrial_tab_video_product');
+    assert.deepEqual(state.planListCalls[0].body.Filters.Conditions, [
+        { Field: 'query_type', Operator: 7, Values: ['all'] },
+        { Field: 'roi2_material_type_v3', Operator: 7, Values: ['1001'] },
+        { Field: 'marketing_goal', Operator: 7, Values: ['1'] },
+        { Field: 'roi2_material_status', Operator: 7, Values: ['1'] },
+        { Field: 'ad_id', Operator: 7, Values: [PROD_PLAN_ID] },
+        { Field: 'roi2_material_video_type', Operator: 7, Values: ['11'] },
+    ]);
+    assert.deepEqual(JSON.parse(planWritesOf(r)[0].body).video_update_list, [
+        { video_id: PV(1), material_id: PM(1), tags: [T(1)], skip_empty_tags: false },
+    ]);
+});
+
+test('STRICT PLAN READ-BACK: when update-video-info returns status_code 0 (no error) but read-back shows tags were NOT saved (empty / old / mismatched), MUST report FAILED — NEVER VERIFIED_SUCCESS, exit 1, clear restore, never retry', async () => {
+    // 场景 A：刚加进计划的无标签视频（materialTagList: "[]"），平台返回 status_code 0 但静默未存上
+    const emptyIgnored = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ planWriteMode: 'ignored' }));
+    assert.equal(emptyIgnored.code, 1);
+    assert.equal(planWritesOf(emptyIgnored).length, 1, '绝不重试写请求');
+    const itEmpty = item(emptyIgnored, PM(1));
+    assert.equal(itEmpty.outcome, 'FAILED', '写成功但读回仍是空，必须如实判 FAILED，绝不能判 VERIFIED_SUCCESS 或含糊放过');
+    assert.equal(itEmpty.observedValue, '');
+    assert.equal(itEmpty.desiredValue, T(2));
+    assert.equal(itEmpty.restore, null, '未落库不提供错误回滚条目');
+    assert.match(itEmpty.detail, /write request returned no error, but strict read-back from plan .* confirmed the tags were NOT saved \(read back: \(none\); expected: 测试标签2\)/);
+    assert.equal(emptyIgnored.json().overall, 'FAILED');
+    assert.equal(emptyIgnored.json().platformWrites, 1);
+    assert.equal(emptyIgnored.json().summary.wroteToPlatform, true);
+    assert.deepEqual(emptyIgnored.json().restore, []);
+    assert.deepEqual(emptyIgnored.waits, WAITS);
+    assert.equal(emptyIgnored.json().readBack.reads, 9);
+    assert.match(emptyIgnored.err, /qianchuan plan-live-videos/, '计划模式长等待提示指向计划素材列表而非素材库 material-detail');
+    assert.doesNotMatch(emptyIgnored.err, /qianchuan material-detail/);
+    assert.match(emptyIgnored.err, /\[WRITE_FAILED\]/);
+
+    // 场景 B：已有旧标签的视频，--set / --remove / --clear 返回成功但读回仍是旧标签 → 同样如实判 FAILED
+    for (const argv of [['--set', T(3)], ['--remove', T(1)], ['--clear']]) {
+        const stale = await go(['--plan', LIVE_PLAN_ID, '--id', PM(2), ...argv, '--execute'], freshPlanState({ planWriteMode: 'ignored' }));
+        assert.equal(stale.code, 1, argv.join(' '));
+        assert.equal(item(stale, PM(2)).outcome, 'FAILED', argv.join(' '));
+        assert.equal(item(stale, PM(2)).observedValue, T(1), argv.join(' '));
+        assert.deepEqual(stale.json().restore, [], argv.join(' '));
+        assert.equal(planWritesOf(stale).length, 1, argv.join(' '));
+    }
+
+    // 场景 C：平台未报错，但读回落成了错误/不匹配的标签集合 → 立刻结束等待（1 次读回）并如实判 FAILED
+    const wrong = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ planWriteMode: 'wrong-tags' }));
+    assert.equal(wrong.code, 1);
+    assert.deepEqual(wrong.waits, [], '读回值既非旧值也非期望值，无需继续等');
+    assert.equal(item(wrong, PM(1)).outcome, 'FAILED');
+    assert.equal(item(wrong, PM(1)).observedValue, T(5));
+    assert.match(item(wrong, PM(1)).detail, /confirmed the tags were NOT saved \(read back: 测试标签5; expected: 测试标签2\)/);
+    assert.deepEqual(wrong.json().restore, []);
+
+    // 场景 D：批量打标 2 条计划内视频，其中第 1 条落库成功、第 2 条静默未落库 → 各自如实判定（VERIFIED_SUCCESS vs FAILED），汇总 PARTIAL，仅保留第 1 条 restore
+    const partial = await go(['--plan', LIVE_PLAN_ID, '--id', `${PM(1)},${PM(2)}`, '--add', T(4), '--execute'], freshPlanState({ planWriteMode: 'partial-ignored' }));
+    assert.equal(partial.code, 1);
+    assert.equal(partial.json().overall, 'PARTIAL');
+    assert.equal(item(partial, PM(1)).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(item(partial, PM(2)).outcome, 'FAILED');
+    assert.equal(item(partial, PM(2)).restore, null);
+    assert.deepEqual(partial.json().restore, [{ targetId: PM(1), to: '', from: T(4) }]);
+    assert.equal(planWritesOf(partial).length, 1);
+});
+
+test('plan mode non-silent failures & read-back edge cases: refusal, lost connection, side-effect rename, cut read-back, read-back error, wall/login', async () => {
+    // 平台直接业务拒绝 → FAILED，不等待
+    const refused = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ planWriteMode: 'refuse' }));
+    assert.equal(refused.code, 1);
+    assert.equal(item(refused, PM(1)).outcome, 'FAILED');
+    assert.deepEqual(refused.waits, []);
+    noSecrets(refused);
+
+    // 写请求断连（但平台已应用）→ OBSERVED_DESIRED_STATE，绝非 VERIFIED_SUCCESS
+    const lost = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ planWriteMode: 'lost' }));
+    assert.equal(lost.code, 1);
+    assert.equal(item(lost, PM(1)).outcome, 'OBSERVED_DESIRED_STATE');
+
+    // 写后读回标签存上但视频名意外变动 → CHANGED_WITH_SIDE_EFFECT
+    const renamed = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ planWriteMode: 'sideeffect-name' }));
+    assert.equal(renamed.code, 1);
+    assert.equal(item(renamed, PM(1)).outcome, 'CHANGED_WITH_SIDE_EFFECT');
+
+    // 写后读回列表被 --max-pages 截断未找到该视频 → 保持 ACCEPTED_UNVERIFIED（不误报成功，也不假称读回确认未存），readBack.cut=true，提示查计划列表
+    const cutState = freshPlanState({
+        planVideos: [planVideoFixture(1), planVideoFixture(2), planVideoFixture(3)],
+        planListOverride: ({ callIndex }) => (callIndex === 2
+            ? { status_code: 0, message: 'success', data: { statsData: { rows: [toPlanListRow(planVideoFixture(2))], totals: {}, totalCount: 3 } } }
+            : undefined),
+    });
+    const cut = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--page-size', '1', '--max-pages', '1', '--execute'], cutState);
+    assert.equal(cut.code, 1);
+    assert.equal(item(cut, PM(1)).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.equal(cut.json().readBack.cut, true);
+    assert.match(cut.json().readBackNote, /qianchuan plan-live-videos/);
+    assert.doesNotMatch(cut.json().readBackNote, /material-detail/);
+
+    // 写后读回遇到 SCHEMA_MISMATCH → 保持 ACCEPTED_UNVERIFIED，不崩溃
+    const badReadState = freshPlanState({
+        planListOverride: ({ callIndex }) => (callIndex === 2 ? { status_code: 0, message: 'success', data: {} } : undefined),
+    });
+    const badRead = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], badReadState);
+    assert.equal(badRead.code, 1);
+    assert.equal(item(badRead, PM(1)).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(badRead, PM(1)).detail, /verification read failed: .*SCHEMA_MISMATCH/);
+
+    // 写请求遇风控墙（76）或登录过期（77）→ 立即停且不发读回
+    const wall = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ planWriteMode: 'wall' }));
+    assert.equal(wall.code, 76);
+    assert.equal(wall.json().stop.kind, 'wall');
+    const login = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ planWriteMode: 'login' }));
+    assert.equal(login.code, 77);
+    assert.equal(login.json().stop.kind, 'login');
+
+    // 身份守卫不符 → 79，零计划查询、零写入
+    const wrongShop = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute', '--expect-shop-id', SHOP], freshPlanState({ shop: OTHER_SHOP }));
+    assert.equal(wrongShop.code, 79);
+    assert.deepEqual(wrongShop.seen, ['GET /ad/api/v1/account/user/info']);
+    assert.deepEqual(planWritesOf(wrongShop), []);
+});
+
+test('plan mode guards, cross-checks, paging, compare-and-set drift, and SCHEMA_MISMATCH boundaries', async () => {
+    // 1. --material-id 与 --video-id 不匹配 → blocked，0 写入
+    const mismatchVid = await go(['--plan', LIVE_PLAN_ID, '--material-id', PM(1), '--video-id', PV(2), '--add', T(2), '--execute'], freshPlanState());
+    assert.equal(mismatchVid.code, 1);
+    assert.equal(item(mismatchVid, PM(1)).outcome, 'FAILED');
+    assert.equal(item(mismatchVid, PM(1)).notSent, true);
+    assert.match(item(mismatchVid, PM(1)).detail, /does not match plan .* VideoId/);
+    assert.deepEqual(planWritesOf(mismatchVid), []);
+
+    // 2. 仅传 --video-id 但匹配到计划内多条 materialId → blocked 提示指定 --material-id
+    const dupVidState = freshPlanState({
+        planVideos: [planVideoFixture(1, { videoId: PV(1) }), planVideoFixture(2, { videoId: PV(1) })],
+    });
+    const dupVid = await go(['--plan', LIVE_PLAN_ID, '--video-id', PV(1), '--add', T(2), '--execute'], dupVidState);
+    assert.equal(dupVid.code, 1);
+    assert.equal(item(dupVid, PV(1)).outcome, 'FAILED');
+    assert.equal(item(dupVid, PV(1)).notSent, true);
+    assert.match(item(dupVid, PV(1)).detail, /matched 2 rows.*pass --material-id/);
+    assert.deepEqual(planWritesOf(dupVid), []);
+
+    // 3. 计划列表行缺少 VideoId → blocked，0 写入
+    const noVid = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({
+        planVideos: [planVideoFixture(1, { videoId: null })],
+    }));
+    assert.equal(noVid.code, 1);
+    assert.equal(item(noVid, PM(1)).notSent, true);
+    assert.match(item(noVid, PM(1)).detail, /carries no VideoId/);
+    assert.deepEqual(planWritesOf(noVid), []);
+
+    // 4. 计划状态不可用（已删除 / 直播缺抖音号 / smartBidType 非整数 / 不支持的 marGoal）→ blocked，且不发 list-required
+    for (const [planOver, pattern] of [
+        [{ adDeliveryType: 4 }, /reads as deleted/],
+        [{ marGoal: 2, awemeId: null }, /names no 抖音号/],
+        [{ marGoal: 2, smartBidType: null }, /smartBidType reads/],
+        [{ marGoal: 3 }, /marGoal 3/],
+    ]) {
+        const st = freshPlanState({ plan: planOver });
+        const res = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], st);
+        assert.equal(res.code, 1);
+        assert.equal(item(res, PM(1)).notSent, true);
+        assert.match(item(res, PM(1)).detail, pattern);
+        assert.equal(st.planListCalls.length, 0, '计划已被阻断时不发 list-required');
+        assert.deepEqual(planWritesOf(res), []);
+    }
+
+    // 5. 视频不在计划列表中（扫完 → unlocated；截断 → blocked）
+    const absent = await go(['--plan', LIVE_PLAN_ID, '--id', PM(9), '--add', T(2), '--execute'], freshPlanState());
+    assert.equal(absent.code, 1);
+    assert.equal(item(absent, PM(9)).unlocated, true);
+    assert.match(item(absent, PM(9)).detail, /is not in plan .* video list/);
+    assert.deepEqual(planWritesOf(absent), []);
+
+    const cutAbsent = await go(['--plan', LIVE_PLAN_ID, '--id', PM(9), '--add', T(2), '--page-size', '1', '--max-pages', '1', '--execute'], freshPlanState());
+    assert.equal(cutAbsent.code, 1);
+    assert.equal(item(cutAbsent, PM(9)).blocked, true);
+    assert.match(item(cutAbsent, PM(9)).detail, /raise --max-pages/);
+
+    // 6. 翻页读取第 2 页命中并写后跨页读回成功
+    const pagedState = freshPlanState({ planVideos: [planVideoFixture(1), planVideoFixture(2)] });
+    const paged = await go(['--plan', LIVE_PLAN_ID, '--id', PM(2), '--add', T(3), '--page-size', '1', '--execute'], pagedState);
+    assert.equal(paged.code, 0, paged.err);
+    assert.equal(item(paged, PM(2)).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(paged.json().listing.pagesRead, 2);
+
+    // 7. --from 写前复读发现标签漂移 → STATE_CONFLICT，0 写入
+    const driftState = freshPlanState({
+        planListOverride: ({ callIndex }) => (callIndex === 2
+            ? { status_code: 0, message: 'success', data: { statsData: { rows: [toPlanListRow(planVideoFixture(2, { tags: [T(1), T(4)] }))], totals: {}, totalCount: 1 } } }
+            : undefined),
+    });
+    const drift = await go(['--plan', LIVE_PLAN_ID, '--id', PM(2), '--add', T(2), '--from', T(1), '--execute'], driftState);
+    assert.equal(drift.code, 1);
+    assert.equal(item(drift, PM(2)).outcome, 'STATE_CONFLICT');
+    assert.deepEqual(planWritesOf(drift), []);
+
+    // 8. 标签不在标签库 → blocked，0 写入
+    const notInLib = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', '不存在的测试标签', '--execute'], freshPlanState());
+    assert.equal(notInLib.code, 1);
+    assert.equal(item(notInLib, PM(1)).blocked, true);
+    assert.match(item(notInLib, PM(1)).detail, /not in the library/);
+    assert.deepEqual(planWritesOf(notInLib), []);
+
+    // 9. materialTagList / playInfo / materialId 畸形数据 → SCHEMA_MISMATCH，0 写入
+    for (const rawTagDim of [
+        { value: 'not-json' },
+        { value: '{"a":1}' },
+        { value: '[1]' },
+        { value: '[""]' },
+        { value: 123 },
+        'bad-dim',
+    ]) {
+        const bad = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({
+            planVideos: [planVideoFixture(1, { rawTagDim })],
+        }));
+        assert.equal(bad.code, 1, JSON.stringify(rawTagDim));
+        assert.match(bad.err, /SCHEMA_MISMATCH/, JSON.stringify(rawTagDim));
+        assert.deepEqual(planWritesOf(bad), [], JSON.stringify(rawTagDim));
+    }
+    assert.throws(
+        () => tagsSet.planVideoFacts({ dimensions: { materialId: { value: 1000000000000000401 } } }, 'test'),
+        (e) => e.code === 'SCHEMA_MISMATCH' && /above 2\^53/.test(e.message),
+    );
+    assert.throws(
+        () => tagsSet.parsePlanVideoPlayInfo('not-json', 'test'),
+        (e) => e.code === 'SCHEMA_MISMATCH',
+    );
+});

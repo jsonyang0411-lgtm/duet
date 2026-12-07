@@ -350,23 +350,46 @@ test('P6 — the numbers are read where the tab reads them, and ABSENT IS UNKNOW
     assert.match(heatTasks.help, /ABSENT IS UNKNOWN, NOT ZERO/);
 });
 
-test('MEMBERSHIP — the answer names no primary plan for a row: the plan itself among its rows is SCHEMA_MISMATCH; a row without its own material list or with another smartBidType is listed as not recognised, named, noted, and the listing is not called complete', async () => {
+test('MEMBERSHIP — the answer names no primary plan for a row: the plan itself among its rows is SCHEMA_MISMATCH; a row without its own material list (or empty material list with no task ops) or with another smartBidType is listed as not recognised, named, noted, and the listing is not called complete', async () => {
     const itself = await go(ARGS, freshHeat({ tasks: { [LIVE]: [task(), task({ id: LIVE })] } }));
     assert.equal(itself.code, 1);
     assert.match(itself.err, /SCHEMA_MISMATCH.*lists the plan 1000000000000000201 itself among its 素材追投 tasks: the platform did not apply AssistTaskFilter/);
     const OTHER_PLAN = '1000000000000000299';
-    const state = freshHeat({ tasks: { [LIVE]: [task(), task({ id: OTHER_PLAN, assistTaskInfoMap: undefined, operation: undefined }), task({ id: T2, smartBidType: 3 }), task({ id: T3 })] }, materials: { [OTHER_PLAN]: null, [T3]: [] } });
+    const T5 = '1800000000000000305';
+    const state = freshHeat({
+        tasks: {
+            [LIVE]: [
+                task(),
+                task({ id: OTHER_PLAN, assistTaskInfoMap: undefined, operation: undefined }),
+                task({ id: T2, smartBidType: 3 }),
+                task({ id: T3, assistTaskInfoMap: undefined }),
+                task({ id: T4, assistTaskInfoMap: { 2: { operation: { create: { visible: true, editable: true, reason: '' } } } } }),
+                task({ id: T5 }), // genuine assist task with runningOps(), transient Module 30 empty materialList []
+            ],
+        },
+        materials: { [OTHER_PLAN]: null, [T3]: [], [T4]: [], [T5]: [] },
+    });
     const r = await go(ARGS, state);
     assert.equal(r.code, 0, r.err);
     const res = r.json();
-    assert.deepEqual([res.complete, res.readToEnd, res.unrecognised], [false, true, [OTHER_PLAN, T2, T3]]);
-    assert.deepEqual(res.incompleteBecause, ['3 row(s) are not 素材追投 tasks as the tab knows them']);
+    assert.deepEqual([res.complete, res.readToEnd, res.unrecognised], [false, true, [OTHER_PLAN, T2, T3, T4]]);
+    assert.deepEqual(res.incompleteBecause, ['4 row(s) are not 素材追投 tasks as the tab knows them']);
     const by = Object.fromEntries(res.rows.map((x) => [x.id, x]));
     assert.equal(by[T1].recognised, true);
+    assert.equal(by[T5].recognised, true, 'genuine task with assistTaskInfoMap["2"].operation stays recognised when Module 30 transiently returns []');
     assert.deepEqual([by[OTHER_PLAN].recognised, by[OTHER_PLAN].notRecognisedBecause], [false, 'the answer carries no assistTaskMaterialInfoMap entry for it']);
     assert.equal(by[T2].notRecognisedBecause, 'its smartBidType is 3, neither 0 (控成本追投) nor 7 (放量追投)');
     assert.equal(by[T3].notRecognisedBecause, 'its material list is empty');
-    assert.match(r.err, /NOT A 素材追投 TASK AS THE TAB KNOWS ONE: 3 rows of the answer/);
+    assert.equal(by[T4].notRecognisedBecause, 'its material list is empty');
+    assert.match(res.notes.join(' '), /1 recognised task carried an empty material list/);
+    assert.match(r.err, /NOT A 素材追投 TASK AS THE TAB KNOWS ONE: 4 rows of the answer/);
+
+    // 全部行都是真实任务且平台 Module 30 偶发全部返回空数组 []：列表仍 complete: true
+    const allEmpty = await go(ARGS, freshHeat({ materials: { [T1]: [], [T2]: [], [T3]: [], [T4]: [] } }));
+    assert.equal(allEmpty.code, 0, allEmpty.err);
+    assert.equal(allEmpty.json().complete, true);
+    assert.equal(allEmpty.json().unrecognised, undefined);
+    assert.match(allEmpty.json().notes.join(' '), /4 recognised tasks carried an empty material list/);
 });
 
 test('an answer of another shape is SCHEMA_MISMATCH, never an empty list or a guess', async () => {
@@ -436,6 +459,12 @@ test('readHeatTasks for the writes and the create\'s read-back: a config and a p
     assert.throws(() => heatListBody({ aavid: AAVID, dataSetKey: DATASET, planId: LIVE, day: DAY, metrics: [], page: 1, pageSize: 100 }), /metrics/);
     assert.throws(() => heatListBody({ aavid: AAVID, dataSetKey: DATASET, planId: LIVE, day: DAY, metrics: ['x_a'], page: 1, pageSize: 30 }), /pageSize/);
     assert.throws(() => heatListBody({ aavid: AAVID, dataSetKey: DATASET, planId: LIVE, day: DAY, metrics: ['x_a'], page: 1, pageSize: 10, statusFilter: 27 }), /statusFilter/);
+    assert.throws(() => heatListBody({ aavid: AAVID, dataSetKey: DATASET, planId: LIVE, day: DAY, metrics: ['x_a'], page: 1, pageSize: 10, taskIds: [] }), /taskIds/);
+    assert.throws(() => heatListBody({ aavid: AAVID, dataSetKey: DATASET, planId: LIVE, day: DAY, metrics: ['x_a'], page: 1, pageSize: 10, taskIds: ['bad'] }), /taskIds/);
+    assert.throws(() => heatListBody({ aavid: AAVID, dataSetKey: DATASET, planId: LIVE, day: DAY, metrics: ['x_a'], page: 1, pageSize: 10, search: '' }), /search/);
+    const withFilters = heatListBody({ aavid: AAVID, dataSetKey: DATASET, planId: LIVE, day: DAY, metrics: ['x_a'], page: 1, pageSize: 10, taskIds: [T1, T2], search: '测试任务' });
+    assert.deepEqual(withFilters.Params.AdFilter.AssistTaskFilter, { PrimaryAID: LIVE, AssistTaskScene: 2, AssistTaskIDs: [T1, T2] });
+    assert.deepEqual(withFilters.Params.SearchFilter, { Type: 1, Keyword: '测试任务' });
     assert.deepEqual(PAGE_SIZES, [10, 20, 50, 100]);
     assert.deepEqual(LIST_MODULES, [10, 31, 9, 30, 7, 36, 44]);
     assert.deepEqual(Object.fromEntries(Object.entries(STATUS_FILTERS).map(([k, v]) => [k, v.code])), {

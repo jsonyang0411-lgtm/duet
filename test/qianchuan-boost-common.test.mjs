@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-    ASSIST_SCENES, BOOST_SHAPE_KEYS, BUDGET_MIN_UNITS, OPT_FINISH, PATHS, SCENE_RAISE, assistOf, assistShape, beijingNowText, boostShape, checkTaskName, createBody,
-    createFlagWarning, finishBody, finishFlagWarning, interfereAnswer, interfereBody, interfereEntry, parseBoostBudget, parseBoostDuration, parseListTime, readPost, secondsBetween, taskOf,
-    unitsYuan, windowContains,
+    ASSIST_SCENES, BOOST_SHAPE_KEYS, BUDGET_MIN_UNITS, LIVE_RAISE_DATASET, LIVE_RAISE_METRICS, LIVE_RAISE_METRIC_META, LIVE_RAISE_MODULE_ID, LIVE_RAISE_PAGE_SIZE, OPT_FINISH, PATHS, SCENE_RAISE,
+    assistOf, assistShape, beijingNowText, boostShape, checkTaskName, createBody, createFlagWarning, finishBody, finishFlagWarning, interfereAnswer, interfereBody, interfereEntry,
+    liveRaiseListBody, liveRaisePage, parseBoostBudget, parseBoostDuration, parseListTime, readPost, secondsBetween, taskOf, unitsYuan, windowContains,
 } from '../src/commands/qianchuan/boost-common.mjs';
-import { taskEntry } from './qianchuan-boost-helpers.mjs';
+import { endedRaiseRow, raiseStats, taskEntry } from './qianchuan-boost-helpers.mjs';
 
 // The pure parts of the 一键起量 commands: what the operator gives (yuan, hours, a name), the two request bodies the plan table's own code builds, the readers of the detail's
 // assistTaskInfoMap and of the 起量任务 list (their contract checks), and the two gates. Every id, name and number here is made up.
@@ -345,4 +345,37 @@ test('assistShape shows which fields a task entry carries and its operation name
     assert.deepEqual(assistShape(assistOf({}, 'x')), { mapSeen: false, scenes: [], raise: null, raiseState: null });
     const state = assistShape(assistOf({ assistTaskInfoMap: { 1: { showStatus: 1, operation: { create: { visible: true } } } } }, 'x'));
     assert.deepEqual(state.raiseState, { showStatus: 1, operations: ['create'] });
+});
+
+test('liveRaiseListBody and liveRaisePage: captured 调控 → 一键调速 request shape, pagination, metrics parsing and schema checks', () => {
+    assert.equal(LIVE_RAISE_MODULE_ID, '7493424502594420774');
+    assert.equal(LIVE_RAISE_DATASET, 'live_roi2_onekeyspeed');
+    assert.equal(LIVE_RAISE_PAGE_SIZE, 10);
+    assert.equal(LIVE_RAISE_METRICS.length, 14);
+    assert.equal(LIVE_RAISE_METRIC_META.length, 14);
+    const body = liveRaiseListBody({ aavid: '9300000000000001', planId: '1000000000000000004', day: '2026-12-07' });
+    assert.deepEqual(body.Params.PageParams, { Page: 1, PageSize: 10 });
+    assert.deepEqual(liveRaiseListBody({ aavid: '9300000000000001', planId: '1000000000000000004', day: '2026-12-07', page: 2, pageSize: 20 }).Params.PageParams, { Page: 2, PageSize: 20 });
+    assert.throws(() => liveRaiseListBody({ aavid: '9300000000000001', planId: '1000000000000000004', day: '2026-12-07', page: 0 }), TypeError);
+    assert.throws(() => liveRaiseListBody({ aavid: '9300000000000001', planId: '1000000000000000004', day: '2026-12-07', pageSize: 101 }), TypeError);
+
+    const row = endedRaiseRow({ id: '2000000000000000101' });
+    const parsed = liveRaisePage({
+        status_code: 0, message: 'success',
+        data: {
+            adInfos: [row], adStatsMap: { '2000000000000000101': raiseStats() }, moduleErrors: {},
+            pagination: { page: 1, pageSize: 10, totalPage: 1, totalNum: '1' },
+        },
+    }, '1000000000000000004', 'test', { strictStats: true });
+    assert.equal(parsed.total, 1);
+    assert.equal(parsed.totalPage, 1);
+    assert.equal(parsed.moduleErrors, null);
+    assert.equal(parsed.tasks.length, 1);
+    assert.equal(parsed.tasks[0].ended, true);
+    assert.equal(parsed.tasks[0].running, false);
+    assert.equal(parsed.tasks[0].stats.statsSent, true);
+    assert.equal(parsed.tasks[0].stats.missing.length, 0);
+    assert.equal(parsed.tasks[0].stats.metrics.stat_cost_for_roi2_assist.value, 123.45);
+    assert.throws(() => liveRaisePage({ data: { adInfos: [endedRaiseRow({ id: '1000000000000000004' })] } }, '1000000000000000004', 'test'), /AssistTaskFilter/);
+    assert.throws(() => liveRaisePage({ data: { adInfos: [row], adStatsMap: { '2000000000000000101': { metrics: { oddKey: { value: 1, valueStr: '1', controlType: 1 } } } } } }, '1000000000000000004', 'test', { strictStats: true }), /SCHEMA_MISMATCH/);
 });

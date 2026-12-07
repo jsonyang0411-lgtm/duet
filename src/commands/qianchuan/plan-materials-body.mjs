@@ -30,6 +30,8 @@
 // without dynamic words; a creative whose saved materials are all of that kind. NOT supported: image or 图文 materials, 抖音号 homepage videos, cross-account / group / 星选 videos, titles of the other types
 // (商品卡 / 抖音号 homepage), dynamic words and wildcards, materials that carry a key this file does not know.
 
+import { objectField } from '../../read.mjs';
+import { mismatch } from './common.mjs';
 import { EMOJI } from './create-body.mjs';
 
 /** Title types (module 49568 `b6`): the ordinary title is NORMAL 0. */
@@ -169,7 +171,12 @@ export function savedVideoModel(entry) {
     if (entry.starTraffic === STAR_TRAFFIC_COOPERATOR) marks.push('starTraffic 1');
     if (entry.unknownMaterialSource === CROSS_ADV_BOOSTING) marks.push('unknownMaterialSource 6');
     if (set(entry.refAuthorId) && entry.refAuthorId !== '0') marks.push('refAuthorId');
-    if (marks.length) return { unsupported: `a video that is not a library video (${marks.join(', ')}: an 抖音号 homepage, 星选 or cross-advertiser video)` };
+    if (marks.length) {
+        const extra = entry.itemSource === BUSINESS_TYPE_AWEME_INDEX
+            ? '; adding 抖音号 homepage videos to a 商品卡 plan is not supported yet (save request not captured); to remove one, use --remove-video (or --card-video --remove-video)'
+            : '';
+        return { unsupported: `a video that is not a library video (${marks.join(', ')}: an 抖音号 homepage, 星选 or cross-advertiser video${extra})` };
+    }
     if (!isText(entry.videoId)) return { unsupported: `a video whose videoId is ${kindOf(entry.videoId)}, not text` };
     if (!isObject(entry.coverImage)) return { unsupported: `a video whose coverImage is ${kindOf(entry.coverImage)}, not an object` };
     const cover = entry.coverImage;
@@ -253,4 +260,132 @@ export function materialsReasons({ videos, titles }, { limit, lowEfficiencyV2 = 
         if (problem) reasons.push(`创意标题不合格：${problem}`);
     }
     return reasons;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 商品卡（乘方·商品，marGoal 1, adlabScene 1）达人主页视频删除路径（证据等级 A：2026-12-07 /overall-prom/detail 素材标签页实抓）
+// 实抓流程：
+//   1. 素材列表读与写后读回：POST /ad/api/pmc/v1/uni-promotion/material/list-required?reqFrom=uni-prom-creative-tab-list
+//      （DataSetKey: "overall_roi_promotion_matrial_tab_video_product"，按 ad_id + marketing_goal=["1"] + roi2_material_status=["1"] 过滤）
+//   2. 删除前只读检查：GET /ad/api/creation/uni-prom/is-gen-aigc-material?LegoMid=<legoMid>&AdID=<planId>&MarGoal=1
+//      （不含 batch_get_uni_porm_material_delete_notice，不含 material/send-opt-log）
+//   3. 删除写入：POST /ad/api/pmc/v1/uni-promotion/material/set-opt
+//      { "optType": "delete", "params": { "AdID": "<planId>", "Vids": ["<videoId>"], "LegoMids": ["<legoMid>"], "UseLegoMid": true } }
+
+export const CARD_MATERIAL_LIST_PATH = '/ad/api/pmc/v1/uni-promotion/material/list-required';
+export const CARD_AIGC_CHECK_PATH = '/ad/api/creation/uni-prom/is-gen-aigc-material';
+export const CARD_SET_OPT_PATH = '/ad/api/pmc/v1/uni-promotion/material/set-opt';
+export const CARD_CREATIVE_TAB_REQ_FROM = 'uni-prom-creative-tab-list';
+export const CARD_VIDEO_DATASET_KEY = 'overall_roi_promotion_matrial_tab_video_product';
+export const CARD_MATERIAL_LIST_PAGE_SIZE = 50;
+export const CARD_VIDEO_DIMENSIONS = Object.freeze([
+    'material_id',
+    'roi2_material_status',
+    'roi2_material_video_type',
+    'roi2_material_video_name',
+    'roi2_material_video_play_info',
+    'material_tag_list',
+    'roi2_material_show_status',
+    'roi2_material_show_status_reason',
+    'roi2_material_upload_time',
+]);
+
+const POSITIVE_ID = /^[1-9]\d{0,31}$/;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * 解析 `roi2MaterialVideoPlayInfo.value`：在 JSON.parse 之前先用正则提取 19 位 `AwemeItemId`，
+ * 避免超出 Number.MAX_SAFE_INTEGER 被 IEEE-754 舍入；不输出带签名的封面或播放 URL。
+ */
+export function parseCardPlayInfo(rawText, what) {
+    if (rawText === undefined || rawText === null || (typeof rawText === 'string' && rawText.trim() === '')) {
+        return { videoId: null, awemeItemId: null, title: null };
+    }
+    if (typeof rawText !== 'string') throw mismatch(what, `"roi2MaterialVideoPlayInfo.value" is ${kindOf(rawText)}, not text`);
+    const idMatch = /"AwemeItemId"\s*:\s*"?([1-9]\d{0,31})"?/.exec(rawText);
+    const awemeItemId = idMatch ? idMatch[1] : null;
+    let parsed;
+    try {
+        parsed = JSON.parse(rawText);
+    } catch {
+        throw mismatch(what, '"roi2MaterialVideoPlayInfo.value" is not valid JSON');
+    }
+    if (!isObject(parsed)) throw mismatch(what, '"roi2MaterialVideoPlayInfo.value" is not a JSON object');
+    const videoId = typeof parsed.VideoId === 'string' && parsed.VideoId !== '' ? parsed.VideoId : null;
+    const title = typeof parsed.Title === 'string' && parsed.Title !== '' ? parsed.Title : null;
+    return { videoId, awemeItemId, title };
+}
+
+/** 构造商品卡（乘方·商品）素材列表 `material/list-required` 请求体（键序严格对齐 2026-12-07 实抓）。 */
+export function cardVideosListBody({ planId, day, limit = CARD_MATERIAL_LIST_PAGE_SIZE, offset = 0 }) {
+    if (typeof planId !== 'string' || !POSITIVE_ID.test(planId)) throw new TypeError('cardVideosListBody: planId must be a digit id');
+    if (typeof day !== 'string' || !DAY_RE.test(day)) throw new TypeError('cardVideosListBody: day must be YYYY-MM-DD');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('cardVideosListBody: limit must be an integer from 1 to 100');
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError('cardVideosListBody: offset must be a non-negative integer');
+    return {
+        DataSetKey: CARD_VIDEO_DATASET_KEY,
+        Metrics: ['stat_cost_for_overall_roi2'],
+        Filters: {
+            ConditionRelationshipType: 1,
+            Conditions: [
+                { Field: 'query_type', Operator: 7, Values: ['all'] },
+                { Field: 'roi2_material_type_v3', Operator: 7, Values: ['1001'] },
+                { Field: 'marketing_goal', Operator: 7, Values: ['1'] },
+                { Field: 'roi2_material_status', Operator: 7, Values: ['1'] },
+                { Field: 'ad_id', Operator: 7, Values: [planId] },
+                { Field: 'roi2_material_video_type', Operator: 7, Values: ['11'] },
+            ],
+        },
+        StartTime: `${day} 00:00:00`,
+        EndTime: `${day} 23:59:59`,
+        PageParams: { Limit: limit, Offset: offset },
+        OrderBy: [{ Type: 2, Field: 'stat_cost_for_overall_roi2' }],
+        Dimensions: [...CARD_VIDEO_DIMENSIONS],
+        reqFrom: CARD_CREATIVE_TAB_REQ_FROM,
+    };
+}
+
+/** 解析单页商品卡素材列表 `material/list-required` 响应为归一化行。 */
+export function cardVideosPage(json, what) {
+    const data = objectField(json, 'data', what);
+    const statsData = objectField(data, 'statsData', what);
+    const list = statsData.rows;
+    if (list !== undefined && list !== null && !Array.isArray(list)) throw mismatch(what, '"data.statsData.rows" is not a list');
+    return (list ?? []).map((entry, i) => {
+        if (!isObject(entry) || !isObject(entry.dimensions)) throw mismatch(what, `row ${i}: missing "dimensions" object`);
+        const d = entry.dimensions;
+        const legoMid = d.materialId?.value;
+        if (typeof legoMid !== 'string' || !POSITIVE_ID.test(legoMid)) throw mismatch(what, `row ${i}: "dimensions.materialId.value" is not a digit id`);
+        const play = parseCardPlayInfo(d.roi2MaterialVideoPlayInfo?.value, `${what} row ${i}`);
+        const typeRaw = d.roi2MaterialVideoType?.value;
+        const videoSelectedType = typeof typeRaw === 'string' && /^\d+$/.test(typeRaw) ? Number(typeRaw) : Number.isSafeInteger(typeRaw) ? typeRaw : null;
+        const statusRaw = d.roi2MaterialStatus?.value;
+        const status = typeof statusRaw === 'string' && statusRaw !== '' ? statusRaw : Number.isSafeInteger(statusRaw) ? String(statusRaw) : null;
+        const title = (typeof d.roi2MaterialVideoName?.value === 'string' && d.roi2MaterialVideoName.value !== '' ? d.roi2MaterialVideoName.value : play.title) ?? null;
+        return { legoMid, videoId: play.videoId, awemeItemId: play.awemeItemId, status, videoSelectedType, title };
+    });
+}
+
+/** 构造删除前只读校验 `GET /ad/api/creation/uni-prom/is-gen-aigc-material` 的查询参数（键序对齐 2026-12-07 实抓）。 */
+export function cardAigcCheckQuery({ legoMid, planId }) {
+    if (typeof legoMid !== 'string' || !POSITIVE_ID.test(legoMid)) throw new TypeError('cardAigcCheckQuery: legoMid must be a digit id');
+    if (typeof planId !== 'string' || !POSITIVE_ID.test(planId)) throw new TypeError('cardAigcCheckQuery: planId must be a digit id');
+    return { LegoMid: legoMid, AdID: planId, MarGoal: '1' };
+}
+
+/** 解析 `is-gen-aigc-material` 响应，返回 isGenTopAigcMaterial 布尔值或 null。 */
+export function parseAigcCheck(json, what) {
+    const data = objectField(json, 'data', what);
+    const flag = data.isGenTopAigcMaterial;
+    if (flag === undefined || flag === null) return null;
+    if (typeof flag !== 'boolean') throw mismatch(what, `"data.isGenTopAigcMaterial" is ${kindOf(flag)}, not true/false`);
+    return flag;
+}
+
+/** 构造商品卡删视频 `POST /ad/api/pmc/v1/uni-promotion/material/set-opt` 请求体（键序严格对齐 2026-12-07 blockedRaw 实抓）。 */
+export function cardVideoDeleteBody({ planId, videoId, legoMid }) {
+    if (typeof planId !== 'string' || !POSITIVE_ID.test(planId)) throw new TypeError('cardVideoDeleteBody: planId must be a digit id');
+    if (typeof videoId !== 'string' || videoId === '') throw new TypeError('cardVideoDeleteBody: videoId must be non-empty text');
+    if (typeof legoMid !== 'string' || !POSITIVE_ID.test(legoMid)) throw new TypeError('cardVideoDeleteBody: legoMid must be a digit id');
+    return { optType: 'delete', params: { AdID: planId, Vids: [videoId], LegoMids: [legoMid], UseLegoMid: true } };
 }

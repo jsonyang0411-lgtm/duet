@@ -163,9 +163,11 @@ function optBool(obj, field, at) {
     if (typeof v !== 'boolean') throw wrong(at, field, v, 'true/false');
     return v;
 }
-function optInt(obj, field, at) {
+function optInt(obj, field, at, { digitsText = false } = {}) {
     const v = obj[field];
     if (absent(v)) return null;
+    // only where the caller says the page sends the number as text of digits (seen live 2026-12-03: channel.channelType "4")
+    if (digitsText && typeof v === 'string' && /^-?\d{1,15}$/.test(v)) return Number(v);
     if (!Number.isSafeInteger(v)) throw wrong(at, field, v, 'an integer');
     return v;
 }
@@ -186,7 +188,8 @@ function optShown(obj, field, at) {
 /** Unix seconds (a number or text of digits) as Beijing time; 0 / "0" / absent is null (the page prints "-"). */
 function optUnix(obj, field, at) {
     const v = obj[field];
-    if (absent(v) || v === '' || v === '0' || v === 0) return null;
+    // "-1": seen live 2026-12-03 as a channel item's channelEndTime (a channel without an end): read as no time.
+    if (absent(v) || v === '' || v === '0' || v === 0 || v === '-1' || v === -1) return null;
     const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : NaN;
     if (!Number.isSafeInteger(n) || n < 0) throw wrong(at, field, v, 'Unix seconds');
     try {
@@ -411,7 +414,7 @@ function channelOf(item, at) {
     const of = `${at} channel`;
     const id = c.channelId;
     if (!absent(id) && !(typeof id === 'string' && id !== '') && !Number.isSafeInteger(id)) throw wrong(of, 'channelId', id, 'an id');
-    const type = optInt(c, 'channelType', of);
+    const type = optInt(c, 'channelType', of, { digitsText: true });
     return { channelId: absent(id) ? null : String(id), channelType: type, channelTypeName: enumName(CHANNEL_TYPES, type) };
 }
 

@@ -58,7 +58,7 @@ import { MAX_TARGETS, SITE, checkOut, parseAnswer, pendingMarker } from './promo
 export const STRATEGY_MAX_TARGETS = MAX_TARGETS;
 
 /** The most pages of the drawer one read takes (50 strategies each): a product with more than this many strategies is read as INCOMPLETE and no absence is proven. */
-const MAX_PAGES = 5;
+const MAX_PAGES = 12;
 const PAGE_SIZE = 50;
 
 /** The page's operation types (map P) — the names are the page's own identifiers; `text` where the page shows one on a button (map R). */

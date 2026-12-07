@@ -398,14 +398,14 @@ for (const kind of KINDS) {
         const o = closed(await go(kind, ['--product', pid(1), '--id', dstrat(2), '--execute'], other));
         assert.equal(item(o, dstrat(2)).unlocated, true);
         assert.equal(other.writes.length, 0);
-        // 300 strategies: the read stops after 5 pages of 50, so the list is not known to be complete
-        const many = makePlatform({ rows: [], strategies: strategies(kind, 300) });
-        const far = closed(await go(kind, ['--product', pid(1), '--id', dstrat(280)], many));
-        assert.equal(item(far, dstrat(280)).unlocated, true);
-        assert.match(item(far, dstrat(280)).detail, /the list of this product's strategies is not known to be complete \(250 rows over 5 page\(s\), the answer's total is 300\), so a missing row proves nothing/);
+        // 700 strategies: the read stops after 12 pages of 50, so the list is not known to be complete
+        const many = makePlatform({ rows: [], strategies: strategies(kind, 700) });
+        const far = closed(await go(kind, ['--product', pid(1), '--id', dstrat(680)], many));
+        assert.equal(item(far, dstrat(680)).unlocated, true);
+        assert.match(item(far, dstrat(680)).detail, /the list of this product's strategies is not known to be complete \(600 rows over 12 page\(s\), the answer's total is 700\), so a missing row proves nothing/);
         assert.equal(far.json().lookup.complete, false);
-        assert.equal(lists(many).length, 5, 'five pages, then it stops');
-        const near = closed(await go(kind, ['--product', pid(1), '--id', dstrat(120)], makePlatform({ rows: [], strategies: strategies(kind, 300) })));
+        assert.equal(lists(many).length, 12, 'twelve pages, then it stops');
+        const near = closed(await go(kind, ['--product', pid(1), '--id', dstrat(120)], makePlatform({ rows: [], strategies: strategies(kind, 700) })));
         assert.equal(item(near, dstrat(120)).unlocated, false, 'a strategy on page 3 is found');
         assert.equal(item(near, dstrat(120)).outcome, 'PREVIEW');
         // a strategy id twice in the list: which row is meant cannot be told

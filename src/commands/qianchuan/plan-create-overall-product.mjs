@@ -62,7 +62,7 @@ import {
     CreateInputError, QCPX_MODES, SCHEDULE_TYPES, checkBudget, checkName, checkRoi, checkSchedule, hideAccount,
 } from './create-body.mjs';
 import {
-    AIGC_CHOICES, ENTER_FROM_INSIDE, FORM_PATH, MAX_AWEME_PER_PRODUCT, MAX_PRODUCTS, aigcDecision, buildOverallProductBody, entryTagOf, groupPairs, materialsFlag,
+    AIGC_CHOICES, ALLIANCE_COST_CHOICES, ENTER_FROM_INSIDE, FORM_PATH, MAX_AWEME_PER_PRODUCT, MAX_PRODUCTS, NEW_FORM_PATH, aigcDecision, allianceCostDecision, buildOverallProductBody, entryTagOf, groupPairs, materialsFlag,
 } from './create-body-overall.mjs';
 import {
     comparePlans, duplicateWords, duplicatesIn, expectedRowsOf, incompleteWords, lagWords, listingsReport, plansHolding, readPlanListings, rowsOfSnapshot,
@@ -86,19 +86,19 @@ import { watchRefusal } from './read-back.mjs';
 export { PLAN_KEY };
 
 const AGREEMENT_KEYS = ['name', 'pairs', 'product', 'aweme', 'bid', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc', 'note'];
-const FLAG_KEYS = ['name', 'pair', 'product', 'aweme', 'bid', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc'];
+const FLAG_KEYS = ['name', 'pair', 'product', 'aweme', 'bid', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc', 'alliance-cost'];
 const ID = /^[1-9]\d{0,31}$/;
 
 export const options = {
     name: { type: 'string' }, pair: { type: 'list' }, product: { type: 'string' }, aweme: { type: 'string' }, bid: { type: 'string' }, budget: { type: 'string' }, roi: { type: 'string' },
-    start: { type: 'string' }, end: { type: 'string' }, qcpx: { type: 'string' }, aigc: { type: 'string' },
+    start: { type: 'string' }, end: { type: 'string' }, qcpx: { type: 'string' }, aigc: { type: 'string' }, 'alliance-cost': { type: 'string' },
     ...AGREEMENT_OPTIONS, ...ACCOUNT_OPTIONS, ...WRITE_OPTIONS, ...PAUSE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
 export const help = `dy qianchuan plan-create-overall-product — create ONE 商品乘方 · 商品自选 · 控成本 plan, for one (product, 抖音号) pair or several (WRITE: a preview unless --execute)
 
   dy qianchuan plan-create-overall-product --name <text> (--pair <productId>:<awemeUserId> [--pair …] | --product <productId> --aweme <awemeUserId>) --budget <yuan> --roi <n> --qcpx on|off
-      [--start <date> --end <date>] [--aigc auto|on|off|omit] [--pause-after-create] [--agreement <file>] [--aavid <id>] [--execute] [--expect-shop-id <id>] [--expect-aavid <id>] [--no-open] [--out <file>]
+      [--start <date> --end <date>] [--aigc auto|on|off|omit] [--alliance-cost auto|on|off] [--pause-after-create] [--agreement <file>] [--aavid <id>] [--execute] [--expect-shop-id <id>] [--expect-aavid <id>] [--no-open] [--out <file>]
 
 Drives the multi-抖音号 creation form of this account's 乘方 table (page ${FORM_PATH}, its 发布计划 button; adlabScene 1): ONE plan per run, POST ${PATHS.create}. The form is the account's own
 creation form because its whitelist has inMultiAwemeWhiteList (an account without it is blocked: the page then opens the single-抖音号 form, whose body this command does not build). A new plan is created ON
@@ -122,6 +122,7 @@ Not a pause, not a delete: to stop the plan afterwards use qianchuan plan-switch
                        auto = that value after the pick (true if some pair's 抖音号 is 官方 or 自运营, else false), no key at all where the account has no switch; on = true (blocked where the page cannot send it);
                        off = false (no key where there is no switch: said, and the read-back checks the platform does not hold it on); omit = no key, a body the page does not build where the switch exists (said).
                        Which value a form opened with the 抖音号 prefilled sends is not known (probably false until the operator picks one): both true and false are requests the page can send; --aigc off ran for real twice (2026-10-10, accepted both times), --aigc on, auto and omit never
+  --alliance-cost auto|on|off   含达人佣金出价，仅新版创建页 ${NEW_FORM_PATH}（create_ad_migrate_product 为 true）有效，默认 auto：当白名单 inStarOrAllianceWhiteList 为 true、A/B 变量 qianchuan-alliance-roi-guard 为 version 1/2 且所选抖音号含联盟合作达人时，overallROICostItems 发送 [2, 3, 4]，否则 [3, 4]；off 显式发 [3, 4]；on 强制发 [2, 3, 4]（无白名单或老页时阻断）。ROI 建议与上限会按同一 costItems 查询。「为店铺开启货款直投升级版」在页面里仅是建单成功后的短信弹窗钩子，不在 ad/create 请求体中，CLI 绝不触发。Hit24PurPayROI 与 inGoodsPaymentQcpx 尚未建模，仍阻断。新版 ${NEW_FORM_PATH} 请求体为 Evidence Grade B（2026-12-03 前端打包 JS 静态还原），尚未做过真实建单或抓包。
   --agreement <file>   the plan as a JSON file instead of the flags: { "targets": [ { "name", "pairs": ["<productId>:<awemeUserId>", …] (or "product" with "aweme"), "bid", "budget", "roi", "start", "end", "qcpx", "aigc", "note" } ] }
                        — exactly one target; ids as text (a 19-digit number loses digits as a JSON number)
 ${PAUSE_OPTION_HELP}${ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
@@ -242,7 +243,8 @@ export function requestOf(opts) {
         raw = { ...t, pair: t.pairs };
     } else {
         raw = {
-            name: opts.name, pair: opts.pair, product: opts.product, aweme: opts.aweme, bid: opts.bid, budget: opts.budget, roi: opts.roi, start: opts.start, end: opts.end, qcpx: opts.qcpx, aigc: opts.aigc, note: null,
+            name: opts.name, pair: opts.pair, product: opts.product, aweme: opts.aweme, bid: opts.bid, budget: opts.budget, roi: opts.roi, start: opts.start, end: opts.end, qcpx: opts.qcpx, aigc: opts.aigc,
+            allianceCost: opts['alliance-cost'], note: null,
         };
     }
     try {
@@ -259,6 +261,8 @@ export function requestOf(opts) {
         if (qcpx !== 'on' && qcpx !== 'off') throw new CreateInputError('--qcpx must be on or off (智能优惠券: it decides whether the platform may issue coupons for this plan; the caller has to say)');
         const aigc = raw.aigc ?? 'auto';
         if (!AIGC_CHOICES.includes(aigc)) throw new CreateInputError(`--aigc must be auto, on, off or omit (got "${String(aigc).slice(0, 40)}")`);
+        const allianceCost = raw.allianceCost ?? 'auto';
+        if (!ALLIANCE_COST_CHOICES.includes(allianceCost)) throw new CreateInputError(`--alliance-cost must be auto, on or off (got "${String(allianceCost).slice(0, 40)}")`);
         if (havePairs && haveSingle) throw new CreateInputError('give --pair or --product with --aweme, not both');
         let pairs;
         if (havePairs) {
@@ -284,7 +288,7 @@ export function requestOf(opts) {
             budget: checkBudget(raw.budget, 'custom'),
             roi: checkRoi(raw.roi),
             schedule: checkSchedule({ start: raw.start, end: raw.end }),
-            qcpx, aigc,
+            qcpx, aigc, allianceCost,
             note: raw.note ?? null,
         };
     } catch (err) {
@@ -314,7 +318,14 @@ export function platformEffects() {
 }
 
 /** How well the request of this run is evidenced. */
-export function evidenceOf() {
+export function evidenceOf(formPath = FORM_PATH) {
+    if (formPath === NEW_FORM_PATH) {
+        return {
+            grade: 'B', seenOnTheWire: false,
+            basis: 'the body is what /create-ad/overall-product (@qianchuan-vmok/qc-main-mono-uni-creation, async__747.3857529a6f.js and async__384.b974f19822.js, captured 2026-12-03) merges from its transformers; '
+                + 'no native ad/create request of /create-ad/overall-product has been captured on the wire (seenOnTheWire is false), and this command has NOT executed /create-ad/overall-product for real yet (read-only preview and stored-plan shape cross-check via ad-detail-plus only)',
+        };
+    }
     return {
         grade: 'B', seenOnTheWire: false,
         basis: 'the body is what the multi-抖音号 form\'s own transformers merge (create-body-overall.mjs cites each by file @offset and module id; two independent readers traced the page code, the second to the last key); '
@@ -338,6 +349,7 @@ export const NOT_KNOWN = Object.freeze([
     'The detail of a plan made by this create was read twice (2026-10-10, one pair each time: the read-back matched in every field, docs/VALIDATION.md sections 49 and 51); the detail of a plan with two pairs was read in one run (2026-10-12, section 60: the create\'s read-back matched in every field and plan-edit-detail showed both pairs), of one with more never, and the rest of the read-back compares the shape of the 72 existing plans and of the two the upgrade made on 2026-10-10 (section 44).',
     'The trace in orderSourceTag.Extension.SelfCreateAdTrace is the query of the URL the form was opened with, and which table the operator presses 新建 in is a decision of the account\'s flags and A/B variable (any of the seven tests the page\'s redirect makes → the React table, whose button opens the form with aavid alone; else the Vue table, which adds enter_from_inside). '
     + 'Whether the platform looks at the trace at all (it reads like an attribution field) is not known.',
+    'The migrated creation page /create-ad/overall-product (create_ad_migrate_product true) is modelled at Evidence Grade B from its 2026-12-03 frontend bundles (async__747.3857529a6f.js / async__384.b974f19822.js) plus read-only cross-checks of stored plans and live roi2-goal/batch-get-suggestion; no native ad/create POST on /create-ad/overall-product has been captured on the wire or executed via CLI yet. Hit24PurPayROI (24h net GMV deepExternalAction 606) and inGoodsPaymentQcpx remain unverified and blocked.',
 ]);
 
 /**
@@ -355,7 +367,7 @@ export function scheduleCaveat({ schedule, pauses, nowMs }) {
 }
 
 /** What this run did not check or could not honour and the caller should know, for the result's `caveats` (and, for a run that sends, on stderr before the send). */
-export function caveatsOf({ flags, aigc, roiRead, roiWarningText, schedule, pauses, nowMs }) {
+export function caveatsOf({ flags, aigc, roiRead, roiWarningText, schedule, pauses, nowMs, alliance = null, roi = null }) {
     const list = [];
     const delivers = scheduleCaveat({ schedule, pauses, nowMs });
     if (delivers !== null) list.push(delivers);
@@ -368,6 +380,9 @@ export function caveatsOf({ flags, aigc, roiRead, roiWarningText, schedule, paus
         }
     }
     if (roiWarningText !== null) list.push(roiWarningText);
+    if (alliance?.enabled === true && flags.allianceRoiGuardV2 && roiRead?.available === true && roiRead.ecpRoi2Goal > 0 && typeof roi === 'number' && roi > roiRead.ecpRoi2Goal * 1.1) {
+        list.push(`含达人佣金出价已开启且 qianchuan-alliance-roi-guard 为 version 2：当前 ROI（${roi}）高于建议值（${roiRead.ecpRoi2Goal}）的 110%，页面在 suggestion.tags 含 2 且 fallBackLevel 为 1/2 时会弹出「建议降低综合营销ROI目标」软确认窗（不硬阻断发布）。`);
+    }
     if (flags.inAutoAwemeMaterial && flags.isAutoPullAwemeDefaultOn) {
         list.push('isAutoPullAwemeDefaultOn is true on this account: the page switches 自动拉取抖音号 on by itself once the products are chosen; this body sends autoAwemeMaterial false, as an operator who switched it off would, '
             + 'and the read-back checks the platform did not turn it on.');
@@ -444,21 +459,30 @@ export async function run(opts, ctx) {
         const startUp = {};
         const facts = await readAccountFacts(t, account, startUp);
         const flags = overallFlagsOf(startUp.white, startUp.info);
+        const isCreateAd = flags.create_ad_migrate_product === true;
+        const formPath = isCreateAd ? NEW_FORM_PATH : FORM_PATH;
         const shipping = flags.inSmartShippingInsuranceWhiteList ? await readShippingInsuranceSwitch(t, account) : null;
         const products = await readProducts(t, account, req.productIds, undefined);
         const productOf = (id) => products.find((p) => p.id === id);
         const pairReads = [];
         for (const pair of req.pairs) {
             pairReads.push(productOf(pair.productId).found ? await readPairRow(t, account, pair) : {
-                found: false, skipped: true, productId: pair.productId, userId: pair.awemeUid, row: null, official: null, self: null, officialOrSelf: null, allianceTalent: null, disabled: null, disableReasons: null, channel: undefined, ineligible: null,
+                found: false, skipped: true, productId: pair.productId, userId: pair.awemeUid, awemeName: null, row: null, official: null, self: null, officialOrSelf: null, allianceTalent: null, disabled: null, disableReasons: null, channel: undefined, ineligible: null,
             });
         }
         const deliveryTypes = [];
         for (const p of products) if (p.found) deliveryTypes.push(await readDeliveryType(t, account, p.id));
         // the picker pre-check: every pair whose row the multi form's list offered
         const picker = await consultOverallPicker(t, account, { pairs: req.pairs, rows: pairReads, info: startUp.info, white: startUp.white });
+        const anyAllianceTalent = pairReads.some((r) => r.found && r.allianceTalent);
+        const alliance = allianceCostDecision({
+            requested: req.allianceCost, formPath, inStarOrAllianceWhiteList: flags.inStarOrAllianceWhiteList,
+            allianceDefaultEnabled: flags.allianceDefaultEnabled, anyAllianceTalent,
+        });
+        // 新版 /create-ad/overall-product 的 batch-get-suggestion 固定携带 overallMarketingSuggestRoiGraph: true（async__384 mod 54037），且必须与建单相同的 overallROICostItems 查询上限
+        const suggestionGraph = isCreateAd ? true : flags.graph;
         const bodyReady = products.every((p) => p.found) && pairReads.every((r) => r.found);
-        const roiRead = bodyReady ? await readPairsRoiSuggestion(t, account, { pairs: req.pairs, roi: req.roi, graph: flags.graph }) : null;
+        const roiRead = bodyReady ? await readPairsRoiSuggestion(t, account, { pairs: req.pairs, roi: req.roi, graph: suggestionGraph, costItems: alliance.costItems }) : null;
         const gates = await readSubmitGates(t, account, { page: 'product', facts });
         const nameTaken = await readNameExists(t, account, req.name);
         const dangerWords = await readDangerWords(t, account, req.name);
@@ -493,7 +517,10 @@ export async function run(opts, ctx) {
         if (dangerWords.length) blocked.push(`计划名称含敏感词“${dangerWords[0]}”${dangerWords.length > 1 ? `等${dangerWords.length}个` : ''}，请修改`);
         const capProblem = roiRead === null ? null : roiCapProblem(req.roi, roiRead);
         if (capProblem) blocked.push(`ROI目标校验失败：${capProblem}`);
-        const aigc = aigcDecision({ requested: req.aigc, feature: facts.aigcFeature, officialOrSelf: pairReads.some((r) => r.found && r.officialOrSelf) });
+        if (alliance.blocked !== null) blocked.push(alliance.blocked);
+        // 新版 /create-ad/overall-product 始终展示 AIGC 字段（async__384 mod 25445 display:"visible"），不再由 qianchuan-product-roi2-aigc-default-open 隐藏
+        const aigcFeature = isCreateAd ? true : facts.aigcFeature;
+        const aigc = aigcDecision({ requested: req.aigc, feature: aigcFeature, officialOrSelf: pairReads.some((r) => r.found && r.officialOrSelf) });
         if (aigc.blocked !== null) blocked.push(aigc.blocked);
 
         // ---- the body ------------------------------------------------------------------------------------------------------------------------------------
@@ -502,10 +529,11 @@ export async function run(opts, ctx) {
             shippingInsuranceMode: shipping === null ? null : shippingInsuranceMode(shipping.enableOpen), installmentMode: flags.inSmartInstallmentWhiteList ? installmentMode(flags) : null,
             entryTag: entryTagOf(flags.table),
         };
+        const creativeSources = isCreateAd ? Object.fromEntries(req.pairs.map((pair, i) => [`${pair.productId}:${pair.awemeUid}`, pairReads[i].awemeName ?? ''])) : undefined;
         let body = null;
         if (bodyReady) {
             body = buildOverallProductBody({
-                aavid: account.aavid,
+                aavid: account.aavid, formPath, costItems: alliance.costItems, ...(creativeSources === undefined ? {} : { creativeSources }),
                 pairs: req.pairs.map((pair, i) => ({ ...pair, ...(pairReads[i].channel === undefined ? {} : { channelInfo: pairReads[i].channel }) })),
                 products: products.map((p) => ({ id: p.id, tags: p.tags })),
                 budgetUnits: req.budget.units, roi: req.roi, schedule: req.schedule, qcpx: QCPX_MODES[req.qcpx], name: req.name, aigc: aigc.value, ...decided,
@@ -518,14 +546,14 @@ export async function run(opts, ctx) {
         pause = pauses ? makePauseAfterCreate({ t, site, account, ctx, execute: opts.execute, kind: 'overall', created, idsOf: createdIds, planKey: PLAN_KEY, name: req.name }) : null;
         let lookup = null; // how a plan was found without an id from the answer: { by: 'name', found: n, where }
         let lastRow = null; // the last read-back row: the plan's facts and where it is listed
-        const sent = { aigc: aigc.value, autoAweme: decided.autoAweme, costItems: [3, 4] };
+        const sent = { aigc: aigc.value, autoAweme: decided.autoAweme, costItems: alliance.costItems };
         const plans = [{
             id: PLAN_KEY, current: '(not created yet)', desired: req.name, noChange: false,
             ...(blocked.length ? { blocked } : {}),
             previewDetail: blocked.length ? `blocked: ${blocked.join('; ')}; nothing would be sent` : `would create the plan "${req.name}" (${req.pairs.length} pair(s))`,
             alsoRequested: expectationsOfOverall(req, sent, { listings: deferred ? 'deferred' : 'own' }),
         }];
-        const evidence = body === null ? null : evidenceOf();
+        const evidence = body === null ? null : evidenceOf(formPath);
         // What the result shows of the request is made BEFORE the send: after a write went out nothing here may throw (hideAccount walks the data, it never re-reads JSON text).
         const shown = body === null ? null : hideAccount(body, account.aavid);
         const effects = platformEffects();
@@ -536,7 +564,8 @@ export async function run(opts, ctx) {
             delete: `qianchuan plan-delete --id ${id} --from ${shellWord(req.name)} (a delete: it cannot be undone)`,
         });
         const caveats = caveatsOf({
-            flags, aigc, roiRead, roiWarningText: roiRead === null ? null : roiWarning(req.roi, roiRead), schedule: req.schedule, pauses: pause !== null, nowMs: (typeof ctx.now === 'function' ? ctx.now : Date.now)(),
+            flags, aigc, roiRead, roiWarningText: roiRead === null ? null : roiWarning(req.roi, roiRead), schedule: req.schedule, pauses: pause !== null,
+            nowMs: (typeof ctx.now === 'function' ? ctx.now : Date.now)(), alliance, roi: req.roi,
         });
         // What a reader of stderr needs BEFORE the create is sent, not after the effects have happened.
         if (opts.execute && body !== null && blocked.length === 0) {
@@ -637,7 +666,7 @@ export async function run(opts, ctx) {
             preSendCheck: async () => {
                 const reason = submitGateRefusal(await readSubmitGates(t, account, { page: 'product', facts }), facts);
                 if (reason) return { reason };
-                const again = await readPairsRoiSuggestion(t, account, { pairs: req.pairs, roi: req.roi, graph: flags.graph });
+                const again = await readPairsRoiSuggestion(t, account, { pairs: req.pairs, roi: req.roi, graph: suggestionGraph, costItems: alliance.costItems });
                 const problem = roiCapProblem(req.roi, again);
                 if (problem) return { reason: `ROI目标校验失败：${problem}` };
                 // a read the platform refuses is no cap (the page carries on): said, not left to look like a check that passed
@@ -703,34 +732,46 @@ export async function run(opts, ctx) {
             extra: {
                 plan: {
                     name: req.name, pairs: req.pairs, products: req.productIds, bid: req.bid, budgetYuan: req.budget.yuan, budgetUnits: req.budget.units, roi: req.roi,
-                    schedule: req.schedule, qcpx: req.qcpx, aigc: { requested: req.aigc, sent: aigc.value }, note: req.note,
+                    schedule: req.schedule, qcpx: req.qcpx, aigc: { requested: req.aigc, sent: aigc.value },
+                    allianceCost: { requested: req.allianceCost, enabled: alliance.enabled, costItems: alliance.costItems }, note: req.note,
                 },
                 created: created.adId === null && created.orderId === null && created.orderIdUnreadable !== true ? null
                     : { adId: created.adId, orderId: created.orderId, ...(created.orderIdUnreadable === true ? { orderIdUnreadable: true } : {}) },
                 account: {
-                    form: FORM_PATH,
+                    form: formPath,
                     flags: {
                         inMultiAwemeWhiteList: flags.inMultiAwemeWhiteList, inAutoAwemeMaterial: flags.inAutoAwemeMaterial, isAutoPullAwemeDefaultOn: flags.isAutoPullAwemeDefaultOn,
                         hitCommissionFreeUpgrade: flags.hitCommissionFreeUpgrade, graph: flags.graph, materialsFlag: decided.deleteProductMaterials, aigcFeature: facts.aigcFeature, table: flags.table, educationSurvey: flags.educationSurvey,
+                        create_ad_migrate_product: flags.create_ad_migrate_product, inStarOrAllianceWhiteList: flags.inStarOrAllianceWhiteList,
+                        allianceRoiGuardV1: flags.allianceRoiGuardV1, allianceRoiGuardV2: flags.allianceRoiGuardV2, allianceDefaultEnabled: flags.allianceDefaultEnabled,
                     },
                 },
                 decisions: {
                     enableAigcCreative: {
-                        requested: req.aigc, sent: aigc.value, feature: facts.aigcFeature, officialOrSelf: pairReads.some((r) => r.found && r.officialOrSelf),
-                        reads: 'user/info abInfo qianchuan-product-roi2-aigc-default-open (version 1); get-aweme-list-v2 action 11 authTypes of the pairs',
+                        requested: req.aigc, sent: aigc.value, feature: aigcFeature, officialOrSelf: pairReads.some((r) => r.found && r.officialOrSelf),
+                        reads: isCreateAd ? '/create-ad/overall-product always displays the AIGC field (async__384 mod 25445); get-aweme-list-v2 action 11 authTypes of the pairs' : 'user/info abInfo qianchuan-product-roi2-aigc-default-open (version 1); get-aweme-list-v2 action 11 authTypes of the pairs',
                         neverSeen: 'no native request of the page was captured: both true and false are requests the page can send; --aigc off ran twice for real (2026-10-10, accepted both times), true / auto / omit never, so which value a prefilled form sends is not known',
+                    },
+                    overallROICostItems: {
+                        requested: req.allianceCost, allianceCostEnabled: alliance.enabled, sent: alliance.costItems,
+                        inStarOrAllianceWhiteList: flags.inStarOrAllianceWhiteList, allianceDefaultEnabled: flags.allianceDefaultEnabled, anyAllianceTalent,
+                        because: alliance.reason,
                     },
                     autoAwemeMaterial: { sent: decided.autoAweme ? false : null, because: 'get-whitelist inAutoAwemeMaterial' },
                     deleteProductMaterials: { sent: decided.deleteProductMaterials ? false : null, because: 'get-whitelist: the page\'s tH over uni_material_unlimited, overall_product_multi_material_pair_relaxation, overall_product_multi_unlimit_material' },
                     smartShippingInsuranceMode: { sent: decided.shippingInsuranceMode, because: 'get-whitelist inSmartShippingInsuranceWhiteList; GetSmartShippingInsuranceSwitch' },
                     smartInstallmentMode: { sent: decided.installmentMode, because: 'get-whitelist inSmartInstallmentWhiteList; smart_installment_default_on_white_list' },
+                    goodsDirectPay: {
+                        inCreateBody: false, invokedByCli: false,
+                        because: '「为店铺开启货款直投升级版」在 /create-ad/overall-product 中仅作为建单成功后的 onCreateSuccess 短信弹窗钩子（async__384 mod 93592），不在 ad/create 请求体中，CLI 绝不触发',
+                    },
                     entryTag: { sent: decided.entryTag, table: flags.table, because: 'get-whitelist: any of pmc_overall_list_v2, isHitPreventAccountStop, isHitOverallProductView, Hit24PurPayROI, create_ad_migrate_product, create_ad_migrate_live is true, or user/info: the A/B variable qianchuan-chengfang-education-survey is on version 1 → the React 乘方 table, whose 新建 button opens the form with aavid alone (no tag); else the Vue table, which tags the visit' },
                     channelInfo: req.pairs.flatMap((pair, i) => (pairReads[i].channel === undefined ? [] : [{ productId: pair.productId, awemeUid: pair.awemeUid, channelInfo: pairReads[i].channel }])),
                 },
                 reads: {
                     accountFacts: facts, submitGates: gates,
                     roiCap: roiRead === null ? null : {
-                        available: roiRead.available, roi2UpperBound: roiRead.roi2UpperBound, suggestedGoal: roiRead.ecpRoi2Goal, graph: flags.graph, ...(roiRead.available ? {} : { reason: roiRead.reason }),
+                        available: roiRead.available, roi2UpperBound: roiRead.roi2UpperBound, suggestedGoal: roiRead.ecpRoi2Goal, graph: suggestionGraph, costItems: alliance.costItems, ...(roiRead.available ? {} : { reason: roiRead.reason }),
                         ...(roiBeforeSend === null ? {} : { beforeSend: roiBeforeSend }),
                     },
                     pairs: req.pairs.map((pair, i) => {
@@ -739,7 +780,7 @@ export async function run(opts, ctx) {
                         const delivery = deliveryTypes.find((d) => d.productId === pair.productId);
                         return {
                             productId: pair.productId, awemeUid: pair.awemeUid, productFound: product.found, deliverable: product.deliverable, tagCount: Array.isArray(product.tags) ? product.tags.length : 0,
-                            rowFound: row.found, official: row.official, self: row.self, disabled: row.disabled, disableReasons: row.disableReasons, ineligible: row.ineligible ?? null,
+                            rowFound: row.found, official: row.official, self: row.self, allianceTalent: row.allianceTalent, disabled: row.disabled, disableReasons: row.disableReasons, ineligible: row.ineligible ?? null,
                             deliveryFlagged: delivery === undefined ? null : delivery.flagged.length,
                         };
                     }),

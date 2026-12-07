@@ -59,6 +59,8 @@ export const PATHS = Object.freeze({
     suggestedBid: '/ad/api/creation/v1/delivery-strategy/get-suggested-bid',
     quota: '/ad/api/pmc/v1/uni-promotion/ad/check-common-quota',
     precheckFans: '/ad/api/promotion/agw/PrecheckRetargetFans',
+    roiSuggestion: '/ad/api/creation/v1/roi2-goal/batch-get-suggestion',
+    guestShops: '/ad/api/creation/v1/new-customer/get-shop-list-by-adv-id',
 });
 
 /** The front end's enums this tool uses (index~146 module 947692: AssistTaskScene MaterialHeat 2 @13867, ShowStatus CanNot 2 @14039, BizScene 5 @14272; index~145: SmartBidType @20498, ExternalAction 169 @23746). */
@@ -66,6 +68,13 @@ export const SCENE_HEAT = 2;
 export const MAR_GOAL_LIVE = 2;
 export const SMART_BID = Object.freeze({ nobid: 7, custom: 0 });
 export const EXTERNAL_ACTION_DEAL = 169;
+/** 净成交ROI 的深度转化目标（ExternalAction PurePayROI / DeepExternalAction NetOrderPay，枚举值 576；2026-12-04 页面真实建任务的请求体里就是它）。 */
+export const DEEP_EXTERNAL_ACTION_NET_ROI = 576;
+/** 新客定向 EcomGuestType（uni-pmc 2026-12-04 版 index~146 @module 947692：Unknown 0、NoBuyByShop 1、NoBuyByAwemeId 2、NoBuyByBrand 3）。只做了线上见过的店铺新客。 */
+export const ECOM_GUEST_TYPE = Object.freeze({ none: 0, shop: 1 });
+/** ROI 目标的页面范围（弹窗校验 q，index~161 @17663：0.01–100，最多两位小数）。 */
+export const ROI_MIN = 0.01;
+export const ROI_MAX = 100;
 export const BIZ_SCENE_HEAT_QUOTA = 5;
 export const SHOW_STATUS_CANNOT = 2;
 export const UNITS_PER_YUAN = 100000;
@@ -104,7 +113,7 @@ const unitsText = (v) => (typeof v === 'string' && /^\d{1,32}$/.test(v) ? v.repl
 // ---------------------------------------------------------------------------------------------------------------------------------
 // What the operator gives (every check here comes before anything is opened)
 
-const AUDIENCE_OPTIONS = ['gender', 'age', 'fan-accounts', 'fan-categories', 'fan-behaviors', 'fan-days', 'exclude-own-fans'];
+const AUDIENCE_OPTIONS = ['gender', 'age', 'fan-accounts', 'fan-categories', 'fan-behaviors', 'fan-days', 'exclude-own-fans', 'new-customers', 'guest-shop'];
 
 function oneOf(opts, name, values, what) {
     const v = opts[name];
@@ -205,7 +214,30 @@ export function parseAudience(opts) {
         if (followOnly && String(days) !== '15') throw usageError('--fan-days must be 15 when FOLLOWED_USER is the only behaviour: the page then always sends 15 days');
         fans = { categories, accounts, behaviors, days: Number(days), timeScope: TIME_SCOPES[String(days)] };
     }
-    return { gender, age, fans, excludeOwnFans: opts['exclude-own-fans'] === true, given };
+    let newCustomers = null;
+    let guestShop = null;
+    if (opts['new-customers'] !== undefined) {
+        if (opts['new-customers'] === 'brand' || opts['new-customers'] === 'aweme') {
+            throw usageError(`--new-customers ${opts['new-customers']} is not built: only 店铺新客 (shop) has been seen in a real create (2026-12-04); 品牌新客 / 抖音号新客 have not`);
+        }
+        if (opts['new-customers'] !== 'shop') throw usageError(`--new-customers must be shop (店铺新客; got ${JSON.stringify(String(opts['new-customers']).slice(0, 20))}); leave it out for 不限`);
+        newCustomers = 'shop';
+    }
+    if (opts['guest-shop'] !== undefined) {
+        if (newCustomers !== 'shop') throw usageError('--guest-shop goes with --new-customers shop only (the shop whose 新客 are targeted)');
+        [guestShop] = parseIdList(opts['guest-shop'], { name: 'guest-shop', max: 1 });
+    }
+    return { gender, age, fans, excludeOwnFans: opts['exclude-own-fans'] === true, newCustomers, guestShop, given };
+}
+
+/** --roi：净成交ROI 目标，照页面校验 q（index~161 @17663）：必填、数字、最多两位小数、0.01–100。返回 { text, number }。 */
+export function parseHeatRoi(value) {
+    if (value === undefined || value === '') throw usageError('--roi is required with --goal net-roi: the 净成交ROI 目标 (0.01 to 100, at most two decimals; the page: "请输入期望的ROI目标")');
+    const text = String(value);
+    if (!/^\d+(\.\d{1,2})?$/.test(text)) throw usageError(`--roi must be plain digits with at most two decimals (got ${JSON.stringify(text.slice(0, 20))}; the page: "支持范围: 0.01-100，最多两位小数")`);
+    const number = Number(text);
+    if (number < ROI_MIN || number > ROI_MAX) throw usageError(`--roi ${text} is outside 0.01 to 100 (the page: "支持范围: 0.01-100，最多两位小数")`);
+    return { text: String(number), number };
 }
 
 /**
@@ -219,13 +251,14 @@ export function parseHeatArgs(opts) {
     let goal = null;
     if (mode === 'custom') {
         if (opts.goal === 'roi') {
-            throw usageError('--goal roi is not built: which ROI variant the page offers (支付ROI, or 净成交ROI / 综合营销ROI) depends on account flags, and none of these requests has been seen; use --goal deal',
-                'The page\'s ROI goal sends ExternalAction 169 with DeepExternalAction 576 or none, and an EcpRoi2Goal (uni-pmc index~160 @25037); this tool sends neither.');
+            throw usageError('--goal roi is ambiguous: use --goal net-roi (净成交ROI, ExternalAction 169 + DeepExternalAction 576 + EcpRoi2Goal — seen in a real create on 2026-12-04); 支付ROI is not built',
+                'The page\'s 支付ROI variant sends ExternalAction 169 without DeepExternalAction (uni-pmc index~161 @25171); no such create has been seen.');
         }
-        goal = oneOf(opts, 'goal', ['deal'], 'the 优化目标 of 控成本追投 — deal 直播间成交 (a bid per order)');
+        goal = oneOf(opts, 'goal', ['deal', 'net-roi'], 'the 优化目标 of 控成本追投 — deal 直播间成交 (a bid per order) or net-roi 净成交ROI (an ROI goal, no bid)');
     } else if (opts.goal !== undefined) {
         throw usageError('--goal goes with --mode custom only: 放量追投 has no 优化目标 (the page shows the field for 控成本追投 only)');
     }
+    if (goal !== 'net-roi' && opts.roi !== undefined) throw usageError('--roi goes with --mode custom --goal net-roi only (the 净成交ROI 目标)');
     const material = oneOf(opts, 'material', ['live', 'video'], 'what is boosted — live 直播间画面 (the plan\'s live-room picture) or video (videos given with --videos)');
     let videos = [];
     if (material === 'video') {
@@ -239,12 +272,16 @@ export function parseHeatArgs(opts) {
     const budget = parseHeatBudget(opts.budget, mode);
     let duration = null;
     let bid = null;
+    let roi = null;
     if (mode === 'nobid') {
         if (opts.bid !== undefined) throw usageError('--bid goes with --mode custom --goal deal only: 放量追投 has no bid');
         duration = parseBoostDuration(opts.duration);
     } else {
         if (opts.duration !== undefined) throw usageError('--duration goes with --mode nobid only: 控成本追投 has no duration — its budget is a DAILY budget and the task runs until it is ended');
-        bid = parseHeatBid(opts.bid, budget);
+        if (goal === 'net-roi') {
+            if (opts.bid !== undefined) throw usageError('--bid goes with --goal deal only: a 净成交ROI task has an ROI goal (--roi) and no bid (the page sends no Bid for it)');
+            roi = parseHeatRoi(opts.roi);
+        } else bid = parseHeatBid(opts.bid, budget);
     }
     if (opts.name === undefined) throw usageError('--name is required: the task\'s name (the page pre-fills 「<date>_素材追投_<time>」; this tool wants it given)');
     const name = checkTaskName(opts.name);
@@ -252,7 +289,7 @@ export function parseHeatArgs(opts) {
     if (audience !== null && mode !== 'custom') {
         throw usageError(`${audience.given.map((k) => `--${k}`).join(', ')}: the audience (定向人群) goes with --mode custom only — the page shows the field for 控成本追投 only (uni-pmc index~8 @6546)`);
     }
-    return { id, mode, goal, material, videos, budget, duration, bid, name, audience };
+    return { id, mode, goal, material, videos, budget, duration, bid, roi, name, audience };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -280,20 +317,29 @@ export function audienceBackModel(a) {
         m.awemeFanBehaviors = [...a.fans.behaviors];
         m.awemeFanTimeScope = a.fans.behaviors.length === 1 && a.fans.behaviors[0] === BEHAVIORS.FOLLOWED_USER ? TIME_SCOPES[15] : a.fans.timeScope;
     }
-    m.ecomGuestType = 0;
+    m.ecomGuestType = a.newCustomers === 'shop' ? ECOM_GUEST_TYPE.shop : ECOM_GUEST_TYPE.none;
+    // guestShopId only for 店铺新客 (index~166 @44975: `guestShopId: o===NoBuyByShop ? s : void 0`, then cAn drops undefined)
+    if (a.newCustomers === 'shop') {
+        if (typeof a.guestShopId !== 'string' || !/^[1-9]\d{0,31}$/.test(a.guestShopId)) throw new TypeError('audienceBackModel: 店铺新客 needs the chosen shop id (guestShopId)');
+        m.guestShopId = a.guestShopId;
+    }
     m.filterOwnAweme = a.excludeOwnFans ? 1 : 0;
     return m;
 }
 
 /**
- * The create body's `Audience` (the modal's format, index~160 @26098-26400): the back model without filterOwnAweme (and without guest ids, which this tool never has), plus
- * `ownAwemeNumber: primaryAdInfo.awemeId` at the end when filterOwnAweme is 1 (@26325), capitalised.
+ * The create body's `Audience` (the modal's format, index~160 @26098-26400; 2026-12-04 版 index~161 @25890): the back model without filterOwnAweme and without the guest ids, plus
+ * `ownAwemeNumber: primaryAdInfo.awemeId` at the end when filterOwnAweme is 1 (@26325), capitalised. The shop of 店铺新客 goes to the TOP of the body as GuestShopID (guestShopOf).
  */
 export function audienceForBody(back, awemeId) {
-    const { filterOwnAweme, ...rest } = back;
+    const { filterOwnAweme, guestShopId, guestBrandId, ...rest } = back;
+    void guestShopId; void guestBrandId;
     if (filterOwnAweme === 1) rest.ownAwemeNumber = awemeId;
     return capitalised(rest);
 }
+
+/** 店铺新客的店铺：弹窗在 Create 时把它放在请求体顶层 `GuestShopID`（index~161 @25890：`ecomGuestType===NoBuyByShop&&l&&(v.GuestShopID=l)`），排在 Audience 之前。没有则 null。 */
+export const guestShopOf = (back) => (back !== null && back.ecomGuestType === ECOM_GUEST_TYPE.shop && typeof back.guestShopId === 'string' ? back.guestShopId : null);
 
 /** What the panel's confirm hands PrecheckRetargetFans: the capitalised back model, as it is (index~8 @27951: `getFilterAwemeAccounts($(await E()))`; FilterOwnAweme included). */
 export const audienceForPrecheck = (back) => capitalised(back);
@@ -305,7 +351,7 @@ export const audienceForPrecheck = (back) => capitalised(back);
  * The body of create-uni-prom-assist-task for scene 2 on a live plan, in the page's key order (see the header). `aggregateCid` is the row's value AS THE PLATFORM SENT IT (text, or a
  * safe whole number: then a JSON number, as the page would send it); `videos` are texts; `audience` is the capitalised object or null (no key).
  */
-export function createBody({ planId, mode, material, aggregateCid = null, videos = [], budgetUnits, bidUnits = null, durationSeconds = null, name, audience = null }) {
+export function createBody({ planId, mode, goal = mode === 'custom' ? 'deal' : null, material, aggregateCid = null, videos = [], budgetUnits, bidUnits = null, roi = null, durationSeconds = null, name, guestShopId = null, audience = null }) {
     if (typeof planId !== 'string' || !/^[1-9]\d{0,31}$/.test(planId)) throw new TypeError('createBody: planId must be an id as text');
     if (!Object.hasOwn(SMART_BID, mode)) throw new TypeError('createBody: mode is nobid or custom');
     if (!Number.isSafeInteger(budgetUnits) || budgetUnits <= 0) throw new TypeError('createBody: budgetUnits must be a whole number above 0');
@@ -320,19 +366,31 @@ export function createBody({ planId, mode, material, aggregateCid = null, videos
         if (!ok) throw new TypeError('createBody: aggregateCid must be the row\'s id (text, or a safe whole number)');
         body.AggregateCids = [aggregateCid];
     } else throw new TypeError('createBody: material is live or video');
-    if (mode === 'custom') {
+    if (mode === 'custom' && goal === 'net-roi') {
+        // 净成交ROI（2026-12-04 页面真实创建：ExternalAction 169, DeepExternalAction 576, EcpRoi2Goal <数字>，没有 Bid）
+        if (typeof roi !== 'number' || !(roi >= ROI_MIN && roi <= ROI_MAX)) throw new TypeError('createBody: a net-roi task needs roi (0.01 to 100)');
+        if (bidUnits !== null) throw new TypeError('createBody: a net-roi task has no bid');
+        body.ExternalAction = EXTERNAL_ACTION_DEAL;
+        body.DeepExternalAction = DEEP_EXTERNAL_ACTION_NET_ROI;
+        body.EcpRoi2Goal = roi;
+    } else if (mode === 'custom') {
+        if (goal !== 'deal') throw new TypeError('createBody: goal is deal or net-roi');
         if (!Number.isSafeInteger(bidUnits) || bidUnits <= 0) throw new TypeError('createBody: a custom task needs bidUnits');
         body.ExternalAction = EXTERNAL_ACTION_DEAL;
         body.DeepExternalAction = 0;
     }
     body.Budget = budgetUnits;
-    if (mode === 'custom') body.Bid = bidUnits;
+    if (mode === 'custom' && goal === 'deal') body.Bid = bidUnits;
     if (mode === 'nobid') {
         if (!Number.isSafeInteger(durationSeconds) || durationSeconds <= 0) throw new TypeError('createBody: a nobid task needs durationSeconds');
         if (audience !== null) throw new TypeError('createBody: a nobid task has no audience');
         body.Duration = durationSeconds;
     }
     body.Name = name;
+    if (guestShopId !== null) {
+        if (audience === null || typeof guestShopId !== 'string' || !/^[1-9]\d{0,31}$/.test(guestShopId)) throw new TypeError('createBody: GuestShopID goes with an Audience of 店铺新客, as an id in text');
+        body.GuestShopID = guestShopId;
+    }
     if (audience !== null) body.Audience = audience;
     return body;
 }
@@ -587,6 +645,83 @@ export async function readSuggestedBid(t, account, { planId, videos, awemeId }) 
         if (units === null) throw mismatch(what, `"suggestBid" is ${kindOf(v)}, not an amount`);
         return { suggestBidYuan: unitsYuan(units) };
     });
+}
+
+/** The 3001 the suggestion read answers with its outputs (「提示项场景错误」, for the first input — the page's `.then(e => e && e.data)` reads the data whatever the code). */
+export const ROI_SUGGESTION_OK_CODES = Object.freeze([3001]);
+
+/**
+ * 控成本 + 净成交ROI 的建议值：弹窗的 ROI 组件（uni-pmc 2026-12-04 版 index~28 @26900 `eX`）POST roi2-goal/batch-get-suggestion
+ * `{ getSuggestedRoiGoalInputs: [<o>, <o with DeepExternalAction 576>] }`，o = { PrimaryAID, AssistTaskScene: 2, AuthorId: <抖音号>, MarGoal: 2, DeepExternalAction: 0 }（AdId、ProductIds 是 undefined，不发）；
+ * 读第二项：ecpRoi2Goal（页面「建议目标值不超过 X」）、roi2UpperBound、whiteListMap。2026-12-04 线上只读：平台答 3001「提示项场景错误」但带着两项输出，
+ * 第二项 ecpRoi2Goal 与页面当时显示的建议值相同。是提示，不是校验——只有 whiteListMap.dualCommissionCreationDeliveryLogic 为真时页面才拦「最大不超过 roi2UpperBound」（index~161 @17947）。
+ */
+export function roiSuggestionBody(planId, awemeId) {
+    const base = { PrimaryAID: planId, AssistTaskScene: SCENE_HEAT, AuthorId: awemeId, MarGoal: MAR_GOAL_LIVE };
+    return { getSuggestedRoiGoalInputs: [{ ...base, DeepExternalAction: 0 }, { ...base, DeepExternalAction: DEEP_EXTERNAL_ACTION_NET_ROI }] };
+}
+
+const roiNumber = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? Number(v) : null);
+
+export async function readRoiSuggestion(t, account, { planId, awemeId }) {
+    return hint(async () => {
+        const what = '素材追投 净成交ROI 建议值 roi2-goal/batch-get-suggestion';
+        const json = await readJson(t, SITES.qianchuan, readPost(account, PATHS.roiSuggestion, roiSuggestionBody(planId, awemeId)), { what, returnCodes: [...ROI_SUGGESTION_OK_CODES] });
+        const data = objectField(json, 'data', what);
+        const list = data.getSuggestedRoiGoalOutputs;
+        if (!Array.isArray(list)) throw mismatch(what, `"getSuggestedRoiGoalOutputs" is ${kindOf(list)}, not a list`);
+        const pure = list[1];
+        if (!isObject(pure)) return { suggestRoi: null, upperBound: null, blocksAboveUpper: false, note: 'the answer has no second output (the 净成交ROI one)' };
+        const suggestRoi = roiNumber(pure.ecpRoi2Goal);
+        const upperBound = roiNumber(pure.roi2UpperBound);
+        return {
+            suggestRoi: suggestRoi !== null && suggestRoi > 0 ? suggestRoi : null,
+            upperBound: upperBound !== null && upperBound > 0 ? upperBound : null,
+            blocksAboveUpper: isObject(pure.whiteListMap) && pure.whiteListMap.dualCommissionCreationDeliveryLogic === true,
+            ...(json.status_code !== 0 ? { platformCode: json.status_code, platformMessage: masked(json.message) } : {}),
+        };
+    });
+}
+
+/** The page's rules for an ROI against the suggestion: above roi2UpperBound with the whitelist flag → BLOCK (null otherwise); above the suggestion → the page's orange tip, a warning. */
+export function roiSuggestionProblem(roi, s) {
+    if (!s || s.unavailable !== undefined) return { block: null, warning: null };
+    const block = s.blocksAboveUpper && s.upperBound !== null && roi.number > s.upperBound ? `the ROI goal ${roi.text} is above ${s.upperBound} (the page: 当前设置过高，为保障基本的跑量能力，最大不超过${s.upperBound})` : null;
+    const warning = block === null && s.suggestRoi !== null && roi.number > s.suggestRoi
+        ? `the ROI goal ${roi.text} is above the platform's suggestion ${s.suggestRoi} (the page: 当前设置偏高，建议最大不超过${s.suggestRoi}; 超出建议值影响竞争力) — not a block` : null;
+    return { block, warning };
+}
+
+/**
+ * 店铺新客的店铺选择器（ShopSelect，index~8 @22500-23900）：GET new-customer/get-shop-list-by-adv-id { page } → data.ecpShopAuthorications[].ecpShopInfo.shopId，
+ * pagination.totalPage；页面没给默认值时只有一家就选它，一家都没有显示「店铺选择不能为空，当前未添加授权店铺」。最多读 10 页。返回店铺 id 列表（店铺名不留）。
+ */
+export async function readGuestShops(t, account) {
+    const what = '店铺新客 授权店铺 get-shop-list-by-adv-id';
+    const ids = [];
+    let complete = false;
+    for (let page = 1; page <= 10; page++) {
+        const json = await readJson(t, SITES.qianchuan, accountGet(SITES.qianchuan, account, PATHS.guestShops, { page: String(page) }), { what });
+        const data = objectField(json, 'data', what);
+        const list = data.ecpShopAuthorications ?? [];
+        if (!Array.isArray(list)) throw mismatch(what, `"ecpShopAuthorications" is ${kindOf(list)}, not a list`);
+        for (const [i, x] of list.entries()) {
+            const id = x?.ecpShopInfo?.shopId;
+            if (typeof id !== 'string' || !/^\d{1,32}$/.test(id)) throw mismatch(what, `ecpShopAuthorications[${i}].ecpShopInfo.shopId is ${kindOf(id)}, not an id`);
+            ids.push(id);
+        }
+        const total = Number(data.pagination?.totalPage);
+        if (!Number.isSafeInteger(total) || page >= total || list.length === 0) { complete = Number.isSafeInteger(total) || list.length === 0; break; }
+    }
+    return { shops: ids, complete };
+}
+
+/** Which shop 店铺新客 targets: the one given (it must be an authorised one), else the only authorised shop. A problem (text) or the id. */
+export function guestShopChoice(given, listing) {
+    if (listing.shops.length === 0) return { problem: 'the account has no authorised shop for 店铺新客 (the page: 店铺选择不能为空，当前未添加授权店铺)' };
+    if (given !== null) return listing.shops.includes(given) ? { id: given } : { problem: `--guest-shop ${given} is not one of the account's ${listing.shops.length} authorised shop(s) (get-shop-list-by-adv-id)` };
+    if (listing.shops.length === 1 && listing.complete) return { id: listing.shops[0] };
+    return { problem: `the account has ${listing.shops.length}${listing.complete ? '' : '+'} authorised shops: name the one whose 新客 are targeted with --guest-shop <id>` };
 }
 
 /**

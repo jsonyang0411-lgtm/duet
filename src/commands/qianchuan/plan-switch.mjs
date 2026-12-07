@@ -56,8 +56,12 @@
 // (the restore list says --to on): a start asks the pre-check again and has the start's effects on other plans, so it is not a clean undo.
 //
 // STATE and READ-BACK: the same detail request `qianchuan campaign-detail` sends (plan-state.mjs): adOptType, and the fields a switch must
-// not disturb. A plan whose adOptType is not 0 (on) or 1 (off) — the AdOptType enum also has Unknown -1, Frozen 2, QuotaDisable 3,
-// UniPromDisable 4, SystemDisable 5 — is BLOCKED: nothing is sent for it, and the other plans of the run are written as usual. So is a plan
+// not disturb. adOptType 0 is on, 1 is off, and 4 (UniPromDisable — observed on wire 2026-12-07 with adDeliveryType 52 「系统暂停」
+// on a 追投 task, where clicking 「继续调控」 sent batch_update_operation with optType 1) is shown as `(系统暂停: adOptType 4)`:
+// allowed for `--to on` (optType 1, still subject to the deleted, platform lock, invalid-material and pre-check guards; restore stays
+// empty for it because a plan cannot be restored back to 系统暂停) and BLOCKED for `--to off` (already paused by the system). Any other
+// code — Unknown -1, Frozen 2, QuotaDisable 3, SystemDisable 5, or unknown — is BLOCKED in both directions: nothing is sent for it, and
+// the other plans of the run are written as usual. So is a plan
 // that reads as deleted (adDeliveryType 4), in either direction. So is a plan whose switch the platform LOCKS (`operation.optStatusOperation.editable`
 // false, with its `msg`): the plan table disables the row switch for it (plan-state.mjs lockReason), so no request the page never builds is sent; a lock that
 // is not stated (no flag) is unknown and does not block. A block that says the plan cannot be COMPARED (an unclassifiable switch, a deleted plan) wins over
@@ -98,7 +102,9 @@ import {
     ID_HINT, MAX_PLANS, OPERATION_PATH, OPT_TYPES, OUTCOMES_HELP, PRECHECK_PATH, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, availability, buildPlanWrite,
     operationBody, operationCaller, parseOperationAnswer, planWriteParts, reactOperationBody,
 } from './plan-common.mjs';
-import { MAR_GOAL_LIVE, SWITCH_VALUES, addSceneNotes, lockReason, readPlanState, unclassifiedReason } from './plan-state.mjs';
+import {
+    MAR_GOAL_LIVE, OPT_TYPE_SYSTEM_PAUSED, SWITCH_VALUES, SYSTEM_PAUSED_TEXT, addSceneNotes, lockReason, readPlanState, unclassifiedReason,
+} from './plan-state.mjs';
 
 /**
  * What the note of a run says of its 商品乘方 plans (plan-state.mjs sceneNotes): the page-code place of THIS write in the table the account works in (overall-table.mjs), and what has been run for real on
@@ -133,7 +139,8 @@ export const help = `dy qianchuan plan-switch — start or pause plans: turn eac
 
   --id <id>[,<id>…]    the plans' ids (digits; at most ${MAX_PLANS} per run) — the "id" of a row of qianchuan uni-campaigns (see Scope below)
   --to on|off          the switch the plans should end at (on = start, optType 1; off = pause, optType 2)
-  --from on|off        (optional) the switch the plans are approved to be at NOW: a plan that no longer reads it is not written
+  --from on|off|system-paused
+                       (optional) the switch the plans are approved to be at NOW (system-paused = 系统暂停, adOptType 4): a plan that no longer reads it is not written
 ${AGREEMENT_HELP}${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
@@ -148,8 +155,10 @@ plans always; for 推直播间 plans it asks it only on the plan detail header a
 table's batch bar asks it for none, so what the platform answers for a 推直播间 plan outside that whitelist has not been seen: an answer this tool cannot use
 stops the run with nothing sent. A 推直播间 plan the platform flags as having invalid materials (optStatusOperation.hasUniPromInvalidMaterial; the page's start
 dialog warns of it for these plans) is blocked for a start the same way, without asking.
-A plan's state is read with the request qianchuan campaign-detail sends: adOptType 0 = on, 1 = off; any other code (the AdOptType enum also
-has -1 Unknown, 2 Frozen, 3 QuotaDisable, 4 UniPromDisable, 5 SystemDisable) is shown as unknown and is NOT written to: the plan is blocked
+A plan's state is read with the request qianchuan campaign-detail sends: adOptType 0 = on, 1 = off, 4 = 系统暂停 (UniPromDisable in the page's AdOptType enum,
+shown as "${SYSTEM_PAUSED_TEXT}" — allowed for --to on to resume with optType 1 under the same lock/deleted/pre-check guards, and blocked for --to off because
+it is already paused by the system; restore does not restore back to 系统暂停 — use --to off to manually pause instead); any other code (the AdOptType enum also
+has -1 Unknown, 2 Frozen, 3 QuotaDisable, 5 SystemDisable) is shown as unknown and is NOT written to: the plan is blocked
 (FAILED, nothing sent), and the other plans of the run are written as usual; so is a plan that reads as deleted, in either direction (a deleted plan reading
 off is FAILED with its reason, not "already at the requested value"). The platform's own lock on a plan's switch (operation.optStatusOperation.editable false, with
 its reason) BLOCKS the plan: the plan table disables the switch for it, so this tool sends no request the page never builds for it (FAILED, nothing sent, the lock's
@@ -174,7 +183,12 @@ this tool cannot use, is not sent — start it in the page. The way back from a 
 not be sent and the plan stays paused until it is started in the page — for a live plan the way back is conditional, not a plain undo.
 `;
 
+/** Value accepted by --from / agreement "from" to approve resuming a 「系统暂停」(adOptType 4) plan. */
+export const SYSTEM_PAUSED_FROM = 'system-paused';
+
 const isSwitch = (v) => typeof v === 'string' && SWITCH_VALUES.includes(v);
+const isFrom = (v) => isSwitch(v) || v === SYSTEM_PAUSED_FROM;
+const approvedFromValue = (from) => (from === SYSTEM_PAUSED_FROM ? SYSTEM_PAUSED_TEXT : (from ?? undefined));
 
 /** The targets of this run: [{ id, to, from }] from the flags or the agreement; every problem is a usage error (nothing is made yet). */
 export function targetsOf(opts) {
@@ -183,7 +197,7 @@ export function targetsOf(opts) {
         const agreed = readAgreement(opts.agreement, { max: MAX_PLANS });
         for (const t of agreed) {
             if (!isSwitch(t.to)) throw usageError(`agreement target ${t.id}: "to" must be "on" or "off"`);
-            if (t.from !== null && !isSwitch(t.from)) throw usageError(`agreement target ${t.id}: "from" must be "on" or "off"`);
+            if (t.from !== null && !isFrom(t.from)) throw usageError(`agreement target ${t.id}: "from" must be "on", "off" or "${SYSTEM_PAUSED_FROM}"`);
         }
         if (new Set(agreed.map((t) => t.to)).size > 1) {
             throw usageError('the agreement asks for both on and off: one run writes one direction (the request carries one optType)');
@@ -193,7 +207,7 @@ export function targetsOf(opts) {
     if (opts.id === undefined || opts.id === '') throw usageError('--id is required (or --agreement)', ID_HINT);
     if (opts.to === undefined) throw usageError('--to is required: on or off');
     if (!isSwitch(opts.to)) throw usageError(`--to must be on or off (got "${String(opts.to).slice(0, 40)}")`);
-    if (opts.from !== undefined && !isSwitch(opts.from)) throw usageError(`--from must be on or off (got "${String(opts.from).slice(0, 40)}")`);
+    if (opts.from !== undefined && !isFrom(opts.from)) throw usageError(`--from must be on, off or ${SYSTEM_PAUSED_FROM} (got "${String(opts.from).slice(0, 40)}")`);
     return parseIdList(opts.id, { name: 'id', max: MAX_PLANS }).map((id) => ({ id, to: opts.to, from: opts.from ?? null }));
 }
 
@@ -273,12 +287,12 @@ export const PAUSE_RESTORE_NOTE = 'the way back from this pause is a start (--to
     + 'and has the effects on other plans that platformEffects lists for a start — it is not a clean undo';
 
 /**
- * Why the plan's switch cannot be COMPARED with the requested one at all — a plan in a state this tool cannot classify, or a deleted plan (whatever
- * its switch reads, in either direction). Such a block wins over "already at the requested value" (run() below).
+ * Why the plan's switch cannot be COMPARED with the requested one at all — a plan in a state this tool cannot classify (or 「系统暂停」 adOptType 4
+ * when `to` is not `'on'`), or a deleted plan (whatever its switch reads, in either direction). Such a block wins over "already at the requested value" (run() below).
  */
-export function unsoundReasons(state) {
+export function unsoundReasons(state, to = null) {
     const reasons = [];
-    const unclassified = unclassifiedReason(state.adOptType);
+    const unclassified = unclassifiedReason(state.adOptType, { allowSystemPaused: to === 'on' });
     if (unclassified !== null) reasons.push(unclassified);
     if (state.deleted) reasons.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}); a deleted plan cannot be switched`);
     return reasons;
@@ -289,7 +303,7 @@ export function unsoundReasons(state) {
  * invalid materials, and the platform's own lock on the switch (plan-state.mjs lockReason). The last two only matter when a write would be sent.
  */
 export function blockReasons(state, to) {
-    const reasons = unsoundReasons(state);
+    const reasons = unsoundReasons(state, to);
     if (to === 'on' && state.hasInvalidMaterial === true && state.marGoal === MAR_GOAL_LIVE) {
         reasons.push('the platform flags invalid materials on this 推直播间 plan (optStatusOperation.hasUniPromInvalidMaterial), which starting it removes; the page asks the operator to confirm that and this tool cannot: start it in the page');
     }
@@ -338,18 +352,24 @@ export async function run(opts, ctx) {
         const overall = await chooseOverallBody(t, account, states, { command: 'plan-switch', difference: 'its batch bar lists objectID before type and sends no isBatch, which the 全域 table\'s batch bar does not' });
         const stateOf = new Map(states.map((s) => [s.id, s]));
         const preChecks = new Map(); // plan id -> what the platform's pre-check said (a run that started plans)
+        const systemPausedActiveIds = [];
         const plans = targets.map((target, i) => {
             const state = states[i];
             // "Already at the requested value" is true only where the switch can be compared at all (not an unclassifiable state, not a deleted plan): those blocks win.
             // A block that only says a write is not made now (the platform's lock, a start that removes materials) matters only when a write would be sent.
-            const noChange = unsoundReasons(state).length === 0 && state.switch === to;
+            const noChange = unsoundReasons(state, to).length === 0 && state.switch === to;
             const blocked = noChange ? [] : blockReasons(state, to);
             const askedFirst = to === 'on' && blocked.length === 0 && !noChange;
+            const fromSystemPaused = state.adOptType === OPT_TYPE_SYSTEM_PAUSED;
+            if (fromSystemPaused && askedFirst) systemPausedActiveIds.push(state.id);
+            const previewDetail = askedFirst
+                ? `${fromSystemPaused ? '原状态为「系统暂停」(adOptType 4)，开启将恢复投放（optType 1）；' : ''}a run asks the platform's pre-check before it starts this plan and sends nothing for it unless the answer is Pass (a preview does not ask)`
+                : undefined;
             return {
                 id: target.id, current: state.switch, desired: to, noChange,
                 ...(blocked.length ? { blocked } : {}),
-                ...(askedFirst ? { previewDetail: 'a run asks the platform\'s pre-check before it starts this plan and sends nothing for it unless the answer is Pass (a preview does not ask)' } : {}),
-                approvedCurrent: target.from ?? undefined,
+                ...(previewDetail !== undefined ? { previewDetail } : {}),
+                approvedCurrent: approvedFromValue(target.from),
                 conflictCheck: async () => (await readPlanState(t, account, target.id)).switch,
                 watched: Object.fromEntries([...WATCH_FIELDS, ...EXPECT_FIELDS].map((f) => [f, state[f]])),
             };
@@ -391,6 +411,12 @@ export async function run(opts, ctx) {
         const evidence = described > 0 ? evidenceOf(to, described, overall?.style) : null;
         // Something was paused: the way back is a start, which is not a clean undo (its own pre-check, its effects on other plans).
         if (to === 'off' && outcome.restore.length > 0) outcome.notes = [...(outcome.notes ?? []), PAUSE_RESTORE_NOTE];
+        if (to === 'on' && systemPausedActiveIds.length > 0) {
+            outcome.notes = [
+                ...(outcome.notes ?? []),
+                `计划 ${systemPausedActiveIds.join(', ')} 原状态为「系统暂停」(adOptType ${OPT_TYPE_SYSTEM_PAUSED})，${opts.execute ? '本次' : '预览'}按开启投放（optType 1）处理；系统暂停状态由平台触发，无法恢复回「系统暂停」（restore 不含该计划，如需再次停投请手动暂停 --to off）`,
+            ];
+        }
         addSceneNotes(outcome, states, sceneEntry(overall));
         return finishWrite({
             site, command: 'plan-switch', execute: opts.execute, run: outcome, ctx,

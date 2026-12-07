@@ -2771,3 +2771,183 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 - 没做：一键控量、追投的暂停 / 开启 / 删除、整表编辑（`update-uni-prom-assist-task`）、ROI 目标的控成本追投。
 
 **数**：平台请求只有上面的只读；业务写 0。这条分支上 399 条平台命令（263 读、136 写；千川 116）。离线测试：`test/qianchuan-heat-start.test.mjs` 30、`qianchuan-heat-tasks` 17、`qianchuan-heat-stop` 21、`qianchuan-heat-bid` 15、`qianchuan-boost-live` 21、`qianchuan-create-live-suggest` 16、`write-plan-refused-data` 4（七个新文件 124 条，全过）；直播计划建单的基线夹具重录了 `live/*` 十条（多两个读），`product/*`、`shop/*` 的摘要一字未变；变异检查表 `tools/qc-overall-scene-mutants.mjs` 的 B01、B03 跟着 `boost-start` 的新行改了，仍被杀死。这条分支上的整套离线测试 11694 条（11687 通过、6 失败、1 跳过，540 个测试文件；6 条失败是核对旧引用的测试读不了开发机桌面上的旧脚本库 `~/Desktop/douyin-engineering-evidence/`——当天被 macOS 隐私设置挡着，与这次改动无关，改动没有碰这些测试文件）。**在 GitHub 上的 main `4b70cbc` 之上重放（2026-11-26），推到分支 `live-heat`，等合并**（第七十七至八十二节在开发主线和别的分支上，这条分支没有）。
+
+## 八十四、推直播间：素材追投的暂停 / 开启（`heat-switch`）与放量追投的预算、时长（`heat-edit`）；第一条真实直播计划上的只读（2026-12-02；真实平台只读；业务写 0）
+
+**起因**：运营当天下午要投第一场达人专场。投手的打法里，短视频的控成本追投要「建好先暂停，等放量追投把素材测出来再开」，放量追投跑得好要加预算、加时长；第八十三节的四条命令能建、能读、能结束、能改出价，缺这两样。
+
+**证据**：页面当天（2026-12-02）的前端代码，从已登录千川标签页的浏览器缓存里读出来（脚本是 CDN 上的静态文件，没有向平台发业务请求），引用到的六个文件存在仓库外 `~/.douyin-engineering/evidence-2026-12-02/`。与第八十三节的引用相比，分包编号挪了一位（当时的 index~160 现在是 index~161），模块号和代码没变。
+
+1. **`qianchuan heat-switch`（写）**：一条任务的「暂停调控」/「继续调控」。任务行的图标（index~28 @31850、@32001）打开对话框模块 117122（@32930；「确定暂停所选的任务吗？」「确定要开启调控吗？」），提交把 Pause → OperationType.Pause、Start → OperationType.Enable（@33922、@33974；枚举在 index~104 @20656：Enable 1、Pause 2、Delete 3、Frozen 6），调模块 203714（index~161 @10196）发 `POST /ad/api/pmc/v1/batch_update_operation { objects: [{ objectID: <任务 id>, type: 1 }], optType: 2 | 1 }`——与「结束调控」（optType 6，`heat-stop`）同一个对话框、同一个接口，也是 `plan-switch` 对计划发的那个请求。一次一条（批量栏的请求这次没读到）。开关依次从行的 `adOptType`（任务行带不带，线上未见）、行自己的图标标志（给「继续调控」是手动暂停、给「暂停调控」是没暂停）、状态文字读；因别的原因暂停（直播间未开播、预算）又什么都读不出的算未知、不猜，照发，只凭读回下结论。
+2. **`qianchuan heat-edit`（写，预算调高会多花钱）**：只做**放量追投**任务的调控总预算和 / 或调控时长——任务行的「编辑任务」＝任务弹窗的编辑模式（index~161）。编辑模式的各字段从任务行取初值（预算 @12136，时长＝(endTime − startTime) / 3600 @12253，素材 @13716，方式 @14379，名称 @29472），提交 `eX`（@23658）在 `{ MarGoal, PrimaryAID }` 上加 `AssistTaskID`、换用 `update-uni-prom-assist-task`（@26481；index~146 @6601 → index~145 @58526），再按表单自己的顺序（@21612）把可见字段逐个格式化加进去（@24268 起）。放量任务发出的是 `{ MarGoal: 2, PrimaryAID, AssistTaskID, Scene: 2, SmartBidType: 7, Mids + VideoLegoMids | AggregateCids, Budget, Duration, Name }`：素材和名称照任务行原样再发。页面的规则写前判：预算不低于 100（@16114）、改动不小于 10 元（@16893）、不高于主计划预算（@16776），时长 0.5–24 小时且为 0.5 的倍数（@17422）。控成本任务的编辑还带目标、出价、定向，没有做。
+3. **离线测试**：`test/qianchuan-heat-switch.test.mjs` 11 条、`test/qianchuan-heat-edit.test.mjs` 12 条（请求逐字对照、预览只读、成功、无需改动、各种拦截、被拒 / 平台不应用 / 丢答 / 墙）。假平台（`test/qianchuan-heat-tasks-helpers.mjs`）的 `batch_update_operation` 现在认 optType 2 / 1（别的仍按结束处理，原有测试不变），并多了 `update-uni-prom-assist-task`。`identity-guard` 的最小参数表、MODULE-MAP 第九 / 十二节、REFERENCE 的逐命令表、README 都加了这两条；README 的命令数改成注册表的 **403 条（264 读、139 写；千川 118、罗盘 114、抖店 72、百应 99）**——改之前 README 写的是 400 / 98，注册表已是 401 / 99（百应多一条读，那条计数测试当时就不过）。
+4. **真实平台，只读**（账户当天上午由运营在页面上建了第一条推直播间计划，控成本）：`uni-live-campaigns` 第一次读到真实的直播计划行（1 条，开关开、状态「关联直播间未开播」）；`heat-tasks` 的任务列表请求第一次得到真实应答，是空表（0 条，`complete` 真）——**任务行的真实形状仍然没见过**；`dict-fan-targets --view search` 按昵称搜到账号；`heat-start` 的预览（控成本 + 直播间成交 + 直播间画面 + 性别 / 年龄 / 达人与八种互动行为）第一次在真实账户上走完全部写前读：两个账户开关都为真，计划行的「创建」可见可编辑，控成本预算上限、建议出价、当日配额、达人预检、名称两项检查都答了、都通过，预览里的金额换算与页面一致。业务写 0。
+5. **没验的**：两条新命令和第八十三节四条写命令的真实执行；任务行的真实形状（`adOptType`、`assistTaskInfoMap[2].operation` 各标志、素材列表项里 `materialId` 的类型）；直播间未开播时手动暂停的任务显示什么状态；批量栏的暂停 / 开启；任务开始后改时长平台怎么算；控成本任务的编辑。第一次真实写仍按第八十三节的约定：直播间没开播时建的追投不花钱，先在这时建一条、到调控页签逐项对。
+
+## 八十五、推直播间：素材追投第一次真实写——`heat-start` 建成一条控成本任务；直播间未开播时「继续调控」和放量追投被平台拒绝；任务行的真实形状（2026-12-02；真实平台；工具的业务写 8 个，生效 6 个；另有页面自己的添加视频 1 次）
+
+**约定**（运营当轮同意；直播间未开播、追投不花钱时做）：对象是计划 （直播大计划） 下由工具新建的任务；写入上限 6 次，每次只发一遍、不重试；遇墙、登录失效、结果不明或读回不符即停，不自动清理。原定六步：建控成本 → 暂停 → 开启 → 建放量 → 改放量的预算与时长 → 结束放量。每步之前重读计划状态（始终是「关联直播间未开播」）。
+
+1. **`heat-start` 控成本（真实写 1，`VERIFIED_SUCCESS`）**：直播间画面、直播间成交出价、性别与三个年龄段的定向（没有达人定向）；出价是当时建议出价的 1.05 倍，日预算是不低于 5 倍出价的整数。平台答 `{ data: { id }, status_code, message }`，任务 1883439570091272 随即出现在任务列表，方式、预算、出价、目标逐项相符。任务留在计划里给当天直播用。
+2. **任务行的真实形状（第一次见到）**：`ad.adOptType` 带着，是整数（这条是 1）；`ad.adDeliveryType` 119、`adDeliveryName`「调控暂停（全域投放待投放）」——直播间未开播时建成的任务就是这个状态，即状态表里的「已暂停 · 全域主计划投放后自动开启」。`ad.assistTaskInfoMap[2].operation` 只带 `start`、`statistics`、`edit`、`delete` 四个键（都是 visible / editable 真），**没有 `pause`、没有 `finish`**：没开始投放的任务，页面给的是「继续调控」和「删除任务」，不给「暂停调控」「结束调控」。`materialList[0]` 是 `{ materialId, roomMaterial, videoType }`；`materialId` 是文本，等于主计划行的 `aggregateCid`（也等于 `roomMaterial.id`），**不等于**任务自己的 `ad.aggregateCid`——所以 `heat-edit` 拿 `materialList[].materialId` 当 `AggregateCids`，与创建时发的是同一个值。控成本任务的 `endTime − startTime` 约十年（没有时长）。`ad.audience` 带着定向（`gender` 是文本，`age` 是数组）。
+3. **`heat-switch --to off`（预览，写 0）**：`NO_CHANGE_NEEDED`，`adOptType` 1 读作关。未开播时页面不给暂停键，这一步没有可测的东西。
+4. **`heat-switch --to on`（真实写 1，`FAILED`，平台拒绝）**：行的「继续调控」可见可编辑，请求照发；平台答「全域投放计划暂停状态，暂不支持开启」，读回没变。`batch_update_operation` 带任务对象的请求第一次在线上发出，平台受理并按业务规则作答。**平台行为**：主计划没在投放时，追投任务手动开不了；按状态文字，主计划投放后自动开启（没见过，当天开播后看）。
+5. **`heat-start` 放量（真实写 1，`FAILED`，平台拒绝）**：`status_code 3001`「全域项目已暂停，仅在投放中状态下支持开启调控」，没有建出任务（读回确认）。**平台行为**：放量追投只能在主计划投放中建，控成本追投可以提前建。预览的各项写前读都通过——页面自己也不在提交前拦这一条。
+6. **没做的**：`heat-edit`、`heat-stop` 的真实执行（没有放量任务可改、可结束）；`heat-switch` 的暂停和暂停之后的开启（要任务在投放中）；带达人定向的真实创建（同日预览过三组各 30 个账号，达人预检没有无效项）；短视频素材的创建；`heat-bid`。
+7. **该改还没改的**：`heat-stop` 对「行带着操作标志、却没有 `finish` 键」现在按未知处理、照发、让平台决定；真实的行说明键不在就是页面不给，应改成拦下（未投放的任务页面给的是删除，本项目没有删除任务的命令）。`heat-switch` 的预览可以在状态 119 时说明平台会拒绝开启。`heat-start`、`heat-switch` 源码头部的可用性分级和帮助里「真实执行没做过」的说法还没按这一节改。
+8. **请求计数**（`DY_REQUEST_LOG`）：写接口共 3 个请求（创建 2、操作 1），其余是读。完整应答含账号标识，存在仓库外 `~/.douyin-engineering/evidence-2026-12-02/live-run/`。
+9. **同日 13:28，页面自己的「添加视频」请求（不是工具命令；真实写 1，平台答成功）**：投手要求给这条直播计划再加一条抖音号主页视频，运营当轮让 Claude 代点。在 Claude 自己新开的标签页里（运营的标签页没动）走计划详情「素材 → 视频 → 添加视频」，在「我的视频」里选一条、确定，在「确认添加并开始投放 1 个素材吗？」里再确定。页面发的是 `POST /ad/api/pmc/v1/uni-promotion/material/add-uni-prom-materials { aggregateAID: <计划 id>, proceduralCreative: { videoMaterial: [{ coverImage: { webUrl, webUri, width, height }, videoId, awemeItemId, itemSource, imageMode, title, productId, teaParams }] } }`，平台答 `{ data: {}, status_code: 0, message: "success" }`，随后页面重读素材列表（`material/list-required`、`material/list-optional`）：视频从 4 条变 5 条，新的一条素材状态「未审核」。计划的开关、日预算、ROI 目标读回没变。这个请求第一次被看到（A 级，抓的是页面自己发的；原始记录在仓库外同一目录）；本项目还没有给直播计划加视频的命令。
+10. **同日 13:35–13:37，第二批（运营转达投手同意后说「建」；真实写 5，全部 `VERIFIED_SUCCESS`）**：同一条计划下再建五条控成本任务，都是直播间画面、直播间成交出价、性别与三个年龄段。两条只有这些定向（出价各比上一档高 5%，预算为不低于 5 倍出价的整数）；三条另带 30 个抖音达人账号、八种互动行为、近 15 天（`--fan-accounts` / `--fan-behaviors` / `--fan-days`）——**带达人定向的创建第一次真实发出**。任务 1883441476284691、1883441485355063、1883441522758676、1883441527944455、1883441537584487。除命令自己比的方式 / 预算 / 出价 / 目标外，另从任务行的 `ad.audience` 逐条核对：`awemeFanAccounts` 30 项、与发出的名单逐个相同，`awemeFanBehaviors` 与发出的相同，`awemeFanTimeScope` 是文本 "1"，`gender` / `age` 相同。六条任务都是状态 119。三条未投放的任务存在时，控成本预算上限的读（`get-assist-task-total-budget`）仍答已用 0：没投放的任务不占当日额度。**没做**：达人定向在页面编辑弹窗里的显示没有核对（后台标签页里筛选下拉点不开，运营正在用前台标签页，没有去抢）。
+11. **顺带看到的两个平台行为**：(a) 13:28 给计划加视频之后，已有那条任务的 `modifyTime` 变成加视频的时刻，`ad.audience` 里的 `qcLimitedRegion` 键不见了，其余没变——计划素材的变动会带着改任务记录；(b) 13:34 的一次任务列表读取里，这条任务的行没带素材列表，被判成「不是素材追投任务」、列表不完整，几秒后的三次读取都正常——列表偶尔会缺字段，写后读回遇到时先独立再读，不按一次读取下结论。
+
+## 八十六、首场直播当晚：素材追投与一键起量在投放中的任务上真实执行；三件页面上做的事补成命令（2026-12-02 15:45–22:30；真实平台；工具的业务写 94 个；页面自己的写 11 个）
+
+运营当天 15:45 开播、约 21:00 下播，投手逐条指挥，每一批写入都是运营当轮同意后执行。证据在仓库外 `~/.douyin-engineering/evidence-2026-12-02/live-run/`（每次运行的结果文件、`requests.jsonl`）。
+
+1. **工具的真实执行（结果文件里 `executed: true` 的运行 98 次，业务写 94 个）**：
+
+   | 命令 | 运行 | 写请求 | 判词 |
+   |---|---|---|---|
+   | `heat-start`（控成本与放量；直播间画面与视频；带与不带达人定向） | 40 | 40 | 35 `VERIFIED_SUCCESS`、5 `ACCEPTED_UNVERIFIED` |
+   | `heat-switch --to off` | 23 | 22 | 22 `VERIFIED_SUCCESS`；1 次发送前拦下 |
+   | `heat-stop`（一条和多条） | 13 | 13 | 24 个目标全部 `VERIFIED_SUCCESS` |
+   | `heat-edit`（放量追投的预算 / 时长） | 14 | 12 | 12 `VERIFIED_SUCCESS`；2 次发送前拦下 |
+   | `plan-roi`（直播计划：15.98→12.78、12.78→13.42） | 2 | 2 | 2 `VERIFIED_SUCCESS` |
+   | `boost-start`（直播计划） | 5 | 4 | 4 `ACCEPTED_UNVERIFIED`（平台受理，读回读不到任务）；1 次因已有进行中的任务被拦下 |
+   | `plan-switch --to off`（下播后暂停直播计划） | 1 | 1 | `VERIFIED_SUCCESS` |
+
+2. **平台行为**：放量追投只有计划投放中才建得起来；投放中的控成本任务行没有 `finish`，只有暂停和删除；控成本追投有账户级的每日总额度（当天 2400 元，页面不能改，暂停的任务不占）；同一条直播计划同时只能有一条一键起量，起量任务建好后预算和时长不能改；任务列表偶尔返回缺素材列表的行，命令判成「不是素材追投任务」不发，再跑一次即可（当天五六次）；成交归因有延迟，任务关掉之后还会归进订单。
+3. **页面上做的三件事（请求都录了）**：(a) 改控成本追投的预算和出价：编辑弹窗提交 `update-uni-prom-assist-task` 6 次（`220`、`280`、`290`、`292`、`293`、`341-edit-*.json`），应答 `{ data: { noticeInfos: [] }, status_code: 0 }`；(b) 结束直播计划的一键起量：`batch_update_operation` optType 6 共 4 次（`270`、`310`、`342`、`460-boost-stop*.json`），应答 flag true，随后一键调速列表里该任务读 `adDeliveryType 51`「已终止」；(c) 给计划加视频 1 次（第八十五节第 9 项）。
+4. **补成命令（22:00 之后，离线 + 线上只读；业务写 0）**：
+   - **`heat-edit` 加控成本分支**（`--bid`，预算可一起改）。用当天读到的真实任务行重建请求体，与 `290` / `292` / `293` / `341` 四次抓包逐字相同。`Audience` 的规则：任务行的 `audience` 去掉 `ecomGuestType`，键首字母大写、顺序不变。`qcLimitedRegion` 四次抓包里一次带、三次不带；任务行自己也在变（开播前每行都有，下播后每行都没有，第八十五节第 11 项见过它在加视频后消失），所以取「行里有就回传」的读法，三次不带的抓包当时的行里有没有无从核对。线上只读预览四种情形（视频任务改预算、画面任务改预算加出价、不带达人定向的任务、预算低于 5 倍出价被拦）。
+   - **`boost-stop` 读直播计划的一键调速列表**。当天任务在跑时计划详情没有 `assistTaskInfoMap`，旧的读法读不到；列表的请求与应答在 `270-boost-stop-requests.json`。线上只读预览：列表 4 条、0 条在跑，判 `NO_CHANGE_NEEDED`，与实际一致。在跑的任务行没有抓到（每次都是结束之后才录的列表），是否在跑按状态码判。`boost-start` 的读回没有改，直播计划上仍是 `ACCEPTED_UNVERIFIED`。
+   - **新命令 `plan-live-video-add`**。选视频弹窗的两个读请求是 22:05 在工具自己开的标签页里只读抓的（`500-video-picker-open.json`，没有点确认）；当天加的那条视频在列表里的封面 uri、宽高、videoId、标题与加视频的请求体逐项相同。封面与视频的签名地址每次读都变，页面取列表里的第几个没确定，命令取第一个。线上只读预览三种情形：已在计划（`NO_CHANGE_NEEDED`）、不在计划（预览出请求体）、两页里找不到（拦下）。
+5. **没做**：三条新路径都没有由命令自己真实写过；`heat-stop` 对带操作标志但没有 `finish` 键的行仍没有拦（第八十五节第 7 项）；`boost-start` 在直播计划上的读回。
+6. **数**：404 条平台命令（264 读、140 写；千川 119）。新增与改动的离线测试：`qianchuan-heat-edit` 15 条、`qianchuan-boost-*` 124 条、`qianchuan-plan-live-video-add` 8 条，全部通过；整套测试结果见 HANDOFF 页首。没有提交、没有推送。
+
+## 八十七、千川补齐 11 条新命令与 4 项修复/升级（2026-12-03；全离线验证 + 严格串行线上只读预览；业务写 0）
+
+本轮以 2026-12-03 页面抓包（仓库外 `~/.douyin-engineering/evidence-2026-12-03/live-run/`，脱敏参考、不入库）及同日只读抓包/打包 JS 为依据，补齐千川 11 条新命令（2 读、9 写）并完成 4 项修复/升级。**本轮未执行任何 `--execute`（业务写 0），未提交、未推送。**
+
+1. **关键平台约束（务必遵守）**：
+   - **平台不允许并发写**：同时发出多条写请求会报错误码 `8063 存在正在处理的全域投放项目, 请稍后重试`，一切批量操作（以及涉及两个接口的 `boost-edit` 同时改预算与时长）必须严格串行执行。
+2. **新增与修复清单及证据核实**：
+   - **任务 1（`boost-edit` + `boost-start` 直播读回修复）**：
+     - `qianchuan boost-edit`（写，Evidence Grade A，`230-boost-edit-400-2h.json`、`boost-edit-*.json`）：支持单改预算（`POST /ad/api/pmc/v1/batch_update_budget`，`AdsData[].AdBudget = 元×100000`）、单改时长（`POST /ad/api/pmc/v1/batch_update_schedule_type`，`ScheduleType: 2` + `EndTime = startTime + 新时长`），或两者**严格串行**（先预算并经 `readLiveRaiseTasks` 读回确认，成功后再发时长，任何失败/76/77 立刻停）。
+     - `qianchuan boost-start`（直播读回修复）：推直播间计划（`marGoal === 2`）改为复用 `readLiveRaiseTasks` 读回（优先匹配返回 `data.id`，否则基线+名称匹配，校验 name/budget/duration/externalAction），消除 2026-12-02 实盘中因读旧 `list-interfere` 导致 4 次全报 `ACCEPTED_UNVERIFIED` 的问题。
+   - **任务 2（搜索抢首屏新命令组，4 条）**：
+     - `qianchuan search-boost-tasks`（读，Evidence Grade A）：2026-12-03 临时标签页只读实证列配置 `POST /ad/api/data/v1/common/getUserConfAndDataSet`（`ModuleId: "7419092534330130459"`，`live_roi2_grab_first_screen_list`，50 项指标）与任务列表 `POST /ad/api/pmc/v1/uni-promotion/ad/list-required`（`AssistTaskScene: 3`，`ListAdsModules: [10, 31, 39, 36]`），临时页用完已关。
+     - `qianchuan search-boost-start`（写，Evidence Grade A，`95-search-first-screen-create.json`）：`POST /ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task`（`Scene: 3, ExternalAction: 169, DeepExternalAction: 576`），与素材追投-控成本（Scene 2）共用每日 2400 元调控额度、单计划限 1 条，写后优先按返回 `data.id` 读回。
+     - `qianchuan search-boost-edit-roi`（写，Evidence Grade A，`470-search-roi-4.8.json`）：`POST /ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi`（`UpdateRoi2Infos: [{ ID, Value, DeepExternalAction: 576 }]`），明确警告频繁修改 ROI 会失去保障资格，写后读回校验。
+     - `qianchuan search-boost-switch`（写）：`POST /ad/api/pmc/v1/batch_update_operation`，暂停 `--to off`（`optType: 2`，Evidence Grade A，`490-search-pause.json`），继续 `--to on`（`optType: 1`，Evidence Grade B，前端 `index~28` module `117122` 确认，尚未抓到 Scene 3 线上开启写包）。
+   - **任务 3（直播加热 · 品牌竞价 `feed-live-heating` 新命令组，5 条）**：
+     - `qianchuan heating-list`（读，Evidence Grade A，`60`/`62`/`450` 证据及只读实测）：`POST /ad/brand_bid/api/v1/list_ads_required`（`campaign_scene: "8"`, `modules: "6,7,8,10,11"`, `discardTotalNum: 0`），返回状态/预算/出价与 8 项指标（消耗、展示、点击、点击率、千次展现、有效看播数、有效看播成本、有效看播率）。
+     - `qianchuan heating-create`（写，请求体 Grade A `60`/`62` 抓包，响应解析 Grade B 因抓包响应体为 null）：`POST /ad/brand_bid/api/v1/ad/create`，支持控成本/放量与 `--spec`（绝不硬编码真实达人/视频 ID），写后通过 `list_ads_required` 读回校验。
+     - `qianchuan heating-switch`（写，Evidence Grade A，`61`/`630`/`640` 抓包）：`POST /ad/brand_bid/api/v1/batch_update_operation`（`optType: 1` 开 / `2` 关），写后读回 `adOptType`。
+     - `qianchuan heating-bid`（写，Evidence Grade A，`190-heating-bid-2.68.json`）：`POST /ad/ecom/marketing/api/v1/promotion/batch_update_bid`（`value = 元×100000`），帮助与输出明确提示平台规则「一天最多修改 2 次」。
+     - `qianchuan heating-edit`（写，请求体与 `adDetail` 读均 Grade A `440-heating-edit.json`，响应解析 Grade B 因抓包响应体为 null）：`POST /ad/brand_bid/api/v1/ad/update`，写前读 `GET /ad/brand_bid/api/v1/ad/adDetail` 并仅替换指定视频/出价/预算/定向，其余字段与未换创意原样带回，写后重读 `adDetail` 验证。
+     - **复制未独立成命令**：`450-heating-copy.json` 仅录到列表与响应、缺请求体，按约定暂不做（可用 `heating-create --spec` 重建）。
+   - **任务 4（`plan-live-video-remove`）**：
+     - `qianchuan plan-live-video-remove`（写，Evidence Grade A，`531-video-del-shipin.json`）：与 `plan-live-video-add` 成对，支持 `--item` 或 `--lego-mid`，先以正则从原始 JSON 提取 19 位 `AwemeItemId` 避免舍入；严格三步 `batch_get_uni_porm_material_delete_notice`（只读）→ `material/send-opt-log`（写 1）→ `uni-promotion/material/set-opt`（`optType: "delete"`, `UseLegoMid: true`，写 2），复用 `readInUse` 耐心读回确认 `false`。
+   - **任务 5（两个已知毛病修复）**：
+     - `heat-stop` 多 `--task` 偶发 `blocked (... its material list is empty ...)`：查实系平台 Module 30 瞬态返回空数组 `[]`（但任务行仍含 `assistTaskInfoMap["2"].operation` 且不含主计划 `create`）。修复 `unrecognisedBecause` 放行带任务操作块的瞬态空数组，并改用 `AssistTaskFilter.AssistTaskIDs` 精准查目标任务。
+     - `heat-start` >50 行读回报 `ACCEPTED_UNVERIFIED`：查实主因为全表含瞬态空素材行拖成 `complete: false` 及 `settled` 未耐心等待短暂滞后。修复 `heatListBody`/`readHeatTasks` 支持 `AssistTaskIDs` 与 `SearchFilter`；`heat-start` 写前用 `SearchFilter` 查名称基线、写后优先按创建应答 `data.id` 走 `AssistTaskIDs` 单查（无 ID 时 `SearchFilter` 兜底）并修复 `settled` 耐心等待。
+   - **任务 6（商品卡新版创建页 `plan-create-overall-product` 修复/升级）**：
+     - 解禁 `create_ad_migrate_product`，按 2026-12-03 自开临时 `/create-ad/overall-product` 页面拉取的 31 份前端打包 JS（存仓库外 `~/.douyin-engineering/evidence-2026-12-03/create-ad-bundles/`，临时页已关闭）建模新版 `POST /ad/api/creation/v1/ad/create` 请求体（Evidence Grade B）；新增 `--alliance-cost auto|on|off`（控制 `overallROICostItems` `[2,3,4]`/`[3,4]` 并同步至 ROI 建议接口与读回），`creativeSource` 改填达人昵称；实证「为店铺开启货款直投升级版」仅为建单成功后的短信弹窗钩子、不在 `ad/create` 请求体中；`Hit24PurPayROI`（24h 净成交口径）与 `inGoodsPaymentQcpx`（货款 QCPX）继续阻断。同步更新 `tools/qc-overall-create-mutants.mjs` 5 处锚点（660/660 校验通过）。
+3. **线上只读预览实测（2026-12-03，`DY_CDP_ENDPOINT=http://127.0.0.1:9333`，全部 `--no-open`、无 `--execute`、严格串行，业务写 0）**：
+   - `boost-edit`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，读回当日 6 条起量任务（0 条在跑），准确安全拦截。
+   - `boost-start`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，直播间未开播命中 `operation.create.editable=false`（「仅在投放中状态下支持开启一键起量」）准确拦截。
+   - `search-boost-tasks`：退出 0，`total: 1, returned: 1, complete: true`，读回 1 条手动暂停任务（预算 200、ROI 4.8、11 项指标）。
+   - `search-boost-start`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，命中 `operation.create.editable=false`（「您已为当前计划创建搜索抢首屏调控」）准确拦截。
+   - `search-boost-edit-roi`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，产出 `POST update_uni_promotion_roi` 预览（4.8→5.2）并输出保障资格警告。
+   - `search-boost-switch`：退出 0，`--to on` 产出 `POST batch_update_operation`（`optType: 1`）预览，`--to off` 判 `NO_CHANGE_NEEDED`（`platformWrites: 0`）。
+   - `heating-list`：退出 0，`total: 3, returned: 3, complete: true`，3 行（2 控成本、1 放量）全部 8 项指标非空。
+   - `heating-create`：退出 0，控成本（`--mode custom --budget 500 --bid 2.68`）与放量（`--mode nobid --budget 500`）均产出 `POST /ad/brand_bid/api/v1/ad/create` 完整预览（`platformWrites: 0`）。
+   - `heating-switch`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，`off → on` 产出 `POST /ad/brand_bid/api/v1/batch_update_operation`（`optType: 1`）预览。
+   - `heating-bid`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，4→3.5 产出 `POST batch_update_bid` 预览并附「一天最多修改 2 次」警告。
+   - `heating-edit`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，预算 500→600 + 出价 4→3.8 产出 `POST /ad/brand_bid/api/v1/ad/update` 完整预览（原样保留未改字段与创意）。
+   - `plan-live-video-remove`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，精确定位在投视频，完整跑通 4 步只读并产出两步写入（`send-opt-log` → `set-opt` delete）预览及删前提示警告。
+   - `heat-stop`（4 任务一次传入，在 114 行素材追投计划上）：退出 0，`NO_CHANGE`，`platformWrites: 0`，经 `AssistTaskIDs` 精准查回 `total: 4, returned: 4, complete: true`，0 误拦。
+   - `heat-start`：退出 0，`PREVIEW_ONLY`，`platformWrites: 0`，产出 `POST create-uni-prom-assist-task` 预览。
+   - `plan-create-overall-product`：退出 0，`platformWrites: 0`，3 种场景全部通过——默认 `--alliance-cost auto`（`overallROICostItems: [2,3,4]`、`roi2UpperBound: 20`、`suggestedGoal: 4.63`、`goodsDirectPay.inCreateBody: false`）、显式 `--alliance-cost off`（`[3,4]`、`roi2UpperBound: 10000`、`suggestedGoal: 4.98`）、超上限 `--roi 25`（准确拦截，最大不超过 20）。
+4. **离线测试与命令数**：
+   - **415 条平台命令（266 读、149 写）：千川 130、罗盘 114、抖店 72、百应 99**，另加 `overview products`。
+   - 本次相关离线测试全量通过（0 失败）：`boost*` 134、`heat*` 146、`plan-live-video*` 17、`search-boost*` 39、`heating*` 36、`create-overall*` + `create-batch-overall*` + `create-run2-statements` + `qc-overall-create-mutants` 548（660/660 变异体锚点校验通过），叠加跨命令守卫与文档一致性测试（`identity-guard`、`cli-usage`、`list-output-contract`、`http-unsupported`、`concurrency-option-guard`、`contracts`、`docs`、`playbook-commands`）全部通过。
+5. **还缺什么**：
+   - 以上 9 条新写命令及修复/升级后的 `boost-start`、`heat-stop`、`heat-start`、`plan-create-overall-product` 均尚未由本 CLI 实盘执行 `--execute`；
+   - `search-boost-switch --to on` 缺 Scene 3 线上写包（Grade B）；`heating-create`/`heating-edit` 抓包未保留响应体（响应解析 Grade B）；直播加热复制（`450-heating-copy.json`）缺请求体暂未做；`plan-create-overall-product` 新版 `/create-ad/overall-product` 缺原生 `ad/create` 写包（Grade B），`Hit24PurPayROI` 与 `inGoodsPaymentQcpx` 尚未建模。
+
+## 八十八、素材追投加净成交ROI与店铺新客；新读命令 `product-videos`（2026-12-04；离线 + 线上只读；业务写 0）
+
+依据：2026-12-04 页面自己的请求（仓库外 `~/.douyin-engineering/evidence-2026-12-04/`，只读参考、不入库），同日自开后台标签页加载计划表、取页面当时的前端脚本（uni-pmc `1.0.1.1958`，标签页用完已关），以及同日几个只读请求。**本轮没有任何 `--execute`，业务写 0；未提交、未推送。**
+
+1. **`heat-start --goal net-roi --roi <n>`（控成本 · 净成交ROI）与 `--new-customers shop [--guest-shop <id>]`（店铺新客）**，A 级：
+   - 依据 `07-laxin-create.json`：页面真实建成一条（`status_code 0`，返回 `data.id`），请求体 `{ MarGoal 2, PrimaryAID, Scene 2, SmartBidType 0, Mids, VideoLegoMids, ExternalAction 169, DeepExternalAction 576, EcpRoi2Goal 4.68, Budget, Name, GuestShopID, Audience { District, QcLimitedRegion, Gender, Age, EcomGuestType 1, OwnAwemeNumber } }`。与 `--goal deal` 的差别：不带 `Bid`，带 `EcpRoi2Goal`（JSON 数字）、`DeepExternalAction 576`。`GuestShopID` 在请求体顶层、排在 `Audience` 之前（弹窗 Create 时的 format，`index~161 @25890`）。
+   - 用证据里的真实 id 在本机让命令的构造函数重建请求体，与抓到的请求**逐字节相同**（只在本机比对，id 不入库）。
+   - 页面规则照弹窗校验 `q`（`index~161 @17663`）：ROI 0.01–100、最多两位小数；`--bid` 与 `net-roi` 互斥；支付ROI、品牌新客、抖音号新客没见过，用法错误。
+   - **ROI 建议值**：弹窗的 ROI 组件（`index~28 @26900`）POST `/ad/api/creation/v1/roi2-goal/batch-get-suggestion`，`getSuggestedRoiGoalInputs` 两项（`{ PrimaryAID, AssistTaskScene 2, AuthorId <抖音号>, MarGoal 2, DeepExternalAction 0 }` 与同样带 576 的一项），读第二项。线上只读：平台答 `status_code 3001「提示项场景错误」` 但带着两项输出，第二项 `ecpRoi2Goal 5.31`、`roi2UpperBound 8.32`——与页面当时显示的「建议不超过 5.31」相同；页面的封装不看业务码直接取数据。为此 `readJson` 加了窄选项 `returnCodes`（命中的业务码把应答原样交回调用方，墙 / 登录 / HTTP 错误照旧拦），有单测。另一个接口 `get-suggest-ecp-roi2-goal`（同参数 GET）答 6.06 / 9.5，不是页面显示的值，没用。命令把建议值放在 `checks.roiSuggestionHint`；超建议值只警告（页面的橙色提示）；只有应答 `whiteListMap.dualCommissionCreationDeliveryLogic` 为真时，超 `roi2UpperBound` 才拦（页面的 danger）。「下调单次建议不超过 10%」是改已有任务时的提示，本命令只建，写进帮助。
+   - **店铺新客的店铺**：页面的店铺选择器（`index~8 @22500-23900`）读 GET `/ad/api/creation/v1/new-customer/get-shop-list-by-adv-id?page=`（`data.ecpShopAuthorications[].ecpShopInfo.shopId`）；线上只读：账户只有 1 家授权店铺，正是抓包里的 `GuestShopID`。命令：给了 `--guest-shop` 必须在列表里；没给且只有一家就用它；没有或多家拦下。
+   - 读回多比对优化目标（169 / 576）和 ROI 目标（任务行的 `ecpRoi2Goal`）。
+   - 离线：`test/qianchuan-heat-start.test.mjs` 35 条全过（新增 5 条：请求体逐键照 12-04 抓包、无定向时没有 Audience / GuestShopID、建议值警告 / 拦截 / 读不到、授权店铺的四种情形、读回 ROI 不符不算成功；用法错误表加 11 条）；`test/read-json.test.mjs` 7 条全过（新增 `returnCodes` 1 条）。
+   - 线上只读预览（12-04 拉新任务所在的计划，`--goal net-roi --roi 4.68`、女、24–49 岁、店铺新客、排除抖音号粉丝；不加 `--execute`）：`PREVIEW_ONLY`、`platformWrites 0`；建议值 5.31、上限 8.32、平台码 3001；授权店铺 1 家并选中；控成本日预算余量 2400；打印的请求体键序与 12-04 抓包一致。
+2. **`qianchuan product-videos`（新读命令）**，A 级：
+   - 商品乘方编辑页「添加自选素材 → 添加视频」的列表：GET `/ad/api/creation/material/get-items-by-product?productId&userId=<抖音号 uid>&isAwemeSingleVideoAuth=0&orderBy=2&field=create_time&adlabMode=1&filteredAnalysisTypes=3,6,101&[originRoi2Goal]&onlyDualCommissionMaterial=false&pageSize=30&sortType=2`（`11-pc-addvideo-beilei.json`）。页面封装把 0 和 3001 都当有答复，命令同样（3001 时在结果里标出）。
+   - 同日用同一请求逐款只读查了 12 个商品：4 个各有 1 条挂车视频，与交接里「只有 4 款有、且都已经加过」一致；视频行的键线上见过（`itemId`、`videoId`、`title`、`createTime`、`duration`、`width`、`height`、`statistics`、`commissionInfo`、一组布尔标记等），命令只投影识别和判断要用的字段，不输出封面和视频地址。
+   - 只读第一页（`hasMore` 为真时 `complete: false`：下一页怎么带 cursor 没见过）。视频是否已在计划里没查：页面用 `check-ad-material-usage`，带视频 id 的参数在创建页的前端包里，这次没读到。
+   - 离线 4 条全过；线上只读跑一次（1 个商品读回 1 条视频）。
+   - **写命令（把视频加进商品乘方计划）没做**：保存请求没录到；现有 `plan-edit-materials` 不适用（要求视频带标题，且计划有自选素材后 `plan-edit-detail` 判 `rebuildable: false`）。下次有新挂车视频时在页面上加一次并录下保存请求。
+3. **数**：416 条平台命令（267 读、149 写）：千川 131、罗盘 114、抖店 72、百应 99，另加 `overview products`。整套离线测试 11889 条：11788 通过、2 失败、91 取消、8 跳过；失败与取消全在 `capture-*`、`file-download`、`write-interrupt`、`w0-tools-mutants` 这几份与本轮无关的测试里，在 HEAD 的干净副本上同样失败 / 取消（本机 Node 22.23.2 环境问题，未处理）。
+
+## 八十九、`heat-start --goal net-roi` + 店铺新客的第一次真实写（2026-12-04；真实平台）
+
+**约定**（用户当轮同意「你来做吧」；在发任何写请求之前写好）：对象是推直播间计划 （直播大计划）。写入上限 2 次，每次只发一遍、不重试；遇墙（76）、登录失效（77）、身份不符（79）、结果不明或读回不符即停，不自动清理、不重发。
+1. `heat-start`：在该计划上建 1 条控成本 · 净成交ROI 测试任务——素材是 12-04 拉新任务用的那条视频，日预算 100 元（页面最低），ROI 4.68，定向为女、24–49 岁、店铺新客、排除抖音号粉丝，名称以「工具测试」开头。预期：VERIFIED_SUCCESS，读回的名称、方式、预算、目标（169 / 576）、ROI 都与请求一致。
+2. `heat-stop`：读回成功后立刻结束这条测试任务（不可恢复，只动这一条），不让它在开播后花钱。预期：VERIFIED_SUCCESS。
+计划上其余任务（包括用户自己的 3 条控成本任务）不动；写前后各读一次任务列表，比对其余任务没变。
+
+**结果（2026-12-04 14:20 前后）：没有执行，业务写 0。**带身份核对的预览（`--expect-aavid` + `--expect-shop-id`，身份 `MATCH`）被计划行的创建标志拦下：`operation.create` 可见但不可编辑，平台原话「当前状态暂不支持新建素材追投」。同时读 `uni-live-campaigns`：计划是「系统暂停」（`adOptType 4`，deliveryType 52），开关被锁，平台原话「暂无该抖音号的全域投放权限，不可开启」。同日中午的只读预览时创建还开着。计划上用户自己的 3 条控成本任务（含 12-04 的拉新任务）也都是「系统暂停」。推商品计划没受影响（956 条投放中）。原因（用户当天说明）：达人取消了抖音号授权。要等达人下次授权、权限恢复后再按上面的约定执行。
+
+## 九十、千川四项功能补齐：开启系统暂停、直播全域授权申请、计划内视频打标签与严格读回、商品卡删达人主页视频（2026-12-07 晚；纯离线验证，业务写 0，未线上运行）
+
+本轮基于仓库外 `~/.douyin-engineering/evidence-2026-12-07/` 中四份 `--block-writes` 抓包（真实点击写请求均被拦截未发至平台；仓库内不存任何真实账号/计划/达人/视频/商品数据），离线完成千川 4 项功能补齐并接线、同步文档；**全程零浏览器连接、零平台请求、零真实写入、未提交未推送**。命令数更新为 **418 条平台命令（268 读、150 写）：千川 133、罗盘 114、抖店 72、百应 99**，另加跨站 `overview products`。
+
+1. **开启「系统暂停」（`adOptType: 4`）计划与追投（`plan-switch`、`heat-switch`、`search-boost-switch`）**：
+   - **证据来源**（`rec-resume-system-paused.json`）：`blockedRaw[0]` 捕获真实点击 `POST /ad/api/pmc/v1/batch_update_operation`（头含 `Content-Type: application/json`、`X-CSRFToken`、`qc-date`/`qc-key`/`qc-auth`），体为 `{"objects":[{"objectID":"<taskId>","type":1}],"optType":1}`，与普通开启请求体逐字节一致；同录制 `list-required` 实测任务行状态为 `adOptType: 4`、`adDeliveryType: 52`、`adDeliveryName: "系统暂停"`、`assistTaskInfoMap["2"].operation` 含 `start: { visible: true, editable: true }` 且不含 `pause` 键。
+   - **实现改动**（`plan-state.mjs`、`plan-switch.mjs`、`heat-switch.mjs`、`search-boost-switch.mjs`）：
+     - `plan-state.mjs` 识别 `OPT_TYPE_SYSTEM_PAUSED = 4`（`SYSTEM_PAUSED_TEXT = "(系统暂停: adOptType 4)"`），仅在开启显式放行标记时允许 `4`；默认（如 `--to off`、`async-plan-pause`）给出清晰系统暂停拦阻说明，`-1/2/3/5/其他` 仍双向拦阻。
+     - `plan-switch`、`heat-switch`、`search-boost-switch` 均允许对「系统暂停」（`adOptType: 4` / `adDeliveryType: 52`）执行 `--to on`（发 `optType: 1`，保留平台锁/操作标志/预检/写后读回/单发不重试/76·77·79），在 `currentValue`/状态对象/预览 `detail`/`notes` 中明确标明原状态为「系统暂停」且不产出恢复回系统暂停的 `restore`；`--to off` 明确拦截；`plan-switch` 同步支持 `--from system-paused`（`--to` 仍仅 `on|off`）；`heat-switch --to on` 请求体升为 A 级（响应体 B 级），`search-boost-switch --to on` 保持 B 级。
+   - **离线测试**：`node --import ./test/hermetic.mjs --test test/qianchuan-plan-state.test.mjs test/qianchuan-plan-switch.test.mjs test/qianchuan-heat-switch.test.mjs test/qianchuan-search-boost-switch.test.mjs` → **96/96 通过**（`plan-state` 17、`plan-switch` 56、`heat-switch` 13、`search-boost-switch` 10）。
+
+2. **新增写命令 `qianchuan aweme-auth-apply`（提交直播全域投放使用授权申请，QC-14）**：
+   - **证据来源**（`rec-auth-apply.json`）：`blockedRaw[0]` 捕获真实点击 `POST /ad/api/v1/account/uni_prom/apply-uni-prom-auth?gfversion=...&aavid=...`（A 级，`qc-date`/`qc-key`/`qc-auth` 与 `plan-common.mjs` 公式完全吻合，`X-CSRFToken`），体精确为 `{"awemeUId":"<uid>","shopId":"","marGoal":2}`；同录制捕获两路写前只读接口（A 级）：`GET /ad/api/creation/v1/aweme/get-aweme-list-v2?entry=1&action=27&marGoal=2&authTypes=1,2,3,5` 与 `GET /ad/api/v1/account/uni_prom/get_list_uni_prom_auth`（非官方标签页）；写响应体与写后 `authStatus: 3`（待确认）行形态因拦截未实盘观察，按同录制前端包 `uni-aweme-auth/page.js` 建模（B 级）并在结果与帮助中如实标明。
+   - **实现与安全设计**（`src/commands/qianchuan/aweme-auth-apply.mjs`，已接线 `src/cli.mjs` 与 `test/identity-guard.test.mjs`）：
+     - 核心参数 `--aweme <uid>`（必填纯数字单值）与 `--goal live`（默认 `live` 即 `marGoal: 2`；传 `product`/`1` 因缺 `shopId` 且未录线包以 `usageError` 拒绝）。
+     - **对外操作强警示**：在 `help`、预览 `detail`、`warnings`、`platformEffects`、`outwardAction: true` 与 `stderr` 中均明确提示「此操作会向达人发送站内信发起授权申请」（24 小时有效，发后不可撤回 `restorable: false`）；默认仅预览（0 写入），`--execute` 单发不重试，严守 76/77/79。
+     - 写前双路只读校验：已「授权生效」（`authStatus: 1` / `hasAuthorized: true`）或已有「待确认」（`authStatus: 3` / `hasApplied: true`）直接判 `NO_CHANGE_NEEDED`（0 写入，防重复发站内信）；未绑定/列表不完整/未知状态码/官方抖音号/注销中/直播带货权限受限/`canControl: true` 均硬阻断；写后 2.5/4/6 秒耐心读回 `get_list_uni_prom_auth`（辅以 `get-aweme-list-v2` 兜底），未见到明确待确认/生效行时如实判 `ACCEPTED_UNVERIFIED`（exit 1），绝不伪造成功。
+   - **离线测试**：`node --import ./test/hermetic.mjs --test test/qianchuan-aweme-auth-apply.test.mjs` → **13/13 通过**。
+
+3. **`qianchuan material-tags-set` 支持计划内达人主页视频打标签并做严格读回校验**：
+   - **证据来源**（`rec-video-tag.json`，并交叉核对 `rec-card-video.json`）：`blockedRaw` 捕获 `POST /ad/api/tool/v1/material/update-video-info`（A 级，`qc-auth` 与 `material-write-common.mjs` 吻合），请求体键序 `['video_update_list', 'aavid']`，元素键序 `['video_id', 'material_id', 'tags', 'skip_empty_tags']`（其中 `video_id` 为 VOD `VideoId`、`material_id` 为 19 位 `legoMid`）；同录制捕获 `ad-detail-plus` 与 `POST /ad/api/pmc/v1/uni-promotion/material/list-required?reqFrom=uni-prom-creative-tab-list`（直播 `DataSetKey: site_promotion_post_data_video`，推商品由 `rec-card-video.json` 核实为 `overall_roi_promotion_matrial_tab_video_product`），每行均返回 `dimensions.materialId`、`dimensions.roi2MaterialVideoPlayInfo` 与 `dimensions.materialTagList`（JSON 字符串数组）。
+   - **实现改动**（`src/commands/qianchuan/material-tags-set.mjs`）：
+     - 原素材库（`video`/`image`/`atlas`）路径与 `TAGS_READ_BACK_WAITS_MS`（9 次 / 117.5s）100% 兼容。
+     - 新增计划内视频模式：`--plan <planId>` 配合 `--id`/`--material-id`/`--video-id` 或 `--agreement`（缺 `--plan` 仅传 `--video-id`/`--material-id` 在建传输层前即 `usageError` 拒绝，防止缺失读回源）；写前与写后均走 `ad-detail-plus` + `material/list-required`（支持推直播间 `marGoal: 2` 与推商品 `marGoal: 1`）。
+     - **严格写后读回校验**：针对页面出现过“请求无报错但读回标签未存上”的现象，写请求返回 `status_code: 0` 后经计划素材列表读回核对，若视频行已读回但标签仍为旧值/空/不匹配，**绝不判 `VERIFIED_SUCCESS`**，如实判 `FAILED`（批量部分未落库判 `PARTIAL`，`exitCode: 1`，保留 `platformWrites: 1`、`wroteToPlatform: true`，清空该目标 `restore`，`detail` 写明平台未报错但读回未落库，绝不重试）。
+   - **离线测试**：`node --import ./test/hermetic.mjs --test test/qianchuan-material-tags-set.test.mjs test/qianchuan-material-tags-set-signal.test.mjs` → **69/69 通过**（`material-tags-set` 63、`signal` 6）。
+
+4. **`qianchuan plan-edit-materials` 补齐商品卡（乘方·商品）删达人主页视频路径**：
+   - **证据来源**（`rec-card-video.json`）：页面为 `/overall-prom/detail`（`ad-detail-plus` 实测 `marGoal: 1, adlabScene: 1` 乘方·商品，创意为 `itemSource: 1` 达人主页视频）；列表读与读回为 `POST /ad/api/pmc/v1/uni-promotion/material/list-required?reqFrom=uni-prom-creative-tab-list`（`DataSetKey: overall_roi_promotion_matrial_tab_video_product`、`roi2_material_status: ["1"]`、`roi2_material_video_type: ["11"]`）；同录制删前仅发只读 `GET /ad/api/creation/uni-prom/is-gen-aigc-material?LegoMid=<legoMid>&AdID=<planId>&MarGoal=1`（0 次 `delete_notice`、0 次 `send-opt-log`）；`blockedRaw[0]` 捕获 `POST /ad/api/pmc/v1/uni-promotion/material/set-opt`（A 级，签名头 + `X-CSRFToken`），体精确为 `{"optType":"delete","params":{"AdID":"<planId>","Vids":["<videoId>"],"LegoMids":["<legoMid>"],"UseLegoMid":true}}`（响应体因拦截为 `null`，解析沿用 2026-12-03 同接口实抓形状）。
+   - **实现改动**（`src/commands/qianchuan/plan-materials-body.mjs`、`src/commands/qianchuan/plan-edit-materials.mjs`）：
+     - 原素材库视频 + 普通标题整表更新路径 100% 回归保留。
+     - 补齐商品卡删达人主页视频路径：支持显式 `--card-video --remove-video <id>[,…]`、省略 `--product` 仅传 `--remove-video`、以及带 `--product` 仅传 `--remove-video` 且乘方·商品计划持有 `itemSource: 1` 达人视频且未命中素材库视频时自动路由；严格串行、默认预览、`--execute` 单发不重试、遇 76/77/79 立即停发后续视频；写前校验 `marGoal: 1` + `adlabScene: 1` + 未删除 + `itemSource: 1` 并做 `is-gen-aigc-material` 只读预检（`isGenTopAigcMaterial: true` 发告警）；写后经同一商品卡素材列表 2.5/4/6 秒耐心读回确认移除（列表截断不误报成功）。
+     - **明确不开放商品卡「加」达人视频**：传 `--card-video --add-video` 或 `--card-video --title/--remove-title` 在建传输层前即 `usageError`（exit 2）拒绝，含 `itemSource: 1` 的计划传 `--add-video` 写前阻断并写明尚未录到保存请求。
+   - **离线测试**：`node --import ./test/hermetic.mjs --test test/qianchuan-plan-edit-materials.test.mjs test/qianchuan-plan-edit-materials-card-video.test.mjs test/qianchuan-plan-materials-body.test.mjs` → **46/46 通过**（`plan-edit-materials` 28、`card-video` 9、`plan-materials-body` 9）。
+
+5. **跨命令守卫与文档测试（纯离线）**：
+   - `node --import ./test/hermetic.mjs --test test/cli-usage.test.mjs test/identity-guard.test.mjs test/list-output-contract.test.mjs test/docs.test.mjs test/docs-tags-read-back.test.mjs test/playbook-commands.test.mjs test/live-sample.test.mjs test/concurrency-option-guard.test.mjs test/write-structure.test.mjs test/write-reference.test.mjs test/write-invocation.test.mjs test/write-plan-guards.test.mjs` → **166/166 通过**（0 失败）。
+
+6. **待到真实平台验证一次的事项**：
+   - **系统暂停开启**：在真实 `adOptType: 4` / `adDeliveryType: 52` 任务上执行 `heat-switch --to on --execute`（核实响应体与未开播时 `adOptType` 4→0、`adDeliveryType` →114 的读回），在真实 `adOptType: 4` 主计划上执行 `plan-switch --to on --execute`（核实 `preCheckOperation` 与 `ad-detail-plus` 读回）；如遇系统暂停搜索抢首屏任务需实测一次 `search-boost-switch --to on --execute`。
+   - **直播全域授权申请**：先只读预览 `aweme-auth-apply --aweme <测试合作达人uid> --goal live` 核实两路写前读无 `SCHEMA_MISMATCH`；经测试达人事先知情同意后实盘 `--execute` 一次，核实响应 `data` 结构与 `get_list_uni_prom_auth` 新增 `authStatus: 3`（待确认）行形态及读回滞后。
+   - **计划内达人主页视频打标签**：在已稳定入库的老达人视频上执行 `material-tags-set --plan <直播计划id> --id <legoMid> --add <标签> --execute` 核实落库与 `tagsSeen` 滞后；在刚新加入计划的视频上实测确认平台无报错但未落库时如实报 `FAILED`；另对推商品计划（`marGoal: 1`）做一次预览与实测。
+   - **商品卡删达人主页视频**：先只读预览 `plan-edit-materials --id <商品卡乘方计划id> --card-video --remove-video <legoMid|videoId>` 核实 `list-required` 与 `is-gen-aigc-material` 返回契约；再在允许删视频的测试商品卡乘方计划上实删一次 `--execute`，核实 `set-opt` 响应体、不发 `delete_notice`/`send-opt-log` 是否被平台受理、以及 `list-required` 移除读回滞后时间。
+

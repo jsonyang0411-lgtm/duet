@@ -540,13 +540,13 @@ test(`${NAME}: the read-back reads each PRODUCT once; a strategy its product's l
     assert.deepEqual(p.strategyReads.map((q) => q.product_id).sort(), [pid(1), pid(2)], 'three strategies in two products: two reads');
     const pv = closed(await go(['--agreement', agreement], platformFor([[1, 1], [2, 1], [3, 2]])));
     assert.doesNotMatch(pv.err, /no identity check was requested/, 'a preview says nothing about identity');
-    // the product has 300 strategies and the reader takes 250: strategy 280 cannot be read back
-    const big = makePlatform({ rows: [], strategies: Array.from({ length: 300 }, (_, i) => strategyOf(i + 1)), lowCos: [lowCosRow(280, 1)] });
-    const r = closed(await go(['--id', dstrat(280), '--to', '50', '--execute'], big));
-    assert.equal(item(r, dstrat(280)).outcome, 'ACCEPTED_UNVERIFIED');
-    assert.match(item(r, dstrat(280)).detail, /accepted by the platform; not yet re-read — re-read did not return this target/);
+    // the product has 700 strategies and the reader takes 600: strategy 680 cannot be read back
+    const big = makePlatform({ rows: [], strategies: Array.from({ length: 700 }, (_, i) => strategyOf(i + 1)), lowCos: [lowCosRow(680, 1)] });
+    const r = closed(await go(['--id', dstrat(680), '--to', '50', '--execute'], big));
+    assert.equal(item(r, dstrat(680)).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(r, dstrat(680)).detail, /accepted by the platform; not yet re-read — re-read did not return this target/);
     assert.equal(r.code, 1);
-    assert.equal(big.strategyReads.length, 5, 'five pages of 50, then the reader stops');
+    assert.equal(big.strategyReads.length, 12, 'twelve pages of 50, then the reader stops');
 });
 
 test(`${NAME}: the restore agreements are grouped by PRODUCT as well as by value — two products that read the same old value go back in separate agreements`, async () => {

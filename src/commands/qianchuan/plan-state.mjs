@@ -11,10 +11,11 @@
 //
 // The switch is `adOptType`, the plan's own switch: the page shows it as on when it is 0 (list rows: `adOptType === 0`, see planStatus
 // in common.mjs). The page's own AdOptType enum (plan table uni-pmc index~101.244f3338.js @46157 and the tools app index~72
-// @46083, both read 2026-09-29) is -1 Unknown, 0 Enable, 1 Disable, 2 Frozen, 3 QuotaDisable, 4 UniPromDisable, 5 SystemDisable: only
-// 0 and 1 are the two positions of the switch, the others are states the platform imposes (or one nobody knows). A code outside 0 / 1
-// is kept as a code and read as "(unknown …)" — never turned into on or off — and `plan-switch` never writes to such a plan (it is
-// blocked, with the enum's name for the code in the reason: OPT_TYPE_NAMES). `adOptType` is REQUIRED (every captured instance had it,
+// @46083, both read 2026-09-29) is -1 Unknown, 0 Enable, 1 Disable, 2 Frozen, 3 QuotaDisable, 4 UniPromDisable, 5 SystemDisable:
+// 0 and 1 are the two manual positions of the switch, and 4 (UniPromDisable — observed on wire 2026-12-07 with adDeliveryType 52
+// 「系统暂停」) is resumable to on via `optType: 1` (shown as `(系统暂停: adOptType 4)` — never turned into plain on or off, allowed
+// for `--to on` and blocked for `--to off`). Any other code outside 0 / 1 / 4 is kept as `(unknown: adOptType <n>)` and blocked in
+// both directions (with the enum's name in the reason: OPT_TYPE_NAMES). `adOptType` is REQUIRED (every captured instance had it,
 // as a JSON integer): missing or of another type is SCHEMA_MISMATCH, not an unknown state. `marGoal` is required the same way (a JSON
 // integer in every capture; 1 = 推商品, 2 = 推直播间). The delivery state (adDeliveryType / adDeliveryName) is NOT the switch: it also
 // folds in review, freezing, budget and schedule. adDeliveryType 4 is the page's AdDeliveryType.Delete (index~101 @22599): a plan
@@ -65,6 +66,15 @@ export const SWITCH_VALUES = Object.freeze(['on', 'off']);
 
 /** The names the page's own AdOptType enum gives the codes that are NOT a position of the switch (0 Enable and 1 Disable are). */
 export const OPT_TYPE_NAMES = Object.freeze({ '-1': 'Unknown', 2: 'Frozen', 3: 'QuotaDisable', 4: 'UniPromDisable', 5: 'SystemDisable' });
+
+/** adOptType 4 (UniPromDisable in the page's AdOptType enum): 「系统暂停」 (2026-12-07 wire capture showed adOptType 4 + adDeliveryType 52 resumable via optType 1). */
+export const OPT_TYPE_SYSTEM_PAUSED = 4;
+
+/**
+ * How `switchText` spells adOptType 4 (系统暂停): distinct from 'on'/'off' and wrapped in parentheses so `runWritePlan`'s `knownValue`
+ * does not emit an un-executable restore entry back to 系统暂停 (only the platform imposes adOptType 4; manual pause is `--to off`).
+ */
+export const SYSTEM_PAUSED_TEXT = '(系统暂停: adOptType 4)';
 
 /** The page's AdDeliveryType.Delete (uni-pmc index~101 @22599; also DELIVERY_TYPES of common.mjs): a plan that reads so was deleted. */
 export const DELIVERY_DELETED = 4;
@@ -152,16 +162,24 @@ const scalar = (v) => {
     return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : JSON.stringify(v);
 };
 
-/** 'on' / 'off' for the codes 0 / 1; any other code stays a code, spelled so that no plan can be "at" it. */
+/** 'on' / 'off' for 0 / 1, '(系统暂停: adOptType 4)' for 4; any other code stays '(unknown: adOptType <n>)', spelled so that no plan can be "at" it. */
 export function switchText(adOptType) {
     if (adOptType === 0) return 'on';
     if (adOptType === 1) return 'off';
+    if (adOptType === OPT_TYPE_SYSTEM_PAUSED) return SYSTEM_PAUSED_TEXT;
     return `(unknown: adOptType ${adOptType})`;
 }
 
-/** Why a plan whose switch reads `adOptType` cannot be written to, or null when it reads on or off. Names come from the table's own entries only. */
-export function unclassifiedReason(adOptType) {
+/**
+ * Why a plan whose switch reads `adOptType` cannot be written to, or null when it reads on (0), off (1), or (when `allowSystemPaused` is true) 系统暂停 (4).
+ * Names come from the table's own entries only.
+ */
+export function unclassifiedReason(adOptType, { allowSystemPaused = false } = {}) {
     if (adOptType === 0 || adOptType === 1) return null;
+    if (allowSystemPaused && adOptType === OPT_TYPE_SYSTEM_PAUSED) return null;
+    if (adOptType === OPT_TYPE_SYSTEM_PAUSED) {
+        return 'the switch reads adOptType 4 (系统暂停 / UniPromDisable in the page\'s AdOptType enum): already paused by the system, not on (0) or manual off (1); pausing (--to off) is not supported (use --to on to resume)';
+    }
     const name = Object.hasOwn(OPT_TYPE_NAMES, adOptType) ? OPT_TYPE_NAMES[adOptType] : null;
     return `the switch reads adOptType ${adOptType}${name === null ? '' : ` (${name} in the page's AdOptType enum)`}, neither on (0) nor off (1); this tool does not write to a plan in a state it cannot classify`;
 }

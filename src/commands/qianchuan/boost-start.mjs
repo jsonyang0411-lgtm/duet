@@ -56,8 +56,9 @@ import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransp
 import { parseWriteResponse, runWritePlan, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
 import {
     BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, BUDGET_MIN_UNITS, DEFAULT_LIVE_TARGET, INTERFERE_SHOW, LIVE_TARGETS, PATHS, SCENE_RAISE, assistShape, boostShape, checkTaskName, createBody,
-    createFlagWarning, findBoostRow, liveRowFacts, parseBoostBudget, parseBoostDuration, parseLiveTarget, readBoostState, readDangerWords, readLatestInterfere, readNameExists, secondsBetween, unitsYuan,
+    createFlagWarning, findBoostRow, liveRowFacts, parseBoostBudget, parseBoostDuration, parseLiveTarget, readBoostState, readDangerWords, readLatestInterfere, readLiveRaiseTasks, readNameExists, secondsBetween, unitsYuan,
 } from './boost-common.mjs';
+import { readPatiently } from './read-back.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { maskingNote } from './material-write-common.mjs';
 import { budgetUnits } from './plan-budget.mjs';
@@ -106,7 +107,7 @@ For a 推直播间 plan it is not even known whether a new task is listed in the
 The write is read back by the plan's detail (a task that was not listed before, compared with the request where the entry carries the fields — for a live plan its externalAction too) and by the
 page's 起量任务 list (a new newest entry with the requested budget and duration, and for a live plan the RaiseTarget 1 / 2 of the requested target). For a live plan an entry that carries no target
 (no externalAction, no RaiseTarget 1 / 2) does not confirm the run: ACCEPTED_UNVERIFIED, readBack.notCarried ["target"]. "new" is judged against the newest entry read just before the write, so when that list could not be read before the write it confirms nothing and the run ends
-ACCEPTED_UNVERIFIED unless the plan's detail shows the task). A create the read-back does not show is ACCEPTED_UNVERIFIED: read qianchuan boost-tasks and the plan's detail, and
+ACCEPTED_UNVERIFIED unless the plan's detail shows the task). For a 推直播间 plan, the read-back reads the 调控 tab's 一键调速 list (list-required, AssistTaskScene 1; same reader as boost-stop, patient after 2.5, 4 and 6 s while the new task is not listed yet), matching by the task id answered in data.id or (when absent) a new task with the requested name, and comparing name, budget, duration and externalAction. A create the read-back does not show is ACCEPTED_UNVERIFIED: read qianchuan boost-tasks and the plan's detail, and
 do NOT run this command again first — a second run creates a second task. The way back is qianchuan boost-stop (结束调控, which cannot be undone); this command's own restore is empty on purpose.
 ${BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}`;
 
@@ -127,7 +128,72 @@ export function parseCreateAnswer(data, parseOptions) {
 const summaryOf = (task) => (task === null ? null : {
     id: task.id, name: task.name, budgetYuan: task.budgetUnits === null ? null : unitsYuan(task.budgetUnits), startTime: task.startTime, endTime: task.endTime, showStatus: task.showStatus,
     ...(task.externalAction === undefined ? {} : { externalAction: task.externalAction }),
+    ...(task.deliveryType === undefined ? {} : { deliveryType: task.deliveryType, deliveryName: task.deliveryName ?? null }),
 });
+
+/** Extract the created task id from create-uni-prom-assist-task's data.id (seen on the wire as a 16-digit string), or null when absent/unusable. */
+export function createdTaskIdOf(data) {
+    const id = data?.id;
+    if (typeof id === 'string' && /^[1-9]\d{0,31}$/.test(id)) return id;
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return String(id);
+    return null;
+}
+
+/**
+ * Compare a located task row (from the detail map or from a live plan's 一键调速 list) with the requested values.
+ * For a live plan (`target !== null`), `externalAction` MUST be carried and equal `target.externalAction` — an entry without it never confirms the run (`notCarried: ['target']`).
+ */
+function compareTask(task, { budgetUnits: units, durationSeconds, name, target = null, source }) {
+    const want = `boost:${name}`;
+    const compared = [];
+    const problems = [];
+    if (task.name !== null) { compared.push('name'); if (task.name !== name) problems.push('its name is not the requested one'); }
+    if (task.budgetUnits !== null) { compared.push('budget'); if (task.budgetUnits !== String(units)) problems.push('its budget is not the requested one'); }
+    if (task.startTime !== null && task.endTime !== null) {
+        compared.push('duration');
+        if (BigInt(task.endTime) - BigInt(task.startTime) !== BigInt(durationSeconds)) problems.push('its duration is not the requested one');
+    }
+    const notCarried = [];
+    if (target !== null) {
+        if (task.externalAction === undefined) notCarried.push('target');
+        else {
+            compared.push('target');
+            if (task.externalAction !== target.externalAction) problems.push('its 起量探索目标 (externalAction) is not the requested one');
+        }
+    }
+    const more = notCarried.length ? { notCarried } : {};
+    if (compared.length === 0) return { value: `(a new task ${task.id} is listed, but its entry carries none of the requested fields to compare)`, source, task: summaryOf(task), compared, problems, ...more };
+    const value = problems.length ? `${want} (but ${problems.join(' and ')})`
+        : notCarried.length ? `(a new task ${task.id} is listed with the requested ${compared.join(', ')}, but its entry carries no externalAction: its 起量探索目标 was not readable, so the requested ${target.label} (${target.externalAction}) is not confirmed)`
+            : want;
+    return { value, source, task: summaryOf(task), compared, problems, ...more };
+}
+
+/**
+ * Live-plan read-back from the 调控 tab's 一键调速 list (boost-common.mjs readLiveRaiseTasks, where live raise tasks actually appear — seen on the wire 2026-12-02 / 12-03).
+ * Matches by the task id answered in data.id when present, else by a task not in `liveBefore` carrying the requested name.
+ */
+export function observeLiveStart({ liveBefore, liveAfter, createdId = null, budgetUnits: units, durationSeconds, name, target }) {
+    const tasks = liveAfter?.tasks ?? [];
+    if (createdId !== null) {
+        const hit = tasks.find((x) => x.id === createdId) ?? null;
+        if (hit !== null) return compareTask(hit, { budgetUnits: units, durationSeconds, name, target, source: 'live-raise-list' });
+        return { value: `(task ${createdId} answered by the create is not in the plan's 一键调速 list yet)`, source: 'live-raise-list', compared: [], problems: [] };
+    }
+    const baselineRead = liveBefore !== undefined && liveBefore !== null && liveBefore.unavailable === undefined;
+    if (!baselineRead) {
+        const named = tasks.filter((x) => x.name === name);
+        return {
+            value: `(the plan's 一键调速 list could not be read before the write and the create answer carried no task id, so a new task cannot be told apart from one that was there already — it lists ${named.length ? named.length : 'none'} with this name now)`,
+            source: 'live-raise-list', compared: [], problems: [], baseline: 'unavailable',
+        };
+    }
+    const beforeIds = new Set((liveBefore.tasks ?? []).map((x) => x.id));
+    const fresh = tasks.filter((x) => !beforeIds.has(x.id) && x.name === name);
+    if (fresh.length === 1) return compareTask(fresh[0], { budgetUnits: units, durationSeconds, name, target, source: 'live-raise-list' });
+    if (fresh.length > 1) return { value: `(${fresh.length} new tasks carry the requested name in the plan's 一键调速 list: ${fresh.map((x) => x.id).join(', ')})`, source: 'live-raise-list', compared: [], problems: [] };
+    return { value: '(no new task with the requested name in the plan\'s 一键调速 list)', source: 'live-raise-list', compared: [], problems: [] };
+}
 
 /**
  * What the read-back shows about the requested task, as the value the plan compares ('boost:<name>' is the requested state; anything else says what was seen). A new task of the detail's map is
@@ -143,30 +209,7 @@ export function observeStart({ before, after, latestBefore, latestAfter, budgetU
     const want = `boost:${name}`;
     const task = after.assist.raise;
     const isNew = task !== null && (before.assist.raise === null || before.assist.raise.id !== task.id);
-    if (isNew) {
-        const compared = [];
-        const problems = [];
-        if (task.name !== null) { compared.push('name'); if (task.name !== name) problems.push('its name is not the requested one'); }
-        if (task.budgetUnits !== null) { compared.push('budget'); if (task.budgetUnits !== String(units)) problems.push('its budget is not the requested one'); }
-        if (task.startTime !== null && task.endTime !== null) {
-            compared.push('duration');
-            if (BigInt(task.endTime) - BigInt(task.startTime) !== BigInt(durationSeconds)) problems.push('its duration is not the requested one');
-        }
-        const notCarried = [];
-        if (target !== null) {
-            if (task.externalAction === undefined) notCarried.push('target');
-            else {
-                compared.push('target');
-                if (task.externalAction !== target.externalAction) problems.push('its 起量探索目标 (externalAction) is not the requested one');
-            }
-        }
-        const more = notCarried.length ? { notCarried } : {};
-        if (compared.length === 0) return { value: `(a new task ${task.id} is listed, but its entry carries none of the requested fields to compare)`, source: 'detail', task: summaryOf(task), compared, problems, ...more };
-        const value = problems.length ? `${want} (but ${problems.join(' and ')})`
-            : notCarried.length ? `(a new task ${task.id} is listed with the requested ${compared.join(', ')}, but its entry carries no externalAction: its 起量探索目标 was not readable, so the requested ${target.label} (${target.externalAction}) is not confirmed)`
-                : want;
-        return { value, source: 'detail', task: summaryOf(task), compared, problems, ...more };
-    }
+    if (isNew) return compareTask(task, { budgetUnits: units, durationSeconds, name, target, source: 'detail' });
     const listed = latestAfter?.latest ?? null;
     const baselineRead = latestBefore !== undefined && latestBefore !== null && latestBefore.unavailable === undefined;
     const was = baselineRead ? (latestBefore.latest ?? null) : null;
@@ -208,10 +251,10 @@ export function observeStart({ before, after, latestBefore, latestAfter, budgetU
     return { value: '(no new task in the plan\'s detail and no new entry in the plan\'s 起量任务 list)', source: null, compared: [], problems: [] };
 }
 
-/** What the result says once of a live plan's create (outcome.notes): the evidence of its form and the one thing about its read-back nobody knows. */
+/** What the result says once of a live plan's create (outcome.notes): the evidence of its form and where the read-back reads the created task. */
 export const LIVE_CREATE_NOTE = 'the plan is a 推直播间 plan: the request is the raise mode (调控方式 一键起量) of the plan table\'s 一键调速 modal as the page code served 2026-11-25 builds it '
-    + '(uni-pmc index~160.c061ef5c.js @21612, @23658-26800; boost-common.mjs point 4) — never sent before. Whether the platform then lists the task in the row\'s assistTaskInfoMap (the detail is taken '
-    + 'to mirror it) or flags the row Raising for the older 一键调速 panel is NOT known: the read-back may have to rest on the 起量任务 list alone';
+    + '(uni-pmc index~160.c061ef5c.js @21612, @23658-26800; boost-common.mjs point 4; really run 2026-12-02 and 2026-12-03, answering data.id). The plan\'s detail carries no assistTaskInfoMap '
+    + 'for a live raise task, so the read-back reads the 调控 tab\'s 一键调速 list (boost-common.mjs readLiveRaiseTasks, same as boost-stop)';
 
 export async function run(opts, ctx) {
     const site = SITES.qianchuan;
@@ -332,30 +375,61 @@ export async function run(opts, ctx) {
             id, current: before.assist.raise === null ? '(no boost task)' : `task ${before.assist.raise.id}`, desired,
             ...(blocked.length ? { blocked } : { previewDetail: what + (warnings.length ? ' — WARNING: see warnings (the platform will most likely refuse)' : '') }),
         };
-        // The newest 起量任务 before the write — only for a run that is about to write (the preview reads what it needs to show, nothing more). A failed read is said, not fatal (a wall or a login problem is).
+        // The baseline before the write — only for a run that is about to write (the preview reads what it needs to show, nothing more).
+        // Live plans: the 调控 tab's 一键调速 list (readLiveRaiseTasks, where live raise tasks actually live); product plans: the newest 起量任务 entry.
         let latestBefore = null;
+        let liveBefore = null;
         if (opts.execute && blocked.length === 0) {
-            try {
-                latestBefore = await readLatestInterfere(t, account, id);
-            } catch (err) {
-                if (stopOf(err) !== null) throw err;
-                latestBefore = { unavailable: String(err?.message ?? err).replace(/\d{6,}/g, '<digits>') };
+            if (live) {
+                try {
+                    liveBefore = await readLiveRaiseTasks(t, account, id);
+                } catch (err) {
+                    if (stopOf(err) !== null) throw err;
+                    liveBefore = { unavailable: String(err?.message ?? err).replace(/\d{6,}/g, '<digits>') };
+                }
+            } else {
+                try {
+                    latestBefore = await readLatestInterfere(t, account, id);
+                } catch (err) {
+                    if (stopOf(err) !== null) throw err;
+                    latestBefore = { unavailable: String(err?.message ?? err).replace(/\d{6,}/g, '<digits>') };
+                }
             }
         }
         const answers = [];
+        let createdId = null;
+        let refused = false;
         let observed = null;
+        let reads = 1;
         let parts = null;
         const request = () => { parts = planWriteParts(account, PATHS.create, body); return parts; };
         const outcome = await runWritePlan({
             execute: opts.execute, plans: [plan], idKind: 'id', endpointName: 'create-uni-prom-assist-task', attempts: () => writeAttempts(t),
             describeRequest: request,
             send: async () => {
-                const sent = await sendWrite(t, site, buildPlanWrite(request()));
-                answers.push(boostShape(sent.envelope));
-                return sent;
+                try {
+                    const sent = await sendWrite(t, site, buildPlanWrite(request()));
+                    answers.push(boostShape(sent.envelope));
+                    createdId = createdTaskIdOf(sent.data);
+                    return sent;
+                } catch (err) {
+                    if (err?.kind === 'refused') refused = true;
+                    throw err;
+                }
             },
             parse: parseCreateAnswer,
-            verify: async () => {
+            verify: live ? async () => {
+                const liveBeforeIds = liveBefore !== null && liveBefore.unavailable === undefined ? new Set(liveBefore.tasks.map((x) => x.id)) : null;
+                const foundIn = (listing) => (createdId !== null
+                    ? listing.tasks.some((x) => x.id === createdId)
+                    : liveBeforeIds !== null && listing.tasks.some((x) => !liveBeforeIds.has(x.id) && x.name === name));
+                const settled = (listing) => refused || (createdId === null && liveBeforeIds === null) || foundIn(listing);
+                const { result, reads: n } = await readPatiently(() => readLiveRaiseTasks(t, account, id), settled, { pause: ctx.sleep });
+                reads = n;
+                observed = observeLiveStart({ liveBefore, liveAfter: result, createdId, budgetUnits: budget.units, durationSeconds: duration.seconds, name, target });
+                observed.detailShape = null;
+                return new Map([[id, observed]]);
+            } : async () => {
                 const after = await readBoostState(t, account, id);
                 let latestAfter = null;
                 try {
@@ -391,14 +465,17 @@ export async function run(opts, ctx) {
                 },
                 existingTask: summaryOf(before.assist.raise), detailShape: assistShape(before.assist), checks, ...(warnings.length ? { warnings } : {}),
                 ...(latestBefore === null ? {} : { newestBoostEntryBefore: latestBefore.unavailable !== undefined ? { unavailable: latestBefore.unavailable } : latestBefore.latest }),
+                ...(liveBefore === null ? {} : { liveListBefore: liveBefore.unavailable !== undefined ? { unavailable: liveBefore.unavailable } : { day: liveBefore.day, listed: liveBefore.tasks.length } }),
                 ...(answers.length ? { answerShape: answers[0] } : {}),
                 ...(observed === null ? {} : {
                     readBack: {
                         source: observed.source, compared: observed.compared, problems: observed.problems, ...(observed.notCarried ? { notCarried: observed.notCarried } : {}),
                         ...(observed.baseline ? { baseline: observed.baseline } : {}),
-                        ...(observed.task ? { task: observed.task } : {}), ...(observed.entry ? { entry: observed.entry } : {}), detailShape: observed.detailShape,
+                        ...(observed.task ? { task: observed.task } : {}), ...(observed.entry ? { entry: observed.entry } : {}),
+                        ...(reads > 1 ? { reads } : {}), detailShape: observed.detailShape,
                     },
                 }),
+                ...(taskId === null ? {} : { taskId }),
                 evidence: parts === null ? null : {
                     grade: 'B', seenOnTheWire: false,
                     basis: live

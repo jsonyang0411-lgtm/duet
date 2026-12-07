@@ -287,6 +287,7 @@ const USAGE = [
     ['a bid type that is an Object.prototype name', flags({ '--bid': 'constructor' }), /--bid must be custom/],
     ['a qcpx that is neither', flags({ '--qcpx': 'maybe' }), /--qcpx must be on or off/],
     ['an aigc that is none of the four', flags({ '--aigc': 'maybe' }), /--aigc must be auto, on, off or omit/],
+    ['an alliance-cost that is none of the three', flags({ '--alliance-cost': 'maybe' }), /--alliance-cost must be auto, on or off/],
     ['a start without an end', flags({ '--start': '2026-10-19' }), /both a start and an end/],
     ['an end before the start', flags({ '--start': '2026-10-20', '--end': '2026-10-19' }), /after the start/],
     ['a date that does not exist', flags({ '--start': '2026-02-30', '--end': '2026-03-05' }), /not a real date/],
@@ -387,6 +388,9 @@ test('a plan file is checked strictly, before anything is opened: not exactly on
     assert.match(clash.err, /give --agreement or the plan flags, not both \(also given: --name\)/);
     const clashPair = await go(['--agreement', fileOf({ targets: [target()] }), '--pair', `${PA}:${U1}`], fresh());
     assert.match(clashPair.err, /also given: --pair/);
+    const clashAlliance = await go(['--agreement', fileOf({ targets: [target()] }), '--alliance-cost', 'off'], fresh());
+    assert.equal(clashAlliance.code, 2);
+    assert.match(clashAlliance.err, /also given: --alliance-cost/);
     const missing = await go(['--agreement', fileOf({ targets: [target({ qcpx: undefined })] })], fresh());
     assert.equal(missing.code, 2);
     assert.match(missing.err, /missing: --qcpx/);
@@ -428,10 +432,10 @@ async function blocks(why, argv, state, words, { count = 1 } = {}) {
     return { preview, run };
 }
 
-test('THE ACCOUNT\'S ROUTE: an account the page would send to another form (or another app) is blocked with the reason — the single form, /create-ad/overall-product, the legacy app, the star-material and cofunded paths', async () => {
+test('THE ACCOUNT\'S ROUTE: an account the page would send to an unmodelled form or switch is blocked with the reason — the single form, Hit24PurPayROI, inGoodsPaymentQcpx, the legacy app, the star-material and cofunded paths', async () => {
     await blocks('not in the multi whitelist', flags(), () => fresh({ whitelist: { inMultiAwemeWhiteList: false } }), /inMultiAwemeWhiteList is not true.*SINGLE-抖音号 form.*does not build/);
-    await blocks('create_ad_migrate_product', flags(), () => fresh({ whitelist: { create_ad_migrate_product: true } }), /\/create-ad\/overall-product.*create_ad_migrate_product.*not in the saved bundles/);
-    await blocks('Hit24PurPayROI', flags(), () => fresh({ whitelist: { Hit24PurPayROI: true } }), /\/create-ad\/overall-product.*Hit24PurPayROI/);
+    await blocks('Hit24PurPayROI', flags(), () => fresh({ whitelist: { Hit24PurPayROI: true } }), /Hit24PurPayROI.*deepExternalAction 606/);
+    await blocks('inGoodsPaymentQcpx', flags(), () => fresh({ whitelist: { inGoodsPaymentQcpx: true } }), /inGoodsPaymentQcpx.*goodsPaymentQcpxMode/);
     await blocks('the legacy creation app', flags(), () => fresh({ whitelist: { uni_live_migration: false, inFrozenStarWhiteList: false } }), /\/creation\/uni-prom-live/);
     await blocks('inStarWhiteList', flags(), () => fresh({ whitelist: { inStarWhiteList: true } }), /inStarWhiteList.*\[1, 3, 4\]/);
     await blocks('isHitCofundedAdWhiteList', flags(), () => fresh({ whitelist: { isHitCofundedAdWhiteList: true } }), /onlyCofundedAd/);
@@ -440,6 +444,67 @@ test('THE ACCOUNT\'S ROUTE: an account the page would send to another form (or a
     assert.equal(odd.code, 1);
     assert.match(odd.err, /"inAutoAwemeMaterial" is a string, not a boolean/);
     assert.deepEqual(createsOf(odd), []);
+});
+
+test('/create-ad/overall-product (create_ad_migrate_product: true): preview and offline execution pass with overallROICostItems [2,3,4], creativeSource, ROI suggestion costItems sync, AIGC visible without A/B gate, and alliance guard caveat', async () => {
+    const migratedState = (over = {}) => fresh({
+        whitelist: { create_ad_migrate_product: true, inStarOrAllianceWhiteList: true, hitCommissionFreeUpgrade: false, HitOverallMarketingSuggestRoiGraph: false, ...(over.whitelist ?? {}) },
+        abParams: over.abParams ?? { 'qianchuan-alliance-roi-guard': { version: 2 } },
+        pairRows: over.pairRows ?? {
+            [`${PA}:${U1}`]: pairRow(U1, PA, {
+                authTypes: [3],
+                awemeUserInfo: { id: U1, name: '虚构达人账号A', uniqueId: 'u_fake', showId: 's_fake', shortId: 'sh_fake' },
+                allianceInfo: { isAllianceTalent: true, allowAllianceTalentAutoAuth: false },
+            }),
+        },
+        roiOutput: over.roiOutput ?? { ecpRoi2Goal: 4.63, roi2UpperBound: 20, whiteListMap: {} },
+    });
+    // 1. 只读预览：--alliance-cost auto 自动开启 [2, 3, 4]，--aigc off，零阻断，零写入
+    const preview = await go(flags({ '--roi': '4', '--budget': '300', '--qcpx': 'on', '--aigc': 'off' }), migratedState());
+    assert.equal(preview.code, 0, preview.err);
+    assert.deepEqual(writesOf(preview), []);
+    const pjson = preview.json();
+    assert.deepEqual(pjson.blocked, []);
+    assert.equal(pjson.account.form, '/create-ad/overall-product');
+    assert.equal(pjson.evidence.grade, 'B');
+    assert.equal(pjson.evidence.seenOnTheWire, false);
+    assert.match(pjson.evidence.basis, /\/create-ad\/overall-product.*async__747/);
+    assert.deepEqual(pjson.plan.allianceCost, { requested: 'auto', enabled: true, costItems: [2, 3, 4] });
+    assert.deepEqual(pjson.decisions.overallROICostItems.sent, [2, 3, 4]);
+    assert.equal(pjson.decisions.goodsDirectPay.inCreateBody, false);
+    assert.equal(pjson.decisions.goodsDirectPay.invokedByCli, false);
+    assert.equal(pjson.bodyPreview.orderSourceTag.Content, '/create-ad/overall-product');
+    assert.deepEqual(pjson.bodyPreview.deliveryCmds[0].deliveryStrategyCmd.overallROICostItems, [2, 3, 4]);
+    assert.equal(pjson.bodyPreview.deliveryCmds[0].createMultiProductsCreative[0].createCreativeInfo.creativeSetting.creativeSource, '虚构达人账号A');
+    assert.equal(pjson.bodyPreview.autoManageCmd.enableAigcCreative, false, 'AIGC field is always emitted on /create-ad/overall-product even without qianchuan-product-roi2-aigc-default-open');
+    assert.equal(pjson.bodyPreview.deliveryCmds[0].promotionObjectCmd.autoAwemeMaterial, false);
+    // ROI suggestion 必须携带与建单一致的 [2, 3, 4]，且 graph 固定为 true
+    assert.deepEqual(preview.state.suggestionBodies[0].getSuggestedRoiGoalInputs[0].overallROICostItems, [2, 3, 4]);
+    assert.equal(preview.state.suggestionBodies[0].getSuggestedRoiGoalInputs[0].whiteListMap.overallMarketingSuggestRoiGraph, true);
+    assert.deepEqual(pjson.reads.roiCap.costItems, [2, 3, 4]);
+    assert.equal(pjson.reads.roiCap.graph, true);
+    // 2. 离线 --execute 全流程 + read-back 校验 [2, 3, 4]
+    const exec = await go([...flags({ '--roi': '4', '--budget': '300', '--qcpx': 'on', '--aigc': 'off' }), ...REAL], migratedState());
+    assert.equal(exec.code, 0, exec.err);
+    assert.equal(item(exec).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(exec.json().readBack.costItems, [2, 3, 4]);
+    // 3. --alliance-cost off 发送 [3, 4] 并同步到 ROI suggestion 与 read-back
+    const offRun = await go([...flags({ '--roi': '4', '--budget': '300', '--qcpx': 'on', '--aigc': 'off', '--alliance-cost': 'off' }), ...REAL], migratedState());
+    assert.equal(offRun.code, 0, offRun.err);
+    assert.equal(item(offRun).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(offRun.state.suggestionBodies[0].getSuggestedRoiGoalInputs[0].overallROICostItems, [3, 4]);
+    assert.deepEqual(JSON.parse(createsOf(offRun)[0].body).deliveryCmds[0].deliveryStrategyCmd.overallROICostItems, [3, 4]);
+    assert.deepEqual(offRun.json().readBack.costItems, [3, 4]);
+    // 4. --alliance-cost on 在无白名单或老页时阻断
+    await blocks('alliance-cost on without whitelist', flags({ '--alliance-cost': 'on', '--aigc': 'off' }), () => migratedState({ whitelist: { inStarOrAllianceWhiteList: false } }), /inStarOrAllianceWhiteList/);
+    await blocks('alliance-cost on on legacy form', flags({ '--alliance-cost': 'on' }), () => fresh(), /only supported on \/create-ad\/overall-product/);
+    // 5. qianchuan-alliance-roi-guard version 2 软警戒：ROI > suggested * 1.1 只给 caveat 不阻断
+    const highRoi = await go(flags({ '--roi': '5.5', '--budget': '300', '--qcpx': 'on', '--aigc': 'off' }), migratedState());
+    assert.equal(highRoi.code, 0, highRoi.err);
+    assert.deepEqual(blockedOf(highRoi), []);
+    assert.match(highRoi.json().caveats.join(' | '), /qianchuan-alliance-roi-guard 为 version 2.*110%/);
+    // 6. --aigc on 在无官方/自运营抖音号时仍阻断
+    await blocks('AIGC on on create-ad without official/self', flags({ '--aigc': 'on', '--roi': '4' }), () => migratedState(), /未选择官方或自运营抖音号/);
 });
 
 test('THE PRODUCT: one the platform\'s detail does not know, and one the page says cannot be delivered, are blocked with the page\'s words — and no pair read is made for a product that is not there', async () => {
@@ -1009,7 +1074,7 @@ test('the result shows what the platform said about each pair and nothing of the
 test('the help says what the command is: the usage line, every option, the guards, the body, AIGC (which values the page can send and which was never seen), the pause, the read-back, the way back, what is not known — and --help sends nothing', async () => {
     const text = cmd.help.replace(/\s+/g, ' ');
     assert.match(cmd.help, /^dy qianchuan plan-create-overall-product — create ONE 商品乘方 · 商品自选 · 控成本 plan/);
-    for (const option of ['--name', '--pair', '--product', '--aweme', '--bid', '--budget', '--roi', '--start', '--end', '--qcpx', '--aigc', '--pause-after-create', '--agreement', '--aavid', '--execute', '--no-open', '--out', '--expect-shop-id']) {
+    for (const option of ['--name', '--pair', '--product', '--aweme', '--bid', '--budget', '--roi', '--start', '--end', '--qcpx', '--aigc', '--alliance-cost', '--pause-after-create', '--agreement', '--aavid', '--execute', '--no-open', '--out', '--expect-shop-id']) {
         assert.ok(text.includes(option), `the help names ${option}`);
     }
     for (const must of [
@@ -1062,7 +1127,7 @@ test('the header of the command says what is true of it now: offline regression 
 
 test('the options table is the command\'s: the pair is a list, the rest strings and flags; the write options and the pause option are the shared ones', () => {
     assert.deepEqual(cmd.options.pair, { type: 'list' });
-    for (const name of ['name', 'product', 'aweme', 'bid', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc', 'agreement', 'aavid', 'execute', 'pause-after-create', 'out', 'no-open']) assert.ok(Object.hasOwn(cmd.options, name), name);
+    for (const name of ['name', 'product', 'aweme', 'bid', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc', 'alliance-cost', 'agreement', 'aavid', 'execute', 'pause-after-create', 'out', 'no-open']) assert.ok(Object.hasOwn(cmd.options, name), name);
     assert.equal(cmd.options.execute.type, 'boolean');
     assert.equal(cmd.options['pause-after-create'].type, 'boolean');
 });

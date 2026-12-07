@@ -34,6 +34,19 @@ test('okCodes does not soften anything else: words, other codes, error statuses,
     await fails(answer(''), o, /SCHEMA_MISMATCH\] x: the answer is not JSON/);
 });
 
+test('returnCodes: an answer with a listed business code is handed back as it is (the caller reads the code); every other check stays', async () => {
+    const body = '{"status_code":3001,"message":"提示项场景错误","data":{"outputs":[1]}}';
+    assert.deepEqual(await readJson(answer(body), SITE, REQ, { what: 'x', returnCodes: [3001] }), { status_code: 3001, message: '提示项场景错误', data: { outputs: [1] } });
+    await fails(answer(body), {}, /PLATFORM_ERROR\] x: status_code 3001 — 提示项场景错误/);
+    const o = { returnCodes: [3001] };
+    await fails(answer('{"status_code":3002,"message":"别的"}'), o, /PLATFORM_ERROR\] x: status_code 3002/);
+    await fails(answer(body, { status: 500 }), o, /PLATFORM_ERROR|HTTP_STATUS/);
+    const wall = await fails(answer(body, { status: 429 }), o, /RISK_CONTROL/);
+    assert.equal(wall.exitCode, 76);
+    const login = await fails(answer('{"status_code":3001,"message":"请登录"}'), o, /SESSION_EXPIRED/);
+    assert.equal(login.exitCode, 77);
+});
+
 test('nested: the code and message inside data; a failing inner code reports the platform\'s words; no code at all is not success', async () => {
     const ok = '{"data":{"status":0,"msg":"success","tag_infos":[]}}';
     assert.deepEqual(await readJson(answer(ok), SITE, REQ, { what: 'x', nested: 'data' }), { data: { status: 0, msg: 'success', tag_infos: [] } });

@@ -3,17 +3,17 @@ import assert from 'node:assert/strict';
 import * as boostStart from '../src/commands/qianchuan/boost-start.mjs';
 import * as boostStop from '../src/commands/qianchuan/boost-stop.mjs';
 import * as boostTasks from '../src/commands/qianchuan/boost-tasks.mjs';
-import { LIVE_CREATE_NOTE, observeStart } from '../src/commands/qianchuan/boost-start.mjs';
+import { LIVE_CREATE_NOTE, observeLiveStart, observeStart } from '../src/commands/qianchuan/boost-start.mjs';
 import { LIVE_STOP_NOTE } from '../src/commands/qianchuan/boost-stop.mjs';
 import { RAISE_TARGET_LABELS, projectEntry, raiseTargetLabels } from '../src/commands/qianchuan/boost-tasks.mjs';
 import {
-    BOOST_AVAILABILITY_HELP, DEFAULT_LIVE_TARGET, INTERFERE_TYPES, LIVE_TARGETS, createBody, interfereEntry, parseLiveTarget, taskOf,
+    BOOST_AVAILABILITY_HELP, DEFAULT_LIVE_TARGET, INTERFERE_TYPES, LIVE_RAISE_METRICS, LIVE_TARGETS, createBody, interfereEntry, parseLiveTarget, taskOf,
 } from '../src/commands/qianchuan/boost-common.mjs';
 import { liveOptionalModules } from '../src/commands/qianchuan/heat-common.mjs';
 import { detailOf } from './qianchuan-plan-helpers.mjs';
 import {
     A, AAVID, CHILD, CREATE_PATH, DETAIL_PATH, EXISTS_PATH, LATEST_PATH, LIST_PATH, LIVE, LIVE_FLAGS, LIVE_NOBID, OFF, OPTIONAL_PATH, OP_PATH, OTHER_TOOL_PATHS, SHOP, TASK, TEXT_PATH, WHITELIST_PATH,
-    assertSignedPost, bj, freshBoost, historyEntry, item, liveRow, makeBoostGo, noSecrets, plan, raiseEntry, sentTo, taskEntry, writesOf,
+    assertSignedPost, bj, endedRaiseRow, freshBoost, historyEntry, item, liveRow, makeBoostGo, noSecrets, plan, raiseEntry, raiseRow, sentTo, taskEntry, writesOf,
 } from './qianchuan-boost-helpers.mjs';
 
 // The 一键起量 commands on a 全域推广 · 推直播间 plan (marGoal 2): the plan table's 「一键调速」 in its RAISE mode, as the plan-table app's code served 2026-11-25 builds it (uni-pmc index~160.c061ef5c.js:
@@ -165,9 +165,10 @@ test('the help says what is and is not covered for a 推直播间 plan, keeping 
     assert.doesNotMatch(BOOST_AVAILABILITY_HELP, /Not covered: the same tool on a 推直播间 plan/, 'the old "not covered" line is gone');
     assert.match(boostStop.help, /NOT covered, and never sent: a live row that the plan table shows in its older 一键调速 panel/);
     assert.match(boostStop.help, /end it in the page/);
+    assert.match(boostTasks.help, /live_roi2_onekeyspeed/);
     assert.match(boostTasks.help, /childAdId when the platform sends a ChildAdID/);
     assert.match(boostTasks.help, /1 购买 \(直播间购买\), 2 人气 \(直播间人气\)/);
-    assert.match(boostTasks.help, /a 一键控量 task of a\nlive plan is not in this list/);
+    assert.match(boostTasks.help, /A 一键控量 task of a live plan is not in this list/);
     assert.ok(!Object.keys(boostStart.options).some((k) => /mode|interfere|slow/i.test(k)), 'no option asks for the slow mode');
 });
 
@@ -257,11 +258,12 @@ test('the gates of the page\'s 一键调速 cell, read from the row, BLOCK a liv
     assert.equal(sentTo(odd, CREATE_PATH).length, 0);
 });
 
-test('REQUEST FIDELITY on a 推直播间 plan: identity, the plan, the name checks, the newest entry, ONE create whose body is LITERALLY the page\'s (key order included), the read-back — VERIFIED_SUCCESS', async () => {
+test('REQUEST FIDELITY on a 推直播间 plan: identity, the plan, the name checks, the 一键调速 list baseline, ONE create whose body is LITERALLY the page\'s (key order included), the read-back from 一键调速 list — VERIFIED_SUCCESS', async () => {
     const state = freshBoost();
     const r = await startGo([...ARGS, ...EXEC], state);
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(r.seen, [IDENTITY, get(DETAIL_PATH), ...ROW_READS, post(EXISTS_PATH), get(TEXT_PATH), post(LATEST_PATH), post(CREATE_PATH), get(DETAIL_PATH), post(LATEST_PATH)]);
+    assert.deepEqual(r.seen, [IDENTITY, get(DETAIL_PATH), ...ROW_READS, post(EXISTS_PATH), get(TEXT_PATH), post(LIST_PATH), post(CREATE_PATH), post(LIST_PATH)]);
+    assert.equal(sentTo(r, LATEST_PATH).length, 0, 'a live plan reads 一键调速 list (same as boost-stop), not the old 起量任务 list');
     const [create] = writesOf(r);
     assert.equal(create.method, 'POST');
     assert.equal(create.path, '/ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task');
@@ -274,9 +276,10 @@ test('REQUEST FIDELITY on a 推直播间 plan: identity, the plan, the name chec
     assert.equal(res.overall, 'VERIFIED');
     assert.equal(res.platformWrites, 1);
     assert.equal(item(r, LIVE).outcome, 'VERIFIED_SUCCESS');
-    assert.equal(res.readBack.source, 'detail');
+    assert.equal(res.readBack.source, 'live-raise-list');
     assert.deepEqual(res.readBack.compared, ['name', 'budget', 'duration', 'target'], 'the 起量探索目标 is compared where the entry carries it');
     assert.equal(res.readBack.task.externalAction, 169);
+    assert.equal(res.taskId, res.readBack.task.id);
     assert.match(res.evidence.basis, /一键调速 「新建调控任务」 modal of a 推直播间 plan, raise mode.*as served 2026-11-25.*index~160\.c061ef5c\.js/);
     assert.equal(res.evidence.grade, 'B');
     assert.equal(res.evidence.seenOnTheWire, false);
@@ -287,20 +290,22 @@ test('REQUEST FIDELITY on a 推直播间 plan: identity, the plan, the name chec
     noSecrets(r);
 });
 
-test('--target popularity sends ExternalAction 492 (and nothing else changes); the read-back compares it with the detail\'s externalAction and the list\'s RaiseTarget 2', async () => {
+test('--target popularity sends ExternalAction 492 (and nothing else changes); the read-back from 一键调速 list compares it (with data.id or fallback by name when data.id is absent)', async () => {
     const r = await startGo([...ARGS, '--target', 'popularity', '--execute'], freshBoost());
     assert.equal(r.code, 0, r.err);
     assert.deepEqual(JSON.parse(writesOf(r)[0].body), liveBody(492));
     assert.equal(writesOf(r)[0].body, LIVE_BODY_TEXT.replace('"ExternalAction":169', '"ExternalAction":492'));
     assert.deepEqual(r.json().requestedValues.target, { name: 'popularity', externalAction: 492, label: '直播间人气', given: true });
     assert.equal(item(r, LIVE).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(r.json().readBack.source, 'live-raise-list');
+    assert.equal(r.json().readBack.task.externalAction, 492);
     const preview = await startGo([...ARGS, '--target', 'popularity'], freshBoost());
     assert.match(item(preview, LIVE).detail, /起量探索目标 直播间人气 \(ExternalAction 492\), named as given$/, 'a given target is not called the page\'s default');
-    const viaList = await startGo([...ARGS, '--target', 'popularity', '--execute'], freshBoost('ok', { detail: 'nomap' }));
-    assert.equal(item(viaList, LIVE).outcome, 'VERIFIED_SUCCESS');
-    assert.equal(viaList.json().readBack.source, 'interfere-list');
-    assert.deepEqual(viaList.json().readBack.compared, ['budget', 'duration', 'target']);
-    assert.deepEqual([viaList.json().readBack.entry.raiseTarget, viaList.json().readBack.entry.childAdId], [2, CHILD]);
+    // Answer carries no data.id: falls back to matching the new row by name against liveBefore
+    const noId = await startGo([...ARGS, '--target', 'popularity', '--execute'], freshBoost('ok', { liveCreateNoId: true, detail: 'nomap' }));
+    assert.equal(item(noId, LIVE).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(noId.json().readBack.source, 'live-raise-list');
+    assert.deepEqual(noId.json().readBack.compared, ['name', 'budget', 'duration', 'target']);
     // --target buy given explicitly is the default's body
     const buy = await startGo([...ARGS, '--target', 'buy'], freshBoost());
     assert.deepEqual(buy.json().request.body, liveBody(169));
@@ -380,52 +385,60 @@ test('a 推直播间 plan of the 乘方 scene (adlabScene 1) is BLOCKED: only th
     assert.equal(sentTo(run, CREATE_PATH).length, 0);
 });
 
-test('a live read-back is a success only when the target was read back and equals the request: carried and equal → VERIFIED_SUCCESS; carried and different → the mismatch; not carried (detail or list) → ACCEPTED_UNVERIFIED, saying what was compared and that the 起量探索目标 was not readable', async () => {
-    const equal = await startGo([...ARGS, '--execute'], freshBoost());
-    assert.deepEqual([item(equal, LIVE).outcome, equal.json().readBack.compared, equal.json().readBack.notCarried], ['VERIFIED_SUCCESS', ['name', 'budget', 'duration', 'target'], undefined]);
-    const equalList = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap' }));
-    assert.deepEqual([item(equalList, LIVE).outcome, equalList.json().readBack.compared], ['VERIFIED_SUCCESS', ['budget', 'duration', 'target']]);
-    const wrongAction = await startGo([...ARGS, '--execute'], freshBoost('ok', { tamper: (e) => ({ ...e, externalAction: 492 }) }));
+test('a live read-back from 一键调速 list is a success only when the target was read back and equals the request; lagging list waits patiently; missing or mismatched target/budget/duration is ACCEPTED_UNVERIFIED', async () => {
+    const equal = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap' }));
+    assert.deepEqual([item(equal, LIVE).outcome, equal.json().readBack.source, equal.json().readBack.compared, equal.json().readBack.notCarried], ['VERIFIED_SUCCESS', 'live-raise-list', ['name', 'budget', 'duration', 'target'], undefined]);
+    // Patient wait when list lags for 2 reads after create
+    const lagged = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap', lagReads: 2 }));
+    assert.equal(item(lagged, LIVE).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(lagged.waits, [2500, 4000]);
+    assert.equal(lagged.json().readBack.reads, 3);
+    assert.equal(sentTo(lagged, CREATE_PATH).length, 1, 'never retried');
+    // Even if baseline read before create failed, data.id from create answer still verifies accurately
+    const noBaseline = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap', liveRaiseBroken: (_body, n) => (n === 1 ? { status_code: 40002, message: '服务繁忙' } : undefined) }));
+    assert.equal(item(noBaseline, LIVE).outcome, 'VERIFIED_SUCCESS');
+    assert.match(noBaseline.json().liveListBefore.unavailable, /40002/);
+    // Wrong externalAction / budget / duration → ACCEPTED_UNVERIFIED
+    const wrongAction = await startGo([...ARGS, '--execute'], freshBoost('ok', { liveTamper: (e) => ({ ...e, externalAction: 492 }) }));
     assert.equal(item(wrongAction, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
     assert.match(item(wrongAction, LIVE).detail, /its 起量探索目标 \(externalAction\) is not the requested one/);
     assert.equal(wrongAction.code, 1);
-    const wrongTarget = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap', historyTamper: (h) => ({ ...h, RaiseTarget: 2 }) }));
-    assert.equal(item(wrongTarget, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
-    assert.match(item(wrongTarget, LIVE).detail, /its RaiseTarget is not the requested 起量探索目标/);
-    // the platform made the task with the requested budget and duration, but neither read carries its 起量探索目标: a 169 / 492 swap would pass unseen — not verified
+    const wrongBudget = await startGo([...ARGS, '--execute'], freshBoost('ok', { liveTamper: (e) => ({ ...e, budget: '10000000' }) }));
+    assert.equal(item(wrongBudget, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(wrongBudget, LIVE).detail, /its budget is not the requested one/);
+    // Missing externalAction → notCarried: ['target'], never VERIFIED_SUCCESS
     const silent = await startGo([...ARGS, '--execute'], freshBoost('ok', { liveEcho: false }));
     assert.equal(item(silent, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
     assert.equal(silent.code, 1);
     assert.match(item(silent, LIVE).detail, /a new task \d+ is listed with the requested name, budget, duration, but its entry carries no externalAction: its 起量探索目标 was not readable, so the requested 直播间购买 \(169\) is not confirmed/);
     assert.deepEqual([silent.json().readBack.compared, silent.json().readBack.notCarried, silent.json().readBack.problems], [['name', 'budget', 'duration'], ['target'], []]);
-    assert.match(silent.json().next, /qianchuan boost-tasks before anything else\. Do NOT run this command again first: a second run creates a second task/);
+    assert.match(silent.json().next, /Do NOT run this command again first: a second run creates a second task/);
     assert.match(silent.json().undo, /^qianchuan boost-stop --id \d+ --from \d+ /, 'the task exists: its way back is named');
-    const silentList = await startGo([...ARGS, '--target', 'popularity', '--execute'], freshBoost('ok', { liveEcho: false, detail: 'nomap' }));
-    assert.equal(item(silentList, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
-    assert.match(item(silentList, LIVE).detail, /a new 起量任务 entry is listed with the requested budget and duration, but it carries no RaiseTarget 1 \/ 2 \(none\): its 起量探索目标 was not readable, so the requested 直播间人气 \(492\) is not confirmed/);
-    assert.deepEqual([silentList.json().readBack.compared, silentList.json().readBack.notCarried], [['budget', 'duration'], ['target']]);
-    assert.match(silentList.json().next, /Do NOT run this command again first/);
-    const zeroTarget = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap', historyTamper: (h) => ({ ...h, RaiseTarget: 0 }) }));
-    assert.equal(item(zeroTarget, LIVE).outcome, 'ACCEPTED_UNVERIFIED', 'a RaiseTarget 0 names no target');
     // the 推商品 create, which has no target, is confirmed as before by both reads
     for (const over of [{}, { detail: 'nomap' }]) {
         const product = await startGo([...PRODUCT, '--execute'], freshBoost('ok', over));
         assert.equal(item(product).outcome, 'VERIFIED_SUCCESS', JSON.stringify(over));
         assert.equal(product.json().readBack.notCarried, undefined);
     }
-    // neither read shows the task (the platform may flag the row Raising instead, which this tool does not read): ACCEPTED_UNVERIFIED, never a success, and not to be run again first
-    const unseen = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap', latest: 'empty' }));
+    // Task never appears in the 一键调速 list → ACCEPTED_UNVERIFIED after 4 reads
+    const unseen = await startGo([...ARGS, '--execute'], freshBoost('ok', { detail: 'nomap', liveRaiseSkip: true }));
     assert.equal(item(unseen, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(unseen.waits, [2500, 4000, 6000]);
     assert.match(unseen.json().next, /Do NOT run this command again first: a second run creates a second task/);
-    for (const r of [equal, equalList, wrongAction, wrongTarget, silent, silentList, zeroTarget, unseen]) neverOtherTool(r);
+    // Pure observeLiveStart edge: no createdId and unavailable baseline
+    const blind = observeLiveStart({ liveBefore: { unavailable: 'busy' }, liveAfter: { tasks: [] }, createdId: null, budgetUnits: 12345000, durationSeconds: 5400, name: NAME, target: LIVE_TARGETS.buy });
+    assert.equal(blind.baseline, 'unavailable');
+    for (const r of [equal, lagged, noBaseline, wrongAction, wrongBudget, silent, unseen]) neverOtherTool(r);
 });
 
-test('a live create the platform refuses, loses or walls behaves as every create: FAILED with its words, OBSERVED_DESIRED_STATE, 76 — sent once each', async () => {
+test('a live create the platform refuses, loses or walls behaves as every create: FAILED with its words (no wait), OBSERVED_DESIRED_STATE, 76 — sent once each', async () => {
     const refused = await startGo([...ARGS, '--execute'], freshBoost('refuse'));
     assert.equal(item(refused, LIVE).outcome, 'FAILED');
     assert.match(item(refused, LIVE).detail, /status_code 40001/);
+    assert.deepEqual(refused.waits, [], 'a refused create is not waited for');
     const lost = await startGo([...ARGS, '--execute'], freshBoost('lost'));
     assert.equal(item(lost, LIVE).outcome, 'OBSERVED_DESIRED_STATE');
+    assert.equal(lost.json().readBack.source, 'live-raise-list');
     const wall = await startGo([...ARGS, '--execute'], freshBoost('wall'));
     assert.equal(wall.code, 76);
     for (const r of [refused, lost, wall]) assert.equal(sentTo(r, CREATE_PATH).length, 1);
@@ -447,63 +460,132 @@ test('boost-stop on a 推直播间 plan whose detail lists the task: the cell\'s
     neverOtherTool(r);
 });
 
-test('boost-stop on a 推直播间 plan whose detail lists NO task: never "nothing to stop" while the 起量任务 list shows a task running now (BLOCKED, nothing sent) or cannot be read; NO_CHANGE_NEEDED only when corroborated, with the live note', async () => {
-    const now = Math.floor(Date.now() / 1000);
-    const runningNow = historyEntry({ StartTime: bj(now - 60), EndTime: bj(now + 3600), RaiseTarget: 1, ChildAdID: CHILD });
-    // the platform shows the task in the list only (the row may be flagged Raising for the older panel instead of its map): blocked, in a preview and in a run
-    for (const argv of [['--id', LIVE], ['--id', LIVE, '--execute']]) {
-        const r = await stopGo(argv, freshBoost('ok', { history: { [LIVE]: [runningNow] } }));
-        assert.equal(item(r, LIVE).blocked, true, argv.join(' '));
-        assert.notEqual(item(r, LIVE).outcome, 'NO_CHANGE_NEEDED', argv.join(' '));
-        assert.match(item(r, LIVE).detail, /shows a task whose window contains the present moment, but the plan's detail lists no task: the two reads disagree/);
-        assert.equal(r.json().queue.windowContainsNow, true);
-        assert.equal(writesOf(r).length, 0, 'nothing is sent');
-        assert.ok(r.json().notes.includes(LIVE_STOP_NOTE));
-        neverOtherTool(r);
-    }
-    const unreadable = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { latest: 'error' }));
-    assert.equal(item(unreadable, LIVE).blocked, true);
-    assert.match(item(unreadable, LIVE).detail, /could not be read .* nothing corroborates "no task is running"/s);
-    assert.equal(writesOf(unreadable).length, 0);
-    // corroborated: an empty list, or a newest entry that ended — NO_CHANGE_NEEDED, said of 一键起量 only
-    const ended = historyEntry({ StartTime: bj(now - 7200), EndTime: bj(now - 3600), RaiseTarget: 2 });
-    for (const history of [{}, { [LIVE]: [ended] }]) {
-        const r = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { history }));
+test('boost-stop on a 推直播间 plan whose detail lists NO task reads the 一键调速 list (where the task was seen 2026-12-02): the one running row is ended with the captured body and read back FINISHED on 「已终止」', async () => {
+    const state = freshBoost('ok', { liveRaise: { [LIVE]: [raiseRow(), endedRaiseRow({ id: '2000000000000000090', name: '更早的' })] } });
+    const preview = await stopGo(['--id', LIVE], state);
+    assert.equal(preview.code, 0, preview.err);
+    assert.deepEqual([item(preview, LIVE).outcome, item(preview, LIVE).currentValue], ['PREVIEW', TASK]);
+    assert.match(item(preview, LIVE).detail, /will end the plan's 一键起量 task \d+ 「测试起量任务」, read from the 一键调速 list \(结束调控\)/);
+    assert.deepEqual(preview.json().request.body, { objects: [{ objectID: TASK, type: 1 }], optType: 6 });
+    assert.equal(writesOf(preview).length, 0);
+    // the list request is the captured one, key for key
+    assert.deepEqual(state.raiseLists[0], {
+        _origin_ajax_: 1, UseNewChain: true,
+        Params: {
+            SophonxDataSetKey: 'live_roi2_onekeyspeed',
+            AdFilter: { MarGoal: 2, DataTimeRange: state.raiseLists[0].Params.AdFilter.DataTimeRange, AssistTaskFilter: { PrimaryAID: LIVE, AssistTaskScene: 1 } },
+            OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: 1, PageSize: 10 }, Metrics: [...LIVE_RAISE_METRICS], ListAdsModules: [10, 31],
+        },
+        aavid: AAVID,
+    });
+    assert.match(state.raiseLists[0].Params.AdFilter.DataTimeRange.StartTime, /^\d{4}-\d{2}-\d{2} 00:00:00$/);
+    const r = await stopGo(['--id', LIVE, '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    const [write] = writesOf(r);
+    assert.equal(write.body, `{"objects":[{"objectID":"${TASK}","type":1}],"optType":6}`);
+    assertSignedPost(write);
+    assert.deepEqual([item(r, LIVE).outcome, item(r, LIVE).observedValue], ['VERIFIED_SUCCESS', 'finished']);
+    const res = r.json();
+    assert.deepEqual([res.evidence.grade, res.evidence.seenOnTheWire], ['A', true]);
+    assert.deepEqual(res.liveList.running, [TASK]);
+    assert.deepEqual([res.readBack.task.deliveryType, res.readBack.task.deliveryName], [51, '已终止']);
+    assert.ok(res.notes.includes(LIVE_STOP_NOTE));
+    assert.equal(sentTo(r, LATEST_PATH).length, 0, 'the 起量任务 history list is not what a live plan is judged on');
+    neverOtherTool(r);
+    noSecrets(r);
+});
+
+test('boost-stop on a live plan, the list decides: none running is NO_CHANGE_NEEDED; two running is BLOCKED; --from another id is STATE_CONFLICT; a row that stays or disappears is never called finished; a list that cannot be read stops the run', async () => {
+    for (const liveRaise of [{}, { [LIVE]: [endedRaiseRow()] }]) {
+        const r = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { liveRaise }));
         assert.equal(r.code, 0, r.err);
         assert.equal(item(r, LIVE).outcome, 'NO_CHANGE_NEEDED');
         assert.equal(writesOf(r).length, 0);
-        assert.match(r.json().notes.join(' '), /a 一键控量 task is in neither read here .* what this run says of "no task" is said of 一键起量 only/s);
+        assert.match(r.json().notes.join(' '), /A 一键控量 task is in neither read, so "no task" is said of 一键起量 only/);
     }
-    // a 推商品 plan gets no live note
-    const product = await stopGo(['--id', A], freshBoost());
+    const two = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { liveRaise: { [LIVE]: [raiseRow(), raiseRow({ id: '2000000000000000091' })] } }));
+    assert.equal(item(two, LIVE).blocked, true);
+    assert.match(item(two, LIVE).detail, /shows 2 tasks that are not ended/);
+    assert.equal(writesOf(two).length, 0);
+    const other = await stopGo(['--id', LIVE, '--from', '2000000000000000077', '--execute'], freshBoost('ok', { liveRaise: { [LIVE]: [raiseRow()] } }));
+    assert.equal(item(other, LIVE).outcome, 'STATE_CONFLICT');
+    assert.equal(writesOf(other).length, 0);
+    const right = await stopGo(['--id', LIVE, '--from', TASK, '--execute'], freshBoost('ok', { liveRaise: { [LIVE]: [raiseRow()] } }));
+    assert.equal(item(right, LIVE).outcome, 'VERIFIED_SUCCESS');
+    const stays = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { liveFinish: 'stay', liveRaise: { [LIVE]: [raiseRow()] } }));
+    assert.equal(item(stays, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(stays, LIVE).observedValue, /still listed as not ended \(adDeliveryType 0 调控中\)/);
+    assert.equal(sentTo(stays, OP_PATH).length, 1, 'never sent again');
+    const gone = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { liveFinish: 'gone', liveRaise: { [LIVE]: [raiseRow()] } }));
+    assert.equal(item(gone, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(gone, LIVE).observedValue, /not in the 一键调速 list any more/);
+    const broken = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { liveRaiseBroken: () => ({ status_code: 40002, message: '数据服务繁忙' }) }));
+    assert.notEqual(broken.code, 0);
+    assert.equal(writesOf(broken).length, 0);
+    const plansItself = await stopGo(['--id', LIVE, '--execute'], freshBoost('ok', { liveRaise: { [LIVE]: [raiseRow({ id: LIVE })] } }));
+    assert.notEqual(plansItself.code, 0);
+    assert.match(plansItself.err, /did not apply AssistTaskFilter/);
+    assert.equal(writesOf(plansItself).length, 0);
+    // a 推商品 plan gets no live note and never asks the 一键调速 list
+    const productState = freshBoost();
+    const product = await stopGo(['--id', A], productState);
     assert.ok(!(product.json().notes ?? []).includes(LIVE_STOP_NOTE));
+    assert.equal(productState.raiseLists.length, 0);
 });
 
 // ---- boost-tasks
 
-test('boost-tasks on a 推直播间 plan: the same two requests; rows carry childAdId when the entry has one and the result the page\'s words for RaiseTarget 1 / 2; a ChildAdID of another type is SCHEMA_MISMATCH', async () => {
-    const day = '2026-11-20';
-    const entries = [
-        historyEntry({ StartTime: `${day} 10:00:00`, EndTime: `${day} 11:30:00`, Budget: 12345000, RaiseTarget: 2, ChildAdID: CHILD }),
-        historyEntry({ StartTime: `${day} 08:00:00`, EndTime: `${day} 08:30:00`, Budget: 10000000, RaiseTarget: 1, ChildAdID: 3100000000000202 }),
-        historyEntry({ StartTime: `${day} 07:00:00`, EndTime: `${day} 07:30:00`, Budget: 10000000, RaiseTarget: 0 }),
-    ];
-    const r = await tasksGo(['--id', LIVE], freshBoost('ok', { history: { [LIVE]: entries } }));
+test('boost-tasks on a 推直播间 plan: reads ad-detail-plus then 调控 → 一键调速 list-required (live_roi2_onekeyspeed, AssistTaskScene 1), never get-ad-lab-interfere-list; product plan still reads get-ad-lab-interfere-list and checks ChildAdID', async () => {
+    const day = '2026-12-07';
+    const liveState = freshBoost('ok', {
+        liveRaise: { [LIVE]: [raiseRow({ id: TASK, externalAction: 492, externalActionName: '直播间人气' }), endedRaiseRow({ id: '2000000000000000102', externalAction: 169 })] },
+    });
+    const r = await tasksGo(['--id', LIVE, '--date', day], liveState);
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(sentTo(r, LATEST_PATH).map((s) => JSON.parse(s.body)), [
-        { AdID: LIVE, InterfereType: 1, OrderBy: { Field: 'start_time', Type: 2 }, PageParams: { Page: 1, PageSize: 1 } },
-        { AdID: LIVE, InterfereType: 1, OrderBy: { Field: 'start_time', Type: 2 }, PageParams: { Page: 1, PageSize: 100 }, StartTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` } },
-    ], 'InterfereType 1 only: no 一键控量 history is asked for');
+    assert.equal(sentTo(r, LATEST_PATH).length, 0, 'live plan never asks legacy get-ad-lab-interfere-list');
+    assert.equal(sentTo(r, LIST_PATH).length, 1);
+    assert.deepEqual(JSON.parse(sentTo(r, LIST_PATH)[0].body), {
+        _origin_ajax_: 1, UseNewChain: true,
+        Params: {
+            SophonxDataSetKey: 'live_roi2_onekeyspeed',
+            AdFilter: { MarGoal: 2, DataTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` }, AssistTaskFilter: { PrimaryAID: LIVE, AssistTaskScene: 1 } },
+            OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: 1, PageSize: 10 }, Metrics: [...LIVE_RAISE_METRICS], ListAdsModules: [10, 31],
+        },
+        aavid: AAVID,
+    });
     const res = r.json();
-    assert.deepEqual(res.rows[0], { startTime: `${day} 10:00:00`, endTime: `${day} 11:30:00`, budgetUnits: '12345000', budgetYuan: '123.45', raiseTarget: 2, raiseTargetName: 'LiveRoomHeat', childAdId: CHILD });
-    assert.equal(res.rows[1].childAdId, '3100000000000202', 'a whole number is shown as text');
-    assert.ok(!Object.hasOwn(res.rows[2], 'childAdId'), 'an entry without a ChildAdID has no such key');
-    assert.deepEqual(res.raiseTargetLabels, { 1: '购买 (直播间购买)', 2: '人气 (直播间人气)' });
-    assert.equal(res.newest.childAdId, CHILD);
-    assert.equal(res.rowShape, 'unverified');
-    const plain = await tasksGo(['--id', A, '--date', day], freshBoost('ok', { history: { [A]: [historyEntry({ StartTime: `${day} 10:00:00`, EndTime: `${day} 11:00:00` })] } }));
+    assert.equal(res.source, 'live-raise-list');
+    assert.equal(res.returned, 2);
+    assert.deepEqual(res.rows[0].target, { name: 'popularity', label: '直播间人气' });
+    assert.deepEqual(res.rows[1].target, { name: 'buy', label: '直播间购买' });
+    assert.equal(res.rows[0].status.running, true);
+    assert.equal(res.rows[1].status.ended, true);
+    assert.equal(res.rowShape, undefined);
+
+    // Product plan path still reads get-ad-lab-interfere-list, supports childAdId / raiseTargetLabels, and validates ChildAdID
+    const prodDay = '2026-11-20';
+    const entries = [
+        historyEntry({ StartTime: `${prodDay} 10:00:00`, EndTime: `${prodDay} 11:30:00`, Budget: 12345000, RaiseTarget: 2, ChildAdID: CHILD }),
+        historyEntry({ StartTime: `${prodDay} 08:00:00`, EndTime: `${prodDay} 08:30:00`, Budget: 10000000, RaiseTarget: 1, ChildAdID: 3100000000000202 }),
+        historyEntry({ StartTime: `${prodDay} 07:00:00`, EndTime: `${prodDay} 07:30:00`, Budget: 10000000, RaiseTarget: 0 }),
+    ];
+    const prod = await tasksGo(['--id', A], freshBoost('ok', { history: { [A]: entries } }));
+    assert.equal(prod.code, 0, prod.err);
+    assert.equal(sentTo(prod, LIST_PATH).length, 0);
+    assert.deepEqual(sentTo(prod, LATEST_PATH).map((s) => JSON.parse(s.body)), [
+        { AdID: A, InterfereType: 1, OrderBy: { Field: 'start_time', Type: 2 }, PageParams: { Page: 1, PageSize: 1 } },
+        { AdID: A, InterfereType: 1, OrderBy: { Field: 'start_time', Type: 2 }, PageParams: { Page: 1, PageSize: 100 }, StartTimeRange: { StartTime: `${prodDay} 00:00:00`, EndTime: `${prodDay} 23:59:59` } },
+    ]);
+    const prodRes = prod.json();
+    assert.deepEqual(prodRes.rows[0], { startTime: `${prodDay} 10:00:00`, endTime: `${prodDay} 11:30:00`, budgetUnits: '12345000', budgetYuan: '123.45', raiseTarget: 2, raiseTargetName: 'LiveRoomHeat', childAdId: CHILD });
+    assert.equal(prodRes.rows[1].childAdId, '3100000000000202', 'a whole number is shown as text');
+    assert.ok(!Object.hasOwn(prodRes.rows[2], 'childAdId'), 'an entry without a ChildAdID has no such key');
+    assert.deepEqual(prodRes.raiseTargetLabels, { 1: '购买 (直播间购买)', 2: '人气 (直播间人气)' });
+    assert.equal(prodRes.newest.childAdId, CHILD);
+    assert.equal(prodRes.rowShape, 'unverified');
+    const plain = await tasksGo(['--id', A, '--date', prodDay], freshBoost('ok', { history: { [A]: [historyEntry({ StartTime: `${prodDay} 10:00:00`, EndTime: `${prodDay} 11:00:00` })] } }));
     assert.equal(plain.json().raiseTargetLabels, undefined, 'rows with RaiseTarget 0 only: no labels');
-    const bad = await tasksGo(['--id', LIVE, '--date', day], freshBoost('ok', { history: { [LIVE]: [historyEntry({ StartTime: `${day} 10:00:00`, EndTime: `${day} 11:00:00`, ChildAdID: 'x1' })] } }));
+    const bad = await tasksGo(['--id', A, '--date', prodDay], freshBoost('ok', { history: { [A]: [historyEntry({ StartTime: `${prodDay} 10:00:00`, EndTime: `${prodDay} 11:00:00`, ChildAdID: 'x1' })] } }));
     assert.equal(bad.code, 1);
     assert.match(bad.err, /SCHEMA_MISMATCH.*"ChildAdID" is text that is not an id/s);
     assert.equal(bad.out, '');

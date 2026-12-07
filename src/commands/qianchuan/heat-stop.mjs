@@ -52,9 +52,10 @@ import { patientVerify, watchRefusal } from './read-back.mjs';
 export const OPT_FINISH = 6;
 export const ENDED = 'ended';
 export const NOT_LISTED = '(not listed)';
-/** The task list the state is read from: every status, the deleted ones included (STATUS_FILTERS 'all-including-deleted', AdStatusFilterType 30). */
+/** The task list the state is read from: every status, the deleted ones included (STATUS_FILTERS 'all-including-deleted', AdStatusFilterType 30), narrowed to the target task ids via AssistTaskFilter.AssistTaskIDs. */
 const ALL = 'all-including-deleted';
-const LIST_PAGES = 10;
+const TARGET_PAGE_SIZE = 20;
+const LIST_PAGES = 1;
 /** The most tasks one run ends: the batch bar's own line between the synchronous request and the asynchronous job (~15 @16627: `h.value.length<=10`). */
 export const MAX_TASKS = 10;
 
@@ -163,8 +164,8 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, ...reuse });
-        const listing = await read({});
+        const read = (ids, reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: ids, pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, ...reuse });
+        const listing = await read(taskIds, {});
         const warnings = [];
         const before = new Map();
         const plans = taskIds.map((taskId) => {
@@ -190,7 +191,7 @@ export async function run(opts, ctx) {
         let lastRead = null;
         let reads = 1;
         const readBackOnce = async (asked) => {
-            lastRead = await read({ config: listing.config, plan: listing.plan });
+            lastRead = await read(asked.map((p) => p.id), { config: listing.config, plan: listing.plan });
             return new Map(asked.map((p) => [p.id, { value: stopValue(findHeatTask(lastRead, p.id)) }]));
         };
         // A refusal — status_code not 0 (watchRefusal), or every entry of data.results naming the tasks sent with flag false — applied nothing: the read-back is not waited for then.

@@ -327,10 +327,10 @@ test(`${NAME}: a strategy that is not in the drawer's list is not found and neve
     const o = closed(await go(['--product', pid(1), '--id', dstrat(2), '--to', '30', '--execute'], other));
     assert.equal(item(o, dstrat(2)).unlocated, true);
     assert.equal(other.writes.length, 0);
-    const many = platformOf(Array.from({ length: 300 }, (_, i) => fixedRow(i + 1)));
-    const far = closed(await go(['--product', pid(1), '--id', dstrat(280), '--to', '30'], many));
-    assert.equal(item(far, dstrat(280)).unlocated, true);
-    assert.match(item(far, dstrat(280)).detail, /not known to be complete \(250 rows over 5 page\(s\), the answer's total is 300\), so a missing row proves nothing/);
+    const many = platformOf(Array.from({ length: 700 }, (_, i) => fixedRow(i + 1)));
+    const far = closed(await go(['--product', pid(1), '--id', dstrat(680), '--to', '30'], many));
+    assert.equal(item(far, dstrat(680)).unlocated, true);
+    assert.match(item(far, dstrat(680)).detail, /not known to be complete \(600 rows over 12 page\(s\), the answer's total is 700\), so a missing row proves nothing/);
     const twice = platformOf([fixedRow(1), fixedRow(1)]);
     const t = closed(await go(ONE, twice));
     assert.equal(item(t, dstrat(1)).blocked, true);

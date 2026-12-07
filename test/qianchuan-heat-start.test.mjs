@@ -8,6 +8,7 @@ import { beijingDate } from '../src/read.mjs';
 import {
     AAVID, AWEME, CAT1, CID, CREATE_PATH, DETAIL_PATH, EXISTS_PATH, FAN1, FAN2, IDENTITY_PATH, L, LIMIT_PATH, LIST_PATH, MATERIAL_PATH, N, OPTIONAL_PATH, OTHER_SHOP, P, PRECHECK_PATH,
     QUOTA_PATH, SHOP, SUGGEST_PATH, TEXT_PATH, V1, V2, WHITELIST_PATH, CONFIG_PATH, DELETED, assertSignedPost, freshHeat, item, makeHeatGo, noSecrets, openEntry, plan, raw, rowSearches, sentTo, taskReads, writesOf,
+    ROI_SUGGEST_PATH, SHOPS_PATH, GSHOP1, GSHOP2,
 } from './qianchuan-heat-helpers.mjs';
 
 // The write `qianchuan heat-start` (素材追投 on a 推直播间 plan): the request FIDELITY — each body the command builds equals, literally and in key order, the one derived from the plan table's own
@@ -69,13 +70,14 @@ test('the help names the platform function, what it spends (a DAILY budget for c
     assert.match(help, /With --mode custom it is a DAILY budget with no end date/);
     assert.match(help, /\(1\) registered and previewable; \(2\) .*OFFLINE.*\(3\) real execution: NOT authorized; \(4\) never run against the real platform/s);
     assert.match(help, /Evidence grade B/);
-    assert.match(help, /roi is NOT built/);
+    assert.match(help, /支付ROI is NOT built/);
+    assert.match(help, /net-roi 净成交ROI/);
     assert.match(help, /The way back: ending the task is a separate command, qianchuan heat-stop --id <plan> --task <task id> \(结束调控/);
     assert.match(help, /today's, every status \(AdStatusFilterType 30\); a listing that is not complete — before or after the write — confirms nothing/);
     assert.doesNotMatch(help, /to be ended in the page/);
     assert.match(help, /do NOT run this command again first — a second run\s+creates a second task/);
     assert.match(help, /http is refused for this command/);
-    for (const flag of ['--id', '--mode', '--goal', '--material', '--videos', '--budget', '--duration', '--bid', '--name', '--gender', '--age', '--fan-accounts', '--fan-categories', '--fan-behaviors', '--fan-days', '--exclude-own-fans', '--execute', '--expect-shop-id', '--out', '--aavid']) {
+    for (const flag of ['--id', '--mode', '--goal', '--material', '--videos', '--budget', '--duration', '--bid', '--roi', '--name', '--gender', '--age', '--fan-accounts', '--fan-categories', '--fan-behaviors', '--fan-days', '--exclude-own-fans', '--new-customers', '--guest-shop', '--execute', '--expect-shop-id', '--out', '--aavid']) {
         assert.ok(help.includes(flag), flag);
         if (!['--execute', '--expect-shop-id'].includes(flag)) assert.ok(Object.hasOwn(heatStart.options, flag.slice(2)), `option ${flag}`);
     }
@@ -89,7 +91,17 @@ test('usage errors come first and before anything is made or sent', async () => 
         [['--id', L], /--mode is required.*no default for what spends money differently/],
         [with_(NOBID, '--mode', 'fast'), /--mode must be nobid or custom/],
         [with_(CUSTOM, '--goal'), /--goal is required/],
-        [with_(CUSTOM, '--goal', 'roi'), /--goal roi is not built/],
+        [with_(CUSTOM, '--goal', 'roi'), /--goal roi is ambiguous: use --goal net-roi/],
+        [with_(with_(CUSTOM, '--goal', 'net-roi'), '--bid'), /--roi is required with --goal net-roi/],
+        [[...with_(with_(CUSTOM, '--goal', 'net-roi'), '--bid'), '--roi', '0'], /outside 0\.01 to 100/],
+        [[...with_(with_(CUSTOM, '--goal', 'net-roi'), '--bid'), '--roi', '100.01'], /outside 0\.01 to 100/],
+        [[...with_(with_(CUSTOM, '--goal', 'net-roi'), '--bid'), '--roi', '1.234'], /at most two decimals/],
+        [[...with_(CUSTOM, '--goal', 'net-roi'), '--roi', '3'], /--bid goes with --goal deal only: a 净成交ROI task has an ROI goal/],
+        [[...CUSTOM, '--roi', '3'], /--roi goes with --mode custom --goal net-roi only/],
+        [[...CUSTOM, '--new-customers', 'brand'], /--new-customers brand is not built/],
+        [[...CUSTOM, '--new-customers', 'all'], /--new-customers must be shop/],
+        [[...CUSTOM, '--guest-shop', GSHOP1], /--guest-shop goes with --new-customers shop only/],
+        [[...NOBID, '--new-customers', 'shop'], /the audience \(定向人群\) goes with --mode custom only/],
         [with_(CUSTOM, '--goal', 'gmv'), /--goal must be deal/],
         [[...NOBID, '--goal', 'deal'], /--goal goes with --mode custom only/],
         [with_(NOBID, '--material'), /--material is required/],
@@ -191,11 +203,13 @@ test('FIDELITY 1 — 放量追投 (a task on a 控成本 plan) on the live-room 
     assert.equal(res.overall, 'VERIFIED');
     assert.equal(item(r, L).outcome, 'VERIFIED_SUCCESS');
     assert.equal(res.transport.identity.verdict, 'MATCH');
-    assert.deepEqual(res.readBack.compared, ['mode', 'budget', 'duration']);
+    assert.deepEqual(res.readBack.compared, ['name', 'mode', 'budget', 'duration']);
+    assert.equal(res.readBack.lookup, 'taskId');
     assert.match(res.taskId, /^80000000000000000\d\d$/);
+    assert.equal(res.readBack.createdId, res.taskId);
     assert.equal(res.undo, `qianchuan heat-stop --id ${L} --task ${res.taskId} (结束调控 of this task; a separate command)`);
     assert.equal(res.next, undefined);
-    assert.deepEqual(res.answerShape, { status_code: 'int', message: 'text(7)', data: {} });
+    assert.deepEqual(res.answerShape, { status_code: 'int', message: 'text(7)', data: { id: 'text(19)' } });
     assert.equal(res.checks.aggregateCid, 'text');
     noSecrets(r);
 });
@@ -234,7 +248,7 @@ test('FIDELITY 3 — 控成本追投 · 直播间成交 with a full audience: Ex
     assert.equal(sentTo(r, SUGGEST_PATH)[0].body, JSON.stringify({ primaryAID: L, assistTaskScene: 2, marGoal: 2, externalAction: 169, legoMids: [V1], awemeId: AWEME }));
     const res = r.json();
     assert.equal(item(r, L).outcome, 'VERIFIED_SUCCESS');
-    assert.deepEqual(res.readBack.compared, ['mode', 'budget', 'bid', 'goal']);
+    assert.deepEqual(res.readBack.compared, ['name', 'mode', 'budget', 'bid', 'goal']);
     assert.equal(res.checks.suggestedBidHint, '建议出价不低于 25 元/成交，过低可能影响跑量 (the page\'s hint, not a check)');
     assert.deepEqual(res.checks.budgetLimit, { upperLimitYuan: '1000', inUseYuan: '200', remainYuan: '800' });
     assert.match(res.warnings.join(' '), /DAILY budget of 300 yuan and no end: once created it spends up to 300 yuan EVERY DAY until it is ended/);
@@ -526,19 +540,20 @@ test('a status_code 0 answer with a failedReason is not trusted (OBSERVED_DESIRE
     await differ((t) => ({ ...t, externalAction: null }), /its row carries no goal to compare/, CUSTOM);
 });
 
-test('the read-back confirms nothing without a usable baseline: the task list unreadable before the write, or not complete → ACCEPTED_UNVERIFIED (a task with the name is reported, not claimed)', async () => {
-    const state = freshHeat('ok', { taskListBroken: (n) => (n === 1 ? { status_code: 40002, message: '数据服务繁忙' } : undefined) });
+test('the read-back confirms nothing without a usable baseline when create returns no task id: unreadable or incomplete baseline → ACCEPTED_UNVERIFIED; when create returns data.id, direct lookup by id still verifies', async () => {
+    const state = freshHeat('ok', { createNoId: true, taskListBroken: (n) => (n === 1 ? { status_code: 40002, message: '数据服务繁忙' } : undefined) });
     const r = await go([...NOBID, '--execute'], state);
     assert.equal(r.code, 1);
     assert.equal(item(r, L).outcome, 'ACCEPTED_UNVERIFIED');
     assert.match(r.json().taskListBefore.unavailable, /40002/);
     assert.equal(r.json().readBack.baseline, 'unavailable');
+    assert.equal(r.json().readBack.lookup, 'name');
     assert.equal(r.json().readBack.listedWithName.length, 1, 'the task with the name is reported');
     assert.equal(r.json().taskId, undefined, 'and not claimed');
     assert.deepEqual(r.waits, [], 'nothing to wait for: no baseline');
     assert.equal(sentTo(r, CONFIG_PATH).length, 2, 'a baseline that failed hands over no configuration: the read-back reads it again');
-    // a listing whose rows never reach the answer's own total is not complete: before the write it is no baseline
-    const partial = await go([...NOBID, '--execute'], freshHeat('ok', { taskList: { totalMode: 'more' } }));
+    // a listing whose rows never reach the answer's own total is not complete: before the write it is no baseline (when create returns no id)
+    const partial = await go([...NOBID, '--execute'], freshHeat('ok', { createNoId: true, taskList: { totalMode: 'more' } }));
     assert.equal(partial.code, 1);
     assert.equal(item(partial, L).outcome, 'ACCEPTED_UNVERIFIED');
     assert.equal(partial.json().taskListBefore.complete, false);
@@ -546,10 +561,16 @@ test('the read-back confirms nothing without a usable baseline: the task list un
     assert.match(item(partial, L).detail, /read before the write was not complete .* so no task can be called new/);
     assert.equal(partial.json().taskId, undefined);
     assert.deepEqual(partial.waits, []);
+    // when create returns data.id (real platform behaviour), a broken baseline does not prevent single-task read-back verification
+    const withId = await go([...NOBID, '--execute'], freshHeat('ok', { taskListBroken: (n) => (n === 1 ? { status_code: 40002, message: '数据服务繁忙' } : undefined) }));
+    assert.equal(withId.code, 0, withId.err);
+    assert.equal(item(withId, L).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(withId.json().readBack.lookup, 'taskId');
+    assert.match(withId.json().taskId, /^80000000000000000\d\d$/);
 });
 
-test('a listing after the write that is not complete calls no task new and none absent: ACCEPTED_UNVERIFIED, not waited for, the task with the name reported', async () => {
-    const r = await go([...NOBID, '--execute'], freshHeat('ok', { taskList: { listHook: (n, sub) => { if (n >= 2) sub.totalMode = 'more'; } } }));
+test('a listing after the write that stays incomplete (without data.id) calls no task new and none absent: ACCEPTED_UNVERIFIED after patient retries, the task with the name reported', async () => {
+    const r = await go([...NOBID, '--execute'], freshHeat('ok', { createNoId: true, taskList: { listHook: (n, sub) => { if (n >= 2) sub.totalMode = 'more'; } } }));
     assert.equal(r.code, 1);
     assert.equal(item(r, L).outcome, 'ACCEPTED_UNVERIFIED');
     assert.equal(r.json().taskListBefore.complete, true);
@@ -557,33 +578,57 @@ test('a listing after the write that is not complete calls no task new and none 
     assert.match(item(r, L).detail, /read after the write is not complete .*on a partial list no task is called new or absent — it lists 1 with this name now/);
     assert.equal(r.json().readBack.listedWithName.length, 1);
     assert.equal(r.json().taskId, undefined);
-    assert.deepEqual(r.waits, [], 'a partial list is not helped by waiting');
-    const missing = await go([...NOBID, '--execute'], freshHeat('ignored', { taskList: { listHook: (n, sub) => { if (n >= 2) sub.totalMode = 'more'; } } }));
+    assert.deepEqual(r.waits, [2500, 4000, 6000], 'waits patiently through transient total lag before giving up');
+    const missing = await go([...NOBID, '--execute'], freshHeat('ignored', { createNoId: true, taskList: { listHook: (n, sub) => { if (n >= 2) sub.totalMode = 'more'; } } }));
     assert.equal(item(missing, L).outcome, 'ACCEPTED_UNVERIFIED');
     assert.match(item(missing, L).detail, /it lists none with this name now/, 'and nothing is called absent either');
 });
 
-test('the read-back reads the 调控 tab list as the reader does — today, every status (AdStatusFilterType 30), the plan id in AssistTaskFilter — and the result carries the task\'s id and the way back', async () => {
+test('the read-back uses targeted queries — SearchFilter for baseline, AssistTaskIDs for created task (and SearchFilter fallback when no id) — and carries the task\'s id and the way back', async () => {
     const r = await go([...CUSTOM, '--execute'], freshHeat());
     assert.equal(r.code, 0, r.err);
-    for (const read of taskReads(r)) {
-        const body = JSON.parse(read.body);
-        assert.equal(body.UseNewChain, true);
-        assert.deepEqual(body.Params.AdFilter, { MarGoal: 2, AdStatusFilterType: 30, DataTimeRange: { StartTime: `${today()} 00:00:00`, EndTime: `${today()} 23:59:59` }, AssistTaskFilter: { PrimaryAID: L, AssistTaskScene: 2 } });
-        assert.equal(body.Params.PageParams.PageSize, 100);
-    }
+    const reads = taskReads(r).map((x) => JSON.parse(x.body));
+    assert.equal(reads.length, 2);
     const res = r.json();
+    // baseline: SearchFilter by task name, PageSize 10
+    assert.equal(reads[0].UseNewChain, true);
+    assert.deepEqual(reads[0].Params.AdFilter, { MarGoal: 2, AdStatusFilterType: 30, DataTimeRange: { StartTime: `${today()} 00:00:00`, EndTime: `${today()} 23:59:59` }, AssistTaskFilter: { PrimaryAID: L, AssistTaskScene: 2 } });
+    assert.deepEqual(reads[0].Params.SearchFilter, { Type: 1, Keyword: NAME });
+    assert.equal(reads[0].Params.PageParams.PageSize, 10);
+    // read-back: AssistTaskFilter.AssistTaskIDs with the created task id, PageSize 10
+    assert.deepEqual(reads[1].Params.AdFilter, { MarGoal: 2, AdStatusFilterType: 30, DataTimeRange: { StartTime: `${today()} 00:00:00`, EndTime: `${today()} 23:59:59` }, AssistTaskFilter: { PrimaryAID: L, AssistTaskScene: 2, AssistTaskIDs: [res.taskId] } });
+    assert.equal(reads[1].Params.SearchFilter, undefined);
+    assert.equal(reads[1].Params.PageParams.PageSize, 10);
     assert.deepEqual(res.taskListBefore, { tasks: 0, total: 0, complete: true, status: 'all-including-deleted' });
     assert.equal(res.readBack.task.id, res.taskId);
     assert.deepEqual([res.readBack.task.smartBidType, res.readBack.task.budgetUnits, res.readBack.task.bidUnits, res.readBack.task.externalAction, res.readBack.task.deepExternalAction], [0, '30000000', '3000000', 169, 0]);
     assert.equal(res.readBack.task.status.group, 'running');
     assert.equal(res.undo, `qianchuan heat-stop --id ${L} --task ${res.taskId} (结束调控 of this task; a separate command)`);
-    // a task that was listed before (another name) is not new; the new one is found among them
-    const busy = freshHeat('ok', { tasks: { [L]: [{ ...(await import('./qianchuan-heat-tasks-helpers.mjs')).task({ id: '1800000000000000390', name: '旧任务' }) }] } });
-    const withOld = await go([...CUSTOM, '--execute'], busy);
-    assert.equal(item(withOld).outcome, 'VERIFIED_SUCCESS', withOld.err);
-    assert.equal(withOld.json().taskListBefore.tasks, 1);
-    assert.notEqual(withOld.json().taskId, '1800000000000000390');
+    // 回归：计划下已有 120 条历史任务（含 60 条空素材列表），精准读回不受 >50 / >100 行和旧任务干扰，直接 VERIFIED_SUCCESS（分别验证有 data.id 与无 data.id 兜底）
+    const { task: makeTask } = await import('./qianchuan-heat-tasks-helpers.mjs');
+    const history120 = Array.from({ length: 120 }, (_, i) => makeTask({ id: String(1800000000000005000n + BigInt(i)), name: `历史追投任务${i}` }));
+    const emptyHalf = Object.fromEntries(history120.slice(0, 60).map((tk) => [tk.id, []]));
+    for (const createNoId of [false, true]) {
+        const busy = freshHeat('ok', { createNoId, tasks: { [L]: structuredClone(history120) }, taskList: { materials: emptyHalf } });
+        const withOld = await go([...CUSTOM, '--execute'], busy);
+        assert.equal(withOld.code, 0, `createNoId=${createNoId}: ${withOld.err}`);
+        assert.equal(item(withOld).outcome, 'VERIFIED_SUCCESS', `createNoId=${createNoId}`);
+        assert.equal(withOld.json().taskListBefore.tasks, 0, 'SearchFilter 排除无关旧任务');
+        assert.equal(taskReads(withOld).length, 2, '精准单查只读 1 页基线 + 1 页读回，绝不翻页拉 120 条');
+        assert.equal(withOld.json().readBack.lookup, createNoId ? 'name' : 'taskId');
+    }
+    // 回归：写后第 1 次读回出现 total 滞后（total=1 但行尚未出，complete=false），第 2 次恢复正常 → 耐心等待后 VERIFIED_SUCCESS
+    for (const createNoId of [false, true]) {
+        const lagState = freshHeat('ok', {
+            createNoId,
+            taskListBroken: (n) => (n === 2 ? { status_code: 0, message: 'success', data: { adInfos: [], adStatsMap: {}, assistTaskMaterialInfoMap: {}, suggestedRoi2GoalMap: {}, pagination: { page: 1, pageSize: 10, totalNum: 1 } } } : undefined),
+        });
+        const lagged = await go([...NOBID, '--execute'], lagState);
+        assert.equal(lagged.code, 0, `lag createNoId=${createNoId}: ${lagged.err}`);
+        assert.equal(item(lagged, L).outcome, 'VERIFIED_SUCCESS');
+        assert.deepEqual(lagged.waits, [2500]);
+        assert.equal(lagged.json().readBack.reads, 2);
+    }
 });
 
 test('another login than expected: exit 79 and NOTHING else is sent', async () => {
@@ -676,6 +721,12 @@ test('observeHeatStart: a NEW task with the requested name, every carried field 
     }
     const big = observeHeatStart({ baseline: list([]), after: list([task({ budgetUnits: '99999999999000' })]), request: { ...req, budgetUnits: 99999999999000 } });
     assert.equal(big.value, `heat:${NAME}`, 'amounts compare exactly, as integers');
+    // createdId direct lookup path
+    assert.equal(observeHeatStart({ baseline: null, after: list([task()]), request: req, createdId: '8000000000000000001' }).value, `heat:${NAME}`);
+    assert.match(observeHeatStart({ baseline: list([]), after: list([task({ name: '别的名字' })]), request: req, createdId: '8000000000000000001' }).value, /its name is not the requested one/);
+    assert.match(observeHeatStart({ baseline: list([task()]), after: list([task()]), request: req, createdId: '8000000000000000001' }).value, /already listed before the write/);
+    assert.match(observeHeatStart({ baseline: list([]), after: list([task({ recognised: false })]), request: req, createdId: '8000000000000000001' }).value, /not recognised/);
+    assert.match(observeHeatStart({ baseline: list([]), after: list([]), request: req, createdId: '8000000000000000001' }).value, /is not listed/);
 });
 
 test('the cleanup is observed: every run — preview, real, refused, blocked, wall, login, schema mismatch, usage error — closed as many transports as it made; none is made for a usage error', async () => {
@@ -702,4 +753,94 @@ test('a wall or the platform\'s login words in a read BEFORE the write stop the 
         assert.equal(writesOf(r).length, 0, `${path}: nothing created`);
         assert.equal(r.seen.at(-1), r.seen.find((s) => s.endsWith(path)), `${path}: the stop is the last request`);
     }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 净成交ROI 与店铺新客（2026-12-04：页面自己真实建成一条，请求体 A 级；这里的 id、店铺、数字都是编的）
+
+const NET_ROI = ['--id', L, '--mode', 'custom', '--goal', 'net-roi', '--material', 'video', '--videos', V1, '--budget', '150', '--roi', '4.68', '--name', NAME];
+const NEW_CUSTOMER = ['--gender', 'female', '--age', '24-30,31-40,41-49', '--new-customers', 'shop', '--exclude-own-fans'];
+/** The 2026-12-04 capture's body, key by key, with made-up ids. */
+const BODY_NET_ROI_NEW_CUSTOMER = {
+    MarGoal: 2, PrimaryAID: L, Scene: 2, SmartBidType: 0, Mids: [V1], VideoLegoMids: [V1], ExternalAction: 169, DeepExternalAction: 576, EcpRoi2Goal: 4.68, Budget: 15000000, Name: NAME,
+    GuestShopID: GSHOP1, Audience: { District: 'all', QcLimitedRegion: 1, Gender: 2, Age: [3, 4, 5], EcomGuestType: 1, OwnAwemeNumber: AWEME },
+};
+
+test('FIDELITY 5 — 控成本追投 · 净成交ROI with 店铺新客 and own fans excluded: the 2026-12-04 page create key by key (EcpRoi2Goal, no Bid, GuestShopID before Audience), ROI suggestion read as the page reads it', async () => {
+    const r = await go([...NET_ROI, ...NEW_CUSTOMER, '--execute'], freshHeat());
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.seen, [
+        ...ROW_READS, post(MATERIAL_PATH), get(LIMIT_PATH), get(SHOPS_PATH), post(ROI_SUGGEST_PATH), ...NAME_READS, ...BASELINE, post(CREATE_PATH), ...AFTER,
+    ], 'no suggested-bid read (no bid), no precheck (no 达人 targets)');
+    assertCreate(r, BODY_NET_ROI_NEW_CUSTOMER);
+    assert.deepEqual(sentTo(r, SHOPS_PATH)[0].query, { page: '1', aavid: AAVID, gfversion: '1.0.0.1' });
+    assert.equal(sentTo(r, ROI_SUGGEST_PATH)[0].body, JSON.stringify({ getSuggestedRoiGoalInputs: [
+        { PrimaryAID: L, AssistTaskScene: 2, AuthorId: AWEME, MarGoal: 2, DeepExternalAction: 0 },
+        { PrimaryAID: L, AssistTaskScene: 2, AuthorId: AWEME, MarGoal: 2, DeepExternalAction: 576 },
+    ] }));
+    const res = r.json();
+    assert.equal(item(r, L).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(res.readBack.compared, ['name', 'mode', 'budget', 'goal', 'roi']);
+    assert.equal(res.checks.roiSuggestionHint, '建议目标值不超过 5.31 (the page\'s hint)');
+    assert.equal(res.checks.roiSuggestion.platformCode, 3001, 'the 3001 the platform answers with its outputs is kept, not taken for a refusal');
+    assert.deepEqual(res.checks.guestShops, { count: 1, complete: true, chosen: GSHOP1 });
+    assert.equal(res.evidence.grade, 'A');
+    assert.equal(res.evidence.seenOnTheWire, true);
+    assert.equal(res.requestedValues.roi, 4.68);
+    assert.equal(res.requestedValues.bidYuan, undefined);
+    assert.equal(res.requestedValues.audience.newCustomers, 'shop');
+    assert.equal(res.warnings.some((w) => /above the platform's suggestion/.test(w)), false, '4.68 is below the suggestion 5.31');
+    noSecrets(r);
+});
+
+test('net-roi without audience options: no Audience, no GuestShopID, no shop read; the preview names the ROI goal', async () => {
+    const r = await go(with_(NET_ROI, '--material', 'live').filter((x, i, a) => !(x === '--videos' || a[i - 1] === '--videos')), freshHeat());
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.seen, [...ROW_READS, get(LIMIT_PATH), post(ROI_SUGGEST_PATH), ...NAME_READS]);
+    assert.match(item(r).detail, /控成本追投 · 净成交ROI.*净成交ROI goal 4\.68/);
+    const body = r.json().request.body;
+    assert.deepEqual(Object.keys(body), ['MarGoal', 'PrimaryAID', 'Scene', 'SmartBidType', 'AggregateCids', 'ExternalAction', 'DeepExternalAction', 'EcpRoi2Goal', 'Budget', 'Name']);
+});
+
+test('the ROI suggestion: above it is the page\'s orange tip (a warning, sent); above roi2UpperBound BLOCKS only with whiteListMap.dualCommissionCreationDeliveryLogic; a refused read is kept as unavailable', async () => {
+    const above = await go(with_(NET_ROI, '--roi', '6'), freshHeat());
+    assert.equal(above.code, 0, above.err);
+    assert.match(above.json().warnings.join(' '), /the ROI goal 6 is above the platform's suggestion 5\.31 \(the page: 当前设置偏高，建议最大不超过5\.31/);
+    assert.equal(item(above).outcome, 'PREVIEW');
+
+    const capped = freshHeat('ok', { roiSuggest: { ecpRoi2Goal: 5.31, roi2UpperBound: 8.32, whiteListMap: { dualCommissionCreationDeliveryLogic: true } } });
+    const blocked = await go([...with_(NET_ROI, '--roi', '9'), '--execute'], capped);
+    assert.notEqual(blocked.code, 0);
+    assert.match(item(blocked).detail, /above 8\.32 \(the page: 当前设置过高，为保障基本的跑量能力，最大不超过8\.32\)/);
+    assert.equal(writesOf(blocked).length, 0);
+    const fine = await go(with_(NET_ROI, '--roi', '8'), capped);
+    assert.equal(fine.code, 0, fine.err);
+
+    const refused = await go(NET_ROI, freshHeat('ok', { roiCode: 50000 }));
+    assert.equal(refused.code, 0, refused.err);
+    assert.match(refused.json().checks.roiSuggestion.unavailable, /提示项场景错误/);
+});
+
+test('店铺新客 needs one authorised shop: none BLOCKS, two need --guest-shop, a shop that is not authorised BLOCKS, a named authorised one is sent', async () => {
+    const none = await go([...NET_ROI, ...NEW_CUSTOMER], freshHeat('ok', { guestShops: [] }));
+    assert.match(item(none).detail, /no authorised shop for 店铺新客 \(the page: 店铺选择不能为空/);
+    const two = await go([...NET_ROI, ...NEW_CUSTOMER], freshHeat('ok', { guestShops: [GSHOP1, GSHOP2] }));
+    assert.match(item(two).detail, /has 2 authorised shops: name the one .* --guest-shop/);
+    const other = await go([...NET_ROI, ...NEW_CUSTOMER, '--guest-shop', '900000199'], freshHeat('ok', { guestShops: [GSHOP1, GSHOP2] }));
+    assert.match(item(other).detail, /--guest-shop <digits> is not one of the account's 2 authorised shop\(s\)/);
+    for (const r of [none, two, other]) assert.equal(writesOf(r).length, 0);
+    const named = await go([...NET_ROI, ...NEW_CUSTOMER, '--guest-shop', GSHOP2, '--execute'], freshHeat('ok', { guestShops: [GSHOP1, GSHOP2] }));
+    assert.equal(named.code, 0, named.err);
+    assert.equal(JSON.parse(writesOf(named)[0].body).GuestShopID, GSHOP2);
+    // 店铺新客 with a 直播间成交 task: the same Audience and GuestShopID, the bid kept
+    const deal = await go([...CUSTOM, '--new-customers', 'shop', '--execute'], freshHeat());
+    assert.equal(deal.code, 0, deal.err);
+    assert.equal(writesOf(deal)[0].body, JSON.stringify({ ...BODY_CUSTOM_LIVE, GuestShopID: GSHOP1, Audience: { District: 'all', QcLimitedRegion: 1, EcomGuestType: 1 } }));
+});
+
+test('the read-back of a net-roi task compares the goal (169 / 576) and the ROI goal: a task listed with another ROI goal is not a success', async () => {
+    const state = freshHeat('ok', { taskTamper: (row) => ({ ...row, ecpRoi2Goal: 4.5 }) });
+    const r = await go([...NET_ROI, '--execute'], state);
+    assert.notEqual(item(r).outcome, 'VERIFIED_SUCCESS');
+    assert.match(item(r).detail ?? JSON.stringify(r.json().readBack), /its ROI goal is 4\.5, not 4\.68/);
 });

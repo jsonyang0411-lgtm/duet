@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-    COST_ITEMS, ENTER_FROM_INSIDE, FORM_PATH, MAX_AWEME_PER_PRODUCT, MAX_PRODUCTS, aigcDecision, buildOverallProductBody, entryTagOf, fragmentBase, groupPairs, materialsFlag,
+    ALLIANCE_COST_CHOICES, ALLIANCE_COST_ITEMS, COST_ITEMS, ENTER_FROM_INSIDE, FORM_PATH, MAX_AWEME_PER_PRODUCT, MAX_PRODUCTS, NEW_FORM_PATH, aigcDecision, allianceCostDecision, buildOverallProductBody, entryTagOf, fragmentBase, groupPairs, materialsFlag,
 } from '../src/commands/qianchuan/create-body-overall.mjs';
 import { buildUniProductBody, hideAccount, lodashMerge } from '../src/commands/qianchuan/create-body.mjs';
 
@@ -297,4 +297,83 @@ test('the header of the body builder grades its evidence as it stands: B, page c
     const head = fs.readFileSync(new URL('../src/commands/qianchuan/create-body-overall.mjs', import.meta.url), 'utf8').split('\n').slice(0, 40).join('\n').replace(/\n\/\/ ?/g, ' ');
     assert.match(head, /GRADE OF THE EVIDENCE: B — page code; no native request of the page was captured\. This tool sent a 乘方 create TWICE \(2026-10-10, docs\/VALIDATION\.md sections 49 and 51: one pair, 控成本, a start ten days ahead, --aigc off, both times\) and the platform accepted the body both times; what it accepts beyond those runs is not known from this file\./);
     assert.doesNotMatch(head, /none has been sent by this tool|never seen on the wire: no 乘方 create request has been captured|create ONCE|beyond that run is not known/);
+});
+
+// ---- 新版创建页 /create-ad/overall-product ----------------------------------------------------------------------------------------------------------------------------
+
+test('/create-ad/overall-product: buildOverallProductBody follows async__747 layout merge order, populates creativeSource, supports overallROICostItems [2,3,4], and never includes goods-direct-pay fields', () => {
+    assert.equal(NEW_FORM_PATH, '/create-ad/overall-product');
+    assert.deepEqual([...ALLIANCE_COST_ITEMS], [2, 3, 4]);
+    assert.deepEqual([...ALLIANCE_COST_CHOICES], ['auto', 'on', 'off']);
+    const { body, fragments } = buildOverallProductBody(input({
+        formPath: NEW_FORM_PATH, entryTag: null, products: [{ id: P1, tags: [101, 102] }], qcpx: 2, aigc: false, autoAweme: true, deleteProductMaterials: true,
+        costItems: [2, 3, 4], creativeSources: { [`${P1}:${U1}`]: '虚构合作达人甲' },
+    }));
+    const wire = JSON.parse(JSON.stringify(body));
+    // 精确校验顶层、orderSourceTag、UTMParams、deliveryCmds[0]、deliveryStrategyCmd 的键序（按 JSON 序列化后的线上报文）
+    assert.deepEqual(Object.keys(wire), ['marGoal', 'campaignScene', 'campaignType', 'autoManageCmd', 'deliveryCmds', 'orderChannel', 'orderSourceTag', 'UTMParams', 'extra', 'orderName']);
+    assert.deepEqual(Object.keys(wire.orderSourceTag), ['Platform', 'Category', 'Name', 'Content', 'Extension', 'CreateTemplate']);
+    assert.equal(wire.orderSourceTag.Content, NEW_FORM_PATH);
+    assert.equal(wire.orderSourceTag.Extension.SelfCreateAdTrace, `{"aavid":"${AAVID}"}`);
+    assert.deepEqual(Object.keys(wire.UTMParams), ['Source', 'Medium', 'Campaign', 'Term', 'Content', 'Id']);
+    assert.deepEqual(Object.keys(wire.deliveryCmds[0]), ['createCreativeInfo', 'deliveryStrategyCmd', 'promotionObjectCmd', 'createMultiProductsCreative']);
+    assert.deepEqual(Object.keys(wire.deliveryCmds[0].deliveryStrategyCmd), ['smartBidType', 'overallROICostItems', 'ecpRoi2Goal', 'deepExternalAction', 'budget', 'budgetMode', 'scheduleType', 'QCPXMode']);
+    assert.deepEqual(wire.deliveryCmds[0].deliveryStrategyCmd.overallROICostItems, [2, 3, 4]);
+    assert.equal(wire.deliveryCmds[0].createMultiProductsCreative[0].createCreativeInfo.creativeSetting.creativeSource, '虚构合作达人甲');
+    assert.equal(wire.deliveryCmds[0].promotionObjectCmd.autoAwemeMaterial, false);
+    assert.deepEqual(wire.deliveryCmds[0].promotionObjectCmd.blockAwemeUidList, []);
+    assert.equal(wire.autoManageCmd.enableAigcCreative, false);
+    assert.equal(wire.autoManageCmd.enableStarCreative, false);
+    assert.equal(wire.orderName, 'N');
+    // 绝不出现货款直投 / 货款 QCPX 字段
+    const text = JSON.stringify(body);
+    for (const forbidden of ['goodsPaymentQcpxMode', 'goodsPaymentQcpxRatio', 'goodsDirectPay', 'directPay', '"aavid":']) {
+        assert.ok(!text.includes(forbidden), `must not include ${forbidden}`);
+    }
+    // fragment 列表按 async__747 顺序合并结果与 body 一致
+    assert.deepEqual(fragments.map((f) => [f.transformer, f.module]), [
+        ['PCOverallProductDefaultCreateOrderTransformer', 92358],
+        ['PCUTMCreateOrderTransformer', 69686],
+        ['PCMultiAwemeEnableStarCreativeCreateOrderForOverallProductTransformer', 6318],
+        ['PCAwemeAutoPullCreateOrderForOverallProductTransformer', 9550],
+        ['PCProductInfoCreateOrderForOverallProductTransformer', 84768],
+        ['PCMultiAwemeMaterialInfoCreateOrderForOverallProductTransformer', 47428],
+        ['PCMultiAwemeInfoCreateOrderForOverallProductTransformer', 98031],
+        ['EnableAigcCreativeCreateOrderForOverallProduct', 25445],
+        ['PCOverallRoiCostItemsCreateOrderForOverallProductTransformer', 2481],
+        ['PCRoiGoalCreateOrderForOverallProductTransformer', 54037],
+        ['PCDeepExternalActionCreateOrderTransformer', 12093],
+        ['CreateOrder (budget)', 23837],
+        ['PCScheduleDateCreateOrderForOverallProductTransformer', 24877],
+        ['PCQcpxCreateOrderTransformer', 50840],
+        ['PCOrderNameCreateOrderTransformer', 92358],
+    ]);
+    const merged = {};
+    for (const f of fragments) lodashMerge(merged, f.data);
+    assert.equal(JSON.stringify(merged), text);
+    // 非法 formPath 报错
+    assert.throws(() => buildOverallProductBody(input({ formPath: '/unknown' })), /formPath must be/);
+});
+
+test('allianceCostDecision: resolves overallROICostItems [2, 3, 4] vs [3, 4] across legacy and /create-ad/overall-product forms', () => {
+    // 老页：auto/off -> [3, 4]，on -> 阻断
+    assert.deepEqual(allianceCostDecision({ requested: 'auto', formPath: FORM_PATH, inStarOrAllianceWhiteList: true, allianceDefaultEnabled: true, anyAllianceTalent: true }).costItems, [3, 4]);
+    assert.equal(allianceCostDecision({ requested: 'off', formPath: FORM_PATH }).blocked, null);
+    assert.match(allianceCostDecision({ requested: 'on', formPath: FORM_PATH, inStarOrAllianceWhiteList: true }).blocked, /only supported on \/create-ad\/overall-product/);
+    // 新页 auto：三条件全满足 -> [2, 3, 4]，任一不满足 -> [3, 4]
+    const autoOn = allianceCostDecision({ requested: 'auto', formPath: NEW_FORM_PATH, inStarOrAllianceWhiteList: true, allianceDefaultEnabled: true, anyAllianceTalent: true });
+    assert.deepEqual([autoOn.enabled, autoOn.costItems, autoOn.blocked], [true, [2, 3, 4], null]);
+    for (const missing of [{ inStarOrAllianceWhiteList: false }, { allianceDefaultEnabled: false }, { anyAllianceTalent: false }]) {
+        const res = allianceCostDecision({ requested: 'auto', formPath: NEW_FORM_PATH, inStarOrAllianceWhiteList: true, allianceDefaultEnabled: true, anyAllianceTalent: true, ...missing });
+        assert.deepEqual([res.enabled, res.costItems, res.blocked], [false, [3, 4], null], JSON.stringify(missing));
+    }
+    // 新页 off：始终 [3, 4]
+    const off = allianceCostDecision({ requested: 'off', formPath: NEW_FORM_PATH, inStarOrAllianceWhiteList: true, allianceDefaultEnabled: true, anyAllianceTalent: true });
+    assert.deepEqual([off.enabled, off.costItems, off.blocked], [false, [3, 4], null]);
+    // 新页 on：有白名单 -> [2, 3, 4]，无白名单 -> 阻断
+    const onOk = allianceCostDecision({ requested: 'on', formPath: NEW_FORM_PATH, inStarOrAllianceWhiteList: true, allianceDefaultEnabled: false, anyAllianceTalent: false });
+    assert.deepEqual([onOk.enabled, onOk.costItems, onOk.blocked], [true, [2, 3, 4], null]);
+    const onBlocked = allianceCostDecision({ requested: 'on', formPath: NEW_FORM_PATH, inStarOrAllianceWhiteList: false });
+    assert.match(onBlocked.blocked, /inStarOrAllianceWhiteList/);
+    assert.throws(() => allianceCostDecision({ requested: 'maybe', formPath: NEW_FORM_PATH }), TypeError);
 });

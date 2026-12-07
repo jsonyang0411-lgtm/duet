@@ -75,7 +75,8 @@ test('a preview reads only (the plan, the configuration, the list of every statu
         id: T1, name: '测试追投任务A', status: { code: 0, group: 'running', name: '调控中', detail: null }, mode: { code: 0, name: '控成本追投' }, budgetYuan: '300', bidYuan: '30',
         createTimeText: '2026-11-18 19:08:43', finishFlag: { visible: true, editable: true, reason: null },
     });
-    assert.deepEqual(res.listing, { total: 4, returned: 4, complete: true, readToEnd: true, status: 'all-including-deleted' });
+    assert.deepEqual(res.listing, { total: 1, returned: 1, complete: true, readToEnd: true, status: 'all-including-deleted' });
+    assert.deepEqual(JSON.parse(sentTo(r, LIST_PATH)[0].body).Params.AdFilter.AssistTaskFilter.AssistTaskIDs, [T1]);
     assert.equal(res.evidence.grade, 'B');
     assert.equal(statusOf(state, T1), 0, 'nothing changed');
     noSecrets(r);
@@ -190,7 +191,7 @@ test('a task that already reads 调控结束 needs nothing (NO_CHANGE_NEEDED, no
 test('BLOCKS — nothing is sent: a task the plan does not hold, one not in an incomplete list, a deleted task, a finish the tab hides or disables (with the platform\'s words)', async () => {
     const cases = [
         [['--id', LIVE, '--task', OTHER_TASK], freshHeat(), /is not in plan <digits>'s 素材追投 task list as read now \(every status, the deleted ones included\): another plan's task, or not listed yet; nothing was sent — read qianchuan heat-tasks --id <the plan> --status all-including-deleted again shortly/],
-        [['--id', LIVE, '--task', OTHER_TASK], freshHeat({ totalMode: 'more' }), /is not in the rows read of plan <digits>'s 素材追投 task list, and the listing is incomplete \(4 rows; the listing was not read to its end/],
+        [['--id', LIVE, '--task', OTHER_TASK], freshHeat({ totalMode: 'more' }), /is not in the rows read of plan <digits>'s 素材追投 task list, and the listing is incomplete \(0 rows; the listing was not read to its end/],
         [ARGS, freshHeat({ tasks: { [LIVE]: [task({ adDeliveryType: 4 })] } }), /reads as deleted \(已删除\)/],
         [ARGS, freshHeat({ tasks: { [LIVE]: [task({ assistTaskInfoMap: { 2: { operation: { finish: { visible: true, editable: false, reason: '任务开启后需运行满1小时' } } } } })] } }), /disables 结束调控 .*editable false; the platform's reason: 任务开启后需运行满1小时/],
         [ARGS, freshHeat({ tasks: { [LIVE]: [task({ assistTaskInfoMap: { 2: { operation: { finish: { visible: false, editable: true, reason: '' } } } } })] } }), /does not offer 结束调控 .*no reason given/],
@@ -326,16 +327,22 @@ test('P2 — MEMBERSHIP: a row the AssistTaskFilter did not keep out is never en
     assert.deepEqual([r.json().listing.complete, r.json().listing.unrecognised], [false, [OTHER_PLAN]]);
     const batch = await go(['--id', LIVE, '--task', `${OTHER_PLAN},${T1}`, '--execute'], s);
     assert.equal(writesOf(batch)[0].body, `{"OptType":6,"Objects":[{"type":1,"objectID":"${T1}"}]}`, 'only the recognised task goes out');
-    const itself = await go(['--id', LIVE, '--task', T1, '--execute'], freshHeat({ tasks: { [LIVE]: [task(), task({ id: LIVE })] } }));
+    const itself = await go(['--id', LIVE, '--task', T1, '--execute'], freshHeat({ tasks: { [LIVE]: [task(), task({ id: LIVE })] }, ignoreTaskIdFilter: true }));
     assert.equal(itself.code, 1);
     assert.match(itself.err, /SCHEMA_MISMATCH.*did not apply AssistTaskFilter/);
     assert.equal(writesOf(itself).length, 0);
     const mode = await go([...ARGS, '--execute'], freshHeat({ tasks: { [LIVE]: [task({ smartBidType: 106 })] } }));
     assert.match(item(mode).detail, /its smartBidType is 106, neither 0/);
     assert.equal(writesOf(mode).length, 0);
-    const empty = await go([...ARGS, '--execute'], freshHeat({ materials: { [T1]: [] } }));
-    assert.match(item(empty).detail, /its material list is empty/);
-    assert.equal(writesOf(empty).length, 0);
+    const emptyNoOps = await go([...ARGS, '--execute'], freshHeat({ tasks: { [LIVE]: [task({ assistTaskInfoMap: undefined })] }, materials: { [T1]: [] } }));
+    assert.match(item(emptyNoOps).detail, /its material list is empty/);
+    assert.equal(writesOf(emptyNoOps).length, 0);
+    const emptyCreateOp = await go([...ARGS, '--execute'], freshHeat({
+        tasks: { [LIVE]: [task({ assistTaskInfoMap: { 2: { operation: { create: { visible: true, editable: true, reason: '' } } } } })] },
+        materials: { [T1]: [] },
+    }));
+    assert.match(item(emptyCreateOp).detail, /its material list is empty/);
+    assert.equal(writesOf(emptyCreateOp).length, 0);
 });
 
 test('P3 — a total that lags behind the rows (as after a create) does not stop the stop: the listing is not complete, a target it holds is judged and ended; one it does not hold is blocked saying the listing is incomplete', async () => {
@@ -343,9 +350,31 @@ test('P3 — a total that lags behind the rows (as after a create) does not stop
     assert.equal(r.code, 0, r.err);
     assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
     assert.deepEqual([r.json().listing.complete, r.json().listing.readToEnd], [false, false]);
-    const missing = await go(['--id', LIVE, '--task', OTHER_TASK, '--execute'], freshHeat({ totalMode: 'over' }));
-    assert.match(item(missing, OTHER_TASK).detail, /and the listing is incomplete \(4 rows; the listing was not read to its end, or its rows and its total disagree\)/);
-    assert.equal(writesOf(missing).length, 0);
+    const missing = await go(['--id', LIVE, '--task', `${T1},${OTHER_TASK}`, '--execute'], freshHeat({ totalMode: 'over' }));
+    assert.match(item(missing, OTHER_TASK).detail, /and the listing is incomplete \(1 rows; the listing was not read to its end, or its rows and its total disagree\)/);
+    assert.equal(item(missing, T1).outcome, 'VERIFIED_SUCCESS', 'the listed target is still judged and ended');
+    assert.equal(writesOf(missing).length, 1);
+});
+
+test('回归：多任务批量 heat-stop 遭遇 Module 30 偶发空素材列表（65 行大列表全空 materials: []）时，凭 AssistTaskIDs 精准查询与 assistTaskInfoMap["2"].operation 识别成功关停全部目标', async () => {
+    const extra60 = Array.from({ length: 60 }, (_, i) => task({ id: String(1800000000000002000n + BigInt(i)), name: `历史任务${i}` }));
+    const T5 = '1800000000000000305';
+    const fourIds = [T1, T2, T3, T5];
+    const allTasks = [task({ id: T1 }), task({ id: T2 }), task({ id: T3, smartBidType: 7 }), task({ id: T5, smartBidType: 7 }), ...extra60];
+    const emptyMaterials = Object.fromEntries(allTasks.map((tk) => [tk.id, []]));
+    const state = freshHeat({ tasks: { [LIVE]: allTasks }, materials: emptyMaterials });
+
+    const r = await go(['--id', LIVE, '--task', fourIds.join(','), ...EXEC], state);
+    assert.equal(r.code, 0, r.err);
+    const listReqs = sentTo(r, LIST_PATH).map((s) => JSON.parse(s.body));
+    assert.equal(listReqs.length, 2, '写前精准查 1 次 + 写后精准读回 1 次');
+    assert.deepEqual(listReqs[0].Params.AdFilter.AssistTaskFilter.AssistTaskIDs, fourIds);
+    assert.deepEqual(listReqs[1].Params.AdFilter.AssistTaskFilter.AssistTaskIDs, fourIds);
+    assert.equal(r.json().listing.total, 4);
+    assert.equal(r.json().listing.complete, true);
+    assert.equal(writesOf(r).length, 1);
+    assert.deepEqual(r.json().items.map((it) => [it.targetId, it.outcome]), fourIds.map((id) => [id, 'VERIFIED_SUCCESS']));
+    for (const id of fourIds) assert.equal(statusOf(state, id), 51);
 });
 
 test('P7 — a task not in the list (a create seconds ago, the day window) is never called "not this plan\'s task": what is known is said, with what to do', async () => {

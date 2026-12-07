@@ -754,7 +754,8 @@ test('a row of another shape is SCHEMA_MISMATCH naming the row and the field —
         ['nested channel text', at({}, { channel: { channel: 'x' } }), 'row 1 channel: "channel" is "x", not an object'],
         ['channel id an object', at({}, { channel: { channel: { channelId: {} } } }), '"channelId" is an object, not an id'],
         ['channel id a big number', at({}, { channel: { channel: { channelId: 2 ** 60 } } }), '"channelId" is a number'],
-        ['channel type text', at({}, { channel: { channel: { channelType: '3' } } }), '"channelType" is "3", not an integer'],
+        // text of digits is read as the number (the page sends "4", seen live 2026-12-03); other text is not
+        ['channel type text', at({}, { channel: { channel: { channelType: 'x' } } }), '"channelType" is "x", not an integer'],
         ['channel name a number', at({}, { channel: { name: 9 } }), 'row 1 channel: "name" is a number (9), not text'],
         ['channel ids disagree', at({}, { channel: { id: pid(5), productId: pid(6) } }), 'row 1 channel: "id" and "productId" name different products'],
     ];

@@ -44,6 +44,8 @@ import {
 
 /** The page this body is built for, and what the 新建 button tags the visit with (PMC index~161.faf99eb4.js @64440): the Content and the trace of orderSourceTag. */
 export const FORM_PATH = '/uni-creation/overall-product-multi';
+/** 迁移后的新版商品乘方创建页路径（@qianchuan-vmok/qc-main-mono-uni-creation，async__async-main.4604657a11.js @3111，create_ad_migrate_product 为 true）。 */
+export const NEW_FORM_PATH = '/create-ad/overall-product';
 export const ENTER_FROM_INSIDE = 'promotion_overall_header_create';
 /**
  * The tag the 新建 button of the 乘方 table in `table` puts on the visit of the form (overall-table.mjs: the account works in the 'vue' table or the 'react' page). The Vue table's button
@@ -59,6 +61,10 @@ export function entryTagOf(table) {
 }
 /** 成本优化范围 of a new 乘方 plan on an account without inStarWhiteList: BaseAdFee 3, NoCommission 4 (CRE index~102 @44008; enum index~07b822cc @55335). */
 export const COST_ITEMS = Object.freeze([3, 4]);
+/** 新版创建页开启「含达人佣金出价」时的成本优化范围：AllianceCostRatio 2, BaseAdFee 3, NoCommission 4（async__976 mod 7557 enum uto + async__384 mod 2481）。 */
+export const ALLIANCE_COST_ITEMS = Object.freeze([2, 3, 4]);
+/** --alliance-cost 的合法取值。 */
+export const ALLIANCE_COST_CHOICES = Object.freeze(['auto', 'on', 'off']);
 /** The most products a plan holds (the form's maxSize, index~106 @69676) and the most 抖音号 under one product (`Cd`, index~100 @63688). */
 export const MAX_PRODUCTS = 30;
 export const MAX_AWEME_PER_PRODUCT = 30;
@@ -150,6 +156,58 @@ export function aigcDecision({ requested, feature, officialOrSelf }) {
     }
     if (requested === 'off') return { value: false, blocked: null, caveat: null };
     return { value: officialOrSelf === true, blocked: null, caveat: null };
+}
+
+/**
+ * 决定新版创建页 /create-ad/overall-product 的「含达人佣金出价」（overallROICostItems 是否包含 AllianceCostRatio = 2）：
+ * - 老页 /uni-creation/overall-product-multi：始终 [3, 4]；显式传 --alliance-cost on 则阻断。
+ * - 新页 /create-ad/overall-product（async__384 mod 2481 / 95538 / 4275）：
+ *   - off：不带 2 -> [3, 4]
+ *   - on：需要白名单 inStarOrAllianceWhiteList 为 true -> [2, 3, 4]；否则阻断
+ *   - auto：与页面 PCAwemeCooperatorSettingDefaultAllianceForSelectedAwemesReaction 一致，
+ *     当 inStarOrAllianceWhiteList && allianceDefaultEnabled（qianchuan-alliance-roi-guard version 1 或 2）&& anyAllianceTalent 时发送 [2, 3, 4]，否则 [3, 4]。
+ * @returns {{ enabled: boolean, costItems: number[], blocked: string|null, reason: string }}
+ */
+export function allianceCostDecision({
+    requested = 'auto', formPath = FORM_PATH, inStarOrAllianceWhiteList = false, allianceDefaultEnabled = false, anyAllianceTalent = false,
+} = {}) {
+    if (!ALLIANCE_COST_CHOICES.includes(requested)) {
+        throw new TypeError(`allianceCostDecision: --alliance-cost is one of ${ALLIANCE_COST_CHOICES.join(', ')} (got ${String(requested).slice(0, 40)})`);
+    }
+    if (formPath !== NEW_FORM_PATH) {
+        if (requested === 'on') {
+            return {
+                enabled: false, costItems: [...COST_ITEMS],
+                blocked: `--alliance-cost on is only supported on ${NEW_FORM_PATH} (this account opens ${formPath}, whose cost items are [3, 4])`,
+                reason: `legacy form ${formPath} does not support AllianceCostRatio (2)`,
+            };
+        }
+        return { enabled: false, costItems: [...COST_ITEMS], blocked: null, reason: `legacy form ${formPath} uses [3, 4]` };
+    }
+    if (requested === 'off') {
+        return { enabled: false, costItems: [...COST_ITEMS], blocked: null, reason: '--alliance-cost off: sends [3, 4] without AllianceCostRatio (2)' };
+    }
+    if (requested === 'on') {
+        if (inStarOrAllianceWhiteList !== true) {
+            return {
+                enabled: false, costItems: [...COST_ITEMS],
+                blocked: '--alliance-cost on cannot be honoured: this account does not have inStarOrAllianceWhiteList, so /create-ad/overall-product does not offer 含达人佣金出价 (AllianceCostRatio 2)',
+                reason: 'inStarOrAllianceWhiteList is not true',
+            };
+        }
+        return { enabled: true, costItems: [...ALLIANCE_COST_ITEMS], blocked: null, reason: '--alliance-cost on with inStarOrAllianceWhiteList: sends [2, 3, 4]' };
+    }
+    const autoOn = inStarOrAllianceWhiteList === true && allianceDefaultEnabled === true && anyAllianceTalent === true;
+    if (autoOn) {
+        return {
+            enabled: true, costItems: [...ALLIANCE_COST_ITEMS], blocked: null,
+            reason: 'auto on /create-ad/overall-product: inStarOrAllianceWhiteList is true, qianchuan-alliance-roi-guard is version 1/2, and a chosen 抖音号 has allianceInfo.isAllianceTalent true → [2, 3, 4]',
+        };
+    }
+    return {
+        enabled: false, costItems: [...COST_ITEMS], blocked: null,
+        reason: 'auto on /create-ad/overall-product: default alliance conditions not all met → [3, 4]',
+    };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -249,6 +307,62 @@ export function fragmentInstallment(mode) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// 新版创建页 /create-ad/overall-product（2026-12-03 @qianchuan-vmok/qc-main-mono-uni-creation）专有 fragment
+
+/**
+ * 表单级 `PCOverallProductDefaultCreateOrderTransformer`（async__747.3857529a6f.js mod 92358 @26536 + async__384.b974f19822.js mod 70279 @302767）：
+ * 复用 `fragmentBase` 的基础字段，仅按新版页面差异补充初始 `deliveryStrategyCmd: { smartBidType: 0 }` 并调整 `orderSourceTag` 键序为 Platform, Category, Name, Content, Extension, CreateTemplate。
+ */
+export function fragmentCreateAdBase({ formPath = NEW_FORM_PATH, aavid, entryTag } = {}) {
+    const base = fragmentBase({ formPath, aavid, entryTag }).data;
+    const tag = base.orderSourceTag;
+    return {
+        transformer: 'PCOverallProductDefaultCreateOrderTransformer', module: 92358,
+        data: {
+            ...base,
+            deliveryCmds: [{ ...base.deliveryCmds[0], deliveryStrategyCmd: { smartBidType: SMART_BID_TYPES.custom } }],
+            orderSourceTag: {
+                Platform: tag.Platform, Category: tag.Category, Name: tag.Name, Content: tag.Content, Extension: tag.Extension, CreateTemplate: tag.CreateTemplate,
+            },
+        },
+    };
+}
+
+/** 表单级 `PCUTMCreateOrderTransformer`（async__384.b974f19822.js mod 69686）：UTMParams 键序为 Source, Medium, Campaign, Term, Content, Id。 */
+export function fragmentCreateAdUtm() {
+    return {
+        transformer: 'PCUTMCreateOrderTransformer', module: 69686,
+        data: { UTMParams: { Source: '', Medium: '', Campaign: '', Term: '', Content: '', Id: '' } },
+    };
+}
+
+/**
+ * 新版创建页的 `PCMultiAwemeMaterialInfoCreateOrderForOverallProductTransformer`（async__384.b974f19822.js mod 47428 @430544）：
+ * 复用 `fragmentMultiMaterialsOverall` 的条目结构，仅把 `creativeSetting.creativeSource` 替换为 `e.awemeInfo?.awemeUserInfo?.name ?? ""`（旧页默认空串，已在实盘存量计划 ad-detail-plus 核实）。
+ */
+export function fragmentCreateAdMaterials(groups, { deleteProductMaterials = false, creativeSources = {} } = {}) {
+    const base = fragmentMultiMaterialsOverall(groups, { deleteProductMaterials }).data;
+    const cmd = base.deliveryCmds[0];
+    const entries = cmd.createMultiProductsCreative.map((entry) => {
+        const pairKey = `${entry.productId}:${entry.awemeUID}`;
+        const rawSource = Object.hasOwn(creativeSources, pairKey) ? creativeSources[pairKey]
+            : Object.hasOwn(creativeSources, entry.awemeUID) ? creativeSources[entry.awemeUID] : '';
+        const creativeSource = typeof rawSource === 'string' ? rawSource : '';
+        return {
+            ...entry,
+            createCreativeInfo: {
+                ...entry.createCreativeInfo,
+                creativeSetting: { ...entry.createCreativeInfo.creativeSetting, creativeSource },
+            },
+        };
+    });
+    return {
+        transformer: 'PCMultiAwemeMaterialInfoCreateOrderForOverallProductTransformer', module: 47428,
+        data: { deliveryCmds: [{ ...cmd, createMultiProductsCreative: entries }] },
+    };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The whole body
 
 const badInput = (message) => new TypeError(`buildOverallProductBody: ${message}`);
@@ -307,9 +421,38 @@ export function buildOverallProductBody(p) {
     if (!wholeOrNull(p.installmentMode)) throw badInput('installmentMode must be a whole number or null');
     const costItems = p.costItems ?? COST_ITEMS;
     if (!Array.isArray(costItems) || costItems.length === 0 || !costItems.every((n) => Number.isSafeInteger(n))) throw badInput('costItems is a list of whole numbers');
+    const formPath = p.formPath ?? FORM_PATH;
+    if (formPath !== FORM_PATH && formPath !== NEW_FORM_PATH) throw badInput(`formPath must be ${FORM_PATH} or ${NEW_FORM_PATH}`);
     const shipping = p.shippingInsuranceMode ?? null;
     const installment = p.installmentMode ?? null;
     const userIds = [...new Set(groups.flatMap((g) => g.awemes.map((a) => a.uid)))];
+    if (formPath === NEW_FORM_PATH) {
+        const creativeSources = { ...(p.creativeSources ?? {}) };
+        for (const pair of p.pairs) {
+            if (typeof pair.creativeSource === 'string') creativeSources[`${pair.productId}:${pair.awemeUid}`] = pair.creativeSource;
+        }
+        // 新版创建页 /create-ad/overall-product 的精确 layout merge 顺序（async__747.3857529a6f.js @124076..144226）
+        const createAdFragments = [
+            fragmentCreateAdBase({ formPath, aavid: p.aavid, entryTag: p.entryTag }),
+            fragmentCreateAdUtm(),
+            label(fragmentStarCreative(false), 'PCMultiAwemeEnableStarCreativeCreateOrderForOverallProductTransformer', 6318),
+            ...(p.autoAweme ? [label(fragmentAutoPull(), 'PCAwemeAutoPullCreateOrderForOverallProductTransformer', 9550)] : []),
+            label(fragmentProductsMulti(rows), 'PCProductInfoCreateOrderForOverallProductTransformer', 84768),
+            fragmentCreateAdMaterials(groups, { deleteProductMaterials: p.deleteProductMaterials, creativeSources }),
+            label(fragmentAwemeMulti(userIds), 'PCMultiAwemeInfoCreateOrderForOverallProductTransformer', 98031),
+            label(fragmentAigc(p.aigc), 'EnableAigcCreativeCreateOrderForOverallProduct', 25445),
+            label(fragmentOverallCostItems(costItems), 'PCOverallRoiCostItemsCreateOrderForOverallProductTransformer', 2481),
+            label(fragmentRoiGoal(p.roi), 'PCRoiGoalCreateOrderForOverallProductTransformer', 54037),
+            label(fragmentDeepExternalAction(EXTERNAL_ACTION_PURE_PAY_ROI), 'PCDeepExternalActionCreateOrderTransformer', 12093),
+            label(fragmentBudget(p.budgetUnits), 'CreateOrder (budget)', 23837),
+            label(fragmentSchedule(p.schedule), 'PCScheduleDateCreateOrderForOverallProductTransformer', 24877),
+            label(fragmentQcpx(p.qcpx), 'PCQcpxCreateOrderTransformer', 50840),
+            ...(shipping === null ? [] : [label(fragmentShippingInsurance(shipping), 'PCSmartShippingInsuranceCreateOrderTransformer', 83455)]),
+            ...(installment === null ? [] : [label(fragmentInstallment(installment), 'CreateOrder (installment)', 47579)]),
+            label(fragmentOrderName(p.name), 'PCOrderNameCreateOrderTransformer', 92358),
+        ];
+        return { body: mergeFragments(createAdFragments), fragments: createAdFragments };
+    }
     const fragments = [
         fragmentBase({ aavid: p.aavid, entryTag: p.entryTag }),
         fragmentOrderNameFallback(p.now),

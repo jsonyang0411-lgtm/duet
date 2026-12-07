@@ -9,8 +9,10 @@
 // THE REQUEST: POST /ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task?aavid&gfversion, JSON, keys in the page's order (heat-common.mjs createBody):
 //   --mode nobid:               { MarGoal: 2, PrimaryAID, Scene: 2, SmartBidType: 7, <materials>, Budget, Duration, Name }
 //   --mode custom --goal deal:  { MarGoal: 2, PrimaryAID, Scene: 2, SmartBidType: 0, <materials>, ExternalAction: 169, DeepExternalAction: 0, Budget, Bid, Name, [Audience] }
+//   --mode custom --goal net-roi: { MarGoal: 2, PrimaryAID, Scene: 2, SmartBidType: 0, <materials>, ExternalAction: 169, DeepExternalAction: 576, EcpRoi2Goal, Budget, Name, [GuestShopID], [Audience] }
+//                               — A 级：2026-12-04 页面自己真实建成一条（证据 ~/.douyin-engineering/evidence-2026-12-04/07-laxin-create.json，返回 data.id），本命令逐键照它。
 //   <materials>: --material live → AggregateCids: [<the row's aggregateCid>]; --material video → Mids: [ids], VideoLegoMids: [ids] (the same ids).
-// --goal roi is refused (usage error): which ROI variant the page offers depends on flags none of whose requests has been seen.
+// 店铺新客（--new-customers shop）：Audience.EcomGuestType 1，店铺放在顶层 GuestShopID（弹窗 Create 时的 format，index~161 @25890）。支付ROI、品牌新客、抖音号新客没见过，不做。
 //
 // BEFORE THE WRITE (reads, made by the preview as well; a block stops at the stage it is found in, so a plan that cannot take a task is read no further):
 //   1. the plan's detail (qianchuan campaign-detail's request): a 推直播间 plan, not deleted, of the 全域 table (a 乘方 plan's row is in the other table, which this command does not read), its
@@ -44,9 +46,9 @@ import { parseWriteResponse, runWritePlan, sendWrite, stopOf, writeAttempts } fr
 import { boostShape, readDangerWords, readNameExists, unitsYuan } from './boost-common.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import {
-    BUDGET_MIN_UNITS, FAN_BEHAVIORS, FLAGS, HEAT_AVAILABILITY_HELP, MAR_GOAL_LIVE, MAX_FAN_TARGETS, MAX_VIDEOS, PATHS, SMART_BID, aggregateCidOf, audienceBackModel, audienceForBody,
-    audienceForPrecheck, bidQuotaProblem, budgetLimitProblem, createBody, createGate, masked, parseHeatArgs, quotaWarning, readBudgetLimit, readFanPrecheck, readHeatRow, readQuota,
-    readSuggestedBid, readVideoHeat, videoProblem,
+    BUDGET_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, FAN_BEHAVIORS, FLAGS, HEAT_AVAILABILITY_HELP, MAR_GOAL_LIVE, MAX_FAN_TARGETS, MAX_VIDEOS, PATHS, SMART_BID, aggregateCidOf,
+    audienceBackModel, audienceForBody, audienceForPrecheck, bidQuotaProblem, budgetLimitProblem, createBody, createGate, guestShopChoice, guestShopOf, masked, parseHeatArgs, quotaWarning,
+    readBudgetLimit, readFanPrecheck, readGuestShops, readHeatRow, readQuota, readRoiSuggestion, readSuggestedBid, readVideoHeat, roiSuggestionProblem, videoProblem,
 } from './heat-common.mjs';
 import { maskingNote } from './material-write-common.mjs';
 import { flagValue, readWhitelist } from './overall-table.mjs';
@@ -66,7 +68,7 @@ export const options = {
     id: { type: 'string' }, mode: { type: 'string' }, goal: { type: 'string' }, material: { type: 'string' }, videos: { type: 'string' },
     budget: { type: 'string' }, duration: { type: 'string' }, bid: { type: 'string' }, name: { type: 'string' },
     gender: { type: 'string' }, age: { type: 'string' }, 'fan-accounts': { type: 'string' }, 'fan-categories': { type: 'string' }, 'fan-behaviors': { type: 'string' },
-    'fan-days': { type: 'string' }, 'exclude-own-fans': { type: 'boolean' },
+    'fan-days': { type: 'string' }, 'exclude-own-fans': { type: 'boolean' }, roi: { type: 'string' }, 'new-customers': { type: 'string' }, 'guest-shop': { type: 'string' },
     ...ACCOUNT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
@@ -74,7 +76,8 @@ export const help = `dy qianchuan heat-start — create a 素材追投 task on a
 
   --id <id>            the plan (digits; ONE per run) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
   --mode <m>           required, no default: nobid 放量追投 (SmartBidType 7) | custom 控成本追投 (SmartBidType 0)
-  --goal <g>           with --mode custom, required: deal 直播间成交 (ExternalAction 169, a bid per order). roi is NOT built (a usage error)
+  --goal <g>           with --mode custom, required: deal 直播间成交 (ExternalAction 169, a bid per order) | net-roi 净成交ROI (ExternalAction 169 +
+                       DeepExternalAction 576, an ROI goal, no bid). 支付ROI is NOT built (--goal roi is a usage error)
   --material <m>       required: live 直播间画面 (the plan's live-room picture: the row's aggregateCid) | video (--videos)
   --videos <id,…>      with --material video: 1 to ${MAX_VIDEOS} video ids (the 视频 ID of the plan's materials, as the page's 追投 picker lists them); each must be one the platform
                        lets be boosted (canMaterialHeat.enable), or the run is blocked with the platform's reason
@@ -84,10 +87,13 @@ export const help = `dy qianchuan heat-start — create a 素材追投 task on a
                          still be added (get-assist-task-total-budget); with the account flag ${FLAGS.quota}, at least 5 × --bid
   --duration <hours>   nobid only, required: 0.5 to 24 in steps of 0.5 (custom has no duration: a usage error)
   --bid <yuan>         custom deal only, required: 我的出价 per 成交, 0.1 to 10000, at most two decimals, not above --budget
+  --roi <n>            custom net-roi only, required: the 净成交ROI 目标, 0.01 to 100, at most two decimals. The platform's suggestion is read
+                       (roi2-goal/batch-get-suggestion) and shown; above it is a warning (页面：当前设置偏高，建议最大不超过 X). Lowering an existing
+                       task's goal: the page advises steps of at most 10% (not this command: it only creates)
   --name <text>        required: not empty, no leading or trailing spaces, at most 50 Chinese characters (a Chinese character counts 2; 100 in all), no emoji, no word the
                        platform's text check flags, and a name the platform does not already know
  Audience (定向人群), custom only, and only when the account flag ${FLAGS.audience} is true (otherwise these options BLOCK the run: the A/B value that also
- switches the field on cannot be read). Region and 新客 are always 不限. None of them given: no Audience key (the panel never opened).
+ switches the field on cannot be read). Region is always 不限. None of them given: no Audience key (the panel never opened).
   --gender <g>         male | female (left out: 不限)
   --age <bands>        any of 18-23, 24-30, 31-40, 41-49, 50+ (left out: 不限)
   --fan-accounts <ids> 抖音达人 accounts (labelId, as qianchuan dict-fan-targets lists them) whose fans are targeted
@@ -95,21 +101,25 @@ export const help = `dy qianchuan heat-start — create a 素材追投 task on a
   --fan-behaviors <n,…> with accounts / categories, at least one of: ${Object.keys(FAN_BEHAVIORS).join(', ')}
   --fan-days <d>       with accounts / categories: 15 | 30 | 60 (FOLLOWED_USER alone is always 15)
   --exclude-own-fans   leave out the fans of the plan's own 抖音号 (抖音号粉丝 排除)
+  --new-customers shop 店铺新客 (EcomGuestType 1): only people with no order in the shop in the last 365 days; the shop goes to the body's top as GuestShopID.
+                       品牌新客 / 抖音号新客 are not built. Left out: 新客 不限
+  --guest-shop <id>    with --new-customers shop: the shop (one of the account's authorised shops, get-shop-list-by-adv-id); left out: the only one there is
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
 
 Platform function: the plan table's 调控工具 → 「素材/人群追投」 → 创建 of a 推直播间 plan (assist task scene MaterialHeat 2). One request per run: POST ${PATHS.create}
   nobid:        { MarGoal 2, PrimaryAID, Scene 2, SmartBidType 7, <materials>, Budget (yuan × 100000), Duration (hours × 3600), Name }
   custom deal:  { MarGoal 2, PrimaryAID, Scene 2, SmartBidType 0, <materials>, ExternalAction 169, DeepExternalAction 0, Budget, Bid (yuan × 100000), Name, [Audience] }
+  custom net-roi: { MarGoal 2, PrimaryAID, Scene 2, SmartBidType 0, <materials>, ExternalAction 169, DeepExternalAction 576, EcpRoi2Goal, Budget, Name, [GuestShopID], [Audience] }
   <materials>:  AggregateCids [<aggregateCid>] | Mids [ids], VideoLegoMids [ids]
 This SPENDS MONEY: the 调控预算 is additional to the plan's budget. With --mode custom it is a DAILY budget with no end date: the task spends every day until it is ended.
 Before the write (a preview reads the same): the plan's detail (a 推直播间 plan of the 全域 table, not deleted), get-whitelist, the plan's row as the plan table's 调控工具 cell reads it
 (list-required, then list-optional: its assistTaskInfoMap["2"] — showStatus 2 or a 「创建」 that is not visible and editable BLOCKS with the platform's reason; a row not found BLOCKS),
-then the videos' canMaterialHeat, the 控成本 budget limit, the fan targets' PrecheckRetargetFans, the suggested bid (shown as the page's hint), the day's quota (a warning) and the page's
-two name checks. Every problem the page's own validators or these reads show BLOCKS the run: nothing is sent.
+then the videos' canMaterialHeat, the 控成本 budget limit, the fan targets' PrecheckRetargetFans, the authorised shops (店铺新客), the suggested bid (deal) or the ROI suggestion
+(net-roi; shown as the page's hint), the day's quota (a warning) and the page's two name checks. Every problem the page's own validators or these reads show BLOCKS the run: nothing is sent.
 The answer: success is status_code 0 only; the page reads no task id. data.failedReason is reported per video (failedVideos).
 Read-back: the plan's 素材追投 task list, before the write (the baseline) and after it (again after 2.5, 4 and 6 s while it shows nothing new; reads only): a NEW task with the requested
-name is the created task, compared with the request field by field (mode, budget, bid, duration, goal) — VERIFIED_SUCCESS only when it is listed and everything compared matches. A create
+name is the created task, compared with the request field by field (mode, budget, bid, duration, goal, ROI goal) — VERIFIED_SUCCESS only when it is listed and everything compared matches. A create
 the read-back does not show is ACCEPTED_UNVERIFIED: read the plan's 素材追投 tasks (qianchuan heat-tasks) before anything else, and do NOT run this command again first — a second run
 creates a second task. The list read is today's, every status (AdStatusFilterType 30); a listing that is not complete — before or after the write — confirms nothing.
 The way back: ending the task is a separate command, qianchuan heat-stop --id <plan> --task <task id> (结束调控; the task's id is in the result when the read-back
@@ -128,8 +138,16 @@ export function failedVideosOf(failedReason) {
     }));
 }
 
+/** Extract the newly created task id from `create-uni-prom-assist-task`'s answer `data.id` (observed on the wire 2026-12-03: 16-digit string). */
+export function createdTaskIdOf(data) {
+    const raw = data?.id;
+    if (typeof raw === 'string' && /^[1-9]\d{0,31}$/.test(raw)) return raw;
+    if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) return String(raw);
+    return null;
+}
+
 /**
- * The create's answer as runWritePlan attributes from it: status_code 0 acknowledges the one target (what the page reads — the answer itself has never been seen); the base's own failure
+ * The create's answer as runWritePlan attributes from it: status_code 0 acknowledges the one target (what the page reads; on the wire 2026-12-03 `data.id` carries the new task id); the base's own failure
  * vocabulary `errorCount` / `errorDetails` is passed on as it is, and a `failedReason` the page reads only on a refused create makes the answer untrusted (INDETERMINATE → the read-back decides).
  */
 export function parseCreateAnswer(data, parseOptions) {
@@ -144,24 +162,33 @@ export function parseCreateAnswer(data, parseOptions) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The read-back
 
-/** The task list the read-back reads: today, every status (see the header), up to TASK_LIST_PAGES pages of the reader's default size. */
+/** The task list the read-back reads: today, every status (see the header), narrowed by `taskIds` (AssistTaskFilter.AssistTaskIDs) or `search` (SearchFilter) so plans with >50 historical tasks never truncate or stall verification. */
 export const TASK_LIST_STATUS = 'all-including-deleted';
 export const TASK_LIST_PAGES = 10;
+export const TARGETED_PAGE_SIZE = 10;
 const digitsOrNull = (v) => (typeof v === 'string' && /^\d{1,32}$/.test(v) ? v.replace(/^0+(?=\d)/, '') : Number.isSafeInteger(v) && v >= 0 ? String(v) : null);
 
 /**
- * TASK READER. readPlanTasks(t, account, { planId, plan, config, now }) → { tasks: [{ id, name, smartBidType, budgetUnits, bidUnits, externalAction, deepExternalAction, startTime, endTime,
- * status }], complete, total, returned, config } — heat-tasks-common.mjs readHeatTasks of today (Beijing, `now`), every status, with the plan state already read (`plan`) and, after the
+ * TASK READER. readPlanTasks(t, account, { planId, plan, config, now, taskIds, search }) → { tasks: [{ id, name, smartBidType, budgetUnits, bidUnits, externalAction, deepExternalAction, startTime, endTime,
+ * status, recognised }], complete, total, returned, config } — heat-tasks-common.mjs readHeatTasks of today (Beijing, `now`), every status, narrowed to `taskIds` or `search` when given, with the plan state already read (`plan`) and, after the
  * write, the column configuration the baseline read (`config`: then only the list is asked). Amounts are the row's own digits (1/100000 yuan; a bid of "" or "0" is none), times its Unix
  * seconds. Whatever the reader throws is thrown (a wall 76 and a lost login 77 stop the run; anything else makes the baseline "unavailable", or the read-back "verification read failed").
  */
-export async function readPlanTasks(t, account, { planId, plan, config = null, now = Date.now() }) {
-    const listing = await readHeatTasks(t, account, { planId, day: beijingDate(0, now), status: TASK_LIST_STATUS, maxPages: TASK_LIST_PAGES, plan, config });
+export async function readPlanTasks(t, account, { planId, plan, config = null, now = Date.now(), taskIds = null, search = null }) {
+    const targeted = taskIds !== null || search !== null;
+    const listing = await readHeatTasks(t, account, {
+        planId, day: beijingDate(0, now), status: TASK_LIST_STATUS,
+        ...(taskIds === null ? {} : { taskIds }),
+        ...(search === null ? {} : { search }),
+        ...(targeted ? { pageSize: TARGETED_PAGE_SIZE, maxPages: 1 } : { maxPages: TASK_LIST_PAGES }),
+        plan, config,
+    });
     const tasks = [...listing.byId.values()].map(({ row, raw }) => {
         const bid = digitsOrNull(raw.ad.bid);
         return {
             id: row.id, name: row.name, smartBidType: row.mode.code, budgetUnits: digitsOrNull(raw.ad.budget), bidUnits: bid === '0' ? null : bid,
-            externalAction: row.goal.externalAction, deepExternalAction: row.goal.deepExternalAction, startTime: row.startTime, endTime: row.endTime, status: row.status,
+            externalAction: row.goal.externalAction, deepExternalAction: row.goal.deepExternalAction, ecpRoi2Goal: row.ecpRoi2Goal ?? null, startTime: row.startTime, endTime: row.endTime, status: row.status,
+            recognised: row.recognised,
         };
     });
     return { tasks, complete: listing.complete === true, total: listing.total, returned: listing.returned, config: listing.config };
@@ -174,14 +201,65 @@ const newNamed = (baselineIds, after, name) => after.tasks.filter((x) => !baseli
 
 const bigEq = (a, b) => a !== null && a !== undefined && BigInt(a) === BigInt(b);
 
-/**
- * What the read-back shows about the requested task, as the value the plan compares (`heat:<name>` is the requested state). `baseline` is the list read before the write ({ tasks,
- * complete } or { unavailable }), `after` the list read after it ({ tasks, complete }); either one not complete confirms nothing. A NEW task with the requested name is compared field by field with `request` ({ name, smartBidType, budgetUnits, bidUnits|null,
- * durationSeconds|null, externalAction|null }): its mode and budget must be carried (and its bid for custom, its start / end for nobid, its goal for custom); a field it does not carry is
- * named, never assumed. No baseline: nothing is confirmed (a task with this name may be listed — it is reported, not claimed).
- */
-export function observeHeatStart({ baseline, after, request }) {
+function compareHeatTask(task, request, { checkName = false } = {}) {
     const want = `heat:${request.name}`;
+    if (task.recognised === false) {
+        return { value: `(task ${task.id} is not recognised as a 素材追投 task)`, task: null, compared: [], problems: [] };
+    }
+    const compared = [];
+    const problems = [];
+    const missing = [];
+    const cmp = (field, carried, same, words) => {
+        if (!carried) { missing.push(field); return; }
+        compared.push(field);
+        if (!same()) problems.push(words);
+    };
+    if (checkName) cmp('name', typeof task.name === 'string' && task.name !== '', () => task.name === request.name, 'its name is not the requested one');
+    cmp('mode', task.smartBidType !== null && task.smartBidType !== undefined, () => task.smartBidType === request.smartBidType, `its 追投方式 is SmartBidType ${task.smartBidType}, not ${request.smartBidType}`);
+    cmp('budget', task.budgetUnits !== null && task.budgetUnits !== undefined, () => bigEq(task.budgetUnits, request.budgetUnits), 'its budget is not the requested one');
+    if (request.bidUnits !== null) cmp('bid', task.bidUnits !== null && task.bidUnits !== undefined, () => bigEq(task.bidUnits, request.bidUnits), 'its bid is not the requested one');
+    if (request.durationSeconds !== null) {
+        cmp('duration', task.startTime !== null && task.startTime !== undefined && task.endTime !== null && task.endTime !== undefined,
+            () => BigInt(task.endTime) - BigInt(task.startTime) === BigInt(request.durationSeconds), 'its duration (end − start) is not the requested one');
+    }
+    if (request.externalAction !== null) {
+        const wantDeep = request.deepExternalAction ?? 0;
+        cmp('goal', task.externalAction !== null && task.externalAction !== undefined,
+            () => task.externalAction === request.externalAction
+                && (wantDeep === 0 ? (task.deepExternalAction === null || task.deepExternalAction === undefined || task.deepExternalAction === 0) : task.deepExternalAction === wantDeep),
+            `its 优化目标 is ExternalAction ${task.externalAction}${task.deepExternalAction ? ` / DeepExternalAction ${task.deepExternalAction}` : ''}, not ${wantDeep === 0 ? '直播间成交 (169)' : `净成交ROI (169 / ${wantDeep})`}`);
+    }
+    if (request.roi !== null && request.roi !== undefined) {
+        cmp('roi', task.ecpRoi2Goal !== null && task.ecpRoi2Goal !== undefined, () => Number(task.ecpRoi2Goal) === request.roi, `its ROI goal is ${task.ecpRoi2Goal}, not ${request.roi}`);
+    }
+    const value = problems.length ? `${want} (but ${problems.join(' and ')})`
+        : missing.length ? `(a new task ${task.id} with the requested name is listed, but its row carries no ${missing.join(', ')} to compare)` : want;
+    return { value, task, compared, problems, ...(missing.length ? { notCarried: missing } : {}) };
+}
+
+/**
+ * What the read-back shows about the requested task, as the value the plan compares (`heat:<name>` is the requested state).
+ * When `createdId` is carried by the create answer (seen on the wire 2026-12-03), the read-back looks up that exact id directly (no dependence on a full-list baseline) and checks every
+ * field including name. When `createdId` is absent (e.g. lost/empty answer or a platform that returns no id), it falls back to `baseline` + `after` (both must be complete) to identify the
+ * single new task with `request.name`.
+ */
+export function observeHeatStart({ baseline, after, request, createdId = null }) {
+    if (createdId !== null && createdId !== undefined) {
+        const task = after.tasks.find((x) => x.id === createdId) ?? null;
+        if (task === null) {
+            if (after.complete !== true) {
+                return {
+                    value: `(the plan's 素材追投 task list read after the write is not complete (${after.returned ?? '?'} of ${after.total ?? 'an unknown number of'} rows) and does not list created task ${createdId})`,
+                    listing: 'incomplete', task: null, compared: [], problems: [],
+                };
+            }
+            return { value: `(created task ${createdId} is not listed in the plan's 素材追投 task list)`, task: null, compared: [], problems: [] };
+        }
+        if (baseline !== null && baseline !== undefined && baseline.unavailable === undefined && baseline.complete === true && taskIdsOf(baseline).has(createdId)) {
+            return { value: `(task ${createdId} was already listed before the write)`, task: null, compared: [], problems: [] };
+        }
+        return compareHeatTask(task, request, { checkName: true });
+    }
     const named = after.tasks.filter((x) => x.name === request.name);
     const now = `${named.length ? `it lists ${named.length} with this name now` : 'it lists none with this name now'}`;
     if (baseline === null || baseline === undefined || baseline.unavailable !== undefined) {
@@ -208,30 +286,7 @@ export function observeHeatStart({ baseline, after, request }) {
         return { value: `(no new task with the requested name in the plan's 素材追投 task list${others ? `; ${others} other new task(s) are listed` : ''})`, task: null, compared: [], problems: [] };
     }
     if (fresh.length > 1) return { value: `(${fresh.length} new tasks carry the requested name: ${fresh.map((x) => x.id).join(', ')})`, task: null, listedWithName: fresh.map((x) => x.id), compared: [], problems: [] };
-    const task = fresh[0];
-    const compared = [];
-    const problems = [];
-    const missing = [];
-    const cmp = (field, carried, same, words) => {
-        if (!carried) { missing.push(field); return; }
-        compared.push(field);
-        if (!same()) problems.push(words);
-    };
-    cmp('mode', task.smartBidType !== null && task.smartBidType !== undefined, () => task.smartBidType === request.smartBidType, `its 追投方式 is SmartBidType ${task.smartBidType}, not ${request.smartBidType}`);
-    cmp('budget', task.budgetUnits !== null && task.budgetUnits !== undefined, () => bigEq(task.budgetUnits, request.budgetUnits), 'its budget is not the requested one');
-    if (request.bidUnits !== null) cmp('bid', task.bidUnits !== null && task.bidUnits !== undefined, () => bigEq(task.bidUnits, request.bidUnits), 'its bid is not the requested one');
-    if (request.durationSeconds !== null) {
-        cmp('duration', task.startTime !== null && task.startTime !== undefined && task.endTime !== null && task.endTime !== undefined,
-            () => BigInt(task.endTime) - BigInt(task.startTime) === BigInt(request.durationSeconds), 'its duration (end − start) is not the requested one');
-    }
-    if (request.externalAction !== null) {
-        cmp('goal', task.externalAction !== null && task.externalAction !== undefined,
-            () => task.externalAction === request.externalAction && (task.deepExternalAction === null || task.deepExternalAction === undefined || task.deepExternalAction === 0),
-            `its 优化目标 is ExternalAction ${task.externalAction}${task.deepExternalAction ? ` / DeepExternalAction ${task.deepExternalAction}` : ''}, not 直播间成交 (169)`);
-    }
-    const value = problems.length ? `${want} (but ${problems.join(' and ')})`
-        : missing.length ? `(a new task ${task.id} with the requested name is listed, but its row carries no ${missing.join(', ')} to compare)` : want;
-    return { value, task, compared, problems, ...(missing.length ? { notCarried: missing } : {}) };
+    return compareHeatTask(fresh[0], request);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -244,7 +299,7 @@ export function makeHeatStart({ readTasks }) {
         // Every check of the arguments comes before a transport exists: nothing is opened, nothing is asked. The account option is the first of them.
         checkAccountOption(opts);
         const args = parseHeatArgs(opts);
-        const { id, mode, material, videos, budget, duration, bid, name, audience } = args;
+        const { id, mode, goal, material, videos, budget, duration, bid, roi, name, audience } = args;
         const t = await makeWriteTransport(site, opts, ctx);
         try {
             identityAdvice(opts, ctx, t);
@@ -275,7 +330,7 @@ export function makeHeatStart({ readTasks }) {
                     blocked.push(`the audience options (${audience.given.map((k) => `--${k}`).join(', ')}) need the account flag ${FLAGS.audience}, which reads ${flagValue(flags, FLAGS.audience) ?? 'absent'}: `
                         + 'the page also shows the 定向人群 field when the A/B value assist_show_audience.value is 1, which this tool cannot read — so it does not send an Audience the page may not have (uni-pmc index~8 @6546)');
                 }
-                if (mode === 'custom' && flagValue(flags, FLAGS.quota) === true) {
+                if (mode === 'custom' && goal === 'deal' && flagValue(flags, FLAGS.quota) === true) {
                     const p = bidQuotaProblem(bid, budget);
                     if (p !== null) blocked.push(p);
                 }
@@ -321,8 +376,16 @@ export function makeHeatStart({ readTasks }) {
                     const p = budgetLimitProblem(budget, limit);
                     if (p !== null) blocked.push(p);
                 }
-                if (audience !== null) {
-                    back = audienceBackModel(audience);
+                let guestShopId = null;
+                if (audience?.newCustomers === 'shop') {
+                    const listing = await readGuestShops(t, account);
+                    const choice = guestShopChoice(audience.guestShop, listing);
+                    checks.guestShops = { count: listing.shops.length, complete: listing.complete, ...(choice.id ? { chosen: choice.id } : {}) };
+                    if (choice.problem) blocked.push(choice.problem);
+                    else guestShopId = choice.id;
+                }
+                if (audience !== null && (audience.newCustomers !== 'shop' || guestShopId !== null)) {
+                    back = audienceBackModel({ ...audience, guestShopId });
                     if (audience.fans !== null) {
                         const pre = await readFanPrecheck(t, account, audienceForPrecheck(back));
                         checks.fanPrecheck = { invalid: pre.invalid };
@@ -331,10 +394,21 @@ export function makeHeatStart({ readTasks }) {
                         }
                     }
                 }
-                if (mode === 'custom') {
+                if (mode === 'custom' && goal === 'deal') {
                     const s = await readSuggestedBid(t, account, { planId: id, videos, awemeId });
                     checks.suggestedBid = s;
                     if (s.suggestBidYuan && Number(s.suggestBidYuan) > 0) checks.suggestedBidHint = `建议出价不低于 ${s.suggestBidYuan} 元/成交，过低可能影响跑量 (the page's hint, not a check)`;
+                }
+                if (goal === 'net-roi') {
+                    if (awemeId === null) checks.roiSuggestion = { unavailable: 'the row names no 抖音号 (roomInfo), which the suggestion read needs as AuthorId' };
+                    else {
+                        const s = await readRoiSuggestion(t, account, { planId: id, awemeId });
+                        checks.roiSuggestion = s;
+                        if (s.suggestRoi !== null && s.suggestRoi !== undefined) checks.roiSuggestionHint = `建议目标值不超过 ${s.suggestRoi} (the page's hint)`;
+                        const { block, warning } = roiSuggestionProblem(roi, s);
+                        if (block !== null) blocked.push(block);
+                        if (warning !== null) warn(warning);
+                    }
                 }
                 if (flagValue(flags, FLAGS.quota) === true) {
                     const q = await readQuota(t, account, awemeId);
@@ -356,33 +430,38 @@ export function makeHeatStart({ readTasks }) {
                 warn(`this 控成本追投 task has a DAILY budget of ${budget.text} yuan and no end: once created it spends up to ${budget.text} yuan EVERY DAY until it is ended (qianchuan heat-stop --id ${id} --task <its id>)`);
             }
             const body = blocked.length ? null : createBody({
-                planId: id, mode, material, aggregateCid, videos, budgetUnits: budget.units, bidUnits: bid?.units ?? null, durationSeconds: duration?.seconds ?? null, name,
-                audience: back === null ? null : audienceForBody(back, awemeId),
+                planId: id, mode, goal, material, aggregateCid, videos, budgetUnits: budget.units, bidUnits: bid?.units ?? null, roi: roi?.number ?? null, durationSeconds: duration?.seconds ?? null, name,
+                guestShopId: guestShopOf(back), audience: back === null ? null : audienceForBody(back, awemeId),
             });
             const desired = `heat:${name}`;
-            const spend = mode === 'nobid' ? `a TOTAL budget of ${budget.text} yuan within ${duration.text} hour(s)` : `a DAILY budget of ${budget.text} yuan, EVERY DAY until it is ended, bid ${bid.text} yuan per 成交`;
+            const spend = mode === 'nobid' ? `a TOTAL budget of ${budget.text} yuan within ${duration.text} hour(s)`
+                : `a DAILY budget of ${budget.text} yuan, EVERY DAY until it is ended, ${goal === 'net-roi' ? `净成交ROI goal ${roi.text}` : `bid ${bid.text} yuan per 成交`}`;
             const what = material === 'live' ? '直播间画面' : `${videos.length} video(s)`;
             const plan = {
                 id, current: row?.entry ? `(素材追投 cell: ${row.entry.state}${row.entry.showStatus === null ? '' : `, showStatus ${row.entry.showStatus}`})` : '(素材追投 cell not read)', desired, idInRequest: true,
                 ...(blocked.length ? { blocked } : {
-                    previewDetail: `will create a 素材追投 task (${mode === 'nobid' ? '放量追投' : '控成本追投 · 直播间成交'}) on plan ${id} for ${what}: ${spend}${audience === null ? '' : ', with an audience'}, named as given`
+                    previewDetail: `will create a 素材追投 task (${mode === 'nobid' ? '放量追投' : goal === 'net-roi' ? '控成本追投 · 净成交ROI' : '控成本追投 · 直播间成交'}) on plan ${id} for ${what}: ${spend}${audience === null ? '' : `, with an audience${audience.newCustomers === 'shop' ? ' (店铺新客)' : ''}`}, named as given`
                         + (warnings.length ? ' — see warnings' : ''),
                 }),
             };
-            // The baseline of the read-back: the task list before the write, only for a run that is about to write. A failed read is said, not fatal (a wall or a login problem is).
+            // The baseline of the read-back: filtered by task name (SearchFilter) before the write, so plans with >50/100+ historical tasks never truncate or pollute the baseline.
             let baseline = null;
             if (opts.execute && blocked.length === 0) {
                 try {
-                    baseline = await readTasks(t, account, { planId: id, plan: state, now: (ctx.now ?? Date.now)() });
+                    baseline = await readTasks(t, account, { planId: id, plan: state, search: name, now: (ctx.now ?? Date.now)() });
                 } catch (err) {
                     if (stopOf(err) !== null) throw err;
                     baseline = { unavailable: masked(err?.message ?? err) };
                 }
             }
-            const request = { name, smartBidType: SMART_BID[mode], budgetUnits: budget.units, bidUnits: bid?.units ?? null, durationSeconds: duration?.seconds ?? null, externalAction: mode === 'custom' ? 169 : null };
+            const request = {
+                name, smartBidType: SMART_BID[mode], budgetUnits: budget.units, bidUnits: bid?.units ?? null, durationSeconds: duration?.seconds ?? null, externalAction: mode === 'custom' ? 169 : null,
+                deepExternalAction: goal === 'net-roi' ? DEEP_EXTERNAL_ACTION_NET_ROI : 0, roi: roi?.number ?? null,
+            };
             const answers = [];
             let failedVideos = [];
             let refused = false;
+            let createdId = null;
             let observed = null;
             let reads = 0;
             let parts = null;
@@ -394,6 +473,7 @@ export function makeHeatStart({ readTasks }) {
                     try {
                         const sent = await sendWrite(t, site, buildPlanWrite(describe()));
                         answers.push(boostShape(sent.envelope));
+                        createdId = createdTaskIdOf(sent.data);
                         failedVideos = failedVideosOf(sent.data?.failedReason);
                         return sent;
                     } catch (err) {
@@ -404,13 +484,18 @@ export function makeHeatStart({ readTasks }) {
                 },
                 parse: parseCreateAnswer,
                 verify: async () => {
-                    // Waited for only while a COMPLETE list after a usable baseline shows no new task with the name: a refusal, no baseline or a partial list cannot be helped by waiting.
+                    // Prefer exact single-task lookup by `createdId` (AssistTaskFilter.AssistTaskIDs) when the create answer returned `data.id`; fall back to exact name SearchFilter otherwise.
+                    // Keep waiting patiently through transient totalNum/row lag (`!list.complete`) while the newly created task has not appeared yet.
+                    const byId = createdId !== null;
                     const usable = baseline !== null && baseline.unavailable === undefined && baseline.complete === true;
-                    const settled = (list) => refused || !usable || list.complete !== true || newNamed(taskIdsOf(baseline), list, name).length > 0;
+                    const settled = (list) => refused || (byId
+                        ? list.tasks.some((x) => x.id === createdId)
+                        : (!usable || (list.complete === true && newNamed(taskIdsOf(baseline), list, name).length > 0)));
                     const config = baseline?.config ?? null;
-                    const { result, reads: n } = await readPatiently(() => readTasks(t, account, { planId: id, plan: state, config, now: (ctx.now ?? Date.now)() }), settled, { pause: ctx.sleep });
+                    const query = byId ? { taskIds: [createdId] } : { search: name };
+                    const { result, reads: n } = await readPatiently(() => readTasks(t, account, { planId: id, plan: state, config, ...query, now: (ctx.now ?? Date.now)() }), settled, { pause: ctx.sleep });
                     reads = n;
-                    observed = observeHeatStart({ baseline, after: result, request });
+                    observed = observeHeatStart({ baseline, after: result, request, createdId });
                     return new Map([[id, observed]]);
                 },
                 readValue: (o) => o.value,
@@ -431,8 +516,9 @@ export function makeHeatStart({ readTasks }) {
                         budgetYuan: budget.text, budgetUnits: budget.units, budgetKind: mode === 'nobid' ? 'total (spent within the duration)' : 'DAILY (spent every day until the task is ended)',
                         ...(duration === null ? {} : { durationHours: duration.text, durationSeconds: duration.seconds }),
                         ...(bid === null ? {} : { bidYuan: bid.text, bidUnits: bid.units }),
+                        ...(roi === null ? {} : { roi: roi.number }),
                         audience: audience === null ? null : {
-                            gender: audience.gender, age: audience.age, excludeOwnFans: audience.excludeOwnFans,
+                            gender: audience.gender, age: audience.age, excludeOwnFans: audience.excludeOwnFans, newCustomers: audience.newCustomers ?? null,
                             fans: audience.fans === null ? null : { accounts: audience.fans.accounts, categories: audience.fans.categories, behaviors: audience.fans.behaviors, days: audience.fans.days },
                         },
                         minBudgetYuan: unitsYuan(String(BUDGET_MIN_UNITS)),
@@ -443,13 +529,17 @@ export function makeHeatStart({ readTasks }) {
                     ...(failedVideos.length ? { failedVideos } : {}),
                     ...(observed === null ? {} : {
                         readBack: {
-                            source: 'the plan\'s 素材追投 task list', compared: observed.compared, problems: observed.problems, ...(observed.baseline ? { baseline: observed.baseline } : {}), ...(observed.listing ? { listing: observed.listing } : {}),
+                            source: 'the plan\'s 素材追投 task list', lookup: createdId !== null ? 'taskId' : 'name', ...(createdId === null ? {} : { createdId }),
+                            compared: observed.compared, problems: observed.problems, ...(observed.baseline ? { baseline: observed.baseline } : {}), ...(observed.listing ? { listing: observed.listing } : {}),
                             ...(observed.notCarried ? { notCarried: observed.notCarried } : {}), ...(observed.listedWithName ? { listedWithName: observed.listedWithName } : {}),
                             ...(observed.task ? { task: observed.task } : {}), ...(reads > 1 ? { reads } : {}),
                         },
                     }),
                     ...(taskId === null ? {} : { taskId }),
-                    evidence: parts === null ? null : {
+                    evidence: parts === null ? null : goal === 'net-roi' ? {
+                        grade: 'A', seenOnTheWire: true,
+                        basis: 'the page\'s own create of a 控成本 · 净成交ROI task with 店铺新客 and 抖音号粉丝排除 on 2026-12-04 (status_code 0, data.id): this body is built key by key after it',
+                    } : {
                         grade: 'B', seenOnTheWire: false,
                         basis: 'the plan table\'s 素材/人群追投 「创建」 modal builds exactly this request (uni-pmc as served 2026-11-25: index~160 @23658-26800 → wrapper index~144 @58455)',
                     },

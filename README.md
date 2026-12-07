@@ -3,7 +3,7 @@
 把千川、电商罗盘、抖店、巨量百应后台里的「读数据」和「改设置」做成命令：`node bin/dy.mjs <站点> <命令>`。
 调用方给参数，工具照页面自己的请求发出去，把平台的回答如实带回来；选品、预算、出价这些决定不在工具里。
 
-- **400 条平台命令**（263 读、137 写）：千川 116、罗盘 114、抖店 72、百应 98，另有一条跨站的 `overview products`。多数命令只有离线测试，真实验证到哪一步见下文。
+- **418 条平台命令**（268 读、150 写）：千川 133、罗盘 114、抖店 72、百应 99，另有一条跨站的 `overview products`。多数命令只有离线测试，真实验证到哪一步见下文。
 - Node.js 22 以上，没有第三方依赖，不需要 `npm install`。
 - 默认在你已经登录的后台标签页里发请求：签名由页面补，登录态不离开浏览器。
 
@@ -15,10 +15,14 @@
 | 看「推商品」计划（全域与商品乘方）：开关、预算、ROI 目标、当天消耗；不含推直播间和标准推广 | `qianchuan uni-campaigns --scene all` |
 | 查某个抖音号下哪些商品能建计划；加 `--include-delivered` 连已被占用的商品和占着它的计划一起列出 | `qianchuan plan-product-candidates` |
 | 给商品建计划：单条，或每个商品一条。**建成就是开着的**，加 `--pause-after-create` 才接着暂停 | `qianchuan plan-create-uni-product`、`plan-create-batch`（乘方计划加 `--scene overall`，也是每个商品一条） |
-| 调整计划：启停、改名、日预算、ROI 目标、投放日期、增删商品、智能优惠券、AIGC | `qianchuan plan-switch`、`plan-rename`、`plan-budget`、`plan-roi`（很多条乘方计划一起改 ROI 用 `plan-roi-batch`：一个请求 10 条，只有离线验证）、`plan-edit-schedule`、`plan-edit-start`、`plan-edit-products`、`plan-edit-qcpx`、`plan-edit-form-aigc` |
+| 调整计划：启停（含开启「系统暂停」计划并标明原状态）、改名、日预算、ROI 目标、投放日期、增删商品、智能优惠券、AIGC | `qianchuan plan-switch`、`plan-rename`、`plan-budget`、`plan-roi`（很多条乘方计划一起改 ROI 用 `plan-roi-batch`：一个请求 10 条，只有离线验证）、`plan-edit-schedule`、`plan-edit-start`、`plan-edit-products`、`plan-edit-qcpx`、`plan-edit-form-aigc` |
 | 全域 · 控成本计划原地升级成商品乘方计划（页面的「升级乘方」），或乘方计划切回全域（「切换为全域投放」）：计划 ID 不变，升级不启动计划；页面说升级会让平台暂停同商品上互斥的计划、终止小店随心推订单（不可恢复） | `qianchuan plan-upgrade-overall`、`plan-downgrade-uni` |
-| 新建一条商品乘方 · 商品自选 · 控成本计划（一条计划一个或多个「商品 + 抖音号」组合）。加 `--pause-after-create` 建完立刻暂停。页面说发布乘方计划会让平台删除同商品同抖音号上互斥的全域计划、终止小店随心推订单（不可恢复），所以命令拒绝已被任何计划占用的组合（已有全域 · 控成本计划的用上一行的升级），并在发送前后对比全部计划列表，别的计划少了或变了就不算成功 | `qianchuan plan-create-overall-product` |
-| 「推直播间」：看全域计划、建一条控成本计划（预览会先读平台的建议 ROI、ROI 上限和预算范围）；给计划建素材追投（放量追投，或控成本追投 + 直播间成交出价 + 定向人群）、看每条追投当天的消耗和成交、结束追投（不可恢复）、改出价；一键起量。**控成本追投的预算是日预算，不结束就每天接着花** | `qianchuan uni-live-campaigns`、`plan-create-uni-live`、`heat-start`、`heat-tasks`、`heat-stop`、`heat-bid`、`boost-start --target` |
+| 新建一条商品乘方 · 商品自选 · 控成本计划（支持新版 `/create-ad/overall-product` 与 `--alliance-cost auto\|on\|off`，加 `--pause-after-create` 建完暂停；拒绝已被占用的组合，并在发送前后对比全部计划列表） | `qianchuan plan-create-overall-product` |
+| 商品乘方计划挂车视频与素材管理：读挂车视频列表；删商品卡达人主页视频（加达人视频未录包不做）；给素材库或计划内达人主页视频打标签（严格写后读回校验，未落库如实报失败） | `qianchuan product-videos`、`plan-edit-materials`（`--card-video --remove-video`）、`material-tags-set`（计划内视频加 `--plan`） |
+| 向非官方抖音号提交直播全域投放授权申请（**对外发站内信、不可撤回**；默认预览，已授权/待确认不重发） | `qianchuan aweme-auth-apply` |
+| 「推直播间」计划、素材追投、计划视频与一键起量：看/建计划；素材追投（建——成交或净成交ROI、可带店铺新客/排除粉丝——/列/启停含开启系统暂停/结束/改价/编辑含净成交ROI）；列/增/删计划视频；一键起量（列/建/改/结束）。**控成本追投是日预算** | `qianchuan uni-live-campaigns`、`plan-create-uni-live`、`heat-start`、`heat-tasks`、`heat-switch`、`heat-stop`、`heat-bid`、`heat-edit`、`plan-live-videos`、`plan-live-video-add`、`plan-live-video-remove`、`boost-tasks`、`boost-start`、`boost-edit`、`boost-stop` |
+| 「推直播间」搜索抢首屏（与素材追投控成本共用每日 2400 调控额度、单计划限 1 条；频繁改 ROI 失去保障资格）：列表、新建、改 ROI、暂停 / 继续 | `qianchuan search-boost-tasks`、`search-boost-start`、`search-boost-edit-roi`、`search-boost-switch` |
+| 「直播加热」（品牌竞价 · `feed-live-heating`；出价一天最多改 2 次）：列表（含有效看播指标）、新建（控成本 / 放量）、开关、改出价、整体编辑（换视频 / 改价 / 改预算，其余原样带回） | `qianchuan heating-list`、`heating-create`、`heating-switch`、`heating-bid`、`heating-edit` |
 | 导出报表并解析成行 | `qianchuan report-export` |
 | 删除计划（不可恢复） | `qianchuan plan-delete` |
 | 其余读数与操作：商品、订单、库存、退款、达人、联盟计划…… | `node bin/dy.mjs <站点> --help` 列出该站点的全部命令 |
@@ -80,6 +84,7 @@ Windows 上请手动带参数启动 Chrome，写法在 [参考](docs/REFERENCE.m
 
 - **先预览**：不加 `--execute` 的写命令只读不写，打印将要写入什么；预览结果里的 `platformEffects` 写着这次写入会连带影响什么，先读它。
 - **只发一次，不自动重试**。写完读回，每个对象各有结论（`VERIFIED_SUCCESS` 是写了且读回确认；其余结论怎么办见 [手册](docs/PLAYBOOK.md) 第 9 节）。结果不确定或命令被打断时，先读、不重发。
+- **批量写必须串行**：平台不允许并发写，同时发多条会报 `8063 存在正在处理的全域投放项目, 请稍后重试`，批量操作务必一条一条串行执行。
 - **`--from` 写明你认可的现状**：现状变了就不写。
 - 工具不替你设预算或 ROI 的上限，也不另外确认；只有页面自己的规则（最低预算、重名、ROI 上限……）会拦下。
 
@@ -100,8 +105,11 @@ Windows 上请手动带参数启动 Chrome，写法在 [参考](docs/REFERENCE.m
 | 四个站点的读命令 | 在线上跑通过的：罗盘 107 条里 106 条（默认参数各一次），千川 61 条里 34 条，抖店 42 条里 21 条，百应 51 条里 14 条；应答符合结构检查，多数没有与页面逐字段对账。其余只有离线测试 |
 | 千川「推商品 · 商品自选 · 控成本」全域计划：新建、批量新建、暂停、改名、预算、ROI、结束日与长期、开始日、增删商品、智能优惠券、AIGC、删除 | 真实执行并读回；改动只落在工具自己新建的测试计划上（开始日都在将来），用后删除 |
 | 千川「放量」全域计划 | 新建、暂停、改预算、删除真实执行过；日期、商品、智能优惠券、AIGC 的命令不接受放量计划 |
-| 千川「商品乘方」计划 | 能读（`--scene overall`）。在工具自建、暂停着的测试计划上真实执行并读回过：升级 / 切回、日预算、ROI 目标、改名、删除；经编辑表单改结束日 / 长期 / 开始日、智能优惠券、AIGC、增删商品（2026-10-11；改成长期时平台会把没开始的计划的开始日挪到当天；已是长期的计划上的编辑、长期改回日期也跑过）；直接新建（`plan-create-overall-product`）两次，都是一个组合、建后暂停，第二次读回确认。启停：「开」「关」都在一条开始日在将来的测试计划上真实执行过（没有投出量）。见手册 6.11 |
-| 千川「推直播间」：建计划、素材追投（建、列表、结束、改出价）、一键起量 | 只有离线测试；请求逐字对照页面 2026-11-25 的代码，写请求没有在线上见过。真实只读过（2026-11-25）：计划列表（空，账户没有直播计划）、建计划的预览（建议 ROI、ROI 上限、预算范围都答了）、追投任务列表的指标配置。没有建过直播计划，没有建过追投 |
+| 千川「商品乘方」计划 | 能读（`--scene overall`）。升级/切回、日预算、ROI、改名、删除、表单编辑、启停及旧页直接新建两次曾在测试计划上真实执行。2026-12-03 `plan-create-overall-product` 已升级支持新版 `/create-ad/overall-product` 与 `--alliance-cost`（B 级，仅离线与线上只读预览，未实盘新建）。见手册 6.11 |
+| 千川「推直播间」与直播加热 | 2026-12-02 真实执行过 `heat-start` / `heat-switch` / `heat-stop` / `heat-edit`（放量）/ `plan-roi` / `boost-start`（94 写）。2026-12-03 新增 `boost-edit`、`plan-live-video-remove`、`search-boost-*`（4 条）、`heating-*`（5 条）并修复 `boost-start` / `heat-stop` / `heat-start`；这批新增与修复均已完成离线测试与线上只读预览，尚未实盘 `--execute`（[第八十七节](docs/VALIDATION.md)） |
+| 千川素材追投的净成交ROI 与店铺新客、商品挂车视频 | 2026-12-04 `heat-start` 加 `--goal net-roi` 与 `--new-customers shop`（请求体与页面真实建成的一条逐字节相同），新读命令 `product-videos`；离线 + 线上只读，工具自己没写过（[第八十八节](docs/VALIDATION.md)） |
+| 千川直播计划 2026-12-07 离线补齐（3 项） | `heat-edit` 补净成交ROI 控成本追投改预算（A 级抓包逐字节匹配）与改 `--roi`（B 级）；`boost-tasks` 修复直播计划改读一键调速列表（A 级）；新只读命令 `plan-live-videos`（素材→视频整体/基础消耗/调控口径，缺失基础成交留 null 并标明）。三项仅离线验证，未线上跑过 |
+| 千川 2026-12-07 晚离线补齐（4 项） | ① `plan-switch` / `heat-switch` / `search-boost-switch` 允许开启「系统暂停」（`adOptType: 4`）计划/追投并明确标明原状态；② 新写命令 `aweme-auth-apply`（提交直播全域授权申请，会给达人发站内信，默认仅预览）；③ `material-tags-set --plan` 支持计划内达人主页视频打标签并做严格读回校验（未落库如实报 `FAILED`）；④ `plan-edit-materials` 补商品卡删达人主页视频（`Vids` + `LegoMids`；加达人视频未录包不做）。四项均纯离线验证，未线上跑过（[第九十节](docs/VALIDATION.md)） |
 | 千川的报表导出、定向包、素材、标签、图文 | 一部分真实执行过，结论不全是读回确认；逐条见验证记录 |
 | 千川素材库的视频和音频上传 | 视频：上传、公开、绑定进视频库，以及详情、改名、标签、移除，在合成的测试视频上真实执行并读回过（2026-10-14）；音频只到提交（没公开、没绑定：绑定删不掉），音频库读过三次、都是空的；大于 5 MiB 的分片路径和 mov 没跑过（[第六十一节](docs/VALIDATION.md)） |
 | 抖店、罗盘、百应的写命令，千川其余写命令 | 只有离线测试，没有对真实平台执行过：第一次用请先预览，拿一个改坏了也无妨的对象 |

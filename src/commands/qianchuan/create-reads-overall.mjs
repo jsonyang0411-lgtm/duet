@@ -39,9 +39,12 @@ const kind = (v) => (v === undefined ? 'missing' : v === null ? 'null' : Array.i
 // ---------------------------------------------------------------------------------------------------------------------
 // The account's flags
 
+/** A/B 变量名：/create-ad/overall-product 的「含达人佣金出价」默认开启与 ROI 警戒线（async__384 mod 4275）。 */
+export const ALLIANCE_ROI_GUARD_AB_VARIABLE = 'qianchuan-alliance-roi-guard';
+
 /** The whitelist flags the multi form decides by (get-whitelist's names): the route to the form, the keys of the body, the ROI suggestion, the words of the dialog. */
 const FLAG_NAMES = Object.freeze([...new Set([
-    'inMultiAwemeWhiteList', 'create_ad_migrate_product', 'Hit24PurPayROI', 'uni_live_migration', 'inFrozenStarWhiteList', 'inStarWhiteList', 'isHitCofundedAdWhiteList',
+    'inMultiAwemeWhiteList', 'create_ad_migrate_product', 'Hit24PurPayROI', 'inGoodsPaymentQcpx', 'uni_live_migration', 'inFrozenStarWhiteList', 'inStarWhiteList', 'inStarOrAllianceWhiteList', 'isHitCofundedAdWhiteList',
     'inAutoAwemeMaterial', 'isAutoPullAwemeDefaultOn', 'uni_material_unlimited', 'overall_product_multi_material_pair_relaxation', 'overall_product_multi_unlimit_material',
     'inSmartShippingInsuranceWhiteList', 'inSmartInstallmentWhiteList', 'smart_installment_default_on_white_list', 'hitCommissionFreeUpgrade', 'HitOverallMarketingSuggestRoiGraph',
     'hitLiveNobidAllowList', 'NotDeletedParentGray', 'inOverallMarketingWhiteList',
@@ -72,6 +75,10 @@ export function overallFlagsOf(white, info) {
     flags.graph = flags.HitOverallMarketingSuggestRoiGraph || flags.hitCommissionFreeUpgrade;
     flags.educationSurvey = abVariableIs(info, REDIRECT_AB_VARIABLE, 1);
     flags.table = tableOfTests(REDIRECT_FLAGS.some((name) => flags[name]), flags.educationSurvey);
+    // 新版创建页 /create-ad/overall-product 的达人佣金默认勾选与 >110% 建议值软警戒（async__384 mod 4275）
+    flags.allianceRoiGuardV1 = abVariableIs(info, ALLIANCE_ROI_GUARD_AB_VARIABLE, 1);
+    flags.allianceRoiGuardV2 = abVariableIs(info, ALLIANCE_ROI_GUARD_AB_VARIABLE, 2);
+    flags.allianceDefaultEnabled = flags.allianceRoiGuardV1 || flags.allianceRoiGuardV2;
     return Object.freeze(flags);
 }
 
@@ -86,9 +93,13 @@ export function routeProblems(flags) {
         reasons.push('the account is not in the multi-抖音号 whitelist (inMultiAwemeWhiteList is not true): the page\'s 新建 button opens the SINGLE-抖音号 form /uni-creation/overall-product for such an account, '
             + 'whose body this command does not build (it builds the multi form\'s), so it sends nothing for it');
     }
-    const moved = ['create_ad_migrate_product', 'Hit24PurPayROI'].filter((name) => flags[name]);
-    if (moved.length > 0) {
-        reasons.push(`the page sends this account's 新建 to /create-ad/overall-product (${moved.join(' and ')} true), an app whose code is not in the saved bundles: what it posts was never read, so this command sends nothing for it`);
+    // /create-ad/overall-product（create_ad_migrate_product 为 true）已按 2026-12-03 @qianchuan-vmok/qc-main-mono-uni-creation
+    // 页面打包 JS 建模（Evidence Grade B）；但 Hit24PurPayROI（24h 净成交口径 deepExternalAction=606）和 inGoodsPaymentQcpx（货款 QCPX）尚未建模，继续阻断。
+    if (flags.Hit24PurPayROI) {
+        reasons.push('the account has Hit24PurPayROI: /create-ad/overall-product enables the 24h net GMV period switch (deepExternalAction 606, async__384 mod 12093), which this command does not build');
+    }
+    if (flags.inGoodsPaymentQcpx) {
+        reasons.push('the account has inGoodsPaymentQcpx: /create-ad/overall-product enables 货款 QCPX (PCGoodsPaymentQcpxCreateOrderTransformer emits goodsPaymentQcpxMode / goodsPaymentQcpxRatio, async__384 mod 84330), which this command does not build');
     }
     if (!flags.uni_live_migration && !flags.inFrozenStarWhiteList) {
         reasons.push('the page\'s router guard sends this account to the legacy creation app /creation/uni-prom-live (neither uni_live_migration nor inFrozenStarWhiteList is true), whose code is not in the saved bundles');
@@ -137,6 +148,10 @@ export function multiAwemeRow(row, at, { awemeUid }) {
     if (row.userId !== awemeUid) throw schemaMismatch(at, 'the row\'s userId is not the 抖音号 asked for');
     const info = objectField(row, 'awemeUserInfo', at);
     if (info.id !== row.userId) throw schemaMismatch(at, '"awemeUserInfo.id" is not the row\'s userId (the page sends awemeUserInfo.id; they were equal in every read)');
+    // 新版创建页 /create-ad/overall-product 的 creativeSource 取自 e.awemeInfo?.awemeUserInfo?.name ?? ""（async__384 mod 47428）
+    const rawName = info.name;
+    if (rawName !== undefined && rawName !== null && typeof rawName !== 'string') throw schemaMismatch(at, `"awemeUserInfo.name" is ${kind(rawName)}, not a string`);
+    const awemeName = rawName ?? '';
     boolField(row, 'hasShopPermission', at);
     const authTypes = intList(row, 'authTypes', at);
     const apply = objectField(row, 'productUniPromApplyInfo', at);
@@ -155,7 +170,7 @@ export function multiAwemeRow(row, at, { awemeUid }) {
     const official = authTypes.includes(1);
     const self = authTypes.includes(2);
     return {
-        userId: row.userId, authTypes, official, self, officialOrSelf: official || self, allianceTalent, disabled: disabled === true, disableReasons: reasons ?? [], channel,
+        userId: row.userId, awemeName, authTypes, official, self, officialOrSelf: official || self, allianceTalent, disabled: disabled === true, disableReasons: reasons ?? [], channel,
         ineligible: awemeIneligibleReason(row),
     };
 }
@@ -176,7 +191,7 @@ export async function readPairRow(t, account, { productId, awemeUid }) {
     if (mine.length > 1) throw schemaMismatch(what, `the answer lists the 抖音号 ${awemeUid} twice`);
     if (mine.length === 0) {
         return {
-            found: false, productId, userId: awemeUid, row: null, official: null, self: null, officialOrSelf: null, allianceTalent: null, disabled: null, disableReasons: null, channel: undefined, ineligible: null,
+            found: false, productId, userId: awemeUid, awemeName: null, row: null, official: null, self: null, officialOrSelf: null, allianceTalent: null, disabled: null, disableReasons: null, channel: undefined, ineligible: null,
         };
     }
     const [row] = mine;

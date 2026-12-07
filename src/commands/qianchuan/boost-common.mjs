@@ -102,7 +102,8 @@
 //    and the React 乘方 table's create was never read: boost-start blocks such a plan.
 
 import { usageError } from '../../errors.mjs';
-import { readJson } from '../../read.mjs';
+import { reportedTotal } from '../../paging.mjs';
+import { beijingDate, readJson } from '../../read.mjs';
 import { buildRequest } from '../../request.mjs';
 import { SITES } from '../../sites.mjs';
 import { accountGet, accountQuery, mismatch, planPage } from './common.mjs';
@@ -112,11 +113,12 @@ import { parseYuan } from './plan-budget.mjs';
 import { nameWeight } from './plan-rename.mjs';
 import { MAR_GOAL_LIVE, MAR_GOAL_PRODUCT, PLAN_DETAIL_PATH, planStateFrom } from './plan-state.mjs';
 import { BIDS, VIEWS, uniBody } from './uni-campaigns.mjs';
-import { beijingDate } from '../../read.mjs';
 
 export const PATHS = Object.freeze({
     create: '/ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task',
     operation: OPERATION_PATH,
+    updateBudget: '/ad/api/pmc/v1/batch_update_budget',
+    updateSchedule: '/ad/api/pmc/v1/batch_update_schedule_type',
     nameExists: '/ad/api/creation/v1/ad/isOrderNameExist',
     checkText: '/ad/api/creation/v1/material/check-text',
     interfereList: '/ad/api/data/agw/uni/prom/get-ad-lab-interfere-list',
@@ -236,6 +238,26 @@ export function finishBody(taskId) {
     return { objects: [{ objectID: taskId, type: OBJECT_TYPE_AD }], optType: OPT_FINISH };
 }
 
+/**
+ * The inline budget edit body of the 调控 → 一键调速 tab (POST /ad/api/pmc/v1/batch_update_budget; captured 2026-12-03, 4 runs):
+ * `{ ForceAsync: false, AdsData: [{ AdId, AdBudget }] }` with AdBudget = yuan × 100000.
+ */
+export function editBudgetBody(taskId, budgetUnits) {
+    if (typeof taskId !== 'string' || !/^[1-9]\d{0,31}$/.test(taskId)) throw new TypeError('editBudgetBody: taskId must be an id as text');
+    if (!Number.isSafeInteger(budgetUnits) || budgetUnits <= 0) throw new TypeError('editBudgetBody: budgetUnits must be a whole number above 0');
+    return { ForceAsync: false, AdsData: [{ AdId: taskId, AdBudget: budgetUnits }] };
+}
+
+/**
+ * The inline duration edit body of the 调控 → 一键调速 tab (POST /ad/api/pmc/v1/batch_update_schedule_type; captured 2026-12-03, 3 runs):
+ * `{ ForceAsync: false, AdsData: [{ AdId, Schedule: { ScheduleType: 2, EndTime } }] }` with EndTime = task startTime + new duration in Unix seconds.
+ */
+export function editScheduleBody(taskId, endTime) {
+    if (typeof taskId !== 'string' || !/^[1-9]\d{0,31}$/.test(taskId)) throw new TypeError('editScheduleBody: taskId must be an id as text');
+    if (!Number.isSafeInteger(endTime) || endTime <= 0) throw new TypeError('editScheduleBody: endTime must be Unix seconds (a whole number above 0)');
+    return { ForceAsync: false, AdsData: [{ AdId: taskId, Schedule: { ScheduleType: 2, EndTime: endTime } }] };
+}
+
 /** A READ of the plan table's family: POST with the account in the query only (the page's request layer), no write headers. */
 export function readPost(account, path, body) {
     return buildRequest({ site: SITES.qianchuan, method: 'POST', path, query: accountQuery(account), body });
@@ -323,6 +345,207 @@ export function assistOf(info, what) {
     const scenes = Object.keys(map).filter((k) => /^\d{1,3}$/.test(k)).sort();
     const raiseEntry = Object.hasOwn(map, String(SCENE_RAISE)) ? taskOf(map[String(SCENE_RAISE)], what) : null;
     return { mapSeen: true, raise: raiseEntry !== null && raiseEntry.isTask ? raiseEntry : null, raiseState: raiseEntry !== null && !raiseEntry.isTask ? raiseEntry : null, scenes };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// A 推直播间 plan's 一键调速 task list — the plan detail's 「调控」 tab, sub-tab 一键调速. SEEN ON THE WIRE 2026-12-02 (docs/VALIDATION.md section 85) and 2026-12-07 (capture-boost-list),
+// request and answer:
+//   column config (seen 2026-12-07): POST /ad/api/data/v1/common/getUserConfAndDataSet { ModuleId: "7493424502594420774" } → DataSetInfo.Identifier "live_roi2_onekeyspeed", SelectInfos = the 14 metrics below.
+//   task list: POST list-required { _origin_ajax_: 1, UseNewChain: true, Params: { SophonxDataSetKey: "live_roi2_onekeyspeed", AdFilter: { MarGoal: 2, DataTimeRange: { StartTime, EndTime },
+//              AssistTaskFilter: { PrimaryAID, AssistTaskScene: 1 } }, OrderBy: { Type: 2, Field: "create_time" }, PageParams: { Page, PageSize }, Metrics: [..14..], ListAdsModules: [10, 31] }, aavid }
+// → data.adInfos[{ id, name, budget, startTime, endTime, createTime, modifyTime, dailyDeliverySeconds, adDeliveryType, adDeliveryName, adOptType, smartBidType, marGoal, externalAction,
+//   externalActionName, operation: { editOperation, budgetEditOperation, … }, assistTaskInfoMap: { "1": { operation } }, … }],
+//   data.adStatsMap[<taskId>].metrics.<camelCaseMetric> = { value, controlType, valueStr }, data.pagination = { page, pageSize, totalPage, totalNum }, data.moduleErrors.
+// This is where a live plan's 一键起量 tasks are listed: the plan's DETAIL carries no assistTaskInfoMap while a task runs, and the legacy get-ad-lab-interfere-list endpoint lists no tasks for it.
+// DataTimeRange sets the day for the per-task metrics in adStatsMap; adInfos itself returns all tasks of the plan ordered by create_time desc (verified 2026-12-07: tasks started days earlier appear
+// on page 1 alongside today's task). A task ended via 结束调控 reads adDeliveryType 51 「已终止」 and its operation block offers statistics and delete only. What a RUNNING row reads was not captured
+// (every captured list held ended tasks only), so a row is called ended by its code (51 / 12 / 56, the 素材追投 tab's ended codes; 4 is deleted) and running otherwise.
+// Write callers (boost-start / boost-stop / boost-edit) read page 1 (PageSize 10, newest first: the platform allows one running task per plan, among the newest); boost-tasks pages through the list.
+
+export const LIVE_RAISE_MODULE_ID = '7493424502594420774';
+export const LIVE_RAISE_DATASET = 'live_roi2_onekeyspeed';
+export const LIVE_RAISE_PAGE_SIZE = 10;
+/** The 14 default metrics of live_roi2_onekeyspeed (ModuleId 7493424502594420774 SelectInfos, captured 2026-12-07), with their adStatsMap camelCase keys, Chinese labels and units. */
+export const LIVE_RAISE_METRIC_META = Object.freeze([
+    Object.freeze({ name: 'show_cnt_for_roi2_assist', key: 'showCntForRoi2Assist', label: '调控展示次数', unit: 'None', unitCode: 0 }),
+    Object.freeze({ name: 'click_cnt_for_roi2_assist', key: 'clickCntForRoi2Assist', label: '调控点击次数', unit: 'None', unitCode: 0 }),
+    Object.freeze({ name: 'ctr_for_roi2_assist', key: 'ctrForRoi2Assist', label: '调控点击率', unit: 'Percent', unitCode: 10 }),
+    Object.freeze({ name: 'convert_rate_for_roi2_assist', key: 'convertRateForRoi2Assist', label: '调控转化率', unit: 'Percent', unitCode: 10 }),
+    Object.freeze({ name: 'stat_cost_for_roi2_assist', key: 'statCostForRoi2Assist', label: '调控消耗', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_pay_order_count_for_roi2_assist', key: 'totalPayOrderCountForRoi2Assist', label: '调控成交订单数', unit: 'None', unitCode: 0 }),
+    Object.freeze({ name: 'total_pay_order_gmv_include_coupon_for_roi2_assist', key: 'totalPayOrderGmvIncludeCouponForRoi2Assist', label: '调控成交金额', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_prepay_and_pay_order_roi2_assist', key: 'totalPrepayAndPayOrderRoi2Assist', label: '调控支付ROI', unit: 'None', unitCode: 0 }),
+    Object.freeze({ name: 'total_cost_per_pay_order_for_roi2_assist', key: 'totalCostPerPayOrderForRoi2Assist', label: '调控成交订单成本', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_pay_order_gmv_for_roi2_assist', key: 'totalPayOrderGmvForRoi2Assist', label: '调控用户实际支付金额', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_pay_order_coupon_amount_for_roi2_assist', key: 'totalPayOrderCouponAmountForRoi2Assist', label: '调控成交智能优惠券金额', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_order_settle_amount_for_roi2_1h_assist', key: 'totalOrderSettleAmountForRoi21HAssist', label: '调控净成交金额', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_prepay_and_pay_settle_roi2_1h_assist', key: 'totalPrepayAndPaySettleRoi21HAssist', label: '调控净成交ROI', unit: 'None', unitCode: 0 }),
+    Object.freeze({ name: 'total_refund_order_gmv_for_roi2_1h_rate_assist', key: 'totalRefundOrderGmvForRoi21HRateAssist', label: '调控1小时内退款率', unit: 'Percent', unitCode: 10 }),
+]);
+export const LIVE_RAISE_METRICS = Object.freeze(LIVE_RAISE_METRIC_META.map((m) => m.name));
+export const LIVE_RAISE_ENDED = Object.freeze([51, 12, 56]);
+export const LIVE_RAISE_DELETED = 4;
+
+/** The captured list body, keys in the captured order. Defaults to page 1, pageSize 10 (as captured on the page). */
+export function liveRaiseListBody({ aavid, planId, day, page = 1, pageSize = LIVE_RAISE_PAGE_SIZE }) {
+    if (typeof planId !== 'string' || !/^[1-9]\d{0,31}$/.test(planId)) throw new TypeError('liveRaiseListBody: planId must be a plan id as text');
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new TypeError('liveRaiseListBody: day must be YYYY-MM-DD');
+    if (!Number.isSafeInteger(page) || page < 1) throw new TypeError('liveRaiseListBody: page must be a whole number of 1 or more');
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new TypeError('liveRaiseListBody: pageSize must be a whole number from 1 to 100');
+    return {
+        _origin_ajax_: 1, UseNewChain: true,
+        Params: {
+            SophonxDataSetKey: LIVE_RAISE_DATASET,
+            AdFilter: { MarGoal: MAR_GOAL_LIVE, DataTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` }, AssistTaskFilter: { PrimaryAID: planId, AssistTaskScene: SCENE_RAISE } },
+            OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: page, PageSize: pageSize }, Metrics: [...LIVE_RAISE_METRICS], ListAdsModules: [10, 31],
+        },
+        aavid,
+    };
+}
+
+/** One editable flag of a row's `operation` block (`editOperation` / `budgetEditOperation`): { editable, msg } or null when absent. */
+function rowEditFlag(op, key, at, what) {
+    if (!isObject(op) || !Object.hasOwn(op, key) || op[key] === undefined || op[key] === null) return null;
+    const entry = op[key];
+    if (!isObject(entry)) throw mismatch(what, `${at}: "operation.${key}" is not an object`);
+    if (entry.editable !== undefined && entry.editable !== null && typeof entry.editable !== 'boolean') throw mismatch(what, `${at}: "operation.${key}.editable" is not true/false`);
+    if (entry.msg !== undefined && entry.msg !== null && typeof entry.msg !== 'string') throw mismatch(what, `${at}: "operation.${key}.msg" is not text`);
+    return { editable: entry.editable ?? null, msg: typeof entry.msg === 'string' && entry.msg !== '' ? entry.msg : null };
+}
+
+function optionalDigits(row, field, at, what) {
+    const v = row[field];
+    if (v === undefined || v === null || v === '') return null;
+    const t = digitsText(v);
+    if (t === null) throw mismatch(what, `${at}: "${field}" is not digits or a whole number`);
+    return t;
+}
+
+function optionalInt(row, field, at, what) {
+    const v = row[field];
+    if (v === undefined || v === null) return null;
+    if (!Number.isSafeInteger(v)) throw mismatch(what, `${at}: "${field}" is not a whole number`);
+    return v;
+}
+
+function liveRaiseStatsOf(stats, at, what, { strict = false } = {}) {
+    const sent = stats !== undefined && stats !== null;
+    if (sent && !isObject(stats)) throw mismatch(what, `${at}: its adStatsMap entry is not an object`);
+    const bag = sent ? stats.metrics : undefined;
+    if (bag !== undefined && bag !== null && !isObject(bag)) throw mismatch(what, `${at}: its adStatsMap entry's "metrics" is not an object`);
+    const metrics = {};
+    const used = new Set();
+    const missing = [];
+    for (const m of LIVE_RAISE_METRIC_META) {
+        const has = bag !== undefined && bag !== null && Object.hasOwn(bag, m.key) && bag[m.key] !== undefined && bag[m.key] !== null;
+        let cell = null;
+        if (has) {
+            cell = bag[m.key];
+            if (!isObject(cell)) throw mismatch(what, `${at}: metrics.${m.key} is not a cell { value, valueStr }`);
+            if (cell.valueStr !== undefined && cell.valueStr !== null && typeof cell.valueStr !== 'string') throw mismatch(what, `${at}: metrics.${m.key}.valueStr is not text`);
+            if (cell.value !== undefined && cell.value !== null && typeof cell.value !== 'number' && typeof cell.value !== 'string') {
+                throw mismatch(what, `${at}: metrics.${m.key}.value is not a number or text`);
+            }
+            if (cell.controlType !== undefined && cell.controlType !== null && !Number.isSafeInteger(cell.controlType)) {
+                throw mismatch(what, `${at}: metrics.${m.key}.controlType is not a whole number`);
+            }
+            used.add(m.key);
+        } else {
+            missing.push(m.name);
+        }
+        metrics[m.name] = {
+            valueStr: cell === null ? null : (cell.valueStr ?? null),
+            value: cell === null ? null : (cell.value ?? null),
+            controlType: cell === null ? null : (cell.controlType ?? null),
+            label: m.label,
+            unit: m.unit,
+            known: has,
+        };
+    }
+    const unmatchedKeys = bag !== undefined && bag !== null ? Object.keys(bag).filter((k) => !used.has(k)) : [];
+    if (strict && sent && missing.length > 0 && unmatchedKeys.length > 0) {
+        throw mismatch(what, `${at}: its metrics carry no cell under the expected key for ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ` and ${missing.length - 3} more` : ''}, `
+            + `but cells under other keys (${unmatchedKeys.slice(0, 3).join(', ')}${unmatchedKeys.length > 3 ? ' …' : ''}): no number is read as zero`);
+    }
+    return { metrics, unmatchedKeys, statsSent: sent, missing };
+}
+
+/**
+ * Parse one page of a live plan's 一键调速 list (`POST list-required`, dataset `live_roi2_onekeyspeed`).
+ * Checks `data`, `adInfos` (must be a list), `pagination` (optional; `totalNum` / `totalPage` checked when present), `adStatsMap` (optional; checked when present), and every row.
+ * A row whose id equals `planId` is SCHEMA_MISMATCH (the platform did not apply AssistTaskFilter).
+ */
+export function liveRaisePage(json, planId, what, { strictStats = false } = {}) {
+    if (!isObject(json?.data)) throw mismatch(what, '"data" is missing or not an object');
+    const { data } = json;
+    if (!Array.isArray(data.adInfos)) throw mismatch(what, '"data.adInfos" is missing or not a list');
+    if (data.pagination !== undefined && data.pagination !== null && !isObject(data.pagination)) throw mismatch(what, '"data.pagination" is not an object');
+    let total = null;
+    let totalPage = null;
+    if (isObject(data.pagination)) {
+        if (data.pagination.totalNum !== undefined && data.pagination.totalNum !== null) {
+            total = reportedTotal(data.pagination.totalNum);
+            if (total === null) throw mismatch(what, '"data.pagination.totalNum" is not a row count');
+        }
+        if (data.pagination.totalPage !== undefined && data.pagination.totalPage !== null) {
+            if (!Number.isSafeInteger(data.pagination.totalPage) || data.pagination.totalPage < 0) throw mismatch(what, '"data.pagination.totalPage" is not a whole number');
+            totalPage = data.pagination.totalPage;
+        }
+    }
+    if (data.adStatsMap !== undefined && data.adStatsMap !== null && !isObject(data.adStatsMap)) throw mismatch(what, '"data.adStatsMap" is not an object');
+    if (data.adDimensionsMap !== undefined && data.adDimensionsMap !== null && !isObject(data.adDimensionsMap)) throw mismatch(what, '"data.adDimensionsMap" is not an object');
+    const statsMap = isObject(data.adStatsMap) ? data.adStatsMap : null;
+    const dimsMap = isObject(data.adDimensionsMap) ? data.adDimensionsMap : null;
+    const moduleErrors = isObject(data.moduleErrors) && Object.keys(data.moduleErrors).length > 0 ? data.moduleErrors : null;
+    const rawRows = [];
+    const tasks = data.adInfos.map((ad, i) => {
+        if (!isObject(ad)) throw mismatch(what, `row ${i} is not an object`);
+        const at = `row ${i}`;
+        if (ad.assistTaskInfoMap !== undefined && ad.assistTaskInfoMap !== null && !isObject(ad.assistTaskInfoMap)) throw mismatch(what, `${at}: "assistTaskInfoMap" is not an object`);
+        const entry = isObject(ad.assistTaskInfoMap) && Object.hasOwn(ad.assistTaskInfoMap, String(SCENE_RAISE)) ? ad.assistTaskInfoMap[String(SCENE_RAISE)] : undefined;
+        if (entry !== undefined && entry !== null && !isObject(entry)) throw mismatch(what, `${at}: "assistTaskInfoMap.1" is not an object`);
+        const task = taskOf({
+            ...(isObject(entry) ? entry : {}), id: ad.id, name: ad.name, budget: ad.budget, startTime: ad.startTime, endTime: ad.endTime,
+            ...(ad.externalAction === undefined || ad.externalAction === null ? {} : { externalAction: ad.externalAction }),
+        }, what);
+        if (!task.isTask) throw mismatch(what, `${at} carries no id`);
+        if (task.id === planId) throw mismatch(what, 'the answer lists the plan itself among its 一键调速 tasks: the platform did not apply AssistTaskFilter');
+        const code = optionalInt(ad, 'adDeliveryType', at, what);
+        const adOptType = optionalInt(ad, 'adOptType', at, what);
+        const smartBidType = optionalInt(ad, 'smartBidType', at, what);
+        const marGoal = optionalInt(ad, 'marGoal', at, what);
+        const createTime = optionalDigits(ad, 'createTime', at, what);
+        const modifyTime = optionalDigits(ad, 'modifyTime', at, what);
+        const dailyDeliverySeconds = optionalDigits(ad, 'dailyDeliverySeconds', at, what);
+        if (ad.externalActionName !== undefined && ad.externalActionName !== null && typeof ad.externalActionName !== 'string') throw mismatch(what, `${at}: "externalActionName" is not text`);
+        if (ad.adDeliveryName !== undefined && ad.adDeliveryName !== null && typeof ad.adDeliveryName !== 'string') throw mismatch(what, `${at}: "adDeliveryName" is not text`);
+        if (ad.operation !== undefined && ad.operation !== null && !isObject(ad.operation)) throw mismatch(what, `${at}: "operation" is not an object`);
+        const editOperation = rowEditFlag(ad.operation, 'editOperation', at, what);
+        const budgetEditOperation = rowEditFlag(ad.operation, 'budgetEditOperation', at, what);
+        const ended = code !== null && LIVE_RAISE_ENDED.includes(code);
+        const deleted = code === LIVE_RAISE_DELETED;
+        const rawStats = statsMap !== null && Object.hasOwn(statsMap, task.id) ? statsMap[task.id] : undefined;
+        const stats = liveRaiseStatsOf(rawStats, `${at} (task ${task.id})`, what, { strict: strictStats });
+        const rawDims = dimsMap !== null && Object.hasOwn(dimsMap, task.id) ? dimsMap[task.id] : undefined;
+        rawRows.push({ ad, stats: rawStats ?? null, ...(rawDims === undefined ? {} : { dimensions: rawDims }) });
+        return {
+            ...task, createTime, modifyTime, dailyDeliverySeconds, adOptType, smartBidType, marGoal,
+            externalActionName: typeof ad.externalActionName === 'string' && ad.externalActionName !== '' ? ad.externalActionName : null,
+            editOperation, budgetEditOperation, deliveryType: code, deliveryName: typeof ad.adDeliveryName === 'string' ? ad.adDeliveryName : null,
+            ended, deleted, running: code !== null && !ended && !deleted, stats,
+        };
+    });
+    return { tasks, rawRows, total, totalPage, moduleErrors };
+}
+
+/**
+ * One page of a live plan's 一键调速 list (newest first). Defaults to page 1, pageSize 10 (as captured on the page and expected by boost-start / boost-stop / boost-edit).
+ */
+export async function readLiveRaiseTasks(t, account, planId, day = beijingDate(0), { page = 1, pageSize = LIVE_RAISE_PAGE_SIZE, strictStats = false } = {}) {
+    const site = SITES.qianchuan;
+    const what = `计划 ${planId} 的一键调速任务列表${page > 1 ? ` page ${page}` : ''}`;
+    const json = await readJson(t, site, readPost(account, PATHS.listRequired, liveRaiseListBody({ aavid: account.aavid, planId, day, page, pageSize })), { what });
+    return { ...liveRaisePage(json, planId, what, { strictStats }), day, page, pageSize };
 }
 
 /** The plan's state (plan-state.mjs planStateFrom) and its 一键起量 (assistOf) from ONE read of the detail. */
@@ -515,7 +738,7 @@ export function secondsBetween(start, end) {
 
 /** The answer's STRUCTURE for a result (key names from a fixed list, types, list lengths — never a value). */
 export const BOOST_SHAPE_KEYS = new Set([
-    'status_code', 'statusCode', 'message', 'msg', 'data', 'logId', 'log_id', 'results', 'flag', 'object', 'objectId', 'error', 'errorMessage', 'isAsync', 'taskId',
+    'status_code', 'statusCode', 'message', 'msg', 'data', 'logId', 'log_id', 'results', 'flag', 'object', 'objectId', 'objId', 'status', 'extra', 'error', 'errorMessage', 'isAsync', 'taskId',
     'failedReason', 'id', 'name', 'assistTaskId', 'AssistTaskID', 'taskID', 'adId',
 ]);
 
