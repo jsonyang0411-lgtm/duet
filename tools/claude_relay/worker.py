@@ -43,7 +43,8 @@ draft waits in the bot's console; nothing reaches the creator from here.  The
 worker only asks the bot for prm jobs when prm_workspace is usable
 (X-Relay-Kinds).
 
-Platform actions (config.json "platforms": the 小红书 / 抖音 / 淘宝 / 聚水潭 CLI folders): a draft
+Platform actions (config.json "platforms": the 小红书 / 抖音 / 淘宝 / 聚水潭 CLI folders; 微信小店's, 2026-12-07,
+serves the catalogue only): a draft
 may name one (``platform_action``, typed parameters only; Claude still has no Bash).
 This script checks it (src/prm/platforms.py of this checkout, loaded by path) against
 the catalogue kb/products.json and runs the CLI's preview (no --execute) before the
@@ -6475,12 +6476,12 @@ def sync_products(settings: dict, only: str = "") -> int:
     for name, why in cfg["missing"].items():
         print(f"{name}: {why}")
     if not cfg["enabled"]:
-        print("config.json 的 platforms 里没有能用的平台命令行项目（xhs / dy / tb 的目录）")
+        print(f"config.json 的 platforms 里没有能用的平台命令行项目（{' / '.join(platforms.CATALOG_PLATFORMS)} 的目录）")
         return 1
     wanted = ([p.strip() for p in only.split(",") if p.strip()] if only
               else [p for p in cfg["dirs"] if p in platforms.CATALOG_PLATFORMS])
     if not wanted:
-        print("config.json 的 platforms 里没有能用的店铺命令行项目（xhs / dy / tb 的目录）")
+        print(f"config.json 的 platforms 里没有能用的店铺命令行项目（{' / '.join(platforms.CATALOG_PLATFORMS)} 的目录）")
         return 1
     unknown = [p for p in wanted if p not in platforms.CATALOG_PLATFORMS]
     if unknown:
@@ -7661,7 +7662,7 @@ def main(argv: list[str] | None = None) -> int:
                              "(default); a prm-only and an admin-only worker can run side by side")
     parser.add_argument("--sync-products", action="store_true",
                         help="write the platforms' product catalogue to prm_workspace/kb/products.md, then exit")
-    parser.add_argument("--platforms", default="", help="with --sync-products: only these (xhs,dy,tb)")
+    parser.add_argument("--platforms", default="", help="with --sync-products: only these (xhs,dy,tb,wx)")
     parser.add_argument("--permission-hook", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--prm-hook", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -7711,6 +7712,13 @@ def main(argv: list[str] | None = None) -> int:
                 print("product catalogue: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(catalog["synced_at"]))
                                                if catalog and catalog.get("synced_at") else
                                                "none yet (python3 tools/claude_relay/worker.py --sync-products)"))
+            if "wx" in cfg["dirs"]:                                     # (微信小店's catalogue; never the AppID)
+                if cfg.get("wx_expect_shop_invalid"):
+                    print("  WARNING: platforms.wx_expect_shop is not a shop AppID (wx and 16 of 0-9 a-f): the 微信小店 "
+                          "catalogue is not read until it is")
+                elif not cfg.get("wx_expect_shop") and not (cfg.get("env") or {}).get("WX_EXPECT_SHOP"):
+                    print("  WARNING: no platforms.wx_expect_shop: the 微信小店 catalogue does not check which shop the "
+                          "debug Chrome is logged in to")
             if cfg.get("reserved") or cfg.get("reserved_problems"):     # (独享款: how many, never an id)
                 print(reserved_check_line(cfg))
                 for said in cfg.get("reserved_problems") or []:

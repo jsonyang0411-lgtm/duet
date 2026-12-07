@@ -1,8 +1,8 @@
 """Fakes of the platform CLIs for the platform-action tests (src/prm/platforms.py).
 
 ``FakeNode`` is a ``node`` executable (a Python script) that answers the way
-xiaohongshu-engineering, douyin-engineering, campaign-engineering and jushuitan-engineering
-do: the rules a test gives say what a command prints (stdout, stderr, exit code); every
+xiaohongshu-engineering, douyin-engineering, campaign-engineering, jushuitan-engineering
+and weixinshop (微信小店, the catalogue only) do: the rules a test gives say what a command prints (stdout, stderr, exit code); every
 call is logged (argv, cwd, and the order file a ``--spec=`` or the agreement an
 ``--agreement=`` names, with its mode, read before the caller removes it).  A rule may say
 ``agreement``: it answers only a run with (true) or without (false) an ``--agreement=``.
@@ -94,6 +94,11 @@ class FakeNode:
             self.dirs[platform] = folder
         (self.dirs["xhs"] / "tools").mkdir()
         (self.dirs["xhs"] / "tools/dry-execute.mjs").write_text("// fake\n", encoding="utf-8")
+        # 微信小店 (weixinshop, 2026-12-07): its folder is there, but only a test that names it configures it
+        # (``settings(wx=str(node.wx))``): the other tests' --sync-products stay as they were
+        self.wx = self.root / "wx-engineering"
+        (self.wx / "bin").mkdir(parents=True)
+        (self.wx / "bin/wx.mjs").write_text("// fake\n", encoding="utf-8")
         self.log = self.root / "node-calls.jsonl"
         self.rules_file = self.root / "node-rules.json"
         self.rules([])
@@ -672,3 +677,38 @@ def ret_done(outcome="VERIFIED_SUCCESS", *, lids=(RET_WAYBILL,), order_nos=(RET_
 def ret_list(*rows) -> dict:
     """What ``jst returns --lid …`` prints."""
     return {"command": "returns", "total": len(rows), "rows": list(rows)}
+
+
+# ── 微信小店 (weixinshop `wx item-catalog --on-sale`, 2026-12-07) ────────────────────────────────────────────────
+# Shapes from weixinshop src/goods/catalog.mjs and src/cli.mjs; every id, AppID, title, code and price is invented.
+
+WX_SHOP = "wx0123456789abcdef"                    # an AppID of the shop (made up)
+WX_OTHER_SHOP = "wxfedcba9876543210"              # another shop's (made up)
+WX_ITEM, WX_ITEM2, WX_ITEM3 = "10000000000001", "10000000000002", "10000000000003"
+WX_SKU, WX_SKU2, WX_SKU3 = "2000000000000001", "2000000000000002", "2000000000000003"
+WX_IMG = "https://wst.wxapp.tc.qq.com/161/20304/stodownload?m=test-main-picture&bizid=1023"
+
+
+def wx_sku(sku_id, code, spec, price, stock=10) -> dict:
+    return {"skuId": sku_id, "code": code, "spec": spec, "price": price, "stock": stock}
+
+
+def wx_row(product_id, title, price, skus, *, image=WX_IMG, unread="") -> dict:
+    """One row of ``wx item-catalog``: ``skus`` a list, or None (its ``skusUnread`` then says why)."""
+    row = {"productId": product_id, "title": title, "code": "", "style": "", "image": image, "status": 5,
+           "statusText": "销售中", "onSale": True, "price": price, "stock": 30, "skus": skus,
+           "skuSource": None if skus is None else "batch"}
+    if skus is None:
+        row["skusUnread"] = unread or "逐个读详情超过上限 100 个，没读"
+    return row
+
+
+def wx_catalog(*rows, complete=True, stop="", units=None) -> dict:
+    """What ``wx item-catalog --on-sale`` prints (without --out)."""
+    out = {"command": "item-catalog", "filter": "on-sale", "units": units or {"price": "元", "stock": "件"},
+           "total": len(rows), "shopTotal": len(rows) + 5, "read": len(rows) + 5, "complete": complete,
+           "skuReads": {"batch": 1, "detail": 0, "missingFromBatch": []}, "rows": list(rows),
+           "requests": {"total": 3, "writes": 0}}
+    if stop:
+        out["stop"] = stop
+    return out

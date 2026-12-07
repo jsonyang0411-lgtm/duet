@@ -83,10 +83,11 @@ PLACEHOLDER_LABELS = {LINK: "专属推广链接", "{渠道品ID}": "抖店渠道
                       CODE: "小红书定向计划的口令", COUNT: "计划里她寄样拿过的款数",
                       LIVE: "读回核验过的直播价（元；她的计划只有一款时才有）"}
 
-PLATFORMS = {"xhs": "小红书", "dy": "抖音", "tb": "淘宝", "jst": "聚水潭"}
-CLI_FILES = {"xhs": "bin/xhs.mjs", "dy": "bin/dy.mjs", "tb": "bin/oc.mjs", "jst": "bin/jst.mjs"}
-# The platforms whose products make the catalogue (聚水潭 sends the 抖店 / 小红书 shops' products).
-CATALOG_PLATFORMS = ("xhs", "dy", "tb")
+PLATFORMS = {"xhs": "小红书", "dy": "抖音", "tb": "淘宝", "jst": "聚水潭", "wx": "微信小店"}
+CLI_FILES = {"xhs": "bin/xhs.mjs", "dy": "bin/dy.mjs", "tb": "bin/oc.mjs", "jst": "bin/jst.mjs", "wx": "bin/wx.mjs"}
+# The platforms whose products make the catalogue (聚水潭 sends the 抖店 / 小红书 shops' products).  微信小店 (wx,
+# 2026-12-07) is only in the catalogue: no platform action of it, no sample order from it.
+CATALOG_PLATFORMS = ("xhs", "dy", "tb", "wx")
 
 # Outcomes of a write, as the CLIs say them (one per target), and what this module adds.
 VERIFIED = "VERIFIED_SUCCESS"
@@ -350,6 +351,8 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _CREATOR_NO = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{0,39}$")   # an 抖音号 / 小红书号 / UID (聚水潭 looks it up)
 _LOGISTICS = re.compile(r"^[A-Za-z0-9_.-]{1,30}$")     # a courier code of 聚水潭 (SF, SF.COLLECT, ZTO …)
 _JST_SHOP = re.compile(r"^\d{1,20}$")                  # a shop id / account id of 聚水潭
+_WX_APPID = re.compile(r"^wx[0-9a-f]{16}$")             # a 微信小店's AppID, as weixinshop's --expect-shop takes it
+_WX_APPID_IN = re.compile(r"(?<![0-9A-Za-z])wx[0-9a-f]{16}(?![0-9A-Za-z])")   # one in a line of the CLI's
 PHONE_TOKEN = re.compile(r"^〈手机\d+〉$")               # the draft's stand-in for a creator's number (pii.py)
 _MOBILE = re.compile(r"^1[3-9]\d{9}$")
 _ORDER_NO = re.compile(r"^YP[0-9A-Za-z]{6,30}$")
@@ -1395,7 +1398,7 @@ def config(settings: dict) -> dict:
 
         {"node": "/…/node" | None, "dirs": {"xhs": Path, …}, "missing": {"dy": "why"},
          "limits": {…}, "env": {…}, "dy_expect_shop_id": "…", "dy_invite_phone": "…", "dy_invite_wechat": "…",
-         "tb_shop": "…",
+         "tb_shop": "…", "wx_expect_shop": "wx…", "wx_expect_shop_invalid": False,
          "jst_expect_uid": "…", "jst_shops": {"dy": "…", "xhs": "…"}, "jst_logistics": ["SF", …],
          "xhs_plan_coupons": False, "reserved": [{…}], "reserved_problems": ["…"],
          "preview_timeout_sec": 300, "execute_timeout_sec": 900}
@@ -1413,6 +1416,10 @@ def config(settings: dict) -> dict:
     platforms'), ``jst_expect_uid`` the sub-account the CLI must be logged in as (else exit 79),
     ``jst_logistics`` the couriers a sample order may use (the first one when the draft names none).
 
+    微信小店 (wx, 2026-12-07; only the catalogue, ``_sync_wx``): ``wx_expect_shop`` the shop's AppID (``_WX_APPID``) the
+    CLI must be logged in as (else exit 79, nothing read); set but not an AppID: ``wx_expect_shop_invalid`` and the
+    catalogue refuses to read (never quietly unchecked).
+
     A platform is usable when its folder holds its CLI (``bin/xhs.mjs`` …) and node is
     found; ``enabled`` says whether any is.
     """
@@ -1420,7 +1427,8 @@ def config(settings: dict) -> dict:
     out = {"node": None, "dirs": {}, "missing": {}, "limits": _limits(raw), "env": {},
            "dy_expect_shop_id": "", "dy_invite_phone": "", "dy_invite_wechat": "", "dy_invite_invalid": [],
            "dy_invite_ledger": "",
-           "tb_shop": "", "jst_expect_uid": "", "jst_shops": {}, "jst_logistics": [],
+           "tb_shop": "", "wx_expect_shop": "", "wx_expect_shop_invalid": False,
+           "jst_expect_uid": "", "jst_shops": {}, "jst_logistics": [],
            "xhs_plan_coupons": raw.get("xhs_plan_coupons") is True,      # 口令's 直播价券 (2026-11-25): only a plain true
            "preview_timeout_sec": PREVIEW_TIMEOUT_SEC, "execute_timeout_sec": EXECUTE_TIMEOUT_SEC}
     for key in ("preview_timeout_sec", "execute_timeout_sec"):
@@ -1446,6 +1454,11 @@ def config(settings: dict) -> dict:
     tb_shop = str(raw.get("tb_shop") or "").strip()
     if tb_shop and not tb_shop.startswith("-") and not _CONTROL.search(tb_shop) and len(tb_shop) <= 40:
         out["tb_shop"] = tb_shop
+    wx_shop = str(raw.get("wx_expect_shop") or "").strip()
+    if _WX_APPID.match(wx_shop):
+        out["wx_expect_shop"] = wx_shop
+    elif wx_shop:
+        out["wx_expect_shop_invalid"] = True           # (dropped, the check would be off: _sync_wx refuses instead)
     uid = str(raw.get("jst_expect_uid") or "").strip()
     if _JST_SHOP.match(uid):
         out["jst_expect_uid"] = uid
@@ -1784,7 +1797,9 @@ def _exit_problem(run: CliRun) -> str:
 
 
 def _masked(command: str) -> str:
-    """A command line as the console shows it: an invitation's phone (the shop's) with its middle four digits hidden."""
+    """A command line as the console shows it: an invitation's phone (the shop's) with its middle four digits hidden,
+    a 微信小店's AppID (``--expect-shop=``) not at all."""
+    command = re.sub(r"(--expect-shop=)\S+", r"\1（这台电脑配的店铺）", command)
     return re.sub(r"(--phone=\d{3})\d{4}(\d{4})", r"\1****\2", command)
 
 
@@ -3675,7 +3690,7 @@ def _catalog_run(cfg: dict, platform: str, words: list, progress) -> tuple:
     argv = [cfg["node"], CLI_FILES[platform], *words]
     run = run_cli(argv, cfg["dirs"][platform], timeout=CATALOG_TIMEOUT_SEC, env=cli_env(cfg), interruptible=True)
     if progress:
-        progress(f"{platform}: {run.command()} -> 退出码 {run.exit_code}（{run.seconds}s）")
+        progress(f"{platform}: {_masked(run.command())} -> 退出码 {run.exit_code}（{run.seconds}s）")
     data = parse_json(run.stdout)
     if run.exit_code != 0 or data is None:
         raise RuntimeError(_exit_problem(run) if run.exit_code else "命令没有输出 JSON")
@@ -3819,10 +3834,13 @@ def write_catalog(workspace, catalog: dict) -> list:
 # 写 kb/products.md 给的路径。只下平台自己图片 CDN 上的地址（不带登录态就能下，2026-10-28 两家各试过）。
 
 IMAGE_DIR = "assets/products"
-IMAGE_HOSTS = {"dy": (".ecombdimg.com",), "xhs": (".xiaohongshu.com",)}
+# 微信小店（2026-12-07）：只放真实见过的那一个主机（600 款的主图全在它上面，地址不带签名参数）。页面代码认的别的平台图片
+# 主机（store.mp.video.tencent-cloud.com、snsdy.tc.qq.com、smallstore.video.qq.com）没真实见过，不放。按主机名的结尾认：
+# 以它结尾的主机都在 wxapp.tc.qq.com 下面。不带登录态能不能下还没真实试过：下不成的这款没有图，notes 里记一句。
+IMAGE_HOSTS = {"dy": (".ecombdimg.com",), "xhs": (".xiaohongshu.com",), "wx": ("wst.wxapp.tc.qq.com",)}
 IMAGE_MAX_BYTES = 10 * 1024 * 1024
 IMAGE_TIMEOUT_SEC = 20
-_IMAGE_FILE = re.compile(r"^(?:dy|xhs|tb)-[0-9A-Za-z]{1,40}\.(?:jpg|png|webp)$")
+_IMAGE_FILE = re.compile(r"^(?:dy|xhs|tb|wx)-[0-9A-Za-z]{1,40}\.(?:jpg|png|webp)$")
 
 
 def image_url(platform: str, raw) -> str:
@@ -6019,6 +6037,76 @@ def _sync_tb(cfg: dict, progress) -> dict:
     return {"items": items, "notes": notes, "complete": True}
 
 
+# ── the catalogue reader of 微信小店 (weixinshop, node bin/wx.mjs; 2026-12-07) ──────────────────────────────────
+# One read-only run, `wx item-catalog --on-sale [--expect-shop=<AppID>]`: the shop's product list read whole (50 a
+# page), then every product's SKUs (the 改库存 dialog's batch read, 50 products a request; the others one by one).
+# Its JSON: ``rows`` [{productId (digits), title, code, style, image, status, statusText, onSale, price (元), stock,
+# skus [{skuId, code (the SKU's 商家编码 = 聚水潭's item code), spec ("酒红 / 均码"), price (元), stock}] or null
+# (``skusUnread`` says why), skuSource}], ``complete`` (true only when the list was read whole and every product's
+# SKUs were; ``stop`` says why not), ``units`` {price: 元, stock: 件}.  On the real shop (2026-12-07): 600 products, 1856
+# SKUs all with a code, 25 requests, 49 s.  Exit 77 / 76 / 79 as the other CLIs; the shop's AppID is never written
+# into the catalogue (``_WX_APPID_IN``).  No stock in the catalogue (none of the platforms' has it).
+
+def _sync_wx(cfg: dict, progress) -> dict:
+    if cfg.get("wx_expect_shop_invalid"):
+        raise RuntimeError("config.json 的 platforms.wx_expect_shop 填了但不是店铺的 AppID（wx 开头、后面 16 位 0-9 a-f）："
+                           "不核对登录的是哪家店就不读，改好再同步")
+    shop = [f"--expect-shop={cfg['wx_expect_shop']}"] if cfg.get("wx_expect_shop") else []
+    try:
+        _, data = _catalog_run(cfg, "wx", ["item-catalog", "--on-sale", *shop], progress)
+    except RuntimeError as e:                 # (79's line names both shops' AppIDs: not into kb/products.md)
+        raise RuntimeError(_WX_APPID_IN.sub("（店铺 AppID）", str(e))) from None
+    rows = data.get("rows") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError("微信小店的商品目录答复里没有 rows（命令行的输出变了）")
+    units = data.get("units") if isinstance(data.get("units"), dict) else {}
+    if units.get("price") != "元":           # (the prices are taken as 元: never a catalogue 100 times off)
+        raise RuntimeError(f"微信小店的商品目录答复里价格的单位不是「元」（units.price：{_clip(units.get('price'), 20)}）")
+    items, notes = [], []
+    odd_items = odd_skus = 0
+    cut = False
+    unread: list = []                         # (product id, why) of the rows whose SKUs the CLI did not read
+    for row in rows:
+        pid = str(row.get("productId") or "") if isinstance(row, dict) else ""
+        if not _DIGITS.match(pid):
+            odd_items += 1
+            continue
+        if len(items) >= MAX_CATALOG_ITEMS:
+            cut = True
+            break
+        item = {"id": pid, "title": _clip(row.get("title") or "", 120), "price": _yuan(row.get("price"), fen=False),
+                "skus": []}
+        image = image_url("wx", row.get("image"))
+        if image:
+            item["image"] = image
+        skus = row.get("skus")
+        if not isinstance(skus, list):
+            unread.append((pid, _clip(row.get("skusUnread") or "命令行没说为什么", 120)))
+        for sku in skus if isinstance(skus, list) else []:
+            if not (isinstance(sku, dict) and _DIGITS.match(str(sku.get("skuId") or ""))):
+                odd_skus += 1
+                continue
+            entry_sku = {"id": str(sku["skuId"]), "name": _clip(sku.get("spec") or "", 60),
+                         "price": _yuan(sku.get("price"), fen=False)}
+            # SKU 的商家编码就是聚水潭的商品编码（如 A7260708015A-F，2026-12-07 真实读到 1856 个都有）
+            if _ERP_CODE.match(str(sku.get("code") or "")):
+                entry_sku["code"] = str(sku["code"])
+            item["skus"].append(entry_sku)
+        items.append(item)
+    if data.get("complete") is not True:
+        notes.append(f"微信小店商品目录没读全（{_clip(data.get('stop') or '命令行没说为什么', 200)}），目录里可能少了商品或 SKU")
+    if unread:
+        notes.append(f"{len(unread)} 款的 SKU 没读到（比如商品 {unread[0][0]}：{unread[0][1]}）：这几款在目录里没有 SKU")
+    if odd_items:
+        notes.append(f"{odd_items} 行的商品 ID 不像微信小店的（要是数字），没收进目录")
+    if odd_skus:
+        notes.append(f"{odd_skus} 个 SKU 的 ID 不像微信小店的（要是数字），没收进目录")
+    if cut:
+        notes.append(f"微信小店在售商品超过 {MAX_CATALOG_ITEMS} 款，后面的没收进目录")
+    complete = data.get("complete") is True and not (unread or odd_items or odd_skus or cut)
+    return {"items": items, "notes": notes, "complete": complete}
+
+
 # ── 聚水潭 (jushuitan-engineering, node bin/jst.mjs) ─────────────────────
 # sample-create takes its order as a JSON file (a receiver's phone must not be on a command
 # line): written 0600 to a temp file for the one run, removed right after.  Its preview (no
@@ -7999,7 +8087,7 @@ _EXECUTES = {
     "jst": lambda a, c, p, r, rec, ctx: (_execute_return(a, c, p, r, rec) if a["action"] == RETURN_ACTION
                                          else _execute_jst(a, c, p, r, rec, ctx.get("catalog"))),
 }
-_SYNCS = {"xhs": _sync_xhs, "dy": _sync_dy, "tb": _sync_tb}
+_SYNCS = {"xhs": _sync_xhs, "dy": _sync_dy, "tb": _sync_tb, "wx": _sync_wx}
 
 
 # ── 掉线提醒的登录检查（PRM_WECHAT_ALERTS, 2026-11-19; src/prm/page_alerts.py） ──────────────────────────────

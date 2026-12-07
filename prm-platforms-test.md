@@ -46,6 +46,8 @@
   - **实测说明**：商品已在起草阶段由 Claude 自动检索验证，未做抽样核对。
 - [ ] Mac：把一个平台的调试 Chrome 退出登录，再跑一次 `--sync-products`。期望：那个平台「没读成：退出码 77…」，md 里写「这次没读成…（下面是上一次同步的）」，退出码 1。登录回来再跑一次。
   - **实测说明**：跳过主动退出登录同步测试。
+- [ ] Mac（微信小店，2026-12-07，`wx-catalog` 分支）：`~/.claude-relay/config.json` 的 `platforms` 里加 `"wx": "<weixinshop 的目录>"`、`"wx_expect_shop": "<店铺 AppID>"`，`env` 里加 `"WX_CDP_ENDPOINT": "http://127.0.0.1:9222"`（这台 Mac 的调试 Chrome），先 `python3 tools/claude_relay/worker.py --check`（配了 AppID 就没有 wx 的 WARNING），再跑 `--sync-products --platforms wx`。期望：`wx: node bin/wx.mjs item-catalog --on-sale --expect-shop=（这台电脑配的店铺） -> 退出码 0`、「wx: N 个商品（ok）」，输出里没有 AppID；`products.md` 有「## 微信小店（wx）」一节，抽三款到小店后台核对商品 ID、标题、售价（元）、每个 SKU 的规格和商家编码；款式图下到 `assets/products/wx-<商品 ID>.jpg`（没下成的看输出里「款式图没下成」那几行：图片主机要不要登录态还没试过）。
+- [ ] Mac：`wx_expect_shop` 故意写成格式对、但不是这家店的（比如 `wx0000000000000000`），再跑一次。期望：「wx: 没读成：退出码 79…」，错误里的 AppID 换成「（店铺 AppID）」，md 里写「这次没读成…（下面是上一次同步的）」，退出码 1。改回来再跑一次。
 
 ## 2. 知识库里写好测试用的规则
 
