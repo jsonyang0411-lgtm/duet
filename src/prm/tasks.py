@@ -442,6 +442,10 @@ HUOPAN_HOW = "货盘上的款名和价格"
 HOW_WORDS[HUOPAN_HOW] = HUOPAN_HOW
 HUOPAN_NAME_HOW = "货盘上的款名（价格没读到）"                  # (its name alone, no ¥ price read: review 2026-12-04 M3)
 HOW_WORDS[HUOPAN_NAME_HOW] = HUOPAN_NAME_HOW
+# (2026-12-07: the title of one of our listings printed on her screenshot named its style: the worker's
+# task_stage.TITLE_HOW, held for 「对过图」; a test keeps them in step)
+TITLE_HOW = "截图上的商品标题"
+HOW_WORDS[TITLE_HOW] = TITLE_HOW
 # 窗口里点开图 for a task (PRM_OPEN_PICTURES on, 2026-12-04, a real case: her side's picture in a boss's group came in on the
 # WCDB poll thread, where no window chore may run, so its opening was dropped and the admin was asked to open it by hand):
 # before a task is prepared, PRM's sender thread opens its pictures not on this PC in the window (``_open_lost``), one
@@ -468,6 +472,15 @@ LOOK_MAX = 8
 LOOK_SEC = 48 * 3600
 LOOK_GAPS = ("pictures", "picture_lost")
 LOOK_WHY = "没到这台电脑上：在电脑微信里把聊天翻到这张图（露出来就行，不用点开），机器人会自己再找它"
+# 2026-12-07 (a 聊天记录 the boss forwarded privately, 10 pictures, 9 not on the PC: the admin opened it on the PC, the
+# pictures came, and the task waited on for 「任务 T 好了」 that nobody sent): a record line's pictures not on this PC that
+# BossDm keeps where to look for (``lost_pictures``) are looked for again by themselves too, at most once in KEPT_EVERY a
+# task (``PrmService.task_pictures_kept`` / ``task_pictures_again``: the chat's attach folder, never the window), within
+# the same bounds (LOOK_MAX a round, LOOK_SEC, a live task); found ones join the line as 「任务 T 好了」 has them join it,
+# and a task waiting for the admin prepares again by itself.  WeChat downloads a record's pictures only when someone opens
+# it: RECORD_LOOK_WHY says so.
+KEPT_EVERY = 180
+RECORD_LOOK_WHY = "没到这台电脑上：在这台电脑的微信里打开那份聊天记录、点开这张图，机器人会自己再找它"
 LOOK_POINT = "在这台电脑的微信里把聊天翻到那几张图（露出来就行，不用点开），机器人会自己再找到它们"
 AGAIN_WHY["courier"] = "你刚改了快递"
 AGAIN_WHY["ours"] = "我们刚回了她的图"                           # (a quote of ours on her picture, 2026-12-03)
@@ -700,6 +713,7 @@ class Tasks:
         # be prepared and when its pictures were looked for, LOOK_DUE_GAP; this run's only: a restart looks again)
         self._looked = 0.0
         self._due_looked: dict = {}
+        self._kept_looked: dict = {}                   # {task id: when its record pictures were looked for, KEPT_EVERY}
         if service.store.meta_value(STATE) and not self.on:
             service.store.set_meta_value(STATE, "")     # (switched off: what an earlier run kept goes)
         if service.store.meta_value(PICS_STATE) and not self.on:
@@ -1205,8 +1219,91 @@ class Tasks:
                         found.add(int(x.get("n") or 0))
                 if found:
                     self._found(task, found, now, waiting)
+                # (a record's pictures the boss forwarded privately: RECORD_LOOK_WHY's comment, 2026-12-07)
+                left = self._look_kept(task, now, waiting, left)
         except Exception:
             logger.exception("PRM: 「做事」: looking again for the pictures not on this PC failed; again later")
+
+    def _kept_lookable(self, task: dict, now: float) -> list:
+        """The task's record lines whose pictures not on this PC are kept to be looked for again (a boss's line, given to
+        its preparations, written less than LOOK_SEC ago, ``PrmService.task_pictures_kept`` says how many): ``[(line,
+        count)]``.  Quiet."""
+        kept = getattr(self._service, "task_pictures_kept", None)
+        if not callable(kept):
+            return []
+        out = []
+        for x in task.get("lines") or []:
+            if (x.get("who") != "boss" or not int(x.get("lost") or 0)
+                    or float(x.get("at") or 0) < float(task.get("window_from") or 0)
+                    or now - float(x.get("at") or 0) >= LOOK_SEC):
+                continue
+            try:
+                count = int(kept(task, x) or 0)
+            except Exception:
+                count = 0
+            if count:
+                out.append((x, count))
+        return out
+
+    def _look_kept(self, task: dict, now: float, waiting: bool, left: int) -> int:
+        """A task's record pictures looked for again (``_kept_lookable``), at most once in KEPT_EVERY for it, each line
+        counting its pictures (at least one) against ``left``; the ones found written on their lines (``_found_kept``).
+        Returns what is left of LOOK_MAX."""
+        if left <= 0 or now - self._kept_looked.get(task["id"], -KEPT_EVERY - 1.0) < KEPT_EVERY:
+            return left
+        lines = self._kept_lookable(task, now)
+        if not lines:
+            return left
+        self._kept_looked = {k: v for k, v in self._kept_looked.items() if now - v < KEPT_EVERY}
+        self._kept_looked[task["id"]] = now
+        again = getattr(self._service, "task_pictures_again", None)
+        got: dict = {}
+        for x, count in lines:
+            if left <= 0:
+                break
+            left -= max(1, min(count, LOOK_MAX))
+            try:
+                res = again(task, x, now) if callable(again) else None
+            except Exception:
+                logger.exception("PRM: 「做事」: the record pictures of task %d could not be looked for again", task["id"])
+                res = None
+            if res:
+                got[int(x.get("n") or 0)] = res
+        if got:
+            self._found_kept(task, got, now, waiting)
+        return left
+
+    def _found_kept(self, task: dict, got: dict, now: float, waiting: bool) -> None:
+        """Record pictures found (``got``: {line n: (files, words)}, ``task_pictures_again``'s) written on their lines as
+        「任务 T 好了」 writes them (``_apply_kept``); a task waiting for the admin prepares again by itself, as ``_found``."""
+        store = self._service.store
+        again = False
+        with self._lock:
+            fresh = store.task(task["id"])
+            if fresh is None or fresh["state"] not in LIVE or fresh["state"] == "executing":
+                return
+            lines = fresh["lines"]
+            count = 0
+            for x in lines:
+                one = got.get(int(x.get("n") or 0))
+                if one is not None and int(x.get("lost") or 0):
+                    count += self._apply_kept(x, one)
+            again = waiting and fresh["state"] == "waiting_admin" and count > 0
+            if again:
+                state = self._load()
+                fields = self._again_fields(fresh, fresh.get("fields") or {}, "found", now)
+                self._cancel_prep(state, fresh["id"], now)
+                store.update_task(fresh["id"], now, lines=lines, state="open",
+                                  fields={**fields, "gen": int(fields.get("gen") or 0) + 1})
+                self._set_due(state, fresh["id"], now)
+                self._save()
+            else:
+                store.update_task(fresh["id"], now, lines=lines)
+        if again:
+            store.add_event(task["deal_id"], task["party_id"], "task_line", {"task": task["id"], "found": count},
+                            actor="system", now=now)
+        logger.info("PRM: 「做事」: task %d: %d picture(s) of a 聊天记录 are on this PC now (looked for by themselves)%s",
+                    task["id"], count, "; prepared again" if again else "")
 
     def _next_due(self, now: float) -> Optional[dict]:
         """The task ``_queue_prepare`` would prepare now (none while paused or while a preparation is in flight)."""
@@ -1241,6 +1338,13 @@ class Tasks:
         """The numbers of the task's pictures the bot looks for again by itself while it waits for the admin (LOOK_WHY)."""
         try:
             return {p for x in self._lookable(task, self._clock(), True) for p in x.get("pics") or []}
+        except Exception:
+            return set()
+
+    def _watched_kept(self, task: dict) -> set:
+        """The numbers of the task's record pictures the bot looks for again by itself (RECORD_LOOK_WHY)."""
+        try:
+            return {p for x, _ in self._kept_lookable(task, self._clock()) for p in x.get("pics") or []}
         except Exception:
             return set()
 
@@ -3350,11 +3454,14 @@ class Tasks:
             marked = []                                # (pictures whose candidates have letters: (no, first letter))
             huopan = []                                # (our 货盘 screenshots: the numbers they show, 2026-12-03)
             watched = self._watched(task)              # (not on this PC, looked for again by itself: LOOK_WHY)
+            watched_kept = self._watched_kept(task)    # (a record's, looked for again by itself: RECORD_LOOK_WHY)
             for u in unresolved:
                 top = [t for t in u.get("top") or [] if isinstance(t, dict)][:3]
                 why = " ".join(str(u.get("why") or "").split())[:60]
                 if u.get("lost") and not top and u.get("no") in watched:
                     why = LOOK_WHY
+                elif u.get("lost") and not top and u.get("no") in watched_kept:
+                    why = RECORD_LOOK_WHY
                 letters = [str(t.get("mark") or "") for t in top]
                 shown = [h for h in u.get("huopan") or []
                          if isinstance(h, dict) and re.fullmatch(r"\d{2}", str(h.get("no")))]
@@ -3450,9 +3557,11 @@ class Tasks:
             return ""
         n = task["id"]
         others = max(0, int((task.get("fields") or {}).get("lost") or 0) - kept)
+        # (2026-12-07: the bot looks for them again by itself once they are here, RECORD_LOOK_WHY's comment)
         return _lines(f"{self._trial()}任务 {n} {self._name(task, party)}要寄样：老板私聊转来的聊天记录里 {kept} 张图"
                       "没到这台电脑上，认不了款", [self._asked_point(task), f"另外 {others} 张图也没到电脑上" if others else ""],
-                      [f"在这台电脑的微信里打开老板私聊里的那份聊天记录（点开那几张图），再回「任务 {n} 好了」：我再认一次",
+                      ["在这台电脑的微信里打开老板私聊里的那份聊天记录、点开那几张图：机器人几分钟内会自己再找到它们、重新认一次"
+                       f"（等不及就回「任务 {n} 好了」）",
                        f"回「任务 {n} 不办」：这件事不办了"])
 
     # ── what the prepared drafts did (the sweep) ──────────────────────────
@@ -4088,13 +4197,21 @@ class Tasks:
                                  task["id"])
                 continue
             if got:
-                files, text = got
-                had = len(x.get("files") or [])
-                x["files"] = [*(x.get("files") or []), *(list(f) for f in files)][:TASK_FILES]
-                x["text"] = str(text)[:LINE_CHARS]
-                # (the pictures found are some of the ones that were not here: counted as data, never read off the words;
-                # the line keeps its numbers, the files found taking the numbers of the ones not here, in order)
-                x["lost"] = max(0, int(x.get("lost") or 0) - (len(x["files"]) - had))
+                self._apply_kept(x, got)
+
+    @staticmethod
+    def _apply_kept(x: dict, got: tuple) -> int:
+        """A record line's pictures found again (``task_pictures_again``'s ``(files, words)``) joined to it (in place):
+        its files, its words without the notes of those pictures, its lost ones counted again; how many joined."""
+        files, text = got
+        had = len(x.get("files") or [])
+        x["files"] = [*(x.get("files") or []), *(list(f) for f in files)][:TASK_FILES]
+        x["text"] = str(text)[:LINE_CHARS]
+        # (the pictures found are some of the ones that were not here: counted as data, never read off the words;
+        # the line keeps its numbers, the files found taking the numbers of the ones not here, in order)
+        joined = len(x["files"]) - had
+        x["lost"] = max(0, int(x.get("lost") or 0) - joined)
+        return joined
 
     # ── the admin's chat ──────────────────────────────────────────────────
 

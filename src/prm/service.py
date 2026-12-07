@@ -4010,6 +4010,11 @@ class PrmService:
         words)`` or None."""
         return self.boss_dm.pictures_again(task, line, now)
 
+    def task_pictures_kept(self, task: dict, line: dict) -> int:
+        """「做事」 looking again by itself (Tasks ``_kept_lookable``, 2026-12-07): how many pictures of this record line
+        not on this PC BossDm keeps where to look for (``kept_places``); 0 for any other line.  Quiet."""
+        return self.boss_dm.kept_places(int(task["deal_id"]), float(line.get("at") or 0))
+
     def _boss_dm_result(self, job: dict, meta: dict, deal: dict, now: float) -> bool:
         """``on_result`` for the job of a boss's ask (``meta.boss_dm``): its draft becomes a packet of its own
         (``_boss_dm_packet``); one that gave none says so on her deal (never with lines of hers for her next job: none

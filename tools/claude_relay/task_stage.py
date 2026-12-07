@@ -1356,6 +1356,80 @@ def reserved_shot(words, kept: list, others: list) -> str:
     return best["line"] if best_score >= rival + RESERVED_MARGIN else ""
 
 
+# 2026-12-07 (the owner: on the PC about half of the pictures came out right, Claude on the Mac nearly all of them).
+# Measured over the PC's 16 tasks: every style the stage decided was right; what it missed was pictures not on the PC and
+# screenshots of our own item pages whose style was not among the index's candidates, though the item's title was printed
+# on them (Claude reads that title).  The title of one of our listings read off a picture names its style
+# (``title_shot``): checked on five real 淘宝 screenshots read by OCR, the title's pairs found 0.89–0.96 of them, the
+# next style's at most 0.48.  Held for 「对过图」 as any hat the index is not sure of; the index sure of another style is
+# no certainty (both for a person); a style her shop does not sell is said.
+TITLE_HOW = "截图上的商品标题"          # an item's ``how`` when the title printed on a screenshot named its style
+TITLE_SCORE = 0.75                    # the share of a title's character pairs (the brand aside) found in the words
+TITLE_MARGIN = 0.3                    # ... and this much more than any other style's best title
+TITLE_MIN_GRAMS = 8                   # a title of fewer pairs never names a style
+TITLE_INDEX_OFF = "截图上的商品标题是 {style}「{name}」，图库却认成 {index}"
+TITLE_NOT_SOLD = "截图上的商品标题是 {style}「{name}」，可她那个平台的店里没在卖这一款"
+TITLE_TWO = "截图上有两款的标题（{styles}），认不准是哪一款"
+_TITLES: dict = {}                    # {"key": (entries.json, mtime, size), "rows": [(style, title)]}
+
+
+def read_titles(hat_index) -> list:
+    """The hat index's listing titles of one style each (entries.json's ``shop`` rows: 抖店, 小红书 and 淘宝): ``[(style,
+    title)]``, the style by the listing's codes (``style_of``); read again when the file changes; [] without one."""
+    try:
+        path = Path(str(hat_index)) / "entries.json"
+        st = path.stat()
+        key = (str(path), st.st_mtime, st.st_size)
+        if _TITLES.get("key") == key:
+            return _TITLES["rows"]
+        rows = []
+        for r in json.loads(path.read_text(encoding="utf-8")):
+            if not isinstance(r, dict) or r.get("kind") != "shop" or not r.get("title"):
+                continue
+            styles = {style_of(c) for c in r.get("codes") or [] if isinstance(c, str)}
+            styles.discard("")
+            if len(styles) == 1:
+                rows.append((styles.pop(), " ".join(str(r["title"]).split())))
+        _TITLES.update(key=key, rows=rows)
+        return rows
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def title_shot(words, cat: "Catalog") -> dict:
+    """The title of one of our listings read off a picture (``words``: the bot's 「图里的字」): ``{"style", "name",
+    "score"}`` when exactly one style's title has TITLE_SCORE of its character pairs in the words and TITLE_MARGIN more
+    than any other style's; ``{"two": [styles]}`` when two styles' titles both reach TITLE_SCORE (a screenshot of a list:
+    no style); ``{}`` else (no words, no title of ours, a near tie)."""
+    if not str(words or "").strip():
+        return {}
+    have = _grams(words)
+    scores = []
+    for style, titles in cat.title_rows().items():
+        best = max(((len(g & have) / len(g), t) for g, t in titles if len(g) >= TITLE_MIN_GRAMS),
+                   default=(0.0, ""))
+        if best[0] > 0:
+            scores.append((best[0], style, best[1]))
+    scores.sort(key=lambda s: -s[0])
+    over = [s for s in scores if s[0] >= TITLE_SCORE]
+    if len(over) >= 2:
+        return {"two": [s[1] for s in over[:3]]}
+    if not over:
+        return {}
+    second = scores[1][0] if len(scores) > 1 else 0.0
+    if over[0][0] - second < TITLE_MARGIN:
+        return {}
+    score, style, title = over[0]
+    return {"style": style, "name": _title_name(title), "score": round(score, 2)}
+
+
+def _title_name(title: str) -> str:
+    """A listing title said short: its first part without the brand (「ACE7CN 日本小众慵懒翻檐信封帽 灯芯绒…」 ->
+    「日本小众慵懒翻檐信封帽」), at most 16 characters."""
+    parts = [p for p in re.sub(r"ace7cn", " ", unicodedata.normalize("NFKC", str(title or "")), flags=re.I).split() if p]
+    return (parts[0] if parts else str(title or ""))[:16]
+
+
 def huopan_pictures(workspace, cat: "Catalog") -> set:
     """The sha256 of the kb's 货盘 / 上新 pictures on this PC (review 2026-12-03): the files under the workspace's
     ``assets/`` the kb names (``Catalog.huopan_files``) and every picture in ``assets/货盘/``; set() when none."""
@@ -1526,9 +1600,14 @@ class Catalog:
     index's skus.json when there is one, else the 小红书 SKU names, else the SKU name's first word); the 货盘 numbers of
     the kb tables 「货盘（11-16 版）的序号」 / 「上新图（11-16 版）的序号」."""
 
-    def __init__(self, catalog: Optional[dict], skus: Optional[dict] = None, kb_texts: tuple = ()):
+    def __init__(self, catalog: Optional[dict], skus: Optional[dict] = None, kb_texts: tuple = (),
+                 titles: Optional[list] = None):
         self.by_code: dict = {}
         self.items: dict = {}
+        # (2026-12-07: listing titles of one style each the hat index keeps, ``read_titles``: its 淘宝 listings too, which
+        # the catalogue has not; ``title_rows`` reads them with the catalogue's own)
+        self.index_titles: list = [(str(s), str(t)) for s, t in titles or () if s and t]
+        self._title_rows: Optional[dict] = None
         parts = (catalog or {}).get("platforms") if isinstance(catalog, dict) else None
         for shop in ("xhs", "dy"):
             part = parts.get(shop) if isinstance(parts, dict) else None
@@ -1586,6 +1665,26 @@ class Catalog:
 
     def sells(self, style: str, shop: Optional[str] = None) -> bool:
         return bool(self.style_codes(style, shop))
+
+    def title_rows(self) -> dict:
+        """{style: [(the title's character pairs, the title)]}: every listing title that names ONE style (a listing that
+        sells two styles names neither), the catalogue's (its SKUs' codes) and the hat index's (``index_titles``), each
+        title once a style; read once."""
+        if self._title_rows is None:
+            rows: dict = {}
+            pairs = []
+            for it in self.items.values():
+                styles = {style_of(s.get("code")) for s in it.get("skus") or [] if isinstance(s, dict)}
+                styles.discard("")
+                if len(styles) == 1:
+                    pairs.append((styles.pop(), str(it.get("title") or "")))
+            for style, title in [*pairs, *self.index_titles]:
+                title = " ".join(title.split())
+                if not title or any(t == title for _, t in rows.get(style, [])):
+                    continue
+                rows.setdefault(style, []).append((_grams(title), title))
+            self._title_rows = rows
+        return self._title_rows
 
     def style_codes(self, style: str, shop: Optional[str] = None) -> list:
         out = {c for c, rows in self.by_code.items()
@@ -2706,6 +2805,41 @@ def prepare(meta: dict, *, asker: Optional[dict], find: Callable, photos: list, 
                     no=no_, name=cat.huopan_names.get(no_, "")[:12], read=_yuan(read), price=_yuan(price)))
                 if off_style and not style_reserved(off_style):
                     word_style = off_style
+            # (2026-12-07: the title of one of our listings printed on it names its style, ``title_shot``; held for
+            # 「对过图」 as any hat the index is not sure of)
+            titled = {} if printed["no"] else title_shot(entry.get("words"), cat)
+            if titled.get("two"):
+                notes.append(f"第 {hat_no} 张图：" + TITLE_TWO.format(styles="、".join(titled["two"])))
+            elif titled.get("style"):
+                t_style, t_name = titled["style"], titled["name"]
+                kept_line = style_reserved(t_style)
+                if kept_line:                        # (a 独享款's page: said, nothing in its place)
+                    aside(hat_no, RESERVED_SHOT.format(line=kept_line))
+                    reserved_seen.append(kept_line)
+                    continue
+                index_hats = entry.get("hats") or []
+                index_style = family_style(index_hats[0].get("family")) if index_hats else ""
+                index_sure = bool(index_style) and not entry.get("error") and sure(entry)
+                if index_sure and index_style != t_style:
+                    # (the index sure of another style: no certainty then, both for a person, the title's first)
+                    why = TITLE_INDEX_OFF.format(style=t_style, name=t_name, index=index_style)
+                    notes.append(f"第 {hat_no} 张图：{why}")
+                    top = [{"style": t_style, "name": t_name}]
+                    if not style_reserved(index_style):
+                        top.append({"style": index_style, "name": str(index_hats[0].get("name") or "")[:20]})
+                    unresolved.append({"no": hat_no, "picture": picture, "top": top, "why": why})
+                    continue
+                if not index_sure and not cat.sells(t_style, shop or None):
+                    why = TITLE_NOT_SOLD.format(style=t_style, name=t_name)
+                    notes.append(f"第 {hat_no} 张图：{why}")
+                    unresolved.append({"no": hat_no, "picture": picture, "top": [{"style": t_style, "name": t_name}],
+                                       "why": why})
+                    continue
+                if not index_sure:                   # (the index sure of that very style: as ever, below)
+                    hat = next((h for h in index_hats if family_style(h.get("family")) == t_style), None)
+                    put(hat_no, entry, picture, hat or {"family": t_style}, TITLE_HOW, True, "",
+                        shop_page(entry.get("words")))
+                    continue
         if entry.get("error"):
             # (the index did not match it, or the bot left it out of the job: asked about, never left out; 2026-11-28)
             unresolved.append({"no": hat_no, "picture": picture, "top": [],
@@ -3123,7 +3257,7 @@ def given_of(value) -> dict:
 # change.  The words are the task notices' (the bot's src/prm/tasks.py HOW_WORDS / COLOUR_WORDS: a test keeps them alike)
 HOW_WORDS = {"对图有把握": "对图有把握", "模型比图两次一致": "模型比图", "你给的编码": "你给的编码", "你加的": "你加的",
              "货盘序号或款名": "她说的款", "款名对标题（模型两次一致）": "她说的款名", TEXT_HOW: TEXT_GUESS, PICK_HOW: PICK_HOW,
-             HUOPAN_HOW: HUOPAN_HOW, HUOPAN_NAME_HOW: HUOPAN_NAME_HOW}
+             HUOPAN_HOW: HUOPAN_HOW, HUOPAN_NAME_HOW: HUOPAN_NAME_HOW, TITLE_HOW: TITLE_HOW}
 COLOUR_WORDS = {"named": "她点名的颜色", "all": "她要齐色", "grid": "拼图上的颜色", "index": "颜色照图", CHIP: "截图上选的颜色"}
 PHOTO_FROM = "photo_from"            # (the draft's key; worker.PHOTO_FROM, the bot's draft_context.PHOTO_FROM)
 STAGE_HOW_CHARS = 40                 # how a hat was decided, as the gate says it, at most

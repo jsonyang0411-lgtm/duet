@@ -424,8 +424,8 @@ def test_the_task_stage_hears_his_record_and_his_words_with_the_records_pictures
     [notice] = [t for t in told_admin(b) if "没到这台电脑上" in t]
     assert notice.splitlines()[0] == (f"（试运行）任务 {task['id']} 商务小王要寄样：老板私聊转来的聊天记录里 2 张图没到这台电脑上，"
                                       "认不了款")
-    assert (f"在这台电脑的微信里打开老板私聊里的那份聊天记录（点开那几张图），再回「任务 {task['id']} 好了」：我再认一次"
-            in notice.splitlines())
+    assert ("在这台电脑的微信里打开老板私聊里的那份聊天记录、点开那几张图：机器人几分钟内会自己再找到它们、重新认一次"
+            f"（等不及就回「任务 {task['id']} 好了」）" in notice.splitlines())
     # the admin opened it on this PC: the pictures are here; 「任务 T 好了」 after a restart
     for place in ("5", "6"):
         b.backend.absent.discard((BOSS_ID, rec["id"], place))
@@ -439,6 +439,116 @@ def test_the_task_stage_hears_his_record_and_his_words_with_the_records_pictures
     again = take(b, ts.PREPARE_OP)
     assert again["meta"]["lost"] == 0 and len(b.relay.store.files(again["id"])) == 3
     assert b.prm.boss_dm.status()["asks"] and "pictures" not in b.prm.boss_dm._load()
+
+
+def opened_record(b, tmp_path):
+    """The record's task waiting for the admin over its two pictures not on this PC (as the test above, ``on``)."""
+    b.clock.now += 0
+    first_look(b)
+    rec = forwards(b, tmp_path)
+    boss_makes(b, members=(ME, BOSS_ID, AGENT))
+    party = agent(b)
+    b.clock.now += 60
+    asks(b)
+    job_of_ask(b)
+    tick(b)
+    spot = take(b, ts.SPOT_OP)
+    b.finish(spot["id"], text=json.dumps({**SPOT, "tasks": SPOT_ORDER}, ensure_ascii=False))
+    [task] = b.prm.store.tasks()
+    tick(b)
+    prep = take(b, ts.PREPARE_OP)
+    b.finish(prep["id"], text=json.dumps(prepared(prep, gaps=["picture_lost"], items=[], lost=2, account=None),
+                                         ensure_ascii=False))
+    assert b.prm.store.task(task["id"])["state"] == "waiting_admin"
+    return rec, party, b.prm.store.task(task["id"])
+
+
+def test_a_records_pictures_opened_on_this_pc_are_found_by_themselves_and_the_task_prepares_again(clock, tmp_path,
+                                                                                                 made):
+    """2026-12-07 (the real case: the admin opened the record on the PC, its pictures came, the task waited on for
+    「任务 T 好了」 that nobody sent): the bot looks for them again by itself, at most once in KEPT_EVERY; found, they join
+    the record's line and the task prepares again, one notice from that preparation as ever; never before they are here."""
+    b = setup(clock, tmp_path, prm_boss_premise="on", prm_tasks="on", prm_draft_context="on")
+    made(b)
+    rec, party, task = opened_record(b, tmp_path)
+    assert b.prm.tasks._watched_kept(task)                                # (the notice's lines say so)
+    # (looked for right before its preparation already: the task due, as ever for a picture not here)
+    assert task["id"] in b.prm.tasks._kept_looked
+    asked = []
+    real = b.prm.task_pictures_again
+    b.prm.task_pictures_again = lambda t, x, now: asked.append(now) or real(t, x, now)
+    # not looked for again within KEPT_EVERY; then looked for, nothing found, nothing prepared
+    tick(b, ts.LOOK_EVERY + 1)
+    assert asked == []
+    tick(b, ts.KEPT_EVERY)
+    assert len(asked) == 1 and b.prm.store.task(task["id"])["state"] == "waiting_admin"
+    tick(b, ts.LOOK_EVERY + 1)
+    assert len(asked) == 1
+    # the admin opened the record on this PC: the pictures are here; no 「任务 T 好了」
+    for place in ("5", "6"):
+        b.backend.absent.discard((BOSS_ID, rec["id"], place))
+        b.backend.files[(BOSS_ID, rec["id"], place)] = picture(tmp_path / "rec", f"late-{place}.png", PAGE_SIZE,
+                                                              (int(place) * 30, 1, 1))
+    tick(b, ts.KEPT_EVERY + 1)
+    assert len(asked) == 2
+    line = next(x for x in b.prm.store.task(task["id"])["lines"] if x["text"].startswith("[聊天记录]"))
+    assert len(line["files"]) == 3 and line["lost"] == 0 and "读不了）" not in line["text"]
+    assert b.prm.store.task(task["id"])["state"] in ("open", "preparing")
+    tick(b)
+    again = take(b, ts.PREPARE_OP)
+    assert again["meta"]["lost"] == 0 and len(b.relay.store.files(again["id"])) == 3
+    assert "pictures" not in b.prm.boss_dm._load() and not b.prm.tasks._watched_kept(b.prm.store.task(task["id"]))
+    # nothing left to look for: not asked again
+    tick(b, ts.KEPT_EVERY + 1)
+    assert len(asked) == 2
+
+
+def test_a_notice_listing_each_picture_says_the_records_ones_are_found_by_themselves(clock, tmp_path, made):
+    """The 「认不准」 notice (gap pictures) lists each picture: a record's one not on this PC says to open that record on
+    this PC and that the bot finds it by itself (RECORD_LOOK_WHY), not the worker's 「…再回「任务 T 好了」」."""
+    b = setup(clock, tmp_path, prm_boss_premise="on", prm_tasks="on", prm_draft_context="on")
+    made(b)
+    first_look(b)
+    forwards(b, tmp_path)
+    boss_makes(b, members=(ME, BOSS_ID, AGENT))
+    agent(b)
+    b.clock.now += 60
+    asks(b)
+    job_of_ask(b)
+    tick(b)
+    spot = take(b, ts.SPOT_OP)
+    b.finish(spot["id"], text=json.dumps({**SPOT, "tasks": SPOT_ORDER}, ensure_ascii=False))
+    [task] = b.prm.store.tasks()
+    line = next(x for x in task["lines"] if x["text"].startswith("[聊天记录]"))
+    lost_nos = line["pics"][len(line["files"]):]
+    assert len(lost_nos) == 2
+    tick(b)
+    prep = take(b, ts.PREPARE_OP)
+    why = "没到这台电脑上：在电脑微信里点开它（聊天记录里的要点开那份记录），再回「任务 1 好了」"
+    b.finish(prep["id"], text=json.dumps(prepared(prep, gaps=["pictures"], items=[], account=None, lost=2, unresolved=[
+        {"no": n, "picture": "", "top": [], "why": why, "lost": True} for n in lost_nos]), ensure_ascii=False))
+    [notice] = [t for t in told_admin(b) if "认不准" in t or "没到这台电脑上" in t][-1:]
+    for n in lost_nos:
+        assert f"第 {n} 顶：她的第 {n} 张图，{ts.RECORD_LOOK_WHY}" in notice, notice
+    assert "再回「任务 1 好了」" not in notice.replace(f"回「任务 {task['id']} 好了」：", "")
+
+
+def test_a_record_line_with_nothing_kept_and_a_task_over_are_never_looked_for(clock, tmp_path, made):
+    b = setup(clock, tmp_path, prm_boss_premise="on", prm_tasks="on", prm_draft_context="on")
+    made(b)
+    rec, party, task = opened_record(b, tmp_path)
+    asked = []
+    real = b.prm.task_pictures_again
+    b.prm.task_pictures_again = lambda t, x, now: asked.append(now) or real(t, x, now)
+    assert b.prm.tasks.admin_command(f"任务 {task['id']} 不办", None)()
+    for place in ("5", "6"):
+        b.backend.absent.discard((BOSS_ID, rec["id"], place))
+        b.backend.files[(BOSS_ID, rec["id"], place)] = picture(tmp_path / "rec", f"late-{place}.png", PAGE_SIZE,
+                                                              (int(place) * 30, 1, 1))
+    tick(b, ts.KEPT_EVERY + 1)
+    assert asked == []
+    # BossDm keeping nothing for a line: it is not a record line to look for
+    assert b.prm.boss_dm.kept_places(int(task["deal_id"]), 12345.0) == 0
 
 
 def test_her_own_pictures_lost_keep_the_notice_of_before(clock, tmp_path, made):

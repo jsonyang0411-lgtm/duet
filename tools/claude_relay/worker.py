@@ -5931,7 +5931,8 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     cfg = platforms.config(settings)
     catalog = platforms.load_catalog(workspace)
     opts = draft_context.options(settings) if draft_context is not None else {}
-    cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace))
+    cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace),
+                             titles=task_stage.read_titles(opts.get("hat_index")))     # (a title read off it, 12-07)
     files = [f for f in job.get("files") or [] if isinstance(f, dict)]
     rels = [f"inbox/job-{job_id}/{n}" for n in local_names(files)]
     table = meta.get("pictures") if isinstance(meta.get("pictures"), list) else None

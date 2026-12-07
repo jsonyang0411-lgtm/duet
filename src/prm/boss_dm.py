@@ -809,6 +809,18 @@ class BossDm:
                                          "seen": float(self._clock())}][-PICTURES_KEPT:]
             self._save()
 
+    def kept_places(self, deal_id: int, at: float) -> int:
+        """How many pictures of the record line of this deal written at ``at`` this PC still lacks and ``pictures_again``
+        would look for (``lost_pictures``' places); 0 when off, or none.  Quiet, never raises."""
+        if not self.on:
+            return 0
+        try:
+            with self._lock:
+                return sum(len(p.get("places") or []) for p in self._load().get("pictures") or []
+                           if p.get("deal") == int(deal_id) and float(p.get("at") or 0) == float(at))
+        except Exception:
+            return 0
+
     def pictures_again(self, task: dict, line: dict, now: float) -> Optional[tuple]:
         """「任务 T 好了」 (Tasks ``_recollect_kept`` through PrmService ``task_pictures_again``): the pictures of a record
         line of the task (``lost_pictures``: the same deal, the line's time) looked for again in the boss's chat
