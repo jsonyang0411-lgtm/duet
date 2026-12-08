@@ -115,6 +115,7 @@ from typing import Callable, Optional
 from ..edge import text as edge_text
 from ..relay.attachments import attachment_kind
 from . import card_use
+from . import picture_ledger as ledger_steps
 from .store import APPROVED, DROPPED, EXECUTING, FAILED, PENDING, SENDING, SENT, SUPERSEDED
 from .task_words import WORDS_OP, TaskWords
 from .task_words import HELP_LINE as WORDS_HELP
@@ -1263,7 +1264,8 @@ class Tasks:
                 break
             left -= max(1, min(count, LOOK_MAX))
             try:
-                res = again(task, x, now) if callable(again) else None
+                with ledger_steps.during(ledger_steps.KEPT_LOOK):     # (图片台账: its looks, 2026-12-08)
+                    res = again(task, x, now) if callable(again) else None
             except Exception:
                 logger.exception("PRM: 「做事」: the record pictures of task %d could not be looked for again", task["id"])
                 res = None
@@ -1350,15 +1352,21 @@ class Tasks:
 
     def _here(self, msg: dict) -> bool:
         """Is the full picture this kept message names on this PC now (media ``find_named_image_path``: by its name
-        only, never its thumbnail, never another picture by its time; quietly)?"""
+        only, never its thumbnail, never another picture by its time; quietly)?  图片台账 (2026-12-08): the look written
+        (TASK_LOOK)."""
         from ..relay.attachments import picture_lookup
         from ..wechat import media
         try:
             with media.quietly():
-                return bool(media.find_named_image_path(picture_lookup(getattr(self._service, "_config", None)), msg))
+                path = media.find_named_image_path(picture_lookup(getattr(self._service, "_config", None)), msg)
         except Exception:
             logger.warning("PRM: 「做事」: a picture could not be looked for by its name", exc_info=True)
             return False
+        ledger = getattr(self._service, "picture_ledger", None)
+        if ledger is not None:
+            ledger.note(str(msg.get("chat_id") or ""), str(msg.get("message_id") or ""), step=ledger_steps.TASK_LOOK,
+                        path=path or "", written=msg.get("timestamp"))
+        return bool(path)
 
     def _found(self, task: dict, found: set, now: float, waiting: bool) -> None:
         """The pictures of these lines (``found``) are on this PC now: fetched as 「任务 T 好了」 fetches them (outside
@@ -1366,7 +1374,8 @@ class Tasks:
         stay).  A task waiting for the admin (``waiting``) then prepares again by itself (``_wake_accounts``' way: its
         preparation's result is the one notice, said only when it changed); one due to be prepared is just given them."""
         store = self._service.store
-        fetched = self._fetch_again(task, now, only=found)
+        with ledger_steps.during(ledger_steps.TASK_LOOK):
+            fetched = self._fetch_again(task, now, only=found)
         if not fetched:
             return
         again = False
@@ -1454,7 +1463,8 @@ class Tasks:
                 return
             n = int(first.get("n") or 0)
             self._opened.add((task_id, n))             # (a real try: the opening allowed, or tried enough already)
-            fetched = self._fetch_again(task, now, window=True, only={n})
+            with ledger_steps.during(ledger_steps.LOOK):              # (图片台账: its look before the opening)
+                fetched = self._fetch_again(task, now, window=True, only={n})
             with self._lock:
                 task = svc.store.task(task_id)
                 if task is not None and task["state"] in LIVE and fetched:
@@ -3852,7 +3862,8 @@ class Tasks:
             return f"任务 {task_id} 的寄样单 #{task.get('packet_id')} 已经在建了，这一单不再改：{self._change_note(task)}"
         # (「好了」: the pictures fetched again and their words read before ``_lock``, review 2026-12-03)
         # (2026-12-04: one still not here is opened in the window as a draft's is, PRM_OPEN_PICTURES on)
-        fetched = self._fetch_again(task, now, window=True) if verb == "word" else {}
+        with ledger_steps.during(ledger_steps.ADMIN_DONE):        # (图片台账: the looks of 「好了」, 2026-12-08)
+            fetched = self._fetch_again(task, now, window=True) if verb == "word" else {}
         if verb in HAT_VERBS and len(args) - (verb == "code") > CODES_MAX:
             return f"任务 {task_id}：一次最多给 {CODES_MAX} 个编码，分几次发"
         with self._lock:                               # (a preparation's answer writes ``fields`` too: one at a time)
@@ -3863,7 +3874,8 @@ class Tasks:
             answered = dict(fields.get("answered") or {})
             reply, again = "", True
             if verb == "word":                         # 「好了」
-                self._recollect(task, now, fetched)
+                with ledger_steps.during(ledger_steps.ADMIN_DONE):
+                    self._recollect(task, now, fetched)
                 reply = f"好的，任务 {task_id} 我再认一次图"
             elif verb == "pick":
                 n = int(args[0])

@@ -38,6 +38,7 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
+from . import picture_ledger as pl
 from . import picture_text
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,9 @@ TRIES_KEPT_SEC = 7 * 86400
 # opening (review 2026-12-03 #8: they are given back)
 NOT_TOUCHED = ("no_chores", "no_name", "not_found", "invalid", "stopped", "no_window", "unsupported", "no_ocr",
                "no_windows")
+# The ledger's reason codes of the refusals above (src/prm/picture_ledger.py, 2026-12-08)
+REFUSALS = {TRIED_ENOUGH: "tried_enough", GAP_WHY: "gap", HOUR_WHY: "hour"}
+RECORD_CAME_SEC = 300           # a record's picture found this soon after an opening brought one of it: by that opening
 
 
 def switch_on(config) -> bool:
@@ -77,7 +81,7 @@ class PictureOpening:
     def __init__(self, config, backend: Callable[[], object], may: Callable[[str], bool], *,
                  monotonic: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                  blocked: Callable[[], bool] = lambda: False, store=None, clock: Callable[[], float] = time.time,
-                 blocked_why: Optional[Callable[[], str]] = None):
+                 blocked_why: Optional[Callable[[], str]] = None, ledger=None):
         self.on = switch_on(config)
         self._backend = backend
         self._may = may
@@ -92,6 +96,10 @@ class PictureOpening:
         self._tries: dict = self._load_tries() if self.on else {}
         self._opened: deque = deque()
         self._outcomes: dict = {}                    # (key -> "opened" once the window was opened for it: 2026-12-04)
+        # 图片台账 (src/prm/picture_ledger.py, 2026-12-08): told of every opening and of every one not made (``_note``),
+        # and of a record's looks through ``wrap_record``; None (a PictureOpening of its own, a test's): nothing told
+        self.ledger = ledger
+        self._record_came: dict = {}                 # ((chat, record) -> when an opening brought a picture of it)
 
     # ── the tries, kept in prm_meta ───────────────────────────────────────────────────────────────────────────
 
@@ -159,6 +167,23 @@ class PictureOpening:
                 self._opened.pop()
             self._save_tries()
 
+    # ── 图片台账 (src/prm/picture_ledger.py) ─────────────────────────────────────────────────────────────────────
+
+    def _note(self, key: tuple, step: str, out: str, why: str = "") -> None:
+        """The ledger told of an opening of ``key`` (or of one not made): a picture's on its row, a record's on each of
+        its pictures not found yet.  Nothing when there is no ledger; never raises."""
+        ledger = self.ledger
+        if ledger is None or not getattr(ledger, "on", False):
+            return
+        try:
+            kind, chat, message_id = key
+            if kind == "record":
+                ledger.record_step(chat, message_id, step=step, out=out, why=why)
+            else:
+                ledger.note(chat, message_id, step=step, out=out, why=why)
+        except Exception:
+            logger.debug("PRM: 窗口里点开图: the ledger could not be told", exc_info=True)
+
     def _gate(self, chat: str, what: str) -> Optional[Callable]:
         """The backend's method ``what`` when the window may be opened for this chat at all, else None."""
         if not self.on or not chat:
@@ -196,8 +221,10 @@ class PictureOpening:
                 if key not in self._deferred and len(self._deferred) < DEFERRED_MAX:
                     self._deferred[key] = present
             logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is opened later (%s)", key[1][:8], where)
+            self._note(key, pl.NOT_OPENED, pl.SKIPPED, pl.DEFERRED)
         else:
             logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", key[1][:8], where)
+            self._note(key, pl.NOT_OPENED, pl.SKIPPED, pl.BLOCKED)
         return True
 
     def run_deferred(self) -> int:
@@ -228,6 +255,7 @@ class PictureOpening:
         why = self._allowed(key)
         if why:
             logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is not opened (%s)", chat[:8], why)
+            self._note(key, pl.NOT_OPENED, pl.SKIPPED, REFUSALS.get(why, why))
             return False
         return self._run(method, key, present, "a 聊天记录")
 
@@ -270,11 +298,13 @@ class PictureOpening:
         why = self._why_not(key)
         if why:
             logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", chat[:8], why)
+            self._note(key, pl.NOT_OPENED, pl.SKIPPED, REFUSALS.get(why, why))
             return False
         looks = 1 if getattr(present, "waited", False) is True else int(FIRST_WAIT_SEC / FIRST_WAIT_EVERY) + 1
         for look in range(looks):
             try:
                 if present():
+                    self._note(key, pl.OPEN_PICTURE, pl.FOUND, pl.WAITED)      # (it came meanwhile: nothing touched)
                     return True
             except Exception:
                 return False
@@ -283,37 +313,68 @@ class PictureOpening:
         why = self._allowed(key)
         if why:
             logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", chat[:8], why)
+            self._note(key, pl.NOT_OPENED, pl.SKIPPED, REFUSALS.get(why, why))
             return False
         return self._run(method, key, present, "a picture")
 
     def _run(self, method: Callable, key: tuple, present: Callable[[], bool], what: str) -> bool:
-        _, chat, message_id = key
+        kind, chat, message_id = key
+        step = pl.OPEN_RECORD if kind == "record" else pl.OPEN_PICTURE
         try:
             out = method(chat, message_id, present) or {}
         except Exception:
             logger.exception("PRM: 窗口里点开图: %s of %s… could not be opened", what, chat[:8])
+            self._note(key, step, pl.MISSING, pl.ERROR)
             return False
         if out.get("reason") in NOT_TOUCHED:
             self._give_back(key)
             logger.info("PRM: 窗口里点开图: %s of %s… not opened (%s): no try counted", what, chat[:8],
                         out.get("reason"))
+            self._note(key, pl.NOT_OPENED, pl.SKIPPED, str(out.get("reason")))
             return False
         self._outcome(key, "opened")
         ok = bool(out.get("ok"))
         logger.info("PRM: 窗口里点开图: %s of %s… opened in the window: %s (%s)", what, chat[:8],     # (one line a
                     "its file came" if ok else "no file", out.get("reason") or "?")                      # wait)
+        if ok and kind == "record":
+            with self._lock:
+                self._record_came[(chat, message_id)] = self._monotonic()
+                while len(self._record_came) > KEYS_KEPT:
+                    self._record_came.pop(next(iter(self._record_came)))
+        # (a record's opening is written on each of its pictures still missing as made: whether each came is the look's
+        # after it; a picture's says whether its file came)
+        self._note(key, step, pl.OPENED if kind == "record" else pl.FOUND if ok else pl.MISSING,
+                   str(out.get("reason") or ""))
         return ok
 
-    def wrap_record(self, look: Callable) -> Callable:
+    def _came(self, chat: str, message_id: str) -> bool:
+        """Did an opening of this record bring a picture of it within RECORD_CAME_SEC (the ledger's step of a picture of
+        it found by a look right after: the opening's)?"""
+        with self._lock:
+            at = self._record_came.get((str(chat), str(message_id)))
+        return at is not None and self._monotonic() - at < RECORD_CAME_SEC
+
+    def wrap_record(self, look: Callable, need: str = "", written=None) -> Callable:
         """The backend's ``record_picture`` as PRM calls it, ``(path, diag) = look(chat, message_id, place)``: off (or a
         chat it may not open: ``may``), ``look`` itself; on, a look that finds the picture absent (``absence`` True)
-        opens the record (``record``) and looks once more."""
-        if not self.on or not callable(look):
+        opens the record (``record``) and looks once more.  图片台账 (``ledger`` on, 2026-12-08): every look's answer is
+        written too (``need``: what needed it; ``written``: the record message's time), the look after an opening (and a
+        first look right after one brought a picture of the record) as OPEN_RECORD: what the look returns never
+        changes; off and no ledger, ``look`` itself as before."""
+        ledger = self.ledger if self.ledger is not None and getattr(self.ledger, "on", False) else None
+        if not callable(look) or (not self.on and ledger is None):
             return look
+
+        def told(chat_id, message_id, place, path, diag, step=None) -> None:
+            if ledger is not None:
+                ledger.looked(str(chat_id), str(message_id), str(place), path, diag, step=step, need=need,
+                              written=written)
 
         def opened(chat_id: str, message_id: str, place: str):
             path, diag = look(chat_id, message_id, place)
-            if path or picture_text.absence(path, diag) is not True:
+            told(chat_id, message_id, place, path, diag,
+                 step=pl.OPEN_RECORD if path and self.on and self._came(chat_id, message_id) else None)
+            if not self.on or path or picture_text.absence(path, diag) is not True:
                 return path, diag
 
             def present() -> bool:
@@ -323,7 +384,9 @@ class PictureOpening:
                     return False
 
             if self.record(str(chat_id), str(message_id), present):
-                return look(chat_id, message_id, place)
+                again, more = look(chat_id, message_id, place)
+                told(chat_id, message_id, place, again, more, step=pl.OPEN_RECORD)
+                return again, more
             return path, diag
 
         return opened

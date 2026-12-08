@@ -81,7 +81,7 @@ import unicodedata
 from typing import Callable, Optional
 
 from ..relay.service import MAX_AGE_SEC
-from . import picture_text, premise, record_files
+from . import picture_ledger, picture_text, premise, record_files
 
 logger = logging.getLogger(__name__)
 
@@ -842,14 +842,18 @@ class BossDm:
             if not refs:
                 return None
             found, words = [], str(line.get("text") or "")
+            ledger = getattr(svc, "picture_ledger", None)
             for ref in refs:
                 for place in ref["places"]:
                     try:
-                        path, _ = look(ref["chat"], ref["id"], place)
+                        path, diag = look(ref["chat"], ref["id"], place)
                     except Exception:
                         logger.warning("PRM: 老板私聊交代: a picture of a 聊天记录 could not be looked for again",
                                        exc_info=True)
                         continue
+                    if ledger is not None:             # (图片台账: KEPT_LOOK or ADMIN_DONE, the caller's ``during``)
+                        ledger.looked(str(ref["chat"]), str(ref["id"]), str(place), path, diag,
+                                      need=picture_ledger.BOSS_DM)
                     if path:
                         found.append((ref, place, str(path), record_files.name_for(ref["chat"], ref["id"], place,
                                                                                      path)))

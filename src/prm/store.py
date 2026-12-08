@@ -549,6 +549,34 @@ CREATE TABLE IF NOT EXISTS creator_facts (
     detail TEXT NOT NULL DEFAULT '{}',
     UNIQUE (party_id, kind, value)
 );
+-- 图片台账 (2026-12-08, src/prm/picture_ledger.py; no switch: it changes nothing the bot does, it only writes down): one row
+-- a picture the bot looked for: a picture message's (``place`` '') or one inside a forwarded 聊天记录 (its message id and
+-- the picture's place 「3」 / 「3.2」).  kind message | record; ``stem`` the md5 name WeChat gave its file (never a name of
+-- anyone); ``written_at`` the message's own time (WeChat's), ``first_at`` when the bot first looked (this PC's); ``need``
+-- what needed it (draft, task, premise, boss_dm: comma-separated); ``attempts`` every look and window step after that as
+-- ``[{"at", "step", "out", "why"[, "n", "last"]}]`` (a run of the same look is one entry: ``n`` times, the latest ``last``);
+-- the full file found: ``found_at`` / ``found_step`` and the file's own ``file_mtime`` / ``file_ctime`` (when WeChat wrote
+-- it: whether a bot step or a person brought it).  Deleted KEEP_DAYS after ``first_at`` by the hourly purge.  Made on
+-- every database (an old one gets it on open), written only by the copilot on Windows.
+CREATE TABLE IF NOT EXISTS picture_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    place TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    stem TEXT NOT NULL DEFAULT '',
+    written_at REAL,
+    first_at REAL NOT NULL,
+    need TEXT NOT NULL DEFAULT '',
+    attempts TEXT NOT NULL DEFAULT '[]',
+    found_at REAL,
+    found_step TEXT NOT NULL DEFAULT '',
+    file_mtime REAL,
+    file_ctime REAL,
+    updated_at REAL NOT NULL,
+    UNIQUE (chat_id, message_id, place)
+);
+CREATE INDEX IF NOT EXISTS picture_ledger_first ON picture_ledger(first_at);
 """
 
 # Columns added after the first version: (table, column, type).
@@ -3021,3 +3049,102 @@ class PrmStore:
                         changed += 1
             self._conn.commit()
         return len(gone) + changed
+
+    # ── 图片台账 (src/prm/picture_ledger.py, 2026-12-08) ───────────────────────────────────────────────────────────
+
+    PICTURE_ATTEMPTS_KEPT = 80              # a row's attempts: the first and the newest of them
+
+    @staticmethod
+    def _picture_view(row) -> dict:
+        out = dict(row)
+        out["attempts"] = [a for a in _loads(row["attempts"], []) if isinstance(a, dict)]
+        out["need"] = [n for n in str(row["need"] or "").split(",") if n]
+        return out
+
+    def picture_note(self, chat_id: str, message_id: str, place: str = "", *, step: Optional[str], out: str,
+                     why: str = "", now: Optional[float] = None, need: str = "", written: Optional[float] = None,
+                     stem: str = "", file: Optional[dict] = None, merge: bool = True, create: bool = True,
+                     first_step: str = "first", later_step: str = "look") -> str:
+        """One look or step at a picture of the ledger, in one statement's time under the store's lock: its row made
+        when it has none (``create``; ``first_at`` now, ``step`` None is ``first_step`` then, else ``later_step``),
+        ``need`` added to what needed it, ``written`` / ``stem`` kept when not known yet, the attempt appended (``merge``: a
+        run of the same step, outcome and reason is one entry, ``n`` and ``last``), and with ``file`` (``{"mtime",
+        "ctime"}``: the full file found) its arrival when none was written yet.  The step written ("" when nothing was:
+        no row and ``create`` False)."""
+        now = time.time() if now is None else float(now)
+        key = (str(chat_id), str(message_id), str(place or ""))
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM picture_ledger WHERE chat_id = ? AND message_id = ? AND place = ?",
+                                     key).fetchone()
+            if row is None:
+                if not create:
+                    return ""
+                step = step or first_step
+                self._conn.execute(
+                    "INSERT INTO picture_ledger (chat_id, message_id, place, kind, first_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)", (*key, "record" if key[2] else "message", round(now, 1), now))
+                row = self._conn.execute("SELECT * FROM picture_ledger WHERE chat_id = ? AND message_id = ? AND place = ?",
+                                         key).fetchone()
+            else:
+                step = step or later_step
+            attempts = [a for a in _loads(row["attempts"], []) if isinstance(a, dict)]
+            at = round(now, 1)
+            last = attempts[-1] if attempts else None
+            same = last is not None and last.get("step") == step and last.get("out") == out
+            if same and merge and last.get("why", "") == why:
+                last["n"] = int(last.get("n") or 1) + 1
+                last["last"] = at
+            elif not (same and not merge and not why):
+                # (a look right after a window step that wrote its own outcome already, with no reason of its own: the
+                # same attempt, only its file known now)
+                attempts.append({"at": at, "step": step, "out": out, **({"why": why} if why else {})})
+            if len(attempts) > self.PICTURE_ATTEMPTS_KEPT:
+                attempts = attempts[:1] + attempts[-(self.PICTURE_ATTEMPTS_KEPT - 1):]
+            needs = [n for n in str(row["need"] or "").split(",") if n]
+            for n in str(need or "").split(","):
+                if n and n not in needs:
+                    needs.append(n)
+            fields = {"attempts": json.dumps(attempts, ensure_ascii=False, separators=(",", ":")),
+                      "need": ",".join(needs), "updated_at": now}
+            if row["written_at"] is None and written:
+                fields["written_at"] = float(written)
+            if not row["stem"] and stem:
+                fields["stem"] = str(stem)
+            if file is not None and row["found_at"] is None:
+                fields.update(found_at=at, found_step=step, file_mtime=file.get("mtime"), file_ctime=file.get("ctime"))
+            names = list(fields)
+            self._conn.execute(f"UPDATE picture_ledger SET {', '.join(n + ' = ?' for n in names)} WHERE id = ?",
+                               (*[fields[n] for n in names], row["id"]))
+            self._conn.commit()
+        return step
+
+    def picture_rows(self, chat_id: str, message_id: str, *, open_only: bool = False) -> list:
+        """The ledger's rows of a message (a record: one a picture), ``open_only``: those whose file was not found yet."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM picture_ledger WHERE chat_id = ? AND message_id = ?"
+                + (" AND found_at IS NULL" if open_only else "") + " ORDER BY place", (str(chat_id), str(message_id))
+            ).fetchall()
+        return [self._picture_view(r) for r in rows]
+
+    def picture_ledger(self, since: float = 0.0) -> list:
+        """Every row of the ledger first looked at since ``since``, oldest first (tests; tools/report/picture_review.py
+        reads the table itself)."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM picture_ledger WHERE first_at >= ? ORDER BY first_at, id",
+                                      (float(since),)).fetchall()
+        return [self._picture_view(r) for r in rows]
+
+    def picture_found(self, chat_id: str, message_id: str, place: str = "") -> bool:
+        """Has the ledger the full file of this picture found?"""
+        with self._lock:
+            row = self._conn.execute("SELECT found_at FROM picture_ledger WHERE chat_id = ? AND message_id = ?"
+                                     " AND place = ?", (str(chat_id), str(message_id), str(place or ""))).fetchone()
+        return row is not None and row["found_at"] is not None
+
+    def delete_picture_ledger(self, before: float) -> int:
+        """Forget the pictures first looked at before ``before``; returns how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM picture_ledger WHERE first_at < ?", (float(before),))
+            self._conn.commit()
+            return cur.rowcount

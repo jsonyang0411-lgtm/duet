@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,9 @@ class Held:
     kind: str           # "image" or "file"
     msg: dict
     at: float
+    # 图片台账 (src/prm/picture_ledger.py ``PictureNote``, 2026-12-08): PRM's, told what each look of ``resolve`` found
+    # (``looked`` / ``named`` / ``opened`` / ``shown``); None for anybody else's picture: nothing told
+    ledger: Optional[object] = None
 
 
 def attachment_kind(msg: dict) -> str:
@@ -109,8 +113,10 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
         return str(path), name, ""
     if held.kind == "image":
         from ..wechat.media import find_recent_image_path
+        note = held.ledger                            # (图片台账: PRM's; each look below told what it found)
         # (no thumbnail: one is worse than the chat window's own picture, the fallback below)
         path = find_recent_image_path(picture_lookup(config), [held.msg])
+        _tell(note, "looked", path)
         if path:
             logger.info("Relay picture %d: the picture file of the message (%s)", number, Path(path).name)
             return path, f"图片-{number}{Path(path).suffix.lower() or '.jpg'}", ""
@@ -119,6 +125,7 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
         live = callable(capture) and bool(held.msg.get("media_names"))
         if live:
             path = _wait_named(config, held.msg)
+            _tell(note, "named", path)
             if path:
                 logger.info("Relay picture %d: the picture file of the message came after the first look (%s)", number,
                             Path(path).name)
@@ -143,6 +150,7 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
                 logger.warning("Relay picture %d: opening it in the WeChat window failed", number, exc_info=True)
                 path = ""
             if path:
+                _tell(note, "opened", path)
                 logger.info("Relay picture %d: the picture file of the message, after it was opened in the window (%s)",
                             number, Path(path).name)
                 return path, f"图片-{number}{Path(path).suffix.lower() or '.jpg'}", ""
@@ -156,6 +164,8 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
                 path = ""
             if path:
                 came = _wait_named(config, held.msg, shown=True) if live else ""
+                if live:
+                    _tell(note, "shown", came)
                 if came:                              # (the chat on screen brought it: the screenshot is not needed)
                     try:
                         Path(path).unlink(missing_ok=True)
@@ -183,6 +193,16 @@ def resolve(config, held: Held, number: int) -> tuple[str, str, str]:
     if found is None:
         return "", "", f"文件「{name}」在电脑上没找到（要先在电脑微信里点一下它，下载完再发任务），没带上"
     return str(found), name, ""
+
+
+def _tell(note, what: str, path) -> None:
+    """图片台账: ``note.<what>(path)`` (``Held.ledger``: PRM's ``PictureNote``) when there is one; never raises."""
+    if note is None:
+        return
+    try:
+        getattr(note, what)(str(path or ""))
+    except Exception:
+        logger.debug("Relay picture: the ledger could not be told", exc_info=True)
 
 
 def _named_look(config, msg: dict) -> str:

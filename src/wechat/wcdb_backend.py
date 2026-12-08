@@ -2290,6 +2290,8 @@ class WcdbBackend(AbstractWeChatBackend):
             source, path = memo[key]
             try:
                 if os.path.isfile(source) and 0 < os.path.getsize(path) <= PEEK_PICTURE_MAX_BYTES:
+                    from .media import note_source
+                    note_source(path, source)      # (图片台账, 2026-12-08)
                     return path, None
             except OSError:
                 pass
@@ -2322,6 +2324,8 @@ class WcdbBackend(AbstractWeChatBackend):
         if len(memo) >= PEEK_PICTURES_KEEP:
             memo.clear()
         memo[key] = (source, path)
+        from .media import note_source
+        note_source(path, source)                  # (图片台账: when WeChat wrote it, 2026-12-08)
         return path, None
 
     def card_picture(self, chat: str, message_id: str) -> Optional[str]:

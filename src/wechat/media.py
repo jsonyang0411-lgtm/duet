@@ -23,6 +23,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -53,6 +54,12 @@ CLAIMS_MAX = 4000                  # pictures remembered as some message's own (
 _CLAIMS: dict[tuple[str, str], str] = {}
 _CLAIMS_LOCK = threading.Lock()
 _NAMES_WORK = [False]              # a name out of a message has named a file on this PC (this run)
+# 图片台账 (src/prm/picture_ledger.py, 2026-12-08): the file WeChat wrote behind a readable picture handed out (a .dat
+# decoded into CACHE_DIR has its own name and time): ``note_source`` / ``source_of``, so the ledger can say when WeChat
+# wrote the file (one stat of it, no walk).  The newest SOURCES_KEPT; nothing else reads it.
+SOURCES_KEPT = 512
+_SOURCES: "OrderedDict[str, str]" = OrderedDict()
+_SOURCES_LOCK = threading.Lock()
 
 
 def _varint(data: bytes, at: int) -> tuple[int, int]:
@@ -209,6 +216,29 @@ def forget_claims() -> None:
         _CLAIMS.clear()
         _APART.clear()
         _NAMES_WORK[0] = False
+    with _SOURCES_LOCK:
+        _SOURCES.clear()
+
+
+def note_source(readable: str, source: str) -> None:
+    """图片台账: ``readable`` (a picture handed out: a .dat decoded into CACHE_DIR, or the file itself) is WeChat's file
+    ``source``.  Never raises."""
+    if not readable or not source:
+        return
+    try:
+        with _SOURCES_LOCK:
+            _SOURCES.pop(str(readable), None)
+            _SOURCES[str(readable)] = str(source)
+            while len(_SOURCES) > SOURCES_KEPT:
+                _SOURCES.popitem(last=False)
+    except Exception:
+        pass
+
+
+def source_of(readable: str) -> str:
+    """The file WeChat wrote behind ``readable`` as ``note_source`` was told, "" when not told."""
+    with _SOURCES_LOCK:
+        return _SOURCES.get(str(readable or ""), "")
 
 
 def find_existing_media_path_from_message(
@@ -244,6 +274,7 @@ def find_recent_image_path(config: Any, media_records: list[dict]) -> str:
             media_path, cache_dir=cache_dir, max_bytes=max_bytes,
         )
         if prepared:
+            note_source(prepared, media_path)
             return prepared
 
     for record in media_records:
@@ -491,6 +522,7 @@ def locate_recent_image_file(
             prepared = readable_image(str(picture.path), cache_dir=cache, max_bytes=max_bytes)
             if prepared:
                 _claim(chat_id, picture.stem, owner, sure=bool(own))
+                note_source(prepared, str(picture.path))        # (图片台账: when WeChat wrote it, 2026-12-08)
                 logger.info("Picture found in %s: %s (%s, %.0f s from the message, %s)", where, picture.path.name,
                             ("HD", "plain", "thumbnail")[picture.rank], picture.diff, how)
                 return prepared

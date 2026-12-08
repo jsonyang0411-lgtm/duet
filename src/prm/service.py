@@ -172,6 +172,8 @@ from . import card_use
 from .account_card import AccountCard
 from . import tasks as task_stage
 from .open_pictures import PictureOpening
+from . import picture_ledger
+from .picture_ledger import PictureLedger
 from .tasks import Tasks
 from . import plan as plan_stage
 from .plan import Plan
@@ -2276,9 +2278,13 @@ class PrmService:
         # 窗口里点开没下载的图 (PRM_OPEN_PICTURES, src/prm/open_pictures.py; off, the default, a config object without it,
         # the Mac's edge side: off): a picture this bot needs that WeChat has not downloaded is opened in the window by
         # the backend (``_held_of``, ``_record_find`` …), only for the chats it drafts for (``_may_open``)
+        # 图片台账 (src/prm/picture_ledger.py, 2026-12-08; no switch: it only writes down): every picture this bot looks
+        # for, every look and window step at it and when its file came, in prm.db (``picture_ledger``); the Mac's edge
+        # side: nothing written
+        self.picture_ledger = PictureLedger(self._store, config, clock=clock)
         self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open,
                                             blocked=self._window_blocked, store=self._store, clock=clock,
-                                            blocked_why=self._window_blocked_why)
+                                            blocked_why=self._window_blocked_why, ledger=self.picture_ledger)
         # ... PRM_LINKED_GROUPS_AUTO (off, the default; a config object without it: off): its drafts always wait for a
         # person (``_hand_hold``); on: they go by the gates, the 下班时段 and 自动模式 as a 老板拉的群's
         self._linked_groups_auto = (str(getattr(config, "prm_linked_groups_auto", "off") or "off").strip().lower()
@@ -2930,11 +2936,15 @@ class PrmService:
                 return kept[1]
         budget = budget or reader.budget()
 
+        written = msg.get("timestamp")
+
         def find(place: str) -> tuple:
             if self._record_pictures:                  # (PRM_RECORD_PICTURES: the job's files look for it too: once)
-                return self._record_find(look, chat, message_id, place, now)
+                return self._record_find(look, chat, message_id, place, now, need=picture_ledger.DRAFT,
+                                         written=written)
             try:
-                path, diag = self.open_pictures.wrap_record(look)(chat, message_id, place)
+                path, diag = self.open_pictures.wrap_record(look, need=picture_ledger.DRAFT, written=written)(
+                    chat, message_id, place)
             except Exception:
                 logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", chat[:8], exc_info=True)
                 return None, False
@@ -3098,13 +3108,15 @@ class PrmService:
 
     # ── 聊天记录里的图也交给起草 (PRM_RECORD_PICTURES, src/prm/record_files.py) ────────────────────────────────────
 
-    def _record_find(self, look: Callable, chat: str, message_id: str, place: str, now: float) -> tuple:
+    def _record_find(self, look: Callable, chat: str, message_id: str, place: str, now: float, need: str = "",
+                     written=None) -> tuple:
         """``(path, absent)`` of the picture at ``place`` of the 聊天记录 ``message_id`` of ``chat`` (the backend's
         ``record_picture``: only a file proven to be it; ``absent``: the record has it, its file is not here, or
         picture_text.UNPROVEN: files that may be it are here, none proven: ``picture_text.absence``), the answer
         kept PICTURE_NOTES_SEC: PRM_PICTURE_TEXT's notes and the job's files ask once.  PRM_OPEN_PICTURES: one absent is
-        opened in the window and looked for again (``PictureOpening.wrap_record``).  Never raises."""
-        look = self.open_pictures.wrap_record(look)
+        opened in the window and looked for again (``PictureOpening.wrap_record``; 图片台账: ``need`` / ``written`` for its
+        rows).  Never raises."""
+        look = self.open_pictures.wrap_record(look, need=need, written=written)
         key = (str(chat), str(message_id), str(place))
         with self._picture_lock:
             kept = self._record_found.get(key)
@@ -3149,7 +3161,8 @@ class PrmService:
         try:
             found = []
             for place in record_files.places(record.get("items") or []):
-                path, _ = self._record_find(look, chat, message_id, place, now)
+                path, _ = self._record_find(look, chat, message_id, place, now, need=picture_ledger.DRAFT,
+                                            written=msg.get("timestamp"))
                 if path:
                     found.append((place, path, record_files.name_for(chat, message_id, place, path)))
             keep = getattr(self._relay, "keep_files", None)
@@ -3568,7 +3581,8 @@ class PrmService:
 
         def find(place: str) -> tuple:
             try:
-                path, diag = self.open_pictures.wrap_record(look)(boss, message_id, place)
+                path, diag = self.open_pictures.wrap_record(look, need=picture_ledger.PREMISE, written=line.get("at"))(
+                    boss, message_id, place)
             except Exception:
                 logger.warning("PRM: a picture of a 聊天记录 in %s… could not be looked for", boss[:8], exc_info=True)
                 missing.append(place)
@@ -3711,6 +3725,8 @@ class PrmService:
                     path = image(boss, m["id"])
                 except Exception:
                     logger.warning("PRM: 老板私聊交代: a picture of a boss's chat could not be found", exc_info=True)
+                self.picture_ledger.looked(boss, str(m["id"]), "", path, need=picture_ledger.BOSS_DM,
+                                           written=m.get("at"))
             pictures.append((m, str(path) if path else ""))
         read: dict = {}
 
@@ -3726,7 +3742,8 @@ class PrmService:
             if record.get("partial") or not callable(look):
                 continue
             for place in boss_dm_places(record):
-                path, _ = self._record_find(look, boss, m["id"], place, now)
+                path, _ = self._record_find(look, boss, m["id"], place, now, need=picture_ledger.BOSS_DM,
+                                            written=m.get("at"))
                 if path:
                     found_files.append((record, m, place, path))
         for m, path in pictures:
@@ -3963,7 +3980,8 @@ class PrmService:
                 files, notes, lost, extra = [], [], [], []
                 if callable(look) and not record.get("partial"):
                     for place in boss_dm_places(record)[:task_stage.TASK_FILES]:
-                        path, absent = self._record_find(look, boss, m["id"], place, now)
+                        path, absent = self._record_find(look, boss, m["id"], place, now, need=picture_ledger.BOSS_DM,
+                                                         written=m.get("at"))
                         name = record_files.name_for(boss, m["id"], place, path) if path else ""
                         if path and name in copies:
                             files.append((name, copies[name][0], copies[name][1]))
@@ -5718,7 +5736,8 @@ class PrmService:
         # the lock, on the thread that hands the message on)
         budget = self.picture_text.budget() if self.picture_text is not None else None
         if kind:
-            collected, problems = self._relay.collect([self._held_of(kind, msg, now)])
+            needs = picture_ledger.DRAFT + ("," + picture_ledger.TASK if self.tasks.on else "")
+            collected, problems = self._relay.collect([self._held_of(kind, msg, now, need=needs)])
             files = tuple(collected)
             if problems:
                 line += "（" + "；".join(problems) + "）"
@@ -5791,7 +5810,7 @@ class PrmService:
         kind = attachment_kind(msg)
         if kind:
             try:
-                collected, problems = self._relay.collect([self._held_of(kind, msg, now)])
+                collected, problems = self._relay.collect([self._held_of(kind, msg, now, need=picture_ledger.TASK)])
                 files = tuple(collected)
                 if problems or not files:
                     line += f"（{ATTACHMENT_KINDS[kind]}没取到）"
@@ -5817,15 +5836,19 @@ class PrmService:
         mine, _ = self._task_files("image", files)
         self.tasks.heard(party, said, at, chat_id=chat_id, ours=True, files=mine, msg=msg)
 
-    def _held_of(self, kind: str, msg: dict, now: float) -> Held:
+    def _held_of(self, kind: str, msg: dict, now: float, need: str = "") -> Held:
         """The relay's ``Held`` of a message's picture or file for a job of PRM's.  PRM_OPEN_PICTURES on and a picture: a
         copy of the message that carries ``_open_picture`` (src/relay/attachments.py ``resolve``: a picture whose file is
-        not found is opened in the WeChat window, ``PictureOpening.picture``, and looked for again); else as before."""
+        not found is opened in the WeChat window, ``PictureOpening.picture``, and looked for again); else as before.
+        图片台账 (2026-12-08): a picture's ``Held`` carries the ledger's note of it (``need``: what needs it), the message
+        as it was."""
+        note = self.picture_ledger.noter(msg, need) if kind == "image" else None
         if kind != "image" or not self.open_pictures.on:
-            return Held(kind, msg, now)
+            return Held(kind, msg, now, ledger=note)
         chat, message_id = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
         opener = self.open_pictures
-        return Held(kind, {**msg, "_open_picture": lambda present: opener.picture(chat, message_id, present)}, now)
+        return Held(kind, {**msg, "_open_picture": lambda present: opener.picture(chat, message_id, present)}, now,
+                    ledger=note)
 
     def _window_blocked(self) -> bool:
         """PRM_OPEN_PICTURES: may this thread NOT drive the WeChat window now (reviews 2026-12-03 #6, #7)?  It holds
@@ -8047,7 +8070,7 @@ class PrmService:
             files: tuple = ()
             kind = attachment_kind(msg)
             if kind:
-                collected, problems = self._relay.collect([self._held_of(kind, msg, now)])
+                collected, problems = self._relay.collect([self._held_of(kind, msg, now, need=picture_ledger.DRAFT)])
                 files = tuple(collected)
                 if problems:
                     line += "（" + "；".join(problems) + "）"
@@ -13216,6 +13239,7 @@ class PrmService:
             self.plan.purge_old(now)
         except Exception:
             logger.exception("PRM: 大脑试运行: the old plans could not be deleted; tried again later")
+        self.picture_ledger.purge(now)             # 图片台账: its rows after picture_ledger.KEEP_DAYS (never raises)
         for deal in self._store.deals_to_purge(now, self._retention_days):
             try:
                 self.purge(deal, now)
