@@ -71,6 +71,11 @@ OLD_RULE = "这份是旧版 Mac 按旧规则核的：更新、重启 Mac 的 wor
 PHOTO_HELD = "photo_held"
 PHOTO_CONFIRMED = "photo_confirmed"
 PHOTO_HATS = "photo_hats"           # ... and where an operator sees each held code (``hat_marks``, 2026-11-10)
+# A 口令 of named styles (xhs.direct_plan's ``items_from`` "named", 2026-12-03) is checked by photo as a sample order is
+# (``photo_checked``): a style taken from her picture is held until the photo match is sure or an operator confirmed it
+# (「对过图了」); the styles a person typed (she in her words, the admin in 「建链接 … 编码」) need no photo: the Mac names
+# them (``named_vouched``), the packet keeps them, a new preview of the draft takes them back
+NAMED_VOUCHED = "named_vouched"
 CONFIRM_HOW = "对过图后，在控制台这份草稿上点这顶旁边的「对过图了」"
 MAX_HELD = 50                       # codes of one preview (held, or let go by a confirmation)
 MAX_CONFIRMED = 100                 # codes confirmed for one deal that go with a job (the Mac's MAX_CONFIRMED)
@@ -179,6 +184,19 @@ def codes_of(value, key: str) -> list:
     return [c for c in dict.fromkeys(out) if _CODE.match(c)][:MAX_HELD]
 
 
+def photo_checked(action) -> bool:
+    """An action the Mac checks by photo (its held hats, the console's 「对过图了」, a new preview that takes the
+    confirmations): a jst.sample_order, and a 口令 of named styles (xhs.direct_plan's ``items_from`` "named")."""
+    return isinstance(action, dict) and (action.get("action") == "jst.sample_order" or (
+        action.get("action") == "xhs.direct_plan" and action.get("items_from") == "named"))
+
+
+def vouched_of(value) -> list:
+    """The styles of a named 口令 a person typed (``NAMED_VOUCHED`` of the Mac's answer or a packet's meta: ``value`` a
+    dict or its JSON text): as ``codes_of``, six at most."""
+    return codes_of(value, NAMED_VOUCHED)[:6]
+
+
 def code_of(value) -> str:
     """An item code the console sent (upper case), or "" when it is not one."""
     code = str(value or "").strip().upper() if isinstance(value, str) else ""
@@ -274,6 +292,11 @@ _LOOK_AGAIN = re.compile(rf"^(?P<code>{_CODE_PART}) 对图要再看（(?P<why>.+
 # for (the Mac's ``photo_given``, kept with the draft): a new preview of it shows those pictures again (``given_of``)
 PHOTO_GIVEN = "photo_given"
 _GIVEN_REL = re.compile(r"^inbox/[^\x00-\x1f\x7f]{1,240}$")
+# ... and every other hat of that order with the picture of hers the 「做事」 stage took it from and how it decided it (the
+# Mac's ``photo_from``, 2026-12-05: its held row shows that picture and says how, never a picture another one's ranking
+# chose; ``from_of``): kept with the draft and sent back with a new preview the same way
+PHOTO_FROM = "photo_from"
+FROM_HOW_CHARS = 40
 
 
 def is_held_sheet(name) -> bool:
@@ -327,6 +350,26 @@ def given_of(value) -> dict:
         sha = str(entry.get("sha") or "").lower() if isinstance(entry.get("sha"), str) else ""
         if rel is not None:
             out[code] = {"no": no, "rel": rel, "sha": sha if _SHA.match(sha) else ""}
+    return out
+
+
+def from_of(value) -> dict:
+    """The Mac's ``photo_from`` of a task's order (2026-12-05: ``{code: {"no", "rel", "sha", "how"}}``, the picture each
+    hat the 「做事」 stage chose came from, and how) as the bot keeps and sends it back: ``given_of``'s checks, ``how`` one
+    short line of words (anything else: "")."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    out = given_of(value)
+    for key, entry in (value.items() if isinstance(value, dict) else []):
+        code = code_of(key)
+        if code in out and isinstance(entry, dict) and "how" not in out[code]:
+            how = " ".join(entry.get("how").split()) if isinstance(entry.get("how"), str) else ""
+            out[code]["how"] = "" if re.search(r"[\x00-\x1f\x7f]", how) else how[:FROM_HOW_CHARS]
+    for entry in out.values():
+        entry.setdefault("how", "")
     return out
 
 

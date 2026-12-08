@@ -84,6 +84,11 @@
   - 批量审批码：`确认 / 执行 / 拒绝 / 取消 / 强关` 后面可以写范围（`Q1-Q6`、`~`、`到`、`至`）或列表（空格、逗号、顿号），一条最多 20 张（`commands.MAX_CODE_PLANS`）；范围写倒或超限整条不动并说明；逐张校验、按顺序各提交一个 `commit` 任务，回执合成一条、每张一行；语音和「好的 Q1-Q6」照旧不算
   - 参谋提示词：微信里不用 Markdown 表格、标题、加粗，分点用 ① ② ③ 或「·」；带了附件时去任务末尾写的目录里读
   - 测试都在 `tests/test_live_ops_route.py`
+- [x] **合并基线：`colleague/main`（`c8f4714`）合入 `feat/live-ops`**（2026-12-08，在临时 worktree 里做，本地合并提交，未 push）
+  - 合入前 `feat/live-ops` 在 `a2621d0`，同事那边 122 个提交（达人 / 做事 / 排期、微信图片 1.5 秒按名复查与亮屏后 3 秒复查等）
+  - 冲突两处：`CLAUDE.md` 保留直播投放精简版；`tools/claude_relay/worker.py` 两边都是在 `worker_kinds` 后面加代码，同事的 `worker_ops` 和投放的 `live_fast` / `live_ai` 整段都留（两边相对合并基新增的行逐行核对过，一行不少）
+  - 传图链路：投放传图走的就是 `attachments.resolve`，同事的按名复查自动生效（发「投 …」的那一刻最多多等 1.5 秒 + 3 秒，和 cc 一样）；衔接用例 `test_a_picture_whose_file_lands_late_still_reaches_the_adviser`
+  - `feat/live-ops` 不带 Mac 本地补丁（`INVITE_MATCH_SEC = 20`、`_refresh_jst_ledger` 只在 Mac 工作区里，未提交）；`merge-platforms` 仍停在 `a2621d0`
 - [ ] **M3 实机部分 · 零真钱演练**（按 `tools/live_ops/DEPLOY-WINDOWS.md`）
   - Windows 起 9224 独立防休眠 Chrome，跑通 `doctor` → `投 查数` PNG 回传 → `投 放量` 预览 → `拒绝 Q1`（只预览 + 拒绝，不花真钱）
   - 还没实机核对的：追投 / 起量 / 抢首屏行里 `metrics` 的指标名（消耗、成交数仍按键名片段匹配）；控成本的 `cost` / `budget` 是否同一口径；下播后 `LiveRoomOff` 是否如源码所写

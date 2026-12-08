@@ -217,6 +217,9 @@ class ClaudeRelay:
         # worker: admin only), or sent a heartbeat or the result of a job of that kind.  The Mac may run a worker per
         # kind (a cc one and a prm one), which ask in turn: the last request alone told only half of it.
         self._kinds_seen: dict[str, float] = {}
+        # ... and the prm ops a worker announced beyond the drafts (X-Relay-Ops on GET /relay/next, 2026-12-01: ``plan``,
+        # src/prm/plan.py asks only while one did), when last: the same window as the kinds
+        self._ops_seen: dict[str, float] = {}
         # Where the worker connects from: the LAN, Tailscale (cross-network.md), ...
         self._worker_link = PeerLog("CLAUDE_RELAY: the Mac worker")
         # Results of the other kinds go here instead of WeChat (register_kind).
@@ -684,13 +687,19 @@ class ClaudeRelay:
     # ── projects ──────────────────────────────────────────────────────────
 
     def note_worker(self, projects: list[str] | None, default: str = "",
-                    kinds: tuple[str, ...] | None = None, address: str | None = None) -> None:
-        """What the Mac worker offers (sent with every request for a job), and where from."""
+                    kinds: tuple[str, ...] | None = None, address: str | None = None,
+                    ops: tuple[str, ...] | None = None) -> None:
+        """What the Mac worker offers (sent with every request for a job), and where from.  ``ops``: the prm ops it
+        announced (X-Relay-Ops: ``http.worker_ops``; none announces nothing)."""
         if projects is not None:
             self._worker_projects = [str(p) for p in projects if str(p).strip()]
             self._worker_default = str(default or "")
         if kinds is not None:
             self._saw_kinds(kinds)
+        if ops:
+            now = self._clock()
+            for op in ops:
+                self._ops_seen[str(op)] = now
         if address:
             self._worker_link.note(address)
 
@@ -716,6 +725,12 @@ class ClaudeRelay:
         """The job kinds some worker on the Mac does: heard from within KINDS_WINDOW_SEC (in JOB_KINDS order)."""
         now = self._clock()
         return [k for k in JOB_KINDS if k in self._kinds_seen and now - self._kinds_seen[k] < KINDS_WINDOW_SEC]
+
+    def worker_ops(self) -> list[str]:
+        """The prm ops some worker announced (X-Relay-Ops) within KINDS_WINDOW_SEC, the window ``worker_kinds`` reads
+        (sorted; [] when none did)."""
+        now = self._clock()
+        return sorted(op for op, at in self._ops_seen.items() if now - at < KINDS_WINDOW_SEC)
 
     def projects_text(self, chat_id: str) -> str:
         current = self._store.current_project(chat_id)

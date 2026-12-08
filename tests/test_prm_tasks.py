@@ -202,7 +202,10 @@ def test_the_switch_reads_off_shadow_on_and_stays_off_without_its_needs():
 def test_the_setting_is_an_enum_right_after_the_account_find_one():
     from src.web import advanced_config as adv
     keys = [f["key"] for g in adv.GROUPS for f in g["fields"]]
-    assert keys.index("PRM_TASKS") == keys.index("PRM_ACCOUNT_FIND") + 1
+    # (2026-12-02: 达人资料卡's PRM_ACCOUNT_CARD sits between them, after 主页短链接认号's PRM_LINK_RESOLVE, which is
+    # right after PRM_ACCOUNT_FIND)
+    assert (keys.index("PRM_TASKS") == keys.index("PRM_ACCOUNT_CARD") + 1 == keys.index("PRM_LINK_RESOLVE") + 2
+            == keys.index("PRM_ACCOUNT_FIND") + 3)
     field = adv.FIELDS["PRM_TASKS"]
     assert (field["type"], field["options"], field["default"]) == ("enum", ["off", "shadow", "on"], "off")
     assert field["platform"] == adv.WCDB_ONLY
@@ -297,6 +300,23 @@ def test_off_every_draft_job_notice_and_reminder_is_byte_identical_to_c0376f6(cl
 
 
 # ── the spot ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_the_names_of_a_preparation_start_with_the_groups_nickname_as_written_and_keep_her_call(clock, tmp_path):
+    """2026-12-04: a group 「<牌子>✖️mumu.qq」 gives 「mumu.qq」 before its pieces; her 称呼 still has room (five names); the
+    boss's profile links only with PRM_ACCOUNT_FIND on (tests/test_prm_boss_link.py: on)."""
+    chat = "400000001@chatroom"
+    b = make(clock, tmp_path, account=False, prm_friend_add_brand="测试品牌")
+    try:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        b.prm.store.add_boss_group(chat, name="测试品牌✖️mumu.qq", found_at=clock.now, state="linked",
+                                   members=[{"wxid": CREATOR, "name": "小美"}], boss=[])
+        b.prm.store.update_boss_group(chat, clock.now, party_id=party["id"], deal_id=deal(b)["id"])
+        assert b.prm.tasks._names(deal(b), party) == ["mumu.qq", "mumu qq", "mumu", "qq", "小美"]
+        assert b.prm.account_find.on is False and b.prm.tasks._boss_links(deal(b)["id"]) == []
+        assert ts.SOURCE_WORDS["boss_link"] == "老板在群里发的主页链接（编号和聚水潭里这个号的 UID 一样）"
+    finally:
+        stop(b)
+
 
 def test_a_spotted_request_opens_one_task_with_who_and_the_window(clock, tmp_path):
     b = make(clock, tmp_path)
@@ -1765,6 +1785,45 @@ def test_the_admins_pictures_go_with_the_task_s_draft_and_its_new_preview(clock,
         stop(b)
 
 
+def test_the_stages_pictures_of_its_other_hats_go_with_the_draft_and_its_new_preview(clock, tmp_path):
+    """2026-12-05: the worker names every other hat of the order with the picture of hers the stage took it from and how
+    it chose it (``photo_from``): the packet keeps it (only what is of its shape, ``how`` one short line) and every new
+    preview of the order sends it back, the admin's ``photo_given`` alongside; a draft without it sends none."""
+    b = make(clock, tmp_path)
+    try:
+        opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        answer = prepared(job, draft_block=preview_block())
+        staged = {CODE_A: {"no": 2, "rel": "inbox/job-3/图片-2.jpg", "sha": "cd" * 32, "how": "模型比图，拼图上的颜色"},
+                  "A7269901002A-F": {"no": 0, "rel": "", "sha": "", "how": "她说的款，她要齐色"}}
+        answer["draft"]["photo_from"] = {**staged, "x": {"no": 1, "rel": "", "how": "?"},
+                                         "A7269901003A-F": {"no": 2, "rel": "../evil.jpg", "how": "模型比图"}}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        packet = b.prm.store.packet(b.prm.store.tasks()[0]["packet_id"])
+        assert packet["meta"]["photo_from"] == staged and "photo_given" not in packet["meta"]
+        assert b.prm._repreview(packet, clock.now)["ok"]
+        [again] = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
+        assert job_meta(again)["photo_from"] == staged and "photo_given" not in job_meta(again)
+    finally:
+        stop(b)
+    b = make(clock, tmp_path / "older")                  # (an older worker's draft: none kept, none sent)
+    try:
+        opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        b.finish(job["id"], text=json.dumps(prepared(job, draft_block=preview_block()), ensure_ascii=False))
+        packet = b.prm.store.packet(b.prm.store.tasks()[0]["packet_id"])
+        assert "photo_from" not in packet["meta"]
+        assert b.prm._repreview(packet, clock.now)["ok"]
+        [again] = [j for j in b.relay.store.list_jobs(limit=50) if job_meta(j).get("op") == "platform_preview"]
+        assert "photo_from" not in job_meta(again)
+    finally:
+        stop(b)
+
+
 def test_a_deals_clean_up_deletes_the_sheets_waiting_to_go(clock, tmp_path):
     b = make(clock, tmp_path)
     try:
@@ -1997,6 +2056,47 @@ def mac_executes(b, packet_id, outcome=platforms.VERIFIED, **created):
             return job
         b.finish(job["id"], draft(reply_draft="好的稍等~", message_kind="greeting"))
     raise AssertionError("no execution job")
+
+
+def test_an_order_with_more_than_eight_held_hats_is_still_confirmed_in_wechat(clock, tmp_path):
+    """Real case 2026-12-05 (details made up): two shop-page screenshots, ten hats, every one held: the notice said
+    「微信里不能执行：请到控制台对过图」 because it numbered eight held hats at most.  Nine held on two held hats' sheets
+    are numbered (which sheet, which row) and 「对过图 全部」 quoting the notice confirms them all."""
+    b = make(clock, tmp_path, prm_wechat_review="on")
+    try:
+        assert wr.HATS_MAX >= 16
+        task = opened(b)
+        her(b, ADDRESS_LINE)
+        tick(b)
+        job = take(b, ts.PREPARE_OP)
+        items = [{**i, "held": True} for i in nine_hats()]
+        nine = [i["code"] for i in items]
+        answer = prepared(job, draft_block=preview_block("blocked", codes=nine), items=items)
+        sheets = []
+        for part in (1, 2):
+            name = f"对图单-{job['id']}-扣着的{'' if part == 1 else f'-{part}'}.jpg"
+            body = f"\xff\xd8 held sheet {part} of job {job['id']}".encode()
+            sent = b.relay.operator_file(job["id"], name, io.BytesIO(body).read, len(body))
+            sheets.append({"name": name, "why": "扣着的那几顶", "sha256": sent["sha256"]})
+        marks = [{"code": c, "sheet": "held", "row": n % 6 + 1, "part": n // 6 + 1, "no_photo": False, "why": "模型比图挑的"}
+                 for n, c in enumerate(nine)]
+        answer["draft"].update(photo_held=nine, needs_attention=True, operator_files=sheets, photo_hats=marks)
+        answer["sold"] = {STYLE_1: 3, STYLE_2: 3, STYLE_3: 3}
+        b.finish(job["id"], text=json.dumps(answer, ensure_ascii=False))
+        number = b.prm.store.task(task["id"])["packet_id"]
+        tick(b, 5)
+        [notice] = [t for t in admin(b) if t.startswith(f"#{number} 草稿")]
+        assert "控制台" not in notice, notice
+        assert f"要你看一眼的 9 顶（对上了才能建单）：第 1 顶 {nine[0]}" in notice
+        assert f"第 9 顶 {nine[8]} 蓝色（「扣着的」第 2 张第 3 行）" in notice
+        assert notice.splitlines()[-1].startswith("看过下面的对图单，对上了就引用这条回「对过图 1 2 3 4」（都对上了回「对过图 全部」）")
+        assert len(notice) <= wr.NOTICE_CHARS
+        assert len(json.loads(b.prm.store.wechat_review(number)["hats"])) == 9
+        matched, reply, _ = b.prm.wechat_review.answer(quoting(b, "对过图 全部", notice))
+        assert matched and reply.startswith(f"#{number} 已确认第 1 顶 {nine[0]}"), reply
+        assert f"第 9 顶 {nine[8]}" in reply
+    finally:
+        stop(b)
 
 
 def test_a_nine_hat_orders_notice_is_a_few_short_lines_its_held_hats_numbered_and_执行_runs_it(clock, tmp_path):

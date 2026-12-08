@@ -251,6 +251,9 @@ class Bot:
         # 加百应达人微信 (PRM_FRIEND_ADD): its one add per confirmation goes through the admin handler's add_friend_checked
         # (the 添加好友 breaker) and waits while the auto-accept is paused; the admin's 待加达人 / 加达人 N / 不加达人 N
         self._wire_friend_adds(config, backend, admin_handler, prm)
+        # 窗口里点开没下载的图 / 新群自动起名 (PRM_OPEN_PICTURES / PRM_GROUP_AUTO_NAME): the window chores the backend hands
+        # those to, made like the friend manager (its window, OCR and lock); neither switch on: none
+        self._wire_window_chores(config, backend, prm)
         # SEND_CONFIRM (src/wechat/send_confirm.py): a text that never showed in its chat is told to the admin
         self._wire_send_confirm(config, backend, prm)
         admin_handler.set_status(lambda: self._status_lines(router, relay, prm, edge))
@@ -528,8 +531,9 @@ class Bot:
         """加百应达人微信 (src/prm/friend_adds.py): the admin handler (``add_friend_checked``; no friend manager, as on the
         Mac: nothing is added there, the number can be copied), the auto-accept service (its pause stops every add)
         and the admin's notifier; the admin's commands (加微信在微信里's 是她 N / 不是她 N while its switches count; 达人的平台号自己找's
-        是这个号 N / 不是这个号 N while PRM_ACCOUNT_FIND is on).  三方群 (src/prm/three_party.py): the admin handler
-        (``create_group_checked``), the auto-accept service and the backend.  接手任何合作群 (src/prm/group_link.py): the
+        是这个号 N / 不是这个号 N while PRM_ACCOUNT_FIND is on; 达人资料卡's 资料卡 / 号 <达人> … while PRM_ACCOUNT_CARD is
+        on).  三方群 (src/prm/three_party.py): the admin handler (``create_group_checked``), the auto-accept service and
+        the backend.  接手任何合作群 (src/prm/group_link.py): the
         admin's 「接群」 commands.  Without the PRM nothing is wired."""
         if prm is None:
             return
@@ -554,6 +558,10 @@ class Bot:
         found = getattr(prm, "account_find", None)
         if found is not None and found.on:
             admin_handler.set_account_find_answers(found)
+        # 达人资料卡 · 平台号 (src/prm/account_card.py, PRM_ACCOUNT_CARD): 资料卡 / 号 <达人> …; off: not handed over
+        card = getattr(prm, "account_card", None)
+        if card is not None and card.on:
+            admin_handler.set_account_card_answers(card)
         # 「做事」这一段 (src/prm/tasks.py, PRM_TASKS shadow / on): 任务 T …; off: not handed over
         task_answers = getattr(prm, "tasks", None)
         if task_answers is not None and task_answers.on:
@@ -562,6 +570,30 @@ class Bot:
         followup = getattr(prm, "followup_daily", None)
         if followup is not None and followup.on:
             admin_handler.set_followup_answers(followup)
+
+    def _wire_window_chores(self, config, backend, prm) -> None:
+        """窗口里点开没下载的图 (PRM_OPEN_PICTURES, src/prm/open_pictures.py) and 新群自动起名 (PRM_GROUP_AUTO_NAME,
+        src/prm/group_auto_name.py): the backend's window chores (src/wechat/chat_chores.py ``ChatChores``, made from the
+        friend manager: the same window controller, OCR engine, window lock and idle gate) when the PRM is on and either
+        switch is (the Mac's edge side never: ``switch_on``); a backend without ``set_window_chores`` or no friend
+        manager (no window to drive): nothing.  Off: nothing is made or attached."""
+        if prm is None:
+            return
+        from .prm.group_auto_name import switch_on as auto_name_on
+        from .prm.open_pictures import switch_on as open_on
+        if not (open_on(config) or auto_name_on(config)):
+            return
+        setter = getattr(backend, "set_window_chores", None)
+        manager = getattr(self, "_friend_mgr", None)
+        if not callable(setter) or manager is None:
+            logger.info("Window chores: this backend has no WeChat window to drive; PRM_OPEN_PICTURES / "
+                        "PRM_GROUP_AUTO_NAME do nothing")
+            return
+        try:
+            from .wechat.chat_chores import ChatChores
+            setter(ChatChores.from_manager(manager))
+        except Exception:
+            logger.warning("Window chores could not start", exc_info=True)
 
     @staticmethod
     def _wire_send_confirm(config, backend, prm):
@@ -630,6 +662,10 @@ class Bot:
             from .prm.account_find import RELAY_LINE as found_help, switch_on as account_find_on
             if account_find_on(config):
                 deal_help += found_help
+            # 达人资料卡 (src/prm/account_card.py): 资料卡 / 号 <达人> … named too while PRM_ACCOUNT_CARD is on
+            from .prm.account_card import RELAY_LINE as card_help, switch_on as account_card_on
+            if account_card_on(config):
+                deal_help += card_help
             # 「做事」这一段 (src/prm/tasks.py): 任务 T … named too while PRM_TASKS is shadow / on
             from .prm.tasks import RELAY_LINE as task_help, mode_of as tasks_mode
             if tasks_mode(config) != "off":
@@ -816,7 +852,8 @@ class Bot:
             Windows 重启后补交的带 written_at（写的时间），按它算晚了多久；at 是转过来的时间。"""
             if event.get("type") == P.CHAT_NOTICE:
                 prm.on_chat_notice(str(event.get("chat_id") or ""), str(event.get("text") or ""),
-                                   event.get("written_at") or event.get("at"), event.get("id"))
+                                   event.get("written_at") or event.get("at"), event.get("id"),
+                                   recalled_id=event.get("recalled_message_id"))
 
         backend.add_event_hook(chat_notice)
 

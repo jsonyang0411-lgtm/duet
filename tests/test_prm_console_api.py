@@ -1297,6 +1297,70 @@ def test_the_boss_group_pick_is_shown_running_and_stopped_only_with_her_side(tmp
         assert call("/api/prm")[1]["boss_groups"].get("pick") is want, env
 
 
+def test_the_group_operators_flag_is_shown_running_and_stopped_only_with_the_pick(tmp_path, monkeypatch):
+    """运营拉的新群机器人自己接 (2026-12-02): GET /api/prm's ``boss_groups`` has ``operators`` True only with
+    PRM_GROUP_OPERATORS on and the pick running (PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK and PRM_GROUP_HER_SIDE on), from
+    the running bot and from .env while it is stopped; no key at all otherwise."""
+    clock = Clock()
+    for pick, ops, want in (("on", "on", True), ("off", "on", None), ("on", "off", None)):
+        cfg = SimpleNamespace(claude_relay="on", claude_relay_token="t" * 32, claude_relay_host="127.0.0.1",
+                              claude_relay_port=0, claude_relay_prefix="cc", claude_relay_wxids=[],
+                              claude_relay_db=":memory:", claude_relay_max_chars=1500, admin_wxid="wxid_admin",
+                              prm_copilot="on", prm_db=":memory:", prm_boss_groups="on", prm_group_with="老板测试",
+                              prm_boss_group_pick=pick, prm_group_her_side="on", prm_group_operators=ops)
+        relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), clock=clock, files_dir=tmp_path / "relay")
+        prm = PrmService(cfg, relay, store=PrmStore(":memory:"), clock=clock, send=lambda c, t: True)
+        server.register_prm(prm)
+        try:
+            assert call("/api/prm")[1]["boss_groups"].get("operators") is want, (pick, ops)
+        finally:
+            server.register_prm(None)
+            relay.stop()
+    monkeypatch.chdir(tmp_path)                                    # the bot stopped
+    monkeypatch.delenv("PRM_DB", raising=False)
+    for env, want in (({"PRM_GROUP_OPERATORS": "on", "PRM_BOSS_GROUP_PICK": "on", "PRM_GROUP_HER_SIDE": "on"}, True),
+                      ({"PRM_GROUP_OPERATORS": "on", "PRM_BOSS_GROUP_PICK": "off", "PRM_GROUP_HER_SIDE": "on"}, None),
+                      ({"PRM_GROUP_OPERATORS": "on", "PRM_BOSS_GROUP_PICK": "on", "PRM_GROUP_HER_SIDE": "off"}, None),
+                      ({"PRM_GROUP_OPERATORS": "off", "PRM_BOSS_GROUP_PICK": "on", "PRM_GROUP_HER_SIDE": "on"}, None)):
+        monkeypatch.setenv("PRM_COPILOT", "on")
+        monkeypatch.setenv("PRM_BOSS_GROUPS", "on")
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        assert call("/api/prm")[1]["boss_groups"].get("operators") is want, env
+
+
+def test_the_group_anchor_flag_is_shown_running_and_stopped_only_with_the_pick(tmp_path, monkeypatch):
+    """合作单挂在群上 (2026-12-02): GET /api/prm's ``boss_groups`` has ``anchor`` True only with PRM_GROUP_ANCHOR on and
+    the pick running (PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK and PRM_GROUP_HER_SIDE on), from the running bot and from .env
+    while it is stopped; no key at all otherwise."""
+    clock = Clock()
+    for pick, anchor, want in (("on", "on", True), ("off", "on", None), ("on", "off", None)):
+        cfg = SimpleNamespace(claude_relay="on", claude_relay_token="t" * 32, claude_relay_host="127.0.0.1",
+                              claude_relay_port=0, claude_relay_prefix="cc", claude_relay_wxids=[],
+                              claude_relay_db=":memory:", claude_relay_max_chars=1500, admin_wxid="wxid_admin",
+                              prm_copilot="on", prm_db=":memory:", prm_boss_groups="on", prm_group_with="老板测试",
+                              prm_boss_group_pick=pick, prm_group_her_side="on", prm_group_anchor=anchor)
+        relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), clock=clock, files_dir=tmp_path / "relay")
+        prm = PrmService(cfg, relay, store=PrmStore(":memory:"), clock=clock, send=lambda c, t: True)
+        server.register_prm(prm)
+        try:
+            assert call("/api/prm")[1]["boss_groups"].get("anchor") is want, (pick, anchor)
+        finally:
+            server.register_prm(None)
+            relay.stop()
+    monkeypatch.chdir(tmp_path)                                    # the bot stopped
+    monkeypatch.delenv("PRM_DB", raising=False)
+    for env, want in (({"PRM_GROUP_ANCHOR": "on", "PRM_BOSS_GROUP_PICK": "on", "PRM_GROUP_HER_SIDE": "on"}, True),
+                      ({"PRM_GROUP_ANCHOR": "on", "PRM_BOSS_GROUP_PICK": "off", "PRM_GROUP_HER_SIDE": "on"}, None),
+                      ({"PRM_GROUP_ANCHOR": "on", "PRM_BOSS_GROUP_PICK": "on", "PRM_GROUP_HER_SIDE": "off"}, None),
+                      ({"PRM_GROUP_ANCHOR": "off", "PRM_BOSS_GROUP_PICK": "on", "PRM_GROUP_HER_SIDE": "on"}, None)):
+        monkeypatch.setenv("PRM_COPILOT", "on")
+        monkeypatch.setenv("PRM_BOSS_GROUPS", "on")
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        assert call("/api/prm")[1]["boss_groups"].get("anchor") is want, env
+
+
 def test_the_groups_auto_all_flag_is_shown_running_and_stopped_only_with_what_it_needs(tmp_path, monkeypatch):
     """没有登记达人的群也自己接手 (2026-11-18): GET /api/prm's ``boss_groups`` has ``auto_all`` True only with
     PRM_GROUPS_AUTO_ALL, PRM_GROUPS_AUTO_LINK and PRM_GROUP_HER_SIDE on and not on the Mac's edge side, from the running

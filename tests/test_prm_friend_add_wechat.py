@@ -346,7 +346,9 @@ def test_bu_shi_ta_undoes_the_bots_own_link_and_says_what_was_not_undone(both):
     assert record["rejected"] == ["wxid_demo"] and record["candidate"] == {} and record["closed_at"] is None
     assert w.store.creator_links(party["id"]) == [] and w.store.party(party["id"])["active"]
     [unlinked] = [e for e in w.events(party["id"]) if e["kind"] == "creator_unlinked"]
-    assert (unlinked["actor"], unlinked["detail"]) == ("admin", {"account": AWEME})
+    # (第四次复查 2026-12-05: the unlink's place in the store's own order, ``seq``)
+    assert (unlinked["actor"], unlinked["detail"]) == ("admin", {"account": AWEME, "seq": unlinked["detail"]["seq"]})
+    assert isinstance(unlinked["detail"]["seq"], int) and unlinked["detail"]["seq"] > 0
     assert w.adds.on_new_friend(sure_friend()) is None                    # (never offered for it again)
     assert w.say(f"不是她 {add_id}").startswith(f"#{add_id} 现在没有在微信里问你的新好友")
     assert w.round() == []

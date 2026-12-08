@@ -355,7 +355,8 @@ def test_the_account_answers_never_cross_the_other_commands(clock, tmp_path, mon
             ("选 1", [], None),
             ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
             ("是这个号 1", ["found:yes"], "好的，记到小美的合作单上了：小红书号 …0427"),
-            ("不是这个号 1", ["found:no"], "1 已经记到她的合作单上了"),
+            # (第四次复查 2026-12-05 M4: his 「是这个号 1」 then 「不是这个号 1」: the newer word wins, the link goes)
+            ("不是这个号 1", ["found:no"], "1 不是她的号：已经从她的合作单上去掉了"),
             ("不是这个号 9、10", ["found:no"], "没有编号 9、10 的平台号问题"),
             ("不是她 1", ["friend:no"], "没有加微信 #1 这一条"),
         ]
@@ -365,6 +366,75 @@ def test_the_account_answers_never_cross_the_other_commands(clock, tmp_path, mon
             assert (reply is None) if said is None else (said in (reply or "")), (line, reply)
         helped = d.admin("帮助")
         assert helped.count("是这个号 <编号> / 不是这个号 <编号>") == 1 and helped.count("是她 <编号> / 不是她 <编号>") == 1
+    finally:
+        d.stop()
+
+
+def test_the_card_commands_never_cross_the_other_commands(clock, tmp_path, monkeypatch):
+    """达人资料卡 (PRM_ACCOUNT_CARD, 2026-12-02) on with everything else, 达人的平台号自己找 and 加微信在微信里 too: 「号 <名字> N」
+    / 「号 <名字> 不对」 (its question's answers), 「号 <名字> 抖音号 <号码>」 and 「资料卡 <名字>」 reach the card only (never the
+    review, a group's 「是 N」, 加微信's 「是她 N」, 「是这个号 N」, a deal's 「选 N」, the Mac), the others' lines never reach it,
+    and 「号 小美 1？」, 「号 小美」, 「号 1」, 「资料卡 小美…」 are no command of anybody's; 「帮助」 names it once."""
+    from src.prm import account_card as acd
+
+    d = make(clock, tmp_path, prm_account_card="on", prm_account_find="on", prm_friend_add="on",
+             prm_friend_add_wechat="on")
+    try:
+        d.router._admin.set_friend_add_answers(d.prm.friend_add_wechat)
+        d.router._admin.set_account_find_answers(d.prm.account_find)
+        d.router._admin.set_account_card_answers(d.prm.account_card)
+        card = d.prm.account_card
+        party = d.prm.store.party_by_wxid(CREATOR)["id"]
+        for value, who in (("dy_mei_0001", "她"), ("dy_mei_0002", "老板")):
+            d.prm.store.add_fact(party, acd.DY_NO, value, state="heard", source="private", who=who, chat_id=CREATOR,
+                                 said_at=d.clock.now)
+        card._load()["ask"][str(party)] = {"kind": acd.DY_NO, "values": ["dy_mei_0001", "dy_mei_0002"],
+                                           "at": d.clock.now}
+        hits = spy(d, monkeypatch)
+        real = card._command
+        monkeypatch.setattr(card, "_command", lambda *a: hits.append("card") or real(*a))
+        for obj, label in ((d.prm.account_find, "found"), (d.prm.friend_add_wechat, "friend")):
+            for name in ("admin_yes", "admin_no"):
+                real_one = getattr(obj, name)
+                monkeypatch.setattr(obj, name, lambda n, real_one=real_one, name=name, label=label:
+                                    hits.append(f"{label}:{name[6:]}") or real_one(n))
+        cases = [
+            ("号 小美 1？", [], None),
+            ("号 小美 1 2？", [], None),
+            ("号 小美 不对…", [], None),
+            ("号 小美", [], None),
+            ("号 1", [], None),
+            ("资料卡 小美…", [], None),
+            ("资料卡", [], None),
+            ("是 1", [], None),
+            ("选 1", [], None),
+            ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
+            ("是这个号 1", ["found:yes"], "没有编号 1 的平台号问题"),
+            # (review 2026-12-05 M3: several at once only for numbers a model read; a conflict takes one)
+            ("号 小美 1 2", ["card"], "这个问题只能选一个：回「号 小美 1」到「号 小美 2」"),
+            ("号 小美 1", ["card"], "好的，小美的抖音号用第 1 个：…0001，另外的不用了"),
+            ("号 小美 不对", ["card"], "小美现在没有要你选的平台号"),
+            ("号 小美 小红书号 xhs_mei_0003", ["card"], "好的，小美的小红书号记成 …0003（你确认的）"),
+            ("资料卡 小美", ["card"], "小美的资料卡：\n抖音号 …0001：你确认过（"),
+            ("合作单 小美", ["deal"], "小美（合作单 "),
+        ]
+        for line, want, said in cases:
+            who, reply = handled(d, hits, line)
+            assert who == want, (line, who, reply)
+            assert (reply is None) if said is None else (said in (reply or "")), (line, reply)
+        # an untied question of numbers a model read: 「号 小美 1 2」 is the card's and confirms both
+        for value in ("xhs_mei_0101", "xhs_mei_0102"):
+            d.prm.store.add_fact(party, acd.XHS_NO, value, state="heard", source="group", who="她那边",
+                                 chat_id=GROUP, said_at=d.clock.now, detail={"read": True, "untied": True})
+        card._load()["ask"][str(party)] = {"kind": acd.XHS_NO, "values": ["xhs_mei_0101", "xhs_mei_0102"],
+                                           "kinds": [acd.XHS_NO, acd.XHS_NO], "untied": True, "at": d.clock.now}
+        who, reply = handled(d, hits, "号 小美 1 2")
+        assert who == ["card"] and reply == "好的，…0101、…0102 都记成小美的号（你确认的）", (who, reply)
+        helped = d.admin("帮助")
+        assert helped.count("资料卡 <名字> / 号 <名字> <编号>|不对 / 号 <名字> 抖音号|小红书号|UID <号码>") == 1
+        assert helped.count("是这个号 <编号> / 不是这个号 <编号>") == 1
+        listed = d.admin("指令")
+        assert "号 名字 抖音号|小红书号|UID 号码" in listed and "号 名字 编号 / 号 名字 不对" in listed
     finally:
         d.stop()
 
@@ -410,6 +480,10 @@ def test_the_task_answers_never_cross_the_other_commands(clock, tmp_path, monkey
             ("是她 1", ["friend:yes"], "没有加微信 #1 这一条"),
             ("是这个号 1", ["found:yes"], "没有编号 1 的平台号问题"),
             (f"任务 {task_id} 1", ["task"], f"任务 {task_id} 没有第 1 位"),
+            # (review 2026-12-05 L7: 「任务 T 同名」 is the tasks', its question or hesitation nobody's)
+            (f"任务 {task_id} 同名", ["task"], f"任务 {task_id} 现在没有要看的同名的号"),
+            (f"任务 {task_id} 同名？", [], None),
+            (f"任务 {task_id} 同名吧", [], None),
             (f"任务 {task_id} 去掉 2", ["task"], f"好的，任务 {task_id} 第 2 顶不寄了"),
             (f"任务 {task_id} 抖音 dy_mei_8821", ["task"], f"好的，任务 {task_id} 用抖音 …8821"),
             # (2026-11-27: one picture's several colours, a hat added, a hat removed by its code)

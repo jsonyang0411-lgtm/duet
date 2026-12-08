@@ -167,6 +167,41 @@ the groups the bot drafts in every BOSS_SCAN_SEC (``_noname_notices``): one the 
 (``unnamed``: ``group_name`` "", ``watch_caught_up``) gets one line for the admin's chat, and one more once WeChat gives
 it a name (the backend takes it then without a restart); each once per group (NONAME_STATE), whatever switch is on.
 PrmService decides with ``group_named`` before a group draft is sent (PRM_GROUP_NAME_WAIT_HOURS: it waits for the name).
+
+运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, default off; counts only with the pick running: ``operators_on``;
+2026-12-02, real use: the pick had hung a deal on an agency's operator as the first of her side to speak; she then
+pulled a second group for another creator of the agency, and the scan left it to the owner with PICK_REGISTERED_WHY).  A
+registered creator the scan itself hung a deal on as the first of her side to speak, nobody having moved it since,
+is an operator hook (``operator_hook``, its rule, reasons and trade-off there).  A 老板拉的群 whose only registered people
+are such operators is taken by the pick as a new deal of a new party (``_pick_one``, ``_beside``: the one the group's
+name names, else the first of the others to speak, else, when only operators spoke, the first of the others in the
+member list, PICK_BESIDE); nobody else of her side there: it waits on the card (OPERATORS_WHY) and is looked at again
+(with the switch off again it shows PICK_REGISTERED_WHY).  With 没有登记达人的群也自己接手 running a group without the
+boss whose only registered people are such operators is taken by the auto scan as one with no registered creator
+(``_auto_group``, ``_all_group`` with ``ops``: the same order, PICK_BESIDE when only operators spoke); with it off, as
+before.  An operator hook is of her side in every linked group of another deal (``her_side``): her lines there are
+drafted (HER_SIDE_MARK); her own group and her private chat stay her deal's.
+
+合作单挂在群上 (PRM_GROUP_ANCHOR, default off; counts only with the pick running, as ``operators_on``: ``anchor_on``;
+2026-12-02, the owner: an agency's staff sit in two or three groups of its creators, the creator often in none: 「合作单
+跟着达人走，不跟着微信联系人走」).  A party is the creator; its wxid is her own, or an anchor (src/prm/anchor.py
+``anchor_of``: "the creator of this group", no WeChat id, ``is_anchor``).  With it on, a new group's deal hangs (the
+pick, ``_pick_one`` → ``_anchor_one``; the auto scan's ``_all_group``, where it would register a new party; never a
+person's 「是她」 / 「接群」+「是 N」 / console pick) on the member the group's name names (PICK_TITLE), on the one person
+there besides us and the bosses who is no party yet (PICK_ONLY), else on the group itself (PICK_GROUP, the party's wxid
+the anchor, its 称呼 ``title_call``; taken at once, nobody need speak first; a maybe-new card group, rule C, still once
+one of her side spoke).  No usable name in the title: it waits (ANCHOR_NONAME_WHY) and is looked at again (a renamed
+group is taken then).  Registered people never refuse a group by themselves: one whose deal the title names (her
+party's 称呼 or her own name) makes it today's question (PICK_REGISTERED_WHY / OPERATORS_WHY); else she is of that
+creator's side there.  The group is unconfirmed until a person confirms it, the admin is told once (PICKED_NOTICE /
+ALL_NOTICE with PICK_GROUP).  In an anchored group everybody but us, a boss, our people, the admin and the cc users is
+of her side (``her_side``, ``_side_people``): nobody there is "she".  The anchor is nobody's chat: nothing is sent,
+read, watched or looked up under it (PrmService ``group_only``; ``knows_private`` never asks); "she left" never fires
+(``_look_at_linked``).  From the group to a person: 「接群 <群名>」+「是 N」 / the card's 「改挂」 (``rehook``: the same
+party takes that member's wxid, as ``boss_dm.adopt`` does); a member the group's name names coming in later is moved to
+by the scan (``_anchor_named``, ANCHOR_MOVED_NOTICE), or, when she is a party already, the admin is told once and the
+deal stays on the group (ANCHOR_STUCK_NOTICE).  Off: no anchor is made; the anchors made stay anchors (every rule above
+that is about an anchor asks ``is_anchor``, never the switch; only the scan's own choices and moves need it on).
 """
 
 from __future__ import annotations
@@ -185,14 +220,19 @@ from typing import Callable, Optional
 from ..edge import text as edge_text
 from . import gates, pii
 from . import picture_text
+from .anchor import anchor_of, is_anchor, made_up
 from .friend_adds import wechat_switches as friend_add_switches
 from .page_alerts import ALERT_TAG, switch_on as alerts_switch
 from .takeover_tell import TAG as TAKEOVER_TAG, switch_on as takeover_switch
 from .boss_dm import TAG as BOSS_DM_TAG, switch_on as boss_dm_switch
 from .boss_at_tell import TAG as BOSS_AT_TAG, switch_on as boss_at_switch
+from .group_auto_name import NAMED as AUTO_NAMED, TYPED as AUTO_TYPED, GroupAutoName
 from .owed_tell import TAG as OWED_TAG, switch_on as owed_switch
 from .account_find import TAG as ACCOUNT_FIND_TAG, switch_on as account_find_switch
+from .account_card import TAG as ACCOUNT_CARD_TAG, switch_on as account_card_switch
 from .tasks import TAG as TASKS_TAG, mode_of as tasks_mode
+from .plan import TAG as PLAN_TAG, mode_of as plan_mode
+from .staff_chat import TAG as STAFF_TAG, switch_on as staff_switch
 from ..wechat.new_friends import is_me, is_wecom
 from .store import SENT, PartyError
 from .three_party import _SPLIT as NAMES_SPLIT, CREATED, CREATING, NOTICE as GROUP_NOTICE, UNSURE, group_with
@@ -332,9 +372,20 @@ PICK_ONLY = "only"                 # (PRM_GROUPS_AUTO_ALL, rule C: a 老板拉�
 # (PRM_GROUPS_AUTO_ALL, rule A: the first of her side to speak was in more other groups the scan read than somebody else
 # of her side, an agency's staff, say: the first speaker who is in the fewest, else the first member who is, ``_all_hook``)
 PICK_OWN_FIRST, PICK_OWN = "first_own", "own"
+# (运营拉的新群机器人自己接, PRM_GROUP_OPERATORS: only operators another deal hangs on spoke there, ``_beside``)
+PICK_BESIDE = "beside"
+# (合作单挂在群上, PRM_GROUP_ANCHOR: nobody there carries the name the group's name gives her: the deal hangs on the group,
+# its party's wxid the group's anchor, src/prm/anchor.py)
+PICK_GROUP = "group"
+# 第四次复查 2026-12-05: the picks that hang a deal on a group BY its name (or on the group itself): the one creator's name
+# that group's name holds ties a number to her (``title_ties``); any other pick (the first to speak, a person's 「是她」)
+# says nothing of whose that name is
+TIE_PICKS = (PICK_TITLE, PICK_GROUP, PICK_ONLY)
 PICK_HOW = {PICK_TITLE: "群名里有她的名字", PICK_FIRST: "她那边第一个在群里说话的人", PICK_ONLY: "群里除了我们和老板只有她",
             PICK_OWN_FIRST: "她那边说过话的人里，在别的群里出现最少的那位",
-            PICK_OWN: "她那边在别的群里出现最少的那位（说过话的人都在更多的群里）"}
+            PICK_OWN: "她那边在别的群里出现最少的那位（说过话的人都在更多的群里）",
+            PICK_BESIDE: "运营拉的群，合作单先挂在她那边的一个人身上",
+            PICK_GROUP: "群里没人叫群名里的这个名字，合作单挂在群上"}
 PICK_WAIT_WHY = ("群里不止一个人可能是她，群名里也认不出是谁：等她那边有人在群里说话，机器人就自己接手（合作单挂在第一个说话的人"
                  "身上）：等不及就点「是她」")
 PICK_OFF_WHY = "群里不止一个人可能是她，机器人不猜（PRM_BOSS_GROUP_PICK 关着）"
@@ -342,6 +393,33 @@ PICK_SIDE_WHY = ("群里不止一个人可能是她；PRM_BOSS_GROUP_PICK 开着
                  "（不然只有挂着的那个人的话起草）")
 PICK_REGISTERED_WHY = "群里有登记过（或停用过）的达人，机器人不替你选"
 PICKED_NOTICE, REHOOKED_NOTICE = "picked", "rehooked"           # ``notice``'s kinds of it
+# 运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, 2026-12-02; real use: an agency's operator the scan had hung a deal on as
+# the first of her side to speak pulled a second group for another creator of the agency, and the scan left it with
+# PICK_REGISTERED_WHY, every further group of hers too; the owner's premise of 2026-11-18: everybody in a group who is
+# not us, the boss or the admin is the creator's side).  An "operator hook" (``operator_hook``) is a registered creator
+# the scan itself hung a deal on that way, nobody having moved it since.  A 老板拉的群 whose only registered people
+# are such operators is taken by the pick as a new deal of a new party (``_beside``); her lines are her side's in every
+# linked group of another deal (``her_side``).  OPERATOR_PICKS: the ways of choosing that make one; OPERATORS_WHY: the
+# group has nobody else of her side to hang a new deal on (the card asks; the pick looks at it again, one may come in)
+OPERATOR_PICKS = (PICK_FIRST, PICK_OWN_FIRST)
+OPERATORS_WHY = "群里她那边只有挂着别的合作单的运营，没有能挂新合作单的人：机器人不替你选"
+# 合作单挂在群上 (PRM_GROUP_ANCHOR, 2026-12-02): the one reason a group the scan would hang on itself waits (its name has
+# nothing usable left: only our brand, 「群聊」…; looked at again each scan, a renamed group is taken then); what the
+# card says of a group it takes at its next look (never PICK_WAIT_WHY: nobody need speak first), and of a card group not
+# certainly new (rule C: taken once one of her side speaks); what the console's card and the admin's lines call the
+# "member" an anchored deal hangs on; the record's reason of a group without the boss so taken; rule 4: a member the
+# group's name names came in and the scan moved the deal to her (``rehook`` how), or could not (prm_meta ANCHOR_STATE
+# ``stuck``: chat -> her wxid, told once)
+ANCHOR_NONAME_WHY = ("群名里认不出是哪位达人（只剩品牌、「群聊」这类字），机器人不知道这张合作单该叫什么，没接手；群改了名机器人会再看："
+                     "等不及就点「是她」")
+ANCHOR_NEXT_WHY = "机器人下一次看群时自己接手（群里没人叫群名里的名字就挂在群上）：等不及就点「是她」"
+ANCHOR_MAYBE_WHY = ("拿不准是不是新拉的群；群名里也认不出是哪个人：等她那边有人在群里说话，机器人就自己接手（合作单挂在群上）："
+                    "等不及就点「是她」")
+ANCHOR_HOOK = "这个群"
+ANCHOR_WHY = "群里没有登记过的达人，群里也没人叫群名里的名字：合作单挂在群上"
+ANCHOR_MOVED_NOTICE, ANCHOR_STUCK_NOTICE = "anchor_moved", "anchor_stuck"     # ``notice``'s kinds of it
+ANCHOR_STATE = "group_anchor"
+REHOOK_TITLE = "title"
 # 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK, 2026-11-16; a real group waited two days on the card unnoticed): the admin
 # is told once when a group starts waiting for 「是她」 on the console's card (``_card_notices``: CARD_NOTICE, queued with
 # the lines above, tagged CARD_TAG); prm_meta CARD_STATE, JSON: {"at": when the switch first ran (WeChat's clock),
@@ -390,6 +468,9 @@ ALL_TITLE_WHY = "群里有几位登记过的达人，群名里只有她的名字
 NONAME_TAG = "noname"
 NONAME_STATE = "groups_noname"
 NONAME_NOTICE, NAMED_NOTICE = "noname", "named"               # ``notice``'s kinds of it
+# 新群自动起名 (PRM_GROUP_AUTO_NAME, src/prm/group_auto_name.py, 2026-12-03): the bot named such a group itself and
+# WeChat's database has the name: this line instead of NONAME_NOTICE / NAMED_NOTICE (``_noname_notices``)
+AUTONAMED_NOTICE = "autonamed"
 # (the backend's own words for a send to such a group, src/wechat/wcdb_backend.py GROUP_NO_NAME: a draft that waited for
 # the name in vain fails with them, PrmService._still_waits)
 NO_NAME_WHY = ("机器人不知道这个群在微信里叫什么（群还没有群名，或者还没读到），没法在微信里找到它，没有发：请手动发，"
@@ -402,6 +483,11 @@ MAYBE_PICK_WHY = ("拿不准是不是新拉的群；群里不止一个人可能�
 TITLE_WORDS = ("小红书", "视频号", "抖音", "快手", "淘宝", "天猫", "京东", "微信", "达人", "主播", "博主", "合作", "对接", "沟通",
                "交流", "商务", "带货", "直播", "选品", "寄样", "样品", "项目", "工作", "官方", "品牌", "群聊", "群")
 _TITLE_SPLIT = re.compile(r"[\W_和与跟]+")
+# 群名里她的昵称照原样 (2026-12-04; the real case: a group named 「<牌子>✖️aaa.bbb」, her 小红书 nickname exactly 「aaa.bbb」:
+# 聚水潭 was searched by 「aaa bbb」「aaa」「bbb」 and never by the nickname as written): a 「.」「_」「-」「·」 inside a name keeps
+# it whole (``title_written``); every other sign, white space and 和 / 与 / 跟 still cut as ``title_parts`` cuts
+_WRITTEN_SPLIT = re.compile(r"(?:[^\w.\-·]|[和与跟])+")
+_JOINERS = "._-·"
 
 
 def mask_name(text) -> str:
@@ -497,6 +583,45 @@ def title_parts(text, drop=()) -> list[str]:
     pattern = "|".join(r"\s*".join(re.escape(ch) for ch in w) for w in words)
     text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
     return [p for p in _TITLE_SPLIT.split(text) if p]
+
+
+def title_written(text, drop=()) -> list[str]:
+    """达人的平台号自己找 (2026-12-04): the nicknames a group's name gives her AS WRITTEN, before ``title_parts`` cuts them:
+    cleaned as ``title_parts`` cleans one (NFKC, ``drop`` and TITLE_WORDS out), then cut only where a name cannot go on
+    (white space, any sign but 「.」「_」「-」「·」, 和 / 与 / 跟), those four signs off each end, a leading 「@」 and a profile
+    title's affixes off (src/edge/profile_links.py TITLE_AFFIXES: 「aaa.bbb的个人主页」 is 「aaa.bbb」).  Only the pieces
+    ``title_parts`` would cut in two or more (one of the four signs inside) and that hold a letter (「12.01」 is a date):
+    「<牌子>✖️aaa.bbb」 → [「aaa.bbb」]; 「<牌子> x 小美」 → [] (``title_parts`` has it whole already).  In order, each once."""
+    from ..edge.profile_links import TITLE_AFFIXES          # (light: the edge package's, standard library only)
+    text = unicodedata.normalize("NFKC", str(text or ""))
+    # (a profile title's affixes first: 「的小红书主页」 is one, before TITLE_WORDS takes 「小红书」 out of it)
+    text = re.sub("|".join(re.escape(a) for a in sorted(TITLE_AFFIXES, key=len, reverse=True)), " ", text)
+    names = {"".join(unicodedata.normalize("NFKC", str(n or "")).split()) for n in drop or ()}
+    words = sorted({n for n in names if len(n) >= 2} | set(TITLE_WORDS), key=len, reverse=True)
+    pattern = "|".join(r"\s*".join(re.escape(ch) for ch in w) for w in words)
+    text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
+    out: list[str] = []
+    for piece in _WRITTEN_SPLIT.split(text):
+        piece = piece.strip(_JOINERS)
+        if (len([p for p in _TITLE_SPLIT.split(piece) if p]) >= 2 and any(ch.isalpha() for ch in piece)
+                and piece not in out):
+            out.append(piece)
+    return out
+
+
+def title_creators(text, drop=()) -> list[str]:
+    """Review 2026-12-05 (H1, M2): the names of creators a group's name holds, each once: her nickname as written
+    (``title_written``: 「mumu.qq」 is one name, never two) and every other piece ``title_parts`` leaves (two characters
+    at least, or one that is no lone 「x」; a letter in it: 「12.01」 is a date) that is no piece of one of those.
+    「<牌子>✖️mumu.qq」 → [「mumu.qq」];
+    「<牌子>&小美&mumu.qq」 → [「mumu.qq」, 「小美」]; 「老板、小美、星星」 (the boss in ``drop``) → [「小美」, 「星星」]."""
+    written = title_written(text, drop)
+    inside = {p.casefold() for name in written for p in title_parts(name, drop)}
+    # (第四次复查 2026-12-05: a piece of one character is a name too (「<牌子>×美&星星」 names two creators, never one);
+    # never a lone 「x」 between two names, a letter that stands for 「×」)
+    rest = [p for p in title_parts(text, drop)
+            if any(ch.isalpha() for ch in p) and (len(p) >= 2 or p.casefold() != "x") and p.casefold() not in inside]
+    return list(dict.fromkeys([*written, *rest]))
 
 
 def title_call(parts) -> str:
@@ -604,7 +729,7 @@ def told_lines(group) -> list[int]:
 def boss_groups_out(store, *, enabled: bool, why_not: str = "", boss=(), reserved=(),
                     boss_call: str = CALL_DEFAULT, warning: str = "", offer: Optional[dict] = None, asks=(),
                     ours=(), ours_warning: str = "", her_side: bool = False, group_max: int = MAX_DEFAULT,
-                    pick: bool = False, auto_all: bool = False) -> dict:
+                    pick: bool = False, auto_all: bool = False, operators: bool = False, anchor: bool = False) -> dict:
     """What the console shows (GET /api/prm ``boss_groups``; also the stopped bot's, from .env): on or off, why it cannot
     run at all now (``why_not``: the console's buttons are off then), what it warns of while it runs (``warning``, ""
     when nothing: a name of PRM_GROUP_WITH no one contact has, so no group is taken over by itself; the buttons stay
@@ -625,15 +750,22 @@ def boss_groups_out(store, *, enabled: bool, why_not: str = "", boss=(), reserve
     them to speak (PICK_WAIT_WHY), and the groups the scan took over so that nobody confirmed yet are ``picked``
     (``picked_out``: whom the deal hangs on and why, the others of her side, each a 「改挂」 on the card); no key with
     it off.  没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL with PRM_GROUPS_AUTO_LINK and PRM_GROUP_HER_SIDE, ``auto_all``):
-    ``auto_all`` True (the groups it takes count in ``manual_linked``); no key with it off."""
+    ``auto_all`` True (the groups it takes count in ``manual_linked``); no key with it off.  运营拉的新群机器人自己接
+    (PRM_GROUP_OPERATORS with the pick running, ``operators``): ``operators`` True; no key with it off, and a group
+    that waits with OPERATORS_WHY shows PICK_REGISTERED_WHY again (the reason without it).  合作单挂在群上
+    (PRM_GROUP_ANCHOR with the pick running, ``anchor``): ``anchor`` True; a group that would wait for one of her side to
+    speak says it is taken at the next look (ANCHOR_NEXT_WHY); a group whose deal hangs on the group (an anchor) shows
+    ANCHOR_HOOK as the member it hangs on (``picked_out``: the anchor itself as its ``wxid``)."""
     rows = store.boss_groups() if store is not None and enabled else []
     rows = [r for r in rows if not r.get("manual")]
 
     def why_of(r: dict, people: list) -> str:
+        if r["why"] == OPERATORS_WHY and not operators:
+            return PICK_REGISTERED_WHY         # (运营拉的新群机器人自己接 off now: the reason of before, never a stale one)
         if r["why"] or not pick or len(people) < 2:
             return r["why"]
         registered = any(store.party_by_wxid(m["wxid"], include_inactive=True) is not None for m in people)
-        return "" if registered else PICK_WAIT_WHY
+        return "" if registered else ANCHOR_NEXT_WHY if anchor else PICK_WAIT_WHY
 
     pending = []
     for r in rows:
@@ -665,6 +797,10 @@ def boss_groups_out(store, *, enabled: bool, why_not: str = "", boss=(), reserve
         out["pick"] = True
     if auto_all:
         out["auto_all"] = True
+    if operators:
+        out["operators"] = True
+    if anchor:
+        out["anchor"] = True
     picked = [picked_out(store, r, reserved, boss) for r in rows
               if r["state"] == LINKED and r.get("picked") and r.get("confirmed_at") is None]
     if picked:
@@ -675,11 +811,13 @@ def boss_groups_out(store, *, enabled: bool, why_not: str = "", boss=(), reserve
 def picked_out(store, row: dict, reserved=(), boss=()) -> dict:
     """A group the scan took over by choosing whom the deal hangs on, nobody confirmed yet, as the console's card shows it:
     the group, the deal (``deal_id``, its 称呼 ``call``), the member it hangs on (``hook``: wxid, name as this account
-    sees them), why (``how``: ``PICK_HOW``'s words) and the others of her side (``members``: each a 「改挂」)."""
+    sees them), why (``how``: ``PICK_HOW``'s words) and the others of her side (``members``: each a 「改挂」).  A deal that
+    hangs on the group (合作单挂在群上: an anchor, ``is_anchor``): ``hook`` is the anchor named ANCHOR_HOOK, every member
+    of her side a 「改挂」."""
     party = store.party(int(row.get("party_id") or 0)) if row.get("party_id") else None
     her = str((party or {}).get("wxid") or "")
     people = candidates(row["members"], {b.get("wxid") for b in row["boss"]}, reserved, boss)
-    hook = next((m for m in row["members"] if m.get("wxid") == her), None)
+    hook = {"name": ANCHOR_HOOK} if is_anchor(her) else next((m for m in row["members"] if m.get("wxid") == her), None)
     return {"chat": row["chat"], "name": row["name"], "size": len(row["members"]) + 1,
             "deal_id": row.get("deal_id"), "call": str((party or {}).get("name") or ""),
             "how": PICK_HOW.get(str(row.get("picked") or ""), ""),
@@ -766,6 +904,10 @@ class BossGroups:
         # 老板拉的群里机器人自己选人 (2026-11-13): the switch, our brand (taken out of a group's name, ``title_parts``), and
         # each pending group's session time when its lines were last read for who spoke first (``_first_speaker``)
         self._pick = str(getattr(config, "prm_boss_group_pick", "off") or "off").strip().lower() == "on"
+        # 运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, 2026-12-02; counts only with the pick running: ``operators_on``)
+        self._operators = str(getattr(config, "prm_group_operators", "off") or "off").strip().lower() == "on"
+        # 合作单挂在群上 (PRM_GROUP_ANCHOR, 2026-12-02; counts only with the pick running: ``anchor_on``)
+        self._anchor = str(getattr(config, "prm_group_anchor", "off") or "off").strip().lower() == "on"
         # 老板拉的群在微信里选 (2026-11-16; never on the Mac's edge side: the admin's chat is read on Windows there)
         self._card_wechat = (str(getattr(config, "prm_groups_wechat_pick", "off") or "off").strip().lower() == "on"
                              and str(getattr(config, "wechat_backend", "") or "") != "edge")
@@ -783,6 +925,9 @@ class BossGroups:
                         "PRM_GROUP_HER_SIDE on: not used")
         self._card_kept: Optional[dict] = None    # CARD_STATE, read once a run
         self._noname_at = 0.0                     # 群还没有群名: when the groups' names were last looked at (``sweep``)
+        # 新群自动起名 (PRM_GROUP_AUTO_NAME; off, the default: ``on`` False, nothing of it): ``_noname_notices`` has it
+        # name such a group once a day and reads the name back
+        self.auto_name = GroupAutoName(store, config, lambda: self._backend, clock=clock, blocked=self.lock_held)
         self._told_at = 0.0                       # when the lines owed were last sent (``_auto_tell``; ``sweep``)
         self._brand = " ".join(str(getattr(config, "prm_friend_add_brand", "") or "").split())
         self._pick_seen: dict[str, Optional[float]] = {}
@@ -860,10 +1005,13 @@ class BossGroups:
                 {BOSS_AT_TAG} if boss_at_switch(config) else set()) | (
                 {OWED_TAG} if owed_switch(config) else set()) | (
                 {ACCOUNT_FIND_TAG} if account_find_switch(config) else set()) | (
-                {TASKS_TAG} if tasks_mode(config) != "off" else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间
+                {ACCOUNT_CARD_TAG} if account_card_switch(config) else set()) | (
+                {TASKS_TAG} if tasks_mode(config) != "off" else set()) | (
+                {PLAN_TAG} if plan_mode(config) != "off" else set()) | (
+                {STAFF_TAG} if staff_switch(config) else set()) | {NONAME_TAG}   # (掉线提醒; 人工接管期间
             #                                              她说话时提醒管理员; 老板私聊交代; 老板在群里 @ 我们没人管时提醒;
-            #                                              说了「稍等」以后没下文时提醒; 达人的平台号自己找; 群还没有群名:
-            #                                              no switch)
+            #                                              说了「稍等」以后没下文时提醒; 达人的平台号自己找; 达人资料卡; 大脑试运行;
+            #                                              对接人的私聊; 群还没有群名: no switch)
             picked = ({r["chat"] for r in store.boss_groups((LINKED,)) if r.get("picked")}
                       if self._pick and not self._auto else set())
 
@@ -924,6 +1072,19 @@ class BossGroups:
         """老板拉的群里机器人自己选人 runs: PRM_BOSS_GROUP_PICK on, with PRM_BOSS_GROUPS and PRM_GROUP_HER_SIDE (with her
         side off only the one member the deal hangs on would be drafted: a wrong choice would silence the group)."""
         return self._pick and self._on and self._her_side
+
+    @property
+    def operators_on(self) -> bool:
+        """运营拉的新群机器人自己接 runs: PRM_GROUP_OPERATORS on with 老板拉的群里机器人自己选人 running (``pick_on``:
+        PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK and PRM_GROUP_HER_SIDE on)."""
+        return self._operators and self.pick_on
+
+    @property
+    def anchor_on(self) -> bool:
+        """合作单挂在群上 runs: PRM_GROUP_ANCHOR on with 老板拉的群里机器人自己选人 running (``pick_on``: PRM_BOSS_GROUPS,
+        PRM_BOSS_GROUP_PICK and PRM_GROUP_HER_SIDE on).  Only the scan's own choices and moves ask it; an anchor made
+        stays one whatever it says (``is_anchor``)."""
+        return self._anchor and self.pick_on
 
     @property
     def all_on(self) -> bool:
@@ -997,7 +1158,8 @@ class BossGroups:
                                boss=self._with, reserved=self._reserved, boss_call=self._call, warning=self.warning(),
                                offer=self.offered(), asks=list(self._asks.values()), ours=self._ours_names,
                                ours_warning=self.ours_warning(), her_side=self._her_side, group_max=self._max,
-                               pick=self.pick_on, auto_all=self.all_on)
+                               pick=self.pick_on, auto_all=self.all_on, operators=self.operators_on,
+                               anchor=self.anchor_on)
 
     # ── what the PRM service asks (any thread; no lock of this class is taken) ──
 
@@ -1145,19 +1307,78 @@ class BossGroups:
         the admin, a cc user, and a registered creator (a stopped one too: another creator's words are never hers).
         Only in a group of at most PRM_BOSS_GROUP_MAX members (the row's, as last read: a big group an operator linked
         by hand keeps everybody else's lines as context, never a Mac job per member).  False with the switch off, and
-        for a line without a sender (WeChat's own)."""
+        for a line without a sender (WeChat's own).  运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, ``operators_on``): an
+        agency's operator another deal hangs on (``operator_hook``) is of her side here too (``_side_member``).
+        合作单挂在群上 (a deal that hangs on the group: its party's wxid an anchor, ``is_anchor``): nobody there is she,
+        everybody but us, a boss, one of ours, the admin and a cc user is of her side, a registered creator of another deal
+        (a stopped one, an operator hook) too: there she speaks for this creator; whatever PRM_GROUP_HER_SIDE says now
+        (nobody else there could be drafted)."""
         sender = str(sender or "").strip()
-        if (not self._her_side or not sender or sender.endswith("@chatroom")
+        anchored = is_anchor((party or {}).get("wxid"))
+        if ((not self._her_side and not anchored) or not sender or sender.endswith("@chatroom")
                 or sender == str((party or {}).get("wxid") or "") or sender in self._reserved
                 or is_me(sender, self._own()) or len((row or {}).get("members") or []) + 1 > self._max):
             return False
         if self.who(row or {}, sender, name) in (BOSS, US):
             return False                       # (a boss, one of ours: PRM_GROUP_OURS)
-        return self._store.party_by_wxid(sender, include_inactive=True) is None
+        if anchored:
+            return True                        # (合作单挂在群上: everybody of her side speaks for this creator)
+        return self._side_member(sender)
+
+    def _side_member(self, wxid: str) -> bool:
+        """May this member of a linked group (not the group's own party, not ours, not a boss) be of her side: no party
+        at all (active or stopped: another creator's words are never hers), or (PRM_GROUP_OPERATORS) an operator another
+        deal hangs on (``operator_hook``)."""
+        return (self._store.party_by_wxid(wxid, include_inactive=True) is None
+                or self.operator_hook(wxid) is not None)
+
+    def operator_hook(self, wxid) -> Optional[dict]:
+        """运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS on, ``operators_on``; else None): the registered creator with this
+        wxid when she is an "operator hook": somebody the bot itself hung a deal on as the first of her side to speak,
+        taken for an agency's operator.  None otherwise.  All of these, for the reasons each gives:
+
+        - an active party: a creator a person stopped (停用) is never one (as before, the console asks);
+        - a linked group of hers whose deal the scan hung on her as the first of her side to speak there (its row's
+          ``picked`` in OPERATOR_PICKS: PICK_FIRST of 老板拉的群里机器人自己选人 / 没有登记达人的群也自己接手, and
+          PICK_OWN_FIRST, the same choice made among the ones in the fewest other groups): no name, no being alone
+          there told she is the creator, only that she spoke first, which an operator does.  PICK_TITLE (the group's
+          name has her name), PICK_ONLY (nobody else there), PICK_OWN (she never spoke) and PICK_BESIDE (hung beside an
+          operator) never make one;
+        - the scan registered her right then (the deal's takeover record, EVENT for that group, ``new`` by the system)
+          and nobody moved the deal since (no ``rehooked`` record: the card's 「改挂」 or 「接群」+「是 N」 is a person's
+          word for that member; the scan's own move after the hook left chose by other rules).  A person's 「是她」,
+          「接群」+「是 N」, a console registration, a creator the boss's private chat registered (PRM_BOSS_DM, adopted:
+          ``new`` false): a person's word, never one.
+
+        Nothing of her deal counts against it (2026-12-02, the coordinator: no ``creator_links`` row, no verified sample
+        order, no 达人资料卡 or premise account is asked for): those say who the creator of the deal is, never who the
+        member it hangs on is, and every healthy deal gets an account sooner or later (「是这个号 N」 links one to the
+        hook's party), so an operator would stop being one and her next group would wait again.  The trade-off: a real
+        creator who happened to be the first speaker of her own group counts as one too; a second group with her is then
+        a new deal, unconfirmed (every draft waits), that a person moves (「接群 <群名>」 + 「是 N」, 「改挂」) or drops
+        (「不接群 <群名>」).  Read from prm.db each time (a person's re-hook counts at once)."""
+        if not self.operators_on:
+            return None
+        wxid = str(wxid or "").strip()
+        party = self._store.party_by_wxid(wxid) if wxid and not wxid.endswith("@chatroom") else None
+        if party is None:
+            return None
+        pid = int(party["id"])
+        for row in self._store.boss_groups((LINKED,)):
+            if (int(row.get("party_id") or 0) != pid or str(row.get("picked") or "") not in OPERATOR_PICKS
+                    or row.get("manual") not in (None, 0, False, AUTO)):
+                continue
+            records = [ev for ev in reversed(self._store.events(int(row.get("deal_id") or 0), limit=None,
+                                                                 kinds=(EVENT,)))
+                       if str((ev.get("detail") or {}).get("chat") or "") == row["chat"]]
+            if (records and records[0]["detail"].get("new") is True and records[0].get("actor") == "system"
+                    and not any("rehooked" in (ev.get("detail") or {}) for ev in records)):
+                return party
+        return None
 
     def side_ids(self, row: dict, party: dict) -> set:
         """The members of her linked group who are of her side (``her_side``, by the row's members as last read)."""
-        if not self._her_side:
+        if not self._her_side and not is_anchor((party or {}).get("wxid")):
             return set()
         return {str(m.get("wxid") or "") for m in (row or {}).get("members") or []
                 if self.her_side(row, party, str(m.get("wxid") or ""), str(m.get("name") or ""))}
@@ -1220,8 +1441,11 @@ class BossGroups:
         without it (as before).  None (re-review 2026-11-11 N1): it could not answer now (it raised, the database is
         not readable, this account's wxid is not known yet): not kept, asked again next time; never taken for "she has
         no private chat".  Never the send path's ``chat_target`` (it logs an error with her wxid for a chat it cannot
-        name)."""
+        name).  A wxid that is no WeChat id (an anchor, 老板私聊交代的事's placeholder: ``anchor.made_up``): False, the
+        backend never asked."""
         wxid = str(wxid or "")
+        if made_up(wxid):
+            return False
         now = self._clock()
         kept = self._knows.get(wxid)
         if kept is not None and now - kept[0] < KNOWS_SEC:
@@ -1434,11 +1658,11 @@ class BossGroups:
 
     def _side_people(self, row: dict, party: dict) -> list:
         """The members of ``row`` of her side besides her (``her_people``), none of them a registered creator (a stopped
-        one too: another creator's words are never hers)."""
+        one too: another creator's words are never hers) but an operator another deal hangs on (PRM_GROUP_OPERATORS,
+        ``_side_member``).  合作单挂在群上 (an anchor): every one of them (``her_side``)."""
         her = str((party or {}).get("wxid") or "")
         return [m for m in self.her_people(row, party)
-                if m.get("wxid") and m["wxid"] != her
-                and self._store.party_by_wxid(m["wxid"], include_inactive=True) is None]
+                if m.get("wxid") and m["wxid"] != her and (is_anchor(her) or self._side_member(m["wxid"]))]
 
     def note_line(self, chat: str, written: float) -> None:
         """A line of the group was handled, ours too (where the watch starts after a restart: ``_since``)."""
@@ -1473,7 +1697,8 @@ class BossGroups:
         how many are in it besides her, us and a boss; ``boss`` only when one of PRM_GROUP_WITH is in it ([] else); its
         ``lines`` are the newest LINES_TOLD_MANUAL and may be hers (她) and ours (我们) too (the catch-up's).  她那边的人
         (PRM_GROUP_HER_SIDE on): ``her_side`` True (the lines of her side's other people are drafted too, each marked
-        HER_SIDE_MARK in the job's text; a kept one's ``who`` is HER_SIDE); no key at all with the switch off."""
+        HER_SIDE_MARK in the job's text; a kept one's ``who`` is HER_SIDE); no key at all with the switch off, but for a
+        group whose deal hangs on the group (合作单挂在群上: everybody there is her side, ``her_side``)."""
         row = self._store.boss_group(chat) or {}
         manual = bool(row.get("manual"))
         lines = [x for x in row.get("lines") or [] if isinstance(x, dict)][-(LINES_TOLD_MANUAL if manual else LINES_TOLD):]
@@ -1491,7 +1716,8 @@ class BossGroups:
                                                != US))
             if not bosses:
                 out["boss"] = []
-        if self._her_side:
+        if self._her_side or (row.get("party_id") and is_anchor(
+                (self._store.party(int(row["party_id"])) or {}).get("wxid"))):
             out["her_side"] = True
         return out
 
@@ -1696,7 +1922,13 @@ class BossGroups:
             row = self._store.boss_group(chat)
             if name is None or row is None or row["state"] != LINKED or not self.group_read(chat):
                 continue
-            if not name and chat not in kept["told"]:
+            auto = self._auto_named(chat, row, name) if self.auto_name.on else None
+            if auto == "wait":
+                continue                       # (新群自动起名: typed, its read-back waits; no line meanwhile)
+            if auto == AUTO_NAMED:
+                kind, mark = AUTONAMED_NOTICE, "named"
+                kept["told"].setdefault(chat, now)
+            elif not name and chat not in kept["told"]:
                 kind, mark = NONAME_NOTICE, "told"
             elif name and chat in kept["told"] and chat not in kept["named"]:
                 kind, mark = NAMED_NOTICE, "named"
@@ -1713,13 +1945,40 @@ class BossGroups:
             queued += 1
             logger.info("PRM: group %s…: %s; the admin's chat is told once", chat[:8],
                         "WeChat gives it no name, its drafts cannot be sent" if kind == NONAME_NOTICE
-                        else "WeChat gives it a name now")
+                        else "the bot named it" if kind == AUTONAMED_NOTICE else "WeChat gives it a name now")
         if queued:
             there = {r["chat"] for r in self._store.boss_groups()}
             self._store.set_meta_value(NONAME_STATE, json.dumps(
                 {key: {c: at for c, at in found.items() if c in there} for key, found in kept.items()},
                 ensure_ascii=False, sort_keys=True))
         return queued
+
+    def lock_held(self) -> bool:
+        """Does THIS thread hold BossGroups' lock (a scan, a pick, a link: the premise hook runs under it)?  The window
+        chores (窗口里点开没下载的图, 新群自动起名) never drive the WeChat window, nor wait for its lock, while it does: a
+        send holding the window lock must never wait on this one.  True when it cannot be told (the safe side)."""
+        owned = getattr(self._lock, "_is_owned", None)
+        try:
+            return bool(owned()) if callable(owned) else False
+        except Exception:
+            return True
+
+    def _auto_named(self, chat: str, row: dict, name: str) -> Optional[str]:
+        """新群自动起名 (PRM_GROUP_AUTO_NAME on) for a group ``_noname_notices`` looks at: AUTO_NAMED once the name the bot
+        typed is WeChat's (``GroupAutoName.read_back``), "wait" while it may still come, or when the bot typed it just
+        now (``try_name``: once a day, a group with no name, after her name on the deal); None otherwise (the lines as
+        before: the read-back failed, the try did not work or was not made)."""
+        verdict = self.auto_name.read_back(chat, name)
+        if verdict == AUTO_NAMED:
+            return AUTO_NAMED
+        if verdict is None and self.auto_name.typed(chat):
+            return "wait"
+        if name or verdict is not None:
+            return None
+        party = self._store.party(int(row["party_id"])) if row.get("party_id") else None
+        if party is None:
+            return None
+        return "wait" if self.auto_name.try_name(chat, str(party.get("name") or "")) == AUTO_TYPED else None
 
     def _tell_owed(self, now: float) -> int:
         """The lines owed that no scan sent (another feature's, ``owe``; a scan that does not run, its switch off): at most
@@ -1998,6 +2257,11 @@ class BossGroups:
         way (second review 2026-10-31 F4: any doubt waits for the console's 「是她」, nothing is ignored silently)."""
         if self._making(people):
             return WAITING, MAKING_WHY, ": a 三方群 is being made for her (拉三方群), looked at again once it is done"
+        if len(people) == 1 and self.operator_hook(people[0]["wxid"]) is not None:
+            # (运营拉的新群机器人自己接, PRM_GROUP_OPERATORS: the one person there is an operator another deal hangs on, no
+            # creator of this group: never linked to her deal nor ignored for its 三方群; the card asks, and the pick
+            # looks at it again, ``_pick_pending``: one of the new creator's side may come in)
+            return PENDING, OPERATORS_WHY, ": the one there is an operator another deal hangs on; the console asks"
         if len(people) == 1 and self._has_group(people[0]["wxid"]):
             return IGNORED, HAS_GROUP_WHY, ": she has a 三方群 (made or unsure), not taken over"
         if len(people) > 1 and self._ours(people):
@@ -2165,12 +2429,17 @@ class BossGroups:
         person, as before.  没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL on, ``all_on``; rule C): one that waits only
         because it is not certainly new (MAYBE_WHY) is taken the same way, with one person besides us and the bosses she
         is it (PICK_ONLY); its members are read again only when something was said there since it was last looked at.
-        Returns how many were taken over."""
+        运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, ``operators_on``): one that waits because nobody of her side but
+        operators another deal hangs on is there (OPERATORS_WHY) is looked at again too: one may have come in.
+        合作单挂在群上 (PRM_GROUP_ANCHOR, ``anchor_on``): one that waits because its name gives no name
+        (ANCHOR_NONAME_WHY) is looked at again too: it may have been renamed.  Returns how many were taken over."""
         if not self.pick_on or self._unknown or self._ours_unknown:
             return 0
-        maybe = self.all_on
+        maybe, ops, anchor = self.all_on, self.operators_on, self.anchor_on
         rows = [r for r in self._store.boss_groups((PENDING,)) if not r.get("manual")
-                and ((not r.get("why") and self._sure(r)) or (maybe and r.get("why") == MAYBE_WHY))]
+                and ((not r.get("why") and self._sure(r)) or (maybe and r.get("why") == MAYBE_WHY)
+                     or (ops and r.get("why") == OPERATORS_WHY and self._sure(r))
+                     or (anchor and r.get("why") == ANCHOR_NONAME_WHY))]
         if not rows:
             return 0
         listed = self._listed_groups()
@@ -2218,12 +2487,59 @@ class BossGroups:
         """达人的平台号自己找 (PRM_ACCOUNT_FIND, src/prm/account_find.py): the names the groups linked to this deal give her
         by their name, as the pick reads one (``title_parts`` cleaned of our brand, the bosses', our own people's and the
         names of the members who are not hers: ``_drop_words``; pieces of one character left out): the 称呼 the whole name
-        gives (``title_call``), then each piece of it when there are several; each once.  [] for none."""
+        gives (``title_call``), then each piece of it when there are several; each once.  [] for none.  2026-12-04: first
+        of all her nickname as the name writes it when a 「.」「_」「-」「·」 inside it would cut it (``title_written``:
+        「<牌子>✖️aaa.bbb」 gives 「aaa.bbb」, then 「aaa bbb」「aaa」「bbb」 as before)."""
         out: list = []
         for row in self._store.boss_groups((LINKED,), deal_id=int(deal_id)):
-            parts = [p for p in title_parts(row.get("name"), self._drop_words(row, row.get("members") or []))
+            drop = self._drop_words(row, row.get("members") or [])
+            parts = [p for p in title_parts(row.get("name"), drop)
                      if len(p) >= 2]               # (a single 「x」 between two names is no part of hers)
-            for name in [title_call(parts), *(parts if len(parts) > 1 else [])]:
+            for name in [*title_written(row.get("name"), drop), title_call(parts), *(parts if len(parts) > 1 else [])]:
+                if name and name not in out:
+                    out.append(name)
+        return out
+
+    def title_whole(self, chat, written: bool = False) -> list:
+        """达人的平台号自己找 (2026-12-04): the names this linked group's name gives her as a WHOLE (no piece of one): her
+        nickname as written (``title_written``) and the 称呼 of the whole name (``title_call``); [] for a group not linked
+        or a name with nothing of hers left.  ``written`` (review of 0fc1231): her nickname as written only (the one a
+        boss's profile link must have to name her account, src/prm/account_find.py ``boss_heard``)."""
+        row = self._store.boss_group(str(chat or ""))
+        if row is None or row.get("state") != LINKED:
+            return []
+        drop = self._drop_words(row, row.get("members") or [])
+        parts = [p for p in title_parts(row.get("name"), drop) if len(p) >= 2]
+        names = [*title_written(row.get("name"), drop), *([] if written else [title_call(parts)])]
+        return [n for n in dict.fromkeys(names) if n]
+
+    def title_creators(self, chat) -> list:
+        """Review 2026-12-05 M2: the creators' names this linked group's name holds (``title_creators``, cleaned of our
+        brand, the bosses', our own people's: ``_drop_words``); [] for a group not linked."""
+        row = self._store.boss_group(str(chat or ""))
+        if row is None or row.get("state") != LINKED:
+            return []
+        return title_creators(row.get("name"), self._drop_words(row, row.get("members") or []))
+
+    def title_ties(self, deal_id, call: str = "") -> list:
+        """第四次复查 2026-12-05 (H1, tie source b): the names the groups linked to this deal give her that may TIE a number
+        a model read to her (达人资料卡 ``her_name_list``; the names to SEARCH her by stay ``title_names``): the one
+        creator's name a group's name holds (``title_creators``, one-character pieces counted, an agency's name none),
+        as written, and only when the deal was hung on that group by its name or as its anchor (the row's ``picked``
+        TIE_PICKS); any other group gives only a name of it that is her 称呼 ``call`` (tie source a; "" when her 称呼
+        ties nothing: then nothing).  Each once; [] for none."""
+        from .account_find import AGENCY_WORDS            # (account_find never imports this module)
+        out: list = []
+        key = _key(call)
+        for row in self._store.boss_groups((LINKED,), deal_id=int(deal_id)):
+            drop = self._drop_words(row, row.get("members") or [])
+            names = title_creators(row.get("name"), drop)
+            people = [n for n in names if not any(w in str(n).casefold() for w in AGENCY_WORDS)]
+            if len(people) == 1 and str(row.get("picked") or "") in TIE_PICKS and len(people[0]) >= 2:
+                picks = [people[0]]
+            else:
+                picks = [n for n in people if key and _key(n) == key]
+            for name in picks:
                 if name and name not in out:
                     out.append(name)
         return out
@@ -2233,7 +2549,12 @@ class BossGroups:
         (kept, and its name as WeChat gives it now); nobody who may be her is a registered or stopped creator (else a
         person says whose it is, as before); then whom the deal hangs on (``_choose``): taken over with her (``take_over``
         with ``picked``: the deal's 称呼 from the group's name, ``title_call``; every draft waits until a person
-        confirms it) and the admin is told once (PICKED_NOTICE).  Returns 1 when it was taken over."""
+        confirms it) and the admin is told once (PICKED_NOTICE).  运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS,
+        ``operators_on``): when the only registered people there are operators other deals hang on (``operator_hook``,
+        each active), it is taken as a new deal of a new party all the same (``_beside``: never one of them; the deal's
+        称呼 cleaned of their names too), the admin's line says who is taken for an operator (``operators``); nobody
+        else of her side there: it waits on the card (OPERATORS_WHY, kept on the row) and is looked at again.  Returns
+        1 when it was taken over."""
         chat = row["chat"]
         read = getattr(self._backend, "group_members", None)
         raw = read(chat) if callable(read) else None
@@ -2255,15 +2576,31 @@ class BossGroups:
             row = {**row, **fields}
         ids, never = self._not_her(row)
         people = candidates(members, ids, self._reserved, never)
-        if not people or any(self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None for m in people):
+        if not people:
             return 0
-        her, how = self._choose(row, people, members, own_name, _num((info or {}).get("last_at")))
         maybe = row.get("why") == MAYBE_WHY
+        if self.anchor_on:                     # (合作单挂在群上: the title's person, the one person, else the group)
+            return self._anchor_one(row, name, members, people, own_name, maybe, _num((info or {}).get("last_at")),
+                                    now)
+        registered = [m for m in people if self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None]
+        ops = self._operators_of(registered) if registered and not maybe else []
+        if registered and not ops:
+            return 0                           # (a registered or stopped creator there: a person says whose it is)
+        last_at = _num((info or {}).get("last_at"))
+        if ops:                                # (运营拉的新群机器人自己接: only operators of other deals are registered)
+            free = [m for m in people if all(m["wxid"] != o["wxid"] for o in ops)]
+            why = "" if free else OPERATORS_WHY
+            if why != (row.get("why") or ""):  # (the card says why it waits; one of her side came in: it does not)
+                self._store.update_boss_group(chat, now, states=(PENDING,), why=why)
+                row = {**row, "why": why}
+            her, how = self._beside(row, free, ops, members, own_name, last_at)
+        else:
+            her, how = self._choose(row, people, members, own_name, last_at)
         if her is None and maybe and len(people) == 1:
             her, how = people[0], PICK_ONLY    # (rule C: one person besides us and the bosses: she is it)
         if her is None:
             return 0                           # (nobody of her side spoke yet: it waits, and is looked at again)
-        call = title_call(title_parts(name, self._drop_words(row, members, own_name)))
+        call = title_call(title_parts(name, self._drop_words(row, members, own_name) + [o["name"] for o in ops]))
         call = call or her_name(her.get("name"), her["wxid"])
         out = self.take_over(chat, her["wxid"], her.get("name") or "", actor="system", picked=how, call=call)
         if not out.get("ok"):
@@ -2277,9 +2614,218 @@ class BossGroups:
         self._auto_owe(self._auto_state(), "", chat, PICKED_NOTICE,
                        {"chat": chat, "name": name, "size": len(members) + 1, "party": party, "out": out, "how": how,
                         "hook": str(her.get("name") or ""), "others": len(people) - 1,
-                        "same": [{"id": p["id"], "name": p["name"]} for p in same], **({"maybe": True} if maybe else {})},
+                        "same": [{"id": p["id"], "name": p["name"]} for p in same],
+                        **({"maybe": True} if maybe else {}),
+                        **({"operators": [{"name": o["name"], "party": o["party"]} for o in ops]} if ops else {})},
                        now)
         return 1
+
+    # ── 合作单挂在群上 (PRM_GROUP_ANCHOR, 2026-12-02) ──────────────────────────
+
+    def _registered(self, people: list) -> list:
+        """``[(member, party)]`` of the ones of ``people`` who are a party (active or stopped)."""
+        out = []
+        for member in people:
+            party = self._store.party_by_wxid(member["wxid"], include_inactive=True)
+            if party is not None:
+                out.append((member, party))
+        return out
+
+    def _anchor_choice(self, name, drop: list, people: list, registered: list) -> tuple:
+        """Rule 1 of 合作单挂在群上: whom a new group's deal hangs on (``people``: the ones who may be her; ``registered``:
+        ``[(member, party)]`` of them who are parties; ``drop``: what the name is cleaned of, ``_drop_words``):
+        ``(kind, member, call)``.  "ask": a registered member's deal is the one the name names (her party's 称呼 or her
+        own name: maybe her second group, today's question); "her": exactly one of the others has a name the group's
+        name has (PICK_TITLE); "only": she is the one person there and no party (PICK_ONLY); "group": the group itself
+        (``member`` None; ``call`` "" when the name has nothing usable left).  ``call``: the deal's 称呼, the group's
+        name cleaned of ``drop`` and the registered members' names (``title_call``), else the member's name."""
+        parts = title_parts(name, drop)
+        if any(title_has(parts, m.get("name"), drop) or title_has(parts, p.get("name"), drop) for m, p in registered):
+            return "ask", None, ""
+        taken = {m["wxid"] for m, _ in registered}
+        free = [m for m in people if m["wxid"] not in taken]
+        others = [*drop, *(m.get("name") for m, _ in registered), *(p.get("name") for _, p in registered)]
+        parts = title_parts(name, others)
+        call = title_call(parts)
+        hits = [m for m in free if title_has(parts, m.get("name"), others)]
+        if len(hits) == 1:
+            return "her", hits[0], call or her_name(hits[0].get("name"), hits[0]["wxid"])
+        if len(people) == 1 and free:
+            return "only", free[0], call or her_name(free[0].get("name"), free[0]["wxid"])
+        return "group", None, call
+
+    def _anchor_one(self, row: dict, name: str, members: list, people: list, own_name: str, maybe: bool,
+                    last_at: Optional[float], now: float) -> int:
+        """``_pick_one`` with 合作单挂在群上 on (``anchor_on``): ``_anchor_choice``.  "ask": the group waits for a person
+        with today's reason (PICK_REGISTERED_WHY / OPERATORS_WHY, ``waiting_why``); "her" / "only": taken over with her
+        as today (``take_over`` with PICK_TITLE / PICK_ONLY); "group": taken over at once with the group's anchor
+        (``anchor_of``; PICK_GROUP, the 称呼 ``call``), every registered member of her side there (the admin's line says
+        so); with no usable name it waits with ANCHOR_NONAME_WHY (looked at again each scan).  A card group not certainly
+        new (``maybe``, rule C) is taken by the group only once one of her side spoke there.  Returns 1 when taken."""
+        chat = row["chat"]
+        registered = self._registered(people)
+        kind, her, call = self._anchor_choice(name, self._drop_words(row, members, own_name), people, registered)
+        if kind == "ask":
+            if row.get("why") == ANCHOR_NONAME_WHY:     # (renamed: it names her deal now: today's question)
+                self._store.update_boss_group(chat, now, states=(PENDING,), why="")
+            return 0
+        if kind in ("her", "only"):
+            ops = []
+            for member, _ in registered:               # (PRM_GROUP_OPERATORS: the operators there, as today's line)
+                hooked = self.operator_hook(member["wxid"])
+                if hooked is not None:
+                    ops.append({**member, "name": str(member.get("name") or ""), "party": hooked})
+            drafted = len([m for m in people if all(m["wxid"] != r["wxid"] for r, _ in registered)]) + len(ops)
+            return self._anchor_take(row, name, members, her, PICK_TITLE if kind == "her" else PICK_ONLY, call, now,
+                                     maybe=maybe, others=drafted - 1, ops=ops)
+        if maybe and not self._side_spoke(row, people, last_at):
+            return 0                           # (rule C: not certainly new: once one of her side spoke there)
+        if not call:
+            if not maybe and row.get("why") != ANCHOR_NONAME_WHY:
+                self._store.update_boss_group(chat, now, states=(PENDING,), why=ANCHOR_NONAME_WHY)
+                logger.info("PRM: boss group %s…: its name says no creator's name; it waits (looked at again each scan)",
+                            chat[:8])
+            return 0
+        return self._anchor_take(row, name, members, {"wxid": anchor_of(chat), "name": call}, PICK_GROUP, call, now,
+                                 maybe=maybe, others=len(people) - 1,
+                                 side=[{"name": str(m.get("name") or ""), "party": p} for m, p in registered])
+
+    def _side_spoke(self, row: dict, people: list, last_at: Optional[float]) -> bool:
+        """Did one of ``people`` (her side) write a line in the group since we were added (``_spoken``)?"""
+        ids = {m["wxid"] for m in people}
+        return any(w in ids for w in self._spoken(row, last_at) or ())
+
+    def _anchor_take(self, row: dict, name: str, members: list, her: dict, how: str, call: str, now: float, *,
+                     maybe: bool = False, others: int = 0, ops=(), side=()) -> int:
+        """``_anchor_one``'s takeover (``take_over`` with ``picked``) and the admin's one line (PICKED_NOTICE: ``hook``
+        ANCHOR_HOOK for the group itself; ``operators`` the operator hooks of a group hung on a person, as today;
+        ``side`` the registered members of an anchored group).  Returns 1 when it was taken over."""
+        chat = row["chat"]
+        out = self.take_over(chat, her["wxid"], her.get("name") or "", actor="system", picked=how, call=call)
+        if not out.get("ok"):
+            return 0
+        self._pick_seen.pop(chat, None)
+        party = self._store.party(int(out["party_id"])) or {}
+        same = [p for p in self._store.parties(include_inactive=True)
+                if p["id"] != party.get("id") and _key(p.get("name")) == _key(party.get("name"))]
+        logger.info("PRM: boss group %s…: the scan chose whom its deal hangs on (%s; %d of her side there): party %d",
+                    chat[:8], how, others + 1, party.get("id") or 0)
+        self._auto_owe(self._auto_state(), "", chat, PICKED_NOTICE,
+                       {"chat": chat, "name": name, "size": len(members) + 1, "party": party, "out": out, "how": how,
+                        "hook": ANCHOR_HOOK if how == PICK_GROUP else str(her.get("name") or ""), "others": others,
+                        "same": [{"id": p["id"], "name": p["name"]} for p in same],
+                        **({"maybe": True} if maybe else {}),
+                        **({"operators": [{"name": o["name"], "party": o["party"]} for o in ops]} if ops else {}),
+                        **({"side": list(side)} if side else {})},
+                       now)
+        return 1
+
+    def _register_anchor(self, wxid: str, name: str, note: str) -> dict:
+        """合作单挂在群上: the group's own party, its wxid the group's anchor (src/prm/anchor.py), as 老板私聊交代的事 registers
+        its placeholder (``PrmStore.add_party``; never PrmService.register, whose check is for WeChat ids a person types:
+        no 开场白, no catch-up of a private chat, none exists).  PartyError when the anchor has a party already."""
+        now = self._clock()
+        party = self._store.add_party(wxid, " ".join(str(name or "").split())[:NAME_MAX].strip() or ANCHOR_HOOK,
+                                      str(note or "").strip()[:200], now)
+        if self._parties_changed is not None:
+            try:
+                self._parties_changed()
+            except Exception:
+                logger.exception("PRM: party %d (a group's own) was not told to the WeChat backend", party["id"])
+        logger.info("PRM: party %d registered: the creator of a group nobody there is known to be (no WeChat contact: "
+                    "the deal hangs on the group)", party["id"])
+        return party
+
+    def _anchor_state(self) -> dict:
+        """ANCHOR_STATE in prm_meta: ``{"stuck": {chat: the wxid of the member told about}}``."""
+        try:
+            raw = json.loads(self._store.meta_value(ANCHOR_STATE) or "{}")
+        except ValueError:
+            raw = {}
+        stuck = raw.get("stuck") if isinstance(raw, dict) and isinstance(raw.get("stuck"), dict) else {}
+        return {"stuck": {str(c): str(w) for c, w in stuck.items()}}
+
+    def _anchor_named(self, row: dict, party: dict, now: float) -> bool:
+        """Rule 4 of 合作单挂在群上 (``anchor_on``; ``_look_at_linked``, ``row`` with its members as read now): a deal that
+        hangs on its group (``party``: an anchor) moves to the member the group's name names when exactly one does
+        (PICK_TITLE's rule, ``title_has``): ``rehook`` (REHOOK_TITLE: the same party takes her wxid, as ``boss_dm.adopt``
+        does; the row's ``picked`` PICK_TITLE from then on) and the admin is told once (ANCHOR_MOVED_NOTICE).  When that
+        takes more than ``rehook`` (she is a party already, active or stopped): the deal stays on the group and the admin
+        is told once for her (ANCHOR_STUCK_NOTICE; ANCHOR_STATE ``stuck``).  Another refusal (a draft of the deal on its
+        way: ``hook_busy``): looked at again at the next scan.  True when it moved."""
+        chat = row["chat"]
+        ids, never = self._not_her(row)
+        people = candidates(row["members"], ids, self._reserved, never)
+        drop = self._drop_words(row, row["members"])
+        parts = title_parts(row.get("name"), drop)
+        hits = [m for m in people if title_has(parts, m.get("name"), drop)]
+        if len(hits) != 1:
+            return False
+        her = hits[0]
+        kept = self._anchor_state()
+        if kept["stuck"].get(chat) == her["wxid"]:
+            return False                       # (told once already)
+        other = self._store.party_by_wxid(her["wxid"], include_inactive=True)
+        if other is not None:
+            kept["stuck"][chat] = her["wxid"]
+            self._store.set_meta_value(ANCHOR_STATE, json.dumps(kept, ensure_ascii=False, sort_keys=True))
+            self._auto_owe(self._auto_state(), "", chat, ANCHOR_STUCK_NOTICE,
+                           {"chat": chat, "name": row["name"], "size": len(row["members"]) + 1, "party": party,
+                            "deal_id": row.get("deal_id"), "who": str(her.get("name") or ""), "other": other}, now)
+            logger.info("PRM: boss group %s…: a member its name names is in it, but a party already: the deal stays on "
+                        "the group (the admin is told once)", chat[:8])
+            return False
+        out = self.rehook(chat, her["wxid"], actor="system", how=REHOOK_TITLE)
+        if not out.get("ok"):
+            logger.info("PRM: boss group %s…: a member its name names is in it; the deal not moved yet (%s)", chat[:8],
+                        out.get("error") or "no reason given")
+            return False
+        self._store.update_boss_group(chat, now, states=(LINKED,), picked=PICK_TITLE)
+        self._auto_owe(self._auto_state(), "", chat, ANCHOR_MOVED_NOTICE,
+                       {"chat": chat, "name": row["name"], "size": len(row["members"]) + 1,
+                        "party": self._store.party(int(party["id"])) or party, "out": out, "how": PICK_TITLE}, now)
+        logger.info("PRM: boss group %s…: a member its name names came in; party %d's deal hangs on her now", chat[:8],
+                    party["id"])
+        return True
+
+    def _operators_of(self, registered: list) -> list:
+        """运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS): the members of a group who are registered (``registered``: active or
+        stopped, among the ones who may be her), each with her party, when every one of them is an operator another
+        deal hangs on (``operator_hook``: active, registered by the scan as a first speaker, never moved by a
+        person); [] when one of them is not (a stopped creator, a creator a person registered…: as before) or the
+        switch is off."""
+        out = []
+        for member in registered:
+            party = self.operator_hook(member["wxid"])
+            if party is None:
+                return []
+            out.append({**member, "name": str(member.get("name") or ""), "party": party})
+        return out
+
+    def _beside(self, row: dict, free: list, ops: list, members: list, own_name: str = "",
+                last_at: Optional[float] = None) -> tuple:
+        """运营拉的新群机器人自己接: whom of ``free`` (the ones who may be her who are no party at all; ``ops``: the
+        operators other deals hang on there) a new deal hangs on: ``(member, how)``, or ``(None, "")`` (wait).
+        PICK_TITLE: exactly one of them has a name the group's name has (the operators' names taken out of it too); else
+        PICK_FIRST: the first of them to speak there; else PICK_BESIDE, when only operators spoke yet (her request is
+        there to answer): the first of them in the member list.  Nobody spoke at all, or nobody of them there: None."""
+        if not free:
+            return None, ""
+        drop = self._drop_words(row, members, own_name) + [o["name"] for o in ops]
+        parts = title_parts(row.get("name"), drop)
+        hits = [m for m in free if title_has(parts, m.get("name"), drop)]
+        if len(hits) == 1:
+            return hits[0], PICK_TITLE
+        spoken = self._spoken(row, last_at)
+        if not spoken:
+            return None, ""
+        by_id = {m["wxid"]: m for m in free}
+        first = next((by_id[w] for w in spoken if w in by_id), None)
+        if first is not None:
+            return first, PICK_FIRST
+        if any(o["wxid"] in spoken for o in ops):
+            return free[0], PICK_BESIDE
+        return None, ""
 
     def _choose(self, row: dict, people: list, members: list, own_name: str = "",
                 last_at: Optional[float] = None) -> tuple:
@@ -2301,6 +2847,14 @@ class BossGroups:
         were added, else its oldest line: the earliest it can read), or None (none of them yet, a backend that cannot
         read lines, not readable now).  Read again only when something was said since (``last_at``: the session list's
         time of the group; unknown: each time)."""
+        by_id = {m["wxid"]: m for m in people}
+        return next((by_id[w] for w in self._spoken(row, last_at) or () if w in by_id), None)
+
+    def _spoken(self, row: dict, last_at: Optional[float] = None) -> Optional[list]:
+        """Who wrote lines in the group, each once, in the order they first did (the backend's ``group_lines`` since
+        WeChat's line that we were added, else its oldest line; ours and WeChat's joins left out), or None (a backend
+        that cannot read lines, not readable now, nothing said since it was last read: ``last_at``, as
+        ``_first_speaker`` says)."""
         read = getattr(self._backend, "group_lines", None)
         chat = row["chat"]
         if not callable(read) or (last_at is not None and chat in self._pick_seen and self._pick_seen[chat] == last_at):
@@ -2315,12 +2869,12 @@ class BossGroups:
         if lines is None:
             return None
         self._pick_seen[chat] = last_at
-        by_id = {m["wxid"]: m for m in people}
+        out: list = []
         for msg in sorted((m for m in lines if isinstance(m, dict)), key=lambda m: _num(m.get("timestamp")) or 0.0):
             sender = str(msg.get("sender_id") or "")
-            if sender and not msg.get("is_own") and not msg.get("is_system_join") and sender in by_id:
-                return by_id[sender]
-        return None
+            if sender and not msg.get("is_own") and not msg.get("is_system_join") and sender not in out:
+                out.append(sender)
+        return out
 
     # ── 老板拉的群在微信里选 (PRM_GROUPS_WECHAT_PICK, 2026-11-16) ──────────────
 
@@ -2392,14 +2946,26 @@ class BossGroups:
         group_link.py): its own reason (not sure it is new, a stopped creator, registering failed…), a name of
         PRM_GROUP_WITH or PRM_GROUP_OURS not known, a registered creator among the ones who may be her, the pick off
         (PICK_OFF_WHY) or on without PRM_GROUP_HER_SIDE (PICK_SIDE_WHY), or waiting for one of her side to speak
-        (PICK_WAIT_WHY; 没有登记达人的群也自己接手 on, a group not certainly new with several of them: MAYBE_PICK_WHY)."""
+        (PICK_WAIT_WHY; 没有登记达人的群也自己接手 on, a group not certainly new with several of them: MAYBE_PICK_WHY).
+        运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS): registered people who are all operators other deals hang on are no
+        reason (PICK_WAIT_WHY), unless nobody else of her side is there (OPERATORS_WHY); with the switch off again a
+        group kept with OPERATORS_WHY says PICK_REGISTERED_WHY, the reason without it.  合作单挂在群上 (``anchor_on``:
+        ``_anchor_waiting``): nobody waits for one of her side to speak any more (ANCHOR_NEXT_WHY: taken at the next look;
+        a card group not certainly new: ANCHOR_MAYBE_WHY), a name with nothing usable says so (ANCHOR_NONAME_WHY); a
+        registered member whose deal the name names keeps today's reason."""
         row = row or {}
+        if self.anchor_on:
+            why = self._anchor_waiting(row)
+            if why:
+                return why
         if row.get("why") == MAYBE_WHY and self.all_on and self.pick_on and not self._unknown and not self._ours_unknown:
             ids, never = self._not_her(row)
             people = candidates(row.get("members") or [], ids, self._reserved, never)
             if len(people) > 1 and not any(self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None
                                            for m in people):
                 return MAYBE_PICK_WHY          # (rule C: taken once one of them speaks)
+        if row.get("why") == OPERATORS_WHY and not self.operators_on:
+            return PICK_REGISTERED_WHY         # (运营拉的新群机器人自己接 off now: the reason of before, never a stale one)
         if row.get("why"):
             return str(row["why"])
         if self._unknown:
@@ -2410,13 +2976,42 @@ class BossGroups:
         people = candidates(row.get("members") or [], ids, self._reserved, never)
         if len(people) < 2:
             return "群里能当达人的人现在读不准" if not people else ""
-        if any(self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None for m in people):
-            return PICK_REGISTERED_WHY
+        registered = [m for m in people if self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None]
+        if registered:
+            # (运营拉的新群机器人自己接, PRM_GROUP_OPERATORS: only operators other deals hang on are registered there: the
+            # pick takes it once one of her side speaks, or waits for one of them to come in)
+            ops = self._operators_of(registered)
+            if not ops:
+                return PICK_REGISTERED_WHY
+            if len(ops) == len(people):
+                return OPERATORS_WHY
         if not self._pick:
             return PICK_OFF_WHY
         if not self._her_side:
             return PICK_SIDE_WHY
         return PICK_WAIT_WHY
+
+    def _anchor_waiting(self, row: dict) -> str:
+        """``waiting_why`` with 合作单挂在群上 on: its own words for a card group the anchor rule would take ("" = today's
+        words: a reason of the group's own, a name not known, a registered member whose deal the name names)."""
+        why = str(row.get("why") or "")
+        if why == ANCHOR_NONAME_WHY:
+            return why
+        if ((why and why not in (MAYBE_WHY, OPERATORS_WHY)) or (why == MAYBE_WHY and not self.all_on)
+                or self._unknown or self._ours_unknown):
+            return ""
+        ids, never = self._not_her(row)
+        members = row.get("members") or []
+        people = candidates(members, ids, self._reserved, never)
+        if not people:
+            return ""
+        kind, _, call = self._anchor_choice(row.get("name"), self._drop_words(row, members), people,
+                                            self._registered(people))
+        if kind == "ask":                      # (her deal's name: today's question; a reason of the row's: its words)
+            return "" if why else PICK_REGISTERED_WHY
+        if why == MAYBE_WHY:
+            return ANCHOR_MAYBE_WHY if kind == "group" else ANCHOR_NEXT_WHY
+        return ANCHOR_NEXT_WHY if kind != "group" or call else ANCHOR_NONAME_WHY
 
     def _look_at_linked(self, own: str, now: float, manual_only: bool = False) -> None:
         """Is she still in each group the bot took over (``manual_only``: each one linked by hand)?  Gone: her deal says
@@ -2453,6 +3048,12 @@ class BossGroups:
             there = any(m["wxid"] == party["wxid"] for m in members)
             if members and members != row["members"]:
                 self._store.update_boss_group(row["chat"], now, states=(LINKED,), members=members)
+            if is_anchor(party["wxid"]):
+                # (合作单挂在群上: nobody there is she, so nobody leaves: members coming and going change nothing of the
+                # deal, but one the group's name names coming in, rule 4)
+                if members and self.anchor_on and party.get("active"):
+                    self._anchor_named({**row, "members": members}, party, now)
+                continue
             picked = bool(row.get("picked")) and not row.get("manual") and self.pick_on
             # (没有登记达人的群也自己接手, PRM_GROUPS_AUTO_ALL: a group with no registered creator the scan linked so too)
             hooked = bool(row.get("picked")) and row.get("manual") == AUTO and self.all_on
@@ -2546,7 +3147,9 @@ class BossGroups:
             if self._register is None:
                 return self._held(row, "机器人这边没法登记达人", "no registering", now)
             try:
-                if picked:                     # (only the deal's hook: no 开场白 of her private chat by itself)
+                if is_anchor(wxid):            # (合作单挂在群上: the group's own party, no WeChat contact behind it)
+                    party = self._register_anchor(wxid, call or name, her_note(row["name"]))
+                elif picked:                   # (only the deal's hook: no 开场白 of her private chat by itself)
                     party = self._register(wxid, call or her_name(name, wxid), her_note(row["name"]), opening=False)
                 else:
                     party = self._register(wxid, her_name(name, wxid), her_note(row["name"]))
@@ -3017,7 +3620,10 @@ class BossGroups:
         (``confirm``).  ``{"ok": True, "party_id", "deal_id", "name": the deal's 称呼, "was": the member it hung on,
         "now": the one it hangs on (names as this account sees them; ``was`` given: the one who left), "chat",
         "group"}`` or ``{"ok": False, "error"}``.  没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): a group with no
-        registered creator the scan linked so (``hooked``: its row's ``manual`` AUTO) the same way."""
+        registered creator the scan linked so (``hooked``: its row's ``manual`` AUTO) the same way.  合作单挂在群上 (a
+        deal that hangs on the group, PICK_GROUP): the same move from the group's anchor to her real wxid (``was``
+        ANCHOR_HOOK; ``how`` REHOOK_TITLE: the scan's own, ``_anchor_named``); the anchor is gone, her private chat is the
+        deal's from then on."""
         chat, wxid = str(chat or ""), str(wxid or "").strip()
         with self._lock:
             row = self._store.boss_group(chat)
@@ -3039,7 +3645,8 @@ class BossGroups:
             busy = self._hook_busy(party) if self._hook_busy is not None else ""
             if busy:
                 return {"ok": False, "error": busy}
-            was = was or next((str(m.get("name") or "") for m in row["members"] if m.get("wxid") == party["wxid"]), "")
+            was = was or (ANCHOR_HOOK if is_anchor(party["wxid"]) else    # (合作单挂在群上: from the group to her)
+                          next((str(m.get("name") or "") for m in row["members"] if m.get("wxid") == party["wxid"]), ""))
             now = self._clock()
             if not self._store.set_party_wxid(int(party["id"]), wxid, now):
                 return {"ok": False, "error": "没改成（这个人可能刚被登记了）"}
@@ -3125,8 +3732,12 @@ class BossGroups:
             if self._register is None:
                 return {"ok": False, "error": "机器人这边没法登记达人"}
             try:
-                party = self._register(her["wxid"], call or her_name(her.get("name"), her["wxid"], MANUAL_FALLBACK),
-                                       all_note(offer["name"]), opening=False)
+                if is_anchor(her["wxid"]):     # (合作单挂在群上: the group's own party, no WeChat contact behind it)
+                    party = self._register_anchor(her["wxid"], call or str(her.get("name") or ""),
+                                                  all_note(offer["name"]))
+                else:
+                    party = self._register(her["wxid"], call or her_name(her.get("name"), her["wxid"], MANUAL_FALLBACK),
+                                           all_note(offer["name"]), opening=False)
             except PartyError as e:
                 return {"ok": False, "error": f"没登记成：{e}"}
             made = True
@@ -3373,8 +3984,18 @@ class BossGroups:
         if self.all_on:
             # 没有登记达人的群也自己接手 (PRM_GROUPS_AUTO_ALL): nobody she may be is a party at all (active, stopped or
             # cleaned up): the scan takes it itself (``_all_group``), and never says 「…还没接」 of it
-            if not any(self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None for m in people):
+            registered = [m for m in people if self._store.party_by_wxid(m["wxid"], include_inactive=True) is not None]
+            if not registered:
                 return self._all_group(kept, group, offer, people, held, now, budget, active)
+            # (运营拉的新群机器人自己接, PRM_GROUP_OPERATORS: the only registered ones are operators other deals hang on:
+            # no registered creator of this group; the others of her side are the ones it may hang a new deal on)
+            ops = self._operators_of(registered)
+            if ops and len(ops) < len(people) and not (self.anchor_on and self._anchor_choice(
+                    offer["name"], self._drop_words({"boss": offer["boss"]}, offer["all"]), people,
+                    [(o, o["party"]) for o in ops])[0] == "ask"):
+                # (合作单挂在群上: unless the group's name names an operator's own deal: today's way for her group then)
+                return self._all_group(kept, group, offer, [m for m in people if m not in registered], held, now,
+                                       budget, active, ops=ops)
             self._all_wait.pop(chat, None)
         if len(creators) > 1:
             # (PRM_GROUPS_AUTO_ALL: the one of them a person treated as a creator, else the one the group's name has)
@@ -3529,7 +4150,7 @@ class BossGroups:
         return (hits[0], ALL_TITLE_WHY) if len(hits) == 1 else None
 
     def _all_group(self, kept: dict, group: dict, offer: dict, people: list, held: bool, now: float,
-                   budget: Optional[dict], active: Optional[set] = None) -> str:
+                   budget: Optional[dict], active: Optional[set] = None, ops=()) -> str:
         """Rule A: a group of the scan's list with at most PRM_BOSS_GROUP_MAX members and nobody she may be a party at
         all is taken by the scan itself: "linked", LATER (this scan's takeovers, ALL_TAKE_MAX, or its reads are used
         up: at the next one) or "" (it waits, ``_all_wait`` says why; or it is not one to take).  Never one waiting on
@@ -3546,7 +4167,11 @@ class BossGroups:
         ``auto`` and ``picked``: unconfirmed until a person confirms it, the catch-up of what was said lately, no
         开场白), the admin told once (ALL_NOTICE).  A link that fails is tried at AUTO_LINK_TRIES scans a run.  The
         member registered joins ``active`` (the scan's registered creators: another group of hers this very scan is one
-        with a registered creator in it)."""
+        with a registered creator in it).  运营拉的新群机器人自己接 (PRM_GROUP_OPERATORS, ``ops``: the operators other deals
+        hang on there, ``_operators_of``; ``people`` the others of her side, no party at all): her lines count as her
+        side's (one of them spoke there), the deal never hangs on her (her name is taken out of the group's name too),
+        and when only operators spoke the first of the others in the member list is the hook (PICK_BESIDE); the
+        admin's line says who is taken for an operator."""
         chat = offer["chat"]
         if held or self._auto_tries.get(("link", chat), 0) >= AUTO_LINK_TRIES:
             self._all_wait.pop(chat, None)
@@ -3579,18 +4204,35 @@ class BossGroups:
             # once this run, ``_auto_scan``'s ``all_read``)
             self._all_wait[chat] = ALL_FIRST_WHY
             return LATER
-        spoke = self._all_speaker(chat, people, last_at, since, now, budget)
+        spoke = self._all_speaker(chat, [*people, *ops], last_at, since, now, budget)
         if spoke is LATER:
             return LATER
         if not spoke:
             self._all_wait[chat] = ALL_QUIET_WHY
             return ""
-        her, how = self._all_hook(offer["name"], offer["boss"], offer["all"], people, spoke,
-                                  self._elsewhere(chat, budget))
-        drop = self._drop_words({"boss": offer["boss"]}, offer["all"])
-        call = title_call(title_parts(offer["name"], drop)) or her_name(her.get("name"), her["wxid"], MANUAL_FALLBACK)
+        names = [o["name"] for o in ops]
+        mine = [m for m in spoke if m in people]       # (the operators' lines count as her side's: never her hook)
+        if self.anchor_on and (len(people) > 1 or ops):
+            # (合作单挂在群上: the one the group's name names, else the group itself: nobody's first word decides)
+            kind, her, call = self._anchor_choice(offer["name"], self._drop_words({"boss": offer["boss"]}, offer["all"]),
+                                                  [*people, *ops], [(o, o["party"]) for o in ops])
+            if kind == "ask":                          # (``_auto_group`` sends such a group today's way: never here)
+                self._all_wait.pop(chat, None)
+                return ""
+            if kind != "her" and not call:
+                self._all_wait[chat] = ANCHOR_NONAME_WHY
+                return ""
+            her, how = (her, PICK_TITLE) if kind == "her" else ({"wxid": anchor_of(chat), "name": call}, PICK_GROUP)
+        else:
+            her, how = self._all_hook(offer["name"], offer["boss"], offer["all"], people, mine,
+                                      self._elsewhere(chat, budget), also=names)
+            if her is None:                            # (only operators spoke: the first of the others there)
+                her, how = people[0], PICK_BESIDE
+            drop = self._drop_words({"boss": offer["boss"]}, offer["all"]) + names
+            call = (title_call(title_parts(offer["name"], drop))
+                    or her_name(her.get("name"), her["wxid"], MANUAL_FALLBACK))
         out = self._link_offer(offer, her, "system", auto=True, picked=how, call=call,
-                               why=f"{ALL_WHY}（{PICK_HOW[how]}）")
+                               why=ANCHOR_WHY if how == PICK_GROUP else f"{ALL_WHY}（{PICK_HOW[how]}）")
         if not out.get("ok"):
             if not out.get("retry"):
                 self._auto_tries[("link", chat)] = self._auto_tries.get(("link", chat), 0) + 1
@@ -3607,9 +4249,15 @@ class BossGroups:
                 if p["id"] != party.get("id") and _key(p.get("name")) == _key(party.get("name"))]
         logger.info("PRM: group %s…: no registered creator in it; the scan took it itself (%s; %d of her side there): "
                     "party %d", chat[:8], how, len(people), party.get("id") or 0)
+        anchored = how == PICK_GROUP
         self._auto_owe(kept, "", chat, ALL_NOTICE,
-                       {**offer, "party": party, "out": out, "how": how, "hook": str(her.get("name") or ""),
-                        "others": len(people) - 1, "same": [{"id": p["id"], "name": p["name"]} for p in same]}, now)
+                       {**offer, "party": party, "out": out, "how": how,
+                        "hook": ANCHOR_HOOK if anchored else str(her.get("name") or ""),
+                        "others": len(people) + len(ops) - 1,
+                        "same": [{"id": p["id"], "name": p["name"]} for p in same],
+                        **({"side" if anchored else "operators": [{"name": o["name"], "party": o["party"]} for o in ops]}
+                           if ops else {})},
+                       now)
         return "linked"
 
     def _all_speaker(self, chat: str, people: list, last_at: Optional[float], since: float, now: float,
@@ -3647,15 +4295,17 @@ class BossGroups:
             self._all_read[chat] = {"last_at": last_at, "fails": 0, "retry_at": float("inf")}
         return spoke
 
-    def _all_hook(self, name, boss, members: list, people: list, speakers: list, elsewhere: dict) -> tuple:
+    def _all_hook(self, name, boss, members: list, people: list, speakers: list, elsewhere: dict,
+                  also=()) -> tuple:
         """Rule A: whom of ``people`` (her side) the deal of a group with no registered creator hangs on: ``(member,
         how)``, or ``(None, "")`` (nobody spoke).  The one whose name the group's name has (PICK_TITLE, exactly one, as
         ``_choose``); else the first of ``speakers`` (their order of speaking) when nobody of her side is in fewer other
         groups the scan keeps than she is (``elsewhere``: wxid -> how many other groups, none = 0; PICK_FIRST, as before
         when nobody is shared, or all alike); else the first speaker who is in the fewest (PICK_OWN_FIRST); else the
         first of ``people`` (the member list) who is in the fewest, though she did not speak (PICK_OWN).  ``members``:
-        everybody in the group but us (the words a group's name is cleaned of, ``_drop_words``)."""
-        drop = self._drop_words({"boss": boss or []}, members or [])
+        everybody in the group but us (the words a group's name is cleaned of, ``_drop_words``; ``also``: more of them,
+        PRM_GROUP_OPERATORS' operators)."""
+        drop = self._drop_words({"boss": boss or []}, members or []) + list(also)
         parts = title_parts(name, drop)
         hits = [m for m in people if title_has(parts, m.get("name"), drop)]
         if len(hits) == 1:

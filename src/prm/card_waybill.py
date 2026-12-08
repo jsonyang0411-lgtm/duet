@@ -41,6 +41,7 @@ import re
 import unicodedata
 from urllib.parse import unquote
 
+from ..edge import text as edge_text
 from .gates import WAYBILL
 from .platforms import RETURN_WAYBILLS_MAX, return_waybill
 
@@ -218,9 +219,10 @@ def _url(msg: dict) -> str:
 def head(msg: dict, plain: str) -> str:
     """The card's line before its notes: a mini program's 「[小程序·<its name>] <title>」 (and its address, unless it is
     WeChat's fallback WAERR), a link's as it always was (``plain``: src/edge/text.py ``message_text``) without the
-    fallback address."""
+    fallback address.  A 小红书 mini program card that is a creator's profile (src/edge/text.py ``profile_of``,
+    2026-12-02): ``plain`` (「[小程序：小红书主页「<标题>」]」: never its page path nor its address)."""
     url = _url(msg)
-    if str(_special(msg).get("type") or "") in MINI_KINDS:
+    if str(_special(msg).get("type") or "") in MINI_KINDS and edge_text.profile_of(msg) is None:
         app = app_name(msg)
         title = " ".join(str(_special(msg).get("title") or "").split())[:TITLE_CHARS]
         return " ".join(t for t in (f"[小程序·{app}]" if app else "[小程序]", title,

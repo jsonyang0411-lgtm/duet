@@ -930,6 +930,56 @@ class BossGroupsConfigTests(unittest.TestCase):
                 _validate_config({field: "maybe"})
             self.assertIn(f"{name} must be off or on", str(ctx.exception))
 
+    def test_group_operators_is_off_by_default_and_only_off_or_on(self):
+        """PRM_GROUP_OPERATORS (运营拉的新群机器人自己接), 2026-12-02: off by default, the usual yes / no spellings, anything
+        else refused (on without PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK or PRM_GROUP_HER_SIDE is not refused: it only does
+        nothing, as the pick)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_group_operators, "off")
+        name = "PRM_GROUP_OPERATORS"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_group_operators, want, env)
+        _validate_config({"prm_group_operators": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_group_operators": "maybe"})
+        self.assertIn("PRM_GROUP_OPERATORS must be off or on", str(ctx.exception))
+
+    def test_group_anchor_is_off_by_default_and_only_off_or_on(self):
+        """PRM_GROUP_ANCHOR (合作单挂在群上), 2026-12-02: off by default, the usual yes / no spellings, anything else
+        refused (on without PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK or PRM_GROUP_HER_SIDE is not refused: it only does
+        nothing, as the pick and PRM_GROUP_OPERATORS)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_group_anchor, "off")
+        name = "PRM_GROUP_ANCHOR"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_group_anchor, want, env)
+        _validate_config({"prm_group_anchor": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_group_anchor": "maybe"})
+        self.assertIn("PRM_GROUP_ANCHOR must be off or on", str(ctx.exception))
+
+    def test_staff_chat_is_off_by_default_and_only_off_or_on(self):
+        """PRM_STAFF_CHAT (对接人的私聊), 2026-12-02: off by default, the usual yes / no spellings, anything else refused (on
+        without PRM_GROUP_HER_SIDE is not refused: it only does nothing)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_staff_chat, "off")
+        name = "PRM_STAFF_CHAT"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off"),
+                          ({name: "OFF"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_staff_chat, want, env)
+        _validate_config({"prm_staff_chat": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_staff_chat": "maybe"})
+        self.assertIn("PRM_STAFF_CHAT must be off or on", str(ctx.exception))
+
     def test_groups_auto_all_is_off_by_default_and_only_off_or_on(self):
         """PRM_GROUPS_AUTO_ALL (没有登记达人的群也自己接手), 2026-11-18: off by default, the usual yes / no spellings, anything
         else refused (on without PRM_GROUPS_AUTO_LINK or PRM_GROUP_HER_SIDE is not refused: it only does nothing, the
@@ -1021,6 +1071,50 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(BotConfig(prm_card_waybill="on", wechat_backend="edge")))
         self.assertFalse(switch_on(BotConfig()) or switch_on(SimpleNamespace()))
 
+    def test_open_pictures_is_off_by_default_and_only_off_or_on(self):
+        """PRM_OPEN_PICTURES (窗口里点开没下载的图), 2026-12-03: off by default, the usual yes / no spellings, anything else
+        refused; the Mac's edge side never has it on (src/prm/open_pictures.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.open_pictures import switch_on
+
+        self.assertEqual(BotConfig().prm_open_pictures, "off")
+        name = "PRM_OPEN_PICTURES"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_open_pictures, want, env)
+        _validate_config({"prm_open_pictures": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_open_pictures": "maybe"})
+        self.assertIn("PRM_OPEN_PICTURES must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(BotConfig(prm_open_pictures="on")))
+        self.assertFalse(switch_on(BotConfig(prm_open_pictures="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(BotConfig()) or switch_on(SimpleNamespace()))
+
+    def test_group_auto_name_is_off_by_default_and_its_template_holds_her_name_once(self):
+        """PRM_GROUP_AUTO_NAME / PRM_GROUP_NAME_TEMPLATE (新群自动起名), 2026-12-03: off by default; the template
+        「{品牌}&{称呼}」 by default (unset or empty), {称呼} once, {品牌} at most once, at most 10 other characters."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual((BotConfig().prm_group_auto_name, BotConfig().prm_group_name_template), ("off", "{品牌}&{称呼}"))
+        for env, want in (({}, ("off", "{品牌}&{称呼}")), ({"PRM_GROUP_AUTO_NAME": "yes"}, ("on", "{品牌}&{称呼}")),
+                          ({"PRM_GROUP_NAME_TEMPLATE": " "}, ("off", "{品牌}&{称呼}")),
+                          ({"PRM_GROUP_NAME_TEMPLATE": "{称呼}合作群"}, ("off", "{称呼}合作群"))):
+            with patch.dict(os.environ, env, clear=True):
+                got = load_config()
+                self.assertEqual((got.prm_group_auto_name, got.prm_group_name_template), want, env)
+        for good in ("{品牌}&{称呼}", "{称呼}", "{称呼}合作群", "{品牌}·{称呼}专属群", ""):
+            _validate_config({"prm_group_auto_name": "on", "prm_group_name_template": good})
+        for bad in ("{品牌}", "{称呼}{称呼}", "{品牌}{品牌}{称呼}", "{称呼}{昵称}", "{称呼}这是一个很长很长的后缀啊"):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config({"prm_group_auto_name": "on", "prm_group_name_template": bad})
+            self.assertIn("PRM_GROUP_NAME_TEMPLATE must hold {称呼} once", str(ctx.exception))
+            _validate_config({"prm_group_name_template": bad})       # (the switch off: a typo never stops the bot)
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_group_auto_name": "maybe"})
+        self.assertIn("PRM_GROUP_AUTO_NAME must be off or on", str(ctx.exception))
+
     def test_ship_each_package_is_off_by_default_and_only_off_or_on(self):
         """PRM_SHIP_EACH_PACKAGE (分包的单号一包一包告诉达人), 2026-12-01: off by default, the usual yes / no spellings, anything
         else refused (a config object without it is off: tests/test_prm_ship_each_package.py)."""
@@ -1053,6 +1147,40 @@ class BossGroupsConfigTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             _validate_config({"prm_task_words": "maybe"})
         self.assertIn("PRM_TASK_WORDS must be off or on", str(ctx.exception))
+
+    def test_platform_generic_is_off_by_default_and_takes_on_or_off_only(self):
+        """PRM_PLATFORM_GENERIC (万能工具, 2026-12-03): off by default, the usual yes / no spellings, anything else refused
+        (tests/test_prm_platform_generic_flow.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_platform_generic, "off")
+        for env, want in (({}, "off"), ({"PRM_PLATFORM_GENERIC": "on"}, "on"), ({"PRM_PLATFORM_GENERIC": "yes"}, "on"),
+                          ({"PRM_PLATFORM_GENERIC": "0"}, "off"), ({"PRM_PLATFORM_GENERIC": ""}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_platform_generic, want, env)
+        _validate_config({"prm_platform_generic": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_platform_generic": "maybe"})
+        self.assertIn("PRM_PLATFORM_GENERIC must be off or on", str(ctx.exception))
+
+    def test_plan_is_off_by_default_takes_shadow_and_on(self):
+        """PRM_PLAN (大脑试运行, 2026-12-01; 「on」 大脑正式版, 2026-12-02): off by default, shadow the trial, on the binding
+        plan; anything else refused (tests/test_prm_plan.py, tests/test_prm_plan_on.py)."""
+        from src.config import BotConfig, _validate_config, load_config
+
+        self.assertEqual(BotConfig().prm_plan, "off")
+        for env, want in (({}, "off"), ({"PRM_PLAN": "shadow"}, "shadow"), ({"PRM_PLAN": "Shadow"}, "shadow"),
+                          ({"PRM_PLAN": "0"}, "off"), ({"PRM_PLAN": ""}, "off"), ({"PRM_PLAN": "on"}, "on"),
+                          ({"PRM_PLAN": "ON"}, "on"), ({"PRM_PLAN": "yes"}, "on")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_plan, want, env)
+        _validate_config({"prm_plan": "off"})
+        _validate_config({"prm_plan": "shadow"})
+        _validate_config({"prm_plan": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_plan": "maybe"})
+        self.assertIn("PRM_PLAN must be off, shadow or on, got maybe", str(ctx.exception))
+        self.assertNotIn("这一版只有", str(ctx.exception))
 
     def test_followup_daily_is_off_by_default_its_time_a_morning_one(self):
         """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): off by default, the usual yes / no spellings, anything else
@@ -1170,6 +1298,52 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertTrue(switch_on(SimpleNamespace(prm_account_find="on")))
         self.assertFalse(switch_on(SimpleNamespace(prm_account_find="on", wechat_backend="edge")))
         self.assertFalse(switch_on(SimpleNamespace(prm_account_find="on", prm_copilot="off")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+
+    def test_link_resolve_is_off_by_default_on_or_off_and_only_on_the_wcdb_backend(self):
+        """PRM_LINK_RESOLVE (主页短链接认号, 2026-12-02; part of PRM_ACCOUNT_FIND): off by default, on / off (yes / 1 read
+        as on), anything else refused; only on the WCDB backend (src/prm/link_resolve.py ``switch_on``), and nothing of it
+        without PRM_ACCOUNT_FIND (src/prm/account_find.py makes no resolver then)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.link_resolve import switch_on
+
+        self.assertEqual(BotConfig().prm_link_resolve, "off")
+        for env, want in (({}, "off"), ({"PRM_LINK_RESOLVE": "on"}, "on"), ({"PRM_LINK_RESOLVE": "yes"}, "on"),
+                          ({"PRM_LINK_RESOLVE": "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_link_resolve, want, env)
+        _validate_config({"prm_link_resolve": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_link_resolve": "maybe"})
+        self.assertIn("PRM_LINK_RESOLVE must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_link_resolve="on")))
+        self.assertTrue(switch_on(SimpleNamespace(prm_link_resolve="on", wechat_backend="wcdb")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_link_resolve="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_link_resolve="on", wechat_backend="mac")))
+        self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
+
+    def test_account_card_is_off_by_default_on_or_off_and_never_on_the_edge_side(self):
+        """PRM_ACCOUNT_CARD (达人资料卡 · 平台号, 2026-12-02): off by default, on / off (yes / 1 read as on), anything else
+        refused; never on the Mac's edge side, nor without the copilot (src/prm/account_card.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.account_card import switch_on
+
+        self.assertEqual(BotConfig().prm_account_card, "off")
+        for env, want in (({}, "off"), ({"PRM_ACCOUNT_CARD": "on"}, "on"), ({"PRM_ACCOUNT_CARD": "yes"}, "on"),
+                          ({"PRM_ACCOUNT_CARD": "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_account_card, want, env)
+        _validate_config({"prm_account_card": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_account_card": "maybe"})
+        self.assertIn("PRM_ACCOUNT_CARD must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(SimpleNamespace(prm_account_card="on")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_account_card="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(SimpleNamespace(prm_account_card="on", prm_copilot="off")))
         self.assertFalse(switch_on(SimpleNamespace()))                  # (a config object without it: off)
 
     def test_owed_tell_is_off_by_default_its_minutes_5_to_240_and_again_0_or_30_to_720(self):

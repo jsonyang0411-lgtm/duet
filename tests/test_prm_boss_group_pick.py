@@ -158,6 +158,23 @@ def test_a_group_name_is_cleaned_of_our_brand_the_boss_and_the_platform_words():
     assert bg.title_call(["一二三四五六七八九十"] * 4) == " ".join(["一二三四五六七八九十"] * 4)[:bg.NAME_MAX]
 
 
+def test_a_nickname_with_a_dot_underscore_dash_or_middle_dot_is_read_as_written_too():
+    """达人的平台号自己找 (2026-12-04; the real case: 「<牌子>✖️<昵称 a.b>」 was searched as 「a b」「a」「b」, never as written):
+    ``title_written`` keeps a name a 「.」「_」「-」「·」 would cut; ``title_parts`` is as it was."""
+    drop = [BRAND, BOSS, "商务号"]
+    assert bg.title_written(f"{BRAND}✖️mumu.qq", drop) == ["mumu.qq"]
+    assert bg.title_parts(f"{BRAND}✖️mumu.qq", drop) == ["mumu", "qq"]                 # (unchanged)
+    assert bg.title_written(f"{BRAND}✖️mumu_qq", drop) == ["mumu_qq"]
+    assert bg.title_written(f"{BRAND}-mumu-qq-寄样群", drop) == ["mumu-qq"]            # (the ends' signs off)
+    assert bg.title_written(f"{BRAND}×小美·穿搭", drop) == ["小美·穿搭"]
+    assert bg.title_written(f"{BRAND}＆ｍｕｍｕ．ｑｑ", drop) == ["mumu.qq"]            # (full width: as half width)
+    assert bg.title_written("@mumu.qq的个人主页", drop) == ["mumu.qq"]                  # (a profile title's affixes off)
+    assert bg.title_written("mumu.qq的小红书主页", drop) == ["mumu.qq"]
+    assert bg.title_written(f"{BRAND}✖️mumu.qq 和 lala_mm", drop) == ["mumu.qq", "lala_mm"]
+    for nothing in (TITLE, f"{BRAND} x 小美", f"12.01 {BRAND} 小美", f"{BRAND}.群", "", f"{BRAND}✖️mumu qq"):
+        assert bg.title_written(nothing, drop) == [], nothing                        # (nothing a sign would cut)
+
+
 def test_a_member_matches_by_a_shared_run_of_two_characters_never_of_digits_only():
     drop = [BRAND, BOSS]
     parts = bg.title_parts("小美 2026 冬季", drop)

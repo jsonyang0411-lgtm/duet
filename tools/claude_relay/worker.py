@@ -43,7 +43,8 @@ draft waits in the bot's console; nothing reaches the creator from here.  The
 worker only asks the bot for prm jobs when prm_workspace is usable
 (X-Relay-Kinds).
 
-Platform actions (config.json "platforms": the 小红书 / 抖音 / 淘宝 / 聚水潭 CLI folders): a draft
+Platform actions (config.json "platforms": the 小红书 / 抖音 / 淘宝 / 聚水潭 CLI folders; 微信小店's, 2026-12-07,
+serves the catalogue only): a draft
 may name one (``platform_action``, typed parameters only; Claude still has no Bash).
 This script checks it (src/prm/platforms.py of this checkout, loaded by path) against
 the catalogue kb/products.json and runs the CLI's preview (no --execute) before the
@@ -121,6 +122,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib.util
 import ipaddress
 import calendar
@@ -410,6 +412,33 @@ def _load_task_stage():
 
 task_stage = _load_task_stage()
 
+# 「大脑」试运行 (the bot's PRM_PLAN ``shadow``, 2026-12-01): one DeepSeek request that reads her whole state and proposes
+# a reply and at most three actions, executing nothing (tools/claude_relay/plan_stage.py, loaded by path; its rules
+# plan_rules.md beside it, read at each job).  The request goes through task_stage.ask (``do_plan_job``).
+PLAN_STAGE_FILE = Path(__file__).resolve().parent / "plan_stage.py"
+PLAN_RULES_FILE = PLAN_STAGE_FILE.parent / "plan_rules.md"     # (plan_stage.RULES_FILE; a test keeps them)
+# 「大脑」正式版 (the bot's PRM_PLAN ``on``, 2026-12-02): a draft job's ``meta.plan`` (``{"v": 2, …}``) is the plan the
+# draft follows (``plan_line``, ``do_prm_job``); plan_stage.DRAFT_PLAN_KEY, here too for a worker without that module
+PLAN_DRAFT_KEY = "plan"
+# ... and the draft's answer says what of it this worker reads (``{"v": 2, "later": 1}``, review 2026-12-04 L4: the bot
+# owes the kinds of ``meta.plan.later`` only when the worker that wrote the draft says so; the bot's result.PLAN_LATER_V)
+PLAN_ANSWER_KEY = "plan"
+
+
+def _load_plan_stage():
+    """tools/claude_relay/plan_stage.py next to this file, or None (then a plan job answers ``off``)."""
+    try:
+        spec = importlib.util.spec_from_file_location("webot_plan_stage", str(PLAN_STAGE_FILE))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as e:                               # a copy of this file without its neighbour
+        logging.getLogger("claude_relay.worker").warning("plan stage off: %s not loaded (%s)", PLAN_STAGE_FILE, e)
+        return None
+
+
+plan_stage = _load_plan_stage()
+
 PRM_TOOLS = "Read,Edit,Write,Glob,Grep"
 PRM_DENIED_TOOLS = "Bash,WebFetch,WebSearch,Task,NotebookEdit"
 PRM_WRITE_TOOLS = ("Edit", "Write")
@@ -602,6 +631,20 @@ PRM_COUPON_NOTE = (
     "不填平台动作，回复「我确认一下再回复您」并把 needs_attention 设为 true。"
 )
 
+# Added after them when the job may name a 口令's styles (``named_ok``, 2026-12-03: the brain's xhs_code, the admin's
+# 「建链接 <名字> <编码…> 小红书」): xhs.direct_plan's named shape; every other job's note as before.
+PRM_NAMED_NOTE = (
+    "\n【点名的款的口令】xhs.direct_plan 还有一种写法：她要口令（或者小红书「小清单」「挂车」的链接），要的是她自己买的、"
+    "她发来的图上的、她打出编码的那几款，不是她寄样拿到的款时，填 creator_platform_id = 她的小红书号（规矩同上，不能猜）、"
+    "items_from = \"named\"、styles = 这几款的编码（[\"…\"]，最多 6 个），别的都不填（不填 item_id、commission_rate）。"
+    "编码只能从这三处来：系统说明（<system_note>）里运营给的编码；<photo_matches> 里她（或她那边的人）发的图写着"
+    "「可以用来建寄样单的编码」的那个编码；她（或她那边的人）在聊天里自己打出来的编码。不按商品标题、名字、价格去找，也不猜；"
+    "没有这样的编码就不填平台动作，回复只接住，needs_attention 设为 true，reason 写「她要口令的款认不出来：请运营认款以后发"
+    "「建链接 名字 编码… 小红书」」。系统会核对每个编码是从哪来的（对图没把握的会扣住，等运营在控制台点「对过图了」），"
+    "按商品目录找到小红书的商品：她还没有在跑的定向计划就新建一个，已经有就把缺的几款加进去，再读出口令。"
+    "reply_draft 写执行成功以后发给她的话：口令写 {口令}、款数写 {款数}，不报佣金比例，不要回「好的稍等」「我去开一下」。"
+)
+
 log = logging.getLogger("claude_relay.worker")
 
 
@@ -652,6 +695,11 @@ def load_settings(path: Path, warn: bool = True) -> dict:
         settings[SETTINGS_WARNINGS].append(said)
         if warn:
             _warn_once(said)
+    if warn and platforms is not None and isinstance(settings.get("platforms"), dict):
+        # 独享款: an entry of platforms.reserved that is not used, once a start (its place and the mistake, never a value;
+        # ``--check`` says them under its own line)
+        for said in platforms.reserved_of(settings["platforms"].get("reserved"))[1]:
+            _warn_once(f"{said} (in {path})")
     return settings
 
 
@@ -927,6 +975,9 @@ class RelayClient:
                 "X-Relay-Default": json.dumps(str(settings.get("default_project") or "")),   # ASCII-safe
                 "X-Relay-Kinds": ",".join(worker_kinds(settings, kinds)),
             }
+            ops = worker_ops(settings, kinds)
+            if ops:                                      # (contract amendment 2: the bot asks only who announced)
+                headers["X-Relay-Ops"] = ",".join(ops)
         status, data = self._call("GET", f"/relay/next?wait={wait}", timeout=wait + 15, headers=headers)
         return data if status == 200 else None
 
@@ -1241,6 +1292,7 @@ class Conversation:
         # What was written, in order ("creator": the task and her follow-ups; "reask"), and how many turns ended: a
         # turn answers the messages written before it, one each (run_claude hands both to do_prm_job)
         self.written: list = []
+        self.told: list = []         # the follow-ups' texts written to claude (her lines a filled 退样单 may use)
         self.results = 0
         self.background = 0          # commands claude runs in the background right now
         self.turn_ended = False
@@ -1273,6 +1325,7 @@ class Conversation:
                 if int(row.get("id", 0)) <= self.upto or not self._write(self.wrap(str(row.get("text", "")))):
                     continue
                 self.upto = int(row["id"])
+                self.told.append(str(row.get("text", "")))
                 log.info("#%s follow-up %s handed to claude", self.job_id, row["id"])
 
     def close(self) -> None:
@@ -1464,7 +1517,7 @@ def run_claude(settings: dict, job: dict, cwd: Path, client: RelayClient, stoppe
         "stdout": "".join(lines), "stderr": "".join(errors),
         "returncode": proc.returncode, "stopped": stopped_because,
         "duration_s": round(time.monotonic() - started, 1), "reasked": conversation.reasked,
-        "written": list(conversation.written),
+        "written": list(conversation.written), "told": list(conversation.told),
     }
 
 
@@ -1692,6 +1745,17 @@ def worker_kinds(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
     if live_workspace(settings)[0] is None:
         kinds = [k for k in kinds if k not in LIVE_KINDS]
     return kinds
+
+
+def worker_ops(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
+    """The prm ops this worker announces with every GET /relay/next (``X-Relay-Ops``, lower case, comma-separated;
+    2026-12-01, the plan contract's amendment 2): ``plan`` when it serves prm jobs and plan_stage.py is loaded, else
+    nothing (an older worker sends no such header, and the bot then never hands it a plan job, which it would run as
+    an ordinary draft)."""
+    if plan_stage is None or "prm" not in worker_kinds(settings, allowed):
+        return []
+    # (对接人的私聊, the bot's PRM_STAFF_CHAT, 2026-12-02: ``route`` when plan_stage.py has it)
+    return [PLAN_OP, *([plan_stage.ROUTE_OP] if hasattr(plan_stage, "route_decide") else [])]
 
 
 # ── 直播投放 (live_fast / live_ai): tools/live_ops/qc_engine.py, never the platform CLI itself ─────────────
@@ -2263,14 +2327,91 @@ def prm_platforms(settings: dict):
     return cfg if cfg["enabled"] else None
 
 
-def prm_system_note(settings: dict, task: bool = False) -> str:
+# 万能工具 (2026-12-03, src/prm/generic.py): config.json ``platforms.generic`` — ``reads`` puts the read server
+# (platform_read.py) in the draft's --mcp-config and READ_NOTE in its system note; ``families`` puts ``cli.run`` in its
+# schema and the write note, only while the bot announces ``generic.FEATURE``.  Off: the command as before, byte for byte.
+PLATFORM_READ_FILE = Path(__file__).resolve().parent / "platform_read.py"
+READ_HELD = "起草时查了平台（万能工具的只读查询）：这一份等运营看过再发"
+OLDER_BOT_GENERIC_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识万能工具的这一类平台操作（cli.run 的 {family}）：这一份的平台动作没给它，"
+                          "回复里有占位符的也去掉了。先更新 Windows 上的机器人；这一份请人工处理")
+UNASKED_GENERIC_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识万能工具（cli.run）：这一份的平台动作没给它，"
+                        "回复里有占位符的也去掉了；这一份请人工处理")
+
+
+READ_SERVER_ENV = ("PATH", "HOME", "SystemRoot", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+                   "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
+                   "all_proxy", "no_proxy", "LANG", "LC_ALL")
+
+
+def invite_day_lock(settings: dict) -> Path:
+    """The batch invite's day lock (``invite.py``'s ``<home>/day/day.lock``: its config's ``home``, else its default):
+    while a day run holds it the drafting model reads nothing (the day drives the same browser tabs)."""
+    home = None
+    try:
+        raw = json.loads(Path(os.path.expanduser(str(settings.get("invite_day_config") or ""))).read_text(
+            encoding="utf-8-sig"))
+        home = raw.get("home") if isinstance(raw, dict) and isinstance(raw.get("home"), str) and raw["home"] else None
+    except (OSError, ValueError):
+        home = None
+    base = Path(os.path.expanduser(home)) if home else Path.home() / ".claude-relay" / "platform" / "creator-invites"
+    return base / "day" / "day.lock"
+
+
+def generic_settings(settings: dict):
+    """``platforms.generic`` of config.json (``generic.settings_of``), or None (no platform module, or nothing set)."""
+    if platforms is None:
+        return None
+    gen = platforms.generic.settings_of(settings)
+    return gen if gen["reads"] or gen["families"] or gen["problems"] else None
+
+
+def generic_context(settings: dict, client, job: dict, workspace, buyin: bool = False) -> dict | None:
+    """What a draft job gets of 万能工具: ``{"reads": the read server's environment or None, "families": the families
+    on, when the bot announces cli.run}``; None when neither (the command as before)."""
+    gen = generic_settings(settings)
+    if gen is None or buyin or prm_platforms(settings) is None:
+        return None
+    reads = None
+    if gen["reads"]:
+        meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+        timeout = float(settings.get("prm_timeout_min") or 10) * 60
+        # (Claude Code hands its own environment to the server too; these are given anyway, so that it works either way:
+        # never a key or a token, the server drops any it gets: generic.read_env)
+        basics = {k: os.environ[k] for k in READ_SERVER_ENV if os.environ.get(k)}
+        reads = {**basics, "CLAUDE_RELAY_HOME": str(HOME_DIR), "PRM_READ_JOB": str(int(job["id"])),
+                 "PRM_READ_CONFIG": str(settings.get("config_path") or HOME_DIR / "config.json"),
+                 "PRM_WORKSPACE": str(workspace),
+                 "PRM_READ_KNOWN": ",".join(sorted(platforms.generic.context_ids(meta)))[:2000],
+                 "PRM_READ_DEADLINE": str(int(time.time() + max(60.0, timeout - platforms.generic.DEADLINE_MARGIN_SEC))),
+                 "PRM_READ_DAY_LOCK": str(invite_day_lock(settings))}
+    families: tuple = ()
+    if gen["families"]:
+        try:
+            features = client.bot_features(require=platforms.generic.FEATURE)
+        except Exception as e:                           # (not knowing is never a yes: no cli.run this time)
+            log.warning("the bot's features could not be asked for (cli.run not offered): %s", e)
+            features = None
+        if features is not None and platforms.generic.FEATURE in features:
+            families = tuple(gen["families"])
+    if reads is None and not families:
+        return None
+    return {"reads": reads, "families": families}
+
+
+def prm_system_note(settings: dict, task: bool = False, generic: dict | None = None,
+                    named: bool = False) -> str:
     """The prm system note; with platform CLIs, how to name a platform action too; with the 口令's 直播价券 on
-    (``coupons_on``), how they go (PRM_COUPON_NOTE); with ``task`` (the bot's PRM_TASKS on: the job's ``meta.task_note``)
-    PRM_TASK_NOTE after them (the optional ``task`` field of the answer).  Without ``task``: as before, byte for byte."""
+    (``coupons_on``), how they go (PRM_COUPON_NOTE); with ``named`` (the job may name a 口令's styles: ``named_ok``)
+    PRM_NAMED_NOTE; with ``task`` (the bot's PRM_TASKS on: the job's ``meta.task_note``) PRM_TASK_NOTE after them (the
+    optional ``task`` field of the answer).  Without ``task`` and ``named``: as before, byte for byte."""
     if prm_platforms(settings) is None:
         return PRM_SYSTEM_NOTE
+    extra = ""
+    if generic:                                          # (万能工具: only with a switch on)
+        extra = ((platforms.generic.READ_NOTE if generic.get("reads") else "")
+                 + (platforms.generic.write_note(generic["families"]) if generic.get("families") else ""))
     return (PRM_SYSTEM_NOTE + PRM_PLATFORM_NOTE + (PRM_COUPON_NOTE if coupons_on(settings) else "")
-            + (PRM_TASK_NOTE if task else ""))
+            + (PRM_NAMED_NOTE if named else "") + extra + (PRM_TASK_NOTE if task else ""))
 
 
 def coupons_on(settings: dict) -> bool:
@@ -2285,25 +2426,31 @@ def coupons_ready(settings: dict, client, raw_action) -> bool:
     """A new preview (重新预览) of a 口令 plans its 直播价券: this Mac makes them (``coupons_on``) and the bot announces
     ``platforms.PLAN_COUPON_FEATURE`` (``older_bot``).  Not so: the preview says why in one fact and reads only the 口令
     (one asking 8.5 折 stops there), never a preview an older bot would refuse whole."""
-    if platforms is None or not platforms.plan_from_samples(raw_action) or not coupons_on(settings):
+    if platforms is None or not platforms.system_items(raw_action) or not coupons_on(settings):
         return False
     return older_bot(client, raw_action, coupons=True) == ""
 
 
-def prm_schema(cards: bool = False, task: bool = False) -> dict:
+def prm_schema(cards: bool = False, task: bool = False, families=(), named: bool = False) -> dict:
     """The answer's JSON schema for a prm job: PRM_SCHEMA, with 直播手卡's ``handcards`` only for a job whose prompt has
     the 【直播手卡】 rule (``cards``): any other job's answer is exactly as before PRM_HANDCARDS; with ``task`` (the bot's
-    PRM_TASKS on) the optional ``task`` field (TASK_FIELD_SCHEMA, never required: an answer without it is as good)."""
+    PRM_TASKS on) the optional ``task`` field (TASK_FIELD_SCHEMA, never required: an answer without it is as good); with
+    ``named`` (``named_ok``) the platform action's named shape (platforms.NAMED_ACTION_SCHEMA)."""
     schema = PRM_SCHEMA
+    if named and platforms is not None:
+        schema = {**schema, "properties": {**schema["properties"], "platform_action": platforms.NAMED_ACTION_SCHEMA}}
     if cards and handcards is not None:
         schema = {**schema, "properties": {**schema["properties"], "handcards": handcards.REQUEST_SCHEMA}}
     if task:
         schema = {**schema, "properties": {**schema["properties"], "task": TASK_FIELD_SCHEMA}}
+    if families and platforms is not None:               # (万能工具: cli.run, only for a bot that announces it)
+        schema = {**schema, "properties": {**schema["properties"], "platform_action": platforms.generic.action_schema(
+            platforms.NAMED_ACTION_SCHEMA if named else platforms.ACTION_SCHEMA, families)}}
     return schema
 
 
 def prm_claude_command(settings: dict, cards: bool = False, provider: dict | None = None,
-                       task: bool = False) -> list[str]:
+                       task: bool = False, generic: dict | None = None, named: bool = False) -> list[str]:
     """claude for a prm job: the restricted tool set, no settings/MCP/commands from this Mac,
     nothing saved, the guard hook, and the answer as JSON (``prm_schema``: ``cards`` adds 直播手卡's
     request).  ``extra_args`` are NOT added (they could give tools back).  ``provider`` (``provider_settings``: the
@@ -2311,18 +2458,27 @@ def prm_claude_command(settings: dict, cards: bool = False, provider: dict | Non
     Claude's prices: of another model it means nothing); without it the command is as before."""
     if provider is not None:
         return prm_claude_command({**settings, "prm_max_budget_usd": 0, "max_budget_usd": 0,
-                                   "prm_model": provider["model"]}, cards=cards, task=task)
+                                   "prm_model": provider["model"]}, cards=cards, task=task, generic=generic,
+                                  named=named)
+    reads = (generic or {}).get("reads")
+    servers = {}
+    if reads:                                            # 万能工具: the read server, its two tools only
+        servers[platforms.generic.SERVER] = {"command": sys.executable,
+                                             "args": ["-I", "-X", "utf8", str(PLATFORM_READ_FILE)], "env": dict(reads)}
     cmd = [
         find_claude(settings.get("claude_bin", "")), "-p", "--output-format", "stream-json", "--verbose",
         "--input-format", "stream-json",
         "--restricted", "--tools", PRM_TOOLS, "--disallowedTools", PRM_DENIED_TOOLS,
-        "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}),
+        "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers}),
         "--disable-slash-commands", "--no-session-persistence",
         "--permission-mode", "acceptEdits", "--permission-prompts", "none",
         "--settings", prm_hook_settings(),
-        "--append-system-prompt", prm_system_note(settings, task=task),
-        "--json-schema", json.dumps(prm_schema(cards, task=task), ensure_ascii=False),
+        "--append-system-prompt", prm_system_note(settings, task=task, generic=generic, named=named),
+        "--json-schema", json.dumps(prm_schema(cards, task=task, families=(generic or {}).get("families") or (),
+                                               named=named), ensure_ascii=False),
     ]
+    if reads:
+        cmd += ["--allowedTools", ",".join(platforms.generic.TOOL_NAMES)]
     budget = float(settings.get("prm_max_budget_usd") or 0) or float(settings.get("max_budget_usd") or 0)
     if budget > 0:
         cmd += ["--max-budget-usd", str(budget)]
@@ -2951,6 +3107,15 @@ def prune_draft_context() -> None:
         log.warning("draft context files not cut down: %s", e)
 
 
+def prune_generic_reads() -> None:
+    """万能工具: the read logs of jobs older than 7 days (``generic.prune_reads``); never raises."""
+    try:
+        if platforms is not None:
+            platforms.generic.prune_reads(HOME_DIR)
+    except Exception as e:
+        log.warning("the platform read logs could not be pruned: %s", e)
+
+
 def prune_mac_files(settings: dict) -> None:
     """What this Mac keeps for 7 days goes when it is older: the cards' folders (``prune_handcards``), PRM_DRAFT_CONTEXT's
     sheets and photo memory (``prune_draft_context``), her pictures in inbox/ and the prm logs (``prune_prm_files``).
@@ -2959,6 +3124,7 @@ def prune_mac_files(settings: dict) -> None:
     only a creator's job pruned the draft context's files and her pictures."""
     prune_handcards()
     prune_draft_context()
+    prune_generic_reads()
     try:
         workspace = prm_workspace_dir(settings)[0]
     except Exception as e:                               # (an odd prm_workspace: the job says why)
@@ -3172,6 +3338,9 @@ def handcards_rule(meta: dict, ready: bool) -> str:
     return on_this_computer(HANDCARDS_RULE, HANDCARDS_RULE.replace("【直播手卡】这台 Mac 能", "【直播手卡】这台电脑能", 1))
 
 
+HANDCARDS_BY_PLAN = "机器人的大脑定了要给她发直播手卡（上一份草稿没带，机器人照「做手卡」派了这一份）"
+
+
 def handcards_line(meta: dict, products: list, joined: bool = False) -> str:
     """The prompt's line for 「做手卡」 (the bot's ``meta.handcards`` = ``{"by": "console", "items"}``): an operator asked
     for cards of these products (``products``: ``handcards.describe_asked``; none: the ones she picked, as the case
@@ -3179,7 +3348,8 @@ def handcards_line(meta: dict, products: list, joined: bool = False) -> str:
     it (the prompt as before)."""
     if not isinstance(meta.get("handcards"), dict):
         return ""
-    head = "运营在控制台点了「做手卡」"
+    # (by "plan", 2026-12-04: the bot's brain decided the cards and her draft did not carry them; the bot's plan.py)
+    head = HANDCARDS_BY_PLAN if meta["handcards"].get("by") == "plan" else "运营在控制台点了「做手卡」"
     if products:
         what = "给她做这几款的直播手卡（handcards 照上面【直播手卡】的规矩填，一款一项，就这几款）：" + "；".join(products) + "。"
     else:
@@ -3684,6 +3854,23 @@ HAND_REPLY_LINE = (
     "不要再说稍等；她的话运营都已经回完了，reply_draft 就空着，在 reason 里写为什么。")
 
 
+# 对接人的私聊 (the bot's PRM_STAFF_CHAT, 2026-12-02): the job's words come from her side's 对接人 (an agency's 运营 /
+# 商务) in her private chat with us; the bot routed them to this creator; the reply goes to that chat (``meta.staff_chat``,
+# a dict; without it the prompt is as before).  The operator's line by hand there keeps no takeover (``hand_reply``).
+STAFF_CHAT_KEY = "staff_chat"
+STAFF_CHAT_LINE = (
+    "这一份的话是她那边的对接人（机构的运营 / 商务，不是达人本人）在和我们的私聊里说的，机器人认定说的是这位达人的事："
+    "<creator_message> 里标着「〔她那边的人〕」的就是对接人的话。回复发到这位对接人的私聊，只有对接人看得到：称呼用「老师」、对她说，"
+    "不要当成在和达人本人聊；她顺带说到的别的达人的事不在这一份里，不要回、不要办。")
+STAFF_HAND_REPLY_LINE = HAND_REPLY_LINE.replace("在群里亲手回她", "在和对接人的私聊里亲手回她那边")
+
+
+def staff_chat_line(meta: dict) -> str:
+    """STAFF_CHAT_LINE when the job is a 对接人's private chat's (``meta.staff_chat`` a dict), else "" (the prompt as
+    before)."""
+    return STAFF_CHAT_LINE if isinstance((meta or {}).get(STAFF_CHAT_KEY), dict) else ""
+
+
 def hand_reply_line(meta: dict) -> str:
     """The prompt's sentence after the history block when an operator answered her by hand in the group with the copilot
     on (``meta.hand_reply``, HAND_REPLY_LINE), instead of 「人工接管结束了，…」.  "" without it, or with one that is not
@@ -3701,7 +3888,7 @@ def hand_reply_line(meta: dict) -> str:
         when = time.strftime("%H:%M", time.localtime(at))
     except (OverflowError, OSError, ValueError):           # (an int too big for a float, a year past this Mac's)
         return ""
-    return HAND_REPLY_LINE.format(at=when)
+    return (STAFF_HAND_REPLY_LINE if staff_chat_line(meta) else HAND_REPLY_LINE).format(at=when)
 
 
 # 认出图片里的字给起草用 (the bot's PRM_PICTURE_TEXT on Windows, 2026-11-23): the bot read the words in her picture (or in a
@@ -3830,6 +4017,7 @@ ACCOUNT_TYPED_LINE = ("她（或她那边的人）在聊天里打过平台号：
 ACCOUNT_WANTED_LINE = ("合作单上还没有她的小红书号或抖音号（机器人按她的名字在聚水潭里没找到）。这条消息要我们做具体的事（寄样、口令、"
                        "链接）时，回复里顺便问一次她的小红书号或抖音号：称呼「老师」「您」，不用感叹号，一句话；只是闲聊、没有要我们做的事时"
                        "不问，开场白里不问。")
+_ACCOUNT_TYPED_HEAD = ACCOUNT_TYPED_LINE.split("{accounts}")[0]
 _ACCOUNT_LABELS = {"xhs": "小红书号", "douyin": "抖音号"}
 _ACCOUNT_NO = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{0,39}$")
 _ACCOUNT_UID = re.compile(r"^[0-9A-Za-z_-]{4,64}$")
@@ -3874,9 +4062,352 @@ def account_find_lines(meta: dict) -> list:
     return []
 
 
+# 达人资料卡 · 平台号 (the bot's PRM_ACCOUNT_CARD, 2026-12-02): her platform accounts the bot keeps on her card, from every
+# place she is talked about (``meta.card_accounts``: [{"platform": "dy" | "xhs", "no", "uid", "state": "confirmed" |
+# "checked" | "heard", "from", "conflict"}], best first, full numbers; CARD_KEY is the bot's src/prm/card_use.py KEY: a
+# test keeps them in step).  ONE line before her words; while it is there no line asks her for an account
+# (ACCOUNT_WANTED_LINE), and neither the line of a boss's forwarded accounts (``premise_line``) nor that of the numbers
+# she typed (ACCOUNT_TYPED_LINE) is there: her card has them, heard, and their 「先用它」 would clash with the card's
+# 「先不要用」.  A bot without the switch, or with it off, sends no such key: the prompt as before.
+CARD_KEY = "card_accounts"
+CARD_HEAD = "机器人记着她的平台号："
+CARD_USE = "要用平台号时先用这里的，不要再问她要；这里没有的平台才问。"
+CARD_CONFLICT = "有两个说法、还没定是哪个：先不要用、也不要问她，needs_attention 请运营定。"
+CARD_HEARD = "聊天里说过、还没核"
+CARD_STATES = ("confirmed", "checked", "heard")
+CARD_MAX = 6
+
+
+def card_line(meta: dict) -> str:
+    """The prompt's line of her card (``meta.card_accounts``): each entry 「抖音号 …（UID …）」 / 「抖音 UID …」 /
+    「小红书号 …」 with where the bot has it from (a ``heard`` one adds CARD_HEARD), 「；」 between them; CARD_USE at the end,
+    CARD_CONFLICT instead when any entry's sayings disagree.  Only entries of their shape (a platform, a state, a 号 or a
+    UID of its shape); "" for none (the prompt as before)."""
+    items = meta.get(CARD_KEY) if isinstance(meta, dict) else None
+    if not isinstance(items, list):
+        return ""
+    said, conflict = [], False
+    for item in items[:CARD_MAX]:
+        if not isinstance(item, dict) or item.get("platform") not in ("dy", "xhs") or item.get("state") not in CARD_STATES:
+            continue
+        no, uid = item.get("no"), item.get("uid")
+        no = no.strip() if isinstance(no, str) and _ACCOUNT_NO.match(no.strip()) else ""
+        uid = uid.strip() if isinstance(uid, str) and _ACCOUNT_UID.match(uid.strip()) else ""
+        if not no and not uid:
+            continue
+        platform = "抖音" if item["platform"] == "dy" else "小红书"
+        label = f"{platform}号 {no}" + (f"（UID {uid}）" if uid else "") if no else f"{platform} UID {uid}"
+        where = _untagged(" ".join(str(item.get("from") or "").split()))[:30]
+        why = "，".join(x for x in (where, CARD_HEARD if item["state"] == "heard" else "") if x)
+        said.append(label + (f"（{why}）" if why else ""))
+        conflict = conflict or item.get("conflict") is True
+    if not said:
+        return ""
+    return CARD_HEAD + "；".join(said) + "。" + (CARD_CONFLICT if conflict else CARD_USE)
+
+
+# 「大脑」正式版 (the bot's PRM_PLAN ``on``, contract v2, 2026-12-02): the draft job of a burst the plan answered carries
+# the plan (``meta.plan``, ``{"v": 2, …}``; plan_stage.DRAFT_PLAN_KEY, a test keeps them in step).  ONE block of it
+# before her words, after every line of what the bot knows of her and the Mac's context (``plan_stage.draft_block``);
+# after the model answered the draft is held to it in code (``do_prm_job`` → ``plan_stage.enforce``).  No such key, a
+# key of another shape, a worker without plan_stage.py: the prompt and the result as before, byte for byte.
+def draft_plan_of(meta: dict) -> tuple:
+    """``(plan, "")`` of a draft job's ``meta.plan`` (``plan_stage.draft_plan``), ``(None, "")`` without the key (or a
+    百应 draft: no plan is ever one's), ``(None, why)`` for one of another shape or a worker without plan_stage.py."""
+    if not isinstance(meta, dict) or PLAN_DRAFT_KEY not in meta or meta.get("channel") == "buyin":
+        return None, ""
+    if plan_stage is None:
+        return None, "plan_stage.py not loaded"
+    return plan_stage.draft_plan(meta)
+
+
+# 独享款 (this Mac's config.json ``platforms.reserved``, 2026-12-03: 「老板说这个帽子暂时给一个达人独享了」): a style the boss
+# keeps for one creator.  The preview blocks any sample order, 专属佣金, 专属链接 or 口令 of it for anybody else
+# (``platforms.reserved_problem``); the drafting model is told not to offer it: ONE line, before ``mac_context``, naming the
+# styles she may not have by their SKU-code prefix and the catalogue's title.  Her ids are what the job carries about her
+# from a source the bot trusts (``her_ids``); none known: she counts as nobody's.  Nothing reserved, or she may have every
+# reserved style: no line, the prompt as before.  The line never names the creator a style is kept for, nor its note.
+RESERVED_LINE = ("这几款是独享款，不对她放出：{styles}。不要推荐这几款，也不要答应给她寄这几款的样品、开专属链接、专属佣金"
+                 "或者给口令；她要的是其中一款时，回一句简短的话接住、不说为什么，needs_attention 为 true，"
+                 "reason 写「她要的是独享款」。")
+RESERVED_STYLES_MAX = 12
+
+
+def her_ids(meta: dict) -> list:
+    """Her platform ids as the job carries them from a source the bot trusts: ``meta.creator`` (her verified sample
+    orders' 抖音号 and UID, the 抖音号 an operator linked), her card's (``meta.card_accounts``, not the ones only heard in
+    a chat), the bot's ``meta.draft_context.accounts``, a boss's forwarded ones (``meta.premise_accounts``), the ones an
+    admin confirmed (``meta.account_find.found``).  Never the ones she only typed: anybody can type another's id."""
+    if not isinstance(meta, dict):
+        return []
+    out: list = []
+
+    def add(value) -> None:
+        if isinstance(value, str) and value.strip() and value.strip() not in out:
+            out.append(value.strip())
+
+    creator = meta.get("creator") if isinstance(meta.get("creator"), dict) else {}
+    for value in creator.get("douyin_ids") if isinstance(creator.get("douyin_ids"), list) else []:
+        add(value)
+    add(creator.get("uid"))
+    for item in meta.get(CARD_KEY) if isinstance(meta.get(CARD_KEY), list) else []:
+        if isinstance(item, dict) and item.get("state") in ("confirmed", "checked"):
+            add(item.get("no"))
+            add(item.get("uid"))
+    context = meta.get("draft_context") if isinstance(meta.get("draft_context"), dict) else {}
+    for item in context.get("accounts") if isinstance(context.get("accounts"), list) else []:
+        if isinstance(item, dict):
+            add(item.get("no"))
+    for item in meta.get(PREMISE_KEY) if isinstance(meta.get(PREMISE_KEY), list) else []:
+        if isinstance(item, dict):
+            add(item.get("no"))
+    found = meta.get(ACCOUNT_FIND_KEY) if isinstance(meta.get(ACCOUNT_FIND_KEY), dict) else {}
+    for item in found.get("found") if isinstance(found.get("found"), list) else []:
+        if isinstance(item, dict):
+            add(item.get("no"))
+            add(item.get("uid"))
+    return out
+
+
+def reserved_line(settings: dict, workspace: Path, meta: dict) -> str:
+    """The prompt's line of the 独享款 she may not have (RESERVED_LINE), or "" (nothing reserved here, a 百应 draft, she
+    may have every one, no platform module)."""
+    if platforms is None or not isinstance(meta, dict) or meta.get("channel") == "buyin":
+        return ""
+    section = settings.get("platforms") if isinstance(settings.get("platforms"), dict) else {}
+    entries, _ = platforms.reserved_of(section.get("reserved"))
+    if not entries:
+        return ""
+    styles = platforms.reserved_styles(entries, her_ids(meta), platforms.load_catalog(workspace))
+    if not styles:
+        return ""
+    return RESERVED_LINE.format(styles="、".join(_untagged(s) for s in styles[:RESERVED_STYLES_MAX])
+                                + ("等" if len(styles) > RESERVED_STYLES_MAX else ""))
+
+
+def reserved_check_line(cfg: dict) -> str:
+    """``--check``'s line on ``platforms.reserved``: how many styles are kept, never a code, a product or an id."""
+    entries = cfg.get("reserved") or []
+    unused = len(cfg.get("reserved_problems") or [])
+    nobody = sum(1 for e in entries if not e["only"])
+    return (f"reserved styles (platforms.reserved, 独享款): {len(entries)} kept from other creators"
+            + (f" ({nobody} of them from everybody)" if nobody else "")
+            + " - no sample order, 专属佣金, 专属链接 or 口令 of them for anybody else, and drafts do not offer them"
+            + (f"; {unused} line(s) below" if unused else ""))
+
+
+def plan_line(meta: dict, cards: bool = False, named: bool = False) -> str:
+    """The prompt's block of the plan (``plan_stage.draft_block``; ``cards``: the job offers 直播手卡, its 【直播手卡】
+    rule; 「做事」 prepares a sample order when the job carries ``meta.task_note``; ``named``: the job may name a 口令's
+    styles, ``named_ok``); "" without a usable plan."""
+    plan, _ = draft_plan_of(meta)
+    if plan is None:
+        return ""
+    if named:
+        return plan_stage.draft_block(plan, tasks_on=meta.get(TASK_NOTE_KEY) is True, cards=cards, named=True)
+    return plan_stage.draft_block(plan, tasks_on=meta.get(TASK_NOTE_KEY) is True, cards=cards)
+
+
+# 她撤回的那一句 (the bot's src/prm/recall_drop.py, 2026-12-04): a draft job of a deal whose creator took a message back
+# carries ``meta.recall`` (RECALL_KEY, the bot's recall_drop.META: a test keeps them in step; ``plan_stage.recalls_of``
+# reads it).  The bot took the line out of her lines when it could tell which it was (known); else it says it cannot.
+# ONE line a recall in the prompt (``recall_line``), and in code (``recall_guard``): a jst.return_order of the draft never
+# carries a waybill of a line taken back, nor, with a recall the bot could not place, one she did not send after it.  No
+# such key (every job before, every deal without a recall): the prompt and the result as before.
+RECALL_KEY = "recall"
+RECALL_KNOWN_LINE = ("她 {at} 撤回了一条消息（她 {said} 发的那一句）：机器人已经把那一句从她的话里拿掉了，不算她说过的话，"
+                     "不要照它回、也不要照它办事{bills}；案卷里要是记了那一句说的事，改掉。")
+RECALL_UNKNOWN_LINE = ("她 {at} 撤回了一条消息，机器人认不出撤回的是哪一句：这之前她（她那边的人）发的运单号、平台号、地址、电话都先不要当真，"
+                       "不要照着填平台动作（jst.return_order 只用她撤回以后又发的单号）；拿不准就 needs_attention 设为 true，"
+                       "reason 写清楚。")
+RECALL_CUT = "退样单去掉了运单号 {bills}（她撤回的，或撤回前发的、后来没再发）"
+RECALL_TOOK = "去掉了退样单：运单号 {bills} 是她撤回的，或撤回前发的、后来没再发"
+
+
+def recall_line(meta: dict) -> str:
+    """The prompt's lines of her recalls (``meta.recall``): RECALL_KNOWN_LINE / RECALL_UNKNOWN_LINE each; "" for none, or a
+    worker without plan_stage.py."""
+    if plan_stage is None:
+        return ""
+    said = [plan_stage.recall_words(r, RECALL_KNOWN_LINE, RECALL_UNKNOWN_LINE) for r in plan_stage.recalls_of(meta)]
+    return "\n".join(s for s in said if s)
+
+
+def her_texts(job: dict, told=()) -> list:
+    """Her lines a draft job had, as texts: the job's text, the follow-ups handed to the model (``told``), her lines
+    recorded while a person had the chat (``meta.history``, ``who`` creator)."""
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    texts = [job.get("text"), *told]
+    history = meta.get("history")
+    texts += [h.get("text") for h in history if isinstance(h, dict) and h.get("who") == "creator"] \
+        if isinstance(history, list) else []
+    return [t for t in texts if isinstance(t, str) and t.strip()]
+
+
+def return_ids(meta: dict) -> list:
+    """Her platform numbers (抖音号 / 小红书号: never a UID, never one she only typed) from sources the bot trusts, for a
+    退样单 the worker fills (``plan_stage.fill_return``): ``meta.creator.douyin_ids`` (her verified sample orders', the
+    ones an operator linked), her card's confirmed / checked ones without a conflict (``meta.card_accounts``), the ones an
+    admin confirmed (``meta.account_find.found``); each once, any case."""
+    out: list = []
+
+    def add(value) -> None:
+        value = value.strip() if isinstance(value, str) else ""
+        if value and _ACCOUNT_NO.match(value) and value.lower() not in [o.lower() for o in out]:
+            out.append(value)
+
+    meta = meta if isinstance(meta, dict) else {}
+    creator = meta.get("creator") if isinstance(meta.get("creator"), dict) else {}
+    for value in creator.get("douyin_ids") if isinstance(creator.get("douyin_ids"), list) else []:
+        add(value)
+    for item in meta.get(CARD_KEY) if isinstance(meta.get(CARD_KEY), list) else []:
+        if (isinstance(item, dict) and item.get("platform") in ("dy", "xhs")
+                and item.get("state") in ("confirmed", "checked") and item.get("conflict") is not True):
+            add(item.get("no"))
+    found = meta.get(ACCOUNT_FIND_KEY) if isinstance(meta.get(ACCOUNT_FIND_KEY), dict) else {}
+    for item in found.get("found") if isinstance(found.get("found"), list) else []:
+        if isinstance(item, dict) and item.get("kind") in _ACCOUNT_LABELS:
+            add(item.get("no"))
+    return out
+
+
+def code_ids(meta: dict) -> list:
+    """Her 小红书号 from sources the bot trusts, for a 口令 the worker fills (``plan_stage.fill_code``, 2026-12-04): her
+    card's 小红书 entries confirmed / checked without a conflict (``meta.card_accounts``), the ones an admin confirmed
+    (``meta.account_find.found`` of kind xhs); never a userId (24 hex), never one she only typed or a boss forwarded
+    (heard, ``typed``, ``premise_accounts``); each once, any case."""
+    out: list = []
+
+    def add(value) -> None:
+        value = value.strip() if isinstance(value, str) else ""
+        if (value and _ACCOUNT_NO.match(value) and not re.fullmatch(r"[0-9a-fA-F]{24}", value)
+                and value.lower() not in [o.lower() for o in out]):
+            out.append(value)
+
+    meta = meta if isinstance(meta, dict) else {}
+    for item in meta.get(CARD_KEY) if isinstance(meta.get(CARD_KEY), list) else []:
+        if (isinstance(item, dict) and item.get("platform") == "xhs"
+                and item.get("state") in ("confirmed", "checked") and item.get("conflict") is not True):
+            add(item.get("no"))
+    found = meta.get(ACCOUNT_FIND_KEY) if isinstance(meta.get(ACCOUNT_FIND_KEY), dict) else {}
+    for item in found.get("found") if isinstance(found.get("found"), list) else []:
+        if isinstance(item, dict) and item.get("kind") == "xhs":
+            add(item.get("no"))
+    return out
+
+
+HUOPAN_FOUND_MAX = 20                   # 货盘 pictures looked at at most (``plan_stage.fill_huopan`` takes 3 at most)
+
+
+def huopan_files(workspace) -> list:
+    """The 货盘 pictures on this computer, for a 货盘 the worker fills (``plan_stage.fill_huopan``, 2026-12-04): the
+    pictures (PICTURE_SUFFIXES but a GIF) under the workspace's assets/ whose FILE name says 「货盘」 (the 上新 picture and
+    the Excel are the kb's to add), each one ``prm_asset_check`` lets go (inside assets/, no link out, not too big), as
+    the draft names files (「assets/…」), sorted; [] without a workspace or assets/."""
+    if workspace is None:
+        return []
+    root = Path(workspace) / "assets"
+    out: list = []
+    if plan_stage is None:
+        return out
+    try:
+        found = sorted(path for path in root.rglob("*")
+                       if plan_stage.HUOPAN_MARK in path.name and path.suffix.lower() in PICTURE_SUFFIXES
+                       and path.suffix.lower() != ".gif" and path.is_file())
+    except OSError as e:
+        log.warning("the 货盘 pictures could not be looked for: %s", e)
+        return out
+    for path in found[:HUOPAN_FOUND_MAX]:
+        rel = "assets/" + path.relative_to(root).as_posix()
+        if prm_asset_check(Path(workspace), rel)[0] is not None:
+            out.append(rel)
+    return out
+
+
+HUOPAN_KB_MISSING = "kb 里写的货盘图（{names}）不在这台电脑的 assets/ 里"
+
+
+def huopan_choice(workspace) -> tuple:
+    """``(the 货盘 pictures to attach, why none "")`` for a 货盘 the worker fills (review 2026-12-04, L2: an old 货盘 kept
+    beside the current one was sent too): of ``huopan_files``, the ones the kb names (``task_stage.Catalog``'s
+    ``huopan_files``: the file names its 货盘 / 上新 lines write); the kb naming none, the name rule only when exactly ONE
+    picture has it (several: plan_stage.HUOPAN_MANY, nothing attached); the kb naming some none of which is here:
+    HUOPAN_KB_MISSING.  ``([], "")``: none at all (plan_stage.HUOPAN_NONE)."""
+    found = huopan_files(workspace)
+    named: set = set()
+    if workspace is not None and task_stage is not None:
+        try:
+            named = set(task_stage.Catalog(None, None, task_stage.kb_texts(workspace)).huopan_files)
+        except Exception as e:                           # (the kb unreadable: as if it named none)
+            log.warning("the kb's 货盘 pictures could not be read: %s", e)
+    if named:
+        mine = [rel for rel in found if Path(rel).name.casefold() in named]
+        if mine:
+            return mine, ""
+        listed = sorted(n for n in named if plan_stage is not None and plan_stage.HUOPAN_MARK in n)
+        if listed:
+            return [], HUOPAN_KB_MISSING.format(names="、".join(listed[:3]))
+    if len(found) > 1 and plan_stage is not None:
+        return [], plan_stage.HUOPAN_MANY.format(n=len(found))
+    return found, ""
+
+
+def fill_facts(job: dict, told=(), workspace=None, cards_why: str = "") -> dict:
+    """What ``plan_stage.enforce`` may fill a platform action from: her live lines (``her_texts``), her platform ids
+    (``return_ids``), her recalls (``meta.recall``); 2026-12-04: her 小红书号 (``code_ids``), the 货盘 pictures on this
+    computer (``huopan_choice``: the kb's, else the only one named so; ``huopan_why`` why none), why this job cannot make
+    cards ("" when it can)."""
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    huopan, huopan_why = huopan_choice(workspace)
+    return {"texts": her_texts(job, told), "ids": return_ids(meta),
+            "recalls": plan_stage.recalls_of(meta) if plan_stage is not None else [],
+            "xhs_ids": code_ids(meta), "huopan": huopan, "huopan_why": huopan_why, "cards_why": cards_why}
+
+
+def cards_lack(meta: dict, cards_cfg, cards_why: str) -> str:
+    """Why this draft job cannot make 直播手卡 ("" when it can): this computer (no handcards.json …), or the bot did not
+    switch them on (PRM_HANDCARDS: no ``meta.handcards_ok``)."""
+    if cards_cfg is None:
+        return on_this_computer(f"这台 Mac 做不了手卡：{cards_why}", f"这台电脑做不了手卡：{cards_why}")
+    if meta.get("handcards_ok") is not True and not isinstance(meta.get("handcards"), dict):
+        return CARDS_OFF_BOT
+    return ""
+
+
+CARDS_OFF_BOT = "机器人没打开手卡（Windows 的 PRM_HANDCARDS）"
+
+
+def recall_guard(draft: dict, job: dict, told=()) -> str:
+    """Her recalls (``meta.recall``) against the draft's jst.return_order, in code: a waybill of a line taken back (known)
+    that she did not send again, and with a recall the bot could not place any waybill she did not send after it, are
+    taken out; none left: the action goes.  The reason line ("" when nothing was taken)."""
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    raw = draft.get("platform_action")
+    if plan_stage is None or not isinstance(raw, dict) or raw.get("action") != "jst.return_order":
+        return ""
+    recalls = plan_stage.recalls_of(meta)
+    if not recalls:
+        return ""
+    given = raw.get("waybills")
+    given = given if isinstance(given, list) else [given]
+    bills = [plan_stage._waybill(w) for w in given]
+    live = plan_stage.live_waybills(her_texts(job, told), recalls)
+    taken = {w for r in recalls if r["known"] for w in r["waybills"]}
+    unknown = any(not r["known"] for r in recalls)
+    bad = [w for w in bills if w and w not in live and (unknown or w in taken)]
+    if not bad:
+        return ""
+    keep = [g for g, w in zip(given, bills) if w not in bad]
+    if any(plan_stage._waybill(g) for g in keep):
+        raw["waybills"] = keep
+        return RECALL_CUT.format(bills="、".join(bad))
+    draft.pop("platform_action", None)
+    return RECALL_TOOK.format(bills="、".join(bad))
+
+
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
-               record_note: str = "") -> str:
+               record_note: str = "", reserved: str = "", named: bool = False) -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
     <invite_background> ("" for none); ``card_rule`` / ``card_ask``: 直播手卡's rule and an operator's 「做手卡」
     (``handcards_rule``, ``handcards_line``; "" for none: the prompt as before); ``mac_context``: PRM_DRAFT_CONTEXT's
@@ -3897,15 +4428,24 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     off a courier card (its PRM_CARD_WAYBILL) one more right after it (``card_waybill_line``; likewise), a forwarded
     聊天记录's picture not on the bot's PC yet one more after that (``record_absent_line``: never ask for it again;
     likewise).  Her platform accounts a boss's forwarded records named (its PRM_BOSS_PREMISE: ``premise_line``) come
-    right after that, before
+    right after that, then 达人的平台号自己找's (``account_find_lines``) and her 资料卡's line (its PRM_ACCOUNT_CARD:
+    ``card_line``; with it there, the line that asks her for an account, the typed line and ``premise_line`` are left
+    out), before
     ``mac_context`` (a job without them: the prompt as before).  ``record_note``: the line of a forwarded 聊天记录's
     pictures the job carries (its PRM_RECORD_PICTURES: ``record_pictures_line``), right after her attachments' lines,
-    before ``picture_note`` ("" for none: the prompt as before)."""
+    before ``picture_note`` ("" for none: the prompt as before).  The plan the bot's 「大脑」 decided for this burst (its
+    PRM_PLAN on: ``meta.plan``, ``plan_line``) is ONE block after ``mac_context``, right before her message (no such key,
+    or one of another shape: the prompt as before).  ``reserved``: the line of the 独享款 she may not have (this Mac's
+    ``platforms.reserved``: ``reserved_line``), right before ``mac_context`` ("" for none: the prompt as before).
+    ``named`` (``named_ok``, 2026-12-03): the plan's 口令 line says both shapes of xhs.direct_plan."""
     title = " ".join(str(name).split())[:30] or f"达人 {party_id}"
     lines = [f"合作单：{title}（编号 {party_id}），案卷是 {case_rel}。"]
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
     if meta.get("channel") == "buyin":
         return buyin_prompt(job, party_id, name, case_rel, invite=invite)
+    staff = staff_chat_line(meta)                        # (the bot's PRM_STAFF_CHAT: a 对接人's private chat)
+    if staff:
+        lines.append(staff)
     dm = boss_dm_line(meta)                              # (the bot's PRM_BOSS_DM: a boss's ask in his private chat)
     if dm:
         lines.append(dm)
@@ -4002,12 +4542,27 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
     absent = record_absent_line(job)                     # (a record's picture not on the bot's PC: never ask for it)
     if absent:
         lines.append(absent)
-    named = premise_line(meta)                           # (the bot's PRM_BOSS_PREMISE: her accounts on the deal)
-    if named:
-        lines.append(named)
-    lines += account_find_lines(meta)                    # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once)
+    recalled = recall_line(meta)                         # (the bot's recall_drop: a line of hers taken back, 12-04)
+    if recalled:
+        lines.append(recalled)
+    card = card_line(meta)                               # (the bot's PRM_ACCOUNT_CARD: her card; she is not asked)
+    # (the bot's PRM_BOSS_PREMISE: her accounts on the deal; her card has them, heard: with its line, not this one)
+    premise = "" if card else premise_line(meta)
+    if premise:
+        lines.append(premise)
+    # (the bot's PRM_ACCOUNT_FIND: found / typed / ask her once; with her card's line neither the ask nor what she typed,
+    # which her card has, heard: the typed line's 「先用它」 would clash with the card's 「先不要用」)
+    lines += [line for line in account_find_lines(meta)
+              if not (card and (line == ACCOUNT_WANTED_LINE or line.startswith(_ACCOUNT_TYPED_HEAD)))]
+    if card:
+        lines.append(card)
+    if reserved:                                         # (this Mac's platforms.reserved: styles kept from her)
+        lines.append(reserved)
     if mac_context:
         lines.append(mac_context)
+    planned = plan_line(meta, cards=bool(card_rule), named=named)   # (the bot's PRM_PLAN on: what this burst is to get)
+    if planned:
+        lines.append(planned)
     if text.strip() or not (meta.get("system_note") or opening or huopan or signed or card_ask):
         lines.append(creator_block(text))
     lines.append("先读案卷和 kb/ 里相关的内容，更新案卷，然后给出结构化结果。")
@@ -4291,6 +4846,10 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         return do_task_prepare_job(settings, job, client, meta)
     if meta.get("op") == TASK_WORDS_OP:          # ... the admin's own words understood (one DeepSeek request)
         return do_task_words_job(settings, job, client, meta)
+    if meta.get("op") == ACCOUNT_READ_OP:        # 达人资料卡 读号: the numbers a few lines name (one DeepSeek request)
+        return do_account_read_job(settings, job, client, meta)
+    if meta.get("op") == ROUTE_OP:               # 对接人的私聊: which creator a burst is about (one DeepSeek request)
+        return do_route_job(settings, job, client, meta)
     workspace, problem = prm_workspace_dir(settings)
     if workspace is None:
         log.warning("#%s prm job not run: %s", job["id"], problem)
@@ -4298,12 +4857,17 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     try:
         party_id = int(meta.get("party_id"))
     except (TypeError, ValueError):
+        if meta.get("op") == PLAN_OP:            # (「大脑」's job always names her: one that does not is not asked)
+            log.warning("#%s plan not run: no party id in the job", job["id"])
+            return plan_answer(plan_problem("old", PLAN_NO_PARTY), time.monotonic())
         return {"ok": False, "text": "", "error": "任务里没有达人编号", "duration_s": 0}
     # whose case files these are (2026-11-19): another bot database's job touches nothing here (an older bot's job
     # carries no identity: nothing is checked)
     refused = prm_db_check(workspace, job, meta)
     if refused:
         return {"ok": False, "text": "", "error": refused, "duration_s": 0}
+    if meta.get("op") == PLAN_OP:                # 「大脑」试运行: a plan proposed (one DeepSeek request, nothing run)
+        return do_plan_job(settings, job, client, meta)
     if meta.get("op") == "purge":
         return purge_case_file(workspace, party_id)
     if meta.get("op") in ("platform_execute", "platform_preview"):
@@ -4313,6 +4877,17 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     if isinstance(meta.get("site_order"), dict):     # her choice on the site as a sample order's draft, no model
         return do_site_order_job(settings, job, client, workspace, meta, party_id)
     buyin = meta.get("channel") == "buyin"
+    # 「大脑」正式版 (the bot's PRM_PLAN on): the plan this draft follows; one of another shape is none (one log line,
+    # ids only: the prompt and the result as without it)
+    plan, odd = draft_plan_of(meta)
+    plan_id = (meta.get(PLAN_DRAFT_KEY) or {}).get("plan_id") if isinstance(meta.get(PLAN_DRAFT_KEY), dict) else None
+    plan_id = plan_id if isinstance(plan_id, int) and not isinstance(plan_id, bool) else "?"
+    if odd:
+        log.warning("#%s the draft's plan (plan %s) is not used: %s", job["id"], plan_id, odd)
+    elif plan is not None:
+        log.info("#%s the draft follows plan %s: %s, sure %s%s", job["id"], plan_id,
+                 ", ".join(a["tool"] for a in plan["actions"]) or "no action", plan["sure"],
+                 ", asks the admin" if plan["ask_admin"] else "")
     cards_cfg, cards_why = handcards_settings() if not buyin else (None, "百应私信不能附图")
     if isinstance(meta.get("handcards"), dict) and cards_cfg is None:
         # 「做手卡」 on a Mac that cannot make cards: said at once (the bot's notice says how to go on), no model run
@@ -4385,14 +4960,23 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             hold, picture_note = False, PROVIDER_PICTURE_SEEN_LINE
             log.info("#%s every picture of hers is understood (picture_hold unseen): the draft goes as any other",
                      job["id"])
+    # 点名的款的口令 (2026-12-03): a job that asks for a 口令 (the brain's xhs_code, the admin's 建链接 小红书 编码) may name
+    # its styles, told so (PRM_NAMED_NOTE, the plan's line, the schema); any other job as before, byte for byte
+    named = named_ok(settings, client, meta, plan)
     task = {**job, "text": prm_prompt(job, party_id, str(meta.get("name") or ""), case_rel, got, failed, invite=invite,
                                       card_rule=card_rule, card_ask=card_ask,
                                       mac_context=context.text if context is not None else "",
-                                      picture_note=picture_note, record_note=record_pictures_line(records))}
+                                      picture_note=picture_note, record_note=record_pictures_line(records),
+                                      reserved=reserved_line(settings, workspace, meta),
+                                      **({"named": True} if named else {}))}
     timeout = float(settings.get("prm_timeout_min") or 10)
     # The guard hook (a child of claude) lets this job reach only its own creator's case file and
     # its own attachments: it learns which from the environment.
     env_extra = {"PRM_WORKSPACE": str(workspace), "PRM_PARTY_ID": str(party_id), "PRM_JOB_ID": str(int(job["id"]))}
+    # 万能工具 (platforms.generic): its reads (the read server, the guard told: READ_ENV) and cli.run; off: nothing
+    gctx = generic_context(settings, client, job, workspace, buyin=buyin)
+    if gctx and gctx.get("reads"):
+        env_extra[platforms.generic.READ_ENV] = "1"
     dropped: tuple = ()
     if provider is None:
         proxy = proxy_env()
@@ -4404,7 +4988,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         env_extra.update(added)
     run = run_claude({**settings, "timeout_min": timeout}, task, workspace, client, stopper, None,
                      cmd=prm_claude_command(settings, cards=bool(card_rule), provider=provider,
-                                            task=meta.get(TASK_NOTE_KEY) is True), wrap=prm_followup,
+                                            task=meta.get(TASK_NOTE_KEY) is True, generic=gctx, named=named),
+                     wrap=prm_followup,
                      env_extra=env_extra, env_drop=dropped,
                      review=handcards_review if card_rule else None)
     run = _without_key(run, key)
@@ -4443,6 +5028,25 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             # (one that names no product is none: a plain reply goes its usual way)
             log.info("#%s the draft's 手卡 request names no product: left out", job["id"])
             request = None
+        told = run.get("told") or []                     # (her follow-ups handed to the model while it wrote)
+        recalled = recall_guard(draft, job, told)        # (her recall: no waybill of a line taken back, 2026-12-04)
+        if recalled:
+            draft["needs_attention"] = True
+            draft["reason"] = "；".join(r for r in (recalled, str(draft.get("reason") or "").strip()) if r)
+            log.info("#%s a waybill of her recalled line taken out of the draft's 退样单", job["id"])
+        if plan is not None:
+            # 「大脑」正式版: held to the plan before anything is sent back, made or previewed: what it does not allow
+            # is taken out, what it requires and the draft lacks is flagged, or (a kind of plan_stage.FILL_ON: the
+            # 退样单, the 口令, the 货盘, 2026-12-04) built from the plan checked against her lines, ids and this
+            # computer's files; one reason line
+            request, said, done = plan_stage.enforce(draft, request, plan, tasks_on=meta.get(TASK_NOTE_KEY) is True,
+                                                     facts=fill_facts(job, told, workspace,
+                                                                      cards_lack(meta, cards_cfg, cards_why)))
+            if said:
+                draft["needs_attention"] = True
+                draft["reason"] = "；".join(r for r in (said, str(draft.get("reason") or "").strip()) if r)
+            if done:
+                log.info("#%s held to plan %s: %s", job["id"], plan_id, "; ".join(done))
         named = [str(rel).strip() for rel in draft.get("attachments_to_send") or [] if str(rel).strip()]
         sent, missing = [], []
         # A 百应 private message carries no files (an operator copies its words into 百应): nothing goes back,
@@ -4479,7 +5083,13 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         draft.pop("photo_held", None)
         draft.pop("photo_confirmed", None)
         draft.pop("photo_hats", None)
+        draft.pop(NAMED_VOUCHED, None)                   # (which styles a person typed: this script says, never the model)
         draft.pop("hold", None)
+        draft.pop(PLAN_ANSWER_KEY, None)                 # (the plan block: this script's word, never the model's)
+        if plan is not None:
+            # this worker reads the plan's ``later`` (the bot does those kinds itself once the draft is handled): the
+            # bot owes them only then (review 2026-12-04 L4: an older worker told the operator to do it by hand)
+            draft[PLAN_ANSWER_KEY] = {"v": plan_stage.DRAFT_PLAN_V, "later": plan_stage.ANSWER_LATER_V}
         if hold:
             # 备用起草模型 and her picture: it waits for a person, whatever the gate, the 下班时段 or 自动模式 say (``hold``:
             # the bot's HOLD_HEALTH_KEY; ``needs_attention`` and the reason first for an older one and the card)
@@ -4487,11 +5097,16 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             draft["needs_attention"] = True
             draft["reason"] = "；".join(r for r in (said, str(draft.get("reason") or "").strip()) if r)
             draft["hold"] = said
+        if gctx and gctx.get("reads") and platforms.generic.reads_used(HOME_DIR, int(job["id"])):
+            # 万能工具: it read the platform while drafting: it waits for a person, whatever else would send it
+            draft["hold"] = "；".join(h for h in (str(draft.get("hold") or ""), READ_HELD) if h)[:200]
+            log.info("#%s the draft read the platform (%d reads): it waits for a person", job["id"],
+                     platforms.generic.reads_used(HOME_DIR, int(job["id"])))
         if buyin:
             pass                                         # no preview: the bot drops a 百应 draft's action unrun
         elif draft.get("platform_action") is not None:
             raw = draft.pop("platform_action")
-            coupons = platforms is not None and platforms.plan_from_samples(raw) and coupons_on(settings)
+            coupons = platforms is not None and platforms.system_items(raw) and coupons_on(settings)
             older = older_bot(client, raw, coupons=coupons)
             if older:
                 log.warning("#%s the bot is older than this worker: the draft's %s is left out", job["id"],
@@ -4500,11 +5115,20 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             else:
                 try:
                     draft["platform"] = platform_preview(settings, workspace, raw, client, int(job["id"]), party_id,
-                                                         creator=meta.get("creator"), coupons=coupons)
+                                                         creator=meta.get("creator"), coupons=coupons,
+                                                         generic=generic_preview_context(raw, meta, int(job["id"])))
                 except Exception as e:                   # never lose the draft over its preview
                     log.exception("#%s platform preview failed", job["id"])
                     draft["platform"] = preview_failed(raw, f"Mac 上预览出错：{e}")
-                if context is not None:                  # PRM_DRAFT_CONTEXT: a sample order is checked by photo
+                if platforms is not None and platforms.plan_named((draft["platform"] or {}).get("action")):
+                    # 点名的款的口令: each style a person typed, or her picture's sure match (the sample order's gate)
+                    draft["platform"], files, marks = named_gate(settings, workspace, draft["platform"], context, client,
+                                                                 int(job["id"]), vouched=step_styles(meta),
+                                                                 text=str(job.get("text") or ""))
+                    if files:
+                        draft["operator_files"] = files
+                    draft.update(marks)                  # (GATED and the held codes when photos were checked; who typed)
+                elif context is not None:                # PRM_DRAFT_CONTEXT: a sample order is checked by photo
                     draft["platform"], files, marks = sample_order_gate(settings, workspace, draft["platform"],
                                                                         context, client, int(job["id"]))
                     if files:
@@ -4714,8 +5338,21 @@ def invite_context(settings: dict, creator=None) -> dict:
             "douyin_ids": [str(d) for d in ids if isinstance(d, str)][:5] if isinstance(ids, list) else []}
 
 
+def generic_preview_context(raw_action, meta: dict, job_id: int) -> dict | None:
+    """What a ``cli.run``'s preview needs (万能工具): the drafting job's reads (its provenance log: this job's, or for a
+    new preview the bot's ``meta.draft_job``, kept 7 days), the ids the bot gave (``generic.context_ids``, a new
+    preview's ``meta.known``); None for any other action.  Nothing the job says of where an id came from is taken."""
+    if platforms is None or not isinstance(raw_action, dict) or raw_action.get("action") != platforms.generic.CLI_RUN:
+        return None
+    known = set(platforms.generic.context_ids(meta))
+    known |= {str(k).lower() for k in meta.get("known") or [] if isinstance(k, str)} if isinstance(meta.get("known"),
+                                                                                                   list) else set()
+    return {"reads": platforms.generic.log_entries(HOME_DIR, job_id) if job_id else [], "known": sorted(known)}
+
+
 def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayClient, job_id: int,
-                     party_id: int = 0, creator=None, audit: bool = False, coupons: bool = False) -> dict:
+                     party_id: int = 0, creator=None, audit: bool = False, coupons: bool = False,
+                     generic: dict | None = None) -> dict:
     """The Mac's verdict on a draft's platform action (the bot gets it as ``platform``).  ``creator``: the job's
     ``meta.creator`` (``invite_context``).  ``audit`` (选款网站的单, and the orders 「做事」 prepares: 2026-11-27): the
     sample order's approval also audits it (``platforms.PLANS``: ``("create", "audit")``).  ``coupons`` (a 口令, this
@@ -4734,7 +5371,7 @@ def platform_preview(settings: dict, workspace: Path, raw_action, client: RelayC
                                       context={"party_id": party_id, "job_id": job_id,
                                                **({"audit": True} if audit else {}),
                                                **({"coupons": True} if coupons else {}),
-                                               **invite_context(settings, creator)})
+                                               **invite_context(settings, creator), **(generic or {})})
     except (TimeoutError, platforms.Cancelled) as e:
         block = platforms.failed_preview(raw_action, cfg, str(e))
     except Exception as e:                               # never lose the draft over a preview
@@ -4778,6 +5415,12 @@ OLDER_BOT_COUPON_NOTE = ("Windows 上的机器人比这个 worker 旧，还不�
                          "关掉）；这一份请人工回她")
 UNASKED_COUPON_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识口令的直播价券（网络不通？）：这一份的平台动作没给它，"
                        "回复也去掉了；这一份请人工回她")
+# The 口令 of named styles (``items_from`` "named", 2026-12-03) for a bot that does not announce
+# ``platforms.PLAN_NAMED_FEATURE``: such a bot refuses the action and would keep the reply with {口令} as a plain draft.
+OLDER_BOT_NAMED_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识点名的款的口令（xhs.direct_plan 的 items_from = named）：这一份的"
+                        "平台动作没给它，带 {口令} 的回复也去掉了。先更新 Windows 上的机器人；这一份请人工回她")
+UNASKED_NAMED_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识点名的款的口令（网络不通？）：这一份的平台动作没给它，"
+                      "带 {口令} 的回复也去掉了；这一份请人工回她")
 # 退样单 (jst.return_order, 2026-11-20) for a bot that does not know it: such a bot refuses the action and would keep her
 # 「收到」 as a plain draft, the waybill registered nowhere.  The draft waits for a person, the waybills in its reason.
 OLDER_BOT_RETURN_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识退样单（jst.return_order）：这一份的平台动作没给它。"
@@ -4806,11 +5449,17 @@ def older_bot(client: RelayClient, raw_action, coupons: bool = False) -> str:
     ``platforms.RETURN_FEATURE`` (``OLDER_BOT_RETURN_NOTE``, her waybills in it: a person registers them), or that cannot
     be asked now (``UNASKED_BOT_NOTE`` / ``UNASKED_PLAN_NOTE`` / ``UNASKED_COUPON_NOTE`` / ``UNASKED_RETURN_NOTE``: not
     knowing is never a yes; an old answer kept from before is not knowing either, ``bot_features(require=…)``: on upgrade
-    day the bot restarts while a draft is in flight, review M4)."""
+    day the bot restarts while a draft is in flight, review M4).  A 口令 of named styles (``platforms.plan_named``,
+    2026-12-03): ``platforms.PLAN_NAMED_FEATURE`` (``OLDER_BOT_NAMED_NOTE`` / ``UNASKED_NAMED_NOTE``)."""
     if not isinstance(raw_action, dict) or platforms is None:
         return ""
-    if raw_action.get("action") == "dy.channel_goods":
+    if raw_action.get("action") == platforms.generic.CLI_RUN:        # 万能工具: the bot must know this family
+        need = platforms.generic.family_feature(str(raw_action.get("family") or "")[:40])
+        older, unasked = OLDER_BOT_GENERIC_NOTE.format(family=str(raw_action.get("family") or "")[:40]), UNASKED_GENERIC_NOTE
+    elif raw_action.get("action") == "dy.channel_goods":
         need, older, unasked = platforms.CHANNEL_FEATURE, OLDER_BOT_NOTE, UNASKED_BOT_NOTE
+    elif platforms.plan_named(raw_action):           # (its bot knows the coupons too: PLAN_NAMED_FEATURE is the newer)
+        need, older, unasked = platforms.PLAN_NAMED_FEATURE, OLDER_BOT_NAMED_NOTE, UNASKED_NAMED_NOTE
     elif platforms.plan_from_samples(raw_action) and (coupons or raw_action.get("coupon_discount") not in (None, "")):
         need, older, unasked = platforms.PLAN_COUPON_FEATURE, OLDER_BOT_COUPON_NOTE, UNASKED_COUPON_NOTE
     elif platforms.plan_from_samples(raw_action):
@@ -4876,6 +5525,9 @@ GATED = {"v": 3, "gated": True}
 # gave it for (``task_stage.admin_pictures``); the bot keeps it (its draft_context.PHOTO_GIVEN) and sends it back with a
 # new preview of that order, whose held hats' sheet shows the same pictures
 PHOTO_GIVEN = "photo_given"
+# ... and every other hat of its order with the picture of hers the stage took it from and how it decided it
+# (``task_stage.stage_pictures``, 2026-12-05): kept and sent back alike, under a key of its own (an older bot drops it)
+PHOTO_FROM = "photo_from"
 
 
 OLD_BOT = "Windows 的机器人还是旧版"   # (no operator-only channel: the sheet never goes as an attachment instead)
@@ -4896,7 +5548,8 @@ def _timed_out(e: BaseException) -> bool:
     return isinstance(_reason(e), (TimeoutError, socket.timeout))
 
 
-def sample_order_gate(settings: dict, workspace: Path, block, context, client: RelayClient, job_id: int) -> tuple:
+def sample_order_gate(settings: dict, workspace: Path, block, context, client: RelayClient, job_id: int,
+                      opts: dict | None = None) -> tuple:
     """A previewed jst.sample_order checked by photo (``draft_context.gate``; any other action as it is): ``(block,
     operator_files, marks)``, ``marks`` what goes next to the block once the check ran (else {}): ``draft_context``
     (``GATED``: the bot holds any sample order without it), ``photo_held`` (the codes it held for photo reasons, which
@@ -4910,13 +5563,14 @@ def sample_order_gate(settings: dict, workspace: Path, block, context, client: R
     says it has that channel (``operator_files_ok``).  A side-by-side sheet that does not get there leaves the preview not
     ready: ``OLD_BOT`` when the bot says it has no such channel or answers 404, 「连接断了」 / 「超时了」 with 「重新预览再
     传」 when the connection failed on the way (a health check that went says the bot is new: a dropped upload is the
-    network, Tailscale say), else the error; a held hats' sheet that does not is only a fact (``held_sheet_lost``)."""
+    network, Tailscale say), else the error; a held hats' sheet that does not is only a fact (``held_sheet_lost``).
+    ``opts``: the check's options (``draft_context.options``, the named 口令's without the stock read: ``named_gate``)."""
     if draft_context is None or context is None or not isinstance(block, dict):
         return block, [], {}
     beat = _platform_heartbeat(client, job_id, "对图（寄样单）")
     checked = draft_context.gate(block, context, platforms=platforms,
                                  cfg=platforms.config(settings) if platforms is not None else None,
-                                 opts=draft_context.options(settings),
+                                 opts=opts if opts is not None else draft_context.options(settings),
                                  catalog=platforms.load_catalog(workspace) if platforms is not None else None,
                                  workspace=workspace, home=HOME_DIR, beat=beat)
     marks = {}
@@ -4974,6 +5628,217 @@ def sample_order_gate(settings: dict, workspace: Path, block, context, client: R
     return block, files, marks
 
 
+# 点名的款的口令 (xhs.direct_plan's ``items_from`` "named", 2026-12-03; the owner: 「大脑判断需要调用什么工具…去帮这个达人建
+# 口令」).  A style may come from a person's typing (the admin's 「建链接 <名字> <编码…> 小红书」: the step job's
+# ``meta.step.styles``; her own words, or her side's, in the job's text: ``typed_styles``) or from her picture, matched
+# SURELY by the sample order's own rule (``draft_context.gate`` on the styles' codes: ``named_gate``): an unsure one
+# holds the preview as an unsure hat holds a sample order, its sheet for the operators, the console's 「对过图了」 lets it
+# go in the next preview.  Nothing else: never a title, never a guess (the model's words are never trusted for it).
+NAMED_VOUCHED = "named_vouched"          # the draft's answer: the styles a person typed (the bot keeps them, src/prm)
+NAMED_LABEL = "点名的款"
+NAMED_ADMIN = "{style}：运营在「建链接」里给的编码，不用对图"
+NAMED_TYPED = "{style}：她（或她那边的人）在聊天里自己打的编码，不用对图"
+NAMED_KEPT = "{style}：起草时核过，是有人打的编码，不用对图"
+NAMED_PHOTO = "{style}：按她发的图核（编码 {code}，见「对图」）"
+NAMED_NO_PHOTO = ("{style} 不是有人打的编码，起草时也没有对图（{why}）：不能按它建口令；认准了款请发「建链接 名字 编码… 小红书」"
+                  "（不要按商品标题、名字找）")
+NAMED_NO_CONTEXT = "机器人起草时没开对图（PRM_DRAFT_CONTEXT）"
+NAMED_NO_MODULE = "这个 worker 没有 draft_context.py"
+# (review of 8f453df #4: a style the photo check cannot take up is held, never let through unchecked)
+NAMED_UNRESOLVED = "{style}：预览没给出它的小红书商品和 SKU，没法对图：不能按它建口令；点「重新预览」，还不行就发「建链接 名字 编码… 小红书」"
+# Her typing in a draft job's text (review of 8f453df #3): the bot writes each of her (her side's) messages as one line
+# 「[MM-DD HH:MM] <words>」 (src/prm/service.py ``_clock_text``), her side's with HER_SIDE_MARK before the words; whatever
+# else it puts there is never her typing: a boss's line (〔老板交代〕, 〔老板私聊交代〕: any 〔…〕 mark before the words), a
+# picture / record / file / link / card / voice line (「[图片]…」, 「[聊天记录…」, 「[链接…」…: a line that starts with a
+# bracket), its notes (「（图里的字：…）」, 「（卡片上的字：…）」, 「（聊天记录里第 N 条的图…）」, 「（她引用了我方的话：…）」…: each
+# starts with 「（」, to the end of its line, a line of its own or after her words).  So: only a stamped line's words (and
+# the lines that continue that message), up to the first 「（」, a line that starts with a bracket or 〔 left out whole.
+# Her words in 「（…）」 are lost so (the safe way: the photo check, or the admin's 建链接, then).
+_HER_LINE = re.compile(r"^\[\d{2}-\d{2} \d{2}:\d{2}\] ?")
+_NOT_TYPED_HEAD = "（([【〔"
+# A code as a person types one: a whole word of letters, digits, - or _ (platforms' named style shape), never a part
+_TYPED_CODE = re.compile(r"(?<![0-9A-Z_-])[0-9A-Z][0-9A-Z_-]{7,63}(?![0-9A-Z_-])")
+
+
+def step_styles(meta: dict) -> list:
+    """The codes the admin typed for a 建链接 口令 step (the job's ``meta.step.styles``, the bot's): upper case, six at
+    most; [] for any other job."""
+    step = meta.get("step") if isinstance(meta, dict) and isinstance(meta.get("step"), dict) else {}
+    styles = step.get("styles") if isinstance(step.get("styles"), list) else []
+    return [str(s).strip().upper() for s in styles if isinstance(s, str) and str(s).strip()][:6]
+
+
+def her_typing(text) -> list:
+    """What she (or her side) typed in a draft job's text (``_HER_LINE``'s rule): the words of each of her stamped lines
+    and of the lines that continue that message, each cut at its first 「（」; a boss's line, a picture's / record's /
+    card's / link's line, the bot's notes left out."""
+    out: list = []
+    hers = False
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        head = _HER_LINE.match(line)
+        if head:
+            line = line[head.end():].lstrip()
+            if line.startswith(HER_SIDE_MARK):
+                line = line[len(HER_SIDE_MARK):].lstrip()
+            hers = not line[:1] or line[0] not in _NOT_TYPED_HEAD     # (a boss's, a picture's … message: none of it)
+        if not hers or not line or line[0] in _NOT_TYPED_HEAD:
+            continue
+        line = line.split("（", 1)[0]
+        if line.strip():
+            out.append(line)
+    return out
+
+
+def typed_styles(styles, text, items=None, catalog=None) -> list:
+    """The styles of ``styles`` a person typed in ``text`` (the job's text: her typing only, ``her_typing``): a style
+    she typed as a whole code (``_TYPED_CODE``: never as a part of a longer one, review of 8f453df #3), or a code she
+    typed that is the same 小红书 product (``platforms.named_products`` in ``catalog``: exactly one product, the one the
+    preview found for the style, ``items`` {style: item id}).  Upper case and NFKC (her full-width letters) both
+    ways."""
+    import unicodedata
+    tokens: list = []
+    for line in her_typing(text):
+        for token in _TYPED_CODE.findall(unicodedata.normalize("NFKC", line).upper()):
+            if token not in tokens:
+                tokens.append(token)
+    items = items if isinstance(items, dict) else {}
+    product: dict = {}
+
+    def item_of(token: str) -> str:
+        if token not in product:
+            product[token] = ""
+            if platforms is not None and catalog:
+                try:
+                    found, problems = platforms.named_products([token], catalog)
+                except Exception:                        # (a catalogue it cannot read: no product)
+                    found, problems = [], ["?"]
+                if len(found) == 1 and not problems:
+                    product[token] = str(found[0].get("item_id") or "")
+        return product[token]
+    out = []
+    for style in styles:
+        style = str(style).upper()
+        item = str(items.get(style) or "")
+        if style in tokens or (item and any(item_of(t) == item for t in tokens)):
+            out.append(style)
+    return out
+
+
+def named_found(block) -> dict | None:
+    """The preview's own products of a named 口令's styles (``platforms.NAMED_ITEMS``: {style: {"item", "skus": [[sku id,
+    code], …]}}), as ``{style: (item id, [(sku id, CODE), …])}`` with only the SKUs whose code starts with the style;
+    a style without a product or a SKU is left out.  None when the preview says none (it stopped before them)."""
+    found = block.get(platforms.NAMED_ITEMS) if isinstance(block, dict) and platforms is not None else None
+    if not isinstance(found, dict):
+        return None
+    out: dict = {}
+    for style, entry in found.items():
+        style = str(style).upper()
+        if not isinstance(entry, dict) or not str(entry.get("item") or ""):
+            continue
+        skus = [(str(s[0]), str(s[1]).upper()) for s in entry.get("skus") or []
+                if isinstance(s, (list, tuple)) and len(s) == 2 and str(s[0] or "")
+                and str(s[1] or "").upper().startswith(style)]
+        if skus:
+            out[style] = (str(entry["item"]), skus)
+    return out
+
+
+def named_ok(settings: dict, client: RelayClient, meta: dict, plan) -> bool:
+    """May this draft job name a 口令's styles (the prompt's PRM_NAMED_NOTE, the schema's named shape, the plan's
+    IN_CODE_NAMED)?  The job asks for a 口令 (the brain's xhs_code the draft carries: ``plan``, not a holding reply; a
+    建链接 小红书 step with the admin's codes: ``step_styles``), this computer has 小红书's CLI and the bot announces
+    ``platforms.PLAN_NAMED_FEATURE``.  Else (and for a 百应 draft) False: the prompt and the schema as before."""
+    if platforms is None or not isinstance(meta, dict) or meta.get("channel") == "buyin":
+        return False
+    cfg = prm_platforms(settings)
+    if cfg is None or "xhs" not in cfg.get("dirs", {}):
+        return False
+    asked = bool(step_styles(meta)) or (
+        plan is not None and plan_stage is not None
+        and "xhs.direct_plan" in plan_stage.layout(plan, meta.get(TASK_NOTE_KEY) is True)["actions"])
+    if not asked:
+        return False
+    try:
+        features = client.bot_features(require=platforms.PLAN_NAMED_FEATURE)
+    except Exception as e:                               # (not knowing is never a yes: as before)
+        log.warning("the bot's features could not be asked for: %s", e)
+        return False
+    return features is not None and platforms.PLAN_NAMED_FEATURE in features
+
+
+def named_gate(settings: dict, workspace: Path, block, context, client: RelayClient, job_id: int, *, vouched=(),
+               text: str = "", kept: bool = False) -> tuple:
+    """A previewed 口令 of named styles held to where each style comes from: ``(block, operator_files, marks)`` (any other
+    action as it is).  ``vouched``: the styles a person typed that the job knows of (the admin's, ``step_styles``; a new
+    preview's, the draft's ``named_vouched`` the bot kept: ``kept``); ``text``: her words (``typed_styles``).  Those
+    need no photo (a fact each); the others are checked by photo exactly as a sample order's hats (``draft_context.
+    named_order`` on the products and SKUs the preview itself found, ``named_found``, + ``sample_order_gate``: the same
+    gate, its sheets, its marks: held, confirmed, ``photo_hats``); one the check cannot take up (no product or SKU of
+    the preview's) stops a ready preview (NAMED_UNRESOLVED: review of 8f453df #4, never let through); without the photo
+    check (PRM_DRAFT_CONTEXT off, no module) each of them stops the preview (NAMED_NO_PHOTO).  ``marks`` has
+    ``named_vouched``: the styles a person typed (the bot keeps them for the new previews).  The preview's
+    ``platforms.NAMED_ITEMS`` is taken off the block."""
+    action = block.get("action") if isinstance(block, dict) else None
+    if platforms is None or not platforms.plan_named(action):
+        return block, [], {}
+    found = named_found(block)                           # (the preview's own products: never resolved again here)
+    block = {k: v for k, v in block.items() if k != platforms.NAMED_ITEMS}     # (the bot never keeps it)
+    styles = [str(s).upper() for s in action.get("styles") or []]
+    known = {str(v).upper() for v in vouched or ()}
+    given = [s for s in styles if s in known]
+    catalog = platforms.load_catalog(workspace) if text else None
+    typed = [s for s in typed_styles(styles, text, {s: v[0] for s, v in (found or {}).items()}, catalog)
+             if s not in given]
+    rest = [s for s in styles if s not in given and s not in typed]
+    block = {**block, "facts": list(block.get("facts") or []), "problems": list(block.get("problems") or [])}
+    marks = {NAMED_VOUCHED: given + typed} if given or typed else {}
+    for style in given:
+        block["facts"].append({"label": NAMED_LABEL,
+                               "value": (NAMED_KEPT if kept else NAMED_ADMIN).format(style=style)})
+    for style in typed:
+        block["facts"].append({"label": NAMED_LABEL, "value": NAMED_TYPED.format(style=style)})
+    if not rest:
+        log.info("#%s named 口令: %d style(s) a person typed, no photo check", job_id, len(styles))
+        return block, [], marks
+
+    def held(out: dict, lost: list) -> dict:             # (review of 8f453df #4: an unchecked style never passes)
+        for style in lost:
+            out["problems"] = [*(out.get("problems") or []), NAMED_UNRESOLVED.format(style=style)]
+        if lost and out.get("verdict") == "ready":
+            out["verdict"] = "blocked"
+        return out
+    if draft_context is None or context is None:
+        why = NAMED_NO_MODULE if draft_context is None else NAMED_NO_CONTEXT
+        for style in rest:
+            block["problems"].append(NAMED_NO_PHOTO.format(style=style, why=why))
+        if block.get("verdict") == "ready":
+            block["verdict"] = "blocked"
+        log.info("#%s named 口令: %d style(s) neither typed nor checkable by photo: held", job_id, len(rest))
+        return block, [], marks
+    if found is None:                                    # (the preview stopped before the products: it says why)
+        log.info("#%s named 口令: the preview found no product of the styles: no photo check", job_id)
+        return held(block, rest if block.get("verdict") == "ready" else []), [], marks
+    opts = {**draft_context.options(settings), "stock": False}       # (a 口令 sends nothing: no stock read)
+    resolved = {style: found[style] for style in rest if style in found}
+    pseudo, codes = draft_context.named_order(resolved, context, opts) if resolved else ({"items": []}, {})
+    lost = [style for style in rest if style not in codes]
+    if not pseudo.get("items"):
+        log.info("#%s named 口令: %d style(s) without a product to check by photo: held", job_id, len(lost))
+        return held(block, lost), [], marks
+    checked, files, gate_marks = sample_order_gate(settings, workspace, {**block, "action": pseudo}, context, client,
+                                                   job_id, opts=opts)
+    out = {**checked, "action": action}
+    for style in rest:
+        if style in codes:
+            out.setdefault("facts", []).append({"label": NAMED_LABEL,
+                                                "value": NAMED_PHOTO.format(style=style, code=codes[style])})
+    log.info("#%s named 口令: %d style(s) typed, %d checked by photo, %d without a product: verdict %s", job_id,
+             len(styles) - len(rest), len(rest) - len(lost), len(lost), out.get("verdict"))
+    return held(out, lost), files, {**gate_marks, **marks}
+
+
 def held_sheet_name(job_id: int, part: int = 1) -> str:
     """The name a held hats' sheet goes back under: 「对图单-<job>-扣着的.jpg」, the second of them 「…-扣着的-2.jpg」 …
     (the bot's draft_context ``held_part`` reads which one)."""
@@ -4987,13 +5852,14 @@ QUESTION_BY_SEC = 420                # ... while the preparation runs no longer 
 
 
 def question_sheet_files(settings: dict, workspace: Path, rows: list, client: RelayClient, job_id: int, beat,
-                         started: float) -> list:
+                         started: float, groups=None) -> list:
     """「做事」 (2026-11-28): the sheet(s) that go with the task's question about her pictures (``task_stage.question_rows``;
     ``draft_context.question_sheets``: her pictures next to the hats the notice names, labelled its way), made within
     QUESTION_BUDGET_SEC (none once the preparation ran QUESTION_BY_SEC: the bot cancels one that takes 10 minutes) and
     sent back on the operator-only channel as ``对图单-<job>-认款.jpg`` (``-认款-2.jpg`` …): ``[{"name", "why",
     "sha256"}]`` (the answer's ``sheets``; the bot sends them right after its 「任务 T」 notice).  One not made or not
-    sent is only logged: the question goes as words.  Never raises."""
+    sent is only logged: the question goes as words.  Never raises.  2026-12-04: ``groups`` (``task_stage.
+    candidate_groups``): each unsure picture ONE row, her picture once and its candidates beside it (Pillow, here)."""
     if draft_context is None or platforms is None or not rows:
         return []
     opts = draft_context.options(settings)
@@ -5003,7 +5869,8 @@ def question_sheet_files(settings: dict, workspace: Path, rows: list, client: Re
         return []
     try:
         made, problem = draft_context.question_sheets(platforms, platforms.config(settings), opts, workspace, rows,
-                                                      home=HOME_DIR, beat=beat, deadline=time.time() + room)
+                                                      home=HOME_DIR, beat=beat, deadline=time.time() + room,
+                                                      **({"groups": groups} if groups else {}))
     except Exception as e:                               # (the sheet is a help, never a reason to lose the answer)
         log.warning("#%s the question's sheet failed: %s", job_id, _short(e, 120))
         return []
@@ -5025,7 +5892,7 @@ def question_sheet_files(settings: dict, workspace: Path, rows: list, client: Re
             except Exception as e:
                 log.warning("#%s the question's sheet %s did not go back: %s", job_id, name, _short(e, 120))
                 continue
-            files.append({"name": name, "why": draft_context.QUESTION_WHY,
+            files.append({"name": name, "why": sheet.get("why") or draft_context.QUESTION_WHY,
                           "sha256": str((answer or {}).get("sha256") or "")})
     log.info("#%s the question about her pictures: %d row(s), %d sheet(s) sent back", job_id, len(rows), len(files))
     return files
@@ -5094,18 +5961,28 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
         block = platform_preview(settings, workspace, meta.get("action"), client, int(job["id"]),
                                  int(meta.get("party_id") or 0), creator=meta.get("creator"),
                                  audit=(by_site and site_audit(settings)) or task_audit,
-                                 coupons=coupons_ready(settings, client, meta.get("action")))
+                                 coupons=coupons_ready(settings, client, meta.get("action")),
+                                 generic=generic_preview_context(meta.get("action"), meta,
+                                                                 int(meta.get("draft_job") or 0)
+                                                                 if str(meta.get("draft_job") or "").isdigit() else 0))
         # PRM_DRAFT_CONTEXT: a sample order's new preview is checked by photo again (her remembered pictures), with a
         # new sheet for the operators (``operator_files`` next to the block: the bot keeps it on the draft)
         # (a 选款网站 order is never checked by photo: there is no picture of hers to match, the codes are ours)
+        named = platforms.plan_named(action)             # (点名的款的口令, 2026-12-03: its styles checked again)
         context = (prm_context(settings, job, meta, workspace, [], client, pictures=False)
-                   if action.get("action") == "jst.sample_order" and not by_site else None)
+                   if (action.get("action") == "jst.sample_order" or named) and not by_site else None)
         files, marks = [], {}
         if context is not None and task_audit and task_stage is not None:
             # (「做事」, 2026-11-28: the hats the admin named, next to the pictures of hers he named them for, as when it
             # was prepared: the bot sends the draft's ``photo_given`` back)
             context.given = task_stage.given_of(meta.get(PHOTO_GIVEN))
-        if context is not None:
+            # (2026-12-05: the other hats next to the pictures the preparation took them from, ``photo_from``)
+            context.stage = task_stage.from_of(meta.get(PHOTO_FROM))
+        if named:                                        # (the styles a person typed: the bot kept them with the draft)
+            block, files, marks = named_gate(settings, workspace, block, context, client, int(job["id"]),
+                                             vouched=meta.get(NAMED_VOUCHED) if isinstance(meta.get(NAMED_VOUCHED),
+                                                                                           list) else (), kept=True)
+        elif context is not None:
             block, files, marks = sample_order_gate(settings, workspace, block, context, client, int(job["id"]))
         # the 口令: its comparison sheet, on the same channel
         block, sheet = plan_sheet_files(settings, workspace, block, client, int(job["id"]), int(meta.get("party_id") or 0))
@@ -5348,12 +6225,42 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     cfg = platforms.config(settings)
     catalog = platforms.load_catalog(workspace)
     opts = draft_context.options(settings) if draft_context is not None else {}
+    cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace),
+                             titles=task_stage.read_titles(opts.get("hat_index")))     # (a title read off it, 12-07)
+    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
+    rels = [f"inbox/job-{job_id}/{n}" for n in local_names(files)]
+    table = meta.get("pictures") if isinstance(meta.get("pictures"), list) else None
+    places = task_stage.picture_places(rels, meta.get("lines"), table)
+    # (2026-12-03: a picture whose words say it is our 货盘 or her account screenshot is no hat: never sent to the hat
+    # index (nor kept in her photo memory as one of her hats); ``prepare`` says what it is by its words.  A picture of
+    # ours: one of the kb's 货盘 pictures is that 货盘; only one she took quoting it goes to the index, and it is never
+    # kept in her photo memory (``forget_photos`` after the job))
+    verdicts = task_stage.quote_verdicts(meta.get("lines"))
+    kb_huopan = task_stage.huopan_pictures(workspace, cat) if any(p.get("ours") for p in places.values()) else set()
+    ours_shas: list = []
+    for rel, place in places.items():
+        if not place.get("ours"):
+            continue
+        try:
+            sha = hashlib.sha256((workspace / rel).read_bytes()).hexdigest()
+        except OSError:
+            sha = ""
+        ours_shas.append(sha)
+        if Path(rel).name.casefold() in cat.huopan_files or (sha and sha in kb_huopan):
+            place["huopan"] = True
+    # (2026-12-04: a courier's screenshot, and one showing two whole 货盘 items, neither; a zoom of ONE 货盘 item still
+    # goes: the index's sure verdict of another style makes it 「认不准」, and its colours are a picture's)
+    not_hats = [r for r, p in places.items()
+                if task_stage.huopan_shot(p.get("words"), cat) or task_stage.account_shot(p.get("words"))
+                or task_stage.waybill_shot(p.get("words")) or task_stage.huopan_item(p.get("words"), cat)["two"]
+                or (p.get("ours") and (p.get("huopan") or task_stage.her_word(verdicts, p["no"])[0] != "yes"))]
     context = None
     if draft_context is not None and isinstance(meta.get("draft_context"), dict):
         try:
             context = draft_context.build(platforms, cfg, opts, workspace=workspace, job=job,
                                           meta={"party_id": party_id, "draft_context": meta["draft_context"]},
-                                          got=got, home=HOME_DIR, beat=beat, scrub=scrub_case, catalog=catalog)
+                                          got=[g for g in got if g not in not_hats], home=HOME_DIR, beat=beat,
+                                          scrub=scrub_case, catalog=catalog)
         except Exception:
             log.exception("#%s task prepare: her pictures were not matched", job_id)
     photos = [e for e in ((context.photos if context is not None else {}) or {}).get("photos") or [] if e.get("now")]
@@ -5361,10 +6268,7 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     # one not fetched or not matched, and the ones the bot could not fit in the job, asked about by their numbers:
     # task_stage.place_photos.  2026-12-01: the numbers are the bot's, ``meta.pictures``, kept for the task's life; the
     # pictures not on that PC are entries of their own: task_stage.absent_pictures)
-    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
-    rels = [f"inbox/job-{job_id}/{n}" for n in local_names(files)]
-    table = meta.get("pictures") if isinstance(meta.get("pictures"), list) else None
-    photos = task_stage.place_photos(photos, task_stage.picture_places(rels, meta.get("lines"), table),
+    photos = task_stage.place_photos(photos, places,
                                      [r for r in rels if r.rsplit("/", 1)[-1] in failed], meta.get("left_out"),
                                      len(files), task_stage.absent_pictures(table, task_id, len(files))
                                      if table is not None else None)
@@ -5402,11 +6306,13 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     sure = (lambda e: not e.get("error") and draft_context.verdict(e.get("hats") or [], opts) == draft_context.SURE) \
         if draft_context is not None else (lambda e: False)
     sure_codes = (lambda e: draft_context.sure_codes(e, opts)) if draft_context is not None else (lambda e: [])
-    cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace))
     out = task_stage.prepare({**meta, "lost": int(meta.get("lost") or 0) + len(failed)}, asker=asker, find=find,
                              photos=photos, sure=sure, sure_codes=sure_codes, pick=pick, picture_url=picture_url,
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""),
-                             time_left=time_left)
+                             time_left=time_left,
+                             # (独享款, this Mac's platforms.reserved: a hat kept for another creator is left out, said)
+                             **({"reserved": lambda code, style, item_id, ids: platforms.reserved_hat(
+                                 cfg, code=code, style=style, item_id=item_id, ids=ids)} if cfg.get("reserved") else {}))
     if cancelled:                                        # (the bot cancelled it: nothing previewed, nothing sent)
         log.info("#%s task %s: cancelled by the bot while its pictures were compared", job_id, task_id)
         return {"ok": False, "text": "", "error": "任务取消了", "duration_s": round(time.monotonic() - started, 1)}
@@ -5417,8 +6323,11 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         block = platform_preview(settings, workspace, out["action"], client, job_id, party_id,
                                  creator=meta.get("creator"), audit=True)
         given = task_stage.admin_pictures(meta.get("answered"), photos, out["items"])
+        # (2026-12-05: every other hat with the picture of hers it was chosen from and how: its held row says so)
+        staged = task_stage.stage_pictures(out["items"], photos, given)
         if context is not None:                          # (the admin's hats: her picture N on their held rows, 11-28)
             context.given = given
+            context.stage = staged
             # (2026-12-01: a candidate he picked, in the colour her picture shows of it, goes as a photo-sure match's
             # would: this job's gate lets it go, the bot keeps it with this draft only; any other colour is held)
             picked = task_stage.picked_codes(out["items"])
@@ -5428,23 +6337,49 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
         block, files, marks = sample_order_gate(settings, workspace, block, context, client, job_id)
         if given and marks:                              # (kept with the draft: its new preview shows them so again)
             marks = {**marks, PHOTO_GIVEN: given}
+        if staged and marks:
+            marks = {**marks, PHOTO_FROM: staged}
         draft = task_stage.ready_draft(block, files, marks, f"「做事」任务 {task_id}：寄样单")
     elif task_stage.asks_pictures(out["gaps"]):
         # (the question about her pictures, 2026-11-28: its sheet goes right after the 「任务 T」 notice, the admin on
         # the phone sees each picture next to the hats the notice names)
         sheets = question_sheet_files(settings, workspace, task_stage.question_rows(out, photos, cat), client, job_id,
-                                      beat, started)
+                                      beat, started, groups=task_stage.candidate_groups(out, photos, cat))
     out.pop("action", None)
     answer = {"version": 1, "op": TASK_PREPARE_OP, "task": task_id, **out, "draft": draft,
               "titles": {i["style"]: cat.title_of(i["style"]) for i in out["items"] if i.get("style")},
               # (the couriers this PC's sample orders may use, codes: the bot refuses 「任务 T 顺丰」 when SF is none)
               "couriers": [str(c) for c in cfg.get("jst_logistics") or []][:10],
               **({"sheets": sheets} if sheets else {})}
+    if draft_context is not None and ours_shas:      # (ours are never hers to remember, 2026-12-03)
+        draft_context.forget_photos(HOME_DIR, party_id, ours_shas)
     log.info("#%s task %s prepared: %d hat(s), %d unresolved, gaps %s, %s", job_id, task_id, len(out["items"]),
              len(out["unresolved"]), ",".join(out["gaps"]) or "none",
              f"preview {draft['platform'].get('verdict')}" if draft else
              f"no preview, {len(sheets)} question sheet(s)" if sheets else "no preview")
     return {"ok": True, "text": json.dumps(answer, ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+ACCOUNT_READ_OP = "account_read"                # (task_stage.READ_OP, the bot's account_card.READ_OP; a test keeps them)
+
+
+def do_account_read_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "account_read"`` (the bot's PRM_ACCOUNT_CARD, 2026-12-04, 读号): ONE small-model request over the few
+    lines the bot sends (``meta.lines``: who and a snippet of the words, her phones as 〈手机N〉; no name of hers, no
+    creator), asking only which platform accounts they name and whose (``task_stage.read_accounts``: a candidate stands
+    only when it is in its line as it is and of an account's shape; the bot checks each again and in 聚水潭).  The asker
+    is 「做事」's (``tasks_settings``): a worker without ``tasks.enabled`` answers ``TASKS_OFF`` and the bot stops asking
+    for a while.  The log has counts, never words or numbers."""
+    started = time.monotonic()
+    asker, why = tasks_settings(settings)
+    if asker is None:
+        log.warning("#%s account read not run: %s", job["id"], why)
+        return {"ok": False, "text": "", "error": why, "duration_s": 0}
+    result = task_stage.read_accounts(asker, meta.get("lines"))
+    log.info("#%s account read: %d line(s), %s", job["id"], len(meta.get("lines") or []),
+             f"{len(result['found'])} candidate(s)" if result["ok"] else f"not read ({result['why']})")
+    return {"ok": True, "text": json.dumps({"version": 1, "op": ACCOUNT_READ_OP, **result}, ensure_ascii=False),
+            "duration_s": round(time.monotonic() - started, 1)}
 
 
 def do_task_words_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
@@ -5483,6 +6418,144 @@ def do_task_words_job(settings: dict, job: dict, client: RelayClient, meta: dict
              len(result["unclear"]))
     return {"ok": True, "text": json.dumps({"version": 1, "op": TASK_WORDS_OP, "task": task_id, **result},
                                            ensure_ascii=False), "duration_s": round(time.monotonic() - started, 1)}
+
+
+# 「大脑」试运行 (the bot's PRM_PLAN ``shadow``, 2026-12-01): ``meta = {"op": "plan", "party_id", "plan": <request>}``
+# answered with the contract's JSON (plan_stage.PLAN_OP / PLAN_V, the bot's; a test keeps them).  The model is
+# config.json's optional ``plan: {"model": "<name>"}``, else the provider's drafting model (``prm_provider.model``, not
+# its small one: the deciding step is where a stronger model pays), its Claude Code 「[1m]」 mark taken off.
+PLAN_OP, PLAN_V = "plan", 1
+PLAN_NOT_READY = "这台电脑的 worker 做不了「大脑」："
+PLAN_NO_PARTY = "任务里没有达人编号：机器人和这台电脑的 worker 版本对不上，这一次没有问模型"
+_MODEL_MARK = re.compile(r"\[[^\[\]]*\]$")             # Claude Code's 「deepseek-…[1m]」: no part of DeepSeek's name
+
+
+def plan_problem(code: str, text: str) -> dict:
+    """The contract's problem answer (``plan_stage.problem``'s shape; here too for a worker without that module)."""
+    return {"op": PLAN_OP, "v": PLAN_V, "problem": text, "code": code}
+
+
+def plan_answer(answer: dict, started: float) -> dict:
+    """A plan job's result: the contract's JSON as the text, as the other no-draft prm ops give theirs (a problem too:
+    the job is done, its answer says why there is no plan)."""
+    return {"ok": True, "text": json.dumps(answer, ensure_ascii=False),
+            "duration_s": round(time.monotonic() - started, 1)}
+
+
+def plan_settings(settings: dict) -> tuple:
+    """``(asker, "")`` for 「大脑」's request (``{"host", "model", "key", "label", "source"}``: the provider's DeepSeek,
+    as 「认事」 asks it, with the deciding model), or ``(None, why)``: plan_stage.py / task_stage.py not loaded,
+    ``prm_provider`` off or not usable, its host not api.deepseek.com, ``plan.model`` no model name, no key.  ``why``
+    names files and settings, never the key."""
+    if plan_stage is None:
+        return None, f"{PLAN_STAGE_FILE} 没加载"
+    if task_stage is None:
+        return None, f"{TASK_STAGE_FILE} 没加载（请求走它）"
+    provider, why = provider_settings(settings)
+    if provider is None:
+        return None, (f"prm_provider 没配好（{why}）" if why else
+                      "prm_provider 没打开（「大脑」用备用起草模型的 DeepSeek 和它的密钥）")
+    host = (urllib.parse.urlsplit(provider["base_url"]).hostname or "").lower()
+    if host != "api.deepseek.com":
+        return None, f"prm_provider.base_url 的主机是 {host or '（没有）'}，不是 api.deepseek.com"
+    cfg = settings.get("plan") if isinstance(settings.get("plan"), dict) else {}
+    given = cfg.get("model")
+    if given is not None and not isinstance(given, str):
+        return None, "config.json 的 plan.model 要写模型名（一串字）"
+    name, source = ((given.strip(), "plan.model") if isinstance(given, str) and given.strip()
+                    else (provider["model"], "prm_provider.model"))
+    if not _PROVIDER_MODEL.match(name):
+        return None, f"config.json 的 {source} 不像模型名（「{_short(name, 80)}」）"
+    key, why = provider_key(provider)
+    if key is None:
+        return None, why
+    return {"host": host, "model": _MODEL_MARK.sub("", name), "key": key, "label": provider["label"],
+            "source": source}, ""
+
+
+def plan_check_line(settings: dict) -> str:
+    """``--check``'s line on 「大脑」's jobs (never the key)."""
+    head = "plan (PRM_PLAN 大脑, op plan): "
+    asker, why = plan_settings(settings)
+    if asker is None:
+        return head + f"not available: {why}"
+    rules, why = plan_stage.read_rules(PLAN_RULES_FILE)
+    if rules is None:
+        return head + f"not available: {why}"
+    return (head + f"available: {asker['label']} {asker['model']} (from {asker['source']}) at "
+            f"https://{asker['host']}/chat/completions (key file found); rules {PLAN_RULES_FILE} ({len(rules)} chars); "
+            "proposes a reply and actions, executes nothing")
+
+
+def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "plan"`` (the bot's PRM_PLAN ``shadow``, 2026-12-01), after ``prm_db_check`` (the job names her):
+    ONE DeepSeek request (``plan_stage.decide`` through ``task_stage.ask``) over the bot's masked request
+    (``meta.plan``: her new lines, the chat before, her state, the tools this bot offers) and the rules file
+    (PLAN_RULES_FILE, read now), read strictly into the contract's answer: a plan (a reply and at most three proposed
+    actions) or a problem (``off``: this worker is not set up for it, nothing asked; ``old``, ``model``, ``parse``).
+    No platform command, no Claude run, no file of hers fetched, no case file touched.  The log has counts, tools and
+    codes, never words."""
+    started = time.monotonic()
+    asker, why = plan_settings(settings)
+    rules = None
+    if asker is not None:
+        rules, why = plan_stage.read_rules(PLAN_RULES_FILE)
+    if asker is None or rules is None:
+        log.warning("#%s plan not run: %s", job["id"], why)
+        return plan_answer(plan_problem("off", PLAN_NOT_READY + why), started)
+    try:
+        client.heartbeat(int(job["id"]), {"steps": 0, "doing": "想下一步", "plan": ""})
+    except Exception:
+        pass
+    request = meta.get("plan")
+    answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask)
+    lines = request.get("lines") if isinstance(request, dict) else None
+    if "plan" in answer:
+        plan = answer["plan"]
+        log.info("#%s plan (party %s, %d line(s)): %s, sure %s%s", job["id"], meta.get("party_id"),
+                 len(lines) if isinstance(lines, list) else 0,
+                 ", ".join(a["tool"] for a in plan["actions"]) or "no action", plan["sure"],
+                 ", asks the admin" if plan["ask_admin"] else "")
+    else:
+        log.warning("#%s plan (party %s): no plan, %s: %s", job["id"], meta.get("party_id"), answer["code"],
+                    answer["problem"])
+    return plan_answer(answer, started)
+
+
+# 对接人的私聊 (the bot's PRM_STAFF_CHAT, 2026-12-02): ``meta = {"op": "route", "route": <request>}`` (no creator: the job
+# names none) answered with plan_stage's route contract (ROUTE_OP / ROUTE_V; a test keeps the bot's in step).
+ROUTE_OP = "route"
+
+
+def route_problem(code: str, text: str) -> dict:
+    """The route contract's problem answer (``plan_stage.route_problem``'s shape; here too without that module)."""
+    return {"op": ROUTE_OP, "v": 1, "problem": text, "code": code}
+
+
+def do_route_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
+    """``meta.op == "route"`` (the bot's PRM_STAFF_CHAT): ONE DeepSeek request through 「大脑」's asker (``plan_settings``:
+    the same model and key; ``task_stage.ask``: temperature 0, thinking disabled) over the bot's masked request
+    (``meta.route``: her lines, the chat's last lines, one line a candidate), read strictly by
+    ``plan_stage.route_decide`` into ``{"about", "new", "why"}`` or a problem (``off``: not set up here, nothing asked).
+    No platform command, no Claude run, no case file.  The log has counts and codes, never words."""
+    started = time.monotonic()
+    asker, why = plan_settings(settings)
+    if asker is None or not hasattr(plan_stage, "route_decide"):
+        log.warning("#%s route not run: %s", job["id"], why or "plan_stage.py has no route")
+        return plan_answer(route_problem("off", PLAN_NOT_READY + (why or "plan_stage.py 太旧")), started)
+    try:
+        client.heartbeat(int(job["id"]), {"steps": 0, "doing": "分是哪位达人", "plan": ""})
+    except Exception:
+        pass
+    request = meta.get("route")
+    answer = plan_stage.route_decide(asker, request, ask=task_stage.ask)
+    cands = request.get("candidates") if isinstance(request, dict) else None
+    if "route" in answer:
+        log.info("#%s route (%d candidate(s)): about %s%s", job["id"], len(cands) if isinstance(cands, list) else 0,
+                 answer["route"]["about"], ", a new creator" if answer["route"]["new"] else "")
+    else:
+        log.warning("#%s route: no answer, %s", job["id"], answer.get("code"))
+    return plan_answer(answer, started)
 
 
 def do_login_check_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
@@ -5698,12 +6771,12 @@ def sync_products(settings: dict, only: str = "") -> int:
     for name, why in cfg["missing"].items():
         print(f"{name}: {why}")
     if not cfg["enabled"]:
-        print("config.json 的 platforms 里没有能用的平台命令行项目（xhs / dy / tb 的目录）")
+        print(f"config.json 的 platforms 里没有能用的平台命令行项目（{' / '.join(platforms.CATALOG_PLATFORMS)} 的目录）")
         return 1
     wanted = ([p.strip() for p in only.split(",") if p.strip()] if only
               else [p for p in cfg["dirs"] if p in platforms.CATALOG_PLATFORMS])
     if not wanted:
-        print("config.json 的 platforms 里没有能用的店铺命令行项目（xhs / dy / tb 的目录）")
+        print(f"config.json 的 platforms 里没有能用的店铺命令行项目（{' / '.join(platforms.CATALOG_PLATFORMS)} 的目录）")
         return 1
     unknown = [p for p in wanted if p not in platforms.CATALOG_PLATFORMS]
     if unknown:
@@ -6163,6 +7236,25 @@ def _job_number(value):
     return number if number > 0 else None
 
 
+def platform_read_guard(tool: str, args: dict, environ=None):
+    """万能工具's two read tools (``generic.TOOL_NAMES``): "" to let one through, why not, None for any other tool.
+    Only for a job the worker started with the reads on (``generic.READ_ENV``), the view and its args checked again as
+    the read server checks them (defence in depth)."""
+    if platforms is None or tool not in platforms.generic.TOOL_NAMES:
+        return None
+    env = os.environ if environ is None else environ
+    if env.get(platforms.generic.READ_ENV) != "1":
+        return "这个任务没开平台查询"
+    try:
+        if tool == platforms.generic.TOOL_NAMES[0]:
+            platforms.generic.check_read(args.get("view"), args.get("args"))
+        else:
+            platforms.generic.help_allowed(args.get("cli"), args.get("command"))
+    except Exception as e:
+        return f"平台查询不放行：{e}"
+    return ""
+
+
 def prm_guard(event: dict, workspace: str, party_id=None, job_id=None) -> str:
     """The guard's verdict on one hook event: "" = let it through, else why it is refused.
 
@@ -6185,6 +7277,9 @@ def prm_guard(event: dict, workspace: str, party_id=None, job_id=None) -> str:
     args = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if tool in PRM_ALWAYS_ALLOWED:
         return ""
+    read = platform_read_guard(tool, args)             # (万能工具's two read tools: None for any other)
+    if read is not None:
+        return read
     if not workspace:
         return "没有业务资料目录，什么都不能做"
     root = os.path.realpath(workspace)
@@ -6343,6 +7438,9 @@ def prm_guard_windows(event: dict, workspace: str, party_id=None, job_id=None, *
     args = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     if tool in PRM_ALWAYS_ALLOWED:
         return ""
+    read = platform_read_guard(tool, args)             # (万能工具's two read tools: None for any other)
+    if read is not None:
+        return read
     if not workspace:
         return "没有业务资料目录，什么都不能做"
     if win_path_problem(workspace):
@@ -6835,6 +7933,9 @@ def on_start(settings: dict, kinds: tuple) -> None:
     else:
         handcards_settings()                             # (says it: ``say_handcards``)
     model_picker(settings)                               # (模型比图 on and not usable: one WARNING line says why)
+    gen = generic_settings(settings)
+    for said in (gen or {}).get("problems") or []:       # (万能工具: a wrong value of platforms.generic, its key only)
+        log.warning("%s", said)
 
 
 def setup_logging(name: str = "worker.log") -> None:
@@ -6858,7 +7959,7 @@ def main(argv: list[str] | None = None) -> int:
                              "(default); a prm-only and an admin-only worker can run side by side")
     parser.add_argument("--sync-products", action="store_true",
                         help="write the platforms' product catalogue to prm_workspace/kb/products.md, then exit")
-    parser.add_argument("--platforms", default="", help="with --sync-products: only these (xhs,dy,tb)")
+    parser.add_argument("--platforms", default="", help="with --sync-products: only these (xhs,dy,tb,wx)")
     parser.add_argument("--permission-hook", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--prm-hook", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -6909,6 +8010,21 @@ def main(argv: list[str] | None = None) -> int:
                 print("product catalogue: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(catalog["synced_at"]))
                                                if catalog and catalog.get("synced_at") else
                                                "none yet (python3 tools/claude_relay/worker.py --sync-products)"))
+            if "wx" in cfg["dirs"]:                                     # (微信小店's catalogue; never the AppID)
+                if cfg.get("wx_expect_shop_invalid"):
+                    print("  WARNING: platforms.wx_expect_shop is not a shop AppID (wx and 16 of 0-9 a-f): the 微信小店 "
+                          "catalogue is not read until it is")
+                elif not cfg.get("wx_expect_shop") and not (cfg.get("env") or {}).get("WX_EXPECT_SHOP"):
+                    print("  WARNING: no platforms.wx_expect_shop: the 微信小店 catalogue does not check which shop the "
+                          "debug Chrome is logged in to")
+            if cfg.get("reserved") or cfg.get("reserved_problems"):     # (独享款: how many, never an id)
+                print(reserved_check_line(cfg))
+                for said in cfg.get("reserved_problems") or []:
+                    print(f"  WARNING: {said}")
+            if cfg.get("generic"):                                     # (万能工具: on, or a wrong value)
+                print(platforms.generic.check_line(cfg["generic"]))
+                for said in cfg["generic"].get("problems") or []:
+                    print(f"  WARNING: {said}")
         hours = _sync_hours(settings.get("products_sync_hours")) or 0    # (what load_settings took)
         night = "%02d:00-%02d:00" % PRODUCTS_SYNC_NIGHT
         print("products sync (products_sync_hours): " + (
@@ -6954,6 +8070,7 @@ def main(argv: list[str] | None = None) -> int:
         print(provider_line(settings))
         print(account_find_check_line(settings))
         print(tasks_check_line(settings))
+        print(plan_check_line(settings))
         try:
             healthy = client.health()
             offered = client.bot_kinds()

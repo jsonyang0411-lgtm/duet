@@ -21,7 +21,10 @@ from platform_fakes import (
     DY_CHANNEL, DY_ITEM, DY_ITEM2, DY_LINK, DY_SKU2, DY_SKU2B, DY_UID, JST_ORDER, JST_SHOP_DY, JST_UID, FakeNode, catalog,
     dy_agreed_preview, dy_bind_done, dy_bind_preview, dy_bound_list, dy_create_done, dy_designated_done,
     dy_designated_preview, dy_read_preview, jst_sample_row, jst_samples, rule,
+    WX_IMG, WX_ITEM, WX_SHOP, WX_SKU, wx_catalog, wx_row, wx_sku,
 )
+
+JPEG = b"\xff\xd8\xff\xe0 a picture"
 from src.prm import platforms
 from src.relay.service import PRM_DB_FEATURE
 from src.prm.result import SCHEMA
@@ -239,7 +242,7 @@ def test_a_newer_mac_puts_no_channel_link_into_a_draft_for_an_older_bot(worker, 
     /relay/health; to a bot without it the worker hands no dy.channel_goods (such a bot would keep the reply with
     {链接} and let it be sent as it is): no CLI runs, the reply goes too when it says {链接}, and the draft says why."""
     client = worker.RelayClient(bot.url, TOKEN)
-    assert client.bot_features() == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]       # (and the database's identity)
+    assert client.bot_features() == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]       # (and the database's identity)
     action = {"action": "dy.channel_goods", "item_id": DY_ITEM2, "creator_platform_id": DY_UID, "title_prefix": "小美专属"}
     mac.claude.answers(platform_action=action, reply_draft="您的专属链接：{链接}", intent="要专属链接", reason="kb/合作政策.md")
     monkeypatch.setattr(worker.RelayClient, "bot_features", lambda self, **kw: features)
@@ -281,14 +284,14 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
             raise TimeoutError("timed out")
         return real(timeout=timeout)
     monkeypatch.setattr(client, "_health_answer", flaky)
-    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
+    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]
     assert calls == [worker.FEATURES_TIMEOUT_SEC] * worker.FEATURES_TRIES and pauses == list(worker.FEATURES_PAUSES_SEC)
 
     def down(timeout=15):
         raise TimeoutError("timed out")
     monkeypatch.setattr(client, "_health_answer", down)
     # the last answer stands in
-    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
+    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]
     client.features_seen = (time.monotonic() - worker.FEATURES_KEEP_SEC - 1, [platforms.CHANNEL_FEATURE])
     with pytest.raises(TimeoutError):
         client.bot_features(pause=lambda s: None)
@@ -297,7 +300,7 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
     monkeypatch.setattr(client, "_health_answer", real)
     client.features_seen = None
     assert client.bot_kinds() == ["admin", "prm"]
-    assert client.features_seen[1] == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, PRM_DB_FEATURE]
+    assert client.features_seen[1] == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]
 
 
 @pytest.mark.parametrize("kept", [None, [], ["dy.channel_goods:0"]], ids=["older", "nothing", "another-convention"])
@@ -412,6 +415,52 @@ def test_sync_products_writes_the_catalogue(worker, node, tmp_path, workspace, m
     assert worker.prm_asset(workspace, f"assets/products/dy-{DY_ITEM}.jpg") is not None   # a draft may send it
     assert worker.main(["--config", str(config), "--sync-products"]) == 0 and fetched == [image]   # kept, not fetched again
     assert worker.main(["--config", str(config), "--sync-products", "--platforms", "pdd"]) == 2
+
+
+def test_sync_products_reads_the_wx_catalogue_once_its_folder_is_configured(worker, node, tmp_path, workspace,  # noqa: F811
+                                                                             monkeypatch, capsys):
+    """微信小店 (2026-12-07): with ``platforms.wx`` (and its shop) in config.json, --sync-products reads it with the
+    others; its pictures come down like theirs; the shop's AppID is never printed; a login lapsed keeps the last list."""
+    node.rules([
+        rule(["fxg", "products"], {"site": "fxg", "complete": True, "rows": []}),
+        rule(["item-catalog", "--on-sale"], wx_catalog(
+            wx_row(WX_ITEM, "测试贝雷帽", 239, [wx_sku(WX_SKU, "A7260708015A-F", "酒红 / 均码", 239)]))),
+    ])
+    fetched = []
+    monkeypatch.setattr(worker.platforms, "fetch_image", lambda url, platform: fetched.append((url, platform)) or JPEG)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"relay_url": "http://127.0.0.1:9", "token": TOKEN, "prm_workspace": str(workspace),
+                                  **node.settings(xhs="", tb="", wx=str(node.wx), wx_expect_shop=WX_SHOP)}),
+                      encoding="utf-8")
+    assert worker.main(["--config", str(config), "--sync-products"]) == 0
+    out = capsys.readouterr().out
+    assert [c["argv"][:2] for c in node.calls()] == [["bin/dy.mjs", "fxg"], ["bin/wx.mjs", "item-catalog"]]
+    md = (workspace / "kb" / "products.md").read_text(encoding="utf-8")
+    assert "## 微信小店（wx）— 1 个商品" in md and "编码 A7260708015A-F" in md
+    assert fetched == [(WX_IMG, "wx")] and (workspace / "assets" / "products" / f"wx-{WX_ITEM}.jpg").is_file()
+    assert "wx: 1 个商品（ok）" in out and "--expect-shop=（这台电脑配的店铺）" in out and WX_SHOP not in out
+    # the login lapsed: the run fails (exit 1), the last list stays and says so
+    node.rules([rule(["item-catalog"], stderr="[NOT_LOGGED_IN] 调试浏览器里没有开着的小店后台标签页\n", exit=77)])
+    assert worker.main(["--config", str(config), "--sync-products", "--platforms", "wx"]) == 1
+    wx = json.loads((workspace / "kb" / "products.json").read_text(encoding="utf-8"))["platforms"]["wx"]
+    assert wx["ok"] is False and wx["stale"] is True and wx["items"][0]["id"] == WX_ITEM
+    assert "退出码 77" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("values, warning", [
+    ({"wx_expect_shop": WX_SHOP}, None),
+    ({"env": {"WX_EXPECT_SHOP": WX_SHOP}}, None),                          # (the CLI's own variable checks it too)
+    ({}, "  WARNING: no platforms.wx_expect_shop: the 微信小店 catalogue does not check which shop the debug Chrome "
+         "is logged in to"),
+    ({"wx_expect_shop": "wx0123"}, "  WARNING: platforms.wx_expect_shop is not a shop AppID (wx and 16 of 0-9 a-f): "
+                                   "the 微信小店 catalogue is not read until it is"),
+])
+def test_check_says_whether_the_wx_shop_is_checked(worker, bot, node, tmp_path, capsys, monkeypatch,  # noqa: F811
+                                                  values, warning):
+    from test_prm_handcards_worker import checked
+    lines = checked(worker, bot, tmp_path, capsys, monkeypatch, **node.settings(wx=str(node.wx), **values))
+    assert [line for line in lines if "wx_expect_shop" in line] == ([warning] if warning else [])
+    assert WX_SHOP not in "\n".join(lines)
 
 
 def test_one_sync_products_at_a_time(worker, node, tmp_path, workspace, monkeypatch, capsys):  # noqa: F811

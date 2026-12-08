@@ -156,7 +156,8 @@ def asked_once(b, rows):
 ONE_LINE = ("小美的平台号机器人还不知道：按她的微信名「小美」在聚水潭里找到 1 个号，是她的吗？\n"
             "· 1：小红书「小美」，号 …0427，UID …9d0e，粉丝 1.2万，LV3，直播场均 5w-10w，还没加进我的达人\n"
             "是她的号就回「是这个号 1」：记到她的合作单上，以后寄样单、口令直接用\n"
-            "不是就回「不是这个号 1」：以后不再问这个号")
+            "不是就回「不是这个号 1」：以后不再问这个号\n"
+            "粉丝数和等级是聚水潭库里记的，可能和主页上现在显示的不一样")
 
 
 # ── the switch off: as before ─────────────────────────────────────────────
@@ -308,6 +309,35 @@ def test_the_names_she_goes_by_come_in_order_title_link_then_her_wechat_name(clo
         stop(b)
 
 
+def test_a_dotted_nickname_of_the_groups_name_comes_first_as_written_and_a_bosss_card_before_all(clock, tmp_path):
+    """2026-12-04 (the real case: her 聚水潭 nickname is exactly the group's 「mumu.qq」, never 「mumu qq」「mumu」「qq」): the
+    name as written first, its pieces after it as before; a profile card the boss posted in her group goes before all
+    (tests/test_prm_boss_link.py has the rest)."""
+    chat = "400000001@chatroom"
+    b = make(clock, tmp_path, prm_friend_add_brand="测试品牌")
+    try:
+        party = b.prm.store.party_by_wxid(CREATOR)
+        b.prm.store.add_boss_group(chat, name="测试品牌✖️mumu.qq", found_at=clock.now, state="pending",
+                                   members=[{"wxid": CREATOR, "name": "小美"}], boss=[])
+        assert b.prm.boss_groups.title_whole(chat) == []                   # (not linked: no name of hers)
+        b.prm.store.update_boss_group(chat, clock.now, state="linked", party_id=party["id"], deal_id=deal(b)["id"])
+        assert b.prm.boss_groups.title_names(deal(b)["id"]) == ["mumu.qq", "mumu qq", "mumu", "qq"]
+        assert b.prm.boss_groups.title_whole(chat) == ["mumu.qq", "mumu qq"]
+        entry = b.prm.account_find._entry(deal(b)["id"])
+        assert b.prm.account_find.names(deal(b), party, entry) == [("title", "mumu.qq"), ("title", "mumu qq"),
+                                                                   ("title", "mumu"), ("title", "qq")]
+        card = link_msg(b, "@lala.mm的个人主页", XHS_URL)
+        b.prm.account_find.boss_heard({**card, "chat_id": chat, "is_group": True}, party, chat, at=clock.now)
+        entry = b.prm.account_find._entry(deal(b)["id"])
+        # (review of 0fc1231: a card of his whose name is not the group's goes after the group's names)
+        assert b.prm.account_find.names(deal(b), party, entry) == [("title", "mumu.qq"), ("title", "mumu qq"),
+                                                                   ("title", "mumu"), ("title", "qq"),
+                                                                   ("boss_link", "lala.mm")]
+        assert b.prm.account_find.boss_links(deal(b)["id"]) == [{"name": "lala.mm", "ids": [XHS_UID]}]
+    finally:
+        stop(b)
+
+
 def test_a_name_is_looked_up_at_most_once_a_week(clock, tmp_path):
     b = make(clock, tmp_path)
     try:
@@ -357,7 +387,8 @@ def test_two_accounts_of_one_name_are_both_asked_about_and_partial_ones_never(cl
             "· 2：小红书「小美」，号 …0815，粉丝 800，直播场均 5w-10w，已在我的达人里\n"
             "· 3：抖音「小美」，号 …1126，UID …0077，粉丝 20万，LV5，近 30 天销售额 100w-250w，还没加进我的达人\n"
             "是哪个就回「是这个号 编号」，比如「是这个号 1」：记到她的合作单上（两个平台的号都是她的就分开回）\n"
-            "都不是就回「不是这个号 1 2 3」：以后不再问这几个号"]
+            "都不是就回「不是这个号 1 2 3」：以后不再问这几个号\n"
+            "粉丝数和等级是聚水潭库里记的，可能和主页上现在显示的不一样"]
     finally:
         stop(b)
 
@@ -723,7 +754,7 @@ def test_a_shared_profile_link_reaches_the_job_by_platform_and_title_never_its_a
         answer_find(b, {"XHS": [frow(XHS_NO, "美美子", uid=XHS_UID)]})
         tick(b)
         [said] = admin(b)
-        assert said.startswith("小美的平台号机器人还不知道：按她分享的主页的名字「美美子」在聚水潭里找到 1 个号")
+        assert said.startswith("小美的平台号机器人还不知道：她分享的主页「美美子」就是聚水潭里的这个号（主页链接里的编号对上了）")
         sent = json.dumps([[j["text"], j["meta"]] for j in jobs(b)], ensure_ascii=False)   # (what the Mac gets)
         everything = sent + said + caplog.text + str(b.prm.store.meta_value(af.STATE))
         for gone in (XHS_URL, "xiaohongshu.com"):

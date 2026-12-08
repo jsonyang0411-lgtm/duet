@@ -219,11 +219,13 @@ class AdvancedPostTests(_TempEnv):
         for key in ("PRM_BOSS_GROUP_MAX", "PRM_BOSS_CALL"):
             self.assertEqual(fields[key]["requires"][0]["key"], "PRM_BOSS_GROUPS")
         prm = next(g for g in groups if g["id"] == "prm")
-        # (after them: PRM_BOSS_GROUP_PICK (2026-11-13), PRM_LINKED_GROUPS_AUTO, and 2026-11-11's group switches)
+        # (after them: PRM_BOSS_GROUP_PICK (2026-11-13), PRM_GROUP_OPERATORS and PRM_GROUP_ANCHOR (2026-12-02),
+        # PRM_LINKED_GROUPS_AUTO, and 2026-11-11's group switches)
         keys = [f["key"] for f in prm["fields"]]
         at = keys.index("PRM_BOSS_GROUPS")
-        self.assertEqual(keys[at:at + 5], ["PRM_BOSS_GROUPS", "PRM_BOSS_CALL", "PRM_BOSS_GROUP_MAX",
-                                           "PRM_BOSS_GROUP_PICK", "PRM_LINKED_GROUPS_AUTO"])
+        self.assertEqual(keys[at:at + 8], ["PRM_BOSS_GROUPS", "PRM_BOSS_CALL", "PRM_BOSS_GROUP_MAX",
+                                           "PRM_BOSS_GROUP_PICK", "PRM_GROUP_OPERATORS", "PRM_GROUP_ANCHOR",
+                                           "PRM_STAFF_CHAT", "PRM_LINKED_GROUPS_AUTO"])
         for key, value in (("PRM_BOSS_GROUP_MAX", "2"), ("PRM_BOSS_GROUP_MAX", "21"), ("PRM_BOSS_GROUPS", "maybe"),
                            ("PRM_BOSS_CALL", "一二三四五六七八九十一")):
             status, body = _request("/api/advanced", "POST", {"values": {key: value}})
@@ -237,13 +239,14 @@ class AdvancedPostTests(_TempEnv):
         """PRM_LINKED_GROUPS_AUTO (接手任何合作群, decision 2026-11-10): an on/off switch after the 老板拉的群 settings, off by
         default (a group linked by hand: its drafts always wait for a person), used with the copilot on, not with
         PRM_BOSS_GROUPS (a link by hand works whatever that says); a bad value is refused on its own field.  (The two
-        switches of 2026-11-11 come after it; PRM_BOSS_GROUP_PICK of 2026-11-13, one of the boss groups', before it.)"""
+        switches of 2026-11-11 come after it; PRM_BOSS_GROUP_PICK of 2026-11-13, PRM_GROUP_OPERATORS and
+        PRM_GROUP_ANCHOR of 2026-12-02, the boss groups', before it.)"""
         from src.web import advanced_config as adv
 
         groups = _request("/api/advanced")[1]["groups"]
         prm = next(g for g in groups if g["id"] == "prm")
         keys = [f["key"] for f in prm["fields"]]
-        field = prm["fields"][keys.index("PRM_BOSS_GROUP_PICK") + 1]
+        field = prm["fields"][keys.index("PRM_STAFF_CHAT") + 1]
         self.assertEqual((field["key"], field["type"], field["value"]), ("PRM_LINKED_GROUPS_AUTO", "onoff", "off"))
         self.assertEqual(field["requires"][0]["key"], "PRM_COPILOT")
         self.assertIn("一律等你看过再发", field["help"])
@@ -344,6 +347,79 @@ class AdvancedPostTests(_TempEnv):
             self.assertEqual(list(body["errors"]), [key], body)
             self.assertEqual(adv.validate_updates({key: "on"}, {}), {})
             self.assertEqual(adv.normalize(key, "yes"), "on")
+
+    def test_group_operators_is_shown_right_after_the_pick_off_by_default(self):
+        """PRM_GROUP_OPERATORS (运营拉的新群机器人自己接, 2026-12-02): an on/off switch right after PRM_BOSS_GROUP_PICK,
+        off by default, Windows only like the pick, used with PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK and
+        PRM_GROUP_HER_SIDE on; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUP_OPERATORS"), keys.index("PRM_BOSS_GROUP_PICK") + 1)
+        field = prm["fields"][keys.index("PRM_GROUP_OPERATORS")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "运营拉的新群机器人自己接"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]],
+                         ["PRM_BOSS_GROUPS", "PRM_BOSS_GROUP_PICK", "PRM_GROUP_HER_SIDE"])
+        self.assertTrue(all(r["is"] == "on" for r in field["requires"]))
+        for said in ("第一个说话的人", "之后没人改挂过", "开一张新的合作单", "没有老板的群也一样", "确认以前这个群的草稿一律等你看",
+                     "接群 群名", "照旧等你选"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_OPERATORS": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUP_OPERATORS"], body)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_OPERATORS": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_GROUP_OPERATORS", "yes"), "on")
+
+    def test_group_anchor_is_shown_right_after_the_group_operators_off_by_default(self):
+        """PRM_GROUP_ANCHOR (合作单挂在群上, 2026-12-02): an on/off switch right after PRM_GROUP_OPERATORS, off by default,
+        Windows only like the pick, used with PRM_BOSS_GROUPS, PRM_BOSS_GROUP_PICK and PRM_GROUP_HER_SIDE on (as
+        PRM_GROUP_OPERATORS); a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_GROUP_ANCHOR"), keys.index("PRM_GROUP_OPERATORS") + 1)
+        field = prm["fields"][keys.index("PRM_GROUP_ANCHOR")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "合作单挂在群上"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]],
+                         ["PRM_BOSS_GROUPS", "PRM_BOSS_GROUP_PICK", "PRM_GROUP_HER_SIDE"])
+        self.assertTrue(all(r["is"] == "on" for r in field["requires"]))
+        for said in ("挂在群上", "不用等谁先说话", "从不发私聊", "照旧等你选", "接群 群名", "确认以前这个群的草稿一律等你看",
+                     "改完要重启机器人"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_ANCHOR": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUP_ANCHOR"], body)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_ANCHOR": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_GROUP_ANCHOR", "yes"), "on")
+
+    def test_staff_chat_is_shown_right_after_the_group_anchor_off_by_default(self):
+        """PRM_STAFF_CHAT (对接人的私聊, 2026-12-02): an on/off switch right after PRM_GROUP_ANCHOR, off by default, Windows
+        only, used with PRM_GROUP_HER_SIDE on (对接人 are of her side by its rule); a bad value is refused on its own
+        field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_STAFF_CHAT"), keys.index("PRM_GROUP_ANCHOR") + 1)
+        field = prm["fields"][keys.index("PRM_STAFF_CHAT")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "对接人的私聊"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([(r["key"], r["is"]) for r in field["requires"]], [("PRM_GROUP_HER_SIDE", "on")])
+        for said in ("对接人", "分给", "什么都不起草", "（对接人）", "一律等你看过再发", "也不回「稍等」",
+                     "不在任何接手的群里的人的私聊不读", "改完要重启机器人"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_STAFF_CHAT": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_STAFF_CHAT"], body)
+        self.assertEqual(adv.validate_updates({"PRM_STAFF_CHAT": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_STAFF_CHAT", "yes"), "on")
 
     def test_auto_mode_groups_is_shown_right_before_the_groups_review_off_by_default(self):
         """PRM_AUTO_MODE_GROUPS (自动模式也管群里的话和她那边的人, 2026-11-23): an on/off switch right before PRM_GROUPS_REVIEW
@@ -645,6 +721,54 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(adv.validate_updates({"PRM_ACCOUNT_FIND": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_ACCOUNT_FIND", "yes"), "on")
 
+    def test_link_resolve_follows_the_account_find_off_by_default(self):
+        """PRM_LINK_RESOLVE (主页短链接认号, 2026-12-02): an on/off switch right after PRM_ACCOUNT_FIND, off by default,
+        Windows only, used with the copilot and PRM_ACCOUNT_FIND on; its help says what is asked, the limits, that no
+        address is kept and that nothing is asked while off; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_LINK_RESOLVE"), keys.index("PRM_ACCOUNT_FIND") + 1)
+        field = prm["fields"][keys.index("PRM_LINK_RESOLVE")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "小红书短链接问一下是谁的主页"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT", "PRM_ACCOUNT_FIND"])
+        for said in ("xhslink.com", "3 下", "5 秒", "一小时最多 12 个", "只问一次", "从不打开主页本身", "编号对上了",
+                     "地址不存、不写进日志", "抖音的短链接不问", "一个请求都不发"):
+            self.assertIn(said, field["help"])
+        self.assertNotIn("！", field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_LINK_RESOLVE": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_LINK_RESOLVE"], body)
+        self.assertEqual(adv.validate_updates({"PRM_LINK_RESOLVE": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_LINK_RESOLVE", "yes"), "on")
+
+    def test_account_card_follows_the_link_resolve_off_by_default(self):
+        """PRM_ACCOUNT_CARD (达人资料卡 · 平台号, 2026-12-02): an on/off switch right after PRM_LINK_RESOLVE (which follows
+        PRM_ACCOUNT_FIND), off by default,
+        Windows only, used with the copilot on; its help names the commands, that nothing goes to her and the last 4;
+        a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_ACCOUNT_CARD"), keys.index("PRM_LINK_RESOLVE") + 1)
+        field = prm["fields"][keys.index("PRM_ACCOUNT_CARD")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "达人资料卡：记下她发过的平台号"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("号 名字 1", "号 名字 不对", "资料卡 名字", "号 名字 抖音号 号码", "管理员 wxid", "什么都不会发给达人或群",
+                     "最后 4 位", "90 天"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_ACCOUNT_CARD": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_ACCOUNT_CARD"], body)
+        self.assertEqual(adv.validate_updates({"PRM_ACCOUNT_CARD": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_ACCOUNT_CARD", "yes"), "on")
+
     def test_picture_text_is_shown_right_after_the_recent_chat_off_by_default(self):
         """PRM_PICTURE_TEXT (认出图片里的字给起草用, 2026-11-23): an on/off switch right after PRM_DRAFT_RECENT_CHAT, off by
         default, Windows only (the help says it reads nothing on a Mac), used with the copilot on; a bad value is
@@ -701,7 +825,7 @@ class AdvancedPostTests(_TempEnv):
         groups = _request("/api/advanced")[1]["groups"]
         prm = next(g for g in groups if g["id"] == "prm")
         keys = [f["key"] for f in prm["fields"]]
-        self.assertEqual(keys.index("PRM_CARD_WAYBILL"), keys.index("PRM_RECORD_PICTURES") + 1)
+        self.assertEqual(keys.index("PRM_CARD_WAYBILL"), keys.index("PRM_OPEN_PICTURES") + 1)   # (2026-12-03)
         field = prm["fields"][keys.index("PRM_CARD_WAYBILL")]
         self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "读快递小程序卡片上的运单号"))
         self.assertEqual(field["platform"], adv.WCDB_ONLY)
@@ -715,6 +839,55 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(list(body["errors"]), ["PRM_CARD_WAYBILL"], body)
         self.assertEqual(adv.validate_updates({"PRM_CARD_WAYBILL": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_CARD_WAYBILL", "yes"), "on")
+
+    def test_open_pictures_is_shown_right_after_the_record_pictures_off_by_default(self):
+        """PRM_OPEN_PICTURES (没下载的图，机器人自己在微信里点开, 2026-12-03): an on/off switch right after PRM_RECORD_PICTURES,
+        off by default, Windows only, used with the copilot on; the help says what is opened, for whom, how often, and
+        that nothing is typed into a chat; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_OPEN_PICTURES"), keys.index("PRM_RECORD_PICTURES") + 1)
+        field = prm["fields"][keys.index("PRM_OPEN_PICTURES")]
+        self.assertEqual((field["type"], field["value"], field["label"]),
+                         ("onoff", "off", "没下载的图，机器人自己在微信里点开"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("只在 Windows 这台电脑上起作用", "聊天记录", "缩略图", "从不在聊天框里打字", "最多点 2 次", "20 秒",
+                     "12 次", "关着（默认）时和以前一样"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_OPEN_PICTURES": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_OPEN_PICTURES"], body)
+        self.assertEqual(adv.validate_updates({"PRM_OPEN_PICTURES": "on"}, {}), {})
+
+    def test_group_auto_name_and_its_template_follow_the_name_wait(self):
+        """PRM_GROUP_AUTO_NAME and PRM_GROUP_NAME_TEMPLATE (新群自动起名, 2026-12-03) right after PRM_GROUP_NAME_WAIT_HOURS:
+        off by default, Windows only; the template 「{品牌}&{称呼}」, used with the switch on; a template without {称呼}
+        is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        at = keys.index("PRM_GROUP_NAME_WAIT_HOURS")
+        self.assertEqual(keys[at + 1:at + 3], ["PRM_GROUP_AUTO_NAME", "PRM_GROUP_NAME_TEMPLATE"])
+        switch, template = prm["fields"][at + 1], prm["fields"][at + 2]
+        self.assertEqual((switch["type"], switch["value"], switch["platform"]), ("onoff", "off", adv.WCDB_ONLY))
+        self.assertEqual((template["type"], template["value"]), ("text", "{品牌}&{称呼}"))
+        self.assertEqual([r["key"] for r in template["requires"]], ["PRM_GROUP_AUTO_NAME"])
+        for said in ("每个群每天最多试一次", "只有群主能改", "已经有群名的群从不改", "已给新群起名", "关着（默认）时和以前一样"):
+            self.assertIn(said, switch["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_GROUP_AUTO_NAME": "on",
+                                                                    "PRM_GROUP_NAME_TEMPLATE": "{品牌}的群"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_GROUP_NAME_TEMPLATE"], body)
+        # (the switch off: a template it does not use is no reason to refuse anything, review 2026-12-03 #11)
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_NAME_TEMPLATE": "{品牌}的群"}, {}), {})
+        self.assertEqual(adv.validate_updates({"PRM_GROUP_AUTO_NAME": "on", "PRM_GROUP_NAME_TEMPLATE": "{称呼}合作群"},
+                                              {}), {})
 
     def test_ship_each_package_is_shown_right_after_the_card_waybill_off_by_default(self):
         """PRM_SHIP_EACH_PACKAGE (分包的单号一包一包告诉达人, 2026-12-01): an on/off switch right after PRM_CARD_WAYBILL, off by
@@ -762,6 +935,60 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(list(body["errors"]), ["PRM_TASK_WORDS"], body)
         self.assertEqual(adv.validate_updates({"PRM_TASK_WORDS": "on"}, {}), {})
         self.assertEqual(adv.normalize("PRM_TASK_WORDS", "yes"), "on")
+
+    def test_plan_is_shown_right_after_the_task_words_off_by_default_shadow_and_on(self):
+        """PRM_PLAN (大脑试运行, 2026-12-01; 「开」 大脑正式版, 2026-12-02): an enum (off / shadow / on) right after
+        PRM_TASK_WORDS, off by default, Windows only, used with the copilot on; the help says what the trial does (records
+        and compares, nothing executed or sent) and what 「开」 does (the plan first, its draft and starts follow it, every
+        write still behind 「执行」, the old flows when it cannot answer); no value of it is refused but the unknown."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_PLAN"), keys.index("PRM_TASK_WORDS") + 1)
+        field = prm["fields"][keys.index("PRM_PLAN")]
+        self.assertEqual((field["type"], field["value"], field["options"]), ("enum", "off", ["off", "shadow", "on"]))
+        self.assertEqual(field["labels"]["on"], "开（大脑先定，草稿和要做的事跟着它）")
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        self.assertNotIn("refused", field)
+        for said in ("试运行", "只记下来", "十分钟后", "（试运行）大脑看", "30 分钟最多一条", "一小时最多 6 条",
+                     "什么都不执行、不发给达人", "关着（默认）时和以前一模一样", "worker 也要更新",
+                     "打开「开」以后：大脑先定", "最多 40 秒", "「（大脑）…」", "照旧先预览、等你回「执行」",
+                     "照老办法走，连着 3 次", "plan.model（空着就是 prm_provider.model）"):
+            self.assertIn(said, field["help"])
+        self.assertNotIn("没有「开」", field["help"])
+        self.assertNotIn("v4-pro", field["help"])                    # (the owner 2026-12-02: 「不要用 pro」)
+        self.assertEqual(adv.check_value("PRM_PLAN", "on"), "")
+        self.assertEqual(adv.check_value("PRM_PLAN", "maybe"), "只能是 off / shadow / on")
+        self.assertEqual(adv.validate_updates({"PRM_PLAN": "shadow"}, {}), {})
+        self.assertEqual(adv.validate_updates({"PRM_PLAN": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_PLAN", "Shadow"), "shadow")
+        self.assertEqual(adv.normalize("PRM_PLAN", "ON"), "on")
+
+    def test_platform_generic_is_shown_right_after_the_plan_off_by_default(self):
+        """PRM_PLATFORM_GENERIC (万能工具, 2026-12-03): an on/off switch right after PRM_PLAN, off by default, Windows only,
+        used with the copilot on; the help says the three families, that every write is previewed and waits for 「执行」,
+        that the worker needs platforms.generic; a bad value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_PLATFORM_GENERIC"), keys.index("PRM_PLAN") + 1)
+        field = prm["fields"][keys.index("PRM_PLATFORM_GENERIC")]
+        self.assertEqual((field["type"], field["value"]), ("onoff", "off"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("小红书新建定向计划", "往她在跑的计划里加", "抖音指定达人专属佣金", "先预览", "「执行」",
+                     "platforms.generic", "关着（默认）时和以前一模一样", "worker 也要更新"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_PLATFORM_GENERIC": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_PLATFORM_GENERIC"], body)
+        self.assertEqual(adv.validate_updates({"PRM_PLATFORM_GENERIC": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_PLATFORM_GENERIC", "yes"), "on")
 
     def test_followup_daily_is_shown_right_after_the_ship_each_package_off_by_default(self):
         """PRM_FOLLOWUP_DAILY (到样跟进名单, 2026-12-01): an on/off switch right after PRM_SHIP_EACH_PACKAGE, off by default,

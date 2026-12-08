@@ -912,6 +912,110 @@ def test_a_name_this_task_looked_up_already_is_not_asked_of_jushuitan_again(work
     assert stopped["stopped"] is True and stopped["why"] == "聚水潭要验证"
 
 
+def test_the_bosss_profile_link_picks_her_account_by_its_uid_and_its_name_goes_first(worker):  # noqa: F811
+    """2026-12-04 (the real case; names, ids and numbers invented): the boss's first message in her group was her 小红书
+    profile card 「@mumu.qq的个人主页」; a day later her side asked for samples and the preparation searched 「mumu qq」「mumu」
+    (4 namesakes) and asked.  ``meta.boss_links`` now: its name searched first, the namesake whose UID is its id hers
+    outright; such a name's namesakes whose UID is another id are other people; without the key all is as before."""
+    t = worker.task_stage
+    link_id, other = "65b1c2d3e4f5061728394a5b", "5e1f2a3b4c5d6e7f8091a2b3"
+    mine = {"platform": "XHS", "account": "mm_test_1204", "uid": link_id, "nickname": "mumu.qq", "fans": 23000}
+    stranger = {"platform": "XHS", "account": "mm_other_9901", "uid": other, "nickname": "mumu.qq", "fans": 300}
+    four = [{"platform": "XHS", "account": f"mm_name_{n}", "uid": f"5f{n:022d}", "nickname": "mumu"} for n in range(4)]
+    asked = []
+
+    def find(searches, hits):
+        asked.append(searches[0]["query"])
+        return {"searches": [{**s, "candidates": [c for c in hits.get(s["query"], []) if c["platform"] == s["platform"]],
+                              "stopped": None} for s in searches]}
+
+    links = {"boss_links": [{"name": "mumu.qq", "ids": [link_id.upper()], "sure": True}, {"name": "", "ids": ["not-an-id"]},
+                            "x"]}
+    assert t.boss_links(links["boss_links"]) == [{"name": "mumu.qq", "ids": [link_id], "sure": True}]
+    names = ["mumu qq", "mumu", "qq", "mumu.qq"]              # (the caller's order: the boss's name goes first anyway)
+    out = t.find_account(lambda s: find(s, {"mumu.qq": [stranger, mine], "mumu": four}), links, [], names)
+    assert asked == ["mumu.qq"] and out["account"]["account"] == "mm_test_1204"
+    assert out["account"]["source"] == t.BOSS_LINK_SOURCE and out["account"]["name"] == "mumu.qq"
+    # a search by another name: the namesake with the link's id wins among several
+    asked.clear()
+    out = t.find_account(lambda s: find(s, {"mumu": [*four, mine]}), links, [], ["mumu"])
+    assert asked == ["mumu"] and out["account"]["account"] == "mm_test_1204"
+    # the question an earlier preparation left: the link's account in it wins before anything is looked up
+    asked.clear()
+    looked = {"names": ["mumu qq", "mumu"], "candidates": [*four, mine], "why": "按「mumu」查到 5 位"}
+    out = t.find_account(lambda s: find(s, {}), {**links, "looked": looked}, [], ["mumu qq", "mumu"])
+    assert asked == [] and out["account"]["source"] == t.BOSS_LINK_SOURCE
+    # the link's name searched before that question stands; its namesakes of other ids are other people
+    out = t.find_account(lambda s: find(s, {"mumu.qq": [stranger]}),
+                         {**links, "looked": {**looked, "candidates": four}}, [], ["mumu qq", "mumu", "mumu.qq"])
+    assert asked == ["mumu.qq"] and out["account"] is None and len(out["candidates"]) == 4
+    # her deal's account first, as ever; a number she typed before any name
+    deal = [{"platform": "DY", "account": "dy_deal_0001", "uid": "", "source": "deal"}]
+    assert t.find_account(lambda s: find(s, {}), {**links, "deal_accounts": deal}, [], names)["account"]["source"] == \
+        "deal"
+    asked.clear()
+    typed = t.find_account(lambda s: find(s, {"dy_typed_0009": [{"platform": "DY", "account": "dy_typed_0009"}]}),
+                           links, [{"kind": "douyin", "no": "dy_typed_0009"}], names)
+    assert asked == ["dy_typed_0009"] and typed["account"]["source"] == "typed"
+    # without the key: as before (the first name searched first, the namesakes asked)
+    asked.clear()
+    before = t.find_account(lambda s: find(s, {"mumu": [*four, mine]}), {}, [], ["mumu"])
+    assert before["account"] is None and len(before["candidates"]) == 5 and before["why"] == "按「mumu」查到 5 位"
+    # (review of 0fc1231) a link the bot is not sure of (a card of another name than the group's: another creator he
+    # recommends?) proves nothing and goes first in nothing: the namesakes are asked about
+    unsure = {"boss_links": [{"name": "mumu.qq", "ids": [link_id]}]}
+    asked.clear()
+    out = t.find_account(lambda s: find(s, {"mumu": [*four, mine], "mumu.qq": [stranger, mine]}), unsure, [],
+                         ["mumu", "mumu.qq"])
+    assert asked == ["mumu"] and out["account"] is None and len(out["candidates"]) == 5
+    out = t.find_account(lambda s: find(s, {}), {**unsure, "looked": looked}, [], ["mumu qq", "mumu"])
+    assert out["account"] is None and out["how"] == "name"                  # (the question stands, unproven)
+    # an id whose account the admin refused (「不是这个号 N」, an auto-record taken off) proves nothing, nor is it taken
+    refused = {"refused": {"keys": ["XHS:mm_test_1204"], "uids": [link_id]}}
+    asked.clear()
+    out = t.find_account(lambda s: find(s, {"mumu.qq": [stranger, mine]}), {**links, **refused}, [], ["mumu.qq"])
+    assert out["account"]["account"] == "mm_other_9901" and out["account"]["source"] == "name"
+    # the question an earlier preparation left wins only after the numbers she typed (never before)
+    asked.clear()
+    typed = t.find_account(lambda s: find(s, {"dy_typed_0009": [{"platform": "DY", "account": "dy_typed_0009"}]}),
+                           {**links, "looked": looked}, [{"kind": "douyin", "no": "dy_typed_0009"}], ["mumu"])
+    assert asked == ["dy_typed_0009"] and typed["account"]["source"] == "typed"
+
+
+def test_a_preparation_searches_the_bosss_link_name_first_whatever_its_window(worker):  # noqa: F811
+    """``prepare``: the boss's link names, then the links in its lines, then her groups' names and her 称呼."""
+    t = worker.task_stage
+    lines = [{"at": time.time(), "who": "her_side", "text": "老师这里辛苦安排寄样", "new": False}]
+    asked = []
+
+    def find(searches):
+        asked.append(searches[0]["query"])
+        return {"searches": [{**x, "candidates": [], "stopped": None} for x in searches]}
+
+    real = t.extract
+    t.extract = lambda asker, ls: (extract(None), True)
+    try:
+        meta = {"lines": lines, "names": ["mumu qq", "mumu", "qq"],
+                "boss_links": [{"name": "mumu.qq", "ids": ["65b1c2d3e4f5061728394a5b"], "sure": True}]}
+        out = t.prepare(meta, asker={"host": "h", "model": "m", "key": "k"}, find=find, photos=[],
+                        sure=lambda e: False, sure_codes=lambda e: [], pick=None, picture_url=None,
+                        cat=catalogue(worker), couriers=["ZTO"])
+        assert asked == ["mumu.qq", "mumu qq", "mumu"] and out["searched"] == asked
+        asked.clear()
+        t.prepare({k: v for k, v in meta.items() if k != "boss_links"}, asker={"host": "h", "model": "m", "key": "k"},
+                  find=find, photos=[], sure=lambda e: False, sure_codes=lambda e: [], pick=None, picture_url=None,
+                  cat=catalogue(worker), couriers=["ZTO"])
+        assert asked == ["mumu qq", "mumu", "qq"]                               # (without it: as before)
+        # (review of 0fc1231) a link of his the bot is not sure of goes after her own names: it never uses them up
+        asked.clear()
+        t.prepare({**meta, "boss_links": [{"name": "lala.mm", "ids": ["65b1c2d3e4f5061728394a5b"]}]},
+                  asker={"host": "h", "model": "m", "key": "k"}, find=find, photos=[], sure=lambda e: False,
+                  sure_codes=lambda e: [], pick=None, picture_url=None, cat=catalogue(worker), couriers=["ZTO"])
+        assert asked == ["mumu qq", "mumu", "qq"]
+    finally:
+        t.extract = real
+
+
 def test_a_loan_whose_look_up_could_not_run_is_the_account_gap_never_an_offline_order(worker):  # noqa: F811
     """「借样 + 没查到号」 ends in the offline line; a look-up that stopped (a login lapsed, a wall) found nothing OUT:
     the account gap, with why."""
@@ -1143,6 +1247,9 @@ def test_the_admins_hats_show_his_pictures_every_hat_gets_a_row_and_the_question
     st = stage
     dc = worker.draft_context
     monkeypatch.setattr(dc, "MAX_HELD_ROWS", 2)
+    # (2026-12-04: the candidates are drawn on a sheet of their own with Pillow, tests/test_prm_task_huopan_zoom_worker.py;
+    # without Pillow, as here, the index's sheets as before)
+    monkeypatch.setattr(dc, "candidate_sheets", lambda *a, **kw: ([], "这台电脑的 Python 没有 Pillow"))
     four_hats(st)
     st.hats.answers(match={"图片-1.jpg": UNSURE_1, "图片-1-2.jpg": UNSURE_2, "图片-1-3.jpg": UNSURE_3,
                            "图片-1-4.jpg": SURE_4})
@@ -2053,8 +2160,8 @@ def test_each_candidate_gets_a_letter_and_a_letter_never_names_another_style(wor
 def test_a_picked_candidate_is_its_style_held_as_a_photo_sure_match_is(worker):  # noqa: F811
     """「任务 T 1 b」 (the bot sends ``answered.styles``): picture 1's hat is that style; its colours by the rules of any
     hat, held exactly as a photo-sure match's (review of b737566 #5): the colour her picture shows of that style (the
-    index's best colour of it for her picture) goes, any other (one she named, 齐色's others) is held for 「对过图」; only
-    the ones that go are ``picked_codes`` (this job's gate, this draft).  A style the shop does not sell is asked again
+    index's best colour of it for her picture) goes, any other (one she named) is held for 「对过图」 (2026-12-05: 齐色 adds
+    no colour her picture does not show); only the ones that go are ``picked_codes`` (this job's gate, this draft).  A style the shop does not sell is asked again
     with why and takes no style a word of hers would name; a picture not here keeps the pick (no colour a photo
     showed: held)."""
     t = worker.task_stage
@@ -2071,8 +2178,8 @@ def test_a_picked_candidate_is_its_style_held_as_a_photo_sure_match_is(worker): 
     assert hats(out) == [(1, CODE_B, t.PICK_HOW, "named", False)] and t.picked_codes(out["items"]) == [CODE_B]
     assert t.admin_pictures(picked, UNSURE_PIC, out["items"]) == {
         CODE_B: {"no": 1, "rel": "inbox/job-9/图片-1.jpg", "sha": "01" * 32}}
-    out = _prepared(worker, picked, photos=UNSURE_PIC, all_colours=True)
-    assert hats(out) == [(1, CODE_A, t.PICK_HOW, "all", True), (1, CODE_B, t.PICK_HOW, "all", False)]
+    out = _prepared(worker, picked, photos=UNSURE_PIC, all_colours=True)     # (2026-12-05: her picture's colour, not 齐色)
+    assert hats(out) == [(1, CODE_B, t.PICK_HOW, "index", False)]
     out = _prepared(worker, picked, photos=UNSURE_PIC)
     assert hats(out) == [(1, CODE_B, t.PICK_HOW, "index", False)] and t.picked_codes(out["items"]) == [CODE_B]
     out = _prepared(worker, {"styles": {"1": "A7269901099"}}, photos=UNSURE_PIC, said={"picks_text": [
@@ -2098,8 +2205,8 @@ def test_a_picked_candidate_is_its_style_held_as_a_photo_sure_match_is(worker): 
 
 def test_a_letter_holds_a_colour_her_photo_never_showed_as_a_photo_match_does(worker):  # noqa: F811
     """The reviewer's case (b737566 #5): her picture shows style 1 in 咖啡, she typed 米白 with no picture to it.  The
-    photo-sure match holds 米白 for a look; the letter for the same style does the same now, and 齐色 holds the colours
-    the picture did not show, picked or matched alike."""
+    photo-sure match holds 米白 for a look; the letter for the same style does the same now.  齐色 (2026-12-05: what her
+    picture shows wins over it) sends the colour the picture shows, picked or matched alike."""
     t = worker.task_stage
     photo = [{"name": "图片-1.jpg", "hats": [hat(STYLE_1, "测试药盒帽", 1.25, ("咖啡", CODE_B, 2.0)),
                                              hat(STYLE_2, "测试药盒帽二", 1.24, ("粉色", CODE_C, 9.0))]}]
@@ -2123,8 +2230,8 @@ def test_a_letter_holds_a_colour_her_photo_never_showed_as_a_photo_match_does(wo
     assert [(i["code"], i["held"]) for i in matched["items"]] == [(CODE_A, True)]
     assert [(i["code"], i["held"]) for i in picked["items"]] == [(CODE_A, True)] and t.picked_codes(picked["items"]) == []
     matched, picked = run(None, True, all_colours=True), run({"styles": {"1": "A7269901001"}}, False, all_colours=True)
-    assert {(i["code"], i["held"]) for i in matched["items"]} == {(CODE_A, True), (CODE_B, False)}
-    assert {(i["code"], i["held"]) for i in picked["items"]} == {(CODE_A, True), (CODE_B, False)}
+    assert {(i["code"], i["held"]) for i in matched["items"]} == {(CODE_B, False)}
+    assert {(i["code"], i["held"]) for i in picked["items"]} == {(CODE_B, False)}
     assert t.picked_codes(picked["items"]) == [CODE_B]
 
 

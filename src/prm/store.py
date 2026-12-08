@@ -503,6 +503,52 @@ CREATE TABLE IF NOT EXISTS tasks (
     close_why TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS tasks_deal ON tasks(deal_id, state);
+-- 大脑试运行 (PRM_PLAN shadow, 2026-12-01, src/prm/plan.py): one request to the worker's deciding step (op ``plan``) for a
+-- burst of her lines, what it answered (``plan``) and what the existing flows did with the same lines (``old``, filled
+-- some minutes later; ``verdict`` same / differs).  The owner's assistant reads it (read-only).  Made even with the switch
+-- off (an old database gets it on open), never a row then.  Mode ``on`` (2026-12-02): no ``old`` / ``verdict``; ``done``
+-- says what the plan started and how each start ended (an old database gets the column on open).
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    party_id INTEGER NOT NULL,
+    deal_id INTEGER NOT NULL,
+    chat_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'asked',
+    created_at REAL NOT NULL,
+    planned_at REAL,
+    job_id TEXT NOT NULL DEFAULT '',
+    lines TEXT NOT NULL DEFAULT '[]',
+    plan TEXT NOT NULL DEFAULT '{}',
+    problem TEXT NOT NULL DEFAULT '',
+    old TEXT NOT NULL DEFAULT '{}',
+    verdict TEXT NOT NULL DEFAULT '',
+    told_at REAL,
+    done TEXT NOT NULL DEFAULT '{}'
+);
+-- 达人资料卡 · 平台号 (PRM_ACCOUNT_CARD, 2026-12-02, src/prm/account_card.py): what the bot heard, checked or was told
+-- of a creator's platform accounts, one row a number (kind dy_no 抖音号 | dy_uid 抖音 UID | xhs_no 小红书号; the number
+-- as written, compared without case).  state heard (said in a chat of hers, not checked) | checked (聚水潭 knows exactly
+-- this number, or it stands on one of her sample orders) | confirmed (the owner said so) | rejected (the owner said it
+-- is not hers: kept so it is never noted or asked again).  source private | group | boss_dm | picture | jst | admin;
+-- who 她 | 她那边 | 老板 | 我们 | ''; said_at the line's own time (jst / admin: when noted); detail JSON (uid, nickname,
+-- order_tail, picture, record, checked_at, found, shared).  The trusted places (her verified sample orders, creator_links,
+-- the 达人名单, deals.premise) are never copied here: the card's reader merges them in.  Made even with the switch off
+-- (an old database gets it on open), never a row then; the deal's 8.2 clean-up deletes her rows.
+CREATE TABLE IF NOT EXISTS creator_facts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    party_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'heard',
+    source TEXT NOT NULL,
+    who TEXT NOT NULL DEFAULT '',
+    chat_id TEXT NOT NULL DEFAULT '',
+    said_at REAL NOT NULL,
+    noted_at REAL NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (party_id, kind, value)
+);
 """
 
 # Columns added after the first version: (table, column, type).
@@ -573,6 +619,12 @@ _ADDED_COLUMNS = (
     # 分包的单号一包一包告诉达人 (PRM_SHIP_EACH_PACKAGE, 2026-12-01, src/prm/parcels.py): what was told of a hand-made order
     # split into packages (its batches: the waybills and ERP orders told, the items' sent counts then); "{}" when none
     ("hand_samples", "parcels", "TEXT NOT NULL DEFAULT '{}'"),
+    # 大脑正式版 (PRM_PLAN=on, 2026-12-02, src/prm/plan.py): what a plan of mode ``on`` started and how each start ended
+    # (``{"task", "link", "find", "asked", "draft", "fallback"}``); "{}" for every row of shadow (and one not settled yet)
+    ("plans", "done", "TEXT NOT NULL DEFAULT '{}'"),
+    # 第四次复查 2026-12-05 (review fix 4, M4): when a link was made in the store's own monotonic order (``next_seq``: a
+    # refusal newer than the link wins, whatever this PC's clock said); 0 for a link of before (its ``created_at`` then)
+    ("creator_links", "seq", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # What the creators wrote, or our side's own words, waiting for the next draft job.
@@ -1946,6 +1998,208 @@ class PrmStore:
             self._conn.commit()
             return cur.rowcount
 
+    # ── 大脑试运行 (PRM_PLAN, src/prm/plan.py) ─────────────────────────────
+
+    PLAN_JSON = {"lines": [], "plan": {}, "old": {}, "done": {}}
+    PLAN_FIELDS = ("state", "planned_at", "job_id", "lines", "plan", "problem", "old", "verdict", "told_at", "done")
+
+    @classmethod
+    def _plan_view(cls, row) -> Optional[dict]:
+        if row is None:
+            return None
+        out = dict(row)
+        for key, empty in cls.PLAN_JSON.items():
+            out[key] = _loads(out.get(key), empty)
+        return out
+
+    def add_plan(self, *, party_id: int, deal_id: int, chat_id: str, mode: str, lines: list,
+                 now: Optional[float] = None) -> int:
+        """A new request (state ``asked``); returns its id (the request's ``plan_id``)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO plans (party_id, deal_id, chat_id, mode, state, created_at, lines) VALUES (?, ?, ?, ?, 'asked',"
+                " ?, ?)", (int(party_id), int(deal_id), str(chat_id), str(mode), now, json.dumps(lines, ensure_ascii=False)))
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def plan_row(self, plan_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM plans WHERE id = ?", (int(plan_id),)).fetchone()
+        return self._plan_view(row)
+
+    def plan_rows(self, states: tuple = (), *, deal_id: Optional[int] = None, verdict: Optional[str] = None,
+                  before: Optional[float] = None, limit: int = 500, mode: Optional[str] = None,
+                  other_than: Optional[str] = None, undone: bool = False) -> list[dict]:
+        """Plans, the oldest first: of these ``states``, of one deal, with this ``verdict``, created before ``before``, of
+        this ``mode`` (or of any but ``other_than``), not settled yet (``undone``: ``done`` empty)."""
+        sql, where, args = "SELECT * FROM plans", [], []
+        if mode is not None:
+            where.append("mode = ?")
+            args.append(str(mode))
+        if other_than is not None:
+            where.append("mode != ?")
+            args.append(str(other_than))
+        if undone:
+            where.append("done = '{}'")
+        if states:
+            where.append(f"state IN ({', '.join('?' * len(states))})")
+            args += list(states)
+        if deal_id is not None:
+            where.append("deal_id = ?")
+            args.append(int(deal_id))
+        if verdict is not None:
+            where.append("verdict = ?")
+            args.append(str(verdict))
+        if before is not None:
+            where.append("created_at < ?")
+            args.append(float(before))
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id LIMIT ?", (*args, int(limit))).fetchall()
+        return [self._plan_view(r) for r in rows]
+
+    def update_plan(self, plan_id: int, only_state: Optional[str] = None, **fields) -> Optional[dict]:
+        """Write some of a plan's ``PLAN_FIELDS`` (the JSON ones as Python values); returns the row.  ``only_state``:
+        only while the row is in that state (None returned when it is not: somebody else moved it first)."""
+        unknown = set(fields) - set(self.PLAN_FIELDS)
+        if unknown:
+            raise ValueError(f"not a plan field: {sorted(unknown)}")
+        if not fields:
+            return self.plan_row(plan_id)
+        values = {k: (json.dumps(v, ensure_ascii=False) if k in self.PLAN_JSON else v) for k, v in fields.items()}
+        names = sorted(values)
+        with self._lock:
+            cur = self._conn.execute(f"UPDATE plans SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?"
+                                     + (" AND state = ?" if only_state is not None else ""),
+                                     (*[values[n] for n in names], int(plan_id),
+                                      *([str(only_state)] if only_state is not None else [])))
+            self._conn.commit()
+            if only_state is not None and cur.rowcount != 1:
+                return None
+        return self.plan_row(plan_id)
+
+    def plans_told(self, since: float, party_id: Optional[int] = None) -> int:
+        """How many plans the owner was told of at ``since`` or later (of one creator, when given)."""
+        sql, args = "SELECT COUNT(*) FROM plans WHERE told_at IS NOT NULL AND told_at >= ?", [float(since)]
+        if party_id is not None:
+            sql += " AND party_id = ?"
+            args.append(int(party_id))
+        with self._lock:
+            return int(self._conn.execute(sql, args).fetchone()[0])
+
+    def scrub_plans(self, deal_id: int) -> int:
+        """8.2 clean-up of a deal: its plans keep their states, times, ``old`` and verdicts; their lines, the plan and
+        the problem go.  Returns how many rows held something."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE plans SET lines = '[]', plan = '{}', problem = '' WHERE deal_id = ?"
+                " AND (lines != '[]' OR plan != '{}' OR problem != '')", (int(deal_id),))
+            self._conn.commit()
+            return cur.rowcount
+
+    def delete_plans(self, before: float) -> int:
+        """Forget the plans created before ``before``; returns how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM plans WHERE created_at < ?", (float(before),))
+            self._conn.commit()
+            return cur.rowcount
+
+    # ── 达人资料卡 · 平台号 (PRM_ACCOUNT_CARD, src/prm/account_card.py) ─────────
+
+    FACT_FIELDS = ("state", "source", "who", "chat_id", "said_at", "detail")
+
+    @staticmethod
+    def _fact_view(row) -> Optional[dict]:
+        if row is None:
+            return None
+        out = dict(row)
+        out["detail"] = _loads(out.get("detail"), {})
+        return out
+
+    def facts(self, party_id: Optional[int] = None, *, kind: Optional[str] = None, value: Optional[str] = None,
+              states: tuple = ()) -> list[dict]:
+        """The card's rows, oldest first: of one creator, of one ``kind``, of one number (any case), in these
+        ``states``."""
+        sql, where, args = "SELECT * FROM creator_facts", [], []
+        if party_id is not None:
+            where.append("party_id = ?")
+            args.append(int(party_id))
+        if kind is not None:
+            where.append("kind = ?")
+            args.append(str(kind))
+        if value is not None:
+            where.append("LOWER(value) = LOWER(?)")
+            args.append(str(value))
+        if states:
+            where.append(f"state IN ({', '.join('?' * len(states))})")
+            args += list(states)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
+        return [self._fact_view(r) for r in rows]
+
+    def fact(self, party_id: int, kind: str, value: str) -> Optional[dict]:
+        """Her row of this number (any case), or None."""
+        found = self.facts(int(party_id), kind=kind, value=value)
+        return found[0] if found else None
+
+    def add_fact(self, party_id: int, kind: str, value: str, *, state: str, source: str, who: str = "",
+                 chat_id: str = "", said_at: float, detail: Optional[dict] = None,
+                 now: Optional[float] = None) -> Optional[int]:
+        """A new row (none of this number for her yet: the caller looked); its id, None when one came meanwhile."""
+        now = time.time() if now is None else now
+        with self._lock:
+            try:
+                cur = self._conn.execute(
+                    "INSERT INTO creator_facts (party_id, kind, value, state, source, who, chat_id, said_at, noted_at,"
+                    " detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (int(party_id), str(kind), str(value), str(state), str(source), str(who or ""), str(chat_id or ""),
+                     float(said_at), float(now), json.dumps(detail or {}, ensure_ascii=False, sort_keys=True)))
+            except sqlite3.IntegrityError:
+                self._conn.rollback()
+                return None
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def update_fact(self, fact_id: int, **fields) -> None:
+        """Write some of a row's ``FACT_FIELDS`` (``detail`` as a dict)."""
+        unknown = set(fields) - set(self.FACT_FIELDS)
+        if unknown:
+            raise ValueError(f"not a fact field: {sorted(unknown)}")
+        if not fields:
+            return
+        if "detail" in fields:
+            fields["detail"] = json.dumps(fields["detail"] or {}, ensure_ascii=False, sort_keys=True)
+        names = sorted(fields)
+        with self._lock:
+            self._conn.execute(f"UPDATE creator_facts SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?",
+                               (*[fields[n] for n in names], int(fact_id)))
+            self._conn.commit()
+
+    def delete_facts(self, party_id: int) -> int:
+        """8.2 clean-up: every row of hers; returns how many."""
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM creator_facts WHERE party_id = ?", (int(party_id),))
+            self._conn.commit()
+            return cur.rowcount
+
+    def order_numbers(self) -> set:
+        """Every waybill and sample order number the bot keeps (shipments, its sample orders, our hand-made ones): never
+        a platform account (达人资料卡)."""
+        sql = ("SELECT waybill FROM shipments UNION SELECT order_no FROM sample_orders UNION SELECT waybill FROM"
+               " sample_orders UNION SELECT order_no FROM hand_samples UNION SELECT waybill FROM hand_samples")
+        with self._lock:
+            return {str(r[0]).strip() for r in self._conn.execute(sql).fetchall() if str(r[0] or "").strip()}
+
+    def party_deals(self, party_id: int) -> list[dict]:
+        """A creator's deals, oldest first."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM deals WHERE party_id = ? ORDER BY id", (int(party_id),)).fetchall()
+        return [deal_view(dict(r)) for r in rows]
+
     # ── 签收后问一句 (PRM_SIGNED_HELLO, src/prm/service.py) ──────────────────
 
     def add_signed_hello(self, order_no: str, *, deal_id: int, party_id: int, signed_at: float, hand: bool,
@@ -2334,13 +2588,37 @@ class PrmStore:
         ``confirmed_by``); the first link of an account stays.  True when it is new."""
         now = time.time() if now is None else now
         with self._lock:
+            if self._conn.execute("SELECT 1 FROM creator_links WHERE party_id = ? AND platform = ? AND account = ?",
+                                  (int(party_id), platform, str(account))).fetchone() is not None:
+                return False                       # (the first link of an account stays; no number of the order used)
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO creator_links (party_id, platform, account, uid, uid_source, nickname, source,"
-                " add_id, created_at, confirmed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " add_id, created_at, confirmed_by, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(party_id), platform, str(account), str(uid or ""), str(uid_source or ""), str(nickname or ""),
-                 str(source), add_id, now, str(confirmed_by or "")))
+                 str(source), add_id, now, str(confirmed_by or ""), self._next_seq()))
             self._conn.commit()
             return cur.rowcount == 1
+
+    SEQ_KEY = "account_seq"
+
+    def next_seq(self) -> int:
+        """The store's own monotonic counter (第四次复查 2026-12-05, M4): which of a link, an answer about an account and a
+        refusal of it came last, whatever this PC's clock said (it can be corrected backwards).  Never the same twice."""
+        with self._lock:
+            seq = self._next_seq()
+            self._conn.commit()
+            return seq
+
+    def _next_seq(self) -> int:
+        """(under ``_lock``, the caller commits) ``next_seq``."""
+        row = self._conn.execute("SELECT value FROM prm_meta WHERE key = ?", (self.SEQ_KEY,)).fetchone()
+        try:
+            seq = int(row["value"]) + 1 if row is not None else 1
+        except (TypeError, ValueError):
+            seq = 1
+        self._conn.execute("INSERT INTO prm_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET"
+                           " value = excluded.value", (self.SEQ_KEY, str(seq)))
+        return seq
 
     def confirm_photo(self, deal_id: int, code: str, packet_id: Optional[int], now: float) -> bool:
         """An operator's 「对过图了」 for ``code`` on the deal (PRM_DRAFT_CONTEXT); True when it was not confirmed yet."""

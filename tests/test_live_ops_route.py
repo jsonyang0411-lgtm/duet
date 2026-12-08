@@ -927,3 +927,31 @@ def test_help_and_the_advisers_note_mention_the_new_rules(bot, worker, live_sett
     cmd = worker.live_ai_command(live_settings, None)
     note = cmd[cmd.index("--append-system-prompt") + 1]
     assert "不要用 Markdown 表格" in note and "① ② ③" in note
+
+
+def test_a_picture_whose_file_lands_late_still_reaches_the_adviser(bot, tmp_path, monkeypatch):
+    """同事的「按名再找」（src/relay/attachments.py NAMED_WAIT_SEC，2026-12-05）和投放传图是同一条 resolve：
+    第一眼只有缩略图、原图晚一步落盘的图片，照样跟「投 …」走，不是聊天截图。"""
+    from src.relay import attachments
+    from src.wechat import media
+
+    attachments._SHOWN_MISSED.clear()
+    landed = tmp_path / "landed.jpg"
+    slept, shots = [], []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:                                              # 第二次复查前原图到了
+            landed.write_bytes(b"\xff\xd8\xff full picture")
+
+    monkeypatch.setattr(attachments, "_sleep", sleep)
+    monkeypatch.setattr(media, "find_recent_image_path", lambda config, records: "")
+    monkeypatch.setattr(media, "find_named_image_path", lambda config, record: str(landed) if landed.is_file() else "")
+    bot.online()
+    reply = bot.say(JASON, "[图片]", msg_type=3, media_names=["a" * 32],
+                    _capture_media_screenshot=lambda: shots.append(1) or "")
+    assert reply.startswith("收到图片，下一条「投 ...」会带上它") and slept == []       # 暂存时不找图、不等
+    assert bot.say(JASON, "投 看看这张图") == "收到，参谋在看（带 1 个附件）"
+    assert slept == [attachments.NAMED_WAIT_EVERY] * 2 and shots == []   # 等到了原图，没有退回聊天截图
+    files = bot.relay.store.files(bot.take(LIVE_AI)["id"])
+    assert [f["name"] for f in files] == ["图片-1.jpg"] and Path(files[0]["path"]).read_bytes() == landed.read_bytes()

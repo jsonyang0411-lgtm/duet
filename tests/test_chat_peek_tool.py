@@ -94,7 +94,9 @@ def test_chats_lists_one_line_a_chat_and_words_narrow_it(tmp_path, db, bots, clo
     code, out, err = tool(python, tmp_path, "chats", config=cfg)
     assert (code, err) == (0, "")
     rows = out.splitlines()
-    hhmm = lambda at: time.strftime("%H:%M", time.localtime(at))                  # noqa: E731
+    today = time.strftime("%Y%m%d")       # (the tool's own rule: the hour of a line of today, the day of an older one;
+    hhmm = lambda at: time.strftime(      # noqa: E731  in the two hours after midnight the oldest line is yesterday's)
+        "%H:%M" if time.strftime("%Y%m%d", time.localtime(at)) == today else "%m-%d", time.localtime(at))
     assert rows[0] == f"{bot.ref(BOSS)}  私聊  {hhmm(int(clock.now - 90))}  {BOSS_NAME}"
     assert [row.split("  ")[1:] for row in rows[1:]] == [
         ["群聊", hhmm(int(clock.now - 500)), GROUP_NAME], ["私聊", hhmm(int(clock.now - 600)), HER_NAME],

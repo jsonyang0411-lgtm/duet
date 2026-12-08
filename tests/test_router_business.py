@@ -345,6 +345,60 @@ class AGroupLinkedByHandIsTheOtherException(GatewayCase):
         assert self.jobs() == 0
 
 
+
+class AContactsPrivateChatIsReadNeverAnswered(GatewayCase):
+    """对接人的私聊 (PRM_STAFF_CHAT, 2026-12-02, src/prm/staff_chat.py): a stranger's private chat stays unanswered unless
+    she is a 对接人 by the contract's rule: of her side (PRM_GROUP_HER_SIDE) in a group the bot drafts in, and WeChat has
+    her private chat.  Then her lines (a cc line, the admin's commands, a review answer, a picture, a voice alike) end in
+    silence as a creator's do: kept for her burst, never a reply, never a relay job of the route; nothing is drafted
+    before the sender thread routes the burst.  Anybody else's private chat, and hers with the switch off, stay as
+    before: silence, nothing kept."""
+
+    LINKED = "400000002@chatroom"
+    HER = "wxid_creator01"
+    SIDE = "wxid_member"
+    MESSAGES = [dict(content="cc 跑一下测试"), dict(content="同意好友"), dict(content="1"), dict(content="执行"),
+                dict(content="发 1"), dict(content="帮助"), dict(content="接群"), dict(content="[图片]", msg_type=3),
+                dict(content="[语音]", msg_type=34), dict(content="老师，小美这边想寄样")]
+
+    def staff_gateway(self, on=True):
+        from test_group_link import LinkBackend
+        from test_prm_boss_groups import ME
+
+        router = self.gateway()
+        cfg = SimpleNamespace(admin_wxid=ADMIN, claude_relay_wxids=[], prm_copilot="on", prm_boss_groups="off",
+                              prm_group_with="老板测试", prm_group_her_side="on",
+                              prm_staff_chat="on" if on else "off")
+        self.prm = PrmService(cfg, self.relay, store=PrmStore(":memory:"), clock=lambda: NOW,
+                              send=lambda chat, text: self.fail(f"nothing is sent ({chat})"))
+        backend = LinkBackend(friends=(self.SIDE, "wxid_stranger"))
+        backend.groups[self.LINKED] = {"name": "小美合作对接群", "members": [ME, self.HER, self.SIDE]}
+        self.prm.boss_groups.attach(backend)
+        router._admin.set_group_links(self.prm.group_links)
+        router._prm = self.prm
+        assert router.handle(admin_msg("s1", "接群")).startswith("最近有动静、还没接手的群")
+        assert router.handle(admin_msg("s2", "接群 1")).startswith("群「小美合作对接群」（3 人）里谁是达人？")
+        assert "小美" in router.handle(admin_msg("s3", "是 1"))
+        self.prm.staff_chat.refresh()
+        return router
+
+    def test_her_sides_private_lines_are_kept_silently_and_a_strangers_stay_silent(self):
+        for on in (True, False):
+            router = self.staff_gateway(on=on)
+            jobs = len(self.relay.store.list_jobs(limit=1000))
+            assert (self.SIDE in self.prm.private_wxids()) is on and "wxid_stranger" not in self.prm.private_wxids()
+            for i, fields in enumerate(self.MESSAGES):
+                assert router.handle(private_msg(f"k{on}{i}", sender_id=self.SIDE, sender_name="测试商务",
+                                                 **fields)) is None, fields
+                assert self.trace.notes["ended_by"] == ("prm" if on else "silence"), fields
+                assert router.handle(private_msg(f"x{on}{i}", **fields)) is None, fields
+                assert self.trace.notes["ended_by"] == "silence", fields
+            assert len(self.relay.store.list_jobs(limit=1000)) == jobs          # (no cc task, no draft yet)
+            kept = json.loads(self.prm.store.meta_value("staff_chat") or "{}").get("chats") or {}
+            assert set(kept) == ({self.SIDE} if on else set())
+            assert len(kept.get(self.SIDE, {}).get("lines") or []) == (len(self.MESSAGES) if on else 0)
+
+
 class TheDraftAnswersAreTheAdminsAlone(GatewayCase):
     """微信里审批草稿 (PRM_WECHAT_REVIEW, src/prm/wechat_review.py): with a draft told to the admin's chat, only the
     admin's own one-to-one chat decides it.  Every group message (an @, a cc, the admin's commands, his 「发 1」 or his

@@ -211,7 +211,9 @@ class ChatPeek:
         if item:
             survey = (query.get("diag") or [""])[0].strip() == "1"
             return self._record_image(found["chat"], message_id, item, client, survey)
-        path = self._reader.chat_image(found["chat"], message_id)
+        from ..wechat.media import claims_apart
+        with claims_apart():                 # (a read claims no picture for the bot's own lookups: review 2026-12-01)
+            path = self._reader.chat_image(found["chat"], message_id)
         try:
             size = os.path.getsize(path) if path else -1
         except OSError:

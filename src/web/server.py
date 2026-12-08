@@ -1170,6 +1170,12 @@ def _boss_groups_stopped_status(store) -> dict:
                            her_side=_prm_env_on("PRM_GROUP_HER_SIDE"), group_max=most,
                            # (2026-11-13: 老板拉的群里机器人自己选人, as the running bot's ``pick_on``)
                            pick=on and _prm_env_on("PRM_BOSS_GROUP_PICK") and _prm_env_on("PRM_GROUP_HER_SIDE"),
+                           # (2026-12-02: 运营拉的新群机器人自己接, as the running bot's ``operators_on``)
+                           operators=(on and _prm_env_on("PRM_GROUP_OPERATORS") and _prm_env_on("PRM_BOSS_GROUP_PICK")
+                                      and _prm_env_on("PRM_GROUP_HER_SIDE")),
+                           # (2026-12-02: 合作单挂在群上, as the running bot's ``anchor_on``)
+                           anchor=(on and _prm_env_on("PRM_GROUP_ANCHOR") and _prm_env_on("PRM_BOSS_GROUP_PICK")
+                                   and _prm_env_on("PRM_GROUP_HER_SIDE")),
                            # (2026-11-18: 没有登记达人的群也自己接手, as the running bot's ``all_on``)
                            auto_all=(_prm_env_on("PRM_GROUPS_AUTO_ALL") and _prm_env_on("PRM_GROUPS_AUTO_LINK")
                                      and _prm_env_on("PRM_GROUP_HER_SIDE")

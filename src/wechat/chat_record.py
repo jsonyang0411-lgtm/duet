@@ -89,12 +89,17 @@ def _text(node: Optional[ET.Element], path: str) -> str:
 def _profile(item: ET.Element) -> Optional[dict]:
     """A link item that is a creator's profile link of 小红书 or 抖音 (src/edge/profile_links.py ``classify``: by its
     address in ``<link>`` or ``<weburlitem>``; its title ``<datatitle>``, else ``<weburlitem><title>``): the platform,
-    the title, a 小红书 user id; None for any other item.  The address itself goes nowhere."""
+    the title, a 小红书 user id; None for any other item.  The address itself goes nowhere: a 小红书 short link has
+    ``ref`` (``profile_links.remember_short``: a key of this process, its address kept in memory only, for the short-link
+    resolver of PRM_LINK_RESOLVE, 2026-12-02)."""
     if str(item.get("datatype") or "").strip() != LINK_ITEM:
         return None
     url = _text(item, "link") or _text(item, "weburlitem/link") or _text(item, "weburlitem/url")
     title = _text(item, "datatitle") or _text(item, "weburlitem/title")
-    return profile_links.classify(url, _clean(title, profile_links.TITLE_CHARS))
+    profile = profile_links.classify(url, _clean(title, profile_links.TITLE_CHARS))
+    if profile is not None and profile["short"] and profile["platform"] == profile_links.XHS:
+        profile["ref"] = profile_links.remember_short(url)
+    return profile
 
 
 def _item_words(item: ET.Element) -> str:

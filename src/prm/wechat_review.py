@@ -225,7 +225,9 @@ RECALL_WORDS = "撤回了一条消息"   # ... a recall's note in a draft's 要�
 # 微信里「对过图」 (2026-11-10): the held hats of a sample order a notification numbers (``WechatReview._hats``), confirmed
 # by an answer quoting it, 「对过图 1」 (``_photo_parts``, ``_on_photo``)
 SAMPLE_TOOL = "jst.sample_order"
-HATS_MAX = 8                # held hats a notification numbers at most (more: the console's 「对过图了」 only)
+NAMED_TOOL = "xhs.direct_plan"          # (its 口令 of named styles, 2026-12-03: checked by photo as a sample order is)
+# (2026-12-05, the shop's user about a 10-hat order all held: 「为什么一定要去控制台审核？我微信不能审核吗？」: it was 8)
+HATS_MAX = 16               # held hats a notification numbers at most (more: the console's 「对过图了」 only)
 HAT_WHY_CHARS = 30          # ... each one's reason cut to this many characters
 HATS_ROOM = 120             # ... and only while this much of NOTICE_CHARS is left for the platform lines
 PHOTO_ALL = "全部"
@@ -328,6 +330,12 @@ QUEUE_RETRY = "没能排进 Mac 的任务队列，平台没有动，可以再回
 QUEUE_UNSURE = "排进 Mac 的任务队列时出了错，不知道排进去没有：平台上可能已经写了，先到平台后台核对，别重做；回复没有发"
 UNCERTAIN = "结果不确定，平台上可能已经写了：先到平台后台核对，别重做"
 VERIFIED_SEND_HEAD, VERIFIED_SEND_TAIL = "平台动作已经核验成功，但回复没发出去：", "；请在微信里手动发给达人"  # (service.py)
+
+
+def _photo_tool(packet: dict) -> bool:
+    """A draft the Mac checks by photo: a sample order, or a 口令 of named styles (``draft_context.photo_checked``)."""
+    return packet.get("tool") == SAMPLE_TOOL or (packet.get("tool") == NAMED_TOOL and draft_context.photo_checked(
+        (packet.get("platform") or {}).get("action")))
 
 
 def _cut(text, limit: int) -> str:
@@ -1442,9 +1450,15 @@ class WechatReview:
         if platform and task is not None and task.get("head") and isinstance(task.get("lines"), list):
             # 「做事」这一段 (PRM_TASKS on): a sample order it prepared, its compact notice (2026-11-28)
             return self._task_notice(packet, task, ids, addresses, log=log, again=again)
+        # (对接人的私聊, PRM_STAFF_CHAT: its reply goes to her side's 对接人's private chat, never hers)
+        staff = meta.get("staff_chat") if isinstance(meta.get("staff_chat"), dict) else None
         lines = [f"#{number} 草稿{which} · {name} · "
                  + (f"群里「{meta.get('group_name') or '老板拉的群'}」" if group
-                    else f"发给{dm.get('boss') or '老板'}（他的私聊，不是她的）" if dm is not None else "私聊")]
+                    else f"发给{dm.get('boss') or '老板'}（他的私聊，不是她的）" if dm is not None
+                    else "对接人的私聊" if staff is not None else "私聊")]
+        if staff is not None:
+            lines.append(f"（发到她那边的对接人「{self.shown(staff.get('name') or '对接人')}」的私聊，不是达人本人："
+                         "这份草稿一律等你看过再发）")
         if task is not None and task.get("head"):
             # 「做事」这一段, a draft of a bot from before 2026-11-28 (``meta.task.points``): its first line and points (who
             # asked, her platform account by its last characters, the hats, the receiver's province and city, the
@@ -1477,6 +1491,10 @@ class WechatReview:
         if meta.get("hold") == OUTDATED_EDIT_HELD:
             # (the admin's own words for an out-of-date draft went out while this one was being written: ``send_outdated``)
             lines.append(f"（{OUTDATED_EDIT_HELD}）")
+        from .plan import LOW_HELD as PLAN_LOW_HELD    # (src/prm/plan.py imports this module's helpers at run time)
+        if meta.get("hold") == PLAN_LOW_HELD and not meta.get("boss_ask"):
+            # (PRM_PLAN=on: the plan of her burst was not sure: why it waits whatever the gates say)
+            lines.append(f"（{PLAN_LOW_HELD}）")
         if meta.get("boss_ask") and meta.get("hold") not in (ALL_HOOK_HELD, OUTDATED_EDIT_HELD):
             # (PRM_BOSS_ASKS: a draft of the boss's @ of us in the group; why it waits, when a hold says so)
             lines.append(f"（{meta['hold']}）" if meta.get("hold") else "（老板转进群的聊天记录交代的事）"
@@ -1572,7 +1590,9 @@ class WechatReview:
             previewing = bool((packet.get("platform") or {}).get("previewing"))
             # (the held hats a sheet sent with it shows, numbered: an answer quoting it confirms them, 「对过图 1」)
             numbered = self._hats(packet, every) if photo and not previewing and not missing else []
-            told = "\n".join(self._hat_lines(numbered, ids, below=bool(pictures))) if numbered else ""
+            told = "\n".join(self._hat_lines(numbered, ids, below=bool(pictures),
+                                              what="这个口令" if packet.get("tool") == NAMED_TOOL else "这张寄样单")
+                             ) if numbered else ""
             if numbered and NOTICE_CHARS - len("\n".join(lines)) - len(told) - 2 < HATS_ROOM:
                 numbered, told = [], ""                    # (no room left to list them: the console's)
             if previewing:
@@ -1805,7 +1825,7 @@ class WechatReview:
         ``_pictures``, every one of them sendable; exactly one sheet of that kind), and its hold does not say there
         is no picture of its code.  [] when it numbers none: no hat held, more than HATS_MAX, or none left that an
         answer could confirm (then the last line is the console's, ``_photo_stop``)."""
-        if not self._draft_context or packet.get("tool") != SAMPLE_TOOL or packet.get("status") != PENDING:
+        if not self._draft_context or not _photo_tool(packet) or packet.get("status") != PENDING:
             return []
         hats = draft_context.held_hats(packet)
         if not hats or len(hats) > HATS_MAX:
@@ -1828,13 +1848,14 @@ class WechatReview:
         return out if any(h["ok"] and not h["confirmed"] for h in out) else []
 
     @staticmethod
-    def _hat_lines(hats: list, ids: list, *, below: bool) -> list:
+    def _hat_lines(hats: list, ids: list, *, below: bool, what: str = "这张寄样单") -> list:
         """The notification's last lines for the hats it numbers (``_hats``): how many are held, 「第 1 顶 <编码>（为什么
         扣着；哪张对图单第几行）」 each (one no sheet shows: the console's), and how to confirm them, quoting it.
-        ``below``: its pictures go right after it (else they went with an earlier notice)."""
+        ``below``: its pictures go right after it (else they went with an earlier notice); ``what``: what it makes (a
+        口令 of named styles: 「这个口令」, 2026-12-03)."""
         waiting = [h for h in hats if not h["confirmed"]]
         able = [i for i, h in enumerate(hats, 1) if h["ok"] and not h["confirmed"]]
-        lines = [f"有 {len(waiting)} 顶帽子扣着（没对上图），对上了才能建这张寄样单："]
+        lines = [f"有 {len(waiting)} 顶帽子扣着（没对上图），对上了才能建{what}："]
         # (more than one 「扣着的」 sheet, 2026-11-28; also when the held hats are all on the first one, 12-01)
         several = any(int(h.get("part") or 1) > 1 or h.get("several") for h in hats)
         for i, hat in enumerate(hats, 1):
@@ -1874,7 +1895,7 @@ class WechatReview:
         refuses these two whatever the notification said).  ``row``: the draft's notification row; when its latest
         notice numbered hats an answer can still confirm (``_hats_open``), it says so instead of sending the admin to
         the console."""
-        if packet.get("tool") != SAMPLE_TOOL or packet.get("status") != PENDING:
+        if not _photo_tool(packet) or packet.get("status") != PENDING:
             return ""
         if site_picked(packet):
             return ""                              # 选款网站的单 (sample_site.py): she picked our codes, no photo check
@@ -2043,9 +2064,9 @@ class WechatReview:
         head = [f"平台动作：{platforms.label(name)}（{platforms.VERDICTS.get(verdict, verdict)}）"]
         if data.get("previewing"):
             head.append("· 正在重新预览，结果出来以前不能执行")
-        facts = [f for f in preview.get("facts") or [] if isinstance(f, dict)]
-        facts += [f for step in preview.get("steps") or [] if isinstance(step, dict)
-                  for f in step.get("facts") or [] if isinstance(f, dict)]
+        top = [f for f in preview.get("facts") or [] if isinstance(f, dict)]
+        facts = top + [f for step in preview.get("steps") or [] if isinstance(step, dict)
+                       for f in step.get("facts") or [] if isinstance(f, dict)]
         shown: list = []
         if name == "jst.sample_order":
             goods = [_SALE.sub("", str(f.get("value") or "")).strip() for f in facts if f.get("label") == "商品"]
@@ -2063,10 +2084,25 @@ class WechatReview:
             shown += [(f.get("label"), f.get("value")) for f in facts
                       if f.get("label") not in ("商品", "快递", platforms.RECEIPT_LABEL)]
         else:
+            # One line a subject (2026-12-06: a 2-SKU 专属链接 came to 37 lines, past NOTICE_CHARS, and could only be
+            # run from the console): the preview's own summary (its top facts: the console's card) says 标题前缀,
+            # 渠道类型, 有效期, each SKU and the page's hints once; the action's parameter and a command's fact of
+            # the SAME label say it again in other words (the console keeps those behind 「看预览明细」).  A label
+            # the summary has is listed once, as the summary says it; every other line as before; a line said
+            # twice word for word is listed once.
             skip = (platforms.PARAM_LABELS["receiver"], platforms.PARAM_LABELS["note"])
-            shown += [(p["label"], p["value"]) for p in platforms.describe(action, preview.get("catalog"))
-                      if p["label"] not in skip]
-            shown += [(f.get("label"), f.get("value")) for f in facts]
+            said = {str(f.get("label") or "") for f in top}
+            lines_of = [(p["label"], p["value"]) for p in platforms.describe(action, preview.get("catalog"))
+                        if p["label"] not in skip and p["label"] not in said]
+            lines_of += [(f.get("label"), f.get("value")) for f in top]
+            lines_of += [(f.get("label"), f.get("value")) for f in facts[len(top):]
+                         if str(f.get("label") or "") not in said]
+            seen: set = set()
+            for label, value in lines_of:
+                key = (str(label), str(value))
+                if key not in seen:
+                    seen.add(key)
+                    shown.append((label, value))
         problems = [p for p in preview.get("problems") or [] if isinstance(p, str)]
         problems += [p for step in preview.get("steps") or [] if isinstance(step, dict)
                      for p in step.get("problems") or [] if isinstance(p, str) and p not in problems]
@@ -2415,10 +2451,11 @@ class WechatReview:
         """The sample orders told here that wait with hats their preview holds for photos: their numbers."""
         out = []
         for row in self._store.wechat_reviews_open():
-            if row.get("tool") != SAMPLE_TOOL:
+            if row.get("tool") not in (SAMPLE_TOOL, NAMED_TOOL):
                 continue
             packet = self._store.packet(row["packet_id"])
-            if packet is not None and draft_context.codes_of(packet.get("meta") or {}, draft_context.PHOTO_HELD):
+            if packet is not None and _photo_tool(packet) and draft_context.codes_of(packet.get("meta") or {},
+                                                                                   draft_context.PHOTO_HELD):
                 out.append(int(row["packet_id"]))
         return out
 
@@ -2659,7 +2696,7 @@ class WechatReview:
                 return self._mismatch(number, asked_for, "执行")
             return self._for_claude(self._execute_status(packet, row))
         photo = _photo_parts(text)
-        if photo is not None and packet.get("tool") == SAMPLE_TOOL:
+        if photo is not None and _photo_tool(packet):
             return self._on_photo(row, packet, photo, head, notice)     # (「对过图 1」: the held hats it numbered)
         if packet["status"] == SUPERSEDED:
             return self._outdated_answer(row, packet, text, head, asked)   # (「改 …」 still sends the admin's words)

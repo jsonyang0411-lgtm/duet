@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import logging
 import os
@@ -143,8 +144,46 @@ def packed_names(value: Any) -> list[str]:
     return names[:PACKED_NAMES_MAX]
 
 
+# 读聊天 (src/relay/peek.py, 2026-12-01 review of the assistant's chat reads): a picture looked up for a read is
+# claimed in a space of its own (``claims_apart``): the reads see the bot's claims and their own, the bot never sees
+# theirs (a read of the later pictures of a same-second burst used to take the earlier ones' files for the bot's own
+# later lookups).
+_APART: dict[tuple[str, str], str] = {}
+_SPACE = threading.local()
+
+
+@contextlib.contextmanager
+def claims_apart():
+    """Within it (this thread), ``locate_recent_image_file`` reads the bot's claims and writes its own apart."""
+    _SPACE.apart = getattr(_SPACE, "apart", 0) + 1
+    try:
+        yield
+    finally:
+        _SPACE.apart -= 1
+
+
+@contextlib.contextmanager
+def quietly():
+    """Within it (this thread), a lookup that finds nothing says so at DEBUG instead of INFO (「No picture found…」, a
+    file not decoded): the polls of 窗口里点开没下载的图 (PRM_OPEN_PICTURES) while the window waits for a picture's file,
+    once a second, would write a line each (one line a wait is the caller's, src/prm/open_pictures.py).  A picture
+    found is said as ever."""
+    _SPACE.quiet = getattr(_SPACE, "quiet", 0) + 1
+    try:
+        yield
+    finally:
+        _SPACE.quiet -= 1
+
+
+def _say(*args) -> None:
+    """``logger.info``, or ``logger.debug`` within ``quietly``."""
+    (logger.debug if getattr(_SPACE, "quiet", 0) else logger.info)(*args)
+
+
 def _claimed(chat_id: str, stem: str) -> str:
     with _CLAIMS_LOCK:
+        if getattr(_SPACE, "apart", 0):
+            return _CLAIMS.get((chat_id, stem), "") or _APART.get((chat_id, stem), "")
         return _CLAIMS.get((chat_id, stem), "")
 
 
@@ -154,19 +193,21 @@ def _claim(chat_id: str, stem: str, owner: str, sure: bool = False) -> None:
     if not owner or not stem:
         return
     with _CLAIMS_LOCK:
+        claims = _APART if getattr(_SPACE, "apart", 0) else _CLAIMS
         if sure:
-            _CLAIMS[(chat_id, stem)] = owner
+            claims[(chat_id, stem)] = owner
         else:
-            _CLAIMS.setdefault((chat_id, stem), owner)
-        if len(_CLAIMS) > CLAIMS_MAX:
-            for key in list(_CLAIMS)[:CLAIMS_MAX // 8]:
-                del _CLAIMS[key]
+            claims.setdefault((chat_id, stem), owner)
+        if len(claims) > CLAIMS_MAX:
+            for key in list(claims)[:CLAIMS_MAX // 8]:
+                del claims[key]
 
 
 def forget_claims() -> None:
     """Forget which picture is whose, and that names work (a test starts clean)."""
     with _CLAIMS_LOCK:
         _CLAIMS.clear()
+        _APART.clear()
         _NAMES_WORK[0] = False
 
 
@@ -233,6 +274,33 @@ def find_recent_image_path(config: Any, media_records: list[dict]) -> str:
             if located:
                 return located
 
+    return ""
+
+
+def find_named_image_path(config: Any, record: dict) -> str:
+    """The full picture a message names (``media_names``), found by that name only, never by its time (2026-12-05,
+    look again by name: a picture message whose plain file was not there yet when it was handled, its thumbnail only,
+    is looked for again later; before any name has named a file this run, ``find_recent_image_path`` would take the
+    picture nearest in time, another message's of the same burst).  In the bases ``find_recent_image_path`` looks in
+    (its ``media_path``, a fixed path the first look tried already, is not looked at); never a thumbnail.  "" when the
+    message names none, or no such file is here."""
+    if not _names_of(record):
+        return ""
+    max_bytes = int(getattr(config, "image_vision_max_bytes", DEFAULT_MAX_IMAGE_BYTES) or DEFAULT_MAX_IMAGE_BYTES)
+    wechat_data_dir = str(getattr(config, "wechat_data_dir", "") or "")
+    seen: set[str] = set()
+    for base in (str(record.get("media_base_dir", "") or "").strip(), wechat_data_dir):
+        if not base or base.lower() in seen:
+            continue
+        seen.add(base.lower())
+        located = locate_recent_image_file(
+            wechat_data_dir=base, timestamp=int(record.get("timestamp", 0) or 0),
+            lookback_sec=int(getattr(config, "image_vision_lookback_sec", 900) or 900), max_bytes=max_bytes,
+            cache_dir=CACHE_DIR, media_hint=str(record.get("media_hint", "") or ""),
+            chat_id=str(record.get("chat_id", "") or ""), allow_thumbnail=False, names=_names_of(record),
+            owner=str(record.get("message_id", "") or ""), by_name=True)
+        if located:
+            return located
     return ""
 
 
@@ -326,6 +394,7 @@ def locate_recent_image_file(
     allow_thumbnail: bool = True,
     names: Iterable[str] = (),
     owner: str = "",
+    by_name: bool = False,
 ) -> str:
     """Find a recent image-like file in WeChat's local media cache and make it readable.
 
@@ -344,7 +413,8 @@ def locate_recent_image_file(
       is wanted, no key for it) the answer is "", never a neighbour's picture.
     - ``names`` given and no file called so: once a name out of a message has named a file on this PC
       (this run), the picture is not on this PC (not downloaded yet) and the answer is "".  Before
-      that (a WeChat whose names are not the files') the next rule decides.
+      that (a WeChat whose names are not the files') the next rule decides; ``by_name`` (``find_named_image_path``,
+      a look again by name): "" all the same, never a picture by its time.
     - else the nearest in time, as before; a candidate that cannot be decoded (a sticker in WeChat's
       own wxgf format, a missing key) is skipped for the next one.  With ``owner`` (the message's id)
       the picture found is that message's from then on: asked again it gets the same one, another
@@ -399,7 +469,7 @@ def locate_recent_image_file(
     if any(stem in wanted for stem in groups):
         with _CLAIMS_LOCK:
             _NAMES_WORK[0] = True
-    absent = bool(wanted) and not own and _NAMES_WORK[0]
+    absent = bool(wanted) and not own and (_NAMES_WORK[0] or bool(by_name))
     if own:
         how = "named by the message"
         candidates = sorted(own, key=nearness)
@@ -432,7 +502,7 @@ def locate_recent_image_file(
         problems.insert(0, "only the picture the message names is tried")
     elif len(candidates) < len(groups):
         problems.append(f"{len(groups) - len(candidates)} picture(s) left alone: they are other messages'")
-    logger.info("No picture found in %s for %s (message time %d, window %d s): %d file(s) fit%s", where,
+    _say("No picture found in %s for %s (message time %d, window %d s): %d file(s) fit%s", where,
                 chat_id or "an unknown chat", target_ts, lookback_sec, len(pictures),
                 "; " + "; ".join(problems[:4]) if problems else "")
     return ""
@@ -495,7 +565,7 @@ def decode_wechat_dat_image(path: Path, cache_dir: Path) -> Path | None:
             if picture:
                 decoded, ext = picture, "jpg"
         if not ext:
-            logger.info("WeChat 4 picture %s (V%d) not decoded: %s", path.name, dat_version(raw), _dat_problem(decoded))
+            _say("WeChat 4 picture %s (V%d) not decoded: %s", path.name, dat_version(raw), _dat_problem(decoded))
             return None
     elif direct_ext:
         decoded = raw

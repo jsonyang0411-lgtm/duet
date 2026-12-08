@@ -190,6 +190,8 @@ class MessageBurstBuffer:
         merged["is_reply_to_bot"] = any(bool(message.get("is_reply_to_bot")) for message in messages)
         merged["_burst_count"] = len(messages)
         merged["_burst_message_ids"] = ids
+        # each bubble's own words, in the order of the ids (src/prm/recall_drop.py: one bubble taken back leaves the rest)
+        merged["_burst_contents"] = [str(message.get("content", "")).strip() for message in messages]
 
         quote_source = next(
             (

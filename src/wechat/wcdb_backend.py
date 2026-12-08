@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Optional
 
+from ..edge import profile_links
 from ..edge import text as edge_text
 from . import cards, chat_record
 from .base import AbstractWeChatBackend, MessageCallback
@@ -54,6 +55,18 @@ PEEK_LAST_MAX = 200
 PEEK_TEXT_CHARS = 10000
 PEEK_PICTURE_MAX_BYTES = 20 * 1024 * 1024
 PEEK_PICTURES_KEEP = 500        # verified (message, picture of its 聊天记录) -> file answers remembered (record_picture)
+GROUP_OTHERS_MAX = 200           # 给群起名: more groups with no name than this: not named (each one is compared)
+# 给群起名: a group this far down WeChat's session list (its place among the chats by their last activity, about) is not
+# tried: the window chore scrolls the list a few screens at most (chat_chores SCROLL_STEPS_MAX; real PC 2026-12-04: the
+# group asked for was not on the first screen); the new groups the feature names are at its top
+NAME_PLACE_MAX = 60
+WRITTEN_SCAN = 60000             # 窗口里点开图's diagnosis: files of WeChat's account folders looked at, at most
+
+
+def _files_said(files: list) -> str:
+    """A picture message's files for the log (``_picture_files``): kind, size, when written; or 「none」."""
+    return ", ".join(f"{kind} {size} B at {time.strftime('%m-%d %H:%M:%S', time.localtime(at))}"
+                     for kind, size, at in files) or "none"
 # an appmsg's kind (special.type) -> a peeked line's kind; a file (6) and a 聊天记录 (19) are told apart before this
 PEEK_APPMSG_KINDS = {"4": "link", "5": "link"}
 MAX_CONSECUTIVE_ERRORS = 5   # trigger reinit after this many consecutive failures
@@ -861,6 +874,7 @@ class WcdbBackend(AbstractWeChatBackend):
 
         self._start_workers()
         self._running = True
+        self._poll_ident = threading.get_ident()      # (on_poll_thread: no window chore runs here)
         consecutive_errors = 0
 
         # Import once to avoid per-iteration overhead
@@ -2187,7 +2201,9 @@ class WcdbBackend(AbstractWeChatBackend):
         the relay's 读聊天, no wxid leaves this PC that way): each line also has ``sender`` (its sender's wxid, "" for
         WeChat's own lines) and a reply ``quote_kind`` / ``quote_text`` / ``quote_sender`` (src/edge/text.py
         ``quote_parts``, ``quote_sender``), a forwarded 聊天记录 ``parsed`` (chat_record ``parse``'s shape, as the poll loop
-        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py).  ``mentions`` (PRM only,
+        hands it on: PRM_BOSS_PREMISE reads the boss's private chat so, src/prm/premise.py), a creator's profile link its
+        ``profile`` (src/edge/text.py ``profile_of``; a 小红书 short link's ``ref``: 达人的平台号自己找 reads a boss's link
+        back so, 2026-12-04).  ``mentions`` (PRM only,
         老板在群里 @ 我们没人管时提醒管理员, src/prm/boss_at_tell.py: the boss groups the route does not read): each line of a
         group also has ``at_me``, the poller's own test of an @ of this account (``_at_me``: the message source, else
         「@」 + this account's nickname or BOT_DISPLAY_NAME as a whole name); nothing else changes."""
@@ -2516,6 +2532,13 @@ class WcdbBackend(AbstractWeChatBackend):
                 # (PRM_BOSS_PREMISE: the record as the poll loop hands it on, chat_record ``parse``: the ids WeChat wrote
                 # of each person besides the names, src/prm/premise.py)
                 line["parsed"] = special.get("record")
+            profile = edge_text.profile_of(standardized) if kind in ("link", "other") else None
+            if profile is not None:
+                # (PRM_ACCOUNT_FIND, 2026-12-04: a creator's profile link read back, as the poll loop hands one on: its
+                # platform, title and 小红书 user id; a 小红书 short link by a key of this process only, its address kept
+                # in memory, src/edge/profile_links.py ``remember_short``)
+                ref = profile_links.remember_short(edge_text._url(standardized)) if profile.get("short") else ""
+                line["profile"] = {**profile, **({"ref": ref} if ref else {})}
             if "quote" in line:
                 quoted_kind, quoted_words = edge_text.quote_parts(standardized)
                 line.update(quote_kind=quoted_kind, quote_text=quoted_words[:PEEK_TEXT_CHARS],
@@ -2806,6 +2829,256 @@ class WcdbBackend(AbstractWeChatBackend):
             return ""
         name = str(self._chat_names.get(chat) or "")
         return "" if name == chat else name
+
+    # ── 窗口里点开没下载的图 / 给没名字的群起名 (src/wechat/chat_chores.py, 2026-12-03) ─────────────────────────
+    # PRM_OPEN_PICTURES (src/prm/open_pictures.py) and PRM_GROUP_AUTO_NAME (src/prm/group_auto_name.py): what the window
+    # chores need from the database (the chat's name, the record's title, the message's thumbnail, a group's members),
+    # then the chore itself, which takes the window lock (``ChatChores._ui_session``).  Without chores (the Mac, a bot
+    # where neither switch is on): every one of these says ``no_chores`` and touches nothing.  Logs ids' first
+    # characters only.
+
+    def set_window_chores(self, chores) -> None:
+        """The window chores (``ChatChores``) these methods hand their work to; None: none."""
+        self._window_chores = chores
+
+    def on_poll_thread(self) -> bool:
+        """Is this the poll loop's thread (``start``)?  A watched group's lines and a new friend's catch-up are handed on
+        there; a window chore never runs on it (review 2026-12-03 #6: the polling would stop for its seconds):
+        PRM_OPEN_PICTURES puts an opening asked there off (src/prm/open_pictures.py ``blocked``)."""
+        return getattr(self, "_poll_ident", None) == threading.get_ident()
+
+    def _chore_target(self, chat: str) -> tuple:
+        """``(name, None)`` to open this chat by in WeChat's search, or ``("", result)`` why not (``_window_target``'s
+        refusals: no name, a namesake).  A chat not read by this run goes by the name WeChat's database gives it."""
+        fallback = ""
+        if not self._chat_names.get(chat):
+            fallback = str((self._display_names([chat]) or {}).get(chat) or "")
+        name, refused = self._window_target(chat, fallback)
+        if refused is not None:                    # (its words may hold the chat's name: never handed on)
+            return "", {"ok": False, "reason": "no_name",
+                        "message": "这个聊天在微信里没有能搜到的名字（没有名字，或者和别的聊天重名），没有打开"}
+        return name, None
+
+    def _chore_others(self, chat: str) -> dict:
+        """``{"is_group", "others"}`` for a window chore in this chat (chat_chores ``title_match``, real PC 2026-12-04): is
+        it a group, and every other chat this account knows by a name (read by this run, the session list, the console's
+        list of private chats), as ``(name, is_group)``: a title read with an OCR slip is taken only when none of them
+        reads as well (as the send path's SEND_VERIFY_CHAT compares, ``_open_chat_check``)."""
+        known = [(str(t), str(n or "")) for names in (self._chat_names, getattr(self, "_session_names", None) or {},
+                                                        self._listed_private_names())
+                 for t, n in list(names.items()) if str(t) != chat]
+        others = list(dict.fromkeys(
+            (n, bool(t.endswith("@chatroom") or self._chat_is_group.get(t))) for t, n in known if n and n != t))
+        return {"is_group": bool(chat.endswith("@chatroom") or self._chat_is_group.get(chat)), "others": others}
+
+    def _session_place(self, chat: str) -> Optional[int]:
+        """Where this chat is in WeChat's session list, about (1: the one active last; ``recent_chats``: groups and
+        people only, pinned chats not known); None when it cannot be told."""
+        chats = self.recent_chats(limit=0)
+        if not chats:
+            return None
+        for n, row in enumerate(chats, 1):
+            if row.get("chat") == chat:
+                return n
+        return None
+
+    def _newest_record_titled(self, chat: str, title: str) -> str:
+        """The message id of the newest forwarded 聊天记录 of this chat titled ``title`` (among its latest PEEK_SCAN_MAX
+        rows), "" when none is read."""
+        key = _name_key(title)
+        name = self._peek_name(chat)
+        is_group = chat.endswith("@chatroom")
+        hits: list = []
+
+        def take(row) -> bool:
+            if hits:
+                return False
+            standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
+                                             watched=True if is_group else None, quiet=True)
+            record = edge_text.record_of(standardized) if standardized is not None else None
+            if record is not None and _name_key(str(record.get("title") or "")) == key:
+                hits.append(str(standardized.get("message_id") or ""))
+                return True
+            return False
+
+        self._peek_rows(chat, take, 0)
+        return hits[0] if hits else ""
+
+    def open_record_pictures(self, chat: str, message_id: str, present, *, wait: Optional[float] = None) -> dict:
+        """PRM_OPEN_PICTURES: the forwarded 聊天记录 ``message_id`` of this chat opened in the WeChat window so WeChat
+        downloads its pictures (``ChatChores.open_record``: until ``present()`` says the wanted file is there), only
+        when it is the chat's newest record of its title (else nothing is clicked).  The chores' answer, or why not
+        (``no_chores`` / ``not_found`` / ``no_name``).  Never raises."""
+        chores = getattr(self, "_window_chores", None)
+        chat, wanted = str(chat or "").strip(), str(message_id or "").strip()
+        if chores is None:
+            return {"ok": False, "reason": "no_chores", "message": ""}
+        try:
+            found = self._peek_message(chat, wanted) if wanted else None
+            record = edge_text.record_of(found[0]) if found is not None else None
+            if record is None or not str(record.get("title") or "").strip():
+                return {"ok": False, "reason": "not_found", "message": "没找到这份聊天记录"}
+            title = " ".join(str(record.get("title") or "").split())
+            newest = self._newest_record_titled(chat, title) == wanted
+            name, why = self._chore_target(chat)
+            if why is not None:
+                return why
+        except Exception:
+            logger.warning("窗口里点开图: the record of %s… could not be looked up", chat[:8], exc_info=True)
+            return {"ok": False, "reason": "error", "message": ""}
+        return chores.open_record(name, title, present, newest=newest, **self._chore_others(chat),
+                                  **({"wait": wait} if wait is not None else {}))
+
+    def open_chat_picture(self, chat: str, message_id: str, present, *, wait: Optional[float] = None) -> dict:
+        """PRM_OPEN_PICTURES: the picture message ``message_id`` of this chat opened in the WeChat window so WeChat
+        downloads it (``ChatChores.open_picture``: found on the screen by its own thumbnail, ``chat_image``, until
+        ``present()`` says so).  The chores' answer, or why not.  Never raises."""
+        chores = getattr(self, "_window_chores", None)
+        chat, wanted = str(chat or "").strip(), str(message_id or "").strip()
+        if chores is None:
+            return {"ok": False, "reason": "no_chores", "message": ""}
+        try:
+            found = self._peek_message(chat, wanted) if wanted else None
+            if found is None or int(found[0].get("msg_type") or 0) != 3:
+                return {"ok": False, "reason": "not_found", "message": "没找到这条图片消息"}
+            name, why = self._chore_target(chat)
+            if why is not None:
+                return why
+        except Exception:
+            logger.warning("窗口里点开图: the picture of %s… could not be looked up", chat[:8], exc_info=True)
+            return {"ok": False, "reason": "error", "message": ""}
+        before, started = self._picture_files(chat, wanted, found[0]), time.time()
+        out = chores.open_picture(name, present, lambda: self.chat_image(chat, wanted), **self._chore_others(chat),
+                                  **({"wait": wait} if wait is not None else {}))
+        if isinstance(out, dict) and out.get("reason") in ("not_downloaded", "no_viewer"):
+            try:                                   # (real PC 2026-12-04: did it come late, come elsewhere, or not?)
+                after = self._picture_files(chat, wanted, found[0])
+                lines = [f"diagnosis: the message's own files before: {_files_said(before)}; after: "
+                         f"{_files_said(after)}",
+                         f"diagnosis: files written under WeChat's account folder since the window was touched: "
+                         f"{self._written_since(chat, started)}"]
+                out = {**out, "steps": [*(out.get("steps") or []), *lines]}
+                logger.info("窗口里点开图: the picture of %s… did not come: %s", chat[:8], " | ".join(lines))
+            except Exception:
+                logger.warning("窗口里点开图: the picture's files could not be looked at", exc_info=True)
+        return out
+
+    def picture_present(self, chat: str, message_id: str) -> bool:
+        """Is the picture message ``message_id``'s own full picture (not its thumbnail) on this PC now (as the relay
+        looks for it: attachments ``resolve``)?  For tools/friend_admin.py --open-try (real PC 2026-12-04: the try
+        asked nothing and always said 「not downloaded」).  Quiet; never raises."""
+        from ..relay.attachments import picture_lookup
+        from .media import find_recent_image_path, quietly
+
+        try:
+            found = self._peek_message(str(chat or ""), str(message_id or ""))
+            if found is None or int(found[0].get("msg_type") or 0) != 3:
+                return False
+            with quietly():
+                return bool(find_recent_image_path(picture_lookup(self._config), [found[0]]))
+        except Exception:
+            return False
+
+    def _picture_files(self, chat: str, wanted: str, message: dict) -> list:
+        """The files of this picture message in the chat's attach folders (named by the message: ``media_names`` /
+        ``media_hint``), as ``(kind, size, mtime)``: kind 「_h」 (HD), 「plain」, 「_t」 (thumbnail).  Nothing of a
+        name or a path."""
+        from .media import _stem_and_rank, _walk_pictures
+
+        names = [str(n).lower() for n in message.get("media_names") or [] if n]
+        hint = re.sub(r"[^0-9a-zA-Z]", "", str(message.get("media_hint") or "")).lower()
+        if not names and not hint:
+            return []
+        out = []
+        for folder in self._peek_attach_folders(chat):
+            for picture in _walk_pictures(folder, target_ts=int(message.get("timestamp") or time.time()),
+                                          lookback_sec=0, hint=hint, budget=[20000], names=names):
+                _, rank = _stem_and_rank(picture.path.name)
+                try:
+                    size = picture.path.stat().st_size
+                except OSError:
+                    size = -1
+                out.append((("_h", "plain", "_t")[rank], size, picture.mtime))
+        return sorted(out)
+
+    def _written_since(self, chat: str, since: float) -> str:
+        """How many files below WeChat's account folders were written since ``since`` (a second before it), by where
+        (this chat's attach folder, another chat's, elsewhere) and by kind (「_h」 / 「_t」 / 「plain」 .dat, other
+        suffix): counts only.  At most WRITTEN_SCAN files are looked at."""
+        digest = hashlib.md5(chat.encode("utf-8")).hexdigest()
+        counts: dict = {}
+        looked = 0
+        for root in {str(r.parent.parent): r.parent.parent for r in self._peek_attach_roots()}.values():
+            for dirpath, dirnames, filenames in os.walk(root):
+                for filename in filenames:
+                    looked += 1
+                    if looked > WRITTEN_SCAN:
+                        break
+                    path = os.path.join(dirpath, filename)
+                    try:
+                        if os.path.getmtime(path) < since - 1:
+                            continue
+                    except OSError:
+                        continue
+                    low = path.lower().replace("\\", "/")
+                    where = ("this chat's attach" if f"/attach/{digest}/" in low else
+                             "another chat's attach" if "/msg/attach/" in low else
+                             "the cache" if "/cache/" in low else "elsewhere")
+                    stem, ext = os.path.splitext(filename.lower())
+                    kind = (("_h" if stem.endswith("_h") else "_t" if stem.endswith("_t") else "plain") + " .dat"
+                            if ext == ".dat" else ext or "(no suffix)")
+                    counts[(where, kind)] = counts.get((where, kind), 0) + 1
+                if looked > WRITTEN_SCAN:
+                    break
+        said = ", ".join(f"{n} {kind} in {where}" for (where, kind), n in sorted(counts.items())) or "none"
+        return said + (f" (only the first {WRITTEN_SCAN} files looked at)" if looked > WRITTEN_SCAN else "")
+
+
+    def name_group(self, chat: str, name: str, *, dry_run: bool = False) -> dict:
+        """PRM_GROUP_AUTO_NAME: a group nobody named (WeChat's database gives it no name, read now) named ``name`` in
+        the WeChat window (``ChatChores.name_group``: opened from the session list by the name WeChat makes of its
+        members, checked by its title's member count and by its info panel).  Refused, nothing touched: a group with a
+        name (``has_name``), a name another chat has (``namesake``), the members not readable (``unreadable``), a group
+        further down the session list than NAME_PLACE_MAX (``too_far``: the chore scrolls a few screens at most).
+        ``others``: the members of the other groups with no name (GROUP_OTHERS_MAX of the newest).  Never raises."""
+        chores = getattr(self, "_window_chores", None)
+        chat, name = str(chat or "").strip(), " ".join(str(name or "").split())
+        if chores is None:
+            return {"ok": False, "reason": "no_chores", "message": ""}
+        if not chat.endswith("@chatroom") or not name:
+            return {"ok": False, "reason": "invalid", "message": ""}
+        try:
+            named = self._display_names([chat])
+            if named is None:
+                return {"ok": False, "reason": "unreadable", "message": "微信数据库现在读不了"}
+            if named.get(chat):
+                return {"ok": False, "reason": "has_name", "message": "这个群已经有群名了"}
+            if self._namesake(chat, name):
+                return {"ok": False, "reason": "namesake", "message": "已经有别的聊天叫这个名字"}
+            place = self._session_place(chat)
+            if place is not None and place > NAME_PLACE_MAX:
+                return {"ok": False, "reason": "too_far",
+                        "message": f"这个群在聊天列表里太靠下了（第 {place} 个左右），往下翻也找不到，没有动窗口"}
+            members = self.group_members(chat)
+            if not members:
+                return {"ok": False, "reason": "unreadable", "message": "群成员读不了"}
+            mine = {_name_key(str(m.get("name") or "")) for m in members if m.get("name")}
+            unnamed = [g for g in self.recent_groups(limit=0, skip={chat}, sizes=False) or [] if not g.get("name")]
+            if len(unnamed) > GROUP_OTHERS_MAX:
+                return {"ok": False, "reason": "too_many", "message": "没名字的群太多，分不清，不起名"}
+            others = []
+            for group in unnamed:                       # (every one: review 2026-12-03 #10)
+                people = self.group_members(group["chat"])
+                if people is None:
+                    return {"ok": False, "reason": "unreadable", "message": "别的没名字的群的成员读不了"}
+                names = [str(m.get("name") or "") for m in people if m.get("name")]
+                if len({_name_key(n) for n in names} & mine) >= 2:     # (fewer in common: no row can fit both)
+                    others.append(names)
+        except Exception:
+            logger.warning("给群起名: the group %s… could not be looked up", chat[:8], exc_info=True)
+            return {"ok": False, "reason": "error", "message": ""}
+        names = [str(m.get("name") or "") for m in members if m.get("name")]
+        return chores.name_group(names, len(members), name, others=others, dry_run=dry_run)
 
     def _rearm_watched(self) -> None:
         """Every watched group's catch-up runs again at its next poll (the database was re-opened: what came in

@@ -82,6 +82,8 @@ class AdminCommandHandler:
                                  PRM_FRIEND_ADD_WECHAT 开着时）：登记并关联 / 不是她（自动关联的：撤销）
       是这个号 N / 不是这个号 N …  → 达人的平台号自己找（src/prm/account_find.py，PRM_ACCOUNT_FIND 开着时）：
                                  聚水潭里找到的号是她的（记到合作单上）/ 不是她的（不再问）
+      资料卡 <达人> / 号 <达人> N|不对 / 号 <达人> 抖音号|小红书号|UID <号码> → 达人资料卡（src/prm/account_card.py，
+                                 PRM_ACCOUNT_CARD 开着时）：看她记下的平台号 / 两个说法选一个、都不对 / 你来定
       帮助 / help / 命令        → show help text
 
     Usage:
@@ -105,6 +107,7 @@ class AdminCommandHandler:
         self._deal_commands = None
         self._friend_add_answers = None
         self._account_find_answers = None
+        self._account_card_answers = None
         self._task_answers = None
         self._followup_answers = None
 
@@ -134,6 +137,11 @@ class AdminCommandHandler:
     def set_account_find_answers(self, answers) -> None:
         """达人的平台号自己找 (src/prm/account_find.py ``AccountFind``, PRM_ACCOUNT_FIND on) for 是这个号 N / 不是这个号 N."""
         self._account_find_answers = answers
+
+    def set_account_card_answers(self, answers) -> None:
+        """达人资料卡 · 平台号 (src/prm/account_card.py ``AccountCard``, PRM_ACCOUNT_CARD on) for 资料卡 <达人> / 号 <达人> N /
+        号 <达人> 不对 / 号 <达人> 抖音号|小红书号|UID <号码>."""
+        self._account_card_answers = answers
 
     def set_task_answers(self, answers) -> None:
         """「做事」这一段 (src/prm/tasks.py ``Tasks``, PRM_TASKS shadow / on) for 任务 T 1 / 任务 T 小红书 号码 / 任务 T 不办 …"""
@@ -166,7 +174,8 @@ class AdminCommandHandler:
         content = content.strip()
         if content in HELP_COMMANDS:
             return help_text("".join(handler.help_line for handler in (self._deal_commands, self._friend_add_answers,
-                                                                       self._account_find_answers, self._task_answers,
+                                                                       self._account_find_answers,
+                                                                       self._account_card_answers, self._task_answers,
                                                                        self._followup_answers)
                                      if handler is not None))
         command = self._command(content, msg)
@@ -217,6 +226,10 @@ class AdminCommandHandler:
                 return command
         if self._account_find_answers is not None:  # 是这个号 N / 不是这个号 N (达人的平台号自己找; typed text only)
             command = self._account_find_answers.admin_command(content, msg)
+            if command is not None:
+                return command
+        if self._account_card_answers is not None:  # 资料卡 / 号 <达人> … (达人资料卡; typed text only)
+            command = self._account_card_answers.admin_command(content, msg)
             if command is not None:
                 return command
         if self._task_answers is not None:         # 任务 T … (「做事」这一段; typed text, or quoting its notice)

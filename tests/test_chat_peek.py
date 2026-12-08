@@ -248,6 +248,32 @@ def test_a_group_reads_its_members_by_name_ours_as_me_and_every_line(tmp_path, d
     assert "16888500000005059" not in json.dumps(lines, ensure_ascii=False)
 
 
+def test_a_profile_link_read_for_prm_says_its_profile_and_a_short_one_only_by_a_key(tmp_path, db, clock):
+    """PRM_ACCOUNT_FIND (2026-12-04): with ``senders`` a creator's profile link has its ``profile`` (platform, title, the
+    小红书 user id; a short link by a key of this process only, its address in memory); without ``senders`` (读聊天 for the
+    Mac) a line is as before.  Any other link has none."""
+    from src.edge import profile_links
+
+    user = "65b1c2d3e4f5061728394a5b"
+    db.group(GROUP, GROUP_NAME, [BOSS, HER, ME_SENDER], clock.now - 3600)
+    db.say(GROUP, BOSS, f"{BOSS}:\n" + link_xml("@mumu.qq的个人主页",
+                                                f"https://www.xiaohongshu.com/user/profile/{user}?xhsshare=x"),
+           clock.now - 30, local_type=49)
+    db.say(GROUP, BOSS, f"{BOSS}:\n" + link_xml("@mumu.qq的个人主页", "http://xhslink.com/m/Short77"), clock.now - 20,
+           local_type=49)
+    db.say(GROUP, BOSS, f"{BOSS}:\n" + link_xml("新品测评", "https://example.com/a"), clock.now - 10, local_type=49)
+    backend = backend_of(db, tmp_path)
+    full, short, other = backend.chat_lines(GROUP, senders=True)["lines"][-3:]
+    assert full["profile"] == {"platform": "xhs", "title": "@mumu.qq的个人主页", "short": False, "id": user}
+    assert short["profile"]["short"] is True and "id" not in short["profile"]
+    assert profile_links.short_url(short["profile"]["ref"]) == "http://xhslink.com/m/Short77"
+    assert "xhslink" not in json.dumps(short, ensure_ascii=False) and "profile" not in other
+    assert full["text"] == "[链接：小红书主页「@mumu.qq的个人主页」]" and full["kind"] == "link"
+    plain = backend.chat_lines(GROUP)["lines"][-3:]
+    assert all("profile" not in line for line in plain)
+    assert [line["text"] for line in plain] == [full["text"], short["text"], other["text"]]
+
+
 def test_last_before_and_more(tmp_path, db, clock):
     t = clock.now
     for n in range(5):

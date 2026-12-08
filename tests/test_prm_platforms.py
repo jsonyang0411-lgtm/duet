@@ -23,6 +23,7 @@ from platform_fakes import (
     dy_read_preview,
     jst_blocked, jst_done, jst_preview, jst_sample_row, jst_samples, rule, tb_done, tb_row, xhs_buyers,
     xhs_channel_done, xhs_channel_preview, xhs_plan,
+    WX_IMG, WX_ITEM, WX_ITEM2, WX_ITEM3, WX_OTHER_SHOP, WX_SHOP, WX_SKU, WX_SKU2, WX_SKU3, wx_catalog, wx_row, wx_sku,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1328,6 +1329,12 @@ XHS_IMG = "http://qimg.xiaohongshu.com/material_space/test-main"
     ("dy", "https://evil.example/p3-aio.ecombdimg.com/x.jpg", ""),
     ("xhs", DY_IMG, ""),                                            # 别家的 CDN 不认
     ("tb", DY_IMG, ""),                                             # 淘宝没有图片来源
+    ("wx", WX_IMG, WX_IMG),                                         # 微信小店：真实见过的那一个主机
+    ("wx", "http://wst.wxapp.tc.qq.com/161/x", "https://wst.wxapp.tc.qq.com/161/x"),
+    ("wx", "https://wst.wxapp.tc.qq.com.evil.example/x.jpg", ""),
+    ("wx", "https://evil.example/wst.wxapp.tc.qq.com/x.jpg", ""),
+    ("wx", "https://store.mp.video.tencent-cloud.com/x.jpg", ""),   # 页面代码认、真实没见过的：不放
+    ("wx", DY_IMG, ""), ("dy", WX_IMG, ""),
     ("dy", "ftp://p3-aio.ecombdimg.com/x.jpg", ""),
     ("dy", "https://p3-aio.ecombdimg.com/x\n.jpg", ""),
     ("dy", None, ""), ("dy", 42, ""),
@@ -1476,6 +1483,141 @@ def test_a_platform_that_fails_keeps_its_previous_list(node, cfg):
     assert dy["ok"] is False and dy["stale"] is True and dy["items"][0]["id"] == DY_ITEM and "77" in dy["error"]
     assert cat["platforms"]["xhs"]["items"][0]["id"] == XHS_ITEM          # not asked for: kept as it was
     assert "这次没读成" in platforms.catalog_markdown(cat)
+
+
+# ── 微信小店 (weixinshop `wx item-catalog --on-sale`, 2026-12-07) ────────────
+
+@pytest.fixture
+def wcfg(node):
+    """This Mac with the 微信小店 CLI and the shop it must be logged in as."""
+    return platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP))
+
+
+def _wx_previous() -> dict:
+    """A catalogue whose 微信小店 part an earlier sync wrote."""
+    return {**catalog(), "platforms": {**catalog()["platforms"], "wx": {
+        "ok": True, "notes": [], "items": [{"id": WX_ITEM, "title": "上次的贝雷帽", "price": "239.00",
+                                            "skus": [{"id": WX_SKU, "name": "酒红 / 均码", "price": "239.00",
+                                                      "code": "A7260708015A-F"}]}]}}}
+
+
+def test_the_wx_catalogue_holds_items_skus_codes_and_pictures(node, wcfg, tmp_path):
+    """One read-only run (``--on-sale``, the shop checked): each row an item (price in 元, the picture only from the
+    CDN seen), each SKU its spec as the name and its 商家编码 as the code (聚水潭's: only one that looks like it)."""
+    node.rules([rule(["item-catalog", "--on-sale"], wx_catalog(
+        wx_row(WX_ITEM, "测试贝雷帽 秋冬", 239, [wx_sku(WX_SKU, "A7260708015A-F", "酒红 / 均码", 239),
+                                              wx_sku(WX_SKU2, "A7260708015A-K", "黑色 / 均码", 99.9),
+                                              wx_sku(WX_SKU3, "", "白色 / 均码", 239)]),
+        wx_row(WX_ITEM2, "没图的渔夫帽", 19.99, [wx_sku("3000000000000009", "x", "单色", 19.99)],
+               image="https://evil.example/x.jpg")))])
+    cat = platforms.sync_catalog(wcfg, ["wx"])
+    wx = cat["platforms"]["wx"]
+    assert wx["ok"] is True and wx["complete"] is True and wx["notes"] == [] and wx["stale"] is False
+    assert wx["items"] == [
+        {"id": WX_ITEM, "title": "测试贝雷帽 秋冬", "price": "239.00", "image": WX_IMG, "skus": [
+            {"id": WX_SKU, "name": "酒红 / 均码", "price": "239.00", "code": "A7260708015A-F"},
+            {"id": WX_SKU2, "name": "黑色 / 均码", "price": "99.90", "code": "A7260708015A-K"},
+            {"id": WX_SKU3, "name": "白色 / 均码", "price": "239.00"}]},             # (no code written: none)
+        {"id": WX_ITEM2, "title": "没图的渔夫帽", "price": "19.99", "skus": [
+            {"id": "3000000000000009", "name": "单色", "price": "19.99"}]}]          # ("x" is no 聚水潭 code)
+    [call] = node.calls()
+    assert call["argv"] == ["bin/wx.mjs", "item-catalog", "--on-sale", f"--expect-shop={WX_SHOP}"]
+    assert Path(call["cwd"]).resolve() == node.wx.resolve()
+    ws = tmp_path / "ws"
+    (ws / "kb").mkdir(parents=True)
+    counts = platforms.fetch_images(ws, cat, fetch=lambda url, platform: JPEG)
+    assert counts["fetched"] == 1 and (ws / "assets/products" / f"wx-{WX_ITEM}.jpg").read_bytes() == JPEG
+    platforms.write_catalog(ws, cat)
+    md = (ws / "kb/products.md").read_text(encoding="utf-8")
+    assert "## 微信小店（wx）— 2 个商品" in md
+    assert (f"| {WX_ITEM} | 测试贝雷帽 秋冬 | 239.00 | {WX_SKU}：酒红 / 均码 239.00 编码 A7260708015A-F；"
+            f"{WX_SKU2}：黑色 / 均码 99.90 编码 A7260708015A-K；{WX_SKU3}：白色 / 均码 239.00 |"
+            f" assets/products/wx-{WX_ITEM}.jpg | — |") in md                      # (no link: only 抖店's are known)
+    assert platforms.load_catalog(ws)["platforms"]["wx"]["items"][1]["id"] == WX_ITEM2
+
+
+def test_what_the_wx_cli_did_not_read_is_said_and_the_catalogue_is_not_complete(node, wcfg):
+    """``complete`` false (its ``stop`` said), a product whose SKUs were not read (``skus`` null: it stays, without
+    SKUs), a row or a SKU whose id is no 微信小店 id (left out): each a note, and the part is not complete."""
+    node.rules([rule(["item-catalog"], wx_catalog(
+        wx_row(WX_ITEM, "测试贝雷帽", 239, [wx_sku(WX_SKU, "A7260708015A-F", "酒红 / 均码", 239),
+                                         wx_sku("0123", "A7260708015A-K", "黑色 / 均码", 239)]),
+        wx_row(WX_ITEM2, "SKU 没读到的", 199, None, unread="读详情被平台拒绝：商品不存在"),
+        wx_row("../x", "不像 ID 的", 1, []),
+        complete=False, stop="商品列表没读全（平台说 600 个，读到 550 个）；1 款的 SKU 没读到（看这几行的 skusUnread）"))])
+    wx = platforms.sync_catalog(wcfg, ["wx"])["platforms"]["wx"]
+    assert wx["ok"] is True and wx["complete"] is False
+    assert [i["id"] for i in wx["items"]] == [WX_ITEM, WX_ITEM2] and wx["items"][1]["skus"] == []
+    assert [s["id"] for s in wx["items"][0]["skus"]] == [WX_SKU]
+    assert wx["notes"] == [
+        "微信小店商品目录没读全（商品列表没读全（平台说 600 个，读到 550 个）；1 款的 SKU 没读到（看这几行的 skusUnread）），"
+        "目录里可能少了商品或 SKU",
+        f"1 款的 SKU 没读到（比如商品 {WX_ITEM2}：读详情被平台拒绝：商品不存在）：这几款在目录里没有 SKU",
+        "1 行的商品 ID 不像微信小店的（要是数字），没收进目录",
+        "1 个 SKU 的 ID 不像微信小店的（要是数字），没收进目录"]
+    md = platforms.catalog_markdown({"synced_at": 0, "platforms": {"wx": wx}})
+    assert "- 微信小店商品目录没读全（" in md and f"| {WX_ITEM2} | SKU 没读到的 | 199.00 |  |" in md
+    # the CLI's own complete is not enough: a SKU left out here makes it not complete either
+    node.rules([rule(["item-catalog"], wx_catalog(wx_row(WX_ITEM, "测试贝雷帽", 239, [wx_sku("0", "A7", "x", 1)])))])
+    assert platforms.sync_catalog(wcfg, ["wx"])["platforms"]["wx"]["complete"] is False
+
+
+@pytest.mark.parametrize("code, stderr, said", [
+    (77, "[NOT_LOGGED_IN] 调试浏览器里没有开着的小店后台标签页\n", "登录失效"),
+    (76, "[RISK_CONTROL] 平台要验证：立刻停下，到浏览器里处理\n", "验证码或限流"),
+    (79, f"[WRONG_ACCOUNT] 现在登录的是店铺 {WX_OTHER_SHOP}，不是指定的 {WX_SHOP}：换成对的登录再跑\n", "不是指定的账号"),
+])
+def test_a_wx_read_that_stops_keeps_the_last_catalogue_marked_stale(node, wcfg, code, stderr, said):
+    """Login lapsed (77), a risk wall (76), another shop (79): the CLI is run once (never again), the last 微信小店
+    list stays, marked stale, with why; the other platforms' parts are untouched; no AppID into the catalogue."""
+    node.rules([rule(["item-catalog"], stderr=stderr, exit=code)])
+    lines = []
+    cat = platforms.sync_catalog(wcfg, ["wx"], previous=_wx_previous(), progress=lines.append)
+    wx = cat["platforms"]["wx"]
+    assert wx["ok"] is False and wx["stale"] is True and wx["complete"] is False
+    assert wx["items"][0]["id"] == WX_ITEM and f"退出码 {code}" in wx["error"] and said in wx["error"]
+    assert cat["platforms"]["dy"] == catalog()["platforms"]["dy"] and len(node.calls()) == 1
+    md = platforms.catalog_markdown(cat)
+    assert "## 微信小店（wx）— 1 个商品" in md and "（下面是上一次同步的）" in md
+    shown = json.dumps(cat, ensure_ascii=False) + md + "\n".join(lines)
+    assert WX_SHOP not in shown and WX_OTHER_SHOP not in shown
+    assert "--expect-shop=（这台电脑配的店铺）" in lines[0]
+    if code == 79:
+        assert "现在登录的是店铺 （店铺 AppID），不是指定的 （店铺 AppID）" in wx["error"]
+
+
+def test_the_wx_shop_check_is_the_configs_and_a_wrong_one_reads_nothing(node, tmp_path):
+    """``wx_expect_shop``: an AppID goes with the read (--expect-shop=); none, the CLI's own (WX_EXPECT_SHOP of
+    platforms.env, if set) decides; one that is no AppID is not dropped quietly: nothing is read, the last list stays."""
+    assert platforms.config(node.settings(wx=str(node.wx)))["wx_expect_shop"] == ""
+    for bad in ("wx0123456789ABCDEF", "wx0123", "123456", f"{WX_SHOP} --execute", 42):
+        cfg = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=bad))
+        assert cfg["wx_expect_shop"] == "" and cfg["wx_expect_shop_invalid"] is True
+    good = platforms.config(node.settings(wx=f" {node.wx} ", wx_expect_shop=f" {WX_SHOP} "))
+    assert good["wx_expect_shop"] == WX_SHOP and good["wx_expect_shop_invalid"] is False and "wx" in good["dirs"]
+    cat = platforms.sync_catalog(cfg, ["wx"], previous=_wx_previous())
+    assert node.calls() == [] and cat["platforms"]["wx"]["stale"] is True
+    assert "wx_expect_shop 填了但不是店铺的 AppID" in cat["platforms"]["wx"]["error"]
+    node.rules([rule(["item-catalog"], wx_catalog())])
+    plain = platforms.config(node.settings(wx=str(node.wx), env={"WX_CDP_ENDPOINT": "http://127.0.0.1:9222"}))
+    part = platforms.sync_catalog(plain, ["wx"])["platforms"]["wx"]
+    assert part["ok"] and part["items"] == [] and part["complete"] is True
+    assert node.calls()[-1]["argv"] == ["bin/wx.mjs", "item-catalog", "--on-sale"]
+    # not configured: no 微信小店 part at all (the others' catalogues as before)
+    unset = platforms.sync_catalog(platforms.config(node.settings()), ["wx"], previous=catalog())
+    assert sorted(unset["platforms"]) == ["dy", "tb", "xhs"] and len(node.calls()) == 1
+
+
+@pytest.mark.parametrize("answer, why", [
+    ({"command": "item-catalog", "total": 0}, "没有 rows"),
+    (wx_catalog(wx_row(WX_ITEM, "测试", 23900, []), units={"price": "分", "stock": "件"}), "价格的单位不是「元」"),
+    ([], "没有 rows"),
+])
+def test_a_wx_answer_of_another_shape_keeps_the_last_list(node, wcfg, answer, why):
+    """No ``rows`` list, or prices not in 元: the answer changed; never an empty or a 100-times-off catalogue."""
+    node.rules([rule(["item-catalog"], answer)])
+    wx = platforms.sync_catalog(wcfg, ["wx"], previous=_wx_previous())["platforms"]["wx"]
+    assert wx["ok"] is False and wx["stale"] is True and why in wx["error"] and wx["items"][0]["id"] == WX_ITEM
 
 
 def test_the_module_runs_on_the_macs_system_python(tmp_path):
