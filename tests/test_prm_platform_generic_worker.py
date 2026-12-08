@@ -230,6 +230,26 @@ LINK_RULE = (
     "  （出过的事：达人圈了货盘第 20 款说「发一下店铺链接」，机器人当成要选款链接，草稿只说「链接马上发您」，链接一直没发。）\n")
 
 
+# (2026-12-08: the rules learnt from a return read as a sample request; the prompt is the old one without them)
+RETURN_RULES = (
+    "- 机器人会在有些话后面加一句说明，它们是机器人核对过的，照着它们判断：「[图片]（看着是：…）」是机器人看过那张图、说它是哪一种\n"
+    "  （帽子的照片、好几顶帽子摆在一起的实拍、商品页截图、快递单…）；「（这一句是我们自己的退样地址：她那边在说把样品寄回来）」\n"
+    "  是这一句里的地址就是知识库里给达人寄回样品用的我们自己的地址。\n",
+    "  收件人是我们自己的退样地址的（话后面标着「这一句是我们自己的退样地址」）不算收件人，见下一条。\n",
+    (
+        "- 她已经收到过样品（情况里有她签收了的寄样单），她或她那边又发来一张图，再加一个运单号、一行我们自己的退样地址，或者两样都有：\n"
+        "  这是在寄回样品。提 return_order（waybills 照她那边发的单号抄；还没发单号就先不提，reply 写空字符串，起草的人照知识库回），\n"
+        "  sure 写 \"high\"。那张图是告诉我们寄回来的是哪些帽子，不是在选款；我们自己的退样地址从来不是她的收件人。不提 sample_order，\n"
+        "  也不提 send_assets。（出过的事：一位达人签收了一批样品，两周后她那边的售后在群里先发了一张摆着一桌我们帽子的照片，\n"
+        "  过了一分钟又发了我们的退样地址和一个顺丰单号；机器人当成要按图寄样，「做事」还把我们的地址当成了收件人。）\n"
+    ),
+)
+RETURN_REWORDED = (
+    ("  她只是问怎么寄回、或者发来的是我们寄给她的单号，不提。\n",
+     "  常常和一张寄回来的样品的照片、一行我们自己的退样地址一起来。她只是问怎么寄回、或者发来的是我们寄给她的单号，不提。\n"),
+)
+
+
 @pytest.mark.parametrize("gen", ["absent", {}, {"reads": False, "families": []}])
 def test_with_the_switch_off_the_command_schema_note_and_preview_are_the_old_ones(worker, tmp_path, monkeypatch, gen):  # noqa: F811
     from platform_fakes import dy_designated_preview, catalog
@@ -267,6 +287,13 @@ def test_with_the_switch_off_the_command_schema_note_and_preview_are_the_old_one
     # taken out the prompt is the old one word for word, and they are in today's)
     assert LINK_RULE in rules and LINK_RULE in worker.plan_stage.plan_prompt(req, rules, now=1.0)
     then = rules.replace(LINK_RULE, "")
+    # (2026-12-08, the return case: lines on our return address and the picture captions; taken out the same way)
+    for added in RETURN_RULES:
+        assert added in then
+        then = then.replace(added, "")
+    for was, now in RETURN_REWORDED:
+        assert now in then
+        then = then.replace(now, was)
     assert worker.plan_stage.plan_prompt(req, then, now=1.0) == plan_old.plan_prompt(req, old_rules, now=1.0)
 
 
