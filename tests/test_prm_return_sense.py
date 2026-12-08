@@ -381,3 +381,20 @@ def test_the_rules_say_the_return_case_and_the_marks_the_bot_puts(worker):  # no
     assert "出过的事" in case and "顺丰单号" in case                                      # (told with no name)
     text = p.plan_prompt(request(), rules)
     assert "【规则】\n" + p.rules_for(rules, request()["tools"]).strip() in text
+
+
+def test_the_drafts_task_vote_is_no_sample_order_on_our_address(worker, tmp_path):  # noqa: F811
+    ws = tmp_path / "biz"
+    (ws / "kb").mkdir(parents=True)
+    s = {"prm_workspace": str(ws)}
+    vote = {"kind": "sample_order", "who": "她那边", "asked": "寄样", "quote": "收件人"}
+    job = {"id": 3, "text": f"[12-08 15:44] 〔她那边的人〕{OURS_LINE.replace(OURS_PHONE, '〈手机1〉')}", "meta": {}}
+    draft = {"task": dict(vote)}
+    assert worker.ours_vote(draft, job, [], s) is False and draft["task"] == vote       # (no address known)
+    (ws / "kb" / "合作政策.md").write_text(KB, encoding="utf-8")
+    assert worker.ours_vote(draft, job, [], s) is True and "task" not in draft
+    other = {"task": {**vote, "kind": "return_order"}}
+    assert worker.ours_vote(other, job, [], s) is False and other["task"]["kind"] == "return_order"
+    plain = {"task": dict(vote)}
+    assert worker.ours_vote(plain, {"id": 4, "text": "[12-08 15:44] 老师再寄一顶", "meta": {}}, [], s) is False
+    assert plain["task"] == vote

@@ -4752,6 +4752,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             log.info("#%s the draft's 手卡 request names no product: left out", job["id"])
             request = None
         told = run.get("told") or []                     # (her follow-ups handed to the model while it wrote)
+        if ours_vote(draft, job, told, settings):        # (2026-12-08: our own return address opens no sample task)
+            log.info("#%s the draft's sample-order vote dropped: our return address is in her lines", job["id"])
         recalled = recall_guard(draft, job, told)        # (her recall: no waybill of a line taken back, 2026-12-04)
         if recalled:
             draft["needs_attention"] = True
@@ -6265,6 +6267,20 @@ def plan_captions(settings: dict, job: dict, client: RelayClient, request):
         return request
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def ours_vote(draft: dict, job: dict, told, settings: dict) -> bool:
+    """The draft's 「做事」 vote for a sample order (``task``, the bot's PRM_TASKS second vote) taken out when her lines
+    carry our own return address (2026-12-08, ``return_address``: she sends samples back, our address is nobody's
+    receiver); True when it was.  No such vote, no address known, none in her lines: nothing changes."""
+    vote = draft.get("task")
+    if not (isinstance(vote, dict) and vote.get("kind") == "sample_order") or task_stage is None:
+        return False
+    ours = return_address(settings)
+    if ours is None or not any(task_stage.carries_ours(t, ours) for t in her_texts(job, told)):
+        return False
+    draft.pop("task", None)
+    return True
 
 
 def return_address(settings: dict) -> dict | None:
