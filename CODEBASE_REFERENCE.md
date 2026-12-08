@@ -816,6 +816,8 @@ grep "文件名" CODEBASE_REFERENCE.md
 | `MessageBurstBuffer(bypass=)` / `WcdbBackend.set_burst_bypass` / `add_private_filter` | 口令和审批码不等连发合并（同一个人前面攒着的话先出）；私聊过滤可以叠加 |
 | worker `LIVE_KINDS` / `KNOWN_KINDS` / `live_workspace` / `do_live_fast_job` / `do_live_ai_job` / `live_ai_command` | `--kinds live_fast`：不过模型，直接跑 `tools/live_ops/qc_engine.py`；`--kinds live_ai`：Claude 在 `qc_hook.py` 后面，`--permission-mode default`；默认 worker（`admin,prm`）不接投放；配置在 `config.json` 的 `live_ops` |
 | `tools/live_ops/qc_engine.py` / `qc_hook.py` | 执行内核（7 道硬风控、退出码、唯一带 `--execute` 的地方）与参谋的 PreToolUse 沙箱 |
+| `tools/live_ops/render_card.py` | 手机竖屏 PNG 战报图（Pillow + 系统中文字体）；`qc_engine.py snapshot --png auto` 画到工作区 `reports/`，画不成只记进 `problems` |
+| `tools/live_ops/sentinel.py` / `start-live-sentinel.cmd` | 主动哨兵（不过模型）：开播前体检、在投时每 15 分钟战报、放量花到线 0 单出关停待批单（同一任务冷却 15 分钟）、下播 15 分钟归档；只调引擎的 `doctor` / `snapshot` / `prepare` / `ledger`，经 `POST /relay/live-push` 推送；遇 76 / 77 / 79 立刻告警并写 `.locks/write_pause.json`（引擎 `commit` 见到就不执行，5 分钟复查） |
 
 ### 2.11 `src/wechat/helpers.py`、`src/wechat/burst.py`
 

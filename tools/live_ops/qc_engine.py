@@ -6,7 +6,8 @@
 限额来自 ``limits.json``（启动即按内置 Schema 校验，不合法一律拒绝运行）。
 
 平台读写经由 ``runner(argv) -> DyResult``：生产用 ``node_runner``（Douyin-engineering 的 ``node bin/dy.mjs``），
-测试注入离线桩。只用标准库；文件锁复用 ``src/prm/oscompat.py``（按路径加载，不改它）。
+测试注入离线桩。只用标准库；文件锁复用 ``src/prm/oscompat.py``（按路径加载，不改它）；``snapshot --png`` 的战报图由同目录
+``render_card.py`` 画（要 Pillow，画不成只记进 ``problems``，不影响数据）。
 """
 
 from __future__ import annotations
@@ -233,11 +234,9 @@ def node_runner(dy_dir: str, cdp_endpoint: str, timeout: float = 120.0) -> Calla
     return run
 
 
-def _load_oscompat():
-    name = "webot_oscompat"
+def _load_by_path(name: str, path: Path):
     if name in sys.modules:
         return sys.modules[name]
-    path = Path(__file__).resolve().parents[2] / "src" / "prm" / "oscompat.py"
     spec = importlib.util.spec_from_file_location(name, str(path))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
@@ -247,6 +246,14 @@ def _load_oscompat():
         sys.modules.pop(name, None)
         raise
     return module
+
+
+def _load_oscompat():
+    return _load_by_path("webot_oscompat", Path(__file__).resolve().parents[2] / "src" / "prm" / "oscompat.py")
+
+
+def _load_render_card():
+    return _load_by_path("live_ops_render_card", Path(__file__).resolve().parent / "render_card.py")
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -375,6 +382,7 @@ class Engine:
         self.ledger_path = self.workspace / "qc_ledger.jsonl"
         self.lock_path = self.workspace / ".locks" / "qc_write.lock"
         self.cache_path = self.workspace / "cache" / "snapshot.json"
+        self.pause_path = self.workspace / ".locks" / "write_pause.json"
         for folder in (self.plans_dir, self.sessions_dir, self.lock_path.parent, self.cache_path.parent,
                        self.workspace / "logs", self.workspace / "reports"):
             folder.mkdir(parents=True, exist_ok=True)
@@ -926,7 +934,7 @@ class Engine:
         baseline = {"cost": targets[0]["cost"], "orders": targets[0]["orders"]} if targets else {}
         return {"ok": True, "plan_id": plan_id, "digest": plan["digest"], "action": action, "maturity": maturity,
                 "requires_page_verify": plan["requires_page_verify"], "requires_fresh_read": fresh,
-                "expires_at": plan["expires_at"], "baseline_metrics": baseline, "budget_delta_yuan": delta,
+                "expires_at": plan["expires_at"], "expires_ts": plan["expires_ts"], "baseline_metrics": baseline, "budget_delta_yuan": delta,
                 "checks": checks, "dy_argv_preview": argvs[0] if len(argvs) == 1 else argvs,
                 "card_text": "\n".join(card)}
 
@@ -970,6 +978,7 @@ class Engine:
         if approved_by != self.limits["approval"]["approver_wxid"]:
             raise EngineError(EXIT_LIMIT_REJECTED, "不是审批人，不执行", violations=["approver"])
         self.require_writer_host()
+        self.require_not_paused()
         maturity = self.maturity(plan["maturity_key"])
         if maturity == "ga" and plan["maturity"] == "beta":
             maturity = "beta"
@@ -993,6 +1002,21 @@ class Engine:
                 oscompat.unlock(handle)
         finally:
             handle.close()
+
+    def require_not_paused(self) -> None:
+        """哨兵（sentinel.py）撞上验证码 / 掉登录 / 账号不对时写下的暂停标记还没到期：不执行。读不懂的标记也按暂停算。"""
+        if not self.pause_path.exists():
+            return
+        try:
+            pause = json.loads(self.pause_path.read_text(encoding="utf-8"))
+            code, until = int(pause["code"]), float(pause["until"])
+        except (OSError, ValueError, KeyError, TypeError):
+            raise EngineError(EXIT_ERROR_OR_UNCERTAIN, f"写暂停标记读不懂，不执行；确认千川正常后删掉 {self.pause_path}")
+        if self.now().timestamp() < until:
+            name = EXIT_NAMES.get(code, str(code))
+            raise EngineError(code if code in URGENT_EXITS else EXIT_ERROR_OR_UNCERTAIN,
+                              f"哨兵发现千川异常（{name}），写操作暂停到 "
+                              f"{datetime.fromtimestamp(until, BEIJING).strftime('%H:%M')}，没有执行；处理好后重新出单")
 
     def _replay_guard(self, plan_id: str, digest: str) -> None:
         """风控 7：账本里有这个 ``plan_id`` 或 ``digest`` 就不再执行，原样报上次的结果。"""
@@ -1103,11 +1127,12 @@ class Engine:
 
     def snapshot(self, fresh: bool = False, plan_id: str = None, png: str = None) -> dict:
         ttl = self.limits["runtime"]["snapshot_cache_ttl_sec"]
+        picture = self._png_target(png) if png else None
         if not fresh:
             try:
                 cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
                 if self.now().timestamp() - cached["at"] <= ttl and plan_id in (None, cached["data"]["plan"]["id"]):
-                    return {**cached["data"], "from_cache": True}
+                    return self._with_png({**cached["data"], "from_cache": True}, picture)
             except (OSError, ValueError, KeyError, TypeError):
                 pass
         plan_id = self.main_plan_id(plan_id)
@@ -1151,10 +1176,29 @@ class Engine:
                              f"追投 {len(heat_tasks)} 条｜预警 {len(alerts)} 条"),
             "png_path": None,
         }
-        if png:
-            problems.append("PNG 战报图由 render_card.py 生成，尚未接入")
         self.cache_path.write_text(json.dumps({"at": now.timestamp(), "data": data}, ensure_ascii=False), encoding="utf-8")
-        return data
+        return self._with_png(data, picture)
+
+    def _png_target(self, given: str) -> Path:
+        """``--png``：``auto``（``reports/snap-年月日-时分秒.png``）或工作区 ``reports/`` 下的一个 .png，别处不写。"""
+        reports = self.workspace / "reports"
+        path = reports / f"snap-{self.now().strftime('%Y%m%d-%H%M%S')}.png" if given == "auto" else Path(given)
+        if not path.is_absolute():
+            path = self.workspace / path
+        if path.suffix.lower() != ".png" or path.resolve().parent != reports.resolve():
+            raise usage("--png 只能是 auto 或工作区 reports/ 下的 .png")
+        return path
+
+    def _with_png(self, data: dict, picture: Optional[Path]) -> dict:
+        """画战报图；画不成（没 Pillow、没中文字体……）数据照给，原因记进 ``problems``。"""
+        if picture is None:
+            return data
+        try:
+            _load_render_card().render(data, picture)
+        except Exception as e:
+            self.log(f"render_card failed: {type(e).__name__}: {e}")
+            return {**data, "problems": [*data.get("problems", []), f"战报图没画成：{e}"]}
+        return {**data, "png_path": picture.as_posix()}
 
     def doctor(self) -> tuple:
         """``(报告, 退出码)``：只读；76 / 77 / 79 原样作为退出码。"""
