@@ -384,8 +384,13 @@ def test_the_real_case_of_the_day_a_group_taken_over_with_her_sides_waiting_line
         request = plan_job["meta"]["plan"]
         assert request["where"] == "group" and [x["who"] for x in request["lines"]] == ["她那边"] * 4
         assert request["state"]["group"]["kind"] == "manual"
+        # (2026-12-08: the street goes to the worker only under the line's ADDR_KEY, to be compared with our own return
+        # address; her words, the state and the row never have it)
+        pieces = [x.pop(pl.ADDR_KEY) for x in request["lines"] if pl.ADDR_KEY in x]
+        assert pieces == [["广东省 佛山市 南海区 某某路100号1栋101"]]
         said = json.dumps(request, ensure_ascii=False)
         assert "13812345678" not in said and "某某路" not in said and "王小美" not in said
+        assert "某某路" not in json.dumps(b.prm.store.plan_row(request["plan_id"]), ensure_ascii=False)
         [job] = took["drafts"]
         assert job["id"] == held["id"] and job["meta"]["link_first"] is True
         assert job["meta"]["plan"]["actions"] == [SAMPLE] and job["meta"]["plan"]["sure"] == "high"

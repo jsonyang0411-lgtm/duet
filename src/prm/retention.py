@@ -207,6 +207,14 @@ def _written_out(text: str) -> list[str]:
     return [a for a in found if CLEARED not in a and _STREET.search(a[len(coarse_address(a)):])]
 
 
+def address_spans(text: str) -> list[str]:
+    """The street addresses ``text`` writes out (what ``scrub`` cuts to province and city: after a label, from the
+    province / city on, by a door number or a building), longest first, each once (2026-12-08: the brain's worker
+    compares them with our own return address before they are cut; src/prm/plan.py ``heard``)."""
+    found = {a.strip() for a in _written_out(str(text or "")) if a.strip()}
+    return sorted(found, key=len, reverse=True)
+
+
 def _cut_streets(text: str) -> str:
     for start, end in reversed(_street_spans(text)):
         text = text[:start] + cleared(text[start:end]) + text[end:]

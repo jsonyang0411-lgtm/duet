@@ -166,7 +166,11 @@ def _list(value, limit: int) -> Optional[list]:
 
 # ── the request ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-def _lines(value, who: tuple, limit: int) -> list:
+def _lines(value, who: tuple, limit: int, ours: Optional[dict] = None) -> list:
+    """The lines of ``who`` (one line each, LINE_CHARS, the newest ``limit``).  2026-12-08 (``ours``: our own return
+    address, the kb's): a line of hers or her side's whose ``addr`` (the address pieces the bot cut out of it before
+    masking: never shown to the model) carries it is marked ``ours`` (OURS_NOTE in the prompt); a line marked so
+    already keeps the mark."""
     out = []
     for line in value if isinstance(value, list) else []:
         if not isinstance(line, dict) or line.get("who") not in who:
@@ -178,14 +182,25 @@ def _lines(value, who: tuple, limit: int) -> list:
             at = float(line.get("at") or 0)
         except (TypeError, ValueError):
             at = 0.0
-        out.append({"at": at, "who": line["who"], "text": text})
+        kept = {"at": at, "who": line["who"], "text": text}
+        if line.get("ours") is True or (ours and line["who"] in OURS_WHO and _carries(line.get("addr"), ours)):
+            kept["ours"] = True
+        out.append(kept)
     return out[-limit:]
 
 
-def clean_request(request) -> tuple:
+def _carries(pieces, ours: dict) -> bool:
+    """Does one of a line's address pieces (``addr``: short strings) carry our return address (task_stage
+    ``carries_ours``)?"""
+    stage = _stage()
+    return any(isinstance(p, str) and stage.carries_ours(p[:200], ours)
+               for p in (pieces if isinstance(pieces, list) else [])[:OURS_PIECES])
+
+
+def clean_request(request, ours: Optional[dict] = None) -> tuple:
     """``(request, "")`` with its lines and tools cleaned (who one of the contract's, one line each, LINE_CHARS, the
     newest LINES_MAX / RECENT_MAX; the tools PLAN_TOOLS' in their order), or ``(None, why)``: no dict, another version
-    (a newer bot), no line of theirs."""
+    (a newer bot), no line of theirs.  ``ours`` (our own return address): the lines that carry it marked (``_lines``)."""
     if not isinstance(request, dict):
         return None, OLD_SHAPE
     v = request.get("v")
@@ -193,7 +208,7 @@ def clean_request(request) -> tuple:
         return None, OLD_SHAPE
     if v != PLAN_V:
         return None, OLD_VERSION.format(v=v)
-    lines = _lines(request.get("lines"), LINE_WHO, LINES_MAX)
+    lines = _lines(request.get("lines"), LINE_WHO, LINES_MAX, ours)
     if not lines:
         return None, NO_LINES
     tools = request.get("tools") if isinstance(request.get("tools"), list) else []
@@ -383,7 +398,8 @@ _WAYBILL = re.compile(r"^[A-Za-z0-9]{8,30}$")
 
 
 def _render(lines: list) -> str:
-    return "\n".join(f"[{_hm(line['at'])}] {line['who']}：{line['text']}" for line in lines)
+    return "\n".join(f"[{_hm(line['at'])}] {line['who']}：{line['text']}" + (OURS_NOTE if line.get("ours") else "")
+                     for line in lines)
 
 
 def plan_prompt(request, rules: str, now: Optional[float] = None) -> str:
@@ -513,8 +529,8 @@ def read_answer(text, request) -> dict:
 _TASK_STAGE = None
 
 
-def _sibling_ask() -> Callable:
-    """task_stage.ask of the task_stage.py next to this file (loaded by path once), for a caller that gives none."""
+def _stage():
+    """The task_stage.py next to this file (loaded by path once)."""
     global _TASK_STAGE
     if _TASK_STAGE is None:
         path = Path(__file__).resolve().parent / "task_stage.py"
@@ -522,7 +538,12 @@ def _sibling_ask() -> Callable:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         _TASK_STAGE = module
-    return _TASK_STAGE.ask
+    return _TASK_STAGE
+
+
+def _sibling_ask() -> Callable:
+    """task_stage.ask of the task_stage.py next to this file (loaded by path once), for a caller that gives none."""
+    return _stage().ask
 
 
 SIX_HEAD, SEVEN_HEAD = "## 六件事各是做什么的", "## 七件事各是做什么的"
@@ -558,19 +579,67 @@ def read_rules(path=None) -> tuple:
 
 
 def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, timeout: Optional[float] = None,
-           now: Optional[float] = None) -> dict:
+           now: Optional[float] = None, ours: Optional[dict] = None) -> dict:
     """ONE request over the bot's request (``task_stage.ask``: ``asker`` = ``{"host", "model", "key"[, "label"]}``,
     temperature 0, thinking disabled, PLAN_TOKENS, PLAN_TIMEOUT_SEC) and its answer read by ``read_answer``.  The
     contract's answer: a plan, or a problem: ``old`` (a request this worker cannot read: nothing asked), ``model`` (an
-    HTTP error, a timeout, no connection), ``parse`` (an answer of another shape)."""
-    req, why = clean_request(request)
+    HTTP error, a timeout, no connection), ``parse`` (an answer of another shape).  ``ours`` (2026-12-08: our own return
+    address, task_stage ``our_return_address``): her lines that carry it are marked for the model, and the plan is
+    held to what that means in code (``settle_ours``); None: as before."""
+    req, why = clean_request(request, ours)
     if req is None:
         return problem("old", why)
     ask = ask or _sibling_ask()
     text, why = ask(asker, plan_prompt(req, rules, now), PLAN_TOKENS, PLAN_TIMEOUT_SEC if timeout is None else timeout)
     if text is None:
         return problem("model", MODEL_FAILED.format(label=_one(asker.get("label"), 20) or "模型", why=why or "没有答复"))
-    return read_answer(text, req)
+    answer = read_answer(text, req)
+    if "plan" in answer:
+        answer["plan"] = settle_ours(answer["plan"], req)
+    return answer
+
+
+# ── 我们自己的退样地址 (2026-12-08, no switch: a wrong reading fixed) ─────────────────────────────────────────────
+#
+# The real case: her side's photo of the hats, then OUR OWN return address, then an SF waybill: she was sending the
+# samples back; the brain, asked when only the photo had come and never told whose address that was, decided a sample
+# order with our address as her receiver.  Now her lines that carry our address are marked (OURS_NOTE: the worker reads
+# the address in the kb, the bot sends the address pieces it cut out of each line before masking, ``addr``, never shown
+# to the model), and the plan is held to it in code (``settle_ours``): such a burst never starts a sample order (our
+# address is nobody's receiver), and with a waybill-like number of hers or her side's it IS a return, whatever the model
+# said: return_order with those waybills, sure, no question first (the draft's worker then fills the 退样单 the existing
+# way, preview and the owner's 「执行」).  The note is task_stage's (a test keeps them in step).
+
+OURS_NOTE = "（这一句是我们自己的退样地址：她那边在说把样品寄回来）"
+OURS_WHO = ("她", "她那边")
+OURS_PIECES = 6                         # address pieces of a line looked at, at most
+OURS_READ = "她那边在寄回样品：发了我们的退样地址和寄回的运单号"
+OURS_WHY = "我们的退样地址和她那边发的运单号"
+
+
+def settle_ours(plan: dict, req: dict) -> dict:
+    """The model's plan held to our own return address in her lines (``req``: ``clean_request``'s, lines marked
+    ``ours``): none marked, the plan as it is.  Marked: never a sample_order; with a waybill-like number in her (her
+    side's) lines (task_stage ``waybills_typed``), a return: return_order with those waybills first (one the model wrote
+    replaced), the rest of its actions after it, ``sure`` high, no question for the admin, its own ``read`` (OURS_READ)
+    and no reply of its own (the draft answers by the kb)."""
+    lines = req.get("lines") if isinstance(req, dict) else None
+    if not isinstance(plan, dict) or not any(isinstance(x, dict) and x.get("ours") for x in lines or []):
+        return plan
+    actions = [a for a in plan.get("actions") or [] if a.get("tool") != "sample_order"]
+    bills: list = []
+    stage = _stage()
+    for line in lines:
+        if isinstance(line, dict) and line.get("who") in OURS_WHO:
+            for got in stage.waybills_typed(line.get("text")):
+                got = _waybill(got)
+                if got and got not in bills:
+                    bills.append(got)
+    if not bills or "return_order" not in (req.get("tools") or ()):
+        return {**plan, "actions": actions}
+    actions = [{"tool": "return_order", "args": {"waybills": bills[:WAYBILLS_MAX]}, "why": OURS_WHY},
+               *[a for a in actions if a.get("tool") != "return_order"]][:PLAN_ACTIONS]
+    return {**plan, "read": OURS_READ, "reply": "", "actions": actions, "ask_admin": "", "sure": "high"}
 
 
 # ── 正式版 (PRM_PLAN ``on``, contract v2): the draft follows the plan ─────────────────────────────────────────────────

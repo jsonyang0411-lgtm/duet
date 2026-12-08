@@ -5893,7 +5893,9 @@ def do_task_spot_job(settings: dict, job: dict, client: RelayClient, meta: dict)
         client.heartbeat(int(job["id"]), {"steps": 0, "doing": "认事", "plan": ""})
     except Exception:
         pass
-    result = task_stage.spot(asker, meta.get("lines"), brand=str(meta.get("brand") or ""))
+    ours = return_address(settings)                     # (2026-12-08: our own return address opens no sample order)
+    result = task_stage.spot(asker, meta.get("lines"), brand=str(meta.get("brand") or ""),
+                             **({"ours": ours} if ours is not None else {}))
     log.info("#%s task spot: %s", job["id"], ", ".join(t["kind"] for t in result["tasks"]) or
              ("nothing" if result["ok"] else f"not judged ({result['why']})"))
     return {"ok": True, "text": json.dumps({"version": 1, "op": TASK_SPOT_OP, **result}, ensure_ascii=False),
@@ -5931,6 +5933,7 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     cfg = platforms.config(settings)
     catalog = platforms.load_catalog(workspace)
     opts = draft_context.options(settings) if draft_context is not None else {}
+    ours = return_address(settings)
     cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace),
                              titles=task_stage.read_titles(opts.get("hat_index")))     # (a title read off it, 12-07)
     files = [f for f in job.get("files") or [] if isinstance(f, dict)]
@@ -6016,6 +6019,8 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
                              photos=photos, sure=sure, sure_codes=sure_codes, pick=pick, picture_url=picture_url,
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""),
                              time_left=time_left,
+                             # (2026-12-08: our own return address is never her receiver)
+                             **({"ours": ours} if ours is not None else {}),
                              # (独享款, this Mac's platforms.reserved: a hat kept for another creator is left out, said)
                              **({"reserved": lambda code, style, item_id, ids: platforms.reserved_hat(
                                  cfg, code=code, style=style, item_id=item_id, ids=ids)} if cfg.get("reserved") else {}))
@@ -6179,6 +6184,30 @@ def plan_settings(settings: dict) -> tuple:
             "source": source}, ""
 
 
+def return_address(settings: dict) -> dict | None:
+    """Our own return address (2026-12-08: the kb's §6 「样品要退回吗」, ``task_stage.our_return_address``) as the brain,
+    「认事」 and 「做事」 compare her lines with it: ``{"name", "phone", "address", "street"}``, or None (no workspace, no
+    such section, no address in it, no task_stage module).  Read at each job (an edit of the kb counts from the next);
+    never logged."""
+    if task_stage is None or not hasattr(task_stage, "our_return_address"):
+        return None
+    configured = str(settings.get("prm_workspace") or "").strip()
+    if not configured:
+        return None
+    try:
+        return task_stage.our_return_address(task_stage.kb_texts(Path(os.path.expanduser(configured))))
+    except Exception as e:                               # (an unreadable kb: as if it said nothing)
+        log.warning("our return address could not be read from the kb: %s", type(e).__name__)
+        return None
+
+
+def return_address_line(settings: dict) -> str:
+    """``--check``'s line on our own return address (never the address: only whether the kb's section gives one)."""
+    found = return_address(settings)
+    return ("return address (kb 「样品要退回吗」): " + ("found: lines of hers that carry it are marked a return, never a "
+                                                    "receiver" if found else "not found: nothing is marked"))
+
+
 def plan_check_line(settings: dict) -> str:
     """``--check``'s line on 「大脑」's jobs (never the key)."""
     head = "plan (PRM_PLAN 大脑, op plan): "
@@ -6214,14 +6243,18 @@ def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> d
     except Exception:
         pass
     request = meta.get("plan")
-    answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask)
+    ours = return_address(settings)                     # (2026-12-08: our own return address, the kb's; None: unknown)
+    answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask,
+                               **({"ours": ours} if ours is not None else {}))
     lines = request.get("lines") if isinstance(request, dict) else None
     if "plan" in answer:
         plan = answer["plan"]
-        log.info("#%s plan (party %s, %d line(s)): %s, sure %s%s", job["id"], meta.get("party_id"),
+        log.info("#%s plan (party %s, %d line(s)): %s, sure %s%s%s", job["id"], meta.get("party_id"),
                  len(lines) if isinstance(lines, list) else 0,
                  ", ".join(a["tool"] for a in plan["actions"]) or "no action", plan["sure"],
-                 ", asks the admin" if plan["ask_admin"] else "")
+                 ", asks the admin" if plan["ask_admin"] else "",
+                 ", our return address in her lines" if plan.get("read") == getattr(plan_stage, "OURS_READ", None)
+                 else "")
     else:
         log.warning("#%s plan (party %s): no plan, %s: %s", job["id"], meta.get("party_id"), answer["code"],
                     answer["problem"])
@@ -7774,6 +7807,7 @@ def main(argv: list[str] | None = None) -> int:
         print(account_find_check_line(settings))
         print(tasks_check_line(settings))
         print(plan_check_line(settings))
+        print(return_address_line(settings))
         try:
             healthy = client.health()
             offered = client.bot_kinds()

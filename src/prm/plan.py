@@ -184,6 +184,11 @@ NOTE_CHARS, OURS_CHARS, TITLE_CHARS = 300, 60, 20
 TAIL = 4
 _WARNED: set = set()
 # ── on (大脑正式版, 2026-12-02): the names of the contract v2 ──
+# 我们自己的退样地址 (2026-12-08): the street addresses of her line (``retention.address_spans``, numbers masked) go with it
+# to the worker (the request's line's ADDR_KEY, never the ``plans`` row, never prm_meta), which compares them with our own
+# return address in the kb (tools/claude_relay/task_stage.py ``carries_ours``) and drops them before the model is asked
+ADDR_KEY = "addr"
+ADDR_MAX, ADDR_CHARS, ADDR_KEPT = 4, 120, 300
 PLAN_WAIT_SEC = 40                    # her draft waits for her burst's plan at most this long after it was asked
 DRAFT_V = 2                           # the draft job's ``meta.plan`` (``draft_meta``)
 HOLD_SLACK_SEC = 2 * ROUND_SEC + 5    # the relay's own last resort for a held job, past the plan's deadline
@@ -491,6 +496,9 @@ class Plan:
         self._last = 0.0
         self._said: set = set()
         self._unannounced_at = 0.0                     # (when the log last said no worker announced the op)
+        # (2026-12-08: the address pieces of her lines, read before masking, for the worker to compare with our own
+        # return address: ADDR_KEY of the request's lines; in memory only, never in prm.db: a restart forgets them)
+        self._addr: dict = {}
         if not self.on:
             self._switched_off()
         if self.mode != ON:
@@ -620,12 +628,15 @@ class Plan:
             for mark in self._marks():
                 if text.startswith(mark):
                     text = text[len(mark):]
+            raw = text
             text = cut(self._safe(text, party, deal), LINE_CHARS)
             if not text:
                 return
             who = "老板" if boss else "她那边" if side else "她"
             with self._lock:
                 entry = self._load()["parties"].setdefault(str(int(party["id"])), {"lines": [], "job": None})
+                if not boss:                           # (our own return address in her line? the worker compares)
+                    self._keep_addr(party, str(chat_id or party["wxid"]), float(at or now), text, raw)
                 entry["lines"] = [*(entry.get("lines") or []),
                                   {"at": float(at or now), "heard": now, "who": who, "text": text,
                                    "chat": str(chat_id or party["wxid"])}][-KEPT_MAX:]
@@ -634,6 +645,36 @@ class Plan:
                 self._save()
         except Exception:
             logger.exception("PRM: 大脑试运行: a line of party %s could not be kept", (party or {}).get("id"))
+
+    def _keep_addr(self, party: dict, chat: str, at: float, text: str, raw: str) -> None:
+        """(under ``_lock``) The street addresses ``raw`` (her line before masking) writes out (``retention
+        .address_spans``), numbers masked as the request's are, kept in memory under her line as kept (``text``) for
+        the request that asks about it (``_with_addr``).  None: nothing kept (the request then is as before)."""
+        pieces = []
+        try:
+            known = {(kind, value): token for token, (kind, value) in self._service.store.tokens(party["id"]).items()}
+            for span in retention.address_spans(raw)[:ADDR_MAX]:
+                piece = " ".join(pii.mask(span, lambda kind, label, value: known.get((kind, value), f"〈{label}〉"))
+                                 .split())
+                if piece:
+                    pieces.append(cut(piece, ADDR_CHARS))
+        except Exception:
+            logger.warning("PRM: 大脑: the address pieces of a line of party %s could not be read", party.get("id"))
+            return
+        if pieces:
+            self._addr[(int(party["id"]), chat, round(float(at), 3), text)] = pieces
+            for old in list(self._addr)[:-ADDR_KEPT]:
+                self._addr.pop(old, None)
+
+    def _with_addr(self, party_id: int, lines: list, told: list) -> list:
+        """(under ``_lock``) ``told`` (the request's lines, in the order of ``lines``, the kept ones) with ADDR_KEY on
+        each one whose address pieces ``_keep_addr`` kept (taken out of memory: asked once)."""
+        out = []
+        for kept, line in zip(lines, told):
+            pieces = self._addr.pop((int(party_id), str(kept.get("chat") or ""), round(float(kept.get("at") or 0), 3),
+                                     kept.get("text")), None)
+            out.append({**line, ADDR_KEY: pieces} if pieces else line)
+        return out
 
     def forget(self, party: dict, chat: str, at: float, line: str, left: str = "") -> int:
         """Her line taken back (2026-12-04, ``PrmService._recall_drop``; ``line`` as ``heard`` had it, ``left`` what is
@@ -901,7 +942,9 @@ class Plan:
         chat = str(lines[-1].get("chat") or party["wxid"])
         plan_id = store.add_plan(party_id=party_id, deal_id=deal["id"], chat_id=chat, mode=self.mode, lines=told,
                                  now=now)
-        request = self._request(plan_id, party, deal, chat, told, now)
+        with self._lock:                               # (the address pieces go to the worker only, never to the row)
+            asked = self._with_addr(party_id, lines, told)
+        request = self._request(plan_id, party, deal, chat, asked, now)
         with self._lock:                               # (before the job: its answer may come at once)
             if self.mode == ON:                        # (no comparison: what ``_settle`` needs instead)
                 self._on("asked")[str(plan_id)] = {
