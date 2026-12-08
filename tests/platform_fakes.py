@@ -687,17 +687,33 @@ RET_SELF_DAREN = "D7101"
 RET_SELF_OLD = "[USAGE] --platform 只能是 DY、XHS、KS、WXSPH：什么都没发\n"   # an older CLI's usage error (exit 2)
 
 
-def ret_self_row(order="YP9900000201", status="SIGNED", *, nick=RET_SELF_NICK, daren=RET_SELF_DAREN, no="",
+def ret_self_row(order="YP9900000201", status="SIGNED", *, nick=RET_SELF_NICK, daren=RET_SELF_DAREN, no=None,
                  waybill=RET_OUT) -> dict:
-    """One row of ``jst samples --mine`` of an offline record (no platform number unless ``no``)."""
-    return ret_sample_row(order, status, no=no, nick=nick, platform="SELF", daren=daren, waybill=waybill)
+    """One row of ``jst samples --mine`` of an offline record as the CLI gives it (fix round 2026-12-08: no platform
+    number, ``platformNo`` null, ``shop`` null, unless ``no``)."""
+    row = ret_sample_row(order, status, no=no, nick=nick, platform="SELF", daren=daren, waybill=waybill)
+    row["shop"] = None
+    return row
 
 
-def ret_self_preview(*lids, comments="", left=13, sent=13, nick=RET_SELF_NICK, no=None) -> dict:
+def ret_self_daren(nick=RET_SELF_NICK, daren=RET_SELF_DAREN, no=None) -> dict:
+    """The offline record as return-create shows it (its preview and its --execute echo the same)."""
+    return {"darenId": daren, "nickName": nick, "platformNo": no, "belongUid": JST_UID, "belongUser": "测试运营"}
+
+
+def ret_self_preview(*lids, comments="", left=13, sent=13, nick=RET_SELF_NICK, no=None, daren=RET_SELF_DAREN) -> dict:
     """return-create's preview of an offline record (``--platform SELF``)."""
     out = ret_preview(*lids, comments=comments, left=left, sent=sent, platform="SELF")
-    out["daren"] = {"darenId": RET_SELF_DAREN, "nickName": nick, "platformNo": no, "belongUid": JST_UID,
-                    "belongUser": "测试运营"}
+    out["daren"] = ret_self_daren(nick, daren, no)
+    return out
+
+
+def ret_self_done(outcome="VERIFIED_SUCCESS", *, nick=RET_SELF_NICK, daren=RET_SELF_DAREN, lids=(RET_WAYBILL,)) -> dict:
+    """return-create --execute of an offline record: the SAME ``daren`` it previewed (or another, to prove the check),
+    its 退样单 rows by nickname (``platformNo`` null, ``daren`` a string)."""
+    rows = [ret_row(lids=",".join(lids), nick=nick, no=None)]
+    out = {**ret_done(outcome, lids=lids, rows=rows if outcome == "VERIFIED_SUCCESS" else None), "platform": "SELF"}
+    out["daren"] = ret_self_daren(nick, daren)
     return out
 
 

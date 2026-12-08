@@ -4752,6 +4752,11 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             log.info("#%s the draft's 手卡 request names no product: left out", job["id"])
             request = None
         told = run.get("told") or []                     # (her follow-ups handed to the model while it wrote)
+        model_action = draft.get("platform_action")
+        if isinstance(model_action, dict) and model_action.pop("creator_names", None) is not None:
+            # (fix round 2026-12-08: her names for an offline record are the bot's only, filled below from
+            # ``meta.return_names``; a model's own never goes)
+            log.info("#%s the draft's own creator_names dropped", job["id"])
         if ours_vote(draft, job, told, settings):        # (2026-12-08: our own return address opens no sample task)
             log.info("#%s the draft's sample-order vote dropped: our return address is in her lines", job["id"])
         recalled = recall_guard(draft, job, told)        # (her recall: no waybill of a line taken back, 2026-12-04)

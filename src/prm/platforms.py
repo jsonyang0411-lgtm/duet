@@ -6433,6 +6433,15 @@ MATCH_NAME, MATCH_NUMBER = "name", "number"
 RETURN_NAMES_MAX = 5
 RETURN_SELF_OLD = ("这台电脑的聚水潭命令行太旧，不能给线下（自建）达人建退样单（要更新 jushuitan-engineering）："
                    "这一份请运营在聚水潭「退样管理」页面手动建")
+# ... the older CLI's own words for --platform SELF (fix round 2026-12-08: its usage line lists the four platforms and
+# no SELF; a nickname like 「Selfie…」 in another refusal is never taken for it)
+_RETURN_SELF_OLD = re.compile(r"--platform\s*只能是\s*DY、XHS、KS、WXSPH(?![、，,/\s]*SELF)")
+RETURN_OTHER_RECORD = ("聚水潭的命令按昵称找到的线下达人记录不是她寄样单上的那一条：认不准是不是她，"
+                       "请运营在聚水潭「退样管理」页面手动建")
+RETURN_RECORD_GONE = ("没有执行：线下达人「{nick}」现在在我们的寄样单里对上 {n} 条达人记录（预览时是一条），平台没有动；"
+                      "请运营在聚水潭「退样管理」页面核对、手动建")
+RETURN_RECORD_CHANGED = ("退样单建在了「{nick}」名下，和预览对上的不是同一条线下达人记录：不要再建，"
+                         "请到聚水潭「退样管理」核对这张退样单")
 RETURN_WAYBILLS_MAX = 5             # waybills of one 退样单 (packages of one return)
 RETURN_COMMENTS_MAX = 500           # the CLI's --comments limit
 RETURN_NICK_MAX = 60                # a nickname the plan carries at most
@@ -6525,10 +6534,10 @@ def _return_cli_step(name: str, run: CliRun, execute: bool, cfg: dict, data) -> 
 def _return_argv(cfg: dict, action: dict, plan: dict, *, execute: bool) -> list:
     """`jst return-create`: her platform, her nickname and number as 聚水潭 has them (the approval's plan), the
     waybills, the 备注; the sub-account checked (79); --execute only for the approved run.  An offline (SELF) record
-    (2026-12-08): by its nickname alone, no --no (the command takes none for it)."""
+    (2026-12-08): by its nickname, --no only when her number is known (one found by name has none)."""
     who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
     comments = [f"--comments={action['comments']}"] if action.get("comments") else []
-    number = [] if plan["platform"] == RETURN_OFFLINE else [f"--no={plan['account']}"]
+    number = [f"--no={plan['account']}"] if plan.get("account") else []
     return [cfg["node"], CLI_FILES["jst"], "return-create", f"--platform={plan['platform']}", f"--daren={plan['nick']}",
             *number, "--lid=" + ",".join(action["waybills"]), *comments, *who, *(["--execute"] if execute else [])]
 
@@ -6567,8 +6576,8 @@ def _row_nick(row: dict) -> str:
 def _return_row_hers(row: dict, plan: dict) -> bool:
     """Is a 退样单 row of `jst returns` / return-create hers: her number (an offline record found by name: its
     nickname exactly, the row has no number of hers)?"""
-    if plan.get("platform") == RETURN_OFFLINE and plan.get("match") == MATCH_NAME:
-        return isinstance(row.get("daren"), str) and row["daren"].strip() == plan["nick"]
+    if plan.get("platform") == RETURN_OFFLINE:          # (a 退样单 row of an offline record: no number, ``daren`` its
+        return isinstance(row.get("daren"), str) and row["daren"].strip() == plan["nick"]       # nickname)
     return _same_account(row.get("platformNo"), plan["account"])
 
 
@@ -6621,7 +6630,17 @@ def _return_offline(rows: list, action: dict, step: dict) -> Optional[dict]:
                                              + (f"号码尾号 {who[-4:]} 没找到她的寄样单" if who else "她的平台号机器人不知道")
                                              + f"）：照她的寄样单 {'、'.join(numbers[:4])}{' 等' if len(numbers) > 4 else ''}；"
                                              "执行前先核对是不是她"))
-    return {"platform": RETURN_OFFLINE, "nick": nick, "account": "", "match": MATCH_NAME}
+    return {"platform": RETURN_OFFLINE, "nick": nick, "account": "", "match": MATCH_NAME,
+            _RECORD_ID: _record_id(hers)}       # (in memory only: never in the plan, the block or the ledger)
+
+
+_RECORD_ID = "_record"
+
+
+def _record_id(rows: list) -> str:
+    """The 聚水潭 creator id of an offline record's sample orders (one record: one id), "" when they carry none."""
+    ids = {str(_row_daren(r).get("darenId")) for r in rows if _row_daren(r).get("darenId") not in (None, "")}
+    return ids.pop() if len(ids) == 1 else ""
 
 
 def _return_creator(hers: list, action: dict, step: dict, rows: Optional[list] = None) -> Optional[dict]:
@@ -6660,7 +6679,7 @@ def _return_creator(hers: list, action: dict, step: dict, rows: Optional[list] =
         step["verdict"] = "ready"
         step["facts"].append(_fact("她在聚水潭里", f"线下（自建）达人记录「{nick}」，按号码尾号 {tail} 对上的：照她的寄样单 "
                                                  f"{'、'.join(numbers[:4])}{' 等' if len(numbers) > 4 else ''}"))
-        return {"platform": platform, "nick": nick, "account": who, "match": MATCH_NUMBER}
+        return {"platform": platform, "nick": nick, "account": who, "match": MATCH_NUMBER, _RECORD_ID: _record_id(hers)}
     if platform not in RETURN_PLATFORMS:
         step["problems"].append(f"她在聚水潭里的平台是「{_clip(platform or '不知道', 20)}」：退样单命令建不了，{by_hand}")
         return None
@@ -6677,6 +6696,17 @@ def _return_creator(hers: list, action: dict, step: dict, rows: Optional[list] =
     step["facts"].append(_fact("她在聚水潭里", f"「{nick}」（{RETURN_PLATFORM_NAMES[platform]}，号码尾号 {tail}）：照她的寄样单 "
                                              f"{'、'.join(numbers[:4])}{' 等' if len(numbers) > 4 else ''}"))
     return {"platform": platform, "nick": nick, "account": account}
+
+
+def _same_record(data, record_id: str, nick: str = "") -> bool:
+    """Is the creator return-create found (its JSON's ``daren``) the offline record of her sample orders: its 聚水潭 id
+    the one theirs is (``record_id``; either not known: not against it) and, given, its nickname ``nick``?"""
+    daren = data.get("daren") if isinstance(data, dict) and isinstance(data.get("daren"), dict) else {}
+    found = str(daren.get("darenId")) if daren.get("darenId") not in (None, "") else ""
+    if record_id and found and found != record_id:
+        return False
+    name = daren.get("nickName")
+    return not (nick and isinstance(name, str) and name.strip() and name.strip() != nick)
 
 
 def _return_count(value) -> Optional[int]:
@@ -6732,7 +6762,7 @@ def _return_preview_verdict(run: CliRun, data, rec: dict, plan: dict, cfg: dict,
             rec["problems"].append("这台电脑的聚水潭命令行太旧，没有 return-create（要更新 jushuitan-engineering）："
                                    "这一份请运营在聚水潭「退样管理」页面手动建")
             return "unavailable"
-        if plan["platform"] == RETURN_OFFLINE and re.search(r"platform|SELF", str(run.stderr or ""), re.I):
+        if plan["platform"] == RETURN_OFFLINE and _RETURN_SELF_OLD.search(str(run.stderr or "")):
             rec["problems"].append(RETURN_SELF_OLD)     # (an older CLI's usage error for --platform SELF: 2026-12-08)
             return "unavailable"
         line = _account_tail(_hide_uid(line, cfg), plan["account"])
@@ -6783,6 +6813,7 @@ def _preview_return(action: dict, cfg: dict, run_one, block: dict, context: dict
     found = _return_creator(hers, action, step, rows)
     if found is None:
         return
+    record_id = found.pop(_RECORD_ID, "")
     plan = {"steps": ["create"], **found}
     run = run_one(_return_argv(cfg, action, plan, execute=False), "jst", False)
     data = parse_json(run.stdout)
@@ -6791,6 +6822,9 @@ def _preview_return(action: dict, cfg: dict, run_one, block: dict, context: dict
     if not cfg.get("jst_expect_uid"):
         rec["facts"].append(_fact("子账号", "这台电脑没设 jst_expect_uid：不核对调试 Chrome 里登录的是哪个子账号"))
     rec["verdict"] = _return_preview_verdict(run, data, rec, plan, cfg, action)
+    if rec["verdict"] == "ready" and plan["platform"] == RETURN_OFFLINE and not _same_record(data, record_id):
+        rec["problems"].append(RETURN_OTHER_RECORD)     # (fix round 2026-12-08: compared in memory, never kept)
+        rec["verdict"] = "blocked"
     if rec["verdict"] != "ready":
         return
     block["run"] = plan
@@ -6863,11 +6897,35 @@ def _execute_return(action: dict, cfg: dict, plan: dict, run_one, record: dict) 
     ``return_status``).  A create the CLI could not confirm (ACCEPTED_UNVERIFIED, INDETERMINATE) that the read-back finds
     is VERIFIED (the CLI's own rule: her waybill's 退样单 in the list); one it does not find stays unconfirmed and the
     record says to look in 聚水潭, never to make it again.  Nothing written (FAILED, STATE_CONFLICT): no read-back."""
+    record_id = ""
+    if plan["platform"] == RETURN_OFFLINE:
+        # (fix round 2026-12-08: the offline record is read again right before the write: still exactly one record of
+        # that nickname among her sample orders, its id kept in memory to hold the CLI's answer to; else nothing run)
+        step = _return_step("samples")
+        record["steps"].append(step)
+        rows = _mine_rows(cfg, run_one, step)
+        step["command"] = _hide_uid(step["command"], cfg)
+        step["problems"] = [_hide_uid(p, cfg) for p in step["problems"]]
+        if rows is None:
+            record["problems"].append("没有执行：聚水潭的寄样单这会儿读不了，平台没有动")
+            return
+        mine = [r for r in rows if _row_platform(r) == RETURN_OFFLINE and _row_nick(r) == plan["nick"]]
+        records = {str(_row_daren(r).get("darenId")) for r in mine if _row_daren(r).get("darenId") not in (None, "")}
+        if not mine or len(records) > 1:
+            record["problems"].append(RETURN_RECORD_GONE.format(nick=_clip(plan["nick"], 30), n=len(records)))
+            return
+        step["verdict"] = "ready"
+        record_id = records.pop() if records else ""
     run = run_one(_return_argv(cfg, action, plan, execute=True), "jst", True)
     data = parse_json(run.stdout)
     rec = _return_cli_step("create", run, True, cfg, data)
     record["steps"].append(rec)
     outcome = rec["outcome"] = _return_outcome(run, data, rec, plan, cfg)
+    if (plan["platform"] == RETURN_OFFLINE and isinstance(data, dict) and outcome not in ("FAILED", "STATE_CONFLICT")
+            and not _same_record(data, record_id, plan["nick"])):
+        name = (data.get("daren") or {}).get("nickName") if isinstance(data.get("daren"), dict) else None
+        rec["problems"].append(RETURN_RECORD_CHANGED.format(nick=_clip(name or plan["nick"], 30)))
+        outcome = rec["outcome"] = "CHANGED_WITH_SIDE_EFFECT"
     data = data if isinstance(data, dict) else {}
     said = [r for r in data.get("existing" if outcome == "NO_CHANGE_NEEDED" else "rows") or [] if isinstance(r, dict)]
     said = [r for r in said if _return_row_hers(r, plan)]
@@ -6880,7 +6938,7 @@ def _execute_return(action: dict, cfg: dict, plan: dict, run_one, record: dict) 
         time.sleep(RETURN_READBACK_GAP_SEC)
     back = _return_readback(cfg, action, plan, run_one, record)
     rows = back or said
-    if back and outcome not in _DONE:
+    if back and outcome not in _DONE and outcome != "CHANGED_WITH_SIDE_EFFECT":
         rec["facts"].append(_fact("读回", f"建单的应答不干净（{outcome}），按退回单号读回的列表里有了她的退样单：算建好了"))
         outcome = rec["outcome"] = VERIFIED
     numbers = list(dict.fromkeys(str(r.get("orderNo")) for r in rows if _RETURN_NO.match(str(r.get("orderNo") or ""))))

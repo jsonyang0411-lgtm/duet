@@ -22,7 +22,7 @@ from src.prm import platforms
 
 from platform_fakes import (
     JST_UID, RET_NO, RET_ORDER, RET_SELF_DAREN, RET_SELF_NICK, RET_SELF_OLD, RET_WAYBILL, catalog, jst_mine, ret_done,
-    ret_list, ret_row, ret_sample_row, ret_self_preview, ret_self_row, rule,
+    ret_list, ret_row, ret_sample_row, ret_self_done, ret_self_preview, ret_self_row, rule,
 )
 from test_prm_return_order import argvs, cfg, node, texts  # noqa: F401
 
@@ -100,7 +100,7 @@ def test_her_offline_record_with_her_number_goes_by_that(node, cfg):  # noqa: F8
     assert block["verdict"] == "ready", texts(block)
     assert block["run"] == {"steps": ["create"], "platform": "SELF", "nick": RET_SELF_NICK, "account": RET_NO,
                             "match": "number"}
-    assert "--no=" not in " ".join(argvs(node, "return-create")[0])
+    assert f"--no={RET_NO}" in argvs(node, "return-create")[0]                    # (her number known: passed)
     assert f"线下（自建）达人记录「{RET_SELF_NICK}」，按号码尾号 0815 对上的" in texts(block)
 
 
@@ -118,6 +118,21 @@ def test_what_stops_it(node, cfg, orders, words):  # noqa: F811
     assert argvs(node, "return-create") == []                                       # (nothing asked of the CLI)
 
 
+def test_the_record_the_cli_finds_must_be_the_one_of_her_orders(node, cfg):  # noqa: F811
+    """Fix round 2026-12-08: return-create finds the offline creator by nickname; the record it found (its id, compared
+    in memory, never kept) must be the one of her sample orders, else blocked."""
+    node.rules(found(answer=ret_self_preview(daren="D7999")))
+    block = preview(cfg)
+    assert block["verdict"] == "blocked" and platforms.RETURN_OTHER_RECORD in texts(block)
+    kept = json.dumps(block, ensure_ascii=False)
+    assert RET_SELF_DAREN not in kept and "D7999" not in kept                       # (ids never kept)
+    node.rules(found())
+    assert RET_SELF_DAREN not in json.dumps(preview(cfg), ensure_ascii=False)
+    # (the real rows: no number, no shop)
+    row = ret_self_row()
+    assert row["daren"]["platformNo"] is None and row["shop"] is None
+
+
 def test_an_older_cli_is_too_old_and_nothing_runs(node, cfg):  # noqa: F811
     node.rules([rule(["samples", "--mine"], jst_mine(ret_self_row())),
                 rule(["return-create", "--platform=SELF"], stderr=RET_SELF_OLD, exit=2)])
@@ -125,11 +140,15 @@ def test_an_older_cli_is_too_old_and_nothing_runs(node, cfg):  # noqa: F811
     assert block["verdict"] == "unavailable" and platforms.RETURN_SELF_OLD in texts(block)
     assert "这台电脑的聚水潭命令行太旧" in platforms.RETURN_SELF_OLD
     assert not any("--execute" in c["argv"] for c in node.calls())
-    # (another refusal of a newer CLI is said as the CLI says it)
-    node.rules([rule(["samples", "--mine"], jst_mine(ret_self_row())),
-                rule(["return-create"], stderr=f"[USAGE] 公司达人库里找不到「{RET_SELF_NICK}」：什么都没发\n", exit=2)])
-    block = preview(cfg)
-    assert block["verdict"] == "blocked" and "聚水潭的命令不建：公司达人库里找不到" in texts(block)
+    # (another refusal of a newer CLI is said as the CLI says it, a nickname like 「Selfie」 or the word platform in it
+    # too: only the older CLI's own usage line is 「太旧」)
+    for said in (f"[USAGE] 公司达人库里找不到「{RET_SELF_NICK}」：什么都没发\n",
+                 "[USAGE] 公司达人库里找不到「Selfie小美」（platform SELF）：什么都没发\n",
+                 "[USAGE] --platform 只能是 DY、XHS、KS、WXSPH、SELF：这位达人不对\n"):
+        node.rules([rule(["samples", "--mine"], jst_mine(ret_self_row(nick="Selfie小美"))),
+                    rule(["return-create"], stderr=said, exit=2)])
+        block = preview(cfg, {**ASK, "creator_names": ["Selfie小美"]})
+        assert block["verdict"] == "blocked" and "聚水潭的命令不建：" in texts(block), said
 
 
 # ── the approval and the execution ─────────────────────────────────────────────────────────────────────────────
@@ -143,20 +162,46 @@ def test_an_approval_by_name_is_held_to_her_names(run):
     assert platforms.check_plan(platforms.check_action(ASK), BY_NAME) == BY_NAME
 
 
+def run_it(cfg, tmp_path, key=KEY):  # noqa: F811
+    return platforms.execute(platforms.check_action(ASK), cfg, plan=BY_NAME, key=key, ledger=tmp_path / "ledger",
+                             catalog=None, context={"packet_id": 3})
+
+
 def test_approved_it_is_made_once_and_read_back_by_her_nickname(node, cfg, tmp_path):  # noqa: F811
-    mine = ret_row(nick=RET_SELF_NICK, no="")
-    node.rules([rule(["return-create"], {**ret_done(rows=[mine]), **{"daren": ret_self_preview()["daren"]}}, execute=True),
+    mine = ret_row(nick=RET_SELF_NICK, no=None)
+    node.rules([rule(["samples", "--mine"], jst_mine(ret_self_row(), OTHER)),
+                rule(["return-create"], ret_self_done(), execute=True),
                 rule(["returns"], ret_list(mine, ret_row("TY0000000000099", nick="别的达人", no="someone_else_02")))])
-    out = platforms.execute(platforms.check_action(ASK), cfg, plan=BY_NAME, key=KEY, ledger=tmp_path / "ledger",
-                            catalog=None, context={"packet_id": 3})
+    out = run_it(cfg, tmp_path)
     assert out["outcome"] == "VERIFIED_SUCCESS", out
     assert out["created"] == {"return_order_no": RET_ORDER, "return_status": "退回中"}
     (made,) = argvs(node, "--execute")
     assert made[1:] == ["return-create", "--platform=SELF", f"--daren={RET_SELF_NICK}", f"--lid={RET_WAYBILL}",
                         f"--expect-uid={JST_UID}", "--execute"]
-    again = platforms.execute(platforms.check_action(ASK), cfg, plan=BY_NAME, key=KEY, ledger=tmp_path / "ledger",
-                              catalog=None, context={"packet_id": 3})
+    assert [c["argv"][1] for c in node.calls()] == ["samples", "return-create", "returns"]   # (read again first)
+    assert RET_SELF_DAREN not in json.dumps(out, ensure_ascii=False)
+    again = run_it(cfg, tmp_path)
     assert again["outcome"] == "ALREADY_RUN" and len(argvs(node, "--execute")) == 1
+
+
+def test_the_record_is_read_again_before_the_write_and_held_to_the_answer(node, cfg, tmp_path):  # noqa: F811
+    # (two records of that nickname now: nothing run)
+    node.rules([rule(["samples", "--mine"], jst_mine(ret_self_row(), ret_self_row("YP9900000202", daren="D7102")))])
+    out = run_it(cfg, tmp_path)
+    assert out["outcome"] == "NOT_RUN" and argvs(node, "--execute") == []
+    assert "对上 2 条达人记录" in " ".join(out["problems"])
+    # (the CLI's answer names another record than her orders': made, not as previewed, never made again)
+    node.rules([rule(["samples", "--mine"], jst_mine(ret_self_row())),
+                rule(["return-create"], ret_self_done(daren="D7999"), execute=True),
+                rule(["returns"], ret_list(ret_row(nick=RET_SELF_NICK, no=None)))])
+    out = run_it(cfg, tmp_path, key="e" * 32)
+    assert out["outcome"] == "CHANGED_WITH_SIDE_EFFECT", out
+    said = " ".join([*out["problems"], *(p for st in out["steps"] for p in st["problems"])])
+    assert "和预览对上的不是同一条线下达人记录" in said and "D7999" not in json.dumps(out, ensure_ascii=False)
+    node.rules([rule(["samples", "--mine"], jst_mine(ret_self_row())),
+                rule(["return-create"], ret_self_done(nick="别的达人"), execute=True),
+                rule(["returns"], ret_list())])
+    assert run_it(cfg, tmp_path, key="f" * 32)["outcome"] == "CHANGED_WITH_SIDE_EFFECT"
 
 
 # ── the worker fills it by her names ───────────────────────────────────────────────────────────────────────────
@@ -180,6 +225,19 @@ def test_the_filler_uses_her_names_when_her_number_is_not_known(worker):  # noqa
     assert "names" not in worker.fill_facts({"id": 1, "text": "", "meta": {}})
 
 
+def test_a_models_own_names_never_go_and_the_bot_holds_names_to_hers(worker, bot, tmp_path):  # noqa: F811
+    """Fix round 2026-12-08 (item 7): the drafting model's ``creator_names`` are dropped by the worker (only the bot's
+    ``meta.return_names`` fill them); the bot executes a 退样单 by names only when every name is one it holds for her."""
+    source = (Path(worker.__file__)).read_text(encoding="utf-8")
+    assert 'model_action.pop("creator_names", None)' in source
+    action = platforms.check_action({**ASK, "creator_names": ["别人的名字"]})
+    block = {"version": 1, "action": action, "verdict": "ready", "problems": [], "steps": [],
+             "run": {**BY_NAME, "nick": "别人的名字"}, "facts": [], "catalog": None, "previewed_at": 2.0}
+    packet = drafted(bot, preview=block, reply="收到")
+    out = bot.prm.decide(packet["id"], "execute")
+    assert not out["ok"] and out["error"] == bot_service.RETURN_NAMES_NOT_HERS
+
+
 def test_a_bot_that_does_not_know_names_gets_none(worker):  # noqa: F811
     class Client:
         def __init__(self, features):
@@ -199,20 +257,22 @@ def test_a_bot_that_does_not_know_names_gets_none(worker):  # noqa: F811
 
 from test_prm_worker import worker  # noqa: E402,F401
 from test_prm_platform_flow import approve, bot, clock, drafted, mac_runs, record  # noqa: E402,F401
+from src.prm import service as bot_service  # noqa: E402
 
 
 def test_the_bot_announces_it_and_runs_an_approval_by_name(bot):  # noqa: F811
     assert platforms.RETURN_NAMES_FEATURE in bot.relay.features
-    action = platforms.check_action(ASK)
-    block = {"version": 1, "action": action, "verdict": "ready", "problems": [], "steps": [], "run": BY_NAME,
-             "facts": [{"label": "达人", "value": f"{RET_SELF_NICK}（线下（自建）达人记录，按她的名字对上的，不是按平台号：先核对是不是她）"},
+    action = platforms.check_action({**ASK, "creator_names": ["小美"]})            # (her 称呼: a name the bot holds)
+    run = {**BY_NAME, "nick": "小美"}
+    block = {"version": 1, "action": action, "verdict": "ready", "problems": [], "steps": [], "run": run,
+             "facts": [{"label": "达人", "value": "小美（线下（自建）达人记录，按她的名字对上的，不是按平台号：先核对是不是她）"},
                        {"label": "还没退回", "value": "寄了 13 件 / 未退 13 件（聚水潭的数）"}],
              "catalog": None, "previewed_at": 2.0}
     packet = drafted(bot, preview=block, reply="收到")
     card = bot.prm.snapshot()["pending"][0]["platform"]
-    assert card["can_execute"] and {"label": "她的名字（找线下达人用）", "value": f"小美、{RET_SELF_NICK}"} in card["params"]
+    assert card["can_execute"] and {"label": "她的名字（找线下达人用）", "value": "小美"} in card["params"]
     job = mac_runs(bot, approve(bot, packet), record(return_order_no=RET_ORDER, return_status="退回中"))
-    assert job["meta"]["run"] == BY_NAME and job["meta"]["action"]["creator_names"] == NAMES
+    assert job["meta"]["run"] == run and job["meta"]["action"]["creator_names"] == ["小美"]
 
 
 def test_her_names_go_with_a_draft_job_whose_plan_has_a_return(tmp_path):

@@ -9752,6 +9752,12 @@ class PrmService:
             if chain_uid and chain_uid != str(action.get("creator_platform_id") or ""):
                 return {"ok": False, "error": wrong_uid_text(str(action.get("creator_platform_id") or ""), chain_uid,
                                                              commission=bool((packet.get("meta") or {}).get(BOSS_ASK)))}
+        if action.get("action") == platforms.RETURN_ACTION and action.get("creator_names"):
+            # 退样单 of an offline creator by her names (fix round 2026-12-08): every name one the bot holds for her (a
+            # name the worker or a model wrote that is not hers never finds a record of somebody else's)
+            mine = set(self.plan._return_names(int(packet["party_id"]))) if packet.get("party_id") else set()
+            if not set(action["creator_names"]) <= mine:
+                return {"ok": False, "error": RETURN_NAMES_NOT_HERS}
         opened, unsure = self._opened_before(packet)
         if opened:
             if action.get("action") == SAMPLE_TOOL:
@@ -13509,6 +13515,10 @@ def link_again(packet: dict, prefix: str) -> bool:
     data = packet.get("platform") or {}
     return (bool(prefix) and packet.get("status") == DROPPED and platforms.prefix_stopped(data.get("preview"))
             and str((data.get("action") or {}).get("title_prefix") or "") != prefix)
+
+
+RETURN_NAMES_NOT_HERS = ("退样单里找线下达人用的名字不是机器人记着的她的名字：不执行；请在聚水潭「退样管理」核对、"
+                         "手动建")
 
 
 def wrong_uid_text(uid: str, known: str, commission: bool = False) -> str:
