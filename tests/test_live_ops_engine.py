@@ -1,0 +1,735 @@
+"""直播千川投放执行内核（tools/live_ops/qc_engine.py）与沙箱钩子（tools/live_ops/qc_hook.py）。
+
+全部离线：千川命令行由 ``FakeQc`` 顶替（记录每一条 argv，按测试给的数据作答），没有任何一条命令真正发往平台。
+账号、计划、任务 ID 都是编的。测不到的：真实千川读命令的字段（``norm_row`` 的字段映射要在 M3 实机只读核对）。
+"""
+
+import copy
+import importlib.util
+import io
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools" / "live_ops"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(f"live_ops_{name}", str(TOOLS / f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+qc = _load("qc_engine")
+hook = _load("qc_hook")
+
+PLAN = "1823456789"
+APPROVER = "wxid_boss001"
+HOST = "LIVE-PC"
+LIMITS = {
+    "version": 1,
+    "account": {"expect_aavid": "1700000004821", "expect_shop_id": "12345678",
+                "cdp_endpoint": "http://127.0.0.1:9224", "default_live_plan_id": PLAN},
+    "runtime": {"writer_host": HOST, "allow_beta_execute": False, "snapshot_cache_ttl_sec": 20,
+                "write_lock_timeout_sec": 30},
+    "approval": {"approver_wxid": APPROVER, "plan_ttl_sec": 300},
+    "budgets": {"single_nobid_max_yuan": 300, "single_custom_daily_max_yuan": 500, "single_boost_max_yuan": 500,
+                "single_search_boost_max_yuan": 300, "single_heating_max_yuan": 300,
+                "session_added_budget_cap_yuan": 3000, "min_custom_budget_to_bid_ratio": 5.0},
+    "roi_guards": {"main_plan_max_drop_per_step": 0.5, "main_plan_max_drops_per_day": 2,
+                   "main_plan_min_roi_floor": 14.0, "main_plan_max_raise_pct": 0.10},
+    "heating_guards": {"max_bid_edits_per_plan_per_day": 2, "max_bid_yuan": 5.0},
+    "fresh_read": {"enabled": True, "max_age_sec": 5, "abort_on_new_orders": True},
+    "sentinel": {"pre_live_check_time": "09:30", "report_interval_min": 15, "poll_interval_sec": 60,
+                 "nobid_stop_cost_yuan": 25.0, "alert_cooldown_min": 15},
+    "action_maturity": {
+        "heat_start_nobid": "ga", "heat_start_custom_deal": "ga", "heat_start_custom_net_roi": "beta",
+        "heat_stop": "ga", "heat_switch": "ga", "heat_edit_nobid": "ga", "heat_edit_custom": "beta", "heat_bid": "ga",
+        "plan_roi": "ga", "boost_start": "ga", "boost_edit": "beta", "boost_stop": "beta",
+        "search_boost_start": "beta", "search_boost_edit_roi": "beta", "search_boost_switch": "beta",
+        "heating_create": "beta", "heating_switch": "beta", "heating_bid": "beta", "heating_edit": "beta"},
+}
+NOBID = "90123456"
+CUSTOM = "90123457"
+HEATING = "70000001"
+
+
+def _task(task_id, mode, cost, orders, budget, bid=None):
+    """一行 heat-tasks，照真实投影的样子（budgetYuan、metrics 里是平台的指标名）。"""
+    return {"id": task_id, "name": f"任务{task_id[-2:]}", "status": "running",
+            "mode": {"code": 7 if mode == "nobid" else 0, "name": "放量投放" if mode == "nobid" else "控成本投放"},
+            "goal": {"name": None if mode == "nobid" else "直播间成交"}, "budgetYuan": budget, "bidYuan": bid,
+            "materials": [{"id": "74123456789", "name": "短檐爵士帽"}],
+            "metrics": {"stat_cost_for_roi2_assist": {"value": cost},
+                        "total_pay_order_count_for_roi2_assist": {"value": orders}}}
+
+
+class FakeQc:
+    """离线的 ``node bin/dy.mjs``：读命令答 ``rows``，写命令没有 ``--execute`` 答预览，有则答 ``execute_answer``。"""
+
+    def __init__(self):
+        self.calls = []
+        self.plan = {"id": PLAN, "name": "辰星一叶-全域直播", "status": "delivery-ok", "roiGoal": 16.5, "budget": 3000,
+                     "metrics": {"stat_cost": 2410.5, "pay_order_count": 112}}
+        self.tasks = {NOBID: _task(NOBID, "nobid", 26.4, 0, 100), CUSTOM: _task(CUSTOM, "custom", 80, 3, 200, 30)}
+        self.heating = {"id": HEATING, "name": "加热1", "status": "running", "bid": 2.0, "budget": 200,
+                        "metrics": {"stat_cost": 10, "pay_order_count": 1}}
+        self.read_code = 0
+        self.execute_answer = (0, {"overall": "VERIFIED", "executed": True, "platformWrites": 1})
+        self.execute_error = None
+        self.on_read = None
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv[2] == "doctor":
+            return qc.DyResult(0, {"sites": [{"site": "qianchuan", "tab": "on-site"}]})
+        command = argv[3]
+        reads = {"uni-live-campaigns": [self.plan], "heat-tasks": list(self.tasks.values()),
+                 "heating-list": [self.heating], "boost-tasks": [], "search-boost-tasks": [], "plan-live-videos": []}
+        if command in reads:
+            if self.on_read:
+                self.on_read(command)
+            if self.read_code:
+                return qc.DyResult(self.read_code, None, "blocked")
+            return qc.DyResult(0, {"rows": copy.deepcopy(reads[command])})
+        if "--execute" not in argv:
+            return qc.DyResult(0, {"overall": "PREVIEW_ONLY", "executed": False, "platformWrites": 0})
+        if self.execute_error:
+            raise self.execute_error
+        return qc.DyResult(*self.execute_answer)
+
+    def executed(self):
+        return [c for c in self.calls if "--execute" in c]
+
+    def new_order(self, task_id, orders=1):
+        self.tasks[task_id]["metrics"]["total_pay_order_count_for_roi2_assist"]["value"] = orders
+
+
+class Clock:
+    def __init__(self):
+        self.at = datetime(2026, 12, 8, 16, 15, 2, tzinfo=qc.BEIJING)
+
+    def __call__(self):
+        return self.at
+
+
+@pytest.fixture
+def fake():
+    return FakeQc()
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+def make_engine(tmp_path, fake, clock, limits=None, host=HOST):
+    return qc.Engine(tmp_path / "ws", copy.deepcopy(limits or LIMITS), fake, now=clock, hostname=lambda: host)
+
+
+@pytest.fixture
+def engine(tmp_path, fake, clock):
+    return make_engine(tmp_path, fake, clock)
+
+
+def refused(code, call, *args, **kwargs):
+    with pytest.raises(qc.EngineError) as caught:
+        call(*args, **kwargs)
+    assert caught.value.code == code, caught.value.message
+    return caught.value
+
+
+def approve(engine, plan, **kwargs):
+    return engine.commit(plan["plan_id"], plan["digest"], APPROVER, **kwargs)
+
+
+NOBID_START = {"mode": "nobid", "budget": 100, "duration": 1.5, "videos": ["74123456789"]}
+
+
+# ---- limits.json -----------------------------------------------------------------------------------------------------
+
+def test_limits_recommended_config_is_valid():
+    assert qc.schema_problems(LIMITS) == []
+
+
+@pytest.mark.parametrize("path,value,word", [
+    (("account", "expect_aavid"), "<填真实千川aavid>", "expect_aavid"),
+    (("account", "cdp_endpoint"), "http://10.0.0.8:9224", "cdp_endpoint"),
+    (("budgets", "single_nobid_max_yuan"), 99999, "single_nobid_max_yuan"),
+    (("budgets", "min_custom_budget_to_bid_ratio"), 3, "min_custom_budget_to_bid_ratio"),
+    (("heating_guards", "max_bid_edits_per_plan_per_day"), 3, "max_bid_edits_per_plan_per_day"),
+    (("runtime", "allow_beta_execute"), "false", "allow_beta_execute"),
+    (("approval", "plan_ttl_sec"), 300.5, "plan_ttl_sec"),
+    (("action_maturity", "heat_stop"), "stable", "heat_stop"),
+    (("budgets", "bonus"), 1, "bonus"),
+])
+def test_limits_problems_are_found(path, value, word):
+    limits = copy.deepcopy(LIMITS)
+    limits[path[0]][path[1]] = value
+    problems = qc.schema_problems(limits)
+    assert len(problems) == 1 and word in problems[0]
+
+
+def test_limits_missing_section_and_wrong_version():
+    limits = copy.deepcopy(LIMITS)
+    del limits["fresh_read"]
+    limits["version"] = 2
+    assert len(qc.schema_problems(limits)) == 2
+
+
+def test_invalid_limits_file_refuses_every_subcommand(tmp_path, fake):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "limits.json").write_text(json.dumps({**LIMITS, "version": 9}), encoding="utf-8")
+    result, code = qc.run(["--workspace", str(workspace), "snapshot"], runner=fake)
+    assert code == qc.EXIT_USAGE and result["ok"] is False and result["problems"]
+    assert fake.calls == []
+
+
+# ---- prepare ---------------------------------------------------------------------------------------------------------
+
+def test_prepare_previews_without_execute_and_writes_plan(engine, fake):
+    plan = engine.prepare("heat_start", NOBID_START, requester="wxid_jason", source="fast")
+    assert plan["plan_id"] == "Q1" and plan["digest"].startswith("sha256:")
+    assert plan["maturity"] == "ga" and not plan["requires_fresh_read"] and plan["budget_delta_yuan"] == 100
+    assert plan["expires_at"] == "2026-12-08T16:20:02+08:00"
+    assert "确认 Q1" in plan["card_text"] and "拒绝 Q1" in plan["card_text"]
+    assert fake.executed() == []
+    preview = fake.calls[-1]
+    assert preview[:4] == ["node", "bin/dy.mjs", "qianchuan", "heat-start"]
+    assert preview[preview.index("--expect-aavid") + 1] == LIMITS["account"]["expect_aavid"] and "--no-open" in preview
+    assert plan["dy_argv_preview"][-2:] == ["--duration", "1.5"]
+    assert engine.prepare("heat_start", NOBID_START)["plan_id"] == "Q2"
+
+
+@pytest.mark.parametrize("action,params,rule", [
+    ("heat_start", {**NOBID_START, "budget": 301}, "single_budget_cap"),
+    ("heat_start", {**NOBID_START, "budget": 90}, "nobid_min_budget"),
+    ("heat_start", {"mode": "custom", "goal": "deal", "material": "live", "budget": 140, "bid": 30}, "budget_bid_ratio"),
+    ("heat_start", {"mode": "custom", "goal": "deal", "material": "live", "budget": 501, "bid": 30}, "single_budget_cap"),
+    ("heat_bid", {"task": CUSTOM, "to": 45}, "budget_bid_ratio"),
+    ("heat_edit", {"task": NOBID, "budget": 105}, "budget_step_min"),
+    ("heat_edit", {"task": NOBID, "add_budget": 250}, "single_budget_cap"),
+    ("plan_roi", {"to": 15.9}, "roi_drop_step"),
+    ("plan_roi", {"to": 13.9, "from": 14.2}, "roi_floor"),
+    ("plan_roi", {"to": 18.5}, "roi_raise_pct"),
+    ("boost_start", {"budget": 600, "duration": 1, "name": "起量", "target": "buy"}, "single_budget_cap"),
+    ("search_boost_start", {"budget": 301, "roi": 10, "name": "抢首屏"}, "single_budget_cap"),
+    ("heating_create", {"mode": "custom", "name": "加热", "aweme": "ace7", "budget": 200, "bid": 6,
+                        "videos": ["74123456789"]}, "heating_max_bid"),
+    ("heating_bid", {"id": HEATING, "to": 5.5}, "heating_max_bid"),
+    ("heating_edit", {"id": HEATING, "budget": 400}, "single_budget_cap"),
+])
+def test_prepare_limit_rejected_40(engine, fake, action, params, rule):
+    error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, action, params)
+    assert rule in error.extra["violations"]
+    assert list(engine.plans_dir.iterdir()) == []
+    assert not any(c[3] not in ("uni-live-campaigns", "heat-tasks", "heating-list") for c in fake.calls)
+
+
+def test_prepare_on_non_writer_host_40(tmp_path, fake, clock):
+    other = make_engine(tmp_path, fake, clock, host="MACBOOK")
+    assert refused(qc.EXIT_LIMIT_REJECTED, other.prepare, "heat_start", NOBID_START).extra["violations"] == ["writer_host"]
+    assert fake.calls == []
+    assert other.snapshot()["ok"]                       # 非写主机仍可只读
+
+
+def test_disabled_and_unregistered_actions_40(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["action_maturity"]["heat_stop"] = "disabled"
+    del limits["action_maturity"]["plan_roi"]
+    engine = make_engine(tmp_path, fake, clock, limits)
+    refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "heat_stop", {"task": NOBID})
+    refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "plan_roi", {"to": 16.2})
+
+
+@pytest.mark.parametrize("action,params", [
+    ("heat_start", {**NOBID_START, "duration": 1.2}),
+    ("heat_start", {**NOBID_START, "videos": ["abc; rm"]}),
+    ("heat_start", {"mode": "custom", "goal": "deal", "material": "live", "budget": 200}),
+    ("heat_stop", {"task": "99999999"}),
+    ("heat_stop", {"task": [NOBID] * 11}),
+    ("heat_stop", {"task": "#7"}),
+    ("heat_edit", {"task": CUSTOM, "bid": 20, "roi": 3}),
+    ("heat_switch", {"task": NOBID, "to": "maybe"}),
+    ("plan_roi", {"to": 16.5}),
+    ("boost_start", {"budget": 200, "duration": 1, "name": "--execute", "target": "buy"}),
+    ("launch_rocket", {}),
+])
+def test_prepare_usage_errors_2(engine, action, params):
+    refused(qc.EXIT_USAGE, engine.prepare, action, params)
+
+
+@pytest.mark.parametrize("code", [qc.EXIT_RISK_WALL, qc.EXIT_LOGIN_EXPIRED, qc.EXIT_ACCOUNT_MISMATCH])
+def test_wall_login_and_account_mismatch_pass_through(engine, fake, code):
+    fake.read_code = code
+    refused(code, engine.prepare, "heat_stop", {"task": NOBID})
+    refused(code, engine.snapshot, fresh=True)
+    assert engine.doctor()[1] == code
+
+
+def test_fresh_read_flag_per_direction(engine):
+    assert engine.prepare("heat_stop", {"task": NOBID})["requires_fresh_read"]
+    assert engine.prepare("heat_switch", {"task": NOBID, "to": "off"})["requires_fresh_read"]
+    assert not engine.prepare("heat_switch", {"task": NOBID, "to": "on"})["requires_fresh_read"]
+    assert engine.prepare("heat_bid", {"task": CUSTOM, "to": 25})["requires_fresh_read"]
+    assert not engine.prepare("heat_bid", {"task": CUSTOM, "to": 35})["requires_fresh_read"]
+    assert engine.prepare("plan_roi", {"to": 16.0})["requires_fresh_read"]
+    assert not engine.prepare("plan_roi", {"to": 17.0})["requires_fresh_read"]
+    assert not engine.prepare("heat_edit", {"task": NOBID, "add_budget": 100})["requires_fresh_read"]
+
+
+def test_system_paused_switch_on_is_beta(engine, fake):
+    fake.tasks[NOBID]["status"] = "system-disable"
+    plan = engine.prepare("heat_switch", {"task": NOBID, "to": "on"})
+    assert plan["maturity"] == "beta" and plan["requires_page_verify"]
+    refused(qc.EXIT_LIMIT_REJECTED, approve, engine, plan)
+
+
+# ---- commit：成功、审批人、主机、beta -------------------------------------------------------------------------------
+
+def test_commit_executes_once_and_records(engine, fake):
+    plan = engine.prepare("heat_start", NOBID_START)
+    done = approve(engine, plan)
+    assert done["state"] == "verified_success" and "Q1" in done["receipt"]
+    assert len(fake.executed()) == 1 and fake.executed()[0][-1] == "--execute"
+    states = [r["state"] for r in engine.ledger_rows()]
+    assert states == ["claimed", "verified_success"]
+    journal = (engine.sessions_dir / "2026-12-08.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(journal) == 1 and json.loads(journal[0])["plan_id"] == "Q1"
+    assert engine.ledger()["session_added_budget_yuan"] == 100
+
+
+def test_commit_only_by_approver_on_writer_host(tmp_path, engine, fake, clock):
+    plan = engine.prepare("heat_start", NOBID_START)
+    error = refused(qc.EXIT_LIMIT_REJECTED, engine.commit, plan["plan_id"], plan["digest"], "wxid_jason")
+    assert error.extra["violations"] == ["approver"]
+    other = make_engine(tmp_path, fake, clock, host="MACBOOK")
+    assert refused(qc.EXIT_LIMIT_REJECTED, approve, other, plan).extra["violations"] == ["writer_host"]
+    assert fake.executed() == [] and engine.ledger_rows() == []
+
+
+def test_beta_action_previews_but_commit_40_until_unlocked(tmp_path, fake, clock):
+    engine = make_engine(tmp_path, fake, clock)
+    plan = engine.prepare("heating_switch", {"id": HEATING, "to": "on"})
+    assert plan["maturity"] == "beta" and plan["requires_page_verify"]
+    assert refused(qc.EXIT_LIMIT_REJECTED, approve, engine, plan).extra["violations"] == ["beta_locked"]
+    assert fake.executed() == []
+    limits = copy.deepcopy(LIMITS)
+    limits["runtime"]["allow_beta_execute"] = True
+    done = approve(make_engine(tmp_path, fake, clock, limits), plan)
+    assert done["requires_page_verify"] and "千川页面核对" in done["receipt"]
+
+
+def test_commit_rejects_tampered_wrong_and_expired_plans(engine, fake, clock):
+    plan = engine.prepare("heat_start", NOBID_START)
+    refused(qc.EXIT_USAGE, engine.commit, plan["plan_id"], "sha256:" + "0" * 64, APPROVER)
+    refused(qc.EXIT_USAGE, engine.commit, "Q99", plan["digest"], APPROVER)
+    path = engine.plans_dir / "Q1.json"
+    original = path.read_text(encoding="utf-8")
+    edited = json.loads(original)
+    edited["calls"][0][1][edited["calls"][0][1].index("--budget") + 1] = "300"
+    path.write_text(json.dumps(edited), encoding="utf-8")
+    refused(qc.EXIT_USAGE, approve, engine, plan)                 # 落盘后被改过
+    path.write_text(original, encoding="utf-8")
+    clock.at += timedelta(seconds=301)
+    refused(qc.EXIT_USAGE, approve, engine, plan)                 # 过期
+    assert fake.executed() == []
+
+
+# ---- commit：计数类风控（40） ---------------------------------------------------------------------------------------
+
+def test_session_budget_cap_40(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["budgets"]["session_added_budget_cap_yuan"] = 250
+    engine = make_engine(tmp_path, fake, clock, limits)
+    first = engine.prepare("heat_start", NOBID_START)
+    second = engine.prepare("heat_start", NOBID_START)
+    third = engine.prepare("heat_start", NOBID_START)             # 出单时还没人执行，三张都过
+    approve(engine, first)
+    approve(engine, second)
+    assert refused(qc.EXIT_LIMIT_REJECTED, approve, engine, third).extra["violations"] == ["session_budget_cap"]
+    error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "heat_start", NOBID_START)
+    assert error.extra["violations"] == ["session_budget_cap"]
+    assert len(fake.executed()) == 2
+    clock.at += timedelta(days=1)                                 # 第二天重新计
+    assert engine.prepare("heat_start", NOBID_START)["ok"]
+
+
+def test_third_roi_drop_of_the_day_40(engine, fake):
+    for target in (16.2, 15.9):
+        approve(engine, engine.prepare("plan_roi", {"to": target}))
+        fake.plan["roiGoal"] = target
+    error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "plan_roi", {"to": 15.6})
+    assert error.extra["violations"] == ["roi_drops_per_day"]
+    assert engine.prepare("plan_roi", {"to": 16.4})["ok"]         # 提 ROI 不占降的次数
+    sent = fake.executed()[0]
+    assert sent[sent.index("--from") + 1] == "16.5" and sent[sent.index("--to") + 1] == "16.2"
+
+
+def test_roi_drop_count_is_rechecked_at_commit(engine, fake):
+    plans = [engine.prepare("plan_roi", {"to": 16.2}) for _ in range(3)]
+    approve(engine, plans[0])
+    approve(engine, plans[1])
+    assert refused(qc.EXIT_LIMIT_REJECTED, approve, engine, plans[2]).extra["violations"] == ["roi_drops_per_day"]
+
+
+def test_third_heating_bid_edit_of_the_day_40(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["runtime"]["allow_beta_execute"] = True
+    engine = make_engine(tmp_path, fake, clock, limits)
+    approve(engine, engine.prepare("heating_bid", {"id": HEATING, "to": 2.5}))
+    fake.heating["bid"] = 2.5
+    approve(engine, engine.prepare("heating_edit", {"id": HEATING, "bid": 3}))       # heating-edit 带 --bid 也计数
+    fake.heating["bid"] = 3
+    error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "heating_bid", {"id": HEATING, "to": 3.5})
+    assert error.extra["violations"] == ["heating_bid_edits_per_day"]
+    assert engine.prepare("heating_edit", {"id": HEATING, "budget": 250})["ok"]      # 不改价的不受限
+
+
+# ---- commit：关前重读（41） -----------------------------------------------------------------------------------------
+
+def test_new_order_before_stop_aborts_41_then_force_close(engine, fake):
+    plan = engine.prepare("heat_stop", {"task": NOBID})
+    assert plan["baseline_metrics"] == {"cost": 26.4, "orders": 0}
+    refused(qc.EXIT_USAGE, approve, engine, plan, force_close=True)           # 没被拦过的单不能强关
+    fake.new_order(NOBID)
+    error = refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan)
+    assert "强关 Q1" in error.message and fake.executed() == [] and engine.ledger_rows() == []
+    refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan)                # 再确认还是拦
+    done = approve(engine, plan, force_close=True)
+    assert done["state"] == "verified_success" and len(fake.executed()) == 1
+    assert engine.ledger_rows()[-1]["force_close"] is True
+
+
+def test_fresh_read_passes_when_nothing_changed(engine, fake):
+    approve(engine, engine.prepare("heat_stop", {"task": NOBID}))
+    assert len(fake.executed()) == 1
+
+
+def test_fresh_read_aborts_on_status_change_and_unreadable_orders(engine, fake):
+    plan = engine.prepare("heat_switch", {"task": NOBID, "to": "off"})
+    fake.tasks[NOBID]["status"] = "paused"
+    refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan)
+    plan = engine.prepare("heat_stop", {"task": CUSTOM})
+    fake.tasks[CUSTOM]["metrics"] = {}
+    assert "读不到成交数" in refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan).message
+    assert fake.executed() == []
+
+
+def test_lowering_bid_and_roi_are_fresh_read_guarded(engine, fake):
+    plan = engine.prepare("heat_bid", {"task": CUSTOM, "to": 25})
+    fake.new_order(CUSTOM, 4)
+    refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan)
+    plan = engine.prepare("plan_roi", {"to": 16.2})
+    fake.plan["metrics"]["pay_order_count"] = 113
+    refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan)
+    assert fake.executed() == []
+
+
+def test_slow_fresh_read_aborts_41(tmp_path, fake, clock):
+    ticks = iter(range(0, 1000, 6))
+    engine = qc.Engine(tmp_path / "ws", copy.deepcopy(LIMITS), fake, now=clock, hostname=lambda: HOST,
+                       clock=lambda: next(ticks))
+    plan = engine.prepare("heat_stop", {"task": NOBID})
+    refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan)
+    assert fake.executed() == []
+
+
+def test_fresh_read_can_be_switched_off_in_limits(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["fresh_read"]["enabled"] = False
+    engine = make_engine(tmp_path, fake, clock, limits)
+    plan = engine.prepare("heat_stop", {"task": NOBID})
+    fake.new_order(NOBID)
+    assert approve(engine, plan)["state"] == "verified_success"
+
+
+# ---- commit：幂等账本（42）、写锁（43）、不确定结果 -----------------------------------------------------------------
+
+def test_second_commit_is_refused_42_with_first_result(engine, fake):
+    plan = engine.prepare("heat_start", NOBID_START)
+    first = approve(engine, plan)
+    error = refused(qc.EXIT_ALREADY_COMMITTED, approve, engine, plan)
+    assert error.extra["state"] == "verified_success" and error.extra["receipt"] == first["receipt"]
+    assert len(fake.executed()) == 1 and len(engine.ledger_rows()) == 2
+
+
+def test_crash_after_claim_never_resends_42(engine, fake):
+    plan = engine.prepare("heat_start", NOBID_START)
+    fake.execute_error = RuntimeError("power cut")
+    with pytest.raises(RuntimeError):
+        approve(engine, plan)
+    assert [r["state"] for r in engine.ledger_rows()] == ["claimed"]
+    fake.execute_error = None
+    assert refused(qc.EXIT_ALREADY_COMMITTED, approve, engine, plan).extra["state"] == "uncertain"
+    assert len(fake.executed()) == 1
+    assert engine.session_added() == 100                          # 可能已写出去：照样占本场额度
+
+
+@pytest.mark.parametrize("answer,state,code,counted", [
+    ((1, {"overall": "UNCERTAIN", "platformWrites": 1}), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
+    ((1, None), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
+    ((0, {"overall": "PARTIAL", "platformWrites": 1}), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
+    ((1, {"overall": "REFUSED", "platformWrites": 0}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
+    ((1, {"overall": "FAILED", "platformWrites": 0}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
+    ((1, {"overall": "FAILED", "platformWrites": 1}), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
+    ((79, None), "failed", qc.EXIT_ACCOUNT_MISMATCH, 0),
+    ((76, None), "uncertain", qc.EXIT_RISK_WALL, 100),
+    ((130, None), "uncertain", qc.EXIT_INTERRUPTED, 100),
+])
+def test_non_verified_results_are_never_retried(engine, fake, answer, state, code, counted):
+    plan = engine.prepare("heat_start", NOBID_START)
+    fake.execute_answer = answer
+    error = refused(code, approve, engine, plan)
+    assert error.extra["state"] == state and engine.ledger_rows()[-1]["state"] == state
+    assert engine.session_added() == counted
+    fake.execute_answer = (0, {"overall": "VERIFIED"})
+    refused(qc.EXIT_ALREADY_COMMITTED, approve, engine, plan)
+    assert len(fake.executed()) == 1
+
+
+def test_stop_many_runs_one_by_one_and_stops_at_first_problem(engine, fake):
+    plan = engine.prepare("heat_stop", {"task": [NOBID, CUSTOM]})
+    answers = iter([(0, {"overall": "VERIFIED"}), (1, {"overall": "REFUSED", "platformWrites": 0})])
+    original = fake.__call__
+
+    def scripted(argv):
+        fake.execute_answer = next(answers) if "--execute" in argv else fake.execute_answer
+        return original(argv)
+    engine.runner = scripted
+    error = refused(qc.EXIT_ERROR_OR_UNCERTAIN, approve, engine, plan)
+    assert error.extra["state"] == "uncertain" and len(fake.executed()) == 2          # 一半成了：交人工核对
+    assert all(c.count("--task") == 1 for c in fake.executed())
+
+
+def test_write_lock_timeout_43(engine, fake):
+    plan = engine.prepare("heat_start", NOBID_START)
+    engine.lock_timeout = 0.3
+    holder = qc._load_oscompat().open_lock(engine.lock_path)
+    try:
+        assert qc._load_oscompat().try_lock(holder)
+        refused(qc.EXIT_LOCK_TIMEOUT, approve, engine, plan)
+    finally:
+        holder.close()
+    assert fake.executed() == [] and engine.ledger_rows() == []
+    assert approve(engine, plan)["state"] == "verified_success"   # 锁放开后同一张单照常执行
+
+
+# ---- snapshot / doctor / 命令行 --------------------------------------------------------------------------------------
+
+def test_snapshot_short_numbers_alerts_and_cache(engine, fake, clock):
+    first = engine.snapshot()
+    assert first["plan"]["id"] == PLAN and first["plan"]["roi_goal"] == 16.5 and not first["from_cache"]
+    assert [(t["short_no"], t["task_id"], t["mode"]) for t in first["heat_tasks"]] == [(1, NOBID, "nobid"), (2, CUSTOM, "custom")]
+    assert [a["rule"] for a in first["alerts"]] == ["nobid_spend_zero_orders"] and first["alerts"][0]["task_id"] == NOBID
+    reads = len(fake.calls)
+    assert engine.snapshot()["from_cache"] and len(fake.calls) == reads
+    assert not engine.snapshot(fresh=True)["from_cache"]
+    clock.at += timedelta(seconds=21)
+    assert not engine.snapshot()["from_cache"]
+    del fake.tasks[NOBID]                                         # 编号只增不复用
+    fake.tasks["90123499"] = _task("90123499", "nobid", 5, 0, 100)
+    again = engine.snapshot(fresh=True)
+    assert [(t["short_no"], t["task_id"]) for t in again["heat_tasks"]] == [(2, CUSTOM), (3, "90123499")]
+    assert again["alerts"] == []
+    assert fake.executed() == []
+
+
+def test_short_number_resolves_in_prepare(engine, fake):
+    engine.snapshot()
+    plan = engine.prepare("heat_stop", {"task": "#1"})
+    assert plan["dy_argv_preview"][-2:] == ["--task", NOBID]
+
+
+def test_doctor_reports(tmp_path, engine, fake, clock):
+    report, code = engine.doctor()
+    assert code == 0 and report["ok"] and report["tab_status"] == "on-site" and report["aavid_tail"] == "4821"
+    assert report["account_verified"] and report["live_plans_found"] == 1
+    report, code = make_engine(tmp_path, fake, clock, host="MACBOOK").doctor()
+    assert code == 0 and not report["ok"] and not report["writer_host_ok"] and report["problems"]
+
+
+def test_command_line_prints_one_json_and_exit_code(tmp_path, fake, clock, capsys, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "limits.json").write_text(json.dumps(LIMITS), encoding="utf-8")
+    options = {"runner": fake, "now": clock, "hostname": lambda: HOST}
+    params = workspace / "params.json"
+    params.write_text(json.dumps({**NOBID_START, "budget": 500}), encoding="utf-8")
+    result, code = qc.run(["--workspace", str(workspace), "prepare", "--action", "heat_start",
+                           "--params", f"@{params}", "--source", "ai"], **options)
+    assert code == 40 and result["error"] == "LIMIT_REJECTED" and result["violations"] == ["single_budget_cap"]
+    result, code = qc.run(["--workspace", str(workspace), "prepare", "--action", "heat_start",
+                           "--params", json.dumps(NOBID_START)], **options)
+    assert code == 0 and result["plan_id"] == "Q1"
+    done, code = qc.run(["--workspace", str(workspace), "commit", "--plan-id", "Q1", "--digest", result["digest"],
+                         "--approved-by", APPROVER], **options)
+    assert code == 0 and done["state"] == "verified_success"
+    again, code = qc.run(["--workspace", str(workspace), "commit", "--plan-id", "Q1", "--digest", result["digest"],
+                          "--approved-by", APPROVER], **options)
+    assert code == 42 and again["error"] == "ALREADY_COMMITTED"
+    for bad in (["--workspace", str(workspace), "prepare", "--act", "heat_stop", "--params", "{}"],     # 不认缩写
+                ["--workspace", str(workspace), "explode"], ["--workspace", str(workspace)], ["snapshot"]):
+        monkeypatch.delenv("LIVE_OPS_WORKSPACE", raising=False)
+        assert qc.run(bad, **options)[1] == qc.EXIT_USAGE
+    monkeypatch.setattr(qc, "run", lambda argv: ({"ok": True, "中文": "直出"}, 0))
+    assert qc.main(["ledger"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "中文": "直出"}
+
+
+def test_execute_flag_has_a_single_source():
+    source = (TOOLS / "qc_engine.py").read_text(encoding="utf-8")
+    assert source.count('argv.append("--execute")') == 1 and source.count("execute=True") == 1
+
+
+# ---- qc_hook：铁桶沙箱 ----------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def box(tmp_path):
+    workspace = tmp_path / "live-ops-workspace"
+    job = tmp_path / "relay" / "inbox" / "job-12"
+    outside = tmp_path / "outside"
+    for folder in (workspace / "sessions", workspace / "plans", workspace / "reports", workspace / ".locks", job, outside):
+        folder.mkdir(parents=True)
+    for name in ("handbook.md", "limits.json", "qc_ledger.jsonl", "sessions/2026-12-08.jsonl", "sessions/notes.md"):
+        (workspace / name).write_text("x", encoding="utf-8")
+    (outside / ".env").write_text("SECRET", encoding="utf-8")
+    (outside / "prm.db").write_text("db", encoding="utf-8")
+    env = {"LIVE_OPS_WORKSPACE": str(workspace), "LIVE_OPS_JOB_DIR": str(job)}
+
+    def ask(tool, **tool_input):
+        return hook.decide(tool, tool_input, str(workspace), env)[0]
+    ask.workspace, ask.job, ask.outside, ask.env = workspace, job, outside, env
+    return ask
+
+
+ENGINE_CMD = f"python -X utf8 {str(TOOLS / 'qc_engine.py')}"
+
+
+def test_hook_reads_only_inside_workspace_and_job_folder(box):
+    assert box("Read", file_path=str(box.workspace / "handbook.md")) == "allow"
+    assert box("Read", file_path="sessions/notes.md") == "allow"
+    assert box("Read", file_path=str(box.job / "shot.png")) == "allow"
+    assert box("Grep", pattern="ROI", path=str(box.workspace / "sessions")) == "allow"
+    assert box("Grep", pattern="ROI") == "allow"
+    assert box("Glob", pattern="sessions/*.md") == "allow"
+    for path in (str(box.outside / ".env"), "../outside/.env", str(box.workspace / ".." / "outside" / "prm.db"),
+                 "sessions/../../outside/prm.db", str(box.workspace) + "-evil/x.md", "~/.claude-relay/config.json",
+                 "//server/share/x", str(box.workspace / "PROGRA~1" / "x.md"),
+                 str(box.workspace / "handbook.md") + "::$DATA", str(box.workspace / "handbook.md.") , "",
+                 str(box.job.parent / "job-13" / "x.png")):
+        assert box("Read", file_path=path) == "deny", path
+    assert box("Grep", pattern="key", path=str(box.outside)) == "deny"
+    assert box("Grep", pattern="key", glob="../**/*.env") == "deny"
+    assert box("Glob", pattern="../outside/*") == "deny"
+    assert box("Glob", pattern=str(box.outside / "*")) == "deny"
+    assert box("Glob", pattern="*", path=str(box.outside)) == "deny"
+
+
+def test_hook_refuses_links_out_of_the_workspace(box):
+    os.symlink(str(box.outside), str(box.workspace / "sessions" / "out"))
+    os.symlink(str(box.workspace / "limits.json"), str(box.workspace / "sessions" / "alias.md"))
+    assert box("Read", file_path="sessions/out/.env") == "deny"
+    assert box("Write", file_path="sessions/out/x.md", content="x") == "deny"
+    assert box("Edit", file_path="sessions/alias.md") == "deny"
+
+
+def test_hook_writes_only_handbook_and_session_notes(box):
+    assert box("Edit", file_path=str(box.workspace / "handbook.md")) == "allow"
+    assert box("Write", file_path="sessions/2026-12-08-复盘.md", content="x") == "allow"
+    assert box("Write", file_path=str(box.workspace / "SESSIONS" / "Notes.MD"), content="x") == "allow"
+    for path in ("limits.json", "LIMITS.JSON", "plans/Q1.json", ".locks/qc_write.lock", "qc_ledger.jsonl",
+                 "sessions/2026-12-08.jsonl", "sessions/2026-12-08-index.json", "sessions/sub/x.md", "notes.md",
+                 "sessions/../limits.json", "sessions/../handbook.md/../limits.json", str(box.outside / "x.md"),
+                 str(box.job / "x.md")):
+        assert box("Write", file_path=path, content="{}") == "deny", path
+        assert box("Edit", file_path=path) == "deny", path
+
+
+@pytest.mark.parametrize("tail", [
+    "doctor", "ledger", "snapshot --fresh", "snapshot --fresh --png reports/snap-1.png --plan-id 1823456789",
+    """prepare --action heat_start --params '{"mode":"nobid","budget":100,"duration":1.5,"videos":["74123456789"]}' --source ai""",
+    "prepare --action heat_stop --params @sessions/stop.json --source=ai --requester wxid_jason",
+])
+def test_hook_allows_the_engine_read_and_prepare_forms(box, tail):
+    assert box("Bash", command=f"{ENGINE_CMD} {tail}") == "allow"
+    assert box("PowerShell", command=f"{ENGINE_CMD} {tail}") == "allow"
+
+
+@pytest.mark.parametrize("command", [
+    "{E} commit --plan-id Q1 --digest sha256:abc --approved-by wxid_boss001",
+    "{E} 'com''mit' --plan-id Q1",
+    "{E} prepare --action heat_stop --params '{{}}'",
+    "{E} prepare --action heat_stop --params '{{}}' --source fast",
+    "{E} prepare --action heat_stop --params '{{}}' --source ai --limits sessions/loose.md",
+    "{E} prepare --action heat_stop --params '{{}}' --source ai --lim'its' sessions/loose.md",
+    "{E} prepare --action heat_stop --params '{{}}' --source ai \"--work\"space=sessions",
+    "{E} --workspace sessions snapshot",
+    "{E} snapshot --png handbook.md",
+    "{E} snapshot --png ../outside/x.png",
+    "{E} prepare --action heat_stop --params @../outside/.env --source ai",
+    "{E} prepare --action heat_stop --params @../outside/p.json --source ai",
+    "{E} snapshot; node bin/dy.mjs qianchuan heat-stop --execute",
+    "{E} snapshot && whoami",
+    "{E} snapshot | tee out.txt",
+    "{E} snapshot > limits.json",
+    "{E} snapshot $(whoami)",
+    "{E} snapshot `whoami`",
+    "{E} snapshot\nwhoami",
+    "{E} snapshot --execute",
+    "node bin/dy.mjs qianchuan heat-stop --id 1 --task 2 --execute",
+    "node bin/dy.mjs qianchuan heat-tasks --id 1",
+    "python -c 'print(1)'",
+    "python -X utf8 -c 'print(1)'",
+    "python {P} snapshot",
+    "python -X utf8 /tmp/qc_engine.py snapshot",
+    "python -X utf8 {D}/qc_hook.py snapshot",
+    "/tmp/python -X utf8 {P} snapshot",
+    "cat ../outside/.env",
+    "type prm.db",
+    "cat handbook.md",
+    "ls",
+    "powershell -c Get-Content limits.json",
+    "cmd /c dir",
+    "bash -lc ls",
+    "taskkill /im webot.exe",
+    "schtasks /create /tn x",
+    "git commit -m x",
+    "echo token",
+    "",
+])
+def test_hook_denies_everything_else_in_the_shell(box, command):
+    text = command.format(E=ENGINE_CMD, P=str(TOOLS / "qc_engine.py"), D=str(TOOLS))
+    assert box("Bash", command=text) == "deny", text
+    assert box("PowerShell", command=text) == "deny", text
+
+
+def test_hook_denies_other_tools_and_fails_closed(box, tmp_path):
+    for tool in ("WebFetch", "WebSearch", "Agent", "Task", "NotebookEdit", "MultiEdit", "TodoWrite", ""):
+        assert box(tool, url="https://example.com", file_path="handbook.md") == "deny"
+    assert hook.decide("Read", {"file_path": str(box.workspace / "handbook.md")}, str(box.workspace), {})[0] == "deny"
+    assert hook.decide("Read", {"file_path": "handbook.md"}, "", box.env)[0] == "deny"
+    assert hook.decide("Read", "not a dict", str(box.workspace), box.env)[0] == "deny"
+    assert hook.decide("Read", {"file_path": 7}, str(box.workspace), box.env)[0] == "deny"
+    bad_job = {**box.env, "LIVE_OPS_JOB_DIR": str(box.outside)}                # 附件目录不是 inbox/job-N：不算数
+    assert hook.decide("Read", {"file_path": str(box.outside / ".env")}, str(box.workspace), bad_job)[0] == "deny"
+
+
+def test_hook_main_answers_in_claude_code_format(box, monkeypatch, capsys):
+    monkeypatch.setenv("LIVE_OPS_WORKSPACE", str(box.workspace))
+    monkeypatch.delenv("LIVE_OPS_JOB_DIR", raising=False)
+    for payload, expected in (
+            (json.dumps({"tool_name": "Read", "tool_input": {"file_path": "handbook.md"}, "cwd": str(box.workspace)}), "allow"),
+            (json.dumps({"tool_name": "Bash", "tool_input": {"command": f"{ENGINE_CMD} commit --plan-id Q1"}}), "deny"),
+            ("not json", "deny")):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+        assert hook.main() == 0
+        answer = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+        assert answer["hookEventName"] == "PreToolUse" and answer["permissionDecision"] == expected
