@@ -317,6 +317,18 @@ class BotConfig:
     # answers as an unknown one.  Needs CLAUDE_RELAY=on; never on the Mac's edge side (WECHAT_BACKEND=edge).
     claude_relay_notify: str = "off"
 
+    # === LiveOps：直播千川投放（src/live_ops，docs/live-ops-design.md） ===
+    # "on"：live_ops_requester_wxids 私聊里以 live_ops_prefix 开头的话是投放口令（快轨固定口令 / 慢轨 AI 参谋），
+    # live_ops_approver_wxid 发的「确认 Qxx」是审批码；任务走中转的 live_fast / live_ai 两种 kind。
+    # 需要 CLAUDE_RELAY=on，Mac 的 edge 端（WECHAT_BACKEND=edge）不能开。
+    live_ops_enabled: str = "off"
+    live_ops_prefix: str = "投"
+    live_ops_approver_wxid: str = ""
+    live_ops_requester_wxids: list[str] = field(default_factory=list)   # 空 = 只有审批人自己
+    live_ops_report_to_requesters: str = "off"     # "on"：哨兵战报同时抄送提需求人
+    live_ops_db: str = "data/live_ops.db"
+    live_ops_workspace: str = ""                   # 投放工作区（/relay/live-push 只发它 reports/ 下的图）
+
     # === PRM copilot (src/prm) ===
     # "on": private messages of the creators registered in the console become silent
     # "prm" jobs of the relay; the Mac worker drafts a reply in its locked-down
@@ -912,6 +924,28 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(
             f"CLAUDE_RELAY_MAX_CHARS must be between 20 and 5000, got {kwargs.get('claude_relay_max_chars')}"
         )
+    live_ops = kwargs.get("live_ops_enabled", "off")
+    if live_ops not in ("off", "on"):
+        errors.append(f"LIVE_OPS_ENABLED must be off or on, got {live_ops}")
+    elif live_ops == "on":
+        if kwargs.get("claude_relay", "off") != "on":
+            errors.append("LIVE_OPS_ENABLED=on needs CLAUDE_RELAY=on (投放任务走中转)")
+        if kwargs.get("wechat_backend") == "edge":
+            errors.append("LIVE_OPS_ENABLED=on is not for the Mac's edge side (WECHAT_BACKEND=edge)")
+        live_prefix = str(kwargs.get("live_ops_prefix", "投"))
+        if not re.fullmatch(r"[^\s]{1,6}", live_prefix):
+            errors.append("LIVE_OPS_PREFIX must be 1-6 characters without spaces")
+        elif live_prefix == str(kwargs.get("claude_relay_prefix", "cc")):
+            errors.append("LIVE_OPS_PREFIX must differ from CLAUDE_RELAY_PREFIX")
+        approver = str(kwargs.get("live_ops_approver_wxid", "") or "")
+        if not approver or approver.endswith("@chatroom"):
+            errors.append("LIVE_OPS_ENABLED=on needs LIVE_OPS_APPROVER_WXID (one person's wxid, never a group)")
+        if any(str(w).endswith("@chatroom") for w in kwargs.get("live_ops_requester_wxids") or []):
+            errors.append("LIVE_OPS_REQUESTER_WXIDS takes people's wxids, never a group")
+        if not os.path.isabs(str(kwargs.get("live_ops_workspace", "") or "")):
+            errors.append("LIVE_OPS_ENABLED=on needs LIVE_OPS_WORKSPACE (the absolute path of the 投放工作区)")
+    if kwargs.get("live_ops_report_to_requesters", "off") not in ("off", "on"):
+        errors.append("LIVE_OPS_REPORT_TO_REQUESTERS must be off or on")
     prm_copilot = kwargs.get("prm_copilot", "off")
     if prm_copilot not in ("off", "on"):
         errors.append(f"PRM_COPILOT must be off or on, got {prm_copilot}")
@@ -1298,6 +1332,13 @@ def load_config() -> BotConfig:
         "claude_relay_long_file": _parse_switch(os.getenv("CLAUDE_RELAY_LONG_FILE", "on")),
         "claude_relay_read_chats": os.getenv("CLAUDE_RELAY_READ_CHATS", "").strip(),
         "claude_relay_notify": _parse_switch(os.getenv("CLAUDE_RELAY_NOTIFY", "off")),
+        "live_ops_enabled": _parse_switch(os.getenv("LIVE_OPS_ENABLED", "off")),
+        "live_ops_prefix": os.getenv("LIVE_OPS_PREFIX", "投").strip() or "投",
+        "live_ops_approver_wxid": os.getenv("LIVE_OPS_APPROVER_WXID", "").strip(),
+        "live_ops_requester_wxids": _split_names(os.getenv("LIVE_OPS_REQUESTER_WXIDS", "")),
+        "live_ops_report_to_requesters": _parse_switch(os.getenv("LIVE_OPS_REPORT_TO_REQUESTERS", "off")),
+        "live_ops_db": os.getenv("LIVE_OPS_DB", "data/live_ops.db").strip() or "data/live_ops.db",
+        "live_ops_workspace": os.path.expanduser(os.getenv("LIVE_OPS_WORKSPACE", "").strip()),
         "prm_copilot": _parse_switch(os.getenv("PRM_COPILOT", "off")),
         "prm_db": os.getenv("PRM_DB", "data/prm.db").strip() or "data/prm.db",
         "prm_auto_register": _parse_switch(os.getenv("PRM_AUTO_REGISTER", "off")),

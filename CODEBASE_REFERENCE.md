@@ -579,7 +579,7 @@ grep "文件名" CODEBASE_REFERENCE.md
 | `context.Stop(value=None)` | 冻结的数据类：结束路由，`value` 是 `handle` 的返回值 | — |
 | `context.RouteContext(router, msg, trace)` | 步骤能看到的全部：路由器（它的 `_store`、`_admin`、`_config`、`_claude_relay`、`_prm`、`_edge` 是步骤的工具）、消息、决策追踪 | — |
 | `context.RouteStep(name, run, doc="")` | 一个有名字的步骤；`run(ctx) -> Stop \| None`，`None` = 不归我管、交给下一步；名字在它结束路由时写进追踪的 `extra.ended_by` | — |
-| `steps.ROUTE_STEPS` | `self_message` → `edge` → `wechat_review` → `persist` → `claude_relay` → `prm` → `admin_command` → `silence` | `tuple[RouteStep, ...]` |
+| `steps.ROUTE_STEPS` | `self_message` → `edge` → `wechat_review` → `persist` → `live_ops` → `claude_relay` → `prm` → `admin_command` → `silence` | `tuple[RouteStep, ...]` |
 | `steps.self_message(ctx)` | 跳过这个号自己的消息：后端按 wxid 核实过的（`_not_self_by_id`）直接放行；否则发言人名等于或包含 `BOT_DISPLAY_NAME` → `ignore("self_message")`、`Stop(None)` | `Stop \| None` |
 | `steps.edge(ctx)` | `router._edge` 为 `None` 时跳过；`EdgeService.handle(msg)` 接了（名单里达人的私聊）→ `redact("[已登记达人的私聊，内容不记录]")`、`reason("prm_edge")`、`Stop(None)`；出错时只要是名单里的私聊（`is_party_chat`）也照样结束。在 `persist` 之前：达人的话不进 `messages.db` | `Stop \| None` |
 | `steps.wechat_review(ctx)` | `PRM_WECHAT_REVIEW`（功能 W）：`router._prm.wechat_review` 没有、或它的 `on` 不是 `True`（开关关着、Mac 端）时跳过；`WechatReview.answer(msg, is_command=router._admin.is_command)` → `(接了没有, 回复, rest)`：认出是管理员对草稿通知的回复（只认 `ADMIN_WXID` 自己的一对一私聊）→ `redact("[管理员在微信里审批草稿，内容不记录]")`；`rest` 是 `None` → `reason("wechat_review")`、`Stop(回复)`（读晚了的、交来两次的：`Stop(None)`）；`rest` 不是 `None`（连发合并里不是回复的那几行：cc 任务、管理员命令、别的话）→ 先 `review.tell(回复)`，`ctx.msg` 的 `content` 换成 `rest`、`step("wechat_review")`，往下交（入库、中转、管理员命令照常）；`answer` 出错时用 `claims(msg, is_command=…)` 兜底：是回复的话说「处理这条草稿回复时出错了」，照样不交给中转。在 `persist` 之前（她的话、改过的草稿不进 `messages.db`），在 `claude_relay`、`admin_command` 之前（从不变成 cc 任务、中转的批准、管理员命令；cc 和管理员命令也从不当成回复） | `Stop \| None` |
@@ -801,6 +801,21 @@ grep "文件名" CODEBASE_REFERENCE.md
 | `_hook_and_poll(pid, dll_path, timeout=180)` | 安装 Hook 并轮询密钥(内部) | `pid: int, dll_path: str, timeout: int` | `str \| None` |
 | `extract_aes_key()` | 兼容包装 | 无 | `str \| None` |
 | `decrypt_wcdb_key(aes_hex)` | 验证hex密钥有效性 | `aes_hex: str` | `str \| None` |
+
+### 2.10b 直播千川投放 LiveOps（`src/live_ops/`、`tools/live_ops/`，设计见 `docs/live-ops-design.md`）
+
+| 位置 | 做什么 |
+|---|---|
+| 配置 `LIVE_OPS_ENABLED` / `LIVE_OPS_PREFIX` / `LIVE_OPS_APPROVER_WXID` / `LIVE_OPS_REQUESTER_WXIDS` / `LIVE_OPS_REPORT_TO_REQUESTERS` / `LIVE_OPS_DB` / `LIVE_OPS_WORKSPACE` | `src/config.py`；`on` 时必须 `CLAUDE_RELAY=on`、不能是 `WECHAT_BACKEND=edge`、要有审批人和工作区绝对路径；`src/bot.py:_start_live_ops()` 建 `LiveOpsService` 并接 `add_private_filter`、`set_burst_bypass` |
+| 路由步骤 `steps.live_ops`（`persist` 之后、`claude_relay` 之前） | 审批人 / 提需求人私聊里以前缀开头的口令和「确认 / 执行 / 拒绝 / 取消 / 强关 Qxx」审批码；别的话照旧往后走 |
+| `src/live_ops/commands.py` `parse_code` / `parse_command` | 口令文法；「好的 / 行 / 可以 / 同意」不是审批码 |
+| `src/live_ops/store.py` `LiveOpsStore` | `data/live_ops.db`：`live_ops_plans`（`pending` → `committing` → `done` / `fresh_aborted` / `failed` / `uncertain`，或 `rejected` / `expired`）、`live_ops_events` |
+| `src/live_ops/service.py` `LiveOpsService` | `handle`（口令 → `relay.submit(kind="live_fast" / "live_ai")`，只有审批人打字的审批码才投 `commit`）、`on_fast_result` / `on_ai_result`（回执、登记单、审批卡只发审批人）、`push`（`POST /relay/live-push`） |
+| `src/relay/store.py` `LIVE_FAST` / `LIVE_AI` / `OUTFILE_KINDS` / `SESSION_KINDS` / `session_key` | 两种新 kind；它们运行中的任务能回传文件；参谋的 Claude 会话存在 `live_ai:<chat>` 下，和 cc 的互不相干 |
+| `src/relay/http.py` | `GET /relay/health` 的 `kinds` 只在 LiveOps 开着时带 `live_fast` / `live_ai`；`POST /relay/live-push`（没开：404） |
+| `MessageBurstBuffer(bypass=)` / `WcdbBackend.set_burst_bypass` / `add_private_filter` | 口令和审批码不等连发合并（同一个人前面攒着的话先出）；私聊过滤可以叠加 |
+| worker `LIVE_KINDS` / `KNOWN_KINDS` / `live_workspace` / `do_live_fast_job` / `do_live_ai_job` / `live_ai_command` | `--kinds live_fast`：不过模型，直接跑 `tools/live_ops/qc_engine.py`；`--kinds live_ai`：Claude 在 `qc_hook.py` 后面，`--permission-mode default`；默认 worker（`admin,prm`）不接投放；配置在 `config.json` 的 `live_ops` |
+| `tools/live_ops/qc_engine.py` / `qc_hook.py` | 执行内核（7 道硬风控、退出码、唯一带 `--execute` 的地方）与参谋的 PreToolUse 沙箱 |
 
 ### 2.11 `src/wechat/helpers.py`、`src/wechat/burst.py`
 

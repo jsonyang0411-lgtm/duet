@@ -50,7 +50,18 @@ logger = logging.getLogger(__name__)
 FINAL_STATES = ("done", "failed", "cancelled", "lost")
 ADMIN = "admin"             # an allowed person's cc task
 PRM = "prm"                 # a registered creator's messages, for a draft (src/prm)
-KINDS = (ADMIN, PRM)
+LIVE_FAST = "live_fast"     # 直播投放快轨：worker 直接调 qc_engine，不过模型（src/live_ops）
+LIVE_AI = "live_ai"         # 直播投放慢轨：AI 参谋（Claude 在 qc_hook 沙箱里，只读和出单）
+LIVE_KINDS = (LIVE_FAST, LIVE_AI)
+KINDS = (ADMIN, PRM, *LIVE_KINDS)
+OUTFILE_KINDS = (PRM, *LIVE_KINDS)   # whose running jobs may send files back (a live job: its PNG report)
+SESSION_KINDS = (ADMIN, LIVE_AI)     # whose jobs carry a Claude session on
+
+
+def session_key(kind: str, chat_id: str) -> str:
+    """Where a chat's Claude session is kept in relay_sessions: a cc task's under the chat id (as ever), the 投放参谋's
+    under its own key, so neither ever resumes the other's."""
+    return chat_id if kind == ADMIN else f"{kind}:{chat_id}"
 
 
 def _meta_of(text) -> dict:
@@ -449,7 +460,7 @@ class RelayStore:
         or it has ``limit`` files already)."""
         with self._tx():
             row = self._conn.execute("SELECT kind, status FROM relay_jobs WHERE id = ?", (job_id,)).fetchone()
-            if row is None or row["kind"] != PRM or row["status"] not in ("running", "lost"):
+            if row is None or row["kind"] not in OUTFILE_KINDS or row["status"] not in ("running", "lost"):
                 return None
             count = self._conn.execute("SELECT COUNT(*) FROM relay_outfiles WHERE job_id = ?",
                                        (job_id,)).fetchone()[0]
@@ -774,8 +785,9 @@ class RelayStore:
             if row is None:
                 return None
             session = self._conn.execute(
-                "SELECT session_id FROM relay_sessions WHERE chat_id = ?", (row["chat_id"],)
-            ).fetchone() if row["kind"] == ADMIN else None
+                "SELECT session_id FROM relay_sessions WHERE chat_id = ?",
+                (session_key(row["kind"], row["chat_id"]),)
+            ).fetchone() if row["kind"] in SESSION_KINDS else None
             session_id = session["session_id"] if session else None
             self._conn.execute(
                 "UPDATE relay_jobs SET status = 'running', claimed_at = ?, heartbeat_at = ?,"
@@ -851,12 +863,12 @@ class RelayStore:
                 " delivered = 0 WHERE id = ?",
                 (status, now, text, json.dumps(payload or {}, ensure_ascii=False), job_id),
             )
-            if session_id and row["kind"] == ADMIN:           # a prm job never carries on a session
+            if session_id and row["kind"] in SESSION_KINDS:   # a prm job never carries on a session
                 self._conn.execute(
                     "INSERT INTO relay_sessions (chat_id, session_id, updated_at) VALUES (?, ?, ?)"
                     " ON CONFLICT(chat_id) DO UPDATE SET session_id = excluded.session_id,"
                     " updated_at = excluded.updated_at",
-                    (row["chat_id"], session_id, now),
+                    (session_key(row["kind"], row["chat_id"]), session_id, now),
                 )
             self._conn.commit()
             return True

@@ -15,6 +15,7 @@ from typing import Iterable, Iterator
 REASONS = {
     "self_message": "这是机器人自己发的消息，不处理",
     "duplicate_or_store_error": "重复消息或入库失败，没有继续处理",
+    "live_ops": "直播千川投放的口令或审批码（审批人 / 提需求人的私聊）：交给投放 worker，写操作要审批人打字确认",
     "claude_relay": "cc 开头的私聊指令，转给 Mac 上的 Claude Code",
     "prm_copilot": "已登记达人的私聊：不回复，静默交给 Mac 起草，草稿在控制台等运营审批",
     "prm_edge": "名单里达人的私聊：不回复、不存进聊天记录，转给 Mac 的业务服务处理",
@@ -31,6 +32,7 @@ STEPS = {
     "edge": "转给 Mac 业务服务",
     "wechat_review": "微信里审批草稿",
     "persist": "入库",
+    "live_ops": "直播投放",
     "claude_relay": "转给 Mac",
     "prm": "达人副驾驶",
     "admin_command": "管理员命令",

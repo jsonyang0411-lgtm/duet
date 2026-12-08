@@ -238,6 +238,8 @@ class Bot:
             party_sync.start()
         # PRM_EDGE=on: Windows only receives and sends WeChat for the Mac business service.
         edge = self._start_edge(config, router, backend, relay)
+        # LIVE_OPS_ENABLED=on: 直播千川投放的口令与审批码（src/live_ops）
+        self._start_live_ops(config, router, backend, relay)
         # New friends (Windows): friend_added events for the Mac (PRM_EDGE), 登记达人's candidates (PRM_COPILOT).
         new_friends = self._start_new_friends(config, backend, prm, edge)
         self._new_friends = new_friends
@@ -653,6 +655,32 @@ class Bot:
         except Exception:
             pass
         return relay
+
+    @staticmethod
+    def _start_live_ops(config, router, backend, relay):
+        """直播千川投放 (src/live_ops) on top of the relay, or None when off.  The backend also reads the approver's
+        and the requesters' private chats (``add_private_filter``), and hands their 口令 and 审批码 on without the
+        burst wait (``set_burst_bypass``)."""
+        if getattr(config, "live_ops_enabled", "off") != "on":
+            return None
+        if relay is None:
+            logger.warning("LIVE_OPS_ENABLED is on but the Claude relay is not: 投放口令 are not handled")
+            return None
+        from .live_ops import LiveOpsService
+        def is_creator(wxid):                      # (the PRM service's check, when PRM is on: read at each use)
+            check = getattr(relay, "creator_check", None)
+            return bool(check and check(wxid))
+        service = LiveOpsService(config, relay, send=backend.send_text, send_file=getattr(backend, "send_file", None),
+                                 is_creator=is_creator)
+        for name, value in (("add_private_filter", service.is_party_chat), ("set_burst_bypass", service.is_fast_message)):
+            setter = getattr(backend, name, None)
+            if callable(setter):
+                setter(value)
+            else:
+                logger.warning("LIVE_OPS: this WeChat backend has no %s", name)
+        router._live_ops = service
+        logger.info("LIVE_OPS: on; approver and %d requester(s)", len(service.requesters) - 1)
+        return service
 
     @staticmethod
     def _start_prm(config, router, backend, relay):

@@ -19,8 +19,8 @@ class StepCase(RouterCase):
 class OrderTests(StepCase):
     def test_the_chain_has_the_documented_order_and_unique_names(self):
         names = [step.name for step in S.ROUTE_STEPS]
-        assert names == ["self_message", "edge", "wechat_review", "persist", "claude_relay", "prm", "admin_command",
-                         "silence"]
+        assert names == ["self_message", "edge", "wechat_review", "persist", "live_ops", "claude_relay", "prm",
+                         "admin_command", "silence"]
         assert len(set(names)) == len(names) and all(step.doc for step in S.ROUTE_STEPS)
 
     def test_the_last_step_always_ends_the_route_in_silence(self):

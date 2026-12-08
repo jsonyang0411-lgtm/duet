@@ -297,7 +297,7 @@ def norm_row(row: dict) -> dict:
     first = materials[0] if materials and isinstance(materials[0], dict) else {}
     return {
         "id": str(row.get("id") or row.get("task_id") or ""),
-        "name": str(row.get("name") or ""),
+        "name": str(row.get("name") or row.get("title") or ""),
         "status": _word(row.get("status")),
         "mode": "nobid" if ("nobid" in mode_text or "放量" in mode_text) else
                 "custom" if ("custom" in mode_text or "控成本" in mode_text) else None,
@@ -598,7 +598,7 @@ class Engine:
             duration = self._need(p, "duration")
             if abs(duration * 2 - round(duration * 2)) > EPS:
                 raise usage("时长按 0.5 小时步进")
-            videos = self._ids(p.get("videos"), "videos")
+            videos = self._videos(plan, p)
             checks = [_check("nobid_min_budget", budget + EPS >= NOBID_MIN_BUDGET, f"预算 ¥{fmt(budget)} ≥ ¥100"),
                       self.check_single("single_nobid_max_yuan", budget)]
             args += ["--material", "video", "--videos", ",".join(videos), "--budget", fmt(budget),
@@ -625,6 +625,17 @@ class Engine:
         return {"key": "heat_start_custom_deal" if goal == "deal" else "heat_start_custom_net_roi",
                 "calls": [["heat-start", args]], "checks": checks, "delta": budget,
                 "lines": [f"对象：大计划 {plan}（{material}）", f"参数：控成本｜日预算 ¥{fmt(budget)}｜{words}"]}
+
+    def _videos(self, plan: str, p: dict) -> list:
+        """``videos``（ID）或 ``video_keyword``（标题里的字，在这个计划的视频里必须只对上一条）。"""
+        keyword = p.get("video_keyword")
+        if not keyword:
+            return self._ids(p.get("videos"), "videos")
+        keyword = self._text(p, "video_keyword")
+        found = [r for r in self.read("plan-live-videos", ["--id", plan]) if keyword in r["name"] and r["id"]]
+        if len(found) != 1:
+            raise usage(f"标题带「{keyword}」的视频有 {len(found)} 条，要正好 1 条：换个说法或直接给视频 ID")
+        return self._ids(found[0]["id"], "videos")
 
     def _heat_stop(self, p: dict) -> dict:
         plan = self.main_plan_id(p.get("plan_id"))
@@ -911,6 +922,7 @@ class Engine:
         if maturity == "beta":
             card.append("⚠️ beta 命令：执行后请到千川页面核对一眼")
         card.append(f"回复「确认 {plan_id}」执行，回复「拒绝 {plan_id}」取消（{minutes}分钟有效，语音无效）")
+        (self.plans_dir / f"{plan_id}.card.txt").write_text("\n".join(card), encoding="utf-8")   # （参谋出的单：worker 从这里取卡）
         baseline = {"cost": targets[0]["cost"], "orders": targets[0]["orders"]} if targets else {}
         return {"ok": True, "plan_id": plan_id, "digest": plan["digest"], "action": action, "maturity": maturity,
                 "requires_page_verify": plan["requires_page_verify"], "requires_fresh_read": fresh,

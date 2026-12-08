@@ -117,6 +117,27 @@ def persist(ctx: RouteContext) -> Optional[Stop]:
     return None
 
 
+def live_ops(ctx: RouteContext) -> Optional[Stop]:
+    """LIVE_OPS_ENABLED=on (直播千川投放, src/live_ops): in the approver's or a requester's private chat, a line starting
+    with LIVE_OPS_PREFIX is a 投放口令 (a fixed one: a ``live_fast`` job; anything else: the AI 参谋's ``live_ai`` job),
+    and 「确认 / 执行 / 拒绝 / 取消 / 强关 Qxx」 is an approval code.  After ``wechat_review`` and ``persist``; before
+    ``claude_relay``: with CLAUDE_RELAY_ONLY these lines never become a cc task, and a requester who is not in
+    CLAUDE_RELAY_WXIDS reaches nothing but this step.  Everything else passes on as before."""
+    service = getattr(ctx.router, "_live_ops", None)
+    if service is None:
+        return None
+    try:
+        matched, reply = service.handle(ctx.msg)
+    except Exception:
+        logger.exception("LIVE_OPS: could not handle a message")
+        matched = service.claims(ctx.msg)
+        reply = "投放指令处理出错了（详见日志），没有执行任何操作" if matched else None
+    if not matched:
+        return None
+    ctx.trace.reason("live_ops")
+    return Stop(reply)
+
+
 def claude_relay(ctx: RouteContext) -> Optional[Stop]:
     """``cc ...`` in an allowed person's private chat is a job for Claude Code on the Mac
     (CLAUDE_RELAY=on, src/relay): the reply is the receipt, the result comes later."""
@@ -204,6 +225,7 @@ ROUTE_STEPS: tuple[RouteStep, ...] = (
     RouteStep("wechat_review", wechat_review,
               "the admin's answer to a draft notification (PRM_WECHAT_REVIEW), private chat only, not stored"),
     RouteStep("persist", persist, "store the message; duplicates stop here"),
+    RouteStep("live_ops", live_ops, "直播千川投放的口令与显式审批码（LIVE_OPS_ENABLED），只在审批人 / 提需求人的私聊"),
     RouteStep("claude_relay", claude_relay, "cc ... from an allowed private chat goes to the Mac"),
     RouteStep("prm", prm, "a registered creator's message: a silent draft job, the console decides"),
     RouteStep("admin_command", admin_command, "the admin's account commands, private chat only"),

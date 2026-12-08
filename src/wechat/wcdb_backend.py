@@ -684,6 +684,7 @@ class WcdbBackend(AbstractWeChatBackend):
         # PRM_COPILOT: private chats read whatever PRIVATE_CHATS says (the registered creators),
         # and who hears this account's own lines there (an operator's hand-typed reply).
         self._private_filter = None
+        self._extra_private_filters: list = []     # add_private_filter (LiveOps 的审批人和提需求人)
         self._own_message_hook = None
         # 微信里审批草稿 (PRM_WECHAT_REVIEW): who hears each text the bot sent (``set_sent_hook``) and each line of this
         # account's read back from a private chat with WeChat's time (``set_read_back_hook``)
@@ -1172,7 +1173,7 @@ class WcdbBackend(AbstractWeChatBackend):
         # human-readable group names in the console's group picker.
         if all_chatrooms:
             self._save_group_names(all_chatrooms)
-        if private_seen and self._private_filter is not None:
+        if private_seen and self._reads_extra_private():
             self._save_private_names(private_seen)
 
         # ── Resolve and persist group members ──────────────────────────
@@ -1522,6 +1523,19 @@ class WcdbBackend(AbstractWeChatBackend):
         self._private_filter = accept
         self._tracked = {}
 
+    def add_private_filter(self, accept) -> None:
+        """One more ``accept(username)`` besides ``set_private_filter``'s: a private chat any of them says yes to is
+        read (LiveOps: the approver's and the requesters' chats, next to PRM's creators)."""
+        self._extra_private_filters.append(accept)
+        self._tracked = {}
+
+    def set_burst_bypass(self, bypass) -> None:
+        """Messages ``bypass(message)`` says yes to are never held for a burst (``MessageBurstBuffer.bypass``)."""
+        self._burst.bypass = bypass
+
+    def _reads_extra_private(self) -> bool:
+        return self._private_filter is not None or bool(self._extra_private_filters)
+
     def refresh_private_chats_soon(self) -> None:
         """The next poll looks for newly allowed private chats at once (a creator was registered)."""
         self._last_session_refresh = 0.0
@@ -1740,7 +1754,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if callable(remember):
             remember(wxid, name)
         self._session_names[wxid] = name           # a send to someone else of her name is refused
-        if self._private_filter is not None:
+        if self._reads_extra_private():
             self._save_private_names({wxid: name})
 
     # ── 三方群 (src/prm/three_party.py) ──────────────────────────────
@@ -3041,14 +3055,15 @@ class WcdbBackend(AbstractWeChatBackend):
             logger.exception("The own-message hook failed; polling goes on")
 
     def _wants_private(self, username: str) -> bool:
-        accept = self._private_filter
-        if accept is None:
-            return False
-        try:
-            return bool(accept(username))
-        except Exception:
-            logger.exception("The private chat filter failed for %s", _log_id(username))
-            return False
+        for accept in (self._private_filter, *self._extra_private_filters):
+            if accept is None:
+                continue
+            try:
+                if accept(username):
+                    return True
+            except Exception:
+                logger.exception("The private chat filter failed for %s", _log_id(username))
+        return False
 
     def _refresh_private_chats_if_due(self) -> None:
         """Discover private chats created after startup.
@@ -3122,7 +3137,7 @@ class WcdbBackend(AbstractWeChatBackend):
 
                 self._session_names.update(seen)       # read or not: a send refuses their names too
                 self._follow_watched_names(sessions)
-                if seen and self._private_filter is not None:
+                if seen and self._reads_extra_private():
                     self._save_private_names(seen)
                 if added:
                     logger.info(

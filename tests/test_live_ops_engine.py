@@ -91,7 +91,9 @@ class FakeQc:
             return qc.DyResult(0, {"sites": [{"site": "qianchuan", "tab": "on-site"}]})
         command = argv[3]
         reads = {"uni-live-campaigns": [self.plan], "heat-tasks": list(self.tasks.values()),
-                 "heating-list": [self.heating], "boost-tasks": [], "search-boost-tasks": [], "plan-live-videos": []}
+                 "heating-list": [self.heating], "boost-tasks": [], "search-boost-tasks": [],
+                 "plan-live-videos": [{"id": "74123456789", "title": "短檐爵士帽 秋冬"},
+                                      {"id": "74123456790", "title": "渔夫帽 秋冬"}]}
         if command in reads:
             if self.on_read:
                 self.on_read(command)
@@ -206,6 +208,23 @@ def test_prepare_previews_without_execute_and_writes_plan(engine, fake):
     assert preview[preview.index("--expect-aavid") + 1] == LIMITS["account"]["expect_aavid"] and "--no-open" in preview
     assert plan["dy_argv_preview"][-2:] == ["--duration", "1.5"]
     assert engine.prepare("heat_start", NOBID_START)["plan_id"] == "Q2"
+
+
+def test_video_keyword_must_match_exactly_one_video(engine, fake):
+    plan = engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "video_keyword": "爵士"})
+    argv = plan["dy_argv_preview"]
+    assert argv[argv.index("--videos") + 1] == "74123456789"
+    for keyword in ("秋冬", "贝雷帽"):                              # 两条 / 一条都没有：不猜
+        refused(qc.EXIT_USAGE, engine.prepare, "heat_start",
+                {"mode": "nobid", "budget": 100, "duration": 1, "video_keyword": keyword})
+    assert fake.executed() == []
+
+
+def test_the_card_is_kept_beside_the_plan(engine):
+    plan = engine.prepare("heat_start", NOBID_START, source="ai")
+    assert (engine.plans_dir / "Q1.card.txt").read_text(encoding="utf-8") == plan["card_text"]
+    assert json.loads((engine.plans_dir / "Q1.json").read_text(encoding="utf-8"))["source"] == "ai"
+    assert approve(engine, plan)["state"] == "verified_success"   # 卡不在指纹里：多一个文件不影响执行
 
 
 @pytest.mark.parametrize("action,params,rule", [

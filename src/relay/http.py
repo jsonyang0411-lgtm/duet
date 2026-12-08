@@ -38,6 +38,9 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     POST /relay/notify                 {"text", "source"} -> 202 {"queued": true}: one short text for ADMIN_WXID's own
                                        private chat (CLAUDE_RELAY_NOTIFY, ``ClaudeRelay.notify``; off: 404 as an unknown
                                        path; "features" has "admin_notify:1" while on)
+    POST /relay/live-push              {"source", "kind": report|alert|approval_card, "text", "image_path"?, "plan"?}
+                                       直播投放哨兵（本机）推战报、告警、审批卡（LIVE_OPS_ENABLED，
+                                       ``LiveOpsService.push``）：收件人由机器人定，请求里不能指定；off: 404
     GET  /relay/chats?q=&limit=        读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): this account's chats
     GET  /relay/chat?ref=|name=&last=&before=   a chat's latest lines;  GET /relay/chat/image?ref=&id=  a picture
                                        (&item=<pic>: one inside a forwarded 聊天记录; switch off: 404 as an unknown
@@ -63,7 +66,7 @@ from urllib.parse import parse_qs, urlsplit
 from ..edge import http as edge_http
 from . import peek
 from .service import PRM_DB_KEY
-from .store import ADMIN, KINDS
+from .store import ADMIN, KINDS, LIVE_KINDS
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +150,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         if url.path == "/relay/health":
-            answer = {"ok": True, "kinds": list(KINDS), "operator_files": True,
+            live = getattr(self.relay, "live_push", None) is not None      # (LIVE_OPS_ENABLED: its kinds are named)
+            answer = {"ok": True, "kinds": [k for k in KINDS if live or k not in LIVE_KINDS], "operator_files": True,
                       "features": [str(f) for f in getattr(self.relay, "features", None) or []]}
             if getattr(self.relay, "keeps_hold", False) is True:     # (the PRM service: a Mac's ``hold`` draft waits)
                 answer["hold"] = True
@@ -276,6 +280,14 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "not found"})
                 return
             status, answer = notify(self._body(), self.client_address[0])
+            self._json(status, answer)
+            return
+        if url.path == "/relay/live-push":
+            push = getattr(self.relay, "live_push", None)
+            if push is None:
+                self._json(404, {"error": "not found"})
+                return
+            status, answer = push(self._body(), self.client_address[0])
             self._json(status, answer)
             return
         m = _OUTFILE_PATH.match(url.path)

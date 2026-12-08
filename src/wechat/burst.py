@@ -27,12 +27,15 @@ class MessageBurstBuffer:
         window_sec: float = 2.2,
         max_messages: int = 5,
         max_chars: int = 200,
+        bypass=None,
     ) -> None:
         self.enabled = bool(enabled)
         self.window_sec = max(0.0, float(window_sec))
         self.max_messages = max(1, int(max_messages))
         self.max_chars = max(1, int(max_chars))
         self._pending: dict[tuple[str, str, bool], _PendingBurst] = {}
+        # ``bypass(message)`` true: the message is handed on at once, never held (LiveOps 的口令和审批码)
+        self.bypass = bypass
 
     def push(self, message: dict, *, now: float | None = None) -> list[dict]:
         """Add one standardized message and return messages ready to handle.
@@ -42,6 +45,13 @@ class MessageBurstBuffer:
         if now is None:
             now = time.monotonic()
         ready = self.flush_due(now=now)
+
+        if self._bypassed(message):
+            pending = self._pending.pop(self._key(message), None)
+            if pending is not None:                    # what the same person said just before goes first
+                ready.append(self._merge(pending.messages))
+            ready.append(message)
+            return ready
 
         if not self.enabled or not self._can_buffer(message):
             ready.append(message)
@@ -119,6 +129,14 @@ class MessageBurstBuffer:
             str(message.get("sender_id", "")),
             bool(message.get("is_group", True)),
         )
+
+    def _bypassed(self, message: dict) -> bool:
+        if self.bypass is None:
+            return False
+        try:
+            return bool(self.bypass(message))
+        except Exception:
+            return False
 
     def _can_buffer(self, message: dict) -> bool:
         if message.get("is_system_join"):

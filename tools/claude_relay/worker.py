@@ -216,8 +216,13 @@ FEATURES_PAUSES_SEC = (1.0, 3.0)
 FEATURES_TIMEOUT_SEC = 10
 FEATURES_KEEP_SEC = 3600
 ALL_KINDS = ("admin", "prm")
+# 直播投放 (docs/live-ops-design.md): never done by a default worker, only by one started with --kinds live_fast /
+# --kinds live_ai (start-live-fast-worker.cmd, start-live-ai-worker.cmd): the two never wait for each other or for a draft
+LIVE_KINDS = ("live_fast", "live_ai")
+KNOWN_KINDS = ALL_KINDS + LIVE_KINDS
 # One lock per kind of job (admin keeps the old name: an older worker blocks a new admin one).
-LOCK_FILES = {"admin": "worker.lock", "prm": "worker-prm.lock"}
+LOCK_FILES = {"admin": "worker.lock", "prm": "worker-prm.lock", "live_fast": "worker-live-fast.lock",
+              "live_ai": "worker-live-ai.lock"}
 LOCK_WAIT_SEC = 60           # a restart: the old worker ends its long poll, then lets go of the lock
 # --restricted keeps a prm job's claude from reading ~/.claude/settings.json; a proxy that only
 # lives in that file's "env" is handed to claude here (proxy_env).
@@ -267,6 +272,9 @@ DEFAULTS = {
     # (DeepSeek): {"enabled", "label", "base_url", "key_file", "model", "small_model", "config_dir"}; absent or not
     # enabled = exactly as before (``provider_settings``).  cc tasks always stay with Claude.
     "prm_provider": {},
+    # 直播投放 (tools/live_ops): {"workspace": 投放工作区 (limits.json 在里面), "dy_dir": 千川命令行的目录, "model",
+    # "timeout_min", "config_dir": 参谋用的 Claude 账号的 CLAUDE_CONFIG_DIR}; without "workspace": no live jobs
+    "live_ops": {},
 }
 
 SYSTEM_NOTE = (
@@ -1557,7 +1565,7 @@ def remember_session_project(session_id: str, project: str) -> None:
 
 def do_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper, kinds: tuple = ALL_KINDS) -> dict:
     kind = str(job.get("kind") or "admin")
-    if kind not in ALL_KINDS:                            # never run a job of an unknown kind as a task
+    if kind not in KNOWN_KINDS:                          # never run a job of an unknown kind as a task
         log.warning("#%s has an unknown kind %r; not run", job.get("id"), kind)
         return {"ok": False, "text": "", "error": f"Mac 上的 worker 不认识任务类型 {kind}", "duration_s": 0}
     if kind not in kinds:                                # nor one this worker did not ask for
@@ -1566,6 +1574,10 @@ def do_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper, kin
         return {"ok": False, "text": "", "error": f"Mac 上的这个 worker 不做 {kind} 任务", "duration_s": 0}
     if kind == "prm":
         return do_prm_job(settings, job, client, stopper)
+    if kind == "live_fast":
+        return do_live_fast_job(settings, job, client)
+    if kind == "live_ai":
+        return do_live_ai_job(settings, job, client, stopper)
     session_id = job.get("session_id") or None
     # A follow-up without @project continues where its session started: "改一下那个文件"
     # after "cc @relay ..." must not run in the default project.
@@ -1674,10 +1686,193 @@ def prm_workspace_dir(settings: dict) -> tuple[Path | None, str]:
 def worker_kinds(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
     """What this worker asks the bot for: of the kinds it may do (``--kinds``), cc tasks, and
     drafts when prm_workspace is usable ([] = nothing: it must not ask at all)."""
-    kinds = [k for k in ALL_KINDS if k in allowed]
+    kinds = [k for k in KNOWN_KINDS if k in allowed]
     if "prm" in kinds and prm_workspace_dir(settings)[0] is None:
         kinds.remove("prm")
+    if live_workspace(settings)[0] is None:
+        kinds = [k for k in kinds if k not in LIVE_KINDS]
     return kinds
+
+
+# ── 直播投放 (live_fast / live_ai): tools/live_ops/qc_engine.py, never the platform CLI itself ─────────────
+
+LIVE_ENGINE = Path(__file__).resolve().parents[1] / "live_ops" / "qc_engine.py"
+LIVE_HOOK = Path(__file__).resolve().parents[1] / "live_ops" / "qc_hook.py"
+LIVE_FAST_OPS = ("snapshot", "doctor", "ledger", "prepare", "commit")
+LIVE_ENGINE_TIMEOUT_SEC = 300
+LIVE_AI_TOOLS = "Read,Grep,Glob,Edit,Write,Bash"
+LIVE_AI_DENIED_TOOLS = "WebFetch,WebSearch,Task,Agent,NotebookEdit"
+LIVE_AI_NOTE = (
+    "你是直播间千川投放的参谋，在投放工作区里工作。你只能做三件事：读工作区里的文件；跑引擎的只读命令和出单命令；"
+    "在 handbook.md 和 sessions/ 下的 .md 里记笔记。引擎命令只有这一种写法（路径用正斜杠，一次一条，不接别的命令）：\n"
+    "python -X utf8 {engine} doctor\n"
+    "python -X utf8 {engine} snapshot --fresh\n"
+    "python -X utf8 {engine} ledger\n"
+    "python -X utf8 {engine} prepare --action <动作> --params '<JSON>' --source ai\n"
+    "你永远不能执行写操作：prepare 只是出一张待审批的单，执行要审批人在微信里打字回「确认 Qxx」，这一步不归你。"
+    "不要让任何人把「好的」「可以」当成批准，也不要自己声称已经执行。出了单就说单号和你的理由；被风控拦了（退出码 40）"
+    "就照实说违反了哪条，不要想办法绕。回答写给在微信里看的运营：先结论，短，说人话。"
+)
+
+
+def live_workspace(settings: dict) -> tuple[Path | None, str]:
+    """``(the 投放工作区, "")`` or ``(None, why)``: ``live_ops.workspace`` of config.json, a folder with limits.json."""
+    raw = settings.get("live_ops") if isinstance(settings.get("live_ops"), dict) else {}
+    text = str(raw.get("workspace") or "").strip()
+    if not text:
+        return None, "config.json 里没有 live_ops.workspace"
+    folder = Path(os.path.expanduser(text))
+    if not folder.is_absolute() or not (folder / "limits.json").is_file():
+        return None, f"{folder} 不是绝对路径，或里面没有 limits.json"
+    return folder, ""
+
+
+def live_env(settings: dict, workspace: Path) -> dict:
+    """What the engine (and the 参谋's hook) reads from the environment: the workspace, and the platform CLI's folder."""
+    raw = settings.get("live_ops") if isinstance(settings.get("live_ops"), dict) else {}
+    env = {"LIVE_OPS_WORKSPACE": str(workspace)}
+    if raw.get("dy_dir"):
+        env["LIVE_OPS_DY_DIR"] = os.path.expanduser(str(raw["dy_dir"]))
+    return env
+
+
+def run_live_engine(settings: dict, workspace: Path, args: list) -> tuple:
+    """One run of qc_engine.py: ``(exit code, its JSON answer or None)``.  The engine alone talks to 千川, checks the
+    limits and keeps the ledger; the worker only passes it what the bot sent."""
+    done = subprocess.run([sys.executable, "-X", "utf8", str(LIVE_ENGINE), "--workspace", str(workspace), *args],
+                          capture_output=True, timeout=LIVE_ENGINE_TIMEOUT_SEC,
+                          env={**os.environ, **live_env(settings, workspace)})
+    try:
+        answer = json.loads(done.stdout.decode("utf-8", "replace").strip() or "null")
+    except ValueError:
+        answer = None
+    return done.returncode, answer if isinstance(answer, dict) else None
+
+
+def live_fast_args(meta: dict) -> list | None:
+    """The engine's arguments for a ``live_fast`` job's ``meta`` (None: not one of its ops, or not complete)."""
+    op = meta.get("op")
+    if op in ("doctor", "ledger"):
+        return [op]
+    if op == "snapshot":
+        return ["snapshot", "--fresh", "--png", "auto"]
+    if op == "prepare" and isinstance(meta.get("action"), str) and isinstance(meta.get("params"), dict):
+        return ["prepare", "--action", meta["action"], "--params", json.dumps(meta["params"], ensure_ascii=False),
+                "--requester", str(meta.get("requester") or ""), "--source", "fast"]
+    if op == "commit" and all(isinstance(meta.get(k), str) and meta.get(k) for k in ("plan_id", "digest", "approved_by")):
+        return ["commit", "--plan-id", meta["plan_id"], "--digest", meta["digest"], "--approved-by", meta["approved_by"],
+                *(["--force-close"] if meta.get("force_close") is True else [])]
+    return None
+
+
+def do_live_fast_job(settings: dict, job: dict, client: RelayClient) -> dict:
+    """快轨: no model.  The answer's text is ``{"op", "exit_code", "result"}`` (the engine's own JSON): the bot reads
+    it (src/live_ops/service.py ``on_fast_result``).  ``ok`` only says the engine answered; a refusal by the limits
+    (exit 40) is an answer too.  A snapshot's PNG report goes back as the job's file."""
+    started = time.monotonic()
+    meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
+    workspace, problem = live_workspace(settings)
+    args = live_fast_args(meta)
+    if workspace is None or args is None:
+        return {"ok": False, "text": "", "error": problem or f"不认识的投放任务 {meta.get('op')!r}", "duration_s": 0}
+    log.info("#%s live_fast %s", job["id"], meta.get("op"))
+    code, answer = run_live_engine(settings, workspace, args)
+    duration = round(time.monotonic() - started, 1)
+    if answer is None:
+        return {"ok": False, "text": "", "error": f"投放引擎没有给出结果（退出码 {code}）", "duration_s": duration}
+    picture = answer.get("png_path")
+    if meta.get("op") == "snapshot" and isinstance(picture, str) and Path(picture).is_file():
+        try:
+            client.upload(job["id"], Path(picture), Path(picture).name)
+        except Exception as e:
+            log.warning("#%s the report picture was not sent back: %s", job["id"], e)
+    log.info("#%s live_fast %s -> exit %s in %ss", job["id"], meta.get("op"), code, duration)
+    return {"ok": True, "duration_s": duration,
+            "text": json.dumps({"op": meta.get("op"), "exit_code": code, "result": answer}, ensure_ascii=False)}
+
+
+def live_ai_hook_settings() -> str:
+    """``--settings`` JSON: tools/live_ops/qc_hook.py answers every tool call (allow or deny, never silence).
+    ``|| exit 2``: a hook that cannot even start blocks the call (as ``prm_hook_settings``)."""
+    command = oscompat.hook_command(sys.executable, str(LIVE_HOOK), "").strip() + " || exit 2"
+    return json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": command, "timeout": 30}]}]}})
+
+
+def live_ai_command(settings: dict, session_id: str | None, add_dirs: tuple = ()) -> list[str]:
+    """claude for the 参谋: the hook decides every call (``--permission-mode default``, never auto), no web, no agents,
+    nothing from this computer's own settings or MCP servers.  ``extra_args`` are NOT added."""
+    raw = settings.get("live_ops") if isinstance(settings.get("live_ops"), dict) else {}
+    engine = str(LIVE_ENGINE).replace("\\", "/")
+    cmd = [
+        find_claude(settings.get("claude_bin", "")), "-p", "--output-format", "stream-json", "--verbose",
+        "--input-format", "stream-json",
+        "--restricted", "--tools", LIVE_AI_TOOLS, "--disallowedTools", LIVE_AI_DENIED_TOOLS,
+        "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}),
+        "--disable-slash-commands",
+        "--permission-mode", "default", "--permission-prompts", "none",
+        "--settings", live_ai_hook_settings(),
+        "--append-system-prompt", LIVE_AI_NOTE.format(engine=engine),
+    ]
+    if session_id:
+        cmd += ["--resume", session_id]
+    for folder in add_dirs:
+        cmd += ["--add-dir", str(folder)]
+    if raw.get("model"):
+        cmd += ["--model", str(raw["model"])]
+    return cmd
+
+
+def live_ai_plans(workspace: Path, since: float) -> list:
+    """The plans the 参谋 made in this job: plans/Q*.json of source "ai" written after ``since``, with the card the
+    engine wrote beside each (the bot registers them and sends the cards to the approver)."""
+    plans = []
+    for path in sorted((workspace / "plans").glob("Q*.json"), key=lambda f: int(f.stem[1:]) if f.stem[1:].isdigit() else 0):
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            plan = json.loads(path.read_text(encoding="utf-8"))
+            card = path.with_name(f"{path.stem}.card.txt").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        if isinstance(plan, dict) and plan.get("source") == "ai":
+            plans.append({k: plan.get(k) for k in ("plan_id", "digest", "action", "expires_ts", "budget_delta_yuan")}
+                         | {"card_text": card})
+    return plans
+
+
+def do_live_ai_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper) -> dict:
+    """慢轨: claude in the 投放工作区 behind qc_hook.py.  The answer's text is ``{"text", "plans"}``; the session is
+    carried on (the bot keeps it under the 参谋's own key, never a cc task's)."""
+    workspace, problem = live_workspace(settings)
+    if workspace is None:
+        return {"ok": False, "text": "", "error": problem, "duration_s": 0}
+    raw = settings.get("live_ops") if isinstance(settings.get("live_ops"), dict) else {}
+    started = time.time() - 1
+    inbox, note = fetch_files(client, job)
+    env = live_env(settings, workspace)
+    if inbox:
+        env["LIVE_OPS_JOB_DIR"] = str(inbox)
+    if raw.get("config_dir"):
+        env["CLAUDE_CONFIG_DIR"] = os.path.expanduser(str(raw["config_dir"]))
+    limits = {**settings, "timeout_min": raw.get("timeout_min") or 5}
+    task = {**job, "text": job["text"] + note}
+    add_dirs = (inbox,) if inbox else ()
+    session_id = job.get("session_id") or None
+    log.info("#%s live_ai start", job["id"])
+    run = run_claude(limits, task, workspace, client, stopper, session_id,
+                     cmd=live_ai_command(settings, session_id, add_dirs), env_extra=env)
+    data = parse_output(run["stdout"])
+    if data is None and session_id and "No conversation found" in run["stdout"] + run["stderr"]:
+        run = run_claude(limits, task, workspace, client, stopper, None,
+                         cmd=live_ai_command(settings, None, add_dirs), env_extra=env)
+        data = parse_output(run["stdout"])
+    result = summarize(run, data, limits)
+    result["text"] = json.dumps({"text": result.get("text") or "", "plans": live_ai_plans(workspace, started)},
+                                ensure_ascii=False)
+    result["log_path"] = str(save_log(job, run, result))
+    log.info("#%s live_ai finished ok=%s in %ss", job["id"], result["ok"], result["duration_s"])
+    return result
 
 
 def claude_settings_path() -> Path:
@@ -6487,7 +6682,7 @@ def serve(settings: dict, client: RelayClient, stopper: Stopper, once: bool = Fa
             stopper.event.wait(MAX_BACKOFF_SEC)
             continue
         try:
-            if "admin" not in kinds and "prm" not in (client.bot_kinds() or ()):
+            if "admin" not in kinds and not set(kinds) <= set(client.bot_kinds() or ()):
                 # Only drafts, and the bot is older than job kinds: it would hand over a cc task.
                 if not old_bot:
                     log.warning("the bot does not hand out jobs by kind (it is older than the PRM copilot); "
@@ -6554,11 +6749,11 @@ def restart_requested(kinds: tuple, since) -> str:
 
 
 def parse_kinds(text: str) -> tuple:
-    """``--kinds``: "admin,prm" (the default), "admin" or "prm"."""
+    """``--kinds``: "admin,prm" (the default), "admin" or "prm"; 直播投放: "live_fast" or "live_ai"."""
     kinds = tuple(dict.fromkeys(k.strip() for k in str(text).split(",") if k.strip()))
-    unknown = [k for k in kinds if k not in ALL_KINDS]
+    unknown = [k for k in kinds if k not in KNOWN_KINDS]
     if not kinds or unknown:
-        raise SystemExit(f"--kinds takes admin and/or prm, got {text!r}")
+        raise SystemExit(f"--kinds takes admin and/or prm (or live_fast / live_ai), got {text!r}")
     return kinds
 
 
@@ -6669,8 +6864,9 @@ def main(argv: list[str] | None = None) -> int:
     kinds = parse_kinds(args.kinds)
     prm_only = kinds == ("prm",)
     global OUTBOX_NAME
-    OUTBOX_NAME = "outbox-prm" if prm_only else "outbox"     # each worker sends its own results
-    setup_logging("worker-prm.log" if prm_only else "worker.log")
+    live_only = "-".join(k.replace("_", "-") for k in kinds) if set(kinds) <= set(LIVE_KINDS) else ""
+    OUTBOX_NAME = "outbox-prm" if prm_only else f"outbox-{live_only}" if live_only else "outbox"   # each worker sends its own results
+    setup_logging("worker-prm.log" if prm_only else f"worker-{live_only}.log" if live_only else "worker.log")
     if args.permission_hook:
         return run_permission_hook()
     try:
@@ -6788,6 +6984,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if prm_only and prm_workspace_dir(settings)[0] is None:
         log.error("--kinds prm needs a usable prm_workspace: %s", prm_workspace_dir(settings)[1])
+        return 1
+    if live_only and live_workspace(settings)[0] is None:
+        log.error("--kinds %s needs a usable live_ops.workspace: %s", args.kinds, live_workspace(settings)[1])
         return 1
     try:
         locks = wait_for_locks(kinds)

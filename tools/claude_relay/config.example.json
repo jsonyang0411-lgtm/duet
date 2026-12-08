@@ -59,5 +59,12 @@
     "small_model": "deepseek-flash",
     "config_dir": "~/.claude-relay/claude-deepseek",
     "picture_hold": "always"
+  },
+  "live_ops": {
+    "workspace": "C:/live-ops-workspace",
+    "dy_dir": "C:/Douyin-engineering",
+    "model": "",
+    "timeout_min": 5,
+    "config_dir": ""
   }
 }

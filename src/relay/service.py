@@ -249,6 +249,9 @@ class ClaudeRelay:
         # Is this wxid a registered creator's (an inactive one too)?  The PRM service sets it: ADMIN_WXID that is one is
         # never told anything (``notify``).
         self.creator_check: Optional[Callable[[str], bool]] = None
+        # 直播投放 (LIVE_OPS_ENABLED, src/live_ops): POST /relay/live-push 的处理函数 ``(body, address) -> (status,
+        # answer)``；None = 没开（路径当不存在，health 也不报 live_* 两种 kind）
+        self.live_push: Optional[Callable] = None
         self._notices: list[dict] = []          # queued texts: {"text", "source", "tries", "next_at", "queued_at"}
         self._notice_times: list[float] = []    # when the texts of the last hour were taken
         self._notice_lock = threading.Lock()

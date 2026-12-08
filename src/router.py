@@ -37,6 +37,7 @@ class MessageRouter:
         self._claude_relay = None
         self._prm = None
         self._edge = None
+        self._live_ops = None
         self.messages_processed = 0
 
     def handle(self, msg: dict) -> Optional[str]:
