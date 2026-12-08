@@ -704,6 +704,45 @@ def test_a_one_colour_picture_never_takes_the_models_colour(worker, deepseek):  
     assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", ["米白", "咖啡"]) == ["咖啡", "米白"]
 
 
+def test_the_grid_question_comes_before_the_picture_and_the_colours_both_answers_name_count(worker, deepseek):  # noqa: F811
+    """2026-12-07, the real case (her zoom of a 货盘 item, a 2×2 collage of four colours, measured on DeepSeek from the
+    Mac): with the picture first the model described it and never answered (the rule fell to the index's one colour);
+    asked first, it named three of the four alike and the olive one 摩卡 or 奶茶 by turns.  The colours both answers name
+    count (two at least, both saying grid); the index's colour of the picture goes too (``colours_for``)."""
+    t = worker.task_stage
+    asker = {"host": "api.deepseek.com", "model": "m", "key": KEY}
+    options = ["米白", "咖啡", "黑色", "灰色"]
+    deepseek.answers["grid"] = [{"colours": ["灰色", "咖啡", "黑色", "米白"], "grid": True},
+                                {"colours": ["灰色", "咖啡", "黑色"], "grid": True}]
+    assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", options) == ["咖啡", "灰色", "黑色"]
+    [one, two] = deepseek.of("grid")
+    for request in (one, two):
+        blocks = request["body"]["messages"][0]["content"]
+        assert [b["type"] for b in blocks] == ["text", "image_url"]                 # (the question first)
+    # one answer no grid, one colour in common, a first answer that cannot be read: none (the second not asked then)
+    deepseek.answers["grid"] = [{"colours": ["灰色", "咖啡"], "grid": True}, {"colours": ["灰色", "咖啡"], "grid": False}]
+    assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", options) == []
+    deepseek.answers["grid"] = [{"colours": ["灰色", "咖啡"], "grid": True}, {"colours": ["灰色", "黑色"], "grid": True}]
+    assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", options) == []
+    asked = len(deepseek.of("grid"))
+    deepseek.answers["grid"] = "这是一张电商商品展示图"
+    assert t.picture_colours(asker, "data:image/jpeg;base64,AA==", "测试药盒帽", options) == []
+    assert len(deepseek.of("grid")) == asked + 1
+
+
+def test_a_grid_takes_the_index_s_colour_of_her_picture_too(worker):  # noqa: F811
+    """The model named an olive hat of a collage wrongly, the index matched it: its colour goes with the grid's (2026-12-07);
+    a grid that names it already, no index colour, an index colour of another style: the grid's alone."""
+    t = worker.task_stage
+    cat = catalogue(worker)
+    style = "A7269901001"
+    assert t.colours_for(style, "dy", [], False, lambda: ["米白"], CODE_B, cat, None, []) == ([CODE_A, CODE_B], "grid")
+    assert t.colours_for(style, "dy", [], False, lambda: ["米白", "咖啡"], CODE_B, cat, None, []) == (
+        [CODE_A, CODE_B], "grid")
+    assert t.colours_for(style, "dy", [], False, lambda: ["米白"], "", cat, None, []) == ([CODE_A], "grid")
+    assert t.colours_for(style, "dy", [], False, lambda: ["米白"], "A7269902001A-F", cat, None, []) == ([CODE_A], "grid")
+
+
 def test_the_regex_finds_bare_and_labelled_numbers_and_never_a_phone(worker):  # noqa: F811
     t = worker.task_stage
     lines = [{"at": 1, "who": "her", "text": "abc_123456"}, {"at": 2, "who": "her", "text": "13812345678"},

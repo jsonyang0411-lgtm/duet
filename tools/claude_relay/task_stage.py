@@ -788,15 +788,32 @@ def _spec_words(name, title) -> set:
     return out
 
 
+# The PC's OCR (Windows.Media.Ocr) reads the 「1」 of the 货盘 picture's font as 「]」, a space after it (2026-12-07, the
+# words of four zooms in the PC's task lines: 「¥ ] 90」 for ¥190, 「] 3」 for the badge 13, 「] 00 ％羊毛」 for 100%羊毛):
+# a zoom of item 13 printed 「¥188」, read 「¥ ] 88」, named no 货盘 item (its price unread) and went to the model pick.
+# A 「]」 right before a digit (one space between) is a 1; so is one right after a digit, and an I / l / | right after ¥;
+# never a 「]」 that closes a 「[」 a few characters before it (「[图片]1」 as a chat screenshot prints it).
+_OCR_ONE_YUAN = re.compile(r"([¥￥]\s*)[\]Il|] ?(?=\d)")
+_OCR_ONE = re.compile(r"\] ?(?=\d)|(?<=\d)\]")
+_OCR_BRACKET = re.compile(r"\[[^\[\]]{0,12}$")
+
+
+def ocr_ones(words) -> str:
+    """The words read off a picture with the PC's look-alikes of 「1」 put back (``_OCR_ONE*``); nothing else changed."""
+    text = _OCR_ONE_YUAN.sub(lambda m: m.group(0) if _OCR_BRACKET.search(m.string[:m.end(1)]) else m.group(1) + "1",
+                             str(words or ""))
+    return _OCR_ONE.sub(lambda m: m.group(0) if _OCR_BRACKET.search(m.string[:m.start()]) else "1", text)
+
+
 def picture_words(text) -> str:
     """The words the bot read off a picture: what follows PICTURE_NOTE at the end of its line (its closing 「）」 off), or
-    "" (no such note: the bot did not read it, or reads none)."""
+    "" (no such note: the bot did not read it, or reads none); the OCR's look-alikes of 「1」 put back (``ocr_ones``)."""
     text = str(text or "")
     at = text.find(PICTURE_NOTE)
     if at < 0:
         return ""
     words = text[at + len(PICTURE_NOTE):].strip()
-    return words[:-1] if words.endswith("）") else words
+    return ocr_ones(words[:-1] if words.endswith("）") else words)
 
 
 def shop_page(words) -> Optional[dict]:
@@ -2111,19 +2128,28 @@ def colour_pick(asker: dict, word: str, options: list) -> str:
 
 
 def picture_colours(asker: dict, url: str, name: str, options: list) -> list:
-    """M5: the colours a picture shows when it is a grid of one style (both answers: ``grid`` and the same two colours or
-    more); [] otherwise (a one-colour picture's colour is the index's: the model named it wrongly 2/2)."""
-    content = [{"type": "image_url", "image_url": {"url": url}},
-               {"type": "text", "text": PICTURE_COLOURS_PROMPT.format(name=name, options="、".join(options))}]
+    """M5: the colours a picture shows when it is a grid of one style: both answers say ``grid`` and name two colours or
+    more alike (the colours both name); [] otherwise (a one-colour picture's colour is the index's: the model named it
+    wrongly 2/2).  2026-12-07 (the real case: her zoom of a 货盘 item, a 2×2 collage of four colours): the question goes
+    BEFORE the picture, as the model pick's (draft_context ``pick_content``); with the picture first DeepSeek described it
+    and never answered (no JSON: the rule fell to the index's one colour, every time).  Asked so, it named a collage's
+    grey, brown and black alike each time and its olive one 摩卡 or 奶茶 by turns: the colours both answers name count
+    (``colours_for`` adds the index's colour of her picture: the olive one there)."""
+    content = [{"type": "text", "text": PICTURE_COLOURS_PROMPT.format(name=name, options="、".join(options))},
+               {"type": "image_url", "image_url": {"url": url}}]
 
     def check(obj):
         if not isinstance(obj, dict) or not isinstance(obj.get("colours"), list):
             return None
         return (tuple(sorted({c for c in obj["colours"] if c in options})), obj.get("grid") is True)
-    got = twice(lambda: judged(asker, content, check, SMALL_TOKENS))
-    if not got or not got[1] or len(got[0]) < 2:
+    first, _ = judged(asker, content, check, SMALL_TOKENS)
+    if not first or not first[1] or len(first[0]) < 2:
         return []
-    return list(got[0])
+    second, _ = judged(asker, content, check, SMALL_TOKENS)
+    if not second or not second[1]:
+        return []
+    both = [c for c in first[0] if c in second[0]]
+    return both if len(both) >= 2 else []
 
 
 # ── 3.5 the colour rule (the owner's, 2026-11-26) ─────────────────────────────────────────────────────────────
@@ -2146,7 +2172,8 @@ def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool,
     M4 asked twice); 2. 齐色 = every colour the shop sells of it, only for a hat no picture of hers goes with
     (``pictured`` False: a 货盘 number, a code, a name in words); 3. the colour a screenshot of the shop page shows on
     its SKU chip (``chip``, a colour name of the style: ``chip_colour``; 2026-11-28, it wins over the photo's colour);
-    4. a grid picture (M5, ``grid()``) its colours; 5. one colour: the hat index's (``index_code``); 6. nothing:
+    4. a grid picture (M5, ``grid()``) its colours, the index's colour of it besides (2026-12-07); 5. one colour: the hat
+    index's (``index_code``); 6. nothing:
     ``([], "gap")``.  One code a colour (its first size).  Stock is never a condition.
     2026-12-05 (the shop's rule, the boss's: she picks the colours, no 齐色 by default; the real case: 「尽量齐色」 in an
     agency's template and her collage of four colours, the order took all six the shop sells, 「只要记图中 4 个颜色就行」):
@@ -2179,7 +2206,13 @@ def colours_for(style: str, shop: Optional[str], named: list, all_colours: bool,
         return [options[chip][0]], CHIP
     shown = grid() if grid is not None else []
     if shown:
-        return [options[c][0] for c in shown if c in options], "grid"
+        # (2026-12-07: the index's colour of her picture goes too when none of the grid's colours is it: the model names
+        # a brownish / olive hat wrongly, the index matched it; the colours beyond the index's are held for a look)
+        codes = [options[c][0] for c in shown if c in options]
+        same = next((cs for cs in options.values() if index_code and index_code in cs), None)
+        if same and not any(c in same for c in codes):
+            codes.append(index_code)
+        return codes, "grid"
     if index_code and index_code in [c for cs in options.values() for c in cs]:
         return [index_code], "index"
     if index_code:
