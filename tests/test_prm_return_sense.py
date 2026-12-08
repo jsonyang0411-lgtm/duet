@@ -364,3 +364,20 @@ def test_the_new_steps_run_on_the_system_python(tmp_path):
     run_ = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
     assert run_.returncode == 0, run_.stderr
     assert run_.stdout.startswith("ok")
+
+
+# ── the rules the brain reads (plan_rules.md) ───────────────────────────────────────────────────────────────────
+
+def test_the_rules_say_the_return_case_and_the_marks_the_bot_puts(worker):  # noqa: F811
+    p = worker.plan_stage
+    rules = worker.PLAN_RULES_FILE.read_text(encoding="utf-8")
+    note = p.OURS_NOTE.strip("（）")
+    assert f"「（{note}）」" in rules and "「这一句是我们自己的退样地址」" in rules
+    assert "[图片]（看着是：…）" in rules and p.CAPTION_NOTE.format(kind="…") in rules
+    for words in ("她已经收到过样品", "提 return_order", "不是在选款", "我们自己的退样地址从来不是她的收件人",
+                  "不提 sample_order", "一行我们自己的退样地址", "不算收件人"):
+        assert words in rules, words
+    case = rules.split("她已经收到过样品", 1)[1].split("\n- ", 1)[0]
+    assert "出过的事" in case and "顺丰单号" in case                                      # (told with no name)
+    text = p.plan_prompt(request(), rules)
+    assert "【规则】\n" + p.rules_for(rules, request()["tools"]).strip() in text
