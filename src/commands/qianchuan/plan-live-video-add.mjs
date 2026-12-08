@@ -30,22 +30,19 @@
 import { usageError } from '../../errors.mjs';
 import { OUTCOME } from '../../outcome.mjs';
 import { qianchuanContext } from '../../qianchuan-account.mjs';
-import { readJson } from '../../read.mjs';
 import { SITES } from '../../sites.mjs';
 import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
 import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
-import { ACCOUNT_OPTIONS, accountGet, checkAccountOption, mismatch } from './common.mjs';
+import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { parseCreateAnswer } from './heat-start.mjs';
 import { planFacts, readHeatPlan } from './heat-tasks-common.mjs';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
+import { DEFAULT_MAX_PAGES, PICKER_PAGE_SIZE, USAGE_PATH, VIDEOS_PATH, findVideo, readInUse, videosPage, videosQuery } from './plan-live-video-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
 
-export const VIDEOS_PATH = '/ad/api/creation/material/get-available-video';
-export const USAGE_PATH = '/ad/api/pmc/v1/uni-promotion/material/check-ad-material-usage';
+export { DEFAULT_MAX_PAGES, PICKER_PAGE_SIZE, USAGE_PATH, VIDEOS_PATH, findVideo, readInUse, videosPage, videosQuery };
 export const ADD_PATH = '/ad/api/pmc/v1/uni-promotion/material/add-uni-prom-materials';
-export const PICKER_PAGE_SIZE = 30;
-export const DEFAULT_MAX_PAGES = 10;
 export const IN_PLAN = 'in the plan';
 export const NOT_IN_PLAN = 'not in the plan';
 export const NOT_FOUND = '(not among the 抖音号\'s videos read)';
@@ -81,53 +78,6 @@ ${OUTCOMES_HELP}`;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const ITEM = /^[1-9]\d{0,31}$/;
-
-/** One page of the picker's list: { videos: [row…], hasMore, cursor }. A row is kept as the platform sent it; only what this command reads is checked, when it is read. */
-export function videosPage(json, what) {
-    const data = json?.data;
-    if (!isObject(data)) throw mismatch(what, '"data" is not an object');
-    const list = data.videoList;
-    if (list !== undefined && list !== null && !Array.isArray(list)) throw mismatch(what, '"data.videoList" is not a list');
-    const videos = (list ?? []).map((v, i) => {
-        if (!isObject(v) || typeof v.itemId !== 'string' || !ITEM.test(v.itemId)) throw mismatch(what, `video ${i}: "itemId" is not a string of digits`);
-        return v;
-    });
-    if (data.hasMore !== undefined && data.hasMore !== null && typeof data.hasMore !== 'boolean') throw mismatch(what, '"data.hasMore" is not true/false');
-    if (data.cursor !== undefined && data.cursor !== null && typeof data.cursor !== 'string') throw mismatch(what, '"data.cursor" is not text');
-    return { videos, hasMore: data.hasMore === true, cursor: typeof data.cursor === 'string' ? data.cursor : '' };
-}
-
-/** The picker's list query, keys in the captured order (the account's are added by accountGet). */
-export const videosQuery = (userId, cursor = '') => ({ cursor, userId, sortType: '2', orderBy: '2', field: 'create_time', analysisType: '', pageSize: String(PICKER_PAGE_SIZE) });
-
-/** Look for `itemId` among the 抖音号's videos, page by page: { row | null, pages, read, exhausted } — `exhausted` true when the list ended (hasMore false). */
-export async function findVideo(t, account, userId, itemId, maxPages) {
-    const site = SITES.qianchuan;
-    let cursor = '';
-    let read = 0;
-    for (let page = 1; page <= maxPages; page += 1) {
-        const what = `抖音号视频列表 page ${page}`;
-        const answer = videosPage(await readJson(t, site, accountGet(site, account, VIDEOS_PATH, videosQuery(userId, cursor)), { what }), what);
-        read += answer.videos.length;
-        const row = answer.videos.find((v) => v.itemId === itemId) ?? null;
-        if (row !== null) return { row, pages: page, read, exhausted: false };
-        if (!answer.hasMore || answer.cursor === '' || answer.videos.length === 0) return { row: null, pages: page, read, exhausted: true };
-        cursor = answer.cursor;
-    }
-    return { row: null, pages: maxPages, read, exhausted: false };
-}
-
-/** Whether the plan carries the video: true / false, or null when the answer does not say. */
-export async function readInUse(t, account, planId, videoId) {
-    const site = SITES.qianchuan;
-    const what = `计划 ${planId} 的素材占用`;
-    const json = await readJson(t, site, accountGet(site, account, USAGE_PATH, { adId: planId, materialObjectIds: videoId }), { what });
-    const map = json?.data?.inUseMaterialMap;
-    if (!isObject(map)) throw mismatch(what, '"data.inUseMaterialMap" is not an object');
-    const v = Object.hasOwn(map, videoId) ? map[videoId] : null;
-    if (v !== null && typeof v !== 'boolean') throw mismatch(what, 'an entry of "data.inUseMaterialMap" is not true/false');
-    return v;
-}
 
 /** The request's one video from the picker's row: { material } or { problem }. */
 export function videoMaterial(row) {

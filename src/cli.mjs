@@ -375,6 +375,7 @@ import * as qcHeatEdit from './commands/qianchuan/heat-edit.mjs';
 import * as qcPlanLiveVideoAdd from './commands/qianchuan/plan-live-video-add.mjs';
 import * as qcPlanLiveVideoRemove from './commands/qianchuan/plan-live-video-remove.mjs';
 import * as qcPlanLiveVideos from './commands/qianchuan/plan-live-videos.mjs';
+import * as qcPlanLiveVideoCandidates from './commands/qianchuan/plan-live-video-candidates.mjs';
 import * as qcSearchBoostTasks from './commands/qianchuan/search-boost-tasks.mjs';
 import * as qcProductVideos from './commands/qianchuan/product-videos.mjs';
 import * as qcSearchBoostStart from './commands/qianchuan/search-boost-start.mjs';
@@ -459,7 +460,7 @@ export const SITE_COMMANDS = {
         'heat-start': qcHeatStart,
         'heat-tasks': qcHeatTasks,
         'heat-stop': qcHeatStop, 'heat-bid': qcHeatBid, 'heat-switch': qcHeatSwitch, 'heat-edit': qcHeatEdit,
-        'plan-live-video-add': qcPlanLiveVideoAdd, 'plan-live-video-remove': qcPlanLiveVideoRemove, 'plan-live-videos': qcPlanLiveVideos,
+        'plan-live-video-add': qcPlanLiveVideoAdd, 'plan-live-video-remove': qcPlanLiveVideoRemove, 'plan-live-videos': qcPlanLiveVideos, 'plan-live-video-candidates': qcPlanLiveVideoCandidates,
         'product-videos': qcProductVideos,
         'search-boost-tasks': qcSearchBoostTasks, 'search-boost-start': qcSearchBoostStart,
         'search-boost-edit-roi': qcSearchBoostEditRoi, 'search-boost-switch': qcSearchBoostSwitch,

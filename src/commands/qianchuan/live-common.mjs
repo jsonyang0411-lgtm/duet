@@ -26,7 +26,8 @@
 //     lookup uses for any marGoal (index~153.b3221610.js @9059 `c`: mar_goal e.marGoal, search_keyword e.adId, search_type 1).
 //   - metrics: the page sends the selected columns of that module and, for each, its `basic_metric` (index~160 `y` @34851), then appends `stat_cost_for_roi2` if it
 //     is missing. The captured configuration lists 17 selected columns, all default ones; their `basic_metric` values are `<name>_primary` except for `stat_cost`
-//     (→ `stat_cost_for_roi2_primary`). LIVE_METRICS below is exactly that list. It only decides which columns of `adStatsMap` come back: this command projects none of them.
+//     (→ `stat_cost_for_roi2_primary`). LIVE_METRICS below is exactly that list. It decides which columns of `adStatsMap` come back: `uni-live-campaigns` projects
+//     the 5 core overall / basic (`*Primary`) metrics from `adStatsMap` into `row.stats` by default (`--raw` keeps the full untouched `adStats` entry).
 //   - listModules `p(e)` (index~160 @32492): [AdStats 10, LimitStatus 4, UniPromDisableReason 20, Roi2BrotherAdInfo 25, TotalNum 254, Roi2BrotherAdInfo 25] and, for 推直播间,
 //     UserInfo 7 (the 抖音号 and the room). The enumeration is the front end's ListAdsModule (index~142.36946386.js @53063). The 推商品 view's captured request carries the
 //     same first six numbers in the same order, which is the check that the enumeration is read right.

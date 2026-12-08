@@ -17,7 +17,7 @@
 // shape, an HTTP error status such as a 5xx — is kept as `availability.error` and the listing goes on; losing the connection (no answer), a wall (76) or a lost login (77) stops the run. The overall (乘方 / adlabScene 1) live table is a different table with other module ids: it is NOT listed here;
 // `availability.overallScene.liveDelivery` says whether the platform reports live delivery there.
 //
-// Not offered: list-optional (diagnosis tags, suggested ROI bounds: no answer of it is captured for a live plan), the overall scene, columns of the statistics (--raw keeps them).
+// Not offered: list-optional (diagnosis tags, suggested ROI bounds: no answer of it is captured for a live plan), the overall scene; default output includes core overall/basic statistics from adStatsMap (--raw keeps the untouched adStats entry).
 
 import { usageError } from '../../errors.mjs';
 import { LIST_HELP, LIST_OPTIONS, beijingDate, dateOption, listOptions, readJson, readList } from '../../read.mjs';
@@ -25,7 +25,7 @@ import { buildRequest } from '../../request.mjs';
 import { SITES } from '../../sites.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { makeTransport } from '../request-options.mjs';
-import { ACCOUNT_HELP, ACCOUNT_OPTIONS, accountQuery, checkAccountOption, qianchuanContext } from './common.mjs';
+import { ACCOUNT_HELP, ACCOUNT_OPTIONS, accountQuery, checkAccountOption, mismatch, planStatsCells, qianchuanContext } from './common.mjs';
 import { BID_VIEWS, LIST_PATH, SEARCH_TYPES, STATUS_FILTERS, liveBody, livePage, liveRow, rawLiveRow, readAvailability } from './live-common.mjs';
 
 /**
@@ -33,6 +33,64 @@ import { BID_VIEWS, LIST_PATH, SEARCH_TYPES, STATUS_FILTERS, liveBody, livePage,
  * (a real read, 2026-09-30); no other size has been tried, so only the sizes the page itself sends are sent.
  */
 export const LIVE_PAGE_SIZES = Object.freeze([10, 20, 50, 100]);
+
+/**
+ * 推直播间计划默认输出的核心统计指标映射（来自 `adStatsMap[id].metrics`，均为 LIVE_METRICS 已请求字段）：
+ * 整体（overall，含追投）与基础（basic，计划自己，`*Primary` 字段）两种口径分开输出。
+ */
+export const LIVE_CORE_STATS_METRICS = Object.freeze({
+    overall: Object.freeze({
+        costYuan: 'stat_cost_for_roi2',
+        payOrderCount: 'total_pay_order_count_for_roi2',
+        payOrderGmvYuan: 'total_pay_order_gmv_include_coupon_for_roi2',
+        payRoi: 'total_prepay_and_pay_order_roi2',
+        netRoi: 'total_prepay_and_pay_settle_roi2_1h',
+    }),
+    basic: Object.freeze({
+        costYuan: 'stat_cost_for_roi2_primary',
+        payOrderCount: 'total_pay_order_count_for_roi2_primary',
+        payOrderGmvYuan: 'total_pay_order_gmv_include_coupon_for_roi2_primary',
+        payRoi: 'total_prepay_and_pay_order_roi2_primary',
+        netRoi: 'total_prepay_and_pay_settle_roi2_1h_primary',
+    }),
+});
+
+const CORE_STAT_METRIC_NAMES = Object.freeze([
+    ...Object.values(LIVE_CORE_STATS_METRICS.overall),
+    ...Object.values(LIVE_CORE_STATS_METRICS.basic),
+]);
+const NUMERIC_TEXT = /^-?\d+(?:\.\d+)?$/;
+
+/** 将单个指标格转成数值或 null："-" 或缺值返回 null（绝不误报 0），真实零值（如 value: 0, valueStr: "0.00"）保留 0。 */
+function coreStatValue(cell, metricName, what, planId) {
+    if (cell === null || cell.valueStr === '-') return null;
+    const v = cell.value;
+    if (v === null) return null;
+    if (typeof v === 'number') {
+        if (!Number.isFinite(v)) throw mismatch(what, `plan ${planId}: ${metricName}.value is not a finite number`);
+        return v;
+    }
+    const trimmed = v.trim();
+    if (trimmed === '' || trimmed === '-') return null;
+    if (!NUMERIC_TEXT.test(trimmed)) throw mismatch(what, `plan ${planId}: ${metricName}.value is non-numeric text`);
+    return Number(trimmed);
+}
+
+/**
+ * 从 `adStatsMap[id]` 投影单条直播计划的核心统计（整体 + 基础两种口径）。
+ * 计划在 `adStatsMap` 中无条目时返回 null（绝不编造全 0）；条目或单元格结构异常时抛 SCHEMA_MISMATCH（不泄露原始数值）。
+ */
+export function liveStatsOf(entry, what = '推直播间计划', planId = '?') {
+    if (entry === undefined || entry === null) return null;
+    const cells = planStatsCells(entry, CORE_STAT_METRIC_NAMES, what, planId);
+    const projectCaliber = (mapping) => Object.fromEntries(
+        Object.entries(mapping).map(([field, metricName]) => [field, coreStatValue(cells[metricName], metricName, what, planId)]),
+    );
+    return {
+        overall: projectCaliber(LIVE_CORE_STATS_METRICS.overall),
+        basic: projectCaliber(LIVE_CORE_STATS_METRICS.basic),
+    };
+}
 
 export const options = {
     ...LIST_OPTIONS, ...ACCOUNT_OPTIONS,
@@ -61,8 +119,15 @@ One listing per bid view, each read with the request the plan table sends for it
 dataSetKey "site_promotion_list"; the request is printed in each listing). A row is one plan and its 抖音号: status.switch is the plan's own on/off switch (adOptType),
 status.delivery the platform's delivery state (计划状态), budgetYuan the daily budget (the platform's number is 1/100000 yuan), roi2Goal the ROI goal (控成本 only),
 aweme / room the 抖音号 and the live room (from the answer's adRoomInfoMap; an id sent as empty text — a 抖音号 with no unique id, a room not open yet — reads as null), dailyDeliverySeconds / dailyDeliveryHours the 每日投放时长 (放量 plans; seconds is the
-platform's number), livePlan the 直播规划 flags, and operations what the platform says may be done to the plan (each flag with its reason where it is false) — the table
-takes the availability of its switch, budget, ROI and daily-delivery-time cells from these. unknown stays unknown: a code with no name in the front end has name null.
+platform's number), livePlan the 直播规划 flags, operations what the platform says may be done to the plan (each flag with its reason where it is false) — the table
+takes the availability of its switch, budget, ROI and daily-delivery-time cells from these — and stats the plan's core statistics for the --start..--end window (from adStatsMap; null when the plan has no entry). unknown stays unknown: a code with no name in the front end has name null.
+stats splits two calibers — overall (整体，含追投) and basic (基础，计划自己，*Primary 字段) — each with 5 core fields:
+  costYuan        消耗（元）: statCostForRoi2 / statCostForRoi2Primary
+  payOrderCount   成交单数: totalPayOrderCountForRoi2 / totalPayOrderCountForRoi2Primary
+  payOrderGmvYuan 成交GMV（含券，元）: totalPayOrderGmvIncludeCouponForRoi2 / totalPayOrderGmvIncludeCouponForRoi2Primary
+  payRoi          支付ROI: totalPrepayAndPayOrderRoi2 / totalPrepayAndPayOrderRoi2Primary
+  netRoi          净成交ROI（1h）: totalPrepayAndPaySettleRoi21H / totalPrepayAndPaySettleRoi21HPrimary
+Values come directly from adStats.metrics (yuan / count / ROI, 1:1 with valueStr, no 1/100000 factor unlike budget); absent cells or valueStr "-" read as null (never 0), while genuine zeros ("0" / "0.00") stay 0. --raw keeps the untouched { ad, adRoomInfo, adStats } row as sent.
 availability is what the table reads before it lists: defaultScene.custom / nobid (get-uni-prom-has-pc-delivery, marGoal 2 × smartBidType 0 / 7) and
 overallScene.liveDelivery (the same read with AdlabScene=1: live delivery in the 乘方 / overall scene, which this command does not list). The table sends no list request when
 those say "no delivery"; this command always asks, because what the flag counts is not known. The availability is information, not a gate: a refusal, an answer of another shape or an HTTP error
@@ -130,12 +195,19 @@ export async function run(opts, ctx) {
                         site, path: LIST_PATH, method: 'POST', query: accountQuery(account),
                         body: liveBody({ aavid: account.aavid, smartBidType: view.smartBidType, start, end, page, pageSize, search: search.text, searchType: search.type, statusFilter: status.code }),
                     });
-                    const answer = livePage(await readJson(t, site, request, { what }), what, { smartBidType: view.smartBidType });
+                    const json = await readJson(t, site, request, { what });
+                    const answer = livePage(json, what, { smartBidType: view.smartBidType });
                     if (answer.moduleErrors) notes.push({ page, moduleErrors: answer.moduleErrors });
+                    if (!opts.raw && (json.data.adStatsMap === undefined || json.data.adStatsMap === null) && answer.rows.length > 0) {
+                        notes.push({ page, statsMissing: 'list-required answered no adStatsMap: every plan of this page has stats null' });
+                    }
                     return { list: answer.rows, total: answer.total };
                 },
                 rowKey: (row) => row.ad.id,
-                project: opts.raw ? rawLiveRow : (row) => liveRow(row, `${label} 计划 ${row.ad.id}`),
+                project: opts.raw ? rawLiveRow : (row) => {
+                    const rowWhat = `${label} 计划 ${row.ad.id}`;
+                    return { ...liveRow(row, rowWhat), stats: liveStatsOf(row.stats, rowWhat, row.ad.id) };
+                },
             });
             listings.push({
                 view: view.label, bid,

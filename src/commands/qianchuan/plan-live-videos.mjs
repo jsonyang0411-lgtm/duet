@@ -1,25 +1,29 @@
-// `qianchuan plan-live-videos`（只读）：列出一条全域推广 · 推直播间计划「素材 → 视频」标签页下的视频素材及其整体、基础（大计划自己）与调控/追投口径数据（QC-16）。
+// `qianchuan plan-live-videos`（只读）：列出一条全域推广 · 推直播间计划「素材 → 视频」标签页下的视频素材与「直播间画面」行，
+// 给出整体、基础（大计划自己）与调控/追投口径数据，并将视频+画面基础消耗合计与大计划基础消耗核对（QC-16）。
 //
-// 只读：1 次计划详情 GET（校验为全域推直播间计划并取抖音号 uid 与出价模式 smartBidType）+ 逐页 POST /ad/api/pmc/v1/uni-promotion/material/list-required，不修改任何平台状态。
+// 只读：1 次计划详情 GET（校验为全域推直播间计划并取抖音号 uid 与出价模式 smartBidType）+ 逐页 POST /ad/api/pmc/v1/uni-promotion/material/list-required（视频）
+// + 1 次 POST /ad/api/pmc/v1/uni-promotion/material/list-required（直播间画面，DataSetKey: site_promotion_post_data_live）
+// + 1 次 POST /ad/api/pmc/v1/uni-promotion/ad/list-required（大计划基础消耗 stat_cost_for_roi2_primary 核对），不修改任何平台状态。
 //
 // 证据与口径说明：
-//   - 证据等级 A（2026-12-02 真实页面抓包 07-add-video-confirm-requests.json，并在 2026-12-03 只读复核）：
+//   - 证据等级 A（视频：2026-12-02 真实页面抓包 07-add-video-confirm-requests.json，2026-12-03 只读复核；
+//     直播间画面：2026-12-08 真实页面抓包 capture-live-room-row.json raw[8]，DataSetKey: "site_promotion_post_data_live"）：
 //     POST /ad/api/pmc/v1/uni-promotion/material/list-required?reqFrom=uni-prom-creative-tab-list&aavid&gfversion
-//     DataSetKey: "site_promotion_post_data_video"（对应列配置模块 uniPromLiveVideoMaterial 7260467027364560954）。
-//     页面发出 40 项指标、9 项维度、默认筛选 roi2_material_status=["1"]（投放中）与 roi2_material_video_type=["11"]（不含 AIGC 成片），
-//     应答行位于 data.statsData.rows[]，每行含 dimensions 与 metrics（键为请求指标名的 lodash camelCase，40/40 逐一对应）。
+//     - 视频行：DataSetKey "site_promotion_post_data_video"（40 项指标、9 项维度、roi2_material_type_v3=["1001"]）。
+//     - 直播间画面行：DataSetKey "site_promotion_post_data_live"（42 项指标、5 项维度、roi2_material_type_v3=["4"]、aggregate_aid=[planId]，无 OrderBy）。
+//       注意：该数据集 42 项抓包指标中不含整体支付 ROI（仅含整体净成交 ROI `total_prepay_and_pay_settle_roi2_1h`），故画面行 `overall.payRoi` 恒为 null，绝不编造或猜测指标名。
 //   - 口径查证结论（按素材维度）：
-//     1) 整体口径（*_for_roi2 / *_for_roi2_1h / *_for_roi2_v2）：包含整体消耗、成交单数、成交额（含券/不含券）、支付 ROI、净成交 ROI、净成交额、净成交单数、成交成本、展示、观看、退款率等。
-//     2) 基础口径（大计划自己，不含追投/调控）：该数据集仅提供 1 项基础指标 `basic_stat_cost_for_roi2_v2`（基础消耗）；
-//        **不提供**按素材维度的基础成交单数、基础成交额、基础支付 ROI、基础净成交 ROI（页面上每条素材亦仅可见「基础消耗」）。
+//     1) 整体口径（视频 `*_for_roi2` / 画面 `*_for_roi2_fork`、`*_exclude_video_for_roi2`、`*_for_roi2_1h`）：包含整体消耗、成交单数、成交额（含券/不含券）、支付 ROI（视频有、画面无）、净成交 ROI、净成交额、净成交单数、成交成本、展示、观看/点击、退款率等。
+//     2) 基础口径（大计划自己，不含追投/调控）：两个数据集均仅提供 1 项基础指标——视频 `basic_stat_cost_for_roi2_v2`、画面 `basic_stat_cost_for_roi2_v2_fork`（基础消耗）；
+//        **不提供**按素材维度的基础成交单数、基础成交额、基础支付 ROI、基础净成交 ROI。
 //        本命令绝不编造、绝不用「整体 − 追投」反推基础成交或 ROI；缺失字段恒为 null，并在结果顶层 `unavailableBasicMetrics` 与 `caliberSummary.basic` 中写明。
 //     3) 调控/追投口径（additional_delivery_*_for_roi2_assist）：同一数据集返回 11 项追投/追加投放指标，单独归在 `assist` 字段供对照，不混入 `basic`。
+//   - 大计划基础消耗核对（basicCostCheck）：通过 `POST /ad/api/pmc/v1/uni-promotion/ad/list-required`（`site_promotion_list`，按计划 ID 搜索）读取大计划基础消耗 `stat_cost_for_roi2_primary`，与「视频基础消耗合计 + 直播间画面基础消耗」做差额核对。
 //   - 单位：SophonX statsData 指标格 { value, valueStr } 的 value 与 valueStr 数值 1:1 对应（金额直接为元，非计划预算的 1/100000 元；百分比直接为百分数；"-" 表示无值，解析为 null 而非 0）。
-//     注意：2026-12-02 抓包采集于开播前，40 项指标均为 0 且应答在 20,000 字节处截断；非零数值 1:1 单位与响应尾部 totalCount/totals 需下播后到真实平台复核。
 //   - 非默认筛选枚举值（--status 的 all/deleted/disabled 来自 AdlabMaterialStatus，--video-type 的其余枚举来自 ROI2MaterialVideoType）：证据等级 B（2026-12-02 uni-pmc 前端代码）。
 //   - HTTP 形态：未采样（注：ad-detail-plus 在 2026-09-29 采样中对无页面签名请求返回空 200）。
 
-import { DyError, usageError } from '../../errors.mjs';
+import { DyError, EXIT, usageError } from '../../errors.mjs';
 import { reportedTotal } from '../../paging.mjs';
 import { LIST_HELP, LIST_OPTIONS, beijingDate, dateOption, listOptions, objectField, readJson, readList } from '../../read.mjs';
 import { buildRequest } from '../../request.mjs';
@@ -29,15 +33,35 @@ import { parseIdList } from '../../write-command.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, accountQuery, checkAccountOption, metricToken, mismatch, qianchuanContext } from './common.mjs';
 import { METRIC_NAME, camelCase, planFacts } from './heat-tasks-common.mjs';
+import { liveStatsOf } from './live-campaigns.mjs';
+import {
+    BID_VIEWS as LIVE_BID_VIEWS,
+    LIST_PATH as LIVE_PLAN_LIST_PATH,
+    LIVE_DATASET_KEY,
+    SEARCH_TYPES as LIVE_SEARCH_TYPES,
+    STATUS_FILTERS as LIVE_PLAN_STATUS_FILTERS,
+    liveBody,
+    livePage,
+} from './live-common.mjs';
 import { ID_HINT } from './plan-common.mjs';
 import { MAR_GOAL_LIVE, readPlanState } from './plan-state.mjs';
 
 export const MATERIAL_LIST_PATH = '/ad/api/pmc/v1/uni-promotion/material/list-required';
 export const CREATIVE_TAB_REQ_FROM = 'uni-prom-creative-tab-list';
 export const DATASET_KEY = 'site_promotion_post_data_video';
+export const LIVE_ROOM_DATASET_KEY = 'site_promotion_post_data_live';
 export const VIDEO_MATERIAL_MODULE_ID = '7260467027364560954';
 export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 100;
+
+/** 页面 2026-12-08 抓包直播间画面（site_promotion_post_data_live）发出的全部 5 个维度（键序与抓包一致）。 */
+export const LIVE_ROOM_DIMENSIONS = Object.freeze([
+    'anchor_id',
+    'roi2_304_cid',
+    'roi2_material_anchor_name',
+    'roi2_material_anchor_show_id',
+    'roi2_material_anchor_icon',
+]);
 
 /** 页面 2026-12-02 抓包发出的全部 9 个维度（键序与抓包一致）。 */
 export const DEFAULT_DIMENSIONS = Object.freeze([
@@ -126,6 +150,61 @@ export const METRIC_CATALOG = Object.freeze(
 
 export const CAPTURED_METRICS = Object.freeze(METRIC_DEFS.map((m) => m.name));
 
+/**
+ * 2026-12-08 页面抓包 `site_promotion_post_data_live`（直播间画面）全部 42 项指标目录（严格按抓包保序）。
+ * 注意：该数据集 42 项抓包指标不含整体支付 ROI，且基础口径同样仅提供基础消耗 `basic_stat_cost_for_roi2_v2_fork`。
+ */
+const LIVE_ROOM_METRIC_DEFS = Object.freeze([
+    { name: 'live_show_count_exclude_video_for_roi2', label: '整体展示次数', unit: 'count', caliber: 'overall' },
+    { name: 'live_watch_count_exclude_video_for_roi2', label: '整体观看/点击次数', unit: 'count', caliber: 'overall' },
+    { name: 'live_cvr_rate_exclude_video_for_roi2', label: '整体点击率', unit: 'percent', caliber: 'overall' },
+    { name: 'total_prepay_and_pay_settle_roi2_1h', label: '整体净成交ROI', unit: 'roi', caliber: 'overall' },
+    { name: 'live_convert_rate_exclude_video_for_roi2', label: '整体转化率', unit: 'percent', caliber: 'overall' },
+    { name: 'total_pay_order_count_for_roi2_fork', label: '整体成交单数', unit: 'count', caliber: 'overall' },
+    { name: 'total_pay_order_gmv_include_coupon_for_roi2_fork', label: '整体成交金额（含券）', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_pay_order_gmv_rate_for_roi2_fork', label: '整体成交金额占比', unit: 'percent', caliber: 'overall' },
+    { name: 'stat_cost_for_roi2_fork', label: '整体消耗', unit: 'yuan', caliber: 'overall' },
+    { name: 'cost_rate_for_roi2_fork', label: '整体消耗占比', unit: 'percent', caliber: 'overall' },
+    { name: 'basic_stat_cost_for_roi2_v2_fork', label: '基础消耗', unit: 'yuan', caliber: 'basic' },
+    { name: 'total_cost_per_pay_order_for_roi2_fork', label: '整体成交订单成本', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_pay_order_gmv_for_roi2_fork', label: '整体直接成交金额（不含券）', unit: 'yuan', caliber: 'overall' },
+    { name: 'live_exclude_video_ecpm_for_roi2', label: '整体千次展现费用', unit: 'yuan', caliber: 'overall' },
+    { name: 'live_exclude_video_cpc_for_roi2', label: '整体点击成本', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_pay_order_coupon_amount_for_roi2_fork', label: '整体优惠券金额', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_ecom_platform_subsidy_amount_for_roi2_fork', label: '整体平台补贴金额', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_prepay_order_count_for_roi2_fork', label: '整体预售订单数', unit: 'count', caliber: 'overall' },
+    { name: 'total_prepay_order_gmv_for_roi2_fork', label: '整体预售订单金额', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_unfinished_estimate_order_gmv_for_roi2_fork', label: '整体未完结预售预估金额', unit: 'yuan', caliber: 'overall' },
+    { name: 'stat_cost_for_overall_roi2', label: '综合成本', unit: 'yuan', caliber: 'overall-roi2' },
+    { name: 'total_prepay_and_pay_settle_overall_roi2_1h', label: '综合营销ROI', unit: 'roi', caliber: 'overall-roi2' },
+    { name: 'total_cost_per_pay_order_settle_for_overall_roi2_1h', label: '综合净成交成本', unit: 'yuan', caliber: 'overall-roi2' },
+    { name: 'total_order_settle_amount_for_roi2_1h', label: '整体净成交金额', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_order_settle_count_for_roi2_1h', label: '整体净成交单数', unit: 'count', caliber: 'overall' },
+    { name: 'total_cost_per_pay_order_settle_for_roi2_1h', label: '整体净成交订单成本', unit: 'yuan', caliber: 'overall' },
+    { name: 'total_order_settle_amount_rate_for_roi2_1h', label: '整体净成交金额占比', unit: 'percent', caliber: 'overall' },
+    { name: 'total_refund_order_gmv_for_roi2_1h_rate', label: '整体退款率', unit: 'percent', caliber: 'overall' },
+    { name: 'live_follow_count_for_roi2', label: '新增粉丝数', unit: 'count', caliber: 'overall' },
+    { name: 'live_comment_count_for_roi2', label: '评论次数', unit: 'count', caliber: 'overall' },
+    { name: 'live_like_count_for_roi2', label: '点赞次数', unit: 'count', caliber: 'overall' },
+    { name: 'additional_delivery_stat_cost_for_roi2_assist', label: '调控/追投消耗', unit: 'yuan', caliber: 'assist' },
+    { name: 'additional_delivery_total_pay_order_count_for_roi2_assist', label: '调控/追投成交单数', unit: 'count', caliber: 'assist' },
+    { name: 'additional_delivery_total_pay_order_gmv_include_coupon_for_roi2_assist', label: '调控/追投成交金额（含券）', unit: 'yuan', caliber: 'assist' },
+    { name: 'additional_delivery_total_prepay_and_pay_order_roi2_assist', label: '调控/追投支付ROI', unit: 'roi', caliber: 'assist' },
+    { name: 'additional_delivery_total_pay_order_gmv_for_roi2_assist', label: '调控/追投直接成交金额（不含券）', unit: 'yuan', caliber: 'assist' },
+    { name: 'additional_delivery_total_pay_order_coupon_amount_for_roi2_assist', label: '调控/追投优惠券金额', unit: 'yuan', caliber: 'assist' },
+    { name: 'additional_delivery_pay_convert_cost_for_roi2_assist_v2', label: '调控/追投转化成本', unit: 'yuan', caliber: 'assist' },
+    { name: 'additional_delivery_pay_convert_cnt_for_roi2_assist_v2', label: '调控/追投转化数', unit: 'count', caliber: 'assist' },
+    { name: 'additional_delivery_total_order_settle_amount_for_roi2_1h_assist', label: '调控/追投净成交金额', unit: 'yuan', caliber: 'assist' },
+    { name: 'additional_delivery_total_prepay_and_pay_settle_roi2_1h_assist', label: '调控/追投净成交ROI', unit: 'roi', caliber: 'assist' },
+    { name: 'additional_delivery_total_refund_order_gmv_for_roi2_1h_rate_assist', label: '调控/追投退款率', unit: 'percent', caliber: 'assist' },
+]);
+
+export const LIVE_ROOM_METRIC_CATALOG = Object.freeze(
+    Object.fromEntries(LIVE_ROOM_METRIC_DEFS.map((m) => [m.name, Object.freeze({ ...m, key: camelCase(m.name) })])),
+);
+
+export const LIVE_ROOM_CAPTURED_METRICS = Object.freeze(LIVE_ROOM_METRIC_DEFS.map((m) => m.name));
+
 /** 默认请求的核心指标（19 项：整体核心 12 项 + 唯一基础指标 1 项 + 调控/追投核心 6 项，全部在 2026-12-02 抓包 40 项内）。 */
 export const DEFAULT_METRICS = Object.freeze([
     'stat_cost_for_roi2',
@@ -195,7 +274,7 @@ export const options = {
 const statusHelp = Object.entries(STATUS_FILTERS).map(([k, v]) => `${k} (${v.label}, ${v.code})`).join(', ');
 const videoTypeHelp = Object.entries(VIDEO_TYPE_FILTERS).map(([k, v]) => `${k} (${v.label}, ${v.code})`).join(', ');
 
-export const help = `dy qianchuan plan-live-videos — list the videos of one 推直播间 plan (素材 → 视频) with overall, basic and assist metrics (read only)
+export const help = `dy qianchuan plan-live-videos — list the videos and live-room feed row of one 推直播间 plan (素材 → 视频 + 直播间画面) with overall, basic and assist metrics (read only)
 
   --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 乘方 plans are not covered)
   --date <date>        single data day, YYYY-MM-DD (default: today, Beijing time; cannot combine with --start / --end)
@@ -209,10 +288,12 @@ export const help = `dy qianchuan plan-live-videos — list the videos of one �
 ${ACCOUNT_HELP}${LIST_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Reads the plan detail (GET /ad/api/creation/v1/ad/ad-detail-plus; 全域 推直播间 only, extracting the plan's 抖音号 anchor_id and smartBidType), then pages
-POST ${MATERIAL_LIST_PATH}?reqFrom=${CREATIVE_TAB_REQ_FROM} (DataSetKey "${DATASET_KEY}", Limit <= ${MAX_PAGE_SIZE}, default ${DEFAULT_PAGE_SIZE}).
+Reads the plan detail (GET /ad/api/creation/v1/ad/ad-detail-plus; 全域 推直播间 only, extracting the plan's 抖音号 anchor_id and smartBidType), pages video materials
+(POST ${MATERIAL_LIST_PATH}?reqFrom=${CREATIVE_TAB_REQ_FROM}, DataSetKey "${DATASET_KEY}", Limit <= ${MAX_PAGE_SIZE}, default ${DEFAULT_PAGE_SIZE}), reads the plan's
+直播间画面 row (same endpoint, DataSetKey "${LIVE_ROOM_DATASET_KEY}", roi2_material_type_v3 ["4"], ${LIVE_ROOM_CAPTURED_METRICS.length} metrics, ${LIVE_ROOM_DIMENSIONS.length} dimensions),
+and reads the plan's basic cost (POST ${LIVE_PLAN_LIST_PATH}, DataSetKey "${LIVE_DATASET_KEY}", stat_cost_for_roi2_primary) to reconcile videos + 直播间画面 basic cost.
 
-Each projected row carries:
+Each projected video row (rows[]) carries:
   - video identity & metadata: materialId / legoMid, itemId (19-digit AwemeItemId extracted from raw JSON without rounding), videoId, title, durationSeconds, width, height,
     status, videoType, showStatus, showStatusReason, uploadTime, createTime, tags (cover/video signed URLs are omitted).
   - overall: 整体口径 — costYuan (stat_cost_for_roi2), payOrderCount, payOrderGmvYuan (include coupon), payOrderGmvDirectYuan, payRoi, netRoi, netOrderAmountYuan,
@@ -223,10 +304,22 @@ Each projected row carries:
   - assist: 调控/追投口径 — additional_delivery_*_for_roi2_assist metrics from the same dataset, reported separately.
   - metrics: every requested metric keyed by snake_case request name as { value, valueStr, label, unit, caliber, known }.
 
+liveRoom (顶层，直播间画面单行，无数据时为 null；--format ndjson 时位于末尾 _summary；--raw 保留原始行):
+  - rowType ("live-room"), anchorId, cid (roi2_304_cid), anchorName, anchorShowId (signed avatar URL in roi2_material_anchor_icon is omitted).
+  - overall / basic / assist aligned with video rows using ${LIVE_ROOM_DATASET_KEY} metrics:
+    overall.costYuan (stat_cost_for_roi2_fork), basic.costYuan (basic_stat_cost_for_roi2_v2_fork), payOrderCount (total_pay_order_count_for_roi2_fork),
+    payOrderGmvYuan (total_pay_order_gmv_include_coupon_for_roi2_fork), payOrderGmvDirectYuan (total_pay_order_gmv_for_roi2_fork),
+    netRoi (total_prepay_and_pay_settle_roi2_1h), liveShowCount (live_show_count_exclude_video_for_roi2), liveWatchCount (live_watch_count_exclude_video_for_roi2).
+    Note: ${LIVE_ROOM_DATASET_KEY}'s ${LIVE_ROOM_CAPTURED_METRICS.length} captured metrics do NOT include an overall pay ROI metric, so liveRoom.overall.payRoi stays null (never fabricated).
+
+basicCostCheck (顶层，视频 + 直播间画面基础消耗与大计划基础消耗核对):
+  - videosBasicCostYuan (from video totals or complete rows sum), liveRoomBasicCostYuan, combinedBasicCostYuan, planBasicCostYuan (stat_cost_for_roi2_primary),
+    diffYuan (combinedBasicCostYuan - planBasicCostYuan).
+
 Units & missing cells: SophonX statsData returns value directly in yuan / count / ROI / percent-points (1:1 with valueStr, no 1/100000 factor unlike plan budgets).
 An absent cell or valueStr "-" becomes value: null and known: false (never 0); a genuine zero ("0", "0.00", "0.00%") stays 0.
-Evidence: grade A for POST ${MATERIAL_LIST_PATH} request shape, 40 metrics, 9 dimensions and default filters (2026-12-02 capture, pre-broadcast zeros, response truncated
-at 20,000 bytes; read-only verified 2026-12-03); grade B for non-default --status / --video-type filter codes (2026-12-02 uni-pmc bundle). HTTP form: not sampled.
+Evidence: grade A for POST ${MATERIAL_LIST_PATH} video dataset (${DATASET_KEY}, 40 metrics, 9 dimensions, captured 2026-12-02) and live-room dataset (${LIVE_ROOM_DATASET_KEY},
+42 metrics, 5 dimensions, captured 2026-12-08); grade B for non-default --status / --video-type filter codes (2026-12-02 uni-pmc bundle). HTTP form: not sampled.
 `;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -337,11 +430,10 @@ export function parseMetricCell(cell, meta, at, what) {
 
 const cellValue = (metrics, name) => (Object.hasOwn(metrics, name) && metrics[name].known ? metrics[name].value : null);
 
-/**
- * 解析一行或汇总行的 `metrics` 字典：按请求指标的 camelCase 键（并兼容无下划线小写兜底）提取指标格，
- * 同时投影出 `overall`、`basic`（仅 costYuan 可取自接口，其余 4 项恒为 null）与 `assist`。
- */
-export function parseMetricsBag(bag, askedMetrics, at, what, { strict = true } = {}) {
+const round2 = (n) => Math.round(n * 100) / 100;
+
+/** 通用 SophonX metrics 字典解析核心：按 camelCase / 无下划线小写提取请求指标格，并检测平台指标键改名。 */
+function parseMetricsDictionary(bag, askedMetrics, at, what, { strict = true } = {}) {
     if (present(bag) && !isObject(bag)) throw mismatch(what, `${at}: "metrics" is ${kindOf(bag)}, not an object`);
     const statsMissing = !present(bag);
     const tokenKeys = new Map();
@@ -389,6 +481,15 @@ export function parseMetricsBag(bag, askedMetrics, at, what, { strict = true } =
         throw mismatch(what, `${at}: missing cells for ${absentKeys.slice(0, 3).join(', ')}${absentKeys.length > 3 ? ` and ${absentKeys.length - 3} more` : ''}, `
             + `while metrics carries unexpected keys (${unmatchedKeys.slice(0, 3).join(', ')}${unmatchedKeys.length > 3 ? ' …' : ''}): platform metric key spelling changed`);
     }
+    return { metrics, metricsUnknown: missing, statsMissing };
+}
+
+/**
+ * 解析一行或汇总行的 `metrics` 字典：按请求指标的 camelCase 键（并兼容无下划线小写兜底）提取指标格，
+ * 同时投影出 `overall`、`basic`（仅 costYuan 可取自接口，其余 4 项恒为 null）与 `assist`。
+ */
+export function parseMetricsBag(bag, askedMetrics, at, what, { strict = true } = {}) {
+    const { metrics, metricsUnknown, statsMissing } = parseMetricsDictionary(bag, askedMetrics, at, what, { strict });
     const overall = {
         costYuan: cellValue(metrics, 'stat_cost_for_roi2'),
         payOrderCount: cellValue(metrics, 'total_pay_order_count_for_roi2'),
@@ -419,7 +520,303 @@ export function parseMetricsBag(bag, askedMetrics, at, what, { strict = true } =
         netRoi: cellValue(metrics, 'additional_delivery_total_prepay_and_pay_settle_roi2_1h_assist'),
         netOrderAmountYuan: cellValue(metrics, 'additional_delivery_total_order_settle_amount_for_roi2_1h_assist'),
     };
-    return { overall, basic, assist, metrics, metricsUnknown: missing, statsMissing };
+    return { overall, basic, assist, metrics, metricsUnknown, statsMissing };
+}
+
+/**
+ * 解析直播间画面行（`site_promotion_post_data_live`）的 `metrics` 字典，并与视频行对齐投影 `overall` / `basic` / `assist`。
+ * 注意：2026-12-08 抓包 42 项指标不含整体支付 ROI，`overall.payRoi` 恒为 null，绝不编造。
+ */
+export function parseLiveRoomMetricsBag(bag, at, what, { strict = true } = {}) {
+    const askedMetrics = LIVE_ROOM_CAPTURED_METRICS.map((name) => LIVE_ROOM_METRIC_CATALOG[name]);
+    const { metrics, metricsUnknown, statsMissing } = parseMetricsDictionary(bag, askedMetrics, at, what, { strict });
+    const overall = {
+        costYuan: cellValue(metrics, 'stat_cost_for_roi2_fork'),
+        payOrderCount: cellValue(metrics, 'total_pay_order_count_for_roi2_fork'),
+        payOrderGmvYuan: cellValue(metrics, 'total_pay_order_gmv_include_coupon_for_roi2_fork'),
+        payOrderGmvDirectYuan: cellValue(metrics, 'total_pay_order_gmv_for_roi2_fork'),
+        payRoi: null,
+        netRoi: cellValue(metrics, 'total_prepay_and_pay_settle_roi2_1h'),
+        netOrderAmountYuan: cellValue(metrics, 'total_order_settle_amount_for_roi2_1h'),
+        netOrderCount: cellValue(metrics, 'total_order_settle_count_for_roi2_1h'),
+        costPerPayOrderYuan: cellValue(metrics, 'total_cost_per_pay_order_for_roi2_fork'),
+        liveShowCount: cellValue(metrics, 'live_show_count_exclude_video_for_roi2'),
+        liveWatchCount: cellValue(metrics, 'live_watch_count_exclude_video_for_roi2'),
+        refundRatePercent: cellValue(metrics, 'total_refund_order_gmv_for_roi2_1h_rate'),
+    };
+    const basic = {
+        costYuan: cellValue(metrics, 'basic_stat_cost_for_roi2_v2_fork'),
+        payOrderCount: null,
+        payOrderGmvYuan: null,
+        payRoi: null,
+        netRoi: null,
+    };
+    const assist = {
+        costYuan: cellValue(metrics, 'additional_delivery_stat_cost_for_roi2_assist'),
+        payOrderCount: cellValue(metrics, 'additional_delivery_total_pay_order_count_for_roi2_assist'),
+        payOrderGmvYuan: cellValue(metrics, 'additional_delivery_total_pay_order_gmv_include_coupon_for_roi2_assist'),
+        payRoi: cellValue(metrics, 'additional_delivery_total_prepay_and_pay_order_roi2_assist'),
+        netRoi: cellValue(metrics, 'additional_delivery_total_prepay_and_pay_settle_roi2_1h_assist'),
+        netOrderAmountYuan: cellValue(metrics, 'additional_delivery_total_order_settle_amount_for_roi2_1h_assist'),
+    };
+    return { overall, basic, assist, metrics, metricsUnknown, statsMissing };
+}
+
+/** 构造直播间画面 `POST /ad/api/pmc/v1/uni-promotion/material/list-required` 请求体（键名与键序严格对齐 2026-12-08 抓包 raw[8]）。 */
+export function planLiveRoomBody({
+    planId,
+    awemeId,
+    smartBidType,
+    start,
+    end,
+    limit = 10,
+    offset = 0,
+}) {
+    if (typeof planId !== 'string' || !ID.test(planId)) throw new TypeError('planLiveRoomBody: planId must be a digit id');
+    if (typeof awemeId !== 'string' || !ID.test(awemeId)) throw new TypeError('planLiveRoomBody: awemeId must be a digit id');
+    if (!Number.isSafeInteger(smartBidType)) throw new TypeError('planLiveRoomBody: smartBidType must be an integer');
+    if (typeof start !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(start)) throw new TypeError('planLiveRoomBody: start must be YYYY-MM-DD');
+    if (typeof end !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(end)) throw new TypeError('planLiveRoomBody: end must be YYYY-MM-DD');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) throw new TypeError(`planLiveRoomBody: limit must be 1..${MAX_PAGE_SIZE}`);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError('planLiveRoomBody: offset must be a non-negative integer');
+    return {
+        DataSetKey: LIVE_ROOM_DATASET_KEY,
+        Metrics: [...LIVE_ROOM_CAPTURED_METRICS],
+        Filters: {
+            ConditionRelationshipType: 1,
+            Conditions: [
+                { Field: 'query_type', Operator: 7, Values: ['all'] },
+                { Field: 'roi2_material_type_v3', Operator: 7, Values: ['4'] },
+                { Field: 'marketing_goal', Operator: 7, Values: ['2'] },
+                { Field: 'aggregate_smart_bid_type', Operator: 7, Values: [String(smartBidType)] },
+                { Field: 'anchor_id', Operator: 7, Values: [awemeId] },
+                { Field: 'aggregate_aid', Operator: 7, Values: [planId] },
+            ],
+        },
+        StartTime: `${start} 00:00:00`,
+        EndTime: `${end} 23:59:59`,
+        PageParams: { Limit: limit, Offset: offset },
+        Dimensions: [...LIVE_ROOM_DIMENSIONS],
+        reqFrom: CREATIVE_TAB_REQ_FROM,
+    };
+}
+
+/** 投影单行直播间画面数据（dimensions + metrics；忽略签名头像 URL `roi2MaterialAnchorIcon`）。 */
+export function planLiveRoomRow(entry, index, what, { strictNumbers = true } = {}) {
+    const at = `liveRoom row ${index}`;
+    if (!isObject(entry)) throw mismatch(what, `${at} is ${kindOf(entry)}, not an object`);
+    if (!isObject(entry.dimensions)) throw mismatch(what, `${at}: "dimensions" is ${kindOf(entry.dimensions)}, not an object`);
+    const d = entry.dimensions;
+    const anchorIdDim = dimText(d.anchorId, 'anchorId', at, what);
+    const cidDim = dimText(d.roi2304Cid, 'roi2304Cid', at, what);
+    const anchorNameDim = dimText(d.roi2MaterialAnchorName, 'roi2MaterialAnchorName', at, what);
+    const anchorShowIdDim = dimText(d.roi2MaterialAnchorShowId, 'roi2MaterialAnchorShowId', at, what);
+    const parsedMetrics = parseLiveRoomMetricsBag(entry.metrics, at, what, { strict: strictNumbers });
+    const projected = {
+        rowType: 'live-room',
+        anchorId: anchorIdDim.value,
+        cid: cidDim.value,
+        anchorName: anchorNameDim.value,
+        anchorShowId: anchorShowIdDim.value,
+        overall: parsedMetrics.overall,
+        basic: parsedMetrics.basic,
+        assist: parsedMetrics.assist,
+        metrics: parsedMetrics.metrics,
+        ...(parsedMetrics.metricsUnknown.length ? { metricsUnknown: parsedMetrics.metricsUnknown } : {}),
+    };
+    return {
+        projected,
+        raw: entry,
+        hasUnknownMetrics: parsedMetrics.metricsUnknown.length > 0,
+        statsMissing: parsedMetrics.statsMissing,
+    };
+}
+
+/** 解析直播间画面 `material/list-required` 响应。 */
+export function planLiveRoomPage(json, what, { strictNumbers = true } = {}) {
+    const data = objectField(json, 'data', what);
+    const statsData = objectField(data, 'statsData', what);
+    let total = null;
+    if (present(statsData.totalCount)) {
+        total = reportedTotal(statsData.totalCount);
+        if (total === null) throw mismatch(what, `"data.statsData.totalCount" is ${kindOf(statsData.totalCount)}, not a row count`);
+    }
+    const rawRows = statsData.rows;
+    let rows;
+    if (Array.isArray(rawRows)) {
+        rows = rawRows;
+    } else if (!present(rawRows) && total === 0) {
+        rows = [];
+    } else {
+        throw mismatch(what, `"data.statsData.rows" is ${kindOf(rawRows)}, not a list`);
+    }
+    if (rows.length === 0 && total !== null && total > 0) {
+        throw mismatch(what, `"data.statsData.rows" is empty although total is ${total}`);
+    }
+    const entries = rows.map((row, i) => planLiveRoomRow(row, i, what, { strictNumbers }));
+    return { entries, total };
+}
+
+/** 核对「视频基础消耗合计 + 直播间画面基础消耗」与大计划基础消耗（stat_cost_for_roi2_primary）的差额。 */
+export function reconcileBasicCost({
+    videosTotals,
+    videoBasicCosts,
+    listComplete,
+    liveRoom,
+    liveRoomRowCount,
+    planBasicCostYuan,
+    planBasicCostError = null,
+    planBasicCostNote = null,
+    statusKey = 'ok',
+    videoTypeKey = 'without-aigc',
+}) {
+    const checkNotes = [];
+    let videosBasicCostYuan = null;
+    let videosBasicCostSource = null;
+    if (typeof videosTotals?.basic?.costYuan === 'number' && Number.isFinite(videosTotals.basic.costYuan)) {
+        videosBasicCostYuan = round2(videosTotals.basic.costYuan);
+        videosBasicCostSource = 'totals';
+    } else if (listComplete && Array.isArray(videoBasicCosts)) {
+        if (videoBasicCosts.length === 0) {
+            videosBasicCostYuan = 0;
+            videosBasicCostSource = 'rows-sum';
+        } else if (videoBasicCosts.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+            videosBasicCostYuan = round2(videoBasicCosts.reduce((acc, v) => acc + v, 0));
+            videosBasicCostSource = 'rows-sum';
+        } else {
+            checkNotes.push('some video rows lack basic_stat_cost_for_roi2_v2 and totals carried no basic cost, so videosBasicCostYuan stays null');
+        }
+    } else {
+        checkNotes.push('video list is incomplete and carried no totals.basic.costYuan, so videosBasicCostYuan stays null');
+    }
+
+    const liveRoomBasicCostYuan = liveRoomRowCount === 0
+        ? 0
+        : (typeof liveRoom?.basic?.costYuan === 'number' && Number.isFinite(liveRoom.basic.costYuan)
+            ? round2(liveRoom.basic.costYuan)
+            : null);
+    if (liveRoomRowCount > 0 && liveRoomBasicCostYuan === null) {
+        checkNotes.push('liveRoom row carried no basic_stat_cost_for_roi2_v2_fork, so liveRoomBasicCostYuan stays null');
+    }
+
+    const combinedBasicCostYuan = videosBasicCostYuan !== null && liveRoomBasicCostYuan !== null
+        ? round2(videosBasicCostYuan + liveRoomBasicCostYuan)
+        : null;
+    const planCost = typeof planBasicCostYuan === 'number' && Number.isFinite(planBasicCostYuan)
+        ? round2(planBasicCostYuan)
+        : null;
+    const diffYuan = combinedBasicCostYuan !== null && planCost !== null
+        ? round2(combinedBasicCostYuan - planCost)
+        : null;
+
+    if (statusKey !== 'ok' || videoTypeKey !== 'without-aigc') {
+        checkNotes.push(`non-default video filters (status=${statusKey}, videoType=${videoTypeKey}): videosBasicCostYuan covers only the filtered subset`);
+    }
+    if (planBasicCostNote) checkNotes.push(planBasicCostNote);
+
+    return {
+        videosBasicCostYuan,
+        videosBasicCostSource,
+        liveRoomBasicCostYuan,
+        liveRoomRowCount,
+        combinedBasicCostYuan,
+        planBasicCostYuan: planCost,
+        diffYuan,
+        diffFormula: 'combinedBasicCostYuan - planBasicCostYuan',
+        source: `POST ${LIVE_PLAN_LIST_PATH} (${LIVE_DATASET_KEY}, stat_cost_for_roi2_primary)`,
+        ...(planBasicCostError ? { error: planBasicCostError } : {}),
+        ...(checkNotes.length ? { note: checkNotes.join('; ') } : {}),
+    };
+}
+
+/** 读取计划的「直播间画面」行（POST material/list-required, DataSetKey: site_promotion_post_data_live）。 */
+export async function readPlanLiveRoom(t, account, state, { start, end, what = `计划 ${state.id} 的直播间画面`, strictNumbers = true }) {
+    const site = SITES.qianchuan;
+    const req = buildRequest({
+        site,
+        method: 'POST',
+        path: MATERIAL_LIST_PATH,
+        query: { reqFrom: CREATIVE_TAB_REQ_FROM, ...accountQuery(account) },
+        body: planLiveRoomBody({
+            planId: state.id,
+            awemeId: state.awemeId,
+            smartBidType: state.smartBidType,
+            start,
+            end,
+        }),
+    });
+    return planLiveRoomPage(await readJson(t, site, req, { what }), what, { strictNumbers });
+}
+
+/** 读取大计划基础消耗（stat_cost_for_roi2_primary，经由 POST ad/list-required 按计划 ID 检索）。 */
+export async function readPlanBasicCost(t, account, state, { start, end }) {
+    const validSmartBid = Object.values(LIVE_BID_VIEWS).some((v) => v.smartBidType === state.smartBidType);
+    if (!validSmartBid) {
+        return {
+            planBasicCostYuan: null,
+            error: null,
+            note: `plan smartBidType ${state.smartBidType} is outside live plan list views (0/7): skipped ad/list-required lookup`,
+        };
+    }
+    const site = SITES.qianchuan;
+    const what = `计划 ${state.id} 的大计划基础消耗`;
+    const req = buildRequest({
+        site,
+        method: 'POST',
+        path: LIVE_PLAN_LIST_PATH,
+        query: accountQuery(account),
+        body: liveBody({
+            aavid: account.aavid,
+            smartBidType: state.smartBidType,
+            start,
+            end,
+            page: 1,
+            pageSize: 10,
+            search: state.id,
+            searchType: LIVE_SEARCH_TYPES.ad,
+            statusFilter: state.deleted ? LIVE_PLAN_STATUS_FILTERS['all-including-deleted'] : 0,
+        }),
+    });
+    try {
+        const page = livePage(await readJson(t, site, req, { what }), what, { smartBidType: state.smartBidType });
+        const matched = page.rows.find((row) => String(row.ad.id) === state.id);
+        if (!matched) {
+            return {
+                planBasicCostYuan: null,
+                error: null,
+                note: `plan ${state.id} was not returned by POST ${LIVE_PLAN_LIST_PATH} search`,
+            };
+        }
+        const stats = liveStatsOf(matched.stats, what, state.id);
+        if (stats === null || stats.basic.costYuan === null) {
+            return {
+                planBasicCostYuan: null,
+                error: null,
+                note: `adStatsMap[${state.id}] carried no stat_cost_for_roi2_primary`,
+            };
+        }
+        return { planBasicCostYuan: stats.basic.costYuan, error: null, note: null };
+    } catch (err) {
+        // 墙（76）、登出（77）、身份不符（79）或底层传输/断连失败必须立即向上抛出，绝不吞错。
+        if (err instanceof DyError && (
+            err.exitCode === EXIT.RISK
+            || err.exitCode === EXIT.AUTH
+            || err.exitCode === EXIT.IDENTITY
+            || err.code === 'CDP_DISCONNECTED'
+            || err.code === 'NO_BROWSER'
+            || err.code === 'TRANSPORT_ERROR'
+        )) {
+            throw err;
+        }
+        return {
+            planBasicCostYuan: null,
+            error: {
+                code: err instanceof DyError ? err.code : 'UNKNOWN_ERROR',
+                message: err instanceof Error ? err.message : String(err),
+            },
+            note: `failed to read plan basic cost from POST ${LIVE_PLAN_LIST_PATH}`,
+        };
+    }
 }
 
 /** 构造 `POST /ad/api/pmc/v1/uni-promotion/material/list-required` 请求体（键序严格对齐 2026-12-02 抓包）。 */
@@ -694,6 +1091,109 @@ export async function readLivePlanForVideos(t, account, planId) {
     return state;
 }
 
+/** 读取单页计划视频素材（POST material/list-required），供 `plan-live-videos` 与 `plan-live-video-candidates` 共用。 */
+export async function readPlanLiveVideosPage(t, account, state, {
+    start,
+    end,
+    askedMetrics,
+    statusCode = STATUS_FILTERS.ok.code,
+    videoTypeCode = VIDEO_TYPE_FILTERS['without-aigc'].code,
+    orderField = DEFAULT_SORT_METRIC,
+    orderType = ORDER_TYPES.desc,
+    limit = DEFAULT_PAGE_SIZE,
+    offset = 0,
+    what = `计划 ${state.id} 的视频素材`,
+    strictNumbers = true,
+}) {
+    const site = SITES.qianchuan;
+    const req = buildRequest({
+        site,
+        method: 'POST',
+        path: MATERIAL_LIST_PATH,
+        query: { reqFrom: CREATIVE_TAB_REQ_FROM, ...accountQuery(account) },
+        body: planLiveVideosBody({
+            awemeId: state.awemeId,
+            smartBidType: state.smartBidType,
+            start,
+            end,
+            metrics: askedMetrics.map((m) => m.name),
+            statusCode,
+            videoTypeCode,
+            orderField,
+            orderType,
+            limit,
+            offset,
+        }),
+    });
+    return planLiveVideosPage(await readJson(t, site, req, { what }), askedMetrics, what, { offset, strictNumbers });
+}
+
+/** 读取计划当前全部在投视频素材（默认投放中 + 不含 AIGC 成片），返回去重后的条目及按 itemId / videoId 的索引，供候选对照复用。 */
+export async function readAllPlanLiveVideos(t, account, state, {
+    date,
+    statusKey = 'ok',
+    videoTypeKey = 'without-aigc',
+    pageSize = DEFAULT_PAGE_SIZE,
+    maxPages = 20,
+} = {}) {
+    const day = date ?? beijingDate(0);
+    const askedMetrics = [METRIC_CATALOG[DEFAULT_SORT_METRIC]];
+    const statusCode = STATUS_FILTERS[statusKey].code;
+    const videoTypeCode = VIDEO_TYPE_FILTERS[videoTypeKey].code;
+    const entries = [];
+    const byItemId = new Map();
+    const byVideoId = new Map();
+    const seenMids = new Set();
+    let total = null;
+    let pages = 0;
+    let complete = false;
+
+    for (let page = 1; page <= maxPages; page += 1) {
+        const offset = (page - 1) * pageSize;
+        const what = `计划 ${state.id} 的已挂视频素材 page ${page}`;
+        const answer = await readPlanLiveVideosPage(t, account, state, {
+            start: day,
+            end: day,
+            askedMetrics,
+            statusCode,
+            videoTypeCode,
+            orderField: DEFAULT_SORT_METRIC,
+            orderType: ORDER_TYPES.desc,
+            limit: pageSize,
+            offset,
+            what,
+            strictNumbers: true,
+        });
+        pages = page;
+        if (answer.total !== null) total = answer.total;
+        for (const entry of answer.entries) {
+            if (seenMids.has(entry.legoMid)) continue;
+            seenMids.add(entry.legoMid);
+            entries.push(entry.projected);
+            if (entry.projected.itemId !== null && !byItemId.has(entry.projected.itemId)) byItemId.set(entry.projected.itemId, entry.projected);
+            if (entry.projected.videoId !== null && !byVideoId.has(entry.projected.videoId)) byVideoId.set(entry.projected.videoId, entry.projected);
+        }
+        const reachedTotal = total !== null && entries.length >= total;
+        const shortPage = answer.entries.length < pageSize;
+        if (answer.entries.length === 0 || reachedTotal || (total === null && shortPage)) {
+            complete = total === null || entries.length >= total;
+            break;
+        }
+    }
+
+    return {
+        entries,
+        byItemId,
+        byVideoId,
+        total,
+        returned: entries.length,
+        pages,
+        complete,
+        status: { name: statusKey, code: statusCode, label: STATUS_FILTERS[statusKey].label },
+        videoType: { name: videoTypeKey, code: videoTypeCode, label: VIDEO_TYPE_FILTERS[videoTypeKey].label },
+    };
+}
+
 export async function run(opts, ctx) {
     const site = SITES.qianchuan;
     const nowMs = ctx.now?.() ?? Date.now();
@@ -721,26 +1221,19 @@ export async function run(opts, ctx) {
             readPage: async (page, pageSize) => {
                 const what = `${label} page ${page}`;
                 const offset = (page - 1) * pageSize;
-                const req = buildRequest({
-                    site,
-                    method: 'POST',
-                    path: MATERIAL_LIST_PATH,
-                    query: { reqFrom: CREATIVE_TAB_REQ_FROM, ...accountQuery(account) },
-                    body: planLiveVideosBody({
-                        awemeId: state.awemeId,
-                        smartBidType: state.smartBidType,
-                        start: parsed.start,
-                        end: parsed.end,
-                        metrics: parsed.metricNames,
-                        statusCode: STATUS_FILTERS[parsed.statusKey].code,
-                        videoTypeCode: VIDEO_TYPE_FILTERS[parsed.videoTypeKey].code,
-                        orderField: parsed.sortField,
-                        orderType: ORDER_TYPES[parsed.orderKey],
-                        limit: pageSize,
-                        offset,
-                    }),
+                const answer = await readPlanLiveVideosPage(t, account, state, {
+                    start: parsed.start,
+                    end: parsed.end,
+                    askedMetrics: parsed.askedMetrics,
+                    statusCode: STATUS_FILTERS[parsed.statusKey].code,
+                    videoTypeCode: VIDEO_TYPE_FILTERS[parsed.videoTypeKey].code,
+                    orderField: parsed.sortField,
+                    orderType: ORDER_TYPES[parsed.orderKey],
+                    limit: pageSize,
+                    offset,
+                    what,
+                    strictNumbers: true,
                 });
-                const answer = planLiveVideosPage(await readJson(t, site, req, { what }), parsed.askedMetrics, what, { offset, strictNumbers: true });
                 if (answer.total !== null) {
                     totalReported = true;
                     totalSource ??= answer.totalSource;
@@ -750,7 +1243,11 @@ export async function run(opts, ctx) {
                     totalsRaw = answer.totalsRaw;
                 }
                 for (const entry of answer.entries) {
-                    metaByLegoMid.set(entry.legoMid, { hasUnknownMetrics: entry.hasUnknownMetrics, statsMissing: entry.statsMissing });
+                    metaByLegoMid.set(entry.legoMid, {
+                        hasUnknownMetrics: entry.hasUnknownMetrics,
+                        statsMissing: entry.statsMissing,
+                        basicCostYuan: entry.projected.basic.costYuan,
+                    });
                 }
                 return { list: answer.entries, total: answer.total };
             },
@@ -767,17 +1264,43 @@ export async function run(opts, ctx) {
 
         let rowsWithUnknownMetrics = 0;
         let rowsWithoutMetrics = 0;
+        const videoBasicCosts = [];
         for (const row of list.rows) {
             const id = opts.raw ? row?.dimensions?.materialId?.value : row?.legoMid;
             const info = id !== undefined ? metaByLegoMid.get(id) : null;
             if (info?.hasUnknownMetrics) rowsWithUnknownMetrics += 1;
             if (info?.statsMissing) rowsWithoutMetrics += 1;
+            videoBasicCosts.push(info ? info.basicCostYuan : null);
         }
         if (rowsWithoutMetrics > 0) {
             notes.push(`${rowsWithoutMetrics} row(s) carried no metrics object: their numbers are null (known false), never zero`);
         } else if (rowsWithUnknownMetrics > 0) {
             notes.push(`${rowsWithUnknownMetrics} row(s) had at least one asked metric absent or "-": those cells read null (known false), never zero`);
         }
+
+        const liveRoomAnswer = await readPlanLiveRoom(t, account, state, {
+            start: parsed.start,
+            end: parsed.end,
+            what: `计划 ${parsed.planId} 的直播间画面 ${parsed.start}${parsed.end === parsed.start ? '' : `..${parsed.end}`}`,
+            strictNumbers: true,
+        });
+        const liveRoomEntry = liveRoomAnswer.entries[0] ?? null;
+        if (liveRoomAnswer.entries.length > 1) {
+            notes.push(`live-room query (${LIVE_ROOM_DATASET_KEY}) returned ${liveRoomAnswer.entries.length} rows; using the first row as liveRoom`);
+        }
+        const planBasic = await readPlanBasicCost(t, account, state, { start: parsed.start, end: parsed.end });
+        const basicCostCheck = reconcileBasicCost({
+            videosTotals: totals,
+            videoBasicCosts,
+            listComplete: list.complete,
+            liveRoom: liveRoomEntry?.projected ?? null,
+            liveRoomRowCount: liveRoomAnswer.entries.length,
+            planBasicCostYuan: planBasic.planBasicCostYuan,
+            planBasicCostError: planBasic.error,
+            planBasicCostNote: planBasic.note,
+            statusKey: parsed.statusKey,
+            videoTypeKey: parsed.videoTypeKey,
+        });
 
         for (const note of notes) ctx.note?.(`note: ${note}`);
 
@@ -804,19 +1327,20 @@ export async function run(opts, ctx) {
                 },
                 orderBy: { field: parsed.sortField, order: parsed.orderKey, type: ORDER_TYPES[parsed.orderKey] },
                 dataSetKey: DATASET_KEY,
+                liveRoomDataSetKey: LIVE_ROOM_DATASET_KEY,
                 metrics: parsed.askedMetrics.map((m) => ({ name: m.name, key: m.key, label: m.label, unit: m.unit, caliber: m.caliber })),
                 caliberSummary: {
                     overall: {
                         available: ['costYuan', 'payOrderCount', 'payOrderGmvYuan', 'payOrderGmvDirectYuan', 'payRoi', 'netRoi', 'netOrderAmountYuan', 'netOrderCount', 'costPerPayOrderYuan', 'liveShowCount', 'liveWatchCount', 'refundRatePercent'],
                         askedMetrics: askedOverall,
-                        source: `${DATASET_KEY} overall (*_for_roi2 / *_for_roi2_1h / *_for_roi2_v2) metrics`,
+                        source: `${DATASET_KEY} overall (*_for_roi2 / *_for_roi2_1h / *_for_roi2_v2) metrics; ${LIVE_ROOM_DATASET_KEY} (*_for_roi2_fork / *_exclude_video_for_roi2 / *_for_roi2_1h) lacks overall payRoi (stays null)`,
                     },
                     basic: {
                         available: ['costYuan'],
                         missing: ['payOrderCount', 'payOrderGmvYuan', 'payRoi', 'netRoi'],
                         askedMetrics: askedBasic,
-                        source: 'basic_stat_cost_for_roi2_v2 only',
-                        note: `Per-material basic (大计划自己) caliber on ${DATASET_KEY} provides ONLY 基础消耗 (basic_stat_cost_for_roi2_v2). Basic pay order count, GMV, pay ROI and net ROI are NOT returned by the platform and stay null (never derived from overall minus assist).`,
+                        source: `video: basic_stat_cost_for_roi2_v2; liveRoom: basic_stat_cost_for_roi2_v2_fork`,
+                        note: `Per-material basic (大计划自己) caliber on ${DATASET_KEY} / ${LIVE_ROOM_DATASET_KEY} provides ONLY 基础消耗 (basic_stat_cost_for_roi2_v2 / basic_stat_cost_for_roi2_v2_fork). Basic pay order count, GMV, pay ROI and net ROI are NOT returned by the platform and stay null (never derived from overall minus assist).`,
                     },
                     assist: {
                         available: ['costYuan', 'payOrderCount', 'payOrderGmvYuan', 'payRoi', 'netRoi', 'netOrderAmountYuan'],
@@ -836,11 +1360,13 @@ export async function run(opts, ctx) {
                 rowsWithUnknownMetrics,
                 ...(notes.length ? { notes } : {}),
                 totals: opts.raw ? totalsRaw : totals,
+                liveRoom: liveRoomEntry ? (opts.raw ? liveRoomEntry.raw : liveRoomEntry.projected) : null,
+                basicCostCheck,
                 rows: list.rows,
                 evidence: {
                     grade: 'A',
                     seenOnTheWire: true,
-                    basis: `POST ${MATERIAL_LIST_PATH} (DataSetKey ${DATASET_KEY}, 40 metrics, 9 dimensions, reqFrom ${CREATIVE_TAB_REQ_FROM}) captured on 2026-12-02 (pre-broadcast zeros, response truncated at 20,000 bytes) and read-only verified on 2026-12-03; non-default status/video-type filter codes from 2026-12-02 uni-pmc bundle (grade B)`,
+                    basis: `POST ${MATERIAL_LIST_PATH} video dataset (${DATASET_KEY}, 40 metrics, 9 dimensions, reqFrom ${CREATIVE_TAB_REQ_FROM}) captured 2026-12-02 and live-room dataset (${LIVE_ROOM_DATASET_KEY}, 42 metrics, 5 dimensions, roi2_material_type_v3=["4"]) captured 2026-12-08; plan basic cost via POST ${LIVE_PLAN_LIST_PATH} (${LIVE_DATASET_KEY}, stat_cost_for_roi2_primary); non-default status/video-type filter codes from 2026-12-02 uni-pmc bundle (grade B)`,
                 },
             },
         };

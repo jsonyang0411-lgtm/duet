@@ -136,7 +136,8 @@ export const liveTasks = () => [
 /** The numbers of a task: each metric's cell { value, valueStr }, as adStatsMap[<id>].metrics carries it. `figures` maps a metric NAME to [value, valueStr]. */
 export const DEFAULT_FIGURES = Object.freeze({
     stat_cost_for_roi2_assist: [25.3, '25.30'], total_pay_order_count_for_roi2_assist: [0, '0'], total_pay_order_gmv_include_coupon_for_roi2_assist: [0, '0.00'],
-    total_prepay_and_pay_order_roi2_assist: [0, '0.00'], total_cost_per_pay_order_for_roi2_assist: [0, '-'], show_cnt_for_roi2_assist: [1200, '1,200'], click_cnt_for_roi2_assist: [36, '36'],
+    total_prepay_and_pay_order_roi2_assist: [0, '0.00'], total_prepay_and_pay_settle_roi2_1h_assist: [0, '0.00'],
+    total_cost_per_pay_order_for_roi2_assist: [0, '-'], show_cnt_for_roi2_assist: [1200, '1,200'], click_cnt_for_roi2_assist: [36, '36'],
 });
 
 /** lodash camelCase of the captured names, as the tab reads them (pinned in the heat-tasks test). */

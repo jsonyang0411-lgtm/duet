@@ -686,3 +686,166 @@ test('over HTTP: a 200 with an empty body is SCHEMA_MISMATCH (never "no data"), 
     assert.equal(fetch.calls.filter((c) => c.method === 'POST' && new URL(c.url).pathname === LIST_PATH).length, 1, 'exactly one list request');
     assert.equal(r.out, '');
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// Default core statistics (overall + basic)
+
+const sampleStatsEntry = () => ({
+    metrics: {
+        statCostForRoi2: { value: 1234.56, controlType: 1, valueStr: '1,234.56' },
+        totalPayOrderCountForRoi2: { value: 89, controlType: 1, valueStr: '89' },
+        totalPayOrderGmvIncludeCouponForRoi2: { value: 9876.5, controlType: 1, valueStr: '9,876.50' },
+        totalPrepayAndPayOrderRoi2: { value: 8.0, controlType: 1, valueStr: '8.00' },
+        totalPrepayAndPaySettleRoi21H: { value: 6.54, controlType: 1, valueStr: '6.54' },
+        statCostForRoi2Primary: { value: 456.78, controlType: 1, valueStr: '456.78' },
+        totalPayOrderCountForRoi2Primary: { value: 41, controlType: 1, valueStr: '41' },
+        totalPayOrderGmvIncludeCouponForRoi2Primary: { value: 5432.1, controlType: 1, valueStr: '5,432.10' },
+        totalPrepayAndPayOrderRoi2Primary: { value: 11.89, controlType: 1, valueStr: '11.89' },
+        totalPrepayAndPaySettleRoi21HPrimary: { value: 9.75, controlType: 1, valueStr: '9.75' },
+        // 非核心指标不会进入默认 stats，也不触发报错
+        statCost: { value: 1234.56, controlType: 1, valueStr: '1,234.56' },
+        totalRefundOrderGmvForRoi21HRate: { value: 12.34, controlType: 1, valueStr: '12.34%' },
+    },
+});
+
+test('core stats mapping: every overall and basic metric is already requested in LIVE_METRICS, with no duplicates', () => {
+    const overallNames = Object.values(liveCampaigns.LIVE_CORE_STATS_METRICS.overall);
+    const basicNames = Object.values(liveCampaigns.LIVE_CORE_STATS_METRICS.basic);
+    assert.deepEqual(Object.keys(liveCampaigns.LIVE_CORE_STATS_METRICS.overall), ['costYuan', 'payOrderCount', 'payOrderGmvYuan', 'payRoi', 'netRoi']);
+    assert.deepEqual(Object.keys(liveCampaigns.LIVE_CORE_STATS_METRICS.basic), ['costYuan', 'payOrderCount', 'payOrderGmvYuan', 'payRoi', 'netRoi']);
+    const all = [...overallNames, ...basicNames];
+    assert.equal(new Set(all).size, 10);
+    for (const m of all) assert.ok(LIVE_METRICS.includes(m), `${m} is in LIVE_METRICS`);
+});
+
+test('default output includes core stats split by overall and basic calibers; all 10 values stay distinct and --raw stays untouched', async () => {
+    const [aId, bId] = ['1000000000000000001', '1000000000000000002'];
+    const stats = { [aId]: sampleStatsEntry() };
+    const fake = fakeTransport(platform({ list: () => liveAnswer([liveAd(aId), liveAd(bId)], { stats }) }));
+    const r = await go(['--bid', 'custom', '--no-availability', ...DAY], fake);
+    assert.equal(r.code, 0, r.err);
+    const [a, b] = r.json().listings[0].rows;
+    assert.deepEqual(a.stats, {
+        overall: { costYuan: 1234.56, payOrderCount: 89, payOrderGmvYuan: 9876.5, payRoi: 8, netRoi: 6.54 },
+        basic: { costYuan: 456.78, payOrderCount: 41, payOrderGmvYuan: 5432.1, payRoi: 11.89, netRoi: 9.75 },
+    });
+    const values = [...Object.values(a.stats.overall), ...Object.values(a.stats.basic)];
+    assert.equal(new Set(values).size, 10, 'every core metric reads its own source field');
+    assert.equal(b.stats, null, 'a plan absent from adStatsMap has stats null, never zeros');
+    assert.equal(r.json().listings[0].notes, undefined);
+
+    // --raw 行为完全不变
+    const rawFake = fakeTransport(platform({ list: () => liveAnswer([liveAd(aId), liveAd(bId)], { stats }) }));
+    const raw = await go(['--bid', 'custom', '--raw', '--no-availability', ...DAY], rawFake);
+    assert.equal(raw.code, 0, raw.err);
+    const [ra, rb] = raw.json().listings[0].rows;
+    assert.deepEqual(ra.adStats, sampleStatsEntry());
+    assert.equal(rb.adStats, null);
+    assert.equal(Object.hasOwn(ra, 'stats'), false, '--raw row uses adStats, not projected stats');
+});
+
+test('core stats edge values: genuine zero stays 0, valueStr "-" and absent cells become null, numeric text and lowercase 1h / snake_case keys are accepted', () => {
+    const parsed = liveCampaigns.liveStatsOf({
+        metrics: {
+            statCostForRoi2: { value: 0, controlType: 1, valueStr: '0.00' },
+            totalPayOrderCountForRoi2: { value: 0, controlType: 1, valueStr: '0' },
+            totalPayOrderGmvIncludeCouponForRoi2: { value: 0, controlType: 1, valueStr: '-' },
+            totalPrepayAndPayOrderRoi2: { value: '3.45', controlType: 1, valueStr: '3.45' },
+            totalPrepayAndPaySettleRoi21h: { value: 2.1, controlType: 1, valueStr: '2.10' },
+            stat_cost_for_roi2_primary: { value: '0', controlType: 1, valueStr: '0.00' },
+            totalPayOrderCountForRoi2Primary: { value: '', controlType: 1, valueStr: '' },
+            totalPayOrderGmvIncludeCouponForRoi2Primary: { value: '-', controlType: 1, valueStr: '-' },
+            // totalPrepayAndPayOrderRoi2Primary intentionally omitted
+            totalPrepayAndPaySettleRoi21HPrimary: null,
+        },
+    }, 'test', '1000000000000000001');
+    assert.deepEqual(parsed, {
+        overall: { costYuan: 0, payOrderCount: 0, payOrderGmvYuan: null, payRoi: 3.45, netRoi: 2.1 },
+        basic: { costYuan: 0, payOrderCount: null, payOrderGmvYuan: null, payRoi: null, netRoi: null },
+    });
+    assert.equal(liveCampaigns.liveStatsOf(null, 'test', '1'), null);
+    assert.equal(liveCampaigns.liveStatsOf(undefined, 'test', '1'), null);
+    assert.deepEqual(liveCampaigns.liveStatsOf({}, 'test', '1'), {
+        overall: { costYuan: null, payOrderCount: null, payOrderGmvYuan: null, payRoi: null, netRoi: null },
+        basic: { costYuan: null, payOrderCount: null, payOrderGmvYuan: null, payRoi: null, netRoi: null },
+    });
+});
+
+test('missing adStatsMap on a non-empty page gives stats null and records statsMissing note in default mode; --raw keeps no extra note', async () => {
+    const noStatsMap = () => {
+        const a = liveAnswer([liveAd('1000000000000000001')]);
+        delete a.data.adStatsMap;
+        return a;
+    };
+    const fake = fakeTransport(platform({ list: noStatsMap }));
+    const r = await go(['--bid', 'custom', '--no-availability', ...DAY], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.json().listings[0].rows[0].stats, null);
+    assert.deepEqual(r.json().listings[0].notes, [{ page: 1, statsMissing: 'list-required answered no adStatsMap: every plan of this page has stats null' }]);
+
+    const rawFake = fakeTransport(platform({ list: noStatsMap }));
+    const raw = await go(['--bid', 'custom', '--raw', '--no-availability', ...DAY], rawFake);
+    assert.equal(raw.code, 0, raw.err);
+    assert.equal(raw.json().listings[0].rows[0].adStats, null);
+    assert.equal(raw.json().listings[0].notes, undefined);
+});
+
+test('broken adStatsMap entries or cells throw SCHEMA_MISMATCH without leaking raw numbers; --raw skips projection checks', async () => {
+    const SECRET_FIGURE = 7654321;
+    const id = '1000000000000000001';
+    const brokenCases = [
+        ['entry is a number', { [id]: SECRET_FIGURE }],
+        ['entry metrics is a number', { [id]: { metrics: SECRET_FIGURE } }],
+        ['cell is a number', { [id]: { metrics: { statCostForRoi2: SECRET_FIGURE } } }],
+        ['cell valueStr is a number', { [id]: { metrics: { statCostForRoi2: { value: 1, valueStr: SECRET_FIGURE } } } }],
+        ['cell value is non-numeric text', { [id]: { metrics: { statCostForRoi2: { value: `secret-${SECRET_FIGURE}`, valueStr: 'x' } } } }],
+        ['cell value is boolean', { [id]: { metrics: { statCostForRoi2: { value: true } } } }],
+        ['cell controlType is non-integer', { [id]: { metrics: { statCostForRoi2: { value: 1, controlType: SECRET_FIGURE + 0.5 } } } }],
+        ['metric answered under two keys', { [id]: { metrics: { statCostForRoi2: { value: 1 }, stat_cost_for_roi2: { value: 2 } } } }],
+    ];
+    for (const [label, stats] of brokenCases) {
+        const fake = fakeTransport(platform({ list: () => liveAnswer([liveAd(id)], { stats }) }));
+        const r = await go(['--bid', 'custom', '--no-availability', ...DAY], fake);
+        assert.equal(r.code, 1, `${label}: ${r.out}${r.err}`);
+        assert.match(r.err, /\[SCHEMA_MISMATCH\]/, label);
+        assert.equal(r.out, '', `${label}: nothing printed`);
+        assert.ok(!r.err.includes(String(SECRET_FIGURE)), `${label}: raw figure must not leak in error: ${r.err}`);
+    }
+    assert.throws(() => liveCampaigns.liveStatsOf({ metrics: { statCostForRoi2: { value: Infinity } } }, 'x', id), /SCHEMA_MISMATCH.*not a finite number/);
+    // --raw keeps untouched adStats without running projection checks
+    const rawFake = fakeTransport(platform({ list: () => liveAnswer([liveAd(id)], { stats: { [id]: { metrics: { statCostForRoi2: { value: 'non-numeric' } } } } }) }));
+    const raw = await go(['--bid', 'custom', '--raw', '--no-availability', ...DAY], rawFake);
+    assert.equal(raw.code, 0, raw.err);
+    assert.equal(raw.json().listings[0].rows[0].adStats.metrics.statCostForRoi2.value, 'non-numeric');
+});
+
+test('--fields can select nested stats.overall and stats.basic fields cleanly', async () => {
+    const id = '1000000000000000001';
+    const fake = fakeTransport(platform({ list: () => liveAnswer([liveAd(id)], { stats: { [id]: sampleStatsEntry() } }) }));
+    const r = await go(['--bid', 'custom', '--no-availability', '--fields', 'id,stats.overall.costYuan,stats.overall.netRoi,stats.basic.costYuan,stats.basic.netRoi', ...DAY], fake);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().listings[0].rows, [{
+        id,
+        'stats.overall.costYuan': 1234.56,
+        'stats.overall.netRoi': 6.54,
+        'stats.basic.costYuan': 456.78,
+        'stats.basic.netRoi': 9.75,
+    }]);
+});
+
+test('--help documents core stats (overall and basic calibers, five core metrics, "-" / absent as null, and --raw)', async () => {
+    const r = await go(['--help'], fakeTransport(platform()), { expectMade: 0 });
+    assert.equal(r.code, 0);
+    const flat = r.out.replace(/\s+/g, ' ');
+    assert.match(flat, /stats splits two calibers — overall \(整体，含追投\) and basic \(基础，计划自己，\*Primary 字段\)/);
+    for (const token of [
+        'costYuan', 'statCostForRoi2', 'statCostForRoi2Primary',
+        'payOrderCount', 'totalPayOrderCountForRoi2', 'totalPayOrderCountForRoi2Primary',
+        'payOrderGmvYuan', 'totalPayOrderGmvIncludeCouponForRoi2', 'totalPayOrderGmvIncludeCouponForRoi2Primary',
+        'payRoi', 'totalPrepayAndPayOrderRoi2', 'totalPrepayAndPayOrderRoi2Primary',
+        'netRoi', 'totalPrepayAndPaySettleRoi21H', 'totalPrepayAndPaySettleRoi21HPrimary',
+        'valueStr "-" read as null',
+    ]) {
+        assert.ok(flat.includes(token), `--help mentions ${token}`);
+    }
+});

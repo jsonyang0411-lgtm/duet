@@ -63,6 +63,7 @@ export const HELD = {
     'qianchuan heat-tasks': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
     'qianchuan search-boost-tasks': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
     'qianchuan plan-live-videos': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
+    'qianchuan plan-live-video-candidates': 'requires the id of a 全域推广 · 推直播间 plan the operator chose; the account has never had one, so none can be taken from an earlier result',
     'qianchuan product-videos': 'requires a product and the 抖音号 uid the operator chose (the product of a 商品乘方 plan): neither can be taken from an earlier result',
 };
 

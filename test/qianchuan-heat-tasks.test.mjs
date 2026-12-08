@@ -39,6 +39,8 @@ test('the help says what this is, that the numbers are the day\'s, the captured 
     assert.match(help, /a code it does not list has name null \(the page\nwould show 「调控中」\)/);
     assert.match(help, /--page-size must be 10, 20, 50, 100/);
     assert.match(help, /a DAILY budget: it spends every day the room is live until the task is ended/);
+    assert.ok(help.includes(`(default: ${DEFAULT_METRICS.join(', ')})`), 'help lists DEFAULT_METRICS including 调控净成交ROI');
+    assert.ok(DEFAULT_METRICS.includes('total_prepay_and_pay_settle_roi2_1h_assist'));
     for (const flag of ['--id', '--date', '--status', '--mode', '--spent', '--metrics', '--fields', '--format', '--raw', '--limit', '--max-pages', '--aavid', '--out']) assert.ok(help.includes(flag), flag);
 });
 
@@ -129,6 +131,7 @@ test('the row projection, field by field, for the four kinds of task (直播间�
         ['total_pay_order_count_for_roi2_assist', 'totalPayOrderCountForRoi2Assist', '调控成交订单数', 'None'],
         ['total_pay_order_gmv_include_coupon_for_roi2_assist', 'totalPayOrderGmvIncludeCouponForRoi2Assist', '调控成交金额', 'Yuan'],
         ['total_prepay_and_pay_order_roi2_assist', 'totalPrepayAndPayOrderRoi2Assist', '调控支付ROI', 'None'],
+        ['total_prepay_and_pay_settle_roi2_1h_assist', 'totalPrepayAndPaySettleRoi21HAssist', '调控净成交ROI', 'None'],
         ['total_cost_per_pay_order_for_roi2_assist', 'totalCostPerPayOrderForRoi2Assist', '调控成交订单成本', 'Yuan'],
         ['show_cnt_for_roi2_assist', 'showCntForRoi2Assist', '调控展示次数', 'None'],
         ['click_cnt_for_roi2_assist', 'clickCntForRoi2Assist', '调控点击次数', 'None'],
@@ -143,6 +146,7 @@ test('the row projection, field by field, for the four kinds of task (直播间�
         total_pay_order_count_for_roi2_assist: { valueStr: '0', value: 0, controlType: null, label: '调控成交订单数', unit: 'None', known: true },
         total_pay_order_gmv_include_coupon_for_roi2_assist: { valueStr: '0.00', value: 0, controlType: null, label: '调控成交金额', unit: 'Yuan', known: true },
         total_prepay_and_pay_order_roi2_assist: { valueStr: '0.00', value: 0, controlType: null, label: '调控支付ROI', unit: 'None', known: true },
+        total_prepay_and_pay_settle_roi2_1h_assist: { valueStr: '0.00', value: 0, controlType: null, label: '调控净成交ROI', unit: 'None', known: true },
         total_cost_per_pay_order_for_roi2_assist: { valueStr: '-', value: 0, controlType: null, label: '调控成交订单成本', unit: 'Yuan', known: true },
         show_cnt_for_roi2_assist: { valueStr: '1,200', value: 1200, controlType: null, label: '调控展示次数', unit: 'None', known: true },
         click_cnt_for_roi2_assist: { valueStr: '36', value: 36, controlType: null, label: '调控点击次数', unit: 'None', known: true }, ...over,
@@ -345,7 +349,8 @@ test('P6 — the numbers are read where the tab reads them, and ABSENT IS UNKNOW
     const one = gap.json().rows.find((x) => x.id === T1);
     assert.deepEqual(one.metrics.stat_cost_for_roi2_assist, { valueStr: '7.00', value: 7, controlType: 1, label: '调控消耗', unit: 'Yuan', known: true }, 'value, valueStr and controlType as sent');
     assert.equal(one.metrics.total_pay_order_count_for_roi2_assist.known, false, 'no cell, no other key: unknown, not zero');
-    assert.equal(one.metricsUnknown.length, 6);
+    assert.equal(one.metrics.total_prepay_and_pay_settle_roi2_1h_assist.known, false, 'no cell for 净成交ROI: unknown, not zero');
+    assert.equal(one.metricsUnknown.length, 7);
     assert.match(gap.json().notes.join(' '), /lacks a cell for some asked metric \(metricsUnknown\): absent is unknown, not zero/);
     assert.match(heatTasks.help, /ABSENT IS UNKNOWN, NOT ZERO/);
 });

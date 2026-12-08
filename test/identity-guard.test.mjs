@@ -587,6 +587,7 @@ const MIN_ARGS = {
     'qianchuan plan-live-video-add': ['--id', '1000000000000000001', '--item', '7700000000000000001'],
     'qianchuan plan-live-video-remove': ['--id', '1000000000000000001', '--item', '7700000000000000001'],
     'qianchuan plan-live-videos': ['--id', '1000000000000000001'],
+    'qianchuan plan-live-video-candidates': ['--id', '1000000000000000001'],
     'qianchuan search-boost-tasks': ['--id', '1000000000000000001'],
     'qianchuan product-videos': ['--product', '3800000000000000001', '--aweme', '6600000000000000001'],
     'qianchuan search-boost-start': ['--id', '1000000000000000001', '--budget', '200', '--roi', '5.8', '--name', '测试搜索抢首屏'],

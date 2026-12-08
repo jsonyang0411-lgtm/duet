@@ -7,9 +7,12 @@ import { SITE_COMMANDS, main } from '../src/cli.mjs';
 import * as planLiveVideos from '../src/commands/qianchuan/plan-live-videos.mjs';
 import {
     CAPTURED_METRICS, CREATIVE_TAB_REQ_FROM, DATASET_KEY, DEFAULT_DIMENSIONS, DEFAULT_METRICS, DEFAULT_PAGE_SIZE,
+    LIVE_ROOM_CAPTURED_METRICS, LIVE_ROOM_DATASET_KEY, LIVE_ROOM_DIMENSIONS, LIVE_ROOM_METRIC_CATALOG,
     MATERIAL_LIST_PATH, METRIC_CATALOG, ORDER_TYPES, STATUS_FILTERS, UNAVAILABLE_BASIC_METRICS, VIDEO_TYPE_FILTERS,
-    parseMetricCell, parseTagList, parseVideoPlayInfo, planLiveVideosBody, planLiveVideosPage,
+    parseMetricCell, parseTagList, parseVideoPlayInfo, planLiveRoomBody, planLiveRoomPage, planLiveVideosBody,
+    planLiveVideosPage, reconcileBasicCost,
 } from '../src/commands/qianchuan/plan-live-videos.mjs';
+import { LIST_PATH as LIVE_PLAN_LIST_PATH } from '../src/commands/qianchuan/live-common.mjs';
 import { DETAIL_PATH, detailOf, plan } from './qianchuan-plan-helpers.mjs';
 import { AAVID, OTHER_SHOP, SHOP, identityAnswer, pageFactory, raw, seenOf } from './qianchuan-write-helpers.mjs';
 
@@ -33,6 +36,9 @@ const VID_1 = 'v0200fg10000fake0001';
 const VID_2 = 'v0200fg10000fake0002';
 const VID_3 = 'v0200fg10000fake0003';
 const FAKE_COVER_URL = 'https://example.invalid/signed-cover-never-output?x-orig-sign=secret';
+const FAKE_AVATAR_URL = 'https://example.invalid/signed-avatar-never-output?from=999999';
+const FAKE_CID = '1900000000000000888';
+const FAKE_SHOW_ID = '9988776655';
 const FIXED_NOW = Date.parse('2026-12-07T04:00:00Z'); // 北京时间 2026-12-07 12:00:00
 
 function cell(value, valueStr, extra = {}) {
@@ -120,6 +126,115 @@ function videoRow({
     return row;
 }
 
+function liveRoomMetricsBag(over = {}) {
+    const out = {};
+    for (const name of LIVE_ROOM_CAPTURED_METRICS) {
+        const meta = LIVE_ROOM_METRIC_CATALOG[name];
+        if (meta.caliber === 'overall-roi2') {
+            out[meta.key] = cell(0, '-');
+        } else if (meta.unit === 'percent') {
+            out[meta.key] = cell(0, '0.00%');
+        } else if (meta.unit === 'count') {
+            out[meta.key] = cell(0, '0');
+        } else {
+            out[meta.key] = cell(0, '0.00');
+        }
+    }
+    return {
+        ...out,
+        liveShowCountExcludeVideoForRoi2: cell(42000, '42,000'),
+        liveWatchCountExcludeVideoForRoi2: cell(5100, '5,100'),
+        liveCvrRateExcludeVideoForRoi2: cell(12.14, '12.14%'),
+        totalPrepayAndPaySettleRoi21H: cell(12.5, '12.50'),
+        liveConvertRateExcludeVideoForRoi2: cell(1.8, '1.80%'),
+        totalPayOrderCountForRoi2Fork: cell(92, '92'),
+        totalPayOrderGmvIncludeCouponForRoi2Fork: cell(14500.5, '14,500.50'),
+        totalPayOrderGmvRateForRoi2Fork: cell(60.2, '60.20%'),
+        statCostForRoi2Fork: cell(1020.4, '1,020.40'),
+        costRateForRoi2Fork: cell(40.5, '40.50%'),
+        basicStatCostForRoi2V2Fork: cell(640.5, '640.50'),
+        totalCostPerPayOrderForRoi2Fork: cell(11.09, '11.09'),
+        totalPayOrderGmvForRoi2Fork: cell(14100.0, '14,100.00'),
+        liveExcludeVideoEcpmForRoi2: cell(24.3, '24.30'),
+        liveExcludeVideoCpcForRoi2: cell(0.2, '0.20'),
+        totalOrderSettleAmountForRoi21H: cell(12755.0, '12,755.00'),
+        totalOrderSettleCountForRoi21H: cell(81, '81'),
+        totalCostPerPayOrderSettleForRoi21H: cell(12.6, '12.60'),
+        totalOrderSettleAmountRateForRoi21H: cell(87.96, '87.96%'),
+        totalRefundOrderGmvForRoi21HRate: cell(12.04, '12.04%'),
+        additionalDeliveryStatCostForRoi2Assist: cell(180.2, '180.20'),
+        additionalDeliveryTotalPayOrderCountForRoi2Assist: cell(8, '8'),
+        additionalDeliveryTotalPayOrderGmvIncludeCouponForRoi2Assist: cell(1260.0, '1,260.00'),
+        additionalDeliveryTotalPrepayAndPayOrderRoi2Assist: cell(6.99, '6.99'),
+        additionalDeliveryTotalPayOrderGmvForRoi2Assist: cell(1200.0, '1,200.00'),
+        additionalDeliveryTotalOrderSettleAmountForRoi21HAssist: cell(1050.0, '1,050.00'),
+        additionalDeliveryTotalPrepayAndPaySettleRoi21HAssist: cell(5.83, '5.83'),
+        ...over,
+    };
+}
+
+function liveRoomRow({
+    anchorId = UID,
+    cid = FAKE_CID,
+    anchorName = '测试直播间账号',
+    anchorShowId = FAKE_SHOW_ID,
+    metrics = liveRoomMetricsBag(),
+    omitMetrics = false,
+} = {}) {
+    const iconJson = JSON.stringify({ ImageMode: 0, Uri: '168x168/fake', UrlList: [FAKE_AVATAR_URL] });
+    const row = {
+        dimensions: {
+            anchorId: { value: anchorId, valueStr: anchorId },
+            roi2304Cid: { value: cid, valueStr: cid },
+            roi2MaterialAnchorName: { value: anchorName, valueStr: anchorName },
+            roi2MaterialAnchorShowId: { value: anchorShowId, valueStr: anchorShowId },
+            roi2MaterialAnchorIcon: { value: iconJson, valueStr: iconJson },
+        },
+    };
+    if (!omitMetrics) row.metrics = metrics;
+    return row;
+}
+
+function planListAnswer(planId, planInfo, basicCostYuan = 950.75, overallCostYuan = 1540.9) {
+    const basicStr = basicCostYuan === null ? '-' : basicCostYuan.toFixed(2);
+    const overallStr = overallCostYuan === null ? '-' : overallCostYuan.toFixed(2);
+    return {
+        status_code: 0,
+        message: 'success',
+        data: {
+            adInfos: [{
+                id: planId,
+                name: planInfo.name,
+                marGoal: planInfo.marGoal,
+                smartBidType: planInfo.smartBidType,
+                adOptType: 0,
+                adDeliveryType: planInfo.adDeliveryType ?? 1,
+                budget: planInfo.budget ?? '50000000',
+                budgetMode: 0,
+                operation: {},
+            }],
+            adRoomInfoMap: {},
+            adStatsMap: {
+                [planId]: {
+                    metrics: {
+                        statCostForRoi2: cell(overallCostYuan ?? 0, overallStr),
+                        totalPayOrderCountForRoi2: cell(118, '118'),
+                        totalPayOrderGmvIncludeCouponForRoi2: cell(17360.9, '17,360.90'),
+                        totalPrepayAndPayOrderRoi2: cell(11.27, '11.27'),
+                        totalPrepayAndPaySettleRoi21H: cell(9.84, '9.84'),
+                        statCostForRoi2Primary: cell(basicCostYuan ?? 0, basicStr),
+                        totalPayOrderCountForRoi2Primary: cell(70, '70'),
+                        totalPayOrderGmvIncludeCouponForRoi2Primary: cell(11200.0, '11,200.00'),
+                        totalPrepayAndPayOrderRoi2Primary: cell(11.78, '11.78'),
+                        totalPrepayAndPaySettleRoi21HPrimary: cell(10.12, '10.12'),
+                    },
+                },
+            },
+            pagination: { totalNum: 1 },
+        },
+    };
+}
+
 function fresh(over = {}) {
     return {
         plans: {
@@ -136,8 +251,15 @@ function fresh(over = {}) {
         paginationTotalNum: undefined,
         totals: undefined,
         listOverride: null,
+        liveRoomRows: [liveRoomRow()],
+        liveRoomTotalCount: '1',
+        liveRoomOverride: null,
+        planBasicCostYuan: 950.75,
+        planListOverride: null,
         shop: SHOP,
         sentBodies: [],
+        liveRoomBodies: [],
+        planListBodies: [],
         ...over,
     };
 }
@@ -155,6 +277,21 @@ function platform(state) {
             return out;
         }
         if (p === MATERIAL_LIST_PATH) {
+            if (body?.DataSetKey === LIVE_ROOM_DATASET_KEY) {
+                state.liveRoomBodies.push({ query: Object.fromEntries(url.searchParams.entries()), body });
+                if (typeof state.liveRoomOverride === 'function') return state.liveRoomOverride({ url, body });
+                if (state.liveRoomOverride !== null) return state.liveRoomOverride;
+                return {
+                    status_code: 0,
+                    message: 'success',
+                    data: {
+                        statsData: {
+                            rows: state.liveRoomRows,
+                            ...(state.liveRoomTotalCount !== undefined ? { totalCount: state.liveRoomTotalCount } : {}),
+                        },
+                    },
+                };
+            }
             state.sentBodies.push({ query: Object.fromEntries(url.searchParams.entries()), body });
             if (typeof state.listOverride === 'function') return state.listOverride({ url, body });
             if (state.listOverride !== null) return state.listOverride;
@@ -172,6 +309,17 @@ function platform(state) {
                 ...(state.paginationTotalNum !== undefined ? { pagination: { totalNum: state.paginationTotalNum } } : {}),
             };
             return { status_code: 0, message: 'success', data };
+        }
+        if (p === LIVE_PLAN_LIST_PATH) {
+            state.planListBodies.push({ query: Object.fromEntries(url.searchParams.entries()), body });
+            if (typeof state.planListOverride === 'function') return state.planListOverride({ url, body });
+            if (state.planListOverride !== null) return state.planListOverride;
+            const id = body?.search_keyword;
+            const info = id && Object.hasOwn(state.plans, id) ? state.plans[id] : null;
+            if (!info) {
+                return { status_code: 0, message: 'success', data: { adInfos: [], adRoomInfoMap: {}, adStatsMap: {}, pagination: { totalNum: 0 } } };
+            }
+            return planListAnswer(id, info, state.planBasicCostYuan);
         }
         return { status_code: 999, message: `unexpected ${p}` };
     };
@@ -199,6 +347,7 @@ async function goCli(argv, state = fresh(), { expectMade = 1, env = {}, now = FI
 const noSecrets = (r) => {
     assert.doesNotMatch(r.out + r.err, new RegExp(`${AAVID}|${SHOP}|${OTHER_SHOP}`));
     assert.equal(r.out.includes(FAKE_COVER_URL), false, 'signed cover URL must never appear in projected output');
+    assert.equal(r.out.includes(FAKE_AVATAR_URL), false, 'signed avatar URL must never appear in projected output');
 };
 
 test('已注册到 SITE_COMMANDS，且 --help 首行、选项、缺失基础口径说明与只读契约完整', async () => {
@@ -210,7 +359,8 @@ test('已注册到 SITE_COMMANDS，且 --help 首行、选项、缺失基础口�
     for (const token of [
         '--id', '--date', '--start', '--end', '--status', '--video-type', '--sort', '--order', '--metrics',
         '--page-size', '--limit', '--max-pages', '--raw', '--fields', '--format', 'ndjson', '--aavid', '--expect-shop-id', '--out',
-        MATERIAL_LIST_PATH, DATASET_KEY, 'basic_stat_cost_for_roi2_v2', 'basic.payOrderCount', 'unavailableBasicMetrics',
+        MATERIAL_LIST_PATH, DATASET_KEY, LIVE_ROOM_DATASET_KEY, 'liveRoom', 'basicCostCheck',
+        'basic_stat_cost_for_roi2_v2', 'basic.payOrderCount', 'unavailableBasicMetrics',
     ]) {
         assert.ok(r.out.includes(token), `help should mention ${token}`);
     }
@@ -303,12 +453,21 @@ test('正常读取：整体/基础/调控三口径解析、1:1 单位准确、�
     const state = fresh({ totals: defaultMetricsBag() });
     const r = await goCli(['--id', LIVE_CUSTOM], state);
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(r.seen, [`GET ${DETAIL_PATH}`, `POST ${MATERIAL_LIST_PATH}`]);
+    assert.deepEqual(r.seen, [
+        `GET ${DETAIL_PATH}`,
+        `POST ${MATERIAL_LIST_PATH}`,
+        `POST ${MATERIAL_LIST_PATH}`,
+        `POST ${LIVE_PLAN_LIST_PATH}`,
+    ]);
     assert.equal(state.sentBodies[0].query.reqFrom, CREATIVE_TAB_REQ_FROM);
     assert.equal(state.sentBodies[0].query.aavid, AAVID);
     assert.equal(state.sentBodies[0].body.StartTime, '2026-12-07 00:00:00');
     assert.equal(state.sentBodies[0].body.EndTime, '2026-12-07 23:59:59');
     assert.deepEqual(state.sentBodies[0].body.Metrics, DEFAULT_METRICS);
+    assert.equal(state.liveRoomBodies.length, 1);
+    assert.equal(state.liveRoomBodies[0].body.DataSetKey, LIVE_ROOM_DATASET_KEY);
+    assert.equal(state.planListBodies.length, 1);
+    assert.equal(state.planListBodies[0].body.search_keyword, LIVE_CUSTOM);
 
     const res = r.json();
     assert.equal(res.site, 'qianchuan');
@@ -383,6 +542,56 @@ test('正常读取：整体/基础/调控三口径解析、1:1 单位准确、�
     // totals 汇总行也保持同样规则（不编造基础成交）
     assert.equal(res.totals.overall.costYuan, 520.5);
     assert.deepEqual(res.totals.basic, { costYuan: 310.25, payOrderCount: null, payOrderGmvYuan: null, payRoi: null, netRoi: null });
+
+    // 直播间画面行（liveRoom）对齐 overall / basic / assist，不输出签名头像 URL，payRoi 恒为 null
+    assert.equal(res.liveRoomDataSetKey, LIVE_ROOM_DATASET_KEY);
+    assert.equal(res.liveRoom.rowType, 'live-room');
+    assert.equal(res.liveRoom.anchorId, UID);
+    assert.equal(res.liveRoom.cid, FAKE_CID);
+    assert.equal(res.liveRoom.anchorName, '测试直播间账号');
+    assert.equal(res.liveRoom.anchorShowId, FAKE_SHOW_ID);
+    assert.deepEqual(res.liveRoom.overall, {
+        costYuan: 1020.4,
+        payOrderCount: 92,
+        payOrderGmvYuan: 14500.5,
+        payOrderGmvDirectYuan: 14100,
+        payRoi: null,
+        netRoi: 12.5,
+        netOrderAmountYuan: 12755,
+        netOrderCount: 81,
+        costPerPayOrderYuan: 11.09,
+        liveShowCount: 42000,
+        liveWatchCount: 5100,
+        refundRatePercent: 12.04,
+    });
+    assert.deepEqual(res.liveRoom.basic, {
+        costYuan: 640.5,
+        payOrderCount: null,
+        payOrderGmvYuan: null,
+        payRoi: null,
+        netRoi: null,
+    });
+    assert.deepEqual(res.liveRoom.assist, {
+        costYuan: 180.2,
+        payOrderCount: 8,
+        payOrderGmvYuan: 1260,
+        payRoi: 6.99,
+        netRoi: 5.83,
+        netOrderAmountYuan: 1050,
+    });
+
+    // 基础消耗核对：视频(310.25) + 画面(640.50) = 950.75 vs 大计划(950.75) → 差额 0
+    assert.deepEqual(res.basicCostCheck, {
+        videosBasicCostYuan: 310.25,
+        videosBasicCostSource: 'totals',
+        liveRoomBasicCostYuan: 640.5,
+        liveRoomRowCount: 1,
+        combinedBasicCostYuan: 950.75,
+        planBasicCostYuan: 950.75,
+        diffYuan: 0,
+        diffFormula: 'combinedBasicCostYuan - planBasicCostYuan',
+        source: `POST ${LIVE_PLAN_LIST_PATH} (site_promotion_list, stat_cost_for_roi2_primary)`,
+    });
     noSecrets(r);
 });
 
@@ -666,7 +875,81 @@ test('CLI 列表输出契约：--raw、--fields、--format ndjson 与 --out 私�
         const saved = JSON.parse(fs.readFileSync(outFile, 'utf8'));
         assert.equal(saved.command, 'plan-live-videos');
         assert.equal(saved.rows.length, 2);
+        assert.equal(saved.liveRoom.rowType, 'live-room');
+        assert.equal(saved.basicCostCheck.videosBasicCostSource, 'rows-sum');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('直播间画面请求体保真、基础消耗核对边界（差额非 0、无画面行、列表不完整、大计划失败降级与 76/77 穿透）', async () => {
+    // 1. planLiveRoomBody 严格保真 2026-12-08 抓包键名、键序（无 OrderBy）、42 项指标与 5 项维度
+    const roomBody = planLiveRoomBody({ planId: LIVE_CUSTOM, awemeId: UID, smartBidType: 0, start: '2026-12-07', end: '2026-12-07' });
+    assert.deepEqual(Object.keys(roomBody), ['DataSetKey', 'Metrics', 'Filters', 'StartTime', 'EndTime', 'PageParams', 'Dimensions', 'reqFrom']);
+    assert.equal(roomBody.DataSetKey, LIVE_ROOM_DATASET_KEY);
+    assert.equal(roomBody.Metrics.length, 42);
+    assert.deepEqual(roomBody.Metrics, LIVE_ROOM_CAPTURED_METRICS);
+    assert.deepEqual(roomBody.Dimensions, LIVE_ROOM_DIMENSIONS);
+    assert.deepEqual(roomBody.PageParams, { Limit: 10, Offset: 0 });
+    assert.deepEqual(roomBody.Filters, {
+        ConditionRelationshipType: 1,
+        Conditions: [
+            { Field: 'query_type', Operator: 7, Values: ['all'] },
+            { Field: 'roi2_material_type_v3', Operator: 7, Values: ['4'] },
+            { Field: 'marketing_goal', Operator: 7, Values: ['2'] },
+            { Field: 'aggregate_smart_bid_type', Operator: 7, Values: ['0'] },
+            { Field: 'anchor_id', Operator: 7, Values: [UID] },
+            { Field: 'aggregate_aid', Operator: 7, Values: [LIVE_CUSTOM] },
+        ],
+    });
+    assert.equal(roomBody.reqFrom, CREATIVE_TAB_REQ_FROM);
+
+    // 2. 差额非 0（大计划基础消耗 960.00 vs 合计 950.75 → diffYuan -9.25）
+    const rDiff = await goCli(['--id', LIVE_CUSTOM], fresh({ planBasicCostYuan: 960.0 }));
+    assert.equal(rDiff.code, 0, rDiff.err);
+    assert.equal(rDiff.json().basicCostCheck.videosBasicCostSource, 'rows-sum');
+    assert.equal(rDiff.json().basicCostCheck.combinedBasicCostYuan, 950.75);
+    assert.equal(rDiff.json().basicCostCheck.planBasicCostYuan, 960);
+    assert.equal(rDiff.json().basicCostCheck.diffYuan, -9.25);
+
+    // 3. 无直播间画面行（rows: []）→ liveRoom 为 null，liveRoomBasicCostYuan 为 0
+    const rNoRoom = await goCli(['--id', LIVE_CUSTOM], fresh({ liveRoomRows: [], liveRoomTotalCount: '0', planBasicCostYuan: 310.25 }));
+    assert.equal(rNoRoom.code, 0, rNoRoom.err);
+    assert.equal(rNoRoom.json().liveRoom, null);
+    assert.equal(rNoRoom.json().basicCostCheck.liveRoomRowCount, 0);
+    assert.equal(rNoRoom.json().basicCostCheck.liveRoomBasicCostYuan, 0);
+    assert.equal(rNoRoom.json().basicCostCheck.diffYuan, 0);
+
+    // 4. 大计划列表未命中或业务报错：保留主列表结果，在 basicCostCheck 标明原因/错误，不吞 76/77
+    const rMissingPlan = await goCli(['--id', LIVE_CUSTOM], fresh({
+        planListOverride: { status_code: 0, message: 'success', data: { adInfos: [], adRoomInfoMap: {}, adStatsMap: {}, pagination: { totalNum: 0 } } },
+    }));
+    assert.equal(rMissingPlan.code, 0, rMissingPlan.err);
+    assert.equal(rMissingPlan.json().basicCostCheck.planBasicCostYuan, null);
+    assert.equal(rMissingPlan.json().basicCostCheck.diffYuan, null);
+    assert.match(rMissingPlan.json().basicCostCheck.note, /was not returned/);
+
+    const rPlanErr = await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: { status_code: 40001, message: '无权限' } }));
+    assert.equal(rPlanErr.code, 0, rPlanErr.err);
+    assert.equal(rPlanErr.json().basicCostCheck.error.code, 'PLATFORM_ERROR');
+
+    // 大计划接口遇 429 限流墙（76）或登出（77）必须立即终止并透传退出码
+    const rPlanWall = await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: () => raw({ sent: true, status: 429, text: '{}', headerNames: [] }) }));
+    assert.equal(rPlanWall.code, 76);
+    const rPlanAuth = await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: { status_code: 40100, message: '登录信息已失效，请重新登录' } }));
+    assert.equal(rPlanAuth.code, 77);
+
+    // 5. 纯函数：reconcileBasicCost 列表不完整且无 totals 时不强行求和；planLiveRoomPage 校验空行但 total > 0
+    const incompleteCheck = reconcileBasicCost({
+        videosTotals: null,
+        videoBasicCosts: [100],
+        listComplete: false,
+        liveRoom: { basic: { costYuan: 200 } },
+        liveRoomRowCount: 1,
+        planBasicCostYuan: 300,
+    });
+    assert.equal(incompleteCheck.videosBasicCostYuan, null);
+    assert.equal(incompleteCheck.diffYuan, null);
+    assert.match(incompleteCheck.note, /incomplete/);
+    assert.throws(() => planLiveRoomPage({ data: { statsData: { rows: [], totalCount: '1' } } }, 'w'), /SCHEMA_MISMATCH/);
 });

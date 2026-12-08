@@ -105,10 +105,10 @@ export const PAGE_SIZES = Object.freeze([10, 20, 50, 100]);
 export const DEFAULT_PAGE_SIZE = 100;
 /** The 消耗 metric the 有消耗 / 无消耗 filter names (~15 @31799). */
 export const COST_METRIC = 'stat_cost_for_roi2_assist';
-/** What an operator needs per task: 消耗, 成交订单数, 成交金额, 支付ROI, 成交订单成本, 展示, 点击 — names of the captured configuration (notes E). */
+/** What an operator needs per task: 消耗, 成交订单数, 成交金额, 支付ROI, 净成交ROI, 成交订单成本, 展示, 点击 — names of the captured configuration (notes E). */
 export const DEFAULT_METRICS = Object.freeze([
     COST_METRIC, 'total_pay_order_count_for_roi2_assist', 'total_pay_order_gmv_include_coupon_for_roi2_assist', 'total_prepay_and_pay_order_roi2_assist',
-    'total_cost_per_pay_order_for_roi2_assist', 'show_cnt_for_roi2_assist', 'click_cnt_for_roi2_assist',
+    'total_prepay_and_pay_settle_roi2_1h_assist', 'total_cost_per_pay_order_for_roi2_assist', 'show_cnt_for_roi2_assist', 'click_cnt_for_roi2_assist',
 ]);
 /** The most metric names one request asks for (the configuration lists 34). */
 export const MAX_METRICS = 60;
