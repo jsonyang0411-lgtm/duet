@@ -207,6 +207,40 @@ def _written_out(text: str) -> list[str]:
     return [a for a in found if CLEARED not in a and _STREET.search(a[len(coarse_address(a)):])]
 
 
+def address_spans(text: str) -> list[str]:
+    """The street addresses ``text`` writes out (what ``scrub`` cuts to province and city: after a label, from the
+    province / city on, by a door number or a building), longest first, each once (2026-12-08: the brain's worker
+    compares them with our own return address before they are cut; src/prm/plan.py ``heard``).  Fix round 2026-12-08:
+    a span found by its building alone (「广东省 测试市 某某镇 大宁群采 B栋 6楼」 gives 「B栋 6楼」) takes the words of its
+    clause in front of it back to the first province / city / district word, when none of them has a digit
+    (``_widened``)."""
+    text = str(text or "")
+    found = {a.strip() for a in _written_out(text) if a.strip()}
+    found |= {w for w in (_widened(text, a) for a in list(found)) if w}
+    return sorted(found, key=len, reverse=True)
+
+
+def _widened(text: str, span: str) -> str:
+    """``span`` with the words of its clause before it, from the first one that is a province, a city or a district
+    on (every word between without a digit or a placeholder); "" when there is none to add."""
+    at = text.find(span)
+    if at < 0:
+        return ""
+    clause = next((m for m in _CLAUSE.finditer(text) if m.start() <= at < m.end()), None)
+    if clause is None:
+        return ""
+    words = text[clause.start():at].split()
+    kept: list = []
+    for word in reversed(words):
+        if re.search(r"\d|〈", word):
+            break
+        kept.insert(0, word)
+    for n, word in enumerate(kept):
+        if coarse_address(word) == word or _AREA.match(word):
+            return " ".join(kept[n:] + [span])
+    return ""
+
+
 def _cut_streets(text: str) -> str:
     for start, end in reversed(_street_spans(text)):
         text = text[:start] + cleared(text[start:end]) + text[end:]

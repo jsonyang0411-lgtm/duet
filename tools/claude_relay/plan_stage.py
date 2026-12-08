@@ -166,7 +166,11 @@ def _list(value, limit: int) -> Optional[list]:
 
 # ── the request ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-def _lines(value, who: tuple, limit: int) -> list:
+def _lines(value, who: tuple, limit: int, ours: Optional[dict] = None) -> list:
+    """The lines of ``who`` (one line each, LINE_CHARS, the newest ``limit``).  2026-12-08 (``ours``: our own return
+    address, the kb's): a line of hers or her side's whose ``addr`` (the address pieces the bot cut out of it before
+    masking: never shown to the model) carries it is marked ``ours`` (OURS_NOTE in the prompt); a line marked so
+    already keeps the mark."""
     out = []
     for line in value if isinstance(value, list) else []:
         if not isinstance(line, dict) or line.get("who") not in who:
@@ -178,14 +182,27 @@ def _lines(value, who: tuple, limit: int) -> list:
             at = float(line.get("at") or 0)
         except (TypeError, ValueError):
             at = 0.0
-        out.append({"at": at, "who": line["who"], "text": text})
+        if OURS_NOTE[1:6] in text:                     # (her own words never say the bot's mark: fix round 2026-12-08)
+            text = _OURS_FAKE.sub("", text).strip() or text
+        kept = {"at": at, "who": line["who"], "text": text}
+        if line.get("ours") is True or (ours and line["who"] in OURS_WHO and _carries(line.get("addr"), ours)):
+            kept["ours"] = True
+        out.append(kept)
     return out[-limit:]
 
 
-def clean_request(request) -> tuple:
+def _carries(pieces, ours: dict) -> bool:
+    """Does one of a line's address pieces (``addr``: short strings) carry our return address (task_stage
+    ``carries_ours``)?"""
+    stage = _stage()
+    return any(isinstance(p, str) and stage.carries_ours(p[:200], ours)
+               for p in (pieces if isinstance(pieces, list) else [])[:OURS_PIECES])
+
+
+def clean_request(request, ours: Optional[dict] = None) -> tuple:
     """``(request, "")`` with its lines and tools cleaned (who one of the contract's, one line each, LINE_CHARS, the
     newest LINES_MAX / RECENT_MAX; the tools PLAN_TOOLS' in their order), or ``(None, why)``: no dict, another version
-    (a newer bot), no line of theirs."""
+    (a newer bot), no line of theirs.  ``ours`` (our own return address): the lines that carry it marked (``_lines``)."""
     if not isinstance(request, dict):
         return None, OLD_SHAPE
     v = request.get("v")
@@ -193,7 +210,7 @@ def clean_request(request) -> tuple:
         return None, OLD_SHAPE
     if v != PLAN_V:
         return None, OLD_VERSION.format(v=v)
-    lines = _lines(request.get("lines"), LINE_WHO, LINES_MAX)
+    lines = _lines(request.get("lines"), LINE_WHO, LINES_MAX, ours)
     if not lines:
         return None, NO_LINES
     tools = request.get("tools") if isinstance(request.get("tools"), list) else []
@@ -202,7 +219,10 @@ def clean_request(request) -> tuple:
             "lines": lines, "recent": _lines(request.get("recent"), RECENT_WHO, RECENT_MAX),
             "state": request.get("state") if isinstance(request.get("state"), dict) else {},
             "tools": [t for t in PLAN_TOOLS if t in tools],
-            "brand": _one(request.get("brand"), 20)}, ""
+            "brand": _one(request.get("brand"), 20),
+            # (our own waybills to her, the bot's: never shown, only ``settle_ours`` reads them)
+            **({SENT_KEY: [_one(w, WAYBILL_CHARS) for w in request[SENT_KEY][:40] if isinstance(w, str)]}
+               if isinstance(request.get(SENT_KEY), list) else {})}, ""
 
 
 def now_line(now: Optional[float] = None) -> str:
@@ -383,7 +403,8 @@ _WAYBILL = re.compile(r"^[A-Za-z0-9]{8,30}$")
 
 
 def _render(lines: list) -> str:
-    return "\n".join(f"[{_hm(line['at'])}] {line['who']}：{line['text']}" for line in lines)
+    return "\n".join(f"[{_hm(line['at'])}] {line['who']}：{line['text']}" + (OURS_NOTE if line.get("ours") else "")
+                     for line in lines)
 
 
 def plan_prompt(request, rules: str, now: Optional[float] = None) -> str:
@@ -513,8 +534,8 @@ def read_answer(text, request) -> dict:
 _TASK_STAGE = None
 
 
-def _sibling_ask() -> Callable:
-    """task_stage.ask of the task_stage.py next to this file (loaded by path once), for a caller that gives none."""
+def _stage():
+    """The task_stage.py next to this file (loaded by path once)."""
     global _TASK_STAGE
     if _TASK_STAGE is None:
         path = Path(__file__).resolve().parent / "task_stage.py"
@@ -522,7 +543,12 @@ def _sibling_ask() -> Callable:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         _TASK_STAGE = module
-    return _TASK_STAGE.ask
+    return _TASK_STAGE
+
+
+def _sibling_ask() -> Callable:
+    """task_stage.ask of the task_stage.py next to this file (loaded by path once), for a caller that gives none."""
+    return _stage().ask
 
 
 SIX_HEAD, SEVEN_HEAD = "## 六件事各是做什么的", "## 七件事各是做什么的"
@@ -558,19 +584,183 @@ def read_rules(path=None) -> tuple:
 
 
 def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, timeout: Optional[float] = None,
-           now: Optional[float] = None) -> dict:
+           now: Optional[float] = None, ours: Optional[dict] = None) -> dict:
     """ONE request over the bot's request (``task_stage.ask``: ``asker`` = ``{"host", "model", "key"[, "label"]}``,
     temperature 0, thinking disabled, PLAN_TOKENS, PLAN_TIMEOUT_SEC) and its answer read by ``read_answer``.  The
     contract's answer: a plan, or a problem: ``old`` (a request this worker cannot read: nothing asked), ``model`` (an
-    HTTP error, a timeout, no connection), ``parse`` (an answer of another shape)."""
-    req, why = clean_request(request)
+    HTTP error, a timeout, no connection), ``parse`` (an answer of another shape).  ``ours`` (2026-12-08: our own return
+    address, task_stage ``our_return_address``): her lines that carry it are marked for the model, and the plan is
+    held to what that means in code (``settle_ours``); None: as before."""
+    req, why = clean_request(request, ours)
     if req is None:
         return problem("old", why)
     ask = ask or _sibling_ask()
     text, why = ask(asker, plan_prompt(req, rules, now), PLAN_TOKENS, PLAN_TIMEOUT_SEC if timeout is None else timeout)
     if text is None:
         return problem("model", MODEL_FAILED.format(label=_one(asker.get("label"), 20) or "模型", why=why or "没有答复"))
-    return read_answer(text, req)
+    answer = read_answer(text, req)
+    if "plan" in answer:
+        answer["plan"] = settle_ours(answer["plan"], req)
+    return answer
+
+
+# ── what a picture shows (2026-12-08, no switch: a wrong reading fixed) ─────────────────────────────────────────
+#
+# The brain's model reads no picture: it got 「[图片]」 (the real case: a photo of a table of our hats, the samples
+# going back, read as a choice of styles).  The bot sends the burst's newest pictures with the plan's job (the request's
+# lines say which: PICTURE_NO, their file's number in the job), the worker asks the model that already looks at pictures
+# on that PC (the 「做事」 / 模型比图 small model: question first, the picture after it) which of CAPTION_KINDS each one
+# is, at the same time, within CAPTION_BUDGET_SEC (the bot adds it to its wait for such a plan); a phrase in time goes
+# beside 「[图片]」 (``with_captions``: CAPTION_NOTE), one late or unreadable is left out (the plan goes without it).  The
+# words read off a picture (the bot's PRM_PICTURE_TEXT 「（图里的字：…）」) stay as they are; a caption she typed herself is
+# taken out first (``strip_marks``).
+
+PICTURE_NO = "picture"                  # a request line's picture: its file's number in the job (the bot's plan.py)
+PICTURES_MAX = 3
+CAPTION_KINDS = ("一顶帽子的照片", "好几顶帽子摆在一起的实拍", "商品页截图", "我们货盘的截图", "快递单或面单", "账号页",
+                 "聊天截图", "别的")
+CAPTION_PROMPT = ("下面这张图是达人那边在微信里发给我们帽子店的。它是哪一种？只能从这几个里选一个，原样写出："
+                  + "、".join(CAPTION_KINDS) + "。只输出一行 JSON：{\"kind\": \"…\"}")
+CAPTION_NOTE = "（看着是：{kind}）"
+CAPTION_BUDGET_SEC = 8.0                # all the pictures of one plan, asked at the same time (the bot waits this much
+#                                         longer for a plan job that carries pictures: its plan.py CAPTION_SEC)
+CAPTION_TOKENS = 60
+PICTURE_MARK = "[图片]"
+
+
+def caption_content(url: str) -> list:
+    """One caption request's content: the question first, the picture after it (a picture first made that model only
+    describe it)."""
+    return [{"type": "text", "text": CAPTION_PROMPT}, {"type": "image_url", "image_url": {"url": url}}]
+
+
+def read_caption(obj) -> Optional[str]:
+    """The kind an answer names (one of CAPTION_KINDS, as it is), or None."""
+    kind = obj.get("kind") if isinstance(obj, dict) else None
+    kind = kind.strip() if isinstance(kind, str) else ""
+    return kind if kind in CAPTION_KINDS else None
+
+
+def caption_pictures(request) -> dict:
+    """The pictures a request's lines name: {its file's number (1 up, PICTURES_MAX at most): True}."""
+    out = {}
+    lines = request.get("lines") if isinstance(request, dict) else None
+    for line in lines if isinstance(lines, list) else []:
+        n = line.get(PICTURE_NO) if isinstance(line, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= PICTURES_MAX:
+            out[n] = True
+    return out
+
+
+def with_captions(request, captions: dict):
+    """The request with each picture line's phrase (``captions``: {its file's number: a kind of CAPTION_KINDS}) beside
+    its first 「[图片]」 (CAPTION_NOTE); a line without one, or a phrase that is not a kind: as it was.  Nothing to put:
+    the very request."""
+    if not captions or not isinstance(request, dict) or not isinstance(request.get("lines"), list):
+        return request
+    lines = []
+    for line in request["lines"]:
+        n = line.get(PICTURE_NO) if isinstance(line, dict) else None
+        kind = captions.get(n) if isinstance(n, int) and not isinstance(n, bool) else None
+        text = line.get("text") if isinstance(line, dict) else None
+        if kind in CAPTION_KINDS and isinstance(text, str) and PICTURE_MARK in text:
+            line = {**line, "text": text.replace(PICTURE_MARK, PICTURE_MARK + CAPTION_NOTE.format(kind=kind), 1)}
+        lines.append(line)
+    return {**request, "lines": lines}
+
+
+# ── 我们自己的退样地址 (2026-12-08, no switch: a wrong reading fixed) ─────────────────────────────────────────────
+#
+# The real case: her side's photo of the hats, then OUR OWN return address, then an SF waybill: she was sending the
+# samples back; the brain, asked when only the photo had come and never told whose address that was, decided a sample
+# order with our address as her receiver.  Now her lines that carry our address are marked (OURS_NOTE: the worker reads
+# the address in the kb, the bot sends the address pieces it cut out of each line before masking, ``addr``, never shown
+# to the model), and the plan is held to it in code (``settle_ours``): such a burst never starts a sample order (our
+# address is nobody's receiver), and with a waybill-like number of hers or her side's it IS a return, whatever the model
+# said: return_order with those waybills, sure, no question first (the draft's worker then fills the 退样单 the existing
+# way, preview and the owner's 「执行」).  The note is task_stage's (a test keeps them in step).
+
+OURS_NOTE = "（这一句是我们自己的退样地址：她那边在说把样品寄回来）"
+OURS_WHO = ("她", "她那边")
+OURS_PIECES = 6                         # address pieces of a line looked at, at most
+OURS_READ = "她那边在寄回样品：发了我们的退样地址和寄回的运单号"
+OURS_WHY = "我们的退样地址和她那边发的运单号"
+# ... (fix round 2026-12-08) our address and no waybill of hers yet: samples coming back, nobody starts anything, the
+# draft waits for a person (never a reading of 「给您安排寄出」)
+OURS_WAIT_READ = "她那边发了我们的退样地址：样品要寄回来，运单号还没发"
+OURS_WAIT_ASK = "她那边发了我们的退样地址，像是要把样品寄回来（运单号还没发）：请看一眼她要做什么"
+SENT_KEY = "sent_waybills"              # the request's: our own waybills to her (the bot's plan.py SENT_KEY), never hers
+# (her words never carry the bot's own marks: one she typed is taken out before the model reads her line)
+_OURS_FAKE = re.compile(r"[（(]这一句是我们自己的退样地址[^（）()]{0,40}[）)]")
+_CAPTION_FAKE = re.compile(r"[（(]看着是[:：][^（）()]{0,30}[）)]")
+
+
+def strip_marks(request):
+    """The request with the bot's own marks taken out of her lines and the chat before (fix round 2026-12-08: she
+    could type 「（看着是：…）」 or OURS_NOTE herself): run before ``with_captions`` puts the real ones in.  Nothing to take
+    out: the very request."""
+    if not isinstance(request, dict):
+        return request
+    out = request
+    for key in ("lines", "recent"):
+        lines = request.get(key)
+        if not isinstance(lines, list):
+            continue
+        changed = []
+        for line in lines:
+            text = line.get("text") if isinstance(line, dict) else None
+            if isinstance(text, str) and (_CAPTION_FAKE.search(text) or _OURS_FAKE.search(text)):
+                line = {**line, "text": _OURS_FAKE.sub("", _CAPTION_FAKE.sub("", text))}
+            changed.append(line)
+        if changed != lines:
+            out = {**out, key: changed}
+    return out
+
+
+def _bills_in(text) -> set:
+    """Every waybill-shaped run of a line (``_waybill``), as her lines show them."""
+    out = set()
+    for run in _RUN.findall(unicodedata.normalize("NFKC", str(text or ""))):
+        for part in [run, *re.split(r"[ \-–—]", run)]:
+            got = _waybill(part)
+            if got:
+                out.add(got)
+    return out
+
+
+def settle_ours(plan: dict, req: dict) -> dict:
+    """The model's plan held to our own return address in her lines (``req``: ``clean_request``'s, lines marked
+    ``ours``): none marked, the plan as it is.  Marked (fix round 2026-12-08):
+    - a waybill of hers or her side's (the model's return_order when every waybill of it is in her lines; else
+      task_stage ``waybills_typed``: a courier's prefix or a waybill label, never her UID / ID, never one of our own
+      waybills to her, ``req[SENT_KEY]``): a return, ONLY return_order with those waybills, ``sure`` high, no question
+      first (the model's question folded into ``read``), no reply of its own (the draft answers by the kb);
+    - none (or return_order not offered): nothing started, ``sure`` low, OURS_WAIT_READ / OURS_WAIT_ASK: the draft waits
+      for a person."""
+    lines = req.get("lines") if isinstance(req, dict) else None
+    if not isinstance(plan, dict) or not any(isinstance(x, dict) and x.get("ours") for x in lines or []):
+        return plan
+    sent = {w for w in (_waybill(x) for x in (req.get(SENT_KEY) or []) if isinstance(x, str)) if w}
+    hers = [x for x in lines if isinstance(x, dict) and x.get("who") in OURS_WHO]
+    seen = set().union(*[_bills_in(x.get("text")) for x in hers]) if hers else set()
+    model = [_waybill(w) for a in plan.get("actions") or [] if a.get("tool") == "return_order"
+             for w in (a.get("args") or {}).get("waybills") or []]
+    if model and all(w and w in seen and w not in sent for w in model):
+        bills = list(dict.fromkeys(model))
+    else:
+        stage = _stage()
+        bills = []
+        for line in hers:
+            for got in stage.waybills_typed(line.get("text"), sent):
+                got = _waybill(got)
+                if got and got not in bills and got not in sent:
+                    bills.append(got)
+    if not bills or "return_order" not in (req.get("tools") or ()):
+        return {"read": OURS_WAIT_READ, "reply": "", "actions": [], "ask_admin": OURS_WAIT_ASK, "sure": "low"}
+    ask = plan.get("ask_admin") or ""
+    return {"read": _one(OURS_READ + (f"；{ask}" if ask else ""), READ_CHARS), "reply": "",
+            "actions": [{"tool": "return_order", "args": {"waybills": bills[:WAYBILLS_MAX]}, "why": OURS_WHY}],
+            "ask_admin": "", "sure": "high"}
 
 
 # ── 正式版 (PRM_PLAN ``on``, contract v2): the draft follows the plan ─────────────────────────────────────────────────
@@ -893,6 +1083,7 @@ FILLED_LEFT_OUT = "；大脑说的 {bills} 不在她没撤回的话里，没放�
 RETURN_NO_WAYBILL = "大脑没写运单号"
 RETURN_NOT_HERS = "大脑说的运单号 {bills} 不在她没撤回的话里；请看她的消息，在聚水潭「退样管理」手动建"
 RETURN_NO_ID = "不知道她的抖音号或小红书号；请在聚水潭「退样管理」按运单号 {bills} 手动建"
+FILLED_BY_NAME = "；她的平台号不知道：预览按她的名字找聚水潭里的线下达人，执行前请核对是不是她"
 RETURN_TWO_IDS = "她有 {n} 个号（{tails}），不知道记在哪个；请在聚水潭「退样管理」按运单号 {bills} 手动建"
 BOSS_ASK_MARK = "〔老板交代〕"           # a boss's ask in her job's text (the bot's service.BOSS_ASK_MARK; a test keeps them)
 _LINE_STAMP = re.compile(r"^\[(\d{2})-(\d{2}) (\d{2}):(\d{2})\]\s?")
@@ -965,13 +1156,17 @@ def fill_return(planned: dict, facts: dict) -> tuple:
         value = str(value or "").strip()
         if value and value.lower() not in [i.lower() for i in ids]:
             ids.append(value)
-    if not ids:
+    names = [n for n in facts.get("names") or () if isinstance(n, str) and n.strip()]
+    if not ids and not names:
         return None, RETURN_NO_ID.format(bills="、".join(bills))
     if len(ids) > 1:
         return None, RETURN_TWO_IDS.format(n=len(ids), tails="、".join("尾号 " + _tail(i) for i in ids),
                                            bills="、".join(bills))
-    raw = {"action": ACTION_OF["return_order"], "creator_platform_id": ids[0], "waybills": bills}
-    words = FILLED_RETURN.format(bills="、".join(bills))
+    # (2026-12-08: her names go too, for her offline (SELF) record in 聚水潭 when her number finds no order of hers or
+    # is not known: the preview finds that record by its nickname exactly and says so)
+    raw = {"action": ACTION_OF["return_order"], **({"creator_platform_id": ids[0]} if ids else {}), "waybills": bills,
+           **({"creator_names": names[:5]} if names else {})}
+    words = FILLED_RETURN.format(bills="、".join(bills)) + ("" if ids else FILLED_BY_NAME)
     if left_out:
         words += FILLED_LEFT_OUT.format(bills="、".join(left_out))
     return raw, words

@@ -222,6 +222,9 @@ ACTIONS = {
         # preview reads off her sample orders by her number (``_preview_return``), never the draft
         "platform": "jst", "label": "聚水潭 · 退样单（达人寄回样品）",
         "required": ("creator_platform_id", "waybills"), "optional": ("comments",),
+        # (2026-12-08: her names, for an offline (SELF) creator record found by its nickname; set by the worker that
+        # fills a 退样单 the brain decided, never written by a draft: not in ACTION_SCHEMA)
+        "internal": ("creator_names",),
         "link": False,
         "effect": "在聚水潭「退样管理」给这位达人建一张退样单（有快递单号、一达人一包裹）：填她寄回的运单号和备注；"
                   "退回的商品不用填，仓库扫描入库后平台自动显示、绑回原寄样单。建单只发一次、不重试，"
@@ -231,7 +234,8 @@ ACTIONS = {
 }
 ACTION_NAMES = tuple(ACTIONS)
 PARAM_LABELS = {
-    "item_id": "商品 ID", "creator_platform_id": "达人平台账号", "commission_rate": "佣金率（%）",
+    "item_id": "商品 ID", "creator_platform_id": "达人平台账号", "creator_names": "她的名字（找线下达人用）",
+    "commission_rate": "佣金率（%）",
     "sku_prices": "SKU 专属价（元）", "title": "商品标题", "short_title": "导购短标题", "price": "渠道价（元）",
     "sku_ids": "SKU", "stock": "渠道库存", "exclusive": "专属达人带货", "crowd_ids": "达摩盘人群包",
     "title_prefix": "标题前缀", "stock_per_sku": "每个颜色的库存（件）",
@@ -421,6 +425,9 @@ PLAN_NAMED_FEATURE = "xhs.direct_plan:4"
 # draft then waits for a person, the waybills in its reason.
 RETURN_ACTION = "jst.return_order"
 RETURN_FEATURE = f"{RETURN_ACTION}:1"
+# ... and that it knows a 退样单 of an offline (SELF) creator found by her names (2026-12-08: ``creator_names``, a plan of
+# platform SELF): a worker fills none with names for a bot that does not say so (an older bot refuses the parameter)
+RETURN_NAMES_FEATURE = f"{RETURN_ACTION}:2"
 # Actions without a product: no catalogue needed to preview or run them.
 NO_CATALOG_ACTIONS = (RETURN_ACTION,)
 
@@ -529,6 +536,9 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
     sampled = name == "xhs.direct_plan" and raw.get("items_from") not in (None, "")
     named = sampled and raw.get("items_from") == PLAN_NAMED
     required = ("creator_platform_id",) if sampled else spec["required"]
+    if name == RETURN_ACTION and raw.get("creator_platform_id") in (None, "") and raw.get("creator_names") not in (
+            None, "", []):
+        required = ("waybills",)                # (2026-12-08: an offline creator by her names: ``_return_order``)
     missing = [k for k in required if raw.get(k) in (None, "", [])]
     if missing:
         raise _err("missing_param", f"{name} 缺少参数：{'、'.join(PARAM_LABELS.get(k, k) for k in missing)}")
@@ -790,8 +800,12 @@ def _return_order(raw: dict) -> dict:
     """The parameters of jst.return_order: her 抖音号 / 小红书号 (the preview finds her 聚水潭 nickname and platform by it,
     off her sample orders), the waybills she sent (each one as the CLI takes it: 8–30 letters or digits, the spaces and
     dashes she typed between them out, full-width ones as ASCII, upper case; each once, RETURN_WAYBILLS_MAX at most; one
-    that is not a waybill refuses the action, never dropped), an optional 备注 (``_return_comments``)."""
-    who = _text_id(raw["creator_platform_id"], _CREATOR_NO, "bad_creator", "她的抖音号 / 小红书号")
+    that is not a waybill refuses the action, never dropped), an optional 备注 (``_return_comments``).  2026-12-08:
+    ``creator_names`` (the worker's, ``_return_names``): her names as the bot holds them, for her offline (SELF) record
+    in 聚水潭 found by its nickname exactly (``_preview_return``), alone when her number is not known."""
+    names = _return_names(raw.get("creator_names"))
+    who = (_text_id(raw["creator_platform_id"], _CREATOR_NO, "bad_creator", "她的抖音号 / 小红书号")
+           if raw.get("creator_platform_id") not in (None, "") else "")
     given = raw.get("waybills")
     if isinstance(given, (str, int)) and not isinstance(given, bool):
         given = [given]
@@ -809,10 +823,29 @@ def _return_order(raw: dict) -> dict:
             waybills.append(text)
     if len(waybills) > RETURN_WAYBILLS_MAX:
         raise _err("bad_waybill", f"退回运单号最多 {RETURN_WAYBILLS_MAX} 个（一张退样单）：多的请运营在「退样管理」页面建")
-    out = {"creator_platform_id": who, "waybills": waybills}
+    out = {"creator_platform_id": who, "waybills": waybills} if who else {"waybills": waybills}
+    if names:
+        out["creator_names"] = names
     comments = _return_comments(raw.get("comments"))
     if comments:
         out["comments"] = comments
+    return out
+
+
+def _return_names(value) -> list:
+    """A 退样单's ``creator_names`` (2026-12-08): her names, each one line (no control character, no line break, kept as
+    written but for the spaces at its ends: 聚水潭's nickname is compared exactly), RETURN_NICK_MAX at most, each once,
+    RETURN_NAMES_MAX of them; [] for none.  Anything else refuses the action."""
+    if value in (None, "", []):
+        return []
+    if not isinstance(value, list) or len(value) > RETURN_NAMES_MAX:
+        raise _err("bad_creator", f"她的名字（creator_names）要是列表，最多 {RETURN_NAMES_MAX} 个")
+    out: list = []
+    for name in value:
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > RETURN_NICK_MAX or _CONTROL.search(name):
+            raise _err("bad_creator", "她的名字（creator_names）每个要是一行字、不超过 60 个字")
+        if name.strip() not in out:
+            out.append(name.strip())
     return out
 
 
@@ -1256,7 +1289,7 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
             continue
         if key == "sku_prices":
             value = "；".join(f"{p['sku_id']}：{p['price']} 元" for p in value)
-        elif key in ("sku_ids", "crowd_ids", "extra_item_ids", "waybills"):
+        elif key in ("sku_ids", "crowd_ids", "extra_item_ids", "waybills", "creator_names"):
             value = "、".join(value)
         elif key == "rights":
             value = "、".join(INVITE_RIGHTS[r][1] for r in value)
@@ -6387,8 +6420,28 @@ RETURN_STEPS = {
     "readback": "聚水潭 · 按退回单号读回退样单（只读）",
 }
 RETURN_PLATFORMS = ("DY", "XHS", "KS", "WXSPH")           # what `return-create --platform` takes
-RETURN_PLATFORM_NAMES = {"DY": "抖音", "XHS": "小红书", "KS": "快手", "WXSPH": "视频号"}
-RETURN_OFFLINE = "SELF"             # a creator made by hand in 聚水潭 (自建 / 线下): the command makes none of hers
+RETURN_PLATFORM_NAMES = {"DY": "抖音", "XHS": "小红书", "KS": "快手", "WXSPH": "视频号", "SELF": "线下（自建）"}
+RETURN_OFFLINE = "SELF"             # a creator made by hand in 聚水潭 (自建 / 线下)
+# 2026-12-08 (the real case: her sample order was built under an offline record, no platform number; the bot refused
+# its return): jushuitan-engineering's ``return-create --platform SELF --daren <昵称 exactly>`` (no --no) finds an offline
+# creator by her exact nickname.  Her record is found by her number (an offline record that has one: MATCH_NUMBER) or,
+# her number not known or none of her orders under it, by one of her names the bot holds (``creator_names``) equal to an
+# offline record's nickname (MATCH_NAME: one record only; two records: blocked, a person decides).  The plan says which
+# (``match``); the facts on the card say it plainly with what she was sent and has not sent back.  A CLI from before
+# answers a usage error (exit 2) for --platform SELF: RETURN_SELF_OLD, nothing run.
+MATCH_NAME, MATCH_NUMBER = "name", "number"
+RETURN_NAMES_MAX = 5
+RETURN_SELF_OLD = ("这台电脑的聚水潭命令行太旧，不能给线下（自建）达人建退样单（要更新 jushuitan-engineering）："
+                   "这一份请运营在聚水潭「退样管理」页面手动建")
+# ... the older CLI's own words for --platform SELF (fix round 2026-12-08: its usage line lists the four platforms and
+# no SELF; a nickname like 「Selfie…」 in another refusal is never taken for it)
+_RETURN_SELF_OLD = re.compile(r"--platform\s*只能是\s*DY、XHS、KS、WXSPH(?![、，,/\s]*SELF)")
+RETURN_OTHER_RECORD = ("聚水潭的命令按昵称找到的线下达人记录不是她寄样单上的那一条：认不准是不是她，"
+                       "请运营在聚水潭「退样管理」页面手动建")
+RETURN_RECORD_GONE = ("没有执行：线下达人「{nick}」现在在我们的寄样单里对上 {n} 条达人记录（预览时是一条），平台没有动；"
+                      "请运营在聚水潭「退样管理」页面核对、手动建")
+RETURN_RECORD_CHANGED = ("退样单建在了「{nick}」名下，和预览对上的不是同一条线下达人记录：不要再建，"
+                         "请到聚水潭「退样管理」核对这张退样单")
 RETURN_WAYBILLS_MAX = 5             # waybills of one 退样单 (packages of one return)
 RETURN_COMMENTS_MAX = 500           # the CLI's --comments limit
 RETURN_NICK_MAX = 60                # a nickname the plan carries at most
@@ -6480,39 +6533,129 @@ def _return_cli_step(name: str, run: CliRun, execute: bool, cfg: dict, data) -> 
 
 def _return_argv(cfg: dict, action: dict, plan: dict, *, execute: bool) -> list:
     """`jst return-create`: her platform, her nickname and number as 聚水潭 has them (the approval's plan), the
-    waybills, the 备注; the sub-account checked (79); --execute only for the approved run."""
+    waybills, the 备注; the sub-account checked (79); --execute only for the approved run.  An offline (SELF) record
+    (2026-12-08): by its nickname, --no only when her number is known (one found by name has none)."""
     who = [f"--expect-uid={cfg['jst_expect_uid']}"] if cfg.get("jst_expect_uid") else []
     comments = [f"--comments={action['comments']}"] if action.get("comments") else []
+    number = [f"--no={plan['account']}"] if plan.get("account") else []
     return [cfg["node"], CLI_FILES["jst"], "return-create", f"--platform={plan['platform']}", f"--daren={plan['nick']}",
-            f"--no={plan['account']}", "--lid=" + ",".join(action["waybills"]), *comments, *who,
-            *(["--execute"] if execute else [])]
+            *number, "--lid=" + ",".join(action["waybills"]), *comments, *who, *(["--execute"] if execute else [])]
 
 
 def _return_plan(action: dict, plan: dict) -> dict:
     """An approval of jst.return_order (``check_plan``): her platform (one return-create takes), her nickname as 聚水潭
-    has it (one line), her number as 聚水潭 has it, the action's own (no case)."""
+    has it (one line), her number as 聚水潭 has it, the action's own (no case).  An offline (SELF) record (2026-12-08):
+    ``match`` says how she was found: by her number (the action's), or by name (the nickname one of the action's
+    ``creator_names`` exactly, no number)."""
     platform = str(plan.get("platform") or "")
-    if platform not in RETURN_PLATFORMS:
-        raise _err("bad_plan", "退样单的批准里没有她的平台（DY / XHS / KS / WXSPH）")
+    if platform not in RETURN_PLATFORMS and platform != RETURN_OFFLINE:
+        raise _err("bad_plan", "退样单的批准里没有她的平台（DY / XHS / KS / WXSPH / SELF）")
     nick = plan.get("nick")
     if (not isinstance(nick, str) or not nick.strip() or len(nick) > RETURN_NICK_MAX or _CONTROL.search(nick)
             or nick != nick.strip()):
         raise _err("bad_plan", "退样单的批准里没有她在聚水潭里的昵称")
+    if platform == RETURN_OFFLINE and plan.get("match") == MATCH_NAME:
+        if nick not in (action.get("creator_names") or []):
+            raise _err("bad_plan", "退样单的批准里的线下达人昵称不是她的名字")
+        return {"platform": platform, "nick": nick, "account": "", "match": MATCH_NAME}
+    if platform == RETURN_OFFLINE and plan.get("match") != MATCH_NUMBER:
+        raise _err("bad_plan", "退样单的批准里没说线下达人是怎么对上的（按号码还是按名字）")
     account = _text_id(plan.get("account"), _CREATOR_NO, "bad_plan", "她在聚水潭里的号码")
-    if not _same_account(account, action["creator_platform_id"]):
+    if not _same_account(account, action.get("creator_platform_id")):
         raise _err("bad_plan", "退样单的批准里的号码和动作的不一样")
-    return {"platform": platform, "nick": nick, "account": account}
+    out = {"platform": platform, "nick": nick, "account": account}
+    return {**out, "match": MATCH_NUMBER} if platform == RETURN_OFFLINE else out
 
 
-def _return_creator(hers: list, action: dict, step: dict) -> Optional[dict]:
+def _row_nick(row: dict) -> str:
+    """A sample order's creator's nickname as 聚水潭 has it (the spaces at its ends aside), "" for none."""
+    nick = _row_daren(row).get("nickName")
+    return nick.strip() if isinstance(nick, str) else ""
+
+
+def _return_row_hers(row: dict, plan: dict) -> bool:
+    """Is a 退样单 row of `jst returns` / return-create hers: her number (an offline record found by name: its
+    nickname exactly, the row has no number of hers)?"""
+    if plan.get("platform") == RETURN_OFFLINE:          # (a 退样单 row of an offline record: no number, ``daren`` its
+        return isinstance(row.get("daren"), str) and row["daren"].strip() == plan["nick"]       # nickname)
+    return _same_account(row.get("platformNo"), plan["account"])
+
+
+def _our_waybill(rows: list, action: dict, step: dict) -> bool:
+    """A waybill of the action is one of our own sample orders' to her (``rows``): ``step`` says which, True."""
+    ours = {}
+    for row in rows:
+        for erp in row.get("erpOrders") if isinstance(row.get("erpOrders"), list) else []:
+            number = str(erp.get("logisticsNo") or "").strip().upper() if isinstance(erp, dict) else ""
+            if number:
+                ours.setdefault(number, str(row.get("orderNo") or "?"))
+    for waybill in action["waybills"]:
+        if waybill in ours:
+            step["problems"].append(f"运单号 {waybill} 是我们寄给她的寄样单 {ours[waybill]} 的运单号，不是她寄回来的："
+                                    "先核对她发来的退回单号")
+            return True
+    return False
+
+
+def _return_offline(rows: list, action: dict, step: dict) -> Optional[dict]:
+    """Her offline (SELF) record by one of her names (2026-12-08, ``creator_names``): our sub-account's newest sample
+    orders (``rows``) whose creator is an offline record with exactly that nickname, one record only.  ``{"platform":
+    SELF, "nick", "account": "", "match": MATCH_NAME}``, or None (``step`` blocked, a plain reason: none, two records,
+    a waybill of our own)."""
+    names = list(action.get("creator_names") or [])
+    who = str(action.get("creator_platform_id") or "")
+    by_hand = "请运营在聚水潭「退样管理」页面手动建"
+    hers = [r for r in rows if _row_platform(r) == RETURN_OFFLINE and _row_nick(r) in names]
+    said = "、".join(f"「{_clip(n, 20)}」" for n in names[:3])
+    if not hers:
+        step["problems"].append(f"聚水潭里（我们子账号最新的寄样单）没有昵称是{said}的线下（自建）达人"
+                                + (f"，也没有号码尾号 {who[-4:]} 的达人" if who else "") + f"：{by_hand}")
+        return None
+    records = {str(_row_daren(r).get("darenId")) if _row_daren(r).get("darenId") not in (None, "") else "nick:" + _row_nick(r)
+               for r in hers}
+    if len(records) > 1:
+        nicks = "、".join(f"「{_clip(n, 20)}」" for n in dict.fromkeys(_row_nick(r) for r in hers))
+        step["problems"].append(f"聚水潭里有 {len(records)} 位线下（自建）达人的昵称是她的名字（{nicks}）：认不准是哪一位，"
+                                f"先问运营是哪一位，再{by_hand}")
+        return None
+    nick = _row_nick(hers[0])
+    if len(nick) > RETURN_NICK_MAX or _CONTROL.search(nick):
+        step["problems"].append(f"聚水潭里那位线下达人的昵称用不了：{by_hand}")
+        return None
+    if _our_waybill(hers, action, step):
+        return None
+    numbers = [str(r.get("orderNo") or "?") for r in hers]
+    step["verdict"] = "ready"
+    step["facts"].append(_fact("她在聚水潭里", f"按名字对上的线下（自建）达人记录「{nick}」（"
+                                             + (f"号码尾号 {who[-4:]} 没找到她的寄样单" if who else "她的平台号机器人不知道")
+                                             + f"）：照她的寄样单 {'、'.join(numbers[:4])}{' 等' if len(numbers) > 4 else ''}；"
+                                             "执行前先核对是不是她"))
+    return {"platform": RETURN_OFFLINE, "nick": nick, "account": "", "match": MATCH_NAME,
+            _RECORD_ID: _record_id(hers)}       # (in memory only: never in the plan, the block or the ledger)
+
+
+_RECORD_ID = "_record"
+
+
+def _record_id(rows: list) -> str:
+    """The 聚水潭 creator id of an offline record's sample orders (one record: one id), "" when they carry none."""
+    ids = {str(_row_daren(r).get("darenId")) for r in rows if _row_daren(r).get("darenId") not in (None, "")}
+    return ids.pop() if len(ids) == 1 else ""
+
+
+def _return_creator(hers: list, action: dict, step: dict, rows: Optional[list] = None) -> Optional[dict]:
     """Who she is in 聚水潭 by her sample orders (``hers``: the rows with her number, the newest first): ``{"platform",
     "nick", "account"}`` of the newest; None (``step`` blocked, a plain reason) when there is none, two creators
-    (platforms or 聚水潭 ids) have the number, she is an offline (自建) creator, her platform is not one the command
-    takes, her entry has no usable nickname, or a waybill is one of our own to her (not hers back)."""
-    who = action["creator_platform_id"]
+    (platforms or 聚水潭 ids) have the number, her platform is not one the command takes, her entry has no usable
+    nickname, or a waybill is one of our own to her (not hers back).  2026-12-08: an offline (自建) record of her number
+    goes by its nickname (``match`` number); none of her number (or no number known) and the action names her
+    (``creator_names``): her offline record by name among ``rows`` (``_return_offline``)."""
+    who = str(action.get("creator_platform_id") or "")
     tail = who[-4:]
     step["verdict"] = "blocked"
     by_hand = "请运营在聚水潭「退样管理」页面手动建"
+    if not hers and action.get("creator_names"):
+        return _return_offline(rows or [], action, step)
     if not hers:
         step["problems"].append(f"聚水潭里（我们子账号最新的寄样单）没有号码尾号 {tail} 的达人：先核对她的抖音号 / 小红书号；"
                                 f"还是找不到就{by_hand}")
@@ -6525,10 +6668,18 @@ def _return_creator(hers: list, action: dict, step: dict) -> Optional[dict]:
                                 f"认不准是哪一位，{by_hand}")
         return None
     platform = places[0]
-    if platform == RETURN_OFFLINE:
-        step["problems"].append("她在聚水潭里是线下（自建）达人：退样单命令只能给抖音、小红书、快手、视频号的达人建，"
-                                f"{by_hand}")
-        return None
+    if platform == RETURN_OFFLINE:                       # (2026-12-08: by her record's nickname, found by her number)
+        nick = _row_nick(hers[0])
+        if not nick or len(nick) > RETURN_NICK_MAX or _CONTROL.search(nick):
+            step["problems"].append(f"她在聚水潭里是线下（自建）达人，寄样单上没有她能用的昵称（号码尾号 {tail}）：{by_hand}")
+            return None
+        if _our_waybill(hers, action, step):
+            return None
+        numbers = [str(r.get("orderNo") or "?") for r in hers]
+        step["verdict"] = "ready"
+        step["facts"].append(_fact("她在聚水潭里", f"线下（自建）达人记录「{nick}」，按号码尾号 {tail} 对上的：照她的寄样单 "
+                                                 f"{'、'.join(numbers[:4])}{' 等' if len(numbers) > 4 else ''}"))
+        return {"platform": platform, "nick": nick, "account": who, "match": MATCH_NUMBER, _RECORD_ID: _record_id(hers)}
     if platform not in RETURN_PLATFORMS:
         step["problems"].append(f"她在聚水潭里的平台是「{_clip(platform or '不知道', 20)}」：退样单命令建不了，{by_hand}")
         return None
@@ -6538,22 +6689,24 @@ def _return_creator(hers: list, action: dict, step: dict) -> Optional[dict]:
     if not nick or len(nick) > RETURN_NICK_MAX or _CONTROL.search(nick) or not creator_account_ok(account):
         step["problems"].append(f"聚水潭的寄样单上没有她能用的昵称（号码尾号 {tail}）：命令按昵称找她，{by_hand}")
         return None
-    ours = {}
-    for row in hers:
-        for erp in row.get("erpOrders") if isinstance(row.get("erpOrders"), list) else []:
-            number = str(erp.get("logisticsNo") or "").strip().upper() if isinstance(erp, dict) else ""
-            if number:
-                ours.setdefault(number, str(row.get("orderNo") or "?"))
-    for waybill in action["waybills"]:
-        if waybill in ours:
-            step["problems"].append(f"运单号 {waybill} 是我们寄给她的寄样单 {ours[waybill]} 的运单号，不是她寄回来的："
-                                    "先核对她发来的退回单号")
-            return None
+    if _our_waybill(hers, action, step):
+        return None
     numbers = [str(r.get("orderNo") or "?") for r in hers]
     step["verdict"] = "ready"
     step["facts"].append(_fact("她在聚水潭里", f"「{nick}」（{RETURN_PLATFORM_NAMES[platform]}，号码尾号 {tail}）：照她的寄样单 "
                                              f"{'、'.join(numbers[:4])}{' 等' if len(numbers) > 4 else ''}"))
     return {"platform": platform, "nick": nick, "account": account}
+
+
+def _same_record(data, record_id: str, nick: str = "") -> bool:
+    """Is the creator return-create found (its JSON's ``daren``) the offline record of her sample orders: its 聚水潭 id
+    the one theirs is (``record_id``; either not known: not against it) and, given, its nickname ``nick``?"""
+    daren = data.get("daren") if isinstance(data, dict) and isinstance(data.get("daren"), dict) else {}
+    found = str(daren.get("darenId")) if daren.get("darenId") not in (None, "") else ""
+    if record_id and found and found != record_id:
+        return False
+    name = daren.get("nickName")
+    return not (nick and isinstance(name, str) and name.strip() and name.strip() != nick)
 
 
 def _return_count(value) -> Optional[int]:
@@ -6565,16 +6718,25 @@ def _return_facts(data: dict, rec: dict, plan: dict, cfg: dict, action: dict) ->
     is this computer's sub-account, never whose), how many pieces she still has out, the waybills, the 备注."""
     d = data.get("daren") if isinstance(data.get("daren"), dict) else {}
     tail = str(d.get("platformNo") or plan["account"])[-4:]
+    offline = plan["platform"] == RETURN_OFFLINE
     follower = ""
     if cfg.get("jst_expect_uid") and d.get("belongUid") not in (None, ""):
         follower = ("；跟进人是这台电脑的子账号" if str(d["belongUid"]) == str(cfg["jst_expect_uid"])
                     else "；跟进人是另一个子账号（退样单记在她的跟进人名下）")
-    rec["facts"].append(_fact("达人", f"{_clip(d.get('nickName') or plan['nick'], 40)}"
-                                      f"（{RETURN_PLATFORM_NAMES.get(plan['platform'], plan['platform'])}，号码尾号 {tail}）{follower}"))
+    if offline and plan.get("match") == MATCH_NAME:      # (2026-12-08: said plainly: found by NAME, not by a number)
+        who = (f"{_clip(d.get('nickName') or plan['nick'], 40)}（线下（自建）达人记录，按她的名字对上的，不是按平台号："
+               f"先核对是不是她）{follower}")
+    else:
+        who = (f"{_clip(d.get('nickName') or plan['nick'], 40)}"
+               f"（{RETURN_PLATFORM_NAMES.get(plan['platform'], plan['platform'])}，号码尾号 {tail}）{follower}")
+    rec["facts"].append(_fact("达人", who))
     samples = data.get("samples") if isinstance(data.get("samples"), dict) else {}
     left = _return_count(samples.get("notReturned"))
     if left is None:
         rec["facts"].append(_fact("还没退回", "聚水潭没给她还没退回的件数"))
+    elif offline:
+        sent = _return_count(samples.get("sent"))
+        rec["facts"].append(_fact("还没退回", f"寄了 {'?' if sent is None else sent} 件 / 未退 {left} 件（聚水潭的数）"))
     else:
         sent, back = _return_count(samples.get("sent")), _return_count(samples.get("returned"))
         rec["facts"].append(_fact("还没退回", f"{left} 件（寄出 {'?' if sent is None else sent} 件，"
@@ -6599,6 +6761,9 @@ def _return_preview_verdict(run: CliRun, data, rec: dict, plan: dict, cfg: dict,
         if _RETURN_CLI_OLD in str(run.stderr or ""):
             rec["problems"].append("这台电脑的聚水潭命令行太旧，没有 return-create（要更新 jushuitan-engineering）："
                                    "这一份请运营在聚水潭「退样管理」页面手动建")
+            return "unavailable"
+        if plan["platform"] == RETURN_OFFLINE and _RETURN_SELF_OLD.search(str(run.stderr or "")):
+            rec["problems"].append(RETURN_SELF_OLD)     # (an older CLI's usage error for --platform SELF: 2026-12-08)
             return "unavailable"
         line = _account_tail(_hide_uid(line, cfg), plan["account"])
         rec["problems"].append(f"聚水潭的命令不建：{line or '参数不对'}；请运营在聚水潭「退样管理」页面手动建")
@@ -6639,12 +6804,16 @@ def _preview_return(action: dict, cfg: dict, run_one, block: dict, context: dict
     step["problems"] = [_hide_uid(p, cfg) for p in step["problems"]]
     if rows is None:
         return
-    hers = [r for r in rows if _same_account(_row_daren(r).get("platformNo"), action["creator_platform_id"])]
+    who = action.get("creator_platform_id")
+    hers = [r for r in rows if who and _same_account(_row_daren(r).get("platformNo"), who)]
+    named = [] if hers else [r for r in rows if _row_platform(r) == RETURN_OFFLINE
+                             and _row_nick(r) in (action.get("creator_names") or [])]
     step["raw"] = json.dumps([{"orderNo": r.get("orderNo"), "status": r.get("status"), "platform": _row_platform(r)}
-                              for r in hers][:50], ensure_ascii=False)
-    found = _return_creator(hers, action, step)
+                              for r in hers or named][:50], ensure_ascii=False)
+    found = _return_creator(hers, action, step, rows)
     if found is None:
         return
+    record_id = found.pop(_RECORD_ID, "")
     plan = {"steps": ["create"], **found}
     run = run_one(_return_argv(cfg, action, plan, execute=False), "jst", False)
     data = parse_json(run.stdout)
@@ -6653,6 +6822,9 @@ def _preview_return(action: dict, cfg: dict, run_one, block: dict, context: dict
     if not cfg.get("jst_expect_uid"):
         rec["facts"].append(_fact("子账号", "这台电脑没设 jst_expect_uid：不核对调试 Chrome 里登录的是哪个子账号"))
     rec["verdict"] = _return_preview_verdict(run, data, rec, plan, cfg, action)
+    if rec["verdict"] == "ready" and plan["platform"] == RETURN_OFFLINE and not _same_record(data, record_id):
+        rec["problems"].append(RETURN_OTHER_RECORD)     # (fix round 2026-12-08: compared in memory, never kept)
+        rec["verdict"] = "blocked"
     if rec["verdict"] != "ready":
         return
     block["run"] = plan
@@ -6660,7 +6832,8 @@ def _preview_return(action: dict, cfg: dict, run_one, block: dict, context: dict
     block["facts"] += [f for f in rec["facts"] if f["label"] in ("达人", "还没退回")]
     rec["facts"] = [f for f in rec["facts"] if f["label"] not in ("达人", "还没退回")]
     comments = f"，备注「{_clip(action['comments'], 60)}」" if action.get("comments") else "，不写备注"
-    block["facts"].append(_fact("执行时会做", f"在聚水潭「退样管理」给「{_clip(plan['nick'], 30)}」建一张退样单（退回单号 "
+    whose = "线下（自建）达人" if plan["platform"] == RETURN_OFFLINE else ""
+    block["facts"].append(_fact("执行时会做", f"在聚水潭「退样管理」给{whose}「{_clip(plan['nick'], 30)}」建一张退样单（退回单号 "
                                             f"{'、'.join(action['waybills'])}{comments}）：建单只发一次、不重试，建好后按单号读回、"
                                             "记下退样单号和状态，再把回复发给她"))
 
@@ -6680,7 +6853,7 @@ def _return_outcome(run: CliRun, data, rec: dict, plan: dict, cfg: dict) -> str:
     outcome = data.get("outcome")
     if outcome == "ALREADY_DONE":
         rows = [r for r in data.get("existing") or [] if isinstance(r, dict)]
-        theirs = [r for r in rows if not _same_account(r.get("platformNo"), plan["account"])]
+        theirs = [r for r in rows if not _return_row_hers(r, plan)]
         if theirs or not rows:
             rec["problems"].append("这个退回单号已经有别的达人的退样单了：" + ("；".join(_return_line(r) for r in theirs[:3])
                                                                  or "（命令没说是哪张）") + "，没有建")
@@ -6711,7 +6884,7 @@ def _return_readback(cfg: dict, action: dict, plan: dict, run_one, record: dict)
         rec["problems"].append("读回没读成：" + (_hide_uid(_exit_problem(run), cfg) if failed else "命令没有输出退样单列表"))
         return None
     hers = [r for r in data["rows"] if isinstance(r, dict) and set(_return_lids(r)) & set(action["waybills"])
-            and _same_account(r.get("platformNo"), plan["account"])]
+            and _return_row_hers(r, plan)]
     rec["verdict"] = "ready"
     rec["facts"] += [_fact("退样单", _return_line(r)) for r in hers[:RETURN_WAYBILLS_MAX]] or [
         _fact("退样单", "列表里还没有她这个退回单号的退样单")]
@@ -6724,14 +6897,38 @@ def _execute_return(action: dict, cfg: dict, plan: dict, run_one, record: dict) 
     ``return_status``).  A create the CLI could not confirm (ACCEPTED_UNVERIFIED, INDETERMINATE) that the read-back finds
     is VERIFIED (the CLI's own rule: her waybill's 退样单 in the list); one it does not find stays unconfirmed and the
     record says to look in 聚水潭, never to make it again.  Nothing written (FAILED, STATE_CONFLICT): no read-back."""
+    record_id = ""
+    if plan["platform"] == RETURN_OFFLINE:
+        # (fix round 2026-12-08: the offline record is read again right before the write: still exactly one record of
+        # that nickname among her sample orders, its id kept in memory to hold the CLI's answer to; else nothing run)
+        step = _return_step("samples")
+        record["steps"].append(step)
+        rows = _mine_rows(cfg, run_one, step)
+        step["command"] = _hide_uid(step["command"], cfg)
+        step["problems"] = [_hide_uid(p, cfg) for p in step["problems"]]
+        if rows is None:
+            record["problems"].append("没有执行：聚水潭的寄样单这会儿读不了，平台没有动")
+            return
+        mine = [r for r in rows if _row_platform(r) == RETURN_OFFLINE and _row_nick(r) == plan["nick"]]
+        records = {str(_row_daren(r).get("darenId")) for r in mine if _row_daren(r).get("darenId") not in (None, "")}
+        if not mine or len(records) > 1:
+            record["problems"].append(RETURN_RECORD_GONE.format(nick=_clip(plan["nick"], 30), n=len(records)))
+            return
+        step["verdict"] = "ready"
+        record_id = records.pop() if records else ""
     run = run_one(_return_argv(cfg, action, plan, execute=True), "jst", True)
     data = parse_json(run.stdout)
     rec = _return_cli_step("create", run, True, cfg, data)
     record["steps"].append(rec)
     outcome = rec["outcome"] = _return_outcome(run, data, rec, plan, cfg)
+    if (plan["platform"] == RETURN_OFFLINE and isinstance(data, dict) and outcome not in ("FAILED", "STATE_CONFLICT")
+            and not _same_record(data, record_id, plan["nick"])):
+        name = (data.get("daren") or {}).get("nickName") if isinstance(data.get("daren"), dict) else None
+        rec["problems"].append(RETURN_RECORD_CHANGED.format(nick=_clip(name or plan["nick"], 30)))
+        outcome = rec["outcome"] = "CHANGED_WITH_SIDE_EFFECT"
     data = data if isinstance(data, dict) else {}
     said = [r for r in data.get("existing" if outcome == "NO_CHANGE_NEEDED" else "rows") or [] if isinstance(r, dict)]
-    said = [r for r in said if _same_account(r.get("platformNo"), plan["account"])]
+    said = [r for r in said if _return_row_hers(r, plan)]
     answered = [str(n) for n in data.get("orderNos") or [] if _RETURN_NO.match(str(n))] if outcome != "NO_CHANGE_NEEDED" else []
     waybills = "、".join(action["waybills"])
     if outcome in ("FAILED", "STATE_CONFLICT"):          # (nothing written: the bot's red line says what to do)
@@ -6741,7 +6938,7 @@ def _execute_return(action: dict, cfg: dict, plan: dict, run_one, record: dict) 
         time.sleep(RETURN_READBACK_GAP_SEC)
     back = _return_readback(cfg, action, plan, run_one, record)
     rows = back or said
-    if back and outcome not in _DONE:
+    if back and outcome not in _DONE and outcome != "CHANGED_WITH_SIDE_EFFECT":
         rec["facts"].append(_fact("读回", f"建单的应答不干净（{outcome}），按退回单号读回的列表里有了她的退样单：算建好了"))
         outcome = rec["outcome"] = VERIFIED
     numbers = list(dict.fromkeys(str(r.get("orderNo")) for r in rows if _RETURN_NO.match(str(r.get("orderNo") or ""))))

@@ -2063,6 +2063,10 @@ class PrmService:
         # draft, her waybill registered nowhere)
         if isinstance(features, list) and platforms.RETURN_FEATURE not in features:
             features.append(platforms.RETURN_FEATURE)
+        # ... and a 退样单 of an offline (SELF) creator found by her names (2026-12-08: ``creator_names``; an older bot
+        # would refuse the parameter and keep the draft without it)
+        if isinstance(features, list) and platforms.RETURN_NAMES_FEATURE not in features:
+            features.append(platforms.RETURN_NAMES_FEATURE)
         # ... and the 口令 of named styles (2026-12-03, ``items_from`` "named": ``styles``, the run's ``add``; an older bot
         # would refuse the action and keep the reply with {口令} as a plain draft)
         if isinstance(features, list) and platforms.PLAN_NAMED_FEATURE not in features:
@@ -5738,7 +5742,8 @@ class PrmService:
             if self.tasks.on:                          # (PRM_TASKS: a takeover blocks drafting, never the task: 4.1)
                 self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)
             if self.plan.hears(late, at_link):         # (PRM_PLAN: a person has the deal: the plan is only recorded)
-                self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss)
+                self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,
+                                **({"picture": True} if attachment_kind(msg) == "image" else {}))
             return
         files: tuple = ()
         words: dict = {}
@@ -5781,7 +5786,13 @@ class PrmService:
                 self._recall_keep(msg, party, chat_id, line, at, took, hidden, now)   # (her recall finds it: 2026-12-04)
         if self.plan.hears(late, at_link):             # (PRM_PLAN: her line as the draft got it, after it: no new
             self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,   # placeholder of the trial's)
-                            **({"job": took} if planned else {}))
+                            **({"job": took} if planned else {}),
+                            # (2026-12-08: a picture of hers alone waits for her words, Plan PICTURE_WAIT_SEC; its
+                            # file goes to the worker, which says what it shows; the words she typed herself, the
+                            # only ones her address pieces are read from)
+                            **({"picture": True, "files": files} if kind == "image" else {}),
+                            **({"typed": edge_text.message_text(msg)} if not kind and (
+                                edge_text.msg_type_of(msg) == 1 or edge_text.is_reply(msg)) else {}))
         if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
             self._hold_card(msg, hidden, chat_id)
 
@@ -9776,6 +9787,12 @@ class PrmService:
             if chain_uid and chain_uid != str(action.get("creator_platform_id") or ""):
                 return {"ok": False, "error": wrong_uid_text(str(action.get("creator_platform_id") or ""), chain_uid,
                                                              commission=bool((packet.get("meta") or {}).get(BOSS_ASK)))}
+        if action.get("action") == platforms.RETURN_ACTION and action.get("creator_names"):
+            # 退样单 of an offline creator by her names (fix round 2026-12-08): every name one the bot holds for her (a
+            # name the worker or a model wrote that is not hers never finds a record of somebody else's)
+            mine = set(self.plan._return_names(int(packet["party_id"]))) if packet.get("party_id") else set()
+            if not set(action["creator_names"]) <= mine:
+                return {"ok": False, "error": RETURN_NAMES_NOT_HERS}
         opened, unsure = self._opened_before(packet)
         if opened:
             if action.get("action") == SAMPLE_TOOL:
@@ -13555,6 +13572,10 @@ def link_again(packet: dict, prefix: str) -> bool:
     data = packet.get("platform") or {}
     return (bool(prefix) and packet.get("status") == DROPPED and platforms.prefix_stopped(data.get("preview"))
             and str((data.get("action") or {}).get("title_prefix") or "") != prefix)
+
+
+RETURN_NAMES_NOT_HERS = ("退样单里找线下达人用的名字不是机器人记着的她的名字：不执行；请在聚水潭「退样管理」核对、"
+                         "手动建")
 
 
 def wrong_uid_text(uid: str, known: str, commission: bool = False) -> str:

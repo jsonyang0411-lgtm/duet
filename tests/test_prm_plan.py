@@ -317,6 +317,10 @@ def test_one_request_a_burst_with_her_lines_masked_and_always_her_party_id(clock
         assert request["tools"] == [t for t in pl.PLAN_TOOLS if t != pl.GENERIC_TOOL] and request["brand"] == ""
         assert [x["who"] for x in request["lines"]] == ["她", "她"]
         assert request["lines"][0]["at"] == at
+        # (2026-12-08: the street her line writes out goes to the worker apart from her words, under ADDR_KEY, numbers
+        # masked, to be compared with our own return address and dropped before the model is asked; never the row's)
+        assert pl.ADDR_KEY not in request["lines"][0]
+        assert request["lines"][1].pop(pl.ADDR_KEY) == ["广东省 佛山市 南海区 某某路100号1栋101"]
         said = json.dumps(request, ensure_ascii=False)
         for gone in ("小美", "test_daren_01", "abc_xyz123", "13812345678", "某某路", "王小美"):
             assert gone not in said, gone

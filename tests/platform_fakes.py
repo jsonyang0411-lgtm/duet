@@ -679,6 +679,44 @@ def ret_list(*rows) -> dict:
     return {"command": "returns", "total": len(rows), "rows": list(rows)}
 
 
+# ... an offline (SELF, 自建 / 线下) creator (2026-12-08: `return-create --platform SELF --daren <昵称 exactly>`, no --no:
+# the CLI finds her by her exact nickname; its preview reads what she was sent and has not sent back, 「寄了 N / 未退 M」).
+# The shapes as the brief of that day says them (the CLI's own source was not read here): her entry without a number.
+RET_SELF_NICK = "测试线下达人"                    # an offline record's nickname (made up)
+RET_SELF_DAREN = "D7101"
+RET_SELF_OLD = "[USAGE] --platform 只能是 DY、XHS、KS、WXSPH：什么都没发\n"   # an older CLI's usage error (exit 2)
+
+
+def ret_self_row(order="YP9900000201", status="SIGNED", *, nick=RET_SELF_NICK, daren=RET_SELF_DAREN, no=None,
+                 waybill=RET_OUT) -> dict:
+    """One row of ``jst samples --mine`` of an offline record as the CLI gives it (fix round 2026-12-08: no platform
+    number, ``platformNo`` null, ``shop`` null, unless ``no``)."""
+    row = ret_sample_row(order, status, no=no, nick=nick, platform="SELF", daren=daren, waybill=waybill)
+    row["shop"] = None
+    return row
+
+
+def ret_self_daren(nick=RET_SELF_NICK, daren=RET_SELF_DAREN, no=None) -> dict:
+    """The offline record as return-create shows it (its preview and its --execute echo the same)."""
+    return {"darenId": daren, "nickName": nick, "platformNo": no, "belongUid": JST_UID, "belongUser": "测试运营"}
+
+
+def ret_self_preview(*lids, comments="", left=13, sent=13, nick=RET_SELF_NICK, no=None, daren=RET_SELF_DAREN) -> dict:
+    """return-create's preview of an offline record (``--platform SELF``)."""
+    out = ret_preview(*lids, comments=comments, left=left, sent=sent, platform="SELF")
+    out["daren"] = ret_self_daren(nick, daren, no)
+    return out
+
+
+def ret_self_done(outcome="VERIFIED_SUCCESS", *, nick=RET_SELF_NICK, daren=RET_SELF_DAREN, lids=(RET_WAYBILL,)) -> dict:
+    """return-create --execute of an offline record: the SAME ``daren`` it previewed (or another, to prove the check),
+    its 退样单 rows by nickname (``platformNo`` null, ``daren`` a string)."""
+    rows = [ret_row(lids=",".join(lids), nick=nick, no=None)]
+    out = {**ret_done(outcome, lids=lids, rows=rows if outcome == "VERIFIED_SUCCESS" else None), "platform": "SELF"}
+    out["daren"] = ret_self_daren(nick, daren)
+    return out
+
+
 # ── 微信小店 (weixinshop `wx item-catalog --on-sale`, 2026-12-07) ────────────────────────────────────────────────
 # Shapes from weixinshop src/goods/catalog.mjs and src/cli.mjs; every id, AppID, title, code and price is invented.
 

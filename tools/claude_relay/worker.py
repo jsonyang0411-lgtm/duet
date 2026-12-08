@@ -138,6 +138,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -3980,6 +3981,21 @@ def return_ids(meta: dict) -> list:
     return out
 
 
+RETURN_NAMES_KEY = "return_names"        # the bot's plan.py RETURN_NAMES_KEY (a test keeps them in step)
+
+
+def return_names(meta: dict) -> list:
+    """Her names the bot holds (2026-12-08, ``meta.return_names``: the bot sends them with a draft job whose plan has a
+    return_order), for a 退样单 of her offline (SELF) record found by its nickname when her number is not known
+    (``plan_stage.fill_return``): each a short one-line string, each once, five at most; [] for none."""
+    out: list = []
+    for name in (meta or {}).get(RETURN_NAMES_KEY) if isinstance((meta or {}).get(RETURN_NAMES_KEY), list) else []:
+        name = " ".join(name.split()) if isinstance(name, str) else ""
+        if name and len(name) <= 60 and name not in out:
+            out.append(name)
+    return out[:5]
+
+
 def code_ids(meta: dict) -> list:
     """Her 小红书号 from sources the bot trusts, for a 口令 the worker fills (``plan_stage.fill_code``, 2026-12-04): her
     card's 小红书 entries confirmed / checked without a conflict (``meta.card_accounts``), the ones an admin confirmed
@@ -4068,7 +4084,8 @@ def fill_facts(job: dict, told=(), workspace=None, cards_why: str = "") -> dict:
     cards ("" when it can)."""
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
     huopan, huopan_why = huopan_choice(workspace)
-    return {"texts": her_texts(job, told), "ids": return_ids(meta),
+    names = return_names(meta)                           # (2026-12-08: her offline record by name, the bot's names)
+    return {"texts": her_texts(job, told), "ids": return_ids(meta), **({"names": names} if names else {}),
             "recalls": plan_stage.recalls_of(meta) if plan_stage is not None else [],
             "xhs_ids": code_ids(meta), "huopan": huopan, "huopan_why": huopan_why, "cards_why": cards_why}
 
@@ -4735,6 +4752,13 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
             log.info("#%s the draft's 手卡 request names no product: left out", job["id"])
             request = None
         told = run.get("told") or []                     # (her follow-ups handed to the model while it wrote)
+        model_action = draft.get("platform_action")
+        if isinstance(model_action, dict) and model_action.pop("creator_names", None) is not None:
+            # (fix round 2026-12-08: her names for an offline record are the bot's only, filled below from
+            # ``meta.return_names``; a model's own never goes)
+            log.info("#%s the draft's own creator_names dropped", job["id"])
+        if ours_vote(draft, job, told, settings):        # (2026-12-08: our own return address opens no sample task)
+            log.info("#%s the draft's sample-order vote dropped: our return address is in her lines", job["id"])
         recalled = recall_guard(draft, job, told)        # (her recall: no waybill of a line taken back, 2026-12-04)
         if recalled:
             draft["needs_attention"] = True
@@ -5172,7 +5196,9 @@ def older_bot(client: RelayClient, raw_action, coupons: bool = False) -> str:
         need, older, unasked = platforms.PLAN_FEATURE, OLDER_BOT_PLAN_NOTE, UNASKED_PLAN_NOTE
     elif raw_action.get("action") == platforms.RETURN_ACTION:
         waybills = return_waybills(raw_action)
-        need = platforms.RETURN_FEATURE
+        # (2026-12-08: a 退样单 of an offline creator found by her names needs a bot that takes ``creator_names``)
+        need = (getattr(platforms, "RETURN_NAMES_FEATURE", platforms.RETURN_FEATURE) if raw_action.get("creator_names")
+                else platforms.RETURN_FEATURE)
         older, unasked = OLDER_BOT_RETURN_NOTE.format(waybills=waybills), UNASKED_RETURN_NOTE.format(waybills=waybills)
     else:
         return ""
@@ -5893,7 +5919,9 @@ def do_task_spot_job(settings: dict, job: dict, client: RelayClient, meta: dict)
         client.heartbeat(int(job["id"]), {"steps": 0, "doing": "认事", "plan": ""})
     except Exception:
         pass
-    result = task_stage.spot(asker, meta.get("lines"), brand=str(meta.get("brand") or ""))
+    ours = return_address(settings)                     # (2026-12-08: our own return address opens no sample order)
+    result = task_stage.spot(asker, meta.get("lines"), brand=str(meta.get("brand") or ""),
+                             **({"ours": ours} if ours is not None else {}))
     log.info("#%s task spot: %s", job["id"], ", ".join(t["kind"] for t in result["tasks"]) or
              ("nothing" if result["ok"] else f"not judged ({result['why']})"))
     return {"ok": True, "text": json.dumps({"version": 1, "op": TASK_SPOT_OP, **result}, ensure_ascii=False),
@@ -5931,6 +5959,7 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
     cfg = platforms.config(settings)
     catalog = platforms.load_catalog(workspace)
     opts = draft_context.options(settings) if draft_context is not None else {}
+    ours = return_address(settings)
     cat = task_stage.Catalog(catalog, task_stage.read_skus(opts.get("hat_index")), task_stage.kb_texts(workspace),
                              titles=task_stage.read_titles(opts.get("hat_index")))     # (a title read off it, 12-07)
     files = [f for f in job.get("files") or [] if isinstance(f, dict)]
@@ -6016,6 +6045,8 @@ def do_task_prepare_job(settings: dict, job: dict, client: RelayClient, meta: di
                              photos=photos, sure=sure, sure_codes=sure_codes, pick=pick, picture_url=picture_url,
                              cat=cat, couriers=cfg.get("jst_logistics") or [], brand=str(meta.get("brand") or ""),
                              time_left=time_left,
+                             # (2026-12-08: our own return address is never her receiver)
+                             **({"ours": ours} if ours is not None else {}),
                              # (独享款, this Mac's platforms.reserved: a hat kept for another creator is left out, said)
                              **({"reserved": lambda code, style, item_id, ids: platforms.reserved_hat(
                                  cfg, code=code, style=style, item_id=item_id, ids=ids)} if cfg.get("reserved") else {}))
@@ -6179,6 +6210,147 @@ def plan_settings(settings: dict) -> tuple:
             "source": source}, ""
 
 
+def caption_asker(settings: dict) -> dict | None:
+    """The model that already looks at pictures on this computer, for what a picture of hers shows (2026-12-08): 「做事」's
+    (``tasks_settings``: the provider's small model, ``picture_colours``) or 模型比图's (``model_picker``), never one
+    switched off here; None without either, or without Pillow (the picture is made small first)."""
+    if plan_stage is None or draft_context is None or draft_context.pick_problem():
+        return None
+    asker, _ = tasks_settings(settings)
+    if asker is None:
+        asker = model_picker(settings)
+    return {k: asker[k] for k in ("host", "model", "key")} if asker else None
+
+
+def plan_captions(settings: dict, job: dict, client: RelayClient, request):
+    """The plan's request with what each of her pictures shows (``plan_stage.with_captions``), said by the model that
+    looks at pictures here (``caption_asker``): the pictures the request's lines name (``plan_stage.caption_pictures``:
+    the job's files by number) fetched into a folder of their own (removed after), each asked once, all at the same
+    time, within ``plan_stage.CAPTION_BUDGET_SEC`` (one late, unreadable or not fetched: left out); the request as it is
+    when none is named, there is no such model, or anything fails.  The log has counts, never a phrase of hers."""
+    if plan_stage is None or not hasattr(plan_stage, "caption_pictures"):
+        return request
+    wanted = plan_stage.caption_pictures(request)
+    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
+    if not wanted or not files:
+        return request
+    asker = caption_asker(settings)
+    if asker is None:
+        log.info("#%s plan: %d picture(s) not told (no model that looks at pictures here)", job["id"], len(wanted))
+        return request
+    folder = Path(tempfile.mkdtemp(prefix=PLAN_PICTURES_PREFIX, dir=PLAN_PICTURES_DIR))
+    captions: dict = {}
+    deadline = time.monotonic() + plan_stage.CAPTION_BUDGET_SEC
+
+    def one(n: int, f: dict) -> None:
+        dest = folder / f"{n}{Path(str(f.get('name') or '')).suffix.lower()[:8] or '.jpg'}"
+        try:
+            client.download(job["id"], int(f["id"]), dest)
+            try:
+                url = draft_context._jpeg_url(dest)
+            finally:                                     # (fix round 2026-12-08: gone the moment it is read)
+                dest.unlink(missing_ok=True)
+            left = deadline - time.monotonic()
+            if left <= 1:
+                return
+            kind, _ = task_stage.judged(asker, plan_stage.caption_content(url), plan_stage.read_caption,
+                                        plan_stage.CAPTION_TOKENS, left)
+            if kind is not None and time.monotonic() <= deadline:
+                captions[n] = kind
+        except Exception as e:                           # (a picture not fetched or not opened: left out)
+            dest.unlink(missing_ok=True)
+            log.info("#%s plan: picture %d not told (%s)", job["id"], n, type(e).__name__)
+
+    try:
+        threads = [threading.Thread(target=one, args=(n, files[n - 1]), daemon=True)
+                   for n in sorted(wanted) if n <= len(files)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+        told = dict(captions)                            # (one that answers after the budget is not waited for)
+        log.info("#%s plan: %d of %d picture(s) told what they show", job["id"], len(told), len(threads))
+        return plan_stage.with_captions(request, told)
+    except Exception as e:
+        log.warning("#%s plan: the pictures were not told (%s)", job["id"], type(e).__name__)
+        return request
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+PLAN_PICTURES_PREFIX = "plan-pictures-"
+PLAN_PICTURES_DIR: str | None = None        # (the system's temporary folder; tests put theirs here)
+PLAN_PICTURES_STALE_SEC = 3600
+
+
+def sweep_plan_pictures(now: float | None = None) -> int:
+    """At the worker's start (fix round 2026-12-08): the folders ``plan_captions`` left behind (a worker killed while
+    it read a picture) older than PLAN_PICTURES_STALE_SEC go.  How many went; never raises."""
+    root = Path(PLAN_PICTURES_DIR or tempfile.gettempdir())
+    now = time.time() if now is None else now
+    gone = 0
+    try:
+        for folder in root.glob(PLAN_PICTURES_PREFIX + "*"):
+            try:
+                if folder.is_dir() and now - folder.stat().st_mtime > PLAN_PICTURES_STALE_SEC:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    gone += 1
+            except OSError:
+                continue
+    except OSError as e:
+        log.warning("the plan pictures' folders were not swept: %s", type(e).__name__)
+    if gone:
+        log.info("swept %d plan pictures folder(s) left behind", gone)
+    return gone
+
+
+def ours_vote(draft: dict, job: dict, told, settings: dict) -> bool:
+    """The draft's 「做事」 vote for a sample order (``task``, the bot's PRM_TASKS second vote) taken out when her lines
+    carry our own return address (2026-12-08, ``return_address``: she sends samples back, our address is nobody's
+    receiver); True when it was.  No such vote, no address known, none in her lines: nothing changes."""
+    vote = draft.get("task")
+    if not (isinstance(vote, dict) and vote.get("kind") == "sample_order") or task_stage is None:
+        return False
+    ours = return_address(settings)
+    if ours is None or not any(task_stage.carries_ours(t, ours) for t in her_texts(job, told)):
+        return False
+    draft.pop("task", None)
+    return True
+
+
+def return_address(settings: dict) -> dict | None:
+    """Our own return address (2026-12-08: the kb's §6 「样品要退回吗」, ``task_stage.our_return_address``) as the brain,
+    「认事」 and 「做事」 compare her lines with it: ``{"name", "phone", "address", "street"}``, or None (no workspace, no
+    such section, no address in it, no task_stage module).  Read at each job (an edit of the kb counts from the next);
+    never logged."""
+    return return_address_reading(settings)[0]
+
+
+def return_address_reading(settings: dict) -> tuple:
+    """``(our return address or None, why "")`` (``task_stage.return_address_reading``: the kb's entry of two different
+    addresses says so); never logged."""
+    if task_stage is None or not hasattr(task_stage, "return_address_reading"):
+        return None, ""
+    configured = str(settings.get("prm_workspace") or "").strip()
+    if not configured:
+        return None, ""
+    try:
+        return task_stage.return_address_reading(task_stage.kb_texts(Path(os.path.expanduser(configured))))
+    except Exception as e:                               # (an unreadable kb: as if it said nothing)
+        log.warning("our return address could not be read from the kb: %s", type(e).__name__)
+        return None, ""
+
+
+def return_address_line(settings: dict) -> str:
+    """``--check``'s line on our own return address (never the address: only whether the kb's entry gives one, or why
+    not when it writes two different ones)."""
+    found, why = return_address_reading(settings)
+    head = "return address (kb 「样品要退回吗」): "
+    if found:
+        return head + "found: lines of hers that carry it are marked a return, never a receiver"
+    return head + (f"NOT USED: {why}" if why else "not found: nothing is marked")
+
+
 def plan_check_line(settings: dict) -> str:
     """``--check``'s line on 「大脑」's jobs (never the key)."""
     head = "plan (PRM_PLAN 大脑, op plan): "
@@ -6214,14 +6386,21 @@ def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> d
     except Exception:
         pass
     request = meta.get("plan")
-    answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask)
+    if hasattr(plan_stage, "strip_marks"):              # (her words never carry the bot's marks: fix round 12-08)
+        request = plan_stage.strip_marks(request)
+    request = plan_captions(settings, job, client, request)   # (2026-12-08: what her pictures show, when in time)
+    ours = return_address(settings)                     # (2026-12-08: our own return address, the kb's; None: unknown)
+    answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask,
+                               **({"ours": ours} if ours is not None else {}))
     lines = request.get("lines") if isinstance(request, dict) else None
     if "plan" in answer:
         plan = answer["plan"]
-        log.info("#%s plan (party %s, %d line(s)): %s, sure %s%s", job["id"], meta.get("party_id"),
+        log.info("#%s plan (party %s, %d line(s)): %s, sure %s%s%s", job["id"], meta.get("party_id"),
                  len(lines) if isinstance(lines, list) else 0,
                  ", ".join(a["tool"] for a in plan["actions"]) or "no action", plan["sure"],
-                 ", asks the admin" if plan["ask_admin"] else "")
+                 ", asks the admin" if plan["ask_admin"] else "",
+                 ", our return address in her lines" if plan.get("read") == getattr(plan_stage, "OURS_READ", None)
+                 else "")
     else:
         log.warning("#%s plan (party %s): no plan, %s: %s", job["id"], meta.get("party_id"), answer["code"],
                     answer["problem"])
@@ -7468,6 +7647,7 @@ def flush_outbox(client: RelayClient, stopper: Stopper) -> None:
 def serve(settings: dict, client: RelayClient, stopper: Stopper, once: bool = False,
           settings_file: SettingsFile | None = None, kinds: tuple = ALL_KINDS) -> None:
     flush_outbox(client, stopper)
+    sweep_plan_pictures()                                # (2026-12-08: a plan's pictures a killed worker left)
     backoff = 5
     old_bot = False
     while not stopper.event.is_set() and not stopper.restart.is_set():
@@ -7774,6 +7954,7 @@ def main(argv: list[str] | None = None) -> int:
         print(account_find_check_line(settings))
         print(tasks_check_line(settings))
         print(plan_check_line(settings))
+        print(return_address_line(settings))
         try:
             healthy = client.health()
             offered = client.bot_kinds()
