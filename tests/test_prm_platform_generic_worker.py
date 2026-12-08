@@ -211,6 +211,11 @@ def old_tree(tmp_path):
     out = tmp_path / "old"
     with tarfile.open(fileobj=io.BytesIO(run.stdout)) as tar:
         tar.extractall(out, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    # duet 这边加了达人资料那句说明（ensure_creator_profile），旧版补上同一句再比
+    old_worker = out / "tools/claude_relay/worker.py"
+    old_worker.write_text(old_worker.read_text(encoding="utf-8").replace(
+        '就是任务里说的案卷；别的达人的案卷不能碰），',
+        '就是任务里说的案卷；旁边同一个编号的「-达人资料.md」是系统写的档位、主播类型，只读；别的达人的不能碰），'), encoding="utf-8")
     return out
 
 
