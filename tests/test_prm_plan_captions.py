@@ -121,6 +121,11 @@ def ds(worker, monkeypatch):  # noqa: F811
     fake.stop()
 
 
+def lines_of(prompt: str) -> str:
+    """The prompt's new lines (【新来的话】: what the captions go beside)."""
+    return prompt.split("【新来的话】", 1)[1].split("\n\n", 1)[0]
+
+
 def settings(tmp_path, tasks=True):
     from test_prm_plan_worker import mac
     ws = tmp_path / "biz"
@@ -164,11 +169,11 @@ def test_a_late_or_unreadable_phrase_is_left_out_and_the_plan_goes_on(worker, ds
     out, answer = run(worker, settings(tmp_path), request(), client)
     assert out["ok"] and answer["plan"]["read"] == PLAN["read"] and time.monotonic() - started < 6
     [plan] = ds.of("plan")
-    assert "看着是" not in plan["text"]
+    assert "看着是" not in lines_of(plan["text"])                                     # (the rules say the mark itself)
     ds.requests.clear()
     ds.answers["caption"] = [{"kind": "一张很好看的图"}]                                # (not a kind of the list)
     out, _ = run(worker, settings(tmp_path), request(), client)
-    assert out["ok"] and "看着是" not in ds.of("plan")[0]["text"]
+    assert out["ok"] and "看着是" not in lines_of(ds.of("plan")[0]["text"])
 
 
 def test_no_model_that_looks_at_pictures_the_prompt_is_as_before(worker, ds, tmp_path):  # noqa: F811
