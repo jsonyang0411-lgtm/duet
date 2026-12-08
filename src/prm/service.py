@@ -5752,8 +5752,9 @@ class PrmService:
         if self.plan.hears(late, at_link):             # (PRM_PLAN: her line as the draft got it, after it: no new
             self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,   # placeholder of the trial's)
                             **({"job": took} if planned else {}),
-                            # (2026-12-08: a picture of hers alone waits for her words, Plan PICTURE_WAIT_SEC)
-                            **({"picture": True} if kind == "image" else {}))
+                            # (2026-12-08: a picture of hers alone waits for her words, Plan PICTURE_WAIT_SEC; its
+                            # file goes to the worker, which says what it shows)
+                            **({"picture": True, "files": files} if kind == "image" else {}))
         if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
             self._hold_card(msg, hidden, chat_id)
 

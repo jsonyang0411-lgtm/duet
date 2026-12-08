@@ -138,6 +138,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -6184,6 +6185,70 @@ def plan_settings(settings: dict) -> tuple:
             "source": source}, ""
 
 
+def caption_asker(settings: dict) -> dict | None:
+    """The model that already looks at pictures on this computer, for what a picture of hers shows (2026-12-08): 「做事」's
+    (``tasks_settings``: the provider's small model, ``picture_colours``) or 模型比图's (``model_picker``), never one
+    switched off here; None without either, or without Pillow (the picture is made small first)."""
+    if plan_stage is None or draft_context is None or draft_context.pick_problem():
+        return None
+    asker, _ = tasks_settings(settings)
+    if asker is None:
+        asker = model_picker(settings)
+    return {k: asker[k] for k in ("host", "model", "key")} if asker else None
+
+
+def plan_captions(settings: dict, job: dict, client: RelayClient, request):
+    """The plan's request with what each of her pictures shows (``plan_stage.with_captions``), said by the model that
+    looks at pictures here (``caption_asker``): the pictures the request's lines name (``plan_stage.caption_pictures``:
+    the job's files by number) fetched into a folder of their own (removed after), each asked once, all at the same
+    time, within ``plan_stage.CAPTION_BUDGET_SEC`` (one late, unreadable or not fetched: left out); the request as it is
+    when none is named, there is no such model, or anything fails.  The log has counts, never a phrase of hers."""
+    if plan_stage is None or not hasattr(plan_stage, "caption_pictures"):
+        return request
+    wanted = plan_stage.caption_pictures(request)
+    files = [f for f in job.get("files") or [] if isinstance(f, dict)]
+    if not wanted or not files:
+        return request
+    asker = caption_asker(settings)
+    if asker is None:
+        log.info("#%s plan: %d picture(s) not told (no model that looks at pictures here)", job["id"], len(wanted))
+        return request
+    folder = Path(tempfile.mkdtemp(prefix="plan-pictures-"))
+    captions: dict = {}
+    deadline = time.monotonic() + plan_stage.CAPTION_BUDGET_SEC
+
+    def one(n: int, f: dict) -> None:
+        try:
+            dest = folder / f"{n}{Path(str(f.get('name') or '')).suffix.lower()[:8] or '.jpg'}"
+            client.download(job["id"], int(f["id"]), dest)
+            url = draft_context._jpeg_url(dest)
+            left = deadline - time.monotonic()
+            if left <= 1:
+                return
+            kind, _ = task_stage.judged(asker, plan_stage.caption_content(url), plan_stage.read_caption,
+                                        plan_stage.CAPTION_TOKENS, left)
+            if kind is not None and time.monotonic() <= deadline:
+                captions[n] = kind
+        except Exception as e:                           # (a picture not fetched or not opened: left out)
+            log.info("#%s plan: picture %d not told (%s)", job["id"], n, type(e).__name__)
+
+    try:
+        threads = [threading.Thread(target=one, args=(n, files[n - 1]), daemon=True)
+                   for n in sorted(wanted) if n <= len(files)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+        told = dict(captions)                            # (one that answers after the budget is not waited for)
+        log.info("#%s plan: %d of %d picture(s) told what they show", job["id"], len(told), len(threads))
+        return plan_stage.with_captions(request, told)
+    except Exception as e:
+        log.warning("#%s plan: the pictures were not told (%s)", job["id"], type(e).__name__)
+        return request
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def return_address(settings: dict) -> dict | None:
     """Our own return address (2026-12-08: the kb's §6 「样品要退回吗」, ``task_stage.our_return_address``) as the brain,
     「认事」 and 「做事」 compare her lines with it: ``{"name", "phone", "address", "street"}``, or None (no workspace, no
@@ -6243,6 +6308,7 @@ def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> d
     except Exception:
         pass
     request = meta.get("plan")
+    request = plan_captions(settings, job, client, request)   # (2026-12-08: what her pictures show, when in time)
     ours = return_address(settings)                     # (2026-12-08: our own return address, the kb's; None: unknown)
     answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask,
                                **({"ours": ours} if ours is not None else {}))

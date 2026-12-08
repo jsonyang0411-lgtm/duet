@@ -194,6 +194,15 @@ ADDR_MAX, ADDR_CHARS, ADDR_KEPT = 4, 120, 300
 # job is held as long, ``_hold``); PICTURE_KEY marks such a line in the state
 PICTURE_WAIT_SEC = 75
 PICTURE_KEY = "pic"
+# The brain is told what a picture shows (2026-12-08: its model reads no picture, it got 「[图片]」): a picture line keeps
+# the relay's copy of it (FILE_KEY, ``heard``'s ``files``), the request's job carries the newest PICTURES_MAX of the burst
+# (relay files) and each such line of the request says which (PICTURE_NO: its file's number in the job, 1 up); the worker
+# asks the model that looks at pictures on that PC for one fixed phrase each, within the plan's time (a phrase late: the
+# plan goes without it), and puts it beside 「[图片]」 (tools/claude_relay/plan_stage.py ``with_captions``)
+FILE_KEY = "file"
+PICTURE_NO = "picture"
+PICTURES_MAX = 3
+PICTURE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
 PLAN_WAIT_SEC = 40                    # her draft waits for her burst's plan at most this long after it was asked
 DRAFT_V = 2                           # the draft job's ``meta.plan`` (``draft_meta``)
 HOLD_SLACK_SEC = 2 * ROUND_SEC + 5    # the relay's own last resort for a held job, past the plan's deadline
@@ -617,12 +626,14 @@ class Plan:
     # ── her lines (PrmService._take) ──────────────────────────────────────
 
     def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False,
-              boss: bool = False, job: Optional[tuple] = None, picture: bool = False) -> None:
+              boss: bool = False, job: Optional[tuple] = None, picture: bool = False, files: tuple = ()) -> None:
         """A line of hers (her side's: ``side``; a boss's ask: ``boss``) the bot read on time in a chat of hers, after
         the draft path had it (drafted, or recorded for a person): kept masked for the next request of hers.  ``job``
         (``on``: ``PrmService._submit``'s ``(how, job id)``): the draft job the line went into, held while her burst's
         plan is asked (``_hold``).  ``picture`` (2026-12-08): the line is a picture of hers, no word of hers in it
-        (PICTURE_KEY: a burst of only these waits PICTURE_WAIT_SEC for her words, ``_settled``).  Never raises."""
+        (PICTURE_KEY: a burst of only these waits PICTURE_WAIT_SEC for her words, ``_settled``); ``files``: the relay's
+        copy of it (``(name, path, size)``: FILE_KEY, the request's job carries it for the worker to say what it shows,
+        ``_pictures``).  Never raises."""
         if not self.on:
             return
         try:
@@ -645,13 +656,41 @@ class Plan:
                     self._keep_addr(party, str(chat_id or party["wxid"]), float(at or now), text, raw)
                 entry["lines"] = [*(entry.get("lines") or []),
                                   {"at": float(at or now), "heard": now, "who": who, "text": text,
-                                   "chat": str(chat_id or party["wxid"]), **({PICTURE_KEY: True} if picture else {})}
+                                   "chat": str(chat_id or party["wxid"]), **({PICTURE_KEY: True} if picture else {}),
+                                   **({FILE_KEY: list(self._picture_file(files))} if picture and
+                                      self._picture_file(files) else {})}
                                   ][-KEPT_MAX:]
                 if self.mode == ON and job:
                     self._hold(entry, job, str(chat_id or party["wxid"]), now, picture)
                 self._save()
         except Exception:
             logger.exception("PRM: 大脑试运行: a line of party %s could not be kept", (party or {}).get("id"))
+
+    @staticmethod
+    def _picture_file(files) -> Optional[tuple]:
+        """The first picture of a message's files (``(name, path, size)``: a picture's suffix), or None."""
+        for f in files or ():
+            if (isinstance(f, (list, tuple)) and len(f) == 3 and isinstance(f[0], str) and isinstance(f[1], str)
+                    and f[0].lower().endswith(PICTURE_SUFFIXES)):
+                return (f[0], f[1], int(f[2] or 0))
+        return None
+
+    @staticmethod
+    def _pictures(lines: list, told: list) -> tuple:
+        """The pictures a request's job carries (2026-12-08: the worker says what each one shows, a fixed phrase beside
+        「[图片]」): the newest PICTURES_MAX picture lines of the burst that have the relay's copy (FILE_KEY): ``(files,
+        told)``, ``told`` with PICTURE_NO (its file's number, 1 up, in the job's order) on each of those lines.  None of
+        them: ``((), told)`` as it was."""
+        found = [i for i, x in enumerate(lines) if isinstance(x.get(FILE_KEY), list) and len(x[FILE_KEY]) == 3]
+        found = found[-PICTURES_MAX:]
+        if not found:
+            return (), told
+        files, out = [], list(told)
+        for i in found:
+            name, path, size = lines[i][FILE_KEY]
+            files.append((str(name), str(path), int(size or 0)))
+            out[i] = {**out[i], PICTURE_NO: len(files)}
+        return tuple(files), out
 
     def _keep_addr(self, party: dict, chat: str, at: float, text: str, raw: str) -> None:
         """(under ``_lock``) The street addresses ``raw`` (her line before masking) writes out (``retention
@@ -962,6 +1001,7 @@ class Plan:
                                  now=now)
         with self._lock:                               # (the address pieces go to the worker only, never to the row)
             asked = self._with_addr(party_id, lines, told)
+        files, asked = self._pictures(lines, asked)    # (2026-12-08: what each picture shows, said by the worker)
         request = self._request(plan_id, party, deal, chat, asked, now)
         with self._lock:                               # (before the job: its answer may come at once)
             if self.mode == ON:                        # (no comparison: what ``_settle`` needs instead)
@@ -975,7 +1015,7 @@ class Plan:
             self._save()
         _, job_id = self._service._relay.submit(CHAT, CHAT, JOB_TEXT, kind="prm",
                                                 meta={"op": PLAN_OP, "party_id": int(party_id), "plan": request},
-                                                fresh=True, input_closed=True)
+                                                fresh=True, input_closed=True, **({"files": files} if files else {}))
         store.update_plan(plan_id, job_id=str(job_id))
         if self.mode == ON:
             with self._lock:

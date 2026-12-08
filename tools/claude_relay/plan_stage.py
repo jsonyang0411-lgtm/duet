@@ -599,6 +599,69 @@ def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, tim
     return answer
 
 
+# ── what a picture shows (2026-12-08, no switch: a wrong reading fixed) ─────────────────────────────────────────
+#
+# The brain's model reads no picture: it got 「[图片]」 (the real case: a photo of a table of our hats, the samples
+# going back, read as a choice of styles).  The bot sends the burst's newest pictures with the plan's job (the request's
+# lines say which: PICTURE_NO, their file's number in the job), the worker asks the model that already looks at pictures
+# on that PC (the 「做事」 / 模型比图 small model: question first, the picture after it) which of CAPTION_KINDS each one
+# is, at the same time, within CAPTION_BUDGET_SEC of the plan's own time; a phrase in time goes beside 「[图片]」
+# (``with_captions``: CAPTION_NOTE), one late or unreadable is left out (the plan goes without it).  The words read off a
+# picture (the bot's PRM_PICTURE_TEXT 「（图里的字：…）」) stay as they are.
+
+PICTURE_NO = "picture"                  # a request line's picture: its file's number in the job (the bot's plan.py)
+PICTURES_MAX = 3
+CAPTION_KINDS = ("一顶帽子的照片", "好几顶帽子摆在一起的实拍", "商品页截图", "我们货盘的截图", "快递单或面单", "账号页",
+                 "聊天截图", "别的")
+CAPTION_PROMPT = ("下面这张图是达人那边在微信里发给我们帽子店的。它是哪一种？只能从这几个里选一个，原样写出："
+                  + "、".join(CAPTION_KINDS) + "。只输出一行 JSON：{\"kind\": \"…\"}")
+CAPTION_NOTE = "（看着是：{kind}）"
+CAPTION_BUDGET_SEC = 12.0               # all the pictures of one plan, asked at the same time
+CAPTION_TOKENS = 60
+PICTURE_MARK = "[图片]"
+
+
+def caption_content(url: str) -> list:
+    """One caption request's content: the question first, the picture after it (a picture first made that model only
+    describe it)."""
+    return [{"type": "text", "text": CAPTION_PROMPT}, {"type": "image_url", "image_url": {"url": url}}]
+
+
+def read_caption(obj) -> Optional[str]:
+    """The kind an answer names (one of CAPTION_KINDS, as it is), or None."""
+    kind = obj.get("kind") if isinstance(obj, dict) else None
+    kind = kind.strip() if isinstance(kind, str) else ""
+    return kind if kind in CAPTION_KINDS else None
+
+
+def caption_pictures(request) -> dict:
+    """The pictures a request's lines name: {its file's number (1 up, PICTURES_MAX at most): True}."""
+    out = {}
+    lines = request.get("lines") if isinstance(request, dict) else None
+    for line in lines if isinstance(lines, list) else []:
+        n = line.get(PICTURE_NO) if isinstance(line, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= PICTURES_MAX:
+            out[n] = True
+    return out
+
+
+def with_captions(request, captions: dict):
+    """The request with each picture line's phrase (``captions``: {its file's number: a kind of CAPTION_KINDS}) beside
+    its first 「[图片]」 (CAPTION_NOTE); a line without one, or a phrase that is not a kind: as it was.  Nothing to put:
+    the very request."""
+    if not captions or not isinstance(request, dict) or not isinstance(request.get("lines"), list):
+        return request
+    lines = []
+    for line in request["lines"]:
+        n = line.get(PICTURE_NO) if isinstance(line, dict) else None
+        kind = captions.get(n) if isinstance(n, int) and not isinstance(n, bool) else None
+        text = line.get("text") if isinstance(line, dict) else None
+        if kind in CAPTION_KINDS and isinstance(text, str) and PICTURE_MARK in text:
+            line = {**line, "text": text.replace(PICTURE_MARK, PICTURE_MARK + CAPTION_NOTE.format(kind=kind), 1)}
+        lines.append(line)
+    return {**request, "lines": lines}
+
+
 # ── 我们自己的退样地址 (2026-12-08, no switch: a wrong reading fixed) ─────────────────────────────────────────────
 #
 # The real case: her side's photo of the hats, then OUR OWN return address, then an SF waybill: she was sending the
