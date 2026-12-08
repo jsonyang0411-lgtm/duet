@@ -679,6 +679,28 @@ def ret_list(*rows) -> dict:
     return {"command": "returns", "total": len(rows), "rows": list(rows)}
 
 
+# ... an offline (SELF, 自建 / 线下) creator (2026-12-08: `return-create --platform SELF --daren <昵称 exactly>`, no --no:
+# the CLI finds her by her exact nickname; its preview reads what she was sent and has not sent back, 「寄了 N / 未退 M」).
+# The shapes as the brief of that day says them (the CLI's own source was not read here): her entry without a number.
+RET_SELF_NICK = "测试线下达人"                    # an offline record's nickname (made up)
+RET_SELF_DAREN = "D7101"
+RET_SELF_OLD = "[USAGE] --platform 只能是 DY、XHS、KS、WXSPH：什么都没发\n"   # an older CLI's usage error (exit 2)
+
+
+def ret_self_row(order="YP9900000201", status="SIGNED", *, nick=RET_SELF_NICK, daren=RET_SELF_DAREN, no="",
+                 waybill=RET_OUT) -> dict:
+    """One row of ``jst samples --mine`` of an offline record (no platform number unless ``no``)."""
+    return ret_sample_row(order, status, no=no, nick=nick, platform="SELF", daren=daren, waybill=waybill)
+
+
+def ret_self_preview(*lids, comments="", left=13, sent=13, nick=RET_SELF_NICK, no=None) -> dict:
+    """return-create's preview of an offline record (``--platform SELF``)."""
+    out = ret_preview(*lids, comments=comments, left=left, sent=sent, platform="SELF")
+    out["daren"] = {"darenId": RET_SELF_DAREN, "nickName": nick, "platformNo": no, "belongUid": JST_UID,
+                    "belongUser": "测试运营"}
+    return out
+
+
 # ── 微信小店 (weixinshop `wx item-catalog --on-sale`, 2026-12-07) ────────────────────────────────────────────────
 # Shapes from weixinshop src/goods/catalog.mjs and src/cli.mjs; every id, AppID, title, code and price is invented.
 

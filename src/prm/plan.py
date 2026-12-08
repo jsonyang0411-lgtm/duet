@@ -188,6 +188,10 @@ _WARNED: set = set()
 # to the worker (the request's line's ADDR_KEY, never the ``plans`` row, never prm_meta), which compares them with our own
 # return address in the kb (tools/claude_relay/task_stage.py ``carries_ours``) and drops them before the model is asked
 ADDR_KEY = "addr"
+# ... and her names go with her draft job when its plan has a return_order (the worker fills the 退样单 of her offline
+# record by name when her number is not known: tools/claude_relay/worker.py RETURN_NAMES_KEY, a test keeps them in step)
+RETURN_NAMES_KEY = "return_names"
+RETURN_NAMES_MAX = 5
 ADDR_MAX, ADDR_CHARS, ADDR_KEPT = 4, 120, 300
 # A burst of only pictures (2026-12-08, the real case: the photo came a minute before the words, the plan was asked on the
 # photo alone): its plan waits this long from its newest line for her words (a line of words ends the wait; the draft
@@ -1754,8 +1758,10 @@ class Plan:
             self._save()
         relay = self._service._relay.store
         released = []
+        names = self._return_names(party_id) if any(
+            a.get("tool") == "return_order" for p in plans for a in (p.get("actions") or []) if isinstance(a, dict)) else []
         for job_id in jobs:
-            if relay.release(job_id, (lambda m: self._amended(m, plans)) if plans else None):
+            if relay.release(job_id, (lambda m: self._amended(m, plans, names)) if plans else None):
                 released.append(job_id)
                 logger.info("PRM: 大脑: draft job #%d released (%s)", job_id,
                             "with its plan" if plans else "no plan of its own: the old flows")
@@ -1768,14 +1774,31 @@ class Plan:
         return jobs
 
     @staticmethod
-    def _amended(meta: dict, plans: list) -> dict:
+    def _amended(meta: dict, plans: list, names=()) -> dict:
         """A held draft job's meta as it is released: ``plan`` (every plan that answered for it, the one it may carry
-        already first); a plan that is not sure: no ``night`` (the Mac writes as by day: its draft waits for a person)."""
+        already first); a plan that is not sure: no ``night`` (the Mac writes as by day: its draft waits for a person).
+        ``names`` (2026-12-08, a plan with a return_order): her names, RETURN_NAMES_KEY, for the 退样单 of an offline
+        record the worker fills by name when her number is not known."""
         prior = bound_plan(meta)
         merged = combined(([prior] if prior else []) + list(plans))
         out = {k: v for k, v in meta.items() if not (k == "night" and merged["sure"] == "low")}
         out["plan"] = merged
+        if names and any(a.get("tool") == "return_order" for a in merged.get("actions") or [] if isinstance(a, dict)):
+            out[RETURN_NAMES_KEY] = list(names)
         return out
+
+    def _return_names(self, party_id: int) -> list:
+        """Her names as the bot holds them (2026-12-08, the 退样单 of an offline record): the names that tie an account to
+        her (达人资料卡's ``her_name_list``: her 称呼 unless a placeholder or an agency's word, the creator's name a group's
+        title names, a sure boss profile link's name, the nickname of an account a person confirmed), RETURN_NAMES_MAX at
+        most; [] when they cannot be read."""
+        try:
+            card = getattr(self._service, "account_card", None)
+            names = card.her_name_list(int(party_id)) if card is not None else []
+            return [str(n) for n in names or [] if isinstance(n, str) and n.strip()][:RETURN_NAMES_MAX]
+        except Exception:
+            logger.warning("PRM: 大脑: the names of party %s could not be read", party_id)
+            return []
 
     def _start_link(self, row: dict, party: dict, deal: dict, action: dict) -> tuple:
         """``exclusive_link``: what the admin's 「建链接 <名字> …」 starts (``LinkCommand.ask``, actor ACTOR): her 抖音 link,

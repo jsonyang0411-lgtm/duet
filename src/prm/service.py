@@ -2060,6 +2060,10 @@ class PrmService:
         # draft, her waybill registered nowhere)
         if isinstance(features, list) and platforms.RETURN_FEATURE not in features:
             features.append(platforms.RETURN_FEATURE)
+        # ... and a 退样单 of an offline (SELF) creator found by her names (2026-12-08: ``creator_names``; an older bot
+        # would refuse the parameter and keep the draft without it)
+        if isinstance(features, list) and platforms.RETURN_NAMES_FEATURE not in features:
+            features.append(platforms.RETURN_NAMES_FEATURE)
         # ... and the 口令 of named styles (2026-12-03, ``items_from`` "named": ``styles``, the run's ``add``; an older bot
         # would refuse the action and keep the reply with {口令} as a plain draft)
         if isinstance(features, list) and platforms.PLAN_NAMED_FEATURE not in features:

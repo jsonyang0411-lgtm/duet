@@ -143,7 +143,9 @@ def test_no_catalogue_is_needed_and_her_follower_may_be_another_account(node, cf
     (found(orders=[ORDERS[0], ret_sample_row("YP9900000104", platform="XHS", daren="D7003")]), "blocked",
      "对上了 2 位达人（抖音、小红书）"),
     (found(orders=[ORDERS[0], ret_sample_row("YP9900000104", daren="D7003")]), "blocked", "对上了 2 位达人"),
-    (found(orders=[ret_sample_row(platform="SELF")]), "blocked", "线下（自建）达人"),
+    # (2026-12-08: an offline record of her number goes by its nickname now, tests/test_prm_return_offline.py; one
+    # without a nickname stops)
+    (found(orders=[ret_sample_row(platform="SELF", nick="")]), "blocked", "线下（自建）达人，寄样单上没有她能用的昵称"),
     (found(orders=[ret_sample_row(waybill=RET_WAYBILL)]), "blocked",
      f"运单号 {RET_WAYBILL} 是我们寄给她的寄样单 YP9900000101 的运单号"),
     (found(orders=[ret_sample_row(nick="")]), "blocked", "没有她能用的昵称"),

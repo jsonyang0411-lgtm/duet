@@ -3981,6 +3981,21 @@ def return_ids(meta: dict) -> list:
     return out
 
 
+RETURN_NAMES_KEY = "return_names"        # the bot's plan.py RETURN_NAMES_KEY (a test keeps them in step)
+
+
+def return_names(meta: dict) -> list:
+    """Her names the bot holds (2026-12-08, ``meta.return_names``: the bot sends them with a draft job whose plan has a
+    return_order), for a 退样单 of her offline (SELF) record found by its nickname when her number is not known
+    (``plan_stage.fill_return``): each a short one-line string, each once, five at most; [] for none."""
+    out: list = []
+    for name in (meta or {}).get(RETURN_NAMES_KEY) if isinstance((meta or {}).get(RETURN_NAMES_KEY), list) else []:
+        name = " ".join(name.split()) if isinstance(name, str) else ""
+        if name and len(name) <= 60 and name not in out:
+            out.append(name)
+    return out[:5]
+
+
 def code_ids(meta: dict) -> list:
     """Her 小红书号 from sources the bot trusts, for a 口令 the worker fills (``plan_stage.fill_code``, 2026-12-04): her
     card's 小红书 entries confirmed / checked without a conflict (``meta.card_accounts``), the ones an admin confirmed
@@ -4069,7 +4084,8 @@ def fill_facts(job: dict, told=(), workspace=None, cards_why: str = "") -> dict:
     cards ("" when it can)."""
     meta = job.get("meta") if isinstance(job.get("meta"), dict) else {}
     huopan, huopan_why = huopan_choice(workspace)
-    return {"texts": her_texts(job, told), "ids": return_ids(meta),
+    names = return_names(meta)                           # (2026-12-08: her offline record by name, the bot's names)
+    return {"texts": her_texts(job, told), "ids": return_ids(meta), **({"names": names} if names else {}),
             "recalls": plan_stage.recalls_of(meta) if plan_stage is not None else [],
             "xhs_ids": code_ids(meta), "huopan": huopan, "huopan_why": huopan_why, "cards_why": cards_why}
 
@@ -5173,7 +5189,9 @@ def older_bot(client: RelayClient, raw_action, coupons: bool = False) -> str:
         need, older, unasked = platforms.PLAN_FEATURE, OLDER_BOT_PLAN_NOTE, UNASKED_PLAN_NOTE
     elif raw_action.get("action") == platforms.RETURN_ACTION:
         waybills = return_waybills(raw_action)
-        need = platforms.RETURN_FEATURE
+        # (2026-12-08: a 退样单 of an offline creator found by her names needs a bot that takes ``creator_names``)
+        need = (getattr(platforms, "RETURN_NAMES_FEATURE", platforms.RETURN_FEATURE) if raw_action.get("creator_names")
+                else platforms.RETURN_FEATURE)
         older, unasked = OLDER_BOT_RETURN_NOTE.format(waybills=waybills), UNASKED_RETURN_NOTE.format(waybills=waybills)
     else:
         return ""

@@ -1025,6 +1025,7 @@ FILLED_LEFT_OUT = "；大脑说的 {bills} 不在她没撤回的话里，没放�
 RETURN_NO_WAYBILL = "大脑没写运单号"
 RETURN_NOT_HERS = "大脑说的运单号 {bills} 不在她没撤回的话里；请看她的消息，在聚水潭「退样管理」手动建"
 RETURN_NO_ID = "不知道她的抖音号或小红书号；请在聚水潭「退样管理」按运单号 {bills} 手动建"
+FILLED_BY_NAME = "；她的平台号不知道：预览按她的名字找聚水潭里的线下达人，执行前请核对是不是她"
 RETURN_TWO_IDS = "她有 {n} 个号（{tails}），不知道记在哪个；请在聚水潭「退样管理」按运单号 {bills} 手动建"
 BOSS_ASK_MARK = "〔老板交代〕"           # a boss's ask in her job's text (the bot's service.BOSS_ASK_MARK; a test keeps them)
 _LINE_STAMP = re.compile(r"^\[(\d{2})-(\d{2}) (\d{2}):(\d{2})\]\s?")
@@ -1097,13 +1098,17 @@ def fill_return(planned: dict, facts: dict) -> tuple:
         value = str(value or "").strip()
         if value and value.lower() not in [i.lower() for i in ids]:
             ids.append(value)
-    if not ids:
+    names = [n for n in facts.get("names") or () if isinstance(n, str) and n.strip()]
+    if not ids and not names:
         return None, RETURN_NO_ID.format(bills="、".join(bills))
     if len(ids) > 1:
         return None, RETURN_TWO_IDS.format(n=len(ids), tails="、".join("尾号 " + _tail(i) for i in ids),
                                            bills="、".join(bills))
-    raw = {"action": ACTION_OF["return_order"], "creator_platform_id": ids[0], "waybills": bills}
-    words = FILLED_RETURN.format(bills="、".join(bills))
+    # (2026-12-08: her names go too, for her offline (SELF) record in 聚水潭 when her number finds no order of hers or
+    # is not known: the preview finds that record by its nickname exactly and says so)
+    raw = {"action": ACTION_OF["return_order"], **({"creator_platform_id": ids[0]} if ids else {}), "waybills": bills,
+           **({"creator_names": names[:5]} if names else {})}
+    words = FILLED_RETURN.format(bills="、".join(bills)) + ("" if ids else FILLED_BY_NAME)
     if left_out:
         words += FILLED_LEFT_OUT.format(bills="、".join(left_out))
     return raw, words
