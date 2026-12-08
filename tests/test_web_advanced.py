@@ -863,9 +863,9 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(list(body["errors"]), ["PRM_OPEN_PICTURES"], body)
         self.assertEqual(adv.validate_updates({"PRM_OPEN_PICTURES": "on"}, {}), {})
 
-    def test_picture_fetch_is_shown_right_before_the_recent_chat_off_by_default(self):
-        """PRM_PICTURE_FETCH (取图排队, 2026-12-08): an on/off switch right before PRM_DRAFT_RECENT_CHAT (the pictures'
-        settings follow it), off by default, Windows only, used with the copilot on; the help says what is queued, how
+    def test_picture_fetch_is_shown_right_before_the_catch_up_hours_off_by_default(self):
+        """PRM_PICTURE_FETCH (取图排队, 2026-12-08): an on/off switch right before PRM_CATCHUP_HOURS
+        (the places among the pictures' settings are pinned by their neighbours' tests), off by default, Windows only, used with the copilot on; the help says what is queued, how
         it is fetched and how often, that the window needs PRM_OPEN_PICTURES, that the admin is told nothing new; a bad
         value is refused on its own field."""
         from src.web import advanced_config as adv
@@ -873,7 +873,7 @@ class AdvancedPostTests(_TempEnv):
         groups = _request("/api/advanced")[1]["groups"]
         prm = next(g for g in groups if g["id"] == "prm")
         keys = [f["key"] for f in prm["fields"]]
-        self.assertEqual(keys.index("PRM_DRAFT_RECENT_CHAT"), keys.index("PRM_PICTURE_FETCH") + 1)
+        self.assertEqual(keys.index("PRM_CATCHUP_HOURS"), keys.index("PRM_PICTURE_FETCH") + 1)
         field = prm["fields"][keys.index("PRM_PICTURE_FETCH")]
         self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "取图排队：图一来就取，取到为止"))
         self.assertEqual(field["platform"], adv.WCDB_ONLY)
