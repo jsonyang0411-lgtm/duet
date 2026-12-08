@@ -182,6 +182,8 @@ def _lines(value, who: tuple, limit: int, ours: Optional[dict] = None) -> list:
             at = float(line.get("at") or 0)
         except (TypeError, ValueError):
             at = 0.0
+        if OURS_NOTE[1:6] in text:                     # (her own words never say the bot's mark: fix round 2026-12-08)
+            text = _OURS_FAKE.sub("", text).strip() or text
         kept = {"at": at, "who": line["who"], "text": text}
         if line.get("ours") is True or (ours and line["who"] in OURS_WHO and _carries(line.get("addr"), ours)):
             kept["ours"] = True
@@ -217,7 +219,10 @@ def clean_request(request, ours: Optional[dict] = None) -> tuple:
             "lines": lines, "recent": _lines(request.get("recent"), RECENT_WHO, RECENT_MAX),
             "state": request.get("state") if isinstance(request.get("state"), dict) else {},
             "tools": [t for t in PLAN_TOOLS if t in tools],
-            "brand": _one(request.get("brand"), 20)}, ""
+            "brand": _one(request.get("brand"), 20),
+            # (our own waybills to her, the bot's: never shown, only ``settle_ours`` reads them)
+            **({SENT_KEY: [_one(w, WAYBILL_CHARS) for w in request[SENT_KEY][:40] if isinstance(w, str)]}
+               if isinstance(request.get(SENT_KEY), list) else {})}, ""
 
 
 def now_line(now: Optional[float] = None) -> str:
@@ -605,9 +610,10 @@ def decide(asker: dict, request, rules: str, ask: Optional[Callable] = None, tim
 # going back, read as a choice of styles).  The bot sends the burst's newest pictures with the plan's job (the request's
 # lines say which: PICTURE_NO, their file's number in the job), the worker asks the model that already looks at pictures
 # on that PC (the 「做事」 / 模型比图 small model: question first, the picture after it) which of CAPTION_KINDS each one
-# is, at the same time, within CAPTION_BUDGET_SEC of the plan's own time; a phrase in time goes beside 「[图片]」
-# (``with_captions``: CAPTION_NOTE), one late or unreadable is left out (the plan goes without it).  The words read off a
-# picture (the bot's PRM_PICTURE_TEXT 「（图里的字：…）」) stay as they are.
+# is, at the same time, within CAPTION_BUDGET_SEC (the bot adds it to its wait for such a plan); a phrase in time goes
+# beside 「[图片]」 (``with_captions``: CAPTION_NOTE), one late or unreadable is left out (the plan goes without it).  The
+# words read off a picture (the bot's PRM_PICTURE_TEXT 「（图里的字：…）」) stay as they are; a caption she typed herself is
+# taken out first (``strip_marks``).
 
 PICTURE_NO = "picture"                  # a request line's picture: its file's number in the job (the bot's plan.py)
 PICTURES_MAX = 3
@@ -616,7 +622,8 @@ CAPTION_KINDS = ("一顶帽子的照片", "好几顶帽子摆在一起的实拍"
 CAPTION_PROMPT = ("下面这张图是达人那边在微信里发给我们帽子店的。它是哪一种？只能从这几个里选一个，原样写出："
                   + "、".join(CAPTION_KINDS) + "。只输出一行 JSON：{\"kind\": \"…\"}")
 CAPTION_NOTE = "（看着是：{kind}）"
-CAPTION_BUDGET_SEC = 12.0               # all the pictures of one plan, asked at the same time
+CAPTION_BUDGET_SEC = 8.0                # all the pictures of one plan, asked at the same time (the bot waits this much
+#                                         longer for a plan job that carries pictures: its plan.py CAPTION_SEC)
 CAPTION_TOKENS = 60
 PICTURE_MARK = "[图片]"
 
@@ -678,31 +685,82 @@ OURS_WHO = ("她", "她那边")
 OURS_PIECES = 6                         # address pieces of a line looked at, at most
 OURS_READ = "她那边在寄回样品：发了我们的退样地址和寄回的运单号"
 OURS_WHY = "我们的退样地址和她那边发的运单号"
+# ... (fix round 2026-12-08) our address and no waybill of hers yet: samples coming back, nobody starts anything, the
+# draft waits for a person (never a reading of 「给您安排寄出」)
+OURS_WAIT_READ = "她那边发了我们的退样地址：样品要寄回来，运单号还没发"
+OURS_WAIT_ASK = "她那边发了我们的退样地址，像是要把样品寄回来（运单号还没发）：请看一眼她要做什么"
+SENT_KEY = "sent_waybills"              # the request's: our own waybills to her (the bot's plan.py SENT_KEY), never hers
+# (her words never carry the bot's own marks: one she typed is taken out before the model reads her line)
+_OURS_FAKE = re.compile(r"[（(]这一句是我们自己的退样地址[^（）()]{0,40}[）)]")
+_CAPTION_FAKE = re.compile(r"[（(]看着是[:：][^（）()]{0,30}[）)]")
+
+
+def strip_marks(request):
+    """The request with the bot's own marks taken out of her lines and the chat before (fix round 2026-12-08: she
+    could type 「（看着是：…）」 or OURS_NOTE herself): run before ``with_captions`` puts the real ones in.  Nothing to take
+    out: the very request."""
+    if not isinstance(request, dict):
+        return request
+    out = request
+    for key in ("lines", "recent"):
+        lines = request.get(key)
+        if not isinstance(lines, list):
+            continue
+        changed = []
+        for line in lines:
+            text = line.get("text") if isinstance(line, dict) else None
+            if isinstance(text, str) and (_CAPTION_FAKE.search(text) or _OURS_FAKE.search(text)):
+                line = {**line, "text": _OURS_FAKE.sub("", _CAPTION_FAKE.sub("", text))}
+            changed.append(line)
+        if changed != lines:
+            out = {**out, key: changed}
+    return out
+
+
+def _bills_in(text) -> set:
+    """Every waybill-shaped run of a line (``_waybill``), as her lines show them."""
+    out = set()
+    for run in _RUN.findall(unicodedata.normalize("NFKC", str(text or ""))):
+        for part in [run, *re.split(r"[ \-–—]", run)]:
+            got = _waybill(part)
+            if got:
+                out.add(got)
+    return out
 
 
 def settle_ours(plan: dict, req: dict) -> dict:
     """The model's plan held to our own return address in her lines (``req``: ``clean_request``'s, lines marked
-    ``ours``): none marked, the plan as it is.  Marked: never a sample_order; with a waybill-like number in her (her
-    side's) lines (task_stage ``waybills_typed``), a return: return_order with those waybills first (one the model wrote
-    replaced), the rest of its actions after it, ``sure`` high, no question for the admin, its own ``read`` (OURS_READ)
-    and no reply of its own (the draft answers by the kb)."""
+    ``ours``): none marked, the plan as it is.  Marked (fix round 2026-12-08):
+    - a waybill of hers or her side's (the model's return_order when every waybill of it is in her lines; else
+      task_stage ``waybills_typed``: a courier's prefix or a waybill label, never her UID / ID, never one of our own
+      waybills to her, ``req[SENT_KEY]``): a return, ONLY return_order with those waybills, ``sure`` high, no question
+      first (the model's question folded into ``read``), no reply of its own (the draft answers by the kb);
+    - none (or return_order not offered): nothing started, ``sure`` low, OURS_WAIT_READ / OURS_WAIT_ASK: the draft waits
+      for a person."""
     lines = req.get("lines") if isinstance(req, dict) else None
     if not isinstance(plan, dict) or not any(isinstance(x, dict) and x.get("ours") for x in lines or []):
         return plan
-    actions = [a for a in plan.get("actions") or [] if a.get("tool") != "sample_order"]
-    bills: list = []
-    stage = _stage()
-    for line in lines:
-        if isinstance(line, dict) and line.get("who") in OURS_WHO:
-            for got in stage.waybills_typed(line.get("text")):
+    sent = {w for w in (_waybill(x) for x in (req.get(SENT_KEY) or []) if isinstance(x, str)) if w}
+    hers = [x for x in lines if isinstance(x, dict) and x.get("who") in OURS_WHO]
+    seen = set().union(*[_bills_in(x.get("text")) for x in hers]) if hers else set()
+    model = [_waybill(w) for a in plan.get("actions") or [] if a.get("tool") == "return_order"
+             for w in (a.get("args") or {}).get("waybills") or []]
+    if model and all(w and w in seen and w not in sent for w in model):
+        bills = list(dict.fromkeys(model))
+    else:
+        stage = _stage()
+        bills = []
+        for line in hers:
+            for got in stage.waybills_typed(line.get("text"), sent):
                 got = _waybill(got)
-                if got and got not in bills:
+                if got and got not in bills and got not in sent:
                     bills.append(got)
     if not bills or "return_order" not in (req.get("tools") or ()):
-        return {**plan, "actions": actions}
-    actions = [{"tool": "return_order", "args": {"waybills": bills[:WAYBILLS_MAX]}, "why": OURS_WHY},
-               *[a for a in actions if a.get("tool") != "return_order"]][:PLAN_ACTIONS]
-    return {**plan, "read": OURS_READ, "reply": "", "actions": actions, "ask_admin": "", "sure": "high"}
+        return {"read": OURS_WAIT_READ, "reply": "", "actions": [], "ask_admin": OURS_WAIT_ASK, "sure": "low"}
+    ask = plan.get("ask_admin") or ""
+    return {"read": _one(OURS_READ + (f"；{ask}" if ask else ""), READ_CHARS), "reply": "",
+            "actions": [{"tool": "return_order", "args": {"waybills": bills[:WAYBILLS_MAX]}, "why": OURS_WHY}],
+            "ask_admin": "", "sure": "high"}
 
 
 # ── 正式版 (PRM_PLAN ``on``, contract v2): the draft follows the plan ─────────────────────────────────────────────────

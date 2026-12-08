@@ -6233,15 +6233,18 @@ def plan_captions(settings: dict, job: dict, client: RelayClient, request):
     if asker is None:
         log.info("#%s plan: %d picture(s) not told (no model that looks at pictures here)", job["id"], len(wanted))
         return request
-    folder = Path(tempfile.mkdtemp(prefix="plan-pictures-"))
+    folder = Path(tempfile.mkdtemp(prefix=PLAN_PICTURES_PREFIX, dir=PLAN_PICTURES_DIR))
     captions: dict = {}
     deadline = time.monotonic() + plan_stage.CAPTION_BUDGET_SEC
 
     def one(n: int, f: dict) -> None:
+        dest = folder / f"{n}{Path(str(f.get('name') or '')).suffix.lower()[:8] or '.jpg'}"
         try:
-            dest = folder / f"{n}{Path(str(f.get('name') or '')).suffix.lower()[:8] or '.jpg'}"
             client.download(job["id"], int(f["id"]), dest)
-            url = draft_context._jpeg_url(dest)
+            try:
+                url = draft_context._jpeg_url(dest)
+            finally:                                     # (fix round 2026-12-08: gone the moment it is read)
+                dest.unlink(missing_ok=True)
             left = deadline - time.monotonic()
             if left <= 1:
                 return
@@ -6250,6 +6253,7 @@ def plan_captions(settings: dict, job: dict, client: RelayClient, request):
             if kind is not None and time.monotonic() <= deadline:
                 captions[n] = kind
         except Exception as e:                           # (a picture not fetched or not opened: left out)
+            dest.unlink(missing_ok=True)
             log.info("#%s plan: picture %d not told (%s)", job["id"], n, type(e).__name__)
 
     try:
@@ -6267,6 +6271,32 @@ def plan_captions(settings: dict, job: dict, client: RelayClient, request):
         return request
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+PLAN_PICTURES_PREFIX = "plan-pictures-"
+PLAN_PICTURES_DIR: str | None = None        # (the system's temporary folder; tests put theirs here)
+PLAN_PICTURES_STALE_SEC = 3600
+
+
+def sweep_plan_pictures(now: float | None = None) -> int:
+    """At the worker's start (fix round 2026-12-08): the folders ``plan_captions`` left behind (a worker killed while
+    it read a picture) older than PLAN_PICTURES_STALE_SEC go.  How many went; never raises."""
+    root = Path(PLAN_PICTURES_DIR or tempfile.gettempdir())
+    now = time.time() if now is None else now
+    gone = 0
+    try:
+        for folder in root.glob(PLAN_PICTURES_PREFIX + "*"):
+            try:
+                if folder.is_dir() and now - folder.stat().st_mtime > PLAN_PICTURES_STALE_SEC:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    gone += 1
+            except OSError:
+                continue
+    except OSError as e:
+        log.warning("the plan pictures' folders were not swept: %s", type(e).__name__)
+    if gone:
+        log.info("swept %d plan pictures folder(s) left behind", gone)
+    return gone
 
 
 def ours_vote(draft: dict, job: dict, told, settings: dict) -> bool:
@@ -6288,23 +6318,32 @@ def return_address(settings: dict) -> dict | None:
     「认事」 and 「做事」 compare her lines with it: ``{"name", "phone", "address", "street"}``, or None (no workspace, no
     such section, no address in it, no task_stage module).  Read at each job (an edit of the kb counts from the next);
     never logged."""
-    if task_stage is None or not hasattr(task_stage, "our_return_address"):
-        return None
+    return return_address_reading(settings)[0]
+
+
+def return_address_reading(settings: dict) -> tuple:
+    """``(our return address or None, why "")`` (``task_stage.return_address_reading``: the kb's entry of two different
+    addresses says so); never logged."""
+    if task_stage is None or not hasattr(task_stage, "return_address_reading"):
+        return None, ""
     configured = str(settings.get("prm_workspace") or "").strip()
     if not configured:
-        return None
+        return None, ""
     try:
-        return task_stage.our_return_address(task_stage.kb_texts(Path(os.path.expanduser(configured))))
+        return task_stage.return_address_reading(task_stage.kb_texts(Path(os.path.expanduser(configured))))
     except Exception as e:                               # (an unreadable kb: as if it said nothing)
         log.warning("our return address could not be read from the kb: %s", type(e).__name__)
-        return None
+        return None, ""
 
 
 def return_address_line(settings: dict) -> str:
-    """``--check``'s line on our own return address (never the address: only whether the kb's section gives one)."""
-    found = return_address(settings)
-    return ("return address (kb 「样品要退回吗」): " + ("found: lines of hers that carry it are marked a return, never a "
-                                                    "receiver" if found else "not found: nothing is marked"))
+    """``--check``'s line on our own return address (never the address: only whether the kb's entry gives one, or why
+    not when it writes two different ones)."""
+    found, why = return_address_reading(settings)
+    head = "return address (kb 「样品要退回吗」): "
+    if found:
+        return head + "found: lines of hers that carry it are marked a return, never a receiver"
+    return head + (f"NOT USED: {why}" if why else "not found: nothing is marked")
 
 
 def plan_check_line(settings: dict) -> str:
@@ -6342,6 +6381,8 @@ def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> d
     except Exception:
         pass
     request = meta.get("plan")
+    if hasattr(plan_stage, "strip_marks"):              # (her words never carry the bot's marks: fix round 12-08)
+        request = plan_stage.strip_marks(request)
     request = plan_captions(settings, job, client, request)   # (2026-12-08: what her pictures show, when in time)
     ours = return_address(settings)                     # (2026-12-08: our own return address, the kb's; None: unknown)
     answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask,
@@ -7601,6 +7642,7 @@ def flush_outbox(client: RelayClient, stopper: Stopper) -> None:
 def serve(settings: dict, client: RelayClient, stopper: Stopper, once: bool = False,
           settings_file: SettingsFile | None = None, kinds: tuple = ALL_KINDS) -> None:
     flush_outbox(client, stopper)
+    sweep_plan_pictures()                                # (2026-12-08: a plan's pictures a killed worker left)
     backoff = 5
     old_bot = False
     while not stopper.event.is_set() and not stopper.restart.is_set():

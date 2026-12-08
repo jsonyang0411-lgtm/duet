@@ -5757,8 +5757,11 @@ class PrmService:
             self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,   # placeholder of the trial's)
                             **({"job": took} if planned else {}),
                             # (2026-12-08: a picture of hers alone waits for her words, Plan PICTURE_WAIT_SEC; its
-                            # file goes to the worker, which says what it shows)
-                            **({"picture": True, "files": files} if kind == "image" else {}))
+                            # file goes to the worker, which says what it shows; the words she typed herself, the
+                            # only ones her address pieces are read from)
+                            **({"picture": True, "files": files} if kind == "image" else {}),
+                            **({"typed": edge_text.message_text(msg)} if not kind and (
+                                edge_text.msg_type_of(msg) == 1 or edge_text.is_reply(msg)) else {}))
         if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
             self._hold_card(msg, hidden, chat_id)
 

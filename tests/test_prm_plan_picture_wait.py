@@ -125,3 +125,30 @@ def test_the_trial_waits_too_and_the_switch_off_changes_nothing(clock, tmp_path)
         assert len(work(off)["drafts"]) == 1 and plan_asked(off) == []
     finally:
         stop(off)
+
+
+def test_a_burst_that_falls_back_never_waits_for_her_words(clock, tmp_path):
+    """Fix round 2026-12-08: the 75 s are only for a burst that will be asked: no worker announces the op (or the
+    requests are paused): her picture's draft goes on at the usual settle, as with the switch off."""
+    b = make(clock, tmp_path)
+    b.no_worker = True                                                             # (test_prm_plan_on: ops none)
+    try:
+        picture(b, tmp_path)
+        tick(b)
+        took = work(b)
+        assert len(took["drafts"]) == 1 and plan_asked(b) == []
+        [row] = rows(b)
+        assert row["done"]["fallback"] == "no_worker"
+    finally:
+        stop(b)
+    from test_prm import Clock
+    p = make(Clock(clock.now), tmp_path / "paused")
+    try:
+        with p.prm.plan._lock:
+            p.prm.plan._load()["pause"] = p.clock.now + 3600
+            p.prm.plan._save()
+        picture(p, tmp_path)
+        tick(p)
+        assert len(work(p)["drafts"]) == 1 and plan_asked(p) == []
+    finally:
+        stop(p)

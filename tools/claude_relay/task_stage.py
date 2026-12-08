@@ -314,6 +314,8 @@ def spot(asker: dict, lines, brand: str = "", ours: Optional[dict] = None) -> di
     kept = clean_lines(lines, SPOT_LINES)
     if not any(line["new"] for line in kept):
         return {"ok": True, "tasks": [], "why": "没有新的话"}
+    if any(OURS_NOTE[1:6] in line["text"] for line in kept):     # (her words never say the bot's mark: fix round)
+        kept = [{**line, "text": _OURS_FAKE.sub("", line["text"])} for line in kept]
     marked = [line["who"] in ("her", "her_side") and carries_ours(line["text"], ours) for line in kept] if ours else []
     shown = [{**line, "text": line["text"] + OURS_NOTE} if hit else line for line, hit in zip(kept, marked)] or kept
     value, why = judged(asker, spot_prompt(brand) + render(shown), check_spot, SPOT_TOKENS)
@@ -1313,29 +1315,36 @@ def waybills_said(numbers: list) -> str:
 
 # ── 我们自己的退样地址 (2026-12-08, no switch: a wrong reading fixed) ─────────────────────────────────────────────
 # The real case (2026-12-08): a creator's agency wrote in her group a photo of the hats, then a line with OUR OWN return
-# address (the kb's §6 「样品要退回吗」: 收件人 / 电话 / 地址, what the shop gives creators to send samples back) and an SF
+# address (the kb's 「样品要退回吗」 entry: 收件人 / 电话 / 地址, what the shop gives creators to send samples back) and an SF
 # waybill: she was returning the samples.  The brain read the address as her receiver (a sample order) and 「做事」 took it
 # as the receiver.  The worker knows the address (it reads the kb: ``our_return_address``); a line of hers or her side's
-# that carries it (``carries_ours``: the street part, compared without spaces, punctuation, full-width forms or the
-# province / city in front; the phone is a 〈手机N〉 by then, so the street alone decides, and it must share OURS_PART of
-# it, at least OURS_MIN characters and the door number, so a creator in the same town never matches by chance) is marked
-# for the brain (OURS_NOTE), is never a sample order's receiver (``prepare``), never opens a sample task (``spot``), and
-# with a waybill-like number of her side's is a return (plan_stage ``settle_ours``).  A kb without the section (or with
-# it reworded beyond RETURN_HEADS, or without an address): nothing is known, nothing changes.  The address itself is
-# never logged, never put in an answer to the bot.
+# that carries it (``carries_ours``) is marked for the brain (OURS_NOTE), is never a sample order's receiver
+# (``prepare``), never opens a sample task (``spot``), and with a waybill of her side's is a return (plan_stage
+# ``settle_ours``).  A kb without the entry (or with it reworded beyond RETURN_HEADS, or without an address): nothing is
+# known, nothing changes.  The address itself is never logged, never put in an answer to the bot.
+# Fix round (review 2026-12-08): the live kb has it as a LIST ITEM of 「## 6. 常见问答」 (「- **问：样品要退回吗？ / …**」, its
+# nested items under it), 「地址 <…>」 with a space and 「地址：<…>」 in its example sentence: an item whose bold text names
+# a RETURN_HEADS word runs to the next item of its indent or a heading; every address in it must be the same street
+# (two different ones: none, ``return_address_reading`` says why).  A line carries ours only when its address IS ours:
+# our street (the province, the city and the town in front taken off: ``ours_core``) followed by nothing that makes
+# another place of it (a room, a door number: ``_ours_tail``), so a neighbour on our floor (「…6楼608室」) is not ours;
+# spaces between the words and 「六楼」 for 「6楼」 are the same.
 RETURN_HEADS = ("样品要退回", "退样", "样品退回", "退回样品", "寄回样品")
 OURS_NOTE = "（这一句是我们自己的退样地址：她那边在说把样品寄回来）"
-OURS_MIN = 8                           # characters (``_flat``) of our street a line must share at least ...
-OURS_PART = 0.6                        # ... and this part of it (the door number among them when it has one)
-OURS_STREET_MIN = 6                    # an address whose street is shorter than this is no address to go by
+_OURS_FAKE = re.compile(r"[（(]这一句是我们自己的退样地址[^（）()]{0,40}[）)]")
+OURS_STREET_MIN = 6                    # a street (``ours_core``) shorter than this is no address to go by
 OURS_TEXT_MAX = 3000                   # characters of a line compared at most
+OURS_TWO = "kb 里退样那一条写了两个不一样的地址，机器人不认哪一个是我们的退样地址"
 _KB_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s*(.+?)\s*#*\s*$")
 _KB_BOLD = re.compile(r"^\s*\*\*(.+?)\*\*\s*$")
+_KB_ITEM = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+_KB_BOLD_IN = re.compile(r"\*\*(.+?)\*\*")
 _OURS_FIELDS = {
-    "name": re.compile(r"收件人\s*[:：]\s*([^\n，,；;。|]{1,30})"),
-    "phone": re.compile(r"(?:电话|手机)(?:号码)?\s*[:：]\s*([0-9０-９+＋\-－ ]{7,20})"),
-    "address": re.compile(r"地址\s*[:：]\s*([^\n，,；;。|]{4,80})"),
+    "name": re.compile(r"收件人\s*[:：]?\s*「?([^」\n，,；;。|「]{1,30})」?"),
+    "phone": re.compile(r"(?:电话|手机)(?:号码)?\s*[:：]?\s*([0-9０-９+＋\-－ ]{7,20})"),
 }
+_OURS_ADDRESS = re.compile(r"地址(?:\s*[:：]\s*|\s+)([^\n，,；;。|」「“”\"]{4,80})")
+_OURS_PLACE = re.compile(r"\d|[省市区县镇乡路街道巷村栋幢楼层号座]")
 _PROVINCES = ("北京", "天津", "上海", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江", "江苏", "浙江", "安徽", "福建",
               "江西", "山东", "河南", "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西", "甘肃", "青海",
               "台湾", "内蒙古", "广西", "西藏", "宁夏", "新疆", "香港", "澳门")
@@ -1343,77 +1352,139 @@ _PROVINCES = ("北京", "天津", "上海", "重庆", "河北", "山西", "辽�
 _OURS_REGION = re.compile(r"^\s*(?:(?:[一-龥]{2,7}?(?:省|自治区|特别行政区)|(?:" + "|".join(_PROVINCES) + r")(?![省市]))"
                           r"(?:\s*(?:(?![区县旗路街巷号])[一-龥]){2,7}?(?:市|自治州|地区|盟))?"
                           r"|(?:(?![区县旗路街巷号])[一-龥]){2,7}?(?:市|自治州|地区|盟))?")
+_OURS_AREA = re.compile(r"^[一-龥]{1,8}?(?:区|县|旗|镇|乡|街道)")
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_NUMBER = re.compile(r"[零〇一二两三四五六七八九十]{1,3}(?=[楼栋号层座幢单室])")
+_OURS_ROOM = re.compile(r"\d|[室号房]|单元")
 
 
-def _return_section(text: str) -> Optional[str]:
-    """The kb's section about sending samples back (a heading, markdown or a bold line, that names one of
-    RETURN_HEADS, to the next heading of its level or higher), or None."""
-    lines, out, level = str(text or "").split("\n"), None, 0
+def _cn_number(m: re.Match) -> str:
+    """「六」 → 6, 「十二」 → 12, 「二十」 → 20 (before 楼 / 栋 / 号 …); anything else as it was."""
+    text = m.group(0)
+    if "十" not in text:
+        return "".join(str(_CN_DIGITS[c]) for c in text) if all(c in _CN_DIGITS for c in text) else text
+    tens, _, ones = text.partition("十")
+    if (tens and tens not in _CN_DIGITS) or (ones and ones not in _CN_DIGITS):
+        return text
+    return str((_CN_DIGITS[tens] if tens else 1) * 10 + (_CN_DIGITS[ones] if ones else 0))
+
+
+def _ours_norm(text) -> str:
+    """Text as an address is compared: NFKC, no case, Chinese numerals before 楼 / 栋 / 号 … as digits."""
+    return _CN_NUMBER.sub(_cn_number, unicodedata.normalize("NFKC", str(text or "")).casefold())
+
+
+def ours_core(address) -> str:
+    """Our street as ``carries_ours`` looks for it: the province, the city and the town / district in front taken off
+    (the town only when enough is left), no white space, no punctuation, ``_ours_norm``."""
+    text = _ours_norm(address).strip()
+    text = text[_OURS_REGION.match(text).end():].strip()
+    flat = "".join(ch for ch in text if not ch.isspace() and not unicodedata.category(ch).startswith("P"))
+    area = _OURS_AREA.match(flat)
+    if area and len(flat) - area.end() >= OURS_STREET_MIN:
+        flat = flat[area.end():]
+    return flat
+
+
+def ours_street(address) -> str:
+    """(the name of before) ``ours_core``."""
+    return ours_core(address)
+
+
+def _return_sections(text: str) -> list:
+    """The kb's parts about sending samples back: a heading (markdown, or a bold line) that names one of RETURN_HEADS,
+    to the next heading of its level or higher; a list item whose bold text names one (the live kb: 「- **问：样品要退回吗？
+    …**」 under 「## 6. 常见问答」), with its nested items, to the next item of its indent or less, or a heading."""
+    lines, out = str(text or "").split("\n"), []
+    current, level, indent = None, 0, -1
     for line in lines:
         m = _KB_HEADING.match(line)
         bold = None if m else _KB_BOLD.match(line)
         title, depth = (m.group(2), len(m.group(1))) if m else ((bold.group(1), 7) if bold else (None, 0))
-        if out is not None:
-            if title is not None and depth <= level:
-                break
-            out.append(line)
-        elif title is not None and any(word in title for word in RETURN_HEADS):
-            out, level = [], depth
-    return "\n".join(out) if out is not None else None
+        item = _KB_ITEM.match(line)
+        if current is not None:
+            ends = (title is not None and (indent >= 0 or depth <= level)) or (
+                indent >= 0 and item is not None and len(item.group(1).expandtabs()) <= indent)
+            if not ends:
+                current.append(line)
+                continue
+            out.append("\n".join(current))
+            current = None
+        if title is not None and any(word in title for word in RETURN_HEADS):
+            current, level, indent = [], depth, -1
+        elif item is not None and any(any(word in b for word in RETURN_HEADS) for b in _KB_BOLD_IN.findall(item.group(2))):
+            current, level, indent = [item.group(2)], 0, len(item.group(1).expandtabs())
+    if current is not None:
+        out.append("\n".join(current))
+    return out
 
 
-def ours_street(address) -> str:
-    """The street part of an address as ``carries_ours`` compares it: the province and the city in front taken off,
-    ``_flat``."""
-    text = unicodedata.normalize("NFKC", str(address or "")).strip()
-    return _flat(text[_OURS_REGION.match(text).end():])
+def return_address_reading(texts) -> tuple:
+    """``(ours, "")`` from the kb's texts (``kb_texts``): ``{"name", "phone", "address", "street"}`` of the first part about
+    sending samples back that writes an address (「地址：…」 or 「地址 …」; ``street``: ``ours_core``), every address it
+    writes the same street; ``(None, why)``: two different ones (OURS_TWO); ``(None, "")``: no such part, no address in
+    it, a street too short to go by."""
+    for text in texts or ():
+        for section in _return_sections(text):
+            values = [v.strip() for v in _OURS_ADDRESS.findall(section) if _OURS_PLACE.search(v)]
+            cores = [ours_core(v) for v in values]
+            kept = [(v, c) for v, c in zip(values, cores) if len(c) >= OURS_STREET_MIN]
+            if not kept:
+                continue
+            if len({c for _, c in kept}) > 1:
+                return None, OURS_TWO
+            got = {key: (rx.search(section).group(1).strip() if rx.search(section) else "")
+                   for key, rx in _OURS_FIELDS.items()}
+            return {**got, "address": kept[0][0], "street": kept[0][1]}, ""
+    return None, ""
 
 
 def our_return_address(texts) -> Optional[dict]:
-    """Our own return address from the kb's texts (``kb_texts``): ``{"name", "phone", "address", "street"}`` of the
-    first section about sending samples back that writes 「地址：…」 (``street``: ``ours_street``), or None (no such
-    section, no address in it, a street too short to go by)."""
-    for text in texts or ():
-        section = _return_section(text)
-        if not section:
-            continue
-        got = {key: (rx.search(section).group(1).strip() if rx.search(section) else "")
-               for key, rx in _OURS_FIELDS.items()}
-        street = ours_street(got["address"])
-        if got["address"] and len(street) >= OURS_STREET_MIN:
-            return {**got, "street": street}
-    return None
+    """Our own return address from the kb's texts (``return_address_reading``), or None."""
+    return return_address_reading(texts)[0]
 
 
-def _common(a: str, b: str) -> str:
-    """The longest piece ``a`` and ``b`` have in common."""
-    best, end = 0, 0
-    row = [0] * (len(b) + 1)
-    for i in range(1, len(a) + 1):
-        prev = 0
-        for j in range(1, len(b) + 1):
-            keep = row[j]
-            row[j] = prev + 1 if a[i - 1] == b[j - 1] else 0
-            if row[j] > best:
-                best, end = row[j], j
-            prev = keep
-    return b[end - best:end]
+def _run(text: str) -> str:
+    """The characters of ``text`` up to white space or punctuation."""
+    out = []
+    for ch in text:
+        if ch.isspace() or unicodedata.category(ch)[0] in "PS":
+            break
+        out.append(ch)
+    return "".join(out)
+
+
+def _ours_tail(after: str) -> bool:
+    """Does what follows our street in a line make another place of it (``carries_ours``)?  The run of characters right
+    after it (to white space or punctuation) with a digit or 室 / 号 / 房 / 单元 (「6楼608室」), or, after a space, a word
+    that is a room (「6楼 608室」, 「6楼 608」); punctuation, a name, 「电梯口左边」, 「（麻烦送上楼）」: no."""
+    attached = _run(after)
+    if attached:
+        return bool(_OURS_ROOM.search(attached))
+    if not after[:1].isspace():
+        return False
+    word = _run(after.lstrip())
+    return bool(re.fullmatch(r"[a-z]?\d{1,4}(?:室|房|号|单元)?|.*(?:室|房|单元)", word))
 
 
 def carries_ours(text, ours) -> bool:
-    """Does ``text`` (a line, a receiver written out) carry our return address (``our_return_address``)?  It shares a
-    piece of our street at least OURS_PART long (OURS_MIN characters at least, the whole street when shorter) that has
-    the door number in it when the street has one (a creator in the same town shares the town and the road, never the
-    number); compared ``_flat``, the province and city aside."""
-    street = str((ours or {}).get("street") or "") if isinstance(ours, dict) else ""
-    if not street or not text:
+    """Does ``text`` (a line, an address piece, a receiver written out) carry our return address
+    (``our_return_address``)?  Our street (``ours_core``) is in it, white space between its words allowed, and is not
+    followed by a room or door number that makes another place of it (``_ours_tail``: a neighbour on our floor).  The
+    province, the city and the town in front never decide; 「六楼」 is 「6楼」."""
+    core = str((ours or {}).get("street") or "") if isinstance(ours, dict) else ""
+    if len(core) < OURS_STREET_MIN or not text:
         return False
-    said = _flat(str(text)[:OURS_TEXT_MAX])
-    piece = _common(said, street)
-    need = min(len(street), max(OURS_MIN, int(len(street) * OURS_PART + 0.999)))
-    if len(piece) < need:
-        return False
-    return not re.search(r"\d", street) or bool(re.search(r"\d", piece))
+    norm = _ours_norm(str(text)[:OURS_TEXT_MAX])
+    keep = [(i, ch) for i, ch in enumerate(norm) if not ch.isspace()]
+    compact = "".join(ch for _, ch in keep)
+    at = compact.find(core)
+    while at >= 0:
+        end = keep[at + len(core) - 1][0] + 1
+        if not _ours_tail(norm[end:]):
+            return True
+        at = compact.find(core, at + 1)
+    return False
 
 
 OURS_RECEIVER_NOTE = "收件：她那边发的是我们自己的退样地址（kb 里写的寄回地址），不是她的收件人：收件还缺"
@@ -1433,18 +1504,25 @@ def ours_receiver(receiver, lines, ours) -> bool:
                                and carries_ours(line["text"], ours) for line in clean_lines(lines, PREPARE_LINES))
 
 
-def waybills_typed(text) -> list:
-    """The waybill-like numbers of a line (the brain's return, plan_stage ``settle_ours``): ``waybills_in``'s (a courier's
-    prefix, a label), and a piece of the line that is a waybill's shape all by itself (``_waybill``: 12–15 digits, 2–4
-    letters and 9–16 digits, SF / JD / YT ones; never a mobile number), unless the line speaks of an order (订单); each
-    once, five at most."""
+# (fix round 2026-12-08: a waybill of hers for the brain's return is only a courier's prefix or a number after a waybill
+# label, as ``waybills_in`` reads them: never a bare number (her UID, an ID), never one right after these words)
+_NOT_WAYBILL = re.compile(r"(?:uid|id|抖音号|小红书号|账号|订单)\s*[:：#=]?\s*(?:是|为)?\s*$", re.I)
+
+
+def waybills_typed(text, ours_out=()) -> list:
+    """The waybills of a line (the brain's return, plan_stage ``settle_ours``): ``waybills_in``'s kind only (a courier's
+    prefix: SF / JD / YT; a number right after 运单号 / 快递单号 / 物流单号 / 面单号 / 单号), never one right after UID / ID /
+    抖音号 / 小红书号 / 账号 / 订单, never one of ``ours_out`` (our own waybills to her); each once, five at most."""
     text = unicodedata.normalize("NFKC", str(text or ""))
-    out = list(waybills_in(text))
-    if "订单" not in text:
-        for token in re.split(r"[\s,，;；:：、。（）()\[\]【】]+", text):
-            got = _waybill(token)
-            if got and got not in out:
-                out.append(got)
+    hits = [(m.start(), _waybill(m.group(0))) for m in _WAYBILL_PREFIXED.finditer(text)]
+    for m in _WAYBILL_LABEL.finditer(text):
+        value = m.group("v")
+        hits.append((m.start("v"), _waybill(value) or _waybill(re.split(r"[ \-]", value)[0])))
+    ours_out = {str(w).upper() for w in ours_out or ()}
+    out: list = []
+    for at, got in sorted(hits, key=lambda h: h[0]):
+        if got and got not in out and got not in ours_out and not _NOT_WAYBILL.search(text[max(0, at - 12):at]):
+            out.append(got)
     return out[:5]
 
 

@@ -206,6 +206,11 @@ PICTURE_KEY = "pic"
 FILE_KEY = "file"
 PICTURE_NO = "picture"
 PICTURES_MAX = 3
+CAPTION_SEC = 8                       # the worker's plan_stage.CAPTION_BUDGET_SEC: added to the wait for such a plan job
+# ... our own waybills to her go with a request whose lines carry an address (the worker never takes one of them for a
+# waybill of hers back: plan_stage SENT_KEY)
+SENT_KEY = "sent_waybills"
+SENT_MAX = 20
 PICTURE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
 PLAN_WAIT_SEC = 40                    # her draft waits for her burst's plan at most this long after it was asked
 DRAFT_V = 2                           # the draft job's ``meta.plan`` (``draft_meta``)
@@ -630,14 +635,17 @@ class Plan:
     # ── her lines (PrmService._take) ──────────────────────────────────────
 
     def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False,
-              boss: bool = False, job: Optional[tuple] = None, picture: bool = False, files: tuple = ()) -> None:
+              boss: bool = False, job: Optional[tuple] = None, picture: bool = False, files: tuple = (),
+              typed: str = "") -> None:
         """A line of hers (her side's: ``side``; a boss's ask: ``boss``) the bot read on time in a chat of hers, after
         the draft path had it (drafted, or recorded for a person): kept masked for the next request of hers.  ``job``
         (``on``: ``PrmService._submit``'s ``(how, job id)``): the draft job the line went into, held while her burst's
         plan is asked (``_hold``).  ``picture`` (2026-12-08): the line is a picture of hers, no word of hers in it
         (PICTURE_KEY: a burst of only these waits PICTURE_WAIT_SEC for her words, ``_settled``); ``files``: the relay's
         copy of it (``(name, path, size)``: FILE_KEY, the request's job carries it for the worker to say what it shows,
-        ``_pictures``).  Never raises."""
+        ``_pictures``).  ``typed`` (fix round 2026-12-08): the words she typed herself (a text message: never a picture's
+        words read off it, never a forwarded record's lines), the only text its address pieces are read from
+        (``_keep_addr``).  Never raises."""
         if not self.on:
             return
         try:
@@ -649,15 +657,14 @@ class Plan:
             for mark in self._marks():
                 if text.startswith(mark):
                     text = text[len(mark):]
-            raw = text
             text = cut(self._safe(text, party, deal), LINE_CHARS)
             if not text:
                 return
             who = "老板" if boss else "她那边" if side else "她"
             with self._lock:
                 entry = self._load()["parties"].setdefault(str(int(party["id"])), {"lines": [], "job": None})
-                if not boss:                           # (our own return address in her line? the worker compares)
-                    self._keep_addr(party, str(chat_id or party["wxid"]), float(at or now), text, raw)
+                if not boss and not picture and typed:  # (our own return address in her words? the worker compares)
+                    self._keep_addr(party, str(chat_id or party["wxid"]), float(at or now), text, str(typed))
                 entry["lines"] = [*(entry.get("lines") or []),
                                   {"at": float(at or now), "heard": now, "who": who, "text": text,
                                    "chat": str(chat_id or party["wxid"]), **({PICTURE_KEY: True} if picture else {}),
@@ -665,6 +672,8 @@ class Plan:
                                       self._picture_file(files) else {})}
                                   ][-KEPT_MAX:]
                 if self.mode == ON and job:
+                    # (a picture: the relay's last resort past the longer wait; a burst that falls back is released
+                    # at once all the same, ``_fall_now``)
                     self._hold(entry, job, str(chat_id or party["wxid"]), now, picture)
                 self._save()
         except Exception:
@@ -868,13 +877,15 @@ class Plan:
         extra = float(getattr(self._service, "_group_settle_sec", 0) or 0) if group else 0.0
         return max(SETTLE_SEC, extra)
 
-    def _settled(self, lines: list, now: float) -> bool:
+    def _settled(self, lines: list, now: float, asked: bool = True) -> bool:
         """Has her burst settled (its newest line the settle seconds ago)?  A burst of only pictures (PICTURE_KEY: no
-        word of hers yet) waits PICTURE_WAIT_SEC from its newest line for her words (2026-12-08: the photo came a minute
-        before the address and the waybill, the plan was asked on the photo alone); a line of words ends that wait."""
+        word of hers yet) that will be asked (``asked``: a worker announces the op, the requests are not paused; fix
+        round 2026-12-08: one that falls back goes at once) waits PICTURE_WAIT_SEC from its newest line for her words
+        (2026-12-08: the photo came a minute before the address and the waybill, the plan was asked on the photo
+        alone); a line of words ends that wait."""
         newest = max(lines, key=lambda x: float(x.get("heard") or 0))
         wait = self._settle(newest.get("chat"))
-        if all(x.get(PICTURE_KEY) for x in lines):
+        if asked and all(x.get(PICTURE_KEY) for x in lines):
             wait = max(wait, PICTURE_WAIT_SEC)
         return now - float(newest.get("heard") or 0) >= wait
 
@@ -963,7 +974,7 @@ class Plan:
                     entry["lines"], changed = lines, True
                 if not lines or entry.get("job"):
                     continue
-                if not self._settled(lines, now):
+                if not self._settled(lines, now, announced and not paused):
                     continue
                 if not announced:                      # (no worker that knows the op: not planned at all)
                     entry["lines"], changed = [], True
@@ -1007,11 +1018,16 @@ class Plan:
             asked = self._with_addr(party_id, lines, told)
         files, asked = self._pictures(lines, asked)    # (2026-12-08: what each picture shows, said by the worker)
         request = self._request(plan_id, party, deal, chat, asked, now)
+        if any(ADDR_KEY in x for x in asked):           # (our own waybills to her: never hers back, settle_ours)
+            sent = self._sent_waybills(party_id)
+            if sent:
+                request[SENT_KEY] = sent
         with self._lock:                               # (before the job: its answer may come at once)
             if self.mode == ON:                        # (no comparison: what ``_settle`` needs instead)
                 self._on("asked")[str(plan_id)] = {
                     "party": int(party_id), "deal": int(deal["id"]), "job": 0, "at": now, "upto": upto,
-                    "manual": (request.get("state") or {}).get("mode") in ("manual", "paused")}
+                    "manual": (request.get("state") or {}).get("mode") in ("manual", "paused"),
+                    **({"pics": len(files)} if files else {})}
             else:
                 self._load()["rows"][str(plan_id)] = {
                     "from": min(float(x.get("heard") or now) for x in lines),
@@ -1029,7 +1045,22 @@ class Plan:
                 self._save()
         logger.info("PRM: 大脑试运行: job #%d asks plan %d for party %d (%d line(s), %d state key(s))", job_id, plan_id,
                     party_id, len(told), len(request.get("state") or {}))
-        return {"id": int(job_id), "plan": int(plan_id), "at": now}
+        return {"id": int(job_id), "plan": int(plan_id), "at": now, **({"pics": len(files)} if files else {})}
+
+    def _sent_waybills(self, party_id: int) -> list:
+        """Our own waybills to her (every deal of hers, the newest first, SENT_MAX at most): what the worker never takes
+        for a waybill of hers back (fix round 2026-12-08); [] when they cannot be read."""
+        out: list = []
+        try:
+            store = self._service.store
+            for deal in store.party_deals(int(party_id)):
+                for row in store.shipments(int(deal["id"])):
+                    bill = str(row.get("waybill") or "").strip().upper()
+                    if bill and bill not in out:
+                        out.append(bill)
+        except Exception:
+            logger.warning("PRM: 大脑: the waybills sent to party %s could not be read", party_id)
+        return out[:SENT_MAX]
 
     # ── the request ───────────────────────────────────────────────────────
 
@@ -1486,7 +1517,7 @@ class Plan:
                     entry["lines"], changed = lines, True
                 if not lines or entry.get("job"):
                     continue
-                if not self._settled(lines, now):
+                if not self._settled(lines, now, announced and not paused):
                     continue
                 entry["lines"], changed = [], True
                 if paused or not announced:
@@ -1517,7 +1548,7 @@ class Plan:
                 except Exception:
                     logger.exception("PRM: 大脑: the burst of party %d could not fall back", party_id)
                 continue
-            self._keep_held(party_id, now + PLAN_WAIT_SEC + HOLD_SLACK_SEC)
+            self._keep_held(party_id, now + PLAN_WAIT_SEC + HOLD_SLACK_SEC + (CAPTION_SEC if asked.get("pics") else 0))
 
     def _fall_now(self, party_id: int, lines: list, why: str, now: float) -> None:
         """A burst nobody can plan now (``why``: no_worker / failed): its row (``failed``, ``done.fallback``), the draft
@@ -1622,7 +1653,9 @@ class Plan:
             job = relay.get(int(info["job"]))
             pending = job is not None and job.get("status") == "pending"
             taken = float(job["claimed_at"]) if job and not pending and job.get("claimed_at") else None
-            deadline = (taken if taken is not None else float(info.get("at") or now)) + PLAN_WAIT_SEC
+            # (fix round 2026-12-08: a plan job with pictures is told what they show first, CAPTION_SEC more)
+            deadline = ((taken if taken is not None else float(info.get("at") or now)) + PLAN_WAIT_SEC
+                        + (CAPTION_SEC if info.get("pics") else 0))
             # (a worker busy with another prm job: her draft could not be written sooner either; never past v1's own
             # WAIT_SEC, ``_expire``)
             waits = (pending and self._busy(int(info["job"]))

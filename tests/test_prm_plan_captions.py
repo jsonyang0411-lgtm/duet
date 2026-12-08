@@ -140,8 +140,11 @@ def run(worker, s, req, client):  # noqa: F811
     return out, (json.loads(out["text"]) if out.get("ok") else None)
 
 
-def test_each_picture_gets_one_phrase_beside_it_the_question_first(worker, ds, tmp_path):  # noqa: F811
+def test_each_picture_gets_one_phrase_beside_it_the_question_first(worker, ds, tmp_path, monkeypatch):  # noqa: F811
     p = worker.plan_stage
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(worker, "PLAN_PICTURES_DIR", str(temp))         # (the folder it really uses: checked below)
     ds.answers["caption"] = [{"kind": "好几顶帽子摆在一起的实拍"}, {"kind": "商品页截图"}]
     client = Client({1: png(tmp_path / "a.png"), 2: png(tmp_path / "b.png", (10, 10, 200))})
     s = settings(tmp_path)
@@ -158,7 +161,32 @@ def test_each_picture_gets_one_phrase_beside_it_the_question_first(worker, ds, t
     shown = {k for k in ("好几顶帽子摆在一起的实拍", "商品页截图") if f"[图片]（看着是：{k}）" in plan["text"]}
     assert shown == {"好几顶帽子摆在一起的实拍", "商品页截图"}                          # (one each, asked at once)
     assert "（图里的字：测试贝雷帽 ¥99）" in plan["text"]                              # (the words read stay)
-    assert not list(tmp_path.glob("plan-pictures-*"))
+    assert list(temp.iterdir()) == []                                  # (the pictures and their folder gone)
+
+
+def test_each_picture_is_gone_the_moment_it_is_read_and_left_folders_are_swept(worker, ds, tmp_path, monkeypatch):  # noqa
+    """Fix round 2026-12-08: a picture of hers is unlinked right after it was read (even when its folder could not be
+    removed); a folder a killed worker left is swept at the worker's start (older than an hour only)."""
+    import os
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(worker, "PLAN_PICTURES_DIR", str(temp))
+    monkeypatch.setattr(worker.shutil, "rmtree", lambda *a, **kw: None)          # (the folder left on purpose)
+    ds.answers["caption"] = [{"kind": "商品页截图"}]
+    run(worker, settings(tmp_path), request(), Client({1: png(tmp_path / "a.png"), 2: png(tmp_path / "b.png")}))
+    [folder] = list(temp.iterdir())
+    assert folder.name.startswith(worker.PLAN_PICTURES_PREFIX) and list(folder.iterdir()) == []
+    monkeypatch.undo()
+    monkeypatch.setattr(worker, "PLAN_PICTURES_DIR", str(temp))
+    fresh = temp / (worker.PLAN_PICTURES_PREFIX + "fresh")
+    fresh.mkdir()
+    old = time.time() - worker.PLAN_PICTURES_STALE_SEC - 60
+    os.utime(folder, (old, old))
+    (temp / "someone-else").mkdir()
+    assert worker.sweep_plan_pictures() == 1
+    assert sorted(p.name for p in temp.iterdir()) == sorted([fresh.name, "someone-else"])
+    source = (worker.PLAN_STAGE_FILE.parent / "worker.py").read_text(encoding="utf-8")
+    assert "    flush_outbox(client, stopper)\n    sweep_plan_pictures()" in source           # (at the start of serve)
 
 
 def test_a_late_or_unreadable_phrase_is_left_out_and_the_plan_goes_on(worker, ds, tmp_path, monkeypatch):  # noqa
@@ -225,3 +253,42 @@ def test_the_caption_steps_run_on_the_system_python(tmp_path):
     run_ = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env)
     assert run_.returncode == 0, run_.stderr
     assert run_.stdout.startswith("ok")
+
+
+def test_a_plan_job_with_pictures_is_waited_for_the_captions_longer(clock, tmp_path):
+    """Fix round 2026-12-08: the worker tells the pictures first (CAPTION_SEC at most), then asks the plan: the bot waits
+    PLAN_WAIT_SEC + CAPTION_SEC from when the job was taken; a plan answered 30 s after 8 s of captions still lands,
+    one without pictures times out as ever."""
+    from test_prm_plan_on import SAMPLE, work
+    assert pl.CAPTION_SEC == 8
+    b = make(clock, tmp_path)
+    try:
+        picture(b, tmp_path, 1)
+        b.prm.handle(b.msg("老师这个"))
+        tick(b)
+        plan_job = b.relay.next_job(0, ("prm",))
+        assert plan_job["meta"]["op"] == "plan" and plan_job["files"]
+        b.clock.now += pl.CAPTION_SEC + 30                                         # (38 s after it was taken)
+        b.prm.plan._last = 0.0
+        b.prm.tick()
+        assert b.prm.store.plan_rows()[0]["state"] == "asked"                     # (still waited for)
+        b.finish(plan_job["id"], text=json.dumps({"op": "plan", "v": 1, "plan": {**PLAN, "actions": [SAMPLE]}},
+                                                ensure_ascii=False))
+        [row] = b.prm.store.plan_rows()
+        assert row["state"] == "planned" and row["done"]["fallback"] == ""
+        assert work(b)["drafts"][0]["meta"]["plan"]["actions"] == [SAMPLE]
+    finally:
+        stop(b)
+    from test_prm import Clock
+    plain = make(Clock(clock.now), tmp_path / "plain")
+    try:
+        plain.prm.handle(plain.msg("老师在吗"))
+        tick(plain)
+        plan_job = plain.relay.next_job(0, ("prm",))
+        assert not plan_job["files"]
+        plain.clock.now += pl.PLAN_WAIT_SEC + 1
+        plain.prm.plan._last = 0.0
+        plain.prm.tick()
+        assert plain.prm.store.plan_rows()[0]["state"] == "failed"
+    finally:
+        stop(plain)
