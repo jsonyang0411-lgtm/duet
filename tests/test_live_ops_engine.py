@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -158,6 +159,28 @@ NOBID_START = {"mode": "nobid", "budget": 100, "duration": 1.5, "videos": ["7412
 
 def test_limits_recommended_config_is_valid():
     assert qc.schema_problems(LIMITS) == []
+
+
+def test_the_example_limits_file_is_valid_once_the_placeholders_are_filled():
+    example = json.loads((TOOLS / "limits.example.json").read_text(encoding="utf-8"))
+    text = json.dumps(example, ensure_ascii=False)
+    assert not re.search(r"wxid_|[0-9]{6,}", text)                 # 模板里没有真实账号 ID / wxid
+    problems = " ".join(qc.schema_problems(example))
+    assert "expect_aavid" in problems and "expect_shop_id" in problems
+    example["account"].update(expect_aavid="1700000004821", expect_shop_id="12345678")
+    example["approval"]["approver_wxid"] = APPROVER
+    assert qc.schema_problems(example) == []
+    assert example["account"]["cdp_endpoint"] == "http://127.0.0.1:9224" and example["runtime"]["allow_beta_execute"] is False
+
+
+def test_the_qianchuan_chrome_script_is_crlf_on_its_own_port():
+    raw = (TOOLS / "start-qianchuan-chrome.cmd").read_bytes()
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    text = raw.decode("ascii")
+    for flag in ("--remote-debugging-port=9224", "--user-data-dir=", "--disable-background-timer-throttling",
+                 "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"):
+        assert flag in text
+    assert "--remote-debugging-port=9222" not in text
 
 
 @pytest.mark.parametrize("path,value,word", [

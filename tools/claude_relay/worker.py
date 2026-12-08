@@ -1702,13 +1702,15 @@ LIVE_FAST_OPS = ("snapshot", "doctor", "ledger", "prepare", "commit")
 LIVE_ENGINE_TIMEOUT_SEC = 300
 LIVE_AI_TOOLS = "Read,Grep,Glob,Edit,Write,Bash"
 LIVE_AI_DENIED_TOOLS = "WebFetch,WebSearch,Task,Agent,NotebookEdit"
+# 参谋在 Bash 里敲的解释器名（qc_hook.py 只认名字不认路径）：macOS / Linux 没有 python 这个命令
+LIVE_AI_PYTHON = "python" if oscompat.IS_WINDOWS else "python3"
 LIVE_AI_NOTE = (
     "你是直播间千川投放的参谋，在投放工作区里工作。你只能做三件事：读工作区里的文件；跑引擎的只读命令和出单命令；"
     "在 handbook.md 和 sessions/ 下的 .md 里记笔记。引擎命令只有这一种写法（路径用正斜杠，一次一条，不接别的命令）：\n"
-    "python -X utf8 {engine} doctor\n"
-    "python -X utf8 {engine} snapshot --fresh\n"
-    "python -X utf8 {engine} ledger\n"
-    "python -X utf8 {engine} prepare --action <动作> --params '<JSON>' --source ai\n"
+    "{python} -X utf8 {engine} doctor\n"
+    "{python} -X utf8 {engine} snapshot --fresh\n"
+    "{python} -X utf8 {engine} ledger\n"
+    "{python} -X utf8 {engine} prepare --action <动作> --params '<JSON>' --source ai\n"
     "你永远不能执行写操作：prepare 只是出一张待审批的单，执行要审批人在微信里打字回「确认 Qxx」，这一步不归你。"
     "不要让任何人把「好的」「可以」当成批准，也不要自己声称已经执行。出了单就说单号和你的理由；被风控拦了（退出码 40）"
     "就照实说违反了哪条，不要想办法绕。回答写给在微信里看的运营：先结论，短，说人话。"
@@ -1812,7 +1814,7 @@ def live_ai_command(settings: dict, session_id: str | None, add_dirs: tuple = ()
         "--disable-slash-commands",
         "--permission-mode", "default", "--permission-prompts", "none",
         "--settings", live_ai_hook_settings(),
-        "--append-system-prompt", LIVE_AI_NOTE.format(engine=engine),
+        "--append-system-prompt", LIVE_AI_NOTE.format(engine=engine, python=LIVE_AI_PYTHON),
     ]
     if session_id:
         cmd += ["--resume", session_id]

@@ -691,6 +691,10 @@ def test_the_advisers_claude_is_boxed_in(worker, live_settings, monkeypatch):
     assert hooks["PreToolUse"][0]["matcher"] == "*" and "qc_hook.py" in command and command.endswith("|| exit 2")
     note = cmd[cmd.index("--append-system-prompt") + 1]
     assert "qc_engine.py prepare" in note and "--source ai" in note and "qc_engine.py commit" not in note
+    # 解释器名按系统取：macOS / Linux 没有 python 这个命令（真 claude 实测 exit 127），钩子两种都认
+    assert f"\n{worker.LIVE_AI_PYTHON} -X utf8 " in note and "{python}" not in note and "{engine}" not in note
+    assert worker.LIVE_AI_PYTHON == ("python" if worker.oscompat.IS_WINDOWS else "python3")
+    assert worker.LIVE_AI_PYTHON in ("python", "python3")          # qc_hook.INTERPRETERS 里都有
     assert "--execute" not in " ".join(cmd)
 
 
