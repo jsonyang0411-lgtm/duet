@@ -1474,7 +1474,19 @@ class Tasks:
                 return
             todo = [x for x in task["lines"] if self._openable(x) and (task_id, int(x.get("n") or 0)) not in self._opened
                     and float(x.get("at") or 0) >= float(task.get("window_from") or 0)]   # (the preparation's lines)
+            # (取图排队, fix round 2026-12-08: the admin is never told 「没到这台电脑上」 before the queue had its first window
+            # attempt at a picture the task needs: a boss's record kept for it, or her picture whose first attempt is
+            # under way on another thread; the preparation waits for it, OPEN_HOLD_SEC at most, as for an opening here)
+            fetch = getattr(svc, "picture_fetch", None)
+            first_pending = getattr(fetch, "first_pending", None) if getattr(fetch, "on", False) else None
+            kept = getattr(getattr(svc, "boss_dm", None), "kept_refs", None)
+            records = (callable(first_pending) and callable(kept)
+                       and any(first_pending(("record", c, m)) for c, m in kept(int(task["deal_id"]))))
             if not todo:
+                since = self._hold.setdefault(task_id, now) if records else now
+                if records and now - since < OPEN_HOLD_SEC:
+                    self._hold_due(task_id, now)       # (the queue's first opening of the record: its turn comes)
+                    return
                 self._hold.pop(task_id, None)
                 return
             since = self._hold.setdefault(task_id, now)
@@ -1483,6 +1495,11 @@ class Tasks:
             refused = opener.picture_refusal(str(msg.get("chat_id") or ""), str(msg.get("message_id") or ""))
             if refused == GAP_WHY and now - since < OPEN_HOLD_SEC:
                 self._hold_due(task_id, now)           # (another opening a moment ago: its turn next round)
+                return
+            pending = callable(first_pending) and first_pending(("picture", str(msg.get("chat_id") or ""),
+                                                                 str(msg.get("message_id") or "")))
+            if refused == QUEUED_WHY and (pending or records) and now - since < OPEN_HOLD_SEC:
+                self._hold_due(task_id, now)           # (the queue's first window attempt still to come: it waits)
                 return
             if refused in (GAP_WHY, HOUR_WHY, QUEUED_WHY):
                 # (no opening now, no try: prepared as it is; a later preparation of the task tries it again, L1; 取图排队

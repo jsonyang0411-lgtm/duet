@@ -4401,6 +4401,14 @@ class BossGroups:
             if not any(self._auto_tries.get(("tell", str(item[0]))) for item in kept["owed"]):
                 self._told_at = 0.0            # (sent at this round's ``sweep``, unless a line waits to be tried again)
 
+    def owes_lines(self) -> bool:
+        """取图排队 (PRM_PICTURE_FETCH): do lines wait to go to the admin's chat (``owe``)?  Quiet, never raises."""
+        try:
+            with self._lock:
+                return bool(self._auto_state().get("owed"))
+        except Exception:
+            return False
+
     @staticmethod
     def _owed_shown(key: str) -> str:
         """A line's key as the log shows it: a group's id by its first 8 characters, another feature's key whole (「friend_add:

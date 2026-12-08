@@ -12,7 +12,8 @@ which step fails how often: each diagnosis needed a hand-written prompt for the 
 So prm.db (the PC's daily backup carries it to the Mac; tools/report/picture_review.py reads it) keeps one row a picture
 the bot looks for (store ``picture_ledger``): a picture message's (``place`` "") or one inside a forwarded 聊天记录 (the
 record's message id and the picture's place 「3」 / 「3.2」: one row however often it is looked for), with the chat id
-(as prm.db keeps chat ids), the kind, WeChat's time of the message, when the bot first looked, every later attempt (when,
+(as prm.db keeps chat ids), the kind, the message's time (WeChat's, kept on this PC's clock: PrmService ``_local``, fix
+round 2026-12-08), when the bot first looked, every later attempt (when,
 which step, the outcome, a short reason code), the arrival (when, by which step, the file's own times on disk: whether
 WeChat wrote it when a bot step showed it, or later, when a person did) and what needed it (``need``).
 
@@ -27,11 +28,13 @@ The steps (STEPS), each hooked by one recording call in the path that takes it, 
   look at a record's kept pictures (Tasks ``_look_kept``, BossDm ``pictures_again``); ADMIN_DONE: 「任务 T 好了」;
 - OPEN_PICTURE / OPEN_RECORD: the window opening of a picture (PictureOpening ``picture``) / of a record (``record``:
   ``wrap_record``, ``run_deferred``; written on every picture of the record still missing), the reason the chores'
-  answer; NOT_OPENED: PictureOpening would not open (BLOCKED, DEFERRED, the limits, a NOT_TOUCHED answer);
+  answer; NOT_OPENED: PictureOpening would not open (BLOCKED, DEFERRED, the limits, a NOT_TOUCHED answer); WAIT: it came
+  during PictureOpening's usual wait before an opening, nothing touched (fix round 2026-12-08: never a window's);
 - FETCH_NAME / FETCH_CHAT / FETCH_CLICK / FETCH_RECORD: PRM_PICTURE_FETCH's rungs (src/prm/picture_fetch.py: its looks
   by name, its chat opened alone, its picture clicked, its record opened; ENDED when it gave one up).
 
-Outcomes: FOUND (the full file), MISSING, THUMB (only its thumbnail: never counted found), SKIPPED (no look made),
+Outcomes: FOUND (the full file), MISSING (also a file taken by its time whose name is not the message's: BY_TIME, fix
+round 2026-12-08), THUMB (only its thumbnail: never counted found), SKIPPED (no look made),
 OPENED (a record's window opening made: whether each of its pictures came is the look's right after).
 
 Never raises; no lock of its own (the store's only, held for one statement and never by a window chore: the WCDB poll
@@ -64,6 +67,7 @@ OPEN_PICTURE = "open_picture"
 OPEN_RECORD = "open_record"
 ADMIN_DONE = "admin_done"
 NOT_OPENED = "not_opened"
+WAIT = "wait"                # PictureOpening's usual wait before it opens a picture: it came meanwhile, nothing touched
 # 取图排队 (PRM_PICTURE_FETCH, src/prm/picture_fetch.py): its rungs a (looks by name), b (the chat opened), c (the
 # picture clicked), d (the record opened)
 FETCH_NAME = "fetch_name"
@@ -71,7 +75,7 @@ FETCH_CHAT = "fetch_chat"
 FETCH_CLICK = "fetch_click"
 FETCH_RECORD = "fetch_record"
 STEPS = (FIRST, LOOK, NAMED_WAIT, SHOWN_WAIT, TASK_LOOK, KEPT_LOOK, OPEN_PICTURE, OPEN_RECORD, ADMIN_DONE, NOT_OPENED,
-         FETCH_NAME, FETCH_CHAT, FETCH_CLICK, FETCH_RECORD)
+         WAIT, FETCH_NAME, FETCH_CHAT, FETCH_CLICK, FETCH_RECORD)
 # Steps never merged with the one before (each is a window opening, kept one by one)
 UNMERGED = (OPEN_PICTURE, OPEN_RECORD, FETCH_CHAT, FETCH_CLICK, FETCH_RECORD)
 
@@ -86,11 +90,13 @@ OPENED = "opened"            # a record's window opening made (whether each pict
 # ``not_downloaded``, ``no_name`` …; PictureOpening's refusals as REFUSALS says)
 ABSENT = "absent"            # a record's picture: not on this PC
 UNPROVEN = "unproven"        # a record's picture: files that may be it are here, none proven
-WAITED = "waited"            # it came during PictureOpening's usual wait, nothing touched
+BY_TIME = "by_time"          # the look took a file by its time whose name is not the message's: not its picture
 BLOCKED = "blocked"          # the window may not be driven on this thread now (a picture's opening dropped)
 DEFERRED = "deferred"        # ... a record's put off to PRM's sender thread (``run_deferred``)
 ERROR = "error"
 ENDED = "ended"              # 取图排队 gave it up: END_SEC after the message
+FULL = "full"                # ... the queue was full (QUEUE_MAX): the least needed went
+UNREADABLE = "unreadable"    # ... its record could not be read any more (out of the latest rows the backend reads)
 
 # What needed it
 DRAFT = "draft"
@@ -158,10 +164,14 @@ class PictureLedger:
     """The ledger's writer (the module's docstring).  ``store``: PRM's; ``clock``: this PC's (a seam for tests).
     ``on_found(chat, message_id, place)``: told when a full file is found (PRM_PICTURE_FETCH's queue), never raising."""
 
-    def __init__(self, store, config, clock: Callable[[], float] = time.time):
+    def __init__(self, store, config, clock: Callable[[], float] = time.time,
+                 local: Optional[Callable[[float], float]] = None):
         self.on = ledger_on(config)
         self._store = store
         self._clock = clock
+        # (fix round 2026-12-08: the message's time is WeChat's, every other time here this PC's, which has been hours
+        # off: ``written_at`` is kept on this PC's clock, as PrmService ``_local`` makes it; None: as it is)
+        self._local = local
         self.on_found: Optional[Callable] = None
         # ``on_missing(chat, message_id, place, msg, need, written)``: told when a look finds a picture missing (a picture
         # message's first look, ``msg`` its message; a record's picture ABSENT, ``msg`` None): PRM_PICTURE_FETCH's queue
@@ -177,41 +187,54 @@ class PictureLedger:
 
     def note(self, chat: str, message_id: str, place: str = "", *, step: Optional[str] = None, out: str = MISSING,
              why: str = "", path: str = "", need: str = "", written=None, stem: str = "", create: bool = True,
-             later: Optional[str] = None) -> str:
+             later: Optional[str] = None, names=(), fold_into=()) -> str:
         """One look or step at a picture.  ``path``: the readable file a look found (its facts read: a thumbnail is
-        THUMB, never found); ``step`` None: the step ``during`` says, else FIRST for a picture with no row yet, ``later``
-        (LOOK when not said) after.  The step written ("" none).  Never raises."""
+        THUMB, never found; a file whose md5 name is none of ``names``, the message's own, was taken by its time: MISSING
+        BY_TIME, never found); ``step`` None: the step ``during`` says, else FIRST for a picture with no row yet, ``later``
+        (LOOK when not said) after; ``fold_into``: steps a found file right after is the same attempt of (the store's).
+        The outcome written (FOUND, MISSING, THUMB …; "" when nothing was).  Never raises."""
         if not self.on or not chat or not message_id:
             return ""
         try:
             file = None
             if path:
                 facts = file_facts(path)
+                wanted = {stem_of(n) for n in names or () if stem_of(n)}
                 if facts.get("thumb"):
-                    out, why = THUMB, why
+                    out = THUMB
+                elif wanted and facts.get("stem") and facts["stem"] not in wanted:
+                    out, why = MISSING, BY_TIME            # (another message's picture by its time: not this one)
                 else:
                     out = FOUND
                     file = {"mtime": facts.get("mtime"), "ctime": facts.get("ctime")}
-                stem = stem or str(facts.get("stem") or "")
+                stem = stem or (str(facts.get("stem") or "") if out == FOUND else "")
             step = step or _context()
             written = float(written) if isinstance(written, (int, float)) and not isinstance(written, bool) and written \
                 else None
+            if written is not None and self._local is not None:
+                written = float(self._local(written))
             done = self._store.picture_note(str(chat), str(message_id), str(place or ""), step=step, out=out, why=why,
                                             now=self._clock(), need=need, written=written, stem=stem_of(stem),
                                             file=file, merge=(step or later) not in UNMERGED, create=create,
-                                            first_step=FIRST, later_step=later or LOOK)
-            if file is not None and done and self.on_found is not None:
+                                            first_step=FIRST, later_step=later or LOOK, fold_into=tuple(fold_into))
+            if not done:
+                return ""
+            if file is not None and self.on_found is not None:
                 self.on_found(str(chat), str(message_id), str(place or ""))
-            return done
+            return out
         except Exception:
             logger.warning("PRM: 图片台账: a look at a picture of %s… could not be written", str(chat)[:8], exc_info=True)
             return ""
 
     def looked(self, chat: str, message_id: str, place: str, path, diag=None, **kw) -> str:
         """A look's answer written: a picture message's (``path`` or nothing), a record picture's (``record_picture``'s
-        ``(path, diag)``: ``diag`` None and no path is no such picture: written only on a row there is)."""
+        ``(path, diag)``: ``diag`` None and no path is no such picture: written only on a row there is).  The outcome
+        (``note``'s)."""
         if path:
-            return self.note(chat, message_id, place, path=str(path), **kw)
+            out = self.note(chat, message_id, place, path=str(path), **kw)
+            if out == THUMB and place and self.on:     # (only its thumbnail: the record still has to be opened)
+                self._missing(chat, message_id, place, None, str(kw.get("need") or ""), kw.get("written"))
+            return out
         why = ""
         if place:
             if diag is None:
@@ -277,21 +300,22 @@ class PictureNote:
         self._msg = msg
         self._chat, self._mid = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
         names = msg.get("media_names") or []
+        names = [str(n) for n in names] if isinstance(names, (list, tuple)) else []
         written = msg.get("timestamp")
-        self._kw = {"need": need, "written": written,
-                    "stem": str(names[0]) if isinstance(names, (list, tuple)) and names else ""}
+        self._kw = {"need": need, "written": written, "stem": names[0] if names else "", "names": tuple(names)}
 
     def looked(self, path: str) -> None:
-        self._ledger.note(self._chat, self._mid, path=path or "", **self._kw)
-        if not path:
+        out = self._ledger.note(self._chat, self._mid, path=path or "", **self._kw)
+        if out != FOUND:                               # (missing, or only another message's picture by its time)
             self._ledger._missing(self._chat, self._mid, "", self._msg, self._kw["need"], self._kw["written"])
 
     def named(self, path: str) -> None:
         self._ledger.note(self._chat, self._mid, step=NAMED_WAIT, path=path or "", **self._kw)
 
     def opened(self, path: str) -> None:
-        if path:
-            self._ledger.note(self._chat, self._mid, step=OPEN_PICTURE, path=path, **self._kw)
+        if path:                                       # (its wait's or its opening's attempt, its file known now)
+            self._ledger.note(self._chat, self._mid, step=OPEN_PICTURE, path=path, fold_into=(OPEN_PICTURE, WAIT),
+                              **self._kw)
 
     def shown(self, path: str) -> None:
         self._ledger.note(self._chat, self._mid, step=SHOWN_WAIT, path=path or "", **self._kw)

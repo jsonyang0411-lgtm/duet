@@ -809,6 +809,18 @@ class BossDm:
                                          "seen": float(self._clock())}][-PICTURES_KEPT:]
             self._save()
 
+    def kept_refs(self, deal_id: int) -> set:
+        """取图排队: ``{(his chat, record message id)}`` of this deal's records whose pictures are kept to be looked for
+        again (a 「做事」 preparation waits for their first window attempt).  Quiet, never raises."""
+        if not self.on:
+            return set()
+        try:
+            with self._lock:
+                return {(str(p.get("chat") or ""), str(p.get("id") or "")) for p in self._load().get("pictures") or []
+                        if p.get("deal") == int(deal_id)}
+        except Exception:
+            return set()
+
     def kept_records(self) -> set:
         """取图排队 (PRM_PICTURE_FETCH): ``{(his chat, record message id)}`` of the records whose pictures are kept to be
         looked for again (``lost_pictures``).  Quiet, never raises."""
@@ -864,7 +876,7 @@ class BossDm:
                         continue
                     if ledger is not None:             # (图片台账: KEPT_LOOK or ADMIN_DONE, the caller's ``during``)
                         ledger.looked(str(ref["chat"]), str(ref["id"]), str(place), path, diag,
-                                      need=picture_ledger.BOSS_DM)
+                                      need=picture_ledger.BOSS_DM, written=ref.get("at"))
                     if path:
                         found.append((ref, place, str(path), record_files.name_for(ref["chat"], ref["id"], place,
                                                                                      path)))

@@ -11,9 +11,10 @@
 ``dist\\data\\prm.db`` 跑也一样。
 
 先是这几天一共几张（图片消息 / 聊天记录里的）、第一眼就在的、后来靠每一步到的、还没到的、从发消息到图到电脑上用了多久（中位、
-最长）；然后列出还没到的每一张，和「有人动过才到的」（文件写下的时间离机器人的每一步都远：多半是有人在电脑上翻到了它、点开了
+最长）、窗口的每一步（打开聊天、点开图、点开聊天记录）各试了几次、之后两分钟内图到了几次；然后列出还没到的每一张，和「有人动过才到的」（文件写下的时间离机器人的每一步都远：多半是有人在电脑上翻到了它、点开了
 它）：聊天编号的前 8 位、时间、哪种、试过哪几步和为什么。表里没有名字和聊天里的话，这里也没有。``--all`` 每一张都列；
-``--json`` 给每一张一条记录。用 Mac 自带的 Python 3.9（``-I``）就能跑。
+``--json`` 给每一张一条记录（也只有编号的前 8 位）。消息的时间机器人是换成电脑的钟存的（2026-12-08 起）；比机器人第一眼还晚
+几分钟的（钟对不上时的老行）从第一眼算。用 Mac 自带的 Python 3.9（``-I``）就能跑。
 """
 from __future__ import annotations
 
@@ -32,6 +33,9 @@ from pathlib import Path
 
 DAYS = 3                     # pictures first looked for this many days before the newest thing in the database
 PERSON_GAP_SEC = 120         # a file written this long away from every step of the bot's came after a person acted
+CLOCK_SLACK_SEC = 300        # a message "written" more than this after the bot first looked: the clocks disagree
+CAME_AFTER_SEC = 120         # a window step's file came after it: found by that kind of step within this long
+ID_CHARS = 8                 # what is shown of a chat's or a message's id (the text and --json alike)
 STEPS_SHOWN = 12             # a picture's attempts listed (the latest)
 BACKUP_GLOB = "webot-backup-*.zip"
 DB_MEMBER = "data/prm.db"    # the bot's database inside a backup (``bot/data/prm.db``)
@@ -41,7 +45,8 @@ NO_TABLE = "这份数据库里还没有图片台账（2026-12-08 以前的机器
 STEP_WORDS = {"first": "第一眼", "look": "再看一眼", "named_wait": "按名字再等一下（截图以前）",
               "shown_wait": "截图打开聊天以后", "task_look": "「做事」每分钟按名字再找", "kept_look": "「做事」再找聊天记录里的图",
               "open_picture": "窗口里点开图", "open_record": "窗口里点开聊天记录", "admin_done": "「任务 T 好了」",
-              "not_opened": "没点开", "fetch_name": "取图排队：按名字再找", "fetch_chat": "取图排队：打开聊天",
+              "not_opened": "没点开", "wait": "等了一下（没动窗口）", "fetch_name": "取图排队：按名字再找",
+              "fetch_chat": "取图排队：打开聊天",
               "fetch_click": "取图排队：点开图", "fetch_record": "取图排队：点开聊天记录"}
 OUT_WORDS = {"found": "到了", "missing": "没有", "thumbnail": "只有缩略图", "skipped": "没做", "opened": "点开了"}
 WHY_WORDS = {"absent": "没下载", "unproven": "有像的文件、认不准", "none": "没有这张图", "waited": "等了一下就有了",
@@ -53,9 +58,15 @@ WHY_WORDS = {"absent": "没下载", "unproven": "有像的文件、认不准", "
              "not_in_front": "微信不在最前面", "no_chores": "这台电脑不能动窗口", "no_name": "聊天没有能搜的名字",
              "not_found": "没找到这条消息", "stopped": "机器人在停", "no_window": "没找到微信窗口",
              "no_ocr": "没有屏幕识别", "unsupported": "这台电脑不能这样动窗口", "ended": "48 小时到了，不再找",
-             "chat_gap": "刚打开过一个聊天", "chat_hour": "这一小时打开聊天够了"}
+             "chat_gap": "刚打开过一个聊天", "chat_hour": "这一小时打开聊天够了",
+             "by_time": "按时间拿到的是别的消息的图", "full": "排队满了，让给更要紧的", "unreadable": "那份聊天记录读不到了",
+             "gone": "已经到了"}
 NEED_WORDS = {"draft": "草稿", "task": "做事", "premise": "老板私聊（前提）", "boss_dm": "老板私聊交代"}
 BOT_STEPS = ("shown_wait", "open_picture", "open_record", "fetch_chat", "fetch_click", "fetch_record")
+# The window's steps, each kind told with how often the file came after it (B, fix round 2026-12-08: whether the switch
+# earns its keep): showing the chat, clicking the picture, opening a record
+WINDOW_KINDS = (("chat", "打开聊天", ("fetch_chat",)), ("click", "点开图", ("open_picture", "fetch_click")),
+                ("record", "点开聊天记录", ("open_record", "fetch_record")))
 
 
 class Unusable(Exception):
@@ -158,10 +169,19 @@ def span(seconds) -> str:
     return f"{s // 86400} 天" + (f" {s % 86400 // 3600} 小时" if s % 86400 // 3600 else "")
 
 
+def start_of(row: dict) -> float:
+    """When the picture came, on this PC's clock: the message's time (the bot keeps it so since 2026-12-08), unless it
+    says after the bot first looked (the clocks disagreed: an older row, a clock that was off): then the first look."""
+    written, first = float(row.get("written_at") or 0), float(row.get("first_at") or 0)
+    if not written or (first and written > first + CLOCK_SLACK_SEC):
+        return first
+    return written
+
+
 def bot_times(row: dict) -> list:
     """When a step of the bot's put the picture on WeChat's screen (or the message came: WeChat writes the full file of
     a chat open on the screen at once): the message's time, each window step made (not one refused or skipped)."""
-    times = [float(row["written_at"])] if row.get("written_at") else []
+    times = [start_of(row)] if start_of(row) else []
     for a in row["attempts"]:
         if a.get("step") in BOT_STEPS and a.get("out") != "skipped" and a.get("why") != "waited":
             times += [float(a.get("at") or 0)] + ([float(a["last"])] if a.get("last") else [])
@@ -170,23 +190,34 @@ def bot_times(row: dict) -> list:
 
 def record(row) -> dict:
     """One picture of the ledger and what became of it (``state``: first / later / missing)."""
-    out = {k: row[k] for k in ("id", "chat_id", "message_id", "place", "kind", "written_at", "first_at", "found_at",
-                               "found_step", "file_mtime", "file_ctime")}
+    out = {k: row[k] for k in ("id", "place", "kind", "written_at", "first_at", "found_at", "found_step", "file_mtime",
+                               "file_ctime")}
     out["attempts"] = [a for a in loaded(row["attempts"], []) if isinstance(a, dict)]
     out["need"] = [n for n in str(row["need"] or "").split(",") if n]
-    out["chat"] = str(row["chat_id"] or "")[:8]
+    out["chat"] = str(row["chat_id"] or "")[:ID_CHARS]          # (never the whole id: the text and --json alike)
+    out["message"] = str(row["message_id"] or "")[:ID_CHARS]
     if row["found_at"] is None:
         out["state"] = "missing"
         out["thumb"] = any(a.get("out") == "thumbnail" for a in out["attempts"])
     else:
         out["state"] = "first" if row["found_step"] == "first" else "later"
-    start = float(row["written_at"] or row["first_at"] or 0)
+    start = start_of(out)
     came = float(row["file_mtime"] or row["found_at"] or 0) if row["found_at"] is not None else 0.0
     out["delay"] = max(0.0, came - start) if came and start else None
     mtime = float(row["file_mtime"]) if row["file_mtime"] else None
     out["person"] = bool(out["state"] == "later" and mtime is not None
                          and all(abs(mtime - t) > PERSON_GAP_SEC for t in bot_times(out)))
     return out
+
+
+def window_try(kind: str, a: dict) -> bool:
+    """Is this attempt one window step made (not refused, not the look right after it)?  A record's opening is written
+    「opened」 on each of its pictures; a click with the chores' answer as its reason; a chat shown, its look after."""
+    if kind == "record":
+        return a.get("out") == "opened"
+    if kind == "click":
+        return a.get("out") in ("found", "missing") and bool(a.get("why"))
+    return a.get("out") in ("found", "missing")
 
 
 def review(db, days: float = DAYS) -> dict:
@@ -197,6 +228,17 @@ def review(db, days: float = DAYS) -> dict:
         pictures = [record(r) for r in db.execute("SELECT * FROM picture_ledger WHERE first_at >= ? ORDER BY first_at,"
                                                   " id", (asof - days * 86400,))]
     later = [p for p in pictures if p["state"] == "later"]
+    window = {kind: {"tried": 0, "came": 0} for kind, _, _ in WINDOW_KINDS}
+    for p in pictures:
+        for kind, _, steps in WINDOW_KINDS:
+            for a in p["attempts"]:
+                if a.get("step") not in steps or not window_try(kind, a):
+                    continue
+                window[kind]["tried"] += 1
+                at = float(a.get("at") or 0)
+                if (p["found_at"] is not None and p["found_step"] in steps
+                        and at - 1 <= float(p["found_at"]) <= at + CAME_AFTER_SEC):
+                    window[kind]["came"] += 1
     delays = sorted(p["delay"] for p in pictures if p["delay"] is not None)
     by_step: dict = {}
     for p in later:
@@ -212,7 +254,7 @@ def review(db, days: float = DAYS) -> dict:
                        "missing": sum(1 for p in pictures if p["state"] == "missing"),
                        "thumb": sum(1 for p in pictures if p.get("thumb")),
                        "person": sum(1 for p in pictures if p["person"])},
-            "by_step": by_step, "need": needs,
+            "by_step": by_step, "need": needs, "window": window,
             "delay": {"median": statistics.median(delays), "max": delays[-1], "n": len(delays)} if delays else None}
 
 
@@ -269,6 +311,10 @@ def report(result: dict, label: str, everything: bool = False) -> list:
         out.append(f"  从发消息到图到电脑上：中位 {span(d['median'])}，最长 {span(d['max'])}（{d['n']} 张算得出）")
     if result["need"]:
         out.append("  要它的：" + " · ".join(f"{NEED_WORDS.get(n, n)} {k}" for n, k in result["need"].items()))
+    tried = [(word, result["window"][kind]) for kind, word, _ in WINDOW_KINDS if result["window"][kind]["tried"]]
+    out.append("  窗口的每一步：" + ("；".join(f"{word} 试了 {w['tried']} 次，之后 {CAME_AFTER_SEC // 60} 分钟内图到了 "
+                                            f"{w['came']} 次（{w['came'] * 100 // w['tried']}%）" for word, w in tried)
+                                  if tried else "这几天没动过窗口"))
     if everything:
         out.append(f"全部 {len(pictures)} 张：")
         for p in pictures:

@@ -261,10 +261,48 @@ def test_an_answer_before_the_window_was_touched_the_usual_wait_and_a_blocked_th
     blocked.record(CHAT, "r-2", lambda: False)
     by_id = {(r["message_id"], r["place"]): steps(r) for r in rows(led._store)}
     assert by_id[("m-1", "")] == [("not_opened", "skipped", "no_name")]
-    assert by_id[("m-2", "")] == [("open_picture", "found", "waited")]
+    assert by_id[("m-2", "")] == [("wait", "found", "")]                   # (nothing touched: no window's)
     assert by_id[("m-3", "")] == [("not_opened", "skipped", "blocked")]
     assert by_id[("r-2", "4")] == [("first", "missing", "absent"), ("not_opened", "skipped", "deferred")]
     assert ("r-1", "") not in by_id
+
+
+def test_a_picture_that_came_during_the_wait_is_no_windows(tmp_path):
+    """Fix round 2026-12-08 (5): it came during PictureOpening's usual wait, nothing touched: the wait's, never
+    「窗口里点开图」's (the report's count of what a window step brought stays honest)."""
+    led = ledger()
+    full = write_picture(tmp_path / f"{NAME_1}.jpg")
+    o, window, _ = opening(led)
+    note = led.noter(named_msg(), pl.DRAFT)
+    note.looked("")
+    assert o.picture(CHAT, "m-1", lambda: True) is True and window.calls == []
+    note.opened(str(full))                                                  # (resolve's look after it)
+    [row] = rows(led._store)
+    assert steps(row) == [("first", "missing", ""), ("wait", "found", "")] and row["found_step"] == "wait"
+
+
+def test_a_file_taken_by_its_time_is_not_the_messages_own(tmp_path):
+    """Fix round 2026-12-08 (2): the message names its file; the look took another's by its time: MISSING by_time."""
+    led = ledger()
+    other = write_picture(tmp_path / ("f" * 32 + ".jpg"))
+    found = []
+    led.on_found = lambda *a: found.append(a)
+    missed = []
+    led.on_missing = lambda *a: missed.append(a[:3])
+    led.noter(named_msg(), pl.DRAFT).looked(str(other))
+    [row] = rows(led._store)
+    assert steps(row) == [("first", "missing", "by_time")] and row["found_at"] is None and found == []
+    assert missed == [(CHAT, "m-1", "")]                                    # (queued all the same)
+    own = write_picture(tmp_path / f"{NAME_1}.jpg")
+    assert led.note(CHAT, "m-1", path=str(own), names=(NAME_1,)) == pl.FOUND and found == [(CHAT, "m-1", "")]
+
+
+def test_the_messages_time_is_kept_on_this_pcs_clock():
+    """Fix round 2026-12-08 (6): WeChat's time made local (PrmService ``_local``: a PC 3 hours fast)."""
+    led = PictureLedger(PrmStore(":memory:"), ON, clock=Tick(T0 + 3 * 3600), local=lambda t: t + 3 * 3600)
+    led.note(CHAT, "m-1", written=T0 - 2)
+    [row] = rows(led._store)
+    assert row["written_at"] == T0 - 2 + 3 * 3600 and row["first_at"] == T0 + 3 * 3600
 
 
 def test_a_records_looks_its_opening_on_each_picture_and_the_run_deferred(tmp_path):

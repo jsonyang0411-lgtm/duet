@@ -2282,7 +2282,7 @@ class PrmService:
         # 图片台账 (src/prm/picture_ledger.py, 2026-12-08; no switch: it only writes down): every picture this bot looks
         # for, every look and window step at it and when its file came, in prm.db (``picture_ledger``); the Mac's edge
         # side: nothing written
-        self.picture_ledger = PictureLedger(self._store, config, clock=clock)
+        self.picture_ledger = PictureLedger(self._store, config, clock=clock, local=self._local)
         self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open,
                                             blocked=self._window_blocked, store=self._store, clock=clock,
                                             blocked_why=self._window_blocked_why, ledger=self.picture_ledger)
@@ -12596,7 +12596,7 @@ class PrmService:
         self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
         self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
         self.account_card.sweep()                      # PRM_ACCOUNT_CARD: read back, 聚水潭's own, a check, a question
-        self.picture_fetch.sweep()                     # PRM_PICTURE_FETCH: the queued pictures fetched (30 s at most)
+        self.picture_fetch.sweep_looks()               # PRM_PICTURE_FETCH: the queued pictures looked for by name
         self.tasks.sweep()                             # PRM_TASKS: a judgement, a preparation, the tasks moved on
         self.staff_chat.sweep()                        # PRM_STAFF_CHAT: a 对接人's burst routed to one deal (or told)
         self.plan.sweep()                              # PRM_PLAN: a request a burst, the plans compared (and told)
@@ -12632,6 +12632,7 @@ class PrmService:
         self.sample_site.sweep()                       # PRM_SAMPLE_SITE_MIN: the 选款网站's new submissions (when due)
         self.sample_site.sweep_tiers()                 # PRM_SAMPLE_SITE_TIERS (co-pilot): one 档位 looked up (when due)
         self.alerts.sweep_login()                      # PRM_WECHAT_ALERTS: do 抖店 / 千帆 still answer (once an hour)
+        self.picture_fetch.sweep_window()              # PRM_PICTURE_FETCH: its window rungs, last (all the sends first)
         now = self._clock()
         if now - self._last_retention >= RETENTION_CHECK_SEC:
             self._last_retention = now
@@ -12672,9 +12673,23 @@ class PrmService:
         return went
 
     def _reply_waiting(self) -> bool:
-        """取图排队 (PRM_PICTURE_FETCH): does an approved reply wait for ``send_approved`` now (one waiting for its
-        group's name, a 百应 draft: not; their window time is not now)?  The fetch loop's window rungs wait for it."""
+        """取图排队 (PRM_PICTURE_FETCH): is something to send waiting for this thread now: an approved reply (one waiting
+        for its group's name, a 百应 draft: not; their window time is not now), a boss's ack owed (PRM_BOSS_ASKS), a line
+        owed to the admin's chat?  The fetch loop's window rungs wait for it.  (The 「稍等」 due are sent by this tick
+        before the window rungs run, ``tick``: one that falls due during a round goes at the next tick.)"""
+        if self._acks_owed or self.boss_groups.owes_lines():
+            return True
         return any(not is_buyin(p) and not name_waiting(p) for p in self._store.packets((APPROVED,), limit=50))
+
+    def _person_has(self, chat: str) -> bool:
+        """取图排队: does a person have this chat now (its deal in 人工接管 or 暂停)?  Its window rungs only for a
+        picture a waiting 「做事」 task needs then (an operator may be typing on this PC).  A chat of no deal: no."""
+        party = self._chat_party(str(chat or ""))
+        if party is None:
+            return False
+        now = self._clock()
+        deal = self._store.deal_of(party["id"], now)
+        return deals.effective_mode(deal, now) != COPILOT
 
     def send_approved(self) -> int:
         """Send every approved packet, oldest first; returns how many went out."""

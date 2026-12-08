@@ -201,6 +201,34 @@ def test_looked_for_by_its_name_only_never_another_picture_of_the_burst_by_its_t
     assert media.find_named_image_path(cfg, named_msg(NAME_2, "m-2")) == str(neighbour)
 
 
+def test_several_messages_of_a_chat_are_looked_for_by_one_walk_of_its_folder(tmp_path):
+    """取图排队's looks (2026-12-08, media ``find_named_image_paths``): the messages of one chat by one walk of its
+    folder, each by its own name only (never a thumbnail, never another picture by its time); a chat with no folder of
+    its own one by one, as ``find_named_image_path``."""
+    base = tmp_path / "wx"
+    folder = img_folder(base)
+    name_3 = "ab" * 16
+    write_picture(folder / f"{NAME_1}.jpg")
+    write_picture(folder / f"{NAME_2}_t.jpg")                               # (its thumbnail only)
+    write_picture(folder / f"{name_3}_h.jpg")
+    write_picture(folder / ("cd" * 16 + ".jpg"))                            # (another message's, the same second)
+    cfg = SimpleNamespace(wechat_data_dir=str(base), image_vision_lookback_sec=900)
+    walks = []
+    real = media._walk_pictures
+    with patch.object(media, "_walk_pictures", side_effect=lambda *a, **kw: walks.append(1) or real(*a, **kw)):
+        got = media.find_named_image_paths(cfg, [named_msg(NAME_1, "m-1"), named_msg(NAME_2, "m-2"),
+                                                 named_msg(name_3, "m-3"), named_msg("ef" * 16, "m-4")])
+    assert got == {"m-1": str(folder / f"{NAME_1}.jpg"), "m-3": str(folder / f"{name_3}_h.jpg")}
+    assert len(walks) == 1
+    for mid, name in (("m-1", NAME_1), ("m-2", NAME_2), ("m-3", name_3)):
+        media.forget_claims()
+        assert media.find_named_image_path(cfg, named_msg(name, mid)) == got.get(mid, "")
+    elsewhere = {**named_msg(NAME_1, "m-9", chat="wxid_nofolder01")}
+    with patch.object(media, "find_named_image_path", return_value="/x/one.jpg") as single:
+        assert media.find_named_image_paths(cfg, [elsewhere]) == {"m-9": "/x/one.jpg"}
+    single.assert_called_once()
+
+
 def test_the_window_opening_skips_its_own_first_wait_after_the_wait_by_name(tmp_path, works):
     seen: list = []
 

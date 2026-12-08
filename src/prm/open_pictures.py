@@ -356,7 +356,7 @@ class PictureOpening:
         for look in range(looks):
             try:
                 if present():
-                    self._note(key, pl.OPEN_PICTURE, pl.FOUND, pl.WAITED)      # (it came meanwhile: nothing touched)
+                    self._note(key, pl.WAIT, pl.FOUND)                         # (it came meanwhile: nothing touched)
                     return True
             except Exception:
                 return False
@@ -371,24 +371,29 @@ class PictureOpening:
 
     def _run(self, method: Callable, key: tuple, present: Callable[[], bool], what: str, owner=None,
              step: Optional[str] = None) -> bool:
+        """The backend's opening made.  ``owner`` (取图排队): its claim released whatever happens (fix round 2026-12-08: a
+        ``finally``; an answer that is no dict read as none instead of raising between the claim and its release)."""
         kind, chat, message_id = key
         step = step or (pl.OPEN_RECORD if kind == "record" else pl.OPEN_PICTURE)
+        released = owner is None
         try:
-            out = method(chat, message_id, present) or {}
-        except Exception:
-            logger.exception("PRM: 窗口里点开图: %s of %s… could not be opened", what, chat[:8])
-            if owner is not None:
+            try:
+                out = method(chat, message_id, present) or {}
+            except Exception:
+                logger.exception("PRM: 窗口里点开图: %s of %s… could not be opened", what, chat[:8])
+                self._note(key, step, pl.MISSING, pl.ERROR)
+                return False
+            out = out if isinstance(out, dict) else {}
+            if out.get("reason") in NOT_TOUCHED:
+                released = True
+                self._give_back(key, owner)
+                logger.info("PRM: 窗口里点开图: %s of %s… not opened (%s): no try counted", what, chat[:8],
+                            out.get("reason"))
+                self._note(key, pl.NOT_OPENED, pl.SKIPPED, str(out.get("reason")))
+                return False
+        finally:
+            if not released:
                 owner.release(key, touched=True)
-            self._note(key, step, pl.MISSING, pl.ERROR)
-            return False
-        if out.get("reason") in NOT_TOUCHED:
-            self._give_back(key, owner)
-            logger.info("PRM: 窗口里点开图: %s of %s… not opened (%s): no try counted", what, chat[:8],
-                        out.get("reason"))
-            self._note(key, pl.NOT_OPENED, pl.SKIPPED, str(out.get("reason")))
-            return False
-        if owner is not None:
-            owner.release(key, touched=True)
         self._outcome(key, "opened")
         ok = bool(out.get("ok"))
         logger.info("PRM: 窗口里点开图: %s of %s… opened in the window: %s (%s)", what, chat[:8],     # (one line a
@@ -412,7 +417,7 @@ class PictureOpening:
         except Exception:
             return True
 
-    def chat_rung(self, chat: str, present: Callable[[], bool]) -> tuple:
+    def chat_rung(self, chat: str, present: Callable[[], bool], wait: Optional[float] = None) -> tuple:
         """Rung b: the chat opened alone so WeChat downloads what its pane shows (the backend's ``open_chat_pictures``:
         src/wechat/chat_chores.py ``show_chat``), under this opening's rules (this switch, the chats it drafts for, never
         on a blocked thread) and caps of its own (CHAT_GAP_SEC, CHAT_PER_HOUR: an opening of a chat is cheaper than a
@@ -433,11 +438,11 @@ class PictureOpening:
                 return False, REFUSALS[CHAT_HOUR_WHY]
             self._chats.append(now)
         try:
-            out = method(chat, present) or {}
+            out = method(chat, present, **({"wait": wait} if wait is not None else {})) or {}
         except Exception:
             logger.exception("PRM: 取图排队: the chat %s… could not be opened", chat[:8])
             return True, pl.ERROR
-        reason = str(out.get("reason") or "")
+        reason = str(out.get("reason") or "") if isinstance(out, dict) else ""
         if reason in NOT_TOUCHED:
             with self._lock:
                 if self._chats:
@@ -448,20 +453,26 @@ class PictureOpening:
     def click_rung(self, kind: str, chat: str, message_id: str, present: Callable[[], bool], step: str) -> tuple:
         """Rungs c / d: the picture message clicked (``open_chat_picture``) or the record opened
         (``open_record_pictures``) as ``picture`` / ``record`` open them, its turn the queue's (``_allowed``: this
-        opening's GAP_SEC and PER_HOUR, then the queue's claim), the ledger told as ``step``.  ``(tried, ok)``: whether an
-        opening was asked of the backend, whether its file came.  Never raises."""
+        opening's GAP_SEC and PER_HOUR, then the queue's claim), the ledger told as ``step``.  ``(tried, ok, why)``:
+        whether an opening was asked of the backend, whether its file came, why none was (GAP_WHY / HOUR_WHY: the caps,
+        global; ``gone``: not the queue's any more, its file found meanwhile: never opened by this one's own tries).
+        Never raises."""
         key = ("record" if kind == "record" else "picture", chat, message_id)
         method = self._gate(chat, "open_record_pictures" if key[0] == "record" else "open_chat_picture")
-        if method is None or self._is_blocked():
-            return False, False
+        if method is None:
+            return False, False, "unsupported"
+        if self._is_blocked():
+            return False, False, pl.BLOCKED
         owner = self._owner(key)
+        if owner is None:
+            return False, False, "gone"
         why = self._allowed(key, owner)
         if why:
-            logger.info("PRM: 取图排队: %s of %s… is not opened (%s)", "a 聊天记录" if key[0] == "record" else "a picture",
-                        chat[:8], why)
-            return False, False
+            logger.debug("PRM: 取图排队: %s of %s… is not opened (%s)", "a 聊天记录" if key[0] == "record" else "a picture",
+                         chat[:8], why)
+            return False, False, why
         return True, self._run(method, key, present, "a 聊天记录" if key[0] == "record" else "a picture", owner=owner,
-                               step=step)
+                               step=step), ""
 
     def _came(self, chat: str, message_id: str) -> bool:
         """Did an opening of this record bring a picture of it within RECORD_CAME_SEC (the ledger's step of a picture of

@@ -112,20 +112,79 @@ def test_the_text_lists_the_missing_ones_and_the_ones_a_person_brought(world):
         assert whole not in text
     every = world.text(everything=True)
     assert "全部 6 张：" in every and every.count("  · ") == 6
+    # (B, fix round 2026-12-08) each window step: how often the file came after it
+    assert "窗口的每一步：点开聊天记录 试了 2 次，之后 2 分钟内图到了 1 次（50%）" in text
 
 
 def test_a_pictures_attempts_shown_are_the_latest(world, monkeypatch):
     monkeypatch.setattr(review, "STEPS_SHOWN", 2)
-    [m3] = [p for p in world.result()["pictures"] if p["message_id"] == "m3"]
+    [m3] = [p for p in world.result()["pictures"] if p["message"] == "m3"]
     tried = review.said(m3)[-1]
     assert tried.startswith("    试过：（还有更早的 3 步）→ ") and tried.count("→") == 2
     assert tried.endswith("「做事」每分钟按名字再找 到了")
 
 
+def test_each_window_step_says_how_often_the_file_came_after_it(tmp_path):
+    w = World(tmp_path)
+    t = T0
+    for n, came in enumerate((True, False, False, True)):               # (the chat shown: 4 times, 2 brought it)
+        mid = f"c{n}"
+        w.note(HER, mid, at=t + n, written=t + n)
+        w.note(HER, mid, at=t + 20 + n, step=pl.FETCH_CHAT, out=pl.FOUND if came else pl.MISSING,
+               file={"mtime": t + 19 + n, "ctime": t + 19 + n} if came else None)
+    w.note(HER, "p1", at=t + 30, written=t + 29)                            # (a click: its file came)
+    w.note(HER, "p1", at=t + 40, step=pl.OPEN_PICTURE, out=pl.FOUND, why="opened",
+           file={"mtime": t + 39, "ctime": t + 39})
+    w.note(HER, "p2", at=t + 50, written=t + 49)                            # (a click: not; the gap: no click at all)
+    w.note(HER, "p2", at=t + 60, step=pl.FETCH_CLICK, out=pl.MISSING, why="not_downloaded")
+    w.note(HER, "p2", at=t + 61, step=pl.NOT_OPENED, out=pl.SKIPPED, why="gap")
+    w.note(HER, "p3", at=t + 70, written=t + 69)                            # (came during the wait: no window's)
+    w.note(HER, "p3", at=t + 72, step=pl.WAIT, out=pl.FOUND, file={"mtime": t + 71, "ctime": t + 71})
+    got = w.result()
+    assert got["window"] == {"chat": {"tried": 4, "came": 2}, "click": {"tried": 2, "came": 1},
+                             "record": {"tried": 0, "came": 0}}
+    text = w.text()
+    assert ("窗口的每一步：打开聊天 试了 4 次，之后 2 分钟内图到了 2 次（50%）；点开图 试了 2 次，之后 2 分钟内图到了 1 次（50%）"
+            in text)
+    assert "等了一下（没动窗口） 1" in text and "点开聊天记录 试了" not in text
+    w.store.close()
+
+
+def test_a_message_time_on_a_clock_that_was_off_is_not_taken_as_it_is(tmp_path):
+    """WeChat's clock and this PC's: the bot keeps the message's time on this PC's clock (PrmService ``_local``, the
+    measured skew: a PC 3 hours fast); a row whose message says it was written hours after the bot first looked at it
+    (clocks off, unmeasured) is counted from the first look."""
+    w = World(tmp_path)
+    fast = 3 * 3600
+    from src.prm.picture_ledger import PictureLedger
+    from types import SimpleNamespace
+    led = PictureLedger(w.store, SimpleNamespace(prm_copilot="on"), clock=lambda: T0 + fast + 5,
+                        local=lambda written: written + fast)
+    picture = tmp_path / f"{'a' * 32}.jpg"
+    picture.write_bytes(b"x" * 200)
+    import os
+    os.utime(picture, (T0 + fast + 4, T0 + fast + 4))
+    led.note(HER, "k1", path=str(picture), written=T0)                     # (WeChat's time; the PC 3 h ahead)
+    w.note(HER, "k2", at=T0 + 10, written=T0 + 10 + fast)                   # (an older row: WeChat's time ahead)
+    w.note(HER, "k2", at=T0 + 40, step=pl.TASK_LOOK, out=pl.FOUND, file={"mtime": T0 + 35, "ctime": T0 + 35})
+    got = {p["message"]: p for p in w.result()["pictures"]}
+    assert got["k1"]["written_at"] == T0 + fast and got["k1"]["delay"] == pytest.approx(4.0, abs=0.2)
+    assert got["k2"]["delay"] == pytest.approx(25.0)                        # (from its first look, not 3 h before)
+    w.store.close()
+
+
+def test_json_shows_the_same_short_ids_as_the_text(world):
+    got = json.loads(json.dumps(world.result(), ensure_ascii=False))
+    dumped = json.dumps(got, ensure_ascii=False)
+    assert HER not in dumped and GROUP not in dumped and BOSS not in dumped
+    assert {p["chat"] for p in got["pictures"]} == {HER[:8], GROUP[:8], BOSS[:8]}
+    assert all(len(p["message"]) <= 8 and "chat_id" not in p and "message_id" not in p for p in got["pictures"])
+
+
 def test_a_bot_step_near_the_files_time_is_no_person(world):
     """m2's file came a moment after its message (the chat on the screen) and r1's picture 3 right after the window
     opening: neither is a person's."""
-    got = {(p["message_id"], p["place"]): p for p in world.result()["pictures"]}
+    got = {(p["message"], p["place"]): p for p in world.result()["pictures"]}
     assert got[("m2", "")]["person"] is False and got[("r1", "3")]["person"] is False
     assert got[("m3", "")]["person"] is True
 

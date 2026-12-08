@@ -3064,13 +3064,15 @@ class PrmStore:
     def picture_note(self, chat_id: str, message_id: str, place: str = "", *, step: Optional[str], out: str,
                      why: str = "", now: Optional[float] = None, need: str = "", written: Optional[float] = None,
                      stem: str = "", file: Optional[dict] = None, merge: bool = True, create: bool = True,
-                     first_step: str = "first", later_step: str = "look") -> str:
+                     first_step: str = "first", later_step: str = "look", fold_into: tuple = ()) -> str:
         """One look or step at a picture of the ledger, in one statement's time under the store's lock: its row made
         when it has none (``create``; ``first_at`` now, ``step`` None is ``first_step`` then, else ``later_step``),
         ``need`` added to what needed it, ``written`` / ``stem`` kept when not known yet, the attempt appended (``merge``: a
         run of the same step, outcome and reason is one entry, ``n`` and ``last``), and with ``file`` (``{"mtime",
-        "ctime"}``: the full file found) its arrival when none was written yet.  The step written ("" when nothing was:
-        no row and ``create`` False)."""
+        "ctime"}``: the full file found) its arrival when none was written yet.  ``fold_into``: a found file whose last
+        attempt is one of these steps with the same outcome and no reason here is that attempt (its file known now, its
+        step the arrival's: PictureOpening's wait, fix round 2026-12-08).  The step written ("" when nothing was: no row
+        and ``create`` False)."""
         now = time.time() if now is None else float(now)
         key = (str(chat_id), str(message_id), str(place or ""))
         with self._lock:
@@ -3090,6 +3092,9 @@ class PrmStore:
             attempts = [a for a in _loads(row["attempts"], []) if isinstance(a, dict)]
             at = round(now, 1)
             last = attempts[-1] if attempts else None
+            if (file is not None and last is not None and not why and last.get("out") == out
+                    and last.get("step") in fold_into):
+                step = str(last["step"])               # (the attempt that brought it, its file known now)
             same = last is not None and last.get("step") == step and last.get("out") == out
             if same and merge and last.get("why", "") == why:
                 last["n"] = int(last.get("n") or 1) + 1

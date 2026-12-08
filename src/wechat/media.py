@@ -335,6 +335,75 @@ def find_named_image_path(config: Any, record: dict) -> str:
     return ""
 
 
+def find_named_image_paths(config: Any, records: list) -> dict:
+    """``find_named_image_path`` for several messages at once (取图排队's looks by name, PRM_PICTURE_FETCH, 2026-12-08):
+    the messages of one chat looked for by ONE walk of that chat's attach folder (``msg/attach/<md5>``: the walk is the
+    cost, not the names), each by its own names only, never a thumbnail, never another picture by its time — the very
+    rules of ``find_named_image_path``, which a chat with no folder of its own (WeChat 3) still gets one by one.
+    ``{message id: readable picture}`` of the ones found."""
+    out: dict = {}
+    max_bytes = int(getattr(config, "image_vision_max_bytes", DEFAULT_MAX_IMAGE_BYTES) or DEFAULT_MAX_IMAGE_BYTES)
+    wechat_data_dir = str(getattr(config, "wechat_data_dir", "") or "")
+    lookback = int(getattr(config, "image_vision_lookback_sec", 900) or 900)
+    chats: dict = {}
+    for record in records or []:
+        if isinstance(record, dict) and _names_of(record):
+            chats.setdefault(str(record.get("chat_id", "") or ""), []).append(record)
+    for chat_id, recs in chats.items():
+        left = list(recs)
+        bases: list = []
+        for base in [str(r.get("media_base_dir", "") or "").strip() for r in recs] + [wechat_data_dir]:
+            if base and base.lower() not in {b.lower() for b in bases}:
+                bases.append(base)
+        chat_md5 = hashlib.md5(chat_id.encode("utf-8")).hexdigest() if chat_id else ""
+        had_folder = False
+        for base in bases:
+            if not left:
+                break
+            folders = [a / "msg" / "attach" / chat_md5 for a in _candidate_bases(base)
+                       if chat_md5 and (a / "msg" / "attach" / chat_md5).is_dir()]
+            if not folders:
+                continue
+            had_folder = True
+            wanted = sorted({n for r in left for n in _names_of(r)})
+            target = int(left[0].get("timestamp", 0) or 0)
+            budget = [MAX_SCANNED_FILES]
+            pictures: list = []
+            for folder in folders:
+                pictures += _walk_pictures(folder, target_ts=target, lookback_sec=lookback, hint="", budget=budget,
+                                           names=wanted)
+            groups: dict = {}
+            for picture in pictures:
+                groups.setdefault(picture.stem, []).append(picture)
+            for record in list(left):
+                names, owner = _names_of(record), str(record.get("message_id", "") or "")
+                for name in names:
+                    _claim(chat_id, name, owner, sure=True)
+                own = sorted((files for stem, files in groups.items() if stem in names),
+                             key=lambda files: min(f.diff for f in files))
+                for files in own[:MAX_PICTURES_TRIED]:
+                    found = ""
+                    for picture in sorted(files, key=lambda f: (f.rank, f.diff)):
+                        if picture.rank == 2:
+                            continue                   # (only its thumbnail: never this)
+                        found = readable_image(str(picture.path), cache_dir=CACHE_DIR, max_bytes=max_bytes)
+                        if found:
+                            note_source(found, str(picture.path))
+                            _say("Picture found in the chat's folder: %s (%s, named by the message, one walk for %d)",
+                                 picture.path.name, ("HD", "plain", "thumbnail")[picture.rank], len(recs))
+                            break
+                    if found:
+                        out[owner] = found
+                        left.remove(record)
+                        break
+        if not had_folder:                             # (no folder of the chat's own: one by one, as ever)
+            for record in left:
+                path = find_named_image_path(config, record)
+                if path:
+                    out[str(record.get("message_id", "") or "")] = path
+    return out
+
+
 def _names_of(record: dict) -> list[str]:
     """The names the message carries for its picture's files (``media_names``, set by the backend from
     ``packed_names``); a string of several, as a database row would keep them, is split."""
