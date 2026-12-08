@@ -124,7 +124,7 @@ def test_the_waybills_of_a_line_are_a_couriers_or_a_labelled_ones_only(worker): 
     assert t.waybills_typed("运单号：ZT0000000001234") == ["ZT0000000001234"]
     assert t.waybills_typed("快递单号 773012345678901") == ["773012345678901"]
     for none in ("773012345678901",                                               # (a bare number: no label, no prefix)
-                 "抖音UID：103989226871", "UID 103989226871", "抖音号：dy12345678901", "ID：123456789012",
+                 "抖音UID：120000000034", "UID 120000000034", "抖音号：dy12345678901", "ID：123456789012",
                  "身份证 440101199001011234", "淘宝单号 4012345678901234567", "订单号 773012345678901",
                  "邮编 523900 门牌 1201", "13812345678", "〈手机1〉", "老师收到了", "2026-12-08 15:44"):
         assert t.waybills_typed(none) == [], none
@@ -203,7 +203,7 @@ def test_the_models_own_return_stands_when_its_waybills_are_hers(worker):  # noq
 
 def test_her_uid_or_our_own_waybill_to_her_is_no_return(worker):  # noqa: F811
     p = worker.plan_stage
-    uid = request(lines=[*request()["lines"][:2], {"at": T0 + 61, "who": "她那边", "text": "抖音UID：103989226871"}])
+    uid = request(lines=[*request()["lines"][:2], {"at": T0 + 61, "who": "她那边", "text": "抖音UID：120000000034"}])
     got = decide(worker, uid, WRONG, ours(worker))["plan"]
     assert got == {"read": p.OURS_WAIT_READ, "reply": "", "actions": [], "ask_admin": p.OURS_WAIT_ASK, "sure": "low"}
     mine = request(**{p.SENT_KEY: [WAYBILL]})                                            # (the bot's: ours to her)

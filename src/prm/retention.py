@@ -211,7 +211,7 @@ def address_spans(text: str) -> list[str]:
     """The street addresses ``text`` writes out (what ``scrub`` cuts to province and city: after a label, from the
     province / city on, by a door number or a building), longest first, each once (2026-12-08: the brain's worker
     compares them with our own return address before they are cut; src/prm/plan.py ``heard``).  Fix round 2026-12-08:
-    a span found by its building alone (「广东省 测试市 某某镇 大宁群采 B栋 6楼」 gives 「B栋 6楼」) takes the words of its
+    a span found by its building alone (「广东省 测试市 某某镇 样品群采 B栋 6楼」 gives 「B栋 6楼」) takes the words of its
     clause in front of it back to the first province / city / district word, when none of them has a digit
     (``_widened``)."""
     text = str(text or "")
