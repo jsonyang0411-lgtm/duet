@@ -27,7 +27,9 @@ The steps (STEPS), each hooked by one recording call in the path that takes it, 
   look at a record's kept pictures (Tasks ``_look_kept``, BossDm ``pictures_again``); ADMIN_DONE: 「任务 T 好了」;
 - OPEN_PICTURE / OPEN_RECORD: the window opening of a picture (PictureOpening ``picture``) / of a record (``record``:
   ``wrap_record``, ``run_deferred``; written on every picture of the record still missing), the reason the chores'
-  answer; NOT_OPENED: PictureOpening would not open (BLOCKED, DEFERRED, the limits, a NOT_TOUCHED answer).
+  answer; NOT_OPENED: PictureOpening would not open (BLOCKED, DEFERRED, the limits, a NOT_TOUCHED answer);
+- FETCH_NAME / FETCH_CHAT / FETCH_CLICK / FETCH_RECORD: PRM_PICTURE_FETCH's rungs (src/prm/picture_fetch.py: its looks
+  by name, its chat opened alone, its picture clicked, its record opened; ENDED when it gave one up).
 
 Outcomes: FOUND (the full file), MISSING, THUMB (only its thumbnail: never counted found), SKIPPED (no look made),
 OPENED (a record's window opening made: whether each of its pictures came is the look's right after).
@@ -62,9 +64,16 @@ OPEN_PICTURE = "open_picture"
 OPEN_RECORD = "open_record"
 ADMIN_DONE = "admin_done"
 NOT_OPENED = "not_opened"
-STEPS = (FIRST, LOOK, NAMED_WAIT, SHOWN_WAIT, TASK_LOOK, KEPT_LOOK, OPEN_PICTURE, OPEN_RECORD, ADMIN_DONE, NOT_OPENED)
+# 取图排队 (PRM_PICTURE_FETCH, src/prm/picture_fetch.py): its rungs a (looks by name), b (the chat opened), c (the
+# picture clicked), d (the record opened)
+FETCH_NAME = "fetch_name"
+FETCH_CHAT = "fetch_chat"
+FETCH_CLICK = "fetch_click"
+FETCH_RECORD = "fetch_record"
+STEPS = (FIRST, LOOK, NAMED_WAIT, SHOWN_WAIT, TASK_LOOK, KEPT_LOOK, OPEN_PICTURE, OPEN_RECORD, ADMIN_DONE, NOT_OPENED,
+         FETCH_NAME, FETCH_CHAT, FETCH_CLICK, FETCH_RECORD)
 # Steps never merged with the one before (each is a window opening, kept one by one)
-UNMERGED = (OPEN_PICTURE, OPEN_RECORD)
+UNMERGED = (OPEN_PICTURE, OPEN_RECORD, FETCH_CHAT, FETCH_CLICK, FETCH_RECORD)
 
 # The outcomes
 FOUND = "found"
@@ -81,6 +90,7 @@ WAITED = "waited"            # it came during PictureOpening's usual wait, nothi
 BLOCKED = "blocked"          # the window may not be driven on this thread now (a picture's opening dropped)
 DEFERRED = "deferred"        # ... a record's put off to PRM's sender thread (``run_deferred``)
 ERROR = "error"
+ENDED = "ended"              # 取图排队 gave it up: END_SEC after the message
 
 # What needed it
 DRAFT = "draft"
@@ -153,12 +163,24 @@ class PictureLedger:
         self._store = store
         self._clock = clock
         self.on_found: Optional[Callable] = None
+        # ``on_missing(chat, message_id, place, msg, need, written)``: told when a look finds a picture missing (a picture
+        # message's first look, ``msg`` its message; a record's picture ABSENT, ``msg`` None): PRM_PICTURE_FETCH's queue
+        self.on_missing: Optional[Callable] = None
+
+    def _missing(self, chat: str, message_id: str, place: str, msg: Optional[dict], need: str, written) -> None:
+        if self.on_missing is None:
+            return
+        try:
+            self.on_missing(str(chat), str(message_id), str(place or ""), msg, need, written)
+        except Exception:
+            logger.warning("PRM: 图片台账: the fetch queue could not be told of a picture missing", exc_info=True)
 
     def note(self, chat: str, message_id: str, place: str = "", *, step: Optional[str] = None, out: str = MISSING,
-             why: str = "", path: str = "", need: str = "", written=None, stem: str = "", create: bool = True) -> str:
+             why: str = "", path: str = "", need: str = "", written=None, stem: str = "", create: bool = True,
+             later: Optional[str] = None) -> str:
         """One look or step at a picture.  ``path``: the readable file a look found (its facts read: a thumbnail is
-        THUMB, never found); ``step`` None: the step ``during`` says, else FIRST for a picture with no row yet, LOOK
-        after.  The step written ("" none).  Never raises."""
+        THUMB, never found); ``step`` None: the step ``during`` says, else FIRST for a picture with no row yet, ``later``
+        (LOOK when not said) after.  The step written ("" none).  Never raises."""
         if not self.on or not chat or not message_id:
             return ""
         try:
@@ -176,8 +198,8 @@ class PictureLedger:
                 else None
             done = self._store.picture_note(str(chat), str(message_id), str(place or ""), step=step, out=out, why=why,
                                             now=self._clock(), need=need, written=written, stem=stem_of(stem),
-                                            file=file, merge=step not in UNMERGED, create=create,
-                                            first_step=FIRST, later_step=LOOK)
+                                            file=file, merge=(step or later) not in UNMERGED, create=create,
+                                            first_step=FIRST, later_step=later or LOOK)
             if file is not None and done and self.on_found is not None:
                 self.on_found(str(chat), str(message_id), str(place or ""))
             return done
@@ -196,7 +218,10 @@ class PictureLedger:
                 return self.note(chat, message_id, place, why="none", create=False, **kw)
             why = UNPROVEN if isinstance(diag, dict) and diag.get("unproven") is True and not diag.get("found") \
                 else ABSENT
-        return self.note(chat, message_id, place, why=why, **kw)
+        done = self.note(chat, message_id, place, why=why, **kw)
+        if place and why == ABSENT and self.on:
+            self._missing(chat, message_id, place, None, str(kw.get("need") or ""), kw.get("written"))
+        return done
 
     def record_step(self, chat: str, message_id: str, *, step: str, out: str, why: str = "") -> int:
         """A step at a whole record (its window opening): written on each of its pictures not found yet; how many."""
@@ -249,6 +274,7 @@ class PictureNote:
 
     def __init__(self, ledger: PictureLedger, msg: dict, need: str = ""):
         self._ledger = ledger
+        self._msg = msg
         self._chat, self._mid = str(msg.get("chat_id") or ""), str(msg.get("message_id") or "")
         names = msg.get("media_names") or []
         written = msg.get("timestamp")
@@ -257,6 +283,8 @@ class PictureNote:
 
     def looked(self, path: str) -> None:
         self._ledger.note(self._chat, self._mid, path=path or "", **self._kw)
+        if not path:
+            self._ledger._missing(self._chat, self._mid, "", self._msg, self._kw["need"], self._kw["written"])
 
     def named(self, path: str) -> None:
         self._ledger.note(self._chat, self._mid, step=NAMED_WAIT, path=path or "", **self._kw)

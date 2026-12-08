@@ -1092,6 +1092,28 @@ class BossGroupsConfigTests(unittest.TestCase):
         self.assertFalse(switch_on(BotConfig(prm_open_pictures="on", wechat_backend="edge")))
         self.assertFalse(switch_on(BotConfig()) or switch_on(SimpleNamespace()))
 
+    def test_picture_fetch_is_off_by_default_and_only_off_or_on(self):
+        """PRM_PICTURE_FETCH (取图排队), 2026-12-08: off by default, the usual yes / no spellings, anything else refused;
+        on only with the copilot on Windows, never the Mac's edge side (src/prm/picture_fetch.py ``switch_on``)."""
+        from types import SimpleNamespace
+
+        from src.config import BotConfig, _validate_config, load_config
+        from src.prm.picture_fetch import switch_on
+
+        self.assertEqual(BotConfig().prm_picture_fetch, "off")
+        name = "PRM_PICTURE_FETCH"
+        for env, want in (({}, "off"), ({name: "on"}, "on"), ({name: "yes"}, "on"), ({name: "0"}, "off")):
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().prm_picture_fetch, want, env)
+        _validate_config({"prm_picture_fetch": "on"})
+        with self.assertRaises(RuntimeError) as ctx:
+            _validate_config({"prm_picture_fetch": "maybe"})
+        self.assertIn("PRM_PICTURE_FETCH must be off or on", str(ctx.exception))
+        self.assertTrue(switch_on(BotConfig(prm_picture_fetch="on", prm_copilot="on")))
+        self.assertFalse(switch_on(BotConfig(prm_picture_fetch="on", prm_copilot="on", wechat_backend="edge")))
+        self.assertFalse(switch_on(BotConfig(prm_picture_fetch="on")))                 # (the copilot off)
+        self.assertFalse(switch_on(BotConfig(prm_copilot="on")) or switch_on(SimpleNamespace()))
+
     def test_group_auto_name_is_off_by_default_and_its_template_holds_her_name_once(self):
         """PRM_GROUP_AUTO_NAME / PRM_GROUP_NAME_TEMPLATE (新群自动起名), 2026-12-03: off by default; the template
         「{品牌}&{称呼}」 by default (unset or empty), {称呼} once, {品牌} at most once, at most 10 other characters."""

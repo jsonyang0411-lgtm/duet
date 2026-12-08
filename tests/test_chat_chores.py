@@ -439,6 +439,32 @@ class OpenRecordTests(ChoresTestCase):
 
 # ── 1. opening a picture ─────────────────────────────────────────────────────────────────────────────────────────
 
+class ShowChatTests(ChoresTestCase):
+    """取图排队's rung b (PRM_PICTURE_FETCH, src/prm/picture_fetch.py, 2026-12-08): the chat opened alone."""
+
+    def test_the_chat_is_opened_by_its_name_its_files_waited_for_and_nothing_clicked(self):
+        chores = self.make_chores([SEARCH, title_row(CHAT)])
+        result = self.run_win32(lambda: chores.show_chat(CHAT, Present(always=True)))
+        self.assertEqual((result["ok"], result["reason"]), (True, "chat"), result)
+        self.assertSearchOnly()
+        self.assertEqual(self.window.pasted, [CHAT])                     # the chat's name, nothing else
+        self.assertEqual(self.clicks, [])
+        self.assertNotIn(CHAT, " ".join(result["steps"]))
+
+    def test_files_that_do_not_come_and_another_chat_opened(self):
+        chores = self.make_chores([SEARCH, title_row(CHAT)])
+        present = Present(always=False)
+        result = self.run_win32(lambda: chores.show_chat(CHAT, present, wait=2))
+        self.assertEqual((result["ok"], result["reason"]), (False, "not_downloaded"), result)
+        self.assertEqual(self.clicks, [])
+        self.assertGreater(present.asked, 1)
+        self.setUp()
+        chores = self.make_chores([SEARCH, title_row("另一个测试聊天")])
+        result = self.run_win32(lambda: chores.show_chat(CHAT, Present(always=True)))
+        self.assertEqual(result["reason"], "wrong_chat", result)
+        self.assertEqual(self.clicks, [])
+
+
 class OpenPictureTests(ChoresTestCase):
     def setUp(self):
         super().setUp()
@@ -1315,6 +1341,10 @@ class FakeChores:
         self.calls.append(("name", list(members), count, name, kw))
         return {"ok": True, "reason": "typed"}
 
+    def show_chat(self, name, present, **kw):
+        self.calls.append(("chat", name, kw))
+        return {"ok": True, "reason": "chat"}
+
 
 GROUP = "12345678901@chatroom"
 OTHER = "98765432101@chatroom"
@@ -1405,6 +1435,18 @@ def test_the_backend_opens_a_picture_with_its_own_thumbnail(backend):
     assert chores.calls == [("picture", CHAT, "/tmp/thumb.jpg", {"is_group": False, "others": []})]
     with patch.object(backend, "_peek_message", return_value=({"msg_type": 1}, {})):
         assert backend.open_chat_picture("wxid_her01", "m2", lambda: False)["reason"] == "not_found"
+
+
+def test_the_backend_opens_a_chat_alone_by_its_name_only(backend):
+    """取图排队's rung b (PRM_PICTURE_FETCH, 2026-12-08): the chat opened by its name so its pane's pictures download."""
+    assert backend.open_chat_pictures("wxid_her01", lambda: False)["reason"] == "no_chores"
+    chores = FakeChores()
+    backend.set_window_chores(chores)
+    backend._chat_names["wxid_her01"] = CHAT
+    assert backend.open_chat_pictures("wxid_her01", lambda: False, wait=2)["ok"] is True
+    assert chores.calls == [("chat", CHAT, {"wait": 2, "is_group": False, "others": []})]
+    assert backend.open_chat_pictures(GROUP, lambda: False)["reason"] == "no_name"    # (by its id: never)
+    assert len(chores.calls) == 1
 
 
 def test_the_backend_hands_the_chore_the_other_chats_it_knows_to_judge_the_title_by(backend):

@@ -2953,6 +2953,23 @@ class WcdbBackend(AbstractWeChatBackend):
                 logger.warning("窗口里点开图: the picture's files could not be looked at", exc_info=True)
         return out
 
+    def open_chat_pictures(self, chat: str, present, *, wait: Optional[float] = None) -> dict:
+        """PRM_PICTURE_FETCH (src/prm/picture_fetch.py, 2026-12-08): this chat opened in the WeChat window so WeChat
+        downloads the pictures its pane shows (``ChatChores.show_chat``: until ``present()`` says so); nothing clicked in
+        it.  The chores' answer, or why not (``no_chores`` / ``no_name``).  Never raises."""
+        chores = getattr(self, "_window_chores", None)
+        chat = str(chat or "").strip()
+        if chores is None:
+            return {"ok": False, "reason": "no_chores", "message": ""}
+        try:
+            name, why = self._chore_target(chat)
+            if why is not None:
+                return why
+        except Exception:
+            logger.warning("取图排队: the chat %s… could not be looked up", chat[:8], exc_info=True)
+            return {"ok": False, "reason": "error", "message": ""}
+        return chores.show_chat(name, present, **self._chore_others(chat), **({"wait": wait} if wait is not None else {}))
+
     def picture_present(self, chat: str, message_id: str) -> bool:
         """Is the picture message ``message_id``'s own full picture (not its thumbnail) on this PC now (as the relay
         looks for it: attachments ``resolve``)?  For tools/friend_admin.py --open-try (real PC 2026-12-04: the try

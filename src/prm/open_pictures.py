@@ -27,6 +27,14 @@ one opening serves all its pictures), at most one every GAP_SEC and PER_HOUR an 
 window chore itself under the window lock (never while a reply is typed).  Off (the default): ``wrap_record`` gives the
 look back as it is, ``picture`` is never asked: every byte as before.  The log: a chat's first 8 characters, a reason, a
 count; never a name or a word.
+
+图片台账 (2026-12-08, src/prm/picture_ledger.py): every opening, and every one not made with its reason, is written to the
+ledger (``ledger``; ``_note``), and ``wrap_record`` writes a record's looks too (with the ledger on it never gives the bare
+look back, though it returns what the look returns).  取图排队 (PRM_PICTURE_FETCH, src/prm/picture_fetch.py): a picture
+(or record) the queue has is its own: TRIES is not counted here, the queue's turn is asked instead (``_owner``:
+``refusal`` / ``claim`` / ``release``; QUEUED_WHY when it is not its turn), so an opening asked here is the queue's
+attempt and never a second one; its rungs b (``chat_rung``: the chat alone, caps of its own) and c / d (``click_rung``)
+go through the same gate, thread check and caps.
 """
 
 from __future__ import annotations
@@ -60,8 +68,17 @@ TRIES_KEPT_SEC = 7 * 86400
 # opening (review 2026-12-03 #8: they are given back)
 NOT_TOUCHED = ("no_chores", "no_name", "not_found", "invalid", "stopped", "no_window", "unsupported", "no_ocr",
                "no_windows")
+# 取图排队 (PRM_PICTURE_FETCH, src/prm/picture_fetch.py, 2026-12-08): a queued picture's window tries are the queue's
+# (its schedule, ``PictureFetch.refusal`` / ``claim`` / ``release``); an opening asked for it when it is not its turn
+QUEUED_WHY = "the fetch queue has it, not its turn now"
+# ... and its rung b, the chat opened alone (cheaper than a click: caps of its own)
+CHAT_GAP_SEC = 10
+CHAT_PER_HOUR = 30
+CHAT_GAP_WHY = "another chat opening a moment ago"
+CHAT_HOUR_WHY = "enough chat openings this hour"
 # The ledger's reason codes of the refusals above (src/prm/picture_ledger.py, 2026-12-08)
-REFUSALS = {TRIED_ENOUGH: "tried_enough", GAP_WHY: "gap", HOUR_WHY: "hour"}
+REFUSALS = {TRIED_ENOUGH: "tried_enough", GAP_WHY: "gap", HOUR_WHY: "hour", QUEUED_WHY: "queued",
+            CHAT_GAP_WHY: "chat_gap", CHAT_HOUR_WHY: "chat_hour"}
 RECORD_CAME_SEC = 300           # a record's picture found this soon after an opening brought one of it: by that opening
 
 
@@ -100,6 +117,10 @@ class PictureOpening:
         # and of a record's looks through ``wrap_record``; None (a PictureOpening of its own, a test's): nothing told
         self.ledger = ledger
         self._record_came: dict = {}                 # ((chat, record) -> when an opening brought a picture of it)
+        # 取图排队 (PRM_PICTURE_FETCH on, src/prm/picture_fetch.py): the queue, the one owner of a queued picture's
+        # window tries (``_owner``); None (off): every try as before.  Its chat openings (rung b) apart (``chat_rung``)
+        self.fetch = None
+        self._chats: deque = deque()
 
     # ── the tries, kept in prm_meta ───────────────────────────────────────────────────────────────────────────
 
@@ -126,25 +147,47 @@ class PictureOpening:
         except Exception:
             logger.warning("PRM: 窗口里点开图: the tries could not be kept", exc_info=True)
 
-    def _why_not(self, key: tuple) -> str:
-        """"" when the window may be opened for ``key`` now, else why not (nothing counted)."""
+    def _owner(self, key: tuple):
+        """取图排队: the queue when it has this picture (or record) queued: its window tries are the queue's; else None
+        (PRM_PICTURE_FETCH off: always None, every try as before).  Never raises."""
+        fetch = self.fetch
+        if fetch is None:
+            return None
+        try:
+            return fetch if fetch.owns(key) else None
+        except Exception:
+            return None
+
+    def _why_not(self, key: tuple, owner=None) -> str:
+        """"" when the window may be opened for ``key`` now, else why not (nothing counted).  ``owner`` (取图排队): no
+        TRIES of its own, the queue's turn instead (QUEUED_WHY, or TRIED_ENOUGH once its window attempts are done)."""
         with self._lock:
             now = self._monotonic()
             while self._opened and now - self._opened[0] >= 3600:
                 self._opened.popleft()
-            if (self._tries.get(self._key_text(key)) or [0])[0] >= TRIES:
+            if owner is None and (self._tries.get(self._key_text(key)) or [0])[0] >= TRIES:
                 return TRIED_ENOUGH
             if self._opened and now - self._opened[-1] < GAP_SEC:
                 return GAP_WHY
             if len(self._opened) >= PER_HOUR:
                 return HOUR_WHY
-            return ""
+        if owner is not None:
+            return owner.refusal(key)
+        return ""
 
-    def _allowed(self, key: tuple) -> str:
-        """"" when the window may be opened for ``key`` now (and it is counted, and kept), else why not."""
-        why = self._why_not(key)
+    def _allowed(self, key: tuple, owner=None) -> str:
+        """"" when the window may be opened for ``key`` now (and it is counted, and kept), else why not.  ``owner``: the
+        queue's turn claimed (``PictureFetch.claim``: one owner of the tries), the hour's opening counted here."""
+        why = self._why_not(key, owner)
         if why:
             return why
+        if owner is not None:
+            why = owner.claim(key)
+            if why:
+                return why
+            with self._lock:
+                self._opened.append(self._monotonic())
+            return ""
         with self._lock:
             text = self._key_text(key)
             self._tries[text] = [(self._tries.get(text) or [0])[0] + 1, self._clock()]
@@ -154,8 +197,14 @@ class PictureOpening:
             self._save_tries()
         return ""
 
-    def _give_back(self, key: tuple) -> None:
+    def _give_back(self, key: tuple, owner=None) -> None:
         """The backend answered before touching the window (NOT_TOUCHED): no try, no opening."""
+        if owner is not None:
+            owner.release(key, touched=False)
+            with self._lock:
+                if self._opened:
+                    self._opened.pop()
+            return
         with self._lock:
             text = self._key_text(key)
             tries = (self._tries.get(text) or [0])[0]
@@ -236,7 +285,7 @@ class PictureOpening:
         done = 0
         for key, present in owed.items():
             _, chat, message_id = key
-            why = self._why_not(key)
+            why = self._why_not(key, self._owner(key))
             if why in (GAP_WHY, HOUR_WHY):
                 with self._lock:
                     self._deferred.setdefault(key, present)
@@ -252,12 +301,13 @@ class PictureOpening:
         method = self._gate(chat, "open_record_pictures")
         if method is None or self._put_off(key, present):
             return False
-        why = self._allowed(key)
+        owner = self._owner(key)
+        why = self._allowed(key, owner)
         if why:
             logger.info("PRM: 窗口里点开图: a 聊天记录 of %s… is not opened (%s)", chat[:8], why)
             self._note(key, pl.NOT_OPENED, pl.SKIPPED, REFUSALS.get(why, why))
             return False
-        return self._run(method, key, present, "a 聊天记录")
+        return self._run(method, key, present, "a 聊天记录", owner=owner)
 
     def window_opened(self, chat: str, message_id: str) -> bool:
         """Was the window opened for the picture message ``message_id`` of ``chat`` (the backend touched it: no
@@ -283,7 +333,8 @@ class PictureOpening:
         when the window may be opened).  Nothing counted."""
         if not self.on or not chat:
             return "off"
-        return self._why_not(("picture", chat, message_id))
+        key = ("picture", chat, message_id)
+        return self._why_not(key, self._owner(key))
 
     def picture(self, chat: str, message_id: str, present: Callable[[], bool]) -> bool:
         """The picture message ``message_id`` of ``chat``: may it be opened at all (the limits asked first, review
@@ -295,7 +346,8 @@ class PictureOpening:
         method = self._gate(chat, "open_chat_picture")
         if method is None or self._put_off(key, present):
             return False
-        why = self._why_not(key)
+        owner = self._owner(key)
+        why = self._why_not(key, owner)
         if why:
             logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", chat[:8], why)
             self._note(key, pl.NOT_OPENED, pl.SKIPPED, REFUSALS.get(why, why))
@@ -310,28 +362,33 @@ class PictureOpening:
                 return False
             if look + 1 < looks:
                 self._sleep(FIRST_WAIT_EVERY)
-        why = self._allowed(key)
+        why = self._allowed(key, owner)
         if why:
             logger.info("PRM: 窗口里点开图: a picture of %s… is not opened (%s)", chat[:8], why)
             self._note(key, pl.NOT_OPENED, pl.SKIPPED, REFUSALS.get(why, why))
             return False
-        return self._run(method, key, present, "a picture")
+        return self._run(method, key, present, "a picture", owner=owner)
 
-    def _run(self, method: Callable, key: tuple, present: Callable[[], bool], what: str) -> bool:
+    def _run(self, method: Callable, key: tuple, present: Callable[[], bool], what: str, owner=None,
+             step: Optional[str] = None) -> bool:
         kind, chat, message_id = key
-        step = pl.OPEN_RECORD if kind == "record" else pl.OPEN_PICTURE
+        step = step or (pl.OPEN_RECORD if kind == "record" else pl.OPEN_PICTURE)
         try:
             out = method(chat, message_id, present) or {}
         except Exception:
             logger.exception("PRM: 窗口里点开图: %s of %s… could not be opened", what, chat[:8])
+            if owner is not None:
+                owner.release(key, touched=True)
             self._note(key, step, pl.MISSING, pl.ERROR)
             return False
         if out.get("reason") in NOT_TOUCHED:
-            self._give_back(key)
+            self._give_back(key, owner)
             logger.info("PRM: 窗口里点开图: %s of %s… not opened (%s): no try counted", what, chat[:8],
                         out.get("reason"))
             self._note(key, pl.NOT_OPENED, pl.SKIPPED, str(out.get("reason")))
             return False
+        if owner is not None:
+            owner.release(key, touched=True)
         self._outcome(key, "opened")
         ok = bool(out.get("ok"))
         logger.info("PRM: 窗口里点开图: %s of %s… opened in the window: %s (%s)", what, chat[:8],     # (one line a
@@ -346,6 +403,65 @@ class PictureOpening:
         self._note(key, step, pl.OPENED if kind == "record" else pl.FOUND if ok else pl.MISSING,
                    str(out.get("reason") or ""))
         return ok
+
+    # ── 取图排队's window rungs (PRM_PICTURE_FETCH, src/prm/picture_fetch.py, 2026-12-08) ─────────────────────────
+
+    def _is_blocked(self) -> bool:
+        try:
+            return bool(self._blocked())
+        except Exception:
+            return True
+
+    def chat_rung(self, chat: str, present: Callable[[], bool]) -> tuple:
+        """Rung b: the chat opened alone so WeChat downloads what its pane shows (the backend's ``open_chat_pictures``:
+        src/wechat/chat_chores.py ``show_chat``), under this opening's rules (this switch, the chats it drafts for, never
+        on a blocked thread) and caps of its own (CHAT_GAP_SEC, CHAT_PER_HOUR: an opening of a chat is cheaper than a
+        click).  ``(touched, reason)``: whether the window was touched, the chores' reason or why not (REFUSALS' codes,
+        BLOCKED, ``unsupported``, a NOT_TOUCHED answer: no opening counted).  Never raises."""
+        method = self._gate(chat, "open_chat_pictures")
+        if method is None:
+            return False, "unsupported"
+        if self._is_blocked():
+            return False, pl.BLOCKED
+        with self._lock:
+            now = self._monotonic()
+            while self._chats and now - self._chats[0] >= 3600:
+                self._chats.popleft()
+            if self._chats and now - self._chats[-1] < CHAT_GAP_SEC:
+                return False, REFUSALS[CHAT_GAP_WHY]
+            if len(self._chats) >= CHAT_PER_HOUR:
+                return False, REFUSALS[CHAT_HOUR_WHY]
+            self._chats.append(now)
+        try:
+            out = method(chat, present) or {}
+        except Exception:
+            logger.exception("PRM: 取图排队: the chat %s… could not be opened", chat[:8])
+            return True, pl.ERROR
+        reason = str(out.get("reason") or "")
+        if reason in NOT_TOUCHED:
+            with self._lock:
+                if self._chats:
+                    self._chats.pop()
+            return False, reason
+        return True, reason
+
+    def click_rung(self, kind: str, chat: str, message_id: str, present: Callable[[], bool], step: str) -> tuple:
+        """Rungs c / d: the picture message clicked (``open_chat_picture``) or the record opened
+        (``open_record_pictures``) as ``picture`` / ``record`` open them, its turn the queue's (``_allowed``: this
+        opening's GAP_SEC and PER_HOUR, then the queue's claim), the ledger told as ``step``.  ``(tried, ok)``: whether an
+        opening was asked of the backend, whether its file came.  Never raises."""
+        key = ("record" if kind == "record" else "picture", chat, message_id)
+        method = self._gate(chat, "open_record_pictures" if key[0] == "record" else "open_chat_picture")
+        if method is None or self._is_blocked():
+            return False, False
+        owner = self._owner(key)
+        why = self._allowed(key, owner)
+        if why:
+            logger.info("PRM: 取图排队: %s of %s… is not opened (%s)", "a 聊天记录" if key[0] == "record" else "a picture",
+                        chat[:8], why)
+            return False, False
+        return True, self._run(method, key, present, "a 聊天记录" if key[0] == "record" else "a picture", owner=owner,
+                               step=step)
 
     def _came(self, chat: str, message_id: str) -> bool:
         """Did an opening of this record bring a picture of it within RECORD_CAME_SEC (the ledger's step of a picture of

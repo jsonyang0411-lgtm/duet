@@ -809,6 +809,17 @@ class BossDm:
                                          "seen": float(self._clock())}][-PICTURES_KEPT:]
             self._save()
 
+    def kept_records(self) -> set:
+        """取图排队 (PRM_PICTURE_FETCH): ``{(his chat, record message id)}`` of the records whose pictures are kept to be
+        looked for again (``lost_pictures``).  Quiet, never raises."""
+        if not self.on:
+            return set()
+        try:
+            with self._lock:
+                return {(str(p.get("chat") or ""), str(p.get("id") or "")) for p in self._load().get("pictures") or []}
+        except Exception:
+            return set()
+
     def kept_places(self, deal_id: int, at: float) -> int:
         """How many pictures of the record line of this deal written at ``at`` this PC still lacks and ``pictures_again``
         would look for (``lost_pictures``' places); 0 when off, or none.  Quiet, never raises."""

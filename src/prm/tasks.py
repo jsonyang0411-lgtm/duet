@@ -1225,6 +1225,35 @@ class Tasks:
         except Exception:
             logger.exception("PRM: 「做事」: looking again for the pictures not on this PC failed; again later")
 
+    # ── 取图排队 (PRM_PICTURE_FETCH, src/prm/picture_fetch.py, 2026-12-08) ────────────────────────────────────
+
+    def look_now(self) -> None:
+        """A queued picture's file came: the next round looks by name and at a record's kept pictures at once (``_look_
+        again`` / ``_look_kept``, their bounds as ever), so the task that waits for it moves through its own paths
+        (``_found`` / ``_found_kept``: prepared again, its one notice).  Any thread; only timers are reset."""
+        self._last = 0.0
+        self._looked = 0.0
+        self._due_looked = {}
+        self._kept_looked = {}
+
+    def wanted_pictures(self) -> set:
+        """``{(chat, message id)}`` of the pictures a live task waits for: her lines' pictures not on this PC that the
+        task looks for by name (``_openable``), a boss's record kept to look for again (``task_pictures_kept``'s, BossDm
+        ``kept_records``).  The fetch queue's order.  Quiet, never raises."""
+        out: set = set()
+        try:
+            states = tuple(s for s in LIVE if s != "executing")
+            for task in self._service.store.tasks(states, kind="sample_order", limit=100):
+                for x in task.get("lines") or []:
+                    if self._openable(x):
+                        out.add((str(x["msg"].get("chat_id") or ""), str(x["msg"].get("message_id") or "")))
+            kept = getattr(getattr(self._service, "boss_dm", None), "kept_records", None)
+            if callable(kept):
+                out |= set(kept())
+        except Exception:
+            logger.warning("PRM: 「做事」: the pictures the tasks wait for could not be said", exc_info=True)
+        return out
+
     def _kept_lookable(self, task: dict, now: float) -> list:
         """The task's record lines whose pictures not on this PC are kept to be looked for again (a boss's line, given to
         its preparations, written less than LOOK_SEC ago, ``PrmService.task_pictures_kept`` says how many): ``[(line,
@@ -1426,7 +1455,7 @@ class Tasks:
         (FIRST_WAIT_SEC, 3 s), the chat opened and settled (chat_chores SETTLE_SEC 2 s plus the clicks and the window
         lock), the file waited for (FILE_WAIT_SEC 12 s, the viewer looked at 2 s more), the words read (picture_text
         PICTURE_SEC 8 s): about 30 s in the worst case.  Off: nothing.  Never raises."""
-        from .open_pictures import GAP_WHY, HOUR_WHY
+        from .open_pictures import GAP_WHY, HOUR_WHY, QUEUED_WHY
         svc = self._service
         opener = getattr(svc, "open_pictures", None)
         if opener is None or getattr(opener, "on", False) is not True or not callable(getattr(svc, "_held_of", None)):
@@ -1455,8 +1484,13 @@ class Tasks:
             if refused == GAP_WHY and now - since < OPEN_HOLD_SEC:
                 self._hold_due(task_id, now)           # (another opening a moment ago: its turn next round)
                 return
-            if refused in (GAP_WHY, HOUR_WHY):
-                # (no opening now, no try: prepared as it is; a later preparation of the task tries it again, L1)
+            if refused in (GAP_WHY, HOUR_WHY, QUEUED_WHY):
+                # (no opening now, no try: prepared as it is; a later preparation of the task tries it again, L1; 取图排队
+                # has it: its own window attempts, the task moved when it comes: ``look_now``; one it opened already is
+                # told so, as one opened here is)
+                if refused == QUEUED_WHY and opener.window_opened(str(msg.get("chat_id") or ""),
+                                                                  str(msg.get("message_id") or "")):
+                    self._tried.add((int(task_id), int(first.get("n") or 0)))
                 self._hold.pop(task_id, None)
                 logger.info("PRM: 「做事」: task %d: a picture not on this PC is not opened before its preparation "
                             "(%s); tried again later", task_id, refused)

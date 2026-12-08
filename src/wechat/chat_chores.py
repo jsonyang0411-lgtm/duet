@@ -1674,6 +1674,27 @@ class ChatChores(FriendManager):
         return _result(got, "opened" if got else "not_downloaded",
                        "点开过这张图，下载下来了" if got else "点开过这张图，还是没下载下来")
 
+    def show_chat(self, name: str, present: Callable[[], bool], *, wait: float = SETTLE_SEC,
+                  is_group: Optional[bool] = None, others: Iterable[tuple] = ()) -> dict:
+        """取图排队 (PRM_PICTURE_FETCH, src/prm/picture_fetch.py, 2026-12-08): the chat ``name`` opened by WeChat's search
+        (``_open_chat``: the send path's own navigation, its title read back and judged as ``open_picture``'s) so that
+        WeChat downloads the pictures its conversation pane shows (measured on the PC, 2026-12-04: the full files came the
+        second the chat was opened), then ``present()`` waited for, ``wait`` seconds at most.  Nothing is clicked in the
+        conversation, nothing scrolled.  ``ok`` True when ``present()`` said so."""
+        name = " ".join(str(name or "").split())
+        others = list(others or ())
+        if not name:
+            return _result(False, "invalid", "没有聊天名", steps=[])
+        return self._chore("show a chat", lambda hwnd, steps: self._show_chat(hwnd, name, present, wait, steps, is_group,
+                                                                              others))
+
+    def _show_chat(self, hwnd, name, present, wait, steps, is_group=None, others=()) -> dict:
+        self._open_chat(hwnd, name, steps, is_group, others)
+        got = self._wait(present, wait)
+        self._step(steps, f"the files {'came' if got else 'did not come'} with the chat opened ({wait:.0f} s at most)")
+        return _result(got, "chat" if got else "not_downloaded",
+                       "打开聊天以后图就有了" if got else "打开过聊天，图还是没下载下来")
+
     def _title_kind(self, title: str) -> str:
         """``FriendManager._title_kind``, and a viewer's title (VIEWER_TITLES: WeChat's own words, never a name) said."""
         title = str(title or "").strip()

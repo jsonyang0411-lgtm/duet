@@ -174,6 +174,7 @@ from . import tasks as task_stage
 from .open_pictures import PictureOpening
 from . import picture_ledger
 from .picture_ledger import PictureLedger
+from .picture_fetch import PictureFetch
 from .tasks import Tasks
 from . import plan as plan_stage
 from .plan import Plan
@@ -2285,6 +2286,15 @@ class PrmService:
         self.open_pictures = PictureOpening(config, lambda: self.boss_groups.backend, self._may_open,
                                             blocked=self._window_blocked, store=self._store, clock=clock,
                                             blocked_why=self._window_blocked_why, ledger=self.picture_ledger)
+        # 取图排队 (PRM_PICTURE_FETCH, src/prm/picture_fetch.py; off, the default, a config object without it, the Mac's
+        # edge side: off): a picture of a chat it drafts for is queued the moment it is read and fetched by one loop on the
+        # sender thread (``tick``) until its file is on disk; the queue owns a queued picture's window tries (PictureOpening
+        # asks it), hears of a file found from the ledger
+        self.picture_fetch = PictureFetch(self, config, clock=clock)
+        if self.picture_fetch.on:
+            self.open_pictures.fetch = self.picture_fetch
+            self.picture_ledger.on_found = self.picture_fetch.found
+            self.picture_ledger.on_missing = self.picture_fetch.missing
         # ... PRM_LINKED_GROUPS_AUTO (off, the default; a config object without it: off): its drafts always wait for a
         # person (``_hand_hold``); on: they go by the gates, the 下班时段 and 自动模式 as a 老板拉的群's
         self._linked_groups_auto = (str(getattr(config, "prm_linked_groups_auto", "off") or "off").strip().lower()
@@ -4391,6 +4401,7 @@ class PrmService:
         if line is not None:
             self._system_line(msg, party, line)            # a recall, 拍一拍 …: WeChat's, not hers either
             return True
+        self.picture_fetch.heard(msg)                      # (PRM_PICTURE_FETCH: her picture queued at once; off: nothing)
         self._take(msg, party, chat_id)
         return True
 
@@ -4434,6 +4445,7 @@ class PrmService:
         now = self._clock()
         written = float(msg.get("timestamp", 0) or 0)
         self.boss_groups.note_line(chat_id, written or now)
+        self.picture_fetch.heard(msg)                  # (PRM_PICTURE_FETCH: anybody's picture there queued; off: nothing)
         line = system_line(msg)
         if line is not None or msg.get("is_system_join") or is_friend_notice(msg):
             # (a recall: ours, or hers as ``recall_is_hers`` says, review 2026-11-09: one WeChat wrote over a line in
@@ -12584,6 +12596,7 @@ class PrmService:
         self.owed_tell.sweep()                         # PRM_OWED_TELL: a promise of ours with nothing after it (below)
         self.account_find.sweep()                      # PRM_ACCOUNT_FIND: her account looked up in 聚水潭 (no model)
         self.account_card.sweep()                      # PRM_ACCOUNT_CARD: read back, 聚水潭's own, a check, a question
+        self.picture_fetch.sweep()                     # PRM_PICTURE_FETCH: the queued pictures fetched (30 s at most)
         self.tasks.sweep()                             # PRM_TASKS: a judgement, a preparation, the tasks moved on
         self.staff_chat.sweep()                        # PRM_STAFF_CHAT: a 对接人's burst routed to one deal (or told)
         self.plan.sweep()                              # PRM_PLAN: a request a burst, the plans compared (and told)
@@ -12657,6 +12670,11 @@ class PrmService:
                         "itself (PRM_OPENING_AUTO_MIN)", packet["id"], packet["party_id"], waited)
             went += 1
         return went
+
+    def _reply_waiting(self) -> bool:
+        """取图排队 (PRM_PICTURE_FETCH): does an approved reply wait for ``send_approved`` now (one waiting for its
+        group's name, a 百应 draft: not; their window time is not now)?  The fetch loop's window rungs wait for it."""
+        return any(not is_buyin(p) and not name_waiting(p) for p in self._store.packets((APPROVED,), limit=50))
 
     def send_approved(self) -> int:
         """Send every approved packet, oldest first; returns how many went out."""

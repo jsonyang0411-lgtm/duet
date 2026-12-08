@@ -476,6 +476,12 @@ class BotConfig:
     # looked for again; only for the chats it drafts for, 2 tries a picture, one opening every 20 s, 12 an hour.  Windows
     # only.  "off" (the default): nothing of it, every job as before.
     prm_open_pictures: str = "off"
+    # 取图排队 (2026-12-08, PRM_PICTURE_FETCH; src/prm/picture_fetch.py): a picture (or a forwarded 聊天记录 with pictures)
+    # in a chat the bot drafts for whose full file is not on this PC is queued the moment it is read, and PRM's sender
+    # thread fetches it until the file is on disk: looks by name (every minute for an hour, then every 10 minutes, 48 h
+    # from the message), and with PRM_OPEN_PICTURES on the window too (its chat opened, then the picture clicked / the
+    # record opened; at once, +2 min, +15 min, +2 h; capped an hour).  Windows only.  "off" (the default): nothing of it.
+    prm_picture_fetch: str = "off"
     # 卡片上的运单号 (2026-11-27, PRM_CARD_WAYBILL): the line of a link or mini program card a creator shares (a courier's:
     # 「您的好友分享了一条快递信息」) says its waybills, 「[小程序·顺丰速运+] …（卡片上的运单号：SF…）」: out of the card's XML, else
     # read off the card's own picture on this PC (Windows.Media.Ocr; only a file proven to be that message's), with the
@@ -1062,6 +1068,8 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"PRM_RECORD_PICTURES must be off or on, got {kwargs.get('prm_record_pictures')}")
     if kwargs.get("prm_open_pictures", "off") not in ("off", "on"):
         errors.append(f"PRM_OPEN_PICTURES must be off or on, got {kwargs.get('prm_open_pictures')}")
+    if kwargs.get("prm_picture_fetch", "off") not in ("off", "on"):
+        errors.append(f"PRM_PICTURE_FETCH must be off or on, got {kwargs.get('prm_picture_fetch')}")
     if kwargs.get("prm_card_waybill", "off") not in ("off", "on"):
         errors.append(f"PRM_CARD_WAYBILL must be off or on, got {kwargs.get('prm_card_waybill')}")
     hello_hours = str(kwargs.get("prm_signed_hello_hours", "10:00-20:00") or "").strip()
@@ -1435,6 +1443,7 @@ def load_config() -> BotConfig:
         "prm_picture_text": _parse_switch(os.getenv("PRM_PICTURE_TEXT", "off")),
         "prm_record_pictures": _parse_switch(os.getenv("PRM_RECORD_PICTURES", "off")),
         "prm_open_pictures": _parse_switch(os.getenv("PRM_OPEN_PICTURES", "off")),
+        "prm_picture_fetch": _parse_switch(os.getenv("PRM_PICTURE_FETCH", "off")),
         "prm_card_waybill": _parse_switch(os.getenv("PRM_CARD_WAYBILL", "off")),
         "prm_buyin_sync_min": int(os.getenv("PRM_BUYIN_SYNC_MIN", "0")),
         "prm_sample_site_min": int(os.getenv("PRM_SAMPLE_SITE_MIN", "0")),

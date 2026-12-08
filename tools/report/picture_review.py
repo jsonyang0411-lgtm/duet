@@ -52,8 +52,8 @@ WHY_WORDS = {"absent": "没下载", "unproven": "有像的文件、认不准", "
              "no_thumbnail": "没有缩略图，认不出在哪", "moved": "要点的东西挪了", "unknown_window": "出来认不出的窗口",
              "not_in_front": "微信不在最前面", "no_chores": "这台电脑不能动窗口", "no_name": "聊天没有能搜的名字",
              "not_found": "没找到这条消息", "stopped": "机器人在停", "no_window": "没找到微信窗口",
-             "no_ocr": "没有屏幕识别", "unsupported": "不是 Windows 的微信 4", "ended": "48 小时到了，不再找",
-             "cap": "这一小时打开聊天够了"}
+             "no_ocr": "没有屏幕识别", "unsupported": "这台电脑不能这样动窗口", "ended": "48 小时到了，不再找",
+             "chat_gap": "刚打开过一个聊天", "chat_hour": "这一小时打开聊天够了"}
 NEED_WORDS = {"draft": "草稿", "task": "做事", "premise": "老板私聊（前提）", "boss_dm": "老板私聊交代"}
 BOT_STEPS = ("shown_wait", "open_picture", "open_record", "fetch_chat", "fetch_click", "fetch_record")
 

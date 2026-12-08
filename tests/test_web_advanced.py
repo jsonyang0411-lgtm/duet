@@ -863,6 +863,31 @@ class AdvancedPostTests(_TempEnv):
         self.assertEqual(list(body["errors"]), ["PRM_OPEN_PICTURES"], body)
         self.assertEqual(adv.validate_updates({"PRM_OPEN_PICTURES": "on"}, {}), {})
 
+    def test_picture_fetch_is_shown_right_before_the_recent_chat_off_by_default(self):
+        """PRM_PICTURE_FETCH (取图排队, 2026-12-08): an on/off switch right before PRM_DRAFT_RECENT_CHAT (the pictures'
+        settings follow it), off by default, Windows only, used with the copilot on; the help says what is queued, how
+        it is fetched and how often, that the window needs PRM_OPEN_PICTURES, that the admin is told nothing new; a bad
+        value is refused on its own field."""
+        from src.web import advanced_config as adv
+
+        groups = _request("/api/advanced")[1]["groups"]
+        prm = next(g for g in groups if g["id"] == "prm")
+        keys = [f["key"] for f in prm["fields"]]
+        self.assertEqual(keys.index("PRM_DRAFT_RECENT_CHAT"), keys.index("PRM_PICTURE_FETCH") + 1)
+        field = prm["fields"][keys.index("PRM_PICTURE_FETCH")]
+        self.assertEqual((field["type"], field["value"], field["label"]), ("onoff", "off", "取图排队：图一来就取，取到为止"))
+        self.assertEqual(field["platform"], adv.WCDB_ONLY)
+        self.assertEqual([r["key"] for r in field["requires"]], ["PRM_COPILOT"])
+        for said in ("只在 Windows 这台电脑上起作用", "缩略图", "聊天记录", "48 小时", "每 10 分钟",
+                     "「没下载的图，机器人自己在微信里点开」也开着时", "2 分钟后", "15 分钟后", "2 小时后", "最多 30 次",
+                     "最多 12 次", "有回复要发时先发回复", "不告诉管理员任何新的话", "关着（默认）时和以前一样"):
+            self.assertIn(said, field["help"])
+        status, body = _request("/api/advanced", "POST", {"values": {"PRM_PICTURE_FETCH": "maybe"}})
+        self.assertFalse(body["ok"])
+        self.assertEqual(list(body["errors"]), ["PRM_PICTURE_FETCH"], body)
+        self.assertEqual(adv.validate_updates({"PRM_PICTURE_FETCH": "on"}, {}), {})
+        self.assertEqual(adv.normalize("PRM_PICTURE_FETCH", "yes"), "on")
+
     def test_group_auto_name_and_its_template_follow_the_name_wait(self):
         """PRM_GROUP_AUTO_NAME and PRM_GROUP_NAME_TEMPLATE (新群自动起名, 2026-12-03) right after PRM_GROUP_NAME_WAIT_HOURS:
         off by default, Windows only; the template 「{品牌}&{称呼}」, used with the switch on; a template without {称呼}
