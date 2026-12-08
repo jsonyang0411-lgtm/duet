@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from test_live_ops_engine import CUSTOM, HOST, LIMITS, NOBID, PLAN, Clock, FakeQc, approve, refused
-from test_live_ops_engine import qc
+from test_live_ops_engine import RealQc, _real_status, _real_task, qc
 from test_live_ops_route import BOSS, TOKEN, Bot, serve
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "live_ops"
@@ -37,8 +37,8 @@ needs_font = pytest.mark.skipif(card.font_file() is None, reason="这台机器�
 class Rig:
     """一个哨兵 + 进程内的真引擎（离线千川）+ 记下来的推送。"""
 
-    def __init__(self, tmp_path, limits=None, workspace=None):
-        self.fake, self.clock = FakeQc(), Clock()
+    def __init__(self, tmp_path, limits=None, workspace=None, fake=None):
+        self.fake, self.clock = fake or FakeQc(), Clock()
         self.workspace = workspace or tmp_path / "ws"
         self.workspace.mkdir(exist_ok=True)
         self.limits = copy.deepcopy(limits or LIMITS)
@@ -128,12 +128,41 @@ def test_prepare_answer_carries_the_expiry_the_bot_registers(rig):
     assert code == 0 and plan["expires_ts"] == pytest.approx(rig.clock.at.timestamp() + 300)
 
 
+def test_card_order_title_and_status_spelling():
+    tasks = [{"task_id": "e1", "short_no": None, "ended": True, "cost": 500},
+             {"task_id": "a1", "short_no": 1, "ended": False, "cost": 5},
+             {"task_id": "p1", "short_no": 2, "ended": False, "cost": 40, "status": "已暂停"},
+             {"task_id": "w1", "short_no": 3, "ended": False, "cost": 27.04},
+             {"task_id": "e2", "short_no": None, "ended": True, "cost": 900},
+             {"task_id": "a2", "short_no": 4, "ended": False, "cost": None}]
+    assert [t["task_id"] for t in card.ordered(tasks, {"w1"})] == ["w1", "p1", "a1", "a2", "e2", "e1"]
+    assert card.heat_title(tasks) == "素材追投 在投 4 / 总 6"
+    old = [{"task_id": "x", "short_no": None}, {"task_id": "y", "short_no": 7}]            # 旧快照没有 ended：按短编号算
+    assert card.heat_title(old) == "素材追投 在投 1 / 总 2" and card.ordered(old, set())[0]["task_id"] == "y"
+    for given in ("delivery-ok", "DeliveryOk"):
+        assert card.status_word(given) == card.LIVE_STATUS == qc.LIVE_STATUS
+    assert card.status_word(None) == "" and card.status_word("投放中") == "投放中"
+
+
+@needs_font
+def test_card_from_a_real_shaped_day(tmp_path):
+    from PIL import Image
+    rig = Rig(tmp_path, fake=RealQc())
+    for n in range(215):
+        rig.fake.tasks[f"9020{n:04d}"] = _real_task(f"9020{n:04d}", f"放量-旧{n}", "nobid", 100 + n, 1, 100, group="ended")
+    code, snapshot = rig.engine(["snapshot", "--fresh", "--png", "auto"])
+    assert code == 0 and "在投 2 / 总 217" in snapshot["summary_text"] and snapshot["problems"] == []
+    with Image.open(snapshot["png_path"]) as image:
+        assert image.width == 1080 and image.height > image.width
+
+
 # ---- 止损：审批卡与冷却 ----------------------------------------------------------------------------------------------
 
 def test_stop_loss_card_once_per_cooldown(rig):
     first = rig.tick()
     cards = [b for b in first if b["kind"] == "approval_card"]
-    assert len(cards) == 1 and "止损预警" in cards[0]["text"] and "回复「确认 Q1」执行" in cards[0]["text"]
+    assert len(cards) == 1 and "止损预警：#1 已花 ¥26.4 · 0单｜短檐爵士帽" in cards[0]["text"]
+    assert "回复「确认 Q1」执行" in cards[0]["text"]
     assert cards[0]["plan"]["plan_id"] == "Q1" and cards[0]["plan"]["action"] == "heat_stop"
     assert cards[0]["plan"]["expires_at"] == pytest.approx(rig.clock.at.timestamp() + 300)
     assert set(cards[0]) == {"source", "kind", "text", "plan"}                # 请求里没有收件人
@@ -317,6 +346,22 @@ def test_archive_fifteen_minutes_after_the_stream_ends(rig):
     assert "2026-12-08 直播投放复盘" in text and "live-room-off" in text and "短檐爵士帽" in text and "¥2410.5" in text
     assert rig.sentinel.state["session"] is None
     assert rig.tick(5) == [] and rig.fake.executed() == []
+
+
+def test_real_status_names_drive_the_whole_session(tmp_path):
+    limits = copy.deepcopy(LIMITS)
+    limits["account"]["default_live_plan_id"] = ""
+    rig = Rig(tmp_path, limits, fake=RealQc())                                 # 状态是 {deliveryTypeName: "DeliveryOk"} 那种
+    first = rig.tick()
+    assert sorted(b["kind"] for b in first) == ["approval_card", "report"]
+    assert "#1 已花 ¥27.04 · 0单｜放量-英伦叠8" in first[0]["text"] and "消耗 ¥2410.5 / 112单 / 净ROI 9.88" in first[-1]["text"]
+    assert rig.sentinel.state["session"]["plan_id"] == PLAN
+    rig.fake.plan["status"] = _real_status("LiveRoomOff", "直播间未开播", code=114)
+    assert rig.tick(1) == [] and rig.tick(14) == []
+    final = rig.tick(1)
+    assert [b["kind"] for b in final] == ["report"] and final[0]["text"].startswith("📋 下播复盘｜")
+    assert "收场状态 直播间未开播" in (rig.workspace / "sessions" / "2026-12-08-summary.md").read_text(encoding="utf-8")
+    assert rig.sentinel.state["session"] is None and rig.fake.executed() == []
 
 
 # ---- 接到真的中转和投放服务上 ----------------------------------------------------------------------------------------

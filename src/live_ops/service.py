@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 PUSH_KINDS = ("report", "alert", "approval_card")
 PUSH_MAX_CHARS = 4000
+SNAPSHOT_TASK_LINES = 12             # 「投 查数」的文字里最多列几条在投的追投（实测一天 200 多条，大多已结束）
 PUSH_KEYS = {"source", "kind", "text", "image_path", "plan"}
 IMAGE_SUFFIXES = (".png", ".jpg")
 LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
@@ -271,9 +272,12 @@ class LiveOpsService:
     @staticmethod
     def _snapshot_text(result: dict) -> str:
         lines = [str(result.get("summary_text") or "")]
-        for task in result.get("heat_tasks") or []:
+        active = [task for task in result.get("heat_tasks") or [] if task.get("short_no") is not None]   # 没短编号 = 已结束
+        for task in active[:SNAPSHOT_TASK_LINES]:
             lines.append(f"#{task.get('short_no')} {task.get('video_label') or task.get('task_id')}｜"
                          f"{'放量' if task.get('mode') == 'nobid' else '控成本'}｜¥{task.get('cost')} / {task.get('orders')} 单")
+        if len(active) > SNAPSHOT_TASK_LINES:
+            lines.append(f"…在投的还有 {len(active) - SNAPSHOT_TASK_LINES} 条，看战报图")
         lines += [f"⚠️ {alert.get('summary')}" for alert in result.get("alerts") or []]
         return "\n".join(line for line in lines if line)
 

@@ -10,6 +10,7 @@ macOS 冬青黑体 / 华文黑体，Linux Noto / 文泉驿）；都没有就抛 
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -93,6 +94,27 @@ class _Canvas:
         self.draw.rounded_rectangle((left, top, right, top + height), radius=24, fill=fill)
 
 
+def status_word(text: Any) -> str:
+    """和引擎同一个写法：``DeliveryOk`` / ``delivery-ok`` 都是 ``delivery-ok``。"""
+    text = "" if text is None else str(text)
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", text).lower() if re.fullmatch(r"[A-Za-z0-9_-]+", text) else text
+
+
+def is_ended(task: dict) -> bool:
+    return bool(task["ended"]) if "ended" in task else task.get("short_no") is None
+
+
+def ordered(tasks: list, alerted: set) -> list:
+    """给人看的顺序：命中预警的 > 在投的（调控中 / 已暂停，花得多的在前）> 已结束的（花得多的在前）。"""
+    def cost(task: dict) -> float:
+        return task["cost"] if isinstance(task.get("cost"), (int, float)) and not isinstance(task["cost"], bool) else 0.0
+    return sorted(tasks, key=lambda t: (str(t.get("task_id")) not in alerted, is_ended(t), -cost(t)))
+
+
+def heat_title(tasks: list) -> str:
+    return f"素材追投 在投 {sum(1 for t in tasks if not is_ended(t))} / 总 {len(tasks)}"
+
+
 def _clock(snapshot: dict) -> str:
     """``2026-12-08T16:15:02+08:00`` → ``12-08 16:15``。"""
     at = str(snapshot.get("snapshot_at") or "")
@@ -113,6 +135,7 @@ def render(snapshot: dict, out_path) -> str:
     tasks = [t for t in snapshot.get("heat_tasks") or [] if isinstance(t, dict)]
     alerts = [a for a in snapshot.get("alerts") or [] if isinstance(a, dict)]
     alerted = {str(a.get("task_id")) for a in alerts}
+    tasks = ordered(tasks, alerted)
     shown = tasks[:MAX_TASK_ROWS]
     height = 260 + 3 * 200 + 200 + len(shown) * 148 + len(alerts) * 64 + 520       # 画完再按实际高度裁
     c = _Canvas(height)
@@ -122,8 +145,8 @@ def render(snapshot: dict, out_path) -> str:
     c.draw.rectangle((0, 0, WIDTH, 236), fill=HEAD)
     c.text((PAD, 52), "直播投放战报", 56, "#FFFFFF", "bold")
     c.text((WIDTH - PAD, 68), _clock(snapshot), 36, "#D1D5DB", anchor="ra")
-    live = plan.get("status") == LIVE_STATUS
-    pill = "投放中" if live else str(plan.get("status") or "状态未知")
+    live = status_word(plan.get("status")) == LIVE_STATUS
+    pill = "投放中" if live else str(plan.get("status_text") or plan.get("status") or "状态未知")
     pill_font = c.font(30, "bold")
     pill_width = int(c.draw.textlength(c.fit(pill, pill_font, 300), font=pill_font)) + 40
     c.draw.rounded_rectangle((WIDTH - PAD - pill_width, 148, WIDTH - PAD, 204), radius=28,
@@ -163,11 +186,11 @@ def render(snapshot: dict, out_path) -> str:
         c.box(y, len(alerts) * 64 + 24, RED_BG)
         for i, alert in enumerate(alerts):
             c.text((PAD + 28, y + 18 + i * 64), "! " + str(alert.get("summary") or alert.get("rule") or ""), 32, RED,
-                   width=inner - 56)
+                   width=inner - 56)                      # （引擎把金额和单数写在前面：超宽只截掉末尾的任务名）
         y += len(alerts) * 64 + 24 + 32
 
     # 素材追投
-    c.text((PAD, y), f"素材追投 {len(tasks)} 条", 40, INK, "bold")
+    c.text((PAD, y), heat_title(tasks), 40, INK, "bold")
     y += 64
     if not tasks:
         c.box(y, 96)
@@ -179,7 +202,7 @@ def render(snapshot: dict, out_path) -> str:
         if warn:
             c.draw.rounded_rectangle((PAD, y, PAD + 12, y + 128), radius=6, fill=RED)
         number = f"#{task['short_no']}" if task.get("short_no") is not None else "已结束"
-        c.text((PAD + 36, y + 22), number, 36, RED if warn else BLUE, "bold")
+        c.text((PAD + 36, y + 22), number, 36, RED if warn else MUTED if is_ended(task) else BLUE, "bold")
         c.text((PAD + 150, y + 22), str(task.get("video_label") or task.get("task_id") or ""), 36, INK, width=440)
         c.text((PAD + 150, y + 76), f"{_mode(task)}｜预算 {num(task.get('budget'), '¥')}｜{task.get('status') or '—'}",
                28, MUTED, width=440)
@@ -189,11 +212,12 @@ def render(snapshot: dict, out_path) -> str:
         c.text((right, y + 76), f"净ROI {num(task.get('net_roi'))}", 28, MUTED, anchor="ra")
         y += 128 + 20
     if len(tasks) > len(shown):
-        c.text((PAD, y), f"还有 {len(tasks) - len(shown)} 条没列出", 28, MUTED)
+        hidden = tasks[len(shown):]
+        c.text((PAD, y), f"还有 {len(hidden)} 条没列出（在投 {sum(1 for t in hidden if not is_ended(t))} 条）", 28, MUTED)
         y += 52
 
-    # 其他投放、读不全的地方
-    others = [f"{label} {len(snapshot.get(key) or [])}" for key, label in
+    # 其他投放（只数没结束的）、读不全的地方
+    others = [f"{label} {sum(1 for r in snapshot.get(key) or [] if not (isinstance(r, dict) and r.get('ended')))}" for key, label in
               (("boost_tasks", "一键起量"), ("search_boost_tasks", "搜索抢首屏"), ("heating_plans", "直播加热"))]
     y += 12
     c.text((PAD, y), "｜".join(others), 30, MUTED, width=inner)

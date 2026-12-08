@@ -752,3 +752,171 @@ def test_hook_main_answers_in_claude_code_format(box, monkeypatch, capsys):
         assert hook.main() == 0
         answer = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
         assert answer["hookEventName"] == "PreToolUse" and answer["permissionDecision"] == expected
+
+
+# ---- 真实返回结构（2026-12 开播态只读核对：六张读表的字段照 Douyin-engineering 的投影，ID 和数是编的） -----------------
+
+VIDEO = "7412345678901234567"
+
+
+def _real_status(type_name, words, switch="on", code=0):
+    return {"switch": switch, "adOptType": 0 if switch == "on" else 1, "switchEditable": True, "switchLockedBecause": None,
+            "delivery": words, "deliveryType": code, "deliveryTypeName": type_name, "frozenReasonType": None,
+            "diagnosis": None}
+
+
+REAL_PLAN = {
+    "id": PLAN, "name": "辰星一叶-全域直播", "marGoal": 2, "smartBidType": 0, "adlabScene": 15, "scene": "live",
+    "status": _real_status("DeliveryOk", "投放中"), "budget": 300000000, "budgetYuan": 3000, "budgetMode": 0,
+    "roi2Goal": 19.15, "externalAction": "直播间成交", "products": None,
+    "stats": {"overall": {"costYuan": 2410.5, "payOrderCount": 112, "payOrderGmvYuan": 27527.91, "payRoi": 11.42,
+                          "netRoi": 9.88},
+              "basic": {"costYuan": 980.2, "payOrderCount": 68, "payOrderGmvYuan": 15801.0, "payRoi": 16.5,
+                        "netRoi": 16.12}},
+}
+REAL_VIDEOS = [
+    {"materialId": VIDEO, "legoMid": VIDEO, "itemId": "7580000000000000001", "videoId": "v0d00fg10000abc",
+     "title": "短檐爵士帽 秋冬", "durationSeconds": 21,
+     "overall": {"costYuan": 120.5, "payOrderCount": 6, "payOrderGmvYuan": 614.0, "payRoi": 5.1, "netRoi": 4.2},
+     "basic": {"costYuan": 80.0, "payOrderCount": None, "payOrderGmvYuan": None, "payRoi": None, "netRoi": None}},
+    {"materialId": "7412345678901234568", "legoMid": "7412345678901234568", "title": "渔夫帽 秋冬",
+     "overall": {"costYuan": None, "payOrderCount": None, "payRoi": None, "netRoi": None}},
+]
+
+
+def _real_task(task_id, name, mode, cost, orders, budget, group="running", bid=None, goal=None):
+    status = {"running": {"code": 0, "group": "running", "name": "调控中", "detail": None},
+              "paused": {"code": 5, "group": "paused", "name": "已暂停", "detail": None},
+              "ended": {"code": 51, "group": "ended", "name": "调控结束", "detail": "手动关停"}}[group]
+    return {"id": task_id, "name": name, "status": status,
+            "mode": {"code": 7 if mode == "nobid" else 0, "name": "放量投放" if mode == "nobid" else "控成本投放"},
+            "goal": goal or {"externalAction": 96, "deepExternalAction": None, "deepBidType": None, "code": None,
+                             "name": None if mode == "nobid" else "直播间成交"},
+            "budgetYuan": budget, "bidYuan": bid, "materials": [{"kind": "video", "materialId": VIDEO, "invalid": False}],
+            "metrics": {"stat_cost_for_roi2_assist": {"value": cost, "valueStr": str(cost)},
+                        "total_pay_order_count_for_roi2_assist": {"value": orders, "valueStr": str(orders)}}}
+
+
+REAL_BOOST = {"id": "1851000000000201", "name": "起量-1708", "budgetUnits": "20000000", "budgetYuan": 200,
+              "status": {"code": 51, "name": "已终止", "running": False, "ended": True, "deleted": False},
+              "metrics": {"stat_cost_for_roi2_assist": {"value": 200}, "total_pay_order_count_for_roi2_assist": {"value": 4}}}
+REAL_SEARCH = {"id": "1851000000000301", "name": "抢首屏-1", "budgetYuan": 300, "ecpRoi2Goal": 12.5, "roiGoalText": "12.5",
+               "status": {"code": 0, "group": "running", "name": "调控中", "detail": None},
+               "goal": {"externalAction": 96, "externalActionName": "直播间成交", "deepExternalAction": 576,
+                        "deepExternalActionName": "净成交ROI", "deepBidType": 1},
+               "metrics": {"stat_cost_for_roi2_assist": {"value": 41.2}}}
+REAL_HEATING = {"id": HEATING, "orderId": "88000001", "name": "加热1", "mode": {"code": 0, "name": "custom", "label": "控成本投放"},
+                "status": _real_status("Disable", "已暂停", switch="off", code=5), "budget": 20000000, "budgetYuan": 200,
+                "bid": 200000, "bidYuan": 2.0, "metrics": {"stat_cost": {"value": 10}, "show_cnt": {"value": 900}}}
+
+
+class RealQc(FakeQc):
+    """和 ``FakeQc`` 一样离线，只是六张读表答的是真实返回的样子。"""
+
+    def __init__(self):
+        super().__init__()
+        self.plan = copy.deepcopy(REAL_PLAN)
+        self.tasks = {NOBID: _real_task(NOBID, "放量-英伦叠8-100-1h-1708-1208", "nobid", 27.04, 0, 100),
+                      CUSTOM: _real_task(CUSTOM, "控成本-爵士帽-200", "custom", 80, 3, 200, bid=30)}
+        self.heating = copy.deepcopy(REAL_HEATING)
+        self.tables = {"plan-live-videos": REAL_VIDEOS, "boost-tasks": [REAL_BOOST], "search-boost-tasks": [REAL_SEARCH]}
+
+    def __call__(self, argv):
+        if argv[2] != "doctor" and argv[3] in self.tables and not self.read_code:
+            self.calls.append(list(argv))
+            return qc.DyResult(0, {"rows": copy.deepcopy(self.tables[argv[3]])})
+        return super().__call__(argv)
+
+
+def test_real_plan_row_reads_status_goal_and_overall_numbers():
+    row = qc.norm_row(REAL_PLAN)
+    assert (row["status"], row["status_text"], row["ended"]) == (qc.LIVE_STATUS, "投放中", False)
+    assert (row["roi"], row["cost"], row["orders"], row["net_roi"], row["pay_roi"]) == (19.15, 2410.5, 112, 9.88, 11.42)
+    assert row["budget"] == 3000 and row["id"] == PLAN                    # 预算认 budgetYuan，不认 1/100000 元的原始值
+    off = qc.norm_row({**REAL_PLAN, "status": _real_status("LiveRoomOff", "直播间未开播", code=114)})
+    assert (off["status"], off["status_text"]) == (qc.OFF_STATUS, "直播间未开播")
+    assert qc.norm_row({**REAL_PLAN, "status": _real_status("Disable", "已暂停", "off", 5)})["status"] == "disable"
+    assert qc.norm_row({**REAL_PLAN, "budgetYuan": None})["budget"] is None
+    assert qc.norm_row({**REAL_PLAN, "stats": None})["cost"] is None       # 没有统计：读不到就是读不到
+
+
+@pytest.mark.parametrize("given,word", [
+    ("delivery-ok", "delivery-ok"), ("DeliveryOk", "delivery-ok"), ("deliveryOk", "delivery-ok"),
+    ("live-room-off", "live-room-off"), ("LiveRoomOff", "live-room-off"), ({"deliveryTypeName": "LiveRoomOff"}, "live-room-off"),
+    ({"text": "DeliveryOk"}, "delivery-ok"), ("running", "running"), ("调控中", "调控中"), (None, ""),
+])
+def test_status_spellings_are_one(given, word):
+    assert qc.norm_row({"id": "1", "status": given})["status"] == word
+
+
+def test_real_video_rows_carry_the_material_id():
+    rows = [qc.norm_row(r) for r in REAL_VIDEOS]
+    assert [r["id"] for r in rows] == [VIDEO, "7412345678901234568"] and all(r["id"].isdigit() for r in rows)
+    assert rows[0]["name"] == "短檐爵士帽 秋冬" and (rows[0]["cost"], rows[0]["orders"]) == (120.5, 6)
+    assert rows[1]["cost"] is None and qc.norm_row({"legoMid": "74123", "title": "x"})["id"] == "74123"
+
+
+def test_real_heat_task_rows():
+    row = qc.norm_row(_real_task(NOBID, "放量-英伦叠8-100-1h-1708-1208", "nobid", 27.04, 0, 100))
+    assert (row["id"], row["mode"], row["goal"], row["video_id"]) == (NOBID, "nobid", None, VIDEO)
+    assert (row["cost"], row["orders"], row["budget"], row["status"], row["ended"]) == (27.04, 0, 100, "调控中", False)
+    ended = qc.norm_row(_real_task("90123458", "放量-旧", "nobid", 100, 2, 100, group="ended"))
+    assert ended["ended"] and ended["status"] == "调控结束"
+    assert qc.norm_row({"id": "1", "status": {"code": 12, "group": "ended", "name": None}})["ended"]
+    assert not qc.norm_row({"id": "1", "status": {"code": 5, "group": "paused", "name": "已暂停"}})["ended"]
+    assert not qc.norm_row({"id": "1", "status": {"code": 999, "group": None, "name": None}})["ended"]      # 不认识：不当结束
+    net = _real_task(CUSTOM, "控成本-净ROI", "custom", 50, 2, 200,
+                     goal={"externalAction": 96, "deepExternalAction": 576, "deepBidType": 1, "code": 576, "name": None})
+    assert qc.norm_row(net)["goal"] == "net-roi"
+    assert qc.norm_row(_real_task(CUSTOM, "控成本-成交", "custom", 50, 2, 200, bid=30))["goal"] == "deal"
+
+
+def test_real_boost_search_and_heating_rows():
+    boost = qc.norm_row(REAL_BOOST)
+    assert boost["ended"] and (boost["status"], boost["budget"], boost["cost"], boost["orders"]) == ("已终止", 200, 200, 4)
+    assert qc.norm_row({"id": "1", "status": {"code": 51, "name": "已终止"}})["ended"]         # 只有名字也认得出
+    assert not qc.norm_row({"id": "1", "status": {"code": 0, "name": "投放中", "running": True, "ended": False}})["ended"]
+    search = qc.norm_row(REAL_SEARCH)
+    assert (search["goal"], search["roi"], search["budget"], search["ended"]) == ("net-roi", 12.5, 300, False)
+    assert qc.norm_row({"id": "1", "goal": {"externalActionName": "直播间成交", "deepExternalActionName": None}})["goal"] == "deal"
+    heating = qc.norm_row(REAL_HEATING)
+    assert (heating["id"], heating["mode"], heating["status"], heating["status_text"]) == (HEATING, "custom", "disable", "已暂停")
+    assert (heating["budget"], heating["bid"], heating["cost"]) == (200, 2.0, 10)             # 不是 20000000 / 200000
+
+
+def test_real_shapes_end_to_end(tmp_path, clock):
+    fake = RealQc()
+    for n in range(30):                                                    # 一天两百多条里大多是历史「调控结束」
+        fake.tasks[f"9020{n:04d}"] = _real_task(f"9020{n:04d}", f"放量-旧{n}", "nobid", 100 + n, 1, 100, group="ended")
+    fake.tasks["90123470"] = _real_task("90123470", "放量-暂停的", "nobid", 5, 0, 100, group="paused")
+    limits = copy.deepcopy(LIMITS)
+    limits["account"]["default_live_plan_id"] = ""                         # 靠状态自己找在投的大计划
+    engine = make_engine(tmp_path, fake, clock, limits)
+    report, code = engine.doctor()
+    assert code == 0 and report["ok"] and report["live_plans_found"] == 1
+    snap = engine.snapshot(fresh=True)
+    assert snap["plan"] == {"id": PLAN, "name": "辰星一叶-全域直播", "status": "delivery-ok", "status_text": "投放中",
+                            "roi_goal": 19.15, "budget": 3000, "overall_cost": 2410.5, "overall_orders": 112,
+                            "overall_pay_roi": 11.42, "overall_net_roi": 9.88}
+    assert snap["summary_text"] == "16:15 直播快报｜消耗 ¥2410.5 / 112单 / 净ROI 9.88｜追投 在投 3 / 总 33｜预警 1 条"
+    assert snap["alerts"][0]["summary"] == "#1 已花 ¥27.04 · 0单｜放量-英伦叠8-100-1h-1708-1208"
+    tasks = snap["heat_tasks"]
+    assert [t["task_id"] for t in tasks[:3]] == [NOBID, CUSTOM, "90123470"]          # 预警的、在投的（花得多的在前）
+    assert [t["short_no"] for t in tasks[:3]] == [1, 2, 3] and all(t["ended"] and t["short_no"] is None for t in tasks[3:])
+    assert [t["cost"] for t in tasks[3:6]] == [129, 128, 127] and tasks[0]["video_id"] == VIDEO
+    assert [v["id"] for v in snap["videos"]] == [VIDEO, "7412345678901234568"]
+    assert snap["boost_tasks"][0]["ended"] and snap["heating_plans"][0]["status"] == "disable"
+    start = engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "video_keyword": "爵士帽"})
+    argv = start["dy_argv_preview"]
+    assert argv[argv.index("--videos") + 1] == VIDEO and argv[argv.index("--id") + 1] == PLAN
+    stop = engine.prepare("heat_stop", {"task": "#1"})
+    assert stop["baseline_metrics"] == {"cost": 27.04, "orders": 0} and stop["requires_fresh_read"]
+    fake.plan["status"] = _real_status("LiveRoomOff", "直播间未开播", code=114)
+    assert engine.doctor()[0]["live_plans_found"] == 0
+    assert fake.executed() == []
+
+
+def test_summary_says_unknown_instead_of_zero(engine, fake):
+    del fake.plan["metrics"]
+    text = engine.snapshot(fresh=True)["summary_text"]
+    assert "消耗 ¥— / —单 / 净ROI —" in text and "在投 2 / 总 2" in text

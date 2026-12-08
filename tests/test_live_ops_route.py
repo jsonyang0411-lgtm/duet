@@ -202,6 +202,10 @@ def test_a_snapshot_goes_to_the_fast_worker_and_comes_back_with_its_picture(bot)
     assert "16:15 直播快报" in text and "#1 短檐爵士帽｜放量" in text and "⚠️ 放量 #1" in text
     assert [chat for chat, _ in bot.files] == [JASON] and bot.files[0][1].endswith("snap-1.png")
     assert bot.told(BOSS) == []
+    many = [{"short_no": n, "task_id": str(90000000 + n), "video_label": f"在投{n}", "mode": "nobid", "cost": n, "orders": 0}
+            for n in range(1, 16)] + [{"short_no": None, "task_id": "80000001", "video_label": "已结束的", "mode": "nobid"}] * 200
+    text = bot.live._snapshot_text({"summary_text": "快报", "heat_tasks": many, "alerts": []})
+    assert len(text.splitlines()) == 14 and "已结束的" not in text and "#12 在投12" in text and "在投的还有 3 条" in text
 
 
 def test_a_worker_that_is_away_is_said_at_once(bot):

@@ -53,6 +53,9 @@ MAX_STOP_TASKS = 10            # heat-stop 单次最多 10 个任务（平台约
 NOBID_MIN_BUDGET = 100.0       # 放量追投最低总预算（平台约束）
 BUDGET_STEP_MIN = 10.0         # 改预算至少变动 ¥10（平台约束）
 EPS = 1e-9
+LIVE_STATUS = "delivery-ok"    # 大计划在投（千川 deliveryTypeName "DeliveryOk"）
+OFF_STATUS = "live-room-off"   # 直播间已下播（"LiveRoomOff"）
+NET_ROI_ACTION = 576           # deepExternalAction：净成交 ROI
 
 
 class EngineError(Exception):
@@ -292,33 +295,75 @@ def _pick(row: dict, exact: tuple, contains: tuple = ()) -> Optional[float]:
 
 def _word(value: Any) -> str:
     if isinstance(value, dict):
-        value = value.get("name") or value.get("code")
+        value = next((value[k] for k in ("deliveryTypeName", "name", "text", "delivery", "group", "code")
+                      if value.get(k) not in (None, "")), None)
     return "" if value is None else str(value)
+
+
+def status_word(text: str) -> str:
+    """状态的统一写法：``DeliveryOk`` / ``delivery-ok`` → ``delivery-ok``，``LiveRoomOff`` → ``live-room-off``；中文原样。"""
+    if re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", text).lower()
+    return text
+
+
+def _status(value: Any) -> tuple:
+    """``(统一写法的状态, 给人看的状态, 是否已结束)``。千川的状态有三种样子：大计划 / 直播加热
+    ``{switch, delivery, deliveryTypeName}``，追投 / 抢首屏 ``{code, group, name, detail}``，一键起量 ``{code, name, ended, deleted}``。"""
+    word = status_word(_word(value))
+    shown, flagged = word, False
+    if isinstance(value, dict):
+        shown = next((str(value[k]) for k in ("delivery", "name", "text") if value.get(k) not in (None, "")), word)
+        flagged = value.get("group") in ("ended", "deleted") or value.get("ended") is True or value.get("deleted") is True
+    return word, shown, flagged or _ended(word)
+
+
+def _first(row: dict, keys: tuple) -> str:
+    for key in keys:
+        if row.get(key) not in (None, ""):
+            return str(row[key])
+    return ""
+
+
+def _yuan(row: dict, name: str) -> Optional[float]:
+    """预算 / 出价：行里有 ``<name>Yuan`` 就只认它（同一行的 ``budget`` / ``bid`` 是 1/100000 元的原始值，不能当元用）。"""
+    return _pick(row, (f"{name}Yuan",)) if f"{name}Yuan" in row else _pick(row, (name,))
 
 
 def norm_row(row: dict) -> dict:
     """千川读命令的一行 → 引擎只认的那几个字段（读不到的是 None，绝不猜）。"""
     mode_text = _word(row.get("mode")).casefold()
-    goal_text = _word(row.get("goal")).casefold()
+    goal = row.get("goal") if isinstance(row.get("goal"), dict) else {}
+    goal_text = " ".join(str(v) for v in (_word(row.get("goal")), goal.get("deepExternalActionName"),
+                                          goal.get("externalActionName")) if v).casefold()
+    net_roi_goal = NET_ROI_ACTION in (goal.get("deepExternalAction"), goal.get("code"))
     materials = row.get("materials") if isinstance(row.get("materials"), list) else []
     first = materials[0] if materials and isinstance(materials[0], dict) else {}
+    stats = row.get("stats") if isinstance(row.get("stats"), dict) else {}
+    overall = next((o for o in (stats.get("overall"), row.get("overall")) if isinstance(o, dict)), {})   # 整体口径（含追投）
+
+    def stat(name: str, exact: tuple, contains: tuple) -> Optional[float]:
+        value = _number(overall.get(name))
+        return value if value is not None else _pick(row, exact, contains)
+
+    status, status_text, ended = _status(row.get("status"))
     return {
-        "id": str(row.get("id") or row.get("task_id") or ""),
-        "name": str(row.get("name") or row.get("title") or ""),
-        "status": _word(row.get("status")),
+        "id": _first(row, ("id", "task_id", "materialId", "legoMid")),
+        "name": _first(row, ("name", "title")),
+        "status": status, "status_text": status_text, "ended": ended,
         "mode": "nobid" if ("nobid" in mode_text or "放量" in mode_text) else
                 "custom" if ("custom" in mode_text or "控成本" in mode_text) else None,
-        "goal": "net-roi" if ("净" in goal_text or "net" in goal_text) else
+        "goal": "net-roi" if (net_roi_goal or "净" in goal_text or "net" in goal_text) else
                 "deal" if ("成交" in goal_text or "deal" in goal_text) else None,
-        "budget": _pick(row, ("budgetYuan", "budget")),
-        "bid": _pick(row, ("bidYuan", "bid")),
-        "roi": _pick(row, ("ecpRoi2Goal", "roiGoal", "roi_goal", "roi")),
-        "cost": _pick(row, ("cost",), ("stat_cost",)),
-        "orders": _pick(row, ("orders",), ("pay_order_count",)),
-        "net_roi": _pick(row, ("net_roi",), ("settle_roi2", "net_roi")),
-        "pay_roi": _pick(row, ("pay_roi",), ("pay_order_roi2",)),
+        "budget": _yuan(row, "budget"),
+        "bid": _yuan(row, "bid"),
+        "roi": _pick(row, ("ecpRoi2Goal", "roi2Goal", "roiGoal", "roi_goal", "roi")),
+        "cost": stat("costYuan", ("cost",), ("stat_cost",)),
+        "orders": stat("payOrderCount", ("orders",), ("pay_order_count",)),
+        "net_roi": stat("netRoi", ("net_roi",), ("settle_roi2", "net_roi")),
+        "pay_roi": stat("payRoi", ("pay_roi",), ("pay_order_roi2",)),
         "video_label": str(first.get("name") or first.get("title") or row.get("video_label") or ""),
-        "video_id": str(first.get("id") or row.get("video_id") or ""),
+        "video_id": _first(first, ("id", "materialId", "legoMid")) or str(row.get("video_id") or ""),
     }
 
 
@@ -335,7 +380,7 @@ def _rows(data: Any) -> list:
 
 def _ended(status: str) -> bool:
     low = status.casefold()
-    return any(w in low for w in ("end", "done", "finish", "stop", "delete", "结束", "完成", "删除"))
+    return any(w in low for w in ("end", "done", "finish", "stop", "delete", "结束", "完成", "删除", "终止"))
 
 
 def _check(rule: str, passed: bool, detail: str) -> dict:
@@ -448,7 +493,7 @@ class Engine:
             if not re.fullmatch(r"\d{6,24}", chosen):
                 raise usage("plan_id 应为数字")
             return chosen
-        live = [r for r in self.read("uni-live-campaigns", ["--bid", "all"]) if r["status"] == "delivery-ok"]
+        live = [r for r in self.read("uni-live-campaigns", ["--bid", "all"]) if r["status"] == LIVE_STATUS]
         if len(live) != 1:
             raise usage(f"投放中的直播大计划有 {len(live)} 个，请指定 plan_id 或在 limits.json 填 default_live_plan_id")
         return live[0]["id"]
@@ -1150,30 +1195,36 @@ class Engine:
                     raise
                 extra[key] = []
                 problems.append(e.message)
-        numbers = self.short_numbers([r["id"] for r in heat if not _ended(r["status"])])
+        numbers = self.short_numbers([r["id"] for r in heat if not r["ended"]])
         threshold = self.limits["sentinel"]["nobid_stop_cost_yuan"]
         heat_tasks, alerts = [], []
         for row in heat:
             task = {"short_no": numbers.get(row["id"]), "task_id": row["id"], "mode": row["mode"], "goal": row["goal"],
-                    "status": row["status"], "video_label": row["video_label"] or row["name"],
+                    "status": row["status_text"] or row["status"], "ended": row["ended"],
+                    "video_label": row["video_label"] or row["name"],
                     "video_id": row["video_id"], "budget": row["budget"], "cost": row["cost"], "orders": row["orders"],
                     "net_roi": row["net_roi"]}
             heat_tasks.append(task)
-            if (row["mode"] == "nobid" and not _ended(row["status"]) and row["orders"] == 0
+            if (row["mode"] == "nobid" and not row["ended"] and row["orders"] == 0
                     and row["cost"] is not None and row["cost"] + EPS >= threshold):
                 alerts.append({"rule": "nobid_spend_zero_orders", "severity": "warn", "target_type": "heat_task",
                                "short_no": task["short_no"], "task_id": row["id"],
-                               "summary": f"放量 #{task['short_no']}（{task['video_label']}）已消耗 ¥{fmt(row['cost'])} 且 0 单"})
+                               "summary": f"#{task['short_no']} 已花 ¥{fmt(row['cost'])} · 0单｜{task['video_label']}"})
+        alerted = {a["task_id"] for a in alerts}                   # 给人看的顺序：预警的、在投的（花得多的在前）、已结束的
+        heat_tasks.sort(key=lambda t: (t["task_id"] not in alerted, t["ended"], -(t["cost"] or 0)))
+        active = sum(1 for t in heat_tasks if not t["ended"])
+        shown = lambda value: "—" if value is None else fmt(value)                                  # noqa: E731
         now = self.now()
         data = {
             "ok": True, "snapshot_at": now.isoformat(timespec="seconds"), "from_cache": False,
-            "plan": {"id": main["id"], "name": main["name"], "status": main["status"], "roi_goal": main["roi"],
+            "plan": {"id": main["id"], "name": main["name"], "status": main["status"],
+                     "status_text": main["status_text"], "roi_goal": main["roi"],
                      "budget": main["budget"], "overall_cost": main["cost"], "overall_orders": main["orders"],
                      "overall_pay_roi": main["pay_roi"], "overall_net_roi": main["net_roi"]},
             "heat_tasks": heat_tasks, **extra, "alerts": alerts, "problems": problems,
-            "summary_text": (f"{now.strftime('%H:%M')} 直播快报｜消耗 ¥{fmt(main['cost'] or 0)} / "
-                             f"{fmt(main['orders'] or 0)}单 / 净ROI {fmt(main['net_roi'] or 0)}｜"
-                             f"追投 {len(heat_tasks)} 条｜预警 {len(alerts)} 条"),
+            "summary_text": (f"{now.strftime('%H:%M')} 直播快报｜消耗 ¥{shown(main['cost'])} / "
+                             f"{shown(main['orders'])}单 / 净ROI {shown(main['net_roi'])}｜"
+                             f"追投 在投 {active} / 总 {len(heat_tasks)}｜预警 {len(alerts)} 条"),
             "png_path": None,
         }
         self.cache_path.write_text(json.dumps({"at": now.timestamp(), "data": data}, ensure_ascii=False), encoding="utf-8")
@@ -1221,7 +1272,7 @@ class Engine:
             try:
                 rows = self.read("uni-live-campaigns", ["--bid", "all"])       # 带 --expect-*：账号不对即 79
                 report["account_verified"] = True
-                report["live_plans_found"] = sum(1 for r in rows if r["status"] == "delivery-ok")
+                report["live_plans_found"] = sum(1 for r in rows if r["status"] == LIVE_STATUS)
             except EngineError as e:
                 problems.append(e.message)
                 code = e.code

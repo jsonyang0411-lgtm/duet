@@ -5,12 +5,12 @@
 通过机器人的 ``POST /relay/live-push`` 推送；它自己从不碰千川命令行，更没有 ``commit``：
 
 - 开播前体检：每天到点跑一次 ``doctor``，有问题才推；
-- 战报：大计划在投（``delivery-ok``）时每 ``report_interval_min`` 分钟推一张 PNG 战报 + 摘要，下播即停；
+- 战报：大计划在投（``delivery-ok``，千川的 ``DeliveryOk``）时每 ``report_interval_min`` 分钟推一张 PNG 战报 + 摘要，下播即停；
 - 止损：放量追投花到 ``nobid_stop_cost_yuan`` 还 0 单 → 出一张关停待批单（审批卡）；控成本追投预算剩不到两成 → 提醒；
   同一条任务的同一种提醒 ``alert_cooldown_min`` 分钟内只推一次；
 - 千川拦了（76 验证码 / 77 掉登录 / 79 账号不对）：立刻告警，写 ``.locks/write_pause.json``（引擎 ``commit`` 见到就不执行），
   ``PAUSE_SEC`` 内不再读平台，到点复查，恢复后撤掉标记；别的读失败连续两轮才告警；
-- 下播归档：大计划转 ``live-room-off`` 满 15 分钟，写 ``sessions/<日期>-summary.md`` 并推终版战报。
+- 下播归档：大计划转 ``live-room-off``（``LiveRoomOff``）满 15 分钟，写 ``sessions/<日期>-summary.md`` 并推终版战报。
 
 状态在 ``<workspace>/sentinel_state.json``（重启不丢冷却和场次）。配置读 worker 的 ``~/.claude-relay/config.json``
 （``relay_url`` / ``token`` / ``token_file`` / ``live_ops.workspace`` / ``live_ops.dy_dir``），限额读工作区的 ``limits.json``。
@@ -37,7 +37,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import qc_engine  # noqa: E402
 
-LIVE, OFF = "delivery-ok", "live-room-off"
+LIVE, OFF = qc_engine.LIVE_STATUS, qc_engine.OFF_STATUS
 PAUSE_SEC = 300                 # 被千川拦下后，多久复查一次（期间不读平台、不许写）
 IDLE_POLL_SEC = 300             # 没开播时多久看一眼（开播后按 limits 的 poll_interval_sec）
 ARCHIVE_AFTER_SEC = 900         # 下播多久后归档
@@ -211,10 +211,9 @@ class Sentinel:
     @staticmethod
     def _summary(snap: dict, title: str = "") -> str:
         lines = [title + str(snap.get("summary_text") or "")]
-        if not snap.get("png_path"):                      # 没有图：任务明细写进文字里
-            for task in (snap.get("heat_tasks") or [])[:8]:
-                number = f"#{task['short_no']}" if task.get("short_no") is not None else "已结束"
-                lines.append(f"{number} {task.get('video_label') or task.get('task_id')}｜"
+        if not snap.get("png_path"):                      # 没有图：在投的任务写进文字里（引擎已把预警的、花得多的排在前）
+            for task in [t for t in snap.get("heat_tasks") or [] if t.get("short_no") is not None][:8]:
+                lines.append(f"#{task['short_no']} {task.get('video_label') or task.get('task_id')}｜"
                              f"{'放量' if task.get('mode') == 'nobid' else '控成本'}｜"
                              f"¥{task.get('cost')} / {task.get('orders')} 单")
         lines += [f"⚠️ {alert.get('summary')}" for alert in snap.get("alerts") or []]
@@ -251,7 +250,7 @@ class Sentinel:
         plan = snap.get("plan") or {}
         lines = [
             f"# {session['day']} 直播投放复盘", "",
-            f"- 大计划：{plan.get('name') or ''}（{plan.get('id')}），收场状态 {plan.get('status')}",
+            f"- 大计划：{plan.get('name') or ''}（{plan.get('id')}），收场状态 {plan.get('status_text') or plan.get('status')}",
             f"- 整体：消耗 ¥{n(plan.get('overall_cost'))}｜成交 {n(plan.get('overall_orders'))} 单｜"
             f"净 ROI {n(plan.get('overall_net_roi'))}｜支付 ROI {n(plan.get('overall_pay_roi'))}｜"
             f"ROI 目标 {n(plan.get('roi_goal'))}",
