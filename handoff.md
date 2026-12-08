@@ -78,11 +78,18 @@
   - **修掉一处**：提示词把解释器写死成 `python`，Mac 上没有这个命令（实测 exit 127）。现在 Windows 写 `python`、其余写 `python3`（`worker.LIVE_AI_PYTHON`）；`qc_hook.py` 没改
   - 上线模板都在 `tools/live_ops/`：`start-qianchuan-chrome.cmd`（9224 独立 Chrome）、`limits.example.json`、`handbook.example.md`、`DEPLOY-WINDOWS.md`（5 步上线清单）
   - 本地分支 `feat/live-ops`（未 push）
+- [x] **微信传图给参谋、批量审批码、参谋排版**（2026-12-08，离线）
+  - 传图：审批人 / 提需求人私聊发的图片、文件暂存 10 分钟，下一条交给参谋的「投 …」带上（`relay.submit(files=…)` → worker `fetch_files` → `LIVE_OPS_JOB_DIR`）；`投 查数` 这类固定口令不动它
+  - 和 cc 共用中转的同一个暂存队列（`ClaudeRelay.hold` / `take_held` / `allows`）：发的人也在 `CLAUDE_RELAY_WXIDS` 时仍由中转自己收图、回执照旧，之后「投 …」和「cc …」谁先来谁带走，不会两边都带；只属于投放的人由投放这一步收，回「收到图片，下一条「投 ...」会带上它」
+  - 批量审批码：`确认 / 执行 / 拒绝 / 取消 / 强关` 后面可以写范围（`Q1-Q6`、`~`、`到`、`至`）或列表（空格、逗号、顿号），一条最多 20 张（`commands.MAX_CODE_PLANS`）；范围写倒或超限整条不动并说明；逐张校验、按顺序各提交一个 `commit` 任务，回执合成一条、每张一行；语音和「好的 Q1-Q6」照旧不算
+  - 参谋提示词：微信里不用 Markdown 表格、标题、加粗，分点用 ① ② ③ 或「·」；带了附件时去任务末尾写的目录里读
+  - 测试都在 `tests/test_live_ops_route.py`
 - [ ] **M3 实机部分 · 零真钱演练**（按 `tools/live_ops/DEPLOY-WINDOWS.md`）
   - Windows 起 9224 独立防休眠 Chrome，跑通 `doctor` → `投 查数` PNG 回传 → `投 放量` 预览 → `拒绝 Q1`（只预览 + 拒绝，不花真钱）
   - 还没实机核对的：追投 / 起量 / 抢首屏行里 `metrics` 的指标名（消耗、成交数仍按键名片段匹配）；控成本的 `cost` / `budget` 是否同一口径；下播后 `LiveRoomOff` 是否如源码所写
   - `live_ai` 在 Windows 的 Claude Code 上再验一条只读问答（Mac 已实测；Windows 的钩子经 Git Bash 启动，还没跑过）；看一眼战报图的字体（微软雅黑）
   - 起 `start-live-sentinel.cmd`，在非直播时段确认体检推送能到审批人
+  - 微信发一张截图再发「投 看看这张图」，确认参谋读得到（Windows 上图片要从微信缓存里找，离线测试用的是现成文件）
 
 ---
 

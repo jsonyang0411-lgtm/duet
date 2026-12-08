@@ -563,6 +563,20 @@ class ClaudeRelay:
         """Pictures and files for a job of another kind (see ``_collect``)."""
         return self._collect(held)
 
+    def allows(self, sender: str) -> bool:
+        """``sender`` is one of CLAUDE_RELAY_WXIDS: ``handle`` holds her pictures and files itself."""
+        return sender in self._allowed
+
+    def hold(self, chat_id: str, kind: str, msg: dict) -> int:
+        """Hold a picture or file of someone ``handle`` does not hold for (src/live_ops: a requester who is not in
+        CLAUDE_RELAY_WXIDS), in the same queue: how many wait in this chat now."""
+        return self._hold(chat_id, Held(kind, msg, self._clock()))
+
+    def take_held(self, chat_id: str) -> list[Held]:
+        """The pictures and files waiting in this chat, for a job of another kind (src/live_ops's ``live_ai``): they
+        are taken, so the next cc task does not carry them too."""
+        return self._take_held(chat_id)
+
     def keep_files(self, found: list) -> list[tuple[str, str, int]]:
         """Files a job of another kind carries besides its messages' own (src/prm's PRM_RECORD_PICTURES: the pictures
         inside a forwarded 聊天记录, found on this PC): each ``(path, name)`` copied into the bot's own folder as

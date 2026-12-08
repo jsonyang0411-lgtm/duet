@@ -808,9 +808,9 @@ grep "文件名" CODEBASE_REFERENCE.md
 |---|---|
 | 配置 `LIVE_OPS_ENABLED` / `LIVE_OPS_PREFIX` / `LIVE_OPS_APPROVER_WXID` / `LIVE_OPS_REQUESTER_WXIDS` / `LIVE_OPS_REPORT_TO_REQUESTERS` / `LIVE_OPS_DB` / `LIVE_OPS_WORKSPACE` | `src/config.py`；`on` 时必须 `CLAUDE_RELAY=on`、不能是 `WECHAT_BACKEND=edge`、要有审批人和工作区绝对路径；`src/bot.py:_start_live_ops()` 建 `LiveOpsService` 并接 `add_private_filter`、`set_burst_bypass` |
 | 路由步骤 `steps.live_ops`（`persist` 之后、`claude_relay` 之前） | 审批人 / 提需求人私聊里以前缀开头的口令和「确认 / 执行 / 拒绝 / 取消 / 强关 Qxx」审批码；别的话照旧往后走 |
-| `src/live_ops/commands.py` `parse_code` / `parse_command` | 口令文法；「好的 / 行 / 可以 / 同意」不是审批码 |
+| `src/live_ops/commands.py` `parse_code` / `parse_command` | 口令文法；「好的 / 行 / 可以 / 同意」不是审批码；审批码可批量（`Q1-Q6`、`Q1 Q3`，一条最多 `MAX_CODE_PLANS` = 20 张） |
 | `src/live_ops/store.py` `LiveOpsStore` | `data/live_ops.db`：`live_ops_plans`（`pending` → `committing` → `done` / `fresh_aborted` / `failed` / `uncertain`，或 `rejected` / `expired`）、`live_ops_events` |
-| `src/live_ops/service.py` `LiveOpsService` | `handle`（口令 → `relay.submit(kind="live_fast" / "live_ai")`，只有审批人打字的审批码才投 `commit`）、`on_fast_result` / `on_ai_result`（回执、登记单、审批卡只发审批人）、`push`（`POST /relay/live-push`） |
+| `src/live_ops/service.py` `LiveOpsService` | `handle`（口令 → `relay.submit(kind="live_fast" / "live_ai")`，只有审批人打字的审批码才投 `commit`）、`on_fast_result` / `on_ai_result`（回执、登记单、审批卡只发审批人）、`push`（`POST /relay/live-push`）；提需求人私聊的图片 / 文件经 `ClaudeRelay.hold` / `take_held` / `allows` 进中转的同一个暂存队列，只跟 `live_ai` 任务走 |
 | `src/relay/store.py` `LIVE_FAST` / `LIVE_AI` / `OUTFILE_KINDS` / `SESSION_KINDS` / `session_key` | 两种新 kind；它们运行中的任务能回传文件；参谋的 Claude 会话存在 `live_ai:<chat>` 下，和 cc 的互不相干 |
 | `src/relay/http.py` | `GET /relay/health` 的 `kinds` 只在 LiveOps 开着时带 `live_fast` / `live_ai`；`POST /relay/live-push`（没开：404） |
 | `MessageBurstBuffer(bypass=)` / `WcdbBackend.set_burst_bypass` / `add_private_filter` | 口令和审批码不等连发合并（同一个人前面攒着的话先出）；私聊过滤可以叠加 |

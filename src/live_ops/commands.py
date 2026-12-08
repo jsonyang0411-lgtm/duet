@@ -9,36 +9,48 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-_APPROVE = re.compile(r"^(?:确认|执行)\s*#?(Q\d+)$", re.I)
-_FORCE = re.compile(r"^强关\s*#?(Q\d+)$", re.I)
-_REJECT = re.compile(r"^(?:拒绝|取消)\s*#?(Q\d+)$", re.I)
+# 一项是一个编号或一段范围（Q1-Q6、Q1~6、Q1到Q6、Q1至Q6）；多项之间用空格、逗号或顿号隔开
+_ITEM = r"#?Q\d+(?:\s*(?:[-~～]|到|至)\s*#?Q?\d+)?"
+_CODE = re.compile(rf"^(确认|执行|强关|拒绝|取消)\s*({_ITEM}(?:[\s,，、]+{_ITEM})*)$", re.I)
+_ITEM_PARTS = re.compile(r"#?Q(\d+)(?:\s*(?:[-~～]|到|至)\s*#?Q?(\d+))?", re.I)
+_CODE_KINDS = {"确认": "approve", "执行": "approve", "强关": "force", "拒绝": "reject", "取消": "reject"}
+MAX_CODE_PLANS = 20                 # 一条审批码最多点到几张单（防「Q1-Q9999」这种手误）
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _REF = re.compile(r"#\d+|\d{4,24}")
 _VIDEO_IDS = re.compile(r"\d{6,24}(?:[,，]\d{6,24})*")
 
 HELP = ("投放口令：查数｜体检｜状态｜新场 [场次名]｜收场｜放量 <预算> <时长h> <视频ID或标题关键词>｜关 <#编号>｜"
         "暂停 <#编号>｜开启 <#编号>｜加预算 <#编号> <增加额>｜改ROI <目标值>。其它的话交给参谋。"
-        "写操作要审批人打字回「确认 Qxx」才执行。")
+        "写操作要审批人打字回「确认 Qxx」才执行，可以一次批几张：「确认 Q1-Q6」「确认 Q1 Q3」。")
 
 
 @dataclass
 class Command:
     kind: str                       # approve | force | reject | fast | local | ai | usage
-    plan_id: str = ""               # 审批码的 Qxx
-    op: str = ""                    # fast: snapshot | doctor | ledger | prepare；local: status | new_session | help
+    plan_id: str = ""               # 审批码的 Qxx（批量时是第一张）
+    plan_ids: tuple = ()            # 审批码点到的全部单，按写的顺序，不重复
+    op: str = ""                    # usage: code = 写错的审批码；fast: snapshot | doctor | ledger | prepare；local: status | new_session | help
     action: str = ""                # prepare 的动作
     params: dict = field(default_factory=dict)
     text: str = ""                  # ai: 交给参谋的话；usage: 给人的提示；new_session: 场次名
 
 
 def parse_code(text: str) -> Optional[Command]:
-    """一条显式审批码，或 None。"""
-    text = str(text or "").strip()
-    for kind, pattern in (("approve", _APPROVE), ("force", _FORCE), ("reject", _REJECT)):
-        m = pattern.match(text)
-        if m:
-            return Command(kind, plan_id=m.group(1).upper())
-    return None
+    """一条显式审批码（一张单，或 ``Q1-Q6`` / ``Q1 Q3`` 这样的几张），或 None。写成了审批码但范围倒了、
+    点的单太多：``usage``（什么都不批）。"""
+    m = _CODE.match(str(text or "").strip())
+    if not m:
+        return None
+    numbers: list = []
+    for first, last in _ITEM_PARTS.findall(m.group(2)):
+        start, end = int(first), int(last or first)
+        if start > end:
+            return Command("usage", op="code", text=f"审批码的范围要从小到大写（如「{m.group(1)} Q{end}-Q{start}」），这次什么都没动")
+        if end - start >= MAX_CODE_PLANS or len(numbers) + end - start + 1 > MAX_CODE_PLANS:
+            return Command("usage", op="code", text=f"一次最多 {MAX_CODE_PLANS} 张单，这次什么都没动")
+        numbers += [n for n in range(start, end + 1) if n not in numbers]
+    ids = tuple(f"Q{n}" for n in numbers)
+    return Command(_CODE_KINDS[m.group(1)], plan_id=ids[0], plan_ids=ids)
 
 
 def _usage(form: str) -> Command:

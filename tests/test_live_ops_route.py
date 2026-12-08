@@ -731,3 +731,199 @@ def test_start_scripts_ask_for_one_kind_each():
         assert f"worker.py --stay-awake --kinds {kind}\r\n".encode() in script and b"--execute" not in script
     example = json.loads((ROOT / "tools" / "claude_relay" / "config.example.json").read_text(encoding="utf-8"))
     assert set(example["live_ops"]) == {"workspace", "dy_dir", "model", "timeout_min", "config_dir"}
+
+
+# ---- 微信图片 / 文件给参谋 ----------------------------------------------------------------------------------------------
+
+def picture(tmp_path, name="shot.jpg"):
+    path = tmp_path / name
+    path.write_bytes(b"\xff\xd8\xff picture")
+    return {"msg_type": 3, "edge_files": [str(path)]}
+
+
+def test_a_requesters_picture_waits_for_the_next_adviser_task(bot, tmp_path):
+    bot.online()
+    reply = bot.say(JASON, "[图片]", **picture(tmp_path))                  # 只属于投放的人：这里暂存并回执
+    assert reply == "收到图片，下一条「投 ...」会带上它（现在有 1 个附件，10 分钟内有效）"
+    assert bot.trace.notes["ended_by"] == "live_ops" and bot.relay.store.list_jobs() == []
+    document = tmp_path / "数据.xlsx"
+    document.write_bytes(b"xlsx")
+    reply = bot.say(JASON, "[文件]", msg_type=49, file_name="数据.xlsx", edge_files=[str(document)])
+    assert reply.startswith("收到文件，下一条「投 ...」会带上它（现在有 2 个附件")
+    bot.say(JASON, "投 查数")                                             # 固定口令不动暂存的附件
+    fast = bot.take(LIVE_FAST)
+    assert bot.relay.store.files(fast["id"]) == []
+    assert bot.say(JASON, "投 看看这张图里的数对不对") == "收到，参谋在看（带 2 个附件）"
+    job = bot.take(LIVE_AI)
+    assert [f["name"] for f in bot.relay.store.files(job["id"])] == ["图片-1.jpg", "数据.xlsx"]
+    assert job["text"] == "看看这张图里的数对不对" and job["meta"] == {"requester": JASON}
+    bot.relay.finish(job["id"], {"ok": True, "text": json.dumps({"text": "看了", "plans": []})})
+    bot.relay.tick()
+    assert bot.say(JASON, "投 再看一眼") == "收到，参谋在看"                    # 附件只带一次
+    assert bot.relay.store.files(bot.take(LIVE_AI)["id"]) == []
+
+
+def test_a_held_picture_expires_and_old_or_foreign_ones_pass_on(bot, tmp_path):
+    bot.online()
+    bot.say(JASON, "[图片]", **picture(tmp_path))
+    bot.clock.now += 601
+    bot.online()
+    assert bot.say(JASON, "投 看图", timestamp=bot.clock.now) == "收到，参谋在看"     # 过了 10 分钟：不带
+    assert bot.relay.store.files(bot.take(LIVE_AI)["id"]) == []
+    bot.say(JASON, "[图片]", timestamp=bot.clock.now - 3600, **picture(tmp_path))      # 启动时重放的旧图
+    assert bot.trace.notes["ended_by"] != "live_ops"
+    bot.say(STRANGER, "[图片]", **picture(tmp_path))
+    assert bot.trace.notes["ended_by"] != "live_ops" and bot.relay.take_held(STRANGER) == []
+    assert bot.relay.take_held(JASON) == []
+
+
+def test_a_picture_that_is_gone_is_said_not_sent(bot, tmp_path):
+    bot.online()
+    bot.say(JASON, "[图片]", msg_type=3, edge_files=[str(tmp_path / "missing.jpg")])
+    reply = bot.say(JASON, "投 看图")
+    assert reply.startswith("收到，参谋在看（") and "没带上" in reply
+    assert bot.relay.store.files(bot.take(LIVE_AI)["id"]) == []
+
+
+def test_the_boss_shares_one_queue_with_cc_whoever_comes_first_takes_it(bot, tmp_path):
+    bot.online()
+    bot.say(BOSS, "[图片]", **picture(tmp_path))                          # 老板也能用 cc：中转自己收，这一步不接也不回执
+    assert bot.trace.notes["ended_by"] != "live_ops"
+    assert not any("会带上它" in text for text in bot.told(BOSS))
+    assert "带 1 个附件" in bot.say(BOSS, "cc 看一下这张图")                   # 回归：发图后走 cc，图不丢
+    assert bot.trace.notes["ended_by"] == "claude_relay"
+    cc = [j for j in bot.relay.store.list_jobs() if j["kind"] == "admin"][0]
+    assert [f["name"] for f in bot.relay.store.files(cc["id"])] == ["图片-1.jpg"]
+    assert bot.say(BOSS, "投 看一下这张图") == "收到，参谋在看"                 # 已经被 cc 带走，不会两边都带
+    assert bot.relay.store.files(bot.take(LIVE_AI)["id"]) == []
+    bot.say(BOSS, "[图片]", **picture(tmp_path))
+    bot.say(BOSS, "投 状态")                                              # 本地口令也不动它
+    assert bot.say(BOSS, "投 这张呢") == "收到，参谋在看（带 1 个附件）"         # 这次「投」先来：归参谋
+    assert len(bot.relay.store.files(bot.take(LIVE_AI)["id"])) == 1
+    bot.say(BOSS, "cc 再看一下")
+    assert bot.relay.store.files(max(j["id"] for j in bot.relay.store.list_jobs() if j["kind"] == "admin")) == []
+
+
+def test_relay_only_keeps_its_own_picture_receipt(tmp_path):
+    bot = Bot(tmp_path, claude_relay_only="on")
+    reply = bot.say(BOSS, "[图片]", **picture(tmp_path))
+    assert reply.startswith("收到图片，下一个任务会带上它") and bot.trace.notes["ended_by"] == "claude_relay"
+
+
+# ---- 批量审批码 --------------------------------------------------------------------------------------------------------
+
+def test_batch_codes_grammar():
+    six = ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6")
+    for verb, kind in (("确认", "approve"), ("执行", "approve"), ("拒绝", "reject"), ("取消", "reject"), ("强关", "force")):
+        for form in ("Q1-Q6", "Q1~Q6", "Q1到Q6", "Q1至Q6", "Q1 - Q6", "q1-6", "#Q1-#Q6"):
+            cmd = parse_code(f"{verb} {form}")
+            assert (cmd.kind, cmd.plan_ids, cmd.plan_id) == (kind, six, "Q1"), (verb, form)
+        for form in ("Q1 Q2 Q3", "Q1, Q2, Q3", "Q1，Q2，Q3", "Q1、Q2、Q3", "Q1,Q2,Q3"):
+            assert parse_code(f"{verb}{form}").plan_ids == ("Q1", "Q2", "Q3"), (verb, form)
+    assert parse_code("确认 Q1 Q3").plan_ids == ("Q1", "Q3") and parse_code("确认 Q7").plan_ids == ("Q7",)
+    assert parse_code("确认 Q3 Q1-Q4 Q3").plan_ids == ("Q3", "Q1", "Q2", "Q4")       # 按写的顺序，不重复
+    assert parse_code("确认 Q1-Q20").plan_ids[-1] == "Q20" and len(parse_code("确认 Q1-Q20").plan_ids) == 20
+    for wrong in ("确认 Q6-Q1", "确认 Q1-Q21", "拒绝 Q1-Q9999", "确认 Q1-Q15 Q16-Q30"):
+        cmd = parse_code(wrong)
+        assert cmd.kind == "usage" and cmd.plan_ids == () and "什么都没动" in cmd.text, wrong
+    for vague in ("好的 Q1-Q6", "ok Q1 Q2", "确认 1-6", "确认 Q1-", "确认 Q1 吧", "确认 全部", "全部确认", "确认 Q1-Q6 可以",
+                  "确认Q1Q2", "Q1-Q6"):
+        assert parse_code(vague) is None, vague
+
+
+def plans_ready(bot, numbers, requester=JASON):
+    """参谋一次出的几张单，都已登记、审批卡已发。"""
+    bot.online()
+    bot.say(requester, "投 出几张关停单")
+    job = bot.take(LIVE_AI)
+    plans = [{"plan_id": f"Q{n}", "digest": DIGEST, "action": "heat_stop", "expires_ts": bot.clock.now + 300,
+              "budget_delta_yuan": 0, "card_text": f"【待审批 Q{n}｜结束素材追投】"} for n in numbers]
+    bot.relay.finish(job["id"], {"ok": True, "text": json.dumps({"text": "", "plans": plans}, ensure_ascii=False)})
+    bot.relay.tick()
+
+
+def commits(bot):
+    out = []
+    while True:
+        job = bot.take(LIVE_FAST)
+        if job is None:
+            return out
+        out.append(job)
+
+
+def test_a_range_commits_each_plan_in_order_with_one_receipt(bot):
+    plans_ready(bot, range(1, 7))
+    assert bot.say(JASON, "确认 Q1-Q6").count("只有审批人能确认执行") == 6 and commits(bot) == []
+    assert bot.say(BOSS, "[语音] 确认 Q1-Q6。", msg_type=34) == "语音不能审批：请打字发审批码"
+    assert bot.say(BOSS, "[语音] 确认 Q6到Q1", msg_type=34) == "语音不能审批：请打字发审批码"
+    assert commits(bot) == [] and bot.live.store.get("Q3")["status"] == "pending"
+    reply = bot.say(BOSS, "确认 Q1-Q6")
+    assert reply.splitlines() == ["批量确认 6 张：", *(f"· Q{n} 执行中" for n in range(1, 7))]
+    jobs = commits(bot)                                                  # 一张一个任务，按顺序，各带各的摘要
+    assert [j["meta"]["plan_id"] for j in jobs] == [f"Q{n}" for n in range(1, 7)]
+    assert all(j["meta"]["op"] == "commit" and j["meta"]["approved_by"] == BOSS and not j["meta"]["force_close"] for j in jobs)
+    assert [j["id"] for j in jobs] == sorted(j["id"] for j in jobs)
+    assert bot.say(BOSS, "确认 Q1-Q6").count("现在是「执行中」，不能执行") == 6 and commits(bot) == []    # 再发一遍不重复提交
+
+
+def test_a_list_skips_what_cannot_be_approved_and_says_why(bot):
+    plans_ready(bot, (1, 2, 3))
+    assert bot.say(BOSS, "拒绝 Q2") == "Q2 已取消，不会执行"
+    reply = bot.say(BOSS, "确认 Q1 Q2 Q3 Q9")
+    assert reply.splitlines() == ["批量确认 4 张：", "· Q1 执行中", "· Q2 现在是「已拒绝」，不能执行", "· Q3 执行中",
+                                  "· 没有 Q9 这张单"]
+    assert [j["meta"]["plan_id"] for j in commits(bot)] == ["Q1", "Q3"]
+    assert bot.live.store.get("Q2")["status"] == "rejected"
+
+
+def test_two_of_three_and_a_batch_rejection(bot):
+    plans_ready(bot, (1, 2, 3, 4))
+    assert bot.say(BOSS, "确认 Q1 Q3").splitlines() == ["批量确认 2 张：", "· Q1 执行中", "· Q3 执行中"]
+    assert [j["meta"]["plan_id"] for j in commits(bot)] == ["Q1", "Q3"]
+    assert [bot.live.store.get(f"Q{n}")["status"] for n in (2, 4)] == ["pending", "pending"]
+    reply = bot.say(BOSS, "拒绝 Q1-Q3")
+    assert reply.splitlines() == ["批量取消 3 张：", "· Q1 现在是「执行中」，不用取消", "· Q2 已取消，不会执行",
+                                  "· Q3 现在是「执行中」，不用取消"]
+    assert commits(bot) == [] and bot.live.store.get("Q4")["status"] == "pending"
+    assert "Q2 已被取消" in bot.told(JASON)
+
+
+def test_reversed_and_oversized_ranges_touch_nothing(bot):
+    plans_ready(bot, (1, 2, 3))
+    assert "从小到大" in bot.say(BOSS, "确认 Q3-Q1") and bot.trace.notes["ended_by"] == "live_ops"
+    assert "一次最多 20 张" in bot.say(BOSS, "确认 Q1-Q9999")
+    assert "一次最多 20 张" in bot.say(BOSS, "拒绝 Q1-Q21")
+    for vague in ("好的 Q1-Q3", "ok", "全部确认"):
+        bot.say(BOSS, vague)
+        assert bot.trace.notes["ended_by"] != "live_ops", vague
+    assert commits(bot) == [] and [bot.live.store.get(f"Q{n}")["status"] for n in (1, 2, 3)] == ["pending"] * 3
+
+
+def test_a_batch_with_the_worker_away_says_so_once(bot):
+    plans_ready(bot, (1, 2))
+    bot.clock.now += 200                                                 # worker 两分多钟没来过
+    lines = bot.say(BOSS, "确认 Q1 Q2", timestamp=bot.clock.now).splitlines()
+    assert lines[:3] == ["批量确认 2 张：", "· Q1 执行中", "· Q2 执行中"] and len(lines) == 4 and "不在线" in lines[3]
+
+
+def test_one_plan_failing_in_a_batch_does_not_stop_the_rest(bot, monkeypatch):
+    plans_ready(bot, (1, 2, 3))
+    real = bot.relay.submit
+
+    def submit(chat, sender, text, **kwargs):
+        if text == "commit Q2":
+            raise RuntimeError("store is busy")
+        return real(chat, sender, text, **kwargs)
+
+    monkeypatch.setattr(bot.relay, "submit", submit)
+    assert bot.say(BOSS, "确认 Q1-Q3").splitlines() == ["批量确认 3 张：", "· Q1 执行中", "· Q2 处理出错了，没有执行", "· Q3 执行中"]
+    assert bot.live.store.get("Q2")["status"] == "pending"               # 没提交成的那张退回待审批
+    assert [j["meta"]["plan_id"] for j in commits(bot)] == ["Q1", "Q3"]
+
+
+def test_help_and_the_advisers_note_mention_the_new_rules(bot, worker, live_settings, monkeypatch):
+    assert "确认 Q1-Q6" in bot.say(JASON, "投")
+    monkeypatch.setattr(worker, "find_claude", lambda configured="": "claude")
+    cmd = worker.live_ai_command(live_settings, None)
+    note = cmd[cmd.index("--append-system-prompt") + 1]
+    assert "不要用 Markdown 表格" in note and "① ② ③" in note

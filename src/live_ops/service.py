@@ -18,6 +18,7 @@ import re
 import time
 from typing import Callable, Optional
 
+from ..relay.attachments import HOLD_SEC, KINDS, attachment_kind
 from ..relay.service import KINDS_WINDOW_SEC, MAX_AGE_SEC, job_meta
 from ..relay.store import LIVE_AI, LIVE_FAST, session_key
 from .commands import HELP, Command, parse_code, parse_command
@@ -99,16 +100,16 @@ class LiveOpsService:
         """``(matched, reply)``：matched = 这条是投放的口令或审批码。"""
         cmd, voice = self._command(msg)
         if cmd is None:
-            return False, None
+            return self._attachment(msg)
         now = self._clock()
         timestamp = float(msg.get("timestamp", 0) or 0)
         if timestamp and now - timestamp > MAX_AGE_SEC:      # 启动时重放的旧消息：不是指令
             return True, None
         sender, chat = str(msg["sender_id"]), str(msg["chat_id"])
         self.store.expire(now)
+        if voice and (cmd.kind in ("approve", "force", "reject") or cmd.op == "code"):
+            return True, "语音不能审批：请打字发审批码"
         if cmd.kind in ("approve", "force", "reject"):
-            if voice:
-                return True, "语音不能审批：请打字发审批码"
             return True, self._decide(cmd, sender, now)
         if cmd.kind == "usage":
             return True, cmd.text
@@ -121,8 +122,26 @@ class LiveOpsService:
             self._relay.submit(chat, sender, f"{cmd.op} {cmd.action}".strip(), kind=LIVE_FAST, meta=meta, fresh=True,
                                input_closed=True)
             return True, self._offline(LIVE_FAST)
-        self._relay.submit(chat, sender, cmd.text, kind=LIVE_AI, meta={"requester": sender})
-        return True, self._offline(LIVE_AI) or "收到，参谋在看"
+        # 暂存的图片 / 文件只跟参谋的任务走（和 cc 共用中转的那一个队列：谁先来谁带走）；固定口令不动它
+        files, problems = self._relay.collect(self._relay.take_held(chat))
+        self._relay.submit(chat, sender, cmd.text, kind=LIVE_AI, meta={"requester": sender}, files=tuple(files))
+        notes = ([f"带 {len(files)} 个附件"] if files else []) + problems
+        reply = self._offline(LIVE_AI) or "收到，参谋在看"
+        return True, reply + (f"（{'；'.join(notes)}）" if notes else "")
+
+    def _attachment(self, msg: dict) -> tuple[bool, Optional[str]]:
+        """提需求人私聊里的一张图片 / 一个文件：暂存 ``HOLD_SEC``，下一条交给参谋的「投 …」带上它。发的人同时也能用 cc
+        时不在这里接：中转自己收（``ClaudeRelay.handle``，回执照旧），存进的是同一个队列。"""
+        sender = str(msg.get("sender_id", ""))
+        kind = attachment_kind(msg)
+        if not kind or msg.get("is_group", True) or sender not in self.requesters or self._relay.allows(sender):
+            return False, None
+        timestamp = float(msg.get("timestamp", 0) or 0)
+        if timestamp and self._clock() - timestamp > MAX_AGE_SEC:
+            return False, None
+        count = self._relay.hold(str(msg["chat_id"]), kind, msg)
+        return True, (f"收到{KINDS[kind]}，下一条「{self.prefix} ...」会带上它"
+                      f"（现在有 {count} 个附件，{HOLD_SEC // 60} 分钟内有效）")
 
     def _offline(self, kind: str) -> Optional[str]:
         seen = self._relay.kind_seen(kind)
@@ -131,29 +150,50 @@ class LiveOpsService:
         return "已收到，但投放 worker 不在线：它上线后才会处理"
 
     def _decide(self, cmd: Command, sender: str, now: float) -> str:
-        plan_id = cmd.plan_id
+        """一条审批码点到的每张单各判各的，按写的顺序一张张提交（快轨 worker 和 ``qc_write.lock`` 保证串行执行）；
+        几张单的回执合成一条，每张一行。"""
+        ids = cmd.plan_ids or (cmd.plan_id,)
+        lines, queued = [], False
+        for plan_id in ids:
+            try:
+                text, sent = self._decide_one(cmd.kind, plan_id, sender, now)
+            except Exception:
+                if len(ids) == 1:
+                    raise
+                logger.exception("LIVE_OPS: %s of a batch was not decided", plan_id)
+                text, sent = f"{plan_id} 处理出错了，没有执行", False
+            lines.append(text)
+            queued = queued or sent
+        offline = self._offline(LIVE_FAST) if queued else None
+        if len(ids) == 1:
+            return offline or lines[0]
+        word = {"approve": "确认", "force": "强关", "reject": "取消"}[cmd.kind]
+        return "\n".join([f"批量{word} {len(ids)} 张：", *(f"· {line}" for line in lines), *([offline] if offline else [])])
+
+    def _decide_one(self, kind: str, plan_id: str, sender: str, now: float) -> tuple[str, bool]:
+        """``(这张单的回执, 是不是提交了执行任务)``。"""
         plan = self.store.get(plan_id)
         if plan is None:
-            return f"没有 {plan_id} 这张单"
-        if cmd.kind == "reject":
+            return f"没有 {plan_id} 这张单", False
+        if kind == "reject":
             if sender != self.approver and sender != plan["requester_chat_id"]:
-                return f"{plan_id} 只有审批人或提这张单的人能取消"
+                return f"{plan_id} 只有审批人或提这张单的人能取消", False
             if not self.store.move(plan_id, "rejected", only_from=OPEN_STATES, decided_at=now, decided_by=sender):
-                return f"{plan_id} 现在是「{STATUS_WORDS.get(plan['status'], plan['status'])}」，不用取消"
+                return f"{plan_id} 现在是「{STATUS_WORDS.get(plan['status'], plan['status'])}」，不用取消", False
             self.store.add_event(plan_id, "reject", sender, now=now)
             self._tell_requester(plan, f"{plan_id} 已被取消", but=sender)
-            return f"{plan_id} 已取消，不会执行"
+            return f"{plan_id} 已取消，不会执行", False
         if sender != self.approver:
             self.store.add_event(plan_id, "approve_refused", sender, "not the approver", now)
-            return "只有审批人能确认执行"
-        allowed = ("fresh_aborted",) if cmd.kind == "force" else OPEN_STATES
+            return "只有审批人能确认执行", False
+        allowed = ("fresh_aborted",) if kind == "force" else OPEN_STATES
         if plan["status"] not in allowed:
-            if cmd.kind == "force" and plan["status"] == "pending":
-                return f"{plan_id} 没被「刚出单」拦过：正常发「确认 {plan_id}」"
-            return f"{plan_id} 现在是「{STATUS_WORDS.get(plan['status'], plan['status'])}」，不能执行"
+            if kind == "force" and plan["status"] == "pending":
+                return f"{plan_id} 没被「刚出单」拦过：正常发「确认 {plan_id}」", False
+            return f"{plan_id} 现在是「{STATUS_WORDS.get(plan['status'], plan['status'])}」，不能执行", False
         if not self.store.move(plan_id, "committing", only_from=allowed, decided_at=now, decided_by=sender):
-            return f"{plan_id} 已经在处理了"
-        force = cmd.kind == "force"
+            return f"{plan_id} 已经在处理了", False
+        force = kind == "force"
         try:
             _, job_id = self._relay.submit(
                 plan["approver_chat_id"], sender, f"commit {plan_id}", kind=LIVE_FAST, fresh=True, input_closed=True,
@@ -164,7 +204,7 @@ class LiveOpsService:
             raise
         self.store.move(plan_id, "committing", commit_job_id=job_id)
         self.store.add_event(plan_id, "approve", sender, "force_close" if force else "", now)
-        return self._offline(LIVE_FAST) or f"{plan_id} 执行中"
+        return f"{plan_id} 执行中", True
 
     def _local(self, cmd: Command, chat: str, now: float) -> str:
         if cmd.op == "help":
