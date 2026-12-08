@@ -5708,7 +5708,8 @@ class PrmService:
             if self.tasks.on:                          # (PRM_TASKS: a takeover blocks drafting, never the task: 4.1)
                 self._task_heard(party, msg, line, at, chat_id, side, boss, now, hidden=hidden)
             if self.plan.hears(late, at_link):         # (PRM_PLAN: a person has the deal: the plan is only recorded)
-                self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss)
+                self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,
+                                **({"picture": True} if attachment_kind(msg) == "image" else {}))
             return
         files: tuple = ()
         words: dict = {}
@@ -5750,7 +5751,9 @@ class PrmService:
                 self._recall_keep(msg, party, chat_id, line, at, took, hidden, now)   # (her recall finds it: 2026-12-04)
         if self.plan.hears(late, at_link):             # (PRM_PLAN: her line as the draft got it, after it: no new
             self.plan.heard(party, line, at, chat_id=chat_id, side=side, boss=boss,   # placeholder of the trial's)
-                            **({"job": took} if planned else {}))
+                            **({"job": took} if planned else {}),
+                            # (2026-12-08: a picture of hers alone waits for her words, Plan PICTURE_WAIT_SEC)
+                            **({"picture": True} if kind == "image" else {}))
         if card and self._card_waits:                  # (PRM_CARD_WAYBILL: its picture not here yet: its job waits)
             self._hold_card(msg, hidden, chat_id)
 

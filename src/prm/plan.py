@@ -189,6 +189,11 @@ _WARNED: set = set()
 # return address in the kb (tools/claude_relay/task_stage.py ``carries_ours``) and drops them before the model is asked
 ADDR_KEY = "addr"
 ADDR_MAX, ADDR_CHARS, ADDR_KEPT = 4, 120, 300
+# A burst of only pictures (2026-12-08, the real case: the photo came a minute before the words, the plan was asked on the
+# photo alone): its plan waits this long from its newest line for her words (a line of words ends the wait; the draft
+# job is held as long, ``_hold``); PICTURE_KEY marks such a line in the state
+PICTURE_WAIT_SEC = 75
+PICTURE_KEY = "pic"
 PLAN_WAIT_SEC = 40                    # her draft waits for her burst's plan at most this long after it was asked
 DRAFT_V = 2                           # the draft job's ``meta.plan`` (``draft_meta``)
 HOLD_SLACK_SEC = 2 * ROUND_SEC + 5    # the relay's own last resort for a held job, past the plan's deadline
@@ -612,11 +617,12 @@ class Plan:
     # ── her lines (PrmService._take) ──────────────────────────────────────
 
     def heard(self, party: dict, line: str, at: float, *, chat_id: str = "", side: bool = False,
-              boss: bool = False, job: Optional[tuple] = None) -> None:
+              boss: bool = False, job: Optional[tuple] = None, picture: bool = False) -> None:
         """A line of hers (her side's: ``side``; a boss's ask: ``boss``) the bot read on time in a chat of hers, after
         the draft path had it (drafted, or recorded for a person): kept masked for the next request of hers.  ``job``
         (``on``: ``PrmService._submit``'s ``(how, job id)``): the draft job the line went into, held while her burst's
-        plan is asked (``_hold``).  Never raises."""
+        plan is asked (``_hold``).  ``picture`` (2026-12-08): the line is a picture of hers, no word of hers in it
+        (PICTURE_KEY: a burst of only these waits PICTURE_WAIT_SEC for her words, ``_settled``).  Never raises."""
         if not self.on:
             return
         try:
@@ -639,9 +645,10 @@ class Plan:
                     self._keep_addr(party, str(chat_id or party["wxid"]), float(at or now), text, raw)
                 entry["lines"] = [*(entry.get("lines") or []),
                                   {"at": float(at or now), "heard": now, "who": who, "text": text,
-                                   "chat": str(chat_id or party["wxid"])}][-KEPT_MAX:]
+                                   "chat": str(chat_id or party["wxid"]), **({PICTURE_KEY: True} if picture else {})}
+                                  ][-KEPT_MAX:]
                 if self.mode == ON and job:
-                    self._hold(entry, job, str(chat_id or party["wxid"]), now)
+                    self._hold(entry, job, str(chat_id or party["wxid"]), now, picture)
                 self._save()
         except Exception:
             logger.exception("PRM: 大脑试运行: a line of party %s could not be kept", (party or {}).get("id"))
@@ -723,9 +730,10 @@ class Plan:
             logger.exception("PRM: 大脑: a line taken back of party %s could not be dropped", (party or {}).get("id"))
             return 0
 
-    def _hold(self, entry: dict, job: tuple, chat: str, now: float) -> None:
+    def _hold(self, entry: dict, job: tuple, chat: str, now: float, picture: bool = False) -> None:
         """(under ``_lock``) ``on``: the draft job her line went into (queued, or joined while no worker took it) waits for
-        her burst's plan; the relay's own last resort (``held_until``) is the plan's deadline and HOLD_SLACK_SEC more.
+        her burst's plan; the relay's own last resort (``held_until``) is the plan's deadline and HOLD_SLACK_SEC more
+        (a picture of hers: past the longer wait for her words, PICTURE_WAIT_SEC, too; the hold only ever later).
         A line that became a follow-up of a job being written: nothing to hold."""
         from ..relay.service import job_meta
         how, job_id = job
@@ -735,7 +743,8 @@ class Plan:
         meta = job_meta(relay.get(int(job_id)) or {})
         if any(meta.get(key) for key in NOT_HELD):
             return                                     # (a job of the bot's own her line joined: never bound by a plan)
-        until = now + self._settle(chat) + ROUND_SEC + PLAN_WAIT_SEC + HOLD_SLACK_SEC
+        settle = max(self._settle(chat), PICTURE_WAIT_SEC) if picture else self._settle(chat)
+        until = now + settle + ROUND_SEC + PLAN_WAIT_SEC + HOLD_SLACK_SEC
         if relay.hold(int(job_id), until):
             hold = entry.setdefault("hold", {"jobs": {}, "plans": [], "ids": []})
             hold["jobs"][str(int(job_id))] = chat
@@ -815,6 +824,16 @@ class Plan:
         group = str(chat or "").endswith("@chatroom")
         extra = float(getattr(self._service, "_group_settle_sec", 0) or 0) if group else 0.0
         return max(SETTLE_SEC, extra)
+
+    def _settled(self, lines: list, now: float) -> bool:
+        """Has her burst settled (its newest line the settle seconds ago)?  A burst of only pictures (PICTURE_KEY: no
+        word of hers yet) waits PICTURE_WAIT_SEC from its newest line for her words (2026-12-08: the photo came a minute
+        before the address and the waybill, the plan was asked on the photo alone); a line of words ends that wait."""
+        newest = max(lines, key=lambda x: float(x.get("heard") or 0))
+        wait = self._settle(newest.get("chat"))
+        if all(x.get(PICTURE_KEY) for x in lines):
+            wait = max(wait, PICTURE_WAIT_SEC)
+        return now - float(newest.get("heard") or 0) >= wait
 
     def _expire(self, now: float) -> None:
         """A job no worker took in WAIT_SEC, or one running RUN_MAX_SEC: cancelled, its row ``failed``.  A job that
@@ -901,8 +920,7 @@ class Plan:
                     entry["lines"], changed = lines, True
                 if not lines or entry.get("job"):
                     continue
-                newest = max(lines, key=lambda x: float(x.get("heard") or 0))
-                if now - float(newest.get("heard") or 0) < self._settle(newest.get("chat")):
+                if not self._settled(lines, now):
                     continue
                 if not announced:                      # (no worker that knows the op: not planned at all)
                     entry["lines"], changed = [], True
@@ -1424,8 +1442,7 @@ class Plan:
                     entry["lines"], changed = lines, True
                 if not lines or entry.get("job"):
                     continue
-                newest = max(lines, key=lambda x: float(x.get("heard") or 0))
-                if now - float(newest.get("heard") or 0) < self._settle(newest.get("chat")):
+                if not self._settled(lines, now):
                     continue
                 entry["lines"], changed = [], True
                 if paused or not announced:
