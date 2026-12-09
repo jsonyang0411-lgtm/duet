@@ -2,13 +2,15 @@
 
     "agent": {
       "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
-                   "vision": true, "proxy": "none", "timeout_sec": 120, "max_tokens": 4000},
+                   "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 4000},
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
       "keep_days": 14             # trajectories older than this are deleted
     }
 
+``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds) or
+``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves).
 ``protocol`` is ``openai`` (any OpenAI-compatible chat/completions with tools: DeepSeek, Kimi …) or ``anthropic``.
 Nothing here names a vendor: a missing ``provider`` falls back to the drafting provider's key file (``prm_provider``)
 with DeepSeek's OpenAI-compatible address, because that is the model the PC runs today.  The key is read from the key
@@ -36,7 +38,7 @@ WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
 
 PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
-                    "vision": True, "proxy": "none", "timeout_sec": 120, "max_tokens": 4000}
+                    "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 4000}
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14}
 
 
@@ -120,6 +122,8 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
         raise SettingsError("config.json 的 agent.provider.base_url 要以 https:// 开头")
     if out["proxy"] not in ("none", "env"):
         raise SettingsError("config.json 的 agent.provider.proxy 只能是 none（直连）或 env（走系统代理）")
+    if out["thinking"] not in ("default", "off"):
+        raise SettingsError("config.json 的 agent.provider.thinking 只能是 default（让模型自己想）或 off（不想，快一点）")
     out["timeout_sec"] = _int(out["timeout_sec"], 120, 5, 900, "provider.timeout_sec")
     out["max_tokens"] = _int(out["max_tokens"], 4000, 200, 64000, "provider.max_tokens")
     out["vision"] = bool(out["vision"])

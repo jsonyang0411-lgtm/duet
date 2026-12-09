@@ -86,7 +86,7 @@ def make_settings(tmp_path, port, protocol="openai", key=KEY, **provider):
     if key is not None:
         key_file.write_text(key + "\n", encoding="utf-8")
     prov = {**agent_settings.DEFAULT_PROVIDER, "protocol": protocol, "base_url": f"http://127.0.0.1:{port}",
-            "key_file": str(key_file), "model": "model-x", "timeout_sec": 5, **provider}
+            "key_file": str(key_file), "model": "model-x", "timeout_sec": 5, "thinking": "off", **provider}
     return agent_settings.Settings(home=tmp_path, config={}, config_file=tmp_path / "config.json", provider=prov, max_steps=40,
                                    preview_minutes=30, keep_days=14, workspace=tmp_path / "ws")
 
@@ -155,6 +155,14 @@ def test_openai_request_shape_and_text_reply(tmp_path, server):
     assert reply.text == "你好，我在。" and reply.stop == "end" and reply.tool_calls == []
     assert reply.usage == {"in": 11, "out": 3}
     assert reply.message == {"role": "assistant", "content": [{"type": "text", "text": "你好，我在。"}]}
+
+
+def test_the_settings_default_leaves_thinking_to_the_model(tmp_path, server):
+    """settings.py's default is ``thinking: "default"``: the request names no ``thinking`` at all (the server decides)."""
+    assert agent_settings.DEFAULT_PROVIDER["thinking"] == "default"
+    server.add(Step(oa("好")))
+    client_for(tmp_path, server, thinking="default").chat("s", [user(text("在吗"))], [tool()])
+    assert "thinking" not in server.requests[0]["body"]
 
 
 def test_openai_one_and_several_tool_calls(tmp_path, server):
