@@ -213,6 +213,18 @@ def test_an_event_is_only_six_fields_and_the_answer_names_the_last(f):
         f.say(HER, HER_NAME, kind="channel")
 
 
+def test_agent_is_a_fourth_who_and_the_shape_is_the_same(f):
+    assert feed_module.WHOS == ("other", "me", "agent", "system")
+    base = 1_760_000_000
+    assert f.say(HER, HER_NAME, who="agent", at=base) == 1
+    assert f.say(HER, HER_NAME, who="agent", at=base + 2) == 1                       # (its own lines fold)
+    assert f.say(HER, HER_NAME, who="me", at=base + 2) == 2                          # (an operator's are another event)
+    assert f.say(HER, HER_NAME, who="agent", at=base + 3) == 3
+    events = f.get()[1]["events"]
+    assert [(e["who"], e["n"]) for e in events] == [("agent", 2), ("me", 1), ("agent", 1)]
+    assert all(set(e) == {"id", "ref", "kind", "who", "at", "n"} for e in events)
+
+
 def test_without_a_time_the_events_time_is_now_and_a_merged_message_counts_its_lines(f):
     f.clock.now = 1_760_000_555.7
     f.events.record(HER, HER_NAME, "private", "other", None, 3)

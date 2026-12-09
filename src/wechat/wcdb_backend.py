@@ -698,6 +698,7 @@ class WcdbBackend(AbstractWeChatBackend):
         # and who hears this account's own lines there (an operator's hand-typed reply).
         self._private_filter = None
         self._own_message_hook = None
+        self._own_line_feed = None
         # 微信里审批草稿 (PRM_WECHAT_REVIEW): who hears each text the bot sent (``set_sent_hook``) and each line of this
         # account's read back from a private chat with WeChat's time (``set_read_back_hook``)
         self._sent_hook = None
@@ -1551,6 +1552,13 @@ class WcdbBackend(AbstractWeChatBackend):
         """``hook(msg)`` hears this account's own lines in the private chats the filter wants
         (PRM_COPILOT: a registered creator's chat, where an operator may reply by hand)."""
         self._own_message_hook = hook
+
+    def set_own_line_feed(self, feed) -> None:
+        """``feed(msg)`` hears EVERY line of this account's own the poll loop finds, in any chat it reads (AGENT_MODE: the agent
+        must learn that an operator answered by hand, whatever the chat), before the filters that decide whether the
+        own-message hook hears it, and whether or not there is such a hook (src/relay/agent_events.py ``own_line``).  None:
+        nothing (the default: the backend behaves as without it).  Its failure never disturbs the poll loop."""
+        self._own_line_feed = feed
 
     def set_sent_hook(self, hook) -> None:
         """``hook(chat_id, text)`` hears each text the bot sent (``send_text``: the relay's, PRM's; a route reply's
@@ -3316,6 +3324,17 @@ class WcdbBackend(AbstractWeChatBackend):
                 and int(s.get("timestamp") or 0) >= line}
 
     def _tell_own_message(self, standardized: dict) -> None:
+        """This account's own line, found in a chat the poll loop reads: to the own-message hook (``_tell_own_hook``), then to
+        the own-line feed (AGENT_MODE, ``set_own_line_feed``) when there is one."""
+        self._tell_own_hook(standardized)
+        feed = getattr(self, "_own_line_feed", None)
+        if feed is not None:
+            try:
+                feed(standardized)
+            except Exception:
+                logger.exception("The own-line feed failed; polling goes on")
+
+    def _tell_own_hook(self, standardized: dict) -> None:
         """This account's own line to the own-message hook: in a private chat the filter wants (a registered
         creator's: an operator replying by hand, the bot's own reply read back), and in a watched group
         (``watch_group``: the same, in the group); never in any other group."""

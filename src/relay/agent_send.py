@@ -28,6 +28,10 @@ What makes a send safe, in the order it matters:
   start-up is ``indeterminate`` and never sent again, one that is over keeps its row for good (its text is blanked).
 * Into the chat the ``ref`` named only: the chat id found at the post is looked up again, with the read switch, right before
   the first message goes.  A chat that cannot be found or is no longer allowed: ``failed``, nothing sent.
+* With AGENT_MODE on, the event feed (src/relay/agent_events.py) is told what to expect just before each message goes
+  (``set_expecter``): the own line that comes back for it is the agent's (``who`` ``agent`` in GET /relay/events), the same
+  words typed by hand are an operator's (``me``).  The feed is told after the PRM's note and taken back with it when the message
+  did not go; a feed that fails never stops a send.
 * Deliveries come from the relay's delivery thread (``deliver``, ``ClaudeRelay._tick``), one at a time, in the order they came,
   text first and then the files, one message a round, at least MIN_GAP_SEC between two.  A send still queued after its
   ``ttl_sec`` is ``expired``.
@@ -254,6 +258,8 @@ class AgentSend:
         self._send = send
         self._send_file = send_file
         self._noter, self._unnoter = noter, unnoter
+        self._expecter: Optional[Callable] = None
+        self._unexpecter: Optional[Callable] = None
         self._clock = clock
         self._wake = wake
         self._files = Path(files_dir) if files_dir is not None else Path(tempfile.mkdtemp(prefix="webot-agent-send-"))
@@ -283,6 +289,11 @@ class AgentSend:
             except OSError:
                 pass
         self._settle_the_unfinished()
+
+    def set_expecter(self, expecter: Optional[Callable], unexpecter: Optional[Callable] = None) -> None:
+        """AGENT_MODE: tell ``expecter(chat id, text=… | file=…)`` (the event feed's ``expect``) what is about to be sent, before
+        each message goes; ``unexpecter(its answer)`` when the message did not go.  None: nothing is told (the default)."""
+        self._expecter, self._unexpecter = expecter, unexpecter
 
     def close(self) -> None:
         timer, self._timer = self._timer, None
@@ -562,6 +573,13 @@ class AgentSend:
             logger.warning("AGENT_SEND: chat %s…: a message could not be noted for the PRM (%s); not sent", chat[:8],
                            type(exc).__name__)
             return FAILED, "note_failed"
+        expected = None
+        if self._expecter is not None:
+            try:
+                expected = self._expecter(chat, text=value) if kind == "text" else self._expecter(chat, file=value)
+            except Exception as exc:
+                logger.warning("AGENT_SEND: chat %s…: a message could not be told to the event feed (%s); it is sent anyway",
+                               chat[:8], type(exc).__name__)
         try:
             result = self._send(chat, value) if kind == "text" else self._send_file(chat, value)
         except Exception as exc:
@@ -569,6 +587,12 @@ class AgentSend:
             return INDETERMINATE, "send_error"
         if result:
             return SENT, ""
+        if expected is not None and self._unexpecter is not None:
+            try:
+                self._unexpecter(expected)
+            except Exception as exc:
+                logger.warning("AGENT_SEND: chat %s…: what the event feed expected could not be taken back (%s)", chat[:8],
+                               type(exc).__name__)
         if note is not None and self._unnoter is not None:
             try:
                 self._unnoter(note)

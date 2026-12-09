@@ -9,8 +9,14 @@ chat by long-polling a small feed the bot keeps, and reads the chat itself throu
 
 An event is ONLY: ``id`` (increasing, never used twice), ``ref`` (a chat's handle of 读聊天: 12 hex characters, never its id),
 ``kind`` (``private`` | ``group``), ``who`` (``other``: someone else's words; ``me``: this account's own line, an operator's
-hand included; ``system``: one of WeChat's own lines: a recall, a 拍一拍, a join), ``at`` (WeChat's time of the line, whole
+hand included; ``agent``: a message the agent itself had the bot send through the send door (src/relay/agent_send.py), read
+back as an own line; ``system``: one of WeChat's own lines: a recall, a 拍一拍, a join), ``at`` (WeChat's time of the line, whole
 seconds), ``n`` (how many lines it stands for).  No text, no name, no wxid, no message id: what was said is read from the chat.
+
+An own line is ``agent`` when the door told the feed, just before it sent, to expect it (``expect``: the chat, the normalised
+words or the kind of file) and the line of that chat read back matches within EXPECT_SEC (each expectation matches once, the
+oldest first; the time is the feed's own clock when the line is heard, not WeChat's, whose clock may differ from this
+computer's).  Else it is ``me``.
 
 Lines of one chat from one ``who`` within FOLD_SEC seconds are one event (``n`` grows) as long as the agent has not fetched it
 yet (a fetch answered it, or its ``after`` was past it): a fetched event is never changed, so the agent's cursor cannot miss a
@@ -18,19 +24,23 @@ line.  Only chats the read switch allows (``peek.Allowed``, the rule 读聊天 a
 
 The feed is its own SQLite file in the bot's data folder (``agent_events.db``, 0600, refs only), kept FOR 7 days and at most
 KEEP_ROWS rows; a restart keeps it.  Feeding it: the route step ``agent`` (src/routing/steps.py: other people's lines and
-WeChat's own) and the own-message hook (src/bot.py ``_wire_agent_events``: this account's own lines).
+WeChat's own) and the backend's own-line feed (``WcdbBackend.set_own_line_feed``, set by src/bot.py ``_wire_agent_events``: every
+line of this account's own in any chat the poll loop reads, whether or not PRM is on).
 
 Nothing of a text, a name or a wxid is logged: refs' first 8 characters, ids and counts.
 """
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import threading
 import time
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -42,7 +52,7 @@ logger = logging.getLogger(__name__)
 FEATURE = "agent_events:1"          # in GET /relay/health ``features`` while the feed is on (ClaudeRelay.enable_agent_events)
 PATH = "/relay/events"
 KINDS = ("private", "group")
-WHOS = ("other", "me", "system")
+WHOS = ("other", "me", "agent", "system")
 
 FOLD_SEC = 3                        # lines of one chat and one ``who`` this close are one event, while nobody fetched it
 KEEP_SEC = 7 * 24 * 3600            # events older than this are deleted
@@ -51,6 +61,9 @@ HOUSEKEEPING_SEC = 60               # the time-based clean-up runs at most this 
 WAIT_MAX = 25.0
 LIMIT_DEFAULT, LIMIT_MAX = 100, 200
 ADMIN_REF_KEEP_SEC = 30.0           # how long ``admin_ref`` trusts what it found about the admin's chat
+EXPECT_SEC = 120                    # an own line this soon after the door told the feed it would send it is the agent's
+EXPECT_MAX = 200                    # expectations kept per chat (the oldest go first)
+OWN_SEEN_ROWS = 2000                # own rows remembered, so a row handed on twice is one event
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_events (
@@ -104,6 +117,50 @@ def is_system_line(msg: dict) -> bool:
     return bool(msg.get("is_group", True)) and not str(msg.get("sender_id") or "").strip()
 
 
+_QUOTE_PREFIX = re.compile(r"^\s*wxid_[a-zA-Z0-9]+:\s*")
+_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".heic", ".heif", ".tif", ".tiff")
+_VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".avi", ".wmv", ".mkv", ".flv", ".3gp")
+
+
+def norm(text) -> str:
+    """The words of a line as the PRM compares what it sent with what WeChat shows (``prm.service._norm``): white space
+    folded.  (Written here, not imported: src/prm imports src/relay.  tests/test_agent_events.py keeps the two the same.)"""
+    return " ".join(str(text or "").split())
+
+
+def file_kind(name) -> str:
+    """What WeChat shows a file the bot pastes into a chat as, by its name (``prm.service.file_kind``): ``image``, ``gif``,
+    ``video`` or ``file``."""
+    suffix = Path(str(name or "")).suffix.lower()
+    if suffix == ".gif":
+        return "gif"
+    if suffix in _IMAGE_SUFFIXES:
+        return "image"
+    if suffix in _VIDEO_SUFFIXES:
+        return "video"
+    return "file"
+
+
+def own_file_fits(kind: str, msg: dict) -> bool:
+    """Can this own line be a file of ``kind`` (``file_kind``) the bot sent (``prm.service.own_file_fits``): a picture (type 3) is
+    an image's or a GIF's, a sticker (47) a GIF's, a video (43) a video's, a file (49) a file's, or an image's or video's WeChat
+    sent as a file (its name says so); a voice message, a link, a card … never."""
+    msg_type = edge_text.msg_type_of(msg)
+    if msg_type == 3:
+        return kind in ("image", "gif")
+    if msg_type == 47:
+        return kind == "gif"
+    if msg_type == 43:
+        return kind == "video"
+    if msg_type == 49:
+        name = str(msg.get("file_name") or "").strip()
+        if name:
+            return kind in ("file", file_kind(name))
+        special = msg.get("special") if isinstance(msg.get("special"), dict) else {}
+        return kind == "file" and str(special.get("type") or "") in ("", "6")
+    return False
+
+
 def _number(query: dict, key: str, default, low, high, cast=int):
     """A query parameter as a number in [low, high]; ``default`` when it is not there; None when it is no number."""
     raw = (query.get(key) or [""])[0].strip()
@@ -145,6 +202,10 @@ class AgentEvents:
         self._closed = False
         self._last_housekeeping = 0.0
         self._admin_ref: Optional[tuple[float, str]] = None          # (when found, the ref or "")
+        self._expected: dict = {}                                    # chat id -> what the door is about to send there
+        self._expect_seq = itertools.count(1)
+        self._own_seen: OrderedDict = OrderedDict()                  # own rows heard (a row handed on twice: one event)
+        self._own_lock = threading.Lock()
         with self._cond:
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
@@ -253,14 +314,68 @@ class AgentEvents:
         logger.debug("AGENT_MODE: event %d (chat %s…, %s, %s, %d line(s))", event_id, ref[:8], kind, who, n)
         return event_id
 
+    def expect(self, chat: str, text: Optional[str] = None, file: Optional[str] = None) -> tuple:
+        """The send door is about to send a text (``text``) or a file (``file``: its path or name) into the chat ``chat``: the own
+        line that comes back for it, within EXPECT_SEC, is the agent's (``who`` ``agent``), once.  Returns what ``unexpect``
+        takes back (the message did not go)."""
+        now = self._clock()
+        entry = ("file", file_kind(file), now, next(self._expect_seq)) if file else ("text", norm(text), now,
+                                                                                      next(self._expect_seq))
+        with self._own_lock:
+            self._expected.setdefault(str(chat), deque(maxlen=EXPECT_MAX)).append(entry)
+        return str(chat), entry
+
+    def unexpect(self, noted: tuple) -> None:
+        """The message did not go out: forget what it was told to expect."""
+        chat, entry = noted
+        with self._own_lock:
+            queue = self._expected.get(chat)
+            if queue is not None and entry in queue:
+                queue.remove(entry)
+
+    def _was_sent_by_the_agent(self, chat: str, msg: dict) -> bool:
+        """Is this own line (heard now) one the door told the feed to expect: a text with the same normalised words, a picture
+        or file of the kind it sent?  The oldest fitting expectation goes (each matches once); those older than EXPECT_SEC
+        are forgotten first."""
+        now = self._clock()
+        with self._own_lock:
+            queue = self._expected.get(chat)
+            if not queue:
+                return False
+            for entry in [e for e in queue if now - e[2] > EXPECT_SEC]:
+                queue.remove(entry)
+            if edge_text.msg_type_of(msg) == 1:
+                words = norm(_QUOTE_PREFIX.sub("", str(msg.get("content", "") or "")))
+                fits = lambda entry: entry[0] == "text" and entry[1] == words
+            else:
+                fits = lambda entry: entry[0] == "file" and own_file_fits(entry[1], msg)
+            for entry in queue:
+                if fits(entry):
+                    queue.remove(entry)
+                    return True
+            if not queue:
+                del self._expected[chat]
+        return False
+
     def own_line(self, msg: dict) -> Optional[int]:
-        """This account's own line (the backend's own-message hook: an operator's hand, or something the bot sent read
-        back) as an event, ``who`` ``me`` (``system`` for WeChat's line of ours: a recall).  Never raises: a failure is one
-        log line (its type only) and None; so is a chat the read switch does not allow."""
+        """This account's own line (the backend's own-line feed, ``WcdbBackend.set_own_line_feed``: every chat it reads) as an
+        event: ``me`` (an operator's hand, or something the bot sent that is not the agent's), ``agent`` (what the send door
+        told the feed to expect), ``system`` for WeChat's line of ours (a recall).  A row handed on twice is one event.  Never
+        raises: a failure is one log line (its type only) and None; so is a chat the read switch does not allow."""
         try:
-            return self.record(str(msg.get("chat_id") or ""), str(msg.get("group_name") or msg.get("chat_name") or ""),
-                               "group" if msg.get("is_group", True) else "private",
-                               "system" if is_system_line({**msg, "is_group": False}) else "me", msg.get("timestamp"), 1)
+            chat = str(msg.get("chat_id") or "")
+            row = str(msg.get("message_id") or "").strip()
+            if row:
+                with self._own_lock:
+                    if row in self._own_seen:
+                        return None
+                    self._own_seen[row] = True
+                    while len(self._own_seen) > OWN_SEEN_ROWS:
+                        self._own_seen.popitem(last=False)
+            who = "system" if is_system_line({**msg, "is_group": False}) else (
+                "agent" if self._was_sent_by_the_agent(chat, msg) else "me")
+            return self.record(chat, str(msg.get("group_name") or msg.get("chat_name") or ""),
+                               "group" if msg.get("is_group", True) else "private", who, msg.get("timestamp"), 1)
         except Exception as exc:
             logger.warning("AGENT_MODE: an own line could not be put in the feed (%s)", type(exc).__name__)
             return None

@@ -694,12 +694,11 @@ class Bot:
     @staticmethod
     def _wire_agent_events(config, router, relay, backend) -> bool:
         """agent 模式 (AGENT_MODE, src/relay/agent_events.py): the relay opens GET /relay/events, the router's ``agent`` step
-        (src/routing/steps.py) records other people's lines and WeChat's own, and this account's own lines become events too:
-        the backend's own-message hook (what PRM wired: an operator replying by hand takes a chat over) is wrapped, so it hears
-        each own line first and as before (an error of its own is still its own), then the feed.  A failure of the feed never
-        reaches the hook.  The backend tells the hook only the own lines of the chats it tells it of today (a registered
-        creator's private chat, a group it watches), so no more own lines than that become events.  False, and nothing
-        changes, with the switch off or anything it needs missing."""
+        (src/routing/steps.py) records other people's lines and WeChat's own, and the backend's own-line feed
+        (``set_own_line_feed``) records this account's own lines of every chat it reads, with or without PRM: an operator who
+        answered by hand, or a message the agent had the bot send (``who`` ``agent``, with AGENT_SEND).  The own-message hook
+        PRM wired is not touched (the backend tells it as before, and the feed after it).  False, and nothing changes, with
+        the switch off or anything it needs missing."""
         enable = getattr(relay, "enable_agent_events", None)
         if relay is None or not callable(enable) or getattr(config, "agent_mode", "off") != "on":
             return False
@@ -707,21 +706,12 @@ class Bot:
             return False
         feed = relay.agent_events
         router._agent_events = feed
-        set_hook = getattr(backend, "set_own_message_hook", None)
-        if not callable(set_hook):
+        set_feed = getattr(backend, "set_own_line_feed", None)
+        if callable(set_feed):
+            set_feed(feed.own_line)
+        else:
             logger.warning("AGENT_MODE: this WeChat backend does not report this account's own lines; the agent will not "
                            "hear them")
-            return True
-        previous = getattr(backend, "_own_message_hook", None)
-
-        def hear_own_line(msg: dict) -> None:
-            try:
-                if previous is not None:
-                    previous(msg)
-            finally:
-                feed.own_line(msg)
-
-        set_hook(hear_own_line)
         return True
 
     @staticmethod

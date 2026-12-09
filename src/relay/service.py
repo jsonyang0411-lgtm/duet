@@ -316,6 +316,7 @@ class ClaudeRelay:
             db=db, files_dir=files, clock=self._clock, wake=self._wake.set)
         if agent_door.FEATURE not in self.features:
             self.features.append(agent_door.FEATURE)
+        self._link_the_door_to_the_feed()
         logger.info("AGENT_SEND: the agent may send into the chats 读聊天 allows (%s)",
                     "each message noted for the PRM" if noter is not None else "no PRM: nothing to note")
         return True
@@ -342,10 +343,18 @@ class ClaudeRelay:
             return False
         if agent_feed.FEATURE not in self.features:
             self.features.append(agent_feed.FEATURE)
+        self._link_the_door_to_the_feed()
         allowed = self.agent_events.allowed
         logger.info("AGENT_MODE: the agent hears the chats 读聊天 allows (%s); their messages go to it, not to the PRM",
                     "every chat" if allowed.every else f"{len(allowed.keys)} named chat(s)")
         return True
+
+    def _link_the_door_to_the_feed(self) -> None:
+        """With both open (AGENT_SEND and AGENT_MODE, in either order): the send door tells the event feed what it is about to
+        send, so the own line that comes back is the agent's (``who`` ``agent``), not an operator's.  Either missing: nothing."""
+        door, feed = self.agent_send, self.agent_events
+        if door is not None and feed is not None:
+            door.set_expecter(feed.expect, feed.unexpect)
 
     def explicit_request(self, msg: dict) -> bool:
         """AGENT_MODE: is this message one ``handle`` takes whatever CLAUDE_RELAY_ONLY says (one the route's ``agent`` step

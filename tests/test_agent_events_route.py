@@ -24,8 +24,12 @@ from test_prm import CREATOR
 from test_prm_catchup import GROUP, ME, STRANGER, World, text_lines
 from test_prm_route_redlines import heard
 
-from src.admin import RELAY_HELP
+from src.admin import RELAY_HELP, AdminCommandHandler
 from src.bot import Bot as WeBot
+from src.config import BotConfig
+from src.router import MessageRouter
+from src.wechat.wcdb_backend import WcdbBackend
+from router_support import TraceSpy
 from src.relay import agent_events as feed_module
 from src.relay import peek
 from src.relay.http import serve
@@ -411,17 +415,59 @@ def world(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = World(tmp_path)
     w.servers = []
+    w.plain = []
     yield w
     for server in w.servers:
         server.shutdown()
         server.server_close()
+    for run in w.plain:
+        run.stop()
     w.stop()
 
 
-def agent_run(world, mode="on", read="*", own_hook=None, **settings):
+class PlainRun:
+    """A run of the bot without PRM_COPILOT (the relay and the router alone): the WCDB backend over the fake WeChat, wired as
+    ``Run`` of tests/test_prm_catchup.py is, minus PRM (no private filter, no own-message hook)."""
+
+    prm = None
+
+    def __init__(self, world, **settings):
+        self.world = world
+        config = BotConfig(private_chat_enabled=True, private_chats="*", admin_wxid=ADMIN, bot_display_name=BOT,
+                           claude_relay="on", claude_relay_token=TOKEN, claude_relay_host="127.0.0.1", claude_relay_port=0,
+                           claude_relay_db=":memory:", **settings)
+        self.router = MessageRouter(store=world.messages, admin_handler=AdminCommandHandler(), config=config,
+                                    tracer=TraceSpy())
+        self.relay = ClaudeRelay(config, store=RelayStore(":memory:"), clock=world.clock, files_dir=world.tmp / "relay-plain",
+                                 send=lambda chat, text: world.sent.append((chat, text)) or True,
+                                 reserved=self.router._admin.is_command, extra_help=RELAY_HELP)
+        self.router._claude_relay = self.relay
+        self.backend = WcdbBackend(bot_display_name=BOT, groups=["*"], store=world.messages, config=config)
+        self.backend._client = world.wechat
+        self.backend._send_and_confirm = lambda name, chat, text: world.sent.append((chat, text)) or True
+        self.backend._resolve_groups()
+        self.backend._prime_known_ids()
+        self.backend._running = True
+
+    def poll(self, flush=True):
+        for chat, name in list(self.backend._chat_names.items()):
+            self.backend._poll_group(name, chat, self.router.handle)
+        if flush:
+            for msg in self.backend._burst.flush_all():
+                self.backend._dispatch_message(msg, self.router.handle)
+
+    def stop(self):
+        self.backend._running = False
+        self.relay.stop()
+
+
+def agent_run(world, mode="on", read="*", own_hook=None, prm=True, **settings):
     """A run of the bot wired as Bot.run wires it with AGENT_MODE ``mode`` (the real ``Bot._wire_agent_events``); ``own_hook``:
-    what the backend's own-message hook is when the feed is wired (PRM's, as ``Run`` set it, when none is given)."""
-    run = world.run(agent_mode=mode, claude_relay_read_chats=read, private_chats="*", **settings)
+    what the backend's own-message hook is (PRM's, as ``Run`` set it, when none is given); ``prm`` False: no PRM_COPILOT."""
+    settings = dict(agent_mode=mode, claude_relay_read_chats=read, **settings)
+    run = world.run(private_chats="*", **settings) if prm else PlainRun(world, **settings)
+    if not prm:
+        world.plain.append(run)
     heard(run.backend)
     if own_hook is not None:
         run.backend.set_own_message_hook(own_hook)
@@ -483,7 +529,7 @@ def test_the_switch_off_changes_nothing_and_the_path_is_unknown(world):
     plain_result = play(world, plain)
     plain.stop()
     fresh = World(world.tmp)
-    fresh.servers = world.servers
+    fresh.servers, fresh.plain = world.servers, world.plain
     fresh.register()
     off = agent_run(fresh, mode="off")                                          # the switch off, the wiring called
     assert off.opened is False and off.relay.agent_events is None and off.router._agent_events is None
@@ -586,66 +632,184 @@ def test_a_chat_outside_the_read_switch_makes_no_event_and_takes_todays_route(wo
     assert job["chat_id"] == CREATOR and text_lines(job) == ["你好，想合作"] and world.sent == []
 
 
-def test_own_lines_become_events_and_the_hook_wired_before_hears_them_first(world):
+def operator_types(world, run, chat, text, after=20):
+    """An operator's hand: a line of this account's own in ``chat``, ``after`` seconds later, read by the poll loop."""
+    world.clock.now += after
+    world.wechat.say(chat, ME, text, world.clock.now)
+    run.poll()
+
+
+@pytest.mark.parametrize("prm", [True, False], ids=["PRM_COPILOT on", "PRM_COPILOT off"])
+def test_the_operators_hand_in_any_chat_the_agent_reads_is_one_me_event(world, prm):
+    """A stranger's private chat, a group that is read but watched by nobody, her chat, the admin's own chat: the backend tells the
+    own-line feed of each own line it finds, before the filters of the own-message hook (which wants a registered creator's chat
+    or a watched group), with PRM_COPILOT on or off; each line makes exactly one event, however often the chat is read again."""
+    world.register()
+    run = agent_run(world, prm=prm)
+    t = world.clock.now
+    operator_types(world, run, STRANGER, "我是运营，稍后回复你", after=10)
+    operator_types(world, run, GROUP, "群里的运营说一句", after=10)
+    operator_types(world, run, CREATOR, "我这边运营回你一下", after=10)
+    operator_types(world, run, ADMIN, "好的，已经交给 Mac", after=10)                 # (the bot's own notice in the admin's chat)
+    for _ in range(3):
+        run.poll()                                                                    # (read again: nothing new)
+    assert sorted(feed_of(run)) == sorted([("private", "me", 1, ref(STRANGER)), ("group", "me", 1, ref(GROUP)),
+                                           ("private", "me", 1, ref(CREATOR)), ("private", "me", 1, ref(ADMIN))])
+    assert world.jobs() == [] and world.sent == [] and t < world.clock.now
+    run.poll()
+    assert len(feed_of(run)) == 4                                                     # (and still four)
+
+
+@pytest.mark.parametrize("prm", [True, False], ids=["PRM_COPILOT on", "PRM_COPILOT off"])
+def test_an_own_line_in_a_chat_the_read_switch_does_not_allow_makes_no_event(world, prm):
+    run = agent_run(world, prm=prm, read="管理员")
+    operator_types(world, run, STRANGER, "我是运营", after=10)
+    operator_types(world, run, ADMIN, "好的", after=10)
+    assert feed_of(run) == [("private", "me", 1, ref(ADMIN))]
+
+
+def test_the_own_message_hook_is_not_wrapped_or_changed_and_hears_what_it_heard_before(world):
+    """The feed is its own callback: the hook stays the backend's own-message hook (the same object), and it is told the same
+    lines (the same filters) with AGENT_MODE on as with it off; PRM, behind it, takes the chat over as before."""
+    def script(w, mode):
+        w.register()
+        hooked, holder = [], []
+
+        def spy(msg):
+            hooked.append((msg["chat_id"], msg["is_group"], msg["msg_type"], msg["content"], msg["message_id"]))
+            return holder[0].prm.on_own_message(msg)                                # (what PRM wired: it still gets the line)
+
+        run = agent_run(w, mode=mode, own_hook=spy)
+        holder.append(run)
+        t = w.clock.now
+        for n, (chat, sender, text) in enumerate(((CREATOR, CREATOR, "你好，想合作"), (STRANGER, ME, "运营回路人"),
+                                                  (CREATOR, ME, "运营回她"), (GROUP, ME, "群里的运营"), (ADMIN, ME, "通知"),
+                                                  (CREATOR, ME, "运营又回她"))):
+            w.clock.now = t + (n + 1) * 10
+            w.wechat.say(chat, sender, text, w.clock.now)
+            run.poll()
+        assert run.backend._own_message_hook is spy                                  # (not wrapped)
+        return run, hooked
+
+    off, off_hooked = script(world, "off")
+    assert off.backend._own_line_feed is None and off.relay.agent_events is None
+    fresh = World(world.tmp)
+    fresh.servers, fresh.plain = world.servers, world.plain
+    on, on_hooked = script(fresh, "on")
+    assert on.backend._own_line_feed == on.relay.agent_events.own_line
+    assert off_hooked == on_hooked and [h[3] for h in on_hooked] == ["运营回她", "运营又回她"]       # (the filter is the same)
+    assert feed_of(on) == [("private", "other", 1, ref(CREATOR)), ("private", "me", 1, ref(STRANGER)),
+                           ("private", "me", 1, ref(CREATOR)), ("group", "me", 1, ref(GROUP)),
+                           ("private", "me", 1, ref(ADMIN)), ("private", "me", 1, ref(CREATOR))]
+    assert fresh.prm_store.deal(1)["mode"] == world.prm_store.deal(1)["mode"] != "copilot"      # (PRM took the chat over, both)
+    assert [e["kind"] for e in fresh.events()] == [e["kind"] for e in world.events()] and world.events("takeover")
+    fresh.stop()
+
+
+def test_the_hook_hears_a_line_first_and_the_feed_after_it(world):
     world.register()
     order = []
-    run = None
-
-    def hook(msg):                                                               # (what PRM wired: here it records the order)
-        order.append(("hook", msg["content"]))
-        return run.prm.on_own_message(msg)
-
-    run = agent_run(world, own_hook=hook)
-    real_own = run.relay.agent_events.own_line
-    run.relay.agent_events.own_line = lambda msg: (order.append(("feed", msg["content"])), real_own(msg))[1]
-    assert run.backend._own_message_hook is not hook
-    t = world.clock.now
-    world.wechat.say(CREATOR, CREATOR, "你好，想合作", t)
-    run.poll()
-    world.clock.now += 20
-    world.wechat.say(CREATOR, ME, "我是运营，稍后回复你", world.clock.now)         # an operator's hand, in her chat
-    run.poll()
-    assert feed_of(run) == [("private", "other", 1, ref(CREATOR)), ("private", "me", 1, ref(CREATOR))]
-    assert order == [("hook", "我是运营，稍后回复你"), ("feed", "我是运营，稍后回复你")]
-    assert world.events("takeover") and world.prm_store.deal(1)["mode"] != "copilot"      # (PRM heard the line: the takeover)
-
-
-def test_the_real_prm_hook_still_gets_the_line_unchanged(world):
-    world.register()
-    run = agent_run(world)
-    lines = []
-    original = run.prm.on_own_message
-    # (PRM's hook, wrapped by the feed's: spy on the PRM method the wrapper holds)
-    run.prm.on_own_message = lambda msg: (lines.append(dict(msg)), original(msg))[1]
-    wrapper = run.backend._own_message_hook
-    assert getattr(wrapper, "__name__", "") == "hear_own_line" and wrapper.__closure__
-    world.wechat.say(CREATOR, ME, "运营先回一句", world.clock.now)
-    run.poll()
-    assert feed_of(run) == [("private", "me", 1, ref(CREATOR))]
-    assert world.events("operator_message") or world.events("takeover")
+    run = agent_run(world, own_hook=lambda msg: order.append(("hook", msg["content"])))
+    real = run.backend._own_line_feed
+    run.backend.set_own_line_feed(lambda msg: (order.append(("feed", msg["content"])), real(msg))[1])
+    operator_types(world, run, CREATOR, "我是运营，稍后回复你")
+    operator_types(world, run, STRANGER, "运营回路人")
+    assert order == [("hook", "我是运营，稍后回复你"), ("feed", "我是运营，稍后回复你"), ("feed", "运营回路人")]
+    assert sorted(feed_of(run)) == sorted([("private", "me", 1, ref(CREATOR)), ("private", "me", 1, ref(STRANGER))])
 
 
 def test_a_hook_that_fails_still_leaves_the_line_in_the_feed_and_a_failing_feed_never_breaks_the_hook(world, caplog):
     world.register()
     caplog.set_level(logging.WARNING)
     failing = agent_run(world, own_hook=lambda msg: (_ for _ in ()).throw(RuntimeError("prm broke")))
-    world.wechat.say(CREATOR, ME, "运营回一句", world.clock.now)
-    failing.poll()
-    assert "The own-message hook failed" in caplog.text                          # (the backend logs it as it always did)
+    operator_types(world, failing, CREATOR, "运营回一句")
+    assert "The own-message hook failed" in caplog.text                              # (the backend logs it as it always did)
     assert feed_of(failing) == [("private", "me", 1, ref(CREATOR))]
     failing.stop()
     caplog.clear()
     called = []
     fresh = World(world.tmp)
-    fresh.servers = world.servers
+    fresh.servers, fresh.plain = world.servers, world.plain
     fresh.register()
     run = agent_run(fresh, own_hook=lambda msg: called.append(msg["content"]))
-    run.relay.agent_events.record = MagicMock(side_effect=RuntimeError(f"broken {SECRET}"))
-    fresh.wechat.say(CREATOR, ME, "运营又回一句", fresh.clock.now)
-    run.poll()
+    run.relay.agent_events.record = MagicMock(side_effect=RuntimeError(f"broken {SECRET}"))      # (the feed's database fails)
+    operator_types(fresh, run, CREATOR, "运营又回一句")
     assert called == ["运营又回一句"] and "an own line could not be put in the feed" in caplog.text
     assert SECRET not in caplog.text and "The own-message hook failed" not in caplog.text and CREATOR not in caplog.text
+    caplog.clear()
+    run.backend.set_own_line_feed(lambda msg: (_ for _ in ()).throw(RuntimeError(f"feed broke {SECRET}")))
+    operator_types(fresh, run, CREATOR, "运营第三句")                                 # (the callback itself raises)
+    assert called == ["运营又回一句", "运营第三句"] and "The own-line feed failed" in caplog.text
+    run.backend.set_own_line_feed(None)
+    operator_types(fresh, run, STRANGER, "之后照常读")                                # (the poll loop went on)
+    assert called == ["运营又回一句", "运营第三句"]
     fresh.stop()
+
+
+def test_the_backend_without_a_feed_tells_the_hook_as_before(world):
+    """``set_own_line_feed`` unset (the default): ``_tell_own_message`` is the hook's alone."""
+    world.register()
+    run = world.run(private_chats="*")
+    assert run.backend._own_line_feed is None
+    seen = []
+    run.backend.set_own_message_hook(lambda msg: seen.append(msg["content"]))
+    operator_types(world, run, CREATOR, "运营回她")
+    operator_types(world, run, STRANGER, "运营回路人")
+    assert seen == ["运营回她"]
+
+
+def http(run, method, path, body=None, data=None):
+    payload = data if data is not None else None if body is None else json.dumps(body, ensure_ascii=False).encode()
+    req = urllib.request.Request(run.url + path, data=payload, method=method, headers={"Authorization": f"Bearer {TOKEN}"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"null")
+
+
+def test_what_the_agent_sent_through_the_door_comes_back_through_the_real_backend_as_agent(world):
+    """The real backend over the fake WeChat, the door as Bot.run opens it (AGENT_SEND with the PRM's note) and the feed: a text
+    and a picture the door sent are read back as own lines and are ``agent``; the same words an operator types afterwards are
+    ``me`` (and take her chat over, as ever); one read back after 120 s is ``me`` too."""
+    world.register()
+    run = agent_run(world, agent_send="on")
+    assert WeBot._wire_agent_send(run.router._config, run.relay, run.prm) is True
+    assert run.relay.agent_send._expecter == run.relay.agent_events.expect
+
+    def shows(chat, text):                                                      # (WeChat shows what the bot sent, as a line of ours)
+        world.sent.append((chat, text))
+        world.wechat.say(chat, ME, text, world.clock.now)
+        return True
+
+    def shows_file(chat, path):
+        world.wechat.say(chat, ME, "", world.clock.now, local_type=3)
+        return True
+
+    run.relay.agent_send._send, run.relay.agent_send._send_file = shows, shows_file
+
+    def round_(times=1):
+        for _ in range(times):
+            world.clock.now += 3
+            run.relay.tick()
+            run.poll()
+
+    up = http(run, "POST", "/relay/send/uploads?name=" + urllib.request.quote("图.png"), data=b"\x89PNG\r\n\x1a\n" + b"\0" * 32)[1]
+    assert http(run, "POST", "/relay/send", {"send_id": "s1", "ref": ref(CREATOR), "text": "你好呀，样品链接在这里",
+                                              "uploads": [up["upload_id"]]})[0] == 202
+    round_(3)
+    assert http(run, "GET", "/relay/sends/s1")[1]["status"] == "sent"
+    assert feed_of(run) == [("private", "agent", 2, ref(CREATOR))]
+    assert world.prm_store.deal(1)["mode"] == "copilot" and not world.events("takeover")     # (noted: no takeover)
+    operator_types(world, run, CREATOR, "你好呀，样品链接在这里", after=60)                      # the same words by hand
+    assert feed_of(run) == [("private", "agent", 2, ref(CREATOR)), ("private", "me", 1, ref(CREATOR))]
+    assert world.events("takeover")                                                     # (an operator's hand: PRM took the chat over)
+    assert http(run, "POST", "/relay/send", {"send_id": "s2", "ref": ref(STRANGER), "text": "晚到的一句"})[0] == 202
+    world.clock.now += 3
+    run.relay.tick()                                                                    # (sent now, read back after 130 s)
+    world.clock.now += 130
+    run.poll()
+    assert feed_of(run)[-1] == ("private", "me", 1, ref(STRANGER))
 
 
 def test_a_failing_feed_leaves_the_route_working_as_today(world):
