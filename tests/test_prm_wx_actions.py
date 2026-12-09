@@ -93,7 +93,8 @@ def test_both_actions_are_normalised_and_typed():
     assert platforms.check_action(PRICE) == {"action": "wx.exclusive_price", "item_id": WX_ITEM,
                                              "creator_platform_id": WX_CREATOR}
     assert platforms.check_action(platforms.check_action(COMMISSION)) == platforms.check_action(COMMISSION)
-    assert set(platforms.WX_ACTIONS) <= set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"])
+    assert not set(platforms.WX_ACTIONS) & set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"])
+    assert set(platforms.wx_schema(platforms.ACTION_SCHEMA)["properties"]["action"]["enum"]) == set(platforms.ACTIONS)
     assert platforms.ACTIONS["wx.designated_commission"]["platform"] == "wx"
     assert not platforms.ACTIONS["wx.exclusive_price"]["link"] and not platforms.ACTIONS["wx.designated_commission"]["link"]
 

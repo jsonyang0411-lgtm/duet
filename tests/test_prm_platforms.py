@@ -161,7 +161,8 @@ def test_the_schema_is_the_drafts_optional_field():
 
     assert SCHEMA["properties"]["platform_action"] is platforms.ACTION_SCHEMA
     assert "platform_action" not in SCHEMA["required"]
-    assert set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"]) == set(platforms.ACTIONS)
+    # (微信小店's two, 2026-12-09, only in the schema of a job that may name them: platforms.wx_schema)
+    assert set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"]) == set(platforms.ACTIONS) - set(platforms.WX_ACTIONS)
     params = {p for spec in platforms.ACTIONS.values() for p in (*spec["required"], *spec["optional"])}
     assert params | {"action", "note"} == set(platforms.ACTION_SCHEMA["properties"])
 

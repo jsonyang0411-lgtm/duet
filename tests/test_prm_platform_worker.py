@@ -97,7 +97,8 @@ def test_a_platform_action_is_previewed_on_the_mac_before_the_draft_goes_back(wo
     assert note == worker.PRM_SYSTEM_NOTE + worker.PRM_PLATFORM_NOTE and "{链接}" in note
     assert "--restricted" in call["args"] and "Bash" in call["args"][call["args"].index("--disallowedTools") + 1]
     schema = json.loads(call["args"][call["args"].index("--json-schema") + 1])
-    assert schema["properties"]["platform_action"]["properties"]["action"]["enum"] == list(platforms.ACTIONS)
+    assert schema["properties"]["platform_action"]["properties"]["action"]["enum"] == [
+        a for a in platforms.ACTIONS if a not in platforms.WX_ACTIONS]      # (微信小店's: only a wx job's, 2026-12-09)
     [preview] = mac.node.calls()
     assert "--execute" not in preview["argv"] and preview["cwd"] == str(mac.node.dirs["dy"].resolve())
     [packet] = bot.prm.store.packets()
@@ -242,7 +243,7 @@ def test_a_newer_mac_puts_no_channel_link_into_a_draft_for_an_older_bot(worker, 
     /relay/health; to a bot without it the worker hands no dy.channel_goods (such a bot would keep the reply with
     {链接} and let it be sent as it is): no CLI runs, the reply goes too when it says {链接}, and the draft says why."""
     client = worker.RelayClient(bot.url, TOKEN)
-    assert client.bot_features() == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]       # (and the database's identity)
+    assert client.bot_features() == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, platforms.WX_FEATURE, PRM_DB_FEATURE]       # (and the database's identity)
     action = {"action": "dy.channel_goods", "item_id": DY_ITEM2, "creator_platform_id": DY_UID, "title_prefix": "小美专属"}
     mac.claude.answers(platform_action=action, reply_draft="您的专属链接：{链接}", intent="要专属链接", reason="kb/合作政策.md")
     monkeypatch.setattr(worker.RelayClient, "bot_features", lambda self, **kw: features)
@@ -284,14 +285,14 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
             raise TimeoutError("timed out")
         return real(timeout=timeout)
     monkeypatch.setattr(client, "_health_answer", flaky)
-    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]
+    assert client.bot_features(pause=pauses.append) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, platforms.WX_FEATURE, PRM_DB_FEATURE]
     assert calls == [worker.FEATURES_TIMEOUT_SEC] * worker.FEATURES_TRIES and pauses == list(worker.FEATURES_PAUSES_SEC)
 
     def down(timeout=15):
         raise TimeoutError("timed out")
     monkeypatch.setattr(client, "_health_answer", down)
     # the last answer stands in
-    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]
+    assert client.bot_features(pause=lambda s: None) == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, platforms.WX_FEATURE, PRM_DB_FEATURE]
     client.features_seen = (time.monotonic() - worker.FEATURES_KEEP_SEC - 1, [platforms.CHANNEL_FEATURE])
     with pytest.raises(TimeoutError):
         client.bot_features(pause=lambda s: None)
@@ -300,7 +301,7 @@ def test_the_bots_features_are_asked_again_and_the_last_answer_stands_in(worker,
     monkeypatch.setattr(client, "_health_answer", real)
     client.features_seen = None
     assert client.bot_kinds() == ["admin", "prm"]
-    assert client.features_seen[1] == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, PRM_DB_FEATURE]
+    assert client.features_seen[1] == [platforms.CHANNEL_FEATURE, platforms.PLAN_FEATURE, platforms.PLAN_COUPON_FEATURE, platforms.RETURN_FEATURE, platforms.RETURN_NAMES_FEATURE, platforms.PLAN_NAMED_FEATURE, platforms.WX_FEATURE, PRM_DB_FEATURE]
 
 
 @pytest.mark.parametrize("kept", [None, [], ["dy.channel_goods:0"]], ids=["older", "nothing", "another-convention"])
@@ -459,7 +460,9 @@ def test_check_says_whether_the_wx_shop_is_checked(worker, bot, node, tmp_path, 
                                                   values, warning):
     from test_prm_handcards_worker import checked
     lines = checked(worker, bot, tmp_path, capsys, monkeypatch, **node.settings(wx=str(node.wx), **values))
-    assert [line for line in lines if "wx_expect_shop" in line] == ([warning] if warning else [])
+    # (2026-12-09: the line of its 专属佣金 / 专属价 names the setting too: tests/test_prm_wx_actions_worker.py)
+    assert [line for line in lines if "wx_expect_shop" in line and not line.startswith("微信小店 actions")] == (
+        [warning] if warning else [])
     assert WX_SHOP not in "\n".join(lines)
 
 

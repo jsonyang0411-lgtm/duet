@@ -2071,6 +2071,10 @@ class PrmService:
         # would refuse the action and keep the reply with {口令} as a plain draft)
         if isinstance(features, list) and platforms.PLAN_NAMED_FEATURE not in features:
             features.append(platforms.PLAN_NAMED_FEATURE)
+        # ... and 微信小店's 专属佣金 / 专属价 (2026-12-09, platforms.WX_ACTIONS: an older bot would refuse the action and keep
+        # the reply as a plain draft, nothing done on the platform)
+        if isinstance(features, list) and platforms.WX_FEATURE not in features:
+            features.append(platforms.WX_FEATURE)
         # ... and that it keeps a draft the Mac marks ``hold`` waiting for a person (GET /relay/health ``"hold": true``,
         # result.HOLD_HEALTH_KEY: a picture job the 备用起草模型 drafted; a newer Mac makes no such draft at night for
         # an older bot)
@@ -9927,12 +9931,15 @@ class PrmService:
         # (点名的款的口令, review of 8f453df #2: its products are its run's, not one item_id: it collides only with a draft
         # that put one of them into a plan of hers, or one still running or not known; the text names them, never "")
         named = name != generic_.CLI_RUN and platforms.plan_named(action)
-        products = plan_items_written(data) if named else None
+        # (微信小店, 2026-12-09: several products an action; it collides with one of the same tool sharing a product)
+        wx = name in platforms.WX_ACTIONS
+        products = plan_items_written(data) if named or wx else None
         creator = action.get("creator_platform_id")
         if name == generic_.CLI_RUN:
             what = f"同一款给这位达人的「{generic_.FAMILY_TABLE[action['family']]['label']}」"
         else:
             what = (f"达人 {creator} 的口令（点名的款：商品尾号 {tails_text(products)}）" if named and "plan" in mine
+                    else f"商品尾号 {tails_text(products)} 给达人 {creator} 的「{platforms.label(name)}」" if wx
                     else f"商品 {item} 给达人 {creator} 的「{platforms.label(name)}」" if "plan" in mine and item
                     else f"达人 {creator} 的「{platforms.label(name)}」" if "plan" in mine
                     else f"达人 {creator} 计划里的直播价券（买手专属券）")
@@ -9949,7 +9956,9 @@ class PrmService:
             else:
                 their_item, their_creators = action_target(theirs.get("action") or {}, theirs)
                 shared = mine & plan_writes(theirs)
-                if (their_item != item and not named) or not (creators & their_creators) or not shared:
+                if wx and not (products or set()) & (plan_items_written(theirs) or set()):
+                    continue                     # (微信小店: none of these products)
+                if (their_item != item and not named and not wx) or not (creators & their_creators) or not shared:
                     continue
             state = platform_state(other)
             if state == "running":
@@ -9971,6 +9980,10 @@ class PrmService:
                     which = f"商品尾号 {tails_text(both)} 已经" if both else "这几款可能已经"      # (its products unknown)
                     return (f"{what}：{which}在 #{other['id']}（{_date_text(at)}）放进她的定向计划了，平台上核验成功，"
                             f"不能再放一次。{REOPEN_HINT}", [])
+                if wx:
+                    both = (products or set()) & (plan_items_written(theirs) or set())
+                    return (f"{what}：商品尾号 {tails_text(both)} 已经在 #{other['id']}（{_date_text(at)}）开过了，"
+                            f"平台上核验成功，不能再开一次。{REOPEN_HINT}", [])
                 return f"{what}已经在 #{other['id']}（{_date_text(at)}）开过了，平台上核验成功，不能再开一次。{REOPEN_HINT}", []
             if state == "uncertain" and not _released(other, packet["id"]):
                 unsure.append(other)
@@ -13664,8 +13677,11 @@ def step_word(meta: Optional[dict]) -> str:
     return "建专属链接" if step.get("action") == LINK_ACTION else "开专属佣金"
 GENERIC_OFF = "万能工具（PRM_PLATFORM_GENERIC）已经关了：这一份平台操作不能执行，要做请在平台上手动做"
 # A creator's 专属 actions: one per product and creator (a second would open a second 百应 strategy,
-# 千帆 plan or channel product); ``PrmService._opened_before`` refuses another approval.
-ONCE_ACTIONS = ("dy.designated_commission", "xhs.direct_plan", "dy.channel_goods")
+# 千帆 plan or channel product; 2026-12-09: a second 微信小店 定向计划 or 专属营销, the CLI keeps no record across runs);
+# ``PrmService._opened_before`` refuses another approval.  A 微信小店 action's products are several (``wx_items``): it
+# collides with one of the same tool that shares a product.
+ONCE_ACTIONS = ("dy.designated_commission", "xhs.direct_plan", "dy.channel_goods", "wx.designated_commission",
+                "wx.exclusive_price")
 # The end of ``_opened_before``'s refusal: the draft is not needed (a sample order's chain goes on by itself).
 REOPEN_HINT = "点「不发」就行（寄样单的专属佣金：系统会接着开还没开的商品）"
 # How a round's products not opened are asked for again (kb/合作政策.md 2.1): a new round, from a new signature.
@@ -13719,6 +13735,8 @@ def plan_items_written(data: Optional[dict]) -> Optional[set]:
     item's 口令 its ``item_id``; else its run's: a create's ``items``, an add's ``add`` (the named styles, 2026-12-03),
     none for the 口令 of a plan she has.  None when it is not known (no run, no item)."""
     action = (data or {}).get("action") or {}
+    if action.get("action") in platforms.WX_ACTIONS:     # (微信小店, 2026-12-09: its item_id and extra_item_ids)
+        return set(platforms.wx_items(action)) or None
     if not platforms.system_items(action):
         item = str(action.get("item_id") or "").strip()
         return {item} if item else None

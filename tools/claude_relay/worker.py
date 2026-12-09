@@ -44,7 +44,7 @@ worker only asks the bot for prm jobs when prm_workspace is usable
 (X-Relay-Kinds).
 
 Platform actions (config.json "platforms": the 小红书 / 抖音 / 淘宝 / 聚水潭 CLI folders; 微信小店's, 2026-12-07,
-serves the catalogue only): a draft
+serves the catalogue, and its 专属佣金 / 专属价 since 2026-12-09 with a valid wx_expect_shop): a draft
 may name one (``platform_action``, typed parameters only; Claude still has no Bash).
 This script checks it (src/prm/platforms.py of this checkout, loaded by path) against
 the catalogue kb/products.json and runs the CLI's preview (no --execute) before the
@@ -636,6 +636,23 @@ PRM_NAMED_NOTE = (
     "「建链接 名字 编码… 小红书」」。系统会核对每个编码是从哪来的（对图没把握的会扣住，等运营在控制台点「对过图了」），"
     "按商品目录找到小红书的商品：她还没有在跑的定向计划就新建一个，已经有就把缺的几款加进去，再读出口令。"
     "reply_draft 写执行成功以后发给她的话：口令写 {口令}、款数写 {款数}，不报佣金比例，不要回「好的稍等」「我去开一下」。"
+)
+
+# Added after them when this computer can run the 微信小店 actions and the bot knows them (``wx_ok``, 2026-12-09: the
+# wx CLI, a valid ``platforms.wx_expect_shop``, ``platforms.WX_FEATURE``); every other job's note as before.
+PRM_WX_NOTE = (
+    "\n【微信小店（视频号带货）】这台电脑还能在微信小店给视频号带货的达人开专属佣金、设专属价，动作（action）：\n"
+    "- wx.designated_commission：微信小店专属佣金（优选联盟「指定带货者」的定向计划，长期有效，提交就生效、不用她同意）。"
+    "item_id = 微信小店的商品 ID（kb/products.md 里「微信小店」那一节的商品 ID），extra_item_ids = 这一次一起开的其他商品"
+    "（最多 4 个，一般不填），creator_platform_id = 她的视频号「带货 ID」，commission_rate = 整数百分比（按 kb/ 的规则）。\n"
+    "- wx.exclusive_price：微信小店专属价（专属营销）。系统照店里的做法设：每个 SKU 现价的 9 折、有效期 180 天，价格不用填。"
+    "item_id、extra_item_ids、creator_platform_id 同上。她要先有这个商品的专属佣金，平台才让设专属价：专属佣金还没开的商品，"
+    "这一份先填 wx.designated_commission（一份草稿只能填一个平台动作），开好以后再起草专属价。\n"
+    "带货 ID 是 wx 开头、后面 16 位数字和小写字母 a–f 的一串（一共 18 位）；不是视频号 ID（sph 开头的那种），也不是视频号的名字、"
+    "微信号或抖音号：只用她自己发来的、或者「机器人记着她的平台号」里的带货 ID，不能猜。不知道她的带货 ID 就不填平台动作，"
+    "回复里请她发一下视频号的「带货 ID」（wx 开头的那一串）。"
+    "微信上没有专属链接，也没有口令：reply_draft 写成执行成功以后发给她的话，告诉她在视频号「带货助手」的选品里就能找到"
+    "这几款、加进橱窗就行；不写链接，不用 {链接}、{口令} 这些占位符（这两个动作没有占位符），不报佣金比例和价格数字。"
 )
 
 log = logging.getLogger("claude_relay.worker")
@@ -1738,11 +1755,16 @@ def worker_ops(settings: dict, allowed: tuple = ALL_KINDS) -> list[str]:
     """The prm ops this worker announces with every GET /relay/next (``X-Relay-Ops``, lower case, comma-separated;
     2026-12-01, the plan contract's amendment 2): ``plan`` when it serves prm jobs and plan_stage.py is loaded, else
     nothing (an older worker sends no such header, and the bot then never hands it a plan job, which it would run as
-    an ordinary draft)."""
-    if plan_stage is None or "prm" not in worker_kinds(settings, allowed):
+    an ordinary draft); ``platforms.WX_OP`` too when it can run the 微信小店 actions (``wx_ready``, 2026-12-09)."""
+    if "prm" not in worker_kinds(settings, allowed):
         return []
     # (对接人的私聊, the bot's PRM_STAFF_CHAT, 2026-12-02: ``route`` when plan_stage.py has it)
-    return [PLAN_OP, *([plan_stage.ROUTE_OP] if hasattr(plan_stage, "route_decide") else [])]
+    ops = [PLAN_OP, *([plan_stage.ROUTE_OP] if hasattr(plan_stage, "route_decide") else [])] if plan_stage else []
+    # (微信小店, 2026-12-09: ``platforms.WX_OP`` when this computer can run its 专属佣金 / 专属价: the bot's 「大脑」 offers
+    # its wx tool only then; nothing else changes)
+    if wx_ready(settings):
+        ops.append(platforms.WX_OP)
+    return ops
 
 
 def claude_settings_path() -> Path:
@@ -2201,11 +2223,12 @@ def generic_context(settings: dict, client, job: dict, workspace, buyin: bool = 
 
 
 def prm_system_note(settings: dict, task: bool = False, generic: dict | None = None,
-                    named: bool = False) -> str:
+                    named: bool = False, wx: bool = False) -> str:
     """The prm system note; with platform CLIs, how to name a platform action too; with the 口令's 直播价券 on
     (``coupons_on``), how they go (PRM_COUPON_NOTE); with ``named`` (the job may name a 口令's styles: ``named_ok``)
-    PRM_NAMED_NOTE; with ``task`` (the bot's PRM_TASKS on: the job's ``meta.task_note``) PRM_TASK_NOTE after them (the
-    optional ``task`` field of the answer).  Without ``task`` and ``named``: as before, byte for byte."""
+    PRM_NAMED_NOTE; with ``wx`` (this computer runs the 微信小店 actions for a bot that knows them: ``wx_ok``)
+    PRM_WX_NOTE; with ``task`` (the bot's PRM_TASKS on: the job's ``meta.task_note``) PRM_TASK_NOTE after them (the
+    optional ``task`` field of the answer).  Without ``task``, ``named`` and ``wx``: as before, byte for byte."""
     if prm_platforms(settings) is None:
         return PRM_SYSTEM_NOTE
     extra = ""
@@ -2213,7 +2236,7 @@ def prm_system_note(settings: dict, task: bool = False, generic: dict | None = N
         extra = ((platforms.generic.READ_NOTE if generic.get("reads") else "")
                  + (platforms.generic.write_note(generic["families"]) if generic.get("families") else ""))
     return (PRM_SYSTEM_NOTE + PRM_PLATFORM_NOTE + (PRM_COUPON_NOTE if coupons_on(settings) else "")
-            + (PRM_NAMED_NOTE if named else "") + extra + (PRM_TASK_NOTE if task else ""))
+            + (PRM_NAMED_NOTE if named else "") + (PRM_WX_NOTE if wx else "") + extra + (PRM_TASK_NOTE if task else ""))
 
 
 def coupons_on(settings: dict) -> bool:
@@ -2233,11 +2256,12 @@ def coupons_ready(settings: dict, client, raw_action) -> bool:
     return older_bot(client, raw_action, coupons=True) == ""
 
 
-def prm_schema(cards: bool = False, task: bool = False, families=(), named: bool = False) -> dict:
+def prm_schema(cards: bool = False, task: bool = False, families=(), named: bool = False, wx: bool = False) -> dict:
     """The answer's JSON schema for a prm job: PRM_SCHEMA, with 直播手卡's ``handcards`` only for a job whose prompt has
     the 【直播手卡】 rule (``cards``): any other job's answer is exactly as before PRM_HANDCARDS; with ``task`` (the bot's
     PRM_TASKS on) the optional ``task`` field (TASK_FIELD_SCHEMA, never required: an answer without it is as good); with
-    ``named`` (``named_ok``) the platform action's named shape (platforms.NAMED_ACTION_SCHEMA)."""
+    ``named`` (``named_ok``) the platform action's named shape (platforms.NAMED_ACTION_SCHEMA); with ``wx`` (``wx_ok``)
+    the 微信小店 actions in its enum (platforms.wx_schema)."""
     schema = PRM_SCHEMA
     if named and platforms is not None:
         schema = {**schema, "properties": {**schema["properties"], "platform_action": platforms.NAMED_ACTION_SCHEMA}}
@@ -2248,11 +2272,15 @@ def prm_schema(cards: bool = False, task: bool = False, families=(), named: bool
     if families and platforms is not None:               # (万能工具: cli.run, only for a bot that announces it)
         schema = {**schema, "properties": {**schema["properties"], "platform_action": platforms.generic.action_schema(
             platforms.NAMED_ACTION_SCHEMA if named else platforms.ACTION_SCHEMA, families)}}
+    if wx and platforms is not None:                     # (微信小店, 2026-12-09: only for a job that may name them)
+        schema = {**schema, "properties": {**schema["properties"],
+                                           "platform_action": platforms.wx_schema(schema["properties"]["platform_action"])}}
     return schema
 
 
 def prm_claude_command(settings: dict, cards: bool = False, provider: dict | None = None,
-                       task: bool = False, generic: dict | None = None, named: bool = False) -> list[str]:
+                       task: bool = False, generic: dict | None = None, named: bool = False,
+                       wx: bool = False) -> list[str]:
     """claude for a prm job: the restricted tool set, no settings/MCP/commands from this Mac,
     nothing saved, the guard hook, and the answer as JSON (``prm_schema``: ``cards`` adds 直播手卡's
     request).  ``extra_args`` are NOT added (they could give tools back).  ``provider`` (``provider_settings``: the
@@ -2261,7 +2289,7 @@ def prm_claude_command(settings: dict, cards: bool = False, provider: dict | Non
     if provider is not None:
         return prm_claude_command({**settings, "prm_max_budget_usd": 0, "max_budget_usd": 0,
                                    "prm_model": provider["model"]}, cards=cards, task=task, generic=generic,
-                                  named=named)
+                                  named=named, wx=wx)
     reads = (generic or {}).get("reads")
     servers = {}
     if reads:                                            # 万能工具: the read server, its two tools only
@@ -2275,9 +2303,9 @@ def prm_claude_command(settings: dict, cards: bool = False, provider: dict | Non
         "--disable-slash-commands", "--no-session-persistence",
         "--permission-mode", "acceptEdits", "--permission-prompts", "none",
         "--settings", prm_hook_settings(),
-        "--append-system-prompt", prm_system_note(settings, task=task, generic=generic, named=named),
+        "--append-system-prompt", prm_system_note(settings, task=task, generic=generic, named=named, wx=wx),
         "--json-schema", json.dumps(prm_schema(cards, task=task, families=(generic or {}).get("families") or (),
-                                               named=named), ensure_ascii=False),
+                                               named=named, wx=wx), ensure_ascii=False),
     ]
     if reads:
         cmd += ["--allowedTools", ",".join(platforms.generic.TOOL_NAMES)]
@@ -4686,6 +4714,9 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
     # 点名的款的口令 (2026-12-03): a job that asks for a 口令 (the brain's xhs_code, the admin's 建链接 小红书 编码) may name
     # its styles, told so (PRM_NAMED_NOTE, the plan's line, the schema); any other job as before, byte for byte
     named = named_ok(settings, client, meta, plan)
+    # 微信小店 (2026-12-09): its 专属佣金 / 专属价 are offered (PRM_WX_NOTE) only when this computer can run them and the
+    # bot knows them; any other job as before, byte for byte
+    wx = wx_ok(settings, client, meta)
     task = {**job, "text": prm_prompt(job, party_id, str(meta.get("name") or ""), case_rel, got, failed, invite=invite,
                                       card_rule=card_rule, card_ask=card_ask,
                                       mac_context=context.text if context is not None else "",
@@ -4711,7 +4742,7 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
         env_extra.update(added)
     run = run_claude({**settings, "timeout_min": timeout}, task, workspace, client, stopper, None,
                      cmd=prm_claude_command(settings, cards=bool(card_rule), provider=provider,
-                                            task=meta.get(TASK_NOTE_KEY) is True, generic=gctx, named=named),
+                                            task=meta.get(TASK_NOTE_KEY) is True, generic=gctx, named=named, wx=wx),
                      wrap=prm_followup,
                      env_extra=env_extra, env_drop=dropped,
                      review=handcards_review if card_rule else None)
@@ -5157,6 +5188,12 @@ OLDER_BOT_RETURN_NOTE = ("Windows 上的机器人比这个 worker 旧，还不�
                          "她寄回的运单号：{waybills}，请运营在聚水潭「退样管理」手动建退样单；先更新 Windows 上的机器人")
 UNASKED_RETURN_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识退样单（网络不通？）：这一份的平台动作没给它。"
                        "她寄回的运单号：{waybills}，请运营在聚水潭「退样管理」手动建退样单")
+# 微信小店's 专属佣金 / 专属价 (2026-12-09) for a bot that does not announce ``platforms.WX_FEATURE``: such a bot refuses the
+# action and would keep the reply (「在带货助手里加橱窗就行」) as a plain draft, nothing done on the platform.
+OLDER_BOT_WX_NOTE = ("Windows 上的机器人比这个 worker 旧，还不认识微信小店的专属佣金 / 专属价（wx.*）：这一份的平台动作没给它。"
+                     "先更新 Windows 上的机器人；这一份请人工处理（回复照原样先别发：平台上什么都还没做）")
+UNASKED_WX_NOTE = ("这个 worker 连着几次都问不到 Windows 上的机器人认不认识微信小店的专属佣金 / 专属价（网络不通？）："
+                   "这一份的平台动作没给它；这一份请人工处理")
 
 
 def return_waybills(raw_action) -> str:
@@ -5194,6 +5231,8 @@ def older_bot(client: RelayClient, raw_action, coupons: bool = False) -> str:
         need, older, unasked = platforms.PLAN_COUPON_FEATURE, OLDER_BOT_COUPON_NOTE, UNASKED_COUPON_NOTE
     elif platforms.plan_from_samples(raw_action):
         need, older, unasked = platforms.PLAN_FEATURE, OLDER_BOT_PLAN_NOTE, UNASKED_PLAN_NOTE
+    elif raw_action.get("action") in getattr(platforms, "WX_ACTIONS", ()):
+        need, older, unasked = platforms.WX_FEATURE, OLDER_BOT_WX_NOTE, UNASKED_WX_NOTE
     elif raw_action.get("action") == platforms.RETURN_ACTION:
         waybills = return_waybills(raw_action)
         # (2026-12-08: a 退样单 of an offline creator found by her names needs a bot that takes ``creator_names``)
@@ -5216,7 +5255,8 @@ def hold_for_older_bot(draft: dict, why: str) -> None:
     asked says so (``platform_held``: ``UNASKED``; an older bot reads no such field)."""
     reply = str(draft.get("reply_draft") or "")
     if (platforms is None or any(key in reply for key in platforms.PLACEHOLDER_LABELS)
-            or why in (OLDER_BOT_COUPON_NOTE, UNASKED_COUPON_NOTE)):   # (written for coupons being made: never sent so)
+            or why in (OLDER_BOT_COUPON_NOTE, UNASKED_COUPON_NOTE)     # (written for coupons being made: never sent so)
+            or why in (OLDER_BOT_WX_NOTE, UNASKED_WX_NOTE)):           # (... or for a 微信小店 action done: the same)
         draft["reply_draft"] = ""
     draft["needs_attention"] = True
     draft["reason"] = "；".join(r for r in (why, str(draft.get("reason") or "").strip()) if r)[:300]
@@ -5498,6 +5538,27 @@ def named_ok(settings: dict, client: RelayClient, meta: dict, plan) -> bool:
         log.warning("the bot's features could not be asked for: %s", e)
         return False
     return features is not None and platforms.PLAN_NAMED_FEATURE in features
+
+
+def wx_ready(settings: dict) -> bool:
+    """Can this computer run the 微信小店 actions (``platforms.wx_offered``: the wx CLI, a valid wx_expect_shop)?"""
+    if platforms is None or not hasattr(platforms, "wx_offered"):
+        return False
+    return platforms.wx_offered(prm_platforms(settings))
+
+
+def wx_ok(settings: dict, client: RelayClient, meta: dict) -> bool:
+    """May this draft job name a 微信小店 action (the prompt's PRM_WX_NOTE; 2026-12-09)?  This computer can run them
+    (``wx_ready``) and the bot announces ``platforms.WX_FEATURE``; never a 百应 draft.  Else False: the prompt as
+    before."""
+    if not isinstance(meta, dict) or meta.get("channel") == "buyin" or not wx_ready(settings):
+        return False
+    try:
+        features = client.bot_features(require=platforms.WX_FEATURE)
+    except Exception as e:                               # (not knowing is never a yes: as before)
+        log.warning("the bot's features could not be asked for (微信小店 not offered): %s", e)
+        return False
+    return features is not None and platforms.WX_FEATURE in features
 
 
 def named_gate(settings: dict, workspace: Path, block, context, client: RelayClient, job_id: int, *, vouched=(),
@@ -7900,6 +7961,10 @@ def main(argv: list[str] | None = None) -> int:
                 elif not cfg.get("wx_expect_shop") and not (cfg.get("env") or {}).get("WX_EXPECT_SHOP"):
                     print("  WARNING: no platforms.wx_expect_shop: the 微信小店 catalogue does not check which shop the "
                           "debug Chrome is logged in to")
+                # (2026-12-09: its 专属佣金 / 专属价 only with a valid wx_expect_shop, never unchecked)
+                print("微信小店 actions (wx.designated_commission, wx.exclusive_price): "
+                      + ("on (every write checks the shop)" if platforms.wx_offered(cfg) else
+                         "off: they need a valid platforms.wx_expect_shop (the shop's AppID)"))
             if cfg.get("reserved") or cfg.get("reserved_problems"):     # (独享款: how many, never an id)
                 print(reserved_check_line(cfg))
                 for said in cfg.get("reserved_problems") or []:
@@ -7966,6 +8031,10 @@ def main(argv: list[str] | None = None) -> int:
                 knows = features is not None and platforms.CHANNEL_FEATURE in features
                 print(f"bot knows 专属链接 the shop's way ({platforms.CHANNEL_FEATURE}): "
                       + ("yes" if knows else "no: drafts get no dy.channel_goods (update the bot on Windows first)"))
+                if platforms.wx_offered(platforms.config(settings)):     # (微信小店's actions, 2026-12-09)
+                    knows = features is not None and platforms.WX_FEATURE in features
+                    print(f"bot knows the 微信小店 actions ({platforms.WX_FEATURE}): "
+                          + ("yes" if knows else "no: drafts get no wx.* action (update the bot on Windows first)"))
                 if coupons_on(settings):                 # (platforms.xhs_plan_coupons: the 口令's 直播价券)
                     knows = features is not None and platforms.PLAN_COUPON_FEATURE in features
                     print(f"bot knows the 口令's 直播价券 ({platforms.PLAN_COUPON_FEATURE}): "

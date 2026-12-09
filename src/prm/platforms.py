@@ -299,7 +299,8 @@ MAX_ORDER_SKUS = 50                     # 聚水潭: SKUs in one sample order (t
 ACTION_SCHEMA = {
     "type": "object",
     "properties": {
-        "action": {"type": "string", "enum": list(ACTION_NAMES)},
+        # (微信小店's two, 2026-12-09, only in the schema of a job that may name them: ``wx_schema``)
+        "action": {"type": "string", "enum": [n for n in ACTION_NAMES if not n.startswith("wx.")]},
         "item_id": {"type": "string"},
         "creator_platform_id": {"type": "string"},
         "commission_rate": {"type": "number"},
@@ -774,6 +775,16 @@ def wx_creator(value) -> str:
     if text.lower().startswith("sph"):
         raise _err("bad_creator", WX_NOT_SPH)
     raise _err("bad_creator", f"她的带货 ID 格式不对：{text[:40]}（要 wx 开头、后面 16 位数字和 a–f，一共 18 位）")
+
+
+def wx_schema(base: dict) -> dict:
+    """``base`` (ACTION_SCHEMA, NAMED_ACTION_SCHEMA or 万能工具's) with the 微信小店 actions in its enum: only for a draft
+    job whose worker can run them and whose bot announces WX_FEATURE (the worker's ``wx_ok``); any other job's schema as
+    before, byte for byte."""
+    props = dict(base["properties"])
+    props["action"] = {**props["action"], "enum": [*props["action"]["enum"],
+                                                   *(n for n in WX_ACTIONS if n not in props["action"]["enum"])]}
+    return {**base, "properties": props}
 
 
 def wx_items(action) -> list:
