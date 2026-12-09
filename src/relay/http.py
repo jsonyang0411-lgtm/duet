@@ -237,8 +237,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
             else:
                 status, answer = feed.answer(parse_qs(url.query), self.client_address[0])
                 self._json(status, answer)
-        elif agent_send.SENDS_PATH.match(url.path) and getattr(self.relay, "agent_send", None) is not None:
-            answer = self.relay.agent_send.status(agent_send.SENDS_PATH.match(url.path).group(1))
+        elif agent_send.SENDS_PATH.fullmatch(url.path) and getattr(self.relay, "agent_send", None) is not None:
+            answer = self.relay.agent_send.status(agent_send.SENDS_PATH.fullmatch(url.path).group(1))
             if answer is None:
                 self._json(404, {"error": "not found"})
             else:

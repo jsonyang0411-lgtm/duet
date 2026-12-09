@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 FEATURE = "agent_send:1"            # in GET /relay/health ``features`` while the door is open (ClaudeRelay.enable_agent_send)
 SEND_PATH = "/relay/send"
 UPLOAD_PATH = "/relay/send/uploads"
-SENDS_PATH = re.compile(r"^/relay/sends/([A-Za-z0-9_.:-]{1,64})$")
+SENDS_PATH = re.compile(r"/relay/sends/([A-Za-z0-9_.:-]{1,64})")      # (``fullmatch``: a trailing newline is no part of an id)
 
 QUEUED, SENDING, SENT, FAILED, EXPIRED, INDETERMINATE = "queued", "sending", "sent", "failed", "expired", "indeterminate"
 FINAL = (SENT, FAILED, EXPIRED, INDETERMINATE)
@@ -80,8 +80,8 @@ PENDING_UPLOADS_MAX = 60            # uploads waiting for a send (more: 429)
 PENDING_BYTES_MAX = 400 * 1024 * 1024
 HOUSEKEEPING_SEC = 60
 
-_SEND_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
-_REF = re.compile(r"^[0-9a-fA-F]{%d}$" % peek.REF_CHARS)
+_SEND_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")                       # (``fullmatch``: ``$`` would let "id\n" through)
+_REF = re.compile(r"[0-9a-fA-F]{%d}" % peek.REF_CHARS)
 _KEYS = {"send_id", "ref", "text", "uploads", "ttl_sec"}
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _REFUSALS = ("UNKNOWN_NAME", "GROUP_NO_NAME", "NAMESAKE", "WRONG_CHAT", "NOT_A_GROUP")   # wcdb_backend's SendRefused texts
@@ -205,9 +205,9 @@ def check(body) -> tuple[Optional[dict], Optional[tuple[int, dict]]]:
     if not set(body) <= _KEYS:
         return None, _bad("body 里只能有 send_id、ref、text、uploads、ttl_sec")
     send_id, ref = body.get("send_id"), body.get("ref")
-    if not isinstance(send_id, str) or not _SEND_ID.match(send_id):
+    if not isinstance(send_id, str) or not _SEND_ID.fullmatch(send_id):
         return None, _bad("send_id 要是 1–64 个字符，只能用字母、数字和 _-.:")
-    if not isinstance(ref, str) or not _REF.match(ref):
+    if not isinstance(ref, str) or not _REF.fullmatch(ref):
         return None, _bad(f"ref 要是读聊天给的 {peek.REF_CHARS} 位十六进制")
     text = body.get("text")
     text = "" if text is None else text
