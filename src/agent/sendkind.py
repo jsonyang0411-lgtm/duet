@@ -13,23 +13,30 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 import uuid
 from pathlib import Path
-from typing import Any, Callable, List, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 from .base import ToolError
-from .kinds import Kind, Outcome, Preview, plain, safe
+from .kinds import Kind, Outcome, Preview, plain, safe, state_name
 from .wechat import Relay, RelayError
+from .words import framed
 
 MAX_CHARS, MAX_MESSAGES, MAX_FILES, MAX_FILE_BYTES = 1500, 2, 9, 20 * 1024 * 1024
 DELIVER_WAIT_SEC = 90.0                 # one message, from handing it over to its end
-NOT_FOR_OTHERS = ("寄样单", "填表")        # order files hold her address, plan files a sheet's cells: never sent to anybody
+DUPLICATE_DONE_SEC = 30 * 60.0          # the same words to the same chat, after they went, are proposed again no sooner than this
+NOT_FOR_OTHERS = ("对图单", "寄样单", "填表")  # folders (at any depth): order files hold her address, plan files a sheet's cells,
+                                              # comparison sheets are for the operator: never sent to anybody
+ATTACH_TYPES = ("png", "jpg", "jpeg", "gif", "webp", "pdf", "xlsx", "xls", "docx", "pptx", "zip")   # (words belong in the message)
 OWN_CHAT = "这是店主自己的聊天：跟店主说话直接在回答里说，不用提议发送。"
 _CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩]")
+_INVISIBLE = "\u3164\u115f\u1160\u2800\u034f\u180e\u17b4\u17b5\uffa0"      # (look like a space or like nothing, are not format characters)
+_NUMERALS = str.maketrans("〇零一二三四五六七八九", "００１２３４５６７８９")      # (full-width: NFKC turns them into 0-9)
 _BRACES = re.compile(r"[{}｛｝]")
 _MASKED = re.compile(r"〈(?:手机|证件)[0-9０-９]*〉")
 _PHONE = re.compile(r"(?<![0-9])1[3-9][0-9]{9}(?![0-9])")
-_BETWEEN = re.compile(r"(?<=[0-9])[ \-－·.](?=[0-9])")
+_BETWEEN = re.compile(r"(?<=[0-9])[ \-－_·•.,，/\\\u2010-\u2015](?=[0-9])")
 _BLANK = re.compile(r"\n\s*\n")
 _TOKEN = re.compile(r"^(?:sent_so_far=\d+/\d+; )?([A-Za-z_]+)")
 REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "chat_gone": "聊天列表里找不到这个聊天了",
@@ -44,18 +51,29 @@ UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "�
           "unknown": "连不上机器人，不知道它收到没有"}
 
 
+def phone_in(text: str) -> bool:
+    """A phone number in ``text`` as a person would read it: after NFKC (full-width digits, Chinese numerals as digits), with
+    the separators people put between digits taken out."""
+    norm = unicodedata.normalize("NFKC", text.translate(_NUMERALS))
+    return bool(_PHONE.search(_BETWEEN.sub("", "".join(c for c in norm if unicodedata.category(c) != "Cf"))))
+
+
 def clean_text(value: Any) -> str:
-    """The words as they will be typed, or ``ToolError`` saying what is wrong with them."""
+    """The words as they will be typed, or ``ToolError`` saying what is wrong with them.  The checks read the NFKC form; what is
+    typed is the words as written (NFKC would turn 「，」 into 「,」)."""
     if not isinstance(value, str):
         raise ToolError("text 要是一段文字（只发文件时写空字符串）。")
     text = value.replace("\r\n", "\n").strip()
-    if _CONTROL.search(text):
+    norm = unicodedata.normalize("NFKC", text)
+    if _CONTROL.search(text) or _CONTROL.search(norm):
         raise ToolError("要发的话里有控制字符（换行以外）：不收。")
-    if _BRACES.search(text):
+    if any(unicodedata.category(c) == "Cf" or c in _INVISIBLE for c in norm):
+        raise ToolError("要发的话里有看不见的字符（零宽空格、方向标记这类）：不收。")
+    if _BRACES.search(norm):
         raise ToolError("要发的话里有花括号：像是没填的占位符（{…}），发出去就是原样的字。写成最后要发的话。")
-    if _MASKED.search(text):
+    if _MASKED.search(norm):
         raise ToolError("要发的话里有〈手机N〉〈证件N〉这样的占位符：它是给你读聊天时看的，不是要发的字，也别把号码写进给达人的话。")
-    if _PHONE.search(_BETWEEN.sub("", text)):
+    if phone_in(text):
         raise ToolError("要发的话里有手机号：卡片上会打码，店主看不全，不发。要给她号码请让店主自己发。")
     if len(text) > MAX_CHARS:
         raise ToolError(f"要发的话有 {len(text)} 个字，最多 {MAX_CHARS}：分短一点（一两句就够）。")
@@ -68,11 +86,29 @@ def split_messages(text: str) -> List[str]:
     return parts if len(parts) <= MAX_MESSAGES else [parts[0], "\n\n".join(parts[1:])]
 
 
-def file_entry(workspace: Path, rel: str) -> dict:
-    """A file of the work folder as the proposal keeps it (path, hash, size); ``ToolError`` when it must not be sent."""
+def sheets_of(settings) -> Path:
+    """The assistant's own folder of comparison sheets: nothing in it is ever sent to anybody."""
+    return Path(settings.home) / "assistant" / "sheets"
+
+
+def file_entry(workspace: Path, rel: str, sheets: Optional[Path] = None, to_creator: bool = True) -> dict:
+    """A file of the work folder as the proposal keeps it (path, hash, size); ``ToolError`` when it must not be sent.  To a
+    creator's chat: not one of the file types above, nothing in a folder of orders / plans / comparison sheets (at any depth)
+    or in ``sheets``.  To the operator (``to_creator`` False): the comparison sheets are for him, any type; order and plan
+    files still stay out."""
     path = Path(workspace) / rel
-    if rel.split("/")[0] in NOT_FOR_OTHERS or path.name.startswith("."):
-        raise ToolError(f"{rel} 是单子文件（里面有收件人的地址或表格的内容），不能发给别人。")
+    blocked = NOT_FOR_OTHERS if to_creator else NOT_FOR_OTHERS[1:]
+    if any(part in blocked for part in rel.replace("\\", "/").split("/")) or path.name.startswith("."):
+        raise ToolError(f"{rel} 是单子文件（里面有收件人的地址、表格的内容，或者是给店主看的对图单），不能发给别人。")
+    if to_creator and path.suffix.lower().lstrip(".") not in ATTACH_TYPES:
+        raise ToolError(f"{rel} 这种文件不能发（能发的：{' '.join(ATTACH_TYPES)}）：要说的话写在 text 里。")
+    if to_creator and sheets is not None:
+        try:
+            real, folder = path.resolve(), Path(sheets).resolve()
+        except (OSError, RuntimeError):
+            real = folder = None
+        if real is not None and (real == folder or folder in real.parents):
+            raise ToolError(f"{rel} 是助手自己的对图单，不能发给别人。")
     try:
         size = path.stat().st_size
         data = path.read_bytes() if 0 < size <= MAX_FILE_BYTES else None
@@ -88,8 +124,17 @@ def _reason(error: str) -> str:
     return REASONS.get(found.group(1), "") if found else ""
 
 
+def _why(error: str) -> Tuple[str, str]:
+    """``(for the operator, for the model)``: the bot's reason as a Chinese sentence.  An error text of the bot that is not one
+    of its known codes is shown to the operator only when it is Chinese, and never to the model (it is not ours to vouch for)."""
+    known = _reason(error)
+    other = plain(error)[:80]
+    return known or (other if re.search("[\u4e00-\u9fff]", other) else "") or "机器人没说清为什么", known or "没说清为什么"
+
+
 class SendKind(Kind):
     name = "send"
+    names_others = True
 
     def __init__(self, settings, relay: Any = None) -> None:
         super().__init__(settings)
@@ -103,9 +148,23 @@ class SendKind(Kind):
     def make_key(self, item: dict) -> str:
         return uuid.uuid4().hex                          # the send ids are ``<key>-<n>``: new for every approval
 
+    def duplicate(self, payload: dict, others: List[dict], now: float) -> str:
+        """The same words to the same chat are already on a card (or went a moment ago): a sentence, else ``""``."""
+        for o in others:
+            their = o["payload"]
+            if their.get("ref") != payload.get("ref") or their.get("messages") != payload.get("messages"):
+                continue
+            at = f"确认卡 #{o['bundle']} 第 {o['n']} 项"
+            if o["state"] == "done":
+                if now - float(o["updated_at"]) <= DUPLICATE_DONE_SEC:
+                    return f"这些话半小时内刚发过（{at}）：不用再提议一次。"
+                continue
+            return f"同样的话已经在{at}上了（{state_name(o['state'])}）：不用再提议一次，等店主回。"
+        return ""
+
     def title(self, payload: dict) -> str:
-        name = plain(payload.get("name") or "")[:20]
-        return f"发微信 · 群「{name}」" if payload.get("chat_kind") == "group" else f"发微信 · 「{name}」私聊"
+        name = framed(payload.get("name") or "")
+        return f"发微信 · 群{name}" if payload.get("chat_kind") == "group" else f"发微信 · {name}私聊"
 
     def targets(self, payload: dict, run: Any) -> List[str]:
         words = hashlib.sha256("\n".join(payload["messages"]).encode("utf-8")).hexdigest()[:16]
@@ -119,7 +178,7 @@ class SendKind(Kind):
         try:
             health = relay.health()
         except RelayError as e:
-            return {}, "", f"机器人现在联系不上：{e}"
+            return {}, "", ("机器人现在联系不上" if e.status == 0 else f"机器人现在联系不上：{e}")
         if "agent_send:1" not in (health.get("features") or []):
             return {}, "", "机器人那边没有打开发送门（AGENT_SEND）：现在发不了。"
         try:
@@ -133,13 +192,13 @@ class SendKind(Kind):
             return {"name": name, "kind": kind}, OWN_CHAT, ""
         old = payload.get("name")
         if same_name and old is not None and old != name:
-            return {"name": name, "kind": kind}, f"这个聊天改名了：提议的时候叫「{old}」，现在叫「{name}」，不发了（怕是换了别的聊天）。", ""
+            return {"name": name, "kind": kind}, f"这个聊天改名了：提议的时候叫{framed(old)}，现在叫{framed(name)}，不发了（怕是换了别的聊天）。", ""
         return {"name": name, "kind": kind}, "", ""
 
     def verify(self, payload: dict) -> str:
         for f in payload.get("files") or []:
             try:
-                entry = file_entry(Path(self.s.workspace), f["path"])
+                entry = file_entry(Path(self.s.workspace), f["path"], sheets_of(self.s))
             except ToolError:
                 return f"文件 {f['path']} 不见了，或者不能发了"
             if entry["sha256"] != f["sha256"]:
@@ -153,10 +212,10 @@ class SendKind(Kind):
     def preview(self, payload: dict, held: Any = None) -> Preview:
         chat, dead, down = self.look(payload, same_name=False)
         if dead or down:
-            return Preview(False, problems=[dead or down])
+            return Preview(False, problems=[dead or down], retry=down if not dead else "")
         name, group = chat["name"], chat["kind"] == "group"
         msgs, files = payload["messages"], payload.get("files") or []
-        lines = [f"发到：群「{name}」" if group else f"发到：「{name}」的私聊"] + (["群里的人都看得到"] if group else [])
+        lines = [f"发到：群{framed(name)}" if group else f"发到：{framed(name)}的私聊"] + (["群里的人都看得到"] if group else [])
         lines += [f"第 {i} 条（共 {len(msgs)} 条）：{m}" for i, m in enumerate(msgs, 1) if m]
         if files:
             lines.append("附件：" + "、".join(Path(f["path"]).name for f in files))
@@ -167,27 +226,35 @@ class SendKind(Kind):
     # ── the execution ──
     def execute(self, item: dict, key: str, say: Callable, held: Any) -> Outcome:
         p, relay = item["payload"], self.relay()
-        msgs, files = p["messages"], [str(Path(self.s.workspace) / f["path"]) for f in p.get("files") or []]
-        went, status, error = 0, "sent", ""
-        for i, text in enumerate(msgs, 1):
-            say(f"正在发第 {i} 条（共 {len(msgs)} 条）…")
-            try:
-                status, error = relay.deliver(f"{key}-{i}", p["ref"], text, files if i == len(msgs) else [], DELIVER_WAIT_SEC)
-            except RelayError as e:                     # (nothing was handed over: it did not go)
-                status, error = "failed", str(e)
-            if status != "sent":
-                break
-            went += 1
+        msgs, files = p["messages"], p.get("files") or []
+        went, status, error, uploads = 0, "sent", "", []
+        try:
+            for f in files:                                # (each file's bytes are read once and hashed as they go up: before any word is typed)
+                uploads.append(relay.upload(Path(self.s.workspace) / f["path"], f["sha256"]))
+        except RelayError as e:                            # (nothing was typed: it did not go)
+            status, error = "failed", str(e)
+        else:
+            for i, text in enumerate(msgs, 1):
+                say(f"正在发第 {i} 条（共 {len(msgs)} 条）…")
+                try:
+                    status, error = relay.deliver(f"{key}-{i}", p["ref"], text, [], DELIVER_WAIT_SEC,
+                                                  uploads=uploads if i == len(msgs) else [])
+                except RelayError as e:                     # (nothing was handed over: it did not go)
+                    status, error = "failed", str(e)
+                if status != "sent":
+                    break
+                went += 1
         record = {"sent": went, "total": len(msgs), "status": status}
         if went == len(msgs):
             more = f"，带 {len(files)} 个文件" if files else ""
             return Outcome("done", [f"已发出去：{went} 条{more}。"], "已发出去", record, "已发出去")
-        why = _reason(error) or plain(error)[:80]
+        why, said_why = _why(error)
         definite = status in ("failed", "expired")
         if went == 0 and definite:
-            return Outcome("failed", [f"没有发出去，什么都没发：{why or '机器人没说为什么'}。"], "没发出去，什么都没发", record,
-                           "没发出去")
-        said = (f"发出去了 {went} 条，" if went else "") + f"第 {went + 1} 条" + (
-            f"没有发出去（{why}）" if definite else f"不确定（{UNSURE.get(status, status)}）")
+            return Outcome("failed", [f"没有发出去，什么都没发：{why}。"], "没发出去，什么都没发", record, "没发出去")
+        state = f"没有发出去（{why}）" if definite else f"不确定（{UNSURE.get(status, '状态不明')}）"
+        said = (f"发出去了 {went} 条，" if went else "") + f"第 {went + 1} 条" + state
+        note = (f"发出去了 {went} 条，" if went else "") + f"第 {went + 1} 条" + (
+            f"没有发出去（{said_why}）" if definite else f"不确定（{UNSURE.get(status, '状态不明')}）")
         return Outcome("unknown", [f"{said}：先到微信里看一眼，别重发同样的话；看过了回「已处理 {item['bundle']} 的 {item['n']}」。"],
-                       f"{said}：不要再提同样的事，等店主核对", record, said)
+                       f"{note}：不要再提同样的事，等店主核对", record, said)

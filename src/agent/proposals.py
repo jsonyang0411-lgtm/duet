@@ -40,11 +40,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .base import ToolError
+from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
                     PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DocKind, Kind, Outcome, OrderKind, PlatformKind,
-                    Preview, digest_of, plain, preview_now, refusal, safe, tail)
+                    Preview, digest_of, plain, preview_now, refusal, safe, state_name, tail)
 from .sendkind import SendKind
 
 
@@ -111,6 +111,7 @@ MAX_ITEMS = 12                 # items in one bundle
 MAX_AGE_SEC = 24 * 3600.0      # a proposal older than this can no longer be approved (it is proposed again)
 HEADER_WORDS = "放久了我会先重新预览：没变就照做，变了再问你；超过 24 小时作废"
 BUSY_WORDS = "另一个「执行」还在做，等它做完再回。"
+RECENT_DONE_SEC = 3600.0       # items done this recently are handed to a kind's ``duplicate`` check
 
 
 @dataclass
@@ -221,6 +222,12 @@ class Proposals:
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                again = k.duplicate(payload, [self._item(r) for r in self._db.execute(
+                    "SELECT * FROM items WHERE kind = ? AND released = 0 AND (state IN ('proposed', 'approved', 'executing', 'unknown')"
+                    " OR (state = 'done' AND updated_at > ?))", (kind, now - RECENT_DONE_SEC)).fetchall()]
+                    if type(k).duplicate is not Kind.duplicate else [], now)
+                if again:
+                    raise ToolError(again)
                 found = self._db.execute("SELECT id FROM bundles WHERE session = ? AND turn = ?",
                                          (ctx.session, int(ctx.turn))).fetchone()
                 bundle = found[0] if found else self._db.execute(
@@ -265,9 +272,11 @@ class Proposals:
         return voided
 
     def waiting(self, limit: int = 20) -> List[Tuple[int, int, str]]:
-        """``[(bundle, item number, title)]`` of what still waits for the operator's 「执行」 (newest first): the WeChat
-        door tells a fresh look at a chat about them, so the same thing is not proposed a second time.  Reads only."""
-        rows = self._q("SELECT * FROM items WHERE state = 'proposed' ORDER BY bundle DESC, n LIMIT ?", int(limit))
+        """``[(bundle, item number, title)]`` of what still waits for the operator's 「执行」 (newest first; an item older than
+        the 24-hour limit can no longer be approved and is not listed): the WeChat door tells a fresh look at a chat about
+        them, so the same thing is not proposed a second time.  Reads only."""
+        rows = self._q("SELECT * FROM items WHERE state = 'proposed' AND created_at >= ? ORDER BY bundle DESC, n LIMIT ?",
+                       self._now() - MAX_AGE_SEC, int(limit))
         return [(it["bundle"], it["n"], it["title"]) for it in (self._item(r) for r in rows)]
 
     def _render(self, bundle: int) -> str:
@@ -324,7 +333,7 @@ class Proposals:
             if self._set(it["id"], "state IN ('proposed', 'stale')", state="cancelled"):
                 done.append(it["n"])
             else:
-                kept.append(f"第 {it['n']} 项已经是「{STATE_WORDS.get(it['state'], '')[1:-1] or it['state']}」，取消不了")
+                kept.append(f"第 {it['n']} 项已经是「{state_name(it['state'])}」，取消不了")
         tell = (f"取消了 #{number} 的第 {'、'.join(map(str, done))} 项，什么都没做。" if done else "没有取消任何一项。") \
             + "".join(f"\n{x}。" for x in kept)
         return Handled(tell, f"{said}，{tell.replace(chr(10), ' ')}")
@@ -340,7 +349,7 @@ class Proposals:
             return Handled(tell, f"{said}，{tell}")
         blocking = it["state"] == "unknown" or (it["state"] == "done" and it["kind"] == "platform")
         if not blocking or it["released"]:
-            tell = f"#{number} 第 {n} 项现在是「{it['state']}」，没有什么要「已处理」的。"
+            tell = f"#{number} 第 {n} 项现在是「{state_name(it['state'])}」，没有什么要「已处理」的。"
             return Handled(tell, f"{said}，{tell}")
         self._set(it["id"], released=1)
         tell = (f"记下了：#{number} 第 {n} 项（{it['title']}）你到平台上核对过了，同样的事以后可以再提。"
@@ -372,7 +381,7 @@ class Proposals:
         if wanted:
             off = [it for it in chosen if it["state"] != "proposed"]
             if off:
-                tell = "".join(f"第 {it['n']} 项现在是「{it['state']}」，不能再执行。" for it in off) + "什么都没动。"
+                tell = "".join(f"第 {it['n']} 项现在是「{state_name(it['state'])}」，不能再执行。" for it in off) + "什么都没动。"
                 return Handled(tell, f"{said}，{tell}")
         skipped = [it for it in chosen if it["state"] != "proposed"]
         todo = [it for it in chosen if it["state"] == "proposed"]
@@ -415,9 +424,11 @@ class Proposals:
     def _summary(self, number: int, said: str, steps: List[Step], todo: List[dict], skipped: List[dict]) -> Handled:
         left = [it["n"] for it in todo[len(steps):]]
         text, note = [f"执行 #{number}："], [said + "，系统照他的话办了："]
-        for s in steps:
+        for i, s in enumerate(steps):
             text += [f"{s.n}. {plain(s.title)}：{plain(s.lines[0])}", *[f"   {plain(x)}" for x in s.lines[1:]]]
-            note.append(f"第 {s.n} 项（{s.title}）{s.note}。")
+            kind = self.kinds.get(todo[i]["kind"]) if i < len(todo) else None
+            title = wrap_untrusted(s.title) if kind is not None and kind.names_others else s.title      # (a chat's name is in it)
+            note.append(f"第 {s.n} 项（{title}）{s.note}。")
         if left:
             text.append(f"后面的第 {'、'.join(map(str, left))} 项没有动（前面一项没做成就停下；要接着做回「执行 {number} 的 …」）。")
             note.append(f"第 {'、'.join(map(str, left))} 项没有执行。")
@@ -483,7 +494,7 @@ class Proposals:
                 return stop([f"没有执行：{e}"], "没有执行：平台命令锁没拿到或者平台模块不能用")
             bad = kind.verify(item["payload"])
             if bad:
-                return stop([f"没有执行：{bad}，这一项作废了，要重新提议。"], f"没有执行：{bad}，作废了", "stale", result=bad)
+                return stop([f"没有执行：{bad}，这一项作废了，要重新提议。"], f"没有执行：{wrap_untrusted(bad)}作废了", "stale", result=bad)
             if self._now() - item["previewed_at"] > kind.max_age() or kind.recheck_always:
                 say(f"第 {n} 项的预览放久了，先重新预览一次…")
                 try:
@@ -491,6 +502,8 @@ class Proposals:
                 except Exception as e:
                     return stop([f"没有执行：重新预览没做成（{type(e).__name__}：{str(e)[:200]}）。要执行请再回一次。"],
                                 "没有执行：重新预览没做成")
+                if not pv.ok and pv.retry:                  # (the bot is away for a moment: the item waits, it is not void)
+                    return stop([f"没有执行：{pv.retry.rstrip('。')}，等一下再回「执行」。"], "没有执行：现在联系不上机器人，这一项还在等，没有作废")
                 if not pv.ok:
                     why = "；".join(x.strip() for x in pv.problems)[:300]
                     return stop([f"没有执行：重新预览以后不通过了（{why}），这一项作废了，要重新提议。"],

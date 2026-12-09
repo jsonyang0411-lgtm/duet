@@ -121,7 +121,7 @@ def test_files_must_be_real_files_of_the_work_folder_and_not_order_files(w, monk
     assert w.propose(HER, OK_TEXT, ["outbox/.hidden.png"]).error
     many = [w.picture(f"outbox/{i}.png") for i in range(10)]
     assert w.propose(HER, OK_TEXT, many).error
-    assert not w.propose(HER, OK_TEXT, many[:9]).error
+    assert not w.propose(HER, "九个文件一起", many[:9]).error
     monkeypatch.setattr(sendkind, "MAX_FILE_BYTES", 10)
     assert "超过" in w.propose(HER, OK_TEXT, [ok]).text
     (w.work / "outbox" / "空.png").write_bytes(b"")
@@ -221,21 +221,20 @@ def test_the_second_message_failing_after_the_first_went_is_unknown_with_the_cou
     (["partial"], "只发出去了一部分"),
     (["stuck"], "还没来得及发"),
 ], ids=["indeterminate", "second indeterminate", "half sent (older bot)", "partial", "timeout while queued"])
-def test_an_uncertain_send_is_unknown_and_blocks_the_same_words_to_the_same_chat_until_it_is_settled(w, outcomes, said):
+def test_an_uncertain_send_is_unknown_and_the_same_words_to_the_same_chat_are_not_proposed_until_it_is_settled(w, outcomes, said):
     w.propose(HER, "甲\n\n乙")
     w.relay.outcomes = outcomes
     done = w.approve()
     assert done.states == ("unknown",) and said in done.text and "别重发同样的话" in done.text
     w.relay.outcomes = []
-    w.propose(HER, "甲\n\n乙")                                          # the same words, the same chat
-    blocked = w.approve(5002)
-    assert "结果不确定" in blocked.text and "没有执行" in blocked.text and w.item(5002)["state"] == "proposed"
+    again = w.propose(HER, "甲\n\n乙")                                  # the same words, the same chat: not on a second card
+    assert again.error and "同样的话已经在确认卡 #5001 第 1 项上了（结果不确定）" in again.text
     w.propose(HER, "别的话")                                            # other words: not blocked
-    assert w.approve(5003).states == ("done",)
-    w.propose(GROUP, "甲\n\n乙")                                        # the same words to another chat: not blocked
-    assert w.approve(5004).states == ("done",)
-    assert "记下了" in w.proposals.operator_line("s1", "已处理 5001 的 1").text
     assert w.approve(5002).states == ("done",)
+    w.propose(GROUP, "甲\n\n乙")                                        # the same words to another chat: not blocked
+    assert w.approve(5003).states == ("done",)
+    assert "记下了" in w.proposals.operator_line("s1", "已处理 5001 的 1").text
+    assert not w.propose(HER, "甲\n\n乙").error and w.approve(5004).states == ("done",)     # (he looked: the same words can go again)
 
 
 # ── a hand reply, and the tools' reach ──

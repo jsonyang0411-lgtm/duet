@@ -33,6 +33,12 @@ ASSIST_FP_MINUTES = 25              # assist.py's fingerprints live 30 minutes (
 STATE_WORDS = {"proposed": "", "approved": "（正在核对）", "executing": "（正在做）", "done": "（已做好）",
                "failed": "（没做成）", "unknown": "（结果不确定）", "cancelled": "（已取消）",
                "stale": "（作废了，要重新提议）"}
+STATE_NAMES = {"proposed": "还没执行", "approved": "正在核对", "executing": "正在做", "done": "已做好", "failed": "没做成",
+               "unknown": "结果不确定", "cancelled": "已取消", "stale": "作废了"}      # (what the operator reads: no English state name)
+
+
+def state_name(state: str) -> str:
+    return STATE_NAMES.get(state, "状态不明")
 HOW_TO = "回「执行 {b}」全部执行｜「执行 {b} 的 1、3」只执行这几项｜「取消 {b}」不做"
 DOC_PAGE_LINE = "执行前请在页面上看一眼要写的这几行：回「执行」就算你看过了"
 CREATED_WORDS = {"invite_code": "口令", "link": "专属链接", "wx_links": "带货链接", "channel_id": "渠道品 ID",
@@ -99,6 +105,7 @@ class Preview:
     problems: List[str] = field(default_factory=list)
     payload: Dict[str, Any] = field(default_factory=dict)      # what a preview adds to the stored payload
     images: List[str] = field(default_factory=list)            # pictures the card lists (files of the work folder)
+    retry: str = ""            # not ok only for now (the bot cannot be reached): why; the item stays as it was, never void
 
 
 @dataclass
@@ -118,6 +125,7 @@ class Busy(Exception):
 
 class Kind:
     name = ""
+    names_others = False        # the card's title carries another person's chat name: the model reads it only inside the fence
     recheck_always = False
     assist_fingerprint = False
 
@@ -132,6 +140,11 @@ class Kind:
         return None
 
     def verify(self, payload: dict) -> str:
+        return ""
+
+    def duplicate(self, payload: dict, others: List[dict], now: float) -> str:
+        """A sentence when this proposal repeats one of ``others`` (this kind's items that are open, unsettled or just done),
+        else ``""``: the same thing is not put on a card twice."""
         return ""
 
     def guard(self, item: dict) -> str:

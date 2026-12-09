@@ -16,6 +16,7 @@ handed over: nobody can say whether it took it).
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import re
@@ -154,7 +155,9 @@ class Relay:
         return self._json("GET", "/relay/events?" + urllib.parse.urlencode(query), timeout=float(wait) + 15.0)
 
     # ── the send door ──
-    def upload(self, path: Any) -> str:
+    def upload(self, path: Any, sha256: Optional[str] = None) -> str:
+        """Hand a file to the bot for ONE send; its id.  ``sha256``: the hash the file was proposed with, compared with the bytes
+        that are being handed over (the same bytes: read once): another file is never sent."""
         path = Path(path)
         try:
             data = path.read_bytes() if path.stat().st_size <= UPLOAD_MAX_BYTES else None
@@ -162,6 +165,8 @@ class Relay:
             raise RelayError(f"读不了要发的文件（{type(e).__name__}）", LOCAL_FILE) from None
         if not data:
             raise RelayError("要发的文件是空的，或者超过 20 MB", LOCAL_FILE)
+        if sha256 and hashlib.sha256(data).hexdigest() != sha256:
+            raise RelayError("要发的文件在提议以后被改过：没有发", LOCAL_FILE)
         got = self._json("POST", "/relay/send/uploads?" + urllib.parse.urlencode({"name": path.name}), raw=data,
                          timeout=UPLOAD_TIMEOUT_SEC)
         return str(got.get("upload_id") or "")
@@ -185,11 +190,16 @@ class Relay:
             status, got = "partial", {**got, "sent": int(half.group(1)), "total": int(half.group(2))}
         return {**got, "status": status, "error": error}
 
-    def deliver(self, send_id: str, ref: str, text: Optional[str], files: Sequence[Any], wait_sec: float) -> Tuple[str, str]:
+    def deliver(self, send_id: str, ref: str, text: Optional[str], files: Sequence[Any], wait_sec: float,
+                uploads: Optional[Sequence[str]] = None) -> Tuple[str, str]:
         """One message (with its files) handed over and watched until it is over: ``(status, error)``.  A final status
         (``sent`` … ``indeterminate``), or ``queued`` / ``sending`` when ``wait_sec`` ran out, or ``unknown`` when the bot
-        could not be reached while handing over.  Before anything was handed over a ``RelayError`` is raised: nothing went."""
-        uploads = [self.upload(p) for p in files]
+        could not be reached while handing over.  Before anything was handed over a ``RelayError`` is raised: nothing went.
+        ``files``: paths, or ``(path, sha256)``; ``uploads``: ids of files already handed to the bot (then ``files`` is not
+        looked at: a retry of the same ``send_id`` does not upload again)."""
+        if uploads is None:
+            uploads = [self.upload(*(p if isinstance(p, tuple) else (p,))) for p in files]
+        uploads = list(uploads)
         try:
             self.send(send_id, ref, text, uploads)
         except RelayError as e:
