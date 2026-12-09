@@ -1,0 +1,593 @@
+"""One dossier per creator, kept by the agent itself (``<home>/agent/dossiers.db``, SQLite, mode 0600).
+
+The old system keys everything on one WeChat contact.  Real life is one creator <-> several chats, groups and go-betweens
+(her agency's operator handles three creators), so the dossier is keyed on the CREATOR and every fact says where it was
+said.  The rules below are enforced HERE, in code, whoever writes (a tool, the one-time import, a later operator command):
+
+1. No fact without a ``source`` (where it was said) and a ``who`` (她 / 她那边的人 / 老板 / 我们 / 店主; 旧系统 for the import).
+2. An account (抖音号, UID, 小红书号, 视频号带货 ID, 快手号) that is already on ANOTHER creator is refused, with a sentence naming
+   her and where it came from: never moved, never duplicated.  A ``rejected`` fact is not "on" anyone.
+3. Two different accounts of one kind on one creator are both kept; the read says 「有两个，用之前要问清」 and lists the
+   better one (confirmed > checked > heard) first.
+4. ``rejected`` is sticky: it is left only by a write that is ``confirmed`` with ``who = 店主``.
+5. No mainland mobile number, no 18-digit ID number (the bot's ``pii.py`` patterns, loaded by path), no street address
+   (``retention.scrub`` finds it) in any fact, alias, note or history text.  A 〈手机N〉 placeholder is fine.  Her delivery
+   details are NOT stored: ``receiver_at`` holds province + city and ``source`` / ``said_at`` say which chat and which day;
+   the agent re-reads that chat when it needs the details.
+6. Platform accounts are stored in full (tools need them); every READ shows a UID by its last 4 characters only.
+
+Standard library only, Python 3.9.  Chats are known by ``ref`` and name only, never by wxid.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import types
+import unicodedata
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
+
+from . import settings as agent_settings
+
+ACCOUNTS = ("dy_no", "dy_uid", "xhs_no", "wx_id", "ks_no")
+FREE = ("receiver_at", "promise", "todo", "prefers", "note")
+LABELS = {"dy_no": "抖音号", "dy_uid": "抖音 UID", "xhs_no": "小红书号", "wx_id": "视频号带货 ID", "ks_no": "快手号",
+          "receiver_at": "收货信息在", "promise": "承诺", "todo": "待办", "prefers": "偏好", "note": "备注"}
+STATES = ("heard", "checked", "confirmed", "rejected")
+STATE_WORDS = {"heard": "聊天里说过、还没核", "checked": "查到过", "confirmed": "店主确认过", "rejected": "店主说不是她的"}
+RANK = {"rejected": 0, "heard": 1, "checked": 2, "confirmed": 3}
+WHO = ("她", "她那边的人", "老板", "我们", "店主")
+IMPORT_WHO = "旧系统"                       # only the one-time import writes this (the tools offer the five above)
+WHO_WORDS = {"她": "她说的", "她那边的人": "她那边的人说的", "老板": "老板说的", "我们": "我们记的", "店主": "店主说的", "旧系统": "旧系统记的"}
+HISTORY_KINDS = ("sample_order", "return", "link", "koulin", "commission", "live", "other")
+CHAT_KINDS = {"private": "私聊", "group": "群"}
+DEFAULT_ROLE = {"private": "她本人的私聊", "group": "她的群"}
+OPEN_KINDS = ("promise", "todo")
+READ_LINES = 80
+TWO = "有两个，用之前要问清"
+
+_PRM = "webot_agent_prm"
+_NO = re.compile(r"^[A-Za-z0-9_.\-]{4,40}$")
+_UID = re.compile(r"^[0-9]{6,25}$")
+_WXID = re.compile(r"^wx[0-9a-f]{16}$", re.I)
+_REF = re.compile(r"^[0-9a-f]{8,64}$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_LEAD = re.compile(r"^(抖音|小红书|红书|视频号|快手|微信)[\-_—:：·\s]+")
+_DROP = re.compile(r"[\s_\-—·•・'\"“”‘’()（）【】\[\]<>《》|/\\,，.。:：;；!！?？~～@#*]+")
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS creators (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, nkey TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '', merged_into INTEGER, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS aliases (creator_id INTEGER NOT NULL, alias TEXT NOT NULL, nkey TEXT NOT NULL,
+    PRIMARY KEY (creator_id, nkey));
+CREATE INDEX IF NOT EXISTS aliases_key ON aliases(nkey);
+CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY AUTOINCREMENT, creator_id INTEGER NOT NULL, kind TEXT NOT NULL,
+    value TEXT NOT NULL, vkey TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'heard', source TEXT NOT NULL, who TEXT NOT NULL,
+    said_at REAL NOT NULL, noted_at REAL NOT NULL, done_at REAL, detail TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (creator_id, kind, vkey));
+CREATE INDEX IF NOT EXISTS facts_key ON facts(vkey);
+CREATE TABLE IF NOT EXISTS links (creator_id INTEGER NOT NULL, ref TEXT NOT NULL, name TEXT NOT NULL, nkey TEXT NOT NULL,
+    kind TEXT NOT NULL, role TEXT NOT NULL, since REAL NOT NULL, PRIMARY KEY (creator_id, ref));
+CREATE INDEX IF NOT EXISTS links_ref ON links(ref);
+CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, creator_id INTEGER NOT NULL, at REAL NOT NULL,
+    kind TEXT NOT NULL, text TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', source TEXT NOT NULL,
+    UNIQUE (creator_id, kind, ref, text));
+CREATE TABLE IF NOT EXISTS imported (key TEXT PRIMARY KEY, creator_id INTEGER NOT NULL, at REAL NOT NULL);
+"""
+
+
+class DossierError(Exception):
+    """A write was refused (or a creator not found); ``str()`` is a plain sentence the model and the operator may read."""
+
+
+# ── the bot's patterns, loaded by path (never the bot's ``src.prm`` package) ─────────────────────────────────────────
+
+def prm(name: str):
+    """A module of src/prm by its path, in a package of its own (retention.py imports ``.pii``), as assist.py does."""
+    if _PRM not in sys.modules:
+        package = types.ModuleType(_PRM)
+        package.__path__ = [str(agent_settings.ROOT / "src" / "prm")]
+        sys.modules[_PRM] = package
+    return agent_settings.load_module(f"{_PRM}.{name}", agent_settings.ROOT / "src" / "prm" / f"{name}.py")
+
+
+def has_numbers(text: str) -> bool:
+    """A mainland mobile number or an 18-digit ID number in ``text`` (a 〈手机N〉 placeholder or a masked 138****5678 is none)."""
+    return prm("pii").mask_numbers(text) != str(text)
+
+
+def has_street(text: str) -> bool:
+    """A street address in ``text``: what the bot's own clean-up (``retention.scrub``) would cut."""
+    return prm("retention").scrub(text, []) != str(text)
+
+
+def norm(text: Any) -> str:
+    """A name as compared: case, spaces, full-width and punctuation ignored, a leading 「抖音-」 / 「小红书-」 dropped."""
+    text = _LEAD.sub("", unicodedata.normalize("NFKC", str(text or "")).casefold().strip())
+    return _DROP.sub("", text)
+
+
+def akey(text: Any) -> str:
+    """An account or a free text as compared: full-width and case ignored, spaces collapsed (an account has none)."""
+    return " ".join(unicodedata.normalize("NFKC", str(text or "")).casefold().split())
+
+
+def shown(kind: str, value: str) -> str:
+    """A fact as every read shows it: a UID by its last 4 characters only."""
+    return "…" + value[-4:] if kind == "dy_uid" else value
+
+
+def day(at: Optional[float]) -> str:
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(float(at)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def _line(value: Any, what: str, limit: int) -> str:
+    text = " ".join(_CONTROL.sub(" ", str(value if value is not None else "")).split())
+    if not text:
+        raise DossierError(f"「{what}」不能是空的。")
+    if len(text) > limit:
+        raise DossierError(f"「{what}」太长了（最多 {limit} 个字）。")
+    return text
+
+
+def safe(value: Any, what: str, limit: int, street: bool = False) -> str:
+    """One line of text that may be kept: no phone / ID number (rule 5); with ``street``, no street address either."""
+    text = _line(value, what, limit)
+    if has_numbers(text):
+        raise DossierError(f"「{what}」里有手机号或身份证号，不记。聊天读出来的是〈手机N〉占位符，照写；要真号码回那个聊天里读。")
+    if street and has_street(text):
+        raise DossierError(f"「{what}」里像有详细地址，不记：地址只记到省和市，细节要用的时候回那个聊天里读。")
+    return text
+
+
+class Dossiers:
+    """The store.  Every public write is one transaction; a refusal raises ``DossierError`` and changes nothing."""
+
+    def __init__(self, path, clock=time.time):
+        self.path, self.clock = Path(path), clock
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.path.exists():
+            os.close(os.open(str(self.path), os.O_WRONLY | os.O_CREAT, 0o600))
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
+        self.db = sqlite3.connect(str(self.path), timeout=10, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(_SCHEMA)
+        self.db.commit()
+
+    def close(self) -> None:
+        self.db.close()
+
+    def _all(self, sql: str, *args) -> list:
+        return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+
+    def _one(self, sql: str, *args) -> Optional[dict]:
+        row = self.db.execute(sql, args).fetchone()
+        return dict(row) if row else None
+
+    # ── creators ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+    def count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM creators WHERE merged_into IS NULL").fetchone()[0]
+
+    def get(self, cid) -> dict:
+        """The creator ``cid`` (a merged one: the one it went into); DossierError when there is none."""
+        row = self._one("SELECT * FROM creators WHERE id = ?", cid if isinstance(cid, int) else -1)
+        for _ in range(8):
+            if row is None or row["merged_into"] is None:
+                break
+            row = self._one("SELECT * FROM creators WHERE id = ?", row["merged_into"])
+        if row is None:
+            raise DossierError(f"没有编号 #{cid} 的达人档案。")
+        return row
+
+    def create(self, name: str, aliases: Iterable[str] = (), note: str = "", allow_same_name: bool = False) -> int:
+        name = safe(name, "名字", 40)
+        if not norm(name):
+            raise DossierError("名字里要有字。")
+        if not allow_same_name:
+            same = self.find(name, limit=3)
+            same = [h for h in same if h["score"] >= 70]
+            if same:
+                raise DossierError(f"已经有「{same[0]['name']}」（#{same[0]['id']}）了（{same[0]['why']}）：用她的档案；"
+                                   "真是同名的另一位，先问店主。")
+        note = safe(note, "备注", 600, True) if str(note or "").strip() else ""
+        now = self.clock()
+        with self.db:
+            cid = self.db.execute("INSERT INTO creators (name, nkey, note, created_at, updated_at) VALUES (?,?,?,?,?)",
+                                  (name, norm(name), note, now, now)).lastrowid
+        for alias in aliases:
+            try:
+                self.add_alias(cid, alias)
+            except DossierError:
+                pass
+        return cid
+
+    def imported(self, key: str) -> Optional[int]:
+        row = self._one("SELECT creator_id FROM imported WHERE key = ?", key)
+        return int(row["creator_id"]) if row else None
+
+    def mark_imported(self, key: str, cid: int) -> None:
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO imported (key, creator_id, at) VALUES (?,?,?)", (key, cid, self.clock()))
+
+    # ── finding ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+    def find(self, text: str, limit: int = 8) -> List[dict]:
+        """Creators ``text`` points at, best first: ``[{"id", "name", "score", "why"}]``.  Scores: #编号 100, an account 90,
+        a chat ref 85, her name 80, an alias 70 (these are "she"); a chat's name 50 and names that only contain the text
+        35-40 (these are "maybe": never enough to write to)."""
+        q = " ".join(str(text or "").split())
+        hits: Dict[int, tuple] = {}
+
+        def hit(cid, score, why):
+            if cid not in hits or score > hits[cid][0]:
+                hits[cid] = (score, why)
+
+        live = "JOIN creators c ON c.id = {t}.creator_id AND c.merged_into IS NULL"
+        m = re.fullmatch(r"#(\d{1,9})", q)
+        if m:
+            row = self._one("SELECT id FROM creators WHERE id = ? AND merged_into IS NULL", int(m.group(1)))
+            if row:
+                hit(row["id"], 100, "编号")
+        if q:
+            marks = ",".join("?" * len(ACCOUNTS))
+            for r in self._all(f"SELECT f.creator_id, f.kind FROM facts f {live.format(t='f')} WHERE f.vkey = ? AND "
+                               f"f.kind IN ({marks}) AND f.state != 'rejected'", akey(q), *ACCOUNTS):
+                hit(r["creator_id"], 90, f"{LABELS[r['kind']]}对上了")
+            for r in self._all(f"SELECT l.creator_id, l.name, l.role FROM links l {live.format(t='l')} WHERE l.ref = ?", q.lower()):
+                hit(r["creator_id"], 85, f"这个聊天（{r['name']}）连着她：{r['role']}")
+        nk = norm(q)
+        if nk:
+            like = "(nkey = ? OR (length(?) >= 2 AND instr(nkey, ?) > 0) OR (length(nkey) >= 2 AND instr(?, nkey) > 0))"
+            args = (nk, nk, nk, nk)
+            for r in self._all(f"SELECT id, nkey FROM creators WHERE merged_into IS NULL AND {like}", *args):
+                hit(r["id"], 80 if r["nkey"] == nk else 40, "名字一样" if r["nkey"] == nk else "名字里有这几个字")
+            for r in self._all(f"SELECT a.creator_id, a.alias, a.nkey FROM aliases a {live.format(t='a')} WHERE {like.replace('nkey', 'a.nkey')}", *args):
+                hit(r["creator_id"], 70 if r["nkey"] == nk else 35, f"别名「{r['alias']}」" + ("一样" if r["nkey"] == nk else "里有这几个字"))
+            for r in self._all(f"SELECT l.creator_id, l.name, l.nkey FROM links l {live.format(t='l')} WHERE {like.replace('nkey', 'l.nkey')}", *args):
+                hit(r["creator_id"], 50 if r["nkey"] == nk else 30, f"聊天「{r['name']}」" + ("的名字一样" if r["nkey"] == nk else "的名字里有这几个字"))
+        out = []
+        for cid, (score, why) in sorted(hits.items(), key=lambda kv: (-kv[1][0], kv[0]))[:limit]:
+            out.append({"id": cid, "name": self.get(cid)["name"], "score": score, "why": why})
+        return out
+
+    def resolve(self, text: str, strict: bool = True) -> int:
+        """The one creator ``text`` is.  ``strict`` (what a write needs): only a sure pointer counts (#编号, her account, a
+        chat ref, her name or alias); a name that is merely similar is listed in the refusal, never taken."""
+        hits = self.find(text)
+        sure = [h for h in hits if h["score"] >= (70 if strict else 30)]
+        if not sure:
+            near = "；".join(f"#{h['id']} {h['name']}（{h['why']}）" for h in hits[:4])
+            raise DossierError(f"没有对上「{str(text)[:40]}」的达人档案。" + (f"像的有：{near}。要用的话写 #编号。" if near else "先 dossier_search 找一找，没有再新建。"))
+        top = [h for h in sure if h["score"] == sure[0]["score"]]
+        if len(top) > 1:
+            raise DossierError(f"「{str(text)[:40]}」对得上好几位：" + "；".join(f"#{h['id']} {h['name']}" for h in top[:6])
+                               + "。用 #编号 指定是哪一位（共用一个聊天的，不要凭聊天认人）。")
+        return sure[0]["id"]
+
+    # ── facts ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    def facts(self, cid: int, kinds: Optional[Iterable[str]] = None, live: bool = True) -> List[dict]:
+        """A creator's fact rows (best first); ``live``: no rejected ones.  Full account values: for tools, never for the model."""
+        rows = self._all("SELECT * FROM facts WHERE creator_id = ? ORDER BY id", self.get(cid)["id"])
+        rows = [r for r in rows if (not kinds or r["kind"] in kinds) and (not live or r["state"] != "rejected")]
+        return sorted(rows, key=lambda r: -RANK[r["state"]])
+
+    def accounts(self, cid: int) -> List[dict]:
+        return self.facts(cid, ACCOUNTS)
+
+    def _when(self, at: Any) -> float:
+        try:
+            return self.clock() if at in (None, "") else float(at)
+        except (TypeError, ValueError):
+            raise DossierError("时间要写成日期（2026-12-09）或者秒数。") from None
+
+    def _check_value(self, kind: str, value: str) -> str:
+        if kind in ACCOUNTS:
+            value = _line(value, "号", 60).replace(" ", "")
+            if kind == "dy_uid" and not _UID.match(value):
+                raise DossierError("UID 要写完整（6 到 25 位数字）；末尾带 … 的是读出来显示用的，不是完整的 UID。")
+            if kind == "wx_id" and not _WXID.match(value):
+                raise DossierError("视频号带货 ID 是 wx 加 16 位小写字母数字。")
+            if kind in ("dy_no", "xhs_no", "ks_no"):
+                if not _NO.match(value) or re.match(r"^(YP|\d{16,})", value, re.I):
+                    raise DossierError(f"「{value[:30]}」不像{LABELS[kind]}（4 到 40 个字母数字 _ . -；"
+                                       "16 位以上的纯数字是 UID，YP 开头的是寄样单号）。")
+            if has_numbers(value):
+                raise DossierError("这个号像手机号，不记成平台号。")
+            return value
+        return safe(value, LABELS[kind], 300, True)
+
+    def _holder(self, kind: str, vkey: str, cid: int) -> Optional[dict]:
+        """Another creator whose non-rejected fact this is (rule 2), with the fact."""
+        return self._one("SELECT f.*, c.name AS owner FROM facts f JOIN creators c ON c.id = f.creator_id AND c.merged_into IS NULL "
+                         "WHERE f.kind = ? AND f.vkey = ? AND f.creator_id != ? AND f.state != 'rejected' LIMIT 1", kind, vkey, cid)
+
+    def _refuse_taken(self, kind: str, value: str, mine: dict, other: dict) -> None:
+        raise DossierError(f"{LABELS[kind]} {shown(kind, value)} 已经记在「{other['owner']}」（#{other['creator_id']}）名下了"
+                           f"（{other['source']}，{WHO_WORDS.get(other['who'], other['who'])}，{day(other['said_at'])}），"
+                           f"不能再记到「{mine['name']}」身上。要是她们其实是一个人，请店主说，由店主合并；"
+                           "要是记错了，请店主说「不是她的号」。")
+
+    def add_fact(self, cid, kind: str, value: str, *, source: str, who: str, state: str = "heard",
+                 said_at: Optional[float] = None, detail: Optional[dict] = None) -> str:
+        """Write one fact (rules 1, 2, 4, 5).  The same fact again only ever raises its state; a rejected one is left only by
+        a ``confirmed`` write of 店主."""
+        me = self.get(cid)
+        if kind not in ACCOUNTS + FREE:
+            raise DossierError(f"不认识的种类「{kind}」。能写：{'、'.join(ACCOUNTS + FREE)}")
+        if state not in STATES:
+            raise DossierError(f"状态只能是：{'、'.join(STATES)}")
+        if who not in WHO + (IMPORT_WHO,):
+            raise DossierError(f"没写是谁说的（who）：只能是 {'、'.join(WHO)}。没有来源和说话的人，不记。")
+        source = safe(source, "来源（source）", 80)
+        value = self._check_value(kind, value)
+        key = akey(value)
+        said_at = self._when(said_at)
+        old = self._one("SELECT * FROM facts WHERE creator_id = ? AND kind = ? AND vkey = ?", me["id"], kind, key)
+        if kind in ACCOUNTS and state != "rejected":
+            other = self._holder(kind, key, me["id"])
+            if other:
+                self._refuse_taken(kind, value, me, other)
+        with self.db:
+            if old is None:
+                self.db.execute("INSERT INTO facts (creator_id, kind, value, vkey, state, source, who, said_at, noted_at, detail) "
+                                "VALUES (?,?,?,?,?,?,?,?,?,?)", (me["id"], kind, value, key, state, source, who, said_at, self.clock(),
+                                                                 json.dumps(detail or {}, ensure_ascii=False, sort_keys=True)))
+                return f"记下了：{LABELS[kind]} {shown(kind, value)}（{STATE_WORDS[state]}；{source}；{WHO_WORDS[who]}）。"
+        return self._raise_state(old, state, source=source, who=who, said_at=said_at)
+
+    def _raise_state(self, old: dict, state: str, *, source: str, who: str, said_at: float) -> str:
+        """The same fact written again: kept as it is, or its state raised (a rejected one only by 店主's ``confirmed``)."""
+        kind, here = old["kind"], f"{LABELS[old['kind']]} {shown(old['kind'], old['value'])}"
+        if old["state"] == "rejected" and state != "rejected":
+            if not (state == "confirmed" and who == "店主"):
+                raise DossierError(f"{here} 之前被说成「不是她的」（{old['source']}，{day(old['said_at'])}），不能再记回来。"
+                                   "只有店主亲口确认（state=confirmed，who=店主）才能改。")
+            if kind in ACCOUNTS:
+                other = self._holder(kind, old["vkey"], old["creator_id"])
+                if other:
+                    self._refuse_taken(kind, old["value"], self.get(old["creator_id"]), other)
+        elif RANK[state] <= RANK[old["state"]]:
+            return f"{here} 已经记着了（{STATE_WORDS[old['state']]}），没改。"
+        with self.db:
+            self.db.execute("UPDATE facts SET state = ?, source = ?, who = ?, said_at = ?, noted_at = ? WHERE id = ?",
+                            (state, source, who, said_at, self.clock(), old["id"]))
+        return f"{here} 改成「{STATE_WORDS[state]}」（{source}；{WHO_WORDS[who]}）。"
+
+    def set_state(self, cid, kind: str, value: str, state: str, *, source: str, who: str) -> str:
+        """Raise an account's state, or mark it ``rejected`` (rules 2 and 4 apply).  A UID may be named by its last 4."""
+        me = self.get(cid)
+        if kind not in ACCOUNTS or state not in STATES:
+            raise DossierError(f"set_state 只改平台号的状态（{'、'.join(ACCOUNTS)}），状态是 {'、'.join(STATES)}。")
+        if who not in WHO + (IMPORT_WHO,):
+            raise DossierError(f"没写是谁说的（who）：只能是 {'、'.join(WHO)}。")
+        source = safe(source, "来源（source）", 80)
+        text, key = _line(value, "号", 60).replace(" ", ""), None
+        if kind == "dy_uid" and (text.startswith("…") or len(text) <= 5):
+            found = [r for r in self.facts(me["id"], ("dy_uid",), live=False) if r["value"].endswith(text.lstrip("…"))]
+            key = found[0]["vkey"] if len(found) == 1 else None
+        old = self._one("SELECT * FROM facts WHERE creator_id = ? AND kind = ? AND vkey = ?", me["id"], kind, key or akey(text))
+        if old is None:
+            raise DossierError(f"「{me['name']}」的档案里没有{LABELS[kind]} {shown(kind, text)}。先用 add_fact 记下它。")
+        if state == "rejected" and old["state"] != "rejected":
+            with self.db:
+                self.db.execute("UPDATE facts SET state = 'rejected', source = ?, who = ?, said_at = ?, noted_at = ? WHERE id = ?",
+                                (source, who, self.clock(), self.clock(), old["id"]))
+            return f"{LABELS[kind]} {shown(kind, old['value'])} 记成「不是她的」（{source}；{WHO_WORDS[who]}），以后不会再记回来。"
+        if state != "rejected" and RANK[state] < RANK[old["state"]] and old["state"] != "rejected":
+            raise DossierError("状态只能往上升（没核 → 查到过 → 店主确认），不能往下降；说错了就标成「不是她的」。")
+        return self._raise_state(old, state, source=source, who=who, said_at=self.clock())
+
+    def done_todo(self, cid, ident: Any) -> str:
+        """Mark one open promise / todo done: ``ident`` is its number from the read (#34) or a piece of its text."""
+        me, text = self.get(cid), str(ident).strip().lstrip("#")
+        rows = self._all("SELECT * FROM facts WHERE creator_id = ? AND kind IN ('promise','todo') AND done_at IS NULL", me["id"])
+        found = [r for r in rows if str(r["id"]) == text] or [r for r in rows if text and akey(text) in r["vkey"]]
+        if len(found) != 1:
+            raise DossierError(f"「{text[:30]}」没对上{'好几条' if found else '哪一条'}没办完的承诺或待办。用读档案里的编号（#34）。")
+        with self.db:
+            self.db.execute("UPDATE facts SET done_at = ? WHERE id = ?", (self.clock(), found[0]["id"]))
+        return f"办完了：{LABELS[found[0]['kind']]}「{found[0]['value'][:40]}」。"
+
+    # ── names, chats, history, note ───────────────────────────────────────────────────────────────────────────────
+
+    def add_alias(self, cid, alias: str) -> str:
+        me = self.get(cid)
+        alias = safe(alias, "别名", 40)
+        if not norm(alias) or norm(alias) == me["nkey"]:
+            return f"「{alias}」就是她的名字（或者没有字），没加。"
+        with self.db:
+            new = self.db.execute("INSERT OR IGNORE INTO aliases (creator_id, alias, nkey) VALUES (?,?,?)", (me["id"], alias, norm(alias))).rowcount
+        return f"别名加上了：{alias}。" if new else f"别名「{alias}」已经有了。"
+
+    def link_chat(self, cid, ref: str, name: str, kind: str = "private", role: str = "") -> str:
+        """Tie a chat (its ``ref`` and name from chat_list; never a wxid) to a creator.  One chat may be several creators'."""
+        me, ref = self.get(cid), str(ref or "").strip().lower()
+        if not _REF.match(ref):
+            raise DossierError("聊天要写 chat_list 给的 ref（十几个字符的十六进制），不要写微信号 / 群 ID。")
+        if kind not in CHAT_KINDS:
+            raise DossierError("聊天的 kind 只能是 private（私聊）或 group（群）。")
+        name, role = safe(name, "聊天名字", 60), safe(role or DEFAULT_ROLE[kind], "这个聊天是她的什么", 30)
+        with self.db:
+            self.db.execute("INSERT INTO links (creator_id, ref, name, nkey, kind, role, since) VALUES (?,?,?,?,?,?,?) "
+                            "ON CONFLICT (creator_id, ref) DO UPDATE SET name = excluded.name, nkey = excluded.nkey, "
+                            "kind = excluded.kind, role = excluded.role", (me["id"], ref, name, norm(name), kind, role, self.clock()))
+        others = [r["name"] for r in self._all("SELECT c.name FROM links l JOIN creators c ON c.id = l.creator_id AND c.merged_into IS NULL "
+                                                "WHERE l.ref = ? AND l.creator_id != ?", ref, me["id"])]
+        more = f" 这个聊天也连着：{'、'.join(others)}——几位共用，认人要看每一句话。" if others else ""
+        return f"连上了：{CHAT_KINDS[kind]}「{name}」（{role}）。" + more
+
+    def has_link(self, cid, ref: str) -> bool:
+        return self._one("SELECT 1 AS x FROM links WHERE creator_id = ? AND ref = ?", self.get(cid)["id"], str(ref).lower()) is not None
+
+    def unlink_chat(self, cid, ref: str) -> str:
+        me = self.get(cid)
+        with self.db:
+            n = self.db.execute("DELETE FROM links WHERE creator_id = ? AND ref = ?", (me["id"], str(ref or "").strip().lower())).rowcount
+        if not n:
+            raise DossierError("她的档案里没有连着这个聊天。")
+        return "断开了这个聊天。"
+
+    def add_history(self, cid, kind: str, text: str, *, source: str, ref: str = "", at: Optional[float] = None) -> str:
+        me = self.get(cid)
+        if kind not in HISTORY_KINDS:
+            raise DossierError(f"记录的种类只能是：{'、'.join(HISTORY_KINDS)}")
+        text, source, ref = safe(text, "记录", 200, True), safe(source, "来源（source）", 80), (safe(ref, "编号", 40) if ref else "")
+        with self.db:
+            new = self.db.execute("INSERT OR IGNORE INTO history (creator_id, at, kind, text, ref, source) VALUES (?,?,?,?,?,?)",
+                                  (me["id"], self._when(at), kind, text, ref, source)).rowcount
+        return "记下了。" if new else "这一条已经记过了。"
+
+    def set_note(self, cid, text: str) -> str:
+        me = self.get(cid)
+        text = safe(text, "备注", 600, True) if str(text or "").strip() else ""
+        with self.db:
+            self.db.execute("UPDATE creators SET note = ?, updated_at = ? WHERE id = ?", (text, self.clock(), me["id"]))
+        return "备注改好了。" if text else "备注清空了。"
+
+    def apply(self, cid, ops: List[dict]) -> List[tuple]:
+        """Run small operations in order, each its own transaction: ``[(ok, sentence)]``.  A refused one does not stop the rest."""
+        out = []
+        for op in ops:
+            try:
+                out.append((True, self._run(cid, op if isinstance(op, dict) else {})))
+            except DossierError as e:
+                out.append((False, str(e)))
+        return out
+
+    def _run(self, cid, op: dict) -> str:
+        name, g = op.get("op"), op.get
+        if name == "add_fact":
+            return self.add_fact(cid, g("kind"), g("value"), source=g("source"), who=g("who"), state=g("state") or "heard", said_at=g("said_at"))
+        if name == "set_state":
+            return self.set_state(cid, g("kind"), g("value"), g("state"), source=g("source"), who=g("who"))
+        if name == "add_alias":
+            return self.add_alias(cid, g("alias"))
+        if name == "link_chat":
+            return self.link_chat(cid, g("ref"), g("name"), g("kind") or "private", g("role") or "")
+        if name == "unlink_chat":
+            return self.unlink_chat(cid, g("ref"))
+        if name == "add_history":
+            return self.add_history(cid, g("kind") or "other", g("text"), source=g("source"), ref=g("ref") or "", at=g("at"))
+        if name == "set_note":
+            return self.set_note(cid, g("text"))
+        if name == "done_todo":
+            return self.done_todo(cid, g("id") if g("id") not in (None, "") else g("value"))
+        raise DossierError(f"不认识的操作「{name}」。能用：add_fact、set_state、add_alias、link_chat、unlink_chat、add_history、set_note、done_todo")
+
+    # ── merging (the operator's word only: a function for a later command, never a tool) ────────────────────────────
+
+    def merge(self, keep, drop, *, source: str = "店主说的") -> str:
+        """Fold creator ``drop`` into ``keep`` (they are one person).  Refused when an account is live on one and rejected
+        on the other: a merge may never quietly bring back or bury a number."""
+        a, b = self.get(keep), self.get(drop)
+        if a["id"] == b["id"]:
+            raise DossierError("这是同一份档案，不用合并。")
+        mine = {(r["kind"], r["vkey"]): r for r in self.facts(a["id"], live=False)}
+        for r in self.facts(b["id"], live=False):
+            k = mine.get((r["kind"], r["vkey"]))
+            if k and r["kind"] in ACCOUNTS and (k["state"] == "rejected") != (r["state"] == "rejected"):
+                raise DossierError(f"不能合并：{LABELS[r['kind']]} {shown(r['kind'], r['value'])} 在「{a['name']}」和「{b['name']}」"
+                                   "那边一边认、一边说「不是她的」，先请店主说清是哪个。")
+        with self.db:
+            for r in self.facts(b["id"], live=False):
+                k = mine.get((r["kind"], r["vkey"]))
+                if k is None:
+                    self.db.execute("UPDATE facts SET creator_id = ? WHERE id = ?", (a["id"], r["id"]))
+                    continue
+                if k["state"] != "rejected" and RANK[r["state"]] > RANK[k["state"]]:
+                    self.db.execute("UPDATE facts SET state = ?, source = ?, who = ?, said_at = ? WHERE id = ?",
+                                    (r["state"], r["source"], r["who"], r["said_at"], k["id"]))
+                self.db.execute("DELETE FROM facts WHERE id = ?", (r["id"],))
+            for r in self._all("SELECT * FROM aliases WHERE creator_id = ?", b["id"]):
+                self.db.execute("INSERT OR IGNORE INTO aliases VALUES (?,?,?)", (a["id"], r["alias"], r["nkey"]))
+            if b["nkey"] != a["nkey"]:
+                self.db.execute("INSERT OR IGNORE INTO aliases VALUES (?,?,?)", (a["id"], b["name"], b["nkey"]))
+            self.db.execute("DELETE FROM aliases WHERE creator_id = ?", (b["id"],))
+            for r in self._all("SELECT * FROM links WHERE creator_id = ?", b["id"]):
+                self.db.execute("INSERT OR IGNORE INTO links VALUES (?,?,?,?,?,?,?)", (a["id"], r["ref"], r["name"], r["nkey"], r["kind"], r["role"], r["since"]))
+            self.db.execute("DELETE FROM links WHERE creator_id = ?", (b["id"],))
+            self.db.execute("UPDATE OR IGNORE history SET creator_id = ? WHERE creator_id = ?", (a["id"], b["id"]))
+            self.db.execute("DELETE FROM history WHERE creator_id = ?", (b["id"],))
+            self.db.execute("UPDATE imported SET creator_id = ? WHERE creator_id = ?", (a["id"], b["id"]))
+            note = a["note"] if not b["note"] or b["note"] in a["note"] else (a["note"] + " ／ " + b["note"]).strip(" ／")[:600]
+            self.db.execute("UPDATE creators SET note = ?, updated_at = ? WHERE id = ?", (note, self.clock(), a["id"]))
+            self.db.execute("UPDATE creators SET merged_into = ?, updated_at = ? WHERE id = ?", (a["id"], self.clock(), b["id"]))
+            self.db.execute("INSERT OR IGNORE INTO history (creator_id, at, kind, text, ref, source) VALUES (?,?,?,?,?,?)",
+                            (a["id"], self.clock(), "other", f"合并了档案「{b['name']}」", "", source))
+        return f"合并好了：「{b['name']}」的号、聊天、记录都在「{a['name']}」（#{a['id']}）名下了。"
+
+    def hide(self, text: str) -> str:
+        """``text`` with every UID the dossiers keep shown by its last 4 characters (a UID pasted into a source or a note
+        too): what assist.py's ``hide`` does for the numbers it was told about."""
+        for row in self._all("SELECT DISTINCT value FROM facts WHERE kind = 'dy_uid'"):
+            text = text.replace(row["value"], shown("dy_uid", row["value"]))
+        return text
+
+    # ── reading ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+    def read(self, cid) -> str:
+        """The dossier as compact Markdown (about 80 lines at most): names, accounts (state, source, day), chats and roles, what
+        is still open, the newest ten history lines, the conflicts.  A UID only by its last 4 characters."""
+        me = self.get(cid)
+        facts = self._all("SELECT * FROM facts WHERE creator_id = ? ORDER BY id", me["id"])
+        names = [r["alias"] for r in self._all("SELECT alias FROM aliases WHERE creator_id = ? ORDER BY rowid", me["id"])]
+        lines = [f"# {me['name']}（#{me['id']}）"]
+        if names:
+            lines.append("别名：" + "、".join(names[:8]) + (f"……还有 {len(names) - 8} 个" if len(names) > 8 else ""))
+        if me["note"]:
+            lines.append("备注：" + me["note"])
+        warns = [f"⚠ {f['value']}" for f in facts if f["kind"] == "note" and '"conflict"' in f["detail"]]
+
+        def fact_line(f, extra=""):
+            return (f"- {LABELS[f['kind']]} {shown(f['kind'], f['value'])} · {STATE_WORDS[f['state']]} · {f['source']} · "
+                    f"{WHO_WORDS.get(f['who'], f['who'])} · {day(f['said_at'])}{extra}")
+        lines.append("## 平台号")
+        shownn = 0
+        for kind in ACCOUNTS:
+            rows = sorted([f for f in facts if f["kind"] == kind and f["state"] != "rejected"], key=lambda f: -RANK[f["state"]])
+            for n, f in enumerate(rows):
+                lines.append(fact_line(f, "（现在认这个）" if n == 0 and len(rows) > 1 and RANK[f["state"]] > RANK[rows[1]["state"]] else ""))
+                shownn += 1
+            if len(rows) > 1:
+                warns.append(f"⚠ {LABELS[kind]}{TWO}")
+        lines += [f"- （店主说不是她的）{LABELS[f['kind']]} {shown(f['kind'], f['value'])}" for f in facts if f["kind"] in ACCOUNTS and f["state"] == "rejected"]
+        if not shownn:
+            lines.append("- （还没有记过平台号）")
+        links = self._all("SELECT * FROM links WHERE creator_id = ? ORDER BY since", me["id"])
+        lines.append("## 聊天")
+        for r in links[:8]:
+            others = [x["name"] for x in self._all("SELECT c.name FROM links l JOIN creators c ON c.id = l.creator_id AND c.merged_into IS NULL "
+                                                   "WHERE l.ref = ? AND l.creator_id != ?", r["ref"], me["id"])]
+            lines.append(f"- {CHAT_KINDS[r['kind']]}「{r['name']}」ref {r['ref']} · {r['role']} · 自 {day(r['since'])}"
+                         + (f" · 也连着 {'、'.join(others)}（共用的聊天，认人看每句话）" if others else ""))
+        lines += [f"- ……还有 {len(links) - 8} 个聊天"] if len(links) > 8 else ([] if links else ["- （还没连上聊天）"])
+        open_ = [f for f in facts if f["kind"] in OPEN_KINDS and f["done_at"] is None]
+        if open_:
+            lines.append("## 没办完的承诺和待办")
+            lines += [f"- [#{f['id']} {LABELS[f['kind']]}] {f['value']} · {f['source']} · {WHO_WORDS.get(f['who'], f['who'])} · {day(f['said_at'])}" for f in open_[:12]]
+        other = [f for f in facts if f["kind"] in ("receiver_at", "prefers", "note") and '"conflict"' not in f["detail"]]
+        if other:
+            lines.append("## 其他")
+            lines += [f"- {LABELS[f['kind']]}：{f['value']} · {f['source']} · {day(f['said_at'])}"
+                      + ("（地址不记，要用回那个聊天里读）" if f["kind"] == "receiver_at" else "") for f in other[-10:]]
+        history = self._all("SELECT * FROM history WHERE creator_id = ? ORDER BY at DESC, id DESC LIMIT 10", me["id"])
+        if history:
+            lines.append("## 最近的记录")
+            lines += [f"- {day(h['at'])} {h['text']}" + (f"（{h['ref']}）" if h["ref"] and h["ref"] not in h["text"] else "") for h in history]
+        if warns:
+            lines += ["## 要注意", *warns[:6]]
+        if len(lines) > READ_LINES:
+            lines = lines[:READ_LINES - 1] + [f"……（还有 {len(lines) - READ_LINES + 1} 行没列）"]
+        return self.hide("\n".join(lines))
