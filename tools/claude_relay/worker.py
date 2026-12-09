@@ -645,7 +645,8 @@ PRM_WX_NOTE = (
     "- wx.designated_commission：微信小店专属佣金（优选联盟「指定带货者」的定向计划，长期有效，提交就生效、不用她同意）。"
     "item_id = 微信小店的商品 ID（kb/products.md 里「微信小店」那一节的商品 ID），extra_item_ids = 这一次一起开的其他商品"
     "（最多 4 个，一般不填），creator_platform_id = 她的视频号「带货 ID」，commission_rate = 整数百分比（按 kb/ 的规则）。\n"
-    "- wx.exclusive_price：微信小店专属价（专属营销）。系统照店里的做法设：每个 SKU 现价的 9 折、有效期 180 天，价格不用填。"
+    "- wx.exclusive_price：微信小店专属价（专属营销）。系统按店里的规矩算好每个 SKU 的专属价（她在微信的到手价和抖音的到手价一样，"
+    "大促、满减都算进去了）、有效期 180 天，价格不用填。"
     "item_id、extra_item_ids、creator_platform_id 同上。她要先有这个商品的专属佣金，平台才让设专属价：专属佣金还没开的商品，"
     "这一份先填 wx.designated_commission（一份草稿只能填一个平台动作），开好以后再起草专属价。\n"
     "带货 ID 是 wx 开头、后面 16 位数字和小写字母 a–f 的一串（一共 18 位）；不是视频号 ID（sph 开头的那种），也不是视频号的名字、"
@@ -8014,6 +8015,10 @@ def main(argv: list[str] | None = None) -> int:
                 print("微信小店 actions (wx.designated_commission, wx.exclusive_price): "
                       + ("on (every write checks the shop)" if platforms.wx_offered(cfg) else
                          "off: they need a valid platforms.wx_expect_shop (the shop's AppID)"))
+                # (2026-12-09: the 专属价 matches her 抖音 到手价 through platforms.wx_price's periods)
+                print("  wx 专属价 = 抖音到手价 (platforms.wx_price): " + platforms.wx_layers_line(cfg))
+                for said in (cfg.get("wx_price") or {}).get("problems") or []:
+                    print(f"  WARNING: {said}: no 专属价 is previewed until it is right")
             if cfg.get("reserved") or cfg.get("reserved_problems"):     # (独享款: how many, never an id)
                 print(reserved_check_line(cfg))
                 for said in cfg.get("reserved_problems") or []:

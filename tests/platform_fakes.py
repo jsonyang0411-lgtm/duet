@@ -804,22 +804,25 @@ def wx_plan_add(*rows, execute=False, outcome=None, sent=None, confirm=WX_CONFIR
                      confirm=confirm, identity=identity, extra={"talent": talent or wx_talent()})
 
 
-def wx_sku_row(sku, code, spec, price, ex_fen=None) -> dict:
-    fen = round(price * 100 * 0.9) if ex_fen is None else ex_fen
+def wx_sku_row(sku, code, spec, price, ex_fen) -> dict:
+    """A SKU of an `ex-add` preview: its current ``price`` (元) and the 专属价 asked (``ex_fen``, 分: --sku-price)."""
+    fen = ex_fen
     return {"skuId": sku, "code": code, "spec": spec, "price": price, "assignable": 100, "exPrice": fen / 100,
             "exPriceFen": fen}
 
 
 def wx_ex_row(spu, outcome="PREVIEW", *, appid=WX_CREATOR, skus=None, blocked="", observed=None, detail="",
               begin=WX_BEGIN, talent=None) -> dict:
-    """One row of `wx ex-add` (a product a call): its SKUs at 9 折 (``wx_sku_row``), the window; after the write
-    ``observed`` (her row of the list as the CLI read it back)."""
+    """One row of `wx ex-add` (a product a call): its SKUs (``wx_sku_row``; by default the one SKU of WX_ITEM at 399, its
+    专属价 359: her 抖音 到手价 of a 399 main SKU without 大促 or 满减), the window; after the write ``observed`` (her row of
+    the list as the CLI read it back)."""
     row = {"targetId": f"{spu}:{appid}", "spu": spu, "talent": talent or wx_talent(appid), "productTitle": "示例帽子",
            "exTitle": "（不改标题）", "outcome": outcome}
     if blocked:
         row.update(blocked=blocked, detail=blocked)
     else:
-        row["skus"] = skus if skus is not None else [wx_sku_row("2000000000000001", "A7000000001A-F", "黑色 / 均码", 369)]
+        row["skus"] = skus if skus is not None else [wx_sku_row("2000000000000001", "A7000000001A-F", "黑色 / 均码", 399,
+                                                                35900)]
         row["window"] = {"days": 180, "beginTime": begin, "endTime": begin + 180 * 86400, "begin": "2026-12-09 10:00:00",
                          "end": "2027-06-07 10:00:00"}
     if observed is not None:
@@ -837,15 +840,16 @@ def wx_ex_add(row, *, execute=False, outcome=None, sent=None, confirm=WX_CONFIRM
                      confirm=confirm, identity=identity, extra={})
 
 
-def wx_listed(spu, status, *, appid=WX_CREATOR, begin=WX_BEGIN, fen=None, reason="", promoter="示例带货者") -> dict:
+def wx_listed(spu, status, *, appid=WX_CREATOR, begin=WX_BEGIN, fen=None, reason="", promoter="示例带货者",
+              sku="2000000000000001") -> dict:
     """One row of `wx ex-list` (briefExclusive's shape: status 3 生效中, 11 审核中, 13 审核不通过)."""
     names = {1: "未生效", 2: "已结束", 3: "生效中", 4: "已删除", 11: "审核中", 12: "审核通过", 13: "审核不通过"}
     row = {"spu": spu, "promoterId": appid, "promoter": promoter, "title": "示例帽子", "status": status,
            "statusName": names.get(status, f"未知({status})"), "exTitle": "",
            "window": {"beginTime": begin, "endTime": begin + 180 * 86400, "begin": "2026-12-09 10:00:00",
                       "end": "2027-06-07 10:00:00"},
-           "price": {"min": 332.1, "max": 332.1}, "stock": None, "remainStock": None,
-           "skus": [{"skuId": "2000000000000001", "priceFen": 33210 if fen is None else fen, "stock": None}]}
+           "price": {"min": 359, "max": 359}, "stock": None, "remainStock": None,
+           "skus": [{"skuId": sku, "priceFen": 35900 if fen is None else fen, "stock": None}]}
     if reason:
         row["auditFailReason"] = reason
     return row

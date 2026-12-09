@@ -26,19 +26,35 @@ COMMISSION = {"action": "wx.designated_commission", "item_id": WX_ITEM, "extra_i
               "creator_platform_id": WX_CREATOR, "commission_rate": 25, "note": "kb/合作政策.md：视频号 25%"}
 PRICE = {"action": "wx.exclusive_price", "item_id": WX_ITEM, "creator_platform_id": WX_CREATOR}
 PRICE2 = {**PRICE, "extra_item_ids": [WX_ITEM2]}
-FEN = [{"sku_id": "2000000000000001", "fen": 33210}]
+# 专属价 = her 抖音 到手价 (no 大促, no 满减 configured): 399 → floor(× 0.9) 359; 299 → 269
+FEN = [{"sku_id": "2000000000000001", "fen": 35900}]
+FEN2 = [{"sku_id": WX_SKU2, "fen": 26900}]
 PRICE_RUN = {"steps": ["ex_add"], "items": [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": FEN}]}
 PRICE2_RUN = {"steps": ["ex_add"], "items": [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": FEN},
-                                             {"item_id": WX_ITEM2, "confirm": WX_CONFIRM2, "skus": FEN}]}
+                                             {"item_id": WX_ITEM2, "confirm": WX_CONFIRM2, "skus": FEN2}]}
+# the real case's periods (made-up ends far ahead): 抖音 年终大促 立减 15 %, 微信 跨店满减 200−25 / 480−60 / 1000−120
+WX_PRICE = {"dy_campaign_percent": 15, "dy_campaign_until": "2099-12-31T23:59:59+08:00",
+            "wx_full_reduction": [[200, 25], [480, 60], [1000, 120]], "wx_full_reduction_until": "2099-12-31"}
+
+
+def row2(outcome="PREVIEW", fen=26900, **kw):
+    """WX_ITEM2's `ex-add` row: its one SKU (WX_SKU2, code A7000000002B-F, 299 元)."""
+    return wx_ex_row(WX_ITEM2, outcome, skus=[wx_sku_row(WX_SKU2, "A7000000002B-F", "米白 / 均码", 299, fen)], **kw)
 COMMISSION_RUN = {"steps": ["plan_add"], "confirm": WX_CONFIRM}
 
 
 def wx_catalog() -> dict:
     """The catalogue with 微信小店's products (their SKUs' 商家编码 are 聚水潭's codes)."""
     cat = catalog()
+    # (抖店's main products of the same 聚水潭 SKU codes: the 抖音 price each 专属价 is matched to)
+    cat["platforms"]["dy"]["items"] += [
+        {"id": "3000000000000000201", "title": "示例帽子（抖店）", "price": "399.00",
+         "skus": [{"id": "3100000000000000301", "name": "黑色", "price": "399.00", "code": "A7000000001A-F"}]},
+        {"id": "3000000000000000202", "title": "示例渔夫帽（抖店）", "price": "299.00",
+         "skus": [{"id": "3100000000000000302", "name": "米白", "price": "299.00", "code": "A7000000002B-F"}]}]
     cat["platforms"]["wx"] = {"ok": True, "items": [
-        {"id": WX_ITEM, "title": "示例帽子 黑色款", "price": "369.00",
-         "skus": [{"id": "2000000000000001", "name": "黑色 / 均码", "price": "369.00", "code": "A7000000001A-F"}]},
+        {"id": WX_ITEM, "title": "示例帽子 黑色款", "price": "399.00",
+         "skus": [{"id": "2000000000000001", "name": "黑色 / 均码", "price": "399.00", "code": "A7000000001A-F"}]},
         {"id": WX_ITEM2, "title": "示例渔夫帽", "price": "299.00",
          "skus": [{"id": WX_SKU2, "name": "米白 / 均码", "price": "299.00", "code": "A7000000002B-F"}]},
         {"id": WX_ITEM3, "title": "示例贝雷帽", "price": "199.00", "skus": []}]}
@@ -168,7 +184,7 @@ def test_the_console_says_what_each_does():
     assert said["她的视频号带货 ID"] == WX_CREATOR and said["同时开的其他商品"] == WX_ITEM2
     assert said["佣金率（%）"] == "25%" and said["有效期"] == "长期有效"
     said = {d["label"]: d["value"] for d in platforms.describe(platforms.check_action(PRICE))}
-    assert "9 折" in said["专属价"] and said["有效期"] == "从执行起 180 天"
+    assert "抖音到手价" in said["专属价"] and said["有效期"] == "从执行起 180 天"
 
 
 @pytest.mark.parametrize("plan", [
@@ -184,7 +200,7 @@ def test_an_approval_of_a_commission_carries_its_previews_confirm(plan):
 @pytest.mark.parametrize("items", [
     [], [{"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],                       # another product
     [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": FEN}],                            # one of two
-    [{"item_id": WX_ITEM, "confirm": "", "skus": FEN}, {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],
+    [{"item_id": WX_ITEM, "confirm": "", "skus": FEN}, {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN2}],
     [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": []}, {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],
     [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": [{"sku_id": "x", "fen": 1}]},
      {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],
@@ -219,31 +235,130 @@ def test_the_commission_preview_reads_and_never_executes(node, cfg):
     assert platforms.check_block(json.loads(shown(block)))["run"] == COMMISSION_RUN       # (the bot takes it)
 
 
-def test_a_price_preview_runs_one_ex_add_a_product(node, cfg):
+def test_a_price_preview_asks_each_skus_parity_price(node, cfg):
     node.rules([rule(["ex-add", f"--spu={WX_ITEM}"], wx_ex_add(wx_ex_row(WX_ITEM)), execute=False),
-                rule(["ex-add", f"--spu={WX_ITEM2}"], wx_ex_add(wx_ex_row(WX_ITEM2), confirm=WX_CONFIRM2), execute=False)])
+                rule(["ex-add", f"--spu={WX_ITEM2}"], wx_ex_add(row2(), confirm=WX_CONFIRM2), execute=False)])
     block = preview(cfg, PRICE2)
     assert block["verdict"] == "ready", block
     assert block["run"] == PRICE2_RUN
     assert argvs(node, "ex-add") == [
-        ["bin/wx.mjs", "ex-add", f"--spu={item}", f"--appid={WX_CREATOR}", "--discount=0.9", "--days=180",
-         f"--expect-shop={WX_SHOP}"] for item in (WX_ITEM, WX_ITEM2)]
+        ["bin/wx.mjs", "ex-add", f"--spu={WX_ITEM}", f"--appid={WX_CREATOR}", "--sku-price=2000000000000001=359",
+         "--days=180", f"--expect-shop={WX_SHOP}"],
+        ["bin/wx.mjs", "ex-add", f"--spu={WX_ITEM2}", f"--appid={WX_CREATOR}", f"--sku-price={WX_SKU2}=269",
+         "--days=180", f"--expect-shop={WX_SHOP}"]]
     facts = {f["label"]: f["value"] for f in block["steps"][0]["facts"]}
-    assert facts["SKU A7000000001A-F 黑色 / 均码"] == "现价 369 元 → 专属价 332.1 元（9 折）"
+    assert facts["SKU A7000000001A-F 黑色 / 均码"] == "抖音 399 元 → 抖音到手 359 元 → 微信专属价 359 元 → 微信到手 359 元"
     assert facts["有效期"].startswith("从执行起 180 天")
-    # the second product's SKU code is not the catalogue's of it: said, not blocking
-    second = {f["label"]: f["value"] for f in block["steps"][1]["facts"]}
-    assert "A7000000001A-F" in second["注意（SKU 编码）"]
+    said = {f["label"]: f["value"] for f in block["facts"]}["专属价对齐抖音到手价"]
+    assert said == "抖音没有大促立减（到手价 = 日常价 9 折取整到元）；微信没有跨店满减"
     assert WX_SHOP not in shown(block)
     assert platforms.check_block(json.loads(shown(block)))["run"] == PRICE2_RUN
 
 
-def test_a_price_that_is_not_9_zhe_is_never_approvable(node, cfg):
-    odd = wx_ex_row(WX_ITEM, skus=[wx_sku_row("2000000000000001", "A7000000001A-F", "黑色 / 均码", 369, ex_fen=3321)])
+def test_the_real_case_330_on_wechat_is_305_like_douyin(node, monkeypatch):
+    """药盒帽 (made-up ids): 抖音 399 → 359 → 大促立减 15 %: 305; 微信 330 − 跨店满减 25 = 305.  The other: 299 → 269 →
+    228; 253 − 25 = 228."""
+    cfg = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP, wx_price=WX_PRICE))
+    node.rules([rule(["ex-add", f"--spu={WX_ITEM}", "--sku-price=2000000000000001=330"], wx_ex_add(wx_ex_row(
+                    WX_ITEM, skus=[wx_sku_row("2000000000000001", "A7000000001A-F", "黑色 / 均码", 399, 33000)])),
+                     execute=False),
+                rule(["ex-add", f"--spu={WX_ITEM2}", f"--sku-price={WX_SKU2}=253"], wx_ex_add(row2(fen=25300)),
+                     execute=False)])
+    block = preview(cfg, PRICE2)
+    assert block["verdict"] == "ready", block
+    facts = [f for step in block["steps"] for f in step["facts"]]
+    assert {"label": "SKU A7000000001A-F 黑色 / 均码",
+            "value": "抖音 399 元 → 抖音到手 305 元 → 微信专属价 330 元 → 微信到手 305 元"} in facts
+    assert {"label": "SKU A7000000002B-F 米白 / 均码",
+            "value": "抖音 299 元 → 抖音到手 228 元 → 微信专属价 253 元 → 微信到手 228 元"} in facts
+    said = {f["label"]: f["value"] for f in block["facts"]}["专属价对齐抖音到手价"]
+    assert said == "抖音大促立减 15%（到 12-31 23:59）；微信跨店满减 满 200 减 25、满 480 减 60、满 1000 减 120（到 12-31 23:59）"
+    assert [s["fen"] for item in block["run"]["items"] for s in item["skus"]] == [33000, 25300]
+
+
+@pytest.mark.parametrize("target, price", [(305, 330), (180, 180), (174, 174), (199, 199), (200, 225), (454, 479),
+                                           (455, 515), (479, 539), (480, 540), (939, 999), (940, 1060), (1000, 1120)])
+def test_the_smallest_price_whose_band_gives_the_target(target, price):
+    from decimal import Decimal
+    steps = [(Decimal(200), Decimal(25)), (Decimal(480), Decimal(60)), (Decimal(1000), Decimal(120))]
+    got = platforms.wx_exclusive_for(Decimal(target), steps)
+    assert got == price and got - platforms.wx_step(got, steps) == target
+    assert platforms.wx_exclusive_for(Decimal(target), []) == target          # (no 满减: the target itself)
+
+
+@pytest.mark.parametrize("main, percent, got", [("399.00", 15, 305), ("399", None, 359), ("299", 15, 228),
+                                                ("188", 15, 143), ("100", 15, 76)])
+def test_her_douyin_price_is_9_zhe_floored_then_the_campaign_off_rounded_up(main, percent, got):
+    from decimal import Decimal
+    assert platforms.dy_got(main, Decimal(percent) if percent else None) == got
+
+
+@pytest.mark.parametrize("raw, problem", [
+    ({"dy_campaign_percent": 100}, "dy_campaign_percent"), ({"dy_campaign_percent": "x"}, "dy_campaign_percent"),
+    ({"dy_campaign_until": "明天"}, "dy_campaign_until"), ({"wx_full_reduction_until": 20261231}, "wx_full_reduction_until"),
+    ({"wx_full_reduction": [[480, 60], [200, 25]]}, "wx_full_reduction"), ({"wx_full_reduction": [[200, 250]]}, "wx_full_reduction"),
+    ({"wx_full_reduction": [200, 25]}, "wx_full_reduction"), ({"other": 1}, "不认识"), ([], "对象"),
+])
+def test_a_wrong_wx_price_setting_stops_the_price_never_drops_a_layer(node, raw, problem):
+    cfg = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP, wx_price=raw))
+    assert any(problem in p for p in cfg["wx_price"]["problems"])
+    block = preview(cfg, PRICE)
+    assert block["verdict"] == "unavailable" and "platforms.wx_price" in block["problems"][0] and node.calls() == []
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM), wx_plan_row(WX_ITEM2)), execute=False)])
+    assert preview(cfg, COMMISSION)["verdict"] == "ready"                  # (the 专属佣金 has nothing to do with it)
+
+
+@pytest.mark.parametrize("changes", [{"dy_campaign_until": "2000-01-01"}, {"dy_campaign_until": ""},
+                                     {"wx_full_reduction_until": "2000-01-01T00:00:00Z"}, {"wx_full_reduction_until": None}])
+def test_a_layer_past_its_end_or_without_one_is_off(node, changes):
+    cfg = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP, wx_price={**WX_PRICE, **changes}))
+    assert cfg["wx_price"]["problems"] == []
+    layers = platforms.wx_price_layers(cfg)
+    if "dy_campaign_until" in changes:
+        assert layers["dy_percent"] is None and layers["steps"]
+    else:
+        assert layers["dy_percent"] == 15 and layers["steps"] == []
+    # (both off: the old 9 折 when the two shops' prices are equal)
+    off = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP))
+    assert [r["p"] for r in platforms.wx_parity(WX_ITEM, off, wx_catalog())[0]] == [359]
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda cat: cat["platforms"]["dy"]["items"].pop(-2), "找不到同一个商家编码"),
+    (lambda cat: cat["platforms"]["dy"]["items"].append({"id": "3000000000000000209", "title": "合集", "price": "389.00",
+                                                          "skus": [{"id": "3100000000000000309", "name": "黑",
+                                                                    "price": "389.00", "code": "A7000000001A-F"}]}),
+     "有 2 个价（389、399 元）"),
+    (lambda cat: cat["platforms"]["wx"]["items"][0]["skus"][0].pop("code"), "没有商家编码"),
+    (lambda cat: cat["platforms"]["wx"]["items"][0].update(skus=[]), "没有 SKU"),
+    (lambda cat: cat["platforms"]["wx"]["items"][0]["skus"][0].update(price="339.00"), "微信现价只有 339 元"),
+], ids=["no-douyin-sku", "two-douyin-prices", "no-code", "no-sku", "not-below-its-price"])
+def test_a_sku_that_cannot_be_matched_blocks_the_product_before_any_command(node, cfg, change, said):
+    cat = wx_catalog()
+    change(cat)
+    block = preview(cfg, PRICE, cat=cat)
+    assert block["verdict"] == "blocked" and any(said in p for p in block["problems"]), block["problems"]
+    assert node.calls() == [] and not block["run"].get("items")
+
+
+def test_a_preview_whose_price_is_not_the_one_asked_is_never_approvable(node, cfg):
+    odd = wx_ex_row(WX_ITEM, skus=[wx_sku_row("2000000000000001", "A7000000001A-F", "黑色 / 均码", 399, 35910)])
     node.rules([rule(["ex-add"], wx_ex_add(odd), execute=False)])
     block = preview(cfg, PRICE)
     assert block["verdict"] == "error" and not block["run"]
-    assert any("不是现价的 9 折" in p for p in block["problems"])
+    assert any("不是要设的 359 元" in p for p in block["problems"])
+    # another code on that SKU ID than the catalogue's (its 抖音 price was taken by the catalogue's code)
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, skus=[wx_sku_row("2000000000000001", "A7000000009Z-F",
+                                                                               "黑色 / 均码", 399, 35900)])),
+                     execute=False)])
+    block = preview(cfg, PRICE)
+    assert block["verdict"] == "error" and any("商家编码和商品目录里的" in p for p in block["problems"])
+    # the platform says the price is not below the current one (the catalogue was old): blocked with its words
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "STATE_CONFLICT", blocked="SKU A7000000001A-F（黑色 / 均码）"
+                                                     "专属价给的是 359 元：专属价必须大于 0 且低于现价 349 元"),
+                                           outcome="STATE_CONFLICT", sent=False), execute=False, exit=2)])
+    block = preview(cfg, PRICE)
+    assert block["verdict"] == "blocked" and "低于现价 349 元" in block["problems"][0]
 
 
 @pytest.mark.parametrize("settings, why", [
@@ -308,6 +423,7 @@ def test_what_stops_a_commission_preview_is_its_verdict(node, cfg, answer, verdi
 def test_a_price_preview_stops_at_a_live_one_or_without_her_plan(node, cfg):
     blocked = wx_ex_row(WX_ITEM, "STATE_CONFLICT", blocked="这款对这个带货者还不能做专属营销：没有推广计划（先用 plan-add 给他开定向计划）")
     node.rules([rule(["ex-add"], wx_ex_add(blocked, outcome="STATE_CONFLICT", sent=False), execute=False, exit=2)])
+    # (both products read, nothing approvable)
     block = preview(cfg, PRICE2)
     assert block["verdict"] == "blocked" and "先用 plan-add" in block["problems"][0]
     assert len(argvs(node, "ex-add")) == 2 and not block["run"].get("items")    # (both read; nothing approvable)
@@ -412,7 +528,8 @@ def test_a_price_under_review_is_read_until_it_is_live(node, cfg, tmp_path, wait
     out = execute(cfg, PRICE, PRICE_RUN, tmp_path, beats=beats)
     assert out["outcome"] == "VERIFIED_SUCCESS", out
     (argv,) = argvs(node, "ex-add", "--execute")
-    assert argv == ["bin/wx.mjs", "ex-add", f"--spu={WX_ITEM}", f"--appid={WX_CREATOR}", "--discount=0.9", "--days=180",
+    assert argv == ["bin/wx.mjs", "ex-add", f"--spu={WX_ITEM}", f"--appid={WX_CREATOR}", "--sku-price=2000000000000001=359",
+                    "--days=180",
                     f"--expect-shop={WX_SHOP}", "--execute", f"--confirm={WX_CONFIRM}"]
     assert len(argvs(node, "ex-list")) == 2 and all("--execute" not in a for a in argvs(node, "ex-list"))
     # the first read at 60 s, the second at 120 s after the write; the job told it is alive every 20 s meanwhile
@@ -452,7 +569,7 @@ def test_a_row_of_another_window_or_price_is_not_hers(node, cfg, tmp_path, waits
 def test_a_price_write_killed_is_looked_for_by_its_prices(node, cfg, tmp_path, waits):
     cfg = {**cfg, "execute_timeout_sec": 1.0}
     node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM), execute=True), execute=True, sleep=30),
-                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 2, fen=33210, begin=WX_BEGIN - 9 * 86400),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 2, begin=WX_BEGIN - 9 * 86400),
                                              wx_listed(WX_ITEM, 3, begin=WX_BEGIN + 5)))])
     out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
     assert out["outcome"] == "VERIFIED_SUCCESS" and len(argvs(node, "ex-add")) == 1, out
@@ -471,14 +588,32 @@ def test_after_a_price_that_did_not_go_the_rest_are_not_sent(node, cfg, tmp_path
 def test_two_prices_both_reviewed_then_live(node, cfg, tmp_path, waits):
     node.rules([rule(["ex-add", f"--spu={WX_ITEM}"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True),
                      execute=True, exit=1),
-                rule(["ex-add", f"--spu={WX_ITEM2}"], wx_ex_add(wx_ex_row(WX_ITEM2, "ACCEPTED_UNVERIFIED", begin=WX_BEGIN + 9),
+                rule(["ex-add", f"--spu={WX_ITEM2}"], wx_ex_add(row2("ACCEPTED_UNVERIFIED", begin=WX_BEGIN + 9),
                                                                 execute=True, confirm=WX_CONFIRM2), execute=True, exit=1),
-                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3), wx_listed(WX_ITEM2, 3, begin=WX_BEGIN + 9)))])
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3), wx_listed(WX_ITEM2, 3, begin=WX_BEGIN + 9, sku=WX_SKU2,
+                                                                              fen=26900)))])
     out = execute(cfg, PRICE2, PRICE2_RUN, tmp_path)
     assert out["outcome"] == "VERIFIED_SUCCESS", out
+    assert [a[4] for a in argvs(node, "ex-add")] == ["--sku-price=2000000000000001=359", f"--sku-price={WX_SKU2}=269"]
     assert out["created"]["wx_links"] == f"weixinstore/{WX_ITEM}\nweixinstore/{WX_ITEM2}"
     assert [a[-1] for a in argvs(node, "ex-add")] == [f"--confirm={WX_CONFIRM}", f"--confirm={WX_CONFIRM2}"]
     assert len(argvs(node, "ex-list")) == 1
+
+
+def test_a_price_that_moved_since_the_preview_writes_nothing(node, cfg, tmp_path, monkeypatch):
+    """The 大促 ended between the preview and the 执行 (or the catalogue was synced again): the approved 专属价 is no longer
+    her 抖音 到手价: nothing is run, she is to be previewed again."""
+    priced = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP, wx_price=WX_PRICE))
+    run = {"steps": ["ex_add"], "items": [{"item_id": WX_ITEM, "confirm": WX_CONFIRM,
+                                           "skus": [{"sku_id": "2000000000000001", "fen": 33000}]}]}
+    monkeypatch.setattr(platforms, "_wx_clock", lambda: 4102444800.0 + 86400)       # (2100-01-02: both periods over)
+    out = execute(priced, PRICE, run, tmp_path)
+    assert out["outcome"] == "NOT_RUN" and node.calls() == []
+    assert "重新预览" in out["problems"][0] and WX_ITEM in out["problems"][0]
+    cat = wx_catalog()
+    cat["platforms"]["dy"]["items"][-2]["skus"][0]["price"] = "389.00"            # (re-synced: 389 → 350, not 359)
+    out = platforms.execute(PRICE, cfg, plan=PRICE_RUN, key="c" * 32, ledger=tmp_path / "ledger", catalog=cat)
+    assert out["outcome"] == "NOT_RUN" and node.calls() == []
 
 
 def test_a_wx_expect_shop_taken_away_after_the_preview_runs_nothing(node, tmp_path):
@@ -508,18 +643,24 @@ def test_the_wx_actions_run_on_the_macs_system_python(node, tmp_path):
         pytest.skip("no system python3")
     node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM)), execute=False)])
     script = tmp_path / "smoke.py"
+    # (``!a``: the long lines as ASCII escapes; the Mac's Python 3.9 reads a 1500-byte UTF-8 line as "Non-UTF-8 code")
     script.write_text(
         "import importlib.util, json, sys\n"
-        f"spec = importlib.util.spec_from_file_location('p', {str(ROOT / 'src/prm/platforms.py')!r})\n"
+        f"spec = importlib.util.spec_from_file_location('p', {str(ROOT / 'src/prm/platforms.py')!a})\n"
         "p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)\n"
-        f"settings = json.loads({shown(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP))!r})\n"
+        f"settings = json.loads({shown(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP))!a})\n"
         "cfg = p.config(settings)\n"
-        f"raw = json.loads({shown({**COMMISSION, 'extra_item_ids': []})!r})\n"
-        f"block = p.preview(raw, cfg, catalog=json.loads({shown(wx_catalog())!r}))\n"
+        f"raw = json.loads({shown({**COMMISSION, 'extra_item_ids': []})!a})\n"
+        f"block = p.preview(raw, cfg, catalog=json.loads({shown(wx_catalog())!a}))\n"
         "assert block['verdict'] == 'ready', block\n"
         f"assert {WX_SHOP!r} not in json.dumps(block, ensure_ascii=False)\n"
         "p.check_block(json.loads(json.dumps(block)))\n"
-        f"p.check_plan(p.check_action(json.loads({shown(PRICE)!r})), json.loads({shown(PRICE_RUN)!r}))\n"
+        f"p.check_plan(p.check_action(json.loads({shown(PRICE)!a})), json.loads({shown(PRICE_RUN)!a}))\n"
+        # (专属价 = 抖音到手价: the periods' dates as written in config.json, the bands tried one by one)
+        f"priced = p.config(json.loads({shown(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP, wx_price=WX_PRICE))!a}))\n"
+        f"rows, problems = p.wx_parity({WX_ITEM!a}, priced, json.loads({shown(wx_catalog())!a}))\n"
+        "assert not problems and [str(r['p']) for r in rows] == ['330'] and str(rows[0]['wx_got']) == '305', rows\n"
+        "assert p.wx_price_of({'dy_campaign_until': '2026-12-31T23:59:59Z'})['dy_until'] == 1798761599.0\n"
         "print(block['run']['confirm'], sys.version_info[:2])\n", encoding="utf-8")
     run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path,
                          env={**os.environ})

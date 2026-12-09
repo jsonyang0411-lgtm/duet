@@ -157,3 +157,14 @@ def test_check_says_whether_the_wx_actions_are_on(worker, bot, node, tmp_path, c
     knows = [line for line in lines if line.startswith("bot knows the 微信小店 actions")]
     assert knows == ([f"bot knows the 微信小店 actions ({platforms.WX_FEATURE}): yes"] if "on (" in said else [])
     assert WX_SHOP not in "\n".join(lines)
+    # (2026-12-09: what the 专属价 is matched through; none configured here)
+    assert "  wx 专属价 = 抖音到手价 (platforms.wx_price): 抖音没有大促立减（到手价 = 日常价 9 折取整到元）；微信没有跨店满减" in lines
+
+
+def test_check_warns_of_a_wrong_wx_price_setting(worker, bot, node, tmp_path, capsys, monkeypatch):  # noqa: F811
+    from test_prm_handcards_worker import checked
+    lines = checked(worker, bot, tmp_path, capsys, monkeypatch, **node.settings(
+        wx=str(node.wx), wx_expect_shop=WX_SHOP, wx_price={"dy_campaign_percent": 15, "dy_campaign_until": "明天"}))
+    assert [line for line in lines if line.startswith("  WARNING: platforms.wx_price")] == [
+        "  WARNING: platforms.wx_price.dy_campaign_until 不是日期（写成 2026-12-31T23:59:59+08:00 或 2026-12-31）: "
+        "no 专属价 is previewed until it is right"]

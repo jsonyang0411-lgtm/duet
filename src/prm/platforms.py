@@ -43,7 +43,7 @@ import threading
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -256,9 +256,9 @@ ACTIONS = {
         "platform": "wx", "label": "微信小店 · 专属价（专属营销）",
         "required": ("item_id", "creator_platform_id"), "optional": ("extra_item_ids",),
         "link": False,
-        "effect": "照店里的做法给这位带货者的每个商品建一条专属营销：每个 SKU 现价的 9 折（按执行那一刻的现价算）、"
-                  "有效期从执行起 180 天，不改标题、不设专属库存；平台先审核（一两分钟），执行后系统隔一分钟读一次列表，"
-                  "读到「生效中」才算核验成功",
+        "effect": "给这位带货者的每个商品建一条专属营销：每个 SKU 的专属价让她在微信的到手价和抖音的到手价一样（抖音同一编码的"
+                  "日常价 9 折取整，大促时再减；微信减掉跨店满减以后等于它），有效期从执行起 180 天，不改标题、不设专属库存；"
+                  "平台先审核（一两分钟），执行后系统隔一分钟读一次列表，读到「生效中」才算核验成功",
         "caveat": "她要先有这个商品的专属佣金（定向计划），平台才让建；三次读回都还在审核中的，结果是「平台接受了，但读回没证实」，"
                   "回复不会自动发：到微信小店「专属营销」看它生效了没有，不要再建一条",
     },
@@ -475,7 +475,12 @@ WX_FEATURE = "wx.actions:1"
 WX_OP = "wx_actions"
 WX_MAX_ITEMS = 5                        # products of one action (the CLI's plan-add takes 5 a run, MAX_SPUS_PER_REQUEST)
 WX_RATE_MAX = 90                        # the platform's range of a 指定带货者 plan (the company's cap is lower: COMMISSION_CAP)
-WX_DISCOUNT = "0.9"                     # 专属价: 9 折 of each SKU's price at execution (the shop's live price, kb §6)
+# 专属价 (the user's rule, 2026-12-07 / 12-09): her 微信 到手价 is her 抖音 到手价, SKU by SKU (``wx_parity``).  抖音: the
+# main SKU of the same 聚水潭 SKU code in the dy catalogue, its 直播价 floor(× 0.9) (``live_price``), minus the 年终大促's
+# 立减 while it runs (ceil(× percent) to the yuan: 359 − 54 = 305).  微信: the 跨店满减 the platform takes off the 专属价 while
+# its activity runs (single item: ≥ 200 −25, ≥ 480 −60, ≥ 1000 −120).  The 专属价 is the smallest P with P − step(P) = T,
+# found by trying each band (``wx_exclusive_for``).  Both periods are config (``platforms.wx_price``, ``wx_price_of``): a
+# layer without its end, or past it, is off.
 WX_DAYS = 180                           # its window from the execution (the page's longest: half a year)
 WX_RECHECK_SEC = (60, 120, 180)         # after the last ex-add, `wx ex-list` read at these seconds while one is 审核中
 WX_PLAN_GAP_SEC = 5.0                   # before an unconfirmed plan-add is read back (`wx plan-list`)
@@ -800,6 +805,204 @@ _WX_LINK_LINE = re.compile(r"^weixinstore/[1-9]\d{3,31}$")
 def wx_links(items) -> str:
     """{带货链接}'s text of these products: 「weixinstore/<商品ID>」 a line (a product id that is not one: left out)."""
     return "\n".join(WX_LINK_PREFIX + str(i) for i in items or () if _DIGITS.match(str(i)))
+
+
+WX_PRICE_KEYS = ("dy_campaign_percent", "dy_campaign_until", "wx_full_reduction", "wx_full_reduction_until")
+WX_PRICE_STEPS_MAX = 10
+
+
+def _wx_until(value) -> tuple:
+    """``(epoch or None, problem)`` of a period's end: an ISO date-time (no zone: Beijing; 「Z」 too), or a day
+    「YYYY-MM-DD」 (through its 23:59:59, Beijing).  None / "": no end (the layer is off)."""
+    if value in (None, ""):
+        return None, ""
+    if not isinstance(value, str):
+        return None, "不是日期"
+    text = value.strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            day = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone(timedelta(hours=8)))
+            return (day + timedelta(days=1)).timestamp() - 1, ""
+        at = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None, "不是日期"
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone(timedelta(hours=8)))
+    return at.timestamp(), ""
+
+
+def _wx_money(value) -> Optional[Decimal]:
+    """A positive amount of at most 2 decimals (a number or its text), or None."""
+    number = _amount(value)
+    return number if number is not None and number == number.quantize(Decimal("0.01")) else None
+
+
+def wx_price_of(raw) -> dict:
+    """config.json's ``platforms.wx_price``, checked: ``{"dy_percent": "15" | "", "dy_until": epoch | None, "steps":
+    [["200", "25"], …] (thresholds rising), "steps_until": epoch | None, "problems": ["…"]}``.  Missing or ``{}``: every
+    layer off, no problem.  A value that is not one (a percent outside 0–100, a date that is none, a step that is no
+    [threshold, minus] with 0 < minus < threshold, thresholds not rising) is a problem: the 专属价 is then not previewed
+    (never a price matched through a layer quietly dropped)."""
+    out = {"dy_percent": "", "dy_until": None, "steps": [], "steps_until": None, "problems": []}
+    if raw is None or raw == {}:
+        return out
+    if not isinstance(raw, dict):
+        out["problems"].append("platforms.wx_price 要是一个对象（{\"dy_campaign_percent\": …}）")
+        return out
+    extra = sorted(str(k) for k in raw if k not in WX_PRICE_KEYS)
+    if extra:
+        out["problems"].append(f"platforms.wx_price 不认识这些键：{'、'.join(extra)}")
+    pct = raw.get("dy_campaign_percent")
+    if pct not in (None, ""):
+        number = _wx_money(pct) if not isinstance(pct, bool) else None
+        if number is None or not number < 100:
+            out["problems"].append("platforms.wx_price.dy_campaign_percent 要是 0 到 100 之间的数（最多两位小数），比如 15")
+        else:
+            out["dy_percent"] = _plain(number)
+    for key, field in (("dy_campaign_until", "dy_until"), ("wx_full_reduction_until", "steps_until")):
+        at, why = _wx_until(raw.get(key))
+        if why:
+            out["problems"].append(f"platforms.wx_price.{key} {why}（写成 2026-12-31T23:59:59+08:00 或 2026-12-31）")
+        out[field] = at
+    steps = raw.get("wx_full_reduction")
+    if steps not in (None, "", []):
+        clean = []
+        ok = isinstance(steps, list) and len(steps) <= WX_PRICE_STEPS_MAX
+        for pair in steps if ok else []:
+            if not (isinstance(pair, list) and len(pair) == 2 and not any(isinstance(x, bool) for x in pair)):
+                ok = False
+                break
+            thr, minus = _wx_money(pair[0]), _wx_money(pair[1])
+            if thr is None or minus is None or not minus < thr:
+                ok = False
+                break
+            clean.append((thr, minus))
+        if ok and any(b[0] <= a[0] for a, b in zip(clean, clean[1:])):
+            ok = False
+        if not ok:
+            out["problems"].append("platforms.wx_price.wx_full_reduction 要写成 [[满多少, 减多少], …]（门槛从小到大，"
+                                   f"减的比门槛小，最多 {WX_PRICE_STEPS_MAX} 档），比如 [[200, 25], [480, 60], [1000, 120]]")
+        else:
+            out["steps"] = [[_plain(t), _plain(m)] for t, m in clean]
+    return out
+
+
+_wx_clock = time.time                   # (the 专属价's periods are judged by it; a test puts its own here)
+
+
+def wx_price_layers(cfg: dict, now: Optional[float] = None) -> dict:
+    """The layers on now (``platforms.wx_price``): ``{"dy_percent": Decimal | None, "dy_until": epoch | None, "steps":
+    [(threshold, minus)], "steps_until": epoch | None}``; a layer without its end, or past it, is off (None / [])."""
+    p = cfg.get("wx_price") if isinstance(cfg.get("wx_price"), dict) else {}
+    now = _wx_clock() if now is None else float(now)
+    dy_on = bool(p.get("dy_percent")) and p.get("dy_until") is not None and now <= float(p["dy_until"])
+    steps_on = bool(p.get("steps")) and p.get("steps_until") is not None and now <= float(p["steps_until"])
+    return {"dy_percent": Decimal(p["dy_percent"]) if dy_on else None, "dy_until": p.get("dy_until") if dy_on else None,
+            "steps": [(Decimal(t), Decimal(m)) for t, m in p["steps"]] if steps_on else [],
+            "steps_until": p.get("steps_until") if steps_on else None}
+
+
+def wx_step(price: Decimal, steps) -> Decimal:
+    """What the 跨店满减 takes off one item at ``price``: the band's minus of the highest threshold it reaches, else 0."""
+    off = Decimal(0)
+    for threshold, minus in steps or ():
+        if price >= threshold:
+            off = minus
+    return off
+
+
+def dy_got(main, percent: Optional[Decimal]) -> Optional[Decimal]:
+    """Her 抖音 到手价 of a main SKU price: its 直播价 (``live_price``: floor(× 0.9)), minus ceil(× ``percent`` / 100) to
+    the yuan while the 年终大促 runs (359 → 359 − 54 = 305); None without a price."""
+    live = live_price(main)
+    if live is None:
+        return None
+    if not percent:
+        return live
+    return live - (live * percent / 100).to_integral_value(rounding=ROUND_CEILING)
+
+
+def wx_exclusive_for(target: Decimal, steps) -> Optional[Decimal]:
+    """The smallest 专属价 P with P − step(P) = ``target``, found by trying each band: P = target (under the lowest
+    threshold), target + its minus for each band (it must land in that band: 455 + 25 = 480 is the next band's, so 455's
+    is 515).  None when no band gives it."""
+    fits = [c for c in [target, *(target + minus for _, minus in steps or ())]
+            if c > 0 and c - wx_step(c, steps) == target]
+    return min(fits) if fits else None
+
+
+def _wx_yuan(value: Decimal) -> str:
+    return _plain(value) if value == value.to_integral_value() else format(value.quantize(Decimal("0.01")), "f")
+
+
+def wx_parity(item_id: str, cfg: dict, catalog, now: Optional[float] = None) -> tuple:
+    """``(skus, problems)`` of one product's 专属价 (the user's rule: 微信 到手价 = 抖音 到手价): each SKU of the wx catalogue's
+    product ``{"sku_id", "code", "spec", "wx_price", "dy_price", "dy_got", "p", "wx_got"}`` (Decimals of yuan); a problem
+    line for a SKU without a 商家编码, without exactly one 抖音 price of that code in the dy catalogue (none, or two
+    different ones: never a guess), whose 专属价 would not be below its 微信 price (the platform refuses that), or when
+    the product has no SKU in the catalogue."""
+    layers = wx_price_layers(cfg, now)
+    wx_item = catalog_item(catalog, "wx", item_id) or {}
+    skus = [s for s in wx_item.get("skus") or [] if isinstance(s, dict) and _DIGITS.match(str(s.get("id") or ""))]
+    if not skus:
+        return [], [f"商品目录里微信小店的商品 {item_id} 没有 SKU：先同步商品目录（--sync-products --platforms wx,dy）"]
+    dy_prices: dict = {}
+    for item in ((catalog or {}).get("platforms") or {}).get("dy", {}).get("items") or []:
+        for sku in (item.get("skus") or []) if isinstance(item, dict) else []:
+            code = str((sku or {}).get("code") or "").strip().upper() if isinstance(sku, dict) else ""
+            price = _amount(sku.get("price")) if code else None
+            if price is not None:
+                dy_prices.setdefault(code, set()).add(price)
+    out, problems = [], []
+    for sku in skus:
+        code = str(sku.get("code") or "").strip()
+        spec = _clip(sku.get("name") or "", 20)
+        what = f"SKU {code or sku['id']}" + (f"（{spec}）" if spec else "")
+        wx_price = _amount(sku.get("price"))
+        found = sorted(dy_prices.get(code.upper(), ())) if code else []
+        if not code:
+            problems.append(f"{what} 在微信小店的商品目录里没有商家编码：找不到抖音的同一款，对不齐抖音到手价（不猜）")
+            continue
+        if not found:
+            problems.append(f"{what} 在抖音的商品目录里找不到同一个商家编码：对不齐抖音到手价（不猜），先同步抖音的商品目录")
+            continue
+        if len(found) > 1:
+            problems.append(f"{what} 在抖音的商品目录里有 {len(found)} 个价（{'、'.join(_wx_yuan(f) for f in found)} 元）："
+                            "不知道按哪个算抖音到手价（不猜）")
+            continue
+        got = dy_got(found[0], layers["dy_percent"])
+        target = wx_exclusive_for(got, layers["steps"]) if got is not None else None
+        if got is None or target is None or wx_price is None:
+            problems.append(f"{what} 算不出专属价（抖音价 {_wx_yuan(found[0])} 元、微信价 {_clip(sku.get('price'), 12)} 元）")
+            continue
+        row = {"sku_id": str(sku["id"]), "code": code, "spec": spec, "wx_price": wx_price, "dy_price": found[0],
+               "dy_got": got, "p": target, "wx_got": target - wx_step(target, layers["steps"])}
+        if not target < wx_price:
+            problems.append(f"{what}：要和抖音到手价 {_wx_yuan(got)} 元一样，微信专属价得是 {_wx_yuan(target)} 元，可微信现价只有 "
+                            f"{_wx_yuan(wx_price)} 元（专属价必须低于现价，平台也会拒绝）：这一款对不齐")
+            continue
+        out.append(row)
+    return out, problems
+
+
+def wx_parity_line(row: dict) -> str:
+    """One SKU's prices as the preview shows them: 抖音价 → 抖音到手 → 微信专属价 → 微信到手."""
+    return (f"抖音 {_wx_yuan(row['dy_price'])} 元 → 抖音到手 {_wx_yuan(row['dy_got'])} 元 → 微信专属价 {_wx_yuan(row['p'])} 元 "
+            f"→ 微信到手 {_wx_yuan(row['wx_got'])} 元")
+
+
+def wx_layers_line(cfg: dict, now: Optional[float] = None) -> str:
+    """What the 专属价 is matched through now (the preview's fact, --check): the 大促 and the 满减, each with its end, or
+    that it is off."""
+    layers = wx_price_layers(cfg, now)
+
+    def end(at) -> str:
+        return datetime.fromtimestamp(float(at), timezone(timedelta(hours=8))).strftime("%m-%d %H:%M")
+    dy = (f"抖音大促立减 {_plain(layers['dy_percent'])}%（到 {end(layers['dy_until'])}）" if layers["dy_percent"]
+          else "抖音没有大促立减（到手价 = 日常价 9 折取整到元）")
+    wx = ("微信跨店满减 " + "、".join(f"满 {_wx_yuan(t)} 减 {_wx_yuan(m)}" for t, m in layers["steps"])
+          + f"（到 {end(layers['steps_until'])}）" if layers["steps"] else "微信没有跨店满减")
+    return f"{dy}；{wx}"
 
 
 def wx_items(action) -> list:
@@ -1451,7 +1654,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
     if action.get("action") == RETURN_ACTION and "comments" not in action:
         out.append({"label": PARAM_LABELS["comments"], "value": "（没有）"})
     if action.get("action") == WX_PRICE:                  # what the shop's way fills in (the preview has each SKU's)
-        out.append({"label": "专属价", "value": "每个 SKU 现价的 9 折（按执行那一刻的现价算，每个 SKU 的数在预览里）"})
+        out.append({"label": "专属价", "value": "每个 SKU 对齐她的抖音到手价（抖音价 → 抖音到手 → 微信专属价 → 微信到手，"
+                                                 "每个 SKU 的数在预览里）"})
         out.append({"label": "有效期", "value": f"从执行起 {WX_DAYS} 天"})
     elif action.get("action") == WX_COMMISSION:
         out.append({"label": "有效期", "value": "长期有效"})
@@ -1554,7 +1758,7 @@ def config(settings: dict) -> dict:
 
         {"node": "/…/node" | None, "dirs": {"xhs": Path, …}, "missing": {"dy": "why"},
          "limits": {…}, "env": {…}, "dy_expect_shop_id": "…", "dy_invite_phone": "…", "dy_invite_wechat": "…",
-         "tb_shop": "…", "wx_expect_shop": "wx…", "wx_expect_shop_invalid": False,
+         "tb_shop": "…", "wx_expect_shop": "wx…", "wx_expect_shop_invalid": False, "wx_price": {…},
          "jst_expect_uid": "…", "jst_shops": {"dy": "…", "xhs": "…"}, "jst_logistics": ["SF", …],
          "xhs_plan_coupons": False, "reserved": [{…}], "reserved_problems": ["…"],
          "preview_timeout_sec": 300, "execute_timeout_sec": 900}
@@ -1575,7 +1779,8 @@ def config(settings: dict) -> dict:
     微信小店 (wx, 2026-12-07: the catalogue, ``_sync_wx``; 2026-12-09: the writes of WX_ACTIONS): ``wx_expect_shop`` the
     shop's AppID (``_WX_APPID``) the CLI must be logged in as (else exit 79, nothing read or written); set but not an
     AppID: ``wx_expect_shop_invalid`` and the catalogue refuses to read (never quietly unchecked).  A write runs only with a
-    valid one (``wx_ready``: missing is refused too; the catalogue still reads unchecked then, as before).
+    valid one (``wx_ready``: missing is refused too; the catalogue still reads unchecked then, as before).  ``wx_price``
+    (``wx_price_of``): the 抖音 年终大促's 立减 and the 微信 跨店满减 a 专属价 is matched through, each with its end.
 
     A platform is usable when its folder holds its CLI (``bin/xhs.mjs`` …) and node is
     found; ``enabled`` says whether any is.
@@ -1616,6 +1821,8 @@ def config(settings: dict) -> dict:
         out["wx_expect_shop"] = wx_shop
     elif wx_shop:
         out["wx_expect_shop_invalid"] = True           # (dropped, the check would be off: _sync_wx refuses instead)
+    # (2026-12-09: the 专属价 matches her 抖音 到手价: the two periods of the price, ``wx_price_of``)
+    out["wx_price"] = wx_price_of(raw.get("wx_price"))
     uid = str(raw.get("jst_expect_uid") or "").strip()
     if _JST_SHOP.match(uid):
         out["jst_expect_uid"] = uid
@@ -6287,8 +6494,9 @@ def _sync_wx(cfg: dict, progress) -> dict:
 # Two actions (WX_ACTIONS), on the weixinshop session's contract of 2026-12-09:
 # - wx.designated_commission: `wx plan-add --spu=A,B --appid=<her 带货 ID> --rate=N --expect-shop=<AppID>`: a 指定带货者
 #   定向计划, long-term, one run for all the products (no --boost-rate);
-# - wx.exclusive_price: `wx ex-add --spu=<one> --appid=… --discount=0.9 --days=180 --expect-shop=…`, a run a product
-#   (no --stock, no --title).
+# - wx.exclusive_price: `wx ex-add --spu=<one> --appid=… --sku-price=<SKU ID>=<元>,… --days=180 --expect-shop=…`, a run a
+#   product (no --stock, no --title; weixinshop ba1293a or later): every SKU's price so that her 微信 到手价 is her 抖音
+#   到手价 (``wx_parity``, worked out again right before the write: another price, nothing written).
 # A write without --execute is a preview: its JSON ``{command, preview, outcome, sent, confirm (12 hex), rows[], hint,
 # identity {verdict MATCH}, talent, requests}``, a row ``{targetId, outcome[, blocked, detail]}``.  The approval carries
 # the preview's ``confirm`` (``check_plan``) and the execution passes it back (`--execute --confirm=`): anything changed
@@ -6382,8 +6590,11 @@ def _wx_commission_opts(action: dict) -> list:
             f"--rate={action['commission_rate']}"]
 
 
-def _wx_price_opts(action: dict, item: str) -> list:
-    return [f"--spu={item}", f"--appid={action['creator_platform_id']}", f"--discount={WX_DISCOUNT}", f"--days={WX_DAYS}"]
+def _wx_price_opts(action: dict, item: str, skus: list) -> list:
+    """`ex-add`'s options of one product: every SKU's 专属价 by its SKU ID (``--sku-price=<ID>=<元>,…``: weixinshop ba1293a
+    or later; an ID never matches two SKUs the way a code can), the window."""
+    prices = ",".join(f"{s['sku_id']}={_wx_yuan(Decimal(s['fen']) / 100)}" for s in skus)
+    return [f"--spu={item}", f"--appid={action['creator_platform_id']}", f"--sku-price={prices}", f"--days={WX_DAYS}"]
 
 
 def _wx_hide(text: str, cfg: dict, keep: str) -> str:
@@ -6538,48 +6749,68 @@ def _preview_wx_commission(action: dict, cfg: dict, run_one, block: dict, contex
         _wx_scrub_into(block, cfg, action["creator_platform_id"])
 
 
-def _wx_sku_facts(rec: dict, row: dict, catalog, item: str) -> list:
-    """Each SKU of an ex-add preview as a fact (its 商家编码, 现价 → 专属价) and the approval's ``skus`` ([] when one is not
-    of its shape, or its 专属价 is not 9 折 of its price: never approvable).  A code the catalogue's product has not:
-    one fact (the catalogue may be old; the operator compares)."""
-    out, odd = [], []
-    known = {str(s.get("code") or "").strip().upper() for s in (catalog_item(catalog, "wx", item) or {}).get("skus") or []
-             if isinstance(s, dict) and s.get("code")}
+def _wx_fen(value) -> Optional[int]:
+    return int(value * 100) if isinstance(value, Decimal) else None
+
+
+def _wx_sku_facts(rec: dict, row: dict, parity: list) -> list:
+    """Each SKU of an ex-add preview against what was asked (``parity``: ``wx_parity``'s rows): its prices as a fact
+    (抖音价 → 抖音到手 → 微信专属价 → 微信到手) and the approval's ``skus`` ([] when one does not hold: a SKU the preview has
+    and the catalogue not, or the other way; a 商家编码 that is not the catalogue's of that SKU ID (its 抖音 price was taken
+    by that code); a 专属价 that is not the one asked; one not below its current price)."""
+    asked = {r["sku_id"]: r for r in parity}
+    seen, out, bad = set(), [], []
     for sku in row.get("skus") or []:
-        if not isinstance(sku, dict):
-            return []
-        fen, price = sku.get("exPriceFen"), sku.get("price")
-        try:
-            price_fen = Decimal(str(price)) * 100
-        except (InvalidOperation, ValueError):
-            return []
-        if not (_DIGITS.match(str(sku.get("skuId") or "")) and _is_int(fen) and fen >= 1
-                and abs(Decimal(fen) - price_fen * Decimal(WX_DISCOUNT)) <= 1):
-            rec["problems"].append(f"SKU {_clip(sku.get('code') or sku.get('skuId'), 40)} 的专属价不是现价的 9 折：不能批准")
-            return []
-        code = str(sku.get("code") or "").strip()
-        rec["facts"].append(_fact(f"SKU {code or sku.get('skuId')} {_clip(sku.get('spec') or '', 20)}",
-                                  f"现价 {price} 元 → 专属价 {sku.get('exPrice')} 元（9 折）"))
-        if known and code and code.upper() not in known:
-            odd.append(code)
-        out.append({"sku_id": str(sku["skuId"]), "fen": fen})
-    if odd:
-        rec["facts"].append(_fact("注意（SKU 编码）", f"{'、'.join(odd[:5])} 不在商品目录的这一款里：先核对预览的是不是这一款"
-                                                    "（商品目录可能旧了）"))
-    return out
+        sku_id = str(sku.get("skuId") or "") if isinstance(sku, dict) else ""
+        mine = asked.get(sku_id)
+        what = f"SKU {_clip((sku or {}).get('code') or sku_id, 40)}" if isinstance(sku, dict) else "一个 SKU"
+        if mine is None:
+            bad.append(f"预览里的 {what} 不在商品目录的这一款里：先同步商品目录")
+            continue
+        seen.add(sku_id)
+        fen, price = sku.get("exPriceFen"), _amount(sku.get("price"))
+        if str(sku.get("code") or "").strip().upper() != mine["code"].upper():
+            bad.append(f"{what} 的商家编码和商品目录里的（{mine['code']}）不一样：抖音价是按目录的编码找的，先同步商品目录")
+        elif not (_is_int(fen) and fen == _wx_fen(mine["p"])):
+            bad.append(f"{what} 预览里的专属价是 {_clip(sku.get('exPrice'), 12)} 元，不是要设的 {_wx_yuan(mine['p'])} 元")
+        elif price is None or not fen < _wx_fen(price):
+            bad.append(f"{what}：专属价 {_wx_yuan(mine['p'])} 元不低于微信现价 {_clip(sku.get('price'), 12)} 元（平台会拒绝）")
+        else:
+            rec["facts"].append(_fact(f"{what} {_clip(sku.get('spec') or '', 20)}", wx_parity_line(mine)))
+            out.append({"sku_id": sku_id, "fen": fen})
+    missing = [r["code"] for r in parity if r["sku_id"] not in seen]
+    if missing:
+        bad.append(f"预览里没有 SKU {'、'.join(missing[:5])}（商品目录里有）：先同步商品目录")
+    rec["problems"].extend(bad)
+    return [] if bad else out
 
 
 def _preview_wx_price(action: dict, cfg: dict, run_one, block: dict, context: Optional[dict] = None) -> None:
-    """`wx ex-add` without --execute, a product at a time: each SKU's 现价 → 专属价 (9 折), the window, what stops it."""
+    """The 专属价 a product at a time: every SKU's price worked out first so that her 微信 到手价 is her 抖音 到手价
+    (``wx_parity``; a SKU that cannot be matched stops that product before any command), then `wx ex-add --sku-price=…`
+    without --execute; the preview must hold exactly those prices.  Each SKU's 抖音价 → 抖音到手 → 微信专属价 → 微信到手."""
     catalog = (context or {}).get("catalog")
     try:
         why = wx_ready(cfg, action)
-        if why:
-            block["steps"].append(_wx_unavailable("ex_add", why))
+        priced = (cfg.get("wx_price") or {}).get("problems") or []
+        if why or priced:
+            block["steps"].append(_wx_unavailable("ex_add", why or ("config.json 的 platforms.wx_price 写得不对，专属价对不齐"
+                                                                  "抖音到手价，不预览：" + "；".join(priced[:3]))))
             return
+        now = _wx_clock()
+        block["facts"].append(_fact("专属价对齐抖音到手价", wx_layers_line(cfg, now)))
         approved = []
         for item in wx_items(action):
-            run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item), item=item)
+            parity, problems = wx_parity(item, cfg, catalog, now)
+            if problems:
+                label = _clip(f"{WX_STEPS['ex_add'][0]}：商品 {item}", 60)
+                block["steps"].append({"name": "ex_add", "label": label, "execute": False, "command": "", "exit_code": None,
+                                       "seconds": 0, "verdict": "blocked", "outcome": "", "problems": problems[:10],
+                                       "facts": [_fact(f"SKU {r['code']} {r['spec']}", wx_parity_line(r)) for r in parity],
+                                       "raw": ""})
+                continue
+            skus = [{"sku_id": r["sku_id"], "fen": _wx_fen(r["p"])} for r in parity]
+            run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item, skus), item=item)
             rows = _rows(data, "rows")
             rec["verdict"] = _wx_verdict(run, data, rows, rec)
             block["steps"].append(rec)
@@ -6588,18 +6819,21 @@ def _preview_wx_price(action: dict, cfg: dict, run_one, block: dict, context: Op
                 title = _clip(row.get("productTitle") or "", 40)
                 if title:
                     rec["facts"].append(_fact(f"商品 {item}", title))
-                skus = _wx_sku_facts(rec, row, catalog, item) if rec["verdict"] == "ready" else []
+                if rec["verdict"] == "ready":
+                    checked = _wx_sku_facts(rec, row, parity)
+                    if not checked:
+                        rec["verdict"] = "error"
+                else:
+                    checked = []
+                    rec["facts"] += [_fact(f"SKU {r['code']} {r['spec']}", wx_parity_line(r)) for r in parity]
                 window = row.get("window") if isinstance(row.get("window"), dict) else {}
                 if window:
                     rec["facts"].append(_fact("有效期", f"从执行起 {window.get('days') or WX_DAYS} 天（预览时算是 "
                                                         f"{window.get('begin') or '?'} 到 {window.get('end') or '?'}）"))
                 _wx_talent(rec, row.get("talent"), action)
                 confirm = _wx_previewed(data, rec)
-                if rec["verdict"] == "ready" and not skus:
-                    rec["verdict"] = "error"
-                    rec["problems"].append("预览里没有每个 SKU 的专属价：不能批准")
                 if rec["verdict"] == "ready":
-                    approved.append({"item_id": item, "confirm": confirm, "skus": skus})
+                    approved.append({"item_id": item, "confirm": confirm, "skus": checked})
             elif rec["verdict"] == "ready":
                 rec["verdict"] = "error"
                 rec["problems"].append(f"预览结果里没有商品 {item} 这一行")
@@ -6607,9 +6841,10 @@ def _preview_wx_price(action: dict, cfg: dict, run_one, block: dict, context: Op
                 break                            # (the next products' previews would stop the same way)
         if len(approved) == len(wx_items(action)):
             block["run"] = {"steps": ["ex_add"], "items": approved}
-            block["facts"].append(_fact("批准以后", "一款一次 ex-add，带上它预览的 confirm：现价、SKU、带货者和预览时不一样就"
-                                                  "什么都不发（重新预览再批）；平台先审核，系统在执行后一、二、三分钟各读一次"
-                                                  "专属营销列表，读到「生效中」才算核验成功"))
+            block["facts"].append(_fact("批准以后", "一款一次 ex-add，带上它预览的 confirm 和这些专属价：执行前按当时的抖音目录、"
+                                                  "大促和满减再算一遍，不一样就不发（重新预览再批）；现价、SKU、带货者和预览时不一样"
+                                                  "命令也什么都不发；平台先审核，系统在执行后一、二、三分钟各读一次专属营销列表，"
+                                                  "读到「生效中」才算核验成功"))
     finally:
         _wx_scrub_into(block, cfg, action["creator_platform_id"])
 
@@ -6712,13 +6947,26 @@ def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict
     """The approved ex-adds, a product at a time, each with its preview's ``confirm``; the first that did not go
     (FAILED, STATE_CONFLICT, INDETERMINATE, a stop) ends the rest (NOT run: said); those 审核中 (ACCEPTED_UNVERIFIED) are
     looked for in `wx ex-list` afterwards (``_wx_recheck``)."""
+    # (the user's rule: 微信 到手价 = 抖音 到手价; worked out again now, by the catalogue and the periods of this moment:
+    # another price than the approved one, nothing is written)
+    changed = []
+    now = _wx_clock()
+    for entry in plan["items"]:
+        parity, problems = wx_parity(entry["item_id"], cfg, context.get("catalog"), now)
+        want = {r["sku_id"]: _wx_fen(r["p"]) for r in parity}
+        if problems or want != {s["sku_id"]: s["fen"] for s in entry["skus"]}:
+            changed.append(entry["item_id"])
+    if changed:
+        record["problems"].append(f"没有执行：商品 {'、'.join(changed)} 按现在的抖音目录、大促和满减算出的专属价和批准时不一样了"
+                                  "（大促或满减到期了、目录同步过了），平台没有动：请点「重新预览」，看过新的价再批")
+        return
     pending, left, stop, written = [], [], False, []
     for entry in plan["items"]:
         item = entry["item_id"]
         if stop:
             left.append(item)
             continue
-        run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item), execute=True,
+        run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item, entry["skus"]), execute=True,
                                  confirm=entry["confirm"], item=item)
         record["steps"].append(rec)
         written.append((item, rec))
