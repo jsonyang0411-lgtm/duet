@@ -46,6 +46,10 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `filelock.py` | `<home>/agent/execute.lock` over `src/prm/oscompat.py`'s lock helpers |
 | `tools/write_tools.py` | the `WRITE` tools (`propose_*`), each a preview + `ctx.proposals.propose(...)` (the one call a tool has) |
 | `playbook/` | short topic cards the model reads on demand; `00-核心.md` is always in the system prompt |
+| `wechat.py` | `Relay(settings)`: the client of the bot's relay (reads, event feed, send door); one `RelayError` with a plain sentence and the HTTP status |
+| `sendkind.py` | the kind `send`: a text (at most two messages) and files typed into a WeChat chat through the send door, `<approval key>-<n>` as `send_id`; refuses a renamed chat |
+| `tools/wechat_tools.py` | `propose_wechat_send` (WRITE: proposed, never sent by the tool) and `notify_operator` (LOCAL: a line for the operator) |
+| `watch.py` | the second door: `python -X utf8 -m src.agent.watch [--check] [--chat NAME_OR_REF]`; hears "chat X has something new", looks, delivers the card to the operator's own WeChat chat, takes his WeChat lines as his word |
 
 ## Contracts between the parts
 
@@ -131,9 +135,22 @@ settled where it was made (the old console's 「我已处理」, or by looking a
   `tools/claude_relay/platform_read.py` calls it; `generic.VIEWS` lists the views.
 - `assist.run(settings, workspace, ["orders", "--json"])` etc.; `assist.py --help` lists the commands.
 
+## The WeChat door (`watch.py`)
+
+Needs the bot's `chat_peek:1`, `agent_send:1`, `agent_events:1` (`--check` says which is missing) and its `admin_ref` (the operator's own
+chat).  One process, one thing at a time.  An event of a chat other than the operator's (`other` / `system`) makes it due after a quiet
+moment (private 20 s, group 45 s, at most 180 s after the first); then a FRESH `Session` is given that chat by a first message written by
+code (`watch.first_message`, with the standing rules in `watch.STANDING_RULES`) and `Session.turn(…, operator=False)`: never read as an
+approval.  An event `me` (a line typed on this account: the operator's hand, or the old engine) voids the proposed sends of that chat
+(`Proposals.stale_sends`) and tells the operator; it starts no look.  `agent` events are ignored.
+
+What reaches the operator's chat (sent by code through `Relay.deliver`, never through a proposal): the card of what a look proposed
+(its text, then the pictures of its proposals and the comparison sheets of the look), the questions of `notify_operator`, a line when a
+look failed; nothing when a look neither proposed nor asked.  The operator's WeChat lines are read from his chat (events of `admin_ref`
+with `who: other`), each text line whole, and only they go to `Proposals.operator_line` (through his persistent `Session`, new after two
+hours of silence).  State: `<agent home>/watch.json` (0600): the event cursor, the chats waiting, per-chat marks, the operator lines
+already handled; `watch.lock` keeps a second watcher out.
+
 ## Not in the first increment
 
-Sending WeChat messages (needs a new bot route that also tells PRM what was sent, or the bot takes the reply for the
-operator's hand and switches the deal to 人工接管), WeChat events as a second door, the creator dossier with its
-import from `prm.db`, hand-card / PPT / xlsx generation.  Until then the agent writes the reply text and the operator
-sends it.
+Hand-card / PPT / xlsx generation.  A picture that is not on disk is reported as such (see the playbook card 微信里做事): a person opens it.
