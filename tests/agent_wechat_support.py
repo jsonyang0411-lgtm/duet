@@ -48,6 +48,8 @@ class FakeRelay:
         self.chats = {ref: {"ref": ref, "name": name, "kind": kind, "last_at": 1_800_000_000} for ref, (name, kind) in NAMES.items()}
         self.lines = {ref: [] for ref in NAMES}              # a chat's lines, oldest first
         self.images = {}                                      # (ref, line id) -> (bytes, content type, version)
+        self.files = {}                                       # (ref, line id) -> (bytes, file name, content type) | "unproven" | "toobig" ("chat_file:1")
+        self.file_route = True                                # False: an older bot with no /relay/chat/file (a plain 404)
         self.events, self.last, self.first = [], 0, None
         self.flags = {"reset": False, "dropped": False}
         self.sends = {}                                       # send_id -> {"request", "status", "error", "polls"}
@@ -173,6 +175,16 @@ class FakeRelay:
                 return 404, {"error": "not found", "why": "这条消息的图片在 Windows 上没找到"}, None, ()
             data, ctype, version = got
             return 200, None, data, [("Content-Type", ctype)] + ([("X-Relay-Picture", version)] if version else [])
+        if method == "GET" and path == "/relay/chat/file" and self.file_route:
+            got = self.files.get((one("ref"), one("id")))
+            if got is None:
+                return 404, {"error": "not found", "absent": True, "why": "这个文件不在这台电脑上：请在电脑微信里点开它"}, None, ()
+            if got == "unproven":
+                return 404, {"error": "not found", "unproven": True, "why": "这台电脑上有几个可能是它的文件，认不准是哪一个：请在电脑微信里点开它"}, None, ()
+            if got == "toobig":
+                return 413, {"error": "too large", "why": "这个文件超过 20 MB"}, None, ()
+            data, name, ctype = got
+            return 200, None, data, [("Content-Type", ctype), ("X-Relay-File-Name", urllib.parse.quote(name))]
         if method == "GET" and path == "/relay/events":
             after = int(one("after", "0"))
             if after > self.last:

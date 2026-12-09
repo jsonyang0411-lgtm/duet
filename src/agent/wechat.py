@@ -150,6 +150,30 @@ class Relay:
             raise RelayError(_said(status, body if isinstance(body, dict) else {}), status, body)
         return data, headers.get("content-type", ""), headers.get("x-relay-picture", "")
 
+    def file(self, ref: str, line_id: str) -> Tuple[bytes, str, str]:
+        """``(bytes, file name, content type)`` of a file line (``GET /relay/chat/file``, the bot's ``chat_file:1``).  The name is
+        what the bot sent in ``X-Relay-File-Name`` (percent-encoded UTF-8: someone else's words).  A no is a ``RelayError`` whose
+        ``body`` tells which: ``absent`` (the file is not on that computer: a person opens it in WeChat), ``unproven`` (files that
+        may be it are there, none proven), a 413 (over 20 MB); a 404 with none of them is an older bot with no such route."""
+        status, headers, data = self._ask("GET", "/relay/chat/file?" + urllib.parse.urlencode({"ref": ref, "id": line_id}),
+                                          timeout=120.0)
+        if status == 200:
+            if not data:
+                raise RelayError("机器人给的文件是空的", 200)
+            return data, urllib.parse.unquote(headers.get("x-relay-file-name", "")), headers.get("content-type", "")
+        try:
+            body = json.loads(data.decode("utf-8")) if data else {}
+        except (ValueError, UnicodeDecodeError):
+            body = {}
+        body = body if isinstance(body, dict) else {}
+        if status == 413:
+            raise RelayError(str(body.get("why") or "") or "这个文件超过 20 MB，机器人不给", status, body)
+        if status == 404 and body.get("absent"):
+            raise RelayError(str(body.get("why") or "") or "这个文件不在这台电脑上：请在电脑微信里点开它", status, body)
+        if status == 404 and body.get("unproven"):
+            raise RelayError(str(body.get("why") or "") or "这台电脑上有可能是它的文件，但认不准是哪一个：请在电脑微信里点开它", status, body)
+        raise RelayError(_said(status, body), status, body)
+
     def events(self, after: int, wait: float = 0.0, limit: int = 100) -> dict:
         query = {"after": int(after), "wait": f"{max(0.0, min(25.0, float(wait))):g}", "limit": limit}
         return self._json("GET", "/relay/events?" + urllib.parse.urlencode(query), timeout=float(wait) + 15.0)
