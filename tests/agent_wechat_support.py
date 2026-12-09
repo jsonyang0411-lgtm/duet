@@ -52,6 +52,7 @@ class FakeRelay:
         self.flags = {"reset": False, "dropped": False}
         self.sends = {}                                       # send_id -> {"request", "status", "error", "polls"}
         self.uploads = {}                                     # upload_id -> (name, bytes)
+        self.used = {}                                        # upload_id -> the send_id that took it
         self.went = []                                        # what really "went": (ref, text, [file names]) in order
         self.outcomes = []                                    # per new send: "sent" | "failed:<error>" | "indeterminate:<error>" | "partial" | "stuck"
         self.polls_before_final = 0
@@ -193,6 +194,11 @@ class FakeRelay:
                 return (200, {"send_id": request["send_id"], "status": old["status"]}, None, ()) if same else (409, {"error": "conflict"}, None, ())
             if request["ref"] not in self.chats:
                 return 404, {"error": "not found", "why": "这个号的聊天列表里没有这个 ref（先用 chats 列一下）"}, None, ()
+            for upload_id in request.get("uploads") or []:                  # (an upload is for ONE send, and has to exist)
+                if upload_id not in self.uploads or self.used.get(upload_id, request["send_id"]) != request["send_id"]:
+                    return 400, {"error": "bad upload", "why": "没有这个上传，或者它已经用在一次发送里了：" + upload_id}, None, ()
+            for upload_id in request.get("uploads") or []:
+                self.used[upload_id] = request["send_id"]
             outcome = self.outcomes.pop(0) if self.outcomes else "sent"
             self.sends[request["send_id"]] = {"request": request, "status": "queued", "error": "", "polls": 0, "outcome": outcome}
             return 202, {"send_id": request["send_id"], "status": "queued"}, None, ()

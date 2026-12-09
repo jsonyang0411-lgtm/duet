@@ -87,6 +87,7 @@ class Ctx:
     turn: int = 0
     log: Callable[[dict], None] = lambda event: None   # one line into the session's trajectory
     notify: Any = None                  # (text, files) -> None: a line for the operator (the WeChat door queues it; the terminal prints it)
+    focus: str = ""                     # the chat (ref) a WeChat look was started for ("": not a look at one chat)
 
     def __post_init__(self) -> None:
         store = self.proposals

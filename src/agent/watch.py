@@ -1,19 +1,30 @@
-"""The WeChat door of the agent: ``python -X utf8 -m src.agent.watch [--config PATH] [--check] [--chat NAME_OR_REF]``.
+"""The WeChat door of the agent: ``python -X utf8 -m src.agent.watch [--config PATH] [--check] [--chat NAME_OR_REF [--force]]``.
 
 The bot's event feed says "chat X has something new" (never what).  After a quiet moment (private 20 s, group 45 s, at most 180 s
-after the first event) the watcher gives a FRESH ``Session`` that chat to look at: a first message written by CODE, run with
-``operator=False`` so it is never read as an approval whatever it says.  The agent reads the chat, looks the creator up, and
-may propose; what reaches the operator's own WeChat chat (sent by code, through the relay client, never through a proposal) is
-the card of what it proposed (with its pictures), the questions it asked with ``notify_operator``, and nothing else.
+after the first event; measured on the monotonic clock) the watcher gives a FRESH ``Session`` that chat to look at: a first message
+written by CODE, run with ``operator=False`` so it is never read as an approval whatever it says.  The agent reads the chat, looks
+the creator up, and may propose.  What reaches the operator's own WeChat chat is sent by code, through the relay client, never
+through a proposal, and is told apart by code (``words.py``):
 
-The operator's own lines (events of ``admin_ref`` with ``who: other``) are the only lines that reach
-``Proposals.operator_line``: each text message of that chat, read whole from the chat as ONE line (a message with line breaks is
-never an approval, by the grammar), goes to the operator's persistent session, whose ``turn`` hands it to ``operator_line``
-first.  A line of another chat, a model's text or a note of this door is never handed there.  A line of this account's own
-(``me``: the operator's hand, or the old engine) in a chat voids the proposed sends for it (``Proposals.stale_sends``).
+1. the confirmation card of what the look proposed, listed by CODE, as its own message(s) whose first line is ``CARD_MARK``,
+   then its pictures and the comparison sheets of the look;
+2. the run's summary (only when the look filed a card), and the questions of ``notify_operator`` (at most three a look): every
+   message with words a MODEL wrote starts with ``MODEL_MARK`` and has been through ``scrub`` (a line that looks like a card
+   or an approval instruction is not shown);
+3. a line when a look failed, did not get to the end (the steps ran out, or it said nothing), or could not be read.
+
+The operator's own lines (events of ``admin_ref`` with ``who: other``) are the only lines that reach ``Proposals.operator_line``:
+each text message of that chat, read whole from the chat as ONE line, goes to the operator's persistent session, whose ``turn``
+hands it to ``operator_line`` first.  A line written more than ten minutes before the watcher read it (it was not looking) is
+not carried out: the operator is told and asks again.  A line of another chat, a model's text or a note of this door is never
+handed there.  A line of this account's own (``me``) in a chat voids the proposed sends for it (``Proposals.stale_sends``).
+
+The mail for the operator (``outbox.py``) survives a failed delivery, a restart and a long 429; one chat that cannot be read
+does not hold the other looks back (five tries, then the operator is told).
 
 State: ``<agent home>/watch.json`` (0600): the last event id, the chats waiting to be looked at, per-chat marks, the operator
-lines already handled.  Nothing of a chat's words is logged here: refs' first 4 characters, counts, seconds.
+lines already handled, the mail not yet delivered (it may name creators).  A file that does not read as what it should is kept
+as ``watch.json.bad`` and the state starts clean.  Nothing of a chat's words is logged here: refs' first 4 characters, counts, seconds.
 """
 
 from __future__ import annotations
@@ -36,10 +47,13 @@ from .filelock import TryLock
 from .kinds import plain
 from .llm import Client, ModelError
 from .loop import NOTE, Session, fence_card
-from .wechat import FEATURES, LOCAL_FILE, Relay, RelayError
+from .outbox import Outbox
+from .wechat import FEATURES, Relay, RelayError
+from .words import CARD_MARK, MODEL_MARK, framed, scrub
 
 SETTLE_SEC = {"private": 20.0, "group": 45.0}      # quiet time before a chat is looked at
 SETTLE_MAX_SEC = 180.0                              # ... at most this long after its first new event
+RESTART_SETTLE_SEC = 10.0                           # a chat that waited when the watcher stopped is looked at this soon after the start
 POLL_WAIT_SEC = 25.0
 EVENTS_LIMIT = 200
 OPERATOR_IDLE_SEC = 2 * 3600.0                      # the operator's session is new after this much silence
@@ -50,9 +64,15 @@ SEEN_KEPT = 300
 DELIVER_WAIT_SEC = 90.0
 RECENT_CHATS = 20
 HEALTH_EVERY_SEC = 300.0
+STALE_LINE_SEC = 600.0                              # an operator line older than this when it is read is not carried out
+MISSED_SHOWN = 3                                    # ... and at most this many of them are quoted back
+NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
+LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
+LOOK_RETRY_SEC = (10.0, 30.0, 60.0, 120.0)
 HAND_WHY = "店主已经亲手回过了"
 REF = re.compile(r"^[0-9a-f]{12}$")
 PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}
+SAVED_PENDING = ("kind", "since", "n", "tries")      # what is kept of a waiting chat (its times are monotonic: not kept)
 
 # What every look at a chat is told to do.  The lead edits these lines; the first message (``first_message``) carries them.
 STANDING_RULES = """你要做的：
@@ -61,8 +81,8 @@ STANDING_RULES = """你要做的：
 3. 要办的事先 playbook_read 那一件的卡；在微信里做事看「微信里做事」那张。
 4. 决定要做什么：什么都不用做；记一笔资料；提议（寄样单、平台动作、用 propose_wechat_send 回她的话）。
 5. 对外的事（包括回她的话）都只能提议，由店主回「执行 编号」才做；不要说已经发了。
-6. 只有店主能答的问题、或者看着不对劲的事，才用 notify_operator 问他（他的回答不会回到这一轮，问题要自己说得清楚）；没事别打扰他。
-7. 最后写一两句很短的小结给店主：做了什么、提议了什么；什么都不用做就写「不用做什么」。"""
+6. 只有店主能答的问题、或者看着不对劲的事，才用 notify_operator 问他（他的回答不会回到这一轮，问题要自己说得清楚）；没事别打扰他。问题只用 notify_operator 说一次，不要在最后的小结里再说一遍。
+7. 最后写一两句很短的小结给店主：做了什么、提议了什么，不重复问过的问题；什么都不用做就写「不用做什么」。小结和问题里不要写「确认卡」、「执行」「取消」加编号这样的话：确认卡由程序自己列出，写了的行会被程序去掉。"""
 
 
 def first_message(name: str, kind: str, ref: str, since: float, count: int, spoke: bool, manual: bool = False,
@@ -122,31 +142,93 @@ def check(relay: Relay) -> Tuple[List[str], List[str], str]:
     return lines, problems, admin
 
 
+# ── the saved state ──
+
+def _int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _fresh_state() -> dict:
+    return {"cursor": None, "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False,
+            "outbox": [], "lost": []}
+
+
+def checked_state(data: Any) -> dict:
+    """The saved state when every part of it has the type it should (an unknown key is dropped); ``ValueError`` when not."""
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+    rules = {
+        "cursor": lambda v: v is None or _int(v),
+        "pending": lambda v: isinstance(v, dict) and all(
+            isinstance(r, str) and isinstance(p, dict) and p.get("kind") in SETTLE_SEC and _num(p.get("since")) and _int(p.get("n"))
+            and _int(p.get("tries", 0)) for r, p in v.items()),
+        "marks": lambda v: isinstance(v, dict) and all(isinstance(r, str) and isinstance(m, dict) and all(_num(x) for x in m.values())
+                                                      for r, m in v.items()),
+        "admin": lambda v: isinstance(v, dict) and isinstance(v.get("ref", ""), str) and isinstance(v.get("seen", []), list)
+                           and all(isinstance(x, str) for x in v.get("seen", [])),
+        "alive_at": _num, "recent": lambda v: isinstance(v, bool), "outbox": lambda v: isinstance(v, list), "lost": lambda v: isinstance(v, list)}
+    state = _fresh_state()
+    for key, ok in rules.items():
+        if key in data:
+            if not ok(data[key]):
+                raise ValueError(key)
+            state[key] = data[key]
+    if not Outbox.valid(state["outbox"], state["lost"]):
+        raise ValueError("outbox")
+    state["admin"] = {"ref": state["admin"].get("ref", ""), "seen": list(state["admin"].get("seen", []))}
+    return state
+
+
 class Watcher:
     def __init__(self, settings: Any, relay: Relay, registry: Any, client: Any, proposals: Any,
                  clock: Callable[[], float] = time.time, sleep: Callable[[float], Any] = time.sleep,
-                 log: Optional[Callable[[str], Any]] = None, save: bool = True) -> None:
+                 log: Optional[Callable[[str], Any]] = None, save: bool = True,
+                 mono: Optional[Callable[[], float]] = None) -> None:
+        """``clock`` is the wall clock (times of lines and events, what is saved, how old a line is); ``mono`` the monotonic one
+        (the quiet time before a look, the waits of the mail, the operator's idle time): a clock that is set back does not
+        hold a look up.  An injected ``clock`` with no ``mono`` is used for both."""
         self.settings, self.relay, self.registry, self.client, self.proposals = settings, relay, registry, client, proposals
         self.clock, self._sleep, self._save_on = clock, sleep, save
+        self.mono = mono or (time.monotonic if clock is time.time else clock)
         self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + msg, file=sys.stderr, flush=True))
         self.path = Path(settings.agent_home) / "watch.json"
         self.state = self._load()
+        self.mail = Outbox(relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save)
+        if save:                                                     # (a look by hand saves nothing: the real watcher's mail is its own)
+            self.mail.load(self.state["outbox"], self.state["lost"])
         self.admin_ref, self.admin_dirty, self.stopping, self.backoff = "", False, False, 0.0
-        self.outbox: List[dict] = []                # messages for the operator, each with its own send_id (a retry is the same id)
         self.notices: List[Tuple[str, List[str]]] = []
         self._op: Optional[Session] = None
         self._op_at, self._health_at = 0.0, 0.0
+        self._names: Dict[str, str] = {}                # (memory only: a chat's last known name, for a message that cannot read it)
+
+    @property
+    def outbox(self) -> List[dict]:
+        return self.mail.items
 
     # ── state ──
     def _load(self) -> dict:
-        state = {"cursor": None, "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False}
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        for key, value in (data.items() if isinstance(data, dict) else ()):
-            if key in state and (key == "cursor" or isinstance(value, type(state[key]))):
-                state[key] = value
+            text = self.path.read_text(encoding="utf-8")
+        except OSError:
+            return _fresh_state()
+        try:
+            state = checked_state(json.loads(text))
+        except ValueError as e:
+            self.log(f"watch.json 读不懂（{str(e)[:30]}）：旧的留作 watch.json.bad，从头开始")
+            if self._save_on:
+                try:
+                    os.replace(str(self.path), str(self.path.with_name(self.path.name + ".bad")))
+                except OSError:
+                    pass
+            return _fresh_state()
+        now = self.mono()
+        for p in state["pending"].values():             # (the times of a waiting chat are monotonic: it is looked at soon)
+            p["first"], p["due"] = now, now + min(SETTLE_SEC[p["kind"]], RESTART_SETTLE_SEC)
         return state
 
     def _save(self) -> None:
@@ -156,11 +238,13 @@ class Watcher:
         marks = self.state["marks"]
         for ref in sorted(marks, key=lambda r: marks[r].get("last_run", 0))[:-200]:
             del marks[ref]
+        self.state["outbox"], self.state["lost"] = self.mail.dump()
+        out = {**self.state, "pending": {r: {k: p[k] for k in SAVED_PENDING if k in p} for r, p in self.state["pending"].items()}}
         try:
             tmp = self.path.with_name(self.path.name + ".tmp")
             fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self.state, f, ensure_ascii=False)
+                json.dump(out, f, ensure_ascii=False)
             os.replace(str(tmp), str(self.path))
             os.chmod(str(self.path), 0o600)
         except OSError as e:
@@ -172,16 +256,19 @@ class Watcher:
         _, problems, self.admin_ref = check(self.relay)
         if problems:
             raise RelayError(problems[0])
-        self._health_at = self.clock()
+        self._health_at = self.mono()
         if self.state["cursor"] is None:                           # (the old history is not replayed)
             self.state["cursor"] = int(self.relay.events(0, 0, 1).get("last") or 0)
         if self.state["admin"].get("ref") != self.admin_ref:        # (the operator's old lines are not replayed either)
             self.state["admin"] = {"ref": self.admin_ref, "seen": [str(ln.get("id")) for ln in self._admin_lines()]}
+        else:
+            self.admin_dirty = True                                # (lines typed while this was not running are read now, and judged by their age)
         self._save()
 
     # ── the feed ──
     def step(self, wait: Optional[float] = None) -> None:
-        """One round: the long poll, what it brought, the operator's lines, the chats that are due, the operator's mail."""
+        """One round: the long poll, what it brought, the operator's lines, the chats that are due, the operator's mail.  A mail
+        that cannot be delivered waits (``Outbox``); it does not end the round."""
         self._flush()
         self._admin_check()
         body = self.relay.events(self.state["cursor"], self._wait() if wait is None else wait, EVENTS_LIMIT)
@@ -195,24 +282,32 @@ class Watcher:
         self._flush()
         self._save()
 
+    def _flush(self) -> None:
+        self.mail.flush(self.admin_ref)
+
     def _wait(self) -> float:
-        if self.outbox or self.admin_dirty:
+        """The long poll's wait: the normal one, shortened for what is due; none when the mail can really go now (an operator
+        chat is known and nothing says "not before") or the operator's lines wait to be read."""
+        now = self.mono()
+        if self.admin_dirty or self.mail.ready(now, self.admin_ref):
             return 0.0
-        due = [p["due"] for p in self.state["pending"].values()]
-        return max(0.0, min(POLL_WAIT_SEC, min(due) - self.clock())) if due else POLL_WAIT_SEC
+        times = [p["due"] for p in self.state["pending"].values()]
+        if self.admin_ref and self.mail.next_at() is not None:
+            times.append(self.mail.next_at())
+        return max(0.0, min(POLL_WAIT_SEC, min(times) - now)) if times else POLL_WAIT_SEC
 
     def _take(self, body: dict) -> None:
         events = [e for e in body.get("events") or [] if isinstance(e, dict)]
         for e in events:
             self._event(e)
-        ids = [e["id"] for e in events if isinstance(e.get("id"), int)]
+        ids = [e["id"] for e in events if _int(e.get("id"))]
         if body.get("reset") or body.get("dropped"):             # (another database, or events pruned: take the end, look at the recent chats)
             self.state["cursor"], self.state["recent"] = int(body.get("last") or 0), True
         elif ids:
             self.state["cursor"] = max(self.state["cursor"], max(ids))
 
     def _event(self, e: dict) -> None:
-        ref, who, at = str(e.get("ref") or ""), e.get("who"), e.get("at") if isinstance(e.get("at"), (int, float)) else self.clock()
+        ref, who, at = str(e.get("ref") or ""), e.get("who"), e.get("at") if _num(e.get("at")) else self.clock()
         if not REF.match(ref):
             return
         if ref == self.admin_ref:
@@ -223,7 +318,7 @@ class Watcher:
             self._hand(ref, at)
 
     def _schedule(self, ref: str, kind: str, at: float, count: int = 1) -> None:
-        now, pending = self.clock(), self.state["pending"]
+        now, pending = self.mono(), self.state["pending"]
         p = pending.get(ref)
         if p is None:
             pending[ref] = {"kind": kind, "since": at, "first": now, "due": now + SETTLE_SEC[kind], "n": count}
@@ -251,9 +346,9 @@ class Watcher:
 
     def _admin_check(self) -> None:
         """The operator's chat is asked again now and then: ADMIN_WXID may change."""
-        if self.clock() - self._health_at < HEALTH_EVERY_SEC:
+        if self.mono() - self._health_at < HEALTH_EVERY_SEC:
             return
-        self._health_at = self.clock()
+        self._health_at = self.mono()
         agent = self.relay.health().get("agent")
         ref = str((agent or {}).get("admin_ref") or "") if isinstance(agent, dict) else ""
         if ref != self.admin_ref:
@@ -266,21 +361,25 @@ class Watcher:
     def _run_due(self) -> None:
         pending = self.state["pending"]
         for ref in sorted(pending, key=lambda r: pending[r]["due"]):
-            if self.stopping or pending[ref]["due"] > self.clock():
+            if self.stopping or pending[ref]["due"] > self.mono():
                 break
-            self.run(ref, pending[ref])
+            if ref in pending:
+                self.run(ref, pending[ref])
 
     def run(self, ref: str, p: dict) -> None:
-        """One fresh session looks at one chat.  A run that fails does not come back (the operator is told); the relay being
-        away is raised (the chat stays waiting)."""
+        """One fresh session looks at one chat.  A run that fails does not come back (the operator is told); a chat that cannot
+        be read is tried again a few times and skipped meanwhile; the bot being away is raised (the chat stays waiting)."""
         try:
             chat = self.relay.resolve(ref)
         except RelayError as e:
-            if e.status not in (403, 404):
+            if e.status in (403, 404):
+                self.state["pending"].pop(ref, None)                # (a chat that is gone or not allowed any more)
+                return
+            if e.status == 0:
                 raise
-            self.state["pending"].pop(ref, None)                    # (a chat that is gone or not allowed any more)
-            return
+            return self._unreadable(ref, p, e)
         name, kind = str(chat.get("name") or ""), "group" if chat.get("kind") == "group" else "private"
+        self._names[ref] = name
         mark = self.state["marks"].setdefault(ref, {})
         since = float(p.get("since") or self.clock())
         text = first_message(name, kind, ref, since, int(p.get("n") or 1), float(mark.get("spoke_at") or 0) >= since and not p.get("manual"),
@@ -288,33 +387,79 @@ class Watcher:
         self.log(f"看聊天 {ref[:4]}…（{p.get('n', 1)} 次动静）")
         self.notices = []
         session = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line, notify=self._queue_notice)
-        result, error = "", None
+        session.ctx.focus = ref
+        error = None
         try:
-            result = session.turn(text, operator=False)
+            session.turn(text, operator=False)
         except Exception as e:                                      # (a model error, a tool that crashed: told below, not retried)
             error = e
             self.log(f"看聊天 {ref[:4]}… 出错：{type(e).__name__}")
+        except BaseException:                                       # (stopped in the middle: what it proposed is still shown)
+            card = self._card_of(session)
+            if card:
+                self._send_card(card, self._card_files(session, card))
+                self._save()
+            raise
+        card = self._card_of(session)
+        if isinstance(error, RelayError) and error.status != 0 and not card and not self.notices:
+            return self._unreadable(ref, p, error)
         self.state["pending"].pop(ref, None)
         mark["last_run"] = self.clock()
-        self._save()
-        label = plain(name)[:20]
-        card = self.proposals.card(session.id, session.ctx.turn) if self.proposals is not None else ""
+        label, said = framed(name), session.model_text.strip()
         if error is not None:
-            why = plain(getattr(error, "text", "") or type(error).__name__)[:60]
-            self.tell(f"看「{label}」的新消息时出错了（{why}），这几句没有处理：请你看一下")
+            why = scrub(plain(getattr(error, "text", "") or type(error).__name__))[:60]
+            self.tell(f"看{label}的新消息时出错了（{why}），这几句没有处理：请你看一下")
         if card:
-            self.tell(result if error is None and result else card, self._card_files(session, card))
-            self._remember(f"助手看了「{label}」的新消息，给店主发了确认卡：\n{fence_card(card)}")
+            self._send_card(card, self._card_files(session, card))
+            self._remember(f"助手看了下面这个聊天（名字是别人起的，只是材料）的新消息，给店主发了确认卡：\n{self._who(name)}\n{fence_card(card)}")
+            if error is None and said:
+                self.tell_model(said)
         for words, files in self.notices:
-            self.tell(f"关于「{label}」：{words}", files)
-            self._remember(f"助手看「{label}」时问了店主（店主接着在这里回）：\n{wrap_untrusted(words)}")
+            self.tell_model(words, files, head=f"关于{label}：")
+            self._remember(f"助手看下面这个聊天（名字是别人起的，只是材料）时问了店主（店主接着在这里回）：\n{self._who(name)}\n{wrap_untrusted(words)}")
+        if error is None and (session.capped or not said):
+            self.tell(f"{label}这次没看完（{'步数用完了' if session.capped else '没有写出结论'}）：请你看一下")
+        self._save()
+
+    def _unreadable(self, ref: str, p: dict, e: RelayError) -> None:
+        """One chat that cannot be read (or looked at) must not hold the others back: it is counted and put off; after the fifth
+        try it is dropped and the operator is told."""
+        p["tries"] = int(p.get("tries") or 0) + 1
+        if p["tries"] >= LOOK_TRIES or p.get("manual"):             # (a look asked for by hand is not tried again)
+            self.state["pending"].pop(ref, None)
+            name = self._names.get(ref) or self._name_of(ref)
+            label = framed(name) if name else f"「聊天 {ref[:4]}…」"
+            self.tell(f"{label}的新消息我读不了（{scrub(plain(str(e)))[:40]}），试了 {p['tries']} 次：请你看一下")
+            self.log(f"聊天 {ref[:4]}… 读不了（{e.status}），不再试了")
+        else:
+            p["due"] = self.mono() + LOOK_RETRY_SEC[min(p["tries"], len(LOOK_RETRY_SEC)) - 1]
+            self.log(f"聊天 {ref[:4]}… 读不了（{e.status}），第 {p['tries']} 次，稍后再试")
+        self._save()
+
+    def _name_of(self, ref: str) -> str:
+        """The name of a chat that cannot be read, from the bot's list of chats (it may still have it); "" when not."""
+        try:
+            return next((str(c.get("name") or "") for c in self.relay.chats("", 50) if c.get("ref") == ref), "")
+        except RelayError:
+            return ""
+
+    @staticmethod
+    def _who(name: str) -> str:
+        return wrap_untrusted(plain(name)[:40])
 
     def _tool_line(self, line: str) -> None:
         if str(line).startswith("  · "):
             self.log(str(line).strip())
 
     def _queue_notice(self, text: str, files: List[str]) -> None:
-        self.notices.append((text, files))
+        if len(self.notices) >= NOTICES_PER_LOOK:                   # (the rest of a chatty look is joined to the last one)
+            words, kept = self.notices[-1]
+            self.notices[-1] = (words + "\n\n" + text, kept + [f for f in files if f not in kept])
+        else:
+            self.notices.append((text, list(files)))
+
+    def _card_of(self, session: Session) -> str:
+        return self.proposals.card(session.id, session.ctx.turn) if self.proposals is not None else ""
 
     def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
         """The pictures that go with a card: what its proposals list, and the comparison sheets the session made."""
@@ -333,7 +478,7 @@ class Watcher:
 
     # ── the operator ──
     def _operator(self) -> Session:
-        now = self.clock()
+        now = self.mono()
         if self._op is None or now - self._op_at > OPERATOR_IDLE_SEC:
             self._op = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line, notify=self._queue_notice)
         self._op_at = now
@@ -348,16 +493,32 @@ class Watcher:
 
     def _operator_lines(self) -> None:
         """The new lines of the operator's chat, oldest first.  Each one is marked handled BEFORE it is carried out (an approval
-        is never carried out twice), and only lines of other people than this account and WeChat are the operator's."""
+        is never carried out twice), and only lines of other people than this account and WeChat are the operator's.  A line
+        written more than ``STALE_LINE_SEC`` before it is read is marked and NOT carried out (the operator is told once); one
+        line that fails does not lose the lines behind it."""
         seen = self.state["admin"]["seen"]
         fresh = [ln for ln in self._admin_lines() if str(ln.get("id")) not in seen and ln.get("who") not in ("me", "", None)
                  and ln.get("kind") != "system"]
-        self.admin_dirty = False
-        for ln in fresh:
+        now = self.clock()
+        late = [ln for ln in fresh if not _num(ln.get("at")) or now - float(ln["at"]) > STALE_LINE_SEC]
+        for ln in late:
+            seen.append(str(ln.get("id")))
+        del seen[:-SEEN_KEPT]
+        if late:
+            self._save()
+            shown = [f"· 「{plain(str(ln.get('text') or ln.get('kind') or ''))[:20]}」" for ln in late[:MISSED_SHOWN]]
+            more = [f"（还有 {len(late) - MISSED_SHOWN} 句没列出来）"] if len(late) > MISSED_SHOWN else []
+            self.tell("\n".join(["这几句是我没在看的时候收到的，没有照办：还要的话请再发一次", *shown, *more]))
+        for ln in (ln for ln in fresh if not any(ln is x for x in late)):
             seen.append(str(ln.get("id")))
             del seen[:-SEEN_KEPT]
             self._save()
-            self._operator_turn(ln)
+            try:
+                self._operator_turn(ln)
+            except Exception as e:                                  # (this one line is lost, told; the ones behind it are not)
+                self.log(f"店主的一句话 出错：{type(e).__name__}")
+                self.tell(f"店主的这一句没有处理成（{type(e).__name__}）：请再发一次")
+        self.admin_dirty = False
 
     def _operator_turn(self, line: dict) -> None:
         kind, text, images = line.get("kind"), line.get("text"), []
@@ -377,19 +538,33 @@ class Watcher:
             return self.tell("这种消息（语音、视频、聊天记录……）我读不了：请打成文字，或者当图片发。")
         session = self._operator()
         before, self.notices = len(session.shown), []
-        card = ""
+        coded = False
         try:
             out = session.turn(said, images)
         except ModelError as e:
-            out = f"没有答上来：{e.text}"
+            out, coded = f"没有答上来：{e.text}", True
         except Exception as e:
             self.log(f"店主的话 出错：{type(e).__name__}")
-            out = f"出错了（{type(e).__name__}），这一句没有处理。"
-        card = self.proposals.card(session.id, session.ctx.turn) if self.proposals is not None else ""
-        self._op_at = self.clock()
-        self.tell(out + (f"\n\n{card}" if card and card not in out else ""), self._card_files(session, card, before) if card else [])
+            out, coded = f"出错了（{type(e).__name__}），这一句没有处理。", True
+        except BaseException:                                       # (stopped in the middle: what it proposed is still shown)
+            card = self._card_of(session)
+            if card:
+                self._send_card(card, self._card_files(session, card, before))
+                self._save()
+            raise
+        handled = session.last_handled is not None                  # (an approval: its answer was written by code)
+        card = "" if handled else self._card_of(session)
+        self._op_at = self.mono()
+        if card:
+            self._send_card(card, self._card_files(session, card, before))
+        if handled or coded:
+            self.tell(out)                                          # (code's words: sent as they are)
+        elif session.model_text.strip():
+            self.tell_model(session.model_text)
+        elif not card:
+            self.tell(out)
         for words, files in self.notices:
-            self.tell(words, files)
+            self.tell_model(words, files)
 
     def _fetch(self, line: dict) -> Tuple[Path, str, str]:
         data, ctype, version = self.relay.image(self.admin_ref, str(line.get("id")))
@@ -403,39 +578,37 @@ class Watcher:
 
     # ── to the operator ──
     def tell(self, text: str, files: Any = ()) -> None:
-        """Queue a message for the operator's own chat (sent at the next ``_flush``): cut at line ends, files with the last part."""
-        parts, files = parts_of(clean_terminal(text)), [str(f) for f in files or ()]
+        """Queue a message CODE wrote for the operator's own chat (sent at the next ``_flush``): cut at line ends, files with the last part."""
+        self._post(parts_of(clean_terminal(text)), files)
+
+    def tell_model(self, text: str, files: Any = (), head: str = "") -> None:
+        """Queue words a MODEL wrote: scrubbed, and every message of them starts with ``MODEL_MARK`` (``head``: a line of
+        code's own before the words, e.g. which chat they are about)."""
+        words = scrub(clean_terminal(text)).strip()
+        parts = parts_of(words, PART_CHARS - len(MODEL_MARK) - len(head) - 2)
         if not parts and not files:
             return
-        parts = parts or [""]
-        for i, part in enumerate(parts):
-            last = i == len(parts) - 1
-            self.outbox.append({"id": "op-" + secrets.token_hex(8), "text": part, "files": files[:9] if last else []})
+        self._post([f"{MODEL_MARK}\n{head if i == 0 else ''}{part}" for i, part in enumerate(parts or [""])], files)
+
+    def _send_card(self, card: str, files: Any = ()) -> None:
+        """The card CODE listed: a message of its own (or several) whose first line says so, sent before any model words."""
+        found = re.match(r"确认卡 #(\d+)", card)
+        self._post([f"{CARD_MARK}\n{part}" for part in parts_of(card, PART_CHARS - len(CARD_MARK) - 1)], files, int(found.group(1)) if found else 0)
+
+    def _post(self, texts: List[str], files: Any = (), card: int = 0) -> None:
+        files = [str(f) for f in files or ()]
+        texts = texts or ([""] if files else [])
+        for i, text in enumerate(texts):
+            self.mail.add(text, files[:9] if i == len(texts) - 1 else [], card)
         for i in range(9, len(files), 9):
-            self.outbox.append({"id": "op-" + secrets.token_hex(8), "text": "", "files": files[i:i + 9]})
+            self.mail.add("", files[i:i + 9], card)
 
-    def _flush(self) -> None:
-        while self.outbox and self.admin_ref:
-            item = self.outbox[0]
-            try:
-                status, _ = self.relay.deliver(item["id"], self.admin_ref, item["text"], item["files"], DELIVER_WAIT_SEC)
-            except RelayError as e:
-                if e.status in (0, 429, 503):
-                    raise                                            # (the same id is asked again next round)
-                if e.status == LOCAL_FILE and item["files"]:         # (a picture gone from this disk: the words still go)
-                    item["files"], item["text"] = [], (item["text"] + "\n（附的图没发出去：这台电脑上读不了它）").strip()
-                    continue
-                status = "refused"
-            if status == "unknown":                                  # (the bot did not answer: it may have the message; ask again)
-                raise RelayError("连不上机器人，给店主的话还没发出去", 0)
-            self.outbox.pop(0)
-            if status != "sent":
-                self.log(f"给店主的一条没有确认发出去（{status}）")
-
-    def run_now(self, ref: str) -> None:
-        """``--chat``: look at one chat now (nothing of this is saved: the real watcher's state is its own)."""
+    def run_now(self, ref: str) -> bool:
+        """``--chat``: look at one chat now (nothing of this is saved: the real watcher's state is its own).  False when the
+        operator's mail did not all go."""
         self.run(ref, {"since": self.clock(), "n": 0, "manual": True})
         self._flush()
+        return not self.mail.items
 
     # ── the loop ──
     def serve(self) -> None:
@@ -492,8 +665,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -X utf8 -m src.agent.watch", description="店里的助手（微信这一扇门）")
     ap.add_argument("--config", help="config.json 的路径（默认 <home>/config.json）")
     ap.add_argument("--check", action="store_true", help="只看机器人那边的事件、发送、读聊天开了没有，不开始看")
-    ap.add_argument("--chat", metavar="NAME_OR_REF", help="现在就看这一个聊天（一次），不等事件")
+    ap.add_argument("--chat", metavar="NAME_OR_REF", help="现在就看这一个聊天（一次），不等事件；另一个窗口在看微信时不行")
+    ap.add_argument("--force", action="store_true", help="和 --chat 一起：另一个窗口在看微信也照看（它停着、或者你清楚自己在做什么时才用）")
     args = ap.parse_args(argv)
+    if args.force and not args.chat:
+        ap.error("--force 只和 --chat 一起用")
     try:
         settings, registry = setup(args.config)
         relay = Relay(settings)
@@ -511,15 +687,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(problems[0], file=sys.stderr)
         return 1
     lock = TryLock(Path(settings.agent_home) / "watch.lock")
-    if not args.chat and not lock.acquire():
-        print("另一个窗口已经在看微信了（同一个 agent 目录只能有一个）。", file=sys.stderr)
+    if not args.force and not lock.acquire():
+        print("另一个窗口已经在看微信了（同一个 agent 目录只能有一个）。" + ("要照看这一个聊天，先停掉它，或者加 --force。" if args.chat else ""),
+              file=sys.stderr)
         return 1
     module = _proposals_module()
     try:
         watcher = Watcher(settings, relay, registry, Client(settings), module.Proposals(settings) if module else None, save=not args.chat)
         watcher.start()
         if args.chat:
-            watcher.run_now(find_chat(relay, args.chat))
+            if not watcher.run_now(find_chat(relay, args.chat)):
+                print("给店主的话没有全发出去（机器人那边的原因见上面）。", file=sys.stderr)
+                return 1
             return 0
         watcher.install_signals()
         print("开始看微信了。Ctrl+C 停（做完手上这一件再停）。", file=sys.stderr)

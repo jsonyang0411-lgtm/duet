@@ -129,6 +129,8 @@ class Session:
         self.id = session_id or time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         self.history: List[Dict[str, Any]] = []
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
+        self.model_text = ""                   # the model's own final words of the last turn ("" when it said none, or code answered)
+        self.capped = False                    # the last turn had to be wound up because the steps ran out
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
         self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log,
                        notify=self._notify)
@@ -191,7 +193,7 @@ class Session:
         says; it goes to the model as it is."""
         self.ctx.turn += 1
         self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})
-        self.last_handled = None
+        self.last_handled, self.model_text, self.capped = None, "", False
         if operator and self.proposals is not None:
             try:
                 handled = self.proposals.operator_line(self.id, text, say=self.say)
@@ -246,6 +248,7 @@ class Session:
         for step in range(1, max_steps + 1):
             last = step == max_steps   # the last request may not call tools: it says where things stand
             if last and step > 1:
+                self.capped = True
                 self.history.append({"role": "user", "content": [_text(
                     NOTE + "这一轮能用的次数用完了。现在不要再用工具：用已经查到的，告诉运营现在做到哪了、查到了什么、还差什么。")]})
             self._trim()
@@ -256,8 +259,10 @@ class Session:
                       "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2)})
             if not reply.tool_calls:
+                self.model_text = reply.text
                 return reply.text + ("\n（答复被截断了，没有写完。）" if reply.stop == "length" else "")
             self._run_tools(reply.tool_calls, refuse=last)
+        self.model_text = reply.text
         return reply.text or "（这一轮用完了允许的步数，没有得出结论。）"
 
     def _settle(self, mark: int, error: BaseException) -> None:

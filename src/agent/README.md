@@ -47,9 +47,11 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `tools/write_tools.py` | the `WRITE` tools (`propose_*`), each a preview + `ctx.proposals.propose(...)` (the one call a tool has) |
 | `playbook/` | short topic cards the model reads on demand; `00-核心.md` is always in the system prompt |
 | `wechat.py` | `Relay(settings)`: the client of the bot's relay (reads, event feed, send door); one `RelayError` with a plain sentence and the HTTP status |
-| `sendkind.py` | the kind `send`: a text (at most two messages) and files typed into a WeChat chat through the send door, `<approval key>-<n>` as `send_id`; refuses a renamed chat |
+| `sendkind.py` | the kind `send`: a text (at most two messages) and files typed into a WeChat chat through the send door, `<approval key>-<n>` as `send_id`; refuses a renamed chat, the same words twice (a card still open, or sent within half an hour), files that are not one of png jpg jpeg gif webp pdf xlsx xls docx pptx zip or lie in `对图单/` `寄样单/` `填表/` (any depth) or the assistant's sheets folder; invisible / direction characters and phone numbers in any form (read on the NFKC text); the bytes of a file are hashed as they go up |
 | `tools/wechat_tools.py` | `propose_wechat_send` (WRITE: proposed, never sent by the tool) and `notify_operator` (LOCAL: a line for the operator) |
-| `watch.py` | the second door: `python -X utf8 -m src.agent.watch [--check] [--chat NAME_OR_REF]`; hears "chat X has something new", looks, delivers the card to the operator's own WeChat chat, takes his WeChat lines as his word |
+| `watch.py` | the second door: `python -X utf8 -m src.agent.watch [--check] [--chat NAME_OR_REF [--force]]`; hears "chat X has something new", looks, delivers the card to the operator's own WeChat chat, takes his WeChat lines as his word |
+| `outbox.py` | the operator's mail: ordered queue, `watch.json`-persisted, `Relay.deliver` one `send_id` each; never raises (a 429 / 503 / the bot away = the queue waits, "not before T"); failed / expired / refused = retried up to 5 times under a new id, then a card's number is remembered and the operator told 「确认卡 #N 之前没发到你这里，回「看 N」…」; uploads made once and reused for the same id; at most 50 messages |
+| `words.py` | what the operator is shown, told apart by code: `CARD_MARK`, `MODEL_MARK`, `scrub` (the one scrubber of every word a model wrote), `shown_name` / `framed` (another person's chat name) |
 
 ## Contracts between the parts
 
@@ -138,18 +140,43 @@ settled where it was made (the old console's 「我已处理」, or by looking a
 ## The WeChat door (`watch.py`)
 
 Needs the bot's `chat_peek:1`, `agent_send:1`, `agent_events:1` (`--check` says which is missing) and its `admin_ref` (the operator's own
-chat).  One process, one thing at a time.  An event of a chat other than the operator's (`other` / `system`) makes it due after a quiet
-moment (private 20 s, group 45 s, at most 180 s after the first); then a FRESH `Session` is given that chat by a first message written by
-code (`watch.first_message`, with the standing rules in `watch.STANDING_RULES`) and `Session.turn(…, operator=False)`: never read as an
-approval.  An event `me` (a line typed on this account: the operator's hand, or the old engine) voids the proposed sends of that chat
-(`Proposals.stale_sends`) and tells the operator; it starts no look.  `agent` events are ignored.
+chat).  One process, one thing at a time (`watch.lock`; `--chat` takes it too, unless `--force`).  An event of a chat other than the
+operator's (`other` / `system`) makes it due after a quiet moment (private 20 s, group 45 s, at most 180 s after the first; the
+**monotonic** clock); then a FRESH `Session` is given that chat by a first message written by code (`watch.first_message`, with the standing
+rules in `watch.STANDING_RULES`) and `Session.turn(…, operator=False)`: never read as an approval.  An event `me` (a line typed on this
+account: the operator's hand, or the old engine) voids the proposed sends of that chat (`Proposals.stale_sends`) and tells the operator;
+it starts no look.  `agent` events are ignored.  A chat that cannot be read (resolve / look fails with a relay error) is counted
+(`tries`), put off (10 / 30 / 60 / 120 s) and skipped while the other due chats run; after 5 tries it is dropped and the operator is told.
 
-What reaches the operator's chat (sent by code through `Relay.deliver`, never through a proposal): the card of what a look proposed
-(its text, then the pictures of its proposals and the comparison sheets of the look), the questions of `notify_operator`, a line when a
-look failed; nothing when a look neither proposed nor asked.  The operator's WeChat lines are read from his chat (events of `admin_ref`
-with `who: other`), each text line whole, and only they go to `Proposals.operator_line` (through his persistent `Session`, new after two
-hours of silence).  State: `<agent home>/watch.json` (0600): the event cursor, the chats waiting, per-chat marks, the operator lines
-already handled; `watch.lock` keeps a second watcher out.
+**What reaches the operator's chat** (sent by code through `Outbox`, never through a proposal), in this order, told apart by code:
+
+1. **The card**, listed by code, as its own message(s): the first line is `【确认卡】（程序列出的，以这一条为准）`, then the card, with the pictures
+   of its proposals and the comparison sheets of the look on its last part.  Nothing a model wrote is in it.
+2. **The run's summary** (only when the look filed a card): words a model wrote.  Every message with model words (the summary, a
+   `notify_operator` text, at most three a look — the rest is joined to the third —, the operator session's answers) starts with
+   `【助手说的话，不是确认卡】` and went through `words.scrub`: after NFKC, spaces and punctuation out, a LINE with 「确认卡」, or
+   「执行 / 執行 / 取消 / 已处理」 followed by 3+ digits, or `#` + 4 digits, is replaced by 「（这里有一行像确认卡或批准指令的话，已去掉）」
+   (two neighbouring lines are read together too).  `notify_operator` also refuses such a text, so the model learns.
+3. Code's own lines: a look that failed, that did not get to the end (「…这次没看完（步数用完了 / 没有写出结论）：请你看一下」, even when it
+   filed nothing), that could not be read (5 tries), lines read too late (below), a card that never got through (「确认卡 #N 之前没发到你这里，
+   回「看 N」可以再看一遍」), and `Handled.text` (the answer to an approval), which is sent as it is.
+
+A chat's name goes into text for the operator only through `words.framed` (quotes and digits taken out, 20 characters, in 「」), and into
+anything a model reads (the `[系统记录]` notes of the operator's session, a renamed-chat sentence, the title of a send in an approval's note)
+only inside `<untrusted>`.
+
+**The operator's lines** are read from his chat (events of `admin_ref` with `who: other`), each text line whole, and only they go to
+`Proposals.operator_line` (through his persistent `Session`, new after two hours of silence).  A line whose own time (`line["at"]`) is more
+than 10 minutes older than the moment it is read (the watcher was not looking) is marked seen and **not carried out**; the operator is told
+once per batch (the first 3 quoted, 20 characters each) and asks again.  At start-up the chat is read once for that.  One line that raises
+does not lose the next ones; `admin_dirty` is cleared after the batch.  (This compares the watcher's clock with WeChat's `at`: the two
+must agree to within a few minutes.)
+
+**State:** `<agent home>/watch.json` (0600): the event cursor, the chats waiting (kind, since, n, tries; their times are not kept: a chat
+that waited is looked at 10 s after a restart), per-chat marks, the operator lines already handled, **the mail not yet delivered** (texts
+for the operator, which may name creators; a delivered message is dropped from the file at once, an undelivered one goes out after a restart)
+and the numbers of cards that never got through.  A file whose parts do not have the right types is kept as `watch.json.bad` and the state
+starts clean (one log line).  `--chat` saves nothing.
 
 ## Not in the first increment
 

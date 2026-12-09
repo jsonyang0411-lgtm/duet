@@ -1,0 +1,89 @@
+"""The words the WeChat door puts in front of the operator: two lines CODE writes, the one scrubber every word a MODEL wrote
+goes through, and the one way another person's chat name is shown.
+
+The operator answers a confirmation card with 「执行 5012」.  A model that can write text to him could write a card of its
+own, or point him at an older card (「回「执行 5001」」), so what reaches him is told apart by code:
+
+* the card (listed by code) is a message of its own whose first line is ``CARD_MARK``;
+* every message that carries model-written words (a run's summary, a ``notify_operator`` text, the operator session's answers)
+  starts with ``MODEL_MARK``, and its words went through ``scrub`` first.
+
+``scrub`` is deliberately blunt: after NFKC and with spaces and punctuation taken out, a LINE that names 「确认卡」, or has
+「执行 / 執行 / 取消 / 已处理」 followed (anywhere later) by three or more digits, or a ``#`` and four digits, is not shown:
+it is replaced by ``SCRUBBED``.  (Two or three neighbouring lines are looked at together too: the number may be on the next line.)
+A creator's chat name goes into text for the operator only through ``shown_name`` / ``framed``.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import List
+
+CARD_MARK = "【确认卡】（程序列出的，以这一条为准）"
+MODEL_MARK = "【助手说的话，不是确认卡】"
+SCRUBBED = "（这里有一行像确认卡或批准指令的话，已去掉）"
+NAME_MAX = 20
+
+_QUOTES = dict.fromkeys(map(ord, "「」『』\"'“”‘’＂＇`´"))
+_CARDISH = re.compile(r"确认卡|確認卡")
+_APPROVAL = re.compile(r"(?:执行|執行|取消|已处理|已處理).*?[0-9]{3,}")
+_HASH = re.compile(r"#\D{0,2}[0-9]{4}")
+
+
+def _hidden(char: str) -> bool:
+    return unicodedata.category(char)[0] in "ZC"            # spaces, control and format characters (zero width, bidi)
+
+
+def _keys(line: str):
+    """``(text with spaces and punctuation out, text with only spaces and invisible characters out)`` after NFKC."""
+    norm = unicodedata.normalize("NFKC", line)
+    kept = [c for c in norm if not _hidden(c)]
+    return "".join(c for c in kept if unicodedata.category(c)[0] != "P"), "".join(kept)
+
+
+def _bad(bare: str, hashed: str) -> bool:
+    return bool(_CARDISH.search(bare) or _APPROVAL.search(bare) or _HASH.search(hashed))
+
+
+def scrub(text) -> str:
+    """``text`` with every line that looks like a confirmation card or an approval instruction replaced by ``SCRUBBED``."""
+    lines = str(text).split("\n")
+    keys = [_keys(x) for x in lines]
+    flagged = [_bad(*k) for k in keys]
+    for size in (2, 3):                                       # (「执行」 on one line, its number two lines on, a blank line between)
+        for i in range(len(lines) - size + 1):
+            if not any(flagged[i:i + size]) and _bad("".join(k[0] for k in keys[i:i + size]), "".join(k[1] for k in keys[i:i + size])):
+                flagged[i:i + size] = [True] * size
+    out: List[str] = []
+    for line, bad in zip(lines, flagged):
+        if not bad:
+            out.append(line)
+        elif not out or out[-1] != SCRUBBED:
+            out.append(SCRUBBED)
+    return "\n".join(out)
+
+
+def looks_like_card(text) -> bool:
+    return scrub(text) != str(text)
+
+
+def shown_name(name, limit: int = NAME_MAX) -> str:
+    """Another person's chat name as the operator reads it: quotes and digits taken out (it cannot close the frame it is shown
+    in, and no card number can be written in it), control and invisible characters taken out (a line break is a space), at most
+    ``limit`` characters.  Each character is judged by its NFKC form (a full-width digit is a digit); the name is not rewritten."""
+    kept = []
+    for char in str(name or ""):
+        form = unicodedata.normalize("NFKC", char)
+        if char in "\r\n\t\u2028\u2029":
+            kept.append(" ")
+        elif form.translate(_QUOTES) != form or any(c.isdigit() or _hidden(c) and c != " " for c in form):
+            continue
+        else:
+            kept.append(char)
+    return " ".join("".join(kept).split())[:limit].strip() or "（没有名字）"
+
+
+def framed(name, limit: int = NAME_MAX) -> str:
+    """``「name」`` with the name through ``shown_name``: the one frame a chat name is shown in."""
+    return f"「{shown_name(name, limit)}」"
