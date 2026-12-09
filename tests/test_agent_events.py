@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_agent_send_gate import ADMIN, GROUP, GROUP_NAME, HER, HER_NAME, OTHER, OTHER_NAME, TOKEN, Clock, Reader
+from test_agent_send_gate import ADMIN, GROUP, GROUP_NAME, HER, HER_NAME, OTHER, OTHER_NAME, TOKEN, Clock, Reader, listen
 
 from src.relay import agent_events as feed_module
 from src.relay import peek
@@ -51,15 +51,13 @@ class Feed:
         self.relay = ClaudeRelay(config(**self.over), store=RelayStore(":memory:"), send=lambda chat, text: True,
                                  clock=self.clock)
         self.attached = self.relay.set_chat_reader(self.reader)
+        self.server = listen(self.relay)
         self.opened = self.relay.enable_agent_events()
-        self.server = serve(self.relay, "127.0.0.1", 0, TOKEN)
         host, port = self.server.server_address[:2]
         self.url = f"http://{host}:{port}"
 
     def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.relay.stop()
+        self.relay.stop()                                                             # (shuts the server down too)
 
     def restart(self):
         """The bot stopped and started again over the same data folder."""
@@ -367,7 +365,9 @@ def test_stopping_the_bot_ends_a_waiting_poll(make):
     started = time.monotonic()
     poll.start()
     time.sleep(0.3)
+    f.relay._server = None                                                            # (the server stays up to be asked after)
     f.relay.stop()                                                                    # (the relay closes the feed)
+    f.relay._server = f.server
     poll.join(10)
     assert not poll.is_alive() and time.monotonic() - started < 8
     assert answers and answers[0][0] == 503

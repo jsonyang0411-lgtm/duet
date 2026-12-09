@@ -77,6 +77,13 @@ def config(**over):
     return SimpleNamespace(**values)
 
 
+def listen(relay):
+    """The relay's HTTP server up, as ``ClaudeRelay.start`` leaves it (the doors open only on a listening relay), without the
+    delivery thread: the tests run the rounds by hand."""
+    relay._server = serve(relay, "127.0.0.1", 0, TOKEN)
+    return relay._server
+
+
 class Door:
     """The relay as Bot.run makes it with AGENT_SEND on (``serve`` without ``start``: no delivery thread), a fake WeChat."""
 
@@ -94,15 +101,13 @@ class Door:
         self.relay = ClaudeRelay(config(**self.over), store=RelayStore(":memory:"), send=self.send,
                                  send_file=self.send_file, clock=self.clock)
         self.attached = self.relay.set_chat_reader(self.reader)
+        self.server = listen(self.relay)
         self.opened = self.relay.enable_agent_send(self.noter, self.unnoter)
-        self.server = serve(self.relay, "127.0.0.1", 0, TOKEN)
         host, port = self.server.server_address[:2]
         self.url = f"http://{host}:{port}"
 
     def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.relay.stop()
+        self.relay.stop()                           # (shuts the server down too)
 
     def restart(self):
         """The bot stopped and started again over the same data folder."""
@@ -222,10 +227,14 @@ def test_a_backend_that_cannot_read_chats_or_send_keeps_it_shut(tmp_path):
         d.stop()
     relay = ClaudeRelay(config(), store=RelayStore(":memory:"), send=None)       # no WeChat to send with
     relay.set_chat_reader(Reader())
+    listen(relay)
     assert relay.enable_agent_send() is False
+    relay.stop()
     relay = ClaudeRelay(config(), store=RelayStore(":memory:"), send=lambda c, t: True)
     relay.set_chat_reader(Reader())
+    listen(relay)
     assert relay.enable_agent_send(noter=lambda *a, **k: None) is False             # (a note without its un-note)
+    relay.stop()
 
 
 def test_the_door_opens_only_with_its_features_announced(d):
@@ -499,6 +508,7 @@ def test_a_missing_upload_or_a_backend_without_files_fails_before_anything_goes(
     assert d.sent == []                                                           # not even the text
     nofiles = ClaudeRelay(config(), store=RelayStore(":memory:"), send=lambda c, t: True, send_file=None)
     nofiles.set_chat_reader(Reader())
+    listen(nofiles)
     assert nofiles.enable_agent_send() is True
     chunks = iter([PNG, b""])
     f = nofiles.agent_send.upload("b.png", lambda n: next(chunks), len(PNG))[1]["upload_id"]

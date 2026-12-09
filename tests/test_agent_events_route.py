@@ -546,9 +546,10 @@ def agent_run(world, mode="on", read="*", own_hook=None, prm=True, **settings):
     if own_hook is not None:
         run.backend.set_own_message_hook(own_hook)
     run.relay.set_chat_reader(run.backend)
-    run.opened = WeBot._wire_agent_events(run.router._config, run.router, run.relay, run.backend)
     run.server = serve(run.relay, "127.0.0.1", 0, TOKEN)
+    run.relay._server = run.server                                              # (up, as ``ClaudeRelay.start`` leaves it)
     world.servers.append(run.server)
+    run.opened = WeBot._wire_agent_events(run.router._config, run.router, run.relay, run.backend)
     run.url = "http://%s:%s" % run.server.server_address[:2]
     return run
 

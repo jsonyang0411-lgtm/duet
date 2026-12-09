@@ -269,6 +269,12 @@ class ClaudeRelay:
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
+    @property
+    def listening(self) -> bool:
+        """The HTTP server is up (``start`` opened its port): somebody can reach the paths.  False before ``start`` and after
+        a port that could not be opened (``start`` raised), and after ``stop``."""
+        return self._server is not None
+
     def attach_edge(self, edge, token: str) -> None:
         """Let ``edge`` (src/edge EdgeService) answer /edge/* here with ``token``; None detaches."""
         self.edge = edge
@@ -297,12 +303,15 @@ class ClaudeRelay:
         ``agent_send:1`` in GET /relay/health.  ``noter(chat id, text=… | file=…)`` / ``unnoter(note)``: the PRM's
         (``PrmService._note_sent`` / ``_unnote_sent``), called before each message goes and for one that did not; None
         without a PRM.  False, and the paths stay unknown ones, while the switch is off or anything it needs is missing
-        (the settings, 读聊天's reader, a WeChat to send with); the reason is logged when the switch is on."""
+        (the settings, 读聊天's reader, a WeChat to send with, an open HTTP port: ``listening``); the reason is logged when the
+        switch is on."""
         if not agent_door.wanted(self._config):
             return False
         why = agent_door.problem(self._config)
         if not why and (self.peek is None or not self.peek.on):
             why = "no chat reader is attached (读聊天 works only on a backend that can read chats)"
+        if not why and not self.listening:
+            why = "the relay's HTTP port is not open (nobody can reach the door)"
         if not why and self._send is None:
             why = "the bot has no WeChat to send with"
         if not why and (noter is None) != (unnoter is None):
@@ -324,13 +333,16 @@ class ClaudeRelay:
     def enable_agent_events(self) -> bool:
         """agent 模式 (AGENT_MODE): open GET /relay/events, announcing ``agent_events:1`` in GET /relay/health (which then
         also says ``agent.admin_ref``).  False, and the path stays an unknown one, while the switch is off or anything it
-        needs is missing (the settings, 读聊天's reader: the agent reads what it hears of); the reason is logged when the
-        switch is on."""
+        needs is missing (the settings, 读聊天's reader: the agent reads what it hears of; an open HTTP port, ``listening``: a feed
+        nobody can poll would divert every message into nothing); the reason is logged when the switch is on."""
         if not agent_feed.wanted(self._config):
             return False
         why = agent_feed.problem(self._config)
         if not why and (self.peek is None or not self.peek.on):
             why = "no chat reader is attached (读聊天 works only on a backend that can read chats)"
+        if not why and not self.listening:
+            # a feed nobody can poll would divert every message away from the old engine into nothing
+            why = "the relay's HTTP port is not open (nobody can reach the feed): the old engine keeps answering"
         if why:
             logger.warning("AGENT_MODE is on, but the event feed stays off: %s", why)
             return False

@@ -63,6 +63,7 @@ class World:
                                  clock=self.clock)
         self.relay.set_chat_reader(self.reader)
         self.server = serve(self.relay, "127.0.0.1", 0, TOKEN)
+        self.relay._server = self.server                  # (up, as ``ClaudeRelay.start`` leaves it)
         self.url = "http://%s:%s" % self.server.server_address[:2]
         if wired:
             self.wire(b.prm)
@@ -71,9 +72,7 @@ class World:
         return WeBot._wire_agent_send(self.config, self.relay, prm)
 
     def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.relay.stop()
+        self.relay.stop()                                 # (shuts the server down too)
 
     def _answer(self, chat, msg, shown):
         self.sent.append(shown)
