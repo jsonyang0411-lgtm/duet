@@ -63,8 +63,9 @@ def propose(env):
 def test_an_uncertain_write_of_the_old_bot_stops_the_same_proposal(env, node, kw, words):
     entry(env, **kw)
     out = propose(env)
-    when = time.strftime("%m-%d %H:%M", time.localtime(time.time() - kw.get("age", 3600)))
-    assert out.error and out.untrusted and "老机器人" in out.text and words in out.text and when in out.text
+    then = time.time() - kw.get("age", 3600)       # (the entry was stamped a moment ago: its minute, or the one before it)
+    whens = {time.strftime("%m-%d %H:%M", time.localtime(then - back)) for back in (0, 60)}
+    assert out.error and out.untrusted and "老机器人" in out.text and words in out.text and any(w in out.text for w in whens)
     assert "我已处理" in out.text and "平台后台" in out.text and f"…{DY_UID[-4:]}" in out.text and DY_UID not in out.text
     assert env.rows() == [] and executes(node) == []
 
