@@ -1,0 +1,323 @@
+"""The ``WRITE`` tools: each one PREVIEWS (read-only) and files a proposal on the operator's confirmation card.
+
+Nothing here changes anything outside this computer.  A tool writes the order file / the plan file into the work
+folder (the only place it writes), previews through the guards that already exist (``platforms.preview`` under the CLI
+lock, ``assist.py preview`` / the dry run of ``doc fill``) and, when the preview is ready, files it with
+``ctx.proposals.propose``.  What happens next is up to the operator's own line (``执行 12``), read by code in
+``Proposals.operator_line``; no tool here can approve, execute or settle anything.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .. import proposals as P
+from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
+
+_CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
+_ACCOUNT = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{0,39}$")
+_LINK = re.compile(r"^https://docs\.qq\.com/sheet/[A-Za-z0-9_-]{1,64}(\?tab=[A-Za-z0-9_-]{1,40})?$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
+LOAN_KEYS = ("studio", "asked_by", "for", "return_by")
+PLATFORM_FIELDS = {
+    "dy.designated_commission": ("item_id", "creator_platform_id", "commission_rate"),
+    "dy.channel_goods": ("item_id", "creator_platform_id", "title_prefix", "sku_ids"),
+    "xhs.direct_plan": ("creator_platform_id", "items_from", "item_id", "commission_rate"),
+    "wx.designated_commission": ("item_id", "creator_platform_id", "commission_rate", "extra_item_ids"),
+    "wx.exclusive_price": ("item_id", "creator_platform_id", "extra_item_ids"),
+}
+NOTHING_YET = "现在什么都没有做：要等店主自己回「执行 <编号>」才会做。"
+
+
+def _need(ctx: Ctx):
+    if ctx.proposals is None:
+        raise ToolError("这次运行没有开确认卡（没有 Proposals）：不能提议，什么都没做。")
+    return ctx.proposals
+
+
+def _text(value: Any, what: str, limit: int = 200, one_line: bool = True) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{what} 要写，是一段文字。")
+    text = value.strip()
+    if len(text) > limit or (one_line and _CONTROL.search(text)):
+        raise ToolError(f"{what} 写一行，最多 {limit} 个字。")
+    return text
+
+
+def _only(args: dict, allowed) -> None:
+    extra = sorted(set(args) - set(allowed))
+    if extra:
+        raise ToolError("不认识这些参数：" + "、".join(map(str, extra)))
+
+
+def _inside(ctx: Ctx, rel: str) -> str:
+    """A file the model names, as a path inside the work folder (never outside, never through a link out)."""
+    root = Path(ctx.workspace).resolve()
+    try:
+        real = (root / rel).resolve(strict=True)
+        real.relative_to(root)
+    except (OSError, ValueError, RuntimeError):
+        raise ToolError(f"图片 {rel} 不在工作目录里（或者不存在）：只能用工作目录里的文件。")
+    return str(real.relative_to(root)).replace(os.sep, "/")
+
+
+def _write(ctx: Ctx, folder: str, value: dict) -> Tuple[str, str]:
+    """The order / plan file: new, private (0600), inside the work folder.  ``(relative path, sha256)``."""
+    root = Path(ctx.workspace).resolve()
+    where = root / folder
+    where.mkdir(parents=True, exist_ok=True)
+    try:
+        where.resolve().relative_to(root)
+    except ValueError:
+        raise ToolError(f"工作目录里的「{folder}」指到了别处：不写。")
+    name = f"agent-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.json"
+    data = json.dumps(value, ensure_ascii=False, indent=1).encode("utf-8")
+    fd = os.open(str(where / name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return f"{folder}/{name}", hashlib.sha256(data).hexdigest()
+
+
+def _file_proposal(ctx: Ctx, kind: P.Kind, rel: str, payload: dict) -> ToolResult:
+    """Preview, then file; the order / plan file goes again when there is no proposal (it holds her address)."""
+    try:
+        pv = P.preview_now(kind, payload)
+        if not pv.ok:
+            raise ToolError(P.refusal(pv))
+        payload = {**payload, **pv.payload}
+        return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
+    except BaseException:
+        try:
+            (Path(ctx.workspace) / rel).unlink()
+        except OSError:
+            pass
+        raise
+
+
+# ── orders: a sample order, a loan, a return order ───────────────────────────────────────────────────────────────
+
+def _receiver(value: Any) -> dict:
+    if not isinstance(value, dict) or set(value) - set(RECEIVER_KEYS):
+        raise ToolError("receiver 要写这几项：" + "、".join(RECEIVER_KEYS))
+    out = {k: _text(value.get(k), f"receiver.{k}", 200) for k in RECEIVER_KEYS}
+    if len(out["phone"]) > 20:
+        raise ToolError("receiver.phone 写聊天里读到的〈手机N〉，或者手机号。")
+    return out
+
+
+def _hats(ctx: Ctx, value: Any) -> list:
+    if not isinstance(value, list) or not 1 <= len(value) <= 10:
+        raise ToolError("hats 要列出寄哪几顶（1 到 10 顶）：每顶写编码。")
+    out = []
+    for hat in value:
+        hat = {"code": hat} if isinstance(hat, str) else hat
+        if not isinstance(hat, dict) or set(hat) - {"code", "photo", "sku_id", "qty"}:
+            raise ToolError("hats 的每一顶写成编码，或者 {code, photo, sku_id, qty}。")
+        code = _text(hat.get("code"), "hats.code", 64).upper()
+        if not _CODE.match(code):
+            raise ToolError(f"「{code}」不像聚水潭的编码。")
+        one: Dict[str, Any] = {"code": code}
+        if hat.get("photo") not in (None, ""):
+            one["photo"] = _inside(ctx, _text(hat["photo"], "hats.photo", 300))
+        if hat.get("sku_id") not in (None, ""):
+            one["sku_id"] = _text(hat["sku_id"], "hats.sku_id", 40)
+        if hat.get("qty") is not None:
+            if isinstance(hat["qty"], bool) or not isinstance(hat["qty"], int) or not 1 <= hat["qty"] <= 5:
+                raise ToolError("hats.qty 是 1 到 5 的整数（预览会按规矩再查一遍）。")
+            one["qty"] = hat["qty"]
+        out.append(one)
+    return out
+
+
+def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
+    _need(ctx)
+    _only(args, ("creator_platform", "creator_account", "creator_uid", "shop", "hats", "receiver", "logistics",
+                 "again", "loan"))
+    if args.get("again") is not None and not isinstance(args["again"], bool):
+        raise ToolError("again 只能是 true 或 false。")
+    again = args.get("again") is True
+    spec: Dict[str, Any] = {}
+    loan = args.get("loan")
+    if loan is not None:                                    # a 借样单: the boss's own word only (rules/寄样.md)
+        if again or any(args.get(k) for k in ("creator_platform", "creator_account", "creator_uid", "shop")):
+            raise ToolError("借样单不挂达人的平台号、没有「再寄一张」：loan 里写借给谁，别的都不写。")
+        if not isinstance(loan, dict) or set(loan) != set(LOAN_KEYS):
+            raise ToolError("loan 要写这几项（一项不多、一项不少）：" + "、".join(LOAN_KEYS))
+        spec["loan"] = {k: _text(loan[k], f"loan.{k}", 30 if k == "studio" else 120) for k in LOAN_KEYS}
+        action, creator = "jst.loan_order", spec["loan"]["studio"]
+    else:
+        platform = args.get("creator_platform")
+        if platform not in ("dy", "xhs"):
+            raise ToolError("creator_platform 写她带货的平台：dy（抖音）或 xhs（小红书）。不知道就先问店主，不建线下单。")
+        given = [k for k in ("creator_account", "creator_uid") if args.get(k) not in (None, "")]
+        if len(given) != 1:
+            raise ToolError("她的号只写一个：creator_account（抖音号 / 小红书号）或 creator_uid（UID）。")
+        creator = _text(args[given[0]], given[0], 40)
+        if not _ACCOUNT.match(creator):
+            raise ToolError(f"{given[0]} 不像一个号（只有字母、数字、下划线、点、横线）。")
+        spec.update(creator_platform=platform, **{given[0]: creator})
+        if args.get("shop") not in (None, ""):
+            if args["shop"] not in ("dy", "xhs"):
+                raise ToolError("shop 只能是 dy 或 xhs。")
+            spec["shop"] = args["shop"]
+        action = "jst.sample_order"
+    spec["hats"] = _hats(ctx, args.get("hats"))
+    spec["receiver"] = _receiver(args.get("receiver"))
+    if args.get("logistics") not in (None, ""):
+        spec["logistics"] = _text(args["logistics"], "logistics", 30).upper()
+    rel, sha = _write(ctx, "寄样单", spec)
+    payload = {"spec": rel, "spec_sha256": sha, "command": "create-again" if again else "create", "loan": loan is not None,
+               "action": action, "creator": creator}
+    return _file_proposal(ctx, P.OrderKind(settings), rel, payload)
+
+
+def _return(settings, ctx: Ctx, args: dict) -> ToolResult:
+    _need(ctx)
+    _only(args, ("creator_platform_id", "waybills", "comments"))
+    creator = _text(args.get("creator_platform_id"), "creator_platform_id", 40)
+    if not _ACCOUNT.match(creator):
+        raise ToolError("creator_platform_id 写她的抖音号或小红书号（不是昵称，不是 UID）。")
+    waybills = args.get("waybills")
+    if not isinstance(waybills, list) or not 1 <= len(waybills) <= 5:
+        raise ToolError("waybills 写她寄回的运单号，1 到 5 个，照她发的抄。")
+    spec: Dict[str, Any] = {"action": "jst.return_order", "creator_platform_id": creator,
+                            "waybills": [_text(w, "waybills", 40) for w in waybills]}
+    if args.get("comments") not in (None, ""):
+        spec["comments"] = _text(args["comments"], "comments", 200)
+    rel, sha = _write(ctx, "寄样单", spec)
+    payload = {"spec": rel, "spec_sha256": sha, "command": "create", "loan": False, "action": "jst.return_order",
+               "creator": creator}
+    return _file_proposal(ctx, P.OrderKind(settings), rel, payload)
+
+
+# ── a platform action ────────────────────────────────────────────────────────────────────────────────────────────
+
+def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
+    _need(ctx)
+    name = args.get("action")
+    if name not in P.PLATFORM_ACTIONS:
+        raise ToolError("action 只能是：" + "、".join(P.PLATFORM_ACTIONS))
+    _only(args, ("action", *PLATFORM_FIELDS[name]))
+    if args.get("items_from") not in (None, "samples"):
+        raise ToolError("items_from 只能是 samples（按她的小红书寄样单挑款）。")
+    raw = {k: v for k, v in args.items() if v not in (None, "", [])}
+    return _file_proposal_platform(settings, ctx, raw)
+
+
+def _file_proposal_platform(settings, ctx: Ctx, raw: dict) -> ToolResult:
+    kind = P.PlatformKind(settings)
+    pv = P.preview_now(kind, {"action": raw})
+    if not pv.ok:
+        raise ToolError(P.refusal(pv))
+    payload = {"action": pv.payload["action"]}
+    return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
+
+
+# ── an agency's online sheet ─────────────────────────────────────────────────────────────────────────────────────
+
+def _doc(settings, ctx: Ctx, args: dict) -> ToolResult:
+    _need(ctx)
+    _only(args, ("link", "plan"))
+    link = _text(args.get("link"), "link", 200)
+    if not _LINK.match(link):
+        raise ToolError("link 要是腾讯文档在线表格：https://docs.qq.com/sheet/<文件ID>?tab=<子表ID>（只认这种）。")
+    plan = args.get("plan")
+    if (not isinstance(plan, dict) or not isinstance(plan.get("rows"), list) or not 1 <= len(plan["rows"]) <= 100
+            or not str(plan.get("brand") or "").strip() or "brand_col" not in plan):
+        raise ToolError("plan 要是一个对象：brand、brand_col、rows（1 到 100 行），样子照填表规则里的。")
+    rel, sha = _write(ctx, "填表", plan)
+    payload = {"spec": rel, "spec_sha256": sha, "link": link, "rows": len(plan["rows"])}
+    return _file_proposal(ctx, P.DocKind(settings), rel, payload)
+
+
+# ── the tools ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _str(about: str, **more) -> dict:
+    return {"type": "string", "description": about, **more}
+
+
+RECEIVER_SCHEMA = {"type": "object", "description": "收件信息，一项都不能少；东莞、中山这类不设区县的市，district 写镇或街道。"
+                   "phone 写聊天里读到的〈手机N〉，不要自己写号码。",
+                   "properties": {k: {"type": "string"} for k in RECEIVER_KEYS}, "required": list(RECEIVER_KEYS),
+                   "additionalProperties": False}
+HATS_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 10, "description": "寄哪几顶：每顶写聚水潭编码；对过图的写 photo（工作目录里她的图）。",
+               "items": {"type": "object", "properties": {"code": _str("聚水潭编码"), "photo": _str("工作目录里她的图，比如 图片/1.jpg"),
+                                                          "sku_id": _str("编码对上几个 SKU 时选一个"),
+                                                          "qty": {"type": "integer", "minimum": 1, "maximum": 5}},
+                         "required": ["code"], "additionalProperties": False}}
+SAMPLE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "creator_platform": _str("她带货的平台：dy 抖音 / xhs 小红书（借样单不写）", enum=["dy", "xhs"]),
+        "creator_account": _str("她的抖音号 / 小红书号（不是昵称）；和 creator_uid 二选一"),
+        "creator_uid": _str("她的 UID；和 creator_account 二选一"),
+        "shop": _str("发货的店：dy 抖店 / xhs 小红书店；不写就是她的平台", enum=["dy", "xhs"]),
+        "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
+        "logistics": _str("快递代码；不写就是中通 ZTO，顺丰只有店主说了才写 SF"),
+        "again": {"type": "boolean", "description": "她 7 天内已经有寄样单、店主明说再寄一张（补寄、多寄）才写 true"},
+        "loan": {"type": "object", "description": "借样单（线下单）：只有老板亲口要借给造型工作室 / 明星 / 剧组才写；写了就不写 creator_*、shop、again",
+                 "properties": {"studio": _str("借给谁（30 字以内）"), "asked_by": _str("谁要借的，在哪儿说的"),
+                                "for": _str("借去做什么"), "return_by": _str("哪天前寄回 YYYY-MM-DD")},
+                 "required": list(LOAN_KEYS), "additionalProperties": False}},
+    "required": ["hats", "receiver"], "additionalProperties": False}
+RETURN_SCHEMA = {
+    "type": "object",
+    "properties": {"creator_platform_id": _str("她的抖音号或小红书号（不是 UID、不是昵称）"),
+                   "waybills": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string"},
+                                "description": "她寄回的运单号，照她发的抄；我们寄给她的运单号不建退样单"},
+                   "comments": _str("寄回了哪几件（她说了才写）")},
+    "required": ["creator_platform_id", "waybills"], "additionalProperties": False}
+PLATFORM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": _str("要做的动作", enum=list(P.PLATFORM_ACTIONS)),
+        "item_id": _str("商品 ID（抖店：数字；小红书 24 位；微信小店：商品目录里的）"),
+        "creator_platform_id": _str("达人的号：dy.* 写她的抖音 UID（数字）；xhs 写小红书号 / userId；wx.* 写她的视频号带货 ID（wx 加 16 位）"),
+        "commission_rate": {"type": "number", "minimum": 1, "maximum": 25, "description": "佣金率 %，最高 25；抖音是整数"},
+        "extra_item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "wx.* 同时开的其他商品"},
+        "title_prefix": _str("dy.channel_goods 的标题前缀，像「【某某专属】」"),
+        "sku_ids": {"type": "array", "items": {"type": "string"}, "description": "dy.channel_goods 只做这几个颜色（SKU）；不写就是全部"},
+        "items_from": _str("xhs.direct_plan 要口令时写 samples（按她的小红书寄样单挑款，不写 item_id）", enum=["samples"])},
+    "required": ["action", "creator_platform_id"], "additionalProperties": False}
+DOC_SCHEMA = {
+    "type": "object",
+    "properties": {"link": _str("腾讯文档在线表格的链接 https://docs.qq.com/sheet/<文件ID>?tab=<子表ID>"),
+                   "plan": {"type": "object", "description": "填表的 plan：brand、brand_col、header_row、rows（每行 sheet_row 和 cells：列→值）",
+                            "properties": {"brand": {"type": "string"}, "brand_col": {}, "header_row": {"type": "integer"},
+                                           "rows": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object"}}},
+                            "required": ["brand", "brand_col", "rows"]}},
+    "required": ["link", "plan"], "additionalProperties": False}
+
+
+def register(registry: Registry, settings) -> None:
+    tools = (
+        ("propose_sample_order", _sample, SAMPLE_SCHEMA,
+         "为店主列一张寄样单（或借样单）的确认卡。预览会查：号和平台、每一顶的编码、收件信息、7 天内她有没有寄样单、"
+         "机器人和聚水潭里有没有在建的、对图、独享款。预览通过才列进卡里；不通过会告诉你原因。"
+         "只是预览：现在什么都没有建，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经建了。"),
+        ("propose_return_order", _return, RETURN_SCHEMA,
+         "为店主列一张退样单的确认卡（她寄回了样品、发了运单号）。预览会查她的寄样单、运单号是不是我们寄给她的、聚水潭里有没有已经登记。"
+         "只是预览：什么都没有建，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经建了。"),
+        ("propose_platform_action", _platform, PLATFORM_SCHEMA,
+         "为店主列一个平台动作的确认卡：dy.designated_commission 抖音专属佣金（item_id、creator_platform_id、commission_rate）；"
+         "dy.channel_goods 抖音专属链接（item_id、creator_platform_id、title_prefix，可加 sku_ids）；"
+         "xhs.direct_plan 小红书定向计划 / 口令（creator_platform_id 加 items_from=samples，或 item_id 加 commission_rate）；"
+         "wx.designated_commission 微信小店专属佣金（item_id、creator_platform_id、commission_rate，可加 extra_item_ids）；"
+         "wx.exclusive_price 微信小店专属价（item_id、creator_platform_id，可加 extra_item_ids）。"
+         "预览会查：店铺和账号、独享款、佣金上限 25%、价格底线、平台登录和风控。预览通过才列进卡里。"
+         "只是预览：平台上什么都没有动，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经做了。"),
+        ("propose_doc_fill", _doc, DOC_SCHEMA,
+         "为店主列一次填机构腾讯文档在线表格的确认卡：你给 plan，先演练（什么都不写），列出每一格写什么、现在是什么。"
+         "只是演练：表格里什么都没有写。店主要先在页面上看那几行，再自己回「执行 <编号>」，回了才写。你不能替他回。"),
+    )
+    for name, run, schema, about in tools:
+        registry.add(Tool(name=name, about=about, schema=schema, kind=WRITE,
+                          run=lambda ctx, args, _run=run: _run(settings, ctx, args)))
