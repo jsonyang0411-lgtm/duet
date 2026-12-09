@@ -247,7 +247,8 @@ class PlatformKind(Kind):
         caveat = (platforms.ACTIONS.get(action["action"]) or {}).get("caveat")
         if caveat:
             lines.append("提醒：" + caveat)
-        return Preview(True, [safe(line, ids) for line in lines], block.get("run") or {}, payload={"action": action})
+        return Preview(True, [safe(line, ids)[:400] for line in lines[:400]], block.get("run") or {},
+                       payload={"action": action})
 
     def execute(self, item, key, say, held):
         worker, platforms, config, cfg, catalog = self._env()
@@ -272,12 +273,13 @@ class PlatformKind(Kind):
         words = f"{outcome}：{platforms.outcome_text(outcome)}"
         ids = self.ids(item["payload"])
         mine = [safe(p, ids) for p in checked.get("problems") or []][:5]
+        earlier = record.get("earlier") if isinstance(record.get("earlier"), dict) else {}
+        if earlier.get("outcome"):                      # ALREADY_RUN: never run again, the earlier outcome is the answer
+            mine.append("这个批准号上一次的结果：" + platforms.outcome_text(str(earlier["outcome"])))
         created = checked.get("created") or {}
         shown = platforms.without_code({"created": created})["created"]
         kept = {"outcome": outcome, "written": written, "problems": mine, "created": shown}
-        said = [f"  {CREATED_WORDS[k]}：{safe(created[k], ids) if k != 'invite_code' else created[k]}" if not isinstance(
-            created[k], list) else f"  {CREATED_WORDS[k]}：{'、'.join(map(str, created[k]))}"
-                for k in CREATED_WORDS if k in created and k not in ("creator_account", "creator_uid")]
+        said = _created_lines(created, ids)
         known = "；".join(f"{CREATED_WORDS[k]} {created[k]}" for k in MODEL_SEES if k in created)
         hidden = "、".join(CREATED_WORDS[k] for k in created if k in CREATED_WORDS and k not in MODEL_SEES)
         tell = (f"（{known}）" if known else "") + (f"；{hidden}已经给运营看了，不在这里" if hidden else "")
@@ -291,6 +293,17 @@ class PlatformKind(Kind):
                 f"核对完了回「已处理 {item['bundle']} 的 {item['n']}」。")
         return Outcome("unknown", [hold, *[f"  {p}" for p in mine], *said],
                        f"结果不确定（{words}）{tell}：不要再提同样的事，等运营核对", kept, f"结果不确定（{words}）")
+
+
+def _created_lines(created: dict, ids) -> List[str]:
+    """What an execution made, for the operator (the 口令 and the links too: they are his to give to her)."""
+    out = []
+    for key, label in CREATED_WORDS.items():
+        if key in created:
+            value = created[key]
+            value = "、".join(map(str, value)) if isinstance(value, list) else str(value)
+            out.append(f"  {label}：" + (value if key == "invite_code" else safe(value, ids)).replace("\n", "\n    "))
+    return out
 
 
 class _AssistKind(Kind):
@@ -445,7 +458,7 @@ class DocKind(_AssistKind):
 
 def _tidy(lines: List[str]) -> List[str]:
     out: List[str] = []
-    for line in lines:
+    for line in lines[:500]:
         if line.strip() or (out and out[-1].strip()):
             out.append(line[:300])
     while out and not out[-1].strip():
@@ -507,6 +520,7 @@ class Proposals:
             pass
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
         self._db.executescript(SCHEMA)
         self._q("UPDATE items SET state = 'unknown', updated_at = ?, result = ? WHERE state = 'executing'",
                 self._now(), "程序在做这一项的时候停了：不知道平台上做了没有，请到平台后台核对")
@@ -567,7 +581,10 @@ class Proposals:
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-        ctx.log({"event": "proposal", "bundle": bundle, "n": n, "kind": kind, "title": safe(title, ids)})
+        try:
+            ctx.log({"event": "proposal", "bundle": bundle, "n": n, "kind": kind, "title": safe(title, ids)})
+        except Exception:                                      # (a log that cannot be written never undoes a filed proposal)
+            pass
         return (f"已列入确认卡 #{bundle} 第 {n} 项：{safe(title, ids)}。预览通过，但现在什么都没有做：要等店主回"
                 f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了。")
 
@@ -624,7 +641,7 @@ class Proposals:
             return bad
         done, kept = [], []
         for it in chosen:
-            if it["state"] in ("proposed", "approved", "stale") and self._set(it["id"], state="cancelled"):
+            if self._set(it["id"], "state IN ('proposed', 'stale')", state="cancelled"):
                 done.append(it["n"])
             else:
                 kept.append(f"第 {it['n']} 项已经是「{STATE_WORDS.get(it['state'], '')[1:-1] or it['state']}」，取消不了")
@@ -707,21 +724,33 @@ class Proposals:
                 if mine & set(o["targets"])] if mine else []
 
     def _do_item(self, item: dict, say) -> Step:
-        kind, iid, n, title = self.kinds[item["kind"]], item["id"], item["n"], item["title"]
+        """One approved item, start to end.  Whatever goes wrong before the executor is called leaves the item as
+        it was (``proposed``), or ``stale`` when it can never run; after that nothing is run again."""
+        iid, n, title = item["id"], item["n"], item["title"]
+        kind = self.kinds.get(item["kind"])
+        if kind is None or not self._set(iid, "state = 'proposed'", state="approved"):
+            return Step(n, title, False, ["没有执行：这一项的状态变了，或者我不认识它的种类。"], "没有执行：状态变了")
+        try:
+            return self._run_item(kind, item, say)
+        except BaseException:
+            self._set(iid, "state = 'approved'", state="proposed")       # (an item already executing is not touched)
+            raise
 
-        def stop(said, note, state=None, **columns) -> Step:
-            self._set(iid, state=state or "proposed", **columns)
+    def _run_item(self, kind: Kind, item: dict, say) -> Step:
+        iid, n, title = item["id"], item["n"], item["title"]
+
+        def stop(said, note, state="proposed", **columns) -> Step:
+            self._set(iid, "state = 'approved'", state=state, **columns)
             return Step(n, title, False, said, note)
 
-        self._set(iid, state="approved")
         why = self._blocked(item)
         if why:
             return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
         with contextlib.ExitStack() as stack:
             try:
                 held = kind.enter(stack, EXECUTE_WAIT_SEC)
-            except Busy as e:
-                return stop([f"没有执行：{e}"], "没有执行：平台命令锁没拿到")
+            except (Busy, ToolError) as e:
+                return stop([f"没有执行：{e}"], "没有执行：平台命令锁没拿到或者平台模块不能用")
             bad = kind.verify(item["payload"])
             if bad:
                 return stop([f"没有执行：{bad}，这一项作废了，要重新提议。"], f"没有执行：{bad}，作废了", "stale", result=bad)
@@ -729,8 +758,9 @@ class Proposals:
                 say(f"第 {n} 项的预览放久了，先重新预览一次…")
                 try:
                     pv = kind.preview(item["payload"], held)
-                except ToolError as e:
-                    return stop([f"没有执行：重新预览没做成（{e}）。要执行请再回一次。"], "没有执行：重新预览没做成")
+                except Exception as e:
+                    return stop([f"没有执行：重新预览没做成（{type(e).__name__}：{str(e)[:200]}）。要执行请再回一次。"],
+                                "没有执行：重新预览没做成")
                 if not pv.ok:
                     why = "；".join(x.strip() for x in pv.problems)[:300]
                     return stop([f"没有执行：重新预览以后不通过了（{why}），这一项作废了，要重新提议。"],
@@ -738,16 +768,15 @@ class Proposals:
                 payload = {**item["payload"], **pv.payload}
                 new = digest_of(payload, pv.run, pv.lines)
                 if new != item["digest"]:
-                    step = stop(["没有执行：预览变了（下面是新的），要执行请再回一次。", *pv.lines],
-                                "没有执行：预览变了，新的预览已经给运营看了，等他再回「执行」",
-                                lines=pv.lines, run=pv.run, payload=payload, digest=new, previewed_at=self._now(),
+                    return stop(["没有执行：预览变了（下面是新的），要执行请再回一次。", *pv.lines],
+                                "没有执行：预览变了，新的预览已经给运营看了，等他再回「执行」", lines=pv.lines, run=pv.run,
+                                payload=payload, digest=new, previewed_at=self._now(),
                                 targets=kind.targets(payload, pv.run))
-                    return step
-                self._set(iid, payload=payload, previewed_at=self._now())
+                self._set(iid, "state = 'approved'", payload=payload, previewed_at=self._now())
                 item["payload"] = payload
             item["related"] = self._related(item)
             key = kind.make_key(item)
-            if not self._set(iid, "state = 'approved'", state="executing", key=key):
+            if not self._set(iid, "state = 'approved'", state="executing", key=key):      # committed: the key, then the call
                 return Step(n, title, False, ["没有执行：这一项的状态变了。"], "没有执行：状态变了")
             say(f"正在做第 {n} 项：{title} …")
             try:

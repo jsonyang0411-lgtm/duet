@@ -358,3 +358,74 @@ def test_an_item_cannot_be_approved_by_another_route(env, node):
     public = [n for n in dir(env.proposals) if not n.startswith("_") and callable(getattr(env.proposals, n))]
     assert sorted(public) == ["card", "operator_line", "propose"]
     assert not hasattr(env.proposals, "execute") and not hasattr(env.proposals, "approve")
+
+
+def test_the_preview_context_is_the_workers_minus_its_job_keys(tmp_path, monkeypatch, node):
+    cfg = node.settings()["platforms"]
+    cfg["xhs_plan_coupons"] = True
+    env = Env(tmp_path, monkeypatch, cfg)
+    contexts = []
+    plan = {"action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01", "items_from": "samples",
+            "commission_rate": "25"}
+    dy = {"action": "dy.designated_commission", "item_id": DY_ITEM, "creator_platform_id": DY_UID,
+          "commission_rate": "20"}
+
+    def preview(raw, cfg, **k):
+        contexts.append((raw["action"], k["context"]))
+        return {"verdict": "ready", "action": raw, "problems": [], "facts": [], "steps": [],
+                "run": {"steps": ["create", "code"]}}
+
+    monkeypatch.setattr(env.platforms, "preview", preview)
+    env.call("propose_platform_action", {"action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01",
+                                         "items_from": "samples"})
+    env.call("propose_platform_action", {**dy, "commission_rate": 20})
+    (name1, c1), (name2, c2) = contexts
+    assert c1["coupons"] is True and "coupons" not in c2                 # only a 口令 asks for its 直播价券
+    for c in (c1, c2):
+        assert set(c) <= {"invite_ledger", "douyin_ids", "coupons"}      # no job_id / party_id / audit of a worker's job
+        assert c["douyin_ids"] == [] and c["invite_ledger"].endswith("creator-invites")
+    (tmp_path / "off").mkdir()
+    off = Env(tmp_path / "off", monkeypatch, node.settings()["platforms"])     # the switch off: no coupons asked
+    monkeypatch.setattr(off.platforms, "preview", preview)
+    contexts.clear()
+    off.call("propose_platform_action", {"action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01",
+                                         "items_from": "samples"})
+    assert "coupons" not in contexts[0][1]
+
+
+def test_channel_products_an_earlier_try_made_are_handed_to_the_next_execution(env, monkeypatch):
+    link = {"action": "dy.channel_goods", "item_id": DY_ITEM, "creator_platform_id": DY_UID,
+            "title_prefix": "【小美专属】", "exclusive": True, "convention": 1}
+    partial = env.platforms.record("PARTIAL", ["建好了渠道品，没绑上她"])
+    partial["steps"] = [{"name": "create", "execute": True, "outcome": "VERIFIED_SUCCESS"}]
+    partial["created"] = {"channel_id": "7200000000000001"}
+    seen = _canned(env, monkeypatch, link, {"steps": ["create", "bind"]}, partial)
+    args = {"action": "dy.channel_goods", "item_id": DY_ITEM, "creator_platform_id": DY_UID, "title_prefix": "【小美专属】"}
+    assert not env.call("propose_platform_action", args).error
+    out = env.proposals.operator_line("s1", "执行 1")
+    assert env.state() == "unknown" and "7200000000000001" in out.text and "渠道品 ID" in out.text
+    assert "leftover" not in seen["kwargs"]["context"]
+    assert not env.call("propose_platform_action", args).error
+    assert "不能直接做" in env.proposals.operator_line("s1", "执行 2").text
+    env.proposals.operator_line("s1", "已处理 1 的 1")
+    env.proposals.operator_line("s1", "执行 2")
+    assert seen["kwargs"]["context"]["leftover"] == ["7200000000000001"]
+
+
+def test_a_worker_with_another_home_is_not_touched(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(env.worker, "HOME_DIR", tmp_path / "elsewhere")
+    out = env.call("propose_platform_action", designated())
+    assert out.error and "锁和台账会对不上" in out.text and env.rows() == []
+
+
+def test_an_approval_key_the_ledger_already_has_is_reported_and_never_run_again(env, monkeypatch):
+    rec = env.platforms.record("ALREADY_RUN", ["这次批准已经执行过（或者执行到一半中断了），不会再执行；结果以平台后台为准"])
+    rec["earlier"] = {"outcome": "VERIFIED_SUCCESS", "finished_at": 1.0}
+    calls = []
+    _canned(env, monkeypatch, designated(), {"steps": ["designated"]}, rec)
+    real = env.platforms.execute
+    monkeypatch.setattr(env.platforms, "execute", lambda *a, **k: calls.append(1) or real(*a, **k))
+    assert not env.call("propose_platform_action", designated()).error
+    out = env.proposals.operator_line("s1", "执行 1")
+    assert env.state() == "unknown" and "ALREADY_RUN" in out.text and "写入成功，读回核验通过" in out.text
+    assert calls == [1] and "不能再执行" in env.proposals.operator_line("s1", "执行 1 的 1").text and calls == [1]

@@ -247,6 +247,56 @@ def test_ids_in_the_card_and_the_answers_are_their_last_four_and_phones_are_mask
     assert "5100000000000002" not in card and "…0002" in card and "139****5678" in card and "13912345678" not in card
 
 
+def test_whatever_goes_wrong_before_the_executor_leaves_the_item_waiting(store):
+    fake_propose(store, "a")
+    store.clock.later(31)
+
+    def broken(payload, held=None):
+        raise RuntimeError("boom")
+
+    store.kind.preview = broken
+    out = store.proposals.operator_line("s1", "执行 1")
+    assert "重新预览没做成" in out.text and "RuntimeError" in out.text and store.state() == "proposed"
+    assert store.kind.ran == []
+    store.kind.enter = lambda stack, wait: (_ for _ in ()).throw(ToolError("平台模块不能用"))
+    out = store.proposals.operator_line("s1", "执行 1")
+    assert "平台模块不能用" in out.text and store.state() == "proposed" and store.kind.ran == []
+
+
+def test_an_interrupt_in_the_executor_is_unknown_and_goes_on_up(store):
+    fake_propose(store, "a")
+
+    def interrupted(item, key, say, held):
+        raise KeyboardInterrupt()
+
+    store.kind.execute = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        store.proposals.operator_line("s1", "执行 1")
+    assert store.state() == "unknown"
+    again = store.proposals.operator_line("s1", "执行 1 的 1")
+    assert "不能再执行" in again.text
+
+
+def test_an_interrupt_before_the_executor_puts_the_item_back(store):
+    fake_propose(store, "a")
+    store.clock.later(31)
+
+    def interrupted(payload, held=None):
+        raise KeyboardInterrupt()
+
+    store.kind.preview = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        store.proposals.operator_line("s1", "执行 1")
+    assert store.state() == "proposed" and store.kind.ran == []
+
+
+def test_an_item_of_a_kind_that_is_not_known_is_not_run(store):
+    fake_propose(store, "a")
+    store.proposals._db.execute("UPDATE items SET kind = 'shell'")
+    out = store.proposals.operator_line("s1", "执行 1")
+    assert "不认识" in out.text and store.kind.ran == [] and store.state() == "proposed"
+
+
 # ── the structure: no tool reaches an executor ───────────────────────────────────────────────────────────────────
 
 def test_the_write_tools_are_write_tools_and_say_nothing_happens_before_the_operator_answers(tmp_path, monkeypatch):

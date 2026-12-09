@@ -170,6 +170,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
             spec["shop"] = args["shop"]
         action = "jst.sample_order"
     spec["hats"] = _hats(ctx, args.get("hats"))
+    if loan is not None and any("sku_id" in h for h in spec["hats"]):
+        raise ToolError("借样单的 hats 不收 sku_id（只有 code、photo、qty）。")
     spec["receiver"] = _receiver(args.get("receiver"))
     if args.get("logistics") not in (None, ""):
         spec["logistics"] = _text(args["logistics"], "logistics", 30).upper()
