@@ -50,10 +50,10 @@ def _line(value: Any, what: str, limit: int, empty_ok: bool = False) -> str:
         raise ToolError(f"{what} 不能是空的。")
     if _CONTROL.search(value.replace("\n", " ").replace("\t", " ")) or "<" in text or ">" in text:
         raise ToolError(f"{what} 里有控制字符或 < >：卡片是网页做的，这些不收。")
-    if len(text) > limit:
-        raise ToolError(f"{what} 太长了（最多 {limit} 个字）。")
     if phone_in(text) or "〈手机" in text:
         raise ToolError(f"{what} 里有手机号：卡上不能有。")
+    if len(text) > limit:
+        raise ToolError(f"{what} 太长了（最多 {limit} 个字）。")
     return text
 
 
@@ -132,6 +132,8 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
     creator = " ".join(str(args.get("creator") or "").split())
     if not creator or len(creator) > 60 or _CONTROL.search(creator):
         raise ToolError("creator 写达人的名字（微信备注或档案里的，用来写卡上的「…专属」；称呼另外写在 call 里更好）。")
+    if phone_in(creator) or "〈手机" in creator:
+        raise ToolError("creator 里有手机号：卡上的「…专属」可能用它，写达人的名字，不写号码。")
     try:
         hc = _module()
     except Exception as e:

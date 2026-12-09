@@ -20,6 +20,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
+from .phones import mask_phones, phone_in, phone_spans, texts_of   # noqa: F401 (the ONE phone reader; the tools import it from here)
 from .wechat import Relay, RelayError
 from .words import framed
 
@@ -32,11 +33,8 @@ ATTACH_TYPES = ("png", "jpg", "jpeg", "gif", "webp", "pdf", "xlsx", "xls", "docx
 OWN_CHAT = "这是店主自己的聊天：跟店主说话直接在回答里说，不用提议发送。"
 _CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩]")
 _INVISIBLE = "\u3164\u115f\u1160\u2800\u034f\u180e\u17b4\u17b5\uffa0"      # (look like a space or like nothing, are not format characters)
-_NUMERALS = str.maketrans("〇零一二三四五六七八九", "００１２３４５６７８９")      # (full-width: NFKC turns them into 0-9)
 _BRACES = re.compile(r"[{}｛｝]")
 _MASKED = re.compile(r"〈(?:手机|证件)[0-9０-９]*〉")
-_PHONE = re.compile(r"(?<![0-9])1[3-9][0-9]{9}(?![0-9])")
-_BETWEEN = re.compile(r"(?<=[0-9])[ \-－_·•.,，/\\\u2010-\u2015](?=[0-9])")
 _BLANK = re.compile(r"\n\s*\n")
 _TOKEN = re.compile(r"^(?:sent_so_far=\d+/\d+; )?([A-Za-z_]+)")
 REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "chat_gone": "聊天列表里找不到这个聊天了",
@@ -49,13 +47,6 @@ REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "c
 UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "只发出去了一部分（话和文件各一半）",
           "queued": "机器人还没来得及发，也可能还在发", "sending": "机器人还没来得及发，也可能还在发",
           "unknown": "连不上机器人，不知道它收到没有"}
-
-
-def phone_in(text: str) -> bool:
-    """A phone number in ``text`` as a person would read it: after NFKC (full-width digits, Chinese numerals as digits), with
-    the separators people put between digits taken out."""
-    norm = unicodedata.normalize("NFKC", text.translate(_NUMERALS))
-    return bool(_PHONE.search(_BETWEEN.sub("", "".join(c for c in norm if unicodedata.category(c) != "Cf"))))
 
 
 def clean_text(value: Any) -> str:

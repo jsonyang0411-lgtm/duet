@@ -205,6 +205,17 @@ def test_the_words_of_a_card_carry_no_markup_no_phone_number_and_no_control_char
     assert sells_bad.error and "< >" in sells_bad.text
 
 
+@pytest.mark.parametrize("number", ["13800138000", "+86 138 0013 8000", "138\n0013\n8000", "138*0013*8000", "壹叁捌零零壹叁捌零零零", "86-13800138000"])
+def test_a_phone_number_in_any_form_is_refused_in_every_word_of_a_card_the_creators_name_and_the_call_included(world, number):
+    """Review N3 (p_hand2.py): ``creator`` was never read for a number, and it is what a 「抖音-名字」 remark's 「…专属」 line is built from."""
+    for args in ({"creator": "小美" + number, "items": [item()]}, {"creator": "小美", "call": number, "items": [item()]},
+                 {"creator": "小美", "items": [item(audience="女性 " + number)]}, {"creator": "小美", "items": [item(material=number)]},
+                 {"creator": "小美", "items": [item(colors=[number])]}, {"creator": "小美", "items": [item(sells=[{"head": "好", "rest": number}])]}):
+        got = world.call(**args)
+        assert got.error and "手机号" in got.text, (args, got.text)
+    assert world.calls() == []
+
+
 def test_python_3_9_loads_the_renderer_by_its_path_and_checks_a_request(tmp_path):
     home = tmp_path / "home39"
     home.mkdir()

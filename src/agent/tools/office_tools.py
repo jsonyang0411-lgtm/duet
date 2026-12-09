@@ -20,7 +20,7 @@ from typing import Any, List
 
 from .. import office, office_pptx
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import phone_in
+from ..sendkind import mask_phones, phone_in, texts_of
 from ..wechat import RelayError, fetch_file, file_lines
 from .local_tools import TEXT_CAP, confine, fit_text, relative
 
@@ -79,10 +79,13 @@ def _out_name(value: Any) -> str:
     return value
 
 
-def _no_phones(texts: List[str], where: str) -> None:
-    for text in texts:
-        if phone_in(text) or "〈手机" in text or "〈证件" in text:
-            raise ToolError(f"{where}里有手机号（或〈手机N〉占位符）：手机号不写进文件，写之前请店主定（要给对方号码请店主自己发）。")
+def _no_phones(values: List[Any], where: str) -> None:
+    """Every value the model gave for a place of words (a string, or a number: it is read as its text) is read by the one phone
+    reader of the agent (``sendkind.phone_in``); a number or a placeholder in it refuses the whole call."""
+    for value in values:
+        for text in texts_of(value):
+            if phone_in(text) or "〈手机" in text or "〈证件" in text:
+                raise ToolError(f"{where}里有手机号（或〈手机N〉占位符）：手机号不写进文件，写之前请店主定（要给对方号码请店主自己发）。")
 
 
 def _picture_path(ctx: Ctx, value: Any, what: str) -> Path:
@@ -208,13 +211,14 @@ def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("cells 和 pictures 要写成列表。")
     if not cells and not pictures:
         raise ToolError("cells 里没有要写的格子。")
-    _no_phones([e["value"] for e in cells if isinstance(e, dict) and isinstance(e.get("value"), str)], "要写的格子")
+    _no_phones([e.get("value") for e in cells if isinstance(e, dict)], "要写的格子")
     pics = []
     for n, entry in enumerate(pictures, 1):
         if not isinstance(entry, dict) or set(entry) - {"cell", "path"}:
             raise ToolError(f"pictures 第 {n} 项写成 {{\"cell\": \"B7\", \"path\": \"工作目录里的图\"}}。")
         pics.append({"cell": entry.get("cell"), "path": _picture_path(ctx, entry.get("path"), f"pictures 第 {n} 项")})
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
+    _no_phones([name], "副本的名字")
     done = _guard(lambda: office.fill_xlsx(path, folder, name, sheet, cells, pics))
     refused = "\n".join("- " + r for r in done["refused"])
     if done["path"] is None:
@@ -246,13 +250,14 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
     fills, copy_slide = args.get("fills"), args.get("copy_slide")
     if not isinstance(fills, list):
         raise ToolError("fills 要写成列表：[{\"shape\": \"s5#2\", \"text\": \"…\"}]。")
-    _no_phones([e["text"] for e in fills if isinstance(e, dict) and isinstance(e.get("text"), str)], "要写的文字")
+    _no_phones([e.get("text") for e in fills if isinstance(e, dict)], "要写的文字")
     plan = []
     for n, entry in enumerate(fills, 1):
         if isinstance(entry, dict) and "picture" in entry:
             entry = {**entry, "picture": _picture_path(ctx, entry.get("picture"), f"fills 第 {n} 项的 picture")}
         plan.append(entry)
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
+    _no_phones([name], "副本的名字")
     done = _guard(lambda: office_pptx.fill_pptx(path, folder, name, copy_slide or None, plan))
     text = ["已经存成副本，原件没动。" + (done["copied"] + "。" if done["copied"] else ""), f"一共 {done['slides']} 页。改了 {len(done['lines'])} 处："]
     text += done["lines"]

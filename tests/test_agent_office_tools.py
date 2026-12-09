@@ -188,6 +188,31 @@ def test_a_phone_number_or_its_placeholder_is_never_written_into_a_file(world, v
     assert not list((world.ws / "outbox").iterdir())
 
 
+@pytest.mark.parametrize("value", [13800138000, 13800138000.0, 1.3800138e10, "+86 138 0013 8000", "86-13800138000", "138\n0013\n8000", "138*0013*8000",
+                                   "壹叁捌零零壹叁捌零零零", "(+86)13800138000", "138（0013）8000", "138​0013​8000", "13800138000, 13 件"])
+def test_a_phone_number_in_the_forms_the_review_found_is_never_written_into_a_file_a_json_number_included(world, value):
+    """Review N3 (p_numphone.py / p_phone.py): the old guard read strings only, one separator at a time."""
+    xlsx = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="号", cells=[{"cell": "A6", "value": value}])
+    pptx = world.call("pptx_fill", path="文件/手卡.pptx", out_name="号", fills=[{"shape": "s2#2", "text": value}])
+    for got in (xlsx, pptx):
+        assert got.error and "手机号" in got.text, (value, got.text)
+    assert not list((world.ws / "outbox").iterdir())
+
+
+def test_a_phone_number_is_not_hidden_in_the_name_of_a_copy(world):
+    for name in ("13800138000", "给 138 0013 8000", "+86 139-0000-1111"):
+        xlsx = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name=name, cells=[{"cell": "A6", "value": "x"}])
+        pptx = world.call("pptx_fill", path="文件/手卡.pptx", out_name=name, fills=[{"shape": "s2#2", "text": "x"}])
+        assert xlsx.error and pptx.error and "手机号" in xlsx.text and "手机号" in pptx.text
+    assert not list((world.ws / "outbox").iterdir())
+
+
+def test_a_number_that_is_not_a_phone_is_a_fine_value_even_as_a_json_number(world):
+    got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="数",
+                     cells=[{"cell": "B6", "value": 123456789012345}, {"cell": "B7", "value": 0.25}, {"cell": "B8", "value": 75123456789012}])
+    assert not got.error, got.text
+
+
 def test_a_long_id_that_is_not_a_phone_number_is_fine(world):
     got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="编号",
                      cells=[{"cell": "B6", "value": "3000000000000000901"}, {"cell": "B7", "value": "A7260101001A-M"}])
