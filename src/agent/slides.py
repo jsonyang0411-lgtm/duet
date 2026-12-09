@@ -63,6 +63,7 @@ UNVERIFIED = (
     "slide_duplicate_slide：只给 page_indexes 时副本在原页紧后面；副本里形状的 id 和原页一样还是全换了（代码两种都认，按顺序一一对应）",
     "upload_image：答复里图片编号的键名（代码依次试 image_id、imageID、imageId、id）",
     "slide_add_image：用 image_id 加 page_index、x、y、w、h（磅）；新图成为页上多出来的一个 picture；位置和大小是不是照给的",
+    "整个框重写（标签行很多的框）：新全文插在 0 位、旧字删掉以后，每一行原来的样式（标签加粗、值不加粗…）会不会都变成第一行的样式；若会，要改成只在各标签冒号后面插值",
 )
 
 _FILE_ID = re.compile(r"^[A-Za-z0-9_-]{4,80}$")
@@ -70,7 +71,6 @@ _SHAPE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _CELL = re.compile(r"^r([1-9][0-9]{0,2})c([1-9][0-9]{0,2})$", re.I)
 _BAD = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f؜​‎‏  ‪-‮⁠⁦-⁩﻿]")
 _MASKED = re.compile(r"〈(?:手机|证件)[0-9０-９]*〉")
-_PROMPT = re.compile(r"^\s*(?:[^【】\[\]\n]{0,10}[：:]\s*)?(?:(?:【[^【】\n]{1,30}】|\[[^\[\]\n]{1,30}\])\s*)+$")
 
 
 class DeckRefused(Exception):
@@ -298,10 +298,66 @@ def body_of(raw: Any) -> str:
     return text[:-1] if text.endswith(("\r", "\n")) else text
 
 
-def fillable(text: str) -> bool:
-    """Empty, or only the template's prompts (「【品牌名】」, 「价格：【价格】」): a box a fill may replace without asking."""
-    lines = [x for x in norm_text(text).split("\n") if x.strip()]
-    return all(_PROMPT.match(x) for x in lines)
+SENTENCE_END = "。！？!?.，,；;、…"
+LABEL_MAX = 16
+BRAND_NOT = ("须知", "说明", "介绍", "指南", "要求", "注意", "规范", "故事", "定位", "风格")
+_LABEL = re.compile(r"^(?P<label>[^：:]+?)\s*(?P<colon>[：:])(?P<value>.*)$")
+_INNER = re.compile(r"[^：:\s]{1,16}\s*[：:]")
+
+
+@dataclass
+class Line:
+    """One paragraph of the form ``<label>：<value>`` (a label line of an agency's template)."""
+    label: str            # as written, trimmed (a 【…】 stays around it)
+    colon: str            # ： or :
+    value: str            # what follows the FIRST colon, trimmed
+
+
+def tidy(text: Any) -> str:
+    """Words as a fill is kept: a newline between paragraphs, no space at the end of a line, none around the whole."""
+    return "\n".join(x.rstrip() for x in norm_text(text).split("\n")).strip()
+
+
+def label_line(par: str) -> Optional[Line]:
+    """The label line a paragraph is, or None: the label is what comes before the first colon (full- or half-width; a half-width one
+    between two digits, as in 12:30, is no colon), at most 16 characters (a bracket pair around it not counted), not empty, not ending
+    in a sentence mark.  The value is what follows, trimmed."""
+    m = _LABEL.match(par.strip())
+    if m is None:
+        return None
+    label, colon = m.group("label").strip(), m.group("colon")
+    inner = label[1:-1].strip() if label.startswith("【") and label.endswith("】") else label
+    if not inner or len(inner) > LABEL_MAX or inner[-1] in SENTENCE_END or "\n" in label:
+        return None
+    if colon == ":" and label[-1:].isdigit() and m.group("value")[:1].isdigit():
+        return None
+    return Line(label, colon, m.group("value").strip())
+
+
+def blank_value(value: str) -> bool:
+    """A value with nothing in it: empty, or only more labels with nothing after them (「鞋子是否正码正拍 ：   跟高：」 has the value 「跟高：」)."""
+    v = value.strip()
+    return not v or not _INNER.sub("", v).strip()
+
+
+def is_brand_label(label: str) -> bool:
+    inner = label.strip("【】 *\t")
+    return "品牌" in inner and len(inner) <= 8 and not any(w in inner for w in BRAND_NOT)
+
+
+def box_mark(text: str, ours: bool, brands: List[str]) -> Tuple[str, int, int]:
+    """``(kind, empty labels, labels)`` of a text box: ``labels`` (it holds label lines), ``blank`` (empty), ``brand`` (a box of our own page
+    that holds nothing but our brand's name), ``note`` (any other words: instructions, never written)."""
+    t = tidy(text)
+    lines = [label_line(x) for x in t.split("\n")] if t else []
+    if any(lines):
+        found = [x for x in lines if x]
+        return "labels", sum(1 for x in found if blank_value(x.value)), len(found)
+    if not t:
+        return "blank", 0, 0
+    if ours and any(re.sub(r"\s+", "", unicodedata.normalize("NFKC", t)).lower() == re.sub(r"\s+", "", unicodedata.normalize("NFKC", b)).lower() for b in brands):
+        return "brand", 0, 0
+    return "note", 0, 0
 
 
 @dataclass
@@ -491,22 +547,22 @@ def brand_in(text: str, brands: List[str]) -> bool:
 
 
 def classify(page: Page, brands: List[str]) -> str:
-    """``ours`` (our brand is named on it) | ``template`` (prompts, and at most four short labels with no letter or digit in them) |
-    ``empty`` (no words) | ``other`` (words, and not ours: another brand's).  A guess, and the operator looks at the page: a page
-    of another brand with a bare Chinese name and prompts left reads as the template, which is only ever duplicated, never written."""
-    texts = page.texts()
-    if not texts:
-        return "empty"
-    if brand_in("\n".join(texts), brands):
-        return "ours"
-    prompts = [t for t in texts if fillable(t)]
-    real = [t for t in texts if not fillable(t)]
-    if len(prompts) >= 2 and len(real) <= 4 and all("\n" not in t and len(t) <= 10 and not re.search("[A-Za-z0-9]", t) for t in real):
-        return "template"
-    return "other"
+    """``template`` (its 品牌 line has no value), ``ours`` (the 品牌 line holds our brand; with no 品牌 line: our brand is named on the
+    page), ``other`` (the 品牌 line holds another brand), ``note`` (no 品牌 line and no brand of ours: an instruction page, or a page
+    nobody can tell: never written, never duplicated).  The 品牌 line is a label line whose label has 「品牌」 in it and is short
+    (「品牌须知」 is not one)."""
+    values = [ln.value for s in page.shapes if s.takes_text for ln in map(label_line, norm_text(s.text).split("\n"))
+              if ln is not None and is_brand_label(ln.label)]
+    if values:
+        filled = [v for v in values if not blank_value(v)]
+        if not filled:
+            return "template"
+        return "ours" if any(brand_in(v, brands) for v in filled) else "other"
+    return "ours" if brand_in("\n".join(page.texts()), brands) else "note"
 
 
-CLASS_WORDS = {"ours": "有我们的牌子", "template": "空白模板页", "empty": "读不到字", "other": "别的品牌的"}
+CLASS_WORDS = {"ours": "有我们的牌子", "template": "空白模板页", "other": "别的品牌的", "note": "说明页"}
+NOT_A_CARD_PAGE = "这一页不是手卡页（是说明页，或者认不出是谁的）：不写，也不复制。"
 
 
 def first_lines(page: Page, count: int = 3, width: int = 24) -> List[str]:
@@ -758,6 +814,86 @@ def _show(text: str, limit: int = 60) -> str:
     return t if len(t) <= limit else t[:limit - 1] + "…"
 
 
+def _inner_labels(value: str) -> List[str]:
+    return [re.sub(r"\s+", "", x) for x in _INNER.findall(value)]
+
+
+def judge_box(where: str, old_raw: str, new: str, overwrite: bool, ours: bool, brands: List[str]) -> Tuple[List[str], List[str]]:
+    """``(problems, card lines)`` of one fill into a text box.  ``new`` is the box's FULL new text.
+
+    A box that holds label lines (``<label>：<value>``) is written paragraph by paragraph against the old text: every label line of the old
+    text must be there in the same place with the same label and colon (only what follows the colon may be added or changed); free
+    paragraphs of the old text stay as they are; paragraphs may be added only at the end, and only when the old box ended in free text.
+    A value that was empty may be written; a value that was not, only with ``overwrite``.  An empty box may be written with anything.
+    A box with other words in it (instructions) is never written; the box of our own page that holds just our brand's name may be (with
+    ``overwrite``)."""
+    old = tidy(old_raw)
+    if new == old:
+        return [], [f"{where}：这一框已经是这样，不用写"]
+    kind, _, _ = box_mark(old, ours, brands)
+    if kind == "note":
+        return [f"{where} 是说明文字（「{_show(old)}」），不写（加 overwrite 也不写）：要写的是有「标签：」的框或者空的框。"], []
+    if kind == "blank":
+        return [], [f"{where}（现在：空着）→ 「{new}」"]
+    if kind == "brand":
+        if not overwrite:
+            return [f"{where} 里是「{_show(old)}」（我们的牌子名）：要改它，这一项写 overwrite: true。"], []
+        return [], [f"{where}（现在：「{_show(old)}」，我们的牌子名）→ 「{new}」"]
+    op, np = old.split("\n"), new.split("\n")
+    problems: List[str] = []
+    changed: List[str] = []
+    labels = untouched = 0
+    for i, par in enumerate(op):
+        ol = label_line(par)
+        labels += 1 if ol else 0
+        if i >= len(np):
+            problems.append(f"{where} 写进去的字比原来少了 {len(op) - len(np)} 段：每一段（标签行、说明、空行）都要留着，只在标签的冒号后面写值。")
+            break
+        if ol is None:
+            if np[i] != par:
+                problems.append(f"{where} 第 {i + 1} 段是说明文字「{_show(par)}」，不能改。")
+            continue
+        nl = label_line(np[i])
+        if nl is None or nl.label != ol.label or nl.colon != ol.colon:
+            problems.append(f"{where} 第 {i + 1} 段原来是标签「{ol.label}{ol.colon}」，现在是「{_show(np[i])}」：标签、冒号、顺序一字不能改，不能少，只能在冒号后面写值。")
+            continue
+        if nl.value == ol.value:
+            untouched += 1
+        elif blank_value(ol.value):
+            if _inner_labels(ol.value) and not all(x in _inner_labels(nl.value) for x in _inner_labels(ol.value)):
+                problems.append(f"{where} 第 {i + 1} 段「{ol.label}{ol.colon}」后面原来还有标签「{ol.value}」：要留着，只在它们后面写值。")
+            else:
+                changed.append(f"{ol.label}{ol.colon}（空）→「{nl.value}」")
+        elif not overwrite:
+            problems.append(f"{where} 第 {i + 1} 段「{ol.label}{ol.colon}」原来有值「{_show(ol.value)}」：要改成「{_show(nl.value)}」，这一项写 overwrite: true"
+                            "（改之前先问店主）；不改就照原样写。")
+        else:
+            changed.append(f"{ol.label}{ol.colon}原来：「{ol.value}」→「{nl.value}」")
+    if len(np) > len(op):
+        extra = np[len(op):]
+        if not (op[-1].strip() and label_line(op[-1]) is None) or any(label_line(x) or not x.strip() for x in extra):
+            problems.append(f"{where} 多写了 {len(extra)} 段：只有原来末尾就有说明文字的框，才能在末尾多写几段说明（不能是标签行、空行）。")
+        else:
+            changed += [f"末尾多写的一段：「{x}」" for x in extra]
+    if problems:
+        return problems, []
+    return [], [f"{where}（有 {labels} 个标签行：改 {len(changed)} 处，其余 {labels - len(changed)} 行不动；写进去的是整个框的新全文）",
+                *[f"  {c}" for c in changed]]
+
+
+def judge_cell(where: str, old_raw: str, new: str, overwrite: bool) -> Tuple[List[str], List[str]]:
+    """A table cell: an empty one is written; one with words in it only with ``overwrite`` (the agency's own header row and first
+    column are such cells), and then the card shows old -> new."""
+    old = tidy(old_raw)
+    if old == new:
+        return [], [f"{where}：这一格已经是这样，不用写"]
+    if not old:
+        return [], [f"{where}（现在：空着）→ 「{new}」"]
+    if not overwrite:
+        return [f"{where} 里已经有字：「{_show(old)}」。要改，这一项写 overwrite: true（表头和第一列是机构写的，改之前先问店主）。"], []
+    return [], [f"{where}：原来：「{old}」→「{new}」"]
+
+
 def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
     """Read the deck as it is now and judge the plan against it (read-only): the problems, the card's lines, the digest."""
     plan, brands = Plan.of(payload), our_brands(settings)
@@ -768,9 +904,9 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
     klass = classify(page, brands)
     problems: List[str] = []
     if klass == "other":
-        problems.append(f"这一页是别的品牌的（页面上有字，可是没有我们的牌子「{brands[0]}」，也不是空白模板）：不写。")
-    elif klass == "empty":
-        problems.append("这一页上读不到字（看不出是空白模板还是谁的）：不写。")
+        problems.append(f"这一页是别的品牌的（「品牌」那一行写的不是我们的牌子「{brands[0]}」）：不写。")
+    elif klass == "note":
+        problems.append(NOT_A_CARD_PAGE)
     elif klass == "template" and not plan.duplicate:
         problems.append("这一页是大家共用的空白模板：不能直接填。要填请先复制模板页（duplicate_template 写 true），填复制出来的那一页。")
     elif klass == "ours" and plan.duplicate:
@@ -803,16 +939,21 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
                 problems.append(f"{f.where} 是合并格的一部分：要写它左上角的那一格（r{ar + 1}c{ac + 1}），这一格不写。")
                 continue
             cur = shape.cells[(r, c)]
+            now[f.key] = cur
+            found, card = judge_cell(f.where, cur, f.text, f.overwrite)
         else:
             try:
                 cur = read_text(conn, plan.page - 1, f.shape)
             except DeckConnector as e:
                 problems.append(f"{f.where} 现在的字读不出（{e}）：不写。")
                 continue
-        now[f.key] = cur
-        if not fillable(cur) and norm_text(cur) != f.text and not f.overwrite:
-            problems.append(f"{f.where} 里已经有字：「{_show(cur)}」。要盖掉它，这一项写 overwrite: true（盖之前先问店主）；不然换一个空的框。")
-        lines.append(f"{f.where}（现在：{'空着' if not norm_text(cur).strip() else '「' + _show(cur) + '」'}）→ 「{f.text}」")
+            now[f.key] = cur
+            found, card = judge_box(f.where, cur, f.text, f.overwrite, klass == "ours", brands)
+        problems += found
+        lines += card
+    if plan.duplicate and klass == "template" and not any(ln and is_brand_label(ln.label) and not blank_value(ln.value) and brand_in(ln.value, brands)
+                                  for f in plan.fills if f.cell is None for ln in map(label_line, f.text.split("\n"))):
+        problems.append(f"复制出来的页要在「品牌」那一行写上我们的牌子（{brands[0]}），不然它还是一张空白模板：fills 里要有这一行。")
     placed: Dict[int, Any] = {}
     for i, p in enumerate(plan.pics):
         shape = page.get(p.shape)
@@ -825,7 +966,7 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
         if shape.kind in ("PICTURE", "IMAGE") and not p.overwrite:
             problems.append(f"形状 {p.shape} 已经是一张图：盖上去要写 overwrite: true（盖之前先问店主）。")
             continue
-        if shape.takes_text and not fillable(shape.text):
+        if shape.takes_text and tidy(shape.text):
             problems.append(f"形状 {p.shape} 里有字「{_show(shape.text)}」：不是空的图片框，图不盖在字上。")
             continue
         if shape.box is None or not shape.box[2] > 0 or not shape.box[3] > 0:
@@ -970,7 +1111,7 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
 def _write_fill(conn: SlideConnector, idx: int, f: Fill, state: dict) -> None:
     cell = (f.cell[0], f.cell[1]) if f.cell else (None, None)
     raw, length = read_text_len(conn, idx, f.shape, *cell)
-    if norm_text(raw) != f.text:
+    if tidy(raw) != f.text:
         if length is not None and length != utf16(raw):          # (the delete below counts in UTF-16: the two counts must agree)
             raise Stop(f"{f.where} 现在的字，服务说长 {length}，我数是 {utf16(raw)}：对不上，不敢删，没写这一处")
         service = f.text.replace("\n", PARAGRAPH)
@@ -982,7 +1123,7 @@ def _write_fill(conn: SlideConnector, idx: int, f: Fill, state: dict) -> None:
             old = body_of(raw)
             if old:
                 conn.write("slide_delete_text", page_index=idx, shape_id=f.shape, index=utf16(service), count=utf16(old))
-    back = norm_text(read_text(conn, idx, f.shape, *cell))
+    back = tidy(read_text(conn, idx, f.shape, *cell))
     if back != f.text:
         raise Stop(f"{f.where} 写进去以后读回来是「{_show(back, 120)}」，和要写的「{_show(f.text, 120)}」不一样：停下，后面的没写")
 

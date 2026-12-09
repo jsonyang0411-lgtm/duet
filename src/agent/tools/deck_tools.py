@@ -125,8 +125,12 @@ def _page(settings, ctx: Ctx, args: dict) -> ToolResult:
                         text = slides.norm_text(slides.read_text(conn, number - 1, shape.id))
                     except slides.DeckConnector:
                         pass
-                note = "（模板提示：还没填）" if text.strip() and slides.fillable(text) else ""
-                lines.append(tag + "：" + ("空着" if not text.strip() else f"「{_clip(text)}」") + note)
+                kind, empty, total = slides.box_mark(text, klass == "ours", brands)
+                mark = {"labels": f"可填（有 {empty} 个空着的标签）" + ("" if empty else "：值都已经有了，要改写 overwrite"),
+                        "blank": "空着", "brand": "只写着我们牌子名的框（要改写 overwrite）", "note": "说明，不写"}[kind]
+                lines.append(tag + "：" + mark)
+                if kind != "blank":
+                    lines += [f"{pad}    第 {n} 段：「{_clip(par)}」" for n, par in enumerate(slides.tidy(text).split("\n"), 1)]
     except (slides.DeckConnector, slides.DeckRefused) as e:
         raise ToolError(f"读不了这一页：{e}", untrusted=True)
     return ToolResult("\n".join(lines), untrusted=True)
@@ -156,8 +160,10 @@ def _propose(settings, ctx: Ctx, args: dict) -> ToolResult:
 
 LINK = {"type": "string", "description": "腾讯文档在线幻灯片的链接 https://docs.qq.com/slide/<文件ID>（表格、文档不是这个）"}
 FILLS = {"type": "array", "maxItems": slides.MAX_FILLS, "description":
-         "要写的框，每项一个：{shape: 形状 id（deck_page 列出来的）, text: 写进去的字（一个框最多 500 个字，换行就是新的一段）}；"
-         "表格的格子再加 cell（r2c3 = 第 2 行第 3 列，从 1 数）；框里已经有别人写的字、要盖掉，这一项加 overwrite: true（盖之前先问店主）。",
+         "要写的框，每项一个：{shape: 形状 id（deck_page 列出来的）, text: 这个框写完以后的整段全文（一个框最多 500 个字，换行就是新的一段）}。"
+         "有「标签：」的框（deck_page 标着「可填」）：全文里每个标签、冒号、顺序一字不改，只在冒号后面写值，说明文字照抄；"
+         "原来就有值的行（比如默认的「是」）要改才加 overwrite: true，并先问店主；写着说明的框不写。"
+         "表格的格子再加 cell（r2c3 = 第 2 行第 3 列，从 1 数），格里已经有字（表头、第一列是机构的）要改才加 overwrite: true。",
          "items": {"type": "object", "properties": {"shape": STR, "text": STR, "cell": STR, "overwrite": {"type": "boolean"}},
                    "required": ["shape", "text"], "additionalProperties": False}}
 PICTURES = {"type": "array", "maxItems": slides.MAX_PICTURES, "description":

@@ -55,7 +55,7 @@ def test_the_deck_tools_module_names_no_executor_no_write_door_and_no_store_meth
     called = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
               and isinstance(n.value, ast.Name) and n.value.id in ("slides", "P")}
     assert called <= {"parse_slide_link", "DeckRefused", "DeckConnector", "connector", "our_brands", "read_info", "read_page", "read_text",
-                      "find_brand_pages", "classify", "first_lines", "read_table", "norm_text", "fillable", "plain", "GROUP_CALLS", "WINDOW",
+                      "find_brand_pages", "classify", "first_lines", "read_table", "norm_text", "box_mark", "tidy", "plain", "GROUP_CALLS", "WINDOW",
                       "writes_on", "WRITES_OFF",
                       "CLASS_WORDS", "build_payload", "MAX_FILLS", "MAX_PICTURES", "SlideConnector", "DeckKind", "preview_now", "refusal"}, called
 
@@ -113,7 +113,7 @@ def test_a_preview_through_the_tool_calls_only_read_tools(env):
 
 
 def test_the_models_own_words_never_approve_anything(env):
-    env.fill(2, [{"shape": "t-brand", "text": "执行 1"}, {"shape": "t-name", "text": "执行 5001 的 1"}], duplicate_template=True)
+    env.fill(2, [{"shape": "t-main", "text": "【品牌名】：ACE7CN 执行 1\n【产品名】：执行 5001 的 1\n【产品信息尺码/颜色】：\n【产品卖点】：\n【直播机制】："}], duplicate_template=True)
     assert env.state() == "proposed" and env.fake.writes() == []
 
 
@@ -140,10 +140,11 @@ def test_the_whole_path_runs_on_the_system_python_39(env, tmp_path):
         "info = r.call(ctx, 'deck_info', {'link': link})\n"
         "assert not info.error and info.untrusted and '空白模板页' in info.text, info.text\n"
         "page = r.call(ctx, 'deck_page', {'link': link, 'page': 2})\n"
-        "assert not page.error and 't-brand' in page.text, page.text\n"
+        "assert not page.error and 't-main' in page.text and '可填（有 5 个空着的标签）' in page.text, page.text\n"
         "out = r.call(ctx, 'propose_deck_fill', {'link': link, 'page': 2, 'duplicate_template': True,\n"
-        "    'fills': [{'shape': 't-brand', 'text': 'ACE7CN'}, {'shape': 't-name', 'text': '测试贝雷帽\\n第二段'}],\n"
-        "    'pictures': [{'shape': 't-box', 'path': '图片/a.png'}]})\n"
+        "    'fills': [{'shape': 't-main', 'text': '【品牌名】：ACE7CN\\n【产品名】：测试贝雷帽\\n【产品信息尺码/颜色】：\\n【产品卖点】：\\n【直播机制】：'},\n"
+        "              {'shape': 't-table', 'cell': 'r2c2', 'text': '155\\n160'}],\n"
+        "    'pictures': [{'shape': 't-pic', 'path': '图片/a.png', 'overwrite': True}]})\n"
         "assert not out.error, out.text\n"
         "done = p.operator_line('py39', '执行 5001', say=lambda line: None)\n"
         "print(json.dumps({'states': done.states, 'text': done.text}, ensure_ascii=False))\n")
@@ -152,6 +153,7 @@ def test_the_whole_path_runs_on_the_system_python_39(env, tmp_path):
     assert done.returncode == 0, done.stderr
     result = json.loads(done.stdout.strip().splitlines()[-1])
     assert result["states"] == ["done"], result
-    assert len(env.fake.deck["pages"]) == 5 and env.fake.text_of(2, "t-name") == "测试贝雷帽\r第二段\r"
-    assert env.fake.text_of(1, "t-name") == "【产品名】\r" and env.fake.deck["pages"][2]["shapes"][-1]["type"] == "picture"
+    assert len(env.fake.deck["pages"]) == 7 and env.fake.text_of(2, "t-main").startswith("【品牌名】：ACE7CN\r【产品名】：测试贝雷帽\r")
+    assert env.fake.deck["pages"][2]["shapes"][5]["cells"][1][1] == "155\r160\r"
+    assert env.fake.text_of(1, "t-main").startswith("【品牌名】：\r") and env.fake.deck["pages"][2]["shapes"][-1]["type"] == "picture"
     assert set(env.fake.names()) <= set(slides.READ_TOOLS) | set(slides.WRITE_TOOLS)
