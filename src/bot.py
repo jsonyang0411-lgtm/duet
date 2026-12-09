@@ -230,6 +230,8 @@ class Bot:
         relay = self._start_claude_relay(config, router, backend)
         # PRM_COPILOT=on: registered creators' messages become silent draft jobs.
         prm = self._start_prm(config, router, backend, relay)
+        # AGENT_SEND: the agent's door into a chat (POST /relay/send), once the PRM its sends are noted for is there
+        self._wire_agent_send(config, relay, prm)
         # PRM_BUYIN_SYNC_MIN: who a 抖音百应 private message is from, by the 达人名单's 抖音号 / 平台 UID
         self._wire_prm_directory(prm, influencer_store)
         # WECHAT_BACKEND=edge 加 PRM_COPILOT=on：名单合一、发送失败告诉 PRM；达人资料在后台线程里查
@@ -668,6 +670,24 @@ class Bot:
         except Exception:
             pass
         return relay
+
+    @staticmethod
+    def _wire_agent_send(config, relay, prm) -> bool:
+        """发送门 (AGENT_SEND, src/relay/agent_send.py): the relay opens its send paths with the PRM's note of a send.  Every
+        message the agent has the bot send is noted (``PrmService._note_sent``) before it goes and taken back
+        (``_unnote_sent``) when it did not: unnoted, the line read back from WeChat would be taken for an operator's hand
+        and switch her deal to 人工接管.  No PRM (PRM_COPILOT off: the relay alone): nothing reads the lines back, nothing is
+        noted.  PRM_COPILOT on but no PRM service: the door stays shut."""
+        enable = getattr(relay, "enable_agent_send", None)
+        if relay is None or not callable(enable) or getattr(config, "agent_send", "off") != "on":
+            return False
+        if prm is None:
+            if getattr(config, "prm_copilot", "off") == "on":
+                logger.warning("AGENT_SEND is on, but the PRM copilot did not start: nothing could note the agent's "
+                               "sends, so the door stays shut")
+                return False
+            return bool(enable(None, None))
+        return bool(enable(prm._note_sent, prm._unnote_sent))
 
     @staticmethod
     def _start_prm(config, router, backend, relay):

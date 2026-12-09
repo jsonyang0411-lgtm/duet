@@ -40,6 +40,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import agent_send as agent_door
 from .attachments import HOLD_SEC, KINDS, Held, attachment_kind, resolve
 from .commands import RelayCommand, parse, parse_answer, prefix_pattern
 from .link import VIA as LINK_VIA, PeerLog
@@ -175,6 +176,7 @@ class ClaudeRelay:
         self._send = send
         # Long results as a file: needs a backend that can send files (Windows).
         self._send_file = send_file if getattr(config, "claude_relay_long_file", "on") == "on" else None
+        self._file_sender = send_file           # (the backend's own: the agent's files do not wait on CLAUDE_RELAY_LONG_FILE)
         db = str(getattr(config, "claude_relay_db", ":memory:"))
         self._files_dir = Path(files_dir) if files_dir is not None else default_files_dir(db)
         self._file_sent: set[int] = set()       # jobs whose result file is in the chat already
@@ -255,6 +257,10 @@ class ClaudeRelay:
         self._notices: list[dict] = []          # queued texts: {"text", "source", "tries", "next_at", "queued_at"}
         self._notice_times: list[float] = []    # when the texts of the last hour were taken
         self._notice_lock = threading.Lock()
+        # 发送门 (AGENT_SEND, src/relay/agent_send.py): the agent asks the bot to send into a chat it names by its 读聊天
+        # ``ref``.  None until ``enable_agent_send`` (bot.py, once the PRM it notes its sends for is there): the paths
+        # answer as unknown ones, and nothing is delivered.
+        self.agent_send: Optional[agent_door.AgentSend] = None
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -279,6 +285,34 @@ class ClaudeRelay:
         allowed = self.peek.allowed
         logger.info("CLAUDE_RELAY_READ_CHATS: the Mac may read %s of this account (read-only)",
                     "every chat" if allowed.every else f"{len(allowed.keys)} named chat(s)")
+        return True
+
+    def enable_agent_send(self, noter: Optional[Callable] = None, unnoter: Optional[Callable] = None) -> bool:
+        """发送门 (AGENT_SEND): open POST /relay/send, POST /relay/send/uploads and GET /relay/sends/<id>, announcing
+        ``agent_send:1`` in GET /relay/health.  ``noter(chat id, text=… | file=…)`` / ``unnoter(note)``: the PRM's
+        (``PrmService._note_sent`` / ``_unnote_sent``), called before each message goes and for one that did not; None
+        without a PRM.  False, and the paths stay unknown ones, while the switch is off or anything it needs is missing
+        (the settings, 读聊天's reader, a WeChat to send with); the reason is logged when the switch is on."""
+        if not agent_door.wanted(self._config):
+            return False
+        why = agent_door.problem(self._config)
+        if not why and (self.peek is None or not self.peek.on):
+            why = "no chat reader is attached (读聊天 works only on a backend that can read chats)"
+        if not why and self._send is None:
+            why = "the bot has no WeChat to send with"
+        if not why and (noter is None) != (unnoter is None):
+            why = "the PRM's note and un-note come together"
+        if why:
+            logger.warning("AGENT_SEND is on, but the door stays shut: %s", why)
+            return False
+        db, files = agent_door.paths(self._config)
+        self.agent_send = agent_door.AgentSend(
+            resolve=self.peek.resolve, send=self._send, send_file=self._file_sender, noter=noter, unnoter=unnoter,
+            db=db, files_dir=files, clock=self._clock, wake=self._wake.set)
+        if agent_door.FEATURE not in self.features:
+            self.features.append(agent_door.FEATURE)
+        logger.info("AGENT_SEND: the agent may send into the chats 读聊天 allows (%s)",
+                    "each message noted for the PRM" if noter is not None else "no PRM: nothing to note")
         return True
 
     def notify_problem(self) -> str:
@@ -412,6 +446,9 @@ class ClaudeRelay:
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+        agent, self.agent_send = self.agent_send, None
+        if agent is not None:
+            agent.close()
 
     @property
     def address(self) -> tuple[str, int] | None:
@@ -1202,6 +1239,12 @@ class ClaudeRelay:
         self._send_asks()
         if self._notices:
             self._send_notices(now)
+        agent = self.agent_send
+        if agent is not None:
+            try:
+                agent.deliver(now)
+            except Exception:
+                logger.exception("AGENT_SEND: a delivery round failed")
         if self._progress_sec > 0:
             self._send_progress(now)
         for job in self._store.undelivered():

@@ -316,6 +316,13 @@ class BotConfig:
     # rate-limited, phone numbers and labelled WeChat ids masked; ``ClaudeRelay.notify``).  "off" (default): the path
     # answers as an unknown one.  Needs CLAUDE_RELAY=on; never on the Mac's edge side (WECHAT_BACKEND=edge).
     claude_relay_notify: str = "off"
+    # 发送门 (POST /relay/send, 2026-12-09, src/relay/agent_send.py): "on": the agent (src/agent, a process beside the bot)
+    # may ask the bot to send a text / pictures / files into a chat it can name by its 读聊天 ``ref``, through the bot's own
+    # sending (WcdbBackend.send_text / send_file), each one noted for the PRM before it goes (an unnoted line would read
+    # back as an operator's hand and take the deal over).  Only into chats CLAUDE_RELAY_READ_CHATS allows.  "off" (the
+    # default): the paths answer as unknown ones.  Needs CLAUDE_RELAY=on and CLAUDE_RELAY_READ_CHATS; never on the Mac's
+    # edge side (WECHAT_BACKEND=edge), never with PRM_EDGE=on.
+    agent_send: str = "off"
 
     # === PRM copilot (src/prm) ===
     # "on": private messages of the creators registered in the console become silent
@@ -988,6 +995,18 @@ def _validate_config(kwargs: dict) -> None:
         errors.append(f"CLAUDE_RELAY_NOTIFY must be off or on, got {claude_relay_notify}")
     elif claude_relay_notify == "on" and kwargs.get("claude_relay", "off") != "on":
         errors.append("CLAUDE_RELAY_NOTIFY=on needs CLAUDE_RELAY=on (the tools ask over the relay)")
+    agent_send = kwargs.get("agent_send", "off")
+    if agent_send not in ("off", "on"):
+        errors.append(f"AGENT_SEND must be off or on, got {agent_send}")
+    elif agent_send == "on":
+        if kwargs.get("claude_relay", "off") != "on":
+            errors.append("AGENT_SEND=on needs CLAUDE_RELAY=on (the agent asks over the relay)")
+        if read_chats_names(kwargs.get("claude_relay_read_chats", "")) is None:
+            errors.append("AGENT_SEND=on needs CLAUDE_RELAY_READ_CHATS (* or chat names): the agent may send only into "
+                          "the chats it may read")
+        if kwargs.get("prm_edge", "off") == "on":
+            errors.append("AGENT_SEND=on cannot go with PRM_EDGE=on (the Mac would take the agent's lines for an "
+                          "operator's hand)")
     if not (0 <= int(kwargs.get("claude_relay_progress_min", 3)) <= 120):
         errors.append(
             f"CLAUDE_RELAY_PROGRESS_MIN must be between 0 and 120, got {kwargs.get('claude_relay_progress_min')}"
@@ -1411,6 +1430,7 @@ def load_config() -> BotConfig:
         "claude_relay_long_file": _parse_switch(os.getenv("CLAUDE_RELAY_LONG_FILE", "on")),
         "claude_relay_read_chats": os.getenv("CLAUDE_RELAY_READ_CHATS", "").strip(),
         "claude_relay_notify": _parse_switch(os.getenv("CLAUDE_RELAY_NOTIFY", "off")),
+        "agent_send": _parse_switch(os.getenv("AGENT_SEND", "off")),
         "prm_copilot": _parse_switch(os.getenv("PRM_COPILOT", "off")),
         "prm_db": os.getenv("PRM_DB", "data/prm.db").strip() or "data/prm.db",
         "prm_auto_register": _parse_switch(os.getenv("PRM_AUTO_REGISTER", "off")),

@@ -45,7 +45,16 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     GET  /relay/chats?q=&limit=        读聊天 (CLAUDE_RELAY_READ_CHATS, src/relay/peek.py): this account's chats
     GET  /relay/chat?ref=|name=&last=&before=   a chat's latest lines;  GET /relay/chat/image?ref=&id=  a picture
                                        (&item=<pic>: one inside a forwarded 聊天记录; switch off: 404 as an unknown
-                                       path; "features" has "chat_peek:1" while on)
+                                       path; "features" has "chat_peek:1" while on; a picture answered with a file of WeChat's
+                                       own says in X-Relay-Picture whether it is the "original" or only its "thumbnail",
+                                       when that is known)
+    POST /relay/send                   {"send_id", "ref", "text"?, "uploads"?, "ttl_sec"?} -> 202 {"send_id", "status":
+                                       "queued"}: a text / pictures / files into the chat of a 读聊天 ``ref``, by the bot's
+                                       own sending, noted for the PRM first (AGENT_SEND, src/relay/agent_send.py; off:
+                                       404 as an unknown path; "features" has "agent_send:1" while on)
+    POST /relay/send/uploads?name=<file name>   the bytes of a file for ONE send (at most 20 MB)
+                                       -> {"upload_id", "size", "sha256"}
+    GET  /relay/sends/<send_id>        {"send_id", "status", "error", "queued_at", "sent_at"}
 
 A separate server on its own port (not the console's), standard library only.
 ``/edge/*`` (the WeChat edge for the Mac business service, PRM_EDGE) is answered by
@@ -65,7 +74,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from ..edge import http as edge_http
-from . import peek
+from ..wechat import media
+from . import agent_send, peek
 from .service import PRM_DB_KEY
 from .store import ADMIN, KINDS
 
@@ -111,6 +121,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
     token = b""
 
     def log_message(self, fmt, *args):
+        # (never a query string: it can hold a chat's name or a file's name)
+        args = tuple(re.sub(r"\?\S*", "?…", a) if isinstance(a, str) else a for a in args)
         logger.debug("relay http %s - " + fmt, self.client_address[0], *args)
 
     def _authorized(self) -> bool:
@@ -210,6 +222,12 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 shutil.copyfileobj(f, self.wfile, 1024 * 1024)
         elif url.path in peek.PATHS:
             self._peek(url)
+        elif agent_send.SENDS_PATH.match(url.path) and getattr(self.relay, "agent_send", None) is not None:
+            answer = self.relay.agent_send.status(agent_send.SENDS_PATH.match(url.path).group(1))
+            if answer is None:
+                self._json(404, {"error": "not found"})
+            else:
+                self._json(200, answer)
         elif url.path == "/relay/next":
             try:
                 wait = float(parse_qs(url.query).get("wait", ["25"])[0])
@@ -256,8 +274,27 @@ class _RelayHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", PICTURE_TYPES.get(os.path.splitext(path)[1].lower(),
                                                                "application/octet-stream"))
             self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            version = media.picture_version(path)       # (a picture of WeChat's own: the thumbnail or the original)
+            if version:
+                self.send_header("X-Relay-Picture", version)
             self.end_headers()
             shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+
+    def _agent_upload(self, query: str) -> None:
+        """POST /relay/send/uploads?name=…: the raw bytes of one file for one send (AGENT_SEND)."""
+        name = parse_qs(query).get("name", [""])[0]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        try:
+            status, answer = self.relay.agent_send.upload(name, self.rfile.read, length, self.client_address[0])
+        except OSError as e:
+            logger.warning("AGENT_SEND: an upload did not arrive whole (%s)", type(e).__name__)
+            status, answer = 400, {"error": "incomplete upload"}
+        if status != 200:
+            self.close_connection = True               # (the body may not have been read)
+        self._json(status, answer)
 
     def _outfile(self, job_id: int, query: str, operator: bool = False) -> None:
         """POST /relay/jobs/<id>/outfiles?name=…: the raw bytes of one file (not JSON); ``operator``: POST
@@ -297,6 +334,15 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 return
             status, answer = notify(self._body(), self.client_address[0])
             self._json(status, answer)
+            return
+        if url.path in (agent_send.SEND_PATH, agent_send.UPLOAD_PATH):
+            if getattr(self.relay, "agent_send", None) is None:      # (AGENT_SEND off: as an unknown path)
+                self._json(404, {"error": "not found"})
+            elif url.path == agent_send.UPLOAD_PATH:
+                self._agent_upload(url.query)
+            else:
+                status, answer = self.relay.agent_send.post_send(self._body(), self.client_address[0])
+                self._json(status, answer)
             return
         m = _OUTFILE_PATH.match(url.path)
         if m:

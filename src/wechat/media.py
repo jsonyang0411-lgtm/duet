@@ -241,6 +241,16 @@ def source_of(readable: str) -> str:
         return _SOURCES.get(str(readable or ""), "")
 
 
+def picture_version(readable: str) -> str:
+    """"thumbnail" or "original" for a picture ``find_recent_image_path`` handed out (the WeChat file behind it,
+    ``note_source``: WeChat 4 names a thumbnail's file ``…_t``, ``_stem_and_rank``); "" when the file behind it is not
+    known (nothing told, or it was told long ago)."""
+    source = source_of(readable)
+    if not source:
+        return ""
+    return "thumbnail" if _stem_and_rank(Path(source).name)[1] == 2 else "original"
+
+
 def find_existing_media_path_from_message(
     raw_msg: dict[str, Any],
     wechat_data_dir: str = "",
