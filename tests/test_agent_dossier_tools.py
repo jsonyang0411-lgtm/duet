@@ -73,12 +73,10 @@ def test_the_update_tool_tells_the_model_the_rules(reg):
     assert "UID" in reg.get("dossier_read").about and "不要再问她" in reg.get("dossier_read").about
 
 
-def test_the_real_tool_list_takes_the_module_once_the_lead_adds_it(st, monkeypatch):
+def test_the_real_tool_list_has_the_dossier_tools_once(st):
     from src.agent import tools as tools_package
-    before = all_tools(st).names()
-    assert not any(n.startswith("dossier_") for n in before) or "dossier_tools" in tools_package.MODULES
-    monkeypatch.setattr(tools_package, "MODULES", tuple(tools_package.MODULES) + ("dossier_tools",))
-    names = tools_package.all_tools(st).names()                          # (the lead's change at merge: no clash with any other tool)
+    assert "dossier_tools" in tools_package.MODULES
+    names = tools_package.all_tools(st).names()                          # (no clash with any other tool)
     assert [n for n in names if n.startswith("dossier_")] == ["dossier_search", "dossier_read", "dossier_update"]
     assert len(names) == len(set(names))
 
