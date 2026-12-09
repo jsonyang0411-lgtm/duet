@@ -1,0 +1,201 @@
+"""src/agent/tools/office_tools.py: the Excel / PowerPoint tools as the model calls them (through the registry): what each answers,
+that every path argument is confined to the work folder (a ``..``, an absolute path, a link that leaves it), that a name cannot
+leave ``outbox/``, that no phone number reaches a file, that the original is never touched, that the answers are fenced as other
+people's words.  Needs openpyxl and python-pptx (skipped where they are not installed); the same tools with the libraries absent
+are in test_agent_office_missing.py.
+"""
+
+import json
+import os
+
+import pytest
+
+pytest.importorskip("openpyxl")
+pytest.importorskip("pptx")
+pytest.importorskip("PIL")
+
+from src.agent import settings as agent_settings  # noqa: E402
+from src.agent import tools as agent_tools  # noqa: E402
+from src.agent.base import LOCAL, Ctx  # noqa: E402
+
+from agent_office_support import make_deck, make_form, png_file, sha, snapshot  # noqa: E402
+from test_agent_reads import make_settings  # noqa: E402
+
+TOOLS = ("chat_file", "xlsx_read", "xlsx_fill", "pptx_read", "pptx_fill")
+
+
+@pytest.fixture
+def world(tmp_path):
+    settings = make_settings(tmp_path)
+    agent_settings.prepare(settings)
+    ws = settings.workspace
+    registry = agent_tools.all_tools(settings)
+    ctx = Ctx(settings=settings, session="s-office", workspace=ws)
+    (ws / "文件").mkdir()                                            # (made by chat_file in real use)
+    make_form(ws / "文件" / "上播表.xlsx")
+    make_deck(ws / "文件" / "手卡.pptx")
+    png_file(ws / "图片" / "红.png", 60, 60)
+
+    class World:
+        pass
+    w = World()
+    w.settings, w.ws, w.registry, w.ctx, w.tmp = settings, ws, registry, ctx, tmp_path
+    w.call = lambda name, **args: registry.call(ctx, name, args)
+    return w
+
+
+def test_the_five_file_tools_are_registered_local_with_object_schemas_and_no_extra_arguments(world):
+    for name in TOOLS:
+        tool = world.registry.get(name)
+        assert tool is not None and tool.kind == LOCAL and tool.schema["type"] == "object" and tool.schema["additionalProperties"] is False
+    assert world.registry.get("xlsx_fill").schema["required"] == ["path", "sheet", "cells", "out_name"]
+    assert world.registry.get("pptx_fill").schema["required"] == ["path", "out_name", "fills"]
+    odd = world.call("xlsx_read", path="文件/上播表.xlsx", colour="red")
+    assert odd.error and "不认识的参数：colour" in odd.text
+
+
+def test_xlsx_read_answers_with_the_forms_text_fenced_as_other_peoples_words(world):
+    got = world.call("xlsx_read", path="文件/上播表.xlsx", rows="4-5")
+    assert not got.error and got.untrusted and "表头：第 3 行" in got.text and "A4=ACE7CN" in got.text
+    assert world.call("xlsx_read", path="文件/上播表.xlsx", sheet="说明").text.count("【说明】") == 1
+    assert world.call("xlsx_read", path="文件/上播表.xlsx", max_cells=0).error
+    missing = world.call("xlsx_read", path="文件/没有.xlsx")
+    assert missing.error and "没有这个文件" in missing.text and "chat_file" in missing.text
+    wrong = world.call("xlsx_read", path="文件/手卡.pptx")
+    assert wrong.error and "只处理 .xlsx" in wrong.text
+    bad = world.call("xlsx_read", path="文件/上播表.xlsx", sheet="没有这张")
+    assert bad.error and bad.untrusted and "「上播表」" in bad.text
+
+
+def test_xlsx_fill_writes_a_copy_and_answers_what_it_wrote_what_it_refused_and_what_the_copy_lacks(world):
+    original = world.ws / "文件" / "上播表.xlsx"
+    before, digest = snapshot(original), sha(original)
+    got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="给机构",
+                     cells=[{"cell": "A6", "value": "ACE7CN"}, {"cell": "D6", "value": "0.25", "number": True}, {"cell": "A4", "value": "x"},
+                            {"cell": "E6", "value": "也许"}])
+    assert not got.error and got.untrusted and got.images == []
+    assert "已经存成副本，原件没动。写了 2 格：" in got.text and "A6: (空) → 「ACE7CN」" in got.text and "D6: (空) → 0.25" in got.text
+    assert "没写的 2 处" in got.text and "A4：已经有内容「ACE7CN」" in got.text and "E6：这一格是下拉" in got.text
+    assert "有公式（副本里公式还在，但没有算好的值" in got.text
+    assert "文件在 outbox/给机构.xlsx" in got.text and "现在还没有发给任何人" in got.text and "propose_wechat_send" in got.text
+    assert sha(original) == digest and snapshot(original) == before
+    assert (world.ws / "outbox" / "给机构.xlsx").is_file()
+
+
+def test_xlsx_fill_with_nothing_written_is_an_error_and_makes_no_file(world):
+    got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="空", cells=[{"cell": "A4", "value": "x"}])
+    assert got.error and got.untrusted and "一格也没写成，没有生成文件" in got.text and "A4：已经有内容" in got.text
+    assert not list((world.ws / "outbox").iterdir())
+    for args, words in (({"cells": []}, "没有要写的格子"), ({"cells": "A6"}, "要写成列表"), ({"cells": [{"cell": "A6", "value": "x"}] * 2}, "写了两次"),
+                        ({"sheet": ""}, "sheet 写工作表"), ({"out_name": " "}, "out_name 要写")):
+        merged = {"path": "文件/上播表.xlsx", "sheet": "上播表", "out_name": "x", "cells": [{"cell": "A6", "value": "x"}], **args}
+        got = world.call("xlsx_fill", **merged)
+        assert got.error and words in got.text, args
+
+
+def test_xlsx_fill_puts_a_picture_from_the_work_folder_into_a_cell(world):
+    got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="带图", cells=[{"cell": "A6", "value": "ACE7CN"}],
+                     pictures=[{"cell": "B7", "path": "图片/红.png"}])
+    assert not got.error and "B7: 放了图 红.png" in got.text
+    bad = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="坏图", cells=[{"cell": "A6", "value": "x"}],
+                     pictures=[{"cell": "B7", "path": "文件/上播表.xlsx"}])
+    assert bad.error and "不是工作目录里的图片文件" in bad.text
+
+
+def test_pptx_read_and_fill_answer_in_the_same_way(world):
+    read = world.call("pptx_read", path="文件/手卡.pptx", slides="2")
+    assert not read.error and read.untrusted and "s2#2「TextBox 2」文本框" in read.text
+    original = world.ws / "文件" / "手卡.pptx"
+    digest = sha(original)
+    got = world.call("pptx_fill", path="文件/手卡.pptx", out_name="填好", copy_slide={"slide": 2, "times": 1},
+                     fills=[{"shape": "s3#1", "text": "贝雷帽"}, {"shape": "s3#6", "picture": "图片/红.png"}])
+    assert not got.error and got.untrusted
+    assert "已经存成副本，原件没动。复制了第 2 页 1 份：新的是第 3 页" in got.text and "一共 4 页。改了 2 处：" in got.text
+    assert "s3#1「Title 1」: 「品名」 → 「贝雷帽」" in got.text and "文字有没有超出框" in got.text
+    assert "文件在 outbox/填好.pptx" in got.text and "现在还没有发给任何人" in got.text and sha(original) == digest
+    wrong = world.call("pptx_fill", path="文件/手卡.pptx", out_name="错", fills=[{"shape": "s2#99", "text": "x"}])
+    assert wrong.error and wrong.untrusted and "什么都没写" in wrong.text and not (world.ws / "outbox" / "错.pptx").exists()
+    assert world.call("pptx_fill", path="文件/手卡.pptx", out_name="x", fills="s2#2").error
+
+
+# ── every path argument stays inside the work folder ─────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def outside(world):
+    folder = world.tmp / "外面"
+    folder.mkdir()
+    make_form(folder / "别人的.xlsx")
+    make_deck(folder / "别人的.pptx")
+    png_file(folder / "别人的.png", 30, 30)
+    (world.ws / "文件" / "链接.xlsx").symlink_to(folder / "别人的.xlsx")
+    (world.ws / "文件" / "链接.pptx").symlink_to(folder / "别人的.pptx")
+    (world.ws / "图片" / "链接.png").symlink_to(folder / "别人的.png")
+    (world.ws / "文件" / "外面").symlink_to(folder, target_is_directory=True)
+    world.outside_files = sorted(p.name for p in folder.iterdir())                 # (what must still be all that is there)
+    return folder
+
+
+def escapes(outside):
+    return ["../外面/别人的.xlsx", "文件/../../外面/别人的.xlsx", str(outside / "别人的.xlsx"), "文件/链接.xlsx", "文件/外面/别人的.xlsx", "/etc/hosts", "~/x.xlsx"]
+
+
+def test_every_path_argument_of_every_tool_refuses_a_way_out_of_the_work_folder(world, outside):
+    for bad in escapes(outside):
+        sheet = bad
+        deck = bad.replace(".xlsx", ".pptx")
+        picture = bad.replace(".xlsx", ".png")
+        calls = [("xlsx_read", {"path": sheet}),
+                 ("xlsx_fill", {"path": sheet, "sheet": "上播表", "out_name": "x", "cells": [{"cell": "A6", "value": "x"}]}),
+                 ("xlsx_fill", {"path": "文件/上播表.xlsx", "sheet": "上播表", "out_name": "x", "cells": [{"cell": "A6", "value": "x"}],
+                                "pictures": [{"cell": "B7", "path": picture}]}),
+                 ("pptx_read", {"path": deck}),
+                 ("pptx_fill", {"path": deck, "out_name": "x", "fills": [{"shape": "s2#2", "text": "x"}]}),
+                 ("pptx_fill", {"path": "文件/手卡.pptx", "out_name": "x", "fills": [{"shape": "s2#6", "picture": picture}]})]
+        for name, args in calls:
+            got = world.call(name, **args)
+            assert got.error, (name, bad)
+            assert "不在工作目录里" in got.text or "没有这个文件" in got.text or "不是工作目录里的图片文件" in got.text, (name, bad, got.text)
+    assert not list((world.ws / "outbox").iterdir()) and not list(outside.glob("*-2*"))
+    assert sorted(p.name for p in outside.iterdir()) == world.outside_files
+
+
+def test_a_symlink_to_a_file_inside_the_work_folder_is_fine(world):
+    (world.ws / "文件" / "同一个.xlsx").symlink_to(world.ws / "文件" / "上播表.xlsx")
+    assert not world.call("xlsx_read", path="文件/同一个.xlsx").error
+
+
+def test_the_name_of_the_copy_cannot_leave_outbox_and_outbox_itself_cannot_be_a_way_out(world, outside):
+    got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="../../../外面/逃", cells=[{"cell": "A6", "value": "x"}])
+    assert not got.error and "文件在 outbox/逃.xlsx" in got.text and not (outside / "逃.xlsx").exists()
+    for child in (world.ws / "outbox").iterdir():
+        child.unlink()
+    os.rmdir(str(world.ws / "outbox"))
+    (world.ws / "outbox").symlink_to(outside, target_is_directory=True)
+    refused = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="x", cells=[{"cell": "A6", "value": "x"}])
+    assert refused.error and "不在工作目录里" in refused.text
+    assert sorted(p.name for p in outside.iterdir()) == world.outside_files
+
+
+# ── no phone number reaches a file ───────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("value", ["13800138000", "联系 138 0013 8000", "138-0013-8000", "１３８００１３８０００", "〈手机1〉", "电话〈手机2〉"])
+def test_a_phone_number_or_its_placeholder_is_never_written_into_a_file(world, value):
+    xlsx = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="号", cells=[{"cell": "A6", "value": value}])
+    pptx = world.call("pptx_fill", path="文件/手卡.pptx", out_name="号", fills=[{"shape": "s2#2", "text": value}])
+    for got in (xlsx, pptx):
+        assert got.error and "手机号" in got.text
+    assert not list((world.ws / "outbox").iterdir())
+
+
+def test_a_long_id_that_is_not_a_phone_number_is_fine(world):
+    got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="编号",
+                     cells=[{"cell": "B6", "value": "3000000000000000901"}, {"cell": "B7", "value": "A7260101001A-M"}])
+    assert not got.error
+
+
+def test_the_files_the_copies_are_made_of_stay_under_the_work_folder_only(world):
+    world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="甲", cells=[{"cell": "A6", "value": "x"}])
+    world.call("pptx_fill", path="文件/手卡.pptx", out_name="乙", fills=[{"shape": "s2#2", "text": "x"}])
+    assert sorted(p.name for p in (world.ws / "outbox").iterdir()) == ["乙.pptx", "甲.xlsx"]
+    assert sorted(p.name for p in world.tmp.iterdir()) == ["home"]
+    assert json.dumps(os.listdir(str(world.tmp)), ensure_ascii=False) == '["home"]'
