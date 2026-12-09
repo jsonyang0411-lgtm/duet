@@ -40,6 +40,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import agent_events as agent_feed
 from . import agent_send as agent_door
 from .attachments import HOLD_SEC, KINDS, Held, attachment_kind, resolve
 from .commands import RelayCommand, parse, parse_answer, prefix_pattern
@@ -261,6 +262,10 @@ class ClaudeRelay:
         # ``ref``.  None until ``enable_agent_send`` (bot.py, once the PRM it notes its sends for is there): the paths
         # answer as unknown ones, and nothing is delivered.
         self.agent_send: Optional[agent_door.AgentSend] = None
+        # agent 模式 (AGENT_MODE, src/relay/agent_events.py): the feed of "chat X has something new" events the agent long-polls
+        # (GET /relay/events).  None until ``enable_agent_events`` (bot.py): the path answers as an unknown one, and the route
+        # step ``agent`` passes every message on.
+        self.agent_events: Optional[agent_feed.AgentEvents] = None
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
@@ -314,6 +319,67 @@ class ClaudeRelay:
         logger.info("AGENT_SEND: the agent may send into the chats 读聊天 allows (%s)",
                     "each message noted for the PRM" if noter is not None else "no PRM: nothing to note")
         return True
+
+    def enable_agent_events(self) -> bool:
+        """agent 模式 (AGENT_MODE): open GET /relay/events, announcing ``agent_events:1`` in GET /relay/health (which then
+        also says ``agent.admin_ref``).  False, and the path stays an unknown one, while the switch is off or anything it
+        needs is missing (the settings, 读聊天's reader: the agent reads what it hears of); the reason is logged when the
+        switch is on."""
+        if not agent_feed.wanted(self._config):
+            return False
+        why = agent_feed.problem(self._config)
+        if not why and (self.peek is None or not self.peek.on):
+            why = "no chat reader is attached (读聊天 works only on a backend that can read chats)"
+        if why:
+            logger.warning("AGENT_MODE is on, but the event feed stays off: %s", why)
+            return False
+        try:
+            self.agent_events = agent_feed.AgentEvents(
+                self._config, str(getattr(self._config, "claude_relay_token", "") or ""),
+                db=agent_feed.paths(self._config), resolve=self.peek.resolve, clock=self._clock)
+        except Exception as exc:
+            logger.warning("AGENT_MODE is on, but the event feed could not be opened (%s)", type(exc).__name__)
+            return False
+        if agent_feed.FEATURE not in self.features:
+            self.features.append(agent_feed.FEATURE)
+        allowed = self.agent_events.allowed
+        logger.info("AGENT_MODE: the agent hears the chats 读聊天 allows (%s); their messages go to it, not to the PRM",
+                    "every chat" if allowed.every else f"{len(allowed.keys)} named chat(s)")
+        return True
+
+    def explicit_request(self, msg: dict) -> bool:
+        """AGENT_MODE: is this message one ``handle`` takes whatever CLAUDE_RELAY_ONLY says (one the route's ``agent`` step
+        leaves to the relay): an allowed person's "cc …" (typed, or the words of a voice message), or their 「同意」/「拒绝」
+        for an approval Claude asked in this chat (a pending one)?  Not a plain line (the convenience of leaving "cc" out), not
+        a picture or file held for the next task.  Age does not matter (``handle`` ignores an old request itself).  No side
+        effect but the expiry of approvals that ran out."""
+        if msg.get("is_group", True):
+            return False
+        sender = str(msg.get("sender_id", ""))
+        if sender not in self._allowed or attachment_kind(msg):
+            return False
+        content = _QUOTE_PREFIX.sub("", str(msg.get("content", "")))
+        try:
+            msg_type = int(msg.get("msg_type", 1) or 1)
+        except (TypeError, ValueError):
+            msg_type = 1
+        if msg_type == 34:                         # voice: its words (``handle`` takes them for the line)
+            voice = _VOICE.match(content)
+            content = voice.group(1).strip().rstrip("。.！!，,、 ") if voice else ""
+            if not content:
+                return False
+        if self._prefix.match(content):
+            return True
+        answer = parse_answer(content)
+        if answer is None:
+            return False
+        self._expire_asks()
+        ask = self._store.pending_ask(str(msg.get("chat_id", "")), answer[1])
+        try:
+            timestamp = float(msg.get("timestamp", 0) or 0)
+        except (TypeError, ValueError):
+            timestamp = 0.0
+        return ask is not None and not (timestamp and timestamp < ask["created_at"] - 1)
 
     def notify_problem(self) -> str:
         """Why no text can go to the admin's chat now ("" when one can): no ADMIN_WXID, a group's id, a registered
@@ -449,6 +515,9 @@ class ClaudeRelay:
         agent, self.agent_send = self.agent_send, None
         if agent is not None:
             agent.close()
+        feed, self.agent_events = self.agent_events, None
+        if feed is not None:
+            feed.close()
 
     @property
     def address(self) -> tuple[str, int] | None:

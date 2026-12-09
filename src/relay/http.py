@@ -55,6 +55,11 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     POST /relay/send/uploads?name=<file name>   the bytes of a file for ONE send (at most 20 MB)
                                        -> {"upload_id", "size", "sha256"}
     GET  /relay/sends/<send_id>        {"send_id", "status", "error", "queued_at", "sent_at"}
+    GET  /relay/events?after=<id>&wait=<0..25>&limit=<1..200>   {"events": [{"id", "ref", "kind", "who", "at", "n"}],
+                                       "last"} (``"reset": true`` and no events when ``after`` is past ``last``): the feed of
+                                       "chat X has something new" (AGENT_MODE, src/relay/agent_events.py; no text, no name;
+                                       long-polls up to ``wait`` seconds; off: 404 as an unknown path; "features" has
+                                       "agent_events:1" and /relay/health has "agent": {"admin_ref"} while on)
 
 A separate server on its own port (not the console's), standard library only.
 ``/edge/*`` (the WeChat edge for the Mac business service, PRM_EDGE) is answered by
@@ -75,7 +80,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..edge import http as edge_http
 from ..wechat import media
-from . import agent_send, peek
+from . import agent_events, agent_send, peek
 from .service import PRM_DB_KEY
 from .store import ADMIN, KINDS
 
@@ -185,6 +190,9 @@ class _RelayHandler(BaseHTTPRequestHandler):
             identity = self.relay.prm_db_identity() if hasattr(self.relay, "prm_db_identity") else None
             if identity is not None:                     # (PRM on: which database its jobs come from)
                 answer[PRM_DB_KEY] = identity
+            feed = getattr(self.relay, "agent_events", None)
+            if isinstance(feed, agent_events.AgentEvents):      # (AGENT_MODE: which chat is the operator's: a ref, never a wxid)
+                answer["agent"] = {"admin_ref": feed.admin_ref()}
             self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)
@@ -222,6 +230,13 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 shutil.copyfileobj(f, self.wfile, 1024 * 1024)
         elif url.path in peek.PATHS:
             self._peek(url)
+        elif url.path == agent_events.PATH:
+            feed = getattr(self.relay, "agent_events", None)
+            if not isinstance(feed, agent_events.AgentEvents):    # (AGENT_MODE off: as an unknown path)
+                self._json(404, {"error": "not found"})
+            else:
+                status, answer = feed.answer(parse_qs(url.query), self.client_address[0])
+                self._json(status, answer)
         elif agent_send.SENDS_PATH.match(url.path) and getattr(self.relay, "agent_send", None) is not None:
             answer = self.relay.agent_send.status(agent_send.SENDS_PATH.match(url.path).group(1))
             if answer is None:

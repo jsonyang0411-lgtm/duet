@@ -1,0 +1,320 @@
+"""agent 模式的事件清单 (AGENT_MODE, 2026-12-09): the agent (src/agent, a process beside the bot) learns WHEN something new was said in a
+chat by long-polling a small feed the bot keeps, and reads the chat itself through 读聊天 (src/relay/peek.py).
+
+    GET /relay/events?after=<id>&wait=<0..25>&limit=<1..200>
+        -> {"events": [{"id", "ref", "kind", "who", "at", "n"}], "last": <highest id so far>}
+           {"events": [], "last": <it>, "reset": true}   ``after`` is larger than ``last``: the agent's cursor comes from
+                                                          another database (this one was made new): start again from ``last``
+           400 a number that is none;  401 a wrong token (every relay route);  404 the switch off, as an unknown path
+
+An event is ONLY: ``id`` (increasing, never used twice), ``ref`` (a chat's handle of 读聊天: 12 hex characters, never its id),
+``kind`` (``private`` | ``group``), ``who`` (``other``: someone else's words; ``me``: this account's own line, an operator's
+hand included; ``system``: one of WeChat's own lines: a recall, a 拍一拍, a join), ``at`` (WeChat's time of the line, whole
+seconds), ``n`` (how many lines it stands for).  No text, no name, no wxid, no message id: what was said is read from the chat.
+
+Lines of one chat from one ``who`` within FOLD_SEC seconds are one event (``n`` grows) as long as the agent has not fetched it
+yet (a fetch answered it, or its ``after`` was past it): a fetched event is never changed, so the agent's cursor cannot miss a
+line.  Only chats the read switch allows (``peek.Allowed``, the rule 读聊天 applies): ``record`` says no for another.
+
+The feed is its own SQLite file in the bot's data folder (``agent_events.db``, 0600, refs only), kept FOR 7 days and at most
+KEEP_ROWS rows; a restart keeps it.  Feeding it: the route step ``agent`` (src/routing/steps.py: other people's lines and
+WeChat's own) and the own-message hook (src/bot.py ``_wire_agent_events``: this account's own lines).
+
+Nothing of a text, a name or a wxid is logged: refs' first 8 characters, ids and counts.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+from ..edge import text as edge_text
+from . import peek
+
+logger = logging.getLogger(__name__)
+
+FEATURE = "agent_events:1"          # in GET /relay/health ``features`` while the feed is on (ClaudeRelay.enable_agent_events)
+PATH = "/relay/events"
+KINDS = ("private", "group")
+WHOS = ("other", "me", "system")
+
+FOLD_SEC = 3                        # lines of one chat and one ``who`` this close are one event, while nobody fetched it
+KEEP_SEC = 7 * 24 * 3600            # events older than this are deleted
+KEEP_ROWS = 20_000                  # ... and no more than this many are kept (the oldest go first)
+HOUSEKEEPING_SEC = 60               # the time-based clean-up runs at most this often
+WAIT_MAX = 25.0
+LIMIT_DEFAULT, LIMIT_MAX = 100, 200
+ADMIN_REF_KEEP_SEC = 30.0           # how long ``admin_ref`` trusts what it found about the admin's chat
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    who TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    n INTEGER NOT NULL DEFAULT 1,
+    created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_events_ref ON agent_events(ref, id);
+"""
+
+
+# ── the switch ────────────────────────────────────────────────────────────
+
+def wanted(config) -> bool:
+    """AGENT_MODE is on in the settings (whether it counts: ``problem``)."""
+    return str(getattr(config, "agent_mode", "off") or "off") == "on"
+
+
+def problem(config) -> str:
+    """Why the feed stays off although AGENT_MODE is on ("" when nothing in the settings stops it): no relay, the Mac's edge
+    side (no WeChat database to hear chats from), PRM_EDGE (the Mac's business service answers the chats), or no 读聊天 switch
+    (the chats the agent hears are the ones it may read)."""
+    if str(getattr(config, "claude_relay", "off") or "off") != "on":
+        return "CLAUDE_RELAY is off"
+    if str(getattr(config, "wechat_backend", "") or "") == "edge":
+        return "this is the Mac's edge side (WECHAT_BACKEND=edge): there is no WeChat database here to hear chats from"
+    if str(getattr(config, "prm_edge", "off") or "off") == "on":
+        return "PRM_EDGE is on: the Mac's business service answers the chats the agent would hear"
+    if peek.setting(config) is None:
+        return "CLAUDE_RELAY_READ_CHATS is off: the agent hears only the chats it may read"
+    return ""
+
+
+def paths(config) -> str:
+    """The feed's database, next to the relay's database (the bot's data folder); an in-memory relay (tests): in memory."""
+    db = str(getattr(config, "claude_relay_db", ":memory:") or ":memory:")
+    if db == ":memory:":
+        return ":memory:"
+    return str(Path(db).resolve().parent / "agent_events.db")
+
+
+def is_system_line(msg: dict) -> bool:
+    """One of WeChat's own lines in a chat (a recall, 拍一拍, a red packet notice, a join): nobody's words.  (A group line
+    without a sender is WeChat's too.)"""
+    if msg.get("is_system_join") or edge_text.is_notice(msg):
+        return True
+    return bool(msg.get("is_group", True)) and not str(msg.get("sender_id") or "").strip()
+
+
+def _number(query: dict, key: str, default, low, high, cast=int):
+    """A query parameter as a number in [low, high]; ``default`` when it is not there; None when it is no number."""
+    raw = (query.get(key) or [""])[0].strip()
+    if not raw:
+        return default
+    try:
+        value = cast(raw)
+    except ValueError:
+        return None
+    if value != value or value in (float("inf"), float("-inf")):            # (NaN, infinity)
+        return None
+    return min(high, max(low, value))
+
+
+# ── the feed ──────────────────────────────────────────────────────────────
+
+class AgentEvents:
+    """The feed: ``record`` (what the bot hears), ``answer`` (GET /relay/events), ``admin_ref`` (GET /relay/health).
+
+    ``config``: the settings (``peek.setting`` gives the chats allowed, ``admin_wxid`` the operator's chat).  ``token``: the
+    relay's (a ``ref`` is HMAC-SHA256 of the chat's id under it, as 读聊天's).  ``resolve(ref)``: ``ChatPeek.resolve`` (whether
+    the admin's chat may be read); None: the admin's chat counts when the read switch is ``*``."""
+
+    def __init__(self, config, token: str, *, db: str = ":memory:", resolve: Optional[Callable] = None,
+                 clock: Callable[[], float] = time.time, monotonic: Callable[[], float] = time.monotonic):
+        self.allowed = peek.setting(config)
+        if self.allowed is None:
+            raise ValueError("the feed needs CLAUDE_RELAY_READ_CHATS")
+        self._token = str(token or "")
+        self._admin = str(getattr(config, "admin_wxid", "") or "").strip()
+        self._resolve = resolve
+        self._clock = clock
+        self._monotonic = monotonic
+        if db != ":memory:":
+            Path(db).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._cond = threading.Condition()
+        self._closed = False
+        self._last_housekeeping = 0.0
+        self._admin_ref: Optional[tuple[float, str]] = None          # (when found, the ref or "")
+        with self._cond:
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+            self._housekeeping(force=True)
+            # What a stopped bot's agent may or may not have fetched is not known: nothing before now is folded into.
+            self._fetched = self._last()
+        if db != ":memory:":
+            try:
+                os.chmod(db, 0o600)
+            except OSError:
+                pass
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self) -> None:
+        """Stop: a poll that waits is answered at once, nothing is recorded any more."""
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
+
+    # ── which chats, which refs ────────────────────────────────────────────
+
+    def admits(self, name: str) -> bool:
+        """Does the read switch allow the chat of this name (``peek.Allowed.admits``: as 读聊天 compares names)?"""
+        return self.allowed.admits(name)
+
+    def ref_of(self, chat: str) -> str:
+        return peek.chat_ref(self._token, chat)
+
+    def admin_ref(self) -> str:
+        """The ref of ADMIN_WXID's own private chat, for GET /relay/health: "" without an ADMIN_WXID (or a group's id), and
+        while the read switch does not allow that chat (the agent hears nothing from it then).  Looked up at most once in
+        ADMIN_REF_KEEP_SEC."""
+        admin = self._admin
+        if not admin or admin.endswith("@chatroom"):
+            return ""
+        ref = self.ref_of(admin)
+        if self.allowed.every:
+            return ref
+        now = self._monotonic()
+        with self._cond:
+            found = self._admin_ref
+        if found is not None and now - found[0] < ADMIN_REF_KEEP_SEC:
+            return found[1]
+        answer = ""
+        if self._resolve is not None:
+            try:
+                status, _chat = self._resolve(ref)
+            except Exception as exc:
+                logger.warning("AGENT_MODE: the admin's chat could not be looked up (%s)", type(exc).__name__)
+                status = 0
+            answer = ref if status == 200 else ""
+        with self._cond:
+            self._admin_ref = (now, answer)
+        return answer
+
+    # ── what the bot hears ─────────────────────────────────────────────────
+
+    def record(self, chat: str, name: str, kind: str, who: str, at, n: int = 1) -> Optional[int]:
+        """One line (``n``: or that many merged into one message) of the chat ``chat`` (its id; the name ``name``, for the
+        read switch) is something new: its event's id (a new one, or the one it was folded into), or None when the read switch
+        does not allow the chat (nothing is kept).  An error (the database) is raised to the caller."""
+        if kind not in KINDS or who not in WHOS:
+            raise ValueError("an event is private | group, and other | me | system")
+        if self._closed or not str(chat or "") or not self.admits(name):
+            return None
+        ref = self.ref_of(chat)
+        try:
+            at = int(at)
+        except (TypeError, ValueError):
+            at = 0
+        try:
+            n = max(1, int(n))
+        except (TypeError, ValueError):
+            n = 1
+        with self._cond:
+            if self._closed:
+                return None
+            now = self._clock()
+            at = at if at > 0 else int(now)
+            row = self._conn.execute("SELECT id, who, at FROM agent_events WHERE ref = ? ORDER BY id DESC LIMIT 1",
+                                     (ref,)).fetchone()
+            if row is not None and row["who"] == who and row["id"] > self._fetched and abs(at - row["at"]) <= FOLD_SEC:
+                self._conn.execute("UPDATE agent_events SET n = n + ?, at = MAX(at, ?) WHERE id = ?",
+                                   (n, at, row["id"]))
+                self._conn.commit()
+                logger.debug("AGENT_MODE: event %d (chat %s…) folds one more line", row["id"], ref[:8])
+                return int(row["id"])
+            try:
+                cur = self._conn.execute("INSERT INTO agent_events (ref, kind, who, at, n, created) VALUES (?, ?, ?, ?, ?, ?)",
+                                         (ref, kind, who, at, n, now))
+                event_id = int(cur.lastrowid)
+                self._conn.execute("DELETE FROM agent_events WHERE id <= ?", (event_id - KEEP_ROWS,))
+                self._conn.commit()
+            except sqlite3.Error:
+                self._conn.rollback()
+                raise
+            self._housekeeping()
+            self._cond.notify_all()
+        logger.debug("AGENT_MODE: event %d (chat %s…, %s, %s, %d line(s))", event_id, ref[:8], kind, who, n)
+        return event_id
+
+    def own_line(self, msg: dict) -> Optional[int]:
+        """This account's own line (the backend's own-message hook: an operator's hand, or something the bot sent read
+        back) as an event, ``who`` ``me`` (``system`` for WeChat's line of ours: a recall).  Never raises: a failure is one
+        log line (its type only) and None; so is a chat the read switch does not allow."""
+        try:
+            return self.record(str(msg.get("chat_id") or ""), str(msg.get("group_name") or msg.get("chat_name") or ""),
+                               "group" if msg.get("is_group", True) else "private",
+                               "system" if is_system_line({**msg, "is_group": False}) else "me", msg.get("timestamp"), 1)
+        except Exception as exc:
+            logger.warning("AGENT_MODE: an own line could not be put in the feed (%s)", type(exc).__name__)
+            return None
+
+    # ── GET /relay/events ──────────────────────────────────────────────────
+
+    def answer(self, query: dict, client: str = "") -> tuple[int, dict]:
+        """``(status, body)`` of a GET /relay/events (see the module's text); long-polls up to ``wait`` seconds."""
+        after = _number(query, "after", 0, 0, 2 ** 62)
+        wait = _number(query, "wait", 0.0, 0.0, WAIT_MAX, float)
+        limit = _number(query, "limit", LIMIT_DEFAULT, 1, LIMIT_MAX)
+        if after is None or wait is None or limit is None:
+            return 400, {"error": "bad request", "why": "after、wait、limit 要是数字"}
+        deadline = self._monotonic() + wait
+        with self._cond:
+            while True:
+                if self._closed:
+                    return 503, {"error": "stopping"}
+                self._housekeeping()
+                last = self._last()
+                if after > last:
+                    logger.info("AGENT_MODE: a cursor past the feed's end (reset) for %s", client or "?")
+                    return 200, {"events": [], "last": last, "reset": True}
+                rows = self._conn.execute("SELECT id, ref, kind, who, at, n FROM agent_events WHERE id > ? "
+                                          "ORDER BY id LIMIT ?", (after, limit)).fetchall()
+                # what the agent has now seen of the feed is not changed any more
+                self._fetched = max(self._fetched, rows[-1]["id"] if rows else min(after, last))
+                remaining = deadline - self._monotonic()
+                if rows or remaining <= 0:
+                    logger.debug("AGENT_MODE: %d event(s) after %d for %s", len(rows), after, client or "?")
+                    return 200, {"events": [dict(row) for row in rows], "last": last}
+                self._cond.wait(min(remaining, 1.0))
+
+    # ── inside ─────────────────────────────────────────────────────────────
+
+    def _last(self) -> int:
+        """The highest id given so far (kept by SQLite across deletions: an id is never used twice)."""
+        row = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'agent_events'").fetchone()
+        return int(row[0]) if row else 0
+
+    def _housekeeping(self, force: bool = False) -> None:
+        """Delete what is older than KEEP_SEC (at most every HOUSEKEEPING_SEC); the row limit is kept at every insert.
+        Called with the lock."""
+        now = self._clock()
+        if not force and now - self._last_housekeeping < HOUSEKEEPING_SEC:
+            return
+        self._last_housekeeping = now
+        try:
+            cut = self._conn.execute("DELETE FROM agent_events WHERE created < ?", (now - KEEP_SEC,)).rowcount
+            self._conn.execute("DELETE FROM agent_events WHERE id <= ?", (self._last() - KEEP_ROWS,))
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self._conn.rollback()
+            logger.warning("AGENT_MODE: the old events could not be cleared (%s)", type(exc).__name__)
+            return
+        if cut:
+            logger.info("AGENT_MODE: %d event(s) older than %d days deleted", cut, KEEP_SEC // 86400)
