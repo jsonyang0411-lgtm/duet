@@ -14,6 +14,9 @@ Notes on the providers (their documentation, read 2026-12-09):
   repeatable answers).  A server that does not know one of them answers 400 naming it: it is dropped for the rest of
   this client's life and the request is made again.  ``provider["thinking"] = "default"`` (not in settings.py yet)
   leaves thinking to the server.
+* Tried for real on 2026-12-09 (deepseek-flash, openai protocol): tool calls and picture input work with thinking
+  disabled; with the server's own default a tool-call reply came back with reasoning_content once and without once,
+  and a request that carried it back was accepted.
 * ``max_tokens`` is the output cap on both protocols (Kimi calls it deprecated but still takes it).
 
 The key is read from its file for each request and lives in a local variable only: never in an object, a log or an
@@ -294,7 +297,7 @@ class Client:
         key = self._key()
         base = str(p["base_url"]).rstrip("/")
         anthropic = p["protocol"] == "anthropic"
-        for _ in range(2):   # the second time only after an optional field was dropped
+        for _ in range(3):   # again only after an optional field was dropped
             body = self._anthropic_body(system, messages, tools, tool_choice) if anthropic \
                 else self._openai_body(system, messages, tools, tool_choice)
             headers = {"x-api-key": key, "anthropic-version": "2023-06-01"} if anthropic \

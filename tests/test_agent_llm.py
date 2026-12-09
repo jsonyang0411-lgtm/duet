@@ -370,6 +370,17 @@ def test_an_optional_field_the_server_does_not_know_is_dropped_and_remembered(tm
     assert "thinking" not in server.requests[2]["body"] and "temperature" in server.requests[2]["body"]
 
 
+def test_two_unknown_optional_fields_are_dropped_one_after_the_other(tmp_path, server):
+    server.add(Step({"error": {"message": "unknown field thinking"}}, 400), Step({"error": {"message": "temperature must be 0.6"}}, 400),
+               Step(oa("好")), Step({"error": {"message": "something else is wrong"}}, 400))
+    c = client_for(tmp_path, server)
+    assert c.chat("s", [user(text("q"))], []).text == "好"
+    assert "thinking" not in server.requests[2]["body"] and "temperature" not in server.requests[2]["body"]
+    with pytest.raises(ModelError) as e:   # a 400 that names neither is the caller's problem, not retried
+        c.chat("s", [user(text("q"))], [])
+    assert e.value.kind == "refused" and len(server.requests) == 4
+
+
 # ── the key ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_key_is_the_first_line_with_a_bom_tolerated_and_read_per_request(tmp_path, server):

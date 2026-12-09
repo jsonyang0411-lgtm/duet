@@ -142,9 +142,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     if args.check:
         return check(settings, registry)
-    module = _proposals_module()
-    session = Session(settings, registry, Client(settings), module.Proposals(settings) if module else None,
-                      say=(lambda s: print(s, file=sys.stderr)) if args.once is not None else print)
+    try:
+        module = _proposals_module()
+        session = Session(settings, registry, Client(settings), module.Proposals(settings) if module else None,
+                          say=(lambda s: print(s, file=sys.stderr)) if args.once is not None else print)
+    except Exception as e:
+        print(f"装不起来：{type(e).__name__}: {e}", file=sys.stderr)
+        return 1
     if args.once is None:
         return repl(session)
     try:
