@@ -6,7 +6,9 @@
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
-      "keep_days": 14             # trajectories older than this are deleted
+      "keep_days": 14,            # trajectories older than this are deleted
+      "ships_minutes": 20         # how often the WeChat door asks 聚水潭 which parcels left / were signed for (ships.py
+                                  # reads and clamps it itself: 0 = never, else 5–240)
     }
 
 ``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds) or
@@ -40,7 +42,7 @@ WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
 PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 4000}
-DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14}
+DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20}
 
 
 class SettingsError(Exception):

@@ -523,14 +523,16 @@ def company_rows(env: dict, now: float, sleep: Callable[[float], None] = time.sl
                   "寄样管理按她的号查一下")
 
 
-def entry_of(row: dict) -> Optional[dict]:
+def entry_of(row: dict, full: bool = False) -> Optional[dict]:
     """One order as the bot's <sample_status> knows it (draft_context.order_entry) and whose it is
-    (platforms.mine_sample_info's ``daren``)."""
+    (platforms.mine_sample_info's ``daren``).  ``full`` (``orders --full``): her account is shown whole, as
+    ``find-creator --full`` and ``card --full`` show it (a caller that must look her up by it)."""
     entry = draft_context.order_entry(platforms, row)
     if entry is None:
         return None
     entry["daren"] = (platforms.mine_sample_info(row) or {}).get("daren") or {}
-    hide(entry["daren"].get("platform_no"))
+    if not full:
+        hide(entry["daren"].get("platform_no"))
     return entry
 
 
@@ -668,10 +670,11 @@ def login_lines(env: dict) -> None:
 def cmd_orders(env: dict, args) -> int:
     reads_left(env)
     rows = locked(env, lambda: mine_rows(env))
-    entries = [e for e in (entry_of(r) for r in rows) if e is not None]
+    full = bool(getattr(args, "full", False))
+    entries = [e for e in (entry_of(r, full) for r in rows) if e is not None]
     if args.creator:
         want = args.creator.strip()
-        if platforms.creator_account_ok(want):
+        if platforms.creator_account_ok(want) and not full:
             hide(want)
         exact = [e for e in entries if same_account(e["daren"].get("platform_no"), want)
                  or same_account(e["daren"].get("nickname"), want)]
@@ -5219,6 +5222,7 @@ def parser() -> argparse.ArgumentParser:
     o = add("orders", "我们子账号最近的寄样单")
     o.add_argument("--creator", default="", help="只看这位（她的抖音号 / 小红书号，或者完整的昵称）")
     o.add_argument("--limit", type=int, default=10)
+    o.add_argument("--full", action="store_true", help="显示完整的抖音号 / 小红书号（和 --json 一起用：按号找她的档案）")
     o.add_argument("--json", action="store_true")
     rt = add("returns", "聚水潭退样管理里的退样单（只读）")
     rt.add_argument("--creator", default="", help="只看这位（她的抖音号 / 小红书号，或者完整的昵称）")

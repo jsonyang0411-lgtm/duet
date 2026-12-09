@@ -397,8 +397,7 @@ def test_an_account_that_is_not_an_account_never_reaches_the_message(home):
 
 def test_the_real_assist_py_orders_json_is_what_this_module_parses(pc, tool, monkeypatch):
     """The real ``assist.py orders --json`` through the real subprocess (fake ``node``): one order whose label turns into a
-    send time between two polls; the account shows by its tail (assist.py hides it: ``--full`` is asked first, refused by
-    argparse before anything is read, and the poll goes on without it)."""
+    send time between two polls; the account comes whole (``orders --full``: the dossier is searched by it)."""
     monkeypatch.setenv("CLAUDE_RELAY_HOME", str(pc.home))
     settings = dataclasses.replace(agent_settings.load(), workspace=pc.ws)
     clock = Clock()
@@ -420,8 +419,10 @@ def test_the_real_assist_py_orders_json_is_what_this_module_parses(pc, tool, mon
     assert ships.last_problem == "" and [(e["kind"], e["order_no"]) for e in events] == [("sent", "YP2611300000009"), ("signed", "YP2611300000010")]
     sent = events[0]
     assert sent["parcels"] == [{"courier": "中通", "waybill": "ZT0000000012"}] and (sent["left"], sent["total"]) == (2, 2)
-    assert (sent["platform"], sent["account"], sent["nickname"]) == ("DY", "…n_01", "测试达人")
-    assert "不是完整的号" in S.first_message(sent) and "ZT0000000012" in S.first_message(sent)
+    assert (sent["platform"], sent["nickname"]) == ("DY", "测试达人")
+    assert sent["account"].endswith("n_01") and not sent["account"].startswith("…")          # (the whole account)
+    assert "不是完整的号" not in S.first_message(sent) and sent["account"] in S.first_message(sent)
+    assert "ZT0000000012" in S.first_message(sent)
     clock.now += 21 * 60
     assert ships.poll() == [] and ships.last_problem == ""      # (the limiter and the lock are the real ones: a second read is fine)
 
