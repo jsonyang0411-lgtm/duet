@@ -11,7 +11,9 @@ when it is small enough or someone opens it, so a file may not be there yet.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import re
 import threading
 import time
@@ -265,17 +267,20 @@ def _accounts(base: Path) -> list[Path]:
         return [base]
 
 
-def locate_received_file(data_dirs: list[Path], name: str, size: int = 0,
-                         timestamp: float = 0) -> Path | None:
-    """The downloaded copy of a file someone sent, the newest of that name (and size, when known)."""
+def received_file_candidates(data_dirs: list[Path], name: str, size: int = 0,
+                             timestamp: float = 0) -> list[Path]:
+    """Every downloaded copy of a file someone sent that ``locate_received_file`` would take (named ``name`` or
+    ``stem(N).ext`` in the month folders around the message's time, of the size the message says when it says one),
+    the newest first, each file once (the same folder reached through two of ``data_dirs`` is one)."""
     if not name or Path(name).name != name:
-        return None
+        return []
     stem, suffix = Path(name).stem, Path(name).suffix
     numbered = re.compile(re.escape(stem) + r"\(\d+\)" + re.escape(suffix) + "$")
     when = timestamp or time.time()
     # The message's month; a few days back too (sent on the 31st, asked about on the 1st).
     months = {time.strftime("%Y-%m", time.localtime(t)) for t in (when, when - 3 * 86400, time.time())}
-    best: tuple[float, Path] | None = None
+    found: list[tuple[float, Path]] = []
+    seen: set[str] = set()
     for base in data_dirs:
         for account in _accounts(base):
             for sub in (("msg", "file"), ("FileStorage", "File")):
@@ -294,6 +299,75 @@ def locate_received_file(data_dirs: list[Path], name: str, size: int = 0,
                             continue
                         if not path.is_file() or (size and stat.st_size != size):
                             continue                     # still downloading, or another file
-                        if best is None or stat.st_mtime > best[0]:
-                            best = (stat.st_mtime, path)
-    return best[1] if best else None
+                        try:
+                            key = os.path.normcase(os.path.realpath(path))
+                        except OSError:
+                            key = str(path).lower()
+                        if key not in seen:
+                            seen.add(key)
+                            found.append((stat.st_mtime, path))
+    found.sort(key=lambda item: item[0], reverse=True)   # (stable: of equal times the one met first stays first)
+    return [path for _, path in found]
+
+
+def locate_received_file(data_dirs: list[Path], name: str, size: int = 0,
+                         timestamp: float = 0) -> Path | None:
+    """The downloaded copy of a file someone sent, the newest of that name (and size, when known)."""
+    found = received_file_candidates(data_dirs, name, size, timestamp)
+    return found[0] if found else None
+
+
+# 读聊天's file route (GET /relay/chat/file): a file is handed over only when it is PROVEN to be the message's.
+FILE_HASH_MAX = 64 * 1024 * 1024         # a candidate larger than this is not read through for its md5 (the route refuses > 20 MB)
+_MD5 = re.compile(r"^[0-9a-f]{32}$")
+
+
+def file_md5(path: Path) -> str:
+    """The md5 of a file's bytes, read in pieces ("" when it cannot be read)."""
+    digest = hashlib.md5()
+    try:
+        with open(path, "rb") as f:
+            for piece in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(piece)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
+def prove_received_file(config, msg: dict, md5: str = "") -> tuple[str, Optional[Path]]:
+    """``(state, path)`` for the file the message ``msg`` (a standardized file message: ``file_name``, ``file_size``,
+    ``timestamp``, ``media_base_dir``) names, looked for as ``resolve`` looks for a file it forwards
+    (``received_file_candidates``: the name, ``name(1).ext``, the month folders, the size the message gives) and, when the
+    message's XML carries its ``md5``, each candidate read through for it:
+
+    - ``("found", path)``: exactly one candidate (or, with an md5, one whose bytes ARE the md5's; copies of equal bytes are
+      one file: the newest);
+    - ``("absent", None)``: no candidate: WeChat has not downloaded it to this PC;
+    - ``("unproven", None)``: more than one candidate and nothing to tell them apart, or an md5 that none of them has.
+
+    Never "the newest file of that name" when two could be it.  Read-only."""
+    name = str(msg.get("file_name") or "").strip()
+    try:
+        size = int(msg.get("file_size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    md5 = md5.strip().lower()
+    candidates = received_file_candidates(_data_dirs(config, msg), name, size, float(msg.get("timestamp", 0) or 0))
+    if not candidates:
+        return "absent", None
+    if not _MD5.match(md5):
+        return ("found", candidates[0]) if len(candidates) == 1 else ("unproven", None)
+    same, unread = [], []
+    for path in candidates:
+        try:
+            big = path.stat().st_size > FILE_HASH_MAX
+        except OSError:
+            continue
+        digest = "" if big else file_md5(path)
+        if not digest:
+            unread.append(path)                  # (too big to read through here, or unreadable: cannot be told)
+        elif digest == md5:
+            same.append(path)
+    if same:
+        return "found", same[0]
+    return ("found", unread[0]) if len(unread) == 1 else ("unproven", None)

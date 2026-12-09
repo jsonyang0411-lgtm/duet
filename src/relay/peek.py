@@ -11,6 +11,12 @@ forward them on to their own WeChat and paste screenshots into a Claude Code ses
                           &item=<pic>          a picture inside the forwarded 聊天记录 <id> (its entry's ``pic``:
                                                「3」, 「3.2」); not on this PC: 404 with ``absent`` and ``diag``
                           &diag=1              (with item) the diag also surveys the other chats' folders
+    GET /relay/chat/file?ref=<ref>&id=<id>     a file message's bytes (2026-12-10, chat_file:1): the file WeChat downloaded
+                                               to this PC for THAT message, proven to be its (src/relay/attachments.py
+                                               ``prove_received_file``); at most FILE_MAX_BYTES; 404 ``absent`` (not
+                                               downloaded: WeChat does that when someone opens it) or ``unproven`` (several
+                                               files could be it), 413 too big; Content-Type by extension, the message's
+                                               file name percent-encoded in X-Relay-File-Name
 
 ``ref`` is an opaque short handle, never the chat's id: the first REF_CHARS hex characters of HMAC-SHA256(token, chat
 id), found again by computing it over the session list now (nothing is kept).  The lines are the backend's
@@ -18,7 +24,7 @@ id), found again by computing it over the session list now (nothing is kept).  T
 peek marks nothing seen and hands nothing to the route, PRM or the dedup sets.
 
 The switch (``setting``): off (the default) and every backend without the readers (the Mac's edge side, the macOS
-backends) answer the three paths 404 ``{"error": "not found"}``, as an unknown path, so an older bot looks the same;
+backends) answer the three paths (the file path too) 404 ``{"error": "not found"}``, as an unknown path, so an older bot looks the same;
 ``*`` = every chat; a list of names = only those chats (a name compared as WeChat's search would: ``_name_key``).  At
 most RATE_MAX reads a minute (429 beyond): a runaway loop on the Mac cannot hammer WeChat's database.  Every read
 logs one INFO line: the chat id's first characters, how many lines or which message's picture, the client's address;
@@ -51,10 +57,12 @@ from ..config import read_chats_names
 logger = logging.getLogger(__name__)
 
 FEATURE = "chat_peek:1"          # GET /relay/health ``features`` while a reader is there (ClaudeRelay.set_chat_reader)
-PATHS = ("/relay/chats", "/relay/chat", "/relay/chat/image")
+FILE_FEATURE = "chat_file:1"     # ... and this one while that reader can also hand over a file message's file (``chat_file``)
+FILE_PATH = "/relay/chat/file"
+PATHS = ("/relay/chats", "/relay/chat", "/relay/chat/image", FILE_PATH)
 READER_METHODS = ("recent_chats", "chat_lines", "chat_image")
 REF_CHARS = 12
-RATE_MAX = 60                    # reads (any of the three paths) a minute, for the whole bot
+RATE_MAX = 60                    # reads (any of the paths) a minute, for the whole bot
 RATE_WINDOW_SEC = 60.0
 LIST_KEEP_SEC = 5.0              # ``admits_chat`` (a lookup for every message the route sees) reuses the session list this long
 LIST_RECHECK_SEC = 2.0           # ... and looks again for a chat it did not find, at most this often
@@ -62,6 +70,7 @@ LIST_DEFAULT, LIST_MAX = 20, 100
 LAST_DEFAULT, LAST_MAX = 30, 200
 QUERY_CHARS = 40
 PICTURE_MAX_BYTES = 20 * 1024 * 1024
+FILE_MAX_BYTES = 20 * 1024 * 1024
 NOT_FOUND = {"error": "not found"}                     # off / no reader: exactly an unknown path's answer
 UNREADABLE = {"error": "unreadable", "why": "Windows 上的机器人现在读不了微信的数据库（微信没登录、刚升级或正在重开），过一会儿再试"}
 # ``item``: a picture's place in a forwarded 聊天记录 (chat_record ``pic``): 1-based numbers, at most three levels
@@ -72,6 +81,11 @@ ABSENT_WHY = ("聊天记录里的这张图片在 Windows 上没找到（多半�
 # record again changes nothing
 UNPROVEN_WHY = ("聊天记录里的这张图片在 Windows 上有文件，可是认不准是不是它（微信存的大小和记录里写的不一样）：不用再去点开；"
                 "现在就要用的话，请把这张图片单独当图片消息发过来")
+# GET /relay/chat/file: why a file is not handed over
+FILE_NO_MESSAGE = {"error": "not found", "why": "这个聊天最近的消息里没有这一条"}
+FILE_NOT_A_FILE = {"error": "not found", "why": "这条消息不是文件"}
+FILE_ABSENT = {"error": "not found", "absent": True, "why": "这个文件还没有下载到这台电脑上：请在电脑微信里点开它"}
+FILE_UNPROVEN = {"error": "not found", "unproven": True, "why": "这台电脑上有同名的文件，分不清是不是这一个"}
 
 
 @dataclass(frozen=True)
@@ -143,6 +157,12 @@ class ChatPeek:
         """The switch is on and a reader is attached: the three paths answer."""
         return self.allowed is not None and self._reader is not None
 
+    @property
+    def can_file(self) -> bool:
+        """The reader attached can hand over a file message's file (``chat_file``): the file path answers and
+        FILE_FEATURE is announced; else that path stays 404 as an unknown one."""
+        return self.on and callable(getattr(self._reader, "chat_file", None))
+
     def attach(self, reader) -> bool:
         """Read through ``reader`` (WcdbBackend); False (and nothing attached) for one without the readers."""
         if reader is None or not all(callable(getattr(reader, name, None)) for name in READER_METHODS):
@@ -152,25 +172,33 @@ class ChatPeek:
         return True
 
     def answer(self, path: str, query: dict, client: str = "") -> tuple[int, Optional[dict], Optional[str]]:
-        """``(status, body, file)`` for a GET of one of PATHS: a JSON body, or the picture's path to stream
+        """``(status, body, file)`` for a GET of one of PATHS: a JSON body, or the picture's (the file's) path to stream
         (``file``)."""
-        if not self.on or path not in PATHS:
-            return 404, dict(NOT_FOUND), None
+        status, body, file, _name = self.serve(path, query, client)
+        return status, body, file
+
+    def serve(self, path: str, query: dict, client: str = "") -> tuple[int, Optional[dict], Optional[str], str]:
+        """``answer`` and, for a file read (FILE_PATH) that is handed over, the file name its message gives: ``(status,
+        body, file, name)``."""
+        if not self.on or path not in PATHS or (path == FILE_PATH and not self.can_file):
+            return 404, dict(NOT_FOUND), None, ""
         wait = self._spend()
         if wait:
             logger.warning("CLAUDE_RELAY_READ_CHATS: more than %d reads a minute from %s; refused for %d s",
                            RATE_MAX, client or "?", wait)
             return 429, {"error": "too many reads", "retry_after": wait,
-                         "why": f"一分钟最多读 {RATE_MAX} 次，{wait} 秒以后再试"}, None
+                         "why": f"一分钟最多读 {RATE_MAX} 次，{wait} 秒以后再试"}, None, ""
         try:
             if path == "/relay/chats":
-                return self._chats(query, client)
+                return (*self._chats(query, client), "")
             if path == "/relay/chat":
-                return self._chat(query, client)
-            return self._image(query, client)
+                return (*self._chat(query, client), "")
+            if path == FILE_PATH:
+                return self._file(query, client)
+            return (*self._image(query, client), "")
         except Exception:
             logger.exception("CLAUDE_RELAY_READ_CHATS: a read failed")
-            return 500, {"error": "failed", "why": "Windows 上的机器人读的时候出错了（详见它的日志）"}, None
+            return 500, {"error": "failed", "why": "Windows 上的机器人读的时候出错了（详见它的日志）"}, None, ""
 
     # ── the three reads ──────────────────────────────────────────────────
 
@@ -228,6 +256,46 @@ class ChatPeek:
         logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, the picture of message %s… (%d KB) for %s",
                     str(found["chat"])[:8], message_id[:12], max(1, size // 1024), client or "?")
         return 200, None, path
+
+    def _file(self, query: dict, client: str):
+        """GET /relay/chat/file?ref=&id=: ``(status, body, path, name)``: the file of the file message ``id`` of the chat
+        ``ref`` names (the reader's ``chat_file``: only a file proven to be that message's), or why not.  One INFO line:
+        the ref's first characters and what came out (never a name, a word or a wxid)."""
+        message_id = (query.get("id") or [""])[0].strip()
+        if not message_id or len(message_id) > 64:
+            return 404, {"error": "not found", "why": "要带消息的 id"}, None, ""
+        status, found = self._find(query, by_name=False)
+        if status != 200:
+            return status, found, None, ""
+        seen = chat_ref(self._token, found["chat"])[:8]
+        who = client or "?"
+        answer = self._reader.chat_file(found["chat"], message_id)
+        state = str(answer.get("state") or "") if isinstance(answer, dict) else ""
+        if state not in ("found", "absent", "unproven", "not_file"):
+            logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, a file of a message that is not there, for %s", seen, who)
+            return 404, dict(FILE_NO_MESSAGE), None, ""
+        if state == "not_file":
+            logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, a message that is no file, for %s", seen, who)
+            return 404, dict(FILE_NOT_A_FILE), None, ""
+        try:
+            declared = int(answer.get("size") or 0)
+        except (TypeError, ValueError):
+            declared = 0
+        path, size = str(answer.get("path") or "") if state == "found" else "", declared
+        if path:
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                path, state = "", "absent"
+        if size > FILE_MAX_BYTES:                       # (a file its message says is big is refused before it is looked for)
+            logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, a file of %d KB, too big, for %s", seen, size // 1024, who)
+            return 413, {"error": "too big", "max_bytes": FILE_MAX_BYTES}, None, ""
+        if not path:
+            logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, a file that is %s, for %s", seen,
+                        "not proven to be the message's" if state == "unproven" else "not on this PC", who)
+            return 404, dict(FILE_UNPROVEN if state == "unproven" else FILE_ABSENT), None, ""
+        logger.info("CLAUDE_RELAY_READ_CHATS: chat %s…, the file of a message (%d KB) for %s", seen, max(1, size // 1024), who)
+        return 200, None, path, str(answer.get("name") or "")
 
     def _record_image(self, chat: str, message_id: str, item: str, client: str, survey: bool = False):
         """A picture inside the forwarded 聊天记录 ``message_id`` (the reader's ``record_picture``): its bytes; 404
