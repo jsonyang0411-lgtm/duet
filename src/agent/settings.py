@@ -29,6 +29,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]          # the checkout
 ASSIST_FILE = ROOT / "tools" / "assistant" / "assist.py"
@@ -103,6 +104,23 @@ def _int(value, default: int, low: int, high: int, what: str) -> int:
     return value
 
 
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
+
+
+def _address_ok(url: str) -> bool:
+    """https:// with a host; http:// only when the PARSED host is exactly the local machine (a prefix test let
+    ``http://127.0.0.1.attacker.example`` and ``http://127.0.0.1@attacker.example`` through: the key goes with the request)."""
+    try:
+        parsed = urlparse(url.strip())
+        host = parsed.hostname
+        parsed.port                                       # (a port that is not a number raises ValueError here)
+    except ValueError:
+        return False
+    if not host or parsed.username is not None or parsed.password is not None:
+        return False
+    return parsed.scheme == "https" or (parsed.scheme == "http" and host in LOCAL_HOSTS)
+
+
 def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
     section = (config.get("agent") or {}).get("provider")
     if section is not None and not isinstance(section, dict):
@@ -118,8 +136,8 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
     for name in ("base_url", "model"):
         if not isinstance(out[name], str) or not out[name].strip():
             raise SettingsError(f"config.json 的 agent.provider.{name} 没写")
-    if not str(out["base_url"]).startswith("https://") and not str(out["base_url"]).startswith("http://127.0.0.1"):
-        raise SettingsError("config.json 的 agent.provider.base_url 要以 https:// 开头")
+    if not _address_ok(str(out["base_url"])):
+        raise SettingsError("config.json 的 agent.provider.base_url 要以 https:// 开头（本机测试用的 http:// 只能是 127.0.0.1 或 localhost）")
     if out["proxy"] not in ("none", "env"):
         raise SettingsError("config.json 的 agent.provider.proxy 只能是 none（直连）或 env（走系统代理）")
     if out["thinking"] not in ("default", "off"):
