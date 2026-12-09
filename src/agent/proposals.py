@@ -1,22 +1,28 @@
 """Proposals: everything the agent does OUTSIDE this computer goes through here, and through one door.
 
-A ``WRITE`` tool only previews (read-only) and files a proposal with ``Proposals.propose``.  Nothing is carried out
-when the model calls a tool.  What was proposed is carried out only by ``Proposals.operator_line``, and only when the
-OPERATOR's own raw line, read by ``parse_line`` (code, a whole-line grammar), is an approval: ``执行 12``,
-``执行 12 的 1、3``.  The entry point calls ``operator_line`` with the raw line before any model call; the model's text
-never reaches it, and no tool, no public method, can mark an item approved or run it.
+A ``WRITE`` tool only previews (read-only) and files a proposal with ``Proposals.propose`` (through ``ctx.proposals``, a
+``base.ProposeOnly``: the one call, nothing else).  Nothing is carried out when the model calls a tool.  What was proposed
+is carried out only by ``Proposals.operator_line``, and only when the OPERATOR's own raw line, read by ``parse_line`` (code,
+a whole-line grammar), is an approval: ``执行 5012``, ``执行 5012 的 1、3``.  The entry point calls ``operator_line`` with the
+raw line before any model call; the model's text never reaches it, and no tool, no public method, can mark an item approved
+or run it.
 
-All proposals of one operator turn of one session are a bundle (the card ``#12``); items are numbered from 1.
+All proposals of one operator turn of one session are a bundle (the card ``#5012``: numbers start at 5001; at most 12 items,
+numbered from 1).
 
     proposed -> approved -> executing -> done | failed | unknown      (+ cancelled, stale)
 
 ``approved`` is the moment of the operator's word (committed), ``executing`` is committed together with the
-idempotency key BEFORE the executor is called; an item found ``executing`` at start-up (the process died mid-way)
-becomes ``unknown`` and is never run again by itself.  ``done`` / ``failed`` / ``unknown`` are final: a new try is a new
-proposal.  ``unknown`` (a result nobody can vouch for: the platform may have written) blocks a later approval of the
-same target until the operator says ``已处理 N 的 a`` (he looked at the platform by hand).
+idempotency key BEFORE the executor is called (and in one transaction with the same-target check, once more, after the
+platform's lock is held); an item found ``executing`` at start-up (the process died mid-way) becomes ``unknown`` and is
+never run again by itself, but only a process that holds ``execute.lock`` may say so: while another live process holds it,
+an ``executing`` item is that process's own.  ``done`` / ``failed`` / ``unknown`` are final: a new try is a new proposal.
+``unknown`` (a result nobody can vouch for: the platform may have written) blocks a later approval of the same target
+until the operator says ``已处理 N 的 a`` (he looked at the platform by hand; refused for an item still ``executing``).
+A proposal older than 24 hours is ``stale``; one older than the kind's preview age is previewed again first (unchanged: it
+runs; changed: the new preview is shown).
 
-Three kinds of executors, all over code that already carries the guards (nothing is re-implemented here):
+Three kinds of executors (``kinds.py``), all over code that already carries the guards (nothing is re-implemented here):
 ``platform`` (src/prm/platforms.py ``preview`` / ``execute``, under the worker's CLI lock, the ledger of the worker),
 ``order`` and ``doc`` (tools/assistant/assist.py as a subprocess: its duplicate checks, fingerprints, read-back).
 """
