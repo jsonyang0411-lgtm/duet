@@ -116,7 +116,7 @@ def test_a_picture_is_uploaded_and_put_over_its_box_at_its_proportions_and_looke
     assert env.fake.uploads["IMG-1"][1] == path.read_bytes()                              # (a small picture goes up as it is)
     assert add == {"file_id": FILE, "page_index": 2, "image_id": "IMG-1", "x": 600, "y": 175, "w": 300, "h": 150}
     added = env.fake.deck["pages"][2]["shapes"][-1]
-    assert added["type"] == "PICTURE" and not [s for s in env.fake.deck["pages"][1]["shapes"] if s["type"] == "PICTURE"]
+    assert added["type"] == "picture" and not [s for s in env.fake.deck["pages"][1]["shapes"] if s["type"] == "picture"]
     assert "图片 商品.png" in done.text
 
 
@@ -366,3 +366,80 @@ def test_a_service_that_gives_the_page_count_as_text_or_only_as_a_list_is_read(e
     env.fake.tool = lambda name, args: {"error": "", "width_pt": 960} if name == "slide_get_info" else real(name, args)
     out = env.call("deck_info", {"link": LINK})
     assert out.error and "读不出页数" in out.text
+
+
+# ── writing is off until the write tools have been tried on a practice deck ───────────────────────────────────────
+
+OFF = "在线幻灯片的写入还没有在练习文档上试过：现在只能读（deck_info / deck_page）；要填先请店主让人在练习文档上试一次"
+
+
+def test_the_write_tools_are_listed_as_not_yet_verified_against_the_real_service():
+    assert isinstance(slides.UNVERIFIED, tuple) and len(slides.UNVERIFIED) >= 6
+    text = "\n".join(slides.UNVERIFIED)
+    for tool in slides.WRITE_TOOLS:
+        assert tool in text, tool
+    assert slides.WRITES_OFF == OFF
+
+
+@pytest.mark.parametrize("value", [None, "off", "", "yes", "ON", True, 1, "on ", ["on"]])
+def test_propose_deck_fill_refuses_unless_the_setting_is_exactly_on_and_asks_the_service_nothing(env, value):
+    env.settings = env.with_writes(value)
+    env.registry = type(env.registry)()
+    from src.agent.tools import deck_tools
+    deck_tools.register(env.registry, env.settings)
+    out = env.fill(2, our_fills(), **DUP)
+    assert out.error and out.text == OFF and env.rows() == [] and env.fake.calls == []
+    assert not env.call("deck_info", {"link": LINK}).error and not env.call("deck_page", {"link": LINK, "page": 2}).error      # (reads work regardless)
+
+
+def test_the_default_of_a_config_without_the_key_is_off(tmp_path, monkeypatch):
+    e = DeckEnv(tmp_path, monkeypatch, writes=False)
+    try:
+        assert slides.writes_on(e.settings) is False and e.fill(2, our_fills(), **DUP).text == OFF
+        assert slides.writes_on(e.with_writes("on")) is True
+    finally:
+        e.close()
+
+
+def test_a_proposal_that_exists_is_not_carried_out_when_the_switch_is_turned_off_again(env):
+    proposed(env, 2, **DUP)
+    env.settings = env.with_writes("off")
+    env.proposals.kinds["deck"].s = env.settings
+    done = env.approve()
+    assert env.state() == "failed" and env.fake.writes() == [] and OFF in done.text
+
+
+def test_an_empty_looking_box_with_a_space_is_filled_and_the_space_goes(env):
+    env.fake.deck["pages"][3]["shapes"][6]["text"] = " \r"
+    proposed(env, 4, [{"shape": "u-box", "text": "图框里的字"}])
+    assert env.approve().states == ("done",)
+    assert env.fake.writes() == [w("slide_insert_text", page_index=3, shape_id="u-box", index=0, text="图框里的字"),
+                                 w("slide_delete_text", page_index=3, shape_id="u-box", index=5, count=1)]
+    assert env.fake.text_of(3, "u-box") == "图框里的字\r"
+
+
+def test_a_length_the_service_gives_that_differs_from_the_words_stops_before_anything_is_deleted(tmp_path, monkeypatch):
+    e = DeckEnv(tmp_path, monkeypatch)
+    try:
+        proposed(e, 4, [{"shape": "u-name", "text": "测试贝雷帽"}])
+        e.fake.length_off = 1                                       # (its UTF-16 length is one more than the text we count)
+        done = e.approve()
+        assert e.state() == "failed" and e.fake.writes() == [] and "对不上，不敢删" in done.text
+    finally:
+        e.close()
+
+
+def test_a_service_that_answers_without_the_data_wrapper_is_read_and_written_the_same(tmp_path, monkeypatch):
+    e = DeckEnv(tmp_path, monkeypatch, wrap=False)
+    try:
+        proposed(e, 2, **DUP)
+        assert e.approve().states == ("done",)
+        assert box(e, 2, "t-brand") == "ACE7CN"
+    finally:
+        e.close()
+
+
+def test_a_write_answered_with_an_error_in_a_body_or_an_rpc_error_is_unknown(env):
+    proposed(env, 4, [{"shape": "u-name", "text": "测试贝雷帽"}, {"shape": "u-price", "text": "283 元"}])
+    env.fake.fail_on("slide_insert_text", 1, "rpc")
+    assert env.approve().states == ("unknown",) and [n for n, _ in env.fake.writes()] == ["slide_insert_text"]

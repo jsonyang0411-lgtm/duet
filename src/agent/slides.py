@@ -14,9 +14,12 @@ nothing of its transport is copied.
   ids of the plan (and one duplicate of the page named as the template).  No deletion of pages or shapes, no moving, no theme,
   size, section or comment tool is in either list.
 
-Everything the service answers is read defensively (key names are guesses, see ``_first``): the READ tools tell the model what
-they could not read, a plan that rests on a thing that cannot be read is refused, and a write that cannot be read back stops
-the whole run (``unknown``: a half-filled page is the operator's to look at; nothing is retried).
+The READ shapes below are what the real service was seen to answer (2026-12-10, on a real deck): ``{"data": {…}, "trace_id": …}``
+(unwrapped here; a flat answer is read the same), shapes with ``id`` and lower-case ``type``, ``bounds`` in points (all 0 = unknown),
+a table's cells in ONE ``slide_get_text`` of the table shape, ``slide_get_table_info`` does not exist.  A missing ``data`` / ``shapes`` /
+``text`` is a failure, never an empty page.  The WRITE tools were NOT seen: ``UNVERIFIED`` lists what is still a guess, and
+``propose_deck_fill`` refuses unless config.json has ``agent.deck_writes: "on"`` (``writes_on``).  A write that cannot be read back
+stops the whole run (``unknown``: a half-filled page is the operator's to look at; nothing is retried).
 """
 
 from __future__ import annotations
@@ -39,18 +42,28 @@ from .sendkind import phone_in
 from .settings import ASSIST_FILE, load_module
 
 READ_TOOLS = ("slide_get_info", "slide_get_page_info", "slide_get_text", "slide_find_text", "slide_get_group_info",
-              "slide_get_table_info", "manage.query_file_info")
+              "manage.query_file_info")
 WRITE_TOOLS = ("slide_duplicate_slide", "slide_insert_text", "slide_delete_text", "slide_set_cell_text", "upload_image",
                "slide_add_image")
 DEFAULT_BRAND = "ACE7CN"
 MAX_FILLS, MAX_PICTURES, TEXT_MAX = 60, 6, 500
 WINDOW = 60                      # pages ``deck_info`` reads at a time
 GROUP_DEPTH, GROUP_CALLS = 3, 200
-CELL_PROBE_MAX = 48              # cells of one table ``deck_page`` reads one by one
 PARAGRAPH = "\r"                 # the service's own paragraph mark (``slide_get_text`` ends with one): a newline is sent as it
 PICTURE_SIDE, PICTURE_BYTES, PICTURE_FILE_MAX = 1280, 900 * 1024, 10 * 1024 * 1024
 PICTURE_TYPES = {"png": "png", "jpg": "jpg"}
 CHANGED = "页面在预览以后变了（有人在改这份文档，或者页被挪了）：什么都没写。"
+WRITES_OFF = "在线幻灯片的写入还没有在练习文档上试过：现在只能读（deck_info / deck_page）；要填先请店主让人在练习文档上试一次"
+# What is still NOT checked against the real service (2026-12-10: the READ tools were; the WRITE tools were not).  Writing is off
+# unless config.json has ``agent.deck_writes: "on"`` (``writes_on``); each item is a line of the practice-deck checklist.
+UNVERIFIED = (
+    "slide_insert_text：index 是 UTF-16 位置、0 位插入；换行发 \\r 是不是新的一段；新字沿用该处原来的字体、字号、颜色",
+    "slide_delete_text：index、count 是 UTF-16；删掉「新字后面的旧字」（不含最后的段落标记）以后，框里的字体、字号、颜色保持不保持",
+    "slide_set_cell_text：整格替换（不是追加）；格里的换行发 \\r 对不对；格子原来的样式保不保持",
+    "slide_duplicate_slide：只给 page_indexes 时副本在原页紧后面；副本里形状的 id 和原页一样还是全换了（代码两种都认，按顺序一一对应）",
+    "upload_image：答复里图片编号的键名（代码依次试 image_id、imageID、imageId、id）",
+    "slide_add_image：用 image_id 加 page_index、x、y、w、h（磅）；新图成为页上多出来的一个 picture；位置和大小是不是照给的",
+)
 
 _FILE_ID = re.compile(r"^[A-Za-z0-9_-]{4,80}$")
 _SHAPE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -132,16 +145,26 @@ class SlideConnector:
         self.counts: Dict[str, int] = {}
 
     def _call(self, tool: str, args: dict) -> dict:
+        """One service call.  The slide tools answer ``{"data": {…}, "trace_id": …}`` and ``manage.query_file_info`` answers flat:
+        what comes back is the payload (the ``data`` object, or the flat answer).  A ``data`` that is not an object is a failure,
+        and so is an ``error`` anywhere: a missing answer is never an empty page."""
         tdocs = _tdocs()
         try:
             data = self.transport.call(tool, {"file_id": self.file_id, **args})
         except tdocs.ConnectorError as e:
             raise DeckConnector(str(e), kind=getattr(e, "kind", "")) from None
         self.counts[tool] = self.counts.get(tool, 0) + 1
-        if not isinstance(data, dict):
-            raise DeckConnector(f"{tool} 的答复不是一个对象")
-        if data.get("error") or data.get("success") is False:
-            raise DeckConnector(f"{tool} 报错：{_short(data.get('error') or data.get('message') or data, 200)}")
+        for level in (0, 1):
+            if not isinstance(data, dict):
+                raise DeckConnector(f"{tool} 的答复不是一个对象")
+            if data.get("error") or data.get("success") is False:
+                raise DeckConnector(f"{tool} 报错：{_short(data.get('error') or data.get('message') or data, 200)}")
+            if level == 0 and "data" in data:
+                data = data["data"]
+                if not isinstance(data, dict):
+                    raise DeckConnector(f"{tool} 的答复里没有 data")
+            else:
+                break
         return data
 
     def read(self, tool: str, **args) -> dict:
@@ -193,6 +216,13 @@ def connector(settings, file_id: str) -> SlideConnector:
         raise DeckConnector(str(e), kind=getattr(e, "kind", "")) from None
 
 
+def writes_on(settings) -> bool:
+    """``agent.deck_writes: "on"`` in config.json (read here: settings.py does not carry the key).  Off by default: until the write
+    tools have been tried on a practice deck (``UNVERIFIED``), a deck is only read."""
+    section = getattr(settings, "config", {}).get("agent")
+    return isinstance(section, dict) and section.get("deck_writes") == "on"
+
+
 def our_brands(settings) -> List[str]:
     """Our brand names: 「ACE7CN」 (what ``assist.py doc`` defaults to) and the bot's ``PRM_FRIEND_ADD_BRAND`` when its .env can be read
     (assistant.json ``bot_env``, else the .env next to the folder of ``bot_db``: the way ``assist.py`` finds its other names)."""
@@ -219,7 +249,7 @@ def our_brands(settings) -> List[str]:
     return brands
 
 
-# ── reading what the service says (every key name below is a guess: see the report) ─────────────────────────────
+# ── reading what the service says (the shapes below are what the real service was seen to answer, 2026-12-10) ─────
 
 def _short(value: Any, n: int = 80) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
@@ -231,7 +261,7 @@ def _first(data: Any, *keys: str) -> Any:
     """The first value of ``keys`` that is there and not empty, in ``data`` or in the object the answer wraps it in."""
     if not isinstance(data, dict):
         return None
-    for holder in (data, *(data[w] for w in ("data", "result", "page", "slide") if isinstance(data.get(w), dict))):
+    for holder in (data, *(data[w] for w in ("data", "result") if isinstance(data.get(w), dict))):
         for key in keys:
             if holder.get(key) not in (None, "", [], {}):
                 return holder[key]
@@ -250,16 +280,6 @@ def _num(value: Any) -> Optional[float]:
         return float(value)
     except ValueError:
         return None
-
-
-def _text_of(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        return _text_of(_first(value, "text", "content", "plain_text"))
-    if isinstance(value, list):
-        return "".join(_text_of(x) for x in value)
-    return ""
 
 
 def norm_text(raw: Any) -> str:
@@ -298,11 +318,11 @@ class Shape:
     id: str
     kind: str                                   # upper case: SHAPE, PICTURE, TABLE, GROUP, CONNECTOR, CHART …
     text: str = ""
-    box: Optional[Tuple[float, float, float, float]] = None      # x, y, w, h (points)
-    cells: Dict[Tuple[int, int], str] = field(default_factory=dict)      # table cells the answer carried, 0-based (row, col)
-    rows: int = 0
-    cols: int = 0
-    parent: str = ""
+    box: Optional[Tuple[float, float, float, float]] = None      # x, y, w, h in points; None: not known (a box inherited from the layout reads 0)
+    cells: Dict[Tuple[int, int], str] = field(default_factory=dict)      # a table's cells, 0-based (row, col): read with the table
+    merged: Dict[Tuple[int, int], Tuple[int, int]] = field(default_factory=dict)   # (row, col) of a merge's continuation -> its anchor cell
+    placeholder: bool = False
+    parent: str = ""                            # the group this shape was found in ("" at the top of the page)
 
     @property
     def takes_text(self) -> bool:
@@ -326,71 +346,79 @@ class Page:
 
 def read_info(conn: SlideConnector) -> Info:
     data = conn.read("slide_get_info")
-    ids = [str(x) for x in _list_of(data, "slide_ids", "slides", "page_ids")]
-    said = _num(_first(data, "slide_count", "page_count", "count", "total"))
+    ids = [str(x) for x in _list_of(data, "slide_ids")]
+    said = _num(data.get("slide_count"))
     if said is None and not ids:
         raise DeckConnector("slide_get_info 的答复里读不出页数")
     count = int(said) if said is not None and said >= 0 else len(ids)
     width = height = None
-    for holder in (data, _first(data, "size", "slide_size")):
-        if isinstance(holder, dict) and width is None:
-            for w, h in (("width_pt", "height_pt"), ("slide_width_pt", "slide_height_pt"), ("width", "height")):
-                a, b = _num(holder.get(w)), _num(holder.get(h))
-                if a and b:
-                    big = w == "width" and a > 5000                      # (only EMU is that wide: 960 pt = 12192000 EMU)
-                    width, height = (a / 12700, b / 12700) if big else (a, b)
-                    break
-    title = _first(data, "title", "name", "file_name", "doc_title")
-    if not isinstance(title, str) or not title.strip():
+    for w, h in (("w_pt", "h_pt"), ("width_pt", "height_pt")):
+        a, b = _num(data.get(w)), _num(data.get(h))
+        if a and b:
+            width, height = a, b
+            break
+    title = data.get("title")
+    if not isinstance(title, str) or not title.strip():       # (the slide answer has no title: the file's own info does)
         try:
-            title = _first(conn.read("manage.query_file_info"), "title", "file_name", "name", "doc_name")
+            title = conn.read("manage.query_file_info").get("title")
         except (DeckConnector, DeckRefused):
             title = ""
     return Info(count, ids, width, height, norm_text(title).strip()[:80] if isinstance(title, str) else "")
 
 
 def _box_of(raw: dict) -> Optional[Tuple[float, float, float, float]]:
-    """(x, y, w, h) from whichever of ``bounds`` / ``rect`` / ``position`` + ``size`` / the shape's own keys carries them."""
-    merged = {**(raw["position"] if isinstance(raw.get("position"), dict) else {}), **(raw["size"] if isinstance(raw.get("size"), dict) else {})}
-    for holder in (raw.get("bounds"), raw.get("rect"), merged, raw):
-        if isinstance(holder, dict):
-            got = [next((_num(holder[n]) for n in names if n in holder and _num(holder[n]) is not None), None)
-                   for names in (("x", "left"), ("y", "top"), ("w", "width", "cx"), ("h", "height", "cy"))]
-            if None not in got:
-                return (got[0], got[1], got[2], got[3])
-    return None
-
-
-def _cells_of(raw: dict) -> Dict[Tuple[int, int], str]:
-    """The cells of a table shape as far as the answer carries them: a list of {row, col, text}, or rows of cells."""
-    out: Dict[Tuple[int, int], str] = {}
-    value = next((raw[k] for k in ("cells", "rows", "table") if isinstance(raw.get(k), (list, dict))), None)
-    if isinstance(value, dict):
-        value = _first(value, "cells", "rows") or []
-    for i, item in enumerate(value if isinstance(value, list) else []):
-        if isinstance(item, dict) and _num(item.get("row")) is not None and _num(item.get("col")) is not None:
-            out[(int(item["row"]), int(item["col"]))] = _text_of(item)
-        elif isinstance(item, list):
-            for j, cell in enumerate(item):
-                out[(i, j)] = _text_of(cell)
-    return out
+    """(x, y, w, h) in points from ``bounds``; None when it is not there or is all 0 (a box inherited from the layout)."""
+    holder = raw.get("bounds")
+    if not isinstance(holder, dict):
+        return None
+    got = [_num(holder.get(k)) for k in ("x", "y", "w", "h")]
+    if None in got or not any(got):
+        return None
+    return (got[0], got[1], got[2], got[3])
 
 
 def parse_shape(raw: Any, parent: str = "") -> Optional[Shape]:
     if not isinstance(raw, dict):
         return None
-    sid = _first(raw, "shape_id", "id", "shapeId")
+    sid = raw.get("id", raw.get("shape_id"))
     if isinstance(sid, bool) or not isinstance(sid, (str, int)) or not str(sid).strip():
         return None
-    kind = str(_first(raw, "type", "shape_type", "kind") or "SHAPE").upper()
-    rows, cols = _num(raw.get("row_count")), _num(raw.get("col_count"))
-    return Shape(str(sid).strip(), kind, _text_of(raw.get("text", raw.get("text_content", ""))), _box_of(raw),
-                 _cells_of(raw) if kind == "TABLE" else {}, int(rows or 0), int(cols or 0), parent)
+    text = raw.get("text")
+    return Shape(str(sid).strip(), str(raw.get("type") or "SHAPE").upper(), text if isinstance(text, str) else "", _box_of(raw),
+                 placeholder=raw.get("is_placeholder") is True, parent=parent)
 
 
-def read_page(conn: SlideConnector, index: int, budget: Optional[List[int]] = None) -> Page:
-    """Every shape of one page (a group's children right after it).  ``budget``: ``[calls left]`` for group look-ups."""
+def _need_list(data: dict, tool: str, key: str) -> list:
+    value = data.get(key)
+    if not isinstance(value, list):
+        raise DeckConnector(f"{tool} 的答复里没有 {key}（不当成空页）")
+    return value
+
+
+def read_table(conn: SlideConnector, index: int, shape_id: str) -> Tuple[Dict[Tuple[int, int], str], Dict[Tuple[int, int], Tuple[int, int]]]:
+    """``(cells, merged)`` of a table in ONE call: ``slide_get_text`` of the table shape without row / col answers every cell
+    (``cells``: row, col, text, anchor_row, anchor_col, is_merge_continue).  ``merged`` maps a continuation cell to its anchor."""
+    data = conn.read("slide_get_text", page_index=index, shape_id=shape_id)
+    cells, merged = {}, {}
+    for c in _need_list(data, "slide_get_text", "cells"):
+        r, k = (c.get("row"), c.get("col")) if isinstance(c, dict) else (None, None)
+        if isinstance(r, bool) or isinstance(k, bool) or not isinstance(r, int) or not isinstance(k, int):
+            raise DeckConnector("slide_get_text 的 cells 里有一格读不懂")
+        cells[(r, k)] = norm_text(c.get("text") if isinstance(c.get("text"), str) else "")
+        if c.get("is_merge_continue") is True:
+            ar, ak = c.get("anchor_row"), c.get("anchor_col")
+            merged[(r, k)] = (ar, ak) if isinstance(ar, int) and isinstance(ak, int) else (r, k)
+    if not cells:
+        raise DeckConnector("表格的格子读不出（slide_get_text 的 cells 是空的）")
+    return cells, merged
+
+
+def read_page(conn: SlideConnector, index: int, budget: Optional[List[int]] = None, tables: bool = False) -> Page:
+    """Every shape of one page (a group's children right after it).  ``budget``: ``[calls left]`` for group look-ups; ``tables``:
+    read each table's cells too (one call each: the page answer has none)."""
     data = conn.read("slide_get_page_info", page_index=index)
+    if data.get("page_index") not in (None, index):
+        raise DeckConnector("slide_get_page_info 回的不是要的那一页")
     shapes: List[Shape] = []
     seen = set()
 
@@ -401,76 +429,53 @@ def read_page(conn: SlideConnector, index: int, budget: Optional[List[int]] = No
                 continue
             seen.add(shape.id)
             shapes.append(shape)
+            if shape.kind == "TABLE" and tables:
+                shape.cells, shape.merged = read_table(conn, index, shape.id)
             if shape.kind == "GROUP" and depth < GROUP_DEPTH and (budget is None or budget[0] > 0):
                 if budget is not None:
                     budget[0] -= 1
                 kids = conn.read("slide_get_group_info", group_id=shape.id, page_index=index)
-                add(_list_of(kids, "shapes", "children", "items"), shape.id, depth + 1)
+                kept = next((kids[k] for k in ("shapes", "children", "items") if isinstance(kids.get(k), list)), None)
+                if kept is None:
+                    raise DeckConnector("slide_get_group_info 的答复里没有子形状（不当成空组）")
+                add(kept, shape.id, depth + 1)
 
-    add(_list_of(data, "shapes"), "", 0)
+    add(_need_list(data, "slide_get_page_info", "shapes"), "", 0)
     return Page(index, shapes)
 
 
 def read_text(conn: SlideConnector, index: int, shape_id: str, row: Optional[int] = None, col: Optional[int] = None) -> str:
     """The text of a shape or a table cell, as the service gives it (a paragraph mark at its end)."""
+    return read_text_len(conn, index, shape_id, row, col)[0]
+
+
+def read_text_len(conn: SlideConnector, index: int, shape_id: str, row: Optional[int] = None, col: Optional[int] = None) -> Tuple[str, Optional[int]]:
+    """``(text, length)``: ``length`` is the service's own UTF-16 length of the text, its final paragraph mark counted (None when
+    the answer has none)."""
     args: Dict[str, Any] = {"page_index": index, "shape_id": shape_id}
     if row is not None:
         args.update(row=row, col=col)
-    value = _first(conn.read("slide_get_text", **args), "text", "content", "plain_text")
-    if value is None:
-        return ""                               # (an empty box: the answer may leave ``text`` out or empty)
+    data = conn.read("slide_get_text", **args)
+    value = data.get("text")
     if not isinstance(value, str):
-        raise DeckConnector("slide_get_text 的答复里的 text 不是文字")
-    return value
+        raise DeckConnector("slide_get_text 的答复里没有 text（不当成空框）")
+    length = data.get("length")
+    return value, length if isinstance(length, int) and not isinstance(length, bool) else None
 
 
-def table_cells(conn: SlideConnector, index: int, shape: Shape) -> Dict[Tuple[int, int], str]:
-    """The cells of a table for ``deck_page``: what the page answer carried, else read one by one (rows and columns from the
-    shape, or from ``slide_get_table_info``).  A table whose size cannot be told is given as far as it is known."""
-    if shape.cells:
-        return dict(shape.cells)
-    rows, cols = shape.rows, shape.cols
-    if not (rows and cols):
-        try:
-            info = conn.read("slide_get_table_info", page_index=index, shape_id=shape.id)
-        except (DeckConnector, DeckRefused):
-            return {}
-        rows, cols = int(_num(_first(info, "row_count", "rows")) or 0), int(_num(_first(info, "col_count", "cols", "columns")) or 0)
-    out: Dict[Tuple[int, int], str] = {}
-    for r in range(rows):
-        for c in range(cols):
-            if len(out) >= CELL_PROBE_MAX:
-                return out
-            try:
-                out[(r, c)] = norm_text(read_text(conn, index, shape.id, r, c))
-            except DeckConnector:
-                out[(r, c)] = "（读不出）"
-    return out
-
-
-def find_brand_pages(conn: SlideConnector, brand: str) -> Optional[List[int]]:
-    """0-based pages where the service's own search finds ``brand``; None when its answer cannot be read that way."""
+def find_brand_pages(conn: SlideConnector, brand: str) -> Optional[Tuple[List[int], bool]]:
+    """``(0-based pages where the service's own search finds ``brand``, whether it says there is more)``; None when the answer has
+    no ``matches`` list (the search is a convenience: nothing depends on it)."""
     try:
         data = conn.read("slide_find_text", search=brand)
     except (DeckConnector, DeckRefused):
         return None
-    found: set = set()
-
-    def walk(value: Any, depth: int = 0) -> None:
-        if depth > 5:
-            return
-        if isinstance(value, dict):
-            for key in ("page_index", "slide_index", "page"):
-                if isinstance(value.get(key), int) and not isinstance(value[key], bool):
-                    found.add(value[key])
-            for v in value.values():
-                walk(v, depth + 1)
-        elif isinstance(value, list):
-            for v in value:
-                walk(v, depth + 1)
-
-    walk(data)
-    return sorted(found) if found or _first(data, "matches", "results", "hits") is not None else None
+    matches = data.get("matches")
+    if not isinstance(matches, list):
+        return None
+    found = sorted({m["page_index"] for m in matches if isinstance(m, dict) and isinstance(m.get("page_index"), int)
+                    and not isinstance(m["page_index"], bool)})
+    return found, any(isinstance(m, dict) and m.get("has_next") is True for m in matches)
 
 
 # ── which page is whose ──────────────────────────────────────────────────────────────────────────────────────────
@@ -759,7 +764,7 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
     info = read_info(conn)
     if not 1 <= plan.page <= info.count:
         return Look(info, None, "", {}, [f"这份文档现在有 {info.count} 页，没有第 {plan.page} 页。"], [])
-    page = read_page(conn, plan.page - 1, [GROUP_CALLS])
+    page = read_page(conn, plan.page - 1, [GROUP_CALLS], tables=True)
     klass = classify(page, brands)
     problems: List[str] = []
     if klass == "other":
@@ -788,11 +793,22 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
         if f.cell is not None and shape.kind != "TABLE":
             problems.append(f"形状 {f.shape} 是{shape.kind}，不是表格：不能写格子。")
             continue
-        try:
-            cur = read_text(conn, plan.page - 1, f.shape, *(f.cell or (None, None)))
-        except DeckConnector as e:
-            problems.append(f"{f.where} 现在的字读不出（{e}）：不写。")
-            continue
+        if f.cell is not None:                                  # (a table's cells came with the table: one call)
+            r, c = f.cell
+            if (r, c) not in shape.cells:
+                problems.append(f"{f.where} 不在表里（这个表有 {max(k[0] for k in shape.cells) + 1} 行 {max(k[1] for k in shape.cells) + 1} 列）：不写。")
+                continue
+            if (r, c) in shape.merged:
+                ar, ac = shape.merged[(r, c)]
+                problems.append(f"{f.where} 是合并格的一部分：要写它左上角的那一格（r{ar + 1}c{ac + 1}），这一格不写。")
+                continue
+            cur = shape.cells[(r, c)]
+        else:
+            try:
+                cur = read_text(conn, plan.page - 1, f.shape)
+            except DeckConnector as e:
+                problems.append(f"{f.where} 现在的字读不出（{e}）：不写。")
+                continue
         now[f.key] = cur
         if not fillable(cur) and norm_text(cur) != f.text and not f.overwrite:
             problems.append(f"{f.where} 里已经有字：「{_show(cur)}」。要盖掉它，这一项写 overwrite: true（盖之前先问店主）；不然换一个空的框。")
@@ -813,7 +829,7 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
             problems.append(f"形状 {p.shape} 里有字「{_show(shape.text)}」：不是空的图片框，图不盖在字上。")
             continue
         if shape.box is None or not shape.box[2] > 0 or not shape.box[3] > 0:
-            problems.append(f"形状 {p.shape} 的位置读不出：不放图。")
+            problems.append(f"形状 {p.shape} 的框大小读不出（页面给的是 0：它的位置是从版式继承的）：图不放进这样的框，请店主自己在页面上放图。")
             continue
         if info.width and (shape.box[0] + shape.box[2] > info.width * 1.5 or shape.box[1] + shape.box[3] > (info.height or 0) * 1.5):
             problems.append(f"形状 {p.shape} 的位置（{shape.box}）超出了页面：单位对不上，不放图。")
@@ -896,6 +912,8 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
         return Result("unknown", lines, f"结果不确定：做了 {len(went)} 处、共 {len(todo)} 处；不要再提同样的事，等运营看过页面",
                       {"went": len(went), "total": len(todo), "page": state["page"]}, f"结果不确定（做了 {len(went)}/{len(todo)} 处）")
 
+    if not writes_on(settings):
+        return failed(WRITES_OFF)
     try:
         conn = connector(settings, plan.file_id)
         look = read_look(conn, settings, payload)
@@ -915,8 +933,8 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
             conn.write("slide_duplicate_slide", page_indexes=[idx])
             if read_info(conn).count != look.info.count + 1:
                 raise Stop("复制以后页数不是多一页（别人也在改？）：多出来的页和它们的位置请你看一眼")
-            before, copy = look.page, read_page(conn, idx + 1, [GROUP_CALLS])
-            again = read_page(conn, idx, [GROUP_CALLS])
+            before, copy = look.page, read_page(conn, idx + 1, [GROUP_CALLS], tables=True)
+            again = read_page(conn, idx, [GROUP_CALLS], tables=True)
             if [(s.id, _signature(s)) for s in again.shapes] != [(s.id, _signature(s)) for s in before.shapes]:
                 raise Stop("复制以后模板页变了（别人也在改？）：先看一眼")
             if [_signature(s) for s in copy.shapes] != [_signature(s) for s in before.shapes]:
@@ -940,7 +958,7 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
             _write_picture(conn, idx, p, look.pictures.get(j - len(plan.fills) - 1), state)
             went.append(f"图片 {Path(p.path).name}")
     except Stop as e:
-        return unknown(str(e))
+        return unknown(str(e)) if state["wrote"] else failed(str(e))
     except (DeckConnector, DeckRefused) as e:
         return failed(f"{e}") if not state["wrote"] else unknown(f"做到这里出了错（{e}）：这一步写没写进去不知道")
     where = f"第 {state['page']} 页" + ("（复制出来的）" if plan.duplicate else "")
@@ -951,8 +969,10 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
 
 def _write_fill(conn: SlideConnector, idx: int, f: Fill, state: dict) -> None:
     cell = (f.cell[0], f.cell[1]) if f.cell else (None, None)
-    raw = read_text(conn, idx, f.shape, *cell)
+    raw, length = read_text_len(conn, idx, f.shape, *cell)
     if norm_text(raw) != f.text:
+        if length is not None and length != utf16(raw):          # (the delete below counts in UTF-16: the two counts must agree)
+            raise Stop(f"{f.where} 现在的字，服务说长 {length}，我数是 {utf16(raw)}：对不上，不敢删，没写这一处")
         service = f.text.replace("\n", PARAGRAPH)
         state["wrote"] = True
         if f.cell:

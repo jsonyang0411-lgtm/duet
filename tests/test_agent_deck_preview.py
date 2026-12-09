@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from agent_deck_support import (FILE, LINK, FakeSlides, allowlist_guard, env, our_fills, other_page, png, shape,  # noqa: F401,E501
-                                template_page)
+                                table, template_page)
 from src.agent import slides
 
 DUP = {"duplicate_template": True}
@@ -63,7 +63,8 @@ def test_a_table_cell_is_named_by_row_and_column_from_1(env):
     assert "表格 t-spec 第 2 行第 2 列（现在：「【颜色】」）→ 「驼色」" in card and "表格 t-spec 第 1 行第 2 列（现在：「【尺码】」）→ 「M 码」" in card
     fills = json.loads(env.rows()[0]["payload"])["fills"]
     assert fills[1]["cell"] == "r1c2"                                                    # (kept as r1c2)
-    assert ("slide_get_text", {"file_id": FILE, "page_index": 1, "shape_id": "t-spec", "row": 1, "col": 1}) in env.fake.calls     # (0-based to the service)
+    assert ("slide_get_text", {"file_id": FILE, "page_index": 1, "shape_id": "t-spec"}) in env.fake.calls       # (the table's cells: ONE call, no row / col)
+    assert not [a for n, a in env.fake.calls if "row" in a]
 
 
 def test_an_empty_box_is_said_to_be_empty_and_a_box_that_already_has_our_words_is_not_asked_about(env):
@@ -135,7 +136,7 @@ def test_a_shape_of_the_wrong_kind_is_refused(env):
     refused(env.fill(4, [{"shape": "u-pic", "text": "x"}]), "形状 u-pic 是PICTURE，不是文字框")
     refused(env.fill(2, [{"shape": "t-spec", "text": "x"}], **DUP), "形状 t-spec 是表格：要写 cell")
     refused(env.fill(2, [{"shape": "t-brand", "cell": "r1c1", "text": "x"}], **DUP), "不是表格")
-    refused(env.fill(2, [{"shape": "t-spec", "cell": "r9c9", "text": "x"}], **DUP), "现在的字读不出")
+    refused(env.fill(2, [{"shape": "t-spec", "cell": "r9c9", "text": "x"}], **DUP), "不在表里", "这个表有 2 行 2 列")
 
 
 def test_a_box_someone_filled_is_not_overwritten_unless_the_entry_says_so(env):
@@ -152,8 +153,8 @@ def test_a_box_that_holds_a_template_prompt_or_nothing_is_filled_without_asking(
 
 
 def test_a_text_in_a_table_cell_someone_filled_needs_overwrite_too(env):
-    env.fake.deck["pages"][1]["shapes"][-1]["cells"][0][1] = "M\r"
-    refused(env.fill(2, [{"shape": "t-spec", "cell": "r1c2", "text": "L"}], **DUP), "表格 t-spec 第 1 行第 2 列 里已经有字：「M」")
+    env.fake.deck["pages"][1]["shapes"][-1]["cells"][0][1] = "中码\r"
+    refused(env.fill(2, [{"shape": "t-spec", "cell": "r1c2", "text": "L"}], **DUP), "表格 t-spec 第 1 行第 2 列 里已经有字：「中码」")
     ok(env.fill(2, [{"shape": "t-spec", "cell": "r1c2", "text": "L", "overwrite": True}], **DUP))
 
 
@@ -240,7 +241,7 @@ def test_a_box_whose_position_cannot_be_read_or_is_in_the_wrong_unit_gets_no_pic
     env.fake.deck["pages"][1]["shapes"][6].update(x=600.0 * 12700, y=100.0 * 12700, w=300.0 * 12700, h=300.0 * 12700)       # (EMU, not points)
     refused(env.fill(2, our_fills(), pictures=[{"shape": "t-box", "path": "图片/a.png"}], **DUP), "单位对不上")
     env.fake.deck["pages"][1]["shapes"][6].update(w=0.0)
-    refused(env.fill(2, our_fills(), pictures=[{"shape": "t-box", "path": "图片/a.png"}], **DUP), "位置读不出")
+    refused(env.fill(2, our_fills(), pictures=[{"shape": "t-box", "path": "图片/a.png"}], **DUP), "框大小读不出")
 
 
 def test_a_big_picture_is_shrunk_with_pillow_and_refused_without_it(env, monkeypatch):
@@ -279,3 +280,15 @@ def test_a_connector_problem_files_nothing_and_says_it_plainly(env):
     out = refused(env.fill(2, our_fills(), **DUP), "预览没通过", "slide_get_page_info 报错")
     assert env.rows() == []
     ok(env.fill(2, our_fills(), **DUP))                                                   # (and the next try is fine)
+
+
+def test_a_merged_cell_is_refused_and_its_anchor_is_named(env):
+    env.fake.deck["pages"][1]["shapes"][-1] = table("t-spec", [["规格", "【尺码】"], ["颜色", ""]], merged=[(1, 1, 1, 0)])
+    refused(env.fill(2, [{"shape": "t-spec", "cell": "r2c2", "text": "驼色"}], **DUP), "合并格的一部分", "r2c1")
+    ok(env.fill(2, [{"shape": "t-spec", "cell": "r2c1", "text": "驼色", "overwrite": True}], **DUP))
+
+
+def test_a_picture_box_that_reads_zero_everywhere_gets_no_picture(env):
+    env.picture("a.png")
+    env.fake.deck["pages"][1]["shapes"][6].update(x=0.0, y=0.0, w=0.0, h=0.0)
+    refused(env.fill(2, our_fills(), pictures=[{"shape": "t-box", "path": "图片/a.png"}], **DUP), "框大小读不出", "页面给的是 0")

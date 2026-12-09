@@ -48,13 +48,11 @@ def test_our_pages_are_also_found_by_the_services_own_search_over_the_whole_deck
     assert "全文搜索「ACE7CN」找到的页（整份文档）：第 4 页" in out
 
 
-def test_the_title_comes_from_the_file_info_when_the_slide_info_has_none(tmp_path, monkeypatch):
-    e = DeckEnv(tmp_path, monkeypatch, title_in_info=False)
-    try:
-        assert "12月5日测试直播手卡" in info(e).text
-        assert "manage.query_file_info" in e.fake.names()
-    finally:
-        e.close()
+def test_the_title_comes_from_the_files_own_info_which_is_flat_and_a_failure_there_does_not_stop_a_read(env):
+    assert "12月5日测试直播手卡" in info(env).text and "manage.query_file_info" in env.fake.names()      # (slide_get_info has no title)
+    env.fake.fail_on("manage.query_file_info", 2)
+    out = info(env)
+    assert not out.error and "（标题读不出）" in out.text and "共 4 页" in out.text
 
 
 def test_deck_page_lists_every_shape_with_id_kind_box_and_the_words(env):
@@ -84,14 +82,74 @@ def test_a_long_text_is_shown_cut_and_a_newline_as_a_mark(env):
     assert "「第一行⏎第二行" in t and "…」" in t and "字" * 700 not in t
 
 
-def test_the_tables_cells_come_from_the_page_answer_when_it_carries_them(tmp_path, monkeypatch):
-    e = DeckEnv(tmp_path, monkeypatch, embed_cells=True)
-    try:
-        assert "r2c1：「颜色」" in page(e, 2).text
-        assert "slide_get_table_info" not in e.fake.names() and not [a for n, a in e.fake.calls if "row" in a]       # (no cell read one by one)
-        assert info(e).text.count("【空白模板页】") == 1
-    finally:
-        e.close()
+def test_a_tables_cells_are_one_call_of_slide_get_text_without_row_and_col(env):
+    out = page(env, 2).text
+    assert "r1c1：「规格」" in out and "r2c2：「【颜色】」" in out
+    table_reads = [a for n, a in env.fake.calls if n == "slide_get_text" and a["shape_id"] == "t-spec"]
+    assert table_reads == [{"file_id": FILE, "page_index": 1, "shape_id": "t-spec"}]          # (the page answer has no cells: one read of the table)
+    assert not [a for n, a in env.fake.calls if "row" in a]
+
+
+def test_a_merged_cell_is_shown_with_its_anchor(env):
+    env.fake.deck["pages"][1]["shapes"][-1] = table("t-spec", [["规格", "【尺码】"], ["", ""]], merged=[(1, 1, 1, 0)])
+    out = page(env, 2).text
+    assert "r2c2：「」（合并格的一部分，要写就写 r2c1）" in out and "r1c2：「【尺码】」" in out
+
+
+def test_the_real_shapes_ids_lower_case_types_the_data_wrapper_and_a_box_that_reads_zero(env):
+    env.fake.deck["pages"][1]["shapes"][6].update(x=0.0, y=0.0, w=0.0, h=0.0)
+    t = page(env, 2).text
+    assert "形状 t-box · SHAPE（位置不知道：页面给的是 0，框是从版式继承的）" in t
+    assert env.call("deck_info", {"link": LINK}).text.count("【空白模板页】") == 1
+    # the same deck answered flat (no data wrapper) is read the same
+    env.fake.wrap = False
+    assert "形状 t-brand · SHAPE" in page(env, 2).text and "共 4 页" in info(env).text
+
+
+def next_call(env, tool):
+    return env.fake.counts.get(tool, 0) + 1
+
+
+def test_an_answer_without_its_data_is_a_failure_and_never_an_empty_page(env):
+    env.fake.replace[("slide_get_page_info", next_call(env, "slide_get_page_info"))] = {}
+    out = page(env, 2)
+    assert out.error and "没有 shapes（不当成空页）" in out.text
+    env.fake.replace[("slide_get_page_info", next_call(env, "slide_get_page_info"))] = {"shapes": None}
+    assert page(env, 2).error
+    env.fake.replace[("slide_get_text", next_call(env, "slide_get_text") + 1)] = {"shape_id": "t-brand"}      # (the 1st read is the table, the 2nd the brand box)
+    out = env.fill(2, [{"shape": "t-brand", "text": "ACE7CN"}], duplicate_template=True)
+    assert out.error and "没有 text（不当成空框）" in out.text and env.rows() == []
+    env.fake.replace[("slide_get_info", next_call(env, "slide_get_info"))] = {"w_pt": 960}
+    assert info(env).error
+
+
+def test_a_data_that_is_not_an_object_or_an_error_in_the_answer_is_a_failure(env):
+    real = env.fake._wrapped
+    env.fake._wrapped = lambda name, body: {"data": None, "trace_id": "t"} if name == "slide_get_info" else real(name, body)
+    out = info(env)
+    assert out.error and "没有 data" in out.text
+    env.fake._wrapped = real
+    env.fake.fail_on("slide_get_info", next_call(env, "slide_get_info"), "body")
+    assert "slide_get_info 报错" in info(env).text
+    env.fake.fail_on("slide_get_info", next_call(env, "slide_get_info"), "rpc")
+    text = info(env).text
+    assert "报错" in text and "boom" in text
+
+
+def test_a_long_text_the_page_answer_cut_short_is_read_whole_by_deck_page(env):
+    env.fake.edit(1, "t-sell", "字" * 300)
+    t = page(env, 2).text
+    assert "字" * 300 in t
+    reads = [a for n, a in env.fake.calls if n == "slide_get_text" and a["shape_id"] == "t-sell"]
+    assert reads and "row" not in reads[0]
+
+
+def test_the_search_says_when_it_has_more(env):
+    env.fake.replace[("slide_find_text", 1)] = {"matches": [{"page_index": 3, "shape_id": "u-brand", "context": "x", "index": "0", "length": "6", "has_next": True}],
+                                               "search": "ACE7CN"}
+    assert "第 4 页（搜索说后面还有，没列全）" in info(env).text
+    env.fake.replace[("slide_find_text", 2)] = {"nothing": 1}
+    assert "全文搜索" not in info(env).text
 
 
 @pytest.mark.parametrize("args, why", [
@@ -163,25 +221,25 @@ def test_the_service_erroring_is_said_not_raised(env):
 
 
 def test_a_service_answer_of_an_unexpected_shape_does_not_crash_a_read(env):
-    real = env.fake.tool
-
-    def odd(name, args):
-        out = real(name, args)
-        if name == "slide_get_page_info":
-            return {"error": "", "shapes": ["not a shape", {"id": ""}, {"shape_id": 7, "type": "shape", "text": {"text": "数字的 id"}},
-                                            {"shape_id": "ok", "type": "SHAPE", "text": ["分", "段"], "bounds": {"left": 1, "top": 2, "width": 3, "height": 4}}]}
-        return out
-
-    env.fake.tool = odd
+    env.fake.replace[("slide_get_page_info", 1)] = {"page_index": 1, "shapes": [
+        "not a shape", {"id": ""}, {"id": 7, "type": "SHAPE", "text": "数字的 id\r"},
+        {"id": "ok", "type": "shape", "text": "一段字", "bounds": {"x": 1, "y": 2, "w": 3, "h": 4}}, {"shape_id": "old", "type": "picture"}]}
     t = page(env, 2).text
-    assert "形状 7 · SHAPE" in t and "「数字的 id」" in t and "形状 ok · SHAPE（位置 左 1、上 2、宽 3、高 4 磅）" in t and "「分段」" in t
+    assert "形状 7 · SHAPE" in t and "「数字的 id」" in t and "形状 ok · SHAPE（位置 左 1、上 2、宽 3、高 4 磅）" in t and "形状 old · PICTURE" in t
+
+
+def test_a_page_answer_for_another_page_is_refused(env):
+    env.fake.replace[("slide_get_page_info", 1)] = {"page_index": 3, "shapes": []}
+    out = page(env, 2)
+    assert out.error and "回的不是要的那一页" in out.text
 
 
 # ── the connector itself ──────────────────────────────────────────────────────────────────────────────────────────
 
 def test_the_two_allow_lists_are_what_the_report_says_and_do_not_overlap():
     assert set(slides.READ_TOOLS) == {"slide_get_info", "slide_get_page_info", "slide_get_text", "slide_find_text",
-                                      "slide_get_group_info", "slide_get_table_info", "manage.query_file_info"}
+                                      "slide_get_group_info", "manage.query_file_info"}
+    assert "slide_get_table_info" not in slides.READ_TOOLS + slides.WRITE_TOOLS                  # (the service has no such tool)
     assert set(slides.WRITE_TOOLS) == {"slide_duplicate_slide", "slide_insert_text", "slide_delete_text", "slide_set_cell_text",
                                        "upload_image", "slide_add_image"}
     assert not set(slides.READ_TOOLS) & set(slides.WRITE_TOOLS)

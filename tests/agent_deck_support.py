@@ -2,17 +2,26 @@
 
 Not a test module.  ``FakeSlides`` is an HTTP server on 127.0.0.1 that speaks the MCP the way ``FakeDocs`` of
 tests/test_assistant_doc.py does (JSON-RPC over HTTP, JSON or SSE answers, a session id, a token) and keeps ONE deck in memory
-(pages -> shapes with ids, kinds, texts; tables; groups; pictures).  It implements the slide tools with the argument names of the
-service's listing, and what each answers is what slides.py ASSUMES (the one thing these tests cannot show is that the real
-service answers like that: the report lists the read-only calls that check it).  Every ``tools/call`` is recorded, and every
-tool name that was ever called (all instances, every test of a module) goes into ``CALL_LOG``: ``allowlist_guard`` (a
-module-scoped autouse fixture the test modules import) fails the module when a tool outside slides.py's two allow-lists was
-called.  No request goes to docs.qq.com: ``DeckEnv`` points assistant.json at the fake and moves tdocs.ENDPOINT there too.
-Every file id, title, brand, price and token here is made up.
+(pages -> shapes with ids, kinds, texts; tables; groups; pictures).
+
+The READ tools answer in the shapes the REAL service was seen to answer (2026-12-10, through mcporter on a real deck): every
+slide_* answer is ``{"data": {…}, "trace_id": …}``; ``manage.query_file_info`` is flat (``title``); slide_get_info has
+``slide_count``, ``slide_ids``, ``w_pt``, ``h_pt``; slide_get_page_info has ``shapes`` whose items have ``id`` (not ``shape_id``),
+a LOWER-CASE ``type``, ``text`` (ending with ``\\r``), ``bounds`` in points (all 0 for a box inherited from the layout); a table
+shape has NO cells in it: ``slide_get_text`` of the table shape without row / col answers ``cells`` (all of them, with
+``is_merge_continue``); ``slide_get_text`` has ``text`` and ``length`` (UTF-16, the final ``\\r`` counted);
+``slide_find_text`` has ``matches``; ``slide_get_table_info`` does not exist (calling it is an error).  The WRITE tools were not seen:
+what the fake answers to them is slides.py's assumption (``slides.UNVERIFIED``).
+
+Every ``tools/call`` is recorded, and every tool name that was ever called (all instances, every test of a module) goes into
+``CALL_LOG``: ``allowlist_guard`` (a module-scoped autouse fixture the test modules import) fails the module when a tool outside
+slides.py's two allow-lists was called.  No request goes to docs.qq.com: ``DeckEnv`` points assistant.json at the fake and moves
+tdocs.ENDPOINT there too.  Every file id, title, brand, price and token here is made up.
 """
 
 import base64
 import copy
+import dataclasses
 import json
 import struct
 import threading
@@ -46,18 +55,24 @@ def allowlist_guard():
     assert not stray, f"tools outside the allow-lists were called: {stray}"
 
 
+class Failure(Exception):
+    """A tool call the fake answers with an error."""
+
+
 # ── a deck ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def shape(sid, text="", kind="SHAPE", x=10.0, y=10.0, w=200.0, h=40.0, **more):
+def shape(sid, text="", kind="shape", x=10.0, y=10.0, w=200.0, h=40.0, **more):
+    """A box.  ``text`` "" is an empty box (just the paragraph mark); " " is the empty-looking box the real service has (" \\r")."""
     out = {"id": sid, "type": kind, "x": x, "y": y, "w": w, "h": h, **more}
-    if kind == "SHAPE":
-        out["text"] = text + "\r" if text else "\r"
+    if kind == "shape":
+        out["text"] = text + "\r"
     return out
 
 
-def table(sid, rows, x=500.0, y=380.0, w=300.0, h=80.0):
-    return {"id": sid, "type": "TABLE", "x": x, "y": y, "w": w, "h": h,
-            "cells": [[(c + "\r") for c in row] for row in rows]}
+def table(sid, rows, x=500.0, y=380.0, w=300.0, h=80.0, merged=()):
+    """``merged``: ``(row, col, anchor_row, anchor_col)`` of the continuation cells of a merge."""
+    return {"id": sid, "type": "table", "x": x, "y": y, "w": w, "h": h, "cells": [[(c + "\r") for c in row] for row in rows],
+            "merged": [list(m) for m in merged]}
 
 
 def template_page(prefix="t"):
@@ -84,7 +99,7 @@ def other_page(prefix="o", brand="别家牌子"):
         shape(f"{p}-price", "到手价 199 元", y=160),
         shape(f"{p}-mech", "买一送一，满 50 加抽", y=210),
         shape(f"{p}-sell", "透气速干，轻便好收纳，适合出游", y=260, h=120),
-        shape(f"{p}-pic", "", kind="PICTURE", x=600.0, y=100.0, w=300.0, h=300.0),
+        shape(f"{p}-pic", "", kind="picture", x=600.0, y=100.0, w=300.0, h=300.0),
     ]}
 
 
@@ -121,18 +136,19 @@ def png(path, w=40, h=20, color=(200, 30, 30)):
 # ── the service ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 class FakeSlides:
-    """``mode``: "json" or "sse".  ``title_in_info``: slide_get_info carries the title (else only manage.query_file_info does).
-    ``embed_cells``: slide_get_page_info carries a table's cells.  ``renumber``: a duplicate gets new shape ids.
-    ``fail_on(tool, nth)``: the nth call of ``tool`` answers a tool error; ``http_on(tool, nth, status)``: an HTTP error;
-    ``corrupt[(tool, nth)] = fn(state)``: run after the nth call; ``before[(tool, nth)] = fn()``: run before it (someone else
-    edits the deck at that moment)."""
+    """``mode``: "json" or "sse".  ``wrap``: the slide answers are ``{"data": …, "trace_id": …}`` (the real service) or flat.
+    ``renumber``: a duplicate gets new shape ids.  ``length_off``: slide_get_text's ``length`` is that much too big.
+    ``fail_on(tool, nth, how)``: the nth call of ``tool`` fails (``how``: "iserror" = an ``isError`` result, "rpc" = a JSON-RPC
+    error, "body" = an ``error`` in the answer); ``http_on(tool, nth, status)``: an HTTP error; ``corrupt[(tool, nth)] = fn(fake)``:
+    run after the nth call; ``before[(tool, nth)] = fn()``: run before it (someone else edits the deck at that moment);
+    ``replace[(tool, nth)] = body``: the nth call answers this body (wrapped like any other)."""
 
-    def __init__(self, deck=None, mode="json", title_in_info=True, embed_cells=False, renumber=False):
+    def __init__(self, deck=None, mode="json", wrap=True, renumber=False, length_off=0):
         self.deck = copy.deepcopy(deck if deck is not None else base_deck())
-        self.mode, self.title_in_info, self.embed_cells, self.renumber = mode, title_in_info, embed_cells, renumber
+        self.mode, self.wrap, self.renumber, self.length_off = mode, wrap, renumber, length_off
         self.requests, self.sessions = [], 0
         self.calls = []                     # (tool, arguments) of every tools/call, in order
-        self.failures, self.http_failures, self.corrupt, self.before = {}, {}, {}, {}
+        self.failures, self.http_failures, self.corrupt, self.before, self.replace = {}, {}, {}, {}, {}
         self.uploads, self.counts, self.next_id = {}, {}, 0
         self.lock = threading.RLock()
         fake = self
@@ -164,8 +180,8 @@ class FakeSlides:
     def writes(self):
         return [(n, a) for n, a in self.calls if n in slides.WRITE_TOOLS]
 
-    def fail_on(self, tool, nth=1):
-        self.failures[(tool, nth)] = True
+    def fail_on(self, tool, nth=1, how="iserror"):
+        self.failures[(tool, nth)] = how
 
     def http_on(self, tool, nth=1, status=500):
         self.http_failures[(tool, nth)] = status
@@ -188,6 +204,11 @@ class FakeSlides:
             self._send(h, 200, text.encode("utf-8"), "text/event-stream", headers)
         else:
             self._send(h, 200, json.dumps(msg, ensure_ascii=False).encode("utf-8"), "application/json", headers)
+
+    def _wrapped(self, name, body):
+        if name == "manage.query_file_info":
+            return {**body, "trace_id": "t"}                       # (flat, as the real one)
+        return {"data": body, "trace_id": "t"} if self.wrap else {**body, "trace_id": "t"}
 
     def handle(self, h):
         raw = h.rfile.read(int(h.headers.get("Content-Length") or 0))
@@ -221,7 +242,21 @@ class FakeSlides:
                 hook()
             if (name, nth) in self.http_failures:
                 return self._send(h, self.http_failures[(name, nth)], b"internal error", "text/plain")
-            data = {"error": "模拟失败", "trace_id": "t"} if (name, nth) in self.failures else self.tool(name, args)
+            how = self.failures.get((name, nth))
+            try:
+                if how == "rpc":
+                    return self._answer(h, {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32000, "message": "boom"}})
+                if how == "iserror":
+                    raise Failure("模拟失败")
+                if (name, nth) in self.replace:
+                    data = self._wrapped(name, self.replace[(name, nth)])
+                elif how == "body":
+                    data = {"error": "模拟失败", "trace_id": "t"}
+                else:
+                    data = self._wrapped(name, self.tool(name, args))
+            except Failure as e:
+                result = {"content": [{"type": "text", "text": str(e)}], "isError": True}
+                return self._answer(h, {"jsonrpc": "2.0", "id": body["id"], "result": result})
             after = self.corrupt.get((name, nth))
             if after:
                 after(self)
@@ -232,7 +267,7 @@ class FakeSlides:
     def _page(self, args):
         i = args.get("page_index")
         if not isinstance(i, int) or not 0 <= i < len(self.deck["pages"]):
-            return None
+            raise Failure("page_index out of range")
         return self.deck["pages"][i]
 
     @staticmethod
@@ -244,60 +279,64 @@ class FakeSlides:
 
     def _shape(self, args):
         page = self._page(args)
-        if page is None:
-            return None
-        return next((s for s in self._all(page["shapes"]) if s["id"] == args.get("shape_id")), None)
+        found = next((s for s in self._all(page["shapes"]) if s["id"] == args.get("shape_id")), None)
+        if found is None:
+            raise Failure("shape not found")
+        return found
 
-    def _view(self, s):
-        d = {"shape_id": s["id"], "type": s["type"], "bounds": {"x": s["x"], "y": s["y"], "w": s["w"], "h": s["h"]}}
-        if s["type"] == "SHAPE":
-            d["text"] = s["text"][:200]                         # (a summary: long texts are cut)
-        if s["type"] == "TABLE" and self.embed_cells:
-            d["cells"] = [{"row": r, "col": c, "text": t} for r, row in enumerate(s["cells"]) for c, t in enumerate(row)]
-        if s["type"] == "GROUP":
-            d["children_count"] = len(s["children"])
+    def _view(self, s, parent=""):
+        """One shape as slide_get_page_info lists it: ``id``, lower-case ``type``, ``bounds`` in points (all 0: from the layout)."""
+        d = {"id": s["id"], "type": s["type"].lower(), "name": s["id"], "parent_id": parent or "p0",
+             "bounds": {"x": s["x"], "y": s["y"], "w": s["w"], "h": s["h"], "rotation": 0, "flip_h": False, "flip_v": False}}
+        if s["type"].lower() == "shape":
+            text = s["text"]
+            d.update(is_placeholder=False, font_size=18, text=text if len(text) <= 200 else text[:200])      # (a very long text comes cut)
         return d
 
     def tool(self, name, args):
         d = self.deck
         if args.get("file_id") != d["file_id"]:
-            return {"error": "file not found"}
+            raise Failure("file not found")
         if name == "slide_get_info":
-            out = {"error": "", "slide_count": len(d["pages"]), "slide_ids": [p["slide_id"] for p in d["pages"]],
-                   "width_pt": d["width"], "height_pt": d["height"], "width_emu": d["width"] * 12700}
-            if self.title_in_info:
-                out["title"] = d["title"]
-            return out
+            return {"slide_count": len(d["pages"]), "slide_ids": [p["slide_id"][:8] for p in d["pages"]],
+                    "w_pt": d["width"], "h_pt": d["height"], "w_emu": str(d["width"] * 12700), "h_emu": str(d["height"] * 12700),
+                    "read_result": None}
         if name == "manage.query_file_info":
-            return {"error": "", "title": d["title"], "owner": "someone"}
+            return {"create_name": "a", "create_time": "1", "file_id": d["file_id"], "is_folder": False, "last_modify_name": "b",
+                    "last_modify_time": "2", "owner_name": "c", "space_id": "", "status": "normal", "title": d["title"], "type": "slide",
+                    "url": f"https://docs.qq.com/slide/{d['file_id']}"}
         if name == "slide_find_text":
-            hits = [{"page_index": i, "shape_id": s["id"]} for i, p in enumerate(d["pages"]) for s in self._all(p["shapes"])
+            hits = [{"page_index": i, "shape_id": s["id"], "context": s["text"][:20], "index": "0", "length": str(len(args["search"])),
+                     "has_next": False} for i, p in enumerate(d["pages"]) for s in self._all(p["shapes"])
                     if args.get("search", "\0") in str(s.get("text", ""))]
-            return {"error": "", "matches": hits}
+            return {"matches": hits, "search": args.get("search")}
         if name == "slide_get_page_info":
             page = self._page(args)
-            if page is None:
-                return {"error": "page out of range"}
-            return {"error": "", "page_index": args["page_index"], "shapes": [self._view(s) for s in page["shapes"]], "animations": []}
+            return {"page_id": page["slide_id"][:8], "page_index": args["page_index"], "shape_count": len(page["shapes"]),
+                    "shapes": [self._view(s) for s in page["shapes"]], "animations": [], "anim_count": 0, "pages": []}
         if name == "slide_get_group_info":
             group = self._shape({"page_index": args.get("page_index"), "shape_id": args.get("group_id")})
-            if group is None or group["type"] != "GROUP":
-                return {"error": "not a group"}
-            return {"error": "", "shapes": [self._view(c) for c in group["children"]]}
-        if name == "slide_get_table_info":
-            s = self._shape(args)
-            if s is None or s["type"] != "TABLE":
-                return {"error": "not a table"}
-            return {"error": "", "row_count": len(s["cells"]), "col_count": len(s["cells"][0])}
-        s = self._shape(args)
-        if name in ("slide_get_text", "slide_insert_text", "slide_delete_text", "slide_set_cell_text"):
-            if s is None:
-                return {"error": "shape not found"}
-            return self._text_tool(name, args, s)
+            if group["type"].lower() != "group":
+                raise Failure("not a group")
+            return {"shapes": [self._view(c, group["id"]) for c in group["children"]]}
+        if name == "upload_image":
+            data = base64.b64decode(args["image_base64"])
+            self.next_id += 1
+            self.uploads[f"IMG-{self.next_id}"] = (args["file_name"], data)
+            return {"image_id": f"IMG-{self.next_id}"}
+        if name == "slide_add_image":
+            page = self._page(args)
+            if args.get("image_id") not in self.uploads:
+                raise Failure("bad image")
+            self.next_id += 1
+            sid = f"img-{self.next_id}"
+            page["shapes"].append({"id": sid, "type": "picture", "x": args["x"], "y": args["y"], "w": args["w"], "h": args["h"],
+                                   "image": args["image_id"]})
+            return {"shape_id": sid}
         if name == "slide_duplicate_slide":
             idx = args.get("page_indexes")
             if not idx or not all(isinstance(i, int) and 0 <= i < len(d["pages"]) for i in idx):
-                return {"error": "bad page_indexes"}
+                raise Failure("bad page_indexes")
             for i in sorted(idx, reverse=True):
                 new = copy.deepcopy(d["pages"][i])
                 new["slide_id"] = d["pages"][i]["slide_id"] + f"-copy{len(d['pages'])}"
@@ -305,54 +344,56 @@ class FakeSlides:
                     for sh in self._all(new["shapes"]):
                         sh["id"] += "-copy"
                 d["pages"].insert(i + 1, new)
-            return {"error": "", "new_page_indexes": [i + 1 for i in idx]}
-        if name == "upload_image":
-            data = base64.b64decode(args["image_base64"])
-            self.next_id += 1
-            self.uploads[f"IMG-{self.next_id}"] = (args["file_name"], data)
-            return {"error": "", "image_id": f"IMG-{self.next_id}"}
-        if name == "slide_add_image":
-            page = self._page(args)
-            if page is None or args.get("image_id") not in self.uploads:
-                return {"error": "bad image or page"}
-            self.next_id += 1
-            sid = f"img-{self.next_id}"
-            page["shapes"].append({"id": sid, "type": "PICTURE", "x": args["x"], "y": args["y"], "w": args["w"], "h": args["h"],
-                                   "image": args["image_id"]})
-            return {"error": "", "shape_id": sid}
-        return {"error": f"unknown tool {name}"}
+            return {"new_page_indexes": [i + 1 for i in idx]}
+        if name in ("slide_get_text", "slide_insert_text", "slide_delete_text", "slide_set_cell_text"):
+            return self._text_tool(name, args, self._shape(args))
+        raise Failure(f"工具 {name} 没有注册")
 
     def _text_tool(self, name, args, s):
+        kind = s["type"].lower()
         if name == "slide_set_cell_text":
-            if s["type"] != "TABLE":
-                return {"error": "not a table"}
+            if kind != "table":
+                raise Failure("not a table")
             r, c = args["row"], args["col"]
             if not (0 <= r < len(s["cells"]) and 0 <= c < len(s["cells"][0])):
-                return {"error": "cell out of range"}
+                raise Failure("cell out of range")
             s["cells"][r][c] = args["text"] + "\r"
-            return {"error": ""}
+            return {"ok": True}
+        if name == "slide_get_text" and kind == "table" and "row" not in args:        # the whole table, one call
+            cells = []
+            for r, row in enumerate(s["cells"]):
+                for c, text in enumerate(row):
+                    anchor = next((m for m in s.get("merged", []) if m[0] == r and m[1] == c), None)
+                    cells.append({"row": r, "col": c, "text": text, "length": utf16(text), "anchor_row": anchor[2] if anchor else r,
+                                  "anchor_col": anchor[3] if anchor else c, "is_merge_continue": bool(anchor), "merge_note": "",
+                                  "paragraphs": [], "runs": [], "hyperlinks": []})
+            return {"text": "", "cells": cells, "shape_id": s["id"], "page_index": args["page_index"], "version": 1}
         if "row" in args:                                        # a table cell
-            if s["type"] != "TABLE" or not (0 <= args["row"] < len(s["cells"]) and 0 <= args["col"] < len(s["cells"][0])):
-                return {"error": "cell out of range"}
+            if kind != "table" or not (0 <= args["row"] < len(s["cells"]) and 0 <= args["col"] < len(s["cells"][0])):
+                raise Failure("cell out of range")
             text = s["cells"][args["row"]][args["col"]]
-            return {"error": "", "text": text, "utf16_length": utf16(text)}
-        if s["type"] != "SHAPE":
-            return {"error": "no text here"}
+            return {"text": text, "length": utf16(text) + self.length_off, "paragraphs": [], "runs": [], "shape_id": s["id"],
+                    "page_index": args["page_index"], "version": 1, "cells": [], "hyperlinks": [], "anchor_row": args["row"],
+                    "anchor_col": args["col"]}
+        if kind != "shape":
+            raise Failure("no text here")
         text = s["text"]
         if name == "slide_get_text":
-            return {"error": "", "text": text, "utf16_length": utf16(text)}
+            return {"text": text, "length": utf16(text) + self.length_off, "paragraphs": [{"start": 0, "end": utf16(text), "json": "{}"}],
+                    "runs": [{"start": 0, "end": utf16(text), "font_size": 18, "bold": False, "color": "#000000"}], "shape_id": s["id"],
+                    "page_index": args["page_index"], "version": 1, "cells": [], "hyperlinks": [], "anchor_row": None, "anchor_col": None}
         raw = text.encode("utf-16-le")
         index = args["index"]
         if name == "slide_insert_text":
             if not 0 <= index <= len(raw) // 2:
-                return {"error": "index out of range"}
+                raise Failure("index out of range")
             s["text"] = (raw[:index * 2] + args["text"].encode("utf-16-le") + raw[index * 2:]).decode("utf-16-le")
         else:
             count = args["count"]
             if index < 0 or count < 1 or index + count > len(raw) // 2 - 1:        # (the final paragraph mark cannot go)
-                return {"error": "range out of bounds"}
+                raise Failure("range out of bounds")
             s["text"] = (raw[:index * 2] + raw[(index + count) * 2:]).decode("utf-16-le")
-        return {"error": ""}
+        return {"ok": True}
 
     # ── what a person does by hand while the agent works ──
     def edit(self, page, sid, text):
@@ -388,7 +429,7 @@ class Clock:
 class DeckEnv:
     """A worker home pointed at the fake, the settings, the store, the deck tools and a ctx."""
 
-    def __init__(self, tmp_path, monkeypatch, deck=None, token=True, assistant=True, **fake):
+    def __init__(self, tmp_path, monkeypatch, deck=None, token=True, assistant=True, writes=True, **fake):
         self.home = Path(tmp_path) / "home"
         self.home.mkdir()
         (self.home / "config.json").write_text(json.dumps({"agent": {}}), encoding="utf-8")
@@ -404,6 +445,9 @@ class DeckEnv:
         monkeypatch.setattr(slides._tdocs(), "ENDPOINT", self.fake.url)          # (never the real endpoint, whatever the config says)
         self.settings = agent_settings.load()
         agent_settings.prepare(self.settings)
+        # (settings.py does not know the key ``agent.deck_writes`` yet: the tests put it into the settings object, as the lead's
+        #  settings.DEFAULTS will let config.json do)
+        self.settings = self.with_writes("on" if writes else None)
         self.clock = Clock()
         self.proposals = P.Proposals(self.settings, clock=self.clock)
         self.registry = Registry()
@@ -413,6 +457,12 @@ class DeckEnv:
 
     def close(self):
         self.fake.close()
+
+    def with_writes(self, value):
+        agent = {k: v for k, v in (self.settings.config.get("agent") or {}).items() if k != "deck_writes"}
+        if value is not None:
+            agent["deck_writes"] = value
+        return dataclasses.replace(self.settings, config={**self.settings.config, "agent": agent})
 
     def ctx(self, new_turn=True, session="s1", proposals="default"):
         if new_turn:

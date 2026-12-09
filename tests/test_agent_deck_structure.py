@@ -55,7 +55,8 @@ def test_the_deck_tools_module_names_no_executor_no_write_door_and_no_store_meth
     called = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
               and isinstance(n.value, ast.Name) and n.value.id in ("slides", "P")}
     assert called <= {"parse_slide_link", "DeckRefused", "DeckConnector", "connector", "our_brands", "read_info", "read_page", "read_text",
-                      "find_brand_pages", "classify", "first_lines", "table_cells", "norm_text", "fillable", "plain", "GROUP_CALLS", "WINDOW",
+                      "find_brand_pages", "classify", "first_lines", "read_table", "norm_text", "fillable", "plain", "GROUP_CALLS", "WINDOW",
+                      "writes_on", "WRITES_OFF",
                       "CLASS_WORDS", "build_payload", "MAX_FILLS", "MAX_PICTURES", "SlideConnector", "DeckKind", "preview_now", "refusal"}, called
 
 
@@ -128,7 +129,9 @@ def test_the_whole_path_runs_on_the_system_python_39(env, tmp_path):
         "from src.agent.base import Ctx, Registry\n"
         "from src.agent.tools import deck_tools\n"
         "assert sys.version_info[:2] == (3, 9), sys.version\n"
+        "import dataclasses\n"
         "s = S.load(); S.prepare(s)\n"
+        "s = dataclasses.replace(s, config={**s.config, 'agent': {**(s.config.get('agent') or {}), 'deck_writes': 'on'}})\n"
         "r = Registry(); deck_tools.register(r, s)\n"
         "assert r.names() == ['deck_info', 'deck_page', 'propose_deck_fill']\n"
         "p = P.Proposals(s)\n"
@@ -150,5 +153,5 @@ def test_the_whole_path_runs_on_the_system_python_39(env, tmp_path):
     result = json.loads(done.stdout.strip().splitlines()[-1])
     assert result["states"] == ["done"], result
     assert len(env.fake.deck["pages"]) == 5 and env.fake.text_of(2, "t-name") == "测试贝雷帽\r第二段\r"
-    assert env.fake.text_of(1, "t-name") == "【产品名】\r" and env.fake.deck["pages"][2]["shapes"][-1]["type"] == "PICTURE"
+    assert env.fake.text_of(1, "t-name") == "【产品名】\r" and env.fake.deck["pages"][2]["shapes"][-1]["type"] == "picture"
     assert set(env.fake.names()) <= set(slides.READ_TOOLS) | set(slides.WRITE_TOOLS)
