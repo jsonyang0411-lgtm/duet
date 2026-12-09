@@ -15,7 +15,7 @@ from typing import Any, List, Optional
 from urllib.parse import urlparse
 
 from . import settings as settings_mod
-from .base import KINDS
+from .base import KINDS, clean_terminal
 from .llm import Client, ModelError
 from .loop import CORE_FILE, Session
 from .tools import all_tools
@@ -118,7 +118,7 @@ def repl(session: Session) -> int:
         except KeyboardInterrupt:
             print("\n（这一轮取消了）")
         except ModelError as e:
-            print(f"没有答上来：{e.text}")
+            print(clean_terminal(f"没有答上来：{e.text}"))
         except Exception as e:   # the trajectory has the detail
             print(f"出错了（{type(e).__name__}），这一轮没有做完。记录在 {session.steps_file}")
 
@@ -154,7 +154,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         print(session.turn(args.once))
     except ModelError as e:
-        print(f"没有答上来：{e.text}", file=sys.stderr)
+        print(clean_terminal(f"没有答上来：{e.text}"), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("取消了", file=sys.stderr)

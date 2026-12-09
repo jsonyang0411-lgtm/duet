@@ -13,6 +13,7 @@ call that files a proposal.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -20,6 +21,16 @@ from typing import Any, Callable, Dict, List, Optional
 READ, LOCAL, WRITE = "read", "local", "write"
 KINDS = (READ, LOCAL, WRITE)
 NAME_MAX = 48
+
+
+_TERMINAL_BAD = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def clean_terminal(text: Any) -> str:
+    """Text for the operator's terminal: C0 and C1 control characters (an escape sequence can rewrite the screen) and
+    bidi marks (they can reorder what is read) taken out; newline and tab stay.  Applied to what the model says and to
+    tool names (the model chooses them): none of it is typed by a person we trust."""
+    return _TERMINAL_BAD.sub("", str(text))
 
 
 class ToolError(Exception):

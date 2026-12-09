@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .base import Ctx, ToolResult
+from .base import Ctx, ToolResult, clean_terminal
 from .settings import PLAYBOOK_DIR
 
 CONTEXT_CHARS = 240_000        # history size (characters) above which the oldest results are dropped
@@ -70,7 +70,8 @@ def _text(text: str) -> Dict[str, Any]:
 class Session:
     def __init__(self, settings: Any, registry: Any, client: Any, proposals: Any = None, say=print,
                  session_id: Optional[str] = None) -> None:
-        self.settings, self.registry, self.client, self.proposals, self.say = settings, registry, client, proposals, say
+        self.settings, self.registry, self.client, self.proposals = settings, registry, client, proposals
+        self._out = say
         self.id = session_id or time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         self.history: List[Dict[str, Any]] = []
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
@@ -83,6 +84,10 @@ class Session:
             os.chmod(str(self.steps_file), 0o600)
         except OSError:
             pass
+
+    def say(self, text: Any) -> None:
+        """A line for the operator's terminal (control characters and bidi marks taken out)."""
+        self._out(clean_terminal(text))
 
     # ── trajectory ──
     def _prune(self) -> None:
@@ -127,7 +132,7 @@ class Session:
                 self.log({"event": "handled", "text": handled.text, "note": handled.note})
                 if handled.note:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
-                return handled.text
+                return clean_terminal(handled.text)
         mark = len(self.history)
         blocks = [_text(text)] + [{"type": "image", "path": str(p)} for p in images]
         blocks.append(_text(f"{NOTE}现在是 {time.strftime('%H:%M')}"))
@@ -148,7 +153,7 @@ class Session:
             self.log({"event": "card", "text": card})
             self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n" + card)]})
             answer = f"{answer}\n\n{card}"
-        return answer
+        return clean_terminal(answer)
 
     def _converse(self) -> str:
         max_steps = self.settings.max_steps
@@ -198,7 +203,7 @@ class Session:
 
     def _call(self, call: Dict[str, Any], refuse: bool) -> Dict[str, Any]:
         name, args, started = call["name"], call["args"], time.time()
-        self.say(f"  · {name}")
+        self.say(f"  · {str(name)[:60]}")
         if refuse:
             res = ToolResult("这一轮的次数用完了，这个工具没有执行。", error=True)
         elif isinstance(args, dict) and set(args) == {"_raw"}:
