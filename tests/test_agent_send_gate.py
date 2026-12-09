@@ -656,7 +656,7 @@ def test_an_upload_over_the_cap_or_without_a_name_or_a_body_is_refused(d, monkey
 
 def test_a_file_name_cannot_leave_the_upload_folder_and_keeps_its_extension(d):
     for name, want in (("../../x.png", "x.png"), ("..\\..\\y.jpg", "y.jpg"), ("a/b:c?.pdf", "b_c_.pdf"),
-                       ("  .hidden", "hidden"), ("." * 5, "file"), ("长" * 200 + ".jpeg", ("长" * 115) + ".jpeg")):
+                       ("  .hidden", "file.hidden"), ("." * 5, "file"), ("长" * 200 + ".jpeg", ("长" * 115) + ".jpeg")):
         body = d.upload(name)[1]
         [kept] = list((d.tmp_path / "data" / "agent_send_uploads" / body["upload_id"]).iterdir())
         assert kept.name == want or (name.startswith("a/") and kept.name.endswith(".pdf")), (name, kept.name)

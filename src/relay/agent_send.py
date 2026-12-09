@@ -10,7 +10,9 @@ files into a chat, through the bot's own sending (``WcdbBackend.send_text`` / ``
                                    (``retry_after``);  503 WeChat's database cannot be read now
     POST /relay/send/uploads?name=<file name>   the raw bytes (at most MAX_UPLOAD_BYTES)
                                 -> {"upload_id", "size", "sha256"}: kept 0600, for ONE send, deleted after that send is
-                                   over or UPLOAD_KEEP_SEC after it came
+                                   over or UPLOAD_KEEP_SEC after it came; 429 too many waiting (counted before the body is
+                                   read, so uploads in flight count too); 408 no data for UPLOAD_IDLE_SEC (the part that
+                                   came is deleted)
     GET  /relay/sends/<send_id> {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"}; status: queued |
                                 sending | sent | partial | failed | expired | indeterminate; ``sent``: how many of its
                                 ``total`` messages (the text, then each file) went out; ``partial``: the first message
@@ -82,11 +84,13 @@ SENT_FILES_KEEP_SEC = 600           # a send's uploads are deleted this long aft
 PENDING_UPLOADS_MAX = 60            # uploads waiting for a send (more: 429)
 PENDING_BYTES_MAX = 400 * 1024 * 1024
 HOUSEKEEPING_SEC = 60
+UPLOAD_IDLE_SEC = 60                # an upload's body that sends no data for this long is dropped (408, src/relay/http.py)
 
 _SEND_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")                       # (``fullmatch``: ``$`` would let "id\n" through)
 _REF = re.compile(r"[0-9a-fA-F]{%d}" % peek.REF_CHARS)
 _KEYS = {"send_id", "ref", "text", "uploads", "ttl_sec"}
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_RESERVED_NAMES = frozenset(["CON", "PRN", "AUX", "NUL"] + [f"COM{n}" for n in range(1, 10)] + [f"LPT{n}" for n in range(1, 10)])
 _REFUSALS = ("UNKNOWN_NAME", "GROUP_NO_NAME", "NAMESAKE", "WRONG_CHAT", "NOT_A_GROUP")   # wcdb_backend's SendRefused texts
 
 _SCHEMA = """
@@ -190,11 +194,17 @@ def _token(error: str) -> str:
 
 def _safe_name(name: str) -> str:
     """A file name the upload folder can hold: the last part of a path, no separators or odd characters, 120 characters at
-    most, the extension kept (WeChat shows a file as a picture or a file by it)."""
-    cleaned = _UNSAFE_NAME.sub("_", re.split(r"[\\/]", str(name))[-1]).strip(" .")
-    suffix = Path(cleaned).suffix[:16]
-    stem = Path(cleaned).stem[:120 - len(suffix)].strip(" .")
-    return (stem + suffix) if stem else "file"
+    most, the extension kept (WeChat shows a file as a picture or a file by it; a name that is only an extension, ".png", is
+    "file.png"), a name Windows keeps for a device (CON, NUL.txt …) behind an underscore."""
+    cleaned = _UNSAFE_NAME.sub("_", re.split(r"[\\/]", str(name))[-1]).strip().rstrip(" .")
+    stem, dot, extension = cleaned.rpartition(".")
+    if not dot:
+        stem, extension = cleaned, ""
+    suffix = ("." + extension.strip())[:16] if dot and extension.strip() else ""
+    stem = stem.strip(" .")[:120 - len(suffix)].strip(" .") or "file"
+    if stem.split(".")[0].upper() in _RESERVED_NAMES:
+        stem = "_" + stem
+    return stem + suffix
 
 
 def _bad(why: str, error: str = "bad request") -> tuple[int, dict]:
@@ -282,6 +292,7 @@ class AgentSend:
         self._last_send_at: Optional[float] = None
         self._lookups: list = []                                  # when the last minute's posts looked a ref up
         self._stuck: set = set()                                  # sends whose bookkeeping failed after a message went
+        self._reserved = [0, 0]                                   # uploads being read now: [count, bytes] (not in the database yet)
         self._last_housekeeping = 0.0
         self._timer: Optional[threading.Timer] = None
         with self._lock:
@@ -412,37 +423,51 @@ class AgentSend:
                 "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM agent_uploads u WHERE u.send_id IS NULL OR EXISTS "
                 "(SELECT 1 FROM agent_sends s WHERE s.send_id = u.send_id AND s.status IN (?, ?))",
                 (QUEUED, SENDING)).fetchone()
-        if count >= PENDING_UPLOADS_MAX or size + length > PENDING_BYTES_MAX:
-            return 429, {"error": "too many", "why": "等着发的上传太多了：先让前面的发完"}
+            # (the uploads being read count too: reserved here, before the body is read, or any number of them in flight
+            # would each find room)
+            if count + self._reserved[0] >= PENDING_UPLOADS_MAX or size + self._reserved[1] + length > PENDING_BYTES_MAX:
+                return 429, {"error": "too many", "why": "等着发的上传太多了：先让前面的发完"}
+            self._reserved[0] += 1
+            self._reserved[1] += length
+        reserved = True
         upload_id = f"up-{uuid.uuid4().hex[:16]}"
         folder = self._files / upload_id
         path = folder / name
         digest, left = hashlib.sha256(), length
         try:
-            folder.mkdir(parents=True)
             try:
-                os.chmod(folder, 0o700)
-            except OSError:
-                pass
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-            with os.fdopen(fd, "wb") as out:
-                while left > 0:
-                    chunk = read(min(left, 1024 * 1024))
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-                    out.write(chunk)
-                    left -= len(chunk)
-        except BaseException:
-            self._remove_folder(folder)
-            raise
-        if left > 0:
-            self._remove_folder(folder)
-            return _bad("上传没收全", "incomplete upload")
-        with self._lock:
-            self._conn.execute("INSERT INTO agent_uploads (upload_id, name, path, size, sha256, created_at) "
-                               "VALUES (?, ?, ?, ?, ?, ?)", (upload_id, name, str(path), length, digest.hexdigest(), now))
-            self._conn.commit()
+                folder.mkdir(parents=True)
+                try:
+                    os.chmod(folder, 0o700)
+                except OSError:
+                    pass
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+                with os.fdopen(fd, "wb") as out:
+                    while left > 0:
+                        chunk = read(min(left, 1024 * 1024))
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                        out.write(chunk)
+                        left -= len(chunk)
+            except BaseException:
+                self._remove_folder(folder)
+                raise
+            if left > 0:
+                self._remove_folder(folder)
+                return _bad("上传没收全", "incomplete upload")
+            with self._lock:
+                self._conn.execute("INSERT INTO agent_uploads (upload_id, name, path, size, sha256, created_at) "
+                                   "VALUES (?, ?, ?, ?, ?, ?)", (upload_id, name, str(path), length, digest.hexdigest(), now))
+                self._conn.commit()
+                self._reserved[0] -= 1                  # (in the database now: counted there)
+                self._reserved[1] -= length
+                reserved = False
+        finally:
+            if reserved:
+                with self._lock:
+                    self._reserved[0] -= 1
+                    self._reserved[1] -= length
         logger.info("AGENT_SEND: an upload of %d KB kept as %s… for one send, from %s", max(1, length // 1024),
                     upload_id[:8], address or "?")
         return 200, {"upload_id": upload_id, "size": length, "sha256": digest.hexdigest()}

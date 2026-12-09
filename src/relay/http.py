@@ -75,6 +75,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -297,17 +298,30 @@ class _RelayHandler(BaseHTTPRequestHandler):
             shutil.copyfileobj(f, self.wfile, 1024 * 1024)
 
     def _agent_upload(self, query: str) -> None:
-        """POST /relay/send/uploads?name=…: the raw bytes of one file for one send (AGENT_SEND)."""
+        """POST /relay/send/uploads?name=…: the raw bytes of one file for one send (AGENT_SEND).  A body that sends no data for
+        ``agent_send.UPLOAD_IDLE_SEC`` is dropped: 408, the part that came deleted (a stalled upload never holds a thread
+        or a place among the pending ones for good)."""
         name = parse_qs(query).get("name", [""])[0]
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
         try:
+            self.connection.settimeout(agent_send.UPLOAD_IDLE_SEC)
+        except OSError:
+            pass
+        try:
             status, answer = self.relay.agent_send.upload(name, self.rfile.read, length, self.client_address[0])
+        except socket.timeout:
+            logger.warning("AGENT_SEND: an upload sent no data for %d s; dropped", agent_send.UPLOAD_IDLE_SEC)
+            status, answer = 408, {"error": "timeout", "why": f"{agent_send.UPLOAD_IDLE_SEC} 秒没有收到数据，这次上传作废了"}
         except OSError as e:
             logger.warning("AGENT_SEND: an upload did not arrive whole (%s)", type(e).__name__)
             status, answer = 400, {"error": "incomplete upload"}
+        try:
+            self.connection.settimeout(None)
+        except OSError:
+            pass
         if status != 200:
             self.close_connection = True               # (the body may not have been read)
         self._json(status, answer)

@@ -68,3 +68,86 @@ def test_g7_a_backend_that_raises_after_the_first_message_stays_indeterminate_wi
     d.settle()
     got = d.status("p4")[1]
     assert (got["status"], got["sent"], got["total"]) == ("indeterminate", 1, 2)
+
+
+# ── G11: uploads ──────────────────────────────────────────────────────────
+
+def test_g11_a_name_of_only_an_extension_keeps_it_and_a_windows_device_name_gets_an_underscore(d):
+    names = {".png": "file.png", "CON": "_CON", "NUL.txt": "_NUL.txt", "com1.png": "_com1.png", "lpt9": "_lpt9",
+             "con.tar.gz": "_con.tar.gz", "COM10.png": "COM10.png", "a.png": "a.png", "../../etc/passwd": "passwd",
+             "  ..  ": "file", "a.png.": "a.png", "名字.png": "名字.png", "archive.tar.gz": "archive.tar.gz"}
+    for given, kept in names.items():
+        assert door._safe_name(given) == kept, given
+    assert len(door._safe_name("x" * 500 + ".png")) <= 120 and door._safe_name("x" * 500 + ".png").endswith(".png")
+    # and the folder holds exactly those names, one folder per upload
+    for given in (".png", "NUL.txt"):
+        assert d.call("/relay/send/uploads?name=" + __import__("urllib.parse").parse.quote(given), data=PNG)[0] == 200
+    held = sorted(p.relative_to(d.relay.agent_send._files).parts[1] for p in d.relay.agent_send._files.rglob("*") if p.is_file())
+    assert held == ["_NUL.txt", "file.png"]
+
+
+def test_g11_uploads_still_being_read_count_against_the_pending_limits(d, monkeypatch):
+    """Two uploads in flight at once each found the room, the limit was checked before either was in the database."""
+    import threading
+    monkeypatch.setattr(door, "PENDING_UPLOADS_MAX", 1)
+    agent = d.relay.agent_send
+    started, release = threading.Event(), threading.Event()
+    result = []
+
+    def slow(n):
+        started.set()
+        release.wait(10)
+        raise OSError("the connection broke")
+
+    def first(length=100):
+        try:
+            agent.upload("a.png", slow, length)
+        except OSError:
+            result.append("broke")
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert started.wait(10)
+    chunks = iter([b"x" * 10, b""])
+    assert agent.upload("b.png", lambda n: next(chunks), 10)[0] == 429                # (the first is in flight: no room)
+    release.set()
+    thread.join(10)
+    assert result == ["broke"] and agent._reserved == [0, 0]                           # (its place is given back)
+    assert not list(agent._files.iterdir())                                            # (and its folder removed)
+    chunks = iter([b"x" * 10, b""])
+    assert agent.upload("b.png", lambda n: next(chunks), 10)[0] == 200                # (so the next one fits)
+    assert agent._reserved == [0, 0]
+    # the byte limit counts the ones in flight too: 10 kept, 50 in flight, 50 more would make 110 of 100
+    monkeypatch.setattr(door, "PENDING_UPLOADS_MAX", 60)
+    monkeypatch.setattr(door, "PENDING_BYTES_MAX", 100)
+    started.clear()
+    release.clear()
+    thread = threading.Thread(target=first, args=(50,))
+    thread.start()
+    assert started.wait(10)
+    assert agent.upload("c.png", lambda n: b"", 50)[0] == 429
+    release.set()
+    thread.join(10)
+    assert agent._reserved == [0, 0]
+
+
+def test_g11_an_upload_body_that_stalls_is_dropped_with_408_and_its_part_removed(d, monkeypatch):
+    import socket
+    import time
+    monkeypatch.setattr(door, "UPLOAD_IDLE_SEC", 0.5)
+    host, port = d.server.server_address[:2]
+    head = (f"POST /relay/send/uploads?name=a.png HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {'t' * 32}\r\n"
+            f"Content-Length: 1000\r\n\r\n").encode()
+    with socket.create_connection((host, port), timeout=10) as conn:
+        conn.sendall(head + b"\x89PNG" * 5)                                           # 20 bytes of 1000, then nothing
+        started = time.monotonic()
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            chunk = conn.recv(4096)
+            assert chunk, "the connection closed without an answer"
+            answer += chunk
+        assert answer.startswith(b"HTTP/1.0 408") or answer.startswith(b"HTTP/1.1 408")
+        assert time.monotonic() - started < 5
+    assert not [p for p in d.relay.agent_send._files.rglob("*")]                     # (the part that came is gone)
+    assert d.relay.agent_send._reserved == [0, 0]
+    assert d.upload("b.png")[0] == 200                                                 # (and the door is as it was)
