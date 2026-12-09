@@ -67,6 +67,7 @@ MAX_TEXT_CHARS = 1500
 MAX_UPLOADS = 9
 TTL_MIN_SEC, TTL_MAX_SEC, TTL_DEFAULT_SEC = 60, 3600, 600
 PER_HOUR = 60                       # sends taken in any hour (more: 429 with ``retry_after``)
+LOOKUPS_PER_MIN = 30                # posts that look a ref up in WeChat's database (more: 429): a loop cannot hammer it
 MIN_GAP_SEC = 3.0                   # between two messages into WeChat
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 UPLOAD_KEEP_SEC = 24 * 3600         # an upload that was never used (or a send's that never ended) is deleted after this
@@ -170,9 +171,9 @@ def refusal(result) -> str:
 
 
 def _safe_name(name: str) -> str:
-    """A file name the upload folder can hold: no separators, 120 characters at most, the extension kept (WeChat shows a
-    file as a picture or a file by it)."""
-    cleaned = _UNSAFE_NAME.sub("_", str(name)).strip(" .")
+    """A file name the upload folder can hold: the last part of a path, no separators or odd characters, 120 characters at
+    most, the extension kept (WeChat shows a file as a picture or a file by it)."""
+    cleaned = _UNSAFE_NAME.sub("_", re.split(r"[\\/]", str(name))[-1]).strip(" .")
     suffix = Path(cleaned).suffix[:16]
     stem = Path(cleaned).stem[:120 - len(suffix)].strip(" .")
     return (stem + suffix) if stem else "file"
@@ -259,6 +260,7 @@ class AgentSend:
         self._conn.execute("PRAGMA secure_delete = ON")          # (a text sent is blanked: not left in free pages)
         self._lock = threading.Lock()
         self._last_send_at: Optional[float] = None
+        self._lookups: list = []                                  # when the last minute's posts looked a ref up
         self._last_housekeeping = 0.0
         self._timer: Optional[threading.Timer] = None
         with self._lock:
@@ -304,11 +306,16 @@ class AgentSend:
             old = self._row(request["send_id"])
         if old is not None:
             return self._seen(old, digest)
+        now = self._clock()
+        with self._lock:
+            self._lookups = [t for t in self._lookups if now - t < 60]
+            if len(self._lookups) >= LOOKUPS_PER_MIN:
+                return 429, {"error": "too many", "retry_after": int(self._lookups[0] + 60 - now) + 1}
+            self._lookups.append(now)
         status, found = self._resolve(request["ref"])
         if status != 200:
             return self._no_chat(status, found)
         chat = str(found.get("chat") or "")
-        now = self._clock()
         with self._lock:
             old = self._row(request["send_id"])
             if old is not None:                                    # (the same send_id posted twice at once)
