@@ -226,6 +226,71 @@ def test_the_feed_is_polled_once_before_each_look_and_his_lines_are_handled_firs
     assert len([1 for m, p in d.relay.log if p == "/relay/events"]) == polls + 2          # (the round's own poll, and one before the second look: none right after the round's own)
 
 
+# ── a line WeChat gave the bot long after it was typed (the bot marks the event ``late``) ──
+
+SYNCED_WHY = watch.SYNCED_WHY
+
+
+@pytest.mark.parametrize("skew", [0.0, 3 * HOUR, -3 * HOUR])
+def test_a_late_synced_approval_is_not_carried_out_and_the_operator_is_told_why(d, skew):
+    """WeChat on the PC was offline; the 「执行 5001」 typed 13 hours ago is heard by the bot just now, so its ``created`` is fresh."""
+    proposing_run(d)
+    d.look()
+    apart(d, skew)
+    d.relay.say(ADMIN, "执行 5001", who="店主", at=T0 + 300)
+    d.relay.event(ADMIN, "other", late=True)
+    d.w.step(0)
+    assert d.relay.sends_to(HER) == [] and d.item()["state"] == "proposed"
+    assert d.told()[-1] == "\n".join([watch.SYNCED_LATE, "· 「执行 5001」", SYNCED_WHY]) and MISSED not in d.told()[-1] and AGAIN not in d.told()[-1]
+    d.operator_says("执行 5001")                                              # (he sends it again, now: a fresh event, not late)
+    assert d.relay.sends_to(HER) == [OK_TEXT]
+    assert len([t for t in d.told() if SYNCED_WHY in t]) == 1
+
+
+def test_a_late_batch_is_not_answered_either_and_a_fresh_line_in_the_same_hour_is(d):
+    d.client.replies += [rep("看到了")]
+    d.relay.say(ADMIN, "帮我看看小美的寄样单", who="店主", at=T0)
+    d.relay.event(ADMIN, "other", late=True)
+    d.relay.say(ADMIN, "再看看她的运单", who="店主", at=int(d.clock()))
+    d.relay.event(ADMIN, "other")                                              # (in the same batch: judged by the late one)
+    d.step()
+    assert d.told() == ["\n".join([watch.SYNCED_LATE, "· 「帮我看看小美的寄样单」", "· 「再看看她的运单」", SYNCED_WHY])] and d.client.calls == []
+    d.step(30)
+    d.operator_says("再看看她的运单")                                          # (a fresh line of the same hour, a batch of its own)
+    assert d.told()[-1] == M + "看到了" and len(d.client.calls) == 1
+
+
+def test_a_bot_that_never_says_late_is_judged_by_the_age_alone_as_before(d):
+    """An older bot (or one with nothing to compare with yet): no ``late`` key; a line it heard just now is fresh."""
+    proposing_run(d)
+    d.look()
+    d.relay.say(ADMIN, "执行 5001", who="店主", at=T0 + 300)
+    d.relay.event(ADMIN, "other")
+    d.w.step(0)
+    assert d.relay.sends_to(HER) == [OK_TEXT] and MISSED not in "\n".join(d.told()) and watch.SYNCED_WHY not in "\n".join(d.told())
+
+
+def test_a_late_event_of_another_chat_changes_nothing(d):
+    d.client.replies += [rep("不用做什么")]
+    d.relay.event(HER, "other", at=T0, late=True)
+    d.look(HER)
+    assert len(d.client.calls) == 1 and d.told() == []
+
+
+def test_the_age_rule_knows_a_late_event_and_an_old_one_wins_over_it():
+    ref = "r" * 12
+    a = A.Ages(lambda: 0.0, lambda: 0.0)
+    a.note({"now": 100.0}, [{"ref": ref, "who": "other", "created": 99.0, "late": True}, {"ref": "x" * 12, "who": "other", "created": 99.0, "late": True}], ref)
+    assert a.verdict() == A.LATE
+    a.clear()
+    assert a.verdict() == A.OLD and not a.late
+    a.note({"now": 100.0}, [{"ref": ref, "who": "other", "created": 99.0, "late": "yes"}], ref)           # (only a real ``true`` counts)
+    assert a.verdict() == A.FRESH
+    a.clear()
+    a.note({"now": 10_000.0}, [{"ref": ref, "who": "other", "created": 1.0, "late": True}], ref)
+    assert a.verdict() == A.OLD
+
+
 # ── an older bot: no clock to judge by ──
 
 def test_with_an_older_bot_an_approval_is_not_carried_out_but_talk_is_answered(d):
