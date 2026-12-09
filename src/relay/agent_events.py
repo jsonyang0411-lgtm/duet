@@ -2,19 +2,23 @@
 chat by long-polling a small feed the bot keeps, and reads the chat itself through 读聊天 (src/relay/peek.py).
 
     GET /relay/events?after=<id>&wait=<0..25>&limit=<1..200>
-        -> {"events": [{"id", "ref", "kind", "who", "at", "n"}], "last": <highest id so far>, "first": <oldest id kept>}
+        -> {"events": [{"id", "ref", "kind", "who", "at", "n", "created"}], "last": <highest id so far>, "first": <oldest id kept>,
+            "now": <this bot's clock when it answered>}
            ``first`` is ``last + 1`` while nothing is kept.  ``"dropped": true`` is added when ``after < first - 1``: events
            between the agent's cursor and ``first`` were deleted (too old, or past the row limit) before it fetched them: it
            must scan its chats again (``GET /relay/chats``) instead of trusting the feed alone.
-           {"events": [], "last": <it>, "reset": true}   ``after`` is larger than ``last``: the agent's cursor comes from
-                                                          another database (this one was made new): start again from ``last``
+           {"events": [], "last": <it>, "reset": true, "now": <the bot's clock>}   ``after`` is larger than ``last``: the agent's
+                                                          cursor comes from another database (this one was made new): start again from ``last``
            400 a number that is none;  401 a wrong token (every relay route);  404 the switch off, as an unknown path
 
 An event is ONLY: ``id`` (increasing, never used twice), ``ref`` (a chat's handle of 读聊天: 12 hex characters, never its id),
 ``kind`` (``private`` | ``group``), ``who`` (``other``: someone else's words; ``me``: this account's own line, an operator's
 hand included; ``agent``: a message the agent itself had the bot send through the send door (src/relay/agent_send.py), read
 back as an own line; ``system``: one of WeChat's own lines: a recall, a 拍一拍, a join), ``at`` (WeChat's time of the line, whole
-seconds), ``n`` (how many lines it stands for).  No text, no name, no wxid, no message id: what was said is read from the chat.
+seconds), ``n`` (how many lines it stands for), ``created`` (the time of its LAST line on THIS BOT'S OWN clock, a float; ``now``
+of the answer is the same clock, so ``now - created`` is how long ago the bot heard it, whatever the other clocks say: the
+agent judges how old an operator's line is by that and by nothing of WeChat's ``at``, which is only for display).  No text, no
+name, no wxid, no message id: what was said is read from the chat.
 
 An own line is ``agent`` when the door told the feed, just before it sent, to expect it (``expect``: the chat, the normalised
 words or the kind of file) and the line of that chat read back matches within EXPECT_SEC (each expectation matches once, the
@@ -220,6 +224,7 @@ class AgentEvents:
         self._own_lock = threading.Lock()
         with self._cond:
             self._conn.executescript(_SCHEMA)
+            self._migrate()
             self._conn.commit()
             self._housekeeping(force=True)
             # What a stopped bot's agent may or may not have fetched is not known: nothing before now is folded into.
@@ -243,6 +248,14 @@ class AgentEvents:
                 self._conn.close()
             except sqlite3.Error:
                 pass
+
+    def _migrate(self) -> None:
+        """A feed file made before ``created`` was kept (the column is the bot's own clock at the line's hearing): its rows get their
+        WeChat ``at`` as ``created`` (the best there is; it only matters for what a restarted agent may still fetch)."""
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(agent_events)").fetchall()}
+        if "created" not in columns:
+            self._conn.execute("ALTER TABLE agent_events ADD COLUMN created REAL NOT NULL DEFAULT 0")
+            self._conn.execute("UPDATE agent_events SET created = at")
 
     # ── which chats, which refs ────────────────────────────────────────────
 
@@ -298,8 +311,8 @@ class AgentEvents:
             row = self._conn.execute("SELECT id, who, at FROM agent_events WHERE ref = ? ORDER BY id DESC LIMIT 1",
                                      (ref,)).fetchone()
             if row is not None and row["who"] == who and row["id"] > self._fetched and abs(at - row["at"]) <= FOLD_SEC:
-                self._conn.execute("UPDATE agent_events SET n = n + ?, at = MAX(at, ?) WHERE id = ?",
-                                   (n, at, row["id"]))
+                self._conn.execute("UPDATE agent_events SET n = n + ?, at = MAX(at, ?), created = ? WHERE id = ?",
+                                   (n, at, now, row["id"]))
                 self._conn.commit()
                 logger.debug("AGENT_MODE: event %d (chat %s…) folds one more line", row["id"], ref[:8])
                 return int(row["id"])
@@ -431,8 +444,8 @@ class AgentEvents:
                 last = self._last()
                 if after > last:
                     logger.info("AGENT_MODE: a cursor past the feed's end (reset) for %s", client or "?")
-                    return 200, {"events": [], "last": last, "reset": True}
-                rows = self._conn.execute("SELECT id, ref, kind, who, at, n FROM agent_events WHERE id > ? "
+                    return 200, {"events": [], "last": last, "reset": True, "now": self._clock()}
+                rows = self._conn.execute("SELECT id, ref, kind, who, at, n, created FROM agent_events WHERE id > ? "
                                           "ORDER BY id LIMIT ?", (after, limit)).fetchall()
                 # what the agent has now seen of the feed is not changed any more
                 self._fetched = max(self._fetched, rows[-1]["id"] if rows else min(after, last))
@@ -440,7 +453,7 @@ class AgentEvents:
                 if rows or remaining <= 0:
                     logger.debug("AGENT_MODE: %d event(s) after %d for %s", len(rows), after, client or "?")
                     first = self._first(last)
-                    body = {"events": [dict(row) for row in rows], "last": last, "first": first}
+                    body = {"events": [dict(row) for row in rows], "last": last, "first": first, "now": self._clock()}
                     if after < first - 1:                # (events past its cursor are gone: it must look at its chats again)
                         body["dropped"] = True
                         logger.warning("AGENT_MODE: events %d..%d were deleted before %s fetched them", after + 1, first - 1,

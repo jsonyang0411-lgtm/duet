@@ -189,8 +189,9 @@ def test_the_admins_ref_is_empty_where_the_agent_could_not_hear_that_chat(make):
 
 # ── what an event is ──────────────────────────────────────────────────────
 
-def test_an_event_is_only_six_fields_and_the_answer_names_the_last(f):
-    assert f.get() == (200, {"events": [], "last": 0, "first": 1})
+def test_an_event_is_only_seven_fields_and_the_answer_names_the_last_and_the_bots_clock(f):
+    f.clock.now = 999_000.0
+    assert f.get() == (200, {"events": [], "last": 0, "first": 1, "now": 999_000.0})
     f.clock.now = 1_000_000.0
     first = f.say(HER, HER_NAME, at=1_760_000_100)
     second = f.say(GROUP, GROUP_NAME, who="system", at=1_760_000_101, n=1)
@@ -198,10 +199,11 @@ def test_an_event_is_only_six_fields_and_the_answer_names_the_last(f):
     status, body = f.get()
     assert status == 200 and body["last"] == 2
     assert body["events"] == [
-        {"id": 1, "ref": f.ref(HER), "kind": "private", "who": "other", "at": 1_760_000_100, "n": 1},
-        {"id": 2, "ref": f.ref(GROUP), "kind": "group", "who": "system", "at": 1_760_000_101, "n": 1}]
+        {"id": 1, "ref": f.ref(HER), "kind": "private", "who": "other", "at": 1_760_000_100, "n": 1, "created": 1_000_000.0},
+        {"id": 2, "ref": f.ref(GROUP), "kind": "group", "who": "system", "at": 1_760_000_101, "n": 1, "created": 1_000_000.0}]
+    assert body["now"] == 1_000_000.0
     for event in body["events"]:
-        assert set(event) == {"id", "ref", "kind", "who", "at", "n"}
+        assert set(event) == {"id", "ref", "kind", "who", "at", "n", "created"}
         assert isinstance(event["id"], int) and isinstance(event["at"], int) and isinstance(event["n"], int)
         assert len(event["ref"]) == peek.REF_CHARS
     text = json.dumps(body, ensure_ascii=False)
@@ -224,7 +226,7 @@ def test_agent_is_a_fourth_who_and_the_shape_is_the_same(f):
     assert f.say(HER, HER_NAME, who="agent", at=base + 3) == 3
     events = f.get()[1]["events"]
     assert [(e["who"], e["n"]) for e in events] == [("agent", 2), ("me", 1), ("agent", 1)]
-    assert all(set(e) == {"id", "ref", "kind", "who", "at", "n"} for e in events)
+    assert all(set(e) == {"id", "ref", "kind", "who", "at", "n", "created"} for e in events)
 
 
 def test_without_a_time_the_events_time_is_now_and_a_merged_message_counts_its_lines(f):
@@ -264,7 +266,7 @@ def test_an_event_the_agent_fetched_is_never_changed_again(f):
     assert f.get(after=0)[1]["events"][0]["n"] == 1                                # (the agent has it)
     assert f.say(HER, HER_NAME, at=base + 1) == 2                                  # so this is a new one it will hear of
     assert f.get(after=1)[1]["events"] == [
-        {"id": 2, "ref": f.ref(HER), "kind": "private", "who": "other", "at": base + 1, "n": 1}]
+        {"id": 2, "ref": f.ref(HER), "kind": "private", "who": "other", "at": base + 1, "n": 1, "created": f.clock.now}]
     assert f.get(after=0)[1]["events"][0]["n"] == 1                                # (event 1 stayed what it was)
 
 
@@ -278,7 +280,7 @@ def test_a_cursor_past_an_event_means_it_was_seen_and_a_poll_with_a_limit_marks_
     assert f.get(after=2, limit=1)[1]["events"][0]["id"] == 3                      # it was given only event 3
     assert f.say(OTHER, OTHER_NAME, at=base + 31) == 4                             # event 4 was not given: it still takes lines
     assert f.get(after=3)[1]["events"] == [
-        {"id": 4, "ref": f.ref(OTHER), "kind": "private", "who": "other", "at": base + 31, "n": 2}]
+        {"id": 4, "ref": f.ref(OTHER), "kind": "private", "who": "other", "at": base + 31, "n": 2, "created": f.clock.now}]
 
 
 def test_a_poll_that_is_empty_still_tells_how_far_the_agent_has_seen(f):
@@ -297,7 +299,7 @@ def test_after_and_limit_and_last(f):
     assert [e["id"] for e in f.get(after=3)[1]["events"]] == [4, 5]
     status, body = f.get(after=0, limit=2)
     assert [e["id"] for e in body["events"]] == [1, 2] and body["last"] == 5          # (last: the highest so far, not the page's)
-    assert f.get(after=5) == (200, {"events": [], "last": 5, "first": 1})
+    assert f.get(after=5) == (200, {"events": [], "last": 5, "first": 1, "now": f.clock.now})
     assert f.call("/relay/events")[1]["events"][0]["id"] == 1                        # (every parameter has a default)
     assert len(f.get(limit=0)[1]["events"]) == 1 and len(f.get(limit=-5)[1]["events"]) == 1      # (clamped into 1..200)
     for n in range(feed_module.LIMIT_MAX + 5):
@@ -312,8 +314,8 @@ def test_a_cursor_past_the_end_is_a_reset_not_a_wait(f):
     started = time.monotonic()
     status, body = f.get(after=99, wait=20)
     assert time.monotonic() - started < 5
-    assert (status, body) == (200, {"events": [], "last": 1, "reset": True})
-    assert f.get(after=1)[1] == {"events": [], "last": 1, "first": 1}                              # at the end: no reset
+    assert (status, body) == (200, {"events": [], "last": 1, "reset": True, "now": f.clock.now})
+    assert f.get(after=1)[1] == {"events": [], "last": 1, "first": 1, "now": f.clock.now}          # at the end: no reset
     assert "reset" not in f.get(after=0)[1]
 
 
@@ -359,7 +361,7 @@ def test_a_long_poll_that_hears_nothing_times_out_empty(f):
     started = time.monotonic()
     status, body = f.get(after=1, wait=1)
     waited = time.monotonic() - started
-    assert (status, body) == (200, {"events": [], "last": 1, "first": 1}) and 0.9 < waited < 6
+    assert (status, body) == (200, {"events": [], "last": 1, "first": 1, "now": f.clock.now}) and 0.9 < waited < 6
 
 
 def test_stopping_the_bot_ends_a_waiting_poll(make):
@@ -405,7 +407,7 @@ def test_events_are_kept_seven_days(f):
     assert [e["id"] for e in f.get()[1]["events"]] == [2]
     f.clock.now += 3 * day + 3600
     status, body = f.get()
-    assert body == {"events": [], "last": 2, "first": 3, "dropped": True}              # (the ids go on: 2 was the last one given)
+    assert body == {"events": [], "last": 2, "first": 3, "dropped": True, "now": f.clock.now}      # (the ids go on: 2 was the last one given)
     assert f.say(HER, HER_NAME, at=1_760_000_900) == 3                                 # ... and are never used twice
     assert f.get(after=2)[1]["events"][0]["id"] == 3
 
@@ -440,7 +442,7 @@ def test_a_restart_keeps_the_feed_and_the_ids_go_on(make, tmp_path):
     f.stop()
     (tmp_path / "data" / "agent_events.db").unlink()
     f.start()
-    assert f.get(after=4)[1] == {"events": [], "last": 0, "reset": True}
+    assert f.get(after=4)[1] == {"events": [], "last": 0, "reset": True, "now": f.clock.now}
 
 
 def test_the_database_is_its_own_file_0600_with_refs_and_no_name_or_wxid(f, tmp_path):
