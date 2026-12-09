@@ -248,3 +248,19 @@ class Relay:
             if self._monotonic() >= deadline:
                 return status, ""
             self._sleep(POLL_SEC)
+
+
+# ── read-only helpers for tools ────────────────────────────────────────────────────────────────────────────────────────────
+# A tool never holds a ``Relay`` (the object that can also send): it calls one of these, which make one, read, and let it go.
+
+def fetch_file(settings, ref: str, line_id: str) -> Tuple[bytes, str, str]:
+    """``Relay.file`` for a tool: one file line's ``(bytes, name, content type)``."""
+    return Relay(settings).file(ref, line_id)
+
+
+def file_lines(settings, ref: str, last: int = 60) -> list:
+    """The FILE lines among a chat's newest ``last`` lines, newest last: ``[{"id", "at", "who", "text"}]`` (read-only)."""
+    lines = Relay(settings).chat(ref, max(1, min(int(last), 200))).get("lines") or []
+    return [{"id": str(x.get("id") or ""), "at": x.get("at"), "who": str(x.get("who") or ""), "text": str(x.get("text") or "")}
+            for x in lines if isinstance(x, dict) and x.get("kind") == "file" and x.get("id")]
+

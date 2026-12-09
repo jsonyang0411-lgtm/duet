@@ -203,3 +203,36 @@ def test_the_file_of_a_chat_can_be_read_with_the_tool_for_its_type(world):
     assert not read.error and "表头：第 3 行" in read.text and openpyxl
     assert hashlib.sha256((world.settings.workspace / path).read_bytes()).hexdigest() == hashlib.sha256(source.read_bytes()).hexdigest()
     assert os.path.exists(str(source))
+
+
+def test_chat_files_lists_the_file_lines_with_their_ids_and_tools_never_hold_the_sending_client(tmp_path):
+    """``chat_read`` shows a file only by its name: ``chat_files`` gives the id ``chat_file`` takes.  It reads through a helper
+    of wechat.py, so no tool module ever holds a ``Relay`` (the object that can also send)."""
+    import re
+    from pathlib import Path
+    from src.agent import wechat
+    from src.agent.tools import office_tools
+    seen = {}
+
+    def lines(settings, ref, last=60):
+        seen["asked"] = (ref, last)
+        return [{"id": "m7", "at": 1_800_000_000, "who": "某机构运营", "text": "[文件] 上播表.xlsx"},
+                {"id": "m9", "at": 1_800_000_060, "who": "me", "text": "[文件] 手卡.pptx"}]
+
+    old = office_tools.file_lines
+    office_tools.file_lines = lines
+    try:
+        ctx = type("C", (), {"settings": None})()
+        out = office_tools._chat_files(ctx, {"chat": "c0" * 6, "last": 30})
+    finally:
+        office_tools.file_lines = old
+    assert seen["asked"] == ("c0" * 6, 30) and out.untrusted and not out.error
+    assert "id m7" in out.text and "上播表.xlsx" in out.text and "某机构运营" in out.text and "id m9｜" in out.text and "我们" in out.text
+    import pytest
+    from src.agent.base import ToolError
+    for bad in ({"chat": "nope"}, {"chat": "c0" * 6, "last": 0}, {"chat": "c0" * 6, "last": 201}, {"chat": "c0" * 6, "x": 1}):
+        with pytest.raises(ToolError):
+            office_tools._chat_files(ctx, bad)
+    source = Path(office_tools.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"\bRelay\(", source) and "fetch_file" in source
+    assert "def fetch_file" in Path(wechat.__file__).read_text(encoding="utf-8")
