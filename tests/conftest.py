@@ -35,7 +35,7 @@ collect_ignore = []
 if importlib.util.find_spec("playwright") is None:
     collect_ignore.append("test_functional.py")
 
-_ISOLATE_CWD = {"test_wcdb_backend.py"}
+_ISOLATE_CWD = {"test_wcdb_backend.py", "test_agent_events_fixes.py"}
 
 
 @pytest.fixture(autouse=True)
