@@ -327,10 +327,10 @@ class Page:
 def read_info(conn: SlideConnector) -> Info:
     data = conn.read("slide_get_info")
     ids = [str(x) for x in _list_of(data, "slide_ids", "slides", "page_ids")]
-    count = _first(data, "slide_count", "page_count", "count", "total")
-    count = int(count) if isinstance(count, (int, float)) and not isinstance(count, bool) else len(ids)
-    if count < 0 or (not ids and _first(data, "slide_count", "page_count", "count", "total") is None):
+    said = _num(_first(data, "slide_count", "page_count", "count", "total"))
+    if said is None and not ids:
         raise DeckConnector("slide_get_info 的答复里读不出页数")
+    count = int(said) if said is not None and said >= 0 else len(ids)
     width = height = None
     for holder in (data, _first(data, "size", "slide_size")):
         if isinstance(holder, dict) and width is None:
@@ -441,7 +441,10 @@ def table_cells(conn: SlideConnector, index: int, shape: Shape) -> Dict[Tuple[in
         for c in range(cols):
             if len(out) >= CELL_PROBE_MAX:
                 return out
-            out[(r, c)] = norm_text(read_text(conn, index, shape.id, r, c))
+            try:
+                out[(r, c)] = norm_text(read_text(conn, index, shape.id, r, c))
+            except DeckConnector:
+                out[(r, c)] = "（读不出）"
     return out
 
 
@@ -845,7 +848,7 @@ def preview(settings, payload: dict) -> dict:
         plan = Plan.of(payload)
         look = read_look(connector(settings, plan.file_id), settings, payload)
     except DeckConnector as e:
-        return {"ok": False, "problems": [str(e)], "retry": str(e) if e.kind != "rejected" else "", "lines": [], "payload": {}, "images": []}
+        return {"ok": False, "problems": [str(e)], "retry": str(e), "lines": [], "payload": {}, "images": []}      # (not the plan's fault: it waits)
     except DeckRefused as e:
         return {"ok": False, "problems": [str(e)], "retry": "", "lines": [], "payload": {}, "images": []}
     if look.problems:
@@ -897,7 +900,7 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
         conn = connector(settings, plan.file_id)
         look = read_look(conn, settings, payload)
         if look.problems:
-            return failed("；".join(look.problems), "页面现在的样子见上；要写请让助手重新提议。")
+            return failed("；".join(look.problems), "要写请让助手重新提议。")
         if look.info.count != payload.get("page_count") or look.digest != payload.get("page_digest"):
             return failed(CHANGED, *look.lines[:-1], "要写请让助手照现在的样子重新提议。")
     except (DeckConnector, DeckRefused) as e:
