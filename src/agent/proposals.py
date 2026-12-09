@@ -45,6 +45,7 @@ from .filelock import TryLock
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
                     PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DocKind, Kind, Outcome, OrderKind, PlatformKind,
                     Preview, digest_of, plain, preview_now, refusal, safe, tail)
+from .sendkind import SendKind
 
 
 _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8",
@@ -127,7 +128,7 @@ class Proposals:
         self.settings = settings
         self._now = clock
         self.kinds = kinds if kinds is not None else {k.name: k for k in (
-            PlatformKind(settings), OrderKind(settings), DocKind(settings))}
+            PlatformKind(settings), OrderKind(settings), DocKind(settings), SendKind(settings))}
         self._mutex = threading.RLock()
         path = Path(settings.db_file)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -251,6 +252,17 @@ class Proposals:
     def card(self, session: str, turn: int) -> str:
         rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
         return self._render(rows[0][0]) if rows and self._items(rows[0][0]) else ""
+
+    def stale_sends(self, ref: str, why: str) -> List[Tuple[int, int, str]]:
+        """The operator answered that chat by hand: every proposed ``send`` item for it is void (``stale``, with ``why``).
+        ``[(bundle, item number, title)]`` of the items it voided.  Called by CODE (the WeChat door, on an event of the
+        operator's own line); no tool reaches it (``base.ProposeOnly`` has the one call ``propose``)."""
+        voided = []
+        for row in self._q("SELECT * FROM items WHERE kind = 'send' AND state = 'proposed' ORDER BY bundle, n"):
+            it = self._item(row)
+            if it["payload"].get("ref") == ref and self._set(it["id"], "state = 'proposed'", state="stale", result=why):
+                voided.append((it["bundle"], it["n"], it["title"]))
+        return voided
 
     def _render(self, bundle: int) -> str:
         """The card.  Its layout is a contract (``loop.fence_card`` reads it): the header, then each item as a line that

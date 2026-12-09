@@ -121,14 +121,17 @@ def _text(text: str) -> Dict[str, Any]:
 
 class Session:
     def __init__(self, settings: Any, registry: Any, client: Any, proposals: Any = None, say=print,
-                 session_id: Optional[str] = None) -> None:
+                 session_id: Optional[str] = None, notify: Any = None) -> None:
         self.settings, self.registry, self.client, self.proposals = settings, registry, client, proposals
         self._out = say
+        self._notify_to = notify                # (text, files): where ``notify_operator`` goes; None = this terminal
+        self.shown: List[Any] = []              # (tool name, [picture paths]) of every tool result that carried pictures
         self.id = session_id or time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         self.history: List[Dict[str, Any]] = []
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
-        self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log)
+        self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log,
+                       notify=self._notify)
         self._core = core_text(settings)
         self._prune()
         try:
@@ -141,6 +144,13 @@ class Session:
     def say(self, text: Any) -> None:
         """A line for the operator's terminal (control characters and bidi marks taken out)."""
         self._out(clean_terminal(text))
+
+    def _notify(self, text: Any, files: Any = ()) -> None:
+        """``notify_operator``: to whoever listens for this session (the WeChat door queues it), else to the terminal."""
+        if self._notify_to is not None:
+            self._notify_to(str(text), [str(f) for f in files or ()])
+            return
+        self.say("（助手想告诉你）" + str(text) + "".join(f"\n  附：{f}" for f in files or ()))
 
     # ── trajectory ──
     def _prune(self) -> None:
@@ -175,12 +185,14 @@ class Session:
         today = time.strftime("%Y-%m-%d", now) + " 星期" + WEEKDAYS[now.tm_wday]
         return self._core + "\n\n" + RULES.format(today=today, workspace=self.settings.workspace)
 
-    def turn(self, text: str, images=()) -> str:
-        """One operator turn; returns what to show (the answer, then the confirmation card if any)."""
+    def turn(self, text: str, images=(), operator: bool = True) -> str:
+        """One turn; returns what to show (the answer, then the confirmation card if any).  ``operator`` False: the text is
+        NOT the operator's word (the WeChat door's note of new lines in a chat): it is never read as an approval, whatever it
+        says; it goes to the model as it is."""
         self.ctx.turn += 1
-        self.log({"event": "operator", "text": text, "images": [str(p) for p in images]})
+        self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})
         self.last_handled = None
-        if self.proposals is not None:
+        if operator and self.proposals is not None:
             try:
                 handled = self.proposals.operator_line(self.id, text, say=self.say)
             except KeyboardInterrupt as e:       # Ctrl+C in the middle of an execution: what happened to the item is the answer
@@ -289,6 +301,8 @@ class Session:
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
         block = self._result(call["id"], res)
+        if block["images"]:
+            self.shown.append((name, list(block["images"])))
         self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
                   "images": block["images"], "seconds": round(time.time() - started, 2)})
         return block

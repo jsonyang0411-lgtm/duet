@@ -13,7 +13,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from . import settings as settings_mod
@@ -88,6 +88,14 @@ def check(settings: Any, registry: Any) -> int:
     for line in problems:
         print("问题：" + line)
     return 1 if problems else 0
+
+
+def setup(config: Optional[str] = None) -> Tuple[Any, Any]:
+    """``(settings, registry)`` of this machine: the settings loaded, the folders made, every tool registered.  The talk
+    door and the WeChat door (``watch.py``) start from the same."""
+    settings = settings_mod.load(Path(config) if config else None)
+    settings_mod.prepare(settings)
+    return settings, all_tools(settings)
 
 
 PASTE_WAIT_SEC = 0.05          # how long after a line the terminal is asked whether more of a paste is already there
@@ -174,9 +182,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--once", metavar="TEXT", help="只问一句，打印答案就退出")
     args = ap.parse_args(argv)
     try:
-        settings = settings_mod.load(Path(args.config) if args.config else None)
-        settings_mod.prepare(settings)
-        registry = all_tools(settings)
+        settings, registry = setup(args.config)
     except settings_mod.SettingsError as e:
         print(str(e), file=sys.stderr)
         return 1
