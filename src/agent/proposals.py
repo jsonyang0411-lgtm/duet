@@ -37,7 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .base import ToolError
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
                     PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DocKind, Kind, Outcome, OrderKind, PlatformKind,
-                    Preview, digest_of, preview_now, refusal, safe, tail)
+                    Preview, digest_of, plain, preview_now, refusal, safe, tail)
 
 
 _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8",
@@ -188,13 +188,17 @@ class Proposals:
         return self._render(rows[0][0]) if rows and self._items(rows[0][0]) else ""
 
     def _render(self, bundle: int) -> str:
+        """The card.  Its layout is a contract (``loop.fence_card`` reads it): the header, then each item as a line that
+        starts in column 0 (``N. title``) with every other line of it indented, then the how-to line.  Every value goes
+        through ``plain`` (a newline or control character in it shows as 「⏎」), so no value can start a line of its own
+        or look like the card's last line."""
         items = self._items(bundle)
         out = [f"确认卡 #{bundle}（{len(items)} 项；{self.settings.preview_minutes} 分钟内回话有效，放久了我会先重新预览再问你）"]
         for it in items:
-            out.append(f"{it['n']}. {it['title']}{STATE_WORDS.get(it['state'], '')}")
-            out += [f"   {x}" for x in it["lines"]] + [f"   图：{p}" for p in it["images"]]
+            out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
+            out += [f"   {plain(x)}" for x in it["lines"]] + [f"   图：{plain(p)}" for p in it["images"]]
             if it["result"] and it["state"] not in ("proposed", "approved"):
-                out.append(f"   结果：{it['result']}")
+                out.append(f"   结果：{plain(it['result'])}")
             if it["kind"] == "doc" and DOC_PAGE_LINE not in it["lines"]:
                 out.append(f"   {DOC_PAGE_LINE}")
         if any(it["state"] == "proposed" for it in items):
@@ -302,7 +306,7 @@ class Proposals:
         left = [it["n"] for it in todo[len(steps):]]
         text, note = [f"执行 #{number}："], [said + "，系统照他的话办了："]
         for s in steps:
-            text += [f"{s.n}. {s.title}：{s.lines[0]}", *[f"   {x}" for x in s.lines[1:]]]
+            text += [f"{s.n}. {plain(s.title)}：{plain(s.lines[0])}", *[f"   {plain(x)}" for x in s.lines[1:]]]
             note.append(f"第 {s.n} 项（{s.title}）{s.note}。")
         if left:
             text.append(f"后面的第 {'、'.join(map(str, left))} 项没有动（前面一项没做成就停下；要接着做回「执行 {number} 的 …」）。")

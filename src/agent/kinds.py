@@ -43,7 +43,10 @@ MODEL_SEES = ("channel_id", "item_count", "live_price", "sample_order_no", "retu
 #  never reads them back either: they reach her through the reply's {口令} / {链接} placeholders, bot-side)
 
 _PHONE = re.compile(r"(?<![0-9])(1[3-9][0-9])[0-9]{4}([0-9]{4})(?![0-9])")
-_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_NEWLINE = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+_CTRL = re.compile(r"[\x00-\x08\x0e-\x1b\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+LINE_MARK = "⏎"                  # what a newline (or any control character) inside a value looks like on the card
+_FINGERPRINT = re.compile(r"^指纹：([0-9a-f]{12})（[0-9]+ 分钟内、", re.M)      # assist.py's own line, whole-line shape
 
 
 def tail(value) -> str:
@@ -51,12 +54,25 @@ def tail(value) -> str:
     return text if len(text) <= 4 else "…" + text[-4:]
 
 
+def plain(text) -> str:
+    """A value as ONE line of a card: every newline and control character (and bidi mark) shown as 「⏎」, so a value
+    can never start a card line of its own (a creator's nickname, a sheet's cell, a title)."""
+    text = _NEWLINE.sub(LINE_MARK, str(text)).replace("\t", " ")
+    return _CTRL.sub(LINE_MARK, text)
+
+
 def safe(text, ids=()) -> str:
-    """A line as a person reads it here: no control characters, the creators' ids by their last 4, phones masked."""
-    text = _CTRL.sub("", str(text))
+    """A line as a person reads it here: one line, the creators' ids by their last 4, phones masked."""
+    text = plain(text)
     for one in sorted({str(i).strip() for i in ids if len(str(i).strip()) > 4}, key=len, reverse=True):
         text = text.replace(one, tail(one))
     return _PHONE.sub(r"\1****\2", text)
+
+
+def last_fingerprint(out: str) -> str:
+    """The fingerprint of the command's own output: its LAST line of the exact shape ``指纹：<12 hex>（<n> 分钟内、…``."""
+    found = _FINGERPRINT.findall(out or "")
+    return found[-1] if found else ""
 
 
 def digest_of(payload: dict, run: Any, lines: List[str]) -> str:
@@ -255,7 +271,7 @@ def _created_lines(created: dict, ids) -> List[str]:
         if key in created:
             value = created[key]
             value = "、".join(map(str, value)) if isinstance(value, list) else str(value)
-            out.append(f"  {label}：" + (value if key == "invite_code" else safe(value, ids)).replace("\n", "\n    "))
+            out.append(f"  {label}：" + (plain(value) if key == "invite_code" else safe(value, ids)))
     return out
 
 
@@ -318,7 +334,6 @@ class OrderKind(_AssistKind):
     name = "order"
     started = "开始建"
     refuses = (1,)
-    _FP = re.compile(r"^指纹：([0-9a-f]{12})", re.M)
 
     def ids(self, payload):
         return [payload.get("creator") or ""]
@@ -358,10 +373,10 @@ class OrderKind(_AssistKind):
             if not line.lstrip().startswith("手机 "):
                 model.append(line)
         card, model = _tidy(card), _tidy(model)
-        found = self._FP.search(out or "")
-        if rc != 0 or found is None:
+        found = last_fingerprint(out)
+        if rc != 0 or not found:
             return Preview(False, problems=model[-40:] or [f"预览没有给出结果（退出码 {rc}）"])
-        return Preview(True, card, None, payload={"fingerprint": found.group(1)})
+        return Preview(True, card, None, payload={"fingerprint": found})
 
     def execute(self, item, key, say, held):
         p = item["payload"]
@@ -377,7 +392,6 @@ class DocKind(_AssistKind):
     name = "doc"
     started = "开始写"
     refuses = (2, 4)           # tdocs: 2 refused (nothing written), 4 the connector (before the first write)
-    _FP = re.compile(r"^指纹：([0-9a-f]{12})", re.M)
 
     def title(self, payload):
         return f"填在线表格 · {payload.get('rows')} 行"
@@ -393,12 +407,12 @@ class DocKind(_AssistKind):
         lines = [safe(x.rstrip()) for x in (out or err or "").splitlines()
                  if not re.match(r"\s*(指纹：|确实空着)", x) and "--page-checked" not in x]
         lines = _tidy(lines)
-        found = self._FP.search(out or "")
-        if rc != 0 or found is None:
+        found = last_fingerprint(out)
+        if rc != 0 or not found:
             return Preview(False, problems=lines[-40:] or [f"演练没有给出结果（退出码 {rc}）"])
         if len(lines) > 400:
             return Preview(False, problems=[f"这份 plan 太大（演练有 {len(lines)} 行输出）：分成几次填"])
-        return Preview(True, [*lines, DOC_PAGE_LINE], None, payload={"fingerprint": found.group(1)})
+        return Preview(True, [*lines, DOC_PAGE_LINE], None, payload={"fingerprint": found})
 
     def execute(self, item, key, say, held):
         p = item["payload"]
