@@ -48,6 +48,9 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
                                        path; "features" has "chat_peek:1" while on; a picture answered with a file of WeChat's
                                        own says in X-Relay-Picture whether it is the "original" or only its "thumbnail",
                                        when that is known)
+    GET /relay/chat/file?ref=&id=      a file message's file (the one WeChat downloaded to this PC for THAT message; 404
+                                       "absent" / "unproven", 413 over 20 MB; Content-Type by extension, X-Relay-File-Name:
+                                       the file's name, percent-encoded UTF-8; "features" has "chat_file:1" while it is there)
     POST /relay/send                   {"send_id", "ref", "text"?, "uploads"?, "ttl_sec"?} -> 202 {"send_id", "status":
                                        "queued"}: a text / pictures / files into the chat of a 读聊天 ``ref``, by the bot's
                                        own sending, noted for the PRM first (AGENT_SEND, src/relay/agent_send.py; off:
@@ -81,7 +84,7 @@ import shutil
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from ..edge import http as edge_http
 from ..wechat import media
@@ -94,6 +97,13 @@ logger = logging.getLogger(__name__)
 MAX_BODY_BYTES = 1_000_000
 PICTURE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
                  ".webp": "image/webp", ".bmp": "image/bmp"}
+FILE_TYPES = {".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              ".xls": "application/vnd.ms-excel",
+              ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+              ".ppt": "application/vnd.ms-powerpoint",
+              ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              ".doc": "application/msword", ".pdf": "application/pdf", ".csv": "text/csv", ".txt": "text/plain",
+              ".zip": "application/zip", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 _JOB_PATH = re.compile(r"^/relay/jobs/(\d+)/(heartbeat|result|ask|close)$")
 _MESSAGES_PATH = re.compile(r"^/relay/jobs/(\d+)/messages$")
 _ASK_PATH = re.compile(r"^/relay/asks/(\d+)$")
@@ -274,31 +284,55 @@ class _RelayHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
     def _peek(self, url) -> None:
-        """GET /relay/chats, /relay/chat, /relay/chat/image (读聊天, src/relay/peek.py ``ChatPeek.answer``): a JSON
-        answer, or a picture streamed as a job's file is; the switch off: 404 as an unknown path."""
+        """GET /relay/chats, /relay/chat, /relay/chat/image, /relay/chat/file (读聊天, src/relay/peek.py ``ChatPeek.serve``): a
+        JSON answer, or a picture (a file) streamed as a job's file is; the switch off: 404 as an unknown path."""
         reader = getattr(self.relay, "peek", None)
         if reader is None:
             self._json(404, {"error": "not found"})
             return
-        status, body, path = reader.answer(url.path, parse_qs(url.query), self.client_address[0])
+        status, body, path, name = reader.serve(url.path, parse_qs(url.query), self.client_address[0])
         if path is None:
             self._json(status, body)
             return
+        is_file = url.path == peek.FILE_PATH
         try:
             f = open(path, "rb")
         except OSError:
-            self._json(404, {"error": "not found", "why": "这条消息的图片在 Windows 上没找到"})
+            if is_file:
+                self._json(404, dict(peek.FILE_ABSENT))
+            else:
+                self._json(404, {"error": "not found", "why": "这条消息的图片在 Windows 上没找到"})
             return
         with f:
+            size = os.fstat(f.fileno()).st_size
+            if is_file and size > peek.FILE_MAX_BYTES:         # (it grew since it was looked at)
+                self._json(413, {"error": "too big", "max_bytes": peek.FILE_MAX_BYTES})
+                return
             self.send_response(200)
-            self.send_header("Content-Type", PICTURE_TYPES.get(os.path.splitext(path)[1].lower(),
-                                                               "application/octet-stream"))
-            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
-            version = media.picture_version(path)       # (a picture of WeChat's own: the thumbnail or the original)
-            if version:
-                self.send_header("X-Relay-Picture", version)
+            if is_file:
+                ext = os.path.splitext(name or path)[1].lower()
+                self.send_header("Content-Type", FILE_TYPES.get(ext, "application/octet-stream"))
+                self.send_header("Content-Length", str(size))
+                self.send_header("X-Relay-File-Name", quote(name or os.path.basename(path), safe=""))
+            else:
+                self.send_header("Content-Type", PICTURE_TYPES.get(os.path.splitext(path)[1].lower(),
+                                                                   "application/octet-stream"))
+                self.send_header("Content-Length", str(size))
+                version = media.picture_version(path)   # (a picture of WeChat's own: the thumbnail or the original)
+                if version:
+                    self.send_header("X-Relay-Picture", version)
             self.end_headers()
-            shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+            if not is_file:
+                shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+                return
+            left = size                                          # (exactly the length told, a file still written to is cut off there)
+            while left > 0:
+                piece = f.read(min(1024 * 1024, left))
+                if not piece:
+                    self.close_connection = True                 # (it shrank: the body is short, the reader must not wait for more)
+                    break
+                self.wfile.write(piece)
+                left -= len(piece)
 
     def _agent_upload(self, query: str) -> None:
         """POST /relay/send/uploads?name=…: the raw bytes of one file for one send (AGENT_SEND).  A body that sends no data for

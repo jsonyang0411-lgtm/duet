@@ -643,7 +643,7 @@ def test_off_the_three_paths_are_an_unknown_path_and_health_announces_nothing(tm
 
 def test_on_health_announces_chat_peek_and_a_backend_without_the_readers_gets_nothing(tmp_path, chats, bots):
     bot = bots(chats, tmp_path, read_chats="*")
-    assert bot.attached and bot.get("/relay/health")[1]["features"] == ["chat_peek:1"]
+    assert bot.attached and bot.get("/relay/health")[1]["features"] == ["chat_peek:1", "chat_file:1"]   # (the file route: tests/test_chat_file.py)
     edge_like = SimpleNamespace(send_text=lambda chat, text: True)              # (the Mac's backends: no readers)
     other = bots(chats, tmp_path, read_chats="*", reader=edge_like)
     assert other.attached is False and other.get("/relay/health")[1]["features"] == []
@@ -711,7 +711,7 @@ def test_a_list_of_names_lets_only_those_be_listed_and_read(tmp_path, chats, bot
         status, body = bot.get(path)
         assert (status, body["error"]) == (403, "not allowed"), path
         assert "CLAUDE_RELAY_READ_CHATS" in body["why"]
-    assert bot.get("/relay/health")[1]["features"] == ["chat_peek:1"]
+    assert bot.get("/relay/health")[1]["features"] == ["chat_peek:1", "chat_file:1"]
 
 
 def test_a_picture_is_served_and_a_missing_one_is_404(tmp_path, chats, bots, clock):
