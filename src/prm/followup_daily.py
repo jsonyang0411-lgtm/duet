@@ -130,7 +130,8 @@ WORDS_MIN = 4                           # the admin's own words for her: at leas
 QUOTE_MIN = 20                          # a quote shorter than this (cut by WeChat) is matched to no list
 STAGES = ("shipped", "transit", "delivered")      # 已寄出 / 运输中 / 已签收
 STOPPED_STAGES = {"hold": "搁置", "closed": "结案"}
-LINK_ACTIONS = {"dy.channel_goods": "专属链接", "xhs.direct_plan": "口令"}
+# (2026-12-09: 微信小店 has no link: her 专属价 verified is the same sign that she sells for us)
+LINK_ACTIONS = {"dy.channel_goods": "专属链接", "xhs.direct_plan": "口令", "wx.exclusive_price": "微信专属价"}
 COMMISSION_ACTION = "dy.designated_commission"
 RETURN_ACTION = "jst.return_order"
 VERIFIED = (APPROVED, SENDING, SENT)    # a platform draft past its verified execution

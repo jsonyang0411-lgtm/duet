@@ -323,7 +323,7 @@ def platform_packet(b, deal, tool, status=SENT, at=None, outcome_quiet=False, **
     return number
 
 
-@pytest.mark.parametrize("sign", ["link", "plan", "cards", "slot"])
+@pytest.mark.parametrize("sign", ["link", "plan", "cards", "slot", "wx_price"])     # (wx_price: 微信小店, 2026-12-09)
 @pytest.mark.parametrize("kept", [dict(sent=12, signed=10, wrote=6), dict(sent=40, signed=37, wrote=20),
                                   dict(sent=50, signed=46, wrote=30)])
 def test_a_sign_of_selling_keeps_her_off_the_list(bot, kept, sign):
@@ -334,6 +334,8 @@ def test_a_sign_of_selling_keeps_her_off_the_list(bot, kept, sign):
         platform_packet(bot, deal, "xhs.direct_plan", outcome_quiet=True)
     elif sign == "cards":
         platform_packet(bot, deal, "message.send", attachments=[{"name": "手卡_01_贝雷帽.png", "path": "x"}])
+    elif sign == "wx_price":
+        platform_packet(bot, deal, "wx.exclusive_price")
     else:
         bot.prm.store.update_deal(deal["id"], T, merge_slots={"直播时间": "12月5日晚上"})
     morning(bot)
