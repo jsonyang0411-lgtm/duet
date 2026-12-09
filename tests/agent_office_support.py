@@ -159,7 +159,9 @@ def make_deck(path, with_chart_slide=False):
     run.font.size, run.font.bold, run.font.color.rgb = Pt(28), True, RGBColor(255, 0, 0)
     box.text_frame.add_paragraph().text = "卖点一"
     empty = tpl.shapes.add_textbox(Cm(2), Cm(9), Cm(5), Cm(1))
-    empty.text_frame.paragraphs[0].font.size = Pt(20)
+    end_mark = empty.text_frame.paragraphs[0]._p.get_or_add_endParaRPr()     # (what PowerPoint writes for an empty box: the size lives here)
+    end_mark.set("sz", "2000")
+    end_mark.set("lang", "zh-CN")
     group = tpl.shapes.add_group_shape()
     inner = group.shapes.add_textbox(Cm(2), Cm(11), Cm(6), Cm(1))
     inner.text_frame.text = "组合里的字"
