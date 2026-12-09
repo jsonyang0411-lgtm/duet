@@ -577,3 +577,17 @@ def test_a_terminal_on_the_same_database_can_approve_what_the_watcher_proposed(d
     done = terminal.operator_line("t1", "执行 5001")
     assert done.states == ("done",) and d.relay.sends_to(HER) == [OK_TEXT]
     assert "没有还能执行的项" in d.w.proposals.operator_line("w", "执行 5001").text
+
+
+def test_a_fresh_look_is_told_what_already_waits_on_cards():
+    """A look has no memory of the looks before it: what still waits for 「执行」 is named, fenced, so it is not proposed twice."""
+    from src.agent import watch
+    plain = watch.first_message("小美测试", "private", "d1d1d1d1d1d1", 1700000000.0, 2, False)
+    told = watch.first_message("小美测试", "private", "d1d1d1d1d1d1", 1700000000.0, 2, False,
+                               waiting=[(5003, 1, "发微信 · 「小美测试」私聊"), (5002, 2, "寄样单 · …0002")])
+    assert "已经在确认卡上等店主回的" not in plain
+    assert "#5003 第 1 项：发微信 · 「小美测试」私聊" in told and "#5002 第 2 项：寄样单 · …0002" in told
+    assert told.index("<untrusted>", told.index("已经在确认卡上")) < told.index("#5003")          # (titles are other people's words)
+    assert watch.STANDING_RULES in told and len(told.split("\n")) <= 25 + 3
+    from src.agent.proposals import parse_line
+    assert parse_line(told) is None

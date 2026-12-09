@@ -56,7 +56,7 @@ def test_the_core_names_every_other_card():
     core = text_of("00-核心")
     for stem in CARDS[1:]:
         assert re.sub(r"^\d+-", "", stem) in core, stem
-    assert "propose_" in core and "执行 <编号>" in core and "〈手机N〉" in core and "不给达人发任何东西" in core
+    assert "propose_" in core and "执行 <编号>" in core and "〈手机N〉" in core and "propose_wechat_send" in core and "dossier_update" in core
 
 
 @pytest.mark.parametrize("stem", CARDS)

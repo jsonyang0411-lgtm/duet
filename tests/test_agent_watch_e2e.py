@@ -66,7 +66,7 @@ def test_a_creators_line_becomes_a_card_and_the_operators_approval_types_it_once
         assert w.admin_ref == door.ref(ADMIN)
 
         # the creator writes; the bot's feed hears it
-        door.relay.agent_events.record(HER, HER_NAME, "private", "other", int(door.clock.now))
+        door.relay.agent_events.record(HER, "private", "other", int(door.clock.now))
         w.step(0)
         assert script.calls == []                                     # (settling: 20 seconds of quiet first)
         mine.advance(25)
@@ -78,7 +78,7 @@ def test_a_creators_line_becomes_a_card_and_the_operators_approval_types_it_once
 
         # the operator answers in his own chat
         reader.lines[ADMIN] = [{"id": "op1", "at": int(door.clock.now), "who": "店主", "kind": "text", "text": "执行 5001"}]
-        door.relay.agent_events.record(ADMIN, ADMIN_NAME, "private", "other", int(door.clock.now))
+        door.relay.agent_events.record(ADMIN, "private", "other", int(door.clock.now))
         w.step(0)
         assert [v for kind, chat, v, _ in door.sent if chat == HER] == [OK_TEXT]
         assert any("已发出去：1 条" in v for kind, chat, v, _ in door.sent if chat == ADMIN)

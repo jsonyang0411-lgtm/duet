@@ -356,7 +356,7 @@ def test_a_not_done_result_is_failed_and_may_be_proposed_again(env, node):
 def test_an_item_cannot_be_approved_by_another_route(env, node):
     """No public method of Proposals executes, approves or settles without the approval line."""
     public = [n for n in dir(env.proposals) if not n.startswith("_") and callable(getattr(env.proposals, n))]
-    assert sorted(public) == ["card", "operator_line", "propose", "stale_sends"]
+    assert sorted(public) == ["card", "operator_line", "propose", "stale_sends", "waiting"]
     assert not hasattr(env.proposals, "execute") and not hasattr(env.proposals, "approve")
 
 

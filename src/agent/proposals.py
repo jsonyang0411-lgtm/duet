@@ -264,6 +264,12 @@ class Proposals:
                 voided.append((it["bundle"], it["n"], it["title"]))
         return voided
 
+    def waiting(self, limit: int = 20) -> List[Tuple[int, int, str]]:
+        """``[(bundle, item number, title)]`` of what still waits for the operator's 「执行」 (newest first): the WeChat
+        door tells a fresh look at a chat about them, so the same thing is not proposed a second time.  Reads only."""
+        rows = self._q("SELECT * FROM items WHERE state = 'proposed' ORDER BY bundle DESC, n LIMIT ?", int(limit))
+        return [(it["bundle"], it["n"], it["title"]) for it in (self._item(r) for r in rows)]
+
     def _render(self, bundle: int) -> str:
         """The card.  Its layout is a contract (``loop.fence_card`` reads it): the header, then each item as a line that
         starts in column 0 (``N. title``) with every other line of it indented, then the how-to line.  Every value goes
