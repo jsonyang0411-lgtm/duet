@@ -1,0 +1,205 @@
+"""``handcard_make`` (LOCAL): the brand's own hand-card PICTURES (直播手卡, one card per product), through the renderer the bot
+already has and tests: ``src/prm/handcards.py`` (loaded by its path, never re-implemented).
+
+What the model gives: which products (the 抖店 item id, a short name of at most 6 characters, the brand line, the audience, the
+selling points, optionally the colours her picture shows, the cell of a 2×2 main image, whether the big brand letters at its
+bottom go, a material word the title also has).  What it NEVER gives, because the renderer derives it from the shop's catalogue
+and its settings file: prices (the live price is the daily price × 0.9 floored), sizes, the stock (always 「充足」), the colour
+words, the commission, the shipping lines.  What the renderer cannot find stays a red 待定 on the card and is said in its verdict.
+
+How it is called: ``tools/claude_relay/worker.py`` ``make_handcards`` needs a relay job and a client, so it cannot be called here;
+this calls ``handcards.make`` with the arguments that function passes, and supplies by itself: ``config`` (``handcards.config_report``
+of ``<home>/handcards.json``, the way the worker reads it), ``workspace`` (config.json's ``prm_workspace``), ``name`` (the creator's
+name as given), ``job_id`` (a number of its own: the folder is ``<home>/platform/handcards/<time>-job<id>``, the same place the
+worker's cards go and the same 7 days), ``asked`` None, ``others`` 0, no heartbeat, ``reasked`` False, ``douyin_ids`` none
+(so a 「抖音-名字-xxxx」 remark keeps its tail in the 「…专属」 line unless ``call`` is given: give ``call``).  The PNGs are copied to
+``<workspace>/outbox/手卡-<date>-<n>/`` and handed back as pictures (4 at most, the rest by path).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+from .. import settings as agent_settings
+from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
+from ..sendkind import phone_in
+from .local_tools import confine, relative
+
+HANDCARDS_FILE = agent_settings.ROOT / "src" / "prm" / "handcards.py"
+SEEN_MAX = 4                                  # pictures attached to the answer (the rest by path)
+ITEM_KEYS = ("item_id", "short", "brand_line", "audience", "sells", "colors", "photo_cell", "cut_bottom", "material")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f؜​-‏‪-‮⁠-⁩﻿]")
+_ITEM_ID = re.compile(r"^\d{6,25}$")
+
+
+def _module():
+    return agent_settings.load_module("webot_agent_handcards", HANDCARDS_FILE)
+
+
+def _line(value: Any, what: str, limit: int, empty_ok: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ToolError(f"{what} 要写成文字。")
+    text = " ".join(value.split())
+    if not text and not empty_ok:
+        raise ToolError(f"{what} 不能是空的。")
+    if _CONTROL.search(value.replace("\n", " ").replace("\t", " ")) or "<" in text or ">" in text:
+        raise ToolError(f"{what} 里有控制字符或 < >：卡片是网页做的，这些不收。")
+    if len(text) > limit:
+        raise ToolError(f"{what} 太长了（最多 {limit} 个字）。")
+    if phone_in(text) or "〈手机" in text:
+        raise ToolError(f"{what} 里有手机号：卡上不能有。")
+    return text
+
+
+def _request(hc: Any, items: Any, call: Any) -> dict:
+    if not isinstance(items, list) or not 1 <= len(items) <= hc.MAX_CARDS:
+        raise ToolError(f"items 写成列表，一款一项，1 到 {hc.MAX_CARDS} 款。")
+    products = []
+    for n, item in enumerate(items, 1):
+        where = f"items 第 {n} 项"
+        if not isinstance(item, dict):
+            raise ToolError(f"{where} 要是一个对象。")
+        extra = sorted(set(item) - set(ITEM_KEYS))
+        if extra:
+            raise ToolError(f"{where} 里有不认识的项：{'、'.join(extra)}。价格、尺码、库存、颜色的字、佣金都是程序从商品目录和设置里算的，不用写，也不能写；"
+                            f"能写的只有 {'、'.join(ITEM_KEYS)}。")
+        item_id = str(item.get("item_id") or "").strip()
+        if not _ITEM_ID.match(item_id):
+            raise ToolError(f"{where} 的 item_id 要是抖店商品 ID（一长串数字，商品目录 / products 工具里的那个）。")
+        short = _line(item.get("short"), f"{where} 的 short", 20)
+        clean, fits = hc.short_name(short)
+        if not clean or not fits:
+            raise ToolError(f"{where} 的 short「{short}」卡上放不下：最多 6 个字（字母算半个），改短一点再来（比如「西部巴拿马帽」）。")
+        sells = item.get("sells")
+        if not isinstance(sells, list) or not 1 <= len(sells) <= 8:
+            raise ToolError(f"{where} 的 sells 写成列表：每条 {{head: 加粗的几个字, rest: 后面的一句}}，最多用 4 条。")
+        sold = []
+        for k, sell in enumerate(sells, 1):
+            if not isinstance(sell, dict) or set(sell) - {"head", "rest"} or "head" not in sell:
+                raise ToolError(f"{where} 的 sells 第 {k} 条写成 {{head: …, rest: …}}。")
+            sold.append({"head": _line(sell.get("head"), f"{where} 的 sells 第 {k} 条 head", 40),
+                         "rest": _line(sell.get("rest", ""), f"{where} 的 sells 第 {k} 条 rest", 80, empty_ok=True)})
+        entry = {"item_id": item_id, "short": clean, "brand_line": _line(item.get("brand_line"), f"{where} 的 brand_line", 80),
+                 "audience": _line(item.get("audience"), f"{where} 的 audience", 60), "sells": sold}
+        if item.get("colors") not in (None, []):
+            colours = item["colors"]
+            if not isinstance(colours, list) or len(colours) > 12:
+                raise ToolError(f"{where} 的 colors 写成列表（最多 12 个）：只写她的图上有、店里也有的颜色。")
+            entry["colors"] = [_line(c, f"{where} 的 colors", 20) for c in colours]
+        if item.get("photo_cell") not in (None, ""):
+            if item["photo_cell"] not in hc.CELLS:
+                raise ToolError(f"{where} 的 photo_cell 只能是 {'、'.join(hc.CELLS)}（主图是四宫格时用哪一格；不知道就不写）。")
+            entry["photo_cell"] = item["photo_cell"]
+        if item.get("cut_bottom") not in (None, False):
+            if item["cut_bottom"] is not True:
+                raise ToolError(f"{where} 的 cut_bottom 写 true 或 false。")
+            entry["cut_bottom"] = True
+        if item.get("material") not in (None, ""):
+            entry["material"] = _line(item["material"], f"{where} 的 material", 30)
+        products.append(entry)
+    request: dict = {"products": products}
+    if call not in (None, ""):
+        request["call"] = _line(call, "call", 16)
+    return request
+
+
+def _folder(ctx: Ctx) -> Path:
+    day = time.strftime("%Y%m%d")
+    for n in range(1, 100):
+        path = confine(ctx, f"outbox/手卡-{day}-{n}", "outbox")
+        try:
+            path.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            continue
+        try:
+            os.chmod(str(path), 0o700)
+        except OSError:
+            pass
+        return path
+    raise ToolError("outbox 里今天的手卡文件夹太多了：请店主清一清。")
+
+
+def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
+    extra = sorted(set(args) - {"creator", "items", "call"})
+    if extra:
+        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 creator、items、call）。")
+    creator = " ".join(str(args.get("creator") or "").split())
+    if not creator or len(creator) > 60 or _CONTROL.search(creator):
+        raise ToolError("creator 写达人的名字（微信备注或档案里的，用来写卡上的「…专属」；称呼另外写在 call 里更好）。")
+    try:
+        hc = _module()
+    except Exception as e:
+        raise ToolError(f"手卡的程序（src/prm/handcards.py）读不进来（{type(e).__name__}）：这台电脑做不了手卡，告诉店主。") from None
+    request = _request(hc, args.get("items"), args.get("call"))
+    report = hc.config_report(Path(settings.home) / hc.CONFIG_FILE)
+    if report["config"] is None:
+        raise ToolError(f"这台电脑没有设好直播手卡，做不了：{report['why']}。告诉店主，不要自己去配。")
+    workspace = os.path.expanduser(str((settings.config or {}).get("prm_workspace") or ""))
+    if not workspace or not Path(workspace).is_dir():
+        raise ToolError("config.json 里没有可用的 prm_workspace：手卡要用里面的商品目录（kb/products.json）和主图（assets/products/）。告诉店主。")
+    try:
+        made, files = hc.make(request, workspace=workspace, config=report["config"], name=creator,
+                              job_id=1_000_000 + secrets.randbelow(9_000_000), home=Path(settings.home) / "platform" / "handcards")
+    except Exception as e:                                           # (as the worker: never lose the turn over the cards)
+        raise ToolError(f"做手卡出错了（{type(e).__name__}）：{str(e)[:200]}") from None
+    if not made["ok"] or not files:
+        raise ToolError("手卡没做成：" + "；".join(made.get("problems") or ["没说为什么"])
+                        + "。把问题里说的改好再调用一次；商品目录太旧、同步没成功的，请店主先同步目录，别硬做。")
+    folder = _folder(ctx)
+    saved = []
+    for f in files:
+        if f.suffix.lower() != ".png":
+            continue
+        target = folder / f.name
+        shutil.copyfile(str(f), str(target))
+        try:
+            os.chmod(str(target), 0o600)
+        except OSError:
+            pass
+        saved.append(target)
+    if not saved:
+        raise ToolError("渲染程序没有给出手卡的图：请店主看一下它的设置。")
+    lines = [f"做好了 {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",
+             f"前 {min(SEEN_MAX, len(saved))} 张附在这条回答里给你看" + ("，其余的用 view_image 按路径看。" if len(saved) > SEEN_MAX else "。")
+             + "每张都看一遍：卡上红字「待定」的、被截短的，发之前先跟店主说清楚。还没有发给任何人：要发用 propose_wechat_send，files 写这些图的路径。"]
+    if hc.flagged(made):
+        lines.append("这一批有待定或截短的地方（下面的说明里列了）：不要原样发出去。")
+    if made.get("note"):
+        lines += ["渲染程序的说明：", made["note"]]
+    return ToolResult("\n".join(lines), images=saved[:SEEN_MAX])
+
+
+def register(registry: Registry, settings) -> None:
+    text = {"type": "string"}
+    sells = {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {
+        "head": {"type": "string", "description": "加粗的几个字，14 个字以内"}, "rest": {"type": "string", "description": "后面接的一句，26 个字以内"}},
+        "required": ["head", "rest"], "additionalProperties": False}}
+    item = {"type": "object", "properties": {
+        "item_id": {"type": "string", "description": "抖店商品 ID（商品目录里的）"},
+        "short": {"type": "string", "description": "卡上的产品名，最多 6 个字（字母算半个），抓款式特征，如「西部巴拿马帽」"},
+        "brand_line": {"type": "string", "description": "品牌句，30 个字以内，按商品标题写"},
+        "audience": {"type": "string", "description": "适用人群，24 个字以内"},
+        "sells": sells,
+        "colors": {"type": "array", "items": {"type": "string"}, "description": "只写她的图上有、店里也有的颜色；不写就是店里全部颜色。颜色的字、尺码、价格由程序按商品目录出，写错的颜色会被忽略并说出来"},
+        "photo_cell": {"type": "string", "enum": ["", "左上", "右上", "左下", "右下"], "description": "主图是四宫格时用哪一格；没看过主图就别写"},
+        "cut_bottom": {"type": "boolean", "description": "主图底下有大的品牌字要去掉才写 true；没看过主图就别写"},
+        "material": {"type": "string", "description": "材质，只有商品标题里也有这几个字才会用"}},
+        "required": ["item_id", "short", "brand_line", "audience", "sells"], "additionalProperties": False}
+    registry.add(Tool(
+        "handcard_make",
+        "做直播手卡的图（一款一张，给达人上播时看）：用店里现成的手卡程序，价格（日常价、直播价 = 9 折取整）、尺码、库存（一律「充足」）、颜色的字、佣金、发货信息"
+        "都是程序按商品目录和设置算出来的，你不写也不能写；你只写哪几款（item_id）、卡上的名字和卖点这些话。做好的图放在 outbox/手卡-日期-几/，前 4 张直接给你看。"
+        "程序的说明会列出哪里是红字「待定」、哪些话被截短、商品目录是哪天同步的：要先跟店主说清楚才发，从不自己编价格、颜色或库存。"
+        "没设好手卡的电脑会直接说为什么。creator 是达人的名字，call 是卡上写的称呼（写 call 更稳）。最多 9 款。",
+        {"type": "object", "properties": {
+            "creator": {"type": "string", "description": "达人的名字（微信备注或档案里的）"},
+            "items": {"type": "array", "minItems": 1, "maxItems": 9, "items": item},
+            "call": {"type": "string", "description": "卡上「XX专属」里的称呼，16 个字以内"}},
+         "required": ["creator", "items"], "additionalProperties": False},
+        LOCAL, lambda ctx, args: _make(settings, ctx, args)))
