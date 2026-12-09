@@ -137,7 +137,9 @@ def test_the_tools_are_the_listed_ones_with_valid_names_and_kinds(registry):
     kinds = {t.name: t.kind for t in registry.tools()}
     assert kinds["picture_cut"] == kinds["compare_sheet"] == kinds["view_image"] == "local"
     assert kinds["orders"] == kinds["chat_read"] == kinds["platform_read"] == kinds["playbook_read"] == "read"
-    assert not [n for n, k in kinds.items() if k == "write"]            # (the write tools are another module's)
+    assert not [n for n in expected if kinds[n] == "write"]            # (the write tools are another module's)
+    assert {n for n, k in kinds.items() if k == "write"} <= {"propose_sample_order", "propose_return_order",
+                                                             "propose_platform_action", "propose_doc_fill"}
     for tool in registry.tools():
         assert tool.schema["type"] == "object" and set(tool.schema["required"]) <= set(tool.schema["properties"]), tool.name
         assert tool.about.strip() and "assist.py" not in tool.about
