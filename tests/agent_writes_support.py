@@ -42,6 +42,9 @@ class Env:
             config["platforms"] = platforms_config
         (self.home / "config.json").write_text(json.dumps(config), encoding="utf-8")
         monkeypatch.setenv("CLAUDE_RELAY_HOME", str(self.home))
+        # (bundles really start at 5001; most of these tests count from #1 to keep their sentences short, and the ones
+        #  that test the numbering put the real start back: tests/test_agent_writes_expiry.py)
+        monkeypatch.setattr(P, "FIRST_BUNDLE", 1)
         self.settings = agent_settings.load()
         agent_settings.prepare(self.settings)
         self.worker = agent_settings.load_module("webot_agent_worker", agent_settings.WORKER_FILE)

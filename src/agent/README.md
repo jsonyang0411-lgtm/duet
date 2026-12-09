@@ -82,12 +82,15 @@ Proposals(settings)                                   # opens <home>/agent/agent
     # Handled.note is appended to the history as a user message so the model knows what happened.
 ```
 
-All proposals of one operator turn form one bundle (the card `#12`); items are numbered from 1.  Grammar, whole line
-only (full-width digits, the no-break space and one trailing 「。」, with or without a space before it, allowed): `执行 12`,
-`执行 12 的 1、3`, `取消 12`, `取消 12 的 2`, `看 12`, `已处理 12 的 2` (the operator looked at the platform by hand: an
-item whose result was uncertain, or a done platform item the platform no longer has, may be proposed again).  A
-proposal expires after `preview_minutes`; an expired or changed one is previewed again and shown, never executed
-silently.
+All proposals of one operator turn form one bundle (the card `#5012`: bundle numbers start at 5001, so a bundle number is
+never mistaken for an item number, which counts from 1); at most 12 items to a bundle.  Grammar, whole line only
+(full-width digits, the no-break space and one trailing 「。」, with or without a space before it, allowed): `执行 5012`,
+`执行 5012 的 1、3`, `取消 5012`, `取消 5012 的 2`, `看 5012`, `已处理 5012 的 2` (the operator looked at the platform by
+hand: an item whose result was uncertain, or a done platform item the platform no longer has, may be proposed again; refused
+for an item that is still being carried out).  After `preview_minutes` a proposal is previewed again before it runs:
+unchanged, it runs; changed, the new preview is shown and the operator answers again.  A proposal older than 24 hours is
+void (`stale`): the model proposes it again.  One `执行` runs at a time across all processes on this `agent.db`
+(`<home>/agent/execute.lock`).
 
 **Reused library entry points** (read these before wrapping them):
 

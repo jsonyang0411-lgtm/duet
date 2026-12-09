@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .base import ToolError
+from .filelock import TryLock
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
                     PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DocKind, Kind, Outcome, OrderKind, PlatformKind,
                     Preview, digest_of, plain, preview_now, refusal, safe, tail)
@@ -85,6 +86,12 @@ CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, bundle I
   previewed_at REAL NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE (bundle, n));
 """
 JSON_COLUMNS = ("lines", "payload", "run", "images", "targets", "record")
+FIRST_BUNDLE = 5001            # bundle numbers start here: never mistaken for an item number (1, 2, 3 …) or for a number of the
+                               # old bot's drafts in the same WeChat chat (the tests count from 1 to keep their sentences short)
+MAX_ITEMS = 12                 # items in one bundle
+MAX_AGE_SEC = 24 * 3600.0      # a proposal older than this can no longer be approved (it is proposed again)
+HEADER_WORDS = "放久了我会先重新预览：没变就照做，变了再问你；超过 24 小时作废"
+BUSY_WORDS = "另一个「执行」还在做，等它做完再回。"
 
 
 @dataclass
@@ -103,7 +110,6 @@ class Proposals:
         self.kinds = kinds if kinds is not None else {k.name: k for k in (
             PlatformKind(settings), OrderKind(settings), DocKind(settings))}
         self._mutex = threading.RLock()
-        self._busy = threading.Lock()                 # never two executions at once
         path = Path(settings.db_file)
         path.parent.mkdir(parents=True, exist_ok=True)
         os.close(os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600))
@@ -111,13 +117,51 @@ class Proposals:
             os.chmod(str(path), 0o600)
         except OSError:
             pass
-        self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
+        self._lock_path = Path(settings.agent_home) / "execute.lock"
+        # (two processes at a time use this file: a terminal and a watcher; a busy database is waited for, not an error)
+        self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False, timeout=30.0)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
         self._db.executescript(SCHEMA)
-        self._q("UPDATE items SET state = 'unknown', updated_at = ?, result = ? WHERE state = 'executing'",
-                self._now(), "程序在做这一项的时候停了：不知道平台上做了没有，请到平台后台核对")
-        self._q("UPDATE items SET state = 'proposed' WHERE state = 'approved'")
+        self._seed_bundle_numbers()
+        self._recover()
+
+    def _seed_bundle_numbers(self) -> None:
+        """New bundles are numbered from ``FIRST_BUNDLE`` on (the AUTOINCREMENT counter starts one below it)."""
+        start = FIRST_BUNDLE - 1
+        if start <= 0:
+            return
+        with self._mutex:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'bundles'").fetchone()
+                if row is None:
+                    self._db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('bundles', ?)", (start,))
+                elif row[0] < start:
+                    self._db.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bundles'", (start,))
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def _recover(self) -> None:
+        """What an earlier process left half-way: ``executing`` is ``unknown`` (it died inside the executor: nobody can
+        say what it wrote), ``approved`` is ``proposed`` again.  Only while holding ``execute.lock``: an item in those
+        states is a dead process's only when no live process holds it; otherwise it is being carried out right now by
+        another window and is left alone."""
+        lock = TryLock(self._lock_path)
+        try:
+            held = lock.acquire()
+        except OSError:                                    # (no file lock on this system: nothing is touched)
+            return
+        if not held:
+            return
+        try:
+            self._q("UPDATE items SET state = 'unknown', updated_at = ?, result = ? WHERE state = 'executing'",
+                    self._now(), "程序在做这一项的时候停了：不知道平台上做了没有，请到平台后台核对")
+            self._q("UPDATE items SET state = 'proposed' WHERE state = 'approved'")
+        finally:
+            lock.release()
 
     # -- the database ---------------------------------------------------------------------------------------------
 
@@ -163,6 +207,8 @@ class Proposals:
                     "INSERT INTO bundles (session, turn, created_at) VALUES (?, ?, ?)",
                     (ctx.session, int(ctx.turn), now)).lastrowid
                 n = self._db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM items WHERE bundle = ?", (bundle,)).fetchone()[0]
+                if n > MAX_ITEMS:
+                    raise ToolError(f"这一轮已经列了 {MAX_ITEMS} 项确认卡，不能再多：先让店主处理（执行 / 取消）这些，下一轮再提议。")
                 self._db.execute(
                     "INSERT INTO items (bundle, n, kind, title, lines, payload, run, images, digest, targets, state,"
                     " previewed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)",
@@ -193,7 +239,7 @@ class Proposals:
         through ``plain`` (a newline or control character in it shows as 「⏎」), so no value can start a line of its own
         or look like the card's last line."""
         items = self._items(bundle)
-        out = [f"确认卡 #{bundle}（{len(items)} 项；{self.settings.preview_minutes} 分钟内回话有效，放久了我会先重新预览再问你）"]
+        out = [f"确认卡 #{bundle}（{len(items)} 项；{HEADER_WORDS}）"]
         for it in items:
             out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
             out += [f"   {plain(x)}" for x in it["lines"]] + [f"   图：{plain(p)}" for p in it["images"]]
@@ -251,6 +297,10 @@ class Proposals:
         if bad:
             return bad
         it = chosen[0]
+        if it["state"] == "executing":
+            tell = (f"#{number} 第 {n} 项还在做（现在是「正在做」，是这个窗口或另一个窗口的「执行」）：做完了再说；"
+                    "不能现在回「已处理」。")
+            return Handled(tell, f"{said}，{tell}")
         blocking = it["state"] == "unknown" or (it["state"] == "done" and it["kind"] == "platform")
         if not blocking or it["released"]:
             tell = f"#{number} 第 {n} 项现在是「{it['state']}」，没有什么要「已处理」的。"
@@ -292,8 +342,14 @@ class Proposals:
         if not todo:
             tell = f"#{number} 上没有还能执行的项（做过的、取消的、作废的都不再执行）。"
             return Handled(tell, f"{said}，{tell}")
-        if not self._busy.acquire(blocking=False):
-            return Handled("另一个「执行」还在做，等它做完再回。", f"{said}，另一个执行还在做，这次什么都没执行。")
+        lock = TryLock(self._lock_path)                   # one 「执行」 at a time, in every process on this agent.db
+        try:
+            got = lock.acquire()
+        except OSError as e:
+            tell = f"这台电脑上拿不了「执行」的锁（{type(e).__name__}）：什么都没执行。"
+            return Handled(tell, f"{said}，{tell}")
+        if not got:
+            return Handled(BUSY_WORDS, f"{said}，另一个执行还在做，这次什么都没执行。")
         steps: List[Step] = []
         try:
             for it in todo:
@@ -302,7 +358,7 @@ class Proposals:
                 if not step.ok:
                     break
         finally:
-            self._busy.release()
+            lock.release()
         left = [it["n"] for it in todo[len(steps):]]
         text, note = [f"执行 #{number}："], [said + "，系统照他的话办了："]
         for s in steps:
@@ -314,6 +370,26 @@ class Proposals:
         if skipped:
             text.append("跳过：" + "；".join(f"第 {it['n']} 项{STATE_WORDS.get(it['state'], '')}" for it in skipped))
         return Handled("\n".join(text), " ".join(note))
+
+    def _begin(self, item: dict, key: str) -> Tuple[bool, str]:
+        """Right before the executor (the platform's CLI lock held): the check for the same target once more and
+        ``executing`` + the key committed, in ONE transaction.  ``(True, "")`` begun; ``(False, why)`` blocked by another
+        item since the first look (the item stays as it was); ``(False, "")`` the item's state is not ours any more."""
+        with self._mutex:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                why = self._blocked(item)
+                changed = 0 if why else self._db.execute(
+                    "UPDATE items SET state = 'executing', key = ?, updated_at = ? WHERE id = ? AND state = 'approved'",
+                    (key, self._now(), item["id"])).rowcount
+                self._db.execute("COMMIT" if changed == 1 else "ROLLBACK")
+            except BaseException:
+                try:
+                    self._db.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+        return changed == 1, why
 
     def _related(self, item) -> list:
         mine = set(item["targets"])
@@ -340,6 +416,9 @@ class Proposals:
             self._set(iid, "state = 'approved'", state=state, **columns)
             return Step(n, title, False, said, note)
 
+        if self._now() - item["created_at"] > MAX_AGE_SEC:
+            return stop(["没有执行：放太久了，请让我重新提议。"], "没有执行：放了超过 24 小时，作废了，要让模型重新提议",
+                        "stale", result="放太久了（超过 24 小时）")
         why = self._blocked(item)
         if why:
             return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
@@ -373,7 +452,10 @@ class Proposals:
                 item["payload"] = payload
             item["related"] = self._related(item)
             key = kind.make_key(item)
-            if not self._set(iid, "state = 'approved'", state="executing", key=key):      # committed: the key, then the call
+            begun, why = self._begin(item, key)          # committed: the same-target check again, then the key, then the call
+            if why:
+                return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
+            if not begun:
                 return Step(n, title, False, ["没有执行：这一项的状态变了。"], "没有执行：状态变了")
             say(f"正在做第 {n} 项：{title} …")
             try:

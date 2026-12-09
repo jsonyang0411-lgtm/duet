@@ -31,8 +31,8 @@ def test_a_sample_order_through_the_real_assist_py(pc, monkeypatch):
     card = proposals.card("real", 1)
     assert "帽子 2 顶" in card and CODE_A in card and "广东省佛山市" in card and "对图单：" in card
     assert STREET not in card and PHONE not in card and "139****1111" in card and ACCOUNT not in card
-    assert "--yes-i-read-this" not in card and "指纹：" not in card and "回「执行 1」全部执行" in card
-    done = proposals.operator_line("real", "执行 1", say=lambda line: None)
+    assert "--yes-i-read-this" not in card and "指纹：" not in card and "回「执行 5001」全部执行" in card
+    done = proposals.operator_line("real", "执行 5001", say=lambda line: None)
     assert "已做好" in done.text and MADE in done.text and MADE in done.note, done.text
     assert [a for a in (c["argv"] for c in pc.node.calls() if "--execute" in c["argv"]) if "sample-create" in a]
     row = proposals._db.execute("SELECT state, key FROM items").fetchone()
