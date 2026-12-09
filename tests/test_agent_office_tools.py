@@ -17,6 +17,7 @@ pytest.importorskip("PIL")
 from src.agent import settings as agent_settings  # noqa: E402
 from src.agent import tools as agent_tools  # noqa: E402
 from src.agent.base import LOCAL, Ctx  # noqa: E402
+from src.agent.sendkind import file_entry, sheets_of  # noqa: E402
 
 from agent_office_support import make_deck, make_form, png_file, sha, snapshot  # noqa: E402
 from test_agent_reads import make_settings  # noqa: E402
@@ -199,3 +200,12 @@ def test_the_files_the_copies_are_made_of_stay_under_the_work_folder_only(world)
     assert sorted(p.name for p in (world.ws / "outbox").iterdir()) == ["乙.pptx", "甲.xlsx"]
     assert sorted(p.name for p in world.tmp.iterdir()) == ["home"]
     assert json.dumps(os.listdir(str(world.tmp)), ensure_ascii=False) == '["home"]'
+
+
+def test_a_copy_made_here_is_a_file_the_send_door_accepts_and_the_received_original_is_one_too(world):
+    """The last step of the plan is ``propose_wechat_send`` with the copy in ``files``: its file check takes ours."""
+    world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="给机构", cells=[{"cell": "A6", "value": "x"}])
+    world.call("pptx_fill", path="文件/手卡.pptx", out_name="手卡", fills=[{"shape": "s2#2", "text": "x"}])
+    for rel in ("outbox/给机构.xlsx", "outbox/手卡.pptx"):
+        entry = file_entry(world.ws, rel, sheets_of(world.settings))
+        assert entry["path"] == rel and entry["size"] > 0 and len(entry["sha256"]) == 64

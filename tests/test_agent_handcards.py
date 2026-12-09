@@ -19,6 +19,7 @@ from PIL import Image
 from src.agent import settings as agent_settings
 from src.agent import tools as agent_tools
 from src.agent.base import Ctx
+from src.agent.sendkind import file_entry, sheets_of
 
 from test_agent_reads import make_settings
 from test_prm_handcards import FAKE_CARDS, GLOBALS, ITEM, ITEM2, ITEM3, ITEM4, ITEM5, catalog, grid_image, hat_skus, single_image  # noqa: F401
@@ -91,6 +92,8 @@ def test_the_cards_come_from_the_renderer_and_the_catalogue_and_come_back_as_pic
                   "渲染程序的说明：", "做了 2 张手卡（小美专属，抖音）：第 1 款 测试巴拿马帽 315 → 直播 283；第 2 款 无檐小礼帽 269 → 直播 242",
                   "价格按", "同步的商品目录", "库存：卡上一律写「充足」", "沿用了老板模板（测试）的口径：佣金 25%"):
         assert words in got.text, words
+    for png in got.images:                                                     # (the send door takes the cards)
+        assert file_entry(world.settings.workspace, str(png.relative_to(world.settings.workspace)), sheets_of(world.settings))["size"] > 0
     [call] = world.calls()                                                     # (what the renderer was handed: the model's words, the catalogue's facts)
     sheet = call["sheet"]
     assert sheet["channel"] == "小美专属" and [p["daily"] for p in sheet["products"]] == [315, 269] and {p["stock"] for p in sheet["products"]} == {"充足"}
