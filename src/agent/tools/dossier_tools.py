@@ -67,7 +67,7 @@ class Tools:
         for h in hits:
             accounts = "、".join(f"{LABELS[f['kind']]} {shown(f['kind'], f['value'])}" for f in self.store.accounts(h["id"])[:3])
             lines.append(f"- #{h['id']} {h['name']} · {'确定' if h['score'] >= 70 else '只是像'}：{h['why']}" + (f" · {accounts}" if accounts else ""))
-        return ToolResult("\n".join(lines), untrusted=True)
+        return ToolResult(self.store.hide("\n".join(lines)), untrusted=True)
 
     def read(self, ctx: Ctx, a: dict) -> ToolResult:
         cid = self._creator(a, strict=False)
@@ -77,7 +77,7 @@ class Tools:
             text = f"（按「{str(a['creator'])[:30]}」找到的，只是名字像（{hit['why']}），确认是她再用）\n" + text
         for fact in self.store.accounts(cid):
             ctx.known.add(fact["value"])
-        return ToolResult(text, untrusted=True)
+        return ToolResult(self.store.hide(text), untrusted=True)
 
     def update(self, ctx: Ctx, a: dict) -> ToolResult:
         ops = a.get("ops")
@@ -96,7 +96,7 @@ class Tools:
             refused += not ok
             lines.append(("✔ " if ok else "✘ 没记：") + text)
         head = f"「{self.store.get(cid)['name']}」（#{cid}）：" + (f"{refused} 条没记，原因在下面，别绕过去。" if refused else "都记好了。")
-        return ToolResult("\n".join([head, *lines]), untrusted=bool(refused), error=refused == len(ops))
+        return ToolResult(self.store.hide("\n".join([head, *lines])), untrusted=bool(refused), error=refused == len(ops))
 
     def _one(self, cid: int, op: Any) -> tuple:
         """One operation, with the tool layer's own rule first: ``confirmed`` is the shop owner's word only."""

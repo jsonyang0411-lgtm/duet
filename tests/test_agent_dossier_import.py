@@ -9,7 +9,6 @@ import hashlib
 import json
 import sqlite3
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -419,3 +418,20 @@ def test_python39_imports_the_module(tmp_path):
         pytest.skip("system python too old")
     assert done.returncode == 0, done.stderr
     assert done.stdout.split()[0] == "12"
+
+
+def test_the_module_runs_as_a_command_the_way_the_operator_types_it(old):
+    import os
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "CLAUDE_RELAY_HOME": str(old.home)}
+    env.pop("RELAY_TOKEN", None)
+    done = subprocess.run([sys.executable, "-X", "utf8", "-m", "src.agent.dossier_import", "--dry-run"], capture_output=True, text=True,
+                          cwd=str(root), env=env)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("（试运行，什么都没写）") and "达人 4 位" in done.stdout and "小美" not in done.stdout
+    assert not (old.home / "agent" / "dossiers.db").exists()
+    done = subprocess.run([sys.executable, "-X", "utf8", "-m", "src.agent.dossier_import"], capture_output=True, text=True, cwd=str(root), env=env)
+    assert done.returncode == 0 and done.stdout.startswith("导入完成")
+    if sys.platform != "win32":
+        assert (old.home / "agent" / "dossiers.db").stat().st_mode & 0o777 == 0o600

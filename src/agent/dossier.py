@@ -286,6 +286,12 @@ class Dossiers:
     def accounts(self, cid: int) -> List[dict]:
         return self.facts(cid, ACCOUNTS)
 
+    def _when(self, at: Any) -> float:
+        try:
+            return self.clock() if at in (None, "") else float(at)
+        except (TypeError, ValueError):
+            raise DossierError("时间要写成日期（2026-12-09）或者秒数。") from None
+
     def _check_value(self, kind: str, value: str) -> str:
         if kind in ACCOUNTS:
             value = _line(value, "号", 60).replace(" ", "")
@@ -327,7 +333,7 @@ class Dossiers:
         source = safe(source, "来源（source）", 80)
         value = self._check_value(kind, value)
         key = akey(value)
-        said_at = self.clock() if said_at is None else float(said_at)
+        said_at = self._when(said_at)
         old = self._one("SELECT * FROM facts WHERE creator_id = ? AND kind = ? AND vkey = ?", me["id"], kind, key)
         if kind in ACCOUNTS and state != "rejected":
             other = self._holder(kind, key, me["id"])
@@ -373,7 +379,7 @@ class Dossiers:
             key = found[0]["vkey"] if len(found) == 1 else None
         old = self._one("SELECT * FROM facts WHERE creator_id = ? AND kind = ? AND vkey = ?", me["id"], kind, key or akey(text))
         if old is None:
-            raise DossierError(f"「{me['name']}」的档案里没有{LABELS[kind]} {shown(kind, text) if kind != 'dy_uid' else text[:8]}。先用 add_fact 记下它。")
+            raise DossierError(f"「{me['name']}」的档案里没有{LABELS[kind]} {shown(kind, text)}。先用 add_fact 记下它。")
         if state == "rejected" and old["state"] != "rejected":
             with self.db:
                 self.db.execute("UPDATE facts SET state = 'rejected', source = ?, who = ?, said_at = ?, noted_at = ? WHERE id = ?",
@@ -440,7 +446,7 @@ class Dossiers:
         text, source, ref = safe(text, "记录", 200, True), safe(source, "来源（source）", 80), (safe(ref, "编号", 40) if ref else "")
         with self.db:
             new = self.db.execute("INSERT OR IGNORE INTO history (creator_id, at, kind, text, ref, source) VALUES (?,?,?,?,?,?)",
-                                  (me["id"], self.clock() if at is None else float(at), kind, text, ref, source)).rowcount
+                                  (me["id"], self._when(at), kind, text, ref, source)).rowcount
         return "记下了。" if new else "这一条已经记过了。"
 
     def set_note(self, cid, text: str) -> str:
@@ -522,6 +528,13 @@ class Dossiers:
                             (a["id"], self.clock(), "other", f"合并了档案「{b['name']}」", "", source))
         return f"合并好了：「{b['name']}」的号、聊天、记录都在「{a['name']}」（#{a['id']}）名下了。"
 
+    def hide(self, text: str) -> str:
+        """``text`` with every UID the dossiers keep shown by its last 4 characters (a UID pasted into a source or a note
+        too): what assist.py's ``hide`` does for the numbers it was told about."""
+        for row in self._all("SELECT DISTINCT value FROM facts WHERE kind = 'dy_uid'"):
+            text = text.replace(row["value"], shown("dy_uid", row["value"]))
+        return text
+
     # ── reading ───────────────────────────────────────────────────────────────────────────────────────────────────
 
     def read(self, cid) -> str:
@@ -577,4 +590,4 @@ class Dossiers:
             lines += ["## 要注意", *warns[:6]]
         if len(lines) > READ_LINES:
             lines = lines[:READ_LINES - 1] + [f"……（还有 {len(lines) - READ_LINES + 1} 行没列）"]
-        return "\n".join(lines)
+        return self.hide("\n".join(lines))

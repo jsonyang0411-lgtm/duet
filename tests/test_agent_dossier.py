@@ -249,6 +249,26 @@ def test_rule6_a_uid_is_stored_whole_and_shown_by_its_last_four(d):
         d.set_state(cid, "dy_uid", "9999", "confirmed", source="店主说的", who="店主")
 
 
+def test_rule6_a_uid_pasted_into_a_source_or_a_note_is_shown_by_its_tail_too(d):
+    cid = d.create("小美")
+    fact(d, cid, "dy_uid", UID, state="checked", who="我们", source="聚水潭")
+    d.add_fact(cid, "note", f"她的 UID {UID} 是聚水潭查到的", source=f"聊天里写的 {UID}", who="她")
+    d.add_history(cid, "other", f"绑了 {UID}", source="聚水潭")
+    text = d.read(cid)
+    assert UID not in text and text.count("…1234") >= 4
+    assert UID not in d.hide(f"UID {UID} 在别处") and "UID …1234 在别处" in d.hide(f"UID {UID} 在别处")
+
+
+def test_a_time_that_is_no_time_is_refused_not_a_crash(d):
+    cid = d.create("小美")
+    with pytest.raises(DossierError):
+        fact(d, cid, "dy_no", "test_dy_01", said_at="昨天")
+    with pytest.raises(DossierError):
+        d.add_history(cid, "other", "x", source="聊天", at="昨天")
+    fact(d, cid, "dy_no", "test_dy_01", said_at="1700000000")
+    assert int(d.facts(cid)[0]["said_at"]) == 1_700_000_000
+
+
 # ── finding ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_find_by_name_alias_account_chat_ref_and_chat_name_fuzzily(d):

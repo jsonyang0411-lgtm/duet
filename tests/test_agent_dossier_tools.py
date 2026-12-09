@@ -225,3 +225,11 @@ def test_done_todo_and_a_dated_write(reg, ctx):
     assert bad.error and "日期" in bad.text
     done = reg.call(ctx, "dossier_update", {"creator": "#1", "ops": [add("done_todo", value="口令")]})
     assert not done.error and "没办完" not in reg.call(ctx, "dossier_read", {"creator": "#1"}).text
+
+
+def test_a_uid_the_model_pastes_into_a_source_never_comes_back_whole(reg, ctx):
+    make(reg, ctx, "小美", fact("dy_uid", UID, state="checked", who="我们", source="聚水潭"))
+    out = reg.call(ctx, "dossier_update", {"creator": "#1", "ops": [add("add_fact", kind="note", value="聚水潭查到的", source=f"聚水潭 UID {UID}", who="我们")]})
+    assert UID not in out.text and "…1234" in out.text
+    for call in (("dossier_read", {"creator": "#1"}), ("dossier_search", {"text": UID})):
+        assert UID not in reg.call(ctx, *call).text
