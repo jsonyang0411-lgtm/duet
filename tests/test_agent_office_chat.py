@@ -205,6 +205,20 @@ def test_the_file_of_a_chat_can_be_read_with_the_tool_for_its_type(world):
     assert os.path.exists(str(source))
 
 
+def test_chat_files_and_chat_file_show_a_phone_number_in_a_name_or_a_sender_as_masked(world, monkeypatch):
+    """Review N5: a file name is somebody else's text: it can be a phone number, written in any form."""
+    monkeypatch.setattr(office_tools, "file_lines", lambda settings, ref, last=60: [
+        {"id": "m7", "at": 1_800_000_000, "who": "小王13800138000", "text": "[文件] 联系 138 0013 8001.xlsx"}])
+    listed = world.registry.call(world.ctx, "chat_files", {"chat": HER})
+    assert not listed.error and listed.untrusted and "（手机号，已遮）" in listed.text and "id m7" in listed.text
+    assert "13800138000" not in listed.text and "138 0013" not in listed.text
+    world.relay.files[(HER, "m")] = (DATA, "+86 138-0013-8002 名单.xlsx", XLSX)
+    got = world.call(chat=HER, id="m")
+    assert not got.error and "（手机号，已遮）" in got.text
+    for digits in ("13800138002", "138-0013", "138 0013"):
+        assert digits not in got.text, got.text
+
+
 def test_chat_files_lists_the_file_lines_with_their_ids_and_tools_never_hold_the_sending_client(tmp_path):
     """``chat_read`` shows a file only by its name: ``chat_files`` gives the id ``chat_file`` takes.  It reads through a helper
     of wechat.py, so no tool module ever holds a ``Relay`` (the object that can also send)."""

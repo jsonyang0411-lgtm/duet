@@ -31,6 +31,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .phones import mask_phones
+
 INSTALL = "python -m pip install openpyxl python-pptx pillow"
 CELL_CHARS = 2000                 # one value written into a cell / a shape
 SHOW_CHARS = 120                  # one value shown to the model
@@ -73,8 +75,9 @@ def need(*modules: str):
 # ── small helpers ────────────────────────────────────────────────────────────────────────────────────────────────
 
 def clip(value: Any, limit: int = SHOW_CHARS) -> str:
-    """Text for the model: a newline is 「⏎」, control characters out, cut at ``limit`` with the full length said."""
-    text = CONTROL.sub("", str(value).replace("\r\n", "\n").replace("\r", "\n")).replace("\n", "⏎")
+    """Text for the model: a phone number written anywhere in it is 「（手机号，已遮）」 (read on the whole text, before it is cut:
+    never a piece of a number), a newline is 「⏎」, control characters out, cut at ``limit`` with the full length said."""
+    text = CONTROL.sub("", mask_phones(str(value)).replace("\r\n", "\n").replace("\r", "\n")).replace("\n", "⏎")
     return text if len(text) <= limit else f"{text[:limit]}…（共 {len(text)} 字）"
 
 
@@ -284,7 +287,7 @@ def _show(cell: Any, limit: int = SHOW_CHARS) -> Optional[str]:
     if isinstance(value, (datetime.date, datetime.time)):
         return value.isoformat()
     if isinstance(value, (int, float)):
-        return number_text(value)
+        return mask_phones(number_text(value))
     text = str(value)
     return clip(text, limit) if text.strip() else None
 

@@ -151,7 +151,7 @@ def _chat_files(ctx: Ctx, args: dict) -> ToolResult:
             when = ""
         who = "我们" if x["who"] == "me" else (x["who"] or "（系统）")
         rows.append(f"id {x['id']}｜{when}｜{who[:20]}｜{x['text'][:80]}")
-    return ToolResult("最近的文件（要取哪个，把 id 给 chat_file）：\n" + "\n".join(rows), untrusted=True)
+    return ToolResult(mask_phones("最近的文件（要取哪个，把 id 给 chat_file）：\n" + "\n".join(rows)), untrusted=True)
 
 
 def _chat_file(ctx: Ctx, args: dict) -> ToolResult:
@@ -183,8 +183,8 @@ def _chat_file(ctx: Ctx, args: dict) -> ToolResult:
     path, new = _store(folder, clean, data)
     suffix = path.suffix.lower()
     kind = _TYPES.get(str(ctype).split(";")[0].strip().lower()) or suffix or "未知类型"
-    return ToolResult(f"{'取到了' if new else '这个文件之前取过了'}：{relative(ctx, path)}（{max(1, len(data) // 1024)} KB，{kind}；文件名是发的人起的）。"
-                      f"{_NEXT.get(suffix, '这种文件这里读不了：请店主把要看的话告诉你')}。", untrusted=True)
+    return ToolResult(mask_phones(f"{'取到了' if new else '这个文件之前取过了'}：{relative(ctx, path)}（{max(1, len(data) // 1024)} KB，{kind}；文件名是发的人起的）。"
+                                  f"{_NEXT.get(suffix, '这种文件这里读不了：请店主把要看的话告诉你')}。"), untrusted=True)
 
 
 # ── xlsx ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -198,7 +198,7 @@ def _xlsx_read(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("max_cells 要是 1 到 2000 的整数。")
     if not isinstance(sheet, str) or not isinstance(args.get("rows", ""), (str, int)):
         raise ToolError("sheet 写工作表的名字，rows 写 6-20 这样。")
-    return ToolResult(fit_text(_guard(lambda: office.xlsx_text(path, sheet, args.get("rows", ""), cap)), TEXT_CAP), untrusted=True)
+    return ToolResult(fit_text(mask_phones(_guard(lambda: office.xlsx_text(path, sheet, args.get("rows", ""), cap))), TEXT_CAP), untrusted=True)
 
 
 def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
@@ -241,7 +241,7 @@ def _pptx_read(ctx: Ctx, args: dict) -> ToolResult:
     slides = args.get("slides", "")
     if not isinstance(slides, (str, int)):
         raise ToolError("slides 写 3 或 3-5 或 1,4-6。")
-    return ToolResult(fit_text(_guard(lambda: office_pptx.pptx_text(path, slides)), TEXT_CAP), untrusted=True)
+    return ToolResult(fit_text(mask_phones(_guard(lambda: office_pptx.pptx_text(path, slides))), TEXT_CAP), untrusted=True)
 
 
 def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
