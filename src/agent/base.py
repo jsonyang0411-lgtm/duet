@@ -6,8 +6,9 @@ own beside the bot (run from the worker's clone: ``python -X utf8 -m src.agent``
 The one rule this file carries (README.md, "writes"): a tool is ``READ`` (looks something up), ``LOCAL`` (makes or reads
 a file on this computer) or ``WRITE``.  A ``WRITE`` tool NEVER changes anything outside this computer when the model
 calls it: its ``run`` only prepares a preview and files a proposal (``ctx.proposals``).  What was proposed is carried
-out only by ``Proposals.execute``, and only the entry point calls that, on a line of the operator that CODE has read
-as an approval (never the model's reading of it).
+out only by ``Proposals.operator_line``, and only the entry point calls that, on a line of the operator that CODE has
+read as an approval (never the model's reading of it); a tool is handed ``ctx.proposals`` as a ``ProposeOnly``: the one
+call that files a proposal.
 """
 
 from __future__ import annotations
@@ -22,7 +23,12 @@ NAME_MAX = 48
 
 
 class ToolError(Exception):
-    """A tool could not do what was asked; ``str()`` is a plain sentence the model (and the operator) may read."""
+    """A tool could not do what was asked; ``str()`` is a plain sentence the model (and the operator) may read.
+    ``untrusted``: the sentence carries other people's words (a platform's or a command's text): the loop fences it."""
+
+    def __init__(self, text: str = "", untrusted: bool = False) -> None:
+        super().__init__(text)
+        self.untrusted = bool(untrusted)
 
 
 @dataclass
@@ -33,6 +39,25 @@ class ToolResult:
     error: bool = False
 
 
+class ProposeOnly:
+    """What a tool is handed as ``ctx.proposals``: the one call that files a proposal, and nothing else.
+
+    The store behind it (``proposals.Proposals``: the card, the operator's line, the executors) stays with the session;
+    a tool that reached for ``operator_line`` or ``kinds`` through ``ctx`` would be a way round the approval, so there is
+    no such way: no attribute of this object leads to the store (its one function closes over it)."""
+
+    __slots__ = ("propose",)
+
+    def __init__(self, store: Any) -> None:
+        def propose(ctx, kind, title, lines, payload, run=None, images=()):
+            return store.propose(ctx, kind, title, lines, payload, run=run, images=images)
+
+        object.__setattr__(self, "propose", propose)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("ctx.proposals is read-only")
+
+
 @dataclass
 class Ctx:
     """What every tool is handed.  One per session; ``turn`` and ``bundle`` change with each turn of the operator."""
@@ -40,10 +65,15 @@ class Ctx:
     settings: Any                       # settings.Settings
     session: str                        # the session's id (also its folder under runs/)
     workspace: Path                     # the work folder: 图片/, 寄样单/, 对图单/, outbox/ (tools read and write only here)
-    proposals: Any = None               # proposals.Proposals (None in tests of read tools)
+    proposals: Any = None               # ProposeOnly over proposals.Proposals (None in tests of read tools)
     known: set = field(default_factory=set)   # creators' platform ids seen so far in this session (a read's provenance)
     turn: int = 0
     log: Callable[[dict], None] = lambda event: None   # one line into the session's trajectory
+
+    def __post_init__(self) -> None:
+        store = self.proposals
+        if store is not None and not isinstance(store, ProposeOnly):    # a full store is narrowed to its one call
+            self.proposals = ProposeOnly(store)
 
 
 @dataclass
@@ -91,7 +121,7 @@ class Registry:
         try:
             result = tool.run(ctx, args)
         except ToolError as e:
-            return ToolResult(str(e), error=True)
+            return ToolResult(str(e), error=True, untrusted=e.untrusted)
         except Exception as e:   # a tool's own bug must not end the session
             ctx.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
             return ToolResult(f"「{name}」出错了（{type(e).__name__}）。换个办法，或者告诉店主。", error=True)

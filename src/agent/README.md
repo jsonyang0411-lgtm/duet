@@ -9,10 +9,12 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 1. **No new work in `src/prm/`.**  No new `PRM_*` switch, no new state machine there.  Harm-stopping fixes only.
 2. **Safety lives in the tool layer, in code.**  Reading and making local files is free.  Every change outside this
    computer (a platform write, an online sheet, later a WeChat message) is `propose → the operator's approval →
-   execute`.  A `WRITE` tool's `run` only previews and files a proposal.  `Proposals.execute` is called only by the
-   entry point, on an operator line that CODE read as an approval (`执行 12`, `执行 12 的 1、3`).  The model never
-   decides that something was approved; any other wording of the operator goes to the model and can only lead to a new
-   proposal.
+   execute`.  A `WRITE` tool's `run` only previews and files a proposal, through `ctx.proposals`, which is a
+   `ProposeOnly` door: the one call `propose(...)` and nothing else (no card, no operator line, no kinds, no executor
+   is reachable from a tool).  The executors run only inside `Proposals.operator_line`, which the entry point calls
+   with the operator's raw line before any model call; it runs them only when CODE read that line as an approval
+   (`执行 12`, `执行 12 的 1、3`).  The model never decides that something was approved; any other wording of the
+   operator goes to the model and can only lead to a new proposal.
 3. **The guards are reused as a library**: `src/prm/platforms.py` `preview()` / `execute()` (shop identity flags,
    reserved styles, the 25 % cap, price floor, ledger, per-action re-checks, read-back) and `tools/assistant/assist.py`
    (duplicate checks, fingerprints, 〈手机N〉 placeholders).  Never re-implement one of them here.
@@ -81,9 +83,11 @@ Proposals(settings)                                   # opens <home>/agent/agent
 ```
 
 All proposals of one operator turn form one bundle (the card `#12`); items are numbered from 1.  Grammar, whole line
-only (full-width digits and one trailing 「。」 allowed): `执行 12`, `执行 12 的 1、3`, `取消 12`, `取消 12 的 2`,
-`看 12`.  A proposal expires after `preview_minutes`; an expired or changed one is previewed again and shown, never
-executed silently.
+only (full-width digits, the no-break space and one trailing 「。」, with or without a space before it, allowed): `执行 12`,
+`执行 12 的 1、3`, `取消 12`, `取消 12 的 2`, `看 12`, `已处理 12 的 2` (the operator looked at the platform by hand: an
+item whose result was uncertain, or a done platform item the platform no longer has, may be proposed again).  A
+proposal expires after `preview_minutes`; an expired or changed one is previewed again and shown, never executed
+silently.
 
 **Reused library entry points** (read these before wrapping them):
 

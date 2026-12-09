@@ -41,15 +41,16 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDE
 
 
 _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8",
-                       "９": "9", "＃": "#", "　": " "})
+                       "９": "9", "＃": "#", "　": " ", "\u00a0": " "})
 _SEP = r"(?:[ \t]*[、,，][ \t]*|[ \t]+)"
-_CMD = re.compile(r"(执行|取消|看|已处理)[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*的[ \t]*([1-9][0-9]{0,2}(?:%s[1-9][0-9]{0,2})*))?。?"
+_CMD = re.compile(r"(执行|取消|看|已处理)[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*的[ \t]*([1-9][0-9]{0,2}(?:%s[1-9][0-9]{0,2})*))?(?:[ \t]*。)?"
                   % _SEP)
 
 
 def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
     """``(verb, bundle, items)`` when the WHOLE line is an approval command, else None (the line goes to the model).
-    Full-width digits and spaces are read as ASCII; one trailing 「。」 is allowed; nothing else is."""
+    Full-width digits and spaces (and the no-break space) are read as ASCII; one trailing 「。」 (a space before it too) is
+    allowed; nothing else is."""
     if not isinstance(text, str):
         return None
     line = text.translate(_FULL).strip(" \t\r\n")

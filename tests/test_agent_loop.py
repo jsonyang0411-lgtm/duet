@@ -341,7 +341,7 @@ def test_an_approval_line_is_handled_by_code_and_never_reaches_the_model(tmp_pat
     assert session.turn("随便聊聊") == "好" and len(client.calls) == 1
     first = client.calls[0]["messages"]
     assert first[0]["content"][0]["text"].startswith("[系统记录] 运营执行了") and first[1]["content"][0]["text"] == "随便聊聊"
-    assert session.ctx.proposals is proposals
+    assert session.proposals is proposals and not hasattr(session.ctx.proposals, "operator_line")   # tools get the door only
 
 
 def test_the_card_follows_the_answer_and_is_remembered_by_the_model(tmp_path):
