@@ -86,6 +86,7 @@ class Ctx:
     known: set = field(default_factory=set)   # creators' platform ids seen so far in this session (a read's provenance)
     turn: int = 0
     log: Callable[[dict], None] = lambda event: None   # one line into the session's trajectory
+    notify: Any = None                  # (text, files) -> None: a line for the operator (the WeChat door queues it; the terminal prints it)
 
     def __post_init__(self) -> None:
         store = self.proposals
