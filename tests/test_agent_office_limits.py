@@ -191,7 +191,27 @@ def test_the_child_has_a_short_environment_and_the_command_is_isolated_utf8_with
     assert "AGENT_TEST_SECRET_KEY" not in environment and "PATH" in environment and set(environment) <= {k for k in os.environ}
     command = office_run.argv()
     assert command[1:4] == ["-X", "utf8", "-I"] and command[4] == "-c" and command[-1] == str(ROOT)
-    assert "sys.path" not in command[5] and "office_worker.main()" in command[5]       # (src / src.agent are made packages by their folders)
+    assert "sys.path.insert" not in command[5] and command[5].count("sys.path") == 1       # (only the user site is put on the path, last:
+    assert "office_worker.main()" in command[5]                                            #  src / src.agent are made packages by their folders)
+
+
+@pytest.mark.skipif(not os.path.exists("/usr/bin/python3"), reason="no system python")
+def test_the_child_of_a_system_python_still_finds_a_package_installed_with_pip_user(tmp_path):
+    """``-I`` hides the user site: where ``pip install --user`` puts openpyxl on a computer without the right to install for
+    everybody.  The boot string puts that one folder back (last), so the child does not say 「还没装」 about an installed package."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**{k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}, "HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home)}
+    probe = subprocess.run(["/usr/bin/python3", "-c", "import site; print(site.getusersitepackages())"], capture_output=True, text=True, env=env, timeout=60)
+    user_site = Path(probe.stdout.strip())
+    user_site.mkdir(parents=True)
+    (user_site / "only_in_the_user_site.py").write_text("VALUE = 41 + 1\n", encoding="utf-8")
+    code = office_run.BOOT.replace("office_worker.main()", "print(__import__('only_in_the_user_site').VALUE)").replace(
+        "from src.agent import office_worker;", "")
+    done = subprocess.run(["/usr/bin/python3", "-X", "utf8", "-I", "-c", code, str(ROOT)], capture_output=True, text=True, env=env, timeout=60, cwd=str(tmp_path))
+    assert done.returncode == 0 and done.stdout.strip() == "42", done.stderr
+    without = subprocess.run(["/usr/bin/python3", "-X", "utf8", "-I", "-c", "import only_in_the_user_site"], capture_output=True, text=True, env=env, timeout=60)
+    assert without.returncode != 0                                                   # (plain -I really does not see it)
 
 
 def test_the_child_runs_in_the_temp_folder_and_the_isolated_flags_hold_for_the_real_command(tmp_path, monkeypatch):

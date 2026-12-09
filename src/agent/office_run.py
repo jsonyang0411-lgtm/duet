@@ -8,8 +8,10 @@ child answers is ONE plain sentence on every failure: a missing library (``Offic
 a refusal (``OfficeError``), too long (「读这个文件用了太久，停掉了」), a crash (the exit code only: no trace, no path).
 
 The child's environment is a short list (the path, the temp folder, the system folder Windows needs), its working folder the
-temp folder; ``-I`` keeps the working folder, the user site and every ``PYTHON*`` variable out.  The boot string makes ``src`` and
-``src.agent`` packages by their folders (nothing of the checkout is on ``sys.path``).
+temp folder; ``-I`` keeps the working folder, the user site and every ``PYTHON*`` variable out.  The user site is the one thing the boot string
+puts back (at the END of ``sys.path``, outside a virtual environment): a ``pip install --user`` is where the libraries are on a
+computer without the right to install for everybody, and a child that could not see them would say 「还没装」 about a package that is
+installed.  The boot string makes ``src`` and ``src.agent`` packages by their folders (nothing of the checkout is on ``sys.path``).
 """
 
 from __future__ import annotations
@@ -30,7 +32,8 @@ READ_SEC, FILL_SEC = 30.0, 60.0
 MAX_REPLY = 16 * 1024 * 1024
 _KEEP_ENV = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
              "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "LC_CTYPE")
-BOOT = ("import sys,types;r=sys.argv[1];"
+BOOT = ("import sys,types,os,site;r=sys.argv[1];"
+        "u=site.getusersitepackages() if sys.prefix==sys.base_prefix else '';u and os.path.isdir(u) and sys.path.append(u);"
         "[(sys.modules.__setitem__(n,types.ModuleType(n)),setattr(sys.modules[n],'__path__',[r+'/'+p])) "
         "for n,p in (('src','src'),('src.agent','src/agent'))];"
         "from src.agent import office_worker;office_worker.main()")
