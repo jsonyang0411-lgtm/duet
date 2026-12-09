@@ -2,7 +2,10 @@
 chat by long-polling a small feed the bot keeps, and reads the chat itself through 读聊天 (src/relay/peek.py).
 
     GET /relay/events?after=<id>&wait=<0..25>&limit=<1..200>
-        -> {"events": [{"id", "ref", "kind", "who", "at", "n"}], "last": <highest id so far>}
+        -> {"events": [{"id", "ref", "kind", "who", "at", "n"}], "last": <highest id so far>, "first": <oldest id kept>}
+           ``first`` is ``last + 1`` while nothing is kept.  ``"dropped": true`` is added when ``after < first - 1``: events
+           between the agent's cursor and ``first`` were deleted (too old, or past the row limit) before it fetched them: it
+           must scan its chats again (``GET /relay/chats``) instead of trusting the feed alone.
            {"events": [], "last": <it>, "reset": true}   ``after`` is larger than ``last``: the agent's cursor comes from
                                                           another database (this one was made new): start again from ``last``
            400 a number that is none;  401 a wrong token (every relay route);  404 the switch off, as an unknown path
@@ -20,10 +23,13 @@ computer's).  Else it is ``me``.
 
 Lines of one chat from one ``who`` within FOLD_SEC seconds are one event (``n`` grows) as long as the agent has not fetched it
 yet (a fetch answered it, or its ``after`` was past it): a fetched event is never changed, so the agent's cursor cannot miss a
-line.  Only chats the read switch allows (``peek.Allowed``, the rule 读聊天 applies): ``record`` says no for another.
+line.  Only chats that are the agent's (``admits_chat``, by the chat's id: the chat is in WeChat's session list and the read
+switch allows the name it has there -- the lookup 读聊天 and the send door make too, so the three agree on every chat; the
+message's own name, which the poll loop may spell otherwise, plays no part): ``record`` says no for another.
 
 The feed is its own SQLite file in the bot's data folder (``agent_events.db``, 0600, refs only), kept FOR 7 days and at most
-KEEP_ROWS rows; a restart keeps it.  Feeding it: the route step ``agent`` (src/routing/steps.py: other people's lines and
+KEEP_ROWS rows (past that the older rows of chats that have a newer one go first, so a quiet chat's one event outlives a busy
+chat's many; only then the oldest of all); a restart keeps it.  Feeding it: the route step ``agent`` (src/routing/steps.py: other people's lines and
 WeChat's own) and the backend's own-line feed (``WcdbBackend.set_own_line_feed``, set by src/bot.py ``_wire_agent_events``: every
 line of this account's own in any chat the poll loop reads, whether or not PRM is on).
 
@@ -60,10 +66,12 @@ KEEP_ROWS = 20_000                  # ... and no more than this many are kept (t
 HOUSEKEEPING_SEC = 60               # the time-based clean-up runs at most this often
 WAIT_MAX = 25.0
 LIMIT_DEFAULT, LIMIT_MAX = 100, 200
-ADMIN_REF_KEEP_SEC = 30.0           # how long ``admin_ref`` trusts what it found about the admin's chat
 EXPECT_SEC = 120                    # an own line this soon after the door told the feed it would send it is the agent's
 EXPECT_MAX = 200                    # expectations kept per chat (the oldest go first)
 OWN_SEEN_ROWS = 2000                # own rows remembered, so a row handed on twice is one event
+DEAD_AFTER_SEC = 300                # no poll for this long while events wait: nobody is answering (``outage_due``)
+DEAD_NOTICE = ("Agent 已经 5 分钟没来取新消息了，这段时间达人的消息没人处理：请看一下 Agent 的窗口；"
+               "要先回到旧流程，把 AGENT_MODE 关掉重启机器人")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_events (
@@ -181,17 +189,19 @@ class AgentEvents:
     """The feed: ``record`` (what the bot hears), ``answer`` (GET /relay/events), ``admin_ref`` (GET /relay/health).
 
     ``config``: the settings (``peek.setting`` gives the chats allowed, ``admin_wxid`` the operator's chat).  ``token``: the
-    relay's (a ``ref`` is HMAC-SHA256 of the chat's id under it, as 读聊天's).  ``resolve(ref)``: ``ChatPeek.resolve`` (whether
-    the admin's chat may be read); None: the admin's chat counts when the read switch is ``*``."""
+    relay's (a ``ref`` is HMAC-SHA256 of the chat's id under it, as 读聊天's).  ``chat_ok(chat id)``: ``ChatPeek.admits_chat``,
+    the ONE test of whether a chat is the agent's (the chat is in WeChat's session list and the read switch allows the name
+    it has there: the lookup 读聊天 and the send door make); None (no session list to ask, a test): a chat counts when the
+    read switch is ``*``."""
 
-    def __init__(self, config, token: str, *, db: str = ":memory:", resolve: Optional[Callable] = None,
+    def __init__(self, config, token: str, *, db: str = ":memory:", chat_ok: Optional[Callable[[str], bool]] = None,
                  clock: Callable[[], float] = time.time, monotonic: Callable[[], float] = time.monotonic):
         self.allowed = peek.setting(config)
         if self.allowed is None:
             raise ValueError("the feed needs CLAUDE_RELAY_READ_CHATS")
         self._token = str(token or "")
         self._admin = str(getattr(config, "admin_wxid", "") or "").strip()
-        self._resolve = resolve
+        self._chat_ok = chat_ok
         self._clock = clock
         self._monotonic = monotonic
         if db != ":memory:":
@@ -201,9 +211,11 @@ class AgentEvents:
         self._cond = threading.Condition()
         self._closed = False
         self._last_housekeeping = 0.0
-        self._admin_ref: Optional[tuple[float, str]] = None          # (when found, the ref or "")
         self._expected: dict = {}                                    # chat id -> what the door is about to send there
         self._expect_seq = itertools.count(1)
+        self._last_poll_at: Optional[float] = None                   # when the agent last asked (GET /relay/events), this run
+        self._opened_at = self._clock()                              # (a feed nobody ever polled counts from here)
+        self._outage_told = False                                    # the admin was told of this silence (until a poll comes)
         self._own_seen: OrderedDict = OrderedDict()                  # own rows heard (a row handed on twice: one event)
         self._own_lock = threading.Lock()
         with self._cond:
@@ -234,49 +246,40 @@ class AgentEvents:
 
     # ── which chats, which refs ────────────────────────────────────────────
 
-    def admits(self, name: str) -> bool:
-        """Does the read switch allow the chat of this name (``peek.Allowed.admits``: as 读聊天 compares names)?"""
-        return self.allowed.admits(name)
+    def admits_chat(self, chat: str) -> bool:
+        """Is this chat (its id) the agent's?  ``chat_ok``'s answer (``ChatPeek.admits_chat``: in the session list and allowed
+        there by name, the same for the route step, this feed and the send door).  A failure of the lookup: False, one log line."""
+        chat = str(chat or "")
+        if not chat:
+            return False
+        if self._chat_ok is None:
+            return self.allowed.every
+        try:
+            return bool(self._chat_ok(chat))
+        except Exception as exc:
+            logger.warning("AGENT_MODE: whether a chat is the agent's could not be looked up (%s)", type(exc).__name__)
+            return False
 
     def ref_of(self, chat: str) -> str:
         return peek.chat_ref(self._token, chat)
 
     def admin_ref(self) -> str:
         """The ref of ADMIN_WXID's own private chat, for GET /relay/health: "" without an ADMIN_WXID (or a group's id), and
-        while the read switch does not allow that chat (the agent hears nothing from it then).  Looked up at most once in
-        ADMIN_REF_KEEP_SEC."""
+        while the chat is not the agent's (``admits_chat``: it hears nothing from it then)."""
         admin = self._admin
         if not admin or admin.endswith("@chatroom"):
             return ""
-        ref = self.ref_of(admin)
-        if self.allowed.every:
-            return ref
-        now = self._monotonic()
-        with self._cond:
-            found = self._admin_ref
-        if found is not None and now - found[0] < ADMIN_REF_KEEP_SEC:
-            return found[1]
-        answer = ""
-        if self._resolve is not None:
-            try:
-                status, _chat = self._resolve(ref)
-            except Exception as exc:
-                logger.warning("AGENT_MODE: the admin's chat could not be looked up (%s)", type(exc).__name__)
-                status = 0
-            answer = ref if status == 200 else ""
-        with self._cond:
-            self._admin_ref = (now, answer)
-        return answer
+        return self.ref_of(admin) if self.admits_chat(admin) else ""
 
     # ── what the bot hears ─────────────────────────────────────────────────
 
-    def record(self, chat: str, name: str, kind: str, who: str, at, n: int = 1) -> Optional[int]:
-        """One line (``n``: or that many merged into one message) of the chat ``chat`` (its id; the name ``name``, for the
-        read switch) is something new: its event's id (a new one, or the one it was folded into), or None when the read switch
-        does not allow the chat (nothing is kept).  An error (the database) is raised to the caller."""
+    def record(self, chat: str, kind: str, who: str, at, n: int = 1) -> Optional[int]:
+        """One line (``n``: or that many merged into one message) of the chat ``chat`` (its id) is something new: its event's id
+        (a new one, or the one it was folded into), or None when the chat is not the agent's (``admits_chat``: nothing is
+        kept).  An error (the database) is raised to the caller."""
         if kind not in KINDS or who not in WHOS:
             raise ValueError("an event is private | group, and other | me | system")
-        if self._closed or not str(chat or "") or not self.admits(name):
+        if self._closed or not self.admits_chat(chat):
             return None
         ref = self.ref_of(chat)
         try:
@@ -304,7 +307,7 @@ class AgentEvents:
                 cur = self._conn.execute("INSERT INTO agent_events (ref, kind, who, at, n, created) VALUES (?, ?, ?, ?, ?, ?)",
                                          (ref, kind, who, at, n, now))
                 event_id = int(cur.lastrowid)
-                self._conn.execute("DELETE FROM agent_events WHERE id <= ?", (event_id - KEEP_ROWS,))
+                self._prune()
                 self._conn.commit()
             except sqlite3.Error:
                 self._conn.rollback()
@@ -369,16 +372,44 @@ class AgentEvents:
                 with self._own_lock:
                     if row in self._own_seen:
                         return None
+            who = "system" if is_system_line({**msg, "is_group": False}) else (
+                "agent" if self._was_sent_by_the_agent(chat, msg) else "me")
+            recorded = self.record(chat, "group" if msg.get("is_group", True) else "private", who, msg.get("timestamp"), 1)
+            if row and recorded is not None:             # (a row counts as heard once it is in the feed: one that failed,
+                with self._own_lock:                     # or was not for the feed, may come again)
                     self._own_seen[row] = True
                     while len(self._own_seen) > OWN_SEEN_ROWS:
                         self._own_seen.popitem(last=False)
-            who = "system" if is_system_line({**msg, "is_group": False}) else (
-                "agent" if self._was_sent_by_the_agent(chat, msg) else "me")
-            return self.record(chat, str(msg.get("group_name") or msg.get("chat_name") or ""),
-                               "group" if msg.get("is_group", True) else "private", who, msg.get("timestamp"), 1)
+            return recorded
         except Exception as exc:
             logger.warning("AGENT_MODE: an own line could not be put in the feed (%s)", type(exc).__name__)
             return None
+
+    # ── is anybody there ───────────────────────────────────────────────────
+
+    @property
+    def last_poll_at(self) -> Optional[float]:
+        """When the agent last asked for events (GET /relay/events, this run of the bot; the clock's seconds), None before the
+        first one: GET /relay/health says it."""
+        return self._last_poll_at
+
+    def outage_due(self, now: float) -> bool:
+        """True ONCE per silence of the agent: no poll for DEAD_AFTER_SEC (a feed never polled counts from when it opened) while
+        the feed holds an event newer than that last poll -- somebody wrote and nobody has come for it.  Again only after a poll
+        came and the silence began anew.  The relay's delivery round asks (``ClaudeRelay._watch_the_agent``)."""
+        with self._cond:
+            if self._closed or self._outage_told:
+                return False
+            polled = self._last_poll_at is not None
+            since = self._last_poll_at if polled else self._opened_at
+            if now - since < DEAD_AFTER_SEC:
+                return False
+            waiting = self._conn.execute(f"SELECT 1 FROM agent_events WHERE created {'>' if polled else '>='} ? LIMIT 1",
+                                         (since,)).fetchone()
+            if waiting is None:
+                return False
+            self._outage_told = True
+            return True
 
     # ── GET /relay/events ──────────────────────────────────────────────────
 
@@ -391,6 +422,8 @@ class AgentEvents:
             return 400, {"error": "bad request", "why": "after、wait、limit 要是数字"}
         deadline = self._monotonic() + wait
         with self._cond:
+            self._last_poll_at = self._clock()               # (the agent is there: a later silence is a new one)
+            self._outage_told = False
             while True:
                 if self._closed:
                     return 503, {"error": "stopping"}
@@ -406,7 +439,13 @@ class AgentEvents:
                 remaining = deadline - self._monotonic()
                 if rows or remaining <= 0:
                     logger.debug("AGENT_MODE: %d event(s) after %d for %s", len(rows), after, client or "?")
-                    return 200, {"events": [dict(row) for row in rows], "last": last}
+                    first = self._first(last)
+                    body = {"events": [dict(row) for row in rows], "last": last, "first": first}
+                    if after < first - 1:                # (events past its cursor are gone: it must look at its chats again)
+                        body["dropped"] = True
+                        logger.warning("AGENT_MODE: events %d..%d were deleted before %s fetched them", after + 1, first - 1,
+                                       client or "the agent")
+                    return 200, body
                 self._cond.wait(min(remaining, 1.0))
 
     # ── inside ─────────────────────────────────────────────────────────────
@@ -415,6 +454,25 @@ class AgentEvents:
         """The highest id given so far (kept by SQLite across deletions: an id is never used twice)."""
         row = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'agent_events'").fetchone()
         return int(row[0]) if row else 0
+
+    def _first(self, last: int) -> int:
+        """The oldest id kept (``last + 1`` while nothing is)."""
+        row = self._conn.execute("SELECT MIN(id) FROM agent_events").fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else last + 1
+
+    def _prune(self) -> None:
+        """Keep at most KEEP_ROWS rows (called with the lock, in the caller's transaction): the older rows of chats that have a
+        newer one go first, oldest first, so every chat keeps its newest event for as long as there is room; only when there
+        are more chats than rows the oldest rows of all go."""
+        extra = int(self._conn.execute("SELECT COUNT(*) FROM agent_events").fetchone()[0]) - KEEP_ROWS
+        if extra <= 0:
+            return
+        self._conn.execute(
+            "DELETE FROM agent_events WHERE id IN (SELECT e.id FROM agent_events e WHERE EXISTS "
+            "(SELECT 1 FROM agent_events n WHERE n.ref = e.ref AND n.id > e.id) ORDER BY e.id LIMIT ?)", (extra,))
+        extra = int(self._conn.execute("SELECT COUNT(*) FROM agent_events").fetchone()[0]) - KEEP_ROWS
+        if extra > 0:
+            self._conn.execute("DELETE FROM agent_events WHERE id IN (SELECT id FROM agent_events ORDER BY id LIMIT ?)", (extra,))
 
     def _housekeeping(self, force: bool = False) -> None:
         """Delete what is older than KEEP_SEC (at most every HOUSEKEEPING_SEC); the row limit is kept at every insert.
@@ -425,7 +483,7 @@ class AgentEvents:
         self._last_housekeeping = now
         try:
             cut = self._conn.execute("DELETE FROM agent_events WHERE created < ?", (now - KEEP_SEC,)).rowcount
-            self._conn.execute("DELETE FROM agent_events WHERE id <= ?", (self._last() - KEEP_ROWS,))
+            self._prune()
             self._conn.commit()
         except sqlite3.Error as exc:
             self._conn.rollback()

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_agent_send_gate import ADMIN, GROUP, GROUP_NAME, HER, HER_NAME, OTHER, OTHER_NAME, TOKEN, Clock, Reader
+from test_agent_send_gate import ADMIN, GROUP, GROUP_NAME, HER, HER_NAME, OTHER, OTHER_NAME, TOKEN, Clock, Reader, listen
 
 from src.relay import agent_events as feed_module
 from src.relay import peek
@@ -51,15 +51,13 @@ class Feed:
         self.relay = ClaudeRelay(config(**self.over), store=RelayStore(":memory:"), send=lambda chat, text: True,
                                  clock=self.clock)
         self.attached = self.relay.set_chat_reader(self.reader)
+        self.server = listen(self.relay)
         self.opened = self.relay.enable_agent_events()
-        self.server = serve(self.relay, "127.0.0.1", 0, TOKEN)
         host, port = self.server.server_address[:2]
         self.url = f"http://{host}:{port}"
 
     def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.relay.stop()
+        self.relay.stop()                                                             # (shuts the server down too)
 
     def restart(self):
         """The bot stopped and started again over the same data folder."""
@@ -89,8 +87,9 @@ class Feed:
         return self.call("/relay/events?" + query)
 
     def say(self, chat=HER, name=HER_NAME, who="other", at=None, n=1, kind=None):
-        """Something new in a chat: the event's id (or None)."""
-        return self.events.record(chat, name, kind or ("group" if chat.endswith("@chatroom") else "private"), who,
+        """Something new in a chat: the event's id (or None).  (``name`` is the name the test calls the chat: the feed judges a chat
+        by its id, with the session list ``Reader`` gives, not by a name.)"""
+        return self.events.record(chat, kind or ("group" if chat.endswith("@chatroom") else "private"), who,
                                   self.clock.now if at is None else at, n)
 
     def ref(self, chat=HER):
@@ -160,35 +159,38 @@ def test_a_backend_that_cannot_read_chats_keeps_it_off(tmp_path):
         f.stop()
 
 
-def test_on_it_is_announced_with_the_ref_of_the_admins_own_chat(f):
+def test_on_it_is_announced_with_the_ref_of_the_admins_own_chat(make):
+    reader = Reader()
+    reader.chats.append({"chat": ADMIN, "name": "管理员测试", "kind": "private", "last_at": 6.0})
+    f = make(reader=reader)
     assert f.opened is True
     health = f.call("/relay/health")[1]
     assert health["features"] == ["chat_peek:1", "agent_events:1"]
-    assert health["agent"] == {"admin_ref": peek.chat_ref(TOKEN, ADMIN)}
+    assert health["agent"]["admin_ref"] == peek.chat_ref(TOKEN, ADMIN)
     assert ADMIN not in json.dumps(health)                                       # (a ref, never the wxid)
 
 
 def test_the_admins_ref_is_empty_where_the_agent_could_not_hear_that_chat(make):
     f = make(admin_wxid="")
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
     f = make(admin_wxid="500000009@chatroom")                                    # (a group's id is no private chat)
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
     # the read switch lists names: the admin's chat counts only while its name is listed
     reader = Reader()
     reader.chats.append({"chat": ADMIN, "name": "管理员测试", "kind": "private", "last_at": 6.0})
     f = make(reader=reader, claude_relay_read_chats=f"{HER_NAME}, 管理员 测试")
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": peek.chat_ref(TOKEN, ADMIN)}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == peek.chat_ref(TOKEN, ADMIN)
     f = make(reader=reader, claude_relay_read_chats=HER_NAME)
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
     reader.chats = [c for c in reader.chats if c["chat"] != ADMIN]               # (not in the session list at all)
     f = make(reader=reader, claude_relay_read_chats=f"{HER_NAME}, 管理员 测试")
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
 
 
 # ── what an event is ──────────────────────────────────────────────────────
 
 def test_an_event_is_only_six_fields_and_the_answer_names_the_last(f):
-    assert f.get() == (200, {"events": [], "last": 0})
+    assert f.get() == (200, {"events": [], "last": 0, "first": 1})
     f.clock.now = 1_000_000.0
     first = f.say(HER, HER_NAME, at=1_760_000_100)
     second = f.say(GROUP, GROUP_NAME, who="system", at=1_760_000_101, n=1)
@@ -227,8 +229,8 @@ def test_agent_is_a_fourth_who_and_the_shape_is_the_same(f):
 
 def test_without_a_time_the_events_time_is_now_and_a_merged_message_counts_its_lines(f):
     f.clock.now = 1_760_000_555.7
-    f.events.record(HER, HER_NAME, "private", "other", None, 3)
-    f.events.record(OTHER, OTHER_NAME, "private", "other", "junk", "x")
+    f.events.record(HER, "private", "other", None, 3)
+    f.events.record(OTHER, "private", "other", "junk", "x")
     first, second = f.get()[1]["events"]
     assert (first["at"], first["n"]) == (1_760_000_555, 3) and (second["at"], second["n"]) == (1_760_000_555, 1)
 
@@ -295,7 +297,7 @@ def test_after_and_limit_and_last(f):
     assert [e["id"] for e in f.get(after=3)[1]["events"]] == [4, 5]
     status, body = f.get(after=0, limit=2)
     assert [e["id"] for e in body["events"]] == [1, 2] and body["last"] == 5          # (last: the highest so far, not the page's)
-    assert f.get(after=5) == (200, {"events": [], "last": 5})
+    assert f.get(after=5) == (200, {"events": [], "last": 5, "first": 1})
     assert f.call("/relay/events")[1]["events"][0]["id"] == 1                        # (every parameter has a default)
     assert len(f.get(limit=0)[1]["events"]) == 1 and len(f.get(limit=-5)[1]["events"]) == 1      # (clamped into 1..200)
     for n in range(feed_module.LIMIT_MAX + 5):
@@ -311,7 +313,7 @@ def test_a_cursor_past_the_end_is_a_reset_not_a_wait(f):
     status, body = f.get(after=99, wait=20)
     assert time.monotonic() - started < 5
     assert (status, body) == (200, {"events": [], "last": 1, "reset": True})
-    assert f.get(after=1)[1] == {"events": [], "last": 1}                              # at the end: no reset
+    assert f.get(after=1)[1] == {"events": [], "last": 1, "first": 1}                              # at the end: no reset
     assert "reset" not in f.get(after=0)[1]
 
 
@@ -357,7 +359,7 @@ def test_a_long_poll_that_hears_nothing_times_out_empty(f):
     started = time.monotonic()
     status, body = f.get(after=1, wait=1)
     waited = time.monotonic() - started
-    assert (status, body) == (200, {"events": [], "last": 1}) and 0.9 < waited < 6
+    assert (status, body) == (200, {"events": [], "last": 1, "first": 1}) and 0.9 < waited < 6
 
 
 def test_stopping_the_bot_ends_a_waiting_poll(make):
@@ -367,7 +369,9 @@ def test_stopping_the_bot_ends_a_waiting_poll(make):
     started = time.monotonic()
     poll.start()
     time.sleep(0.3)
+    f.relay._server = None                                                            # (the server stays up to be asked after)
     f.relay.stop()                                                                    # (the relay closes the feed)
+    f.relay._server = f.server
     poll.join(10)
     assert not poll.is_alive() and time.monotonic() - started < 8
     assert answers and answers[0][0] == 503
@@ -380,10 +384,12 @@ def test_only_the_chats_the_read_switch_allows_make_events(make):
     f = make(claude_relay_read_chats=f" 小美 测试 ，{GROUP_NAME}")
     assert f.say(HER, HER_NAME) == 1 and f.say(GROUP, GROUP_NAME) == 2
     assert f.say(OTHER, OTHER_NAME) is None                                           # (not listed: nothing is kept)
-    assert f.events.admits("小美测试") and not f.events.admits(OTHER_NAME) and not f.events.admits("")
+    assert f.events.admits_chat(HER) and f.events.admits_chat(GROUP) and not f.events.admits_chat(OTHER)
+    assert not f.events.admits_chat("") and not f.events.admits_chat("wxid_not_in_the_session_list")
     assert [e["id"] for e in f.get()[1]["events"]] == [1, 2] and f.get()[1]["last"] == 2
     f = make(claude_relay_read_chats="*", claude_relay_db=":memory:")
-    assert f.events.admits("") and f.say(OTHER, "") == 1
+    assert f.events.admits_chat(OTHER) and f.say(OTHER, "") == 1
+    assert not f.events.admits_chat("wxid_not_in_the_session_list") and f.say("wxid_not_in_the_session_list") is None
 
 
 # ── how long it is kept ───────────────────────────────────────────────────
@@ -399,7 +405,7 @@ def test_events_are_kept_seven_days(f):
     assert [e["id"] for e in f.get()[1]["events"]] == [2]
     f.clock.now += 3 * day + 3600
     status, body = f.get()
-    assert body == {"events": [], "last": 2}                                           # (the ids go on: 2 was the last one given)
+    assert body == {"events": [], "last": 2, "first": 3, "dropped": True}              # (the ids go on: 2 was the last one given)
     assert f.say(HER, HER_NAME, at=1_760_000_900) == 3                                 # ... and are never used twice
     assert f.get(after=2)[1]["events"][0]["id"] == 3
 

@@ -77,6 +77,13 @@ def config(**over):
     return SimpleNamespace(**values)
 
 
+def listen(relay):
+    """The relay's HTTP server up, as ``ClaudeRelay.start`` leaves it (the doors open only on a listening relay), without the
+    delivery thread: the tests run the rounds by hand."""
+    relay._server = serve(relay, "127.0.0.1", 0, TOKEN)
+    return relay._server
+
+
 class Door:
     """The relay as Bot.run makes it with AGENT_SEND on (``serve`` without ``start``: no delivery thread), a fake WeChat."""
 
@@ -94,15 +101,13 @@ class Door:
         self.relay = ClaudeRelay(config(**self.over), store=RelayStore(":memory:"), send=self.send,
                                  send_file=self.send_file, clock=self.clock)
         self.attached = self.relay.set_chat_reader(self.reader)
+        self.server = listen(self.relay)
         self.opened = self.relay.enable_agent_send(self.noter, self.unnoter)
-        self.server = serve(self.relay, "127.0.0.1", 0, TOKEN)
         host, port = self.server.server_address[:2]
         self.url = f"http://{host}:{port}"
 
     def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.relay.stop()
+        self.relay.stop()                           # (shuts the server down too)
 
     def restart(self):
         """The bot stopped and started again over the same data folder."""
@@ -222,10 +227,14 @@ def test_a_backend_that_cannot_read_chats_or_send_keeps_it_shut(tmp_path):
         d.stop()
     relay = ClaudeRelay(config(), store=RelayStore(":memory:"), send=None)       # no WeChat to send with
     relay.set_chat_reader(Reader())
+    listen(relay)
     assert relay.enable_agent_send() is False
+    relay.stop()
     relay = ClaudeRelay(config(), store=RelayStore(":memory:"), send=lambda c, t: True)
     relay.set_chat_reader(Reader())
+    listen(relay)
     assert relay.enable_agent_send(noter=lambda *a, **k: None) is False             # (a note without its un-note)
+    relay.stop()
 
 
 def test_the_door_opens_only_with_its_features_announced(d):
@@ -240,7 +249,7 @@ def test_a_text_is_queued_then_sent_into_the_chat_of_its_ref_and_nothing_else(d)
     assert (status, body) == (202, {"send_id": "send-1", "status": "queued"})
     got = d.status("send-1")[1]
     assert (got["status"], got["error"], got["sent_at"]) == ("queued", "", None) and got["queued_at"] == d.clock.now
-    assert set(got) == {"send_id", "status", "error", "queued_at", "sent_at"}
+    assert set(got) == {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"}
     assert d.sent == []                                          # (the delivery thread sends)
     d.tick()
     assert d.sent == [("text", HER, "你好呀", d.clock.now)]
@@ -471,7 +480,7 @@ def test_a_file_that_fails_after_the_text_says_how_far_it_got(d):
     d.result = SendRefused(wcdb_backend.GROUP_NO_NAME)
     d.tick(3)
     got = d.status("half")[1]
-    assert got["status"] == "failed" and got["error"].startswith("sent_so_far=1/2; GROUP_NO_NAME: ")
+    assert got["status"] == "partial" and got["error"].startswith("sent_so_far=1/2; GROUP_NO_NAME: ")
     d.settle()
     assert len(d.sent) == 2                                                       # never tried again
 
@@ -499,6 +508,7 @@ def test_a_missing_upload_or_a_backend_without_files_fails_before_anything_goes(
     assert d.sent == []                                                           # not even the text
     nofiles = ClaudeRelay(config(), store=RelayStore(":memory:"), send=lambda c, t: True, send_file=None)
     nofiles.set_chat_reader(Reader())
+    listen(nofiles)
     assert nofiles.enable_agent_send() is True
     chunks = iter([PNG, b""])
     f = nofiles.agent_send.upload("b.png", lambda n: next(chunks), len(PNG))[1]["upload_id"]
@@ -646,7 +656,7 @@ def test_an_upload_over_the_cap_or_without_a_name_or_a_body_is_refused(d, monkey
 
 def test_a_file_name_cannot_leave_the_upload_folder_and_keeps_its_extension(d):
     for name, want in (("../../x.png", "x.png"), ("..\\..\\y.jpg", "y.jpg"), ("a/b:c?.pdf", "b_c_.pdf"),
-                       ("  .hidden", "hidden"), ("." * 5, "file"), ("长" * 200 + ".jpeg", ("长" * 115) + ".jpeg")):
+                       ("  .hidden", "file.hidden"), ("." * 5, "file"), ("长" * 200 + ".jpeg", ("长" * 115) + ".jpeg")):
         body = d.upload(name)[1]
         [kept] = list((d.tmp_path / "data" / "agent_send_uploads" / body["upload_id"]).iterdir())
         assert kept.name == want or (name.startswith("a/") and kept.name.endswith(".pdf")), (name, kept.name)

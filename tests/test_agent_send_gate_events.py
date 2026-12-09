@@ -10,7 +10,7 @@ fake clock.  Every name, wxid and word is made up.
 import itertools
 import pytest
 
-from test_agent_send_gate import GROUP, GROUP_NAME, HER, HER_NAME, TOKEN, Door, config
+from test_agent_send_gate import GROUP, GROUP_NAME, HER, HER_NAME, TOKEN, Door, config, listen
 
 from src.relay import agent_events as feed_module
 from src.relay.http import serve
@@ -33,12 +33,12 @@ class FeedDoor(Door):
         self.relay = ClaudeRelay(config(**self.over), store=RelayStore(":memory:"), send=self.send,
                                  send_file=self.send_file, clock=self.clock)
         self.attached = self.relay.set_chat_reader(self.reader)
+        self.server = listen(self.relay)
         if self.feed_first:
             self.feed_opened = self.relay.enable_agent_events()
         self.opened = self.relay.enable_agent_send(self.noter, self.unnoter)
         if not self.feed_first:
             self.feed_opened = self.relay.enable_agent_events()
-        self.server = serve(self.relay, "127.0.0.1", 0, TOKEN)
         host, port = self.server.server_address[:2]
         self.url = f"http://{host}:{port}"
 

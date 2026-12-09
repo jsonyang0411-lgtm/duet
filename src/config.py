@@ -1011,6 +1011,9 @@ def _validate_config(kwargs: dict) -> None:
         if read_chats_names(kwargs.get("claude_relay_read_chats", "")) is None:
             errors.append("AGENT_SEND=on needs CLAUDE_RELAY_READ_CHATS (* or chat names): the agent may send only into "
                           "the chats it may read")
+        if kwargs.get("wechat_backend") == "edge":
+            errors.append("AGENT_SEND=on cannot go on the Mac's edge side (WECHAT_BACKEND=edge): there is no WeChat "
+                          "there to send with")
         if kwargs.get("prm_edge", "off") == "on":
             errors.append("AGENT_SEND=on cannot go with PRM_EDGE=on (the Mac would take the agent's lines for an "
                           "operator's hand)")

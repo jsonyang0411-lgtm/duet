@@ -10,9 +10,13 @@ files into a chat, through the bot's own sending (``WcdbBackend.send_text`` / ``
                                    (``retry_after``);  503 WeChat's database cannot be read now
     POST /relay/send/uploads?name=<file name>   the raw bytes (at most MAX_UPLOAD_BYTES)
                                 -> {"upload_id", "size", "sha256"}: kept 0600, for ONE send, deleted after that send is
-                                   over or UPLOAD_KEEP_SEC after it came
-    GET  /relay/sends/<send_id> {"send_id", "status", "error", "queued_at", "sent_at"}; status: queued | sending | sent |
-                                failed | expired | indeterminate
+                                   over or UPLOAD_KEEP_SEC after it came; 429 too many waiting (counted before the body is
+                                   read, so uploads in flight count too); 408 no data for UPLOAD_IDLE_SEC (the part that
+                                   came is deleted)
+    GET  /relay/sends/<send_id> {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"}; status: queued |
+                                sending | sent | partial | failed | expired | indeterminate; ``sent``: how many of its
+                                ``total`` messages (the text, then each file) went out; ``partial``: the first message
+                                went and a later one did not (``error`` says how far: "sent_so_far=1/3; …")
 
 ``ref`` is a chat's handle of 读聊天 (``GET /relay/chats``, src/relay/peek.py): the agent never sees a wxid, and a chat the
 read switch does not allow cannot be sent into.  The switch off (the default): every path answers 404 as an unknown one.
@@ -26,6 +30,12 @@ What makes a send safe, in the order it matters:
   stays.
 * A send is delivered once: a send_id seen is never queued again (a retry gets its status), a send found ``sending`` at
   start-up is ``indeterminate`` and never sent again, one that is over keeps its row for good (its text is blanked).
+* The PRM's note of a send lives in memory, so a bot that restarted between a message going out and the poll reading it back
+  would take its own message for an operator's hand.  Each message is therefore also logged (``agent_sent_messages``: chat,
+  its words or its file's path, the time) BEFORE it goes, kept NOTE_KEEP_SEC (the PRM's own window for an own line it sent) and
+  deleted after that in the housekeeping; ``renote`` (src/bot.py, at start-up, once the door and the feed are open) notes every
+  message of that window for the PRM again and re-seeds the event feed's expectations for the ones younger than EXPECT_SEC.
+  A line the same words typed by hand after those windows is an operator's, as ever.
 * Into the chat the ``ref`` named only: the chat id found at the post is looked up again, with the read switch, right before
   the first message goes.  A chat that cannot be found or is no longer allowed: ``failed``, nothing sent.
 * With AGENT_MODE on, the event feed (src/relay/agent_events.py) is told what to expect just before each message goes
@@ -56,16 +66,18 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import peek
+from .agent_events import EXPECT_SEC
 
 logger = logging.getLogger(__name__)
 
 FEATURE = "agent_send:1"            # in GET /relay/health ``features`` while the door is open (ClaudeRelay.enable_agent_send)
 SEND_PATH = "/relay/send"
 UPLOAD_PATH = "/relay/send/uploads"
-SENDS_PATH = re.compile(r"^/relay/sends/([A-Za-z0-9_.:-]{1,64})$")
+SENDS_PATH = re.compile(r"/relay/sends/([A-Za-z0-9_.:-]{1,64})")      # (``fullmatch``: a trailing newline is no part of an id)
 
 QUEUED, SENDING, SENT, FAILED, EXPIRED, INDETERMINATE = "queued", "sending", "sent", "failed", "expired", "indeterminate"
-FINAL = (SENT, FAILED, EXPIRED, INDETERMINATE)
+PARTIAL = "partial"                 # a message of it went and a later one did not (it is never sent again)
+FINAL = (SENT, PARTIAL, FAILED, EXPIRED, INDETERMINATE)
 
 MAX_TEXT_CHARS = 1500
 MAX_UPLOADS = 9
@@ -79,11 +91,15 @@ SENT_FILES_KEEP_SEC = 600           # a send's uploads are deleted this long aft
 PENDING_UPLOADS_MAX = 60            # uploads waiting for a send (more: 429)
 PENDING_BYTES_MAX = 400 * 1024 * 1024
 HOUSEKEEPING_SEC = 60
+NOTE_KEEP_SEC = 1800                # a message's text / file path is kept this long after it went (``renote``): PRM's own window
+                                    # (src/prm/service.py OWN_MATCH_SEC) in which an own line read back is taken for the bot's
+UPLOAD_IDLE_SEC = 60                # an upload's body that sends no data for this long is dropped (408, src/relay/http.py)
 
-_SEND_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
-_REF = re.compile(r"^[0-9a-fA-F]{%d}$" % peek.REF_CHARS)
+_SEND_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")                       # (``fullmatch``: ``$`` would let "id\n" through)
+_REF = re.compile(r"[0-9a-fA-F]{%d}" % peek.REF_CHARS)
 _KEYS = {"send_id", "ref", "text", "uploads", "ttl_sec"}
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_RESERVED_NAMES = frozenset(["CON", "PRN", "AUX", "NUL"] + [f"COM{n}" for n in range(1, 10)] + [f"LPT{n}" for n in range(1, 10)])
 _REFUSALS = ("UNKNOWN_NAME", "GROUP_NO_NAME", "NAMESAKE", "WRONG_CHAT", "NOT_A_GROUP")   # wcdb_backend's SendRefused texts
 
 _SCHEMA = """
@@ -97,6 +113,7 @@ CREATE TABLE IF NOT EXISTS agent_sends (
     status TEXT NOT NULL,
     error TEXT NOT NULL DEFAULT '',
     done INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
     queued_at REAL NOT NULL,
     deadline REAL NOT NULL,
     started_at REAL,
@@ -104,6 +121,15 @@ CREATE TABLE IF NOT EXISTS agent_sends (
     finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS agent_sends_status ON agent_sends(status, queued_at);
+CREATE TABLE IF NOT EXISTS agent_sent_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    send_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_sent_messages_at ON agent_sent_messages(at);
 CREATE TABLE IF NOT EXISTS agent_uploads (
     upload_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -186,11 +212,17 @@ def _token(error: str) -> str:
 
 def _safe_name(name: str) -> str:
     """A file name the upload folder can hold: the last part of a path, no separators or odd characters, 120 characters at
-    most, the extension kept (WeChat shows a file as a picture or a file by it)."""
-    cleaned = _UNSAFE_NAME.sub("_", re.split(r"[\\/]", str(name))[-1]).strip(" .")
-    suffix = Path(cleaned).suffix[:16]
-    stem = Path(cleaned).stem[:120 - len(suffix)].strip(" .")
-    return (stem + suffix) if stem else "file"
+    most, the extension kept (WeChat shows a file as a picture or a file by it; a name that is only an extension, ".png", is
+    "file.png"), a name Windows keeps for a device (CON, NUL.txt …) behind an underscore."""
+    cleaned = _UNSAFE_NAME.sub("_", re.split(r"[\\/]", str(name))[-1]).strip().rstrip(" .")
+    stem, dot, extension = cleaned.rpartition(".")
+    if not dot:
+        stem, extension = cleaned, ""
+    suffix = ("." + extension.strip())[:16] if dot and extension.strip() else ""
+    stem = stem.strip(" .")[:120 - len(suffix)].strip(" .") or "file"
+    if stem.split(".")[0].upper() in _RESERVED_NAMES:
+        stem = "_" + stem
+    return stem + suffix
 
 
 def _bad(why: str, error: str = "bad request") -> tuple[int, dict]:
@@ -205,9 +237,9 @@ def check(body) -> tuple[Optional[dict], Optional[tuple[int, dict]]]:
     if not set(body) <= _KEYS:
         return None, _bad("body 里只能有 send_id、ref、text、uploads、ttl_sec")
     send_id, ref = body.get("send_id"), body.get("ref")
-    if not isinstance(send_id, str) or not _SEND_ID.match(send_id):
+    if not isinstance(send_id, str) or not _SEND_ID.fullmatch(send_id):
         return None, _bad("send_id 要是 1–64 个字符，只能用字母、数字和 _-.:")
-    if not isinstance(ref, str) or not _REF.match(ref):
+    if not isinstance(ref, str) or not _REF.fullmatch(ref):
         return None, _bad(f"ref 要是读聊天给的 {peek.REF_CHARS} 位十六进制")
     text = body.get("text")
     text = "" if text is None else text
@@ -278,10 +310,13 @@ class AgentSend:
         self._last_send_at: Optional[float] = None
         self._lookups: list = []                                  # when the last minute's posts looked a ref up
         self._stuck: set = set()                                  # sends whose bookkeeping failed after a message went
+        self._reserved = [0, 0]                                   # uploads being read now: [count, bytes] (not in the database yet)
         self._last_housekeeping = 0.0
         self._timer: Optional[threading.Timer] = None
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            if "total" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(agent_sends)")}:
+                self._conn.execute("ALTER TABLE agent_sends ADD COLUMN total INTEGER NOT NULL DEFAULT 0")   # (an older database)
             self._conn.commit()
         if db != ":memory:":
             try:
@@ -356,10 +391,11 @@ class AgentSend:
                 return 429, {"error": "too many", "retry_after": int(times[0] + 3600 - now) + 1}
             try:
                 self._conn.execute(
-                    "INSERT INTO agent_sends (send_id, digest, ref, chat_id, text, uploads, status, queued_at, deadline) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO agent_sends (send_id, digest, ref, chat_id, text, uploads, status, total, queued_at, deadline) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (request["send_id"], digest, request["ref"], chat, request["text"],
-                     json.dumps(request["uploads"]), QUEUED, now, now + request["ttl_sec"]))
+                     json.dumps(request["uploads"]), QUEUED, bool(request["text"].strip()) + len(request["uploads"]), now,
+                     now + request["ttl_sec"]))
                 self._conn.executemany("UPDATE agent_uploads SET send_id = ? WHERE upload_id = ?",
                                        [(request["send_id"], u) for u in request["uploads"]])
                 self._conn.commit()
@@ -405,37 +441,51 @@ class AgentSend:
                 "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM agent_uploads u WHERE u.send_id IS NULL OR EXISTS "
                 "(SELECT 1 FROM agent_sends s WHERE s.send_id = u.send_id AND s.status IN (?, ?))",
                 (QUEUED, SENDING)).fetchone()
-        if count >= PENDING_UPLOADS_MAX or size + length > PENDING_BYTES_MAX:
-            return 429, {"error": "too many", "why": "等着发的上传太多了：先让前面的发完"}
+            # (the uploads being read count too: reserved here, before the body is read, or any number of them in flight
+            # would each find room)
+            if count + self._reserved[0] >= PENDING_UPLOADS_MAX or size + self._reserved[1] + length > PENDING_BYTES_MAX:
+                return 429, {"error": "too many", "why": "等着发的上传太多了：先让前面的发完"}
+            self._reserved[0] += 1
+            self._reserved[1] += length
+        reserved = True
         upload_id = f"up-{uuid.uuid4().hex[:16]}"
         folder = self._files / upload_id
         path = folder / name
         digest, left = hashlib.sha256(), length
         try:
-            folder.mkdir(parents=True)
             try:
-                os.chmod(folder, 0o700)
-            except OSError:
-                pass
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-            with os.fdopen(fd, "wb") as out:
-                while left > 0:
-                    chunk = read(min(left, 1024 * 1024))
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-                    out.write(chunk)
-                    left -= len(chunk)
-        except BaseException:
-            self._remove_folder(folder)
-            raise
-        if left > 0:
-            self._remove_folder(folder)
-            return _bad("上传没收全", "incomplete upload")
-        with self._lock:
-            self._conn.execute("INSERT INTO agent_uploads (upload_id, name, path, size, sha256, created_at) "
-                               "VALUES (?, ?, ?, ?, ?, ?)", (upload_id, name, str(path), length, digest.hexdigest(), now))
-            self._conn.commit()
+                folder.mkdir(parents=True)
+                try:
+                    os.chmod(folder, 0o700)
+                except OSError:
+                    pass
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+                with os.fdopen(fd, "wb") as out:
+                    while left > 0:
+                        chunk = read(min(left, 1024 * 1024))
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                        out.write(chunk)
+                        left -= len(chunk)
+            except BaseException:
+                self._remove_folder(folder)
+                raise
+            if left > 0:
+                self._remove_folder(folder)
+                return _bad("上传没收全", "incomplete upload")
+            with self._lock:
+                self._conn.execute("INSERT INTO agent_uploads (upload_id, name, path, size, sha256, created_at) "
+                                   "VALUES (?, ?, ?, ?, ?, ?)", (upload_id, name, str(path), length, digest.hexdigest(), now))
+                self._conn.commit()
+                self._reserved[0] -= 1                  # (in the database now: counted there)
+                self._reserved[1] -= length
+                reserved = False
+        finally:
+            if reserved:
+                with self._lock:
+                    self._reserved[0] -= 1
+                    self._reserved[1] -= length
         logger.info("AGENT_SEND: an upload of %d KB kept as %s… for one send, from %s", max(1, length // 1024),
                     upload_id[:8], address or "?")
         return 200, {"upload_id": upload_id, "size": length, "sha256": digest.hexdigest()}
@@ -449,7 +499,8 @@ class AgentSend:
         if row is None:
             return None
         return {"send_id": row["send_id"], "status": row["status"], "error": row["error"],
-                "queued_at": row["queued_at"], "sent_at": row["sent_at"]}
+                "queued_at": row["queued_at"], "sent_at": row["sent_at"], "sent": int(row["done"]),
+                "total": int(row["total"]) or len(self._parts(row))}
 
     # ── the deliveries ─────────────────────────────────────────────────────
 
@@ -535,14 +586,14 @@ class AgentSend:
         if kind == "file":
             path = self._upload_path(value)
             if path is None:
-                self._finish(row, FAILED, self._progress(row, "upload_missing"))
+                self._finish(row, self._failed(row), self._progress(row, "upload_missing"))
                 return
         chat = row["chat_id"]
-        outcome, error = self._go(chat, kind, str(path))
+        outcome, error = self._go(chat, kind, str(path), row["send_id"])
         self._last_send_at = self._clock()
         try:
             if outcome != SENT:
-                self._finish(row, outcome, self._progress(row, error))
+                self._finish(row, self._failed(row) if outcome == FAILED else outcome, self._progress(row, error))
                 return
             with self._lock:
                 try:
@@ -562,9 +613,13 @@ class AgentSend:
         else:
             self._arm(MIN_GAP_SEC)
 
-    def _go(self, chat: str, kind: str, value: str) -> tuple[str, str]:
+    def _go(self, chat: str, kind: str, value: str, send_id: str = "") -> tuple[str, str]:
         """One message into WeChat: ``(SENT, "")``, ``(FAILED, why)`` (it did not go: its note taken back) or ``(INDETERMINATE,
-        why)`` (the backend raised: it may have gone, so its note stays)."""
+        why)`` (the backend raised: it may have gone, so its note stays).  Logged first (``agent_sent_messages``, for ``renote``):
+        a bot that dies in the middle leaves the line behind, which a restart notes for the PRM all the same."""
+        logged = self._log_message(send_id, chat, kind, value)
+        if logged is None:
+            return FAILED, "log_failed"
         note = None
         try:
             if self._noter is not None:
@@ -572,6 +627,7 @@ class AgentSend:
         except Exception as exc:
             logger.warning("AGENT_SEND: chat %s…: a message could not be noted for the PRM (%s); not sent", chat[:8],
                            type(exc).__name__)
+            self._unlog_message(logged)
             return FAILED, "note_failed"
         expected = None
         if self._expecter is not None:
@@ -581,12 +637,17 @@ class AgentSend:
                 logger.warning("AGENT_SEND: chat %s…: a message could not be told to the event feed (%s); it is sent anyway",
                                chat[:8], type(exc).__name__)
         try:
+            # (Known, not handled: with SEND_CONFIRM on the backend sends a text into ADMIN_WXID's own chat that never showed
+            # AGAIN, itself, as a send of its own that nobody is told of -- no second note, no second expectation.  It
+            # matters only for the admin's own chat, which the PRM does not read as a creator's, and a re-sent line is read
+            # back as an own line, an event ``me``.  Every other chat is never re-sent: the unshown text is told to the admin.)
             result = self._send(chat, value) if kind == "text" else self._send_file(chat, value)
         except Exception as exc:
             logger.warning("AGENT_SEND: chat %s…: sending a message raised %s; it may have gone", chat[:8], type(exc).__name__)
             return INDETERMINATE, "send_error"
         if result:
             return SENT, ""
+        self._unlog_message(logged)
         if expected is not None and self._unexpecter is not None:
             try:
                 self._unexpecter(expected)
@@ -599,6 +660,72 @@ class AgentSend:
             except Exception as exc:
                 logger.warning("AGENT_SEND: chat %s…: a note could not be taken back (%s)", chat[:8], type(exc).__name__)
         return FAILED, refusal(result)
+
+    def _log_message(self, send_id: str, chat: str, kind: str, value: str) -> Optional[int]:
+        """The message about to go, written down for ``renote``: its row id, None when the database refused (the message is
+        then not sent: nothing could be noted for it again after a restart)."""
+        try:
+            with self._lock:
+                cur = self._conn.execute("INSERT INTO agent_sent_messages (send_id, chat_id, kind, value, at) VALUES (?, ?, ?, ?, ?)",
+                                         (send_id, chat, kind, value, self._clock()))
+                self._conn.commit()
+                return int(cur.lastrowid)
+        except Exception as exc:
+            logger.warning("AGENT_SEND: chat %s…: a message could not be logged (%s); not sent", chat[:8], type(exc).__name__)
+            try:
+                with self._lock:
+                    self._conn.rollback()
+            except Exception:
+                pass
+            return None
+
+    def _unlog_message(self, logged: int) -> None:
+        """The message did not go: its line is no use to ``renote``."""
+        try:
+            with self._lock:
+                self._conn.execute("DELETE FROM agent_sent_messages WHERE id = ?", (logged,))
+                self._conn.commit()
+        except Exception as exc:
+            logger.warning("AGENT_SEND: a message that did not go could not be taken out of the log (%s)", type(exc).__name__)
+
+    def renote(self) -> int:
+        """Start-up (src/bot.py, once the PRM, the door and the event feed are all wired): every message of this door that went out
+        in the last NOTE_KEEP_SEC is noted for the PRM again (``noter``: the PRM's note lives in memory, a restart lost it, and
+        the poll's read-back of such a line would be taken for an operator's hand: the creator's deal taken over), and the
+        ones younger than EXPECT_SEC are told to the event feed again (``expecter``), so they read back as the agent's.  Returns
+        how many messages there were."""
+        now = self._clock()
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM agent_sent_messages WHERE at > ? ORDER BY id",
+                                      (now - NOTE_KEEP_SEC,)).fetchall()
+        noted = expected = 0
+        for row in rows:
+            chat, value = row["chat_id"], row["value"]
+            field = "text" if row["kind"] == "text" else "file"
+            if self._noter is not None:
+                try:
+                    self._noter(chat, **{field: value})
+                    noted += 1
+                except Exception as exc:
+                    logger.warning("AGENT_SEND: chat %s…: a message could not be noted again for the PRM (%s)", chat[:8],
+                                   type(exc).__name__)
+            if self._expecter is not None and now - float(row["at"]) < EXPECT_SEC:
+                try:
+                    self._expecter(chat, **{field: value})
+                    expected += 1
+                except Exception as exc:
+                    logger.warning("AGENT_SEND: chat %s…: a message could not be told to the event feed again (%s)", chat[:8],
+                                   type(exc).__name__)
+        if rows:
+            logger.info("AGENT_SEND: %d message(s) of the last %d minutes noted again for the PRM, %d told to the event feed "
+                        "(the bot restarted)", noted, NOTE_KEEP_SEC // 60, expected)
+        return len(rows)
+
+    @staticmethod
+    def _failed(row: sqlite3.Row) -> str:
+        """The final status of a send that stopped for good because a message did not go: ``partial`` when an earlier one did
+        (``done``), else ``failed``."""
+        return PARTIAL if int(row["done"]) > 0 else FAILED
 
     @staticmethod
     def _progress(row: sqlite3.Row, error: str) -> str:
@@ -625,7 +752,7 @@ class AgentSend:
             moved = self._conn.execute(
                 "UPDATE agent_sends SET status = ?, error = ?, finished_at = ?, sent_at = ?, text = '' "
                 "WHERE send_id = ? AND status IN (?, ?)",
-                (status, error, now, now if status == SENT else None, row["send_id"], QUEUED, SENDING)).rowcount
+                (status, error, now, now if status in (SENT, PARTIAL) else None, row["send_id"], QUEUED, SENDING)).rowcount
             self._conn.commit()
         if not moved:
             return
@@ -652,10 +779,13 @@ class AgentSend:
             return
         self._last_housekeeping = now
         with self._lock:
+            self._conn.execute("DELETE FROM agent_sent_messages WHERE at <= ?", (now - NOTE_KEEP_SEC,))      # (their words go)
+            self._conn.commit()
             rows = self._conn.execute(
                 "SELECT u.upload_id, u.path FROM agent_uploads u LEFT JOIN agent_sends s ON s.send_id = u.send_id "
-                "WHERE (s.status IN (?, ?, ?, ?) AND s.finished_at < ?) OR (u.created_at < ? AND (s.status IS NULL "
-                "OR s.status != ?))", (*FINAL, now - SENT_FILES_KEEP_SEC, now - UPLOAD_KEEP_SEC, SENDING)).fetchall()
+                f"WHERE (s.status IN ({', '.join('?' * len(FINAL))}) AND s.finished_at < ?) OR (u.created_at < ? AND "
+                "(s.status IS NULL OR s.status != ?))", (*FINAL, now - SENT_FILES_KEEP_SEC, now - UPLOAD_KEEP_SEC,
+                                                         SENDING)).fetchall()
             for row in rows:
                 self._conn.execute("DELETE FROM agent_uploads WHERE upload_id = ?", (row["upload_id"],))
             self._conn.commit()

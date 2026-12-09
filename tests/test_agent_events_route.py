@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from router_support import ADMIN, BOT, NOW, RouterCase, admin_msg, group_msg, private_msg
+from router_support import ADMIN, BOT, GROUP as ROUTER_GROUP, NOW, RouterCase, admin_msg, group_msg, private_msg
 from test_prm import CREATOR
 from test_prm_catchup import GROUP, ME, STRANGER, World, text_lines
 from test_prm_route_redlines import heard
@@ -59,7 +59,11 @@ class Gateway(RouterCase):
         self.relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), clock=lambda: self.now[0],
                                  reserved=router._admin.is_command, extra_help=RELAY_HELP)
         router._claude_relay = self.relay
-        self.events = feed_module.AgentEvents(cfg, TOKEN, clock=lambda: self.now[0]) if mode == "on" else None
+        allowed = peek.setting(cfg)
+        sessions = {ADMIN: "管理员", ROUTER_GROUP: "测试群", "other@chatroom": "别的群"}         # (what the session list calls them)
+        self.events = (feed_module.AgentEvents(cfg, TOKEN, clock=lambda: self.now[0],
+                                               chat_ok=lambda chat: allowed.admits(sessions.get(chat, "陌生人")))
+                       if mode == "on" else None)
         router._agent_events = self.events
         self.cfg = cfg
         return router
@@ -546,9 +550,10 @@ def agent_run(world, mode="on", read="*", own_hook=None, prm=True, **settings):
     if own_hook is not None:
         run.backend.set_own_message_hook(own_hook)
     run.relay.set_chat_reader(run.backend)
-    run.opened = WeBot._wire_agent_events(run.router._config, run.router, run.relay, run.backend)
     run.server = serve(run.relay, "127.0.0.1", 0, TOKEN)
+    run.relay._server = run.server                                              # (up, as ``ClaudeRelay.start`` leaves it)
     world.servers.append(run.server)
+    run.opened = WeBot._wire_agent_events(run.router._config, run.router, run.relay, run.backend)
     run.url = "http://%s:%s" % run.server.server_address[:2]
     return run
 
@@ -623,7 +628,7 @@ def test_the_switch_on_a_registered_creators_private_line_is_an_event_and_is_not
     run = agent_run(world)
     assert run.opened is True and run.relay.agent_events is not None
     health = call(run, "/relay/health")[1]
-    assert "agent_events:1" in health["features"] and health["agent"] == {"admin_ref": ref(ADMIN)}
+    assert "agent_events:1" in health["features"] and health["agent"]["admin_ref"] == ref(ADMIN)
     world.wechat.say(CREATOR, CREATOR, "你好，想合作，电话 13800001111", world.clock.now)
     run.poll()
     assert feed_of(run) == [("private", "other", 1, ref(CREATOR))]
@@ -689,7 +694,7 @@ def test_the_admins_cc_is_still_a_cc_task_a_command_still_runs_and_a_plain_line_
     assert feed_of(run) == [("private", "other", 1, ref(ADMIN))]                 # only the plain line
     assert [chat for chat, _ in world.sent] == [ADMIN, ADMIN]                    # the cc's receipt and the status
     assert world.sent[1][1].startswith("账号状态")
-    assert call(run, "/relay/health")[1]["agent"] == {"admin_ref": ref(ADMIN)}
+    assert call(run, "/relay/health")[1]["agent"]["admin_ref"] == ref(ADMIN)
 
 
 def test_a_chat_outside_the_read_switch_makes_no_event_and_takes_todays_route(world):

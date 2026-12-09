@@ -884,10 +884,14 @@ class AgentSendConfigTests(unittest.TestCase):
                              ({**self.RELAY, "agent_send": "on"}, "CLAUDE_RELAY_READ_CHATS"),
                              ({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": "off"}, "CLAUDE_RELAY_READ_CHATS"),
                              ({"agent_send": "on", "claude_relay": "off", "claude_relay_read_chats": "*"}, "CLAUDE_RELAY=on"),
-                             ({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": "*", "prm_edge": "on"}, "PRM_EDGE")):
+                             ({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": "*", "prm_edge": "on"}, "PRM_EDGE"),
+                             # (G10: the Mac's edge side has no WeChat to send with: a config error, as for AGENT_MODE)
+                             ({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": "*", "wechat_backend": "edge"},
+                              "WECHAT_BACKEND=edge")):
             with self.assertRaises(RuntimeError) as ctx:
                 _validate_config(values)
             self.assertIn(word, str(ctx.exception), values)
+        _validate_config({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": "*", "wechat_backend": "wcdb"})
 
     def test_where_the_settings_stop_it(self):
         from types import SimpleNamespace

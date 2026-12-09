@@ -269,6 +269,12 @@ class ClaudeRelay:
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 
+    @property
+    def listening(self) -> bool:
+        """The HTTP server is up (``start`` opened its port): somebody can reach the paths.  False before ``start`` and after
+        a port that could not be opened (``start`` raised), and after ``stop``."""
+        return self._server is not None
+
     def attach_edge(self, edge, token: str) -> None:
         """Let ``edge`` (src/edge EdgeService) answer /edge/* here with ``token``; None detaches."""
         self.edge = edge
@@ -297,12 +303,15 @@ class ClaudeRelay:
         ``agent_send:1`` in GET /relay/health.  ``noter(chat id, text=… | file=…)`` / ``unnoter(note)``: the PRM's
         (``PrmService._note_sent`` / ``_unnote_sent``), called before each message goes and for one that did not; None
         without a PRM.  False, and the paths stay unknown ones, while the switch is off or anything it needs is missing
-        (the settings, 读聊天's reader, a WeChat to send with); the reason is logged when the switch is on."""
+        (the settings, 读聊天's reader, a WeChat to send with, an open HTTP port: ``listening``); the reason is logged when the
+        switch is on."""
         if not agent_door.wanted(self._config):
             return False
         why = agent_door.problem(self._config)
         if not why and (self.peek is None or not self.peek.on):
             why = "no chat reader is attached (读聊天 works only on a backend that can read chats)"
+        if not why and not self.listening:
+            why = "the relay's HTTP port is not open (nobody can reach the door)"
         if not why and self._send is None:
             why = "the bot has no WeChat to send with"
         if not why and (noter is None) != (unnoter is None):
@@ -324,20 +333,23 @@ class ClaudeRelay:
     def enable_agent_events(self) -> bool:
         """agent 模式 (AGENT_MODE): open GET /relay/events, announcing ``agent_events:1`` in GET /relay/health (which then
         also says ``agent.admin_ref``).  False, and the path stays an unknown one, while the switch is off or anything it
-        needs is missing (the settings, 读聊天's reader: the agent reads what it hears of); the reason is logged when the
-        switch is on."""
+        needs is missing (the settings, 读聊天's reader: the agent reads what it hears of; an open HTTP port, ``listening``: a feed
+        nobody can poll would divert every message into nothing); the reason is logged when the switch is on."""
         if not agent_feed.wanted(self._config):
             return False
         why = agent_feed.problem(self._config)
         if not why and (self.peek is None or not self.peek.on):
             why = "no chat reader is attached (读聊天 works only on a backend that can read chats)"
+        if not why and not self.listening:
+            # a feed nobody can poll would divert every message away from the old engine into nothing
+            why = "the relay's HTTP port is not open (nobody can reach the feed): the old engine keeps answering"
         if why:
             logger.warning("AGENT_MODE is on, but the event feed stays off: %s", why)
             return False
         try:
             self.agent_events = agent_feed.AgentEvents(
                 self._config, str(getattr(self._config, "claude_relay_token", "") or ""),
-                db=agent_feed.paths(self._config), resolve=self.peek.resolve, clock=self._clock)
+                db=agent_feed.paths(self._config), chat_ok=self.peek.admits_chat, clock=self._clock)
         except Exception as exc:
             logger.warning("AGENT_MODE is on, but the event feed could not be opened (%s)", type(exc).__name__)
             return False
@@ -455,11 +467,39 @@ class ClaudeRelay:
             if len(self._notice_times) >= NOTIFY_PER_HOUR:
                 return 429, {"error": "too many", "retry_after": int(3600 - (now - self._notice_times[0])) + 1}
             self._notice_times.append(now)
-            self._notices.append({"text": masked, "source": source, "tries": 0, "next_at": now, "queued_at": now})
+        self._queue_notice(masked, source, now)
         logger.info("CLAUDE_RELAY_NOTIFY: a text of %d characters from %s (%s) queued for the admin's chat",
                     len(masked), source, address or "?")
-        self._wake.set()
         return 202, {"queued": True}
+
+    def _queue_notice(self, text: str, source: str, now: float) -> None:
+        """One text into the admin-notice queue (``_send_notices`` sends it to ADMIN_WXID's own chat, with its retries): what
+        ``notify`` does after its checks, and what the bot's own notices use (not counted against NOTIFY_PER_HOUR, and not
+        needing CLAUDE_RELAY_NOTIFY: the switch is for the tools' HTTP path)."""
+        with self._notice_lock:
+            self._notices.append({"text": text, "source": source, "tries": 0, "next_at": now, "queued_at": now})
+        self._wake.set()
+
+    def _watch_the_agent(self, now: float) -> None:
+        """AGENT_MODE: the agent has not asked for events for DEAD_AFTER_SEC while some wait (``AgentEvents.outage_due``): ONE
+        line to the admin's own chat, through the notice queue; again only after the agent polled and went quiet again.  Nothing
+        else is done (no fallback: the admin decides).  Never raises."""
+        feed = self.agent_events
+        if feed is None:
+            return
+        try:
+            if not feed.outage_due(now):
+                return
+            why = self.notify_problem()
+            if why:
+                logger.warning("AGENT_MODE: the agent has not asked for events for %d minutes, and the admin cannot be told: %s",
+                               agent_feed.DEAD_AFTER_SEC // 60, why)
+                return
+            self._queue_notice(agent_feed.DEAD_NOTICE, "agent_watch", now)
+            logger.warning("AGENT_MODE: the agent has not asked for events for %d minutes while some wait; the admin is told",
+                           agent_feed.DEAD_AFTER_SEC // 60)
+        except Exception:
+            logger.exception("AGENT_MODE: the watch on the agent failed")
 
     def _send_notices(self, now: float) -> None:
         """The queued texts of ``notify`` to ADMIN_WXID, in order.  One WeChat does not take is tried again every
@@ -1331,6 +1371,7 @@ class ClaudeRelay:
             self._expire_asks()
             return
         self._send_asks()
+        self._watch_the_agent(now)
         if self._notices:
             self._send_notices(now)
         agent = self.agent_send

@@ -138,26 +138,29 @@ def _stays_with_the_relay(ctx: RouteContext) -> bool:
 
 def agent(ctx: RouteContext) -> Optional[Stop]:
     """AGENT_MODE=on (src/relay/agent_events.py): the agent, not the PRM drafting step, takes the conversation.  A message of a
-    chat the read switch (CLAUDE_RELAY_READ_CHATS) allows -- private or group, a creator's, a stranger's or the admin's -- is
-    recorded as an event the agent long-polls (GET /relay/events: which chat, who, when, how many lines; never the words) and
-    the route ends here, silently: nothing is drafted, nothing is answered, nothing is stored again.  After ``persist`` (the
+    chat that is the agent's -- private or group, a creator's, a stranger's or the admin's -- is recorded as an event the agent
+    long-polls (GET /relay/events: which chat, who, when, how many lines; never the words) and the route ends here, silently:
+    nothing is drafted, nothing is answered, nothing is stored again.  "The agent's" is judged by the chat's id, with the lookup
+    读聊天 and the send door make (``AgentEvents.admits_chat``: the chat is in WeChat's session list and the read switch,
+    CLAUDE_RELAY_READ_CHATS, allows the name it has there), never by the name this message carries.  After ``persist`` (the
     message is kept as ever; a duplicate never made an event) and before ``claude_relay``.
 
-    What stays the route's: a chat the read switch does not allow; and in a private chat a line the later steps take as
-    theirs, by the admin or another allowed person, an explicit ``cc …`` (CLAUDE_RELAY_ONLY, the convenience of leaving "cc"
-    out, does not count: every plain line of the admin is the agent's) or an answer to Claude's approval request, and the
-    admin's own commands.  A picture or file of an allowed person is the agent's event AND is held by the relay for their next
-    cc task as ever (``ClaudeRelay.hold_attachment``: no reply).  The switch off, or the feed not open: not a step at all.  A failure of its own (the feed's
-    database, a check): one log line without any words, and the message goes on to the later steps as without the switch
-    -- the old engine answers it."""
+    What stays the route's: a chat that is not the agent's (the switch does not allow it, or the session list does not have it
+    yet: no event, the old route handles it); and in a private chat a line the later steps take as theirs, by the admin or
+    another allowed person, an explicit ``cc …`` (CLAUDE_RELAY_ONLY, the convenience of leaving "cc" out, does not count: every
+    plain line of the admin is the agent's) or an answer to Claude's approval request, and the admin's own commands.  A picture
+    or file of an allowed person is the agent's event AND is held by the relay for their next cc task as ever
+    (``ClaudeRelay.hold_attachment``: no reply).  The switch off, or the feed not open: not a step at all.  A failure of its own
+    (the feed's database, a check): one log line without any words, and the message goes on to the later steps as without the
+    switch -- the old engine answers it."""
     events = getattr(ctx.router, "_agent_events", None)
     if events is None:
         return None
     try:
         msg = ctx.msg
         group = bool(msg.get("is_group", True))
-        name = str(msg.get("group_name") or msg.get("chat_name") or "")
-        if events.closed or not events.admits(name):
+        chat = str(msg.get("chat_id") or "")
+        if events.closed or not events.admits_chat(chat):          # (by the chat's id, as 读聊天 and the send door judge it)
             return None
         if not group and _stays_with_the_relay(ctx):
             return None
@@ -165,8 +168,8 @@ def agent(ctx: RouteContext) -> Optional[Stop]:
             lines = max(1, int(msg.get("_burst_count") or 1))
         except (TypeError, ValueError):
             lines = 1
-        recorded = events.record(str(msg.get("chat_id") or ""), name, "group" if group else "private",
-                                 "system" if is_system_line(msg) else "other", msg.get("timestamp"), lines)
+        recorded = events.record(chat, "group" if group else "private", "system" if is_system_line(msg) else "other",
+                                 msg.get("timestamp"), lines)
     except Exception as exc:
         logger.warning("AGENT_MODE: this message could not be handed to the agent (%s); the route goes on as without it",
                        type(exc).__name__)

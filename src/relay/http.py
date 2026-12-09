@@ -54,12 +54,16 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
                                        404 as an unknown path; "features" has "agent_send:1" while on)
     POST /relay/send/uploads?name=<file name>   the bytes of a file for ONE send (at most 20 MB)
                                        -> {"upload_id", "size", "sha256"}
-    GET  /relay/sends/<send_id>        {"send_id", "status", "error", "queued_at", "sent_at"}
+    GET  /relay/sends/<send_id>        {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"} (status:
+                                       queued | sending | sent | partial | failed | expired | indeterminate)
     GET  /relay/events?after=<id>&wait=<0..25>&limit=<1..200>   {"events": [{"id", "ref", "kind", "who", "at", "n"}],
-                                       "last"} (``"reset": true`` and no events when ``after`` is past ``last``): the feed of
+                                       "last", "first"} (``"first"``: the oldest id kept; ``"dropped": true`` when ``after <
+                                       first - 1``: events were deleted before the agent fetched them; ``"reset": true`` and
+                                       no events when ``after`` is past ``last``): the feed of
                                        "chat X has something new" (AGENT_MODE, src/relay/agent_events.py; no text, no name;
                                        long-polls up to ``wait`` seconds; off: 404 as an unknown path; "features" has
-                                       "agent_events:1" and /relay/health has "agent": {"admin_ref"} while on)
+                                       "agent_events:1" and /relay/health has "agent": {"admin_ref", "last_poll_at"} while on:
+                                       the ref of the admin's own chat, and when this feed was last asked, epoch seconds or null)
 
 A separate server on its own port (not the console's), standard library only.
 ``/edge/*`` (the WeChat edge for the Mac business service, PRM_EDGE) is answered by
@@ -74,6 +78,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -192,7 +197,7 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 answer[PRM_DB_KEY] = identity
             feed = getattr(self.relay, "agent_events", None)
             if isinstance(feed, agent_events.AgentEvents):      # (AGENT_MODE: which chat is the operator's: a ref, never a wxid)
-                answer["agent"] = {"admin_ref": feed.admin_ref()}
+                answer["agent"] = {"admin_ref": feed.admin_ref(), "last_poll_at": feed.last_poll_at}
             self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)
@@ -237,8 +242,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
             else:
                 status, answer = feed.answer(parse_qs(url.query), self.client_address[0])
                 self._json(status, answer)
-        elif agent_send.SENDS_PATH.match(url.path) and getattr(self.relay, "agent_send", None) is not None:
-            answer = self.relay.agent_send.status(agent_send.SENDS_PATH.match(url.path).group(1))
+        elif agent_send.SENDS_PATH.fullmatch(url.path) and getattr(self.relay, "agent_send", None) is not None:
+            answer = self.relay.agent_send.status(agent_send.SENDS_PATH.fullmatch(url.path).group(1))
             if answer is None:
                 self._json(404, {"error": "not found"})
             else:
@@ -296,17 +301,30 @@ class _RelayHandler(BaseHTTPRequestHandler):
             shutil.copyfileobj(f, self.wfile, 1024 * 1024)
 
     def _agent_upload(self, query: str) -> None:
-        """POST /relay/send/uploads?name=…: the raw bytes of one file for one send (AGENT_SEND)."""
+        """POST /relay/send/uploads?name=…: the raw bytes of one file for one send (AGENT_SEND).  A body that sends no data for
+        ``agent_send.UPLOAD_IDLE_SEC`` is dropped: 408, the part that came deleted (a stalled upload never holds a thread
+        or a place among the pending ones for good)."""
         name = parse_qs(query).get("name", [""])[0]
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
         try:
+            self.connection.settimeout(agent_send.UPLOAD_IDLE_SEC)
+        except OSError:
+            pass
+        try:
             status, answer = self.relay.agent_send.upload(name, self.rfile.read, length, self.client_address[0])
+        except socket.timeout:
+            logger.warning("AGENT_SEND: an upload sent no data for %d s; dropped", agent_send.UPLOAD_IDLE_SEC)
+            status, answer = 408, {"error": "timeout", "why": f"{agent_send.UPLOAD_IDLE_SEC} 秒没有收到数据，这次上传作废了"}
         except OSError as e:
             logger.warning("AGENT_SEND: an upload did not arrive whole (%s)", type(e).__name__)
             status, answer = 400, {"error": "incomplete upload"}
+        try:
+            self.connection.settimeout(None)
+        except OSError:
+            pass
         if status != 200:
             self.close_connection = True               # (the body may not have been read)
         self._json(status, answer)
