@@ -770,9 +770,11 @@ def test_the_own_message_hook_is_not_wrapped_or_changed_and_hears_what_it_heard_
         assert run.backend._own_message_hook is spy                                  # (not wrapped)
         return run, hooked
 
-    off, off_hooked = script(world, "off")
+    start = world.clock.now                    # (both runs on the same clock: a World starts at the wall clock's second, and
+    off, off_hooked = script(world, "off")     #  the message ids compared below are made from the lines' times)
     assert off.backend._own_line_feed is None and off.relay.agent_events is None
     fresh = World(world.tmp)
+    fresh.clock.now = start
     fresh.servers, fresh.plain = world.servers, world.plain
     on, on_hooked = script(fresh, "on")
     assert on.backend._own_line_feed == on.relay.agent_events.own_line
