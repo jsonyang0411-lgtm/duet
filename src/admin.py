@@ -202,6 +202,13 @@ class AdminCommandHandler:
         """
         return self._command(content.strip()) is not None
 
+    def takes(self, content: str, msg: Optional[dict] = None) -> bool:
+        """Would ``handle`` run this line as an admin command (the help included), recognised without running it?  With ``msg``
+        too: 合作单指令 and the answers to a notice are recognised by the message (a quote).  The route's ``agent`` step
+        (AGENT_MODE) asks it: such a line stays the admin_command step's."""
+        content = content.strip()
+        return content in HELP_COMMANDS or self._command(content, msg) is not None
+
     def _command(self, content: str, msg: Optional[dict] = None):
         """The management command ``content`` is, as ``run()``; else None (``msg``: the message, for 合作单指令)."""
         if content in STATUS_COMMANDS:

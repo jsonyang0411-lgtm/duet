@@ -19,8 +19,8 @@ class StepCase(RouterCase):
 class OrderTests(StepCase):
     def test_the_chain_has_the_documented_order_and_unique_names(self):
         names = [step.name for step in S.ROUTE_STEPS]
-        assert names == ["self_message", "edge", "wechat_review", "persist", "claude_relay", "prm", "admin_command",
-                         "silence"]
+        assert names == ["self_message", "edge", "wechat_review", "persist", "agent", "claude_relay", "prm",
+                         "admin_command", "silence"]
         assert len(set(names)) == len(names) and all(step.doc for step in S.ROUTE_STEPS)
 
     def test_the_last_step_always_ends_the_route_in_silence(self):
@@ -140,7 +140,7 @@ class TheServiceSteps(StepCase):
     def test_steps_without_their_service_pass_the_message_on(self):
         self.router()
         bare = SimpleNamespace(_config=SimpleNamespace(admin_wxid=ADMIN))
-        for step in (S.edge, S.wechat_review, S.claude_relay, S.prm):
+        for step in (S.edge, S.wechat_review, S.agent, S.claude_relay, S.prm):
             assert step(RouteContext(router=bare, msg=private_msg("x", "你好"), trace=self.trace)) is None
 
     def test_the_admins_answer_to_a_draft_notification_ends_the_route_before_it_is_stored(self):

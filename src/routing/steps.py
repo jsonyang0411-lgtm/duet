@@ -5,8 +5,10 @@ allowed people's ``cc`` tasks to Claude Code on the Mac (src/relay), hands the
 registered creators' private messages to the PRM copilot or to the Mac business
 service (src/prm, src/edge), takes the admin's answers to the drafts told to the admin's
 private chat (PRM_WECHAT_REVIEW, src/prm/wechat_review.py), and answers the admin's
-account commands in a private chat (src/admin.py).  Each step either ends the route
-with ``Stop(value)`` or returns ``None`` to pass the message on.
+account commands in a private chat (src/admin.py).  With AGENT_MODE the chats the agent hears
+(src/agent, a process beside the bot) are handed to it as silent events instead of to the PRM
+copilot.  Each step either ends the route with ``Stop(value)`` or returns ``None`` to pass the
+message on.
 
 Whatever no step took ends in ``silence``: every group message, every other private
 message.  There is no model to call and no path to one, whatever the settings say.
@@ -20,6 +22,7 @@ import logging
 import re
 from typing import Optional
 
+from ..relay.agent_events import is_system_line
 from .context import RouteContext, RouteStep, Stop
 
 logger = logging.getLogger("src.router")
@@ -117,6 +120,63 @@ def persist(ctx: RouteContext) -> Optional[Stop]:
     return None
 
 
+def _stays_with_the_relay(ctx: RouteContext) -> bool:
+    """AGENT_MODE: is this private line one the later steps take as theirs -- an allowed person's explicit ``cc …`` (or their
+    answer to an approval Claude asked: ``ClaudeRelay.explicit_request``, whatever CLAUDE_RELAY_ONLY says), or, from
+    ADMIN_WXID, an admin command (``AdminCommandHandler.takes``, the help included)?  Everything else is the agent's."""
+    router, msg = ctx.router, ctx.msg
+    explicit = getattr(getattr(router, "_claude_relay", None), "explicit_request", None)
+    if callable(explicit) and explicit(msg):
+        return True
+    admin = str(getattr(router._config, "admin_wxid", "") or "")
+    takes = getattr(getattr(router, "_admin", None), "takes", None)
+    if admin and callable(takes) and msg.get("sender_id") == admin:
+        content = _QUOTE_PREFIX.sub("", str(msg.get("content", "") or "")).strip()
+        return bool(content) and bool(takes(content, msg))
+    return False
+
+
+def agent(ctx: RouteContext) -> Optional[Stop]:
+    """AGENT_MODE=on (src/relay/agent_events.py): the agent, not the PRM drafting step, takes the conversation.  A message of a
+    chat the read switch (CLAUDE_RELAY_READ_CHATS) allows -- private or group, a creator's, a stranger's or the admin's -- is
+    recorded as an event the agent long-polls (GET /relay/events: which chat, who, when, how many lines; never the words) and
+    the route ends here, silently: nothing is drafted, nothing is answered, nothing is stored again.  After ``persist`` (the
+    message is kept as ever; a duplicate never made an event) and before ``claude_relay``.
+
+    What stays the route's: a chat the read switch does not allow; and in a private chat a line the later steps take as
+    theirs, by the admin or another allowed person, an explicit ``cc …`` (CLAUDE_RELAY_ONLY, the convenience of leaving "cc"
+    out, does not count: every plain line of the admin is the agent's) or an answer to Claude's approval request, and the
+    admin's own commands.  The switch off, or the feed not open: not a step at all.  A failure of its own (the feed's
+    database, a check): one log line without any words, and the message goes on to the later steps as without the switch
+    -- the old engine answers it."""
+    events = getattr(ctx.router, "_agent_events", None)
+    if events is None:
+        return None
+    try:
+        msg = ctx.msg
+        group = bool(msg.get("is_group", True))
+        name = str(msg.get("group_name") or msg.get("chat_name") or "")
+        if events.closed or not events.admits(name):
+            return None
+        if not group and _stays_with_the_relay(ctx):
+            return None
+        try:
+            lines = max(1, int(msg.get("_burst_count") or 1))
+        except (TypeError, ValueError):
+            lines = 1
+        recorded = events.record(str(msg.get("chat_id") or ""), name, "group" if group else "private",
+                                 "system" if is_system_line(msg) else "other", msg.get("timestamp"), lines)
+    except Exception as exc:
+        logger.warning("AGENT_MODE: this message could not be handed to the agent (%s); the route goes on as without it",
+                       type(exc).__name__)
+        return None
+    if recorded is None:
+        return None
+    ctx.trace.redact("[交给 agent 的消息，内容不记录]")
+    ctx.trace.reason("agent")
+    return Stop(None)
+
+
 def claude_relay(ctx: RouteContext) -> Optional[Stop]:
     """``cc ...`` in an allowed person's private chat is a job for Claude Code on the Mac
     (CLAUDE_RELAY=on, src/relay): the reply is the receipt, the result comes later."""
@@ -204,6 +264,8 @@ ROUTE_STEPS: tuple[RouteStep, ...] = (
     RouteStep("wechat_review", wechat_review,
               "the admin's answer to a draft notification (PRM_WECHAT_REVIEW), private chat only, not stored"),
     RouteStep("persist", persist, "store the message; duplicates stop here"),
+    RouteStep("agent", agent,
+              "AGENT_MODE: a chat the agent hears becomes a silent event for it; the admin's cc and commands go on"),
     RouteStep("claude_relay", claude_relay, "cc ... from an allowed private chat goes to the Mac"),
     RouteStep("prm", prm, "a registered creator's message: a silent draft job, the console decides"),
     RouteStep("admin_command", admin_command, "the admin's account commands, private chat only"),

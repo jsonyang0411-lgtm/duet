@@ -232,6 +232,8 @@ class Bot:
         prm = self._start_prm(config, router, backend, relay)
         # AGENT_SEND: the agent's door into a chat (POST /relay/send), once the PRM its sends are noted for is there
         self._wire_agent_send(config, relay, prm)
+        # AGENT_MODE: the agent hears the chats (GET /relay/events); the route's ``agent`` step and this account's own lines feed it
+        self._wire_agent_events(config, router, relay, backend)
         # PRM_BUYIN_SYNC_MIN: who a 抖音百应 private message is from, by the 达人名单's 抖音号 / 平台 UID
         self._wire_prm_directory(prm, influencer_store)
         # WECHAT_BACKEND=edge 加 PRM_COPILOT=on：名单合一、发送失败告诉 PRM；达人资料在后台线程里查
@@ -688,6 +690,39 @@ class Bot:
                 return False
             return bool(enable(None, None))
         return bool(enable(prm._note_sent, prm._unnote_sent))
+
+    @staticmethod
+    def _wire_agent_events(config, router, relay, backend) -> bool:
+        """agent 模式 (AGENT_MODE, src/relay/agent_events.py): the relay opens GET /relay/events, the router's ``agent`` step
+        (src/routing/steps.py) records other people's lines and WeChat's own, and this account's own lines become events too:
+        the backend's own-message hook (what PRM wired: an operator replying by hand takes a chat over) is wrapped, so it hears
+        each own line first and as before (an error of its own is still its own), then the feed.  A failure of the feed never
+        reaches the hook.  The backend tells the hook only the own lines of the chats it tells it of today (a registered
+        creator's private chat, a group it watches), so no more own lines than that become events.  False, and nothing
+        changes, with the switch off or anything it needs missing."""
+        enable = getattr(relay, "enable_agent_events", None)
+        if relay is None or not callable(enable) or getattr(config, "agent_mode", "off") != "on":
+            return False
+        if not enable():
+            return False
+        feed = relay.agent_events
+        router._agent_events = feed
+        set_hook = getattr(backend, "set_own_message_hook", None)
+        if not callable(set_hook):
+            logger.warning("AGENT_MODE: this WeChat backend does not report this account's own lines; the agent will not "
+                           "hear them")
+            return True
+        previous = getattr(backend, "_own_message_hook", None)
+
+        def hear_own_line(msg: dict) -> None:
+            try:
+                if previous is not None:
+                    previous(msg)
+            finally:
+                feed.own_line(msg)
+
+        set_hook(hear_own_line)
+        return True
 
     @staticmethod
     def _start_prm(config, router, backend, relay):

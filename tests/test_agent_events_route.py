@@ -1,0 +1,588 @@
+"""agent 模式 (AGENT_MODE, 2026-12-09): the route's ``agent`` step (src/routing/steps.py) and the feed it fills.
+
+With the switch on, a message of a chat the read switch (CLAUDE_RELAY_READ_CHATS) allows is recorded as an event the agent
+long-polls (no words) and the route ends there, silently: the PRM drafting step never sees it, nothing is answered.  The admin's
+own private chat is the exception for what the later steps take as theirs: an explicit ``cc …`` and the admin's commands go on
+as ever; every other line of the admin is the agent's.  A failure of the step lets the route go on as without the switch.
+
+Two parts: the step with a real router, relay and admin handler (``Gateway``), and the whole of it with the real WCDB backend over
+a fake WeChat database, the relay HTTP server and PRM, wired as Bot.run wires them (tests/test_prm_catchup.py ``World``).
+Every name, wxid and word is made up.
+"""
+
+import json
+import logging
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from router_support import ADMIN, BOT, NOW, RouterCase, admin_msg, group_msg, private_msg
+from test_prm import CREATOR
+from test_prm_catchup import GROUP, ME, STRANGER, World, text_lines
+from test_prm_route_redlines import heard
+
+from src.admin import RELAY_HELP
+from src.bot import Bot as WeBot
+from src.relay import agent_events as feed_module
+from src.relay import peek
+from src.relay.http import serve
+from src.relay.service import ClaudeRelay
+from src.relay.store import RelayStore
+from src.routing import steps as S
+from src.routing.context import RouteContext
+
+TOKEN = "t" * 32
+COLLEAGUE = "wxid_colleague9"
+SECRET = "机密话语XYZ"
+
+
+# ── the step, one message at a time ───────────────────────────────────────
+
+class Gateway(RouterCase):
+    """A real router, relay and admin handler as the Bot makes them with AGENT_MODE on, and the feed the step fills."""
+
+    def gateway(self, *, relay_only=False, mode="on", read="*", wxids=(), **config):
+        router = self.router(**config)
+        cfg = SimpleNamespace(
+            claude_relay="on", claude_relay_token=TOKEN, claude_relay_host="127.0.0.1", claude_relay_port=0,
+            claude_relay_prefix="cc", claude_relay_wxids=list(wxids), claude_relay_db=":memory:",
+            claude_relay_max_chars=1500, admin_wxid=ADMIN, claude_relay_only="on" if relay_only else "off",
+            claude_relay_read_chats=read, agent_mode=mode)
+        self.now = [float(NOW)]
+        self.relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), clock=lambda: self.now[0],
+                                 reserved=router._admin.is_command, extra_help=RELAY_HELP)
+        router._claude_relay = self.relay
+        self.events = feed_module.AgentEvents(cfg, TOKEN, clock=lambda: self.now[0]) if mode == "on" else None
+        router._agent_events = self.events
+        self.cfg = cfg
+        return router
+
+    def jobs(self) -> list:
+        return self.relay.store.list_jobs(limit=1000)
+
+    def heard(self) -> list:
+        """The feed as the agent gets it: (kind, who, n, the chat's ref) of each event."""
+        if self.events is None:
+            return []
+        return [(e["kind"], e["who"], e["n"], e["ref"]) for e in self.events.answer({"after": ["0"], "limit": ["200"]})[1]["events"]]
+
+
+GROUP_MESSAGES = [
+    dict(content="大家好"),
+    dict(content=f"@{BOT} 你好", is_at_mentioned=True),
+    dict(content="你刚才说的不对", is_reply_to_bot=True, quoted_content="上一句"),
+    dict(content="cc 跑一下测试", sender_id=ADMIN, sender_name="管理员"),
+    dict(content="同意好友", sender_id=ADMIN, sender_name="管理员"),
+    dict(content="接群", sender_id=ADMIN, sender_name="管理员"),
+    dict(content="\"新人\"加入了群聊", is_system_join=True, new_member_id="wxid_new"),
+    dict(content="[图片]", msg_type=3),
+    dict(content="[语音]", msg_type=34),
+]
+
+
+class TheSwitchOffIsTheRouteOfToday(Gateway):
+    def cases(self):
+        """Every kind of line the red lines of the route name: a group's, a stranger's, the admin's, a colleague's."""
+        out = [group_msg(f"g{i}", **fields) for i, fields in enumerate(GROUP_MESSAGES)]
+        for i, text in enumerate(("你好", "cc 跑测试", "同意", "拒绝", "同意好友", "帮助", "查状态", "cc 状态", "1", "[语音] 跑一下。")):
+            out.append(admin_msg(f"a{i}", text, **({"msg_type": 34} if text.startswith("[语音]") else {})))
+            out.append(private_msg(f"s{i}", text, sender_id="wxid_stranger"))
+            out.append(private_msg(f"c{i}", text, sender_id=COLLEAGUE))
+        out.append(admin_msg("a-pic", "[图片]", msg_type=3))
+        out.append(admin_msg("a-sys", "你撤回了一条消息", msg_type=10000))
+        return out
+
+    def run_all(self, router):
+        results = []
+        for msg in self.cases():
+            reply = router.handle(dict(msg))
+            results.append((msg["message_id"], reply, self.trace.notes.get("ended_by"), tuple(self.trace.reasons)))
+            self.trace.reasons.clear()
+        return results, sorted((job["chat_id"], job["text"], job["kind"]) for job in self.jobs())
+
+    def test_every_case_ends_where_it_ended_without_the_step_the_switch_off_or_the_feed_not_open(self):
+        for relay_only in (False, True):
+            wanted = None
+            for how in ("the step is not in the chain", "the step, the switch off (no feed)"):
+                router = self.gateway(relay_only=relay_only, mode="off", wxids=(ADMIN, COLLEAGUE))
+                if how.startswith("the step is not"):
+                    router._route_steps = tuple(step for step in router._route_steps if step.name != "agent")
+                else:
+                    self.assertIsNone(router._agent_events)
+                    self.assertIn("agent", [step.name for step in router._route_steps])
+                self.assertIsNone(self.relay.agent_events)
+                got = self.run_all(router)
+                self.assertTrue(got[1])                                    # (the cases do make relay jobs, and answers)
+                self.assertNotIn("agent", [ended for _, _, ended, _ in got[0]])
+                if wanted is None:
+                    wanted = got
+                self.assertEqual(got, wanted, (relay_only, how))
+
+    def test_the_off_step_is_a_pass_and_never_looks_at_the_message(self):
+        router = self.gateway(mode="off")
+        ctx = RouteContext(router=router, msg=MagicMock(), trace=self.trace)
+        assert S.agent(ctx) is None
+        bare = SimpleNamespace(_config=SimpleNamespace(admin_wxid=ADMIN))
+        assert S.agent(RouteContext(router=bare, msg=private_msg("x", "你好"), trace=self.trace)) is None
+        assert S.agent(RouteContext(router=MagicMock(_agent_events=None), msg=private_msg("x", "你好"), trace=self.trace)) is None
+
+
+class TheStepOn(Gateway):
+    def test_a_group_message_is_one_event_and_nothing_else(self):
+        for relay_only in (False, True):
+            router = self.gateway(relay_only=relay_only)
+            for i, fields in enumerate(GROUP_MESSAGES):
+                assert router.handle(group_msg(f"g{relay_only}{i}", chat_id=f"{i}@chatroom", **fields)) is None, fields
+                assert self.trace.notes["ended_by"] == "agent", fields
+            assert self.jobs() == []
+            heard = self.heard()
+            assert len(heard) == len(GROUP_MESSAGES) and {(k, w) for k, w, _, _ in heard} == {("group", "other"), ("group", "system")}
+            assert [w for _, w, _, _ in heard].count("system") == 1                      # (the join line)
+            assert self.trace.redacted == "[交给 agent 的消息，内容不记录]" and self.trace.reasons[-1] == "agent"
+            assert self.stored(router, f"g{relay_only}0") == 1                             # (kept as ever: persist came first)
+
+    def test_a_strangers_private_message_is_an_event_a_cc_of_hers_too(self):
+        router = self.gateway()
+        for i, text in enumerate(("你好", "cc 跑一下测试", "同意", "同意好友", "[图片]")):
+            assert router.handle(private_msg(f"s{i}", text, sender_id="wxid_stranger",
+                                             **({"msg_type": 3} if text == "[图片]" else {}))) is None
+            assert self.trace.notes["ended_by"] == "agent"
+        assert self.jobs() == []
+        [(kind, who, n, ref)] = self.heard()                                    # (one chat, one who, within 3 s: one event)
+        assert (kind, who, n, ref) == ("private", "other", 5, peek.chat_ref(TOKEN, "wxid_stranger"))
+
+    def test_the_admins_cc_still_becomes_a_cc_job_and_makes_no_event(self):
+        for relay_only in (False, True):
+            router = self.gateway(relay_only=relay_only)
+            reply = router.handle(admin_msg("a1", "cc 跑一下测试"))
+            assert reply and "#" in reply and self.trace.notes["ended_by"] == "claude_relay"
+            for i, line in enumerate(("CC 查一下", "/cc 再查", "cc：用冒号", f"{ADMIN}: cc 带着引用前缀", "cc 状态", "cc 帮助")):
+                assert router.handle(admin_msg(f"a-{i}", line)) is not None, line
+                assert self.trace.notes["ended_by"] == "claude_relay", line
+            assert self.heard() == [] and len(self.jobs()) >= 1
+
+    def test_a_voice_that_says_cc_is_a_cc_job_and_one_that_does_not_is_the_agents(self):
+        router = self.gateway()
+        assert router.handle(admin_msg("v1", "[语音] cc 帮我查一下。", msg_type=34)) is not None
+        assert self.trace.notes["ended_by"] == "claude_relay" and self.heard() == [] and len(self.jobs()) == 1
+        assert router.handle(admin_msg("v2", "[语音] 随便聊聊。", msg_type=34)) is None
+        assert self.trace.notes["ended_by"] == "agent" and len(self.jobs()) == 1 and len(self.heard()) == 1
+
+    def test_the_admins_commands_still_run_and_make_no_event(self):
+        for relay_only in (False, True):
+            router = self.gateway(relay_only=relay_only)
+            for i, text in enumerate(("查状态", "同意好友", f"{ADMIN}: 查状态", "添加好友 abcdef")):
+                reply = router.handle(admin_msg(f"c{i}", text))
+                assert reply and self.trace.notes["ended_by"] == "admin_command", text
+            assert self.heard() == [] and self.jobs() == []
+        # the help: the admin's own, as today; with CLAUDE_RELAY_ONLY the relay's (it is no ``is_command``: as before)
+        for relay_only, ended in ((False, "admin_command"), (True, "claude_relay")):
+            router = self.gateway(relay_only=relay_only)
+            assert router.handle(admin_msg("h1", "帮助")) and self.trace.notes["ended_by"] == ended
+            assert self.heard() == []
+
+    def test_every_other_line_of_the_admin_is_the_agents_even_with_the_cc_left_out_allowed(self):
+        """CLAUDE_RELAY_ONLY (every plain line is a cc task) does not count in AGENT_MODE: explicit cc only."""
+        for relay_only in (False, True):
+            router = self.gateway(relay_only=relay_only)
+            for i, text in enumerate(("你好", "把这个款的价格改一下", "同意", "拒绝", "1", "执行 12", "ccc 不是前缀", "我要 cc 一下")):
+                assert router.handle(admin_msg(f"p{i}", text)) is None, text
+                assert self.trace.notes["ended_by"] == "agent", text
+            assert router.handle(admin_msg("pic", "[图片]", msg_type=3)) is None and self.trace.notes["ended_by"] == "agent"
+            assert router.handle(admin_msg("file", "[文件]", msg_type=49, file_name="表.xlsx")) is None
+            assert self.trace.notes["ended_by"] == "agent"
+            assert self.jobs() == []
+            [(kind, who, n, ref)] = self.heard()
+            assert (kind, who, n, ref) == ("private", "other", 10, peek.chat_ref(TOKEN, ADMIN))
+
+    def test_an_answer_to_an_approval_claude_asked_stays_the_relays_and_a_plain_agree_is_the_agents(self):
+        router = self.gateway()
+        assert router.handle(admin_msg("y0", "cc 做点事")) is not None
+        running = self.relay.next_job(0, ("admin",))
+        self.now[0] += 5
+        assert self.relay.ask(running["id"], {"tool": "Bash", "detail": "rm x"})["ask_id"]
+        self.now[0] += 5
+        assert router.handle(admin_msg("y1", "同意", timestamp=NOW + 10)) is not None
+        assert self.trace.notes["ended_by"] == "claude_relay" and self.heard() == []
+        assert router.handle(admin_msg("y2", "同意", timestamp=NOW + 10)) is None          # (nothing is pending now)
+        assert self.trace.notes["ended_by"] == "agent" and len(self.heard()) == 1
+
+    def test_another_allowed_person_keeps_their_cc_and_has_no_commands(self):
+        router = self.gateway(wxids=(ADMIN, COLLEAGUE))
+        assert router.handle(private_msg("k1", "cc 跑一下", sender_id=COLLEAGUE)) is not None
+        assert self.trace.notes["ended_by"] == "claude_relay" and self.heard() == []
+        assert router.handle(private_msg("k2", "同意好友", sender_id=COLLEAGUE)) is None
+        assert self.trace.notes["ended_by"] == "agent"
+        assert router.handle(private_msg("k3", "cc 跑一下", sender_id="wxid_stranger")) is None      # (not allowed: no task)
+        assert self.trace.notes["ended_by"] == "agent" and len(self.jobs()) == 1
+
+    def test_a_chat_the_read_switch_does_not_allow_is_not_heard_and_the_route_is_todays(self):
+        router = self.gateway(read="管理员, 测试群")
+        asked = []
+        real = self.relay.explicit_request
+        self.relay.explicit_request = lambda msg: (asked.append(msg["message_id"]), real(msg))[1]
+        assert router.handle(admin_msg("a1", "你好")) is None and self.trace.notes["ended_by"] == "agent"
+        assert router.handle(group_msg("g1", "大家好")) is None and self.trace.notes["ended_by"] == "agent"
+        assert len(self.heard()) == 2
+        assert router.handle(private_msg("s1", "你好", sender_id="wxid_stranger")) is None
+        assert self.trace.notes["ended_by"] == "silence" and len(self.heard()) == 2 and asked == ["a1"]   # (not even looked at)
+        assert router.handle(group_msg("g2", "大家好", chat_id="other@chatroom", group_name="别的群")) is None
+        assert self.trace.notes["ended_by"] == "silence" and len(self.heard()) == 2
+        # (the admin's cc in a chat not allowed: the relay's as ever; and her commands)
+        router = self.gateway(read="测试群")
+        assert router.handle(admin_msg("a2", "cc 跑一下")) is not None and self.trace.notes["ended_by"] == "claude_relay"
+        assert router.handle(admin_msg("a3", "你好")) is None and self.trace.notes["ended_by"] == "silence"
+        assert router.handle(admin_msg("a4", "帮助")) and self.trace.notes["ended_by"] == "admin_command"
+        assert self.heard() == []
+
+    def test_wechats_own_lines_are_system_events(self):
+        router = self.gateway()
+        assert router.handle(private_msg("w1", "你撤回了一条消息", sender_id="wxid_stranger", msg_type=10000)) is None
+        assert router.handle(group_msg("w2", "拍了拍你", chat_id="7@chatroom", msg_type=49, msg_subtype=62)) is None
+        assert router.handle(group_msg("w3", "红包提示", chat_id="8@chatroom", sender_id="")) is None
+        assert router.handle(group_msg("w4", "有人说话", chat_id="9@chatroom")) is None
+        assert [(k, w) for k, w, _, _ in self.heard()] == [("private", "system"), ("group", "system"), ("group", "system"),
+                                                          ("group", "other")]
+
+    def test_a_merged_burst_counts_its_lines_and_a_duplicate_makes_no_second_event(self):
+        router = self.gateway()
+        msg = private_msg("b1", "一\n二\n三", sender_id="wxid_stranger", _burst_count=3)
+        assert router.handle(dict(msg)) is None
+        assert self.heard()[0][2] == 3
+        assert router.handle(dict(msg)) is None and self.trace.notes["ended_by"] == "persist"      # (the same message again)
+        assert len(self.heard()) == 1 and self.heard()[0][2] == 3
+
+    def test_the_time_of_the_line_is_the_events_time(self):
+        router = self.gateway()
+        router.handle(private_msg("t1", "你好", sender_id="wxid_stranger", timestamp=NOW - 40))
+        router.handle(group_msg("t2", "大家好", chat_id="3@chatroom", timestamp=NOW - 20))
+        assert [e["at"] for e in self.events.answer({})[1]["events"]] == [NOW - 40, NOW - 20]
+
+
+class AFailingFeedLeavesTheRouteAsItWas(Gateway):
+    def without_the_step(self, **kw):
+        router = self.gateway(mode="off", **kw)
+        router._route_steps = tuple(step for step in router._route_steps if step.name != "agent")
+        return router
+
+    def test_a_feed_that_raises_lets_every_message_go_on_to_the_later_steps(self):
+        cases = [admin_msg("f1", "你好"), admin_msg("f2", "cc 跑一下"), admin_msg("f3", "查状态"),
+                 private_msg("f4", "你好", sender_id="wxid_stranger"), group_msg("f5", "大家好")]
+        for relay_only in (False, True):
+            want = []
+            router = self.without_the_step(relay_only=relay_only)
+            for msg in cases:
+                want.append((router.handle(dict(msg, message_id="w" + msg["message_id"])), self.trace.notes["ended_by"]))
+            router = self.gateway(relay_only=relay_only)
+            self.events.record = MagicMock(side_effect=RuntimeError(f"disk full {SECRET}"))
+            got = []
+            for msg in cases:
+                got.append((router.handle(dict(msg)), self.trace.notes["ended_by"]))
+            self.assertEqual(got, want)
+            self.assertNotIn("agent", [ended for _, ended in got])
+            self.assertEqual(self.events.record.call_count, 3)          # (f1, f4, f5: the cc and the command never got there)
+
+    def test_a_check_that_raises_does_the_same_and_logs_one_line_without_any_words(self):
+        records = []
+
+        class Catch(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Catch()
+        logging.getLogger("src.router").addHandler(handler)
+        try:
+            router = self.gateway()
+            self.relay.explicit_request = MagicMock(side_effect=RuntimeError(f"broken {SECRET}"))
+            assert router.handle(admin_msg("e1", f"总结 {SECRET}")) is None
+            assert self.trace.notes["ended_by"] == "silence" and self.heard() == []         # (as without the step)
+        finally:
+            logging.getLogger("src.router").removeHandler(handler)
+        [line] = [r for r in records if "AGENT_MODE" in r]
+        assert "RuntimeError" in line and SECRET not in " ".join(records) and ADMIN not in " ".join(records)
+
+    def test_a_feed_that_was_closed_is_not_a_step_any_more(self):
+        router = self.gateway()
+        self.events.close()
+        assert router.handle(private_msg("z1", "你好", sender_id="wxid_stranger")) is None
+        assert self.trace.notes["ended_by"] == "silence"
+        assert router.handle(admin_msg("z2", "cc 跑一下")) is not None and self.trace.notes["ended_by"] == "claude_relay"
+
+
+# ── the whole of it: the real backend, router, relay, PRM, the relay's HTTP ─
+
+GUEST = "wxid_guest07"                  # (not "wxid_me…": that is ours)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    w = World(tmp_path)
+    w.servers = []
+    yield w
+    for server in w.servers:
+        server.shutdown()
+        server.server_close()
+    w.stop()
+
+
+def agent_run(world, mode="on", read="*", own_hook=None, **settings):
+    """A run of the bot wired as Bot.run wires it with AGENT_MODE ``mode`` (the real ``Bot._wire_agent_events``); ``own_hook``:
+    what the backend's own-message hook is when the feed is wired (PRM's, as ``Run`` set it, when none is given)."""
+    run = world.run(agent_mode=mode, claude_relay_read_chats=read, private_chats="*", **settings)
+    heard(run.backend)
+    if own_hook is not None:
+        run.backend.set_own_message_hook(own_hook)
+    run.relay.set_chat_reader(run.backend)
+    run.opened = WeBot._wire_agent_events(run.router._config, run.router, run.relay, run.backend)
+    run.server = serve(run.relay, "127.0.0.1", 0, TOKEN)
+    world.servers.append(run.server)
+    run.url = "http://%s:%s" % run.server.server_address[:2]
+    return run
+
+
+def call(run, path):
+    req = urllib.request.Request(run.url + path, headers={"Authorization": f"Bearer {TOKEN}"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"null")
+
+
+def feed_of(run):
+    """The agent's view: (kind, who, n, ref) of each event, oldest first; None while the path is an unknown one."""
+    status, body = call(run, "/relay/events?after=0&limit=200")
+    if status == 404:
+        return None
+    assert status == 200
+    return [(e["kind"], e["who"], e["n"], e["ref"]) for e in body["events"]]
+
+
+def ref(chat):
+    return peek.chat_ref(TOKEN, chat)
+
+
+def prm_jobs(world):
+    return [job for job in world.jobs() if job["kind"] == "prm"]
+
+
+def play(world, run):
+    """The same inputs, in the same order, whatever the switch: her private lines, a stranger's, the admin's cc, a command and
+    a plain line, a group's, and one line of this account's own in her chat.  What the bot did."""
+    t = world.clock.now
+    script = [(CREATOR, CREATOR, "你好，想合作", 0), (STRANGER, STRANGER, "在吗", 20), (ADMIN, ADMIN, "cc 查一下今天的订单", 40),
+              (ADMIN, ADMIN, "帮助", 60), (ADMIN, ADMIN, "把这个款的价格改一下", 80), (GROUP, GUEST, "大家好", 100),
+              (CREATOR, ME, "我这边运营回你一下", 120)]
+    for chat, sender, text, delay in script:
+        world.wechat.say(chat, sender, text, t + delay)
+        world.clock.now = t + delay
+        run.poll()
+    return {"sent": [(chat, text.split("\n")[0][:12]) for chat, text in world.sent],
+            "jobs": [(job["kind"], job["chat_id"], text_lines(job) if job["kind"] == "prm" and job["text"] else job["text"])
+                     for job in world.jobs()],
+            "mode": world.prm_store.deal(1)["mode"], "taken_over": len(world.events("takeover")) > 0}
+
+
+def test_the_switch_off_changes_nothing_and_the_path_is_unknown(world):
+    world.register()
+    plain = world.run(private_chats="*")                                        # no AGENT_MODE at all
+    heard(plain.backend)
+    plain_result = play(world, plain)
+    plain.stop()
+    fresh = World(world.tmp)
+    fresh.servers = world.servers
+    fresh.register()
+    off = agent_run(fresh, mode="off")                                          # the switch off, the wiring called
+    assert off.opened is False and off.relay.agent_events is None and off.router._agent_events is None
+    assert feed_of(off) is None and call(off, "/relay/events") == (404, {"error": "not found"})
+    health = call(off, "/relay/health")[1]
+    assert "agent_events:1" not in health["features"] and "agent" not in health
+    assert play(fresh, off) == plain_result
+    # (what today is: her draft job, the admin's cc task, the operator's line took her chat over)
+    assert [job[0] for job in plain_result["jobs"]] == ["prm", "admin"] and plain_result["taken_over"]
+    assert plain_result["mode"] != "copilot" and plain_result["sent"]
+    fresh.stop()
+
+
+def test_the_switch_on_a_registered_creators_private_line_is_an_event_and_is_not_drafted_or_answered(world):
+    world.register()
+    run = agent_run(world)
+    assert run.opened is True and run.relay.agent_events is not None
+    health = call(run, "/relay/health")[1]
+    assert "agent_events:1" in health["features"] and health["agent"] == {"admin_ref": ref(ADMIN)}
+    world.wechat.say(CREATOR, CREATOR, "你好，想合作，电话 13800001111", world.clock.now)
+    run.poll()
+    assert feed_of(run) == [("private", "other", 1, ref(CREATOR))]
+    assert world.jobs() == [] and world.sent == []                              # not drafted, not answered
+    assert world.events("creator_message") == [] and world.prm_store.deal(1)["mode"] == "copilot"
+    assert world.stored(CREATOR) == 1                                           # (kept as ever)
+    body = json.dumps(call(run, "/relay/events?after=0")[1])
+    assert "13800001111" not in body and CREATOR not in body and "想合作" not in body
+
+
+def test_a_stranger_and_a_group_line_are_events_too_and_her_cc_in_her_chat_is_never_a_cc_task(world):
+    world.register()
+    run = agent_run(world)
+    t = world.clock.now
+    world.wechat.say(STRANGER, STRANGER, "在吗，想问个事", t)
+    world.wechat.say(GROUP, GUEST, f"@{BOT} 你好", t + 1)
+    world.wechat.say(CREATOR, CREATOR, "cc 帮我查一下订单", t + 2)
+    world.clock.now += 10
+    run.poll()
+    got = feed_of(run)
+    assert sorted(got) == sorted([("private", "other", 1, ref(STRANGER)), ("group", "other", 1, ref(GROUP)),
+                                  ("private", "other", 1, ref(CREATOR))])
+    assert world.jobs() == [] and world.sent == []
+
+
+def test_in_a_group_the_old_engine_took_over_her_line_is_an_event_not_a_draft_job(world):
+    """老板拉的群 (PRM_BOSS_GROUPS): without AGENT_MODE her line there is a draft job of the group
+    (tests/test_prm_route_redlines.py); with it the agent hears the group instead."""
+    from test_prm_boss_groups import BOSS, BOSS_ID, Backend
+
+    world.register()
+    run = agent_run(world, prm_boss_groups="on", prm_group_with=BOSS)
+    fake = Backend(own=ME)
+    run.prm.boss_groups.attach(fake)
+    run.prm.boss_groups.scan()
+    fake.groups[GROUP] = {"name": "测试群", "members": [ME, BOSS_ID, CREATOR], "joined_at": world.clock.now}
+    run.prm.boss_groups._scanned = 0
+    assert run.prm.boss_groups.scan() == 1 and run.prm.is_party_group(GROUP)
+    world.clock.now += 10
+    world.wechat.say(GROUP, BOSS_ID, "大家好，以后由运营跟你对接", world.clock.now)
+    run.poll()
+    world.clock.now += 10
+    world.wechat.say(GROUP, CREATOR, "好的老板", world.clock.now)
+    run.poll()
+    assert [job for job in world.jobs() if job["text"]] == [] and world.sent == []
+    got = feed_of(run)
+    assert got and {(k, w, r) for k, w, _, r in got} == {("group", "other", ref(GROUP))}
+    assert sum(n for _, _, n, _ in got) == 2 and world.stored(GROUP) >= 2
+
+
+def test_the_admins_cc_is_still_a_cc_task_a_command_still_runs_and_a_plain_line_is_the_agents(world):
+    world.register()
+    run = agent_run(world, claude_relay_only="on")                               # (the convenience of leaving cc out: not here)
+    t = world.clock.now
+    for n, text in enumerate(("cc 查一下今天的订单", "查状态", "把这个款的价格改一下")):
+        world.wechat.say(ADMIN, ADMIN, text, t + n * 10)
+        world.clock.now = t + n * 10
+        run.poll()
+    assert [job["kind"] for job in world.jobs()] == ["admin"]                    # the cc task, and nothing of the plain line
+    assert feed_of(run) == [("private", "other", 1, ref(ADMIN))]                 # only the plain line
+    assert [chat for chat, _ in world.sent] == [ADMIN, ADMIN]                    # the cc's receipt and the status
+    assert world.sent[1][1].startswith("账号状态")
+    assert call(run, "/relay/health")[1]["agent"] == {"admin_ref": ref(ADMIN)}
+
+
+def test_a_chat_outside_the_read_switch_makes_no_event_and_takes_todays_route(world):
+    world.register()
+    run = agent_run(world, read="管理员, 测试群")
+    t = world.clock.now
+    world.wechat.say(CREATOR, CREATOR, "你好，想合作", t)                          # her chat is not listed
+    world.wechat.say(STRANGER, STRANGER, "在吗", t + 1)
+    world.wechat.say(GROUP, GUEST, "大家好", t + 2)                               # the group is
+    world.clock.now += 10
+    run.poll()
+    assert feed_of(run) == [("group", "other", 1, ref(GROUP))]
+    [job] = prm_jobs(world)                                                      # hers is drafted, as today
+    assert job["chat_id"] == CREATOR and text_lines(job) == ["你好，想合作"] and world.sent == []
+
+
+def test_own_lines_become_events_and_the_hook_wired_before_hears_them_first(world):
+    world.register()
+    order = []
+    run = None
+
+    def hook(msg):                                                               # (what PRM wired: here it records the order)
+        order.append(("hook", msg["content"]))
+        return run.prm.on_own_message(msg)
+
+    run = agent_run(world, own_hook=hook)
+    real_own = run.relay.agent_events.own_line
+    run.relay.agent_events.own_line = lambda msg: (order.append(("feed", msg["content"])), real_own(msg))[1]
+    assert run.backend._own_message_hook is not hook
+    t = world.clock.now
+    world.wechat.say(CREATOR, CREATOR, "你好，想合作", t)
+    run.poll()
+    world.clock.now += 20
+    world.wechat.say(CREATOR, ME, "我是运营，稍后回复你", world.clock.now)         # an operator's hand, in her chat
+    run.poll()
+    assert feed_of(run) == [("private", "other", 1, ref(CREATOR)), ("private", "me", 1, ref(CREATOR))]
+    assert order == [("hook", "我是运营，稍后回复你"), ("feed", "我是运营，稍后回复你")]
+    assert world.events("takeover") and world.prm_store.deal(1)["mode"] != "copilot"      # (PRM heard the line: the takeover)
+
+
+def test_the_real_prm_hook_still_gets_the_line_unchanged(world):
+    world.register()
+    run = agent_run(world)
+    lines = []
+    original = run.prm.on_own_message
+    # (PRM's hook, wrapped by the feed's: spy on the PRM method the wrapper holds)
+    run.prm.on_own_message = lambda msg: (lines.append(dict(msg)), original(msg))[1]
+    wrapper = run.backend._own_message_hook
+    assert getattr(wrapper, "__name__", "") == "hear_own_line" and wrapper.__closure__
+    world.wechat.say(CREATOR, ME, "运营先回一句", world.clock.now)
+    run.poll()
+    assert feed_of(run) == [("private", "me", 1, ref(CREATOR))]
+    assert world.events("operator_message") or world.events("takeover")
+
+
+def test_a_hook_that_fails_still_leaves_the_line_in_the_feed_and_a_failing_feed_never_breaks_the_hook(world, caplog):
+    world.register()
+    caplog.set_level(logging.WARNING)
+    failing = agent_run(world, own_hook=lambda msg: (_ for _ in ()).throw(RuntimeError("prm broke")))
+    world.wechat.say(CREATOR, ME, "运营回一句", world.clock.now)
+    failing.poll()
+    assert "The own-message hook failed" in caplog.text                          # (the backend logs it as it always did)
+    assert feed_of(failing) == [("private", "me", 1, ref(CREATOR))]
+    failing.stop()
+    caplog.clear()
+    called = []
+    fresh = World(world.tmp)
+    fresh.servers = world.servers
+    fresh.register()
+    run = agent_run(fresh, own_hook=lambda msg: called.append(msg["content"]))
+    run.relay.agent_events.record = MagicMock(side_effect=RuntimeError(f"broken {SECRET}"))
+    fresh.wechat.say(CREATOR, ME, "运营又回一句", fresh.clock.now)
+    run.poll()
+    assert called == ["运营又回一句"] and "an own line could not be put in the feed" in caplog.text
+    assert SECRET not in caplog.text and "The own-message hook failed" not in caplog.text and CREATOR not in caplog.text
+    fresh.stop()
+
+
+def test_a_failing_feed_leaves_the_route_working_as_today(world):
+    world.register()
+    run = agent_run(world)
+    run.relay.agent_events.record = MagicMock(side_effect=RuntimeError("disk full"))
+    t = world.clock.now
+    for n, (chat, text) in enumerate(((CREATOR, "你好，想合作"), (STRANGER, "在吗"), (ADMIN, "随便聊聊"), (ADMIN, "cc 查一下订单"))):
+        world.wechat.say(chat, chat, text, t + n * 10)
+        world.clock.now = t + n * 10
+        run.poll()
+    assert [(j["kind"], j["chat_id"]) for j in world.jobs()] == [("prm", CREATOR), ("admin", ADMIN)]     # drafted, cc task, as today
+    assert text_lines(world.jobs()[0]) == ["你好，想合作"] and world.sent and {c for c, _ in world.sent} == {ADMIN}
+    assert call(run, "/relay/events?after=0")[1]["events"] == []
+
+
+def test_a_draft_that_waited_when_the_switch_was_turned_on_stays_where_it_was(world):
+    """What the old engine had in hand stays in the console: a draft waiting for review is not touched by the switch, and
+    her lines after it are the agent's (they do not push the waiting draft out of date)."""
+    world.register()
+    first = world.run(private_chats="*")                                         # AGENT_MODE not on yet
+    heard(first.backend)
+    world.wechat.say(CREATOR, CREATOR, "你好，想合作", world.clock.now)
+    first.poll()
+    world.mac_drafts(first)
+    [waiting] = world.prm_store.packets(("pending",))
+    first.stop()
+    second = agent_run(world)                                                    # the bot restarted with AGENT_MODE on
+    world.clock.now += 30
+    world.wechat.say(CREATOR, CREATOR, "还在吗？", world.clock.now)
+    second.poll()
+    assert feed_of(second) == [("private", "other", 1, ref(CREATOR))]
+    assert world.prm_store.packet(waiting["id"])["status"] == "pending" and len(prm_jobs(world)) == 1
