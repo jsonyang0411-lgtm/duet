@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from src.agent import office
+from src.agent import office, office_run
 from src.agent import settings as agent_settings
 from src.agent import tools as agent_tools
 from src.agent.base import Ctx
@@ -41,10 +41,11 @@ def world(tmp_path):
 
 
 def block(monkeypatch, *names):
-    for name in names:
-        monkeypatch.setitem(sys.modules, name, None)
-        for loaded in [m for m in sys.modules if m.startswith(name + ".")]:
-            monkeypatch.delitem(sys.modules, loaded)
+    """The libraries are used only in the child process of the office tools (``office_run``): the child's command gets a first line
+    that makes ``import <name>`` fail there, the way a computer without the package would."""
+    real = office_run.argv()
+    first = "import sys\n" + "".join(f"sys.modules[{name!r}] = None\n" for name in names)
+    monkeypatch.setattr(office_run, "argv", lambda: real[:5] + [first + real[5]] + real[6:])
 
 
 def test_the_registry_registers_every_tool_with_the_three_libraries_absent_and_each_says_one_sentence(world, monkeypatch):
@@ -118,6 +119,10 @@ def test_python_3_9_imports_the_modules_runs_the_pure_helpers_and_says_what_is_m
             "from pathlib import Path\n"
             "st = settings.load(); settings.prepare(st)\n"
             "registry = tools.all_tools(st)\n"
+            "from src.agent import office_run\n"
+            "real = office_run.argv()\n"
+            "first = 'import sys\\nfor n in (\"openpyxl\", \"pptx\", \"PIL\"): sys.modules[n] = None\\n'\n"
+            "office_run.argv = lambda: real[:5] + [first + real[5]] + real[6:]\n"
             "ctx = Ctx(settings=st, session='s39', workspace=st.workspace)\n"
             "out = {'names': registry.names()}\n"
             "out['helpers'] = [office.clip('a\\nb' * 100, 10), office.col_letter(27), office.col_index('AB'), office.split_cell('d7'),\n"

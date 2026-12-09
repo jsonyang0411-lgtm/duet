@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, List
 
-from .. import office, office_pptx
+from .. import office, office_run
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..sendkind import mask_phones, phone_in, texts_of
 from ..wechat import RelayError, fetch_file, file_lines
@@ -196,7 +196,7 @@ def _xlsx_read(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("max_cells 要是 1 到 2000 的整数。")
     if not isinstance(sheet, str) or not isinstance(args.get("rows", ""), (str, int)):
         raise ToolError("sheet 写工作表的名字，rows 写 6-20 这样。")
-    return ToolResult(fit_text(mask_phones(_guard(lambda: office.xlsx_text(path, sheet, args.get("rows", ""), cap))), TEXT_CAP), untrusted=True)
+    return ToolResult(fit_text(mask_phones(_guard(lambda: office_run.xlsx_text(path, sheet, args.get("rows", ""), cap))), TEXT_CAP), untrusted=True)
 
 
 def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
@@ -217,7 +217,7 @@ def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
         pics.append({"cell": entry.get("cell"), "path": _picture_path(ctx, entry.get("path"), f"pictures 第 {n} 项")})
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
     _no_phones([name], "副本的名字")
-    done = _guard(lambda: office.fill_xlsx(path, folder, name, sheet, cells, pics))
+    done = _guard(lambda: office_run.fill_xlsx(path, folder, name, sheet, cells, pics))
     refused = "\n".join("- " + r for r in done["refused"])
     if done["path"] is None:
         raise ToolError("一格也没写成，没有生成文件。\n没写的：\n" + (refused or "-"), untrusted=True)
@@ -239,7 +239,7 @@ def _pptx_read(ctx: Ctx, args: dict) -> ToolResult:
     slides = args.get("slides", "")
     if not isinstance(slides, (str, int)):
         raise ToolError("slides 写 3 或 3-5 或 1,4-6。")
-    return ToolResult(fit_text(mask_phones(_guard(lambda: office_pptx.pptx_text(path, slides))), TEXT_CAP), untrusted=True)
+    return ToolResult(fit_text(mask_phones(_guard(lambda: office_run.pptx_text(path, slides))), TEXT_CAP), untrusted=True)
 
 
 def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
@@ -256,7 +256,7 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
         plan.append(entry)
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
     _no_phones([name], "副本的名字")
-    done = _guard(lambda: office_pptx.fill_pptx(path, folder, name, copy_slide or None, plan))
+    done = _guard(lambda: office_run.fill_pptx(path, folder, name, copy_slide or None, plan))
     text = ["已经存成副本，原件没动。" + (done["copied"] + "。" if done["copied"] else ""), f"一共 {done['slides']} 页。改了 {len(done['lines'])} 处："]
     text += done["lines"]
     text.append("文字有没有超出框、版面好不好看，这里看不出来：发出去之前请店主打开看一眼。")

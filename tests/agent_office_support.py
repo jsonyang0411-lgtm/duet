@@ -246,3 +246,29 @@ SPARKLINE_XML = ('<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmln
 def first_drawing(parts):
     """The drawing part that holds the picture of sheet 1 (openpyxl names it drawing1.xml)."""
     return next(n for n in sorted(parts) if re.match(r"xl/drawings/drawing\d+\.xml$", n) and b"<pic" in parts[n])
+
+
+# ── hostile files (review N2): small on disk, large for a parser ──────────────────────────────────────────────────────
+
+SHEET_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+HEADER_ROW = ('<row r="1"><c r="A1" t="inlineStr"><is><t>品名</t></is></c><c r="B1" t="inlineStr"><is><t>价</t></is></c>'
+              '<c r="C1" t="inlineStr"><is><t>备注</t></is></c></row>')
+
+
+def sheet_xml(rows=HEADER_ROW, after="", dimension=""):
+    return (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet {SHEET_NS}>{dimension}'
+            f'<sheetData>{rows}</sheetData>{after}</worksheet>')
+
+
+def hostile_xlsx(path, xml, extra=None):
+    """A one-sheet workbook whose sheet XML is ``xml`` (and the extra parts ``{name: bytes}``): what the sheet says is not checked
+    by anything but the tools under test."""
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active.title = "表"
+    wb.active.append(["品名", "价", "备注"])
+    wb.save(str(path))
+    parts = package_parts(path)
+    parts["xl/worksheets/sheet1.xml"] = xml.encode("utf-8") if isinstance(xml, str) else xml
+    parts.update(extra or {})
+    return write_parts(parts, path)

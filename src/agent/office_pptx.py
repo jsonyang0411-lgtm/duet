@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .office import (CELL_CHARS, CONTROL, MAX_COPIES, MAX_FILLS, NOT_TEXT, OfficeError, check_package, clip, need, parse_ranges,
                      reserve, safe_stem)
 
+MAX_SHAPES_SHOWN, MAX_TABLE_ROWS, MAX_TABLE_COLS = 300, 60, 30      # what one slide shows (a slide of 20000 shapes or a 300 × 300 table is no read)
 _REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _HANDLE = re.compile(r"^s(\d{1,3})#(\d{1,3}(?:\.\d{1,3})*)$", re.I)
 _TABLE_CELL = re.compile(r"^r(\d{1,3})c(\d{1,3})$", re.I)
@@ -92,7 +93,12 @@ def _paragraphs(text_frame: Any) -> List[str]:
 
 def _pptx_slide_text(slide: Any, number: int) -> List[str]:
     out = [f"第 {number} 页（版式：{clip(slide.slide_layout.name, 30)}）"]
+    seen = 0
     for path, shape, _ in _walk(slide.shapes):
+        seen += 1
+        if seen > MAX_SHAPES_SHOWN:
+            out.append(f"  （这一页的形状太多，只列了前 {MAX_SHAPES_SHOWN} 个）")
+            break
         key, word = _kind(shape)
         place = f"位置 左 {_cm(shape.left)} 上 {_cm(shape.top)} 宽 {_cm(shape.width)} 高 {_cm(shape.height)} 厘米"
         out.append(f"  s{number}#{path}「{clip(shape.name, 30)}」{word}｜{place}")
@@ -100,8 +106,14 @@ def _pptx_slide_text(slide: Any, number: int) -> List[str]:
             table = shape.table
             out[-1] += f"｜{len(table.rows)} 行 × {len(table.columns)} 列"
             for r, row in enumerate(table.rows, 1):
+                if r > MAX_TABLE_ROWS:
+                    out.append(f"    （表格太大，只列了前 {MAX_TABLE_ROWS} 行）")
+                    break
                 cells = []
                 for c, cell in enumerate(row.cells, 1):
+                    if c > MAX_TABLE_COLS:
+                        cells.append(f"……（只列了前 {MAX_TABLE_COLS} 列）")
+                        break
                     if cell.is_spanned:
                         continue
                     span = f"（横跨 {cell.span_width} 列）" if cell.is_merge_origin and cell.span_width > 1 else ""
