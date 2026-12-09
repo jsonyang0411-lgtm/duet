@@ -421,9 +421,17 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
     return {"path": out, "lines": lines, "copied": copied, "slides": len(prs.slides)}
 
 
+def _used_elsewhere(slide: Any, rid: str, old: Any) -> bool:
+    """Does anything of the slide's XML outside ``old`` (an element and everything inside it) point at the relationship ``rid``
+    (``r:embed`` / ``r:link`` / ``r:id`` …)?  A picture used twice in a slide shares one relationship."""
+    inside = set(old.iter())                     # (the set keeps the elements alive: lxml hands out one proxy per live node)
+    return any(e not in inside and any(k.startswith(_REL_NS) and v == rid for k, v in e.attrib.items()) for e in slide._element.iter())
+
+
 def _replace_picture(slide: Any, old: Any, parent: Any, path: Path) -> None:
     """A new picture in the old one's box (fit inside, centred, never stretched) at the old one's place in the stacking order,
-    carrying its name; the old one goes (and its file relationship when nothing else uses it)."""
+    carrying its name; the old one goes (and its file relationship only when nothing else of the slide uses it: the same picture
+    twice in a slide is one relationship)."""
     from PIL import Image
     with Image.open(path) as img:
         width, height = img.size
@@ -434,7 +442,12 @@ def _replace_picture(slide: Any, old: Any, parent: Any, path: Path) -> None:
     old._element.addprevious(new._element)
     new.name = name
     try:
-        slide.part.drop_rel(old._element.blip_rId)               # (before the element goes: only an id nothing else uses is dropped)
-    except (AttributeError, KeyError):
-        pass
+        rid = old._element.blip_rId
+    except AttributeError:
+        rid = None
+    if rid and not _used_elsewhere(slide, rid, old._element):
+        try:
+            slide.part.drop_rel(rid)                         # (before the element goes: python-pptx counts only r:id, so the check above is ours)
+        except (AttributeError, KeyError):
+            pass
     old._element.getparent().remove(old._element)

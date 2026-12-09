@@ -146,6 +146,26 @@ def test_a_replaced_picture_drops_its_old_file_relationship_unless_something_els
     assert any(n.startswith("ppt/media/") for n in package_parts(done["path"]))
 
 
+def test_a_picture_used_twice_in_a_slide_can_be_replaced_one_at_a_time_and_both_at_once(tmp_path, outbox):
+    """Review N9 (p_pptx3.py): the same image twice in a slide is one relationship; dropping it for the first picture left the
+    second pointing at nothing and the copy was refused."""
+    from pptx.util import Inches
+    red, blue = png_file(tmp_path / "红.png", 200, 100, (255, 0, 0)), png_file(tmp_path / "蓝.png", 100, 200, (0, 0, 255))
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_picture(str(red), Inches(1), Inches(1), Inches(2), Inches(1))
+    slide.shapes.add_picture(str(red), Inches(4), Inches(1), Inches(2), Inches(1))          # (the same file: the same image part and rId)
+    prs.save(str(tmp_path / "两张.pptx"))
+    first = fill(tmp_path / "两张.pptx", outbox, [{"shape": "s1#1", "picture": blue}], name="一")
+    shapes = list(Presentation(str(first["path"])).slides[0].shapes)
+    assert [s.image.size for s in shapes] == [(100, 200), (200, 100)]                         # (the second is still the red one)
+    both = fill(tmp_path / "两张.pptx", outbox, [{"shape": "s1#1", "picture": blue}, {"shape": "s1#2", "picture": blue}], name="二")
+    after = Presentation(str(both["path"])).slides[0]
+    assert [s.image.size for s in after.shapes] == [(100, 200), (100, 200)]
+    images = [r for r in after.part.rels.values() if r.reltype.endswith("/image")]
+    assert len(images) == 1                                                                   # (the red one's relationship went with its last user)
+
+
 def test_one_wrong_handle_makes_the_whole_call_write_nothing(deck, outbox):
     bad = [{"shape": "s2#2", "text": "好的"}, {"shape": "s2#9", "text": "没有这个形状"}, {"shape": "s9#1", "text": "没有这一页"},
            {"shape": "第二页", "text": "不是编号"}, {"shape": "s2#6", "text": "图片写不了字"}, {"shape": "s2#5", "text": "表格要写 cell"},
