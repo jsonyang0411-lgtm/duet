@@ -333,6 +333,47 @@ def test_what_openpyxl_drops(form, tmp_path):
         assert name in package_parts(path) and name not in package_parts(roundtrip(path, tmp_path)), name
 
 
+def test_the_parts_the_review_found_lost_are_warned_about_and_each_is_gone_after_a_round_trip(form, tmp_path):
+    """Review N8 (p_loss.py): a macro project, the marks of in-cell pictures, connections, the people of threaded comments, a
+    header / footer picture: made, named by the warning, gone after the round trip."""
+    cases = [("xl/connections.xml", "外部数据连接", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections"),
+             ("xl/persons/person.xml", "批注人的名单", "http://schemas.microsoft.com/office/2017/10/relationships/person"),
+             ("xl/metadata.xml", "metadata", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata")]
+    for name, words, rel in cases:
+        path = tmp_path / (name.split("/")[-1] + ".xlsx")
+        write_parts(package_parts(form), path)
+        inject(path, name, b"<x/>", rels_of="xl/workbook.xml", rel_type=rel, content_type="application/xml")
+        assert any(words in w for w in office.xlsx_warnings(path)), name
+        assert name in package_parts(path) and name not in package_parts(roundtrip(path, tmp_path)), name
+        assert office.xlsx_cannot_fill(path) == ""                      # (a warning, not a refusal)
+    header = tmp_path / "header.xlsx"
+    write_parts(package_parts(form), header)
+    patch_xml(header, "xl/worksheets/sheet1.xml", "</worksheet>", '<legacyDrawingHF xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdH1"/></worksheet>')
+    assert any("页眉 / 页脚里有图" in w for w in office.xlsx_warnings(header))
+    assert "legacyDrawingHF" not in package_parts(roundtrip(header, tmp_path))["xl/worksheets/sheet1.xml"].decode("utf-8")
+
+
+def test_a_file_with_a_macro_project_or_pictures_in_cells_is_not_filled_at_all_but_is_still_read(form, tmp_path, outbox):
+    """Review N8: the copy would silently lose them (p_loss.py, p_incell.py); the shop fills such a file by hand."""
+    vba = tmp_path / "macro.xlsx"
+    write_parts(package_parts(form), vba)
+    inject(vba, "xl/vbaProject.bin", b"MACRO-BYTES", rels_of="xl/workbook.xml", rel_type="http://schemas.microsoft.com/office/2006/relationships/vbaProject",
+           content_type="application/vnd.ms-office.vbaProject")
+    cell = tmp_path / "incell.xlsx"
+    write_parts(package_parts(form), cell)
+    inject(cell, "xl/richData/rdrichvalue.xml", b"<rvData/>", rels_of="xl/workbook.xml",
+           rel_type="http://schemas.microsoft.com/office/2022/10/relationships/richValueRel", content_type="application/xml")
+    inject(cell, "xl/metadata.xml", b"<metadata/>", rels_of="xl/workbook.xml",
+           rel_type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata", content_type="application/xml")
+    for path, words in ((vba, "宏（VBA 程序）"), (cell, "放在单元格里的图片")):
+        assert any(words.split("（")[0] in w for w in office.xlsx_warnings(path)), path.name
+        with pytest.raises(office.OfficeError) as e:
+            fill(path, outbox, [{"cell": "A6", "value": "x"}])
+        assert words in str(e.value) and "请店主自己在 Excel 里填" in str(e.value)
+        assert not outbox.exists() or not list(outbox.iterdir())
+        assert "表头：第 3 行" in office.xlsx_text(path)                      # (reading is fine)
+
+
 def test_a_charts_extension_is_dropped_and_the_chart_is_warned_about(tmp_path):
     from openpyxl.chart import BarChart, Reference
     wb = openpyxl.Workbook()

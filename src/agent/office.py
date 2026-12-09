@@ -251,7 +251,35 @@ def xlsx_warnings(path: Path) -> List[str]:
             out.append("有新式的会话批注（副本里没有；老式批注还在）")
         if any(n.startswith("xl/pivotTables/") for n in names):
             out.append("有数据透视表（存成副本以后的样子没验证过：发出去之前请店主打开看一眼）")
+        if "xl/vbaProject.bin" in names:
+            out.append("有宏（VBA 程序）（副本里没有）")
+        if any(n.startswith("xl/richData/") for n in names):
+            out.append("有放在单元格里的图片 / 数据类型（副本里这些格子是空的或者出错）")
+        elif "xl/metadata.xml" in names:
+            out.append("有动态数组 / 数据类型的标记（metadata）（副本里没有）")
+        if "xl/connections.xml" in names:
+            out.append("有外部数据连接（副本里没有）")
+        if any(n.startswith("xl/persons/") for n in names):
+            out.append("有批注人的名单（新式会话批注用的）（副本里没有）")
+        if any("<legacyDrawingHF" in text_of(n) for n in sheets):
+            out.append("页眉 / 页脚里有图（副本里没有）")
     return out
+
+
+def xlsx_cannot_fill(path: Path) -> str:
+    """A sentence when a copy saved through openpyxl would SILENTLY lose what makes the file work (a macro project, pictures
+    inside cells): such a file is not filled by the tools at all, the shop fills it by hand; else ``""``."""
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+    what = []
+    if "xl/vbaProject.bin" in names:
+        what.append("宏（VBA 程序）")
+    if any(n.startswith("xl/richData/") for n in names):
+        what.append("放在单元格里的图片")
+    if not what:
+        return ""
+    return (f"这份表里有{'和'.join(what)}：存成副本会把它悄悄丢掉，发出去的就不是机构的那份表了。这一份不用 xlsx_fill 填，"
+            "请店主自己在 Excel 里填（要读它里面写了什么，还可以用 xlsx_read）。")
 
 
 def _load_xlsx(path: Path, rich: bool):
@@ -565,6 +593,9 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
     something that is not one of its choices.  Everything not named is saved as it was (see the module doc for what openpyxl
     cannot keep, and ``warnings``)."""
     check_package(src, ".xlsx")
+    refusal = xlsx_cannot_fill(src)
+    if refusal:
+        raise OfficeError(refusal)
     if not isinstance(cells, (list, tuple)) or not cells and not pictures:
         raise OfficeError("cells 要写成列表：[{\"cell\": \"D7\", \"value\": \"…\"}]。")
     if len(cells) > MAX_CELLS:
