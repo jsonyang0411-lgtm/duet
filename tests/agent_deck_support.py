@@ -62,10 +62,11 @@ class Failure(Exception):
 # ── a deck ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def shape(sid, text="", kind="shape", x=10.0, y=10.0, w=200.0, h=40.0, **more):
-    """A box.  ``text`` "" is an empty box (just the paragraph mark); " " is the empty-looking box the real service has (" \\r")."""
+    """A box.  ``text`` "" is an empty box (just the paragraph mark); " " is the empty-looking box the real service has (" \\r").  A
+    newline in ``text`` is a paragraph mark (``\\r``) as the service keeps it."""
     out = {"id": sid, "type": kind, "x": x, "y": y, "w": w, "h": h, **more}
     if kind == "shape":
-        out["text"] = text + "\r"
+        out["text"] = text.replace("\n", "\r") + "\r"
     return out
 
 
@@ -75,45 +76,72 @@ def table(sid, rows, x=500.0, y=380.0, w=300.0, h=80.0, merged=()):
             "merged": [list(m) for m in merged]}
 
 
+MAIN = "【品牌名】：\n【产品名】：\n【产品信息尺码/颜色】：\n【产品卖点】：\n【直播机制】："
+PRICE = "日常价：\n直播间价：\n优惠券：\n能否叠加平台券："
+SIZE = "尺码表：\n鞋子是否正码正拍 ：   跟高："
+SEND = "寄样尺码颜色：\n是否七天无理由：是\n有无运费险：\n能否提供赠品："
+WHITE = "请上传官方白底图！"
+HOWTO = "辛苦复制后填写，不要删掉别人的手卡，尺码表一定要填写。"
+SIZE_TABLE = [["尺码", "xs", "s", "m", "l", "xl"], ["建议身高", "", "", "", "", ""], ["建议体重", "", "", "", "", ""]]
+
+
 def template_page(prefix="t"):
-    """The blank template: a static title, prompts, an empty picture box, a table of labels and prompts."""
+    """The agency's blank template as the real deck has it: a price box of label lines, a picture, ONE big box of label lines (品牌名 /
+    产品名 / …, nothing after the colons), instruction boxes, a size box, a 3x6 table whose first row and column are the agency's, and a
+    box of label lines of which one carries a default value (「是」)."""
     p = prefix
     return {"slide_id": f"{p}-slide", "shapes": [
-        shape(f"{p}-title", "商品信息", y=5),
-        shape(f"{p}-brand", "【品牌名】", y=60),
-        shape(f"{p}-name", "【产品名】", y=110),
-        shape(f"{p}-price", "【直播价】", y=160),
-        shape(f"{p}-mech", "【机制】", y=210),
-        shape(f"{p}-sell", "【卖点】", y=260, h=120),
-        shape(f"{p}-box", "", x=600.0, y=100.0, w=300.0, h=300.0),
-        table(f"{p}-spec", [["规格", "【尺码】"], ["颜色", "【颜色】"]]),
-    ]}
-
-
-def other_page(prefix="o", brand="别家牌子"):
-    p = prefix
-    return {"slide_id": f"{p}-slide", "shapes": [
-        shape(f"{p}-title", "商品信息", y=5),
-        shape(f"{p}-brand", brand, y=60),
-        shape(f"{p}-name", "某某渔夫帽 夏季新款 防晒透气", y=110),
-        shape(f"{p}-price", "到手价 199 元", y=160),
-        shape(f"{p}-mech", "买一送一，满 50 加抽", y=210),
-        shape(f"{p}-sell", "透气速干，轻便好收纳，适合出游", y=260, h=120),
+        shape(f"{p}-price", PRICE, y=20, h=100),
         shape(f"{p}-pic", "", kind="picture", x=600.0, y=100.0, w=300.0, h=300.0),
+        shape(f"{p}-main", MAIN, y=140, h=200),
+        shape(f"{p}-white", WHITE, y=350),
+        shape(f"{p}-size", SIZE, y=390, h=60),
+        table(f"{p}-table", SIZE_TABLE, y=460),
+        shape(f"{p}-howto", HOWTO, y=500),
+        shape(f"{p}-send", SEND, x=300.0, y=140, h=100),
     ]}
 
 
-def ours_page(prefix="u"):
-    """A page of ours whose brand box is filled and the rest still holds the template's prompts."""
+def filled_page(prefix, brand, name="桑蚕丝睡衣"):
+    """Another brand's (or our own) page, filled: the same label lines, each followed by its value."""
     page = template_page(prefix)
-    page["shapes"][1]["text"] = "ACE7CN\r"
+    page["shapes"][0]["text"] = "日常价：199 元\r直播间价：159 元\r优惠券：满 100 减 10\r能否叠加平台券：否\r".replace("\n", "\r")
+    page["shapes"][2]["text"] = (f"【品牌名】：{brand}\r【产品名】：{name}\r【产品信息尺码/颜色】：S/M/L 灰色\r"
+                                 "【产品卖点】：透气柔软\r【直播机制】：买一送一\r")
     return page
 
 
+def other_page(prefix="o", brand="NOT JUST PAJAMA"):
+    return filled_page(prefix, brand)
+
+
+def ours_page(prefix="u"):
+    """A page of ours: the brand line filled, every other label still empty."""
+    page = template_page(prefix)
+    page["shapes"][2]["text"] = MAIN.replace("【品牌名】：", "【品牌名】：ACE7CN").replace("\n", "\r") + "\r"
+    return page
+
+
+def notes_page(prefix="n"):
+    """An instruction page of the real deck: words, no 品牌 line that is one (「品牌须知：」 is not)."""
+    return {"slide_id": f"{prefix}-slide", "shapes": [
+        shape(f"{prefix}-title", "手卡填写指南，请各位仔细阅读", y=5),
+        shape(f"{prefix}-body", "品牌须知：\n请勿直接使用模版\n复制后填写，不要删掉别人的手卡", y=60, h=200)]}
+
+
+def divider_page(prefix="d"):
+    """Our brand's divider page: a full-page picture, a box with our brand's name, two empty placeholders that inherit their box (0)."""
+    return {"slide_id": f"{prefix}-slide", "shapes": [
+        shape(f"{prefix}-pic", "", kind="picture", x=0.0, y=0.0, w=960.0, h=540.0),
+        shape(f"{prefix}-brand", "ACE7CN", y=200),
+        shape(f"{prefix}-ph1", "", x=0.0, y=0.0, w=0.0, h=0.0),
+        shape(f"{prefix}-ph2", " ", x=0.0, y=0.0, w=0.0, h=0.0)]}
+
+
 def base_deck():
+    """1 instructions, 2 the blank template, 3 another brand's filled page, 4 a page of ours, 5 our divider, 6 instructions."""
     return {"file_id": FILE, "title": "12月5日测试直播手卡", "width": 960, "height": 540,
-            "pages": [{"slide_id": "cover", "shapes": [shape("cover-title", "12月5日测试直播手卡", y=200)]},
-                      template_page("t"), other_page("o"), ours_page("u")]}
+            "pages": [notes_page("n1"), template_page("t"), other_page("o"), ours_page("u"), divider_page("d"), notes_page("n2")]}
 
 
 def utf16(text):
@@ -399,7 +427,7 @@ class FakeSlides:
     def edit(self, page, sid, text):
         for sh in self._all(self.deck["pages"][page]["shapes"]):
             if sh["id"] == sid:
-                sh["text"] = text + "\r"
+                sh["text"] = text.replace("\n", "\r") + "\r"
                 return
         raise KeyError(sid)
 
@@ -500,6 +528,7 @@ def env(tmp_path, monkeypatch):
 
 
 def our_fills(page="t"):
-    """The usual plan for a template page whose shape ids start with ``page``."""
-    return [{"shape": f"{page}-brand", "text": "ACE7CN"}, {"shape": f"{page}-name", "text": "测试贝雷帽"},
-            {"shape": f"{page}-price", "text": "直播价 283 元"}]
+    """The usual plan for a template page whose shape ids start with ``page``: the big box (brand and product named) and two lines of the
+    price box."""
+    return [{"shape": f"{page}-main", "text": "【品牌名】：ACE7CN\n【产品名】：测试贝雷帽\n【产品信息尺码/颜色】：\n【产品卖点】：\n【直播机制】："},
+            {"shape": f"{page}-price", "text": "日常价：399 元\n直播间价：359 元\n优惠券：\n能否叠加平台券："}]
