@@ -2,7 +2,10 @@
 chat by long-polling a small feed the bot keeps, and reads the chat itself through 读聊天 (src/relay/peek.py).
 
     GET /relay/events?after=<id>&wait=<0..25>&limit=<1..200>
-        -> {"events": [{"id", "ref", "kind", "who", "at", "n"}], "last": <highest id so far>}
+        -> {"events": [{"id", "ref", "kind", "who", "at", "n"}], "last": <highest id so far>, "first": <oldest id kept>}
+           ``first`` is ``last + 1`` while nothing is kept.  ``"dropped": true`` is added when ``after < first - 1``: events
+           between the agent's cursor and ``first`` were deleted (too old, or past the row limit) before it fetched them: it
+           must scan its chats again (``GET /relay/chats``) instead of trusting the feed alone.
            {"events": [], "last": <it>, "reset": true}   ``after`` is larger than ``last``: the agent's cursor comes from
                                                           another database (this one was made new): start again from ``last``
            400 a number that is none;  401 a wrong token (every relay route);  404 the switch off, as an unknown path
@@ -23,7 +26,8 @@ yet (a fetch answered it, or its ``after`` was past it): a fetched event is neve
 line.  Only chats the read switch allows (``peek.Allowed``, the rule 读聊天 applies): ``record`` says no for another.
 
 The feed is its own SQLite file in the bot's data folder (``agent_events.db``, 0600, refs only), kept FOR 7 days and at most
-KEEP_ROWS rows; a restart keeps it.  Feeding it: the route step ``agent`` (src/routing/steps.py: other people's lines and
+KEEP_ROWS rows (past that the older rows of chats that have a newer one go first, so a quiet chat's one event outlives a busy
+chat's many; only then the oldest of all); a restart keeps it.  Feeding it: the route step ``agent`` (src/routing/steps.py: other people's lines and
 WeChat's own) and the backend's own-line feed (``WcdbBackend.set_own_line_feed``, set by src/bot.py ``_wire_agent_events``: every
 line of this account's own in any chat the poll loop reads, whether or not PRM is on).
 
@@ -304,7 +308,7 @@ class AgentEvents:
                 cur = self._conn.execute("INSERT INTO agent_events (ref, kind, who, at, n, created) VALUES (?, ?, ?, ?, ?, ?)",
                                          (ref, kind, who, at, n, now))
                 event_id = int(cur.lastrowid)
-                self._conn.execute("DELETE FROM agent_events WHERE id <= ?", (event_id - KEEP_ROWS,))
+                self._prune()
                 self._conn.commit()
             except sqlite3.Error:
                 self._conn.rollback()
@@ -369,13 +373,16 @@ class AgentEvents:
                 with self._own_lock:
                     if row in self._own_seen:
                         return None
+            who = "system" if is_system_line({**msg, "is_group": False}) else (
+                "agent" if self._was_sent_by_the_agent(chat, msg) else "me")
+            recorded = self.record(chat, str(msg.get("group_name") or msg.get("chat_name") or ""),
+                                   "group" if msg.get("is_group", True) else "private", who, msg.get("timestamp"), 1)
+            if row and recorded is not None:             # (a row counts as heard once it is in the feed: one that failed,
+                with self._own_lock:                     # or was not for the feed, may come again)
                     self._own_seen[row] = True
                     while len(self._own_seen) > OWN_SEEN_ROWS:
                         self._own_seen.popitem(last=False)
-            who = "system" if is_system_line({**msg, "is_group": False}) else (
-                "agent" if self._was_sent_by_the_agent(chat, msg) else "me")
-            return self.record(chat, str(msg.get("group_name") or msg.get("chat_name") or ""),
-                               "group" if msg.get("is_group", True) else "private", who, msg.get("timestamp"), 1)
+            return recorded
         except Exception as exc:
             logger.warning("AGENT_MODE: an own line could not be put in the feed (%s)", type(exc).__name__)
             return None
@@ -406,7 +413,13 @@ class AgentEvents:
                 remaining = deadline - self._monotonic()
                 if rows or remaining <= 0:
                     logger.debug("AGENT_MODE: %d event(s) after %d for %s", len(rows), after, client or "?")
-                    return 200, {"events": [dict(row) for row in rows], "last": last}
+                    first = self._first(last)
+                    body = {"events": [dict(row) for row in rows], "last": last, "first": first}
+                    if after < first - 1:                # (events past its cursor are gone: it must look at its chats again)
+                        body["dropped"] = True
+                        logger.warning("AGENT_MODE: events %d..%d were deleted before %s fetched them", after + 1, first - 1,
+                                       client or "the agent")
+                    return 200, body
                 self._cond.wait(min(remaining, 1.0))
 
     # ── inside ─────────────────────────────────────────────────────────────
@@ -415,6 +428,25 @@ class AgentEvents:
         """The highest id given so far (kept by SQLite across deletions: an id is never used twice)."""
         row = self._conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'agent_events'").fetchone()
         return int(row[0]) if row else 0
+
+    def _first(self, last: int) -> int:
+        """The oldest id kept (``last + 1`` while nothing is)."""
+        row = self._conn.execute("SELECT MIN(id) FROM agent_events").fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else last + 1
+
+    def _prune(self) -> None:
+        """Keep at most KEEP_ROWS rows (called with the lock, in the caller's transaction): the older rows of chats that have a
+        newer one go first, oldest first, so every chat keeps its newest event for as long as there is room; only when there
+        are more chats than rows the oldest rows of all go."""
+        extra = int(self._conn.execute("SELECT COUNT(*) FROM agent_events").fetchone()[0]) - KEEP_ROWS
+        if extra <= 0:
+            return
+        self._conn.execute(
+            "DELETE FROM agent_events WHERE id IN (SELECT e.id FROM agent_events e WHERE EXISTS "
+            "(SELECT 1 FROM agent_events n WHERE n.ref = e.ref AND n.id > e.id) ORDER BY e.id LIMIT ?)", (extra,))
+        extra = int(self._conn.execute("SELECT COUNT(*) FROM agent_events").fetchone()[0]) - KEEP_ROWS
+        if extra > 0:
+            self._conn.execute("DELETE FROM agent_events WHERE id IN (SELECT id FROM agent_events ORDER BY id LIMIT ?)", (extra,))
 
     def _housekeeping(self, force: bool = False) -> None:
         """Delete what is older than KEEP_SEC (at most every HOUSEKEEPING_SEC); the row limit is kept at every insert.
@@ -425,7 +457,7 @@ class AgentEvents:
         self._last_housekeeping = now
         try:
             cut = self._conn.execute("DELETE FROM agent_events WHERE created < ?", (now - KEEP_SEC,)).rowcount
-            self._conn.execute("DELETE FROM agent_events WHERE id <= ?", (self._last() - KEEP_ROWS,))
+            self._prune()
             self._conn.commit()
         except sqlite3.Error as exc:
             self._conn.rollback()

@@ -186,7 +186,7 @@ def test_the_admins_ref_is_empty_where_the_agent_could_not_hear_that_chat(make):
 # ── what an event is ──────────────────────────────────────────────────────
 
 def test_an_event_is_only_six_fields_and_the_answer_names_the_last(f):
-    assert f.get() == (200, {"events": [], "last": 0})
+    assert f.get() == (200, {"events": [], "last": 0, "first": 1})
     f.clock.now = 1_000_000.0
     first = f.say(HER, HER_NAME, at=1_760_000_100)
     second = f.say(GROUP, GROUP_NAME, who="system", at=1_760_000_101, n=1)
@@ -293,7 +293,7 @@ def test_after_and_limit_and_last(f):
     assert [e["id"] for e in f.get(after=3)[1]["events"]] == [4, 5]
     status, body = f.get(after=0, limit=2)
     assert [e["id"] for e in body["events"]] == [1, 2] and body["last"] == 5          # (last: the highest so far, not the page's)
-    assert f.get(after=5) == (200, {"events": [], "last": 5})
+    assert f.get(after=5) == (200, {"events": [], "last": 5, "first": 1})
     assert f.call("/relay/events")[1]["events"][0]["id"] == 1                        # (every parameter has a default)
     assert len(f.get(limit=0)[1]["events"]) == 1 and len(f.get(limit=-5)[1]["events"]) == 1      # (clamped into 1..200)
     for n in range(feed_module.LIMIT_MAX + 5):
@@ -309,7 +309,7 @@ def test_a_cursor_past_the_end_is_a_reset_not_a_wait(f):
     status, body = f.get(after=99, wait=20)
     assert time.monotonic() - started < 5
     assert (status, body) == (200, {"events": [], "last": 1, "reset": True})
-    assert f.get(after=1)[1] == {"events": [], "last": 1}                              # at the end: no reset
+    assert f.get(after=1)[1] == {"events": [], "last": 1, "first": 1}                              # at the end: no reset
     assert "reset" not in f.get(after=0)[1]
 
 
@@ -355,7 +355,7 @@ def test_a_long_poll_that_hears_nothing_times_out_empty(f):
     started = time.monotonic()
     status, body = f.get(after=1, wait=1)
     waited = time.monotonic() - started
-    assert (status, body) == (200, {"events": [], "last": 1}) and 0.9 < waited < 6
+    assert (status, body) == (200, {"events": [], "last": 1, "first": 1}) and 0.9 < waited < 6
 
 
 def test_stopping_the_bot_ends_a_waiting_poll(make):
@@ -399,7 +399,7 @@ def test_events_are_kept_seven_days(f):
     assert [e["id"] for e in f.get()[1]["events"]] == [2]
     f.clock.now += 3 * day + 3600
     status, body = f.get()
-    assert body == {"events": [], "last": 2}                                           # (the ids go on: 2 was the last one given)
+    assert body == {"events": [], "last": 2, "first": 3, "dropped": True}              # (the ids go on: 2 was the last one given)
     assert f.say(HER, HER_NAME, at=1_760_000_900) == 3                                 # ... and are never used twice
     assert f.get(after=2)[1]["events"][0]["id"] == 3
 

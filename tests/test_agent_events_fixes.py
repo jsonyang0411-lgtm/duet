@@ -10,7 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 from router_support import ADMIN
-from test_agent_send_gate import Reader, TOKEN
+from test_agent_events import Feed, f, make     # noqa: F401  (the fixtures)
+from test_agent_send_gate import GROUP, GROUP_NAME, HER, HER_NAME, OTHER, OTHER_NAME, Reader, TOKEN
+
+from src.relay import agent_events as feed_module
 
 from src.bot import Bot as WeBot
 from src.relay.service import ClaudeRelay
@@ -69,3 +72,66 @@ def test_g1_with_the_port_open_both_doors_open():
         assert WeBot._wire_agent_send(cfg, relay, None) is True
     finally:
         relay.stop()
+
+
+# ── G8: the feed loses events, and says so ────────────────────────────────
+
+def test_g8_the_answer_says_the_oldest_id_kept_and_flags_events_that_were_dropped(f, monkeypatch):
+    body = f.get()[1]
+    assert (body["events"], body["last"], body["first"]) == ([], 0, 1) and "dropped" not in body
+    monkeypatch.setattr(feed_module, "KEEP_ROWS", 5)
+    f.say(HER, HER_NAME, at=1000)                                       # the event the agent has not fetched yet: id 1
+    for i in range(10):                                                 # chatter of ten other chats after it
+        f.clock.now += 10
+        f.say(f"room{i}@chatroom", "群", at=int(f.clock.now))
+    body = f.get(after=0)[1]
+    assert [e["id"] for e in body["events"]] == [7, 8, 9, 10, 11] and body["last"] == 11
+    assert body["first"] == 7 and body["dropped"] is True                # (1..6 are gone, and it says so)
+    assert "dropped" not in f.get(after=6)[1] and f.get(after=6)[1]["first"] == 7      # (its cursor is at the edge: nothing lost)
+    assert "dropped" not in f.get(after=11)[1] and f.get(after=11)[1]["events"] == []
+    assert f.get(after=3)[1]["dropped"] is True
+    f.clock.now += 8 * 24 * 3600                                         # all of it too old: deleted, the cursor is behind
+    body = f.get(after=4)[1]
+    assert body["events"] == [] and body["first"] == 12 and body["last"] == 11 and body["dropped"] is True
+    assert "dropped" not in f.get(after=11)[1]                           # (an agent that is up to date lost nothing)
+
+
+def test_g8_the_row_limit_keeps_each_chats_newest_event_and_prunes_busy_chats_older_rows_first(f, monkeypatch):
+    monkeypatch.setattr(feed_module, "KEEP_ROWS", 5)
+    quiet = f.say(HER, HER_NAME, at=1000)                               # one event of a quiet chat, id 1
+    ids = []
+    for i in range(12):                                                 # a busy group, spaced so no two fold into one
+        f.clock.now += 10
+        ids.append(f.say(GROUP, GROUP_NAME, at=int(f.clock.now)))
+    body = f.get()[1]
+    kept = [e["id"] for e in body["events"]]
+    assert quiet == 1 and kept[0] == 1 and len(kept) == 5               # (the quiet chat's only event outlived 8 of the busy one's)
+    assert kept[1:] == ids[-4:] and body["first"] == 1 and "dropped" not in body
+    assert {e["ref"] for e in body["events"]} == {f.ref(HER), f.ref(GROUP)}
+    # a third and fourth chat: still every chat's newest first
+    f.say(OTHER, OTHER_NAME, at=int(f.clock.now))
+    f.clock.now += 10
+    f.say("room-x@chatroom", "群", at=int(f.clock.now))
+    refs = [e["ref"] for e in f.get()[1]["events"]]
+    assert len(refs) == 5 and f.ref(HER) in refs and f.ref(OTHER) in refs and f.ref(GROUP) in refs
+
+
+# ── G13: an own row is remembered only once it is in the feed ─────────────
+
+def test_g13_an_own_row_whose_recording_failed_is_taken_again_when_it_comes_again(f):
+    real = f.events.record
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("the database is busy")
+        return real(*args, **kwargs)
+
+    f.events.record = flaky
+    msg = {"message_id": "own-1", "chat_id": HER, "group_name": HER_NAME, "msg_type": 1, "content": "你好", "is_group": False,
+           "timestamp": int(f.clock.now)}
+    assert f.events.own_line(msg) is None and f.get()[1]["events"] == []          # (it failed: one log line, no event)
+    assert f.events.own_line(dict(msg)) == 1                                       # the backend hands the row on again: it counts
+    assert f.events.own_line(dict(msg)) is None                                    # ... once
+    assert [(e["who"], e["n"]) for e in f.get()[1]["events"]] == [("me", 1)]

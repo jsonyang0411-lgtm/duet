@@ -57,7 +57,9 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
     GET  /relay/sends/<send_id>        {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"} (status:
                                        queued | sending | sent | partial | failed | expired | indeterminate)
     GET  /relay/events?after=<id>&wait=<0..25>&limit=<1..200>   {"events": [{"id", "ref", "kind", "who", "at", "n"}],
-                                       "last"} (``"reset": true`` and no events when ``after`` is past ``last``): the feed of
+                                       "last", "first"} (``"first"``: the oldest id kept; ``"dropped": true`` when ``after <
+                                       first - 1``: events were deleted before the agent fetched them; ``"reset": true`` and
+                                       no events when ``after`` is past ``last``): the feed of
                                        "chat X has something new" (AGENT_MODE, src/relay/agent_events.py; no text, no name;
                                        long-polls up to ``wait`` seconds; off: 404 as an unknown path; "features" has
                                        "agent_events:1" and /relay/health has "agent": {"admin_ref"} while on)
