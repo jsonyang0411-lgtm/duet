@@ -286,3 +286,14 @@ def test_the_poll_wait_is_zero_only_when_the_mail_can_really_go_and_never_longer
     d.relay.event(HER, "other", at=T0)
     d.step()
     assert d.w._wait() <= watch.POLL_WAIT_SEC
+
+
+def test_an_interrupt_in_the_middle_of_the_operators_own_turn_still_gives_him_the_card_it_had_filed(d):
+    d.client.replies += [rep("", ("propose_wechat_send", {"chat": GROUP, "text": "各位老师好"})), KeyboardInterrupt()]
+    d.relay.say(ADMIN, "再给群里说一句各位老师好", who="店主", at=int(d.clock()))
+    d.relay.event(ADMIN, "other")
+    assert d.w.step_safely() is False and d.w.stopping
+    assert d.item()["state"] == "proposed" and d.w.outbox[0]["text"].startswith(C + "确认卡 #5001")
+    d.restart()
+    d.step()
+    assert d.told()[0].startswith(C + "确认卡 #5001")

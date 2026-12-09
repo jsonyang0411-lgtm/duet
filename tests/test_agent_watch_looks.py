@@ -318,3 +318,16 @@ def test_a_look_at_one_chat_by_hand_keeps_out_of_the_way_of_the_running_watcher_
     d.client.replies += [rep("不用做什么")]
     assert watch.main(["--config", config, "--chat", "小美测试"]) == 0                      # (nobody holds it: no --force needed)
     assert not (d.settings.agent_home / "watch.lock").is_dir()
+
+
+def test_a_look_by_hand_does_not_deliver_or_touch_the_mail_the_real_watcher_saved(d, monkeypatch):
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(d.tmp))
+    config = str(d.tmp / "config.json")
+    monkeypatch.setattr(watch, "Client", lambda settings: d.client)
+    d.w.tell("真的 watcher 还没发出去的一句")
+    before = (d.settings.agent_home / "watch.json").read_text(encoding="utf-8")
+    d.w.mail.items.clear()                                            # (in memory only: the file still has it)
+    d.client.replies += [rep("", ("notify_operator", {"text": "请看"})), rep("好")]
+    assert watch.main(["--config", config, "--chat", "小美测试"]) == 0
+    assert d.told() == [M + "关于「小美测试」：请看"]
+    assert (d.settings.agent_home / "watch.json").read_text(encoding="utf-8") == before

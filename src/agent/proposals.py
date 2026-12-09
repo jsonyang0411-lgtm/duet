@@ -251,7 +251,9 @@ class Proposals:
             ctx.log({"event": "proposal", "bundle": bundle, "n": n, "kind": kind, "title": safe(title, ids)})
         except Exception:                                      # (a log that cannot be written never undoes a filed proposal)
             pass
-        return (f"已列入确认卡 #{bundle} 第 {n} 项：{safe(title, ids)}。预览通过，但现在什么都没有做：要等店主回"
+        shown = safe(title, ids)
+        shown = wrap_untrusted(shown) if k.names_others else shown                 # (a chat's name is in it: the model reads it fenced)
+        return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，但现在什么都没有做：要等店主回"
                 f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了。")
 
     # -- the card -------------------------------------------------------------------------------------------------

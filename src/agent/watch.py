@@ -198,7 +198,8 @@ class Watcher:
         self.path = Path(settings.agent_home) / "watch.json"
         self.state = self._load()
         self.mail = Outbox(relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save)
-        self.mail.load(self.state["outbox"], self.state["lost"])
+        if save:                                                     # (a look by hand saves nothing: the real watcher's mail is its own)
+            self.mail.load(self.state["outbox"], self.state["lost"])
         self.admin_ref, self.admin_dirty, self.stopping, self.backoff = "", False, False, 0.0
         self.notices: List[Tuple[str, List[str]]] = []
         self._op: Optional[Session] = None
@@ -545,6 +546,12 @@ class Watcher:
         except Exception as e:
             self.log(f"店主的话 出错：{type(e).__name__}")
             out, coded = f"出错了（{type(e).__name__}），这一句没有处理。", True
+        except BaseException:                                       # (stopped in the middle: what it proposed is still shown)
+            card = self._card_of(session)
+            if card:
+                self._send_card(card, self._card_files(session, card, before))
+                self._save()
+            raise
         handled = session.last_handled is not None                  # (an approval: its answer was written by code)
         card = "" if handled else self._card_of(session)
         self._op_at = self.mono()

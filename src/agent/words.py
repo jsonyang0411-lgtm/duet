@@ -10,7 +10,7 @@ own, or point him at an older card (「回「执行 5001」」), so what reaches
 
 ``scrub`` is deliberately blunt: after NFKC and with spaces and punctuation taken out, a LINE that names 「确认卡」, or has
 「执行 / 執行 / 取消 / 已处理」 followed (anywhere later) by three or more digits, or a ``#`` and four digits, is not shown:
-it is replaced by ``SCRUBBED``.  (Two neighbouring lines are looked at together too: the number may be on the next line.)
+it is replaced by ``SCRUBBED``.  (Two or three neighbouring lines are looked at together too: the number may be on the next line.)
 A creator's chat name goes into text for the operator only through ``shown_name`` / ``framed``.
 """
 
@@ -51,9 +51,10 @@ def scrub(text) -> str:
     lines = str(text).split("\n")
     keys = [_keys(x) for x in lines]
     flagged = [_bad(*k) for k in keys]
-    for i in range(len(lines) - 1):                           # (a number on the line after 「执行」)
-        if not flagged[i] and not flagged[i + 1] and _bad(keys[i][0] + keys[i + 1][0], keys[i][1] + keys[i + 1][1]):
-            flagged[i] = flagged[i + 1] = True
+    for size in (2, 3):                                       # (「执行」 on one line, its number two lines on, a blank line between)
+        for i in range(len(lines) - size + 1):
+            if not any(flagged[i:i + size]) and _bad("".join(k[0] for k in keys[i:i + size]), "".join(k[1] for k in keys[i:i + size])):
+                flagged[i:i + size] = [True] * size
     out: List[str] = []
     for line, bad in zip(lines, flagged):
         if not bad:

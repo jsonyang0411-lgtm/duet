@@ -14,7 +14,7 @@ from typing import Any, List
 
 from .. import proposals as P
 from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import ATTACH_TYPES, MAX_FILES, SendKind, clean_text, file_entry, sheets_of, split_messages
+from ..sendkind import MAX_FILES, SendKind, clean_text, file_entry, sheets_of, split_messages
 from ..words import looks_like_card
 from . import write_tools as W
 
