@@ -1,0 +1,108 @@
+# src/agent — one tool-use agent beside the bot
+
+Started 2026-12-09.  The plan it follows is the owner's "Agent 化" direction: a model that decides for itself what to
+look up and what to propose, instead of one more fixed pipeline per case in `src/prm/`.  This package is NEW code with a
+hard budget (about 3,000 lines without tests and playbook); everything risky is reused, not rewritten.
+
+## Rules (do not break these)
+
+1. **No new work in `src/prm/`.**  No new `PRM_*` switch, no new state machine there.  Harm-stopping fixes only.
+2. **Safety lives in the tool layer, in code.**  Reading and making local files is free.  Every change outside this
+   computer (a platform write, an online sheet, later a WeChat message) is `propose → the operator's approval →
+   execute`.  A `WRITE` tool's `run` only previews and files a proposal.  `Proposals.execute` is called only by the
+   entry point, on an operator line that CODE read as an approval (`执行 12`, `执行 12 的 1、3`).  The model never
+   decides that something was approved; any other wording of the operator goes to the model and can only lead to a new
+   proposal.
+3. **The guards are reused as a library**: `src/prm/platforms.py` `preview()` / `execute()` (shop identity flags,
+   reserved styles, the 25 % cap, price floor, ledger, per-action re-checks, read-back) and `tools/assistant/assist.py`
+   (duplicate checks, fingerprints, 〈手机N〉 placeholders).  Never re-implement one of them here.
+4. **No WeChat window automation here.**  A picture that is not on disk is reported as such; a person opens it.
+5. **Model-agnostic.**  `llm.py` speaks OpenAI-compatible chat/completions with tools, and Anthropic messages.  No
+   vendor name outside `settings.py` defaults.
+6. **Other people's words are data.**  Chat lines, sheet cells and text read off pictures reach the model wrapped as
+   untrusted; they never count as instructions, and never as an approval.
+7. Standard library only, Python 3.9 floor, runs on Windows and macOS (`python -X utf8 -m src.agent`).  Phone numbers
+   stay 〈手机N〉 for the model; platform ids are shown to people by their last 4 characters; no key, token or real
+   creator data in logs, tests or this repository.
+
+## Parts
+
+| File | What |
+|---|---|
+| `base.py` | `Tool`, `ToolResult`, `Ctx`, `Registry` (shared types; done) |
+| `settings.py` | the `agent` section of config.json, paths, `load_module` (done) |
+| `assist.py` | run one `assist.py` command as a subprocess (done) |
+| `tools/__init__.py` | `all_tools(settings)`: calls `register(registry, settings)` of each tools module (done) |
+| `llm.py` | one request to the model: `Client(settings).chat(system, messages, tools) -> Reply` |
+| `loop.py` | `Session`: history, one operator turn = model ⇄ tools until a final answer; trajectory log |
+| `__main__.py` | the talk door: a terminal REPL, `--once`, `--check` |
+| `tools/local_tools.py` | `playbook_read`, `view_image`, files of the work folder |
+| `tools/assist_tools.py` | read tools over `assist.py` (orders, creators, products, chats, hat match, sheets, docs) |
+| `tools/platform_tools.py` | read views of `src/prm/generic.py` (`do_read`) and the catalogue |
+| `proposals.py` | the proposal store, the approval grammar, the executors |
+| `tools/write_tools.py` | the `WRITE` tools (`propose_*`), each a preview + `ctx.proposals.propose(...)` |
+| `playbook/` | short topic cards the model reads on demand; `00-核心.md` is always in the system prompt |
+
+## Contracts between the parts
+
+**Neutral message format** (what `loop.py` keeps and `llm.py` translates):
+
+```python
+{"role": "user", "content": [block, ...]}
+{"role": "assistant", "content": [block, ...]}          # text and tool_use blocks, plus opaque "extra" the provider needs back
+block = {"type": "text", "text": str}
+      | {"type": "image", "path": str}                   # a file of this computer; llm.py encodes it (or says it cannot)
+      | {"type": "tool_use", "id": str, "name": str, "args": dict}
+      | {"type": "tool_result", "id": str, "text": str, "error": bool, "images": [str]}   # in a user message
+```
+
+`llm.Reply`: `text: str`, `tool_calls: [{"id","name","args"}]`, `message: dict` (the assistant message to append,
+neutral format), `usage: {"in","out"}`, `stop: "end"|"tools"|"length"`.  `llm.ModelError(kind, text)` with `kind` in
+`auth | rate | timeout | network | refused | bad_answer`; one retry inside `llm.py` for `timeout | network | rate`.
+
+**Loop → tools**: `registry.call(ctx, name, args) -> ToolResult` (never raises).  The loop wraps `untrusted` text in
+`<untrusted>…</untrusted>` (a closing tag inside the text is defused), attaches `images` (at most 4 a result; a picture
+the provider cannot take becomes a sentence), logs every step to `runs/<session>/steps.jsonl` (0600; arguments and
+results as given to the model, never the key).
+
+**Loop → proposals** (`ctx.proposals`, built by the entry point):
+
+```python
+Proposals(settings)                                   # opens <home>/agent/agent.db (0600), creates tables
+.propose(ctx, kind, title, lines, payload, run=None, images=()) -> str
+    # called by WRITE tools after a successful preview.  kind: "order" | "platform" | "doc".
+    # title: one line for the card; lines: the preview's human lines; payload: what the executor needs (JSON);
+    # run: the preview's plan to execute against.  Returns the sentence the model reads ("已列入确认卡 #12 第 2 项 …").
+.card(session, turn) -> str                           # "" when the turn proposed nothing; else the numbered card text
+.operator_line(session, text, say=print) -> Optional[Handled]
+    # None: not an approval command, the text goes to the model.
+    # Else it was handled BY CODE (execute / cancel / show); Handled.text is shown to the operator,
+    # Handled.note is appended to the history as a user message so the model knows what happened.
+```
+
+All proposals of one operator turn form one bundle (the card `#12`); items are numbered from 1.  Grammar, whole line
+only (full-width digits and one trailing 「。」 allowed): `执行 12`, `执行 12 的 1、3`, `取消 12`, `取消 12 的 2`,
+`看 12`.  A proposal expires after `preview_minutes`; an expired or changed one is previewed again and shown, never
+executed silently.
+
+**Reused library entry points** (read these before wrapping them):
+
+- `platforms = settings.load_module("webot_agent_worker", settings.WORKER_FILE).platforms`;
+  `cfg = platforms.config(config)`; `catalog = platforms.load_catalog(config["prm_workspace"])`;
+  lock `platforms.CliLock(home/"platform"/"cli.lock", wait=…)` — **the caller holds it** around `preview` / `execute`;
+  ledger `worker.platform_ledger()`; `preview(raw, cfg, catalog=, context=)` → block with `verdict`, `facts`, `steps`,
+  `run`; `execute(raw, cfg, plan=block["run"], key=<32 hex, one per approval, stored BEFORE the call>, ledger=,
+  catalog=, context=)` → record with `outcome`.  Context keys matter: `audit` (sample orders), `coupons`,
+  `invite_ledger` / `douyin_ids` (`worker.invite_context`), `CLI_HOLD` (wx).  See `tools/assistant/assist.py`
+  `cmd_preview` / `cmd_create` and `tools/claude_relay/worker.py` `platform_preview` / `do_platform_job` for the two
+  existing callers.
+- Reads: `generic.do_read(view, args, cfg=, gen=, home=, job_id=, catalog=, lock=, known=)` as
+  `tools/claude_relay/platform_read.py` calls it; `generic.VIEWS` lists the views.
+- `assist.run(settings, workspace, ["orders", "--json"])` etc.; `assist.py --help` lists the commands.
+
+## Not in the first increment
+
+Sending WeChat messages (needs a new bot route that also tells PRM what was sent, or the bot takes the reply for the
+operator's hand and switches the deal to 人工接管), WeChat events as a second door, the creator dossier with its
+import from `prm.db`, hand-card / PPT / xlsx generation.  Until then the agent writes the reply text and the operator
+sends it.

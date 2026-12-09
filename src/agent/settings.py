@@ -1,0 +1,164 @@
+"""Where the agent's things are, and its settings: the ``agent`` section of the worker's config.json.
+
+    "agent": {
+      "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
+                   "vision": true, "proxy": "none", "timeout_sec": 120, "max_tokens": 4000},
+      "max_steps": 40,            # model requests in one turn of the operator
+      "workspace": "",            # the work folder; empty = <home>/agent/workspace
+      "preview_minutes": 30,      # how long a proposal may wait for 「执行」
+      "keep_days": 14             # trajectories older than this are deleted
+    }
+
+``protocol`` is ``openai`` (any OpenAI-compatible chat/completions with tools: DeepSeek, Kimi …) or ``anthropic``.
+Nothing here names a vendor: a missing ``provider`` falls back to the drafting provider's key file (``prm_provider``)
+with DeepSeek's OpenAI-compatible address, because that is the model the PC runs today.  The key is read from the key
+file when a request is made, never kept in a settings object, never logged.
+
+Home is the worker's: ``CLAUDE_RELAY_HOME`` or ``~/.claude-relay``.  The agent's own files are under ``<home>/agent/``:
+``agent.db`` (proposals), ``runs/<session>/`` (trajectories, 0600), ``workspace/``.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+ROOT = Path(__file__).resolve().parents[2]          # the checkout
+ASSIST_FILE = ROOT / "tools" / "assistant" / "assist.py"
+WORKER_FILE = ROOT / "tools" / "claude_relay" / "worker.py"
+PLAYBOOK_DIR = Path(__file__).resolve().with_name("playbook")
+WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
+
+PROTOCOLS = ("openai", "anthropic")
+DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
+                    "vision": True, "proxy": "none", "timeout_sec": 120, "max_tokens": 4000}
+DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14}
+
+
+class SettingsError(Exception):
+    """config.json cannot be used as it is; ``str()`` says what to change, in plain words."""
+
+
+def home() -> Path:
+    return Path(os.environ.get("CLAUDE_RELAY_HOME") or Path.home() / ".claude-relay")
+
+
+def load_module(name: str, path: Path):
+    """A module of this checkout by its path, once per process (as the worker and assist.py load their neighbours)."""
+    known = sys.modules.get(name)
+    if known is not None:
+        return known
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+@dataclass
+class Settings:
+    home: Path                 # the worker's home
+    config: Dict[str, Any]     # the whole config.json (platform tools need its other sections)
+    config_file: Path
+    provider: Dict[str, Any]
+    max_steps: int
+    preview_minutes: int
+    keep_days: int
+    workspace: Path
+
+    @property
+    def agent_home(self) -> Path:
+        return self.home / "agent"
+
+    @property
+    def db_file(self) -> Path:
+        return self.agent_home / "agent.db"
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.agent_home / "runs"
+
+    @property
+    def local_playbook(self) -> Path:
+        """Cards that must not be in the repository (the return address …): read before the repository's."""
+        return self.agent_home / "playbook"
+
+
+def _int(value, default: int, low: int, high: int, what: str) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise SettingsError(f"config.json 的 agent.{what} 要是 {low} 到 {high} 的整数")
+    return value
+
+
+def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
+    section = (config.get("agent") or {}).get("provider")
+    if section is not None and not isinstance(section, dict):
+        raise SettingsError("config.json 的 agent.provider 要是一个对象")
+    out = {**DEFAULT_PROVIDER, **(section or {})}
+    unknown = sorted(set(out) - set(DEFAULT_PROVIDER))
+    if unknown:
+        raise SettingsError(f"config.json 的 agent.provider 里有不认识的项：{'、'.join(unknown)}")
+    if out["protocol"] not in PROTOCOLS:
+        raise SettingsError(f"config.json 的 agent.provider.protocol 只能是 {' / '.join(PROTOCOLS)}")
+    if not out["key_file"]:
+        out["key_file"] = str((config.get("prm_provider") or {}).get("key_file") or "")
+    for name in ("base_url", "model"):
+        if not isinstance(out[name], str) or not out[name].strip():
+            raise SettingsError(f"config.json 的 agent.provider.{name} 没写")
+    if not str(out["base_url"]).startswith("https://") and not str(out["base_url"]).startswith("http://127.0.0.1"):
+        raise SettingsError("config.json 的 agent.provider.base_url 要以 https:// 开头")
+    if out["proxy"] not in ("none", "env"):
+        raise SettingsError("config.json 的 agent.provider.proxy 只能是 none（直连）或 env（走系统代理）")
+    out["timeout_sec"] = _int(out["timeout_sec"], 120, 5, 900, "provider.timeout_sec")
+    out["max_tokens"] = _int(out["max_tokens"], 4000, 200, 64000, "provider.max_tokens")
+    out["vision"] = bool(out["vision"])
+    return out
+
+
+def load(config_file: Optional[Path] = None) -> Settings:
+    base = home()
+    path = Path(config_file) if config_file else base / "config.json"
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise SettingsError(f"没有找到 {path}")
+    except (OSError, ValueError) as e:
+        raise SettingsError(f"{path} 读不了（{type(e).__name__}）")
+    if not isinstance(config, dict):
+        raise SettingsError(f"{path} 不是一个对象")
+    section = config.get("agent") or {}
+    if not isinstance(section, dict):
+        raise SettingsError("config.json 的 agent 要是一个对象")
+    unknown = sorted(set(section) - set(DEFAULTS) - {"provider"})
+    if unknown:
+        raise SettingsError(f"config.json 的 agent 里有不认识的项：{'、'.join(unknown)}")
+    workspace = section.get("workspace") or ""
+    if not isinstance(workspace, str):
+        raise SettingsError("config.json 的 agent.workspace 要是一个文件夹的路径")
+    return Settings(
+        home=base, config=config, config_file=path, provider=provider_of(config),
+        max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
+        preview_minutes=_int(section.get("preview_minutes"), DEFAULTS["preview_minutes"], 1, 240, "preview_minutes"),
+        keep_days=_int(section.get("keep_days"), DEFAULTS["keep_days"], 1, 365, "keep_days"),
+        workspace=Path(workspace).expanduser() if workspace else base / "agent" / "workspace")
+
+
+def prepare(settings: Settings) -> None:
+    """The agent's folders, private to this user (0700 where the system knows modes)."""
+    for folder in (settings.agent_home, settings.runs_dir, settings.workspace, *(settings.workspace / n for n in WORK_FOLDERS)):
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(folder, 0o700)
+        except OSError:
+            pass

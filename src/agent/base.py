@@ -1,0 +1,100 @@
+"""The agent's shared types: a tool, what a tool answers, what a tool is given, the registry.
+
+Everything in src/agent/ is standard library only and runs on Python 3.9 (the worker's floor); it is a process of its
+own beside the bot (run from the worker's clone: ``python -X utf8 -m src.agent``), never imported by the bot.
+
+The one rule this file carries (README.md, "writes"): a tool is ``READ`` (looks something up), ``LOCAL`` (makes or reads
+a file on this computer) or ``WRITE``.  A ``WRITE`` tool NEVER changes anything outside this computer when the model
+calls it: its ``run`` only prepares a preview and files a proposal (``ctx.proposals``).  What was proposed is carried
+out only by ``Proposals.execute``, and only the entry point calls that, on a line of the operator that CODE has read
+as an approval (never the model's reading of it).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+READ, LOCAL, WRITE = "read", "local", "write"
+KINDS = (READ, LOCAL, WRITE)
+NAME_MAX = 48
+
+
+class ToolError(Exception):
+    """A tool could not do what was asked; ``str()`` is a plain sentence the model (and the operator) may read."""
+
+
+@dataclass
+class ToolResult:
+    text: str
+    images: List[Path] = field(default_factory=list)   # files of this computer the model should SEE (the loop attaches them)
+    untrusted: bool = False   # other people's words (chat lines, a sheet, text read off a picture): the loop wraps it
+    error: bool = False
+
+
+@dataclass
+class Ctx:
+    """What every tool is handed.  One per session; ``turn`` and ``bundle`` change with each turn of the operator."""
+
+    settings: Any                       # settings.Settings
+    session: str                        # the session's id (also its folder under runs/)
+    workspace: Path                     # the work folder: 图片/, 寄样单/, 对图单/, outbox/ (tools read and write only here)
+    proposals: Any = None               # proposals.Proposals (None in tests of read tools)
+    known: set = field(default_factory=set)   # creators' platform ids seen so far in this session (a read's provenance)
+    turn: int = 0
+    log: Callable[[dict], None] = lambda event: None   # one line into the session's trajectory
+
+
+@dataclass
+class Tool:
+    name: str                           # ^[a-z][a-z0-9_]*$, at most NAME_MAX
+    about: str                          # what the model reads (Chinese, a few lines at most)
+    schema: Dict[str, Any]              # JSON schema of the arguments: {"type": "object", "properties": {...}, "required": [...]}
+    kind: str                           # READ | LOCAL | WRITE
+    run: Callable[[Ctx, dict], ToolResult]
+
+
+class Registry:
+    def __init__(self) -> None:
+        self._tools: Dict[str, Tool] = {}
+
+    def add(self, tool: Tool) -> Tool:
+        name = tool.name
+        if not name or len(name) > NAME_MAX or not name[0].isalpha() or not all(c.islower() or c.isdigit() or c == "_" for c in name):
+            raise ValueError(f"bad tool name: {name!r}")
+        if tool.kind not in KINDS:
+            raise ValueError(f"bad tool kind: {tool.kind!r}")
+        if name in self._tools:
+            raise ValueError(f"tool defined twice: {name}")
+        if not isinstance(tool.schema, dict) or tool.schema.get("type") != "object":
+            raise ValueError(f"tool {name}: the schema must be an object schema")
+        self._tools[name] = tool
+        return tool
+
+    def get(self, name: str) -> Optional[Tool]:
+        return self._tools.get(name)
+
+    def names(self) -> List[str]:
+        return list(self._tools)
+
+    def tools(self) -> List[Tool]:
+        return list(self._tools.values())
+
+    def call(self, ctx: Ctx, name: str, args: Any) -> ToolResult:
+        """Run one tool for the model.  Never raises: a refusal or a failure is an answer the model reads."""
+        tool = self._tools.get(name)
+        if tool is None:
+            return ToolResult(f"没有「{name}」这个工具。能用的：{'、'.join(self._tools)}", error=True)
+        if not isinstance(args, dict):
+            return ToolResult(f"「{name}」的参数要是一个对象。", error=True)
+        try:
+            result = tool.run(ctx, args)
+        except ToolError as e:
+            return ToolResult(str(e), error=True)
+        except Exception as e:   # a tool's own bug must not end the session
+            ctx.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
+            return ToolResult(f"「{name}」出错了（{type(e).__name__}）。换个办法，或者告诉店主。", error=True)
+        if not isinstance(result, ToolResult):
+            return ToolResult(f"「{name}」没有给出结果。", error=True)
+        return result
