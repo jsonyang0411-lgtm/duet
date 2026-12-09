@@ -82,6 +82,33 @@ def fence_card(card: str) -> str:
     return "\n".join(out)
 
 
+_PHONE = re.compile(r"(?<![0-9])(1[3-9][0-9])[0-9]{4}([0-9]{4})(?![0-9])")
+_PLACEHOLDER = re.compile(r"^〈手机[0-9]+〉$")
+
+
+def log_args(args: Any) -> Any:
+    """A tool call's arguments as the trajectory keeps them: a receiver's name and address cut to what the card shows
+    (the first character; the first three characters and the length), her phone only as the 〈手机N〉 placeholder, and
+    any phone number anywhere in a string masked.  (The order file in the work folder holds the real values; the log
+    is a file nobody needs to be able to ship a parcel from.)"""
+    def walk(value: Any, key: str = "", inside_receiver: bool = False) -> Any:
+        if isinstance(value, dict):
+            return {k: walk(v, str(k), inside_receiver or str(k) == "receiver") for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v, key, inside_receiver) for v in value]
+        if not isinstance(value, str):
+            return value
+        if inside_receiver and key == "name":
+            return value[:1] + "*" if value else value
+        if inside_receiver and key == "address":
+            return f"{value[:3]}…（{len(value)} 字）" if value else value
+        if inside_receiver and key == "phone":
+            return value if _PLACEHOLDER.match(value) else "（号码已打码）"
+        return _PHONE.sub(r"\1****\2", value)
+
+    return walk(args)
+
+
 def core_text(settings: Any) -> str:
     """playbook/00-核心.md: the machine's own folder first, then the repository's; a short built-in text if neither."""
     for folder in (settings.local_playbook, PLAYBOOK_DIR):
@@ -160,7 +187,7 @@ class Session:
         if self.proposals is not None:
             handled = self.proposals.operator_line(self.id, text, say=self.say)
             if handled is not None:
-                self.log({"event": "handled", "text": handled.text, "note": handled.note})
+                self.log({"event": "handled", "note": handled.note})        # (never ``text``: it carries 口令 and links)
                 if handled.note:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
                 return clean_terminal(handled.text)
@@ -199,7 +226,8 @@ class Session:
             started = time.time()
             reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
             self.history.append(reply.message)
-            self.log({"event": "model", "step": step, "text": reply.text, "tool_calls": reply.tool_calls,
+            self.log({"event": "model", "step": step, "text": reply.text,
+                      "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2)})
             if not reply.tool_calls:
                 return reply.text + ("\n（答复被截断了，没有写完。）" if reply.stop == "length" else "")
@@ -247,7 +275,7 @@ class Session:
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
         block = self._result(call["id"], res)
-        self.log({"event": "tool", "name": name, "args": args, "text": block["text"], "error": block["error"],
+        self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
                   "images": block["images"], "seconds": round(time.time() - started, 2)})
         return block
 
