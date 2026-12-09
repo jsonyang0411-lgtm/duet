@@ -223,7 +223,7 @@ def test_a_plain_no_and_a_refused_file_are_taken_back_too(worlds):
     w2.relay.tick()
     w2.result = SendRefused("文件不行")
     w2.settle()
-    assert w2.status("r3")["status"] == "failed" and w2.status("r3")["error"].startswith("sent_so_far=1/2")
+    assert w2.status("r3")["status"] == "partial" and w2.status("r3")["error"].startswith("sent_so_far=1/2")
     assert untouched(w2.b)                                                    # the text was the bot's, read back
     w2.b.prm.on_own_message(row(CREATOR, "", "image"))                       # a picture by hand now: no note left for it
     assert deal_of(w2.b)["mode"] == "human"

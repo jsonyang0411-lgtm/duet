@@ -249,7 +249,7 @@ def test_a_text_is_queued_then_sent_into_the_chat_of_its_ref_and_nothing_else(d)
     assert (status, body) == (202, {"send_id": "send-1", "status": "queued"})
     got = d.status("send-1")[1]
     assert (got["status"], got["error"], got["sent_at"]) == ("queued", "", None) and got["queued_at"] == d.clock.now
-    assert set(got) == {"send_id", "status", "error", "queued_at", "sent_at"}
+    assert set(got) == {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"}
     assert d.sent == []                                          # (the delivery thread sends)
     d.tick()
     assert d.sent == [("text", HER, "你好呀", d.clock.now)]
@@ -480,7 +480,7 @@ def test_a_file_that_fails_after_the_text_says_how_far_it_got(d):
     d.result = SendRefused(wcdb_backend.GROUP_NO_NAME)
     d.tick(3)
     got = d.status("half")[1]
-    assert got["status"] == "failed" and got["error"].startswith("sent_so_far=1/2; GROUP_NO_NAME: ")
+    assert got["status"] == "partial" and got["error"].startswith("sent_so_far=1/2; GROUP_NO_NAME: ")
     d.settle()
     assert len(d.sent) == 2                                                       # never tried again
 

@@ -11,8 +11,10 @@ files into a chat, through the bot's own sending (``WcdbBackend.send_text`` / ``
     POST /relay/send/uploads?name=<file name>   the raw bytes (at most MAX_UPLOAD_BYTES)
                                 -> {"upload_id", "size", "sha256"}: kept 0600, for ONE send, deleted after that send is
                                    over or UPLOAD_KEEP_SEC after it came
-    GET  /relay/sends/<send_id> {"send_id", "status", "error", "queued_at", "sent_at"}; status: queued | sending | sent |
-                                failed | expired | indeterminate
+    GET  /relay/sends/<send_id> {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"}; status: queued |
+                                sending | sent | partial | failed | expired | indeterminate; ``sent``: how many of its
+                                ``total`` messages (the text, then each file) went out; ``partial``: the first message
+                                went and a later one did not (``error`` says how far: "sent_so_far=1/3; …")
 
 ``ref`` is a chat's handle of 读聊天 (``GET /relay/chats``, src/relay/peek.py): the agent never sees a wxid, and a chat the
 read switch does not allow cannot be sent into.  The switch off (the default): every path answers 404 as an unknown one.
@@ -65,7 +67,8 @@ UPLOAD_PATH = "/relay/send/uploads"
 SENDS_PATH = re.compile(r"/relay/sends/([A-Za-z0-9_.:-]{1,64})")      # (``fullmatch``: a trailing newline is no part of an id)
 
 QUEUED, SENDING, SENT, FAILED, EXPIRED, INDETERMINATE = "queued", "sending", "sent", "failed", "expired", "indeterminate"
-FINAL = (SENT, FAILED, EXPIRED, INDETERMINATE)
+PARTIAL = "partial"                 # a message of it went and a later one did not (it is never sent again)
+FINAL = (SENT, PARTIAL, FAILED, EXPIRED, INDETERMINATE)
 
 MAX_TEXT_CHARS = 1500
 MAX_UPLOADS = 9
@@ -97,6 +100,7 @@ CREATE TABLE IF NOT EXISTS agent_sends (
     status TEXT NOT NULL,
     error TEXT NOT NULL DEFAULT '',
     done INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
     queued_at REAL NOT NULL,
     deadline REAL NOT NULL,
     started_at REAL,
@@ -282,6 +286,8 @@ class AgentSend:
         self._timer: Optional[threading.Timer] = None
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            if "total" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(agent_sends)")}:
+                self._conn.execute("ALTER TABLE agent_sends ADD COLUMN total INTEGER NOT NULL DEFAULT 0")   # (an older database)
             self._conn.commit()
         if db != ":memory:":
             try:
@@ -356,10 +362,11 @@ class AgentSend:
                 return 429, {"error": "too many", "retry_after": int(times[0] + 3600 - now) + 1}
             try:
                 self._conn.execute(
-                    "INSERT INTO agent_sends (send_id, digest, ref, chat_id, text, uploads, status, queued_at, deadline) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO agent_sends (send_id, digest, ref, chat_id, text, uploads, status, total, queued_at, deadline) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (request["send_id"], digest, request["ref"], chat, request["text"],
-                     json.dumps(request["uploads"]), QUEUED, now, now + request["ttl_sec"]))
+                     json.dumps(request["uploads"]), QUEUED, bool(request["text"].strip()) + len(request["uploads"]), now,
+                     now + request["ttl_sec"]))
                 self._conn.executemany("UPDATE agent_uploads SET send_id = ? WHERE upload_id = ?",
                                        [(request["send_id"], u) for u in request["uploads"]])
                 self._conn.commit()
@@ -449,7 +456,8 @@ class AgentSend:
         if row is None:
             return None
         return {"send_id": row["send_id"], "status": row["status"], "error": row["error"],
-                "queued_at": row["queued_at"], "sent_at": row["sent_at"]}
+                "queued_at": row["queued_at"], "sent_at": row["sent_at"], "sent": int(row["done"]),
+                "total": int(row["total"]) or len(self._parts(row))}
 
     # ── the deliveries ─────────────────────────────────────────────────────
 
@@ -535,14 +543,14 @@ class AgentSend:
         if kind == "file":
             path = self._upload_path(value)
             if path is None:
-                self._finish(row, FAILED, self._progress(row, "upload_missing"))
+                self._finish(row, self._failed(row), self._progress(row, "upload_missing"))
                 return
         chat = row["chat_id"]
         outcome, error = self._go(chat, kind, str(path))
         self._last_send_at = self._clock()
         try:
             if outcome != SENT:
-                self._finish(row, outcome, self._progress(row, error))
+                self._finish(row, self._failed(row) if outcome == FAILED else outcome, self._progress(row, error))
                 return
             with self._lock:
                 try:
@@ -601,6 +609,12 @@ class AgentSend:
         return FAILED, refusal(result)
 
     @staticmethod
+    def _failed(row: sqlite3.Row) -> str:
+        """The final status of a send that stopped for good because a message did not go: ``partial`` when an earlier one did
+        (``done``), else ``failed``."""
+        return PARTIAL if int(row["done"]) > 0 else FAILED
+
+    @staticmethod
     def _progress(row: sqlite3.Row, error: str) -> str:
         """``error`` with how far the send got when it got anywhere ("sent_so_far=1/3; …")."""
         done = int(row["done"])
@@ -625,7 +639,7 @@ class AgentSend:
             moved = self._conn.execute(
                 "UPDATE agent_sends SET status = ?, error = ?, finished_at = ?, sent_at = ?, text = '' "
                 "WHERE send_id = ? AND status IN (?, ?)",
-                (status, error, now, now if status == SENT else None, row["send_id"], QUEUED, SENDING)).rowcount
+                (status, error, now, now if status in (SENT, PARTIAL) else None, row["send_id"], QUEUED, SENDING)).rowcount
             self._conn.commit()
         if not moved:
             return
@@ -654,8 +668,9 @@ class AgentSend:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT u.upload_id, u.path FROM agent_uploads u LEFT JOIN agent_sends s ON s.send_id = u.send_id "
-                "WHERE (s.status IN (?, ?, ?, ?) AND s.finished_at < ?) OR (u.created_at < ? AND (s.status IS NULL "
-                "OR s.status != ?))", (*FINAL, now - SENT_FILES_KEEP_SEC, now - UPLOAD_KEEP_SEC, SENDING)).fetchall()
+                f"WHERE (s.status IN ({', '.join('?' * len(FINAL))}) AND s.finished_at < ?) OR (u.created_at < ? AND "
+                "(s.status IS NULL OR s.status != ?))", (*FINAL, now - SENT_FILES_KEEP_SEC, now - UPLOAD_KEEP_SEC,
+                                                         SENDING)).fetchall()
             for row in rows:
                 self._conn.execute("DELETE FROM agent_uploads WHERE upload_id = ?", (row["upload_id"],))
             self._conn.commit()

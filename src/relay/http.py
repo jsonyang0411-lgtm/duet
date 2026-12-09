@@ -54,7 +54,8 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
                                        404 as an unknown path; "features" has "agent_send:1" while on)
     POST /relay/send/uploads?name=<file name>   the bytes of a file for ONE send (at most 20 MB)
                                        -> {"upload_id", "size", "sha256"}
-    GET  /relay/sends/<send_id>        {"send_id", "status", "error", "queued_at", "sent_at"}
+    GET  /relay/sends/<send_id>        {"send_id", "status", "error", "queued_at", "sent_at", "sent", "total"} (status:
+                                       queued | sending | sent | partial | failed | expired | indeterminate)
     GET  /relay/events?after=<id>&wait=<0..25>&limit=<1..200>   {"events": [{"id", "ref", "kind", "who", "at", "n"}],
                                        "last"} (``"reset": true`` and no events when ``after`` is past ``last``): the feed of
                                        "chat X has something new" (AGENT_MODE, src/relay/agent_events.py; no text, no name;
