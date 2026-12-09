@@ -15,7 +15,7 @@ pytest.importorskip("PIL")
 from pptx import Presentation  # noqa: E402
 from pptx.util import Cm  # noqa: E402
 
-from src.agent import office  # noqa: E402
+from src.agent import office, office_pptx  # noqa: E402
 
 from agent_office_support import make_deck, package_parts, png_file, sha, slide_summary  # noqa: E402
 
@@ -31,7 +31,7 @@ def outbox(tmp_path):
 
 
 def fill(deck, outbox, fills, copy=None, name="填好"):
-    return office.fill_pptx(deck, outbox, name, copy, fills)
+    return office_pptx.fill_pptx(deck, outbox, name, copy, fills)
 
 
 def run_props(shape):
@@ -42,7 +42,7 @@ def run_props(shape):
 # ── reading ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_a_deck_reads_with_a_handle_a_kind_and_the_text_of_every_shape(deck):
-    text = office.pptx_text(deck, "2")
+    text = office_pptx.pptx_text(deck, "2")
     assert "文件：手卡.pptx（共 3 页）" in text and "第 2 页（版式：Title Only）" in text
     assert "s2#1「Title 1」占位符 title" in text and "¶1 品名" in text
     assert "s2#2「TextBox 2」文本框｜位置 左 2.0 上 5.0 宽 10.0 高 3.0 厘米" in text and "¶1 价格：XXX" in text and "¶2 卖点一" in text
@@ -51,26 +51,26 @@ def test_a_deck_reads_with_a_handle_a_kind_and_the_text_of_every_shape(deck):
     assert "s2#5「Table 6」表格｜位置 左 14.0 上 5.0 宽 9.0 高 3.0 厘米｜2 行 × 3 列" in text and "r1c1=款｜r1c2=｜r1c3=" in text
     assert "s2#6「Picture 7」图片｜位置 左 14.0 上 10.0 宽 6.0 高 3.0 厘米｜原图 200×100 像素" in text
     assert "第 1 页" not in text and "第 3 页" not in text
-    assert "备注：备注：开播前对一遍" in office.pptx_text(deck, "3")
+    assert "备注：备注：开播前对一遍" in office_pptx.pptx_text(deck, "3")
 
 
 def test_slides_are_picked_by_a_range_and_a_missing_one_is_said(deck):
-    both = office.pptx_text(deck, "1,3")
+    both = office_pptx.pptx_text(deck, "1,3")
     assert "第 1 页" in both and "第 3 页" in both and "第 2 页" not in both
-    assert office.pptx_text(deck, "2-3").count("第 ") == 2
+    assert office_pptx.pptx_text(deck, "2-3").count("第 ") == 2
     with pytest.raises(office.OfficeError, match="一共 3 页"):
-        office.pptx_text(deck, "9")
+        office_pptx.pptx_text(deck, "9")
     with pytest.raises(office.OfficeError, match="看不懂"):
-        office.pptx_text(deck, "二")
+        office_pptx.pptx_text(deck, "二")
 
 
 def test_a_file_that_is_not_a_pptx_is_refused_in_a_sentence(tmp_path):
     (tmp_path / "旧.ppt").write_bytes(b"\xd0\xcf\x11\xe0 old")
     with pytest.raises(office.OfficeError, match="只能处理 .pptx"):
-        office.pptx_text(tmp_path / "旧.ppt")
+        office_pptx.pptx_text(tmp_path / "旧.ppt")
     (tmp_path / "坏.pptx").write_bytes(b"nope")
     with pytest.raises(office.OfficeError, match="打不开"):
-        office.pptx_text(tmp_path / "坏.pptx")
+        office_pptx.pptx_text(tmp_path / "坏.pptx")
 
 
 # ── filling ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -166,7 +166,7 @@ def test_a_cell_inside_a_merged_table_cell_is_refused(deck, outbox, tmp_path):
     table = prs.slides[1].shapes[4].table
     table.cell(0, 1).merge(table.cell(0, 2))
     prs.save(str(tmp_path / "m.pptx"))
-    assert "r1c2=（横跨 2 列）" in office.pptx_text(tmp_path / "m.pptx", "2") or "（横跨 2 列）" in office.pptx_text(tmp_path / "m.pptx", "2")
+    assert "r1c2=（横跨 2 列）" in office_pptx.pptx_text(tmp_path / "m.pptx", "2") or "（横跨 2 列）" in office_pptx.pptx_text(tmp_path / "m.pptx", "2")
     with pytest.raises(office.OfficeError, match="合并格里面"):
         fill(tmp_path / "m.pptx", outbox, [{"shape": "s2#5", "cell": "r1c3", "text": "x"}])
     assert fill(tmp_path / "m.pptx", outbox, [{"shape": "s2#5", "cell": "r1c2", "text": "x"}])["lines"]

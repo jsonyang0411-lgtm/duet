@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, List
 
-from .. import office
+from .. import office, office_pptx
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..sendkind import phone_in
 from ..wechat import Relay, RelayError
@@ -211,7 +211,7 @@ def _pptx_read(ctx: Ctx, args: dict) -> ToolResult:
     slides = args.get("slides", "")
     if not isinstance(slides, (str, int)):
         raise ToolError("slides 写 3 或 3-5 或 1,4-6。")
-    return ToolResult(fit_text(_guard(lambda: office.pptx_text(path, slides)), TEXT_CAP), untrusted=True)
+    return ToolResult(fit_text(_guard(lambda: office_pptx.pptx_text(path, slides)), TEXT_CAP), untrusted=True)
 
 
 def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
@@ -227,7 +227,7 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
             entry = {**entry, "picture": _picture_path(ctx, entry.get("picture"), f"fills 第 {n} 项的 picture")}
         plan.append(entry)
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
-    done = _guard(lambda: office.fill_pptx(path, folder, name, copy_slide or None, plan))
+    done = _guard(lambda: office_pptx.fill_pptx(path, folder, name, copy_slide or None, plan))
     text = ["已经存成副本，原件没动。" + (done["copied"] + "。" if done["copied"] else ""), f"一共 {done['slides']} 页。改了 {len(done['lines'])} 处："]
     text += done["lines"]
     text.append("文字有没有超出框、版面好不好看，这里看不出来：发出去之前请店主打开看一眼。")
