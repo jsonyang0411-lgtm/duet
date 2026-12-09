@@ -500,18 +500,21 @@ def test_once_exits_one_on_a_settings_error(tmp_path, server):
     assert done.returncode == 1 and "agent.max_steps" in done.stderr
 
 
-def test_the_repl_reads_continued_lines_and_ends_on_exit_or_eof(tmp_path, server):
+def test_input_that_is_not_a_terminal_is_one_message_and_one_turn(tmp_path, server):
+    """Read line by line a pipe would be as many operator turns as lines (and a pasted 「执行 1」 an approval): all of it is ONE
+    message, one turn, then the end of the run; an empty input does nothing."""
     server.add(Step(oa("第一个答案")), Step(oa("第二个答案")))
     home = cli_home(tmp_path, server.port)
-    done = run_cli(home, stdin="第一行\\\n第二行\n\n再问一次\n/exit\n不会读到\n")
+    done = run_cli(home, stdin="第一行\\\n第二行\n\n再问一次\n/exit\n执行 1\n")
     assert done.returncode == 0, done.stderr
-    assert "第一个答案" in done.stdout and "第二个答案" in done.stdout and "不会读到" not in done.stdout
-    assert len(server.requests) == 2
-    assert server.requests[0]["body"]["messages"][-1]["content"].startswith("第一行\n第二行\n[系统记录] 现在是")
-    messages = server.requests[1]["body"]["messages"]   # the second request carries the first exchange
-    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"] and messages[2]["content"] == "第一个答案"
+    assert done.stdout.count("答案") == 1 and "第一个答案" in done.stdout
+    assert len(server.requests) == 1
+    sent = server.requests[0]["body"]["messages"][-1]["content"]
+    assert sent.startswith("第一行\\\n第二行\n\n再问一次\n/exit\n执行 1\n[系统记录] 现在是")
     server.requests.clear()
     assert run_cli(home, stdin="").returncode == 0 and server.requests == []   # EOF ends it
+    assert run_cli(home, stdin="\n\n").returncode == 0 and server.requests == []
+    assert run_cli(home, stdin="/exit\n").returncode == 0 and server.requests == []
 
 
 def test_the_repl_cancels_one_turn_on_ctrl_c_and_survives_errors(monkeypatch, capsys):

@@ -132,6 +132,7 @@ class Session:
         self._out = say
         self.id = session_id or time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         self.history: List[Dict[str, Any]] = []
+        self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
         self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log)
         self._core = core_text(settings)
@@ -184,9 +185,16 @@ class Session:
         """One operator turn; returns what to show (the answer, then the confirmation card if any)."""
         self.ctx.turn += 1
         self.log({"event": "operator", "text": text, "images": [str(p) for p in images]})
+        self.last_handled = None
         if self.proposals is not None:
-            handled = self.proposals.operator_line(self.id, text, say=self.say)
+            try:
+                handled = self.proposals.operator_line(self.id, text, say=self.say)
+            except KeyboardInterrupt as e:       # Ctrl+C in the middle of an execution: what happened to the item is the answer
+                handled = getattr(e, "handled", None)
+                if handled is None:
+                    raise
             if handled is not None:
+                self.last_handled = handled
                 self.log({"event": "handled", "note": handled.note})        # (never ``text``: it carries 口令 and links)
                 if handled.note:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
@@ -200,19 +208,31 @@ class Session:
         except BaseException as e:   # (KeyboardInterrupt too: the history must stay valid)
             self.log({"event": "error", "error": f"{type(e).__name__}: {getattr(e, 'text', e)}"})
             self._settle(mark, e)
+            card = self._card()
+            if card:                 # what the turn filed before it failed is on the books: the operator is shown it
+                self.history.append({"role": "user", "content": [_text(NOTE + "这一轮没有做完，但已经列进确认卡的这些是有效的（运营会用这些编号回"
+                                                                        "「执行 编号」）：\n" + fence_card(card))]})
+                self.say("（这一轮没有做完，但已经列进确认卡的这些还在，可以照样回「执行 编号」或「取消 编号」：）\n" + card)
             raise
-        card = ""
-        if self.proposals is not None:
-            try:
-                card = self.proposals.card(self.id, self.ctx.turn) or ""
-            except Exception as e:   # the answer is still worth showing
-                self.log({"event": "card_error", "error": f"{type(e).__name__}: {e}"})
+        card = self._card()
         if card:
-            self.log({"event": "card", "text": card})
             self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
                                                                     + fence_card(card))]})
             answer = f"{answer}\n\n{card}"
         return clean_terminal(answer)
+
+    def _card(self) -> str:
+        """The confirmation card of this turn ("" when it proposed nothing); logged."""
+        if self.proposals is None:
+            return ""
+        try:
+            card = self.proposals.card(self.id, self.ctx.turn) or ""
+        except Exception as e:   # the answer is still worth showing
+            self.log({"event": "card_error", "error": f"{type(e).__name__}: {e}"})
+            return ""
+        if card:
+            self.log({"event": "card", "text": card})
+        return card
 
     def _converse(self) -> str:
         max_steps = self.settings.max_steps

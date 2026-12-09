@@ -1,7 +1,8 @@
 """The talk door of the agent: ``python -X utf8 -m src.agent [--config PATH] [--check] [--once TEXT]``.
 
-No argument: a terminal conversation, one operator turn per line.  ``--once TEXT``: one turn, the answer on stdout,
-exit code 1 when the model or the settings failed.  ``--check``: what would be used (no network, no key shown).
+No argument: a terminal conversation, one operator turn per message (a paste of several lines is one message); input that
+is not a terminal (a pipe, a file) is read whole as ONE message.  ``--once TEXT``: one turn, the answer on stdout,
+exit code 1 when the model or the settings failed, 2 when an approval (「执行 N」) left an item ``unknown`` or ``failed``.  ``--check``: what would be used (no network, no key shown).
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import argparse
 import importlib
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, List, Optional
 from urllib.parse import urlparse
@@ -88,15 +90,56 @@ def check(settings: Any, registry: Any) -> int:
     return 1 if problems else 0
 
 
+PASTE_WAIT_SEC = 0.05          # how long after a line the terminal is asked whether more of a paste is already there
+
+
+def more_waiting(timeout: float = PASTE_WAIT_SEC) -> bool:
+    """Is more input ALREADY waiting on the terminal (the rest of a paste)?  POSIX: ``select`` on stdin; Windows:
+    ``msvcrt.kbhit()``.  False when it cannot be asked (stdin is no terminal, a closed stream: the tests')."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            end = time.monotonic() + timeout
+            while True:
+                if msvcrt.kbhit():
+                    return True
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(0.005)
+        import select
+        return bool(select.select([sys.stdin], [], [], timeout)[0])
+    except (OSError, ValueError, ImportError, TypeError, AttributeError):
+        return False
+
+
 def _read() -> str:
-    """One operator message: a line ending with a backslash goes on with the next line."""
+    """One operator message.  A line ending with a backslash goes on with the next line.  And lines that are ALREADY
+    waiting when a line has been read (a paste of several lines, say a chat message copied from WeChat) belong to the same
+    message: they are joined with newlines and go to the model as ONE message, never as separate lines of which one could
+    be 「执行 1」 (a message of several lines is never an approval)."""
     lines, prompt = [], "你> "
     while True:
-        line = input(prompt)
-        if not line.endswith("\\"):
-            return "\n".join(lines + [line])
-        lines.append(line[:-1])
-        prompt = "…  "
+        try:
+            line = input(prompt)
+        except EOFError:
+            if lines:                      # (a paste that ends without its newline, then the end of input)
+                return "\n".join(lines)
+            raise
+        if line.endswith("\\"):
+            lines.append(line[:-1])
+            prompt = "…  "
+            continue
+        lines.append(line)
+        if more_waiting():
+            prompt = ""
+            continue
+        if len(lines) > 1:
+            print(f"（收到 {len(lines)} 行，当成一条消息；里面写的「执行 N」不算批准）")
+        return "\n".join(lines)
+
+
+def _left_uncertain(session: Session) -> bool:
+    return any(state in ("unknown", "failed") for state in getattr(getattr(session, "last_handled", None), "states", ()) or ())
 
 
 def repl(session: Session) -> int:
@@ -149,10 +192,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as e:
         print(f"装不起来：{type(e).__name__}: {e}", file=sys.stderr)
         return 1
-    if args.once is None:
-        return repl(session)
+    if args.once is not None:
+        return _one_turn(session, args.once)
+    if not sys.stdin.isatty():
+        return _piped(session)
+    return repl(session)
+
+
+def _one_turn(session: Session, text: str) -> int:
+    """One turn, the answer on stdout; 1 when the model or the run failed, 2 when an approval left an item unknown or failed."""
     try:
-        print(session.turn(args.once))
+        print(session.turn(text))
+        if _left_uncertain(session):                 # an approval that left an item unknown or failed: a script must see it
+            return 2
     except ModelError as e:
         print(clean_terminal(f"没有答上来：{e.text}"), file=sys.stderr)
         return 1
@@ -163,6 +215,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"出错了（{type(e).__name__}），记录在 {session.steps_file}", file=sys.stderr)
         return 1
     return 0
+
+
+def _piped(session: Session) -> int:
+    """Input that is not a terminal (a pipe, a file): ALL of it is ONE message, one turn, then the end.  (Read line by line it
+    would be as many operator turns as lines: a pasted chat message with a line 「执行 1」 would be an approval.  ``--once``
+    is for a single line given as an argument.)"""
+    text = sys.stdin.read().strip("\n")
+    if not text.strip() or text.strip() == "/exit":
+        return 0
+    return _one_turn(session, text)
 
 
 if __name__ == "__main__":

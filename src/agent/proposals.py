@@ -43,6 +43,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDE
 
 _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8",
                        "９": "9", "＃": "#", "　": " ", "\u00a0": " "})
+_END = re.compile(r"(?:\r\n|\n|\r)\Z")
 _SEP = r"(?:[ \t]*[、,，][ \t]*|[ \t]+)"
 _CMD = re.compile(r"(执行|取消|看|已处理)[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*的[ \t]*([1-9][0-9]{0,2}(?:%s[1-9][0-9]{0,2})*))?(?:[ \t]*。)?"
                   % _SEP)
@@ -51,11 +52,12 @@ _CMD = re.compile(r"(执行|取消|看|已处理)[ \t]*#?[ \t]*([1-9][0-9]{0,5})
 def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
     """``(verb, bundle, items)`` when the WHOLE line is an approval command, else None (the line goes to the model).
     Full-width digits and spaces (and the no-break space) are read as ASCII; one trailing 「。」 (a space before it too) is
-    allowed; nothing else is."""
+    allowed; so is the one line terminator a line is read with; nothing else is: a text with any other line break in it
+    (a paste of several lines, a blank line before or after) is a message, not a command."""
     if not isinstance(text, str):
         return None
-    line = text.translate(_FULL).strip(" \t\r\n")
-    if "\n" in line or "\r" in line or len(line) > 80:
+    line = _END.sub("", text.translate(_FULL), count=1).strip(" \t")       # (ONE line terminator at the very end is not content)
+    if "\n" in line or "\r" in line or len(line) > 80:                     # a message of several lines is never a command
         return None
     m = _CMD.fullmatch(line)
     if m is None:
@@ -71,6 +73,16 @@ def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
 class Handled:
     text: str          # what the operator reads
     note: str          # the same facts for the model (no secrets)
+    states: tuple = ()  # the final state of every item an approval carried out (「done」「failed」「unknown」 …)
+
+
+class Interrupted(KeyboardInterrupt):
+    """Ctrl+C in the middle of an approval.  It goes up as a KeyboardInterrupt (nothing may swallow it by accident), with
+    what the operator has to be told: ``handled``: the item being carried out is ``unknown`` now, and how to settle it."""
+
+    def __init__(self, handled: "Handled") -> None:
+        super().__init__("执行被 Ctrl+C 中断了")
+        self.handled = handled
 
 
 
@@ -101,6 +113,7 @@ class Step:
     ok: bool
     lines: List[str]
     note: str
+    state: str = ""            # the item's state after this step ("" when it did not get as far as the executor)
 
 
 class Proposals:
@@ -351,14 +364,31 @@ class Proposals:
         if not got:
             return Handled(BUSY_WORDS, f"{said}，另一个执行还在做，这次什么都没执行。")
         steps: List[Step] = []
+        current = None
         try:
             for it in todo:
+                current = it
                 step = self._do_item(self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0]), say)
                 steps.append(step)
                 if not step.ok:
                     break
+        except KeyboardInterrupt as e:
+            raise Interrupted(self._summary(number, said, steps + [self._interrupted(current)], todo, skipped)) from e
         finally:
             lock.release()
+        return self._summary(number, said, steps, todo, skipped)
+
+    def _interrupted(self, it: dict) -> Step:
+        """The item that was being carried out when Ctrl+C came: ``unknown`` when the executor had been called (it may have
+        written), else back to ``proposed`` (nothing was done)."""
+        row = self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0])
+        if row["state"] == "unknown":
+            return Step(row["n"], row["title"], False, [
+                "结果不确定：你按了 Ctrl+C，做到哪一步不知道，平台上可能已经做了一部分或全部。先到平台后台核对，别再提同样的事；"
+                f"核对完了回「已处理 {row['bundle']} 的 {row['n']}」。"], "结果不确定：被运营 Ctrl+C 中断了，不要再提同样的事，等运营核对", "unknown")
+        return Step(row["n"], row["title"], False, ["你按了 Ctrl+C，这一项还没有开始做（还是待执行）。"], "被中断了，这一项没有做", row["state"])
+
+    def _summary(self, number: int, said: str, steps: List[Step], todo: List[dict], skipped: List[dict]) -> Handled:
         left = [it["n"] for it in todo[len(steps):]]
         text, note = [f"执行 #{number}："], [said + "，系统照他的话办了："]
         for s in steps:
@@ -369,7 +399,7 @@ class Proposals:
             note.append(f"第 {'、'.join(map(str, left))} 项没有执行。")
         if skipped:
             text.append("跳过：" + "；".join(f"第 {it['n']} 项{STATE_WORDS.get(it['state'], '')}" for it in skipped))
-        return Handled("\n".join(text), " ".join(note))
+        return Handled("\n".join(text), " ".join(note), tuple(s.state for s in steps))
 
     def _begin(self, item: dict, key: str) -> Tuple[bool, str]:
         """Right before the executor (the platform's CLI lock held): the check for the same target once more and
@@ -414,7 +444,7 @@ class Proposals:
 
         def stop(said, note, state="proposed", **columns) -> Step:
             self._set(iid, "state = 'approved'", state=state, **columns)
-            return Step(n, title, False, said, note)
+            return Step(n, title, False, said, note, state)
 
         if self._now() - item["created_at"] > MAX_AGE_SEC:
             return stop(["没有执行：放太久了，请让我重新提议。"], "没有执行：放了超过 24 小时，作废了，要让模型重新提议",
@@ -470,6 +500,6 @@ class Proposals:
                     raise
                 return Step(n, title, False, [f"结果不确定：执行的时候出错了（{type(e).__name__}），平台上可能已经做了。"
                                               f"先核对，别再提同样的事；核对完了回「已处理 {item['bundle']} 的 {n}」。"],
-                            "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对")
+                            "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对", "unknown")
         self._set(iid, "state IN ('executing', 'unknown')", state=out.state, result=out.result, record=out.record)
-        return Step(n, title, out.state == "done", out.lines or [out.result], out.note)
+        return Step(n, title, out.state == "done", out.lines or [out.result], out.note, out.state)
