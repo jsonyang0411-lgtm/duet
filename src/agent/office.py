@@ -7,7 +7,10 @@ ever read; the copy is a new file that is never written over another one (``name
 
 ``openpyxl`` and ``python-pptx`` (and Pillow, which both need) are NOT part of the agent's standard-library-only promise:
 they are imported inside the functions that need them (``need``), and a missing one is ONE plain sentence naming the package
-and the command (``INSTALL``), never a crash of the rest of the agent.  Python 3.9 floor.
+and the command (``INSTALL``), never a crash of the rest of the agent.  Python 3.9 floor.  ``defusedxml`` and ``lxml>=5`` are in the
+command because they close the XML doors (checked with openpyxl 3.1.5: with defusedxml installed its sheet reader is
+``defusedxml``'s ``iterparse``, so a part with a DOCTYPE / entities is refused whatever the system's expat; its ``fromstring`` is
+lxml's with ``resolve_entities=False`` and python-pptx's parser too, so external entities are never read).
 
 What a round trip through openpyxl loses was found by test (tests/test_agent_office_xlsx.py, ``test_what_openpyxl_drops``),
 not from memory: text boxes and other drawing shapes, sparklines and every other ``extLst`` extension of a sheet (cross-sheet
@@ -33,7 +36,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .phones import INVISIBLE, mask_phones
 
-INSTALL = "python -m pip install openpyxl python-pptx pillow"
+INSTALL = 'python -m pip install openpyxl python-pptx pillow defusedxml "lxml>=5"'
 CELL_CHARS = 2000                 # one value written into a cell / a shape
 SHOW_CHARS = 120                  # one value shown to the model
 MAX_CELLS, MAX_PICTURES = 400, 30

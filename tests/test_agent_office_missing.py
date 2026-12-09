@@ -21,7 +21,7 @@ from src.agent.base import Ctx
 from test_agent_reads import make_settings
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALL = "python -m pip install openpyxl python-pptx pillow"
+INSTALL = 'python -m pip install openpyxl python-pptx pillow defusedxml "lxml>=5"'
 NAMES = ("chat_file", "xlsx_read", "xlsx_fill", "pptx_read", "pptx_fill", "handcard_make")
 
 
