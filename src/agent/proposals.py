@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
-                    PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DocKind, Kind, Outcome, OrderKind, PlatformKind,
+                    PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind, DocKind, Kind, Outcome, OrderKind, PlatformKind,
                     Preview, digest_of, plain, preview_now, refusal, safe, state_name, tail)
 from .sendkind import SendKind
 from .words import CARD_MARK
@@ -130,7 +130,7 @@ class Proposals:
         self.settings = settings
         self._now = clock
         self.kinds = kinds if kinds is not None else {k.name: k for k in (
-            PlatformKind(settings), OrderKind(settings), DocKind(settings), SendKind(settings))}
+            PlatformKind(settings), OrderKind(settings), DocKind(settings), SendKind(settings), DeckKind(settings))}
         self._mutex = threading.RLock()
         path = Path(settings.db_file)
         path.parent.mkdir(parents=True, exist_ok=True)

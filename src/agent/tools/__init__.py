@@ -6,7 +6,7 @@ import importlib
 
 from ..base import Registry
 
-MODULES = ("local_tools", "assist_tools", "platform_tools", "dossier_tools", "office_tools", "handcard_tools", "write_tools", "wechat_tools")
+MODULES = ("local_tools", "assist_tools", "platform_tools", "dossier_tools", "office_tools", "handcard_tools", "deck_tools", "write_tools", "wechat_tools")
 
 
 def all_tools(settings) -> Registry:

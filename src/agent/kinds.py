@@ -1,7 +1,8 @@
 """The kinds of proposal: what each one previews, how it is carried out, how its outcome is read.
 
 ``Kind`` is the one interface; ``PlatformKind`` (src/prm/platforms.py ``preview`` / ``execute`` under the worker's CLI
-lock), ``OrderKind`` and ``DocKind`` (tools/assistant/assist.py as a subprocess) are the three kinds there are.  Nothing
+lock), ``OrderKind`` and ``DocKind`` (tools/assistant/assist.py as a subprocess) and ``DeckKind`` (online slides, slides.py)
+are the kinds there are besides ``send`` (sendkind.py).  Nothing
 here is called by a model: ``proposals.py`` (the store) and ``tools/write_tools.py`` (the previews) call it, and an
 executor only runs from ``Proposals.operator_line`` on the operator's own approval line.
 """
@@ -628,6 +629,50 @@ class DocKind(_AssistKind):
 
     def _complete(self, out):
         return bool(re.search(r"^写完：", out, re.M))
+
+
+
+def _slides():
+    """src/agent/slides.py, loaded on use (it imports this module, so not at the top)."""
+    from . import slides
+    return slides
+
+
+class DeckKind(Kind):
+    """A page of an agency's online SLIDES (``docs.qq.com/slide/…``): our page filled box by box, or the blank template
+    duplicated and the copy filled.  Everything is in ``slides.py``; this is its door into the store.  The deck is read again
+    at every approval (``recheck_always``): it is edited by many people at once, and a page whose count or digest is not the
+    one the operator saw is never written (the preview changes: he is shown the new one and answers again)."""
+
+    name = "deck"
+    recheck_always = True
+
+    def title(self, payload):
+        return f"填在线手卡 · 第 {payload.get('page')} 页" + ("（先复制模板页）" if payload.get("duplicate_template") else "")
+
+    def targets(self, payload, run):
+        return [f"deck|{payload['file_id']}|{payload['page']}"]
+
+    def verify(self, payload):
+        return _slides().verify_pictures(self.s, payload)
+
+    def duplicate(self, payload, others, now):
+        same = [o for o in others if (o["payload"].get("file_id"), o["payload"].get("page")) == (payload["file_id"], payload["page"])]
+        for o in same:
+            at = f"确认卡 #{o['bundle']} 第 {o['n']} 项"
+            if o["state"] in ("unknown", "executing"):
+                return f"同一页上次（{at}）{'还在做' if o['state'] == 'executing' else '的结果不确定'}：先等它做完 / 请店主到页面上看过、回「已处理」，再提议。"
+            if all(o["payload"].get(k) == payload.get(k) for k in ("fills", "pictures", "duplicate_template")):
+                return f"同样的内容已经在{at}上了（{state_name(o['state'])}）：不用再提议一次。"
+        return ""
+
+    def preview(self, payload, held=None):
+        got = _slides().preview(self.s, payload)
+        return Preview(got["ok"], got["lines"], None, got["problems"], got["payload"], got["images"], got["retry"])
+
+    def execute(self, item, key, say, held):
+        r = _slides().run_plan(self.s, item, say)
+        return Outcome(r.state, r.lines, r.note, r.record, r.result)
 
 
 def _tidy(lines: List[str]) -> List[str]:
