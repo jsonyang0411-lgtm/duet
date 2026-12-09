@@ -30,6 +30,12 @@ What makes a send safe, in the order it matters:
   stays.
 * A send is delivered once: a send_id seen is never queued again (a retry gets its status), a send found ``sending`` at
   start-up is ``indeterminate`` and never sent again, one that is over keeps its row for good (its text is blanked).
+* The PRM's note of a send lives in memory, so a bot that restarted between a message going out and the poll reading it back
+  would take its own message for an operator's hand.  Each message is therefore also logged (``agent_sent_messages``: chat,
+  its words or its file's path, the time) BEFORE it goes, kept NOTE_KEEP_SEC (the PRM's own window for an own line it sent) and
+  deleted after that in the housekeeping; ``renote`` (src/bot.py, at start-up, once the door and the feed are open) notes every
+  message of that window for the PRM again and re-seeds the event feed's expectations for the ones younger than EXPECT_SEC.
+  A line the same words typed by hand after those windows is an operator's, as ever.
 * Into the chat the ``ref`` named only: the chat id found at the post is looked up again, with the read switch, right before
   the first message goes.  A chat that cannot be found or is no longer allowed: ``failed``, nothing sent.
 * With AGENT_MODE on, the event feed (src/relay/agent_events.py) is told what to expect just before each message goes
@@ -60,6 +66,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import peek
+from .agent_events import EXPECT_SEC
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +91,8 @@ SENT_FILES_KEEP_SEC = 600           # a send's uploads are deleted this long aft
 PENDING_UPLOADS_MAX = 60            # uploads waiting for a send (more: 429)
 PENDING_BYTES_MAX = 400 * 1024 * 1024
 HOUSEKEEPING_SEC = 60
+NOTE_KEEP_SEC = 1800                # a message's text / file path is kept this long after it went (``renote``): PRM's own window
+                                    # (src/prm/service.py OWN_MATCH_SEC) in which an own line read back is taken for the bot's
 UPLOAD_IDLE_SEC = 60                # an upload's body that sends no data for this long is dropped (408, src/relay/http.py)
 
 _SEND_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")                       # (``fullmatch``: ``$`` would let "id\n" through)
@@ -112,6 +121,15 @@ CREATE TABLE IF NOT EXISTS agent_sends (
     finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS agent_sends_status ON agent_sends(status, queued_at);
+CREATE TABLE IF NOT EXISTS agent_sent_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    send_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_sent_messages_at ON agent_sent_messages(at);
 CREATE TABLE IF NOT EXISTS agent_uploads (
     upload_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -571,7 +589,7 @@ class AgentSend:
                 self._finish(row, self._failed(row), self._progress(row, "upload_missing"))
                 return
         chat = row["chat_id"]
-        outcome, error = self._go(chat, kind, str(path))
+        outcome, error = self._go(chat, kind, str(path), row["send_id"])
         self._last_send_at = self._clock()
         try:
             if outcome != SENT:
@@ -595,9 +613,13 @@ class AgentSend:
         else:
             self._arm(MIN_GAP_SEC)
 
-    def _go(self, chat: str, kind: str, value: str) -> tuple[str, str]:
+    def _go(self, chat: str, kind: str, value: str, send_id: str = "") -> tuple[str, str]:
         """One message into WeChat: ``(SENT, "")``, ``(FAILED, why)`` (it did not go: its note taken back) or ``(INDETERMINATE,
-        why)`` (the backend raised: it may have gone, so its note stays)."""
+        why)`` (the backend raised: it may have gone, so its note stays).  Logged first (``agent_sent_messages``, for ``renote``):
+        a bot that dies in the middle leaves the line behind, which a restart notes for the PRM all the same."""
+        logged = self._log_message(send_id, chat, kind, value)
+        if logged is None:
+            return FAILED, "log_failed"
         note = None
         try:
             if self._noter is not None:
@@ -605,6 +627,7 @@ class AgentSend:
         except Exception as exc:
             logger.warning("AGENT_SEND: chat %s…: a message could not be noted for the PRM (%s); not sent", chat[:8],
                            type(exc).__name__)
+            self._unlog_message(logged)
             return FAILED, "note_failed"
         expected = None
         if self._expecter is not None:
@@ -614,12 +637,17 @@ class AgentSend:
                 logger.warning("AGENT_SEND: chat %s…: a message could not be told to the event feed (%s); it is sent anyway",
                                chat[:8], type(exc).__name__)
         try:
+            # (Known, not handled: with SEND_CONFIRM on the backend sends a text into ADMIN_WXID's own chat that never showed
+            # AGAIN, itself, as a send of its own that nobody is told of -- no second note, no second expectation.  It
+            # matters only for the admin's own chat, which the PRM does not read as a creator's, and a re-sent line is read
+            # back as an own line, an event ``me``.  Every other chat is never re-sent: the unshown text is told to the admin.)
             result = self._send(chat, value) if kind == "text" else self._send_file(chat, value)
         except Exception as exc:
             logger.warning("AGENT_SEND: chat %s…: sending a message raised %s; it may have gone", chat[:8], type(exc).__name__)
             return INDETERMINATE, "send_error"
         if result:
             return SENT, ""
+        self._unlog_message(logged)
         if expected is not None and self._unexpecter is not None:
             try:
                 self._unexpecter(expected)
@@ -632,6 +660,66 @@ class AgentSend:
             except Exception as exc:
                 logger.warning("AGENT_SEND: chat %s…: a note could not be taken back (%s)", chat[:8], type(exc).__name__)
         return FAILED, refusal(result)
+
+    def _log_message(self, send_id: str, chat: str, kind: str, value: str) -> Optional[int]:
+        """The message about to go, written down for ``renote``: its row id, None when the database refused (the message is
+        then not sent: nothing could be noted for it again after a restart)."""
+        try:
+            with self._lock:
+                cur = self._conn.execute("INSERT INTO agent_sent_messages (send_id, chat_id, kind, value, at) VALUES (?, ?, ?, ?, ?)",
+                                         (send_id, chat, kind, value, self._clock()))
+                self._conn.commit()
+                return int(cur.lastrowid)
+        except Exception as exc:
+            logger.warning("AGENT_SEND: chat %s…: a message could not be logged (%s); not sent", chat[:8], type(exc).__name__)
+            try:
+                with self._lock:
+                    self._conn.rollback()
+            except Exception:
+                pass
+            return None
+
+    def _unlog_message(self, logged: int) -> None:
+        """The message did not go: its line is no use to ``renote``."""
+        try:
+            with self._lock:
+                self._conn.execute("DELETE FROM agent_sent_messages WHERE id = ?", (logged,))
+                self._conn.commit()
+        except Exception as exc:
+            logger.warning("AGENT_SEND: a message that did not go could not be taken out of the log (%s)", type(exc).__name__)
+
+    def renote(self) -> int:
+        """Start-up (src/bot.py, once the PRM, the door and the event feed are all wired): every message of this door that went out
+        in the last NOTE_KEEP_SEC is noted for the PRM again (``noter``: the PRM's note lives in memory, a restart lost it, and
+        the poll's read-back of such a line would be taken for an operator's hand: the creator's deal taken over), and the
+        ones younger than EXPECT_SEC are told to the event feed again (``expecter``), so they read back as the agent's.  Returns
+        how many messages there were."""
+        now = self._clock()
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM agent_sent_messages WHERE at > ? ORDER BY id",
+                                      (now - NOTE_KEEP_SEC,)).fetchall()
+        noted = expected = 0
+        for row in rows:
+            chat, value = row["chat_id"], row["value"]
+            field = "text" if row["kind"] == "text" else "file"
+            if self._noter is not None:
+                try:
+                    self._noter(chat, **{field: value})
+                    noted += 1
+                except Exception as exc:
+                    logger.warning("AGENT_SEND: chat %s…: a message could not be noted again for the PRM (%s)", chat[:8],
+                                   type(exc).__name__)
+            if self._expecter is not None and now - float(row["at"]) < EXPECT_SEC:
+                try:
+                    self._expecter(chat, **{field: value})
+                    expected += 1
+                except Exception as exc:
+                    logger.warning("AGENT_SEND: chat %s…: a message could not be told to the event feed again (%s)", chat[:8],
+                                   type(exc).__name__)
+        if rows:
+            logger.info("AGENT_SEND: %d message(s) of the last %d minutes noted again for the PRM, %d told to the event feed "
+                        "(the bot restarted)", noted, NOTE_KEEP_SEC // 60, expected)
+        return len(rows)
 
     @staticmethod
     def _failed(row: sqlite3.Row) -> str:
@@ -691,6 +779,8 @@ class AgentSend:
             return
         self._last_housekeeping = now
         with self._lock:
+            self._conn.execute("DELETE FROM agent_sent_messages WHERE at <= ?", (now - NOTE_KEEP_SEC,))      # (their words go)
+            self._conn.commit()
             rows = self._conn.execute(
                 "SELECT u.upload_id, u.path FROM agent_uploads u LEFT JOIN agent_sends s ON s.send_id = u.send_id "
                 f"WHERE (s.status IN ({', '.join('?' * len(FINAL))}) AND s.finished_at < ?) OR (u.created_at < ? AND "

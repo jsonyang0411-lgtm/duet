@@ -235,6 +235,9 @@ class Bot:
         # AGENT_MODE: the agent hears the chats (GET /relay/events); the route's ``agent`` step and this account's own lines feed it
         self._wire_agent_events(config, router, relay, backend)
         self._check_agent_pair(config, relay)
+        # the door's own record of what it sent in the last 30 minutes, noted for the PRM (and the feed) again: a restart lost
+        # their memory of it, and the read-back of such a line is not an operator's hand
+        self._renote_agent_sends(relay)
         # PRM_BUYIN_SYNC_MIN: who a 抖音百应 private message is from, by the 达人名单's 抖音号 / 平台 UID
         self._wire_prm_directory(prm, influencer_store)
         # WECHAT_BACKEND=edge 加 PRM_COPILOT=on：名单合一、发送失败告诉 PRM；达人资料在后台线程里查
@@ -725,6 +728,21 @@ class Bot:
                        "without AGENT_SEND" if getattr(config, "agent_send", "off") != "on"
                        else "and AGENT_SEND is on, but its door stayed shut")
         return True
+
+    @staticmethod
+    def _renote_agent_sends(relay) -> int:
+        """Start-up, right after the send door and the event feed are wired: what the door sent in the last 30 minutes is noted
+        for the PRM again and the feed's expectations are re-seeded (``AgentSend.renote``).  The PRM's note of a send lives in
+        memory: without this, the poll that reads such a line back after a restart would take it for an operator's hand and
+        switch the creator's deal to 人工接管.  Returns how many messages there were (0 without the door)."""
+        door = getattr(relay, "agent_send", None)
+        if door is None:
+            return 0
+        try:
+            return door.renote()
+        except Exception:
+            logger.exception("AGENT_SEND: what the door sent before the restart could not be noted again")
+            return 0
 
     @staticmethod
     def _start_prm(config, router, backend, relay):

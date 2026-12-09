@@ -19,10 +19,11 @@ import urllib.request
 import pytest
 
 from test_agent_send_gate import PNG, Reader, config as relay_config
-from test_prm import CREATOR, Bot as PrmBot, Clock, draft
+from test_prm import CREATOR, Bot as PrmBot, Clock, config as prm_config, draft
 from test_prm_boss_groups import GROUP, GROUP_NAME, boss_makes, make as make_group_bot
 
 from src.bot import Bot as WeBot
+from src.prm.service import PrmService
 from src.relay import agent_send as door
 from src.relay import peek
 from src.relay.http import serve
@@ -49,7 +50,7 @@ def row(chat, text="", kind="text", name=""):
 class World:
     """The PRM bot ``b`` and the relay with the door, its WeChat fake: the line a send makes is handed to PRM at once."""
 
-    def __init__(self, b, chats, *, wired=True, copilot="on"):
+    def __init__(self, b, chats, *, wired=True, copilot="on", data=None):
         self.b = b
         self.clock = b.clock
         self.sent = []
@@ -58,15 +59,32 @@ class World:
         self.reader = Reader()
         self.reader.chats = [{"chat": c, "name": n, "kind": "group" if c.endswith("@chatroom") else "private",
                               "last_at": 1.0} for c, n in chats]
-        self.config = relay_config(prm_copilot=copilot)
+        self.config = relay_config(prm_copilot=copilot, **({"claude_relay_db": str(data / "data" / "claude_relay.db")}
+                                                           if data is not None else {}))
+        self._open()
+        if wired:
+            self.wire(b.prm)
+
+    def _open(self):
         self.relay = ClaudeRelay(self.config, store=RelayStore(":memory:"), send=self.send, send_file=self.send_file,
                                  clock=self.clock)
         self.relay.set_chat_reader(self.reader)
         self.server = serve(self.relay, "127.0.0.1", 0, TOKEN)
         self.relay._server = self.server                  # (up, as ``ClaudeRelay.start`` leaves it)
         self.url = "http://%s:%s" % self.server.server_address[:2]
-        if wired:
-            self.wire(b.prm)
+
+    def restart(self):
+        """The bot stopped and started again over the same databases (``data=``): the PRM's memory of what it sent is gone, as
+        the relay's and the door's are not; wired and noted again as Bot.run does."""
+        self.relay.stop()
+        old, prm = self.b.prm, None
+        prm = PrmService(prm_config(), self.b.relay, store=old.store, clock=self.clock, send=self.b._send,
+                         send_file=self.b._send_file, on_parties_changed=self.b._changed)
+        old.stop()
+        self.b.prm = prm
+        self._open()
+        assert self.wire(prm) is True
+        return WeBot._renote_agent_sends(self.relay)
 
     def wire(self, prm):
         return WeBot._wire_agent_send(self.config, self.relay, prm)
