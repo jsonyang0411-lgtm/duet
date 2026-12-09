@@ -260,6 +260,19 @@ class ChatPeek:
 
     # ── helpers ──────────────────────────────────────────────────────────
 
+    def resolve(self, ref: str) -> tuple[int, dict]:
+        """The chat a ``ref`` names, for the send door (src/relay/agent_send.py, AGENT_SEND): ``(200, {"chat": its id,
+        "name", "kind", "last_at"})``, else the status and body ``_find`` gives (403 the switch does not allow the chat,
+        404 no such chat, 503 the database cannot be read), 404 while no reader is there.  One read of the budget
+        (RATE_MAX a minute, shared with the three reads): 429 beyond."""
+        if not self.on:
+            return 404, dict(NOT_FOUND)
+        wait = self._spend()
+        if wait:
+            return 429, {"error": "too many reads", "retry_after": wait,
+                         "why": f"一分钟最多读 {RATE_MAX} 次，{wait} 秒以后再试"}
+        return self._find({"ref": [str(ref or "")]}, by_name=False)
+
     def _find(self, query: dict, by_name: bool = True) -> tuple[int, dict]:
         """``(200, chat)`` of ``ref`` (or, ``by_name``, of ``name``: compared as WeChat's search would), else the
         status and body: 400 without either, 403 not allowed by the switch, 404 unknown, 409 a name of two chats, 503
