@@ -90,3 +90,31 @@ class Env:
 def designated(item=DY_ITEM, rate=20, creator=DY_UID):
     return {"action": "dy.designated_commission", "item_id": item, "creator_platform_id": creator,
             "commission_rate": rate}
+
+
+def dry_run_of(settings, fp="abcdef012345"):
+    """A fake ``assist.py doc fill`` (dry run) that answers for WHATEVER plan file it is given, in the shape tdocs.py
+    prints it (``describe_row``): every cell of the plan as ``  <column> ← <value>（文字）｜现在空着``.  For the tests that
+    are about the plan, not about the sheet; tests/test_agent_writes_doc.py runs the real thing."""
+    from src.agent.kinds import _tdocs
+
+    def run(argv):
+        tdocs = _tdocs()
+        plan = tdocs.load_plan(argv[argv.index("--plan") + 1], settings.workspace)
+        cells = sum(len(r.cols()) for r in plan.rows)
+        lines = ["演练（什么都没写）：",
+                 f"子表 BB08J2；plan {plan.path}：{len(plan.rows)} 行（页面第 " + "、".join(str(r.page_row) for r in plan.rows)
+                 + f" 行），{cells} 格；品牌 {plan.brand}，品牌列 D「品牌」"]
+        for row in plan.rows:
+            lines.append(f"{row.label()}：品牌列空着")
+            for c in sorted(row.cols()):
+                shown = str((row.cells.get(c) or row.links.get(c) or (0, row.pictures.get(c)))[-1]).replace("\n", "⏎")[:60]
+                lines.append(f"  {tdocs.col_letter(c)} ← {shown}（文字）｜现在空着")
+            lines.append("  样式：plan 没给，不动样式")
+        lines += ["", f"指纹：{fp}（30 分钟内、plan 不改、这几行不变才有效）",
+                  "写之前：请店主在页面上看那几行，再亲口说「写」，再运行（电脑还会再问一次）：",
+                  f"  python -X utf8 /x/assist.py doc fill \"{argv[2]}\" --plan {argv[argv.index('--plan') + 1]} --write --page-checked "
+                  f"--fingerprint {fp}"]
+        return 0, "\n".join(lines) + "\n", ""
+
+    return run

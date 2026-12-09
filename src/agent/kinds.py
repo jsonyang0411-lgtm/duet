@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from . import assist as _assist
 from .base import ToolError
-from .settings import WORKER_FILE, load_module
+from .settings import ASSIST_FILE, WORKER_FILE, load_module
 
 PLATFORM_ACTIONS = ("dy.designated_commission", "dy.channel_goods", "xhs.direct_plan", "wx.designated_commission",
                     "wx.exclusive_price")
@@ -95,6 +95,7 @@ class Preview:
     run: Any = None
     problems: List[str] = field(default_factory=list)
     payload: Dict[str, Any] = field(default_factory=dict)      # what a preview adds to the stored payload
+    images: List[str] = field(default_factory=list)            # pictures the card lists (files of the work folder)
 
 
 @dataclass
@@ -424,8 +425,27 @@ class OrderKind(_AssistKind):
         return out
 
 
+_DOC_INSTRUCTION = re.compile(                      # the dry run's own instruction lines, by their whole-line shapes
+    r"^(?:指纹：[0-9a-f]{12}（[0-9]+ 分钟内、.*|写之前：.*|确实空着（或者就是我们的）、他看过上面每一格.*"
+    r"|\s+python -X utf8 .+ doc fill \"[^\"]+\" --plan \S+ --write --page-checked --fingerprint [0-9a-f]{12}(?: --skip-pictures)?)\s*$")
+_DOC_CELL = re.compile(r"^  (\S+?(?:「[^」]*」)?) ← .*｜(现在是「.*」|现在空着|现在读不出（\*+）|现在读不出)$")
+_DOC_ROW = re.compile(r"^第 ([0-9]+) 行(?:（.*）)?：(品牌列空着|已经是我们的行|品牌列读不出|别人的行)$")
+_DOC_SHEET = re.compile(r"^子表 (\S+?)；plan ")
+DOC_LINES_MAX = 400
+
+
+def _tdocs():
+    """tools/assistant/tdocs.py as a library: the plan is read by the very parser the write command uses."""
+    return load_module("webot_agent_tdocs", ASSIST_FILE.with_name("tdocs.py"))
+
+
 class DocKind(_AssistKind):
-    """An agency's online sheet: ``doc fill`` (a dry run) then ``doc fill --write --page-checked --fingerprint``."""
+    """An agency's online sheet: ``doc fill`` (a dry run) then ``doc fill --write --page-checked --fingerprint``.
+
+    The CARD is built from the plan the tool holds (the order file, its hash checked): one line for every cell, with its
+    full text, in the order the plan is written in.  The dry run is run for what only it can say (its fingerprint, its
+    problems, what is in each cell now) and has to agree with the plan on the number of cells; nothing the card shows
+    is filtered out of its output, so no cell can be written without being on the card."""
 
     name = "doc"
     started = re.compile(r"^开始写", re.M)
@@ -441,16 +461,93 @@ class DocKind(_AssistKind):
         bad = self.verify(payload)
         if bad:
             return Preview(False, problems=[bad])
+        tdocs = _tdocs()
+        try:
+            _, file_id, tab = tdocs.parse_link(payload["link"])
+            plan = tdocs.load_plan(payload["spec"], self.s.workspace)
+        except tdocs.Refused as e:
+            return Preview(False, problems=[safe(f"plan 或链接不合格：{e}")])
         rc, out, err = self._run(["doc", "fill", payload["link"], "--plan", payload["spec"]], ORDER_PREVIEW_SEC)
-        lines = [safe(x.rstrip()) for x in (out or err or "").splitlines()
-                 if not re.match(r"\s*(指纹：|确实空着)", x) and "--page-checked" not in x]
-        lines = _tidy(lines)
+        dry = [x.rstrip() for x in (out or err or "").splitlines()]
         found = last_fingerprint(out)
         if rc != 0 or not found:
-            return Preview(False, problems=lines[-40:] or [f"演练没有给出结果（退出码 {rc}）"])
-        if len(lines) > 400:
-            return Preview(False, problems=[f"这份 plan 太大（演练有 {len(lines)} 行输出）：分成几次填"])
-        return Preview(True, [*lines, DOC_PAGE_LINE], None, payload={"fingerprint": found})
+            said = [safe(x) for x in dry if x.strip() and not _DOC_INSTRUCTION.match(x)]
+            return Preview(False, problems=_tidy(said)[-40:] or [f"演练没有给出结果（退出码 {rc}）"])
+        try:
+            lines, images = self._card(tdocs, plan, file_id, tab, dry)
+        except ValueError as e:
+            return Preview(False, problems=[str(e)])
+        if len(lines) > DOC_LINES_MAX:
+            return Preview(False, problems=[f"这份 plan 太大（卡片要 {len(lines)} 行）：分成几次填"])
+        return Preview(True, [*lines, DOC_PAGE_LINE], None, payload={"fingerprint": found}, images=images)
+
+    @staticmethod
+    def _read_dry(dry):
+        """What the dry run says, read from lines of exactly its own shapes: the sheet it used, per row the tag and the
+        cells (column name, what is there now), per row the columns it could not read, and its 「提醒：」 lines."""
+        sheet, rows, notes = "", [], []
+        for x in dry:
+            m = _DOC_SHEET.match(x)
+            if m and not sheet and not rows:
+                sheet = m.group(1)
+                continue
+            m = _DOC_ROW.match(x)
+            if m:
+                rows.append({"row": int(m.group(1)), "tag": m.group(2), "cells": [], "hidden": ""})
+                continue
+            m = _DOC_CELL.match(x)
+            if m and rows:
+                rows[-1]["cells"].append((m.group(1), m.group(2)))
+                continue
+            m = re.match(r"^  这一行另外被遮住（读不出）的列：(\S+)$", x)
+            if m and rows:
+                rows[-1]["hidden"] = m.group(1)
+            elif x.startswith("提醒："):
+                notes.append(x)
+        return sheet, rows, notes
+
+    def _card(self, tdocs, plan, file_id, tab, dry):
+        """``(lines, images)`` from the plan, with the dry run's word on what each cell holds now.  ``ValueError``: the dry
+        run and the plan disagree (the rows, the number of cells, a column): nothing is proposed."""
+        sheet, said, notes = self._read_dry(dry)
+        if [r["row"] for r in said] != [row.page_row for row in plan.rows]:
+            raise ValueError("演练报告的行和 plan 的行对不上：不提议，什么都没写。")
+        planned, reported = sum(len(row.cols()) for row in plan.rows), sum(len(r["cells"]) for r in said)
+        if planned != reported or any(len(r["cells"]) != len(row.cols()) for r, row in zip(said, plan.rows)):
+            raise ValueError(f"演练报告的格子数（{reported}）和 plan 的格子数（{planned}）对不上：不提议，什么都没写。")
+        work = Path(self.s.workspace).resolve()
+        lines = [f"目标：腾讯文档 文件 {file_id}，" + (f"子表 {tab}" if tab else f"子表（链接里没写）：演练用的是 {sheet or '默认的那个'}"),
+                 f"品牌 {plan.brand}（品牌列 {tdocs.col_letter(plan.brand_col)}，表头在第 {plan.header_api_row + 1} 行）；"
+                 f"{len(plan.rows)} 行、{planned} 格："]
+        images: List[str] = []
+        for row, r in zip(plan.rows, said):
+            lines.append(f"第 {row.page_row} 行" + (f"（{row.name}）" if row.name else "") + f"：{r['tag']}")
+            for c, (colname, now) in zip(sorted(row.cols()), r["cells"]):
+                if not colname.startswith(tdocs.col_letter(c)):
+                    raise ValueError(f"演练报告的第 {row.page_row} 行 {colname} 列和 plan 的 {tdocs.col_letter(c)} 列对不上：不提议。")
+                if c in row.cells:
+                    typ, val = row.cells[c]
+                    shown = f"「{val}」（文字）" if typ == "STRING" else f"{tdocs.fmt_value(val)}（数字）"
+                elif c in row.links:
+                    url, text = row.links[c]
+                    shown = f"链接 {url}" + ("" if text == url else f"（显示「{text}」）")
+                else:
+                    rel = str(row.pictures[c].resolve().relative_to(work)).replace(os.sep, "/")
+                    images.append(rel)
+                    shown = f"图片 {rel}"
+                lines.append(f"  {colname} ← {shown}｜{now}")
+            if r["hidden"]:
+                lines.append(f"  这一行另外被遮住（读不出）的列：{r['hidden']}")
+        if images:
+            lines.append(f"会插入这 {len(images)} 张图：" + "、".join(dict.fromkeys(images)))
+        if plan.style:
+            lines.append("样式：" + "，".join(f"{k} {v}" for k, v in plan.style.items()))
+        else:
+            lines.append("样式：plan 没给，不动样式")
+        if plan.number_formats:
+            lines.append("数字格式：" + "，".join(f"{tdocs.col_letter(c)} 列 {f}" for c, f in sorted(plan.number_formats.items())))
+        lines += notes
+        return [safe(x) for x in lines], list(dict.fromkeys(images))
 
     def execute(self, item, key, say, held):
         p = item["payload"]

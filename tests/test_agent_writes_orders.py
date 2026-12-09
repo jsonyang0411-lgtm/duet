@@ -41,8 +41,9 @@ def preview_text(spec, fp=FP, hats="2 顶", extra=""):
             f"  python -X utf8 /x/assist.py create {spec} --yes-i-read-this {fp}\n")
 
 
-DRY_RUN = ("演练（什么都没写）：\n子表 BB08J2；plan 填表/x.json：2 行（页面第 6、7 行），6 格；品牌 ACE7CN，品牌列 D\n"
-           "  第 6 行：D 品牌 ACE7CN（现在：空）；E 款式 贝雷帽（现在：空）\n  第 7 行：D 品牌 ACE7CN（现在：空）；E 款式 渔夫帽（现在：空）\n"
+DRY_RUN = ("演练（什么都没写）：\n子表 BB08J2；plan 填表/x.json：2 行（页面第 6、7 行），4 格；品牌 ACE7CN，品牌列 D「品牌」\n"
+           "第 6 行：品牌列空着\n  D「品牌」 ← ACE7CN（文字）｜现在空着\n  E「款式」 ← 贝雷帽（文字）｜现在空着\n  样式：plan 没给，不动样式\n"
+           "第 7 行：品牌列空着\n  D「品牌」 ← ACE7CN（文字）｜现在空着\n  E「款式」 ← 渔夫帽（文字）｜现在空着\n  样式：plan 没给，不动样式\n"
            "\n指纹：{fp}（30 分钟内、plan 不改、这几行不变才有效）\n"
            "写之前：请店主在页面上看第 6、7 行（空格子是空白，别人填过的是 * * * * * * *），或者把这几行截图发给你看；\n"
            "确实空着（或者就是我们的）、他看过上面每一格、亲口说「写」，再运行（电脑还会再问一次）：\n"
@@ -269,6 +270,8 @@ def test_a_doc_fill_is_a_dry_run_then_one_write_with_the_fingerprint(env, fake):
     assert fake.argvs() == [["doc", "fill", LINK, "--plan", payload["spec"]]] and fake.writes() == []
     card = env.proposals.card("s1", env.turn)
     assert "执行前请在页面上看一眼要写的这几行：回「执行」就算你看过了" in card and "第 6 行" in card
+    assert "目标：腾讯文档 文件 DUXhhQWJjZGVm，子表 BB08J2" in card and "  D「品牌」 ← 「ACE7CN」（文字）｜现在空着" in card
+    assert "  E「款式」 ← 「渔夫帽」（文字）｜现在空着" in card
     assert FP not in card and "--page-checked" not in card and "确实空着" not in card
     assert env.proposals.operator_line("s1", "我看过了，写吧") is None and fake.writes() == []
     fake.write = lambda argv: (0, "开始写（一行一行写，每行读回核对）…\n写完：2 行都读回核对过。\n", "")
