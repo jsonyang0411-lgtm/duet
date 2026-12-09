@@ -339,7 +339,7 @@ Mac：同一个 CLI 带 --execute，只发一次（执行台账：同一个批�
    }
    ```
    - `node_bin` 留空就在 PATH、`~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 里找（要 Node 22 以上）。
-   - `dy_expect_shop_id`：抖音每条命令都加 `--expect-shop-id`，登录的不是这家店就退出码 79，什么都不发。`dy_invite_phone` / `dy_invite_wechat`：「邀约带货」卡片上给达人看的店铺联系方式（11 位手机号 / 微信号，按百应抽屉的格式；至少配一个，两个都没有时 `dy.creator_invite` 不预览、不执行）。联系方式只从这里来，草稿里写不进去。`tb_shop`：淘宝用 `--shop <名字>` 选店铺（`node bin/shop.mjs` 登记过的）。`wx` / `wx_expect_shop`（2026-12-07）：微信小店（`weixinshop` 仓库，`node bin/wx.mjs`）**只进商品目录**，没有平台动作、不寄样；`wx_expect_shop` 是店铺的 AppID（`wx` 开头、后面 16 位 0-9 a-f，`node bin/wx.mjs doctor` 看得到），设了以后登录的不是这家店就退出码 79、什么都不读；填了但格式不对时微信小店的目录不读（不会悄悄不核对），`--check` 有一行 WARNING；没设也没在 `env` 里设 `WX_EXPECT_SHOP` 时 `--check` 提醒不核对店铺。它连的调试 Chrome 默认是 9333，这台 Mac 不是的话在 `env` 里写 `WX_CDP_ENDPOINT`。`env`：额外交给命令行的环境变量，例如 `{"CAMPAIGN_EXPECT_UNB": "…", "XHS_CDP_ENDPOINT": "http://127.0.0.1:9222", "WX_CDP_ENDPOINT": "http://127.0.0.1:9222"}`。
+   - `dy_expect_shop_id`：抖音每条命令都加 `--expect-shop-id`，登录的不是这家店就退出码 79，什么都不发。`dy_invite_phone` / `dy_invite_wechat`：「邀约带货」卡片上给达人看的店铺联系方式（11 位手机号 / 微信号，按百应抽屉的格式；至少配一个，两个都没有时 `dy.creator_invite` 不预览、不执行）。联系方式只从这里来，草稿里写不进去。`tb_shop`：淘宝用 `--shop <名字>` 选店铺（`node bin/shop.mjs` 登记过的）。`wx` / `wx_expect_shop`（2026-12-07 商品目录；2026-12-09 起还有两个平台动作：专属佣金 `wx.designated_commission`、专属价 `wx.exclusive_price`，见下面的表）：微信小店（`weixinshop` 仓库，`node bin/wx.mjs`，要 Node 22 以上），不寄样；**两个写动作只在 `wx_expect_shop` 配对了时才给起草的模型、才预览和执行**（没配、配错都一条写命令不跑，每条写命令都带 `--expect-shop`），这时 worker 在 `X-Relay-Ops` 里多报 `wx_actions`，机器人的「大脑」才会提微信小店这件事；`wx_expect_shop` 是店铺的 AppID（`wx` 开头、后面 16 位 0-9 a-f，`node bin/wx.mjs doctor` 看得到），设了以后登录的不是这家店就退出码 79、什么都不读；填了但格式不对时微信小店的目录不读（不会悄悄不核对），`--check` 有一行 WARNING；没设也没在 `env` 里设 `WX_EXPECT_SHOP` 时 `--check` 提醒不核对店铺。它连的调试 Chrome 默认是 9333，这台 Mac 不是的话在 `env` 里写 `WX_CDP_ENDPOINT`。`env`：额外交给命令行的环境变量，例如 `{"CAMPAIGN_EXPECT_UNB": "…", "XHS_CDP_ENDPOINT": "http://127.0.0.1:9222", "WX_CDP_ENDPOINT": "http://127.0.0.1:9222"}`。
    - 聚水潭：几个人共用一个公司账号，各用自己的子账号、发自己的店铺。`jst_shops` 是**这台 Mac 的子账号**在聚水潭里的店铺 ID（聚水潭自己的编号，不是抖店 / 小红书的店铺号；`node bin/jst.mjs shop-goods --platform DY --title <商品标题>` 的结果里有）；`jst_expect_uid` 是这个子账号的 uid（`node bin/jst.mjs doctor` 显示），设了以后调试 Chrome 里登录的不是它就退出码 79，什么都不发；`jst_logistics` 是寄样能用的快递代码（`node bin/jst.mjs logistics` 列出全部；第一个是默认，草稿没写快递就用它，草稿写的快递也只能是这里列的；不配就建不了寄样单；顺丰有优惠陆运 `SF`、到付 `SF.COLLECT`、特快 `Temu_01` 几种，写代码别写名字）。
    - 上限（这台 Mac 自己的保险，平台自己的规则另算）：佣金率最多 `max_commission_rate`%（公司定的最高 25%，这里只能往低调，写更大的也按 25% 算），淘宝日预算最多 `max_day_budget` 元，专属价不能低于商品目录价的 `min_price_ratio`（防止小数点点错），一张寄样单所有商品加起来最多 `max_sample_skus` 个 SKU（默认 10；专场要寄几十款就设成 50，聚水潭一张单最多 50 个）、每个 SKU 最多 `max_sample_qty` 件。超了的动作不预览、不能执行。
    - `preview_timeout_sec`（默认 300）/ `execute_timeout_sec`（默认 900）：单条命令的时限。执行超时只能停下命令、结果算「不知道」，所以给得宽。
@@ -357,9 +357,9 @@ Mac：同一个 CLI 带 --execute，只发一次（执行台账：同一个批�
 
    也可以让写草稿的 worker 自己同步：config.json 里 `"products_sync_hours": 24`（默认 0 = 不自己同步，只能手动跑；例子文件里是 0）。设了以后，worker 在夜里 00:00–07:00（这台 Mac 的钟）、手上没有任务时，如果商品目录（手动同步的也算）和上一次自己同步都已经超过这么多小时，就在另一个进程里跑一次 `worker.py --sync-products`（和手动跑的完全一样：平台命令行照旧一次一条，平台动作的任务等它的锁），worker 照常接任务；跑完在 worker 的日志里写一行「products: the scheduled --sync-products done in N s」（没成功是 WARNING、写退出码；跑了一小时还没完就停掉它，按 Mac 醒着的时间算，合上盖子睡觉的时间不算），这次的输出在 `~/.claude-relay/logs/products-sync.log`，上一次开始的时间记在 `~/.claude-relay/platform/products-sync.json`（重启以后不会马上又跑）。worker 停下或重启时，正在跑的同步连同它的平台命令行一起停下、日志里写一行。手动的和夜里的同步一次只跑一个（第二个开始等时印一行「在等另一个同步跑完（最多 1 小时）…」，等不到就什么都不写）。`products_sync_hours` 要写数字（不带引号）：写成 `true`、`"24"` 这类的，worker 当 0（不自己同步）、照常起来接任务，日志里一行 WARNING 写出这个键和写的值，`--check` 的「products sync」那一行也写（2026-11-10 以前是整份 config.json 不认，admin 和 prm 两个 worker 都起不来）。打开前先手动跑一次，确认调试 Chrome 里几个平台都登录着。直播手卡只用 `max_catalogue_days`（默认 7 天）以内同步过的目录；上一次同步抖店没成功（比如登录过期）时，手卡说「商品目录上次同步没成功（<时间>：<原因>），先同步再做手卡」。**平台动作的商品必须在目录里**，SKU 和专属价也按目录核对；没有目录就不预览。聚水潭不单独出目录：寄样单寄的是抖店 / 小红书店的商品，用这两家的目录（聚水潭只能按标题搜店铺商品，标题也取自目录）。小红书读 `items --tab shelf --all` + `item`，抖音读 `fxg products` + `fxg sku-prices --raw`（要原始数据里 SKU 的商家编码），淘宝读万相台选品列表 `alimama items`（没有 SKU）。某个平台这次没读成，保留上一次的列表并在 md 里注明。商品有变化就再跑一次（可以放进每天的定时任务）。
    同一次还把每款的主图下到 `prm_workspace/assets/products/<平台>-<商品 ID>.jpg`（抖店行的 `img`、千帆行的 `images`、微信小店行的 `image`（只认真实见过的 `wst.wxapp.tc.qq.com`；不带登录态能不能下还没在真实店铺上试过，下不成的那款没有图），要 douyin-engineering / xiaohongshu-engineering 的 `product-images` 分支或之后的版本；旧版本没有图片字段，目录照常、只是没有图），`products.md` 最后一列「款式图」写着路径，Claude 要发图就把它写进 `attachments_to_send`。只下平台自己图片 CDN 上的地址、不走系统代理；地址没变的不重下，下架了的款它的图删掉。第一次全部下完约 1800 张、500 MB。
-4. `python3 tools/claude_relay/worker.py --check` 多两行：`platform actions: dy=…; node …` 和商品目录的同步时间；还有一行 `products sync (products_sync_hours): …`，写的是 worker 实际用的值（写错了是 0，下面一行 WARNING 说为什么）。配了 `wx` 而不核对店铺（没设 `wx_expect_shop`、`env` 里也没有 `WX_EXPECT_SHOP`）或者 `wx_expect_shop` 填错了，`product catalogue` 下面多一行 WARNING（不写出 AppID）。
+4. `python3 tools/claude_relay/worker.py --check` 多两行：`platform actions: dy=…; node …` 和商品目录的同步时间；还有一行 `products sync (products_sync_hours): …`，写的是 worker 实际用的值（写错了是 0，下面一行 WARNING 说为什么）。配了 `wx` 而不核对店铺（没设 `wx_expect_shop`、`env` 里也没有 `WX_EXPECT_SHOP`）或者 `wx_expect_shop` 填错了，`product catalogue` 下面多一行 WARNING（不写出 AppID）。配了 `wx` 时还有一行 `微信小店 actions (wx.designated_commission, wx.exclusive_price): on …` / `off: they need a valid platforms.wx_expect_shop …`；开着时再一行机器人认不认得它们（`bot knows the 微信小店 actions (wx.actions:1)`）。
 
-#### 六种动作
+#### 八种动作（2026-12-09 起多了微信小店的两种）
 
 | 动作 | 预览（不写） | 批准后执行 | 发给达人 |
 |---|---|---|---|
@@ -371,6 +371,8 @@ Mac：同一个 CLI 带 --execute，只发一次（执行台账：同一个批�
 | `dy.creator_invite` 百应达人广场「邀约带货」 | `buyin author-invite --aweme-id … --product <item_id>[,<extra_item_ids>] --content … [--rights …] [--phone …] [--wechat …] --names`（按抖音号搜达人、读门槛、默认值、添加商品、达人现在的按钮；页面会拦下的这里也拦下；控制台显示达人昵称请核对；达人现在不是「邀约带货」——已经邀约过或在沟通——也拦下，免得重复发收不回的卡片） | 同一条带 `--execute` 和预览时的 `--expect-status` / `--expect-popwindow`：达人状态或门槛跟预览时不一样（例如门槛变成要确认「本周还剩 N 次」）就 STATE_CONFLICT、什么都不发；否则发一张邀约卡片（精选联盟私信，发出去收不回，占每周邀约次数）；读回是达人的按钮从「邀约带货」变成「继续沟通」 | 回复原文 |
 | `tb.campaign` 万相台精准人群推广计划 | `alimama create-display-custom-campaign --item-id … --item-title <目录里的标题> --crowd … --bid-target … --day-budget … --campaign-name … --transport http --format json --pause-after-create=true`（会读平台：准入、全站互斥…） | 同一条加 `--execute=true`：建成即投放，命令确认新计划后马上暂停 | 回复原文。到目前为止这条命令的真实读回都是 ACCEPTED_UNVERIFIED，所以一般不会自动发 |
 | `jst.sample_order` 聚水潭达人寄样单 | `sample-create --spec=<单子> [--expect-uid=…]`：单子是 0600 的临时 JSON 文件（收件电话不上命令行），跑完就删。一张单可以寄同一家店的几个商品（`items`：每项一个商品和它的几个 SKU，所有 SKU 加起来最多 `max_sample_skus` 个、再多也按聚水潭的 50 个；老写法一个 `item_id` 加 `skus` 照样能用）。只读：按每个商品的目录标题找这家店在售的商品（款与款之间隔 0.5 秒，防限流）、按目录里的 SKU ID 对 SKU、按 UID 或号码精确找达人（不用昵称）、已存地址、快递、查重。草稿里的电话是〈手机N〉，预览时不带电话 | 机器人把〈手机N〉换成号码交给 Mac，同一条加 `--execute`：不在达人库先加入、没人跟进先认领到这个子账号（**归别人跟进的不建**），新地址存到达人名下，寄过这个商品的不建，提交后找新单号、按单号读回核对达人、店铺、快递和每个 SKU 的数量 | `{寄样单号}`。单子在聚水潭寄样管理里审核后仓库发货 |
+| `wx.designated_commission` 微信小店专属佣金（2026-12-09） | `node bin/wx.mjs plan-add --spu=<商品ID>[,…] --appid=<她的带货 ID> --rate=<N> --expect-shop=<店铺 AppID>`（指定带货者的定向计划，长期有效，一次最多 5 款；不带 `--boost-rate`）：每款现在的佣金率、要设成什么、拦下的原因，平台找到的带货者（名字、视频号）给运营核对；预览给的 `confirm` 记进批准 | 同一条带 `--execute --confirm=<预览的>`，只发一次：预览以后情况变了命令什么都不发（STATE_CONFLICT、退出码 2），记录说「请重新预览」、从不重发；没核实（ACCEPTED_UNVERIFIED、超时被杀的 INDETERMINATE）用 `plan-list --spu=…` 逐款读回，每款都有对她生效的这个佣金率的长期计划才算核验成功 | 回复原文（可以是空的：同一位达人接着设专属价，那一份再说话）；没有链接、口令 |
+| `wx.exclusive_price` 微信小店专属价（2026-12-09） | 一款一次 `node bin/wx.mjs ex-add --spu=<商品ID> --appid=<她的带货 ID> --discount=0.9 --days=180 --expect-shop=…`（照店里的做法：每个 SKU 现价的 9 折、180 天，不带 `--stock`、`--title`）：每个 SKU 的商家编码、现价 → 专属价（不是 9 折的不让批准；编码不在商品目录的这一款里写一句提醒）、带货者 | 一款一次带 `--execute --confirm=…`；平台先审核（审核中 = ACCEPTED_UNVERIFIED），执行后 60 / 120 / 180 秒各读一次 `ex-list`（只读，中间照常发心跳），她那一行「生效中」才算核验成功，审核不通过是 FAILED（带原因），三次都还在审核中就留在 ACCEPTED_UNVERIFIED（回复不自动发、不再建）；一款没成（被拦、情况变了、结果不明）后面的就不发 | 回复原文：告诉她在视频号「带货助手」的选品里找到这几款、加进橱窗；没有链接、口令 |
 
 回复里能用的占位符（执行成功后换成平台给的值；别的花括号写法一律不让批准）：
 
@@ -383,6 +385,7 @@ Mac：同一个 CLI 带 --execute，只发一次（执行台账：同一个批�
 | `jst.sample_order` | `{寄样单号}` |
 | `dy.designated_commission` | 没有 |
 | `dy.creator_invite` | 没有 |
+| `wx.designated_commission`、`wx.exclusive_price` | 没有（微信上没有链接、口令） |
 
 平台核验成功了、但回复里某个占位符平台没给出值时，回复也不发（标红），免得把 `{计划ID}` 原样发给达人。
 
@@ -390,7 +393,7 @@ Mac：同一个 CLI 带 --execute，只发一次（执行台账：同一个批�
 
 #### 守住的东西
 
-- 参数白名单：动作只能是这六种，参数只能是该动作的那几个；ID 按各平台的格式核对（数字 / 24 位字母数字），文字参数不能有换行、控制字符、花括号，不能以 `-` 开头；命令行是参数列表（不经过 shell），每个值都写成 `--名字=值`，模型或达人写的东西变不成选项。
+- 参数白名单：动作只能是这八种，参数只能是该动作的那几个；ID 按各平台的格式核对（数字 / 24 位字母数字），文字参数不能有换行、控制字符、花括号，不能以 `-` 开头；命令行是参数列表（不经过 shell），每个值都写成 `--名字=值`，模型或达人写的东西变不成选项。
 - 预览从不带 `--execute`。执行前 Mac 再按商品目录和上限核对一遍动作和批准的步骤。
 - 执行台账 `~/.claude-relay/platform/ledger/<批准编号>.json`：开始执行前先独占地写下这个编号（0600）。同一个编号再来（任务重复、worker 重启后重收），一律「这次批准已经执行过」，不再执行；执行到一半 worker 挂了的也一样，结果以平台后台为准。
 - 台账里有了这个编号以后，Mac 上再出什么错，交回去的都是「不知道执行了没有」（UNKNOWN），绝不说「没有执行」（那样运营可能再批一次）；执行日志、台账的最后一笔写不进去（比如磁盘满了）不改变结果，核验成功的照样发回复。结果在 outbox 里写不下时直接从内存发给机器人。

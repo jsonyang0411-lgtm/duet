@@ -194,3 +194,17 @@
 - [ ] 到百应核对：这一款这位达人只有邀约卡建的那一条指定达人策略（`node bin/dy.mjs buyin promotion-strategy-state --product <商品 ID>` 只读，看策略条数没变）。
 - [ ] 卡不在台账里（在百应页面手动发的）：预览照常跑；如果平台的 `check/user` 给了「策略变更提醒」，会写在预览的事实里（「平台提醒：…」），这时请点「不发」。把这条提醒的原话发回来（抖音命令行还没在真机上见过）。
 - 复原：没有写平台，不用复原。
+
+## 12. 微信小店的专属佣金和专属价（`wx.designated_commission` / `wx.exclusive_price`，2026-12-09 新加，`wx-actions` 分支）
+
+这两条写命令在 webot 里还没在真实店铺上执行过（weixinshop 那边 2026-12-07 各真实执行过）。每一项都要先和店主约定用哪位测试带货者、哪一款、多少佣金；专属价执行后有效期从那一刻起 180 天，测完要在「复原」里结束它。
+
+- [ ] 跑 worker 的电脑：`config.json` 的 `platforms` 里有 `"wx": "<weixinshop 的目录>"` 和 `"wx_expect_shop": "<店铺 AppID>"`（`node bin/wx.mjs doctor` 看得到），`env` 里有 `WX_CDP_ENDPOINT`（这台电脑登录小店后台的调试 Chrome）。`python3 tools/claude_relay/worker.py --check`：期望一行 `微信小店 actions (wx.designated_commission, wx.exclusive_price): on (every write checks the shop)`、一行 `bot knows the 微信小店 actions (wx.actions:1): yes`（机器人要先更新），输出里没有店铺 AppID。
+- [ ] 先 `--sync-products --platforms wx`，确认 `kb/products.md` 的「微信小店」那一节有测试的那一款（草稿只能用目录里的商品 ID）。
+- [ ] 把 `wx_expect_shop` 临时删掉再 `--check`：期望 `off: they need a valid platforms.wx_expect_shop …`；这时测试达人说要专属佣金，起草的说明里没有【微信小店】那一段，草稿带了 wx 动作也只是「这台电脑不能做」、一条 wx 命令都没跑（看 worker 的日志）。改回来。
+- [ ] 测试达人在私聊里发「我的带货ID是 wx…」（她视频号的带货 ID，不是 sph 开头的视频号 ID），说要专属佣金：期望草稿带 `wx.designated_commission`，「待审批」卡片上有「她的视频号带货 ID」、每款现在的佣金率和要设成什么、「带货者（请核对是不是聊天里这位）」那一行的名字和视频号；预览的命令行里 `--expect-shop=（这台电脑配的店铺）`。资料卡开着时「资料卡 名字」多一行「视频号带货 ID …尾号：聊天里说过、还没核」。
+- [ ] 批准并执行（或者微信里引用通知回「执行」）：期望只有一条 `plan-add … --execute --confirm=…`，核验成功，回复发出（回复是空的也行）。到小店后台「优选联盟 › 推广计划」按商品核对：这一款多了一条只给她的指定带货者计划、佣金率对、长期有效。
+- [ ] 再让她要专属价：期望草稿带 `wx.exclusive_price`，卡片上每个 SKU「现价 → 专属价（9 折）」、商家编码和商品目录对得上（对不上有一行「注意（SKU 编码）」）、有效期 180 天。批准执行：期望一条 `ex-add … --execute --confirm=…`，执行后一两分钟内 worker 读 `ex-list`（日志里能看到 1–3 次只读的 `ex-list`），「生效中」以后核验成功、回复发出；回复里没有链接、口令和价格数字，只说在视频号「带货助手」的选品里加橱窗。
+- [ ] 预览完先别批，到小店后台把这一款的售价改一下（或者让店主改），再批准执行：期望命令什么都不发（STATE_CONFLICT、退出码 2），红色提醒说「和预览时不一样了…请点「重新预览」」；点「重新预览」再批。把售价改回去。
+- [ ] 同一款再批一次专属佣金：期望机器人拒绝「…已经在 #… 开过了，平台上核验成功，不能再开一次」，一条命令都没跑。
+- 复原：在小店后台结束测试用的专属营销（或 `node bin/wx.mjs ex-end --spu … --appid …`，先预览再 `--execute --confirm`）；定向计划要不要结束和店主商量（`plan-end` 是次日 0 点生效）。这两个结束命令 webot 不会自己跑。
