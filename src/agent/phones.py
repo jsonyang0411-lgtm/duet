@@ -32,6 +32,7 @@ _SEPARATORS = set("-_·•・‧∙⋅.,，、;；/\\*():|~‐‑‒–—―−
 INVISIBLE = set("\u3164\u115f\u1160\u2800\u034f\u180e\u17b4\u17b5\uffa0")      # (look like a space or like nothing, are not format characters)
 _PHONE_SHAPE = {11: re.compile(r"1[3-9]\d{9}\Z"), 13: re.compile(r"861[3-9]\d{9}\Z"), 15: re.compile(r"00861[3-9]\d{9}\Z")}
 _LONGEST = 15
+_DIGITISH = re.compile("[\\d" + "".join(_NUMERALS) + "]")
 MAX_SPANS = 200                    # (a text of thousands of numbers is masked up to here: the rest is cut by the caller's own limit)
 
 
@@ -80,6 +81,8 @@ def _chains(text: str) -> Iterator[List[Tuple[str, int, int]]]:
 def phone_spans(text: Any) -> List[Tuple[int, int]]:
     """The places of ``text`` (raw offsets, merged, in order) where a phone number is written."""
     text = text if isinstance(text, str) else str(text)
+    if len(_DIGITISH.findall(unicodedata.normalize("NFKC", text))) < 11:        # (a number has 11 digits at least: most texts end here, fast)
+        return []
     found: List[Tuple[int, int]] = []
     for chain in _chains(text):
         for i in range(len(chain)):
