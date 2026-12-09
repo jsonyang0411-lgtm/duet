@@ -18,9 +18,9 @@ import time
 from pathlib import Path
 from typing import Any, List
 
-from .. import office, office_run
+from .. import changes, office, office_run
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import mask_phones, phone_in, texts_of
+from ..sendkind import NOT_FOR_OTHERS, mask_phones, phone_in, texts_of
 from ..wechat import RelayError, fetch_file, file_lines
 from .local_tools import TEXT_CAP, confine, fit_text, relative
 
@@ -91,6 +91,8 @@ def _no_phones(values: List[Any], where: str) -> None:
 
 def _picture_path(ctx: Ctx, value: Any, what: str) -> Path:
     path = confine(ctx, value, what)
+    if any(part in NOT_FOR_OTHERS for part in relative(ctx, path).split("/")):
+        raise ToolError(f"{what}：{relative(ctx, path)} 在单子 / 对图单 / 填表的文件夹里（有收件人的地址、表格的内容，或者是给店主看的）：不能放进要发出去的文件里。")
     if not path.is_file() or path.suffix.lower() not in PICTURE_EXTS:
         raise ToolError(f"{what}：{relative(ctx, path)} 不是工作目录里的图片文件（只认 {'、'.join(PICTURE_EXTS)}）。")
     if path.stat().st_size > FILE_MAX_BYTES:
@@ -100,7 +102,7 @@ def _picture_path(ctx: Ctx, value: Any, what: str) -> Path:
 
 def _sent_how(ctx: Ctx, path: Path) -> str:
     return (f"文件在 {relative(ctx, path)}（{max(1, path.stat().st_size // 1024)} KB）。现在还没有发给任何人：要发回去，"
-            f"用 propose_wechat_send，files 写 {relative(ctx, path)}（店主回「执行」才发）。")
+            f"用 propose_wechat_send，files 写 {relative(ctx, path)}（店主回「执行」才发；确认卡上会列出里面改了什么）。")
 
 
 # ── chat_file ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -185,6 +187,25 @@ def _chat_file(ctx: Ctx, args: dict) -> ToolResult:
                                   f"{_NEXT.get(suffix, '这种文件这里读不了：请店主把要看的话告诉你')}。"), untrusted=True)
 
 
+def _record(ctx: Ctx, done: dict, source: Path) -> None:
+    """The record beside the copy (``changes.py``): what the card of a send of it will list.  Without it the copy is removed."""
+    out = Path(done["path"])
+    seen, pictures = set(), []
+    for item in done.get("inserted") or []:
+        picture = Path(item["path"])
+        if picture not in seen:
+            seen.add(picture)
+            pictures.append({"path": relative(ctx, picture), "sha256": changes.sha256_of(picture)})
+    try:
+        changes.write(out, source.name, done.get("card") or done.get("lines") or [], pictures, done.get("warnings") or [])
+    except OSError as e:
+        try:
+            out.unlink()
+        except OSError:
+            pass
+        raise ToolError(f"副本的记录没写成（{type(e).__name__}）：副本删掉了，再来一次。") from None
+
+
 # ── xlsx ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _xlsx_read(ctx: Ctx, args: dict) -> ToolResult:
@@ -221,6 +242,7 @@ def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
     refused = "\n".join("- " + r for r in done["refused"])
     if done["path"] is None:
         raise ToolError("一格也没写成，没有生成文件。\n没写的：\n" + (refused or "-"), untrusted=True)
+    _record(ctx, done, path)
     text = [f"已经存成副本，原件没动。写了 {done['written']} 格："] + done["lines"]
     text += done["pictures"]
     if done["refused"]:
@@ -257,6 +279,7 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
     _no_phones([name], "副本的名字")
     done = _guard(lambda: office_run.fill_pptx(path, folder, name, copy_slide or None, plan))
+    _record(ctx, done, path)
     text = ["已经存成副本，原件没动。" + (done["copied"] + "。" if done["copied"] else ""), f"一共 {done['slides']} 页。改了 {len(done['lines'])} 处："]
     text += done["lines"]
     text.append("文字有没有超出框、版面好不好看，这里看不出来：发出去之前请店主打开看一眼。")

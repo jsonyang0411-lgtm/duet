@@ -257,7 +257,7 @@ def test_a_long_id_that_is_not_a_phone_number_is_fine(world):
 def test_the_files_the_copies_are_made_of_stay_under_the_work_folder_only(world):
     world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="甲", cells=[{"cell": "A6", "value": "x"}])
     world.call("pptx_fill", path="文件/手卡.pptx", out_name="乙", fills=[{"shape": "s2#2", "text": "x"}])
-    assert sorted(p.name for p in (world.ws / "outbox").iterdir()) == ["乙.pptx", "甲.xlsx"]
+    assert sorted(p.name for p in (world.ws / "outbox").iterdir()) == ["乙.pptx", "乙.pptx.changes.json", "甲.xlsx", "甲.xlsx.changes.json"]
     assert sorted(p.name for p in world.tmp.iterdir()) == ["home"]
     assert json.dumps(os.listdir(str(world.tmp)), ensure_ascii=False) == '["home"]'
 

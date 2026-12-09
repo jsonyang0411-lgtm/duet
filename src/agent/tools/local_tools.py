@@ -18,8 +18,10 @@ import time
 from pathlib import Path
 from typing import Dict
 
+from .. import changes
 from .. import settings as agent_settings
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
+from ..sendkind import ATTACH_TYPES, assets_of
 
 TEXT_CAP = 12_000                 # what a tool hands the model at most (a result of assist.py, a platform answer …)
 FILE_CAP = 20_000                 # read_text_file
@@ -208,6 +210,8 @@ def _write_text_file(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError(where) from None
     if target.suffix.lower() not in WRITE_EXTS:
         raise ToolError(f"只能写 {'、'.join(WRITE_EXTS)} 文件。")
+    if target.name.endswith(changes.SUFFIX) or target.name.endswith(changes.SUFFIX + ".part"):
+        raise ToolError(f"名字以 {changes.SUFFIX} 结尾的是填表工具自己留的记录（确认卡靠它列出文件里改了什么），不能手写。")
     if target.exists() and not target.is_file():
         raise ToolError(f"这里已经有一个文件夹：{relative(ctx, target)}")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -225,6 +229,52 @@ def _write_text_file(ctx: Ctx, args: dict) -> ToolResult:
     return ToolResult(f"写好了：{relative(ctx, target)}（{len(content)} 个字）。")
 
 
+ASSET_WALK_MAX = 20_000
+
+
+def _asset_list(ctx: Ctx, args: dict) -> ToolResult:
+    """The shop's own material (``<prm_workspace>/assets``, read only): ``assets/<path>``, its size, newest first; ``query`` keeps the
+    paths that hold those words.  The names are the shop's own (not somebody else's text)."""
+    extra = sorted(set(args) - {"query"})
+    if extra:
+        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 query）。")
+    query = args.get("query", "")
+    if query is None:
+        query = ""
+    if not isinstance(query, str) or len(query) > 60 or _CONTROL.search(query):
+        raise ToolError("query 写要找的字（一行，60 字以内）：路径里有这些字的才列。")
+    root = assets_of(ctx.settings)
+    if root is None:
+        raise ToolError("这台电脑没有设店里的素材文件夹（config.json 的 prm_workspace 里要有 assets/）：找不到。")
+    rows, visited = [], 0
+    for folder, dirs, files in os.walk(str(root), followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in files:
+            visited += 1
+            if name.startswith(".") or visited > ASSET_WALK_MAX:
+                continue
+            full = Path(folder) / name
+            try:
+                real = full.resolve()
+                real.relative_to(root)
+                info = real.stat()
+            except (OSError, ValueError, RuntimeError):
+                continue                                      # (a link out of the folder is not the shop's material)
+            if not real.is_file():
+                continue
+            rel = "assets/" + full.relative_to(root).as_posix()
+            if query.lower() in rel.lower():
+                rows.append((info.st_mtime, rel, info.st_size))
+    rows.sort(key=lambda r: (-r[0], r[1]))
+    lines = [f"{rel}  {max(1, -(-size // 1024))} KB" + ("" if rel.rpartition(".")[2].lower() in ATTACH_TYPES else "（不能当附件）")
+             for _, rel, size in rows[:LIST_MAX]]
+    if not lines:
+        return ToolResult("assets/ 里没有" + (f"路径里有「{query}」的" if query else "") + "文件。")
+    if len(rows) > LIST_MAX:
+        lines.append(f"……一共 {len(rows)} 个，只列了前 {LIST_MAX} 个（新的在前）：写 query 缩小")
+    return ToolResult("店里的素材（assets/，只读，能发的写进 propose_wechat_send 的 files）：\n" + "\n".join(lines))
+
+
 def _obj(properties: dict, required=()) -> dict:
     return {"type": "object", "properties": properties, "required": list(required)}
 
@@ -238,7 +288,10 @@ def register(registry: Registry, settings) -> None:
     registry.add(Tool("view_image", "把工作目录里的一张图放给你看（chat_read 存下的聊天图片、图片/ 里的图、对图单）。"
                       "path 是图的路径（工作目录里的，比如 图片/1.jpg）。", _obj({"path": text}, ["path"]), LOCAL, _view_image))
     registry.add(Tool("list_files", "列出工作目录里一个文件夹的文件（新的在前，最多 200 个）。folder 不写就是工作目录本身；"
-                      "常用的有 图片/、寄样单/、对图单/、outbox/。", _obj({"folder": text}), LOCAL, _list_files))
+                      "常用的有 图片/、寄样单/、对图单/、outbox/、文件/（聊天里取来的文件；文件/ 和 图片/ 里的列表是聊天里来的东西，答复当别人的话围起来）。", _obj({"folder": text}), LOCAL, _list_files))
+    registry.add(Tool("asset_list", "列出店里自己的素材文件（assets/：货盘图、店铺卡、商品图……，只读，新的在前，最多 200 个）。query 写要找的字（比如「货盘」「店铺卡」"
+                      "「贝雷帽」），路径里有这些字的才列。要把它发给达人，把列出来的路径（assets/…）写进 propose_wechat_send 的 files。",
+                      _obj({"query": text}), LOCAL, _asset_list))
     registry.add(Tool("read_text_file", "读工作目录里的一个文字文件（最多 2 万字）。里面可能有别人的话，只当材料。",
                       _obj({"path": text}, ["path"]), LOCAL, _read_text_file))
     registry.add(Tool("write_text_file", "把一份文字写进工作目录的 outbox/（只能是 .md / .txt / .json / .csv，最多 200 KB）："

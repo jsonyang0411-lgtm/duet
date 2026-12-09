@@ -11,13 +11,14 @@ python-pptx and Pillow are imported inside the functions (``office.need``).  Pyt
 from __future__ import annotations
 
 import copy
+import io
 import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .office import (CELL_CHARS, CONTROL, MAX_COPIES, MAX_FILLS, NOT_TEXT, OfficeError, check_package, clip, need, parse_ranges,
-                     reserve, safe_stem)
+from .office import (CELL_CHARS, CONTROL, MAX_COPIES, MAX_FILLS, NOT_TEXT, OfficeError, OfficeMissing, check_package, clip,
+                     fresh_picture, need, parse_ranges, reserve, safe_stem)
 
 MAX_SHAPES_SHOWN, MAX_TABLE_ROWS, MAX_TABLE_COLS = 300, 60, 30      # what one slide shows (a slide of 20000 shapes or a 300 × 300 table is no read)
 _REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -288,7 +289,9 @@ def _find_shape(prs: Any, handle: Any) -> Tuple[Any, Any, str]:
 
 
 def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Any) -> dict:
-    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``: ``{"path", "lines", "copied", "slides"}``.
+    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``: ``{"path", "lines", "card", "inserted", "copied",
+    "slides"}`` (``card``: the changes with every new text in full; ``inserted``: the pictures put in, shape and source path;
+    each is made anew from its pixels: ``office.fresh_picture``).
 
     ``copy_slide`` = ``{"slide": 4, "times": 3}`` or None: slide 4 is duplicated 3 times, the copies standing right after it (the
     handles of ``fills`` count the slides of the deck AFTER that).  ``fills`` = ``[{"shape": "s5#2", "text": "…"}]``
@@ -328,6 +331,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
                   f"（原来第 {at + 1} 页起的往后顺延 {times} 页）")
     work: List[Tuple[Any, Any, Any, dict, str]] = []
     problems: List[str] = []
+    fresh: Dict[str, bytes] = {}
     seen = set()
     for n, entry in enumerate(fills, 1):
         label = f"fills 第 {n} 项"
@@ -353,10 +357,10 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
                 if not isinstance(path, Path) or not path.is_file():
                     raise OfficeError(f"{handle}：找不到要换上去的图")
                 try:
-                    from PIL import Image
-                    with Image.open(path) as img:
-                        img.verify()
-                except Exception:
+                    fresh[handle] = fresh_picture(path)[0]            # (only the pixels of the picture go into the deck)
+                except OfficeError as e:
+                    if isinstance(e, OfficeMissing):
+                        raise
                     raise OfficeError(f"{handle}：{clip(path.name, 40)} 不是能用的图片") from None
             else:
                 text = entry["text"]
@@ -387,11 +391,15 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
     if problems:
         raise OfficeError("有对不上的，什么都没写：\n" + "\n".join("- " + p for p in problems[:20]) + ("\n……" if len(problems) > 20 else ""))
     lines: List[str] = []
+    card: List[str] = []                              # (the same changes with every new text IN FULL: what the operator's card shows)
+    inserted: List[dict] = []
     for slide, shape, parent, entry, key in work:
         label = f"{str(entry['shape']).strip().lower()}「{clip(shape.name, 30)}」"
         if "picture" in entry:
-            _replace_picture(slide, shape, parent, entry["picture"])
+            _replace_picture(slide, shape, parent, fresh[str(entry["shape"]).strip().lower()])
             lines.append(f"{label}: 图片换成 {clip(entry['picture'].name, 40)}（放在原来的框里，缩到框内居中）")
+            card.append(lines[-1])
+            inserted.append({"shape": str(entry["shape"]).strip().lower(), "path": str(entry["picture"])})
             continue
         text = entry["text"].replace("\r\n", "\n").replace("\r", "\n")
         if key == "table":
@@ -403,6 +411,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         old = "\n".join(_paragraphs(frame))
         _set_text(frame, text)
         lines.append(f"{label}: " + (f"「{clip(old, 60)}」" if old.strip() else "(空)") + f" → 「{clip(text, 60)}」")
+        card.append(f"{label}: " + (f"「{clip(old, 60)}」" if old.strip() else "(空)") + " → 「" + text.replace("\n", "⏎") + "」")
     _check_rels(prs)
     out = reserve(folder, safe_stem(out_name, "副本"), ".pptx")
     try:
@@ -430,7 +439,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         os.chmod(str(out), 0o600)
     except OSError:
         pass
-    return {"path": out, "lines": lines, "copied": copied, "slides": len(prs.slides)}
+    return {"path": out, "lines": lines, "card": card, "inserted": inserted, "copied": copied, "slides": len(prs.slides)}
 
 
 def _used_elsewhere(slide: Any, rid: str, old: Any) -> bool:
@@ -440,17 +449,17 @@ def _used_elsewhere(slide: Any, rid: str, old: Any) -> bool:
     return any(e not in inside and any(k.startswith(_REL_NS) and v == rid for k, v in e.attrib.items()) for e in slide._element.iter())
 
 
-def _replace_picture(slide: Any, old: Any, parent: Any, path: Path) -> None:
+def _replace_picture(slide: Any, old: Any, parent: Any, data: bytes) -> None:
     """A new picture in the old one's box (fit inside, centred, never stretched) at the old one's place in the stacking order,
     carrying its name; the old one goes (and its file relationship only when nothing else of the slide uses it: the same picture
     twice in a slide is one relationship)."""
     from PIL import Image
-    with Image.open(path) as img:
+    with Image.open(io.BytesIO(data)) as img:
         width, height = img.size
     left, top, box_w, box_h = old.left, old.top, old.width, old.height
     w, h = _fit(box_w, box_h, width, height)
     name = old.name
-    new = parent.add_picture(str(path), left + (box_w - w) // 2, top + (box_h - h) // 2, w, h)
+    new = parent.add_picture(io.BytesIO(data), left + (box_w - w) // 2, top + (box_h - h) // 2, w, h)
     old._element.addprevious(new._element)
     new.name = name
     try:

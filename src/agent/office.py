@@ -24,6 +24,7 @@ operator is told before a copy goes out.  (python-pptx keeps every part of a dec
 from __future__ import annotations
 
 import datetime
+import io
 import math
 import os
 import re
@@ -83,6 +84,43 @@ def need(*modules: str):
             raise OfficeMissing(f"这台电脑还没装 {package}（读写 Office 文件要用）：请店主在这台电脑上运行 {INSTALL}，装好以后再来；"
                               "别的工具不受影响。") from None
     return found[0] if len(found) == 1 else tuple(found)
+
+
+MAX_PIXELS = 40_000_000
+
+
+def fresh_picture(path: Path) -> Tuple[bytes, str]:
+    """``(bytes, ".png" | ".jpg")``: a NEW picture made from the raster picture at ``path``, decoded and encoded again, so that
+    nothing but its pixels goes into a file that is sent on (no EXIF with the place and the camera, no text chunks, no colour
+    profile, no appended bytes, no second frame; the EXIF turn is applied first).  A JPEG stays a JPEG, everything else is a PNG.
+    ``OfficeMissing`` without Pillow, ``OfficeError`` when it is no picture or too many pixels."""
+    need("PIL")
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(path) as source:
+            if source.width * source.height > MAX_PIXELS:
+                raise OfficeError("这张图太大了（超过 4000 万像素）：换一张小一点的。")
+            source.load()
+            jpeg = (source.format or "").upper() == "JPEG"
+            turned = ImageOps.exif_transpose(source)
+            img = turned if turned is not None else source
+            if jpeg:
+                img = img.convert("RGB")
+            elif "A" in img.getbands() or "transparency" in img.info:
+                img = img.convert("RGBA")
+            elif img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            fresh = Image.frombytes(img.mode, img.size, img.tobytes())
+    except OfficeError:
+        raise
+    except Exception:                                                   # (Pillow raises several types for a broken or odd picture)
+        raise OfficeError(f"{clip(Path(path).name, 40)} 不是能用的图片。") from None
+    buffer = io.BytesIO()
+    if jpeg:
+        fresh.save(buffer, "JPEG", quality=90)
+        return buffer.getvalue(), ".jpg"
+    fresh.save(buffer, "PNG")
+    return buffer.getvalue(), ".png"
 
 
 # ── small helpers ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -697,8 +735,9 @@ def _row_px(ws: Any, index: int) -> float:
 
 
 def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pictures: Any = ()) -> dict:
-    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``; ``{"path", "lines", "refused", "pictures",
-    "warnings", "written"}`` (``path`` None when nothing could be written: then no file was made).
+    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``; ``{"path", "lines", "card", "refused", "pictures",
+    "inserted", "warnings", "written"}`` (``path`` None when nothing could be written: then no file was made; ``card`` the
+    writes with every value in full, ``inserted`` the pictures put in: cell and source path; each is made anew from its pixels).
 
     ``cells`` = ``[{"cell": "D7", "value": "…", "overwrite": bool, "number": bool}]``; ``pictures`` = ``[{"cell": "B7",
     "path": Path}]`` (the caller has confined the paths).  A structural mistake (no such sheet, a bad address, a cell named
@@ -758,6 +797,7 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
         if marker is not None:
             anchored.add(f"{col_letter(marker.col + 1)}{marker.row + 1}")
     lines: List[str] = []
+    card: List[str] = []                                  # (the same writes with every value IN FULL: what the card of the operator shows)
     refused: List[str] = []
     todo: List[Tuple[str, Any, bool]] = []
     protected = bool(ws.protection.sheet)
@@ -786,6 +826,8 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
                             break
             if why is None:
                 lines.append(f"{coord}: " + (f"「{old}」 → {shown}（覆盖了原来的内容）" if old is not None else f"(空) → {shown}"))
+                full = ("「" + value.replace("\n", "⏎") + "」") if isinstance(value, str) else shown
+                card.append(f"{coord}: " + (f"「{old}」 → {full}（覆盖了原来的内容）" if old is not None else f"(空) → {full}"))
                 todo.append((coord, value, guard))
         except _Refused as e:
             why = str(e)
@@ -793,6 +835,7 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
             refused.append(f"{coord}：{why}")
     picture_lines: List[str] = []
     placed: List[Tuple[str, Any]] = []
+    inserted: List[dict] = []
     for coord, path in pics:
         why = None
         cell = ws[coord]
@@ -803,16 +846,18 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
         elif cell.data_type == "f" or _show(cell, 20) is not None:
             why = f"这一格已经有内容「{_show(cell, 20)}」，没放"
         else:
-            img = openpyxl.drawing.image.Image(str(path))
+            data, _ = fresh_picture(path)                 # (only the pixels go into the file)
+            img = openpyxl.drawing.image.Image(io.BytesIO(data))
             width, height = _fit_box(ws, coord, img.width, img.height)
             img.width, img.height = width, height
             placed.append((coord, img))
+            inserted.append({"cell": coord, "path": str(path)})
             small = "（格子很小，图只有 %d×%d 像素：要大一点请店主在 Excel 里拉大这一行 / 列）" % (width, height) if min(width, height) < 30 else ""
             picture_lines.append(f"{coord}: 放了图 {clip(path.name, 40)}（{width}×{height} 像素，缩到格子里）{small}")
         if why:
             refused.append(f"{coord}（图 {clip(path.name, 40)}）：{why}")
     if not todo and not placed:
-        return {"path": None, "lines": [], "refused": refused, "pictures": [], "warnings": [], "written": 0}
+        return {"path": None, "lines": [], "card": [], "refused": refused, "pictures": [], "inserted": [], "warnings": [], "written": 0}
     for coord, value, guard in todo:
         cell = ws[coord]
         cell.value = value
@@ -841,7 +886,7 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
         os.chmod(str(out), 0o600)
     except OSError:
         pass
-    return {"path": out, "lines": lines, "refused": refused, "pictures": picture_lines,
+    return {"path": out, "lines": lines, "card": card, "refused": refused, "pictures": picture_lines, "inserted": inserted,
             "warnings": xlsx_warnings(src) + caught, "written": len(todo)}
 
 

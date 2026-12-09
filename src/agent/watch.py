@@ -67,6 +67,7 @@ from .outbox import Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from .proposals import parse_line
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
+from .sendkind import assets_of, attach_path
 from .watchstate import SAVED_PENDING, SETTLE_SEC, _fresh_state, _int, _num, checked_state  # noqa: F401  (offered here as before)
 from .wechat import FEATURES, Relay, RelayError
 from .words import CARD_MARK, MODEL_MARK, framed, scrub
@@ -579,15 +580,20 @@ class Watcher(Marking):
     def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
         """The pictures that go with a card: what its proposals list, and the comparison sheets the session made."""
         work, sheets = Path(self.settings.workspace).resolve(), (Path(self.settings.home) / "assistant").resolve()
-        found = [str(work / line[len("   图："):]) for line in card.splitlines() if line.startswith("   图：")]     # (the card's layout is a contract)
+        assets = assets_of(self.settings)                                   # (the shop's own material: a card may list ``assets/…``)
+        found = []
+        for line in card.splitlines():
+            if line.startswith("   图："):                                   # (the card's layout is a contract)
+                rel = line[len("   图："):]
+                found.append(str(attach_path(work, assets, rel)) if rel.startswith("assets/") and assets is not None else str(work / rel))
         found += [p for name, pics in session.shown[since:] if name == "compare_sheet" for p in pics]
         out = []
         for path in dict.fromkeys(found):
             try:
                 real = Path(path).resolve()
-                if real.is_file() and (work in real.parents or sheets in real.parents):
+                if real.is_file() and (work in real.parents or sheets in real.parents or (assets is not None and assets in real.parents)):
                     out.append(str(real))
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, ToolError):
                 continue
         return out
 

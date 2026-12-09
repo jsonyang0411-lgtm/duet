@@ -81,14 +81,15 @@ def test_a_comparison_sheet_an_order_or_a_plan_folder_is_never_attachable_at_any
 
 
 def test_nothing_under_the_assistants_sheets_folder_is_attachable(tmp_path):
-    sheets = tmp_path / "assistant" / "sheets"
+    work = tmp_path / "work"
+    sheets = work / "outbox" / "sheets"                           # (an attachment comes from outbox/: a sheets folder inside it still never goes)
     sheets.mkdir(parents=True)
     (sheets / "对比.png").write_bytes(PNG)
     with pytest.raises(Exception) as e:
-        file_entry(sheets.parent, "sheets/对比.png", sheets)             # (the work folder holds the sheets folder)
+        file_entry(work, "outbox/sheets/对比.png", sheets)
     assert "对图单" in str(e.value)
-    (tmp_path / "assistant" / "ok.png").write_bytes(PNG)
-    assert file_entry(sheets.parent, "ok.png", sheets)["size"] == len(PNG)
+    (work / "outbox" / "ok.png").write_bytes(PNG)
+    assert file_entry(work, "outbox/ok.png", sheets)["size"] == len(PNG)
 
 
 def test_a_file_that_changes_after_the_check_is_not_sent_the_bytes_that_go_up_are_the_hashed_ones(w, monkeypatch):
