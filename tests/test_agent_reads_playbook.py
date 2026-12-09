@@ -19,7 +19,7 @@ from test_agent_reads import make_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAYBOOK = ROOT / "src" / "agent" / "playbook"
-CARDS = ["00-核心", "01-寄样", "02-对图", "03-退样", "04-口令和专属链接", "05-填表", "06-话术", "07-容易判错的几种", "08-微信里做事"]
+CARDS = ["00-核心", "01-寄样", "02-对图", "03-退样", "04-口令和专属链接", "05-填表", "06-话术", "07-容易判错的几种", "08-微信里做事", "09-文件和手卡"]
 CORE_MAX, CARD_MAX = 60, 80
 WRITE_TOOLS = {"propose_sample_order", "propose_return_order", "propose_platform_action", "propose_doc_fill", "propose_wechat_send"}
 ARGUMENTS = {"creator_platform_id", "repeat_ok", "same_name_ok", "sku_id", "still_out"}      # (fields of a spec or a tool)
