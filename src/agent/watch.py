@@ -61,7 +61,7 @@ from .outbox import Outbox
 from .pace import ALL, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from .proposals import parse_line
 from .scope import FIRST, IGNORE, OURS, WAIT, Scopes, clean_mark
-from .skew import DOUBT, FRESH_WAIT_SEC, OLD, Skew
+from .skew import DOUBT, FRESH_WAIT_SEC, OLD, STALE_SEC, Skew
 from .wechat import FEATURES, Relay, RelayError
 from .words import CARD_MARK, MODEL_MARK, framed, scrub
 
@@ -78,7 +78,7 @@ SEEN_KEPT = 300
 DELIVER_WAIT_SEC = 90.0
 RECENT_CHATS = 20
 HEALTH_EVERY_SEC = 300.0
-STALE_LINE_SEC = 600.0                              # an operator line older than this when it is read is not carried out
+STALE_LINE_SEC = STALE_SEC                         # an operator line older than this when it is read is not carried out (``skew.py`` judges how old)
 MISSED_SHOWN = 3                                    # ... and at most this many of them are quoted back
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
