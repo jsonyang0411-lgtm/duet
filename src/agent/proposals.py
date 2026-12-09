@@ -450,6 +450,9 @@ class Proposals:
                                 targets=kind.targets(payload, pv.run))
                 self._set(iid, "state = 'approved'", payload=payload, previewed_at=self._now())
                 item["payload"] = payload
+            held_back = kind.guard(item)                  # (what the platform's own ledger says, now that its lock is ours)
+            if held_back:
+                return stop([f"没有执行：{held_back}"], "没有执行：老机器人的台账里有同样的事结果不确定，要先在它那边处理")
             item["related"] = self._related(item)
             key = kind.make_key(item)
             begun, why = self._begin(item, key)          # committed: the same-target check again, then the key, then the call

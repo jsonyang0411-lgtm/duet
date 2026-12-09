@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,8 @@ CREATED_WORDS = {"invite_code": "口令", "link": "专属链接", "wx_links": "�
                  "group_id": "计划 ID", "plan_name": "计划名", "item_count": "款数", "live_price": "直播价（元）",
                  "strategy_ids": "策略号", "item_id": "渠道商品 ID", "campaign_id": "计划号", "return_status": "状态",
                  "sample_order_no": "寄样单号", "return_order_no": "退样单号"}
+LEDGER_DAYS = 14                # how far back the old bot's ledger entries are looked at
+LEDGER_QUIET_SEC = 600.0        # a 「started」 entry younger than this may be a run still on its way
 NOT_WRITTEN_CODES = ("FAILED", "NOT_RUN", "STATE_CONFLICT")    # the outcomes of platforms.py that wrote nothing
 MODEL_SEES = ("channel_id", "item_count", "live_price", "sample_order_no", "return_order_no", "return_status")
 # (the 口令, the links and the plan's name are for the operator and the creator only: the drafting model of the bot
@@ -131,6 +134,11 @@ class Kind:
     def verify(self, payload: dict) -> str:
         return ""
 
+    def guard(self, item: dict) -> str:
+        """Right before the executor (the kind's lock held): a sentence when something found since the preview says this
+        must not run now (nothing was started), else ``""``."""
+        return ""
+
     def make_key(self, item: dict) -> str:
         return str(item["payload"].get("fingerprint") or "")
 
@@ -178,6 +186,54 @@ class PlatformKind(Kind):
     def make_key(self, item):
         return uuid.uuid4().hex                          # one approval key, 32 hex (``platforms.claim``)
 
+    def guard(self, item):
+        try:
+            return self._ledger_block(item["payload"]["action"])
+        except (OSError, ToolError):
+            return ""
+
+    def _ledger_block(self, action: dict) -> str:
+        """The worker's ledger (``platforms.claim`` / ``settle``: one file per approval key) holds what the OLD bot's
+        approvals did, and it is where an old approval that ended uncertain shows: an entry of the last 14 days for the
+        same action, item and creator that is still 「started」 after 10 minutes (the run died on the way) or whose record
+        is uncertain (``platforms.written_state``).  The platform may have the write; it is settled where it was made.
+        The agent's own approvals (their ``packet_id`` starts with 「agent-」) are covered by the agent's own block."""
+        worker, platforms = self._env()[:2]
+        ledger, now = Path(worker.platform_ledger()), time.time()
+        mine = (action.get("action"), str(action.get("item_id") or ""), str(action.get("creator_platform_id") or "").strip().lower())
+        try:
+            files = [f for f in ledger.glob("*.json") if now - f.stat().st_mtime <= LEDGER_DAYS * 86400]
+        except OSError:
+            return ""
+        for f in sorted(files, key=lambda f: f.stat().st_mtime, reverse=True):
+            try:
+                entry = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            was = entry.get("action") if isinstance(entry, dict) else None
+            if not isinstance(was, dict) or str(entry.get("packet_id") or "").startswith("agent-"):
+                continue
+            if (was.get("action"), str(was.get("item_id") or ""), str(was.get("creator_platform_id") or "").strip().lower()) != mine:
+                continue
+            started = entry.get("started_at") if isinstance(entry.get("started_at"), (int, float)) else f.stat().st_mtime
+            if now - started > LEDGER_DAYS * 86400:
+                continue
+            if entry.get("status") == "started":
+                if now - started < LEDGER_QUIET_SEC:
+                    continue
+                how = "开始以后一直没有写下结果（那一次做到一半停了）"
+            else:
+                record = entry.get("record") if isinstance(entry.get("record"), dict) else None
+                if record is None or platforms.written_state(record) != "uncertain":
+                    continue
+                how = f"结果不确定（{record.get('outcome') or '没有结果'}）"
+            when = time.strftime("%m-%d %H:%M", time.localtime(started))
+            return (f"老机器人 {when} 做过同样的事（{platforms.label(action['action'])}，达人 {tail(action.get('creator_platform_id'))}"
+                    + (f"，商品 {tail(action.get('item_id'))}" if action.get("item_id") else "")
+                    + f"），{how}：平台上可能已经有了。要在它那边处理掉：到老机器人的控制台点那一份的「我已处理」，或者到平台后台看过再说；"
+                    "这里不重复做。")
+        return ""
+
     def ids(self, payload):
         a = payload.get("action") or {}
         return [a.get("creator_platform_id") or ""]
@@ -213,6 +269,9 @@ class PlatformKind(Kind):
             why = platforms.VERDICTS.get(block.get("verdict"), str(block.get("verdict")))
             problems = [safe(p, ids) for p in block.get("problems") or []] or [why]
             return Preview(False, problems=[f"{why}：" + "；".join(problems)] if problems != [why] else problems)
+        old = self._ledger_block(action)
+        if old:
+            return Preview(False, problems=[old])
         entry = platforms.catalog_item(catalog, platforms.catalog_platform(action), action.get("item_id") or "")
         facts = [f for s in block.get("steps") or [] for f in s.get("facts") or []] + list(block.get("facts") or [])
         lines = [f"要做的：{platforms.label(action['action'])}"]
