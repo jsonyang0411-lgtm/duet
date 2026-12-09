@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .base import Ctx, ToolResult
+from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .settings import PLAYBOOK_DIR
 
 CONTEXT_CHARS = 240_000        # history size (characters) above which the oldest results are dropped
@@ -45,10 +45,62 @@ RULES = """# 工作规矩（固定）
 - 回答用中文，简短、直接。"""
 
 
-def wrap_untrusted(text: str) -> str:
-    """Other people's words, fenced: a closing tag inside the text is defused so it cannot end the fence."""
-    safe = re.sub(r"<\s*/\s*untrusted", "＜/untrusted", text, flags=re.I)
-    return f"<untrusted>\n{safe}\n</untrusted>"
+def fence_card(card: str) -> str:
+    """A confirmation card as the model gets it back in the history.  The card's own words (the header with the bundle's
+    number, 「第 N 项」, the how-to line) stay as they are; each item's text (its title, its lines, its result) carries
+    other people's words (a nickname the platform printed, a cell of the agency's sheet, a title) and goes inside
+    ``<untrusted>``.  The card's layout (``Proposals._render``) is what lets this be told apart: an item starts in column
+    0 with 「N. 」, its other lines are indented, and no value can start a line of its own."""
+    out: List[str] = []
+    block: List[str] = []
+
+    def flush() -> None:
+        if block:
+            out.append(wrap_untrusted("\n".join(block)))
+            block.clear()
+
+    for i, line in enumerate(str(card).splitlines()):
+        item = re.match(r"(\d+)\. (.*)$", line)
+        if i == 0:
+            out.append(line)
+        elif item:
+            flush()
+            out.append(f"第 {item.group(1)} 项：")
+            block.append(item.group(2))
+        elif line.startswith("   ") and block:
+            block.append(line)
+        else:
+            flush()
+            out.append(line)
+    flush()
+    return "\n".join(out)
+
+
+_PHONE = re.compile(r"(?<![0-9])(1[3-9][0-9])[0-9]{4}([0-9]{4})(?![0-9])")
+_PLACEHOLDER = re.compile(r"^〈手机[0-9]+〉$")
+
+
+def log_args(args: Any) -> Any:
+    """A tool call's arguments as the trajectory keeps them: a receiver's name and address cut to what the card shows
+    (the first character; the first three characters and the length), her phone only as the 〈手机N〉 placeholder, and
+    any phone number anywhere in a string masked.  (The order file in the work folder holds the real values; the log
+    is a file nobody needs to be able to ship a parcel from.)"""
+    def walk(value: Any, key: str = "", inside_receiver: bool = False) -> Any:
+        if isinstance(value, dict):
+            return {k: walk(v, str(k), inside_receiver or str(k) == "receiver") for k, v in value.items()}
+        if isinstance(value, list):
+            return [walk(v, key, inside_receiver) for v in value]
+        if not isinstance(value, str):
+            return value
+        if inside_receiver and key == "name":
+            return value[:1] + "*" if value else value
+        if inside_receiver and key == "address":
+            return f"{value[:3]}…（{len(value)} 字）" if value else value
+        if inside_receiver and key == "phone":
+            return value if _PLACEHOLDER.match(value) else "（号码已打码）"
+        return _PHONE.sub(r"\1****\2", value)
+
+    return walk(args)
 
 
 def core_text(settings: Any) -> str:
@@ -70,9 +122,11 @@ def _text(text: str) -> Dict[str, Any]:
 class Session:
     def __init__(self, settings: Any, registry: Any, client: Any, proposals: Any = None, say=print,
                  session_id: Optional[str] = None) -> None:
-        self.settings, self.registry, self.client, self.proposals, self.say = settings, registry, client, proposals, say
+        self.settings, self.registry, self.client, self.proposals = settings, registry, client, proposals
+        self._out = say
         self.id = session_id or time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         self.history: List[Dict[str, Any]] = []
+        self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
         self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log)
         self._core = core_text(settings)
@@ -83,6 +137,10 @@ class Session:
             os.chmod(str(self.steps_file), 0o600)
         except OSError:
             pass
+
+    def say(self, text: Any) -> None:
+        """A line for the operator's terminal (control characters and bidi marks taken out)."""
+        self._out(clean_terminal(text))
 
     # ── trajectory ──
     def _prune(self) -> None:
@@ -121,13 +179,20 @@ class Session:
         """One operator turn; returns what to show (the answer, then the confirmation card if any)."""
         self.ctx.turn += 1
         self.log({"event": "operator", "text": text, "images": [str(p) for p in images]})
+        self.last_handled = None
         if self.proposals is not None:
-            handled = self.proposals.operator_line(self.id, text, say=self.say)
+            try:
+                handled = self.proposals.operator_line(self.id, text, say=self.say)
+            except KeyboardInterrupt as e:       # Ctrl+C in the middle of an execution: what happened to the item is the answer
+                handled = getattr(e, "handled", None)
+                if handled is None:
+                    raise
             if handled is not None:
-                self.log({"event": "handled", "text": handled.text, "note": handled.note})
+                self.last_handled = handled
+                self.log({"event": "handled", "note": handled.note})        # (never ``text``: it carries 口令 and links)
                 if handled.note:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
-                return handled.text
+                return clean_terminal(handled.text)
         mark = len(self.history)
         blocks = [_text(text)] + [{"type": "image", "path": str(p)} for p in images]
         blocks.append(_text(f"{NOTE}现在是 {time.strftime('%H:%M')}"))
@@ -137,18 +202,31 @@ class Session:
         except BaseException as e:   # (KeyboardInterrupt too: the history must stay valid)
             self.log({"event": "error", "error": f"{type(e).__name__}: {getattr(e, 'text', e)}"})
             self._settle(mark, e)
+            card = self._card()
+            if card:                 # what the turn filed before it failed is on the books: the operator is shown it
+                self.history.append({"role": "user", "content": [_text(NOTE + "这一轮没有做完，但已经列进确认卡的这些是有效的（运营会用这些编号回"
+                                                                        "「执行 编号」）：\n" + fence_card(card))]})
+                self.say("（这一轮没有做完，但已经列进确认卡的这些还在，可以照样回「执行 编号」或「取消 编号」：）\n" + card)
             raise
-        card = ""
-        if self.proposals is not None:
-            try:
-                card = self.proposals.card(self.id, self.ctx.turn) or ""
-            except Exception as e:   # the answer is still worth showing
-                self.log({"event": "card_error", "error": f"{type(e).__name__}: {e}"})
+        card = self._card()
+        if card:
+            self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
+                                                                    + fence_card(card))]})
+            answer = f"{answer}\n\n{card}"
+        return clean_terminal(answer)
+
+    def _card(self) -> str:
+        """The confirmation card of this turn ("" when it proposed nothing); logged."""
+        if self.proposals is None:
+            return ""
+        try:
+            card = self.proposals.card(self.id, self.ctx.turn) or ""
+        except Exception as e:   # the answer is still worth showing
+            self.log({"event": "card_error", "error": f"{type(e).__name__}: {e}"})
+            return ""
         if card:
             self.log({"event": "card", "text": card})
-            self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n" + card)]})
-            answer = f"{answer}\n\n{card}"
-        return answer
+        return card
 
     def _converse(self) -> str:
         max_steps = self.settings.max_steps
@@ -162,7 +240,8 @@ class Session:
             started = time.time()
             reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
             self.history.append(reply.message)
-            self.log({"event": "model", "step": step, "text": reply.text, "tool_calls": reply.tool_calls,
+            self.log({"event": "model", "step": step, "text": reply.text,
+                      "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2)})
             if not reply.tool_calls:
                 return reply.text + ("\n（答复被截断了，没有写完。）" if reply.stop == "length" else "")
@@ -198,7 +277,7 @@ class Session:
 
     def _call(self, call: Dict[str, Any], refuse: bool) -> Dict[str, Any]:
         name, args, started = call["name"], call["args"], time.time()
-        self.say(f"  · {name}")
+        self.say(f"  · {str(name)[:60]}")
         if refuse:
             res = ToolResult("这一轮的次数用完了，这个工具没有执行。", error=True)
         elif isinstance(args, dict) and set(args) == {"_raw"}:
@@ -210,7 +289,7 @@ class Session:
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
         block = self._result(call["id"], res)
-        self.log({"event": "tool", "name": name, "args": args, "text": block["text"], "error": block["error"],
+        self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
                   "images": block["images"], "seconds": round(time.time() - started, 2)})
         return block
 

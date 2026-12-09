@@ -9,10 +9,12 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 1. **No new work in `src/prm/`.**  No new `PRM_*` switch, no new state machine there.  Harm-stopping fixes only.
 2. **Safety lives in the tool layer, in code.**  Reading and making local files is free.  Every change outside this
    computer (a platform write, an online sheet, later a WeChat message) is `propose → the operator's approval →
-   execute`.  A `WRITE` tool's `run` only previews and files a proposal.  `Proposals.execute` is called only by the
-   entry point, on an operator line that CODE read as an approval (`执行 12`, `执行 12 的 1、3`).  The model never
-   decides that something was approved; any other wording of the operator goes to the model and can only lead to a new
-   proposal.
+   execute`.  A `WRITE` tool's `run` only previews and files a proposal, through `ctx.proposals`, which is a
+   `ProposeOnly` door: the one call `propose(...)` and nothing else (no card, no operator line, no kinds, no executor
+   is reachable from a tool).  The executors run only inside `Proposals.operator_line`, which the entry point calls
+   with the operator's raw line before any model call; it runs them only when CODE read that line as an approval
+   (`执行 12`, `执行 12 的 1、3`).  The model never decides that something was approved; any other wording of the
+   operator goes to the model and can only lead to a new proposal.
 3. **The guards are reused as a library**: `src/prm/platforms.py` `preview()` / `execute()` (shop identity flags,
    reserved styles, the 25 % cap, price floor, ledger, per-action re-checks, read-back) and `tools/assistant/assist.py`
    (duplicate checks, fingerprints, 〈手机N〉 placeholders).  Never re-implement one of them here.
@@ -35,12 +37,14 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `tools/__init__.py` | `all_tools(settings)`: calls `register(registry, settings)` of each tools module (done) |
 | `llm.py` | one request to the model: `Client(settings).chat(system, messages, tools) -> Reply` |
 | `loop.py` | `Session`: history, one operator turn = model ⇄ tools until a final answer; trajectory log |
-| `__main__.py` | the talk door: a terminal REPL, `--once`, `--check` |
+| `__main__.py` | the talk door: a terminal REPL (a paste of several lines is ONE message), input that is not a terminal (read whole as one message), `--once` (exit 2 when an approval left an item `unknown` / `failed`), `--check` |
 | `tools/local_tools.py` | `playbook_read`, `view_image`, files of the work folder |
 | `tools/assist_tools.py` | read tools over `assist.py` (orders, creators, products, chats, hat match, sheets, docs) |
 | `tools/platform_tools.py` | read views of `src/prm/generic.py` (`do_read`) and the catalogue |
-| `proposals.py` | the proposal store, the approval grammar, the executors |
-| `tools/write_tools.py` | the `WRITE` tools (`propose_*`), each a preview + `ctx.proposals.propose(...)` |
+| `proposals.py` | the proposal store (`agent.db`), the approval grammar, the card, the approval itself (one `执行` at a time across processes) |
+| `kinds.py` | the three kinds of proposal and their executors: `platform`, `order`, `doc` (preview, card lines, execute, outcome parsing) |
+| `filelock.py` | `<home>/agent/execute.lock` over `src/prm/oscompat.py`'s lock helpers |
+| `tools/write_tools.py` | the `WRITE` tools (`propose_*`), each a preview + `ctx.proposals.propose(...)` (the one call a tool has) |
 | `playbook/` | short topic cards the model reads on demand; `00-核心.md` is always in the system prompt |
 
 ## Contracts between the parts
@@ -65,25 +69,52 @@ neutral format), `usage: {"in","out"}`, `stop: "end"|"tools"|"length"`.  `llm.Mo
 the provider cannot take becomes a sentence), logs every step to `runs/<session>/steps.jsonl` (0600; arguments and
 results as given to the model, never the key).
 
-**Loop → proposals** (`ctx.proposals`, built by the entry point):
+**Loop → proposals**.  `Session` holds the full `Proposals(settings)` (opens `<home>/agent/agent.db`, 0600); a tool is
+handed `ctx.proposals` = `ProposeOnly`, which has `propose(...)` and nothing else:
 
 ```python
-Proposals(settings)                                   # opens <home>/agent/agent.db (0600), creates tables
-.propose(ctx, kind, title, lines, payload, run=None, images=()) -> str
+ctx.proposals.propose(ctx, kind, title, lines, payload, run=None, images=()) -> str
     # called by WRITE tools after a successful preview.  kind: "order" | "platform" | "doc".
     # title: one line for the card; lines: the preview's human lines; payload: what the executor needs (JSON);
-    # run: the preview's plan to execute against.  Returns the sentence the model reads ("已列入确认卡 #12 第 2 项 …").
-.card(session, turn) -> str                           # "" when the turn proposed nothing; else the numbered card text
-.operator_line(session, text, say=print) -> Optional[Handled]
+    # run: the preview's plan to execute against; images: files of the work folder the card lists.
+    # Returns the sentence the model reads ("已列入确认卡 #5012 第 2 项 …").  A 13th item of a turn is refused.
+Proposals.card(session, turn) -> str                   # "" when the turn proposed nothing; else the numbered card text
+Proposals.operator_line(session, text, say=print) -> Optional[Handled]
     # None: not an approval command, the text goes to the model.
-    # Else it was handled BY CODE (execute / cancel / show); Handled.text is shown to the operator,
-    # Handled.note is appended to the history as a user message so the model knows what happened.
+    # Else it was handled BY CODE (execute / cancel / show / settle); Handled.text is shown to the operator,
+    # Handled.note is appended to the history as a user message so the model knows what happened (no 口令, no links),
+    # Handled.states are the states of the items an approval ran ("done" / "failed" / "unknown" …).
+    # Ctrl+C in the middle of an execution raises proposals.Interrupted (a KeyboardInterrupt carrying a Handled): the item
+    # is "unknown" and the Handled says how to settle it; Session.turn answers with it.
 ```
 
-All proposals of one operator turn form one bundle (the card `#12`); items are numbered from 1.  Grammar, whole line
-only (full-width digits and one trailing 「。」 allowed): `执行 12`, `执行 12 的 1、3`, `取消 12`, `取消 12 的 2`,
-`看 12`.  A proposal expires after `preview_minutes`; an expired or changed one is previewed again and shown, never
-executed silently.
+What reaches the model and the log: the card goes back into the history with the header, 「第 N 项：」 and the how-to line as
+they are and every item's text inside `<untrusted>` (`loop.fence_card`); a refusal of a `propose_*` carrying platform /
+command / sheet text is an `error` + `untrusted` result; the trajectory log keeps `Handled.note` (never `Handled.text`) and
+the arguments of tool calls with a receiver's name, address and phone masked (`loop.log_args`).  A turn that filed
+proposals and then failed or was cancelled still shows its card.
+
+A `propose_*` names a creator by her id only when a read of this session has shown it (`ctx.known`); a loan (an offline
+studio, by name) is exempt.  The card of an online-sheet fill is built from the plan the tool holds (every cell in full,
+the file id and tab, the pictures it would insert, every link in full), never filtered out of the dry run's text; the dry
+run is run for its fingerprint, its problems and what each cell holds now, and has to agree with the plan on the number of
+cells.  A card's values show a newline or control character as 「⏎」: no value can start a line of the card.
+
+All proposals of one operator turn form one bundle (the card `#5012`: bundle numbers start at 5001, so a bundle number is
+never mistaken for an item number, which counts from 1); at most 12 items to a bundle.  Grammar, whole line only
+(full-width digits, the no-break space and one trailing 「。」, with or without a space before it, allowed): `执行 5012`,
+`执行 5012 的 1、3`, `取消 5012`, `取消 5012 的 2`, `看 5012`, `已处理 5012 的 2` (the operator looked at the platform by
+hand: an item whose result was uncertain, or a done platform item the platform no longer has, may be proposed again; refused
+for an item that is still being carried out).  After `preview_minutes` a proposal is previewed again before it runs:
+unchanged, it runs; changed, the new preview is shown and the operator answers again.  A proposal older than 24 hours is
+void (`stale`): the model proposes it again.  One `执行` runs at a time across all processes on this `agent.db`
+(`<home>/agent/execute.lock`, held for the whole approval; start-up recovery of `executing` / `approved` items happens
+only while holding it, so an item another live process is carrying out is never touched).  Right before an executor is
+called, with the platform's CLI lock held, the same-target check is made once more and `executing` + the approval key are
+committed in one transaction.  Before a platform proposal is filed and again before it is executed, the worker's ledger is
+read: an entry of the last 14 days for the same action, item and creator (not an approval of the agent's own: its
+`packet_id` starts with `agent-`) that is still `started` after 10 minutes, or whose record is uncertain, stops it; it is
+settled where it was made (the old console's 「我已处理」, or by looking at the platform).
 
 **Reused library entry points** (read these before wrapping them):
 

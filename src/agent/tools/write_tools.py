@@ -24,7 +24,14 @@ from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 _ACCOUNT = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{0,39}$")
 _LINK = re.compile(r"^https://docs\.qq\.com/sheet/[A-Za-z0-9_-]{1,64}(\?tab=[A-Za-z0-9_-]{1,40})?$")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")   # (and bidi marks, line separators)
+_CELL_CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")  # (a cell may hold \n)
+PLAN_KEYS = ("brand", "brand_col", "header_row", "style", "number_formats", "rows")        # tdocs.load_plan reads these
+ROW_KEYS = ("sheet_row", "row", "name", "cells", "pictures", "links")
+STYLE_KEYS = ("bold", "font_size", "horizontal_align", "vertical_align", "wrap_text",
+              "font_color", "bg_color", "font_family", "italic", "strike_through", "underline")
+CELL_MAX = 300                  # characters of one cell (or name, or link text); the card shows it in full
+URL_MAX = 500
 RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
 LOAN_KEYS = ("studio", "asked_by", "for", "return_by")
 PLATFORM_FIELDS = {
@@ -35,12 +42,23 @@ PLATFORM_FIELDS = {
     "wx.exclusive_price": ("item_id", "creator_platform_id", "extra_item_ids"),
 }
 NOTHING_YET = "现在什么都没有做：要等店主自己回「执行 <编号>」才会做。"
+UNKNOWN_CREATOR = "先用 find_creator / platform_read / dossier_read 找到这位达人，再提议"
 
 
 def _need(ctx: Ctx):
     if ctx.proposals is None:
         raise ToolError("这次运行没有开确认卡（没有 Proposals）：不能提议，什么都没做。")
     return ctx.proposals
+
+
+def _known(ctx: Ctx, creator: Any) -> None:
+    """The creator's id must be one this session's reads have shown (``ctx.known``): an id the model made up, took from
+    a chat line or read off a picture is not a reason to write to a platform or ship a parcel."""
+    text = str(creator or "").strip()
+    known = ctx.known
+    if text and (text in known or text.lower() in {str(k).strip().lower() for k in known}):
+        return
+    raise ToolError(f"这位达人（{P.tail(text)}）这次对话里还没有查到过，不能提议：{UNKNOWN_CREATOR}。")
 
 
 def _text(value: Any, what: str, limit: int = 200, one_line: bool = True) -> str:
@@ -91,9 +109,10 @@ def _file_proposal(ctx: Ctx, kind: P.Kind, rel: str, payload: dict) -> ToolResul
     try:
         pv = P.preview_now(kind, payload)
         if not pv.ok:
-            raise ToolError(P.refusal(pv))
+            raise ToolError(P.refusal(pv), untrusted=True)           # (the refusal quotes a sheet, a platform, a command)
         payload = {**payload, **pv.payload}
-        return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
+        return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run,
+                                                images=pv.images))
     except BaseException:
         try:
             (Path(ctx.workspace) / rel).unlink()
@@ -163,6 +182,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         creator = _text(args[given[0]], given[0], 40)
         if not _ACCOUNT.match(creator):
             raise ToolError(f"{given[0]} 不像一个号（只有字母、数字、下划线、点、横线）。")
+        _known(ctx, creator)
         spec.update(creator_platform=platform, **{given[0]: creator})
         if args.get("shop") not in (None, ""):
             if args["shop"] not in ("dy", "xhs"):
@@ -187,6 +207,7 @@ def _return(settings, ctx: Ctx, args: dict) -> ToolResult:
     creator = _text(args.get("creator_platform_id"), "creator_platform_id", 40)
     if not _ACCOUNT.match(creator):
         raise ToolError("creator_platform_id 写她的抖音号或小红书号（不是昵称，不是 UID）。")
+    _known(ctx, creator)
     waybills = args.get("waybills")
     if not isinstance(waybills, list) or not 1 <= len(waybills) <= 5:
         raise ToolError("waybills 写她寄回的运单号，1 到 5 个，照她发的抄。")
@@ -211,6 +232,7 @@ def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
     if args.get("items_from") not in (None, "samples"):
         raise ToolError("items_from 只能是 samples（按她的小红书寄样单挑款）。")
     raw = {k: v for k, v in args.items() if v not in (None, "", [])}
+    _known(ctx, raw.get("creator_platform_id"))
     return _file_proposal_platform(settings, ctx, raw)
 
 
@@ -218,12 +240,93 @@ def _file_proposal_platform(settings, ctx: Ctx, raw: dict) -> ToolResult:
     kind = P.PlatformKind(settings)
     pv = P.preview_now(kind, {"action": raw})
     if not pv.ok:
-        raise ToolError(P.refusal(pv))
+        raise ToolError(P.refusal(pv), untrusted=True)
     payload = {"action": pv.payload["action"]}
     return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
 
 
 # ── an agency's online sheet ─────────────────────────────────────────────────────────────────────────────────────
+
+def _plan_text(value: Any, what: str, limit: int = CELL_MAX, newline: bool = False) -> str:
+    """One string of a plan: no control characters (a cell may hold a newline when ``newline``), at most ``limit`` long."""
+    if not isinstance(value, str):
+        raise ToolError(f"plan 里 {what} 要是文字。")
+    if (_CELL_CONTROL if newline else _CONTROL).search(value):
+        raise ToolError(f"plan 里 {what} 有控制字符" + ("（换行只有格子里的字能有）" if not newline else "（单元格里只能有换行，别的控制字符不行）") + "：不收。")
+    if len(value) > limit:
+        raise ToolError(f"plan 里 {what} 有 {len(value)} 个字，最多 {limit} 个（卡片上要让店主看全）：拆短，或者请店主自己填。")
+    return value
+
+
+def _plan_cells(where: str, value: Any, row_cols: Any) -> None:
+    if not isinstance(value, dict):
+        raise ToolError(f"{where} 的 {row_cols} 要是一个对象（列 → 值）。")
+    for col, cell in value.items():
+        if not isinstance(col, (str, int)) or isinstance(col, bool) or len(str(col)) > 3:
+            raise ToolError(f"{where} 的列「{str(col)[:10]}」看不懂：写列字母（D）或接口列号（3）。")
+        if isinstance(cell, dict):
+            extra = sorted(set(cell) - {"value", "type"})
+            if extra or "value" not in cell:
+                raise ToolError(f"{where} {col} 列：写成文字、数字，或者 {{\"value\": …, \"type\": \"STRING\" | \"NUMBER\"}}。")
+            if cell.get("type") not in (None, "STRING", "NUMBER", "string", "number"):
+                raise ToolError(f"{where} {col} 列：type 只能是 STRING 或 NUMBER。")
+            cell = cell["value"]
+        if isinstance(cell, bool) or not isinstance(cell, (str, int, float)):
+            raise ToolError(f"{where} {col} 列：值只能是文字或数字。")
+        if isinstance(cell, str):
+            _plan_text(cell, f"{where} {col} 列", newline=True)
+
+
+def _plan_check(plan: Any) -> None:
+    """The plan the model wrote, before any file is made: only the keys ``tdocs.load_plan`` reads, no control characters
+    in any string, no cell longer than the card can show.  (What the values MEAN is ``load_plan``'s and the dry run's.)"""
+    if not isinstance(plan, dict) or not isinstance(plan.get("rows"), list) or not 1 <= len(plan["rows"]) <= 100:
+        raise ToolError("plan 要是一个对象：brand、brand_col、rows（1 到 100 行），样子照填表规则里的。")
+    extra = sorted(set(map(str, plan)) - set(PLAN_KEYS))
+    if extra:
+        raise ToolError("plan 里不认识这些项：" + "、".join(e[:20] for e in extra) + "。能写的：" + "、".join(PLAN_KEYS))
+    if not str(plan.get("brand") or "").strip() or "brand_col" not in plan:
+        raise ToolError("plan 要是一个对象：brand、brand_col、rows（1 到 100 行），样子照填表规则里的。")
+    _plan_text(plan["brand"], "brand", 60)
+    if isinstance(plan["brand_col"], str):
+        _plan_text(plan["brand_col"], "brand_col", 3)
+    elif isinstance(plan["brand_col"], bool) or not isinstance(plan["brand_col"], int):
+        raise ToolError("plan 里 brand_col 写列字母（D）或接口列号。")
+    if "header_row" in plan and (isinstance(plan["header_row"], bool) or not isinstance(plan["header_row"], int)):
+        raise ToolError("plan 里 header_row 要是整数（表头在页面上的行号）。")
+    style = plan.get("style")
+    if style is not None:
+        if not isinstance(style, dict) or set(map(str, style)) - set(STYLE_KEYS):
+            raise ToolError("plan 里 style 要是一个对象，只能有：" + "、".join(STYLE_KEYS))
+        for k, v in style.items():
+            if not isinstance(v, (bool, int, float, str)) or (isinstance(v, str) and (len(v) > 40 or _CONTROL.search(v))):
+                raise ToolError(f"plan 里 style.{k} 的值不对。")
+    formats = plan.get("number_formats")
+    if formats is not None:
+        if not isinstance(formats, dict):
+            raise ToolError("plan 里 number_formats 要是一个对象（列 → 格式）。")
+        for k, v in formats.items():
+            _plan_text(str(k), "number_formats 的列", 3)
+            _plan_text(v, f"number_formats {k} 列", 40)
+    for i, row in enumerate(plan["rows"], 1):
+        where = f"rows 第 {i} 条"
+        if not isinstance(row, dict) or set(map(str, row)) - set(ROW_KEYS):
+            raise ToolError(f"plan 里 {where} 要是一个对象，只能有：" + "、".join(ROW_KEYS))
+        if "name" in row:
+            _plan_text(row["name"] or "", f"{where} 的 name", CELL_MAX)
+        _plan_cells(f"plan 里 {where}", row.get("cells") or {}, "cells")
+        if not isinstance(row.get("pictures") or {}, dict) or not isinstance(row.get("links") or {}, dict):
+            raise ToolError(f"plan 里 {where} 的 pictures、links 要是对象（列 → …）。")
+        for col, path in (row.get("pictures") or {}).items():
+            _plan_text(path, f"{where} {col} 列的图片路径", 300)
+        for col, link in (row.get("links") or {}).items():
+            url, text = (link, link) if isinstance(link, str) else ((link.get("url"), link.get("text") or link.get("url"))
+                                                                  if isinstance(link, dict) and set(link) <= {"url", "text"} else (None, None))
+            if not isinstance(url, str) or not re.match(r"^https?://\S+$", url):
+                raise ToolError(f"plan 里 {where} {col} 列的链接要以 http:// 或 https:// 开头（一个字符串，或者 {{url, text}}）。")
+            _plan_text(url, f"{where} {col} 列的链接", URL_MAX)
+            _plan_text(text, f"{where} {col} 列的链接文字", CELL_MAX)
+
 
 def _doc(settings, ctx: Ctx, args: dict) -> ToolResult:
     _need(ctx)
@@ -232,9 +335,7 @@ def _doc(settings, ctx: Ctx, args: dict) -> ToolResult:
     if not _LINK.match(link):
         raise ToolError("link 要是腾讯文档在线表格：https://docs.qq.com/sheet/<文件ID>?tab=<子表ID>（只认这种）。")
     plan = args.get("plan")
-    if (not isinstance(plan, dict) or not isinstance(plan.get("rows"), list) or not 1 <= len(plan["rows"]) <= 100
-            or not str(plan.get("brand") or "").strip() or "brand_col" not in plan):
-        raise ToolError("plan 要是一个对象：brand、brand_col、rows（1 到 100 行），样子照填表规则里的。")
+    _plan_check(plan)
     rel, sha = _write(ctx, "填表", plan)
     payload = {"spec": rel, "spec_sha256": sha, "link": link, "rows": len(plan["rows"])}
     return _file_proposal(ctx, P.DocKind(settings), rel, payload)
@@ -292,10 +393,17 @@ PLATFORM_SCHEMA = {
 DOC_SCHEMA = {
     "type": "object",
     "properties": {"link": _str("腾讯文档在线表格的链接 https://docs.qq.com/sheet/<文件ID>?tab=<子表ID>"),
-                   "plan": {"type": "object", "description": "填表的 plan：brand、brand_col、header_row、rows（每行 sheet_row 和 cells：列→值）",
+                   "plan": {"type": "object", "description": "填表的 plan：brand、brand_col、header_row、rows（每行 sheet_row 和 cells：列→值，可加 name、links、pictures），"
+                            "可加 style、number_formats。只能写这些项；每个字符串最多 300 个字（链接 500），不能有控制字符（格子里的字可以换行）。",
                             "properties": {"brand": {"type": "string"}, "brand_col": {}, "header_row": {"type": "integer"},
-                                           "rows": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object"}}},
-                            "required": ["brand", "brand_col", "rows"]}},
+                                           "style": {"type": "object"}, "number_formats": {"type": "object"},
+                                           "rows": {"type": "array", "minItems": 1, "maxItems": 100,
+                                                    "items": {"type": "object", "properties": {
+                                                        "sheet_row": {"type": "integer"}, "row": {"type": "integer"},
+                                                        "name": {"type": "string"}, "cells": {"type": "object"},
+                                                        "links": {"type": "object"}, "pictures": {"type": "object"}},
+                                                        "additionalProperties": False}}},
+                            "required": ["brand", "brand_col", "rows"], "additionalProperties": False}},
     "required": ["link", "plan"], "additionalProperties": False}
 
 
@@ -318,6 +426,7 @@ def register(registry: Registry, settings) -> None:
          "只是预览：平台上什么都没有动，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经做了。"),
         ("propose_doc_fill", _doc, DOC_SCHEMA,
          "为店主列一次填机构腾讯文档在线表格的确认卡：你给 plan，先演练（什么都不写），列出每一格写什么、现在是什么。"
+         "确认卡上每一格写什么（全文）、现在是什么都列出来，每个字符串最多 300 个字。"
          "只是演练：表格里什么都没有写。店主要先在页面上看那几行，再自己回「执行 <编号>」，回了才写。你不能替他回。"),
     )
     for name, run, schema, about in tools:
