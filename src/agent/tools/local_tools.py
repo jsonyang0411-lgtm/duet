@@ -30,6 +30,7 @@ IMAGE_MAX_BYTES = 20 * 1024 * 1024
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
 WRITE_EXTS = (".md", ".txt", ".json", ".csv")
 OUTBOX = "outbox"
+OTHERS_FOLDERS = ("文件", "图片")   # what lands here came from a chat: a name in them is somebody else's text (a listing of them is fenced)
 CUT_NOTE = "…（后面的截掉了）"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -158,9 +159,11 @@ def _list_files(ctx: Ctx, args: dict) -> ToolResult:
              for at, name, size in rows[:LIST_MAX]]
     if len(rows) > LIST_MAX:
         lines.append(f"……还有 {len(rows) - LIST_MAX} 个（新的在前，只列了前 {LIST_MAX} 个）")
+    shown = relative(ctx, path)
+    strangers = shown.split("/")[0] in OTHERS_FOLDERS            # (the names in 文件/ and 图片/ are chosen by people outside the shop)
     if not lines:
-        return ToolResult(f"{relative(ctx, path)}/ 里没有东西。")
-    return ToolResult(f"{relative(ctx, path)}/ 里（新的在前）：\n" + "\n".join(lines))
+        return ToolResult(f"{shown}/ 里没有东西。")
+    return ToolResult(f"{shown}/ 里（新的在前）：\n" + "\n".join(lines), untrusted=strangers)
 
 
 def _read_text_file(ctx: Ctx, args: dict) -> ToolResult:

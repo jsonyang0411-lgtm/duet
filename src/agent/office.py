@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .phones import mask_phones
+from .phones import INVISIBLE, mask_phones
 
 INSTALL = "python -m pip install openpyxl python-pptx pillow"
 CELL_CHARS = 2000                 # one value written into a cell / a shape
@@ -157,6 +157,14 @@ def clean_filename(name: Any, fallback: str = "文件", limit: int = 80) -> str:
     room = max(1, limit - (len(ext) + 1 if ext else 0))
     stem = stem[:room].strip(" .") or fallback
     return stem + ("." + ext if ext else "")
+
+
+def shown_name(name: Any, limit: int = 80) -> str:
+    """A file name somebody else chose, as it is SHOWN (to the model, fenced, never used as a path): no path part, no control,
+    invisible or direction character, one line, a phone number masked, cut at ``limit``."""
+    text = unicodedata.normalize("NFC", str(name or "")).replace("\\", "/").split("/")[-1]
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co") and c not in INVISIBLE)
+    return clip(re.sub(r"\s+", " ", text).strip() or "（没有名字）", limit)
 
 
 def reserve(folder: Path, stem: str, ext: str) -> Path:

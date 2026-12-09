@@ -29,7 +29,7 @@ _NUMERALS = {"零": "0", "〇": "0", "一": "1", "二": "2", "三": "3", "四": 
              "壹": "1", "贰": "2", "貳": "2", "叁": "3", "參": "3", "肆": "4", "伍": "5", "陆": "6", "陸": "6", "柒": "7", "捌": "8",
              "玖": "9", "幺": "1", "两": "2"}
 _SEPARATORS = set("-_·•・‧∙⋅.,，、;；/\\*():|~‐‑‒–—―−﹣")
-_INVISIBLE = set("ㅤᅟᅠ⠀͏᠎឴឵ﾠ")      # (look like a space or like nothing, are not format characters)
+INVISIBLE = set("\u3164\u115f\u1160\u2800\u034f\u180e\u17b4\u17b5\uffa0")      # (look like a space or like nothing, are not format characters)
 _PHONE_SHAPE = {11: re.compile(r"1[3-9]\d{9}\Z"), 13: re.compile(r"861[3-9]\d{9}\Z"), 15: re.compile(r"00861[3-9]\d{9}\Z")}
 _LONGEST = 15
 MAX_SPANS = 200                    # (a text of thousands of numbers is masked up to here: the rest is cut by the caller's own limit)
@@ -45,7 +45,7 @@ def _tokens(text: str) -> Iterator[Tuple[str, str, int, int]]:
                 yield "d", str(unicodedata.decimal(ch)), index, index + 1
             elif ch in _NUMERALS:
                 yield "d", _NUMERALS[ch], index, index + 1
-            elif ch in _INVISIBLE or (category in ("Cf", "Mn", "Me", "Mc", "Cc") and not ch.isspace()):
+            elif ch in INVISIBLE or (category in ("Cf", "Mn", "Me", "Mc", "Cc") and not ch.isspace()):
                 continue
             elif ch.isspace() or ch in _SEPARATORS:
                 yield "s", ch, index, index + 1
