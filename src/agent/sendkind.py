@@ -12,14 +12,17 @@ the one on the card is never written to.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from . import changes
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
+from .phones import mask_phones, phone_in, phone_spans, texts_of   # noqa: F401 (the ONE phone reader; the tools import it from here)
 from .wechat import Relay, RelayError
 from .words import framed
 
@@ -32,11 +35,8 @@ ATTACH_TYPES = ("png", "jpg", "jpeg", "gif", "webp", "pdf", "xlsx", "xls", "docx
 OWN_CHAT = "这是店主自己的聊天：跟店主说话直接在回答里说，不用提议发送。"
 _CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩]")
 _INVISIBLE = "\u3164\u115f\u1160\u2800\u034f\u180e\u17b4\u17b5\uffa0"      # (look like a space or like nothing, are not format characters)
-_NUMERALS = str.maketrans("〇零一二三四五六七八九", "００１２３４５６７８９")      # (full-width: NFKC turns them into 0-9)
 _BRACES = re.compile(r"[{}｛｝]")
 _MASKED = re.compile(r"〈(?:手机|证件)[0-9０-９]*〉")
-_PHONE = re.compile(r"(?<![0-9])1[3-9][0-9]{9}(?![0-9])")
-_BETWEEN = re.compile(r"(?<=[0-9])[ \-－_·•.,，/\\\u2010-\u2015](?=[0-9])")
 _BLANK = re.compile(r"\n\s*\n")
 _TOKEN = re.compile(r"^(?:sent_so_far=\d+/\d+; )?([A-Za-z_]+)")
 REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "chat_gone": "聊天列表里找不到这个聊天了",
@@ -49,13 +49,6 @@ REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "c
 UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "只发出去了一部分（话和文件各一半）",
           "queued": "机器人还没来得及发，也可能还在发", "sending": "机器人还没来得及发，也可能还在发",
           "unknown": "连不上机器人，不知道它收到没有"}
-
-
-def phone_in(text: str) -> bool:
-    """A phone number in ``text`` as a person would read it: after NFKC (full-width digits, Chinese numerals as digits), with
-    the separators people put between digits taken out."""
-    norm = unicodedata.normalize("NFKC", text.translate(_NUMERALS))
-    return bool(_PHONE.search(_BETWEEN.sub("", "".join(c for c in norm if unicodedata.category(c) != "Cf"))))
 
 
 def clean_text(value: Any) -> str:
@@ -91,15 +84,58 @@ def sheets_of(settings) -> Path:
     return Path(settings.home) / "assistant" / "sheets"
 
 
-def file_entry(workspace: Path, rel: str, sheets: Optional[Path] = None, to_creator: bool = True) -> dict:
-    """A file of the work folder as the proposal keeps it (path, hash, size); ``ToolError`` when it must not be sent.  To a
-    creator's chat: not one of the file types above, nothing in a folder of orders / plans / comparison sheets (at any depth)
-    or in ``sheets``.  To the operator (``to_creator`` False): the comparison sheets are for him, any type; order and plan
-    files still stay out."""
+OTHERS_FILE = "别人发来的文件不能直接转发：要发就先用填表工具做出一份，或者请店主自己转"
+FROM_OTHERS = ("文件", "图片")          # what lands in the work folder from a chat: never forwarded as it is
+SOURCES = ("outbox", "assets")        # where an attachment may come from: what a tool made, and the shop's own material
+
+
+def assets_of(settings) -> Optional[Path]:
+    """The shop's own material folder (``<prm_workspace>/assets``, read only), resolved; None when it is not configured."""
+    configured = os.path.expanduser(str((getattr(settings, "config", None) or {}).get("prm_workspace") or "").strip())
+    if not configured:
+        return None
+    try:
+        folder = (Path(configured) / "assets").resolve()
+        return folder if folder.is_dir() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def attach_path(workspace: Path, assets: Optional[Path], rel: str) -> Path:
+    """The file an attachment's ``rel`` (``outbox/…`` of the work folder, ``assets/…`` of the shop's material) is, symlinks
+    resolved and confined to that folder; ``ToolError`` when it is neither (or leaves its folder by a link)."""
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p]
+    if len(parts) < 2 or any(p in (".", "..") for p in parts) or parts[0] not in SOURCES:
+        raise ToolError(f"{rel} 不在能发的地方：只有 outbox/ 里做好的文件和 assets/ 里店里自己的素材能当附件。")
+    if parts[0] == "assets":
+        if assets is None:
+            raise ToolError("这台电脑没有设店里的素材文件夹（config.json 的 prm_workspace）：assets/ 里的东西现在发不了。")
+        root = Path(assets).resolve()
+    else:
+        root = (Path(workspace) / "outbox").resolve()
+    try:
+        real = root.joinpath(*parts[1:]).resolve()
+        real.relative_to(root)
+    except (OSError, ValueError, RuntimeError):
+        raise ToolError(f"{rel} 不在 {parts[0]}/ 里面（或者是指到外面去的链接）：不能发。") from None
+    return real
+
+
+def file_entry(workspace: Path, rel: str, sheets: Optional[Path] = None, to_creator: bool = True, assets: Optional[Path] = None) -> dict:
+    """A file as the proposal keeps it (path, hash, size); ``ToolError`` when it must not be sent.  To a creator's chat the file
+    comes ONLY from ``outbox/`` of the work folder (what a tool made) or ``assets/`` of the shop's own material (``assets``: its
+    folder); never from ``文件/`` (somebody else's files), ``图片/`` (chat pictures) or anywhere else; one of the types above, and
+    nothing in a folder of orders / plans / comparison sheets (at any depth) or in ``sheets``.  To the operator (``to_creator``
+    False): any folder of the work folder and any type, but the order and plan files still stay out."""
     path = Path(workspace) / rel
     blocked = NOT_FOR_OTHERS if to_creator else NOT_FOR_OTHERS[1:]
-    if any(part in blocked for part in rel.replace("\\", "/").split("/")) or path.name.startswith("."):
+    parts = rel.replace("\\", "/").split("/")
+    if any(part in blocked for part in parts) or path.name.startswith("."):
         raise ToolError(f"{rel} 是单子文件（里面有收件人的地址、表格的内容，或者是给店主看的对图单），不能发给别人。")
+    if to_creator:
+        if parts[0] in FROM_OTHERS:
+            raise ToolError(f"{rel}：{OTHERS_FILE}。")
+        path = attach_path(workspace, assets, rel)
     if to_creator and path.suffix.lower().lstrip(".") not in ATTACH_TYPES:
         raise ToolError(f"{rel} 这种文件不能发（能发的：{' '.join(ATTACH_TYPES)}）：要说的话写在 text 里。")
     if to_creator and sheets is not None:
@@ -195,10 +231,16 @@ class SendKind(Kind):
             return {"name": name, "kind": kind}, f"这个聊天改名了：提议的时候叫{framed(old)}，现在叫{framed(name)}，不发了（怕是换了别的聊天）。", ""
         return {"name": name, "kind": kind}, "", ""
 
+    def _entry(self, rel: str) -> dict:
+        return file_entry(Path(self.s.workspace), rel, sheets_of(self.s), assets=assets_of(self.s))
+
+    def _file(self, rel: str) -> Path:
+        return attach_path(Path(self.s.workspace), assets_of(self.s), rel)
+
     def verify(self, payload: dict) -> str:
         for f in payload.get("files") or []:
             try:
-                entry = file_entry(Path(self.s.workspace), f["path"], sheets_of(self.s))
+                entry = self._entry(f["path"])
             except ToolError:
                 return f"文件 {f['path']} 不见了，或者不能发了"
             if entry["sha256"] != f["sha256"]:
@@ -217,11 +259,52 @@ class SendKind(Kind):
         msgs, files = payload["messages"], payload.get("files") or []
         lines = [f"发到：群{framed(name)}" if group else f"发到：{framed(name)}的私聊"] + (["群里的人都看得到"] if group else [])
         lines += [f"第 {i} 条（共 {len(msgs)} 条）：{m}" for i, m in enumerate(msgs, 1) if m]
+        images = [f["path"] for f in files]
         if files:
             lines.append("附件：" + "、".join(Path(f["path"]).name for f in files))
+            inside, problems, pictures = self._inside(files)
+            if problems:
+                return Preview(False, problems=problems)
+            lines += inside
+            images += pictures
         lines.append("发出去就收不回来；要发的就是上面的字，一个字不改。")
         return Preview(True, [safe(x) for x in lines], None, payload={"name": name, "chat_kind": chat["kind"]},
-                       images=[f["path"] for f in files])
+                       images=list(dict.fromkeys(images)))
+
+    def _inside(self, files: List[dict]) -> Tuple[List[str], List[str], List[str]]:
+        """``(card lines, problems, pictures)`` on what is INSIDE the attached office files: a copy a fill tool made has its record
+        (``changes.py``: where it came from, the writes, the pictures put in), listed on the card; an office-type file without a
+        record that matches its bytes is said to be unlistable.  A picture of the record that is not the one put in any more (the
+        file at that path changed since) is a refusal: the card would show another picture than the one inside."""
+        out: List[str] = []
+        problems: List[str] = []
+        pictures: List[str] = []
+        office = [f for f in files if changes.office_type(f["path"])]
+        for f in office:
+            name = Path(f["path"]).name
+            try:
+                real = self._file(f["path"])
+            except ToolError:
+                continue                                            # (verify says what is wrong with it)
+            if len(office) > 1:
+                out.append(f"关于 {name}：")
+            state, record = changes.check(real)
+            if state != "ok":
+                out.append(changes.NO_RECORD)
+                continue
+            out += changes.card_lines(record)
+            for pic in record.get("pictures") or []:
+                try:
+                    where = Path(self.s.workspace).resolve() / str(pic.get("path"))
+                    where.resolve().relative_to(Path(self.s.workspace).resolve())
+                    same = changes.sha256_of(where.resolve()) == pic.get("sha256")
+                except (OSError, ValueError, RuntimeError):
+                    same = False
+                if not same:
+                    problems.append(f"{name} 里放的图 {pic.get('path')} 已经不是填表的时候那一张了（换过或者删了）：卡上没法给店主看里面的图，重新做一份。")
+                else:
+                    pictures.append(str(pic.get("path")))
+        return out, problems, pictures
 
     # ── the execution ──
     def execute(self, item: dict, key: str, say: Callable, held: Any) -> Outcome:
@@ -230,8 +313,8 @@ class SendKind(Kind):
         went, status, error, uploads = 0, "sent", "", []
         try:
             for f in files:                                # (each file's bytes are read once and hashed as they go up: before any word is typed)
-                uploads.append(relay.upload(Path(self.s.workspace) / f["path"], f["sha256"]))
-        except RelayError as e:                            # (nothing was typed: it did not go)
+                uploads.append(relay.upload(self._file(f["path"]), f["sha256"]))
+        except (RelayError, ToolError) as e:               # (nothing was typed: it did not go)
             status, error = "failed", str(e)
         else:
             for i, text in enumerate(msgs, 1):

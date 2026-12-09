@@ -2301,8 +2301,8 @@ class WcdbBackend(AbstractWeChatBackend):
             if not base or not os.path.isdir(base):
                 base = str(getattr(getattr(self, "_client", None), "_config", {}).get("dbPath", "") or "")
             state, path = prove_received_file(self._config, {**message, "media_base_dir": base}, md5)
-        except Exception:
-            logger.warning("读聊天: the file of a message of %s… could not be looked for", chat[:8], exc_info=True)
+        except Exception as e:                      # (the exception's text can carry a path or a file name: its type only)
+            logger.warning("读聊天: the file of a message of %s… could not be looked for (%s)", chat[:8], type(e).__name__)
             return None
         answer = {"state": state, "name": name, "size": int(message.get("file_size") or 0)}
         if path is not None:

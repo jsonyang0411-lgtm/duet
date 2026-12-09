@@ -11,14 +11,16 @@ python-pptx and Pillow are imported inside the functions (``office.need``).  Pyt
 from __future__ import annotations
 
 import copy
+import io
 import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .office import (CELL_CHARS, CONTROL, MAX_COPIES, MAX_FILLS, NOT_TEXT, OfficeError, check_package, clip, need, parse_ranges,
-                     reserve, safe_stem)
+from .office import (BAD_XML, CELL_CHARS, CONTROL, MAX_COPIES, MAX_FILLS, NOT_TEXT, OfficeError, OfficeMissing, check_package, clip,
+                     fresh_picture, need, parse_ranges, reserve, safe_stem)
 
+MAX_SHAPES_SHOWN, MAX_TABLE_ROWS, MAX_TABLE_COLS = 300, 60, 30      # what one slide shows (a slide of 20000 shapes or a 300 × 300 table is no read)
 _REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _HANDLE = re.compile(r"^s(\d{1,3})#(\d{1,3}(?:\.\d{1,3})*)$", re.I)
 _TABLE_CELL = re.compile(r"^r(\d{1,3})c(\d{1,3})$", re.I)
@@ -92,7 +94,12 @@ def _paragraphs(text_frame: Any) -> List[str]:
 
 def _pptx_slide_text(slide: Any, number: int) -> List[str]:
     out = [f"第 {number} 页（版式：{clip(slide.slide_layout.name, 30)}）"]
+    seen = 0
     for path, shape, _ in _walk(slide.shapes):
+        seen += 1
+        if seen > MAX_SHAPES_SHOWN:
+            out.append(f"  （这一页的形状太多，只列了前 {MAX_SHAPES_SHOWN} 个）")
+            break
         key, word = _kind(shape)
         place = f"位置 左 {_cm(shape.left)} 上 {_cm(shape.top)} 宽 {_cm(shape.width)} 高 {_cm(shape.height)} 厘米"
         out.append(f"  s{number}#{path}「{clip(shape.name, 30)}」{word}｜{place}")
@@ -100,8 +107,14 @@ def _pptx_slide_text(slide: Any, number: int) -> List[str]:
             table = shape.table
             out[-1] += f"｜{len(table.rows)} 行 × {len(table.columns)} 列"
             for r, row in enumerate(table.rows, 1):
+                if r > MAX_TABLE_ROWS:
+                    out.append(f"    （表格太大，只列了前 {MAX_TABLE_ROWS} 行）")
+                    break
                 cells = []
                 for c, cell in enumerate(row.cells, 1):
+                    if c > MAX_TABLE_COLS:
+                        cells.append(f"……（只列了前 {MAX_TABLE_COLS} 列）")
+                        break
                     if cell.is_spanned:
                         continue
                     span = f"（横跨 {cell.span_width} 列）" if cell.is_merge_origin and cell.span_width > 1 else ""
@@ -211,8 +224,13 @@ def _check_rels(prs: Any) -> None:
                     raise OfficeError(f"第 {number} 页里有一处图片或链接找不到它的文件：这份副本不能用，没有保存。")
 
 
+EMU_PER_PIXEL = 9525                 # 914400 EMU to the inch, 96 pixels to the inch
+
+
 def _fit(box_w: int, box_h: int, width: int, height: int) -> Tuple[int, int]:
-    scale = min(box_w / max(width, 1), box_h / max(height, 1))
+    """The picture's size in EMU: shrunk to fit inside the box, never stretched, and never enlarged beyond its own pixels at 96 dpi
+    (a 10 × 10 picture in a big box stays a small, sharp picture)."""
+    scale = min(box_w / max(width, 1), box_h / max(height, 1), float(EMU_PER_PIXEL))
     return max(1, int(width * scale)), max(1, int(height * scale))
 
 
@@ -276,7 +294,9 @@ def _find_shape(prs: Any, handle: Any) -> Tuple[Any, Any, str]:
 
 
 def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Any) -> dict:
-    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``: ``{"path", "lines", "copied", "slides"}``.
+    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``: ``{"path", "lines", "card", "inserted", "copied",
+    "slides"}`` (``card``: the changes with every new text in full; ``inserted``: the pictures put in, shape and source path;
+    each is made anew from its pixels: ``office.fresh_picture``).
 
     ``copy_slide`` = ``{"slide": 4, "times": 3}`` or None: slide 4 is duplicated 3 times, the copies standing right after it (the
     handles of ``fills`` count the slides of the deck AFTER that).  ``fills`` = ``[{"shape": "s5#2", "text": "…"}]``
@@ -316,13 +336,14 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
                   f"（原来第 {at + 1} 页起的往后顺延 {times} 页）")
     work: List[Tuple[Any, Any, Any, dict, str]] = []
     problems: List[str] = []
+    fresh: Dict[str, bytes] = {}
     seen = set()
     for n, entry in enumerate(fills, 1):
         label = f"fills 第 {n} 项"
         try:
             if not isinstance(entry, dict):
                 raise OfficeError(f"{label}要是 {{\"shape\": …, \"text\": …}}")
-            extra = sorted(set(entry) - {"shape", "text", "cell", "picture"})
+            extra = sorted(set(entry) - {"shape", "text", "cell", "picture", "clear"})
             if extra:
                 raise OfficeError(f"{label}里有不认识的项：{'、'.join(extra)}")
             if ("text" in entry) == ("picture" in entry):
@@ -338,21 +359,30 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
                 if key != "picture":
                     raise OfficeError(f"{handle} 是{word}，不是图片：换图只能换图片的框")
                 path = entry["picture"]
+                if "clear" in entry:
+                    raise OfficeError(f"{handle}：clear 只和 text 一起用")
                 if not isinstance(path, Path) or not path.is_file():
                     raise OfficeError(f"{handle}：找不到要换上去的图")
                 try:
-                    from PIL import Image
-                    with Image.open(path) as img:
-                        img.verify()
-                except Exception:
+                    fresh[handle] = fresh_picture(path)[0]            # (only the pixels of the picture go into the deck)
+                except OfficeError as e:
+                    if isinstance(e, OfficeMissing):
+                        raise
                     raise OfficeError(f"{handle}：{clip(path.name, 40)} 不是能用的图片") from None
             else:
                 text = entry["text"]
                 if not isinstance(text, str):
                     raise OfficeError(f"{handle}：text 要写成文字")
                 text = text.replace("\r\n", "\n").replace("\r", "\n")
-                if CONTROL.search(text) or NOT_TEXT.search(text):
-                    raise OfficeError(f"{handle}：文字里有控制字符或看不见的字符")
+                clear = entry.get("clear")
+                if clear not in (None, True, False):
+                    raise OfficeError(f"{handle}：clear 要写 true 或 false")
+                if not text.strip() and clear is not True:
+                    raise OfficeError(f"{handle}：text 是空的：这样会把这一处原来的字清掉。真要清空，就在这一项里加 \"clear\": true")
+                if text.strip() and clear is True:
+                    raise OfficeError(f"{handle}：clear: true 是清空，text 要写成空的")
+                if CONTROL.search(text) or NOT_TEXT.search(text) or BAD_XML.search(text):
+                    raise OfficeError(f"{handle}：文字里有控制字符、看不见的字符或者存不进文件的字符")
                 if len(text) > CELL_CHARS:
                     raise OfficeError(f"{handle}：文字太长（{len(text)} 字，一处最多 {CELL_CHARS}）")
                 if key == "table":
@@ -375,11 +405,15 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
     if problems:
         raise OfficeError("有对不上的，什么都没写：\n" + "\n".join("- " + p for p in problems[:20]) + ("\n……" if len(problems) > 20 else ""))
     lines: List[str] = []
+    card: List[str] = []                              # (the same changes with every new text IN FULL: what the operator's card shows)
+    inserted: List[dict] = []
     for slide, shape, parent, entry, key in work:
         label = f"{str(entry['shape']).strip().lower()}「{clip(shape.name, 30)}」"
         if "picture" in entry:
-            _replace_picture(slide, shape, parent, entry["picture"])
+            _replace_picture(slide, shape, parent, fresh[str(entry["shape"]).strip().lower()])
             lines.append(f"{label}: 图片换成 {clip(entry['picture'].name, 40)}（放在原来的框里，缩到框内居中）")
+            card.append(lines[-1])
+            inserted.append({"shape": str(entry["shape"]).strip().lower(), "path": str(entry["picture"])})
             continue
         text = entry["text"].replace("\r\n", "\n").replace("\r", "\n")
         if key == "table":
@@ -391,6 +425,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         old = "\n".join(_paragraphs(frame))
         _set_text(frame, text)
         lines.append(f"{label}: " + (f"「{clip(old, 60)}」" if old.strip() else "(空)") + f" → 「{clip(text, 60)}」")
+        card.append(f"{label}: " + (f"「{clip(old, 60)}」" if old.strip() else "(空)") + " → 「" + text.replace("\n", "⏎") + "」")
     _check_rels(prs)
     out = reserve(folder, safe_stem(out_name, "副本"), ".pptx")
     try:
@@ -418,23 +453,36 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         os.chmod(str(out), 0o600)
     except OSError:
         pass
-    return {"path": out, "lines": lines, "copied": copied, "slides": len(prs.slides)}
+    return {"path": out, "lines": lines, "card": card, "inserted": inserted, "copied": copied, "slides": len(prs.slides)}
 
 
-def _replace_picture(slide: Any, old: Any, parent: Any, path: Path) -> None:
+def _used_elsewhere(slide: Any, rid: str, old: Any) -> bool:
+    """Does anything of the slide's XML outside ``old`` (an element and everything inside it) point at the relationship ``rid``
+    (``r:embed`` / ``r:link`` / ``r:id`` …)?  A picture used twice in a slide shares one relationship."""
+    inside = set(old.iter())                     # (the set keeps the elements alive: lxml hands out one proxy per live node)
+    return any(e not in inside and any(k.startswith(_REL_NS) and v == rid for k, v in e.attrib.items()) for e in slide._element.iter())
+
+
+def _replace_picture(slide: Any, old: Any, parent: Any, data: bytes) -> None:
     """A new picture in the old one's box (fit inside, centred, never stretched) at the old one's place in the stacking order,
-    carrying its name; the old one goes (and its file relationship when nothing else uses it)."""
+    carrying its name; the old one goes (and its file relationship only when nothing else of the slide uses it: the same picture
+    twice in a slide is one relationship)."""
     from PIL import Image
-    with Image.open(path) as img:
+    with Image.open(io.BytesIO(data)) as img:
         width, height = img.size
     left, top, box_w, box_h = old.left, old.top, old.width, old.height
     w, h = _fit(box_w, box_h, width, height)
     name = old.name
-    new = parent.add_picture(str(path), left + (box_w - w) // 2, top + (box_h - h) // 2, w, h)
+    new = parent.add_picture(io.BytesIO(data), left + (box_w - w) // 2, top + (box_h - h) // 2, w, h)
     old._element.addprevious(new._element)
     new.name = name
     try:
-        slide.part.drop_rel(old._element.blip_rId)               # (before the element goes: only an id nothing else uses is dropped)
-    except (AttributeError, KeyError):
-        pass
+        rid = old._element.blip_rId
+    except AttributeError:
+        rid = None
+    if rid and not _used_elsewhere(slide, rid, old._element):
+        try:
+            slide.part.drop_rel(rid)                         # (before the element goes: python-pptx counts only r:id, so the check above is ours)
+        except (AttributeError, KeyError):
+            pass
     old._element.getparent().remove(old._element)

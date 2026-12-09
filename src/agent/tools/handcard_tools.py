@@ -23,8 +23,9 @@ import re
 import secrets
 import shutil
 import time
+import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from .. import settings as agent_settings
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
@@ -42,6 +43,27 @@ def _module():
     return agent_settings.load_module("webot_agent_handcards", HANDCARDS_FILE)
 
 
+_NUMBER = r"(?:[0-9][0-9.,]*|[零〇一二三四五六七八九十百千万两半]+)"
+_MATERIAL = ("羊毛", "绵羊毛", "羊绒", "山羊绒", "羊驼", "驼毛", "驼绒", "兔毛", "棉", "纯棉", "亚麻", "麻", "真丝", "桑蚕丝", "蚕丝", "丝", "涤纶", "锦纶", "尼龙",
+             "腈纶", "氨纶", "聚酯纤维", "纤维", "粘胶", "莫代尔", "牛皮", "羊皮", "皮", "PU", "稻草", "草")
+_SHARE = re.compile(r"[0-9]{1,3}\s*%\s*(?=(?:" + "|".join(sorted(_MATERIAL, key=len, reverse=True)) + "))")      # (a fibre's share: 「100%羊毛」)
+_CLAIM = [(re.compile(r"[¥￥$]"), "货币符号"), (re.compile(_NUMBER + r"\s*元"), "元"), (re.compile(_NUMBER + r"\s*(?:%|个点)"), "百分比 / 个点"),
+          (re.compile(_NUMBER + r"\s*折(?!叠)"), "折"),
+          (re.compile("佣金|库存|现货|返现|包邮|免费|赠|最低|秒杀|券|满减|赠送|买一送|送你|送您|送[0-9一二三四五六七八九十]"), None)]
+
+
+def price_claim(text: str) -> Optional[str]:
+    """The word of ``text`` that makes a price, a discount, a stock or a perk (a currency sign, a number with 元 / % / 折 / 个点,
+    佣金 库存 现货 返现 包邮 免费 赠 送(你 / 您 / 数字) 最低 秒杀 券 满减), or ``None``.  A fibre's share (「100%羊毛」) is no discount.
+    Prices, stock, commission and the perks of a card are the renderer's and the shop's rules, never the model's words."""
+    norm = _SHARE.sub("", unicodedata.normalize("NFKC", text))
+    for pattern, name in _CLAIM:
+        found = pattern.search(norm)
+        if found:
+            return found.group(0).strip() if name is None else name + "（" + found.group(0).strip() + "）"
+    return None
+
+
 def _line(value: Any, what: str, limit: int, empty_ok: bool = False) -> str:
     if not isinstance(value, str):
         raise ToolError(f"{what} 要写成文字。")
@@ -50,10 +72,14 @@ def _line(value: Any, what: str, limit: int, empty_ok: bool = False) -> str:
         raise ToolError(f"{what} 不能是空的。")
     if _CONTROL.search(value.replace("\n", " ").replace("\t", " ")) or "<" in text or ">" in text:
         raise ToolError(f"{what} 里有控制字符或 < >：卡片是网页做的，这些不收。")
-    if len(text) > limit:
-        raise ToolError(f"{what} 太长了（最多 {limit} 个字）。")
     if phone_in(text) or "〈手机" in text:
         raise ToolError(f"{what} 里有手机号：卡上不能有。")
+    claim = price_claim(text)
+    if claim:
+        raise ToolError(f"{what} 里有「{claim}」：价格、折扣、库存、佣金、包邮、赠品这些是程序按商品目录和店里的规矩写在卡上的，不是你写的话；"
+                        "卖点只写帽子本身（款式、材质、场合、人群），去掉它再来。")
+    if len(text) > limit:
+        raise ToolError(f"{what} 太长了（最多 {limit} 个字）。")
     return text
 
 
@@ -132,6 +158,8 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
     creator = " ".join(str(args.get("creator") or "").split())
     if not creator or len(creator) > 60 or _CONTROL.search(creator):
         raise ToolError("creator 写达人的名字（微信备注或档案里的，用来写卡上的「…专属」；称呼另外写在 call 里更好）。")
+    if phone_in(creator) or "〈手机" in creator:
+        raise ToolError("creator 里有手机号：卡上的「…专属」可能用它，写达人的名字，不写号码。")
     try:
         hc = _module()
     except Exception as e:

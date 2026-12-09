@@ -7,7 +7,10 @@ ever read; the copy is a new file that is never written over another one (``name
 
 ``openpyxl`` and ``python-pptx`` (and Pillow, which both need) are NOT part of the agent's standard-library-only promise:
 they are imported inside the functions that need them (``need``), and a missing one is ONE plain sentence naming the package
-and the command (``INSTALL``), never a crash of the rest of the agent.  Python 3.9 floor.
+and the command (``INSTALL``), never a crash of the rest of the agent.  Python 3.9 floor.  ``defusedxml`` and ``lxml>=5`` are in the
+command because they close the XML doors (checked with openpyxl 3.1.5: with defusedxml installed its sheet reader is
+``defusedxml``'s ``iterparse``, so a part with a DOCTYPE / entities is refused whatever the system's expat; its ``fromstring`` is
+lxml's with ``resolve_entities=False`` and python-pptx's parser too, so external entities are never read).
 
 What a round trip through openpyxl loses was found by test (tests/test_agent_office_xlsx.py, ``test_what_openpyxl_drops``),
 not from memory: text boxes and other drawing shapes, sparklines and every other ``extLst`` extension of a sheet (cross-sheet
@@ -21,6 +24,7 @@ operator is told before a copy goes out.  (python-pptx keeps every part of a dec
 from __future__ import annotations
 
 import datetime
+import io
 import math
 import os
 import re
@@ -31,19 +35,38 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-INSTALL = "python -m pip install openpyxl python-pptx pillow"
+from .phones import INVISIBLE, mask_phones
+
+INSTALL = 'python -m pip install openpyxl python-pptx pillow defusedxml "lxml>=5"'
 CELL_CHARS = 2000                 # one value written into a cell / a shape
 SHOW_CHARS = 120                  # one value shown to the model
 MAX_CELLS, MAX_PICTURES = 400, 30
 MAX_FILLS = 400
 MAX_COPIES = 30
-MAX_UNPACKED = 300 * 1024 * 1024  # a package that unpacks to more than this is not read (a zip bomb)
+# What is looked at BEFORE any office library touches a file (``check_package``): a hostile or just sloppy file of a few KB can be
+# a zip bomb, a sheet of a million cells, a merge of A2:Z20000 (openpyxl makes one object per merged cell).  Over a bound: one
+# plain sentence, nothing parsed.
+MAX_UNPACKED = 120 * 1024 * 1024  # the whole package unpacked (as its zip directory declares it)
+MAX_SHEET_PART = 30 * 1024 * 1024  # one worksheet's XML
+MAX_AREA = 2_000_000              # cells of a sheet's <dimension ref> and, summed, of its <mergeCell ref>s
+MAX_SLIDES, MAX_SLIDE_PART = 300, 10 * 1024 * 1024
+MAX_PARTS = 20_000                # members of the zip
+MAX_COLS, MAX_ROWS_CALL = 80, 500  # what one xlsx_read shows: columns, rows
+TOO_LONG = "读这个文件用了太久，停掉了：请店主看一下这个文件（太大，或者里面有毛病）。"
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 NOT_TEXT = re.compile("[؜​-‏‪-‮⁠-⁩﻿]")
+BAD_XML = re.compile("[\ud800-\udfff\ufffe\uffff]")          # (lone surrogates and the two non-characters: no XML file can hold them)
 _PLAIN_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
 _CELL = re.compile(r"^([A-Za-z]{1,3})([0-9]{1,7})$")
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]')
-_RESERVED = {"con", "prn", "aux", "nul", *{f"com{i}" for i in range(1, 10)}, *{f"lpt{i}" for i in range(1, 10)}}
+_RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$", *{f"com{i}" for i in range(1, 10)}, *{f"lpt{i}" for i in range(1, 10)}}
+
+
+def reserved_name(name: Any) -> bool:
+    """Is this a Windows device name (``CON``, ``nul``, ``COM1`` …)?  Windows takes it for the device whatever follows the first dot
+    (``nul.tar.gz``, ``con.txt``) and whatever spaces stand before the dot (``CON .txt``); superscript digits (``COM¹``) too."""
+    first = unicodedata.normalize("NFKC", str(name or "")).split(".")[0].strip(" ").lower()
+    return first in _RESERVED
 
 
 class OfficeError(Exception):
@@ -63,18 +86,57 @@ def need(*modules: str):
     for name in modules:
         try:
             found.append(importlib.import_module(name))
-        except ImportError:
-            package = {"pptx": "python-pptx", "PIL": "pillow"}.get(name, name)
+        except ImportError as e:
+            missing = str(getattr(e, "name", "") or name).split(".")[0]          # (python-pptx fails on a missing Pillow: name THAT one)
+            package = {"pptx": "python-pptx", "PIL": "pillow", "et_xmlfile": "openpyxl"}.get(missing, missing)
             raise OfficeMissing(f"这台电脑还没装 {package}（读写 Office 文件要用）：请店主在这台电脑上运行 {INSTALL}，装好以后再来；"
                               "别的工具不受影响。") from None
     return found[0] if len(found) == 1 else tuple(found)
 
 
+MAX_PIXELS = 40_000_000
+
+
+def fresh_picture(path: Path) -> Tuple[bytes, str]:
+    """``(bytes, ".png" | ".jpg")``: a NEW picture made from the raster picture at ``path``, decoded and encoded again, so that
+    nothing but its pixels goes into a file that is sent on (no EXIF with the place and the camera, no text chunks, no colour
+    profile, no appended bytes, no second frame; the EXIF turn is applied first).  A JPEG stays a JPEG, everything else is a PNG.
+    ``OfficeMissing`` without Pillow, ``OfficeError`` when it is no picture or too many pixels."""
+    need("PIL")
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(path) as source:
+            if source.width * source.height > MAX_PIXELS:
+                raise OfficeError("这张图太大了（超过 4000 万像素）：换一张小一点的。")
+            source.load()
+            jpeg = (source.format or "").upper() == "JPEG"
+            turned = ImageOps.exif_transpose(source)
+            img = turned if turned is not None else source
+            if jpeg:
+                img = img.convert("RGB")
+            elif "A" in img.getbands() or "transparency" in img.info:
+                img = img.convert("RGBA")
+            elif img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            fresh = Image.frombytes(img.mode, img.size, img.tobytes())
+    except OfficeError:
+        raise
+    except Exception:                                                   # (Pillow raises several types for a broken or odd picture)
+        raise OfficeError(f"{clip(Path(path).name, 40)} 不是能用的图片。") from None
+    buffer = io.BytesIO()
+    if jpeg:
+        fresh.save(buffer, "JPEG", quality=90)
+        return buffer.getvalue(), ".jpg"
+    fresh.save(buffer, "PNG")
+    return buffer.getvalue(), ".png"
+
+
 # ── small helpers ────────────────────────────────────────────────────────────────────────────────────────────────
 
 def clip(value: Any, limit: int = SHOW_CHARS) -> str:
-    """Text for the model: a newline is 「⏎」, control characters out, cut at ``limit`` with the full length said."""
-    text = CONTROL.sub("", str(value).replace("\r\n", "\n").replace("\r", "\n")).replace("\n", "⏎")
+    """Text for the model: a phone number written anywhere in it is 「（手机号，已遮）」 (read on the whole text, before it is cut:
+    never a piece of a number), a newline is 「⏎」, control characters out, cut at ``limit`` with the full length said."""
+    text = CONTROL.sub("", mask_phones(str(value)).replace("\r\n", "\n").replace("\r", "\n")).replace("\n", "⏎")
     return text if len(text) <= limit else f"{text[:limit]}…（共 {len(text)} 字）"
 
 
@@ -127,13 +189,13 @@ def safe_stem(name: Any, fallback: str, limit: int = 80) -> str:
     """A file name WITHOUT its extension that cannot leave its folder, hold a control character or be a reserved Windows name;
     the stem keeps its extension-like tail out (the caller adds the real one)."""
     text = unicodedata.normalize("NFC", str(name or "")).replace("\\", "/").split("/")[-1]
-    text = _UNSAFE_NAME.sub("", text)
+    text = BAD_XML.sub("", _UNSAFE_NAME.sub("", text))
     text = re.sub(r"\s+", " ", text).strip(" .")
     for ext in (".xlsx", ".pptx"):
         if text.lower().endswith(ext):
             text = text[:-len(ext)].strip(" .")
     text = text[:limit].strip(" .")
-    if not text or text.split(".")[0].lower() in _RESERVED:
+    if not text or reserved_name(text):
         text = ("_" + text) if text else fallback
     return text
 
@@ -142,18 +204,26 @@ def clean_filename(name: Any, fallback: str = "文件", limit: int = 80) -> str:
     """A file name someone else chose, made safe: no path parts, no control or bidi characters, the extension kept, at most
     ``limit`` characters in all (the stem is cut, never the extension)."""
     text = unicodedata.normalize("NFC", str(name or "")).replace("\\", "/").split("/")[-1]
-    text = _UNSAFE_NAME.sub("", text)
+    text = BAD_XML.sub("", _UNSAFE_NAME.sub("", text))
     text = re.sub(r"\s+", " ", text).strip(" .")
     stem, dot, ext = text.rpartition(".")
     if not dot:
         stem, ext = text, ""
     ext = re.sub(r"[^0-9A-Za-z]", "", ext)[:8].lower()
     stem = stem.strip(" .")
-    if not stem or stem.lower() in _RESERVED:
+    if not stem or reserved_name(stem):
         stem = ("_" + stem) if stem else fallback
     room = max(1, limit - (len(ext) + 1 if ext else 0))
     stem = stem[:room].strip(" .") or fallback
     return stem + ("." + ext if ext else "")
+
+
+def shown_name(name: Any, limit: int = 80) -> str:
+    """A file name somebody else chose, as it is SHOWN (to the model, fenced, never used as a path): no path part, no control,
+    invisible or direction character, one line, a phone number masked, cut at ``limit``."""
+    text = unicodedata.normalize("NFC", str(name or "")).replace("\\", "/").split("/")[-1]
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co") and c not in INVISIBLE)
+    return clip(re.sub(r"\s+", " ", text).strip() or "（没有名字）", limit)
 
 
 def reserve(folder: Path, stem: str, ext: str) -> Path:
@@ -179,13 +249,92 @@ def unpacked_size(path: Path) -> int:
         raise OfficeError("这个文件打不开：不是一个完整的 Office 文件（旧版 .xls / .ppt 改了后缀，或者没下载完）。") from None
 
 
+_START = re.compile(rb"<(?:[A-Za-z0-9_.-]+:)?(mergeCell|dimension)(?=[\s/>])")
+_REF = re.compile(rb"""\bref\s*=\s*(?:"([^"]{1,64})"|'([^']{1,64})')""")
+_AREA = re.compile(r"^\$?([A-Za-z]{1,3})\$?([0-9]{1,8})(?::\$?([A-Za-z]{1,3})\$?([0-9]{1,8}))?$")
+_CHUNK, _TAIL, _MAX_TAG = 1 << 20, 4096, 2000
+
+
+def _too_big(why: str) -> OfficeError:
+    return OfficeError(f"这个文件太大（{why}），我不读：请店主看一下。")
+
+
+def _ref_area(ref: bytes) -> int:
+    found = _AREA.match(ref.decode("ascii", "replace").strip())
+    if not found:
+        return 0
+    c1, r1 = col_index(found.group(1)), int(found.group(2))
+    c2, r2 = (col_index(found.group(3)), int(found.group(4))) if found.group(3) else (c1, r1)
+    return (abs(c2 - c1) + 1) * (abs(r2 - r1) + 1)
+
+
+def _sheet_areas(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> Tuple[int, int]:
+    """``(the area of the sheet's <dimension ref>, the SUM of the areas of its <mergeCell ref>s)`` found by a regex over the part
+    read in pieces of 1 MB (a piece starts with the last 4 KB of the one before, so a tag cut by the end of a piece is read whole
+    in the next; never more than the part's declared size is read).  A tag of either name that is not closed within 2000 bytes is
+    a file nobody made with Excel: refused, never skipped (that would let a padded tag past the count)."""
+    dimension = merged = 0
+    tail = b""
+    with z.open(info) as f:
+        while True:
+            piece = f.read(_CHUNK)
+            data = tail + piece
+            last = not piece
+            cut = len(data) if last else max(0, len(data) - _TAIL)
+            for found in _START.finditer(data):
+                if found.start() >= cut and not last:
+                    break
+                end = data.find(b">", found.start(), found.start() + _MAX_TAG)
+                if end < 0:
+                    raise OfficeError("这张表的格式不对（有一个标签长得不正常），我不读：请店主看一下这个文件。")
+                ref = _REF.search(data, found.start(), end)
+                if ref is None:
+                    continue
+                area = _ref_area(ref.group(1) or ref.group(2))
+                if found.group(1) == b"dimension":
+                    dimension = max(dimension, area)
+                else:
+                    merged += area
+            if last:
+                return dimension, merged
+            tail = data[cut:]
+
+
 def check_package(path: Path, suffix: str) -> None:
+    """The file is the kind asked for and not too big to be read here, judged from the zip's own directory and a streamed look at
+    each worksheet's ``<dimension>`` / ``<mergeCell>`` tags (no office library, no XML parser): the package unpacks to at most
+    ``MAX_UNPACKED``, one worksheet's XML is at most ``MAX_SHEET_PART``, the dimension and the merged cells (summed) cover at most
+    ``MAX_AREA`` cells each; a deck has at most ``MAX_SLIDES`` slides, one slide's XML at most ``MAX_SLIDE_PART``.  ``OfficeError``
+    with one sentence when not."""
     if path.suffix.lower() != suffix:
         what = {".xlsx": "Excel", ".pptx": "PowerPoint"}[suffix]
         old = {".xlsx": ".xls / .xlsm", ".pptx": ".ppt / .pptm"}[suffix]
         raise OfficeError(f"只能处理 {suffix} 的 {what} 文件（{old} 不行：请店主在 {what} 里另存为 {suffix}）：{clip(path.name, 60)}")
-    if unpacked_size(path) > MAX_UNPACKED:
-        raise OfficeError("这个文件解开以后太大了（超过 300 MB）：不读。")
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+            if len(infos) > MAX_PARTS or sum(i.file_size for i in infos) > MAX_UNPACKED:
+                raise _too_big("解开以后超过 120 MB")
+            if suffix == ".xlsx":
+                for info in infos:
+                    if not re.match(r"xl/worksheets/[^/]+\.xml$", info.filename):
+                        continue
+                    if info.file_size > MAX_SHEET_PART:
+                        raise _too_big("有一张表的数据超过 30 MB")
+                    dimension, merged = _sheet_areas(z, info)
+                    if dimension > MAX_AREA:
+                        raise _too_big(f"有一张表标着 {dimension} 个格子的范围")
+                    if merged > MAX_AREA:
+                        raise OfficeError(f"这张表里合并的格子太多（合起来 {merged} 个），我不读：请店主看一下。")
+            else:
+                slides = [i for i in infos if re.match(r"ppt/slides/slide[0-9]+\.xml$", i.filename)]
+                if len(slides) > MAX_SLIDES:
+                    raise _too_big(f"{len(slides)} 页，超过 {MAX_SLIDES} 页")
+                big = next((i for i in slides if i.file_size > MAX_SLIDE_PART), None)
+                if big is not None:
+                    raise _too_big("有一页的内容超过 10 MB")
+    except (zipfile.BadZipFile, OSError, RuntimeError):
+        raise OfficeError("这个文件打不开：不是一个完整的 Office 文件（旧版 .xls / .ppt 改了后缀，或者没下载完）。") from None
 
 
 def number_text(value: Any) -> str:
@@ -248,7 +397,35 @@ def xlsx_warnings(path: Path) -> List[str]:
             out.append("有新式的会话批注（副本里没有；老式批注还在）")
         if any(n.startswith("xl/pivotTables/") for n in names):
             out.append("有数据透视表（存成副本以后的样子没验证过：发出去之前请店主打开看一眼）")
+        if "xl/vbaProject.bin" in names:
+            out.append("有宏（VBA 程序）（副本里没有）")
+        if any(n.startswith("xl/richData/") for n in names):
+            out.append("有放在单元格里的图片 / 数据类型（副本里这些格子是空的或者出错）")
+        elif "xl/metadata.xml" in names:
+            out.append("有动态数组 / 数据类型的标记（metadata）（副本里没有）")
+        if "xl/connections.xml" in names:
+            out.append("有外部数据连接（副本里没有）")
+        if any(n.startswith("xl/persons/") for n in names):
+            out.append("有批注人的名单（新式会话批注用的）（副本里没有）")
+        if any("<legacyDrawingHF" in text_of(n) for n in sheets):
+            out.append("页眉 / 页脚里有图（副本里没有）")
     return out
+
+
+def xlsx_cannot_fill(path: Path) -> str:
+    """A sentence when a copy saved through openpyxl would SILENTLY lose what makes the file work (a macro project, pictures
+    inside cells): such a file is not filled by the tools at all, the shop fills it by hand; else ``""``."""
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+    what = []
+    if "xl/vbaProject.bin" in names:
+        what.append("宏（VBA 程序）")
+    if any(n.startswith("xl/richData/") for n in names):
+        what.append("放在单元格里的图片")
+    if not what:
+        return ""
+    return (f"这份表里有{'和'.join(what)}：存成副本会把它悄悄丢掉，发出去的就不是机构的那份表了。这一份不用 xlsx_fill 填，"
+            "请店主自己在 Excel 里填（要读它里面写了什么，还可以用 xlsx_read）。")
 
 
 def _load_xlsx(path: Path, rich: bool):
@@ -284,7 +461,7 @@ def _show(cell: Any, limit: int = SHOW_CHARS) -> Optional[str]:
     if isinstance(value, (datetime.date, datetime.time)):
         return value.isoformat()
     if isinstance(value, (int, float)):
-        return number_text(value)
+        return mask_phones(number_text(value))
     text = str(value)
     return clip(text, limit) if text.strip() else None
 
@@ -358,6 +535,12 @@ def _validations(ws: Any, wb: Any) -> List[Tuple[Any, List[Any], Optional[List[s
     return out
 
 
+def _cols(ws: Any) -> int:
+    """How many columns are looked at: the sheet's own, at most ``MAX_COLS`` (``iter_rows`` without it makes a cell for every
+    column up to the widest one in the sheet: a single cell in XFD makes 16384 per row)."""
+    return max(1, min(MAX_COLS, int(ws.max_column or 1)))
+
+
 def _find_header(ws: Any) -> Optional[Tuple[int, str, bool]]:
     """``(row, why, second level follows)`` of the header row: the first of the top 25 rows with at least three short text cells
     and hardly anything else (a title merged over the columns is not one)."""
@@ -365,7 +548,7 @@ def _find_header(ws: Any) -> Optional[Tuple[int, str, bool]]:
     titles = {r.min_row for r in ws.merged_cells.ranges if r.min_row == r.max_row and r.max_col - r.min_col >= 2}
     scored: List[Tuple[int, int]] = []
     marks: Dict[int, bool] = {}
-    for r, row in enumerate(ws.iter_rows(min_row=1, max_row=top), 1):
+    for r, row in enumerate(ws.iter_rows(min_row=1, max_row=top, max_col=_cols(ws)), 1):
         texts = others = 0
         for c in row:
             v = c.value
@@ -419,11 +602,11 @@ def xlsx_text(path: Path, sheet: str = "", rows: Any = "", max_cells: int = MAX_
     if header:
         row, why, second = header
         lines.append(f"表头：第 {row} 行（{why}）" + (f"；下一行（第 {row + 1} 行）也全是短文字，可能是表头的第二层" if second else ""))
-        cells = [(c.column, _show(c, 30)) for c in next(ws.iter_rows(min_row=row, max_row=row))]
+        cells = [(c.column, _show(c, 30)) for c in next(ws.iter_rows(min_row=row, max_row=row, max_col=_cols(ws)))]
         lines.append("列：" + "｜".join(f"{col_letter(col)} {text}" for col, text in cells if text)[:1500])
         formats = {}
         for r in range(row + 1, min(row + 4, (ws.max_row or row) + 1)):
-            for c in next(ws.iter_rows(min_row=r, max_row=r)):
+            for c in next(ws.iter_rows(min_row=r, max_row=r, max_col=_cols(ws))):
                 if c.number_format and c.number_format != "General" and c.column not in formats:
                     formats[c.column] = c.number_format
         if formats:
@@ -467,24 +650,33 @@ def xlsx_text(path: Path, sheet: str = "", rows: Any = "", max_cells: int = MAX_
         spans = [(start, start + 15)]
     limit = max(1, min(int(max_cells), 2000))
     hidden_flat = {r for a, b in hidden_rows for r in range(a, b + 1)}
-    shown, last, cut_at = 0, (ws.max_row or 1), None
+    shown, last, cut_at, row_cap_at, rows_done = 0, (ws.max_row or 1), None, None, 0
+    cols = _cols(ws)
     body: List[str] = []
     for lo, hi in spans:
         for r in range(lo, min(hi, last) + 1):
-            cells = [(c, _show(c)) for c in next(ws.iter_rows(min_row=r, max_row=r))]
+            if rows_done >= MAX_ROWS_CALL:
+                row_cap_at = r
+                break
+            cells = [(c, _show(c)) for c in next(ws.iter_rows(min_row=r, max_row=r, max_col=cols))]
             texts = [f"{c.coordinate}={t}" for c, t in cells if t is not None]
             if shown + len(texts) > limit and shown:
                 cut_at = r
                 break
             shown += len(texts)
+            rows_done += 1
             body.append(("（隐藏行）" if r in hidden_flat else "") + ("｜".join(texts) if texts else f"第 {r} 行：（空）"))
-        if cut_at:
+        if cut_at or row_cap_at:
             break
     shown_spans = [(a, min(b, last)) for a, b in spans if a <= last] or spans
+    if int(ws.max_column or 0) > MAX_COLS:
+        lines.append(f"（这张表有 {ws.max_column} 列，这里只读前 {MAX_COLS} 列：后面的列看不到，要用的话请店主看一下）")
     lines.append(f"读到的行（{'、'.join(f'{a}-{b}' if a != b else str(a) for a, b in shown_spans)}，一共 {shown} 个有内容的格子）：")
     lines += body or ["（这一段没有内容）"]
     if cut_at:
         lines.append(f"（到 {limit} 个格子停了：接着读从第 {cut_at} 行起，rows 写 {cut_at}-{cut_at + 30}）")
+    elif row_cap_at:
+        lines.append(f"（一次最多读 {MAX_ROWS_CALL} 行，到这里停了：接着读从第 {row_cap_at} 行起，rows 写 {row_cap_at}-{row_cap_at + 30}）")
     elif spans and spans[-1][1] < last and not parse_ranges(rows):
         lines.append(f"（后面还有，到第 {last} 行：用 rows 指定）")
     return "\n".join(lines)
@@ -507,18 +699,22 @@ def _value_of(entry: dict) -> Tuple[Any, str, bool]:
     if isinstance(value, (int, float)):
         if isinstance(value, float) and not math.isfinite(value):
             raise _Refused("这个数不是正常的数")
+        if isinstance(value, int) and len(str(abs(value))) > 15:
+            raise _Refused("这个数超过 15 位：Excel 存不准（后面几位会变），写成文字")
         return value, number_text(value), False
     text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         raise _Refused("value 是空的（这里不清格子）")
-    if CONTROL.search(text) or NOT_TEXT.search(text):
-        raise _Refused("value 里有控制字符或看不见的字符")
+    if CONTROL.search(text) or NOT_TEXT.search(text) or BAD_XML.search(text):
+        raise _Refused("value 里有控制字符、看不见的字符或者存不进文件的字符")
     if len(text) > CELL_CHARS:
         raise _Refused(f"value 太长（{len(text)} 字，一格最多 {CELL_CHARS}）")
     if flag:
         number = plain_number(text)
         if number is None:
             raise _Refused(f"number 为 true 时 value 要是 0.25 这样的小数或整数（「{clip(text, 20)}」不是；25% 要写成 0.25，千分位逗号不要）")
+        if isinstance(number, int) and len(str(abs(number))) > 15:
+            raise _Refused("这个数超过 15 位：Excel 存不准（后面几位会变），不加 number: true，写成文字")
         return number, number_text(number), False
     guard = text[0] in "=+-@" and plain_number(text) is None
     return text, "「" + clip(text, 60) + "」", guard
@@ -551,8 +747,9 @@ def _row_px(ws: Any, index: int) -> float:
 
 
 def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pictures: Any = ()) -> dict:
-    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``; ``{"path", "lines", "refused", "pictures",
-    "warnings", "written"}`` (``path`` None when nothing could be written: then no file was made).
+    """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``; ``{"path", "lines", "card", "refused", "pictures",
+    "inserted", "warnings", "written"}`` (``path`` None when nothing could be written: then no file was made; ``card`` the
+    writes with every value in full, ``inserted`` the pictures put in: cell and source path; each is made anew from its pixels).
 
     ``cells`` = ``[{"cell": "D7", "value": "…", "overwrite": bool, "number": bool}]``; ``pictures`` = ``[{"cell": "B7",
     "path": Path}]`` (the caller has confined the paths).  A structural mistake (no such sheet, a bad address, a cell named
@@ -562,6 +759,9 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
     something that is not one of its choices.  Everything not named is saved as it was (see the module doc for what openpyxl
     cannot keep, and ``warnings``)."""
     check_package(src, ".xlsx")
+    refusal = xlsx_cannot_fill(src)
+    if refusal:
+        raise OfficeError(refusal)
     if not isinstance(cells, (list, tuple)) or not cells and not pictures:
         raise OfficeError("cells 要写成列表：[{\"cell\": \"D7\", \"value\": \"…\"}]。")
     if len(cells) > MAX_CELLS:
@@ -591,13 +791,17 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
     if sheet not in wb.sheetnames:
         raise OfficeError(f"没有叫「{clip(sheet, 30)}」的工作表。有这些：{'、'.join('「' + clip(n, 30) + '」' for n in wb.sheetnames)}")
     ws = wb[sheet]
-    inside: Dict[str, str] = {}
-    for rng in ws.merged_cells.ranges:
-        top = f"{col_letter(rng.min_col)}{rng.min_row}"
-        for r in range(rng.min_row, rng.max_row + 1):
-            for c in range(rng.min_col, rng.max_col + 1):
-                if (r, c) != (rng.min_row, rng.min_col):
-                    inside[f"{col_letter(c)}{r}"] = f"{top}（合并格 {rng}）"
+    merges = [(rng.min_col, rng.min_row, rng.max_col, rng.max_row, str(rng)) for rng in ws.merged_cells.ranges]
+
+    def inside_of(coord: str) -> Optional[str]:
+        """``"<top left>（合并格 <range>）"`` when ``coord`` is a merged cell that is not its range's top-left one (looked up for
+        the cells of the plan only: a sheet of a million merged cells is not walked)."""
+        col, row = split_cell(coord)
+        for c1, r1, c2, r2, text in merges:
+            if c1 <= col <= c2 and r1 <= row <= r2 and (col, row) != (c1, r1):
+                return f"{col_letter(c1)}{r1}（合并格 {text}）"
+        return None
+
     validations = _validations(ws, wb)
     anchored = set()
     for img in getattr(ws, "_images", []):
@@ -605,6 +809,7 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
         if marker is not None:
             anchored.add(f"{col_letter(marker.col + 1)}{marker.row + 1}")
     lines: List[str] = []
+    card: List[str] = []                                  # (the same writes with every value IN FULL: what the card of the operator shows)
     refused: List[str] = []
     todo: List[Tuple[str, Any, bool]] = []
     protected = bool(ws.protection.sheet)
@@ -613,8 +818,8 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
         try:
             value, shown, guard = _value_of(entry)
             cell = ws[coord]
-            if coord in inside:
-                why = f"在合并格里面，只能写它的左上角 {inside[coord]}"
+            if inside_of(coord):
+                why = f"在合并格里面，只能写它的左上角 {inside_of(coord)}"
             elif cell.data_type == "f":
                 why = "这一格是公式，不写"
             elif protected and getattr(cell.protection, "locked", True):
@@ -633,6 +838,8 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
                             break
             if why is None:
                 lines.append(f"{coord}: " + (f"「{old}」 → {shown}（覆盖了原来的内容）" if old is not None else f"(空) → {shown}"))
+                full = ("「" + value.replace("\n", "⏎") + "」") if isinstance(value, str) else shown
+                card.append(f"{coord}: " + (f"「{old}」 → {full}（覆盖了原来的内容）" if old is not None else f"(空) → {full}"))
                 todo.append((coord, value, guard))
         except _Refused as e:
             why = str(e)
@@ -640,26 +847,29 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
             refused.append(f"{coord}：{why}")
     picture_lines: List[str] = []
     placed: List[Tuple[str, Any]] = []
+    inserted: List[dict] = []
     for coord, path in pics:
         why = None
         cell = ws[coord]
-        if coord in inside:
-            why = f"在合并格里面，只能放在它的左上角 {inside[coord]}"
+        if inside_of(coord):
+            why = f"在合并格里面，只能放在它的左上角 {inside_of(coord)}"
         elif coord in anchored:
             why = "这一格已经有一张图了，没放"
         elif cell.data_type == "f" or _show(cell, 20) is not None:
             why = f"这一格已经有内容「{_show(cell, 20)}」，没放"
         else:
-            img = openpyxl.drawing.image.Image(str(path))
+            data, _ = fresh_picture(path)                 # (only the pixels go into the file)
+            img = openpyxl.drawing.image.Image(io.BytesIO(data))
             width, height = _fit_box(ws, coord, img.width, img.height)
             img.width, img.height = width, height
             placed.append((coord, img))
+            inserted.append({"cell": coord, "path": str(path)})
             small = "（格子很小，图只有 %d×%d 像素：要大一点请店主在 Excel 里拉大这一行 / 列）" % (width, height) if min(width, height) < 30 else ""
             picture_lines.append(f"{coord}: 放了图 {clip(path.name, 40)}（{width}×{height} 像素，缩到格子里）{small}")
         if why:
             refused.append(f"{coord}（图 {clip(path.name, 40)}）：{why}")
     if not todo and not placed:
-        return {"path": None, "lines": [], "refused": refused, "pictures": [], "warnings": [], "written": 0}
+        return {"path": None, "lines": [], "card": [], "refused": refused, "pictures": [], "inserted": [], "warnings": [], "written": 0}
     for coord, value, guard in todo:
         cell = ws[coord]
         cell.value = value
@@ -688,7 +898,7 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
         os.chmod(str(out), 0o600)
     except OSError:
         pass
-    return {"path": out, "lines": lines, "refused": refused, "pictures": picture_lines,
+    return {"path": out, "lines": lines, "card": card, "refused": refused, "pictures": picture_lines, "inserted": inserted,
             "warnings": xlsx_warnings(src) + caught, "written": len(todo)}
 
 

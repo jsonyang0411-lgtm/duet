@@ -196,8 +196,11 @@ class ChatPeek:
             if path == FILE_PATH:
                 return self._file(query, client)
             return (*self._image(query, client), "")
-        except Exception:
-            logger.exception("CLAUDE_RELAY_READ_CHATS: a read failed")
+        except Exception as e:
+            if path == FILE_PATH:                    # (a file read's exception text can carry a path or a file name: its type only)
+                logger.warning("CLAUDE_RELAY_READ_CHATS: a file read failed (%s)", type(e).__name__)
+            else:
+                logger.exception("CLAUDE_RELAY_READ_CHATS: a read failed")
             return 500, {"error": "failed", "why": "Windows 上的机器人读的时候出错了（详见它的日志）"}, None, ""
 
     # ── the three reads ──────────────────────────────────────────────────
