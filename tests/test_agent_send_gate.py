@@ -508,6 +508,64 @@ def test_a_missing_upload_or_a_backend_without_files_fails_before_anything_goes(
     nofiles.stop()
 
 
+class FailingDb:
+    """The door's connection, refusing the writes ``fails`` says (a disk full, a database busy)."""
+
+    def __init__(self, real, fails):
+        self.real, self.fails, self.refused = real, fails, 0
+
+    def execute(self, sql, *args):
+        if self.fails(sql):
+            self.refused += 1
+            raise __import__("sqlite3").OperationalError("database is locked")
+        return self.real.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+def test_a_database_that_fails_after_a_message_went_never_lets_it_go_twice(d):
+    agent = d.relay.agent_send
+    d.post("db1", d.ref(), text="只能发一次")
+    agent._conn = FailingDb(agent._conn, lambda sql: sql.startswith("UPDATE agent_sends") and bool(d.sent))
+    d.tick()
+    assert len(d.sent) == 1
+    d.settle()                                                                    # the database still refuses: nothing goes
+    assert len(d.sent) == 1 and agent._conn.refused >= 1 and "db1" in {r for r in agent._stuck}
+    agent._conn = agent._conn.real                                                # the database is back
+    d.settle()
+    assert len(d.sent) == 1
+    got = d.status("db1")[1]
+    assert got["status"] == "indeterminate" and got["error"].startswith("bookkeeping_failed")
+
+
+def test_a_database_that_fails_when_a_send_is_ended_does_not_send_it_again_either(d):
+    agent = d.relay.agent_send
+    f = d.upload("a.png")[1]["upload_id"]
+    d.post("db2", d.ref(), text="两条", uploads=[f])
+    d.tick()
+    agent._conn = FailingDb(agent._conn, lambda sql: sql.startswith("UPDATE agent_sends SET status"))
+    d.result = SendRefused("文件不行")
+    d.tick(3)                                                                     # the file is refused; the database cannot say so
+    d.settle()
+    assert len(d.sent) == 2                                                       # nothing sent a third time
+    agent._conn = agent._conn.real
+    d.settle()
+    assert len(d.sent) == 2 and d.status("db2")[1]["status"] == "indeterminate"
+
+
+def test_a_lookup_that_raises_holds_a_send_back_and_a_post_gets_503(d):
+    d.post("look", d.ref(), text="等一等")
+    real = d.reader.recent_chats
+    d.reader.recent_chats = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the database went away"))
+    d.tick(3)
+    assert d.sent == [] and d.status("look")[1]["status"] == "queued"
+    assert d.post("look2", d.ref(), text="x")[0] == 503
+    d.reader.recent_chats = real
+    d.settle()
+    assert d.status("look")[1]["status"] == "sent"
+
+
 # ── the restart ───────────────────────────────────────────────────────────
 
 def test_a_send_found_going_out_at_start_up_is_indeterminate_and_never_sent_again(d):
@@ -611,6 +669,10 @@ def test_the_log_has_no_text_no_name_no_wxid_no_file_name(d, caplog):
     d.post("worse", "0" * 12, text=SECRET_WORDS)
     d.result = SendRefused(wcdb_backend.NAMESAKE.format(name=HER_NAME))
     d.settle()
+    d.result = SendRefused(f"一个新的原因，说到{HER_NAME}和{GROUP_NAME}")           # (a text of the backend's own: not recognised)
+    d.post("log-three", d.ref(OTHER), text=SECRET_WORDS)
+    d.settle()
+    assert d.status("log-three")[1]["error"].endswith(HER_NAME + "和" + GROUP_NAME)            # (the status has it, for the agent)
     d.result = True
     d.post("log-two", d.ref(GROUP), text=SECRET_WORDS)
     d.call(f"/relay/chat?name={urllib.request.quote(HER_NAME)}")
@@ -620,6 +682,7 @@ def test_the_log_has_no_text_no_name_no_wxid_no_file_name(d, caplog):
     assert "AGENT_SEND" in log
     for secret in (SECRET_WORDS, SECRET_FILE, HER_NAME, GROUP_NAME, OTHER_NAME, HER, GROUP, "秘密"):
         assert secret not in log, secret
+    assert "refused" in log and "NAMESAKE" in log
     assert "wxid_cre…" in log                                                     # (the first 8 characters of the chat's id)
     assert not re.search(r"wxid_creator0", log)
 

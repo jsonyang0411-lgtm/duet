@@ -156,7 +156,7 @@ def _fits(template: str, reason: str) -> bool:
 def refusal(result) -> str:
     """Why the backend did not send, for ``error``: its ``SendRefused`` reason as ``CODE: reason`` (the code is the name of
     the text in wcdb_backend: NAMESAKE, GROUP_NO_NAME, WRONG_CHAT, NOT_A_GROUP, UNKNOWN_NAME), else ``not_sent``."""
-    reason = str(getattr(result, "reason", "") or "").strip()
+    reason = str(getattr(result, "reason", "") or "").strip()[:400]
     if not reason:
         return "not_sent"
     try:
@@ -168,6 +168,16 @@ def refusal(result) -> str:
         if isinstance(template, str) and _fits(template, reason):
             return f"{code}: {reason}"
     return reason
+
+
+_TOKEN = re.compile(r"^(?:sent_so_far=\d+/\d+; )?([A-Za-z_]+)(?=[:;]|$)")
+
+
+def _token(error: str) -> str:
+    """The machine word an ``error`` starts with (``NAMESAKE``, ``ttl_sec``, ``not_sent``), for the log: never the rest (a
+    refusal's sentence holds a chat's name); a reason of the backend's own without one is just ``refused``."""
+    found = _TOKEN.match(error)
+    return found.group(1) if found else "refused"
 
 
 def _safe_name(name: str) -> str:
@@ -261,6 +271,7 @@ class AgentSend:
         self._lock = threading.Lock()
         self._last_send_at: Optional[float] = None
         self._lookups: list = []                                  # when the last minute's posts looked a ref up
+        self._stuck: set = set()                                  # sends whose bookkeeping failed after a message went
         self._last_housekeeping = 0.0
         self._timer: Optional[threading.Timer] = None
         with self._lock:
@@ -312,10 +323,14 @@ class AgentSend:
             if len(self._lookups) >= LOOKUPS_PER_MIN:
                 return 429, {"error": "too many", "retry_after": int(self._lookups[0] + 60 - now) + 1}
             self._lookups.append(now)
-        status, found = self._resolve(request["ref"])
-        if status != 200:
-            return self._no_chat(status, found)
-        chat = str(found.get("chat") or "")
+        try:
+            status, found = self._resolve(request["ref"])
+        except Exception as exc:
+            logger.warning("AGENT_SEND: a ref could not be looked up (%s)", type(exc).__name__)
+            return 503, {"error": "unreadable", "why": "现在查不了聊天列表，过一会儿再试"}
+        chat = str(found.get("chat") or "") if status == 200 else ""
+        if status != 200 or not chat:
+            return self._no_chat(status if status != 200 else 404, found if status != 200 else {})
         with self._lock:
             old = self._row(request["send_id"])
             if old is not None:                                    # (the same send_id posted twice at once)
@@ -439,6 +454,15 @@ class AgentSend:
                 (SENDING, QUEUED, SENDING)).fetchone()
         if row is None:
             return
+        if row["send_id"] in self._stuck:
+            # A message of it went and the database refused to say so: never another message of it.  Settled as soon as
+            # the database takes the word (until then nothing behind it goes either).
+            try:
+                self._finish(row, INDETERMINATE, "bookkeeping_failed: a message of it may have gone; look in WeChat")
+                self._stuck.discard(row["send_id"])
+            except Exception as exc:
+                logger.warning("AGENT_SEND: send %s… could not be settled yet (%s)", row["send_id"][:8], type(exc).__name__)
+            return
         last = self._last_send_at
         if last is not None:
             if now < last:                                        # (the clock went back)
@@ -465,7 +489,11 @@ class AgentSend:
         """What stops a send before anything of it goes: "wait" (try again next round: WeChat's database cannot be read
         now), an error for ``failed`` (the chat is gone, no longer allowed, or is another; a file is not there; no way to
         send files), else ""."""
-        status, found = self._resolve(row["ref"])
+        try:
+            status, found = self._resolve(row["ref"])
+        except Exception as exc:
+            logger.debug("AGENT_SEND: the chat of a send could not be looked up (%s)", type(exc).__name__)
+            return "wait"
         if status in (429, 503):
             return "wait"
         if status == 403:
@@ -501,12 +529,23 @@ class AgentSend:
         chat = row["chat_id"]
         outcome, error = self._go(chat, kind, str(path))
         self._last_send_at = self._clock()
-        if outcome != SENT:
-            self._finish(row, outcome, self._progress(row, error))
+        try:
+            if outcome != SENT:
+                self._finish(row, outcome, self._progress(row, error))
+                return
+            with self._lock:
+                try:
+                    self._conn.execute("UPDATE agent_sends SET done = done + 1 WHERE send_id = ?", (row["send_id"],))
+                    self._conn.commit()
+                except BaseException:
+                    self._conn.rollback()
+                    raise
+        except Exception as exc:
+            # (a message may have gone and the database does not know: the next round must not send it again)
+            self._stuck.add(row["send_id"])
+            logger.warning("AGENT_SEND: send %s…: the database failed after a message was tried (%s); nothing more of it "
+                           "will be sent", row["send_id"][:8], type(exc).__name__)
             return
-        with self._lock:
-            self._conn.execute("UPDATE agent_sends SET done = done + 1 WHERE send_id = ?", (row["send_id"],))
-            self._conn.commit()
         if index + 1 >= len(parts):
             self._finish(row, SENT, now=self._last_send_at)
         else:
@@ -566,8 +605,7 @@ class AgentSend:
             self._conn.commit()
         if not moved:
             return
-        logger.info("AGENT_SEND: send %s… %s%s", row["send_id"][:8], status,
-                    f" ({error.split(':')[0].split(';')[-1].strip()})" if error and status != SENT else "")
+        logger.info("AGENT_SEND: send %s… %s%s", row["send_id"][:8], status, f" ({_token(error)})" if error else "")
 
     # ── uploads and housekeeping ───────────────────────────────────────────
 
