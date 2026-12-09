@@ -2267,6 +2267,48 @@ class WcdbBackend(AbstractWeChatBackend):
             return None
         return path or None
 
+    def chat_file(self, chat: str, message_id: str) -> Optional[dict]:
+        """The file of the file message ``message_id`` (an appmsg of type 6) of this chat, found among its latest
+        PEEK_SCAN_MAX rows (GET /relay/chat/file, src/relay/peek.py)::
+
+            {"state": "found", "path": the file on this PC, "name": the message's file name, "size": the size its XML says}
+            {"state": "absent" | "unproven", "name", "size"}     (nothing downloaded to this PC yet | several that could be it)
+            {"state": "not_file"}                                 (the message is not a file message)
+
+        The file is found as the relay finds a file it forwards for a task (src/relay/attachments.py ``resolve``: WeChat's
+        ``msg/file/<YYYY-MM>/`` folder, a second copy ``name(1).ext``, the size the message's XML says) and PROVEN to be this
+        message's (``prove_received_file``: one candidate only; the message's ``<md5>`` among several or when it has one):
+        never the newest file of that name when two could be it.  None when there is no such message in this chat or the
+        chat cannot be read.  No window is touched (WeChat downloads a file only when someone opens it), nothing is marked
+        seen or stored: read-only, as ``chat_lines``."""
+        from ..relay.attachments import prove_received_file
+        from .new_friends import is_person_chat
+
+        chat, wanted = str(chat or "").strip(), str(message_id or "").strip()
+        if not wanted or not (chat.endswith("@chatroom") or is_person_chat(chat, self.own_wxid())):
+            return None
+        try:
+            found = self._peek_message(chat, wanted)
+            if found is None:
+                return None
+            message, row = found
+            name = str(message.get("file_name") or "").strip()
+            if int(message.get("msg_type") or 0) != APPMSG_TYPE or not name:
+                return {"state": "not_file"}
+            appmsg = _appmsg_of(str(row.get("message_content", row.get("content", ""))))
+            md5 = _text_at(appmsg, "md5") or _text_at(appmsg, "appattach/md5")
+            base = str(getattr(self._config, "wechat_data_dir", "") or "")
+            if not base or not os.path.isdir(base):
+                base = str(getattr(getattr(self, "_client", None), "_config", {}).get("dbPath", "") or "")
+            state, path = prove_received_file(self._config, {**message, "media_base_dir": base}, md5)
+        except Exception:
+            logger.warning("读聊天: the file of a message of %s… could not be looked for", chat[:8], exc_info=True)
+            return None
+        answer = {"state": state, "name": name, "size": int(message.get("file_size") or 0)}
+        if path is not None:
+            answer["path"] = str(path)
+        return answer
+
     def record_picture(self, chat: str, message_id: str, item: str, survey: bool = False,
                        report: Optional[dict] = None) -> tuple:
         """``(path, diag)`` of the picture ``item`` (``chat_lines``' ``pic``: 「3」, 「3.2」 a record deep) inside the
