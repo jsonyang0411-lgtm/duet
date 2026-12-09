@@ -483,8 +483,9 @@ def brand_in(text: str, brands: List[str]) -> bool:
 
 
 def classify(page: Page, brands: List[str]) -> str:
-    """``ours`` (our brand is named on it) | ``template`` (nothing but prompts and short labels) | ``empty`` (no words) |
-    ``other`` (words, and not ours: another brand's)."""
+    """``ours`` (our brand is named on it) | ``template`` (prompts, and at most four short labels with no letter or digit in them) |
+    ``empty`` (no words) | ``other`` (words, and not ours: another brand's).  A guess, and the operator looks at the page: a page
+    of another brand with a bare Chinese name and prompts left reads as the template, which is only ever duplicated, never written."""
     texts = page.texts()
     if not texts:
         return "empty"
@@ -492,7 +493,7 @@ def classify(page: Page, brands: List[str]) -> str:
         return "ours"
     prompts = [t for t in texts if fillable(t)]
     real = [t for t in texts if not fillable(t)]
-    if len(prompts) >= 2 and all("\n" not in t and len(t) <= 16 and not re.search("[A-Za-z]", t) for t in real):
+    if len(prompts) >= 2 and len(real) <= 4 and all("\n" not in t and len(t) <= 10 and not re.search("[A-Za-z0-9]", t) for t in real):
         return "template"
     return "other"
 
@@ -585,6 +586,8 @@ def _inside(workspace: Path, rel: Any) -> str:
     try:
         real = (root / str(rel)).resolve(strict=True)
         real.relative_to(root)
+        if not real.is_file():
+            raise ValueError("not a file")
     except (OSError, ValueError, RuntimeError):
         raise DeckRefused(f"图片 {str(rel)[:60]} 不在工作目录里（或者不存在）：只能用工作目录里的文件") from None
     return str(real.relative_to(root)).replace(os.sep, "/")
@@ -773,14 +776,14 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
         if shape is None:
             problems.append(f"第 {plan.page} 页上没有形状 {f.shape}（deck_page 能列出这一页的形状）。")
             continue
+        if f.cell is None and shape.kind == "TABLE":
+            problems.append(f"形状 {f.shape} 是表格：要写 cell（比如 r2c3）。")
+            continue
         if f.cell is None and not shape.takes_text:
             problems.append(f"形状 {f.shape} 是{shape.kind}，不是文字框：不写。")
             continue
         if f.cell is not None and shape.kind != "TABLE":
             problems.append(f"形状 {f.shape} 是{shape.kind}，不是表格：不能写格子。")
-            continue
-        if f.cell is None and shape.kind == "TABLE":
-            problems.append(f"形状 {f.shape} 是表格：要写 cell（比如 r2c3）。")
             continue
         try:
             cur = read_text(conn, plan.page - 1, f.shape, *(f.cell or (None, None)))
@@ -819,7 +822,7 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
             continue
         box = fit_box(shape.box, size)
         placed[i] = (data, ext, size, box)
-        lines.append(f"图片 {Path(p.path).name}（放进形状 {p.shape}：左 {box[0]}、上 {box[1]}、宽 {box[2]}、高 {box[3]} 磅）")
+        lines.append(f"图片 {Path(p.path).name}（放进形状 {p.shape}：左 {box[0]:g}、上 {box[1]:g}、宽 {box[2]:g}、高 {box[3]:g} 磅）")
     lines.append("执行前请在页面上看一眼这一页：回「执行」就算你看过了")
     return Look(info, page, klass, now, problems, [safe(x) for x in lines], page_digest(page, now), placed)
 

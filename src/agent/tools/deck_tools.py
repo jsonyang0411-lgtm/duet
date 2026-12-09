@@ -120,7 +120,10 @@ def _page(settings, ctx: Ctx, args: dict) -> ToolResult:
             elif shape.kind == "GROUP":
                 lines.append(tag + "：组合（里面的形状在下面，缩进列出）")
             else:
-                text = slides.norm_text(shape.text)
+                try:                                   # (the page answer is a summary: the words of a box are read whole)
+                    text = slides.norm_text(slides.read_text(conn, number - 1, shape.id)) if shape.takes_text else slides.norm_text(shape.text)
+                except slides.DeckConnector:
+                    text = slides.norm_text(shape.text)
                 note = "（模板提示：还没填）" if text.strip() and slides.fillable(text) else ""
                 lines.append(tag + "：" + ("空着" if not text.strip() else f"「{_clip(text)}」") + note)
     except (slides.DeckConnector, slides.DeckRefused) as e:
