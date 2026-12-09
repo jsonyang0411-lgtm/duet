@@ -36,7 +36,7 @@ from .filelock import TryLock
 from .kinds import plain
 from .llm import Client, ModelError
 from .loop import NOTE, Session, fence_card
-from .wechat import FEATURES, Relay, RelayError
+from .wechat import FEATURES, LOCAL_FILE, Relay, RelayError
 
 SETTLE_SEC = {"private": 20.0, "group": 45.0}      # quiet time before a chat is looked at
 SETTLE_MAX_SEC = 180.0                              # ... at most this long after its first new event
@@ -298,7 +298,7 @@ class Watcher:
             why = plain(getattr(error, "text", "") or type(error).__name__)[:60]
             self.tell(f"看「{label}」的新消息时出错了（{why}），这几句没有处理：请你看一下")
         if card:
-            self.tell(result if error is None and result else card, self._card_files(session))
+            self.tell(result if error is None and result else card, self._card_files(session, card))
             self._remember(f"助手看了「{label}」的新消息，给店主发了确认卡：\n{fence_card(card)}")
         for words, files in self.notices:
             self.tell(f"关于「{label}」：{words}", files)
@@ -311,16 +311,16 @@ class Watcher:
     def _queue_notice(self, text: str, files: List[str]) -> None:
         self.notices.append((text, files))
 
-    def _card_files(self, session: Session, since: int = 0) -> List[str]:
+    def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
         """The pictures that go with a card: what its proposals list, and the comparison sheets the session made."""
-        work, home = Path(self.settings.workspace).resolve(), Path(self.settings.home).resolve()
-        found = [str(work / rel) for rel in self.proposals.card_images(session.id, session.ctx.turn)]
+        work, sheets = Path(self.settings.workspace).resolve(), (Path(self.settings.home) / "assistant").resolve()
+        found = [str(work / line[len("   图："):]) for line in card.splitlines() if line.startswith("   图：")]     # (the card's layout is a contract)
         found += [p for name, pics in session.shown[since:] if name == "compare_sheet" for p in pics]
         out = []
         for path in dict.fromkeys(found):
             try:
                 real = Path(path).resolve()
-                if real.is_file() and (work in real.parents or home in real.parents):
+                if real.is_file() and (work in real.parents or sheets in real.parents):
                     out.append(str(real))
             except (OSError, RuntimeError):
                 continue
@@ -382,7 +382,7 @@ class Watcher:
             out = f"出错了（{type(e).__name__}），这一句没有处理。"
         card = self.proposals.card(session.id, session.ctx.turn) if self.proposals is not None else ""
         self._op_at = self.clock()
-        self.tell(out + (f"\n\n{card}" if card and card not in out else ""), self._card_files(session, before) if card else [])
+        self.tell(out + (f"\n\n{card}" if card and card not in out else ""), self._card_files(session, card, before) if card else [])
         for words, files in self.notices:
             self.tell(words, files)
 
@@ -417,6 +417,9 @@ class Watcher:
             except RelayError as e:
                 if e.status in (0, 429, 503):
                     raise                                            # (the same id is asked again next round)
+                if e.status == LOCAL_FILE and item["files"]:         # (a picture gone from this disk: the words still go)
+                    item["files"], item["text"] = [], (item["text"] + "\n（附的图没发出去：这台电脑上读不了它）").strip()
+                    continue
                 status = "refused"
             if status == "unknown":                                  # (the bot did not answer: it may have the message; ask again)
                 raise RelayError("连不上机器人，给店主的话还没发出去", 0)

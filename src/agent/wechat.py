@@ -36,6 +36,7 @@ FINAL = ("sent", "failed", "partial", "expired", "indeterminate")
 TIMEOUT_SEC = 30.0
 UPLOAD_TIMEOUT_SEC = 120.0
 UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+LOCAL_FILE = -1                 # a RelayError status: the file to send cannot be read here (the bot was not even asked)
 POLL_SEC = 1.0
 RETRY_WAIT_MAX_SEC = 30.0
 _HALF = re.compile(r"^sent_so_far=(\d+)/(\d+);")
@@ -44,7 +45,8 @@ _NO = {401: "机器人不认 config.json 里的 token（要和机器人那边的
 
 
 class RelayError(Exception):
-    """The bot said no or could not be reached.  ``str()`` is a plain sentence; ``status`` the HTTP status (0: not reached)."""
+    """The bot said no or could not be reached.  ``str()`` is a plain sentence; ``status`` the HTTP status (0: not reached,
+    -1: a file to send cannot be read on this computer)."""
 
     def __init__(self, text: str, status: int = 0, body: Optional[dict] = None) -> None:
         super().__init__(text)
@@ -157,9 +159,9 @@ class Relay:
         try:
             data = path.read_bytes() if path.stat().st_size <= UPLOAD_MAX_BYTES else None
         except OSError as e:
-            raise RelayError(f"读不了要发的文件（{type(e).__name__}）") from None
+            raise RelayError(f"读不了要发的文件（{type(e).__name__}）", LOCAL_FILE) from None
         if not data:
-            raise RelayError("要发的文件是空的，或者超过 20 MB")
+            raise RelayError("要发的文件是空的，或者超过 20 MB", LOCAL_FILE)
         got = self._json("POST", "/relay/send/uploads?" + urllib.parse.urlencode({"name": path.name}), raw=data,
                          timeout=UPLOAD_TIMEOUT_SEC)
         return str(got.get("upload_id") or "")

@@ -350,8 +350,8 @@ def test_no_tool_called_with_any_arguments_reaches_an_executor(tmp_path, monkeyp
 def test_proposals_has_no_public_door_but_the_three_calls(tmp_path, monkeypatch):
     env = Env(tmp_path, monkeypatch)
     public = [n for n in dir(env.proposals) if not n.startswith("_") and callable(getattr(env.proposals, n))]
-    assert sorted(public) == ["card", "operator_line", "propose"]
-    assert not [n for n in dir(P.Proposals) if not n.startswith("_") and n not in ("card", "operator_line", "propose")]
+    assert sorted(public) == ["card", "operator_line", "propose", "stale_sends"]
+    assert not [n for n in dir(P.Proposals) if not n.startswith("_") and n not in ("card", "operator_line", "propose", "stale_sends")]
 
 
 def test_a_restart_never_runs_what_was_proposed(tmp_path, monkeypatch):

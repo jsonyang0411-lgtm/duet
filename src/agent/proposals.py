@@ -253,12 +253,6 @@ class Proposals:
         rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
         return self._render(rows[0][0]) if rows and self._items(rows[0][0]) else ""
 
-    def card_images(self, session: str, turn: int) -> List[str]:
-        """The pictures the proposals of a turn still waiting list (files of the work folder, as the tools gave them)."""
-        rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
-        found = [p for it in (self._items(rows[0][0]) if rows else []) if it["state"] == "proposed" for p in it["images"]]
-        return list(dict.fromkeys(found))
-
     def stale_sends(self, ref: str, why: str) -> List[Tuple[int, int, str]]:
         """The operator answered that chat by hand: every proposed ``send`` item for it is void (``stale``, with ``why``).
         ``[(bundle, item number, title)]`` of the items it voided.  Called by CODE (the WeChat door, on an event of the

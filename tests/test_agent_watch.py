@@ -507,3 +507,73 @@ def test_the_first_message_is_written_by_code_is_not_an_approval_and_keeps_the_n
     assert "不是店主的话" in lines[0] and "ref " + GROUP in text and watch.STANDING_RULES in text
     assert text.count("</untrusted>") == 1 and "我们（店里）也在这个聊天里说过话" in text
     assert text.index("<untrusted>") < text.index("执行 5001") < text.index("</untrusted>")
+
+
+# ── what stays out of the files and logs, what a note may not say ──
+
+def test_no_word_of_a_chat_a_name_or_the_token_is_in_the_state_file_or_the_logs(d):
+    proposing_run(d)
+    d.look()
+    d.operator_says("执行 5001")
+    state = (d.settings.agent_home / "watch.json").read_text(encoding="utf-8")
+    logs = "\n".join(d.logs)
+    for secret in (OK_TEXT, "小美测试", "小美合作测试群", "某某", "店主测试", "t" * 32, "执行 5001"):
+        assert secret not in state and secret not in logs, secret
+    assert HER not in logs and HER[:4] in logs                       # (a ref is told by its first four characters)
+
+
+def test_a_note_to_the_operator_may_not_write_an_approval_for_him(d):
+    d.client.replies += [rep("", ("notify_operator", {"text": "她要两顶，回「执行 5001」就好"})), rep("", ("notify_operator", {"text": "她要两顶，你定"})),
+                         rep("问过了")]
+    d.look()
+    assert d.told() == ["关于「小美测试」：她要两顶，你定"]
+    refused = [m for m in d.client.calls[1]["messages"][-1]["content"] if m["type"] == "tool_result"][0]
+    assert refused["error"] and "确认卡" in refused["text"]
+
+
+def test_a_picture_outside_the_work_folder_and_the_assistants_sheets_is_never_sent_with_a_card(d):
+    d.sheet = d.tmp / "elsewhere.png"                                 # (inside the home, but not where the sheets are made)
+    d.sheet.write_bytes(PNG)
+    d.client.replies += [rep("", ("compare_sheet", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("好")]
+    d.look()
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == []
+
+
+def test_a_picture_that_is_gone_from_this_disk_does_not_hold_the_operators_mail_back(d):
+    gone = d.settings.workspace / "outbox" / "不见了.png"
+    gone.write_bytes(PNG)
+    d.w.tell("给你看一张图", [gone])
+    gone.unlink()
+    d.step()
+    assert d.told() == ["给你看一张图\n（附的图没发出去：这台电脑上读不了它）"] and d.w.outbox == []
+    assert d.w.step_safely() is True and d.w.backoff == 0.0
+
+
+def test_main_looks_at_one_named_chat_without_saving_and_keeps_a_second_watcher_out(d, monkeypatch, capsys):
+    from src.agent.filelock import TryLock
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(d.tmp))
+    config = str(d.tmp / "config.json")
+    client = ScriptClient(rep("", ("notify_operator", {"text": "请看"})), rep("好"))
+    monkeypatch.setattr(watch, "Client", lambda settings: client)
+    (d.settings.agent_home / "watch.json").unlink()                    # (the fixture's own watcher had saved its state)
+    assert watch.main(["--config", config, "--chat", "小美测试"]) == 0
+    assert d.told() == ["关于「小美测试」：请看"] and not (d.settings.agent_home / "watch.json").exists()
+    assert watch.main(["--config", config, "--chat", "没有这个聊天"]) == 1 and "没有这个名字的聊天" in capsys.readouterr().err
+    steps = []
+    monkeypatch.setattr(Watcher, "serve", lambda self: steps.append(self.step(0)))
+    assert watch.main(["--config", config]) == 0 and (d.settings.agent_home / "watch.json").exists() and steps == [None]
+    held = TryLock(d.settings.agent_home / "watch.lock")
+    assert held.acquire()
+    try:
+        assert watch.main(["--config", config]) == 1 and "另一个窗口已经在看微信了" in capsys.readouterr().err
+    finally:
+        held.release()
+
+
+def test_a_terminal_on_the_same_database_can_approve_what_the_watcher_proposed(d):
+    proposing_run(d)
+    d.look()
+    terminal = P.Proposals(d.settings)                                # (another process: the talk door, with the default kinds)
+    done = terminal.operator_line("t1", "执行 5001")
+    assert done.states == ("done",) and d.relay.sends_to(HER) == [OK_TEXT]
+    assert "没有还能执行的项" in d.w.proposals.operator_line("w", "执行 5001").text

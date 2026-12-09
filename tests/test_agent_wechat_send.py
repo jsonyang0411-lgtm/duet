@@ -68,7 +68,7 @@ def test_a_proposal_shows_where_what_and_which_files_and_sends_nothing(w):
     assert "1. 发微信 · 群「小美合作测试群」" in card and "发到：群「小美合作测试群」" in card and "群里的人都看得到" in card
     assert "第 1 条（共 2 条）：好的老师，样品已安排" in card and "第 2 条（共 2 条）：寄出后第一时间把单号发您" in card
     assert "附件：说明.png" in card and f"图：{rel}" in card and "回「执行 5001」全部执行" in card
-    assert w.item()["images"] == [rel] and w.proposals.card_images("s1", 1) == [rel]
+    assert w.item()["images"] == [rel]
     assert w.relay.posts() == [] and w.relay.went == [] and w.relay.uploads == {}        # (the tool sent nothing, uploaded nothing)
 
 

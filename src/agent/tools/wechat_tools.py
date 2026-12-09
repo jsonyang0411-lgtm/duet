@@ -18,6 +18,7 @@ from ..sendkind import MAX_FILES, SendKind, clean_text, file_entry, split_messag
 from . import write_tools as W
 
 _REF = re.compile(r"^[0-9a-f]{12}$")
+_COMMAND = re.compile(r"(?:执行|取消|已处理)[ \t]*#?[ \t]*[0-9０-９]")
 NOTE_MAX = 4000
 
 
@@ -54,6 +55,8 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("text 要写，是要告诉店主的话。")
     if len(text) > NOTE_MAX:
         raise ToolError(f"太长了（最多 {NOTE_MAX} 个字）：只写他要定的那件事。")
+    if _COMMAND.search(text):
+        raise ToolError("别在话里写「执行 编号」「取消 编号」这样的话：批准只看确认卡，店主看着卡片自己回。要他看哪张卡就写「请看确认卡 #编号」。")
     if ctx.notify is None:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
     files = [str(Path(ctx.workspace).resolve() / f["path"]) for f in _files(ctx, args.get("files"))]
