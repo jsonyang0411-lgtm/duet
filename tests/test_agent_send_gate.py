@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.config import BotConfig, _validate_config
+from src.config import BotConfig
 from src.relay import agent_send as door
 from src.relay import peek
 from src.relay.http import serve
@@ -231,21 +231,6 @@ def test_a_backend_that_cannot_read_chats_or_send_keeps_it_shut(tmp_path):
 def test_the_door_opens_only_with_its_features_announced(d):
     assert d.opened is True
     assert d.call("/relay/health")[1]["features"] == ["chat_peek:1", "agent_send:1"]
-
-
-def test_the_settings_are_checked_like_the_neighbours():
-    base = {"claude_relay": "on", "claude_relay_token": "t" * 32, "admin_wxid": "wxid_admin", "claude_relay_prefix": "cc"}
-    _validate_config({**base, "agent_send": "on", "claude_relay_read_chats": "*"})
-    _validate_config({**base, "agent_send": "on", "claude_relay_read_chats": "小美,老板"})
-    _validate_config({"agent_send": "off"})
-    for values, word in (({"agent_send": "yes"}, "AGENT_SEND must be off or on"),
-                         ({**base, "agent_send": "on"}, "CLAUDE_RELAY_READ_CHATS"),
-                         ({**base, "agent_send": "on", "claude_relay_read_chats": "off"}, "CLAUDE_RELAY_READ_CHATS"),
-                         ({"agent_send": "on", "claude_relay": "off", "claude_relay_read_chats": "*"}, "CLAUDE_RELAY=on"),
-                         ({**base, "agent_send": "on", "claude_relay_read_chats": "*", "prm_edge": "on"}, "PRM_EDGE")):
-        with pytest.raises(RuntimeError) as ctx:
-            _validate_config(values)
-        assert word in str(ctx.value), values
 
 
 # ── the routes ────────────────────────────────────────────────────────────

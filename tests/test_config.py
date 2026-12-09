@@ -854,6 +854,56 @@ class ReadChatsConfigTests(unittest.TestCase):
             self.assertIsNone(setting(off))
 
 
+class AgentSendConfigTests(unittest.TestCase):
+    """发送门 (AGENT_SEND, src/relay/agent_send.py, 2026-12-09): off by default; on needs CLAUDE_RELAY=on and a 读聊天 switch
+    (CLAUDE_RELAY_READ_CHATS: the agent may send only into the chats it may read); never with PRM_EDGE=on; on the Mac's edge
+    side it counts as off (``agent_send.problem``)."""
+
+    RELAY = {"claude_relay": "on", "claude_relay_token": "t" * 32, "admin_wxid": "wxid_admin",
+             "claude_relay_prefix": "cc"}
+
+    def test_off_by_default_and_what_the_env_says(self):
+        from src.config import BotConfig, load_config
+
+        self.assertEqual(BotConfig().agent_send, "off")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(load_config().agent_send, "off")
+        for raw, want in (("on", "on"), ("YES", "on"), ("true", "on"), ("off", "off"), ("", "off"), ("0", "off")):
+            env = {"CLAUDE_RELAY": "on", "CLAUDE_RELAY_TOKEN": "t" * 32, "ADMIN_WXID": "wxid_admin",
+                   "CLAUDE_RELAY_READ_CHATS": "*", "AGENT_SEND": raw}
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(load_config().agent_send, want, raw)
+
+    def test_what_is_refused(self):
+        from src.config import _validate_config
+
+        for good in ("*", "on", "小美", "小美, 老板测试"):
+            _validate_config({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": good})
+        _validate_config({"agent_send": "off"})
+        for values, word in (({"agent_send": "maybe"}, "AGENT_SEND must be off or on"),
+                             ({**self.RELAY, "agent_send": "on"}, "CLAUDE_RELAY_READ_CHATS"),
+                             ({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": "off"}, "CLAUDE_RELAY_READ_CHATS"),
+                             ({"agent_send": "on", "claude_relay": "off", "claude_relay_read_chats": "*"}, "CLAUDE_RELAY=on"),
+                             ({**self.RELAY, "agent_send": "on", "claude_relay_read_chats": "*", "prm_edge": "on"}, "PRM_EDGE")):
+            with self.assertRaises(RuntimeError) as ctx:
+                _validate_config(values)
+            self.assertIn(word, str(ctx.exception), values)
+
+    def test_where_the_settings_stop_it(self):
+        from types import SimpleNamespace
+
+        from src.relay.agent_send import problem, wanted
+
+        ok = SimpleNamespace(agent_send="on", claude_relay="on", claude_relay_read_chats="*")
+        self.assertTrue(wanted(ok))
+        self.assertEqual(problem(ok), "")
+        for over in ({"wechat_backend": "edge"}, {"prm_edge": "on"}, {"claude_relay_read_chats": ""},
+                     {"claude_relay_read_chats": "off"}, {"claude_relay": "off"}):
+            self.assertNotEqual(problem(SimpleNamespace(**{**vars(ok), **over})), "", over)
+        self.assertFalse(wanted(SimpleNamespace()))
+        self.assertFalse(wanted(SimpleNamespace(agent_send="off")))
+
+
 class BossGroupsConfigTests(unittest.TestCase):
     """老板拉的群 (src/prm/boss_groups.py, 2026-10-31): off by default, groups of at most 6 by default, 3-20."""
 
