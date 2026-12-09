@@ -262,6 +262,95 @@ class TheStepOn(Gateway):
         assert [e["at"] for e in self.events.answer({})[1]["events"]] == [NOW - 40, NOW - 20]
 
 
+class WhatTheStepAsksTheRelayAndTheAdminHandler(Gateway):
+    """``ClaudeRelay.explicit_request`` and ``AdminCommandHandler.takes`` decide what stays the later steps': they must say what
+    ``handle`` and ``handle`` of the handler would do, without doing it."""
+
+    CASES = [
+        ("cc 跑一下", {}, True), ("CC 跑一下", {}, True), ("/cc 跑一下", {}, True), ("cc", {}, True), ("cc：用冒号", {}, True),
+        (f"{ADMIN}: cc 带引用前缀", {}, True), ("ccc 不是前缀", {}, False), ("你好", {}, False), ("同意", {}, False),
+        ("同意 3", {}, False), ("cc 同意", {}, True), ("1", {}, False), ("[语音] cc 跑一下。", {"msg_type": 34}, True),
+        ("[语音] 随便聊聊。", {"msg_type": 34}, False), ("[语音]", {"msg_type": 34}, False), ("[图片]", {"msg_type": 3}, False),
+        ("[文件]", {"msg_type": 49, "file_name": "表.xlsx"}, False),
+    ]
+
+    def test_it_says_what_handle_would_take_as_an_explicit_request_without_taking_it(self):
+        for text, extra, want in self.CASES:
+            for sender in (ADMIN, COLLEAGUE):
+                self.gateway(wxids=(ADMIN, COLLEAGUE))
+                msg = private_msg("m1", text, sender_id=sender, **extra)
+                before = len(self.jobs())
+                self.assertEqual(self.relay.explicit_request(msg), want, (text, sender))
+                self.assertEqual(len(self.jobs()), before)                    # (nothing was queued by asking)
+                self.assertEqual(self.relay.handle(dict(msg))[0], want, (text, sender))   # (CLAUDE_RELAY_ONLY off)
+        self.gateway(wxids=(ADMIN,))
+        for msg in (private_msg("o1", "cc 跑一下", sender_id="wxid_stranger"), group_msg("o2", "cc 跑一下", sender_id=ADMIN),
+                    private_msg("o3", "cc 跑一下", sender_id=COLLEAGUE)):
+            self.assertFalse(self.relay.explicit_request(msg))
+            self.assertFalse(self.relay.handle(dict(msg))[0])
+        old = admin_msg("o4", "cc 跑一下", timestamp=NOW - 3600)
+        self.assertTrue(self.relay.explicit_request(old))                     # (an old request: the relay drops it itself)
+        self.assertEqual(self.relay.handle(dict(old)), (True, None))
+
+    def test_a_pending_approval_makes_an_agree_the_relays_and_an_old_one_is_not(self):
+        router = self.gateway()
+        router.handle(admin_msg("j0", "cc 做点事"))
+        running = self.relay.next_job(0, ("admin",))
+        self.now[0] += 5
+        self.relay.ask(running["id"], {"tool": "Bash", "detail": "rm x"})
+        for text, want in (("同意", True), ("拒绝", True), (f"同意 {running['id']}", True), (f"同意 {running['id'] + 5}", False),
+                           ("好", True), ("好的呀", False), ("随便聊聊", False)):
+            self.assertEqual(self.relay.explicit_request(admin_msg("p", text, timestamp=NOW + 10)), want, text)
+        self.assertFalse(self.relay.explicit_request(admin_msg("p", "同意", timestamp=NOW - 100)))     # (typed before it was asked)
+        self.assertEqual(self.relay.handle(admin_msg("p", "同意", timestamp=NOW - 100))[0], False)
+
+    def test_the_handler_says_what_it_would_run_as_a_command_without_running_it(self):
+        from src.admin import AdminCommandHandler
+
+        admin = AdminCommandHandler()
+        for text in ("帮助", "help", "命令", "查状态", "账号状态", "同意好友", "自动同意好友 开", "添加好友 abcdef", "接群", "  查状态  "):
+            self.assertTrue(admin.takes(text, admin_msg("t", text)), text)
+        for text in ("", "你好", "cc 帮助", "查状态吗", "是 1", "不接", "把这个款的价格改一下", "执行 12"):
+            self.assertFalse(admin.takes(text), text)
+        # (the same words the admin_command step runs: it takes exactly these)
+        self.assertEqual(admin.takes("接群"), admin.handle("接群") is not None)
+        self.assertEqual(admin.takes("是 1"), admin.handle("是 1") is not None)
+
+    def test_a_quote_or_a_state_the_handler_needs_the_message_for_is_asked_with_it(self):
+        taken = []
+        admin = MagicMock(takes=MagicMock(side_effect=lambda content, msg: taken.append((content, msg["message_id"])) or content == "任务 T 1"))
+        router = self.gateway(admin=admin)
+        router.handle(admin_msg("q1", f"{ADMIN}: 任务 T 1"))
+        assert taken[:1] == [("任务 T 1", "q1")]                                      # (stripped of the quote prefix, with the message)
+        assert self.heard() == [] and self.trace.notes["ended_by"] != "agent"
+
+
+class TheStepsBeforeItStayBefore(Gateway):
+    def test_the_accounts_own_name_the_review_and_the_duplicate_come_first(self):
+        router = self.gateway()
+        assert router.handle(group_msg("s1", "我自己", sender_name=BOT)) is None
+        assert self.trace.notes["ended_by"] == "self_message" and self.heard() == []
+        review = MagicMock(on=True)
+        review.answer.side_effect = lambda msg, is_command=None: ((True, "#12 已批准", None) if msg["content"] == "1"
+                                                                    else (False, None, None))
+        router._prm = SimpleNamespace(wechat_review=review, handle=lambda msg: self.fail("PRM never sees it"))
+        assert router.handle(admin_msg("w1", "1")) == "#12 已批准"
+        assert self.trace.notes["ended_by"] == "wechat_review" and self.heard() == [] and self.stored(router, "w1") == 0
+        assert router.handle(admin_msg("w2", "你好")) is None and self.trace.notes["ended_by"] == "agent"
+        assert self.stored(router, "w2") == 1                                       # (stored first, then the agent's)
+        edge = MagicMock(handle=MagicMock(return_value=True))
+        router._edge = edge
+        assert router.handle(private_msg("e1", "你好", sender_id="wxid_creator")) is None
+        assert self.trace.notes["ended_by"] == "edge" and len(self.heard()) == 1    # (PRM_EDGE: not with this switch; the edge first)
+
+    def test_the_prm_step_is_never_reached_by_a_message_the_agent_has(self):
+        router = self.gateway()
+        router._prm = SimpleNamespace(handle=lambda msg: self.fail("PRM must not draft it"), is_party_chat=lambda c: True,
+                                      is_party_group=lambda c: True)
+        for msg in (private_msg("a", "你好", sender_id="wxid_creator"), group_msg("b", "好的老板"), admin_msg("c", "你好")):
+            assert router.handle(msg) is None and self.trace.notes["ended_by"] == "agent"
+
+
 class AFailingFeedLeavesTheRouteAsItWas(Gateway):
     def without_the_step(self, **kw):
         router = self.gateway(mode="off", **kw)
@@ -408,8 +497,9 @@ def test_the_switch_off_changes_nothing_and_the_path_is_unknown(world):
     fresh.stop()
 
 
-def test_the_switch_on_a_registered_creators_private_line_is_an_event_and_is_not_drafted_or_answered(world):
+def test_the_switch_on_a_registered_creators_private_line_is_an_event_and_is_not_drafted_or_answered(world, caplog):
     world.register()
+    caplog.set_level(logging.DEBUG)
     run = agent_run(world)
     assert run.opened is True and run.relay.agent_events is not None
     health = call(run, "/relay/health")[1]
@@ -422,6 +512,9 @@ def test_the_switch_on_a_registered_creators_private_line_is_an_event_and_is_not
     assert world.stored(CREATOR) == 1                                           # (kept as ever)
     body = json.dumps(call(run, "/relay/events?after=0")[1])
     assert "13800001111" not in body and CREATOR not in body and "想合作" not in body
+    ours = [r.getMessage() for r in caplog.records if r.name in ("src.relay.agent_events", "src.relay.service")
+            and "AGENT_MODE" in r.getMessage()]
+    assert ours and all(word not in " ".join(ours) for word in ("想合作", "13800001111", CREATOR, "小美", ADMIN))
 
 
 def test_a_stranger_and_a_group_line_are_events_too_and_her_cc_in_her_chat_is_never_a_cc_task(world):
