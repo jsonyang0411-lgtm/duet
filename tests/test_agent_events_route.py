@@ -628,7 +628,7 @@ def test_the_switch_on_a_registered_creators_private_line_is_an_event_and_is_not
     run = agent_run(world)
     assert run.opened is True and run.relay.agent_events is not None
     health = call(run, "/relay/health")[1]
-    assert "agent_events:1" in health["features"] and health["agent"] == {"admin_ref": ref(ADMIN)}
+    assert "agent_events:1" in health["features"] and health["agent"]["admin_ref"] == ref(ADMIN)
     world.wechat.say(CREATOR, CREATOR, "你好，想合作，电话 13800001111", world.clock.now)
     run.poll()
     assert feed_of(run) == [("private", "other", 1, ref(CREATOR))]
@@ -694,7 +694,7 @@ def test_the_admins_cc_is_still_a_cc_task_a_command_still_runs_and_a_plain_line_
     assert feed_of(run) == [("private", "other", 1, ref(ADMIN))]                 # only the plain line
     assert [chat for chat, _ in world.sent] == [ADMIN, ADMIN]                    # the cc's receipt and the status
     assert world.sent[1][1].startswith("账号状态")
-    assert call(run, "/relay/health")[1]["agent"] == {"admin_ref": ref(ADMIN)}
+    assert call(run, "/relay/health")[1]["agent"]["admin_ref"] == ref(ADMIN)
 
 
 def test_a_chat_outside_the_read_switch_makes_no_event_and_takes_todays_route(world):

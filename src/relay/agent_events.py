@@ -69,6 +69,9 @@ LIMIT_DEFAULT, LIMIT_MAX = 100, 200
 EXPECT_SEC = 120                    # an own line this soon after the door told the feed it would send it is the agent's
 EXPECT_MAX = 200                    # expectations kept per chat (the oldest go first)
 OWN_SEEN_ROWS = 2000                # own rows remembered, so a row handed on twice is one event
+DEAD_AFTER_SEC = 300                # no poll for this long while events wait: nobody is answering (``outage_due``)
+DEAD_NOTICE = ("Agent 已经 5 分钟没来取新消息了，这段时间达人的消息没人处理：请看一下 Agent 的窗口；"
+               "要先回到旧流程，把 AGENT_MODE 关掉重启机器人")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_events (
@@ -210,6 +213,9 @@ class AgentEvents:
         self._last_housekeeping = 0.0
         self._expected: dict = {}                                    # chat id -> what the door is about to send there
         self._expect_seq = itertools.count(1)
+        self._last_poll_at: Optional[float] = None                   # when the agent last asked (GET /relay/events), this run
+        self._opened_at = self._clock()                              # (a feed nobody ever polled counts from here)
+        self._outage_told = False                                    # the admin was told of this silence (until a poll comes)
         self._own_seen: OrderedDict = OrderedDict()                  # own rows heard (a row handed on twice: one event)
         self._own_lock = threading.Lock()
         with self._cond:
@@ -379,6 +385,32 @@ class AgentEvents:
             logger.warning("AGENT_MODE: an own line could not be put in the feed (%s)", type(exc).__name__)
             return None
 
+    # ── is anybody there ───────────────────────────────────────────────────
+
+    @property
+    def last_poll_at(self) -> Optional[float]:
+        """When the agent last asked for events (GET /relay/events, this run of the bot; the clock's seconds), None before the
+        first one: GET /relay/health says it."""
+        return self._last_poll_at
+
+    def outage_due(self, now: float) -> bool:
+        """True ONCE per silence of the agent: no poll for DEAD_AFTER_SEC (a feed never polled counts from when it opened) while
+        the feed holds an event newer than that last poll -- somebody wrote and nobody has come for it.  Again only after a poll
+        came and the silence began anew.  The relay's delivery round asks (``ClaudeRelay._watch_the_agent``)."""
+        with self._cond:
+            if self._closed or self._outage_told:
+                return False
+            polled = self._last_poll_at is not None
+            since = self._last_poll_at if polled else self._opened_at
+            if now - since < DEAD_AFTER_SEC:
+                return False
+            waiting = self._conn.execute(f"SELECT 1 FROM agent_events WHERE created {'>' if polled else '>='} ? LIMIT 1",
+                                         (since,)).fetchone()
+            if waiting is None:
+                return False
+            self._outage_told = True
+            return True
+
     # ── GET /relay/events ──────────────────────────────────────────────────
 
     def answer(self, query: dict, client: str = "") -> tuple[int, dict]:
@@ -390,6 +422,8 @@ class AgentEvents:
             return 400, {"error": "bad request", "why": "after、wait、limit 要是数字"}
         deadline = self._monotonic() + wait
         with self._cond:
+            self._last_poll_at = self._clock()               # (the agent is there: a later silence is a new one)
+            self._outage_told = False
             while True:
                 if self._closed:
                     return 503, {"error": "stopping"}

@@ -166,25 +166,25 @@ def test_on_it_is_announced_with_the_ref_of_the_admins_own_chat(make):
     assert f.opened is True
     health = f.call("/relay/health")[1]
     assert health["features"] == ["chat_peek:1", "agent_events:1"]
-    assert health["agent"] == {"admin_ref": peek.chat_ref(TOKEN, ADMIN)}
+    assert health["agent"]["admin_ref"] == peek.chat_ref(TOKEN, ADMIN)
     assert ADMIN not in json.dumps(health)                                       # (a ref, never the wxid)
 
 
 def test_the_admins_ref_is_empty_where_the_agent_could_not_hear_that_chat(make):
     f = make(admin_wxid="")
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
     f = make(admin_wxid="500000009@chatroom")                                    # (a group's id is no private chat)
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
     # the read switch lists names: the admin's chat counts only while its name is listed
     reader = Reader()
     reader.chats.append({"chat": ADMIN, "name": "管理员测试", "kind": "private", "last_at": 6.0})
     f = make(reader=reader, claude_relay_read_chats=f"{HER_NAME}, 管理员 测试")
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": peek.chat_ref(TOKEN, ADMIN)}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == peek.chat_ref(TOKEN, ADMIN)
     f = make(reader=reader, claude_relay_read_chats=HER_NAME)
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
     reader.chats = [c for c in reader.chats if c["chat"] != ADMIN]               # (not in the session list at all)
     f = make(reader=reader, claude_relay_read_chats=f"{HER_NAME}, 管理员 测试")
-    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": ""}
+    assert f.call("/relay/health")[1]["agent"]["admin_ref"] == ""
 
 
 # ── what an event is ──────────────────────────────────────────────────────

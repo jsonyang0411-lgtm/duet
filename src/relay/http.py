@@ -62,7 +62,8 @@ Every request carries ``Authorization: Bearer <CLAUDE_RELAY_TOKEN>``.
                                        no events when ``after`` is past ``last``): the feed of
                                        "chat X has something new" (AGENT_MODE, src/relay/agent_events.py; no text, no name;
                                        long-polls up to ``wait`` seconds; off: 404 as an unknown path; "features" has
-                                       "agent_events:1" and /relay/health has "agent": {"admin_ref"} while on)
+                                       "agent_events:1" and /relay/health has "agent": {"admin_ref", "last_poll_at"} while on:
+                                       the ref of the admin's own chat, and when this feed was last asked, epoch seconds or null)
 
 A separate server on its own port (not the console's), standard library only.
 ``/edge/*`` (the WeChat edge for the Mac business service, PRM_EDGE) is answered by
@@ -196,7 +197,7 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 answer[PRM_DB_KEY] = identity
             feed = getattr(self.relay, "agent_events", None)
             if isinstance(feed, agent_events.AgentEvents):      # (AGENT_MODE: which chat is the operator's: a ref, never a wxid)
-                answer["agent"] = {"admin_ref": feed.admin_ref()}
+                answer["agent"] = {"admin_ref": feed.admin_ref(), "last_poll_at": feed.last_poll_at}
             self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)

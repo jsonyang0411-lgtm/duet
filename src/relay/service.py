@@ -467,11 +467,39 @@ class ClaudeRelay:
             if len(self._notice_times) >= NOTIFY_PER_HOUR:
                 return 429, {"error": "too many", "retry_after": int(3600 - (now - self._notice_times[0])) + 1}
             self._notice_times.append(now)
-            self._notices.append({"text": masked, "source": source, "tries": 0, "next_at": now, "queued_at": now})
+        self._queue_notice(masked, source, now)
         logger.info("CLAUDE_RELAY_NOTIFY: a text of %d characters from %s (%s) queued for the admin's chat",
                     len(masked), source, address or "?")
-        self._wake.set()
         return 202, {"queued": True}
+
+    def _queue_notice(self, text: str, source: str, now: float) -> None:
+        """One text into the admin-notice queue (``_send_notices`` sends it to ADMIN_WXID's own chat, with its retries): what
+        ``notify`` does after its checks, and what the bot's own notices use (not counted against NOTIFY_PER_HOUR, and not
+        needing CLAUDE_RELAY_NOTIFY: the switch is for the tools' HTTP path)."""
+        with self._notice_lock:
+            self._notices.append({"text": text, "source": source, "tries": 0, "next_at": now, "queued_at": now})
+        self._wake.set()
+
+    def _watch_the_agent(self, now: float) -> None:
+        """AGENT_MODE: the agent has not asked for events for DEAD_AFTER_SEC while some wait (``AgentEvents.outage_due``): ONE
+        line to the admin's own chat, through the notice queue; again only after the agent polled and went quiet again.  Nothing
+        else is done (no fallback: the admin decides).  Never raises."""
+        feed = self.agent_events
+        if feed is None:
+            return
+        try:
+            if not feed.outage_due(now):
+                return
+            why = self.notify_problem()
+            if why:
+                logger.warning("AGENT_MODE: the agent has not asked for events for %d minutes, and the admin cannot be told: %s",
+                               agent_feed.DEAD_AFTER_SEC // 60, why)
+                return
+            self._queue_notice(agent_feed.DEAD_NOTICE, "agent_watch", now)
+            logger.warning("AGENT_MODE: the agent has not asked for events for %d minutes while some wait; the admin is told",
+                           agent_feed.DEAD_AFTER_SEC // 60)
+        except Exception:
+            logger.exception("AGENT_MODE: the watch on the agent failed")
 
     def _send_notices(self, now: float) -> None:
         """The queued texts of ``notify`` to ADMIN_WXID, in order.  One WeChat does not take is tried again every
@@ -1343,6 +1371,7 @@ class ClaudeRelay:
             self._expire_asks()
             return
         self._send_asks()
+        self._watch_the_agent(now)
         if self._notices:
             self._send_notices(now)
         agent = self.agent_send

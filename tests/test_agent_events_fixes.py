@@ -9,9 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from router_support import ADMIN
 from test_agent_events import Feed, f, make     # noqa: F401  (the fixtures)
-from test_agent_send_gate import GROUP, GROUP_NAME, HER, HER_NAME, OTHER, OTHER_NAME, Reader, TOKEN
+from test_agent_send_gate import ADMIN, GROUP, GROUP_NAME, HER, HER_NAME, OTHER, OTHER_NAME, Reader, TOKEN
 
 from src.relay import agent_events as feed_module
 from src.relay import peek as peek_module
@@ -240,3 +239,76 @@ def test_g5_the_session_list_is_reused_for_a_few_seconds_and_looked_at_again_for
     for _ in range(20):
         assert n.feed.admits_chat("999@chatroom") is False
     assert len(reads) == 2                                                    # (... and not again at once)
+
+
+# ── G9: nobody notices a dead agent ───────────────────────────────────────
+
+DEAD_LINE = ("Agent 已经 5 分钟没来取新消息了，这段时间达人的消息没人处理：请看一下 Agent 的窗口；"
+             "要先回到旧流程，把 AGENT_MODE 关掉重启机器人")
+
+
+def watched(make):
+    """A feed whose relay records what it sends to the admin (CLAUDE_RELAY_NOTIFY is off, as by default)."""
+    f = make()
+    f.told = []
+    f.relay._send = lambda chat, text: f.told.append((chat, text)) or True
+    assert f.relay.notify_on is False
+    return f
+
+
+def test_g9_health_says_when_the_feed_was_last_asked(f):
+    assert f.call("/relay/health")[1]["agent"] == {"admin_ref": "", "last_poll_at": None}
+    f.clock.now = 1_234_567.0
+    f.get()
+    assert f.call("/relay/health")[1]["agent"]["last_poll_at"] == 1_234_567.0
+    f.clock.now += 100
+    assert f.call("/relay/health")[1]["agent"]["last_poll_at"] == 1_234_567.0        # (health asks nothing of the feed)
+    f.get(after=0, wait=0)
+    assert f.call("/relay/health")[1]["agent"]["last_poll_at"] == 1_234_667.0
+
+
+def test_g9_five_silent_minutes_with_events_waiting_tell_the_admin_once_per_outage(make):
+    f = watched(make)
+    f.say(HER, HER_NAME)                                                        # somebody wrote; the agent never came
+    f.clock.now += 299
+    f.relay.tick()
+    assert f.told == []                                                         # (not yet 5 minutes)
+    f.clock.now += 2
+    f.relay.tick()
+    assert f.told == [(ADMIN, DEAD_LINE)]                                       # (one line, the admin's own chat, notify switch off)
+    for _ in range(5):
+        f.clock.now += 120
+        f.relay.tick()
+    assert len(f.told) == 1                                                     # (once per outage, not every round)
+    f.get()                                                                     # the agent is back ...
+    f.clock.now += 3600
+    f.relay.tick()
+    assert len(f.told) == 1                                                     # ... nothing waits (it fetched it) : quiet
+    f.say(OTHER, OTHER_NAME)                                                    # ... and goes quiet again, with something waiting
+    f.relay.tick()
+    assert len(f.told) == 2 and f.told[1] == (ADMIN, DEAD_LINE)                 # (a new outage: told again)
+    f.clock.now += 400
+    f.relay.tick()
+    assert len(f.told) == 2
+
+
+def test_g9_a_quiet_feed_nobody_polls_is_no_outage_and_the_notice_needs_no_notify_switch(make):
+    f = watched(make)
+    f.clock.now += 3600 * 5
+    f.relay.tick()
+    assert f.told == []                                                         # (nothing was said: nothing waits)
+    f.say(HER, HER_NAME)
+    f.relay.tick()
+    assert len(f.told) == 1                                                     # (a feed nobody ever polled: from when it opened)
+    assert f.call("/relay/notify", data=b'{"text": "x"}')[0] == 404             # (the tools' path stays an unknown one)
+
+
+def test_g9_when_the_admin_cannot_be_told_nothing_is_sent_and_no_fallback_is_made(make, caplog):
+    f = watched(make)
+    f.relay.creator_check = lambda wxid: True                                   # ADMIN_WXID is a creator's: no text goes there
+    f.say(HER, HER_NAME)
+    f.clock.now += 400
+    caplog.set_level(logging.WARNING)
+    f.relay.tick()
+    assert f.told == [] and "the admin cannot be told" in caplog.text
+    assert f.relay.agent_events is not None and f.events.admits_chat(HER)       # (the feed stays: no automatic fallback)
