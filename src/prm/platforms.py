@@ -1,4 +1,4 @@
-"""Platform actions of a creator deal: the platform CLIs on the Mac (小红书, 抖音, 淘宝, 聚水潭).
+"""Platform actions of a creator deal: the platform CLIs on the Mac (小红书, 抖音, 淘宝, 聚水潭, 微信小店).
 
 When Claude and a creator have agreed in WeChat (the platform, the product, the
 commission or the exclusive price, the creator's platform account), the draft may
@@ -77,6 +77,9 @@ REPLY_FIELDS = {
     "tb.campaign": {"{计划名}": "plan_name", "{计划ID}": "campaign_id"},
     "jst.sample_order": {"{寄样单号}": "sample_order_no"},
     "jst.return_order": {},             # (her reply is the kb's 「收到」: nothing of the 退样单 goes to her)
+    # 微信小店 (2026-12-09): no link, no 口令 on WeChat: she finds the products in her 视频号「带货助手」's 选品 herself
+    "wx.designated_commission": {},
+    "wx.exclusive_price": {},
 }
 PLACEHOLDER_LABELS = {LINK: "专属推广链接", "{渠道品ID}": "抖店渠道品 ID", "{渠道商品ID}": "小红书渠道商品 ID",
                       "{计划名}": "计划名", "{计划ID}": "计划 ID", "{寄样单号}": "聚水潭寄样单号",
@@ -86,7 +89,8 @@ PLACEHOLDER_LABELS = {LINK: "专属推广链接", "{渠道品ID}": "抖店渠道
 PLATFORMS = {"xhs": "小红书", "dy": "抖音", "tb": "淘宝", "jst": "聚水潭", "wx": "微信小店"}
 CLI_FILES = {"xhs": "bin/xhs.mjs", "dy": "bin/dy.mjs", "tb": "bin/oc.mjs", "jst": "bin/jst.mjs", "wx": "bin/wx.mjs"}
 # The platforms whose products make the catalogue (聚水潭 sends the 抖店 / 小红书 shops' products).  微信小店 (wx,
-# 2026-12-07) is only in the catalogue: no platform action of it, no sample order from it.
+# 2026-12-07) came into the catalogue first; its two actions (专属佣金, 专属价: WX_ACTIONS) followed on 2026-12-09; no
+# sample order is sent from it.
 CATALOG_PLATFORMS = ("xhs", "dy", "tb", "wx")
 
 # Outcomes of a write, as the CLIs say them (one per target), and what this module adds.
@@ -231,6 +235,26 @@ ACTIONS = {
                   "建好后按运单号读回，拿到退样单号和状态；核验成功才把回复发给她",
         "caveat": "建退样单这条写命令还没在真实账号上提交过：第一次执行后请到聚水潭「退样管理」核对",
     },
+    # 微信小店 (weixinshop, node bin/wx.mjs; 2026-12-09): the creator is her 视频号「带货 ID」 (``creator_platform_id``: wx
+    # and 16 of 0-9 a-f, ``wx_creator``), the products the wx catalogue's (``item_id`` and up to WX_MAX_ITEMS - 1 more)
+    "wx.designated_commission": {
+        "platform": "wx", "label": "微信小店 · 专属佣金（指定带货者的定向计划）",
+        "required": ("item_id", "creator_platform_id", "commission_rate"), "optional": ("extra_item_ids",),
+        "link": False,
+        "effect": "在微信小店（优选联盟）给这几个商品建「指定带货者」定向计划：只对这位带货者、普通佣金率、长期有效，"
+                  "提交即生效，不用她同意；微信上没有链接也没有口令，她在视频号「带货助手」的选品里就能找到这几款、加进橱窗",
+        "caveat": "这条写命令在 webot 里还没在真实店铺上执行过：第一次执行后请到微信小店「优选联盟 › 推广计划」按商品核对",
+    },
+    "wx.exclusive_price": {
+        "platform": "wx", "label": "微信小店 · 专属价（专属营销）",
+        "required": ("item_id", "creator_platform_id"), "optional": ("extra_item_ids",),
+        "link": False,
+        "effect": "照店里的做法给这位带货者的每个商品建一条专属营销：每个 SKU 现价的 9 折（按执行那一刻的现价算）、"
+                  "有效期从执行起 180 天，不改标题、不设专属库存；平台先审核（一两分钟），执行后系统隔一分钟读一次列表，"
+                  "读到「生效中」才算核验成功",
+        "caveat": "她要先有这个商品的专属佣金（定向计划），平台才让建；三次读回都还在审核中的，结果是「平台接受了，但读回没证实」，"
+                  "回复不会自动发：到微信小店「专属营销」看它生效了没有，不要再建一条",
+    },
 }
 ACTION_NAMES = tuple(ACTIONS)
 PARAM_LABELS = {
@@ -248,6 +272,8 @@ PARAM_LABELS = {
     "waybills": "她寄回的运单号", "comments": "退样单备注（写进聚水潭）",
     "styles": "点名的款（编码）",
 }
+# ... a 微信小店 action's own words for two of them (``describe``)
+WX_LABELS = {"creator_platform_id": "她的视频号带货 ID", "extra_item_ids": "同时开的其他商品"}
 # What the console's card says a named 口令 does (``effect_of``; the action's own ``effect`` stays the other shapes')
 NAMED_EFFECT = ("按点名的款（编码）在商品目录里找到小红书的商品：她还没有在跑的定向计划就新建一个（长期有效，每款按公司定的佣金），"
                 "执行后读出口令填进回复；她已经有在跑的计划，含这几款就只读出口令，缺哪几款就先把缺的加进去（加商品，读回核验），"
@@ -430,6 +456,23 @@ RETURN_FEATURE = f"{RETURN_ACTION}:1"
 RETURN_NAMES_FEATURE = f"{RETURN_ACTION}:2"
 # Actions without a product: no catalogue needed to preview or run them.
 NO_CATALOG_ACTIONS = (RETURN_ACTION,)
+# 微信小店 (weixinshop, 2026-12-09): 专属佣金 (`wx plan-add`) and 专属价 (`wx ex-add`).  A worker puts neither into a draft
+# for a bot that does not announce WX_FEATURE (an older bot refuses the action and keeps the reply as a plain draft);
+# a worker that can run them (its CLI, a valid ``wx_expect_shop``: ``wx_ready``) says so with WX_OP in X-Relay-Ops (the
+# bot's 「大脑」 offers its wx tool only then).
+WX_COMMISSION = "wx.designated_commission"
+WX_PRICE = "wx.exclusive_price"
+WX_ACTIONS = (WX_COMMISSION, WX_PRICE)
+WX_FEATURE = "wx.actions:1"
+WX_OP = "wx_actions"
+WX_MAX_ITEMS = 5                        # products of one action (the CLI's plan-add takes 5 a run, MAX_SPUS_PER_REQUEST)
+WX_RATE_MAX = 90                        # the platform's range of a 指定带货者 plan (the company's cap is lower: COMMISSION_CAP)
+WX_DISCOUNT = "0.9"                     # 专属价: 9 折 of each SKU's price at execution (the shop's live price, kb §6)
+WX_DAYS = 180                           # its window from the execution (the page's longest: half a year)
+WX_RECHECK_SEC = (60, 120, 180)         # after the last ex-add, `wx ex-list` read at these seconds while one is 审核中
+WX_PLAN_GAP_SEC = 5.0                   # before an unconfirmed plan-add is read back (`wx plan-list`)
+WX_LIVE_STATUS = 3                      # ex-list's 生效中 (11 审核中, 13 审核不通过)
+WX_REJECTED_STATUS = 13
 
 
 def plan_from_samples(action) -> bool:
@@ -690,7 +733,55 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
         out["day_budget"] = budget
     elif name == "jst.sample_order":
         out.update(_sample_order(raw, platform, lim, catalog))
+    elif name in WX_ACTIONS:
+        out["creator_platform_id"] = wx_creator(raw["creator_platform_id"])
+        extra = raw.get("extra_item_ids") or []
+        if not isinstance(extra, list) or len(extra) > WX_MAX_ITEMS - 1:
+            raise _err("bad_item", f"其他商品（extra_item_ids）要是列表，最多 {WX_MAX_ITEMS - 1} 个"
+                                   f"（加上 item_id 一共 {WX_MAX_ITEMS} 个）")
+        more = []
+        for other in extra:
+            other = _text_id(other, _DIGITS, "bad_item", "商品 ID")
+            if other == out["item_id"] or other in more:
+                raise _err("bad_item", f"商品 {other} 写了两次")
+            if catalog is not None and catalog_item(catalog, "wx", other) is None:
+                raise _err("not_in_catalog", f"商品 {other} 不在微信小店的商品目录里（kb/products.md）")
+            more.append(other)
+        if more:
+            out["extra_item_ids"] = more
+        if name == WX_COMMISSION:
+            rate = _decimal(raw["commission_rate"], "bad_rate", "佣金率", 0)
+            if not (Decimal(1) <= rate <= Decimal(WX_RATE_MAX)):
+                raise _err("bad_rate", f"微信小店定向计划的佣金率是整数百分比，1–{WX_RATE_MAX}，收到 {_plain(rate)}")
+            _cap_rate(rate, lim)
+            out["commission_rate"] = _plain(rate)
     return _with_note(out, raw)
+
+
+WX_NOT_SPH = ("这是视频号 ID（sph 开头），不是带货 ID：要她视频号的「带货 ID」（wx 开头、后面 16 位数字和 a–f），"
+              "微信小店只认这个")
+
+
+def wx_creator(value) -> str:
+    """Her 视频号「带货 ID」 as weixinshop's ``--appid`` takes it: ``wx`` and 16 of 0-9 a-f (``_WX_APPID``; upper case
+    and full-width written by a person taken as the lower-case ASCII it is).  A 视频号 ID (``sph…``), a name, a 微信号:
+    ``ActionError`` (the CLI refuses them).  The same shape as a shop's AppID: ``wx_ready`` keeps the shop's own out."""
+    if isinstance(value, bool) or not isinstance(value, str):
+        raise _err("bad_creator", "她的带货 ID 要是文字")
+    text = unicodedata.normalize("NFKC", value).strip()
+    if _WX_APPID.match(text.lower()):
+        return text.lower()
+    if text.lower().startswith("sph"):
+        raise _err("bad_creator", WX_NOT_SPH)
+    raise _err("bad_creator", f"她的带货 ID 格式不对：{text[:40]}（要 wx 开头、后面 16 位数字和 a–f，一共 18 位）")
+
+
+def wx_items(action) -> list:
+    """The products of a 微信小店 action, in its order: ``item_id`` and its ``extra_item_ids``."""
+    if not isinstance(action, dict):
+        return []
+    out = [str(action.get("item_id") or "")] + [str(i) for i in action.get("extra_item_ids") or []]
+    return [i for i in out if i]
 
 
 def _with_note(out: dict, raw: dict) -> dict:
@@ -1178,7 +1269,7 @@ def catalog_item(catalog: Optional[dict], platform: str, item_id: str) -> Option
 # one (kb/合作政策.md); so may a sample order (2026-11-28, the user: 「批准并执行」 with the reply emptied makes and
 # audits the order and sends her nothing: PrmService ``_platform_finished``); every other action says something when
 # it is done (the 口令 shape of xhs.direct_plan too: the code is what she asked for).
-QUIET_ACTIONS = ("dy.designated_commission", "xhs.direct_plan", "jst.sample_order")
+QUIET_ACTIONS = ("dy.designated_commission", "xhs.direct_plan", "jst.sample_order", "wx.designated_commission")
 
 
 def reply_fields(action, run=None) -> dict:
@@ -1322,7 +1413,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
             value = "、".join(value)
         elif key == "coupon_discount":
             value = f"{value} 折（直播价券；平常是 9 折）"
-        out.append({"label": PARAM_LABELS.get(key, key), "value": str(value)})
+        labels = WX_LABELS if action.get("action") in WX_ACTIONS else PARAM_LABELS
+        out.append({"label": labels.get(key) or PARAM_LABELS.get(key, key), "value": str(value)})
     if action.get("action") == "dy.channel_goods":        # what the shop's way fills in (the preview has the numbers)
         if "price" not in action:
             out.append({"label": PARAM_LABELS["price"], "value": "每个 SKU 日常价的 9 折，取整到元（每个 SKU 的数在预览里）"})
@@ -1332,6 +1424,11 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
         out.append({"label": "有效期", "value": "长期有效"})
     if action.get("action") == RETURN_ACTION and "comments" not in action:
         out.append({"label": PARAM_LABELS["comments"], "value": "（没有）"})
+    if action.get("action") == WX_PRICE:                  # what the shop's way fills in (the preview has each SKU's)
+        out.append({"label": "专属价", "value": "每个 SKU 现价的 9 折（按执行那一刻的现价算，每个 SKU 的数在预览里）"})
+        out.append({"label": "有效期", "value": f"从执行起 {WX_DAYS} 天"})
+    elif action.get("action") == WX_COMMISSION:
+        out.append({"label": "有效期", "value": "长期有效"})
     if catalog_entry and catalog_entry.get("title"):
         title = str(catalog_entry["title"])[:80]
         if len(action.get("items") or []) > 1:
@@ -1449,9 +1546,10 @@ def config(settings: dict) -> dict:
     platforms'), ``jst_expect_uid`` the sub-account the CLI must be logged in as (else exit 79),
     ``jst_logistics`` the couriers a sample order may use (the first one when the draft names none).
 
-    微信小店 (wx, 2026-12-07; only the catalogue, ``_sync_wx``): ``wx_expect_shop`` the shop's AppID (``_WX_APPID``) the
-    CLI must be logged in as (else exit 79, nothing read); set but not an AppID: ``wx_expect_shop_invalid`` and the
-    catalogue refuses to read (never quietly unchecked).
+    微信小店 (wx, 2026-12-07: the catalogue, ``_sync_wx``; 2026-12-09: the writes of WX_ACTIONS): ``wx_expect_shop`` the
+    shop's AppID (``_WX_APPID``) the CLI must be logged in as (else exit 79, nothing read or written); set but not an
+    AppID: ``wx_expect_shop_invalid`` and the catalogue refuses to read (never quietly unchecked).  A write runs only with a
+    valid one (``wx_ready``: missing is refused too; the catalogue still reads unchecked then, as before).
 
     A platform is usable when its folder holds its CLI (``bin/xhs.mjs`` …) and node is
     found; ``enabled`` says whether any is.
@@ -2923,6 +3021,10 @@ PLANS = {
     "jst.sample_order": (("create",), ("create", "audit")),
     # 退样单: the one create (the CLI reads its list back itself; the execution reads it back by the waybills once more)
     RETURN_ACTION: (("create",),),
+    # 微信小店 (2026-12-09): one `wx plan-add` for all the products; one `wx ex-add` a product (each with the ``confirm`` of
+    # its preview), then `wx ex-list` while one is 审核中
+    WX_COMMISSION: (("plan_add",),),
+    WX_PRICE: (("ex_add",),),
 }
 _VERDICT_RANK = ("error", "wrong_account", "wall", "login", "unavailable", "invalid", "blocked", "ready")
 
@@ -3090,6 +3192,10 @@ def check_plan(action: dict, plan) -> dict:
         out.update(_channel_plan(action, plan))         # the agreement: each SKU's price and stock, the shop's way
     elif action["action"] == RETURN_ACTION:
         out.update(_return_plan(action, plan))          # who she is in 聚水潭, as the preview found her
+    elif action["action"] == WX_COMMISSION:
+        out["confirm"] = _wx_confirm(plan.get("confirm"))
+    elif action["action"] == WX_PRICE:
+        out["items"] = _wx_price_plan(plan.get("items"), action)
     return out
 
 
@@ -3245,6 +3351,11 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
         out["problems"].append("没有执行：" + (cfg.get("missing", {}).get(platform)
                                             or f"这台 Mac 没有配置{PLATFORMS[platform]}的命令行项目"))
         return out
+    if platform == "wx":                         # (微信小店 writes only with the shop checked: never unchecked)
+        why = wx_ready(cfg, action)
+        if why:
+            out["problems"].append(f"没有执行：{why}（平台没有动）")
+            return out
     # 独享款 (``platforms.reserved``): checked again right before anything is written (the setting may have changed since
     # the preview); reserved now and she is not the creator it is kept for: NOT_RUN, the key not taken
     held = _reserved_run(action, approved, cfg, catalog, context, _runner(cfg, heartbeat)) if cfg.get("reserved") else ""
@@ -3271,7 +3382,7 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
         _EXECUTES[platform](action, cfg, approved, _runner(cfg, heartbeat), out,
                             {**(context or {}),
                              "catalog_entry": catalog_item(catalog, catalog_platform(action), action.get("item_id") or ""),
-                             "catalog": catalog})
+                             "catalog": catalog, "heartbeat": heartbeat})
         writes = [step for step in out["steps"] if step.get("execute")]
         outcome = worst(step.get("outcome") for step in writes) if writes else "NOT_RUN"
         done = {step["name"] for step in out["steps"] if step.get("outcome") in _DONE}
@@ -3309,8 +3420,10 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
 # anything is written; NOT_RUN, the ledger key not taken).  The creator in ``only``: not a byte changes for her.  The
 # problem line names the code or the product, never a creator's id.  Missing, empty or []: nothing of this happens.
 
-RESERVED_ACTIONS = ("jst.sample_order", "dy.designated_commission", "dy.channel_goods", "xhs.direct_plan")
-RESERVED_EARLY = ("dy.designated_commission", "dy.channel_goods", "xhs.direct_plan")    # checked before any command
+RESERVED_ACTIONS = ("jst.sample_order", "dy.designated_commission", "dy.channel_goods", "xhs.direct_plan",
+                    "wx.designated_commission", "wx.exclusive_price")
+RESERVED_EARLY = ("dy.designated_commission", "dy.channel_goods", "xhs.direct_plan",     # checked before any command
+                  "wx.designated_commission", "wx.exclusive_price")
 RESERVED_STEP = "reserved"
 RESERVED_LABEL = "独享款（这台电脑 config.json 的 platforms.reserved）"
 RESERVED_NOTE_MAX = 60
@@ -3445,9 +3558,10 @@ def reserved_problem(action: dict, cfg: dict, catalog, *, ids=(), codes=(), item
                 hits.append(_said("、".join(labels)) + _reserved_kind(entry))
         return ("；".join(hits) + f"，不能寄给她：寄样单把{'这几顶' if len(held) > 1 else '这顶'}去掉再建"
                 if hits else "")
-    platform = "xhs" if name == "xhs.direct_plan" else "dy"
+    platform = "xhs" if name == "xhs.direct_plan" else "wx" if name in WX_ACTIONS else "dy"
     mine = _ids_of([action.get("creator_platform_id"), *ids])
-    products = [str(i) for i in (items if items is not None else [action.get("item_id")]) if i]
+    products = [str(i) for i in (items if items is not None else wx_items(action) if name in WX_ACTIONS
+                                 else [action.get("item_id")]) if i]
     hits = []
     for entry in entries:
         if mine & set(entry["only"]):
@@ -6140,6 +6254,531 @@ def _sync_wx(cfg: dict, progress) -> dict:
     return {"items": items, "notes": notes, "complete": complete}
 
 
+# ── 微信小店的写 (weixinshop, node bin/wx.mjs; 2026-12-09) ──────────────────────────────────────────────────────────
+# Two actions (WX_ACTIONS), on the weixinshop session's contract of 2026-12-09:
+# - wx.designated_commission: `wx plan-add --spu=A,B --appid=<her 带货 ID> --rate=N --expect-shop=<AppID>`: a 指定带货者
+#   定向计划, long-term, one run for all the products (no --boost-rate);
+# - wx.exclusive_price: `wx ex-add --spu=<one> --appid=… --discount=0.9 --days=180 --expect-shop=…`, a run a product
+#   (no --stock, no --title).
+# A write without --execute is a preview: its JSON ``{command, preview, outcome, sent, confirm (12 hex), rows[], hint,
+# identity {verdict MATCH}, talent, requests}``, a row ``{targetId, outcome[, blocked, detail]}``.  The approval carries
+# the preview's ``confirm`` (``check_plan``) and the execution passes it back (`--execute --confirm=`): anything changed
+# since, the CLI sends nothing (rows STATE_CONFLICT, exit 2: WX_CHANGED), never tried again.  Exit codes as dy / xhs: 2
+# the only one that guarantees nothing was sent; 76 / 77 / 79 stop; any other: the JSON's ``sent`` and rows say.
+# An ex-add the platform took is 审核中 first (ACCEPTED_UNVERIFIED): `wx ex-list` is read at WX_RECHECK_SEC after the last
+# write (the job's heartbeat meanwhile); her row 生效中 (WX_LIVE_STATUS) is VERIFIED_SUCCESS, 审核不通过 FAILED, anything
+# else stays ACCEPTED_UNVERIFIED (the reply is not sent by itself; it is never written again).  A plan-add not confirmed
+# (ACCEPTED_UNVERIFIED; INDETERMINATE: a timeout kills the CLI, it may have sent) is read back with `wx plan-list --spu=`
+# (a live 指定带货者 plan holding her at the rate, long-term: VERIFIED_SUCCESS); it is never run again (the CLI keeps no
+# record across runs).  Writes only with a valid ``wx_expect_shop`` (``wx_ready``: the preview and the execution); the
+# catalogue may still read without one.  The shop's AppID reaches no step, fact, problem or log line (``_wx_scrub``: the
+# shop's as WX_SHOP_WORD, any other AppID but hers as WX_OTHER_WORD); of `ex-list` / `plan-list` only her own rows are kept
+# (other creators' names and AppIDs are in them).  stdout / stderr are read as UTF-8 (``run_cli``), on Windows too.
+
+WX_STEPS = {"plan_add": ("微信小店 · 给带货者开定向计划（专属佣金）", "plan-add"),
+            "plan_check": ("微信小店 · 读回推广计划（只读）", "plan-list"),
+            "ex_add": ("微信小店 · 专属价（专属营销）", "ex-add"),
+            "ex_check": ("微信小店 · 读回专属营销列表（只读）", "ex-list")}
+WX_SHOP_INVALID = ("这台电脑 config.json 的 platforms.wx_expect_shop 填了但不是店铺的 AppID（wx 开头、后面 16 位 0-9 a-f）："
+                   "微信小店的写命令一律要核对登录的是哪家店，改好再预览")
+WX_SHOP_MISSING = ("这台电脑 config.json 的 platforms 里没有 wx_expect_shop（店铺的 AppID）：微信小店的写命令一律要核对登录的"
+                   "是哪家店，配好再预览")
+WX_IS_SHOP = "这个带货 ID 就是这台电脑配的店铺自己的 AppID，不是她的：请核对她视频号的带货 ID"
+WX_CHANGED = ("和预览时不一样了（平台上的现状、带货者或要写的内容变了），命令什么都没发，平台没有动："
+              "请点「重新预览」，看过新的预览再批")
+WX_SHOP_WORD, WX_OTHER_WORD = "（店铺 AppID）", "（另一个 AppID）"
+_WX_CONFIRM = re.compile(r"^[0-9a-f]{12}$")
+_wx_sleep = time.sleep                  # (the waits before a read-back; a test puts its own here)
+
+
+def wx_ready(cfg: dict, action: Optional[dict] = None) -> str:
+    """Why a 微信小店 write may not run on this computer ("" = it may): ``wx_expect_shop`` not a shop's AppID
+    (WX_SHOP_INVALID) or not set (WX_SHOP_MISSING): a write never goes unchecked; the action's 带货 ID is the shop's own
+    (WX_IS_SHOP)."""
+    if cfg.get("wx_expect_shop_invalid"):
+        return WX_SHOP_INVALID
+    if not _WX_APPID.match(str(cfg.get("wx_expect_shop") or "")):
+        return WX_SHOP_MISSING
+    if isinstance(action, dict) and str(action.get("creator_platform_id") or "").lower() == cfg["wx_expect_shop"]:
+        return WX_IS_SHOP
+    return ""
+
+
+def wx_offered(cfg: Optional[dict]) -> bool:
+    """Can this computer run the 微信小店 actions: its CLI there (``dirs``) and a valid ``wx_expect_shop``?"""
+    return bool(cfg) and "wx" in (cfg.get("dirs") or {}) and wx_ready(cfg) == ""
+
+
+def _wx_confirm(value) -> str:
+    text = value if isinstance(value, str) else ""
+    if not _WX_CONFIRM.match(text):
+        raise _err("bad_plan", "批准里没有预览给的 confirm（12 位 0-9 a-f）")
+    return text
+
+
+def _wx_price_plan(value, action: dict) -> list:
+    """An approval's 专属价 items: one a product of the action, in its order, each its preview's ``confirm`` and every
+    SKU's 专属价 in fen (``fen``: what the read-back of an execution without an answer holds her row to)."""
+    items = wx_items(action)
+    given = [str(v.get("item_id") or "") if isinstance(v, dict) else "" for v in value] if isinstance(value, list) else []
+    if given != items:
+        raise _err("bad_plan", "专属价的批准要一款一条（商品和动作里的一样、顺序一样）")
+    out = []
+    for v in value:
+        skus = v.get("skus")
+        if not isinstance(skus, list) or not 1 <= len(skus) <= MAX_CHANNEL_SKUS:
+            raise _err("bad_plan", "专属价的批准里没有每个 SKU 的专属价")
+        clean = []
+        for s in skus:
+            fen = s.get("fen") if isinstance(s, dict) else None
+            if not (isinstance(s, dict) and _DIGITS.match(str(s.get("sku_id") or "")) and _is_int(fen)
+                    and 1 <= fen <= 10 ** 9):
+                raise _err("bad_plan", "专属价的批准里有一个 SKU 的专属价不对")
+            clean.append({"sku_id": str(s["sku_id"]), "fen": fen})
+        out.append({"item_id": str(v["item_id"]), "confirm": _wx_confirm(v.get("confirm")), "skus": clean})
+    return out
+
+
+def _wx_argv(cfg: dict, command: str, opts: list, *, execute: bool = False, confirm: str = "") -> list:
+    """A wx command line: ``--expect-shop=`` always (a write never goes unchecked; a read only of that shop); a write's
+    execution with ``--execute --confirm=<its preview's>``."""
+    tail = [f"--expect-shop={cfg['wx_expect_shop']}"]
+    if execute:
+        tail += ["--execute", f"--confirm={_wx_confirm(confirm)}"]
+    return [cfg["node"], CLI_FILES["wx"], command, *opts, *tail]
+
+
+def _wx_commission_opts(action: dict) -> list:
+    return [f"--spu={','.join(wx_items(action))}", f"--appid={action['creator_platform_id']}",
+            f"--rate={action['commission_rate']}"]
+
+
+def _wx_price_opts(action: dict, item: str) -> list:
+    return [f"--spu={item}", f"--appid={action['creator_platform_id']}", f"--discount={WX_DISCOUNT}", f"--days={WX_DAYS}"]
+
+
+def _wx_hide(text: str, cfg: dict, keep: str) -> str:
+    """``text`` without any AppID but her 带货 ID (``keep``): the shop's as WX_SHOP_WORD, another as WX_OTHER_WORD."""
+    shop = str(cfg.get("wx_expect_shop") or "")
+    if shop:
+        text = text.replace(shop, WX_SHOP_WORD)
+    return _WX_APPID_IN.sub(lambda m: m.group(0) if m.group(0) == keep else WX_OTHER_WORD, text)
+
+
+def _wx_scrub(value, cfg: dict, keep: str):
+    """Every string of ``value`` (a step, a list of problems or facts) through ``_wx_hide``."""
+    if isinstance(value, str):
+        return _wx_hide(value, cfg, keep)
+    if isinstance(value, list):
+        return [_wx_scrub(v, cfg, keep) for v in value]
+    if isinstance(value, dict):
+        return {k: _wx_scrub(v, cfg, keep) for k, v in value.items()}
+    return value
+
+
+def _wx_scrub_into(holder: dict, cfg: dict, keep: str) -> None:
+    for key in ("steps", "problems", "facts"):
+        if isinstance(holder.get(key), list):
+            holder[key] = _wx_scrub(holder[key], cfg, keep)
+
+
+def _wx_run(cfg: dict, run_one, name: str, opts: list, *, execute: bool = False, confirm: str = "",
+            item: str = "") -> tuple:
+    """One wx command: ``(run, its JSON object or None, its step)``; ``item`` named in the step's label."""
+    label, command = WX_STEPS[name]
+    run = run_one(_wx_argv(cfg, command, opts, execute=execute, confirm=confirm), "wx", execute)
+    data = parse_json(run.stdout)
+    rec = _step(name, _clip(f"{label}：商品 {item}", 60) if item else label, run, execute)
+    return run, (data if isinstance(data, dict) else None), rec
+
+
+def _wx_unavailable(name: str, why: str) -> dict:
+    return {"name": name, "label": WX_STEPS[name][0], "execute": False, "command": "", "exit_code": None, "seconds": 0,
+            "verdict": "unavailable", "outcome": "", "problems": [why], "facts": [], "raw": ""}
+
+
+def _wx_target(row: dict) -> str:
+    """A row's product (an ex-add row's ``targetId`` is 「<spu>:<appid>」)."""
+    return str(row.get("spu") or str(row.get("targetId") or "").split(":")[0])
+
+
+def _wx_verdict(run: CliRun, data, rows: list, rec: dict) -> str:
+    """ready / blocked / login / wall / wrong_account / error of a wx write's preview: a row ``blocked`` (or
+    STATE_CONFLICT / FAILED) blocks it, with the CLI's own words; exit 2 is never ready."""
+    if run.exit_code in _EXIT_VERDICT and data is None:
+        rec["problems"].append(_exit_problem(run))
+        return _EXIT_VERDICT[run.exit_code]
+    if data is None or run.error or run.stopped:
+        rec["problems"].append(_exit_problem(run) if (run.exit_code or run.error or run.stopped) else "命令没有输出 JSON")
+        return "error"
+    if not rows:
+        rec["problems"].append("预览结果里没有目标行")
+        return "error"
+    verdict = "ready"
+    for row in rows:
+        if row.get("blocked") or row.get("outcome") in ("FAILED", "STATE_CONFLICT"):
+            rec["problems"].append(_clip(f"商品 {_wx_target(row)}：{row.get('blocked') or row.get('detail') or row.get('outcome')}",
+                                         500))
+            verdict = "blocked"
+    if run.exit_code in _EXIT_VERDICT:
+        rec["problems"].append(_exit_problem(run))
+        return _EXIT_VERDICT[run.exit_code]
+    if run.exit_code not in (0, 2):
+        rec["problems"].append(_exit_problem(run))
+        return "error"
+    if run.exit_code == 2 and verdict == "ready":
+        rec["problems"].append(_exit_problem(run))
+        return "blocked"
+    return verdict
+
+
+def _wx_previewed(data: dict, rec: dict) -> str:
+    """The ``confirm`` of a ready wx preview, held to its shape (a preview that sent nothing, the shop checked:
+    ``identity`` MATCH, a confirm of 12 hex); anything else makes the step an error (never approvable)."""
+    if rec["verdict"] != "ready":
+        return ""
+    why = ""
+    if data.get("preview") is not True or data.get("sent") is not False:
+        why = "命令的答复不像预览（preview / sent 不对）"
+    elif not isinstance(data.get("identity"), dict) or data["identity"].get("verdict") != "MATCH":
+        why = "答复里没有核对店铺（identity 不是 MATCH）"
+    elif not _WX_CONFIRM.match(str(data.get("confirm") or "")):
+        why = "预览没给 confirm"
+    if why:
+        rec["verdict"] = "error"
+        rec["problems"].append(why + "：不能批准")
+        return ""
+    return str(data["confirm"])
+
+
+def _wx_talent(rec: dict, talent, action: dict) -> None:
+    """The 带货者 the CLI found for her 带货 ID: a fact for the operator to check against the chat; another one's, one the
+    platform says cannot join (``canJoin`` false) or blacklisted: not ready."""
+    if not isinstance(talent, dict):
+        if rec["verdict"] == "ready":
+            rec["verdict"] = "error"
+            rec["problems"].append("预览里没有带货者是谁（talent）：不能批准")
+        return
+    accounts = [_clip(a, 30) for a in talent.get("accounts") or [] if isinstance(a, str) and a.strip()][:3]
+    rec["facts"].append(_fact("带货者（请核对是不是聊天里这位）", _clip(talent.get("name") or "（没有名字）", 40)
+                              + (f"（视频号：{'、'.join(accounts)}）" if accounts else "")))
+    why = ""
+    if str(talent.get("appid") or "") != action["creator_platform_id"]:
+        why = "平台找到的带货者不是这个带货 ID"
+    elif talent.get("canJoin") is False:
+        why = "平台说这位带货者现在不能加" + (f"：{_clip(talent.get('cannotJoinReason'), 120)}"
+                                     if talent.get("cannotJoinReason") else "")
+    elif talent.get("blacklisted") is True:
+        why = "这位带货者在店铺的黑名单里"
+    if why and rec["verdict"] in ("ready", "blocked"):
+        rec["verdict"] = "error" if why.startswith("平台找到") else "blocked"
+        rec["problems"].append(why)
+
+
+def _preview_wx_commission(action: dict, cfg: dict, run_one, block: dict, context: Optional[dict] = None) -> None:
+    """`wx plan-add` without --execute: each product's current rate, what it will set, what stops it; the 带货者."""
+    try:
+        why = wx_ready(cfg, action)
+        if why:
+            block["steps"].append(_wx_unavailable("plan_add", why))
+            return
+        run, data, rec = _wx_run(cfg, run_one, "plan_add", _wx_commission_opts(action))
+        rows = _rows(data, "rows")
+        rec["verdict"] = _wx_verdict(run, data, rows, rec)
+        block["steps"].append(rec)
+        if data is None:
+            return
+        for row in rows:
+            title = _clip(row.get("title") or "", 40)
+            if row.get("outcome") == "NO_CHANGE_NEEDED":
+                text = f"已经是这样，不用写：{row.get('detail') or ''}"
+            else:
+                text = str(row.get("willSet") or "")
+                if row.get("currentRate") not in (None, ""):
+                    text += f"（她现在在这款上是 {row['currentRate']}%）"
+                if row.get("note"):
+                    text += f"；{row['note']}"
+            rec["facts"].append(_fact(f"商品 {_wx_target(row)}" + (f"「{title}」" if title else ""), text))
+        _wx_talent(rec, data.get("talent"), action)
+        confirm = _wx_previewed(data, rec)
+        if rec["verdict"] == "ready":
+            block["run"] = {"steps": ["plan_add"], "confirm": confirm}
+            block["facts"].append(_fact("批准以后", "带上这次预览的 confirm 执行一次 plan-add：带货者、商品的现状和预览时"
+                                                  "不一样就什么都不发（重新预览再批）；读回核验，不重试"))
+    finally:
+        _wx_scrub_into(block, cfg, action["creator_platform_id"])
+
+
+def _wx_sku_facts(rec: dict, row: dict, catalog, item: str) -> list:
+    """Each SKU of an ex-add preview as a fact (its 商家编码, 现价 → 专属价) and the approval's ``skus`` ([] when one is not
+    of its shape, or its 专属价 is not 9 折 of its price: never approvable).  A code the catalogue's product has not:
+    one fact (the catalogue may be old; the operator compares)."""
+    out, odd = [], []
+    known = {str(s.get("code") or "").strip().upper() for s in (catalog_item(catalog, "wx", item) or {}).get("skus") or []
+             if isinstance(s, dict) and s.get("code")}
+    for sku in row.get("skus") or []:
+        if not isinstance(sku, dict):
+            return []
+        fen, price = sku.get("exPriceFen"), sku.get("price")
+        try:
+            price_fen = Decimal(str(price)) * 100
+        except (InvalidOperation, ValueError):
+            return []
+        if not (_DIGITS.match(str(sku.get("skuId") or "")) and _is_int(fen) and fen >= 1
+                and abs(Decimal(fen) - price_fen * Decimal(WX_DISCOUNT)) <= 1):
+            rec["problems"].append(f"SKU {_clip(sku.get('code') or sku.get('skuId'), 40)} 的专属价不是现价的 9 折：不能批准")
+            return []
+        code = str(sku.get("code") or "").strip()
+        rec["facts"].append(_fact(f"SKU {code or sku.get('skuId')} {_clip(sku.get('spec') or '', 20)}",
+                                  f"现价 {price} 元 → 专属价 {sku.get('exPrice')} 元（9 折）"))
+        if known and code and code.upper() not in known:
+            odd.append(code)
+        out.append({"sku_id": str(sku["skuId"]), "fen": fen})
+    if odd:
+        rec["facts"].append(_fact("注意（SKU 编码）", f"{'、'.join(odd[:5])} 不在商品目录的这一款里：先核对预览的是不是这一款"
+                                                    "（商品目录可能旧了）"))
+    return out
+
+
+def _preview_wx_price(action: dict, cfg: dict, run_one, block: dict, context: Optional[dict] = None) -> None:
+    """`wx ex-add` without --execute, a product at a time: each SKU's 现价 → 专属价 (9 折), the window, what stops it."""
+    catalog = (context or {}).get("catalog")
+    try:
+        why = wx_ready(cfg, action)
+        if why:
+            block["steps"].append(_wx_unavailable("ex_add", why))
+            return
+        approved = []
+        for item in wx_items(action):
+            run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item), item=item)
+            rows = _rows(data, "rows")
+            rec["verdict"] = _wx_verdict(run, data, rows, rec)
+            block["steps"].append(rec)
+            row = next((r for r in rows if _wx_target(r) == item), None)
+            if data is not None and row is not None:
+                title = _clip(row.get("productTitle") or "", 40)
+                if title:
+                    rec["facts"].append(_fact(f"商品 {item}", title))
+                skus = _wx_sku_facts(rec, row, catalog, item) if rec["verdict"] == "ready" else []
+                window = row.get("window") if isinstance(row.get("window"), dict) else {}
+                if window:
+                    rec["facts"].append(_fact("有效期", f"从执行起 {window.get('days') or WX_DAYS} 天（预览时算是 "
+                                                        f"{window.get('begin') or '?'} 到 {window.get('end') or '?'}）"))
+                _wx_talent(rec, row.get("talent"), action)
+                confirm = _wx_previewed(data, rec)
+                if rec["verdict"] == "ready" and not skus:
+                    rec["verdict"] = "error"
+                    rec["problems"].append("预览里没有每个 SKU 的专属价：不能批准")
+                if rec["verdict"] == "ready":
+                    approved.append({"item_id": item, "confirm": confirm, "skus": skus})
+            elif rec["verdict"] == "ready":
+                rec["verdict"] = "error"
+                rec["problems"].append(f"预览结果里没有商品 {item} 这一行")
+            if rec["verdict"] in ("login", "wall", "wrong_account", "error"):
+                break                            # (the next products' previews would stop the same way)
+        if len(approved) == len(wx_items(action)):
+            block["run"] = {"steps": ["ex_add"], "items": approved}
+            block["facts"].append(_fact("批准以后", "一款一次 ex-add，带上它预览的 confirm：现价、SKU、带货者和预览时不一样就"
+                                                  "什么都不发（重新预览再批）；平台先审核，系统在执行后一、二、三分钟各读一次"
+                                                  "专属营销列表，读到「生效中」才算核验成功"))
+    finally:
+        _wx_scrub_into(block, cfg, action["creator_platform_id"])
+
+
+def _wx_outcome(run: CliRun, data, rows: list, rec: dict) -> str:
+    """An executed wx write's outcome (``_execute_outcome``: the worst of its rows; without JSON, FAILED only when the
+    CLI stopped before it could send, else INDETERMINATE); one that changed since its preview says so (WX_CHANGED)."""
+    outcome = _execute_outcome(run, data, rows, rec)
+    if data is not None and outcome == "STATE_CONFLICT" and data.get("sent") is not True:
+        rec["problems"].append(WX_CHANGED)
+    return outcome
+
+
+def _wx_wait(seconds: float, heartbeat=None) -> None:
+    """Wait ``seconds`` before a read-back, telling the job it is alive every 20 s (a cancel changes nothing now: the
+    write went already)."""
+    left = max(0.0, float(seconds))
+    while left > 0:
+        chunk = min(left, 20.0)
+        _wx_sleep(chunk)
+        left -= chunk
+        if heartbeat is not None:
+            _says_cancel(heartbeat)
+
+
+def _execute_wx(action: dict, cfg: dict, plan: dict, run_one, record: dict, context: Optional[dict] = None) -> None:
+    try:
+        if action["action"] == WX_COMMISSION:
+            _execute_wx_commission(action, cfg, plan, run_one, record, context or {})
+        else:
+            _execute_wx_price(action, cfg, plan, run_one, record, context or {})
+    finally:
+        _wx_scrub_into(record, cfg, action["creator_platform_id"])
+
+
+def _execute_wx_commission(action: dict, cfg: dict, plan: dict, run_one, record: dict, context: dict) -> None:
+    """The approved plan-add, once, with its preview's ``confirm``; one not confirmed is read back (``_wx_plans_back``)."""
+    run, data, rec = _wx_run(cfg, run_one, "plan_add", _wx_commission_opts(action), execute=True,
+                             confirm=plan["confirm"])
+    record["steps"].append(rec)
+    rows = _rows(data, "rows")
+    outcome = rec["outcome"] = _wx_outcome(run, data, rows, rec)
+    ids = [f"商品 {_wx_target(r)}：{r['observed']['planId']}" for r in rows
+           if isinstance(r.get("observed"), dict) and r["observed"].get("planId")]
+    if ids:
+        rec["facts"].append(_fact("定向计划", "；".join(ids[:WX_MAX_ITEMS])))
+    if outcome in _DONE:
+        return
+    if outcome in ("FAILED", "STATE_CONFLICT"):
+        record["problems"].extend(rec["problems"][-3:] or ["命令没说为什么"])
+        return
+    if outcome not in ("ACCEPTED_UNVERIFIED", "INDETERMINATE"):     # (a side effect, a state seen: a person looks)
+        record["problems"].append(f"定向计划可能已经建了（{outcome}）：不要再建，到微信小店「优选联盟 › 推广计划」按商品核对")
+        return
+    _wx_wait(WX_PLAN_GAP_SEC, context.get("heartbeat"))
+    found = _wx_plans_back(action, cfg, run_one, record)
+    items = wx_items(action)
+    if found is not None and set(items) <= found:
+        rec["facts"].append(_fact("读回", f"命令没核实（{outcome}），按商品读回的计划列表里每款都有对她生效的"
+                                         f"{action['commission_rate']}% 长期有效的定向计划：算建好了"))
+        rec["outcome"] = VERIFIED
+        return
+    missing = [i for i in items if i not in (found or set())]
+    record["problems"].append(f"定向计划可能已经建了（{outcome}），商品 {'、'.join(missing)} 读回"
+                              f"{'没读成' if found is None else '还没看到'}：不要再建（会多出一条），"
+                              "到微信小店「优选联盟 › 推广计划」按商品核对")
+
+
+def _wx_plans_back(action: dict, cfg: dict, run_one, record: dict) -> Optional[set]:
+    """`wx plan-list --spu=` of each product (read-only): the products with a live 指定带货者 plan holding her at the rate,
+    long-term; None when a list could not be read (a step says why).  Only her plans are kept of the answers."""
+    keep, found = action["creator_platform_id"], set()
+    rate = Decimal(str(action["commission_rate"]))
+    for item in wx_items(action):
+        run, data, rec = _wx_run(cfg, run_one, "plan_check", [f"--spu={item}"], item=item)
+        record["steps"].append(rec)
+        rows = data.get("rows") if data is not None else None
+        if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+            rec["verdict"] = _EXIT_VERDICT.get(run.exit_code) or "error"
+            failed = run.exit_code or run.error or run.stopped
+            rec["problems"].append("读回没读成：" + (_exit_problem(run) if failed else "命令没有输出计划列表"))
+            rec["raw"] = _clip(run.stderr, 1000)
+            return None
+        hers = [p for p in rows if isinstance(p, dict) and p.get("type") == 300 and p.get("active") is True
+                and any(isinstance(t, dict) and t.get("appid") == keep for t in p.get("talents") or [])]
+        good = [p for p in hers if _amount(p.get("rate")) == rate and p.get("longTerm") is True]
+        rec["verdict"] = "ready"
+        rec["raw"] = json.dumps({"spu": item, "rows": [{k: p.get(k) for k in ("planId", "status", "rate", "boost", "longTerm")}
+                                                      for p in hers]}, ensure_ascii=False)
+        rec["facts"].append(_fact("读回", f"定向计划 {good[0].get('planId')}（{good[0].get('rate')}%，长期有效）" if good
+                                  else "计划列表里还没有对她生效的这个佣金率、长期有效的定向计划"))
+        if good:
+            found.add(item)
+    return found
+
+
+def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict, context: dict) -> None:
+    """The approved ex-adds, a product at a time, each with its preview's ``confirm``; the first that did not go
+    (FAILED, STATE_CONFLICT, INDETERMINATE, a stop) ends the rest (NOT run: said); those 审核中 (ACCEPTED_UNVERIFIED) are
+    looked for in `wx ex-list` afterwards (``_wx_recheck``)."""
+    pending, left, stop = [], [], False
+    for entry in plan["items"]:
+        item = entry["item_id"]
+        if stop:
+            left.append(item)
+            continue
+        run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item), execute=True,
+                                 confirm=entry["confirm"], item=item)
+        record["steps"].append(rec)
+        rows = _rows(data, "rows")
+        outcome = rec["outcome"] = _wx_outcome(run, data, rows, rec)
+        row = next((r for r in rows if _wx_target(r) == item), {})
+        observed = row.get("observed") if isinstance(row.get("observed"), dict) else {}
+        if observed.get("statusName"):
+            rec["facts"].append(_fact("平台的状态", _clip(observed["statusName"], 20)))
+        if outcome in _DONE:
+            continue
+        if outcome in ("ACCEPTED_UNVERIFIED", "INDETERMINATE"):
+            begin = (row.get("window") or {}).get("beginTime") if isinstance(row.get("window"), dict) else None
+            pending.append({"item": item, "rec": rec, "begin": begin if _is_int(begin) else None,
+                            "fen": {s["sku_id"]: s["fen"] for s in entry["skus"]}})
+            stop = outcome == "INDETERMINATE" or run.exit_code in _EXIT_VERDICT
+            continue
+        stop = True
+        if outcome in ("FAILED", "STATE_CONFLICT"):
+            record["problems"].extend(rec["problems"][-3:] or ["命令没说为什么"])
+        else:
+            record["problems"].append(f"商品 {item} 的专属价可能已经建了（{outcome}）：不要再建，到微信小店「专属营销」核对")
+    if left:
+        record["problems"].append(f"没有执行：商品 {'、'.join(left)} 的专属价（前一款没成，后面的就没发），平台没有动")
+        record["incomplete"] = True
+    if pending:
+        _wx_recheck(action, cfg, run_one, record, pending, context.get("heartbeat"))
+
+
+def _wx_ex_row(rows: list, wanted: dict) -> Optional[dict]:
+    """Her ex-list row of a write (``wanted``: its product, the window's begin the CLI said, every SKU's 专属价 in fen):
+    its SKUs at those prices, and the begin the CLI said when it said one; else the one such row of the product not
+    ended (2 已结束, 4 已删除: none was there at the preview, the CLI blocks a second one)."""
+    mine = [r for r in rows if str(r.get("spu") or "") == wanted["item"] and _is_int(r.get("status"))
+            and {str(k.get("skuId")): k.get("priceFen") for k in r.get("skus") or [] if isinstance(k, dict)}
+            == wanted["fen"]]
+    if wanted["begin"] is not None:
+        mine = [r for r in mine if isinstance(r.get("window"), dict) and r["window"].get("beginTime") == wanted["begin"]]
+    else:
+        mine = [r for r in mine if r["status"] not in (2, 4)]
+    return mine[0] if len(mine) == 1 else None
+
+
+def _wx_recheck(action: dict, cfg: dict, run_one, record: dict, pending: list, heartbeat=None) -> None:
+    """`wx ex-list` (read-only) at WX_RECHECK_SEC after the last write while one of ``pending`` is not settled: 生效中
+    (WX_LIVE_STATUS) VERIFIED_SUCCESS, 审核不通过 FAILED (its reason said); one read that fails ends the looking.  Only her
+    rows of these products are kept of the answer.  The unsettled stay ACCEPTED_UNVERIFIED / INDETERMINATE: never written
+    again."""
+    keep, items = action["creator_platform_id"], {p["item"] for p in pending}
+    started, step = time.monotonic(), None
+    for delay in WX_RECHECK_SEC:
+        waiting = [p for p in pending if p["rec"]["outcome"] not in (VERIFIED, "FAILED")]
+        if not waiting:
+            break
+        _wx_wait(delay - (time.monotonic() - started), heartbeat)
+        run, data, got = _wx_run(cfg, run_one, "ex_check", [])
+        if step is None:
+            step = got
+            record["steps"].append(step)
+        else:
+            step.update({k: got[k] for k in ("command", "exit_code", "seconds")})
+        rows = data.get("rows") if data is not None else None
+        if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+            step["verdict"] = _EXIT_VERDICT.get(run.exit_code) or "error"
+            failed = run.exit_code or run.error or run.stopped
+            step["problems"].append("读回没读成：" + (_exit_problem(run) if failed else "命令没有输出专属营销列表"))
+            step["raw"] = _clip(run.stderr, 1000)
+            break
+        mine = [r for r in rows if isinstance(r, dict) and r.get("promoterId") == keep and str(r.get("spu") or "") in items]
+        step["verdict"] = "ready"
+        step["raw"] = json.dumps({"rows": [{k: r.get(k) for k in ("spu", "status", "statusName", "window", "price", "skus")}
+                                          for r in mine]}, ensure_ascii=False)
+        for p in waiting:
+            row = _wx_ex_row(mine, p)
+            if row is None:
+                continue
+            if row["status"] == WX_LIVE_STATUS:
+                p["rec"]["outcome"] = VERIFIED
+                window = row.get("window") if isinstance(row.get("window"), dict) else {}
+                p["rec"]["facts"].append(_fact("读回", f"专属营销列表里这一条是「生效中」（{window.get('begin') or '?'} 起，"
+                                                     f"到 {window.get('end') or '?'}）：核验成功"))
+            elif row["status"] == WX_REJECTED_STATUS:
+                p["rec"]["outcome"] = "FAILED"
+                reason = _clip(row.get("auditFailReason") or "", 120)
+                p["rec"]["problems"].append("平台审核不通过" + (f"：{reason}" if reason else ""))
+                record["problems"].append(f"商品 {p['item']} 的专属价平台审核不通过" + (f"：{reason}" if reason else ""))
+    for p in pending:
+        if p["rec"]["outcome"] not in (VERIFIED, "FAILED"):
+            record["problems"].append(f"商品 {p['item']} 的专属价平台收下了，读回{'还在审核中' if step and step['verdict'] == 'ready' else '没读成'}"
+                                      "：不要再建，过一会儿到微信小店「专属营销」看它生效了没有")
+
+
 # ── 聚水潭 (jushuitan-engineering, node bin/jst.mjs) ─────────────────────
 # sample-create takes its order as a JSON file (a receiver's phone must not be on a command
 # line): written 0600 to a temp file for the one run, removed right after.  Its preview (no
@@ -8300,6 +8939,8 @@ _PREVIEWS = {
     "tb.campaign": _preview_tb,
     "jst.sample_order": _preview_jst,
     RETURN_ACTION: _preview_return,
+    WX_COMMISSION: _preview_wx_commission,
+    WX_PRICE: _preview_wx_price,
 }
 _EXECUTES = {
     "xhs": lambda a, c, p, r, rec, ctx: _execute_xhs(a, c, p, r, rec),
@@ -8307,6 +8948,7 @@ _EXECUTES = {
     "tb": lambda a, c, p, r, rec, ctx: _execute_tb(a, c, p, r, rec, ctx.get("catalog_entry")),
     "jst": lambda a, c, p, r, rec, ctx: (_execute_return(a, c, p, r, rec) if a["action"] == RETURN_ACTION
                                          else _execute_jst(a, c, p, r, rec, ctx.get("catalog"))),
+    "wx": _execute_wx,
 }
 _SYNCS = {"xhs": _sync_xhs, "dy": _sync_dy, "tb": _sync_tb, "wx": _sync_wx}
 

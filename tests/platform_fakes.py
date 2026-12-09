@@ -2,7 +2,7 @@
 
 ``FakeNode`` is a ``node`` executable (a Python script) that answers the way
 xiaohongshu-engineering, douyin-engineering, campaign-engineering, jushuitan-engineering
-and weixinshop (微信小店, the catalogue only) do: the rules a test gives say what a command prints (stdout, stderr, exit code); every
+and weixinshop (微信小店: the catalogue, 2026-12-07; 专属佣金 and 专属价, 2026-12-09) do: the rules a test gives say what a command prints (stdout, stderr, exit code); every
 call is logged (argv, cwd, and the order file a ``--spec=`` or the agreement an
 ``--agreement=`` names, with its mode, read before the caller removes it).  A rule may say
 ``agreement``: it answers only a run with (true) or without (false) an ``--agreement=``.
@@ -750,3 +750,121 @@ def wx_catalog(*rows, complete=True, stop="", units=None) -> dict:
     if stop:
         out["stop"] = stop
     return out
+
+
+# ── 微信小店 writes (weixinshop `wx plan-add` / `wx ex-add` / `wx plan-list` / `wx ex-list`, 2026-12-09) ─────────────
+# Shapes from weixinshop src/write-run.mjs, src/commands/plans.mjs, src/commands/exclusive.mjs and src/league/*.mjs, and
+# the weixinshop session's answers of 2026-12-09; every AppID, name, id, code and price is invented.
+
+WX_CREATOR = "wx0000000000000001"                # her 视频号「带货 ID」 (made up; the shop's AppID shape)
+WX_CREATOR2 = "wx00000000000000a2"               # another creator's (made up)
+WX_CONFIRM, WX_CONFIRM2 = "a1b2c3d4e5f6", "0f1e2d3c4b5a"
+WX_BEGIN = 1765300000                            # an ex-add window's begin (seconds), as the CLI said it
+WX_PLAN_ID = "1000000000000001"
+
+
+def wx_talent(appid=WX_CREATOR, *, name="示例带货者", can_join=True, reason="") -> dict:
+    out = {"appid": appid, "name": name, "accounts": ["示例视频号"], "canJoin": can_join}
+    if reason:
+        out["cannotJoinReason"] = reason
+    return out
+
+
+def _wx_write(command, rows, *, execute, outcome, sent, confirm, identity, extra) -> dict:
+    out = {"command": command, **({} if execute else {"preview": True}), "outcome": outcome, "sent": sent,
+           "confirm": confirm, "rows": list(rows), **extra}
+    if not execute:
+        out["hint"] = f"加 --execute 才真的写；带上 --confirm {confirm}，执行时情况和现在不一样就不会发"
+    if identity:
+        out["identity"] = {"verdict": "MATCH", "expected": WX_SHOP}
+    out["requests"] = {"total": 5, "writes": 1 if sent else 0}
+    return out
+
+
+def wx_plan_row(spu, outcome="PREVIEW", *, title="示例帽子", current=None, blocked="", detail="", rate=25,
+                observed=True) -> dict:
+    """One row of `wx plan-add`: a preview's (``willSet``), blocked (``blocked``), done (``observed`` planId / rate)."""
+    row = {"targetId": spu, "title": title, "currentRate": current, "willSet": f"指定带货者 普通佣金率 {rate}% 长期有效",
+           "outcome": outcome}
+    if blocked:
+        row.update(blocked=blocked, detail=blocked)
+    if outcome not in ("PREVIEW", "STATE_CONFLICT") and observed:
+        row["observed"] = {"planId": WX_PLAN_ID, "rate": rate, "boost": None}
+    if detail:
+        row["detail"] = detail
+    return row
+
+
+def wx_plan_add(*rows, execute=False, outcome=None, sent=None, confirm=WX_CONFIRM, identity=True,
+                talent=None) -> dict:
+    """What `wx plan-add` prints (``rows`` of ``wx_plan_row``); ``talent`` top level, one person a call."""
+    worst = outcome or ("PREVIEW" if not execute else "VERIFIED_SUCCESS")
+    return _wx_write("plan-add", rows, execute=execute, outcome=worst,
+                     sent=bool(execute and worst not in ("STATE_CONFLICT",)) if sent is None else sent,
+                     confirm=confirm, identity=identity, extra={"talent": talent or wx_talent()})
+
+
+def wx_sku_row(sku, code, spec, price, ex_fen=None) -> dict:
+    fen = round(price * 100 * 0.9) if ex_fen is None else ex_fen
+    return {"skuId": sku, "code": code, "spec": spec, "price": price, "assignable": 100, "exPrice": fen / 100,
+            "exPriceFen": fen}
+
+
+def wx_ex_row(spu, outcome="PREVIEW", *, appid=WX_CREATOR, skus=None, blocked="", observed=None, detail="",
+              begin=WX_BEGIN, talent=None) -> dict:
+    """One row of `wx ex-add` (a product a call): its SKUs at 9 折 (``wx_sku_row``), the window; after the write
+    ``observed`` (her row of the list as the CLI read it back)."""
+    row = {"targetId": f"{spu}:{appid}", "spu": spu, "talent": talent or wx_talent(appid), "productTitle": "示例帽子",
+           "exTitle": "（不改标题）", "outcome": outcome}
+    if blocked:
+        row.update(blocked=blocked, detail=blocked)
+    else:
+        row["skus"] = skus if skus is not None else [wx_sku_row("2000000000000001", "A7000000001A-F", "黑色 / 均码", 369)]
+        row["window"] = {"days": 180, "beginTime": begin, "endTime": begin + 180 * 86400, "begin": "2026-12-09 10:00:00",
+                         "end": "2027-06-07 10:00:00"}
+    if observed is not None:
+        row["observed"] = observed
+    if detail:
+        row["detail"] = detail
+    return row
+
+
+def wx_ex_add(row, *, execute=False, outcome=None, sent=None, confirm=WX_CONFIRM, identity=True) -> dict:
+    """What `wx ex-add` prints (one ``wx_ex_row``)."""
+    worst = outcome or ("PREVIEW" if not execute else "ACCEPTED_UNVERIFIED")
+    return _wx_write("ex-add", [row], execute=execute, outcome=worst,
+                     sent=bool(execute and worst != "STATE_CONFLICT") if sent is None else sent,
+                     confirm=confirm, identity=identity, extra={})
+
+
+def wx_listed(spu, status, *, appid=WX_CREATOR, begin=WX_BEGIN, fen=None, reason="", promoter="示例带货者") -> dict:
+    """One row of `wx ex-list` (briefExclusive's shape: status 3 生效中, 11 审核中, 13 审核不通过)."""
+    names = {1: "未生效", 2: "已结束", 3: "生效中", 4: "已删除", 11: "审核中", 12: "审核通过", 13: "审核不通过"}
+    row = {"spu": spu, "promoterId": appid, "promoter": promoter, "title": "示例帽子", "status": status,
+           "statusName": names.get(status, f"未知({status})"), "exTitle": "",
+           "window": {"beginTime": begin, "endTime": begin + 180 * 86400, "begin": "2026-12-09 10:00:00",
+                      "end": "2027-06-07 10:00:00"},
+           "price": {"min": 332.1, "max": 332.1}, "stock": None, "remainStock": None,
+           "skus": [{"skuId": "2000000000000001", "priceFen": 33210 if fen is None else fen, "stock": None}]}
+    if reason:
+        row["auditFailReason"] = reason
+    return row
+
+
+def wx_ex_list(*rows, complete=True) -> dict:
+    return {"command": "ex-list", "total": len(rows), "complete": complete, "units": {"price": "元"}, "rows": list(rows),
+            "identity": {"verdict": "MATCH", "expected": WX_SHOP}, "requests": {"total": 1, "writes": 0}}
+
+
+def wx_plan_entry(plan_id=WX_PLAN_ID, appids=(WX_CREATOR,), rate=25, *, active=True, long_term=True, type_=300) -> dict:
+    """One plan of `wx plan-list` (briefPlan's shape: type 300 指定带货者)."""
+    return {"planId": plan_id, "state": "active" if active else "ended", "active": active,
+            "status": "生效中" if active else "已结束", "type": type_, "typeName": "指定带货者", "rate": rate,
+            "longTerm": long_term, "boost": None,
+            "talents": [{"appid": a, "name": f"带货者{n}"} for n, a in enumerate(appids)], "talentTotal": len(appids)}
+
+
+def wx_plan_list(spu, *plans) -> dict:
+    return {"command": "plan-list", "spu": spu, "total": len(plans), "complete": True,
+            "units": {"rate": "%", "boost": "%"}, "rows": list(plans), "identity": {"verdict": "MATCH", "expected": WX_SHOP},
+            "requests": {"total": 1, "writes": 0}}

@@ -1,0 +1,511 @@
+"""微信小店的两个平台动作（src/prm/platforms.py，2026-12-09）：wx.designated_commission（`wx plan-add`，指定带货者的
+定向计划）和 wx.exclusive_price（`wx ex-add`，专属价）。对着假 `node`（tests/platform_fakes.py，答复照 weixinshop 的
+JSON 形状）：写法和检查、预览从不带 --execute、执行带上预览的 confirm 只发一次、专属价审核中以后读 `wx ex-list`、
+STATE_CONFLICT（退出码 2）不重发、77 / 76 / 79、没配 / 配错 wx_expect_shop 一条命令都不跑、超时被杀算 INDETERMINATE
+只读回不重发、店铺 AppID 不进预览、执行记录和台账。名字、AppID、商品 ID、编码、价格都是编的。"""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from src.prm import platforms
+from src.prm.platforms import ActionError
+
+from platform_fakes import (
+    WX_BEGIN, WX_CONFIRM, WX_CONFIRM2, WX_CREATOR, WX_CREATOR2, WX_ITEM, WX_ITEM2, WX_ITEM3, WX_OTHER_SHOP, WX_PLAN_ID,
+    WX_SHOP, WX_SKU, WX_SKU2, FakeNode, catalog, rule, wx_ex_add, wx_ex_list, wx_ex_row, wx_listed, wx_plan_add,
+    wx_plan_entry, wx_plan_list, wx_plan_row, wx_sku_row, wx_talent,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+KEY = "b" * 32
+COMMISSION = {"action": "wx.designated_commission", "item_id": WX_ITEM, "extra_item_ids": [WX_ITEM2],
+              "creator_platform_id": WX_CREATOR, "commission_rate": 25, "note": "kb/合作政策.md：视频号 25%"}
+PRICE = {"action": "wx.exclusive_price", "item_id": WX_ITEM, "creator_platform_id": WX_CREATOR}
+PRICE2 = {**PRICE, "extra_item_ids": [WX_ITEM2]}
+FEN = [{"sku_id": "2000000000000001", "fen": 33210}]
+PRICE_RUN = {"steps": ["ex_add"], "items": [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": FEN}]}
+PRICE2_RUN = {"steps": ["ex_add"], "items": [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": FEN},
+                                             {"item_id": WX_ITEM2, "confirm": WX_CONFIRM2, "skus": FEN}]}
+COMMISSION_RUN = {"steps": ["plan_add"], "confirm": WX_CONFIRM}
+
+
+def wx_catalog() -> dict:
+    """The catalogue with 微信小店's products (their SKUs' 商家编码 are 聚水潭's codes)."""
+    cat = catalog()
+    cat["platforms"]["wx"] = {"ok": True, "items": [
+        {"id": WX_ITEM, "title": "示例帽子 黑色款", "price": "369.00",
+         "skus": [{"id": "2000000000000001", "name": "黑色 / 均码", "price": "369.00", "code": "A7000000001A-F"}]},
+        {"id": WX_ITEM2, "title": "示例渔夫帽", "price": "299.00",
+         "skus": [{"id": WX_SKU2, "name": "米白 / 均码", "price": "299.00", "code": "A7000000002B-F"}]},
+        {"id": WX_ITEM3, "title": "示例贝雷帽", "price": "199.00", "skus": []}]}
+    return cat
+
+
+@pytest.fixture
+def node(tmp_path, monkeypatch):
+    return FakeNode(tmp_path / "mac", monkeypatch)
+
+
+@pytest.fixture
+def cfg(node):
+    return platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP))
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    """The waits before a read-back, recorded instead of slept."""
+    said = []
+    monkeypatch.setattr(platforms, "_wx_sleep", said.append)
+    return said
+
+
+def argvs(node, *needles):
+    return [c["argv"] for c in node.calls() if all(n in c["argv"] for n in needles)]
+
+
+def preview(cfg, raw, cat=None):
+    return platforms.preview(raw, cfg, catalog=wx_catalog() if cat is None else cat, context={"party_id": 7})
+
+
+def execute(cfg, raw, plan, tmp_path, key=KEY, beats=None):
+    return platforms.execute(raw, cfg, plan=plan, key=key, ledger=tmp_path / "ledger", catalog=wx_catalog(),
+                             heartbeat=(lambda: beats.append(1) or False) if beats is not None else None,
+                             context={"packet_id": 3})
+
+
+def shown(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+# ── the actions and their checks ──────────────────────────────────────────
+
+def test_both_actions_are_normalised_and_typed():
+    assert platforms.check_action(COMMISSION, catalog=wx_catalog()) == {
+        "action": "wx.designated_commission", "item_id": WX_ITEM, "creator_platform_id": WX_CREATOR,
+        "extra_item_ids": [WX_ITEM2], "commission_rate": "25", "note": "kb/合作政策.md：视频号 25%"}
+    # her 带货 ID typed in capitals or full-width is the lower-case ASCII it is
+    assert platforms.check_action({**PRICE, "creator_platform_id": " ＷＸ0000000000000001 "})["creator_platform_id"] \
+        == WX_CREATOR
+    assert platforms.check_action(PRICE) == {"action": "wx.exclusive_price", "item_id": WX_ITEM,
+                                             "creator_platform_id": WX_CREATOR}
+    assert platforms.check_action(platforms.check_action(COMMISSION)) == platforms.check_action(COMMISSION)
+    assert set(platforms.WX_ACTIONS) <= set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"])
+    assert platforms.ACTIONS["wx.designated_commission"]["platform"] == "wx"
+    assert not platforms.ACTIONS["wx.exclusive_price"]["link"] and not platforms.ACTIONS["wx.designated_commission"]["link"]
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"creator_platform_id": "sph1AbCdEfGh"}, "bad_creator"),             # a 视频号 ID: never the 带货 ID
+    ({"creator_platform_id": "示例视频号"}, "bad_creator"),
+    ({"creator_platform_id": "wx000000000000000"}, "bad_creator"),        # 17 characters
+    ({"creator_platform_id": "wx000000000000000g"}, "bad_creator"),       # not hex
+    ({"creator_platform_id": 12}, "bad_creator"),
+    ({"commission_rate": 30}, "over_limit"),                              # the company's cap: 25
+    ({"commission_rate": 0}, "bad_rate"),
+    ({"commission_rate": 12.5}, "bad_rate"),
+    ({"extra_item_ids": [WX_ITEM]}, "bad_item"),                          # twice
+    ({"extra_item_ids": ["10000000000004", "10000000000005", "10000000000006", "10000000000007", "10000000000008"]},
+     "bad_item"),                                                         # 6 products: the CLI takes 5 a run
+    ({"extra_item_ids": ["10000000000009"]}, "not_in_catalog"),
+    ({"item_id": "10000000000009"}, "not_in_catalog"),
+    ({"boost_rate": 10}, "extra_param"),                                  # no 投流佣金 in phase 1
+])
+def test_a_commission_that_is_not_one_is_refused(change, code):
+    with pytest.raises(ActionError) as e:
+        platforms.check_action({**COMMISSION, **change}, catalog=wx_catalog())
+    assert e.value.code == code
+    if change.get("creator_platform_id") == "sph1AbCdEfGh":
+        assert "带货 ID" in str(e.value) and "wx 开头" in str(e.value)
+
+
+@pytest.mark.parametrize("change", [{"commission_rate": 25}, {"stock": 50}, {"title": "小美"}, {"sku_prices": []}])
+def test_an_exclusive_price_takes_no_rate_stock_or_title(change):
+    with pytest.raises(ActionError) as e:
+        platforms.check_action({**PRICE, **change})
+    assert e.value.code == "extra_param"
+
+
+def test_a_lower_cap_on_this_computer_holds_the_commission():
+    with pytest.raises(ActionError) as e:
+        platforms.check_action({**COMMISSION, "commission_rate": 20}, limits={"max_commission_rate": 15})
+    assert e.value.code == "over_limit"
+
+
+def test_the_replies_have_no_link_and_no_code():
+    for name in platforms.WX_ACTIONS:
+        assert platforms.reply_fields(name) == {}
+        assert platforms.reply_problems("老师，链接是 {链接}", {"action": name})
+        assert platforms.reply_problems("老师，口令是 {口令}", {"action": name})
+        assert not platforms.reply_problems("老师，在视频号带货助手的选品里就能找到这两款，加进橱窗就好～", {"action": name})
+    # a 专属佣金 may go without a word (the 专属价 after it says it), a 专属价 never
+    assert not platforms.reply_problems("", {"action": "wx.designated_commission"})
+    assert platforms.reply_problems("", {"action": "wx.exclusive_price"})
+    text, missing = platforms.fill_reply("老师，设好啦～", platforms.check_action(PRICE), {})
+    assert text == "老师，设好啦～" and missing == []
+
+
+def test_the_console_says_what_each_does():
+    said = {d["label"]: d["value"] for d in platforms.describe(platforms.check_action(COMMISSION))}
+    assert said["她的视频号带货 ID"] == WX_CREATOR and said["同时开的其他商品"] == WX_ITEM2
+    assert said["佣金率（%）"] == "25%" and said["有效期"] == "长期有效"
+    said = {d["label"]: d["value"] for d in platforms.describe(platforms.check_action(PRICE))}
+    assert "9 折" in said["专属价"] and said["有效期"] == "从执行起 180 天"
+
+
+@pytest.mark.parametrize("plan", [
+    {"steps": ["plan_add"]}, {"steps": ["plan_add"], "confirm": "A1B2C3D4E5F6"}, {"steps": ["plan_add"], "confirm": "abc"},
+    {"steps": ["ex_add"], "confirm": WX_CONFIRM},
+])
+def test_an_approval_of_a_commission_carries_its_previews_confirm(plan):
+    with pytest.raises(ActionError):
+        platforms.check_plan(platforms.check_action(COMMISSION), plan)
+    assert platforms.check_plan(platforms.check_action(COMMISSION), COMMISSION_RUN) == COMMISSION_RUN
+
+
+@pytest.mark.parametrize("items", [
+    [], [{"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],                       # another product
+    [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": FEN}],                            # one of two
+    [{"item_id": WX_ITEM, "confirm": "", "skus": FEN}, {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],
+    [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": []}, {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],
+    [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": [{"sku_id": "x", "fen": 1}]},
+     {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],
+    [{"item_id": WX_ITEM, "confirm": WX_CONFIRM, "skus": [{"sku_id": "2000000000000001", "fen": True}]},
+     {"item_id": WX_ITEM2, "confirm": WX_CONFIRM, "skus": FEN}],
+])
+def test_an_approval_of_a_price_holds_one_confirm_a_product_in_its_order(items):
+    with pytest.raises(ActionError):
+        platforms.check_plan(platforms.check_action(PRICE2), {"steps": ["ex_add"], "items": items})
+    assert platforms.check_plan(platforms.check_action(PRICE2), PRICE2_RUN) == PRICE2_RUN
+
+
+# ── the preview: never --execute, always --expect-shop ────────────────────
+
+def test_the_commission_preview_reads_and_never_executes(node, cfg):
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM, current=10), wx_plan_row(WX_ITEM2)), execute=False)])
+    block = preview(cfg, COMMISSION)
+    assert block["verdict"] == "ready", block
+    assert block["run"] == COMMISSION_RUN
+    (argv,) = argvs(node, "plan-add")
+    assert argv == ["bin/wx.mjs", "plan-add", f"--spu={WX_ITEM},{WX_ITEM2}", f"--appid={WX_CREATOR}", "--rate=25",
+                    f"--expect-shop={WX_SHOP}"]
+    assert [c["cwd"] for c in node.calls()] == [str(node.wx)]
+    facts = {f["label"]: f["value"] for f in block["steps"][0]["facts"]}
+    assert facts["带货者（请核对是不是聊天里这位）"] == "示例带货者（视频号：示例视频号）"
+    assert "她现在在这款上是 10%" in facts[f"商品 {WX_ITEM}「示例帽子」"]
+    assert block["catalog"]["title"] == "示例帽子 黑色款"
+    # the shop's AppID is in no part of it (the command line, the CLI's JSON kept, the facts); hers is
+    text = shown(block)
+    assert WX_SHOP not in text and "（这台电脑配的店铺）" in block["steps"][0]["command"]
+    assert "（店铺 AppID）" in block["steps"][0]["raw"] and WX_CREATOR in text
+    assert platforms.check_block(json.loads(shown(block)))["run"] == COMMISSION_RUN       # (the bot takes it)
+
+
+def test_a_price_preview_runs_one_ex_add_a_product(node, cfg):
+    node.rules([rule(["ex-add", f"--spu={WX_ITEM}"], wx_ex_add(wx_ex_row(WX_ITEM)), execute=False),
+                rule(["ex-add", f"--spu={WX_ITEM2}"], wx_ex_add(wx_ex_row(WX_ITEM2), confirm=WX_CONFIRM2), execute=False)])
+    block = preview(cfg, PRICE2)
+    assert block["verdict"] == "ready", block
+    assert block["run"] == PRICE2_RUN
+    assert argvs(node, "ex-add") == [
+        ["bin/wx.mjs", "ex-add", f"--spu={item}", f"--appid={WX_CREATOR}", "--discount=0.9", "--days=180",
+         f"--expect-shop={WX_SHOP}"] for item in (WX_ITEM, WX_ITEM2)]
+    facts = {f["label"]: f["value"] for f in block["steps"][0]["facts"]}
+    assert facts["SKU A7000000001A-F 黑色 / 均码"] == "现价 369 元 → 专属价 332.1 元（9 折）"
+    assert facts["有效期"].startswith("从执行起 180 天")
+    # the second product's SKU code is not the catalogue's of it: said, not blocking
+    second = {f["label"]: f["value"] for f in block["steps"][1]["facts"]}
+    assert "A7000000001A-F" in second["注意（SKU 编码）"]
+    assert WX_SHOP not in shown(block)
+    assert platforms.check_block(json.loads(shown(block)))["run"] == PRICE2_RUN
+
+
+def test_a_price_that_is_not_9_zhe_is_never_approvable(node, cfg):
+    odd = wx_ex_row(WX_ITEM, skus=[wx_sku_row("2000000000000001", "A7000000001A-F", "黑色 / 均码", 369, ex_fen=3321)])
+    node.rules([rule(["ex-add"], wx_ex_add(odd), execute=False)])
+    block = preview(cfg, PRICE)
+    assert block["verdict"] == "error" and not block["run"]
+    assert any("不是现价的 9 折" in p for p in block["problems"])
+
+
+@pytest.mark.parametrize("settings, why", [
+    ({}, "没有 wx_expect_shop"),
+    ({"wx_expect_shop": "wx-not-an-appid"}, "填了但不是店铺的 AppID"),
+    ({"wx_expect_shop": "WX0123456789ABCDEF"}, "填了但不是店铺的 AppID"),
+], ids=["missing", "invalid", "capitals"])
+def test_without_a_valid_wx_expect_shop_no_write_runs(node, tmp_path, settings, why):
+    cfg = platforms.config(node.settings(wx=str(node.wx), **settings))
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM))), rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM)))])
+    for raw in (COMMISSION, PRICE):
+        block = preview(cfg, raw)
+        assert block["verdict"] == "unavailable" and any(why in p for p in block["problems"]), block
+    out = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "NOT_RUN" and why in out["problems"][0] and "平台没有动" in out["problems"][0]
+    assert node.calls() == []                                        # (not one request)
+    assert not (tmp_path / "ledger").exists() or not list((tmp_path / "ledger").iterdir())   # (the key is not taken)
+    assert not platforms.wx_offered(cfg)
+
+
+def test_the_shops_own_appid_is_never_her_id(node, cfg):
+    block = preview(cfg, {**PRICE, "creator_platform_id": WX_SHOP})
+    assert block["verdict"] == "unavailable" and node.calls() == []
+    assert any("店铺自己的 AppID" in p for p in block["problems"])
+    assert WX_SHOP not in shown([block["problems"], block["steps"], block["facts"]])
+
+
+def test_a_computer_without_the_wx_cli_cannot_do_it(node):
+    cfg = platforms.config(node.settings(wx_expect_shop=WX_SHOP))
+    assert not platforms.wx_offered(cfg)
+    block = preview(cfg, COMMISSION)
+    assert block["verdict"] == "unavailable" and node.calls() == []
+    assert platforms.wx_offered(platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP)))
+
+
+@pytest.mark.parametrize("answer, verdict", [
+    (dict(stdout=wx_plan_add(wx_plan_row(WX_ITEM, "STATE_CONFLICT", blocked="这款现在不能建推广计划：已下架"),
+                             wx_plan_row(WX_ITEM2), outcome="STATE_CONFLICT", sent=False), exit=2), "blocked"),
+    (dict(stdout=wx_plan_add(wx_plan_row(WX_ITEM), wx_plan_row(WX_ITEM2), talent=wx_talent(can_join=False,
+                                                                                            reason="未开通带货")),
+          exit=0), "blocked"),
+    (dict(stdout=wx_plan_add(wx_plan_row(WX_ITEM), wx_plan_row(WX_ITEM2), talent=wx_talent(WX_CREATOR2))), "error"),
+    (dict(stdout=wx_plan_add(wx_plan_row(WX_ITEM), wx_plan_row(WX_ITEM2), identity=False)), "error"),
+    (dict(stdout=wx_plan_add(wx_plan_row(WX_ITEM), wx_plan_row(WX_ITEM2), confirm="")), "error"),
+    (dict(stderr="[LOGIN_REQUIRED] 小店后台没登录\n", exit=77), "login"),
+    (dict(stderr="[RISK] 要验证\n", exit=76), "wall"),
+    (dict(stderr=f"[WRONG_SHOP] 登录的是 {WX_OTHER_SHOP}，不是 {WX_SHOP}\n", exit=79), "wrong_account"),
+    (dict(stderr="[UNLOCATED] 没搜到这个带货者\n", exit=2), "error"),
+    (dict(stdout="not json"), "error"),
+], ids=["blocked-row", "cannot-join", "another-creator", "unchecked-shop", "no-confirm", "77", "76", "79", "2", "junk"])
+def test_what_stops_a_commission_preview_is_its_verdict(node, cfg, answer, verdict):
+    node.rules([rule(["plan-add"], execute=False, **answer)])
+    block = preview(cfg, COMMISSION)
+    assert block["verdict"] == verdict, block
+    assert block["problems"] and not block["run"].get("confirm")
+    text = shown(block)
+    assert WX_SHOP not in text and WX_OTHER_SHOP not in text      # (79 names both shops: neither shown)
+    if verdict == "wrong_account":
+        assert "（另一个 AppID）" in text and "（店铺 AppID）" in text
+
+
+def test_a_price_preview_stops_at_a_live_one_or_without_her_plan(node, cfg):
+    blocked = wx_ex_row(WX_ITEM, "STATE_CONFLICT", blocked="这款对这个带货者还不能做专属营销：没有推广计划（先用 plan-add 给他开定向计划）")
+    node.rules([rule(["ex-add"], wx_ex_add(blocked, outcome="STATE_CONFLICT", sent=False), execute=False, exit=2)])
+    block = preview(cfg, PRICE2)
+    assert block["verdict"] == "blocked" and "先用 plan-add" in block["problems"][0]
+    assert len(argvs(node, "ex-add")) == 2 and not block["run"].get("items")    # (both read; nothing approvable)
+
+
+# ── the execution: once, with the preview's confirm ───────────────────────
+
+def test_the_commission_runs_once_with_its_confirm_and_is_verified(node, cfg, tmp_path):
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM, "VERIFIED_SUCCESS"),
+                                                wx_plan_row(WX_ITEM2, "VERIFIED_SUCCESS"), execute=True), execute=True)])
+    out = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "VERIFIED_SUCCESS", out
+    (argv,) = argvs(node, "plan-add", "--execute")
+    assert argv == ["bin/wx.mjs", "plan-add", f"--spu={WX_ITEM},{WX_ITEM2}", f"--appid={WX_CREATOR}", "--rate=25",
+                    f"--expect-shop={WX_SHOP}", "--execute", f"--confirm={WX_CONFIRM}"]
+    assert {f["label"]: f["value"] for f in out["steps"][0]["facts"]}["定向计划"] == \
+        f"商品 {WX_ITEM}：{WX_PLAN_ID}；商品 {WX_ITEM2}：{WX_PLAN_ID}"
+    assert out["created"] == {} and WX_SHOP not in shown(out)
+    again = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert again["outcome"] == "ALREADY_RUN" and len(argvs(node, "--execute")) == 1
+    ledger = (tmp_path / "ledger" / f"{KEY}.json").read_text(encoding="utf-8")
+    assert WX_SHOP not in ledger and json.loads(ledger)["record"]["outcome"] == "VERIFIED_SUCCESS"
+    assert platforms.check_record(json.loads(shown(out)))["outcome"] == "VERIFIED_SUCCESS"
+
+
+def test_she_has_it_already_is_done_without_a_write(node, cfg, tmp_path):
+    rows = [wx_plan_row(i, "NO_CHANGE_NEEDED", detail="已有生效中的定向计划 1（25%）") for i in (WX_ITEM, WX_ITEM2)]
+    node.rules([rule(["plan-add"], wx_plan_add(*rows, execute=True, outcome="NO_CHANGE_NEEDED", sent=False),
+                     execute=True)])
+    assert execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)["outcome"] == "VERIFIED_SUCCESS"
+
+
+def test_a_change_since_the_preview_sends_nothing_and_is_never_retried(node, cfg, tmp_path):
+    why = f"和预览时不一样了（预览的 confirm 是 {WX_CONFIRM}，现在是 {WX_CONFIRM2}）：现状、对象或要写的内容变了，重新预览"
+    rows = [wx_plan_row(i, "STATE_CONFLICT", blocked=why) for i in (WX_ITEM, WX_ITEM2)]
+    node.rules([rule(["plan-add"], wx_plan_add(*rows, execute=True, outcome="STATE_CONFLICT", sent=False,
+                                               confirm=WX_CONFIRM2), execute=True, exit=2)])
+    out = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "STATE_CONFLICT"
+    assert platforms.WX_CHANGED in out["problems"] and "重新预览" in platforms.WX_CHANGED
+    assert len(node.calls()) == 1                                     # (no read-back, no second write)
+    assert platforms.written_state(out) == "not_done"
+
+
+@pytest.mark.parametrize("code, tag", [(77, "LOGIN_REQUIRED"), (76, "RISK"), (79, "WRONG_SHOP")])
+def test_a_stop_before_the_write_is_failed_and_reads_nothing_back(node, cfg, tmp_path, code, tag):
+    node.rules([rule(["plan-add"], None, execute=True, exit=code, stderr=f"[{tag}] 停下了，写请求没发：{WX_SHOP}\n")])
+    out = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "FAILED" and len(node.calls()) == 1
+    assert WX_SHOP not in shown(out)
+
+
+def test_an_unconfirmed_commission_is_read_back_never_run_again(node, cfg, tmp_path, waits):
+    rows = [wx_plan_row(i, "ACCEPTED_UNVERIFIED", observed=False, detail="计划列表里没有对他生效的定向计划")
+            for i in (WX_ITEM, WX_ITEM2)]
+    other = wx_plan_entry("1000000000000009", appids=(WX_CREATOR2,), rate=25)        # another creator's plan
+    node.rules([rule(["plan-add"], wx_plan_add(*rows, execute=True, outcome="ACCEPTED_UNVERIFIED"), execute=True, exit=1),
+                rule(["plan-list", f"--spu={WX_ITEM}"], wx_plan_list(WX_ITEM, wx_plan_entry(), other)),
+                rule(["plan-list", f"--spu={WX_ITEM2}"], wx_plan_list(WX_ITEM2, wx_plan_entry("1000000000000002")))])
+    out = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "VERIFIED_SUCCESS", out
+    assert waits == [platforms.WX_PLAN_GAP_SEC]
+    assert [a[2] for a in argvs(node, "plan-list")] == [f"--spu={WX_ITEM}", f"--spu={WX_ITEM2}"]
+    assert all(f"--expect-shop={WX_SHOP}" in a and "--execute" not in a for a in argvs(node, "plan-list"))
+    text = shown(out)
+    assert WX_CREATOR2 not in text and "带货者1" not in text           # (only her plans are kept of the answers)
+    assert "算建好了" in text and len(argvs(node, "--execute")) == 1
+
+
+def test_a_commission_read_back_without_her_plan_says_never_again(node, cfg, tmp_path, waits):
+    rows = [wx_plan_row(i, "ACCEPTED_UNVERIFIED", observed=False) for i in (WX_ITEM, WX_ITEM2)]
+    node.rules([rule(["plan-add"], wx_plan_add(*rows, execute=True, outcome="ACCEPTED_UNVERIFIED"), execute=True, exit=1),
+                rule(["plan-list", f"--spu={WX_ITEM}"], wx_plan_list(WX_ITEM, wx_plan_entry())),
+                rule(["plan-list", f"--spu={WX_ITEM2}"], wx_plan_list(WX_ITEM2, wx_plan_entry(rate=20)))])
+    out = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED"
+    assert any("不要再建" in p and WX_ITEM2 in p for p in out["problems"])
+    assert platforms.written_state(out) == "uncertain"
+
+
+def test_a_write_killed_at_the_timeout_is_indeterminate_read_back_and_never_resent(node, cfg, tmp_path, waits):
+    """Windows: a worker's timeout kills the CLI without SIGTERM; whatever ended it, it may have sent."""
+    cfg = {**cfg, "execute_timeout_sec": 1.0}
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM, "VERIFIED_SUCCESS"), execute=True), execute=True,
+                     sleep=30),
+                rule(["plan-list"], wx_plan_list(WX_ITEM))])
+    out = execute(cfg, {**COMMISSION, "extra_item_ids": []}, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "INDETERMINATE", out
+    assert out["steps"][0]["outcome"] == "INDETERMINATE" and "命令超时" in out["steps"][0]["problems"][0]
+    assert len(argvs(node, "plan-add", "--execute")) == 1 and len(argvs(node, "plan-list")) == 1
+    assert any("不要再建" in p for p in out["problems"])
+    assert execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)["outcome"] == "ALREADY_RUN"
+
+
+def test_a_price_under_review_is_read_until_it_is_live(node, cfg, tmp_path, waits):
+    review = {"spu": WX_ITEM, "promoterId": WX_CREATOR, "status": 11, "statusName": "审核中"}
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED", observed=review), execute=True),
+                     execute=True, exit=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 11), wx_listed(WX_ITEM, 3, appid=WX_CREATOR2)), max=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3), wx_listed(WX_ITEM, 3, appid=WX_CREATOR2)))])
+    beats = []
+    out = execute(cfg, PRICE, PRICE_RUN, tmp_path, beats=beats)
+    assert out["outcome"] == "VERIFIED_SUCCESS", out
+    (argv,) = argvs(node, "ex-add", "--execute")
+    assert argv == ["bin/wx.mjs", "ex-add", f"--spu={WX_ITEM}", f"--appid={WX_CREATOR}", "--discount=0.9", "--days=180",
+                    f"--expect-shop={WX_SHOP}", "--execute", f"--confirm={WX_CONFIRM}"]
+    assert len(argvs(node, "ex-list")) == 2 and all("--execute" not in a for a in argvs(node, "ex-list"))
+    # the first read at 60 s, the second at 120 s after the write; the job told it is alive every 20 s meanwhile
+    assert sum(waits[:3]) == pytest.approx(60, abs=1) and sum(waits) == pytest.approx(180, abs=2)
+    assert max(waits) <= 20 and len(beats) >= len(waits)
+    check = next(s for s in out["steps"] if s["name"] == "ex_check")
+    assert WX_CREATOR2 not in check["raw"] and "示例带货者" not in check["raw"]     # (only her rows, no names)
+    assert "生效中" in shown(out["steps"][0]["facts"]) and WX_SHOP not in shown(out)
+
+
+def test_a_price_still_under_review_stays_unverified_and_is_never_resent(node, cfg, tmp_path, waits):
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True), execute=True, exit=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 11)))])
+    out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED"
+    assert len(argvs(node, "ex-list")) == len(platforms.WX_RECHECK_SEC) == 3
+    assert len(argvs(node, "ex-add")) == 1
+    assert any("还在审核中" in p and "不要再建" in p for p in out["problems"])
+    assert platforms.written_state(out) == "uncertain"
+
+
+def test_a_price_the_platform_rejects_is_failed_with_its_reason(node, cfg, tmp_path, waits):
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True), execute=True, exit=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 13, reason="价格低于活动价")))])
+    out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
+    assert out["outcome"] == "FAILED" and len(argvs(node, "ex-list")) == 1
+    assert any("审核不通过：价格低于活动价" in p for p in out["problems"])
+
+
+def test_a_row_of_another_window_or_price_is_not_hers(node, cfg, tmp_path, waits):
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True), execute=True, exit=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3, begin=WX_BEGIN - 86400),
+                                             wx_listed(WX_ITEM, 3, fen=30000)))])
+    assert execute(cfg, PRICE, PRICE_RUN, tmp_path)["outcome"] == "ACCEPTED_UNVERIFIED"
+
+
+def test_a_price_write_killed_is_looked_for_by_its_prices(node, cfg, tmp_path, waits):
+    cfg = {**cfg, "execute_timeout_sec": 1.0}
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM), execute=True), execute=True, sleep=30),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 2, fen=33210, begin=WX_BEGIN - 9 * 86400),
+                                             wx_listed(WX_ITEM, 3, begin=WX_BEGIN + 5)))])
+    out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
+    assert out["outcome"] == "VERIFIED_SUCCESS" and len(argvs(node, "ex-add")) == 1, out
+
+
+def test_after_a_price_that_did_not_go_the_rest_are_not_sent(node, cfg, tmp_path, waits):
+    why = "和预览时不一样了（售价变了）：重新预览"
+    node.rules([rule(["ex-add", f"--spu={WX_ITEM}"], wx_ex_add(wx_ex_row(WX_ITEM, "STATE_CONFLICT", blocked=why),
+                                                               execute=True, outcome="STATE_CONFLICT", sent=False),
+                     execute=True, exit=2)])
+    out = execute(cfg, PRICE2, PRICE2_RUN, tmp_path)
+    assert out["outcome"] == "STATE_CONFLICT" and argvs(node, f"--spu={WX_ITEM2}") == []
+    assert any(WX_ITEM2 in p and "没有执行" in p for p in out["problems"]) and platforms.WX_CHANGED in out["problems"]
+
+
+def test_two_prices_both_reviewed_then_live(node, cfg, tmp_path, waits):
+    node.rules([rule(["ex-add", f"--spu={WX_ITEM}"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True),
+                     execute=True, exit=1),
+                rule(["ex-add", f"--spu={WX_ITEM2}"], wx_ex_add(wx_ex_row(WX_ITEM2, "ACCEPTED_UNVERIFIED", begin=WX_BEGIN + 9),
+                                                                execute=True, confirm=WX_CONFIRM2), execute=True, exit=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3), wx_listed(WX_ITEM2, 3, begin=WX_BEGIN + 9)))])
+    out = execute(cfg, PRICE2, PRICE2_RUN, tmp_path)
+    assert out["outcome"] == "VERIFIED_SUCCESS", out
+    assert [a[-1] for a in argvs(node, "ex-add")] == [f"--confirm={WX_CONFIRM}", f"--confirm={WX_CONFIRM2}"]
+    assert len(argvs(node, "ex-list")) == 1
+
+
+def test_a_wx_expect_shop_taken_away_after_the_preview_runs_nothing(node, tmp_path):
+    cfg = platforms.config(node.settings(wx=str(node.wx)))
+    out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
+    assert out["outcome"] == "NOT_RUN" and node.calls() == [] and not (tmp_path / "ledger" / f"{KEY}.json").exists()
+
+
+def test_a_reserved_style_is_never_given_by_wechat(node, tmp_path):
+    cfg = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP, reserved=[
+        {"codes": ["A7000000001A"], "only": [WX_CREATOR2], "note": "留给另一位"}]))
+    block = preview(cfg, COMMISSION)
+    assert block["verdict"] == "blocked" and node.calls() == []
+    assert any(f"商品 {WX_ITEM}（A7000000001A）" in p for p in block["problems"])
+    out = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "NOT_RUN" and node.calls() == []
+    # the creator it is kept for: as anybody else
+    mine = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP, reserved=[
+        {"codes": ["A7000000001A"], "only": [WX_CREATOR], "note": "留给她"}]))
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM), wx_plan_row(WX_ITEM2)), execute=False)])
+    assert preview(mine, COMMISSION)["verdict"] == "ready"
+
+
+def test_the_wx_actions_run_on_the_macs_system_python(node, tmp_path):
+    python = "/usr/bin/python3"
+    if not os.path.exists(python):
+        pytest.skip("no system python3")
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM)), execute=False)])
+    script = tmp_path / "smoke.py"
+    script.write_text(
+        "import importlib.util, json, sys\n"
+        f"spec = importlib.util.spec_from_file_location('p', {str(ROOT / 'src/prm/platforms.py')!r})\n"
+        "p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)\n"
+        f"settings = json.loads({shown(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP))!r})\n"
+        "cfg = p.config(settings)\n"
+        f"raw = json.loads({shown({**COMMISSION, 'extra_item_ids': []})!r})\n"
+        f"block = p.preview(raw, cfg, catalog=json.loads({shown(wx_catalog())!r}))\n"
+        "assert block['verdict'] == 'ready', block\n"
+        f"assert {WX_SHOP!r} not in json.dumps(block, ensure_ascii=False)\n"
+        "p.check_block(json.loads(json.dumps(block)))\n"
+        f"p.check_plan(p.check_action(json.loads({shown(PRICE)!r})), json.loads({shown(PRICE_RUN)!r}))\n"
+        "print(block['run']['confirm'], sys.version_info[:2])\n", encoding="utf-8")
+    run = subprocess.run([python, "-I", str(script)], capture_output=True, text=True, timeout=60, cwd=tmp_path,
+                         env={**os.environ})
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith(WX_CONFIRM)
