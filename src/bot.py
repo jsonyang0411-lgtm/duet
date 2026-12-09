@@ -23,6 +23,9 @@ from .send.bubbles import configure_sender
 
 logger = logging.getLogger(__name__)
 
+# What the PRM's send returns (as a falsy ``SendRefused`` reason) into a chat the agent answers: AGENT_MODE on (``Bot._prm_senders``)
+AGENT_MODE_REFUSAL = "AGENT_MODE 开着：旧流程不往达人的聊天里发，这一条没有发"
+
 
 class HealthMonitor:
     """Background health heartbeat: periodic logging + JSON status file.
@@ -228,12 +231,13 @@ class Bot:
 
         # CLAUDE_RELAY=on: "cc ..." in an allowed private chat goes to the Mac.
         relay = self._start_claude_relay(config, router, backend)
+        # AGENT_MODE: the agent hears the chats (GET /relay/events); the route's ``agent`` step and this account's own lines feed
+        # it.  Before the PRM: whether the feed really opened decides whether the PRM may still send into creators' chats
+        self._wire_agent_events(config, router, relay, backend)
         # PRM_COPILOT=on: registered creators' messages become silent draft jobs.
         prm = self._start_prm(config, router, backend, relay)
         # AGENT_SEND: the agent's door into a chat (POST /relay/send), once the PRM its sends are noted for is there
         self._wire_agent_send(config, relay, prm)
-        # AGENT_MODE: the agent hears the chats (GET /relay/events); the route's ``agent`` step and this account's own lines feed it
-        self._wire_agent_events(config, router, relay, backend)
         self._check_agent_pair(config, relay)
         # the door's own record of what it sent in the last 30 minutes, noted for the PRM (and the feed) again: a restart lost
         # their memory of it, and the read-back of such a line is not an operator's hand
@@ -730,6 +734,44 @@ class Bot:
         return True
 
     @staticmethod
+    def _prm_senders(config, backend, relay):
+        """``(send, send_file)`` the PRM service sends with: the backend's own, except while AGENT_MODE is on and its feed really
+        opened (``relay.agent_events``): then the agent, not the old engine, answers the creators, and every send of the PRM
+        (``AGENT_MODE_REFUSAL``) into a chat other than the admin's own private chat (``ADMIN_WXID``: its alerts, notices and the
+        daily report go on) is refused before WeChat is touched.  The route's ``agent`` step keeps the PRM's drafting step from
+        hearing a chat the agent hears; this covers what reaches a chat without the route: a new friend's catch-up draft, an
+        opening that goes by itself, the night window's and 自动模式's sends, a shipping notice, the 「稍等」 line, a draft that
+        was waiting when the switch was turned on.  The refusal is falsy with its reason (as the backend's own), so the PRM marks
+        the draft 「没发出去」 by its existing path.  Not wrapped: the relay's own sends (a cc task's result, ``/relay/notify``)
+        and the send door's, which is the agent's."""
+        send, send_file = backend.send_text, getattr(backend, "send_file", None)
+        if getattr(config, "agent_mode", "off") != "on" or getattr(relay, "agent_events", None) is None:
+            return send, send_file
+        admin = str(getattr(config, "admin_wxid", "") or "").strip()
+        try:
+            from .wechat.window_controller import SendRefused
+        except Exception:                                      # (no window controller here: a plain falsy answer)
+            SendRefused = None
+        told: set = set()
+
+        def guarded(real, what):
+            def sender(chat, *args, **kwargs):
+                if admin and str(chat) == admin:
+                    return real(chat, *args, **kwargs)
+                key = (what, str(chat))
+                logger.log(logging.INFO if key not in told else logging.DEBUG,
+                           "AGENT_MODE: the old engine's %s into chat %s… was refused (the agent answers the creators)",
+                           what, str(chat)[:8])
+                told.add(key)
+                return SendRefused(AGENT_MODE_REFUSAL) if SendRefused is not None else False
+            return sender
+
+        logger.warning("AGENT_MODE is on and the agent hears the chats: the old engine (PRM) sends NOTHING into any chat but the "
+                       "admin's own while it is on; its drafts there stay unsent (「没发出去」) and anything it would send by "
+                       "itself (openings, night / auto-mode replies, shipping notices, the 「稍等」 line) is not sent")
+        return guarded(send, "text"), guarded(send_file, "file") if send_file is not None else None
+
+    @staticmethod
     def _renote_agent_sends(relay) -> int:
         """Start-up, right after the send door and the event feed are wired: what the door sent in the last 30 minutes is noted
         for the PRM again and the feed's expectations are re-seeded (``AgentSend.renote``).  The PRM's note of a send lives in
@@ -759,7 +801,8 @@ class Bot:
             return None
         from .prm import PrmService
         store = getattr(router, "_store", None)
-        prm = PrmService(config, relay, send=backend.send_text, send_file=getattr(backend, "send_file", None),
+        send, send_file = Bot._prm_senders(config, backend, relay)
+        prm = PrmService(config, relay, send=send, send_file=send_file,
                          on_parties_changed=getattr(backend, "refresh_private_chats_soon", None),
                          scrub_messages=getattr(store, "rewrite_chat", None))
         if getattr(config, "prm_picture_text", "off") == "on":

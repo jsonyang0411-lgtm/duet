@@ -341,3 +341,25 @@ def test_g10_agent_send_on_the_macs_edge_side_is_a_config_error_and_agent_mode_w
         assert WeBot._wire_agent_send(cfg, relay, None) is True and WeBot._check_agent_pair(cfg, relay) is False
     finally:
         relay.stop()
+
+
+# ── G3 (the feed's side): PRM still makes drafts for paths without the route, but her next live line is the agent's ──────
+
+from test_agent_events_route import agent_run, feed_of, prm_jobs, world      # noqa: E402,F401  (the fixtures)
+from test_prm import CREATOR                                                   # noqa: E402
+
+
+def test_g3_a_new_friends_catch_up_draft_is_still_prms_but_her_next_live_line_is_an_agent_event_and_makes_no_prm_job(world):
+    """PRM keeps running with AGENT_MODE on: the draft it makes for a new friend's earlier lines (a path without the route) is
+    still made (and shows in the console, unsent: ``Bot._prm_senders``).  Her next live line goes to the agent: an event, and no
+    second PRM job."""
+    world.register()
+    run = agent_run(world)
+    t = world.clock.now
+    msg = {"message_id": "nf1", "chat_id": CREATOR, "sender_id": CREATOR, "sender_name": "小美", "content": "你好，想合作",
+           "msg_type": 1, "timestamp": int(t), "is_group": False}
+    assert run.prm.take_new_friend(CREATOR, [msg]) == 1 and len(prm_jobs(world)) == 1
+    world.clock.now += 30
+    world.wechat.say(CREATOR, CREATOR, "还在吗", world.clock.now)
+    run.poll()
+    assert [e[:2] for e in feed_of(run)] == [("private", "other")] and len(prm_jobs(world)) == 1
