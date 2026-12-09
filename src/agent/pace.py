@@ -1,0 +1,59 @@
+"""How many looks the WeChat door may start in an hour (a look is a model run, and a model run costs money).
+
+Two rolling windows of one hour, kept as the wall-clock times of the looks that STARTED (saved with ``watch.json``, so a restart
+does not give a fresh allowance):
+
+* ``LOOKS_PER_HOUR`` looks in all: first looks, normal looks and the looks for a parcel that left (``ships``) together; the
+  operator's own turns are not counted.  The constants are the lead's to change (no setting).
+* ``FIRST_LOOKS_PER_HOUR`` of them may be first looks (a chat nobody has looked at before).
+
+A chat that is due while there is no room waits (the oldest first: the door asks in the order of the due times) and is looked
+at when a place falls out of the window; ``wait`` says how long that is.  A time in the future (the clock was set back) counts
+as now, so a wrong clock holds the door back for an hour at most.
+"""
+
+from __future__ import annotations
+
+from typing import List, Tuple
+
+LOOKS_PER_HOUR = 40
+FIRST_LOOKS_PER_HOUR = 12
+WINDOW_SEC = 3600.0
+TOLD_EVERY_SEC = 3600.0
+ALL, FIRSTS = "all", "first"        # which allowance is used up
+
+
+class Pace:
+    def __init__(self, state: dict) -> None:
+        self.state = state
+        self.told_at = None                         # (memory only) when the operator was last told that the hour's allowance is used up
+
+    def _live(self, key: str, now: float) -> List[float]:
+        kept = [min(float(t), now) for t in self.state[key] if now - float(t) < WINDOW_SEC]
+        self.state[key] = kept
+        return kept
+
+    def wait(self, first: bool, now: float) -> Tuple[float, str]:
+        """``(0.0, "")`` when a look (a first look when ``first``) may start now; else ``(seconds until it may, which allowance)``."""
+        looks, firsts = self._live("looks", now), self._live("firsts", now)
+        free, why = 0.0, ""
+        if len(looks) >= LOOKS_PER_HOUR:
+            free, why = looks[len(looks) - LOOKS_PER_HOUR] + WINDOW_SEC - now, ALL
+        if first and len(firsts) >= FIRST_LOOKS_PER_HOUR:
+            slot = firsts[len(firsts) - FIRST_LOOKS_PER_HOUR] + WINDOW_SEC - now
+            if slot > free:
+                free, why = slot, why or FIRSTS
+        return (max(free, 1.0), why) if why else (0.0, "")
+
+    def note(self, first: bool, now: float) -> None:
+        """A look starts now."""
+        self._live("looks", now).append(now)
+        if first:
+            self._live("firsts", now).append(now)
+
+    def tell_due(self, now: float) -> bool:
+        """Is the operator to be told (once an hour) that the hour's allowance is used up?  Asking is taking the turn."""
+        if self.told_at is not None and now - min(self.told_at, now) < TOLD_EVERY_SEC:
+            return False
+        self.told_at = now
+        return True

@@ -84,6 +84,31 @@ class DossierError(Exception):
     """A write was refused (or a creator not found); ``str()`` is a plain sentence the model and the operator may read."""
 
 
+def linked_refs(path) -> set:
+    """Every chat ref (lower case) that the dossier of a live creator links, read from the file at ``path`` the READ-ONLY way: the
+    file is never created, written or locked for writing (the WeChat door asks this before it looks at a chat).  A file that is not
+    there, or has no tables yet, links nothing: the empty set.  Any other trouble (a file that is not a database, a lock that stays
+    over the timeout) is raised as it is (``sqlite3.Error`` / ``OSError``): the caller decides what "cannot tell" means."""
+    path = Path(path)
+    if not path.is_file():
+        return set()
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        rows = db.execute("SELECT DISTINCT l.ref FROM links l JOIN creators c ON c.id = l.creator_id AND c.merged_into IS NULL").fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return set()
+        raise
+    finally:
+        db.close()
+    return {str(r[0]).strip().lower() for r in rows}
+
+
+def is_linked(path, ref) -> bool:
+    """Does a live creator's dossier link the chat ``ref``?  (``linked_refs``: read-only; raises when the file cannot be read.)"""
+    return str(ref or "").strip().lower() in linked_refs(path)
+
+
 # ── the bot's patterns, loaded by path (never the bot's ``src.prm`` package) ─────────────────────────────────────────
 
 def prm(name: str):

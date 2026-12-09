@@ -31,8 +31,11 @@ C = CARD_MARK + "\n"                       # (the first line of the card CODE li
 class Door:
     """A watcher with everything around it: the fake relay, the clock, the scripted model, the proposals, the tools."""
 
-    def __init__(self, tmp_path, monkeypatch, begin=True):
+    def __init__(self, tmp_path, monkeypatch, begin=True, ours=True):
+        """``ours``: the three chats of the fake relay are marked ``ours`` (S1: the old tests look at the same chat again and again;
+        a chat nobody has marked is an unknown one, which gets one first look in 24 hours: tests/test_agent_watch_scope.py)."""
         self.tmp = tmp_path
+        self.ours = ours
         self.relay = FakeRelay().start()
         self.settings, self.clock = make_env(tmp_path, self.relay)
         self.clock.t = T0
@@ -55,8 +58,11 @@ class Door:
     def watcher(self, **kw):
         relay = Relay(self.settings, sleep=self.clock.sleep, monotonic=self.clock)
         self.proposals = P.Proposals(self.settings, clock=self.clock, kinds={"send": SendKind(self.settings, relay=relay)})
-        return Watcher(self.settings, relay, self.registry, self.client, self.proposals, clock=self.clock, sleep=self.clock.sleep,
-                       log=self.logs.append, **kw)
+        w = Watcher(self.settings, relay, self.registry, self.client, self.proposals, clock=self.clock, sleep=self.clock.sleep,
+                    log=self.logs.append, **kw)
+        for ref in (HER, GROUP, OTHER) if self.ours else ():
+            w.state["marks"].setdefault(ref, {}).update(scope="ours", scope_at=T0)
+        return w
 
     def begin(self):
         self.w = self.watcher()

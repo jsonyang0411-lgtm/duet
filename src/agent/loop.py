@@ -122,10 +122,11 @@ def _text(text: str) -> Dict[str, Any]:
 
 class Session:
     def __init__(self, settings: Any, registry: Any, client: Any, proposals: Any = None, say=print,
-                 session_id: Optional[str] = None, notify: Any = None) -> None:
+                 session_id: Optional[str] = None, notify: Any = None, scope: Any = None) -> None:
         self.settings, self.registry, self.client, self.proposals = settings, registry, client, proposals
         self._out = say
         self._notify_to = notify                # (text, files): where ``notify_operator`` goes; None = this terminal
+        self._scope_to = scope                  # (chat, scope, why) -> sentence: where ``chat_scope`` queues a mark; None = this terminal
         self.shown: List[Any] = []              # (tool name, [picture paths]) of every tool result that carried pictures
         self.id = session_id or time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         self.history: List[Dict[str, Any]] = []
@@ -134,7 +135,7 @@ class Session:
         self.capped = False                    # the last turn had to be wound up because the steps ran out
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
         self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log,
-                       notify=self._notify)
+                       notify=self._notify, scope=self._scope)
         self._core = core_text(settings)
         self._prune()
         try:
@@ -154,6 +155,14 @@ class Session:
             self._notify_to(str(text), [str(f) for f in files or ()])
             return
         self.say("（助手想告诉你）" + str(text) + "".join(f"\n  附：{f}" for f in files or ()))
+
+    def _scope(self, chat: Any, scope: Any, why: Any) -> str:
+        """``chat_scope``: to whoever listens for this session (the WeChat door queues the mark and applies it after the turn), else
+        this terminal, which only SHOWS what would be marked and writes nothing."""
+        if self._scope_to is not None:
+            return str(self._scope_to(str(chat), str(scope), str(why)))
+        self.say(f"（助手想把聊天 {chat} 标成「{'要看' if scope == 'ours' else '不用看'}」：{why}——这里是终端，什么都没有记）")
+        return "这里是终端：只显示了你想标的，什么都没有记（在微信门里才会记下来）。"
 
     # ── trajectory ──
     def _prune(self) -> None:

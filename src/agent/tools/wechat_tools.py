@@ -1,5 +1,7 @@
-"""The WeChat door's two tools: ``propose_wechat_send`` (WRITE: a reply into a chat, proposed, never sent by the tool) and
-``notify_operator`` (LOCAL: a line for the operator, queued for the door to deliver; it can only reach the operator).
+"""The WeChat door's three tools: ``propose_wechat_send`` (WRITE: a reply into a chat, proposed, never sent by the tool),
+``notify_operator`` (LOCAL: a line for the operator, queued for the door to deliver; it can only reach the operator) and
+``chat_scope`` (LOCAL: says whether the door should look at a chat at all: queued like a notice, applied by the door after
+the look; the terminal door only prints it).
 
 The tool never touches the send door or the relay's ``send``: it previews through ``SendKind.preview`` (read-only: the
 chat's current name, the operator's own chat refused) and files the proposal with ``ctx.proposals.propose``.  The words go
@@ -14,13 +16,17 @@ from typing import Any, List
 
 from .. import proposals as P
 from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
+from ..dossier import is_linked
 from ..sendkind import MAX_FILES, SendKind, clean_text, file_entry, sheets_of, split_messages
 from ..words import looks_like_card
 from . import write_tools as W
 
 _REF = re.compile(r"^[0-9a-f]{12}$")
 NOTE_MAX = 4000
+WHY_MAX = 60
+SCOPES = ("ours", "ignore")
 OTHER_CHAT = "注意：这次看的是另一个聊天，这条要发到的不是它"
+LINKED = "这个聊天连着达人的档案，不能标成不看"
 
 
 def _files(ctx: Ctx, value: Any, to_creator: bool = True) -> List[dict]:
@@ -69,6 +75,39 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
                       "你接着做别的事。")
 
 
+def _chat_scope(ctx: Ctx, args: dict) -> ToolResult:
+    """Queue "look at this chat" (``ours``) or "never mind this chat" (``ignore``) with a one-line reason.  The mark is only QUEUED
+    (through ``ctx.scope``, the way ``notify_operator`` queues its message): the WeChat door applies it after the look / the
+    operator's turn, the terminal door prints it and writes nothing.  A chat a dossier links is never ``ignore``; in a look at one
+    chat only that chat can be marked; the operator's own chat can never be marked (the door refuses it)."""
+    W._only(args, ("chat", "scope", "why"))
+    ref = str(args.get("chat") or "").strip().lower()
+    if not _REF.match(ref):
+        raise ToolError("chat 写聊天的 ref（chat_list 给的那 12 位，或者这一轮开头给你的）。")
+    scope = args.get("scope")
+    if scope not in SCOPES:
+        raise ToolError("scope 只能写 ours（跟我们的达人和合作有关，要看）或者 ignore（明显无关，不用看）。")
+    why = " ".join(str(args.get("why") if args.get("why") is not None else "").split())
+    if not why:
+        raise ToolError("why 要写：一句话说为什么这样标（最多 %d 个字）。" % WHY_MAX)
+    if len(why) > WHY_MAX:
+        raise ToolError(f"why 太长了（最多 {WHY_MAX} 个字）：一句话就够。")
+    if looks_like_card(why):
+        raise ToolError("别在 why 里写「确认卡」，也别写「执行 编号」「取消 编号」「#编号」这样的话。")
+    if ctx.focus and ref != ctx.focus:
+        raise ToolError(f"这一轮是在看另一个聊天（{ctx.focus}）：只能标正在看的这个。")
+    if scope == "ignore":
+        try:
+            linked = is_linked(Path(ctx.settings.agent_home) / "dossiers.db", ref)
+        except Exception:                                       # (cannot read the dossiers: "no" cannot be said)
+            raise ToolError("现在读不了达人档案，没法确认这个聊天有没有连着达人：先不标成不看，在最后的小结里说一声。") from None
+        if linked:
+            raise ToolError(LINKED + "。她的聊天不能不看；要是连错了，在小结里告诉店主，由他定。")
+    if ctx.scope is None:
+        raise ToolError("这一次没有通到记标记的地方：在最后的回答里说一声就行。")
+    return ToolResult(str(ctx.scope(ref, scope, why)))
+
+
 def register(registry: Registry, settings) -> None:
     registry.add(Tool(
         "propose_wechat_send",
@@ -90,3 +129,14 @@ def register(registry: Registry, settings) -> None:
         {"type": "object", "properties": {"text": {"type": "string"}, "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}}},
          "required": ["text"], "additionalProperties": False},
         LOCAL, _notify))
+    registry.add(Tool(
+        "chat_scope",
+        "标一个聊天要不要看：scope=ours 是跟我们的达人和合作有关（要看）；scope=ignore 是明显无关（朋友闲聊、跟生意无关的群、服务号、广告），"
+        "以后这个聊天有动静程序就不再叫你看了。chat 写聊天的 ref；why 一句话说为什么（必填，最多 60 个字）。只是记下来：这一轮 / 这一句话结束以后才生效。"
+        "连着达人档案的聊天不能标 ignore（会被拒绝）；店主自己的聊天不能标。拿不准就别标，在小结里说清楚。标错了店主会让你改回 ours。",
+        {"type": "object", "properties": {
+            "chat": {"type": "string", "description": "聊天的 ref（12 位十六进制）"},
+            "scope": {"type": "string", "enum": list(SCOPES), "description": "ours = 要看；ignore = 不用看"},
+            "why": {"type": "string", "description": "一句话的原因，最多 60 个字"}},
+         "required": ["chat", "scope", "why"], "additionalProperties": False},
+        LOCAL, _chat_scope))
