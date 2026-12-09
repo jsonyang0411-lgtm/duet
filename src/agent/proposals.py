@@ -263,6 +263,12 @@ class Proposals:
         rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
         return self._render(rows[0][0]) if rows and self._items(rows[0][0]) else ""
 
+    def has_open(self, session: str, turn: int) -> bool:
+        """Does the card of this turn still have an item that waits for the operator's 「执行」?  (An item voided since it was filed, a
+        proposal for a chat marked ``ignore`` in the same look, leaves a card there is nothing to answer on.)"""
+        rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
+        return bool(rows) and any(it["state"] == "proposed" for it in self._items(rows[0][0]))
+
     def stale_sends(self, ref: str, why: str) -> List[Tuple[int, int, str]]:
         """The operator answered that chat by hand: every proposed ``send`` item for it is void (``stale``, with ``why``).
         ``[(bundle, item number, title)]`` of the items it voided.  Called by CODE (the WeChat door, on an event of the

@@ -141,7 +141,17 @@ def test_a_look_that_ends_by_itself_with_words_says_nothing_extra(d):
     assert d.told() == []
 
 
-# ── H5: an approval typed while the watcher was down is not run hours later ──
+# ── H5: an approval typed while the watcher was down is not run hours later (the age: the bot's own clock, tests/test_agent_watch_clock.py) ──
+
+MISSED = watch.MISSED
+
+
+def typed_ago(d, text, seconds, **more):
+    """A line of his that the bot heard ``seconds`` ago (the event is as old; WeChat's own time of the line is not looked at)."""
+    line = d.relay.say(ADMIN, text, who="店主", at=int(d.clock()) - seconds, **more)
+    d.relay.event(ADMIN, "other", created=d.relay.bot_now() - seconds)
+    return line
+
 
 def test_an_approval_typed_during_a_20_hour_downtime_is_not_run_after_the_restart_and_the_operator_is_told(d):
     proposing_run(d)
@@ -152,7 +162,7 @@ def test_an_approval_typed_during_a_20_hour_downtime_is_not_run_after_the_restar
     d.restart()
     d.step()
     assert d.relay.sends_to(HER) == [] and d.item()["state"] == "proposed"
-    assert d.told()[-1] == "这几句是我没在看的时候收到的，没有照办：还要的话请再发一次\n· 「执行 5001」"
+    assert d.told()[-1] == MISSED + "\n· 「执行 5001」\n" + watch.AGAIN
     d.operator_says("执行 5001")                                       # asked again, now: it runs
     assert d.relay.sends_to(HER) == [OK_TEXT]
     d.step(60)
@@ -161,23 +171,23 @@ def test_an_approval_typed_during_a_20_hour_downtime_is_not_run_after_the_restar
 
 def test_plain_talk_that_is_too_old_is_not_answered_either_and_a_line_just_inside_the_ten_minutes_is(d):
     d.client.replies += [rep("看到了")]
-    d.relay.say(ADMIN, "帮我看看小美的寄样单", who="店主", at=int(d.clock()) - 601)
-    d.relay.say(ADMIN, "再看看她的运单", who="店主", at=int(d.clock()) - 599)
-    d.relay.event(ADMIN, "other")
+    typed_ago(d, "帮我看看小美的寄样单", 601)
     d.step()
     told = d.told()
-    assert told == ["这几句是我没在看的时候收到的，没有照办：还要的话请再发一次\n· 「帮我看看小美的寄样单」", M + "看到了"]
-    assert len(d.client.calls) == 1 and "再看看她的运单" in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
+    assert told == [MISSED + "\n· 「帮我看看小美的寄样单」\n" + watch.AGAIN] and d.client.calls == []
+    typed_ago(d, "再看看她的运单", 599)
+    d.step()
+    assert d.told()[1:] == [M + "看到了"] and len(d.client.calls) == 1 and "再看看她的运单" in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
     assert "帮我看看小美" not in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
 
 
 def test_the_missed_lines_are_listed_three_at_most_each_cut_to_twenty_characters(d):
     for i in range(5):
         d.relay.say(ADMIN, f"第{i}句" + "字" * 30, who="店主", at=int(d.clock()) - 3600)
-    d.relay.event(ADMIN, "other")
+    d.relay.event(ADMIN, "other", created=d.relay.bot_now() - 3600)
     d.step()
     told = d.told()
-    assert len(told) == 1 and told[0].splitlines()[0] == "这几句是我没在看的时候收到的，没有照办：还要的话请再发一次"
+    assert len(told) == 1 and told[0].splitlines()[0] == MISSED
     rows = [row for row in told[0].splitlines() if row.startswith("· ")]
     assert len(rows) == 3 and all(len(row) <= 2 + 2 + 20 for row in rows) and rows[0] == "· 「第0句" + "字" * 17 + "」"
     assert "还有 2 句" in told[0] and d.client.calls == []
@@ -189,7 +199,7 @@ def test_a_picture_that_is_too_old_is_not_fetched_or_looked_at(d):
     from agent_wechat_support import PNG
     line = d.relay.say(ADMIN, "[图片]", who="店主", kind="image", at=int(d.clock()) - 3600)
     d.relay.images[(ADMIN, line["id"])] = (PNG, "image/png", "original")
-    d.relay.event(ADMIN, "other")
+    d.relay.event(ADMIN, "other", created=d.relay.bot_now() - 3600)
     d.step()
     assert d.client.calls == [] and "没有照办" in d.told()[0] and "· 「[图片]」" in d.told()[0]
     assert not list((d.settings.workspace / "图片").glob("店主-*"))
@@ -330,4 +340,5 @@ def test_a_look_by_hand_does_not_deliver_or_touch_the_mail_the_real_watcher_save
     d.client.replies += [rep("", ("notify_operator", {"text": "请看"})), rep("好")]
     assert watch.main(["--config", config, "--chat", "小美测试"]) == 0
     assert d.told() == [M + "关于「小美测试」：请看"]
-    assert (d.settings.agent_home / "watch.json").read_text(encoding="utf-8") == before
+    after = (d.settings.agent_home / "watch.json").read_text(encoding="utf-8")        # (the look may save its marks, never the mail or the "alive" time)
+    assert json.loads(after)["outbox"] == json.loads(before)["outbox"] != [] and json.loads(after)["alive_at"] == json.loads(before)["alive_at"]

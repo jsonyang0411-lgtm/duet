@@ -84,6 +84,19 @@ class DossierError(Exception):
     """A write was refused (or a creator not found); ``str()`` is a plain sentence the model and the operator may read."""
 
 
+_GENERATION = [0]
+
+
+def touched() -> None:
+    """A dossier changed in this process (a link made or cut, a merge): whoever caches what the dossiers say reads again."""
+    _GENERATION[0] += 1
+
+
+def generation() -> int:
+    """A number that grows with every ``touched()``: a cache made at another number is stale."""
+    return _GENERATION[0]
+
+
 def linked_refs(path) -> set:
     """Every chat ref (lower case) that the dossier of a live creator links, read from the file at ``path`` the READ-ONLY way: the
     file is never created, written or locked for writing (the WeChat door asks this before it looks at a chat).  A file that is not
@@ -107,6 +120,32 @@ def linked_refs(path) -> set:
 def is_linked(path, ref) -> bool:
     """Does a live creator's dossier link the chat ``ref``?  (``linked_refs``: read-only; raises when the file cannot be read.)"""
     return str(ref or "").strip().lower() in linked_refs(path)
+
+
+def chat_belongs_to_account(path, ref, account) -> bool:
+    """Does the chat ``ref`` link a live creator of the dossiers who has the platform account ``account`` (a live, not rejected fact
+    of any account kind; a ``…1234`` ending only is matched by the last characters)?  Read-only like ``linked_refs``; raises when
+    the file cannot be read: the caller decides what "cannot tell" means.  An empty account or ref is no."""
+    ref, raw = str(ref or "").strip().lower(), str(account or "").strip()
+    tail = akey(raw[1:]) if raw.startswith("…") else ""
+    shown_as = akey(raw)
+    if not ref or not (tail or shown_as):
+        return False
+    path = Path(path)
+    if not path.is_file():
+        return False
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        rows = db.execute("SELECT f.vkey FROM facts f JOIN links l ON l.creator_id = f.creator_id AND l.ref = ? "
+                          "JOIN creators c ON c.id = f.creator_id AND c.merged_into IS NULL "
+                          "WHERE f.state != 'rejected' AND f.kind IN (%s)" % ",".join("?" * len(ACCOUNTS)), (ref, *ACCOUNTS)).fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return False
+        raise
+    finally:
+        db.close()
+    return any((str(r[0]).endswith(tail) if tail else str(r[0]) == shown_as) for r in rows)
 
 
 # ── the bot's patterns, loaded by path (never the bot's ``src.prm`` package) ─────────────────────────────────────────
@@ -448,6 +487,7 @@ class Dossiers:
             self.db.execute("INSERT INTO links (creator_id, ref, name, nkey, kind, role, since) VALUES (?,?,?,?,?,?,?) "
                             "ON CONFLICT (creator_id, ref) DO UPDATE SET name = excluded.name, nkey = excluded.nkey, "
                             "kind = excluded.kind, role = excluded.role", (me["id"], ref, name, norm(name), kind, role, self.clock()))
+        touched()
         others = [r["name"] for r in self._all("SELECT c.name FROM links l JOIN creators c ON c.id = l.creator_id AND c.merged_into IS NULL "
                                                 "WHERE l.ref = ? AND l.creator_id != ?", ref, me["id"])]
         more = f" 这个聊天也连着：{'、'.join(others)}——几位共用，认人要看每一句话。" if others else ""
@@ -460,6 +500,7 @@ class Dossiers:
         me = self.get(cid)
         with self.db:
             n = self.db.execute("DELETE FROM links WHERE creator_id = ? AND ref = ?", (me["id"], str(ref or "").strip().lower())).rowcount
+        touched()
         if not n:
             raise DossierError("她的档案里没有连着这个聊天。")
         return "断开了这个聊天。"
@@ -551,6 +592,7 @@ class Dossiers:
             self.db.execute("UPDATE creators SET merged_into = ?, updated_at = ? WHERE id = ?", (a["id"], self.clock(), b["id"]))
             self.db.execute("INSERT OR IGNORE INTO history (creator_id, at, kind, text, ref, source) VALUES (?,?,?,?,?,?)",
                             (a["id"], self.clock(), "other", f"合并了档案「{b['name']}」", "", source))
+        touched()
         return f"合并好了：「{b['name']}」的号、聊天、记录都在「{a['name']}」（#{a['id']}）名下了。"
 
     def hide(self, text: str) -> str:

@@ -16,7 +16,7 @@ from typing import Any, List
 
 from .. import proposals as P
 from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
-from ..dossier import is_linked
+from ..dossier import chat_belongs_to_account, is_linked
 from ..sendkind import MAX_FILES, SendKind, clean_text, file_entry, sheets_of, split_messages
 from ..words import looks_like_card
 from . import write_tools as W
@@ -27,6 +27,7 @@ WHY_MAX = 60
 SCOPES = ("ours", "ignore")
 OTHER_CHAT = "注意：这次看的是另一个聊天，这条要发到的不是它"
 LINKED = "这个聊天连着达人的档案，不能标成不看"
+NOT_HERS = "注意：这个聊天没有连在这位达人的档案上"          # (a look for a parcel proposed into a chat the creator's dossier does not link)
 
 
 def _files(ctx: Ctx, value: Any, to_creator: bool = True) -> List[dict]:
@@ -53,8 +54,18 @@ def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
     if not pv.ok:
         raise ToolError(P.refusal(pv), untrusted=True)          # (the refusal may quote a chat's name)
     payload = {**payload, **pv.payload}
-    lines = ([OTHER_CHAT] if ctx.focus and ctx.focus != ref else []) + pv.lines          # (a look at one chat proposed into another)
+    lines = ([OTHER_CHAT] if ctx.focus and ctx.focus != ref else []) + ([NOT_HERS] if ctx.by == "ships" and not _hers(settings, ref, ctx.focus_account)
+                                                                        else []) + pv.lines          # (a look at one chat proposed into another)
     return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), lines, payload, run=None, images=pv.images))
+
+
+def _hers(settings, ref: str, account: str) -> bool:
+    """Does a dossier link this chat to a creator who has ``account`` (what the ERP said about the parcel)?  A dossier that cannot be
+    read, or no account, is "no": the card says so."""
+    try:
+        return chat_belongs_to_account(Path(settings.agent_home) / "dossiers.db", ref, account)
+    except Exception:
+        return False
 
 
 def _notify(ctx: Ctx, args: dict) -> ToolResult:
@@ -96,6 +107,8 @@ def _chat_scope(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("别在 why 里写「确认卡」，也别写「执行 编号」「取消 编号」「#编号」这样的话。")
     if ctx.focus and ref != ctx.focus:
         raise ToolError(f"这一轮是在看另一个聊天（{ctx.focus}）：只能标正在看的这个。")
+    if scope == "ignore" and ref in ctx.unlinked:
+        raise ToolError("这个聊天这一轮刚从档案里断开过：同一轮里不能再标成不看。断错了就连回去，或者告诉店主，由他定。")
     if scope == "ignore":
         try:
             linked = is_linked(Path(ctx.settings.agent_home) / "dossiers.db", ref)

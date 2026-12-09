@@ -89,6 +89,9 @@ class Ctx:
     notify: Any = None                  # (text, files) -> None: a line for the operator (the WeChat door queues it; the terminal prints it)
     focus: str = ""                     # the chat (ref) a WeChat look was started for ("": not a look at one chat)
     scope: Any = None                   # (chat ref, "ours" | "ignore", why) -> the sentence for the model: ``chat_scope`` queues a mark (the WeChat door applies it later; the terminal prints it)
+    by: str = ""                        # who runs this session: "look" (a look at one chat), "ships" (a look for a parcel), "operator" (his own session); "" = the terminal (the operator at the keyboard)
+    focus_account: str = ""             # a look for a parcel: the creator's platform account the ERP gave (what the chats it proposes into are checked against)
+    unlinked: Dict[str, str] = field(default_factory=dict)    # chats this run cut off a dossier (ref -> the creator's name): they cannot be marked ``ignore`` in the same run
 
     def __post_init__(self) -> None:
         store = self.proposals

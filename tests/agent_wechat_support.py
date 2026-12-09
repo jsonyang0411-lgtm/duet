@@ -49,6 +49,9 @@ class FakeRelay:
         self.lines = {ref: [] for ref in NAMES}              # a chat's lines, oldest first
         self.images = {}                                      # (ref, line id) -> (bytes, content type, version)
         self.events, self.last, self.first = [], 0, None
+        self.clock = None                                     # the bot's clock is this (a Clock) plus ``bot_offset``; None: a fixed time
+        self.bot_offset = 0.0                                 # (the bot's computer may be hours away from the one the agent runs on: nothing may depend on it)
+        self.serves_clock = True                              # False: an OLDER bot, whose events have no ``created`` and whose answers no ``now``
         self.flags = {"reset": False, "dropped": False}
         self.sends = {}                                       # send_id -> {"request", "status", "error", "polls"}
         self.uploads = {}                                     # upload_id -> (name, bytes)
@@ -66,11 +69,17 @@ class FakeRelay:
         self.server = None
 
     # ── scripting ──
-    def event(self, ref, who="other", at=None, n=1):
+    def bot_now(self):
+        """What the bot's clock says now."""
+        return (self.clock() if self.clock is not None else 1_800_000_000.0) + self.bot_offset
+
+    def event(self, ref, who="other", at=None, n=1, created=None):
+        """An event the bot heard now (``created``: when it heard it, on ITS clock; default now).  ``at`` is WeChat's time of the line."""
         with self.lock:
             self.last += 1
             kind = self.chats[ref]["kind"] if ref in self.chats else "private"
-            self.events.append({"id": self.last, "ref": ref, "kind": kind, "who": who, "at": int(at or 1_800_000_000), "n": n})
+            self.events.append({"id": self.last, "ref": ref, "kind": kind, "who": who, "at": int(at or 1_800_000_000), "n": n,
+                                "created": self.bot_now() if created is None else created})
             return self.last
 
     def say(self, ref, text, who="某某", at=1_800_000_000, kind="text", **more):
@@ -175,10 +184,12 @@ class FakeRelay:
             return 200, None, data, [("Content-Type", ctype)] + ([("X-Relay-Picture", version)] if version else [])
         if method == "GET" and path == "/relay/events":
             after = int(one("after", "0"))
+            now = {"now": self.bot_now()} if self.serves_clock else {}
             if after > self.last:
-                return 200, {"events": [], "last": self.last, "reset": True}, None, ()
-            rows = [e for e in self.events if e["id"] > after][: int(one("limit", "100"))]
-            answer = {"events": rows, "last": self.last}
+                return 200, {"events": [], "last": self.last, "reset": True, **now}, None, ()
+            rows = [e if self.serves_clock else {k: v for k, v in e.items() if k != "created"}
+                    for e in self.events if e["id"] > after][: int(one("limit", "100"))]
+            answer = {"events": rows, "last": self.last, **now}
             if self.flags["dropped"]:
                 answer.update(dropped=True, first=(self.first or self.last))
             return 200, answer, None, ()

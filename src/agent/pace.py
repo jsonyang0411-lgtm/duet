@@ -7,8 +7,8 @@ does not give a fresh allowance):
   operator's own turns are not counted.  The constants are the lead's to change (no setting).
 * ``FIRST_LOOKS_PER_HOUR`` of them may be first looks (a chat nobody has looked at before).
 
-A chat that is due while there is no room waits (the oldest first: the door asks in the order of the due times) and is looked
-at when a place falls out of the window; ``wait`` says how long that is.  A time in the future (the clock was set back) counts
+A chat that is due while there is no room waits (the oldest first, a first look of a private chat before one of a group: the door
+asks in that order) and is looked at when a place falls out of the window; ``wait`` says how long that is, and which allowance.  A time in the future (the clock was set back) counts
 as now, so a wrong clock holds the door back for an hour at most.
 """
 
@@ -26,7 +26,7 @@ ALL, FIRSTS = "all", "first"        # which allowance is used up
 class Pace:
     def __init__(self, state: dict) -> None:
         self.state = state
-        self.told_at = None                         # (memory only) when the operator was last told that the hour's allowance is used up
+        self.told_at: dict = {}                     # (memory only) when the operator was last told that an allowance (``ALL`` / ``FIRSTS``) is used up
 
     def _live(self, key: str, now: float) -> List[float]:
         kept = [min(float(t), now) for t in self.state[key] if now - float(t) < WINDOW_SEC]
@@ -51,9 +51,11 @@ class Pace:
         if first:
             self._live("firsts", now).append(now)
 
-    def tell_due(self, now: float) -> bool:
-        """Is the operator to be told (once an hour) that the hour's allowance is used up?  Asking is taking the turn."""
-        if self.told_at is not None and now - min(self.told_at, now) < TOLD_EVERY_SEC:
+    def tell_due(self, now: float, which: str = ALL) -> bool:
+        """Is the operator to be told (once an hour) that an allowance (the looks in all, or the first looks) is used up?  Asking is
+        taking the turn."""
+        told = self.told_at.get(which)
+        if told is not None and now - min(told, now) < TOLD_EVERY_SEC:
             return False
-        self.told_at = now
+        self.told_at[which] = now
         return True

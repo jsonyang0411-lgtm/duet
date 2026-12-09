@@ -86,9 +86,11 @@ def _order(row: Any) -> Optional[dict]:
             ships.append({"wb": wb, "c": _words(s.get("carrier"), 20), "left": status == "SIGNED" or _num(s.get("sent_at"))})
     daren = row["daren"] if isinstance(row.get("daren"), dict) else {}
     account = str(daren.get("platform_no") or "").strip()
-    unshipped = row.get("unshipped")
+    unshipped, packages = row.get("unshipped"), row.get("packages")
     unshipped = unshipped if isinstance(unshipped, int) and not isinstance(unshipped, bool) and 0 <= unshipped <= 50 else 0
-    return {"no": str(row["order_no"]).strip(), "status": status, "ships": ships, "total": len(ships) + unshipped,
+    packages = packages if isinstance(packages, int) and not isinstance(packages, bool) and 0 <= packages <= 50 else 0
+    # (the command prints at most five waybills of an order: an order of seven parcels has the count of them in ``packages``)
+    return {"no": str(row["order_no"]).strip(), "status": status, "ships": ships, "total": max(len(ships) + unshipped, packages),
             "applied": row["applied_at"] if _num(row.get("applied_at")) else 0, "account": account if _ACCOUNT.match(account) else "",
             "platform": str(daren.get("platform") or "").strip().upper(), "nickname": _words(daren.get("nickname"), 40)}
 

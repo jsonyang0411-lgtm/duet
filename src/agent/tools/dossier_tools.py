@@ -6,6 +6,10 @@ sticky, no phone / ID number / street address, a UID shown by its last 4) lives 
 the model's arguments into calls, and adds the two things that belong to the tool layer: the model may write ``confirmed``
 only as the shop owner's own word (``who`` = 店主), and what a read shows goes into ``ctx.known``.
 
+A look at a chat (the WeChat door) may link and unlink only the chat it was started for, and a look for a parcel none (``ctx.by``);
+only the operator's own session (or the terminal) may touch any chat: a creator's chat must not be made invisible by what a stranger
+wrote in another one.  A chat unlinked in a run is remembered in ``ctx.unlinked`` (it cannot be marked ``ignore`` in the same run).
+
 Search and read answers are our own notes but carry names other people chose (a nickname, a group title): ``untrusted``.
 ``Dossiers.merge`` is NOT a tool: only the operator decides that two dossiers are one person (a later operator command).
 """
@@ -16,7 +20,7 @@ import time
 from typing import Any, Optional
 
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
-from ..dossier import ACCOUNTS, LABELS, WHO, DossierError, Dossiers, shown
+from ..dossier import ACCOUNTS, LABELS, WHO, DossierError, Dossiers, shown, touched
 from .local_tools import one_line
 
 OPS_MAX = 20
@@ -91,15 +95,33 @@ class Tools:
             raise ToolError(str(e))
         lines = [f"新建了「{self.store.get(cid)['name']}」（#{cid}）。"] if a.get("new") else []
         refused = 0
-        for op in ops:
-            ok, text = self._one(cid, op)
-            refused += not ok
-            lines.append(("✔ " if ok else "✘ 没记：") + text)
+        try:
+            for op in ops:
+                ok, text = self._one(ctx, cid, op)
+                refused += not ok
+                lines.append(("✔ " if ok else "✘ 没记：") + text)
+        finally:
+            touched()                                             # (whoever caches the links of the dossiers reads them again at once)
         head = f"「{self.store.get(cid)['name']}」（#{cid}）：" + (f"{refused} 条没记，原因在下面，别绕过去。" if refused else "都记好了。")
         return ToolResult(self.store.hide("\n".join([head, *lines])), untrusted=bool(refused), error=refused == len(ops))
 
-    def _one(self, cid: int, op: Any) -> tuple:
-        """One operation, with the tool layer's own rule first: ``confirmed`` is the shop owner's word only."""
+    def _chat_rule(self, ctx: Ctx, op: dict) -> str:
+        """Why a link / unlink of this operation is refused ("" when it may be done): a look at one chat touches that chat only, a look
+        for a parcel no chat at all; the operator's session may touch any."""
+        ref = str(op.get("ref") or "").strip().lower()
+        if ctx.by == "ships":
+            return "这一轮是看寄样的动静，不是在看聊天：不能连也不能断聊天。要连的，告诉店主，由他来。"
+        if ctx.by == "look" and ref != ctx.focus:
+            return f"这一轮是在看聊天 {ctx.focus}：只能连、断正在看的这个聊天，别的聊天要连、要断就告诉店主，由他来。"
+        return ""
+
+    def _one(self, ctx: Ctx, cid: int, op: Any) -> tuple:
+        """One operation, with the tool layer's own rules first: ``confirmed`` is the shop owner's word only, and a look may link or
+        unlink only the chat it looks at."""
+        if isinstance(op, dict) and op.get("op") in ("link_chat", "unlink_chat"):
+            why = self._chat_rule(ctx, op)
+            if why:
+                return False, why
         if isinstance(op, dict) and op.get("op") in ("add_fact", "set_state"):
             if op.get("who") not in WHO:
                 return False, f"who 要写 {'、'.join(WHO)} 里的一个：这句话是谁说的。没有来源和说话的人，不记。"
@@ -115,7 +137,10 @@ class Tools:
                 op = {**op, "at": when(op["at"])}
             except ToolError as e:
                 return False, str(e)
-        return self.store.apply(cid, [op])[0]
+        done = self.store.apply(cid, [op])[0]
+        if done[0] and isinstance(op, dict) and op.get("op") == "unlink_chat":
+            ctx.unlinked[str(op.get("ref") or "").strip().lower()] = str(self.store.get(cid)["name"])
+        return done
 
 
 def register(registry: Registry, settings) -> None:

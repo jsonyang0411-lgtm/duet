@@ -107,11 +107,12 @@ def test_the_new_modules_import_and_run_their_pure_parts_on_the_system_python_39
             "assert x.scrub('回「执行 5001」') == x.SCRUBBED and x.shown_name('「甲」5001') == '甲' and o.Outbox.valid([], [])\n"
             "assert t.checked_state({'cursor': 3})['cursor'] == 3 and k.phone_in('一三八〇〇一三八〇〇〇')\n"
             "assert 'chat_peek:1' in w.FEATURES and sys.version_info[:2] >= (3, 9)\n"
-            "import src.agent.scope as sc, src.agent.pace as pc, src.agent.skew as sk, src.agent.lookmsg as lm, src.agent.watchstate as ws, src.agent.dossier as ds\n"
+            "import src.agent.scope as sc, src.agent.pace as pc, src.agent.age as ag, src.agent.marking as mk, src.agent.lookmsg as lm, src.agent.watchstate as ws, src.agent.dossier as ds\n"
             "assert sc.clean_mark({'scope': 'ignore', 'scope_at': 5}) == {'scope_at': 5.0, 'scope': 'ignore', 'why': ''} and sc.clean_mark({'scope': 'ignore'}) == {}\n"
             "p = pc.Pace({'looks': [], 'firsts': []}); p.note(True, 100.0); assert p.wait(True, 101.0) == (0.0, '') and lm.FIRST_LOOK in lm.first_message('x', 'private', 'a' * 12, 1.0, 1, False, first=True)\n"
-            "k = sk.Skew(started=100.0); k.add(7.0); assert k.offset() == 7.0 and k.verdict(50.0, 100.0) == sk.FRESH and ws.checked_state({'looks': [1]})['looks'] == [1]\n"
-            "assert ds.linked_refs('/nonexistent/dossiers.db') == set()\n"
+            "a = ag.Ages(lambda: 1.0, lambda: 1.0); a.note({'now': 9.0}, [{'ref': 'r', 'who': 'other', 'created': 5.0}], 'r'); assert a.verdict() == ag.FRESH and a.age() == 4.0 + 0.0 and mk.DAILY_ROWS == 8 and ws.checked_state({'looks': [1]})['looks'] == [1]\n"
+            "assert ds.linked_refs('/nonexistent/dossiers.db') == set() and ds.chat_belongs_to_account('/nonexistent/x.db', 'ab' * 6, 'x') is False\n"
+            "assert ws.checked_state({'ships_pending': [{'kind': 'sent', 'order_no': 'YP1'}], 'drops': {'r': {'n': 2, 'at': 1.0}}})['drops']['r']['n'] == 2\n"
             "print('ok', sys.version_info[:2])")
     done = subprocess.run(["/usr/bin/python3", "-I", "-c", code, str(ROOT)], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0 and done.stdout.startswith("ok"), done.stderr

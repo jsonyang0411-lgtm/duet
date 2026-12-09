@@ -39,6 +39,7 @@ class Door:
         self.relay = FakeRelay().start()
         self.settings, self.clock = make_env(tmp_path, self.relay)
         self.clock.t = T0
+        self.relay.clock = self.clock                      # (the bot's clock goes with the fake one; tests move it apart with ``relay.bot_offset``)
         monkeypatch.setattr(sendkind, "DELIVER_WAIT_SEC", 5.0)
         monkeypatch.setattr(watch, "DELIVER_WAIT_SEC", 5.0)
         self.client = ScriptClient()
@@ -62,6 +63,7 @@ class Door:
                     log=self.logs.append, **kw)
         for ref in (HER, GROUP, OTHER) if self.ours else ():
             w.state["marks"].setdefault(ref, {}).update(scope="ours", scope_at=T0)
+        w.daily_hour = 24                                  # (the daily line about ignored chats is the tests' own business: tests/test_agent_watch_review.py)
         return w
 
     def begin(self):
@@ -559,15 +561,19 @@ def test_a_picture_that_is_gone_from_this_disk_does_not_hold_the_operators_mail_
     assert d.w.step_safely() is True and d.w.backoff == 0.0
 
 
-def test_main_looks_at_one_named_chat_without_saving_and_keeps_a_second_watcher_out(d, monkeypatch, capsys):
+def test_main_looks_at_one_named_chat_saving_its_marks_only_with_the_lock_and_keeps_a_second_watcher_out(d, monkeypatch, capsys):
     from src.agent.filelock import TryLock
     monkeypatch.setenv("CLAUDE_RELAY_HOME", str(d.tmp))
     config = str(d.tmp / "config.json")
     client = ScriptClient(rep("", ("notify_operator", {"text": "请看"})), rep("好"))
     monkeypatch.setattr(watch, "Client", lambda settings: client)
     (d.settings.agent_home / "watch.json").unlink()                    # (the fixture's own watcher had saved its state)
-    assert watch.main(["--config", config, "--chat", "小美测试"]) == 0
+    assert watch.main(["--config", config, "--chat", "小美测试", "--force"]) == 0                  # (--force: nobody is kept out, and nothing is saved)
     assert d.told() == [M + "关于「小美测试」：请看"] and not (d.settings.agent_home / "watch.json").exists()
+    client.replies += [rep("", ("notify_operator", {"text": "再请看"})), rep("好")]
+    assert watch.main(["--config", config, "--chat", "小美测试"]) == 0                              # (the lock held: the state of the marks is saved, the mail is not the look's)
+    saved = json.loads((d.settings.agent_home / "watch.json").read_text(encoding="utf-8"))
+    assert "last_run" in saved["marks"][HER] and saved["outbox"] == [] and saved["alive_at"] == 0.0
     assert watch.main(["--config", config, "--chat", "没有这个聊天"]) == 1 and "没有这个名字的聊天" in capsys.readouterr().err
     steps = []
     monkeypatch.setattr(Watcher, "serve", lambda self: steps.append(self.step(0)))
