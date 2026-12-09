@@ -166,6 +166,38 @@ def test_a_picture_used_twice_in_a_slide_can_be_replaced_one_at_a_time_and_both_
     assert len(images) == 1                                                                   # (the red one's relationship went with its last user)
 
 
+def test_an_empty_text_is_refused_unless_the_entry_says_it_clears_and_nothing_else_is_written(deck, outbox):
+    """Review N11 (p_misc): an empty text silently wiped the text of a shape."""
+    for text in ("", "   ", "\n"):
+        with pytest.raises(office.OfficeError, match="text 是空的：这样会把这一处原来的字清掉。真要清空，就在这一项里加 \"clear\": true"):
+            fill(deck, outbox, [{"shape": "s2#2", "text": text}, {"shape": "s2#3", "text": "好的"}])
+    assert not outbox.exists() or list(outbox.iterdir()) == []
+    done = fill(deck, outbox, [{"shape": "s2#2", "text": "", "clear": True}])
+    assert Presentation(str(done["path"])).slides[1].shapes[1].text_frame.text == "" and done["lines"][0].endswith("→ 「」")
+    for entry, words in (({"shape": "s2#2", "text": "字", "clear": True}, "clear: true 是清空"), ({"shape": "s2#2", "text": "", "clear": "yes"}, "clear 要写 true 或 false"),
+                         ({"shape": "s2#6", "picture": "x", "clear": True}, "clear 只和 text 一起用")):
+        with pytest.raises(office.OfficeError, match=words):
+            fill(deck, outbox, [entry])
+
+
+def test_a_small_picture_is_never_enlarged_beyond_its_pixels_at_96_dpi_in_a_big_box(deck, outbox, tmp_path):
+    """Review N11 (p_pptx3.py): a 10 × 10 picture in a 6 × 3 cm box came out 3 × 3 cm: a blur."""
+    tiny, small = png_file(tmp_path / "小.png", 10, 10), png_file(tmp_path / "中.png", 80, 40)
+    done = fill(deck, outbox, [{"shape": "s2#6", "picture": tiny}])
+    pic = Presentation(str(done["path"])).slides[1].shapes[5]
+    assert (pic.width, pic.height) == (10 * 9525, 10 * 9525) and abs((pic.left + pic.width / 2) - (Cm(14) + Cm(6) / 2)) <= 1     # (centred, still)
+    done2 = fill(deck, outbox, [{"shape": "s2#6", "picture": small}], name="中")
+    pic2 = Presentation(str(done2["path"])).slides[1].shapes[5]
+    assert (pic2.width, pic2.height) == (80 * 9525, 40 * 9525)
+    assert office_pptx._fit(Cm(6), Cm(3), 10000, 10000)[0] <= Cm(3) + 1                          # (a big picture still shrinks to the box)
+
+
+def test_text_with_a_lone_surrogate_or_a_non_character_is_refused_in_a_deck_too(deck, outbox):
+    for bad in ("a\ud800b", "a￾b"):
+        with pytest.raises(office.OfficeError, match="存不进文件的字符"):
+            fill(deck, outbox, [{"shape": "s2#2", "text": bad}])
+
+
 def test_one_wrong_handle_makes_the_whole_call_write_nothing(deck, outbox):
     bad = [{"shape": "s2#2", "text": "好的"}, {"shape": "s2#9", "text": "没有这个形状"}, {"shape": "s9#1", "text": "没有这一页"},
            {"shape": "第二页", "text": "不是编号"}, {"shape": "s2#6", "text": "图片写不了字"}, {"shape": "s2#5", "text": "表格要写 cell"},
@@ -200,7 +232,7 @@ def test_the_same_place_written_twice_is_refused_and_the_text_limits_hold(deck, 
     with pytest.raises(office.OfficeError, match="最多 400"):
         fill(deck, outbox, [{"shape": "s2#2", "text": "a"}] * 401)
     assert fill(deck, outbox, [{"shape": "s2#2", "text": "字" * 2000}])["slides"] == 3
-    assert fill(deck, outbox, [{"shape": "s2#2", "text": ""}], name="清")["lines"][0].endswith("→ 「」")      # (an empty text clears a prompt)
+    assert fill(deck, outbox, [{"shape": "s2#2", "text": "", "clear": True}], name="清")["lines"][0].endswith("→ 「」")      # (clearing a prompt says so)
 
 
 def test_the_copy_never_overwrites_a_file_and_its_name_cannot_leave_the_folder(deck, outbox):

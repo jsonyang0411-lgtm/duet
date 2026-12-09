@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .office import (CELL_CHARS, CONTROL, MAX_COPIES, MAX_FILLS, NOT_TEXT, OfficeError, OfficeMissing, check_package, clip,
+from .office import (BAD_XML, CELL_CHARS, CONTROL, MAX_COPIES, MAX_FILLS, NOT_TEXT, OfficeError, OfficeMissing, check_package, clip,
                      fresh_picture, need, parse_ranges, reserve, safe_stem)
 
 MAX_SHAPES_SHOWN, MAX_TABLE_ROWS, MAX_TABLE_COLS = 300, 60, 30      # what one slide shows (a slide of 20000 shapes or a 300 × 300 table is no read)
@@ -224,8 +224,13 @@ def _check_rels(prs: Any) -> None:
                     raise OfficeError(f"第 {number} 页里有一处图片或链接找不到它的文件：这份副本不能用，没有保存。")
 
 
+EMU_PER_PIXEL = 9525                 # 914400 EMU to the inch, 96 pixels to the inch
+
+
 def _fit(box_w: int, box_h: int, width: int, height: int) -> Tuple[int, int]:
-    scale = min(box_w / max(width, 1), box_h / max(height, 1))
+    """The picture's size in EMU: shrunk to fit inside the box, never stretched, and never enlarged beyond its own pixels at 96 dpi
+    (a 10 × 10 picture in a big box stays a small, sharp picture)."""
+    scale = min(box_w / max(width, 1), box_h / max(height, 1), float(EMU_PER_PIXEL))
     return max(1, int(width * scale)), max(1, int(height * scale))
 
 
@@ -338,7 +343,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         try:
             if not isinstance(entry, dict):
                 raise OfficeError(f"{label}要是 {{\"shape\": …, \"text\": …}}")
-            extra = sorted(set(entry) - {"shape", "text", "cell", "picture"})
+            extra = sorted(set(entry) - {"shape", "text", "cell", "picture", "clear"})
             if extra:
                 raise OfficeError(f"{label}里有不认识的项：{'、'.join(extra)}")
             if ("text" in entry) == ("picture" in entry):
@@ -354,6 +359,8 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
                 if key != "picture":
                     raise OfficeError(f"{handle} 是{word}，不是图片：换图只能换图片的框")
                 path = entry["picture"]
+                if "clear" in entry:
+                    raise OfficeError(f"{handle}：clear 只和 text 一起用")
                 if not isinstance(path, Path) or not path.is_file():
                     raise OfficeError(f"{handle}：找不到要换上去的图")
                 try:
@@ -367,8 +374,15 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
                 if not isinstance(text, str):
                     raise OfficeError(f"{handle}：text 要写成文字")
                 text = text.replace("\r\n", "\n").replace("\r", "\n")
-                if CONTROL.search(text) or NOT_TEXT.search(text):
-                    raise OfficeError(f"{handle}：文字里有控制字符或看不见的字符")
+                clear = entry.get("clear")
+                if clear not in (None, True, False):
+                    raise OfficeError(f"{handle}：clear 要写 true 或 false")
+                if not text.strip() and clear is not True:
+                    raise OfficeError(f"{handle}：text 是空的：这样会把这一处原来的字清掉。真要清空，就在这一项里加 \"clear\": true")
+                if text.strip() and clear is True:
+                    raise OfficeError(f"{handle}：clear: true 是清空，text 要写成空的")
+                if CONTROL.search(text) or NOT_TEXT.search(text) or BAD_XML.search(text):
+                    raise OfficeError(f"{handle}：文字里有控制字符、看不见的字符或者存不进文件的字符")
                 if len(text) > CELL_CHARS:
                     raise OfficeError(f"{handle}：文字太长（{len(text)} 字，一处最多 {CELL_CHARS}）")
                 if key == "table":

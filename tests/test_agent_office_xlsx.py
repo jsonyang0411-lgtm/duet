@@ -374,6 +374,23 @@ def test_a_file_with_a_macro_project_or_pictures_in_cells_is_not_filled_at_all_b
         assert "表头：第 3 行" in office.xlsx_text(path)                      # (reading is fine)
 
 
+@pytest.mark.parametrize("cell, why", [
+    ({"cell": "C2", "value": "1" + "0" * 400, "number": True}, "超过 15 位"), ({"cell": "C2", "value": "9" * 20, "number": True}, "超过 15 位"),
+    ({"cell": "C2", "value": 10 ** 400}, "超过 15 位"), ({"cell": "D2", "value": "a￾b"}, "存不进文件的字符"), ({"cell": "D2", "value": "a￿b"}, "存不进文件的字符"),
+    ({"cell": "D2", "value": "a\ud800b"}, "存不进文件的字符"), ({"cell": "D2", "value": "\udfff"}, "存不进文件的字符")])
+def test_the_three_crashes_of_the_review_are_plain_refusals_of_that_cell(form, outbox, cell, why):
+    """Review N11 (p_misc3.py): a 400-digit number (OverflowError), U+FFFE / U+FFFF (ValueError from the XML writer) and a lone
+    surrogate (UnicodeEncodeError) ended the whole call with a trace; now that cell is refused and listed, the others are written."""
+    done = fill(form, outbox, [cell, {"cell": "B9", "value": "好的"}])
+    assert done["written"] == 1 and done["lines"] == ["B9: (空) → 「好的」"]
+    assert len(done["refused"]) == 1 and why in done["refused"][0] and done["refused"][0].startswith(cell["cell"])
+
+
+def test_a_15_digit_number_still_goes_in_as_a_number(form, outbox):
+    done = fill(form, outbox, [{"cell": "D9", "value": "123456789012345", "number": True}, {"cell": "D10", "value": 999999999999999}])
+    assert done["written"] == 2 and not done["refused"]
+
+
 def test_a_charts_extension_is_dropped_and_the_chart_is_warned_about(tmp_path):
     from openpyxl.chart import BarChart, Reference
     wb = openpyxl.Workbook()

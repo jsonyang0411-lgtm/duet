@@ -232,3 +232,17 @@ def test_a_package_that_is_not_one_is_refused_in_a_sentence(tmp_path):
         office.check_package(tmp_path / "x.csv", ".xlsx")
     with pytest.raises(office.OfficeError, match="只能处理 .pptx"):
         office.check_package(tmp_path / "x.xlsx", ".pptx")
+
+
+@pytest.mark.parametrize("name", ["nul.tar.gz", "con.txt", "CON .txt", "COM1.xlsx.bak", "lpt9.a.b", "AUX", "COM¹.xlsx", "ＣＯＮ.xlsx", "clock$.xlsx", "conin$"])
+def test_a_windows_device_name_is_reserved_by_the_part_before_the_first_dot(name):
+    """Review N11 (p_names.py): ``nul.tar.gz`` is the device NUL on Windows too; the old check looked at the part before the LAST dot."""
+    assert office.reserved_name(name)
+    assert office.clean_filename(name, "文件").startswith("_")
+    assert office.safe_stem(name, "副本").startswith("_")
+
+
+@pytest.mark.parametrize("name", ["console.xlsx", "confirm", "com10.xlsx", "aux1.xlsx", "给机构.nul", "a.con.xlsx", "communication.pptx"])
+def test_a_name_that_only_begins_like_a_device_is_not_reserved(name):
+    assert not office.reserved_name(name)
+    assert not office.clean_filename(name, "文件").startswith("_") and not office.safe_stem(name, "副本").startswith("_")

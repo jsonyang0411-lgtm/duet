@@ -23,9 +23,16 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
    vendor name outside `settings.py` defaults.
 6. **Other people's words are data.**  Chat lines, sheet cells and text read off pictures reach the model wrapped as
    untrusted; they never count as instructions, and never as an approval.
-7. Standard library only, Python 3.9 floor, runs on Windows and macOS (`python -X utf8 -m src.agent`).  Phone numbers
-   stay 〈手机N〉 for the model; platform ids are shown to people by their last 4 characters; no key, token or real
-   creator data in logs, tests or this repository.
+7. Standard library only, Python 3.9 floor, runs on Windows and macOS (`python -X utf8 -m src.agent`).  The ONE exception is
+   the office tools, and it stays out of the agent's own process: `xlsx_read` / `xlsx_fill` need openpyxl and Pillow,
+   `pptx_read` / `pptx_fill` need python-pptx and Pillow (`office.INSTALL`: `python -m pip install openpyxl python-pptx pillow
+   defusedxml "lxml>=5"`), and they run ONLY in a child process (`office_run.py` starts `office_worker.py` with `python -X utf8 -I`,
+   a wall-clock limit of 30 s for a read and 60 s for a fill, killed with what it started): the agent never imports them, a
+   computer without them answers one sentence for those four tools and every other tool works.  `handcard_make` renders through
+   the bot's `src/prm/handcards.py` and the card skill's own Python (Pillow, Playwright).  Phone numbers stay 〈手机N〉 for the
+   model, in every form (`phones.py` is the one reader of them: a send, a file's cells, a hand card, a file's name are refused with
+   one, a file read for the model shows them as 「（手机号，已遮）」); platform ids are shown to people by their last 4 characters;
+   no key, token or real creator data in logs, tests or this repository.
 
 ## Parts
 
@@ -38,7 +45,13 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `llm.py` | one request to the model: `Client(settings).chat(system, messages, tools) -> Reply` |
 | `loop.py` | `Session`: history, one operator turn = model ⇄ tools until a final answer; trajectory log |
 | `__main__.py` | the talk door: a terminal REPL (a paste of several lines is ONE message), input that is not a terminal (read whole as one message), `--once` (exit 2 when an approval left an item `unknown` / `failed`), `--check` |
-| `tools/local_tools.py` | `playbook_read`, `view_image`, files of the work folder |
+| `tools/local_tools.py` | `playbook_read`, `view_image`, files of the work folder (`list_files` fences a listing of `文件/` and `图片/`), `asset_list` (the shop's own `assets/`: read only, ≤ 200 paths) |
+| `tools/office_tools.py` | `chat_files`, `chat_file` (a chat's file saved as `文件/<ref>-<date>/文件-<n><ext>`: the sender's name only in the fenced answer), `xlsx_read`, `xlsx_fill`, `pptx_read`, `pptx_fill` (LOCAL: a COPY in `outbox/` with `<file>.changes.json` beside it; results masked for phone numbers) |
+| `office.py`, `office_pptx.py` | the pure functions of the four office tools: read a file as text (80 columns, 500 rows a read), fill a copy by a plan, `check_package` (bounds judged before any library: 120 MB unpacked, a sheet 30 MB, 2,000,000 cells of dimension and of merges, 300 slides, a slide 10 MB), `fresh_picture` (a picture put into a file is made anew: no EXIF, no text chunks) |
+| `office_run.py`, `office_worker.py` | the child process of the office tools (see rule 7) and its JSON protocol |
+| `phones.py` | the one phone-number reader (NFKC, Chinese numerals, separators of any kind, 11 / 13 / 15 digits as whole groups) and `mask_phones` |
+| `changes.py` | `outbox/<file>.changes.json`: what a fill tool put into a copy (every write in full, pictures with their hashes, warnings) and how the send card lists it |
+| `tools/handcard_tools.py` | `handcard_make` (LOCAL): the brand's hand-card pictures through `src/prm/handcards.py`; the model's own words carry no phone number, price, discount, stock, commission or perk |
 | `tools/assist_tools.py` | read tools over `assist.py` (orders, creators, products, chats, hat match, sheets, docs) |
 | `tools/platform_tools.py` | read views of `src/prm/generic.py` (`do_read`) and the catalogue |
 | `proposals.py` | the proposal store (`agent.db`), the approval grammar, the card, the approval itself (one `执行` at a time across processes) |
@@ -47,7 +60,7 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `tools/write_tools.py` | the `WRITE` tools (`propose_*`), each a preview + `ctx.proposals.propose(...)` (the one call a tool has) |
 | `playbook/` | short topic cards the model reads on demand; `00-核心.md` is always in the system prompt |
 | `wechat.py` | `Relay(settings)`: the client of the bot's relay (reads, event feed, send door); one `RelayError` with a plain sentence and the HTTP status |
-| `sendkind.py` | the kind `send`: a text (at most two messages) and files typed into a WeChat chat through the send door, `<approval key>-<n>` as `send_id`; refuses a renamed chat, the same words twice (a card still open, or sent within half an hour), files that are not one of png jpg jpeg gif webp pdf xlsx xls docx pptx zip or lie in `对图单/` `寄样单/` `填表/` (any depth) or the assistant's sheets folder; invisible / direction characters and phone numbers in any form (read on the NFKC text); the bytes of a file are hashed as they go up |
+| `sendkind.py` | the kind `send`: a text (at most two messages) and files typed into a WeChat chat through the send door, `<approval key>-<n>` as `send_id`; refuses a renamed chat, the same words twice (a card still open, or sent within half an hour), files that are not one of png jpg jpeg gif webp pdf xlsx xls docx pptx zip, files that do not come from `outbox/` (what a tool made) or `assets/` (the shop's own material under `prm_workspace`, read only) — never `文件/` or `图片/` (somebody else's) — or lie in `对图单/` `寄样单/` `填表/` (any depth) or the assistant's sheets folder; invisible / direction characters and phone numbers in any form (`phones.py`); the card lists what is inside a filled office file (its `changes.json`) or says that nobody can; the bytes of a file are hashed as they go up |
 | `tools/wechat_tools.py` | `propose_wechat_send` (WRITE: proposed, never sent by the tool), `notify_operator` (LOCAL: a line for the operator) and `chat_scope` (LOCAL: "look at this chat" / "never mind it", only QUEUED through `ctx.scope`; the WeChat door applies it, the terminal door prints it and writes nothing) |
 | `watch.py` | the second door: `python -X utf8 -m src.agent.watch [--check] [--chat NAME_OR_REF [--force]]`; hears "chat X has something new", looks, delivers the card to the operator's own WeChat chat, takes his WeChat lines as his word |
 | `scope.py` | which chats the door looks at (`marks[ref]["scope"]` of `watch.json`): linked by a dossier or marked `ours` = looked at; `ignore` = events dropped (30 days; counted for the daily line); unknown = ONE first look, then 24 hours of rest (not after a failed first look: it is tried again, see below); a chat without a mark is looked at while the dossiers cannot be read; the batched message about newly ignored / unlinked chats |
@@ -226,4 +239,6 @@ starts clean (one log line).  `--chat` saves its marks (and nothing of the mail,
 
 ## Not in the first increment
 
-Hand-card / PPT / xlsx generation.  A picture that is not on disk is reported as such (see the playbook card 微信里做事): a person opens it.
+A picture that is not on disk is reported as such (see the playbook card 微信里做事): a person opens it.  Word, PDF and the old
+.xls / .ppt files are not read or filled (the sentence says to save them as .xlsx / .pptx); a workbook with a macro or pictures in cells
+is read but never filled (a copy would lose them).

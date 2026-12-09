@@ -55,10 +55,18 @@ MAX_COLS, MAX_ROWS_CALL = 80, 500  # what one xlsx_read shows: columns, rows
 TOO_LONG = "读这个文件用了太久，停掉了：请店主看一下这个文件（太大，或者里面有毛病）。"
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 NOT_TEXT = re.compile("[؜​-‏‪-‮⁠-⁩﻿]")
+BAD_XML = re.compile("[\ud800-\udfff\ufffe\uffff]")          # (lone surrogates and the two non-characters: no XML file can hold them)
 _PLAIN_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
 _CELL = re.compile(r"^([A-Za-z]{1,3})([0-9]{1,7})$")
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]')
-_RESERVED = {"con", "prn", "aux", "nul", *{f"com{i}" for i in range(1, 10)}, *{f"lpt{i}" for i in range(1, 10)}}
+_RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$", *{f"com{i}" for i in range(1, 10)}, *{f"lpt{i}" for i in range(1, 10)}}
+
+
+def reserved_name(name: Any) -> bool:
+    """Is this a Windows device name (``CON``, ``nul``, ``COM1`` …)?  Windows takes it for the device whatever follows the first dot
+    (``nul.tar.gz``, ``con.txt``) and whatever spaces stand before the dot (``CON .txt``); superscript digits (``COM¹``) too."""
+    first = unicodedata.normalize("NFKC", str(name or "")).split(".")[0].strip(" ").lower()
+    return first in _RESERVED
 
 
 class OfficeError(Exception):
@@ -181,13 +189,13 @@ def safe_stem(name: Any, fallback: str, limit: int = 80) -> str:
     """A file name WITHOUT its extension that cannot leave its folder, hold a control character or be a reserved Windows name;
     the stem keeps its extension-like tail out (the caller adds the real one)."""
     text = unicodedata.normalize("NFC", str(name or "")).replace("\\", "/").split("/")[-1]
-    text = _UNSAFE_NAME.sub("", text)
+    text = BAD_XML.sub("", _UNSAFE_NAME.sub("", text))
     text = re.sub(r"\s+", " ", text).strip(" .")
     for ext in (".xlsx", ".pptx"):
         if text.lower().endswith(ext):
             text = text[:-len(ext)].strip(" .")
     text = text[:limit].strip(" .")
-    if not text or text.split(".")[0].lower() in _RESERVED:
+    if not text or reserved_name(text):
         text = ("_" + text) if text else fallback
     return text
 
@@ -196,14 +204,14 @@ def clean_filename(name: Any, fallback: str = "文件", limit: int = 80) -> str:
     """A file name someone else chose, made safe: no path parts, no control or bidi characters, the extension kept, at most
     ``limit`` characters in all (the stem is cut, never the extension)."""
     text = unicodedata.normalize("NFC", str(name or "")).replace("\\", "/").split("/")[-1]
-    text = _UNSAFE_NAME.sub("", text)
+    text = BAD_XML.sub("", _UNSAFE_NAME.sub("", text))
     text = re.sub(r"\s+", " ", text).strip(" .")
     stem, dot, ext = text.rpartition(".")
     if not dot:
         stem, ext = text, ""
     ext = re.sub(r"[^0-9A-Za-z]", "", ext)[:8].lower()
     stem = stem.strip(" .")
-    if not stem or stem.lower() in _RESERVED:
+    if not stem or reserved_name(stem):
         stem = ("_" + stem) if stem else fallback
     room = max(1, limit - (len(ext) + 1 if ext else 0))
     stem = stem[:room].strip(" .") or fallback
@@ -691,18 +699,22 @@ def _value_of(entry: dict) -> Tuple[Any, str, bool]:
     if isinstance(value, (int, float)):
         if isinstance(value, float) and not math.isfinite(value):
             raise _Refused("这个数不是正常的数")
+        if isinstance(value, int) and len(str(abs(value))) > 15:
+            raise _Refused("这个数超过 15 位：Excel 存不准（后面几位会变），写成文字")
         return value, number_text(value), False
     text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         raise _Refused("value 是空的（这里不清格子）")
-    if CONTROL.search(text) or NOT_TEXT.search(text):
-        raise _Refused("value 里有控制字符或看不见的字符")
+    if CONTROL.search(text) or NOT_TEXT.search(text) or BAD_XML.search(text):
+        raise _Refused("value 里有控制字符、看不见的字符或者存不进文件的字符")
     if len(text) > CELL_CHARS:
         raise _Refused(f"value 太长（{len(text)} 字，一格最多 {CELL_CHARS}）")
     if flag:
         number = plain_number(text)
         if number is None:
             raise _Refused(f"number 为 true 时 value 要是 0.25 这样的小数或整数（「{clip(text, 20)}」不是；25% 要写成 0.25，千分位逗号不要）")
+        if isinstance(number, int) and len(str(abs(number))) > 15:
+            raise _Refused("这个数超过 15 位：Excel 存不准（后面几位会变），不加 number: true，写成文字")
         return number, number_text(number), False
     guard = text[0] in "=+-@" and plain_number(text) is None
     return text, "「" + clip(text, 60) + "」", guard
