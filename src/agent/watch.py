@@ -54,7 +54,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import settings as settings_mod
 from . import ships as ships_mod
-from .age import FRESH, NO_CLOCK, OLD, STALE_SEC, Ages
+from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
 from .__main__ import _proposals_module, _utf8, setup
 from .base import ToolError, clean_terminal, wrap_untrusted
 from .filelock import TryLock
@@ -86,6 +86,8 @@ STALE_LINE_SEC = STALE_SEC                         # an operator line older than
 MISSED_SHOWN = 3                                    # ... and at most this many of them are quoted back
 MISSED = "这几句是我没在看的时候收到的，没有照办：还要的话请再发一次"
 AGAIN = "（现在在看了，直接再发一次就行）"
+SYNCED_LATE = "这几句没有照办：还要的话请再发一次"                   # (the lines came from WeChat long after they were typed: the bot heard them just now)
+SYNCED_WHY = "（这几句是微信过了很久才同步过来的）"
 OLD_BOT = "机器人的版本太旧，我分不清这句话是什么时候发的：请更新机器人，或者到电脑上的对话窗口里回"
 OPEN_MARK = HOW_TO.split("{b}")[1]                  # (the card's last line, which is there only while an item of it waits for 「执行」)
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
@@ -610,14 +612,15 @@ class Watcher(Marking):
         """The new lines of the operator's chat, oldest first.  Each one is marked handled BEFORE it is carried out (an approval
         is never carried out twice), and only lines of other people than this account and WeChat are the operator's.  How old the
         batch is, is judged by ``age.py`` (the bot's own clock, from the events of his chat that were fetched): a batch older than ten
-        minutes was received while the door was not looking: nothing of it is carried out or answered, the operator is told once; one
+        minutes was received while the door was not looking, and one with an event the bot marked ``late`` (WeChat gave it to the bot
+        long after it was typed) is as bad: nothing of it is carried out or answered, the operator is told once; one
         whose age the feed cannot say (an older bot) is answered if it is talk and NOT carried out if it is an approval; one line that
         fails does not lose the lines behind it."""
         seen = self.state["admin"]["seen"]
         fresh = [ln for ln in self._admin_lines() if str(ln.get("id")) not in seen and ln.get("who") not in ("me", "", None)
                  and ln.get("kind") != "system"]
         verdict = self.ages.verdict() if fresh else FRESH
-        late = fresh if verdict == OLD else [ln for ln in fresh if verdict == NO_CLOCK and parse_line(ln.get("text")) is not None]
+        late = fresh if verdict in (OLD, LATE) else [ln for ln in fresh if verdict == NO_CLOCK and parse_line(ln.get("text")) is not None]
         for ln in late:
             seen.append(str(ln.get("id")))
         del seen[:-SEEN_KEPT]
@@ -625,7 +628,8 @@ class Watcher(Marking):
             self._save()
             shown = [f"· 「{plain(str(ln.get('text') or ln.get('kind') or ''))[:20]}」" for ln in late[:MISSED_SHOWN]]
             more = [f"（还有 {len(late) - MISSED_SHOWN} 句没列出来）"] if len(late) > MISSED_SHOWN else []
-            self.tell("\n".join([MISSED if verdict == OLD else OLD_BOT, *shown, *more, *([AGAIN] if verdict == OLD else [])]))
+            head, tail = {OLD: (MISSED, [AGAIN]), LATE: (SYNCED_LATE, [SYNCED_WHY])}.get(verdict, (OLD_BOT, []))
+            self.tell("\n".join([head, *shown, *more, *tail]))
         for ln in (ln for ln in fresh if not any(ln is x for x in late)):
             seen.append(str(ln.get("id")))
             del seen[:-SEEN_KEPT]

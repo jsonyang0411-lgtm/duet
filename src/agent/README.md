@@ -52,7 +52,7 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `watch.py` | the second door: `python -X utf8 -m src.agent.watch [--check] [--chat NAME_OR_REF [--force]]`; hears "chat X has something new", looks, delivers the card to the operator's own WeChat chat, takes his WeChat lines as his word |
 | `scope.py` | which chats the door looks at (`marks[ref]["scope"]` of `watch.json`): linked by a dossier or marked `ours` = looked at; `ignore` = events dropped (30 days; counted for the daily line); unknown = ONE first look, then 24 hours of rest (not after a failed first look: it is tried again, see below); a chat without a mark is looked at while the dossiers cannot be read; the batched message about newly ignored / unlinked chats |
 | `pace.py` | at most 40 looks and 12 first looks in a rolling hour (the lists of start times live in `watch.json`); the operator is told once an hour of each allowance that is used up |
-| `age.py` | how old an operator line is, on ONE clock, the bot's: the feed's `created` of each event and `now` of each answer (the rule is its docstring; no WeChat time and no estimate of the two computers' clocks) |
+| `age.py` | how old an operator line is, on ONE clock, the bot's: the feed's `created` of each event and `now` of each answer, and the feed's `late` mark for a line WeChat synced hours late (the rule is its docstring; no WeChat time and no estimate of the two computers' clocks) |
 | `marking.py` | the part of `Watcher` that carries out the marks of `chat_scope`, settles a first look (retry / ours by code / rest), and tells the operator about ignored chats, unreadable dossiers and the daily line (a mixin: `watch.py` stays short) |
 | `lookmsg.py`, `watchstate.py` | what `watch.py` writes for a look (`first_message`, `FIRST_LOOK`, `parts_of`) and the shape / check of `watch.json` (moved out of `watch.py`; `watch` still offers every name) |
 | `outbox.py` | the operator's mail: ordered queue, `watch.json`-persisted, `Relay.deliver` one `send_id` each; never raises (a 429 / 503 / the bot away = the queue waits, "not before T"); failed / expired / refused = retried up to 5 times under a new id, then a card's number is remembered and the operator told 「确认卡 #N 之前没发到你这里，回「看 N」…」; uploads made once and reused for the same id; at most 50 messages |
@@ -181,7 +181,9 @@ difference.  A batch older than 10 minutes was "received while I was not looking
 told once (the first 3 quoted, 20 characters each, and 「现在在看了，直接再发一次就行」) and sends it again.  Lines found with no event of this
 run to announce them (the backlog read at start-up) are such a batch.  An answer without `now` or an event without `created` (an older bot)
 leaves the age unknown: an approval is not carried out (he is told to update the bot or to answer in the terminal window), plain talk is
-answered.  Before each look (and so between two) the feed is polled once more with `wait=0` and his lines are handled first: a line never waits
+answered.  The bot also marks an event `late: true` when WeChat gave it the line hours after it was typed (the bot's `created - at` is more than 10
+minutes above the smallest of the last 24 hours: `src/relay/agent_events.py`, "LATE LINES"); a batch with a late event of his chat is treated exactly like
+one that is too old (not carried out, not answered, he is told once: 「这几句是微信过了很久才同步过来的」); an older bot never says it.  Before each look (and so between two) the feed is polled once more with `wait=0` and his lines are handled first: a line never waits
 behind more than ONE look.  One line that raises does not lose the next ones; `admin_dirty` is cleared after the batch.
 
 **Which chats are looked at** (`scope.py`, `pace.py`, `marking.py`).  A chat a dossier links (`dossier.linked_refs`, read-only, cached 60 s and

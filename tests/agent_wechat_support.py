@@ -73,13 +73,14 @@ class FakeRelay:
         """What the bot's clock says now."""
         return (self.clock() if self.clock is not None else 1_800_000_000.0) + self.bot_offset
 
-    def event(self, ref, who="other", at=None, n=1, created=None):
-        """An event the bot heard now (``created``: when it heard it, on ITS clock; default now).  ``at`` is WeChat's time of the line."""
+    def event(self, ref, who="other", at=None, n=1, created=None, late=False):
+        """An event the bot heard now (``created``: when it heard it, on ITS clock; default now).  ``at`` is WeChat's time of the line.
+        ``late``: the bot says WeChat gave it the line long after it was typed (the key is there only when true, as the real feed's)."""
         with self.lock:
             self.last += 1
             kind = self.chats[ref]["kind"] if ref in self.chats else "private"
             self.events.append({"id": self.last, "ref": ref, "kind": kind, "who": who, "at": int(at or 1_800_000_000), "n": n,
-                                "created": self.bot_now() if created is None else created})
+                                "created": self.bot_now() if created is None else created, **({"late": True} if late else {})})
             return self.last
 
     def say(self, ref, text, who="某某", at=1_800_000_000, kind="text", **more):
@@ -187,7 +188,7 @@ class FakeRelay:
             now = {"now": self.bot_now()} if self.serves_clock else {}
             if after > self.last:
                 return 200, {"events": [], "last": self.last, "reset": True, **now}, None, ()
-            rows = [e if self.serves_clock else {k: v for k, v in e.items() if k != "created"}
+            rows = [e if self.serves_clock else {k: v for k, v in e.items() if k not in ("created", "late")}
                     for e in self.events if e["id"] > after][: int(one("limit", "100"))]
             answer = {"events": rows, "last": self.last, **now}
             if self.flags["dropped"]:

@@ -16,6 +16,12 @@ An answer without ``now``, an event without ``created`` (an older bot), or a ``c
 leaves the age UNKNOWN: an approval is not carried out (he is told to update the bot or to answer in the terminal window), plain talk is
 answered.  When in doubt, never execute.
 
+LATE LINES.  ``created`` is when the BOT heard a line; WeChat on the bot's computer may have been offline for hours and synced back, so
+an approval typed 13 hours ago is heard now.  The bot sees both stamps and marks such an event ``late: true`` (``agent_events.py``, "LATE
+LINES": its ``created - at`` is more than ten minutes above the smallest of the last day).  A batch with a late event of the operator's
+chat is treated exactly like one that is too old: nothing is carried out or answered, he is told once, with the other wording
+("it came from WeChat long after it was typed").  An older bot has no ``late`` key ever: nothing changes for it.
+
 Nothing is saved (a restart has no memory of ages, and needs none: the feed keeps what a stopped door did not fetch, with its ``created``).
 """
 
@@ -25,7 +31,7 @@ from typing import Any, Callable, Iterable
 
 STALE_SEC = 600.0
 FUTURE_SLOP_SEC = 120.0                  # a ``created`` this far ahead of the bot's ``now`` is jitter (age 0); further: the age is unknown
-FRESH, OLD, NO_CLOCK = "fresh", "old", "noclock"
+FRESH, OLD, NO_CLOCK, LATE = "fresh", "old", "noclock", "late"
 
 
 def _num(value: Any) -> bool:
@@ -41,6 +47,7 @@ class Ages:
         """The noted events were used (the lines they stand for were read)."""
         self.noted = False                   # an event of the operator's chat was fetched since
         self.unknown = False                 # ... one of them cannot say how old it is
+        self.late = False                    # ... one of them is ``late``: WeChat gave it to the bot long after it was typed
         self._by_mono = self._by_wall = float("-inf")     # max(age_at_fetch - the clock at the fetch), for each of the two clocks
 
     def note(self, body: Any, events: Iterable[Any], admin_ref: str) -> None:
@@ -50,6 +57,7 @@ class Ages:
             if not (admin_ref and isinstance(e, dict) and e.get("ref") == admin_ref and e.get("who") == "other"):
                 continue
             self.noted = True
+            self.late = self.late or e.get("late") is True
             created = e.get("created")
             if not (_num(now) and _num(created)) or now - created < -FUTURE_SLOP_SEC:
                 self.unknown = True
@@ -65,10 +73,12 @@ class Ages:
         return max(self._by_mono + self.mono(), self._by_wall + self.wall())
 
     def verdict(self) -> str:
-        """``FRESH`` (carry it out), ``NO_CLOCK`` (talk is answered, an approval is not) or ``OLD`` (nothing is carried out)."""
+        """``FRESH`` (carry it out), ``NO_CLOCK`` (talk is answered, an approval is not), ``OLD`` or ``LATE`` (nothing is carried out)."""
         if not self.noted:
             return OLD                       # (lines that no event of this run announced: found at start-up, or after a feed that lost events)
         age = self.age()
         if age is not None and age > STALE_SEC:
             return OLD
+        if self.late:
+            return LATE
         return NO_CLOCK if self.unknown else FRESH
