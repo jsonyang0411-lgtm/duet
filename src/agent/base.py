@@ -33,6 +33,12 @@ def clean_terminal(text: Any) -> str:
     return _TERMINAL_BAD.sub("", str(text))
 
 
+def wrap_untrusted(text: str) -> str:
+    """Other people's words, fenced: a closing tag inside the text is defused so it cannot end the fence."""
+    safe = re.sub(r"<\s*/\s*untrusted", "＜/untrusted", str(text), flags=re.I)
+    return f"<untrusted>\n{safe}\n</untrusted>"
+
+
 class ToolError(Exception):
     """A tool could not do what was asked; ``str()`` is a plain sentence the model (and the operator) may read.
     ``untrusted``: the sentence carries other people's words (a platform's or a command's text): the loop fences it."""

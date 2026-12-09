@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .base import Ctx, ToolResult, clean_terminal
+from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .settings import PLAYBOOK_DIR
 
 CONTEXT_CHARS = 240_000        # history size (characters) above which the oldest results are dropped
@@ -43,12 +43,6 @@ RULES = """# 工作规矩（固定）
 - 今天是 {today}。
 - 工作文件夹：{workspace}（图片、寄样单、对图单、outbox 都在里面）。
 - 回答用中文，简短、直接。"""
-
-
-def wrap_untrusted(text: str) -> str:
-    """Other people's words, fenced: a closing tag inside the text is defused so it cannot end the fence."""
-    safe = re.sub(r"<\s*/\s*untrusted", "＜/untrusted", text, flags=re.I)
-    return f"<untrusted>\n{safe}\n</untrusted>"
 
 
 def fence_card(card: str) -> str:

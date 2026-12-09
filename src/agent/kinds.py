@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 from . import assist as _assist
-from .base import ToolError
+from .base import ToolError, wrap_untrusted
 from .settings import ASSIST_FILE, WORKER_FILE, load_module
 
 PLATFORM_ACTIONS = ("dy.designated_commission", "dy.channel_goods", "xhs.direct_plan", "wx.designated_commission",
@@ -325,7 +325,7 @@ class PlatformKind(Kind):
                            f"已做好（{words}）{tell}", kept, "已做好，读回核验通过")
         if written == "not_done":
             return Outcome("failed", [f"没有做成，平台上什么都没写（{words}）。", *[f"  {p}" for p in mine], *said],
-                           f"没做成，平台上什么都没写（{words}）：{'；'.join(mine)}", kept, f"没做成（{words}）")
+                           f"没做成，平台上什么都没写（{words}）：" + wrap_untrusted("；".join(mine)), kept, f"没做成（{words}）")
         hold = (f"结果不确定（{words}）：平台上可能已经做了一部分或全部。先到平台后台核对，不要再提同样的事；"
                 f"核对完了回「已处理 {item['bundle']} 的 {item['n']}」。")
         return Outcome("unknown", [hold, *[f"  {p}" for p in mine], *said],
@@ -402,10 +402,10 @@ class _AssistKind(Kind):
                            {"made": made}, "已做好")
         if (not began and rc in self.refuses) or (began and rc == 1 and self._nothing_written(out)):
             return Outcome("failed", ["没有做成，什么都没写：", *[f"  {x}" for x in text]],
-                           "没做成，什么都没写：" + "；".join(x.strip() for x in text[-3:]), {}, "没做成，什么都没写")
+                           "没做成，什么都没写：" + wrap_untrusted("；".join(x.strip() for x in text[-3:])), {}, "没做成，什么都没写")
         return Outcome("unknown", [f"结果不确定（命令退出码 {rc}）：可能已经做了一部分或全部。先到平台核对，别再提同样的事；"
                                    f"核对完了回「已处理 {item['bundle']} 的 {item['n']}」。", *[f"  {x}" for x in text]],
-                       f"结果不确定：不要再提同样的事，等运营核对（{'；'.join(x.strip() for x in text[-2:])}）",
+                       "结果不确定：不要再提同样的事，等运营核对（命令最后说的，别人的话在里面）：" + wrap_untrusted("；".join(x.strip() for x in text[-2:])),
                        {}, f"结果不确定（命令退出码 {rc}）")
 
     def _nothing_written(self, out: str) -> bool:
