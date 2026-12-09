@@ -35,12 +35,23 @@ PLATFORM_FIELDS = {
     "wx.exclusive_price": ("item_id", "creator_platform_id", "extra_item_ids"),
 }
 NOTHING_YET = "现在什么都没有做：要等店主自己回「执行 <编号>」才会做。"
+UNKNOWN_CREATOR = "先用 find_creator / platform_read / dossier_read 找到这位达人，再提议"
 
 
 def _need(ctx: Ctx):
     if ctx.proposals is None:
         raise ToolError("这次运行没有开确认卡（没有 Proposals）：不能提议，什么都没做。")
     return ctx.proposals
+
+
+def _known(ctx: Ctx, creator: Any) -> None:
+    """The creator's id must be one this session's reads have shown (``ctx.known``): an id the model made up, took from
+    a chat line or read off a picture is not a reason to write to a platform or ship a parcel."""
+    text = str(creator or "").strip()
+    known = ctx.known
+    if text and (text in known or text.lower() in {str(k).strip().lower() for k in known}):
+        return
+    raise ToolError(f"这位达人（{P.tail(text)}）这次对话里还没有查到过，不能提议：{UNKNOWN_CREATOR}。")
 
 
 def _text(value: Any, what: str, limit: int = 200, one_line: bool = True) -> str:
@@ -163,6 +174,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         creator = _text(args[given[0]], given[0], 40)
         if not _ACCOUNT.match(creator):
             raise ToolError(f"{given[0]} 不像一个号（只有字母、数字、下划线、点、横线）。")
+        _known(ctx, creator)
         spec.update(creator_platform=platform, **{given[0]: creator})
         if args.get("shop") not in (None, ""):
             if args["shop"] not in ("dy", "xhs"):
@@ -187,6 +199,7 @@ def _return(settings, ctx: Ctx, args: dict) -> ToolResult:
     creator = _text(args.get("creator_platform_id"), "creator_platform_id", 40)
     if not _ACCOUNT.match(creator):
         raise ToolError("creator_platform_id 写她的抖音号或小红书号（不是昵称，不是 UID）。")
+    _known(ctx, creator)
     waybills = args.get("waybills")
     if not isinstance(waybills, list) or not 1 <= len(waybills) <= 5:
         raise ToolError("waybills 写她寄回的运单号，1 到 5 个，照她发的抄。")
@@ -211,6 +224,7 @@ def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
     if args.get("items_from") not in (None, "samples"):
         raise ToolError("items_from 只能是 samples（按她的小红书寄样单挑款）。")
     raw = {k: v for k, v in args.items() if v not in (None, "", [])}
+    _known(ctx, raw.get("creator_platform_id"))
     return _file_proposal_platform(settings, ctx, raw)
 
 

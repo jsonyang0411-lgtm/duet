@@ -103,7 +103,9 @@ def test_a_sample_order_is_previewed_filed_and_created_with_the_fingerprint(env,
         {"code": "A7260000000A-F"}, {"code": "A7260000000B-F"}]
     assert payload["fingerprint"] == FP and payload["command"] == "create" and payload["action"] == "jst.sample_order"
     card = env.proposals.card("s1", env.turn)
-    assert "广东省佛山市" in card and "某某路" not in card and "张三" not in card and "139****1111" in card
+    assert "收件地区（单子文件里的省、市）：广东省佛山市" in card and "张三" not in card and "139****1111" in card
+    assert "  收件：张* 139****1111 广东省 佛山市 南海区 某某路 10…（15 字）" in card        # assist.py's own masked line stays
+    assert "100 号 1 栋 101 室" not in card
     assert FP not in card and "--yes-i-read-this" not in card and "…0001" in card and "mei.test01" not in card
     assert env.proposals.operator_line("s1", "可以，建吧") is None and fake.writes() == []
     done = env.proposals.operator_line("s1", "执行 1")

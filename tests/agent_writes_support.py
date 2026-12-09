@@ -17,6 +17,14 @@ from platform_fakes import DY_ITEM, DY_UID, catalog
 CREATOR = "5100000000000002"          # = platform_fakes.DY_UID (invented)
 
 
+class Everyone(set):
+    """``ctx.known`` of the tests that are not about where a creator's id came from: every id counts as seen in a read
+    (tests/test_agent_writes_who.py uses a real, empty set)."""
+
+    def __contains__(self, item):
+        return True
+
+
 class Clock:
     def __init__(self, start=1_800_000_000.0):
         self.t = start
@@ -62,12 +70,12 @@ class Env:
         self.proposals = P.Proposals(self.settings, clock=self.clock)
         return self.proposals
 
-    def ctx(self, new_turn=True, session="s1", proposals="default"):
+    def ctx(self, new_turn=True, session="s1", proposals="default", known="everyone"):
         if new_turn:
             self.turn += 1
         return Ctx(settings=self.settings, session=session, workspace=self.settings.workspace,
                    proposals=self.proposals if proposals == "default" else proposals, turn=self.turn,
-                   log=self.events.append)
+                   known=Everyone() if known == "everyone" else known, log=self.events.append)
 
     def call(self, name, args, ctx=None):
         return self.registry.call(ctx or self.ctx(), name, args)

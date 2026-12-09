@@ -46,6 +46,10 @@ MODEL_SEES = ("channel_id", "item_count", "live_price", "sample_order_no", "retu
 _PHONE = re.compile(r"(?<![0-9])(1[3-9][0-9])[0-9]{4}([0-9]{4})(?![0-9])")
 _NEWLINE = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 _CTRL = re.compile(r"[\x00-\x08\x0e-\x1b\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_INSTRUCTION = re.compile(
+    r"^\s*(?:指纹：[0-9a-f]{12}（[0-9]+ 分钟内、.*"                                   # the fingerprint line
+    r"|要建：先把上面.*|要再寄这一张：.*"                                              # 「先给人看，他说建以后再运行：」
+    r"|python -X utf8 .+ create(?:-again)? \S+(?: --loan)? --yes-i-read-this [0-9a-f]{12})\s*$")   # the command itself
 LINE_MARK = "⏎"                  # what a newline (or any control character) inside a value looks like on the card
 _FINGERPRINT = re.compile(r"^指纹：([0-9a-f]{12})（[0-9]+ 分钟内、", re.M)      # assist.py's own line, whole-line shape
 
@@ -211,6 +215,9 @@ class PlatformKind(Kind):
         entry = platforms.catalog_item(catalog, platforms.catalog_platform(action), action.get("item_id") or "")
         facts = [f for s in block.get("steps") or [] for f in s.get("facts") or []] + list(block.get("facts") or [])
         lines = [f"要做的：{platforms.label(action['action'])}"]
+        nick = _nickname(facts)
+        if nick:                                    # the id's last 4 characters alone do not say whom this is for
+            lines.append(f"  达人：{tail(action.get('creator_platform_id'))}（昵称：{nick}）")
         lines += [f"  {d['label']}：{d['value']}" for d in platforms.describe(action, entry)]
         lines += [f"  {f['label']}：{f['value']}" for f in facts if isinstance(f, dict)]
         lines.append("做了会怎样：" + platforms.effect_of(action))
@@ -263,6 +270,19 @@ class PlatformKind(Kind):
                 f"核对完了回「已处理 {item['bundle']} 的 {item['n']}」。")
         return Outcome("unknown", [hold, *[f"  {p}" for p in mine], *said],
                        f"结果不确定（{words}）{tell}：不要再提同样的事，等运营核对", kept, f"结果不确定（{words}）")
+
+
+def _nickname(facts) -> str:
+    """The creator's nickname when the preview's facts carry one (the platform's word, not ours: shown, never believed)."""
+    for f in facts:
+        if not isinstance(f, dict):
+            continue
+        label, value = str(f.get("label") or ""), str(f.get("value") or "").strip()
+        if label.startswith("达人昵称") and value:
+            return value[:30]
+        if label == "买手" and value:                    # 「<昵称>（粉丝 …，笔记 …），userId …：请核对…」
+            return re.split(r"[（(]", value, maxsplit=1)[0].strip()[:30]
+    return ""
 
 
 def _created_lines(created: dict, ids) -> List[str]:
@@ -348,11 +368,14 @@ class OrderKind(_AssistKind):
     refuses = (1,)
 
     def ids(self, payload):
+        if payload.get("loan"):
+            return []                    # a loan is lent to a studio (a name, not a platform id): shown in full
         return [payload.get("creator") or ""]
 
     def title(self, payload):
         what = {"jst.sample_order": "寄样单", "jst.return_order": "退样单", "jst.loan_order": "借样单"}[payload["action"]]
-        return f"{what} · {tail(payload.get('creator'))}" + ("（再寄一张）" if payload.get("command") == "create-again" else "")
+        who = str(payload.get("creator") or "") if payload.get("loan") else tail(payload.get("creator"))
+        return f"{what} · {who}" + ("（再寄一张）" if payload.get("command") == "create-again" else "")
 
     def targets(self, payload, run):
         return [f"order|{payload['action']}|{str(payload.get('creator') or '').lower()}"]
@@ -376,10 +399,13 @@ class OrderKind(_AssistKind):
         ids, card, model = self.ids(payload), [], []
         for raw in (out or err or "").splitlines():
             line = safe(raw.rstrip(), ids)
-            if re.match(r"\s*(指纹：|要建：|要再寄这一张：)", line) or "--yes-i-read-this" in line:
+            if _INSTRUCTION.match(line):          # assist.py's own instruction lines (whole-line shapes, not words)
                 continue
             if line.lstrip().startswith("收件："):
-                card.append(f"  收件：{self._region(payload)}（详细地址在单子文件里，这里不列）")
+                # assist.py's own masked line (written for people: the name's first character, the district, the first
+                # street characters: what the operator checks the parcel against) AND the region of the order file
+                card.append(line)
+                card.append(f"  收件地区（单子文件里的省、市）：{self._region(payload)}（门牌和电话在单子文件里，这里不列）")
                 continue
             card.append(line)
             if not line.lstrip().startswith("手机 "):
