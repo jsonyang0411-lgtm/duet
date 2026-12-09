@@ -216,6 +216,39 @@ def test_a_phone_number_in_any_form_is_refused_in_every_word_of_a_card_the_creat
     assert world.calls() == []
 
 
+CLAIMS = ["全网最低 99 元", "佣金 40%", "库存仅剩 3 顶", "买一送一", "包邮", "免费送", "限时 ¥59", "￥59", "$5", "秒杀", "返现 20 元", "现货 12 件", "九折", "9.5折",
+          "优惠 3 个点", "立减 30%", "赠品一顶", "赠送围巾", "送你一顶", "送您围巾", "满减", "优惠券", "199元", "８折"]
+FINE = ["平顶宽檐，英伦复古", "100%羊毛", "测试巴拿马帽 · 100%羊毛 · 英伦复古平顶帽", "女性 · 秋冬出游 / 通勤 · 英伦复古风", "55 % 棉", "可折叠收纳", "送礼佳品",
+        "配送范围广", "发送", "元气满满", "秋冬保暖"]
+
+
+@pytest.mark.parametrize("claim", CLAIMS)
+def test_a_price_a_discount_a_stock_a_commission_or_a_perk_in_the_models_free_text_is_refused_with_the_word_named(world, claim):
+    """Review N6 (p_hand.py): the renderer derives every number of a card, but the model's own words (brand line, audience, selling
+    points, material, short name, call) went through unchecked, so an invented 「佣金 40%」 or 「¥59」 could be printed on the card."""
+    for args in ({"creator": "小美", "items": [item(brand_line="款式 " + claim)]}, {"creator": "小美", "items": [item(audience="女性 " + claim)]},
+                 {"creator": "小美", "items": [item(sells=[{"head": claim, "rest": "秋冬保暖"}])]},
+                 {"creator": "小美", "items": [item(sells=[{"head": "平顶宽檐", "rest": "，" + claim}])]},
+                 {"creator": "小美", "items": [item(material="羊毛" + claim)]}):
+        got = world.call(**args)
+        assert got.error and "是程序按商品目录和店里的规矩写在卡上的，不是你写的话" in got.text and "里有「" in got.text, (args, got.text)
+    assert world.calls() == []
+
+
+@pytest.mark.parametrize("claim", ["包邮", "秒杀", "¥59", "九折", "买一送", "免费", "最低价"])
+def test_the_short_name_and_the_call_are_read_for_a_claim_too(world, claim):
+    for args in ({"creator": "小美", "items": [item(short="帽" + claim[:3])]}, {"creator": "小美", "call": "小美" + claim, "items": [item()]}):
+        got = world.call(**args)
+        assert got.error and "不是你写的话" in got.text, (args, got.text)
+    assert world.calls() == []
+
+
+@pytest.mark.parametrize("fine", FINE)
+def test_the_words_about_the_hat_itself_are_not_refused(world, fine):
+    got = world.call(creator="小美", items=[item(brand_line=fine, audience="女性", sells=[{"head": "平顶宽檐", "rest": "，" + fine}])])
+    assert not got.error, (fine, got.text)
+
+
 def test_python_3_9_loads_the_renderer_by_its_path_and_checks_a_request(tmp_path):
     home = tmp_path / "home39"
     home.mkdir()
