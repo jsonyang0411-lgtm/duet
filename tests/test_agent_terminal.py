@@ -346,3 +346,28 @@ def test_on_a_real_pseudo_terminal_a_paste_is_one_message_and_typing_is_not():
     messages = [line.split("GOT:", 1)[1] for line in got]
     assert messages[0] == ascii("她这是什么意思？\n老师你好\n执行 1\n谢谢老师"), messages
     assert messages[1:] == [ascii("好的"), ascii("接着写\n这一行"), "EOF"], messages
+
+
+# ── S5: the card code lists is told apart from the model's words at the terminal too ──
+
+def test_the_terminal_prints_the_code_listed_card_behind_the_marker_line_and_leaves_the_model_text_before_it_alone(tmp_path):
+    from test_agent_loop import StubProposals
+    from src.agent.words import CARD_MARK
+    proposals = StubProposals()
+    proposals.cards[1] = "确认卡 #5001（1 项）\n1. 发微信 · 「小美测试」私聊"
+    said = "我列好了，回「执行 5001」就发出去"                           # (the model's own words: at the terminal nothing is scrubbed)
+    session = new_session(tmp_path, ScriptClient(rep(said)), proposals=proposals)
+    shown = session.turn("给小美回一句")
+    assert shown == said + "\n\n" + CARD_MARK + "\n确认卡 #5001（1 项）\n1. 发微信 · 「小美测试」私聊"
+    assert shown.index(said) < shown.index(CARD_MARK) < shown.index("确认卡 #5001")
+
+
+def test_the_answer_to_a_look_command_is_the_card_behind_the_marker_line(tmp_path, monkeypatch):
+    from src.agent.words import CARD_MARK
+    env = Env(tmp_path, monkeypatch)
+    env.proposals = P.Proposals(env.settings, clock=env.clock, kinds={"fake": FakeKind(env.settings)})
+    fake_propose(env, "开专属佣金")
+    session = Session(env.settings, Registry(), None, env.proposals, say=lambda s: None)
+    shown = session.turn("看 1")
+    assert shown.startswith(CARD_MARK + "\n确认卡 #1（1 项；") and "1. 开专属佣金" in shown
+    assert session.turn("看 9").startswith("没有 #9 这张确认卡")           # (a refusal is a sentence, not a card: no marker)

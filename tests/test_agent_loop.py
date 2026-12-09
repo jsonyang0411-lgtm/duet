@@ -20,6 +20,7 @@ from src.agent import __main__ as door, loop  # noqa: E402
 from src.agent.base import READ, Registry, Tool, ToolResult  # noqa: E402
 from src.agent.llm import Client, ModelError, Reply  # noqa: E402
 from src.agent.loop import OMITTED, Session  # noqa: E402
+from src.agent.words import CARD_MARK  # noqa: E402
 from test_agent_llm import KEY, Step, make_settings, oa, png_bytes, server  # noqa: E402,F401  (server: a fixture)
 
 IDS = itertools.count(1)
@@ -349,7 +350,7 @@ def test_the_card_follows_the_answer_and_is_remembered_by_the_model(tmp_path):
     proposals.cards[1] = "确认卡 #3\n1. 把某款改价\n2. 写一张寄样单"
     client = ScriptClient(rep("我列了两项"), rep("好的"), rep("没变"))
     session = new_session(tmp_path, client, proposals=proposals)
-    assert session.turn("提议点什么") == "我列了两项\n\n确认卡 #3\n1. 把某款改价\n2. 写一张寄样单"
+    assert session.turn("提议点什么") == "我列了两项\n\n" + CARD_MARK + "\n确认卡 #3\n1. 把某款改价\n2. 写一张寄样单"      # (S5: the card CODE listed, behind the marker line)
     note = session.history[-1]
     assert note["role"] == "user" and note["content"][0]["text"].startswith("[系统记录]") and "#3" in note["content"][0]["text"]
     assert session.turn("第 2 项是什么？") == "好的"

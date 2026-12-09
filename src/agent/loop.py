@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .settings import PLAYBOOK_DIR
+from .words import CARD_MARK
 
 CONTEXT_CHARS = 240_000        # history size (characters) above which the oldest results are dropped
 IMAGE_CHARS = 4_000            # what a picture counts for in that size
@@ -220,13 +221,13 @@ class Session:
             if card:                 # what the turn filed before it failed is on the books: the operator is shown it
                 self.history.append({"role": "user", "content": [_text(NOTE + "这一轮没有做完，但已经列进确认卡的这些是有效的（运营会用这些编号回"
                                                                         "「执行 编号」）：\n" + fence_card(card))]})
-                self.say("（这一轮没有做完，但已经列进确认卡的这些还在，可以照样回「执行 编号」或「取消 编号」：）\n" + card)
+                self.say("（这一轮没有做完，但已经列进确认卡的这些还在，可以照样回「执行 编号」或「取消 编号」：）\n" + f"{CARD_MARK}\n{card}")
             raise
         card = self._card()
         if card:
             self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
                                                                     + fence_card(card))]})
-            answer = f"{answer}\n\n{card}"
+            answer = f"{answer}\n\n{CARD_MARK}\n{card}"      # (the card CODE listed, behind the same marker line the delivered cards have)
         return clean_terminal(answer)
 
     def _card(self) -> str:

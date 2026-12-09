@@ -153,3 +153,17 @@ def test_the_standing_rules_ask_for_one_telling_of_a_question_and_a_short_summar
     assert "notify_operator" in rules["6"] and "不要在最后的小结里再说一遍" in rules["6"]
     assert "一两句很短的小结" in rules["7"] and "不重复问过的问题" in rules["7"] and "确认卡" in rules["7"]
     assert len(watch.first_message("甲", "private", HER, T0, 1, False).splitlines()) <= 25
+
+
+# ── S5: 「看 N」 answers with the card as code lists it, marked like every delivered card, in parts when it is long ──
+
+def test_the_answer_to_look_at_a_card_starts_with_the_card_marker_in_every_part(d):
+    for n in range(3):
+        d.propose(HER, text=f"第{n}条：" + "好的老师，样品已安排。" * 90)
+    d.operator_says("看 5001")
+    told = d.told()
+    assert len(told) >= 2 and all(t.startswith(C) and len(t) <= 1400 for t in told)
+    assert told[0].startswith(C + "确认卡 #5001（3 项；") and "回「执行 5001」全部执行" in told[-1]
+    assert d.item()["state"] == "proposed" and d.relay.sends_to(HER) == []                 # (looking at it did nothing)
+    d.operator_says("看 9")
+    assert d.told()[-1] == "没有 #9 这张确认卡，什么都没动。"                              # (a refusal is a sentence: no marker)

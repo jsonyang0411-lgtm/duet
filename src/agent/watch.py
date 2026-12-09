@@ -557,7 +557,9 @@ class Watcher:
         self._op_at = self.mono()
         if card:
             self._send_card(card, self._card_files(session, card, before))
-        if handled or coded:
+        if handled and out.startswith(CARD_MARK + "\n"):               # (「看 N」: the card as code lists it: marked, and cut in parts like every card)
+            self._send_card(clean_terminal(out[len(CARD_MARK) + 1:]))
+        elif handled or coded:
             self.tell(out)                                          # (code's words: sent as they are)
         elif session.model_text.strip():
             self.tell_model(session.model_text)

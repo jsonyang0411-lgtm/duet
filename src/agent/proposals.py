@@ -46,6 +46,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDE
                     PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DocKind, Kind, Outcome, OrderKind, PlatformKind,
                     Preview, digest_of, plain, preview_now, refusal, safe, state_name, tail)
 from .sendkind import SendKind
+from .words import CARD_MARK
 
 
 _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8",
@@ -313,7 +314,7 @@ class Proposals:
             return Handled(f"没有 #{number} 这张确认卡，什么都没动。", f"{said}，没有这张确认卡，什么都没执行。")
         every = self._items(number)
         if verb == "看":
-            return Handled(self._render(number), f"{said}，看了确认卡，什么都没执行。")
+            return Handled(f"{CARD_MARK}\n{self._render(number)}", f"{said}，看了确认卡，什么都没执行。")        # (the card as code lists it: marked as such)
         if verb in ("取消", "已处理"):
             return self._cancel(number, every, items, said) if verb == "取消" else self._release(number, every, items[0], said)
         return self._approve(number, every, items, said, say)

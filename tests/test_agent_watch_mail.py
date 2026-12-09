@@ -149,7 +149,7 @@ def test_a_card_that_cannot_be_delivered_after_all_its_tries_is_remembered_and_t
     assert told == [M + "提议了一条回复", "确认卡 #5001 之前没发到你这里，回「看 5001」可以再看一遍"]
     assert saved(d)["lost"] == [] and d.w.mail.lost == [] and d.item()["state"] == "proposed"
     d.operator_says("看 5001")                         # and he can read it again
-    assert d.told()[-1].startswith("确认卡 #5001（1 项；") and "回「执行 5001」全部执行" in d.told()[-1]
+    assert d.told()[-1].startswith(C + "确认卡 #5001（1 项；") and "回「执行 5001」全部执行" in d.told()[-1]      # (S5: behind the same marker line)
 
 
 def test_a_refusal_of_the_operators_chat_is_tried_five_times_and_then_remembered_not_dropped_silently(d, monkeypatch):
