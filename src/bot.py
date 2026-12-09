@@ -234,6 +234,7 @@ class Bot:
         self._wire_agent_send(config, relay, prm)
         # AGENT_MODE: the agent hears the chats (GET /relay/events); the route's ``agent`` step and this account's own lines feed it
         self._wire_agent_events(config, router, relay, backend)
+        self._check_agent_pair(config, relay)
         # PRM_BUYIN_SYNC_MIN: who a 抖音百应 private message is from, by the 达人名单's 抖音号 / 平台 UID
         self._wire_prm_directory(prm, influencer_store)
         # WECHAT_BACKEND=edge 加 PRM_COPILOT=on：名单合一、发送失败告诉 PRM；达人资料在后台线程里查
@@ -712,6 +713,17 @@ class Bot:
         else:
             logger.warning("AGENT_MODE: this WeChat backend does not report this account's own lines; the agent will not "
                            "hear them")
+        return True
+
+    @staticmethod
+    def _check_agent_pair(config, relay) -> bool:
+        """AGENT_MODE's feed is open but the send door is not (AGENT_SEND off, or it stayed shut): the agent hears the chats and
+        cannot answer any.  One WARNING at start-up; True when it was said."""
+        if relay is None or getattr(relay, "agent_events", None) is None or getattr(relay, "agent_send", None) is not None:
+            return False
+        logger.warning("AGENT_MODE is on %s: the agent can hear the chats but cannot answer them (it has no way to send)",
+                       "without AGENT_SEND" if getattr(config, "agent_send", "off") != "on"
+                       else "and AGENT_SEND is on, but its door stayed shut")
         return True
 
     @staticmethod

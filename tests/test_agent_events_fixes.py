@@ -312,3 +312,32 @@ def test_g9_when_the_admin_cannot_be_told_nothing_is_sent_and_no_fallback_is_mad
     f.relay.tick()
     assert f.told == [] and "the admin cannot be told" in caplog.text
     assert f.relay.agent_events is not None and f.events.admits_chat(HER)       # (the feed stays: no automatic fallback)
+
+
+# ── G10: the pair of switches ─────────────────────────────────────────────
+
+def test_g10_agent_send_on_the_macs_edge_side_is_a_config_error_and_agent_mode_without_the_door_is_a_warning(caplog):
+    from src.config import _validate_config
+    base = {"claude_relay": "on", "claude_relay_token": "t" * 32, "admin_wxid": "wxid_admin", "claude_relay_prefix": "cc",
+            "claude_relay_read_chats": "*"}
+    for switch in ("agent_send", "agent_mode"):
+        with pytest.raises(RuntimeError, match="WECHAT_BACKEND=edge"):
+            _validate_config({**base, switch: "on", "wechat_backend": "edge"})
+    # AGENT_MODE alone is no error: the agent could hear and not answer, which start-up says once
+    _validate_config({**base, "agent_mode": "on", "wechat_backend": "wcdb"})
+    cfg = relay_config(0, agent_send="off")
+    relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), send=lambda chat, text: True)
+    relay.set_chat_reader(Reader())
+    try:
+        relay.start()
+        router = SimpleNamespace(_config=cfg, _claude_relay=relay, _agent_events=None, _admin=None)
+        caplog.set_level(logging.WARNING)
+        assert WeBot._wire_agent_events(cfg, router, relay, SimpleNamespace()) is True
+        assert WeBot._wire_agent_send(cfg, relay, None) is False
+        assert WeBot._check_agent_pair(cfg, relay) is True
+        assert [r.getMessage() for r in caplog.records if "cannot answer them" in r.getMessage()] == [
+            "AGENT_MODE is on without AGENT_SEND: the agent can hear the chats but cannot answer them (it has no way to send)"]
+        cfg.agent_send = "on"                                                    # (switched on, door open: nothing to say)
+        assert WeBot._wire_agent_send(cfg, relay, None) is True and WeBot._check_agent_pair(cfg, relay) is False
+    finally:
+        relay.stop()
