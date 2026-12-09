@@ -234,6 +234,83 @@ def test_prove_received_file_and_the_candidates(tmp_path, clock):
     assert prove_received_file(config, msg) == ("found", first)
 
 
+def test_a_name_alone_proves_nothing_no_md5_and_no_size_is_never_found(tmp_path, clock):
+    """Review N1 (the reviewer's p_bot.py): a message that names a file but carries neither its md5 nor its size is not
+    answered with "the only file of that name" (it may be somebody else's file, on this PC for another reason)."""
+    t = clock.now - 100
+    base = tmp_path / "wechat"
+    owner = put_file(tmp_path, t, "名单.xlsx", data=b"OWNER PRIVATE BOOK " * 50)
+    config = type("C", (), {"wechat_data_dir": str(base)})()
+    msg = {"file_name": "名单.xlsx", "file_size": 0, "timestamp": t, "media_base_dir": str(base)}
+    assert received_file_candidates([base], "名单.xlsx", 0, t) == [owner]                 # (it IS there ...)
+    assert prove_received_file(config, msg) == ("unproven", None)                          # (... and is not handed over)
+    assert prove_received_file(config, {**msg, "file_size": None}) == ("unproven", None)
+    assert prove_received_file(config, msg, "not-an-md5") == ("unproven", None)            # (a malformed md5 is no md5)
+    assert prove_received_file(config, msg, md5(b"someone else's file")) == ("unproven", None)
+    assert prove_received_file(config, {**msg, "file_size": owner.stat().st_size}) == ("found", owner)   # (a size, one candidate)
+    assert prove_received_file(config, {**msg, "file_size": 7}) == ("absent", None)        # (a size the file does not have)
+    assert prove_received_file(config, msg, md5(owner.read_bytes())) == ("found", owner)  # (an md5 its bytes have)
+
+
+def test_a_size_alone_does_not_pick_among_two_files_and_an_md5_nobody_has_proves_nothing(tmp_path, clock):
+    t = clock.now - 100
+    base = tmp_path / "wechat"
+    mine, theirs = b"M" * 80, b"N" * 80
+    first = put_file(tmp_path, t, "表.xlsx", data=mine)
+    second = put_file(tmp_path, t, "表(1).xlsx", data=theirs)
+    config = type("C", (), {"wechat_data_dir": str(base)})()
+    msg = {"file_name": "表.xlsx", "file_size": 80, "timestamp": t, "media_base_dir": str(base)}
+    assert prove_received_file(config, msg) == ("unproven", None)
+    assert prove_received_file(config, msg, md5(b"X" * 80)) == ("unproven", None)
+    assert prove_received_file(config, msg, md5(theirs)) == ("found", second)
+    first.write_bytes(b"R" * 80)                                                   # (replaced on disk: same size, other bytes)
+    second.unlink()
+    assert prove_received_file(config, msg, md5(mine)) == ("unproven", None)
+
+
+def test_an_md5_in_the_message_and_a_candidate_that_cannot_be_hashed_is_unproven(tmp_path, clock, monkeypatch):
+    """The old rule took "the only candidate" when it was too big or unreadable to be read through for the md5."""
+    t = clock.now - 100
+    base = tmp_path / "wechat"
+    put_file(tmp_path, t, "大.xlsx", data=b"Z" * 100)
+    config = type("C", (), {"wechat_data_dir": str(base)})()
+    msg = {"file_name": "大.xlsx", "file_size": 100, "timestamp": t, "media_base_dir": str(base)}
+    assert prove_received_file(config, msg, md5(b"Z" * 100)) == ("found", base / "msg" / "file" / time.strftime("%Y-%m", time.localtime(t)) / "大.xlsx")
+    monkeypatch.setattr(attachments, "FILE_HASH_MAX", 10)                           # (too big to read through)
+    assert prove_received_file(config, msg, md5(b"Z" * 100)) == ("unproven", None)
+    monkeypatch.setattr(attachments, "FILE_HASH_MAX", 10 ** 9)
+    monkeypatch.setattr(attachments, "file_md5", lambda path: "")                   # (unreadable)
+    assert prove_received_file(config, msg, md5(b"Z" * 100)) == ("unproven", None)
+
+
+def test_a_message_with_no_md5_and_no_size_is_404_unproven_on_the_route(tmp_path, chats, bots, clock):
+    t = clock.now - 100
+    chats.say(BOSS, BOSS, file_msg("名单.xlsx"), t, local_type=49)
+    put_file(tmp_path, t, "名单.xlsx")
+    bot = bots(chats, tmp_path)
+    assert bot.get(file_path(bot, BOSS, line_of(bot, BOSS)["id"])) == (404, UNPROVEN)
+
+
+def test_a_failed_file_look_up_logs_no_exception_text_that_could_carry_a_path_or_a_name(tmp_path, chats, bots, clock, caplog, monkeypatch):
+    t = clock.now - 100
+    chats.say(BOSS, BOSS, file_msg("名单.xlsx", len(DATA)), t, local_type=49)
+    put_file(tmp_path, t, "名单.xlsx")
+    bot = bots(chats, tmp_path)
+    message = line_of(bot, BOSS)
+
+    def broken(config, msg, md5=""):
+        raise PermissionError(13, "denied", "C:\\Users\\boss\\机密客户名单.xlsx")
+
+    monkeypatch.setattr(attachments, "prove_received_file", broken)
+    with caplog.at_level(logging.DEBUG):
+        caplog.clear()
+        status = bot.get(file_path(bot, BOSS, message["id"]))[0]
+    assert status == 404
+    told = " ".join(r.getMessage() + " " + str(r.exc_info) for r in caplog.records)
+    assert "机密客户名单" not in told and "boss" not in told and "denied" not in told and "PermissionError" in told
+    assert not any(r.exc_info for r in caplog.records if r.levelno >= logging.WARNING and "file" in r.getMessage())
+
+
 # ── not a file message, not that chat, not there ─────────────────────────────
 
 def test_a_message_that_is_no_file_is_not_a_file(tmp_path, chats, bots, clock):
@@ -374,7 +451,7 @@ def test_a_file_over_20_mb_is_413_whether_it_is_there_or_only_named(tmp_path, ch
 
 def test_a_file_that_grew_with_no_size_in_its_message_is_413_too(tmp_path, chats, bots, clock, monkeypatch):
     t = clock.now - 100
-    chats.say(BOSS, BOSS, file_msg("名单.xlsx"), t, local_type=49)                # (the XML names no size)
+    chats.say(BOSS, BOSS, file_msg("名单.xlsx", None, md5(DATA)), t, local_type=49)   # (the XML names no size, but its md5)
     put_file(tmp_path, t, "名单.xlsx")
     bot = bots(chats, tmp_path)
     monkeypatch.setattr(P, "FILE_MAX_BYTES", len(DATA) - 1)

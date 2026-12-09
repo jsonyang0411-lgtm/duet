@@ -337,15 +337,17 @@ def file_md5(path: Path) -> str:
 def prove_received_file(config, msg: dict, md5: str = "") -> tuple[str, Optional[Path]]:
     """``(state, path)`` for the file the message ``msg`` (a standardized file message: ``file_name``, ``file_size``,
     ``timestamp``, ``media_base_dir``) names, looked for as ``resolve`` looks for a file it forwards
-    (``received_file_candidates``: the name, ``name(1).ext``, the month folders, the size the message gives) and, when the
-    message's XML carries its ``md5``, each candidate read through for it:
+    (``received_file_candidates``: the name, ``name(1).ext``, the month folders, the size the message gives).  A file is
+    handed over only when it is PROVEN to be that message's file, and a name is no proof (another account's file, or one of
+    the owner's own, may carry the same name):
 
-    - ``("found", path)``: exactly one candidate (or, with an md5, one whose bytes ARE the md5's; copies of equal bytes are
-      one file: the newest);
+    - ``("found", path)`` only (a) when the message's XML carries its ``md5`` and a candidate's bytes hash to it (copies of
+      equal bytes are one file: the newest), or (b) when there is no md5 but the XML carries the size, exactly ONE candidate
+      exists and its size is that size;
     - ``("absent", None)``: no candidate: WeChat has not downloaded it to this PC;
-    - ``("unproven", None)``: more than one candidate and nothing to tell them apart, or an md5 that none of them has.
-
-    Never "the newest file of that name" when two could be it.  Read-only."""
+    - ``("unproven", None)`` otherwise: no md5 and no size, or no md5 and several candidates, or an md5 that no candidate
+      has (a candidate too big or unreadable to be hashed counts as not having it).  Never "the only file of that name",
+      never "the newest file of that name".  Read-only."""
     name = str(msg.get("file_name") or "").strip()
     try:
         size = int(msg.get("file_size") or 0)
@@ -356,18 +358,18 @@ def prove_received_file(config, msg: dict, md5: str = "") -> tuple[str, Optional
     if not candidates:
         return "absent", None
     if not _MD5.match(md5):
-        return ("found", candidates[0]) if len(candidates) == 1 else ("unproven", None)
-    same, unread = [], []
-    for path in candidates:
+        if size > 0 and len(candidates) == 1:
+            try:
+                if candidates[0].stat().st_size == size:
+                    return "found", candidates[0]
+            except OSError:
+                pass
+        return "unproven", None
+    for path in candidates:                                  # (the newest first)
         try:
             big = path.stat().st_size > FILE_HASH_MAX
         except OSError:
             continue
-        digest = "" if big else file_md5(path)
-        if not digest:
-            unread.append(path)                  # (too big to read through here, or unreadable: cannot be told)
-        elif digest == md5:
-            same.append(path)
-    if same:
-        return "found", same[0]
-    return ("found", unread[0]) if len(unread) == 1 else ("unproven", None)
+        if not big and file_md5(path) == md5:
+            return "found", path
+    return "unproven", None                                  # (an md5 nobody has, or candidates too big / unreadable to be told)
