@@ -88,7 +88,7 @@ def test_deck_page_shows_another_brands_filled_page_and_a_group(env):
     assert t.splitlines()[0].startswith("第 3 页（共 6 页）【别的品牌的】")
     assert "形状 o-pic · PICTURE" in t and "一张图" in t
     assert "形状 o-grp · GROUP" in t and "  形状 o-kid · SHAPE" in t and "「活动：组里的字」" in t         # (the child is indented under its group)
-    assert "「【品牌名】：NOT JUST PAJAMA」" in t and "「日常价：199 元」" in t
+    assert "「【品牌名】：MOON TEST HOME」" in t and "「日常价：199 元」" in t
 
 
 def test_the_instruction_page_says_it_is_not_a_card_page(env):
@@ -349,7 +349,7 @@ def test_the_page_classes_by_the_brand_line():
     assert slides.classify(page_of("【品牌名】：   \n【产品名】：x"), brands) == "template"
     assert slides.classify(page_of("【品牌名】：ACE7CN\n【产品名】："), brands) == "ours"
     assert slides.classify(page_of("品牌名：ace7cn 官方"), brands) == "ours" and slides.classify(page_of("品牌名：ＡＣＥ７ＣＮ"), brands) == "ours"
-    assert slides.classify(page_of("【品牌名】：NOT JUST PAJAMA\n【产品名】：桑蚕丝睡衣"), brands) == "other"
+    assert slides.classify(page_of("【品牌名】：MOON TEST HOME\n【产品名】：测试家居服"), brands) == "other"
     assert slides.classify(page_of("品牌名：XACE7CNX"), brands) == "other"                  # (a Latin name only as a whole word)
     assert slides.classify(page_of("【品牌名】：别家", "我们 ACE7CN 的同款"), brands) == "other"      # (the brand line decides, not a mention)
     assert slides.classify(page_of("品牌名：别家", "品牌：ACE7CN"), brands) == "ours"

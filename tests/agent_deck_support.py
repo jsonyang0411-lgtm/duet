@@ -102,7 +102,7 @@ def template_page(prefix="t"):
     ]}
 
 
-def filled_page(prefix, brand, name="桑蚕丝睡衣"):
+def filled_page(prefix, brand, name="测试家居服"):
     """Another brand's (or our own) page, filled: the same label lines, each followed by its value."""
     page = template_page(prefix)
     page["shapes"][0]["text"] = "日常价：199 元\r直播间价：159 元\r优惠券：满 100 减 10\r能否叠加平台券：否\r".replace("\n", "\r")
@@ -111,7 +111,7 @@ def filled_page(prefix, brand, name="桑蚕丝睡衣"):
     return page
 
 
-def other_page(prefix="o", brand="NOT JUST PAJAMA"):
+def other_page(prefix="o", brand="MOON TEST HOME"):
     return filled_page(prefix, brand)
 
 

@@ -187,7 +187,7 @@ def test_the_brand_comes_from_the_bots_env_too(env, tmp_path):
     dot_env.write_text("PRM_FRIEND_ADD_BRAND=艾斯帽子\n", encoding="utf-8")
     mine = env.home / "assistant.json"
     mine.write_text(json.dumps({**json.loads(mine.read_text(encoding="utf-8")), "bot_env": str(dot_env)}), encoding="utf-8")
-    env.fake.edit(2, "o-main", "【品牌名】：艾斯帽子 官方\n【产品名】：桑蚕丝睡衣\n【产品信息尺码/颜色】：S/M/L 灰色\n【产品卖点】：透气柔软\n【直播机制】：买一送一")
+    env.fake.edit(2, "o-main", "【品牌名】：艾斯帽子 官方\n【产品名】：测试家居服\n【产品信息尺码/颜色】：S/M/L 灰色\n【产品卖点】：透气柔软\n【直播机制】：买一送一")
     ok(env.fill(3, [{"shape": "o-main", "text": "【品牌名】：艾斯帽子 官方\n【产品名】：测试贝雷帽\n【产品信息尺码/颜色】：S/M/L 灰色\n【产品卖点】：透气柔软\n【直播机制】：买一送一",
                      "overwrite": True}]))
 
