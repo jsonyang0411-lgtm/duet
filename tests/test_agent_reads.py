@@ -7,7 +7,6 @@ The platform tools are in test_agent_reads_platform.py, the playbook cards in te
 
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest

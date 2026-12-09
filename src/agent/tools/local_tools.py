@@ -110,7 +110,7 @@ def _playbook_list(ctx: Ctx, args: dict) -> ToolResult:
     lines = []
     for name, path in cards(ctx.settings).items():
         try:
-            head = next((l.lstrip("# ").strip() for l in path.read_text(encoding="utf-8").splitlines() if l.startswith("#")), "")
+            head = next((x.lstrip("# ").strip() for x in path.read_text(encoding="utf-8").splitlines() if x.startswith("#")), "")
         except OSError:
             head = ""
         lines.append(name + (f" — {head}" if head else "") + ("（私人卡）" if path.parent == own else ""))

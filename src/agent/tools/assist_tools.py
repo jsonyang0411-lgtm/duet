@@ -25,11 +25,11 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import List, Optional
 
 from .. import assist
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
-from .local_tools import CUT_NOTE, IMAGE_EXTS, TEXT_CAP, confine, fit_text, one_line, relative
+from .local_tools import IMAGE_EXTS, TEXT_CAP, confine, fit_text, one_line, relative
 
 HEAVY_SEC = 600.0                      # her-orders reads up to 20 pages, a hat match a few minutes
 _ORDER = re.compile(r"^YP[0-9A-Za-z]{6,30}$")
@@ -210,9 +210,9 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
             data = json.loads(out)
         except ValueError:
             data = None
-    shown = fit_json(data) if data is not None else fit_text(out or err or "（没有输出）")
     if spec.ids:
-        spec.ids(ctx, args, data, out)
+        spec.ids(ctx, args, data, out)                  # (before the answer is cut: what she was found by is not cut)
+    shown = fit_json(data) if data is not None else fit_text(out or err or "（没有输出）")
     return ToolResult(shown, images=sheet_in(ctx, out) if spec.sheet else [], untrusted=spec.untrusted)
 
 

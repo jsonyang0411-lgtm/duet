@@ -19,6 +19,7 @@ budget (``generic.READS_PER_JOB``, 8) is per turn of the operator, not per sessi
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -72,8 +73,14 @@ def _read(ctx: Ctx, args: dict) -> ToolResult:
     if env is None:
         return ToolResult(NO_PLATFORM, error=True)
     job = read_job_id(ctx)
+    given = args.get("args")
+    if isinstance(given, str):                   # (a model that wrote the arguments as a JSON text)
+        try:
+            given = json.loads(given)
+        except ValueError:
+            given = None
     try:
-        text, is_error = env.generic.do_read(args.get("view"), args.get("args"), cfg=env.cfg, gen=env.gen, home=env.home,
+        text, is_error = env.generic.do_read(args.get("view"), given, cfg=env.cfg, gen=env.gen, home=env.home,
                                              job_id=job, catalog=env.catalog, lock=env.lock, known=ctx.known,
                                              day_lock=env.day_lock)
     except Exception as e:                       # (no file lock on this system …: a sentence, never a traceback)

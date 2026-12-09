@@ -9,7 +9,6 @@ import json
 import os
 import stat
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -184,6 +183,14 @@ def test_what_do_read_checks_is_checked(box, node):
     assert box.registry.call(box.ctx, "platform_read", {"view": "jst.find"}).error
     assert box.registry.call(box.ctx, "platform_read", {}).error
     assert box.registry.call(box.ctx, "platform_read", {"view": "jst.find", "args": "x"}).error
+
+
+def test_arguments_written_as_a_json_text_are_read_as_an_object(box, node):
+    node.rules([rule(["find"], find_row())])
+    text = json.dumps({"platform": "DY", "query": "测试达人"}, ensure_ascii=False)
+    assert not box.registry.call(box.ctx, "platform_read", {"view": "jst.find", "args": text}).error
+    assert box.registry.call(box.ctx, "platform_read", {"view": "jst.find", "args": "{not json"}).error
+    assert len(node.calls()) == 1
 
 
 def test_platform_help_shows_only_the_help_of_the_commands_a_view_uses(box, node):
