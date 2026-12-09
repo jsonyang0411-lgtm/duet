@@ -51,6 +51,37 @@ def wrap_untrusted(text: str) -> str:
     return f"<untrusted>\n{safe}\n</untrusted>"
 
 
+def fence_card(card: str) -> str:
+    """A confirmation card as the model gets it back in the history.  The card's own words (the header with the bundle's
+    number, 「第 N 项」, the how-to line) stay as they are; each item's text (its title, its lines, its result) carries
+    other people's words (a nickname the platform printed, a cell of the agency's sheet, a title) and goes inside
+    ``<untrusted>``.  The card's layout (``Proposals._render``) is what lets this be told apart: an item starts in column
+    0 with 「N. 」, its other lines are indented, and no value can start a line of its own."""
+    out: List[str] = []
+    block: List[str] = []
+
+    def flush() -> None:
+        if block:
+            out.append(wrap_untrusted("\n".join(block)))
+            block.clear()
+
+    for i, line in enumerate(str(card).splitlines()):
+        item = re.match(r"(\d+)\. (.*)$", line)
+        if i == 0:
+            out.append(line)
+        elif item:
+            flush()
+            out.append(f"第 {item.group(1)} 项：")
+            block.append(item.group(2))
+        elif line.startswith("   ") and block:
+            block.append(line)
+        else:
+            flush()
+            out.append(line)
+    flush()
+    return "\n".join(out)
+
+
 def core_text(settings: Any) -> str:
     """playbook/00-核心.md: the machine's own folder first, then the repository's; a short built-in text if neither."""
     for folder in (settings.local_playbook, PLAYBOOK_DIR):
@@ -151,7 +182,8 @@ class Session:
                 self.log({"event": "card_error", "error": f"{type(e).__name__}: {e}"})
         if card:
             self.log({"event": "card", "text": card})
-            self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n" + card)]})
+            self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
+                                                                    + fence_card(card))]})
             answer = f"{answer}\n\n{card}"
         return clean_terminal(answer)
 
