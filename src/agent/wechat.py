@@ -1,0 +1,214 @@
+"""The bot's relay, as the agent's WeChat door speaks to it: reads (chats, a chat, a picture, the event feed) and the send door.
+
+Standard library only, one object: ``Relay(settings)``.  The address and the token are the worker's own (config.json's
+``relay_url`` and ``token`` / ``token_file``, RELAY_URL / RELAY_TOKEN winning), read by ``tools/claude_relay/peek.py``'s
+``load_settings`` by its path; the bot is spoken to directly, whatever proxy this computer has.  The token is never logged
+or printed and nothing here logs at all: a text, a chat's name or a file's name must not end up in a log line.
+
+Every failure is one ``RelayError``: a plain Chinese sentence, the HTTP status (0: the bot could not be reached) and the
+body the bot answered with.  A 429 waits the ``retry_after`` the bot named, once.
+
+The send door's statuses are ``queued | sending | sent | failed | partial | expired | indeterminate``.  An older bot has no
+``partial``: a send that went half way is ``failed`` with an ``error`` that starts ``sent_so_far=1/2;``, read here as
+``partial``.  ``deliver`` adds one word of its own: ``unknown`` (the bot could not be reached while a message was being
+handed over: nobody can say whether it took it).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import socket
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from .settings import ROOT, Settings, load_module
+
+PEEK_FILE = ROOT / "tools" / "claude_relay" / "peek.py"
+FEATURES = {"chat_peek:1": "读聊天（机器人的 CLAUDE_RELAY_READ_CHATS）", "agent_send:1": "发送门（机器人的 AGENT_SEND=on）",
+            "agent_events:1": "事件清单（机器人的 AGENT_MODE=on）"}
+FINAL = ("sent", "failed", "partial", "expired", "indeterminate")
+TIMEOUT_SEC = 30.0
+UPLOAD_TIMEOUT_SEC = 120.0
+UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+POLL_SEC = 1.0
+RETRY_WAIT_MAX_SEC = 30.0
+_HALF = re.compile(r"^sent_so_far=(\d+)/(\d+);")
+_NO = {401: "机器人不认 config.json 里的 token（要和机器人那边的 CLAUDE_RELAY_TOKEN 一样）",
+       404: "机器人那边没有这个功能（没打开，或者是旧版）", 429: "机器人说读得太快了，过一会儿再试", 503: "机器人现在读不了微信的数据库，过一会儿再试"}
+
+
+class RelayError(Exception):
+    """The bot said no or could not be reached.  ``str()`` is a plain sentence; ``status`` the HTTP status (0: not reached)."""
+
+    def __init__(self, text: str, status: int = 0, body: Optional[dict] = None) -> None:
+        super().__init__(text)
+        self.status = status
+        self.body = body if isinstance(body, dict) else {}
+
+
+def _said(status: int, body: dict) -> str:
+    why = str(body.get("why") or "").strip()
+    if why:
+        return why
+    return _NO.get(status) or f"机器人回了 {status}（{body.get('error') or '没说为什么'}）"
+
+
+class Relay:
+    def __init__(self, settings: Settings, sleep: Callable[[float], Any] = time.sleep,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
+        peek = load_module("webot_agent_peek", PEEK_FILE)
+        try:
+            self.url, self._token = peek.load_settings(Path(settings.config_file))
+        except peek.Stop as e:
+            raise RelayError("找不到机器人的地址和 token（config.json 里的 relay_url、token）：" + str(e.said)[:200]) from None
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._sleep, self._monotonic = sleep, monotonic
+
+    # ── one request ──
+    def _once(self, method: str, path: str, data: Optional[bytes], ctype: str,
+              timeout: float) -> Tuple[int, Dict[str, str], bytes]:
+        req = urllib.request.Request(self.url + path, data=data, method=method)
+        req.add_header("Authorization", "Bearer " + self._token)
+        if data is not None:
+            req.add_header("Content-Type", ctype)
+        try:
+            with self._opener.open(req, timeout=timeout) as resp:
+                return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read()
+            except (OSError, http.client.HTTPException):
+                body = b""
+            return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, body
+        except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException) as e:
+            raise RelayError(f"连不上机器人（{type(getattr(e, 'reason', e)).__name__}）：它开着吗？网络通吗？", 0) from None
+
+    def _ask(self, method: str, path: str, body: Any = None, raw: Optional[bytes] = None,
+             timeout: float = TIMEOUT_SEC) -> Tuple[int, Dict[str, str], bytes]:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else raw
+        ctype = "application/json" if body is not None else "application/octet-stream"
+        status, headers, answer = self._once(method, path, data, ctype, timeout)
+        if status == 429:                                              # the bot says when: waited out, once
+            try:
+                wait = float(json.loads(answer.decode("utf-8")).get("retry_after") or 5)
+            except (ValueError, UnicodeDecodeError, AttributeError):
+                wait = 5.0
+            self._sleep(min(RETRY_WAIT_MAX_SEC, max(1.0, wait)))
+            status, headers, answer = self._once(method, path, data, ctype, timeout)
+        return status, headers, answer
+
+    def _json(self, method: str, path: str, body: Any = None, raw: Optional[bytes] = None,
+              timeout: float = TIMEOUT_SEC, ok: Sequence[int] = (200,)) -> dict:
+        status, _, answer = self._ask(method, path, body, raw, timeout)
+        try:
+            parsed = json.loads(answer.decode("utf-8")) if answer else {}
+        except (ValueError, UnicodeDecodeError):
+            parsed = {}
+        parsed = parsed if isinstance(parsed, dict) else {}
+        if status in ok:
+            return parsed
+        raise RelayError(_said(status, parsed), status, parsed)
+
+    # ── reads ──
+    def health(self) -> dict:
+        return self._json("GET", "/relay/health")
+
+    def chats(self, q: str = "", limit: int = 20) -> List[dict]:
+        found = self._json("GET", "/relay/chats?" + urllib.parse.urlencode({"q": q, "limit": limit})).get("chats")
+        return [c for c in found if isinstance(c, dict)] if isinstance(found, list) else []
+
+    def chat(self, ref: str, last: int = 30, before: Optional[float] = None) -> dict:
+        query = {"ref": ref, "last": last, **({"before": before} if before is not None else {})}
+        return self._json("GET", "/relay/chat?" + urllib.parse.urlencode(query))
+
+    def resolve(self, ref: str) -> dict:
+        """The chat a ref names now: ``{"ref", "name", "kind"}`` (one line of it is read, which works for any chat, not only
+        the newest hundred); a ref the bot does not know is a 404 ``RelayError``."""
+        chat = self.chat(ref, 1).get("chat")
+        if not isinstance(chat, dict):
+            raise RelayError("机器人没有说这个聊天是谁", 0)
+        return chat
+
+    def image(self, ref: str, line_id: str) -> Tuple[bytes, str, str]:
+        """``(bytes, content type, version)`` of a picture line; version is ``original``, ``thumbnail`` or "" (older bot)."""
+        status, headers, data = self._ask("GET", "/relay/chat/image?" + urllib.parse.urlencode({"ref": ref, "id": line_id}),
+                                          timeout=60.0)
+        if status != 200 or not data:
+            try:
+                body = json.loads(data.decode("utf-8")) if data else {}
+            except (ValueError, UnicodeDecodeError):
+                body = {}
+            raise RelayError(_said(status, body if isinstance(body, dict) else {}), status, body)
+        return data, headers.get("content-type", ""), headers.get("x-relay-picture", "")
+
+    def events(self, after: int, wait: float = 0.0, limit: int = 100) -> dict:
+        query = {"after": int(after), "wait": f"{max(0.0, min(25.0, float(wait))):g}", "limit": limit}
+        return self._json("GET", "/relay/events?" + urllib.parse.urlencode(query), timeout=float(wait) + 15.0)
+
+    # ── the send door ──
+    def upload(self, path: Any) -> str:
+        path = Path(path)
+        try:
+            data = path.read_bytes() if path.stat().st_size <= UPLOAD_MAX_BYTES else None
+        except OSError as e:
+            raise RelayError(f"读不了要发的文件（{type(e).__name__}）") from None
+        if not data:
+            raise RelayError("要发的文件是空的，或者超过 20 MB")
+        got = self._json("POST", "/relay/send/uploads?" + urllib.parse.urlencode({"name": path.name}), raw=data,
+                         timeout=UPLOAD_TIMEOUT_SEC)
+        return str(got.get("upload_id") or "")
+
+    def send(self, send_id: str, ref: str, text: Optional[str] = None, uploads: Sequence[str] = (), ttl_sec: int = 600) -> str:
+        """Hand one send to the bot (202 queued; 200 the same send_id with the same content again: its status now); the
+        status.  409 (the id with other content) and every other no is a ``RelayError``."""
+        body: Dict[str, Any] = {"send_id": send_id, "ref": ref, "ttl_sec": ttl_sec}
+        if text:
+            body["text"] = text
+        if uploads:
+            body["uploads"] = list(uploads)
+        return str(self._json("POST", "/relay/send", body, ok=(200, 202)).get("status") or "queued")
+
+    def sent(self, send_id: str) -> dict:
+        """``{"status", "error", ...}`` of a send; a half-sent one of an older bot reads ``partial``."""
+        got = self._json("GET", "/relay/sends/" + urllib.parse.quote(send_id, safe=""))
+        status, error = str(got.get("status") or ""), str(got.get("error") or "")
+        half = _HALF.match(error)
+        if status == "failed" and half:
+            status, got = "partial", {**got, "sent": int(half.group(1)), "total": int(half.group(2))}
+        return {**got, "status": status, "error": error}
+
+    def deliver(self, send_id: str, ref: str, text: Optional[str], files: Sequence[Any], wait_sec: float) -> Tuple[str, str]:
+        """One message (with its files) handed over and watched until it is over: ``(status, error)``.  A final status
+        (``sent`` … ``indeterminate``), or ``queued`` / ``sending`` when ``wait_sec`` ran out, or ``unknown`` when the bot
+        could not be reached while handing over.  Before anything was handed over a ``RelayError`` is raised: nothing went."""
+        uploads = [self.upload(p) for p in files]
+        try:
+            self.send(send_id, ref, text, uploads)
+        except RelayError as e:
+            if e.status != 0:
+                raise
+            self._sleep(POLL_SEC)                                      # (it may have arrived: the same id asks again, once)
+            try:
+                self.send(send_id, ref, text, uploads)
+            except RelayError as again:
+                if again.status != 0:
+                    raise
+                return "unknown", "连不上机器人：不知道这一条它收到了没有"
+        deadline, status = self._monotonic() + wait_sec, "queued"
+        while True:
+            try:
+                got = self.sent(send_id)
+                status = got["status"] or status
+                if status in FINAL:
+                    return status, got["error"]
+            except RelayError:                                         # (handed over already: whatever this is, keep asking)
+                pass
+            if self._monotonic() >= deadline:
+                return status, ""
+            self._sleep(POLL_SEC)
