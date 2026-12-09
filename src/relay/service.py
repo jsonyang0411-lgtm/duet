@@ -349,7 +349,7 @@ class ClaudeRelay:
         try:
             self.agent_events = agent_feed.AgentEvents(
                 self._config, str(getattr(self._config, "claude_relay_token", "") or ""),
-                db=agent_feed.paths(self._config), resolve=self.peek.resolve, clock=self._clock)
+                db=agent_feed.paths(self._config), chat_ok=self.peek.admits_chat, clock=self._clock)
         except Exception as exc:
             logger.warning("AGENT_MODE is on, but the event feed could not be opened (%s)", type(exc).__name__)
             return False

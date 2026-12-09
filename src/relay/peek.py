@@ -56,6 +56,8 @@ READER_METHODS = ("recent_chats", "chat_lines", "chat_image")
 REF_CHARS = 12
 RATE_MAX = 60                    # reads (any of the three paths) a minute, for the whole bot
 RATE_WINDOW_SEC = 60.0
+LIST_KEEP_SEC = 5.0              # ``admits_chat`` (a lookup for every message the route sees) reuses the session list this long
+LIST_RECHECK_SEC = 2.0           # ... and looks again for a chat it did not find, at most this often
 LIST_DEFAULT, LIST_MAX = 20, 100
 LAST_DEFAULT, LAST_MAX = 30, 200
 QUERY_CHARS = 40
@@ -132,6 +134,9 @@ class ChatPeek:
         self._reader = None
         self._reads: collections.deque = collections.deque()
         self._lock = threading.Lock()
+        self.list_keep_sec = LIST_KEEP_SEC
+        self._listing: Optional[tuple[float, list]] = None      # (when, the session list) for ``admits_chat``
+        self._relisted_at = float("-inf")
 
     @property
     def on(self) -> bool:
@@ -269,17 +274,53 @@ class ChatPeek:
             return 404, dict(NOT_FOUND)
         return self._find({"ref": [str(ref or "")]}, by_name=False)
 
-    def _find(self, query: dict, by_name: bool = True) -> tuple[int, dict]:
+    def admits_chat(self, chat: str) -> bool:
+        """The ONE test of whether a chat is the agent's, by its id (2026-12-09): the same lookup the reads and the send door make
+        (``resolve``: the chat is in WeChat's session list and the switch allows the name the session list gives it).  The route's
+        ``agent`` step, the event feed (``AgentEvents.admits_chat``) and the door all stand on it, so the three can never differ
+        over one chat.  A chat the session list does not have (yet), a switch that does not allow its name there, a database
+        that cannot be read: False.  Asked for every message of the route, so it reuses the session list for ``list_keep_sec``
+        (and looks again for a chat it did not find, at most every LIST_RECHECK_SEC)."""
+        chat = str(chat or "")
+        if not chat or not self.on:
+            return False
+        ref = chat_ref(self._token, chat)
+        try:
+            status, _found = self._find({"ref": [ref]}, by_name=False, kept=True)
+            if status == 404 and self._clock() - self._relisted_at >= LIST_RECHECK_SEC:
+                self._relisted_at = self._clock()
+                with self._lock:
+                    self._listing = None
+                status, _found = self._find({"ref": [ref]}, by_name=False, kept=True)
+        except Exception as exc:
+            logger.warning("读聊天: whether a chat is allowed could not be looked up (%s)", type(exc).__name__)
+            return False
+        return status == 200
+
+    def _listed(self, kept: bool):
+        """WeChat's session list (None: it cannot be read now); ``kept``: the one read less than ``list_keep_sec`` ago."""
+        if kept and self.list_keep_sec > 0:
+            with self._lock:
+                held = self._listing
+            if held is not None and self._clock() - held[0] < self.list_keep_sec:
+                return held[1]
+        chats = self._reader.recent_chats(limit=0)
+        if kept and chats is not None:
+            with self._lock:
+                self._listing = (self._clock(), chats)
+        return chats
+
+    def _find(self, query: dict, by_name: bool = True, kept: bool = False) -> tuple[int, dict]:
         """``(200, chat)`` of ``ref`` (or, ``by_name``, of ``name``: compared as WeChat's search would), else the
         status and body: 400 without either, 403 not allowed by the switch, 404 unknown, 409 a name of two chats, 503
-        the database cannot be read."""
+        the database cannot be read.  ``kept``: the session list may be the one ``admits_chat`` read a moment ago."""
         ref = (query.get("ref") or [""])[0].strip().lower()
         name = " ".join((query.get("name") or [""])[0].split()) if by_name else ""
         if not ref and not name:
             return (400 if by_name else 404), {"error": "bad request", "why": "要带 ref（或者 name）"}
         if name and not ref and not self.allowed.admits(name):
             return 403, {"error": "not allowed", "why": f"Windows 的 CLAUDE_RELAY_READ_CHATS 里没有「{name}」：只能读那里列出的聊天"}
-        chats = self._reader.recent_chats(limit=0)
+        chats = self._listed(kept)
         if chats is None:
             return 503, dict(UNREADABLE)
         if ref:

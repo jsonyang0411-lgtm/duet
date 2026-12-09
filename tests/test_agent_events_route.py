@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from router_support import ADMIN, BOT, NOW, RouterCase, admin_msg, group_msg, private_msg
+from router_support import ADMIN, BOT, GROUP as ROUTER_GROUP, NOW, RouterCase, admin_msg, group_msg, private_msg
 from test_prm import CREATOR
 from test_prm_catchup import GROUP, ME, STRANGER, World, text_lines
 from test_prm_route_redlines import heard
@@ -59,7 +59,11 @@ class Gateway(RouterCase):
         self.relay = ClaudeRelay(cfg, store=RelayStore(":memory:"), clock=lambda: self.now[0],
                                  reserved=router._admin.is_command, extra_help=RELAY_HELP)
         router._claude_relay = self.relay
-        self.events = feed_module.AgentEvents(cfg, TOKEN, clock=lambda: self.now[0]) if mode == "on" else None
+        allowed = peek.setting(cfg)
+        sessions = {ADMIN: "管理员", ROUTER_GROUP: "测试群", "other@chatroom": "别的群"}         # (what the session list calls them)
+        self.events = (feed_module.AgentEvents(cfg, TOKEN, clock=lambda: self.now[0],
+                                               chat_ok=lambda chat: allowed.admits(sessions.get(chat, "陌生人")))
+                       if mode == "on" else None)
         router._agent_events = self.events
         self.cfg = cfg
         return router
