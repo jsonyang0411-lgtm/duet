@@ -146,7 +146,8 @@ def agent(ctx: RouteContext) -> Optional[Stop]:
     What stays the route's: a chat the read switch does not allow; and in a private chat a line the later steps take as
     theirs, by the admin or another allowed person, an explicit ``cc …`` (CLAUDE_RELAY_ONLY, the convenience of leaving "cc"
     out, does not count: every plain line of the admin is the agent's) or an answer to Claude's approval request, and the
-    admin's own commands.  The switch off, or the feed not open: not a step at all.  A failure of its own (the feed's
+    admin's own commands.  A picture or file of an allowed person is the agent's event AND is held by the relay for their next
+    cc task as ever (``ClaudeRelay.hold_attachment``: no reply).  The switch off, or the feed not open: not a step at all.  A failure of its own (the feed's
     database, a check): one log line without any words, and the message goes on to the later steps as without the switch
     -- the old engine answers it."""
     events = getattr(ctx.router, "_agent_events", None)
@@ -172,6 +173,12 @@ def agent(ctx: RouteContext) -> Optional[Stop]:
         return None
     if recorded is None:
         return None
+    hold = getattr(getattr(ctx.router, "_claude_relay", None), "hold_attachment", None)
+    if not group and callable(hold):
+        try:                                           # a picture or file of an allowed person still rides with their next cc
+            hold(ctx.msg)
+        except Exception as exc:
+            logger.warning("AGENT_MODE: a picture or file could not be held for the next cc task (%s)", type(exc).__name__)
     ctx.trace.redact("[交给 agent 的消息，内容不记录]")
     ctx.trace.reason("agent")
     return Stop(None)

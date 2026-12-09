@@ -266,6 +266,80 @@ class TheStepOn(Gateway):
         assert [e["at"] for e in self.events.answer({})[1]["events"]] == [NOW - 40, NOW - 20]
 
 
+class APictureOrFileOfTheAdminRidesWithTheNextCc(Gateway):
+    """The relay holds an allowed person's picture or file for their next cc task (``handle``); with AGENT_MODE the same line is
+    also the agent's event, and the hold is the same hold (``hold_attachment``), without the reply CLAUDE_RELAY_ONLY gives."""
+
+    def make_file(self, name="图.png", data=b"\x89PNG\r\n\x1a\n" + b"\x00" * 16):
+        import tempfile
+        from pathlib import Path
+
+        path = Path(tempfile.mkdtemp(prefix="agent-events-test-")) / name
+        path.write_bytes(data)
+        return str(path)
+
+    def held(self, chat=ADMIN):
+        return [(item.kind, item.msg["message_id"]) for item in self.relay._held.get(chat, [])]
+
+    def test_a_picture_then_cc_takes_the_picture_along_and_the_picture_is_one_event(self):
+        for relay_only in (False, True):
+            router = self.gateway(relay_only=relay_only)
+            picture = admin_msg("pic1", "[图片]", msg_type=3, edge_files=[self.make_file()])
+            assert router.handle(picture) is None                                     # (no receipt: the line is the agent's)
+            assert self.trace.notes["ended_by"] == "agent" and self.held() == [("image", "pic1")]
+            assert len(self.heard()) == 1 and self.jobs() == []
+            reply = router.handle(admin_msg("c1", "cc 看这张"))
+            assert reply and "带 1 个附件" in reply and self.trace.notes["ended_by"] == "claude_relay"
+            [job] = self.jobs()
+            assert [f["name"] for f in self.relay.store.files(job["id"])] == ["图片-1.png"]
+            assert self.held() == [] and len(self.heard()) == 1                       # (the cc made no event; still one)
+
+    def test_a_file_too_and_several_pictures_with_the_one_cc(self):
+        router = self.gateway()
+        router.handle(admin_msg("f1", "[文件]", msg_type=49, file_name="表.xlsx", edge_files=[self.make_file("表.xlsx", b"x")]))
+        router.handle(admin_msg("p1", "[图片]", msg_type=3, edge_files=[self.make_file()], timestamp=NOW + 5))
+        assert self.held() == [("file", "f1"), ("image", "p1")] and self.jobs() == []
+        reply = router.handle(admin_msg("c1", "cc 看这两个"))
+        assert "带 2 个附件" in reply
+        [job] = self.jobs()
+        assert sorted(f["name"] for f in self.relay.store.files(job["id"])) == ["图片-2.png", "表.xlsx"]
+
+    def test_the_hold_is_the_one_handle_makes_and_only_for_an_allowed_person_in_a_private_chat(self):
+        cases = [(admin_msg("a", "[图片]", msg_type=3, edge_files=["/x.png"]), True),
+                 (private_msg("c", "[图片]", sender_id=COLLEAGUE, msg_type=3, edge_files=["/x.png"]), True),
+                 (admin_msg("f", "[文件]", msg_type=49, file_name="a.pdf"), True),
+                 (private_msg("s", "[图片]", sender_id="wxid_stranger", msg_type=3), False),
+                 (group_msg("g", "[图片]", sender_id=ADMIN, msg_type=3), False),
+                 (admin_msg("t", "[图片]", msg_type=3, timestamp=NOW - 3600), False),      # (too old: handle does not hold it)
+                 (admin_msg("x", "你好"), False), (admin_msg("v", "[语音]", msg_type=34), False)]
+        for msg, want in cases:
+            self.gateway(wxids=(ADMIN, COLLEAGUE))
+            self.assertEqual(self.relay.hold_attachment(dict(msg)), want, msg["message_id"])
+            by_hold = {chat: [(i.kind, i.msg["message_id"]) for i in items] for chat, items in self.relay._held.items()}
+            self.gateway(wxids=(ADMIN, COLLEAGUE))
+            self.relay.handle(dict(msg))
+            by_handle = {chat: [(i.kind, i.msg["message_id"]) for i in items] for chat, items in self.relay._held.items()}
+            self.assertEqual(by_hold, by_handle, msg["message_id"])
+
+    def test_a_strangers_or_a_groups_picture_is_an_event_and_is_held_for_nobody(self):
+        router = self.gateway()
+        assert router.handle(private_msg("s1", "[图片]", sender_id="wxid_stranger", msg_type=3)) is None
+        assert router.handle(group_msg("g1", "[图片]", msg_type=3)) is None
+        assert self.relay._held == {} and len(self.heard()) == 2
+
+    def test_a_feed_that_fails_leaves_the_picture_to_the_relays_own_step_and_it_is_held_once(self):
+        router = self.gateway()
+        self.events.record = MagicMock(side_effect=RuntimeError("disk full"))
+        assert router.handle(admin_msg("pic1", "[图片]", msg_type=3, edge_files=[self.make_file()])) is None
+        assert self.trace.notes["ended_by"] != "agent" and self.held() == [("image", "pic1")]      # (held by claude_relay, once)
+
+    def test_a_hold_that_fails_is_one_line_and_the_event_stays(self):
+        router = self.gateway()
+        self.relay.hold_attachment = MagicMock(side_effect=RuntimeError(f"broken {SECRET}"))
+        assert router.handle(admin_msg("pic1", "[图片]", msg_type=3)) is None
+        assert self.trace.notes["ended_by"] == "agent" and len(self.heard()) == 1
+
+
 class WhatTheStepAsksTheRelayAndTheAdminHandler(Gateway):
     """``ClaudeRelay.explicit_request`` and ``AdminCommandHandler.takes`` decide what stays the later steps': they must say what
     ``handle`` and ``handle`` of the handler would do, without doing it."""

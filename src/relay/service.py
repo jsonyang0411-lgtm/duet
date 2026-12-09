@@ -349,6 +349,22 @@ class ClaudeRelay:
                     "every chat" if allowed.every else f"{len(allowed.keys)} named chat(s)")
         return True
 
+    def hold_attachment(self, msg: dict) -> bool:
+        """AGENT_MODE: a picture or file an allowed person sent in a private chat is held for their next task exactly as ``handle``
+        holds it (the same chat, the same ``HOLD_SEC``, the same age limit), with no reply (``handle`` says 「收到图片…」 under
+        CLAUDE_RELAY_ONLY: not here, the line is the agent's).  The route's ``agent`` step calls it, so 「picture, then cc …」 still
+        takes the picture along.  True when it was held (not a group's, not an allowed person's, not a picture or file, too old)."""
+        if msg.get("is_group", True):
+            return False
+        kind = attachment_kind(msg)
+        if not kind or str(msg.get("sender_id", "")) not in self._allowed:
+            return False
+        timestamp = float(msg.get("timestamp", 0) or 0)
+        if timestamp and self._clock() - timestamp > MAX_AGE_SEC:
+            return False
+        self._hold(str(msg["chat_id"]), Held(kind, msg, self._clock()))
+        return True
+
     def _link_the_door_to_the_feed(self) -> None:
         """With both open (AGENT_SEND and AGENT_MODE, in either order): the send door tells the event feed what it is about to
         send, so the own line that comes back is the agent's (``who`` ``agent``), not an operator's.  Either missing: nothing."""
