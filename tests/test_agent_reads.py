@@ -25,7 +25,7 @@ ACCOUNT = "test_dy_0427"
 def make_settings(tmp_path, config=None):
     """A Settings of a temporary home (nothing of ~/.claude-relay)."""
     home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
+    home.mkdir(parents=True, exist_ok=True)
     return agent_settings.Settings(home=home, config=config or {}, config_file=home / "config.json", provider={},
                                    max_steps=40, preview_minutes=30, keep_days=14,
                                    workspace=home / "agent" / "workspace")
