@@ -261,14 +261,27 @@ def sheet_xml(rows=HEADER_ROW, after="", dimension=""):
 
 
 def hostile_xlsx(path, xml, extra=None):
-    """A one-sheet workbook whose sheet XML is ``xml`` (and the extra parts ``{name: bytes}``): what the sheet says is not checked
-    by anything but the tools under test."""
-    import openpyxl
-    wb = openpyxl.Workbook()
-    wb.active.title = "表"
-    wb.active.append(["品名", "价", "备注"])
-    wb.save(str(path))
-    parts = package_parts(path)
-    parts["xl/worksheets/sheet1.xml"] = xml.encode("utf-8") if isinstance(xml, str) else xml
+    """A one-sheet workbook whose sheet XML is ``xml`` (and the extra parts ``{name: bytes}``), written by hand with ``zipfile``
+    (no office library: the bounds are tested where none is installed): what the sheet says is not checked by anything but the
+    tools under test."""
+    main = "http://schemas.openxmlformats.org/officeDocument/2006"
+    parts = {
+        "[Content_Types].xml": ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                               '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                               '<Default Extension="xml" ContentType="application/xml"/>'
+                               '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                               '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                               "</Types>"),
+        "_rels/.rels": ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                        f'<Relationship Id="rId1" Type="{main}/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+        "xl/workbook.xml": (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook {SHEET_NS} xmlns:r="{main}/relationships">'
+                            '<sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+        "xl/_rels/workbook.xml.rels": ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                                       f'<Relationship Id="rId1" Type="{main}/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'),
+        "xl/worksheets/sheet1.xml": xml,
+    }
     parts.update(extra or {})
-    return write_parts(parts, path)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in parts.items():
+            z.writestr(name, data.encode("utf-8") if isinstance(data, str) else data)
+    return Path(path)
