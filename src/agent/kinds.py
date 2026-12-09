@@ -38,6 +38,7 @@ CREATED_WORDS = {"invite_code": "口令", "link": "专属链接", "wx_links": "�
                  "group_id": "计划 ID", "plan_name": "计划名", "item_count": "款数", "live_price": "直播价（元）",
                  "strategy_ids": "策略号", "item_id": "渠道商品 ID", "campaign_id": "计划号", "return_status": "状态",
                  "sample_order_no": "寄样单号", "return_order_no": "退样单号"}
+NOT_WRITTEN_CODES = ("FAILED", "NOT_RUN", "STATE_CONFLICT")    # the outcomes of platforms.py that wrote nothing
 MODEL_SEES = ("channel_id", "item_count", "live_price", "sample_order_no", "return_order_no", "return_status")
 # (the 口令, the links and the plan's name are for the operator and the creator only: the drafting model of the bot
 #  never reads them back either: they reach her through the reply's {口令} / {链接} placeholders, bot-side)
@@ -279,8 +280,9 @@ class _AssistKind(Kind):
     """Common ground of the kinds that run assist.py as a subprocess (it takes its own locks)."""
 
     assist_fingerprint = True
-    started = ""                 # what assist.py prints once it has begun to write
+    started = re.compile(r"(?!)")   # the line assist.py prints once it has begun to write (at the start of a line)
     refuses = ()                 # the exit codes of a command that stopped BEFORE it began (assist.py's Refused)
+    not_written = re.compile(r"(?!)")   # the line it prints when it began and the platform wrote nothing (start of a line)
 
     def _spec(self, payload) -> Path:
         return Path(self.s.workspace) / payload["spec"]
@@ -300,7 +302,9 @@ class _AssistKind(Kind):
         return [x for x in lines if x.strip() and not x.lstrip().startswith("收件：")][-30:]
 
     def _write(self, item, argv, say) -> Outcome:
-        """One write command; ``started`` in what it printed says it had begun (before that nothing was written)."""
+        """One write command.  What it says about itself is read from lines of ITS OWN output that START with the words
+        it prints (``开始建（…``, ``平台没有建（什么都没写）``, ``结果：…（CODE）``, ``写完：…``), never from those words
+        somewhere inside a line: a chat line, a title or a cell can hold any words."""
         ids = self.ids(item["payload"])
         try:
             rc, out, err = self._run(argv, WRITE_TIMEOUT_SEC)
@@ -309,20 +313,27 @@ class _AssistKind(Kind):
                                        f"核对完了回「已处理 {item['bundle']} 的 {item['n']}」。"],
                            "结果不确定（命令没有正常结束）：不要再提同样的事，等运营核对", {}, "命令没有正常结束")
         text = self._shown(out, err, ids)
-        began = self.started in out
+        began = bool(self.started.search(out))
         if rc == 0 and self._complete(out):
             made = dict(re.findall(r"^\s*(寄样单号|借样单号|退样单号)：([0-9A-Za-z_-]+)", out, re.M))
             made_s = "；".join(f"{k} {v}" for k, v in made.items())
             return Outcome("done", ["已做好。", *[f"  {x}" for x in text]],
                            "已做好" + (f"（{made_s}；单号是内部的，不发给达人）" if made_s else ""),
                            {"made": made}, "已做好")
-        if (not began and rc in self.refuses) or (began and rc == 1 and "没有建（什么都没写）" in out):
+        if (not began and rc in self.refuses) or (began and rc == 1 and self._nothing_written(out)):
             return Outcome("failed", ["没有做成，什么都没写：", *[f"  {x}" for x in text]],
                            "没做成，什么都没写：" + "；".join(x.strip() for x in text[-3:]), {}, "没做成，什么都没写")
         return Outcome("unknown", [f"结果不确定（命令退出码 {rc}）：可能已经做了一部分或全部。先到平台核对，别再提同样的事；"
                                    f"核对完了回「已处理 {item['bundle']} 的 {item['n']}」。", *[f"  {x}" for x in text]],
                        f"结果不确定：不要再提同样的事，等运营核对（{'；'.join(x.strip() for x in text[-2:])}）",
                        {}, f"结果不确定（命令退出码 {rc}）")
+
+    def _nothing_written(self, out: str) -> bool:
+        """The command's own line says nothing was written, and its 结果 line (when it has one) agrees."""
+        if not self.not_written.search(out):
+            return False
+        codes = re.findall(r"^结果：.*（([A-Z_]+)）[ \t]*$", out, re.M)
+        return not codes or codes[-1] in NOT_WRITTEN_CODES
 
     def _complete(self, out: str) -> bool:
         return True
@@ -332,7 +343,8 @@ class OrderKind(_AssistKind):
     """A sample order, a return order, a loan: ``assist.py preview`` then ``create --yes-i-read-this <fingerprint>``."""
 
     name = "order"
-    started = "开始建"
+    started = re.compile(r"^开始建", re.M)
+    not_written = re.compile(r"^(?:平台|聚水潭)没有建（什么都没写）", re.M)
     refuses = (1,)
 
     def ids(self, payload):
@@ -390,7 +402,7 @@ class DocKind(_AssistKind):
     """An agency's online sheet: ``doc fill`` (a dry run) then ``doc fill --write --page-checked --fingerprint``."""
 
     name = "doc"
-    started = "开始写"
+    started = re.compile(r"^开始写", re.M)
     refuses = (2, 4)           # tdocs: 2 refused (nothing written), 4 the connector (before the first write)
 
     def title(self, payload):
@@ -420,7 +432,7 @@ class DocKind(_AssistKind):
                                   "--fingerprint", p["fingerprint"]], say)
 
     def _complete(self, out):
-        return "写完" in out
+        return bool(re.search(r"^写完：", out, re.M))
 
 
 def _tidy(lines: List[str]) -> List[str]:
