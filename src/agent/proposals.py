@@ -298,7 +298,7 @@ class _AssistKind(Kind):
 
     assist_fingerprint = True
     started = ""                 # what assist.py prints once it has begun to write
-    made_words = ()
+    refuses = ()                 # the exit codes of a command that stopped BEFORE it began (assist.py's Refused)
 
     def _spec(self, payload) -> Path:
         return Path(self.s.workspace) / payload["spec"]
@@ -323,17 +323,18 @@ class _AssistKind(Kind):
         try:
             rc, out, err = self._run(argv, WRITE_TIMEOUT_SEC)
         except ToolError as e:
-            return Outcome("unknown", [f"命令没有正常结束（{e}）：可能已经做了一部分。先到平台核对，别再提同样的事。"],
-                           "命令没有正常结束，结果不确定：不要再提同样的事，等运营核对", {}, "命令没有正常结束")
+            return Outcome("unknown", [f"结果不确定（命令没有正常结束：{e}）：可能已经做了一部分或全部。先到平台核对，别再提同样的事；"
+                                       f"核对完了回「已处理 {item['bundle']} 的 {item['n']}」。"],
+                           "结果不确定（命令没有正常结束）：不要再提同样的事，等运营核对", {}, "命令没有正常结束")
         text = self._shown(out, err, ids)
         began = self.started in out
         if rc == 0 and self._complete(out):
-            made = dict(re.findall(r"^\s*(寄样单号|借样单号|退样单号|写完)：?(\S*)", out, re.M))
-            made_s = "；".join(f"{k} {v}" for k, v in made.items() if v)
+            made = dict(re.findall(r"^\s*(寄样单号|借样单号|退样单号)：([0-9A-Za-z_-]+)", out, re.M))
+            made_s = "；".join(f"{k} {v}" for k, v in made.items())
             return Outcome("done", ["已做好。", *[f"  {x}" for x in text]],
                            "已做好" + (f"（{made_s}；单号是内部的，不发给达人）" if made_s else ""),
                            {"made": made}, "已做好")
-        if not began or "没有建（什么都没写）" in out:
+        if (not began and rc in self.refuses) or (began and rc == 1 and "没有建（什么都没写）" in out):
             return Outcome("failed", ["没有做成，什么都没写：", *[f"  {x}" for x in text]],
                            "没做成，什么都没写：" + "；".join(x.strip() for x in text[-3:]), {}, "没做成，什么都没写")
         return Outcome("unknown", [f"结果不确定（命令退出码 {rc}）：可能已经做了一部分或全部。先到平台核对，别再提同样的事；"
@@ -350,6 +351,7 @@ class OrderKind(_AssistKind):
 
     name = "order"
     started = "开始建"
+    refuses = (1,)
     _FP = re.compile(r"^指纹：([0-9a-f]{12})", re.M)
 
     def ids(self, payload):
@@ -384,7 +386,8 @@ class OrderKind(_AssistKind):
             if re.match(r"\s*(指纹：|要建：|要再寄这一张：)", line) or "--yes-i-read-this" in line:
                 continue
             if line.lstrip().startswith("收件："):
-                line = f"  收件：{self._region(payload)}（详细地址在单子文件里，这里不列）"
+                card.append(f"  收件：{self._region(payload)}（详细地址在单子文件里，这里不列）")
+                continue
             card.append(line)
             if not line.lstrip().startswith("手机 "):
                 model.append(line)
@@ -407,6 +410,7 @@ class DocKind(_AssistKind):
 
     name = "doc"
     started = "开始写"
+    refuses = (2, 4)           # tdocs: 2 refused (nothing written), 4 the connector (before the first write)
     _FP = re.compile(r"^指纹：([0-9a-f]{12})", re.M)
 
     def title(self, payload):
@@ -546,10 +550,11 @@ class Proposals:
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                self._db.execute("INSERT OR IGNORE INTO bundles (session, turn, created_at) VALUES (?, ?, ?)",
-                                (ctx.session, int(ctx.turn), now))
-                bundle = self._db.execute("SELECT id FROM bundles WHERE session = ? AND turn = ?",
-                                         (ctx.session, int(ctx.turn))).fetchone()[0]
+                found = self._db.execute("SELECT id FROM bundles WHERE session = ? AND turn = ?",
+                                         (ctx.session, int(ctx.turn))).fetchone()
+                bundle = found[0] if found else self._db.execute(
+                    "INSERT INTO bundles (session, turn, created_at) VALUES (?, ?, ?)",
+                    (ctx.session, int(ctx.turn), now)).lastrowid
                 n = self._db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM items WHERE bundle = ?", (bundle,)).fetchone()[0]
                 self._db.execute(
                     "INSERT INTO items (bundle, n, kind, title, lines, payload, run, images, digest, targets, state,"

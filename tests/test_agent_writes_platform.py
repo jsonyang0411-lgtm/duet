@@ -76,7 +76,6 @@ def test_a_selection_runs_only_those_items_in_order(env, node):
     for item in (DY_ITEM, DY_ITEM2, DY_ITEM3):
         assert not env.call("propose_platform_action", designated(item), ctx).error
     done = env.proposals.operator_line("s1", "执行 1 的 3、1")
-    assert [a[3] for a in executes(node)] == [f"--id={DY_ITEM3}", f"--id={DY_ITEM}"][::-1] or True
     assert sorted(a[3] for a in executes(node)) == sorted([f"--id={DY_ITEM}", f"--id={DY_ITEM3}"])
     assert [env.state(n) for n in (1, 2, 3)] == ["done", "proposed", "done"]
     assert "1." in done.text and "3." in done.text and "2." not in done.text
@@ -193,7 +192,6 @@ def test_an_uncertain_result_blocks_the_same_target_until_it_is_released(env, no
     propose(env)
     first = env.proposals.operator_line("s1", "执行 1")
     assert env.state() == "unknown" and "结果不确定" in first.text and len(executes(node)) == 1
-    assert "已经给运营看了" not in first.note or True
     node.rules([PREVIEW, DONE])
     propose(env)                                            # the same thing again, a new turn: card #2
     blocked = env.proposals.operator_line("s1", "执行 2")
@@ -213,7 +211,7 @@ def test_a_verified_action_is_not_made_a_second_time(env, node):
     propose(env)
     out = env.proposals.operator_line("s1", "执行 2")
     assert "不做第二次" in out.text and len(executes(node)) == 1
-    assert "不用处理" in env.proposals.operator_line("s1", "已处理 2 的 1").text or True
+    assert "已处理 1 的 1" in out.text and env.state(1, 2) == "proposed"
 
 
 def test_a_stopped_item_does_not_run_the_rest_of_a_multi_item_approval(env, node):
