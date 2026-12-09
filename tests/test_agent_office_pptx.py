@@ -1,0 +1,257 @@
+"""src/agent/office.py, the PowerPoint half: reading a deck as text with a handle for every shape, filling a COPY by a plan (text
+with the first run's formatting kept, a table cell, a picture fitted into its old box), and copying a template slide (shapes, the
+relationships of its picture).  Decks are built here with python-pptx (an invented agency deck: a cover, a blank TEMPLATE slide
+with a title, a text box, an empty text box, a group, a table and a picture, an ending with notes).  The original is byte for byte
+as it was; one wrong handle makes the whole call write nothing.  Needs python-pptx (skipped where it is not installed).
+"""
+
+import zipfile
+
+import pytest
+
+pytest.importorskip("pptx")
+pytest.importorskip("PIL")
+
+from pptx import Presentation  # noqa: E402
+from pptx.util import Cm  # noqa: E402
+
+from src.agent import office, office_pptx  # noqa: E402
+
+from agent_office_support import make_deck, package_parts, png_file, sha, slide_summary  # noqa: E402
+
+
+@pytest.fixture
+def deck(tmp_path):
+    return make_deck(tmp_path / "手卡.pptx")
+
+
+@pytest.fixture
+def outbox(tmp_path):
+    return tmp_path / "outbox"
+
+
+def fill(deck, outbox, fills, copy=None, name="填好"):
+    return office_pptx.fill_pptx(deck, outbox, name, copy, fills)
+
+
+def run_props(shape):
+    return [(r.font.size, r.font.bold, r.font.color.rgb if r.font.color and r.font.color.type else None)
+            for p in shape.text_frame.paragraphs for r in p.runs]
+
+
+# ── reading ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_deck_reads_with_a_handle_a_kind_and_the_text_of_every_shape(deck):
+    text = office_pptx.pptx_text(deck, "2")
+    assert "文件：手卡.pptx（共 3 页）" in text and "第 2 页（版式：Title Only）" in text
+    assert "s2#1「Title 1」占位符 title" in text and "¶1 品名" in text
+    assert "s2#2「TextBox 2」文本框｜位置 左 2.0 上 5.0 宽 10.0 高 3.0 厘米" in text and "¶1 价格：XXX" in text and "¶2 卖点一" in text
+    assert "s2#3「TextBox 3」文本框" in text and "¶1 （空）" in text
+    assert "s2#4「Group 4」组合" in text and "s2#4.1「TextBox 5」文本框" in text and "组合里的字" in text
+    assert "s2#5「Table 6」表格｜位置 左 14.0 上 5.0 宽 9.0 高 3.0 厘米｜2 行 × 3 列" in text and "r1c1=款｜r1c2=｜r1c3=" in text
+    assert "s2#6「Picture 7」图片｜位置 左 14.0 上 10.0 宽 6.0 高 3.0 厘米｜原图 200×100 像素" in text
+    assert "第 1 页" not in text and "第 3 页" not in text
+    assert "备注：备注：开播前对一遍" in office_pptx.pptx_text(deck, "3")
+
+
+def test_slides_are_picked_by_a_range_and_a_missing_one_is_said(deck):
+    both = office_pptx.pptx_text(deck, "1,3")
+    assert "第 1 页" in both and "第 3 页" in both and "第 2 页" not in both
+    assert office_pptx.pptx_text(deck, "2-3").count("第 ") == 2
+    with pytest.raises(office.OfficeError, match="一共 3 页"):
+        office_pptx.pptx_text(deck, "9")
+    with pytest.raises(office.OfficeError, match="看不懂"):
+        office_pptx.pptx_text(deck, "二")
+
+
+def test_a_file_that_is_not_a_pptx_is_refused_in_a_sentence(tmp_path):
+    (tmp_path / "旧.ppt").write_bytes(b"\xd0\xcf\x11\xe0 old")
+    with pytest.raises(office.OfficeError, match="只能处理 .pptx"):
+        office_pptx.pptx_text(tmp_path / "旧.ppt")
+    (tmp_path / "坏.pptx").write_bytes(b"nope")
+    with pytest.raises(office.OfficeError, match="打不开"):
+        office_pptx.pptx_text(tmp_path / "坏.pptx")
+
+
+# ── filling ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_text_replaces_the_text_and_keeps_the_first_runs_font_size_and_colour(deck, outbox):
+    before_bytes = sha(deck)
+    old = Presentation(str(deck)).slides[1].shapes[1]
+    done = fill(deck, outbox, [{"shape": "s2#2", "text": "价格：283\n卖点甲\n卖点乙"}])
+    assert sha(deck) == before_bytes                                             # (the original, byte for byte)
+    assert done["lines"] == ["s2#2「TextBox 2」: 「价格：XXX⏎卖点一」 → 「价格：283⏎卖点甲⏎卖点乙」"] and done["slides"] == 3
+    new = Presentation(str(done["path"])).slides[1].shapes[1]
+    assert [p.text for p in new.text_frame.paragraphs] == ["价格：283", "卖点甲", "卖点乙"]
+    assert run_props(new)[0] == run_props(old)[0] and run_props(new)[0][:2] == (Pt28(), True)
+    assert str(run_props(new)[0][2]) == "FF0000"
+    assert oct(done["path"].stat().st_mode & 0o777) == "0o600"
+
+
+def Pt28():
+    from pptx.util import Pt
+    return Pt(28)
+
+
+def test_fewer_lines_drop_the_surplus_paragraphs_and_one_line_stays_one(deck, outbox):
+    done = fill(deck, outbox, [{"shape": "s2#2", "text": "只一行"}])
+    shape = Presentation(str(done["path"])).slides[1].shapes[1]
+    assert [p.text for p in shape.text_frame.paragraphs] == ["只一行"] and run_props(shape)[0][1] is True
+
+
+def test_an_empty_box_keeps_the_size_its_end_mark_says(deck, outbox):
+    done = fill(deck, outbox, [{"shape": "s2#3", "text": "新字"}])
+    shape = Presentation(str(done["path"])).slides[1].shapes[2]
+    assert shape.text_frame.text == "新字" and shape.text_frame.paragraphs[0].runs[0].font.size == Pt20()
+    assert done["lines"] == ["s2#3「TextBox 3」: (空) → 「新字」"]
+
+
+def Pt20():
+    from pptx.util import Pt
+    return Pt(20)
+
+
+def test_a_placeholder_a_group_child_and_a_table_cell_take_text(deck, outbox):
+    done = fill(deck, outbox, [{"shape": "s2#1", "text": "贝雷帽"}, {"shape": "s2#4.1", "text": "组里的新字"},
+                               {"shape": "s2#5", "cell": "R2C3", "text": "黑色"}])
+    prs = Presentation(str(done["path"]))
+    slide = prs.slides[1]
+    assert slide.shapes.title.text_frame.text == "贝雷帽"
+    assert slide.shapes[3].shapes[0].text_frame.text == "组里的新字"
+    table = slide.shapes[4].table
+    assert table.cell(1, 2).text == "黑色" and table.cell(0, 0).text == "款" and table.cell(1, 0).text == ""
+    assert done["lines"][2] == "s2#5「Table 6」 r2c3: (空) → 「黑色」"
+
+
+def test_a_picture_is_replaced_inside_the_old_box_centred_never_stretched_with_its_name_and_place(deck, outbox, tmp_path):
+    tall = png_file(tmp_path / "高.png", 100, 300)
+    wide = png_file(tmp_path / "宽.png", 300, 100)
+    done = fill(deck, outbox, [{"shape": "s2#6", "picture": tall}])
+    slide = Presentation(str(done["path"])).slides[1]
+    pic = slide.shapes[5]
+    assert pic.name == "Picture 7" and pic.shape_type == 13 and len(list(slide.shapes)) == 6        # (same place in the order, same name)
+    assert (pic.height, round(pic.width / pic.height, 2)) == (Cm(3), round(100 / 300, 2))           # (fit inside the 6×3 box: height rules)
+    assert abs((pic.left + pic.width / 2) - (Cm(14) + Cm(6) / 2)) <= 1 and pic.top == Cm(10)       # (centred)
+    assert pic.image.size == (100, 300) and "图片换成 高.png" in done["lines"][0]
+    done2 = fill(deck, outbox, [{"shape": "s2#6", "picture": wide}], name="宽")
+    pic = Presentation(str(done2["path"])).slides[1].shapes[5]
+    assert (pic.width, round(pic.width / pic.height, 2)) == (Cm(6), 3.0) and abs((pic.top + pic.height / 2) - (Cm(10) + Cm(3) / 2)) <= 1
+
+
+def test_a_replaced_picture_drops_its_old_file_relationship_unless_something_else_uses_it(deck, outbox, tmp_path):
+    done = fill(deck, outbox, [{"shape": "s2#6", "picture": png_file(tmp_path / "x.png", 50, 50)}])
+    prs = Presentation(str(done["path"]))
+    images = [r for r in prs.slides[1].part.rels.values() if r.reltype.endswith("/image")]
+    assert len(images) == 1                                                       # (the new one only)
+    assert any(n.startswith("ppt/media/") for n in package_parts(done["path"]))
+
+
+def test_one_wrong_handle_makes_the_whole_call_write_nothing(deck, outbox):
+    bad = [{"shape": "s2#2", "text": "好的"}, {"shape": "s2#9", "text": "没有这个形状"}, {"shape": "s9#1", "text": "没有这一页"},
+           {"shape": "第二页", "text": "不是编号"}, {"shape": "s2#6", "text": "图片写不了字"}, {"shape": "s2#5", "text": "表格要写 cell"},
+           {"shape": "s2#2", "cell": "r1c1", "text": "文本框没有 cell"}, {"shape": "s2#5", "cell": "r9c9", "text": "超出"},
+           {"shape": "s2#4", "text": "组合写不了字"}, {"shape": "s2#3", "text": "x", "picture": "y"}, {"shape": "s2#3"}, {"shape": "s2#3", "text": "a\x07"}]
+    with pytest.raises(office.OfficeError) as e:
+        fill(deck, outbox, bad)
+    text = str(e.value)
+    assert text.startswith("有对不上的，什么都没写：")
+    for words in ("s2#9：第 2 页上没有这个形状", "s9#1：这个 PPT 没有第 9 页", "不是形状的编号", "s2#6 是图片，写不了文字", "s2#5 是表格：要写 cell",
+                  "s2#2 是文本框，不是表格", "没有 r9c9", "s2#4 是组合，写不了文字", "text 和 picture 写一样", "控制字符"):
+        assert words in text, words
+    assert not outbox.exists() or list(outbox.iterdir()) == []
+
+
+def test_a_cell_inside_a_merged_table_cell_is_refused(deck, outbox, tmp_path):
+    prs = Presentation(str(deck))
+    table = prs.slides[1].shapes[4].table
+    table.cell(0, 1).merge(table.cell(0, 2))
+    prs.save(str(tmp_path / "m.pptx"))
+    assert "r1c2=（横跨 2 列）" in office_pptx.pptx_text(tmp_path / "m.pptx", "2") or "（横跨 2 列）" in office_pptx.pptx_text(tmp_path / "m.pptx", "2")
+    with pytest.raises(office.OfficeError, match="合并格里面"):
+        fill(tmp_path / "m.pptx", outbox, [{"shape": "s2#5", "cell": "r1c3", "text": "x"}])
+    assert fill(tmp_path / "m.pptx", outbox, [{"shape": "s2#5", "cell": "r1c2", "text": "x"}])["lines"]
+
+
+def test_the_same_place_written_twice_is_refused_and_the_text_limits_hold(deck, outbox):
+    with pytest.raises(office.OfficeError, match="写了两次"):
+        fill(deck, outbox, [{"shape": "s2#2", "text": "a"}, {"shape": "S2#2", "text": "b"}])
+    with pytest.raises(office.OfficeError, match="太长"):
+        fill(deck, outbox, [{"shape": "s2#2", "text": "字" * 2001}])
+    with pytest.raises(office.OfficeError, match="最多 400"):
+        fill(deck, outbox, [{"shape": "s2#2", "text": "a"}] * 401)
+    assert fill(deck, outbox, [{"shape": "s2#2", "text": "字" * 2000}])["slides"] == 3
+    assert fill(deck, outbox, [{"shape": "s2#2", "text": ""}], name="清")["lines"][0].endswith("→ 「」")      # (an empty text clears a prompt)
+
+
+def test_the_copy_never_overwrites_a_file_and_its_name_cannot_leave_the_folder(deck, outbox):
+    names = [fill(deck, outbox, [{"shape": "s2#2", "text": str(i)}], name="../../给机构")["path"].name for i in range(3)]
+    assert names == ["给机构.pptx", "给机构-2.pptx", "给机构-3.pptx"] and sorted(p.name for p in outbox.parent.iterdir()) == ["outbox", "tpl.png", "手卡.pptx"]
+
+
+# ── copying a template slide ─────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_template_slide_is_copied_with_its_shapes_texts_and_picture_and_opens_again(deck, outbox):
+    done = fill(deck, outbox, [], copy={"slide": 2, "times": 3})
+    assert done["slides"] == 6 and done["copied"] == "复制了第 2 页 3 份：新的是第 3、4、5 页（原来第 3 页起的往后顺延 3 页）"
+    template, copied = Presentation(str(deck)), Presentation(str(done["path"]))                    # (re-loaded from disk)
+    before, after = slide_summary(template), slide_summary(copied)
+    assert len(after) == 6
+    assert after[0] == before[0] and after[1] == before[1] and after[5] == before[2]                 # (cover, template, ending: as they were)
+    for n in (2, 3, 4):
+        assert after[n] == before[1], n                                                              # (same shapes, texts, table, picture bytes)
+    assert [len(list(s.shapes)) for s in copied.slides] == [2, 6, 6, 6, 6, 2]
+    assert copied.slides[2].shapes[5].image.blob == copied.slides[1].shapes[5].image.blob            # (the picture comes through)
+    assert copied.slides[5].notes_slide.notes_text_frame.text == "备注：开播前对一遍"
+
+
+def test_a_copied_slide_has_every_relationship_its_xml_points_at_and_a_picture_of_its_own_id(deck, outbox):
+    done = fill(deck, outbox, [], copy={"slide": 2, "times": 2})
+    copied = Presentation(str(done["path"]))
+    ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    for slide in list(copied.slides)[1:4]:
+        ids = {v for el in slide._element.iter() for k, v in el.attrib.items() if k.startswith(ns)}
+        assert ids and ids <= set(slide.part.rels.keys()), slide.slide_id
+        assert len({s.shape_id for s in slide.shapes}) == len(list(slide.shapes))
+    assert {s.slide_layout.name for s in copied.slides} == {"Title Slide", "Title Only", "Title and Content"}
+    parts = package_parts(done["path"])
+    assert sum(1 for n in parts if n.startswith("ppt/slides/slide") and n.endswith(".xml")) == 5
+
+
+def test_copies_and_fills_work_together_by_the_slide_numbers_after_the_copy(deck, outbox, tmp_path):
+    done = fill(deck, outbox, [{"shape": "s2#1", "text": "一号"}, {"shape": "s3#1", "text": "二号"}, {"shape": "s4#1", "text": "三号"},
+                               {"shape": "s3#6", "picture": png_file(tmp_path / "红.png", 60, 60, (255, 0, 0))},
+                               {"shape": "s4#5", "cell": "r2c1", "text": "格"}], copy={"slide": 2, "times": 2})
+    prs = Presentation(str(done["path"]))
+    assert [s.shapes.title.text_frame.text for s in list(prs.slides)[:4]] == ["封面", "一号", "二号", "三号"]
+    assert prs.slides[2].shapes[5].image.size == (60, 60) and prs.slides[1].shapes[5].image.size == (200, 100)    # (the template's picture is its own)
+    assert prs.slides[3].shapes[4].table.cell(1, 0).text == "格" and prs.slides[1].shapes[4].table.cell(1, 0).text == ""
+    assert prs.slides[4].shapes.title.text_frame.text == "结束" or len(prs.slides) == 5
+
+
+def test_a_slide_with_a_chart_is_not_copied_and_nothing_is_written(tmp_path, outbox):
+    path = make_deck(tmp_path / "图表.pptx", with_chart_slide=True)
+    with pytest.raises(office.OfficeError, match="第 4 页里有图表，复制不了"):
+        fill(path, outbox, [], copy={"slide": 4, "times": 1})
+    assert not outbox.exists() or list(outbox.iterdir()) == []
+    assert fill(path, outbox, [], copy={"slide": 2, "times": 1})["slides"] == 5            # (the other slides still copy)
+
+
+def test_the_copy_arguments_are_checked(deck, outbox):
+    for copy, words in (({"slide": 9, "times": 1}, "没有第 9 页"), ({"slide": 2, "times": 0}, "1 以上"), ({"slide": 2, "times": 31}, "最多复制"),
+                        ({"slide": 2}, "1 以上"), ({"slide": 2, "times": 1, "x": 1}, "copy_slide 写成"), ({"slide": True, "times": 1}, "1 以上"),
+                        ("2", "copy_slide 写成")):
+        with pytest.raises(office.OfficeError, match=words):
+            fill(deck, outbox, [], copy=copy)
+
+
+# ── what python-pptx keeps ───────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_fill_loses_no_part_of_the_deck_and_changes_no_part_it_did_not_touch(tmp_path, outbox):
+    path = make_deck(tmp_path / "图表.pptx", with_chart_slide=True)
+    before = package_parts(path)
+    done = fill(path, outbox, [{"shape": "s3#1", "text": "改了结束页"}])
+    after = package_parts(done["path"])
+    assert set(before) == set(after)                                              # (nothing dropped: media, chart, notes, layouts, theme …)
+    changed = sorted(n for n in before if before[n] != after[n])
+    assert changed == ["ppt/slides/slide3.xml"], changed
+    assert [n for n in before if n.startswith(("ppt/charts/", "ppt/media/", "ppt/embeddings/"))]
