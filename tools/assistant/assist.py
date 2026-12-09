@@ -3195,7 +3195,7 @@ def label(kind: str) -> str:
 
 PLANS_TABLE = "plans"                     # the bot writes it (PRM_PLAN=shadow); this tool only reads it
 PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account",
-              "platform_other")             # (万能工具, 2026-12-03: offered by the bot only with PRM_PLATFORM_GENERIC)
+              "platform_other", "wx_exclusive")   # (万能工具, 2026-12-03, and 微信小店, 2026-12-09: each offered only sometimes)
 PLAN_RULES = ROOT / "tools" / "claude_relay" / "plan_rules.md"   # the deciding step's rules (the worker's): one file
 PLANS_DAYS_MAX = 30
 PLANS_LIMIT_DEFAULT, PLANS_LIMIT_MAX = 30, 200
@@ -3213,6 +3213,7 @@ PLAN_FAILED = ("failed", "dropped")
 PLAN_SENDS = {"huopan": "发货盘", "handcards": "发手卡", "site_link": "发选款链接"}
 PLAN_PLATFORMS = {"dy": "抖音", "xhs": "小红书"}
 PLAN_DRAFTS = {SAMPLE: "寄样单", RETURN: "退样单", "dy.designated_commission": "专属佣金", "dy.channel_goods": "专属链接",
+               "wx.designated_commission": "微信专属佣金", "wx.exclusive_price": "微信专属价",
                "xhs.direct_plan": "口令", "xhs.channel_item": "小红书渠道品", "dy.creator_invite": "邀约卡片"}
 PLAN_ASSETS = {"huopan": "货盘", "handcards": "手卡", "site_link": "选款链接", "files": "文件"}   # old.draft.assets
 # ("" or no key, an older row: words only)
@@ -3372,6 +3373,8 @@ def plan_action_words(action: dict) -> str:
         return f"找她的平台号（{where}）" if where else "找她的平台号"
     if tool_ == "platform_other":
         return f"别的平台操作（{what}）" if what else "别的平台操作"
+    if tool_ == "wx_exclusive":
+        return f"微信小店专属佣金 / 专属价（{what}）" if what else "微信小店专属佣金 / 专属价"
     return material(tool_, 30) or "（读不出的一件事）"
 
 

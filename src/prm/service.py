@@ -2677,6 +2677,9 @@ class PrmService:
         card = card_use.entries(self, self._card_party(meta))
         if card:                                       # (PRM_ACCOUNT_CARD: her accounts on her card, never asked again)
             meta[card_use.KEY] = card_use.job_accounts(card)
+        wx_ids = card_use.wx_ids(self, self._card_party(meta)) if card is not None else []
+        if wx_ids:                                     # (... and her 视频号带货 ID, 微信小店's, 2026-12-09)
+            meta[card_use.WX_KEY] = wx_ids
         try:                                           # (her recalls: which line is out, or that it cannot be told;
             told = self.recalls.job_meta(int(meta["deal_id"])) if meta.get("deal_id") is not None else []   # 12-04)
         except Exception:

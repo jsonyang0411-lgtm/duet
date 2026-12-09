@@ -3844,6 +3844,38 @@ def card_line(meta: dict) -> str:
     return CARD_HEAD + "；".join(said) + "。" + (CARD_CONFLICT if conflict else CARD_USE)
 
 
+# 微信小店 (2026-12-09): her 视频号「带货 ID」 the bot keeps on her card (``meta.card_wx_ids``: [{"no", "state", "from",
+# "conflict"}], best first; WX_CARD_KEY is the bot's card_use.WX_KEY, a test keeps them in step).  ONE line, only while the
+# job may name a 微信小店 action (``wx_ok``); none known, or another job: the prompt as before.
+WX_CARD_KEY = "card_wx_ids"
+WX_CARD_HEAD = "机器人记着她的视频号带货 ID："
+WX_CARD_USE = "开微信小店专属佣金、专属价时用它，不要再问她要。"
+WX_CARD_CONFLICT = "有两个说法、还没定是哪个：先不要用、也不要问她，needs_attention 请运营定。"
+_WX_CARD_ID = re.compile(r"^wx[0-9a-f]{16}$")
+
+
+def wx_card_line(meta: dict) -> str:
+    """The prompt's line of her 带货 IDs on her card (``meta.card_wx_ids``): each 「wx…（where from[, 聊天里说过、还没核]）」,
+    WX_CARD_USE at the end (WX_CARD_CONFLICT when its sayings disagree); only IDs of their shape; "" for none."""
+    items = meta.get(WX_CARD_KEY) if isinstance(meta, dict) else None
+    if not isinstance(items, list):
+        return ""
+    said, conflict = [], False
+    for item in items[:CARD_MAX]:
+        if not isinstance(item, dict) or item.get("state") not in CARD_STATES:
+            continue
+        no = item.get("no").strip() if isinstance(item.get("no"), str) else ""
+        if not _WX_CARD_ID.match(no):
+            continue
+        where = _untagged(" ".join(str(item.get("from") or "").split()))[:30]
+        why = "，".join(x for x in (where, CARD_HEARD if item["state"] == "heard" else "") if x)
+        said.append(no + (f"（{why}）" if why else ""))
+        conflict = conflict or item.get("conflict") is True
+    if not said:
+        return ""
+    return WX_CARD_HEAD + "；".join(said) + "。" + (WX_CARD_CONFLICT if conflict else WX_CARD_USE)
+
+
 # 「大脑」正式版 (the bot's PRM_PLAN ``on``, contract v2, 2026-12-02): the draft job of a burst the plan answered carries
 # the plan (``meta.plan``, ``{"v": 2, …}``; plan_stage.DRAFT_PLAN_KEY, a test keeps them in step).  ONE block of it
 # before her words, after every line of what the bot knows of her and the Mac's context (``plan_stage.draft_block``);
@@ -4161,7 +4193,7 @@ def recall_guard(draft: dict, job: dict, told=()) -> str:
 
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
-               record_note: str = "", reserved: str = "", named: bool = False) -> str:
+               record_note: str = "", reserved: str = "", named: bool = False, wx: bool = False) -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
     <invite_background> ("" for none); ``card_rule`` / ``card_ask``: 直播手卡's rule and an operator's 「做手卡」
     (``handcards_rule``, ``handcards_line``; "" for none: the prompt as before); ``mac_context``: PRM_DRAFT_CONTEXT's
@@ -4310,6 +4342,9 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
               if not (card and (line == ACCOUNT_WANTED_LINE or line.startswith(_ACCOUNT_TYPED_HEAD)))]
     if card:
         lines.append(card)
+    wx_card = wx_card_line(meta) if wx else ""           # (her 视频号带货 ID on her card, while 微信小店 is offered)
+    if wx_card:
+        lines.append(wx_card)
     if reserved:                                         # (this Mac's platforms.reserved: styles kept from her)
         lines.append(reserved)
     if mac_context:
@@ -4722,7 +4757,7 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
                                       mac_context=context.text if context is not None else "",
                                       picture_note=picture_note, record_note=record_pictures_line(records),
                                       reserved=reserved_line(settings, workspace, meta),
-                                      **({"named": True} if named else {}))}
+                                      **({"named": True} if named else {}), **({"wx": True} if wx else {}))}
     timeout = float(settings.get("prm_timeout_min") or 10)
     # The guard hook (a child of claude) lets this job reach only its own creator's case file and
     # its own attachments: it learns which from the environment.
@@ -6426,6 +6461,17 @@ def plan_check_line(settings: dict) -> str:
             "proposes a reply and actions, executes nothing")
 
 
+def plan_wx_tool(settings: dict, request):
+    """The plan's request without 微信小店's tool (``plan_stage.WX_TOOL``) when this computer cannot run its actions
+    (``wx_ready``): the bot offers it while some worker says it can (X-Relay-Ops), and this one may not be that one.
+    Any other request, or one without the tool: the very request."""
+    tool = getattr(plan_stage, "WX_TOOL", None) if plan_stage is not None else None
+    if (tool is None or not isinstance(request, dict) or not isinstance(request.get("tools"), list)
+            or tool not in request["tools"] or wx_ready(settings)):
+        return request
+    return {**request, "tools": [t for t in request["tools"] if t != tool]}
+
+
 def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> dict:
     """``meta.op == "plan"`` (the bot's PRM_PLAN ``shadow``, 2026-12-01), after ``prm_db_check`` (the job names her):
     ONE DeepSeek request (``plan_stage.decide`` through ``task_stage.ask``) over the bot's masked request
@@ -6450,6 +6496,7 @@ def do_plan_job(settings: dict, job: dict, client: RelayClient, meta: dict) -> d
     if hasattr(plan_stage, "strip_marks"):              # (her words never carry the bot's marks: fix round 12-08)
         request = plan_stage.strip_marks(request)
     request = plan_captions(settings, job, client, request)   # (2026-12-08: what her pictures show, when in time)
+    request = plan_wx_tool(settings, request)            # (2026-12-09: 微信小店's tool only when this computer can)
     ours = return_address(settings)                     # (2026-12-08: our own return address, the kb's; None: unknown)
     answer = plan_stage.decide(asker, request, rules, ask=task_stage.ask,
                                **({"ours": ours} if ours is not None else {}))

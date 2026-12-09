@@ -7,7 +7,8 @@ order made by hand), 「建链接」 said it did not know her UID and the owner 
 looked for her account on its own, in the few lines in front of it; nothing kept what was said earlier, elsewhere.
 
 This module is the recorder of her 「资料卡」 (step 1: platform accounts only; table ``creator_facts`` in prm.db, one row
-a number, ``kind`` dy_no 抖音号 / dy_uid 抖音 UID / xhs_no 小红书号) and its reader (``on``, ``known``, ``uid``, ``text``,
+a number, ``kind`` dy_no 抖音号 / dy_uid 抖音 UID / xhs_no 小红书号 / wx_id 视频号带货 ID: 2026-12-09, 微信小店's,
+never looked up in 聚水潭, read apart by ``card_use.wx_ids``) and its reader (``on``, ``known``, ``uid``, ``text``,
 the contract the users of the card and the owner's assistant build on).  Nothing of it is ever sent to her or a group.
 
 1. Hearing (``heard``, PrmService's hooks): every line of a chat of hers the bot reads (her private chat; the groups linked
@@ -127,9 +128,14 @@ CHAT = "prm:account-card"            # the look-up job's chat id (op account_fin
 OP = account_find.OP
 
 DY_NO, DY_UID, XHS_NO = "dy_no", "dy_uid", "xhs_no"
-KINDS = (DY_NO, DY_UID, XHS_NO)
-KIND_LABELS = {DY_NO: "抖音号", DY_UID: "抖音 UID", XHS_NO: "小红书号"}
-PLATFORM_OF = {DY_NO: "dy", DY_UID: "dy", XHS_NO: "xhs"}
+# 微信小店 (2026-12-09): her 视频号「带货 ID」 (``wx`` and 16 of 0-9 a-f, weixinshop's --appid; not 聚水潭's WXSPH 视频号
+# account, not a ``sph…`` 视频号 ID), a kind of its own: platform "wx", never looked up in 聚水潭 (no SEARCH_OF: it knows
+# no such number; a person confirms one with 「号 <名字> 带货ID wx…」), never one of the card's dy / xhs users
+# (``card_use.entries`` keeps to card_use.PLATFORMS; ``card_use.wx_ids`` reads it)
+WX_ID = "wx_id"
+KINDS = (DY_NO, DY_UID, XHS_NO, WX_ID)
+KIND_LABELS = {DY_NO: "抖音号", DY_UID: "抖音 UID", XHS_NO: "小红书号", WX_ID: "视频号带货 ID"}
+PLATFORM_OF = {DY_NO: "dy", DY_UID: "dy", XHS_NO: "xhs", WX_ID: "wx"}
 SEARCH_OF = {DY_NO: ("DY", "no"), DY_UID: ("DY", "uid"), XHS_NO: ("XHS", "no")}
 _FROM_PREMISE = {"douyin": DY_NO, "uid": DY_UID, "xhs": XHS_NO}
 # tasks._LABELLED's patterns, in its order (the bot-side twin of the worker's task_stage.typed_accounts; a test keeps
@@ -183,6 +189,9 @@ _NO = re.compile(r"^[A-Za-z0-9_.\-]{4,30}$")
 _LONG_DIGITS = re.compile(r"^\d{16,}$")                 # an item id, a 抖音 order number
 _ORDER_NO = re.compile(r"^YP[0-9A-Za-z]{6,30}$", re.I)  # a 聚水潭 sample order's number (draft_context._ORDER_NO)
 _HAT = re.compile(HAT_CODE, re.I)
+# 微信小店's 带货 ID in a line (``numbers_in``): ``wx`` and 16 hex, alone on its line or with a word that says what it is
+_WX_ID_IN = re.compile(r"(?<![0-9A-Za-z])wx[0-9a-f]{16}(?![0-9A-Za-z])", re.I)
+_WX_CUE = re.compile(r"带货|appid|(?<![A-Za-z])id(?![A-Za-z])|视频号", re.I)
 _NOTE = re.compile(r"（(" + re.escape(picture_text.RECORD_NOTE_HEAD[1:]) + r"\d+ 条的图，)?"
                    + re.escape(picture_text.MARK) + r"(.*)）\s*$")
 
@@ -211,7 +220,8 @@ ERROR_TEXT = "处理资料卡指令的时候出错了（详见日志）：请到
 
 _CARD = re.compile(r"^资料卡[ \t]+(\S.*)$")
 _NUMBER = re.compile(r"^号[ \t]+(\S.*)$")
-_ADD = re.compile(r"^(.+?)[ \t]+(抖音号|小红书号|红书号|抖音UID|抖音 UID|UID)[ \t]*[:：]?[ \t]*([A-Za-z0-9_.\-]+)$", re.I)
+_ADD = re.compile(r"^(.+?)[ \t]+(抖音号|小红书号|红书号|抖音UID|抖音 UID|UID|视频号带货ID|视频号带货 ID|带货ID|带货 ID)"
+                  r"[ \t]*[:：]?[ \t]*([A-Za-z0-9_.\-]+)$", re.I)
 # 「号 <名字> 1」 / 「号 <名字> 1 2」 / 「号 <名字> 1、2」 / 「号 <名字> 不对」 (review 2026-12-05 M3: several); 第四次复查: a 称呼 may
 # end in digits (「小美 25」, a group's name gives them): the name is told apart by the creators (``_resolve``), and
 # 「号 <名字>：1」 (PICK_SEP, the questions' own example when the name ends in a digit) is always one name and its numbers
@@ -257,7 +267,7 @@ def _pick_splits(rest: str) -> tuple:
             out.append((name, tuple(dict.fromkeys(int(d) for _, d in parts[j:]))))
     return tuple(out)
 _VOICE = re.compile(r"^\[语音\]\s*(.*)$", re.S)
-_ADD_KIND = {"抖音号": DY_NO, "小红书号": XHS_NO, "红书号": XHS_NO}
+_ADD_KIND = {"抖音号": DY_NO, "小红书号": XHS_NO, "红书号": XHS_NO, "带货ID": WX_ID, "视频号带货ID": WX_ID}
 
 
 def switch_on(config) -> bool:
@@ -281,6 +291,8 @@ def shape_ok(kind: str, value) -> bool:
         return False
     if kind == DY_UID:
         return bool(_UID.match(value))
+    if kind == WX_ID:                                  # (her 带货 ID: weixinshop's shape, lower case)
+        return bool(platforms._WX_APPID.match(value))
     return kind in (DY_NO, XHS_NO) and bool(_NO.match(value)) and platforms.creator_account_ok(value)
 
 
@@ -311,6 +323,10 @@ def numbers_in(text, *, bare: bool = True) -> list:
         seen.add(value.casefold())
         out.append((kind, value))
 
+    for line in text.splitlines():                     # (2026-12-09: her 带货 ID, first: no other pattern takes it)
+        for m in _WX_ID_IN.finditer(line):
+            if _WX_CUE.search(line) or line.strip().lower() == m.group(0).lower():
+                add(WX_ID, m.group(0).lower())
     for name, values in premise.accounts_in(text).items():
         for value in values:
             add(_FROM_PREMISE[name], value)
@@ -617,7 +633,9 @@ class AccountCard:
             return [EMPTY_CARD]
         lines = []
         for e in entries:
-            if e["platform"] == "xhs":
+            if e["platform"] == "wx":
+                what = f"视频号带货 ID {tail(e['no'])}"
+            elif e["platform"] == "xhs":
                 what = f"小红书号 {tail(e['no'])}" + (f"（UID {tail(e['uid'])}）" if e["uid"] else "")
             elif e["no"]:
                 what = f"抖音号 {tail(e['no'])}" + (f"（UID {tail(e['uid'])}）" if e["uid"] else "")
@@ -748,7 +766,7 @@ class AccountCard:
                             "state": LEVEL_STATE[best["level"]], "from": best["from"], "said_at": best["at"],
                             "conflict": False, "_rank": rank(best)})
         entries.sort(key=lambda e: e["_rank"], reverse=True)
-        for platform in ("dy", "xhs"):
+        for platform in ("dy", "xhs", "wx"):
             mine = [e for e in entries if e["platform"] == platform]
             if any(LEVEL[e["state"]] >= 2 for e in mine):
                 continue
@@ -887,9 +905,12 @@ class AccountCard:
         (``account_find.refuse_account``: 「任务 T 1」's, an earlier 「是这个号」's, a boss link's)."""
         kind, value = row["kind"], str(row["value"] or "")
         now = self._clock()
-        seq, _ = account_find.refuse_account(
-            self._service.store, int(row["party_id"]), platform=PLATFORM_OF.get(kind, "dy"),
-            account="" if kind == DY_UID else value, uid=value if kind == DY_UID else "", how="card", now=now)
+        if kind == WX_ID:                              # (a 带货 ID: no link of the bot's flows is one; only the row)
+            seq = self._service.store.next_seq()
+        else:
+            seq, _ = account_find.refuse_account(
+                self._service.store, int(row["party_id"]), platform=PLATFORM_OF.get(kind, "dy"),
+                account="" if kind == DY_UID else value, uid=value if kind == DY_UID else "", how="card", now=now)
         self._service.store.update_fact(row["id"], state=REJECTED, detail={
             **((row["detail"] or {}) if detail is None else detail), "rejected_at": now, "rejected_seq": seq})
 
@@ -1863,6 +1884,8 @@ class AccountCard:
             # again into a row of hers)
             if detail.get("shared") or detail.get("untied") or detail.get("read") or not self._active(fact["party_id"]):
                 continue
+            if fact["kind"] not in SEARCH_OF:          # (a 带货 ID: 聚水潭 knows none; only a person confirms one)
+                continue
             platform, by = SEARCH_OF[fact["kind"]]
             key = self._key(platform, by, fact["value"])
             if self._free(state, key, now):
@@ -2318,8 +2341,8 @@ class AccountCard:
                 if key in state["asked"]:
                     self._conflict_quiet[(pid, kind)] = (seen, now)
                     continue
-                search = SEARCH_OF[kind]
-                waiting = [f for f in facts if self._free(state, self._key(search[0], search[1], f["value"]), now)
+                search = SEARCH_OF.get(kind)               # (none for a 带货 ID: nothing to wait for, asked at once)
+                waiting = [f for f in facts if search and self._free(state, self._key(search[0], search[1], f["value"]), now)
                            and int((state.get("job") or {}).get("fact") or 0) != int(f["id"])]
                 looking = [f for f in facts if int((state.get("job") or {}).get("fact") or 0) == int(f["id"])]
                 newest = max(float(f["noted_at"]) for f in facts)
@@ -2379,7 +2402,8 @@ class AccountCard:
         added = _ADD.fullmatch(rest)
         if added is not None:
             label = added.group(2).replace(" ", "")
-            kind = _ADD_KIND.get(label) or (DY_UID if label.upper().endswith("UID") else "")
+            kind = _ADD_KIND.get(label) or _ADD_KIND.get(label.replace("id", "ID").replace("Id", "ID")) or (
+                DY_UID if label.upper().endswith("UID") else "")
             return ("set", added.group(1).strip(), (kind, added.group(3)), more) if kind else None
         sep = _PICK_SEP.fullmatch(rest)
         if sep is not None and sep.group(2) == "不对":
@@ -2523,11 +2547,12 @@ class AccountCard:
         like the others, its state kept."""
         who, label = self._name(party), KIND_LABELS[kind]
         label += " " if label[-1].isascii() else ""   # (「抖音 UID 记成」, 「抖音号记成」)
-        value = value.strip()
+        value = value.strip().lower() if kind == WX_ID else value.strip()
         if _PHONE.match(value):
             return f"「{tail(value)}」像是手机号，没记"
         if not shape_ok(kind, value):
-            want = "6 到 25 位数字" if kind == DY_UID else "4 到 30 位字母、数字或 _ . -"
+            want = ("6 到 25 位数字" if kind == DY_UID else "wx 开头、后面 16 位数字和 a–f" if kind == WX_ID
+                    else "4 到 30 位字母、数字或 _ . -")
             return f"{label}要是 {want}：没记"
         now = self._clock()
         self._note(int(party["id"]), kind, value, state=CONFIRMED, source=ADMIN, said_at=now, now=now)

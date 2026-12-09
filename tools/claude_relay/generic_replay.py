@@ -494,7 +494,9 @@ def brain_ab(ctx, case) -> dict:
     if S.clean_request({**base, "tools": []})[0] is None:
         return {"delta": "no_lines", "recorded": recorded}       # (her lines cleared by the 8.2 clean-up)
     out = {"recorded": recorded}
-    for side, tools in (("a", [t for t in S.PLAN_TOOLS if t != S.GENERIC_TOOL]), ("b", list(S.PLAN_TOOLS))):
+    wx = getattr(S, "WX_TOOL", "")                     # (微信小店's tool, 2026-12-09: not what this replay compares)
+    for side, tools in (("a", [t for t in S.PLAN_TOOLS if t not in (S.GENERIC_TOOL, wx)]),
+                        ("b", [t for t in S.PLAN_TOOLS if t != wx])):
         ctx.used["model"] += 1
         answer = S.decide(ctx.asker, {**base, "tools": tools}, ctx.rules, ask=ctx.ask, now=float(row["created_at"]))
         if "plan" not in answer:

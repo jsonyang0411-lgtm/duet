@@ -41,8 +41,13 @@ from typing import Callable, Optional
 PLAN_OP = "plan"
 PLAN_V = 1
 PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account",
-              "platform_other")
+              "platform_other", "wx_exclusive")
 GENERIC_TOOL = "platform_other"         # 万能工具 (the bot's PRM_PLATFORM_GENERIC): offered only while it is on
+# 微信小店 (2026-12-09): its 专属佣金 / 专属价, offered only while a worker that can run them says so (X-Relay-Ops'
+# ``wx_actions``; this worker drops it from a request when it cannot: the worker's ``do_plan_job``).  The draft carries the
+# action itself (WX_ACTIONS); nothing the bot starts.
+WX_TOOL = "wx_exclusive"
+WX_ACTIONS = ("wx.designated_commission", "wx.exclusive_price")
 # Each tool's ``args``: the only keys kept (anything else of the model's is dropped)
 PLAN_ARGS = {
     "sample_order": ("what", "courier"),
@@ -52,6 +57,7 @@ PLAN_ARGS = {
     "send_assets": ("which",),
     "find_account": ("platform",),
     GENERIC_TOOL: ("what",),
+    WX_TOOL: ("what",),
 }
 ARG_CHARS = {"what": 60, "courier": 10, "prefix": 20}     # the string keys, cut to these
 WAYBILLS_MAX, WAYBILL_CHARS = 5, 40                      # return_order's ``waybills``: a list of short strings
@@ -97,6 +103,7 @@ TOOL_LINES = {
     "find_account": 'find_account（找她的平台号）：{"platform": "dy（抖音）或 xhs（小红书）；不知道哪个平台写空字符串"}',
     GENERIC_TOOL: ('platform_other（别的平台操作：平台上要办、上面几样都不是的事，比如她没寄样、自己买的款要口令）：'
                    '{"what": "要办什么，不超过 60 字"}'),
+    WX_TOOL: 'wx_exclusive（微信小店专属佣金 / 专属价，给在视频号带货的达人）：{"what": "哪几款，不超过 60 字"}',
 }
 ANSWER_HEAD = "【怎么回答】只输出一个 JSON 对象，不要别的文字，也不要 Markdown："
 ANSWER_SHAPE = ('{"read": "一句话：她这几句在要什么，不超过 60 字", '
@@ -113,7 +120,7 @@ STAFF_STATE_LINE = "这是她那边一位对接人（机构的运营 / 商务）
 WEEKDAYS = "一二三四五六日"                # (time.struct_time.tm_wday: 0 is Monday)
 clock = time.time                       # the worker's own clock (tests put another one here)
 
-PLATFORM_WORDS = {"dy": "抖音", "xhs": "小红书"}
+PLATFORM_WORDS = {"dy": "抖音", "xhs": "小红书", "wx": "视频号带货 ID"}
 MODE_WORDS = {"copilot": "副驾驶（机器人起草，运营看了再发）", "manual": "人工接管（运营在亲自跟她聊）",
               "paused": "暂停（这位先不处理）"}
 GROUP_WORDS = {"boss": "老板拉的群", "manual": "运营手动接的群", "three_party": "三方群（她、她那边和我们）"}
@@ -299,7 +306,10 @@ def state_lines(state: dict, where: str = "", now: Optional[float] = None) -> li
         draft_state = _one(d.get("state"), 10)
         out.append(f"等着的草稿{number}：{what}" + (f"，{draft_state}" if draft_state else ""))
     for key, word, none in (("commissions", "专属佣金", "机器人这里没有开过的"),
-                            ("links", "专属链接", "机器人这里没有建过的")):
+                            ("links", "专属链接", "机器人这里没有建过的"),
+                            # (微信小店, 2026-12-09: only in a request that offers its tool)
+                            ("wx_commissions", "微信小店专属佣金", "机器人这里没有开过的"),
+                            ("wx_prices", "微信小店专属价", "机器人这里没有设过的")):
         rows = _list(state.get(key), 10)
         if rows is not None and not rows:
             out.append(f"{word}：{none}")
@@ -552,15 +562,22 @@ def _sibling_ask() -> Callable:
 
 
 SIX_HEAD, SEVEN_HEAD = "## 六件事各是做什么的", "## 七件事各是做什么的"
+EIGHT_HEAD = "## 八件事各是做什么的"
+OPTIONAL_TOOLS = (GENERIC_TOOL, WX_TOOL)  # (each its own lines of the rules file, 「- <tool>…」, one line each)
 
 
 def rules_for(rules, tools) -> str:
-    """The rules file as this request's prompt has it: its line of GENERIC_TOOL only while the bot offers that tool
-    (万能工具 off: the rules as before, byte for byte)."""
+    """The rules file as this request's prompt has it: the lines of GENERIC_TOOL and WX_TOOL (「- <tool>…」) only while
+    the bot offers that tool, the heading's count with them (万能工具 and 微信小店 off: the rules without those lines;
+    万能工具 on alone: the heading 七件事 as before)."""
     text = str(rules or "")
-    if GENERIC_TOOL in (tools or ()):
-        return text.replace(SIX_HEAD, SEVEN_HEAD, 1)        # (its own line is there: seven of them)
-    return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(f"- {GENERIC_TOOL}"))
+    tools = tools or ()
+    off = [t for t in OPTIONAL_TOOLS if t not in tools]
+    if off:
+        text = "\n".join(line for line in text.split("\n")
+                         if not any(line.lstrip().startswith(f"- {t}") for t in off))
+    extra = len(OPTIONAL_TOOLS) - len(off)
+    return text.replace(SIX_HEAD, (SIX_HEAD, SEVEN_HEAD, EIGHT_HEAD)[extra], 1) if extra else text
 
 
 def rules_path() -> Path:
@@ -787,7 +804,8 @@ REQUIRED = ("xhs_code", "return_order")                  # the draft MUST carry 
 LINK_ACTIONS = ("dy.designated_commission", "dy.channel_goods")
 ACTION_WORDS = {"jst.sample_order": "寄样单", "xhs.direct_plan": "小红书口令", "jst.return_order": "退样单",
                 "dy.designated_commission": "专属佣金", "dy.channel_goods": "专属链接", "xhs.channel_item": "小红书渠道商品",
-                "dy.creator_invite": "邀约卡片", "tb.campaign": "淘宝推广计划"}
+                "dy.creator_invite": "邀约卡片", "tb.campaign": "淘宝推广计划",
+                "wx.designated_commission": "微信小店专属佣金", "wx.exclusive_price": "微信小店专属价"}
 ASSET_WORDS = {"huopan": "货盘", "handcards": "直播手卡", "site_link": "选款链接"}
 HUOPAN_MARK = "货盘"                    # a file of the 货盘 has it in its path (the bot's plan.py ``_assets`` alike)
 # the things a draft could start, in the block's order (「大脑没让办的事」)
@@ -822,6 +840,9 @@ IN_SITE_LATER = ("选款链接：这份草稿不发；这份草稿处理完，�
                  "回复里不写、不编链接，不用为它设 needs_attention")
 IN_ASSETS = "货盘、直播手卡或选款链接（大脑没说哪一样）：照她的话和 kb/ 定"
 IN_OTHER = "平台上要办的事（{what}）：先查清楚她的号、商品、她现在的计划，再填 cli.run；现成的动作能办的用现成的"
+IN_WX = ("微信小店专属佣金 / 专属价（{what}）：照【微信小店（视频号带货）】那一段填：这几款还没开专属佣金就填 "
+         "wx.designated_commission，开好了再填 wx.exclusive_price（一份草稿只填一个）；不知道她的视频号带货 ID 就不填，"
+         "回复里请她发带货 ID")
 RULE_SAMPLE = "回复只写一句短短的接住的话，说样品在安排了（照 kb/ 的说法）：不写寄几顶、不写任何数字，不再问她已经说过的事"
 RULE_SAMPLE_NO_HUOPAN = "，不发货盘、也不提货盘"      # (unless the plan sends the 货盘 too)
 RULE_SAMPLE_TASKS = "不填 jst.sample_order：寄样单由「做事」准备"
@@ -954,7 +975,8 @@ def layout(plan: dict, tasks_on: bool = False) -> dict:
             kinds.update(_assets_of(a))
     return {"hold": hold, "outside": outside, "inside": inside,
             "actions": set(ACTION_OF[a["tool"]] for a in inside if a["tool"] in ACTION_OF)
-            | (set(OTHER_FIXED) if any(a["tool"] == GENERIC_TOOL for a in inside) else set()),
+            | (set(OTHER_FIXED) if any(a["tool"] == GENERIC_TOOL for a in inside) else set())
+            | (set(WX_ACTIONS) if any(a["tool"] == WX_TOOL for a in inside) else set()),
             "required": [a["tool"] for a in inside if a["tool"] in REQUIRED],
             "assets": assets, "needs": needs, "kinds": kinds}
 
@@ -992,6 +1014,8 @@ def _inside_words(action: dict, cards: bool, named: bool = False, later=()) -> s
         return IN_RETURN.format(what=_what(action))
     if tool == GENERIC_TOOL:
         return IN_OTHER.format(what=_what(action))
+    if tool == WX_TOOL:
+        return IN_WX.format(what=_what(action))
     which = action["args"].get("which")
     if which == "huopan":
         return IN_HUOPAN

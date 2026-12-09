@@ -75,6 +75,35 @@ def entries(service, party_id) -> Optional[list]:
     return out
 
 
+# 微信小店 (2026-12-09): her 视频号「带货 ID」 (account_card.WX_ID, platform "wx") is no entry of ``entries`` (its users are
+# 抖音 / 小红书's and 聚水潭's); a draft job carries it apart (``WX_KEY``: the worker's WX_CARD_KEY, a test keeps them in step),
+# only when there is one: the worker says it in ONE line while the job may name a 微信小店 action (worker.wx_card_line)
+WX_KEY = "card_wx_ids"
+WX_PLATFORM = "wx"
+
+
+def wx_ids(service, party_id) -> list:
+    """Her 带货 IDs on her card (``known``'s entries of platform "wx"), best first: ``[{"no", "state", "from",
+    "conflict"}]``; [] when the switch is off, none is known or the card cannot be read (one log line)."""
+    card = reader(service)
+    if card is None:
+        return []
+    try:
+        raw = card.known(int(party_id))
+    except Exception:
+        logger.exception("PRM: 资料卡: the 带货 IDs of party %s could not be read", party_id)
+        return []
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict) or e.get("platform") != WX_PLATFORM or e.get("state") not in STATES:
+            continue
+        no = str(e.get("no") or "").strip()
+        if no:
+            out.append({"no": no, "state": str(e["state"]), "from": " ".join(str(e.get("from") or "").split())[:FROM_CHARS],
+                        "conflict": e.get("conflict") is True})
+    return out[:MAX]
+
+
 def usable(items) -> list:
     """The entries that can be used: none of a platform whose sayings disagree (``conflict``)."""
     return [e for e in items or [] if not e.get("conflict")]

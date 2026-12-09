@@ -106,9 +106,13 @@ SHADOW, ON = "shadow", "on"
 MODES = ("off", SHADOW, ON)
 PLAN_OP, PLAN_V = "plan", 1
 PLAN_TOOLS = ("sample_order", "exclusive_link", "xhs_code", "return_order", "send_assets", "find_account",
-              "platform_other")
+              "platform_other", "wx_exclusive")
 # 万能工具 (PRM_PLATFORM_GENERIC, 2026-12-03): the 7th tool, offered to the worker only while that switch is on (``_tools``)
 GENERIC_TOOL = "platform_other"
+# 微信小店 (2026-12-09): its 专属佣金 / 专属价 (platforms.WX_ACTIONS), offered only while a worker says it can run them
+# (X-Relay-Ops ``platforms.WX_OP``, ``_wx_offered``); the draft carries the action, nothing the bot starts (no ``_settle``
+# path); the request's state then says what of them she has (``wx_commissions``, ``wx_prices``)
+WX_TOOL = "wx_exclusive"
 STATE = "plan"                        # prm_meta: the lines waiting, the jobs in flight, the rows to compare, the pause
 TAG = "plan"                          # BossGroups ``owe``: this feature's lines (kept while it is on)
 CHAT = "prm:plan"                     # the jobs' chat id: no WeChat chat, never a draft's
@@ -137,12 +141,12 @@ READ_CHARS, REPLY_MAX, WHY_CHARS, ASK_CHARS, WHAT_CHARS, ARG_CHARS = 60, 200, 40
 ACTIONS_MAX, WAYBILLS_MAX = 3, 5
 ARGS = {"sample_order": ("what", "courier"), "exclusive_link": ("what", "prefix"), "xhs_code": ("what",),
         "return_order": ("waybills",), "send_assets": ("which",), "find_account": ("platform",),
-        GENERIC_TOOL: ("what",)}
+        GENERIC_TOOL: ("what",), WX_TOOL: ("what",)}
 ASSETS = ("huopan", "handcards", "site_link")
 # What a tool of the plan is among the existing flows' doings (``_old_tools``): a platform action's name -> the tool
 TOOL_OF = {"jst.sample_order": "sample_order", "dy.designated_commission": "exclusive_link",
            "dy.channel_goods": "exclusive_link", "xhs.direct_plan": "xhs_code", "jst.return_order": "return_order",
-           "cli.run": GENERIC_TOOL}
+           "cli.run": GENERIC_TOOL, "wx.designated_commission": WX_TOOL, "wx.exclusive_price": WX_TOOL}
 # The owner's line (``tell_text``)
 TELL_HEAD = "（试运行）大脑看 {name} 这几句：{read}"
 TELL_REPLY = "· 它会回：「{reply}」"
@@ -153,10 +157,11 @@ TELL_ASK = "· 要问你：{ask}"
 TELL_NOW = "· 现在的流程：{now}"
 TELL_END = "这条只是给你看，什么都没做"
 ACTION_WORDS = {"sample_order": "寄样单", "exclusive_link": "专属链接", "xhs_code": "口令", "return_order": "退样单",
-                "find_account": "找她的平台号", GENERIC_TOOL: "别的平台操作"}
+                "find_account": "找她的平台号", GENERIC_TOOL: "别的平台操作", WX_TOOL: "微信小店专属佣金 / 专属价"}
 ASSET_WORDS = {"huopan": "发货盘", "handcards": "发手卡", "site_link": "发选款链接"}
 DRAFT_ACTION_WORDS = {"jst.sample_order": "寄样单", "dy.designated_commission": "专属佣金", "dy.channel_goods": "专属链接",
-                      "xhs.direct_plan": "口令", "jst.return_order": "退样单", "cli.run": "万能工具"}
+                      "xhs.direct_plan": "口令", "jst.return_order": "退样单", "cli.run": "万能工具",
+                      "wx.designated_commission": "微信专属佣金", "wx.exclusive_price": "微信专属价"}
 DRAFT_ASSET_WORDS = {"huopan": "货盘", "handcards": "手卡", "site_link": "选款链接", "files": "文件"}
 NOW_TASK = "开了寄样任务 T{task}"
 NOW_DRAFT = "草稿 #{id} 带{what}"
@@ -435,7 +440,7 @@ def action_text(action: dict) -> str:
     if tool == "send_assets":
         return ASSET_WORDS.get(str(args.get("which") or ""), "发货盘 / 手卡 / 选款链接")
     word = ACTION_WORDS.get(tool, str(tool))
-    what = str(args.get("what") or "").strip() if tool in ("sample_order", "exclusive_link") else ""
+    what = str(args.get("what") or "").strip() if tool in ("sample_order", "exclusive_link", WX_TOOL) else ""
     return f"{word}（{what}）" if what else word
 
 
@@ -1074,10 +1079,23 @@ class Plan:
                 out["recent"] = recent
         except Exception:
             logger.warning("PRM: 大脑试运行: plan %d: the chat's lines could not be read (party %d)", plan_id, party["id"])
-        out["state"] = self._state_of(plan_id, party, deal, chat, now, mask)
-        out["tools"] = [t for t in PLAN_TOOLS if t != GENERIC_TOOL or getattr(self._service, "_generic", None)]
+        wx = self._wx_offered()
+        out["state"] = self._state_of(plan_id, party, deal, chat, now, mask, wx=wx)
+        out["tools"] = [t for t in PLAN_TOOLS if (t != GENERIC_TOOL or getattr(self._service, "_generic", None))
+                        and (t != WX_TOOL or wx)]
         out["brand"] = self._brand
         return out
+
+    def _wx_offered(self) -> bool:
+        """Does a worker that can run 微信小店's actions serve the relay now (``platforms.WX_OP`` in its X-Relay-Ops)?  A
+        relay without ``worker_ops``, or one that fails: no (the tool is not offered, as before 2026-12-09)."""
+        from .platforms import WX_OP
+        ops = getattr(self._service._relay, "worker_ops", None)
+        try:
+            return callable(ops) and WX_OP in (ops() or [])
+        except Exception:
+            logger.warning("PRM: 大脑: the workers' ops could not be read (微信小店 not offered)")
+            return False
 
     def _recent(self, chat: str, party: dict, until: float, now: float, mask: Callable) -> Optional[list]:
         """The chat's lines before her burst (at most RECENT_MAX, oldest first), read by 读聊天's reader (the backend's
@@ -1124,17 +1142,21 @@ class Plan:
                 out.append({"at": at, "who": words[who], "text": text})
         return out[-RECENT_MAX:]
 
-    def _state_of(self, plan_id: int, party: dict, deal: dict, chat: str, now: float, mask: Callable) -> dict:
+    def _state_of(self, plan_id: int, party: dict, deal: dict, chat: str, now: float, mask: Callable,
+                  wx: bool = False) -> dict:
         """What the bot knows of her deal, each key on its own (one that raises is left out, one warning with ids
-        only)."""
+        only).  ``wx`` (微信小店's tool offered, 2026-12-09): her 微信小店 专属佣金 / 专属价 too, and her 带货 ID among her
+        accounts; else no such key (the request as before)."""
         pieces = (("mode", lambda: MODE_OF.get(self._mode(deal, now), "copilot")),
                   ("stage", lambda: self._stage(deal)),
-                  ("accounts", lambda: self._accounts(party, deal)),
+                  ("accounts", lambda: self._accounts(party, deal, wx=wx)),
                   ("samples", lambda: self._samples(deal)),
                   ("task", lambda: self._task(deal)),
                   ("drafts", lambda: self._drafts(deal)),
                   ("commissions", lambda: self._made(deal, "dy.designated_commission", "开好了")),
                   ("links", lambda: self._made(deal, "dy.channel_goods", "建好了")),
+                  ("wx_commissions", lambda: self._made(deal, "wx.designated_commission", "开好了") if wx else None),
+                  ("wx_prices", lambda: self._made(deal, "wx.exclusive_price", "设好了") if wx else None),
                   ("codes", lambda: self._codes(deal)),
                   ("returns", lambda: self._returns(deal)),
                   ("sent", lambda: self._sent(deal)),
@@ -1183,14 +1205,17 @@ class Plan:
         from .store import STAGES
         return STAGES.get(str(deal.get("stage") or ""), str(deal.get("stage") or ""))
 
-    def _accounts(self, party: dict, deal: dict) -> list:
+    def _accounts(self, party: dict, deal: dict, wx: bool = False) -> list:
         """Her platform accounts the bot knows, by their last 4, and where it has each from.  PRM_ACCOUNT_CARD on: her card
-        as ``known()`` gives it (best first: the 号, else the UID, by its last 4; its ``from``), nothing gathered here."""
+        as ``known()`` gives it (best first: the 号, else the UID, by its last 4; its ``from``), nothing gathered here;
+        with ``wx`` (2026-12-09) her 视频号带货 IDs on it after them (platform "wx")."""
         from .service import sample_creator_ids
         card = card_use.entries(self._service, party["id"])
         if card is not None:
-            return [{"platform": e["platform"], "tail": tail(e["no"] or e["uid"]), "from": e["from"]}
-                    for e in card[:card_use.MAX]]
+            ids = card_use.wx_ids(self._service, party["id"]) if wx else []
+            return ([{"platform": e["platform"], "tail": tail(e["no"] or e["uid"]), "from": e["from"]}
+                     for e in card[:card_use.MAX]]
+                    + [{"platform": "wx", "tail": tail(e["no"]), "from": e["from"]} for e in ids[:2]])
         svc, out, seen = self._service, [], set()
 
         def add(platform: str, account, source: str) -> None:
@@ -1299,7 +1324,8 @@ class Plan:
         return "回复"
 
     def _made(self, deal: dict, tool: str, done_word: str) -> list:
-        """Her 专属佣金 / 专属链接 per product: made (verified) or not sure, by the product's last 4 and its title."""
+        """Her 专属佣金 / 专属链接 per product: made (verified) or not sure, by the product's last 4 and its title (a
+        微信小店 action's other products, ``extra_item_ids``, without a title)."""
         out, seen = [], set()
         for packet in self._service.store.deal_packets(deal["id"], tools=(tool,)):
             data = packet.get("platform") or {}
@@ -1307,13 +1333,14 @@ class Plan:
             if outcome not in DONE and outcome not in UNSURE:
                 continue
             action = data.get("action") or {}
-            item = str(action.get("item_id") or "")
-            if not item or item in seen:
-                continue
-            seen.add(item)
-            title = (data.get("catalog") or {}).get("title") or action.get("title") or ""
-            out.append({"item": tail(item), "title": cut(title, TITLE_CHARS),
-                        "state": done_word if outcome in DONE else "结果不确定"})
+            more = action.get("extra_item_ids") if isinstance(action.get("extra_item_ids"), list) else []
+            for n, item in enumerate([str(action.get("item_id") or ""), *(str(i) for i in more)]):
+                if not item or item in seen:
+                    continue
+                seen.add(item)
+                title = ((data.get("catalog") or {}).get("title") or action.get("title") or "") if n == 0 else ""
+                out.append({"item": tail(item), "title": cut(title, TITLE_CHARS),
+                            "state": done_word if outcome in DONE else "结果不确定"})
         return out[:ITEMS_MAX]
 
     def _codes(self, deal: dict) -> list:
