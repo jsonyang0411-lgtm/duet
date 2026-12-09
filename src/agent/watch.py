@@ -58,7 +58,7 @@ from .age import FRESH, NO_CLOCK, OLD, STALE_SEC, Ages
 from .__main__ import _proposals_module, _utf8, setup
 from .base import ToolError, clean_terminal, wrap_untrusted
 from .filelock import TryLock
-from .kinds import plain
+from .kinds import HOW_TO, plain
 from .llm import Client, ModelError
 from .lookmsg import FIRST_LOOK, PART_CHARS, STANDING_RULES, first_message, parts_of  # noqa: F401  (offered here as before)
 from .loop import NOTE, Session, fence_card
@@ -87,6 +87,7 @@ MISSED_SHOWN = 3                                    # ... and at most this many 
 MISSED = "这几句是我没在看的时候收到的，没有照办：还要的话请再发一次"
 AGAIN = "（现在在看了，直接再发一次就行）"
 OLD_BOT = "机器人的版本太旧，我分不清这句话是什么时候发的：请更新机器人，或者到电脑上的对话窗口里回"
+OPEN_MARK = HOW_TO.split("{b}")[1]                  # (the card's last line, which is there only while an item of it waits for 「执行」)
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
@@ -568,10 +569,10 @@ class Watcher(Marking):
             self.notices.append((text, list(files)))
 
     def _card_of(self, session: Session) -> str:
-        """The card this session's turn filed ("" when it filed none, or nothing on it waits for his answer any more)."""
-        if self.proposals is None or not self.proposals.has_open(session.id, session.ctx.turn):
-            return ""
-        return self.proposals.card(session.id, session.ctx.turn)
+        """The card this session's turn filed ("" when it filed none, or nothing on it waits for his answer any more: a proposal voided
+        since, for a chat marked ``ignore`` in the same look, leaves a card without the how-to line)."""
+        card = self.proposals.card(session.id, session.ctx.turn) if self.proposals is not None else ""
+        return card if OPEN_MARK in card else ""
 
     def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
         """The pictures that go with a card: what its proposals list, and the comparison sheets the session made."""

@@ -265,6 +265,6 @@ def test_no_tool_can_reach_the_stale_door_the_client_s_send_or_an_executor(w):
     def callers(pattern):
         return sorted(f.name for f in root.glob("*.py") if re.search(pattern, f.read_text(encoding="utf-8")))
 
-    assert callers(r"\.stale_sends\(") == ["watch.py"]                  # (the watcher, from code, on an event of the operator's own line)
+    assert callers(r"\.stale_sends\(") == ["marking.py", "watch.py"]    # (the watcher, from code: on an event of the operator's own line, and when a chat is marked ignore)
     assert callers(r"\.deliver\(") == ["outbox.py", "sendkind.py"]       # (the operator's mail, and the approved send)
     assert callers(r"\bkind\.execute\(") == ["proposals.py"]            # (an executor runs from Proposals.operator_line only)

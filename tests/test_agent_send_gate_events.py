@@ -99,7 +99,7 @@ def test_a_text_and_a_picture_the_door_sent_come_back_as_the_agents_and_the_same
     assert d.whos() == ["agent", "me"]
     status, body = d.call("/relay/events?after=0")
     assert [e["n"] for e in body["events"]] == [2, 2]                  # (agent: 2 lines; me: 2 lines, each within 3 s)
-    assert {e["ref"] for e in body["events"]} == {d.ref()} and all(set(e) == {"id", "ref", "kind", "who", "at", "n"}
+    assert {e["ref"] for e in body["events"]} == {d.ref()} and all(set(e) == {"id", "ref", "kind", "who", "at", "n", "created"}
                                                                   for e in body["events"])
 
 
