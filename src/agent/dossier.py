@@ -422,6 +422,9 @@ class Dossiers:
         more = f" 这个聊天也连着：{'、'.join(others)}——几位共用，认人要看每一句话。" if others else ""
         return f"连上了：{CHAT_KINDS[kind]}「{name}」（{role}）。" + more
 
+    def has_link(self, cid, ref: str) -> bool:
+        return self._one("SELECT 1 AS x FROM links WHERE creator_id = ? AND ref = ?", self.get(cid)["id"], str(ref).lower()) is not None
+
     def unlink_chat(self, cid, ref: str) -> str:
         me = self.get(cid)
         with self.db:

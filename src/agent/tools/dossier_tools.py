@@ -1,0 +1,147 @@
+"""The creator dossier as tools: ``dossier_search`` / ``dossier_read`` (READ) and ``dossier_update`` (LOCAL).
+
+The dossier (``agent/dossier.py``) is this computer's own notes, so writing it needs no approval card: ``dossier_update``
+changes only ``<home>/agent/dossiers.db``.  Every rule (source and who required, an account on one creator only, rejected is
+sticky, no phone / ID number / street address, a UID shown by its last 4) lives in ``dossier.py``; this module only turns
+the model's arguments into calls, and adds the two things that belong to the tool layer: the model may write ``confirmed``
+only as the shop owner's own word (``who`` = 店主), and what a read shows goes into ``ctx.known``.
+
+Search and read answers are our own notes but carry names other people chose (a nickname, a group title): ``untrusted``.
+``Dossiers.merge`` is NOT a tool: only the operator decides that two dossiers are one person (a later operator command).
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Optional
+
+from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
+from ..dossier import ACCOUNTS, LABELS, WHO, DossierError, Dossiers, shown
+from .local_tools import one_line
+
+OPS_MAX = 20
+OPS = ("add_fact", "set_state", "add_alias", "link_chat", "unlink_chat", "add_history", "set_note", "done_todo")
+STR = {"type": "string"}
+
+
+def when(value: Any) -> Optional[float]:
+    """A day the model wrote (``2026-12-09`` or ``2026-12-09 14:30``, or an epoch) as seconds; None when it wrote none."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 4102444800:
+        return float(value)
+    for form in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return time.mktime(time.strptime(str(value).strip(), form))
+        except ValueError:
+            continue
+    raise ToolError("日期要写成 2026-12-09 或 2026-12-09 14:30。")
+
+
+class Tools:
+    """The three tools of one registry; the database is opened on the first call (registering creates no file)."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self._store: Optional[Dossiers] = None
+
+    @property
+    def store(self) -> Dossiers:
+        if self._store is None:
+            self._store = Dossiers(self.settings.agent_home / "dossiers.db")
+        return self._store
+
+    def _creator(self, a: dict, strict: bool) -> int:
+        try:
+            return self.store.resolve(one_line(a.get("creator"), "creator", 80), strict=strict)
+        except DossierError as e:
+            raise ToolError(str(e))
+
+    def search(self, ctx: Ctx, a: dict) -> ToolResult:
+        text = one_line(a.get("text"), "text", 80)
+        hits = self.store.find(text)
+        if not hits:
+            return ToolResult(f"档案里没有对上「{text}」的人。她要是新的：先把号和来源从聊天 / 工具里弄清楚，再 dossier_update 用 new 新建。",
+                              untrusted=True)
+        lines = [f"对上「{text}」的有 {len(hits)} 位（只有「确定」的才能当她；「只是像」要先问店主或再核对）："]
+        for h in hits:
+            accounts = "、".join(f"{LABELS[f['kind']]} {shown(f['kind'], f['value'])}" for f in self.store.accounts(h["id"])[:3])
+            lines.append(f"- #{h['id']} {h['name']} · {'确定' if h['score'] >= 70 else '只是像'}：{h['why']}" + (f" · {accounts}" if accounts else ""))
+        return ToolResult("\n".join(lines), untrusted=True)
+
+    def read(self, ctx: Ctx, a: dict) -> ToolResult:
+        cid = self._creator(a, strict=False)
+        hit = next((h for h in self.store.find(a["creator"]) if h["id"] == cid), None)
+        text = self.store.read(cid)
+        if hit and hit["score"] < 70:
+            text = f"（按「{str(a['creator'])[:30]}」找到的，只是名字像（{hit['why']}），确认是她再用）\n" + text
+        for fact in self.store.accounts(cid):
+            ctx.known.add(fact["value"])
+        return ToolResult(text, untrusted=True)
+
+    def update(self, ctx: Ctx, a: dict) -> ToolResult:
+        ops = a.get("ops")
+        if not isinstance(ops, list) or not 1 <= len(ops) <= OPS_MAX:
+            raise ToolError(f"「ops」要写成 1 到 {OPS_MAX} 个操作。")
+        if bool(a.get("creator")) == bool(a.get("new")):
+            raise ToolError("写 creator（已有的档案）或者 new（新建，写她的名字），二选一。")
+        try:
+            cid = self._creator(a, strict=True) if a.get("creator") else self.store.create(one_line(a.get("new"), "new", 40))
+        except DossierError as e:
+            raise ToolError(str(e))
+        lines = [f"新建了「{self.store.get(cid)['name']}」（#{cid}）。"] if a.get("new") else []
+        refused = 0
+        for op in ops:
+            ok, text = self._one(cid, op)
+            refused += not ok
+            lines.append(("✔ " if ok else "✘ 没记：") + text)
+        head = f"「{self.store.get(cid)['name']}」（#{cid}）：" + (f"{refused} 条没记，原因在下面，别绕过去。" if refused else "都记好了。")
+        return ToolResult("\n".join([head, *lines]), untrusted=bool(refused), error=refused == len(ops))
+
+    def _one(self, cid: int, op: Any) -> tuple:
+        """One operation, with the tool layer's own rule first: ``confirmed`` is the shop owner's word only."""
+        if isinstance(op, dict) and op.get("op") in ("add_fact", "set_state"):
+            if op.get("who") not in WHO:
+                return False, f"who 要写 {'、'.join(WHO)} 里的一个：这句话是谁说的。没有来源和说话的人，不记。"
+            if op.get("state") == "confirmed" and op.get("who") != "店主":
+                return False, "confirmed 只能是店主亲口说的（who=店主）；聊天里别人说的写 heard，工具查到的写 checked。"
+            if op.get("said_at") not in (None, ""):
+                try:
+                    op = {**op, "said_at": when(op["said_at"])}
+                except ToolError as e:
+                    return False, str(e)
+        if isinstance(op, dict) and op.get("op") == "add_history" and op.get("at") not in (None, ""):
+            try:
+                op = {**op, "at": when(op["at"])}
+            except ToolError as e:
+                return False, str(e)
+        return self.store.apply(cid, [op])[0]
+
+
+def register(registry: Registry, settings) -> None:
+    tools = Tools(settings)
+    registry.add(Tool(
+        "dossier_search", "按名字、别名、平台号、聊天 ref 或聊天名字找达人档案（我们自己记的，一人一份）。写她的名字、昵称、抖音号 / 小红书号、"
+        "chat_list 给的 ref 都行；「确定」的才能当她，「只是像」不行。共用一个聊天（机构对接人替几位达人说话）会列出好几位：不要凭聊天认人。"
+        "新接触一位达人、问她要号之前，先看档案里有没有。",
+        {"type": "object", "properties": {"text": STR}, "required": ["text"]}, READ, tools.search))
+    registry.add(Tool(
+        "dossier_read", "读一位达人的档案：名字和别名、平台号（状态、来源、谁说的、哪天）、连着的聊天和角色、没办完的承诺和待办、最近的记录、要注意的冲突。"
+        "creator 写 #编号 最稳，也可以写她的名字、别名、号、聊天 ref。UID 只显示最后 4 位（要用就把号交给平台工具，它们自己查 UID）。"
+        "档案里已经有的号和资料，不要再问她。「有两个，用之前要问清」的先问店主。",
+        {"type": "object", "properties": {"creator": STR}, "required": ["creator"]}, READ, tools.read))
+    ops = {"type": "array", "items": {"type": "object", "properties": {
+        "op": {"type": "string", "enum": list(OPS)}, "kind": STR, "value": STR, "state": STR, "who": STR, "source": STR, "said_at": STR,
+        "alias": STR, "ref": STR, "name": STR, "role": STR, "text": STR, "id": STR, "at": STR}, "required": ["op"]}}
+    registry.add(Tool(
+        "dossier_update", "改一位达人的档案（只记在这台电脑上，不用批准）。creator 写已有的档案，new 写新建的她的名字，二选一。ops 是几个小操作：\n"
+        f"· add_fact：kind ∈ {'/'.join(ACCOUNTS)}（平台号，写完整的）或 receiver_at（收货信息在哪个聊天说的：value 只写省 + 市，source 写聊天名和 ref，"
+        "地址细节不记，要用回那个聊天读）/ promise（我们或老板答应她的）/ todo / prefers / note；value；state（heard 聊天里听说 / checked 工具查到 / "
+        "confirmed 店主亲口说）；source（哪儿说的：聊天名 + ref、聚水潭、店主说的）；who（她 / 她那边的人 / 老板 / 我们 / 店主）；said_at（可选日期）。\n"
+        "· set_state：kind、value（UID 可只写末 4 位）、state、source、who（把号标成 rejected = 店主说不是她的，之后只有店主 confirmed 才能改回）。\n"
+        "· add_alias：alias。· link_chat：ref（chat_list 的 ref，不是微信号）、name、kind（private / group）、role（她本人的私聊 / 她的群 / 老板拉的群 / "
+        "机构对接人的私聊 …）。· unlink_chat：ref。· add_history：kind（sample_order / return / link / koulin / commission / live / other）、text、source、ref（单号）。"
+        "· set_note：text。· done_todo：id（读档案里的 #编号）或 value 里的几个字。\n"
+        "规矩：只记工具结果里看得到的事，每一条都写 source 和 who；不要猜某个昵称就是她；一个号已经在别人名下会被拒绝，把原话告诉店主，不要换个办法写进去；"
+        "手机号、身份证号、详细地址不记（聊天里读出的 〈手机N〉 占位符可以照写）。",
+        {"type": "object", "properties": {"creator": STR, "new": STR, "ops": ops}, "required": ["ops"]}, LOCAL, tools.update))
