@@ -17,7 +17,8 @@ from src.prm import platforms
 
 COMMISSION = {"action": "wx.designated_commission", "item_id": WX_ITEM, "creator_platform_id": WX_CREATOR,
               "commission_rate": 25, "note": "kb/合作政策.md：视频号 25%"}
-REPLY = "老师，专属佣金开好啦，在视频号带货助手的选品里就能找到这款，加进橱窗就行～"
+REPLY = "老师，专属佣金开好啦，复制下面这行到微信小店带货助手的商品管理里粘贴就能加这款～\n{带货链接}"
+SENT = f"老师，专属佣金开好啦，复制下面这行到微信小店带货助手的商品管理里粘贴就能加这款～\nweixinstore/{WX_ITEM}"
 
 
 def wx_catalogue() -> dict:
@@ -61,7 +62,7 @@ def test_the_note_is_offered_only_when_this_computer_can_and_the_bot_knows(worke
     assert worker.prm_system_note(wxmac.settings) == worker.PRM_SYSTEM_NOTE + worker.PRM_PLATFORM_NOTE
     assert worker.prm_system_note(wxmac.settings, wx=True) == (worker.PRM_SYSTEM_NOTE + worker.PRM_PLATFORM_NOTE
                                                                + worker.PRM_WX_NOTE)
-    assert "带货 ID" in worker.PRM_WX_NOTE and "sph" in worker.PRM_WX_NOTE and "{链接}" in worker.PRM_WX_NOTE
+    assert "带货 ID" in worker.PRM_WX_NOTE and "sph" in worker.PRM_WX_NOTE and "{带货链接}" in worker.PRM_WX_NOTE
     assert platforms.WX_OP in worker.worker_ops(wxmac.settings)
 
 
@@ -87,7 +88,7 @@ def test_a_creator_on_wechat_gets_her_commission_once_and_the_reply_after_it(wor
     sent = []
     bot.prm._send = lambda chat, text: sent.append((chat, text)) or True
     bot.prm.send_approved()
-    assert sent == [(CREATOR, REPLY)]
+    assert sent == [(CREATOR, SENT)]                        # ({带货链接} filled in after the write was verified)
     # the shop's AppID: in no draft, no relay job or result, no log or ledger file of the worker
     assert WX_SHOP not in json.dumps(bot.prm.store.packet(packet["id"]), ensure_ascii=False)
     for job in bot.relay.store.list_jobs(20):

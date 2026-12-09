@@ -136,9 +136,10 @@ def test_a_lower_cap_on_this_computer_holds_the_commission():
     assert e.value.code == "over_limit"
 
 
-def test_the_replies_have_no_link_and_no_code():
+def test_the_replies_say_the_wx_link_never_a_platform_link_or_a_code():
     for name in platforms.WX_ACTIONS:
-        assert platforms.reply_fields(name) == {}
+        assert platforms.reply_fields(name) == {"{带货链接}": "wx_links"}
+        assert not platforms.reply_problems("老师，复制下面这行到带货助手的商品管理里：\n{带货链接}", {"action": name})
         assert platforms.reply_problems("老师，链接是 {链接}", {"action": name})
         assert platforms.reply_problems("老师，口令是 {口令}", {"action": name})
         assert not platforms.reply_problems("老师，在视频号带货助手的选品里就能找到这两款，加进橱窗就好～", {"action": name})
@@ -147,6 +148,19 @@ def test_the_replies_have_no_link_and_no_code():
     assert platforms.reply_problems("", {"action": "wx.exclusive_price"})
     text, missing = platforms.fill_reply("老师，设好啦～", platforms.check_action(PRICE), {})
     assert text == "老师，设好啦～" and missing == []
+    # {带货链接}: each product of the action, one a line, 「weixinstore/<商品ID>」 (the 「推广」 popover's text)
+    two = platforms.check_action({**PRICE, "extra_item_ids": [WX_ITEM2]})
+    created = {"wx_links": platforms.wx_links(platforms.wx_items(two))}
+    assert platforms.fill_reply("老师～\n{带货链接}", two, created) == (
+        f"老师～\nweixinstore/{WX_ITEM}\nweixinstore/{WX_ITEM2}", [])
+    assert platforms.fill_reply("老师～ {带货链接}", two, {}) == ("老师～ {带货链接}", ["{带货链接}"])   # (none: never sent so)
+    assert "{带货链接}" in platforms.PLACEHOLDER_LABELS
+    # the bot keeps only lines of its shape
+    good = {"op": "platform_execute", "outcome": "VERIFIED_SUCCESS", "created": created}
+    assert platforms.check_record(good)["created"] == created
+    for bad in (f"weixinstore/{WX_ITEM}\nhttps://x.example/1", "weixinstore/abc", "\n".join(
+            f"weixinstore/1000000000000{n}" for n in range(6))):
+        assert "wx_links" not in platforms.check_record({**good, "created": {"wx_links": bad}})["created"]
 
 
 def test_the_console_says_what_each_does():
@@ -311,7 +325,7 @@ def test_the_commission_runs_once_with_its_confirm_and_is_verified(node, cfg, tm
                     f"--expect-shop={WX_SHOP}", "--execute", f"--confirm={WX_CONFIRM}"]
     assert {f["label"]: f["value"] for f in out["steps"][0]["facts"]}["定向计划"] == \
         f"商品 {WX_ITEM}：{WX_PLAN_ID}；商品 {WX_ITEM2}：{WX_PLAN_ID}"
-    assert out["created"] == {} and WX_SHOP not in shown(out)
+    assert out["created"] == {"wx_links": f"weixinstore/{WX_ITEM}\nweixinstore/{WX_ITEM2}"} and WX_SHOP not in shown(out)
     again = execute(cfg, COMMISSION, COMMISSION_RUN, tmp_path)
     assert again["outcome"] == "ALREADY_RUN" and len(argvs(node, "--execute")) == 1
     ledger = (tmp_path / "ledger" / f"{KEY}.json").read_text(encoding="utf-8")
@@ -413,7 +427,7 @@ def test_a_price_still_under_review_stays_unverified_and_is_never_resent(node, c
     node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True), execute=True, exit=1),
                 rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 11)))])
     out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
-    assert out["outcome"] == "ACCEPTED_UNVERIFIED"
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED" and "wx_links" not in out["created"]
     assert len(argvs(node, "ex-list")) == len(platforms.WX_RECHECK_SEC) == 3
     assert len(argvs(node, "ex-add")) == 1
     assert any("还在审核中" in p and "不要再建" in p for p in out["problems"])
@@ -462,6 +476,7 @@ def test_two_prices_both_reviewed_then_live(node, cfg, tmp_path, waits):
                 rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3), wx_listed(WX_ITEM2, 3, begin=WX_BEGIN + 9)))])
     out = execute(cfg, PRICE2, PRICE2_RUN, tmp_path)
     assert out["outcome"] == "VERIFIED_SUCCESS", out
+    assert out["created"]["wx_links"] == f"weixinstore/{WX_ITEM}\nweixinstore/{WX_ITEM2}"
     assert [a[-1] for a in argvs(node, "ex-add")] == [f"--confirm={WX_CONFIRM}", f"--confirm={WX_CONFIRM2}"]
     assert len(argvs(node, "ex-list")) == 1
 

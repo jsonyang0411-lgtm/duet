@@ -22,7 +22,8 @@ def price_run(*items):
     return {"steps": ["ex_add"], "items": [{"item_id": i, "confirm": WX_CONFIRM, "skus": FEN} for i in items]}
 
 
-REPLY = "老师，专属价设好啦，在视频号带货助手的选品里就能找到，加进橱窗就行～"
+REPLY = "老师，专属价设好啦，复制下面这行到带货助手的商品管理里就能加～\n{带货链接}"
+SENT = f"老师，专属价设好啦，复制下面这行到带货助手的商品管理里就能加～\nweixinstore/{WX_ITEM}"
 
 
 @pytest.fixture
@@ -53,9 +54,9 @@ def test_a_wx_commission_waits_for_a_person_and_its_reply_goes_after_the_write(b
     assert {"label": "她的视频号带货 ID", "value": WX_CREATOR} in pf["params"]
     job = approve(bot, packet)
     assert '"confirm": "a1b2c3d4e5f6"' in str(job["meta"]).replace("'", '"')       # (the preview's confirm goes along)
-    mac_runs(bot, job, record())
+    mac_runs(bot, job, record(wx_links=f"weixinstore/{WX_ITEM}\nweixinstore/{WX_ITEM2}"))
     bot.prm.send_approved()
-    assert bot.texts == [(CREATOR, REPLY)]
+    assert bot.texts == [(CREATOR, REPLY.replace("{带货链接}", f"weixinstore/{WX_ITEM}\nweixinstore/{WX_ITEM2}"))]
     assert bot.prm.store.packet(packet["id"])["status"] == "sent"
 
 
@@ -83,9 +84,17 @@ def test_a_price_still_under_review_holds_the_same_product_until_it_is_checked(b
     assert "商品尾号 0001、0002" in out["error"] and len(bot.relay.store.list_jobs(100)) == jobs
     # the operator found it is not there and said so: the second may run
     assert bot.prm.decide(first["id"], "ack")["ok"]
-    mac_runs(bot, approve(bot, again), record())
+    mac_runs(bot, approve(bot, again), record(wx_links=f"weixinstore/{WX_ITEM}"))
     bot.prm.send_approved()
-    assert bot.texts == [(CREATOR, REPLY)]
+    assert bot.texts == [(CREATOR, SENT)]
+
+
+def test_a_verified_write_without_its_links_sends_nothing(bot):
+    """{带货链接} with no value (an older worker's record, say): the reply is never sent with the placeholder in it."""
+    packet = drafted(bot, preview=block(PRICE, run=price_run(WX_ITEM)), reply=REPLY)
+    mac_runs(bot, approve(bot, packet), record())
+    bot.prm.send_approved()
+    assert bot.texts == [] and "{带货链接}" in bot.prm.store.packet(packet["id"])["error"]
 
 
 def test_an_uncertain_price_holds_no_other_product(bot):

@@ -58,6 +58,11 @@ COUNT = "{款数}"
 # 直播价券 (2026-11-25): with the coupons on, the 口令 shape also makes her plan's 买手专属券; {直播价} is the live price read
 # back from the coupon, only when her plan has one item (``_execute_coupons``: never a price nobody verified).
 LIVE = "{直播价}"
+# 微信小店 (2026-12-09): the 优选联盟 「推广」 popover's link of a product is the text 「weixinstore/<商品ID>」: she pastes it into
+# 「微信小店带货助手 → 商品管理」 to add the product.  A reply of a 微信小店 action says it as {带货链接}: after VERIFIED_SUCCESS
+# each product of the action, one a line (``created.wx_links``, ``wx_links``); nothing the platform made, nothing asked.
+WX_LINK = "{带货链接}"
+WX_LINK_PREFIX = "weixinstore/"
 PLAN_FROM_SAMPLES = "samples"      # xhs.direct_plan's ``items_from``: the products are hers by her sample orders
 # ... and "named" (2026-12-03, ``plan_named``): the products are the styles the action names (``styles``: SKU-code
 # prefixes or whole codes, each one 小红书 product of the catalogue): one she bought herself, one on her picture, the
@@ -77,14 +82,15 @@ REPLY_FIELDS = {
     "tb.campaign": {"{计划名}": "plan_name", "{计划ID}": "campaign_id"},
     "jst.sample_order": {"{寄样单号}": "sample_order_no"},
     "jst.return_order": {},             # (her reply is the kb's 「收到」: nothing of the 退样单 goes to her)
-    # 微信小店 (2026-12-09): no link, no 口令 on WeChat: she finds the products in her 视频号「带货助手」's 选品 herself
-    "wx.designated_commission": {},
-    "wx.exclusive_price": {},
+    # 微信小店 (2026-12-09): no link a platform makes, no 口令: {带货链接} is 「weixinstore/<商品ID>」 of each product
+    "wx.designated_commission": {WX_LINK: "wx_links"},
+    "wx.exclusive_price": {WX_LINK: "wx_links"},
 }
 PLACEHOLDER_LABELS = {LINK: "专属推广链接", "{渠道品ID}": "抖店渠道品 ID", "{渠道商品ID}": "小红书渠道商品 ID",
                       "{计划名}": "计划名", "{计划ID}": "计划 ID", "{寄样单号}": "聚水潭寄样单号",
                       CODE: "小红书定向计划的口令", COUNT: "计划里她寄样拿过的款数",
-                      LIVE: "读回核验过的直播价（元；她的计划只有一款时才有）"}
+                      LIVE: "读回核验过的直播价（元；她的计划只有一款时才有）",
+                      WX_LINK: "微信小店带货链接（weixinstore/商品ID，一款一行：她粘贴到「微信小店带货助手 → 商品管理」）"}
 
 PLATFORMS = {"xhs": "小红书", "dy": "抖音", "tb": "淘宝", "jst": "聚水潭", "wx": "微信小店"}
 CLI_FILES = {"xhs": "bin/xhs.mjs", "dy": "bin/dy.mjs", "tb": "bin/oc.mjs", "jst": "bin/jst.mjs", "wx": "bin/wx.mjs"}
@@ -242,7 +248,8 @@ ACTIONS = {
         "required": ("item_id", "creator_platform_id", "commission_rate"), "optional": ("extra_item_ids",),
         "link": False,
         "effect": "在微信小店（优选联盟）给这几个商品建「指定带货者」定向计划：只对这位带货者、普通佣金率、长期有效，"
-                  "提交即生效，不用她同意；微信上没有链接也没有口令，她在视频号「带货助手」的选品里就能找到这几款、加进橱窗",
+                  "提交即生效，不用她同意；回复里的 {带货链接} 换成每款的「weixinstore/商品ID」，她粘贴到「微信小店带货助手 → "
+                  "商品管理」就能加这款",
         "caveat": "这条写命令在 webot 里还没在真实店铺上执行过：第一次执行后请到微信小店「优选联盟 › 推广计划」按商品核对",
     },
     "wx.exclusive_price": {
@@ -785,6 +792,14 @@ def wx_schema(base: dict) -> dict:
     props["action"] = {**props["action"], "enum": [*props["action"]["enum"],
                                                    *(n for n in WX_ACTIONS if n not in props["action"]["enum"])]}
     return {**base, "properties": props}
+
+
+_WX_LINK_LINE = re.compile(r"^weixinstore/[1-9]\d{3,31}$")
+
+
+def wx_links(items) -> str:
+    """{带货链接}'s text of these products: 「weixinstore/<商品ID>」 a line (a product id that is not one: left out)."""
+    return "\n".join(WX_LINK_PREFIX + str(i) for i in items or () if _DIGITS.match(str(i)))
 
 
 def wx_items(action) -> list:
@@ -3808,6 +3823,9 @@ def check_record(value) -> dict:
     status = _clip(_CONTROL.sub("", str(created_in.get("return_status") or "")), 20)
     if status and returns:
         created["return_status"] = status
+    links = [line.strip() for line in str(created_in.get("wx_links") or "").split("\n") if line.strip()]
+    if links and len(links) <= WX_MAX_ITEMS and all(_WX_LINK_LINE.match(line) for line in links):
+        created["wx_links"] = "\n".join(links)                           # {带货链接} (微信小店, 2026-12-09)
     link = str(created_in.get("link") or "")
     if link:
         platform = next((p for p in _LINK_HOSTS if check_link(link, p)), "")
@@ -6639,6 +6657,7 @@ def _execute_wx_commission(action: dict, cfg: dict, plan: dict, run_one, record:
     if ids:
         rec["facts"].append(_fact("定向计划", "；".join(ids[:WX_MAX_ITEMS])))
     if outcome in _DONE:
+        record["created"]["wx_links"] = wx_links(wx_items(action))
         return
     if outcome in ("FAILED", "STATE_CONFLICT"):
         record["problems"].extend(rec["problems"][-3:] or ["命令没说为什么"])
@@ -6653,6 +6672,7 @@ def _execute_wx_commission(action: dict, cfg: dict, plan: dict, run_one, record:
         rec["facts"].append(_fact("读回", f"命令没核实（{outcome}），按商品读回的计划列表里每款都有对她生效的"
                                          f"{action['commission_rate']}% 长期有效的定向计划：算建好了"))
         rec["outcome"] = VERIFIED
+        record["created"]["wx_links"] = wx_links(wx_items(action))
         return
     missing = [i for i in items if i not in (found or set())]
     record["problems"].append(f"定向计划可能已经建了（{outcome}），商品 {'、'.join(missing)} 读回"
@@ -6692,7 +6712,7 @@ def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict
     """The approved ex-adds, a product at a time, each with its preview's ``confirm``; the first that did not go
     (FAILED, STATE_CONFLICT, INDETERMINATE, a stop) ends the rest (NOT run: said); those 审核中 (ACCEPTED_UNVERIFIED) are
     looked for in `wx ex-list` afterwards (``_wx_recheck``)."""
-    pending, left, stop = [], [], False
+    pending, left, stop, written = [], [], False, []
     for entry in plan["items"]:
         item = entry["item_id"]
         if stop:
@@ -6701,6 +6721,7 @@ def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict
         run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item), execute=True,
                                  confirm=entry["confirm"], item=item)
         record["steps"].append(rec)
+        written.append((item, rec))
         rows = _rows(data, "rows")
         outcome = rec["outcome"] = _wx_outcome(run, data, rows, rec)
         row = next((r for r in rows if _wx_target(r) == item), {})
@@ -6725,6 +6746,9 @@ def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict
         record["incomplete"] = True
     if pending:
         _wx_recheck(action, cfg, run_one, record, pending, context.get("heartbeat"))
+    done = [item for item, rec in written if rec["outcome"] in _DONE]
+    if done:                                     # ({带货链接}: the products whose 专属价 is verified)
+        record["created"]["wx_links"] = wx_links(done)
 
 
 def _wx_ex_row(rows: list, wanted: dict) -> Optional[dict]:

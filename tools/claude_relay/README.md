@@ -371,8 +371,8 @@ Mac：同一个 CLI 带 --execute，只发一次（执行台账：同一个批�
 | `dy.creator_invite` 百应达人广场「邀约带货」 | `buyin author-invite --aweme-id … --product <item_id>[,<extra_item_ids>] --content … [--rights …] [--phone …] [--wechat …] --names`（按抖音号搜达人、读门槛、默认值、添加商品、达人现在的按钮；页面会拦下的这里也拦下；控制台显示达人昵称请核对；达人现在不是「邀约带货」——已经邀约过或在沟通——也拦下，免得重复发收不回的卡片） | 同一条带 `--execute` 和预览时的 `--expect-status` / `--expect-popwindow`：达人状态或门槛跟预览时不一样（例如门槛变成要确认「本周还剩 N 次」）就 STATE_CONFLICT、什么都不发；否则发一张邀约卡片（精选联盟私信，发出去收不回，占每周邀约次数）；读回是达人的按钮从「邀约带货」变成「继续沟通」 | 回复原文 |
 | `tb.campaign` 万相台精准人群推广计划 | `alimama create-display-custom-campaign --item-id … --item-title <目录里的标题> --crowd … --bid-target … --day-budget … --campaign-name … --transport http --format json --pause-after-create=true`（会读平台：准入、全站互斥…） | 同一条加 `--execute=true`：建成即投放，命令确认新计划后马上暂停 | 回复原文。到目前为止这条命令的真实读回都是 ACCEPTED_UNVERIFIED，所以一般不会自动发 |
 | `jst.sample_order` 聚水潭达人寄样单 | `sample-create --spec=<单子> [--expect-uid=…]`：单子是 0600 的临时 JSON 文件（收件电话不上命令行），跑完就删。一张单可以寄同一家店的几个商品（`items`：每项一个商品和它的几个 SKU，所有 SKU 加起来最多 `max_sample_skus` 个、再多也按聚水潭的 50 个；老写法一个 `item_id` 加 `skus` 照样能用）。只读：按每个商品的目录标题找这家店在售的商品（款与款之间隔 0.5 秒，防限流）、按目录里的 SKU ID 对 SKU、按 UID 或号码精确找达人（不用昵称）、已存地址、快递、查重。草稿里的电话是〈手机N〉，预览时不带电话 | 机器人把〈手机N〉换成号码交给 Mac，同一条加 `--execute`：不在达人库先加入、没人跟进先认领到这个子账号（**归别人跟进的不建**），新地址存到达人名下，寄过这个商品的不建，提交后找新单号、按单号读回核对达人、店铺、快递和每个 SKU 的数量 | `{寄样单号}`。单子在聚水潭寄样管理里审核后仓库发货 |
-| `wx.designated_commission` 微信小店专属佣金（2026-12-09） | `node bin/wx.mjs plan-add --spu=<商品ID>[,…] --appid=<她的带货 ID> --rate=<N> --expect-shop=<店铺 AppID>`（指定带货者的定向计划，长期有效，一次最多 5 款；不带 `--boost-rate`）：每款现在的佣金率、要设成什么、拦下的原因，平台找到的带货者（名字、视频号）给运营核对；预览给的 `confirm` 记进批准 | 同一条带 `--execute --confirm=<预览的>`，只发一次：预览以后情况变了命令什么都不发（STATE_CONFLICT、退出码 2），记录说「请重新预览」、从不重发；没核实（ACCEPTED_UNVERIFIED、超时被杀的 INDETERMINATE）用 `plan-list --spu=…` 逐款读回，每款都有对她生效的这个佣金率的长期计划才算核验成功 | 回复原文（可以是空的：同一位达人接着设专属价，那一份再说话）；没有链接、口令 |
-| `wx.exclusive_price` 微信小店专属价（2026-12-09） | 一款一次 `node bin/wx.mjs ex-add --spu=<商品ID> --appid=<她的带货 ID> --discount=0.9 --days=180 --expect-shop=…`（照店里的做法：每个 SKU 现价的 9 折、180 天，不带 `--stock`、`--title`）：每个 SKU 的商家编码、现价 → 专属价（不是 9 折的不让批准；编码不在商品目录的这一款里写一句提醒）、带货者 | 一款一次带 `--execute --confirm=…`；平台先审核（审核中 = ACCEPTED_UNVERIFIED），执行后 60 / 120 / 180 秒各读一次 `ex-list`（只读，中间照常发心跳），她那一行「生效中」才算核验成功，审核不通过是 FAILED（带原因），三次都还在审核中就留在 ACCEPTED_UNVERIFIED（回复不自动发、不再建）；一款没成（被拦、情况变了、结果不明）后面的就不发 | 回复原文：告诉她在视频号「带货助手」的选品里找到这几款、加进橱窗；没有链接、口令 |
+| `wx.designated_commission` 微信小店专属佣金（2026-12-09） | `node bin/wx.mjs plan-add --spu=<商品ID>[,…] --appid=<她的带货 ID> --rate=<N> --expect-shop=<店铺 AppID>`（指定带货者的定向计划，长期有效，一次最多 5 款；不带 `--boost-rate`）：每款现在的佣金率、要设成什么、拦下的原因，平台找到的带货者（名字、视频号）给运营核对；预览给的 `confirm` 记进批准 | 同一条带 `--execute --confirm=<预览的>`，只发一次：预览以后情况变了命令什么都不发（STATE_CONFLICT、退出码 2），记录说「请重新预览」、从不重发；没核实（ACCEPTED_UNVERIFIED、超时被杀的 INDETERMINATE）用 `plan-list --spu=…` 逐款读回，每款都有对她生效的这个佣金率的长期计划才算核验成功 | 回复原文，`{带货链接}` 换成每款的「weixinstore/商品ID」（可以是空的：同一位达人接着设专属价，那一份再说话）；没有口令 |
+| `wx.exclusive_price` 微信小店专属价（2026-12-09） | 一款一次 `node bin/wx.mjs ex-add --spu=<商品ID> --appid=<她的带货 ID> --discount=0.9 --days=180 --expect-shop=…`（照店里的做法：每个 SKU 现价的 9 折、180 天，不带 `--stock`、`--title`）：每个 SKU 的商家编码、现价 → 专属价（不是 9 折的不让批准；编码不在商品目录的这一款里写一句提醒）、带货者 | 一款一次带 `--execute --confirm=…`；平台先审核（审核中 = ACCEPTED_UNVERIFIED），执行后 60 / 120 / 180 秒各读一次 `ex-list`（只读，中间照常发心跳），她那一行「生效中」才算核验成功，审核不通过是 FAILED（带原因），三次都还在审核中就留在 ACCEPTED_UNVERIFIED（回复不自动发、不再建）；一款没成（被拦、情况变了、结果不明）后面的就不发 | 回复原文，`{带货链接}` 换成核验成功的每款的「weixinstore/商品ID」：她粘贴到「微信小店带货助手 → 商品管理」；没有口令 |
 
 回复里能用的占位符（执行成功后换成平台给的值；别的花括号写法一律不让批准）：
 
@@ -385,7 +385,7 @@ Mac：同一个 CLI 带 --execute，只发一次（执行台账：同一个批�
 | `jst.sample_order` | `{寄样单号}` |
 | `dy.designated_commission` | 没有 |
 | `dy.creator_invite` | 没有 |
-| `wx.designated_commission`、`wx.exclusive_price` | 没有（微信上没有链接、口令） |
+| `wx.designated_commission`、`wx.exclusive_price` | `{带货链接}`（2026-12-09：每款的「weixinstore/商品ID」一行，优选联盟「推广」弹窗里的那串；她粘贴到「微信小店带货助手 → 商品管理」就能加这款；专属价只给核验成功的那几款） |
 
 平台核验成功了、但回复里某个占位符平台没给出值时，回复也不发（标红），免得把 `{计划ID}` 原样发给达人。
 
