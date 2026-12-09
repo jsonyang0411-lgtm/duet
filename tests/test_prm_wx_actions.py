@@ -566,13 +566,34 @@ def test_a_row_of_another_window_or_price_is_not_hers(node, cfg, tmp_path, waits
     assert execute(cfg, PRICE, PRICE_RUN, tmp_path)["outcome"] == "ACCEPTED_UNVERIFIED"
 
 
-def test_a_price_write_killed_is_looked_for_by_its_prices(node, cfg, tmp_path, waits):
+def test_a_price_write_killed_is_looked_for_by_its_prices(node, cfg, tmp_path, waits, monkeypatch):
+    monkeypatch.setattr(platforms, "_wx_clock", lambda: float(WX_BEGIN))      # (the write starts at WX_BEGIN's minute)
     cfg = {**cfg, "execute_timeout_sec": 1.0}
     node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM), execute=True), execute=True, sleep=30),
                 rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 2, begin=WX_BEGIN - 9 * 86400),
                                              wx_listed(WX_ITEM, 3, begin=WX_BEGIN + 5)))])
     out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
     assert out["outcome"] == "VERIFIED_SUCCESS" and len(argvs(node, "ex-add")) == 1, out
+
+
+@pytest.mark.parametrize("listed", [
+    [wx_listed(WX_ITEM, 13, begin=WX_BEGIN + 5, reason="价格低于活动价")],    # (审核不通过: never taken for this write)
+    [wx_listed(WX_ITEM, 3, begin=WX_BEGIN - 120)],                          # (live, but began before this write)
+    [wx_listed(WX_ITEM, 11, begin=WX_BEGIN - 86400), wx_listed(WX_ITEM, 13, begin=WX_BEGIN + 5)],
+    [{**wx_listed(WX_ITEM, 3), "window": {"days": 180}}],                    # (no begin: cannot be told)
+], ids=["rejected-after", "live-before", "both", "no-begin"])
+def test_a_killed_price_write_never_takes_an_earlier_or_rejected_row(node, cfg, tmp_path, waits, monkeypatch, listed):
+    """A write killed before it printed (no JSON: its window's begin unknown): only a row of her that began at or after
+    the minute the write started, and is open (未生效 / 生效中 / 审核中 / 审核通过), can be it; an earlier write's row at the
+    same prices, or one 审核不通过, is never taken (FAILED would let it be approved and written again)."""
+    monkeypatch.setattr(platforms, "_wx_clock", lambda: float(WX_BEGIN))
+    cfg = {**cfg, "execute_timeout_sec": 1.0}
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM), execute=True), execute=True, sleep=30),
+                rule(["ex-list"], wx_ex_list(*listed))])
+    out = execute(cfg, PRICE, PRICE_RUN, tmp_path)
+    assert out["outcome"] == "INDETERMINATE", out
+    assert len(argvs(node, "ex-add")) == 1 and len(argvs(node, "ex-list")) == len(platforms.WX_RECHECK_SEC)
+    assert any("不要再建" in p for p in out["problems"]) and platforms.written_state(out) == "uncertain"
 
 
 def test_after_a_price_that_did_not_go_the_rest_are_not_sent(node, cfg, tmp_path, waits):
@@ -635,6 +656,225 @@ def test_a_reserved_style_is_never_given_by_wechat(node, tmp_path):
         {"codes": ["A7000000001A"], "only": [WX_CREATOR], "note": "留给她"}]))
     node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM), wx_plan_row(WX_ITEM2)), execute=False)])
     assert preview(mine, COMMISSION)["verdict"] == "ready"
+
+
+# ── review of af6e1ea (2026-12-09) ───────────────────────────────────────────
+
+class HeldLock:
+    """The worker's held CliLock as an execution gets it (``context[platforms.CLI_HOLD]``): let go and taken again."""
+
+    def __init__(self, fail=None):
+        self.held, self.log, self.fail = True, [], fail
+
+    def release(self):
+        self.held = False
+        self.log.append("release")
+
+    def reacquire(self):
+        if self.fail is not None:
+            self.log.append("not taken")
+            raise self.fail
+        self.held = True
+        self.log.append("taken")
+
+
+def execute_held(cfg, raw, plan, tmp_path, lock):
+    return platforms.execute(raw, cfg, plan=plan, key=KEY, ledger=tmp_path / "ledger", catalog=wx_catalog(),
+                             context={"packet_id": 3, platforms.CLI_HOLD: lock})
+
+
+def watch_lock(monkeypatch, lock):
+    """Whether ``lock`` is held at each wait before a read-back and at each command."""
+    seen = {"waits": [], "commands": []}
+    monkeypatch.setattr(platforms, "_wx_sleep", lambda sec: seen["waits"].append(lock.held))
+    real = platforms.run_cli
+
+    def run_cli(argv, *a, **kw):
+        seen["commands"].append((argv[2], lock.held))
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(platforms, "run_cli", run_cli)
+    return seen
+
+
+def test_a_price_read_back_waits_with_the_cli_lock_let_go(node, cfg, tmp_path, monkeypatch):
+    """Review 1: the 60 / 120 / 180 s before a read sleep with the worker's platform CLI lock let go (a draft's preview,
+    the invite day run meanwhile); it is taken again for each `ex-list`; the write is never sent again."""
+    lock = HeldLock()
+    seen = watch_lock(monkeypatch, lock)
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True), execute=True, exit=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 11)), max=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3)))])
+    out = execute_held(cfg, PRICE, PRICE_RUN, tmp_path, lock)
+    assert out["outcome"] == "VERIFIED_SUCCESS", out
+    assert seen["commands"] == [("ex-add", True), ("ex-list", True), ("ex-list", True)]
+    assert seen["waits"] and not any(seen["waits"])                     # (let go at every wait)
+    assert lock.log == ["release", "taken", "release", "taken"] and lock.held
+    assert len(argvs(node, "ex-add")) == 1
+    ledger = (tmp_path / "ledger" / f"{KEY}.json").read_text(encoding="utf-8")
+    assert platforms.CLI_HOLD not in ledger
+
+
+def test_a_commission_read_back_waits_with_the_cli_lock_let_go(node, cfg, tmp_path, monkeypatch):
+    lock = HeldLock()
+    seen = watch_lock(monkeypatch, lock)
+    rows = [wx_plan_row(i, "ACCEPTED_UNVERIFIED", observed=False) for i in (WX_ITEM, WX_ITEM2)]
+    node.rules([rule(["plan-add"], wx_plan_add(*rows, execute=True, outcome="ACCEPTED_UNVERIFIED"), execute=True, exit=1),
+                rule(["plan-list", f"--spu={WX_ITEM}"], wx_plan_list(WX_ITEM, wx_plan_entry())),
+                rule(["plan-list", f"--spu={WX_ITEM2}"], wx_plan_list(WX_ITEM2, wx_plan_entry("1000000000000002")))])
+    out = execute_held(cfg, COMMISSION, COMMISSION_RUN, tmp_path, lock)
+    assert out["outcome"] == "VERIFIED_SUCCESS", out
+    assert seen["commands"] == [("plan-add", True), ("plan-list", True), ("plan-list", True)]
+    assert seen["waits"] == [False] and lock.log == ["release", "taken"]
+
+
+@pytest.mark.parametrize("fail, said", [(TimeoutError("等了 600 秒"), "平台命令的锁一直被别的任务占着"),
+                                        (platforms.Cancelled("取消了"), "任务被取消了")], ids=["timeout", "cancelled"])
+def test_a_lock_not_had_again_reads_nothing_more_and_never_writes_again(node, cfg, tmp_path, monkeypatch, fail, said):
+    lock = HeldLock(fail=fail)
+    seen = watch_lock(monkeypatch, lock)
+    node.rules([rule(["ex-add"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True), execute=True, exit=1),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3)))])
+    out = execute_held(cfg, PRICE, PRICE_RUN, tmp_path, lock)
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED" and "wx_links" not in out["created"]
+    assert seen["commands"] == [("ex-add", True)] and argvs(node, "ex-list") == []
+    assert f"读回之前{said}，没有再读回" in out["problems"]
+    assert any("不要再建" in p for p in out["problems"]) and platforms.written_state(out) == "uncertain"
+    assert "平台没有动" not in shown(out["problems"])                  # (it was written: never said it was not)
+    # the commission alike: no plan-list
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM, "ACCEPTED_UNVERIFIED", observed=False),
+                                               execute=True, outcome="ACCEPTED_UNVERIFIED"), execute=True, exit=1),
+                rule(["plan-list"], wx_plan_list(WX_ITEM, wx_plan_entry()))])
+    out = execute_held(cfg, {**COMMISSION, "extra_item_ids": []}, COMMISSION_RUN, tmp_path / "2", HeldLock(fail=fail))
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED" and argvs(node, "plan-list") == []
+    assert f"读回之前{said}，没有读回" in out["problems"] and any("不要再建" in p for p in out["problems"])
+
+
+def test_the_cli_lock_is_let_go_and_taken_again(tmp_path):
+    path = tmp_path / "platform" / "cli.lock"
+
+    def free() -> bool:
+        try:
+            with platforms.CliLock(path, wait=0.1, every=0.02):
+                return True
+        except TimeoutError:
+            return False
+    with platforms.CliLock(path, wait=1, every=0.02) as lock:
+        assert not free()
+        lock.release()
+        lock.release()                                                   # (twice: nothing more)
+        assert free()                                                    # (another job runs meanwhile)
+        with platforms.CliLock(path, wait=1, every=0.02):
+            lock.wait = 0.1
+            with pytest.raises(TimeoutError):                            # (taken by another: waited for, not had)
+                lock.reacquire()
+            assert lock.handle is None
+        lock.reacquire()
+        lock.reacquire()                                                 # (held: nothing more)
+        assert not free()
+    assert free()                                                        # (let go at the end)
+    cancelled = platforms.CliLock(path, wait=5, heartbeat=lambda: True, every=0.02)
+    with cancelled:
+        cancelled.release()
+        with platforms.CliLock(path, wait=1):
+            with pytest.raises(platforms.Cancelled):
+                cancelled.reacquire()
+    assert free()
+
+
+@pytest.mark.parametrize("answer", [
+    dict(stdout={**wx_plan_add(wx_plan_row(WX_ITEM, "ACCEPTED_UNVERIFIED", observed=False), execute=True,
+                               outcome="ACCEPTED_UNVERIFIED"),
+                 "stop": {"kind": "wall", "code": "RISK_CONTROL", "message": "平台要验证"}}, exit=76),
+    dict(stdout={**wx_plan_add(wx_plan_row(WX_ITEM, "ACCEPTED_UNVERIFIED", observed=False), execute=True,
+                               outcome="ACCEPTED_UNVERIFIED"), "stop": {"kind": "wall", "message": "限流"}}, exit=1),
+    dict(stdout=None, exit=76, stderr="[RISK] a write request may have reached the platform\n"),
+], ids=["76-json", "stop-wall", "76-may-have-sent"])
+def test_a_commission_stopped_at_the_wall_is_never_read_back(node, cfg, tmp_path, waits, answer):
+    """Review 3: weixinshop's contract after a wall (exit 76, stop.kind wall) is stop, no retry: no plan-list."""
+    node.rules([rule(["plan-add"], answer["stdout"], execute=True, exit=answer["exit"], stderr=answer.get("stderr", "")),
+                rule(["plan-list"], wx_plan_list(WX_ITEM, wx_plan_entry()))])
+    out = execute(cfg, {**COMMISSION, "extra_item_ids": []}, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] in ("ACCEPTED_UNVERIFIED", "INDETERMINATE"), out
+    assert argvs(node, "plan-list") == [] and waits == [] and len(node.calls()) == 1
+    assert any("风控" in p and "不要再建" in p for p in out["problems"]), out["problems"]
+    assert platforms.written_state(out) == "uncertain"
+
+
+def test_a_price_stopped_at_the_wall_reads_nothing_and_writes_no_more(node, cfg, tmp_path, waits):
+    wall = {"kind": "wall", "code": "RISK_CONTROL", "message": "平台要验证"}
+    node.rules([rule(["ex-add", f"--spu={WX_ITEM}"], wx_ex_add(wx_ex_row(WX_ITEM, "ACCEPTED_UNVERIFIED"), execute=True),
+                     execute=True, exit=1),
+                rule(["ex-add", f"--spu={WX_ITEM2}"],
+                     {**wx_ex_add(row2("ACCEPTED_UNVERIFIED"), execute=True, confirm=WX_CONFIRM2), "stop": wall},
+                     execute=True, exit=76),
+                rule(["ex-list"], wx_ex_list(wx_listed(WX_ITEM, 3)))])
+    out = execute(cfg, PRICE2, PRICE2_RUN, tmp_path)
+    assert argvs(node, "ex-list") == [] and waits == [] and len(argvs(node, "ex-add")) == 2
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED" and "wx_links" not in out["created"]
+    said = next(p for p in out["problems"] if "风控" in p)
+    assert WX_ITEM in said and WX_ITEM2 in said and "不要再建" in said
+    # a wall on the first: the second is never sent
+    before = len(node.calls())
+    node.rules([rule(["ex-add", f"--spu={WX_ITEM}"],
+                     {**wx_ex_add(wx_ex_row(WX_ITEM, "VERIFIED_SUCCESS"), execute=True, outcome="VERIFIED_SUCCESS"),
+                      "stop": wall}, execute=True, exit=76)])
+    out = execute(cfg, PRICE2, PRICE2_RUN, tmp_path / "2")
+    assert [c["argv"][1:3] for c in node.calls()[before:]] == [["ex-add", f"--spu={WX_ITEM}"]]
+    assert any("没有执行" in p and WX_ITEM2 in p for p in out["problems"])
+
+
+@pytest.mark.parametrize("change", [
+    {"boost": 10},                                                       # (a 投流 boost on it)
+    {"pending": {"kind": "end", "change": "结束", "effectiveAt": "2026-12-10 00:00:00"}},   # (about to end)
+    {"talentTotal": 2, "talents": [{"appid": WX_CREATOR, "name": "带货者0"}]},             # (another on it, not listed)
+    {"talents": [{"appid": WX_CREATOR, "name": "带货者0", "pendingChange": True}]},       # (she is being taken off)
+    {"talentTotal": None},
+], ids=["boost", "pending", "two", "hers-pending", "no-total"])
+def test_a_plan_read_back_is_hers_alone_without_boost_or_pending_change(node, cfg, tmp_path, waits, change):
+    """Review 4: as plan-add's own read-back: her rate, long-term, no boost, nothing pending, she alone on it."""
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM, "ACCEPTED_UNVERIFIED", observed=False),
+                                               execute=True, outcome="ACCEPTED_UNVERIFIED"), execute=True, exit=1),
+                rule(["plan-list"], wx_plan_list(WX_ITEM, {**wx_plan_entry(), **change}))])
+    out = execute(cfg, {**COMMISSION, "extra_item_ids": []}, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "ACCEPTED_UNVERIFIED", out
+    assert any("还没看到" in p and "不要再建" in p for p in out["problems"])
+    check = next(s for s in out["steps"] if s["name"] == "plan_check")
+    assert "只给她" in shown(check["facts"]) and WX_CREATOR2 not in check["raw"]
+
+
+def test_the_shops_own_appid_is_kept_out_of_the_whole_preview(node, cfg, tmp_path):
+    """Review 5: her 带货 ID is the shop's own AppID: the action itself is not kept in the block (the draft, the console,
+    the review notice in WeChat): only what was asked, every AppID hidden; nothing runs, nothing is taken."""
+    for raw in ({**COMMISSION, "creator_platform_id": WX_SHOP}, {**PRICE, "creator_platform_id": WX_SHOP.upper()}):
+        block = preview(cfg, raw)
+        assert block["verdict"] == "unavailable" and block["action"] is None, block
+        assert WX_SHOP not in shown(block).lower() and platforms.WX_SHOP_WORD in shown(block["requested"])
+        assert block["requested"]["action"] == raw["action"] and platforms.WX_IS_SHOP in block["problems"]
+        checked = platforms.check_block(json.loads(shown(block)))
+        assert checked["verdict"] == "unavailable" and WX_SHOP not in shown(checked).lower()
+        failed = platforms.failed_preview(raw, cfg, "worker 出错了")
+        assert failed["action"] is None and WX_SHOP not in shown(failed).lower()
+    assert node.calls() == []
+    out = execute(cfg, {**COMMISSION, "creator_platform_id": WX_SHOP}, COMMISSION_RUN, tmp_path)
+    assert out["outcome"] == "NOT_RUN" and WX_SHOP not in shown(out) and node.calls() == []
+    # another creator's id (any other AppID) stays as it is: only the shop's is kept out
+    node.rules([rule(["plan-add"], wx_plan_add(wx_plan_row(WX_ITEM), talent=wx_talent(WX_CREATOR2)), execute=False)])
+    block = preview(cfg, {**COMMISSION, "creator_platform_id": WX_CREATOR2, "extra_item_ids": []})
+    assert block["action"]["creator_platform_id"] == WX_CREATOR2
+
+
+@pytest.mark.parametrize("pct", [0, "0", 0.0, "0.00"])
+def test_a_douyin_campaign_of_0_percent_is_the_layer_off(node, pct):
+    """Review 6: 「0 到 100 之间」: 0 is taken (the 立减 off), as not written."""
+    cfg = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP,
+                                         wx_price={**WX_PRICE, "dy_campaign_percent": pct}))
+    assert cfg["wx_price"]["problems"] == [] and cfg["wx_price"]["dy_percent"] == ""
+    layers = platforms.wx_price_layers(cfg)
+    assert layers["dy_percent"] is None and layers["steps"]
+    for wrong in (-1, 100, "-0.5", True):
+        bad = platforms.config(node.settings(wx=str(node.wx), wx_expect_shop=WX_SHOP,
+                                             wx_price={"dy_campaign_percent": wrong}))
+        assert any("dy_campaign_percent" in p for p in bad["wx_price"]["problems"]), wrong
 
 
 def test_the_wx_actions_run_on_the_macs_system_python(node, tmp_path):

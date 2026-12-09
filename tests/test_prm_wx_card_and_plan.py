@@ -104,6 +104,21 @@ def test_the_worker_says_her_wx_id_only_while_wechat_is_offered(worker):  # noqa
     assert worker.wx_card_line(meta) in worker.prm_prompt(with_meta, 7, "小美", "cases/7.md", [], [], wx=True)
 
 
+def test_the_shops_own_appid_never_goes_into_the_card_line(worker):  # noqa: F811
+    """Review 5 of af6e1ea: a card that holds this computer's shop's AppID (somebody typed it as hers) never puts it into
+    a prompt: the line leaves it out (its case, its spaces aside), her real one stays."""
+    mine = {"no": WX_CREATOR, "state": "heard", "from": "她在私聊里发的", "conflict": False}
+    shop = {"no": WX_SHOP, "state": "confirmed", "from": "运营记的", "conflict": False}
+    meta = {worker.WX_CARD_KEY: [shop, mine]}
+    assert worker.wx_card_line(meta, WX_SHOP) == worker.wx_card_line({worker.WX_CARD_KEY: [mine]})
+    assert worker.wx_card_line({worker.WX_CARD_KEY: [shop]}, f" {WX_SHOP.upper()} ") == ""
+    assert WX_SHOP in worker.wx_card_line({worker.WX_CARD_KEY: [shop]})        # (no shop said: as before)
+    job = {"id": 1, "text": "[12-09 10:00] 能开佣金吗", "files": [], "meta": meta}
+    prompt = worker.prm_prompt(job, 7, "小美", "cases/7.md", [], [], wx=True, wx_shop=WX_SHOP)
+    assert WX_SHOP not in prompt and WX_CREATOR in prompt
+    assert worker.wx_shop_of({}) == ""
+
+
 # ── 大脑：机器人这一侧 ─────────────────────────────────────────────────────────
 
 def note_wx(b):

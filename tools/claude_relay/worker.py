@@ -3857,18 +3857,20 @@ WX_CARD_CONFLICT = "有两个说法、还没定是哪个：先不要用、也不
 _WX_CARD_ID = re.compile(r"^wx[0-9a-f]{16}$")
 
 
-def wx_card_line(meta: dict) -> str:
+def wx_card_line(meta: dict, shop: str = "") -> str:
     """The prompt's line of her 带货 IDs on her card (``meta.card_wx_ids``): each 「wx…（where from[, 聊天里说过、还没核]）」,
-    WX_CARD_USE at the end (WX_CARD_CONFLICT when its sayings disagree); only IDs of their shape; "" for none."""
+    WX_CARD_USE at the end (WX_CARD_CONFLICT when its sayings disagree); only IDs of their shape, never this computer's
+    shop's own AppID (``shop``: platforms.wx_expect_shop; it never goes into a prompt); "" for none."""
     items = meta.get(WX_CARD_KEY) if isinstance(meta, dict) else None
     if not isinstance(items, list):
         return ""
     said, conflict = [], False
+    shop = shop.strip().lower() if isinstance(shop, str) else ""
     for item in items[:CARD_MAX]:
         if not isinstance(item, dict) or item.get("state") not in CARD_STATES:
             continue
         no = item.get("no").strip() if isinstance(item.get("no"), str) else ""
-        if not _WX_CARD_ID.match(no):
+        if not _WX_CARD_ID.match(no) or (shop and no.lower() == shop):
             continue
         where = _untagged(" ".join(str(item.get("from") or "").split()))[:30]
         why = "，".join(x for x in (where, CARD_HEARD if item["state"] == "heard" else "") if x)
@@ -4196,7 +4198,8 @@ def recall_guard(draft: dict, job: dict, told=()) -> str:
 
 def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, failed: list, invite: str = "",
                card_rule: str = "", card_ask: str = "", mac_context: str = "", picture_note: str = "",
-               record_note: str = "", reserved: str = "", named: bool = False, wx: bool = False) -> str:
+               record_note: str = "", reserved: str = "", named: bool = False, wx: bool = False,
+               wx_shop: str = "") -> str:
     """The task of a creator's WeChat draft (a 百应 one: ``buyin_prompt``); ``invite``: ``invite_block``'s
     <invite_background> ("" for none); ``card_rule`` / ``card_ask``: 直播手卡's rule and an operator's 「做手卡」
     (``handcards_rule``, ``handcards_line``; "" for none: the prompt as before); ``mac_context``: PRM_DRAFT_CONTEXT's
@@ -4345,7 +4348,7 @@ def prm_prompt(job: dict, party_id: int, name: str, case_rel: str, got: list, fa
               if not (card and (line == ACCOUNT_WANTED_LINE or line.startswith(_ACCOUNT_TYPED_HEAD)))]
     if card:
         lines.append(card)
-    wx_card = wx_card_line(meta) if wx else ""           # (her 视频号带货 ID on her card, while 微信小店 is offered)
+    wx_card = wx_card_line(meta, wx_shop) if wx else ""  # (her 视频号带货 ID on her card, while 微信小店 is offered)
     if wx_card:
         lines.append(wx_card)
     if reserved:                                         # (this Mac's platforms.reserved: styles kept from her)
@@ -4760,7 +4763,8 @@ def do_prm_job(settings: dict, job: dict, client: RelayClient, stopper: Stopper)
                                       mac_context=context.text if context is not None else "",
                                       picture_note=picture_note, record_note=record_pictures_line(records),
                                       reserved=reserved_line(settings, workspace, meta),
-                                      **({"named": True} if named else {}), **({"wx": True} if wx else {}))}
+                                      **({"named": True} if named else {}),
+                                      **({"wx": True, "wx_shop": wx_shop_of(settings)} if wx else {}))}
     timeout = float(settings.get("prm_timeout_min") or 10)
     # The guard hook (a child of claude) lets this job reach only its own creator's case file and
     # its own attachments: it learns which from the environment.
@@ -5585,6 +5589,12 @@ def wx_ready(settings: dict) -> bool:
     return platforms.wx_offered(prm_platforms(settings))
 
 
+def wx_shop_of(settings: dict) -> str:
+    """This computer's shop's AppID (platforms.wx_expect_shop), "" for none: kept out of every prompt."""
+    cfg = prm_platforms(settings)
+    return str((cfg or {}).get("wx_expect_shop") or "")
+
+
 def wx_ok(settings: dict, client: RelayClient, meta: dict) -> bool:
     """May this draft job name a 微信小店 action (the prompt's PRM_WX_NOTE; 2026-12-09)?  This computer can run them
     (``wx_ready``) and the bot announces ``platforms.WX_FEATURE``; never a 百应 draft.  Else False: the prompt as
@@ -5835,8 +5845,12 @@ def do_platform_job(settings: dict, job: dict, client: RelayClient, workspace: P
     try:
         # cancelled while it waits for the lock, or by the time it has it: NOT_RUN, nothing written
         # (mac review C#1); once the first write is under way it runs to its end
-        with _cli_lock(beat):
+        with _cli_lock(beat) as lock:
             locked = True
+            if hasattr(platforms, "CLI_HOLD"):
+                # (微信小店: a write's read-back waits minutes for the platform; the lock is let go meanwhile and taken
+                # again for each read, platforms._wx_pause: a draft's preview, the invite day are not kept waiting)
+                context[platforms.CLI_HOLD] = lock
             record = platforms.execute(action, cfg, plan=meta.get("run"), key=key, ledger=platform_ledger(),
                                        catalog=platforms.load_catalog(workspace), heartbeat=beat, context=context,
                                        cancelled=beat)

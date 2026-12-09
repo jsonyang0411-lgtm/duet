@@ -103,6 +103,24 @@ def test_a_creator_on_wechat_gets_her_commission_once_and_the_reply_after_it(wor
     assert len([c for c in wxmac.node.calls() if "--execute" in c["argv"]]) == 1
 
 
+def test_a_draft_naming_the_shops_own_appid_keeps_it_out_of_the_draft(worker, bot, wxmac):    # noqa: F811
+    """Review 5 of af6e1ea: the model took this computer's shop's AppID for her 带货 ID: nothing runs, and the action is
+    not kept in the preview (the draft, the console, the review notice): only what was asked, the AppID hidden."""
+    assert worker.wx_shop_of(wxmac.settings) == WX_SHOP
+    wxmac.claude.answers(platform_action={**COMMISSION, "creator_platform_id": WX_SHOP.upper()}, reply_draft=REPLY,
+                         intent="谈妥微信小店专属佣金")
+    creator_says(bot, "佣金 25 可以的，帮我开一下")
+    run_one(worker, bot, wxmac.settings)
+    [packet] = bot.prm.store.packets()
+    block = packet["platform"]["preview"]
+    assert block["verdict"] == "unavailable" and block["action"] is None, block
+    assert platforms.WX_IS_SHOP in block["problems"] and platforms.WX_SHOP_WORD in json.dumps(block["requested"],
+                                                                                            ensure_ascii=False)
+    assert WX_SHOP not in json.dumps(packet, ensure_ascii=False).lower()
+    assert wxmac.node.calls() == []
+    assert not bot.prm.decide(packet["id"], "execute")["ok"]                # (never approvable)
+
+
 def test_a_computer_without_a_shop_check_offers_nothing_and_runs_nothing(worker, bot, wxmac):    # noqa: F811
     s = {**wxmac.settings, "platforms": {**wxmac.settings["platforms"], "wx_expect_shop": ""}}
     creator_says(bot, f"我的带货ID是 {WX_CREATOR}")

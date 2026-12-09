@@ -486,6 +486,10 @@ WX_RECHECK_SEC = (60, 120, 180)         # after the last ex-add, `wx ex-list` re
 WX_PLAN_GAP_SEC = 5.0                   # before an unconfirmed plan-add is read back (`wx plan-list`)
 WX_LIVE_STATUS = 3                      # ex-list's 生效中 (11 审核中, 13 审核不通过)
 WX_REJECTED_STATUS = 13
+# ex-list's statuses a write of this execution can have when its window's begin is not known (a write killed before it
+# printed): 1 未生效, 3 生效中, 11 审核中, 12 审核通过 (never 2 已结束, 4 已删除, 13 审核不通过: an earlier one's)
+WX_OPEN_STATUSES = (1, 3, 11, 12)
+CLI_HOLD = "cli_lock"                   # the execution's context key of the worker's held CliLock (let go while waiting)
 
 
 def plan_from_samples(action) -> bool:
@@ -837,6 +841,14 @@ def _wx_money(value) -> Optional[Decimal]:
     return number if number is not None and number == number.quantize(Decimal("0.01")) else None
 
 
+def _is_zero(value) -> bool:
+    """0 written as a number or its text ("0", "0.0")."""
+    try:
+        return Decimal(str(value).strip()) == 0
+    except (InvalidOperation, ValueError):
+        return False
+
+
 def wx_price_of(raw) -> dict:
     """config.json's ``platforms.wx_price``, checked: ``{"dy_percent": "15" | "", "dy_until": epoch | None, "steps":
     [["200", "25"], …] (thresholds rising), "steps_until": epoch | None, "problems": ["…"]}``.  Missing or ``{}``: every
@@ -854,8 +866,11 @@ def wx_price_of(raw) -> dict:
         out["problems"].append(f"platforms.wx_price 不认识这些键：{'、'.join(extra)}")
     pct = raw.get("dy_campaign_percent")
     if pct not in (None, ""):
-        number = _wx_money(pct) if not isinstance(pct, bool) else None
-        if number is None or not number < 100:
+        zero = not isinstance(pct, bool) and isinstance(pct, (str, int, float)) and _is_zero(pct)
+        number = _wx_money(pct) if not isinstance(pct, bool) and not zero else None
+        if zero:                                 # (0: the layer off, as not written)
+            pass
+        elif number is None or not number < 100:
             out["problems"].append("platforms.wx_price.dy_campaign_percent 要是 0 到 100 之间的数（最多两位小数），比如 15")
         else:
             out["dy_percent"] = _plain(number)
@@ -2050,7 +2065,26 @@ class CliLock:
     def __exit__(self, *exc):
         if self.handle is not None:
             self.handle.close()
+            self.handle = None
         return False
+
+    def release(self) -> None:
+        """Let the lock go for a while (a write's read-back waits minutes for the platform: a job waiting for the lock
+        runs meanwhile); ``reacquire`` takes it again."""
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
+
+    def reacquire(self) -> None:
+        """Take the lock again after ``release``: waited for as ``__enter__`` (TimeoutError, ``Cancelled``,
+        ``oscompat.LockUnavailable`` when it cannot be had: the lock is then not held)."""
+        if self.handle is not None:
+            return
+        try:
+            self.__enter__()
+        except BaseException:
+            self.handle = None
+            raise
 
 
 def _says_cancel(heartbeat) -> bool:
@@ -3290,6 +3324,9 @@ def failed_preview(raw, cfg: Optional[dict], why: str) -> dict:
         action = check_action(raw, limits=(cfg or {}).get("limits"))
     except ActionError:
         action = None
+    if action is not None and ACTIONS.get(action["action"], {}).get("platform") == "wx" and cfg \
+            and wx_ready(cfg, action) == WX_IS_SHOP:
+        return _wx_shop_block(action, cfg)
     block = _new_block(raw, action)
     block["verdict"] = "error"
     block["problems"].append(_clip(why, 400))
@@ -3322,6 +3359,8 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
     if name == generic.CLI_RUN:                 # 万能工具 (2026-12-03): its own preview (generic.preview)
         return _preview_generic(action, cfg, catalog, heartbeat, block, context or {})
     platform = ACTIONS[name]["platform"]
+    if platform == "wx" and wx_ready(cfg, action) == WX_IS_SHOP:
+        return _wx_shop_block(action, cfg)
     entry = catalog_item(catalog, catalog_platform(action), action.get("item_id") or "") or {}   # (口令: no item)
     block["catalog"] = {"synced_at": (catalog or {}).get("synced_at"), "title": _clip(entry.get("title", ""), 120)}
     if catalog is None and name not in NO_CATALOG_ACTIONS:
@@ -6495,7 +6534,7 @@ def _sync_wx(cfg: dict, progress) -> dict:
 # - wx.designated_commission: `wx plan-add --spu=A,B --appid=<her 带货 ID> --rate=N --expect-shop=<AppID>`: a 指定带货者
 #   定向计划, long-term, one run for all the products (no --boost-rate);
 # - wx.exclusive_price: `wx ex-add --spu=<one> --appid=… --sku-price=<SKU ID>=<元>,… --days=180 --expect-shop=…`, a run a
-#   product (no --stock, no --title; weixinshop ba1293a or later): every SKU's price so that her 微信 到手价 is her 抖音
+#   product (no --stock, no --title; weixinshop 09fd75c or later): every SKU's price so that her 微信 到手价 is her 抖音
 #   到手价 (``wx_parity``, worked out again right before the write: another price, nothing written).
 # A write without --execute is a preview: its JSON ``{command, preview, outcome, sent, confirm (12 hex), rows[], hint,
 # identity {verdict MATCH}, talent, requests}``, a row ``{targetId, outcome[, blocked, detail]}``.  The approval carries
@@ -6591,7 +6630,7 @@ def _wx_commission_opts(action: dict) -> list:
 
 
 def _wx_price_opts(action: dict, item: str, skus: list) -> list:
-    """`ex-add`'s options of one product: every SKU's 专属价 by its SKU ID (``--sku-price=<ID>=<元>,…``: weixinshop ba1293a
+    """`ex-add`'s options of one product: every SKU's 专属价 by its SKU ID (``--sku-price=<ID>=<元>,…``: weixinshop 09fd75c
     or later; an ID never matches two SKUs the way a code can), the window."""
     prices = ",".join(f"{s['sku_id']}={_wx_yuan(Decimal(s['fen']) / 100)}" for s in skus)
     return [f"--spu={item}", f"--appid={action['creator_platform_id']}", f"--sku-price={prices}", f"--days={WX_DAYS}"]
@@ -6635,6 +6674,18 @@ def _wx_run(cfg: dict, run_one, name: str, opts: list, *, execute: bool = False,
 def _wx_unavailable(name: str, why: str) -> dict:
     return {"name": name, "label": WX_STEPS[name][0], "execute": False, "command": "", "exit_code": None, "seconds": 0,
             "verdict": "unavailable", "outcome": "", "problems": [why], "facts": [], "raw": ""}
+
+
+def _wx_shop_block(action: dict, cfg: dict) -> dict:
+    """The preview of a wx action whose 带货 ID is this computer's shop's own AppID (WX_IS_SHOP): no command, and the
+    action itself is not kept (the AppID would reach the draft, the console, the review notice in WeChat): only what was
+    asked (``requested``), every AppID in it hidden."""
+    block = _new_block(None, None)
+    block["requested"] = _wx_scrub(_requested(action), cfg, "")
+    block["steps"].append(_wx_unavailable("plan_add" if action["action"] == WX_COMMISSION else "ex_add", WX_IS_SHOP))
+    block["problems"].append(WX_IS_SHOP)
+    block["verdict"] = "unavailable"
+    return block
 
 
 def _wx_target(row: dict) -> str:
@@ -6870,6 +6921,47 @@ def _wx_wait(seconds: float, heartbeat=None) -> None:
             _says_cancel(heartbeat)
 
 
+def _wx_pause(context: dict, seconds: float) -> str:
+    """Wait ``seconds`` before a read-back WITHOUT the platform CLI lock (the worker's held ``CliLock``,
+    ``context[CLI_HOLD]``: let go, so that a job waiting for it, a draft's preview, the invite day, runs meanwhile; taken
+    again for the read).  "" when it is held again (or there was none); else why not: the read is then not made (the
+    write is never sent again)."""
+    lock = context.get(CLI_HOLD)
+    if lock is None or not hasattr(lock, "release"):
+        _wx_wait(seconds, context.get("heartbeat"))
+        return ""
+    lock.release()
+    try:
+        _wx_wait(seconds, context.get("heartbeat"))
+    finally:
+        why = _wx_retake(lock)
+    return why
+
+
+def _wx_retake(lock) -> str:
+    try:
+        lock.reacquire()
+    except TimeoutError:
+        return "平台命令的锁一直被别的任务占着"
+    except Cancelled:
+        return "任务被取消了"
+    except (oscompat.LockUnavailable, OSError) as e:
+        return _clip(f"平台命令的锁拿不到（{e}）", 120)
+    return ""
+
+
+def _wx_walled(run: CliRun, data) -> bool:
+    """A wx write that stopped at the platform's wall (exit 76, ``stop.kind`` wall: 风控 / 验证 / 限流): weixinshop's
+    contract is stop, no retry; no read-back follows it, and no other write."""
+    if run.exit_code == 76:
+        return True
+    stop = (data.get("stop") or data.get("stopped")) if isinstance(data, dict) else None
+    return isinstance(stop, dict) and (stop.get("kind") == "wall" or stop.get("code") in _WALL_CODES)
+
+
+WX_WALL_LEFT = "命令停在了平台风控（验证码 / 限流）：照微信小店命令行的规矩停下，没有再读回"
+
+
 def _execute_wx(action: dict, cfg: dict, plan: dict, run_one, record: dict, context: Optional[dict] = None) -> None:
     try:
         if action["action"] == WX_COMMISSION:
@@ -6900,11 +6992,17 @@ def _execute_wx_commission(action: dict, cfg: dict, plan: dict, run_one, record:
     if outcome not in ("ACCEPTED_UNVERIFIED", "INDETERMINATE"):     # (a side effect, a state seen: a person looks)
         record["problems"].append(f"定向计划可能已经建了（{outcome}）：不要再建，到微信小店「优选联盟 › 推广计划」按商品核对")
         return
-    _wx_wait(WX_PLAN_GAP_SEC, context.get("heartbeat"))
-    found = _wx_plans_back(action, cfg, run_one, record)
+    if _wx_walled(run, data):
+        record["problems"].append(f"定向计划可能已经建了（{outcome}），{WX_WALL_LEFT}：不要再建，过一会儿到微信小店"
+                                  "「优选联盟 › 推广计划」按商品核对")
+        return
+    held = _wx_pause(context, WX_PLAN_GAP_SEC)
+    if held:
+        record["problems"].append(f"读回之前{held}，没有读回")
+    found = None if held else _wx_plans_back(action, cfg, run_one, record)
     items = wx_items(action)
     if found is not None and set(items) <= found:
-        rec["facts"].append(_fact("读回", f"命令没核实（{outcome}），按商品读回的计划列表里每款都有对她生效的"
+        rec["facts"].append(_fact("读回", f"命令没核实（{outcome}），按商品读回的计划列表里每款都有只给她、生效中的"
                                          f"{action['commission_rate']}% 长期有效的定向计划：算建好了"))
         rec["outcome"] = VERIFIED
         record["created"]["wx_links"] = wx_links(wx_items(action))
@@ -6916,8 +7014,9 @@ def _execute_wx_commission(action: dict, cfg: dict, plan: dict, run_one, record:
 
 
 def _wx_plans_back(action: dict, cfg: dict, run_one, record: dict) -> Optional[set]:
-    """`wx plan-list --spu=` of each product (read-only): the products with a live 指定带货者 plan holding her at the rate,
-    long-term; None when a list could not be read (a step says why).  Only her plans are kept of the answers."""
+    """`wx plan-list --spu=` of each product (read-only): the products with a live 指定带货者 plan of her alone at the rate,
+    long-term, without a 投流 boost or a change pending (plan-add's own read-back); None when a list could not be read (a
+    step says why).  Only her plans are kept of the answers."""
     keep, found = action["creator_platform_id"], set()
     rate = Decimal(str(action["commission_rate"]))
     for item in wx_items(action):
@@ -6932,12 +7031,19 @@ def _wx_plans_back(action: dict, cfg: dict, run_one, record: dict) -> Optional[s
             return None
         hers = [p for p in rows if isinstance(p, dict) and p.get("type") == 300 and p.get("active") is True
                 and any(isinstance(t, dict) and t.get("appid") == keep for t in p.get("talents") or [])]
-        good = [p for p in hers if _amount(p.get("rate")) == rate and p.get("longTerm") is True]
+        # (as plan-add's own read-back: her rate, no 投流 boost, long-term, no change pending on it or on her, and she
+        # alone on it: a plan of several, or about to end, is not the one this approval made)
+        good = [p for p in hers if _amount(p.get("rate")) == rate and p.get("longTerm") is True and p.get("boost") is None
+                and not p.get("pending") and p.get("talentTotal") == 1
+                and not any(isinstance(t, dict) and t.get("appid") == keep and t.get("pendingChange")
+                            for t in p.get("talents") or [])]
         rec["verdict"] = "ready"
-        rec["raw"] = json.dumps({"spu": item, "rows": [{k: p.get(k) for k in ("planId", "status", "rate", "boost", "longTerm")}
-                                                      for p in hers]}, ensure_ascii=False)
-        rec["facts"].append(_fact("读回", f"定向计划 {good[0].get('planId')}（{good[0].get('rate')}%，长期有效）" if good
-                                  else "计划列表里还没有对她生效的这个佣金率、长期有效的定向计划"))
+        rec["raw"] = json.dumps({"spu": item, "rows": [{**{k: p.get(k) for k in ("planId", "status", "rate", "boost",
+                                                                                   "longTerm", "talentTotal")},
+                                                         "pending": bool(p.get("pending"))} for p in hers]},
+                                ensure_ascii=False)
+        rec["facts"].append(_fact("读回", f"定向计划 {good[0].get('planId')}（{good[0].get('rate')}%，长期有效，只有她）"
+                                  if good else "计划列表里还没有只给她、这个佣金率、长期有效、没有投流和待生效变更的定向计划"))
         if good:
             found.add(item)
     return found
@@ -6960,12 +7066,15 @@ def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict
         record["problems"].append(f"没有执行：商品 {'、'.join(changed)} 按现在的抖音目录、大促和满减算出的专属价和批准时不一样了"
                                   "（大促或满减到期了、目录同步过了），平台没有动：请点「重新预览」，看过新的价再批")
         return
-    pending, left, stop, written = [], [], False, []
+    pending, left, stop, written, walled = [], [], False, [], False
     for entry in plan["items"]:
         item = entry["item_id"]
         if stop:
             left.append(item)
             continue
+        # (the minute this write starts: the CLI's window begins at its own minute, never before; a row of the list
+        # that begins earlier is an earlier write's, ``_wx_ex_row``)
+        since = int(_wx_clock() // 60) * 60
         run, data, rec = _wx_run(cfg, run_one, "ex_add", _wx_price_opts(action, item, entry["skus"]), execute=True,
                                  confirm=entry["confirm"], item=item)
         record["steps"].append(rec)
@@ -6976,13 +7085,15 @@ def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict
         observed = row.get("observed") if isinstance(row.get("observed"), dict) else {}
         if observed.get("statusName"):
             rec["facts"].append(_fact("平台的状态", _clip(observed["statusName"], 20)))
+        walled = _wx_walled(run, data)
+        stop = walled                            # (a wall: no other write, no read-back; weixinshop's contract)
         if outcome in _DONE:
             continue
         if outcome in ("ACCEPTED_UNVERIFIED", "INDETERMINATE"):
             begin = (row.get("window") or {}).get("beginTime") if isinstance(row.get("window"), dict) else None
-            pending.append({"item": item, "rec": rec, "begin": begin if _is_int(begin) else None,
+            pending.append({"item": item, "rec": rec, "begin": begin if _is_int(begin) else None, "since": since,
                             "fen": {s["sku_id"]: s["fen"] for s in entry["skus"]}})
-            stop = outcome == "INDETERMINATE" or run.exit_code in _EXIT_VERDICT
+            stop = stop or outcome == "INDETERMINATE" or run.exit_code in _EXIT_VERDICT
             continue
         stop = True
         if outcome in ("FAILED", "STATE_CONFLICT"):
@@ -6992,39 +7103,50 @@ def _execute_wx_price(action: dict, cfg: dict, plan: dict, run_one, record: dict
     if left:
         record["problems"].append(f"没有执行：商品 {'、'.join(left)} 的专属价（前一款没成，后面的就没发），平台没有动")
         record["incomplete"] = True
-    if pending:
-        _wx_recheck(action, cfg, run_one, record, pending, context.get("heartbeat"))
+    if pending and walled:
+        record["problems"].append(f"商品 {'、'.join(p['item'] for p in pending)} 的专属价平台可能收下了，{WX_WALL_LEFT}："
+                                  "不要再建，过一会儿到微信小店「专属营销」看它生效了没有")
+    elif pending:
+        _wx_recheck(action, cfg, run_one, record, pending, context)
     done = [item for item, rec in written if rec["outcome"] in _DONE]
     if done:                                     # ({带货链接}: the products whose 专属价 is verified)
         record["created"]["wx_links"] = wx_links(done)
 
 
 def _wx_ex_row(rows: list, wanted: dict) -> Optional[dict]:
-    """Her ex-list row of a write (``wanted``: its product, the window's begin the CLI said, every SKU's 专属价 in fen):
-    its SKUs at those prices, and the begin the CLI said when it said one; else the one such row of the product not
-    ended (2 已结束, 4 已删除: none was there at the preview, the CLI blocks a second one)."""
+    """Her ex-list row of a write (``wanted``: its product, the window's begin the CLI said, the minute the write
+    started, every SKU's 专属价 in fen): its SKUs at those prices, and the begin the CLI said when it said one; else (a
+    write killed before it printed) the one such row of the product that began at or after the write's minute and is
+    open (WX_OPEN_STATUSES: never an earlier write's, ended, deleted or 审核不通过)."""
     mine = [r for r in rows if str(r.get("spu") or "") == wanted["item"] and _is_int(r.get("status"))
             and {str(k.get("skuId")): k.get("priceFen") for k in r.get("skus") or [] if isinstance(k, dict)}
             == wanted["fen"]]
+    begins = {id(r): (r.get("window") or {}).get("beginTime") if isinstance(r.get("window"), dict) else None
+              for r in mine}
     if wanted["begin"] is not None:
-        mine = [r for r in mine if isinstance(r.get("window"), dict) and r["window"].get("beginTime") == wanted["begin"]]
+        mine = [r for r in mine if begins[id(r)] == wanted["begin"]]
     else:
-        mine = [r for r in mine if r["status"] not in (2, 4)]
+        mine = [r for r in mine if r["status"] in WX_OPEN_STATUSES and _is_int(begins[id(r)])
+                and begins[id(r)] >= wanted["since"]]
     return mine[0] if len(mine) == 1 else None
 
 
-def _wx_recheck(action: dict, cfg: dict, run_one, record: dict, pending: list, heartbeat=None) -> None:
+def _wx_recheck(action: dict, cfg: dict, run_one, record: dict, pending: list, context: dict) -> None:
     """`wx ex-list` (read-only) at WX_RECHECK_SEC after the last write while one of ``pending`` is not settled: 生效中
-    (WX_LIVE_STATUS) VERIFIED_SUCCESS, 审核不通过 FAILED (its reason said); one read that fails ends the looking.  Only her
-    rows of these products are kept of the answer.  The unsettled stay ACCEPTED_UNVERIFIED / INDETERMINATE: never written
-    again."""
+    (WX_LIVE_STATUS) VERIFIED_SUCCESS, 审核不通过 FAILED (its reason said); one read that fails ends the looking.  The
+    platform CLI lock is let go while it waits (``_wx_pause``), taken again for each read; not had again: no more
+    reads.  Only her rows of these products are kept of the answer.  The unsettled stay ACCEPTED_UNVERIFIED /
+    INDETERMINATE: never written again."""
     keep, items = action["creator_platform_id"], {p["item"] for p in pending}
     started, step = time.monotonic(), None
     for delay in WX_RECHECK_SEC:
         waiting = [p for p in pending if p["rec"]["outcome"] not in (VERIFIED, "FAILED")]
         if not waiting:
             break
-        _wx_wait(delay - (time.monotonic() - started), heartbeat)
+        held = _wx_pause(context, delay - (time.monotonic() - started))
+        if held:
+            record["problems"].append(f"读回之前{held}，没有再读回")
+            break
         run, data, got = _wx_run(cfg, run_one, "ex_check", [])
         if step is None:
             step = got
