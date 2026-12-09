@@ -2,7 +2,7 @@
 chat by long-polling a small feed the bot keeps, and reads the chat itself through 读聊天 (src/relay/peek.py).
 
     GET /relay/events?after=<id>&wait=<0..25>&limit=<1..200>
-        -> {"events": [{"id", "ref", "kind", "who", "at", "n", "created"}], "last": <highest id so far>, "first": <oldest id kept>,
+        -> {"events": [{"id", "ref", "kind", "who", "at", "n", "created", "late"?}], "last": <highest id so far>, "first": <oldest id kept>,
             "now": <this bot's clock when it answered>}
            ``first`` is ``last + 1`` while nothing is kept.  ``"dropped": true`` is added when ``after < first - 1``: events
            between the agent's cursor and ``first`` were deleted (too old, or past the row limit) before it fetched them: it
@@ -17,8 +17,21 @@ hand included; ``agent``: a message the agent itself had the bot send through th
 back as an own line; ``system``: one of WeChat's own lines: a recall, a 拍一拍, a join), ``at`` (WeChat's time of the line, whole
 seconds), ``n`` (how many lines it stands for), ``created`` (the time of its LAST line on THIS BOT'S OWN clock, a float; ``now``
 of the answer is the same clock, so ``now - created`` is how long ago the bot heard it, whatever the other clocks say: the
-agent judges how old an operator's line is by that and by nothing of WeChat's ``at``, which is only for display).  No text, no
+agent judges how old an operator's line is by that and by nothing of WeChat's ``at``, which is only for display), and ``late``
+(``true`` only when it is there, never ``false``: some line of it reached the bot hours after WeChat dated it, see below).  No text, no
 name, no wxid, no message id: what was said is read from the chat.
+
+LATE LINES (the one case ``created`` cannot see: WeChat on this computer was offline for hours and syncs back, and an approval the
+operator typed 13 hours ago is heard NOW).  For every line the bot computes ``gap = created - at`` (its own clock minus WeChat's time of
+the line: the constant offset between the two clocks plus how late the line came).  The reference is the ``floor``, the MINIMUM gap of
+the TRUSTED events of the last ``FLOOR_SEC`` (24 h; kept per row, so it survives a restart; cached, the table is read again only when the
+row that gave it is 24 h old).  A line is ``late`` when ``gap - floor > LATE_SEC`` (10 min); an event is late when ANY of its lines was.
+A late line only has a LARGER gap, so late lines never move the floor.  No trusted event in the last 24 h (the first line, or a bot that
+was idle for a day): nothing to compare with, not late.  This only ever makes an approval be refused, never accepted.
+One bad stamp must not poison the floor (a line dated in the future would make every later line look late for a day): a gap more than
+``SUSPECT_SEC`` (2 min) BELOW the floor is not believed at once, the event is kept as not trusted and as the candidate; a second event within
+``CONFIRM_SEC`` (10 min) whose gap is within ``SUSPECT_SEC`` of the candidate's confirms it (the computer's clock really changed): both are
+trusted and the floor goes down.  A clock that jumps FORWARD makes every line late until the floor's 24 hours are over (the safe side).
 
 An own line is ``agent`` when the door told the feed, just before it sent, to expect it (``expect``: the chat, the normalised
 words or the kind of file) and the line of that chat read back matches within EXPECT_SEC (each expectation matches once, the
@@ -72,6 +85,10 @@ WAIT_MAX = 25.0
 LIMIT_DEFAULT, LIMIT_MAX = 100, 200
 EXPECT_SEC = 120                    # an own line this soon after the door told the feed it would send it is the agent's
 EXPECT_MAX = 200                    # expectations kept per chat (the oldest go first)
+LATE_SEC = 600                      # a line whose gap is this much above the floor is late
+SUSPECT_SEC = 120                   # a gap this far below the floor is not believed at once (and a second one this close to it confirms it)
+CONFIRM_SEC = 600                   # ... the second one has to come within this long
+FLOOR_SEC = 24 * 3600               # events older than this do not count for the floor
 OWN_SEEN_ROWS = 2000                # own rows remembered, so a row handed on twice is one event
 DEAD_AFTER_SEC = 300                # no poll for this long while events wait: nobody is answering (``outage_due``)
 DEAD_NOTICE = ("Agent 已经 5 分钟没来取新消息了，这段时间达人的消息没人处理：请看一下 Agent 的窗口；"
@@ -85,7 +102,10 @@ CREATE TABLE IF NOT EXISTS agent_events (
     who TEXT NOT NULL,
     at INTEGER NOT NULL,
     n INTEGER NOT NULL DEFAULT 1,
-    created REAL NOT NULL
+    created REAL NOT NULL,
+    gap REAL,
+    trusted INTEGER NOT NULL DEFAULT 0,
+    late INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS agent_events_ref ON agent_events(ref, id);
 """
@@ -220,6 +240,9 @@ class AgentEvents:
         self._last_poll_at: Optional[float] = None                   # when the agent last asked (GET /relay/events), this run
         self._opened_at = self._clock()                              # (a feed nobody ever polled counts from here)
         self._outage_told = False                                    # the admin was told of this silence (until a poll comes)
+        self._floor: Optional[float] = None                          # the smallest trusted gap of the last FLOOR_SEC (cached) ...
+        self._floor_at = 0.0                                         # ... and the ``created`` of the row it comes from
+        self._candidate: Optional[tuple] = None                      # (row id, gap, created) of a gap far below the floor, not believed yet
         self._own_seen: OrderedDict = OrderedDict()                  # own rows heard (a row handed on twice: one event)
         self._own_lock = threading.Lock()
         with self._cond:
@@ -227,6 +250,9 @@ class AgentEvents:
             self._migrate()
             self._conn.commit()
             self._housekeeping(force=True)
+            row = self._conn.execute("SELECT id, gap, created FROM agent_events WHERE trusted = 0 AND gap IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            if row is not None and self._clock() - row["created"] <= CONFIRM_SEC:      # (a restart keeps the candidate of the last minutes)
+                self._candidate = (int(row["id"]), float(row["gap"]), float(row["created"]))
             # What a stopped bot's agent may or may not have fetched is not known: nothing before now is folded into.
             self._fetched = self._last()
         if db != ":memory:":
@@ -251,11 +277,44 @@ class AgentEvents:
 
     def _migrate(self) -> None:
         """A feed file made before ``created`` was kept (the column is the bot's own clock at the line's hearing): its rows get their
-        WeChat ``at`` as ``created`` (the best there is; it only matters for what a restarted agent may still fetch)."""
+        WeChat ``at`` as ``created`` (the best there is; it only matters for what a restarted agent may still fetch) and no gap (nothing
+        is known of how late they were).  A file made before ``gap`` / ``trusted`` / ``late``: its rows get ``created - at`` as the gap,
+        trusted, and are not late."""
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(agent_events)").fetchall()}
-        if "created" not in columns:
+        had_created = "created" in columns
+        if not had_created:
             self._conn.execute("ALTER TABLE agent_events ADD COLUMN created REAL NOT NULL DEFAULT 0")
             self._conn.execute("UPDATE agent_events SET created = at")
+        if "gap" not in columns:
+            self._conn.execute("ALTER TABLE agent_events ADD COLUMN gap REAL")
+            self._conn.execute("ALTER TABLE agent_events ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0")
+            self._conn.execute("ALTER TABLE agent_events ADD COLUMN late INTEGER NOT NULL DEFAULT 0")
+            if had_created:
+                self._conn.execute("UPDATE agent_events SET gap = created - at, trusted = 1")
+
+    # ── the floor of the gaps (late lines) ─────────────────────────────────
+
+    def _floor_now(self, now: float) -> Optional[float]:
+        """The floor (see the module's text), or None when no trusted event of the last FLOOR_SEC exists.  Called with the lock.  Cached:
+        the table is read again only when the row the floor came from is FLOOR_SEC old (or nothing is known yet)."""
+        if self._floor is not None and now - self._floor_at < FLOOR_SEC:
+            return self._floor
+        row = self._conn.execute("SELECT gap, created FROM agent_events WHERE trusted = 1 AND gap IS NOT NULL AND created >= ? "
+                                 "ORDER BY gap ASC, id DESC LIMIT 1", (now - FLOOR_SEC,)).fetchone()
+        self._floor, self._floor_at = (float(row["gap"]), float(row["created"])) if row is not None else (None, 0.0)
+        return self._floor
+
+    def _judge(self, gap: float, now: float) -> tuple:
+        """``(late, trusted, confirmed candidate)`` of a NEW line with this gap (before it is stored)."""
+        floor = self._floor_now(now)
+        if floor is None:
+            return False, True, None
+        if gap >= floor - SUSPECT_SEC:
+            return gap - floor > LATE_SEC, True, None
+        c = self._candidate
+        if c is not None and now - c[2] <= CONFIRM_SEC and abs(gap - c[1]) <= SUSPECT_SEC:
+            return False, True, c
+        return False, False, None
 
     # ── which chats, which refs ────────────────────────────────────────────
 
@@ -307,24 +366,43 @@ class AgentEvents:
             if self._closed:
                 return None
             now = self._clock()
-            at = at if at > 0 else int(now)
-            row = self._conn.execute("SELECT id, who, at FROM agent_events WHERE ref = ? ORDER BY id DESC LIMIT 1",
+            known = at > 0                                           # (a line with no time of its own has no gap: it says nothing of lateness)
+            at = at if known else int(now)
+            gap = now - at if known else None
+            row = self._conn.execute("SELECT id, who, at, gap, trusted FROM agent_events WHERE ref = ? ORDER BY id DESC LIMIT 1",
                                      (ref,)).fetchone()
             if row is not None and row["who"] == who and row["id"] > self._fetched and abs(at - row["at"]) <= FOLD_SEC:
-                self._conn.execute("UPDATE agent_events SET n = n + ?, at = MAX(at, ?), created = ? WHERE id = ?",
-                                   (n, at, now, row["id"]))
+                floor = self._floor_now(now) if known else None
+                late = known and floor is not None and gap - floor > LATE_SEC
+                lowers = known and (floor is None or gap >= floor - SUSPECT_SEC)          # (a gap far below the floor is not believed in a fold)
+                self._conn.execute("UPDATE agent_events SET n = n + ?, at = MAX(at, ?), created = ?, late = MAX(late, ?), "
+                                   "gap = CASE WHEN ? AND (gap IS NULL OR ? < gap) THEN ? ELSE gap END WHERE id = ?",
+                                   (n, at, now, int(bool(late)), int(bool(lowers)), gap, gap, row["id"]))
                 self._conn.commit()
+                if lowers and row["trusted"] and (self._floor is None or gap < self._floor):
+                    self._floor, self._floor_at = gap, now
                 logger.debug("AGENT_MODE: event %d (chat %s…) folds one more line", row["id"], ref[:8])
                 return int(row["id"])
+            late, trusted, confirmed = (self._judge(gap, now) if known else (False, False, None))
             try:
-                cur = self._conn.execute("INSERT INTO agent_events (ref, kind, who, at, n, created) VALUES (?, ?, ?, ?, ?, ?)",
-                                         (ref, kind, who, at, n, now))
+                cur = self._conn.execute("INSERT INTO agent_events (ref, kind, who, at, n, created, gap, trusted, late) "
+                                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (ref, kind, who, at, n, now, gap, int(trusted), int(late)))
                 event_id = int(cur.lastrowid)
+                if confirmed is not None:
+                    self._conn.execute("UPDATE agent_events SET trusted = 1 WHERE id = ?", (confirmed[0],))
                 self._prune()
                 self._conn.commit()
             except sqlite3.Error:
                 self._conn.rollback()
                 raise
+            if known:                                                # (the floor and the candidate follow the row now that it is stored)
+                if confirmed is not None:
+                    self._floor, self._floor_at, self._candidate = ((gap, now) if gap <= confirmed[1] else (confirmed[1], confirmed[2])) + (None,)
+                elif trusted:
+                    if self._floor is None or gap < self._floor:
+                        self._floor, self._floor_at = gap, now
+                else:
+                    self._candidate = (event_id, gap, now)
             self._housekeeping()
             self._cond.notify_all()
         logger.debug("AGENT_MODE: event %d (chat %s…, %s, %s, %d line(s))", event_id, ref[:8], kind, who, n)
@@ -445,7 +523,7 @@ class AgentEvents:
                 if after > last:
                     logger.info("AGENT_MODE: a cursor past the feed's end (reset) for %s", client or "?")
                     return 200, {"events": [], "last": last, "reset": True, "now": self._clock()}
-                rows = self._conn.execute("SELECT id, ref, kind, who, at, n, created FROM agent_events WHERE id > ? "
+                rows = self._conn.execute("SELECT id, ref, kind, who, at, n, created, late FROM agent_events WHERE id > ? "
                                           "ORDER BY id LIMIT ?", (after, limit)).fetchall()
                 # what the agent has now seen of the feed is not changed any more
                 self._fetched = max(self._fetched, rows[-1]["id"] if rows else min(after, last))
@@ -453,7 +531,12 @@ class AgentEvents:
                 if rows or remaining <= 0:
                     logger.debug("AGENT_MODE: %d event(s) after %d for %s", len(rows), after, client or "?")
                     first = self._first(last)
-                    body = {"events": [dict(row) for row in rows], "last": last, "first": first, "now": self._clock()}
+                    events = [dict(row) for row in rows]
+                    for event in events:                                # (``late`` is there only when true)
+                        if not event.pop("late"):
+                            continue
+                        event["late"] = True
+                    body = {"events": events, "last": last, "first": first, "now": self._clock()}
                     if after < first - 1:                # (events past its cursor are gone: it must look at its chats again)
                         body["dropped"] = True
                         logger.warning("AGENT_MODE: events %d..%d were deleted before %s fetched them", after + 1, first - 1,
