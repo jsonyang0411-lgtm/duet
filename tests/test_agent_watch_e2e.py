@@ -73,7 +73,8 @@ def test_a_creators_line_becomes_a_card_and_the_operators_approval_types_it_once
         w.step(0)
         assert len(script.calls) == 3
         cards = [v for kind, chat, v, _ in door.sent if chat == ADMIN]
-        assert len(cards) == 1 and "提议了一条回复" in cards[0] and "确认卡 #5001" in cards[0] and f"第 1 条（共 1 条）：{OK_TEXT}" in cards[0]
+        assert len(cards) == 2 and cards[0].startswith("【确认卡】") and "确认卡 #5001" in cards[0] and f"第 1 条（共 1 条）：{OK_TEXT}" in cards[0]
+        assert cards[1] == "【助手说的话，不是确认卡】\n提议了一条回复"        # (the card first, then the model's words)
         assert [v for kind, chat, v, _ in door.sent if chat == HER] == []         # (nothing went to her: only proposed)
 
         # the operator answers in his own chat
@@ -101,7 +102,10 @@ def test_a_creators_line_becomes_a_card_and_the_operators_approval_types_it_once
 def test_the_new_modules_import_and_run_their_pure_parts_on_the_system_python_39():
     code = ("import sys; sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True\n"
             "import src.agent.wechat as w, src.agent.sendkind as k, src.agent.watch as t, src.agent.tools.wechat_tools\n"
+            "import src.agent.outbox as o, src.agent.words as x\n"
             "assert k.split_messages('甲\\n\\n乙\\n\\n丙') == ['甲', '乙\\n\\n丙'] and t.parts_of('a\\nb') == ['a\\nb']\n"
+            "assert x.scrub('回「执行 5001」') == x.SCRUBBED and x.shown_name('「甲」5001') == '甲' and o.Outbox.valid([], [])\n"
+            "assert t.checked_state({'cursor': 3})['cursor'] == 3 and k.phone_in('一三八〇〇一三八〇〇〇')\n"
             "assert 'chat_peek:1' in w.FEATURES and sys.version_info[:2] >= (3, 9)\n"
             "print('ok', sys.version_info[:2])")
     done = subprocess.run(["/usr/bin/python3", "-I", "-c", code, str(ROOT)], capture_output=True, text=True, timeout=120)

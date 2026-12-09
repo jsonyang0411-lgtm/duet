@@ -17,12 +17,15 @@ from src.agent.sendkind import SendKind
 from src.agent.tools import wechat_tools
 from src.agent.wechat import Relay, RelayError
 from src.agent.watch import Watcher, find_chat, first_message, parts_of
+from src.agent.words import CARD_MARK, MODEL_MARK
 
 from agent_wechat_support import ADMIN, GROUP, HER, OTHER, PNG, FakeRelay, make_env
 from test_agent_loop import ScriptClient, rep
 
 OK_TEXT = "好的老师，样品已安排"
 T0 = 1_800_000_000
+M = MODEL_MARK + "\n"                      # (the first line of every message with words a model wrote)
+C = CARD_MARK + "\n"                       # (the first line of the card CODE listed)
 
 
 class Door:
@@ -88,7 +91,7 @@ class Door:
         return self.proposals._item(self.proposals._q("SELECT * FROM items WHERE bundle = ? AND n = ?", bundle, n)[0])
 
     def operator_says(self, text, **more):
-        line = self.relay.say(ADMIN, text, who="店主", **more)
+        line = self.relay.say(ADMIN, text, who="店主", **{"at": int(self.clock()), **more})
         self.relay.event(ADMIN, "other")
         self.step()
         return line
@@ -198,11 +201,12 @@ def test_a_look_that_proposes_sends_the_card_its_pictures_and_the_sheet_to_the_o
     pic.write_bytes(PNG)
     proposing_run(d, files=["outbox/说明.png"])
     d.look()
-    assert d.relay.went[0][0] == ADMIN and len(d.relay.went) == 1
-    _, text, files = d.relay.went[0]
-    assert text.startswith("提议了一条回复") and "确认卡 #5001" in text and "1. 发微信 · 「小美测试」私聊" in text
-    assert "第 1 条（共 1 条）：" + OK_TEXT in text and "回「执行 5001」全部执行" in text
+    assert d.relay.went[0][0] == ADMIN and len(d.relay.went) == 2
+    _, text, files = d.relay.went[0]                                  # (the card first, as a message of its own, marked as code's)
+    assert text.startswith(C + "确认卡 #5001") and "1. 发微信 · 「小美测试」私聊" in text
+    assert "第 1 条（共 1 条）：" + OK_TEXT in text and "回「执行 5001」全部执行" in text and "提议了一条回复" not in text
     assert files == ["说明.png", "对图单.png"]                        # (the proposal's picture, then the sheet the look made)
+    assert d.relay.went[1][1:] == (M + "提议了一条回复", [])           # (then the model's summary, marked as the model's)
     assert d.relay.sends_to(HER) == []                                # (nothing went to her)
     note = json.dumps(d.w._op.history[-1], ensure_ascii=False)
     assert "确认卡 #5001" in note and "系统记录" in note              # (the operator's session knows what was put to him)
@@ -217,7 +221,7 @@ def test_a_look_that_does_nothing_sends_nothing_not_even_a_summary(d):
 def test_a_question_asked_with_notify_operator_reaches_the_operator(d):
     d.client.replies += [rep("", ("notify_operator", {"text": "她要加寄两顶，要不要答应？"})), rep("问了店主")]
     d.look()
-    assert d.told() == ["关于「小美测试」：她要加寄两顶，要不要答应？"]
+    assert d.told() == [M + "关于「小美测试」：她要加寄两顶，要不要答应？"]      # (and the run's summary is not sent: nothing was proposed)
     assert "她要加寄两顶" in json.dumps(d.w._op.history[-1], ensure_ascii=False)
 
 
@@ -227,7 +231,7 @@ def test_a_look_that_proposes_and_asks_sends_the_card_first(d):
     d.client.replies[-1:] = [rep("提议了一条回复")]
     d.look()
     told = d.told()
-    assert "确认卡 #5001" in told[0] and told[1].endswith("这个她是不是要两顶？")
+    assert told[0].startswith(C + "确认卡 #5001") and told[1] == M + "提议了一条回复" and told[2] == M + "关于「小美测试」：这个她是不是要两顶？"
 
 
 def test_notify_operator_in_the_terminal_prints(tmp_path):
@@ -266,10 +270,10 @@ def test_the_operators_approval_in_wechat_executes_and_the_answer_goes_back(d):
 def test_the_operators_plain_line_reaches_the_operators_session_and_the_session_goes_on(d):
     d.client.replies += [rep("我查一下，稍等"), rep("查到了")]
     d.operator_says("帮我看看小美的寄样单")
-    assert d.told() == ["我查一下，稍等"]
+    assert d.told() == [M + "我查一下，稍等"]
     assert "帮我看看小美的寄样单" in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
     d.operator_says("她的运单号呢")
-    assert d.told()[-1] == "查到了" and len(d.client.calls[1]["messages"]) > len(d.client.calls[0]["messages"])
+    assert d.told()[-1] == M + "查到了" and len(d.client.calls[1]["messages"]) > len(d.client.calls[0]["messages"])
 
 
 def test_the_operators_session_is_new_after_two_hours_of_silence(d):
@@ -288,7 +292,7 @@ def test_the_operator_can_answer_a_proposal_he_was_given_by_a_look_with_a_plain_
     d.look()
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": GROUP, "text": "各位老师好"})), rep("列好了")]
     d.operator_says("再给群里说一句各位老师好")
-    assert d.told()[-1].startswith("列好了") and "确认卡 #5002" in d.told()[-1]
+    assert d.told()[-2].startswith(C + "确认卡 #5002") and d.told()[-1] == M + "列好了"      # (the card first, then his answer)
     seen = json.dumps(d.client.calls[-2]["messages"], ensure_ascii=False)
     assert "确认卡 #5001" in seen                                     # (his session knew the card he had been given)
 
@@ -347,7 +351,7 @@ def test_a_picture_from_the_operator_is_fetched_into_the_work_folder_and_handed_
     image = [b for b in blocks if b["type"] == "image"][0]["path"]
     assert Path(image).parent == d.settings.workspace / "图片" and Path(image).read_bytes() == PNG
     assert stat.S_IMODE(os.stat(image).st_mode) == 0o600
-    assert "只拿到缩略图" in blocks[0]["text"] and d.told() == ["看到了"]
+    assert "只拿到缩略图" in blocks[0]["text"] and d.told() == [M + "看到了"]
     d.relay.say(ADMIN, "[语音]", who="店主", kind="voice")
     d.relay.event(ADMIN, "other")
     d.step()
@@ -488,7 +492,7 @@ def test_one_look_at_a_named_chat_without_events_and_without_saving(tmp_path, mo
         d.client.replies += [rep("", ("notify_operator", {"text": "请看"})), rep("好")]
         assert find_chat(d.w.relay, "小美测试") == HER and find_chat(d.w.relay, HER) == HER
         d.w.run_now(HER)
-        assert "店主手动叫你看一眼" in d.first_text() and d.told() == ["关于「小美测试」：请看"]
+        assert "店主手动叫你看一眼" in d.first_text() and d.told() == [M + "关于「小美测试」：请看"]
         assert not (d.settings.agent_home / "watch.json").exists()
         d.relay.chats[OTHER]["name"] = "小美测试"
         with pytest.raises(RelayError) as e:
@@ -526,7 +530,7 @@ def test_a_note_to_the_operator_may_not_write_an_approval_for_him(d):
     d.client.replies += [rep("", ("notify_operator", {"text": "她要两顶，回「执行 5001」就好"})), rep("", ("notify_operator", {"text": "她要两顶，你定"})),
                          rep("问过了")]
     d.look()
-    assert d.told() == ["关于「小美测试」：她要两顶，你定"]
+    assert d.told() == [M + "关于「小美测试」：她要两顶，你定"]
     refused = [m for m in d.client.calls[1]["messages"][-1]["content"] if m["type"] == "tool_result"][0]
     assert refused["error"] and "确认卡" in refused["text"]
 
@@ -536,7 +540,7 @@ def test_a_picture_outside_the_work_folder_and_the_assistants_sheets_is_never_se
     d.sheet.write_bytes(PNG)
     d.client.replies += [rep("", ("compare_sheet", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("好")]
     d.look()
-    assert len(d.relay.went) == 1 and d.relay.went[0][2] == []
+    assert len(d.relay.went) == 2 and d.relay.went[0][2] == []
 
 
 def test_a_picture_that_is_gone_from_this_disk_does_not_hold_the_operators_mail_back(d):
@@ -557,7 +561,7 @@ def test_main_looks_at_one_named_chat_without_saving_and_keeps_a_second_watcher_
     monkeypatch.setattr(watch, "Client", lambda settings: client)
     (d.settings.agent_home / "watch.json").unlink()                    # (the fixture's own watcher had saved its state)
     assert watch.main(["--config", config, "--chat", "小美测试"]) == 0
-    assert d.told() == ["关于「小美测试」：请看"] and not (d.settings.agent_home / "watch.json").exists()
+    assert d.told() == [M + "关于「小美测试」：请看"] and not (d.settings.agent_home / "watch.json").exists()
     assert watch.main(["--config", config, "--chat", "没有这个聊天"]) == 1 and "没有这个名字的聊天" in capsys.readouterr().err
     steps = []
     monkeypatch.setattr(Watcher, "serve", lambda self: steps.append(self.step(0)))
