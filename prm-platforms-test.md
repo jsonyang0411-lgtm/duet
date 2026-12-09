@@ -199,13 +199,14 @@
 
 这两条写命令在 webot 里还没在真实店铺上执行过（weixinshop 那边 2026-12-07 各真实执行过）。每一项都要先和店主约定用哪位测试带货者、哪一款、多少佣金；专属价执行后有效期从那一刻起 180 天，测完要在「复原」里结束它。
 
-- [ ] 跑 worker 的电脑的 weixinshop 要是 **ba1293a 或之后**（`node bin/wx.mjs ex-add --help` 里有 `--sku-price`；以前的 ex-add 只有 `--discount`，专属价对不齐抖音）。`config.json` 的 `platforms.wx_price` 照店主现在的活动填（抖音年终大促立减 15% 到 12-31 23:59、微信跨店满减 [[200, 25], [480, 60], [1000, 120]] 和它的截止；见 worker README）。
+- [ ] 跑 worker 的电脑的 weixinshop 要是 **09fd75c 或之后**（`node bin/wx.mjs ex-add --help` 里有 `--sku-price`；以前的 ex-add 只有 `--discount`，专属价对不齐抖音）。`config.json` 的 `platforms.wx_price` 照店主现在的活动填（抖音年终大促立减 15% 到 2026-12-31 23:59:59，`"dy_campaign_until": "2026-12-31T23:59:59+08:00"`；微信跨店满减 [[200, 25], [480, 60], [1000, 120]] 早一天结束，到 2026-12-30 23:59:59 北京时间，`"wx_full_reduction_until": "2026-12-30T23:59:59+08:00"`；见 worker README）。注意：已经设好的专属价不会自己跟着日期变，日期只管之后预览、执行算什么价；12-30 满减结束、12-31 立减结束以后，已经生效的专属价要有人到微信小店「专属营销」处理。
 - [ ] 跑 worker 的电脑：`config.json` 的 `platforms` 里有 `"wx": "<weixinshop 的目录>"` 和 `"wx_expect_shop": "<店铺 AppID>"`（`node bin/wx.mjs doctor` 看得到），`env` 里有 `WX_CDP_ENDPOINT`（这台电脑登录小店后台的调试 Chrome）。`python3 tools/claude_relay/worker.py --check`：期望一行 `微信小店 actions (wx.designated_commission, wx.exclusive_price): on (every write checks the shop)`、一行 `bot knows the 微信小店 actions (wx.actions:1): yes`（机器人要先更新），输出里没有店铺 AppID。
 - [ ] 先 `--sync-products --platforms wx`，确认 `kb/products.md` 的「微信小店」那一节有测试的那一款（草稿只能用目录里的商品 ID）。
 - [ ] 把 `wx_expect_shop` 临时删掉再 `--check`：期望 `off: they need a valid platforms.wx_expect_shop …`；这时测试达人说要专属佣金，起草的说明里没有【微信小店】那一段，草稿带了 wx 动作也只是「这台电脑不能做」、一条 wx 命令都没跑（看 worker 的日志）。改回来。
 - [ ] 测试达人在私聊里发「我的带货ID是 wx…」（她视频号的带货 ID，不是 sph 开头的视频号 ID），说要专属佣金：期望草稿带 `wx.designated_commission`，「待审批」卡片上有「她的视频号带货 ID」、每款现在的佣金率和要设成什么、「带货者（请核对是不是聊天里这位）」那一行的名字和视频号；预览的命令行里 `--expect-shop=（这台电脑配的店铺）`。资料卡开着时「资料卡 名字」多一行「视频号带货 ID …尾号：聊天里说过、还没核」。
 - [ ] 批准并执行（或者微信里引用通知回「执行」）：期望只有一条 `plan-add … --execute --confirm=…`，核验成功，回复发出（回复是空的也行）。到小店后台「优选联盟 › 推广计划」按商品核对：这一款多了一条只给她的指定带货者计划、佣金率对、长期有效。
 - [ ] 再让她要专属价：期望草稿带 `wx.exclusive_price`，卡片上每个 SKU 一行「抖音价 → 抖音到手 → 微信专属价 → 微信到手」（比如抖音 399 → 到手 305 → 微信专属价 330 → 微信到手 305），顶上一行写算进去的大促和满减；拿抖店后台这一款的到手价、微信小店里这一款的价核一遍。批准执行：期望一条 `ex-add … --sku-price=<SKU ID>=330 … --execute --confirm=…`，执行后一两分钟内 worker 读 `ex-list`（日志里能看到 1–3 次只读的 `ex-list`），「生效中」以后核验成功、回复发出；回复里没有口令和价格数字，`{带货链接}` 换成了「weixinstore/<商品ID>」：让测试达人照着粘贴到「微信小店带货助手 → 商品管理」，确认能加上这一款，下单页的到手价和抖音的一样。
+- [ ] 专属价执行以后 worker 等 `ex-list` 的那一两分钟里，让另一位测试达人发一句要预览平台动作的话（比如要寄样）：期望她的草稿照常写出来、预览不用等这几分钟（等读回的时候平台命令的锁是放开的）。
 - [ ] 预览完先别批，到小店后台把这一款的售价改一下（或者让店主改），再批准执行：期望命令什么都不发（STATE_CONFLICT、退出码 2），红色提醒说「和预览时不一样了…请点「重新预览」」；点「重新预览」再批。把售价改回去。
 - [ ] 同一款再批一次专属佣金：期望机器人拒绝「…已经在 #… 开过了，平台上核验成功，不能再开一次」，一条命令都没跑。
 - [ ] 把 `platforms.wx_price.dy_campaign_until` 改成已经过去的日子，再预览一次：期望专属价按 9 折算（359），顶上一行写「抖音没有大促立减」。改回来。
