@@ -576,8 +576,9 @@ class Watcher:
         fresh = [ln for ln in self._admin_lines() if str(ln.get("id")) not in seen and ln.get("who") not in ("me", "", None)
                  and ln.get("kind") != "system"]
         now = self.clock()
-        if self.skew.offset() is None and fresh_read:               # (read because a fresh event of his chat came: its newest line says how far the clocks are apart)
-            self.skew.add(now - max([float(ln["at"]) for ln in fresh if _num(ln.get("at"))] or [now]))
+        stamps = [float(ln["at"]) for ln in fresh if _num(ln.get("at"))]
+        if self.skew.offset() is None and fresh_read and stamps:    # (read because a fresh event of his chat came: its newest line says how far the clocks are apart)
+            self.skew.add(now - max(stamps))
         verdicts = [(ln, self.skew.verdict(ln.get("at"), now)) for ln in fresh]
         late = [ln for ln, v in verdicts if v == OLD or (v == DOUBT and parse_line(ln.get("text")) is not None)]
         for ln in late:

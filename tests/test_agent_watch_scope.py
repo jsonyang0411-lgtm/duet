@@ -146,6 +146,17 @@ def test_events_of_an_ignored_chat_are_dropped_at_once_and_a_line_of_ours_there_
     assert marks(d)[GROUP]["spoke_at"] == T0 + 5
 
 
+def test_a_feed_that_was_reset_does_not_bring_an_ignored_chat_back_but_does_bring_an_unknown_one(d):
+    marks(d)[HER] = {"scope": "ignore", "scope_at": T0, "why": "朋友闲聊"}
+    d.w.state["cursor"] = 50
+    d.relay.last = 3
+    d.relay.chats[HER]["last_at"] = d.relay.chats[GROUP]["last_at"] = int(T0)
+    d.relay.chats[OTHER]["last_at"] = int(T0) - 86400
+    d.client.replies += [rep("拿不准")]
+    d.step()
+    assert list(d.w.state["pending"]) == [GROUP]
+
+
 def test_an_ignore_mark_expires_after_30_days_and_the_chat_is_unknown_again(d):
     marks(d)[HER] = {"scope": "ignore", "scope_at": T0, "why": "朋友闲聊"}
     d.client.replies += [rep("拿不准")]

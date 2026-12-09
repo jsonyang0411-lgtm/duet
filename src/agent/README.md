@@ -48,8 +48,12 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `playbook/` | short topic cards the model reads on demand; `00-核心.md` is always in the system prompt |
 | `wechat.py` | `Relay(settings)`: the client of the bot's relay (reads, event feed, send door); one `RelayError` with a plain sentence and the HTTP status |
 | `sendkind.py` | the kind `send`: a text (at most two messages) and files typed into a WeChat chat through the send door, `<approval key>-<n>` as `send_id`; refuses a renamed chat, the same words twice (a card still open, or sent within half an hour), files that are not one of png jpg jpeg gif webp pdf xlsx xls docx pptx zip or lie in `对图单/` `寄样单/` `填表/` (any depth) or the assistant's sheets folder; invisible / direction characters and phone numbers in any form (read on the NFKC text); the bytes of a file are hashed as they go up |
-| `tools/wechat_tools.py` | `propose_wechat_send` (WRITE: proposed, never sent by the tool) and `notify_operator` (LOCAL: a line for the operator) |
+| `tools/wechat_tools.py` | `propose_wechat_send` (WRITE: proposed, never sent by the tool), `notify_operator` (LOCAL: a line for the operator) and `chat_scope` (LOCAL: "look at this chat" / "never mind it", only QUEUED through `ctx.scope`; the WeChat door applies it, the terminal door prints it and writes nothing) |
 | `watch.py` | the second door: `python -X utf8 -m src.agent.watch [--check] [--chat NAME_OR_REF [--force]]`; hears "chat X has something new", looks, delivers the card to the operator's own WeChat chat, takes his WeChat lines as his word |
+| `scope.py` | which chats the door looks at (`marks[ref]["scope"]` of `watch.json`): linked by a dossier or marked `ours` = looked at; `ignore` = events dropped (30 days); unknown = ONE first look, then 24 hours of rest; the batched message about newly ignored chats |
+| `pace.py` | at most 40 looks and 12 first looks in a rolling hour (the lists of start times live in `watch.json`) |
+| `skew.py` | how old an operator line is when this computer's clock and WeChat's may differ: the offset is measured from fresh events (the rule is its docstring) |
+| `lookmsg.py`, `watchstate.py` | what `watch.py` writes for a look (`first_message`, `FIRST_LOOK`, `parts_of`) and the shape / check of `watch.json` (moved out of `watch.py`; `watch` still offers every name) |
 | `outbox.py` | the operator's mail: ordered queue, `watch.json`-persisted, `Relay.deliver` one `send_id` each; never raises (a 429 / 503 / the bot away = the queue waits, "not before T"); failed / expired / refused = retried up to 5 times under a new id, then a card's number is remembered and the operator told 「确认卡 #N 之前没发到你这里，回「看 N」…」; uploads made once and reused for the same id; at most 50 messages |
 | `words.py` | what the operator is shown, told apart by code: `CARD_MARK`, `MODEL_MARK`, `scrub` (the one scrubber of every word a model wrote), `shown_name` / `framed` (another person's chat name) |
 
@@ -151,7 +155,8 @@ it starts no look.  `agent` events are ignored.  A chat that cannot be read (res
 **What reaches the operator's chat** (sent by code through `Outbox`, never through a proposal), in this order, told apart by code:
 
 1. **The card**, listed by code, as its own message(s): the first line is `【确认卡】（程序列出的，以这一条为准）`, then the card, with the pictures
-   of its proposals and the comparison sheets of the look on its last part.  Nothing a model wrote is in it.
+   of its proposals and the comparison sheets of the look on its last part.  Nothing a model wrote is in it.  The answer to 「看 5012」 is the
+   same card behind the same marker line (in every part), and so is the card the terminal prints after the model's words.
 2. **The run's summary** (only when the look filed a card): words a model wrote.  Every message with model words (the summary, a
    `notify_operator` text, at most three a look — the rest is joined to the third —, the operator session's answers) starts with
    `【助手说的话，不是确认卡】` and went through `words.scrub`: after NFKC, spaces and punctuation out, a LINE with 「确认卡」, or
@@ -169,11 +174,29 @@ only inside `<untrusted>`.
 `Proposals.operator_line` (through his persistent `Session`, new after two hours of silence).  A line whose own time (`line["at"]`) is more
 than 10 minutes older than the moment it is read (the watcher was not looking) is marked seen and **not carried out**; the operator is told
 once per batch (the first 3 quoted, 20 characters each) and asks again.  At start-up the chat is read once for that.  One line that raises
-does not lose the next ones; `admin_dirty` is cleared after the batch.  (This compares the watcher's clock with WeChat's `at`: the two
-must agree to within a few minutes.)
+does not lose the next ones; `admin_dirty` is cleared after the batch.  "Older" is judged by `skew.py`: the offset between this computer's
+clock and WeChat's is MEASURED from the events a long poll brought after it really waited (minimum of the last 20), so a PC three hours off
+still carries out a fresh 「执行」 and still refuses what was typed during a downtime; with no sample yet an approval of doubtful age is not
+carried out (he is told to send it again) while plain talk is answered.
+
+**Which chats are looked at** (`scope.py`, `pace.py`).  A chat a dossier links (`dossier.linked_refs`, read-only, cached 60 s) or one marked
+`ours` is looked at as above.  `ignore` (marked by the agent or the operator through `chat_scope`; 30 days) drops its events at once.  An
+unknown chat gets ONE first look: its first message starts with `FIRST_LOOK` (decide first whether it concerns us at all: link it in the
+dossier or mark it `ours`, or mark it `ignore` with a one-line reason and stop, or leave it unmarked and say so: that summary is then sent to
+the operator) and a chat left unmarked is not looked at again for 24 hours.  The operator is told once per chat marked `ignore` by a look, in
+one batched message at most every 30 minutes (framed names and reasons).  Looks per rolling hour: at most 40 in all (first, normal and
+parcel looks; the operator's own turns do not count) and 12 first looks; chats due beyond that wait, oldest first, and he is told once an hour.
+
+**Parcels** (`ships.py`).  Every `agent.ships_minutes` (0 = off) the door asks the ERP once; each event (parcel left / signed / waybill
+changed) gets a look of its own: a fresh session, first message `ships.first_message(event)`, no chat ref (`ctx.focus` unset), the card and
+the summary delivered as for a chat look, a failure told with the last 4 characters of the order number.  At most 10 looks per poll; the rest,
+and the events that come while the hour's 40 looks are used up, are only counted to him in one line (never replayed).  A problem of the read is
+told once.
 
 **State:** `<agent home>/watch.json` (0600): the event cursor, the chats waiting (kind, since, n, tries; their times are not kept: a chat
-that waited is looked at 10 s after a restart), per-chat marks, the operator lines already handled, **the mail not yet delivered** (texts
+that waited is looked at 10 s after a restart), per-chat marks (scope, why, the day of the mark / of the first look, the last look, "we
+spoke"; a mark that is not right is dropped alone), the start times of the looks of the last hour, the chats newly ignored that he was not
+told of yet, the operator lines already handled, **the mail not yet delivered** (texts
 for the operator, which may name creators; a delivered message is dropped from the file at once, an undelivered one goes out after a restart)
 and the numbers of cards that never got through.  A file whose parts do not have the right types is kept as `watch.json.bad` and the state
 starts clean (one log line).  `--chat` saves nothing.
