@@ -6,7 +6,6 @@ opens its own connection and its own lock file descriptor); the last test starts
 import subprocess
 import sys
 import threading
-import time
 
 import pytest
 
@@ -24,7 +23,7 @@ class Gated(FakeKind):
 
     def __init__(self, settings, ran=None):
         super().__init__(settings)
-        self.gate, self.hold, self.inside = None, None, threading.Event()
+        self.gate, self.hold, self.inside, self.waiting = None, None, threading.Event(), threading.Event()
         if ran is not None:
             self.ran = ran
 
@@ -33,6 +32,7 @@ class Gated(FakeKind):
 
     def enter(self, stack, wait):
         if self.gate is not None:
+            self.waiting.set()
             assert self.gate.wait(10)
         return None
 
@@ -60,7 +60,7 @@ def test_the_same_action_approved_in_two_windows_is_done_once(tmp_path, monkeypa
     a.gate = threading.Event()
     t = threading.Thread(target=lambda: pa.operator_line("s1", "执行 1"))
     t.start()
-    time.sleep(0.3)                                                  # window A: approved, waits for the CLI lock
+    assert a.waiting.wait(5)                                         # window A: approved, waits for the CLI lock
     out_b = pb.operator_line("s1", "执行 2")                          # window B (another terminal)
     a.gate.set()                                                     # the bot lets the CLI lock go: A gets it
     t.join(10)
