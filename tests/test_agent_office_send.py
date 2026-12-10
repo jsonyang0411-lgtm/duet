@@ -139,6 +139,14 @@ def test_two_office_files_are_each_listed_under_their_own_name(v):
     assert "关于 甲.xlsx：" in text and "关于 乙.xlsx：" in text and text.index("这份文件是从") < text.index("我没法列给你")
 
 
+def test_official_assets_office_file_has_no_provenance_warning(v):
+    official = v.business / "assets" / "货盘" / "官方货盘.xlsx"
+    make_form(official)
+    result = v.call("propose_wechat_send", chat=HER, text="老师，货盘整表发您～", files=["assets/货盘/官方货盘.xlsx"])
+    assert not result.error, result.text
+    assert "不是填表工具做出来的" not in card(v)
+
+
 def test_a_picture_inside_the_file_that_is_not_the_one_put_in_refuses_the_proposal(v):
     assert not fill(v, "带图", [{"cell": "A6", "value": "x"}], pictures=[{"cell": "H8", "path": "图片/红.png"}]).error
     png_file(v.work / "图片" / "红.png", 60, 60, (0, 255, 0))                                      # (swapped after the fill)

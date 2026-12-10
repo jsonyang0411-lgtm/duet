@@ -43,7 +43,7 @@ STANDING = {
 2. 要告诉她的聊天，是她的档案里连着的聊天（dossier_read 看）：有合作群优先发群里，没群再发私聊；没有连着的聊天：同样 notify_operator，不要凭名字去猜聊天。
 3. 先 playbook_read 读「寄样」（看「寄出以后」）和「话术」两张卡。""",
     "sent": """4. 用 chat_read 读那个聊天最近的话，看清我们（店主或程序）是不是已经告诉过她快递和运单号了。已经告诉过：什么都不用做，小结写「不用做什么」。
-5. 还没告诉过她：用 propose_wechat_send 提议一条发货通知（聊天下文清楚、是她档案里连着的聊天且这次运单号未发过时，auto_ok 填 true；拿不准留 false，别说已经发了）。只写快递和运单号，照上面「这次新发出的」，一个包裹一行，只写这次新发出的；口气照话术卡。不写寄样单号（YP 开头的是内部单号），不承诺哪天到。只打了面单、包裹还没走的不算，不要提。分批发的，知道剩余顶数就写「还剩 N 顶仓库在安排～」，看不出顶数再写「其余的仓库在安排～」。""",
+5. 还没告诉过她：用 propose_wechat_send 提议一条发货通知（聊天下文清楚、是她档案里连着的聊天且这次运单号未发过时，auto_ok 填 true；拿不准留 false，别说已经发了）。只写快递和运单号，照上面「这次新发出的」，一个包裹一行，只写这次新发出的；口气照话术卡。不写寄样单号（YP 开头的是内部单号），不承诺哪天到。只打了面单、包裹还没走的不算，不要提。分批发的，知道剩余顶数就写完整例句「老师，是分批发出的哈～这次发出的是：……，还剩 N 顶在安排～」，别照抄群里旧话术；看不出顶数再写「其余的仓库在安排～」。""",
     "signed": """4. 用 chat_read 读那个聊天最近的话，看签收以后有没有人已经说过（她说收到了，或者我们问过了）。说过了：什么都不用做，小结写「不用做什么」。
 5. 没人说过，而且话术卡让问：用 propose_wechat_send 提议一句很短的话，问她样品收到没有（只问这一件，不写寄样单号，不提佣金和下一步）；话术卡不让问：什么都不用做。""",
     "changed": """4. 用 chat_read 读那个聊天最近的话，看我们告诉她的运单号是不是上面的「原来」那个。不是（没告诉过她，或者告诉的是别的）：什么都不用做，小结写「不用做什么」。
@@ -91,9 +91,22 @@ def _order(row: Any) -> Optional[dict]:
     packages = packages if isinstance(packages, int) and not isinstance(packages, bool) and 0 <= packages <= 50 else 0
     total_hats = sent_hats = remaining_hats = None
     items = row.get("items")
-    if isinstance(items, list) and all(isinstance(i, dict) and _num(i.get("count")) and _num(i.get("sent")) for i in items):
-        total_hats, sent_hats = sum(i["count"] for i in items), sum(i["sent"] for i in items)
-        remaining_hats = max(0, total_hats - sent_hats)
+    if isinstance(items, list):
+        counts = []
+        for item in items:
+            if not isinstance(item, dict) or not _num(item.get("count")) or item["count"] < 1:
+                counts = []
+                break
+            count, item_status = item["count"], str(item.get("status") or "").upper()
+            sent = item.get("sent") if _num(item.get("sent")) else (
+                count if item_status in ("SENT", "SIGNED") else 0 if item_status in ("INIT", "WAITING_SEND") else None)
+            if sent is None or not 0 <= sent <= count:
+                counts = []
+                break
+            counts.append((count, sent))
+        if items and counts:
+            total_hats, sent_hats = sum(c for c, _ in counts), sum(s for _, s in counts)
+            remaining_hats = max(0, total_hats - sent_hats)
     # (the command prints at most five waybills of an order: an order of seven parcels has the count of them in ``packages``)
     return {"no": str(row["order_no"]).strip(), "status": status, "ships": ships, "total": max(len(ships) + unshipped, packages),
             "applied": row["applied_at"] if _num(row.get("applied_at")) else 0, "account": account if _ACCOUNT.match(account) else "",
@@ -269,7 +282,7 @@ def first_message(event: dict) -> str:
         left, total = event.get("left"), event.get("total")
         total_hats, sent_hats, remaining = event.get("total_hats"), event.get("sent_hats"), event.get("remaining_hats")
         counted = all(_num(v) for v in (total_hats, sent_hats, remaining)) and remaining > 0
-        hats = (f"共 {total_hats:g} 顶，已发出 {sent_hats:g} 顶，还剩 {remaining:g} 顶仓库还在安排（只打了面单、包裹还没走的不算发出）。"
+        hats = (f"共 {total_hats:g} 顶，已发出 {sent_hats:g} 顶，还剩 {remaining:g} 顶在安排～（只打了面单、包裹还没走的不算发出）。"
                 if counted else "")
         what = [f"寄样单 {no} 的 {total} 个包裹里发出了 {left} 个。", "这次新发出的：", *parcels,
                 *([hats] if hats else ["其余的仓库还在安排（只打了面单、包裹还没走的不算发出）。"]

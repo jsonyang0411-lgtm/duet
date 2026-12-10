@@ -119,6 +119,14 @@ def test_pptx_read_and_fill_answer_in_the_same_way(world):
     assert world.call("pptx_fill", path="文件/手卡.pptx", out_name="x", fills="s2#2").error
 
 
+def test_pptx_preview_tool_returns_page_images(world):
+    made = world.call("pptx_fill", path="文件/手卡.pptx", out_name="自检", fills=[{"shape": "s2#2", "text": "多行\n文本"}])
+    assert not made.error
+    got = world.call("pptx_preview", path="outbox/自检.pptx")
+    assert not got.error and len(got.images) == 3 and "view_image" in got.text
+    assert world.call("pptx_preview", path="文件/手卡.pptx").error
+
+
 def test_pptx_fill_schema_accepts_picture_box_without_shape(world):
     schema = world.registry.get("pptx_fill").schema["properties"]["fills"]["items"]
     assert schema["properties"]["box"]["minItems"] == 4 and schema["properties"]["box"]["maxItems"] == 4

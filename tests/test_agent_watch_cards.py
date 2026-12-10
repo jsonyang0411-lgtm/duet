@@ -562,7 +562,8 @@ def test_office_fill_view_image_send_preview_and_slides_all_support_shop_assets_
     out_pptx = d.settings.workspace / "outbox" / "演示手卡.pptx"
     out_pptx.parent.mkdir(parents=True, exist_ok=True)
 
-    def fake_fill_pptx(src, folder, out_name, copy_slide, fills):
+    def fake_fill_pptx(src, folder, out_name, copy_slide, fills, delete_slides=None):
+        assert delete_slides is None
         assert fills[0]["picture"] == prod_png.resolve()
         out_pptx.write_bytes(b"filled-pptx-bytes")
         return {

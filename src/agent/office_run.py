@@ -104,10 +104,17 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
     return {**done, "path": Path(done["path"]) if done.get("path") else None}
 
 
-def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Sequence[Any]) -> dict:
+def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Sequence[Any], delete_slides: Any = None) -> dict:
     """``office_pptx.fill_pptx`` in the child (the same answer; ``path`` a ``Path``)."""
     office.check_package(Path(src), ".pptx")
     plain = [{**f, "picture": str(f["picture"])} if isinstance(f, dict) and "picture" in f and isinstance(f["picture"], Path) else f
              for f in fills]
-    done = call({"op": "fill_pptx", "src": str(src), "folder": str(folder), "out_name": out_name, "copy_slide": copy_slide, "fills": plain}, FILL_SEC)
+    done = call({"op": "fill_pptx", "src": str(src), "folder": str(folder), "out_name": out_name, "copy_slide": copy_slide,
+                 "fills": plain, "delete_slides": delete_slides}, FILL_SEC)
     return {**done, "path": Path(done["path"])}
+
+
+def preview_pptx(src: Path, folder: Path) -> dict:
+    """``office_pptx.preview_pptx`` in the child (paths and warnings, never the deck changed)."""
+    office.check_package(Path(src), ".pptx")
+    return call({"op": "preview_pptx", "src": str(src), "folder": str(folder)}, FILL_SEC)

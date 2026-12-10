@@ -315,13 +315,24 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
         plan.append(entry)
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
     _no_phones([name], "副本的名字")
-    done = _guard(lambda: office_run.fill_pptx(path, folder, name, copy_slide or None, plan))
+    done = _guard(lambda: office_run.fill_pptx(path, folder, name, copy_slide or None, plan, args.get("delete_slides")))
     _record(ctx, done, path)
     text = ["已经存成副本，原件没动。" + (done["copied"] + "。" if done["copied"] else ""), f"一共 {done['slides']} 页。改了 {len(done['lines'])} 处："]
     text += done["lines"]
     text.append("文字有没有超出框、版面好不好看，这里看不出来：发出去之前请店主打开看一眼。")
     text.append(_sent_how(ctx, done["path"]))
     return ToolResult(fit_text("\n".join(text), TEXT_CAP), untrusted=True)
+
+
+def _pptx_preview(ctx: Ctx, args: dict) -> ToolResult:
+    _only(args, ("path",))
+    path = _source(ctx, args.get("path"), ".pptx")
+    if not relative(ctx, path).startswith("outbox/"):
+        raise ToolError("pptx_preview 只看 outbox/ 里做好的副本。")
+    done = _guard(lambda: office_run.preview_pptx(path, _outbox(ctx)))
+    lines = ["预览方式：" + ("PowerPoint / LibreOffice 真渲染" if done["renderer"] == "native" else "Pillow 坐标诊断图"),
+             *done["images"], *done["warnings"], "用 view_image 逐页看；诊断图的溢出和重叠是提醒，不是最终判断。"]
+    return ToolResult(fit_text("\n".join(lines), TEXT_CAP), images=[Path(p) for p in done["images"]], untrusted=True)
 
 
 def _obj(properties: dict, required=()) -> dict:
@@ -376,11 +387,21 @@ def register(registry: Registry, settings) -> None:
         "紧跟在它后面；下面 fills 里的页码是复制以后的页码。fills 每项：{shape: \"s5#2\", text: \"…\"} 改文字（原来第一段文字的字体字号颜色保留，\\n 另起一段）；"
         "{shape: \"s5#7\", cell: \"r2c3\", text: \"…\"} 改表格的格子；{shape: \"s5#4\", picture: \"工作目录里的图或 assets/ 商品主图\"} 换图（普通文本框/形状也行，移掉原框居中放图）；"
         "picture 可再加 box: [左, 上, 宽, 高] 4 个厘米数，在指定矩形内按比例居中；不写 shape 时 picture + box 直接放到第 1 页。"
+        "delete_slides 按复制后页序删废页；文字项可加 font_size（磅）和 clear_highlight: true，长文本/多行自动设 normAutofit。交稿前用 pptx_preview 自检。"
         "text 写空的会把原来的字清掉，真要清空就加 clear: true。所有的先检查，有一个形状编号对不上就整个不做。手机号不能写进文件。答复列出每一处改了什么、副本在哪。只是存成文件，没有发给任何人。",
         _obj({"path": text, "out_name": {"type": "string", "description": "副本的名字，不用写 .pptx"},
               "copy_slide": _obj({"slide": integer, "times": integer}, ["slide", "times"]),
+              "delete_slides": {"type": "array", "items": integer, "maxItems": 399,
+                                "description": "按复制后的页序删除示例/空白页，至少保留 1 页"},
               "fills": {"type": "array", "maxItems": office.MAX_FILLS, "items": _obj({
                   "shape": text, "text": text, "cell": text, "picture": text, "clear": boolean,
+                  "font_size": {"type": "number", "minimum": 1, "maximum": 200},
+                  "clear_highlight": boolean,
                   "box": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"},
                           "description": "左、上、宽、高，单位厘米；picture 专用"}}, [])}},
              ["path", "out_name", "fills"]), LOCAL, _pptx_fill))
+    registry.add(Tool(
+        "pptx_preview",
+        "把 outbox/ 里一个 .pptx 的每一页生成 PNG 预览图，供 view_image 自检。优先 PowerPoint / LibreOffice 真渲染；"
+        "不可用时用 Pillow 按真实厘米坐标画诊断图，标出可能的文字溢出和形状重叠。只读原文件，预览图写到 outbox/<原名>-preview/。",
+        _obj({"path": text}, ["path"]), LOCAL, _pptx_preview))

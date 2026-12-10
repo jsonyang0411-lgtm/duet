@@ -44,8 +44,11 @@ def handle(request: Dict[str, Any]) -> Dict[str, Any]:
     if op == "fill_pptx":
         fills = [{**f, "picture": Path(f["picture"])} if isinstance(f, dict) and isinstance(f.get("picture"), str) else f
                  for f in request["fills"]]
-        done = office_pptx.fill_pptx(Path(request["src"]), Path(request["folder"]), request["out_name"], request.get("copy_slide"), fills)
+        done = office_pptx.fill_pptx(Path(request["src"]), Path(request["folder"]), request["out_name"], request.get("copy_slide"), fills,
+                                     request.get("delete_slides"))
         return {**done, "path": str(done["path"])}
+    if op == "preview_pptx":
+        return office_pptx.preview_pptx(Path(request["src"]), Path(request["folder"]))
     raise office.OfficeError("读写 Office 文件的程序不认识这个请求。")
 
 

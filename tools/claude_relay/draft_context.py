@@ -771,7 +771,7 @@ def order_entry(platforms, row: dict, scrub: Callable[[str], str] = lambda text:
         items.append({"code": code if _CODE.match(code) else "", "style": _clean(it.get("styleCode"), 40),
                       "sku": _clean(it.get("sku"), 40), "name": _clean(it.get("name"), 40),
                       "count": _count(it.get("count")), "sent": _count(it.get("sent")),
-                      "signed": _count(it.get("signed"))})
+                      "signed": _count(it.get("signed")), "status": _clean(it.get("status"), 24).upper()})
     info["items"] = items[:50]
     info["applied_at"] = platforms.jst_time(row.get("applyTime"))
     info["reason"] = _clean(scrub(info.get("reason") or ""), 200)

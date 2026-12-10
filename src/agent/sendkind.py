@@ -291,6 +291,8 @@ class SendKind(Kind):
         pictures: List[str] = []
         office = [f for f in files if changes.office_type(f["path"])]
         for f in office:
+            if f["path"].replace("\\", "/").startswith("assets/"):
+                continue                                            # official shop assets need no fill-tool provenance
             name = Path(f["path"]).name
             try:
                 real = self._file(f["path"])

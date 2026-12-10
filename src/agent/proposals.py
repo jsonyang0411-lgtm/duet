@@ -210,12 +210,27 @@ class Proposals:
 
     # -- filing a proposal (the WRITE tools) ----------------------------------------------------------------------
 
+    def _guard_single_xhs(self, ctx, kind: str, payload: dict) -> None:
+        """One single-product XHS plan per buyer/product/turn: steer the model to one merged named/samples plan."""
+        action = (payload or {}).get("action") or {}
+        if kind != "platform" or action.get("action") != "xhs.direct_plan" or not action.get("item_id") or action.get("items_from"):
+            return
+        _, existing = self._bundle_of(ctx.session, ctx.turn)
+        creator = str(action.get("creator_platform_id") or "").strip().lower()
+        for item in existing:
+            other = (item.get("payload") or {}).get("action") or {}
+            if (other.get("action") == "xhs.direct_plan" and other.get("item_id") == action["item_id"]
+                    and not other.get("items_from") and str(other.get("creator_platform_id") or "").strip().lower() == creator):
+                raise ToolError("这位买手这一款已经提议过一次单款口令：不要分建多个口令。改用 items_from = named + styles 合并 1–6 款，"
+                                "或 items_from = samples 合并成 1 个口令和 9 折券。")
+
     def propose(self, ctx, kind: str, title: str, lines: List[str], payload: dict, run: Any = None,
                 images=()) -> str:
         if kind not in self.kinds:
             raise ToolError(f"不认识的提议种类：{kind}")
         if Path(ctx.workspace).resolve() != Path(self.settings.workspace).resolve():
             raise ToolError("这次的工作目录不是设置里的那一个：不提议。")
+        self._guard_single_xhs(ctx, kind, payload)
         k = self.kinds[kind]
         ids = k.ids(payload)
         shown = [safe(x, ids) for x in lines]
@@ -328,9 +343,18 @@ class Proposals:
         or look like the card's last line."""
         items = self._items(bundle)
         out = [f"确认卡 #{bundle}（{len(items)} 项；{HEADER_WORDS}）"]
+        seen_notes = set()
         for it in items:
             out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
-            out += [f"   {plain(x)}" for x in it["lines"]] + [f"   图：{plain(p)}" for p in it["images"]]
+            lines = []
+            for line in it["lines"]:
+                stripped = line.strip()
+                if stripped.startswith(("做了会怎样：", "提醒：")):
+                    if stripped in seen_notes:
+                        continue
+                    seen_notes.add(stripped)
+                lines.append(line)
+            out += [f"   {plain(x)}" for x in lines] + [f"   图：{plain(p)}" for p in it["images"]]
             if it["result"] and it["state"] not in ("proposed", "approved"):
                 out.append(f"   结果：{plain(it['result'])}")
             if it["kind"] == "doc" and DOC_PAGE_LINE not in it["lines"]:

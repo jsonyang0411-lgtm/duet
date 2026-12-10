@@ -168,6 +168,20 @@ def _slide_copy_refusal(slide: Any) -> Optional[str]:
     return None
 
 
+def _strip_slide_tags(slide: Any) -> None:
+    """No tag relationship and no tag XML on this slide (PowerPoint repairs shared tag parts)."""
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    from pptx.oxml.ns import qn
+    for rid, rel in list(slide.part.rels.items()):
+        if rel.reltype == RT.TAGS:
+            slide.part.drop_rel(rid)
+    for tag in ("p:custDataLst", "p:tags"):
+        for element in list(slide._element.iter(qn(tag))):
+            parent = element.getparent()
+            if parent is not None:
+                parent.remove(element)
+
+
 def _duplicate_slide(prs: Any, index: int) -> Any:
     """A copy of slide ``index`` (0-based) appended to the deck: its shapes (deep copies), its background, transition and timing,
     and the relationships its XML points at (pictures, links), the ids rewritten to the new slide's.  The picture FILES are shared
@@ -207,12 +221,7 @@ def _duplicate_slide(prs: Any, index: int) -> Any:
         root.set(key, value)
     for key, value in origin.cSld.attrib.items():
         root.cSld.set(key, value)
-    from pptx.oxml.ns import qn
-    for tag in ("p:custDataLst", "p:tags"):
-        for element in list(root.iter(qn(tag))):
-            parent = element.getparent()
-            if parent is not None:
-                parent.remove(element)
+    _strip_slide_tags(new)
     for element in root.iter():
         for key, value in list(element.attrib.items()):
             if key.startswith(_REL_NS) and value in ids:
@@ -240,7 +249,7 @@ def _fit(box_w: int, box_h: int, width: int, height: int) -> Tuple[int, int]:
     return max(1, int(width * scale)), max(1, int(height * scale))
 
 
-def _set_paragraph(p: Any, line: str) -> None:
+def _set_paragraph(p: Any, line: str, font_size: Any = None, clear_highlight: bool = False) -> None:
     """The paragraph's text becomes ``line`` in its FIRST run (that run's font, size and colour stay); the other runs, breaks and
     fields of the paragraph go.  A paragraph with no run gets one that carries what its end-of-paragraph mark says."""
     from pptx.oxml.ns import qn
@@ -267,9 +276,19 @@ def _set_paragraph(p: Any, line: str) -> None:
         t = run.makeelement(qn("a:t"), {})
         run.append(t)
     t.text = line
+    from pptx.util import Pt
+    for run in p.runs:
+        if font_size is not None:
+            run.font.size = Pt(float(font_size))
+        if clear_highlight:
+            for element in run._r.xpath("./a:rPr/a:highlight"):
+                element.getparent().remove(element)
+    if clear_highlight:
+        for element in p._p.xpath("./a:endParaRPr/a:highlight"):
+            element.getparent().remove(element)
 
 
-def _set_text(text_frame: Any, text: str) -> None:
+def _set_text(text_frame: Any, text: str, font_size: Any = None, clear_highlight: bool = False) -> None:
     from pptx.oxml.ns import qn
     body = text_frame._txBody
     lines = text.split("\n")
@@ -281,7 +300,15 @@ def _set_text(text_frame: Any, text: str) -> None:
     for extra in paras[len(lines):]:
         body.remove(extra)
     for p, line in zip(paras, lines):
-        _set_paragraph(p, line)
+        _set_paragraph(p, line, font_size, clear_highlight)
+    if len(text) > 60 or "\n" in text:
+        props = body.find(qn("a:bodyPr"))
+        if props is not None:
+            for tag in ("a:noAutofit", "a:spAutoFit"):
+                for element in props.findall(qn(tag)):
+                    props.remove(element)
+            if props.find(qn("a:normAutofit")) is None:
+                props.append(props.makeelement(qn("a:normAutofit"), {}))
 
 
 def _find_shape(prs: Any, handle: Any) -> Tuple[Any, Any, str]:
@@ -317,7 +344,7 @@ def _picture_box(value: Any, label: str) -> Optional[Tuple[int, int, int, int]]:
     return tuple(out)
 
 
-def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Any) -> dict:
+def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Any, delete_slides: Any = None) -> dict:
     """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``: ``{"path", "lines", "card", "inserted", "copied",
     "slides"}`` (``card``: the changes with every new text in full; ``inserted``: the pictures put in, shape and source path;
     each is made anew from its pixels: ``office.fresh_picture``).
@@ -358,6 +385,23 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
             ids.insert(at - 1 + k, made)
         copied = (f"复制了第 {at} 页 {times} 份：新的是第 {'、'.join(str(at + k) for k in range(1, times + 1))} 页"
                   f"（原来第 {at + 1} 页起的往后顺延 {times} 页）")
+    if delete_slides is not None:
+        if not isinstance(delete_slides, (list, tuple)) or any(
+                isinstance(n, bool) or not isinstance(n, int) for n in delete_slides):
+            raise OfficeError("delete_slides 要写复制后的页码列表，例如 [1, 5]。")
+        pages = sorted(set(delete_slides), reverse=True)
+        if any(n < 1 or n > len(prs.slides) for n in pages):
+            raise OfficeError("delete_slides 里有超出这份 PPT 页数的页码。")
+        if len(pages) >= len(prs.slides):
+            raise OfficeError("delete_slides 不能把整份 PPT 都删掉：至少保留 1 页。")
+        ids = prs.slides._sldIdLst
+        for n in pages:
+            slide_id = ids[n - 1]
+            rid = slide_id.rId
+            ids.remove(slide_id)
+            prs.part.drop_rel(rid)
+        for slide in prs.slides:
+            _strip_slide_tags(slide)
     work: List[Tuple[Any, Any, Any, dict, str]] = []
     problems: List[str] = []
     fresh: Dict[str, bytes] = {}
@@ -367,7 +411,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         try:
             if not isinstance(entry, dict):
                 raise OfficeError(f"{label}要是 {{\"shape\": …, \"text\": …}}")
-            extra = sorted(set(entry) - {"shape", "text", "cell", "picture", "clear", "box"})
+            extra = sorted(set(entry) - {"shape", "text", "cell", "picture", "clear", "box", "font_size", "clear_highlight"})
             if extra:
                 raise OfficeError(f"{label}里有不认识的项：{'、'.join(extra)}")
             if ("text" in entry) == ("picture" in entry):
@@ -409,6 +453,12 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
                 if not isinstance(text, str):
                     raise OfficeError(f"{handle}：text 要写成文字")
                 text = text.replace("\r\n", "\n").replace("\r", "\n")
+                font_size = entry.get("font_size")
+                if font_size is not None and (isinstance(font_size, bool) or not isinstance(font_size, (int, float))
+                                              or not 1 <= font_size <= 200):
+                    raise OfficeError(f"{handle}：font_size 要是 1–200 磅的数字")
+                if entry.get("clear_highlight") not in (None, True, False):
+                    raise OfficeError(f"{handle}：clear_highlight 要写 true 或 false")
                 clear = entry.get("clear")
                 if clear not in (None, True, False):
                     raise OfficeError(f"{handle}：clear 要写 true 或 false")
@@ -461,7 +511,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         else:
             frame = shape.text_frame
         old = "\n".join(_paragraphs(frame))
-        _set_text(frame, text)
+        _set_text(frame, text, entry.get("font_size"), entry.get("clear_highlight") is True)
         lines.append(f"{label}: " + (f"「{clip(old, 60)}」" if old.strip() else "(空)") + f" → 「{clip(text, 60)}」")
         card.append(f"{label}: " + (f"「{clip(old, 60)}」" if old.strip() else "(空)") + " → 「" + text.replace("\n", "⏎") + "」")
     _check_rels(prs)
@@ -528,3 +578,122 @@ def _replace_picture(slide: Any, old: Any, parent: Any, data: bytes, box: Any = 
         except (AttributeError, KeyError):
             pass
     old._element.getparent().remove(old._element)
+
+
+def _native_preview(src: Path, folder: Path) -> List[str]:
+    """Real slide PNGs through PowerPoint COM, or LibreOffice + PyMuPDF when present; [] means use the fallback."""
+    if os.name == "nt":
+        try:
+            import win32com.client
+            app = win32com.client.DispatchEx("PowerPoint.Application")
+            deck = app.Presentations.Open(str(src.resolve()), WithWindow=False)
+            deck.Export(str(folder), "PNG")
+            deck.Close()
+            app.Quit()
+            files = sorted(folder.glob("*.png"), key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name)])
+            if files:
+                return [str(p) for p in files]
+        except Exception:
+            return []
+    try:
+        import fitz
+        import shutil
+        import subprocess
+        import tempfile
+        exe = shutil.which("soffice") or shutil.which("libreoffice")
+        if not exe:
+            return []
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([exe, "--headless", "--convert-to", "pdf", "--outdir", tmp, str(src.resolve())],
+                           check=True, capture_output=True, timeout=90)
+            pdf = next(Path(tmp).glob("*.pdf"), None)
+            if pdf is None:
+                return []
+            doc = fitz.open(str(pdf))
+            out = []
+            for n, page in enumerate(doc, 1):
+                path = folder / ("page-%02d.png" % n)
+                page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).save(str(path))
+                out.append(str(path))
+            doc.close()
+            return out
+    except Exception:
+        return []
+
+
+def _preview_font(size: int):
+    from PIL import ImageFont
+    for path in ("/System/Library/Fonts/PingFang.ttc", "C:\\Windows\\Fonts\\msyh.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                pass
+    return ImageFont.load_default()
+
+
+def _diagnostic_preview(prs: Any, folder: Path) -> Tuple[List[str], List[str]]:
+    """Pillow layout diagrams from real EMU coordinates, with approximate text-overflow / overlap warnings."""
+    from PIL import Image, ImageDraw
+    images, warnings = [], []
+    for page, slide in enumerate(prs.slides, 1):
+        width = min(1200, max(640, int(prs.slide_width / 360000 * 24)))
+        height = max(360, int(width * prs.slide_height / prs.slide_width))
+        sx, sy = width / prs.slide_width, height / prs.slide_height
+        canvas = Image.new("RGB", (width, height), "white")
+        draw = ImageDraw.Draw(canvas)
+        font = _preview_font(max(10, width // 80))
+        boxes = []
+        for handle, shape, _parent in _walk(slide.shapes):
+            left, top = int(shape.left * sx), int(shape.top * sy)
+            right, bottom = int((shape.left + shape.width) * sx), int((shape.top + shape.height) * sy)
+            boxes.append((handle, shape, (left, top, right, bottom)))
+        for handle, shape, box in boxes:
+            left, top, right, bottom = box
+            text = shape.text_frame.text if getattr(shape, "has_text_frame", False) else ""
+            points = next((r.font.size.pt for p in getattr(shape, "text_frame", []).paragraphs
+                           for r in p.runs if r.font.size is not None), 18.0) if text else 18.0
+            chars = max(1, int((right - left) / max(4, points * width / prs.slide_width * 0.55)))
+            lines = sum(max(1, int(len(line) / chars) + 1) for line in text.split("\n")) if text else 0
+            needed = lines * points * 1.25
+            available = (bottom - top) / sy / 12700 if sy else 0
+            overflow = bool(text and needed > available * 1.08)
+            overlap = any(other is not shape and not (right <= b[0] or b[2] <= left or bottom <= b[1] or b[3] <= top)
+                          for _h, other, b in boxes)
+            colour = (190, 40, 40) if overflow or overlap else (170, 170, 170)
+            if overflow:
+                warnings.append(f"第 {page} 页 {handle}：文字可能超出框（估算 {needed:.0f} > {available:.0f} 磅）")
+            if overlap:
+                warnings.append(f"第 {page} 页 {handle}：与其他形状重叠，请打开预览图核对")
+            draw.rectangle(box, outline=colour, width=2)
+            if hasattr(shape, "image"):
+                try:
+                    from PIL import Image as PILImage
+                    import io as _io
+                    pic = PILImage.open(_io.BytesIO(shape.image.blob)).convert("RGB")
+                    pic.thumbnail((max(1, right - left), max(1, bottom - top)))
+                    canvas.paste(pic, (left, top))
+                except Exception:
+                    pass
+            if text:
+                try:
+                    draw.text((left + 3, top + 3), text[:500], fill="black", font=font)
+                except UnicodeError:
+                    draw.text((left + 3, top + 3), text[:500].encode("ascii", "replace").decode(), fill="black", font=font)
+        path = folder / ("page-%02d.png" % page)
+        canvas.save(path, "PNG")
+        images.append(str(path))
+    return images, warnings
+
+
+def preview_pptx(src: Path, folder: Path) -> dict:
+    """Render every slide to ``<stem>-preview/page-N.png``; never alter the deck.  Read-only except those previews."""
+    need("pptx", "PIL")
+    prs = _load_pptx(src)
+    folder = folder / (src.stem + "-preview")
+    folder.mkdir(parents=True, exist_ok=True)
+    images = _native_preview(src, folder)
+    if images:
+        return {"images": images, "warnings": [], "renderer": "native"}
+    images, warnings = _diagnostic_preview(prs, folder)
+    return {"images": images, "warnings": warnings, "renderer": "pillow"}

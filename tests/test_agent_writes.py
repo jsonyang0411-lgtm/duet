@@ -134,6 +134,16 @@ def test_the_card_has_one_last_line_that_says_how_to_answer(store):
     assert "回「执行" not in store.proposals.card("s1", ctx.turn)          # nothing left to answer
 
 
+def test_repeated_effect_and_caveat_appear_only_once_on_one_card(store):
+    ctx = store.ctx()
+    for text in ("a", "b", "c"):
+        store.proposals.propose(ctx, "fake", text, ["参数：不同", "做了会怎样：同一句话", "提醒：同一句提醒"],
+                                {"t": text}, run={"steps": [1]})
+    card = store.proposals.card("s1", ctx.turn)
+    assert card.count("做了会怎样：同一句话") == 1 and card.count("提醒：同一句提醒") == 1
+    assert card.count("参数：不同") == 3 and "回「执行 1」" in card
+
+
 def test_the_model_is_told_nothing_was_done(store):
     sentence = fake_propose(store, "a")
     assert "什么都没有做" in sentence and "执行 1" in sentence and "你不能替他回" in sentence and store.kind.ran == []

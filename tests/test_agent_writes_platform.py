@@ -9,7 +9,7 @@ import pytest
 from src.agent import proposals as P
 
 from agent_writes_support import Env, designated
-from platform_fakes import (DY_ITEM, DY_ITEM2, DY_ITEM3, DY_UID, FakeNode, dy_designated_done,
+from platform_fakes import (DY_ITEM, DY_ITEM2, DY_ITEM3, DY_UID, XHS_ITEM, FakeNode, dy_designated_done,
                             dy_designated_preview, rule)
 
 PREVIEW = rule(["promotion-strategy-create-designated"], dy_designated_preview(), execute=False)
@@ -382,6 +382,38 @@ def test_the_koulin_goes_to_the_operator_and_never_to_the_model(env, monkeypatch
     dump = json.dumps(env.rows(), ensure_ascii=False)
     assert "KOULIN8899" not in dump and "口令不记" in dump               # kept as the ledger keeps it
     assert "KOULIN8899" not in "".join(map(str, env.events))
+
+
+def test_named_xhs_plan_opens_styles_and_coupon_context(env, monkeypatch):
+    env.settings.config["platforms"] = {**(env.settings.config.get("platforms") or {}), "xhs_plan_coupons": True}
+    seen = {}
+
+    def ready(raw, cfg, **kwargs):
+        seen.update(raw=raw, context=kwargs["context"])
+        return {"verdict": "ready", "action": raw, "facts": [], "steps": [], "run": {"steps": ["create", "code", "coupons"]}}
+
+    monkeypatch.setattr(env.platforms, "preview", ready)
+    out = env.call("propose_platform_action", {
+        "action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01",
+        "items_from": "named", "styles": ["A726DEMO1A", "A726DEMO2B"],
+    })
+    assert not out.error, out.text
+    assert seen["context"]["coupons"] is True and seen["raw"]["styles"] == ["A726DEMO1A", "A726DEMO2B"]
+    item = env.rows()[0]
+    action = json.loads(item["payload"])["action"]
+    assert action["items_from"] == "named" and "item_id" not in action
+
+
+def test_second_single_xhs_plan_in_one_turn_is_sent_back_to_named(env, monkeypatch):
+    monkeypatch.setattr(env.platforms, "preview", lambda raw, cfg, **kwargs: {
+        "verdict": "ready", "action": raw, "facts": [], "steps": [], "run": {"steps": ["create", "code"]}})
+    ctx = env.ctx()
+    args = {"action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01", "item_id": XHS_ITEM, "commission_rate": 25}
+    first = env.call("propose_platform_action", args, ctx)
+    assert not first.error, first.text
+    second = env.call("propose_platform_action", args, ctx)
+    assert second.error and "items_from = named" in second.text and "不要分建多个口令" in second.text
+    assert len(env.rows()) == 1
 
 
 def test_a_reading_koulin_opens_nothing_and_blocks_nothing(env, monkeypatch):

@@ -416,7 +416,9 @@ def test_a_busy_lock_is_said_and_nothing_is_read(worker, node, tmp_path):  # noq
 def test_a_split_order_is_told_as_sent_in_parts(worker):  # noqa: F811
     row = her_row(status="SENT")
     row["erpOrders"].append({"erpOrderNo": "E9", "logisticsCompany": None, "logisticsNo": None, "sendTime": None})
+    row["items"][0]["status"] = "WAITING_SEND"
     entry = worker.draft_context.order_entry(worker.platforms, row)
+    assert entry["items"][0]["status"] == "WAITING_SEND"
     text = worker.draft_context.sample_block({"ok": True, "orders": [entry], "at": time.time(), "listed": True})
     assert "拆成 2 个包裹，已发出 1 个，其余的仓库还在安排" in text
 

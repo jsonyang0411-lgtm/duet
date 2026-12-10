@@ -362,7 +362,7 @@ class PlatformKind(Kind):
         raw = payload["action"]
         context = dict(worker.invite_context(config, None))
         if (cfg.get("xhs_plan_coupons") and "xhs" in cfg.get("dirs", {}) and isinstance(raw, dict)
-                and raw.get("action") == "xhs.direct_plan" and raw.get("items_from")):
+                and raw.get("action") == "xhs.direct_plan" and raw.get("items_from") in ("samples", "named")):
             context["coupons"] = True
         block = platforms.preview(raw, cfg, catalog=catalog, context=context)
         action = block.get("action")

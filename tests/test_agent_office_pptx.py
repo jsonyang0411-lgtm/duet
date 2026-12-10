@@ -93,6 +93,25 @@ def Pt28():
     return Pt(28)
 
 
+def test_text_font_size_highlight_and_autofit_are_set(deck, outbox, tmp_path):
+    from pptx.oxml.xmlchemy import OxmlElement
+    prs = Presentation(str(deck))
+    run = prs.slides[1].shapes[1].text_frame.paragraphs[0].runs[0]
+    props = run._r.get_or_add_rPr()
+    highlight = OxmlElement("a:highlight")
+    colour = OxmlElement("a:srgbClr")
+    colour.set("val", "FFFF00")
+    highlight.append(colour)
+    props.append(highlight)
+    prs.save(str(deck))
+    done = fill(deck, outbox, [{"shape": "s2#2", "text": "第一行\n第二行\n第三行", "font_size": 16,
+                                "clear_highlight": True}])
+    shape = Presentation(str(done["path"])).slides[1].shapes[1]
+    assert all(r.font.size.pt == 16 for p in shape.text_frame.paragraphs for r in p.runs)
+    assert not shape._element.xpath(".//a:highlight")
+    assert shape.text_frame._txBody.bodyPr.find("{http://schemas.openxmlformats.org/drawingml/2006/main}normAutofit") is not None
+
+
 def test_fewer_lines_drop_the_surplus_paragraphs_and_one_line_stays_one(deck, outbox):
     done = fill(deck, outbox, [{"shape": "s2#2", "text": "只一行"}])
     shape = Presentation(str(done["path"])).slides[1].shapes[1]
@@ -232,6 +251,14 @@ def test_picture_box_arguments_are_checked_before_writing(deck, outbox, tmp_path
     assert not outbox.exists() or list(outbox.iterdir()) == []
 
 
+def test_preview_creates_one_png_per_slide_and_reports_layout_warnings(deck, outbox):
+    done = fill(deck, outbox, [{"shape": "s2#2", "text": "很长的文本" * 100}])
+    preview = office_pptx.preview_pptx(done["path"], outbox)
+    assert preview["renderer"] in ("native", "pillow") and len(preview["images"]) == 3
+    assert all(p.endswith(".png") and "手卡-preview" in p for p in preview["images"])
+    assert isinstance(preview["warnings"], list)
+
+
 def test_text_with_a_lone_surrogate_or_a_non_character_is_refused_in_a_deck_too(deck, outbox):
     for bad in ("a\ud800b", "a￾b"):
         with pytest.raises(office.OfficeError, match="存不进文件的字符"):
@@ -351,6 +378,18 @@ def test_a_slide_with_a_chart_is_not_copied_and_nothing_is_written(tmp_path, out
         fill(path, outbox, [], copy={"slide": 4, "times": 1})
     assert not outbox.exists() or list(outbox.iterdir()) == []
     assert fill(path, outbox, [], copy={"slide": 2, "times": 1})["slides"] == 5            # (the other slides still copy)
+
+
+def test_delete_slides_removes_example_pages_and_all_remaining_tags(deck, outbox):
+    done = fill(deck, outbox, [], copy={"slide": 2, "times": 2}, delete_slides=[3, 5])
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    prs = Presentation(str(done["path"]))
+    assert done["slides"] == 3
+    assert all(rel.reltype != RT.TAGS for slide in prs.slides for rel in slide.part.rels.values())
+    with pytest.raises(office.OfficeError, match="至少保留 1 页"):
+        fill(deck, outbox, [], delete_slides=[1, 2, 3])
+    with pytest.raises(office.OfficeError, match="超出"):
+        fill(deck, outbox, [], delete_slides=[9])
 
 
 def test_the_copy_arguments_are_checked(deck, outbox):

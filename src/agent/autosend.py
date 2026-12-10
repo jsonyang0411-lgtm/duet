@@ -42,6 +42,13 @@ DEFAULT_ACK_POLICY: Dict[str, Any] = {
 
 
 _SWITCH_CMDS: Dict[str, Tuple[str, Optional[Dict[str, bool]]]] = {
+    "开启私信自动": ("set", {"private": True}),
+    "开启私聊自动": ("set", {"private": True}),
+    "开启群聊自动": ("set", {"group": True}),
+    "开启群自动": ("set", {"group": True}),
+    "开启自动接话": ("set", {"ack": True}),
+    "停用自动接话": ("set", {"ack": False}),
+    "开启全部自动": ("set", {"private": True, "group": True}),
     "开私信自动": ("set", {"private": True}),
     "打开私信自动": ("set", {"private": True}),
     "私信自动开": ("set", {"private": True}),

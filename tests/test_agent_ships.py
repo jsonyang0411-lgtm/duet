@@ -139,7 +139,7 @@ def test_sent_event_counts_hats_and_first_message_names_the_remainder(home):
     event = poll_with(ships, script, clock, out)[0]
     assert (event["total_hats"], event["sent_hats"], event["remaining_hats"]) == (3, 1, 2)
     text = S.first_message(event)
-    assert "共 3 顶，已发出 1 顶，还剩 2 顶仓库还在安排" in text
+    assert "共 3 顶，已发出 1 顶，还剩 2 顶在安排" in text
     assert "执行" not in text and "批准" not in text and "确认" not in text
 
     legacy = entry("YP2612010000001", "SENT", [("中通", "ZT0000000011", LEFT)])
@@ -149,6 +149,16 @@ def test_sent_event_counts_hats_and_first_message_names_the_remainder(home):
     old_event = {k: v for k, v in event.items() if k not in ("total_hats", "sent_hats", "remaining_hats")}
     old_event["total"] = 2
     assert "其余的仓库还在安排" in S.first_message(old_event)
+
+
+def test_unsent_items_with_none_sent_and_status_are_counted_as_zero(home):
+    ships, script, clock = first_poll(home, entry(ships=[("中通", "ZT0000000011", None)]))
+    out = entry("YP2612010000001", "SENT", [("中通", "ZT0000000011", LEFT)])
+    out["items"] = [{"code": "T100-RED-M", "count": 2, "sent": 1, "status": "SENT"},
+                    {"code": "T100-BLUE-M", "count": 2, "sent": None, "status": "WAITING_SEND"}]
+    event = poll_with(ships, script, clock, out)[0]
+    assert (event["total_hats"], event["sent_hats"], event["remaining_hats"]) == (4, 1, 3)
+    assert "还剩 3 顶在安排" in S.first_message(event)
 
 
 def test_a_parcel_that_is_not_there_yet_counts_in_the_total_and_a_ship_without_a_key_is_no_parcel_that_left(home):
