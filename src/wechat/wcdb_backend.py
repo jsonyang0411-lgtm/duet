@@ -1129,10 +1129,7 @@ class WcdbBackend(AbstractWeChatBackend):
                 len(sessions),
             )
 
-        auto_discover = (
-            not self._groups
-            or (len(self._groups) == 1 and self._groups[0].strip() in ("*", "all", ""))
-        )
+        auto_discover = self._auto_discover_groups()
 
         if auto_discover and all_chatrooms:
             for username, info in all_chatrooms.items():
@@ -1322,6 +1319,23 @@ class WcdbBackend(AbstractWeChatBackend):
         except Exception as e:
             logger.warning("Failed to persist private_chat_names.json: %s", e)
 
+    def _auto_discover_groups(self) -> bool:
+        """True when WECHAT_GROUPS is wildcard/empty (all groups are read by their id)."""
+        return (
+            not self._groups
+            or (len(self._groups) == 1 and self._groups[0].strip().lower() in ("*", "all", ""))
+        )
+
+    def _live_display_name(self, talker_id: str) -> str:
+        """Fresh display name for ``talker_id`` directly from WCDB (bypasses ``resolve_nickname``'s cache); "" when
+        unavailable or unnamed (the id itself)."""
+        try:
+            got = self._display_names([talker_id])
+        except Exception:
+            logger.debug("Live display-name lookup failed for %s…", talker_id[:8], exc_info=True)
+            return ""
+        return str((got or {}).get(talker_id) or "").strip()
+
     def _talker_to_name(self, talker_id: str) -> str:
         """The name WeChat shows for this chat ("" when not known): a chat read; else, for a private
         chat not read yet (a creator just put on the list, or one WeChat does not list any more: PRM
@@ -1330,10 +1344,19 @@ class WcdbBackend(AbstractWeChatBackend):
         Windows PC 2026-10-26: our line and her answer are read at once).  A name another chat has
         too is added all the same; ``_window_target`` decides whether the window may use it.  A watched
         group (``watch_group``) not read yet, or read under its id while WeChat gave no name: the name
-        WeChat gives it now (``_watched_name``)."""
+        WeChat gives it now (``_watched_name``).  With ``WECHAT_GROUPS=*``, a brand-new or just-renamed
+        group not yet refreshed by the poll loop is looked up live from WCDB so a send right after
+        creation works without waiting for a refresh or restart."""
         name = self._chat_names.get(talker_id)
         if talker_id.endswith("@chatroom") and (not name or name == talker_id) and self._is_watched(talker_id):
             name = self._watched_name(talker_id) or name
+        if talker_id.endswith("@chatroom") and self._auto_discover_groups() and not self._is_watched(talker_id):
+            live = self._live_display_name(talker_id)
+            if live and live != talker_id:
+                if live != name:
+                    self._add_talker(live, talker_id, is_group=True)
+                    self._session_names[talker_id] = live
+                name = live
         if name:
             return name
         if talker_id.endswith("@chatroom"):
@@ -3406,13 +3429,14 @@ class WcdbBackend(AbstractWeChatBackend):
             return False
 
     def _refresh_private_chats_if_due(self) -> None:
-        """Discover private chats created after startup.
+        """Discover private chats and (with WECHAT_GROUPS=*) group chats created or renamed after startup.
 
-        Newly discovered private chats are not primed: the first visible
-        message is usually the message that created the session, and should
-        be eligible for an immediate reply.
+        Newly discovered chats are not primed: the first visible message is usually the message that
+        created the session, and should be eligible for an immediate reply / agent event.
         """
-        if not getattr(self._config, "private_chat_enabled", False):
+        private_enabled = bool(getattr(self._config, "private_chat_enabled", False))
+        auto_groups = self._auto_discover_groups()
+        if not private_enabled and not auto_groups:
             return
         now = time.monotonic()
         if now - self._last_session_refresh < SESSION_REFRESH_SEC:
@@ -3437,12 +3461,54 @@ class WcdbBackend(AbstractWeChatBackend):
                 my_wxid = str(
                     getattr(self._client, "_config", {}).get("myWxid", "") or ""
                 )
+                chatroom_ids = [
+                    u for s in sessions
+                    for u in (_session_username(s),)
+                    if u and u.endswith("@chatroom")
+                ]
+                live_group_names: dict[str, str] = {}
+                if chatroom_ids and callable(getattr(self._client, "get_display_names", None)):
+                    for start in range(0, len(chatroom_ids), NAMES_BATCH):
+                        batch = chatroom_ids[start:start + NAMES_BATCH]
+                        try:
+                            got = self._client.get_display_names(batch)
+                        except Exception:
+                            got = None
+                        for cid, nm in (got.items() if isinstance(got, dict) else ()):
+                            nm = " ".join(str(nm or "").split())
+                            if nm and nm != str(cid):
+                                live_group_names[str(cid)] = nm
+
                 added = 0
+                added_groups = 0
                 seen: dict[str, str] = {}
+                group_seen: dict[str, str] = {}
                 for s in sessions:
                     username = _session_username(s)
+                    if not username:
+                        continue
+                    if username.endswith("@chatroom"):
+                        display = (
+                            str(s.get("displayName") or s.get("display_name") or "").strip()
+                            or live_group_names.get(username)
+                            or self._resolve_session_display_name(s, username)
+                            or username
+                        )
+                        group_seen[username] = display
+                        if auto_groups:
+                            current = self._chat_names.get(username)
+                            if current is None:
+                                if self._add_talker(display, username, is_group=True):
+                                    added_groups += 1
+                            elif display != username and display != current and not self._is_watched(username):
+                                self._chat_names[username] = display
+                                logger.info(
+                                    "Auto-discovered group %s… was renamed in WeChat: using new name from now on",
+                                    username[:8],
+                                )
+                        continue
                     if (
-                        not username
+                        not private_enabled
                         or username in self._chat_is_group
                         or not _is_private_talker(username)
                     ):
@@ -3475,19 +3541,23 @@ class WcdbBackend(AbstractWeChatBackend):
                     if self._add_talker(display, username, is_group=False):
                         added += 1
 
+                if group_seen:
+                    self._session_names.update(group_seen)
                 self._session_names.update(seen)       # read or not: a send refuses their names too
                 self._follow_watched_names(sessions)
                 if seen and self._private_filter is not None:
                     self._save_private_names(seen)
+                if added_groups:
+                    logger.info("Discovered %d new group chats", added_groups)
                 if added:
                     logger.info(
                         "Discovered %d new private chats for reply",
                         added,
                     )
         except WcdbCallError as e:
-            logger.warning("Failed to refresh private chat sessions: %s", e)
+            logger.warning("Failed to refresh sessions: %s", e)
         except Exception:
-            logger.exception("Failed to refresh private chat sessions")
+            logger.exception("Failed to refresh sessions")
 
     def _read_messages(self, talker: str, limit: int) -> Optional[list]:
         """WCDB's latest ``limit`` rows of a chat (newest first), read under the client lock.  An error

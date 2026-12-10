@@ -372,6 +372,69 @@ class WcdbBackendStandardizeTests(unittest.TestCase):
         self.assertEqual(backend._chat_names["wxid_friend"], "私聊好友")
         self.assertFalse(backend._chat_is_group["wxid_friend"])
 
+    def test_group_refresh_discovers_new_group_and_follows_rename_after_startup(self):
+        """Real case 2026-12-10: boss created a new group after startup and renamed it; WECHAT_GROUPS=* must discover
+        it and follow the rename without a restart (even when resolve_nickname cached the unnamed miss)."""
+        names = {"room1@chatroom": "测试群", "room_new@chatroom": "room_new@chatroom"}
+
+        class LiveClient(FakeClient):
+            is_open = True
+
+            def resolve_nickname(self, wxid):
+                return "room_new@chatroom" if wxid == "room_new@chatroom" else super().resolve_nickname(wxid)
+
+            def get_display_names(self, usernames):
+                return {u: names.get(u, u) for u in usernames}
+
+        client = LiveClient(sessions=[{"username": "room1@chatroom", "displayName": "测试群"}])
+        backend = WcdbBackend(bot_display_name="商务助手", groups=["*"], config=BotConfig(private_chat_enabled=False))
+        backend._client = client
+        backend._resolve_groups()
+        self.assertNotIn("room_new@chatroom", backend._chat_names)
+
+        # Group created unnamed first
+        client.sessions.append({"username": "room_new@chatroom"})
+        backend._last_session_refresh = 0
+        backend._refresh_private_chats_if_due()
+        self.assertEqual(backend._chat_names["room_new@chatroom"], "room_new@chatroom")
+        self.assertTrue(backend._chat_is_group["room_new@chatroom"])
+
+        # Renamed in WeChat: fresh get_display_names beats stale resolve_nickname cache
+        names["room_new@chatroom"] = "合作测试新群"
+        backend._last_session_refresh = 0
+        backend._refresh_private_chats_if_due()
+        self.assertEqual(backend._chat_names["room_new@chatroom"], "合作测试新群")
+        self.assertEqual(backend._session_names["room_new@chatroom"], "合作测试新群")
+
+    def test_send_to_brand_new_group_succeeds_before_refresh_and_still_refuses_namesake(self):
+        """Real case 2026-12-10: sending into a group created seconds ago (before the 60s refresh tick) resolves its
+        live display name from WCDB while keeping namesake protection intact."""
+        names = {"room1@chatroom": "测试群", "room_fresh@chatroom": "品牌新群", "room_dup@chatroom": "测试群"}
+
+        class LiveClient(FakeClient):
+            is_open = True
+
+            def get_display_names(self, usernames):
+                return {u: names.get(u, u) for u in usernames}
+
+        client = LiveClient(sessions=[{"username": "room1@chatroom", "displayName": "测试群"}])
+        backend = WcdbBackend(bot_display_name="商务助手", groups=["*"], config=BotConfig(private_chat_enabled=True))
+        backend._client = client
+        backend._resolve_groups()
+        typed = []
+        backend._send_and_confirm = lambda name, chat, text: typed.append((name, chat, text)) or True
+
+        self.assertIs(backend.send_text("room_fresh@chatroom", "货盘发您"), True)
+        self.assertEqual(typed, [("品牌新群", "room_fresh@chatroom", "货盘发您")])
+        self.assertEqual(backend._chat_names["room_fresh@chatroom"], "品牌新群")
+
+        # Duplicate name is still refused
+        refused = backend.send_text("room_dup@chatroom", "你好")
+        self.assertFalse(refused)
+        self.assertIn("「测试群」", refused.reason)
+        self.assertEqual(len(typed), 1)
+
+
 
 class PrivateChatNameFallbackTests(unittest.TestCase):
     """A private chat not read yet (a creator just put on the list, PRM or the WeChat edge sending to
