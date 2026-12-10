@@ -155,6 +155,48 @@ def test_the_standing_rules_ask_for_one_telling_of_a_question_and_a_short_summar
     assert len(watch.first_message("甲", "private", HER, T0, 1, False).splitlines()) <= 25
 
 
+def test_the_standing_rules_prepare_handcards_forms_and_links_before_asking_the_operator():
+    rules = {line.split(". ", 1)[0]: line for line in watch.STANDING_RULES.splitlines()[1:]}
+    proactive = rules["4"]
+    assert all(word in proactive for word in ("手卡", "提报表", "口令", "专属链接", "80%", "outbox/", "notify_operator"))
+    assert "不等店主吩咐" in proactive and "同群历史稿" in proactive and "不发给达人" in proactive
+    assert len(watch.first_message("甲", "private", HER, T0, 1, False).splitlines()) <= 25
+
+
+@pytest.mark.parametrize("name", ["演示手卡.pptx", "机构提报表.xlsx", "手卡-演示/01.png"])
+def test_a_background_notice_delivers_office_files_and_handcard_pictures_to_the_operator(d, name):
+    from agent_wechat_support import PNG
+    path = d.settings.workspace / "outbox" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(PNG if path.suffix == ".png" else b"invented office demo")
+    d.client.replies += [
+        rep("", ("notify_operator", {"text": "80% 初版已做好；请定保价口径，首选沿用原稿", "files": [f"outbox/{name}"]})),
+        rep("已请店主拍板"),
+    ]
+    d.look()
+    assert d.relay.sends_to(HER) == [] and len(d.relay.went) == 1
+    ref, text, files = d.relay.went[0]
+    assert ref == ADMIN and "80% 初版已做好" in text and "首选沿用原稿" in text
+    assert files == [path.name]
+
+
+def test_a_card_and_notice_with_the_same_outbox_file_deliver_it_only_once(d):
+    path = d.settings.workspace / "outbox" / "演示手卡.pptx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"invented handcard demo")
+    d.client.replies += [
+        rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，手卡初版做好了～", "files": ["outbox/演示手卡.pptx"]}),
+            ("notify_operator", {"text": "手卡初版已做好；请定保价口径，首选沿用原稿", "files": ["outbox/演示手卡.pptx"]})),
+        rep("手卡初版和确认卡已列好"),
+    ]
+    d.look()
+    assert d.relay.sends_to(HER) == []
+    assert [name for _, _, files in d.relay.went for name in files] == ["演示手卡.pptx"]
+    assert d.relay.went[0][1].startswith(C) and d.relay.went[0][2] == ["演示手卡.pptx"]
+    notices = [(text, files) for _, text, files in d.relay.went if "请定保价口径" in text]
+    assert len(notices) == 1 and notices[0][1] == []
+
+
 # ── S5: 「看 N」 answers with the card as code lists it, marked like every delivered card, in parts when it is long ──
 
 def test_the_answer_to_look_at_a_card_starts_with_the_card_marker_in_every_part(d):

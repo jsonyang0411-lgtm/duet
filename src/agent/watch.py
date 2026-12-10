@@ -543,13 +543,16 @@ class Watcher(Marking):
             self.tell(error_line.replace("{why}", why))
         if card and error is None and self._try_auto_send(session, first_look, by=by):
             card = ""
+        card_files = self._card_files(session, card) if card else []
         if card:
-            self._send_card(card, self._card_files(session, card))
+            self._send_card(card, card_files)
             self._remember(f"{card_note}\n{fence_card(card)}")
             if error is None and said:
                 self.tell_model(said)
+        sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
         for i, (words, files) in enumerate(self.notices):
+            files = [f for f in files if str(Path(f).resolve()) not in sent_on_card]
             extra = [p for p in sheets if p not in files] if i == 0 and sheets else []
             self.tell_model(words, list(files) + extra, head=head)
             self._remember(f"{ask_note}\n{wrap_untrusted(words)}")

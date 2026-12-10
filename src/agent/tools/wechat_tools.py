@@ -188,7 +188,7 @@ def register(registry: Registry, settings) -> None:
         "notify_operator",
         "只在后台看达人聊天或查发货时给店主发微信消息，用在只有他能答的问题或异常情况。正在和店主私聊对话时直接写最终回答即可，"
         "不必调这个工具（除非要顺带发工作目录或对图单里的图）；不要把本机文件路径报给店主。text 要写清哪个聊天、哪位达人、要他定什么，"
-        "因为他的回答不会回到你这一轮；files 是要给他看的图。没事别打扰他：达人说「好的」「收到」不用告诉他。",
+        "因为他的回答不会回到你这一轮；files 是要给他看的 outbox/ 成品（PPT、Excel、手卡图）或对图单图片。没事别打扰他：达人说「好的」「收到」不用告诉他。",
         {"type": "object", "properties": {"text": {"type": "string"}, "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}}},
          "required": ["text"], "additionalProperties": False},
         LOCAL, _notify))
