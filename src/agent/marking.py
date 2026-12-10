@@ -40,6 +40,8 @@ class Marking:
         by = self._marking.get("by")
         if by == "ships":
             raise ToolError("这一轮是看寄样的动静，不是在看聊天：不用标。")
+        if by == "sites":
+            raise ToolError("这一轮是看网站提交，不是在看聊天：不用标。")
         if chat == self.admin_ref:
             raise ToolError("这是店主自己的聊天，不能标。")
         if by == "look" and chat != self._marking.get("focus"):

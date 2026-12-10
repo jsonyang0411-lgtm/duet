@@ -56,6 +56,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import settings as settings_mod
 from . import ships as ships_mod
+from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
 from .__main__ import _proposals_module, _utf8, setup
 from .autosend import auto_ack_policy, auto_receipt, can_auto_send, parse_switch_cmd, should_auto_ack, status_line
@@ -191,7 +192,7 @@ class Watcher(Marking):
     def __init__(self, settings: Any, relay: Relay, registry: Any, client: Any, proposals: Any,
                  clock: Callable[[], float] = time.time, sleep: Callable[[float], Any] = time.sleep,
                  log: Optional[Callable[[str], Any]] = None, save: bool = True,
-                 mono: Optional[Callable[[], float]] = None, ships: Any = None, keep_mail: bool = False) -> None:
+                 mono: Optional[Callable[[], float]] = None, ships: Any = None, sitesubs: Any = None, keep_mail: bool = False) -> None:
         """``clock`` is the wall clock (what is saved, the day of the daily line, marks' days); ``mono`` the monotonic one
         (the quiet time before a look, the waits of the mail, the operator's idle time, how long ago an event was fetched): a clock that
         is set back does not hold a look up.  An injected ``clock`` with no ``mono`` is used for both.  ``ships``: a ``ships.Ships``
@@ -210,6 +211,7 @@ class Watcher(Marking):
         self.admin_ref, self.admin_dirty, self.stopping, self.backoff = "", False, False, 0.0
         self.notices: List[Tuple[str, List[str]]] = []
         self.ships, self._ships_told = ships, ""
+        self.sitesubs, self._sites_told = sitesubs, ""
         self.scopes, self.pace, self.ages = Scopes(self.state, Path(settings.agent_home) / "dossiers.db", self.log), Pace(self.state), Ages(self.mono, self.clock)
         self._marks_q: List[Tuple[str, str, str]] = []          # (chat, scope, why) queued by chat_scope, applied after the look / the operator's turn
         self._marking: Dict[str, str] = {}                      # what is being run (by: look | ships | operator, focus: the chat looked at)
@@ -294,6 +296,7 @@ class Watcher(Marking):
             self._operator_lines()
             self._flush()
         self._ships()
+        self._sites()
         self._run_due()
         self._tell_ignored()
         self._tell_links()
@@ -564,7 +567,7 @@ class Watcher(Marking):
             stop.set()
             thread.join(timeout=0.2)
 
-    def _turn(self, text: str, focus: str, by: str, account: str = "") -> Tuple[Session, Optional[Exception]]:
+    def _turn(self, text: str, focus: str, by: str, account: str = "", known=()) -> Tuple[Session, Optional[Exception]]:
         """A FRESH session runs the first message ``text`` (``operator=False``: never an approval).  ``(session, the error a
         model or a tool raised or None)``; what was stopped in the middle (Ctrl+C) still shows the card it filed, then goes on up.
         ``by``: ``look`` (at the chat ``focus``) or ``ships`` (``account``: the creator's account the ERP gave): the tools know it."""
@@ -573,6 +576,7 @@ class Watcher(Marking):
         session = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line, notify=self._queue_notice,
                           scope=self._queue_mark)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
+        session.ctx.known.update(str(k) for k in known if str(k).strip())
         try:
             with self._keepalive():
                 session.turn(text, operator=False)
@@ -700,6 +704,56 @@ class Watcher(Marking):
                      f"关于{label}：", f"助手看了寄样的动静（{label}），给店主发了确认卡：", f"助手看寄样的动静（{label}）时问了店主（店主接着在这里回）：",
                      by="ships")
         self._ships_done(event)
+        self._save()
+
+    # ── the picking site's new submissions ──
+    def _sites(self) -> None:
+        """Poll when due; each submission gets its own fresh look and is acked only after that look is reported."""
+        if self.sitesubs is None or self.stopping:
+            return
+        events = []
+        if self.sitesubs.due(self.clock()):
+            events = self.sitesubs.poll()
+            problem = self.sitesubs.last_problem
+            if problem and problem != self._sites_told:
+                self._sites_told = problem
+                self.tell("选款网站的新提交没取到：" + scrub(plain(problem))[:120])
+            elif not problem:
+                self._sites_told = ""
+        for event in events[:SHIPS_PER_POLL]:
+            if self.stopping:
+                break
+            if self.pace.wait(False, self.clock())[0]:
+                self.tell("选款网站还有新提交没看（这一小时看的次数用完了）：网站会留着，下一小时再处理")
+                break
+            self._between()
+            self._site_look(event)
+            self._flush()
+        if len(events) > SHIPS_PER_POLL:
+            self.tell(f"选款网站这轮还有 {len(events) - SHIPS_PER_POLL} 份提交没看：网站会留着，下轮接着处理")
+
+    def _site_look(self, sub: dict) -> None:
+        label = f"选款网站提交 #{sub.get('id')}"
+        try:
+            text = sites_mod.first_message(sub)
+        except Exception as e:
+            self.log(f"看{label}：提交读不懂（{type(e).__name__}）")
+            self.tell(f"{label}读不懂（{type(e).__name__}）：网站还没回执，请你看一下")
+            return
+        self.log(f"看{label}")
+        self.pace.note(False, self.clock())
+        account = str(sub.get("account") or "")
+        session, error = self._turn(text, "", "sites", account, known=[account] if account else [])
+        if error is not None:
+            self.log(f"看{label} 出错：{type(error).__name__}")
+        self._report(session, error, self._card_of(session), label, f"看{label}时出错了（{{why}}）：网站还没回执，请你看一下",
+                     f"关于{label}：", f"助手看了{label}，给店主发了确认卡：", f"助手看{label}时问了店主（店主接着在这里回）：",
+                     by="sites")
+        if error is None and not session.capped and session.model_text.strip():
+            try:
+                self.sitesubs.ack(sub)
+            except Exception as e:
+                self.tell(f"{label}的网站回执没写上（{type(e).__name__}）：网站还留着这份提交，下轮再试")
         self._save()
 
     def _unreadable(self, ref: str, p: dict, e: RelayError) -> None:
@@ -1147,7 +1201,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         watcher = Watcher(settings, relay, registry, Client(settings), module.Proposals(settings) if module else None,
                           save=not (args.chat and args.force), keep_mail=bool(args.chat),         # (a look by hand with the lock saves its marks; --force saves nothing)
-                          ships=None if args.chat else ships_mod.Ships(settings))
+                          ships=None if args.chat else ships_mod.Ships(settings),
+                          sitesubs=None if args.chat else sites_mod.SiteSubmissions(settings))
         watcher.start()
         if args.chat:
             if not watcher.run_now(find_chat(relay, args.chat)):

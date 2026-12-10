@@ -65,7 +65,7 @@ def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError(P.refusal(pv), untrusted=True)          # (the refusal may quote a chat's name)
     payload = {**payload, **pv.payload}
     warn_other = bool(ctx.focus and ctx.focus != ref)
-    warn_not_hers = bool(ctx.by == "ships" and not _hers(settings, ref, ctx.focus_account))
+    warn_not_hers = bool(ctx.by in ("ships", "sites") and not _hers(settings, ref, ctx.focus_account))
     if warn_other or warn_not_hers:
         payload["auto_ok"] = False
     lines = ([OTHER_CHAT] if warn_other else []) + ([NOT_HERS] if warn_not_hers else []) + pv.lines

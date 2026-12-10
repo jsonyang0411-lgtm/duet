@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -64,6 +65,9 @@ STATE_DIR = "platform/sample-site"      # under HOME_DIR: catalog-map.json, the 
 MAP_FILE = "catalog-map.json"
 PLATFORMS_FILE = Path(__file__).resolve().parents[2] / "src" / "prm" / "platforms.py"
 HANDCARDS_FILE = Path(__file__).resolve().parents[2] / "src" / "prm" / "handcards.py"     # (its 2×2 collage test)
+DRAFT_CONTEXT_FILE = Path(__file__).resolve().parent / "draft_context.py"
+TASK_STAGE_FILE = Path(__file__).resolve().parent / "task_stage.py"
+VISUAL_FILE = Path(__file__).resolve().parents[2] / "sample_site" / "visual.py"
 
 _OWNER = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")          # a style code / an item code of 聚水潭 (the site's too)
@@ -87,6 +91,11 @@ IMAGE_SOURCE_MAX = 12 * 1024 * 1024     # what is downloaded at most
 IMAGE_EDGE = 640                        # the longer edge after shrinking
 JST_GAP_SEC = 3.0                       # between two read-only 聚水潭 calls
 MAX_STYLES = 60
+FULL_SOURCE = "full"                   # every on-sale style the shop catalogue and the hat index both know
+FULL_MAX_STYLES = 1000                  # the site's P2 cap (the old sources keep MAX_STYLES = 60)
+FULL_GROUP = "主推货盘"
+FULL_REST_GROUP = "全店图库"
+DEFAULT_HAT_INDEX = "~/.claude-relay/platform/hat-index"
 TB_SOURCE, HOT_SOURCE = "tb_shop", "jst_hot30"
 HUOPAN_SOURCE = "huopan"                # the 货盘's own list (``build_huopan``)
 HUOPAN_GROUP = "上新"                    # the group the 上新 picture's styles make on the site, after the 货盘's
@@ -103,7 +112,8 @@ DEFAULTS = {
     "catalog": {"source": "tb_shop", "days": 30, "top_n": 20, "walk_max": 60, "tb_listings": 300,
                 "pinned": [], "excluded": [], "styles": [], "names": {},
                 "descs": {}, "min_stock": 1, "image_url": IMAGE_URL, "image_hosts": [], "prefer_items": [],
-                "extra_images": 4, "huopan_file": "", "huopan_new_file": "", "huopan_stock": False},
+                "extra_images": 4, "huopan_file": "", "huopan_new_file": "", "huopan_stock": False,
+                "hat_index": ""},
 }
 
 
@@ -210,10 +220,13 @@ class SiteClient:
         self.url, self._token, self.timeout = url.rstrip("/"), token, timeout
         self._open = opener or open_no_redirect
 
-    def _call(self, method: str, path: str, body=None, raw: Optional[bytes] = None, content_type: str = ""):
+    def _call(self, method: str, path: str, body=None, raw: Optional[bytes] = None, content_type: str = "",
+              content_encoding: str = ""):
         data, headers = None, {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
         if raw is not None:
             data, headers["Content-Type"] = raw, content_type or "application/octet-stream"
+            if content_encoding:
+                headers["Content-Encoding"] = content_encoding
         elif body is not None:
             data, headers["Content-Type"] = json.dumps(body, ensure_ascii=False).encode("utf-8"), "application/json"
         request = urllib.request.Request(f"{self.url}/admin/api/{path}", data=data, method=method, headers=headers)
@@ -257,12 +270,24 @@ class SiteClient:
     def put_catalog(self, doc: dict) -> dict:
         return self._call("PUT", "catalog", body=doc)
 
+    def put_visual_index(self, entries: list) -> dict:
+        # A thousand colours × 96 float values does not fit the site's 16 MiB JSON cap uncompressed.
+        raw = json.dumps({"entries": entries}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return self._call("POST", "visual-index", raw=gzip.compress(raw), content_type="application/json",
+                          content_encoding="gzip")
+
     def create_link(self, *, ref: str, owner: str, max_items: int, expires_days: int, ask_account: bool = False,
-                    general: bool = False, max_uses: Optional[int] = None) -> dict:
+                    general: bool = False, max_uses: Optional[int] = None, platform: Optional[str] = None,
+                    tier_level: Optional[int] = None, tier_label: Optional[str] = None,
+                    visible_groups: Optional[list] = None) -> dict:
         body = {"ref": ref, "owner": owner, "kind": "general" if general else "personal", "max_items": max_items,
                 "expires_days": expires_days, "ask_account": bool(ask_account)}
         if general and max_uses:
             body["max_uses"] = max_uses
+        for key, value in (("platform", platform), ("tier_level", tier_level), ("tier_label", tier_label),
+                           ("visible_groups", visible_groups)):
+            if value is not None:
+                body[key] = value
         value = self._call("POST", "links", body=body)
         if not str(value.get("url") or "").startswith(("https://", "http://")):
             raise SiteError("error", "选款网站建了链接，可回答里没有地址")
@@ -433,15 +458,18 @@ def colour_label(colour) -> str:
     return _COLOUR_HEAD.sub("", str(colour or "").strip())[:60] or "默认"
 
 
-def shop_index(products: Optional[dict], shop: str = "dy") -> dict:
+def shop_index(products: Optional[dict], shop: str = "dy", *, on_sale_only: bool = False) -> dict:
     """聚水潭 item code -> the shop's products that sell it, from kb/products.json (the SKUs' ``code``):
-    ``{code: [{"item_id", "sku_id", "title", "image_file"}]}``."""
+    ``{code: [{"item_id", "sku_id", "title", "image_file"}]}``.  ``on_sale_only`` is for ``full``: the old sources keep
+    their historical treatment of a SKU whose catalogue row says nothing about its sale state."""
     index: dict = {}
     part = ((products or {}).get("platforms") or {}).get(shop) or {}
     for item in part.get("items") or []:
         if not isinstance(item, dict):
             continue
         for sku in item.get("skus") or []:
+            if on_sale_only and isinstance(sku, dict) and sku.get("on_sale") is False:
+                continue
             code = str((sku or {}).get("code") or "")
             if _CODE.match(code) and sku.get("id"):
                 index.setdefault(code, []).append({"item_id": str(item.get("id") or ""), "sku_id": str(sku["id"]),
@@ -669,8 +697,9 @@ def style_pictures(colours: list, style_map: dict, index: dict, local_image: Opt
 
 # ── the catalogue ───────────────────────────────────────────────────────────
 
-def build_catalog(conf: dict, *, jst: Callable, products: Optional[dict], fetch: Optional[Callable] = None,
-                  local_image: Optional[Callable] = None, sleep: Callable = time.sleep, say: Callable = None) -> dict:
+def build_catalog(conf: dict, *, jst: Optional[Callable], products: Optional[dict], fetch: Optional[Callable] = None,
+                  local_image: Optional[Callable] = None, sleep: Callable = time.sleep, say: Callable = None,
+                  reserved: Optional[Callable] = None, hat_index=None) -> dict:
     """The catalogue by this Mac's rule: ``{"doc", "images": {key: (bytes, type)}, "map", "notes", "source", "styles":
     [{"rank", "code", "name", "sales", "colours"}], "skipped": [{"rank", "code", "name", "sales", "why"}]}``.
 
@@ -690,8 +719,11 @@ def build_catalog(conf: dict, *, jst: Callable, products: Optional[dict], fetch:
     if source == HUOPAN_SOURCE:
         return build_huopan(conf, jst=jst, products=products, fetch=fetch, local_image=local_image, sleep=sleep,
                             say=say)
+    if source == FULL_SOURCE:
+        return build_full(conf, products=products, fetch=fetch, local_image=local_image, say=say,
+                          reserved=reserved, hat_index=hat_index)
     if source not in RANKERS:
-        raise SiteError("unconfigured", f"catalog.source 只能是 {'、'.join([*RANKERS, HUOPAN_SOURCE])}")
+        raise SiteError("unconfigured", f"catalog.source 只能是 {'、'.join([*RANKERS, HUOPAN_SOURCE, FULL_SOURCE])}")
     notes = []
     try:
         ranked = RANKERS[source](catalog_conf, jst, sleep)
@@ -1020,6 +1052,300 @@ def build_huopan(conf: dict, *, jst: Callable, products: Optional[dict], fetch: 
             "source": HUOPAN_SOURCE}
 
 
+# ── the whole on-sale catalogue (source: full) ───────────────────────────────
+
+_FULL_MODULES: dict = {}
+
+
+def _full_module(kind: str):
+    """Load one of full's repo-local helpers only when this source needs it (never for the old sources)."""
+    if kind not in _FULL_MODULES:
+        path, name = {"task_stage": (TASK_STAGE_FILE, "webot_task_stage"),
+                      "draft_context": (DRAFT_CONTEXT_FILE, "webot_draft_context"),
+                      "visual": (VISUAL_FILE, "webot_sample_site_visual")}[kind]
+        try:
+            spec = importlib.util.spec_from_file_location(name, str(path))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception as e:
+            raise SiteError("unconfigured", f"full 目录需要 {path}：{type(e).__name__}") from None
+        _FULL_MODULES[kind] = module
+    return _FULL_MODULES[kind]
+
+
+def _full_category(name: str, platforms) -> str:
+    """The first hat-type word of a listing title (platforms.HAT_WORDS), longest at the same position; 「其他」."""
+    text = str(name or "")
+    hits = [(text.find(word), -len(word), word) for word in getattr(platforms, "HAT_WORDS", ()) if word in text]
+    return min(hits)[2] if hits else "其他"
+
+
+def _read_local_picture(path: Optional[Path]) -> bytes:
+    if path is None:
+        return b""
+    try:
+        return path.read_bytes() if path.is_file() and path.stat().st_size <= IMAGE_SOURCE_MAX else b""
+    except OSError:
+        return b""
+
+
+def _square_file(hat_index: Optional[Path], style: str, colour: str) -> bytes:
+    """The conventional local colour square; path components are data, never allowed to escape the index."""
+    if hat_index is None or not _CODE.match(style) or not colour or any(
+            c in colour for c in ("/", "\\", "\x00", "\n", "\r")) or colour in (".", ".."):
+        return b""
+    return _read_local_picture(hat_index / style / "sku_squares" / f"square_{style}_{colour}.jpg")
+
+
+def _coverage(candidates: dict) -> tuple:
+    """Pick one platform coverage shared by as many codes as possible: (shops in dy/xhs order, their codes).
+
+    A dual-platform style exposes every shown code on both links, so codes only one shop can order must not be mixed
+    into it.  Two-platform coverage wins a tie; dy wins the remaining tie for compatibility with the old catalogue.
+    """
+    groups: dict = {}
+    codes = set().union(*(set(rows) for rows in candidates.values())) if candidates else set()
+    for code in codes:
+        available = frozenset(shop for shop in ("dy", "xhs") if code in candidates.get(shop, {}))
+        if not available:
+            continue
+        for wanted in (frozenset(("dy",)), frozenset(("xhs",)), frozenset(("dy", "xhs"))):
+            if wanted <= available:
+                groups.setdefault(wanted, set()).add(code)
+    if not groups:
+        return (), set()
+    wanted = max(groups, key=lambda w: (len(groups[w]), len(w), w == frozenset(("dy",))))
+    return tuple(shop for shop in ("dy", "xhs") if shop in wanted), groups[wanted]
+
+
+def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = None,
+               titles: Optional[list] = None, entries: Optional[list] = None, hat_index=None,
+               reserved: Optional[Callable] = None, local_image: Optional[Callable] = None,
+               fetch: Optional[Callable] = None, say: Optional[Callable] = None,
+               task_stage=None, draft_context=None, visual=None, platforms=None) -> dict:
+    """Build every style shared by the live dy/xhs catalogue and the hat index, without a 聚水潭 call.
+
+    ``skus`` is the index's ``{style: [{code, colour, spec}]}``; ``titles`` its one-style shop listing titles;
+    ``entries`` its picture entries.  The optional module arguments are test seams; production loads the same repo
+    files lazily.  ``reserved(code, style, item_id) -> str`` is normally ``platforms.reserved_hat(..., ids=())``: a
+    public full catalogue excludes every reserved style, including one kept for a named creator.  The answer has the
+    old builders' keys plus ``visual`` (one 96-d entry per shown colour).
+    """
+    say = say or (lambda text: None)
+    catalog_conf = conf["catalog"]
+    root = Path(hat_index or catalog_conf.get("hat_index") or DEFAULT_HAT_INDEX).expanduser()
+    task_stage = task_stage or _full_module("task_stage")
+    draft_context = draft_context or _full_module("draft_context")
+    visual = visual or _full_module("visual")
+    platforms = platforms or _load_platforms()
+    if skus is None:
+        skus = task_stage.read_skus(root)
+    if not isinstance(skus, dict) or not skus:
+        raise SiteError("unconfigured", f"full 目录读不到帽子图库的 skus.json（{root}）")
+    titles = task_stage.read_titles(root) if titles is None else titles
+    title_of = {}
+    for style, title in titles or ():
+        title_of.setdefault(str(style), str(title))
+    entries = draft_context.index_entries({"hat_index": root}) if entries is None else entries
+    indexes = {shop: shop_index(products, shop, on_sale_only=True) for shop in ("dy", "xhs")}
+    hosts = image_hosts(catalog_conf)
+    fetch = fetch or (lambda url: fetch_picture(url, hosts))
+    names = catalog_conf.get("names") if isinstance(catalog_conf.get("names"), dict) else {}
+    descs = catalog_conf.get("descs") if isinstance(catalog_conf.get("descs"), dict) else {}
+    prefer = catalog_conf.get("prefer_items") or ()
+    notes, skipped, results = [], [], []
+    seen_codes: dict = {}
+    for shop in ("dy", "xhs"):
+        part = ((products or {}).get("platforms") or {}).get(shop) or {}
+        if part.get("ok") is False:
+            notes.append(f"{shop} 商品目录上次没同步成功：full 使用它保留下来的目录，请先重新同步")
+        if part.get("complete") is False:
+            notes.append(f"{shop} 商品目录上次没读全：full 可能少款，请先重新同步")
+
+    for style in sorted(str(s) for s in skus):
+        rows = skus[style]
+        if not _CODE.match(style) or not isinstance(rows, list):
+            continue
+        clean, codes = [], []
+        for row in rows:
+            code = str(row.get("code") or "") if isinstance(row, dict) else ""
+            if not _CODE.match(code):
+                continue
+            if code in seen_codes:
+                notes.append(f"{style}：编码 {code} 已经放在 {seen_codes[code]}，这里不重复放")
+                continue
+            seen_codes[code] = style
+            clean.append(row)
+            codes.append(code)
+        if not clean:
+            continue
+        candidates = {}
+        for shop in ("dy", "xhs"):
+            chosen = pick_products(codes, indexes[shop], prefer=prefer)
+            found = {}
+            for code in codes:
+                item = chosen.get(code)
+                if item is None:
+                    continue
+                item_id = str(item.get("item_id") or "")
+                held = reserved(code, style, item_id) if reserved is not None else ""
+                if held:
+                    notes.append(f"{style}：{held}，full 不放")
+                    continue
+                found[code] = {"shop": shop, "item_id": item_id, "sku_id": str(item["sku_id"]), "style": style,
+                               "name": "", "title": str(item.get("title") or ""),
+                               "image_file": str(item.get("image_file") or ""),
+                               "colour": colour_label(next(r for r in clean if r["code"] == code).get("colour")),
+                               "size": size_label(next(r for r in clean if r["code"] == code).get("spec"))}
+            candidates[shop] = found
+        shops, wanted = _coverage(candidates)
+        if not wanted:
+            skipped.append({"rank": None, "code": style, "name": title_of.get(style, ""), "sales": None,
+                            "why": "dy/xhs 在售目录和帽子图库没有共有的可下单编码，或者是独享款"})
+            continue
+        plain_titles = [item["title"] for shop in candidates.values() for item in shop.values()
+                        if item.get("title") and "专属" not in item["title"]]
+        name = str(names.get(style) or title_of.get(style) or (plain_titles[0] if plain_titles else "") or style).strip()[:60]
+        for shop in candidates.values():
+            for item in shop.values():
+                item["name"] = name
+        groups: dict = {}
+        for row in clean:
+            code = row["code"]
+            if code not in wanted:
+                continue
+            groups.setdefault(colour_label(row.get("colour")), []).append(row)
+
+        def raw_colour(code: str, colour: str) -> bytes:
+            try:
+                path, whole = draft_context.sku_picture(code, entries, root)
+            except Exception:
+                path, whole = None, False
+            if path is not None and not whole:
+                data = _read_local_picture(path)
+                if data:
+                    return data
+            data = _square_file(root, style, colour)
+            if data:
+                return data
+            try:
+                data = fetch(picture_url(catalog_conf, style, colour))
+            except Exception:
+                data = b""
+            if data:
+                return data
+            if local_image is not None:
+                for shop in ("dy", "xhs"):
+                    item = candidates.get(shop, {}).get(code)
+                    if item is not None:
+                        return local_image(item) or b""
+            return b""
+
+        colours, used = [], set()
+        for colour, colour_rows in groups.items():
+            data, kind = b"", ""
+            for row in colour_rows:
+                data, kind = shrink(raw_colour(row["code"], colour))
+                if data:
+                    break
+            if not data:
+                notes.append(f"{style}（{name}）{colour}：帽子图库和商品主图都没有能用的图，这个颜色没放")
+                continue
+            sizes = []
+            for row in colour_rows:
+                code = row["code"]
+                label = size_label(row.get("spec"))
+                if any(z["label"] == label for z in sizes):
+                    notes.append(f"{style}：{colour} {label} 有两个编码，只放了第一个")
+                    continue
+                sizes.append({"label": label, "sku": code})
+                used.add(code)
+            if not sizes:
+                continue
+            key = image_key(data)
+            colours.append({"name": colour, "image": key, "sizes": sizes, "_data": data, "_kind": kind})
+        shops, wanted = _coverage({shop: {code: row for code, row in candidates[shop].items() if code in used}
+                                   for shop in ("dy", "xhs")})
+        colours = [{**c, "sizes": [z for z in c["sizes"] if z["sku"] in wanted]} for c in colours]
+        colours = [c for c in colours if c["sizes"]]
+        if not colours:
+            skipped.append({"rank": None, "code": style, "name": name, "sales": None,
+                            "why": "没有能放上网站的颜色（没有图，或者各平台没有共有的可下单编码）"})
+            continue
+        primary = "dy" if "dy" in shops else "xhs"
+        style_map = {code: candidates[primary][code] for code in wanted}
+        plain_colours = [{k: v for k, v in c.items() if not k.startswith("_")} for c in colours]
+        extra = style_pictures(plain_colours, style_map, indexes[primary], local_image, extra_images_of(catalog_conf))
+        doc_style = {"code": style, "name": name, "colours": plain_colours, "group": FULL_REST_GROUP,
+                     "shops": [shop for shop in ("dy", "xhs") if shop in shops]}
+        category = _full_category(name, platforms)
+        if category:
+            doc_style["category"] = category
+        desc = str(descs.get(style) or "").strip()[:120]
+        if desc:
+            doc_style["desc"] = desc
+        if extra:
+            doc_style["images"] = [key for key, _data, _kind in extra]
+        style_images = {c["image"]: (c["_data"], c["_kind"]) for c in colours}
+        style_images.update({key: (data, kind) for key, data, kind in extra})
+        style_map_all = {}
+        for code in wanted:
+            if "dy" in shops:
+                style_map_all[code] = candidates["dy"][code]
+            if "xhs" in shops:
+                style_map_all[f"xhs:{code}"] = candidates["xhs"][code]
+        visual_rows = [{"code": style, "colour": c["name"], "image": c["image"],
+                        "vector": visual.feature_of_image(c["_data"])} for c in colours]
+        results.append({"doc": doc_style, "images": style_images, "map": style_map_all, "visual": visual_rows,
+                        "shown": {"rank": None, "code": style, "name": name, "sales": None,
+                                  "pictures": len({c["image"] for c in colours}) + len(extra),
+                                  "colours": [f"{c['name']}（{'/'.join(z['label'] for z in c['sizes'])}）"
+                                              for c in plain_colours]},
+                        "dy_items": {item["item_id"] for key, item in style_map_all.items()
+                                     if not key.startswith("xhs:")}})
+
+    pinned = []
+    first = str(catalog_conf.get("huopan_file") or "").strip()
+    more = str(catalog_conf.get("huopan_new_file") or "").strip()
+    if first:
+        pinned += read_huopan(first, FULL_GROUP)
+    if more:
+        pinned += read_huopan(more, HUOPAN_GROUP)
+    numbers = [row["no"] for row in pinned]
+    if len(set(numbers)) != len(numbers):
+        twice = sorted({n for n in numbers if numbers.count(n) > 1})
+        raise SiteError("unconfigured", "货盘和上新图的单子里有同一个序号：" + "、".join(f"{n:02d}" for n in twice))
+    used_numbers, pinned_styles = set(), set()
+    for row in pinned:
+        matches = [r for r in results if row["dy"] in r["dy_items"]]
+        if len(matches) != 1:
+            notes.append(f"{huopan_label(row['no'], row['group'])}：{'没有唯一一款' if matches else '没有一款'}能和这个抖店商品对上")
+            continue
+        found = matches[0]
+        if found["doc"]["code"] in pinned_styles or row["no"] in used_numbers:
+            notes.append(f"{huopan_label(row['no'], row['group'])}：这款或序号已经标过，后面这次不重复标")
+            continue
+        found["doc"].update(no=row["no"], group=row["group"], tags=[row["group"]])
+        found["shown"].update(no=row["no"], group=row["group"])
+        used_numbers.add(row["no"])
+        pinned_styles.add(found["doc"]["code"])
+    order = {FULL_GROUP: 0, HUOPAN_GROUP: 1, FULL_REST_GROUP: 2}
+    results.sort(key=lambda r: (order.get(r["doc"].get("group"), 2), r["doc"].get("no", 0), r["doc"]["code"]))
+    if len(results) > FULL_MAX_STYLES:
+        notes.append(f"full 一共有 {len(results)} 款能上架，网站最多 {FULL_MAX_STYLES} 款，后面的没放")
+    results = results[:FULL_MAX_STYLES]
+    if not results:
+        raise SiteError("error", "full 没有能放上网站的款：商品目录、skus.json、颜色图或独享款设置要检查")
+    doc = {"styles": [r["doc"] for r in results]}
+    images = {key: value for r in results for key, value in r["images"].items()}
+    mapping = {key: value for r in results for key, value in r["map"].items()}
+    visual_rows = [row for r in results for row in r["visual"]]
+    shown = [r["shown"] for r in results]
+    say(f"来源：full（dy + xhs 在售目录和帽子图库）；{len(doc['styles'])} 款、{len(visual_rows)} 个颜色")
+    return {"doc": doc, "images": images, "map": mapping, "visual": visual_rows, "notes": notes,
+            "styles": shown, "skipped": skipped, "source": FULL_SOURCE}
+
+
 def save_map(mapping: dict, home: Optional[Path] = None, version=None) -> Path:
     """Write catalog-map.json (0600, atomically): what an order's codes are changed by (``order_action``)."""
     path = state_dir(home) / MAP_FILE
@@ -1052,8 +1378,10 @@ def upload_catalog(client: SiteClient, built: dict, home: Optional[Path] = None,
             client.put_image(key, data, kind)
             sent += 1
     answer = client.put_catalog(built["doc"])
+    visual_answer = client.put_visual_index(built["visual"]) if "visual" in built else None
     save_map({**(keep or {}), **built["map"]}, home, version=answer.get("version"))
-    return {**answer, "images_sent": sent}
+    return {**answer, "images_sent": sent,
+            **({"visual_entries": visual_answer.get("entries")} if isinstance(visual_answer, dict) else {})}
 
 
 # ── a link for one creator, as a draft ──────────────────────────────────────
@@ -1099,6 +1427,8 @@ def clean_submission(raw: dict) -> Optional[dict]:
     return {"id": raw["id"], "rev": raw.get("rev") if isinstance(raw.get("rev"), int) else 1,
             "ref": str(raw.get("ref") or "") if _REF.match(str(raw.get("ref") or "")) else "",
             "kind": "general" if raw.get("kind") == "general" else "personal",
+            "platform": raw.get("platform") if raw.get("platform") in ("dy", "xhs") else "dy",
+            "tier_label": _text(raw.get("tier_label"), 40),
             "account": account if _ACCOUNT.match(account) else "", "items": items[:10],
             "receiver": {key: _text(receiver.get(key), limit) for key, limit in (
                 ("name", 30), ("phone", 20), ("province", 20), ("city", 20), ("district", 20), ("address", 120))},
@@ -1128,26 +1458,33 @@ def stopped_result(error: SiteError) -> dict:
 # ── her choice as a sample order ────────────────────────────────────────────
 
 def order_action(order: dict, mapping: dict, conf: dict) -> dict:
-    """The ``jst.sample_order`` of one submission (the bot's ``meta.site_order``: ``{"id", "account", "items":
-    [{"sku", …}], "receiver": {…, "phone": 〈手机N〉}}``): each code changed by the map to the shop's product and SKU
-    id, one of each, the receiver as she typed it.  ``SiteError("refused")`` says what stands in the way (a code the
-    map does not know: the catalogue was rebuilt on another Mac, say)."""
+    """The ``jst.sample_order`` of one submission, on the link's own platform.  dy keeps the old un-namespaced map
+    keys; xhs reads ``xhs:<code>`` and never falls back to a dy product.  A submission without ``platform`` behaves
+    exactly as the old dy-only one."""
     account = str(order.get("account") or "").strip()
+    platform = str(order.get("platform") or conf.get("shop") or "dy")
+    if platform not in ("dy", "xhs"):
+        raise SiteError("refused", "这份提交的平台认不出：重新生成并上传双平台目录后再试")
     if not _ACCOUNT.match(account):
-        raise SiteError("refused", "不知道她的抖音号（链接没让她填，合作单上也没有）：在达人名单里补上抖音号，机器人下一轮会自己再试")
+        label = "抖音号" if platform == "dy" else "小红书号"
+        raise SiteError("refused", f"不知道她的{label}（链接没让她填，合作单上也没有）：在达人名单里补上{label}，"
+                                   "机器人下一轮会自己再试")
     items: dict = {}
     for item in order.get("items") or []:
         code = str((item or {}).get("sku") or "")
-        entry = mapping.get(code)
-        if entry is None or entry.get("shop") != conf.get("shop"):
-            raise SiteError("refused", f"她选的编码 {code} {_this()}的目录表里没有（目录是别的电脑传的？）："
+        entry = mapping.get(f"{platform}:{code}")
+        if platform == "dy" and entry is None:
+            entry = mapping.get(code)
+        if entry is None or entry.get("shop") != platform:
+            raise SiteError("refused", f"她选的编码 {code} 在{_this()}的 {platform} 目录表里没有"
+                                       "（目录是别的电脑传的，或者这个编码只有另一家店卖）："
                                        f"在{_this()}上重新生成并上传一次目录，机器人下一轮会自己再试")
         skus = items.setdefault(str(entry["item_id"]), [])
         if not any(s["sku_id"] == str(entry["sku_id"]) for s in skus):
             skus.append({"sku_id": str(entry["sku_id"]), "qty": 1})
     if not items:
         raise SiteError("refused", "这份提交里没有选款")
-    action = {"action": "jst.sample_order", "shop": conf.get("shop") or "dy", "creator_platform": "dy",
+    action = {"action": "jst.sample_order", "shop": platform, "creator_platform": platform,
               "creator_account": account, "items": [{"item_id": k, "skus": v} for k, v in items.items()]}
     receiver = order.get("receiver") if isinstance(order.get("receiver"), dict) else {}
     action["receiver"] = {key: str(receiver.get(key) or "") for key in
@@ -1319,8 +1656,20 @@ def main(argv=None) -> int:
         products = platforms.load_catalog(workspace) if workspace else None
         if products is None:
             raise SiteError("unconfigured", "没有抖店商品目录（kb/products.json）：先跑 worker.py --sync-products")
-        built = build_catalog(conf, jst=jst_runner(platforms, cfg, say=print), products=products,
-                              local_image=_local_image(workspace), say=print)
+        full = conf["catalog"].get("source") == FULL_SOURCE
+        reserved = hat_index = None
+        if full:
+            hat_index = _full_module("draft_context").options(config)["hat_index"]
+            if conf["catalog"].get("hat_index"):
+                hat_index = Path(conf["catalog"]["hat_index"]).expanduser()
+
+            def reserved(code, style, item_id):
+                return platforms.reserved_hat(cfg, code=code, style=style, item_id=item_id, ids=())
+
+        # full reads only the synced shop catalogue and the local hat index; the old sources still get their JST runner.
+        runner = None if full else jst_runner(platforms, cfg, say=print)
+        built = build_catalog(conf, jst=runner, products=products, local_image=_local_image(workspace), say=print,
+                              reserved=reserved, hat_index=hat_index)
         if built["source"] == HUOPAN_SOURCE:
             print_huopan(built)
         else:

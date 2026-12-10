@@ -111,6 +111,8 @@ class Tools:
         ref = str(op.get("ref") or "").strip().lower()
         if ctx.by == "ships":
             return "这一轮是看寄样的动静，不是在看聊天：不能连也不能断聊天。要连的，告诉店主，由他来。"
+        if ctx.by == "sites":
+            return "这一轮是看网站提交，不是在看聊天：不能连也不能断聊天。要连的，告诉店主，由他来。"
         if ctx.by == "look" and ref != ctx.focus:
             return f"这一轮是在看聊天 {ctx.focus}：只能连、断正在看的这个聊天，别的聊天要连、要断就告诉店主，由他来。"
         return ""

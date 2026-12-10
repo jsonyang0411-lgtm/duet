@@ -180,6 +180,8 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
     """``(ok, reason)``: whether a background look's proposed bundle may execute automatically under current switches and policy."""
     if not items:
         return False, "empty"
+    if by == "sites":
+        return False, "site_review"
     pol = policy_of(settings)
     max_items = int(pol.get("max_items", 1))
     if max_items < 1 or len(items) > max_items:

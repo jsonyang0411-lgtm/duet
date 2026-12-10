@@ -11,6 +11,8 @@
                                   # write tools were tried on a practice deck; reading a deck works either way
       "ships_minutes": 20,        # how often the WeChat door asks 聚水潭 which parcels left / were signed for (ships.py
                                   # reads and clamps it itself: 0 = never, else 5–240)
+      "site_poll_minutes": 0,     # picking-site submissions: 0 = off, else 1–240 minutes
+      "site_tiers": {"dy": {"low_max_sales": 250000, "low_items": 3}},  # configurable link tiers and item limits
       "heartbeat_sec": 120,      # read-only relay keepalive during a slow model turn; 0 or a negative value disables
       "auto_ack": {"text": "…", "cooldown_sec": 1800, "kinds": ["image", "file"],
                     "keywords": ["手卡", "提报"], "ignore_short_patterns": ["^谢谢[～~]*$"]}
@@ -47,7 +49,8 @@ WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
 PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000}
-DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20, "deck_writes": "off"}
+DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
+            "site_poll_minutes": 0, "deck_writes": "off"}
 
 
 class SettingsError(Exception):
@@ -169,7 +172,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
     section = config.get("agent") or {}
     if not isinstance(section, dict):
         raise SettingsError("config.json 的 agent 要是一个对象")
-    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "auto_ack", "settle_sec", "heartbeat_sec"})
+    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "auto_ack", "settle_sec", "heartbeat_sec", "site_tiers"})
     if unknown:
         raise SettingsError(f"config.json 的 agent 里有不认识的项：{'、'.join(unknown)}")
     if section.get("auto_send") is not None and not isinstance(section.get("auto_send"), dict):
@@ -178,6 +181,9 @@ def load(config_file: Optional[Path] = None) -> Settings:
         raise SettingsError("config.json 的 agent.settle_sec 要是一个对象")
     if section.get("auto_ack") is not None and not isinstance(section.get("auto_ack"), dict):
         raise SettingsError("config.json 的 agent.auto_ack 要是一个对象")
+    if section.get("site_tiers") is not None and not isinstance(section.get("site_tiers"), dict):
+        raise SettingsError("config.json 的 agent.site_tiers 要是一个对象")
+    _int(section.get("site_poll_minutes"), 0, 0, 240, "site_poll_minutes")
     heartbeat = section.get("heartbeat_sec")
     if heartbeat is not None and (isinstance(heartbeat, bool) or not isinstance(heartbeat, (int, float))
                                   or heartbeat != heartbeat or abs(heartbeat) == float("inf")):
