@@ -167,3 +167,52 @@ def test_the_answer_to_look_at_a_card_starts_with_the_card_marker_in_every_part(
     assert d.item()["state"] == "proposed" and d.relay.sends_to(HER) == []                 # (looking at it did nothing)
     d.operator_says("看 9")
     assert d.told()[-1] == "没有 #9 这张确认卡，什么都没动。"                              # (a refusal is a sentence: no marker)
+
+
+# ── comparison sheets: return_match / hat_match and turns that show a sheet before filing a card ──
+
+def _add_sheet_tool(d, name: str, filename: str):
+    from src.agent.base import READ, Tool, ToolResult
+    from agent_wechat_support import PNG
+    p = d.tmp / "assistant" / "sheets" / filename
+    p.write_bytes(PNG)
+    d.registry.add(Tool(name, name, {"type": "object", "properties": {}}, READ, lambda ctx, a: ToolResult(f"对图单：{p}", images=[p])))
+    return p
+
+
+def test_return_match_sheet_rides_with_a_card_and_with_an_operator_reply_without_a_card(d):
+    _add_sheet_tool(d, "return_match", "退样对图单.png")
+    d.client.replies += [rep("", ("return_match", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("请看")]
+    d.look()
+    assert d.relay.went[0][2] == ["退样对图单.png"] and d.relay.went[1][2] == []
+    d.relay.went.clear()
+    d.client.replies += [rep("", ("return_match", {})), rep("先看这张对图单，确认后再建")]
+    d.operator_says("看看她退的图")
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == ["退样对图单.png"]
+    d.relay.went.clear()
+    d.client.replies += [rep("好的")]
+    d.operator_says("知道了")
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == []                              # (previous turn's sheet is not sent again)
+
+
+def test_comparison_sheet_rides_with_notify_operator_when_a_look_files_no_card(d):
+    _add_sheet_tool(d, "return_match", "退样对图单.png")
+    d.client.replies += [rep("", ("return_match", {})), rep("", ("notify_operator", {"text": "请看对图单确认款式"})), rep("问了店主")]
+    d.look()
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == ["退样对图单.png"]
+    d.relay.went.clear()
+    d.client.replies += [rep("", ("return_match", {})), rep("不用处理")]
+    d.look(wait=50)
+    assert d.relay.went == []                                                                # (a silent look stays silent)
+
+
+def test_hat_match_sheet_is_a_fallback_when_no_compare_or_return_sheet_was_made(d):
+    _add_sheet_tool(d, "hat_match", "候选并排图.png")
+    d.client.replies += [rep("", ("hat_match", {})), rep("候选图发你看看")]
+    d.operator_says("帮我认一下这张图")
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == ["候选并排图.png"]
+    d.relay.went.clear()
+    d.client.replies += [rep("", ("hat_match", {}), ("compare_sheet", {})), rep("正式对图单做好了")]
+    d.operator_says("出正式对图单")
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == ["对图单.png"]                  # (compare_sheet supersedes hat_match)
+

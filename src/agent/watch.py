@@ -464,8 +464,10 @@ class Watcher(Marking):
             self._remember(f"{card_note}\n{fence_card(card)}")
             if error is None and said:
                 self.tell_model(said)
-        for words, files in self.notices:
-            self.tell_model(words, files, head=head)
+        sheets = [] if card else self._sheet_files(session)
+        for i, (words, files) in enumerate(self.notices):
+            extra = [p for p in sheets if p not in files] if i == 0 and sheets else []
+            self.tell_model(words, list(files) + extra, head=head)
             self._remember(f"{ask_note}\n{wrap_untrusted(words)}")
         if error is None and (session.capped or not said) and not quiet:
             self.tell(f"{label}这次没看完（{'步数用完了' if session.capped else '没有写出结论'}）" + (later or "：请你看一下"))
@@ -577,18 +579,12 @@ class Watcher(Marking):
         card = self.proposals.card(session.id, session.ctx.turn) if self.proposals is not None else ""
         return card if OPEN_MARK in card else ""
 
-    def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
-        """The pictures that go with a card: what its proposals list, and the comparison sheets the session made."""
+    def _allowed_files(self, paths: List[str]) -> List[str]:
+        """Existing files inside the work folder, the comparison-sheet folder, or shop assets (order kept, duplicates dropped)."""
         work, sheets = Path(self.settings.workspace).resolve(), (Path(self.settings.home) / "assistant").resolve()
-        assets = assets_of(self.settings)                                   # (the shop's own material: a card may list ``assets/…``)
-        found = []
-        for line in card.splitlines():
-            if line.startswith("   图："):                                   # (the card's layout is a contract)
-                rel = line[len("   图："):]
-                found.append(str(attach_path(work, assets, rel)) if rel.startswith("assets/") and assets is not None else str(work / rel))
-        found += [p for name, pics in session.shown[since:] if name == "compare_sheet" for p in pics]
+        assets = assets_of(self.settings)
         out = []
-        for path in dict.fromkeys(found):
+        for path in dict.fromkeys(paths):
             try:
                 real = Path(path).resolve()
                 if real.is_file() and (work in real.parents or sheets in real.parents or (assets is not None and assets in real.parents)):
@@ -596,6 +592,23 @@ class Watcher(Marking):
             except (OSError, RuntimeError, ToolError):
                 continue
         return out
+
+    def _sheet_files(self, session: Session, since: int = 0) -> List[str]:
+        """Comparison sheets made in ``session.shown[since:]``: ``compare_sheet`` / ``return_match`` first, falling back to
+        ``hat_match`` when neither ran."""
+        primary = [p for name, pics in session.shown[since:] if name in ("compare_sheet", "return_match") for p in pics]
+        raw = primary or [p for name, pics in session.shown[since:] if name == "hat_match" for p in pics]
+        return self._allowed_files(raw)
+
+    def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
+        """The pictures that go with a card: what its proposals list, and the comparison sheets the session made."""
+        work, assets = Path(self.settings.workspace).resolve(), assets_of(self.settings)
+        found = []
+        for line in card.splitlines():
+            if line.startswith("   图："):                                   # (the card's layout is a contract)
+                rel = line[len("   图："):]
+                found.append(str(attach_path(work, assets, rel)) if rel.startswith("assets/") and assets is not None else str(work / rel))
+        return self._allowed_files(found + self._sheet_files(session, since))
 
     # ── the operator ──
     def _operator(self) -> Session:
@@ -688,14 +701,15 @@ class Watcher(Marking):
         self._op_at = self.mono()
         if card:
             self._send_card(card, self._card_files(session, card, before))
+        sheets = [] if (card or handled or coded) else self._sheet_files(session, before)
         if handled and out.startswith(CARD_MARK + "\n"):               # (「看 N」: the card as code lists it: marked, and cut in parts like every card)
             self._send_card(clean_terminal(out[len(CARD_MARK) + 1:]))
         elif handled or coded:
             self.tell(out)                                          # (code's words: sent as they are)
         elif session.model_text.strip():
-            self.tell_model(session.model_text)
+            self.tell_model(session.model_text, sheets)
         elif not card:
-            self.tell(out)
+            self.tell(out, sheets)
         for words, files in self.notices:
             self.tell_model(words, files)
 
