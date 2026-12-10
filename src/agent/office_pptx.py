@@ -276,16 +276,20 @@ def _set_paragraph(p: Any, line: str, font_size: Any = None, clear_highlight: bo
         t = run.makeelement(qn("a:t"), {})
         run.append(t)
     t.text = line
-    from pptx.util import Pt
-    for run in p.runs:
-        if font_size is not None:
-            run.font.size = Pt(float(font_size))
-        if clear_highlight:
-            for element in run._r.xpath("./a:rPr/a:highlight"):
-                element.getparent().remove(element)
+    props = run.find(qn("a:rPr"))
+    if font_size is not None:
+        if props is None:
+            props = run.makeelement(qn("a:rPr"), {})
+            run.insert(0, props)
+        props.set("sz", str(int(round(float(font_size) * 100))))
     if clear_highlight:
-        for element in p._p.xpath("./a:endParaRPr/a:highlight"):
-            element.getparent().remove(element)
+        if props is not None:
+            for element in props.findall(qn("a:highlight")):
+                props.remove(element)
+        end = p.find(qn("a:endParaRPr"))
+        if end is not None:
+            for element in end.findall(qn("a:highlight")):
+                end.remove(element)
 
 
 def _set_text(text_frame: Any, text: str, font_size: Any = None, clear_highlight: bool = False) -> None:
@@ -355,7 +359,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
     ``{"shape": "s5#7", "cell": "r2c3", "text": "…"}`` (a table cell) or ``{"shape": "s5#4", "picture": Path}`` (replace a picture
     or remove an ordinary text/shape placeholder, centred in its box).  ``box: [left_cm, top_cm, width_cm, height_cm]`` overrides
     the rectangle; ``picture + box`` without ``shape`` inserts on slide 1.  ALL of it is checked before anything is written."""
-    if not isinstance(fills, (list, tuple)) or (not fills and not copy_slide):
+    if not isinstance(fills, (list, tuple)) or (not fills and not copy_slide and not delete_slides):
         raise OfficeError("fills 要写成列表：[{\"shape\": \"s5#2\", \"text\": \"…\"}]。")
     if len(fills) > MAX_FILLS:
         raise OfficeError(f"一次最多 {MAX_FILLS} 处（写了 {len(fills)}）：分几次。")
@@ -581,44 +585,55 @@ def _replace_picture(slide: Any, old: Any, parent: Any, data: bytes, box: Any = 
 
 
 def _native_preview(src: Path, folder: Path) -> List[str]:
-    """Real slide PNGs through PowerPoint COM, or LibreOffice + PyMuPDF when present; [] means use the fallback."""
-    if os.name == "nt":
-        try:
-            import win32com.client
-            app = win32com.client.DispatchEx("PowerPoint.Application")
-            deck = app.Presentations.Open(str(src.resolve()), WithWindow=False)
-            deck.Export(str(folder), "PNG")
-            deck.Close()
-            app.Quit()
-            files = sorted(folder.glob("*.png"), key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name)])
-            if files:
-                return [str(p) for p in files]
-        except Exception:
-            return []
+    """Real slide PNGs through LibreOffice + PyMuPDF when present.  PowerPoint COM is opt-in: an unactivated copy can
+    open a modal activation window and hang a worker.  [] means use the Pillow fallback."""
     try:
         import fitz
         import shutil
         import subprocess
         import tempfile
         exe = shutil.which("soffice") or shutil.which("libreoffice")
-        if not exe:
-            return []
-        with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run([exe, "--headless", "--convert-to", "pdf", "--outdir", tmp, str(src.resolve())],
-                           check=True, capture_output=True, timeout=90)
-            pdf = next(Path(tmp).glob("*.pdf"), None)
-            if pdf is None:
-                return []
-            doc = fitz.open(str(pdf))
-            out = []
-            for n, page in enumerate(doc, 1):
-                path = folder / ("page-%02d.png" % n)
-                page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).save(str(path))
-                out.append(str(path))
-            doc.close()
-            return out
+        if exe:
+            with tempfile.TemporaryDirectory() as tmp:
+                subprocess.run([exe, "--headless", "--convert-to", "pdf", "--outdir", tmp, str(src.resolve())],
+                               check=True, capture_output=True, timeout=90)
+                pdf = next(Path(tmp).glob("*.pdf"), None)
+                if pdf is not None:
+                    doc = fitz.open(str(pdf))
+                    out = []
+                    for n, page in enumerate(doc, 1):
+                        path = folder / ("page-%02d.png" % n)
+                        page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).save(str(path))
+                        out.append(str(path))
+                    doc.close()
+                    if out:
+                        return out
     except Exception:
-        return []
+        pass
+    if os.name == "nt" and os.environ.get("AGENT_PPTX_COM") == "1":
+        app = deck = None
+        try:
+            import win32com.client
+            app = win32com.client.DispatchEx("PowerPoint.Application")
+            deck = app.Presentations.Open(str(src.resolve()), WithWindow=False)
+            deck.Export(str(folder), "PNG")
+            files = sorted(folder.glob("*.png"), key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name)])
+            if files:
+                return [str(p) for p in files]
+        except Exception:
+            pass
+        finally:
+            if deck is not None:
+                try:
+                    deck.Close()
+                except Exception:
+                    pass
+            if app is not None:
+                try:
+                    app.Quit()
+                except Exception:
+                    pass
+    return []
 
 
 def _preview_font(size: int):
@@ -632,6 +647,17 @@ def _preview_font(size: int):
     return ImageFont.load_default()
 
 
+def _significant_overlap(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]) -> bool:
+    """More than a 6 px edge touch on both axes, covering over 15% of the smaller box."""
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    if width <= 6 or height <= 6:
+        return False
+    area_a = max(0, a[2] - a[0]) * max(0, a[3] - a[1])
+    area_b = max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+    return width * height > min(area_a, area_b) * 0.15
+
+
 def _diagnostic_preview(prs: Any, folder: Path) -> Tuple[List[str], List[str]]:
     """Pillow layout diagrams from real EMU coordinates, with approximate text-overflow / overlap warnings."""
     from PIL import Image, ImageDraw
@@ -643,11 +669,15 @@ def _diagnostic_preview(prs: Any, folder: Path) -> Tuple[List[str], List[str]]:
         canvas = Image.new("RGB", (width, height), "white")
         draw = ImageDraw.Draw(canvas)
         font = _preview_font(max(10, width // 80))
-        boxes = []
+        boxes, overlap_boxes = [], []
         for handle, shape, _parent in _walk(slide.shapes):
             left, top = int(shape.left * sx), int(shape.top * sy)
             right, bottom = int((shape.left + shape.width) * sx), int((shape.top + shape.height) * sy)
-            boxes.append((handle, shape, (left, top, right, bottom)))
+            entry = (handle, shape, (left, top, right, bottom))
+            boxes.append(entry)
+            text = shape.text_frame.text if getattr(shape, "has_text_frame", False) else ""
+            if text.strip() or hasattr(shape, "image"):
+                overlap_boxes.append(entry)
         for handle, shape, box in boxes:
             left, top, right, bottom = box
             text = shape.text_frame.text if getattr(shape, "has_text_frame", False) else ""
@@ -658,8 +688,8 @@ def _diagnostic_preview(prs: Any, folder: Path) -> Tuple[List[str], List[str]]:
             needed = lines * points * 1.25
             available = (bottom - top) / sy / 12700 if sy else 0
             overflow = bool(text and needed > available * 1.08)
-            overlap = any(other is not shape and not (right <= b[0] or b[2] <= left or bottom <= b[1] or b[3] <= top)
-                          for _h, other, b in boxes)
+            overlap = (bool(text.strip()) or hasattr(shape, "image")) and any(
+                other is not shape and _significant_overlap(box, b) for _h, other, b in overlap_boxes)
             colour = (190, 40, 40) if overflow or overlap else (170, 170, 170)
             if overflow:
                 warnings.append(f"第 {page} 页 {handle}：文字可能超出框（估算 {needed:.0f} > {available:.0f} 磅）")

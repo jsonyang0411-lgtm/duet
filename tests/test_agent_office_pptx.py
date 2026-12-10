@@ -30,8 +30,8 @@ def outbox(tmp_path):
     return tmp_path / "outbox"
 
 
-def fill(deck, outbox, fills, copy=None, name="填好"):
-    return office_pptx.fill_pptx(deck, outbox, name, copy, fills)
+def fill(deck, outbox, fills, copy=None, name="填好", delete_slides=None):
+    return office_pptx.fill_pptx(deck, outbox, name, copy, fills, delete_slides)
 
 
 def run_props(shape):
@@ -255,8 +255,76 @@ def test_preview_creates_one_png_per_slide_and_reports_layout_warnings(deck, out
     done = fill(deck, outbox, [{"shape": "s2#2", "text": "很长的文本" * 100}])
     preview = office_pptx.preview_pptx(done["path"], outbox)
     assert preview["renderer"] in ("native", "pillow") and len(preview["images"]) == 3
-    assert all(p.endswith(".png") and "手卡-preview" in p for p in preview["images"])
+    assert all(p.endswith(".png") and f"{done['path'].stem}-preview" in p for p in preview["images"])
     assert isinstance(preview["warnings"], list)
+
+
+def test_powerpoint_com_is_opt_in_and_closes_on_success_and_error(tmp_path, monkeypatch):
+    import shutil
+    import sys
+    import types
+
+    calls = []
+
+    class Deck:
+        fail = False
+
+        def Export(self, folder, fmt):
+            calls.append("export")
+            if self.fail:
+                raise RuntimeError("invented export failure")
+            (tmp_path / "slide1.png").write_bytes(b"png")
+
+        def Close(self):
+            calls.append("close")
+
+    deck = Deck()
+
+    class App:
+        def __init__(self):
+            self.Presentations = types.SimpleNamespace(Open=lambda path, WithWindow: calls.append("open") or deck)
+
+        def Quit(self):
+            calls.append("quit")
+
+    client = types.ModuleType("win32com.client")
+    client.DispatchEx = lambda name: calls.append("dispatch") or App()
+    package = types.ModuleType("win32com")
+    package.client = client
+    monkeypatch.setitem(sys.modules, "win32com", package)
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(office_pptx.os, "name", "nt")
+    monkeypatch.delenv("AGENT_PPTX_COM", raising=False)
+    assert office_pptx._native_preview(tmp_path / "demo.pptx", tmp_path) == [] and calls == []
+
+    monkeypatch.setenv("AGENT_PPTX_COM", "1")
+    assert office_pptx._native_preview(tmp_path / "demo.pptx", tmp_path) == [str(tmp_path / "slide1.png")]
+    assert calls == ["dispatch", "open", "export", "close", "quit"]
+    calls.clear()
+    deck.fail = True
+    assert office_pptx._native_preview(tmp_path / "demo.pptx", tmp_path) == []
+    assert calls == ["dispatch", "open", "export", "close", "quit"]
+
+
+def test_diagnostic_overlap_ignores_blank_boxes_edges_and_small_intersections(tmp_path):
+    from pptx.util import Inches
+
+    prs = Presentation()
+
+    def slide_with_boxes(texts, second_left):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(2)).text_frame.text = texts[0]
+        slide.shapes.add_textbox(Inches(second_left), Inches(1), Inches(2), Inches(2)).text_frame.text = texts[1]
+
+    slide_with_boxes(("", ""), 1)                 # blank boxes never count as overlapping
+    slide_with_boxes(("甲", "乙"), 2.95)          # about a 3 px edge touch
+    slide_with_boxes(("甲", "乙"), 2.8)           # > 6 px, but only 10% of the smaller box
+    slide_with_boxes(("甲", "乙"), 2.5)           # 25%: a real overlap to inspect
+    images, warnings = office_pptx._diagnostic_preview(prs, tmp_path)
+    assert len(images) == 4
+    assert not any(f"第 {page} 页" in warning for page in (1, 2, 3) for warning in warnings)
+    assert sum("第 4 页" in warning and "重叠" in warning for warning in warnings) == 2
 
 
 def test_text_with_a_lone_surrogate_or_a_non_character_is_refused_in_a_deck_too(deck, outbox):
@@ -341,12 +409,12 @@ def test_copied_slides_drop_tag_relationships_and_custom_tag_xml(deck, outbox, t
     from pptx.oxml.ns import nsdecls, qn
     from pptx.opc.constants import RELATIONSHIP_TYPE as RT
     from pptx.opc.packuri import PackURI
-    from pptx.opc.part import Part
+    from pptx.opc.package import Part
 
     prs = Presentation(str(deck))
     slide = prs.slides[1]
     tag_part = Part(PackURI("/ppt/tags/tag1.xml"), "application/vnd.openxmlformats-officedocument.presentationml.tags+xml",
-                    b'<p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>', prs.part.package)
+                    blob=b'<p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>', package=prs.part.package)
     rid = slide.part.relate_to(tag_part, RT.TAGS)
     slide._element.append(parse_xml(f'<p:custDataLst {nsdecls("p", "r")}><p:tags r:id="{rid}"/></p:custDataLst>'))
     tagged = tmp_path / "带标签.pptx"

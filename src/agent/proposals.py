@@ -211,7 +211,7 @@ class Proposals:
     # -- filing a proposal (the WRITE tools) ----------------------------------------------------------------------
 
     def _guard_single_xhs(self, ctx, kind: str, payload: dict) -> None:
-        """One single-product XHS plan per buyer/product/turn: steer the model to one merged named/samples plan."""
+        """One single-product XHS plan per buyer/turn: steer the model to one merged named/samples plan."""
         action = (payload or {}).get("action") or {}
         if kind != "platform" or action.get("action") != "xhs.direct_plan" or not action.get("item_id") or action.get("items_from"):
             return
@@ -219,9 +219,9 @@ class Proposals:
         creator = str(action.get("creator_platform_id") or "").strip().lower()
         for item in existing:
             other = (item.get("payload") or {}).get("action") or {}
-            if (other.get("action") == "xhs.direct_plan" and other.get("item_id") == action["item_id"]
+            if (other.get("action") == "xhs.direct_plan" and bool(other.get("item_id"))
                     and not other.get("items_from") and str(other.get("creator_platform_id") or "").strip().lower() == creator):
-                raise ToolError("这位买手这一款已经提议过一次单款口令：不要分建多个口令。改用 items_from = named + styles 合并 1–6 款，"
+                raise ToolError("这位买手已经提议过一次单款口令：不要分建多个口令。改用 items_from = named + styles 合并 1–6 款，"
                                 "或 items_from = samples 合并成 1 个口令和 9 折券。")
 
     def propose(self, ctx, kind: str, title: str, lines: List[str], payload: dict, run: Any = None,

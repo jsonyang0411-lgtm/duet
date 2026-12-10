@@ -411,7 +411,8 @@ def test_second_single_xhs_plan_in_one_turn_is_sent_back_to_named(env, monkeypat
     args = {"action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01", "item_id": XHS_ITEM, "commission_rate": 25}
     first = env.call("propose_platform_action", args, ctx)
     assert not first.error, first.text
-    second = env.call("propose_platform_action", args, ctx)
+    second_args = dict(args, item_id=XHS_ITEM + "_another")
+    second = env.call("propose_platform_action", second_args, ctx)
     assert second.error and "items_from = named" in second.text and "不要分建多个口令" in second.text
     assert len(env.rows()) == 1
 
