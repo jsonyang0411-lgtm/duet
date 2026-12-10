@@ -323,4 +323,26 @@ def test_order_preview_and_done_receipt_are_compact_while_keeping_safety_facts()
     assert done_lines == ["寄样单号：YP2612090000001（内部单号，不发给达人）", "读回：聚水潭现在写着「待发货」"]
 
 
+def test_operator_reply_flushes_to_wechat_before_a_due_chat_look_begins(d):
+    """Real case 2026-12-10: an already-finished operator reply must be delivered immediately instead of sitting in the
+    outbox while _run_due spends minutes looking at other chats."""
+    seen_before_look = []
+    real_run = d.w.run
+
+    def spy_run(ref, p, first=False):
+        seen_before_look.append(list(d.told()))
+        return real_run(ref, p, first=first)
+
+    d.w.run = spy_run
+    d.relay.event(HER, "other", at=T0)
+    d.step()
+    d.clock.advance(20)                                               # HER is now due
+    d.relay.say(ADMIN, "查一下进度", who="店主", at=int(d.clock()))
+    d.relay.event(ADMIN, "other")
+    d.client.replies += [rep("进度已经查好了"), rep("不用做什么")]
+    d.step()
+    assert seen_before_look and any("进度已经查好了" in t for t in seen_before_look[0])
+
+
+
 

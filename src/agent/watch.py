@@ -265,6 +265,7 @@ class Watcher(Marking):
             self._recent()
         if self.admin_dirty:
             self._operator_lines()
+            self._flush()
         self._ships()
         self._run_due()
         self._tell_ignored()
@@ -302,6 +303,7 @@ class Watcher(Marking):
         self._save()
         if self.admin_dirty:
             self._operator_lines()
+            self._flush()
             self._flush()
 
     def _take(self, body: dict) -> None:
@@ -416,6 +418,7 @@ class Watcher(Marking):
                 pending.pop(ref, None)
                 continue
             self.run(ref, pending[ref], first=scope == FIRST)
+            self._flush()
         self._held = {r: t for r, t in held.items() if r in pending}
         if full and self.pace.tell_due(self.clock()):
             self.tell(f"这一小时已经看了 {LOOKS_PER_HOUR} 次聊天，后面的 {full} 个先等着")
@@ -576,6 +579,7 @@ class Watcher(Marking):
             else:
                 self._between()
                 self._ships_look(event)
+                self._flush()
         if left:
             orders = len({str(e.get("order_no") or "") for e in left})
             self.tell(f"寄样有 {orders} 个单子有动静，没有看（{'、'.join(dict.fromkeys(why))}）：请你到聚水潭看一眼")
@@ -730,6 +734,7 @@ class Watcher(Marking):
             self._save()
             try:
                 self._operator_turn(ln)
+                self._flush()
             except Exception as e:                                  # (this one line is lost, told; the ones behind it are not)
                 self.log(f"店主的一句话 出错：{type(e).__name__}")
                 self.tell(f"店主的这一句没有处理成（{type(e).__name__}）：请再发一次")
