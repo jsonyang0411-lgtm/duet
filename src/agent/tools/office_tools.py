@@ -16,16 +16,16 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 from .. import changes, office, office_run
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import NOT_FOR_OTHERS, mask_phones, phone_in, texts_of
+from ..sendkind import NOT_FOR_OTHERS, assets_of, attach_path, mask_phones, phone_in, texts_of
 from ..wechat import RelayError, fetch_file, file_lines
 from .local_tools import TEXT_CAP, confine, fit_text, relative
 
 FILE_MAX_BYTES = 20 * 1024 * 1024
-PICTURE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
+PICTURE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
 KNOWN_EXTS = (".xlsx", ".xls", ".pptx", ".ppt", ".docx", ".doc", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".csv", ".txt")
 _REF = re.compile(r"^[0-9a-f]{12}$")
 _TYPES = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
@@ -89,15 +89,52 @@ def _no_phones(values: List[Any], where: str) -> None:
                 raise ToolError(f"{where}里有手机号（或〈手机N〉占位符）：手机号不写进文件，写之前请店主定（要给对方号码请店主自己发）。")
 
 
+def _asset_picture(ctx: Ctx, value: Any, what: str) -> Optional[Path]:
+    """Resolve a shop-asset picture (``assets/...``) inside ``assets_of(ctx.settings)``; None for non-assets paths."""
+    if not isinstance(value, str):
+        return None
+    parts = [p for p in value.strip().replace("\\", "/").split("/") if p]
+    if not parts or parts[0] != "assets":
+        return None
+    if any(p in NOT_FOR_OTHERS for p in parts):
+        raise ToolError(f"{what}：{value.strip()} 在单子 / 对图单 / 填表的文件夹里：不能放进要发出去的文件里。")
+    path = attach_path(Path(ctx.workspace), assets_of(ctx.settings), "/".join(parts))
+    if path.name.startswith("."):
+        raise ToolError(f"{what}：{value.strip()} 是隐藏文件：不能放进要发出去的文件里。")
+    return path
+
+
 def _picture_path(ctx: Ctx, value: Any, what: str) -> Path:
-    path = confine(ctx, value, what)
-    if any(part in NOT_FOR_OTHERS for part in relative(ctx, path).split("/")):
-        raise ToolError(f"{what}：{relative(ctx, path)} 在单子 / 对图单 / 填表的文件夹里（有收件人的地址、表格的内容，或者是给店主看的）：不能放进要发出去的文件里。")
+    asset = _asset_picture(ctx, value, what)
+    if asset is not None:
+        path, shown = asset, "/".join(p for p in str(value).strip().replace("\\", "/").split("/") if p)
+    else:
+        path = confine(ctx, value, what)
+        shown = relative(ctx, path)
+        if any(part in NOT_FOR_OTHERS for part in shown.split("/")):
+            raise ToolError(f"{what}：{shown} 在单子 / 对图单 / 填表的文件夹里（有收件人的地址、表格的内容，或者是给店主看的）：不能放进要发出去的文件里。")
     if not path.is_file() or path.suffix.lower() not in PICTURE_EXTS:
-        raise ToolError(f"{what}：{relative(ctx, path)} 不是工作目录里的图片文件（只认 {'、'.join(PICTURE_EXTS)}）。")
+        raise ToolError(f"{what}：{shown} 不是工作目录或 assets/ 素材里的图片文件（只认 {'、'.join(PICTURE_EXTS)}）。")
     if path.stat().st_size > FILE_MAX_BYTES:
         raise ToolError(f"{what}：这张图超过 20 MB。")
     return path
+
+
+def _picture_label(ctx: Ctx, picture: Path) -> str:
+    """Stable relative path recorded in ``.changes.json``: workspace-relative or ``assets/...``."""
+    real = picture.resolve()
+    work = Path(ctx.workspace).resolve()
+    try:
+        return str(real.relative_to(work)).replace(os.sep, "/")
+    except ValueError:
+        pass
+    assets = assets_of(ctx.settings)
+    if assets is not None:
+        try:
+            return "assets/" + real.relative_to(assets.resolve()).as_posix()
+        except ValueError:
+            pass
+    raise ToolError(f"插进去的图 {picture.name} 不在工作目录或店里素材目录里：不记录。")
 
 
 def _sent_how(ctx: Ctx, path: Path) -> str:
@@ -195,7 +232,7 @@ def _record(ctx: Ctx, done: dict, source: Path) -> None:
         picture = Path(item["path"])
         if picture not in seen:
             seen.add(picture)
-            pictures.append({"path": relative(ctx, picture), "sha256": changes.sha256_of(picture)})
+            pictures.append({"path": _picture_label(ctx, picture), "sha256": changes.sha256_of(picture)})
     try:
         changes.write(out, source.name, done.get("card") or done.get("lines") or [], pictures, done.get("warnings") or [])
     except OSError as e:
@@ -319,7 +356,7 @@ def register(registry: Registry, settings) -> None:
         "xlsx_fill",
         "照你写的计划把值写进一个 .xlsx 的副本（outbox/<out_name>.xlsx，原件不动，重名自动加 -2）。cells 每项 {cell: \"D7\", value: \"…\"}（最多 400 个），"
         "value 一律写成文字；要写成数字的加 number: true（只收 0.25 这样的小数，25% 要自己换成 0.25）；格子里已经有内容的不写，要盖掉加 overwrite: true"
-        "（旧的会写进报告）；公式格从不写；合并格只能写左上角；有下拉的格只能填下拉里有的；=、+、-、@ 开头的字按文字写。pictures 每项 {cell, path}（工作目录里的图，最多 30 张）。"
+        "（旧的会写进报告）；公式格从不写；合并格只能写左上角；有下拉的格只能填下拉里有的；=、+、-、@ 开头的字按文字写。pictures 每项 {cell, path}（工作目录里的图或 assets/ 商品主图，最多 30 张）。"
         "手机号不能写进文件。答复会逐格列出写了什么、没写什么、副本在哪、原件里副本保不住的东西。只是存成文件，没有发给任何人。填什么、怎么填先读「填表」那张卡。",
         _obj({"path": text, "sheet": {"type": "string", "description": "工作表名（xlsx_read 列的）"},
               "cells": {"type": "array", "maxItems": office.MAX_CELLS, "items": _obj({
@@ -337,7 +374,7 @@ def register(registry: Registry, settings) -> None:
         "pptx_fill",
         "照你写的计划改一个 .pptx 的副本（outbox/<out_name>.pptx，原件不动）。copy_slide: {slide: 4, times: 3} 先把第 4 页（空白模板页）复制 3 份，"
         "紧跟在它后面；下面 fills 里的页码是复制以后的页码。fills 每项：{shape: \"s5#2\", text: \"…\"} 改文字（原来第一段文字的字体字号颜色保留，\\n 另起一段）；"
-        "{shape: \"s5#7\", cell: \"r2c3\", text: \"…\"} 改表格的格子；{shape: \"s5#4\", picture: \"工作目录里的图\"} 换图（放进原来的框，居中，不拉伸）。"
+        "{shape: \"s5#7\", cell: \"r2c3\", text: \"…\"} 改表格的格子；{shape: \"s5#4\", picture: \"工作目录里的图或 assets/ 商品主图\"} 换图（放进原来的框，居中，不拉伸）。"
         "text 写空的会把原来的字清掉，真要清空就加 clear: true。所有的先检查，有一个形状编号对不上就整个不做。手机号不能写进文件。答复列出每一处改了什么、副本在哪。只是存成文件，没有发给任何人。",
         _obj({"path": text, "out_name": {"type": "string", "description": "副本的名字，不用写 .pptx"},
               "copy_slide": _obj({"slide": integer, "times": integer}, ["slide", "times"]),

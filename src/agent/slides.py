@@ -38,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from .kinds import plain, safe
-from .sendkind import phone_in
+from .sendkind import NOT_FOR_OTHERS, assets_of, attach_path, phone_in
 from .settings import ASSIST_FILE, load_module
 
 READ_TOOLS = ("slide_get_info", "slide_get_page_info", "slide_get_text", "slide_find_text", "slide_get_group_info",
@@ -657,11 +657,31 @@ def _inside(workspace: Path, rel: Any) -> str:
     return str(real.relative_to(root)).replace(os.sep, "/")
 
 
-def picture_bytes(workspace: Path, rel: str) -> Tuple[bytes, str, Tuple[int, int]]:
-    """``(bytes to upload, "png" | "jpg", (width, height))`` of a picture of the work folder: small ones as they are, big ones
+def _resolve_picture(settings, workspace: Path, rel: Any) -> Tuple[str, Path]:
+    if isinstance(rel, str):
+        parts = [p for p in rel.strip().replace("\\", "/").split("/") if p]
+        if parts and parts[0] == "assets":
+            if any(p in NOT_FOR_OTHERS for p in parts):
+                raise DeckRefused(f"图片 {rel.strip()[:60]} 在单子 / 对图单 / 填表目录里：不能放进在线手卡")
+            try:
+                real = attach_path(workspace, assets_of(settings), "/".join(parts))
+            except Exception as e:
+                raise DeckRefused(str(e)) from None
+            if not real.is_file() or real.name.startswith("."):
+                raise DeckRefused(f"图片 {rel.strip()[:60]} 不存在：换一张")
+            return "/".join(parts), real
+    norm = _inside(workspace, rel)
+    return norm, Path(workspace).resolve() / norm
+
+
+def picture_bytes(workspace: Path, rel: str, settings: Any = None) -> Tuple[bytes, str, Tuple[int, int]]:
+    """``(bytes to upload, "png" | "jpg", (width, height))`` of a picture of the work folder or shop ``assets/``: small ones as they are, big ones
     shrunk with Pillow (the longest side 1280, under 900 KB); without Pillow a big one is refused.  The type is read from the
     bytes (``tdocs.picture_kind``), not from the name."""
-    path = Path(workspace).resolve() / rel
+    if settings is not None and str(rel).replace("\\", "/").startswith("assets/"):
+        _, path = _resolve_picture(settings, workspace, rel)
+    else:
+        path = Path(workspace).resolve() / rel
     kind = _tdocs().picture_kind(path)
     if kind not in PICTURE_TYPES:
         raise DeckRefused(f"图片 {path.name} 只收 png 或 jpg（看内容，不看后缀）")
@@ -787,9 +807,9 @@ def build_payload(settings, workspace: Path, args: dict) -> dict:
         shape = str(p.get("shape") or "").strip()
         if not _SHAPE_ID.match(shape):
             raise DeckRefused(f"{where} 的 shape 要写这一页上图片框的形状 id")
-        rel = _inside(workspace, p.get("path"))
-        data, _, _ = picture_bytes(workspace, rel)
-        pics.append({"shape": shape, "path": rel, "sha256": hashlib.sha256((Path(workspace).resolve() / rel).read_bytes()).hexdigest(),
+        rel, path = _resolve_picture(settings, workspace, p.get("path"))
+        data, _, _ = picture_bytes(workspace, rel, settings=settings)
+        pics.append({"shape": shape, "path": rel, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                      **({"overwrite": True} if p.get("overwrite") is True else {})})
     return {"link": canonical(file_id), "file_id": file_id, "page": page, "duplicate_template": dup, "fills": fills,
             "pictures": pics}
@@ -976,7 +996,7 @@ def read_look(conn: SlideConnector, settings, payload: dict) -> Look:
             problems.append(f"形状 {p.shape} 的位置（{shape.box}）超出了页面：单位对不上，不放图。")
             continue
         try:
-            data, ext, size = picture_bytes(Path(settings.workspace), p.path)
+            data, ext, size = picture_bytes(Path(settings.workspace), p.path, settings=settings)
         except DeckRefused as e:
             problems.append(str(e))
             continue
@@ -991,8 +1011,9 @@ def verify_pictures(settings, payload: dict) -> str:
     """A sentence when a picture of the proposal is gone or was changed since the preview, else ``""``."""
     for p in payload.get("pictures") or []:
         try:
-            data = (Path(settings.workspace).resolve() / p["path"]).read_bytes()
-        except OSError:
+            _, path = _resolve_picture(settings, Path(settings.workspace), p["path"])
+            data = path.read_bytes()
+        except (OSError, DeckRefused):
             return f"图片 {Path(p['path']).name} 不见了"
         if hashlib.sha256(data).hexdigest() != p.get("sha256"):
             return f"图片 {Path(p['path']).name} 在提议以后被改过"

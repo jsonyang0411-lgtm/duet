@@ -304,16 +304,20 @@ class SendKind(Kind):
                 continue
             out += changes.card_lines(record)
             for pic in record.get("pictures") or []:
+                pic_path = str(pic.get("path") or "")
                 try:
-                    where = Path(self.s.workspace).resolve() / str(pic.get("path"))
-                    where.resolve().relative_to(Path(self.s.workspace).resolve())
-                    same = changes.sha256_of(where.resolve()) == pic.get("sha256")
-                except (OSError, ValueError, RuntimeError):
+                    if pic_path.startswith("assets/"):
+                        where = attach_path(Path(self.s.workspace), assets_of(self.s), pic_path)
+                    else:
+                        where = (Path(self.s.workspace).resolve() / pic_path).resolve()
+                        where.relative_to(Path(self.s.workspace).resolve())
+                    same = changes.sha256_of(where) == pic.get("sha256")
+                except (OSError, ValueError, RuntimeError, ToolError):
                     same = False
                 if not same:
                     problems.append(f"{name} 里放的图 {pic.get('path')} 已经不是填表的时候那一张了（换过或者删了）：卡上没法给店主看里面的图，重新做一份。")
                 else:
-                    pictures.append(str(pic.get("path")))
+                    pictures.append(pic_path)
         return out, problems, pictures
 
     # ── the execution ──

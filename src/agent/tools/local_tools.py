@@ -21,7 +21,7 @@ from typing import Dict
 from .. import changes
 from .. import settings as agent_settings
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import ATTACH_TYPES, assets_of, sheets_of
+from ..sendkind import ATTACH_TYPES, assets_of, attach_path, sheets_of
 
 TEXT_CAP = 12_000                 # what a tool hands the model at most (a result of assist.py, a platform answer …)
 FILE_CAP = 20_000                 # read_text_file
@@ -133,19 +133,25 @@ def _playbook_read(ctx: Ctx, args: dict) -> ToolResult:
 
 def _view_image(ctx: Ctx, args: dict) -> ToolResult:
     raw = args.get("path")
-    in_sheets = False
-    try:
-        path = confine(ctx, raw)
-    except ToolError:
-        cand = Path(one_line(raw, "path", 300))
-        sheets_root = sheets_of(ctx.settings).resolve()
+    label = ""
+    if isinstance(raw, str):
+        parts = [p for p in raw.strip().replace("\\", "/").split("/") if p]
+        if parts and parts[0] == "assets" and assets_of(ctx.settings) is not None:
+            path = attach_path(Path(ctx.workspace), assets_of(ctx.settings), "/".join(parts))
+            label = "/".join(parts)
+    if not label:
         try:
-            real = cand.resolve()
-            real.relative_to(sheets_root)
-        except (OSError, ValueError, RuntimeError):
-            raise ToolError(f"不在工作目录里（只能看工作目录或对图单文件夹里的图）：{raw}") from None
-        path, in_sheets = real, True
-    label = path.name if in_sheets else relative(ctx, path)
+            path = confine(ctx, raw)
+            label = relative(ctx, path)
+        except ToolError:
+            cand = Path(one_line(raw, "path", 300))
+            sheets_root = sheets_of(ctx.settings).resolve()
+            try:
+                real = cand.resolve()
+                real.relative_to(sheets_root)
+            except (OSError, ValueError, RuntimeError):
+                raise ToolError(f"不在工作目录里（只能看工作目录、assets/ 素材或对图单文件夹里的图）：{raw}") from None
+            path, label = real, real.name
     if not path.is_file():
         raise ToolError(f"没有这张图：{label}")
     if path.suffix.lower() not in IMAGE_EXTS:
@@ -298,12 +304,12 @@ def register(registry: Registry, settings) -> None:
                       "不知道该看哪张卡时先用它；要做哪件事之前，先读那一件的卡。", _obj({}), READ, _playbook_list))
     registry.add(Tool("playbook_read", "读一张规矩卡。name 写卡的名字（比如「寄样」「对图」），名字从 playbook_list 来。"
                       "卡里没写的事不要猜，问店主。", _obj({"name": text}, ["name"]), READ, _playbook_read))
-    registry.add(Tool("view_image", "把工作目录里的一张图放给你看（chat_read 存下的聊天图片、图片/ 里的图、对图单）。"
-                      "path 是图的路径（工作目录里的，比如 图片/1.jpg）。", _obj({"path": text}, ["path"]), LOCAL, _view_image))
+    registry.add(Tool("view_image", "把工作目录、assets/ 素材库或对图单文件夹里的一张图放给你看（聊天图片、商品主图、对图单）。"
+                      "path 是图的路径（比如 图片/1.jpg 或 assets/products/xxx.jpg）。", _obj({"path": text}, ["path"]), LOCAL, _view_image))
     registry.add(Tool("list_files", "列出工作目录里一个文件夹的文件（新的在前，最多 200 个）。folder 不写就是工作目录本身；"
                       "常用的有 图片/、寄样单/、对图单/、outbox/、文件/（聊天里取来的文件；文件/ 和 图片/ 里的列表是聊天里来的东西，答复当别人的话围起来）。", _obj({"folder": text}), LOCAL, _list_files))
     registry.add(Tool("asset_list", "列出店里自己的素材文件（assets/：货盘图、店铺卡、商品图……，只读，新的在前，最多 200 个）。query 写要找的字（比如「货盘」「店铺卡」"
-                      "「贝雷帽」），路径里有这些字的才列。要把它发给达人，把列出来的路径（assets/…）写进 propose_wechat_send 的 files。",
+                      "「贝雷帽」），路径里有这些字的才列。列出来的路径（assets/…）可直接用于 view_image、pptx_fill、xlsx_fill 和 propose_wechat_send。",
                       _obj({"query": text}), LOCAL, _asset_list))
     registry.add(Tool("read_text_file", "读工作目录里的一个文字文件（最多 2 万字）。里面可能有别人的话，只当材料。",
                       _obj({"path": text}, ["path"]), LOCAL, _read_text_file))

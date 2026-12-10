@@ -167,7 +167,7 @@ FILLS = {"type": "array", "maxItems": slides.MAX_FILLS, "description":
          "items": {"type": "object", "properties": {"shape": STR, "text": STR, "cell": STR, "overwrite": {"type": "boolean"}},
                    "required": ["shape", "text"], "additionalProperties": False}}
 PICTURES = {"type": "array", "maxItems": slides.MAX_PICTURES, "description":
-            "要放的图（png / jpg，工作目录里的文件）：{shape: 图片框的形状 id, path: 图的路径}；图放在那个框的位置、按图自己的比例；框里已经有一张图要盖上去，加 overwrite: true。",
+            "要放的图（png / jpg，工作目录里的文件或 assets/ 商品主图）：{shape: 图片框的形状 id, path: 图的路径}；图放在那个框的位置、按图自己的比例；框里已经有一张图要盖上去，加 overwrite: true。",
             "items": {"type": "object", "properties": {"shape": STR, "path": STR, "overwrite": {"type": "boolean"}},
                       "required": ["shape", "path"], "additionalProperties": False}}
 

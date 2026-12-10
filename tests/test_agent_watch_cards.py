@@ -470,6 +470,113 @@ def test_operator_turn_deduplicates_notify_operator_bubbles_and_merges_files(d):
     assert "查到她有两个抖音号" in d.relay.went[0][1] and d.relay.went[0][2] == ["对图单-单次.png"]
 
 
+def test_office_fill_view_image_send_preview_and_slides_all_support_shop_assets_pictures_safely(d, monkeypatch):
+    """Shop product images under <prm_workspace>/assets/ can be viewed via view_image, inserted into PPTX/XLSX/online
+    slides, recorded in .changes.json, verified by SendKind._inside, and delivered as outbox/.pptx without spamming
+    the loose assets/ image back to the operator; traversal/hidden/NOT_FOR_OTHERS paths are still refused."""
+    import io
+    from PIL import Image
+    from agent_wechat_support import PNG
+    from src.agent import changes, office, office_run, slides
+    from src.agent.base import Ctx, ToolError
+    from src.agent.tools import local_tools, office_tools
+
+    shop_ws = d.tmp / "shop_ws"
+    prod_png = shop_ws / "assets" / "products" / "A726_demo.png"
+    prod_webp = shop_ws / "assets" / "products" / "A726_demo.webp"
+    bad_dir = shop_ws / "assets" / "对图单" / "secret.png"
+    hidden = shop_ws / "assets" / "products" / ".hidden.png"
+    for p in (prod_png, bad_dir, hidden):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(PNG)
+    buf = io.BytesIO()
+    Image.new("RGB", (12, 10), (200, 120, 80)).save(buf, "WEBP")
+    prod_webp.write_bytes(buf.getvalue())
+    d.settings.config["prm_workspace"] = str(shop_ws)
+
+    # 1. fresh_picture cleanly re-encodes WEBP to PNG
+    out_bytes, ext = office.fresh_picture(prod_webp)
+    assert ext == ".png" and out_bytes.startswith(b"\x89PNG")
+
+    ctx = Ctx(settings=d.settings, session="s-asset", workspace=d.settings.workspace)
+
+    # 2. view_image opens assets/ pictures and refuses traversal
+    viewed = local_tools._view_image(ctx, {"path": "assets/products/A726_demo.png"})
+    assert viewed.images == [prod_png.resolve()] and "assets/products/A726_demo.png" in viewed.text
+    with pytest.raises(ToolError):
+        local_tools._view_image(ctx, {"path": "assets/../escape.png"})
+
+    # 3. office_tools._picture_path accepts assets/ PNG & WEBP and refuses NOT_FOR_OTHERS, dotfiles, traversal
+    assert office_tools._picture_path(ctx, "assets/products/A726_demo.png", "picture") == prod_png.resolve()
+    assert office_tools._picture_path(ctx, "assets/products/A726_demo.webp", "picture") == prod_webp.resolve()
+    for bad in ("assets/对图单/secret.png", "assets/products/.hidden.png", "assets/../outside.png"):
+        with pytest.raises(ToolError):
+            office_tools._picture_path(ctx, bad, "picture")
+
+    # 4. pptx_fill records assets/... in .changes.json, SendKind._inside verifies its sha256, and card sends only the .pptx
+    src_pptx = d.settings.workspace / "文件" / "template.pptx"
+    src_pptx.parent.mkdir(parents=True, exist_ok=True)
+    src_pptx.write_bytes(b"fake-pptx-template")
+    out_pptx = d.settings.workspace / "outbox" / "演示手卡.pptx"
+    out_pptx.parent.mkdir(parents=True, exist_ok=True)
+
+    def fake_fill_pptx(src, folder, out_name, copy_slide, fills):
+        assert fills[0]["picture"] == prod_png.resolve()
+        out_pptx.write_bytes(b"filled-pptx-bytes")
+        return {
+            "path": out_pptx, "copied": "复制了第 2 页", "slides": 3,
+            "lines": ["s3#4: 图片换成 A726_demo.png"],
+            "card": ["s3#4: 图片换成 A726_demo.png"],
+            "inserted": [{"shape": "s3#4", "path": str(prod_png.resolve())}],
+            "warnings": [],
+        }
+
+    monkeypatch.setattr(office_run, "fill_pptx", fake_fill_pptx)
+    office_tools.register(d.registry, d.settings)
+    res = d.registry.call(ctx, "pptx_fill", {
+        "path": "文件/template.pptx", "out_name": "演示手卡",
+        "fills": [{"shape": "s3#4", "picture": "assets/products/A726_demo.png"}],
+    })
+    assert not res.error, res.text
+    state, rec = changes.check(out_pptx)
+    assert state == "ok" and rec["pictures"] == [{"path": "assets/products/A726_demo.png", "sha256": changes.sha256_of(prod_png)}]
+
+    # Proposing outbox/演示手卡.pptx passes SendKind._inside and operator card attaches ONLY 演示手卡.pptx (not loose assets/)
+    d.client.replies += [
+        rep("", ("propose_wechat_send", {"chat": GROUP, "text": "老师手卡做好了～", "files": ["outbox/演示手卡.pptx"]})),
+        rep("手卡已列好"),
+    ]
+    d.operator_says("把手卡发给群里")
+    card_msgs = [(txt, files) for _, txt, files in d.relay.went if txt.startswith(C)]
+    assert len(card_msgs) == 1
+    assert "这份文件是从「template.pptx」填出来的" in card_msgs[0][0]
+    assert "assets/products/A726_demo.png" in card_msgs[0][0]
+    assert card_msgs[0][1] == ["演示手卡.pptx"]
+
+    # Mutating the asset image afterwards causes SendKind._inside to refuse proposing the stale .pptx
+    prod_png.write_bytes(PNG + b"1")
+    d.relay.went.clear()
+    d.client.replies += [
+        rep("", ("propose_wechat_send", {"chat": GROUP, "text": "再发一次", "files": ["outbox/演示手卡.pptx"]})),
+        rep("被拦下了"),
+    ]
+    d.operator_says("再提一次")
+    refused = [b for b in d.client.calls[-1]["messages"][-1]["content"] if b["type"] == "tool_result"][0]
+    assert refused["error"] and "已经不是填表的时候那一张了" in refused["text"]
+
+    # 5. Online slides (slides.py) also accepts assets/ PNG and detects tampering in verify_pictures
+    prod_png.write_bytes(PNG)
+    payload = slides.build_payload(d.settings, d.settings.workspace, {
+        "link": "https://docs.qq.com/slide/DdemoSlideId123", "page": 2,
+        "pictures": [{"shape": "img1", "path": "assets/products/A726_demo.png"}],
+    })
+    assert payload["pictures"][0]["path"] == "assets/products/A726_demo.png"
+    assert slides.verify_pictures(d.settings, payload) == ""
+    prod_png.write_bytes(PNG + b"2")
+    assert "被改过" in slides.verify_pictures(d.settings, payload)
+
+
+
 
 
 
