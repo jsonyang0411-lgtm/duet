@@ -146,7 +146,7 @@ def test_openai_request_shape_and_text_reply(tmp_path, server):
     assert req["path"] == "/chat/completions"
     assert req["headers"]["authorization"] == "Bearer " + KEY
     body = req["body"]
-    assert body["model"] == "model-x" and body["max_tokens"] == 4000 and body["temperature"] == 0
+    assert body["model"] == "model-x" and body["max_tokens"] == 16000 and body["temperature"] == 0
     assert body["thinking"] == {"type": "disabled"}
     assert body["messages"] == [{"role": "system", "content": "系统话"}, {"role": "user", "content": "在吗"}]
     assert body["tools"] == [{"type": "function", "function": {
@@ -435,7 +435,7 @@ def test_anthropic_request_shape_and_replies(tmp_path, server):
     assert req["headers"]["x-api-key"] == KEY and req["headers"]["anthropic-version"] == "2023-06-01"
     assert "authorization" not in req["headers"]
     body = req["body"]
-    assert body["system"] == "系统话" and body["max_tokens"] == 4000 and body["model"] == "model-x"
+    assert body["system"] == "系统话" and body["max_tokens"] == 16000 and body["model"] == "model-x"
     assert "temperature" not in body and "thinking" not in body
     assert body["messages"] == [{"role": "user", "content": [{"type": "text", "text": "在吗"}]}]
     assert body["tools"] == [{"name": "lookup", "description": "查一个东西", "input_schema": tool().schema}]
