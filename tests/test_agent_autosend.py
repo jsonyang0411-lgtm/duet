@@ -134,8 +134,25 @@ def test_settings_load_accepts_optional_auto_send_config(tmp_path):
         "agent": {
             "provider": {"key_file": str(tmp_path / "k.key")},
             "auto_send": {"allow_outbox": True, "block_patterns": ["坑位"]},
+            "settle_sec": {"private": 5, "group": 12},
         }
     }), encoding="utf-8")
     loaded = agent_settings.load(cfg)
     assert policy_of(loaded)["allow_outbox"] is True
     assert policy_of(loaded)["block_patterns"] == ["坑位"]
+
+
+def test_executing_newer_send_auto_voids_older_ghost_draft_and_custom_settle_sec_works(d):
+    """Real case 2026-12-10: executing revised #5002 must void abandoned #5001 for the same chat so future looks don't see
+    a ghost pending draft and hold back auto-replies."""
+    d.propose(HER, text="旧草稿（已被替代）", session="s-old", turn=1)           # #5001
+    d.propose(HER, text="改好的新回复", session="s-new", turn=1)                 # #5002
+    assert len(d.proposals.waiting()) == 2
+    d.operator_says("执行 5002")
+    assert d.proposals.waiting() == []                                          # #5001 auto-voided as stale!
+    assert d.item(5001)["state"] == "stale" and d.item(5002)["state"] == "done"
+
+    # Custom settle_sec override via config.json without code change
+    d.settings.config.setdefault("agent", {})["settle_sec"] = {"private": 3, "group": 6}
+    assert d.w._settle_sec("private") == 3.0 and d.w._settle_sec("group") == 6.0
+

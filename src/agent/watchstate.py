@@ -8,7 +8,7 @@ from typing import Any
 from .outbox import Outbox
 from .scope import clean_mark
 
-SETTLE_SEC = {"private": 20.0, "group": 45.0}      # quiet time before a chat is looked at
+SETTLE_SEC = {"private": 8.0, "group": 18.0}       # default quiet time before a chat is looked at (overridable via agent.settle_sec)
 SAVED_PENDING = ("kind", "since", "n", "tries")      # what is kept of a waiting chat (its times are monotonic: not kept)
 SHIPS_KINDS = ("sent", "signed", "changed")         # the kinds of a parcel's news (``ships.py``)
 DROPS_KEPT = 300                                    # ignored chats whose dropped events are counted for the daily line

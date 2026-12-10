@@ -166,11 +166,13 @@ def load(config_file: Optional[Path] = None) -> Settings:
     section = config.get("agent") or {}
     if not isinstance(section, dict):
         raise SettingsError("config.json 的 agent 要是一个对象")
-    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send"})
+    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "settle_sec"})
     if unknown:
         raise SettingsError(f"config.json 的 agent 里有不认识的项：{'、'.join(unknown)}")
     if section.get("auto_send") is not None and not isinstance(section.get("auto_send"), dict):
         raise SettingsError("config.json 的 agent.auto_send 要是一个对象")
+    if section.get("settle_sec") is not None and not isinstance(section.get("settle_sec"), dict):
+        raise SettingsError("config.json 的 agent.settle_sec 要是一个对象")
     workspace = section.get("workspace") or ""
     if not isinstance(workspace, str):
         raise SettingsError("config.json 的 agent.workspace 要是一个文件夹的路径")

@@ -272,13 +272,14 @@ class Proposals:
         items = self._items(rows[0][0])
         return (rows[0][0], items) if items else (0, [])
 
-    def stale_sends(self, ref: str, why: str) -> List[Tuple[int, int, str]]:
-        """The operator answered that chat by hand: every proposed ``send`` item for it is void (``stale``, with ``why``).
-        ``[(bundle, item number, title)]`` of the items it voided.  Called by CODE (the WeChat door, on an event of the
-        operator's own line); no tool reaches it (``base.ProposeOnly`` has the one call ``propose``)."""
+    def stale_sends(self, ref: str, why: str, before_bundle: Optional[int] = None) -> List[Tuple[int, int, str]]:
+        """Every proposed ``send`` item for ``ref`` (optionally only from bundles older than ``before_bundle``) is marked
+        ``stale`` with ``why``.  Returns ``[(bundle, item number, title)]`` of voided items."""
         voided = []
         for row in self._q("SELECT * FROM items WHERE kind = 'send' AND state = 'proposed' ORDER BY bundle, n"):
             it = self._item(row)
+            if before_bundle is not None and it["bundle"] >= before_bundle:
+                continue
             if it["payload"].get("ref") == ref and self._set(it["id"], "state = 'proposed'", state="stale", result=why):
                 voided.append((it["bundle"], it["n"], it["title"]))
         return voided
@@ -551,4 +552,8 @@ class Proposals:
                                               f"先核对，别再提同样的事；核对完了回「已处理 {item['bundle']} 的 {n}」。"],
                             "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对", "unknown")
         self._set(iid, "state IN ('executing', 'unknown')", state=out.state, result=out.result, record=out.record)
+        if out.state == "done" and item["kind"] == "send":
+            ref = str((item.get("payload") or {}).get("ref") or "")
+            if ref:
+                self.stale_sends(ref, f"已由 #{item['bundle']} 发出更新的回复", before_bundle=item["bundle"])
         return Step(n, title, out.state == "done", out.lines or [out.result], out.note, out.state)

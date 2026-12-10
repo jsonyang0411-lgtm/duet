@@ -214,7 +214,7 @@ class Watcher(Marking):
             return _fresh_state()
         now = self.mono()
         for p in state["pending"].values():             # (the times of a waiting chat are monotonic: it is looked at soon)
-            p["first"], p["due"] = now, now + min(SETTLE_SEC[p["kind"]], RESTART_SETTLE_SEC)
+            p["first"], p["due"] = now, now + min(self._settle_sec(p["kind"]), RESTART_SETTLE_SEC)
         return state
 
     def _save(self) -> None:
@@ -326,6 +326,14 @@ class Watcher(Marking):
         elif who == "me":                                           # (whatever the chat's scope: a hand reply voids what was proposed for it)
             self._hand(ref, at)
 
+    def _settle_sec(self, kind: str) -> float:
+        """Quiet time before looking at a chat: ``config.json``'s ``agent.settle_sec[kind]`` (clamped 1–300 s), else ``SETTLE_SEC``."""
+        cfg = (getattr(self.settings, "config", None) or {}).get("agent") or {}
+        custom = cfg.get("settle_sec") if isinstance(cfg, dict) else None
+        if isinstance(custom, dict) and kind in custom and _num(custom[kind]):
+            return max(1.0, min(300.0, float(custom[kind])))
+        return SETTLE_SEC[kind]
+
     def _schedule(self, ref: str, kind: str, at: float, count: int = 1) -> None:
         scope = self.scopes.of(ref, self.clock())
         if scope == IGNORE:                                          # (left alone: counted for the line the operator gets once a day)
@@ -335,10 +343,11 @@ class Watcher(Marking):
             return
         now, pending = self.mono(), self.state["pending"]
         p = pending.get(ref)
+        settle = self._settle_sec(kind)
         if p is None:
-            pending[ref] = {"kind": kind, "since": at, "first": now, "due": now + SETTLE_SEC[kind], "n": count}
+            pending[ref] = {"kind": kind, "since": at, "first": now, "due": now + settle, "n": count}
         else:                                                       # a new event pushes it, but not past 180 s after the first
-            p.update(kind=kind, due=min(now + SETTLE_SEC[kind], p["first"] + SETTLE_MAX_SEC), n=p["n"] + count)
+            p.update(kind=kind, due=min(now + settle, p["first"] + SETTLE_MAX_SEC), n=p["n"] + count)
 
     def _hand(self, ref: str, at: float) -> None:
         """A line of this account's own: the operator answered that chat by hand.  Its proposed sends are void (whatever the chat's

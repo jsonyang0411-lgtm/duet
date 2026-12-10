@@ -126,16 +126,16 @@ def proposing_run(d, text=OK_TEXT, files=()):
 
 # ── settle, push back ──
 
-def test_a_private_chat_is_looked_at_after_20_seconds_and_a_group_after_45(d):
+def test_a_private_chat_is_looked_at_after_8_seconds_and_a_group_after_18(d):
     d.client.replies += [rep("不用做什么"), rep("不用做什么")]
     d.relay.event(HER, "other", at=T0)
     d.relay.event(GROUP, "other", at=T0)
     d.step()
-    d.step(19)
+    d.step(7)
     assert d.client.calls == []
     d.step(2)
     assert len(d.client.calls) == 1 and "私聊，ref " + HER in d.first_text()
-    d.step(23)
+    d.step(8)
     assert d.client.calls == d.client.calls[:1]
     d.step(2)
     assert len(d.client.calls) == 2 and "群聊，ref " + GROUP in d.first_text(1)
@@ -145,15 +145,15 @@ def test_a_new_event_pushes_it_but_never_past_180_seconds_after_the_first(d):
     d.client.replies += [rep("不用做什么")]
     d.relay.event(GROUP, "other", at=T0)
     d.step()
-    for _ in range(4):                                               # t = 40, 80, 120, 160: each pushes the 45 seconds
-        d.step(40)
+    for _ in range(11):                                              # t = 15, 30, …, 165: each pushes the 18 seconds
+        d.step(15)
         d.relay.event(GROUP, "system", at=T0)
         d.step()
         assert d.client.calls == []
-    d.step(19)                                                       # t = 179
+    d.step(14)                                                       # t = 179
     assert d.client.calls == []
-    d.step(2)                                                        # t = 181: not 160 + 45
-    assert len(d.client.calls) == 1 and "5 次动静" in d.first_text()
+    d.step(2)                                                        # t = 181: not 165 + 18
+    assert len(d.client.calls) == 1 and "12 次动静" in d.first_text()
 
 
 def test_a_chat_is_looked_at_once_for_a_burst_and_again_for_later_words(d):
@@ -412,7 +412,7 @@ def test_the_cursor_and_the_waiting_chats_survive_a_restart_and_nothing_is_handl
     d.relay.event(HER, "other", at=T0)
     d.relay.event(GROUP, "other", at=T0)
     d.step()
-    d.step(30)                                                       # her chat is due and was looked at; the group still waits
+    d.step(10)                                                       # her chat is due (8 s) and was looked at; the group (18 s) still waits
     d.operator_says("执行 5001")
     assert d.relay.sends_to(HER) == [OK_TEXT]
     d.client.replies += [rep("不用做什么")]
