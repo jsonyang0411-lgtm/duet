@@ -21,7 +21,7 @@ from typing import Dict
 from .. import changes
 from .. import settings as agent_settings
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import ATTACH_TYPES, assets_of
+from ..sendkind import ATTACH_TYPES, assets_of, sheets_of
 
 TEXT_CAP = 12_000                 # what a tool hands the model at most (a result of assist.py, a platform answer …)
 FILE_CAP = 20_000                 # read_text_file
@@ -132,15 +132,28 @@ def _playbook_read(ctx: Ctx, args: dict) -> ToolResult:
 # ── the work folder ──────────────────────────────────────────────────────────────────────────────────────────────
 
 def _view_image(ctx: Ctx, args: dict) -> ToolResult:
-    path = confine(ctx, args.get("path"))
+    raw = args.get("path")
+    in_sheets = False
+    try:
+        path = confine(ctx, raw)
+    except ToolError:
+        cand = Path(one_line(raw, "path", 300))
+        sheets_root = sheets_of(ctx.settings).resolve()
+        try:
+            real = cand.resolve()
+            real.relative_to(sheets_root)
+        except (OSError, ValueError, RuntimeError):
+            raise ToolError(f"不在工作目录里（只能看工作目录或对图单文件夹里的图）：{raw}") from None
+        path, in_sheets = real, True
+    label = path.name if in_sheets else relative(ctx, path)
     if not path.is_file():
-        raise ToolError(f"没有这张图：{relative(ctx, path)}")
+        raise ToolError(f"没有这张图：{label}")
     if path.suffix.lower() not in IMAGE_EXTS:
         raise ToolError(f"不是图片（认得的是 {'、'.join(IMAGE_EXTS)}）：{path.name}")
     size = path.stat().st_size
     if size > IMAGE_MAX_BYTES:
         raise ToolError(f"这张图太大了（{size // 1024 // 1024} MB，最多 {IMAGE_MAX_BYTES // 1024 // 1024} MB）。")
-    return ToolResult(f"图 {relative(ctx, path)}（{size // 1024} KB）放给你看了。", images=[path])
+    return ToolResult(f"图 {label}（{size // 1024} KB）放给你看了。", images=[path])
 
 
 def _list_files(ctx: Ctx, args: dict) -> ToolResult:

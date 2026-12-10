@@ -12,6 +12,7 @@ the one on the card is never written to.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import unicodedata
@@ -80,8 +81,17 @@ def split_messages(text: str) -> List[str]:
 
 
 def sheets_of(settings) -> Path:
-    """The assistant's own folder of comparison sheets: nothing in it is ever sent to anybody."""
-    return Path(settings.home) / "assistant" / "sheets"
+    """The assistant's own folder of comparison sheets (``<home>/assistant.json``'s ``sheets_dir``, else
+    ``<home>/assistant/sheets``): nothing in it is ever sent to a creator; the WeChat door sends its sheets to the operator."""
+    home = Path(settings.home)
+    try:
+        mine = json.loads((home / "assistant.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        mine = {}
+    configured = mine.get("sheets_dir") if isinstance(mine, dict) else None
+    if isinstance(configured, str) and configured.strip():
+        return Path(os.path.expanduser(configured.strip()))
+    return home / "assistant" / "sheets"
 
 
 OTHERS_FILE = "别人发来的文件不能直接转发：要发就先用填表工具做出一份，或者请店主自己转"

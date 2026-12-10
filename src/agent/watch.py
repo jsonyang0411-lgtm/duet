@@ -67,7 +67,7 @@ from .outbox import Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from .proposals import parse_line
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
-from .sendkind import assets_of, attach_path
+from .sendkind import assets_of, attach_path, sheets_of
 from .watchstate import SAVED_PENDING, SETTLE_SEC, _fresh_state, _int, _num, checked_state  # noqa: F401  (offered here as before)
 from .wechat import FEATURES, Relay, RelayError
 from .words import CARD_MARK, MODEL_MARK, framed, scrub
@@ -580,24 +580,26 @@ class Watcher(Marking):
         return card if OPEN_MARK in card else ""
 
     def _allowed_files(self, paths: List[str]) -> List[str]:
-        """Existing files inside the work folder, the comparison-sheet folder, or shop assets (order kept, duplicates dropped)."""
-        work, sheets = Path(self.settings.workspace).resolve(), (Path(self.settings.home) / "assistant").resolve()
+        """Existing files inside the work folder, the comparison-sheet folder (default or ``assistant.json``'s ``sheets_dir``),
+        or shop assets (order kept, duplicates dropped)."""
+        work = Path(self.settings.workspace).resolve()
+        sheets = (Path(self.settings.home) / "assistant").resolve()
+        custom_sheets = sheets_of(self.settings).resolve()
         assets = assets_of(self.settings)
         out = []
         for path in dict.fromkeys(paths):
             try:
                 real = Path(path).resolve()
-                if real.is_file() and (work in real.parents or sheets in real.parents or (assets is not None and assets in real.parents)):
+                if real.is_file() and (work in real.parents or sheets in real.parents or custom_sheets in real.parents
+                                       or (assets is not None and assets in real.parents)):
                     out.append(str(real))
             except (OSError, RuntimeError, ToolError):
                 continue
         return out
 
     def _sheet_files(self, session: Session, since: int = 0) -> List[str]:
-        """Comparison sheets made in ``session.shown[since:]``: ``compare_sheet`` / ``return_match`` first, falling back to
-        ``hat_match`` when neither ran."""
-        primary = [p for name, pics in session.shown[since:] if name in ("compare_sheet", "return_match") for p in pics]
-        raw = primary or [p for name, pics in session.shown[since:] if name == "hat_match" for p in pics]
+        """Official comparison sheets made in ``session.shown[since:]`` (``compare_sheet`` / ``return_match``)."""
+        raw = [p for name, pics in session.shown[since:] if name in ("compare_sheet", "return_match") for p in pics]
         return self._allowed_files(raw)
 
     def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
@@ -701,7 +703,8 @@ class Watcher(Marking):
         self._op_at = self.mono()
         if card:
             self._send_card(card, self._card_files(session, card, before))
-        sheets = [] if (card or handled or coded) else self._sheet_files(session, before)
+        notice_files = {str(Path(f).resolve()) for _, nf in self.notices for f in nf}
+        sheets = [] if (card or handled or coded) else [p for p in self._sheet_files(session, before) if p not in notice_files]
         if handled and out.startswith(CARD_MARK + "\n"):               # (「看 N」: the card as code lists it: marked, and cut in parts like every card)
             self._send_card(clean_terminal(out[len(CARD_MARK) + 1:]))
         elif handled or coded:

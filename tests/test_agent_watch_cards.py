@@ -206,13 +206,50 @@ def test_comparison_sheet_rides_with_notify_operator_when_a_look_files_no_card(d
     assert d.relay.went == []                                                                # (a silent look stays silent)
 
 
-def test_hat_match_sheet_is_a_fallback_when_no_compare_or_return_sheet_was_made(d):
+def test_hat_match_raw_candidate_sheet_is_not_auto_sent_as_a_comparison_sheet(d):
     _add_sheet_tool(d, "hat_match", "候选并排图.png")
-    d.client.replies += [rep("", ("hat_match", {})), rep("候选图发你看看")]
+    d.client.replies += [rep("", ("hat_match", {})), rep("正式对图单没做成")]
     d.operator_says("帮我认一下这张图")
-    assert len(d.relay.went) == 1 and d.relay.went[0][2] == ["候选并排图.png"]
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == []
     d.relay.went.clear()
     d.client.replies += [rep("", ("hat_match", {}), ("compare_sheet", {})), rep("正式对图单做好了")]
     d.operator_says("出正式对图单")
-    assert len(d.relay.went) == 1 and d.relay.went[0][2] == ["对图单.png"]                  # (compare_sheet supersedes hat_match)
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == ["对图单.png"]
+
+
+def test_custom_assistant_sheets_dir_outside_workspace_is_delivered_to_operator_and_blocked_for_creators(d):
+    """Real case 2026-12-10: assistant.json sets sheets_dir outside <home>/agent/workspace (e.g. C:\\ace-assistant\\对图单).
+    sheet_in, view_image, notify_operator, and watch.py must all deliver that sheet to the operator without duplicating it,
+    while propose_wechat_send still refuses sending it to creators."""
+    from agent_wechat_support import PNG
+    from src.agent.base import Ctx
+    from src.agent.tools import assist_tools, local_tools
+
+    custom_dir = d.tmp / "external-ace-assistant" / "对图单"
+    sheet = custom_dir / "20261210-105419" / "sheet-20261210-105452.png"
+    sheet.parent.mkdir(parents=True)
+    sheet.write_bytes(PNG)
+    (d.settings.home / "assistant.json").write_text(json.dumps({"sheets_dir": str(custom_dir)}, ensure_ascii=False), encoding="utf-8")
+
+    # sheet_in & view_image both recognise the custom sheets_dir
+    ctx = Ctx(settings=d.settings, session="s1", workspace=d.settings.workspace)
+    assert assist_tools.sheet_in(ctx, f"对图单：{sheet}（只给运营看）") == [sheet.resolve()]
+    res = local_tools._view_image(ctx, {"path": str(sheet)})
+    assert res.images == [sheet.resolve()]
+
+    # operator turn: compare_sheet + notify_operator referencing the same custom sheet sends it once
+    d.sheet = sheet
+    d.client.replies += [rep("", ("compare_sheet", {}), ("notify_operator", {"text": "对图单看一眼", "files": [str(sheet)]})),
+                         rep("正式对图单已发你微信")]
+    d.operator_says("重出对图单")
+    sent_files = [name for _, _, files in d.relay.went for name in files]
+    assert sent_files == [sheet.name]
+
+    # sending to a creator still refuses a path in custom sheets_dir
+    d.relay.went.clear()
+    d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": "看图", "files": [str(sheet)]})), rep("好")]
+    d.operator_says("把对图单发给达人")
+    refused = [b for b in d.client.calls[-1]["messages"][-1]["content"] if b["type"] == "tool_result"][0]
+    assert refused["error"] and d.relay.sends_to(HER) == []
+
 

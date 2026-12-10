@@ -29,6 +29,7 @@ from typing import List, Optional
 
 from .. import assist
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
+from ..sendkind import sheets_of
 from .local_tools import IMAGE_EXTS, TEXT_CAP, confine, fit_text, one_line, relative
 
 HEAVY_SEC = 600.0                      # her-orders reads up to 20 pages, a hat match a few minutes
@@ -148,7 +149,7 @@ def fit_json(data, cap: int = TEXT_CAP) -> str:
 
 def sheet_in(ctx: Ctx, out: str) -> List[Path]:
     """The picture a command's text names (``对图单：路径（`` or ``候选并排图：路径（``): one, if it is there."""
-    roots = [Path(ctx.workspace).resolve(), Path(ctx.settings.home).resolve()]
+    roots = [Path(ctx.workspace).resolve(), Path(ctx.settings.home).resolve(), sheets_of(ctx.settings).resolve()]
     for match in _SHEET.finditer(out):
         given = Path(match.group(1).strip())
         try:
@@ -398,7 +399,7 @@ def specs() -> List[Spec]:
         Spec("returns", "聚水潭「退样管理」里的退样单（最近 250 张）：退样单号、状态、仓库收到什么。waybill 写她寄回的运单号可以查有没有退样单；"
              "creator 查她的。有没有登记过退样，先用它。", {"creator": S, "waybill": S, "limit": I}, [], _returns, as_json=True,
              ids=ids_from_lookup),
-        Spec("return_match", "她寄回来的帽子的图 × 她的每一张寄样单：每张图像她哪张单的哪一顶（只是候选，从不是「就是这一顶」），并出一张对图单。"
+        Spec("return_match", "她寄回来的帽子的图 × 她的每一张寄样单：每张图像她哪张单的哪一顶（只是候选，从不是「就是这一顶」），并出一张对图单（微信里程序会自动把对图单发给店主）。"
              "pictures 是工作目录里的图（一张图一顶帽子：摆在一起的先 picture_cut）；creators 写她的号和昵称。慢。",
              {"pictures": {"type": "array", "items": S}, "creators": {"type": "array", "items": S}, "days": I, "pages": I},
              ["pictures", "creators"], _return_match, untrusted=True, sheet=True, heavy=True),
@@ -424,7 +425,7 @@ def specs() -> List[Spec]:
              "grid 写 列x行（各 1 到 4，比如 2x2）。切完用 view_image 看一眼，切歪了改数字再切。",
              {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL),
         Spec("compare_sheet", "出对图单：每一行是她的图 | 店里这一款的模特图 | 这个颜色的图，下面写编码。pairs 是 [{picture, code}]，一张图一个编码"
-             "（拿不准的同一张图写几次、各配一个编码）。只给店主看，不发给达人；「！要再看」的行要店主仔细看。",
+             "（拿不准的同一张图写几次、各配一个编码）。只给店主看，不发给达人（微信里程序会自动把对图单发给店主，不用自己再贴）；「！要再看」的行要店主仔细看。",
              {"pairs": {"type": "array", "items": {"type": "object", "properties": {"picture": S, "code": S},
                                                     "required": ["picture", "code"]}}}, ["pairs"], _sheet, kind=LOCAL, sheet=True,
              heavy=True),

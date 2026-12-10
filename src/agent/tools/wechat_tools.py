@@ -17,9 +17,10 @@ from typing import Any, List
 from .. import proposals as P
 from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 from ..dossier import chat_belongs_to_account, is_linked
-from ..sendkind import MAX_FILES, SendKind, assets_of, clean_text, file_entry, sheets_of, split_messages
+from ..sendkind import MAX_FILE_BYTES, MAX_FILES, SendKind, assets_of, clean_text, file_entry, sheets_of, split_messages
 from ..words import looks_like_card
 from . import write_tools as W
+from .local_tools import IMAGE_EXTS
 
 _REF = re.compile(r"^[0-9a-f]{12}$")
 NOTE_MAX = 4000
@@ -76,6 +77,38 @@ def _hers(settings, ref: str, account: str) -> bool:
         return False
 
 
+def _notify_files(ctx: Ctx, value: Any) -> List[str]:
+    """Files for ``notify_operator`` (to the operator ONLY): workspace files as before, plus comparison-sheet images
+    inside ``sheets_of(ctx.settings)`` (e.g. ``assistant.json``'s ``sheets_dir``)."""
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list) or len(value) > MAX_FILES or not all(isinstance(v, str) for v in value):
+        raise ToolError(f"files 写工作目录里或对图单文件夹里的文件（最多 {MAX_FILES} 个）。")
+    sheets_root = sheets_of(ctx.settings).resolve()
+    work_root = Path(ctx.workspace).resolve()
+    assets = assets_of(ctx.settings)
+    out: List[str] = []
+    for v in dict.fromkeys(value):
+        cand = Path(v.strip())
+        if cand.is_absolute():
+            try:
+                real = cand.resolve()
+                real.relative_to(sheets_root)
+            except (OSError, ValueError, RuntimeError):
+                real = None
+            if real is not None:
+                if real.name.startswith(".") or real.suffix.lower() not in IMAGE_EXTS or not real.is_file():
+                    raise ToolError(f"{v} 不是能发给店主的对图单图片。")
+                size = real.stat().st_size
+                if not 0 < size <= MAX_FILE_BYTES:
+                    raise ToolError(f"{v} 是空的或者超过 {MAX_FILE_BYTES // 1024 // 1024} MB：不能发。")
+                out.append(str(real))
+                continue
+        entry = file_entry(work_root, W._inside(ctx, v), None, False, assets)
+        out.append(str(work_root / entry["path"]))
+    return out
+
+
 def _notify(ctx: Ctx, args: dict) -> ToolResult:
     W._only(args, ("text", "files"))
     text = args.get("text")
@@ -88,7 +121,7 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
                         "店主看着卡片自己回。")
     if ctx.notify is None:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
-    files = [str(Path(ctx.workspace).resolve() / f["path"]) for f in _files(ctx, args.get("files"), to_creator=False)]
+    files = _notify_files(ctx, args.get("files"))
     ctx.notify(text.strip(), files)
     return ToolResult("已经交给程序，会发到店主的微信里。店主的回答不会回到这一轮：这一条要自己说得清楚（哪个聊天、哪位达人、要他定什么）；"
                       "你接着做别的事。")
