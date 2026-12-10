@@ -298,6 +298,29 @@ class Proposals:
                        " GROUP BY bundle ORDER BY bundle DESC", self._now() - float(within_sec))
         return [(int(r["bundle"]), float(r["at"])) for r in rows]
 
+    def _open_bundle_summaries(self, within_sec: float = MAX_AGE_SEC) -> List[Tuple[int, float, List[str]]]:
+        """``[(bundle, latest_created_at, proposed item titles)]`` of open, unexpired cards, newest first. Reads only."""
+        rows = self._q("SELECT * FROM items WHERE state = 'proposed' AND created_at >= ? ORDER BY bundle DESC, n",
+                       self._now() - float(within_sec))
+        grouped: Dict[int, Tuple[float, List[str]]] = {}
+        for row in rows:
+            it = self._item(row)
+            at, titles = grouped.setdefault(it["bundle"], (0.0, []))
+            grouped[it["bundle"]] = (max(at, float(it["created_at"])), titles + [str(it["title"])])
+        return [(bundle, at, titles) for bundle, (at, titles) in grouped.items()]
+
+    def _cancel_bundles(self, bundle_ids) -> Tuple[int, int]:
+        """Cancel every proposed/stale item of the named bundles; ``(bundles changed, items changed)``."""
+        bundles, items = 0, 0
+        for bundle in sorted({int(b) for b in bundle_ids}):
+            changed = 0
+            for it in self._items(bundle):
+                if self._set(it["id"], "state IN ('proposed', 'stale')", state="cancelled"):
+                    changed += 1
+            bundles += bool(changed)
+            items += changed
+        return bundles, items
+
     def _render(self, bundle: int) -> str:
         """The card.  Its layout is a contract (``loop.fence_card`` reads it): the header, then each item as a line that
         starts in column 0 (``N. title``) with every other line of it indented, then the how-to line.  Every value goes

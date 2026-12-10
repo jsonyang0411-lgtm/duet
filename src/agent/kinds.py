@@ -270,6 +270,93 @@ class PlatformKind(Kind):
         items = [a.get("item_id")] + list(a.get("extra_item_ids") or [])
         return [f"platform|{a['action']}|{i}|{creator}" for i in items if i]
 
+    @staticmethod
+    def _compact_declaration(text: str, limit: int = 120) -> str:
+        """One short Chinese review sentence, without CLI noise or a full-width exclamation mark."""
+        value = " ".join(str(text or "").split()).replace("！", "。")
+        value = re.sub(r"[（(][A-Za-z][A-Za-z0-9_. -]*[）)]", "", value)
+        return value[:limit].rstrip("；，。 ") + ("…" if len(value) > limit else "")
+
+    def _compact_platform_rows(self, action: dict, rows, effect: str, caveat: str) -> List[str]:
+        """Merge repeated preview facts by label, keeping every changing commission/price/SKU value."""
+        channel = action.get("action") == "dy.channel_goods"
+        grouped: Dict[str, List[str]] = {}
+        sku_rows: Dict[str, str] = {}
+        channel_term = ""
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            label = " ".join(str(row.get("label") or "").split()).strip("：:")
+            value = " ".join(str(row.get("value") or "").split()).replace("！", "。")
+            if not label or not value or label in ("商品 ID", "达人平台账号", "做了会怎样", "提醒"):
+                continue
+            if value in (effect, caveat):
+                continue
+            if channel and label.startswith("SKU "):
+                sku_rows[label] = value                  # the last fact about this SKU wins; exact repeats collapse
+                continue
+            if channel and label in ("专属达人带货", "渠道价（元）", "每个颜色的库存（件）", "将写入", "SKU", "读到", "批准以后"):
+                continue
+            if channel and label == "价格检查" and value == "pass":
+                continue
+            if channel and label == "有效期":
+                channel_term = value
+                continue
+            if channel and label == "标题前缀":
+                grouped[label] = [value]                  # several descriptions of one prefix: the last, fullest one
+                continue
+            if channel and label == "渠道类型":
+                kind = "专属" if "专属" in value else "普通"
+                grouped[label] = [kind + ("；" + channel_term if channel_term else "")]
+                continue
+            if channel and label == "页面提示":
+                value = "同步主商品优惠防破价；链接到她的橱窗验证"
+            if action.get("action") == "dy.designated_commission" and label == "将写入":
+                rate = re.search(r"fixed commission\s+([0-9.]+%)", value)
+                if rate:
+                    value = f"固定佣金 {rate.group(1)}"
+            if action.get("action") == "dy.designated_commission" and label == "低佣金规则":
+                floor = re.search(r"底线\s*([0-9.]+%?)", value)
+                if floor:
+                    value = f"底线 {floor.group(1)}"
+            if label in ("提醒", "页面提示", "说明", "注意"):
+                value = self._compact_declaration(value)
+            values = grouped.setdefault(label, [])
+            if value not in values:
+                values.append(value)
+        if channel_term:
+            if "渠道类型" in grouped:
+                grouped["渠道类型"] = [value if channel_term in value else value + "；" + channel_term
+                                       for value in grouped["渠道类型"]]
+            else:
+                grouped["渠道类型"] = [channel_term]
+        lines: List[str] = []
+        for label, values in grouped.items():
+            current = f"  {label}："
+            for value in values:
+                if len(current) + len(value) + 1 > 320 and current.strip() != f"{label}：":
+                    lines.append(current)
+                    current = f"  {label}（续）："
+                current += ("；" if current.strip() not in (f"{label}：", f"{label}（续）：") else "") + value
+            if current.strip() not in (f"{label}：", f"{label}（续）："):
+                lines.append(current)
+        if sku_rows:
+            priced, stocks = [], []
+            for label, value in sku_rows.items():
+                name = label.rsplit(" ", 1)[-1].replace("均码", "")
+                found = re.search(r"日常价\s*([0-9.]+)\s*元\s*→\s*渠道价\s*([0-9.]+)\s*元", value)
+                priced.append(f"{name} {found.group(1)}→{found.group(2)}" if found else value)
+                stock = re.search(r"库存\s*(?:增\s*)?([0-9]+)", value)
+                if stock:
+                    stocks.append(int(stock.group(1)))
+            summary = f"  SKU：{len(sku_rows)} 个；" + "；".join(priced)
+            if len(priced) == sum(bool(re.search(r"日常价\s*([0-9.]+)\s*元", value)) for value in sku_rows.values()):
+                summary += " 元"
+            if stocks:
+                summary += f"；库存合计 {sum(stocks)} 件"
+            lines.append(summary)
+        return lines
+
     def preview(self, payload, held=None):
         worker, platforms, config, cfg, catalog = self._env()
         raw = payload["action"]
@@ -289,17 +376,24 @@ class PlatformKind(Kind):
             return Preview(False, problems=[old])
         entry = platforms.catalog_item(catalog, platforms.catalog_platform(action), action.get("item_id") or "")
         facts = [f for s in block.get("steps") or [] for f in s.get("facts") or []] + list(block.get("facts") or [])
+        effect = platforms.effect_of(action)
+        caveat = (platforms.ACTIONS.get(action["action"]) or {}).get("caveat") or ""
+        if action["action"] == "dy.designated_commission":
+            effect = "建指定达人佣金策略（长期有效，仅对她；页面说次日 0 点生效）"
+            if caveat:
+                caveat = "未推广时先建推广；写命令还没在真实平台跑过"
+        elif action["action"] == "dy.channel_goods":
+            effect = "复查后按 9 折建渠道品（长期有效）并绑定她；两步核验才发链接"
+        rows = list(platforms.describe(action, entry)) + facts
         lines = [f"要做的：{platforms.label(action['action'])}"]
         nick = _nickname(facts)
         if nick:                                    # the id's last 4 characters alone do not say whom this is for
             lines.append(f"  达人：{tail(action.get('creator_platform_id'))}（昵称：{nick}）")
-        lines += [f"  {d['label']}：{d['value']}" for d in platforms.describe(action, entry)]
-        lines += [f"  {f['label']}：{f['value']}" for f in facts if isinstance(f, dict)]
-        lines.append("做了会怎样：" + platforms.effect_of(action))
-        caveat = (platforms.ACTIONS.get(action["action"]) or {}).get("caveat")
+        lines += self._compact_platform_rows(action, rows, effect, caveat)
+        lines.append("做了会怎样：" + self._compact_declaration(effect))
         if caveat:
-            lines.append("提醒：" + caveat)
-        return Preview(True, [safe(line, ids)[:400] for line in lines[:400]], block.get("run") or {},
+            lines.append("提醒：" + self._compact_declaration(caveat))
+        return Preview(True, [safe(line, ids).replace("！", "。")[:400] for line in lines[:400]], block.get("run") or {},
                        payload={"action": action})
 
     def execute(self, item, key, say, held):

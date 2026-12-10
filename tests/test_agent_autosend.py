@@ -9,7 +9,7 @@ from test_agent_loop import rep
 from test_agent_watch import C, Door, OK_TEXT
 
 from src.agent import settings as agent_settings
-from src.agent.autosend import can_auto_send, parse_switch_cmd, policy_of
+from src.agent.autosend import auto_ack_policy, can_auto_send, parse_switch_cmd, policy_of, should_auto_ack
 
 
 @pytest.fixture
@@ -29,17 +29,17 @@ def test_switch_commands_toggle_private_and_group_independently_and_persist(d):
     assert parse_switch_cmd("帮我开私信自动好吗") is None
 
     d.operator_says("自动状态")
-    assert d.told()[-1] == "当前：私信自动 关｜群聊自动 关" and d.client.calls == []
+    assert d.told()[-1] == "当前：私信自动 关｜群聊自动 关｜自动接话 关" and d.client.calls == []
 
     d.operator_says("开私信自动")
-    assert d.told()[-1] == "已更新。当前：私信自动 开｜群聊自动 关"
+    assert d.told()[-1] == "已更新。当前：私信自动 开｜群聊自动 关｜自动接话 关"
     d.restart()
-    assert d.w.state["auto"] == {"private": True, "group": False}
+    assert d.w.state["auto"] == {"private": True, "group": False, "ack": False}
 
     d.operator_says("开群聊自动")
-    assert d.w.state["auto"] == {"private": True, "group": True}
+    assert d.w.state["auto"] == {"private": True, "group": True, "ack": False}
     d.operator_says("关全部自动")
-    assert d.w.state["auto"] == {"private": False, "group": False}
+    assert d.w.state["auto"] == {"private": False, "group": False, "ack": False}
 
 
 def test_private_auto_sends_routine_reply_while_group_stays_on_card_until_group_switch_is_on(d):
@@ -128,18 +128,92 @@ def test_default_policy_allows_assets_blocks_outbox_and_config_can_override_with
     assert ok is True
 
 
+def test_auto_ack_gate_requires_confirmed_group_new_work_and_cooldown(d):
+    switches = {"private": False, "group": False, "ack": True}
+    lines = [{"at": 100.0, "who": "other", "kind": "text", "text": "麻烦做手卡"}]
+    base = dict(group=True, first_look=False, manual=False, spoke_since=False, since=100.0, last_ack_at=0.0, now=1000.0)
+    assert should_auto_ack(d.settings, switches, lines, **base)
+    assert should_auto_ack(d.settings, switches, [{"at": 100.0, "who": "other", "kind": "image", "has_image": True, "text": ""}], **base)
+    assert not should_auto_ack(d.settings, switches, lines, **{**base, "group": False})
+    assert not should_auto_ack(d.settings, switches, lines, **{**base, "first_look": True})
+    assert not should_auto_ack(d.settings, switches, lines, **{**base, "manual": True})
+    assert not should_auto_ack(d.settings, switches, lines, **{**base, "spoke_since": True})
+    assert not should_auto_ack(d.settings, switches, lines, **{**base, "last_ack_at": 900.0})
+    assert not should_auto_ack(d.settings, switches, lines, **{**base, "since": 101.0})
+    assert not should_auto_ack(d.settings, {**switches, "ack": False}, lines, **base)
+    assert not should_auto_ack(d.settings, switches, [{"at": 100.0, "who": "me", "kind": "text", "text": "麻烦做手卡"}], **base)
+    assert not should_auto_ack(d.settings, switches, [{"at": 100.0, "who": "other", "kind": "text", "text": "辛苦了～"}], **base)
+
+    d.settings.config.setdefault("agent", {})["auto_ack"] = {
+        "text": "收到，马上处理～", "cooldown_sec": 0, "kinds": [], "keywords": ["谢谢"], "ignore_short_patterns": [r"^谢谢[～~]*$"],
+    }
+    assert auto_ack_policy(d.settings)["text"] == "收到，马上处理～"
+    assert not should_auto_ack(d.settings, switches, [{"at": 100.0, "who": "other", "kind": "text", "text": "谢谢～"}], **base)
+
+    item = {"state": "proposed", "kind": "send", "lines": [],
+            "payload": {"chat_kind": "group", "auto_ok": True, "messages": ["好的"], "files": []}}
+    ok, reason = can_auto_send(d.settings, {"ack": True}, [item], by="ships")
+    assert not ok and reason == "switch_off:group"                 # ack never enables ordinary automatic sends
+
+
+def test_auto_ack_switch_sends_before_heavy_group_look_and_observes_cooldown_and_custom_policy(d):
+    assert parse_switch_cmd("开自动接话") == ("set", {"ack": True})
+    assert parse_switch_cmd("关自动接话") == ("set", {"ack": False})
+    d.operator_says("开自动接话")
+    assert d.w.state["auto"]["ack"] is True and d.client.calls == []
+    d.restart()
+    assert d.w.state["auto"]["ack"] is True
+
+    d.relay.went.clear()
+    at = int(d.clock())
+    d.relay.say(GROUP, "麻烦做手卡", who="other", at=at)
+    d.client.replies += [rep("不用做什么")]
+    d.look(GROUP, wait=50, at=at)
+    assert d.relay.sends_to(GROUP) == ["好的老师，收到，这边马上帮您核对处理，稍等一下～"]
+    assert "程序这一轮已经在群里先回过一句「稍等」" in d.first_text()
+    assert any("后台处理中" in text for text in d.told())
+
+    mark = d.w.state["marks"][GROUP]
+    mark["acked_at"] = 0                                             # simulate a stop after sending but before saving the mark
+    sends_before = sum(key.startswith("ack-") for key in d.relay.sends)
+    assert d.w._maybe_auto_ack(GROUP, "group", "小美合作测试群", at, mark, False, False, False)
+    assert sum(key.startswith("ack-") for key in d.relay.sends) == sends_before  # same id: no second group message
+    assert d.relay.sends_to(GROUP).count("好的老师，收到，这边马上帮您核对处理，稍等一下～") == 1
+
+    d.restart()                                                     # acked_at survives watch.json and clean_mark
+    assert d.w.state["marks"][GROUP]["acked_at"] > 0
+    d.relay.went.clear()
+    at = int(d.clock())
+    d.relay.say(GROUP, "再帮忙看看提报表", who="other", at=at)
+    d.client.replies += [rep("不用做什么")]
+    d.look(GROUP, wait=50, at=at)
+    assert d.relay.sends_to(GROUP) == []                            # same group is still inside its 30-minute cooldown
+
+    d.settings.config.setdefault("agent", {})["auto_ack"] = {
+        "text": "收到，马上处理～", "cooldown_sec": 0, "kinds": [], "keywords": ["定制重活"], "ignore_short_patterns": [],
+    }
+    at = int(d.clock())
+    d.relay.say(GROUP, "定制重活", who="other", at=at)
+    d.client.replies += [rep("不用做什么")]
+    d.look(GROUP, wait=50, at=at)
+    assert d.relay.sends_to(GROUP) == ["收到，马上处理～"]
+
+
 def test_settings_load_accepts_optional_auto_send_config(tmp_path):
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({
         "agent": {
             "provider": {"key_file": str(tmp_path / "k.key")},
             "auto_send": {"allow_outbox": True, "block_patterns": ["坑位"]},
+            "auto_ack": {"text": "自定义接话", "cooldown_sec": 0, "kinds": [], "keywords": ["定制"], "ignore_short_patterns": []},
+            "heartbeat_sec": 0.05,
             "settle_sec": {"private": 5, "group": 12},
         }
     }), encoding="utf-8")
     loaded = agent_settings.load(cfg)
     assert policy_of(loaded)["allow_outbox"] is True
     assert policy_of(loaded)["block_patterns"] == ["坑位"]
+    assert auto_ack_policy(loaded)["text"] == "自定义接话" and auto_ack_policy(loaded)["keywords"] == ["定制"]
 
 
 def test_executing_newer_send_auto_voids_older_ghost_draft_and_custom_settle_sec_works(d):

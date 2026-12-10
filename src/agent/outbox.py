@@ -91,6 +91,10 @@ class Outbox:
         self._full = self._full and len(self.items) >= MAX_MESSAGES
         self.persist()
 
+    def deliver_fixed(self, send_id: str, ref: str, text: str, wait_sec: float):
+        """One deterministic, idempotent acknowledgement to a creator chat (the configured automatic-ack path only)."""
+        return self.relay.deliver(send_id, ref, text, [], wait_sec)
+
     # ── when ──
     def ready(self, now: float, ref: str) -> bool:
         """Something can really be handed over right now."""

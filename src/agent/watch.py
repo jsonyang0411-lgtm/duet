@@ -42,12 +42,14 @@ the state starts clean (a single mark that is not right is dropped alone).  Noth
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import secrets
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -56,7 +58,7 @@ from . import settings as settings_mod
 from . import ships as ships_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
 from .__main__ import _proposals_module, _utf8, setup
-from .autosend import auto_receipt, can_auto_send, parse_switch_cmd, status_line
+from .autosend import auto_ack_policy, auto_receipt, can_auto_send, parse_switch_cmd, should_auto_ack, status_line
 from .base import ToolError, clean_terminal, wrap_untrusted
 from .filelock import TryLock
 from .kinds import HOW_TO, plain
@@ -71,7 +73,7 @@ from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
 from .sendkind import assets_of, attach_path, sheets_of
 from .watchstate import SAVED_PENDING, SETTLE_SEC, _fresh_state, _int, _num, checked_state  # noqa: F401  (offered here as before)
 from .wechat import FEATURES, Relay, RelayError
-from .words import CARD_MARK, MODEL_MARK, framed, scrub
+from .words import CARD_MARK, MODEL_MARK, SCRUBBED, framed, scrub
 
 SETTLE_MAX_SEC = 180.0                              # the quiet time before a look (``SETTLE_SEC``) is at most this long after the chat's first new event
 RESTART_SETTLE_SEC = 10.0                           # a chat that waited when the watcher stopped is looked at this soon after the start
@@ -93,6 +95,9 @@ SYNCED_WHY = "（这几句是微信过了很久才同步过来的。要是你刚
 OLD_BOT = "机器人的版本太旧，我分不清这句话是什么时候发的：请更新机器人，或者到电脑上的对话窗口里回"
 OPEN_MARK = HOW_TO.split("{b}")[1]                  # (the card's last line, which is there only while an item of it waits for 「执行」)
 BARE_APPROVAL_WINDOW_SEC = 1800.0                   # bare 1-word approval/cancel only targets one unambiguous fresh card
+HEARTBEAT_SEC = 120.0                               # read-only relay poll while a model turn is running; <= 0 in config disables
+_CARD_COMMANDS = {"待办": "list", "看卡": "list", "待确认": "list",
+                  "清旧卡": "old", "取消旧卡": "old", "清全部卡": "all", "取消全部卡": "all"}
 _QUOTE_BUNDLE = re.compile(r"确认卡\s*#([1-9][0-9]{0,5})")
 _QUOTE_APPROVE = {"执行", "建", "发", "确认", "通过", "执行吧", "建吧", "发吧"}
 _QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "取消吧"}
@@ -133,10 +138,19 @@ def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
     return f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"
 
 
+def _parse_card_command(text: Any) -> Optional[str]:
+    """Whole-line, code-only card management command from the operator."""
+    if not isinstance(text, str) or "\n" in text or "\r" in text or len(text) > 20:
+        return None
+    cleaned = text.translate(_FULL).strip().rstrip("。！!～~").replace(" ", "")
+    return _CARD_COMMANDS.get(cleaned)
+
+
 def _is_approval_line(line: dict) -> bool:
     text, quote = line.get("text"), line.get("quote")
     has_quote = isinstance(quote, str) and bool(quote.strip())
     return (parse_line(text) is not None
+            or _parse_card_command(text) is not None
             or resolve_quoted_approval(text, quote) is not None
             or (not has_quote and _parse_short_approval(text) is not None)
             or parse_switch_cmd(text) is not None)
@@ -439,6 +453,37 @@ class Watcher(Marking):
             self.tell(f"这一小时第一次看的新聊天已经看了 {FIRST_LOOKS_PER_HOUR} 个，还有 {firsts} 个没看过的聊天在等下一个小时（私聊先看，群后看）")
             self.log(f"这一小时的 {FIRST_LOOKS_PER_HOUR} 次第一次看用完了，{firsts} 个没看过的聊天在等")
 
+    def _maybe_auto_ack(self, ref: str, kind: str, name: str, since: float, mark: dict,
+                        first: bool, manual: bool, spoke: bool) -> bool:
+        """Send one deterministic acknowledgement before a heavy group look; never call the model to decide it."""
+        if not self.state["auto"].get("ack") or kind != "group" or first or manual or spoke:
+            return False
+        try:
+            lines = self.relay.chat(ref, 10).get("lines") or []
+        except RelayError as e:
+            self.log(f"自动接话前读聊天没读成（{e.status or '连不上'}），照常看")
+            return False
+        now = self.clock()
+        if not should_auto_ack(self.settings, self.state["auto"], lines, group=True, first_look=first, manual=manual,
+                               spoke_since=spoke, since=since, last_ack_at=float(mark.get("acked_at") or 0), now=now):
+            return False
+        configured = auto_ack_policy(self.settings).get("text")
+        text = configured.strip() if isinstance(configured, str) and configured.strip() else auto_ack_policy(None)["text"]
+        send_id = f"ack-{ref}-{int(since)}"
+        try:
+            status, error = self.mail.deliver_fixed(send_id, ref, text, DELIVER_WAIT_SEC)
+        except RelayError as e:
+            status, error = "failed", str(e)
+        if status != "sent":
+            self.tell(f"群{framed(name)}的自动接话没发出去（{scrub(plain(error))[:50] or status}），后台照常处理")
+            self._flush()
+            return False
+        mark["acked_at"] = now
+        self._save()
+        self.tell(f"已在群{framed(name)}先回「{plain(text)[:30]}」，后台处理中…")
+        self._flush()                                                # the operator hears it before the slow model turn starts
+        return True
+
     def run(self, ref: str, p: dict, first: bool = False) -> None:
         """One fresh session looks at one chat.  A run that fails does not come back (the operator is told); a chat that cannot
         be read is tried again a few times and skipped meanwhile; the bot being away is raised (the chat stays waiting).
@@ -459,8 +504,10 @@ class Watcher(Marking):
         mark["last_run"] = self.clock()
         first = first and not manual
         since = float(p.get("since") or self.clock())
-        text = first_message(name, kind, ref, since, int(p.get("n") or 1), float(mark.get("spoke_at") or 0) >= since and not manual,
-                             manual, waiting=self.proposals.waiting() if self.proposals else (), first=first)
+        spoke = float(mark.get("spoke_at") or 0) >= since and not manual
+        acked = self._maybe_auto_ack(ref, kind, name, since, mark, first, manual, spoke)
+        text = first_message(name, kind, ref, since, int(p.get("n") or 1), spoke, manual,
+                             waiting=self.proposals.waiting() if self.proposals else (), first=first, acked=acked)
         self.log(f"看聊天 {ref[:4]}…（{p.get('n', 1)} 次动静）" + ("，第一次看" if first else ""))
         if not manual:                                              # (a look the operator asked for by hand is outside the allowance)
             self.pace.note(first, self.clock())
@@ -488,6 +535,35 @@ class Watcher(Marking):
             self.tell_model(said, head=f"关于{label}（第一次看，助手没有把它标成看或不看）：")
         self._save()
 
+    @contextlib.contextmanager
+    def _keepalive(self):
+        """Refresh the bot's last-poll time during a slow model turn without consuming its event feed."""
+        cfg = (getattr(self.settings, "config", None) or {}).get("agent") or {}
+        try:
+            seconds = float(cfg.get("heartbeat_sec", HEARTBEAT_SEC)) if isinstance(cfg, dict) else HEARTBEAT_SEC
+        except (TypeError, ValueError):
+            seconds = HEARTBEAT_SEC
+        if seconds <= 0:
+            yield
+            return
+        stop = threading.Event()
+        cursor = int(self.state["cursor"] or 0)
+
+        def beat():
+            while not stop.wait(seconds):
+                try:
+                    self.relay.events(cursor, 0.0, 1)       # deliberately no _take(): the next real poll sees the same events
+                except Exception as e:
+                    self.log(f"轮次保活心跳没问成（{type(e).__name__}），主流程照常")
+
+        thread = threading.Thread(target=beat, name="agent-relay-heartbeat", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=0.2)
+
     def _turn(self, text: str, focus: str, by: str, account: str = "") -> Tuple[Session, Optional[Exception]]:
         """A FRESH session runs the first message ``text`` (``operator=False``: never an approval).  ``(session, the error a
         model or a tool raised or None)``; what was stopped in the middle (Ctrl+C) still shows the card it filed, then goes on up.
@@ -498,7 +574,8 @@ class Watcher(Marking):
                           scope=self._queue_mark)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
         try:
-            session.turn(text, operator=False)
+            with self._keepalive():
+                session.turn(text, operator=False)
         except Exception as e:                                      # (a model error, a tool that crashed: told, not retried)
             return session, e
         except BaseException:                                       # (stopped in the middle: what it proposed is still shown)
@@ -547,7 +624,7 @@ class Watcher(Marking):
         if card:
             self._send_card(card, card_files)
             self._remember(f"{card_note}\n{fence_card(card)}")
-            if error is None and said:
+            if error is None and said and scrub(clean_terminal(said)).strip() != SCRUBBED:
                 self.tell_model(said)
         sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
@@ -687,11 +764,11 @@ class Watcher(Marking):
         return out
 
     def _sheet_files(self, session: Session, since: int = 0) -> List[str]:
-        """Official comparison sheets made in ``session.shown[since:]`` (``compare_sheet`` / ``return_match``),
-        keeping only the last call's sheets per tool so a revised sheet does not also send the discarded one."""
+        """Comparison sheets and generated handcard pictures made in ``session.shown[since:]``
+        (``compare_sheet`` / ``return_match`` / ``handcard_make``), keeping only each tool's latest call."""
         latest: Dict[str, List[str]] = {}
         for name, pics in session.shown[since:]:
-            if name in ("compare_sheet", "return_match") and pics:
+            if name in ("compare_sheet", "return_match", "handcard_make") and pics:
                 latest[name] = list(pics)
         raw = [p for pics in latest.values() for p in pics]
         return self._allowed_files(raw)
@@ -714,28 +791,60 @@ class Watcher(Marking):
         has_sheet = any(sheets in Path(p).parents or custom_sheets in Path(p).parents for p in allowed)
         return allowed if has_sheet else self._allowed_files(allowed + self._sheet_files(session, since))
 
+    def _card_age(self, created_at: float) -> str:
+        minutes = max(0, int((self.clock() - created_at) // 60))
+        return "刚刚" if minutes < 1 else f"{minutes} 分钟前"
+
+    def _card_summary_lines(self, summaries) -> List[str]:
+        lines = []
+        for bundle, created_at, titles in summaries:
+            brief = "；".join(plain(t)[:45] for t in titles[:2])
+            if len(titles) > 2:
+                brief += f" 等 {len(titles)} 项"
+            lines.append(f"#{bundle}（{len(titles)} 项，{self._card_age(created_at)}）：{brief}｜回「执行 {bundle}」或「取消 {bundle}」")
+        return lines
+
+    def _manage_cards(self, action: str) -> None:
+        """List or cancel cards without spending a model turn."""
+        summaries = self.proposals._open_bundle_summaries() if self.proposals is not None else []
+        if action == "list":
+            self.tell("当前待确认的卡（新到旧）：\n" + "\n".join(self._card_summary_lines(summaries)) if summaries
+                      else "当前没有待确认的卡。")
+            return
+        now = self.clock()
+        chosen = summaries if action == "all" else [row for row in summaries if now - row[1] > BARE_APPROVAL_WINDOW_SEC]
+        if not chosen:
+            self.tell("当前没有待确认的卡。" if action == "all" else "没有超过 30 分钟的待确认卡。")
+            return
+        bundles, items = self.proposals._cancel_bundles([row[0] for row in chosen])
+        left = self.proposals._open_bundle_summaries()
+        text = f"已清{'全部' if action == 'all' else '旧'}卡 {bundles} 张（{items} 项）：" + "、".join(f"#{row[0]}" for row in chosen)
+        if left:
+            text += "\n还剩：\n" + "\n".join(self._card_summary_lines(left))
+        self.tell(text)
+
     def _resolve_bare_approval(self, text: Any, quote: Any) -> Tuple[Optional[str], Optional[str]]:
-        """Resolve an unquoted bare 1-word approval/cancel (e.g. 「确认」「建」「发」「取消」) when there is unambiguously
-        ONE open confirmation card and it is fresh (within ``BARE_APPROVAL_WINDOW_SEC``).
-        Returns ``(canonical_cmd, direct_reply)``; at most one is non-None."""
+        """Resolve a bare 1-word approval/cancel to ONE fresh card; older cards never block that fresh card."""
         if isinstance(quote, str) and quote.strip():                        # (quoting a non-card line answers THAT line, not a card)
             return None, None
         parsed = _parse_short_approval(text)
         if parsed is None or self.proposals is None:
             return None, None
         verb, items = parsed
+        fresh = self.proposals._open_bundles(BARE_APPROVAL_WINDOW_SEC)
+        if len(fresh) == 1:
+            bundle = fresh[0][0]
+            return (f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"), None
         bundles = self.proposals._open_bundles()
         if not bundles:
             return None, None
-        if len(bundles) > 1:
-            shown = "、".join(f"#{b}" for b, _ in bundles[:5])
-            more = f" 等 {len(bundles)} 张" if len(bundles) > 5 else ""
-            top = bundles[0][0]
-            return None, f"现在有 {len(bundles)} 张待确认的卡（{shown}{more}），分不清要{verb}哪一张：请引用对应卡片回「{verb}」，或直接回「{verb} {top}」。"
-        bundle, created_at = bundles[0]
-        if self.clock() - created_at > BARE_APPROVAL_WINDOW_SEC:
+        if len(bundles) == 1:
+            bundle = bundles[0][0]
             return None, f"待确认的卡 #{bundle} 已超过 {int(BARE_APPROVAL_WINDOW_SEC // 60)} 分钟，为了稳妥请直接回「{verb} {bundle}」（或引用那张卡回复）。"
-        return (f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"), None
+        summaries = self.proposals._open_bundle_summaries()
+        return None, (f"现在有 {len(bundles)} 张待确认的卡，分不清要{verb}哪一张：\n"
+                      + "\n".join(self._card_summary_lines(summaries))
+                      + "\n可回「待办」看清单，或「清旧卡」清掉超过 30 分钟的卡；也可直接带编号操作。")
 
     # ── the operator ──
     def _operator(self) -> Session:
@@ -792,6 +901,9 @@ class Watcher(Marking):
     def _operator_turn(self, line: dict) -> None:
         kind, text, images = line.get("kind"), line.get("text"), []
         if kind in ("text", "link") and isinstance(text, str) and text.strip():
+            card_action = _parse_card_command(text)
+            if card_action is not None:
+                return self._manage_cards(card_action)
             sw = parse_switch_cmd(text)
             if sw is not None:
                 action, updates = sw
@@ -810,12 +922,15 @@ class Watcher(Marking):
             try:
                 path, ctype, version = self._fetch(line)
             except RelayError as e:
+                if kind == "file" and e.status == 404 and (e.body.get("absent") or e.body.get("unproven")):
+                    return self.tell("请先在电脑微信里点开这个文件，再发给我一次")
                 return self.tell(f"你发的图片 / 文件我没取到：{e}")
             rel = path.relative_to(Path(self.settings.workspace).resolve()).as_posix()
-            if ctype.startswith("image/"):
+            if kind == "image" or (line.get("has_image") and kind != "file"):
                 images, said = [path], f"（店主发来一张图片，存在 {rel}）" + ("（只拿到缩略图：看不清的地方不要猜，告诉店主）" if version == "thumbnail" else "")
             else:
-                said = f"（店主发来一个文件，存在 {rel}：要看用 read_text_file）"
+                reader = {".pptx": "pptx_read", ".xlsx": "xlsx_read", ".xls": "xlsx_read"}.get(path.suffix.lower(), "read_text_file")
+                said = f"（店主发来一个文件，存在 {rel}：要看用 {reader}）"
         else:
             return self.tell("这种消息（语音、视频、聊天记录……）我读不了：请打成文字，或者当图片发。")
         session = self._operator()
@@ -824,7 +939,8 @@ class Watcher(Marking):
         self._marking = {"by": "operator", "focus": ""}
         coded = False
         try:
-            out = session.turn(said, images)
+            with self._keepalive():
+                out = session.turn(said, images)
         except ModelError as e:
             out, coded = f"没有答上来：{e.text}", True
         except Exception as e:
@@ -873,10 +989,25 @@ class Watcher(Marking):
                 self.tell_model(words, files)
 
     def _fetch(self, line: dict) -> Tuple[Path, str, str]:
-        data, ctype, version = self.relay.image(self.admin_ref, str(line.get("id")))
-        folder = Path(self.settings.workspace).resolve() / "图片"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"店主-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}{PICTURE_TYPES.get(ctype.split(';')[0].strip().lower(), '.bin')}"
+        if line.get("kind") == "file" and not line.get("has_image"):
+            data, original, ctype = self.relay.file(self.admin_ref, str(line.get("id")))
+            raw = re.sub(r"[\x00-\x1f\x7f]", "_", str(original).replace("\\", "/").split("/")[-1]).strip()
+            suffix = Path(raw).suffix[:20]
+            stem = Path(raw).stem.lstrip(".")[:60] or "文件"
+            safe_name = stem + (suffix or ".bin")
+            folder = Path(self.settings.workspace).resolve() / "文件"
+            folder.mkdir(parents=True, exist_ok=True)
+            base = folder / f"店主-{time.strftime('%Y%m%d-%H%M%S')}-{safe_name}"
+            path, n = base, 2
+            while path.exists():
+                path = base.with_name(f"{base.stem}-{n}{base.suffix}")
+                n += 1
+            version = "file"
+        else:
+            data, ctype, version = self.relay.image(self.admin_ref, str(line.get("id")))
+            folder = Path(self.settings.workspace).resolve() / "图片"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"店主-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}{PICTURE_TYPES.get(ctype.split(';')[0].strip().lower(), '.bin')}"
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)

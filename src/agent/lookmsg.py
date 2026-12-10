@@ -31,7 +31,7 @@ FIRST_LOOK = """【第一次看这个聊天】程序以前没有看过这个聊�
 
 
 def first_message(name: str, kind: str, ref: str, since: float, count: int, spoke: bool, manual: bool = False,
-                  waiting=(), first: bool = False) -> str:
+                  waiting=(), first: bool = False, acked: bool = False) -> str:
     """The first message of a look at a chat: written by code, several lines, never the operator's word.  ``waiting``:
     what already sits on cards for the operator (a fresh look has no memory of the looks before it).  ``first``: a chat nobody
     has looked at before: the message starts with ``FIRST_LOOK``."""
@@ -46,6 +46,7 @@ def first_message(name: str, kind: str, ref: str, since: float, count: int, spok
         wrap_untrusted(plain(name)[:40]),
         ("店主手动叫你看一眼这个聊天（不一定有新消息）。" if manual else f"从 {when} 起有新消息（{count} 次动静）。")
         + ("这之后我们（店里）也在这个聊天里说过话：先读清楚说了什么，别重复回。" if spoke else ""),
+        *(["程序这一轮已经在群里先回过一句「稍等」：别再提议同类接话，直接做后面的事。"] if acked else []),
         *held, STANDING_RULES])
 
 

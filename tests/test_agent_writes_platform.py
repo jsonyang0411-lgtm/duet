@@ -138,6 +138,62 @@ def test_a_changed_preview_is_shown_and_not_executed(env, node):
     assert "已做好" in out.text and len(executes(node)) == 1
 
 
+def test_five_platform_actions_fit_one_compact_card_without_losing_changing_parameters(env, node):
+    node.rules([PREVIEW, DONE])
+    path = env.prm / "kb" / "products.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    items = data["platforms"]["dy"]["items"]
+    for n in (4, 5):
+        clone = json.loads(json.dumps(items[0]))
+        clone["id"] = f"300000000000000010{n}"
+        clone["title"] = f"测试款 {n}"
+        clone["skus"][0]["id"] = f"310000000000000030{n}"
+        items.append(clone)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    ctx = env.ctx()
+    for item in (DY_ITEM, DY_ITEM2, DY_ITEM3, "3000000000000000104", "3000000000000000105"):
+        out = env.call("propose_platform_action", designated(item), ctx)
+        assert not out.error, out.text
+    card = env.proposals.card("s1", env.turn)
+    assert len(card) < 1400
+    assert card.count("佣金率（%）：20%") == 5 and card.count("将写入：固定佣金 20%") == 5
+    assert card.count("商品：") == 5 and "商品 ID" not in card and "达人平台账号" not in card
+    assert "create ONE designated-creator strategy" not in card and "！" not in card
+
+
+def test_platform_fact_compaction_deduplicates_rows_but_keeps_every_price_and_sku(env):
+    kind = env.proposals.kinds["platform"]
+    rows = [
+        {"label": "SKU", "value": "A726DEMO-A 黑色 283 元 × 100"},
+        {"label": "SKU", "value": "A726DEMO-A 黑色 283 元 × 100"},
+        {"label": "SKU", "value": "A726DEMO-B 咖啡 269 元 × 100"},
+        {"label": "有效期", "value": "长期有效"},
+        {"label": "有效期", "value": "长期有效"},
+    ]
+    assert kind._compact_platform_rows({"action": "xhs.direct_plan"}, rows, "", "") == [
+        "  SKU：A726DEMO-A 黑色 283 元 × 100；A726DEMO-B 咖啡 269 元 × 100",
+        "  有效期：长期有效",
+    ]
+
+
+def test_channel_preview_compacts_prefix_and_sku_repeats_without_losing_individual_prices(env):
+    kind = env.proposals.kinds["platform"]
+    rows = [
+        {"label": "标题前缀", "value": "【测试专属】（8 个字符）"},
+        {"label": "标题前缀", "value": "【测试专属】（8/12 个字符，汉字算 2 个）"},
+        {"label": "渠道类型", "value": "专属达人带货：只绑这一位达人"},
+        {"label": "有效期", "value": "长期有效"},
+        {"label": "SKU demo-a 均码黑色", "value": "主品价 315.00 元 → 渠道价 283.00；日常价 315.00 元 → 渠道价 283.00 元；库存 100 件"},
+        {"label": "SKU demo-a 均码黑色", "value": "主品价 315.00 元 → 渠道价 283.00；日常价 315.00 元 → 渠道价 283.00 元；库存 100 件"},
+        {"label": "SKU demo-b 均码咖啡", "value": "主品价 290.00 元 → 渠道价 261.00；日常价 290.00 元 → 渠道价 261.00 元；库存 30 件"},
+    ]
+    lines = kind._compact_platform_rows({"action": "dy.channel_goods"}, rows, "", "")
+    text = "\n".join(lines)
+    assert text.count("标题前缀") == 1 and "8/12 个字符" in text
+    assert "315.00→283.00" in text and "290.00→261.00" in text and "库存合计 130 件" in text
+    assert text.count("315.00") == 1 and text.count("290.00") == 1 and "长期有效" in text
+
+
 def test_an_expired_proposal_is_previewed_again_and_runs_when_it_is_the_same(env, node):
     node.rules([PREVIEW, DONE])
     propose(env)

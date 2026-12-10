@@ -1,4 +1,4 @@
-"""Configurable auto-send switches (``private`` / ``group``) and policy checks for the WeChat door.
+"""Configurable auto-send switches (``private`` / ``group`` / ``ack``) and policy checks for the WeChat door.
 
 Nothing of the policy is frozen in code: ``config.json``'s ``agent.auto_send`` can override any rule (e.g. allow ``outbox/``
 files once handcards/tables are trusted, allow first-look replies, or customize ``block_patterns``), and the agent's playbook
@@ -32,6 +32,15 @@ DEFAULT_POLICY: Dict[str, Any] = {
     ],
 }
 
+DEFAULT_ACK_POLICY: Dict[str, Any] = {
+    "text": "好的老师，收到，这边马上帮您核对处理，稍等一下～",
+    "cooldown_sec": 1800.0,
+    "kinds": ["image", "file"],
+    "keywords": ["手卡", "提报", "口令", "链接", "佣金", "机制", "寄样", "退样", "选款", "单号", "帮看", "麻烦", "@ACE"],
+    "ignore_short_patterns": [r"^(?:好的|收到|谢谢|ok|辛苦了)[。！!～~\s]*$"],
+}
+
+
 _SWITCH_CMDS: Dict[str, Tuple[str, Optional[Dict[str, bool]]]] = {
     "开私信自动": ("set", {"private": True}),
     "打开私信自动": ("set", {"private": True}),
@@ -57,6 +66,12 @@ _SWITCH_CMDS: Dict[str, Tuple[str, Optional[Dict[str, bool]]]] = {
     "群聊自动关": ("set", {"group": False}),
     "关群自动": ("set", {"group": False}),
     "关闭群自动": ("set", {"group": False}),
+    "开自动接话": ("set", {"ack": True}),
+    "打开自动接话": ("set", {"ack": True}),
+    "自动接话开": ("set", {"ack": True}),
+    "关自动接话": ("set", {"ack": False}),
+    "关闭自动接话": ("set", {"ack": False}),
+    "自动接话关": ("set", {"ack": False}),
     "开全部自动": ("set", {"private": True, "group": True}),
     "打开全部自动": ("set", {"private": True, "group": True}),
     "全部自动开": ("set", {"private": True, "group": True}),
@@ -95,7 +110,62 @@ def parse_switch_cmd(text: Any) -> Optional[Tuple[str, Optional[Dict[str, bool]]
 def status_line(switches: Dict[str, bool]) -> str:
     p = "开" if switches.get("private") else "关"
     g = "开" if switches.get("group") else "关"
-    return f"私信自动 {p}｜群聊自动 {g}"
+    a = "开" if switches.get("ack") else "关"
+    return f"私信自动 {p}｜群聊自动 {g}｜自动接话 {a}"
+
+
+def auto_ack_policy(settings: Any) -> Dict[str, Any]:
+    """Effective fixed acknowledgement policy, optionally overridden by ``config.json``'s ``agent.auto_ack``."""
+    cfg = (getattr(settings, "config", None) or {}).get("agent") or {}
+    custom = cfg.get("auto_ack") if isinstance(cfg, dict) else None
+    out = dict(DEFAULT_ACK_POLICY)
+    if isinstance(custom, dict):
+        for key in DEFAULT_ACK_POLICY:
+            if key in custom:
+                out[key] = custom[key]
+    return out
+
+
+def should_auto_ack(settings: Any, switches: Dict[str, bool], lines: List[dict], *, group: bool,
+                    first_look: bool, manual: bool, spoke_since: bool, since: float,
+                    last_ack_at: float = 0.0, now: float = 0.0) -> bool:
+    """Whether a confirmed group has new work that merits ONE deterministic acknowledgement before the model turn."""
+    pol = auto_ack_policy(settings)
+    try:
+        cooldown = max(0.0, float(pol.get("cooldown_sec", 1800.0)))
+    except (TypeError, ValueError):
+        cooldown = DEFAULT_ACK_POLICY["cooldown_sec"]
+    if (not switches.get("ack") or not group or first_look or manual or spoke_since
+            or (last_ack_at and now - last_ack_at < cooldown)):
+        return False
+    kinds = {str(k) for k in (pol.get("kinds") or ())} if isinstance(pol.get("kinds"), (list, tuple)) else set()
+    keywords = [str(k) for k in (pol.get("keywords") or ()) if str(k)] if isinstance(pol.get("keywords"), (list, tuple)) else []
+    ignores = [str(p) for p in (pol.get("ignore_short_patterns") or ()) if str(p)] \
+        if isinstance(pol.get("ignore_short_patterns"), (list, tuple)) else []
+    for line in lines:
+        if not isinstance(line, dict) or line.get("who") in ("me", "agent", None, "") or line.get("kind") == "system":
+            continue
+        try:
+            at = float(line.get("at") or 0)
+        except (TypeError, ValueError):
+            continue
+        if at < since:
+            continue
+        kind = str(line.get("kind") or "")
+        attached = bool(line.get("has_image")) or kind in kinds
+        text = str(line.get("text") or "").strip()
+        if not attached and any(_whole_match(p, text) for p in ignores):
+            continue
+        if attached or any(word in text for word in keywords):
+            return True
+    return False
+
+
+def _whole_match(pattern: str, text: str) -> bool:
+    try:
+        return re.fullmatch(pattern, text, re.IGNORECASE) is not None
+    except re.error:
+        return pattern == text
 
 
 def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *,
@@ -127,7 +197,7 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
         chat_kind = "group" if payload.get("chat_kind") == "group" else "private"
         if first_look and not (allow_first or (chat_kind == "private" and allow_first_private)):
             return False, "first_look"
-        ships_ok = by == "ships" and allow_ships_auto and any(switches.values())
+        ships_ok = by == "ships" and allow_ships_auto and any(switches.get(k) for k in ("private", "group"))
         if not (switches.get(chat_kind) or ships_ok):
             return False, f"switch_off:{chat_kind}"
         if require_model_ok and not payload.get("auto_ok"):

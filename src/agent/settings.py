@@ -9,8 +9,11 @@
       "keep_days": 14,            # trajectories older than this are deleted
       "deck_writes": "off",       # filling an agency's ONLINE slides deck (slides.py reads it itself): "on" only after the
                                   # write tools were tried on a practice deck; reading a deck works either way
-      "ships_minutes": 20         # how often the WeChat door asks 聚水潭 which parcels left / were signed for (ships.py
+      "ships_minutes": 20,        # how often the WeChat door asks 聚水潭 which parcels left / were signed for (ships.py
                                   # reads and clamps it itself: 0 = never, else 5–240)
+      "heartbeat_sec": 120,      # read-only relay keepalive during a slow model turn; 0 or a negative value disables
+      "auto_ack": {"text": "…", "cooldown_sec": 1800, "kinds": ["image", "file"],
+                    "keywords": ["手卡", "提报"], "ignore_short_patterns": ["^谢谢[～~]*$"]}
     }
 
 ``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds) or
@@ -166,13 +169,19 @@ def load(config_file: Optional[Path] = None) -> Settings:
     section = config.get("agent") or {}
     if not isinstance(section, dict):
         raise SettingsError("config.json 的 agent 要是一个对象")
-    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "settle_sec"})
+    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "auto_ack", "settle_sec", "heartbeat_sec"})
     if unknown:
         raise SettingsError(f"config.json 的 agent 里有不认识的项：{'、'.join(unknown)}")
     if section.get("auto_send") is not None and not isinstance(section.get("auto_send"), dict):
         raise SettingsError("config.json 的 agent.auto_send 要是一个对象")
     if section.get("settle_sec") is not None and not isinstance(section.get("settle_sec"), dict):
         raise SettingsError("config.json 的 agent.settle_sec 要是一个对象")
+    if section.get("auto_ack") is not None and not isinstance(section.get("auto_ack"), dict):
+        raise SettingsError("config.json 的 agent.auto_ack 要是一个对象")
+    heartbeat = section.get("heartbeat_sec")
+    if heartbeat is not None and (isinstance(heartbeat, bool) or not isinstance(heartbeat, (int, float))
+                                  or heartbeat != heartbeat or abs(heartbeat) == float("inf")):
+        raise SettingsError("config.json 的 agent.heartbeat_sec 要是一个数字（秒，0 或负数关闭）")
     workspace = section.get("workspace") or ""
     if not isinstance(workspace, str):
         raise SettingsError("config.json 的 agent.workspace 要是一个文件夹的路径")
