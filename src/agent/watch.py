@@ -680,13 +680,16 @@ class Watcher(Marking):
         return self._allowed_files(raw)
 
     def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
-        """The pictures that go with a card: what its proposals list, and the comparison sheets the session made."""
-        work, assets = Path(self.settings.workspace).resolve(), assets_of(self.settings)
+        """The pictures that go with a card: generated outbox/ files and comparison sheets (never re-sending the shop's own
+        ``assets/`` material like 货盘 back to the operator)."""
+        work = Path(self.settings.workspace).resolve()
         found = []
         for line in card.splitlines():
             if line.startswith("   图："):                                   # (the card's layout is a contract)
                 rel = line[len("   图："):]
-                found.append(str(attach_path(work, assets, rel)) if rel.startswith("assets/") and assets is not None else str(work / rel))
+                if rel.startswith("assets/"):
+                    continue
+                found.append(str(work / rel))
         return self._allowed_files(found + self._sheet_files(session, since))
 
     # ── the operator ──

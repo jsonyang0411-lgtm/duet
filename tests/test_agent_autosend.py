@@ -156,3 +156,29 @@ def test_executing_newer_send_auto_voids_older_ghost_draft_and_custom_settle_sec
     d.settings.config.setdefault("agent", {})["settle_sec"] = {"private": 3, "group": 6}
     assert d.w._settle_sec("private") == 3.0 and d.w._settle_sec("group") == 6.0
 
+
+def test_shop_assets_are_not_sent_back_to_operator_on_cards_and_new_private_friend_can_auto_open(d):
+    shop_ws = d.tmp / "shop_ws"
+    huopan = shop_ws / "assets" / "货盘.png"
+    huopan.parent.mkdir(parents=True)
+    huopan.write_bytes(PNG)
+    d.settings.config["prm_workspace"] = str(shop_ws)
+
+    # With switches OFF, a card carrying assets/货盘.png sends NO 货盘 image to the operator
+    d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": "老师您好，发您货盘～", "files": ["assets/货盘.png"]})), rep("列好了")]
+    d.look(HER)
+    assert any("附件：货盘.png" in t for t in d.told())
+    assert [name for _, _, files in d.relay.went for name in files] == []
+
+    # First-look policy: private new friend auto-sends opening+货盘 when 私信自动 is ON; unknown first-look group still holds
+    ok_priv, _ = can_auto_send(d.settings, {"private": True, "group": True}, [{
+        "state": "proposed", "kind": "send", "lines": [],
+        "payload": {"chat_kind": "private", "auto_ok": True, "messages": ["老师您好～先发当季货盘给您看看～"], "files": [{"path": "assets/货盘.png"}]},
+    }], first_look=True)
+    ok_grp, reason_grp = can_auto_send(d.settings, {"private": True, "group": True}, [{
+        "state": "proposed", "kind": "send", "lines": [],
+        "payload": {"chat_kind": "group", "auto_ok": True, "messages": ["老师您好～"], "files": []},
+    }], first_look=True)
+    assert ok_priv is True and ok_grp is False and reason_grp == "first_look"
+
+

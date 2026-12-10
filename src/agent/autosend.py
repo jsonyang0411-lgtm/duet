@@ -19,6 +19,7 @@ DEFAULT_POLICY: Dict[str, Any] = {
     "allowed_kinds": ["send"],
     "allow_outbox": False,
     "allow_first_look": False,
+    "allow_first_look_private": True,
     "allow_with_notices": False,
     "max_items": 1,
     "require_model_ok": True,
@@ -105,13 +106,13 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
     max_items = int(pol.get("max_items", 1))
     if max_items < 1 or len(items) > max_items:
         return False, "too_many_items"
-    if first_look and not pol.get("allow_first_look", False):
-        return False, "first_look"
     if has_notices and not pol.get("allow_with_notices", False):
         return False, "has_notices"
     allowed_kinds = set(pol.get("allowed_kinds") or ())
     patterns = [str(p) for p in (pol.get("block_patterns") or ()) if str(p)]
     allow_outbox = bool(pol.get("allow_outbox", False))
+    allow_first = bool(pol.get("allow_first_look", False))
+    allow_first_private = bool(pol.get("allow_first_look_private", True))
     require_model_ok = bool(pol.get("require_model_ok", True))
     for it in items:
         if it.get("state") != "proposed":
@@ -122,6 +123,8 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
             continue
         payload = it.get("payload") or {}
         chat_kind = "group" if payload.get("chat_kind") == "group" else "private"
+        if first_look and not (allow_first or (chat_kind == "private" and allow_first_private)):
+            return False, "first_look"
         if not switches.get(chat_kind):
             return False, f"switch_off:{chat_kind}"
         if require_model_ok and not payload.get("auto_ok"):
