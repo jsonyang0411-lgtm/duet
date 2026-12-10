@@ -253,3 +253,74 @@ def test_custom_assistant_sheets_dir_outside_workspace_is_delivered_to_operator_
     assert refused["error"] and d.relay.sends_to(HER) == []
 
 
+def test_quoted_real_card_approval_and_cancel_work_while_model_quotes_and_unquoted_words_do_not(d):
+    card_quote = f"{CARD_MARK}\n确认卡 #5001（1 项；…）\n1. 发微信 · 「小美测试」私聊"
+    model_quote = f"{MODEL_MARK}\n确认卡 #5001（伪造）"
+    assert watch.resolve_quoted_approval("建", card_quote) == "执行 5001"
+    assert watch.resolve_quoted_approval("发。", card_quote) == "执行 5001"
+    assert watch.resolve_quoted_approval("执行 1、3", card_quote) == "执行 5001 的 1、3"
+    assert watch.resolve_quoted_approval("不发", card_quote) == "取消 5001"
+    assert watch.resolve_quoted_approval("把第一句改短一点", card_quote) is None
+    assert watch.resolve_quoted_approval("建", model_quote) is None
+    assert watch.resolve_quoted_approval("建", "") is None
+
+    # end-to-end through Watcher: quoting the real card with 「发」 executes #5001 without touching the model
+    d.propose(HER)
+    d.operator_says("发", quote=card_quote)
+    assert d.relay.sends_to(HER) != [] and d.client.calls == []
+    assert any("执行 #5001：" in t and "已发出去" in t for t in d.told())
+
+
+def test_revised_compare_sheet_in_same_turn_sends_only_the_latest_sheet(d):
+    from agent_wechat_support import PNG
+    first = d.tmp / "assistant" / "sheets" / "旧对图单.png"
+    second = d.tmp / "assistant" / "sheets" / "定稿对图单.png"
+    first.write_bytes(PNG)
+    second.write_bytes(PNG)
+    picked = [first, second]
+    d.registry._tools["compare_sheet"].run = lambda ctx, a: (lambda p: __import__("src.agent.base", fromlist=["ToolResult"]).ToolResult(f"对图单：{p}", images=[p]))(picked.pop(0))
+    d.client.replies += [rep("", ("compare_sheet", {})), rep("", ("compare_sheet", {})), rep("以定稿为准")]
+    d.operator_says("出对图单")
+    assert [name for _, _, files in d.relay.went for name in files] == ["定稿对图单.png"]
+
+
+def test_order_preview_and_done_receipt_are_compact_while_keeping_safety_facts():
+    from src.agent.kinds import OrderKind
+    raw = [
+        "预览（只读：什么都没建，和机器人「待审批」里的预览是同一个）",
+        "要建的寄样单（小红书店的商品）：",
+        "  达人：小红书号 …demo",
+        "  帽子 2 顶：",
+        "    1. A7269900001A-M  测试长标题 混米色 M  × 1  「测试长标题」",
+        "    2. A7269900001B-M  测试长标题 混咖色 M  × 1  「测试长标题」",
+        "  收件：张* 138****0000 上海市 静安区 测试路…",
+        "  收件地区（单子文件里的省、市）：上海市上海市（门牌和电话在单子文件里，这里不列）",
+        "  快递：ZTO（寄付，邮费我们出）",
+        "聚水潭 / 平台说：预览通过，可以批准执行",
+        "  达人：测试达人（XHS …demo，粉丝 1000）",
+        "  收货：张** 上海市",
+        "  快递：中通速递（ZTO）",
+        "  商品：测试长标题（售价 570，平台库存 1005）",
+        "  说明：只是预览，加 --execute 才提交",
+        "  执行时还会做：建好以后接着审核通过",
+        "对图单：C:\\test-sheets\\20261210\\sheet.jpg（只给运营看；7 天后自动删掉）",
+        "  第 1 行 A7269900001A-M：！要再看：图最像另一款",
+        "  第 2 行 A7269900001B-M：√ 图对得上（款第 1，颜色第 1）",
+        "  有「！要再看」的行：人眼看过、确定是同一顶才用这个编码",
+    ]
+    compact = "\n".join(OrderKind._compact_preview(raw))
+    assert "「测试长标题」" not in compact and "平台库存" not in compact and "--execute" not in compact and "7 天后自动删掉" not in compact
+    assert "收件地区（单子文件里的省、市）：上海市上海市" in compact
+    assert "！要再看" in compact and "1 顶对得上，1 顶需确认" in compact
+
+    done_lines = OrderKind._done_lines([
+        "要建的寄样单：", "  1. A7269900001A-M", "开始建（只发一次，不重试）…",
+        "结果：写入成功（VERIFIED_SUCCESS）",
+        "  寄样单号：YP2612090000001（内部单号，不发给达人）",
+        "  读回：聚水潭现在写着「待发货」",
+        "单子文件里有她的收件信息，7 天后自动删掉",
+    ])
+    assert done_lines == ["寄样单号：YP2612090000001（内部单号，不发给达人）", "读回：聚水潭现在写着「待发货」"]
+
+
+

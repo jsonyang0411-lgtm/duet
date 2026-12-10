@@ -65,7 +65,7 @@ from .loop import NOTE, Session, fence_card
 from .marking import Marking
 from .outbox import Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
-from .proposals import parse_line
+from .proposals import _FULL, parse_line
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
 from .sendkind import assets_of, attach_path, sheets_of
 from .watchstate import SAVED_PENDING, SETTLE_SEC, _fresh_state, _int, _num, checked_state  # noqa: F401  (offered here as before)
@@ -91,6 +91,41 @@ SYNCED_LATE = "这几句没有照办：还要的话请再发一次"             
 SYNCED_WHY = "（这几句是微信过了很久才同步过来的。要是你刚发的也这样，是电脑的钟变过：这一天先到电脑上的对话窗口里回）"
 OLD_BOT = "机器人的版本太旧，我分不清这句话是什么时候发的：请更新机器人，或者到电脑上的对话窗口里回"
 OPEN_MARK = HOW_TO.split("{b}")[1]                  # (the card's last line, which is there only while an item of it waits for 「执行」)
+_QUOTE_BUNDLE = re.compile(r"确认卡\s*#([1-9][0-9]{0,5})")
+_QUOTE_APPROVE = {"执行", "建", "发", "确认", "通过", "执行吧", "建吧", "发吧"}
+_QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "取消吧"}
+_QUOTE_SUBSET = re.compile(r"^(?:执行|建|发|确认)[ \t]*(?:的[ \t]*)?([1-9][0-9]{0,2}(?:[ \t]*[、,，][ \t]*[1-9][0-9]{0,2})*)$")
+
+
+def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
+    """Turn a short approval/cancel reply that quotes a real code-sent confirmation card (``CARD_MARK`` + ``确认卡 #N``)
+    into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
+    or unquoted short words)."""
+    if not isinstance(text, str) or not isinstance(quote, str) or parse_line(text) is not None:
+        return None
+    if not quote.lstrip().startswith(CARD_MARK):
+        return None
+    found = _QUOTE_BUNDLE.search(quote)
+    if not found:
+        return None
+    cleaned = text.translate(_FULL).strip()
+    if "\n" in cleaned or "\r" in cleaned or len(cleaned) > 40:
+        return None
+    cleaned = cleaned.rstrip("。！!～~").strip()
+    bundle = found.group(1)
+    if cleaned in _QUOTE_APPROVE:
+        return f"执行 {bundle}"
+    if cleaned in _QUOTE_CANCEL:
+        return f"取消 {bundle}"
+    sub = _QUOTE_SUBSET.match(cleaned)
+    if sub:
+        return f"执行 {bundle} 的 {sub.group(1)}"
+    return None
+
+
+def _is_approval_line(line: dict) -> bool:
+    text = line.get("text")
+    return parse_line(text) is not None or resolve_quoted_approval(text, line.get("quote")) is not None
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
@@ -598,8 +633,13 @@ class Watcher(Marking):
         return out
 
     def _sheet_files(self, session: Session, since: int = 0) -> List[str]:
-        """Official comparison sheets made in ``session.shown[since:]`` (``compare_sheet`` / ``return_match``)."""
-        raw = [p for name, pics in session.shown[since:] if name in ("compare_sheet", "return_match") for p in pics]
+        """Official comparison sheets made in ``session.shown[since:]`` (``compare_sheet`` / ``return_match``),
+        keeping only the last call's sheets per tool so a revised sheet does not also send the discarded one."""
+        latest: Dict[str, List[str]] = {}
+        for name, pics in session.shown[since:]:
+            if name in ("compare_sheet", "return_match") and pics:
+                latest[name] = list(pics)
+        raw = [p for pics in latest.values() for p in pics]
         return self._allowed_files(raw)
 
     def _card_files(self, session: Session, card: str, since: int = 0) -> List[str]:
@@ -641,7 +681,7 @@ class Watcher(Marking):
         fresh = [ln for ln in self._admin_lines() if str(ln.get("id")) not in seen and ln.get("who") not in ("me", "", None)
                  and ln.get("kind") != "system"]
         verdict = self.ages.verdict() if fresh else FRESH
-        late = fresh if verdict in (OLD, LATE) else [ln for ln in fresh if verdict == NO_CLOCK and parse_line(ln.get("text")) is not None]
+        late = fresh if verdict in (OLD, LATE) else [ln for ln in fresh if verdict == NO_CLOCK and _is_approval_line(ln)]
         for ln in late:
             seen.append(str(ln.get("id")))
         del seen[:-SEEN_KEPT]
@@ -666,7 +706,7 @@ class Watcher(Marking):
     def _operator_turn(self, line: dict) -> None:
         kind, text, images = line.get("kind"), line.get("text"), []
         if kind in ("text", "link") and isinstance(text, str) and text.strip():
-            said = text                                             # (the line's own text, whole; a quoted reply's quote is not read)
+            said = resolve_quoted_approval(text, line.get("quote")) or text  # (quoted real CARD_MARK card + short verb -> approval)
         elif kind in ("image", "file") or line.get("has_image"):
             try:
                 path, ctype, version = self._fetch(line)

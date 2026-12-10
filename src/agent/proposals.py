@@ -255,7 +255,8 @@ class Proposals:
         shown = safe(title, ids)
         shown = wrap_untrusted(shown) if k.names_others else shown                 # (a chat's name is in it: the model reads it fenced)
         return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，但现在什么都没有做：要等店主回"
-                f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了。")
+                f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了；"
+                f"程序会自动把完整卡片发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。")
 
     # -- the card -------------------------------------------------------------------------------------------------
 

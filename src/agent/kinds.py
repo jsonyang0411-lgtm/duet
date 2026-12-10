@@ -411,7 +411,8 @@ class _AssistKind(Kind):
         if rc == 0 and self._complete(out):
             made = dict(re.findall(r"^\s*(寄样单号|借样单号|退样单号)：([0-9A-Za-z_-]+)", out, re.M))
             made_s = "；".join(f"{k} {v}" for k, v in made.items())
-            return Outcome("done", ["已做好。", *[f"  {x}" for x in text]],
+            summary = self._done_lines(text)
+            return Outcome("done", ["已做好。", *[f"  {x}" for x in summary]],
                            "已做好" + (f"（{made_s}；单号是内部的，不发给达人）" if made_s else ""),
                            {"made": made}, "已做好")
         if (not began and rc in self.refuses) or (began and rc == 1 and self._nothing_written(out)):
@@ -428,6 +429,9 @@ class _AssistKind(Kind):
             return False
         codes = re.findall(r"^结果：.*（([A-Z_]+)）[ \t]*$", out, re.M)
         return not codes or codes[-1] in NOT_WRITTEN_CODES
+
+    def _done_lines(self, text: List[str]) -> List[str]:
+        return text
 
     def _complete(self, out: str) -> bool:
         return True
@@ -465,6 +469,55 @@ class OrderKind(_AssistKind):
         except (OSError, ValueError, AttributeError):
             return "（读不出）"
 
+    @staticmethod
+    def _done_lines(text: List[str]) -> List[str]:
+        """Keep only the concise receipt lines (order number, read-back status) instead of reprinting the whole order."""
+        keep = [x.strip() for x in text if x.lstrip().startswith(("寄样单号：", "退样单号：", "借样单号：", "读回："))]
+        return keep or text[-4:]
+
+    @staticmethod
+    def _compact_preview(lines: List[str]) -> List[str]:
+        """Trim redundant CLI boilerplate from a passing order preview while keeping every safety fact and warning."""
+        out: List[str] = []
+        section = ""
+        sheet_ok, sheet_warn = 0, []
+        for line in lines:
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith(("预览（只读", "借样单的预览（只读", "说明：只是预览", "执行时还会做：")):
+                continue
+            if s.startswith("聚水潭 / 平台说："):
+                section = "jst"
+                out.append(line)
+                continue
+            if s.startswith("对图单："):
+                section = "sheet"
+                continue
+            if section == "sheet":
+                if s.startswith("有「！要再看」的行"):
+                    continue
+                if "√ 图对得上" in s:
+                    sheet_ok += 1
+                elif "！要再看" in s or "没有这个编码" in s or "整款图" in s:
+                    sheet_warn.append(line)
+                else:
+                    section = ""
+                    out.append(line)
+                continue
+            if section == "jst" and s.startswith(("收货：", "快递：", "商品：")):
+                continue
+            # Strip trailing duplicate 「full title」 appended after 「× N」 on hat lines
+            line = re.sub(r"(\s+×\s+[0-9]+)\s+「[^」]{4,}」\s*$", r"\1", line)
+            out.append(line)
+        if sheet_ok or sheet_warn:
+            if sheet_warn:
+                out.append(f"对图单：{sheet_ok} 顶对得上，{len(sheet_warn)} 顶需确认")
+                out.extend(sheet_warn)
+            else:
+                out.append(f"对图单：全部 {sheet_ok} 顶对得上")
+        return _tidy(out)
+
     def preview(self, payload, held=None):
         bad = self.verify(payload)
         if bad:
@@ -484,7 +537,7 @@ class OrderKind(_AssistKind):
             card.append(line)
             if not line.lstrip().startswith("手机 "):
                 model.append(line)
-        card, model = _tidy(card), _tidy(model)
+        card, model = self._compact_preview(_tidy(card)), _tidy(model)
         found = last_fingerprint(out)
         if rc != 0 or not found:
             return Preview(False, problems=model[-40:] or [f"预览没有给出结果（退出码 {rc}）"])
