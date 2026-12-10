@@ -329,11 +329,11 @@ def test_the_assets_tool_lists_the_shops_files_newest_first_with_a_query_a_cap_a
     assert v.call("asset_list", query="x" * 61).error and v.call("asset_list", color="red").error
 
 
-def test_the_operators_door_finds_the_pictures_of_a_card_that_lie_in_assets(v):
+def test_the_operators_door_skips_shop_assets_on_cards_while_keeping_outbox_pictures(v):
     from types import SimpleNamespace
     from src.agent.watch import Watcher
     res = v.propose(HER, "货盘", ["assets/货盘/货盘.png"])
     assert not res.error
-    me = SimpleNamespace(settings=v.settings)
-    found = Watcher._card_files(me, SimpleNamespace(shown=[]), card(v), 0)
-    assert [Path(p).name for p in found] == ["货盘.png"] and Path(found[0]).read_bytes() == (v.business / "assets" / "货盘" / "货盘.png").read_bytes()
+    me = Watcher.__new__(Watcher)
+    me.settings = v.settings
+    assert me._card_files(SimpleNamespace(shown=[]), card(v), 0) == []

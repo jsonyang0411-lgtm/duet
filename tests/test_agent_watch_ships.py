@@ -262,3 +262,48 @@ def test_main_gives_the_watcher_its_ships_but_a_look_by_hand_gets_none(d, monkey
     by_hand = []
     monkeypatch.setattr(watch.Watcher, "run_now", lambda self, ref: by_hand.append(self.ships) or True)
     assert watch.main(["--config", config, "--chat", "小美测试", "--force"]) == 0 and by_hand == [None]
+
+
+def test_verified_waybill_into_dossier_linked_group_auto_sends_when_private_auto_is_on_and_holds_when_off_or_unlinked(d):
+    from src.agent.dossier import Dossiers
+    store = Dossiers(d.settings.agent_home / "dossiers.db")
+    cid = store.create("小美测试")
+    store.add_fact(cid, "dy_no", ACCOUNT, source="测试", who="店主", state="confirmed")
+    store.link_chat(cid, GROUP, "小美合作测试群", "group")
+    store.close()
+
+    # Baseline first, then turn 私信自动 ON while keeping 群聊自动 OFF (operator's real PC config)
+    baseline(d, waiting(NO1, wb="ZT0000000011"), waiting(NO2, wb="ZT0000000022"),
+             waiting("YP2612010000003", wb="ZT0000000033"))
+    d.operator_says("开私信自动")
+    d.relay.went.clear()
+
+    # 1. Verified waybill into dossier-linked GROUP with auto_ok=True -> auto-sends to GROUP with 2-line receipt!
+    d.client.replies += [
+        rep("", ("propose_wechat_send", {"chat": GROUP, "text": "老师，样品已发出～\n中通 ZT0000000011", "auto_ok": True})),
+        rep("已同步运单号到群里"),
+    ]
+    poll(d, out(NO1, wb="ZT0000000011"), waiting(NO2, wb="ZT0000000022"), waiting("YP2612010000003", wb="ZT0000000033"))
+    assert d.relay.sends_to(GROUP) == ["老师，样品已发出～\n中通 ZT0000000011"]
+    assert any(t.startswith("【自动已发】群") and "ZT0000000011" in t for t in d.told())
+
+    # 2. Unlinked chat (OTHER) -> wechat_tools forces auto_ok=False + NOT_HERS -> held on confirmation card!
+    d.relay.went.clear()
+    d.client.replies += [
+        rep("", ("propose_wechat_send", {"chat": OTHER, "text": "老师，样品已发出～\n中通 ZT0000000022", "auto_ok": True})),
+        rep("请确认群"),
+    ]
+    poll(d, out(NO1, wb="ZT0000000011"), out(NO2, wb="ZT0000000022"), waiting("YP2612010000003", wb="ZT0000000033"))
+    assert d.relay.sends_to(OTHER) == []
+    assert any(t.startswith(C) and "注意：这个聊天没有连在这位达人的档案上" in t for t in d.told())
+
+    # 3. Config override allow_ships_auto=False disables ships auto-send without code change
+    d.settings.config.setdefault("agent", {})["auto_send"] = {"allow_ships_auto": False}
+    d.relay.went.clear()
+    d.client.replies += [
+        rep("", ("propose_wechat_send", {"chat": GROUP, "text": "老师，样品已发出～\n中通 ZT0000000033", "auto_ok": True})),
+        rep("列好了"),
+    ]
+    poll(d, out(NO1, wb="ZT0000000011"), out(NO2, wb="ZT0000000022"), out("YP2612010000003", wb="ZT0000000033"))
+    assert d.relay.sends_to(GROUP) == [] and any(t.startswith(C) for t in d.told())
+

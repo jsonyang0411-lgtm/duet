@@ -127,6 +127,8 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
     files = _notify_files(ctx, args.get("files"))
     ctx.notify(text.strip(), files)
+    if ctx.by == "operator":
+        return ToolResult("已把要发给店主的文件/内容并入本次回复；直接写简洁的最终回答即可，不必复述一遍，也不要报本机文件路径。")
     return ToolResult("已经交给程序，会发到店主的微信里。店主的回答不会回到这一轮：这一条要自己说得清楚（哪个聊天、哪位达人、要他定什么）；"
                       "你接着做别的事。")
 
@@ -184,8 +186,9 @@ def register(registry: Registry, settings) -> None:
         WRITE, lambda ctx, args: _send(settings, ctx, args)))
     registry.add(Tool(
         "notify_operator",
-        "给店主发一条消息（在他自己的微信里），用在只有他能答的问题，或者看着不对劲的事。text 要自己说得清楚（哪个聊天、哪位达人、要他定什么），"
-        "因为他的回答不会回到你这一轮；files 是工作目录里要给他看的图。没事别打扰他：达人说「好的」「收到」不用告诉他。",
+        "只在后台看达人聊天或查发货时给店主发微信消息，用在只有他能答的问题或异常情况。正在和店主私聊对话时直接写最终回答即可，"
+        "不必调这个工具（除非要顺带发工作目录或对图单里的图）；不要把本机文件路径报给店主。text 要写清哪个聊天、哪位达人、要他定什么，"
+        "因为他的回答不会回到你这一轮；files 是要给他看的图。没事别打扰他：达人说「好的」「收到」不用告诉他。",
         {"type": "object", "properties": {"text": {"type": "string"}, "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}}},
          "required": ["text"], "additionalProperties": False},
         LOCAL, _notify))

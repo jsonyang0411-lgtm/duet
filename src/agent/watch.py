@@ -92,41 +92,54 @@ SYNCED_LATE = "这几句没有照办：还要的话请再发一次"             
 SYNCED_WHY = "（这几句是微信过了很久才同步过来的。要是你刚发的也这样，是电脑的钟变过：这一天先到电脑上的对话窗口里回）"
 OLD_BOT = "机器人的版本太旧，我分不清这句话是什么时候发的：请更新机器人，或者到电脑上的对话窗口里回"
 OPEN_MARK = HOW_TO.split("{b}")[1]                  # (the card's last line, which is there only while an item of it waits for 「执行」)
+BARE_APPROVAL_WINDOW_SEC = 1800.0                   # bare 1-word approval/cancel only targets one unambiguous fresh card
 _QUOTE_BUNDLE = re.compile(r"确认卡\s*#([1-9][0-9]{0,5})")
 _QUOTE_APPROVE = {"执行", "建", "发", "确认", "通过", "执行吧", "建吧", "发吧"}
 _QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "取消吧"}
 _QUOTE_SUBSET = re.compile(r"^(?:执行|建|发|确认)[ \t]*(?:的[ \t]*)?([1-9][0-9]{0,2}(?:[ \t]*[、,，][ \t]*[1-9][0-9]{0,2})*)$")
 
 
-def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
-    """Turn a short approval/cancel reply that quotes a real code-sent confirmation card (``CARD_MARK`` + ``确认卡 #N``)
-    into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
-    or unquoted short words)."""
-    if not isinstance(text, str) or not isinstance(quote, str) or parse_line(text) is not None:
-        return None
-    if not quote.lstrip().startswith(CARD_MARK):
-        return None
-    found = _QUOTE_BUNDLE.search(quote)
-    if not found:
+def _parse_short_approval(text: Any) -> Optional[Tuple[str, Optional[str]]]:
+    """Strict whole-line short approval/cancel/subset word (never casual chat like 「对」「好的」).
+    Returns ``(verb, items_spec)`` where ``verb`` is ``执行`` or ``取消``, else None."""
+    if not isinstance(text, str) or parse_line(text) is not None:
         return None
     cleaned = text.translate(_FULL).strip()
     if "\n" in cleaned or "\r" in cleaned or len(cleaned) > 40:
         return None
     cleaned = cleaned.rstrip("。！!～~").strip()
-    bundle = found.group(1)
     if cleaned in _QUOTE_APPROVE:
-        return f"执行 {bundle}"
+        return ("执行", None)
     if cleaned in _QUOTE_CANCEL:
-        return f"取消 {bundle}"
+        return ("取消", None)
     sub = _QUOTE_SUBSET.match(cleaned)
     if sub:
-        return f"执行 {bundle} 的 {sub.group(1)}"
+        return ("执行", sub.group(1))
     return None
 
 
+def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
+    """Turn a short approval/cancel reply that quotes a real code-sent confirmation card (``CARD_MARK`` + ``确认卡 #N``)
+    into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
+    or unquoted short words)."""
+    if not isinstance(quote, str) or not quote.lstrip().startswith(CARD_MARK):
+        return None
+    found = _QUOTE_BUNDLE.search(quote)
+    parsed = _parse_short_approval(text) if found else None
+    if parsed is None:
+        return None
+    verb, items = parsed
+    bundle = found.group(1)
+    return f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"
+
+
 def _is_approval_line(line: dict) -> bool:
-    text = line.get("text")
-    return parse_line(text) is not None or resolve_quoted_approval(text, line.get("quote")) is not None or parse_switch_cmd(text) is not None
+    text, quote = line.get("text"), line.get("quote")
+    has_quote = isinstance(quote, str) and bool(quote.strip())
+    return (parse_line(text) is not None
+            or resolve_quoted_approval(text, quote) is not None
+            or (not has_quote and _parse_short_approval(text) is not None)
+            or parse_switch_cmd(text) is not None)
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
@@ -303,7 +316,6 @@ class Watcher(Marking):
         self._save()
         if self.admin_dirty:
             self._operator_lines()
-            self._flush()
             self._flush()
 
     def _take(self, body: dict) -> None:
@@ -497,14 +509,14 @@ class Watcher(Marking):
             raise
         return session, None
 
-    def _try_auto_send(self, session: Session, first_look: bool) -> bool:
+    def _try_auto_send(self, session: Session, first_look: bool, by: str = "look") -> bool:
         """Auto-execute an eligible send bundle when the matching switch (private/group) is on and policy permits.
         Returns True when handled automatically (caller skips sending the confirmation card)."""
         if self.proposals is None:
             return False
-        bundle, items = self.proposals.bundle_of(session.id, session.ctx.turn)
+        bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
         ok, _ = can_auto_send(self.settings, self.state.get("auto") or {}, items,
-                              first_look=first_look, has_notices=bool(self.notices))
+                              first_look=first_look, has_notices=bool(self.notices), by=by)
         if not ok:
             return False
         handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
@@ -519,7 +531,8 @@ class Watcher(Marking):
         return not self._card_of(session)
 
     def _report(self, session: Session, error: Optional[Exception], card: str, label: str, error_line: str, head: str,
-                card_note: str, ask_note: str, quiet: bool = False, later: str = "", first_look: bool = False) -> None:
+                card_note: str, ask_note: str, quiet: bool = False, later: str = "", first_look: bool = False,
+                by: str = "look") -> None:
         """What the operator is told about one look, in this order: the failure, the card (then the summary), the questions, the
         line that it did not get to the end.  ``error_line`` has ``{why}`` (empty / ``quiet``: the failure was told already or is
         told by the caller); ``later``: what the line that it did not get to the end ends with (default: please look); the notes are
@@ -528,7 +541,7 @@ class Watcher(Marking):
         if error is not None and error_line:
             why = scrub(plain(getattr(error, "text", "") or type(error).__name__))[:60]
             self.tell(error_line.replace("{why}", why))
-        if card and error is None and self._try_auto_send(session, first_look):
+        if card and error is None and self._try_auto_send(session, first_look, by=by):
             card = ""
         if card:
             self._send_card(card, self._card_files(session, card))
@@ -604,7 +617,8 @@ class Watcher(Marking):
         if error is not None:
             self.log(f"看{label} 出错：{type(error).__name__}")
         self._report(session, error, self._card_of(session), label, f"看{label}的动静时出错了（{{why}}），这一单没有处理：请你看一下",
-                     f"关于{label}：", f"助手看了寄样的动静（{label}），给店主发了确认卡：", f"助手看寄样的动静（{label}）时问了店主（店主接着在这里回）：")
+                     f"关于{label}：", f"助手看了寄样的动静（{label}），给店主发了确认卡：", f"助手看寄样的动静（{label}）时问了店主（店主接着在这里回）：",
+                     by="ships")
         self._ships_done(event)
         self._save()
 
@@ -683,14 +697,42 @@ class Watcher(Marking):
         """The pictures that go with a card: generated outbox/ files and comparison sheets (never re-sending the shop's own
         ``assets/`` material like 货盘 back to the operator)."""
         work = Path(self.settings.workspace).resolve()
+        sheets = (Path(self.settings.home) / "assistant").resolve()
+        custom_sheets = sheets_of(self.settings).resolve()
         found = []
         for line in card.splitlines():
             if line.startswith("   图："):                                   # (the card's layout is a contract)
                 rel = line[len("   图："):]
                 if rel.startswith("assets/"):
                     continue
-                found.append(str(work / rel))
-        return self._allowed_files(found + self._sheet_files(session, since))
+                cand = Path(rel)
+                found.append(str(cand) if cand.is_absolute() else str(work / rel))
+        allowed = self._allowed_files(found)
+        has_sheet = any(sheets in Path(p).parents or custom_sheets in Path(p).parents for p in allowed)
+        return allowed if has_sheet else self._allowed_files(allowed + self._sheet_files(session, since))
+
+    def _resolve_bare_approval(self, text: Any, quote: Any) -> Tuple[Optional[str], Optional[str]]:
+        """Resolve an unquoted bare 1-word approval/cancel (e.g. 「确认」「建」「发」「取消」) when there is unambiguously
+        ONE open confirmation card and it is fresh (within ``BARE_APPROVAL_WINDOW_SEC``).
+        Returns ``(canonical_cmd, direct_reply)``; at most one is non-None."""
+        if isinstance(quote, str) and quote.strip():                        # (quoting a non-card line answers THAT line, not a card)
+            return None, None
+        parsed = _parse_short_approval(text)
+        if parsed is None or self.proposals is None:
+            return None, None
+        verb, items = parsed
+        bundles = self.proposals._open_bundles()
+        if not bundles:
+            return None, None
+        if len(bundles) > 1:
+            shown = "、".join(f"#{b}" for b, _ in bundles[:5])
+            more = f" 等 {len(bundles)} 张" if len(bundles) > 5 else ""
+            top = bundles[0][0]
+            return None, f"现在有 {len(bundles)} 张待确认的卡（{shown}{more}），分不清要{verb}哪一张：请引用对应卡片回「{verb}」，或直接回「{verb} {top}」。"
+        bundle, created_at = bundles[0]
+        if self.clock() - created_at > BARE_APPROVAL_WINDOW_SEC:
+            return None, f"待确认的卡 #{bundle} 已超过 {int(BARE_APPROVAL_WINDOW_SEC // 60)} 分钟，为了稳妥请直接回「{verb} {bundle}」（或引用那张卡回复）。"
+        return (f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"), None
 
     # ── the operator ──
     def _operator(self) -> Session:
@@ -755,7 +797,12 @@ class Watcher(Marking):
                     self._save()
                     return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
                 return self.tell(f"当前：{status_line(self.state['auto'])}")
-            said = resolve_quoted_approval(text, line.get("quote")) or text  # (quoted real CARD_MARK card + short verb -> approval)
+            said = resolve_quoted_approval(text, line.get("quote"))
+            if said is None:
+                bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
+                if bare_reply is not None:
+                    return self.tell(bare_reply)
+                said = bare_cmd or text
         elif kind in ("image", "file") or line.get("has_image"):
             try:
                 path, ctype, version = self._fetch(line)
@@ -790,20 +837,37 @@ class Watcher(Marking):
         handled = session.last_handled is not None                  # (an approval: its answer was written by code)
         card = "" if handled else self._card_of(session)
         self._op_at = self.mono()
+        card_files = self._card_files(session, card, before) if card else []
         if card:
-            self._send_card(card, self._card_files(session, card, before))
-        notice_files = {str(Path(f).resolve()) for _, nf in self.notices for f in nf}
+            self._send_card(card, card_files)
+        sent_on_card = {str(Path(f).resolve()) for f in card_files}
+        notice_file_list = list(dict.fromkeys(str(Path(f).resolve()) for _, nf in self.notices for f in nf
+                                              if str(Path(f).resolve()) not in sent_on_card))
+        notice_files = set(notice_file_list)
         sheets = [] if (card or handled or coded) else [p for p in self._sheet_files(session, before) if p not in notice_files]
+        merged_files = list(dict.fromkeys(notice_file_list + sheets))
+        delivered_notices = False
         if handled and out.startswith(CARD_MARK + "\n"):               # (「看 N」: the card as code lists it: marked, and cut in parts like every card)
             self._send_card(clean_terminal(out[len(CARD_MARK) + 1:]))
         elif handled or coded:
             self.tell(out)                                          # (code's words: sent as they are)
         elif session.model_text.strip():
-            self.tell_model(session.model_text, sheets)
+            reply = session.model_text.strip()
+            if self.notices:
+                notice_text = "\n\n".join(w.strip() for w, _ in self.notices if w.strip())
+                if notice_text and len(reply) <= 6 and len(notice_text) > len(reply):
+                    reply = notice_text
+                delivered_notices = True
+            self.tell_model(reply, merged_files)
+        elif self.notices:
+            for words, files in self.notices:
+                self.tell_model(words, files)
+            delivered_notices = True
         elif not card:
             self.tell(out, sheets)
-        for words, files in self.notices:
-            self.tell_model(words, files)
+        if not delivered_notices:
+            for words, files in self.notices:
+                self.tell_model(words, files)
 
     def _fetch(self, line: dict) -> Tuple[Path, str, str]:
         data, ctype, version = self.relay.image(self.admin_ref, str(line.get("id")))
@@ -832,7 +896,22 @@ class Watcher(Marking):
     def _send_card(self, card: str, files: Any = ()) -> None:
         """The card CODE listed: a message of its own (or several) whose first line says so, sent before any model words."""
         found = re.match(r"确认卡 #(\d+)", card)
-        self._post([f"{CARD_MARK}\n{part}" for part in parts_of(card, PART_CHARS - len(CARD_MARK) - 1)], files, int(found.group(1)) if found else 0)
+        attached = {str(Path(f).resolve()) for f in (files or ())}
+        shown_lines = []
+        for line in card.splitlines():
+            if line.startswith("   图："):
+                raw = line[len("   图："):]
+                if Path(raw).is_absolute():
+                    try:
+                        if str(Path(raw).resolve()) in attached:
+                            continue
+                    except (OSError, RuntimeError):
+                        pass
+                    shown_lines.append(f"   图：{Path(raw).name}")
+                    continue
+            shown_lines.append(line)
+        shown = "\n".join(shown_lines)
+        self._post([f"{CARD_MARK}\n{part}" for part in parts_of(shown, PART_CHARS - len(CARD_MARK) - 1)], files, int(found.group(1)) if found else 0)
 
     def _post(self, texts: List[str], files: Any = (), card: int = 0) -> None:
         files = [str(f) for f in files or ()]

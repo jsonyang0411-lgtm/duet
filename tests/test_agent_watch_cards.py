@@ -344,5 +344,132 @@ def test_operator_reply_flushes_to_wechat_before_a_due_chat_look_begins(d):
     assert seen_before_look and any("进度已经查好了" in t for t in seen_before_look[0])
 
 
+def test_order_preview_attaches_comparison_sheet_and_hides_raw_disk_path_on_wechat_card(d, monkeypatch):
+    """Real case 2026-12-10: OrderKind.preview() must extract the generated comparison sheet into Preview.images so the
+    WeChat confirmation card sends the sheet image directly without printing raw disk paths or duplicating compare_sheet."""
+    from agent_wechat_support import PNG
+    from src.agent import assist as agent_assist
+    from src.agent.kinds import OrderKind
+    from src.agent.tools import write_tools
+
+    custom_dir = d.tmp / "external-sheets" / "对图单"
+    sheet = custom_dir / "20261210-122800" / "sheet-preview.png"
+    sheet.parent.mkdir(parents=True)
+    sheet.write_bytes(PNG)
+    (d.settings.home / "assistant.json").write_text(json.dumps({"sheets_dir": str(custom_dir)}, ensure_ascii=False), encoding="utf-8")
+
+    # Wire OrderKind + propose_sample_order into this watcher (and mark creator as discovered in this session)
+    d.proposals.kinds["order"] = OrderKind(d.settings)
+    write_tools.register(d.registry, d.settings)
+    d.w._operator().ctx.known.add("demo_creator_01")
+
+    def fake_assist(settings, workspace, argv, timeout=300.0):
+        if argv[0] == "preview":
+            return (0, (
+                "预览（只读）\n要建的寄样单（抖店的商品）：\n  达人：抖音号 …0001\n  帽子 1 顶：\n"
+                "    1. A7260000000A-F  黑色  × 1\n"
+                "  收件：张* 139****1111 广东省 佛山市 南海区 测试路…\n"
+                "聚水潭 / 平台说：预览通过，可以批准执行\n"
+                f"对图单：{sheet}（只给运营看；7 天后自动删掉）\n"
+                "  第 1 行 A7260000000A-F：√ 图对得上（款第 1，颜色第 1）\n"
+                "指纹：abcdef012345（30 分钟内、单子不改才有效）\n"
+            ), "")
+        return (0, "开始建（只发一次，不重试）…\n结果：写入成功（VERIFIED_SUCCESS）\n  寄样单号：YP2612100000001\n  读回：待发货\n", "")
+
+    monkeypatch.setattr(agent_assist, "run", fake_assist)
+    sample_args = {
+        "creator_platform": "dy", "creator_account": "demo_creator_01",
+        "hats": ["A7260000000A-F"],
+        "receiver": {"name": "张三", "phone": "〈手机1〉", "province": "广东省", "city": "佛山市", "district": "南海区", "address": "测试路1号"},
+    }
+    # Bundle Item 1 (sample order) + Item 2 (group notice) on ONE card
+    d.client.replies += [
+        rep("", ("compare_sheet", {}), ("propose_sample_order", sample_args),
+            ("propose_wechat_send", {"chat": GROUP, "text": "老师，寄样已经给您安排上啦，单号出来同步群里～"})),
+        rep("寄样单和群通知已列好，请看对图单确认。"),
+    ]
+    d.operator_says("帮我建寄样单并顺手通知群里")
+    card_msgs = [(txt, files) for _, txt, files in d.relay.went if txt.startswith(C)]
+    assert len(card_msgs) == 1
+    card_text, card_files = card_msgs[0]
+    assert card_files == ["sheet-preview.png"]                      # preview sheet attached once (no duplicate compare_sheet)
+    assert str(sheet) not in card_text                              # no raw disk path in WeChat card text
+    assert "全部 1 顶对得上" in card_text and "2. 发微信 · 群" in card_text
+
+    # Bare 1-word 「确认」 executes BOTH Item 1 (order) and Item 2 (group notice) in sequence!
+    d.relay.went.clear()
+    d.operator_says("确认")
+    assert d.relay.sends_to(GROUP) == ["老师，寄样已经给您安排上啦，单号出来同步群里～"]
+    assert any("YP2612100000001" in t and "已发出去：1 条" in t for t in d.told())
+
+
+def test_bare_one_word_approval_executes_only_one_fresh_open_card_and_ignores_casual_chat_or_non_card_quotes(d):
+    # 1. Single fresh open card: bare 「确认」 executes without touching the model
+    d.propose(HER, text="第一张卡")
+    d.operator_says("确认")
+    assert d.relay.sends_to(HER) == ["第一张卡"] and d.client.calls == []
+
+    # 2. Casual words like 「对」「好的」 NEVER execute an open card
+    d.propose(HER, text="第二张卡", session="s2")
+    d.client.replies += [rep("收到，继续"), rep("好的明白")]
+    d.operator_says("对")
+    d.operator_says("好的")
+    assert d.item(5002)["state"] == "proposed" and len(d.client.calls) == 2
+
+    # 3. Quoting a non-card model message with 「确认」 answers THAT message, does NOT execute #5002
+    d.client.replies += [rep("记下了这个抖音号")]
+    d.operator_says("确认", quote=f"{MODEL_MARK}\n她的抖音号是 demo123 吗？")
+    assert d.item(5002)["state"] == "proposed" and len(d.client.calls) == 3
+
+    # 4. Two open cards: bare 「发」 refuses cleanly with bundle numbers and calls NO model
+    d.propose(GROUP, text="第三张卡", session="s3")
+    d.relay.went.clear()
+    d.operator_says("发")
+    assert d.item(5002)["state"] == "proposed" and d.item(5003)["state"] == "proposed"
+    assert len(d.client.calls) == 3 and any("#5003" in t and "#5002" in t for t in d.told())
+
+    # Cancel #5002 explicitly so only #5003 remains open, then age #5003 past 30 minutes
+    d.operator_says("取消 5002")
+    d.clock.advance(watch.BARE_APPROVAL_WINDOW_SEC + 60)
+    d.relay.went.clear()
+    d.operator_says("发")
+    assert d.item(5003)["state"] == "proposed" and len(d.client.calls) == 3
+    assert any("已超过 30 分钟" in t and "执行 5003" in t for t in d.told())
+
+    # Explicit bare 「取消」 works on a fresh single card
+    d.operator_says("取消 5003")
+    d.propose(HER, text="第四张卡", session="s4")
+    d.operator_says("取消")
+    assert d.item(5004)["state"] == "cancelled" and len(d.client.calls) == 3
+
+
+def test_operator_turn_deduplicates_notify_operator_bubbles_and_merges_files(d):
+    from agent_wechat_support import PNG
+    sheet = d.tmp / "assistant" / "sheets" / "对图单-单次.png"
+    sheet.write_bytes(PNG)
+    d.sheet = sheet
+
+    # Model calls notify_operator(files=[sheet]) AND returns a full reply -> ONE WeChat bubble with the sheet once
+    d.client.replies += [
+        rep("", ("notify_operator", {"text": "这是对图单请看", "files": [str(sheet)]})),
+        rep("对图单已经发您了，请核对四顶款式。"),
+    ]
+    d.operator_says("把对图单发我")
+    assert len(d.relay.went) == 1
+    assert d.relay.went[0][1] == M + "对图单已经发您了，请核对四顶款式。"
+    assert d.relay.went[0][2] == ["对图单-单次.png"]
+
+    # If model returns a tiny filler like 「好」 after putting real info in notify_operator, keep the notice text (still ONE bubble)
+    d.relay.went.clear()
+    d.client.replies += [
+        rep("", ("notify_operator", {"text": "查到她有两个抖音号，请确认用哪一个", "files": [str(sheet)]})),
+        rep("好"),
+    ]
+    d.operator_says("查一下她的号")
+    assert len(d.relay.went) == 1
+    assert "查到她有两个抖音号" in d.relay.went[0][1] and d.relay.went[0][2] == ["对图单-单次.png"]
+
+
+
 
 

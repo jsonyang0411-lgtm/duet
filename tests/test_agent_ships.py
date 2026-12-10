@@ -358,6 +358,7 @@ def test_the_first_message_of_each_kind(home):
     assert "寄样单 YP2612010000001 的 2 个包裹里发出了 1 个" in text and "中通 ZT0000000011" in text and "YD0000000022" not in text
     assert f"（完整的，找档案用它）：{ACCOUNT}" in text and "dossier_search" in text and "propose_wechat_send" in text
     assert "notify_operator" in text and "「寄样」" in text and "「话术」" in text and "不写寄样单号" in text
+    assert "有合作群优先发群里" in text and "auto_ok" in text
     assert "其余的仓库还在安排" in text and "不承诺哪天到" in text
     assert "签收" in S.first_message(signed) and "propose_wechat_send" in S.first_message(signed) and "只问这一件" in S.first_message(signed)
     plain = S.first_message(dict(sent, nickname="测试达人"))

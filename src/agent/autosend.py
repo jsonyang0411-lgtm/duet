@@ -20,6 +20,7 @@ DEFAULT_POLICY: Dict[str, Any] = {
     "allow_outbox": False,
     "allow_first_look": False,
     "allow_first_look_private": True,
+    "allow_ships_auto": True,
     "allow_with_notices": False,
     "max_items": 1,
     "require_model_ok": True,
@@ -98,7 +99,7 @@ def status_line(switches: Dict[str, bool]) -> str:
 
 
 def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *,
-                  first_look: bool = False, has_notices: bool = False) -> Tuple[bool, str]:
+                  first_look: bool = False, has_notices: bool = False, by: str = "look") -> Tuple[bool, str]:
     """``(ok, reason)``: whether a background look's proposed bundle may execute automatically under current switches and policy."""
     if not items:
         return False, "empty"
@@ -113,6 +114,7 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
     allow_outbox = bool(pol.get("allow_outbox", False))
     allow_first = bool(pol.get("allow_first_look", False))
     allow_first_private = bool(pol.get("allow_first_look_private", True))
+    allow_ships_auto = bool(pol.get("allow_ships_auto", True))
     require_model_ok = bool(pol.get("require_model_ok", True))
     for it in items:
         if it.get("state") != "proposed":
@@ -125,7 +127,8 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
         chat_kind = "group" if payload.get("chat_kind") == "group" else "private"
         if first_look and not (allow_first or (chat_kind == "private" and allow_first_private)):
             return False, "first_look"
-        if not switches.get(chat_kind):
+        ships_ok = by == "ships" and allow_ships_auto and any(switches.values())
+        if not (switches.get(chat_kind) or ships_ok):
             return False, f"switch_off:{chat_kind}"
         if require_model_ok and not payload.get("auto_ok"):
             return False, "model_not_auto_ok"

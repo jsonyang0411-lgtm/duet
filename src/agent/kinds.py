@@ -62,6 +62,7 @@ _INSTRUCTION = re.compile(
     r"|python -X utf8 .+ create(?:-again)? \S+(?: --loan)? --yes-i-read-this [0-9a-f]{12})\s*$")   # the command itself
 LINE_MARK = "⏎"                  # what a newline (or any control character) inside a value looks like on the card
 _FINGERPRINT = re.compile(r"^指纹：([0-9a-f]{12})（[0-9]+ 分钟内、", re.M)      # assist.py's own line, whole-line shape
+_PREVIEW_SHEET = re.compile(r"^\s*对图单：(.+?)（", re.M)                      # assist.py preview's comparison sheet path
 
 
 def tail(value) -> str:
@@ -541,7 +542,8 @@ class OrderKind(_AssistKind):
         found = last_fingerprint(out)
         if rc != 0 or not found:
             return Preview(False, problems=model[-40:] or [f"预览没有给出结果（退出码 {rc}）"])
-        return Preview(True, card, None, payload={"fingerprint": found})
+        images = list(dict.fromkeys(p.strip() for p in _PREVIEW_SHEET.findall(out or "") if p.strip()))
+        return Preview(True, card, None, payload={"fingerprint": found}, images=images)
 
     def execute(self, item, key, say, held):
         p = item["payload"]

@@ -264,7 +264,7 @@ class Proposals:
         rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
         return self._render(rows[0][0]) if rows and self._items(rows[0][0]) else ""
 
-    def bundle_of(self, session: str, turn: int) -> Tuple[int, List[dict]]:
+    def _bundle_of(self, session: str, turn: int) -> Tuple[int, List[dict]]:
         """``(bundle_id, items)`` filed by this session's turn, or ``(0, [])`` when none."""
         rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
         if not rows:
@@ -291,6 +291,12 @@ class Proposals:
         rows = self._q("SELECT * FROM items WHERE state = 'proposed' AND created_at >= ? ORDER BY bundle DESC, n LIMIT ?",
                        self._now() - MAX_AGE_SEC, int(limit))
         return [(it["bundle"], it["n"], it["title"]) for it in (self._item(r) for r in rows)]
+
+    def _open_bundles(self, within_sec: float = MAX_AGE_SEC) -> List[Tuple[int, float]]:
+        """``[(bundle_id, latest_created_at)]`` of bundles with ``proposed`` items within ``within_sec`` (newest first). Reads only."""
+        rows = self._q("SELECT bundle, MAX(created_at) AS at FROM items WHERE state = 'proposed' AND created_at >= ?"
+                       " GROUP BY bundle ORDER BY bundle DESC", self._now() - float(within_sec))
+        return [(int(r["bundle"]), float(r["at"])) for r in rows]
 
     def _render(self, bundle: int) -> str:
         """The card.  Its layout is a contract (``loop.fence_card`` reads it): the header, then each item as a line that
