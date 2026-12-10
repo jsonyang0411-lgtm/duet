@@ -93,6 +93,15 @@ def test_operator_pptx_file_uses_file_route_keeps_extension_and_names_reader(d):
     assert "pptx_read" in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
 
 
+def test_operator_file_name_is_safe_for_windows(d):
+    line = d.relay.say(ADMIN, "ignored", who="店主", at=int(d.clock()), kind="file")
+    d.relay.files[(ADMIN, line["id"])] = (b"invented pptx", " ..<演>:示?*.pptx ", "application/vnd.openxmlformats")
+    path, _, version = d.w._fetch(line)
+    assert version == "file" and path.parent == d.settings.workspace / "文件" and path.suffix == ".pptx"
+    assert path.read_bytes() == b"invented pptx" and "演" in path.name
+    assert not set(path.name) & set('<>:"/\\|?*') and not path.name.endswith((" ", "."))
+
+
 def test_an_absent_operator_file_gets_a_clear_open_in_wechat_instruction(d):
     d.operator_says("未下载.xlsx", kind="file")
     assert d.told()[-1] == "请先在电脑微信里点开这个文件，再发给我一次"

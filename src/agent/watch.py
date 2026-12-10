@@ -991,9 +991,9 @@ class Watcher(Marking):
     def _fetch(self, line: dict) -> Tuple[Path, str, str]:
         if line.get("kind") == "file" and not line.get("has_image"):
             data, original, ctype = self.relay.file(self.admin_ref, str(line.get("id")))
-            raw = re.sub(r"[\x00-\x1f\x7f]", "_", str(original).replace("\\", "/").split("/")[-1]).strip()
+            raw = re.sub(r"[<>:\"/\\|?*\x00-\x1f\x7f]", "_", str(original).replace("\\", "/").split("/")[-1]).strip(" .")
             suffix = Path(raw).suffix[:20]
-            stem = Path(raw).stem.lstrip(".")[:60] or "文件"
+            stem = (Path(raw).stem.lstrip(".")[:60].strip(" .") or "文件")
             safe_name = stem + (suffix or ".bin")
             folder = Path(self.settings.workspace).resolve() / "文件"
             folder.mkdir(parents=True, exist_ok=True)

@@ -45,11 +45,14 @@ def baseline(d, *entries):
 
 def left_event(no=NO1, wb="ZT0000000011", nick="测试达人"):
     return {"kind": "sent", "order_no": no, "platform": "DY", "account": ACCOUNT, "nickname": nick,
-            "parcels": [{"courier": "中通", "waybill": wb}], "left": 1, "total": 1}
+            "parcels": [{"courier": "中通", "waybill": wb}], "left": 1, "total": 1,
+            "total_hats": 1, "sent_hats": 1, "remaining_hats": 0}
 
 
 def out(no=NO1, wb="ZT0000000011", nick="测试达人", status="SENT"):
-    return entry(no, status, [("中通", wb, LEFT)], nick=nick)
+    row = entry(no, status, [("中通", wb, LEFT)], nick=nick)
+    row["items"][0]["sent"] = 1
+    return row
 
 
 def waiting(no=NO1, wb="ZT0000000011", nick="测试达人"):

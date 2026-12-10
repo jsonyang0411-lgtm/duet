@@ -192,6 +192,46 @@ def test_a_small_picture_is_never_enlarged_beyond_its_pixels_at_96_dpi_in_a_big_
     assert office_pptx._fit(Cm(6), Cm(3), 10000, 10000)[0] <= Cm(3) + 1                          # (a big picture still shrinks to the box)
 
 
+def test_picture_replaces_a_text_placeholder_and_honours_a_centimetre_box(deck, outbox, tmp_path):
+    tall = png_file(tmp_path / "竖图.png", 100, 300)
+    done = fill(deck, outbox, [{"shape": "s2#2", "picture": tall}])
+    slide = Presentation(str(done["path"])).slides[1]
+    pic = slide.shapes[1]
+    assert pic.shape_type == 13 and pic.name == "TextBox 2" and len(list(slide.shapes)) == 6
+    assert (pic.height, round(pic.width / pic.height, 2)) == (Cm(3), round(100 / 300, 2))
+    assert abs((pic.left + pic.width / 2) - (Cm(2) + Cm(10) / 2)) <= 1
+    assert abs((pic.top + pic.height / 2) - (Cm(5) + Cm(3) / 2)) <= 1
+
+    wide = png_file(tmp_path / "横图.png", 300, 100)
+    done2 = fill(deck, outbox, [{"shape": "s2#3", "picture": wide, "box": [1, 2, 6, 4]}], name="指定框")
+    slide2 = Presentation(str(done2["path"])).slides[1]
+    pic2 = slide2.shapes[2]
+    assert pic2.shape_type == 13 and pic2.name == "TextBox 3"
+    assert (pic2.left, pic2.width, round(pic2.width / pic2.height, 2)) == (Cm(1), Cm(6), 3.0)
+    assert abs((pic2.top + pic2.height / 2) - (Cm(2) + Cm(4) / 2)) <= 1
+
+
+def test_picture_with_box_and_no_shape_inserts_on_the_first_slide(deck, outbox, tmp_path):
+    tall = png_file(tmp_path / "新图.png", 100, 300)
+    done = fill(deck, outbox, [{"picture": tall, "box": [2, 3, 4, 4]}])
+    slide = Presentation(str(done["path"])).slides[0]
+    pic = list(slide.shapes)[-1]
+    assert len(list(slide.shapes)) == 3 and pic.shape_type == 13 and pic.name == "商品图"
+    assert pic.height == Cm(4) and round(pic.width / pic.height, 2) == round(100 / 300, 2)
+    assert abs((pic.left + pic.width / 2) - (Cm(2) + Cm(4) / 2)) <= 1 and pic.top == Cm(3)
+    assert done["inserted"] == [{"shape": "box-1", "path": str(tall)}]
+
+
+def test_picture_box_arguments_are_checked_before_writing(deck, outbox, tmp_path):
+    picture = png_file(tmp_path / "图.png", 100, 100)
+    for entry in ([{"picture": picture}], [{"picture": picture, "box": [1, 2, 3]}],
+                  [{"picture": picture, "box": [-1, 0, 2, 2]}], [{"picture": picture, "box": [0, 0, 0, 2]}],
+                  [{"picture": picture, "box": [0, 0, "x", 2]}]):
+        with pytest.raises(office.OfficeError):
+            fill(deck, outbox, entry)
+    assert not outbox.exists() or list(outbox.iterdir()) == []
+
+
 def test_text_with_a_lone_surrogate_or_a_non_character_is_refused_in_a_deck_too(deck, outbox):
     for bad in ("a\ud800b", "a￾b"):
         with pytest.raises(office.OfficeError, match="存不进文件的字符"):
@@ -267,6 +307,31 @@ def test_a_copied_slide_has_every_relationship_its_xml_points_at_and_a_picture_o
     assert {s.slide_layout.name for s in copied.slides} == {"Title Slide", "Title Only", "Title and Content"}
     parts = package_parts(done["path"])
     assert sum(1 for n in parts if n.startswith("ppt/slides/slide") and n.endswith(".xml")) == 5
+
+
+def test_copied_slides_drop_tag_relationships_and_custom_tag_xml(deck, outbox, tmp_path):
+    from pptx.oxml import parse_xml
+    from pptx.oxml.ns import nsdecls, qn
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    from pptx.opc.packuri import PackURI
+    from pptx.opc.part import Part
+
+    prs = Presentation(str(deck))
+    slide = prs.slides[1]
+    tag_part = Part(PackURI("/ppt/tags/tag1.xml"), "application/vnd.openxmlformats-officedocument.presentationml.tags+xml",
+                    b'<p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>', prs.part.package)
+    rid = slide.part.relate_to(tag_part, RT.TAGS)
+    slide._element.append(parse_xml(f'<p:custDataLst {nsdecls("p", "r")}><p:tags r:id="{rid}"/></p:custDataLst>'))
+    tagged = tmp_path / "带标签.pptx"
+    prs.save(str(tagged))
+
+    done = fill(tagged, outbox, [], copy={"slide": 2, "times": 3})
+    copied = Presentation(str(done["path"]))
+    for slide in list(copied.slides)[2:5]:
+        assert not list(slide._element.iter(qn("p:custDataLst")))
+        assert not list(slide._element.iter(qn("p:tags")))
+        assert all(rel.reltype != RT.TAGS for rel in slide.part.rels.values())
+    assert any(rel.reltype == RT.TAGS for rel in copied.slides[1].part.rels.values())   # the original template is untouched
 
 
 def test_copies_and_fills_work_together_by_the_slide_numbers_after_the_copy(deck, outbox, tmp_path):

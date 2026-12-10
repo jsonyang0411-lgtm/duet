@@ -374,10 +374,13 @@ def register(registry: Registry, settings) -> None:
         "pptx_fill",
         "照你写的计划改一个 .pptx 的副本（outbox/<out_name>.pptx，原件不动）。copy_slide: {slide: 4, times: 3} 先把第 4 页（空白模板页）复制 3 份，"
         "紧跟在它后面；下面 fills 里的页码是复制以后的页码。fills 每项：{shape: \"s5#2\", text: \"…\"} 改文字（原来第一段文字的字体字号颜色保留，\\n 另起一段）；"
-        "{shape: \"s5#7\", cell: \"r2c3\", text: \"…\"} 改表格的格子；{shape: \"s5#4\", picture: \"工作目录里的图或 assets/ 商品主图\"} 换图（放进原来的框，居中，不拉伸）。"
+        "{shape: \"s5#7\", cell: \"r2c3\", text: \"…\"} 改表格的格子；{shape: \"s5#4\", picture: \"工作目录里的图或 assets/ 商品主图\"} 换图（普通文本框/形状也行，移掉原框居中放图）；"
+        "picture 可再加 box: [左, 上, 宽, 高] 4 个厘米数，在指定矩形内按比例居中；不写 shape 时 picture + box 直接放到第 1 页。"
         "text 写空的会把原来的字清掉，真要清空就加 clear: true。所有的先检查，有一个形状编号对不上就整个不做。手机号不能写进文件。答复列出每一处改了什么、副本在哪。只是存成文件，没有发给任何人。",
         _obj({"path": text, "out_name": {"type": "string", "description": "副本的名字，不用写 .pptx"},
               "copy_slide": _obj({"slide": integer, "times": integer}, ["slide", "times"]),
               "fills": {"type": "array", "maxItems": office.MAX_FILLS, "items": _obj({
-                  "shape": text, "text": text, "cell": text, "picture": text, "clear": boolean}, ["shape"])}},
+                  "shape": text, "text": text, "cell": text, "picture": text, "clear": boolean,
+                  "box": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"},
+                          "description": "左、上、宽、高，单位厘米；picture 专用"}}, [])}},
              ["path", "out_name", "fills"]), LOCAL, _pptx_fill))

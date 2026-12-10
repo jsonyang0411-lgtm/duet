@@ -123,11 +123,32 @@ def test_the_first_poll_ever_reports_nothing_and_saves_a_private_state(home):
 def test_a_label_alone_is_never_a_parcel_that_left_then_the_send_time_makes_it_one(home):
     ships, script, clock = first_poll(home, entry(ships=[("中通", "ZT0000000011", None)]))
     assert poll_with(ships, script, clock, entry(ships=[("中通", "ZT0000000011", None)])) == []
-    events = poll_with(ships, script, clock, entry("YP2612010000001", "SENT", [("中通", "ZT0000000011", LEFT)]))
+    left = entry("YP2612010000001", "SENT", [("中通", "ZT0000000011", LEFT)])
+    left["items"][0]["sent"] = 1
+    events = poll_with(ships, script, clock, left)
     assert events == [{"kind": "sent", "order_no": "YP2612010000001", "platform": "DY", "account": ACCOUNT,
                        "nickname": "测试达人", "parcels": [{"courier": "中通", "waybill": "ZT0000000011"}], "left": 1,
-                       "total": 1}]
+                       "total": 1, "total_hats": 1, "sent_hats": 1, "remaining_hats": 0}]
     assert poll_with(ships, script, clock, entry("YP2612010000001", "SENT", [("中通", "ZT0000000011", LEFT)])) == []
+
+
+def test_sent_event_counts_hats_and_first_message_names_the_remainder(home):
+    ships, script, clock = first_poll(home, entry(ships=[("中通", "ZT0000000011", None)]))
+    out = entry("YP2612010000001", "SENT", [("中通", "ZT0000000011", LEFT)])
+    out["items"] = [{"code": "T100-RED-M", "count": 2, "sent": 1}, {"code": "T100-BLUE-M", "count": 1, "sent": 0}]
+    event = poll_with(ships, script, clock, out)[0]
+    assert (event["total_hats"], event["sent_hats"], event["remaining_hats"]) == (3, 1, 2)
+    text = S.first_message(event)
+    assert "共 3 顶，已发出 1 顶，还剩 2 顶仓库还在安排" in text
+    assert "执行" not in text and "批准" not in text and "确认" not in text
+
+    legacy = entry("YP2612010000001", "SENT", [("中通", "ZT0000000011", LEFT)])
+    del legacy["items"]
+    parsed = S.parse_orders(printed(legacy))[0]
+    assert parsed["total_hats"] is None and parsed["sent_hats"] is None and parsed["remaining_hats"] is None
+    old_event = {k: v for k, v in event.items() if k not in ("total_hats", "sent_hats", "remaining_hats")}
+    old_event["total"] = 2
+    assert "其余的仓库还在安排" in S.first_message(old_event)
 
 
 def test_a_parcel_that_is_not_there_yet_counts_in_the_total_and_a_ship_without_a_key_is_no_parcel_that_left(home):
@@ -359,7 +380,9 @@ def test_the_first_message_of_each_kind(home):
     assert f"（完整的，找档案用它）：{ACCOUNT}" in text and "dossier_search" in text and "propose_wechat_send" in text
     assert "notify_operator" in text and "「寄样」" in text and "「话术」" in text and "不写寄样单号" in text
     assert "有合作群优先发群里" in text and "auto_ok" in text
-    assert "其余的仓库还在安排" in text and "不承诺哪天到" in text
+    assert "不承诺哪天到" in text
+    legacy = {k: v for k, v in sent.items() if k not in ("total_hats", "sent_hats", "remaining_hats")}
+    assert "其余的仓库还在安排" in S.first_message(legacy)
     assert "签收" in S.first_message(signed) and "propose_wechat_send" in S.first_message(signed) and "只问这一件" in S.first_message(signed)
     plain = S.first_message(dict(sent, nickname="测试达人"))
     assert "执行" not in plain and "批准" not in plain and "确认" not in plain          # nothing that reads like an approval

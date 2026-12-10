@@ -181,7 +181,7 @@ def _duplicate_slide(prs: Any, index: int) -> Any:
     new = prs.slides.add_slide(src.slide_layout)
     ids: Dict[str, str] = {}
     for rid, rel in list(src.part.rels.items()):
-        if rel.reltype in (RT.SLIDE_LAYOUT, RT.NOTES_SLIDE):
+        if rel.reltype in (RT.SLIDE_LAYOUT, RT.NOTES_SLIDE, RT.TAGS):
             continue
         ids[rid] = (new.part.relate_to(rel.target_ref, rel.reltype, is_external=True) if rel.is_external
                     else new.part.relate_to(rel.target_part, rel.reltype))
@@ -207,6 +207,12 @@ def _duplicate_slide(prs: Any, index: int) -> Any:
         root.set(key, value)
     for key, value in origin.cSld.attrib.items():
         root.cSld.set(key, value)
+    from pptx.oxml.ns import qn
+    for tag in ("p:custDataLst", "p:tags"):
+        for element in list(root.iter(qn(tag))):
+            parent = element.getparent()
+            if parent is not None:
+                parent.remove(element)
     for element in root.iter():
         for key, value in list(element.attrib.items()):
             if key.startswith(_REL_NS) and value in ids:
@@ -293,6 +299,24 @@ def _find_shape(prs: Any, handle: Any) -> Tuple[Any, Any, str]:
     raise OfficeError(f"{found.group(0)}：第 {page} 页上没有这个形状")
 
 
+def _picture_box(value: Any, label: str) -> Optional[Tuple[int, int, int, int]]:
+    """``[left_cm, top_cm, width_cm, height_cm]`` as EMU, or None; no negative origins or empty boxes."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise OfficeError(f"{label}：box 要写 [左, 上, 宽, 高] 4 个厘米数")
+    out = []
+    for n, v in enumerate(value):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or abs(v) == float("inf"):
+            raise OfficeError(f"{label}：box 里要是数字厘米数")
+        if (n < 2 and v < 0) or (n >= 2 and v <= 0):
+            raise OfficeError(f"{label}：box 的左/上不能是负数，宽/高要大于 0")
+        out.append(int(round(float(v) * 360000)))
+    if out[2] < 1 or out[3] < 1:
+        raise OfficeError(f"{label}：box 的宽/高太小了")
+    return tuple(out)
+
+
 def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Any) -> dict:
     """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``: ``{"path", "lines", "card", "inserted", "copied",
     "slides"}`` (``card``: the changes with every new text in full; ``inserted``: the pictures put in, shape and source path;
@@ -302,8 +326,8 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
     handles of ``fills`` count the slides of the deck AFTER that).  ``fills`` = ``[{"shape": "s5#2", "text": "…"}]``
     (a text box / placeholder / shape: the first run's formatting stays, ``\\n`` starts a new paragraph),
     ``{"shape": "s5#7", "cell": "r2c3", "text": "…"}`` (a table cell) or ``{"shape": "s5#4", "picture": Path}`` (replace a picture
-    keeping its box: fit inside, centred, never stretched).  ALL of it is checked before anything is written: one handle that
-    does not exist, one shape that cannot take that, and nothing is made."""
+    or remove an ordinary text/shape placeholder, centred in its box).  ``box: [left_cm, top_cm, width_cm, height_cm]`` overrides
+    the rectangle; ``picture + box`` without ``shape`` inserts on slide 1.  ALL of it is checked before anything is written."""
     if not isinstance(fills, (list, tuple)) or (not fills and not copy_slide):
         raise OfficeError("fills 要写成列表：[{\"shape\": \"s5#2\", \"text\": \"…\"}]。")
     if len(fills) > MAX_FILLS:
@@ -343,21 +367,32 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         try:
             if not isinstance(entry, dict):
                 raise OfficeError(f"{label}要是 {{\"shape\": …, \"text\": …}}")
-            extra = sorted(set(entry) - {"shape", "text", "cell", "picture", "clear"})
+            extra = sorted(set(entry) - {"shape", "text", "cell", "picture", "clear", "box"})
             if extra:
                 raise OfficeError(f"{label}里有不认识的项：{'、'.join(extra)}")
             if ("text" in entry) == ("picture" in entry):
                 raise OfficeError(f"{label}：text 和 picture 写一样（写文字用 text，换图用 picture）")
-            slide, shape, parent = _find_shape(prs, entry.get("shape"))
-            key, word = _kind(shape)
-            handle = str(entry["shape"]).strip().lower()
+            box = _picture_box(entry.get("box"), label)
+            if "text" in entry and box is not None:
+                raise OfficeError(f"{label}：box 只和 picture 一起用")
+            if entry.get("shape"):
+                slide, shape, parent = _find_shape(prs, entry.get("shape"))
+                key, word = _kind(shape)
+                handle = str(entry["shape"]).strip().lower()
+            else:
+                if "picture" not in entry or box is None:
+                    raise OfficeError(f"{label}：不写 shape 时要用 picture 和 box（在第 1 页插图）")
+                slide, shape, parent, key, word = prs.slides[0], None, prs.slides[0].shapes, "picture", "新插图"
+                handle = f"box-{n}"
+            if box is not None:
+                entry = {**entry, "box": box}
             where = (handle, str(entry.get("cell") or "").lower())
             if where in seen:
                 raise OfficeError(f"{handle} 写了两次：每一处只写一次")
             seen.add(where)
             if "picture" in entry:
-                if key != "picture":
-                    raise OfficeError(f"{handle} 是{word}，不是图片：换图只能换图片的框")
+                if key in ("group", "table", "chart", "media"):
+                    raise OfficeError(f"{handle} 是{word}，这里不能放图：请选普通文本框或形状")
                 path = entry["picture"]
                 if "clear" in entry:
                     raise OfficeError(f"{handle}：clear 只和 text 一起用")
@@ -407,13 +442,16 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
     lines: List[str] = []
     card: List[str] = []                              # (the same changes with every new text IN FULL: what the operator's card shows)
     inserted: List[dict] = []
-    for slide, shape, parent, entry, key in work:
-        label = f"{str(entry['shape']).strip().lower()}「{clip(shape.name, 30)}」"
+    for n, (slide, shape, parent, entry, key) in enumerate(work, 1):
+        handle = str(entry["shape"]).strip().lower() if entry.get("shape") else f"box-{n}"
+        label = f"{handle}「{clip(shape.name, 30)}」" if shape is not None else "第 1 页新插图"
         if "picture" in entry:
-            _replace_picture(slide, shape, parent, fresh[str(entry["shape"]).strip().lower()])
-            lines.append(f"{label}: 图片换成 {clip(entry['picture'].name, 40)}（放在原来的框里，缩到框内居中）")
+            _replace_picture(slide, shape, parent, fresh[handle], box=entry.get("box"))
+            where = "指定厘米框内" if entry.get("box") else "原来的框里"
+            lines.append(f"{label}: 图片换成 {clip(entry['picture'].name, 40)}（移掉原占位框，放在{where}，缩到框内居中）"
+                         if shape is not None else f"{label}: 新增图片 {clip(entry['picture'].name, 40)}（放在指定厘米框内居中）")
             card.append(lines[-1])
-            inserted.append({"shape": str(entry["shape"]).strip().lower(), "path": str(entry["picture"])})
+            inserted.append({"shape": handle, "path": str(entry["picture"])})
             continue
         text = entry["text"].replace("\r\n", "\n").replace("\r", "\n")
         if key == "table":
@@ -463,19 +501,23 @@ def _used_elsewhere(slide: Any, rid: str, old: Any) -> bool:
     return any(e not in inside and any(k.startswith(_REL_NS) and v == rid for k, v in e.attrib.items()) for e in slide._element.iter())
 
 
-def _replace_picture(slide: Any, old: Any, parent: Any, data: bytes) -> None:
-    """A new picture in the old one's box (fit inside, centred, never stretched) at the old one's place in the stacking order,
-    carrying its name; the old one goes (and its file relationship only when nothing else of the slide uses it: the same picture
-    twice in a slide is one relationship)."""
+def _replace_picture(slide: Any, old: Any, parent: Any, data: bytes, box: Any = None) -> None:
+    """Fit a new picture, centred, into ``box`` or the old shape's box.  A text/ordinary shape is removed just like an old
+    picture; ``old=None`` inserts directly.  Only an old picture's now-unused file relationship is dropped."""
     from PIL import Image
     with Image.open(io.BytesIO(data)) as img:
         width, height = img.size
-    left, top, box_w, box_h = old.left, old.top, old.width, old.height
+    if box is not None:
+        left, top, box_w, box_h = box
+    else:
+        left, top, box_w, box_h = old.left, old.top, old.width, old.height
     w, h = _fit(box_w, box_h, width, height)
-    name = old.name
     new = parent.add_picture(io.BytesIO(data), left + (box_w - w) // 2, top + (box_h - h) // 2, w, h)
+    if old is None:
+        new.name = "商品图"
+        return
     old._element.addprevious(new._element)
-    new.name = name
+    new.name = old.name
     try:
         rid = old._element.blip_rId
     except AttributeError:

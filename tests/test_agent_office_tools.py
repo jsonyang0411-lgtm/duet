@@ -119,6 +119,14 @@ def test_pptx_read_and_fill_answer_in_the_same_way(world):
     assert world.call("pptx_fill", path="文件/手卡.pptx", out_name="x", fills="s2#2").error
 
 
+def test_pptx_fill_schema_accepts_picture_box_without_shape(world):
+    schema = world.registry.get("pptx_fill").schema["properties"]["fills"]["items"]
+    assert schema["properties"]["box"]["minItems"] == 4 and schema["properties"]["box"]["maxItems"] == 4
+    got = world.call("pptx_fill", path="文件/手卡.pptx", out_name="坐标插图",
+                     fills=[{"picture": "图片/红.png", "box": [1, 2, 4, 4]}])
+    assert not got.error and "第 1 页新插图" in got.text and (world.ws / "outbox" / "坐标插图.pptx").is_file()
+
+
 # ── every path argument stays inside the work folder ─────────────────────────────────────────────────────────────
 
 @pytest.fixture
