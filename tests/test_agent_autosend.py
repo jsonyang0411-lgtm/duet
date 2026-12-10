@@ -21,6 +21,9 @@ def d(tmp_path, monkeypatch):
 
 def test_switch_commands_toggle_private_and_group_independently_and_persist(d):
     assert parse_switch_cmd("开私信自动") == ("set", {"private": True})
+    assert parse_switch_cmd("开私聊自动") == ("set", {"private": True})
+    assert parse_switch_cmd("关私聊自动") == ("set", {"private": False})
+    assert parse_switch_cmd("开群自动") == ("set", {"group": True})
     assert parse_switch_cmd("关群聊自动。") == ("set", {"group": False})
     assert parse_switch_cmd("自动状态") == ("status", None)
     assert parse_switch_cmd("帮我开私信自动好吗") is None
