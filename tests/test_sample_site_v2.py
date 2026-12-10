@@ -1,0 +1,280 @@
+"""P2: dual-platform links, filtering, internal admin and CPU visual comparison. All data is invented."""
+
+import gzip
+import json
+import re
+import sqlite3
+from urllib.parse import urlsplit
+
+import pytest
+
+from sample_site import visual
+from sample_site.app import create_app
+from sample_site.catalog import MAX_STYLES
+from sample_site.config import Config
+from sample_site.store import Store
+from sample_site_fakes import (TOKEN, Client, details, fake_catalogue, hidden_fields, png_bytes,
+                               upload_fake_catalogue)
+
+
+class Clock(object):
+    def __init__(self):
+        self.now = 1_800_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def make_app(tmp_path, clock):
+    made = []
+
+    def make(**kw):
+        kw.setdefault("db_path", str(tmp_path / "site.db"))
+        app = create_app(Config(admin_token=TOKEN, clock=clock, **kw))
+        made.append(app)
+        return app
+
+    yield make
+    for app in made:
+        app.close()
+
+
+@pytest.fixture
+def app(make_app):
+    return make_app()
+
+
+@pytest.fixture
+def client(app):
+    return Client(app)
+
+
+@pytest.fixture
+def shop(client):
+    client.keys = upload_fake_catalogue(client)
+    return client
+
+
+def new_link(client, **body):
+    body.setdefault("ref", "deal:demo")
+    resp = client.api("POST", "links", body)
+    assert resp.code == 200, resp.text
+    return resp.json()
+
+
+def path_of(link):
+    return urlsplit(link["url"]).path
+
+
+def submit(client, path, picks, **fields):
+    form = [("action", "review")] + [("pick", p) for p in picks] + list(details(**fields).items())
+    confirm = client.post_form(path, form)
+    assert confirm.code == 200 and "确认提交" in confirm.text, confirm.text[:500]
+    return client.post_form(path, hidden_fields(confirm.text) + [("action", "submit")])
+
+
+def login(client, password=TOKEN):
+    resp = client.post_form("/admin/login", [("password", password)])
+    assert resp.code == 303, resp.text
+    return resp
+
+
+def nonce_of(text):
+    return re.search(r'name="nonce" value="([0-9a-f.]+)"', text).group(1)
+
+
+def admin_post(client, url, fields):
+    page = client.get(url)
+    assert page.code == 200, page.text[:300]
+    return client.post_form(url, list(fields) + [("nonce", nonce_of(page.text))])
+
+
+def multipart(fields, filename, data, mime="image/png"):
+    boundary = "----sample-site-demo-boundary"
+    parts = []
+    for key, value in fields:
+        parts.append("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (boundary, key, value))
+    parts.append("--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"%s\"\r\n"
+                 "Content-Type: %s\r\n\r\n" % (boundary, filename, mime))
+    return "".join(parts).encode("utf-8") + data + ("\r\n--%s--\r\n" % boundary).encode("utf-8")
+
+
+def test_catalog_optional_fields_and_limits(shop):
+    body = fake_catalogue(shop.keys)
+    body["styles"][0].update(category="药盒帽", shops=["dy", "xhs"], tags=["主推货盘", "上新"],
+                             tier_min=2, sku_codes=["INTERNAL-DEMO-01"])
+    resp = shop.api("PUT", "catalog", body)
+    assert resp.code == 200, resp.text
+    style = shop.api("GET", "catalog").json()["styles"][0]
+    assert style["category"] == "药盒帽" and style["shops"] == ["dy", "xhs"]
+    assert style["tags"] == ["主推货盘", "上新"] and style["tier_min"] == 2
+    assert style["sku_codes"] == ["INTERNAL-DEMO-01"] and MAX_STYLES == 1000
+    for change in ({"shops": ["tb"]}, {"shops": []}, {"tier_min": 4}, {"tier_min": True},
+                   {"tags": ["a"] * 7}, {"category": "帽" * 21}, {"sku_codes": ["bad code"]}):
+        bad = fake_catalogue(shop.keys)
+        bad["styles"][0].update(change)
+        assert shop.api("PUT", "catalog", bad).code == 400, change
+
+
+def test_xhs_link_filters_styles_on_get_and_post_and_pull_inherits_metadata(shop):
+    body = fake_catalogue(shop.keys)
+    body["styles"][0].update(group="主推货盘", tier_min=2, shops=["dy", "xhs"], category="药盒帽")
+    body["styles"][1].update(group="上新", tier_min=3, shops=["dy"], category="贝雷帽")
+    body["styles"][2].update(group="上新", tier_min=0, shops=["dy", "xhs"], category="毛线帽")
+    assert shop.api("PUT", "catalog", body).code == 200
+    link = new_link(shop, platform="xhs", tier_level=2, tier_label="A档·测试", visible_groups=["主推货盘"],
+                    max_items=10, ask_account=True)
+    assert link["platform"] == "xhs" and link["tier_level"] == 2 and link["visible_groups"] == ["主推货盘"]
+    page = shop.get(path_of(link))
+    assert "小红书号" in page.text and "抖音号" not in page.text
+    assert "测试渔夫帽" in page.text and "测试棒球帽" not in page.text and "测试贝雷帽" not in page.text
+    assert "A档·测试" not in page.text and "T1002A-M" not in page.text
+    bad = shop.post_form(path_of(link), [("action", "review"), ("pick", "T1002A-M"), ("account", "ab")]
+                         + list(details().items()))
+    assert "请填写正确的小红书号" in bad.text
+    hidden = shop.post_form(path_of(link), [("action", "review"), ("pick", "T1002A-M"), ("account", "demo.xhs-01")]
+                            + list(details().items()))
+    assert "款式有更新" in hidden.text
+    done = submit(shop, path_of(link), ["T1001A-F"], account="demo.xhs-01")
+    assert done.code == 303
+    sub = shop.api("POST", "submissions/pull", {"owner": "main"}).json()["submissions"][0]
+    assert sub["platform"] == "xhs" and sub["tier_label"] == "A档·测试" and sub["account"] == "demo.xhs-01"
+
+
+def test_creator_catalogue_filters_lazy_images_and_csp(shop):
+    body = fake_catalogue(shop.keys)
+    body["styles"][0].update(category="药盒帽", tags=["主推货盘"], group="主推货盘", tier_min=0, no=5)
+    body["styles"][1].update(category="贝雷帽", tags=["上新"], group="上新", tier_min=0)
+    body["styles"][2].update(category="毛线帽", tier_min=0)
+    assert shop.api("PUT", "catalog", body).code == 200
+    page = shop.get(path_of(new_link(shop)))
+    for text in ("data-filter", "主推货盘", "本月上新", "全部款式", "data-category=\"药盒帽\"",
+                 "data-category=\"贝雷帽\"", "id=\"catalog-q\"", "decoding=\"async\"", "loading=\"lazy\"", "data-search=\"05"):
+        assert text in page.text, text
+    assert shop.app.static_urls["catalog_css"] in page.text and shop.app.static_urls["catalog_js"] in page.text
+    assert shop.get(shop.app.static_urls["catalog_css"]).code == 200
+    assert shop.get(shop.app.static_urls["catalog_js"]).code == 200
+    assert "<style" not in page.text and " style=" not in page.text
+    assert re.findall(r"<script(?![^>]*\bsrc=)", page.text) == []
+    assert "T1001A-F" not in page.text.split("data-search")[1].split(">")[0]
+
+
+def test_old_links_table_is_migrated_without_losing_rows(tmp_path, clock):
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.execute("""CREATE TABLE links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE, ref TEXT NOT NULL,
+        owner TEXT NOT NULL, kind TEXT NOT NULL, max_items INTEGER NOT NULL, ask_account INTEGER NOT NULL,
+        max_uses INTEGER, uses INTEGER NOT NULL DEFAULT 0, parent_id INTEGER, created_at REAL NOT NULL,
+        expires_at REAL NOT NULL, revoked_at REAL, origin_nonce TEXT)""")
+    conn.execute("INSERT INTO links(token_hash, ref, owner, kind, max_items, ask_account, created_at, expires_at) "
+                 "VALUES('hash', 'deal:old', 'main', 'personal', 3, 0, 1, 9999999999)")
+    conn.commit()
+    conn.close()
+    store = Store(path, clock)
+    columns = {row[1] for row in store._conn.execute("PRAGMA table_info(links)")}
+    assert {"platform", "tier_level", "tier_label", "visible_groups"} <= columns
+    old = store.link_by_id(1)
+    assert old["ref"] == "deal:old" and old["platform"] == "dy" and old["tier_level"] == 0
+    store.close()
+
+
+def test_admin_login_limit_cookie_gallery_and_csp(make_app):
+    client = Client(make_app(rate_admin_fail=(2, 60)))
+    upload_fake_catalogue(client)
+    assert client.get("/admin").code == 303 and client.get("/admin/").code == 303
+    assert client.get("/admin/login").code == 200
+    assert client.get("/admin/gallery").code == 303
+    assert client.post_form("/admin/login", [("password", "wrong")]).code == 401
+    assert client.post_form("/admin/login", [("password", "wrong")]).code == 401
+    assert client.post_form("/admin/login", [("password", "wrong")]).code == 429
+    logged = login(client)
+    cookie = logged.header("Set-Cookie")
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Secure" in cookie
+    page = client.get("/admin/gallery")
+    assert page.code == 200 and "T1001A-F" in page.text and "复制编码" in page.text
+    assert page.header("Cache-Control") == "no-store" and page.header("X-Robots-Tag") == "noindex, nofollow"
+    assert "<style" not in page.text and " style=" not in page.text
+    assert re.findall(r"<script(?![^>]*\bsrc=)", page.text) == []
+    assert client.get(client.app.static_urls["admin_css"]).code == 200
+    assert client.get(client.app.static_urls["admin_js"]).code == 200
+
+
+def test_independent_admin_web_password(make_app, tmp_path):
+    password_file = tmp_path / "web-password"
+    password_file.write_text("demo-password-01")
+    cfg = Config.from_env({"SAMPLE_SITE_ADMIN_TOKEN": TOKEN,
+                           "SAMPLE_SITE_ADMIN_WEB_PASSWORD_FILE": str(password_file)})
+    assert cfg.admin_web_password == "demo-password-01"
+    client = Client(make_app(admin_web_password="demo-password-01"))
+    assert client.post_form("/admin/login", [("password", TOKEN)]).code == 401
+    login(client, "demo-password-01")
+    assert client.get("/admin/gallery").code == 200
+
+
+def test_admin_create_and_revoke_link_with_presets(shop):
+    login(shop)
+    resp = admin_post(shop, "/admin/links", [
+        ("action", "create"), ("ref", "deal:p2"), ("platform", "xhs"), ("tier_level", "2"),
+        ("max_items", "10"), ("tier_label", "A档·演示"), ("visible_groups", "主推货盘,上新"),
+        ("expires_days", "20"), ("ask_account", "1"),
+    ])
+    assert resp.code == 200 and "老师您好" in resp.text and "/s/" in resp.text
+    match = re.search(r'href="([^"]*/s/[^"]+)"', resp.text)
+    assert match and "T1001" not in shop.get(match.group(1)).text
+    rows = shop.api("GET", "links").json()["links"]
+    assert rows[-1]["platform"] == "xhs" and rows[-1]["max_items"] == 10 and rows[-1]["tier_level"] == 2
+    link_id = rows[-1]["id"]
+    revoked = admin_post(shop, "/admin/links", [("action", "revoke"), ("link_id", str(link_id))])
+    assert revoked.code == 200 and "已作废" in revoked.text
+
+
+def test_admin_submissions_are_masked_and_show_state(shop):
+    done = submit(shop, path_of(new_link(shop, ask_account=True)), ["T1001A-F"], account="demo.account")
+    assert done.code == 303
+    login(shop)
+    page = shop.get("/admin/submissions")
+    assert "待助手拉取" in page.text and "T1001A-F" in page.text and "尾号 0000" in page.text
+    assert "13800000000" not in page.text and "测试路" not in page.text and "小美" not in page.text
+    shop.api("POST", "submissions/pull", {"owner": "main"})
+    assert "已拉取" in shop.get("/admin/submissions").text
+
+
+def test_visual_index_and_top_match_export(shop):
+    query = png_bytes((130, 20, 40))
+    vector = visual.feature_of_image(query)
+    body = {"entries": [{"code": "T1003", "colour": "酒红", "image": shop.keys["e"], "vector": vector}]}
+    packed = gzip.compress(json.dumps(body).encode("utf-8"))
+    resp = shop.request("POST", "/admin/api/visual-index", body=packed,
+                        headers={"Authorization": "Bearer " + TOKEN}, content_type="application/gzip")
+    assert resp.code == 200 and resp.json()["entries"] == 1
+    login(shop)
+    page = shop.get("/admin/compare")
+    fields = [("action", "match"), ("nonce", nonce_of(page.text)), ("codes", "")]
+    upload = multipart(fields, "hat.png", query)
+    result = shop.request("POST", "/admin/compare", body=upload, content_type="multipart/form-data; boundary=----sample-site-demo-boundary")
+    assert result.code == 200, result.text[:500]
+    assert "测试贝雷帽" in result.text and "100.0%" in result.text and "T1003A-F" in result.text
+    upload_id = re.search(r'name="upload_id" value="([^"]+)"', result.text).group(1)
+    nonce = re.findall(r'name="nonce" value="([0-9a-f.]+)"', result.text)[-1]
+    export = shop.post_form("/admin/compare-export", [("upload_id", upload_id), ("codes", "T1003:酒红"), ("nonce", nonce)])
+    assert export.code == 200 and export.body.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_manual_compare_bad_image_and_gallery_xss(shop):
+    body = fake_catalogue(shop.keys)
+    body["styles"][0]["name"] = "<script>alert(1)</script>"
+    assert shop.api("PUT", "catalog", body).code == 200
+    login(shop)
+    gallery = shop.get("/admin/gallery")
+    assert "<script>alert" not in gallery.text and "&lt;script&gt;" in gallery.text
+    page = shop.get("/admin/compare")
+    upload = multipart([("action", "match"), ("nonce", nonce_of(page.text)), ("codes", "")], "bad.png", b"not an image")
+    resp = shop.request("POST", "/admin/compare", body=upload, content_type="multipart/form-data; boundary=----sample-site-demo-boundary")
+    assert resp.code == 400

@@ -148,6 +148,19 @@ class Signer(object):
         return bool(re.match(r"^[0-9a-f]{24}$", r)) and hmac.compare_digest(
             sig, self._mac("nonce:%d:%s" % (link_id, r)))
 
+    def admin_session(self, expires_at):
+        stamp = str(int(expires_at))
+        return "v1.%s.%s" % (stamp, self._mac("admin-session:" + stamp))
+
+    def admin_session_ok(self, value, now):
+        parts = (value or "").split(".")
+        if len(parts) != 3 or parts[0] != "v1" or not parts[1].isdigit() or len(parts[1]) > 20:
+            return False
+        expires = int(parts[1])
+        if expires < now or expires > now + 7 * 86400 + 60:
+            return False
+        return hmac.compare_digest(parts[2], self._mac("admin-session:" + parts[1]))
+
     def ip_tag(self, ip):
         """A short, salted tag for an IP (rate-limit log lines only)."""
         return self._mac("ip:" + (ip or ""), 8)
@@ -159,7 +172,8 @@ _KNOWN = (
     (re.compile(r"^/img/[0-9a-f]{32}$"), None),
     (re.compile(r"^/static/[A-Za-z0-9_.-]+$"), None),
     (re.compile(r"^/(|healthz|robots\.txt|favicon\.ico)$"), None),
-    (re.compile(r"^/admin/api/(status|images|catalog|links|submissions/pull|submissions/ack)$"), None),
+    (re.compile(r"^/admin/api/(status|images|catalog|links|submissions/pull|submissions/ack|visual-index)$"), None),
+    (re.compile(r"^/admin(|/login|/logout|/gallery|/compare|/compare-image|/compare-export|/links|/submissions)$"), None),
     (re.compile(r"^/admin/api/images/[0-9a-f]{32}$"), None),
     (re.compile(r"^/admin/api/links/\d{1,12}/revoke$"), None),
 )

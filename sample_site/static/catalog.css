@@ -1,0 +1,35 @@
+/* Channel, category and live-search controls for a large catalogue. */
+.cat-filter[hidden], .card.cat-out, .hp-grp.cat-out { display: none; }
+.cat-filter { margin-top: 12px; }
+.cat-tabs, .cat-chips { display: flex; flex-wrap: wrap; margin: 0 -3px 6px; }
+.cat-tabs button, .cat-chips button {
+  min-height: 36px;
+  margin: 0 3px 6px;
+  padding: 5px 11px;
+  border: 1px solid #d9d2c7;
+  border-radius: 999px;
+  background: #fff;
+  color: #57524b;
+  font-size: 13px;
+  cursor: pointer;
+}
+.cat-tabs button[aria-pressed="true"], .cat-chips button[aria-pressed="true"] {
+  border-color: #1f1d1a;
+  background: #1f1d1a;
+  color: #fff;
+}
+.cat-search { display: block; }
+.cat-search input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #d9d2c7;
+  border-radius: 10px;
+  background: #fff;
+  font-size: 16px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.cat-search input:focus { outline: 0; border-color: #1f1d1a; }
+.cat-filter [data-filter-msg] { margin-top: 5px; color: #8a837a; font-size: 13px; }

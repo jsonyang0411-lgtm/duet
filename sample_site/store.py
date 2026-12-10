@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS links (
     owner TEXT NOT NULL,
     kind TEXT NOT NULL,
     max_items INTEGER NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'dy',
+    tier_level INTEGER NOT NULL DEFAULT 0,
+    tier_label TEXT NOT NULL DEFAULT '',
+    visible_groups TEXT NOT NULL DEFAULT '',
     ask_account INTEGER NOT NULL,
     max_uses INTEGER,
     uses INTEGER NOT NULL DEFAULT 0,
@@ -62,8 +66,8 @@ CREATE TABLE IF NOT EXISTS submissions (
 CREATE INDEX IF NOT EXISTS subs_owner_state ON submissions(owner, state);
 """
 
-LINK_COLUMNS = ("id", "token_hash", "ref", "owner", "kind", "max_items", "ask_account",
-                "max_uses", "uses", "parent_id", "created_at", "expires_at", "revoked_at")
+LINK_COLUMNS = ("id", "token_hash", "ref", "owner", "kind", "max_items", "platform", "tier_level", "tier_label",
+                "visible_groups", "ask_account", "max_uses", "uses", "parent_id", "created_at", "expires_at", "revoked_at")
 SUB_COLUMNS = ("id", "link_id", "owner", "rev", "state", "items", "receiver", "account",
                "nonce", "submitted_at", "taken_at", "acked_at", "purged")
 
@@ -109,6 +113,12 @@ class Store(object):
         columns = [r[1] for r in c.execute("PRAGMA table_info(links)")]
         if "origin_nonce" not in columns:  # databases made before 2026-11-13
             c.execute("ALTER TABLE links ADD COLUMN origin_nonce TEXT")
+        for name, definition in (("platform", "TEXT NOT NULL DEFAULT 'dy'"),
+                                 ("tier_level", "INTEGER NOT NULL DEFAULT 0"),
+                                 ("tier_label", "TEXT NOT NULL DEFAULT ''"),
+                                 ("visible_groups", "TEXT NOT NULL DEFAULT ''")):
+            if name not in columns:
+                c.execute("ALTER TABLE links ADD COLUMN %s %s" % (name, definition))
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS links_origin ON links(parent_id, origin_nonce)")
         with self.tx() as cur:
             if self._meta(cur, "secret") is None:
@@ -270,11 +280,13 @@ class Store(object):
     # -- links -------------------------------------------------------------
 
     def create_link(self, token_hash, ref, owner, kind, max_items, ask_account, max_uses,
-                    expires_at, parent_id=None, cur=None):
-        sql = ("INSERT INTO links(token_hash, ref, owner, kind, max_items, ask_account, max_uses, "
-               "uses, parent_id, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)")
-        args = (token_hash, ref, owner, kind, max_items, 1 if ask_account else 0, max_uses,
-                parent_id, self.clock(), expires_at)
+                    expires_at, parent_id=None, cur=None, platform="dy", tier_level=0,
+                    tier_label="", visible_groups=""):
+        sql = ("INSERT INTO links(token_hash, ref, owner, kind, max_items, platform, tier_level, tier_label, "
+               "visible_groups, ask_account, max_uses, uses, parent_id, created_at, expires_at) "
+               "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)")
+        args = (token_hash, ref, owner, kind, max_items, platform, tier_level, tier_label, visible_groups,
+                1 if ask_account else 0, max_uses, parent_id, self.clock(), expires_at)
         if cur is not None:
             cur.execute(sql, args)
             return cur.lastrowid
@@ -326,6 +338,22 @@ class Store(object):
         return out
 
     # -- submissions -------------------------------------------------------
+
+    def recent_submissions(self, owner, limit=100):
+        """The internal admin list; creator pages never use this unfiltered join."""
+        cols = ",".join("s." + c for c in SUB_COLUMNS)
+        with self.read() as cur:
+            rows = cur.execute(
+                "SELECT %s, l.ref, l.platform, l.tier_label FROM submissions s JOIN links l ON l.id=s.link_id "
+                "WHERE s.owner=? ORDER BY s.id DESC LIMIT ?" % cols, (owner, int(limit))).fetchall()
+        out = []
+        for row in rows:
+            sub = _decode_sub(_row(SUB_COLUMNS, row[:len(SUB_COLUMNS)]))
+            sub["ref"] = row[len(SUB_COLUMNS)]
+            sub["platform"] = row[len(SUB_COLUMNS) + 1]
+            sub["tier_label"] = row[len(SUB_COLUMNS) + 2]
+            out.append(sub)
+        return out
 
     def submission_for_link(self, link_id):
         with self.read() as cur:
@@ -383,7 +411,9 @@ class Store(object):
                 return "full"
             child_id = self.create_link(child_hash, general["ref"], general["owner"], "personal",
                                         general["max_items"], True, None, expires_at,
-                                        parent_id=general["id"], cur=cur)
+                                        parent_id=general["id"], cur=cur, platform=general.get("platform", "dy"),
+                                        tier_level=general.get("tier_level", 0), tier_label=general.get("tier_label", ""),
+                                        visible_groups=general.get("visible_groups", ""))
             cur.execute("UPDATE links SET origin_nonce=? WHERE id=?", (nonce, child_id))
             child = {"id": child_id, "owner": general["owner"]}
             self._insert_sub(cur, child, clean, nonce, now)
@@ -399,13 +429,15 @@ class Store(object):
             cur.execute("UPDATE submissions SET state='taken', taken_at=? WHERE owner=? AND state='new'",
                         (now, owner))
             rows = cur.execute(
-                "SELECT %s, l.ref, l.parent_id FROM submissions s JOIN links l ON l.id=s.link_id "
+                "SELECT %s, l.ref, l.parent_id, l.platform, l.tier_label FROM submissions s JOIN links l ON l.id=s.link_id "
                 "WHERE s.owner=? AND s.state='taken' ORDER BY s.id" % cols, (owner,)).fetchall()
         out = []
         for row in rows:
             sub = _decode_sub(_row(SUB_COLUMNS, row[:len(SUB_COLUMNS)]))
             sub["ref"] = row[len(SUB_COLUMNS)]
             sub["parent_id"] = row[len(SUB_COLUMNS) + 1]
+            sub["platform"] = row[len(SUB_COLUMNS) + 2]
+            sub["tier_label"] = row[len(SUB_COLUMNS) + 3]
             out.append(sub)
         return out
 

@@ -29,9 +29,11 @@ if __name__ == "__main__" and not __package__:
 
     _sys.exit(_main())
 
+import gzip
 import hashlib
 import hmac
 import http
+import io
 import json
 import logging
 import os
@@ -46,7 +48,8 @@ import traceback
 from urllib.parse import parse_qs
 from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer, make_server
 
-from . import pages
+from . import pages, visual
+from .admin import Admin
 from .catalog import IMAGE_KEY_RE, Catalog, CatalogError, image_key, sniff_image, validate_catalog
 from .config import Config, ConfigError
 from .forms import check_form
@@ -170,7 +173,8 @@ class Request(object):
 
 def _load_static():
     files = {}
-    for name in ("boot.js", "site.js", "site.css", "huopan.js", "huopan.css"):
+    for name in ("boot.js", "site.js", "site.css", "huopan.js", "huopan.css", "catalog.js", "catalog.css",
+                 "admin.js", "admin.css"):
         with open(os.path.join(STATIC_DIR, name), "rb") as fh:
             data = fh.read()
         files[name] = (data, STATIC_TYPES[os.path.splitext(name)[1]],
@@ -209,7 +213,12 @@ class App(object):
             # (only a catalogue with 货盘 numbers links these two: every other page stays as it was)
             "huopan_css": "/static/huopan.css?v=" + self.static["huopan.css"][2],
             "huopan_js": "/static/huopan.js?v=" + self.static["huopan.js"][2],
+            "catalog_css": "/static/catalog.css?v=" + self.static["catalog.css"][2],
+            "catalog_js": "/static/catalog.js?v=" + self.static["catalog.js"][2],
+            "admin_css": "/static/admin.css?v=" + self.static["admin.css"][2],
+            "admin_js": "/static/admin.js?v=" + self.static["admin.js"][2],
         }
+        self.admin_ui = Admin(self)
 
     # -- WSGI ----------------------------------------------------------------
 
@@ -251,8 +260,10 @@ class App(object):
         return [b"" if req.method == "HEAD" else resp.body]
 
     def _error_response(self, req, err):
-        if req.path.startswith("/admin/"):
+        if req.path.startswith("/admin/api/"):
             return self._json(err.status, {"ok": False, "error": err.code, "message": err.message})
+        if req.path.startswith("/admin/"):
+            return self.admin_ui._error(req, err)
         text = {
             413: pages.TEXT["too_big"], 429: pages.TEXT["busy"], 404: pages.TEXT["not_found"],
             500: pages.TEXT["server_error"], 408: pages.TEXT["slow"],
@@ -264,6 +275,8 @@ class App(object):
         method = req.method
         if path.startswith("/admin/api/"):
             return self.admin(req, path[len("/admin/api/"):])
+        if path.startswith("/admin"):
+            return self.admin_ui.handle(req, path)
         if path.startswith("/s/") or path.startswith("/g/"):
             token = path[3:]
             if "/" in token:
@@ -477,19 +490,31 @@ class App(object):
         except (UnicodeError, ValueError):
             raise HttpError(400, "bad_request", "form not readable")
 
+    def _link_catalog(self, link):
+        cat, sizes = self.catalog()
+        raw = link.get("visible_groups") or ()
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw) if raw else []
+            except ValueError:
+                raw = []
+        if not isinstance(raw, list):
+            raw = []
+        return cat.visible(link.get("platform", "dy"), link.get("tier_level", 0), raw), sizes
+
     def _pick_page(self, action, link, ask, typed=None, errors=None, stale=False, start="pick",
                    status=200, refill=False):
-        cat, sizes = self.catalog()
+        cat, sizes = self._link_catalog(link)
         body = pages.page_pick(self.config.brand, self.static_urls, action, cat, sizes,
                                link["max_items"], ask, typed=typed, errors=errors, stale=stale,
-                               start=start, refill=refill)
+                               start=start, refill=refill, platform=link.get("platform", "dy"))
         return self._html(body, status)
 
     def _pick_from_submission(self, action, link, ask, sub):
         """The edit form: her picks and the coarse address are filled in; the
         phone, street address and 抖音号 are typed again (the link may have
         been forwarded)."""
-        cat, _sizes = self.catalog()
+        cat, _sizes = self._link_catalog(link)
         picks = [it["sku"] for it in sub["items"] if it["sku"] in cat.by_sku]
         stale = len(picks) != len(sub["items"])
         receiver = sub["receiver"]
@@ -506,7 +531,7 @@ class App(object):
 
     def _post(self, req, link, token, action_url, form, ask, general):
         action = (form.get("action") or [""])[0]
-        cat, sizes = self.catalog()
+        cat, sizes = self._link_catalog(link)
         if action == "edit":
             typed = {k: (form.get(k) or [""])[0][:200] for k in
                      ("name", "phone", "province", "city", "district", "address", "account")}
@@ -517,7 +542,7 @@ class App(object):
         if general and self._general_capped(req, link):
             return self._html(pages.message_page(self.config.brand, self.static_urls,
                                                  pages.TEXT["per_client"]), 429)
-        clean, errors, typed = check_form(form, cat, link["max_items"], ask)
+        clean, errors, typed = check_form(form, cat, link["max_items"], ask, link.get("platform", "dy"))
         if errors:
             typed["pick"] = [p for p in typed.get("pick", []) if p in cat.by_sku]
             start = "pick" if "pick" in errors else "details"
@@ -527,7 +552,7 @@ class App(object):
             body = pages.page_confirm(self.config.brand, self.static_urls, action_url,
                                       clean["items"], clean["receiver"], clean["account"], typed,
                                       self.signer.nonce(link["id"]), self.store.image_sizes(
-                                          [it["image"] for it in clean["items"]]))
+                                          [it["image"] for it in clean["items"]]), platform=link.get("platform", "dy"))
             return self._html(body)
         if general:
             return self._submit_general(req, link, clean, nonce)
@@ -600,6 +625,8 @@ class App(object):
             if m == "PUT":
                 return self.api_put_catalog(req)
             return self._only(m, "GET", "PUT") or self.api_get_catalog()
+        if sub == "visual-index":
+            return self._only(m, "POST", "PUT") or self.api_visual_index(req)
         if sub == "links":
             if m == "POST":
                 return self.api_create_link(req)
@@ -691,8 +718,24 @@ class App(object):
         log.info("catalogue replaced: version %d, %d style(s), %d sku(s)", version, len(styles), skus)
         return self._json(200, {"ok": True, "version": version, "styles": len(styles), "skus": skus})
 
-    def api_create_link(self, req):
-        body = self._json_body(req)
+    def api_visual_index(self, req):
+        data = req.read_body(16 * 1024 * 1024)
+        if data.startswith(b"\x1f\x8b"):
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as fh:
+                data = fh.read(64 * 1024 * 1024 + 1)
+            if len(data) > 64 * 1024 * 1024:
+                raise HttpError(413, "too_large", "decompressed visual index is too large")
+        try:
+            body = json.loads(data.decode("utf-8"))
+            cat, _ = self.catalog()
+            index = visual.normalise_index(body, cat.styles)
+        except (UnicodeError, ValueError) as exc:
+            raise HttpError(400, "invalid_visual_index", str(exc)[:160])
+        self.store.set_meta("visual_index", json.dumps(index, ensure_ascii=False, separators=(",", ":")))
+        return self._json(200, {"ok": True, "entries": sum(len(rows) for rows in index.values())})
+
+    def make_link(self, req, body):
+        """Validated link creation shared by the bearer API and the session-based internal page."""
         ref = body.get("ref")
         if not isinstance(ref, str) or not REF_RE.match(ref):
             raise HttpError(400, "invalid", "ref must match %s" % REF_RE.pattern)
@@ -700,23 +743,43 @@ class App(object):
         kind = body.get("kind", "personal")
         if kind not in ("personal", "general"):
             raise HttpError(400, "invalid", "kind must be personal or general")
-        max_items = self._int(body, "max_items", 3, 1, 10)
+        max_items = self._int(body, "max_items", 3, 1, 30)
         days = self._int(body, "expires_days", 14, 1, 90)
         ask = body.get("ask_account", False)
         if not isinstance(ask, bool):
             raise HttpError(400, "invalid", "ask_account must be true or false")
+        platform = body.get("platform", "dy")
+        if platform not in ("dy", "xhs"):
+            raise HttpError(400, "invalid", "platform must be dy or xhs")
+        tier_level = self._int(body, "tier_level", 0, 0, 3)
+        tier_label = body.get("tier_label", "")
+        if not isinstance(tier_label, str) or len(tier_label.strip()) > 40 or any(ord(c) < 32 for c in tier_label):
+            raise HttpError(400, "invalid", "tier_label must be at most 40 characters")
+        groups = body.get("visible_groups", [])
+        if not isinstance(groups, list) or len(groups) > 20 or any(
+                not isinstance(g, str) or not g.strip() or len(g.strip()) > 40 for g in groups):
+            raise HttpError(400, "invalid", "visible_groups must be a list of group names")
+        groups = list(dict.fromkeys(g.strip() for g in groups))
         max_uses = None
         if kind == "general":
             ask = True
             max_uses = self._int(body, "max_uses", 200, 1, 1000)
         token = new_token()
         expires_at = self.clock() + days * 86400.0
+        visible = json.dumps(groups, ensure_ascii=False, separators=(",", ":")) if groups else ""
         link_id = self.store.create_link(token_hash(token), ref, owner, kind, max_items, ask,
-                                         max_uses, expires_at)
+                                         max_uses, expires_at, platform=platform, tier_level=tier_level,
+                                         tier_label=tier_label.strip(), visible_groups=visible)
         url = self.base_url(req) + ("/g/" if kind == "general" else "/s/") + token
         log.info("link %d created (%s, owner %s)", link_id, kind, owner)
-        return self._json(200, {"ok": True, "id": link_id, "token": token, "url": url,
-                                "expires_at": expires_at, "max_items": max_items})
+        result = {"ok": True, "id": link_id, "token": token, "url": url,
+                  "expires_at": expires_at, "max_items": max_items}
+        if {"platform", "tier_level", "tier_label", "visible_groups"} & set(body):
+            result.update(platform=platform, tier_level=tier_level, tier_label=tier_label.strip(), visible_groups=groups)
+        return result
+
+    def api_create_link(self, req):
+        return self._json(200, self.make_link(req, self._json_body(req)))
 
     def api_list_links(self, req):
         owner = self._owner(req.arg("owner") or None)
@@ -730,7 +793,9 @@ class App(object):
                 "state": link_state(link, now),
                 "uses": link["uses"] if link["kind"] == "general" else (link["sub_rev"] or 0),
                 "ask_account": bool(link["ask_account"]), "max_uses": link["max_uses"],
-                "parent_id": link["parent_id"],
+                "parent_id": link["parent_id"], "platform": link.get("platform", "dy"),
+                "tier_level": link.get("tier_level", 0), "tier_label": link.get("tier_label", ""),
+                "visible_groups": json.loads(link.get("visible_groups") or "[]"),
             })
         return self._json(200, {"ok": True, "links": out})
 
@@ -751,7 +816,8 @@ class App(object):
                 "kind": "general" if sub["parent_id"] is not None else "personal",
                 "account": sub["account"], "items": sub["items"], "receiver": sub["receiver"],
                 "submitted_at": sub["submitted_at"], "taken_at": sub["taken_at"],
-                "purged": bool(sub["purged"]),
+                "purged": bool(sub["purged"]), "platform": sub.get("platform", "dy"),
+                "tier_label": sub.get("tier_label", ""),
             })
         log.info("pull (owner %s): %d un-acked submission(s) returned", owner, len(out))
         return self._json(200, {"ok": True, "submissions": out})

@@ -57,6 +57,8 @@ class Config:
     body_deadline: float = 10.0
     # Submissions per client (IP, IPv6 /64) per general link: (count, seconds).
     general_per_client: Tuple[int, int] = (3, 86400)
+    # Optional independent password for the internal web UI; the API token is the fallback.
+    admin_web_password: str = ""
 
     def __repr__(self):  # never print the admin token
         return "Config(db_path=%r, host=%r, port=%r, public_url=%r)" % (
@@ -82,6 +84,8 @@ class Config:
         if not brand or len(brand) > 30 or any(ord(c) < 32 or ord(c) == 127 for c in brand):
             raise ConfigError("SAMPLE_SITE_BRAND 要是 1 到 30 个字符")
         self.brand = brand
+        if self.admin_web_password and len(self.admin_web_password) < 8:
+            raise ConfigError("SAMPLE_SITE_ADMIN_WEB_PASSWORD 至少 8 个字符")
         return self
 
     @property
@@ -118,6 +122,14 @@ class Config:
                 return True
             raise ConfigError("%s 只能是 0 或 1" % name)
 
+        web_password = (env.get("SAMPLE_SITE_ADMIN_WEB_PASSWORD") or "").strip()
+        web_file = (env.get("SAMPLE_SITE_ADMIN_WEB_PASSWORD_FILE") or "").strip()
+        if not web_password and web_file:
+            try:
+                with open(web_file, "r", encoding="utf-8") as fh:
+                    web_password = fh.read().strip()
+            except OSError as exc:
+                raise ConfigError("读不了 SAMPLE_SITE_ADMIN_WEB_PASSWORD_FILE 指向的文件（%s）" % exc.__class__.__name__)
         cfg = cls(
             admin_token=token,
             db_path=(env.get("SAMPLE_SITE_DB") or "").strip() or "./data/sample_site.db",
@@ -127,5 +139,6 @@ class Config:
             retention_days=_int("SAMPLE_SITE_RETENTION_DAYS", 90),
             trust_proxy=_bool("SAMPLE_SITE_TRUST_PROXY"),
             brand=(env.get("SAMPLE_SITE_BRAND") or "").strip() or "ACE7CN",
+            admin_web_password=web_password,
         )
         return cfg.validate()

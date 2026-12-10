@@ -19,6 +19,7 @@ MUNICIPALITIES = ("北京市", "天津市", "上海市", "重庆市")
 
 PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 ACCOUNT_RE = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{1,39}$")
+XHS_ACCOUNT_RE = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{2,39}$")
 
 # Field -> message shown next to it (creator-facing, see the wording rules).
 MESSAGES = {
@@ -33,6 +34,7 @@ MESSAGES = {
     "district": "请填写区/县（2–20 字）",
     "address": "请填写详细地址（4–120 字）",
     "account": "请填写正确的抖音号（字母、数字、下划线或点）",
+    "account_xhs": "请填写正确的小红书号（3–40 位字母、数字、下划线、点或横线）",
     "control": "这里有无法识别的字符，请重新输入",
 }
 
@@ -64,7 +66,7 @@ def _first(form, key):
     return values[0] if values else ""
 
 
-def check_form(form, catalog, max_items, ask_account):
+def check_form(form, catalog, max_items, ask_account, platform="dy"):
     """Validate a posted form against the current catalogue.
 
     ``form`` maps field -> list of values (``urllib.parse.parse_qs`` shape).
@@ -142,8 +144,9 @@ def check_form(form, catalog, max_items, ask_account):
             errors["account"] = MESSAGES["control"]
         else:
             account = normalise_account(raw)
-            if not ACCOUNT_RE.match(account):
-                errors["account"] = MESSAGES["account"]
+            valid = XHS_ACCOUNT_RE.match(account) if platform == "xhs" else ACCOUNT_RE.match(account)
+            if not valid:
+                errors["account"] = MESSAGES["account_xhs" if platform == "xhs" else "account"]
 
     if errors:
         return None, errors, typed

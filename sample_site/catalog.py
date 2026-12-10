@@ -7,7 +7,7 @@ import struct
 CODE_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 IMAGE_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 
-MAX_STYLES = 200
+MAX_STYLES = 1000
 MAX_COLOURS = 40
 MAX_SIZES = 12
 MAX_NAME = 60
@@ -15,6 +15,10 @@ MAX_DESC = 120
 MAX_STYLE_IMAGES = 8      # a style's extra pictures (model / product shots), besides its colours' own
 MAX_NO = 999              # a style's number on the 货盘 picture (``no``)
 MAX_GROUP = 12            # the name of the group a style is shown in (``group``, e.g. 上新)
+MAX_CATEGORY = 20
+MAX_TAGS = 6
+MAX_TAG = 20
+PLATFORMS = ("dy", "xhs")
 
 
 class CatalogError(ValueError):
@@ -142,6 +146,28 @@ def validate_catalog(body):
                 raise CatalogError("%s.no: duplicate number %d" % (where, no))
             numbers.add(no)
         group = _text(raw.get("group"), where + ".group", MAX_GROUP, required=False)
+        category = _text(raw.get("category"), where + ".category", MAX_CATEGORY, required=False)
+        shops = raw.get("shops")
+        if shops is not None:
+            if (not isinstance(shops, list) or not shops or len(shops) > len(PLATFORMS)
+                    or any(p not in PLATFORMS for p in shops) or len(set(shops)) != len(shops)):
+                raise CatalogError("%s.shops: must contain dy / xhs once each" % where)
+        tags = raw.get("tags")
+        if tags is not None:
+            if not isinstance(tags, list) or len(tags) > MAX_TAGS:
+                raise CatalogError("%s.tags: must be a list of at most %d tags" % (where, MAX_TAGS))
+            tags = [_text(t, "%s.tags[%d]" % (where, i), MAX_TAG) for i, t in enumerate(tags)]
+            if len(set(tags)) != len(tags):
+                raise CatalogError("%s.tags: duplicate tag" % where)
+        tier_min = raw.get("tier_min", 0)
+        if isinstance(tier_min, bool) or not isinstance(tier_min, int) or not 0 <= tier_min <= 3:
+            raise CatalogError("%s.tier_min: must be a whole number 0-3" % where)
+        sku_codes = raw.get("sku_codes")
+        if sku_codes is not None:
+            if not isinstance(sku_codes, list) or any(not isinstance(c, str) or not CODE_RE.match(c) for c in sku_codes):
+                raise CatalogError("%s.sku_codes: must be a list of internal codes" % where)
+            if len(set(sku_codes)) != len(sku_codes):
+                raise CatalogError("%s.sku_codes: duplicate code" % where)
         style = {"code": code, "name": name, "colours": colours}
         if desc:
             style["desc"] = desc
@@ -151,6 +177,16 @@ def validate_catalog(body):
             style["no"] = no
         if group:
             style["group"] = group
+        if category:
+            style["category"] = category
+        if shops is not None:
+            style["shops"] = list(shops)
+        if tags:
+            style["tags"] = tags
+        if tier_min:
+            style["tier_min"] = tier_min
+        if sku_codes is not None:
+            style["sku_codes"] = list(sku_codes)
         styles.append(style)
     return styles, keys
 
@@ -171,6 +207,21 @@ class Catalog(object):
     @property
     def sku_count(self):
         return len(self.by_sku)
+
+    def visible(self, platform="dy", tier_level=0, visible_groups=()):
+        """A link's creator-visible subset. Filtering is repeated on POST, never only in HTML."""
+        groups = set(visible_groups or ())
+        styles = []
+        for style in self.styles:
+            shops = style.get("shops")
+            if shops and platform not in shops:
+                continue
+            if style.get("tier_min", 0) > tier_level:
+                continue
+            if groups and style.get("group", "") not in groups:
+                continue
+            styles.append(style)
+        return Catalog(self.version, self.updated_at, styles)
 
     def snapshot(self, sku):
         """What a submission keeps for one chosen sku (None when unknown)."""

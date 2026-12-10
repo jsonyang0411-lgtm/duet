@@ -537,3 +537,53 @@ def test_general_link_in_a_phone_browser(browser, site):
         assert problems == []
     finally:
         ctx.close()
+
+
+def test_multi_group_catalogue_filters_by_channel_category_and_live_search(browser, site):
+    from sample_site_fakes import fake_catalogue
+    body = fake_catalogue(site.keys)
+    body["styles"][0].update(group="主推货盘", category="药盒帽", tags=["主推货盘"], no=5)
+    body["styles"][1].update(group="上新", category="贝雷帽", tags=["上新"])
+    body["styles"][2].update(category="毛线帽")
+    assert site.api("PUT", "catalog", body).code == 200
+    url = _link(site, max_items=3)
+    ctx, page, problems = _phone(browser)
+
+    def shown():
+        return [el.get_attribute("data-style") for el in page.locator("[data-card]").all() if el.is_visible()]
+
+    try:
+        page.goto(url)
+        assert page.locator("[data-filter]").is_visible() and shown() == ["T1001", "T1002", "T1003"]
+        page.locator('[data-channel="new"]').click()
+        assert shown() == ["T1002"]
+        page.locator('[data-filter] [data-category="贝雷帽"]').click()
+        assert shown() == ["T1002"]
+        page.locator('[data-channel="all"]').click()
+        assert shown() == ["T1002"]
+        page.locator('[data-filter] [data-category=""]').click()
+        assert shown() == ["T1001", "T1002", "T1003"]
+
+        search = page.locator("#catalog-q")
+        search.fill("05")
+        assert shown() == ["T1001"]
+        search.fill("藏青")
+        assert shown() == ["T1002"]
+        search.fill("不存在的词")
+        assert shown() == [] and "没有找到" in page.locator("[data-filter-msg]").inner_text()
+        search.fill("")
+        page.locator("[data-card]").nth(0).locator("[data-colours] .chip").nth(0).click()
+        page.locator("[data-card]").nth(0).locator("[data-pick]").click()
+        page.locator('[data-channel="new"]').click()
+        assert shown() == ["T1002"] and page.locator("[data-count]").inner_text() == "1"
+        page.locator('[data-channel="all"]').click()
+        assert page.locator("[data-card]").nth(0).locator("[data-pick]").get_attribute("aria-pressed") == "true"
+        assert problems == []
+    finally:
+        ctx.close()
+    ctx, page, _problems = _phone(browser, java_script_enabled=False)
+    try:
+        page.goto(url)
+        assert page.locator("[data-filter]").is_hidden() and shown() == ["T1001", "T1002", "T1003"]
+    finally:
+        ctx.close()
