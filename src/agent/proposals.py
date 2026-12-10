@@ -264,6 +264,14 @@ class Proposals:
         rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
         return self._render(rows[0][0]) if rows and self._items(rows[0][0]) else ""
 
+    def bundle_of(self, session: str, turn: int) -> Tuple[int, List[dict]]:
+        """``(bundle_id, items)`` filed by this session's turn, or ``(0, [])`` when none."""
+        rows = self._q("SELECT id FROM bundles WHERE session = ? AND turn = ?", session, int(turn))
+        if not rows:
+            return 0, []
+        items = self._items(rows[0][0])
+        return (rows[0][0], items) if items else (0, [])
+
     def stale_sends(self, ref: str, why: str) -> List[Tuple[int, int, str]]:
         """The operator answered that chat by hand: every proposed ``send`` item for it is void (``stale``, with ``why``).
         ``[(bundle, item number, title)]`` of the items it voided.  Called by CODE (the WeChat door, on an event of the

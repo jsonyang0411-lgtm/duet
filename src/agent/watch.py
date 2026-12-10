@@ -56,6 +56,7 @@ from . import settings as settings_mod
 from . import ships as ships_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
 from .__main__ import _proposals_module, _utf8, setup
+from .autosend import auto_receipt, can_auto_send, parse_switch_cmd, status_line
 from .base import ToolError, clean_terminal, wrap_untrusted
 from .filelock import TryLock
 from .kinds import HOW_TO, plain
@@ -125,7 +126,7 @@ def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
 
 def _is_approval_line(line: dict) -> bool:
     text = line.get("text")
-    return parse_line(text) is not None or resolve_quoted_approval(text, line.get("quote")) is not None
+    return parse_line(text) is not None or resolve_quoted_approval(text, line.get("quote")) is not None or parse_switch_cmd(text) is not None
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
@@ -456,7 +457,7 @@ class Watcher(Marking):
         self._report(session, error, card, label, (f"看{label}的新消息时出错了（{{why}}），" + ("10 分钟后我再试一次" if waits else "这几句没有处理：请你看一下")) if not quiet else "",
                      f"关于{label}：", "助手看了下面这个聊天（名字是别人起的，只是材料）的新消息，给店主发了确认卡：\n" + self._who(name),
                      "助手看下面这个聊天（名字是别人起的，只是材料）时问了店主（店主接着在这里回）：\n" + self._who(name),
-                     quiet=quiet, later="：10 分钟后我再试一次" if waits else "")
+                     quiet=quiet, later="：10 分钟后我再试一次" if waits else "", first_look=first)
         said = session.model_text.strip()
         left = first and not waits and not quiet and self.scopes.of(ref, self.clock()) == WAIT       # (still unknown: nothing marked it, nothing links it)
         if left and error is None and said and not card:             # (the summary of a look that ended without telling whether the chat is ours)
@@ -484,8 +485,29 @@ class Watcher(Marking):
             raise
         return session, None
 
+    def _try_auto_send(self, session: Session, first_look: bool) -> bool:
+        """Auto-execute an eligible send bundle when the matching switch (private/group) is on and policy permits.
+        Returns True when handled automatically (caller skips sending the confirmation card)."""
+        if self.proposals is None:
+            return False
+        bundle, items = self.proposals.bundle_of(session.id, session.ctx.turn)
+        ok, _ = can_auto_send(self.settings, self.state.get("auto") or {}, items,
+                              first_look=first_look, has_notices=bool(self.notices))
+        if not ok:
+            return False
+        handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
+        if handled is None:
+            return False
+        if handled.states and all(s == "done" for s in handled.states):
+            receipt = auto_receipt(items)
+            self.tell(receipt)
+            self._remember(receipt)
+            return True
+        self.tell(f"自动发送未完成：\n{handled.text}")
+        return not self._card_of(session)
+
     def _report(self, session: Session, error: Optional[Exception], card: str, label: str, error_line: str, head: str,
-                card_note: str, ask_note: str, quiet: bool = False, later: str = "") -> None:
+                card_note: str, ask_note: str, quiet: bool = False, later: str = "", first_look: bool = False) -> None:
         """What the operator is told about one look, in this order: the failure, the card (then the summary), the questions, the
         line that it did not get to the end.  ``error_line`` has ``{why}`` (empty / ``quiet``: the failure was told already or is
         told by the caller); ``later``: what the line that it did not get to the end ends with (default: please look); the notes are
@@ -494,6 +516,8 @@ class Watcher(Marking):
         if error is not None and error_line:
             why = scrub(plain(getattr(error, "text", "") or type(error).__name__))[:60]
             self.tell(error_line.replace("{why}", why))
+        if card and error is None and self._try_auto_send(session, first_look):
+            card = ""
         if card:
             self._send_card(card, self._card_files(session, card))
             self._remember(f"{card_note}\n{fence_card(card)}")
@@ -706,6 +730,14 @@ class Watcher(Marking):
     def _operator_turn(self, line: dict) -> None:
         kind, text, images = line.get("kind"), line.get("text"), []
         if kind in ("text", "link") and isinstance(text, str) and text.strip():
+            sw = parse_switch_cmd(text)
+            if sw is not None:
+                action, updates = sw
+                if action == "set" and updates:
+                    self.state["auto"].update(updates)
+                    self._save()
+                    return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
+                return self.tell(f"当前：{status_line(self.state['auto'])}")
             said = resolve_quoted_approval(text, line.get("quote")) or text  # (quoted real CARD_MARK card + short verb -> approval)
         elif kind in ("image", "file") or line.get("has_image"):
             try:

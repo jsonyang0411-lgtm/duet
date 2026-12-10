@@ -25,7 +25,7 @@ def _num(v: Any) -> bool:
 def _fresh_state() -> dict:
     return {"cursor": None, "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False,
             "outbox": [], "lost": [], "looks": [], "firsts": [], "ignored": [], "ignored_at": 0.0, "ships_pending": [], "drops": {},
-            "drops_day": ""}
+            "drops_day": "", "auto": {"private": False, "group": False}}
 
 
 def checked_state(data: Any) -> dict:
@@ -50,7 +50,8 @@ def checked_state(data: Any) -> dict:
                                                                 and isinstance(x.get("order_no"), str) for x in v),
         "drops": lambda v: isinstance(v, dict) and all(isinstance(r, str) and isinstance(c, dict) and _int(c.get("n")) and _num(c.get("at"))
                                                        for r, c in v.items()),
-        "drops_day": lambda v: isinstance(v, str)}
+        "drops_day": lambda v: isinstance(v, str),
+        "auto": lambda v: isinstance(v, dict) and all(isinstance(v.get(k, False), bool) for k in ("private", "group"))}
     state = _fresh_state()
     for key, ok in rules.items():
         if key in data:
@@ -63,4 +64,5 @@ def checked_state(data: Any) -> dict:
     state["marks"] = {r: clean_mark(m) for r, m in state["marks"].items()}          # (one mark that is not right is dropped alone)
     state["ignored"] = [{"label": x["label"], "why": x["why"], "ref": x.get("ref", ""), "kind": x.get("kind", "ignore")} for x in state["ignored"]]
     state["drops"] = {r: {"n": c["n"], "at": c["at"]} for r, c in list(state["drops"].items())[-DROPS_KEPT:]}
+    state["auto"] = {"private": bool(state["auto"].get("private", False)), "group": bool(state["auto"].get("group", False))}
     return state

@@ -50,21 +50,25 @@ def _files(ctx: Ctx, value: Any, to_creator: bool = True) -> List[dict]:
 
 def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
     W._need(ctx)
-    W._only(args, ("chat", "text", "files"))
+    W._only(args, ("chat", "text", "files", "auto_ok"))
     ref = str(args.get("chat") or "").strip().lower()
     if not _REF.match(ref):
         raise ToolError("chat 写聊天的 ref（chat_list 给的那 12 位，或者这一轮开头给你的）。")
     messages, files = split_messages(clean_text(args.get("text") if args.get("text") is not None else "")), _files(ctx, args.get("files"))
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
-    payload = {"ref": ref, "messages": messages or [""], "files": files}
+    auto_ok = bool(args.get("auto_ok"))
+    payload = {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": auto_ok}
     kind = SendKind(settings)
     pv = P.preview_now(kind, payload)
     if not pv.ok:
         raise ToolError(P.refusal(pv), untrusted=True)          # (the refusal may quote a chat's name)
     payload = {**payload, **pv.payload}
-    lines = ([OTHER_CHAT] if ctx.focus and ctx.focus != ref else []) + ([NOT_HERS] if ctx.by == "ships" and not _hers(settings, ref, ctx.focus_account)
-                                                                        else []) + pv.lines          # (a look at one chat proposed into another)
+    warn_other = bool(ctx.focus and ctx.focus != ref)
+    warn_not_hers = bool(ctx.by == "ships" and not _hers(settings, ref, ctx.focus_account))
+    if warn_other or warn_not_hers:
+        payload["auto_ok"] = False
+    lines = ([OTHER_CHAT] if warn_other else []) + ([NOT_HERS] if warn_not_hers else []) + pv.lines
     return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), lines, payload, run=None, images=pv.images))
 
 
@@ -174,7 +178,8 @@ def register(registry: Registry, settings) -> None:
         {"type": "object", "properties": {
             "chat": {"type": "string", "description": "聊天的 ref（12 位十六进制）"},
             "text": {"type": "string", "description": "要发的话，原样发；空行把它分成两条"},
-            "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}, "description": "outbox/ 里的文件或 assets/ 里店里的素材，跟在最后一条后面发"}},
+            "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}, "description": "outbox/ 里的文件或 assets/ 里店里的素材，跟在最后一条后面发"},
+            "auto_ok": {"type": "boolean", "description": "常规、有把握、符合「微信里做事」里自动发口径的填 true（仅当店主打开对应自动开关时才会自动发）；拿不准、超规矩或需审的留 false"}},
          "required": ["chat", "text"], "additionalProperties": False},
         WRITE, lambda ctx, args: _send(settings, ctx, args)))
     registry.add(Tool(
