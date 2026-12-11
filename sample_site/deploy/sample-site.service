@@ -1,0 +1,25 @@
+[Unit]
+Description=Sample picking site (single process, four threads)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=samplesite
+Group=samplesite
+WorkingDirectory=/opt/sample-site
+EnvironmentFile=/etc/sample-site/site.env
+ExecStart=/opt/sample-site/.venv/bin/gunicorn -w 1 --threads 4 --bind 127.0.0.1:8088 sample_site.wsgi:application
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sample-site
+
+# Do not enable gunicorn access logs: creator links carry private tokens.
+
+[Install]
+WantedBy=multi-user.target
