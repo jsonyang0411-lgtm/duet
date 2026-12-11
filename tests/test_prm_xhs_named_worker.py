@@ -323,6 +323,22 @@ def test_a_ready_named_preview_without_its_products_for_the_photo_check_is_held(
     assert platforms.NAMED_ITEMS not in out
 
 
+def test_an_item_id_keeps_every_sku_for_the_photo_check(worker):  # noqa: F811
+    """A 24-character item id is not a code prefix: the preview's whole SKU list survives named_found (including a SKU
+    without a code); an ordinary style keeps the old prefix filter."""
+    style = XHS_ITEM.upper()
+    sku2 = "64f1a2b3c4d5e6f7a8b9c0d3"
+    sku3 = "64f1a2b3c4d5e6f7a8b9c0d4"
+    block = {platforms.NAMED_ITEMS: {
+        style: {"item": XHS_ITEM, "skus": [[XHS_SKU, CODE_A], [sku2, CODE_B], [sku3, ""]]},
+        STYLE: {"item": XHS_ITEM, "skus": [[XHS_SKU, CODE_A], [sku2, "OTHER9901A-F"]]},
+    }}
+    assert worker.named_found(block) == {
+        style: (XHS_ITEM, [(XHS_SKU, CODE_A), (sku2, CODE_B), (sku3, "")]),
+        STYLE: (XHS_ITEM, [(XHS_SKU, CODE_A)]),
+    }
+
+
 def test_one_style_checked_by_photo_and_one_without_a_sku_to_check_holds_the_whole_preview(worker, bot, nmac):  # noqa
     cat = named_catalog()
     cat["platforms"]["xhs"]["items"][1]["skus"][0]["id"] = ""               # (CODE_C's SKU: no id to check it by)

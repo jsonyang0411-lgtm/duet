@@ -393,12 +393,17 @@ def test_named_xhs_plan_opens_styles_and_coupon_context(env, monkeypatch):
         return {"verdict": "ready", "action": raw, "facts": [], "steps": [], "run": {"steps": ["create", "code", "coupons"]}}
 
     monkeypatch.setattr(env.platforms, "preview", ready)
+    bad = env.call("propose_platform_action", {
+        "action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01", "items_from": "named", "styles": [],
+    })
+    assert bad.error and "小红书 24 位商品 ID" in bad.text and env.rows() == []
     out = env.call("propose_platform_action", {
         "action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01",
-        "items_from": "named", "styles": ["A726DEMO1A", "A726DEMO2B"],
+        "items_from": "named", "styles": ["A726DEMO1A", "A726DEMO2B", XHS_ITEM.lower()],
     })
     assert not out.error, out.text
-    assert seen["context"]["coupons"] is True and seen["raw"]["styles"] == ["A726DEMO1A", "A726DEMO2B"]
+    assert seen["context"]["coupons"] is True
+    assert seen["raw"]["styles"] == ["A726DEMO1A", "A726DEMO2B", XHS_ITEM]
     item = env.rows()[0]
     action = json.loads(item["payload"])["action"]
     assert action["items_from"] == "named" and "item_id" not in action

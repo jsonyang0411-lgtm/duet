@@ -113,7 +113,7 @@ def _tier(ctx: Ctx, args: dict) -> ToolResult:
             raise ToolError("agent.site_tiers 的 low_max_sales 不能大于 mid_max_sales。")
         band_name = "low" if sales < low else "mid" if sales < mid else "high"
         most = _items(rules.get(f"{band_name}_items"), 3)
-        level = {"low": 1, "mid": 2, "high": 3}[band_name]
+        level = {"low": 0, "mid": 1, "high": 2}[band_name]
         tier_label = str(rules.get(f"{band_name}_label") or {"low": "C档", "mid": "B档", "high": "A档"}[band_name])
         text = (f"{label}区间下限 {sales:g}：推荐 {tier_label}（tier_level={level}），最多 {most} 顶；"
                 f"site_make_link 写 max_items={most}、tier_level={level}、tier_label={tier_label!r}。")

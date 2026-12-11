@@ -15,8 +15,8 @@ import pytest
 from src.prm import platforms
 
 from platform_fakes import (
-    DRY_STDERR, JST_UID, XHS_BUYER, XHS_CODE, XHS_CODE2, XHS_GROUP, XHS_GROUP2, XHS_INVITE, XHS_ITEM, XHS_ITEM2,
-    XHS_ITEM3, XHS_NO, XHS_SKU, XHS_SKU2, FakeNode, plan_row_id, rule, xhs_api_answer, xhs_buyers, xhs_catalog,
+    DRY_STDERR, JST_UID, XHS_BUYER, XHS_CODE, XHS_CODE2, XHS_CODE3, XHS_GROUP, XHS_GROUP2, XHS_INVITE, XHS_ITEM,
+    XHS_ITEM2, XHS_ITEM3, XHS_NO, XHS_SKU, XHS_SKU2, FakeNode, plan_row_id, rule, xhs_api_answer, xhs_buyers, xhs_catalog,
     xhs_coupon, xhs_coupons,
     xhs_group_row, xhs_group_view, xhs_groups, xhs_item_prices, xhs_plan_made,
 )
@@ -102,6 +102,8 @@ def test_the_shape_names_her_xiaohongshu_number_and_the_styles_and_the_rate_is_t
     assert platforms.check_action({**ASK, "coupon_discount": "8.5"})["coupon_discount"] == "8.5"
     assert platforms.plan_named(out) and platforms.system_items(out) and not platforms.plan_from_samples(out)
     assert platforms.check_action({**ASK, "styles": STYLE1})["styles"] == [STYLE1]          # (one written as text)
+    by_id = platforms.check_action({**ASK, "styles": [XHS_ITEM.lower()]})
+    assert by_id["styles"] == [XHS_ITEM.upper()]                                           # (a 24-character hexadecimal item id)
 
 
 @pytest.mark.parametrize("raw, code", [
@@ -352,6 +354,36 @@ def test_a_style_kept_for_another_creator_is_blocked_before_her_buyer(node):
 # ── the coupons (直播价券): as the 口令 shape's ─────────────────────────────
 
 START, END, NOW = 1795536000, 1827072000, 1795536000 + 10 * 3600
+
+
+def test_an_item_id_disambiguates_a_shared_code_and_keeps_all_skus_for_one_plan_and_its_coupon(node):
+    """Two products share a code: the code stops with both remedies named; the 24-character item id selects one product,
+    every SKU reaches the worker's photo check, and the preview still makes ONE new plan with its default 9-折 coupon."""
+    cat = xhs_catalog()
+    cat["platforms"]["xhs"]["items"][1]["skus"][0]["code"] = XHS_CODE       # (invented shared code)
+    products, problems = platforms.named_products([XHS_CODE], cat)
+    assert products == [] and len(problems) == 1
+    assert "写全一点的编码（带颜色的 SKU 编码），或直接填小红书 24 位商品 ID" in problems[0]
+
+    products, problems = platforms.named_products([XHS_ITEM.upper()], cat)
+    assert problems == [] and len(products) == 1 and products[0]["item_id"] == XHS_ITEM
+    assert [c["code"] for c in products[0]["codes"]] == [XHS_CODE, XHS_CODE3]
+
+    cfg = platforms.config(node.settings(jst_expect_uid=JST_UID, xhs_plan_coupons=True))
+    name = "测试买手 1款 定向25%"
+    node.rules(found(dry=xhs_plan_made(name, [XHS_ITEM], "INDETERMINATE")) + [
+        rule(["item", f"--item-id={XHS_ITEM}", "--raw"], xhs_item_prices((XHS_ITEM, 39900, 39900, True)))])
+    block = preview(cfg, raw={**ASK, "styles": [XHS_ITEM.lower()]}, catalog=cat, coupons=True, now=NOW)
+    assert block["verdict"] == "ready", block
+    run = block["run"]
+    assert run["steps"] == ["create", "code", "coupons"] and run["name"] == name
+    assert run["items"] == [{"item_id": XHS_ITEM, "rate": "25"}]
+    assert run["coupons"]["ratio"] == "9"
+    assert run["coupons"]["make"] == [{"item_id": XHS_ITEM, "price": 39900, "discount": 4000,
+                                       "name": "测试买手-贝雷帽-9折"}]
+    skus = [[c["sku_id"], c["code"]] for c in products[0]["codes"]]
+    assert block[platforms.NAMED_ITEMS] == {XHS_ITEM.upper(): {"item": XHS_ITEM, "skus": skus}}
+    assert not any("--execute" in c["argv"] for c in node.calls())
 
 
 def test_the_lacking_style_added_gets_its_coupon_and_her_plans_own_are_left_alone(node):

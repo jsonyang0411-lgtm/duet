@@ -5542,7 +5542,8 @@ def typed_styles(styles, text, items=None, catalog=None) -> list:
 def named_found(block) -> dict | None:
     """The preview's own products of a named 口令's styles (``platforms.NAMED_ITEMS``: {style: {"item", "skus": [[sku id,
     code], …]}}), as ``{style: (item id, [(sku id, CODE), …])}`` with only the SKUs whose code starts with the style;
-    a style without a product or a SKU is left out.  None when the preview says none (it stopped before them)."""
+    a style that is the item's own 24-character id keeps ALL its SKUs.  A style without a product or a SKU is left out.
+    None when the preview says none (it stopped before them)."""
     found = block.get(platforms.NAMED_ITEMS) if isinstance(block, dict) and platforms is not None else None
     if not isinstance(found, dict):
         return None
@@ -5551,9 +5552,10 @@ def named_found(block) -> dict | None:
         style = str(style).upper()
         if not isinstance(entry, dict) or not str(entry.get("item") or ""):
             continue
+        by_id = str(entry["item"]).upper() == style
         skus = [(str(s[0]), str(s[1]).upper()) for s in entry.get("skus") or []
                 if isinstance(s, (list, tuple)) and len(s) == 2 and str(s[0] or "")
-                and str(s[1] or "").upper().startswith(style)]
+                and (by_id or str(s[1] or "").upper().startswith(style))]
         if skus:
             out[style] = (str(entry["item"]), skus)
     return out

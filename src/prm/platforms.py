@@ -1062,24 +1062,28 @@ def _sampled_plan(raw: dict, lim: dict) -> dict:
     return out
 
 
-# A style a named 口令 names: a SKU-code prefix of a style (at least 8 characters, as 独享款's) or a whole SKU code
+# A style a named 口令 names: a SKU-code prefix of a style (at least 8 characters, as 独享款's), a whole SKU code, or
+# the 小红书 product's own 24-character hexadecimal item id.
 _NAMED_STYLE = re.compile(r"^[0-9A-Z][0-9A-Z_-]{7,63}$")
+_NAMED_ITEM_ID = re.compile(r"^[0-9A-F]{24}$")
 
 
 def named_styles(value) -> list:
     """A named 口令's ``styles`` as the action keeps them: 1–NAMED_MAX texts, each a SKU-code prefix or code (upper
-    case, 8–64 letters, digits, - or _), each once; else ``ActionError`` (``bad_styles``)."""
+    case, 8–64 letters, digits, - or _) or a 24-character hexadecimal 小红书 item id, each once; else ``ActionError``
+    (``bad_styles``)."""
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list) or not (1 <= len(value) <= NAMED_MAX):
-        raise _err("bad_styles", f"点名的款（styles）要是 1–{NAMED_MAX} 个编码的列表")
+        raise _err("bad_styles", f"点名的款（styles）要是 1–{NAMED_MAX} 个编码或小红书 24 位商品 ID 的列表")
     out: list = []
     for one in value:
         text = str(one).strip().upper() if isinstance(one, str) else ""
         if not _NAMED_STYLE.match(text):
-            raise _err("bad_styles", f"「{_clip(one, 30)}」不是款的编码（要照商品目录里的编码写：一整款的编码，或者带颜色的 SKU 编码）")
+            raise _err("bad_styles", f"「{_clip(one, 30)}」不是款的编码或小红书商品 ID（要照商品目录写：一整款的编码、"
+                                     "带颜色的 SKU 编码，或小红书 24 位商品 ID）")
         if text in out:
-            raise _err("bad_styles", f"编码 {text} 写了两次")
+            raise _err("bad_styles", f"编码 / 商品 ID {text} 写了两次")
         out.append(text)
     return out
 
@@ -5120,13 +5124,19 @@ def _execute_sampled_plan(action: dict, cfg: dict, plan: dict, run_one, record: 
 # --action item-add`, the run's ``add`` step, read back), then its code.  Every write behind the preview and 「执行」.
 
 def named_products(styles, catalog) -> tuple:
-    """``(products, problems)``: the 小红书 product of each style named (``_code_index``: a SKU code of the 小红书
-    catalogue that starts with the style), in the styles' order, ``[{"item_id", "title", "price", "image_file",
-    "styles", "codes": [{"code", "colour", "order": "", "sku_name", "sku_id"}]}]`` (two styles of one product: one
-    entry).  A style no 小红书 product has (only another platform's, or none), or one two 小红书 products share: a
-    problem each, saying which (the preview stops: never a guess)."""
+    """``(products, problems)``: the 小红书 product of each style named (its 24-character hexadecimal item id, or
+    ``_code_index``: a SKU code of the 小红书 catalogue that starts with the style), in the styles' order,
+    ``[{"item_id", "title", "price", "image_file", "styles", "codes": [{"code", "colour", "order": "", "sku_name",
+    "sku_id"}]}]`` (two styles of one product: one entry).  An item id selects exactly that product and ALL its SKUs,
+    even when another product shares a code.  A style no 小红书 product has (only another platform's, or none), or one
+    two 小红书 products share: a problem each, saying which (the preview stops: never a guess)."""
     index = _code_index(catalog)
+    xhs_by_id: dict = {}
     elsewhere: dict = {}
+    for item in (((catalog or {}).get("platforms") or {}).get("xhs") or {}).get("items") or []:
+        item_id = str(item.get("id") or "").strip().upper() if isinstance(item, dict) else ""
+        if _NAMED_ITEM_ID.match(item_id):
+            xhs_by_id[item_id] = item
     for platform in CATALOG_PLATFORMS:
         if platform == "xhs":
             continue
@@ -5138,8 +5148,14 @@ def named_products(styles, catalog) -> tuple:
     products: dict = {}
     problems: list = []
     for style in styles:
-        found = [(code, item, sku) for code, rows in index.items() if code.startswith(style) for item, sku in rows]
-        ids = list(dict.fromkeys(str(item["id"]) for _, item, _ in found))
+        by_id = xhs_by_id.get(style) if _NAMED_ITEM_ID.match(style) else None
+        if by_id is not None:
+            found = [(str(sku.get("code") or "").strip().upper(), by_id, sku)
+                     for sku in by_id.get("skus") or [] if isinstance(sku, dict)]
+            ids = [str(by_id["id"])]
+        else:
+            found = [(code, item, sku) for code, rows in index.items() if code.startswith(style) for item, sku in rows]
+            ids = list(dict.fromkeys(str(item["id"]) for _, item, _ in found))
         if not ids:
             where = [PLATFORMS[p] for p in CATALOG_PLATFORMS if any(c.startswith(style) for c in elsewhere.get(p, ()))]
             problems.append(f"编码 {style} 只对上{'、'.join(where)}的商品，小红书的商品目录里没有它：这款可能没在小红书上架，"
@@ -5150,15 +5166,15 @@ def named_products(styles, catalog) -> tuple:
             titles = "、".join(f"{_clip(next(i.get('title') for _, i, _ in found if str(i['id']) == x) or '?', 20)}"
                               f"（ID 尾号 {x[-4:]}）" for x in ids[:3])
             problems.append(f"编码 {style} 对上小红书的 {len(ids)} 个商品（{titles}）：不知道是哪一个，"
-                            "写全一点的编码（带颜色的 SKU 编码）")
+                            "写全一点的编码（带颜色的 SKU 编码），或直接填小红书 24 位商品 ID")
             continue
-        item = found[0][1]
+        item = by_id if by_id is not None else found[0][1]
         entry = products.setdefault(ids[0], {
             "item_id": ids[0], "title": _clip(item.get("title") or "", 80), "price": str(item.get("price") or ""),
             "image_file": str(item.get("image_file") or ""), "styles": [], "codes": []})
         entry["styles"].append(style)
         for code, _, sku in found:
-            if not any(c["code"] == code for c in entry["codes"]):
+            if by_id is not None or not any(c["code"] == code for c in entry["codes"]):
                 name = _clip((sku or {}).get("name") or "", 30)
                 entry["codes"].append({"code": code, "colour": name, "order": "", "sku_name": name,
                                        "sku_id": str((sku or {}).get("id") or "")})
@@ -5201,7 +5217,7 @@ def _preview_named_plan(action: dict, cfg: dict, run_one, block: dict, context: 
     step["verdict"] = "ready"
     step["raw"] = json.dumps([{"styles": p["styles"], "item": p["item_id"][-4:]} for p in products], ensure_ascii=False)
     block[NAMED_ITEMS] = {style: {"item": p["item_id"], "skus": [[c["sku_id"], c["code"]] for c in p["codes"]
-                                                                  if c["code"].startswith(style)]}
+                                                                  if c["code"].startswith(style) or p["item_id"].upper() == style]}
                           for p in products for style in p["styles"]}
     held = reserved_problem(action, cfg, context.get("catalog"), ids=context.get("douyin_ids") or (),
                             items=[p["item_id"] for p in products])

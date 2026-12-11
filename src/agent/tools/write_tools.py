@@ -234,9 +234,9 @@ def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
     if args.get("items_from") == "named":
         styles = args.get("styles")
         if not isinstance(styles, list) or not 1 <= len(styles) <= 6 or any(not isinstance(s, str) or not s.strip() for s in styles):
-            raise ToolError("items_from = named 时 styles 要写 1–6 个款式编码（不写 item_id）。")
+            raise ToolError("items_from = named 时 styles 要写 1–6 个款式编码；同编码对应多个小红书商品时可直接写小红书 24 位商品 ID（不写 item_id）。")
         if args.get("item_id") not in (None, ""):
-            raise ToolError("items_from = named 时不写 item_id：商品按 styles 里的编码找。")
+            raise ToolError("items_from = named 时不写 item_id：商品按 styles 里的编码或小红书 24 位商品 ID 找。")
     raw = {k: v for k, v in args.items() if v not in (None, "", [])}
     _known(ctx, raw.get("creator_platform_id"))
     return _file_proposal_platform(settings, ctx, raw)
@@ -396,7 +396,7 @@ PLATFORM_SCHEMA = {
         "sku_ids": {"type": "array", "items": {"type": "string"}, "description": "dy.channel_goods 只做这几个颜色（SKU）；不写就是全部"},
         "items_from": _str("xhs.direct_plan：samples 按寄样单挑款；named 点 1–6 款合并", enum=["samples", "named"]),
         "styles": {"type": "array", "items": {"type": "string"}, "maxItems": 6,
-                   "description": "items_from = named 时写 1–6 个款式编码（不写 item_id）"}},
+                   "description": "items_from = named 时写 1–6 个款式编码；同编码对应多个小红书商品时可直接写小红书 24 位商品 ID（不写 item_id）"}},
     "required": ["action", "creator_platform_id"], "additionalProperties": False}
 DOC_SCHEMA = {
     "type": "object",
@@ -427,7 +427,7 @@ def register(registry: Registry, settings) -> None:
         ("propose_platform_action", _platform, PLATFORM_SCHEMA,
          "为店主列一个平台动作的确认卡：dy.designated_commission 抖音专属佣金（item_id、creator_platform_id、commission_rate）；"
          "dy.channel_goods 抖音专属链接（item_id、creator_platform_id、title_prefix，可加 sku_ids）；"
-         "xhs.direct_plan 小红书定向计划 / 口令（creator_platform_id 加 items_from=samples，或 named + styles 合并 1–6 款，或单款 item_id）；"
+         "xhs.direct_plan 小红书定向计划 / 口令（creator_platform_id 加 items_from=samples，或 named + styles（款式编码或小红书 24 位商品 ID）合并 1–6 款，或单款 item_id）；"
 
          "wx.designated_commission 微信小店专属佣金（item_id、creator_platform_id、commission_rate，可加 extra_item_ids）；"
          "wx.exclusive_price 微信小店专属价（item_id、creator_platform_id，可加 extra_item_ids）。"
