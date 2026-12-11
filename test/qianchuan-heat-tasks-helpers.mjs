@@ -319,6 +319,9 @@ export function heatPlatform(state) {
                     if (body.Duration !== undefined) tk.endTime = String(Number(tk.startTime) + body.Duration);
                     if (body.Bid !== undefined) tk.bid = String(body.Bid);
                     if (body.EcpRoi2Goal !== undefined) tk.ecpRoi2Goal = body.EcpRoi2Goal;
+                    if (Array.isArray(body.Mids)) {
+                        state.materials[tk.id] = body.Mids.map((mid) => ({ materialId: String(mid), videoMaterial: { videoId: 'v0d00fg10000madeup0001', title: `视频 ${mid}`, coverImage: { webUrl: 'https://example.invalid/c.jpg' } } }));
+                    }
                     if (state.sideEffect) tk.name = `${tk.name}改`;
                 }
                 state.sinceWrite = 0;

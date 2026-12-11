@@ -68,7 +68,7 @@ import { runWritePlan, safeText, sendWrite, writeAttempts } from '../../write-pl
 import { parseBoostDuration } from './boost-common.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import {
-    BID_MAX_UNITS, BID_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, ECOM_GUEST_TYPE, EXTERNAL_ACTION_DEAL, MAR_GOAL_LIVE, ROI_MAX, ROI_MIN, SCENE_HEAT, SMART_BID, UNITS_PER_YUAN,
+    BID_MAX_UNITS, BID_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, ECOM_GUEST_TYPE, EXTERNAL_ACTION_DEAL, MAR_GOAL_LIVE, MAX_VIDEOS, ROI_MAX, ROI_MIN, SCENE_HEAT, SMART_BID, UNITS_PER_YUAN,
     capitalised, parseHeatBudget, parseHeatRoi,
 } from './heat-common.mjs';
 import { parseCreateAnswer } from './heat-start.mjs';
@@ -85,7 +85,7 @@ const ALL = 'all-including-deleted';
 const LIST_PAGES = 10;
 
 export const options = {
-    id: { type: 'string' }, task: { type: 'string' }, budget: { type: 'string' }, duration: { type: 'string' }, bid: { type: 'string' }, roi: { type: 'string' },
+    id: { type: 'string' }, task: { type: 'string' }, budget: { type: 'string' }, duration: { type: 'string' }, bid: { type: 'string' }, roi: { type: 'string' }, videos: { type: 'string' },
     ...ACCOUNT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
@@ -99,7 +99,8 @@ export const help = `dy qianchuan heat-edit — change the budget and duration (
   --bid <yuan>         控成本追投 (直播间成交) only: 我的出价, yuan per 成交 (0.1 to 10000, at most two decimals)
   --roi <n>            控成本追投 (净成交ROI) only: 净成交ROI目标 (0.01 to 100, at most two decimals). Changing EcpRoi2Goal is inferred from the modal's code and the 2026-12-07
                        budget-only capture (not yet seen on the wire — verify on the real platform after broadcast)
-                       At least one of the four; what is left out is sent as the task has it. --duration, --bid and --roi are mutually exclusive, and an option of another mode/goal BLOCKS the task.
+  --videos <id,…>      video tasks only (Mids): replace the task's video material list with 1 to ${MAX_VIDEOS} video materialIds (comma-separated, deduplicated; BLOCKED on live-room AggregateCids tasks)
+                       At least one of the five; what is left out is sent as the task has it. --duration, --bid and --roi are mutually exclusive, and an option of another mode/goal BLOCKS the task.
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
 
@@ -172,17 +173,26 @@ export function editFacts(entry) {
 /** The value a run compares: "budget <yuan> yuan, <hours> h", from digits of 1/100000 yuan and seconds; an unknown part reads "unknown". */
 export const editWords = (budgetUnits, seconds) => `budget ${budgetUnits === null ? 'unknown' : unitsToYuan(budgetUnits)} yuan, ${seconds === null ? 'unknown' : hoursText(seconds)} h`;
 
-export function editValue(entry) {
+export const videoKey = (ids) => [...new Set(ids.map(String))].sort().join(',');
+
+export function editValue(entry, includeVideos = false) {
     if (entry === null) return NOT_LISTED;
     const f = editFacts(entry);
+    let base;
     if (entry.row?.mode?.code === MODES.custom.code) {
         if (isNetRoiGoal(entry.row?.goal)) {
             const roi = roiGoalOf(entry.raw?.ad?.ecpRoi2Goal);
-            return netRoiWords(f.budgetUnits, roi === null ? null : roi.text);
+            base = netRoiWords(f.budgetUnits, roi === null ? null : roi.text);
+        } else {
+            base = customWords(f.budgetUnits, digits(entry.raw?.ad?.bid));
         }
-        return customWords(f.budgetUnits, digits(entry.raw?.ad?.bid));
+    } else {
+        base = editWords(f.budgetUnits, f.seconds);
     }
-    return editWords(f.budgetUnits, f.seconds);
+    if (!includeVideos) return base;
+    const mat = editMaterials(entry);
+    const vText = mat.key === 'Mids' ? videoKey(mat.ids) : 'unknown';
+    return `${base}, videos ${vText}`;
 }
 
 /** The value a run compares for a 控成本 (直播间成交) task: "budget <yuan> yuan, bid <yuan> yuan". */
@@ -204,10 +214,19 @@ export const AUDIENCE_TRAILING = Object.freeze(['ecomGuestType', 'ownAwemeNumber
 export function customAudience(entry) {
     const a = entry.raw?.ad?.audience;
     if (a === null || typeof a !== 'object' || Array.isArray(a)) return { problem: 'its row carries no audience: the modal sends the task\'s audience again' };
-    const strange = Object.keys(a).filter((k) => !AUDIENCE_SENT.includes(k) && !AUDIENCE_TRAILING.includes(k));
+    const strange = Object.keys(a).filter((k) => !AUDIENCE_SENT.includes(k) && !AUDIENCE_TRAILING.includes(k) && k !== 'customCrowdEnabled');
     if (strange.length) return { problem: `its audience carries ${strange.map((k) => JSON.stringify(k.slice(0, 40))).join(', ')}, which this command has not seen the modal send back` };
     const kept = {};
-    for (const [k, v] of Object.entries(a)) if (AUDIENCE_SENT.includes(k)) kept[k] = v;
+    for (const [k, v] of Object.entries(a)) {
+        if (k === 'customCrowdEnabled') {
+            if (v !== 0 && v !== undefined && v !== null) {
+                return { problem: `its audience carries customCrowdEnabled ${JSON.stringify(v)}: only 0 (未开启自定义人群包) is supported in Edit` };
+            }
+            if (v === 0) kept.customCrowdEnabled = 0;
+        } else if (AUDIENCE_SENT.includes(k)) {
+            kept[k] = v;
+        }
+    }
     let shopNewCustomer = false;
     if (Object.hasOwn(a, 'ecomGuestType') && a.ecomGuestType !== undefined && a.ecomGuestType !== null && a.ecomGuestType !== ECOM_GUEST_TYPE.none) {
         if (a.ecomGuestType !== ECOM_GUEST_TYPE.shop) {
@@ -278,6 +297,22 @@ export function parseEditRoi(value) {
     return parseHeatRoi(value);
 }
 
+/** Resolve materials for Edit: keep the row's materials unless --videos is given (video tasks only). */
+function resolveEditMaterials(entry, wantVideos) {
+    const current = editMaterials(entry);
+    if (wantVideos === null) return { materials: current, videosChanged: false };
+    if (current.key === 'AggregateCids') {
+        return { materials: { problem: 'is a 直播间画面 task (AggregateCids): --videos applies only to video tasks' }, videosChanged: false };
+    }
+    if (current.problem) {
+        const list = entry.raw?.materialList;
+        const allVideos = Array.isArray(list) && list.length > 0 && list.every((m) => m !== null && typeof m === 'object' && m.videoMaterial !== null && typeof m.videoMaterial === 'object');
+        if (!allVideos) return { materials: current, videosChanged: false };
+        return { materials: { key: 'Mids', ids: wantVideos }, videosChanged: true };
+    }
+    return { materials: { key: 'Mids', ids: wantVideos }, videosChanged: videoKey(current.ids) !== videoKey(wantVideos) };
+}
+
 /** editChecks for a 控成本追投 task (直播间成交 or 净成交ROI): the same shape, with target and the audience. */
 function customChecks(entry, taskId, planId, want) {
     const { row } = entry;
@@ -301,12 +336,14 @@ function customChecks(entry, taskId, planId, want) {
     if (netRoi && currentRoi === null) blocked.push(`the row of task ${taskId} carries no ROI goal (ecpRoi2Goal): the modal sends it again`);
     if (typeof row.name !== 'string' || row.name === '') blocked.push(`the row of task ${taskId} carries no name: the modal sends it again`);
     if (blocked.length) return { noChange: false, warnings, blocked, target: null, materials: null };
+    const wantVideos = want.videos ?? null;
+    const mat = resolveEditMaterials(entry, wantVideos);
     const target = netRoi
-        ? { budgetUnits: want.budget === null ? budgetUnits : want.budget.unitsText, roi: want.roi === null ? currentRoi : want.roi }
-        : { budgetUnits: want.budget === null ? budgetUnits : want.budget.unitsText, bidUnits: want.bid === null ? bidUnits : String(want.bid.units) };
-    const unchanged = netRoi
+        ? { budgetUnits: want.budget === null ? budgetUnits : want.budget.unitsText, roi: want.roi === null ? currentRoi : want.roi, ...(wantVideos !== null ? { videos: wantVideos } : {}) }
+        : { budgetUnits: want.budget === null ? budgetUnits : want.budget.unitsText, bidUnits: want.bid === null ? bidUnits : String(want.bid.units), ...(wantVideos !== null ? { videos: wantVideos } : {}) };
+    const unchanged = !mat.materials.problem && !mat.videosChanged && (netRoi
         ? target.budgetUnits === budgetUnits && target.roi.text === currentRoi.text
-        : target.budgetUnits === budgetUnits && target.bidUnits === bidUnits;
+        : target.budgetUnits === budgetUnits && target.bidUnits === bidUnits);
     if (unchanged) return { noChange: true, warnings, blocked, target, materials: null, custom: true, goal: netRoi ? 'net-roi' : 'deal', roiChanged: false };
     const diff = BigInt(target.budgetUnits) - BigInt(budgetUnits);
     const step = diff < 0n ? -diff : diff;
@@ -318,7 +355,7 @@ function customChecks(entry, taskId, planId, want) {
     if (netRoi && (target.roi.number < ROI_MIN || target.roi.number > ROI_MAX || !/^\d+(\.\d{1,2})?$/.test(target.roi.text))) {
         blocked.push(`the task's ROI goal reads ${target.roi.text}, not 0.01 to 100 with at most two decimals (the page: 支持范围: 0.01-100，最多两位小数): give --roi`);
     }
-    const materials = editMaterials(entry);
+    const materials = mat.materials;
     if (materials.problem) blocked.push(`task ${taskId}: ${materials.problem}; nothing is sent`);
     const audience = customAudience(entry);
     if (audience.problem) blocked.push(`task ${taskId}: ${audience.problem}; nothing is sent`);
@@ -341,6 +378,9 @@ function customChecks(entry, taskId, planId, want) {
     if (roiChanged) {
         warnings.push('the ROI goal changes: editing EcpRoi2Goal via update-uni-prom-assist-task is inferred from the 2026-12-07 budget-only capture and modal code (not yet seen on the wire — verify on the real platform after broadcast); roi2-goal/batch-get-suggestion (roi2UpperBound) is not pre-read here');
         warnings.push(`the ROI goal changes (${currentRoi.text} → ${target.roi.text}): frequent ROI edits may lose 成本保障 / 保障资格${target.roi.number < currentRoi.number ? '; when lowering ROI, the page advises steps of at most 10%' : ''}`);
+    }
+    if (mat.videosChanged) {
+        warnings.push(`the video list changes (${wantVideos.length} video(s)): replacing Mids/VideoLegoMids via update-uni-prom-assist-task follows the task modal's Edit submit`);
     }
     return {
         noChange: false, warnings, blocked, target, materials: materials.problem ? null : materials, audience: audience.problem ? null : audience.audience,
@@ -405,8 +445,10 @@ export function editChecks(entry, listing, taskId, planId, want, planBudgetUnits
     if (facts.seconds === null) blocked.push(`the row of task ${taskId} carries no start and end time: the modal's Edit mode reads the duration from them`);
     if (typeof row.name !== 'string' || row.name === '') blocked.push(`the row of task ${taskId} carries no name: the modal sends it again`);
     if (blocked.length) return { noChange: false, warnings, blocked, target: null, materials: null };
-    const target = { budgetUnits: want.budget === null ? facts.budgetUnits : want.budget.unitsText, seconds: want.duration === null ? facts.seconds : want.duration.seconds };
-    if (target.budgetUnits === facts.budgetUnits && target.seconds === facts.seconds) return { noChange: true, warnings, blocked, target, materials: null };
+    const wantVideos = want.videos ?? null;
+    const mat = resolveEditMaterials(entry, wantVideos);
+    const target = { budgetUnits: want.budget === null ? facts.budgetUnits : want.budget.unitsText, seconds: want.duration === null ? facts.seconds : want.duration.seconds, ...(wantVideos !== null ? { videos: wantVideos } : {}) };
+    if (!mat.materials.problem && !mat.videosChanged && target.budgetUnits === facts.budgetUnits && target.seconds === facts.seconds) return { noChange: true, warnings, blocked, target, materials: null };
     // the page's rules of the two fields, in the modal's order (see the header)
     const diff = BigInt(target.budgetUnits) - BigInt(facts.budgetUnits);
     const step = diff < 0n ? -diff : diff;
@@ -417,8 +459,9 @@ export function editChecks(entry, listing, taskId, planId, want, planBudgetUnits
     if (target.seconds % 1800 !== 0 || target.seconds < 1800 || target.seconds > 24 * 3600) {
         blocked.push(`the task's duration reads ${hoursText(target.seconds)} hours, not whole half hours between 0.5 and 24 (the page: 调控时长范围0.5-24小时 / 需为0.5的整数倍): give --duration`);
     }
-    const materials = editMaterials(entry);
+    const materials = mat.materials;
     if (materials.problem) blocked.push(`task ${taskId}: ${materials.problem}; nothing is sent`);
+    if (mat.videosChanged) warnings.push(`the video list changes (${wantVideos.length} video(s)): replacing Mids/VideoLegoMids via update-uni-prom-assist-task follows the task modal's Edit submit`);
     const edit = row.editOperation;
     if (edit !== null && edit.editable === false) {
         blocked.push(`the tab disables the edits of task ${taskId} (operation.editOperation.editable false; ${edit.msg === null ? 'no reason given' : `the platform's msg: ${safeText(edit.msg, [taskId, planId]).slice(0, 200)}`}): nothing is sent`);
@@ -453,8 +496,8 @@ export async function run(opts, ctx) {
     const [taskId] = parseIdList(opts.task, { name: 'task', max: 1 });
     if (taskId === planId) throw usageError('--task names the plan\'s own id: give the id of one of its 素材追投 tasks (qianchuan heat-tasks lists them; a plan\'s budget is qianchuan plan-budget)');
     const given = (v) => v !== undefined;
-    if (!given(opts.budget) && !given(opts.duration) && !given(opts.bid) && !given(opts.roi)) {
-        throw usageError('give --budget <yuan>, --duration <hours> (放量追投), --bid <yuan> (控成本 · 直播间成交) and / or --roi <n> (控成本 · 净成交ROI): what the task should have (what is left out is sent as the task has it)');
+    if (!given(opts.budget) && !given(opts.duration) && !given(opts.bid) && !given(opts.roi) && !given(opts.videos)) {
+        throw usageError('give --budget <yuan>, --duration <hours> (放量追投), --bid <yuan> (控成本 · 直播间成交), --roi <n> (控成本 · 净成交ROI) and / or --videos <id,…> (video tasks): what the task should have (what is left out is sent as the task has it)');
     }
     if (given(opts.duration) && given(opts.bid)) throw usageError('--duration is a 放量追投 task\'s and --bid a 控成本追投 task\'s: a task has one of the two, give only that one');
     if (given(opts.duration) && given(opts.roi)) throw usageError('--duration is a 放量追投 task\'s and --roi a 控成本追投 (净成交ROI) task\'s: a task has one of the two, give only that one');
@@ -464,6 +507,7 @@ export async function run(opts, ctx) {
         duration: given(opts.duration) ? parseBoostDuration(opts.duration) : null,
         bid: given(opts.bid) ? parseEditBid(opts.bid) : null,
         roi: given(opts.roi) ? parseEditRoi(opts.roi) : null,
+        videos: given(opts.videos) ? parseIdList(opts.videos, { name: 'videos', max: MAX_VIDEOS }) : null,
     };
     const t = await makeWriteTransport(site, opts, ctx);
     try {
@@ -480,16 +524,20 @@ export async function run(opts, ctx) {
         for (const w of checks.warnings) { warnings.push(`task ${taskId}: ${w}`); ctx.note?.(`note: task ${taskId}: ${w}`); }
         const custom = checks.custom === true || (checks.target !== null && (Object.hasOwn(checks.target, 'bidUnits') || Object.hasOwn(checks.target, 'roi')));
         const netRoi = checks.goal === 'net-roi' || (checks.target !== null && Object.hasOwn(checks.target, 'roi'));
-        const desired = checks.target === null ? '(not decided)'
+        const includeVideos = want.videos !== null;
+        const baseDesired = checks.target === null ? null
             : netRoi ? netRoiWords(checks.target.budgetUnits, checks.target.roi.text)
                 : custom ? customWords(checks.target.budgetUnits, checks.target.bidUnits)
                     : editWords(checks.target.budgetUnits, checks.target.seconds);
+        const desired = baseDesired === null ? '(not decided)'
+            : includeVideos ? `${baseDesired}, videos ${videoKey(checks.target.videos)}` : baseDesired;
         const kindLabel = netRoi ? '控成本追投 (净成交ROI)' : custom ? '控成本追投' : '放量追投';
+        const currentValue = editValue(before, includeVideos);
         const plans = [{
-            id: taskId, current: editValue(before), desired, noChange: checks.noChange,
+            id: taskId, current: currentValue, desired, noChange: checks.noChange,
             ...(checks.blocked.length ? { blocked: checks.blocked } : {
                 previewDetail: checks.noChange ? `task ${taskId} already reads ${desired}`
-                    : `will edit ${kindLabel} task ${taskId} of plan ${planId} (编辑任务): ${editValue(before)} → ${desired}; its materials${custom ? ', its name and its audience' : ' and its name'} are sent again as they are${checks.warnings.length ? ' — see warnings' : ''}`,
+                    : `will edit ${kindLabel} task ${taskId} of plan ${planId} (编辑任务): ${currentValue} → ${desired}; ${includeVideos ? 'its videos are replaced as requested and ' : 'its materials, '}${custom ? 'its name and its audience' : 'its name'} are sent again as they are${checks.warnings.length ? ' — see warnings' : ''}`,
             }),
         }];
         const body = checks.blocked.length || checks.noChange ? null : netRoi ? customBody({
@@ -508,7 +556,7 @@ export async function run(opts, ctx) {
         let reads = 1;
         const readBackOnce = async (asked) => {
             lastRead = await read({ config: listing.config });
-            return new Map(asked.map((p) => [p.id, { value: editValue(findHeatTask(lastRead, p.id)) }]));
+            return new Map(asked.map((p) => [p.id, { value: editValue(findHeatTask(lastRead, p.id), includeVideos) }]));
         };
         const { flag: refusal, send } = watchRefusal(async () => sendWrite(t, site, buildPlanWrite(request())));
         const outcome = await runWritePlan({
@@ -540,9 +588,12 @@ export async function run(opts, ctx) {
         return finishWrite({
             site, command: 'heat-edit', execute: opts.execute, run: outcome, ctx,
             extra: {
-                to: checks.target === null ? null : netRoi ? { budgetYuan: unitsToYuan(checks.target.budgetUnits), roi: checks.target.roi.text }
-                    : custom ? { budgetYuan: unitsToYuan(checks.target.budgetUnits), bidYuan: unitsToYuan(checks.target.bidUnits) }
-                        : { budgetYuan: unitsToYuan(checks.target.budgetUnits), durationHours: hoursText(checks.target.seconds) },
+                to: checks.target === null ? null : {
+                    ...(netRoi ? { budgetYuan: unitsToYuan(checks.target.budgetUnits), roi: checks.target.roi.text }
+                        : custom ? { budgetYuan: unitsToYuan(checks.target.budgetUnits), bidYuan: unitsToYuan(checks.target.bidUnits) }
+                            : { budgetYuan: unitsToYuan(checks.target.budgetUnits), durationHours: hoursText(checks.target.seconds) }),
+                    ...(includeVideos ? { videos: checks.target.videos } : {}),
+                },
                 plan: { ...planFacts(state), budgetYuan: planBudgetUnits === null ? null : unitsToYuan(planBudgetUnits) }, day,
                 task: taskSummary(before),
                 listing: {

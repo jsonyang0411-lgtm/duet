@@ -60,7 +60,7 @@ test('usage errors come first, before anything is made or sent', async () => {
     const cases = [
         [[], /--id is required/],
         [['--id', LIVE, '--budget', '200'], /--task is required/],
-        [BASE, /give --budget <yuan>, --duration <hours> \(放量追投\), --bid <yuan> \(控成本 · 直播间成交\) and \/ or --roi <n> \(控成本 · 净成交ROI\)/],
+        [BASE, /give --budget <yuan>, --duration <hours> \(放量追投\), --bid <yuan> \(控成本 · 直播间成交\), --roi <n> \(控成本 · 净成交ROI\) and \/ or --videos <id,…>/],
         [[...BASE, '--budget', '99'], /--budget is below 100 yuan/],
         [[...BASE, '--budget', '200.123'], /--budget/],
         [[...BASE, '--duration', '0.3'], /--duration must be whole or half hours/],
@@ -514,4 +514,71 @@ test('控成本 · 直播间成交: audience with EcomGuestType 1 and OwnAwemeNu
     assert.deepEqual(body.Audience, { Gender: '2', Age: [3, 4, 5], District: 'all', LocationType: 0, AutoExtendEnabled: 0, AudienceType: 2, EcomGuestType: 1, OwnAwemeNumber: FAKE_AWEME });
     assert.deepEqual(Object.keys(body.Audience), ['Gender', 'Age', 'District', 'LocationType', 'AutoExtendEnabled', 'AudienceType', 'EcomGuestType', 'OwnAwemeNumber']);
     assert.equal(item(r, T1).outcome, 'VERIFIED_SUCCESS');
+});
+
+test('控成本 · customCrowdEnabled: 0 (after page UI edit) passes through; customCrowdEnabled: 1 stays blocked', async () => {
+    const pageEditedAudience = { gender: '2', ownAwemeNumber: FAKE_AWEME, customCrowdEnabled: 0, age: [3, 4, 5], district: 'all', locationType: 0, autoExtendEnabled: 0, ecomGuestType: 1, audienceType: 2 };
+    const ok = await go([...NR_BASE, '--budget', '280', '--execute'], netRoiState({ audience: pageEditedAudience }));
+    assert.equal(ok.code, 0, ok.err);
+    const body = JSON.parse(writesOf(ok)[0].body);
+    assert.equal(body.Audience.CustomCrowdEnabled, 0);
+    assert.equal(body.Audience.EcomGuestType, 1);
+    assert.equal(body.Audience.OwnAwemeNumber, FAKE_AWEME);
+    assert.equal(item(ok, T5).outcome, 'VERIFIED_SUCCESS');
+
+    const bad = await go([...NR_BASE, '--budget', '280', '--execute'], netRoiState({ audience: { ...pageEditedAudience, customCrowdEnabled: 1 } }));
+    assert.equal(bad.code, 1);
+    assert.equal(writesOf(bad).length, 0);
+    assert.equal(item(bad, T5).outcome, 'FAILED');
+    assert.match(item(bad, T5).detail, /customCrowdEnabled 1: only 0/);
+});
+
+test('--videos replaces video Mids/VideoLegoMids on 控成本 & 放量 video tasks, detects NO_CHANGE_NEEDED, and blocks live-room tasks', async () => {
+    const MID2 = '7400000000000000599';
+    // 1) videos-only edit on 控成本 · 净成交ROI
+    const onlyV = await go([...NR_BASE, '--videos', `${NET_MID},${MID2}`, '--execute'], netRoiState());
+    assert.equal(onlyV.code, 0, onlyV.err);
+    const b1 = JSON.parse(writesOf(onlyV)[0].body);
+    assert.deepEqual(b1.Mids, [NET_MID, MID2]);
+    assert.deepEqual(b1.VideoLegoMids, [NET_MID, MID2]);
+    assert.equal(b1.Budget, 20000000);
+    assert.equal(b1.EcpRoi2Goal, 3.25);
+    assert.equal(item(onlyV, T5).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(onlyV.json().to.videos, [NET_MID, MID2]);
+
+    // 2) videos + budget edit together
+    const both = await go([...NR_BASE, '--budget', '280', '--videos', `${NET_MID},${MID2}`, '--execute'], netRoiState());
+    assert.equal(both.code, 0, both.err);
+    const b2 = JSON.parse(writesOf(both)[0].body);
+    assert.equal(b2.Budget, 28000000);
+    assert.deepEqual(b2.Mids, [NET_MID, MID2]);
+    assert.equal(item(both, T5).outcome, 'VERIFIED_SUCCESS');
+
+    // 3) identical videos -> NO_CHANGE_NEEDED
+    const same = await go([...NR_BASE, '--videos', NET_MID, '--execute'], netRoiState());
+    assert.equal(same.code, 0, same.err);
+    assert.equal(writesOf(same).length, 0);
+    assert.equal(item(same, T5).outcome, 'NO_CHANGE_NEEDED');
+
+    // 4) live-room (AggregateCids) task -> BLOCKED
+    const liveRoomState = freshHeat({
+        tasks: { [LIVE]: [task({ id: T5, name: '画面控本', budget: '20000000', bid: '0', ecpRoi2Goal: 3.25, externalAction: 169, deepExternalAction: 576, audience: { ...NET_AUDIENCE } })] },
+        materials: { [T5]: [{ materialId: CID, roomMaterial: { title: '直播画面' } }] },
+    });
+    const blocked = await go([...NR_BASE, '--videos', `${NET_MID},${MID2}`, '--execute'], liveRoomState);
+    assert.equal(blocked.code, 1);
+    assert.equal(writesOf(blocked).length, 0);
+    assert.equal(item(blocked, T5).outcome, 'FAILED');
+    assert.match(item(blocked, T5).detail, /--videos applies only to video tasks/);
+
+    // 5) 放量追投 video task -> works too
+    const VID1 = '7400000000000000501';
+    const nobid = await go(['--id', LIVE, '--task', T3, '--videos', `${VID1},${MID2}`, '--execute'], freshHeat({
+        materials: { [T3]: [{ materialId: VID1, videoMaterial: { title: '旧视频' } }] },
+    }));
+    assert.equal(nobid.code, 0, nobid.err);
+    const b3 = JSON.parse(writesOf(nobid)[0].body);
+    assert.deepEqual(b3.Mids, [VID1, MID2]);
+    assert.deepEqual(b3.VideoLegoMids, [VID1, MID2]);
+    assert.equal(item(nobid, T3).outcome, 'VERIFIED_SUCCESS');
 });
