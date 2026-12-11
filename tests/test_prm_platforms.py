@@ -1838,7 +1838,7 @@ def test_sample_order_preview_reads_with_a_private_order_file(node, jcfg):
         "receiver": {"name": "张三", "phone": None, "state": "广东省", "city": "佛山市", "district": "南海区",
                      "address": "某某路 100 号 1 栋 101"}}                       # the placeholder stays here
     facts = {f["label"]: f["value"] for f in block["steps"][0]["facts"]}
-    assert facts["快递"] == "菜鸟顺丰-优惠陆运（SF）" and "T100-RED-M 红色/M × 1" in facts["商品来源"]
+    assert facts["快递"] == "菜鸟顺丰-优惠陆运（SF）" and "T100-RED-M 红色/M × 1" in facts["商品"]
     assert "归这个子账号跟进" in facts["达人"] and facts["查重"] == "这位达人没寄过这个商品"
     assert facts["执行时会做"] == "新增收货地址、提交寄样单" and "张*" in facts["收货"]
 
@@ -1864,7 +1864,7 @@ def test_live_tb_product_and_independent_dy_cost_shop_reach_the_jst_spec_without
     assert call["spec"]["goods"] == [{"platform": "TB", "shop": source, "product": TB_ITEM,
                                       "title": "测试淘宝实时商品", "sku": "T9001A-F", "qty": 1}]
     facts = {f["label"]: f["value"] for f in block["steps"][0]["facts"]}
-    assert "测试淘宝店" in facts["商品来源"] and "测试成本店" in facts["归属成本店铺"]
+    assert "测试淘宝店" in facts["商品"] and "测试成本店" in facts["归属成本店铺"]
     assert "cost_shop" not in platforms.ACTION_SCHEMA["properties"]
 
 

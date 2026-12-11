@@ -7336,7 +7336,9 @@ def _jst_facts(data: dict, rec: dict) -> None:
         skus = "；".join(f"{k.get('itemCode')} {k.get('properties') or ''} × {k.get('qty')}"
                         f"（售价 {k.get('price')}，平台库存 {k.get('platformStock')}）"
                         for k in g.get("skus") or [] if isinstance(k, dict))
-        rec["facts"].append(_fact("商品来源", f"{g.get('platform')} 店铺 {g.get('shopName') or g.get('shopId')}"
+        # Keep the established "商品" label: boss_dm and wechat_review consume it when building follow-ups.
+        # The value itself names the source shop; the independent cost shop remains a separate fact below.
+        rec["facts"].append(_fact("商品", f"{g.get('platform')} 店铺 {g.get('shopName') or g.get('shopId')}"
                                                f"（shopId {g.get('shopId')}）：{g.get('title')}；{skus}"))
     cost = data.get("costShop") if isinstance(data.get("costShop"), dict) else None
     if cost:

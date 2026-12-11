@@ -350,7 +350,7 @@ def test_shop_goods_cross_platform_read_and_live_cross_shop_preview(tool, pc, ca
     code, out = run(tool, capsys, "preview", name)
     assert code == 0, out
     assert "淘宝的商品" in out and "归属成本店铺：抖店" in out
-    assert "商品来源：TB 店铺 测试淘宝店" in out and "归属成本店铺：测试成本店" in out
+    assert "商品：TB 店铺 测试淘宝店" in out and "归属成本店铺：测试成本店" in out
     assert "抖音号" in out and "指纹：" in out and not executes(pc)
     created = next(c for c in pc.node.calls() if "sample-create" in c["argv"])
     assert created["spec"]["daren"] == {"platform": "DY", "account": ACCOUNT}
