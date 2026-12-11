@@ -52,7 +52,7 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `phones.py` | the one phone-number reader (NFKC, Chinese numerals, separators of any kind, 11 / 13 / 15 digits as whole groups) and `mask_phones` |
 | `changes.py` | `outbox/<file>.changes.json`: what a fill tool put into a copy (every write in full, pictures with their hashes, warnings) and how the send card lists it |
 | `tools/handcard_tools.py` | `handcard_make` (LOCAL): the brand's hand-card pictures through `src/prm/handcards.py`; the model's own words carry no phone number, price, discount, stock, commission or perk |
-| `tools/assist_tools.py` | read tools over `assist.py` (orders, creators, products, chats, hat match, sheets, docs) |
+| `tools/assist_tools.py` | read tools over `assist.py` (orders, creators, local products and live cross-platform 聚水潭 shop goods, chats, hat match, sheets, docs) |
 | `tools/platform_tools.py` | read views of `src/prm/generic.py` (`do_read`) and the catalogue |
 | `proposals.py` | the proposal store (`agent.db`), the approval grammar, the card, the approval itself (one `执行` at a time across processes) |
 | `kinds.py` | the three kinds of proposal and their executors: `platform`, `order`, `doc` (preview, card lines, execute, outcome parsing) |

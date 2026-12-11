@@ -117,6 +117,22 @@ def test_a_sample_order_is_previewed_filed_and_created_with_the_fingerprint(env,
     assert "没有还能执行" in env.proposals.operator_line("s1", "执行 1").text and len(fake.writes()) == 1
 
 
+def test_cross_shop_selection_and_cost_shop_are_written_into_the_private_spec(env, fake):
+    args = {**SAMPLE, "shop": "tb", "cost_shop": "dy", "hats": [{
+        "code": "A7260000000A-F", "item_id": "9000123456789", "title": "测试淘宝实时商品", "sku_id": "tb-sku-1",
+    }]}
+    out = env.call("propose_sample_order", args)
+    assert not out.error, out.text
+    payload, path = spec_of(env)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    assert spec["creator_platform"] == "dy" and spec["shop"] == "tb" and spec["cost_shop"] == "dy"
+    assert spec["hats"] == args["hats"] and fake.writes() == []
+    assert (path.stat().st_mode & 0o777) == 0o600
+    for bad in ({**LOAN, "cost_shop": "dy"}, {**LOAN, "hats": args["hats"]},
+                {**SAMPLE, "hats": [{"code": "A7260000000A-F", "item_id": "9000123456789"}]}):
+        assert env.call("propose_sample_order", bad).error
+
+
 def test_again_loan_and_return_use_their_own_commands(env, fake):
     ctx = env.ctx()
     assert not env.call("propose_sample_order", {**SAMPLE, "again": True}, ctx).error

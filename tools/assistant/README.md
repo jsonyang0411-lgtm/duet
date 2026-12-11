@@ -21,6 +21,7 @@ python -X utf8 tools/assistant/assist.py <命令> …
 | `order YP… [--json]` | 一张单：状态、几个包裹、每个运单号发没发出、帽子 | 只读 |
 | `find-creator 名字 [--by name\|no\|uid] [--platform DY\|XHS\|both] [--full]` | 机器人自己找平台号的那一路（`platforms.daren_find`：`jst find`，只认一模一样的昵称 / 号码）；按名字找时先印她资料卡上的号（`card_offer`：机器人认定的、你确认过、聚水潭查到的「可以用」，聊天里说过的「还没核」），再照旧去聚水潭找 | 只读 |
 | `products 编码\|款号\|字 [--shop dy\|xhs\|tb]` | 商品目录（`kb/products.json`）：编码、颜色、每家店的价和 9 折直播价，从不说库存 | 只读 |
+| `shop-goods [编码\|款号\|标题] [--by item-code\|style-code\|title] [--platform all\|dy\|xhs\|tb\|tm\|ks\|wxsph] [--shop 来源店ID] [--product 商品ID] [--json]` | 聚水潭**实时店铺商品**：默认全部平台按商品 / SKU 编码精确查，也可按款式编码；每行明确来源平台、来源店、商品 ID、标题和编码。选中一款后带实际来源 `--platform`、来源 `--shop` 和 `--product` 看全部 SKU。搜索无结果不等于不能建单；成本店铺与达人平台都不随商品来源改变 | 只读 |
 | `sheet 图=编码 …` | `hat_match.py sheet`（她的图、店里这一款的模特图、这个颜色的图） | 只写自己的文件夹 |
 | `match 图 … [--json]` | 看图认款（2026-12-02；店主：「按标题找我们以前已经犯过错误了，找得特别不准确」）：`hat_match.py match <图…> --top 5 --no-stock --json --out 图片/认款-<时间>/`，照 `sheet` 的跑法（图库的 Python、模型离线、平台命令锁、worker 的 `match_timeout_sec`，每 4 张一份、最多 900 秒），本地、不碰平台、不算进读平台的次数；每张图最多 3 款：名次、款号、店里的叫法、分数（和第 1 款分数一样 / 差不多的标出来）、颜色（最像的在前）和编码；判断是 worker 的 `draft_context.verdict` / `cell_verdict`，门槛是 `config.json` 的 `draft_context`（`photo_min_score`、`photo_min_margin`、`colour_max_de`、`colour_min_gap`）；截图的商品小图（`cells`）一格一行，小图路径相对工作目录、只认 `--out` 里的，`same` 写「和店里这一款自己的图是同一张」；「候选并排图」（图库的 match 图）；每张最后一行说只是候选、还要 `sheet` 和店主的眼睛；最多 12 张，不在、不在工作目录里、不是图片的一张一行、什么都不认；图库没有 / 出错 / 超时一行、退出码 1 | 只写 `图片/认款-<时间>/` |
 | `cut 图 左,上,右,下 [--grid 列x行]` | 把 `图片/` 里一张图的一块（四个 0–1 的数：宽、高的几分之几；0 ≤ 左 < 右 ≤ 1、0 ≤ 上 < 下 ≤ 1、宽高至少 0.05）切下来，`--grid`（各 1–4）平分，存成原图旁边的 `<原名>-切-<n>.jpg`（从左到右、从上到下；原图从不写，再切一次盖掉自己的块、去掉上次多出来的块），一块一行：路径、第几行第几列、多大；要 Pillow（没有就一句话） | 只写 `图片/` |
@@ -46,6 +47,13 @@ python -X utf8 tools/assistant/assist.py <命令> …
 - 结果怎么读：`platforms.written_state`（和机器人的 `service.written_state` 是同一个函数：ALREADY_RUN 也算不确定）。
 - 寄样单的说法：`draft_context.order_entry` / `_order_lines` / `STATUS_WORDS` / `WINDOW`；对图单：`draft_context.options` / `tool_problem` / `_tool_env`；看图认款（`match`）：`draft_context.trimmed` / `trimmed_cells` / `_crop_of` / `verdict` / `cell_verdict` / `index_families`（import 来用，不抄一份：门槛和机器人的 worker 一样跟着 `config.json` 走）。
 - 读聊天：`tools/claude_relay/peek.py`（按路径加载）的 `load_settings`（worker 的 `config.json` 的 `relay_url`、`token` / `token_file`）、`Bot`（`check`：`/relay/health` 要有 `chat_peek:1`；`json`；429 等一会儿再问）、`picture` / `record_picture` / `record_rows`；号码的打法是机器人交给自己起草模型的那一套：`src/prm/pii.py` 的 `mask`（〈手机1〉）和 `src/prm/contact.py` 的 `mask_contacts`（按路径加载，放在一个自己的包 `webot_assistant_prm` 里）。机器人说不（开关关着或旧版、名单外、同名、没有这个聊天、连不上、token 不对）各一句话，从不叫人改机器人的 `.env`。
+
+## 跨平台店铺商品和独立成本店铺（2026-12-11）
+
+- 旧单子仍完全可用：`hats` 只写编码时按本地目录找，根字段 `shop` 不写就随达人平台；不写 `cost_shop` 时成本店铺沿用商品来源店铺。
+- 抖店目录 / 链接没有这款时，先 `shop-goods <编码> --by item-code --platform all`，选中一款再查 SKU。实时选择的每一顶写 `{"code", "item_id", "title", "sku_id", "photo"?}`，三项商品信息必须一起给，根字段 `shop` 是来源平台（助手建单收 dy / xhs / tb）；预览仍由聚水潭核验商品和 SKU，不凭标题猜。
+- 独立成本店铺写根字段 `"cost_shop": "dy"`（或 xhs / tb），实际 ID 从 `config.json` 的 `platforms.jst_shops` 取。预览分别列「商品来源」和「归属成本店铺」；例如来源 tb、成本 dy、达人仍是 dy。平台 + ID / UID、对图、查重、单人单店、指纹、只预览、执行一次并读回这些约束都不变。
+- 旧起草模型的 `ACTION_SCHEMA` 没有 `cost_shop`，实时商品的 `title` 也只由助手 / Agent 的显式选择产生；这条能力不改变旧 worker 的模型协议。
 
 ## 借样单（`preview --loan` / `create --loan`，2026-12-04）
 
@@ -148,7 +156,7 @@ python -X utf8 tools/assistant/assist.py <命令> …
 
 ## 没做的
 
-- 给达人的线下单、仓库货（只在淘宝店的款）、专属佣金 / 专属链接 / 口令的执行：只预览或不做，交给机器人或人（线下单只有老板要的借样单能建：`--loan`）。
+- 给达人的线下单、直接 ERP 仓库货、专属佣金 / 专属链接 / 口令的执行：只预览或不做，交给机器人或人（线下单只有老板要的借样单能建：`--loan`）。淘宝店铺商品不是这项限制：按上面的实时店铺商品路径可以预览、批准后建单。
 - 借样单的审核、改快递，借样（线下）单的退样单：店主在聚水潭页面上做。
 - 写机构的 Excel、金山文档（只给粘贴的字）；读淘宝、现读链接上的最新标题和价。
 - 测试：`tests/test_assistant_loan.py`（借样单：假 `node` 记下每个 `--spec` 文件和它的权限）、`tests/test_assistant_sheet.py`（帽子图库的输出：

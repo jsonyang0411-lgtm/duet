@@ -326,6 +326,17 @@ def _products(ctx, a):
             *option(a, "limit", "--limit", 1, 30), "--json"]
 
 
+def _shop_goods(ctx, a):
+    platform = choice(a, "platform", ("all", "dy", "xhs", "tb", "tm", "ks", "wxsph"), "all")
+    by = choice(a, "by", ("item-code", "style-code", "title"), "item-code")
+    product, shop = text(a, "product", limit=64), text(a, "shop", limit=20)
+    query = text(a, "query", not product, 100)
+    if product and (not shop or platform == "all"):
+        raise ToolError("看 SKU 时 product、shop 和实际来源 platform（不能是 all）都要照搜索结果写。")
+    return ["shop-goods", *([query] if query else []), "--by", by, "--platform", platform,
+            *(["--shop", shop] if shop else []), *(["--product", product] if product else []), "--json"]
+
+
 def _hat_match(ctx, a):
     return ["match", *_pictures(ctx, a)]
 
@@ -418,6 +429,11 @@ def specs() -> List[Spec]:
         Spec("products", "查商品目录（kb/products.json，不联网）：编码、颜色、每家店的价和 9 折直播价，从不说库存。query 写编码、款号或标题里的字；"
              "shop：dy、xhs、tb。标题只拿来核对，认款要按图（hat_match）。",
              {"query": S, "shop": S, "limit": I}, ["query"], _products, as_json=True),
+        Spec("shop_goods", "查聚水潭实时店铺商品（只读）：platform=all 跨页面全部平台，by=item-code 按商品 / SKU 编码、style-code 按款式编码精确搜索。"
+             "每行有商品来源 platform、shopId / shopName、productId、title、itemCode。选中一款后，用它的实际 platform + shop + product 再调用一次看全部 SKU。"
+             "propose_sample_order 每顶照选中结果写 code、item_id=productId、title、sku_id；shop 写来源平台，cost_shop 可另选成本店铺。"
+             "抖店目录或标题没有链接不等于不能建单：先用这里按编码跨平台查。搜索无结果只代表这次查询无结果。",
+             {"query": S, "by": S, "platform": S, "shop": S, "product": S}, [], _shop_goods, as_json=True),
         Spec("hat_match", "看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，和图库有没有把握。pictures 最多 12 张（工作目录里的图）。"
              "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。",
              {"pictures": {"type": "array", "items": S}}, ["pictures"], _hat_match, untrusted=True, sheet=True, heavy=True),

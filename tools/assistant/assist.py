@@ -25,6 +25,7 @@
   order YP…               一张寄样单：状态、包裹、快递和运单号（只打了面单的写「已出单号、还没发出」）、帽子
   find-creator 名字|号码   在聚水潭达人广场按名字 / 号码找她的平台号（只认一模一样的；按名字找时先印她资料卡上的号）
   products 编码|款号|字    商品目录（kb/products.json）：编码、颜色、每家店的价，从不说库存
+  shop-goods 编码 [--platform all]   聚水潭实时店铺商品（只读）：跨平台按编码找来源店和商品；选中后 --platform/--shop/--product 看 SKU
   sheet 图=编码 …          对图单（hat_match.py sheet：她的图、店里这一款的模特图、这个颜色的图并排）
   match 图 …               看图认款（hat_match.py match --no-stock，本地、不碰平台）：每张图最像的几款、编码和颜色、
                           「有把握 / 没把握」（和机器人的 worker 同一套门槛：draft_context.verdict），截图里的商品小图一格一格认；
@@ -476,7 +477,8 @@ def jst_read(env: dict, words: list, timeout: Optional[float] = None, command: s
     run = platforms.run_cli(argv, cfg["dirs"]["jst"], timeout=timeout or cfg.get("preview_timeout_sec", 300),
                             env=platforms.cli_env(cfg), interruptible=True)
     data = platforms.parse_json(run.stdout)
-    if run.exit_code == 0 and isinstance(data, dict) and isinstance(data.get("rows"), list):
+    if run.exit_code == 0 and isinstance(data, dict) and (isinstance(data.get("rows"), list)
+                                                         or isinstance(data.get("skus"), list)):
         return data
     if run.error:
         raise Refused(f"聚水潭命令行起不来（{run.error}）")
@@ -578,7 +580,7 @@ def cmd_doctor(env: dict, args) -> int:
             ok = ok and platform != "jst"
     if "jst" in cfg["dirs"]:
         say("聚水潭子账号核对：" + ("设了（jst_expect_uid）" if cfg.get("jst_expect_uid") else "没设：不核对登录的是哪个子账号"))
-        say("寄样单的店铺：" + ("、".join(f"{SHOP_NAMES[s]}有" for s in ("dy", "xhs") if cfg["jst_shops"].get(s))
+        say("寄样单的店铺（来源店 / 成本店都从这里取 ID）：" + ("、".join(f"{SHOP_NAMES[s]}有" for s in ("dy", "xhs", "tb") if cfg["jst_shops"].get(s))
                               or "一个都没配（platforms.jst_shops）"))
         say("寄样单能用的快递：" + ("、".join(cfg["jst_logistics"]) + "（第一个是默认）" if cfg["jst_logistics"]
                                  else "没配（platforms.jst_logistics）：建不了寄样单"))
@@ -2094,6 +2096,39 @@ def cmd_products(env: dict, args) -> int:
     return 0
 
 
+def cmd_shop_goods(env: dict, args) -> int:
+    """Live 聚水潭 shop products, selected across platforms by exact style/SKU code; never the offline catalogue."""
+    platform = str(args.platform or "all").upper()
+    if args.product:
+        if platform == "ALL" or not args.shop:
+            raise Refused("看一款的 SKU 时 --platform 写商品实际来源平台，并给 --shop（搜索结果里的来源店铺 ID）")
+        words = [f"--platform={platform}", f"--shop={args.shop}", f"--product={args.product}"]
+    else:
+        if not str(args.query or "").strip():
+            raise Refused("写要查的款式编码 / 商品编码 / 标题；看 SKU 时改写 --shop 和 --product")
+        flag = {"item-code": "--item-code", "style-code": "--style-code", "title": "--title"}[args.by]
+        words = [f"--platform={platform}", f"{flag}={str(args.query).strip()}"]
+        if args.shop:
+            words.append(f"--shop={args.shop}")
+    data = locked(env, lambda: jst_read(env, words, command="shop-goods"))
+    if args.json:
+        show_json(data)
+        return 0
+    say("聚水潭店铺商品（实时、只读）：商品来源平台和来源店铺不是达人平台，也不是归属成本店铺；成本店铺建单时另写 cost_shop。")
+    rows = data.get("rows") or []
+    if not rows and not args.product:
+        say("这次搜索没有找到店铺商品：只说明当前编码 / 标题和平台范围没有结果，不等于这款不能建单；可用 ALL 换另一种编码再查。")
+    for row in rows:
+        say(f"商品来源 {row.get('platform') or '?'} · {row.get('shopName') or row.get('shopId')}（shopId {row.get('shopId')}）",
+            f"  商品 ID {row.get('productId')}「{row.get('title') or ''}」款式编码 {row.get('styleCode') or '?'}；商品编码 {row.get('itemCode') or '?'}",
+            "  选好这一款后用它的来源 platform / shopId / productId 查 SKU；不要按标题猜 SKU。")
+    if args.product:
+        say(f"商品来源 {data.get('platform')} · shopId {data.get('shopId')} · 商品 ID {data.get('productId')} 的 SKU：")
+        for sku in data.get("skus") or []:
+            say(f"  编码 {sku.get('itemCode')}  SKU ID {sku.get('shopSkuId')}  {sku.get('properties') or ''}  售价 {sku.get('price')}")
+    return 0
+
+
 # ── the comparison sheet ─────────────────────────────────────────────────────────────────────────────────────────
 
 def sheets_dir(env: dict, make: bool = True) -> Path:
@@ -2889,14 +2924,23 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
     rows, seen = [], set()
     for hat in hats:
         hat = {"code": hat} if isinstance(hat, str) else hat
-        if not isinstance(hat, dict) or set(hat) - {"code", "sku_id", "qty", "photo"}:
-            raise Refused("hats 的每一顶写成编码，或者 {\"code\": 编码, \"photo\": 她的图}（还可以有 sku_id、qty）")
+        if not isinstance(hat, dict) or set(hat) - {"code", "sku_id", "qty", "photo", "item_id", "title"}:
+            raise Refused("hats 的每一顶写成编码，或者 {\"code\": 编码, \"photo\": 她的图}（还可以有 sku_id、qty；"
+                          "聚水潭实时选中的商品另带 item_id、title）")
         code = str(hat.get("code") or "").strip().upper()
         if not _CODE.match(code):
             raise Refused(f"「{hat.get('code')}」不像聚水潭的编码")
         if code in seen:
             raise Refused(f"编码 {code} 写了两次：一顶寄几件写 qty")
         seen.add(code)
+        live = hat.get("item_id") not in (None, "") or hat.get("title") not in (None, "")
+        if live:
+            if any(str(hat.get(k) or "").strip() == "" for k in ("item_id", "title", "sku_id")):
+                raise Refused(f"编码 {code} 用聚水潭实时商品时，item_id、title、sku_id 三项都要照 shop-goods 的选择结果写")
+            rows.append({"code": code, "item_id": str(hat["item_id"]).strip(), "sku_id": str(hat["sku_id"]).strip(),
+                         "sku_name": "", "title": str(hat["title"]).strip(), "qty": hat.get("qty", 1),
+                         "photo": str(hat.get("photo") or "").strip(), "live": True})
+            continue
         places = [(item, sku) for item in items_part if isinstance(item, dict)
                   for sku in item.get("skus") or [] if isinstance(sku, dict)
                   and str(sku.get("code") or "").upper() == code]
@@ -2912,18 +2956,21 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
         qty = hat.get("qty", 1)
         rows.append({"code": code, "item_id": str(item.get("id")), "sku_id": str(sku.get("id")),
                      "sku_name": str(sku.get("name") or ""), "title": str(item.get("title") or ""),
-                     "qty": qty, "photo": str(hat.get("photo") or "").strip()})
+                     "qty": qty, "photo": str(hat.get("photo") or "").strip(), "live": False})
     items: list = []
     for row in rows:
         same = next((i for i in items if i["item_id"] == row["item_id"]), None)
         if same is None:
-            same = {"item_id": row["item_id"], "skus": []}
+            same = {"item_id": row["item_id"], "skus": [], **({"title": row["title"]} if row.get("live") else {})}
             items.append(same)
-        same["skus"].append({"sku_id": row["sku_id"], "qty": row["qty"]})
+        if row.get("live"):
+            same["title"] = row["title"]
+        same["skus"].append({"sku_id": row["sku_id"], "qty": row["qty"],
+                             **({"code": row["code"]} if row.get("live") else {})})
     return items, rows
 
 
-SPEC_KEYS = {"creator_platform", "creator_account", "creator_uid", "shop", "hats", "receiver", "logistics", "action",
+SPEC_KEYS = {"creator_platform", "creator_account", "creator_uid", "shop", "cost_shop", "hats", "receiver", "logistics", "action",
              "note", "from_chat"}
 
 
@@ -2965,15 +3012,21 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
     extra = sorted(set(spec) - SPEC_KEYS)
     if extra:
         raise Refused("寄样单里不认识这些项：" + "、".join(extra) + "（照 template sample 写）")
+    hats = spec.get("hats")
+    live_only = isinstance(hats, list) and bool(hats) and all(isinstance(h, dict) and h.get("item_id") and h.get("title")
+                                                               for h in hats)
+    if catalog is None and not live_only:
+        raise Refused("这台电脑没有商品目录（kb/products.json）：先同步商品目录；或者先用 shop-goods 按编码选中实时店铺商品，"
+                      "每顶带 item_id、title、sku_id")
     if catalog is None:
-        raise Refused("这台电脑没有商品目录（kb/products.json）：先同步商品目录")
+        catalog = {}
     platform = str(spec.get("creator_platform") or "").strip().lower()
     if platform not in ("dy", "xhs"):
         raise Refused("creator_platform 写她在哪个平台带货：dy（抖音）或 xhs（小红书）。不知道就先看她的资料卡"
                       "（card <她的名字>），资料卡上也没有再问她，不建线下单")
     shop = str(spec.get("shop") or platform).strip().lower()
-    if shop not in ("dy", "xhs"):
-        raise Refused("shop 是 dy（抖店的商品）或 xhs（小红书店的商品）")
+    if shop not in ("dy", "xhs", "tb"):
+        raise Refused("shop 是商品来源店铺：dy（抖店）、xhs（小红书店）或 tb（淘宝店）；达人平台不随它改变")
     given = [k for k in ("creator_account", "creator_uid") if str(spec.get(k) or "").strip()]
     if len(given) != 1:
         raise Refused("她的号写一个：creator_account（抖音号 / 小红书号）或 creator_uid（UID）。没有就先看她的资料卡"
@@ -2986,6 +3039,8 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
               "note": "运营在助手里建的（Windows 上的 Claude Code）"}
     if str(spec.get("logistics") or "").strip():
         action["logistics"] = str(spec["logistics"]).strip().upper()
+    if str(spec.get("cost_shop") or "").strip():
+        action["cost_shop"] = str(spec["cost_shop"]).strip().lower()
     try:
         checked = platforms.check_action(action, catalog=catalog, limits=limits)
     except platforms.ActionError as e:
@@ -4148,6 +4203,8 @@ def what_lines(kind: str, action: dict, rows: list, catalog: Optional[dict], cfg
                  f"  帽子 {sum(r['qty'] for r in rows)} 顶："]
         for n, row in enumerate(rows, 1):
             lines.append(f"    {n}. {row['code']}  {row['sku_name']}  × {row['qty']}  「{row['title'][:40]}」")
+        if action.get("cost_shop"):
+            lines.append(f"  归属成本店铺：{SHOP_NAMES[action['cost_shop']]}（和上面的商品来源店铺独立；最终 shopId 看下面聚水潭预览）")
         lines.append(f"  收件：{masked_receiver(action['receiver'])}")
         lines.append(f"  {phone_origin(str(action['receiver'].get('phone') or ''))}")
         courier = action.get("logistics") or (cfg.get("jst_logistics") or ["?"])[0]
@@ -5281,6 +5338,13 @@ def parser() -> argparse.ArgumentParser:
     pr.add_argument("--shop", choices=("dy", "xhs", "tb"), default="")
     pr.add_argument("--limit", type=int, default=8)
     pr.add_argument("--json", action="store_true")
+    sg = add("shop-goods", "聚水潭实时店铺商品（只读）：全部平台按款式编码 / 商品编码选一款，再看它的 SKU")
+    sg.add_argument("query", nargs="?", default="")
+    sg.add_argument("--by", choices=("item-code", "style-code", "title"), default="item-code")
+    sg.add_argument("--platform", choices=("all", "dy", "xhs", "tb", "tm", "ks", "wxsph"), default="all")
+    sg.add_argument("--shop", default="", help="商品来源店铺 ID（不是成本店铺）")
+    sg.add_argument("--product", default="", help="选中的平台商品 ID；和实际来源 --platform、--shop 一起用")
+    sg.add_argument("--json", action="store_true")
     s = add("sheet", "对图单")
     s.add_argument("pairs", nargs="+", help="她的图=编码")
     m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")
@@ -5335,7 +5399,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS = {"doctor": cmd_doctor, "orders": cmd_orders, "order": cmd_order, "find-creator": cmd_find,
             "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "her-orders": cmd_her_orders,
             "return-match": cmd_return_match, "plans": cmd_plans, "card": cmd_card,
-            "products": cmd_products, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
+            "products": cmd_products, "shop-goods": cmd_shop_goods, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
             "preview-again": lambda env, args: cmd_preview(env, args, again=True), "create": cmd_create,
             "create-again": lambda env, args: cmd_create(env, args, again=True), "settle": cmd_settle,
             "template": cmd_template, "doc": cmd_doc}
