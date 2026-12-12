@@ -123,7 +123,7 @@ def rig(tmp_path, monkeypatch):
     }
     (home / "config.json").write_text(json.dumps(config), encoding="utf-8")
     (home / "agent" / "watch.json").write_text(json.dumps(
-        {"ignored": [{"label": "直播投放专群", "ref": "", "why": "测试忽略", "kind": "ignore"}]}), encoding="utf-8")
+        {"marks": {GROUP_REF: {"scope": "ignore", "scope_at": 1_800_000_000.0, "why": "测试忽略"}}}), encoding="utf-8")
     workspace.mkdir()
     (workspace / "limits.json").write_text(json.dumps(LIMITS), encoding="utf-8")
     monkeypatch.setenv("CLAUDE_RELAY_HOME", str(home))
@@ -137,7 +137,7 @@ def rig(tmp_path, monkeypatch):
     client = FakeClient()
     wall = FloatClock()
     watch = LiveWatch(settings, engine, store, relay=relay, client=client, clock=wall, mono=wall,
-                      start_advisor=True)
+                      start_advisor=True, start_background=False)
     watch.start()
     yield type("Rig", (), {"settings": settings, "engine": engine, "store": store, "fake": fake,
                            "clock": clock, "wall": wall, "relay": relay, "client": client, "watch": watch,
@@ -190,7 +190,7 @@ def test_check_all_green_and_node_bin_fallback(rig, capsys):
 
 
 def test_check_warns_when_watch_json_not_ignoring_and_duplicate_names(rig):
-    (rig.home / "agent" / "watch.json").write_text(json.dumps({"ignored": []}), encoding="utf-8")
+    (rig.home / "agent" / "watch.json").write_text(json.dumps({"marks": {}}), encoding="utf-8")
     lines, problems, _ = live_settings.check(rig.settings, relay=rig.relay)
     assert any("未将「直播投放专群」标为 ignore" in p for p in problems)
     rig.relay.groups.append({"ref": OTHER_REF, "name": "直播投放专群", "kind": "group"})
@@ -453,3 +453,55 @@ def test_outbox_splits_over_1500_chars_and_state_0600(rig):
     assert "".join(texts) == long_text
     mode = stat.S_IMODE((rig.settings.workspace / "live_watch.json").stat().st_mode)
     assert mode & 0o077 == 0
+
+
+# ---- M2 审查修复回归测试 ---------------------------------------------------------------------------------------------
+
+def test_watch_ignores_checks_marks_scope_and_30_day_expiry(rig):
+    now = rig.wall()
+    path = rig.home / "agent" / "watch.json"
+    # 29 天前标的 ignore 仍有效，剩余约 1 天
+    path.write_text(json.dumps({"marks": {GROUP_REF: {"scope": "ignore", "scope_at": now - 29 * 86400}}}))
+    assert live_settings.watch_ignores(rig.settings, GROUP_REF, now=now)
+    remaining = live_settings.ignore_remaining_days(rig.settings, GROUP_REF, now=now)
+    assert remaining == pytest.approx(1.0, abs=0.01)
+    # 满 30 天（IGNORE_SEC）即失效；scope 为 ours 也无效
+    path.write_text(json.dumps({"marks": {GROUP_REF: {"scope": "ignore", "scope_at": now - 30 * 86400}}}))
+    assert not live_settings.watch_ignores(rig.settings, GROUP_REF, now=now)
+    assert live_settings.ignore_remaining_days(rig.settings, GROUP_REF, now=now) is None
+    path.write_text(json.dumps({"marks": {GROUP_REF: {"scope": "ours", "scope_at": now}}}))
+    assert not live_settings.watch_ignores(rig.settings, GROUP_REF, now=now)
+
+
+def test_advisor_rolls_back_history_on_error_and_keeps_registered_card(rig):
+    advisor = rig.watch.advisor
+    # 第一轮先正常问一句，留下干净的历史
+    rig.client.replies.append(_Reply("第一轮正常"))
+    assert advisor.ask("先查一下") == "第一轮正常"
+    saved = json.loads(json.dumps(advisor.history))
+    # 第二轮：工具已出 Q1，紧接着模型第二步抛 ModelError（或工具结果写回后模型超时）
+    rig.client.replies += [
+        _Reply("", (("live_prepare_action", {"action": "heat_start", "params": {
+            "mode": "nobid", "budget": 100, "duration": 1.5, "videos": ["74123456789"]}}),)),
+        ModelError("timeout", "等了 120 秒，模型没有答复。"),
+    ]
+    reply = advisor.ask("出条放量然后总结一下")
+    assert "参谋暂时没答上来" in reply and "【待审批 Q1｜新建素材追投】" in reply
+    assert advisor.history == saved                         # 无残留未配对 tool_use
+    # 后续再问一句照常成功，不会因历史残缺报 400
+    rig.client.replies.append(_Reply("第三轮正常"))
+    assert advisor.ask("继续") == "第三轮正常"
+
+
+def test_step_resets_cursor_on_reset_or_dropped_and_idle_wait_5s(rig):
+    assert rig.watch._wait() == 5.0
+    rig.watch.state["cursor"] = 99999
+    rig.relay.event_batches.append({"events": [], "last": 12, "first": 13, "reset": True, "now": rig.wall()})
+    rig.watch.step(0.0)
+    assert rig.watch.state["cursor"] == 12
+    rig.watch.state["cursor"] = 99999
+    rig.relay.event_batches.append({"events": [], "last": 20, "first": 21, "dropped": True, "now": rig.wall()})
+    rig.watch.step(0.0)
+    assert rig.watch.state["cursor"] == 20
+    rig.watch.tell("待发送")
+    assert rig.watch._wait() == 0.0

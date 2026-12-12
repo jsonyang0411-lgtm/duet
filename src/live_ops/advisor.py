@@ -210,8 +210,13 @@ class Advisor:
         self.day = today
 
     def ask(self, text: str, images: Sequence[Any] = ()) -> str:
-        """跑一轮参谋对话；返回给微信群的文字（模型的话经清洗，真实待批卡由代码附在末尾）。"""
+        """跑一轮参谋对话；返回给微信群的文字（模型的话经清洗，真实待批卡由代码附在末尾）。
+
+        异常时整轮回滚 ``history``，绝不残留未配对的 ``tool_use`` 导致后续请求永久 400；
+        异常前本轮已登记成功的待批卡仍然有效，附在报错摘要后返回。
+        """
         self._fresh_session()
+        saved_len = len(self.history)
         before = {r["plan_id"] for r in self.store.pending()}
         blocks = [{"type": "text", "text": str(text or "（看图分析）")}]
         blocks += [{"type": "image", "path": str(p)} for p in images]
@@ -219,9 +224,11 @@ class Advisor:
         try:
             answer = self._converse()
         except ModelError as e:
-            return f"参谋暂时没答上来：{sanitize_error(e.text)}"
+            del self.history[saved_len:]
+            answer = f"参谋暂时没答上来：{sanitize_error(e.text)}"
         except Exception as e:
-            return f"参谋出错了（{type(e).__name__}）：{sanitize_error(e)}"
+            del self.history[saved_len:]
+            answer = f"参谋出错了（{type(e).__name__}）：{sanitize_error(e)}"
         cards = [r["card_text"] for r in self.store.pending() if r["plan_id"] not in before]
         return "\n\n".join([part for part in (answer, *cards) if part])
 

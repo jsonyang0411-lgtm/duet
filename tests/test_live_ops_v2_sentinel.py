@@ -1,0 +1,344 @@
+"""LiveOps v2 M3 离线测试：主动哨兵（sentinel.py）、全平台只读体检（health_watch.py）与后台线程集成。
+
+全部离线：千川命令行用 ``RealQc`` / ``FakeQc``，平台命令行与锁用替身，模型不启动；不写真实账号或密钥。
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import stat
+import time
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from src.live_ops import health_watch as hw
+from src.live_ops import settings as live_settings
+from src.live_ops.sentinel import Sentinel
+from src.live_ops.store import LiveStore
+from src.live_ops.watch import LiveWatch
+from test_live_ops_engine import APPROVER, CUSTOM, HOST, LIMITS, NOBID, PLAN, Clock, RealQc, _real_task
+from test_live_ops_v2_watch import GROUP_REF, FakeClient, FakeRelay
+
+
+class Rig:
+    pass
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / "agent").mkdir(parents=True)
+    key = home / "key"
+    key.write_text("sk-test-not-real\n", encoding="utf-8")
+    ws = tmp_path / "live-ops-workspace"
+    ws.mkdir()
+    (ws / "limits.json").write_text(json.dumps(LIMITS), encoding="utf-8")
+    config = {
+        "relay_url": "http://127.0.0.1:8790", "token": "invented",
+        "platforms": {"dy": str(tmp_path / "dy"), "xhs": str(tmp_path / "xhs"), "jst": str(tmp_path / "jst"),
+                      "node_bin": "/fake/node"},
+        "agent": {"provider": {"protocol": "openai", "base_url": "https://api.deepseek.com",
+                               "model": "deepseek-flash", "key_file": str(key)}},
+        "live_ops": {"workspace": str(ws), "chat_name": "直播投放专群"},
+    }
+    (home / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (home / "agent" / "watch.json").write_text(json.dumps(
+        {"marks": {GROUP_REF: {"scope": "ignore", "scope_at": 1_800_000_000.0}}}))
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(home))
+    settings = live_settings.load(home / "config.json")
+    fake = RealQc()
+    clock = Clock()
+    wall = type("Wall", (), {"t": 1_800_000_000.0, "__call__": lambda self: self.t})()
+    engine = live_settings.load_qc_engine().Engine(ws, copy.deepcopy(LIMITS), fake, now=clock, hostname=lambda: HOST)
+    store = LiveStore(ws, now=lambda: clock().timestamp())
+    sent = []
+    r = Rig()
+    r.settings, r.fake, r.clock, r.wall, r.engine, r.store, r.home, r.ws = (
+        settings, fake, clock, wall, engine, store, home, ws)
+    r.notify = lambda text, files=(): sent.append((text, list(files or [])))
+    r.sent = sent
+    r.sentinel = Sentinel(settings, engine, store, r.notify, clock=wall)
+    yield r
+    store.close()
+
+
+def advance(rig, seconds):
+    rig.clock.at += timedelta(seconds=seconds)
+    rig.wall.t += seconds
+
+
+def nobid_task(cost=26.0, orders=0, name="叠投-爵士-100-1h"):
+    return _real_task(NOBID, name, "nobid", cost, orders, 100)
+
+
+# ---- 开播前体检与 5 分钟二次确认观察期 ----------------------------------------------------------------------------------
+
+def test_pre_live_check_only_alerts_on_problem_once_a_day(rig):
+    rig.clock.at = rig.clock.at.replace(hour=9, minute=29)
+    rig.sentinel.tick()
+    assert not any("开播前体检" in t for t, _ in rig.sent)
+    rig.clock.at = rig.clock.at.replace(hour=9, minute=31)
+    rig.fake.read_code = 77
+    rig.sentinel.tick()
+    assert sum("开播前体检有问题" in t for t, _ in rig.sent) == 1
+    rig.fake.read_code = 0
+    rig.sentinel.tick()
+    assert sum("开播前体检有问题" in t for t, _ in rig.sent) == 1   # 每天只查一次
+
+
+def test_stop_loss_five_minute_confirm_and_order_clears_watch(rig):
+    rig.fake.tasks = {NOBID: nobid_task(26.0, 0)}
+    rig.sentinel.tick()
+    assert NOBID in rig.sentinel.state["nobid_watch"]
+    assert rig.store.pending() == [] and not any("止损预警" in t for t, _ in rig.sent)  # 首次过线只进观察期
+    advance(rig, 200)
+    rig.sentinel.tick()
+    assert rig.store.pending() == []
+    advance(rig, 101)
+    rig.sentinel.tick()
+    pending = rig.store.pending()
+    assert len(pending) == 1 and pending[0]["action"] == "heat_stop"
+    alerts = [t for t, _ in rig.sent if "止损预警" in t]
+    assert len(alerts) == 1 and "满 300s 二次确认仍 0 单" in alerts[0]
+    advance(rig, 60)
+    rig.sentinel.tick()
+    assert sum("止损预警" in t for t, _ in rig.sent) == 1    # 冷却期内不重复推
+
+    # 出单立即清除观察记录；再次 0 单重新计时
+    rig2 = copy.deepcopy(rig.sentinel.state["nobid_watch"])
+    rig.fake.tasks = {NOBID: nobid_task(26.0, 0)}
+    rig.sentinel.state["nobid_watch"] = {}
+    rig.sentinel.state["cooldowns"] = {}
+    rig.sentinel.tick()
+    advance(rig, 200)
+    rig.fake.tasks[NOBID]["metrics"]["total_pay_order_count_for_roi2_assist"]["value"] = 1
+    rig.sentinel.tick()
+    assert rig.sentinel.state["nobid_watch"] == {}
+    rig.fake.tasks[NOBID]["metrics"]["total_pay_order_count_for_roi2_assist"]["value"] = 0
+    rig.sentinel.tick()
+    assert NOBID in rig.sentinel.state["nobid_watch"] and rig2 is not None
+
+
+def test_dual_threshold_pudi_30_vs_nobid_25(rig):
+    pudi = "90123701"
+    rig.fake.tasks = {
+        NOBID: nobid_task(26.0, 0, "叠投-爵士-100-1h"),
+        pudi: _real_task(pudi, "铺底-短檐-100-2h", "nobid", 26.0, 0, 100),
+    }
+    rig.sentinel.tick()
+    advance(rig, 301)
+    rig.sentinel.tick()
+    assert [r["plan_id"] for r in rig.store.pending()] == ["Q1"]
+    assert rig.store.get("Q1")["card_text"].find(NOBID) >= 0
+    # 铺底花到 ¥30 才触发
+    rig.fake.tasks[pudi]["metrics"]["stat_cost_for_roi2_assist"]["value"] = 30.0
+    rig.sentinel.tick()
+    advance(rig, 301)
+    rig.sentinel.tick()
+    assert rig.store.get("Q1") is not None and rig.store.get("Q2") is not None
+    assert rig.store.get("Q2")["action"] == "heat_stop" and pudi in rig.store.get("Q2")["card_text"]
+
+
+# ---- 控本低预算跳过已暂停、15 分钟三表战报、熔断与下播归档 ----------------------------------------------------------------
+
+def test_low_budget_skips_paused_and_ended_custom_tasks(rig):
+    rig.fake.tasks = {
+        CUSTOM: _real_task(CUSTOM, "控本-在跑-200", "custom", 170, 3, 200, bid=30),
+        "90123711": _real_task("90123711", "控本-暂停-200", "custom", 195, 3, 200, bid=30, group="paused"),
+        "90123712": _real_task("90123712", "控本-结束-200", "custom", 195, 3, 200, bid=30, group="ended"),
+        NOBID: nobid_task(10.0, 1),
+    }
+    rig.sentinel.tick()
+    alerts = [t for t, _ in rig.sent if "预算只剩" in t]
+    assert len(alerts) == 1 and "#1" in alerts[0] and "已花 ¥170 / ¥200" in alerts[0]
+
+
+def test_report_every_15_min_with_png_and_stops_off_air(rig):
+    rig.fake.tasks = {NOBID: nobid_task(10.0, 1)}
+    rig.sentinel.tick()
+    assert len(rig.sent) == 1 and len(rig.sent[0][1]) == 1 and rig.sent[0][1][0].endswith(".png")
+    advance(rig, 600)
+    rig.sentinel.tick()
+    assert len(rig.sent) == 1
+    advance(rig, 301)
+    rig.sentinel.tick()
+    assert len(rig.sent) == 2
+    rig.fake.plan["status"] = {"deliveryTypeName": "LiveRoomOff", "delivery": "直播间未开播"}
+    advance(rig, 901)
+    rig.sentinel.tick()
+    assert len(rig.sent) == 2                                # 下播即停周期战报
+
+
+@pytest.mark.parametrize("code", [76, 77, 79])
+def test_urgent_wall_pause_blocks_commit_and_recovers(rig, code):
+    rig.fake.tasks = {NOBID: nobid_task(10.0, 1)}
+    rig.fake.read_code = code
+    rig.sentinel.tick()
+    pause = json.loads((rig.ws / ".locks" / "write_pause.json").read_text())
+    assert pause["code"] == code and rig.sentinel.state["paused_until"] == rig.wall.t + 300
+    plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
+    with pytest.raises(Exception) as caught:
+        rig.engine.commit(plan["plan_id"], plan["digest"], APPROVER)
+    assert caught.value.code == code and rig.fake.executed() == []
+    advance(rig, 100)
+    rig.fake.calls.clear()
+    rig.sentinel.tick()
+    assert rig.fake.calls == []                              # 暂停期内不读平台
+    advance(rig, 201)
+    rig.fake.read_code = 0
+    rig.sentinel.tick()
+    assert not (rig.ws / ".locks" / "write_pause.json").exists()
+    assert any("千川恢复正常" in t for t, _ in rig.sent)
+
+
+def test_normal_read_failure_alerts_only_after_two_rounds(rig):
+    rig.sentinel.state["doctor_day"] = "2026-12-08"           # 跳过开播前体检，单测巡检两轮失败规则
+    rig.fake.read_code = 1
+    rig.sentinel.tick()
+    assert rig.sent == []
+    rig.sentinel.tick()
+    assert len(rig.sent) == 1 and "连续 2 轮读不到" in rig.sent[0][0]
+
+
+def test_offline_archive_after_15_minutes_once(rig):
+    rig.fake.tasks = {NOBID: nobid_task(10.0, 2)}
+    rig.sentinel.tick()
+    rig.sent.clear()
+    rig.fake.plan["status"] = {"deliveryTypeName": "LiveRoomOff", "delivery": "直播间未开播"}
+    rig.sentinel.tick()
+    advance(rig, 899)
+    rig.sentinel.tick()
+    assert not (rig.ws / "sessions" / "2026-12-08-summary.md").exists()
+    advance(rig, 2)
+    rig.sentinel.tick()
+    summary = rig.ws / "sessions" / "2026-12-08-summary.md"
+    assert summary.is_file() and "直播投放复盘" in summary.read_text(encoding="utf-8")
+    assert len(rig.sent) == 1 and "下播复盘" in rig.sent[0][0]
+    advance(rig, 1200)
+    rig.sentinel.tick()
+    assert len(rig.sent) == 1 and rig.sentinel.state["session"] is None
+    mode = stat.S_IMODE((rig.ws / "sentinel_state.json").stat().st_mode)
+    assert mode & 0o077 == 0
+
+
+# ---- 全平台只读掉线体检 -----------------------------------------------------------------------------------------------
+
+class FakePlatforms:
+    def __init__(self, rig, monkeypatch):
+        self.busy = False
+        self.stops = {"dy": None, "xhs": None}
+        self.jst_code = 0
+        self.checked = []
+
+        class Lock:
+            def __init__(self, path, wait=0):
+                pass
+
+            def __enter__(self):
+                if self.outer.busy:
+                    raise TimeoutError("lock busy")
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        Lock.outer = self
+        monkeypatch.setattr(hw.platforms, "CliLock", Lock)
+        monkeypatch.setattr(hw.platforms, "config", lambda raw: {
+            "dirs": {"dy": Path("/dy"), "xhs": Path("/xhs"), "jst": Path("/jst")},
+            "node": "/fake/node", "dy_expect_shop_id": "12345678", "jst_expect_uid": "88001",
+            "preview_timeout_sec": 60})
+        monkeypatch.setattr(hw.platforms, "login_check", self._login_check)
+        monkeypatch.setattr(hw.platforms, "samples_mine_argv", lambda cfg: ["/fake/node", "bin/jst.mjs", "samples", "--mine"])
+        monkeypatch.setattr(hw.platforms, "cli_env", lambda cfg: {})
+        monkeypatch.setattr(hw.platforms, "run_cli", self._run_cli)
+        monkeypatch.setattr(hw.platforms, "parse_json", lambda text: json.loads(text) if text else {})
+
+    def _login_check(self, cfg, sleep=None):
+        self.checked.append("dy/xhs")
+        return {"platforms": {k: {"stopped": v} for k, v in self.stops.items()}}
+
+    def _run_cli(self, argv, cwd, **kw):
+        assert "--execute" not in argv
+        self.checked.append("jst")
+        return type("Run", (), {"exit_code": self.jst_code, "stdout": '{"rows": []}' if self.jst_code == 0 else "",
+                                "stderr": "登录失效" if self.jst_code else "", "error": "", "stopped": ""})()
+
+
+def test_health_watch_transitions_lock_busy_quiet_hours_and_recovery(rig, monkeypatch):
+    plat = FakePlatforms(rig, monkeypatch)
+    notices = []
+    health = hw.HealthWatch(rig.settings, rig.engine, lambda target, text: notices.append((target, text)),
+                            live_chat_ref=GROUP_REF, clock=rig.wall)
+    health.tick()
+    assert notices == [] and plat.checked == ["dy/xhs", "jst"]
+    # 锁忙跳过本轮：不探测、不报警、也不把已有异常误报恢复
+    plat.busy = True
+    plat.stops["dy"] = {"verdict": "login", "exit_code": 77, "message": "登录失效"}
+    health.tick()
+    assert notices == [] and plat.checked == ["dy/xhs", "jst"]
+    # 锁释放后抖店掉线：立刻通知管理员
+    plat.busy = False
+    health.tick()
+    assert notices[-1][0] == "admin" and "抖店异常：登录失效" in notices[-1][1]
+    count = len(notices)
+    health.tick()
+    assert len(notices) == count                             # 未恢复不刷屏
+    advance(rig, 4 * 3600 + 1)
+    health.tick()
+    assert len(notices) == count + 1 and "还没恢复" in notices[-1][1]
+    # 夜间 23:00–08:00 静默，08:00 顺延补发
+    plat.stops["xhs"] = {"verdict": "wall", "exit_code": 76, "message": "验证码"}
+    rig.wall.t = rig.clock.at.replace(hour=23, minute=30).timestamp()
+    health.tick()
+    assert len(notices) == count + 1
+    rig.wall.t = rig.clock.at.replace(hour=8, minute=0).timestamp() + 86400
+    health.tick()
+    assert "小红书千帆" in notices[-1][1]
+    # 恢复立即通知（不受静默限制）
+    plat.stops = {"dy": None, "xhs": None}
+    rig.wall.t = rig.clock.at.replace(hour=23, minute=40).timestamp() + 86400
+    health.tick()
+    assert any("已恢复" in t for _, t in notices[-2:])
+
+
+def test_health_watch_ignore_expiry_and_live_target(rig, monkeypatch):
+    FakePlatforms(rig, monkeypatch)
+    notices = []
+    rig.settings.health_notify_target = "live"
+    (rig.home / "agent" / "watch.json").write_text(json.dumps(
+        {"marks": {GROUP_REF: {"scope": "ignore", "scope_at": rig.wall.t - 28 * 86400}}}))
+    health = hw.HealthWatch(rig.settings, rig.engine, lambda target, text: notices.append((target, text)),
+                            live_chat_ref=GROUP_REF, clock=rig.wall)
+    health.tick()
+    assert notices and notices[-1][0] == "live" and "还剩 2.0 天到期" in notices[-1][1]
+    # 续期后恢复
+    (rig.home / "agent" / "watch.json").write_text(json.dumps(
+        {"marks": {GROUP_REF: {"scope": "ignore", "scope_at": rig.wall.t}}}))
+    health.tick()
+    assert "直播群忽略标记已恢复" in notices[-1][1]
+
+
+# ---- 后台线程集成与 Windows 脚本 ---------------------------------------------------------------------------------------
+
+def test_live_watch_background_threads_integrated(rig):
+    relay = FakeRelay()
+    watch = LiveWatch(rig.settings, rig.engine, rig.store, relay=relay, client=FakeClient(),
+                      clock=rig.wall, mono=rig.wall, start_advisor=True, start_background=True)
+    watch.start()
+    try:
+        assert len(watch._bg_threads) == 2 and all(t.is_alive() for t in watch._bg_threads)
+    finally:
+        watch.stop()
+    assert all(not t.is_alive() for t in watch._bg_threads)
+
+
+def test_windows_scripts_are_crlf():
+    for name in ("start-live-ops.cmd", "start-qianchuan-chrome.cmd"):
+        raw = (live_settings.ROOT / "tools" / "live_ops" / name).read_bytes()
+        assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), name
+    doc = (live_settings.ROOT / "tools" / "live_ops" / "DEPLOY-WINDOWS-V2.md").read_text(encoding="utf-8")
+    assert "忽略『直播投放专群』" in doc and "--check" in doc and "wxid_" not in doc

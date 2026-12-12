@@ -9,11 +9,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.agent import settings as agent_settings
+from src.agent.scope import IGNORE_SEC
 from src.agent.settings import SettingsError, load_module
 from src.agent.wechat import FEATURES, Relay, RelayError
 
@@ -147,25 +149,30 @@ def resolve_chat_ref(settings: LiveSettings, relay: Relay) -> str:
     return find_chat_ref(relay, settings.chat_name)
 
 
-def watch_ignores(settings: LiveSettings, chat_ref: str) -> bool:
-    """达人 ``watch.json`` 的 ``ignored`` 名单里是否已包含这个直播群（按 ref 或群名）。"""
+def ignore_remaining_days(settings: LiveSettings, chat_ref: str, now: Optional[float] = None) -> Optional[float]:
+    """达人 ``watch.json`` 的 ``marks[chat_ref]`` 中 ``ignore`` 标记的剩余有效天数；未忽略或已过期返回 ``None``。"""
     path = settings.home / "agent" / "watch.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    ignored = data.get("ignored") if isinstance(data, dict) else None
-    if not isinstance(ignored, list):
-        return False
-    key = "".join(settings.chat_name.split()).casefold()
-    for item in ignored:
-        if not isinstance(item, dict):
-            continue
-        if chat_ref and item.get("ref") == chat_ref:
-            return True
-        if key and "".join(str(item.get("label") or "").split()).casefold() == key:
-            return True
-    return False
+        return None
+    marks = data.get("marks") if isinstance(data, dict) else None
+    mark = marks.get(chat_ref) if isinstance(marks, dict) and chat_ref else None
+    if not isinstance(mark, dict) or mark.get("scope") != "ignore":
+        return None
+    at = mark.get("scope_at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return None
+    ts = time.time() if now is None else now
+    elapsed = ts - min(float(at), ts)
+    if elapsed >= IGNORE_SEC:
+        return None
+    return max(0.0, (IGNORE_SEC - elapsed) / 86400.0)
+
+
+def watch_ignores(settings: LiveSettings, chat_ref: str, now: Optional[float] = None) -> bool:
+    """达人 ``watch.json`` 的 ``marks[chat_ref]`` 是否在 30 天（``IGNORE_SEC``）有效期内标为 ``ignore``。"""
+    return ignore_remaining_days(settings, chat_ref, now=now) is not None
 
 
 def check(settings: LiveSettings, relay: Optional[Relay] = None,
@@ -196,10 +203,12 @@ def check(settings: LiveSettings, relay: Optional[Relay] = None,
             ref = ""
             problems.append(f"直播专属群解析失败：{e}")
         if ref:
-            ignored = watch_ignores(settings, ref)
-            lines.append(f"达人 watch.json 已忽略直播群：{'✅' if ignored else '❌ 未忽略'}")
+            remaining = ignore_remaining_days(settings, ref)
+            ignored = remaining is not None
+            days_text = f"（剩余 {remaining:.1f} 天）" if remaining is not None else ""
+            lines.append(f"达人 watch.json 已忽略直播群：{'✅' if ignored else '❌ 未忽略或已过期'}{days_text}")
             if not ignored:
-                problems.append(f"达人 watch.json 未将「{settings.chat_name or ref}」标为 ignore："
+                problems.append(f"达人 watch.json 未将「{settings.chat_name or ref}」标为 ignore（或已满 30 天过期）："
                                 f"请先在管理员私聊给达人助手发「忽略『{settings.chat_name or '直播投放专群'}』」，防止两个 Agent 抢答")
     finally:
         if own_relay:

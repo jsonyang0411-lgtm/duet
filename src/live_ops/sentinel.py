@@ -1,0 +1,296 @@
+"""LiveOps v2 主动哨兵：嵌入 ``src.live_ops`` 后台线程，只经 ``qc_engine`` 读数与出 ``prepare`` 待批卡，绝不 ``commit``。
+
+- 开播前体检：每天到 ``pre_live_check_time`` 跑一次 ``doctor``，仅异常推送。
+- 放量止损：首次消耗 ≥ 阈值（铺底默认 ¥30，其余默认 ¥25）且 0 单，先在 ``sentinel_state.json`` 的 ``nobid_watch``
+  记录过线时间戳；满 ``nobid_confirm_sec``（默认 300s）复查仍在投且仍 0 单才出关停待批卡，期间出单或结束自动清零。
+- 控本低预算：仅扫 ``is_running_task``（跳过已暂停与已结束），剩余预算 < 20% 提醒，带冷却。
+- 战报：大计划 ``delivery-ok`` 时每 ``report_interval_min`` 分钟推 1 条「摘要 + 三表 PNG 长图」。
+- 风控熔断：76 / 77 / 79 立即写 ``.locks/write_pause.json`` 阻断 ``commit``，5 分钟后复查，恢复即撤标记并通知。
+- 下播归档：转 ``live-room-off`` 满 15 分钟写 ``sessions/<日期>-summary.md`` 并推终版战报，同场不重复归档。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, List, Optional
+
+from .settings import LiveSettings, load_qc_engine
+from .store import LiveStore
+
+PAUSE_SEC = 300.0
+IDLE_POLL_SEC = 300.0
+ARCHIVE_AFTER_SEC = 900.0
+LOW_BUDGET_LEFT = 0.20
+FAILS_BEFORE_ALERT = 2
+
+URGENT_HELP = {
+    76: "千川出了验证码或在限流：到 9224 Chrome 过一下验证码，或等限流解除",
+    77: "千川登录掉了：到 9224 Chrome 重新登录",
+    79: "9224 Chrome 登录的不是绑定的千川账号：换回绑定账号",
+}
+
+
+class Sentinel:
+    def __init__(self, settings: LiveSettings, engine: Any, store: LiveStore,
+                 notify: Callable[[str, List[str]], Any], *, clock: Callable[[], float] = time.time,
+                 sleep: Callable[[float], Any] = time.sleep, log: Optional[Callable[[str], Any]] = None) -> None:
+        self.settings, self.engine, self.store = settings, engine, store
+        self.notify = notify
+        self.clock, self._sleep = clock, sleep
+        self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + "[sentinel] " + msg, flush=True))
+        self.qc = load_qc_engine()
+        self.state_path = self.settings.workspace / "sentinel_state.json"
+        self.pause_path = self.settings.workspace / ".locks" / "write_pause.json"
+        self.stopping = False
+        self.state = self._load()
+
+    # ---- 状态 ----
+    def _fresh(self) -> dict:
+        return {"doctor_day": "", "session": None, "nobid_watch": {}, "cooldowns": {},
+                "fail_streak": 0, "paused_until": 0.0, "paused_code": 0}
+
+    def _load(self) -> dict:
+        state = self._fresh()
+        try:
+            saved = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                for key in state:
+                    if key in saved and isinstance(saved[key], type(state[key])):
+                        state[key] = saved[key]
+        except (OSError, ValueError):
+            pass
+        return state
+
+    def _save(self) -> None:
+        tmp = self.state_path.with_name(self.state_path.name + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self.state, f, ensure_ascii=False)
+        os.replace(str(tmp), str(self.state_path))
+        os.chmod(str(self.state_path), 0o600)
+
+    # ---- 提醒与冷却 ----
+    def _cooling(self, key: str, ts: float) -> bool:
+        horizon = float(self.engine.limits["sentinel"]["alert_cooldown_min"]) * 60.0
+        return ts - float(self.state["cooldowns"].get(key, float("-inf"))) < horizon
+
+    def _alert(self, key: str, text: str, ts: float) -> None:
+        if not self._cooling(key, ts):
+            self.notify(text, [])
+            self.state["cooldowns"][key] = ts
+
+    def _trip(self, code: int, ts: float) -> None:
+        until = ts + PAUSE_SEC
+        self.pause_path.parent.mkdir(parents=True, exist_ok=True)
+        self.pause_path.write_text(json.dumps({"code": code, "until": until, "at": ts}), encoding="utf-8")
+        self.state["paused_until"], self.state["paused_code"] = until, code
+        self.state["cooldowns"].pop(f"exit:{code}", None)
+        self._alert(f"exit:{code}", f"🚨 {URGENT_HELP.get(code, '千川读取被拦')}（退出码 {code}）。"
+                                    f"写操作已暂停，{int(PAUSE_SEC // 60)} 分钟后自动复查。", ts)
+
+    def _recover(self) -> None:
+        self.pause_path.unlink(missing_ok=True)
+        code = self.state["paused_code"]
+        self.state["paused_until"], self.state["paused_code"] = 0.0, 0
+        self.state["cooldowns"].pop(f"exit:{code}", None)
+        self.notify("✅ 千川恢复正常，哨兵继续巡检，写操作已放开。", [])
+
+    def _call(self, fn: Callable, *args: Any, **kwargs: Any) -> tuple:
+        try:
+            return fn(*args, **kwargs), None
+        except self.qc.EngineError as e:
+            return None, e
+
+    # ---- 一轮巡检 ----
+    def tick(self) -> None:
+        ts = float(self.clock())
+        now = self.engine.now()
+        horizon = float(self.engine.limits["sentinel"]["alert_cooldown_min"]) * 60.0
+        self.state["cooldowns"] = {k: v for k, v in self.state["cooldowns"].items() if ts - v < horizon}
+        try:
+            if ts < float(self.state["paused_until"]):
+                return
+            self._pre_live_check(now, ts)
+            if ts >= float(self.state["paused_until"]):
+                self._poll(ts)
+        finally:
+            self._save()
+
+    def _pre_live_check(self, now: datetime, ts: float) -> None:
+        day = now.strftime("%Y-%m-%d")
+        conf = self.engine.limits["sentinel"]
+        if self.state["doctor_day"] == day or now.strftime("%H:%M") < conf["pre_live_check_time"]:
+            return
+        self.state["doctor_day"] = day
+        result, err = self._call(self.engine.doctor)
+        if err is not None:
+            if err.code in self.qc.URGENT_EXITS:
+                self._trip(err.code, ts)
+                return
+            self._alert("doctor", f"开播前体检有问题：\n· {err.message}", ts)
+            return
+        report, code = result
+        if code != self.qc.EXIT_OK or not report.get("ok"):
+            problems = [str(p) for p in report.get("problems") or []] or [f"退出码 {code}"]
+            self._alert("doctor", "开播前体检有问题：\n" + "\n".join(f"· {p}" for p in problems), ts)
+
+    def _poll(self, ts: float) -> None:
+        snap, err = self._call(self.engine.snapshot, fresh=True)
+        if err is not None:
+            if err.code in self.qc.URGENT_EXITS:
+                self._trip(err.code, ts)
+                return
+            if err.code == self.qc.EXIT_USAGE and not self.state["session"]:
+                self.state["fail_streak"] = 0
+                return
+            self.state["fail_streak"] += 1
+            if self.state["fail_streak"] >= FAILS_BEFORE_ALERT:
+                self._alert("read_failed", f"⚠️ 哨兵连续 {self.state['fail_streak']} 轮读不到千川数据："
+                                           f"{err.message}。请看一眼 9224 Chrome。", ts)
+            return
+        if self.state["paused_code"]:
+            self._recover()
+        self.state["fail_streak"] = 0
+        plan = snap["plan"]
+        if plan["status"] == self.qc.LIVE_STATUS:
+            if not self.state["session"]:
+                self.state["session"] = {"day": self.engine.day(), "plan_id": plan["id"],
+                                         "last_report_at": None, "off_since": None}
+            self.state["session"]["off_since"] = None
+            self._stop_loss(snap, ts)
+            if self.state["paused_code"]:
+                return
+            self._low_budget(snap, ts)
+            self._report(snap, ts)
+        elif plan["status"] == self.qc.OFF_STATUS and self.state["session"]:
+            session = self.state["session"]
+            if session["off_since"] is None:
+                session["off_since"] = ts
+            elif ts - float(session["off_since"]) >= ARCHIVE_AFTER_SEC:
+                self._archive(session, ts)
+
+    # ---- 止损、低预算、战报与归档 ----
+    def _stop_loss(self, snap: dict, ts: float) -> None:
+        confirm_sec = float(self.qc.sentinel_setting(self.engine.limits, "nobid_confirm_sec"))
+        over = {t["task_id"]: t for t in snap["heat_tasks"]
+                if t["mode"] == "nobid" and not t["ended"] and t["orders"] == 0
+                and t["cost"] is not None and t["cost"] + self.qc.EPS >= float(t["stop_loss_threshold"])}
+        watch = self.state["nobid_watch"]
+        for gone in [k for k in watch if k not in over]:
+            del watch[gone]                                     # 期间出单、结束或回落：立即清除观察记录
+        for task_id, task in over.items():
+            first = watch.get(task_id)
+            if first is None:
+                watch[task_id] = ts
+                first = ts
+            if ts - float(first) + self.qc.EPS < confirm_sec:
+                continue
+            key = f"stop:{task_id}"
+            if self._cooling(key, ts):
+                continue
+            plan, err = self._call(self.engine.prepare, "heat_stop",
+                                   {"task": task_id, "plan_id": snap["plan"]["id"]}, source="sentinel")
+            if err is not None:
+                if err.code in self.qc.URGENT_EXITS:
+                    self._trip(err.code, ts)
+                    return
+                self._alert(f"{key}:err", f"🚨 #{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单，"
+                                          f"但关停单没出成：{err.message}。请到千川页面手动处理。", ts)
+                continue
+            self.store.register(plan, source="sentinel")
+            self.notify(f"🚨 止损预警：#{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单"
+                        f"（满 {int(confirm_sec)}s 二次确认仍 0 单，阈值 ¥{self.qc.fmt(task['stop_loss_threshold'])}）\n"
+                        f"{plan['card_text']}", [])
+            self.state["cooldowns"][key] = ts
+
+    def _low_budget(self, snap: dict, ts: float) -> None:
+        for task in snap["heat_tasks"]:
+            budget, cost = task.get("budget"), task.get("cost")
+            if (task.get("mode") != "custom" or not self.qc.is_running_task(task)
+                    or not budget or cost is None):
+                continue                                        # 仅调控中；跳过已暂停与已结束
+            left = 1.0 - cost / budget
+            if left < LOW_BUDGET_LEFT:
+                number = task.get("short_no")
+                self._alert(f"custom_budget_low:{task['task_id']}",
+                            f"⚠️ 控成本 #{number}（{task.get('name') or task.get('video_label')}）预算只剩 "
+                            f"{max(0.0, left) * 100:.0f}%（已花 ¥{self.qc.fmt(cost)} / ¥{self.qc.fmt(budget)}）。"
+                            f"要续量发「加预算 #{number} <金额>」。", ts)
+
+    def _report(self, snap: dict, ts: float) -> None:
+        session = self.state["session"]
+        interval = float(self.engine.limits["sentinel"]["report_interval_min"]) * 60.0
+        last = session["last_report_at"]
+        if last is not None and ts - float(last) < interval:
+            return
+        shot, err = self._call(self.engine.snapshot, fresh=False, plan_id=snap["plan"]["id"], png="auto")
+        data = shot if err is None else snap
+        files = [data["png_path"]] if data.get("png_path") else []
+        self.notify(data["summary_text"], files)
+        session["last_report_at"] = ts
+
+    def _archive(self, session: dict, ts: float) -> None:
+        snap, err = self._call(self.engine.snapshot, fresh=True, plan_id=session["plan_id"], png="auto")
+        if err is not None:
+            return
+        ledger = self.engine.ledger()
+        path = self.settings.workspace / "sessions" / f"{session['day']}-summary.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self._summary_md(session, snap, ledger), encoding="utf-8")
+        files = [snap["png_path"]] if snap.get("png_path") else []
+        self.notify("📋 下播复盘｜" + snap["summary_text"], files)
+        self.state["session"] = None
+        self.state["nobid_watch"] = {}
+
+    def _summary_md(self, session: dict, snap: dict, ledger: dict) -> str:
+        fmt = lambda v: "—" if v is None else self.qc.fmt(v) if isinstance(v, (int, float)) else str(v)  # noqa: E731
+        plan = snap["plan"]
+        basic = plan.get("basic") or {}
+        deltas = snap.get("deltas") or {}
+        lines = [
+            f"# {session['day']} 直播投放复盘", "",
+            f"- 大计划：{plan.get('name') or ''}（{plan['id']}），收场状态 {plan.get('status_text') or plan['status']}",
+            f"- 整体：消耗 ¥{fmt(plan.get('overall_cost'))}（较上轮 {fmt(deltas.get('overall_cost_delta'))}）｜"
+            f"成交 {fmt(plan.get('overall_orders'))} 单｜净 ROI {fmt(plan.get('overall_net_roi'))}｜"
+            f"支付 ROI {fmt(plan.get('overall_pay_roi'))}｜ROI 目标 {fmt(plan.get('roi_goal'))}",
+            f"- 主计划自身：消耗 ¥{fmt(basic.get('basic_cost'))}｜成交 {fmt(basic.get('basic_orders'))} 单｜"
+            f"净 ROI {fmt(basic.get('basic_net_roi'))}",
+            f"- 当日新增预算：¥{fmt(ledger.get('session_added_budget_yuan'))} / "
+            f"¥{fmt(ledger.get('session_added_budget_cap_yuan'))}｜降 ROI {ledger.get('roi_drops_today')} 次",
+            f"- 终版快照：{snap['snapshot_at']}", "",
+            "## 分组追投", "",
+        ]
+        for name, group in (snap.get("heat_groups") or {}).items():
+            inactive = group.get("inactive_summary") or {}
+            lines.append(f"- {name}：合计消耗 ¥{fmt(group.get('cost'))}｜成交 {fmt(group.get('orders'))} 单｜"
+                         f"净 ROI {fmt(group.get('net_roi'))}｜在跑 {len(group.get('running') or [])} 条，"
+                         f"已暂停/结束 {inactive.get('count', 0)} 条")
+        lines += ["", "## 素材追投明细", "", "| # | 素材 | 类型 | 预算 | 消耗 | 成交 | 净ROI | 状态 |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for task in snap["heat_tasks"]:
+            lines.append(f"| {fmt(task.get('short_no'))} | {task.get('name') or task.get('video_label')} | "
+                         f"{'放量' if task.get('mode') == 'nobid' else '控本'} | {fmt(task.get('budget'))} | "
+                         f"{fmt(task.get('cost'))} | {fmt(task.get('orders'))} | {fmt(task.get('net_roi'))} | "
+                         f"{task.get('status') or '—'} |")
+        lines += ["", "## 写操作", "", "| 单号 | 动作 | 结果 | 新增预算 | 时间 |", "|---|---|---|---|---|"]
+        for row in ledger.get("rows") or []:
+            lines.append(f"| {row.get('plan_id')} | {row.get('action')} | {row.get('state')} | "
+                         f"{fmt(row.get('budget_delta_yuan'))} | {row.get('at')} |")
+        return "\n".join(lines) + "\n"
+
+    # ---- 后台循环 ----
+    def run(self) -> None:
+        while not self.stopping:
+            try:
+                self.tick()
+            except Exception as e:
+                self.log(f"tick 出错（{type(e).__name__}: {e}）")
+            interval = (float(self.qc.sentinel_setting(self.engine.limits, "poll_interval_sec"))
+                        if self.state["session"] else IDLE_POLL_SEC)
+            deadline = time.monotonic() + interval
+            while not self.stopping and time.monotonic() < deadline:
+                self._sleep(min(0.5, max(0.0, deadline - time.monotonic())))

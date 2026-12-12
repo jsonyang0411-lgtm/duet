@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS approvals_group ON approvals(group_id);
 
 
 def fresh_state() -> dict:
-    return {"cursor": None, "seen": [], "outbox": [], "lost": [], "held_images": []}
+    return {"cursor": None, "seen": [], "outbox": [], "lost": [], "admin_outbox": [], "held_images": []}
 
 
 def checked_state(data: Any) -> dict:
@@ -53,9 +53,10 @@ def checked_state(data: Any) -> dict:
     if not isinstance(data.get("seen", []), list) or not all(isinstance(x, str) for x in data.get("seen", [])):
         raise ValueError("seen")
     state["seen"] = list(data.get("seen", []))[-SEEN_KEPT:]
-    if not Outbox.valid(data.get("outbox", []), data.get("lost", [])):
+    if not Outbox.valid(data.get("outbox", []), data.get("lost", [])) or not Outbox.valid(data.get("admin_outbox", []), []):
         raise ValueError("outbox")
     state["outbox"], state["lost"] = data.get("outbox", []), [int(x) for x in data.get("lost", [])]
+    state["admin_outbox"] = data.get("admin_outbox", [])
     held = data.get("held_images", [])
     if not isinstance(held, list) or not all(
             isinstance(x, dict) and isinstance(x.get("path"), str) and isinstance(x.get("at"), (int, float))

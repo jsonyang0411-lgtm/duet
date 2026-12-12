@@ -1,0 +1,66 @@
+# LiveOps v2（直播 2）Windows 拎包上线清单
+
+> 适用基线：分支 `feat/live-ops-v2`（含 `tools/live_ops/qc_engine.py` v2、`src/live_ops/` 独立守护门、主动哨兵与全平台只读体检）。
+> 红线：与达人 `src.agent.watch` 分进程、分群、分锁运行；对同事现有代码 0 行改动；模型只读 + `prepare` 提案，绝不持有 `commit` 或 Bash。
+
+---
+
+## 一、上线前检查（约 10 分钟）
+
+1. **代码与运行目录就位**
+   - 在 `C:\webot` 拉取并切到 `feat/live-ops-v2`（或合并后的发布分支）。
+   - 确认 `C:\eng\douyin-engineering` 已就位（`@ 72eacd6` 或更新），`node bin/dy.mjs --help` 可运行。
+   - 确认 `C:\qc-chrome` 专用 Chrome 配置目录可用，启动 `tools\live_ops\start-qianchuan-chrome.cmd`（独立 9224 端口 + 防休眠三参数），在打开的窗口里登录千川并停留在带 `aavid=` 的广告后台页。
+2. **创建工作区与限额文件**
+   - 新建目录 `C:\live-ops-workspace`，复制 `tools\live_ops\limits.example.json` 为 `C:\live-ops-workspace\limits.json`，把 `<填真实千川aavid>`、`<填真实抖店shop_id>`、`<Windows计算机名>`、`<填你的wxid>` 替换为真实值。
+   - 复制 `tools\live_ops\handbook.example.md` 为 `C:\live-ops-workspace\handbook.md`（可后续让参谋在 `sessions/` 下累积复盘）。
+3. **配置 `~/.claude-relay/config.json`**
+   在顶层新增 `live_ops` 段（与 `agent`、`platforms` 平级）：
+   ```json
+   {
+     "live_ops": {
+       "workspace": "C:/live-ops-workspace",
+       "dy_dir": "C:/eng/douyin-engineering",
+       "chat_name": "直播投放专群",
+       "chat_ref": "",
+       "dashboard_snapshot_path": "",
+       "dashboard_max_age_sec": 90,
+       "require_admin_flag": false,
+       "health_check_minutes": 60,
+       "health_notify_target": "admin",
+       "provider": null
+     }
+   }
+   ```
+   - `provider: null` 时直接复用 `agent.provider`；如需直播专用模型（Claude / Kimi / DeepSeek），按 `agent.provider` 相同结构填写。
+   - 若 Windows 上 `node` 不在 PATH，在 `platforms.node_bin` 填 `node.exe` 全路径；若配置了 `C:/eng/qianchuan-dashboard` 的 2 分钟快照 JSON，把路径填进 `dashboard_snapshot_path`（`prepare` / `commit` 关前重读与 `--fresh` 仍强制直连千川）。
+
+## 二、五步上线
+
+1. **建 2 人直播专属群并让达人助手忽略**
+   - 在微信里建一个仅「你 + 机器人」的群，群名例如「直播投放专群」。
+   - 在管理员私聊给达人助手发一句：`忽略『直播投放专群』`，确认达人 `watch.json` 的 `marks` 中该群 `scope` 为 `ignore`（30 天有效；到期前 3 天全平台体检会提前提醒续期）。
+2. **跑 `--check` 全绿验收**
+   ```bat
+   cd /d C:\webot
+   python -X utf8 -m src.live_ops --check
+   ```
+   确认以下 5 项全部 ✅：机器人 `chat_peek:1` / `agent_send:1` / `agent_events:1`、直播群唯一解析、达人 `watch.json` 已忽略（含剩余天数）、千川 `doctor`、模型密钥可读。若提示同名群不止一个，把 `--check` 打印的精确 `ref` 填入 `live_ops.chat_ref`。
+3. **启动 LiveOps 守护门**
+   - 双击运行 `tools\live_ops\start-live-ops.cmd`（内部执行 `python -X utf8 -m src.live_ops`，异常退出 5 秒自动重启，配置错误退出码 2 停下等待处理）。
+   - 如需开机自启，用任务计划程序新建任务 `WB-Webot-LiveOps`：触发器「登录时」，操作 `C:\webot\tools\live_ops\start-live-ops.cmd`，勾选「使用最高权限运行」。
+4. **零真钱 4 步微信演练（在「直播投放专群」里发）**
+   1. `体检` → 几秒内回报 Chrome 端口、账号归属尾号、写主机与在投大计划数。
+   2. `查数` → 回报快报摘要 + 1080px 三表竖屏 PNG 战报（总览 / 口径拆解含增量 / 素材明细 / 五分组追投）。
+   3. `改ROI 21.5` → 出一张 `Q1` 待批卡；回 `拒绝 Q1` → 回报已拒绝，千川零写入。
+   4. 甩一张千川后台截图，再发一句「只读分析一下，不要出单」→ 参谋结合截图只读分析，不出待批卡、不执行写操作。
+5. **核对隔离与日志**
+   - 确认达人私聊/达人群仍由 `src.agent.watch` 正常处理，两个窗口互不串话；直播审批编号 `Q1..Qn` 与达人 `#5001+` 互不干扰。
+   - 工作区状态文件：`live_ops.db`（审批单）、`live_watch.json` / `sentinel_state.json` / `health_state.json`（0600）、`.locks\write_pause.json`（风控暂停标记）。
+
+## 三、日常使用与维护备忘
+
+- **快轨口令**：`帮助` / `体检` / `查数`（`查数 实时`）/ `状态` / `放量 100 1.5 短檐` / `叠投 100 2,2.5,3 短檐`（最多 6 条）/ `重建 #15` / `控本 100 4.5 短檐` / `起量 200 2` / `关 #15` / `暂停 #15` / `开启 #15` / `加预算 #24 200` / `改预算 #24 100` / `改ROI 21.5`。
+- **审批**：只认整行 `确认 Q1` / `确认 Q1-Q3` / `确认 Q1 Q3` / `拒绝 Q1` / `取消 Q1` / `强关 Q1`；语音、`好的`、`行`、裸 `执行` 一律不执行。
+- **止损观察期**：放量首次过线（叠投默认 ¥25、铺底默认 ¥30）且 0 单先观察 `nobid_confirm_sec`（默认 300 秒），仍 0 单才出关停待批卡；期间出单自动清零。
+- **商品目录与看板同步**：若使用选款网站 / 直播手卡或 `qianchuan-dashboard`，保持原有商品目录同步计划任务不变；LiveOps 只读复用看板快照，不改动同步任务。

@@ -26,6 +26,8 @@ from src.agent.wechat import Relay, RelayError
 
 from .advisor import Advisor
 from .commands import execute_approval, handle_fast_command, parse_approval
+from .health_watch import HealthWatch
+from .sentinel import Sentinel
 from .settings import LiveSettings, load_qc_engine, resolve_chat_ref
 
 PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
@@ -104,7 +106,7 @@ class LiveWatch:
     def __init__(self, settings: LiveSettings, engine: Any, store: Any, relay: Any = None, client: Any = None,
                  clock: Callable[[], float] = time.time, mono: Optional[Callable[[], float]] = None,
                  sleep: Callable[[float], Any] = time.sleep, log: Optional[Callable[[str], Any]] = None,
-                 start_advisor: bool = True) -> None:
+                 start_advisor: bool = True, start_background: bool = True) -> None:
         self.settings, self.engine, self.store = settings, engine, store
         self.relay = relay or Relay(settings)
         self.clock, self.mono = clock, mono or (time.monotonic if clock is time.time else clock)
@@ -113,6 +115,9 @@ class LiveWatch:
         self.state = store.load_state()
         self.outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save))
         self.outbox.load(self.state["outbox"], self.state["lost"])
+        self.admin_outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save))
+        self.admin_outbox.load(self.state.get("admin_outbox", []), [])
+        self._admin_ref_cache = ""
         self.ages = Ages(self.mono, self.clock)
         self.advisor = Advisor(settings, engine, store, client=client, mono=self.mono, wall=self.clock)
         self.live_chat_ref = ""
@@ -121,6 +126,15 @@ class LiveWatch:
         self._state_lock = threading.RLock()
         self._tasks: "queue.Queue[Tuple[str, List[str]]]" = queue.Queue(maxsize=8)
         self._advisor_thread: Optional[threading.Thread] = None
+        self.sentinel = Sentinel(settings, engine, store, self.tell, clock=self.clock, sleep=self._sleep, log=self.log)
+        self.health = HealthWatch(settings, engine, self._health_send, clock=self.clock, sleep=self._sleep, log=self.log)
+        self._bg_threads: List[threading.Thread] = []
+        if start_background:
+            self._bg_threads.append(threading.Thread(target=self.sentinel.run, name="live-ops-sentinel", daemon=True))
+            if settings.health_check_minutes > 0:
+                self._bg_threads.append(threading.Thread(target=self.health.run, name="live-ops-health", daemon=True))
+            for thread in self._bg_threads:
+                thread.start()
         if start_advisor:
             self._advisor_thread = threading.Thread(target=self._advisor_loop, name="live-ops-advisor", daemon=True)
             self._advisor_thread.start()
@@ -129,10 +143,12 @@ class LiveWatch:
     def _save(self) -> None:
         with self._state_lock:
             self.state["outbox"], self.state["lost"] = self.outbox.dump()
+            self.state["admin_outbox"], _ = self.admin_outbox.dump()
             self.store.save_state(self.state)
 
     def start(self) -> None:
         self.live_chat_ref = resolve_chat_ref(self.settings, self.relay)
+        self.health.live_chat_ref = self.live_chat_ref
         if self.state["cursor"] is None:
             self.state["cursor"] = int(self.relay.events(0, 0, 1).get("last") or 0)
             seen = {str(ln.get("id")) for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])}
@@ -145,10 +161,12 @@ class LiveWatch:
         body = self.relay.events(self.state["cursor"], wait, EVENTS_LIMIT)
         events = [e for e in body.get("events") or [] if isinstance(e, dict)]
         self.ages.note(body, events, self.live_chat_ref)
+        if body.get("reset") or body.get("dropped"):
+            self.state["cursor"] = int(body.get("last") or 0)
         for e in events:
             if isinstance(e.get("id"), int) and not isinstance(e["id"], bool):
                 self.state["cursor"] = max(int(self.state["cursor"] or 0), e["id"])
-        if isinstance(body.get("last"), int) and not isinstance(body["last"], bool):
+        if not (body.get("reset") or body.get("dropped")) and isinstance(body.get("last"), int) and not isinstance(body["last"], bool):
             self.state["cursor"] = max(int(self.state["cursor"] or 0), body["last"])
         touched = body.get("dropped") is True or any(
             e.get("ref") == self.live_chat_ref and e.get("who") == "other" for e in events)
@@ -160,13 +178,35 @@ class LiveWatch:
     def _flush(self) -> None:
         if self.live_chat_ref:
             self.outbox.flush(self.live_chat_ref)
+        admin_ref = self._admin_ref()
+        if admin_ref:
+            self.admin_outbox.flush(admin_ref)
+
+    def _admin_ref(self) -> str:
+        if not self._admin_ref_cache:
+            try:
+                agent = self.relay.health().get("agent") or {}
+                self._admin_ref_cache = str(agent.get("admin_ref") or "")
+            except Exception:
+                return ""
+        return self._admin_ref_cache
+
+    def _health_send(self, target: str, text: str) -> None:
+        if target == "admin":
+            if self._admin_ref():
+                self.admin_outbox.add(text)
+                self._flush()
+            else:
+                self.log("健康检查要发管理员私聊，但机器人未给出 admin_ref")
+        else:
+            self.tell(text)
 
     def _wait(self) -> float:
         now = self.mono()
         if self.outbox.ready(now, self.live_chat_ref):
             return 0.0
         nxt = self.outbox.next_at()
-        return max(0.0, min(1.0, nxt - now)) if nxt is not None else 0.5
+        return max(0.0, min(5.0, nxt - now)) if nxt is not None else 5.0
 
     def _read_live_lines(self) -> None:
         lines = [ln for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])
@@ -330,8 +370,12 @@ class LiveWatch:
 
     def stop(self) -> None:
         self.stopping = True
+        self.sentinel.stopping = True
+        self.health.stopping = True
         if self._advisor_thread is not None:
             self._advisor_thread.join(timeout=2.0)
+        for thread in self._bg_threads:
+            thread.join(timeout=2.0)
         self._save()
 
     def install_signals(self) -> None:
