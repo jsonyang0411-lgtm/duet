@@ -45,6 +45,7 @@ def at(hour, minute=0, day=7):
 def make(clock, tmp_path, on=True, **prm):
     """The bot with the 聚水潭 sync on, 小美 registered (her 抖音号 in the 达人名单 for our orders made by hand) and
     PRM_SIGNED_HELLO on (``on``)."""
+    prm.setdefault("prm_signed_hello_delay_hours", 0)  # existing cases exercise the old immediate behaviour; the delay has its own tests
     b = syncing(Bot(clock, tmp_path, **({"prm_signed_hello": "on"} if on else {}), **prm))
     b.prm.register(CREATOR, "小美", "测试达人")
     b.directory = [{"wxid": CREATOR, "platform": "DY", "platform_no": "test_daren_01", "platform_uid": ""}]
@@ -138,6 +139,36 @@ def test_a_signature_by_day_asks_her_once_beside_the_commission_chain(bot, clock
     assert bot.prm.decide(packet["id"], "send")["ok"]
     bot.prm.send_approved()
     assert bot.texts == [(CREATOR, HELLO)]
+
+
+def test_a_signature_waits_24_hours_before_asking_and_never_repeats_after_a_restart(clock, tmp_path):
+    first = FileBot(clock, tmp_path)
+    first.prm._signed_hello = True
+    first.prm._signed_delay_sec = 24 * 3600
+    first.prm.register(CREATOR, "小美", "测试达人")
+    shipped(first, clock)
+    signed(first, clock)
+    assert state(first) == ("owed", "")
+    first.prm.stop()
+    first.relay.stop()
+
+    signed_at = first.prm.store.signed_hello(JST_ORDER)["signed_at"]
+    clock.now = signed_at + 23 * HOUR
+    again = FileBot(clock, tmp_path)
+    again.prm._signed_hello = True
+    again.prm._signed_delay_sec = 24 * 3600
+    try:
+        assert state(again) == ("owed", "")
+        again.prm.tick()
+        assert hello_jobs(again) == [] and state(again) == ("owed", "签收未满 24 小时，到时间再问")
+        clock.now += HOUR
+        again.prm.tick()
+        assert len(hello_jobs(again)) == 1 and state(again)[0] == "asked"
+        again.prm.tick()
+        assert len(hello_jobs(again)) == 1
+    finally:
+        again.prm.stop()
+        again.relay.stop()
 
 
 def test_a_signature_outside_the_hours_waits_for_them(clock, tmp_path):
@@ -397,6 +428,7 @@ def test_a_restart_keeps_what_is_owed(clock, tmp_path):
     clock.now = at(19, 0)
     first = FileBot(clock, tmp_path)
     first.prm._signed_hello = True
+    first.prm._signed_delay_sec = 0
     first.prm.register(CREATOR, "小美", "测试达人")
     shipped(first, clock)
     signed(first, clock)
@@ -405,6 +437,7 @@ def test_a_restart_keeps_what_is_owed(clock, tmp_path):
     clock.now = at(10, 30, day=8)
     again = FileBot(clock, tmp_path)
     again.prm._signed_hello = True
+    again.prm._signed_delay_sec = 0
     try:
         again.prm.tick()
         assert len(hello_jobs(again)) == 1 and state(again)[0] == "asked"
@@ -549,16 +582,23 @@ def test_the_settings_default_off_and_check_the_hours():
     from src.config import load_config
 
     c = BotConfig()
-    assert (c.prm_signed_hello, c.prm_signed_hello_hours) == ("off", "10:00-20:00")
+    assert (c.prm_signed_hello, c.prm_signed_hello_hours, c.prm_signed_hello_delay_hours) == ("off", "10:00-20:00", 24)
     _validate_config({})
     _validate_config({"prm_signed_hello": "on", "prm_signed_hello_hours": "09:30-21:00"})
+    _validate_config({"prm_signed_hello_delay_hours": 0})
+    _validate_config({"prm_signed_hello_delay_hours": 72})
+    with pytest.raises(RuntimeError):
+        _validate_config({"prm_signed_hello_delay_hours": -1})
+    with pytest.raises(RuntimeError):
+        _validate_config({"prm_signed_hello_delay_hours": 73})
     _validate_config({"prm_signed_hello": "on", "prm_signed_hello_hours": ""})          # empty: the default
     with pytest.raises(RuntimeError) as e:
         _validate_config({"prm_signed_hello": "maybe", "prm_signed_hello_hours": "10-20"})
     assert "PRM_SIGNED_HELLO must be off or on" in str(e.value) and "PRM_SIGNED_HELLO_HOURS must be" in str(e.value)
-    with patch.dict(os.environ, {"PRM_SIGNED_HELLO": "yes", "PRM_SIGNED_HELLO_HOURS": "  "}, clear=True):
+    with patch.dict(os.environ, {"PRM_SIGNED_HELLO": "yes", "PRM_SIGNED_HELLO_HOURS": "  ",
+                                 "PRM_SIGNED_HELLO_DELAY_HOURS": "12"}, clear=True):
         loaded = load_config()
-    assert (loaded.prm_signed_hello, loaded.prm_signed_hello_hours) == ("on", "10:00-20:00")
+    assert (loaded.prm_signed_hello, loaded.prm_signed_hello_hours, loaded.prm_signed_hello_delay_hours) == ("on", "10:00-20:00", 12)
     with patch.dict(os.environ, {}, clear=True):
         assert load_config().prm_signed_hello == "off"
     relay = ClaudeRelay(config(), store=RelayStore(":memory:"))
@@ -567,6 +607,8 @@ def test_the_settings_default_off_and_check_the_hours():
     assert service._signed_hello is True and service._hello_hours == (540, 720)
     old = PrmService(config(), relay, store=PrmStore(":memory:"))
     assert old._signed_hello is False and old._hello_hours == (600, 1200)    # a config without it: off
+    assert old._signed_delay_sec == 86400                                     # ... and the quiet period is 24 h by default
     odd = PrmService(SimpleNamespace(**vars(config()), prm_signed_hello="on", prm_signed_hello_hours="10-20"), relay,
                      store=PrmStore(":memory:"))
     assert odd._hello_hours == (600, 1200)                                    # (the bot never guesses: the default)
+    assert odd._signed_delay_sec == 86400

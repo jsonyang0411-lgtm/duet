@@ -440,10 +440,13 @@ class BotConfig:
     # 签收后问一句 (2026-11-07, the user: 「可以加」): an order the sync above sees signed for in 聚水潭 (the bot's own, or one
     # of ours made by hand whose waybill went into her deal) and she has not said she got it: one draft job asks her how
     # the samples suit her (kb 场景 D2, 「聚水潭显示签收」), only inside PRM_SIGNED_HELLO_HOURS by this PC's clock (a
-    # signature outside waits for them).  By day its draft always waits in 待审批, whatever its kind's gate; in the
-    # night window or 自动模式 the night's rules judge it, like a reply draft's.  "off" (the default): nothing of it.
+    # signature outside waits for them).  It waits PRM_SIGNED_HELLO_DELAY_HOURS after the signature first (default 24:
+    # a parcel left at a station is not asked about at once; 0 = ask at once, the old behaviour).  By day its draft
+    # always waits in 待审批, whatever its kind's gate; in the night window or 自动模式 the night's rules judge it, like
+    # a reply draft's.  "off" (the default): nothing of it.
     prm_signed_hello: str = "off"
     prm_signed_hello_hours: str = "10:00-20:00"
+    prm_signed_hello_delay_hours: int = 24
     # 到样跟进名单 (src/prm/followup_daily.py, 2026-12-01, the owner 2026-11-28: 「每天早上在微信里给你到样跟进名单（没说收到、
     # 没开播），附起草好的话」): "on": once a day at PRM_FOLLOWUP_DAILY_AT (this PC's clock, 05:00-11:59; a bot off then: once
     # when it comes up that morning, never after noon) the admin's own chat gets one list, built from the bot's own store
@@ -1124,6 +1127,9 @@ def _validate_config(kwargs: dict) -> None:
             night_window(hello_hours)
         except ValueError:
             errors.append(f"PRM_SIGNED_HELLO_HOURS must be HH:MM-HH:MM (like 10:00-20:00), got {hello_hours}")
+    if not (0 <= int(kwargs.get("prm_signed_hello_delay_hours", 24)) <= 72):
+        errors.append("PRM_SIGNED_HELLO_DELAY_HOURS must be between 0 (at once) and 72, got "
+                      f"{kwargs.get('prm_signed_hello_delay_hours')}")
     if kwargs.get("prm_followup_daily", "off") not in ("off", "on"):
         errors.append(f"PRM_FOLLOWUP_DAILY must be off or on, got {kwargs.get('prm_followup_daily')}")
     daily_at = str(kwargs.get("prm_followup_daily_at", "09:30") or "").strip()
@@ -1481,6 +1487,7 @@ def load_config() -> BotConfig:
         "prm_ship_each_package": _parse_switch(os.getenv("PRM_SHIP_EACH_PACKAGE", "off")),
         "prm_signed_hello": _parse_switch(os.getenv("PRM_SIGNED_HELLO", "off")),
         "prm_signed_hello_hours": os.getenv("PRM_SIGNED_HELLO_HOURS", "").strip() or "10:00-20:00",
+        "prm_signed_hello_delay_hours": int(os.getenv("PRM_SIGNED_HELLO_DELAY_HOURS", "24")),
         "prm_followup_daily": _parse_switch(os.getenv("PRM_FOLLOWUP_DAILY", "off")),
         "prm_followup_daily_at": os.getenv("PRM_FOLLOWUP_DAILY_AT", "").strip() or "09:30",
         "prm_handcards": _parse_switch(os.getenv("PRM_HANDCARDS", "off")),
