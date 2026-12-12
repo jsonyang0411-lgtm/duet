@@ -10,8 +10,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -965,12 +966,12 @@ def test_dashboard_snapshot_hit_skips_chrome(tmp_path, fake, clock):
 
 def test_dashboard_snapshot_expired_or_invalid_falls_back_to_chrome(tmp_path, fake, clock):
     now_ts = clock().timestamp()
-    cases = [(_dashboard_payload(), now_ts - 91), ("{broken json", now_ts),
+    cases = [(_dashboard_payload(), now_ts - 151), ("{broken json", now_ts),
              ({"plan": {"name": "缺 id"}}, now_ts), ({"plan": REAL_PLAN, "heat_tasks": "bad"}, now_ts)]
     for i, (payload, mtime) in enumerate(cases):
         dash = tmp_path / f"dashboard-{i}.json"
         _write_dashboard(dash, payload, mtime=mtime)
-        assert qc._load_dashboard_snapshot(dash, 90, now_ts=now_ts) is None
+        assert qc._load_dashboard_snapshot(dash, 150, now_ts=now_ts) is None
         fake.calls.clear()
         snap = make_engine(tmp_path / f"case-{i}", fake, clock, dashboard_snapshot_path=str(dash)).snapshot(fresh=False)
         assert snap["from_cache"] is False and fake.calls           # 回退直连千川六路只读
@@ -995,9 +996,9 @@ def test_fresh_prepare_and_commit_never_use_dashboard(tmp_path, fake, clock):
 def test_dashboard_max_age_configurable_via_limits_and_env(tmp_path, fake, clock, monkeypatch):
     dash = tmp_path / "dashboard.json"
     now_ts = clock().timestamp()
-    _write_dashboard(dash, _dashboard_payload(), mtime=now_ts - 120)
+    _write_dashboard(dash, _dashboard_payload(), mtime=now_ts - 180)
     limits = copy.deepcopy(LIMITS)
-    limits["runtime"].update(dashboard_snapshot_path=str(dash), dashboard_max_age_sec=150)
+    limits["runtime"].update(dashboard_snapshot_path=str(dash), dashboard_max_age_sec=200)
     assert make_engine(tmp_path, fake, clock, limits).snapshot()["cache_source"] == "dashboard"
     monkeypatch.setenv("LIVE_OPS_DASHBOARD_MAX_AGE_SEC", "60")
     assert qc._load_dashboard_snapshot(dash, 60, now_ts=now_ts) is None
@@ -1176,3 +1177,289 @@ def test_engine_node_bin_and_cached_heat_task_rebuild_fields(tmp_path, fake, clo
     plan = engine.prepare("heat_start", {"mode": "custom", "goal": "deal", "material": "live",
                                          "budget": 200, "bid": 30, "videos": ["74123456789"]})
     assert plan["dy_argv_preview"][0] == "/custom/node" and fake.executed() == []
+
+
+# ---- v2：真实 qianchuan-dashboard 快照格式对接与 node_bin 回归 ---------------------------------------------------------
+
+def _real_qianchuan_dashboard_payload(updated_iso: str, *, plan_id: str = PLAN,
+                                      delivery: str = "投放中", room: str = "Living") -> dict:
+    return {
+        "meta": {
+            "day": "2026-12-10",
+            "updatedAt": updated_iso,
+            "updatedTime": "00:00:01",                            # 故意给错本地时间：断言绝不用它算新鲜度
+            "planId": plan_id,
+            "planName": "2026-12-02_直播全域投放_10:48:38",
+            "anchorName": "<ANCHOR_NAME>",
+            "deliveryStatus": delivery,
+            "roomStatus": room,
+            "roi2Goal": 13.21,
+        },
+        "overviewRows": [
+            {"label": "总达成（整体）", "cost": 3655.95, "share": 100, "ord": 165, "gmv": 33842.1, "netRoi": 7.96, "highlight": "total"},
+            {"label": "主计划达成（大计划自己）", "cost": 1438.16, "share": 39.34, "ord": 121, "gmv": 25840.3, "netRoi": 15.15, "highlight": "main"},
+            {"label": "主计划·画面", "cost": 1052.89, "share": 28.8, "ord": 114, "gmv": 24484.7, "netRoi": 19.41, "highlight": "sub"},
+            {"label": "叠投合计（含放量画面）", "cost": 1343.09, "share": 36.74, "ord": 25, "gmv": 4767.2, "netRoi": 3.55, "highlight": "assist"},
+            {"label": "铺底合计", "cost": 310.25, "share": 8.49, "ord": 7, "gmv": 1355.6, "netRoi": 4.37, "highlight": "assist"},
+            {"label": "控本合计", "cost": 532.12, "share": 14.55, "ord": 10, "gmv": 1751, "netRoi": 2.96, "highlight": "assist"},
+            {"label": "一键起量合计", "cost": 0, "share": 0, "ord": 0, "gmv": 0, "netRoi": 0, "highlight": "assist"},
+        ],
+        "liveRoomCpm": {
+            "overallCost": 1198.38, "overallShow": 73848, "overallCpm": 16.23, "overallCtr": 13.66,
+            "heatTasks": [
+                {"id": "90123003", "category": "放量·画面", "name": "放量-画面-100-1.5h-1209-3",
+                 "status": "调控结束", "isRunning": False, "roiGoal": None, "budget": 100,
+                 "startTime": "18:18", "endTime": "19:48", "cost": 12.82, "show": 110, "clk": 3,
+                 "ctr": 2.73, "cpm": 116.55, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0},
+            ],
+        },
+        "videoMain": [
+            {"materialId": "7412345678901234001", "title": "老钱风短檐爵士", "cost": 264.56, "show": 4875, "clk": 252,
+             "cpm": 54.27, "ctr": 5.17, "ord": 5, "cpa": 52.91, "gmv": 875.5, "netGmv": 875.5, "roi": 3.31},
+            {"materialId": "7412345678901234002", "title": "英伦风报童帽", "cost": 67.15, "show": 2215, "clk": 126,
+             "cpm": 30.32, "ctr": 5.69, "ord": 1, "cpa": 67.15, "gmv": 305, "netGmv": 305, "roi": 4.54},
+        ],
+        "videoAssist": [
+            {"materialId": "7412345678901234001", "title": "老钱风短檐爵士", "cost": 551.17, "show": 1668, "clk": 95,
+             "cpm": 330.44, "ctr": 5.7, "ord": 15, "cpa": 36.74, "gmv": 2626.5, "netGmv": 2451.4, "roi": 4.45},
+        ],
+        "chase": {
+            "dieTou": {
+                "cost": 1343.09, "ord": 25, "gmv": 4767.2, "netGmv": 4592.48,
+                "running": [
+                    {"id": "90123001", "category": "叠投", "name": "叠投-英伦报童-100-3h-1210",
+                     "status": "调控中", "isRunning": True, "roiGoal": None, "budget": 100,
+                     "startTime": "18:01", "endTime": "19:31", "cost": 26.5, "show": 69, "clk": 2,
+                     "ctr": 2.9, "cpm": 144.2, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0},
+                ],
+                "ended": [
+                    {"id": "90123002", "category": "叠投", "name": "叠投-英伦报童-100-2h-1210-r1",
+                     "status": "调控结束", "isRunning": False, "roiGoal": None, "budget": 100,
+                     "startTime": "18:43", "endTime": "20:43", "cost": 5.4, "show": 41, "clk": 2,
+                     "ctr": 4.88, "cpm": 131.71, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0},
+                ],
+            },
+            "liveHeat": {
+                "cost": 232.59, "ord": 6, "gmv": 1050.6, "netGmv": 875.12,
+                "running": [],
+                "ended": [
+                    {"id": "90123003", "category": "放量·画面", "name": "放量-画面-100-1.5h-1209-3",
+                     "status": "调控结束", "isRunning": False, "roiGoal": None, "budget": 100,
+                     "startTime": "18:18", "endTime": "19:48", "cost": 12.82, "show": 110, "clk": 3,
+                     "ctr": 2.73, "cpm": 116.55, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0},
+                    {"id": "90123004", "category": "放量·画面", "name": "放量-画面-100-6h-1209-1",
+                     "status": "调控结束", "isRunning": False, "roiGoal": None, "budget": 100,
+                     "startTime": "17:49", "endTime": "23:49", "cost": 12.46, "show": 150, "clk": 23,
+                     "ctr": 15.33, "cpm": 83.07, "ord": 1, "gmv": 175.1, "roi": 14.05, "nroi": 14.05},
+                ],
+            },
+            "puDi": {
+                "cost": 310.25, "ord": 7, "gmv": 1355.6, "netGmv": 1005.93,
+                "running": [
+                    {"id": "90123005", "category": "铺底", "name": "铺底-素材7475-100-12h-1210",
+                     "status": "调控中", "isRunning": True, "roiGoal": None, "budget": 100,
+                     "startTime": "15:04", "endTime": "03:04", "cost": 51.08, "show": 613, "clk": 59,
+                     "ctr": 9.62, "cpm": 83.33, "ord": 3, "gmv": 525.3, "roi": 10.28, "nroi": 6.86},
+                ],
+                "ended": [
+                    {"id": "90123006", "category": "铺底", "name": "铺底-素材3619-100-12h-1210",
+                     "status": "调控结束", "isRunning": False, "roiGoal": None, "budget": 100,
+                     "startTime": "15:04", "endTime": "03:04", "cost": 31.94, "show": 385, "clk": 40,
+                     "ctr": 10.39, "cpm": 82.96, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0},
+                ],
+            },
+            "kongBen": {
+                "cost": 532.12, "ord": 10, "gmv": 1751, "netGmv": 1574.83,
+                "running": [
+                    {"id": "90123007", "category": "控本", "name": "拉飞计划-报童3素材-净ROI3.58-1210",
+                     "status": "调控中", "isRunning": True, "roiGoal": 3.58, "budget": 100,
+                     "startTime": "00:00", "endTime": "00:00", "cost": 85.0, "show": 25, "clk": 0,
+                     "ctr": 0, "cpm": 162, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0},
+                ],
+                "ended": [
+                    {"id": "90123008", "category": "控本", "name": "拉飞计划-报童3素材-净ROI3.22-1210-r1",
+                     "status": "已暂停", "isRunning": False, "roiGoal": 3.22, "budget": 100,
+                     "startTime": "00:00", "endTime": "00:00", "cost": 92.0, "show": 378, "clk": 20,
+                     "ctr": 5.29, "cpm": 107.2, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0},
+                ],
+            },
+            "boost": [],
+            "search": [
+                {"id": "90123010", "category": "搜索", "name": "搜索抢首屏-200-1203", "status": "调控中",
+                 "isRunning": True, "roiGoal": 3.6, "budget": 150, "cost": 14.41, "show": 69, "clk": 13,
+                 "ctr": 18.84, "ord": 0, "gmv": 0, "roi": 0},
+                {"id": "90123011", "category": "搜索", "name": "搜索抢首屏-200-1203", "status": "已暂停",
+                 "isRunning": False, "roiGoal": 3.6, "budget": 150, "cost": 32.33, "show": 272, "clk": 27,
+                 "ctr": 9.93, "ord": 2, "gmv": 128, "roi": 3.96},
+            ],
+        },
+        "opsLog": [],
+        "mainCostTimeline": [],
+    }
+
+
+def test_real_qianchuan_dashboard_snapshot_mapping_and_png(tmp_path, fake, clock):
+    dash = tmp_path / "latest.json"
+    now_ts = clock().timestamp()
+    updated_iso = datetime.fromtimestamp(now_ts - 40, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _write_dashboard(dash, _real_qianchuan_dashboard_payload(updated_iso), mtime=now_ts - 40)
+    engine = make_engine(tmp_path, fake, clock, dashboard_snapshot_path=str(dash))
+    snap = engine.snapshot(fresh=False, png="auto")
+    assert snap["from_cache"] is True and snap["cache_source"] == "dashboard" and fake.calls == []
+    # 大计划总览与基础投放
+    plan = snap["plan"]
+    assert plan["status"] == qc.LIVE_STATUS and plan["status_text"] == "投放中"
+    assert (plan["overall_cost"], plan["overall_orders"], plan["overall_net_roi"], plan["roi_goal"]) == (3655.95, 165, 7.96, 13.21)
+    assert plan["budget"] is None and plan["overall_pay_roi"] is None         # 看板缺的字段如实保留 None
+    assert plan["basic"]["basic_cost"] == 1438.16 and plan["basic"]["basic_net_roi"] == 15.15
+    assert plan["basic"]["basic_cost_share"] == pytest.approx(1438.16 / 3655.95, rel=1e-3)
+    # 追投明细不重复计入 liveRoomCpm.heatTasks，且状态/分组/时长/预警全部精确
+    assert len(snap["heat_tasks"]) == 8
+    by_id = {t["task_id"]: t for t in snap["heat_tasks"]}
+    assert by_id["90123001"]["mode"] == "nobid" and by_id["90123001"]["duration_hours"] == 1.5
+    assert by_id["90123005"]["duration_hours"] == 12.0                        # 15:04 -> 03:04 跨午夜
+    assert by_id["90123007"]["mode"] == "custom" and by_id["90123007"]["goal"] == "net-roi" and by_id["90123007"]["roi"] == 3.58
+    assert by_id["90123008"]["status"] == "已暂停" and by_id["90123008"]["ended"] is False
+    assert not qc.is_running_task(by_id["90123008"])                          # 已暂停不进在跑
+    assert [a["task_id"] for a in snap["alerts"]] == ["90123001"]             # 叠投 ¥26.5 · 0单进预警
+    assert "在投 3 / 总 8" in snap["summary_text"]
+    # 五分组与加权净 ROI
+    groups = snap["heat_groups"]
+    assert len(groups["叠投"]["running"]) == 1 and groups["叠投"]["inactive_summary"]["count"] == 1
+    assert len(groups["放量·画面"]["running"]) == 0 and groups["放量·画面"]["inactive_summary"]["count"] == 2
+    assert groups["放量·画面"]["net_roi"] == pytest.approx(round(12.46 * 14.05 / (12.82 + 12.46), 2), abs=0.02)
+    assert len(groups["铺底"]["running"]) == 1 and groups["铺底"]["net_roi"] == pytest.approx(
+        round(51.08 * 6.86 / (51.08 + 31.94), 2), abs=0.02)
+    assert len(groups["控本"]["running"]) == 1 and groups["控本"]["inactive_summary"]["count"] == 1
+    assert len(groups["搜索"]["running"]) == 1 and groups["搜索"]["inactive_summary"]["count"] == 1
+    assert groups["搜索"]["net_roi"] is None                                  # search 无 nroi 不拿支付 ROI 冒充
+    # videoMain + videoAssist 按 materialId 合并并重算 CPM/CTR/净ROI
+    videos = snap["videos"]
+    assert [v["material_id"] for v in videos] == ["7412345678901234001", "7412345678901234002"]
+    assert videos[0]["cost"] == 815.73 and videos[0]["basic_cost"] == 264.56 and videos[0]["orders"] == 20
+    assert videos[0]["cpm"] == round(815.73 / 6543 * 1000, 2)
+    assert videos[0]["ctr"] == round(347 / 6543 * 100, 2)
+    assert videos[0]["net_roi"] == round((875.5 + 2451.4) / 815.73, 2)
+    assert (videos[1]["cpm"], videos[1]["ctr"], videos[1]["net_roi"]) == (30.32, 5.69, 4.54)
+    # 缺日预算与支付 ROI 时 1080px PNG 照常渲染不报错
+    assert snap["problems"] == [] and snap["png_path"] and Path(snap["png_path"]).is_file()
+
+
+def test_real_qianchuan_dashboard_freshness_off_status_and_plan_mismatch(tmp_path, fake, clock):
+    now_ts = clock().timestamp()
+    # 1. mtime 是新的，但 meta.updatedAt 已超龄 -> 必须拦截回退直连千川（绝不看 updatedTime）
+    stale_iso = datetime.fromtimestamp(now_ts - 200, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    stale_file = tmp_path / "stale.json"
+    _write_dashboard(stale_file, _real_qianchuan_dashboard_payload(stale_iso), mtime=now_ts - 5)
+    assert qc._load_dashboard_snapshot(stale_file, 150, now_ts=now_ts) is None
+    assert make_engine(tmp_path / "e1", fake, clock, dashboard_snapshot_path=str(stale_file)).snapshot()["from_cache"] is False
+
+    # 2. 未开播状态映射到 live-room-off
+    fresh_iso = datetime.fromtimestamp(now_ts - 10, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    off_file = tmp_path / "off.json"
+    _write_dashboard(off_file, _real_qianchuan_dashboard_payload(fresh_iso, delivery="关联直播间未开播", room="Unknown"),
+                     mtime=now_ts - 10)
+    fake.calls.clear()
+    snap_off = make_engine(tmp_path / "e2", fake, clock, dashboard_snapshot_path=str(off_file)).snapshot()
+    assert snap_off["cache_source"] == "dashboard" and snap_off["plan"]["status"] == qc.OFF_STATUS and fake.calls == []
+
+    # 3. 看板 planId 与 limits.default_live_plan_id 不一致 -> 不张冠李戴，自动回退直连千川
+    other_file = tmp_path / "other.json"
+    _write_dashboard(other_file, _real_qianchuan_dashboard_payload(fresh_iso, plan_id="999999999"), mtime=now_ts - 10)
+    snap_other = make_engine(tmp_path / "e3", fake, clock, dashboard_snapshot_path=str(other_file)).snapshot()
+    assert snap_other["from_cache"] is False and snap_other["plan"]["id"] == PLAN and fake.calls
+
+
+def test_doctor_and_cli_run_use_configured_node_bin(tmp_path, fake, clock, monkeypatch):
+    engine = make_engine(tmp_path, fake, clock, node_bin="/custom/node")
+    report, code = engine.doctor()
+    assert code == 0 and report["ok"] and fake.calls[0][0] == "/custom/node"
+    # run() 不传 runner 时不因引用未初始化 engine.node_bin 抛 UnboundLocalError
+    ws = tmp_path / "cli_ws"
+    ws.mkdir()
+    (ws / "limits.json").write_text(json.dumps(LIMITS), encoding="utf-8")
+    seen = []
+
+    def fake_node_runner(dy_dir, cdp, timeout=60, node_bin=""):
+        seen.append(node_bin)
+        return fake
+
+    monkeypatch.setattr(qc, "node_runner", fake_node_runner)
+    monkeypatch.setenv("LIVE_OPS_NODE_BIN", "/env/node")
+    result, exit_code = qc.run(["--workspace", str(ws), "ledger"])
+    assert exit_code == 0 and result["ok"] and seen == ["/env/node"]
+
+
+# ---- 终审修复回归：多线程索引/缓存原子读写、看板 updatedAt 硬约束 ---------------------------------------------------------
+
+
+def test_engine_concurrent_snapshots_and_short_numbers_never_corrupt_or_reset(tmp_path, fake, clock):
+    engine = make_engine(tmp_path, fake, clock)
+    base_ids = [f"900000{i:02d}" for i in range(10)]
+    engine.short_numbers(base_ids)
+    errors = []
+    stop_reader = threading.Event()
+
+    def worker(worker_no):
+        try:
+            for round_no in range(15):
+                new_id = f"91{worker_no:02d}{round_no:04d}"
+                engine.short_numbers([new_id])
+                if round_no % 3 == 0:
+                    snap = engine.snapshot(fresh=True)
+                    assert snap["ok"] and snap["heat_tasks"]
+        except BaseException as e:                  # pragma: no cover - 失败时汇总断言
+            errors.append(e)
+
+    def reader():
+        while not stop_reader.is_set():
+            try:
+                index = engine._index()
+                assert index["next"] >= 1 and isinstance(index["map"], dict)
+                for tid, num in list(index["map"].items()):
+                    assert engine.task_id(f"#{num}") == tid
+                engine._previous_snapshot(PLAN)
+            except BaseException as e:              # pragma: no cover
+                errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    watchers = [threading.Thread(target=reader) for _ in range(2)]
+    for t in watchers:
+        t.start()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    stop_reader.set()
+    for t in watchers:
+        t.join(timeout=5)
+
+    assert errors == [] and all(not t.is_alive() for t in threads)
+    index = json.loads(engine._index_path().read_text(encoding="utf-8"))
+    expected = set(base_ids) | {NOBID, CUSTOM} | {f"91{w:02d}{r:04d}" for w in range(8) for r in range(15)}
+    assert set(index["map"]) == expected
+    assert len(set(index["map"].values())) == len(expected)        # 不丢编号、不重号
+    assert index["next"] == len(expected) + 1
+    for offset, tid in enumerate(base_ids, start=1):
+        assert index["map"][tid] == offset                        # 原有 #N 绝不重置回 #1
+    cached = json.loads(engine.cache_path.read_text(encoding="utf-8"))
+    assert cached["data"]["plan"]["id"] == PLAN
+    assert list(engine.sessions_dir.glob("*.tmp")) == [] and list(engine.cache_path.parent.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("bad_updated", [None, "", "not-an-iso-time", "2026-12-08 16:15:00"])
+def test_dashboard_missing_or_invalid_updated_at_always_falls_back(tmp_path, fake, clock, bad_updated):
+    now_ts = clock().timestamp()
+    iso = datetime.fromtimestamp(now_ts - 10, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    dash = tmp_path / "dash.json"
+    _write_dashboard(dash, _real_qianchuan_dashboard_payload(iso), mtime=now_ts)   # mtime 是当前时间也不放行
+    if bad_updated is None:
+        payload = json.loads(dash.read_text(encoding="utf-8"))
+        del payload["meta"]["updatedAt"]
+        dash.write_text(json.dumps(payload), encoding="utf-8")
+        os.utime(dash, (now_ts, now_ts))
+    else:
+        _write_dashboard(dash, _real_qianchuan_dashboard_payload(bad_updated), mtime=now_ts)
+    assert qc._load_dashboard_snapshot(dash, 150, now_ts=now_ts) is None
+    snap = make_engine(tmp_path / "ws", fake, clock, dashboard_snapshot_path=str(dash)).snapshot()
+    assert snap["from_cache"] is False and fake.calls             # 回退直连千川

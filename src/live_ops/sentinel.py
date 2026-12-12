@@ -178,7 +178,7 @@ class Sentinel:
     def _stop_loss(self, snap: dict, ts: float) -> None:
         confirm_sec = float(self.qc.sentinel_setting(self.engine.limits, "nobid_confirm_sec"))
         over = {t["task_id"]: t for t in snap["heat_tasks"]
-                if t["mode"] == "nobid" and not t["ended"] and t["orders"] == 0
+                if t["mode"] == "nobid" and self.qc.is_running_task(t) and t["orders"] == 0
                 and t["cost"] is not None and t["cost"] + self.qc.EPS >= float(t["stop_loss_threshold"])}
         watch = self.state["nobid_watch"]
         for gone in [k for k in watch if k not in over]:

@@ -74,6 +74,7 @@ class LiveStore:
         self.db_path = self.workspace / "live_ops.db"
         self.state_path = self.workspace / "live_watch.json"
         self._lock = threading.RLock()
+        self._closed = False
         self._db = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         with self._lock, self._db:
@@ -82,32 +83,44 @@ class LiveStore:
 
     def close(self) -> None:
         with self._lock:
-            self._db.close()
+            if not self._closed:
+                self._closed = True
+                self._db.close()
 
     # ---- 审批单 ----
     def register(self, plan: Dict[str, Any], group_id: str = "", source: str = "fast") -> None:
         created_at = plan.get("created_at") or datetime.now(BEIJING).isoformat(timespec="seconds")
-        with self._lock, self._db:
-            self._db.execute(
-                "INSERT OR REPLACE INTO approvals (plan_id, digest, action, group_id, source, status, created_at, expires_ts, card_text)"
-                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
-                (plan["plan_id"], plan["digest"], plan["action"], group_id, source,
-                 created_at, float(plan["expires_ts"]), plan["card_text"]))
+        with self._lock:
+            if self._closed:
+                return
+            with self._db:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO approvals (plan_id, digest, action, group_id, source, status, created_at, expires_ts, card_text)"
+                    " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+                    (plan["plan_id"], plan["digest"], plan["action"], group_id, source,
+                     created_at, float(plan["expires_ts"]), plan["card_text"]))
 
     def get(self, plan_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
+            if self._closed:
+                return None
             row = self._db.execute("SELECT * FROM approvals WHERE plan_id = ?", (plan_id,)).fetchone()
             return dict(row) if row else None
 
     def mark(self, plan_id: str, status: str, result: Any = None) -> None:
         text = json.dumps(result, ensure_ascii=False, default=str) if result is not None else None
-        with self._lock, self._db:
-            self._db.execute("UPDATE approvals SET status = ?, result_json = ? WHERE plan_id = ?",
-                             (status, text, plan_id))
+        with self._lock:
+            if self._closed:
+                return
+            with self._db:
+                self._db.execute("UPDATE approvals SET status = ?, result_json = ? WHERE plan_id = ?",
+                                 (status, text, plan_id))
 
     def pending(self, now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
         now = self.now() if now_ts is None else now_ts
         with self._lock:
+            if self._closed:
+                return []
             rows = [dict(r) for r in self._db.execute(
                 "SELECT * FROM approvals WHERE status = 'pending' AND expires_ts >= ? ORDER BY CAST(SUBSTR(plan_id, 2) AS INTEGER)",
                 (now,)).fetchall()]
@@ -115,12 +128,28 @@ class LiveStore:
 
     def group_items(self, group_id: str) -> List[Dict[str, Any]]:
         with self._lock:
+            if self._closed:
+                return []
             return [dict(r) for r in self._db.execute(
                 "SELECT * FROM approvals WHERE group_id = ? ORDER BY CAST(SUBSTR(plan_id, 2) AS INTEGER)",
                 (group_id,)).fetchall()]
 
+    def group_heat_stop(self, group_id: str) -> Optional[Dict[str, Any]]:
+        """只读查询同组（如 ``rebuild-Q1``）的关停单 ``heat_stop``，供跨轮单独确认新建卡前联锁核对。"""
+        if not group_id:
+            return None
+        with self._lock:
+            if self._closed:
+                return None
+            row = self._db.execute(
+                "SELECT * FROM approvals WHERE group_id = ? AND action = 'heat_stop' ORDER BY CAST(SUBSTR(plan_id, 2) AS INTEGER) LIMIT 1",
+                (group_id,)).fetchone()
+            return dict(row) if row else None
+
     def recent(self, limit: int = 10) -> List[Dict[str, Any]]:
         with self._lock:
+            if self._closed:
+                return []
             return [dict(r) for r in self._db.execute(
                 "SELECT * FROM approvals ORDER BY CAST(SUBSTR(plan_id, 2) AS INTEGER) DESC LIMIT ?", (limit,)).fetchall()]
 
@@ -133,6 +162,9 @@ class LiveStore:
             return fresh_state()
 
     def save_state(self, state: dict) -> None:
+        with self._lock:
+            if self._closed:
+                return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_name(self.state_path.name + ".tmp")
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

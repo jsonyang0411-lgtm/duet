@@ -69,6 +69,7 @@ class Advisor:
         self.registry = self._build_registry()
         self.ctx = Ctx(settings=settings, session="live-ops-advisor", workspace=Path(settings.workspace))
         self.history: List[Dict[str, Any]] = []
+        self._turn_plan_ids: List[str] = []       # 本轮 ask() 实际登记创建的待批单号（不夹带并发快轨/哨兵新卡）
         self.last_active = 0.0
         self.day = ""
 
@@ -154,13 +155,15 @@ class Advisor:
         def _stack(ctx: Ctx, args: dict) -> ToolResult:
             def run():
                 durations = [float(x) for x in args.get("durations") or []]
-                return [p["plan_id"] for p in stack_plans(
-                    self.engine, self.store, float(args["budget"]), durations, str(args["video"]), source="ai")]
+                plans = stack_plans(self.engine, self.store, float(args["budget"]), durations, str(args["video"]), source="ai")
+                self._turn_plan_ids.extend(p["plan_id"] for p in plans)
+                return [p["plan_id"] for p in plans]
             return engine_call(run)
 
         def _rebuild(ctx: Ctx, args: dict) -> ToolResult:
             def run():
                 plans = rebuild_plans(self.engine, self.store, str(args["ref"]), source="ai")
+                self._turn_plan_ids.extend(p["plan_id"] for p in plans)
                 return {"stop": plans[0]["plan_id"], "start": plans[1]["plan_id"], "group_id": plans[0]["group_id"]}
             return engine_call(run)
 
@@ -188,6 +191,7 @@ class Advisor:
     def _prepare_one(self, action: str, params: dict) -> dict:
         plan = self.engine.prepare(action, params, source="ai")
         self.store.register(plan, source="ai")
+        self._turn_plan_ids.append(plan["plan_id"])
         return {"plan_id": plan["plan_id"], "action": action, "expires_at": plan["expires_at"],
                 "summary": plan["card_text"].splitlines()[1:3]}
 
@@ -216,8 +220,8 @@ class Advisor:
         异常前本轮已登记成功的待批卡仍然有效，附在报错摘要后返回。
         """
         self._fresh_session()
+        self._turn_plan_ids = []
         saved_len = len(self.history)
-        before = {r["plan_id"] for r in self.store.pending()}
         blocks = [{"type": "text", "text": str(text or "（看图分析）")}]
         blocks += [{"type": "image", "path": str(p)} for p in images]
         self.history.append({"role": "user", "content": blocks})
@@ -229,7 +233,11 @@ class Advisor:
         except Exception as e:
             del self.history[saved_len:]
             answer = f"参谋出错了（{type(e).__name__}）：{sanitize_error(e)}"
-        cards = [r["card_text"] for r in self.store.pending() if r["plan_id"] not in before]
+        cards = []
+        for plan_id in self._turn_plan_ids:
+            row = self.store.get(plan_id)
+            if row is not None:
+                cards.append(row["card_text"])
         return "\n\n".join([part for part in (answer, *cards) if part])
 
     def _converse(self) -> str:

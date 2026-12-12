@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import stat
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -360,9 +361,128 @@ def test_sentinel_poll_reuses_dashboard_when_configured(rig, tmp_path):
     assert seen_calls[0] == (False, None)
 
 
+def test_sentinel_end_to_end_with_real_dashboard_format(rig, tmp_path):
+    dash = tmp_path / "latest.json"
+    rig.settings.dashboard_snapshot_path = str(dash)
+    rig.engine.dashboard_snapshot_path = str(dash)
+    rig.engine.dashboard_max_age_sec = 150.0
+    rig.engine.limits["sentinel"]["nobid_confirm_sec"] = 300
+    rig.engine.limits["sentinel"]["nobid_stop_cost_yuan"] = 25.0
+    rig.engine.limits["sentinel"]["pudi_stop_cost_yuan"] = 30.0
+    rig.engine.limits["sentinel"]["report_interval_min"] = 999
+
+    def write_dash(delivery="投放中", room="Living", dietou_cost=26.0, paused_nobid_cost=40.0):
+        now_ts = rig.engine.now().timestamp()
+        iso = datetime.fromtimestamp(now_ts - 15, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        payload = {
+            "meta": {"day": "2026-12-08", "updatedAt": iso, "updatedTime": "16:15:00",
+                     "planId": PLAN, "planName": "主计划", "deliveryStatus": delivery,
+                     "roomStatus": room, "roi2Goal": 13.2},
+            "overviewRows": [
+                {"label": "总达成（整体）", "cost": 1000, "ord": 50, "gmv": 9000, "netRoi": 7.5, "highlight": "total"},
+                {"label": "主计划达成（大计划自己）", "cost": 400, "ord": 30, "gmv": 6000, "netRoi": 14.0, "highlight": "main"},
+            ],
+            "videoMain": [], "videoAssist": [],
+            "chase": {
+                "dieTou": {
+                    "running": [{"id": NOBID, "category": "叠投", "name": "叠投-爵士-100-1h",
+                                 "status": "调控中", "isRunning": True, "roiGoal": None, "budget": 100,
+                                 "startTime": "16:00", "endTime": "17:00", "cost": dietou_cost,
+                                 "ord": 0, "gmv": 0, "roi": 0, "nroi": 0}],
+                    "ended": [{"id": "90123999", "category": "叠投", "name": "叠投-已暂停-100-1h",
+                               "status": "已暂停", "isRunning": False, "roiGoal": None, "budget": 100,
+                               "startTime": "16:00", "endTime": "17:00", "cost": paused_nobid_cost,
+                               "ord": 0, "gmv": 0, "roi": 0, "nroi": 0}],
+                },
+                "liveHeat": {"running": [], "ended": []},
+                "puDi": {"running": [], "ended": []},
+                "kongBen": {
+                    "running": [],
+                    "ended": [{"id": CUSTOM, "category": "控本", "name": "控本-已暂停",
+                               "status": "已暂停", "isRunning": False, "roiGoal": 3.5, "budget": 100,
+                               "cost": 95.0, "ord": 0, "gmv": 0, "roi": 0, "nroi": 0}],
+                },
+                "boost": [], "search": [],
+            },
+        }
+        dash.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.utime(dash, (now_ts - 15, now_ts - 15))
+
+    notices = []
+    sent = Sentinel(rig.settings, rig.engine, rig.store, lambda t, f: notices.append((t, f)), clock=rig.wall)
+    sent.state["doctor_day"] = rig.engine.day()
+    write_dash()
+    rig.fake.calls.clear()
+    sent.tick()
+    assert rig.fake.calls == []                                       # 全程复用看板，0 次打千川
+    assert list(sent.state["nobid_watch"]) == [NOBID]                 # 已暂停放量与已暂停控本都不误报
+    assert not any("预算只剩" in t for t, _ in notices)
+    # 推进 5 分钟满确认期：看板依然 0 单 → 走 prepare（直连千川拿基线）出止损卡
+    rig.wall.t += 305
+    rig.clock.at += timedelta(seconds=305)
+    write_dash()
+    sent.tick()
+    assert any("止损预警" in t and "Q1" in t for t, _ in notices)
+    assert rig.fake.executed() == []                                  # 哨兵绝不 --execute
+    # 切未开播并满 15 分钟 → 终版归档
+    rig.wall.t += 100
+    rig.clock.at += timedelta(seconds=100)
+    write_dash(delivery="关联直播间未开播", room="Unknown")
+    sent.tick()
+    assert sent.state["session"]["off_since"] is not None
+    rig.wall.t += 905
+    rig.clock.at += timedelta(seconds=905)
+    write_dash(delivery="关联直播间未开播", room="Unknown")
+    sent.tick()
+    assert sent.state["session"] is None and any("下播复盘" in t for t, _ in notices)
+
+
 def test_windows_scripts_are_crlf():
     for name in ("start-live-ops.cmd", "start-qianchuan-chrome.cmd"):
         raw = (live_settings.ROOT / "tools" / "live_ops" / name).read_bytes()
         assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), name
     doc = (live_settings.ROOT / "tools" / "live_ops" / "DEPLOY-WINDOWS-V2.md").read_text(encoding="utf-8")
     assert "忽略『直播投放专群』" in doc and "--check" in doc and "wxid_" not in doc
+
+
+# ---- 终审修复回归：哨兵暂停任务移出观察期 & 哨兵并发新卡不被慢轨参谋夹带 ---------------------------------------------------
+
+
+def test_stop_loss_paused_task_cleared_from_watch(rig):
+    rig.fake.tasks = {NOBID: nobid_task(26.0, 0)}
+    rig.sentinel.tick()
+    assert NOBID in rig.sentinel.state["nobid_watch"]
+    advance(rig, 120)
+    rig.fake.tasks[NOBID]["status"] = {"code": 5, "group": "paused", "name": "已暂停"}
+    rig.sentinel.tick()
+    assert rig.sentinel.state["nobid_watch"] == {}              # 已暂停立即移出观察期
+    advance(rig, 400)
+    rig.fake.tasks[NOBID]["status"] = {"code": 1, "group": "running", "name": "调控中"}
+    rig.sentinel.tick()                                         # 恢复在投重新计时，不沿用暂停前时间戳
+    assert rig.store.pending() == [] and NOBID in rig.sentinel.state["nobid_watch"]
+
+
+def test_sentinel_card_during_advisor_turn_not_duplicated_in_reply(rig):
+    from src.live_ops.advisor import Advisor
+    from test_live_ops_v2_watch import FakeClient, _Reply
+
+    class SentinelDuringChat(FakeClient):
+        def chat(self, system, messages, tools, **kwargs):
+            out = super().chat(system, messages, tools, **kwargs)
+            if out.tool_calls:                                  # 参谋工具出卡前，哨兵先并发登记止损卡 Q1
+                rig.fake.tasks[NOBID] = nobid_task(30.0, 0)
+                rig.sentinel.state["doctor_day"] = rig.engine.day()
+                rig.sentinel.state["nobid_watch"][NOBID] = rig.wall.t - 400
+                rig.sentinel.tick()
+            return out
+
+    client = SentinelDuringChat()
+    client.replies += [
+        _Reply("", (("live_prepare_action", {"action": "heat_start", "params": {
+            "mode": "nobid", "budget": 100, "duration": 1.5, "videos": ["74123456789"]}}),)),
+        _Reply("已出放量待批卡"),
+    ]
+    advisor = Advisor(rig.settings, rig.engine, rig.store, client=client)
+    reply = advisor.ask("出一条放量")
+    assert "已出放量待批卡" in reply and "【待审批 Q2｜新建素材追投】" in reply
+    assert "【待审批 Q1｜结束素材追投】" not in reply and len(rig.store.pending()) == 2

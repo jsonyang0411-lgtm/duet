@@ -25,6 +25,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -68,7 +69,7 @@ SENTINEL_DEFAULTS = {
     "pudi_stop_cost_yuan": 30.0,
     "nobid_confirm_sec": 300,
 }
-DEFAULT_DASHBOARD_MAX_AGE_SEC = 90.0
+DEFAULT_DASHBOARD_MAX_AGE_SEC = 150.0
 DASHBOARD_CLOCK_SKEW_SEC = 60.0
 
 
@@ -473,13 +474,253 @@ def is_running_task(task: dict) -> bool:
     return "paused" not in status and "暂停" not in status
 
 
+def _parse_iso_ts(value: Any) -> Optional[float]:
+    """解析 ISO 8601 UTC / 带时区时间戳（如 ``2026-12-10T15:58:49.090Z``）为 epoch 秒；非法返回 None。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.timestamp()
+
+
+def _hhmm_duration(start_text: Any, end_text: Any) -> Optional[float]:
+    """``HH:mm`` 起止差（支持跨午夜，如 15:04 → 03:04 = 12h）；相等（如 00:00 → 00:00）返回 None。"""
+    if not isinstance(start_text, str) or not isinstance(end_text, str):
+        return None
+    m1 = re.fullmatch(r"(\d{1,2}):(\d{2})", start_text.strip())
+    m2 = re.fullmatch(r"(\d{1,2}):(\d{2})", end_text.strip())
+    if not m1 or not m2:
+        return None
+    s_min = int(m1.group(1)) * 60 + int(m1.group(2))
+    e_min = int(m2.group(1)) * 60 + int(m2.group(2))
+    if s_min >= 24 * 60 or e_min >= 24 * 60 or s_min == e_min:
+        return None
+    diff = (e_min - s_min) % (24 * 60)
+    hours = diff / 60.0
+    return round(hours * 2) / 2 if abs(hours * 2 - round(hours * 2)) < 1e-6 else round(hours, 2)
+
+
+def _dashboard_task_status(item: dict, *, in_ended_list: bool = False) -> dict:
+    raw_status = str(item.get("status") or "").strip()
+    is_running = item.get("isRunning")
+    if is_running is True or raw_status == "调控中":
+        return {"group": "running", "name": raw_status or "调控中"}
+    if "暂停" in raw_status:
+        return {"group": "paused", "name": raw_status}
+    if in_ended_list or _ended(raw_status):
+        return {"group": "ended", "name": raw_status or "调控结束"}
+    return {"group": "paused" if is_running is False else "running", "name": raw_status}
+
+
+def _dashboard_task_row(item: dict, *, mode: Optional[str] = None, material: str = "",
+                        in_ended_list: bool = False) -> dict:
+    cost = _number(item.get("cost"))
+    nroi = _number(item.get("nroi") if item.get("nroi") is not None else item.get("net_roi"))
+    net_gmv = _number(item.get("netGmv") if item.get("netGmv") is not None else item.get("net_gmv"))
+    if net_gmv is None and cost is not None and nroi is not None:
+        net_gmv = round(cost * nroi, 2)
+    roi_goal = _number(item.get("roiGoal") if item.get("roiGoal") is not None else item.get("roi_goal"))
+    start_text, end_text = item.get("startTime"), item.get("endTime")
+    same_zero = str(start_text or "").strip() == "00:00" and str(end_text or "").strip() == "00:00"
+    mapped = {
+        "id": item.get("id"),
+        "name": item.get("name") or "",
+        "status": _dashboard_task_status(item, in_ended_list=in_ended_list),
+        "mode": mode,
+        "goal": "net-roi" if (mode == "custom" and roi_goal is not None) else None,
+        "material": material,
+        "budgetYuan": item.get("budget"),
+        "roi2Goal": roi_goal,
+        "cost": cost,
+        "orders": item.get("ord") if item.get("ord") is not None else item.get("orders"),
+        "gmv": item.get("gmv"),
+        "net_gmv": net_gmv,
+        "net_roi": nroi,
+        "pay_roi": item.get("roi"),
+        "impressions": item.get("show"),
+        "clicks": item.get("clk"),
+        "cpm": item.get("cpm"),
+        "ctr": item.get("ctr"),
+        "durationHours": _hhmm_duration(start_text, end_text),
+        "endTimeText": "" if same_zero else (str(end_text).strip() if end_text else ""),
+    }
+    return norm_row(mapped)
+
+
+def _merge_dashboard_videos(video_main: list, video_assist: list) -> list:
+    """合并看板 ``videoMain``（主计划口径）与 ``videoAssist``（追投口径）为大计划整体素材明细。"""
+    merged: dict[str, dict] = {}
+
+    def _add(part: dict, *, is_main: bool) -> None:
+        mid = _first(part, ("materialId", "id", "videoId"))
+        if not mid:
+            return
+        cost = _number(part.get("cost")) or 0.0
+        show = _number(part.get("show")) or 0.0
+        clk = _number(part.get("clk")) or 0.0
+        orders = _number(part.get("ord")) or 0.0
+        gmv = _number(part.get("gmv")) or 0.0
+        net_gmv = _number(part.get("netGmv"))
+        if mid not in merged:
+            merged[mid] = {
+                "materialId": mid, "title": str(part.get("title") or ""),
+                "cost": cost, "show": show, "clk": clk, "ord": orders, "gmv": gmv,
+                "netGmv": net_gmv, "basic_cost": cost if is_main else None,
+                "single": True, "cpm": _number(part.get("cpm")), "ctr": _number(part.get("ctr")),
+                "pay_roi": _number(part.get("roi")),
+            }
+            return
+        cur = merged[mid]
+        cur["single"] = False
+        if not cur["title"] and part.get("title"):
+            cur["title"] = str(part.get("title"))
+        cur["cost"] = round(cur["cost"] + cost, 2)
+        cur["show"] += show
+        cur["clk"] += clk
+        cur["ord"] += orders
+        cur["gmv"] = round(cur["gmv"] + gmv, 2)
+        if net_gmv is not None:
+            cur["netGmv"] = round((cur["netGmv"] or 0.0) + net_gmv, 2)
+        if is_main:
+            cur["basic_cost"] = round((cur["basic_cost"] or 0.0) + cost, 2)
+
+    for row in video_main:
+        if isinstance(row, dict):
+            _add(row, is_main=True)
+    for row in video_assist:
+        if isinstance(row, dict):
+            _add(row, is_main=False)
+
+    out = []
+    for item in merged.values():
+        cost, net_gmv = item["cost"], item["netGmv"]
+        net_roi = round(net_gmv / cost, 2) if net_gmv is not None and cost > 0 else (0.0 if net_gmv == 0 else None)
+        mapped = {
+            "materialId": item["materialId"],
+            "title": item["title"],
+            "cost": cost,
+            "orders": item["ord"],
+            "gmv": item["gmv"],
+            "net_gmv": net_gmv,
+            "net_roi": net_roi,
+            "pay_roi": item["pay_roi"] if item["single"] else (round(item["gmv"] / cost, 2) if cost > 0 else None),
+            "impressions": item["show"],
+            "clicks": item["clk"],
+            "cpm": item["cpm"] if item["single"] else None,      # 双口径合并后交给 _videos_view 重算
+            "ctr": item["ctr"] if item["single"] else None,
+        }
+        if item["basic_cost"] is not None:
+            mapped["basic"] = {"costYuan": item["basic_cost"]}
+        out.append(norm_row(mapped))
+    return out
+
+
+def _parse_qianchuan_dashboard(raw: dict, mtime: float, max_age_sec: float, now: float) -> Optional[dict]:
+    """解析 ``C:\\eng\\qianchuan-dashboard`` 实时落盘 JSON（顶层含 ``meta`` / ``overviewRows`` / ``chase``）。
+
+    时间新鲜度严格以 ``meta.updatedAt``（UTC ISO）与文件 ``mtime`` 双重约束，绝不使用本地 ``updatedTime``。
+    """
+    meta = raw.get("meta")
+    chase = raw.get("chase")
+    if not isinstance(meta, dict) or not isinstance(chase, dict):
+        return None
+    plan_id = str(meta.get("planId") or "").strip()
+    if not plan_id:
+        return None
+    updated_raw = meta.get("updatedAt")
+    if updated_raw is None:                     # meta.updatedAt 必填：缺失时绝不退化为仅凭 mtime 放行
+        return None
+    updated_ts = _parse_iso_ts(updated_raw)
+    if updated_ts is None:
+        return None
+    if max(mtime, updated_ts) - now > DASHBOARD_CLOCK_SKEW_SEC:
+        return None
+    if now - min(mtime, updated_ts) > float(max_age_sec):
+        return None
+
+    delivery = str(meta.get("deliveryStatus") or "").strip()
+    room = str(meta.get("roomStatus") or "").strip().casefold()
+    if delivery == "投放中" or room == "living":
+        status_obj: Any = {"deliveryTypeName": "DeliveryOk", "delivery": delivery or "投放中"}
+    elif any(w in delivery for w in ("未开播", "下播", "结束")) or room in ("off", "finished", "ended", "closed"):
+        status_obj = {"deliveryTypeName": "LiveRoomOff", "delivery": delivery or "关联直播间未开播"}
+    else:
+        status_obj = delivery
+
+    overview_rows = raw.get("overviewRows") if isinstance(raw.get("overviewRows"), list) else []
+    total_row = next((r for r in overview_rows if isinstance(r, dict)
+                      and (r.get("highlight") == "total" or "总达成" in str(r.get("label") or ""))), None)
+    main_row = next((r for r in overview_rows if isinstance(r, dict)
+                     and (r.get("highlight") == "main" or "主计划达成" in str(r.get("label") or ""))), None)
+    stats: dict[str, Any] = {}
+    if total_row is not None:
+        stats["overall"] = {
+            "costYuan": total_row.get("cost"),
+            "payOrderCount": total_row.get("ord"),
+            "payOrderGmvYuan": total_row.get("gmv"),
+            "netRoi": total_row.get("netRoi"),
+        }
+    if main_row is not None:
+        stats["basic"] = {
+            "costYuan": main_row.get("cost"),
+            "payOrderCount": main_row.get("ord"),
+            "payOrderGmvYuan": main_row.get("gmv"),
+            "netRoi": main_row.get("netRoi"),
+        }
+    plan = norm_row({
+        "id": plan_id,
+        "name": str(meta.get("planName") or ""),
+        "status": status_obj,
+        "roi2Goal": meta.get("roi2Goal"),
+        "stats": stats,
+    })
+
+    heat: list[dict] = []
+    bucket_specs = (
+        ("dieTou", "nobid", "video"),
+        ("liveHeat", "nobid", "live"),
+        ("puDi", "nobid", "video"),
+        ("kongBen", "custom", "video"),
+    )
+    for bucket_key, mode, material in bucket_specs:
+        bucket = chase.get(bucket_key)
+        if not isinstance(bucket, dict):
+            continue
+        for list_name, is_ended_list in (("running", False), ("ended", True)):
+            rows = bucket.get(list_name)
+            if not isinstance(rows, list):
+                continue
+            for item in rows:
+                if isinstance(item, dict) and item.get("id"):
+                    heat.append(_dashboard_task_row(item, mode=mode, material=material, in_ended_list=is_ended_list))
+
+    search_raw = chase.get("search") if isinstance(chase.get("search"), list) else []
+    boost_raw = chase.get("boost") if isinstance(chase.get("boost"), list) else []
+    video_main = raw.get("videoMain") if isinstance(raw.get("videoMain"), list) else []
+    video_assist = raw.get("videoAssist") if isinstance(raw.get("videoAssist"), list) else []
+    extra = {
+        "videos": _merge_dashboard_videos(video_main, video_assist),
+        "boost_tasks": [_dashboard_task_row(r) for r in boost_raw if isinstance(r, dict) and r.get("id")],
+        "search_boost_tasks": [_dashboard_task_row(r) for r in search_raw if isinstance(r, dict) and r.get("id")],
+        "heating_plans": [],
+    }
+    return {"plan": plan, "heat": heat, "extra": extra, "dashboard_mtime": mtime}
+
+
 def _load_dashboard_snapshot(path, max_age_sec: float = DEFAULT_DASHBOARD_MAX_AGE_SEC, *,
                              now_ts: Optional[float] = None) -> Optional[dict]:
     """只读复用 2 分钟看板落盘的 JSON；返回规范化后的 ``{"plan", "heat", "extra", "dashboard_mtime"}`` 或 ``None``。
 
-    校验文件 mtime（超过 ``max_age_sec`` 秒或比本机时钟快出允许误差即视为不新鲜）与结构完整性（必须有带 ``id`` 的
-    ``plan`` 和 ``heat_tasks`` 列表）；支持看板直接落盘的千川原始投影行或本引擎 ``snapshot`` 的同构 JSON。
-    任何读不了 / 格式不对都返回 ``None``，由调用方回退直连千川，绝不抛错中断读数。
+    同时支持两类结构：① ``qianchuan-dashboard`` 真实格式（``meta`` + ``overviewRows`` + ``chase``，用 ``meta.updatedAt``
+    与文件 ``mtime`` 双校验）；② 千川原生投影或引擎同构格式（``plan`` + ``heat_tasks``，按文件 ``mtime`` 校验）。
+    任何读不了 / 过期 / 格式不对都返回 ``None``，由调用方回退直连千川，绝不抛错中断读数。
     """
     if not path:
         return None
@@ -493,6 +734,8 @@ def _load_dashboard_snapshot(path, max_age_sec: float = DEFAULT_DASHBOARD_MAX_AG
         raw = json.loads(file.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return None
+        if isinstance(raw.get("meta"), dict) and isinstance(raw.get("chase"), dict):
+            return _parse_qianchuan_dashboard(raw, mtime, max_age_sec, now)
         plan_raw = raw.get("plan")
         heat_raw = raw.get("heat_tasks", raw.get("heat"))
         if not isinstance(plan_raw, dict) or not isinstance(heat_raw, list):
@@ -513,6 +756,20 @@ def _load_dashboard_snapshot(path, max_age_sec: float = DEFAULT_DASHBOARD_MAX_AG
         }
     except (OSError, ValueError, TypeError):
         return None
+
+
+def _write_json_atomic(path: Path, payload: Any) -> None:
+    """同目录写唯一 ``.tmp`` 后 ``os.replace`` 原子替换：并发读永远看到完整 JSON，也兼容守护门与单次 CLI 并行。"""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(str(tmp), str(path))
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _task_duration_hours(row: dict) -> Optional[float]:
@@ -599,6 +856,7 @@ class Engine:
         self.workspace = Path(workspace)
         self.limits = limits
         self.runner = runner
+        self._lock = threading.RLock()           # 守护门主线程 / 参谋线程 / 哨兵线程共享：串行化短编号索引与快照缓存读写
         self.node_bin = str(node_bin or os.environ.get("LIVE_OPS_NODE_BIN") or "node").strip() or "node"
         self.now = now or (lambda: datetime.now(BEIJING))
         self.hostname = hostname
@@ -731,27 +989,40 @@ class Engine:
     def _index_path(self) -> Path:
         return self.sessions_dir / f"{self.day()}-index.json"
 
+    def _read_cache(self) -> Optional[dict]:
+        """持锁读 ``cache/snapshot.json``（原子替换保证不会读到半份 JSON）。"""
+        with self._lock:
+            try:
+                cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                return cached if isinstance(cached, dict) else None
+            except (OSError, ValueError):
+                return None
+
     def _index(self) -> dict:
-        try:
-            return json.loads(self._index_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {"next": 1, "map": {}}
+        with self._lock:
+            try:
+                return json.loads(self._index_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {"next": 1, "map": {}}
 
     def short_numbers(self, task_ids: list) -> dict:
-        """给任务发 ``#n``：只增不复用，落盘。"""
-        index = self._index()
-        for task_id in task_ids:
-            if task_id not in index["map"]:
-                index["map"][task_id] = index["next"]
-                index["next"] += 1
-        self._index_path().write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
-        return index["map"]
+        """给任务发 ``#n``：只增不复用，持锁读改写并原子落盘。"""
+        with self._lock:
+            index = self._index()
+            for task_id in task_ids:
+                if task_id not in index["map"]:
+                    index["map"][task_id] = index["next"]
+                    index["next"] += 1
+            _write_json_atomic(self._index_path(), index)
+            return index["map"]
 
     def task_id(self, given: Any) -> str:
         """``#3`` 或任务 ID → 任务 ID。"""
         text = str(given or "").strip()
         if text.startswith("#"):
-            for task_id, number in self._index()["map"].items():
+            with self._lock:
+                mapping = dict(self._index()["map"])
+            for task_id, number in mapping.items():
                 if str(number) == text[1:]:
                     return task_id
             raise usage(f"今天没有 {text} 这个编号，先「查数」")
@@ -1390,15 +1661,17 @@ class Engine:
         ttl = self.limits["runtime"]["snapshot_cache_ttl_sec"]
         picture = self._png_target(png) if png else None
         if not fresh:
+            cached = self._read_cache()
             try:
-                cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
-                if self.now().timestamp() - cached["at"] <= ttl and plan_id in (None, cached["data"]["plan"]["id"]):
+                if cached is not None and self.now().timestamp() - cached["at"] <= ttl \
+                        and plan_id in (None, cached["data"]["plan"]["id"]):
                     return self._with_png({**cached["data"], "from_cache": True, "cache_source": "engine"}, picture)
-            except (OSError, ValueError, KeyError, TypeError):
+            except (KeyError, TypeError):
                 pass
             dash = _load_dashboard_snapshot(self.dashboard_snapshot_path, self.dashboard_max_age_sec,
                                             now_ts=self.now().timestamp())
-            if dash is not None and plan_id in (None, dash["plan"]["id"]):
+            expected_plan = plan_id or self.limits["account"]["default_live_plan_id"] or None
+            if dash is not None and expected_plan in (None, dash["plan"]["id"]):
                 data = self._assemble_snapshot(dash["plan"], dash["heat"], dash["extra"], [], from_cache=True,
                                                cache_source="dashboard")
                 return self._with_png(data, picture)
@@ -1422,15 +1695,15 @@ class Engine:
 
     def _previous_snapshot(self, plan_id: str) -> Optional[dict]:
         """持久化快照里的上一份同计划、同场次数据（用于算较上轮增量）。"""
+        cached = self._read_cache()
         try:
-            cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            prev = cached["data"]
-            if prev["plan"]["id"] != plan_id:
+            prev = cached["data"] if cached is not None else None
+            if prev is None or prev["plan"]["id"] != plan_id:
                 return None
             if str(prev.get("snapshot_at", ""))[:10] != self.day():
                 return None
             return prev
-        except (OSError, ValueError, KeyError, TypeError):
+        except (KeyError, TypeError):
             return None
 
     @staticmethod
@@ -1443,8 +1716,10 @@ class Engine:
                            from_cache: bool, cache_source: Optional[str]) -> dict:
         plan_id = main["id"]
         now = self.now()
-        prev = self._previous_snapshot(plan_id)
-        numbers = self.short_numbers([r["id"] for r in heat if not r["ended"]])
+        with self._lock:
+            self.short_numbers([r["id"] for r in heat if not r["ended"]])
+            numbers = self._index()["map"]
+            prev = self._previous_snapshot(plan_id)
         heat_tasks, alerts = [], []
         for row in heat:
             task_name = row["name"] or row["video_label"]
@@ -1457,13 +1732,13 @@ class Engine:
                     "budget": row["budget"], "bid": row["bid"], "roi": row["roi"],
                     "duration_hours": _task_duration_hours(row),
                     "start_time": row.get("start_time"), "end_time_ts": row.get("end_time"),
-                    "cost": row["cost"], "orders": row["orders"],
+                    "cost": row["cost"], "orders": row["orders"], "net_gmv": row.get("net_gmv"),
                     "remaining": (round(row["budget"] - row["cost"], 2) if row["budget"] is not None and row["cost"] is not None else None),
                     "net_roi": row["net_roi"], "ctr": row.get("ctr"),
                     "end_time": row.get("end_time_text") or row.get("end_time"),
                     "stop_loss_threshold": threshold}
             heat_tasks.append(task)
-            if (row["mode"] == "nobid" and not row["ended"] and row["orders"] == 0
+            if (row["mode"] == "nobid" and is_running_task(row) and row["orders"] == 0
                     and row["cost"] is not None and row["cost"] + EPS >= threshold):
                 alerts.append({"rule": "nobid_spend_zero_orders", "severity": "warn", "target_type": "heat_task",
                                "short_no": task["short_no"], "task_id": row["id"], "group": group,
@@ -1497,7 +1772,8 @@ class Engine:
         }
         if cache_source:
             data["cache_source"] = cache_source
-        self.cache_path.write_text(json.dumps({"at": now.timestamp(), "data": data}, ensure_ascii=False), encoding="utf-8")
+        with self._lock:
+            _write_json_atomic(self.cache_path, {"at": now.timestamp(), "data": data})
         return data
 
     @staticmethod
@@ -1547,7 +1823,7 @@ class Engine:
                 "short_no": None, "task_id": row["id"], "mode": row["mode"], "goal": row["goal"],
                 "group": "搜索", "status": row["status_text"] or row["status"], "ended": row["ended"],
                 "video_label": row["name"], "name": row["name"], "video_id": "",
-                "budget": row["budget"], "cost": row["cost"], "orders": row["orders"],
+                "budget": row["budget"], "cost": row["cost"], "orders": row["orders"], "net_gmv": row.get("net_gmv"),
                 "remaining": (round(row["budget"] - row["cost"], 2) if row["budget"] is not None and row["cost"] is not None else None),
                 "net_roi": row["net_roi"], "ctr": row.get("ctr"), "end_time": row.get("end_time_text") or row.get("end_time"),
                 "target_roi": row.get("roi"), "source": "search_boost",
@@ -1600,15 +1876,17 @@ class Engine:
     def inspect_task_for_rebuild(self, ref: Any, plan_id: Any = None) -> dict:
         """按 ``#N`` 或任务 ID 提取重建原追投任务所需的参数；缺必填参数抛退出码 ``2``。全程只读，绝不带 ``--execute``。"""
         task_id = self.task_id(ref)
-        short_no = self._index()["map"].get(task_id)
+        with self._lock:
+            short_no = self._index()["map"].get(task_id)
         chosen_plan = self.main_plan_id(plan_id)
         rows = self.read("heat-tasks", ["--id", chosen_plan])
         row = next((r for r in rows if r["id"] == task_id), None)
         if row is None:
+            cached = self._read_cache()
             try:
-                cached = json.loads(self.cache_path.read_text(encoding="utf-8"))["data"]
-                row = next((r for r in cached.get("heat_tasks", []) if r.get("task_id") == task_id), None)
-            except (OSError, ValueError, KeyError, TypeError):
+                heat_rows = (cached or {}).get("data", {}).get("heat_tasks", [])
+                row = next((r for r in heat_rows if r.get("task_id") == task_id), None)
+            except (AttributeError, TypeError):
                 row = None
         if row is None:
             raise usage(f"大计划 {chosen_plan} 的追投列表与最近快照里都没找到任务 {task_id}")
@@ -1687,7 +1965,7 @@ class Engine:
                   "problems": problems}
         if not report["writer_host_ok"]:
             problems.append("本机不是写主机（只能查数，不能出单 / 执行）")
-        tabs = self.runner(["node", "bin/dy.mjs", "doctor", "--site", "qianchuan"])
+        tabs = self.runner([self.node_bin, "bin/dy.mjs", "doctor", "--site", "qianchuan"])
         sites = tabs.data.get("sites") if isinstance(tabs.data, dict) else None
         if tabs.code == 0 and isinstance(sites, list) and sites and isinstance(sites[0], dict):
             report["tab_status"] = str(sites[0].get("tab") or "unknown")
@@ -1768,7 +2046,8 @@ def run(argv: list, runner: Callable[[list], DyResult] = None, **engine_options:
         limits = load_limits(args.limits or Path(args.workspace) / "limits.json")
         if runner is None:
             dy_dir = os.environ.get("LIVE_OPS_DY_DIR") or str(Path.home() / "Douyin-engineering")
-            runner = node_runner(dy_dir, limits["account"]["cdp_endpoint"], node_bin=engine.node_bin)
+            node_bin = str(engine_options.get("node_bin") or os.environ.get("LIVE_OPS_NODE_BIN") or "node").strip() or "node"
+            runner = node_runner(dy_dir, limits["account"]["cdp_endpoint"], node_bin=node_bin)
         engine = Engine(args.workspace, limits, runner, **engine_options)
         if args.command == "doctor":
             return engine.doctor()

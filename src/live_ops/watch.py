@@ -249,7 +249,8 @@ class LiveWatch:
             return True
         if line.get("is_admin") is True:
             return True
-        admin_wxid = str((self.settings.config.get("live_ops") or {}).get("admin_wxid") or "")
+        admin_wxid = str(getattr(self.settings, "admin_wxid", "")
+                         or (self.settings.config.get("live_ops") or {}).get("admin_wxid") or "")
         return bool(admin_wxid and line.get("sender") == admin_wxid)
 
     # ---- 单条消息分发 ----
@@ -342,6 +343,8 @@ class LiveWatch:
                 reply = self.advisor.ask(text, images)
             except Exception as e:
                 reply = f"参谋出错了（{type(e).__name__}）"
+            if self.stopping:                       # 退出等待期间慢调用才返回：不再写状态、不再往群里发
+                break
             # Advisor.ask 已在拼接真实待批卡之前清洗过模型文本；这里不能再整体 scrub，否则会把真卡也抹掉
             self.tell(reply)
             self._flush()
@@ -435,7 +438,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     engine = qc.Engine(settings.workspace, limits, qc.node_runner(
         str(settings.dy_dir), limits["account"]["cdp_endpoint"], node_bin=settings.node_bin),
         dashboard_snapshot_path=settings.dashboard_snapshot_path,
-        dashboard_max_age_sec=settings.dashboard_max_age_sec)
+        dashboard_max_age_sec=settings.dashboard_max_age_sec,
+        node_bin=settings.node_bin)
     lock = TryLock(settings.workspace / ".locks" / "live_watch.lock")
     if not lock.acquire():
         print("已经有一个 LiveOps 守护门在跑（live_watch.lock）", file=sys.stderr)

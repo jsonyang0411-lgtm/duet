@@ -24,7 +24,7 @@ QC_ENGINE_FILE = ROOT / "tools" / "live_ops" / "qc_engine.py"
 WORKSPACE_FOLDERS = ("plans", "sessions", "inbox", "reports", ".locks", "logs", "cache")
 LIVE_KEYS = {
     "workspace", "dy_dir", "chat_name", "chat_ref", "dashboard_snapshot_path", "dashboard_max_age_sec",
-    "require_admin_flag", "health_check_minutes", "health_notify_target", "provider",
+    "require_admin_flag", "admin_wxid", "health_check_minutes", "health_notify_target", "provider",
 }
 
 
@@ -44,6 +44,7 @@ class LiveSettings:
     health_check_minutes: int
     health_notify_target: str
     provider: Dict[str, Any]
+    admin_wxid: str = ""
 
     @property
     def limits_file(self) -> Path:
@@ -108,6 +109,9 @@ def load(config_file: Optional[Path] = None) -> LiveSettings:
     require_admin = section.get("require_admin_flag", False)
     if not isinstance(require_admin, bool):
         raise SettingsError("config.json 的 live_ops.require_admin_flag 只能是 true 或 false")
+    admin_wxid = section.get("admin_wxid", "")
+    if not isinstance(admin_wxid, str):
+        raise SettingsError("config.json 的 live_ops.admin_wxid 要是字符串")
     snap_path = section.get("dashboard_snapshot_path", "")
     if not isinstance(snap_path, str):
         raise SettingsError("config.json 的 live_ops.dashboard_snapshot_path 要是文件路径或空串")
@@ -118,11 +122,12 @@ def load(config_file: Optional[Path] = None) -> LiveSettings:
         dy_dir=Path(dy_dir).expanduser(),
         node_bin=node_bin, chat_name=chat_name, chat_ref=chat_ref,
         dashboard_snapshot_path=snap_path.strip(),
-        dashboard_max_age_sec=_int(section.get("dashboard_max_age_sec"), 90, 15, 600, "dashboard_max_age_sec"),
+        dashboard_max_age_sec=_int(section.get("dashboard_max_age_sec"), 150, 15, 600, "dashboard_max_age_sec"),
         require_admin_flag=require_admin,
         health_check_minutes=_int(section.get("health_check_minutes"), 60, 0, 1440, "health_check_minutes"),
         health_notify_target=target,
         provider=_provider_of(config, section.get("provider")),
+        admin_wxid=admin_wxid.strip(),
     )
     for folder in (settings.workspace, *(settings.workspace / name for name in WORKSPACE_FOLDERS)):
         folder.mkdir(parents=True, exist_ok=True)
@@ -222,6 +227,7 @@ def check(settings: LiveSettings, relay: Optional[Relay] = None,
             str(settings.dy_dir), limits["account"]["cdp_endpoint"], node_bin=settings.node_bin),
             dashboard_snapshot_path=settings.dashboard_snapshot_path,
             dashboard_max_age_sec=settings.dashboard_max_age_sec,
+            node_bin=settings.node_bin,
             **({"hostname": hostname} if hostname else {}))
         report, code = eng.doctor()
         ok = code == qc.EXIT_OK and report.get("ok")

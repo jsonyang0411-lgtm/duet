@@ -73,7 +73,7 @@ Windows 生产机（单一微信主控节点）
     "chat_name": "直播投放专群",
     "chat_ref": "",
     "dashboard_snapshot_path": "",
-    "dashboard_max_age_sec": 90,
+    "dashboard_max_age_sec": 150,
     "require_admin_flag": false,
     "health_check_minutes": 60,
     "health_notify_target": "admin",
@@ -87,7 +87,7 @@ Windows 生产机（单一微信主控节点）
 - `dy_dir`（可选，默认回退 `platforms.dy`）：独立千川 CLI 目录 `C:/eng/douyin-engineering`。
 - `chat_name` / `chat_ref`（二选一，推荐填 `chat_name` 或 `--check` 解析出的 `chat_ref`）：直播投放专属群定位标识；若 `chat_name` 匹配到多个群，`--check` 报错拒绝启动并要求改填精确 `chat_ref`。
 - `dashboard_snapshot_path`（可选）：`C:/eng/qianchuan-dashboard` 落盘的实时快照 JSON 路径；留空则全走 `qc_engine` 原生缓存与千川直读。
-- `dashboard_max_age_sec`（默认 `90`，范围 `15–600`）：看板快照有效期；超过此秒数自动回退直连千川。
+- `dashboard_max_age_sec`（默认 `150`，范围 `15–600`）：看板快照有效期（适配 2 分钟采集周期 + 落盘余量）；超过此秒数自动回退直连千川。
 - `health_check_minutes`（默认 `60`，`0` 为关闭）：全平台只读掉线体检周期；`health_notify_target` 可选 `"admin"`（发管理员私聊，默认）或 `"live"`（发直播专属群）。
 - `provider`（可选，默认 `null`）：留空复用 `config.json` 的 `agent.provider`；填写时结构与 `src/agent/settings.py` 的 `agent.provider` 完全一致（`protocol`: `"anthropic" | "openai"`、`base_url`、`key_file`、`model`、`vision`、`thinking`、`proxy`、`timeout_sec`、`max_tokens`），直接传入 `src.agent.llm.Client`。
 

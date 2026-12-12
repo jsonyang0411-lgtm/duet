@@ -24,7 +24,7 @@
        "chat_name": "直播投放专群",
        "chat_ref": "",
        "dashboard_snapshot_path": "",
-       "dashboard_max_age_sec": 90,
+       "dashboard_max_age_sec": 150,
        "require_admin_flag": false,
        "health_check_minutes": 60,
        "health_notify_target": "admin",

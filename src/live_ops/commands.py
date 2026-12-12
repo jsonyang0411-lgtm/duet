@@ -270,6 +270,18 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
             store.mark(plan_id, "rejected" if verb == "拒绝" else "cancelled")
             lines.append(f"已{verb} {plan_id}，不执行")
             continue
+        if verb in ("确认", "执行", "强关") and group_id.startswith("rebuild-") and row["action"] != "heat_stop":
+            stop_row = store.group_heat_stop(group_id) if store is not None else None
+            if stop_row is not None and stop_row["status"] != "executed":
+                stop_id, stop_status = stop_row["plan_id"], stop_row["status"]
+                if stop_status == "pending":
+                    lines.append(f"⏸ {plan_id} 暂不执行：同组关停单 {stop_id} 仍待审批，请先回「确认 {stop_id}」"
+                                 f"关停原任务（{plan_id} 保留待批；若不再新建请回「拒绝 {plan_id}」）")
+                else:
+                    store.mark(plan_id, "skipped", {"why": f"同组关停单 {stop_id} 状态为 {stop_status}，原任务未关停成功"})
+                    lines.append(f"⛔ {plan_id} 已拦截不执行：同组关停单 {stop_id} 状态为 {stop_status}，"
+                                 f"原任务未关停成功，不允许误建（如需重建请重新发「重建」口令）")
+                continue
         try:
             done = engine.commit(plan_id, row["digest"], approver_id, force_close=bool(parsed.get("force_close")))
         except Exception as e:

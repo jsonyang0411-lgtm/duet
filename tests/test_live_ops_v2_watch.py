@@ -184,7 +184,7 @@ def test_check_all_green_and_node_bin_fallback(rig, capsys):
     lines, problems, ref = live_settings.check(rig.settings, relay=rig.relay, runner=rig.fake, hostname=lambda: HOST)
     assert problems == [] and ref == GROUP_REF
     assert rig.settings.node_bin == "/custom/node" and rig.settings.dy_dir.name == "douyin-engineering"
-    assert rig.settings.provider["model"] == "deepseek-flash" and rig.settings.dashboard_max_age_sec == 90
+    assert rig.settings.provider["model"] == "deepseek-flash" and rig.settings.dashboard_max_age_sec == 150
     assert any("达人 watch.json 已忽略直播群：✅" in x for x in lines)
     assert live_settings.watch_ignores(rig.settings, GROUP_REF)
 
@@ -505,3 +505,160 @@ def test_step_resets_cursor_on_reset_or_dropped_and_idle_wait_5s(rig):
     assert rig.watch.state["cursor"] == 20
     rig.watch.tell("待发送")
     assert rig.watch._wait() == 0.0
+
+
+# ---- 终审修复回归：跨轮重建联锁 / 本轮出卡归属 / admin_wxid 与 node_bin / 退出收尾 ----------------------------------------
+
+
+def test_rebuild_cross_round_interlock(rig):
+    rig.fake.tasks[NOBID]["durationHours"] = 1
+    rig.engine.snapshot(fresh=True)
+
+    # 1. Q1 仍 pending：单独确认 Q2 被拦截，Q2 保留 pending，零 --execute
+    res = commands.handle_fast_command(rig.engine, rig.store, "重建 #1")
+    assert rig.store.group_heat_stop(res.plans[0]["group_id"])["plan_id"] == "Q1"
+    reply = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q2"), APPROVER)
+    assert "暂不执行" in reply and "确认 Q1" in reply
+    assert rig.store.get("Q2")["status"] == "pending" and rig.fake.executed() == []
+
+    # 2. Q1 已 executed 后：跨轮单独确认 Q2 正常放行
+    ok1 = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q1"), APPROVER)
+    assert "已执行并核实" in ok1 and len(rig.fake.executed()) == 1
+    ok2 = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q2"), APPROVER)
+    assert "已执行并核实" in ok2 and len(rig.fake.executed()) == 2
+
+    # 3. Q1 rejected / cancelled：单独确认 Q2 被拦截并跳过，零 --execute
+    for verb, expected in (("拒绝", "rejected"), ("取消", "cancelled")):
+        rig.fake.calls.clear()
+        res2 = commands.handle_fast_command(rig.engine, rig.store, "重建 #1")
+        q_stop, q_start = res2.plans[0]["plan_id"], res2.plans[1]["plan_id"]
+        commands.execute_approval(rig.engine, rig.store, commands.parse_approval(f"{verb} {q_stop}"), APPROVER)
+        assert rig.store.get(q_stop)["status"] == expected
+        blocked = commands.execute_approval(rig.engine, rig.store, commands.parse_approval(f"确认 {q_start}"), APPROVER)
+        assert "已拦截不执行" in blocked and expected in blocked
+        assert rig.store.get(q_start)["status"] == "skipped" and rig.fake.executed() == []
+
+    # 4. Q1 执行失败（平台拒绝）：单独确认 Q2 同样被拦截
+    rig.fake.execute_answer = (2, {"overall": "REFUSED", "executed": False, "platformWrites": 0})
+    res3 = commands.handle_fast_command(rig.engine, rig.store, "重建 #1")
+    q_stop, q_start = res3.plans[0]["plan_id"], res3.plans[1]["plan_id"]
+    failed = commands.execute_approval(rig.engine, rig.store, commands.parse_approval(f"确认 {q_stop}"), APPROVER)
+    assert "未执行成" in failed and rig.store.get(q_stop)["status"] == "failed"
+    rig.fake.calls.clear()
+    blocked = commands.execute_approval(rig.engine, rig.store, commands.parse_approval(f"确认 {q_start}"), APPROVER)
+    assert "已拦截不执行" in blocked and "failed" in blocked
+    assert rig.store.get(q_start)["status"] == "skipped" and rig.fake.executed() == []
+
+
+def test_advisor_appends_only_cards_registered_by_current_turn(rig):
+    rig.fake.tasks[NOBID]["durationHours"] = 1
+    rig.engine.snapshot(fresh=True)                 # 给 NOBID 分配 #1 短编号，供后面的「重建 #1」定位
+
+    class ConcurrentClient(FakeClient):
+        def chat(self, system, messages, tools, **kwargs):
+            out = super().chat(system, messages, tools, **kwargs)
+            if out.tool_calls and not getattr(self, "_injected", False):
+                self._injected = True               # 参谋工具执行前，哨兵/快轨并发登记外部卡 Q1
+                ext = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 2,
+                                                        "videos": ["74123456789"]}, source="sentinel")
+                rig.store.register(ext, source="sentinel")
+            return out
+
+    rig.watch.advisor.client = ConcurrentClient()
+    rig.watch.advisor.client.replies += [
+        _Reply("", (("live_prepare_stack", {"budget": 100, "durations": [1, 1.5], "video": "短檐"}),)),
+        _Reply("已出两条叠投"),
+    ]
+    reply = rig.watch.advisor.ask("叠投两条")
+    assert "【待审批 Q2｜新建素材追投】" in reply and "【待审批 Q3｜新建素材追投】" in reply
+    assert "【待审批 Q1｜新建素材追投】" not in reply
+
+    # 异常回滚路径：只附本轮自己在异常前登记的重建两张卡，不夹带外部卡
+    rig.watch.advisor.client = rig.client
+    rig.client.replies += [
+        _Reply("", (("live_prepare_rebuild", {"ref": "#1"}),)),
+        ModelError("timeout", "模型超时"),
+    ]
+    err_reply = rig.watch.advisor.ask("重建 #1")
+    assert "参谋暂时没答上来" in err_reply
+    assert "【待审批 Q4｜结束素材追投】" in err_reply and "【待审批 Q5｜新建素材追投】" in err_reply
+    assert "【待审批 Q1｜新建素材追投】" not in err_reply
+
+
+def test_admin_wxid_config_and_engine_node_bin_passthrough(rig, monkeypatch, capsys):
+    cfg_path = rig.home / "config.json"
+    rig.config["live_ops"]["require_admin_flag"] = True
+    rig.config["live_ops"]["admin_wxid"] = " wxid_admin_test "
+    cfg_path.write_text(json.dumps(rig.config), encoding="utf-8")
+    loaded = live_settings.load(cfg_path)
+    assert loaded.admin_wxid == "wxid_admin_test"
+    rig.watch.settings = loaded
+    assert rig.watch._is_approver({"sender": "wxid_admin_test"}) is True
+    assert rig.watch._is_approver({"sender": "wxid_other"}) is False
+
+    rig.config["live_ops"]["admin_wxid"] = 12345
+    cfg_path.write_text(json.dumps(rig.config), encoding="utf-8")
+    with pytest.raises(live_settings.SettingsError, match="admin_wxid"):
+        live_settings.load(cfg_path)
+    rig.config["live_ops"]["admin_wxid"] = "wxid_admin_test"
+    cfg_path.write_text(json.dumps(rig.config), encoding="utf-8")
+
+    # check() 构造 Engine 透传 node_bin
+    from types import SimpleNamespace
+    from src.live_ops import watch as watch_mod
+    qc_mod = live_settings.load_qc_engine()
+    captured = []
+
+    class SpyEngine(qc_mod.Engine):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            captured.append(self.node_bin)
+
+    spy_module = SimpleNamespace(Engine=SpyEngine, load_limits=qc_mod.load_limits, EXIT_OK=qc_mod.EXIT_OK,
+                                 node_runner=qc_mod.node_runner, EngineError=qc_mod.EngineError)
+    monkeypatch.setattr(live_settings, "load_qc_engine", lambda: spy_module)
+    _, problems, _ = live_settings.check(rig.settings, relay=rig.relay, runner=rig.fake, hostname=lambda: HOST)
+    assert problems == [] and captured == ["/custom/node"]
+
+    # main() 构造 Engine 透传 node_bin
+    captured.clear()
+    monkeypatch.setattr(watch_mod, "load_qc_engine", lambda: spy_module)
+    monkeypatch.setattr(watch_mod, "LiveWatch", lambda *a, **k: type("W", (), {
+        "start": lambda self: (_ for _ in ()).throw(watch_mod.RelayError("stop-here")),
+        "stop": lambda self: None, "install_signals": lambda self: None, "serve": lambda self: None,
+    })())
+    monkeypatch.setattr("src.live_ops.store.LiveStore", lambda *a, **k: type("S", (), {"close": lambda self: None})())
+    monkeypatch.setattr(watch_mod, "TryLock", lambda *a, **k: type("L", (), {
+        "acquire": lambda self: True, "release": lambda self: None})())
+    assert watch_mod.main(["--config", str(cfg_path)]) == 1
+    assert captured == ["/custom/node"]
+
+
+def test_shutdown_during_inflight_advisor_skips_reply_and_tolerates_closed_db(rig):
+    gate = threading.Event()
+    entered = threading.Event()
+
+    class BlockingClient(FakeClient):
+        def chat(self, system, messages, tools, **kwargs):
+            entered.set()
+            gate.wait(timeout=5.0)
+            return _Reply("迟到的参谋回复")
+
+    rig.watch.advisor.client = BlockingClient()
+    say(rig, "帮我看盘面", line_id="slow-1")
+    rig.watch.step(0.0)
+    assert entered.wait(timeout=2.0)
+
+    rig.watch.stop()                                # 2 秒 join 超时后参谋线程仍在等 gate
+    assert rig.watch._advisor_thread.is_alive()
+    rig.store.close()                               # main() 退出路径关闭数据库
+    gate.set()
+    assert wait_for(lambda: not rig.watch._advisor_thread.is_alive(), timeout=3.0)
+    assert not any("迟到的参谋回复" in t for _, t, _ in rig.relay.sent)
+    # 关闭后的读写均安全幂等，不抛 sqlite3.ProgrammingError
+    assert rig.store.get("Q1") is None and rig.store.pending() == []
+    rig.store.register({"plan_id": "Q99", "digest": "d", "action": "heat_stop",
+                        "expires_ts": 9999999999.0, "card_text": "c"})
+    rig.store.mark("Q99", "skipped")
+    rig.store.save_state(rig.watch.state)
+    rig.watch._save()
