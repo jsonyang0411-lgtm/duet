@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from src.agent.llm import ModelError
+from src.agent.wechat import RelayError
+from src.agent.words import SCRUBBED
 from src.live_ops import commands, settings as live_settings
 from src.live_ops.advisor import Advisor, TOOL_NAMES, sanitize_error, scrub_model_text
 from src.live_ops.store import LiveStore
@@ -662,3 +664,211 @@ def test_shutdown_during_inflight_advisor_skips_reply_and_tolerates_closed_db(ri
     rig.store.mark("Q99", "skipped")
     rig.store.save_state(rig.watch.state)
     rig.watch._save()
+
+
+# ---- 真机演练修复回归：原图重试与暂存刷新 / 先字后图合并 / 快轨空格容错 / 清洗正则 ------------------------------------------
+
+
+def test_fetch_image_retries_404_and_thumbnail_until_hd(rig, monkeypatch):
+    from src.live_ops.watch import HD_IMAGE_HINT, THUMBNAIL_IMAGE_HINT, handle_fast_command_is_known
+
+    sleeps = []
+    rig.watch._sleep = lambda sec: sleeps.append(sec)        # 注入 fake sleep，零真实等待
+
+    # 1. 前 2 次 404，第 3 次拿到高清原图
+    calls = []
+    answers = [RelayError("not yet", 404), RelayError("not yet", 404), (b"HD-1", "image/png", "original")]
+
+    def image_404_then_hd(ref, line_id):
+        calls.append(line_id)
+        item = answers.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(rig.relay, "image", image_404_then_hd)
+    path, thumb = rig.watch._fetch_image("p1")
+    assert thumb is False and path.read_bytes() == b"HD-1" and len(calls) == 3 and sleeps == [1.5, 1.5]
+
+    # 2. 首次缩略图，重试拿到原图立即切换高清并停止等待
+    calls.clear()
+    sleeps.clear()
+    answers[:] = [(b"THUMB", "image/png", "thumbnail"), (b"HD-2", "image/png", "original")]
+    path, thumb = rig.watch._fetch_image("p2")
+    assert thumb is False and path.read_bytes() == b"HD-2" and len(calls) == 2 and sleeps == [1.5]
+
+    # 3. 重试 4 次耗尽仍是缩略图：保留缩略图并提示加载原图
+    calls.clear()
+    sleeps.clear()
+    monkeypatch.setattr(rig.relay, "image",
+                        lambda ref, line_id: (calls.append(line_id) or (b"THUMB-ONLY", "image/png", "thumbnail")))
+    path, thumb = rig.watch._fetch_image("p3")
+    assert thumb is True and path.read_bytes() == b"THUMB-ONLY"
+    assert len(calls) == 5 and sleeps == [1.5] * 4 and sum(sleeps) == 6.0
+
+    # 4. 重试 4 次耗尽仍 404：抛出含电脑微信点开提示的 RelayError
+    calls.clear()
+    sleeps.clear()
+
+    def always_404(ref, line_id):
+        calls.append(line_id)
+        raise RelayError("not downloaded", 404)
+
+    monkeypatch.setattr(rig.relay, "image", always_404)
+    with pytest.raises(RelayError) as caught:
+        rig.watch._fetch_image("p4")
+    assert caught.value.status == 404 and "电脑微信" in str(caught.value) and "点开" in str(caught.value)
+    assert len(calls) == 5 and sum(sleeps) == 6.0
+
+    # 5. 等待期间 stopping 置位立即中止，不再发起下一次请求
+    rig.watch.stopping = False
+    calls.clear()
+    sleeps.clear()
+
+    def stop_on_sleep(sec):
+        sleeps.append(sec)
+        rig.watch.stopping = True
+
+    rig.watch._sleep = stop_on_sleep
+    monkeypatch.setattr(rig.relay, "image", always_404)
+    with pytest.raises(RelayError):
+        rig.watch._fetch_image("p5")
+    assert len(calls) == 1 and sleeps == [1.5]
+    rig.watch.stopping = False
+    assert HD_IMAGE_HINT.startswith("高清截图已收到") and "缩略图" in THUMBNAIL_IMAGE_HINT
+
+
+def test_pure_image_receipt_and_held_thumbnail_refresh(rig, monkeypatch):
+    from src.live_ops.store import checked_state
+    from src.live_ops.watch import HD_IMAGE_HINT, THUMBNAIL_IMAGE_HINT
+
+    sleeps = []
+    rig.watch._sleep = lambda sec: sleeps.append(sec)
+    # 纯高清图回执
+    monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (b"HD", "image/png", "original"))
+    say(rig, "", line_id="hd1", kind="image")
+    rig.watch.step(0.0)
+    assert rig.relay.sent[-1][1] == HD_IMAGE_HINT and sleeps == []
+    assert rig.watch.state["held_images"][-1]["line_id"] == "hd1"
+
+    # 纯缩略图回执
+    monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (b"THUMB", "image/png", "thumbnail"))
+    say(rig, "", line_id="th1", kind="image")
+    rig.watch.step(0.0)
+    assert rig.relay.sent[-1][1] == THUMBNAIL_IMAGE_HINT
+    held = rig.watch.state["held_images"][-1]
+    assert held["thumbnail"] is True and held["line_id"] == "th1"
+
+    # 用户发文字时单次探测已可拿原图：传给参谋的是刷新后的高清路径，且只探测一次
+    probes = []
+
+    def now_hd(ref, line_id):
+        probes.append(line_id)
+        return b"HD-REFRESHED", "image/png", "original"
+
+    monkeypatch.setattr(rig.relay, "image", now_hd)
+    captured = []
+    orig_ask = rig.watch.advisor.ask
+
+    def spy_ask(text, images=()):
+        captured.append((text, list(images)))
+        return orig_ask(text, images)
+
+    monkeypatch.setattr(rig.watch.advisor, "ask", spy_ask)
+    rig.client.replies.append(_Reply("看图分析完成"))
+    say(rig, "帮我看这张表格", line_id="txt-th")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: bool(captured))
+    refreshed = Path(captured[0][1][-1])
+    assert probes == ["th1"] and refreshed.read_bytes() == b"HD-REFRESHED"
+    assert refreshed != Path(held["path"])
+
+    # 旧格式缺 line_id 的 live_watch.json 正常读取，不触发状态重置
+    legacy = checked_state({"cursor": 7, "held_images": [{"path": "/tmp/old.jpg", "at": 123.0, "thumbnail": True}]})
+    assert legacy["cursor"] == 7 and legacy["held_images"] == [
+        {"path": "/tmp/old.jpg", "at": 123.0, "thumbnail": True, "line_id": ""}]
+
+
+def test_held_thumbnail_refresh_falls_back_smoothly(rig, monkeypatch):
+    rig.watch._sleep = lambda sec: None
+    thumb_path = rig.watch._save_inbox_image(b"OLD-THUMB", "image/png")
+    rig.watch._hold_image(thumb_path, True, line_id="still-thumb")
+    monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (_ for _ in ()).throw(RelayError("404", 404)))
+    assert rig.watch._take_held_images() == [str(thumb_path)]     # 单次探测 404 平滑沿用原暂存图
+
+
+def test_text_then_hd_image_within_120s_auto_merges(rig, monkeypatch):
+    from src.live_ops.watch import HD_IMAGE_HINT, THUMBNAIL_IMAGE_HINT
+
+    rig.watch._sleep = lambda sec: None
+    monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (b"HD-LATE", "image/png", "original"))
+    captured = []
+    orig_ask = rig.watch.advisor.ask
+
+    def spy_ask(text, images=()):
+        captured.append((text, list(images)))
+        return orig_ask(text, images)
+
+    monkeypatch.setattr(rig.watch.advisor, "ask", spy_ask)
+    rig.client.replies += [_Reply("第一次回答"), _Reply("补图后回答"), _Reply("超期回答")]
+
+    # 1. 先发含「截图」的纯文字，120 秒内补高清图自动合并入队，不要求重打字
+    say(rig, "帮我分析这张截图", line_id="t1")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 1) and captured[0][1] == []
+    rig.wall.t += 30
+    rig.relay.sent.clear()
+    say(rig, "", line_id="img-late", kind="image")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 2)
+    assert captured[1] == ("帮我分析这张截图（已补充截图）", captured[1][1]) and len(captured[1][1]) == 1
+    assert not any("高清截图已收到" in t for _, t, _ in rig.relay.sent)
+    assert rig.watch._last_text_request is None
+
+    # 2. 只拿到缩略图时不自动重跑，走暂存提示
+    rig.wall.t += 10
+    say(rig, "再看一下表格", line_id="t2")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 3)
+    monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (b"THUMB", "image/png", "thumbnail"))
+    rig.relay.sent.clear()
+    say(rig, "", line_id="img-thumb", kind="image")
+    rig.watch.step(0.0)
+    assert len(captured) == 3 and rig.relay.sent[-1][1] == THUMBNAIL_IMAGE_HINT
+    assert rig.watch._last_text_request[0] == "再看一下表格"
+
+    # 3. 超过 120 秒或不相关纯文字不误触发
+    rig.watch._last_text_request = ("看这张截图", rig.wall.t - 121)
+    monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (b"HD", "image/png", "original"))
+    rig.relay.sent.clear()
+    say(rig, "", line_id="img-old", kind="image")
+    rig.watch.step(0.0)
+    assert rig.relay.sent[-1][1] == HD_IMAGE_HINT
+    say(rig, "今天消耗多少", line_id="t3")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 4)
+    rig.relay.sent.clear()
+    say(rig, "", line_id="img-unrelated", kind="image")
+    rig.watch.step(0.0)
+    assert len(captured) == 4 and rig.relay.sent[-1][1] == HD_IMAGE_HINT
+
+
+@pytest.mark.parametrize("text,action", [
+    ("改 roi 19.5", "plan_roi"), ("改 ROI 19.5", "plan_roi"), ("改　ＲＯＩ　19.5", "plan_roi"),
+    ("加 预算 #1 100", "heat_edit"), ("改 预算 #1 200", "heat_edit"),
+])
+def test_fast_command_space_tolerance(rig, text, action):
+    from src.live_ops.watch import handle_fast_command_is_known
+
+    rig.engine.snapshot(fresh=True)
+    assert handle_fast_command_is_known(text) is True
+    res = commands.handle_fast_command(rig.engine, rig.store, text)
+    assert res is not None and res.plans[0]["action"] == action and rig.fake.executed() == []
+
+
+def test_scrub_model_text_keeps_explanations_and_blocks_fake_cards():
+    for normal in ("已拦截，不会生成确认卡或待审批单", "不会出待审批单", "未生成确认卡", "本次只读分析，没有出单"):
+        assert scrub_model_text(normal) == normal
+    for fake in ("【待审批 Q1｜新建素材追投】", "待审批 Q1", "确认 Q1", "执行 Q2", "强关 Q3",
+                 "Q1 已执行", "Q2 待确认", "Q3 请回复", "Q4｜控本追投"):
+        assert scrub_model_text(fake) == SCRUBBED, fake

@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from src.agent.base import Ctx, READ, LOCAL, WRITE, Registry, Tool, ToolError, ToolResult
 from src.agent.llm import Client, ModelError
-from src.agent.words import SCRUBBED, scrub
+from src.agent.words import SCRUBBED
 
 from .commands import rebuild_plans, stack_plans
 from .settings import ROOT, load_qc_engine
@@ -29,7 +30,15 @@ TOOL_NAMES = (
     "live_read_note", "live_write_note",
     "live_prepare_action", "live_prepare_stack", "live_prepare_rebuild",
 )
-_FAKE_CARD = re.compile(r"待审批|確認卡|确认卡|(?:确认|執行|执行|拒绝|取消|強關|强关)\s*[QqＱ]\s*\d+|[Qq]\d+\s*(?:已|待|请)")
+_FAKE_CARD = re.compile(
+    r"【\s*待审批"
+    r"|^\s*(?:【[^】]*】\s*)?待审批(?:\s|[QqＱ\d：:｜|]|$)"
+    r"|(?:确认|確認|執行|执行|拒绝|取消|強關|强关)\s*[QqＱ]\s*\d+"
+    r"|[QqＱ]\s*\d+\s*(?:已|待|请|｜|\|)"
+    r"|(?:确认卡|確認卡)\s*(?:[QqＱ]\s*\d+|[：:])"
+)
+_APPROVAL_NUM = re.compile(r"(?:执行|執行|取消|已处理|已處理).*?[0-9]{3,}")
+_HASH_REF = re.compile(r"#\D{0,2}[0-9]{4}")
 _SECRET = re.compile(r"(?:sk-[A-Za-z0-9_-]{6,}|Bearer\s+\S+|token[=:]\S+)", re.I)
 
 RULES = """
@@ -48,11 +57,25 @@ def sanitize_error(text: Any, limit: int = ERROR_MAX) -> str:
 
 
 def scrub_model_text(text: Any) -> str:
-    """先过同事 ``words.scrub``，再去掉任何带 ``Qxx`` 的待批卡/审批指令行，模型无法伪造待批卡。"""
-    cleaned = scrub(str(text or ""))
-    out = []
-    for line in cleaned.splitlines():
-        out.append(SCRUBBED if _FAKE_CARD.search(line) else line)
+    """按行清洗伪造的待批卡与审批指令；保留与同事的 ``Qxx`` 卡格式无关的正常说明（如「未生成确认卡」「不会出待审批单」）。"""
+    lines = str(text or "").split("\n")
+    flagged = []
+    for line in lines:
+        bare = "".join(c for c in unicodedata.normalize("NFKC", line) if not c.isspace())
+        flagged.append(bool(_FAKE_CARD.search(line) or _APPROVAL_NUM.search(bare) or _HASH_REF.search(bare)))
+    for size in (2, 3):                             # 动词与数字编号分行写时也一并拦下
+        for i in range(len(lines) - size + 1):
+            if not any(flagged[i:i + size]):
+                joined = "".join("".join(c for c in unicodedata.normalize("NFKC", ln) if not c.isspace())
+                                 for ln in lines[i:i + size])
+                if _APPROVAL_NUM.search(joined):
+                    flagged[i:i + size] = [True] * size
+    out: List[str] = []
+    for line, bad in zip(lines, flagged):
+        if not bad:
+            out.append(line)
+        elif not out or out[-1] != SCRUBBED:
+            out.append(SCRUBBED)
     return "\n".join(out).strip()
 
 

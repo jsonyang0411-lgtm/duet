@@ -52,6 +52,15 @@ def strip_prefix(text: str) -> str:
     return value
 
 
+def normalize_command_body(text: str) -> str:
+    """去掉 ``投 `` 前缀并归一化空白与全角字符；容忍「改 roi」「加 预算」「改 预算」等多打的空格。"""
+    parts = unicodedata.normalize("NFKC", strip_prefix(text)).split()
+    if len(parts) >= 2 and parts[0] in ("改", "加") and parts[1].casefold() in ("预算", "roi"):
+        merged = "改ROI" if parts[1].casefold() == "roi" else f"{parts[0]}预算"
+        return " ".join([merged, *parts[2:]])
+    return " ".join(parts)
+
+
 def parse_approval(text: str) -> Optional[Dict[str, Any]]:
     """整行精确解析显式审批码；不是审批格式返回 ``None``，是审批格式但编号非法返回带 ``error`` 的字典。"""
     raw = str(text or "").strip()
@@ -181,7 +190,7 @@ def format_abort(plan_id: str, extra: Dict[str, Any], message: str) -> str:
 
 def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast") -> Optional[FastResult]:
     """识别并执行快轨口令；不是快轨口令返回 ``None``（交给 AI 参谋）。参数错误抛 ``ValueError`` 由调用方回群。"""
-    body = strip_prefix(text)
+    body = normalize_command_body(text)
     if body in ("", "帮助", "help", "？"):
         return FastResult(HELP_TEXT)
     if body == "体检":
@@ -240,7 +249,7 @@ def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast"
         plan = engine.prepare("heat_edit", {"task": args[0], "add_budget": _number(args[1], "加预算金额")}, source=source)
     elif cmd == "改预算" and len(args) == 2:
         plan = engine.prepare("heat_edit", {"task": args[0], "budget": _number(args[1], "预算")}, source=source)
-    elif cmd in ("改ROI", "改roi") and len(args) == 1:
+    elif cmd == "改ROI" and len(args) == 1:
         plan = engine.prepare("plan_roi", {"to": _number(args[0], "目标 ROI")}, source=source)
     else:
         return None

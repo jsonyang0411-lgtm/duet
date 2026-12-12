@@ -60,10 +60,10 @@ def checked_state(data: Any) -> dict:
     held = data.get("held_images", [])
     if not isinstance(held, list) or not all(
             isinstance(x, dict) and isinstance(x.get("path"), str) and isinstance(x.get("at"), (int, float))
-            and not isinstance(x.get("at"), bool) for x in held):
+            and not isinstance(x.get("at"), bool) and isinstance(x.get("line_id", ""), str) for x in held):
         raise ValueError("held_images")
     state["held_images"] = [{"path": x["path"], "at": float(x["at"]),
-                             "thumbnail": bool(x.get("thumbnail"))} for x in held]
+                             "thumbnail": bool(x.get("thumbnail")), "line_id": x.get("line_id", "")} for x in held]
     return state
 
 

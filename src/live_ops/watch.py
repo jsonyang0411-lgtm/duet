@@ -37,6 +37,13 @@ MAX_TEXT = 1500
 EVENTS_LIMIT = 100
 LIVE_LINES = 30
 DELIVER_WAIT_SEC = 2.0
+IMAGE_RETRY_GAP_SEC = 1.5
+IMAGE_MAX_RETRIES = 4
+TEXT_IMAGE_MERGE_SEC = 120.0
+IMAGE_CLUE_WORDS = ("图", "照片", "表格", "这张", "上面", "下面")
+HD_IMAGE_HINT = "高清截图已收到（10 分钟内有效）：接着发一句文字说明，参谋会结合图片一起分析。"
+THUMBNAIL_IMAGE_HINT = ("截图已收到，但目前只拿到缩略图（表格小字可能模糊）：请在电脑微信点一下这张图加载原图，"
+                        "再发一句文字说明即可自动取高清图分析。")
 
 
 def split_text(text: str, limit: int = MAX_TEXT) -> List[str]:
@@ -125,6 +132,7 @@ class LiveWatch:
         self.backoff = 0.0
         self._state_lock = threading.RLock()
         self._tasks: "queue.Queue[Tuple[str, List[str]]]" = queue.Queue(maxsize=8)
+        self._last_text_request: Optional[Tuple[str, float]] = None   # 仅内存：最近一次发往参谋的纯文字请求（120s 内补图自动合并）
         self._advisor_thread: Optional[threading.Thread] = None
         self.sentinel = Sentinel(settings, engine, store, self.tell, clock=self.clock, sleep=self._sleep, log=self.log)
         self.health = HealthWatch(settings, engine, self._health_send, clock=self.clock, sleep=self._sleep, log=self.log)
@@ -262,15 +270,24 @@ class LiveWatch:
             return
         images: List[str] = []
         if kind == "image" or line.get("has_image"):
+            line_id = str(line.get("id"))
             try:
-                path, thumbnail = self._fetch_image(str(line.get("id")))
-                self._hold_image(path, thumbnail)
+                path, thumbnail = self._fetch_image(line_id)
+                self._hold_image(path, thumbnail, line_id=line_id)
                 images = [str(path)]
             except RelayError as e:
-                self.tell(f"截图没取到（{e}），请重发或打字描述")
+                self.tell(f"截图没取到：{e}")
                 return
             if not text:
-                self.tell("截图已收到（10 分钟内有效）：接着发一句文字说明，参谋会结合图片一起分析。")
+                if thumbnail:
+                    self.tell(THUMBNAIL_IMAGE_HINT)
+                else:
+                    last_text = self._pop_recent_image_text()
+                    if last_text is not None:
+                        held = self._take_held_images()
+                        self._enqueue_advisor(f"{last_text}（已补充截图）", list(dict.fromkeys([str(path), *held])))
+                    else:
+                        self.tell(HD_IMAGE_HINT)
                 return
         if not text:
             self.tell("这种消息类型我读不了：请发文字口令或截图。")
@@ -299,16 +316,38 @@ class LiveWatch:
 
         held = self._take_held_images()
         all_images = list(dict.fromkeys([*images, *held]))
+        if all_images:
+            self._last_text_request = None
+        else:
+            self._last_text_request = (text, self.clock())
+        self._enqueue_advisor(text, all_images)
+
+    def _enqueue_advisor(self, text: str, images: List[str]) -> bool:
         try:
-            self._tasks.put_nowait((text, all_images))
+            self._tasks.put_nowait((text, images))
+            return True
         except queue.Full:
             self.tell("参谋正在忙，前面还有问题没答完；急事请用快轨口令（查数 / 状态 / 确认 Qxx）。")
+            return False
+
+    def _pop_recent_image_text(self) -> Optional[str]:
+        recent = self._last_text_request
+        if recent is None:
+            return None
+        text, at = recent
+        elapsed = self.clock() - at
+        if elapsed > TEXT_IMAGE_MERGE_SEC:
+            self._last_text_request = None
+            return None
+        if elapsed >= 0 and any(word in text for word in IMAGE_CLUE_WORDS):
+            self._last_text_request = None
+            return text
+        return None
 
     def _approver_id(self) -> str:
         return str(self.engine.limits["approval"]["approver_wxid"])
 
-    def _fetch_image(self, line_id: str) -> Tuple[Path, bool]:
-        data, ctype, version = self.relay.image(self.live_chat_ref, line_id)
+    def _save_inbox_image(self, data: bytes, ctype: str) -> Path:
         folder = (self.settings.workspace / "inbox" / datetime.now().strftime("%Y%m%d")).resolve()
         folder.mkdir(parents=True, exist_ok=True)
         suffix = PICTURE_TYPES.get(ctype.split(";")[0].strip().lower(), ".jpg")
@@ -316,21 +355,57 @@ class LiveWatch:
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        return path, version == "thumbnail"
+        return path
 
-    def _hold_image(self, path: Path, thumbnail: bool) -> None:
+    def _fetch_image(self, line_id: str) -> Tuple[Path, bool]:
+        """Windows 微信图片可能尚未落盘（404）或只落盘缩略图：按 1.5s 最多重试 4 次（共等 ≤6s），拿到原图立即返回。"""
+        thumbnail_data: Optional[Tuple[bytes, str]] = None
+        for attempt in range(IMAGE_MAX_RETRIES + 1):
+            if self.stopping:
+                break
+            try:
+                data, ctype, version = self.relay.image(self.live_chat_ref, line_id)
+            except RelayError as e:
+                if e.status != 404:
+                    raise
+                if attempt < IMAGE_MAX_RETRIES and not self.stopping:
+                    self._sleep(IMAGE_RETRY_GAP_SEC)
+                continue
+            if version != "thumbnail":
+                return self._save_inbox_image(data, ctype), False
+            thumbnail_data = (data, ctype)
+            if attempt < IMAGE_MAX_RETRIES and not self.stopping:
+                self._sleep(IMAGE_RETRY_GAP_SEC)
+        if thumbnail_data is not None:
+            return self._save_inbox_image(*thumbnail_data), True
+        raise RelayError("电脑微信尚未下载这张图片：请在电脑微信里点开「直播投放专群」加载这张图片后，再重发一次",
+                         status=404)
+
+    def _hold_image(self, path: Path, thumbnail: bool, line_id: str = "") -> None:
         now = self.clock()
         held = [x for x in self.state["held_images"] if now - x["at"] <= 600]
-        held.append({"path": str(path), "at": now, "thumbnail": thumbnail})
+        held.append({"path": str(path), "at": now, "thumbnail": thumbnail, "line_id": str(line_id or "")})
         self.state["held_images"] = held[-6:]
         self._save()
 
     def _take_held_images(self) -> List[str]:
         now = self.clock()
-        fresh = [x["path"] for x in self.state["held_images"] if now - x["at"] <= 600 and Path(x["path"]).is_file()]
+        paths: List[str] = []
+        for item in self.state["held_images"]:
+            if now - item["at"] > 600 or not Path(item["path"]).is_file():
+                continue
+            path = item["path"]
+            if item.get("thumbnail") and item.get("line_id"):
+                try:                                    # 发文字带走前单次探测原图是否已下载，不循环等待
+                    data, ctype, version = self.relay.image(self.live_chat_ref, item["line_id"])
+                    if version != "thumbnail":
+                        path = str(self._save_inbox_image(data, ctype))
+                except RelayError:
+                    pass
+            paths.append(path)
         self.state["held_images"] = []
         self._save()
-        return fresh
+        return paths
 
     # ---- 慢轨参谋线程 ----
     def _advisor_loop(self) -> None:
@@ -396,14 +471,14 @@ class LiveWatch:
 
 
 def handle_fast_command_is_known(text: str) -> bool:
-    """不调用引擎、只看口令形状，供 ``NO_CLOCK`` 时拦截快轨口令。"""
-    from .commands import strip_prefix
-    body = strip_prefix(text)
-    if body in ("", "帮助", "体检", "查数", "查数 实时", "状态"):
+    """不调用引擎、只看口令形状，供 ``NO_CLOCK`` 时拦截快轨口令（与快轨同样的空格容错）。"""
+    from .commands import normalize_command_body
+    body = normalize_command_body(text)
+    if body in ("", "帮助", "help", "？", "体检", "查数", "查数 实时", "状态"):
         return True
     head = body.split(" ", 1)[0]
     return head in ("放量", "叠投", "重建", "控本", "起量", "关", "关停", "暂停", "开启",
-                    "加预算", "改预算", "改ROI", "改roi")
+                    "加预算", "改预算", "改ROI")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
