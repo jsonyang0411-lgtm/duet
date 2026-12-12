@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "account": {
+    "expect_aavid": "<填真实千川aavid>",
+    "expect_shop_id": "<填真实抖店shop_id>",
+    "cdp_endpoint": "http://127.0.0.1:9224",
+    "default_live_plan_id": ""
+  },
+  "runtime": {
+    "writer_host": "<Windows计算机名>",
+    "allow_beta_execute": false,
+    "snapshot_cache_ttl_sec": 20,
+    "write_lock_timeout_sec": 30
+  },
+  "approval": {
+    "approver_wxid": "<填你的wxid>",
+    "plan_ttl_sec": 300
+  },
+  "budgets": {
+    "single_nobid_max_yuan": 300,
+    "single_custom_daily_max_yuan": 500,
+    "single_boost_max_yuan": 500,
+    "single_search_boost_max_yuan": 300,
+    "single_heating_max_yuan": 300,
+    "session_added_budget_cap_yuan": 3000,
+    "min_custom_budget_to_bid_ratio": 5.0
+  },
+  "roi_guards": {
+    "main_plan_max_drop_per_step": 0.5,
+    "main_plan_max_drops_per_day": 2,
+    "main_plan_min_roi_floor": 14.0,
+    "main_plan_max_raise_pct": 0.1
+  },
+  "heating_guards": {
+    "max_bid_edits_per_plan_per_day": 2,
+    "max_bid_yuan": 5.0
+  },
+  "fresh_read": {
+    "enabled": true,
+    "max_age_sec": 15,
+    "abort_on_new_orders": true
+  },
+  "sentinel": {
+    "pre_live_check_time": "09:30",
+    "report_interval_min": 15,
+    "poll_interval_sec": 30,
+    "nobid_stop_cost_yuan": 25.0,
+    "pudi_stop_cost_yuan": 30.0,
+    "nobid_confirm_sec": 300,
+    "alert_cooldown_min": 15
+  },
+  "action_maturity": {
+    "heat_start_nobid": "ga",
+    "heat_start_custom_deal": "ga",
+    "heat_start_custom_net_roi": "beta",
+    "heat_stop": "ga",
+    "heat_switch": "ga",
+    "heat_edit_nobid": "ga",
+    "heat_edit_custom": "beta",
+    "heat_bid": "ga",
+    "plan_roi": "ga",
+    "boost_start": "ga",
+    "boost_edit": "beta",
+    "boost_stop": "beta",
+    "search_boost_start": "beta",
+    "search_boost_edit_roi": "beta",
+    "search_boost_switch": "beta",
+    "heating_create": "beta",
+    "heating_switch": "beta",
+    "heating_bid": "beta",
+    "heating_edit": "beta"
+  }
+}
