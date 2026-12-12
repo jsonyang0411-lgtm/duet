@@ -25,6 +25,7 @@ MAX_STEPS = 8
 IDLE_RESET_SEC = 4 * 3600
 ERROR_MAX = 120
 NOTE_READ_MAX = 20_000
+SUMMARY_READ_MAX = 1_500
 TOOL_NAMES = (
     "live_doctor", "live_snapshot", "live_dashboard_trend", "live_videos", "live_ledger",
     "live_read_note", "live_write_note",
@@ -42,8 +43,9 @@ _HASH_REF = re.compile(r"#\D{0,2}[0-9]{4}")
 _SECRET = re.compile(r"(?:sk-[A-Za-z0-9_-]{6,}|Bearer\s+\S+|token[=:]\S+)", re.I)
 
 RULES = """
-# 安全与排版规则
+# 安全、思考与排版规则
 - 事实只来自工具读数与运营发来的截图；读不到就说读不到。
+- 每次看盘、看图或分析状态（含「只读分析 / 先不要出单」）都按三段输出：① 盘面诊断 → ② 原因思考 → ③ 下一步建议（1–3 条可执行选项，含明确建议观望）；只读不等于只念数，严禁写死固定业务打法阈值。
 - 你没有 commit 和 Bash 权限：所有写操作只能调 live_prepare_* 出待批单，由程序附真实待批卡，运营回「确认 Qxx」才执行。
 - 禁止自己编写单号或「确认 Q1」之类指令；手机微信排版禁用 Markdown 表格、标题和加粗，用 ① ② ③ 与 ·。
 """
@@ -224,6 +226,15 @@ class Advisor:
             handbook = (Path(self.settings.workspace) / "handbook.md").read_text(encoding="utf-8").strip()
             if handbook:
                 parts.append("# 工作区手册 handbook.md\n" + handbook)
+        except OSError:
+            pass
+        try:
+            summaries = sorted((Path(self.settings.workspace) / "sessions").glob("*-summary.md"))
+            if summaries:
+                latest = summaries[-1]
+                summary = latest.read_text(encoding="utf-8").strip()[:SUMMARY_READ_MAX]
+                if summary:
+                    parts.append(f"# 最近一场复盘参考（{latest.name}，只读参考）\n{summary}")
         except OSError:
             pass
         return "\n\n".join(parts)

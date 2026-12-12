@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -872,3 +873,52 @@ def test_scrub_model_text_keeps_explanations_and_blocks_fake_cards():
     for fake in ("【待审批 Q1｜新建素材追投】", "待审批 Q1", "确认 Q1", "执行 Q2", "强关 Q3",
                  "Q1 已执行", "Q2 待确认", "Q3 请回复", "Q4｜控本追投"):
         assert scrub_model_text(fake) == SCRUBBED, fake
+
+
+# ---- Phase 1：参谋主动思考与建议框架 --------------------------------------------------------------------------------------
+
+
+def test_system_prompt_three_part_framework_no_hardcoded_thresholds(rig):
+    from src.live_ops.advisor import PLAYBOOK_FILE, RULES
+
+    advisor = rig.watch.advisor
+    prompt = advisor.system_prompt()
+    for phrase in ("看盘思考与建议框架", "① 盘面诊断", "② 原因思考", "③ 下一步建议",
+                   "只读分析", "先观望不动", "不写死打法阈值", "handbook.md", "通用分析视角"):
+        assert phrase in prompt, phrase
+    # 手册与 RULES 不夹带数字化百分比打法阈值，且明确禁止自创固定业务阈值
+    playbook_text = PLAYBOOK_FILE.read_text(encoding="utf-8")
+    assert not re.search(r"\d+(?:\.\d+)?\s*%", playbook_text)
+    assert not re.search(r"\d+(?:\.\d+)?\s*%", RULES)
+    assert "严禁在建议中自创" in playbook_text
+    # 既有 10 个工具与无 commit / Bash 防线不变
+    assert len(TOOL_NAMES) == 10 and set(advisor.registry.names()) == set(TOOL_NAMES)
+    assert not any("commit" in n or "bash" in n for n in advisor.registry.names())
+    # 无 handbook.md、无 sessions 目录时平稳降级
+    assert not (rig.settings.workspace / "handbook.md").exists()
+    assert "# 工作区手册 handbook.md" not in prompt and "# 最近一场复盘参考" not in prompt
+
+
+def test_system_prompt_injects_latest_summary_with_1500_char_cap(rig):
+    from src.live_ops.advisor import SUMMARY_READ_MAX
+
+    ws = rig.settings.workspace
+    sessions = ws / "sessions"
+    sessions.mkdir(exist_ok=True)
+    (ws / "handbook.md").write_text("# 团队手册\n短檐在晚间场次转化更稳。", encoding="utf-8")
+    (sessions / "2026-12-07-summary.md").write_text("前一场复盘：老内容", encoding="utf-8")
+    (sessions / "2026-12-08-summary.md").write_text("复" * (SUMMARY_READ_MAX + 200), encoding="utf-8")
+    (sessions / "2026-12-08-advisor.md").write_text("参谋随手笔记不应注入", encoding="utf-8")
+
+    prompt = rig.watch.advisor.system_prompt()
+    assert "# 团队手册\n短檐在晚间场次转化更稳。" in prompt
+    assert "2026-12-08-summary.md" in prompt and "前一场复盘" not in prompt and "随手笔记" not in prompt
+    assert ("复" * SUMMARY_READ_MAX) in prompt and ("复" * (SUMMARY_READ_MAX + 1)) not in prompt
+    block = prompt.split("# 最近一场复盘参考（2026-12-08-summary.md，只读参考）\n", 1)[1]
+    assert len(block) == SUMMARY_READ_MAX
+
+    # 最新复盘为空白时跳过注入；文件名排序最新的若是目录（读取 OSError）也平稳跳过
+    (sessions / "2026-12-09-summary.md").write_text("   \n", encoding="utf-8")
+    assert "复盘参考" not in rig.watch.advisor.system_prompt()
+    (sessions / "2026-12-10-summary.md").mkdir()
+    assert "复盘参考" not in rig.watch.advisor.system_prompt()
