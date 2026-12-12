@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -21,6 +23,9 @@ BEIJING = timezone(timedelta(hours=8))
 
 SEEN_KEPT = 300
 HELD_IMAGE_TTL_SEC = 600.0
+ADVICE_CATEGORIES = ("止损", "叠投", "铺底", "控本", "调ROI", "起量", "搜索", "重建", "观望", "其他")
+ADVICE_STATUSES = ("pending", "adopted", "rejected", "expired", "failed")
+_ADVICE_ID = re.compile(r"^A0*(\d+)$")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS approvals (
@@ -36,7 +41,54 @@ CREATE TABLE IF NOT EXISTS approvals (
     result_json TEXT
 );
 CREATE INDEX IF NOT EXISTS approvals_group ON approvals(group_id);
+CREATE TABLE IF NOT EXISTS advice (
+    advice_id TEXT PRIMARY KEY,
+    day TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'verbal',
+    category TEXT NOT NULL DEFAULT '其他',
+    summary TEXT NOT NULL,
+    rationale TEXT NOT NULL DEFAULT '',
+    group_id TEXT NOT NULL DEFAULT '',
+    plan_ids_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS advice_day ON advice(day);
+CREATE INDEX IF NOT EXISTS advice_model ON advice(model);
 """
+
+
+def normalize_advice_id(raw: Any) -> str:
+    """``a1`` / ``Ａ１`` / ``A01`` → ``A1``；不是 ``A<数字>`` 返回空串。"""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(raw or ""))).upper()
+    match = _ADVICE_ID.match(text)
+    return f"A{int(match.group(1))}" if match else ""
+
+
+def _advice_row(row: sqlite3.Row) -> Dict[str, Any]:
+    item = dict(row)
+    try:
+        ids = json.loads(item.get("plan_ids_json") or "[]")
+        item["plan_ids"] = [str(x) for x in ids] if isinstance(ids, list) else []
+    except (ValueError, TypeError):
+        item["plan_ids"] = []
+    return item
+
+
+def _rate_summary(counts: Dict[str, int]) -> Dict[str, Any]:
+    adopted, rejected, expired = counts.get("adopted", 0), counts.get("rejected", 0), counts.get("expired", 0)
+    net_denom = adopted + rejected
+    overall_denom = adopted + rejected + expired
+    return {
+        "total": sum(counts.get(k, 0) for k in ADVICE_STATUSES),
+        "adopted": adopted, "rejected": rejected, "expired": expired,
+        "failed": counts.get("failed", 0), "pending": counts.get("pending", 0),
+        "net_rate": round(adopted / net_denom, 4) if net_denom else None,
+        "overall_rate": round(adopted / overall_denom, 4) if overall_denom else None,
+    }
 
 
 def fresh_state() -> dict:
@@ -152,6 +204,173 @@ class LiveStore:
                 return []
             return [dict(r) for r in self._db.execute(
                 "SELECT * FROM approvals ORDER BY CAST(SUBSTR(plan_id, 2) AS INTEGER) DESC LIMIT ?", (limit,)).fetchall()]
+
+    # ---- 大模型建议台账（A1..An） ----
+    def _now_iso(self) -> str:
+        return datetime.fromtimestamp(self.now(), BEIJING).isoformat(timespec="seconds")
+
+    def _today(self) -> str:
+        return datetime.fromtimestamp(self.now(), BEIJING).strftime("%Y-%m-%d")
+
+    def next_advice_id(self) -> str:
+        with self._lock:
+            if self._closed:
+                return ""
+            row = self._db.execute(
+                "SELECT advice_id FROM advice ORDER BY CAST(SUBSTR(advice_id, 2) AS INTEGER) DESC LIMIT 1").fetchone()
+            return f"A{int(row['advice_id'][1:]) + 1}" if row else "A1"
+
+    def record_advice(self, *, day: str = "", model: str = "", kind: str = "verbal", category: str = "其他",
+                      summary: str, rationale: str = "", group_id: str = "", plan_ids=()) -> Dict[str, Any]:
+        if kind not in ("proposal", "verbal"):
+            raise ValueError("kind 只能是 proposal 或 verbal")
+        summary = str(summary or "").strip()[:120]
+        if not summary:
+            raise ValueError("建议摘要不能为空")
+        category = category if category in ADVICE_CATEGORIES else "其他"
+        ids = list(dict.fromkeys(str(x) for x in (plan_ids or ()) if str(x)))
+        with self._lock:
+            if self._closed:
+                return {}
+            with self._db:
+                aid = self.next_advice_id()
+                now_iso = self._now_iso()
+                self._db.execute(
+                    "INSERT INTO advice (advice_id, day, created_at, updated_at, model, kind, category, summary,"
+                    " rationale, group_id, plan_ids_json, status, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '')",
+                    (aid, day or self._today(), now_iso, now_iso, str(model or ""), kind, category, summary,
+                     str(rationale or "").strip()[:300], str(group_id or ""), json.dumps(ids, ensure_ascii=False)))
+            return self.get_advice(aid) or {}
+
+    def get_advice(self, advice_id: str) -> Optional[Dict[str, Any]]:
+        aid = normalize_advice_id(advice_id)
+        if not aid:
+            return None
+        with self._lock:
+            if self._closed:
+                return None
+            row = self._db.execute("SELECT * FROM advice WHERE advice_id = ?", (aid,)).fetchone()
+            return _advice_row(row) if row else None
+
+    def mark_advice(self, advice_id: str, status: str, note: str = "") -> Optional[Dict[str, Any]]:
+        if status not in ADVICE_STATUSES:
+            raise ValueError(f"status 只能是 {' / '.join(ADVICE_STATUSES)}")
+        aid = normalize_advice_id(advice_id)
+        if not aid:
+            return None
+        with self._lock:
+            if self._closed:
+                return None
+            with self._db:
+                cur = self._db.execute("UPDATE advice SET status = ?, note = ?, updated_at = ? WHERE advice_id = ?",
+                                       (status, str(note or "")[:300], self._now_iso(), aid))
+            return self.get_advice(aid) if cur.rowcount else None
+
+    def sync_proposal_advice(self, now_ts: Optional[float] = None) -> int:
+        """按 ``approvals`` 实况幂等同步待反馈的出卡建议（单卡 / 叠投组 / 重建组）。"""
+        now = self.now() if now_ts is None else now_ts
+        changed = 0
+        with self._lock:
+            if self._closed:
+                return 0
+            rows = self._db.execute(
+                "SELECT * FROM advice WHERE kind = 'proposal' AND (status = 'pending'"
+                " OR (status = 'adopted' AND group_id LIKE 'stack-%'))").fetchall()
+            for row in rows:
+                item = _advice_row(row)
+                ids = item["plan_ids"]
+                if not ids:
+                    continue
+                marks = ",".join("?" for _ in ids)
+                approvals = {r["plan_id"]: dict(r) for r in self._db.execute(
+                    f"SELECT * FROM approvals WHERE plan_id IN ({marks})", ids).fetchall()}
+                linked = [approvals[pid] for pid in ids if pid in approvals]
+                if not linked:
+                    continue
+                statuses = [r["status"] for r in linked]
+                n = len(linked)
+                m_exec = sum(s == "executed" for s in statuses)
+                m_rej = sum(s in ("rejected", "cancelled") for s in statuses)
+                m_fail = sum(s == "failed" for s in statuses)
+                m_skip = sum(s == "skipped" for s in statuses)
+                unexpired_pending = [r for r in linked if r["status"] == "pending" and float(r["expires_ts"]) >= now]
+                group_id = item["group_id"]
+                new_status, note = "", ""
+                if group_id.startswith("rebuild-"):
+                    if m_rej:
+                        new_status = "rejected"
+                    elif m_fail or m_skip:
+                        new_status = "failed"
+                        note = "关停被拦截，新建已跳过" if (m_skip and not m_exec) else "关停已执行但新建未完成"
+                    elif m_exec == n:
+                        new_status = "adopted"
+                        note = "关停与新建均已执行"
+                    elif not unexpired_pending:
+                        if m_exec:
+                            new_status = "failed"
+                            note = "关停已执行但新建已过期未完成"
+                        else:
+                            new_status = "expired"
+                else:
+                    if m_exec:
+                        new_status = "adopted"
+                        if n > 1:
+                            note = f"全部采纳 {m_exec}/{n}" if m_exec == n else f"部分采纳 {m_exec}/{n}"
+                    elif not unexpired_pending:
+                        if m_fail or m_skip:
+                            new_status = "failed"
+                        elif m_rej:
+                            new_status = "rejected"
+                        else:
+                            new_status = "expired"
+                if new_status and (new_status != item["status"] or (note and note != item["note"])):
+                    with self._db:
+                        self._db.execute(
+                            "UPDATE advice SET status = ?, note = CASE WHEN ? != '' THEN ? ELSE note END, updated_at = ?"
+                            " WHERE advice_id = ?",
+                            (new_status, note, note, self._now_iso(), item["advice_id"]))
+                    if new_status != item["status"]:
+                        changed += 1
+        return changed
+
+    def list_advice(self, day: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        self.sync_proposal_advice()
+        with self._lock:
+            if self._closed:
+                return []
+            if day:
+                rows = self._db.execute(
+                    "SELECT * FROM advice WHERE day = ? ORDER BY CAST(SUBSTR(advice_id, 2) AS INTEGER) DESC LIMIT ?",
+                    (day, limit)).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT * FROM advice ORDER BY CAST(SUBSTR(advice_id, 2) AS INTEGER) DESC LIMIT ?", (limit,)).fetchall()
+            return [_advice_row(r) for r in rows]
+
+    def adoption_stats(self, day: Optional[str] = None) -> Dict[str, Any]:
+        self.sync_proposal_advice()
+        with self._lock:
+            if self._closed:
+                return {"scope": day or "all", **_rate_summary({}),
+                        "by_kind": {}, "by_model": {}, "by_category": {}}
+            if day:
+                rows = self._db.execute("SELECT * FROM advice WHERE day = ?", (day,)).fetchall()
+            else:
+                rows = self._db.execute("SELECT * FROM advice").fetchall()
+        buckets: Dict[str, Dict[str, Dict[str, int]]] = {"kind": {}, "model": {}, "category": {}}
+        total_counts: Dict[str, int] = {}
+        for row in rows:
+            status = row["status"]
+            total_counts[status] = total_counts.get(status, 0) + 1
+            for key, field in (("kind", row["kind"]), ("model", row["model"] or "未记录"), ("category", row["category"])):
+                counts = buckets[key].setdefault(field, {})
+                counts[status] = counts.get(status, 0) + 1
+        return {
+            "scope": day or "all", **_rate_summary(total_counts),
+            "by_kind": {k: _rate_summary(v) for k, v in sorted(buckets["kind"].items())},
+            "by_model": {k: _rate_summary(v) for k, v in sorted(buckets["model"].items())},
+            "by_category": {k: _rate_summary(v) for k, v in sorted(buckets["category"].items())},
+        }
 
     # ---- 门状态（0600） ----
     def load_state(self) -> dict:

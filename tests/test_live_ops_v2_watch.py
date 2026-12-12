@@ -891,8 +891,8 @@ def test_system_prompt_three_part_framework_no_hardcoded_thresholds(rig):
     assert not re.search(r"\d+(?:\.\d+)?\s*%", playbook_text)
     assert not re.search(r"\d+(?:\.\d+)?\s*%", RULES)
     assert "严禁在建议中自创" in playbook_text
-    # 既有 10 个工具与无 commit / Bash 防线不变
-    assert len(TOOL_NAMES) == 10 and set(advisor.registry.names()) == set(TOOL_NAMES)
+    # 既有 12 个工具（含 2 个本地建议台账工具）与无 commit / Bash 防线不变
+    assert len(TOOL_NAMES) == 12 and set(advisor.registry.names()) == set(TOOL_NAMES)
     assert not any("commit" in n or "bash" in n for n in advisor.registry.names())
     # 无 handbook.md、无 sessions 目录时平稳降级
     assert not (rig.settings.workspace / "handbook.md").exists()

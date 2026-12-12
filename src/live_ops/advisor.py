@@ -19,6 +19,7 @@ from src.agent.words import SCRUBBED
 
 from .commands import rebuild_plans, stack_plans
 from .settings import ROOT, load_qc_engine
+from .store import ADVICE_CATEGORIES
 
 PLAYBOOK_FILE = Path(__file__).resolve().with_name("playbook.md")
 MAX_STEPS = 8
@@ -26,10 +27,12 @@ IDLE_RESET_SEC = 4 * 3600
 ERROR_MAX = 120
 NOTE_READ_MAX = 20_000
 SUMMARY_READ_MAX = 1_500
+MAX_VERBAL_PER_TURN = 3
 TOOL_NAMES = (
     "live_doctor", "live_snapshot", "live_dashboard_trend", "live_videos", "live_ledger",
     "live_read_note", "live_write_note",
     "live_prepare_action", "live_prepare_stack", "live_prepare_rebuild",
+    "live_record_advice", "live_mark_advice",
 )
 _FAKE_CARD = re.compile(
     r"【\s*待审批"
@@ -48,6 +51,7 @@ RULES = """
 - 每次看盘、看图或分析状态（含「只读分析 / 先不要出单」）都按三段输出：① 盘面诊断 → ② 原因思考 → ③ 下一步建议（1–3 条可执行选项，含明确建议观望）；只读不等于只念数，严禁写死固定业务打法阈值。
 - 你没有 commit 和 Bash 权限：所有写操作只能调 live_prepare_* 出待批单，由程序附真实待批卡，运营回「确认 Qxx」才执行。
 - 禁止自己编写单号或「确认 Q1」之类指令；手机微信排版禁用 Markdown 表格、标题和加粗，用 ① ② ③ 与 ·。
+- 给了明确但未出 Qxx 卡的建议时调 live_record_advice 记一笔（同一轮最多 3 条核心建议，寒暄和纯念数不记）；运营口语反馈某条口头建议采纳/不采纳时调 live_mark_advice 回填结果和原因。
 """
 
 
@@ -85,6 +89,22 @@ def _schema(props: Dict[str, Any], required: Sequence[str] = ()) -> dict:
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
 
 
+def _category_for_action(action: str, params: Dict[str, Any]) -> str:
+    if action == "heat_stop":
+        return "止损"
+    if action == "plan_roi":
+        return "调ROI"
+    if action.startswith("boost_"):
+        return "起量"
+    if action.startswith("search_boost_"):
+        return "搜索"
+    if action == "heat_start":
+        if params.get("mode") == "custom":
+            return "控本"
+        return "铺底" if "铺底" in str(params.get("video_keyword") or "") else "叠投"
+    return "其他"
+
+
 class Advisor:
     def __init__(self, settings: Any, engine: Any, store: Any, client: Any = None,
                  mono: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time) -> None:
@@ -95,6 +115,7 @@ class Advisor:
         self.ctx = Ctx(settings=settings, session="live-ops-advisor", workspace=Path(settings.workspace))
         self.history: List[Dict[str, Any]] = []
         self._turn_plan_ids: List[str] = []       # 本轮 ask() 实际登记创建的待批单号（不夹带并发快轨/哨兵新卡）
+        self._turn_verbal_ids: List[str] = []     # 本轮 ask() 记录的纯口头建议编号（最多 3 条）
         self.last_active = 0.0
         self.day = ""
 
@@ -182,6 +203,9 @@ class Advisor:
                 durations = [float(x) for x in args.get("durations") or []]
                 plans = stack_plans(self.engine, self.store, float(args["budget"]), durations, str(args["video"]), source="ai")
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
+                self._record_proposal(
+                    category="叠投", group_id=plans[0].get("group_id", ""), plan_ids=[p["plan_id"] for p in plans],
+                    summary=f"叠投 {len(plans)} 条放量追投（视频 {args['video']}，单条 ¥{args['budget']}，时长 {'/'.join(f'{d:g}' for d in durations)}h）")
                 return [p["plan_id"] for p in plans]
             return engine_call(run)
 
@@ -189,8 +213,41 @@ class Advisor:
             def run():
                 plans = rebuild_plans(self.engine, self.store, str(args["ref"]), source="ai")
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
+                self._record_proposal(
+                    category="重建", group_id=plans[0].get("group_id", ""), plan_ids=[p["plan_id"] for p in plans],
+                    summary=f"重建任务 {args['ref']}：先关停 {plans[0]['plan_id']}，再按原参数新建 {plans[1]['plan_id']}")
                 return {"stop": plans[0]["plan_id"], "start": plans[1]["plan_id"], "group_id": plans[0]["group_id"]}
             return engine_call(run)
+
+        def _record_verbal(ctx: Ctx, args: dict) -> ToolResult:
+            if len(self._turn_verbal_ids) >= MAX_VERBAL_PER_TURN:
+                raise ToolError(f"同一轮最多记录 {MAX_VERBAL_PER_TURN} 条核心口头建议，请合并或挑重点")
+            summary = str(args.get("summary") or "").strip()
+            if not summary:
+                raise ToolError("口头建议摘要不能为空")
+            row = self.store.record_advice(
+                day=self.engine.day(), model=str(self.settings.provider.get("model") or ""),
+                kind="verbal", category=str(args.get("category") or "其他"),
+                summary=summary, rationale=str(args.get("rationale") or ""))
+            if not row:
+                raise ToolError("台账当前不可用，未记下")
+            self._turn_verbal_ids.append(row["advice_id"])
+            return ToolResult(json.dumps({"advice_id": row["advice_id"], "status": row["status"]}, ensure_ascii=False))
+
+        def _mark_verbal(ctx: Ctx, args: dict) -> ToolResult:
+            row = self.store.get_advice(str(args.get("advice_id") or ""))
+            if row is None:
+                raise ToolError("没有找到这条建议编号，请核对 A 开头编号")
+            if row["kind"] != "verbal":
+                raise ToolError(f"{row['advice_id']} 关联待批单 {'、'.join(row['plan_ids'])}，状态以实际审批结果为准，不能手工修改")
+            outcome = str(args.get("outcome") or "")
+            if outcome not in ("adopted", "rejected"):
+                raise ToolError("outcome 只能是 adopted 或 rejected")
+            updated = self.store.mark_advice(row["advice_id"], outcome, note=str(args.get("note") or "")[:200])
+            if not updated:
+                raise ToolError("台账当前不可用，未修改")
+            return ToolResult(json.dumps({"advice_id": updated["advice_id"], "status": updated["status"]},
+                                         ensure_ascii=False))
 
         reg.add(Tool("live_doctor", "只读：千川体检（Chrome 端口、账号归属、在投大计划数）。", _schema({}), READ, _doctor))
         reg.add(Tool("live_snapshot", "只读：三表直播快照（整体/主计划自身/分组追投/增量）。fresh=true 强制直连千川。",
@@ -211,14 +268,29 @@ class Advisor:
                               "video": {"type": "string"}}, ("budget", "durations", "video")), WRITE, _stack))
         reg.add(Tool("live_prepare_rebuild", "提案：按 #编号 或任务 ID 原参数出「关停 + 新建」同组两张待批卡，不执行。",
                      _schema({"ref": {"type": "string"}}, ("ref",)), WRITE, _rebuild))
+        reg.add(Tool("live_record_advice", "记账：记录一条明确但未出 Qxx 待批卡的口头建议（同一轮最多 3 条）。",
+                     _schema({"category": {"type": "string", "enum": list(ADVICE_CATEGORIES)},
+                              "summary": {"type": "string"}, "rationale": {"type": "string"}},
+                             ("category", "summary")), LOCAL, _record_verbal))
+        reg.add(Tool("live_mark_advice", "记账：运营口语反馈某条口头建议采纳/不采纳时回填结果与原因（带 Qxx 卡的建议不可改）。",
+                     _schema({"advice_id": {"type": "string"}, "outcome": {"type": "string", "enum": ["adopted", "rejected"]},
+                              "note": {"type": "string"}}, ("advice_id", "outcome")), LOCAL, _mark_verbal))
         return reg
+
+    def _record_proposal(self, *, category: str, summary: str, group_id: str = "", plan_ids=()) -> None:
+        self.store.record_advice(
+            day=self.engine.day(), model=str(self.settings.provider.get("model") or ""),
+            kind="proposal", category=category, summary=summary, group_id=group_id, plan_ids=plan_ids)
 
     def _prepare_one(self, action: str, params: dict) -> dict:
         plan = self.engine.prepare(action, params, source="ai")
         self.store.register(plan, source="ai")
         self._turn_plan_ids.append(plan["plan_id"])
+        lines = plan["card_text"].splitlines()
+        self._record_proposal(category=_category_for_action(action, params), plan_ids=[plan["plan_id"]],
+                              summary="；".join(lines[1:3])[:120] or lines[0])
         return {"plan_id": plan["plan_id"], "action": action, "expires_at": plan["expires_at"],
-                "summary": plan["card_text"].splitlines()[1:3]}
+                "summary": lines[1:3]}
 
     def system_prompt(self) -> str:
         parts = [PLAYBOOK_FILE.read_text(encoding="utf-8"), RULES]
@@ -255,6 +327,7 @@ class Advisor:
         """
         self._fresh_session()
         self._turn_plan_ids = []
+        self._turn_verbal_ids = []
         saved_len = len(self.history)
         blocks = [{"type": "text", "text": str(text or "（看图分析）")}]
         blocks += [{"type": "image", "path": str(p)} for p in images]
@@ -272,7 +345,12 @@ class Advisor:
             row = self.store.get(plan_id)
             if row is not None:
                 cards.append(row["card_text"])
-        return "\n\n".join([part for part in (answer, *cards) if part])
+        parts = [part for part in (answer, *cards) if part]
+        if self._turn_verbal_ids:
+            first_id = self._turn_verbal_ids[0]
+            ids = "、".join(self._turn_verbal_ids)
+            parts.append(f"📝 已记入参谋建议台账：{ids}（采纳回「采纳 {first_id}」，未采纳回「不采纳 {first_id} 原因」）")
+        return "\n\n".join(parts)
 
     def _converse(self) -> str:
         tools = self.registry.tools()

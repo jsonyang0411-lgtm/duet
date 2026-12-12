@@ -281,7 +281,61 @@ class Sentinel:
         for row in ledger.get("rows") or []:
             lines.append(f"| {row.get('plan_id')} | {row.get('action')} | {row.get('state')} | "
                          f"{fmt(row.get('budget_delta_yuan'))} | {row.get('at')} |")
+        lines += self._adoption_md(session["day"])
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _cell(text: Any) -> str:
+        return str(text or "").replace("|", "／").replace("\n", " ") or "—"
+
+    def _adoption_md(self, day: str) -> List[str]:
+        pct = lambda v: "—" if v is None else f"{v * 100:.1f}%"          # noqa: E731
+        status_words = {"pending": "待反馈", "adopted": "已采纳", "rejected": "未采纳",
+                        "expired": "已过期", "failed": "执行未成"}
+        head = ["", "## 大模型建议与采用率", ""]
+        if self.store is None or not hasattr(self.store, "adoption_stats"):
+            return head + ["本场无大模型建议记录。"]
+        today = self.store.adoption_stats(day=day)
+        overall = self.store.adoption_stats(day=None)
+        items = list(reversed(self.store.list_advice(day=day, limit=50)))
+        if today["total"] == 0 and overall["total"] == 0:
+            return head + ["本场无大模型建议记录。"]
+
+        lines = head + [f"### 当日汇总（{day}）", ""]
+        if today["total"] == 0:
+            lines.append("当日无大模型建议记录。")
+        else:
+            lines += [
+                f"- 共 {today['total']} 条：已采纳 {today['adopted']}｜未采纳 {today['rejected']}"
+                f"｜已过期 {today['expired']}｜执行未成 {today['failed']}｜待反馈 {today['pending']}",
+                f"- 净采用率 {pct(today['net_rate'])}｜综合采用率 {pct(today['overall_rate'])}",
+            ]
+            for kind, label in (("proposal", "出卡提案"), ("verbal", "口头建议")):
+                sub = today.get("by_kind", {}).get(kind)
+                if sub:
+                    lines.append(f"- {label}：{sub['total']} 条（采纳 {sub['adopted']} / 拒绝 {sub['rejected']}"
+                                 f" / 过期 {sub['expired']} / 待反馈 {sub['pending']}），"
+                                 f"净采用率 {pct(sub['net_rate'])}，综合采用率 {pct(sub['overall_rate'])}")
+        lines += ["", "### 累计按模型对比", "",
+                  "| 模型 | 建议数 | 采纳 | 拒绝 | 过期 | 执行未成 | 待反馈 | 净采用率 | 综合采用率 |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for model, sub in overall.get("by_model", {}).items():
+            lines.append(f"| {self._cell(model)} | {sub['total']} | {sub['adopted']} | {sub['rejected']}"
+                         f" | {sub['expired']} | {sub['failed']} | {sub['pending']}"
+                         f" | {pct(sub['net_rate'])} | {pct(sub['overall_rate'])} |")
+        if items:
+            lines += ["", "### 当日建议明细", "",
+                      "| 编号 | 时间 | 模型 | 类型 | 分类 | 关联单号 | 摘要 | 结果 | 备注 |",
+                      "|---|---|---|---|---|---|---|---|---|"]
+            for item in items:
+                kind_label = "出卡提案" if item["kind"] == "proposal" else "口头建议"
+                lines.append(
+                    f"| {item['advice_id']} | {item['created_at'][11:16]} | {self._cell(item['model'])}"
+                    f" | {kind_label} | {self._cell(item['category'])}"
+                    f" | {self._cell('、'.join(item['plan_ids']) or '口头')}"
+                    f" | {self._cell(item['summary'])} | {status_words.get(item['status'], item['status'])}"
+                    f" | {self._cell(item['note'])} |")
+        return lines
 
     # ---- 后台循环 ----
     def run(self) -> None:

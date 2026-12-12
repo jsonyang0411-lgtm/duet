@@ -474,11 +474,11 @@ def handle_fast_command_is_known(text: str) -> bool:
     """不调用引擎、只看口令形状，供 ``NO_CLOCK`` 时拦截快轨口令（与快轨同样的空格容错）。"""
     from .commands import normalize_command_body
     body = normalize_command_body(text)
-    if body in ("", "帮助", "help", "？", "体检", "查数", "查数 实时", "状态"):
+    if body in ("", "帮助", "help", "？", "体检", "查数", "查数 实时", "状态", "采用率"):
         return True
     head = body.split(" ", 1)[0]
     return head in ("放量", "叠投", "重建", "控本", "起量", "关", "关停", "暂停", "开启",
-                    "加预算", "改预算", "改ROI")
+                    "加预算", "改预算", "改ROI", "采用率", "采纳", "不采纳")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional
 
 from src.agent.base import clean_terminal
 
+from .store import normalize_advice_id
+
 MAX_STACK = 6
 MAX_BATCH = 20
 
@@ -22,6 +24,8 @@ HELP_TEXT = "\n".join([
     "· 查数 / 查数 实时：三表战报 + 长图",
     "· 体检：千川端口、账号、在投大计划",
     "· 状态：待批单、本场已加预算与降 ROI 次数",
+    "· 采用率 / 采用率 全部 / 采用率 2026-12-12：参谋建议采用率与按模型对比",
+    "· 采纳 A1 [原因] / 不采纳 A1 [原因]：回填口头建议结果",
     "· 放量 100 1.5 短檐：放量追投出待批卡",
     "· 叠投 100 2,2.5,3 短檐：一次出多条放量卡（最多 6 条）",
     "· 重建 #15：按原参数出「关停 + 新建」两张卡",
@@ -34,6 +38,95 @@ HELP_TEXT = "\n".join([
 
 _APPROVAL_HEAD = re.compile(r"^(确认|执行|拒绝|取消|强关)(?:\s+(.*))?$")
 _APPROVAL_ITEM = re.compile(r"^[Qq](\d+)(?:\s*([-~到至])\s*[Qq]?(\d+))?$")
+_MARK_ADVICE = re.compile(r"^(采纳|不采纳)(?:\s+(\S+))?(?:\s+(.*))?$")
+
+
+def _pct(value: Optional[float]) -> str:
+    return f"{value * 100:.1f}%" if value is not None else "—"
+
+
+def _stats_lines(title: str, stats: Dict[str, Any]) -> List[str]:
+    lines = [f"【{title}】",
+             f"总建议 {stats['total']}｜采纳 {stats['adopted']}｜拒绝 {stats['rejected']}"
+             f"｜过期 {stats['expired']}｜执行未成 {stats['failed']}｜待反馈 {stats['pending']}",
+             f"净采用率 {_pct(stats['net_rate'])}｜综合采用率 {_pct(stats['overall_rate'])}"]
+    for kind, label in (("proposal", "出卡提案"), ("verbal", "口头建议")):
+        sub = stats.get("by_kind", {}).get(kind)
+        if sub:
+            lines.append(f"· {label} {sub['total']} 条：净 {_pct(sub['net_rate'])} / 综合 {_pct(sub['overall_rate'])}")
+    return lines
+
+
+def _breakdown_lines(title: str, buckets: Dict[str, Dict[str, Any]]) -> List[str]:
+    if not buckets:
+        return []
+    lines = [title]
+    for name, sub in buckets.items():
+        lines.append(f"· {name}：{sub['total']} 条（采纳 {sub['adopted']} / 拒绝 {sub['rejected']}"
+                     f" / 过期 {sub['expired']} / 待反馈 {sub['pending']}）｜净 {_pct(sub['net_rate'])}"
+                     f"｜综合 {_pct(sub['overall_rate'])}")
+    return lines
+
+
+def _adoption_report(store: Any, body: str, today: str) -> str:
+    if store is None:
+        return "建议台账未启用"
+    arg = body[len("采用率"):].strip()
+    if arg in ("", "今日"):
+        today_stats = store.adoption_stats(day=today)
+        all_stats = store.adoption_stats(day=None)
+        lines = _stats_lines(f"参谋建议采用率 · 今日（{today}）", today_stats)
+        lines += [""] + _stats_lines("累计汇总", all_stats)
+        lines += _breakdown_lines("累计按模型对比：", all_stats.get("by_model", {}))
+        return "\n".join(lines)
+    if arg == "全部":
+        all_stats = store.adoption_stats(day=None)
+        lines = _stats_lines("参谋建议采用率 · 全部周期", all_stats)
+        lines += _breakdown_lines("按模型对比：", all_stats.get("by_model", {}))
+        lines += _breakdown_lines("按分类拆解：", all_stats.get("by_category", {}))
+        return "\n".join(lines)
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", arg):
+        raise ValueError("「采用率」后面只支持「全部」或日期 YYYY-MM-DD")
+    day_stats = store.adoption_stats(day=arg)
+    lines = _stats_lines(f"参谋建议采用率 · {arg}", day_stats)
+    items = list(reversed(store.list_advice(day=arg, limit=20)))
+    if items:
+        status_words = {"pending": "待反馈", "adopted": "已采纳", "rejected": "未采纳",
+                        "expired": "已过期", "failed": "执行未成"}
+        lines.append("当日明细：")
+        for item in items:
+            linked = "、".join(item["plan_ids"]) or "口头"
+            lines.append(f"· {item['advice_id']} [{status_words.get(item['status'], item['status'])}] {item['category']}"
+                         f"｜{item['model'] or '未记录模型'}｜{item['summary']}（{linked}）")
+    else:
+        lines.append("当日无建议记录")
+    return "\n".join(lines)
+
+
+def _mark_verbal_advice(store: Any, body: str) -> Optional[str]:
+    if not (body.startswith("采纳 ") or body.startswith("不采纳 ") or body in ("采纳", "不采纳")):
+        return None
+    match = _MARK_ADVICE.match(body)
+    token = (match.group(2) or "").strip() if match else ""
+    if not match or not token:
+        raise ValueError("请写「采纳 A1 [原因]」或「不采纳 A1 [原因]」")
+    aid = normalize_advice_id(token)
+    if not aid:
+        if re.fullmatch(r"[A-Za-z]?\d+", token):
+            raise ValueError(f"认不出建议编号「{token[:20]}」：请写 A 开头编号，如「{match.group(1)} A1」")
+        return None                             # 自然口语（如「采纳 刚才第一条建议」）交回 AI 参谋处理
+    note = (match.group(3) or "").strip()
+    row = store.get_advice(aid) if store is not None else None
+    if row is None:
+        return f"没有找到口头建议 {aid}，可发「采用率 全部」核对编号"
+    if row["kind"] != "verbal":
+        return (f"{row['advice_id']} 关联待批单 {'、'.join(row['plan_ids'])}，状态以实际审批结果为准，"
+                "不能用采纳/不采纳覆盖")
+    status = "adopted" if match.group(1) == "采纳" else "rejected"
+    updated = store.mark_advice(aid, status, note=note)
+    if updated is None:
+        return "台账当前不可用，未修改"
+    return f"已标记 {aid} 为「{match.group(1)}」" + (f"（{note}）" if note else "") + f"：{row['summary']}"
 
 
 @dataclass
@@ -217,6 +310,11 @@ def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast"
             first_line = row["card_text"].splitlines()[0] if row["card_text"] else ""
             lines.append(f"· {row['plan_id']} {first_line}")
         return FastResult("\n".join(lines))
+    if body == "采用率" or body.startswith("采用率 "):
+        return FastResult(_adoption_report(store, body, engine.day()))
+    marked = _mark_verbal_advice(store, body)
+    if marked is not None:
+        return FastResult(marked)
 
     parts = body.split()
     if not parts:
@@ -312,4 +410,6 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
             continue
         store.mark(plan_id, "executed", done)
         lines.append(f"✅ {done['receipt']}")
+    if store is not None and hasattr(store, "sync_proposal_advice"):
+        store.sync_proposal_advice()
     return "\n".join(lines)
