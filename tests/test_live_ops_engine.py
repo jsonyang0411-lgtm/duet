@@ -913,7 +913,7 @@ def test_real_shapes_end_to_end(tmp_path, clock):
                             "basic": {"basic_cost": 980.2, "basic_orders": 68, "basic_gmv": 15801.0,
                                       "basic_net_roi": 16.12, "basic_pay_roi": 16.5,
                                       "basic_cost_share": pytest.approx(980.2 / 2410.5, rel=1e-3)}}
-    assert snap["summary_text"] == "16:15 直播快报｜消耗 ¥2410.5 / 112单 / 净ROI 9.88｜追投 在投 3 / 总 33｜预警 1 条"
+    assert snap["summary_text"] == "16:15 直播快报｜消耗 ¥2410.5 / 112单 / 净ROI 9.88｜追投 在投 2 / 总 33｜预警 1 条"
     assert snap["alerts"][0]["summary"] == "#1 已花 ¥27.04 · 0单｜放量-英伦叠8-100-1h-1708-1208"
     tasks = snap["heat_tasks"]
     assert [t["task_id"] for t in tasks[:3]] == [NOBID, CUSTOM, "90123470"]          # 预警的、在投的（花得多的在前）
@@ -1136,3 +1136,43 @@ def test_task_spec_missing_fields_and_unknown_ref_exit_2(tmp_path, fake, clock):
     fake.tasks = {NOBID: good}
     result, code = qc.run(["--workspace", str(workspace), "task-spec", "--ref", NOBID], runner=fake)
     assert code == 0 and result["ok"] and result["duration_hours"] == 1 and result["status"] == "调控结束"
+
+
+# ---- v2 M2 顺手修补：node_bin 与缓存行重建字段 / 在投计数 -------------------------------------------------------------
+
+def test_node_runner_honours_node_bin_argument_and_env(monkeypatch):
+    calls = []
+
+    class Done:
+        returncode = 0
+        stdout = b'{"rows": []}'
+        stderr = b""
+
+    monkeypatch.setattr(qc.subprocess, "run", lambda argv, **kw: calls.append(argv) or Done())
+    monkeypatch.delenv("LIVE_OPS_NODE_BIN", raising=False)
+    qc.node_runner("/dy", "http://127.0.0.1:9224")(["node", "bin/dy.mjs", "qianchuan", "doctor"])
+    qc.node_runner("/dy", "http://127.0.0.1:9224", node_bin=r"C:\Tools\nodejs\node.exe")(
+        ["node", "bin/dy.mjs", "qianchuan", "doctor"])
+    monkeypatch.setenv("LIVE_OPS_NODE_BIN", "/opt/node/bin/node")
+    qc.node_runner("/dy", "http://127.0.0.1:9224")(["node", "bin/dy.mjs", "qianchuan", "doctor"])
+    assert [c[0] for c in calls] == ["node", r"C:\Tools\nodejs\node.exe", "/opt/node/bin/node"]
+    assert all(c[1] == "bin/dy.mjs" for c in calls)
+
+
+def test_engine_node_bin_and_cached_heat_task_rebuild_fields(tmp_path, fake, clock):
+    t1 = _real_task(NOBID, "叠投-爵士-100-1h", "nobid", 27, 0, 100)
+    t1["ecpRoi2Goal"] = 4.2
+    t1.update(startTime=1700000000, endTime=1700003600)
+    fake.tasks = {NOBID: t1, CUSTOM: {**_task(CUSTOM, "custom", 80, 3, 200, 30), "status": "paused"}}
+    engine = make_engine(tmp_path, fake, clock, node_bin="/custom/node")
+    snap = engine.snapshot(fresh=True)
+    row = next(t for t in snap["heat_tasks"] if t["task_id"] == NOBID)
+    assert (row["roi"], row["duration_hours"]) == (4.2, 1.0)
+    assert "在投 1 / 总 2" in snap["summary_text"]               # 已暂停不计入「在投」
+    # 实时列表暂时查不到该任务时，回退读缓存也能拿到完整重建参数
+    fake.tasks = {}
+    spec = engine.inspect_task_for_rebuild(NOBID)
+    assert (spec["mode"], spec["budget_yuan"], spec["duration_hours"], spec["target_roi"]) == ("nobid", 100, 1.0, 4.2)
+    plan = engine.prepare("heat_start", {"mode": "custom", "goal": "deal", "material": "live",
+                                         "budget": 200, "bid": 30, "videos": ["74123456789"]})
+    assert plan["dy_argv_preview"][0] == "/custom/node" and fake.executed() == []

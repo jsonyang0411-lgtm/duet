@@ -1,0 +1,411 @@
+"""LiveOps v2 独立直播守护门：复用同事的 ``Relay`` / ``Outbox`` / ``Ages`` / ``TryLock``，零侵入收发。
+
+- 只监听 ``live_chat_ref``（跳过 ``me`` / ``agent`` / 系统行），过老或延迟消息经 ``Ages`` 拦截不执行。
+- 主线程秒级处理快轨口令与显式批量审批（零 LLM）；AI 参谋在独立单工作线程串行运行，互不阻塞。
+- 图片经 ``Relay.image`` 落盘到 ``<workspace>/inbox/<日期>/``，支持「先甩图 + 10 分钟内文字」暂存带走。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import queue
+import secrets
+import signal
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, List, Optional, Tuple
+
+from src.agent.age import FRESH, LATE, NO_CLOCK, OLD, Ages
+from src.agent.filelock import TryLock
+from src.agent.outbox import Outbox
+from src.agent.wechat import Relay, RelayError
+
+from .advisor import Advisor
+from .commands import execute_approval, handle_fast_command, parse_approval
+from .settings import LiveSettings, load_qc_engine, resolve_chat_ref
+
+PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
+
+LOG = logging.getLogger("src.live_ops.watch")
+MAX_TEXT = 1500
+EVENTS_LIMIT = 100
+LIVE_LINES = 30
+DELIVER_WAIT_SEC = 2.0
+
+
+def split_text(text: str, limit: int = MAX_TEXT) -> List[str]:
+    """超 ``limit`` 字按行分段（保留换行，拼接后不丢字）；单行长过 ``limit`` 时硬切。"""
+    text = str(text or "")
+    if len(text) <= limit:
+        return [text] if text else []
+    parts, current = [], ""
+    for line in text.splitlines(keepends=True):
+        while len(line) > limit:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        if len(current) + len(line) > limit and current:
+            parts.append(current)
+            current = ""
+        current += line
+    if current or not parts:
+        parts.append(current)
+    if len(parts) > 1 and parts[-1].endswith("\n"):
+        parts[-1] = parts[-1].rstrip("\n")
+    return [p for p in parts if p]
+
+
+class ThreadSafeOutbox:
+    """给 ``Outbox`` 套一把可重入锁：主线程的快轨回执与参谋线程的回复都经同一个队列有序投递。"""
+
+    def __init__(self, outbox: Outbox) -> None:
+        self._box = outbox
+        self._lock = threading.RLock()
+
+    def load(self, items: List[dict], lost: List[int]) -> None:
+        with self._lock:
+            self._box.load(items, lost)
+
+    def dump(self) -> tuple:
+        with self._lock:
+            return self._box.dump()
+
+    def add(self, text: str, files: Any = ()) -> None:
+        parts = split_text(text)
+        files = [str(f) for f in files or () if f]
+        if not parts and not files:
+            return
+        with self._lock:
+            for i, part in enumerate(parts or [""]):
+                self._box.add(part, files[:9] if i == len(parts) - 1 or not parts else [])
+            for i in range(9, len(files), 9):
+                self._box.add("", files[i:i + 9])
+
+    def flush(self, ref: str) -> None:
+        with self._lock:
+            self._box.flush(ref)
+
+    def ready(self, now: float, ref: str) -> bool:
+        with self._lock:
+            return self._box.ready(now, ref)
+
+    def next_at(self) -> Optional[float]:
+        with self._lock:
+            return self._box.next_at()
+
+
+class LiveWatch:
+    def __init__(self, settings: LiveSettings, engine: Any, store: Any, relay: Any = None, client: Any = None,
+                 clock: Callable[[], float] = time.time, mono: Optional[Callable[[], float]] = None,
+                 sleep: Callable[[float], Any] = time.sleep, log: Optional[Callable[[str], Any]] = None,
+                 start_advisor: bool = True) -> None:
+        self.settings, self.engine, self.store = settings, engine, store
+        self.relay = relay or Relay(settings)
+        self.clock, self.mono = clock, mono or (time.monotonic if clock is time.time else clock)
+        self._sleep = sleep
+        self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + msg, file=sys.stderr, flush=True))
+        self.state = store.load_state()
+        self.outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save))
+        self.outbox.load(self.state["outbox"], self.state["lost"])
+        self.ages = Ages(self.mono, self.clock)
+        self.advisor = Advisor(settings, engine, store, client=client, mono=self.mono, wall=self.clock)
+        self.live_chat_ref = ""
+        self.stopping = False
+        self.backoff = 0.0
+        self._state_lock = threading.RLock()
+        self._tasks: "queue.Queue[Tuple[str, List[str]]]" = queue.Queue(maxsize=8)
+        self._advisor_thread: Optional[threading.Thread] = None
+        if start_advisor:
+            self._advisor_thread = threading.Thread(target=self._advisor_loop, name="live-ops-advisor", daemon=True)
+            self._advisor_thread.start()
+
+    # ---- 状态与启动 ----
+    def _save(self) -> None:
+        with self._state_lock:
+            self.state["outbox"], self.state["lost"] = self.outbox.dump()
+            self.store.save_state(self.state)
+
+    def start(self) -> None:
+        self.live_chat_ref = resolve_chat_ref(self.settings, self.relay)
+        if self.state["cursor"] is None:
+            self.state["cursor"] = int(self.relay.events(0, 0, 1).get("last") or 0)
+            seen = {str(ln.get("id")) for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])}
+            self.state["seen"] = sorted(seen)[-300:]
+            self._save()
+
+    # ---- 一轮轮询（主线程） ----
+    def step(self, wait: float = 0.5) -> None:
+        self._flush()
+        body = self.relay.events(self.state["cursor"], wait, EVENTS_LIMIT)
+        events = [e for e in body.get("events") or [] if isinstance(e, dict)]
+        self.ages.note(body, events, self.live_chat_ref)
+        for e in events:
+            if isinstance(e.get("id"), int) and not isinstance(e["id"], bool):
+                self.state["cursor"] = max(int(self.state["cursor"] or 0), e["id"])
+        if isinstance(body.get("last"), int) and not isinstance(body["last"], bool):
+            self.state["cursor"] = max(int(self.state["cursor"] or 0), body["last"])
+        touched = body.get("dropped") is True or any(
+            e.get("ref") == self.live_chat_ref and e.get("who") == "other" for e in events)
+        if touched and self.live_chat_ref:
+            self._read_live_lines()
+        self._flush()
+        self._save()
+
+    def _flush(self) -> None:
+        if self.live_chat_ref:
+            self.outbox.flush(self.live_chat_ref)
+
+    def _wait(self) -> float:
+        now = self.mono()
+        if self.outbox.ready(now, self.live_chat_ref):
+            return 0.0
+        nxt = self.outbox.next_at()
+        return max(0.0, min(1.0, nxt - now)) if nxt is not None else 0.5
+
+    def _read_live_lines(self) -> None:
+        lines = [ln for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])
+                 if isinstance(ln, dict)]
+        seen = self.state["seen"]
+        fresh = [ln for ln in lines if str(ln.get("id")) not in seen
+                 and ln.get("who") not in ("me", "", None, "agent") and ln.get("kind") != "system"]
+        verdict = self.ages.verdict() if fresh else FRESH
+        if verdict in (OLD, LATE):
+            for ln in fresh:
+                seen.append(str(ln["id"]))
+            self.ages.clear()
+            self._save()
+            if fresh:
+                self.tell("刚收到的消息过老或是微信延迟同步，未执行任何口令/审批；请重新发一次。")
+            return
+        for ln in fresh:
+            seen.append(str(ln["id"]))
+            del seen[:-300]
+            self._save()                                     # 先记已见再执行，绝不重复出单/执行
+            if verdict == NO_CLOCK and self._is_command_or_approval(str(ln.get("text") or "")):
+                self.tell("机器人版本较旧，无法判断这条消息的时效，审批与快轨口令未执行；请升级机器人或重发。")
+                continue
+            try:
+                self._handle_line(ln)
+                self._flush()
+            except Exception as e:
+                self.log(f"处理直播群消息出错：{type(e).__name__}")
+                self.tell(f"这一条没处理成（{type(e).__name__}），请再发一次")
+        self.ages.clear()
+
+    @staticmethod
+    def _is_command_or_approval(text: str) -> bool:
+        return parse_approval(text) is not None or handle_fast_command_is_known(text)
+
+    def _is_approver(self, line: dict) -> bool:
+        """多人扩展位：默认 2 人专属群接受非 ``me``/非系统消息；开 ``require_admin_flag`` 后只认管理员标识。"""
+        if not self.settings.require_admin_flag:
+            return True
+        if line.get("is_admin") is True:
+            return True
+        admin_wxid = str((self.settings.config.get("live_ops") or {}).get("admin_wxid") or "")
+        return bool(admin_wxid and line.get("sender") == admin_wxid)
+
+    # ---- 单条消息分发 ----
+    def _handle_line(self, line: dict) -> None:
+        kind = str(line.get("kind") or "")
+        text = str(line.get("text") or "").strip()
+        if kind == "voice":
+            self.tell("语音不能用于审批或快轨口令，请打字发送（如「确认 Q1」）。")
+            return
+        images: List[str] = []
+        if kind == "image" or line.get("has_image"):
+            try:
+                path, thumbnail = self._fetch_image(str(line.get("id")))
+                self._hold_image(path, thumbnail)
+                images = [str(path)]
+            except RelayError as e:
+                self.tell(f"截图没取到（{e}），请重发或打字描述")
+                return
+            if not text:
+                self.tell("截图已收到（10 分钟内有效）：接着发一句文字说明，参谋会结合图片一起分析。")
+                return
+        if not text:
+            self.tell("这种消息类型我读不了：请发文字口令或截图。")
+            return
+
+        parsed = parse_approval(text)
+        if parsed is not None:
+            if not self._is_approver(line):
+                self.tell("当前开启了仅管理员可审批（require_admin_flag）：只有管理员能发确认/强关。")
+                return
+            if "error" in parsed:
+                self.tell(parsed["error"])
+            else:
+                self.tell(execute_approval(self.engine, self.store, parsed, self._approver_id()))
+            return
+        try:
+            fast = handle_fast_command(self.engine, self.store, text)
+        except Exception as e:
+            code = getattr(e, "code", None)
+            msg = str(getattr(e, "message", e))
+            self.tell(f"口令没执行成" + (f"（退出码 {code}）" if code else "") + f"：{msg[:160]}")
+            return
+        if fast is not None:
+            self.tell(fast.text, files=[fast.png_path] if fast.png_path else ())
+            return
+
+        held = self._take_held_images()
+        all_images = list(dict.fromkeys([*images, *held]))
+        try:
+            self._tasks.put_nowait((text, all_images))
+        except queue.Full:
+            self.tell("参谋正在忙，前面还有问题没答完；急事请用快轨口令（查数 / 状态 / 确认 Qxx）。")
+
+    def _approver_id(self) -> str:
+        return str(self.engine.limits["approval"]["approver_wxid"])
+
+    def _fetch_image(self, line_id: str) -> Tuple[Path, bool]:
+        data, ctype, version = self.relay.image(self.live_chat_ref, line_id)
+        folder = (self.settings.workspace / "inbox" / datetime.now().strftime("%Y%m%d")).resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+        suffix = PICTURE_TYPES.get(ctype.split(";")[0].strip().lower(), ".jpg")
+        path = folder / f"shot-{datetime.now().strftime('%H%M%S')}-{secrets.token_hex(2)}{suffix}"
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return path, version == "thumbnail"
+
+    def _hold_image(self, path: Path, thumbnail: bool) -> None:
+        now = self.clock()
+        held = [x for x in self.state["held_images"] if now - x["at"] <= 600]
+        held.append({"path": str(path), "at": now, "thumbnail": thumbnail})
+        self.state["held_images"] = held[-6:]
+        self._save()
+
+    def _take_held_images(self) -> List[str]:
+        now = self.clock()
+        fresh = [x["path"] for x in self.state["held_images"] if now - x["at"] <= 600 and Path(x["path"]).is_file()]
+        self.state["held_images"] = []
+        self._save()
+        return fresh
+
+    # ---- 慢轨参谋线程 ----
+    def _advisor_loop(self) -> None:
+        while not self.stopping:
+            try:
+                text, images = self._tasks.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                reply = self.advisor.ask(text, images)
+            except Exception as e:
+                reply = f"参谋出错了（{type(e).__name__}）"
+            # Advisor.ask 已在拼接真实待批卡之前清洗过模型文本；这里不能再整体 scrub，否则会把真卡也抹掉
+            self.tell(reply)
+            self._flush()
+
+    # ---- 外发与主循环 ----
+    def tell(self, text: str, files: Any = ()) -> None:
+        self.outbox.add(text, files)
+        self._save()
+
+    # ---- 主循环 ----
+    def serve(self) -> None:
+        while not self.stopping:
+            try:
+                self.step(self._wait())
+                self.backoff = 0.0
+            except RelayError as e:
+                self.backoff = min(60.0, max(2.0, self.backoff * 2))
+                self.log(f"机器人连接异常（{e.status or '连不上'}），{int(self.backoff)} 秒后重试")
+                self._sleep(self.backoff)
+            except KeyboardInterrupt:
+                self.stopping = True
+            except Exception as e:
+                self.backoff = min(60.0, max(2.0, self.backoff * 2))
+                self.log(f"轮询出错（{type(e).__name__}），{int(self.backoff)} 秒后重试")
+                self._sleep(self.backoff)
+        self._save()
+
+    def stop(self) -> None:
+        self.stopping = True
+        if self._advisor_thread is not None:
+            self._advisor_thread.join(timeout=2.0)
+        self._save()
+
+    def install_signals(self) -> None:
+        def handler(signum, frame):
+            if self.stopping:
+                raise KeyboardInterrupt
+            self.stopping = True
+            self.log("收到停止信号：保存状态后退出")
+        for name in ("SIGINT", "SIGTERM"):
+            try:
+                signal.signal(getattr(signal, name), handler)
+            except (ValueError, OSError, AttributeError):
+                pass
+
+
+def handle_fast_command_is_known(text: str) -> bool:
+    """不调用引擎、只看口令形状，供 ``NO_CLOCK`` 时拦截快轨口令。"""
+    from .commands import strip_prefix
+    body = strip_prefix(text)
+    if body in ("", "帮助", "体检", "查数", "查数 实时", "状态"):
+        return True
+    head = body.split(" ", 1)[0]
+    return head in ("放量", "叠投", "重建", "控本", "起量", "关", "关停", "暂停", "开启",
+                    "加预算", "改预算", "改ROI", "改roi")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    import argparse
+    from .settings import SettingsError, check, load
+    from .store import LiveStore
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(prog="python -X utf8 -m src.live_ops", description="LiveOps v2 直播投放守护门")
+    parser.add_argument("--config", help="config.json 路径（默认 ~/.claude-relay/config.json）")
+    parser.add_argument("--check", action="store_true", help="只跑上线自检，不启动守护门")
+    args = parser.parse_args(argv)
+    try:
+        settings = load(Path(args.config) if args.config else None)
+    except SettingsError as e:
+        print(f"配置错误：{e}", file=sys.stderr)
+        return 2
+    if args.check:
+        lines, problems, _ = check(settings)
+        for line in lines:
+            print(line)
+        for problem in problems:
+            print(f"❌ {problem}")
+        return 1 if problems else 0
+
+    qc = load_qc_engine()
+    try:
+        limits = qc.load_limits(settings.limits_file)
+    except qc.EngineError as e:
+        print(f"limits.json 不合法：{e.message}", file=sys.stderr)
+        return 2
+    engine = qc.Engine(settings.workspace, limits, qc.node_runner(
+        str(settings.dy_dir), limits["account"]["cdp_endpoint"], node_bin=settings.node_bin),
+        dashboard_snapshot_path=settings.dashboard_snapshot_path,
+        dashboard_max_age_sec=settings.dashboard_max_age_sec)
+    lock = TryLock(settings.workspace / ".locks" / "live_watch.lock")
+    if not lock.acquire():
+        print("已经有一个 LiveOps 守护门在跑（live_watch.lock）", file=sys.stderr)
+        return 0
+    store = LiveStore(settings.workspace)
+    watch = LiveWatch(settings, engine, store)
+    try:
+        watch.start()
+        watch.install_signals()
+        watch.serve()
+    except RelayError as e:
+        print(f"启动失败：{e}", file=sys.stderr)
+        return 1
+    finally:
+        watch.stop()
+        store.close()
+        lock.release()
+    return 0

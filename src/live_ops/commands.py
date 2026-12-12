@@ -1,0 +1,294 @@
+"""LiveOps v2 的快轨口令与显式审批协议（纯代码，零 LLM）。
+
+- 直播专属群内可省略 ``投 `` 前缀；``叠投`` 一次最多 6 条，``重建`` 生成「关停 + 新建」同组两张待批卡。
+- 审批只认整行显式审批码（``确认/执行/拒绝/取消/强关 Q1``、``Q1-Q6``、``Q1 Q3``，单次上限 20 张），
+  严禁裸单字、模糊词与语音；批量确认按编号升序串行 ``commit``，同组关停失败或被 41 拦截时自动中止后续新建。
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+from src.agent.base import clean_terminal
+
+MAX_STACK = 6
+MAX_BATCH = 20
+
+HELP_TEXT = "\n".join([
+    "直播快轨口令（可直接发，也可加「投 」前缀）：",
+    "· 查数 / 查数 实时：三表战报 + 长图",
+    "· 体检：千川端口、账号、在投大计划",
+    "· 状态：待批单、本场已加预算与降 ROI 次数",
+    "· 放量 100 1.5 短檐：放量追投出待批卡",
+    "· 叠投 100 2,2.5,3 短檐：一次出多条放量卡（最多 6 条）",
+    "· 重建 #15：按原参数出「关停 + 新建」两张卡",
+    "· 控本 100 4.5 短檐：控成本净 ROI 追投",
+    "· 起量 200 2：一键起量",
+    "· 关 #15 / 暂停 #15 / 开启 #15",
+    "· 加预算 #24 200 / 改预算 #24 100 / 改ROI 21.5",
+    "审批：确认 Q1｜确认 Q1-Q3｜确认 Q1 Q3｜拒绝 Q1｜强关 Q1（语音与「好的」无效）",
+])
+
+_APPROVAL_HEAD = re.compile(r"^(确认|执行|拒绝|取消|强关)(?:\s+(.*))?$")
+_APPROVAL_ITEM = re.compile(r"^[Qq](\d+)(?:\s*([-~到至])\s*[Qq]?(\d+))?$")
+
+
+@dataclass
+class FastResult:
+    text: str
+    plans: List[Dict[str, Any]] = field(default_factory=list)
+    png_path: str = ""
+
+
+def strip_prefix(text: str) -> str:
+    value = str(text or "").strip()
+    if value == "投":
+        return ""
+    if value.startswith("投") and len(value) > 1 and value[1] in " \t　":
+        return value[1:].strip()
+    return value
+
+
+def parse_approval(text: str) -> Optional[Dict[str, Any]]:
+    """整行精确解析显式审批码；不是审批格式返回 ``None``，是审批格式但编号非法返回带 ``error`` 的字典。"""
+    raw = str(text or "").strip()
+    if not raw or "\n" in raw:
+        return None
+    norm = unicodedata.normalize("NFKC", raw).strip()
+    if norm.endswith("。"):
+        norm = norm[:-1].strip()
+    match = _APPROVAL_HEAD.match(norm)
+    if not match:
+        return None
+    verb, tail = match.group(1), (match.group(2) or "").strip()
+    if not tail:
+        return {"verb": verb, "error": f"「{verb}」后面要带单号，例如「{verb} Q1」或「{verb} Q1-Q3」"}
+    numbers: List[int] = []
+    for token in re.split(r"[\s,，、]+", tail):
+        if not token:
+            continue
+        item = _APPROVAL_ITEM.match(token)
+        if not item:
+            return {"verb": verb, "error": f"认不出单号「{token[:20]}」：请写 Q1、Q1-Q3 或 Q1 Q3"}
+        first = int(item.group(1))
+        if item.group(2):
+            last = int(item.group(3))
+            if last < first:
+                return {"verb": verb, "error": f"范围 {token} 不能倒序，请从小到大写"}
+            if last - first + 1 > MAX_BATCH:
+                return {"verb": verb, "error": f"单次最多处理 {MAX_BATCH} 张，{token} 超了"}
+            numbers.extend(range(first, last + 1))
+        else:
+            numbers.append(first)
+    unique = sorted(set(numbers))
+    if not unique:
+        return {"verb": verb, "error": "没有可处理的单号"}
+    if len(unique) > MAX_BATCH:
+        return {"verb": verb, "error": f"单次最多处理 {MAX_BATCH} 张，这次有 {len(unique)} 张"}
+    return {"verb": verb, "numbers": unique, "plan_ids": [f"Q{n}" for n in unique],
+            "force_close": verb == "强关"}
+
+
+def _number(text: str, what: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(f"{what}要是数字：{text[:20]}")
+    if value <= 0:
+        raise ValueError(f"{what}要大于 0")
+    return value
+
+
+def _video_param(token: str) -> Dict[str, Any]:
+    value = token.strip()
+    if not value:
+        raise ValueError("缺视频 ID 或标题关键词")
+    return {"videos": [value]} if re.fullmatch(r"\d{4,24}", value) else {"video_keyword": value}
+
+
+def _register(store: Any, plan: Dict[str, Any], group_id: str = "") -> None:
+    if store is not None:
+        store.register(plan, group_id=group_id, source=plan.get("source") or "fast")
+
+
+def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], video: str,
+                source: str = "fast") -> List[Dict[str, Any]]:
+    if not 1 <= len(durations) <= MAX_STACK:
+        raise ValueError(f"叠投一次 1–{MAX_STACK} 条，这次有 {len(durations)} 条")
+    plans = []
+    for duration in durations:
+        params = {"mode": "nobid", "budget": budget, "duration": duration, **_video_param(video)}
+        plan = engine.prepare("heat_start", params, source=source)
+        _register(store, plan)
+        plans.append(plan)
+    if plans and store is not None:
+        group_id = f"stack-{plans[0]['plan_id']}"
+        for plan in plans:
+            store.register(plan, group_id=group_id, source=source)
+            plan["group_id"] = group_id
+    return plans
+
+
+def rebuild_plans(engine: Any, store: Any, ref: str, source: str = "fast") -> List[Dict[str, Any]]:
+    spec = engine.inspect_task_for_rebuild(ref)
+    stop = engine.prepare("heat_stop", {"task": spec["task_id"]}, source=source)
+    _register(store, stop)
+    params: Dict[str, Any] = {"mode": "custom" if spec["mode"] != "nobid" else "nobid",
+                              "budget": spec["budget_yuan"], "videos": [spec["video_id"]]}
+    if spec["mode"] == "nobid":
+        params["duration"] = spec["duration_hours"]
+    elif spec["mode"] == "custom_net_roi":
+        params.update(goal="net-roi", material="video", roi=spec["target_roi"])
+    else:
+        params.update(goal="deal", material="video", bid=spec["bid_yuan"])
+    start = engine.prepare("heat_start", params, source=source)
+    group_id = f"rebuild-{stop['plan_id']}"
+    _register(store, start, group_id=group_id)
+    if store is not None:
+        store.register(stop, group_id=group_id, source=source)
+    stop["group_id"] = start["group_id"] = group_id
+    return [stop, start]
+
+
+def _cards_text(plans: List[Dict[str, Any]], tail: str = "") -> str:
+    parts = [p["card_text"] for p in plans]
+    if len(plans) > 1:
+        ids = f"{plans[0]['plan_id']}-{plans[-1]['plan_id']}"
+        parts.append(f"以上 {len(plans)} 张可一起回「确认 {ids}」按顺序执行。")
+    if tail:
+        parts.append(tail)
+    return "\n\n".join(parts)
+
+
+def format_abort(plan_id: str, extra: Dict[str, Any], message: str) -> str:
+    """退出码 41 按 ``abort_reason`` 渲染中文提示，绝不把超时写成刚新出单。"""
+    reason = extra.get("abort_reason")
+    if reason == "new_orders":
+        return (f"⚠️ {plan_id} 刚新出单已拦截（{extra.get('baseline_orders')} → {extra.get('current_orders')} 单）。"
+                f"确认要强关请发「强关 {plan_id}」")
+    if reason == "read_too_slow":
+        return (f"⚠️ {plan_id} 关前重读超时已拦截（耗时 {extra.get('elapsed_sec')}s > 上限 {extra.get('max_age_sec')}s，"
+                f"不是新出单）。确认无误请发「强关 {plan_id}」")
+    if reason == "status_changed":
+        return f"⚠️ {plan_id} 任务状态已变为 {extra.get('current_status') or '未知'}，本次操作已拦截"
+    if reason == "read_failed":
+        return f"⚠️ {plan_id} 关前重读失败：{extra.get('detail') or '读不到成交数'}，已拦截"
+    return f"⚠️ {plan_id} 关前重读拦截：{message}"
+
+
+def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast") -> Optional[FastResult]:
+    """识别并执行快轨口令；不是快轨口令返回 ``None``（交给 AI 参谋）。参数错误抛 ``ValueError`` 由调用方回群。"""
+    body = strip_prefix(text)
+    if body in ("", "帮助", "help", "？"):
+        return FastResult(HELP_TEXT)
+    if body == "体检":
+        report, code = engine.doctor()
+        lines = [f"千川体检（退出码 {code}）：{'正常' if report['ok'] else '有异常'}",
+                 f"· 调试 Chrome：{report['cdp_endpoint']}（{report['tab_status']}）",
+                 f"· 账号归属：{'已核对' if report['account_verified'] else '未核对'}（尾号 {report['aavid_tail']}）",
+                 f"· 写主机：{'是' if report['writer_host_ok'] else '否（只能查数）'}",
+                 f"· 在投大计划：{report['live_plans_found']} 个"]
+        lines += [f"· 问题：{p}" for p in report.get("problems") or []]
+        return FastResult("\n".join(lines))
+    if body in ("查数", "查数 实时"):
+        snap = engine.snapshot(fresh=body.endswith("实时"), png="auto")
+        return FastResult(snap["summary_text"], png_path=snap.get("png_path") or "")
+    if body == "状态":
+        pending = store.pending() if store is not None else []
+        ledger = engine.ledger()
+        paused = engine.pause_path.exists()
+        lines = [f"待审批 {len(pending)} 张：" + ("、".join(r["plan_id"] for r in pending) or "无"),
+                 f"本场已用新增预算 ¥{ledger['session_added_budget_yuan']} / ¥{ledger['session_added_budget_cap_yuan']}"
+                 f"｜今日已降 ROI {ledger['roi_drops_today']} 次",
+                 f"写暂停：{'⚠️ 暂停中' if paused else '正常'}"]
+        for row in pending[:5]:
+            first_line = row["card_text"].splitlines()[0] if row["card_text"] else ""
+            lines.append(f"· {row['plan_id']} {first_line}")
+        return FastResult("\n".join(lines))
+
+    parts = body.split()
+    if not parts:
+        return None
+    cmd, args = parts[0], parts[1:]
+    plan: Optional[Dict[str, Any]] = None
+    if cmd == "放量" and len(args) == 3:
+        plan = engine.prepare("heat_start", {"mode": "nobid", "budget": _number(args[0], "预算"),
+                                             "duration": _number(args[1], "时长"), **_video_param(args[2])}, source=source)
+    elif cmd == "叠投" and len(args) == 3:
+        durations = [_number(x, "时长") for x in re.split(r"[,，、/]+", args[1]) if x.strip()]
+        plans = stack_plans(engine, store, _number(args[0], "预算"), durations, args[2], source=source)
+        return FastResult(_cards_text(plans), plans=plans)
+    elif cmd == "重建" and len(args) == 1:
+        plans = rebuild_plans(engine, store, args[0], source=source)
+        return FastResult(_cards_text(plans), plans=plans)
+    elif cmd == "控本" and len(args) == 3:
+        plan = engine.prepare("heat_start", {"mode": "custom", "goal": "net-roi", "material": "video",
+                                             "budget": _number(args[0], "预算"), "roi": _number(args[1], "净 ROI"),
+                                             **_video_param(args[2])}, source=source)
+    elif cmd == "起量" and len(args) == 2:
+        plan = engine.prepare("boost_start", {"budget": _number(args[0], "预算"), "duration": _number(args[1], "时长"),
+                                              "name": f"起量-{engine.now().strftime('%H%M')}", "target": "buy"}, source=source)
+    elif cmd in ("关", "关停", "暂停", "开启") and len(args) == 1:
+        if cmd in ("关", "关停"):
+            plan = engine.prepare("heat_stop", {"task": args[0]}, source=source)
+        else:
+            plan = engine.prepare("heat_switch", {"task": args[0], "to": "off" if cmd == "暂停" else "on"}, source=source)
+    elif cmd == "加预算" and len(args) == 2:
+        plan = engine.prepare("heat_edit", {"task": args[0], "add_budget": _number(args[1], "加预算金额")}, source=source)
+    elif cmd == "改预算" and len(args) == 2:
+        plan = engine.prepare("heat_edit", {"task": args[0], "budget": _number(args[1], "预算")}, source=source)
+    elif cmd in ("改ROI", "改roi") and len(args) == 1:
+        plan = engine.prepare("plan_roi", {"to": _number(args[0], "目标 ROI")}, source=source)
+    else:
+        return None
+    _register(store, plan)
+    return FastResult(plan["card_text"], plans=[plan])
+
+
+def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_id: str) -> str:
+    """按编号升序串行处理一批显式审批码，返回合并为 1 条的回执。"""
+    verb = parsed["verb"]
+    lines: List[str] = []
+    stopped_groups: Dict[str, str] = {}
+    for plan_id in parsed["plan_ids"]:
+        row = store.get(plan_id) if store is not None else None
+        if row is None:
+            lines.append(f"· {plan_id} 不存在或没登记在直播待批库里")
+            continue
+        if row["status"] != "pending":
+            lines.append(f"· {plan_id} 已处理（{row['status']}），不重复操作")
+            continue
+        group_id = row.get("group_id") or ""
+        if group_id and group_id in stopped_groups:
+            store.mark(plan_id, "skipped", {"why": stopped_groups[group_id]})
+            lines.append(f"⏭ {plan_id} 已跳过：同组 {stopped_groups[group_id]} 未关停成功")
+            continue
+        if verb in ("拒绝", "取消"):
+            store.mark(plan_id, "rejected" if verb == "拒绝" else "cancelled")
+            lines.append(f"已{verb} {plan_id}，不执行")
+            continue
+        try:
+            done = engine.commit(plan_id, row["digest"], approver_id, force_close=bool(parsed.get("force_close")))
+        except Exception as e:
+            code = getattr(e, "code", 1)
+            extra = getattr(e, "extra", {}) or {}
+            message = clean_terminal(str(e))[:160]
+            if code == 41:
+                lines.append(format_abort(plan_id, extra, message))
+                if group_id:
+                    stopped_groups[group_id] = plan_id
+            elif code == 42:
+                store.mark(plan_id, "executed", extra)
+                lines.append(f"· {plan_id} 此前已执行过，未重复写入")
+            else:
+                store.mark(plan_id, "failed", {"code": code, "error": message})
+                lines.append(f"❌ {plan_id} 未执行成（{code}）：{message}")
+                if group_id and row["action"] == "heat_stop":
+                    stopped_groups[group_id] = plan_id
+            continue
+        store.mark(plan_id, "executed", done)
+        lines.append(f"✅ {done['receipt']}")
+    return "\n".join(lines)

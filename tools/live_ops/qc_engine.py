@@ -236,12 +236,18 @@ class DyResult:
     stderr: str = ""
 
 
-def node_runner(dy_dir: str, cdp_endpoint: str, timeout: float = 120.0) -> Callable[[list], DyResult]:
-    """生产 runner：在 Douyin-engineering 目录下跑 ``argv``，CDP 端口钉死为 ``limits.account.cdp_endpoint``。"""
+def node_runner(dy_dir: str, cdp_endpoint: str, timeout: float = 120.0, node_bin: str = "") -> Callable[[list], DyResult]:
+    """生产 runner：在 Douyin-engineering 目录下跑 ``argv``，CDP 端口钉死为 ``limits.account.cdp_endpoint``。
+
+    ``node_bin``（或环境变量 ``LIVE_OPS_NODE_BIN``）适配 Windows 上 Node 不在 PATH、装在自定义目录的场景。
+    """
+    binary = str(node_bin or os.environ.get("LIVE_OPS_NODE_BIN") or "node").strip() or "node"
+
     def run(argv: list) -> DyResult:
         env = dict(os.environ, DY_CDP_ENDPOINT=cdp_endpoint)
+        cmd = [binary, *argv[1:]] if argv and argv[0] == "node" else list(argv)
         try:
-            done = subprocess.run(argv, cwd=dy_dir, env=env, capture_output=True, timeout=timeout)
+            done = subprocess.run(cmd, cwd=dy_dir, env=env, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return DyResult(EXIT_ERROR_OR_UNCERTAIN, None, "timeout")
         except OSError as e:
@@ -509,6 +515,18 @@ def _load_dashboard_snapshot(path, max_age_sec: float = DEFAULT_DASHBOARD_MAX_AG
         return None
 
 
+def _task_duration_hours(row: dict) -> Optional[float]:
+    duration = row.get("duration_hours")
+    if duration is not None:
+        return duration
+    start, end = row.get("start_time"), row.get("end_time")
+    if start is not None and end is not None and end > start:
+        hours = (end - start) / 3600.0
+        if abs(hours * 2 - round(hours * 2)) < 1e-6:
+            return round(hours * 2) / 2
+    return None
+
+
 def _cached_norm_row(row: dict, is_plan: bool = False) -> dict:
     """看板 JSON 可能是千川原始行，也可能是本引擎 ``snapshot`` 持久化后的行：统一成 ``norm_row`` 的形状。"""
     if "overall_cost" in row or ("task_id" in row and "budget" in row and "status" in row):
@@ -576,10 +594,12 @@ class Engine:
     def __init__(self, workspace, limits: dict, runner: Callable[[list], DyResult], *,
                  now: Callable[[], datetime] = None, hostname: Callable[[], str] = socket.gethostname,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-                 dashboard_snapshot_path: str = "", dashboard_max_age_sec: Optional[float] = None):
+                 dashboard_snapshot_path: str = "", dashboard_max_age_sec: Optional[float] = None,
+                 node_bin: str = ""):
         self.workspace = Path(workspace)
         self.limits = limits
         self.runner = runner
+        self.node_bin = str(node_bin or os.environ.get("LIVE_OPS_NODE_BIN") or "node").strip() or "node"
         self.now = now or (lambda: datetime.now(BEIJING))
         self.hostname = hostname
         self.clock = clock
@@ -631,7 +651,7 @@ class Engine:
     def qc(self, command: str, args: list, execute: bool = False) -> DyResult:
         """一条千川命令：账号身份四个参数每次都带；``execute`` 只有 ``_execute`` 传 True。"""
         account = self.limits["account"]
-        argv = ["node", "bin/dy.mjs", "qianchuan", command, *args, "--aavid", account["expect_aavid"],
+        argv = [self.node_bin, "bin/dy.mjs", "qianchuan", command, *args, "--aavid", account["expect_aavid"],
                 "--expect-shop-id", account["expect_shop_id"], "--expect-aavid", account["expect_aavid"], "--no-open"]
         if execute:
             argv.append("--execute")
@@ -834,7 +854,7 @@ class Engine:
         material = self._choice(p, "material", ("video", "live"), "video")
         args += ["--goal", goal, "--material", material]
         if material == "video":
-            args += ["--videos", ",".join(self._ids(p.get("videos"), "videos"))]
+            args += ["--videos", ",".join(self._videos(plan, p))]
         args += ["--budget", fmt(budget)]
         checks = [self.check_single("single_custom_daily_max_yuan", budget)]
         if goal == "deal":
@@ -1123,7 +1143,7 @@ class Engine:
                 raise usage(f"千川预览不通过（{command}：{overall or '参数被拒'}）")
             if result.code != 0:
                 raise EngineError(EXIT_ERROR_OR_UNCERTAIN, f"千川预览失败（{command}，退出码 {result.code}）")
-            argvs.append(["node", "bin/dy.mjs", "qianchuan", command, *args])
+            argvs.append([self.node_bin, "bin/dy.mjs", "qianchuan", command, *args])
         targets = [{"kind": kind, "plan_id": plan, "id": target, "cost": row["cost"], "orders": row["orders"],
                     "status": row["status"]} for kind, plan, target, row in draft.get("targets", [])]
         fresh = bool(draft.get("fresh"))
@@ -1434,7 +1454,10 @@ class Engine:
                     "group": group, "status": row["status_text"] or row["status"], "ended": row["ended"],
                     "video_label": row["video_label"] or row["name"], "video_id": row["video_id"],
                     "name": task_name, "material": row.get("material") or "",
-                    "budget": row["budget"], "cost": row["cost"], "orders": row["orders"],
+                    "budget": row["budget"], "bid": row["bid"], "roi": row["roi"],
+                    "duration_hours": _task_duration_hours(row),
+                    "start_time": row.get("start_time"), "end_time_ts": row.get("end_time"),
+                    "cost": row["cost"], "orders": row["orders"],
                     "remaining": (round(row["budget"] - row["cost"], 2) if row["budget"] is not None and row["cost"] is not None else None),
                     "net_roi": row["net_roi"], "ctr": row.get("ctr"),
                     "end_time": row.get("end_time_text") or row.get("end_time"),
@@ -1448,7 +1471,7 @@ class Engine:
                                "summary": f"#{task['short_no']} 已花 ¥{fmt(row['cost'])} · 0单｜{task['video_label']}"})
         alerted = {a["task_id"] for a in alerts}                   # 给人看的顺序：预警的、在投的（花得多的在前）、已结束的
         heat_tasks.sort(key=lambda t: (t["task_id"] not in alerted, t["ended"], -(t["cost"] or 0)))
-        active = sum(1 for t in heat_tasks if not t["ended"])
+        active = sum(1 for t in heat_tasks if is_running_task(t))
 
         basic = self._basic_view(main, now)
         videos = self._videos_view(extra.get("videos") or [])
@@ -1597,12 +1620,7 @@ class Engine:
             spec_mode = "custom_deal"
         else:
             spec_mode = None
-        duration = row.get("duration_hours")
-        start, end = row.get("start_time"), row.get("end_time")
-        if duration is None and start is not None and end is not None and end > start:
-            hours = (end - start) / 3600.0
-            if abs(hours * 2 - round(hours * 2)) < 1e-6:
-                duration = round(hours * 2) / 2
+        duration = _task_duration_hours(row)
         video_id = row.get("video_id") or ""
         video_title = row.get("video_label") or ""
         if video_id and not video_title:
@@ -1750,7 +1768,7 @@ def run(argv: list, runner: Callable[[list], DyResult] = None, **engine_options:
         limits = load_limits(args.limits or Path(args.workspace) / "limits.json")
         if runner is None:
             dy_dir = os.environ.get("LIVE_OPS_DY_DIR") or str(Path.home() / "Douyin-engineering")
-            runner = node_runner(dy_dir, limits["account"]["cdp_endpoint"])
+            runner = node_runner(dy_dir, limits["account"]["cdp_endpoint"], node_bin=engine.node_bin)
         engine = Engine(args.workspace, limits, runner, **engine_options)
         if args.command == "doctor":
             return engine.doctor()
