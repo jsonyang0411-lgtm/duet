@@ -140,7 +140,7 @@ ls -l /var/lib/sample-site/backups/                   # 文件 0600、目录 070
 ## 2. 需要什么
 
 - 一台 Linux 服务器（1 核 1G 足够），Python 3.9 或更新版本，**或者** Docker。
-- 不用装任何 Python 包（只用标准库）。磁盘约 50 MB。
+- 核心页面只用 Python 标准库；96 维图库对比需要 Pillow。第 0 节脚本会把 gunicorn 和 Pillow 装进 venv；直接运行系统 `app.py` 时，Ubuntu 可安装 `python3-pil`。磁盘另需预留目录图片空间。
 - 入站：80 和 443 端口（给 HTTPS）。出站：不需要（Caddy 申请证书时要访问 Let's Encrypt）。
 - 一个域名，最好是公司已有备案域名下的子域名，比如 `xuan.公司域名.com`（原因见第 6 节）。
 

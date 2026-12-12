@@ -37,7 +37,7 @@ if [[ ! -x "$APP_DIR/.venv/bin/python" ]]; then
     python3 -m venv "$APP_DIR/.venv"
 fi
 "$APP_DIR/.venv/bin/python" -m pip install --upgrade pip
-"$APP_DIR/.venv/bin/python" -m pip install 'gunicorn>=23,<24'
+"$APP_DIR/.venv/bin/python" -m pip install 'gunicorn>=23,<24' 'Pillow>=10'
 
 # Create independent secrets once, atomically and without printing them.
 if [[ ! -f "$ENV_DIR/site.env" ]]; then
