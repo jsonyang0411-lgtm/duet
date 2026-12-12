@@ -128,13 +128,8 @@ class LiveWatch:
         self._advisor_thread: Optional[threading.Thread] = None
         self.sentinel = Sentinel(settings, engine, store, self.tell, clock=self.clock, sleep=self._sleep, log=self.log)
         self.health = HealthWatch(settings, engine, self._health_send, clock=self.clock, sleep=self._sleep, log=self.log)
+        self._start_background = bool(start_background)
         self._bg_threads: List[threading.Thread] = []
-        if start_background:
-            self._bg_threads.append(threading.Thread(target=self.sentinel.run, name="live-ops-sentinel", daemon=True))
-            if settings.health_check_minutes > 0:
-                self._bg_threads.append(threading.Thread(target=self.health.run, name="live-ops-health", daemon=True))
-            for thread in self._bg_threads:
-                thread.start()
         if start_advisor:
             self._advisor_thread = threading.Thread(target=self._advisor_loop, name="live-ops-advisor", daemon=True)
             self._advisor_thread.start()
@@ -154,6 +149,12 @@ class LiveWatch:
             seen = {str(ln.get("id")) for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])}
             self.state["seen"] = sorted(seen)[-300:]
             self._save()
+        if self._start_background and not self._bg_threads:
+            self._bg_threads.append(threading.Thread(target=self.sentinel.run, name="live-ops-sentinel", daemon=True))
+            if self.settings.health_check_minutes > 0:
+                self._bg_threads.append(threading.Thread(target=self.health.run, name="live-ops-health", daemon=True))
+            for thread in self._bg_threads:
+                thread.start()
 
     # ---- 一轮轮询（主线程） ----
     def step(self, wait: float = 0.5) -> None:

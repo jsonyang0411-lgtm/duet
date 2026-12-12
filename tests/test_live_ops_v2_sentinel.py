@@ -328,12 +328,36 @@ def test_live_watch_background_threads_integrated(rig):
     relay = FakeRelay()
     watch = LiveWatch(rig.settings, rig.engine, rig.store, relay=relay, client=FakeClient(),
                       clock=rig.wall, mono=rig.wall, start_advisor=True, start_background=True)
+    # start() 完成 live_chat_ref 解析前不抢跑后台线程，避免首轮漏检直播群 ignore 或启动失败泄露线程
+    assert watch._bg_threads == []
     watch.start()
     try:
+        assert watch.health.live_chat_ref == GROUP_REF
         assert len(watch._bg_threads) == 2 and all(t.is_alive() for t in watch._bg_threads)
     finally:
         watch.stop()
     assert all(not t.is_alive() for t in watch._bg_threads)
+
+
+def test_sentinel_poll_reuses_dashboard_when_configured(rig, tmp_path):
+    seen_calls = []
+    orig_snapshot = rig.engine.snapshot
+
+    def spy_snapshot(fresh=False, plan_id=None, png=None):
+        seen_calls.append((fresh, png))
+        return orig_snapshot(fresh=fresh, plan_id=plan_id, png=png)
+
+    rig.engine.snapshot = spy_snapshot
+    rig.settings.dashboard_snapshot_path = ""
+    sent = Sentinel(rig.settings, rig.engine, rig.store, lambda t, f: None, clock=rig.wall)
+    sent.state["doctor_day"] = rig.engine.day()
+    sent.tick()
+    assert seen_calls[0] == (True, None)
+
+    seen_calls.clear()
+    rig.settings.dashboard_snapshot_path = str(tmp_path / "dash.json")
+    sent.tick()
+    assert seen_calls[0] == (False, None)
 
 
 def test_windows_scripts_are_crlf():
