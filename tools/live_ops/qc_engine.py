@@ -388,6 +388,7 @@ def norm_row(row: dict) -> dict:
         if seconds is not None:
             duration = seconds / 3600.0
     material_kind = _first(first, ("kind",)) or _first(row, ("material", "material_kind"))
+    material = "live" if material_kind in ("room", "live") else ("video" if material_kind else "")
     return {
         "id": _first(row, ("id", "task_id", "materialId", "legoMid")),
         "name": _first(row, ("name", "title")),
@@ -410,13 +411,15 @@ def norm_row(row: dict) -> dict:
         "cpm": _pick(row, ("cpm", "cpmYuan"), ("cpm",)),
         "ctr": _pick(row, ("ctr", "ctrPercent"), ("ctr",)),
         "basic": basic,
-        "material": "live" if material_kind in ("room", "live") else ("video" if material_kind else ""),
+        "material": material,
         "duration_hours": duration,
         "start_time": _number(row.get("startTime")),
         "end_time": _number(row.get("endTime")),
         "end_time_text": _first(row, ("endTimeText", "end_time_text")),
         "video_label": str(first.get("name") or first.get("title") or row.get("video_label") or ""),
-        "video_id": _first(first, ("id", "materialId", "legoMid")) or str(row.get("video_id") or ""),
+        # 直播间画面（kind=room）的 materialId 是画面 ID，不是视频 ID，绝不放进 video_id
+        "video_id": "" if material == "live" else (_first(first, ("id", "materialId", "legoMid", "videoId"))
+                                                 or str(row.get("video_id") or "")),
     }
 
 
@@ -1113,14 +1116,19 @@ class Engine:
             duration = self._need(p, "duration")
             if abs(duration * 2 - round(duration * 2)) > EPS:
                 raise usage("时长按 0.5 小时步进")
-            videos = self._videos(plan, p)
+            material = self._choice(p, "material", ("video", "live"), "video")
             checks = [_check("nobid_min_budget", budget + EPS >= NOBID_MIN_BUDGET, f"预算 ¥{fmt(budget)} ≥ ¥100"),
                       self.check_single("single_nobid_max_yuan", budget)]
-            args += ["--material", "video", "--videos", ",".join(videos), "--budget", fmt(budget),
-                     "--duration", fmt(duration)]
+            args += ["--material", material]
+            if material == "video":
+                videos = self._videos(plan, p)
+                args += ["--videos", ",".join(videos)]
+                target_line = f"对象：大计划 {plan} → 视频 {','.join(videos)}"
+            else:
+                target_line = f"对象：大计划 {plan}（直播间画面）"
+            args += ["--budget", fmt(budget), "--duration", fmt(duration)]
             return {"key": "heat_start_nobid", "calls": [["heat-start", args]], "checks": checks, "delta": budget,
-                    "lines": [f"对象：大计划 {plan} → 视频 {','.join(videos)}",
-                              f"参数：放量｜总预算 ¥{fmt(budget)}｜时长 {fmt(duration)}h"]}
+                    "lines": [target_line, f"参数：放量｜总预算 ¥{fmt(budget)}｜时长 {fmt(duration)}h"]}
         goal = self._choice(p, "goal", ("deal", "net-roi"))
         material = self._choice(p, "material", ("video", "live"), "video")
         args += ["--goal", goal, "--material", material]
@@ -1899,8 +1907,11 @@ class Engine:
         else:
             spec_mode = None
         duration = _task_duration_hours(row)
-        video_id = row.get("video_id") or ""
-        video_title = row.get("video_label") or ""
+        name = row.get("name") or ""
+        material = "live" if (row.get("material") in ("live", "room") or heat_group_of(row) == "放量·画面"
+                              or (not row.get("video_id") and "画面" in name)) else "video"
+        video_id = "" if material == "live" else (row.get("video_id") or "")
+        video_title = "直播间画面" if material == "live" else (row.get("video_label") or "")
         if video_id and not video_title:
             try:
                 match = next((v for v in self.read("plan-live-videos", ["--id", chosen_plan]) if v["id"] == video_id), None)
@@ -1911,8 +1922,8 @@ class Engine:
         spec = {
             "ok": True, "task_id": task_id, "short_no": short_no,
             "short_id": f"#{short_no}" if short_no is not None else str(task_id),
-            "plan_id": chosen_plan, "name": row.get("name") or "",
-            "mode": spec_mode, "budget_yuan": row.get("budget"), "duration_hours": duration,
+            "plan_id": chosen_plan, "name": name,
+            "mode": spec_mode, "material": material, "budget_yuan": row.get("budget"), "duration_hours": duration,
             "target_roi": row.get("roi"), "bid_yuan": row.get("bid"),
             "video_id": video_id, "video_title": video_title,
             "status": row.get("status_text") or row.get("status") or "",
@@ -1922,7 +1933,7 @@ class Engine:
             missing.append("追投模式（认不出放量 / 控成本）")
         if spec["budget_yuan"] is None:
             missing.append("预算 budget_yuan")
-        if not video_id:
+        if material == "video" and not video_id:
             missing.append("素材视频 ID video_id")
         if spec_mode == "nobid" and duration is None:
             missing.append("时长 duration_hours（需平台给出 0.5h 步进的起止时间或时长）")

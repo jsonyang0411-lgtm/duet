@@ -261,9 +261,10 @@ class Advisor:
                      _schema({"name": {"type": "string"}}), LOCAL, _read_note))
         reg.add(Tool("live_write_note", "写本机笔记：只能写 sessions/ 下的 .md 复盘笔记。",
                      _schema({"name": {"type": "string"}, "content": {"type": "string"}}, ("content",)), LOCAL, _write_note))
-        reg.add(Tool("live_prepare_action", "提案：单条投放动作出待批卡（heat_start/heat_stop/heat_edit/plan_roi/boost_start 等），不执行。",
+        reg.add(Tool("live_prepare_action", "提案：单条投放动作出待批卡（heat_start/heat_stop/heat_edit/plan_roi/boost_start 等），不执行。"
+                     "heat_start（放量或控本）投直播间画面时 params 传 material=\"live\" 且不传 videos/video_keyword，禁止把直播间 ID 塞进 videos。",
                      _schema({"action": {"type": "string"}, "params": {"type": "object"}}, ("action", "params")), WRITE, _prepare))
-        reg.add(Tool("live_prepare_stack", "提案：一键叠投多条放量追投（1–6 个时长），只出待批卡。",
+        reg.add(Tool("live_prepare_stack", "提案：一键叠投多条放量追投（1–6 个时长），只出待批卡。video 传视频 ID 或标题关键词；投直播间画面传「画面」。",
                      _schema({"budget": {"type": "number"}, "durations": {"type": "array", "items": {"type": "number"}},
                               "video": {"type": "string"}}, ("budget", "durations", "video")), WRITE, _stack))
         reg.add(Tool("live_prepare_rebuild", "提案：按 #编号 或任务 ID 原参数出「关停 + 新建」同组两张待批卡，不执行。",

@@ -922,3 +922,47 @@ def test_system_prompt_injects_latest_summary_with_1500_char_cap(rig):
     assert "复盘参考" not in rig.watch.advisor.system_prompt()
     (sessions / "2026-12-10-summary.md").mkdir()
     assert "复盘参考" not in rig.watch.advisor.system_prompt()
+
+
+# ---- 放量·直播间画面（material="live"）快轨、叠投、重建与 AI 提案 ------------------------------------------------------------
+
+
+def test_live_room_fast_commands_rebuild_and_ai_proposal(rig):
+    room_task = _real_task("90123558", "放量-直播间画面-100-3h-1213", "nobid", 12.0, 0, 100)
+    room_task["materials"] = [{"kind": "room", "materialId": "8800123456789", "invalid": False}]
+    room_task["durationHours"] = 3
+    rig.fake.tasks = {**rig.fake.tasks, "90123558": room_task}
+    rig.engine.snapshot(fresh=True)
+    room_no = rig.engine._index()["map"]["90123558"]
+
+    # 快轨：放量 / 叠投 / 控本 素材词写「画面」或「直播间画面」均只传 --material live
+    for text in ("放量 100 3 画面", "叠投 100 2,3 画面", "控本 200 4.5 直播间画面"):
+        res = commands.handle_fast_command(rig.engine, rig.store, text)
+        assert res is not None and res.plans
+        for p in res.plans:
+            argv = p["dy_argv_preview"]
+            assert argv[argv.index("--material") + 1] == "live" and "--videos" not in argv
+
+    # 快轨：重建画面任务出「关停 + 新建」两张卡，新建卡只带 --material live
+    res = commands.handle_fast_command(rig.engine, rig.store, f"重建 #{room_no}")
+    assert len(res.plans) == 2
+    start_argv = res.plans[1]["dy_argv_preview"]
+    assert start_argv[start_argv.index("--material") + 1] == "live" and "--videos" not in start_argv
+    assert "直播间画面" in res.plans[1]["card_text"]
+
+    # AI 参谋：live_prepare_action 传 material="live" 正常出真实待批卡
+    rig.client.replies += [
+        _Reply("", (("live_prepare_action", {"action": "heat_start", "params": {
+            "mode": "nobid", "budget": 100, "duration": 2, "material": "live"}}),)),
+        _Reply("已出直播间画面放量待批卡"),
+    ]
+    reply = rig.watch.advisor.ask("投一条直播间画面放量")
+    assert "已出直播间画面放量待批卡" in reply and "（直播间画面）" in reply and "【待审批" in reply
+    # AI 参谋：live_prepare_stack 的 video 传「画面」同样出 --material live
+    rig.client.replies += [
+        _Reply("", (("live_prepare_stack", {"budget": 100, "durations": [1.5, 2], "video": "画面"}),)),
+        _Reply("已出画面叠投待批卡"),
+    ]
+    reply2 = rig.watch.advisor.ask("画面叠投两条")
+    assert "已出画面叠投待批卡" in reply2 and reply2.count("（直播间画面）") == 2
+    assert rig.fake.executed() == []

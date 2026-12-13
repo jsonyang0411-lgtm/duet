@@ -26,9 +26,9 @@ HELP_TEXT = "\n".join([
     "· 状态：待批单、本场已加预算与降 ROI 次数",
     "· 采用率 / 采用率 全部 / 采用率 2026-12-12：参谋建议采用率与按模型对比",
     "· 采纳 A1 [原因] / 不采纳 A1 [原因]：回填口头建议结果",
-    "· 放量 100 1.5 短檐：放量追投出待批卡",
-    "· 叠投 100 2,2.5,3 短檐：一次出多条放量卡（最多 6 条）",
-    "· 重建 #15：按原参数出「关停 + 新建」两张卡",
+    "· 放量 100 1.5 短檐（或「画面」投直播间画面）：放量追投出待批卡",
+    "· 叠投 100 2,2.5,3 短檐（或「画面」）：一次出多条放量卡（最多 6 条）",
+    "· 重建 #15：按原参数出「关停 + 新建」两张卡（支持画面任务）",
     "· 控本 100 4.5 短檐：控成本净 ROI 追投",
     "· 起量 200 2：一键起量",
     "· 关 #15 / 暂停 #15 / 开启 #15",
@@ -207,7 +207,9 @@ def _number(text: str, what: str) -> float:
 def _video_param(token: str) -> Dict[str, Any]:
     value = token.strip()
     if not value:
-        raise ValueError("缺视频 ID 或标题关键词")
+        raise ValueError("缺视频 ID、标题关键词或「画面」")
+    if value in ("画面", "直播间画面"):
+        return {"material": "live"}
     return {"videos": [value]} if re.fullmatch(r"\d{4,24}", value) else {"video_keyword": value}
 
 
@@ -238,14 +240,17 @@ def rebuild_plans(engine: Any, store: Any, ref: str, source: str = "fast") -> Li
     spec = engine.inspect_task_for_rebuild(ref)
     stop = engine.prepare("heat_stop", {"task": spec["task_id"]}, source=source)
     _register(store, stop)
+    material = spec.get("material") or "video"
     params: Dict[str, Any] = {"mode": "custom" if spec["mode"] != "nobid" else "nobid",
-                              "budget": spec["budget_yuan"], "videos": [spec["video_id"]]}
+                              "budget": spec["budget_yuan"], "material": material}
+    if material != "live":
+        params["videos"] = [spec["video_id"]]
     if spec["mode"] == "nobid":
         params["duration"] = spec["duration_hours"]
     elif spec["mode"] == "custom_net_roi":
-        params.update(goal="net-roi", material="video", roi=spec["target_roi"])
+        params.update(goal="net-roi", roi=spec["target_roi"])
     else:
-        params.update(goal="deal", material="video", bid=spec["bid_yuan"])
+        params.update(goal="deal", bid=spec["bid_yuan"])
     start = engine.prepare("heat_start", params, source=source)
     group_id = f"rebuild-{stop['plan_id']}"
     _register(store, start, group_id=group_id)

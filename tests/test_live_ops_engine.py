@@ -1447,6 +1447,45 @@ def test_engine_concurrent_snapshots_and_short_numbers_never_corrupt_or_reset(tm
     assert list(engine.sessions_dir.glob("*.tmp")) == [] and list(engine.cache_path.parent.glob("*.tmp")) == []
 
 
+# ---- 放量·直播间画面（--material live）新建与重建参数提取 ------------------------------------------------------------------
+
+
+def test_nobid_live_room_prepare_and_rebuild_spec(tmp_path, clock):
+    fake = RealQc()
+    # 真实 heat-tasks 画面任务：materials 为 kind=room、带 materialId（aggregateCid），无 videoId / name
+    room_task = _real_task("90123558", "放量-直播间画面-100-3h-1213", "nobid", 0, 0, 100)
+    room_task["materials"] = [{"kind": "room", "materialId": "8800123456789", "invalid": False}]
+    room_task.update(startTime=1700000000, endTime=1700010800, durationHours=3)
+    video_no_id = _real_task("90123559", "叠投-缺视频ID-100-1h", "nobid", 0, 0, 100)
+    video_no_id["materials"] = [{"kind": "video", "materialId": None, "videoId": None, "invalid": False}]
+    video_no_id["durationHours"] = 1
+    fake.tasks = {"90123558": room_task, "90123559": video_no_id}
+    engine = make_engine(tmp_path, fake, clock)
+
+    # 1. nobid + material="live"：只带 --material live，不带 --videos
+    plan = engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 3, "material": "live"})
+    argv = plan["dy_argv_preview"]
+    assert "--videos" not in argv and argv[argv.index("--material") + 1] == "live"
+    assert "对象：大计划 1823456789（直播间画面）" in plan["card_text"]
+    # 缺省 material 仍为 video（向后兼容）；live 模式即使误传 videos 也不下发
+    default_plan = engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": [VIDEO]})
+    assert "--videos" in default_plan["dy_argv_preview"]
+    ignored = engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "material": "live", "videos": [VIDEO]})
+    assert "--videos" not in ignored["dy_argv_preview"]
+
+    # 2. 画面任务 task-spec 返回 material="live"，不把 materialId 误当 video_id，不报缺参
+    engine.snapshot(fresh=True)
+    spec = engine.inspect_task_for_rebuild("#1")
+    assert spec["task_id"] == "90123558" and spec["material"] == "live" and spec["mode"] == "nobid"
+    assert spec["video_id"] == "" and spec["duration_hours"] == 3 and spec["video_title"] == "直播间画面"
+
+    # 3. 视频任务缺 video_id 仍退出码 2
+    with pytest.raises(qc.EngineError) as err:
+        engine.inspect_task_for_rebuild("90123559")
+    assert err.value.code == 2 and "video_id" in err.value.message
+    assert fake.executed() == []
+
+
 @pytest.mark.parametrize("bad_updated", [None, "", "not-an-iso-time", "2026-12-08 16:15:00"])
 def test_dashboard_missing_or_invalid_updated_at_always_falls_back(tmp_path, fake, clock, bad_updated):
     now_ts = clock().timestamp()
