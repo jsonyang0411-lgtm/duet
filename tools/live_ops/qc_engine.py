@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -775,6 +776,24 @@ def _write_json_atomic(path: Path, payload: Any) -> None:
         raise
 
 
+def _clip_task_name(text: str, max_weight: int = 100, max_chars: int = 60) -> str:
+    """按千川页面任务名规则截断：加权长度 ≤100（汉字/全角算 2，其余算 1）且 ≤60 字符。"""
+    out, weight = [], 0
+    for ch in str(text):
+        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if len(out) >= max_chars or weight + w > max_weight:
+            break
+        out.append(ch)
+        weight += w
+    return "".join(out)
+
+
+def _clean_name_part(text: Any, limit: int = 12) -> str:
+    """只保留中日韩/字母与数字（去空白、emoji、控制符与标点），最多 ``limit`` 字。"""
+    kept = [c for c in str(text or "") if unicodedata.category(c)[0] in ("L", "N")]
+    return "".join(kept)[:limit]
+
+
 def _task_duration_hours(row: dict) -> Optional[float]:
     duration = row.get("duration_hours")
     if duration is not None:
@@ -1107,6 +1126,46 @@ class Engine:
             raise usage(f"参数 {key} 应为 1–60 字的文字")
         return value.strip()
 
+    def _heat_task_name(self, p: dict, *, mode: str, material: str, budget: float,
+                        duration: Optional[float] = None, goal: Optional[str] = None,
+                        bid: Optional[float] = None, roi: Optional[float] = None,
+                        videos: Optional[list] = None) -> str:
+        """``heat-start`` 必填 ``--name``：显式 ``name`` 合法非空直接用；否则按规范自动生成且避开 ``avoid_name``。"""
+        avoid = str(p.get("avoid_name") or "").strip()
+        if p.get("name") is not None and str(p.get("name")).strip():
+            name = self._text(p, "name")
+            if any(unicodedata.category(c)[0] in ("C", "Z") for c in name) or any(
+                    unicodedata.category(c) == "So" for c in name):
+                raise usage("参数 name 不能含空白、控制字符或 emoji")
+            if _clip_task_name(name) != name:
+                raise usage("参数 name 过长（加权长度不能超过 100，汉字算 2）")
+            if name == avoid:
+                raise usage("参数 name 不能与原任务完全重名")
+            return name
+        day = self.now().strftime("%m%d")
+        suffix = re.sub(r"[^0-9A-Za-z-]", "", str(p.get("name_suffix") or ""))[:10]
+        keyword = str(p.get("video_keyword") or p.get("video_title") or "")
+        if material == "live":
+            target = "铺底画面" if "铺底" in keyword else "直播间画面"
+        else:
+            target = _clean_name_part(keyword, 10)
+            if not target:
+                ids = videos or (p.get("videos") if isinstance(p.get("videos"), list) else [])
+                target = f"素材{str(ids[0])[-4:]}" if ids else "视频"
+        if mode == "nobid":
+            prefix = "铺底" if "铺底" in target else ("叠投" if p.get("stack") else "放量")
+            spec = f"{fmt(budget)}-{fmt(duration)}h"
+        elif goal == "net-roi":
+            prefix, spec = "控本", f"{fmt(budget)}-净ROI{fmt(roi)}"
+        else:
+            prefix, spec = "控本", f"{fmt(budget)}-出价{fmt(bid)}"
+        base = _clip_task_name(f"{prefix}-{target}-{spec}-{day}")
+        if base == avoid:
+            base = _clip_task_name(f"{base}-r1")
+        if suffix:
+            base = _clip_task_name(f"{base}{suffix}")
+        return base
+
     def _heat_start(self, p: dict) -> dict:
         plan = self.main_plan_id(p.get("plan_id"))
         mode = self._choice(p, "mode", ("nobid", "custom"), "nobid")
@@ -1125,15 +1184,21 @@ class Engine:
                 args += ["--videos", ",".join(videos)]
                 target_line = f"对象：大计划 {plan} → 视频 {','.join(videos)}"
             else:
+                videos = None
                 target_line = f"对象：大计划 {plan}（直播间画面）"
-            args += ["--budget", fmt(budget), "--duration", fmt(duration)]
+            task_name = self._heat_task_name(p, mode=mode, material=material, budget=budget,
+                                             duration=duration, videos=videos)
+            args += ["--budget", fmt(budget), "--duration", fmt(duration), "--name", task_name]
             return {"key": "heat_start_nobid", "calls": [["heat-start", args]], "checks": checks, "delta": budget,
-                    "lines": [target_line, f"参数：放量｜总预算 ¥{fmt(budget)}｜时长 {fmt(duration)}h"]}
+                    "lines": [target_line, f"参数：放量｜总预算 ¥{fmt(budget)}｜时长 {fmt(duration)}h｜名称 {task_name}"]}
         goal = self._choice(p, "goal", ("deal", "net-roi"))
         material = self._choice(p, "material", ("video", "live"), "video")
         args += ["--goal", goal, "--material", material]
         if material == "video":
-            args += ["--videos", ",".join(self._videos(plan, p))]
+            videos = self._videos(plan, p)
+            args += ["--videos", ",".join(videos)]
+        else:
+            videos = None
         args += ["--budget", fmt(budget)]
         checks = [self.check_single("single_custom_daily_max_yuan", budget)]
         if goal == "deal":
@@ -1141,13 +1206,20 @@ class Engine:
             checks.append(self.check_ratio(budget, bid))
             args += ["--bid", fmt(bid)]
             words = f"成交出价 ¥{fmt(bid)}"
+            roi = None
         else:
             roi = self._need(p, "roi")
+            bid = None
             args += ["--roi", fmt(roi)]
             words = f"净 ROI 目标 {fmt(roi)}"
+        task_name = self._heat_task_name(p, mode=mode, material=material, budget=budget,
+                                         goal=goal, bid=bid, roi=roi, videos=videos)
+        args += ["--name", task_name]
+        target_label = "直播间画面" if material == "live" else "视频"
         return {"key": "heat_start_custom_deal" if goal == "deal" else "heat_start_custom_net_roi",
                 "calls": [["heat-start", args]], "checks": checks, "delta": budget,
-                "lines": [f"对象：大计划 {plan}（{material}）", f"参数：控成本｜日预算 ¥{fmt(budget)}｜{words}"]}
+                "lines": [f"对象：大计划 {plan}（{target_label}）",
+                          f"参数：控成本｜日预算 ¥{fmt(budget)}｜{words}｜名称 {task_name}"]}
 
     def _videos(self, plan: str, p: dict) -> list:
         """``videos``（ID）或 ``video_keyword``（标题里的字，在这个计划的视频里必须只对上一条）。"""

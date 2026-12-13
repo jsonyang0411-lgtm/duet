@@ -223,8 +223,9 @@ def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], 
     if not 1 <= len(durations) <= MAX_STACK:
         raise ValueError(f"叠投一次 1–{MAX_STACK} 条，这次有 {len(durations)} 条")
     plans = []
-    for duration in durations:
-        params = {"mode": "nobid", "budget": budget, "duration": duration, **_video_param(video)}
+    for index, duration in enumerate(durations, 1):
+        params = {"mode": "nobid", "budget": budget, "duration": duration, "stack": True,
+                  "name_suffix": f"-{index}", **_video_param(video)}
         plan = engine.prepare("heat_start", params, source=source)
         _register(store, plan)
         plans.append(plan)
@@ -242,7 +243,9 @@ def rebuild_plans(engine: Any, store: Any, ref: str, source: str = "fast") -> Li
     _register(store, stop)
     material = spec.get("material") or "video"
     params: Dict[str, Any] = {"mode": "custom" if spec["mode"] != "nobid" else "nobid",
-                              "budget": spec["budget_yuan"], "material": material}
+                              "budget": spec["budget_yuan"], "material": material,
+                              "video_title": spec.get("video_title") or "",
+                              "avoid_name": spec.get("name") or ""}
     if material != "live":
         params["videos"] = [spec["video_id"]]
     if spec["mode"] == "nobid":

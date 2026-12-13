@@ -231,7 +231,8 @@ def test_prepare_previews_without_execute_and_writes_plan(engine, fake):
     preview = fake.calls[-1]
     assert preview[:4] == ["node", "bin/dy.mjs", "qianchuan", "heat-start"]
     assert preview[preview.index("--expect-aavid") + 1] == LIMITS["account"]["expect_aavid"] and "--no-open" in preview
-    assert plan["dy_argv_preview"][-2:] == ["--duration", "1.5"]
+    assert plan["dy_argv_preview"][plan["dy_argv_preview"].index("--duration") + 1] == "1.5"
+    assert "--name" in plan["dy_argv_preview"]
     assert engine.prepare("heat_start", NOBID_START)["plan_id"] == "Q2"
 
 
@@ -1483,6 +1484,44 @@ def test_nobid_live_room_prepare_and_rebuild_spec(tmp_path, clock):
     with pytest.raises(qc.EngineError) as err:
         engine.inspect_task_for_rebuild("90123559")
     assert err.value.code == 2 and "video_id" in err.value.message
+    assert fake.executed() == []
+
+
+# ---- heat-start 必填 --name：四种组合自动命名与显式 name --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode,material", [
+    ("nobid", "video"), ("nobid", "live"), ("custom", "video"), ("custom", "live"),
+])
+def test_heat_start_all_combinations_carry_valid_name(engine, fake, mode, material):
+    params = {"mode": mode, "material": material, "budget": 200}
+    if mode == "nobid":
+        params["duration"] = 1.5
+    else:
+        params.update(goal="net-roi", roi=4.5)
+    if material == "video":
+        params["videos"] = [VIDEO]
+
+    auto = engine.prepare("heat_start", params)
+    argv = auto["dy_argv_preview"]
+    name = argv[argv.index("--name") + 1]
+    assert name and "1208" in name and not any(c.isspace() for c in name)
+    weight = sum(2 if ord(c) > 0x2E7F else 1 for c in name)
+    assert weight <= 100 and len(name) <= 60
+    if mode == "nobid":
+        assert name.startswith("放量-") and "200-1.5h" in name
+    else:
+        assert name.startswith("控本-") and "净ROI4.5" in name
+    if material == "live":
+        assert "直播间画面" in name and "--videos" not in argv
+
+    explicit = engine.prepare("heat_start", {**params, "name": "自定义任务名-01"})
+    assert explicit["dy_argv_preview"][explicit["dy_argv_preview"].index("--name") + 1] == "自定义任务名-01"
+
+    for bad in ("含 空格", "-bad", "带😀表情", "汉" * 51):
+        with pytest.raises(qc.EngineError) as err:
+            engine.prepare("heat_start", {**params, "name": bad})
+        assert err.value.code == 2
     assert fake.executed() == []
 
 

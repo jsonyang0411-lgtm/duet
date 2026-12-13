@@ -966,3 +966,47 @@ def test_live_room_fast_commands_rebuild_and_ai_proposal(rig):
     reply2 = rig.watch.advisor.ask("画面叠投两条")
     assert "已出画面叠投待批卡" in reply2 and reply2.count("（直播间画面）") == 2
     assert rig.fake.executed() == []
+
+
+# ---- 真机缺陷回归：叠投/重建任务名唯一、Outbox 与 _state_lock 无死锁 ------------------------------------------------------------
+
+
+def test_stack_and_rebuild_names_unique_and_avoid_original(rig):
+    rig.fake.tasks[NOBID]["durationHours"] = 1
+    rig.engine.snapshot(fresh=True)
+    # 相同时长的叠投也生成互不相同的任务名
+    plans = commands.stack_plans(rig.engine, rig.store, 100, [2, 2], "短檐")
+    names = [p["dy_argv_preview"][p["dy_argv_preview"].index("--name") + 1] for p in plans]
+    assert len(set(names)) == 2 and all("叠投-" in n and "1208" in n for n in names)
+
+    # 原任务名与自动命名完全相同时，重建自动追加 -r1 避免平台重名拦截
+    rig.fake.tasks[NOBID]["name"] = "放量-短檐爵士帽秋冬-100-1h-1208"
+    res = commands.rebuild_plans(rig.engine, rig.store, "#1")
+    new_name = res[1]["dy_argv_preview"][res[1]["dy_argv_preview"].index("--name") + 1]
+    assert new_name == "放量-短檐爵士帽秋冬-100-1h-1208-r1"
+
+
+def test_concurrent_tell_and_flush_persist_never_deadlocks(rig):
+    errors = []
+    done = threading.Event()
+
+    def writer(worker_no):
+        try:
+            for i in range(80):
+                rig.watch.tell(f"并发消息 {worker_no}-{i}")
+        except BaseException as e:                  # pragma: no cover
+            errors.append(e)
+        finally:
+            done.set()
+
+    threads = [threading.Thread(target=writer, args=(w,)) for w in range(4)]
+    for t in threads:
+        t.start()
+    for round_no in range(120):                     # 模拟主线程 step() 的 flush + persist 回调
+        rig.watch.outbox.flush(GROUP_REF)
+        rig.watch._save()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert all(not t.is_alive() for t in threads) and errors == []
+    state = json.loads((rig.settings.workspace / "live_watch.json").read_text(encoding="utf-8"))
+    assert isinstance(state["outbox"], list)

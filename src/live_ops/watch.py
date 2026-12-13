@@ -71,19 +71,27 @@ def split_text(text: str, limit: int = MAX_TEXT) -> List[str]:
 
 
 class ThreadSafeOutbox:
-    """给 ``Outbox`` 套一把可重入锁：主线程的快轨回执与参谋线程的回复都经同一个队列有序投递。"""
+    """给 ``Outbox`` 套一把可重入锁，并维护单调递增 ``_version`` 供无嵌套锁的快照落盘。"""
 
     def __init__(self, outbox: Outbox) -> None:
         self._box = outbox
         self._lock = threading.RLock()
+        self._version = 0
 
     def load(self, items: List[dict], lost: List[int]) -> None:
         with self._lock:
             self._box.load(items, lost)
+            self._version += 1
 
     def dump(self) -> tuple:
         with self._lock:
             return self._box.dump()
+
+    def dump_versioned(self) -> Tuple[int, List[dict], List[int]]:
+        """持锁取出 ``(版本号, items, lost)`` 后立即放锁，绝不持 ``outbox._lock`` 再取 ``_state_lock``。"""
+        with self._lock:
+            items, lost = self._box.dump()
+            return self._version, items, lost
 
     def add(self, text: str, files: Any = ()) -> None:
         parts = split_text(text)
@@ -93,12 +101,15 @@ class ThreadSafeOutbox:
         with self._lock:
             for i, part in enumerate(parts or [""]):
                 self._box.add(part, files[:9] if i == len(parts) - 1 or not parts else [])
+                self._version += 1
             for i in range(9, len(files), 9):
                 self._box.add("", files[i:i + 9])
+                self._version += 1
 
     def flush(self, ref: str) -> None:
         with self._lock:
             self._box.flush(ref)
+            self._version += 1
 
     def ready(self, now: float, ref: str) -> bool:
         with self._lock:
@@ -131,6 +142,8 @@ class LiveWatch:
         self.stopping = False
         self.backoff = 0.0
         self._state_lock = threading.RLock()
+        self._outbox_saved_ver = -1
+        self._admin_saved_ver = -1
         self._tasks: "queue.Queue[Tuple[str, List[str]]]" = queue.Queue(maxsize=8)
         self._last_text_request: Optional[Tuple[str, float]] = None   # 仅内存：最近一次发往参谋的纯文字请求（120s 内补图自动合并）
         self._advisor_thread: Optional[threading.Thread] = None
@@ -144,9 +157,16 @@ class LiveWatch:
 
     # ---- 状态与启动 ----
     def _save(self) -> None:
+        """先在锁外分别取 Outbox 快照，再持 ``_state_lock`` 合并落盘；版本号防旧快照覆盖新队列，彻底消除 AB-BA 死锁。"""
+        out_ver, out_items, out_lost = self.outbox.dump_versioned()
+        adm_ver, adm_items, _ = self.admin_outbox.dump_versioned()
         with self._state_lock:
-            self.state["outbox"], self.state["lost"] = self.outbox.dump()
-            self.state["admin_outbox"], _ = self.admin_outbox.dump()
+            if out_ver >= self._outbox_saved_ver:
+                self._outbox_saved_ver = out_ver
+                self.state["outbox"], self.state["lost"] = out_items, out_lost
+            if adm_ver >= self._admin_saved_ver:
+                self._admin_saved_ver = adm_ver
+                self.state["admin_outbox"] = adm_items
             self.store.save_state(self.state)
 
     def start(self) -> None:
@@ -426,8 +446,7 @@ class LiveWatch:
 
     # ---- 外发与主循环 ----
     def tell(self, text: str, files: Any = ()) -> None:
-        self.outbox.add(text, files)
-        self._save()
+        self.outbox.add(text, files)             # Outbox.add 内部已同步回调 _save() 持久化
 
     # ---- 主循环 ----
     def serve(self) -> None:

@@ -139,8 +139,13 @@ class Sentinel:
             self._alert("doctor", "开播前体检有问题：\n" + "\n".join(f"· {p}" for p in problems), ts)
 
     def _poll(self, ts: float) -> None:
-        # 配了看板热快照时走 fresh=False 优先复用新鲜 JSON 防双倍打千川触发 76；没配看板时照旧直读
-        snap, err = self._call(self.engine.snapshot, fresh=not bool(self.settings.dashboard_snapshot_path))
+        # 配了看板热快照时走 fresh=False 优先复用新鲜 JSON 防双倍打千川触发 76；没配看板时照旧直读。
+        # 已建场次后透传 plan_id：default_live_plan_id 为空时下播在投为 0 也能读到该计划的 OFF_STATUS 并按时归档。
+        kwargs: dict = {"fresh": not bool(self.settings.dashboard_snapshot_path)}
+        known_plan = (self.state["session"] or {}).get("plan_id")
+        if known_plan:
+            kwargs["plan_id"] = str(known_plan)
+        snap, err = self._call(self.engine.snapshot, **kwargs)
         if err is not None:
             if err.code in self.qc.URGENT_EXITS:
                 self._trip(err.code, ts)

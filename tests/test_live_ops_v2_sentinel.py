@@ -486,3 +486,27 @@ def test_sentinel_card_during_advisor_turn_not_duplicated_in_reply(rig):
     reply = advisor.ask("出一条放量")
     assert "已出放量待批卡" in reply and "【待审批 Q2｜新建素材追投】" in reply
     assert "【待审批 Q1｜结束素材追投】" not in reply and len(rig.store.pending()) == 2
+
+
+def test_sentinel_archives_offline_when_default_plan_id_empty(rig):
+    rig.engine.limits["account"]["default_live_plan_id"] = ""
+    rig.fake.tasks = {NOBID: nobid_task(10.0, 1)}
+    rig.sentinel.state["doctor_day"] = rig.engine.day()
+    rig.sentinel.state["cooldowns"] = {}
+    rig.sentinel.tick()                                       # 开播：自动识别唯一在投大计划并建 session
+    assert rig.sentinel.state["session"]["plan_id"] == PLAN
+    rig.sent.clear()
+
+    # 下播：在投大计划为 0，仍按 session.plan_id 读到 OFF_STATUS，不报连续读数失败
+    rig.fake.plan["status"] = {"deliveryTypeName": "LiveRoomOff", "delivery": "关联直播间未开播"}
+    rig.sentinel.tick()
+    assert rig.sentinel.state["session"]["off_since"] == rig.wall.t
+    assert rig.sentinel.state["fail_streak"] == 0
+    assert not any("读不到千川数据" in t for t, _ in rig.sent)
+
+    advance(rig, 901)
+    rig.sentinel.tick()
+    assert rig.sentinel.state["session"] is None
+    assert (rig.ws / "sessions" / "2026-12-08-summary.md").is_file()
+    assert any("下播复盘" in t for t, _ in rig.sent)
+    assert not any("读不到千川数据" in t for t, _ in rig.sent)
