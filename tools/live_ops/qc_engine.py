@@ -987,6 +987,31 @@ class Engine:
             latest[row["plan_id"]] = row
         return latest
 
+    def stop_plans(self, task_id: str) -> list:
+        """点到素材追投任务 ``task_id`` 的每张结束单（``heat_stop``）和它在账本里的结局，只读本机文件、不读千川。
+
+        AI、快轨、哨兵出的单都落在 ``plans/``、执行都记进同一本账，所以这里是三路共享的「这个任务关过没有」。
+        每项：``plan_id``、``expires_ts``、``state``（账本最后一行的 state；没执行过是 None）、``at_ts``（那一行的时间）。
+        """
+        latest = self.ledger_latest()
+        found = []
+        for path in self.plans_dir.glob("Q*.json"):
+            if not re.fullmatch(r"Q\d+\.json", path.name):
+                continue
+            try:
+                plan = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(plan, dict) or plan.get("action") != "heat_stop":
+                continue
+            targets = plan.get("targets") if isinstance(plan.get("targets"), list) else []
+            if not any(isinstance(t, dict) and str(t.get("id")) == str(task_id) for t in targets):
+                continue
+            row = latest.get(plan.get("plan_id")) or {}
+            found.append({"plan_id": plan.get("plan_id"), "expires_ts": float(plan.get("expires_ts") or 0),
+                          "state": row.get("state"), "at_ts": _parse_iso_ts(row.get("at"))})
+        return found
+
     def _append(self, path: Path, row: dict) -> None:
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
@@ -1491,7 +1516,8 @@ class Engine:
             if result.code in URGENT_EXITS:
                 raise EngineError(result.code, f"千川预览被拦（{EXIT_NAMES[result.code]}）")
             if result.code == EXIT_USAGE or overall in ("REFUSED", "NO_CHANGE"):
-                raise usage(f"千川预览不通过（{command}：{overall or '参数被拒'}）")
+                # overall 原样带出：NO_CHANGE 多半是对象已经是目标状态（比如任务已结束），哨兵要和「被拒」分开处理
+                raise EngineError(EXIT_USAGE, f"千川预览不通过（{command}：{overall or '参数被拒'}）", overall=overall)
             if result.code != 0:
                 raise EngineError(EXIT_ERROR_OR_UNCERTAIN, f"千川预览失败（{command}，退出码 {result.code}）")
             argvs.append([self.node_bin, "bin/dy.mjs", "qianchuan", command, *args])

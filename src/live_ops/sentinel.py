@@ -3,6 +3,8 @@
 - 开播前体检：每天到 ``pre_live_check_time`` 跑一次 ``doctor``，仅异常推送。
 - 放量止损：首次消耗 ≥ 阈值（铺底默认 ¥30，其余默认 ¥25）且 0 单，先在 ``sentinel_state.json`` 的 ``nobid_watch``
   记录过线时间戳；满 ``nobid_confirm_sec``（默认 300s）复查仍在投且仍 0 单才出关停待批卡，期间出单或结束自动清零。
+  同一任务已有关停单（``engine.stop_plans``：三路共用的 plans/ 和账本）就不再出：在等批、或执行后 ``STOP_GRACE_SEC``
+  宽限内什么都不说；过了宽限现读仍在投只提醒核对。关停预览 ``NO_CHANGE`` 先现读：已结束不告警，仍在投才提醒。
 - 控本低预算：仅扫 ``is_running_task``（跳过已暂停与已结束），剩余预算 < 20% 提醒，带冷却。
 - 战报：大计划 ``delivery-ok`` 时每 ``report_interval_min`` 分钟推 1 条「摘要 + 三表 PNG 长图」。
 - 风控熔断：76 / 77 / 79 立即写 ``.locks/write_pause.json`` 阻断 ``commit``，5 分钟后复查，恢复即撤标记并通知。
@@ -25,6 +27,8 @@ PAUSE_SEC = 300.0
 IDLE_POLL_SEC = 300.0
 ARCHIVE_AFTER_SEC = 900.0
 LOW_BUDGET_LEFT = 0.20
+STOP_GRACE_SEC = 600.0     # 同一任务的关停单执行后，给平台状态同步留的宽限：期间不出单、不告警
+DONE_STATES = ("verified_success", "uncertain", "claimed")   # 账本里这几种都算「已经关过（或可能已写）」
 FAILS_BEFORE_ALERT = 2
 
 URGENT_HELP = {
@@ -196,6 +200,11 @@ class Sentinel:
             if ts - float(first) + self.qc.EPS < confirm_sec:
                 continue
             key = f"stop:{task_id}"
+            prior = self._prior_stop(task_id)
+            if prior is not None:
+                if not self._after_stop(prior, task, snap, ts):
+                    return
+                continue
             if self._cooling(key, ts):
                 continue
             plan, err = self._call(self.engine.prepare, "heat_stop",
@@ -204,6 +213,10 @@ class Sentinel:
                 if err.code in self.qc.URGENT_EXITS:
                     self._trip(err.code, ts)
                     return
+                if (err.extra or {}).get("overall") == "NO_CHANGE":
+                    if not self._no_change(task, snap, ts):
+                        return
+                    continue
                 self._alert(f"{key}:err", f"🚨 #{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单，"
                                           f"但关停单没出成：{err.message}。请到千川页面手动处理。", ts)
                 continue
@@ -212,6 +225,64 @@ class Sentinel:
                         f"（满 {int(confirm_sec)}s 二次确认仍 0 单，阈值 ¥{self.qc.fmt(task['stop_loss_threshold'])}）\n"
                         f"{plan['card_text']}", [])
             self.state["cooldowns"][key] = ts
+
+    def _prior_stop(self, task_id: str) -> Optional[dict]:
+        """这个任务已有的关停单：执行过的（或可能已写）优先，其次还在等批的；都没有是 None。
+
+        AI、快轨、哨兵出的单共用 ``plans/`` 和账本，所以别人刚关过、或别人的单还在等批，哨兵都不再出第二张。
+        本机账本读不懂时按「有」算（宁可少出一张单，也不重复写）。
+        """
+        try:
+            plans = self.engine.stop_plans(task_id)
+        except Exception as e:   # （账本坏了：commit 也会停，这里只是不再出单）
+            self.log(f"读不了关停记录（{type(e).__name__}），任务 {task_id} 这轮不出关停单")
+            return {"plan_id": "?", "kind": "unknown"}
+        now = self.engine.now().timestamp()
+        done = [p for p in plans if p["state"] in DONE_STATES]
+        if done:
+            latest = max(done, key=lambda p: p["at_ts"] or 0.0)
+            return {**latest, "kind": "done", "age": now - (latest["at_ts"] or now)}
+        for p in plans:
+            if p["state"] is None and p["expires_ts"] >= now:
+                row = self.store.get(p["plan_id"])
+                if row is None or row["status"] == "pending":
+                    return {**p, "kind": "pending"}
+        return None
+
+    def _after_stop(self, prior: dict, task: dict, snap: dict, ts: float) -> bool:
+        """任务已有关停单时：绝不再出单。执行过的过了宽限仍读到在投，现读一次核实再提醒。返回 False 表示已熔断、本轮停。"""
+        if prior["kind"] != "done" or prior["age"] < STOP_GRACE_SEC:
+            return True                                         # 在等批 / 刚执行完：等平台同步，不出单也不告警
+        row, err = self._call(self.engine.read_target, "heat_task", snap["plan"]["id"], task["task_id"])
+        if err is not None:
+            if err.code in self.qc.URGENT_EXITS:
+                self._trip(err.code, ts)
+                return False
+            return True                                         # 这轮读不到，下一轮再核
+        if not self.qc.is_running_task(row):
+            self.state["nobid_watch"].pop(task["task_id"], None)
+            return True
+        how = "已执行并核实" if prior["state"] == "verified_success" else "已执行、结果不确定"
+        self._alert(f"stop:{task['task_id']}:after",
+                    f"⚠️ {prior['plan_id']}（结束素材追投 #{task['short_no']}）{how}，但最新状态仍在投"
+                    f"（已花 ¥{self.qc.fmt(row.get('cost') or 0)} · {self.qc.fmt(row.get('orders') or 0)}单）。"
+                    f"不会再自动出关停单，请到千川页面核对。", ts)
+        return True
+
+    def _no_change(self, task: dict, snap: dict, ts: float) -> bool:
+        """关停预览说「无需变更」：现读一次真实状态。已结束 / 已暂停就清掉观察记录、不告警；仍在投才提醒。"""
+        row, err = self._call(self.engine.read_target, "heat_task", snap["plan"]["id"], task["task_id"])
+        if err is not None and err.code in self.qc.URGENT_EXITS:
+            self._trip(err.code, ts)
+            return False
+        if err is None and not self.qc.is_running_task(row):
+            self.state["nobid_watch"].pop(task["task_id"], None)
+            self.log(f"#{task['short_no']} 关停预览无需变更，现读已不在投，不再处理")
+            return True
+        now = "读不到最新状态" if err is not None else "最新状态仍在投"
+        self._alert(f"stop:{task['task_id']}:err",
+                    f"⚠️ #{task['short_no']} 关停预览说「无需变更」，但{now}。没有出关停单，请到千川页面核对实际状态。", ts)
+        return True
 
     def _low_budget(self, snap: dict, ts: float) -> None:
         for task in snap["heat_tasks"]:

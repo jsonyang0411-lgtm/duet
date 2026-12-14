@@ -254,6 +254,7 @@ def test_rebuild_batch_confirm_aborts_on_41_then_force_close(rig):
     assert rig.fake.executed() == []
     reply2 = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("强关 Q1"), APPROVER)
     assert "已执行并核实" in reply2 and len(rig.fake.executed()) == 1
+    assert "✅ ✅" not in reply2 and "✅✅" not in reply2 and reply2.count("✅") == 1   # 回执自己带 ✅，外层不再加
 
 
 def test_rebuild_custom_net_roi_parameters(rig):

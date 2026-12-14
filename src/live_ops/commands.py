@@ -417,7 +417,7 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
                     stopped_groups[group_id] = plan_id
             continue
         store.mark(plan_id, "executed", done)
-        lines.append(f"✅ {done['receipt']}")
+        lines.append(done["receipt"])            # 回执自己带 ✅（qc_engine._receipt），这里不再加
     if store is not None and hasattr(store, "sync_proposal_advice"):
         store.sync_proposal_advice()
     return "\n".join(lines)

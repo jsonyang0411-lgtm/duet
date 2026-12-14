@@ -510,3 +510,137 @@ def test_sentinel_archives_offline_when_default_plan_id_empty(rig):
     assert (rig.ws / "sessions" / "2026-12-08-summary.md").is_file()
     assert any("下播复盘" in t for t, _ in rig.sent)
     assert not any("读不到千川数据" in t for t, _ in rig.sent)
+
+
+# ---- 同一任务已有关停单：不重复出单、不误报「关停失败」（2026-12-14，Q45 执行成功后 15 秒又报 #6 关停失败） ----
+
+def confirm_over(rig):
+    """让 NOBID 过线并满二次确认（首轮进观察期，再过 301 秒复查）。"""
+    rig.sentinel.tick()
+    advance(rig, 301)
+    rig.sentinel.tick()
+
+
+def stop_alerts(rig):
+    return [t for t, _ in rig.sent if "止损预警" in t or "关停" in t or "仍在投" in t]
+
+
+def test_a_stop_executed_elsewhere_is_not_issued_again_and_not_reported_as_failed(rig):
+    rig.fake.tasks = {NOBID: nobid_task(28.66, 0)}
+    plan = rig.engine.prepare("heat_stop", {"task": NOBID, "plan_id": PLAN}, source="ai")   # 参谋 / 快轨出的单
+    rig.store.register(plan, source="ai")
+    done = rig.engine.commit(plan["plan_id"], plan["digest"], APPROVER)
+    rig.store.mark(plan["plan_id"], "executed", done)
+    assert len(rig.fake.executed()) == 1
+    # 千川还没同步：哨兵读到的仍是「在投 0 单」
+    confirm_over(rig)
+    assert [r["plan_id"] for r in rig.store.pending()] == []           # 没有第二张关停单
+    assert stop_alerts(rig) == []                                       # 宽限期内不告警
+    assert len(rig.fake.executed()) == 1
+    # 过了宽限仍读到在投：只提醒核对，绝不再出单
+    advance(rig, 600)
+    rig.sentinel.tick()
+    alerts = stop_alerts(rig)
+    assert len(alerts) == 1 and plan["plan_id"] in alerts[0] and "仍在投" in alerts[0] and "不会再自动出关停单" in alerts[0]
+    assert "关停单没出成" not in alerts[0] and rig.store.pending() == []
+    advance(rig, 60)
+    rig.sentinel.tick()
+    assert len(stop_alerts(rig)) == 1                                   # 冷却内不重复
+    # 平台同步到「结束」：观察记录清掉，什么都不说
+    rig.fake.tasks[NOBID] = _real_task(NOBID, "叠投-爵士-100-1h", "nobid", 28.66, 0, 100, group="ended")
+    rig.sentinel.tick()
+    assert NOBID not in rig.sentinel.state["nobid_watch"] and len(stop_alerts(rig)) == 1
+    assert len(rig.fake.executed()) == 1
+
+
+def test_after_the_grace_a_fresh_read_that_says_ended_is_silent(rig):
+    rig.fake.tasks = {NOBID: nobid_task(28.66, 0)}
+    plan = rig.engine.prepare("heat_stop", {"task": NOBID, "plan_id": PLAN}, source="ai")
+    rig.engine.commit(plan["plan_id"], plan["digest"], APPROVER)
+    advance(rig, 700)                                                   # 已过宽限
+    rig.sentinel.tick()                                                 # 快照（还是旧的）仍在投 → 进观察期
+    advance(rig, 301)
+    real, reads = rig.engine.runner, []
+
+    def runner(argv):                                                   # 快照那次读到在投，哨兵核实那次现读已结束
+        if argv[3] == "heat-tasks":
+            reads.append(1)
+            if len(reads) == 2:
+                rig.fake.tasks[NOBID] = _real_task(NOBID, "叠投-爵士-100-1h", "nobid", 28.66, 0, 100, group="ended")
+        return real(argv)
+    rig.engine.runner = runner
+    rig.sentinel.tick()
+    assert len(reads) == 2 and stop_alerts(rig) == []
+    assert NOBID not in rig.sentinel.state["nobid_watch"]
+    assert rig.store.pending() == [] and len(rig.fake.executed()) == 1
+
+
+def test_a_pending_card_for_the_same_task_blocks_a_second_one_until_it_is_rejected(rig):
+    rig.fake.tasks = {NOBID: nobid_task(26.0, 0)}
+    rig.sentinel.tick()                                                 # 进观察期
+    advance(rig, 200)
+    plan = rig.engine.prepare("heat_stop", {"task": NOBID, "plan_id": PLAN}, source="ai")   # 参谋先出了一张，还在有效期
+    rig.store.register(plan, source="ai")
+    advance(rig, 101)
+    rig.sentinel.tick()
+    assert [r["plan_id"] for r in rig.store.pending()] == [plan["plan_id"]]   # 只有参谋那一张
+    assert stop_alerts(rig) == []
+    rig.store.mark(plan["plan_id"], "rejected")
+    rig.sentinel.tick()
+    pending = rig.store.pending()
+    assert len(pending) == 1 and pending[0]["plan_id"] != plan["plan_id"]      # 拒了以后哨兵照常出单
+    assert sum("止损预警" in t for t, _ in rig.sent) == 1
+
+
+def test_a_failed_stop_does_not_block_a_new_card(rig):
+    rig.fake.tasks = {NOBID: nobid_task(26.0, 0)}
+    plan = rig.engine.prepare("heat_stop", {"task": NOBID, "plan_id": PLAN}, source="ai")
+    rig.fake.execute_answer = (0, {"overall": "REFUSED", "executed": False, "platformWrites": 0})
+    with pytest.raises(Exception):
+        rig.engine.commit(plan["plan_id"], plan["digest"], APPROVER)
+    confirm_over(rig)
+    assert len(rig.store.pending()) == 1 and sum("止损预警" in t for t, _ in rig.sent) == 1
+
+
+def _no_change_runner(rig, end_it):
+    real = rig.engine.runner
+
+    def runner(argv):
+        if argv[3] == "heat-stop" and "--execute" not in argv:
+            if end_it:
+                rig.fake.tasks[NOBID] = _real_task(NOBID, "叠投-爵士-100-1h", "nobid", 28.66, 0, 100, group="ended")
+            return qc_mod().DyResult(0, {"overall": "NO_CHANGE", "executed": False, "platformWrites": 0})
+        return real(argv)
+    rig.engine.runner = runner
+
+
+def qc_mod():
+    return live_settings.load_qc_engine()
+
+
+def test_no_change_preview_on_a_task_that_already_ended_is_silent(rig):
+    rig.fake.tasks = {NOBID: nobid_task(28.66, 0)}
+    _no_change_runner(rig, end_it=True)
+    confirm_over(rig)
+    assert stop_alerts(rig) == [] and rig.store.pending() == []
+    assert NOBID not in rig.sentinel.state["nobid_watch"]
+
+
+def test_no_change_preview_on_a_task_still_running_asks_to_check_not_failed(rig):
+    rig.fake.tasks = {NOBID: nobid_task(28.66, 0)}
+    _no_change_runner(rig, end_it=False)
+    confirm_over(rig)
+    alerts = stop_alerts(rig)
+    assert len(alerts) == 1 and "无需变更" in alerts[0] and "仍在投" in alerts[0]
+    assert "关停单没出成" not in alerts[0] and "手动处理" not in alerts[0]
+    assert rig.store.pending() == [] and rig.fake.executed() == []
+
+
+def test_engine_stop_plans_lists_every_source_and_its_ledger_state(rig):
+    rig.fake.tasks = {NOBID: nobid_task(26.0, 0)}
+    a = rig.engine.prepare("heat_stop", {"task": NOBID, "plan_id": PLAN}, source="ai")
+    b = rig.engine.prepare("heat_stop", {"task": NOBID, "plan_id": PLAN}, source="sentinel")
+    rig.engine.commit(b["plan_id"], b["digest"], APPROVER)
+    got = {p["plan_id"]: p["state"] for p in rig.engine.stop_plans(NOBID)}
+    assert got == {a["plan_id"]: None, b["plan_id"]: "verified_success"}
+    assert rig.engine.stop_plans("90199999") == []
