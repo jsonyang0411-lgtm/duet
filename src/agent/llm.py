@@ -38,6 +38,19 @@ Notes on the providers (their documentation, read 2026-12-09):
     400 costs no second request.
   - ``Client.background()`` is the same client with ``provider["background_thinking"]`` as its level (the door's
     looks at a chat: short, routine, many at once); what was learnt about the server is shared.
+* Streaming (P9.1; ``provider["stream"]``, on by default): the request asks for ``"stream": true`` (and, on the openai
+  protocol, ``stream_options: {"include_usage": true}`` so the last event carries the token counts) with ``Accept:
+  text/event-stream``, and the answer is read as server-sent events, so a long answer keeps the connection busy instead
+  of leaving it silent until a proxy or the server drops it.  ``timeout_sec`` is how long the server may take to begin
+  answering; after that every read of the stream may wait ``stream_idle_sec`` for the next bytes (the socket's own
+  timeout), and the whole answer is at most ``ANSWER_MAX`` bytes as before.  The events are put back together into the
+  very JSON a plain request answers and read by the same code (``_openai_reply`` / ``_anthropic_reply``), so the two ways
+  give the same ``Reply``.  A server that answers ``application/json`` anyway is read as before; one that answers HTTP 400
+  naming ``stream_options`` loses that field and is asked again, one naming ``stream`` is asked without streaming: both
+  for the rest of this client's life (``_dropped``, like the fields above).  A stream that ends before its last event is a
+  ``network`` error, an event that is not JSON a ``bad_answer``, a stall a ``timeout``: ``chat`` asks again as for any.
+  Assumed of the servers, not tried here: the openai usage comes in an event of its own or the last one (whichever
+  carries ``usage`` last wins), and a gateway's 400 about streaming says the word ``stream`` / ``stream_options``.
 
 The key is read from its file for each request and lives in a local variable only: never in an object, a log or an
 exception text.  Standard library only (Pillow is used for pictures when it is installed).
@@ -50,6 +63,7 @@ import http.client
 import io
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -79,6 +93,12 @@ CACHE_MARK = {"type": "ephemeral"}
 CACHEABLE = ("text", "image", "tool_use", "tool_result", "document")   # (a thinking block cannot carry a breakpoint)
 STATUS_KIND = {401: "auth", 402: "auth", 403: "auth", 408: "timeout", 429: "rate", 529: "rate"}
 EMPTY = "（空）"
+STREAM_IDLE_SEC = 60.0          # ``provider["stream_idle_sec"]`` when it names none: the longest silence inside a stream
+STREAM_READ = 64 << 10          # bytes asked of the socket per read of a stream
+STREAM_ERROR_KIND = {"overloaded_error": "rate", "rate_limit_error": "rate", "authentication_error": "auth",
+                     "permission_error": "auth", "invalid_request_error": "refused", "timeout_error": "timeout"}
+NAMES_STREAM_OPTIONS = re.compile(r"stream_options|include_usage", re.I)   # how a 400 names each streaming field
+NAMES_STREAM = re.compile(r"\bstream\b|\bstreaming\b|event-stream", re.I)    # (not "upstream", not "stream_options")
 
 
 class ModelError(Exception):
@@ -375,6 +395,213 @@ class RateGate:
             return left + self._queue * RATE_STAGGER_SEC
 
 
+# ── server-sent events (P9.1) ──────────────────────────────────────────────────────────────────────────────────
+
+class SSEParser:
+    """Server-sent events out of the bytes of a stream, however they were cut into reads: ``feed`` gives back the events
+    whose blank line has come, as ``(event name, data)``.  Lines end in LF, CRLF or a lone CR; a line that starts with
+    ``:`` is a comment (a keep-alive); several ``data:`` lines of one event are joined by LF.  Lines are decoded only
+    when whole, so a character whose UTF-8 bytes were split between two reads is read as one."""
+
+    def __init__(self) -> None:
+        self._buffer = b""
+        self._event = ""
+        self._data: List[str] = []
+
+    def feed(self, chunk: bytes) -> List[Tuple[str, str]]:
+        self._buffer += chunk
+        events: List[Tuple[str, str]] = []
+        while True:
+            lf, cr = self._buffer.find(b"\n"), self._buffer.find(b"\r")
+            if lf < 0 and cr < 0:
+                break
+            if cr >= 0 and (lf < 0 or cr < lf):        # a CR: CRLF, or a lone CR (unless its LF may be in the next read)
+                if cr + 1 == len(self._buffer):
+                    break
+                end, skip = cr, (2 if self._buffer[cr + 1:cr + 2] == b"\n" else 1)
+            else:
+                end, skip = lf, 1
+            line, self._buffer = self._buffer[:end], self._buffer[end + skip:]
+            self._line(line.decode("utf-8", "replace"), events)
+        return events
+
+    def close(self) -> List[Tuple[str, str]]:
+        """The end of the stream: an event that had data but no blank line yet is given too (marked by the caller as cut
+        short when it is not whole JSON)."""
+        events: List[Tuple[str, str]] = []
+        if self._buffer:
+            line, self._buffer = self._buffer.rstrip(b"\r"), b""
+            self._line(line.decode("utf-8", "replace"), events)
+        self._line("", events)
+        return events
+
+    def _line(self, line: str, events: List[Tuple[str, str]]) -> None:
+        if not line:
+            if self._data:
+                events.append((self._event or "message", "\n".join(self._data)))
+            self._event, self._data = "", []
+            return
+        if line.startswith(":"):
+            return
+        name, _, value = line.partition(":")
+        if value.startswith(" "):
+            value = value[1:]
+        if name == "data":
+            self._data.append(value)
+        elif name == "event":
+            self._event = value
+
+
+def _stream_error(error: Any) -> ModelError:
+    """An ``error`` the server put inside a stream (after its HTTP 200): its type says the kind, as a status would."""
+    error = error if isinstance(error, dict) else {"message": str(error or "")}
+    kind = STREAM_ERROR_KIND.get(str(error.get("type") or ""), "network")
+    detail = " ".join(str(error.get("message") or error.get("type") or "").split())[:300]
+    said = {"rate": "模型那边忙不过来（流式答复中途）", "auth": "密钥不对，或者没有权限（流式答复中途）",
+            "refused": "模型不接受这次请求（流式答复中途）", "timeout": "模型那边超时了（流式答复中途）"}.get(kind, "模型的服务器在流式答复中途出错了")
+    return ModelError(kind, f"{said}" + (f"：{detail}" if detail and kind in ("refused", "network") else "") + "。", detail=detail)
+
+
+class OpenAIStream:
+    """The chunks of a chat/completions stream put back into the JSON a plain request answers."""
+
+    def __init__(self) -> None:
+        self.text: List[str] = []
+        self.reasoning: List[str] = []
+        self.finish: Any = None
+        self.usage: Any = None
+        self.calls: Dict[int, Dict[str, Any]] = {}
+        self.done = False
+
+    def take(self, chunk: Dict[str, Any]) -> None:
+        if chunk.get("error"):
+            raise _stream_error(chunk["error"])
+        if isinstance(chunk.get("usage"), dict):
+            self.usage = chunk["usage"]
+        choices = chunk.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return                                   # (the usage event has no choices)
+        choice = choices[0]
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+        if isinstance(delta.get("content"), str):
+            self.text.append(delta["content"])
+        if isinstance(delta.get("reasoning_content"), str):
+            self.reasoning.append(delta["reasoning_content"])
+        for n, piece in enumerate(delta.get("tool_calls") or []):
+            if not isinstance(piece, dict):
+                continue
+            at = piece["index"] if isinstance(piece.get("index"), int) else n
+            call = self.calls.setdefault(at, {"id": "", "name": "", "arguments": ""})
+            fn = piece.get("function") if isinstance(piece.get("function"), dict) else {}
+            for name, value in (("id", piece.get("id")), ("name", fn.get("name"))):
+                if isinstance(value, str) and value and value != call[name]:   # (some gateways repeat them in every chunk)
+                    call[name] += value
+            if isinstance(fn.get("arguments"), str):
+                call["arguments"] += fn["arguments"]
+        if choice.get("finish_reason"):
+            self.finish = choice["finish_reason"]
+
+    def answer(self) -> Dict[str, Any]:
+        msg: Dict[str, Any] = {"role": "assistant", "content": "".join(self.text) or None}
+        if self.reasoning:
+            msg["reasoning_content"] = "".join(self.reasoning)
+        if self.calls:
+            msg["tool_calls"] = [{"id": c["id"] or None, "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                                 for _, c in sorted(self.calls.items())]
+        data: Dict[str, Any] = {"choices": [{"index": 0, "message": msg, "finish_reason": self.finish}]}
+        if self.usage is not None:
+            data["usage"] = self.usage
+        return data
+
+    @property
+    def whole(self) -> bool:
+        """``[DONE]`` came, or at least the finish reason (a server that closes without ``[DONE]``)."""
+        return self.done or self.finish is not None
+
+
+class AnthropicStream:
+    """The events of a messages stream put back into the JSON a plain request answers: every block, thinking and
+    redacted thinking with their signatures included, as the server would have answered it."""
+
+    def __init__(self) -> None:
+        self.blocks: Dict[int, Dict[str, Any]] = {}
+        self.partial: Dict[int, List[str]] = {}       # a tool_use's input as it comes, in pieces of JSON text
+        self.message: Dict[str, Any] = {}
+        self.usage: Dict[str, Any] = {}
+        self.stop_reason: Any = None
+        self.done = False
+
+    def take(self, event: Dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "error":
+            raise _stream_error(event.get("error"))
+        if kind == "message_start":
+            message = event.get("message") if isinstance(event.get("message"), dict) else {}
+            self.message = {k: v for k, v in message.items() if k not in ("content", "usage")}
+            self.usage.update(message.get("usage") if isinstance(message.get("usage"), dict) else {})
+        elif kind == "content_block_start":
+            at, block = event.get("index"), event.get("content_block")
+            if isinstance(at, int) and isinstance(block, dict):
+                self.blocks[at] = _copy_block(block)
+        elif kind == "content_block_delta":
+            at, delta = event.get("index"), event.get("delta")
+            block = self.blocks.get(at) if isinstance(at, int) else None
+            if block is None or not isinstance(delta, dict):
+                return
+            what = delta.get("type")
+            for name, field_name in (("text_delta", "text"), ("thinking_delta", "thinking"), ("signature_delta", "signature")):
+                if what == name and isinstance(delta.get(field_name), str):
+                    block[field_name] = str(block.get(field_name) or "") + delta[field_name]
+            if what == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                self.partial.setdefault(at, []).append(delta["partial_json"])
+        elif kind == "content_block_stop":
+            if isinstance(event.get("index"), int):
+                self._finish(event["index"])
+        elif kind == "message_delta":
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+            if delta.get("stop_reason"):
+                self.stop_reason = delta["stop_reason"]
+            usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+            self.usage.update({k: v for k, v in usage.items() if v is not None})   # (the counts so far, not more of them)
+        elif kind == "message_stop":
+            self.done = True
+
+    def _finish(self, at: int) -> None:
+        pieces = self.partial.pop(at, None)
+        block = self.blocks.get(at)
+        if pieces is None or block is None:
+            return
+        raw = "".join(pieces)
+        if not raw.strip():
+            return                                    # (no arguments: the ``{}`` of content_block_start stays)
+        try:
+            block["input"] = json.loads(raw)
+        except ValueError:
+            block["input"] = raw                      # (cut off by max_tokens: ``_anthropic_reply`` makes it ``_raw``)
+
+    def answer(self) -> Dict[str, Any]:
+        for at in list(self.partial):
+            self._finish(at)
+        blocks = [b for _, b in sorted(self.blocks.items()) if not (b.get("type") == "text" and not b.get("text"))]
+        return {**self.message, "type": "message", "role": "assistant", "content": blocks,
+                "stop_reason": self.stop_reason, "usage": dict(self.usage)}
+
+    @property
+    def whole(self) -> bool:
+        return self.done or self.stop_reason is not None
+
+
+def _copy_block(block: Dict[str, Any]) -> Dict[str, Any]:
+    return json.loads(json.dumps(block))
+
+
+def _socket_of(answer: Any) -> Any:
+    """The socket under an ``http.client`` answer (for its read timeout), or None where it cannot be reached."""
+    raw = getattr(getattr(answer, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    return sock if callable(getattr(sock, "settimeout", None)) else None
+
+
 # ── the client ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Client:
@@ -465,10 +692,11 @@ class Client:
         anthropic = p["protocol"] == "anthropic"
         trial: List[str] = []                # optional fields a 400 that named nothing may have been about: ONE request
         refused: Optional[ModelError] = None  # goes without any optional field to learn whether they were
-        for _ in range(len(OPTIONAL_FIELDS) + 3):   # again only after an optional field was dropped (or left out to see)
+        for _ in range(len(OPTIONAL_FIELDS) + 5):   # again only after an optional field was dropped (or left out to see)
             off = EVERY_OPTIONAL if trial else self._off()
             body = self._anthropic_body(system, messages, tools, tool_choice, off) if anthropic \
                 else self._openai_body(system, messages, tools, tool_choice, off)
+            self._ask_stream(body, anthropic, self._off())   # (streaming is no "optional field": a trial streams as well)
             headers = {"x-api-key": key, "anthropic-version": "2023-06-01"} if anthropic \
                 else {"Authorization": "Bearer " + key}
             try:
@@ -476,6 +704,10 @@ class Client:
             except ModelError as e:
                 if e.status != 400:
                     raise
+                named = self._stream_named(body, e.detail)
+                if named:                    # a server that does not stream (or not with ``stream_options``)
+                    self._drop([named])
+                    continue
                 if refused is not None:      # refused without the extras as well: they were not the reason
                     raise refused
                 detail, sent = e.detail.lower(), _optional_in(body)
@@ -495,16 +727,92 @@ class Client:
             return self._anthropic_reply(data) if anthropic else self._openai_reply(data)
         raise ModelError("refused", "模型不接受这次请求。")
 
+    # ── streaming ──
+    def _ask_stream(self, body: Dict[str, Any], anthropic: bool, off: Any) -> None:
+        """``"stream": true`` (and on the openai protocol ``stream_options``) unless switched off or refused before."""
+        if not self.provider.get("stream", True) or "stream" in off:
+            return
+        body["stream"] = True
+        if not anthropic and "stream_options" not in off:
+            body["stream_options"] = {"include_usage": True}
+
+    @staticmethod
+    def _stream_named(body: Dict[str, Any], detail: str) -> str:
+        """Which streaming field a 400 is about: ``stream_options`` first (the request is made again streaming without
+        it), else ``stream`` (made again without streaming); "" when it names neither or none was sent."""
+        if "stream_options" in body and NAMES_STREAM_OPTIONS.search(detail or ""):
+            return "stream_options"
+        if body.get("stream") and NAMES_STREAM.search(detail or ""):
+            return "stream"
+        return ""
+
+    def _idle(self) -> float:
+        idle = self.provider.get("stream_idle_sec")
+        return float(idle) if _number(idle) and idle > 0 else STREAM_IDLE_SEC
+
+    def _read_stream(self, answer: Any, anthropic: bool) -> Dict[str, Any]:
+        """The events of a streamed answer, read as they come, put back together into the JSON of a plain answer.  Every
+        read may wait ``stream_idle_sec`` (the socket's timeout from here on), all of it is at most ``ANSWER_MAX``."""
+        idle = self._idle()
+        sock = _socket_of(answer)
+        if sock is not None:
+            sock.settimeout(idle)
+        parser, built = SSEParser(), (AnthropicStream() if anthropic else OpenAIStream())
+        total = 0
+
+        def take(events: List[Tuple[str, str]], last: bool) -> None:
+            for name, data in events:
+                if built.done:
+                    return
+                if not anthropic and data.strip() == "[DONE]":
+                    built.done = True
+                    return
+                try:
+                    event = json.loads(data)
+                except ValueError:
+                    if last:                         # (the stream ended in the middle of it)
+                        raise ModelError("network", "模型的流式答复中途断了（最后一段不完整）。")
+                    raise ModelError("bad_answer", "模型的流式答复读不懂（有一段不是 JSON）。")
+                if not isinstance(event, dict):
+                    raise ModelError("bad_answer", "模型的流式答复读不懂。")
+                if anthropic and name == "error" and "type" not in event:
+                    event = {"type": "error", "error": event.get("error", event)}
+                built.take(event)
+
+        try:
+            while not built.done:
+                chunk = answer.read1(STREAM_READ)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > ANSWER_MAX:
+                    raise ModelError("bad_answer", "模型的答复太长，没有读完。")
+                take(parser.feed(chunk), False)
+            if not built.done:
+                take(parser.close(), True)
+        except (socket.timeout, TimeoutError):
+            raise ModelError("timeout", f"模型的流式答复停了 {idle:g} 秒没有新内容。")
+        except (OSError, http.client.HTTPException) as e:   # (a dropped connection, a chunk cut off)
+            raise ModelError("network", f"跟模型的连接断了（流式答复中途，{type(e).__name__}）。")
+        if not built.whole:
+            raise ModelError("network", "模型的流式答复中途断了（没有收到结尾）。")
+        return built.answer()
+
     def _post(self, url: str, headers: Dict[str, str], body: Dict[str, Any], key: str) -> Dict[str, Any]:
         timeout = float(self.provider.get("timeout_sec") or 120)
+        streaming = bool(body.get("stream"))
         request = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
                                          headers={**headers, "Content-Type": "application/json",
-                                                  "Accept": "application/json", "User-Agent": "webot-agent/1"})
+                                                  "Accept": "text/event-stream" if streaming else "application/json",
+                                                  "User-Agent": "webot-agent/1"})
         opener = urllib.request.build_opener() if self.provider.get("proxy") == "env" \
             else urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(request, timeout=timeout) as answer:
-                raw = answer.read(ANSWER_MAX + 1)
+                content_type = answer.headers.get_content_type() if answer.headers is not None else ""
+                if content_type == "text/event-stream":   # (asked for or not: read as what it is)
+                    return self._read_stream(answer, self.provider.get("protocol") == "anthropic")
+                raw = answer.read(ANSWER_MAX + 1)   # a server that does not stream answers JSON: read as before
         except urllib.error.HTTPError as e:
             try:
                 detail = e.read(2000).decode("utf-8", "replace")
@@ -597,8 +905,12 @@ class Client:
         extra = {"reasoning_content": msg["reasoning_content"]} if isinstance(msg.get("reasoning_content"), str) \
             and msg["reasoning_content"] else {}
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        return Reply(text, calls, _neutral(text, calls, extra, stop),
-                     {"in": int(usage.get("prompt_tokens") or 0), "out": int(usage.get("completion_tokens") or 0)}, stop)
+        used = {"in": int(usage.get("prompt_tokens") or 0), "out": int(usage.get("completion_tokens") or 0)}
+        details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+        cached = _whole(details.get("cached_tokens")) or _whole(usage.get("prompt_cache_hit_tokens"))
+        if cached:                                          # (P9.1: part of ``in``, read from the server's prompt cache)
+            used["cache_read"] = cached
+        return Reply(text, calls, _neutral(text, calls, extra, stop), used, stop)
 
     # ── anthropic ──
     def _anthropic_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str,

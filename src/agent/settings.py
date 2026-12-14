@@ -4,7 +4,7 @@
       "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
                    "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                    "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": "",
-                   "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30},
+                   "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30, "stream": true, "stream_idle_sec": 60},
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
@@ -69,7 +69,10 @@ than ``max_tokens``.  ``background_thinking`` is the level of the door's own loo
 text, the tools and the conversation so far; a gateway that does not take one of these fields answers HTTP 400 once and
 the client goes on without it (llm.py).  ``rate_backoff_sec``: after HTTP 429 / 529 the request is made again after each of
 these seconds (the server's Retry-After when it is longer, ``rate_backoff_cap_sec`` at most); every thread of the client
-waits the same cooldown out before its next request.
+waits the same cooldown out before its next request.  ``stream`` (P9.1, on by default): the answer comes as server-sent
+events, piece by piece, so a long one does not leave the connection silent until something drops it; ``stream_idle_sec``
+(10–300) is how long the client waits for the next piece (``timeout_sec`` stays the wait for the first).  A server that
+does not stream is asked without it (llm.py).
 ``protocol`` is ``openai`` (any OpenAI-compatible chat/completions with tools: DeepSeek, Kimi …) or ``anthropic``.
 Nothing here names a vendor: a missing ``provider`` falls back to the drafting provider's key file (``prm_provider``)
 with DeepSeek's OpenAI-compatible address, because that is the model the PC runs today.  The key is read from the key
@@ -105,7 +108,9 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
                     # P8.5: 0 = no budget named; None = each protocol's own temperature; "" = the looks think as ``thinking`` says
                     "thinking_budget": 0, "temperature": None, "prompt_cache": True, "background_thinking": "",
                     # P8.6: HTTP 429 / 529 is asked again after each of these seconds (a longer Retry-After up to the cap)
-                    "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30}
+                    "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30,
+                    # P9.1: the answer as server-sent events; the longest silence between two pieces of it
+                    "stream": True, "stream_idle_sec": 60}
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
@@ -291,6 +296,11 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
     if not _real(cap) or not 1 <= cap <= 300:
         raise SettingsError("config.json 的 agent.provider.rate_backoff_cap_sec 要是 1 到 300 的秒数")
     out["rate_backoff_sec"] = [float(x) for x in waits]
+    if not isinstance(out["stream"], bool):
+        raise SettingsError("config.json 的 agent.provider.stream 要是 true（边写边收，长答复不容易断）或 false（等写完一次收）")
+    idle = out["stream_idle_sec"]
+    if not _real(idle) or not 10 <= idle <= 300:
+        raise SettingsError("config.json 的 agent.provider.stream_idle_sec 要是 10 到 300 的秒数（边写边收时，两段之间最多等多久）")
     return out
 
 
