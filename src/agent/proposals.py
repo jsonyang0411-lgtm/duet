@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import readcache
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
@@ -699,6 +700,8 @@ class Proposals:
                 return Step(n, title, False, [f"结果不确定：执行的时候出错了（{type(e).__name__}），平台上可能已经做了。"
                                               f"先核对，别再提同样的事；核对完了回「已处理 {item['bundle']} 的 {n}」。"],
                             "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对", "unknown")
+            finally:
+                readcache.clear()                # an executor was called: what the look-ups read before it is stale now
         self._set(iid, "state IN ('executing', 'unknown')", state=out.state, result=out.result, record=out.record)
         if out.state == "done" and item["kind"] == "send" and not (item.get("payload") or {}).get("deliver_at"):
             ref = str((item.get("payload") or {}).get("ref") or "")

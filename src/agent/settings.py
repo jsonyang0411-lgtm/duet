@@ -2,7 +2,8 @@
 
     "agent": {
       "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
-                   "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000},
+                   "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
+                   "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": ""},
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
@@ -27,14 +28,29 @@
       "ship_candidate_recent": 50,     # ``ship_candidate_recent`` whose names look like her nickname go to the operator (0 = none)
       "platform_alert_hours": 2,       # a platform whose login is lost is told to the operator once in this many hours
       "platform_probe_minutes": 10,    # how often a platform that is down is asked again (read only; 0 = only by what the looks see)
+      "read_cache_sec": 45,            # orders / her_orders / returns / products: the same question within these seconds is
+                                  # answered from memory (readcache.py; cleared whenever something is carried out; 0 = off)
+      "sheet_fast_sec": 60,            # compare_sheet: how long the hat index gets for every 6 rows before a plain local sheet
+                                  # (her picture | the catalogue's main picture, every row 「！要再看」) is made instead; also
+                                  # made when the index fails.  0 = as before: the index's own timeout, no local sheet
+      "sheet_fetch_workers": 4,        # the local sheet: main pictures not under assets/products/ are downloaded this many
+      "sheet_fetch_timeout_sec": 6,    # at a time, each given this long (assist.py reads these three itself)
       "autonomy": {"mode": "semi", …}   # the three-level automation (``AUTONOMY_DEFAULTS`` below, ``autonomy.py``): manual =
                                   # every card waits for 「执行」; semi = the private / group switches as before; full = routine
                                   # replies, standard orders and platform actions are carried out by code, the rest is a card.
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
     }
 
-``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds) or
-``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves).
+``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds),
+``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves) or ``low`` (the
+``anthropic`` protocol: the smallest thinking budget, 1024 tokens; the ``openai`` protocol has no such word and treats
+it as ``default``).  ``thinking_budget`` (``anthropic``, with ``default``): 0 = the server's own, else 1024 up to less
+than ``max_tokens``.  ``background_thinking`` is the level of the door's own looks at a chat (``off`` / ``low`` /
+``default``; empty = the same as ``thinking``): they are many and routine, the operator's own session keeps
+``thinking``.  ``temperature``: null = each protocol's habit (``openai`` sends 0, ``anthropic`` sends none), else 0–2
+(never sent with a request that thinks on a budget).  ``prompt_cache`` (``anthropic``): cache breakpoints on the system
+text, the tools and the conversation so far; a gateway that does not take one of these fields answers HTTP 400 once and
+the client goes on without it (llm.py).
 ``protocol`` is ``openai`` (any OpenAI-compatible chat/completions with tools: DeepSeek, Kimi …) or ``anthropic``.
 Nothing here names a vendor: a missing ``provider`` falls back to the drafting provider's key file (``prm_provider``)
 with DeepSeek's OpenAI-compatible address, because that is the model the PC runs today.  The key is read from the key
@@ -64,12 +80,18 @@ WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
 
 PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
-                    "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000}
+                    "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
+                    # P8.5: 0 = no budget named; None = each protocol's own temperature; "" = the looks think as ``thinking`` says
+                    "thinking_budget": 0, "temperature": None, "prompt_cache": True, "background_thinking": ""}
+THINKING_LEVELS = ("default", "off", "low")
+THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
             # P8 (each one a typed field of ``Settings`` below)
             "continue_on_unverified_independent": True, "signed_hello_skip_days": 7, "ship_candidate_groups": 2,
-            "ship_candidate_recent": 50, "platform_alert_hours": 2.0, "platform_probe_minutes": 10}
+            "ship_candidate_recent": 50, "platform_alert_hours": 2.0, "platform_probe_minutes": 10,
+            # P8.5 (typed fields as well; tools/assistant/assist.py reads the three sheet_* ones out of config.json itself)
+            "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0}
 CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
 AUTONOMY_MODES = ("manual", "semi", "full")
 RECEIPT_MODES = ("realtime", "compact")
@@ -136,6 +158,10 @@ class Settings:
     ship_candidate_recent: int = 50                    # … out of this many recently active chats
     platform_alert_hours: float = 2.0                  # health.PlatformHealth: one alert per platform in this window
     platform_probe_minutes: int = 10                   # … and how often a platform that is down is asked again (0 = never)
+    read_cache_sec: float = 45.0                       # assist_tools.run_cached: the page-walking reads' short memory (0 = off)
+    sheet_fast_sec: float = 60.0                       # assist.py sheet: the hat index's time for every 6 rows (0 = no local sheet)
+    sheet_fetch_workers: int = 4                       # … the local sheet's downloads at a time
+    sheet_fetch_timeout_sec: float = 6.0               # … and how long each one gets
 
     @property
     def agent_home(self) -> Path:
@@ -199,11 +225,29 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
         raise SettingsError("config.json 的 agent.provider.base_url 要以 https:// 开头（本机测试用的 http:// 只能是 127.0.0.1 或 localhost）")
     if out["proxy"] not in ("none", "env"):
         raise SettingsError("config.json 的 agent.provider.proxy 只能是 none（直连）或 env（走系统代理）")
-    if out["thinking"] not in ("default", "off"):
-        raise SettingsError("config.json 的 agent.provider.thinking 只能是 default（让模型自己想）或 off（不想，快一点）")
+    if out["thinking"] not in THINKING_LEVELS:
+        raise SettingsError("config.json 的 agent.provider.thinking 只能是 default（让模型自己想）、low（少想一点）或 off（不想，快一点）")
     out["timeout_sec"] = _int(out["timeout_sec"], 120, 5, 900, "provider.timeout_sec")
     out["max_tokens"] = _int(out["max_tokens"], 16000, 200, 64000, "provider.max_tokens")
     out["vision"] = bool(out["vision"])
+    background = out["background_thinking"]
+    if background is None:
+        background = out["background_thinking"] = ""
+    if background != "" and background not in THINKING_LEVELS:
+        raise SettingsError("config.json 的 agent.provider.background_thinking 只能是 off / low / default，或者不写（跟 thinking 一样）")
+    budget = out["thinking_budget"]
+    if budget is None:
+        budget = out["thinking_budget"] = 0
+    if isinstance(budget, bool) or not isinstance(budget, int) or (budget != 0 and budget < THINKING_BUDGET_MIN):
+        raise SettingsError(f"config.json 的 agent.provider.thinking_budget 要是 0（不限定）或不小于 {THINKING_BUDGET_MIN} 的整数")
+    needed = max(budget, THINKING_BUDGET_MIN if "low" in (out["thinking"], background) else 0)
+    if needed and out["max_tokens"] <= needed:
+        raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{needed}）：预算算在 max_tokens 里面")
+    temperature = out["temperature"]
+    if temperature is not None and (not _real(temperature) or not 0 <= temperature <= 2):
+        raise SettingsError("config.json 的 agent.provider.temperature 要是 0 到 2 的数字，或者不写")
+    if not isinstance(out["prompt_cache"], bool):
+        raise SettingsError("config.json 的 agent.provider.prompt_cache 要是 true 或 false")
     return out
 
 
@@ -365,6 +409,13 @@ def load(config_file: Optional[Path] = None) -> Settings:
     alert_hours = section.get("platform_alert_hours")
     if alert_hours is not None and (not _real(alert_hours) or not 0 <= alert_hours <= 48):
         raise SettingsError("config.json 的 agent.platform_alert_hours 要是 0 到 48 的小时数（0 = 每次都提醒）")
+    seconds = {}
+    for key, low, high, unit in (("read_cache_sec", 0, 600, "秒（0 = 不记）"), ("sheet_fast_sec", 0, 900, "秒（0 = 不限时、不出本地简版）"),
+                                 ("sheet_fetch_timeout_sec", 1, 30, "秒")):
+        value = section.get(key)
+        if value is not None and (not _real(value) or not low <= value <= high):
+            raise SettingsError(f"config.json 的 agent.{key} 要是 {low} 到 {high} 的{unit}")
+        seconds[key] = float(DEFAULTS[key] if value is None else value)
     return Settings(
         home=base, config=config, config_file=path, provider=provider_of(config),
         max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
@@ -380,7 +431,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                    "ship_candidate_recent"),
         platform_alert_hours=float(DEFAULTS["platform_alert_hours"] if alert_hours is None else alert_hours),
         platform_probe_minutes=_int(section.get("platform_probe_minutes"), DEFAULTS["platform_probe_minutes"], 0, 240,
-                                    "platform_probe_minutes"))
+                                    "platform_probe_minutes"),
+        read_cache_sec=seconds["read_cache_sec"], sheet_fast_sec=seconds["sheet_fast_sec"],
+        sheet_fetch_workers=_int(section.get("sheet_fetch_workers"), DEFAULTS["sheet_fetch_workers"], 1, 8, "sheet_fetch_workers"),
+        sheet_fetch_timeout_sec=seconds["sheet_fetch_timeout_sec"])
 
 
 def prepare(settings: Settings) -> None:

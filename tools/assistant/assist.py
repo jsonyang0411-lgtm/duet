@@ -60,6 +60,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import importlib.util
 import json
@@ -78,6 +79,7 @@ import time
 import types
 import unicodedata
 import urllib.parse
+import urllib.request
 import zlib
 from pathlib import Path
 from typing import Callable, Optional
@@ -2375,12 +2377,13 @@ def _remove_folder(folder: Path) -> None:
         pass
 
 
-def sheet_run(env: dict, pairs: list, *, trial: bool = False) -> tuple:
+def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.0) -> tuple:
     """``hat_match.py sheet <her picture>=<code> … --json --out <sheets>/<time>`` (the bot's own sheet: her picture,
     the shop's model photos of that hat, the colour's own photo; 「！要再看」 on a row that does not look right), under
     the platform CLI lock (it may ask 聚水潭 for a SKU photo; counted as a read).  ``trial`` (doctor's): HAT_NO_JST=1
     (hat_match.py asks 聚水潭 nothing), not counted.  ``(path | None, rows, problem, notes)``: ``notes`` what was got
-    round on the way (a GBK answer, lines around the JSON, a path that did not open)."""
+    round on the way (a GBK answer, lines around the JSON, a path that did not open).  ``budget`` (seconds, `sheet`'s
+    own: ``sheet_budget``): the run is stopped after it when it is shorter than the index's ``sheet_timeout_sec``."""
     if draft_context is None or platforms is None:
         return None, [], "worker 的 draft_context 模块没加载", []
     opts = draft_context.options(env["settings"])
@@ -2400,6 +2403,8 @@ def sheet_run(env: dict, pairs: list, *, trial: bool = False) -> tuple:
     tool_env = {**draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None), **HAT_ENV,
                 **({"HAT_NO_JST": "1"} if trial else {})}
     timeout = float(opts["sheet_timeout_sec"])
+    if budget and budget > 0:
+        timeout = min(timeout, float(budget))
     try:
         run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
     except Refused as e:
@@ -2446,6 +2451,233 @@ def make_sheet(env: dict, pairs: list) -> tuple:
     """``sheet_run`` as the commands use it: ``(path | None, rows, problem)``."""
     path, rows, problem, _ = sheet_run(env, pairs)
     return path, rows, problem
+
+
+# ── the local sheet: what `sheet` makes when the hat index is slow or fails (P8.5.3) ─────────────────────────────────
+# Measured on the PC: one compare_sheet took 137 s.  The time is not this file's: hat_match.py (the hat index, not in
+# this repository) asks 聚水潭 for the SKU photo of every code it has not crawled, one row after the other, up to three
+# times each with 10 / 20 / 30 s pauses, a 120 s limit on each question and 30 s on each download.  What this file can
+# do, and does: the index gets ``agent.sheet_fast_sec`` (60 s for every SHEET_FAST_ROWS rows); past that, or when it
+# fails, the operator still gets a sheet to look at in a few seconds: her picture beside the catalogue's main picture
+# of the product that has the code.  That picture is the file the catalogue sync already keeps under assets/products/
+# (``image_file``); only one that is not there is downloaded, ``agent.sheet_fetch_workers`` at a time, each within
+# ``agent.sheet_fetch_timeout_sec`` in all (a slow or dead link costs its own tile, never the sheet).
+# What it is NOT: the index's check.  Nothing compared the pictures, the main picture is the whole product's and not
+# this colour's, so every row says 「！要再看」 and the first line says the index did not look.  The order previews
+# keep asking the index itself (``make_sheet``): no local sheet ever stands in for 「对过图」 there.
+
+SHEET_FAST_SEC = 60.0                     # config.json agent.sheet_fast_sec (0: no budget and no local sheet, as before)
+SHEET_FAST_ROWS = 6                       # … for every this many rows of the sheet
+SHEET_FETCH_WORKERS = 4                   # agent.sheet_fetch_workers (1–8)
+SHEET_FETCH_TIMEOUT_SEC = 6.0             # agent.sheet_fetch_timeout_sec (1–30): one picture, start to end
+SHEET_FETCH_ROUNDS = 3                    # the downloads all together: this many timeouts, then what is not there is left out
+LOCAL_TILE = 360                          # (hat_match.py's own sheet: 360 px tiles, a 520 px text column)
+LOCAL_TEXT = 520
+LOCAL_QUALITY = 88
+LOCAL_WHY_CHARS = 60
+
+
+def agent_number(env: dict, key: str, default: float, low: float, high: float) -> float:
+    """``agent.<key>`` of config.json (src/agent/settings.py checks it when the agent starts; this tool reads the file
+    itself): ``default`` for anything that is not a number from ``low`` to ``high``."""
+    section = (env.get("settings") or {}).get("agent") if env else None
+    return number(section if isinstance(section, dict) else {}, key, default, low, high)
+
+
+def sheet_budget(env: dict, rows: int) -> float:
+    """How long the hat index gets for a sheet of ``rows`` rows before the local one is made; 0: no budget."""
+    fast = agent_number(env, "sheet_fast_sec", SHEET_FAST_SEC, 0, 900)
+    return fast * max(1, math.ceil(rows / SHEET_FAST_ROWS)) if fast > 0 else 0.0
+
+
+def catalog_pictures(env: dict, codes: list) -> dict:
+    """``code -> {"shop", "item", "title", "sku", "file": Path | None, "url": str}`` for the codes the catalogue has:
+    the product's main picture as the sync keeps it (``image_file`` under the business folder's assets/, when the file
+    is there) and its address on the platform's own picture CDN (``platforms.image_url``: any other host is "").  A
+    code two shops sell: the one whose picture is on this computer."""
+    out: dict = {}
+    catalog, workspace = env.get("catalog"), env.get("workspace")
+    parts = catalog.get("platforms") if isinstance(catalog, dict) else None
+    wanted = {str(c).upper() for c in codes}
+    for shop in ("dy", "xhs"):
+        part = parts.get(shop) if isinstance(parts, dict) else None
+        for item in (part.get("items") or []) if isinstance(part, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            for sku in item.get("skus") or []:
+                code = str(sku.get("code") or "").upper() if isinstance(sku, dict) else ""
+                if code not in wanted or (code in out and out[code]["file"] is not None):
+                    continue
+                local = draft_context._inside(workspace, item.get("image_file"), "assets") if workspace is not None else None
+                found = {"shop": shop, "item": str(item.get("id") or ""), "title": " ".join(str(item.get("title") or "").split()),
+                         "sku": " ".join(str(sku.get("name") or "").split()), "file": local,
+                         "url": platforms.image_url(shop, item.get("image"))}
+                if code not in out or local is not None or (not out[code]["url"] and found["url"]):
+                    out[code] = found
+    return out
+
+
+def fetch_picture(url: str, platform: str, timeout: float) -> bytes:
+    """One picture of a platform's CDN within ``timeout`` seconds from the first byte asked to the last one read (the
+    socket's own timeout is for each step: a link that drips would never end).  Direct, never the system proxy; an
+    answer from any other host, or one over ``platforms.IMAGE_MAX_BYTES``, is not kept.  ``RuntimeError`` says why."""
+    deadline = time.monotonic() + timeout
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    data = b""
+    try:
+        with opener.open(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout) as answer:
+            if not platforms.image_url(platform, answer.geturl()):
+                raise RuntimeError("跳到了平台图片 CDN 以外的地址")
+            step = getattr(answer, "read1", None) or answer.read   # (read1: what has come, not "wait until 64 KB are here")
+            while True:
+                chunk = step(65536)
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > platforms.IMAGE_MAX_BYTES:
+                    raise RuntimeError("图太大")
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"{timeout:g} 秒没下完")
+    except (OSError, ValueError) as e:                     # (URLError, a timeout, a reset connection, a bad address)
+        raise RuntimeError(f"下载不了（{type(e).__name__}）") from None
+    return data
+
+
+def fetch_missing(wanted: dict, folder: Path, *, workers: int, timeout: float, fetch=None) -> dict:
+    """``{code: (shop, url)}`` downloaded side by side into ``folder`` (the sheet run's own): ``{code: Path}`` for the
+    ones that arrived as a picture, ``{code: why}`` (a string) for the others.  At most ``workers`` at a time, each
+    ``timeout`` seconds, all of them ``SHEET_FETCH_ROUNDS`` timeouts: what has not come by then is left out and the
+    sheet is made without it (its thread ends at its own timeout; nothing waits for it)."""
+    fetch = fetch or fetch_picture
+    got: dict = {}
+    if not wanted:
+        return got
+
+    def one(code: str, shop: str, url: str):
+        data = fetch(url, shop, timeout)
+        kind = platforms._image_kind(data)
+        if not kind:
+            raise RuntimeError("下回来的不是图片")
+        path = folder / f"ref-{hashlib.sha256(code.encode('utf-8')).hexdigest()[:12]}.{kind}"
+        path.write_bytes(data)
+        return path
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, int(workers)), thread_name_prefix="sheet-fetch")
+    try:
+        futures = {pool.submit(one, code, shop, url): code for code, (shop, url) in wanted.items()}
+        done, late = concurrent.futures.wait(futures, timeout=timeout * SHEET_FETCH_ROUNDS + 1)
+        for future in done:
+            try:
+                got[futures[future]] = future.result()
+            except Exception as e:                         # (RuntimeError of the fetch, OSError of the write: this tile only)
+                got[futures[future]] = masked_line(str(e) or type(e).__name__, 40)
+        for future in late:
+            future.cancel()
+            got[futures[future]] = "太慢，没等"
+    finally:
+        pool.shutdown(wait=False)
+    return got
+
+
+def local_sheet(env: dict, pairs: list, why: str, *, fetch=None) -> tuple:
+    """The plain sheet made here when the hat index gave none (``why``: its reason): for each row her picture | the
+    main picture of the catalogue's product that has the code | the code, the SKU, the title and 「！要再看」.
+    ``(path | None, rows, said)``: ``rows`` as ``sheet_lines`` reads them (``ok`` False on every one: nothing was
+    compared); no path (``said`` the reason) when Pillow is missing, the catalogue has none of the codes' pictures or
+    none could be got: a sheet with nothing on its right half would only look like a comparison."""
+    if draft_context is None or platforms is None or not isinstance(env.get("catalog"), dict):
+        return None, [], "没有商品目录"
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageOps
+    except ImportError:
+        return None, [], "这台电脑跑助手的 Python 没有 Pillow"
+    found = catalog_pictures(env, [code for _, code in pairs])
+    if not any(ref["file"] is not None or ref["url"] for ref in found.values()):
+        return None, [], "商品目录里没有这几个编码的主图"
+    try:
+        out = new_sheet_folder(env)
+    except OSError as e:
+        return None, [], f"放对图单的文件夹建不了（{type(e).__name__}）"
+    missing = {code: (ref["shop"], ref["url"]) for code, ref in found.items() if ref["file"] is None and ref["url"]}
+    fetched = fetch_missing(missing, out, workers=int(agent_number(env, "sheet_fetch_workers", SHEET_FETCH_WORKERS, 1, 8)),
+                            timeout=agent_number(env, "sheet_fetch_timeout_sec", SHEET_FETCH_TIMEOUT_SEC, 1, 30), fetch=fetch)
+    side, text = LOCAL_TILE, LOCAL_TEXT
+
+    def tile(path):
+        with Image.open(path) as opened:
+            image = _flat(ImageOps.exif_transpose(opened))
+        image.thumbnail((side, side))
+        square = Image.new("RGB", (side, side), "white")
+        square.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+        return square
+
+    def wrapped(draw, words: str, font, room: int, most: int) -> list:
+        lines, line = [], ""
+        for ch in words:
+            if draw.textlength(line + ch, font=font) > room and line:
+                lines.append(line)
+                line = ""
+            line += ch
+        return (lines + [line] if line else lines)[:most]
+
+    sheet = Image.new("RGB", (side * 2 + text, side * len(pairs)), "white")
+    draw = ImageDraw.Draw(sheet)
+    big, mid, small = (draft_context._font(ImageFont, size) for size in (26, 21, 18))
+    rows, pictured = [], 0
+    for n, (photo, code) in enumerate(pairs):
+        y = n * side
+        try:
+            sheet.paste(tile(photo), (0, y))
+        except Exception:                                  # (her picture does not open: the row says so, the sheet goes on)
+            draw.text((20, y + side // 2), "这张图打不开", fill="red", font=mid)
+        ref = found.get(code)
+        got = ref["file"] if ref and ref["file"] is not None else fetched.get(code) if ref else None
+        note = ""
+        if isinstance(got, Path):
+            try:
+                sheet.paste(tile(got), (side, y))
+                pictured += 1
+            except Exception:
+                got = "主图打不开"
+        if not isinstance(got, Path):
+            note = ("！要再看：商品目录里没有这个编码" if ref is None else
+                    f"！要再看：没有这款的图（{got or '目录里没有主图'}），按编码人工核对")
+            draw.text((side + 20, y + side // 2), "没有这款的图", fill="red", font=mid)
+        note = note or "！要再看：图库没核对，右边是整款的主图（不分颜色），人眼核对"
+        draw.text((2 * side + 16, y + 28), f"{n + 1}. {code}", fill="black", font=big)
+        lines = [f"规格：{ref['sku'] or '?'}", f"{SHOP_NAMES.get(ref['shop'], ref['shop'])} 商品 {ref['item']}"] if ref else []
+        for k, line in enumerate(lines):
+            draw.text((2 * side + 16, y + 72 + 32 * k), wrapped(draw, line, mid, text - 32, 1)[0], fill="black", font=mid)
+        for k, line in enumerate(wrapped(draw, ref["title"] if ref else "", small, text - 32, 2)):
+            draw.text((2 * side + 16, y + 140 + 26 * k), line, fill="gray", font=small)
+        for k, line in enumerate(wrapped(draw, note, small, text - 32, 3)):
+            draw.text((2 * side + 16, y + 206 + 26 * k), line, fill="red", font=small)
+        draw.text((2 * side + 16, y + side - 44), "左：她的图  右：目录主图（整款）", fill="gray", font=small)
+        draw.line([(0, y + side - 1), (sheet.width, y + side - 1)], fill="#dddddd", width=2)
+        rows.append({"n": n + 1, "photo": str(photo), "code": code, "ok": False, "note": note, "local": True,
+                     "sku_photo": isinstance(got, Path)})
+    if not pictured:
+        _remove_folder(out)
+        return None, [], "这几款的主图一张都没拿到"
+    path = out / f"sheet-{time.strftime('%Y%m%d-%H%M%S')}-local.jpg"
+    try:
+        sheet.save(str(path), "JPEG", quality=LOCAL_QUALITY)
+    except OSError as e:
+        _remove_folder(out)
+        return None, [], f"对图单存不了（{type(e).__name__}）"
+    return path, rows, ""
+
+
+def local_sheet_lines(path, rows: list, pairs: list, why: str) -> list:
+    """``sheet_lines`` of a local sheet: the same first words (the agent finds the sheet by them), then what it is not."""
+    lines = sheet_lines(path, rows, pairs, "")
+    short = " ".join(str(why or "").split())
+    short = short if len(short) <= LOCAL_WHY_CHARS else short[:LOCAL_WHY_CHARS] + "…"
+    lines[0] = (f"对图单：{path}（本地简版，只给运营看，不发给达人；每一行：她的图 | 商品目录里这一款的主图（整款，不分颜色）；"
+                f"{SHEET_KEEP_DAYS} 天后自动删掉）")
+    lines.insert(1, f"  帽子图库这次没出对图单（{short}）：这张没有做图库核对，每一行都要人眼看过款式和颜色；"
+                    "建单预览还是要图库自己的对图单")
+    return lines
 
 
 def grey_png(size: int = 64, level: int = 200) -> bytes:
@@ -2530,8 +2762,14 @@ def parse_pairs(values: list) -> list:
 def cmd_sheet(env: dict, args) -> int:
     pairs = parse_pairs(args.pairs)
     reads_left(env)
-    path, rows, problem = make_sheet(env, pairs)
-    say(*sheet_lines(path, rows, pairs, problem))
+    budget = sheet_budget(env, len(pairs))
+    path, rows, problem, _ = sheet_run(env, pairs, budget=budget)
+    lines = sheet_lines(path, rows, pairs, problem)
+    if problem and budget > 0 and all(Path(p).is_file() for p, _ in pairs):
+        made, plain, _ = local_sheet(env, pairs, problem)      # (the index was slow or failed: a plain sheet to look at)
+        if made is not None:
+            path, rows, lines, problem = made, plain, local_sheet_lines(made, plain, pairs, problem), ""
+    say(*lines)
     if env["catalog"] is not None:
         codes = draft_context.catalog_codes(env["catalog"])
         for _, code in pairs:
