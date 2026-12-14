@@ -33,6 +33,8 @@
    }
    ```
    - `provider: null` 时直接复用 `agent.provider`；如需直播专用模型（Claude / Kimi / DeepSeek），按 `agent.provider` 相同结构填写。默认流式输出（`"stream": true`）：日志里每一步的 `timing` 有首字时间 `first_token`、开始回答 `first_answer` 和生成时长 `generate`；某家模型流式出问题时写 `"stream": false` 退回一次答完。
+   - 选模型（2026-12-14 在参谋真链路上 A/B，各 2 遍）：`deepseek-flash`（开思考）一问 5～11 秒，Kimi `k3.1-pro` 20～82 秒、`k3.1-pro-highspeed` 30～63 秒，结论一样；直播参谋建议 `{"protocol": "openai", "base_url": "https://api.deepseek.com", "model": "deepseek-flash"}`，`key_file` 不写就用 `prm_provider` 的。不要关思考（`thinking: off` 快一半，但会算错账）；Kimi 的 K3.1 不认关思考的写法。
+   - 参谋收到问题马上在群里回「收到，参谋在看数，稍等～」（前面还有问题在答时回「收到，前面还有问题在答…」）；每一问之前程序先读好快照和账本放进去（日志「参谋预读快照和账本 N s」），口头建议从回复末尾的「〔记账｜类别〕」行摘进台账，一问通常只和模型来回 1～2 次。
    - 若 Windows 上 `node` 不在 PATH，在 `platforms.node_bin` 填 `node.exe` 全路径；若配置了 `C:/eng/qianchuan-dashboard` 的 2 分钟快照 JSON，把路径填进 `dashboard_snapshot_path`（`prepare` / `commit` 关前重读与 `--fresh` 仍强制直连千川）。
 
 ## 二、五步上线

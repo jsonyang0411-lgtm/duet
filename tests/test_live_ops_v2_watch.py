@@ -24,7 +24,7 @@ from src.agent.words import SCRUBBED
 from src.live_ops import commands, settings as live_settings
 from src.live_ops.advisor import Advisor, TOOL_NAMES, sanitize_error, scrub_model_text
 from src.live_ops.store import LiveStore
-from src.live_ops.watch import LiveWatch, split_text
+from src.live_ops.watch import ACK_BUSY, ACK_TEXT, LiveWatch, split_text
 from test_live_ops_engine import APPROVER, CUSTOM, HOST, LIMITS, NOBID, PLAN, Clock, FakeQc, RealQc, _real_task
 
 GROUP_REF = "a1b2c3d4e5f6"
@@ -175,7 +175,8 @@ def wait_for(predicate, timeout=2.0):
 def flush_advisor(rig, timeout=2.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if rig.watch._tasks.empty() and len(rig.relay.sent) > 0:
+        answered = [t for _, t, _ in rig.relay.sent if t not in (ACK_TEXT, ACK_BUSY)]
+        if rig.watch._tasks.empty() and not rig.watch._asking and answered:
             return
         rig.watch.step(0.0)
         time.sleep(0.01)
@@ -893,7 +894,7 @@ def test_system_prompt_three_part_framework_no_hardcoded_thresholds(rig):
     assert not re.search(r"\d+(?:\.\d+)?\s*%", RULES)
     assert "严禁在建议中自创" in playbook_text
     # 既有 12 个工具（含 2 个本地建议台账工具）与无 commit / Bash 防线不变
-    assert len(TOOL_NAMES) == 12 and set(advisor.registry.names()) == set(TOOL_NAMES)
+    assert len(TOOL_NAMES) == 11 and "live_record_advice" not in TOOL_NAMES and set(advisor.registry.names()) == set(TOOL_NAMES)
     assert not any("commit" in n or "bash" in n for n in advisor.registry.names())
     # 无 handbook.md、无 sessions 目录时平稳降级
     assert not (rig.settings.workspace / "handbook.md").exists()
@@ -1011,3 +1012,34 @@ def test_concurrent_tell_and_flush_persist_never_deadlocks(rig):
     assert all(not t.is_alive() for t in threads) and errors == []
     state = json.loads((rig.settings.workspace / "live_watch.json").read_text(encoding="utf-8"))
     assert isinstance(state["outbox"], list)
+
+
+# ---- 2026-12-14：参谋要想一会儿，先回一句「收到」 ----------------------------------------------------------------------
+
+def test_a_question_to_the_advisor_is_acknowledged_at_once(rig):
+    gate = threading.Event()
+
+    class SlowClient(FakeClient):
+        def chat(self, system, messages, tools, **kwargs):
+            gate.wait(timeout=3.0)
+            return _Reply("参谋答完了")
+
+    rig.watch.advisor.client = SlowClient()
+    say(rig, "帮我分析一下盘面", line_id="a1")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: [t for _, t, _ in rig.relay.sent] == [ACK_TEXT])     # 答之前就先回了一句
+    assert wait_for(lambda: rig.watch._asking)
+    say(rig, "那要不要加预算", line_id="a2")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: [t for _, t, _ in rig.relay.sent] == [ACK_TEXT, ACK_BUSY])
+    gate.set()
+    assert wait_for(lambda: sum("参谋答完了" in t for _, t, _ in rig.relay.sent) == 2, timeout=5.0)
+    rig.watch.step(0.0)
+    texts = [t for _, t, _ in rig.relay.sent]
+    assert texts.index(ACK_BUSY) < texts.index("参谋答完了")
+
+
+def test_a_fast_command_gets_no_acknowledgement(rig):
+    say(rig, "状态", line_id="s1")
+    rig.watch.step(0.0)
+    assert not any(t in (ACK_TEXT, ACK_BUSY) for _, t, _ in rig.relay.sent)

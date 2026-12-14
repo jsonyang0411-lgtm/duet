@@ -203,11 +203,13 @@ def test_single_rebuild_and_stack_status_sync(rig):
 
 def test_verbal_tools_cap_hint_and_proposal_tamper_guard(rig):
     rig.client.replies += [
-        _Reply("", tuple(("live_record_advice", {"category": "观望", "summary": f"建议 {i}"}) for i in range(1, 5))),
-        _Reply("① 盘面诊断：整体平稳\n② 原因思考：刚过冷启动\n③ 下一步建议：先观望"),
+        _Reply("① 盘面诊断：整体平稳\n② 原因思考：刚过冷启动\n③ 下一步建议：先观望\n\n"
+               + "\n".join(f"〔记账｜观望〕建议 {i}" for i in range(1, 5))),
     ]
     reply = rig.advisor.ask("只读分析，先不要出单")
     assert "已记入参谋建议台账：A1、A2、A3" in reply and "【待审批" not in reply
+    assert "记账" not in reply.split("📝")[0] and reply.startswith("① 盘面诊断")
+    assert len(rig.client.calls) == 1                   # 记台账不再多来回一次
     assert len(rig.store.list_advice()) == 3            # 第 4 条被每轮 3 条上限拦下
     assert all(r["kind"] == "verbal" for r in rig.store.list_advice())
     assert rig.fake.executed() == []
@@ -225,8 +227,7 @@ def test_verbal_tools_cap_hint_and_proposal_tamper_guard(rig):
 
 def test_fast_track_adoption_commands_and_approval_isolation(rig):
     rig.client.replies += [
-        _Reply("", (("live_record_advice", {"category": "控本", "summary": "控本任务先不加预算"}),)),
-        _Reply("建议控本先跑完当前预算"),
+        _Reply("建议控本先跑完当前预算\n〔记账｜控本〕控本任务先不加预算"),
     ]
     rig.advisor.ask("控本要不要加预算")
     rig.advisor._prepare_one("heat_stop", {"task": NOBID})   # A2 带卡提案
@@ -321,3 +322,88 @@ def test_advisor_compacts_older_asks_and_logs_where_the_time_went(rig, tmp_path,
     logged = caplog.text
     assert "参谋历史压缩：图 1 张、结果 1 条" in logged
     assert "参谋第 1 步" in logged and "参谋一轮（答完）共" in logged and "sk-test-not-real" not in logged
+
+
+# ---- 2026-12-14：少和模型来回几次（预读、台账从回复里摘、中途分析不丢、答空重问） ---------------------------------------
+
+def _text_blocks(message):
+    return [b["text"] for b in message["content"] if b.get("type") == "text"]
+
+
+def test_each_ask_carries_the_snapshot_and_ledger_read_beforehand(rig, caplog):
+    from src.live_ops.advisor import PREFETCH_HEAD, PREFETCH_OLD
+    with caplog.at_level("INFO", logger="src.live_ops.advisor"):
+        rig.client.replies.append(_Reply("第 1 次看完"))
+        rig.advisor.ask("现在投流效果怎么样")
+    first = rig.client.calls[0]["messages"][0]
+    texts = _text_blocks(first)
+    assert texts[0] == "现在投流效果怎么样" and texts[1].startswith(PREFETCH_HEAD)
+    data = json.loads(texts[1].split("<untrusted>\n", 1)[1].rsplit("\n</untrusted>", 1)[0])
+    assert set(data) == {"live_snapshot", "live_ledger"} and data["live_snapshot"]["summary_text"]
+    assert "参谋预读快照和账本" in caplog.text
+    for n in (2, 3, 4):
+        rig.client.replies.append(_Reply(f"第 {n} 次看完"))
+        rig.advisor.ask(f"第 {n} 次看盘")
+    sent = rig.client.calls[-1]["messages"]
+    assert _text_blocks(sent[0]) == ["现在投流效果怎么样", PREFETCH_OLD]       # 和 compact 一样：之前的两问留整
+    assert all(_text_blocks(sent[i])[1].startswith(PREFETCH_HEAD) for i in (2, 4, 6))
+
+
+def test_a_prefetch_that_fails_says_why_and_the_ask_goes_on(rig):
+    from src.live_ops.advisor import PREFETCH_HEAD
+
+    def broken(**kwargs):
+        raise RuntimeError("千川连不上 sk-abcdefghijkl")
+    rig.engine.snapshot = broken
+    rig.client.replies.append(_Reply("读不到数，我先说说思路"))
+    assert "读不到数" in rig.advisor.ask("看下盘面")
+    block = _text_blocks(rig.client.calls[0]["messages"][0])[1]
+    assert block.startswith("【程序预读数据没读成：千川连不上") and "sk-abcdefghijkl" not in block
+    assert not block.startswith(PREFETCH_HEAD)
+
+
+def test_advice_lines_are_taken_from_the_answer_without_another_round_trip(rig):
+    rig.client.replies.append(_Reply(
+        "① 盘面诊断：主计划健康\n③ 下一步建议：先关叠投 #1\n\n"
+        "〔记账｜止损〕关停 0 单的叠投 #1\n【记账:观望】主计划先不动\n〔记账｜瞎写〕给渔夫帽开小额测试"))
+    reply = rig.advisor.ask("要不要关")
+    assert len(rig.client.calls) == 1
+    body, ledger = reply.split("📝")
+    assert "记账" not in body and body.strip().endswith("先关叠投 #1")
+    assert "A1、A2、A3" in ledger
+    rows = {r["advice_id"]: r for r in rig.store.list_advice()}
+    assert [rows[i]["category"] for i in ("A1", "A2", "A3")] == ["止损", "观望", "其他"]
+    assert rows["A1"]["summary"] == "关停 0 单的叠投 #1" and all(r["kind"] == "verbal" for r in rows.values())
+
+
+def test_an_answer_without_advice_lines_records_nothing(rig):
+    rig.client.replies.append(_Reply("已记入台账（其实没记）"))
+    reply = rig.advisor.ask("随便聊聊")
+    assert "📝" not in reply and rig.store.list_advice() == []
+
+
+def test_analysis_written_while_calling_a_tool_is_not_lost(rig):
+    analysis = "① 盘面诊断：" + "主计划自身净 ROI 最好，追投拖后腿。" * 6
+    rig.client.replies += [
+        _Reply("我先看下数据", (("live_ledger", {}),)),
+        _Reply(analysis, (("live_videos", {}),)),
+        _Reply("要关就回我一句。"),
+    ]
+    reply = rig.advisor.ask("要不要关")
+    assert reply.startswith(analysis) and reply.endswith("要关就回我一句。") and "我先看下数据" not in reply
+    rig.client.replies += [_Reply(analysis, (("live_ledger", {}),)), _Reply("最后的答复更完整：" + analysis)]
+    again = rig.advisor.ask("再看一次")
+    assert again == "最后的答复更完整：" + analysis                  # 最后那句不比它短：不重复
+
+
+def test_an_empty_answer_is_asked_again_once(rig):
+    from src.agent.llm import ModelError
+    rig.client.replies += [ModelError("bad_answer", "模型的答复是空的。"), _Reply("这次答上来了")]
+    assert rig.advisor.ask("看下盘面") == "这次答上来了"
+    assert len(rig.client.calls) == 2
+    rig.client.replies += [ModelError("bad_answer", "模型的答复是空的。")] * 2
+    assert "参谋暂时没答上来：模型的答复是空的" in rig.advisor.ask("再看")
+    cut = ModelError("bad_answer", "模型的答复被截断，一个字都没出来（max_tokens 可能太小）。")
+    rig.client.replies.append(cut)
+    calls = len(rig.client.calls)
+    assert "被截断" in rig.advisor.ask("再看一次") and len(rig.client.calls) == calls + 1   # 截断不重问

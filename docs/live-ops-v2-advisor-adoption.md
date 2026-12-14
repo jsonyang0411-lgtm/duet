@@ -26,7 +26,7 @@
 1. **① 盘面诊断**：先给核心结论——整体消耗/成交/净 ROI 走势，主计划自身与追投的贡献结构，谁在拉高效率、谁在空烧预算。
 2. **② 原因思考**：基于通用千川全域投放逻辑推断背后原因（例如：主计划消耗占比偏弱/过强、单条素材点击或转化断层、放量空烧拖累整体净 ROI、控本限流跑不动、大计划 ROI 目标与当前转化脱节、刚起量尚需观察等）；若 `<workspace>/handbook.md` 里已有过往场次记录或经验，结合引用，**但不自行编造未写入的死阈值**。
 3. **③ 下一步建议**：明确给出 **1–3 条具体可执行的动作建议**（包括明确建议「先观望不动」也算一条有效建议），写清「建议做什么 + 为什么 + 预期效果/风险」：
-   - 若运营说了「只读 / 先不出单 / 别建单」：**不调用** `live_prepare_*` 工具，仅用文字给出建议（待 Phase 2 接入后可调用 `live_record_advice` 记入台账）；
+   - 若运营说了「只读 / 先不出单 / 别建单」：**不调用** `live_prepare_*` 工具，仅用文字给出建议（建议照下面的「〔记账｜类别〕」行记入台账）；
    - 若运营明确要求操作或执行提案：先调用 `live_prepare_*` 出真实 `Qxx` 待批卡，由程序附在末尾。
 
 ### 2.2 改动范围（Phase 1）
@@ -51,7 +51,7 @@
 - 单条提案 `live_prepare_action`（如 `plan_roi`、`heat_stop`、`heat_edit`）→ 记 **1 条**建议，关联 `plan_ids = ["Q1"]`。
 - 组合叠投 `live_prepare_stack`（同 `group_id = "stack-Q1"`，含 2–6 张卡）→ 合并记 **1 条**建议，关联 `group_id` 与全部 `plan_ids`。
 - 组合重建 `live_prepare_rebuild`（同 `group_id = "rebuild-Q1"`，含关停 + 新建 2 张卡）→ 合并记 **1 条**建议，关联 `group_id` 与 `[stop_id, start_id]`。
-- 纯口头文字建议（未出 `Qxx` 卡，如只读看图建议、观望建议）→ 参谋调 `live_record_advice` 记 **1 条**建议（`plan_ids = []`）。
+- 纯口头文字建议（未出 `Qxx` 卡，如只读看图建议、观望建议）→ 参谋在回复末尾写一行 `〔记账｜类别〕摘要`，程序摘走记 **1 条**建议（`plan_ids = []`）。
 
 #### 2. 状态定义与自动同步规则
 每条建议的 `status` 取值严格限定为 5 种：
@@ -120,11 +120,11 @@ CREATE INDEX IF NOT EXISTS advice_model ON advice(model);
      - `group_id` 与 `plan_ids` 准确关联。
    - 注意：仅对 `source == "ai"` 的提案登记（快轨运营自己手敲的指令和哨兵机械触发的止损不计入大模型采用率，避免污染 AI 统计！）。
 2. **纯口头建议新增 2 个 `LOCAL` 工具（无千川写权限）**：
-   - `live_record_advice`：参数 `category`（枚举）、`summary`（必填）、`rationale`（可选）。仅当本轮给出了明确口头建议且**未**为该建议出 `Qxx` 待批卡时调用；返回 `{"advice_id": "A3", ...}`。程序同时将本轮新建的纯口头 `advice_id` 简短提示在末尾（如 `📝 已记入参谋建议台账：A3（采纳回「采纳 A3」，未采纳回「不采纳 A3 原因」）`），不伪造也不混淆 `Qxx` 卡。
+   - 口头建议（2026-12-14 起不再是工具，省一次和模型的来回）：模型在回复末尾单独一行一条写 `〔记账｜类别〕摘要`（类别同台账枚举，认不出记「其他」），仅当本轮给出了明确口头建议且**未**为该建议出 `Qxx` 待批卡时写；程序摘走这几行、记进台账、从回复里去掉。程序同时将本轮新建的纯口头 `advice_id` 简短提示在末尾（如 `📝 已记入参谋建议台账：A3（采纳回「采纳 A3」，未采纳回「不采纳 A3 原因」）`），不伪造也不混淆 `Qxx` 卡。
    - `live_mark_advice`：参数 `advice_id`（如 `A3`）、`outcome`（`adopted` | `rejected`）、`note`（可选，记录运营给出的原因）。当运营口语反馈某条口头建议采纳与否时调用。
    - 补充守卫：对已有 `Qxx` 卡的 `kind='proposal'` 建议，禁止模型通过 `live_mark_advice` 篡改其状态（必须以真实审批结果为准）。
 3. **更新 `TOOL_NAMES` 与 `playbook.md`**：
-   - 在 `playbook.md` 写明两条极简规则：① 给了明确但未出卡的建议时调 `live_record_advice` 记一笔（同一轮最多记 3 条核心建议，不把寒暄和纯数据复述记成建议）；② 运营口语说某条建议采纳/不采纳时调 `live_mark_advice` 回填结果和原因。
+   - 在 `playbook.md` 写明两条极简规则：① 给了明确但未出卡的建议时在回复末尾写 `〔记账｜类别〕摘要` 行（同一轮最多记 3 条核心建议，不把寒暄和纯数据复述记成建议）；② 运营口语说某条建议采纳/不采纳时调 `live_mark_advice` 回填结果和原因。
 
 ### 3.4 快轨口令与隔离（`src/live_ops/commands.py` + `src/live_ops/watch.py`）
 
@@ -164,6 +164,6 @@ CREATE INDEX IF NOT EXISTS advice_model ON advice(model);
 - **验收标准**：
   1. **老库无损升级**：对仅有 `approvals` 表的既有 `live_ops.db` 打开 `LiveStore`，自动建 `advice` 表且旧审批单 0 丢失。
   2. **提案自动记账与组合合并**：`advisor` 调单条提案、3 条叠投、2 张重建各只记 1 条 `advice`（`source='fast'` / `sentinel` 绝不混入）；单卡/重建/叠投（含部分采纳、全拒、超时过期、平台执行失败）状态自动同步 100% 准确。
-  3. **口头建议与快轨闭环**：`live_record_advice` / `live_mark_advice` 正常工作，禁止篡改带卡提案；快轨 `采用率` / `采用率 全部` / `采用率 YYYY-MM-DD` / `采纳 A1 理由` / `不采纳 A1 理由` 零 LLM 正常响应；`A1` 绝不进入 `Qxx` 审批执行。
+  3. **口头建议与快轨闭环**：`〔记账｜类别〕` 行 / `live_mark_advice` 正常工作，禁止篡改带卡提案；快轨 `采用率` / `采用率 全部` / `采用率 YYYY-MM-DD` / `采纳 A1 理由` / `不采纳 A1 理由` 零 LLM 正常响应；`A1` 绝不进入 `Qxx` 审批执行。
   4. **按模型拆解**：向 `live_ops.db` 写入 `kimi-k3.1-pro` 与 `claude-sonnet` 两个模型的建议记录，`采用率` 输出与下播 `sessions/<日期>-summary.md` 均能准确分别算出两个模型的净采用率与综合采用率。
   5. 全套 `pytest` 含新增 `tests/test_live_ops_v2_adoption.py` 全部通过；`git diff --name-only duet-colleague-main` 同事现有文件仍为 0 改动；不执行任何真实千川 `--execute`。

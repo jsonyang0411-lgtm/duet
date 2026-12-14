@@ -41,6 +41,8 @@ IMAGE_RETRY_GAP_SEC = 1.5
 IMAGE_MAX_RETRIES = 4
 TEXT_IMAGE_MERGE_SEC = 120.0
 IMAGE_CLUE_WORDS = ("图", "照片", "表格", "这张", "上面", "下面")
+ACK_TEXT = "收到，参谋在看数，稍等～"
+ACK_BUSY = "收到，前面还有问题在答，答完接着看这个。"
 HD_IMAGE_HINT = "高清截图已收到（10 分钟内有效）：接着发一句文字说明，参谋会结合图片一起分析。"
 THUMBNAIL_IMAGE_HINT = ("截图已收到，但目前只拿到缩略图（表格小字可能模糊）：请在电脑微信点一下这张图加载原图，"
                         "再发一句文字说明即可自动取高清图分析。")
@@ -147,6 +149,7 @@ class LiveWatch:
         self._tasks: "queue.Queue[Tuple[str, List[str]]]" = queue.Queue(maxsize=8)
         self._last_text_request: Optional[Tuple[str, float]] = None   # 仅内存：最近一次发往参谋的纯文字请求（120s 内补图自动合并）
         self._advisor_thread: Optional[threading.Thread] = None
+        self._asking = False                     # 参谋线程正在答一个问题（入队时据此选回哪句「收到」）
         self.sentinel = Sentinel(settings, engine, store, self.tell, clock=self.clock, sleep=self._sleep, log=self.log)
         self.health = HealthWatch(settings, engine, self._health_send, clock=self.clock, sleep=self._sleep, log=self.log)
         self._start_background = bool(start_background)
@@ -343,12 +346,14 @@ class LiveWatch:
         self._enqueue_advisor(text, all_images)
 
     def _enqueue_advisor(self, text: str, images: List[str]) -> bool:
+        busy = self._asking or not self._tasks.empty()
         try:
             self._tasks.put_nowait((text, images))
-            return True
         except queue.Full:
             self.tell("参谋正在忙，前面还有问题没答完；急事请用快轨口令（查数 / 状态 / 确认 Qxx）。")
             return False
+        self.tell(ACK_BUSY if busy else ACK_TEXT)   # (参谋要想一会儿：先回一句，不让人干等)
+        return True
 
     def _pop_recent_image_text(self) -> Optional[str]:
         recent = self._last_text_request
@@ -434,10 +439,13 @@ class LiveWatch:
                 text, images = self._tasks.get(timeout=0.2)
             except queue.Empty:
                 continue
+            self._asking = True
             try:
                 reply = self.advisor.ask(text, images)
             except Exception as e:
                 reply = f"参谋出错了（{type(e).__name__}）"
+            finally:
+                self._asking = False
             if self.stopping:                       # 退出等待期间慢调用才返回：不再写状态、不再往群里发
                 break
             # Advisor.ask 已在拼接真实待批卡之前清洗过模型文本；这里不能再整体 scrub，否则会把真卡也抹掉
