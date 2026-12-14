@@ -99,7 +99,8 @@ def test_the_links_are_read_without_touching_the_database_and_at_most_every_60_s
     link(d)
     before = path.read_bytes()
     assert linked_refs(path) == {HER} and is_linked(path, HER.upper()) and not is_linked(path, GROUP) and path.read_bytes() == before
-    assert not list(path.parent.glob("dossiers.db-*"))                        # (no journal left behind)
+    assert {p.name for p in path.parent.glob("dossiers.db-*")} <= {"dossiers.db-wal", "dossiers.db-shm"}  # P6 WAL sidecars only
+    assert not (path.parent / "dossiers.db-journal").exists()
     reads = []
     real = scope.dossier.linked_refs
     monkeypatch.setattr(d.w.scopes, "_read", lambda p: reads.append(1) or real(p))

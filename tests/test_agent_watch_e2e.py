@@ -50,6 +50,7 @@ def test_a_creators_line_becomes_a_card_and_the_operators_approval_types_it_once
         Path(settings.config_file).write_text(json.dumps({"relay_url": door.url, "token": TOKEN}), encoding="utf-8")
         from src.agent import settings as agent_settings
         agent_settings.prepare(settings)
+        settings.config["agent"] = {"concurrency": {"chat_workers": 1, "enable_async_operator": False}}
         monkeypatch.setattr(sendkind, "DELIVER_WAIT_SEC", 60.0)
         monkeypatch.setattr(watch, "DELIVER_WAIT_SEC", 60.0)
         # (the watcher's own clock; the client's waiting drives the relay's delivery rounds: every second it waits is a round)
@@ -106,6 +107,7 @@ def test_an_approval_that_wechat_synced_hours_late_is_marked_late_by_the_real_fe
         Path(settings.config_file).write_text(json.dumps({"relay_url": door.url, "token": TOKEN}), encoding="utf-8")
         from src.agent import settings as agent_settings
         agent_settings.prepare(settings)
+        settings.config["agent"] = {"concurrency": {"chat_workers": 1, "enable_async_operator": False}}
         monkeypatch.setattr(sendkind, "DELIVER_WAIT_SEC", 60.0)
         monkeypatch.setattr(watch, "DELIVER_WAIT_SEC", 60.0)
         mine = Clock(now=door.clock.now)

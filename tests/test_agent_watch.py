@@ -39,6 +39,7 @@ class Door:
         self.relay = FakeRelay().start()
         self.settings, self.clock = make_env(tmp_path, self.relay)
         self.settings.config.setdefault("agent", {})["operator_coalesce_sec"] = 0.0  # old one-line tests stay deterministic
+        self.settings.config["agent"]["concurrency"] = {"chat_workers": 1, "enable_async_operator": False}
         self.clock.t = T0
         self.relay.clock = self.clock                      # (the bot's clock goes with the fake one; tests move it apart with ``relay.bot_offset``)
         monkeypatch.setattr(sendkind, "DELIVER_WAIT_SEC", 5.0)
@@ -224,7 +225,7 @@ def test_a_look_that_proposes_sends_the_card_its_pictures_and_the_sheet_to_the_o
 def test_a_look_that_does_nothing_sends_nothing_not_even_a_summary(d):
     d.client.replies += [rep("", ("chat_read", {"target": HER})), rep("不用做什么")]
     d.look()
-    assert d.client.calls and d.reads == [{"target": HER}] and d.relay.went == [] and d.relay.posts() == []
+    assert d.client.calls and d.reads == [{"target": HER, "last": 20}, {"target": HER}] and d.relay.went == [] and d.relay.posts() == []
 
 
 def test_a_question_asked_with_notify_operator_reaches_the_operator(d):

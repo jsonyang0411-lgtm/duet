@@ -169,7 +169,8 @@ def test_watch_pull_two_proposals_ack_and_redacted_state(site, tmp_path, monkeyp
     make_submission(site)
     door = Door(tmp_path, monkeypatch, begin=False)
     door.settings.config["sample_site"] = site.config()
-    door.settings.config["agent"] = {"site_poll_minutes": 1}
+    door.settings.config["agent"] = {"site_poll_minutes": 1, "operator_coalesce_sec": 0,
+                                      "concurrency": {"chat_workers": 1, "enable_async_operator": False}}
     site_api.save_map({SKU: {"shop": "dy", "item_id": "1000001", "sku_id": "2000001", "style": "A726DEMO01A"}},
                       home=door.settings.home)
     store = Dossiers(door.settings.agent_home / "dossiers.db")

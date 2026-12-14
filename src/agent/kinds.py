@@ -138,7 +138,7 @@ class Kind:
         minutes = min(self.s.preview_minutes, ASSIST_FP_MINUTES) if self.assist_fingerprint else self.s.preview_minutes
         return minutes * 60.0
 
-    def enter(self, stack: contextlib.ExitStack, wait: float):
+    def enter(self, stack: contextlib.ExitStack, wait: float, payload: Optional[dict] = None):
         return None
 
     def verify(self, payload: dict) -> str:
@@ -190,11 +190,15 @@ class PlatformKind(Kind):
         catalog = platforms.load_catalog(os.path.realpath(os.path.expanduser(configured))) if configured else None
         return worker, platforms, config, platforms.config(config), catalog
 
-    def enter(self, stack, wait):
+    def enter(self, stack, wait, payload=None):
         platforms = self._env()[1]
-        lock = platforms.CliLock(Path(self.s.home) / "platform" / "cli.lock", wait=wait)
+        names = platforms.action_cli_names((payload or {}).get("action") or {})
+        held = []
         try:
-            return stack.enter_context(lock)
+            for name in sorted(names):                  # one global order for the rare multi-platform preview
+                lock = platforms.CliLock(platforms.cli_lock_path(self.s.home, name), wait=wait)
+                held.append(stack.enter_context(lock))
+            return held[0] if len(held) == 1 else held
         except (TimeoutError, OSError, platforms.Cancelled) as e:
             raise Busy(f"平台命令锁一直没拿到（{type(e).__name__}）：机器人那边在用平台，什么都没动。过一会儿再试。")
 
@@ -838,7 +842,7 @@ def preview_now(kind: Kind, payload: dict) -> Preview:
     """A tool's preview: read-only, under the lock when the kind takes it.  Raises ToolError when it cannot be made."""
     with contextlib.ExitStack() as stack:
         try:
-            held = kind.enter(stack, PREVIEW_WAIT_SEC)
+            held = kind.enter(stack, PREVIEW_WAIT_SEC, payload)
         except Busy as e:
             raise ToolError(str(e))
         return kind.preview(payload, held)

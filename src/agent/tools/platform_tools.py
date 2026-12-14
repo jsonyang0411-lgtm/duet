@@ -57,8 +57,8 @@ class Env:
         except Exception:
             self.day_lock = ""
 
-    def lock(self, wait):
-        return self.platforms.CliLock(self.home / "platform" / "cli.lock", wait=wait)
+    def lock(self, wait, cli=""):
+        return self.platforms.CliLock(self.platforms.cli_lock_path(self.home, cli), wait=wait)
 
 
 def _env(settings) -> Optional[Env]:
@@ -79,9 +79,11 @@ def _read(ctx: Ctx, args: dict) -> ToolResult:
             given = json.loads(given)
         except ValueError:
             given = None
+    spec = env.generic.VIEWS.get(args.get("view")) or {}
+    cli = str(spec.get("cli") or "")
     try:
         text, is_error = env.generic.do_read(args.get("view"), given, cfg=env.cfg, gen=env.gen, home=env.home,
-                                             job_id=job, catalog=env.catalog, lock=env.lock, known=ctx.known,
+                                             job_id=job, catalog=env.catalog, lock=lambda wait: env.lock(wait, cli), known=ctx.known,
                                              day_lock=env.day_lock)
     except Exception as e:                       # (no file lock on this system …: a sentence, never a traceback)
         return ToolResult(f"这一次没查成（{type(e).__name__}）：平台查询出了问题，先不要再试。", error=True)
@@ -119,7 +121,7 @@ def register(registry: Registry, settings) -> None:
         "查她的东西（她的寄样单、定向计划、专属链接、买手专属券）只能查已经知道是她的号：先用 find_creator、creator_card，"
         "或者 xhs.find_buyer / jst.find / jst.lookup 找到她。平台要验证码、登录失效、限流时它会说，那一小时里不要再试。\n" + listing,
         {"type": "object", "properties": {"view": view, "args": {"type": "object"}}, "required": ["view", "args"]},
-        READ, _read))
+        READ, _read, parallel_safe=False))
     registry.add(Tool(
         "platform_help", "看一条平台命令的 --help（只在本机，不联网）：cli 是 xhs / dy / jst，command 是命令（比如 direct-plans）。",
         {"type": "object", "properties": {"cli": {"type": "string"}, "command": {"type": "string"}},

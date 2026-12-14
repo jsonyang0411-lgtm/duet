@@ -27,6 +27,7 @@ Nothing is saved (a restart has no memory of ages, and needs none: the feed keep
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable, Iterable
 
 STALE_SEC = 600.0
@@ -41,44 +42,49 @@ def _num(value: Any) -> bool:
 class Ages:
     def __init__(self, mono: Callable[[], float], wall: Callable[[], float]) -> None:
         self.mono, self.wall = mono, wall
+        self._lock = threading.RLock()
         self.clear()
 
     def clear(self) -> None:
         """The noted events were used (the lines they stand for were read)."""
-        self.noted = False                   # an event of the operator's chat was fetched since
-        self.unknown = False                 # ... one of them cannot say how old it is
-        self.late = False                    # ... one of them is ``late``: WeChat gave it to the bot long after it was typed
-        self._by_mono = self._by_wall = float("-inf")     # max(age_at_fetch - the clock at the fetch), for each of the two clocks
+        with self._lock:
+            self.noted = False                   # an event of the operator's chat was fetched since
+            self.unknown = False                 # ... one of them cannot say how old it is
+            self.late = False                    # ... one of them is ``late``: WeChat gave it to the bot long after it was typed
+            self._by_mono = self._by_wall = float("-inf")     # max(age_at_fetch - the clock at the fetch), for each of the two clocks
 
     def note(self, body: Any, events: Iterable[Any], admin_ref: str) -> None:
         """The events one answer of the feed brought (``body``: the whole answer, for its ``now``)."""
         now = body.get("now") if isinstance(body, dict) else None
-        for e in events:
-            if not (admin_ref and isinstance(e, dict) and e.get("ref") == admin_ref and e.get("who") == "other"):
-                continue
-            self.noted = True
-            self.late = self.late or e.get("late") is True
-            created = e.get("created")
-            if not (_num(now) and _num(created)) or now - created < -FUTURE_SLOP_SEC:
-                self.unknown = True
-                continue
-            age = max(0.0, float(now) - float(created))
-            self._by_mono = max(self._by_mono, age - self.mono())
-            self._by_wall = max(self._by_wall, age - self.wall())
+        with self._lock:
+            for e in events:
+                if not (admin_ref and isinstance(e, dict) and e.get("ref") == admin_ref and e.get("who") == "other"):
+                    continue
+                self.noted = True
+                self.late = self.late or e.get("late") is True
+                created = e.get("created")
+                if not (_num(now) and _num(created)) or now - created < -FUTURE_SLOP_SEC:
+                    self.unknown = True
+                    continue
+                age = max(0.0, float(now) - float(created))
+                self._by_mono = max(self._by_mono, age - self.mono())
+                self._by_wall = max(self._by_wall, age - self.wall())
 
     def age(self) -> Any:
         """The batch's age in seconds now, or None when no event told one."""
-        if self._by_mono == float("-inf"):
-            return None
-        return max(self._by_mono + self.mono(), self._by_wall + self.wall())
+        with self._lock:
+            if self._by_mono == float("-inf"):
+                return None
+            return max(self._by_mono + self.mono(), self._by_wall + self.wall())
 
     def verdict(self) -> str:
         """``FRESH`` (carry it out), ``NO_CLOCK`` (talk is answered, an approval is not), ``OLD`` or ``LATE`` (nothing is carried out)."""
-        if not self.noted:
-            return OLD                       # (lines that no event of this run announced: found at start-up, or after a feed that lost events)
-        age = self.age()
-        if age is not None and age > STALE_SEC:
-            return OLD
-        if self.late:
-            return LATE
-        return NO_CLOCK if self.unknown else FRESH
+        with self._lock:
+            if not self.noted:
+                return OLD                       # (lines that no event of this run announced: found at start-up, or after a feed that lost events)
+            age = self.age()
+            if age is not None and age > STALE_SEC:
+                return OLD
+            if self.late:
+                return LATE
+            return NO_CLOCK if self.unknown else FRESH

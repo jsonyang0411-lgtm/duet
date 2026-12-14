@@ -443,7 +443,7 @@ def cli_lock(env: dict, wait: Optional[float] = None):
     """The worker's one-command-at-a-time lock (cli.lock under ~/.claude-relay/platform), waited for up to ``wait``
     (``lock_wait_sec``); one line when it is busy."""
     wait = number(env["mine"], "lock_wait_sec", LOCK_WAIT_SEC, 1, 300) if wait is None else wait
-    return platforms.CliLock(home() / "platform" / "cli.lock", wait=wait,
+    return platforms.CliLock(platforms.cli_lock_path(home(), "jst"), wait=wait,
                              on_wait=lambda: say(f"（机器人那边有平台命令在跑，等它跑完，最多 {int(wait)} 秒…）"))
 
 

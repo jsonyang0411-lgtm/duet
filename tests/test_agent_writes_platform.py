@@ -283,7 +283,7 @@ def test_a_stopped_item_does_not_run_the_rest_of_a_multi_item_approval(env, node
 def test_the_lock_is_held_around_preview_and_execute(env, node, monkeypatch):
     node.rules([PREVIEW, DONE])
     platforms = env.platforms
-    lock_file = env.home / "platform" / "cli.lock"
+    lock_file = env.home / "platform" / "cli-dy.lock"
     held = {}
 
     def probe(label):
@@ -325,7 +325,7 @@ def test_a_lock_that_cannot_be_had_leaves_the_item_waiting(env, node):
     propose(env)
     P.EXECUTE_WAIT_SEC, saved = 0.2, P.EXECUTE_WAIT_SEC
     try:
-        with env.platforms.CliLock(env.home / "platform" / "cli.lock", wait=1):
+        with env.platforms.CliLock(env.home / "platform" / "cli-dy.lock", wait=1):
             out = env.proposals.operator_line("s1", "执行 1")
     finally:
         P.EXECUTE_WAIT_SEC = saved

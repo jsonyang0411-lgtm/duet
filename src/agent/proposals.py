@@ -153,6 +153,8 @@ class Proposals:
         # (two processes at a time use this file: a terminal and a watcher; a busy database is waited for, not an error)
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False, timeout=30.0)
         self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA busy_timeout = 30000")
+        self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
         self._db.executescript(SCHEMA)
         self._seed_bundle_numbers()
@@ -592,7 +594,7 @@ class Proposals:
             return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
         with contextlib.ExitStack() as stack:
             try:
-                held = kind.enter(stack, EXECUTE_WAIT_SEC)
+                held = kind.enter(stack, EXECUTE_WAIT_SEC, item["payload"])
             except (Busy, ToolError) as e:
                 return stop([f"没有执行：{e}"], "没有执行：平台命令锁没拿到或者平台模块不能用")
             bad = kind.verify(item["payload"])

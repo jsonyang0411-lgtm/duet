@@ -35,18 +35,20 @@ class Marking:
 
     # ── marks: which chats are looked at ──
     def _queue_mark(self, chat: str, scope: str, why: str) -> str:
-        """``chat_scope`` lands here (through ``Session``): queued, applied after the look / the operator's turn (``_apply_marks``).
-        The operator's own chat is never marked; a look at one chat marks that chat only; a look for a parcel marks nothing."""
-        by = self._marking.get("by")
+        return self._queue_mark_for(self._run(), chat, scope, why)
+
+    def _queue_mark_for(self, context, chat: str, scope: str, why: str) -> str:
+        """``chat_scope`` lands in this run's own context; the bound closure keeps worker threads isolated."""
+        by = context.marking.get("by")
         if by == "ships":
             raise ToolError("这一轮是看寄样的动静，不是在看聊天：不用标。")
         if by == "sites":
             raise ToolError("这一轮是看网站提交，不是在看聊天：不用标。")
         if chat == self.admin_ref:
             raise ToolError("这是店主自己的聊天，不能标。")
-        if by == "look" and chat != self._marking.get("focus"):
+        if by == "look" and chat != context.marking.get("focus"):
             raise ToolError("这一轮是在看另一个聊天：只能标正在看的这个。")
-        self._marks_q.append((chat, scope, why))
+        context.marks_q.append((chat, scope, why))
         return (f"记下了：这个聊天标成「{'要看' if scope == OURS else '不用看'}」（{why}）。" +
                 ("这一轮结束以后生效。" if by == "look" else "这一句话处理完以后生效。"))
 

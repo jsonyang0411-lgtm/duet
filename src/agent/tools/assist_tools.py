@@ -228,6 +228,8 @@ class Spec:
 
     def tool(self) -> Tool:
         def run(ctx: Ctx, args: dict) -> ToolResult:
+            if self.name == "products" and "queries" in args:
+                return _products_batch(ctx, self, args)
             return run_command(ctx, self.build(ctx, args), self, args)
         return Tool(self.name, self.about, {"type": "object", "properties": self.props, "required": self.required},
                     self.kind, run)
@@ -338,6 +340,28 @@ def _products(ctx, a):
             *option(a, "limit", "--limit", 1, 30), "--json"]
 
 
+def _products_batch(ctx, spec: "Spec", a: dict) -> ToolResult:
+    if a.get("query") not in (None, ""):
+        raise ToolError("query 和 queries 二选一；批量查多款时只写 queries。")
+    queries = a.get("queries")
+    if not isinstance(queries, list) or not 1 <= len(queries) <= 10:
+        raise ToolError("queries 要写成 1 到 10 个编码 / 关键词的列表。")
+    calls = [(raw, _products(ctx, {**a, "query": raw})) for raw in queries]  # every item is valid before the first subprocess
+    rows = []
+    for raw, argv in calls:
+        one = run_command(ctx, argv, spec, {**a, "query": raw})
+        row = {"query": raw}
+        try:
+            data = json.loads(one.text)
+        except ValueError:
+            data = None
+        row.update(data if isinstance(data, dict) else {"message": one.text})
+        if one.error:
+            row["error"] = True
+        rows.append(row)
+    return ToolResult(fit_json({"results": rows}), error=any(row.get("error") for row in rows))
+
+
 def _shop_goods(ctx, a):
     platform = choice(a, "platform", ("all", "dy", "xhs", "tb", "tm", "ks", "wxsph"), "all")
     by = choice(a, "by", ("item-code", "style-code", "title"), "item-code")
@@ -439,8 +463,8 @@ def specs() -> List[Spec]:
              "name 写她名字里的字，同名的两位用 id（名字后面的 #几）；full 看完整的抖音号 / 小红书号。「聊天里说过、还没核」的号先给店主认。",
              {"name": S, "id": I, "full": B}, [], _card, as_json=True, ids=ids_from_card),
         Spec("products", "查商品目录（kb/products.json，不联网）：编码、颜色、每家店的价和 9 折直播价，从不说库存。query 写编码、款号或标题里的字；"
-             "shop：dy、xhs、tb。标题只拿来核对，认款要按图（hat_match）。",
-             {"query": S, "shop": S, "limit": I}, ["query"], _products, as_json=True),
+             "queries 可一次写最多 10 个编码 / 关键词，按顺序批量返回（与 query 二选一）。shop：dy、xhs、tb。标题只拿来核对，认款要按图（hat_match）。",
+             {"query": S, "queries": {"type": "array", "items": S, "maxItems": 10}, "shop": S, "limit": I}, [], _products, as_json=True),
         Spec("shop_goods", "查聚水潭实时店铺商品（只读）：platform=all 跨页面全部平台，by=item-code 按商品 / SKU 编码、style-code 按款式编码精确搜索。"
              "每行有商品来源 platform、shopId / shopName、productId、title、itemCode。选中一款后，用它的实际 platform + shop + product 再调用一次看全部 SKU。"
              "propose_sample_order 每顶照选中结果写 code、item_id=productId、title、sku_id；shop 写来源平台，cost_shop 可另选成本店铺。"

@@ -106,6 +106,15 @@ class Tool:
     schema: Dict[str, Any]              # JSON schema of the arguments: {"type": "object", "properties": {...}, "required": [...]}
     kind: str                           # READ | LOCAL | WRITE
     run: Callable[[Ctx, dict], ToolResult]
+    parallel_safe: Optional[bool] = None  # READ: default True; read-only LOCAL tools opt in; WRITE: always False
+
+    def __post_init__(self) -> None:
+        if self.kind == WRITE:
+            self.parallel_safe = False
+        elif self.parallel_safe is None:
+            self.parallel_safe = self.kind == READ
+        else:
+            self.parallel_safe = bool(self.parallel_safe)
 
 
 class Registry:

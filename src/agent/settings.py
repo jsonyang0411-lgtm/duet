@@ -16,6 +16,7 @@
       "heartbeat_sec": 120,      # read-only relay keepalive during a slow model turn; 0 or a negative value disables
       "auto_expire_send_hours": 4,  # pure-send cards become stale after this long; 0 disables only this earlier cleanup
       "operator_coalesce_sec": 4.0,  # operator text/picture/file burst window; approval and switch commands never wait
+      "concurrency": {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True},
       "auto_ack": {"text": "…", "cooldown_sec": 1800, "kinds": ["image", "file"],
                     "keywords": ["手卡", "提报"], "ignore_short_patterns": ["^谢谢[～~]*$"]}
     }
@@ -53,6 +54,7 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000}
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0}
+CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
 
 
 class SettingsError(Exception):
@@ -160,6 +162,12 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def concurrency_of(settings: Any) -> Dict[str, Any]:
+    section = (getattr(settings, "config", None) or {}).get("agent") or {}
+    configured = section.get("concurrency") if isinstance(section, dict) else None
+    return {**CONCURRENCY_DEFAULTS, **(configured if isinstance(configured, dict) else {})}
+
+
 def load(config_file: Optional[Path] = None) -> Settings:
     base = home()
     path = Path(config_file) if config_file else base / "config.json"
@@ -174,7 +182,8 @@ def load(config_file: Optional[Path] = None) -> Settings:
     section = config.get("agent") or {}
     if not isinstance(section, dict):
         raise SettingsError("config.json 的 agent 要是一个对象")
-    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "auto_ack", "settle_sec", "heartbeat_sec", "site_tiers"})
+    unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "auto_ack", "settle_sec", "heartbeat_sec", "site_tiers",
+                                                     "concurrency"})
     if unknown:
         raise SettingsError(f"config.json 的 agent 里有不认识的项：{'、'.join(unknown)}")
     if section.get("auto_send") is not None and not isinstance(section.get("auto_send"), dict):
@@ -185,6 +194,17 @@ def load(config_file: Optional[Path] = None) -> Settings:
         raise SettingsError("config.json 的 agent.auto_ack 要是一个对象")
     if section.get("site_tiers") is not None and not isinstance(section.get("site_tiers"), dict):
         raise SettingsError("config.json 的 agent.site_tiers 要是一个对象")
+    concurrency = section.get("concurrency")
+    if concurrency is not None:
+        if not isinstance(concurrency, dict):
+            raise SettingsError("config.json 的 agent.concurrency 要是一个对象")
+        unknown = sorted(set(concurrency) - set(CONCURRENCY_DEFAULTS))
+        if unknown:
+            raise SettingsError(f"config.json 的 agent.concurrency 里有不认识的项：{'、'.join(unknown)}")
+        _int(concurrency.get("chat_workers"), 3, 1, 32, "concurrency.chat_workers")
+        _int(concurrency.get("tool_workers"), 4, 1, 32, "concurrency.tool_workers")
+        if "enable_async_operator" in concurrency and not isinstance(concurrency["enable_async_operator"], bool):
+            raise SettingsError("config.json 的 agent.concurrency.enable_async_operator 要是 true 或 false")
     _int(section.get("site_poll_minutes"), 0, 0, 240, "site_poll_minutes")
     heartbeat = section.get("heartbeat_sec")
     if heartbeat is not None and (isinstance(heartbeat, bool) or not isinstance(heartbeat, (int, float))

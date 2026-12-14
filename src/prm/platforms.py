@@ -2046,6 +2046,25 @@ class Cancelled(Exception):
     """The job was cancelled before its command started (``CliLock`` while it waited): nothing ran."""
 
 
+CLI_LOCK_PLATFORMS = ("dy", "xhs", "jst", "wx")
+
+
+def cli_lock_path(home, cli: str = "") -> Path:
+    """One lock family per browser/tool platform.  Unknown legacy families keep the old shared lock, never no lock."""
+    name = str(cli or "").strip().lower()
+    return Path(home) / "platform" / (f"cli-{name}.lock" if name in CLI_LOCK_PLATFORMS else "cli.lock")
+
+
+def action_cli_names(action: dict) -> tuple:
+    """Lock families an action touches.  Samples-based XHS plans read JST before using XHS: both, in a fixed order."""
+    action = action if isinstance(action, dict) else {}
+    name = str(action.get("action") or "")
+    platform = str((ACTIONS.get(name) or {}).get("platform") or "").lower()
+    if name == "xhs.direct_plan" and action.get("items_from") == "samples":
+        return ("jst", "xhs")
+    return (platform,) if platform in CLI_LOCK_PLATFORMS else ("",)
+
+
 class CliLock:
     """One platform CLI at a time on this Mac (the worker and ``--sync-products`` share the
     browser tabs): an flock on ``path``, waited for up to ``wait`` seconds (``heartbeat()``

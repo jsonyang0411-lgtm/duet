@@ -284,6 +284,7 @@ def test_ctrl_c_in_the_middle_of_two_tool_calls_answers_both_and_closes_the_turn
     def stop(ctx, args):
         raise KeyboardInterrupt
     registry = make_registry(add=add_run, stop=stop)
+    registry.get("stop").parallel_safe = False                 # serial interruption semantics; parallel batches are tested separately
     client = ScriptClient(rep("", ("add", {"a": 1, "b": 1}), ("stop", {}), ("add", {"a": 5, "b": 5})), rep("好"))
     session = new_session(tmp_path, client, registry)
     with pytest.raises(KeyboardInterrupt):

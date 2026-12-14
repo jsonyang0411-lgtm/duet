@@ -22,6 +22,8 @@ Nothing of a text, a name or a file is logged.
 from __future__ import annotations
 
 import secrets
+import threading
+from functools import wraps
 from typing import Any, Callable, List, Optional
 
 from .wechat import LOCAL_FILE, RelayError
@@ -48,10 +50,20 @@ def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _locked(method):
+    """One queue lock also covers its persist callback (an RLock, because save asks for a fresh dump)."""
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class Outbox:
     def __init__(self, relay: Any, mono: Callable[[], float], wait_sec: Callable[[], float], log: Callable[[str], Any],
-                 persist: Callable[[], Any]) -> None:
+                 persist: Callable[[], Any], lock: Any = None) -> None:
         self.relay, self.mono, self.wait, self.log, self.persist = relay, mono, wait_sec, log, persist
+        self._lock = lock or threading.RLock()
         self.items: List[dict] = []
         self.lost: List[int] = []                   # bundle numbers of cards that never got through
         self._pause = 0.0                           # nothing is handed over before this (monotonic)
@@ -67,15 +79,18 @@ class Outbox:
                                                 for k in ("files", "uploads")) for m in items)
                 and isinstance(lost, list) and all(_int(n) for n in lost))
 
+    @_locked
     def dump(self) -> tuple:
         return [{k: m[k] for k in KEPT} for m in self.items], list(self.lost)
 
+    @_locked
     def load(self, items: List[dict], lost: List[int]) -> None:
         self.items = [{"id": m["id"], "text": m["text"], "files": list(m.get("files", [])), "uploads": list(m.get("uploads", [])),
                        "card": int(m.get("card", 0)), "tries": int(m.get("tries", 0)), "at": 0.0} for m in items]
         self.lost = [int(n) for n in lost]
 
     # ── what goes in ──
+    @_locked
     def add(self, text: str, files: Any = (), card: int = 0) -> None:
         self.items.append({"id": new_id(), "text": text, "files": [str(f) for f in files], "uploads": [], "card": int(card),
                            "tries": 0, "at": 0.0})
@@ -96,15 +111,18 @@ class Outbox:
         return self.relay.deliver(send_id, ref, text, [], wait_sec)
 
     # ── when ──
+    @_locked
     def ready(self, now: float, ref: str) -> bool:
         """Something can really be handed over right now."""
         return bool(ref and self.items and now >= self._pause and now >= self.items[0]["at"])
 
+    @_locked
     def next_at(self) -> Optional[float]:
         """The monotonic time the head of the queue can next be tried, or None when nothing waits."""
         return max(self._pause, self.items[0]["at"]) if self.items else None
 
     # ── the delivery ──
+    @_locked
     def flush(self, ref: str) -> None:
         """Hand over what can go, in order, to the chat ``ref``; stop at the first message that cannot go yet."""
         while self.items and ref:

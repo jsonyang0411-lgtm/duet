@@ -275,7 +275,7 @@ def test_whatever_goes_wrong_before_the_executor_leaves_the_item_waiting(store):
     out = store.proposals.operator_line("s1", "执行 1")
     assert "重新预览没做成" in out.text and "RuntimeError" in out.text and store.state() == "proposed"
     assert store.kind.ran == []
-    store.kind.enter = lambda stack, wait: (_ for _ in ()).throw(ToolError("平台模块不能用"))
+    store.kind.enter = lambda stack, wait, payload=None: (_ for _ in ()).throw(ToolError("平台模块不能用"))
     out = store.proposals.operator_line("s1", "执行 1")
     assert "平台模块不能用" in out.text and store.state() == "proposed" and store.kind.ran == []
 
