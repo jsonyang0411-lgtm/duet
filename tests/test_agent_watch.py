@@ -66,6 +66,7 @@ class Door:
         for ref in (HER, GROUP, OTHER) if self.ours else ():
             w.state["marks"].setdefault(ref, {}).update(scope="ours", scope_at=T0)
         w.daily_hour = 24                                  # (the daily line about ignored chats is the tests' own business: tests/test_agent_watch_review.py)
+        w.probe = None                                     # (no platform is asked from a test; the probe's own tests set one: tests/test_agent_p8_resilience.py)
         return w
 
     def begin(self):

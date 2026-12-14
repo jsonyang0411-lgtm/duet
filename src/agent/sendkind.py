@@ -45,7 +45,7 @@ REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "c
            "not_allowed": "机器人的「读聊天」设置不让发到这个聊天", "ttl_sec": "过了时限没来得及发，已经作废",
            "upload_missing": "附件在机器人那边不见了", "files_unsupported": "这个机器人发不了文件",
            "note_failed": "机器人那边记账没成功，没发", "send_error": "微信那边出错了，可能已经发出去了",
-           "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群没有群名，找不到它",
+           "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群在微信里还没有群名（按它的 ref 找过了，微信只能按名字打开聊天）：请在微信里给它起个群名，再回一次「执行」",
            "WRONG_CHAT": "微信打开的不是这个聊天", "NOT_A_GROUP": "这个名字的聊天不是群", "UNKNOWN_NAME": "找不到这个名字的聊天",
            "bookkeeping_failed": "机器人那边记账出了错，可能已经发出去了", "restart": "机器人重启了，不知道发出去没有"}
 UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "只发出去了一部分（话和文件各一半）",
@@ -179,6 +179,17 @@ def _why(error: str) -> Tuple[str, str]:
     return known or (other if re.search("[\u4e00-\u9fff]", other) else "") or "机器人没说清为什么", known or "没说清为什么"
 
 
+NO_NAME_WORDS = ("", "（没有名字）", "(没有名字)", "（没有群名）", "(没有群名)", "（空）")
+
+
+def nameless(name: Any) -> bool:
+    """Is this what a chat WITHOUT a name of its own is shown as (empty, a placeholder, or a raw ``…@chatroom`` id)?  Such a
+    chat is known by its ref alone: a send goes by the ref, and its getting a name later is no rename to be afraid of (the
+    ref cannot point at another chat: the bot refuses a ref that changed, ``chat_changed``)."""
+    text = " ".join(str(name or "").split())
+    return text in NO_NAME_WORDS or text.endswith("@chatroom")
+
+
 class SendKind(Kind):
     name = "send"
     names_others = True
@@ -253,7 +264,7 @@ class SendKind(Kind):
         if ref == str((health.get("agent") or {}).get("admin_ref") or ""):
             return {"name": name, "kind": kind}, OWN_CHAT, ""
         old = payload.get("name")
-        if same_name and old is not None and old != name:
+        if same_name and old is not None and old != name and not nameless(old):
             return {"name": name, "kind": kind}, f"这个聊天改名了：提议的时候叫{framed(old)}，现在叫{framed(name)}，不发了（怕是换了别的聊天）。", ""
         return {"name": name, "kind": kind}, "", ""
 

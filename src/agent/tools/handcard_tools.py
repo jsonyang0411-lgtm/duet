@@ -4,7 +4,8 @@ already has and tests: ``src/prm/handcards.py`` (loaded by its path, never re-im
 What the model gives: which products (the 抖店 item id, a short name of at most 6 characters, the brand line, the audience, the
 selling points, optionally the colours her picture shows, the cell of a 2×2 main image, whether the big brand letters at its
 bottom go, a material word the title also has).  What it NEVER gives, because the renderer derives it from the shop's catalogue
-and its settings file: prices (the live price is the daily price × 0.9 floored), sizes, the stock (always 「充足」), the colour
+and its settings file: prices (the live price is the daily price × 0.9 floored; ``price_mode`` only picks WHICH of the
+renderer's own two prices the live-price column shows, ``final_promo`` = daily × discount × the activity's factor), sizes, the stock (always 「充足」), the colour
 words, the commission, the shipping lines.  What the renderer cannot find stays a red 待定 on the card and is said in its verdict.
 
 How it is called: ``tools/claude_relay/worker.py`` ``make_handcards`` needs a relay job and a client, so it cannot be called here;
@@ -152,10 +153,26 @@ def _folder(ctx: Ctx) -> Path:
     raise ToolError("outbox 里今天的手卡文件夹太多了：请店主清一清。")
 
 
+PRICE_MODE_WORDS = {"live_discount": "直播价 = 日常价打折，有大促时下面另写一行活动到手价",
+                    "final_promo": "直播价一栏直接写最终优惠到手价，下面不再重复写活动价"}
+
+
+def _price_mode(hc: Any, value: Any) -> str:
+    """``price_mode`` as given: one of the renderer's two words, never a number (which column the card shows is the only
+    thing that can be chosen here; every price is still the renderer's own arithmetic)."""
+    if value in (None, ""):
+        return hc.LIVE_DISCOUNT
+    if not isinstance(value, str) or value not in hc.PRICE_MODES:
+        raise ToolError("price_mode 只能写 live_discount（默认：" + PRICE_MODE_WORDS["live_discount"] + "）或 final_promo（"
+                        + PRICE_MODE_WORDS["final_promo"] + "）。这里选的只是卡上显示哪一种口径：价格的数字一个都不能写，"
+                        "全部由程序按商品目录的日常价和店里设好的折扣、活动系数算。")
+    return value
+
+
 def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
-    extra = sorted(set(args) - {"creator", "items", "call"})
+    extra = sorted(set(args) - {"creator", "items", "call", "price_mode"})
     if extra:
-        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 creator、items、call）。")
+        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 creator、items、call、price_mode；价格的数字不能写）。")
     creator = " ".join(str(args.get("creator") or "").split())
     if not creator or len(creator) > 60 or _CONTROL.search(creator):
         raise ToolError("creator 写达人的名字（微信备注或档案里的，用来写卡上的「…专属」；称呼另外写在 call 里更好）。")
@@ -165,16 +182,19 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
         hc = _module()
     except Exception as e:
         raise ToolError(f"手卡的程序（src/prm/handcards.py）读不进来（{type(e).__name__}）：这台电脑做不了手卡，告诉店主。") from None
+    asked_mode = _price_mode(hc, args.get("price_mode"))
     request = _request(hc, args.get("items"), args.get("call"))
     report = hc.config_report(Path(settings.home) / hc.CONFIG_FILE)
     if report["config"] is None:
         raise ToolError(f"这台电脑没有设好直播手卡，做不了：{report['why']}。告诉店主，不要自己去配。")
+    mode, fallback = hc.resolve_price_mode(asked_mode, report["config"].get("promo"), hc.beijing_today())
     workspace = os.path.expanduser(str((settings.config or {}).get("prm_workspace") or ""))
     if not workspace or not Path(workspace).is_dir():
         raise ToolError("config.json 里没有可用的 prm_workspace：手卡要用里面的商品目录（kb/products.json）和主图（assets/products/）。告诉店主。")
     try:
         made, files = hc.make(request, workspace=workspace, config=report["config"], name=creator,
-                              job_id=1_000_000 + secrets.randbelow(9_000_000), home=Path(settings.home) / "platform" / "handcards")
+                              job_id=1_000_000 + secrets.randbelow(9_000_000), home=Path(settings.home) / "platform" / "handcards",
+                              price_mode=mode)
     except Exception as e:                                           # (as the worker: never lose the turn over the cards)
         raise ToolError(f"做手卡出错了（{type(e).__name__}）：{str(e)[:200]}") from None
     if not made["ok"] or not files:
@@ -194,10 +214,13 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
         saved.append(target)
     if not saved:
         raise ToolError("渲染程序没有给出手卡的图：请店主看一下它的设置。")
-    selfcheck.record_handcards(settings, folder, saved, clean=not hc.flagged(made))      # (what the automation goes by: never an attachment)
+    # (what the automation goes by, never an attachment: cards made in another 口径 than the one asked for are the operator's to see first)
+    selfcheck.record_handcards(settings, folder, saved, clean=not hc.flagged(made) and not fallback)
     lines = [f"做好了 {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",
              f"前 {min(SEEN_MAX, len(saved))} 张附在这条回答里给你看" + ("，其余的用 view_image 按路径看。" if len(saved) > SEEN_MAX else "。")
              + "每张都看一遍：卡上红字「待定」的、被截短的，发之前先跟店主说清楚。还没有发给任何人：要发用 propose_wechat_send，files 写这些图的路径。"]
+    if asked_mode != hc.LIVE_DISCOUNT or fallback:
+        lines.append(f"价格口径：{mode}（{PRICE_MODE_WORDS[mode]}）。" + (f"{fallback}。先把这一点告诉店主，不要当成最终优惠价的卡发出去。" if fallback else ""))
     if hc.flagged(made):
         lines.append("这一批有待定或截短的地方（下面的说明里列了）：不要原样发出去。")
     if made.get("note"):
@@ -230,6 +253,10 @@ def register(registry: Registry, settings) -> None:
         {"type": "object", "properties": {
             "creator": {"type": "string", "description": "达人的名字（微信备注或档案里的）"},
             "items": {"type": "array", "minItems": 1, "maxItems": 9, "items": item},
-            "call": {"type": "string", "description": "卡上「XX专属」里的称呼，16 个字以内"}},
+            "call": {"type": "string", "description": "卡上「XX专属」里的称呼，16 个字以内"},
+            "price_mode": {"type": "string", "enum": ["live_discount", "final_promo"],
+                           "description": "卡上直播价一栏的口径，只有店主明说才改：live_discount（默认）直播价 = 日常价打折，大促时下面另写活动到手价；"
+                                          "final_promo 直播价一栏直接写最终优惠到手价、不再重复写活动价（没有在跑的大促会退回默认并说明）。"
+                                          "只选口径，价格数字仍然全部由程序算，不能写"}},
          "required": ["creator", "items"], "additionalProperties": False},
         LOCAL, lambda ctx, args: _make(settings, ctx, args)))

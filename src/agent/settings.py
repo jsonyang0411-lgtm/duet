@@ -19,6 +19,14 @@
       "concurrency": {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True},
       "auto_ack": {"text": "…", "cooldown_sec": 1800, "kinds": ["image", "file"],
                     "keywords": ["手卡", "提报"], "ignore_short_patterns": ["^谢谢[～~]*$"]},
+      "continue_on_unverified_independent": true,  # one 「执行」: an item the platform took but could not read back does not
+                                  # stop the card's items that do not build on it (another product, another creator); false = stop
+      "signed_hello_skip_days": 7,     # a signed-for parcel: no 「收到了吗」 when her linked chat already shows cards, a link /
+                                  # 口令 or her own word of it in these days (0 = always ask as before)
+      "ship_candidate_groups": 2,      # a parcel whose creator has no dossier: this many chats of the most recently active
+      "ship_candidate_recent": 50,     # ``ship_candidate_recent`` whose names look like her nickname go to the operator (0 = none)
+      "platform_alert_hours": 2,       # a platform whose login is lost is told to the operator once in this many hours
+      "platform_probe_minutes": 10,    # how often a platform that is down is asked again (read only; 0 = only by what the looks see)
       "autonomy": {"mode": "semi", …}   # the three-level automation (``AUTONOMY_DEFAULTS`` below, ``autonomy.py``): manual =
                                   # every card waits for 「执行」; semi = the private / group switches as before; full = routine
                                   # replies, standard orders and platform actions are carried out by code, the rest is a card.
@@ -58,7 +66,10 @@ PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000}
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
-            "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0}
+            "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
+            # P8 (each one a typed field of ``Settings`` below)
+            "continue_on_unverified_independent": True, "signed_hello_skip_days": 7, "ship_candidate_groups": 2,
+            "ship_candidate_recent": 50, "platform_alert_hours": 2.0, "platform_probe_minutes": 10}
 CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
 AUTONOMY_MODES = ("manual", "semi", "full")
 RECEIPT_MODES = ("realtime", "compact")
@@ -119,6 +130,12 @@ class Settings:
     preview_minutes: int
     keep_days: int
     workspace: Path
+    continue_on_unverified_independent: bool = True    # proposals._approve: independent items go on past an unverified one
+    signed_hello_skip_days: int = 7                    # ships.signed_skip: how far back her chat is read (0 = off)
+    ship_candidate_groups: int = 2                     # ships.candidates: how many chats are suggested (0 = off)
+    ship_candidate_recent: int = 50                    # … out of this many recently active chats
+    platform_alert_hours: float = 2.0                  # health.PlatformHealth: one alert per platform in this window
+    platform_probe_minutes: int = 10                   # … and how often a platform that is down is asked again (0 = never)
 
     @property
     def agent_home(self) -> Path:
@@ -342,12 +359,28 @@ def load(config_file: Optional[Path] = None) -> Settings:
     workspace = section.get("workspace") or ""
     if not isinstance(workspace, str):
         raise SettingsError("config.json 的 agent.workspace 要是一个文件夹的路径")
+    tolerant = section.get("continue_on_unverified_independent")
+    if tolerant is not None and not isinstance(tolerant, bool):
+        raise SettingsError("config.json 的 agent.continue_on_unverified_independent 要是 true 或 false")
+    alert_hours = section.get("platform_alert_hours")
+    if alert_hours is not None and (not _real(alert_hours) or not 0 <= alert_hours <= 48):
+        raise SettingsError("config.json 的 agent.platform_alert_hours 要是 0 到 48 的小时数（0 = 每次都提醒）")
     return Settings(
         home=base, config=config, config_file=path, provider=provider_of(config),
         max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
         preview_minutes=_int(section.get("preview_minutes"), DEFAULTS["preview_minutes"], 1, 240, "preview_minutes"),
         keep_days=_int(section.get("keep_days"), DEFAULTS["keep_days"], 1, 365, "keep_days"),
-        workspace=Path(workspace).expanduser() if workspace else base / "agent" / "workspace")
+        workspace=Path(workspace).expanduser() if workspace else base / "agent" / "workspace",
+        continue_on_unverified_independent=DEFAULTS["continue_on_unverified_independent"] if tolerant is None else tolerant,
+        signed_hello_skip_days=_int(section.get("signed_hello_skip_days"), DEFAULTS["signed_hello_skip_days"], 0, 60,
+                                    "signed_hello_skip_days"),
+        ship_candidate_groups=_int(section.get("ship_candidate_groups"), DEFAULTS["ship_candidate_groups"], 0, 5,
+                                   "ship_candidate_groups"),
+        ship_candidate_recent=_int(section.get("ship_candidate_recent"), DEFAULTS["ship_candidate_recent"], 1, 200,
+                                   "ship_candidate_recent"),
+        platform_alert_hours=float(DEFAULTS["platform_alert_hours"] if alert_hours is None else alert_hours),
+        platform_probe_minutes=_int(section.get("platform_probe_minutes"), DEFAULTS["platform_probe_minutes"], 0, 240,
+                                    "platform_probe_minutes"))
 
 
 def prepare(settings: Settings) -> None:

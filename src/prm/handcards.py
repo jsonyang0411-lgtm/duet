@@ -656,6 +656,41 @@ def daily_of(item: dict, prices: list) -> tuple:
     return int(value), ""
 
 
+# 价格口径 (P8.2): which price a card's 直播价 column carries.  ``live_discount`` (the default, as always): 日常价 × discount
+# floored, the 大促 line (``promo``) below it while it runs.  ``final_promo``: the column carries the final price itself,
+# 日常价 × discount × promo.factor floored once (``promo_price``), and the line below that would say the same thing again
+# is left out.  Either way every number is this module's, from the catalogue and handcards.json: nobody types a price.
+LIVE_DISCOUNT, FINAL_PROMO = "live_discount", "final_promo"
+PRICE_MODES = (LIVE_DISCOUNT, FINAL_PROMO)
+
+
+def promo_active(promo: Optional[dict], today: date) -> bool:
+    """Does the 大促 line of handcards.json run today (from–until, both days in)?"""
+    return bool(promo) and today <= promo["until"] and not (promo.get("from") and today < promo["from"])
+
+
+def resolve_price_mode(mode, promo: Optional[dict], today: date) -> tuple:
+    """``(the mode the cards are made in, why it is not the one asked for or "")``.  ``final_promo`` without a 大促 that runs
+    today falls back to ``live_discount`` and says so in plain words; a mode nobody knows is a ValueError."""
+    mode = LIVE_DISCOUNT if mode in (None, "") else mode
+    if mode not in PRICE_MODES:
+        raise ValueError(f"price_mode 只能是 {' / '.join(PRICE_MODES)}")
+    if mode == LIVE_DISCOUNT or promo_active(promo, today):
+        return mode, ""
+    if not promo:
+        why = "handcards.json 里没有写大促活动（promo）"
+    elif today > promo["until"]:
+        why = f"大促活动 {promo['until']:%m-%d} 已经结束"
+    else:
+        why = f"大促活动 {promo['from']:%m-%d} 才开始"
+    return LIVE_DISCOUNT, f"要的是「最终优惠到手价」口径，但{why}，现在没有可用的活动：这次按平常的口径做（直播价 = 日常价打折，没有活动价）"
+
+
+def combined_discount(discount: float, factor: float) -> float:
+    """discount × factor in exact decimals (0.9 × 0.85 → 0.765: what the card's 「x 折」 says in ``final_promo``)."""
+    return float((Decimal(str(discount)) * Decimal(str(factor))).normalize())
+
+
 def promo_line(daily: Optional[int], discount: float, promo: Optional[dict], today: date) -> str:
     """The 双11 line of a card (``promo``: from–until, both days in) for this 日常价; "" outside it or without one."""
     if not promo or daily is None or today > promo["until"] or (promo.get("from") and today < promo["from"]):
@@ -783,7 +818,8 @@ def _sells(raw, no: int) -> tuple:
 
 
 def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, today: date, workspace,
-                asked: Optional[list] = None, others: int = 0, reasked: bool = False, douyin_ids=()) -> tuple:
+                asked: Optional[list] = None, others: int = 0, reasked: bool = False, douyin_ids=(),
+                price_mode: str = LIVE_DISCOUNT) -> tuple:
     """The skill's 单子.json for a draft's request: ``(sheet, photos, report)``; its 场次 「<称呼>专属」 (``channel_of``:
     the request's ``call``, else ``name``, her deal's; ``douyin_ids``: her known 抖音号, for the friend add's tail).  ``photos``: per card the main image
     and its crop (``crop_photos``'s plan).  ``report``: ``problems`` (any: no card at all), ``todo`` per card (its null
@@ -793,6 +829,13 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
     it added is left out); ``others``: the files the draft sends besides (one draft carries at most MAX_CARDS);
     ``reasked``: the model was asked once more about its short names (a short name still too long says so)."""
     report: dict = {"problems": [], "notes": [], "todo": {}, "items": [], "crops": [], "cuts": []}
+    try:
+        mode, fallback = resolve_price_mode(price_mode, config.get("promo"), today)
+    except ValueError as e:
+        report["problems"].append(str(e))
+        return None, [], report
+    final = mode == FINAL_PROMO
+    report["price"] = {"asked": price_mode or LIVE_DISCOUNT, "mode": mode, "fallback": fallback}
     products = request.get("products") if isinstance(request, dict) else None
     if not isinstance(products, list) or not products:
         report["problems"].append("草稿要做手卡，可没写是哪几款")
@@ -883,7 +926,12 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
         if cut_audience:
             report["cuts"].append(f"第 {no} 款适用人群截成「{audience}」")
         report["cuts"].extend(sell_cuts)
-        live = floor_price(daily, discount) if daily is not None else None
+        if daily is None:
+            live = None
+        elif final:                              # the final price itself, floored once (never the 直播价 floored again)
+            live = promo_price(daily, discount, config["promo"]["factor"])
+        else:
+            live = floor_price(daily, discount)
         cell = CELLS.get(str(entry.get("photo_cell") or ""))
         cut_bottom = entry.get("cut_bottom") is True
         photos.append({"src": real, "dst": f"产品图/{no:02d}.jpg", "cell": list(cell) if cell else None,
@@ -899,9 +947,13 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
             "audience": audience, "img": f"产品图/{no:02d}.jpg", "id": item_id, "sells": sells,
             "note": "；".join(w for w in (size_note(facts["sizes"]), care_of(material), "拍摄光线略有色差属正常") if w),
         }
-        promo = promo_line(daily, discount, config.get("promo"), today)
-        if promo:
-            product["promo"] = promo
+        if final:
+            if live is not None:
+                product["live"] = live           # (the renderer takes a card's own 直播价 before it works one out)
+        else:
+            promo = promo_line(daily, discount, config.get("promo"), today)
+            if promo:
+                product["promo"] = promo
         out.append(product)
         report["todo"][no] = todo
         report["items"].append({"item_id": item_id, "short": short, "daily": daily, "live": live, "todo": todo,
@@ -909,8 +961,10 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
     channel, cut_call = channel_of(request.get("call") or "", name, douyin_ids)
     if cut_call:
         report["cuts"].append(f"称呼截成「{channel}」")
+    shown = combined_discount(discount, config["promo"]["factor"]) if final else discount
+    report["price"].update(discount=discount, factor=config["promo"]["factor"] if final else None)
     sheet = {"channel": channel, "platform": "douyin", "pdf_name": f"{ZIP_NAME}_合集.pdf", "zip_name": ZIP_NAME,
-             "globals": {**house, "discount": discount}, "products": out}
+             "globals": {**house, "discount": shown}, "products": out}
     return sheet, photos, report
 
 
@@ -920,11 +974,19 @@ def note_text(sheet: dict, report: dict, config: dict, today: date, folder: str 
     inferred, the 口径 reused (``source``, ``caveats``), the 双11 line, the stock, the crops, the cuts, where the session
     is kept on the Mac."""
     products = sheet["products"]
-    discount = sheet["globals"]["discount"]
+    price = report.get("price") or {}
+    final = price.get("mode") == FINAL_PROMO
+    discount = price.get("discount") if final else sheet["globals"]["discount"]
+
+    def live_of(p: dict) -> int:
+        return p["live"] if final and p.get("live") is not None else floor_price(p["daily"], discount)
+
     lines = ["做了 " + str(len(products)) + f" 张手卡（{sheet['channel']}，抖音）："
-             + "；".join(f"第 {n} 款 {p['short']}" + (f" {p['daily']} → 直播 {floor_price(p['daily'], discount)}"
+             + "；".join(f"第 {n} 款 {p['short']}" + (f" {p['daily']} → 直播 {live_of(p)}"
                                                      if p.get("daily") is not None else "")
                         for n, p in enumerate(products, 1))]
+    if price.get("fallback"):
+        lines.append(price["fallback"])
     when = _day(catalog_at)
     if when:
         lines.append(f"价格按 {when} 同步的商品目录（kb/products.md）")
@@ -944,7 +1006,12 @@ def note_text(sheet: dict, report: dict, config: dict, today: date, folder: str 
         line = promo["text"].replace("{N}", "N")
         promo_said = (f"；{line}（N = 日常价 × {discount:g} × {promo['factor']:g} 取整，到 {promo['until']:%m-%d}，"
                       "过了这天草稿就不能发）")
-    lines.append(f"沿用了{source}的口径：{words}；直播价 = 日常价 × {discount:g} 取整{promo_said}"
+    if final:
+        rule = (f"直播价这一栏写的是最终优惠到手价 = 日常价 × {discount:g} × {promo['factor']:g} 取整（卡上写成 "
+                f"{sheet['globals']['discount'] * 10:g} 折，下面不再另写活动价），活动到 {promo['until']:%m-%d}，过了这天这批卡就不能发")
+    else:
+        rule = f"直播价 = 日常价 × {discount:g} 取整{promo_said}"
+    lines.append(f"沿用了{source}的口径：{words}；{rule}"
                  + "".join(f"；{c}" for c in config.get("caveats") or []))
     lines.append(f"库存：卡上一律写「{STOCK}」；真实库存没查（要聚水潭命令行），少的颜色开播前看一眼")
     if report["crops"]:
@@ -1210,7 +1277,8 @@ def session_folder(home, job_id: int, now: Optional[float] = None) -> Path:
 
 def make(request, *, workspace, config: dict, name: str, job_id: int, home, asked: Optional[list] = None,
          others: int = 0, today: Optional[date] = None, heartbeat: Optional[Callable[[], bool]] = None,
-         popen=subprocess.Popen, now: Optional[float] = None, reasked: bool = False, douyin_ids=()) -> tuple:
+         popen=subprocess.Popen, now: Optional[float] = None, reasked: bool = False, douyin_ids=(),
+         price_mode: str = LIVE_DISCOUNT) -> tuple:
     """The cards of one draft's request, ``(verdict, files)``: ``made_block`` and the 1x PNGs to send (the skill's zip
     after them when ``send_zip`` and it fits), or a verdict saying why there are none (and no file).  A catalogue
     synced longer than ``max_catalogue_days`` ago, or whose last sync failed, makes none (``catalogue_problem``).
@@ -1226,7 +1294,7 @@ def make(request, *, workspace, config: dict, name: str, job_id: int, home, aske
         return made_block(False, problems=[stale], catalog_at=synced), []
     sheet, photos, report = build_sheet(request, catalog=info["items"], skus=sku_index(config["skus"]), config=config,
                                         name=name, today=today, workspace=workspace, asked=asked, others=others,
-                                        reasked=reasked, douyin_ids=douyin_ids)
+                                        reasked=reasked, douyin_ids=douyin_ids, price_mode=price_mode)
     if report["problems"]:
         return made_block(False, problems=report["problems"], items=report["items"], catalog_at=synced), []
     hide = (sheet["channel"], sheet["channel"][:-2])        # her 称呼: kept out of what goes back (a script's output)
@@ -1270,7 +1338,8 @@ def make(request, *, workspace, config: dict, name: str, job_id: int, home, aske
     for extra in list(cards_dir.glob("*@2x.png")) + list(cards_dir.glob("*.html")):
         extra.unlink()                                 # (the 1x went back; the zip keeps its own copies)
     promo = config.get("promo")
-    until = promo["until"].isoformat() if promo and any(p.get("promo") for p in sheet["products"]) else ""
+    priced = (report.get("price") or {}).get("mode") == FINAL_PROMO          # (the 直播价 itself is the activity's: it ends with it)
+    until = promo["until"].isoformat() if promo and (priced or any(p.get("promo") for p in sheet["products"])) else ""
     note = note_text(sheet, report, config, today, folder=str(folder).replace(str(Path.home()), "~", 1),
                      catalog_at=synced)
     house = [GLOBAL_LABELS[k] for k in GLOBAL_KEYS if sheet["globals"].get(k) is None]

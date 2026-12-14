@@ -155,7 +155,10 @@ def test_a_question_asked_in_such_a_look_names_the_order_by_its_last_4_character
     baseline(d, waiting())
     d.client.replies += [rep("", ("notify_operator", {"text": "聚水潭没给她的号，档案里对不上"})), rep("问了店主")]
     poll(d, out())
-    assert d.told() == [M + "关于寄样单 …0001：聚水潭没给她的号，档案里对不上"]
+    told = d.told()
+    assert told[0] == M + "关于寄样单 …0001：聚水潭没给她的号，档案里对不上"
+    # (P8.3: nobody could place her, so code adds the recently active groups whose names look like her nickname)
+    assert len(told) == 2 and told[1].startswith("寄样单 …0001没对上聊天") and "连第1个" in told[1]
     assert "聚水潭没给她的号" in json.dumps(d.w._op.history[-1], ensure_ascii=False)
 
 
@@ -195,9 +198,9 @@ def test_a_problem_of_the_erp_is_told_once_and_a_different_one_again_and_the_sam
     d.step(MINUTES)
     d.step(MINUTES)
     assert len(d.told()) == 1                                                   # (the same problem: not again)
-    d.script.put((1, "", "登录过期了"))
+    d.script.put((1, "", "仓库接口超时了"))                    # (a lost login is the health line's: tests/test_agent_p8_resilience.py)
     d.step(MINUTES)
-    assert len(d.told()) == 2 and "登录过期了" in d.told()[1]
+    assert len(d.told()) == 2 and "仓库接口超时了" in d.told()[1]
     d.script.put(printed(waiting()))
     d.step(MINUTES)
     assert len(d.told()) == 2                                                   # (a good poll tells nothing)
