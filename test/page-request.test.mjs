@@ -11,7 +11,7 @@ function stub(script) {
         constructor() { this.status = 0; this.responseText = ''; this.responseURL = ''; log.instances.push(this); }
         open(method, url, async) { if (script.openThrows) throw new Error('open failed'); log.opened.push({ method, url, async }); }
         setRequestHeader(k, v) { if (script.headerThrows) throw new Error('header failed'); log.headers.push([k, v]); }
-        getResponseHeader() { return 'application/json'; }
+        getResponseHeader(name) { return /^content-type$/i.test(name) ? 'application/json' : null; }
         getAllResponseHeaders() { return 'Content-Type: application/json\r\nX-Vc-Bdturing-Parameters: 1\r\n'; }
         send(body) {
             if (script.sendThrows) throw new Error('send failed');

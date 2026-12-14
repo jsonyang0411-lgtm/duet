@@ -2962,3 +2962,63 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 - **命令**：`plan-edit-materials` 新增 `--add-aweme-video <作品 ID>[,…]`（只在全域控成本推商品表单上；乘方 pair 与 `--card-video` 拒绝）。全域表单从此能带回已存的主页视频（`savedMaterialsOf(c, { homepage: true })`），乘方表单照旧拒绝；标题规则只看非主页视频；`--remove-video <作品 ID>` 可摘主页视频。
 - **验证**：离线 `test/qianchuan-plan-edit-materials-aweme-video.test.mjs` 5 条（条目与实抓逐键一致、预览、执行与读回、已在计划不发、按作品 ID 摘下、不在列表与乘方拒绝），整表编辑相关 404 条全过，含全域命令输出的逐字差分守卫。线上只读预览：短檐计划加 12-10 的作品 7717538802251664667，`bodyDiff` 只有 `orderInfo.createMultiProductsCreative`，3 条已存主页视频与新条目的键与键序和实抓一致；未 `--execute`。
 - **未做**：工具本身的第一次真实写；乘方·商品计划加主页视频（保存请求不同，未录）；挂车视频列表只读第一页（30 条）。
+
+
+## 九十二、直播全流程审核后的修复：素材追投、一键起量、搜索抢首屏、直播加热、直播计划视频与读回（2026-12-14；纯离线，业务写 0，未向平台发任何请求）
+
+一份外部只读审核报告列了 4 项 P0、28 项 P1、20 多项 P2。本节是逐条对照源码核实后的处理：成立的修掉并补单测，证伪的不动，要真实平台证据才能定的保持原样并列在最后。**全部只有离线测试，命令没有因此在真实平台上跑过；未提交、未推送。**
+
+**一、止损与误报成功（报告的 4 项 P0）**
+- `heat-edit`：`runWritePlan` 接上 `watched` / `watchFields`。写后名称、模式、目标被改，未传 `--videos` 时素材被换，控成本任务的定向被改，都判 `CHANGED_WITH_SIDE_EFFECT`（退出 1），以前是 `VERIFIED_SUCCESS`。定向指纹只取弹窗会发的键、排序、把 `ecomGuestType 0` / `customCrowdEnabled 0` / 空值当作不存在——这套归一规则没在真机读回上核对过，偏向 fail-closed。
+- `boost-stop`：乘方推直播间计划（`marGoal 2` 且乘方）直接 BLOCKED，不读列表、不发 `optType 6`；以前可能读到空列表判 `NO_CHANGE_NEEDED`。商品乘方的 scene note 只加在非直播计划上（`tools/qc-overall-scene-mutants.mjs` 的 B08 锚点同步）。
+- `boost-stop` / `boost-edit`：一键调速列表改用 `readAllLiveRaiseTasks`（沿用抓包的 `PageSize 10`，最多 5 页）。没读完又找不到在跑任务时 BLOCKED，文案写「只读了 M/N 条」，不再说「没有在跑」。读回用 `untilId`，读到目标任务那一页就停。`boost-start` 的同类指控核实为不成立，未改。
+- `boost-stop`：从列表选出的任务也查 `finish` 标志——不可见或不可点 → BLOCKED；行带 `operation` 块但没有 `finish` 键 → BLOCKED；行完全没有 `operation` → 只 warning、照发。`adDeliveryType 41` 记为失败、不算在跑（`boost-tasks` 每行 `status` 多 `failed`，`boost-edit` 遇到 41 的任务 BLOCKED）。119 仍算在跑（它是「已暂停、主计划开投后自动开启」，见第八十五节），靠 `finish` 检查拦住。
+
+**二、素材追投 `heat-*`**
+- `heat-edit --videos`：含计划 id 或任务 id 报用法错误；任务原来没有的视频，写前问一次视频选择器（同 `heat-start`），不能追投或选择器答业务错误 → BLOCKED；应答与拒单里的 `failedReason` 输出为 `failedVideos`；和行里全部视频比较，所以能用它去掉调控失效的视频。
+- `heat-edit` 5 倍出价规则只在白名单开关 `live_r2_assist_task_material_heat_quota` 为 true 时生效，用页面的浮点算式；「出价不能高于预算」始终检查。
+- `heat-edit`：`restore` 始终为空（`restorable: false`）；有 `operation` 块但缺 `edit` 键 → BLOCKED；读回只同步了一部分时接着只读等（2.5 / 4 / 6 秒，不重发）；换视频、`Audience` 带 `CustomCrowdEnabled`、净成交ROI 用直播间画面这三种请求的 evidence 降为 B 级。
+- `heat-stop`：有 `operation` 块但缺 `finish` 键 → BLOCKED（依据第八十五节第 2 项、第八十六节第 2 项的真机行形状；文案按状态给出路：119 的说明它没开投不花钱，带可用 `pause` 的指向 `heat-switch --to off`）；批量时被平台点名拒绝的任务不再空等读回。
+- `heat-switch` / `heat-bid` / `heat-edit` 的写前读与读回改为按任务 id 单查（`AssistTaskIDs`，1 页）；`heat-start` 按名称搜索的基线与读回改为每页 100 行、最多 3 页，新任务行还没被识别时继续只读等待。
+- 五条写命令的列表读只请求消耗指标（`WRITE_READ_METRICS`），账户列配置缺净成交 ROI 指标不再让 `heat-stop` 报 `SCHEMA_MISMATCH`。
+- `heat-switch`、`search-boost-switch`：原状态未知时值写成 `(unknown; …)`，不再产出不可执行的 `restore`。
+- `heat-tasks`：空对象单元格算 unknown；带 `--limit` 时统计只算返回的行。`heat-start` 店铺新客列表总页数未知时判不完整，`shopId "0"` 报 `SCHEMA_MISMATCH`。
+
+**三、一键起量与搜索抢首屏**
+- `boost-start`：直播读回的行缺 name / budget / 起止时间，或读出已结束、已删除、41，判 `ACCEPTED_UNVERIFIED`（以前 `VERIFIED_SUCCESS`）；读回没找到时 `taskId` 退回用创建应答的 `data.id`，新增 `taskIdSource`。
+- `boost-stop`：直播读回耐心等 2.5 / 4 / 6 秒；`next` 指向 `boost-tasks`。
+- `boost-edit`：每一步的读回挂在 `steps.<step>.readBack`，第 2 步没读回时顶层不给旧快照；值与 `restore` 改成 `--budget` / `--duration` 能直接接受的裸值；锁只拦要变的字段；新 `EndTime` 不晚于现在 → BLOCKED；改一个字段时另一个也变了判 `CHANGED_WITH_SIDE_EFFECT`。
+- `search-boost-start`：新任务行缺 `externalAction` / `deepExternalAction`、没被识别或读成已删除，判 `ACCEPTED_UNVERIFIED`；应答没带 `data.id` 且列表总数滞后时照旧耐心读。`search-boost-edit-roi` 的 help 不再提不存在的 `--agreement`。
+
+**四、品牌竞价 · 直播加热 `heating-*`**
+- `heating-edit` 新增拦截（什么都不发）：`creativeType` 不是 1 或缺失、带程序化创意（零值壳不算）、托管；抖音号三处来源（`boundUser` / `iesCoreUserId` / `roomMaterial.anchor`）有不合法值（`""`、`"0"`）或互相不一致；创意里混着视频和直推画面；直推画面的 `enableComment` 读到 false；改出价时 `bidEditOperation` 不可改。空的 `roomMaterial: {}` 不再把短视频计划误判成直推画面。
+- `heating-edit`：`spec.audience` 先并进详情的定向再统一规范化，动了 tags 没给 `customCrowdEnabled` 时重算；`--spec` 未知键、`videos` 与 `creatives` 同给或与 `--add-videos` / `--remove-videos` 混用、规范化不了的定向值，报用法错误。直推画面的指纹加 anchor 与创意条数；读回创意 id 变了出 warning。
+- `heating-create`：应答带 `adId` 时按 `ad_iDs` 精确读那一行并核对计划名（历史计划超过 500 条也能核验；名字不符的 id 不进 `createdAdId` 与 `undo`，退回基线差分）；定位到新计划后补读一次 `adDetail`，直推画面要读成直推画面且 anchor 等于请求的抖音号，短视频的作品 id 要一致，不符不判 `VERIFIED_SUCCESS`。`--spec` 未知键、`--audience-type smart` 加自定义定向报用法错误。
+- `heating-switch` 新增 `--from on|off`（发送前重读，对不上判 `STATE_CONFLICT`）；`adOptType 4` 的拦截文案写明是系统暂停。`heating-list` 放量计划的 `bid` / `bidYuan` 读到 `"0"` 输出 null；列表分不出直推画面，要看用 `heating-edit` 预览的 `planBefore.material`。
+
+**五、直播计划、视频与授权**
+- `plan-live-videos`：基础消耗读只把 `PLATFORM_ERROR` / `SCHEMA_MISMATCH` / `HTTP_STATUS` 降级成 `basicCostCheck.error`，断连、超时、墙、登出一律上抛（以前检查的三个错误码全仓不存在，真实断连被吞成退出 0）。
+- `plan-live-video-candidates`：短页加 `hasMore` 不再让后面的满页提前停；游标不前进报 `SCHEMA_MISMATCH`；13 位毫秒时间戳按无效处理。
+- `plan-live-video-add`：已删除计划拦截；打印的请求里签名封面 / 视频地址写占位符（发送用原值）；读回缺键或仍是旧状态时接着等。`plan-live-video-remove`：预览 `steps` 里的 uid 写占位符；等待规则同 add。
+- `aweme-auth-apply`：新增 `--max-pages`（1–99，默认 20）；写后授权列表不完整时先查弹窗兜底，仍无答案继续等。
+- `plan-edit-schedule`、`material-tags-set --plan`：乘方推直播间计划直接 BLOCKED，不再误进商品乘方表单或发列表读。`material-tags-set` 计划模式的 `restoreNote` 写明要带 `--plan`。
+- `uni-live-campaigns` 等直播列表：结尾多读一页确认（算进 `--max-pages`）；总数滞后时保留多出的行并标 `complete: false`。`plan-switch`：系统暂停计划被预检拦下或没发出时，notes 不再说「本次按开启投放」。
+- 建直播计划后的读回：`planFacts` 读抖音号加上 `boundUser[i].id`。罗盘直播复盘的可选字段为 null 时输出 null。
+
+**六、传输**：`src/transport.mjs` 的 `logId`（`x-tt-logid` 的值，供 `fxg sku-list` / `stock-set` 的 `req_token` 用）保留；`http-transport.mjs` 的结果同步带 `logId`。`page-transport-differential` 不重录基线：按去掉这一行的源码算摘要，另有用例钉住这一行恰好出现一次；测试沙盒的 `getResponseHeader` 按头名分流。
+
+**七、核实为不成立、未改**：`boost-start` 写路径只读第一页导致认错任务；`search-boost-start` 缺预算静默跳过上限（缺预算在写前就是 `SCHEMA_MISMATCH`）；`plan-live-video-candidates` 误报 `totalExceeded`；`plan-live-videos` 的 AwemeItemId 正则受标题引号干扰、`readAllPlanLiveVideos` 短页未停。
+
+**八、没有仓库内证据、保持原样（下次真实只读时顺带核对）**
+- `heating-*` 四条写命令改用 `qianchuanWriteContext`（`X-CSRFToken`）、`heating-bid` 补 `readSdkProtection`：要看一次真实请求带没带这个头。
+- 直播 ROI 建议读（`create-reads-live`）是否也答 3001 带数据。
+- 一键调速任务行 `adDeliveryType 100` 的语义；搜索抢首屏失败任务（41）行给不给操作标志。
+- `heating-list` 无数据单元格是否为 `{ value: 0, valueStr: "-" }`（跑一次 `heating-list --raw` 即可定）。
+- `aweme-auth-apply` 的 `canApply === false` 该不该阻断；品牌竞价对系统暂停计划的 `--to on`；`ecpRoi2Goal === ""`。
+- `heat-edit` 新视频的可追投检查在抖音号读不到时以 `ObjectID "0"` 问选择器，选择器对此怎么答没有真机证据。
+
+**九、留给使用者定的两项**：`common.mjs` 把 `adOptType 4` 读成 `status.switch: "unknown"`（改了会动千川全部列表与详情的输出，原值仍在行里）；`material-tags-set --plan` 对 `marGoal 1` 是否只放行乘方（会收紧在用的全域推商品路径）。
+
+**十、验证**：离线分组——`qianchuan-heating-*` 65 条、`qianchuan-heat-*` 151 条、`qianchuan-boost-*` 157 条（含新文件 `qianchuan-boost-guards.test.mjs`）、`qianchuan-search-boost-*` 46 条、直播视频与授权 63 条、传输 73 条，全过。整套 `npm test` 12075 条：11975 通过、8 跳过、1 失败、91 取消；动手前同一工作区是 11973 条：11870 通过、4 失败、91 取消。剩下的 1 个失败（`w0-tools-mutants`）与 91 个取消（`capture-*`、`file-download`、`write-interrupt` 等 8 个文件）在动手前的快照上原样复现，与本次改动无关。修复经独立复审，关键修复逐个还原后确认有测试守着。
+
+**十一、下一场直播前先做**：这些命令的新拦截都没在真实平台上见过。第一次用 `heat-edit`（尤其控成本任务只改预算）、`boost-stop`、`heating-edit` 时先预览；若 `heat-edit` 对一条没人动过的任务报 `CHANGED_WITH_SIDE_EFFECT`，多半是定向归一规则与平台读回不一致，把预览里的 `watched` 与读回对一眼再定。

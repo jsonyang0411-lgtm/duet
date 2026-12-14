@@ -56,6 +56,7 @@ export async function readAvailableVideosPage(t, account, userId, { cursor = '',
 export async function findVideo(t, account, userId, itemId, maxPages) {
     let cursor = '';
     let read = 0;
+    const sent = new Set(['']);
     for (let page = 1; page <= maxPages; page += 1) {
         const what = `抖音号视频列表 page ${page}`;
         const answer = await readAvailableVideosPage(t, account, userId, { cursor, pageSize: PICKER_PAGE_SIZE, what });
@@ -63,6 +64,9 @@ export async function findVideo(t, account, userId, itemId, maxPages) {
         const row = answer.videos.find((v) => v.itemId === itemId) ?? null;
         if (row !== null) return { row, pages: page, read, exhausted: false };
         if (!answer.hasMore || answer.cursor === '' || answer.videos.length === 0) return { row: null, pages: page, read, exhausted: true };
+        // 游标没有前进（与已发出的某个游标相同）：再读只会把同一页读到 maxPages 次，按应答变形处理。
+        if (sent.has(answer.cursor)) throw mismatch(what, 'the answer\'s cursor repeats one already sent: the list is not advancing');
+        sent.add(answer.cursor);
         cursor = answer.cursor;
     }
     return { row: null, pages: maxPages, read, exhausted: false };

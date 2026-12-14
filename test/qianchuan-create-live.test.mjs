@@ -581,6 +581,23 @@ test('a detail without the 抖音号 list is not a match: ACCEPTED_UNVERIFIED an
     assert.match(item(bad).detail, /verification read failed: .*"boundUser" is an object, not a list/);
 });
 
+test('the 抖音号 row as the page reads it (boundUser[0].id, no userId): the created live plan is VERIFIED_SUCCESS; userId wins when a row carries both; a row with neither is still an unreadable detail (audit P1-D3)', async () => {
+    const pageShape = await runWith('ok', [], { tamper: (d) => { d.boundUser = d.boundUser.map((b) => ({ id: b.userId, name: '测试号' })); } });
+    assert.equal(pageShape.code, 0);
+    assert.equal(item(pageShape).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(writes(pageShape).length, 1);
+    // userId first: a row whose `id` is another number is read by its userId, as the 推商品 rows always were
+    const both = await runWith('ok', [], { tamper: (d) => { d.boundUser = d.boundUser.map((b) => ({ userId: b.userId, id: AWEME2 })); } });
+    assert.equal(item(both).outcome, 'VERIFIED_SUCCESS');
+    // only `id`, and it is another 抖音号: read, and not a match
+    const other = await runWith('ok', [], { tamper: (d) => { d.boundUser = [{ id: AWEME2 }]; } });
+    assert.equal(item(other).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(other).detail, /aweme: requested /);
+    const neither = await runWith('ok', [], { tamper: (d) => { d.boundUser = [{ name: '测试号' }]; } });
+    assert.equal(item(neither).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(neither).detail, /verification read failed: .*boundUser\[0\]\.userId is missing, not an id/);
+});
+
 test('an exact adId with an orderId above 2^53 is a good answer for a live plan too: VERIFIED_SUCCESS; an answer with only such an orderId names no plan to read — ACCEPTED_UNVERIFIED and the run says there is no way back to print', async () => {
     const r = await runWith('bigorder');
     assert.equal(r.code, 0, r.err);

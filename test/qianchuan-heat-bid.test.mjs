@@ -272,3 +272,46 @@ test('P2 / P7 for the bid: a listed row that is not a 素材追投 task as the t
     assert.equal(item(lag).outcome, 'VERIFIED_SUCCESS', 'a lagging total does not stop a target the listing holds');
     assert.doesNotMatch(JSON.stringify(r.json()), /not this plan's task/);
 });
+
+/** A configuration that no longer lists the 净成交 ROI metric (one of heat-tasks' DEFAULT_METRICS): a write's reads ask for the 消耗 metric alone and must not depend on it. */
+const withoutNetRoi = (conf) => {
+    for (const g of conf.data.ModuleInfo.DataSetInfo.DataSetGroupInfos) g.MetricOrDimension = g.MetricOrDimension.filter((m) => m.Name !== 'total_prepay_and_pay_settle_roi2_1h_assist');
+};
+const listBodiesOf = (r) => sentTo(r, LIST_PATH).map((s) => JSON.parse(s.body));
+/** A plan with more tasks than ten pages of 100 hold, the target the oldest of them (the last row of the whole table). */
+const crowded = (target) => [...Array.from({ length: 1005 }, (_, i) => task({ id: String(1800000000000010000n + BigInt(i)), name: `历史任务${i}` })), target];
+
+// ---- the audit of 2026-12-14 ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+test('the state, the re-read before the write and the read-back are asked for THIS task alone (AssistTaskIDs, one page of 20, the 消耗 metric only): a plan with more than 1000 tasks is one read each', async () => {
+    const state = freshHeat({ tasks: { [LIVE]: crowded(task()) } });
+    const preview = await go([...ARGS, '--to', '33'], state);
+    assert.equal(preview.code, 0, preview.err);
+    assert.equal(item(preview).blocked, false);
+    assert.equal(sentTo(preview, LIST_PATH).length, 1, 'one list read, not ten pages');
+    const r = await go([...ARGS, '--to', '33', '--from', '30', '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    const bodies = listBodiesOf(r);
+    assert.equal(bodies.length, 3, 'the state read, the re-read before the write, the read-back');
+    for (const b of bodies) {
+        assert.deepEqual(b.Params.AdFilter.AssistTaskFilter, { PrimaryAID: LIVE, AssistTaskScene: 2, AssistTaskIDs: [T1] });
+        assert.equal(b.Params.AdFilter.AdStatusFilterType, 30);
+        assert.deepEqual(b.Params.PageParams, { Page: 1, PageSize: 20 });
+        assert.deepEqual(b.Params.Metrics, ['stat_cost_for_roi2_assist']);
+    }
+    assert.deepEqual([r.json().listing.total, r.json().listing.returned, r.json().listing.complete], [1, 1, true]);
+    assert.equal(bidOf(state), '3300000');
+    const other = await go(['--id', LIVE, '--task', OTHER_TASK, '--to', '33', '--execute'], state);
+    assert.match(item(other, OTHER_TASK).detail, /is not in plan <digits>'s 素材追投 task list as read now/);
+    assert.equal(writesOf(other).length, 0);
+});
+
+test('a configuration that does not list the 净成交 ROI metric does not stop the bid change: its reads ask for the 消耗 metric alone', async () => {
+    const preview = await go([...ARGS, '--to', '33'], freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(preview.code, 0, preview.err);
+    assert.equal(item(preview).outcome, 'PREVIEW');
+    const r = await go([...ARGS, '--to', '33', '--execute'], freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+});

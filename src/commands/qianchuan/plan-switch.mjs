@@ -374,6 +374,7 @@ export async function run(opts, ctx) {
                 watched: Object.fromEntries([...WATCH_FIELDS, ...EXPECT_FIELDS].map((f) => [f, state[f]])),
             };
         });
+        let sentIds = null; // the plans the write request of this run carried (set in send(): after the pre-check and the re-read took theirs out)
         let described = 0; // how many objects the request this run described (and, with --execute, sent) carries
         const request = (accepted) => {
             described = accepted.length;
@@ -396,6 +397,7 @@ export async function run(opts, ctx) {
             describeRequest: request,
             preSendCheck,
             send: (accepted) => {
+                sentIds = new Set(accepted.map((p) => p.id));
                 const built = buildPlanWrite(request(accepted));
                 // What the page warns a start does to other plans, said once, right before the request goes out — a record for whoever
                 // watches the terminal, not a gate (this tool asks nobody; the preview's platformEffects is the place to read it first).
@@ -411,10 +413,14 @@ export async function run(opts, ctx) {
         const evidence = described > 0 ? evidenceOf(to, described, overall?.style) : null;
         // Something was paused: the way back is a start, which is not a clean undo (its own pre-check, its effects on other plans).
         if (to === 'off' && outcome.restore.length > 0) outcome.notes = [...(outcome.notes ?? []), PAUSE_RESTORE_NOTE];
-        if (to === 'on' && systemPausedActiveIds.length > 0) {
+        // Said of the plans this run really sent the start for: one the pre-check refused, the re-read found changed or the transport never took has its reason in its own detail,
+        // and was not "处理" by this run. A preview names the plans a run would start (it asks no pre-check).
+        const notSent = new Set(outcome.items.filter((it) => it.notSent === true).map((it) => it.targetId));
+        const systemPausedNoted = opts.execute ? systemPausedActiveIds.filter((id) => sentIds !== null && sentIds.has(id) && !notSent.has(id)) : systemPausedActiveIds;
+        if (to === 'on' && systemPausedNoted.length > 0) {
             outcome.notes = [
                 ...(outcome.notes ?? []),
-                `计划 ${systemPausedActiveIds.join(', ')} 原状态为「系统暂停」(adOptType ${OPT_TYPE_SYSTEM_PAUSED})，${opts.execute ? '本次' : '预览'}按开启投放（optType 1）处理；系统暂停状态由平台触发，无法恢复回「系统暂停」（restore 不含该计划，如需再次停投请手动暂停 --to off）`,
+                `计划 ${systemPausedNoted.join(', ')} 原状态为「系统暂停」(adOptType ${OPT_TYPE_SYSTEM_PAUSED})，${opts.execute ? '本次' : '预览'}按开启投放（optType 1）处理；系统暂停状态由平台触发，无法恢复回「系统暂停」（restore 不含该计划，如需再次停投请手动暂停 --to off）`,
             ];
         }
         addSceneNotes(outcome, states, sceneEntry(overall));

@@ -14,7 +14,7 @@ import {
 } from '../src/commands/qianchuan/plan-live-videos.mjs';
 import { LIST_PATH as LIVE_PLAN_LIST_PATH } from '../src/commands/qianchuan/live-common.mjs';
 import { DETAIL_PATH, detailOf, plan } from './qianchuan-plan-helpers.mjs';
-import { AAVID, OTHER_SHOP, SHOP, identityAnswer, pageFactory, raw, seenOf } from './qianchuan-write-helpers.mjs';
+import { AAVID, OTHER_SHOP, SHOP, identityAnswer, lostConnection, pageFactory, raw, seenOf } from './qianchuan-write-helpers.mjs';
 
 // 离线测试 `qianchuan plan-live-videos`（只读）：假平台严格模拟 2026-12-02 抓包结构（site_promotion_post_data_video），
 // 全部计划 ID、抖音号 ID、素材 ID、视频 ID、标题、经营数字均为编造假数据。
@@ -952,4 +952,50 @@ test('直播间画面请求体保真、基础消耗核对边界（差额非 0、
     assert.equal(incompleteCheck.diffYuan, null);
     assert.match(incompleteCheck.note, /incomplete/);
     assert.throws(() => planLiveRoomPage({ data: { statsData: { rows: [], totalCount: '1' } } }, 'w'), /SCHEMA_MISMATCH/);
+});
+
+test('大计划基础消耗读取：断连上抛（不降级成 basicCostCheck.error），只有业务拒绝 / 应答变形才降级', async () => {
+    // 断连是这次运行的最后一个请求：不上抛就再没有别的请求暴露它
+    const rLost = await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: () => { throw lostConnection(); } }));
+    assert.equal(rLost.code, 1);
+    assert.match(rLost.err, /CDP_CLOSED/);
+    assert.equal(rLost.out, '', '断连时不输出结果');
+
+    // 业务拒绝照旧降级
+    const rRefused = await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: { status_code: 40001, message: '无权限' } }));
+    assert.equal(rRefused.code, 0, rRefused.err);
+    assert.equal(rRefused.json().basicCostCheck.error.code, 'PLATFORM_ERROR');
+    assert.equal(rRefused.json().basicCostCheck.planBasicCostYuan, null);
+
+    // 应答变形（adInfos 不是列表）照旧降级，主列表结果保留
+    const rShape = await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: { status_code: 0, message: 'success', data: { adInfos: 'nope' } } }));
+    assert.equal(rShape.code, 0, rShape.err);
+    assert.equal(rShape.json().basicCostCheck.error.code, 'SCHEMA_MISMATCH');
+    assert.ok(rShape.json().rows.length > 0);
+
+    // 墙与登出照旧穿透
+    assert.equal((await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: () => raw({ sent: true, status: 429, text: '{}', headerNames: [] }) }))).code, 76);
+    assert.equal((await goCli(['--id', LIVE_CUSTOM], fresh({ planListOverride: { status_code: 40100, message: '登录信息已失效，请重新登录' } }))).code, 77);
+});
+
+test('维度值是数字时：超出安全整数的 materialId 拒读（SCHEMA_MISMATCH），--raw 下数字 materialId 的指标缺失计数与非 --raw 一致', async () => {
+    const big = videoRow();
+    big.dimensions.materialId = { value: 7800000000000000201, valueStr: LEGO_1 };
+    assert.throws(() => planLiveVideos.planVideoRow(big, DEFAULT_METRICS, 0, 'w'), /SCHEMA_MISMATCH[\s\S]*too large to be read exactly|too large to be read exactly/);
+
+    const numeric = () => {
+        const row = videoRow({ omitMetrics: true });
+        row.dimensions.materialId = { value: 780001, valueStr: '780001' };
+        return row;
+    };
+    const plain = await goCli(['--id', LIVE_CUSTOM], fresh({ pages: [[numeric()]] }));
+    assert.equal(plain.code, 0, plain.err);
+    assert.equal(plain.json().rows[0].legoMid, '780001');
+    const rawRun = await goCli(['--id', LIVE_CUSTOM, '--raw'], fresh({ pages: [[numeric()]] }));
+    assert.equal(rawRun.code, 0, rawRun.err);
+    assert.equal(rawRun.json().rows[0].dimensions.materialId.value, 780001);
+    assert.equal(rawRun.json().rowsWithUnknownMetrics, plain.json().rowsWithUnknownMetrics);
+    assert.equal(plain.json().rowsWithUnknownMetrics, 1);
+    assert.ok(plain.json().notes.some((n) => /carried no metrics object/.test(n)));
+    assert.ok(rawRun.json().notes.some((n) => /carried no metrics object/.test(n)), '--raw 下同样写明整行缺 metrics');
 });

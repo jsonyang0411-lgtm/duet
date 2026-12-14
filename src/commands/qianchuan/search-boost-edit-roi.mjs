@@ -16,7 +16,7 @@ import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
 import { runWritePlan, safeText, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
-import { ID_HINT, OUTCOMES_HELP, RESTORE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
+import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
 import {
     DEEP_EXTERNAL_ACTION_NET_ROI, DELETED_CODE, PATHS, ROI_GUARANTEE_WARNING, SEARCH_BOOST_AVAILABILITY_HELP,
@@ -58,7 +58,9 @@ A task not listed, not recognised as Scene 3, deleted, ended, lacking an ROI goa
 Platform locks (operation.editOperation.editable === false or operation.roi2GoalOperation.editable === false) BLOCK with the platform's message.
 A task already at --to needs nothing (NO_CHANGE_NEEDED). The answer checks both status_code and data.results[].flag.
 Read-back: reads the same task list patiently (after 2.5, 4 and 6 s while still at the old value; reads only, never retries the write) and verifies the new ROI goal without side effects on name, budget, deepExternalAction or adOptType.
-Evidence: grade A (captured on wire 2026-12-03, 470-search-roi-4.8.json).${SEARCH_BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}${RESTORE_HELP}`;
+Evidence: grade A (captured on wire 2026-12-03, 470-search-roi-4.8.json).${SEARCH_BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}Restore: the same command with --task <targetId> --to <the value it read before> --from <the value it wrote> (each entry of the run's "restore" list
+is { targetId, to, from }; this command takes one task per run and has no agreement file).
+`;
 
 /** 提取用于读回和副作用检查的任务状态快照。 */
 export function roiTaskState(row) {

@@ -450,3 +450,10 @@ export const get = (p) => `GET ${p}`;
 export const post = (p) => `POST ${p}`;
 export const IDENTITY = get('/ad/api/v1/account/user/info');
 export const today = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+
+/** 帮助文字里出现的每个 --选项 都必须是本命令 options 的键（others：帮助里引用的别的命令的选项，以及全局的 --help）。 */
+export function assertHelpOptionsExist(module, others = []) {
+    const known = new Set([...Object.keys(module.options), 'help', ...others]);
+    const named = [...new Set(module.help.match(/--[a-z][a-z-]*/g) ?? [])].map((x) => x.slice(2));
+    assert.deepEqual(named.filter((x) => !known.has(x)), [], 'the help names only options the command takes');
+}

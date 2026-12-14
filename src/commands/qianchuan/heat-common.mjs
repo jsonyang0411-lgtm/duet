@@ -695,6 +695,8 @@ export function roiSuggestionProblem(roi, s) {
 /**
  * 店铺新客的店铺选择器（ShopSelect，index~8 @22500-23900）：GET new-customer/get-shop-list-by-adv-id { page } → data.ecpShopAuthorications[].ecpShopInfo.shopId，
  * pagination.totalPage；页面没给默认值时只有一家就选它，一家都没有显示「店铺选择不能为空，当前未添加授权店铺」。最多读 10 页。返回店铺 id 列表（店铺名不留）。
+ * `complete` 只在读到了头才为真：读到空页，或读到应答自己说的最后一页（totalPage 是 ≥ 1 的整数或数字文本）。totalPage 缺失 / null / "" / 0 / 别的形状而这一页有店铺时，
+ * 总页数未知（Number(null) 和 Number('') 都是 0，不能当成「只有这一页」）：停在这一页、complete 为假。shopId 必须是 audienceBackModel / createBody 收的 id（不以 0 开头的数字）。
  */
 export async function readGuestShops(t, account) {
     const what = '店铺新客 授权店铺 get-shop-list-by-adv-id';
@@ -707,11 +709,14 @@ export async function readGuestShops(t, account) {
         if (!Array.isArray(list)) throw mismatch(what, `"ecpShopAuthorications" is ${kindOf(list)}, not a list`);
         for (const [i, x] of list.entries()) {
             const id = x?.ecpShopInfo?.shopId;
-            if (typeof id !== 'string' || !/^\d{1,32}$/.test(id)) throw mismatch(what, `ecpShopAuthorications[${i}].ecpShopInfo.shopId is ${kindOf(id)}, not an id`);
+            if (typeof id !== 'string' || !/^[1-9]\d{0,31}$/.test(id)) throw mismatch(what, `ecpShopAuthorications[${i}].ecpShopInfo.shopId is ${kindOf(id)}, not an id`);
             ids.push(id);
         }
-        const total = Number(data.pagination?.totalPage);
-        if (!Number.isSafeInteger(total) || page >= total || list.length === 0) { complete = Number.isSafeInteger(total) || list.length === 0; break; }
+        const sent = data.pagination?.totalPage;
+        const total = typeof sent === 'number' ? (Number.isSafeInteger(sent) && sent >= 1 ? sent : null) : typeof sent === 'string' && /^[1-9]\d{0,8}$/.test(sent) ? Number(sent) : null;
+        if (list.length === 0) { complete = true; break; }
+        if (total === null) break; // the page count is not known: this page is not known to be the last one
+        if (page >= total) { complete = true; break; }
     }
     return { shops: ids, complete };
 }
@@ -719,7 +724,13 @@ export async function readGuestShops(t, account) {
 /** Which shop 店铺新客 targets: the one given (it must be an authorised one), else the only authorised shop. A problem (text) or the id. */
 export function guestShopChoice(given, listing) {
     if (listing.shops.length === 0) return { problem: 'the account has no authorised shop for 店铺新客 (the page: 店铺选择不能为空，当前未添加授权店铺)' };
-    if (given !== null) return listing.shops.includes(given) ? { id: given } : { problem: `--guest-shop ${given} is not one of the account's ${listing.shops.length} authorised shop(s) (get-shop-list-by-adv-id)` };
+    if (given !== null) {
+        if (listing.shops.includes(given)) return { id: given };
+        return {
+            problem: listing.complete ? `--guest-shop ${given} is not one of the account's ${listing.shops.length} authorised shop(s) (get-shop-list-by-adv-id)`
+                : `--guest-shop ${given} is not among the ${listing.shops.length} authorised shop(s) read, and the shop list was not read to its end (get-shop-list-by-adv-id: its page count is unknown or above the pages read): whether it is authorised is not known`,
+        };
+    }
     if (listing.shops.length === 1 && listing.complete) return { id: listing.shops[0] };
     return { problem: `the account has ${listing.shops.length}${listing.complete ? '' : '+'} authorised shops: name the one whose 新客 are targeted with --guest-shop <id>` };
 }

@@ -15,8 +15,8 @@
 //        aavid }
 //    DataTimeRange selects the day of the per-task metrics in data.adStatsMap (default today, Beijing time); data.adInfos itself lists all 一键起量 tasks of the plan ordered by create_time desc
 //    (verified 2026-12-07: tasks from earlier days appear alongside today's task). Paged by Page 1..totalPage (PageSize 10, the page's own captured size) up to --max-pages.
-//    Each row carries id, name, status (adDeliveryType / adDeliveryName / running / ended / deleted; ended codes 51/12/56, deleted 4; note: no running row has been captured yet, so running is
-//    inferred from non-ended non-deleted codes), adOptType, smartBidType, budgetUnits (1/100000 yuan) & budgetYuan, durationSeconds / durationHours (computed from endTime - startTime, because inline
+//    Each row carries id, name, status (adDeliveryType / adDeliveryName / running / ended / deleted / failed; ended codes 51/12/56, deleted 4, failed 41 调控失败; note: no running row has been captured yet, so running is
+//    inferred from non-ended non-deleted non-failed codes), adOptType, smartBidType, budgetUnits (1/100000 yuan) & budgetYuan, durationSeconds / durationHours (computed from endTime - startTime, because inline
 //    duration edits update endTime while dailyDeliverySeconds stays at the initial value), startTime / endTime / createTime / modifyTime (Unix seconds + Beijing text), externalAction /
 //    externalActionName / target (buy 169 | popularity 492), per-day metrics (absent is unknown, never zero), operations (assistTaskInfoMap["1"].operation), editOperation and budgetEditOperation.
 //    A 乘方 live plan (adlabScene 1) is NOT_MODELLED (only 全域 live_roi2_onekeyspeed was captured). 一键控量 (slow) tasks are not in this list.
@@ -72,7 +72,7 @@ First reads the plan's detail (GET /ad/api/creation/v1/ad/ad-detail-plus?adid=<i
 
 1. 推直播间 plan (全域, marGoal 2; 乘方 adlabScene 1 is NOT_MODELLED) — EVIDENCE GRADE A (captured 2026-12-02 / 2026-12-07):
    Reads the plan detail's 「调控 → 一键调速」 list: POST ${PATHS.listRequired} (UseNewChain: true, SophonxDataSetKey: "${LIVE_RAISE_DATASET}", AssistTaskScene: 1, ListAdsModules: [10, 31], PageSize: ${LIVE_RAISE_PAGE_SIZE},
-   newest first). Each row: id, name, status { code, name, running, ended, deleted } (ended codes 51 / 12 / 56, deleted 4; no running row was captured yet, so running is inferred from other codes),
+   newest first). Each row: id, name, status { code, name, running, ended, deleted, failed } (ended codes 51 / 12 / 56, deleted 4, failed 41; no running row was captured yet, so running is inferred from other codes),
    adOptType, smartBidType, budgetUnits (1/100000 yuan, digits) and budgetYuan, durationSeconds and durationHours (endTime - startTime), startTime / endTime / createTime / modifyTime (Unix seconds and
    Beijing text), externalAction / externalActionName / target (buy 169 | popularity 492), per-day metrics for --date (absent is unknown, never zero), operations (assistTaskInfoMap["1"].operation),
    editOperation and budgetEditOperation. A 一键控量 task of a live plan is not in this list.
@@ -134,6 +134,7 @@ export function projectLiveRaiseTask(task) {
             running: task.running,
             ended: task.ended,
             deleted: task.deleted,
+            failed: task.failed ?? false,
         },
         adOptType: task.adOptType ?? null,
         smartBidType: task.smartBidType ?? null,

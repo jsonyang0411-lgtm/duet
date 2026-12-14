@@ -51,6 +51,20 @@ test('a request carries the session cookies of that host only, the session\'s us
     } finally { s.close(); }
 });
 
+test('the result has logId like the page transport\'s: the value of the answer\'s x-tt-logid header, null without one; headerNames stays names', async () => {
+    const s = await serve((req, res) => json(res, { code: 0 }, 200, req.url.startsWith('/with-id') ? { 'x-tt-logid': '20261214TEST0002' } : {}));
+    try {
+        const t = transport(s, [cookie('sid', 'FAKE-1')]);
+        const withId = await t.request(get(s, '/with-id'));
+        assert.equal(withId.logId, '20261214TEST0002');
+        assert.ok(withId.headerNames.includes('x-tt-logid'));
+        assert.ok(!JSON.stringify(withId.headerNames).includes('20261214TEST0002'));
+        const none = await t.request(get(s, '/without'));
+        assert.equal(none.logId, null);
+        assert.ok(!none.headerNames.includes('x-tt-logid'));
+    } finally { s.close(); }
+});
+
 test('nothing is sent without a usable cookie: exit 77, and the server sees nothing', async () => {
     const s = await serve((req, res) => json(res, { code: 0 }));
     try {

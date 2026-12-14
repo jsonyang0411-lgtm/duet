@@ -25,7 +25,8 @@
 // and what the page sends for a horizontal one is not known — a video that is not taller than wide is BLOCKED. ONE video per run: the page sends a list, but only a list of one was seen.
 //
 // STATE AND READ-BACK: check-ad-material-usage. A video the plan already carries needs nothing (NO_CHANGE_NEEDED); after the write the same read again (patient: 2.5, 4 and 6 s while
-// it still says false); VERIFIED_SUCCESS only when it then says true. Never retried. The way back (removing a material from the plan) is not built here: do it in the page.
+// it still says false); VERIFIED_SUCCESS only when it then says true. Never retried. The way back (removing a material from the plan) is a write command of its own: qianchuan plan-live-video-remove --id <plan> --item <itemId> (a preview, then --execute).
+// The read-back waits while the usage read does not yet say the plan carries the video (it says it does not, or does not say): reads only.
 
 import { usageError } from '../../errors.mjs';
 import { OUTCOME } from '../../outcome.mjs';
@@ -46,6 +47,8 @@ export const ADD_PATH = '/ad/api/pmc/v1/uni-promotion/material/add-uni-prom-mate
 export const IN_PLAN = 'in the plan';
 export const NOT_IN_PLAN = 'not in the plan';
 export const NOT_FOUND = '(not among the 抖音号\'s videos read)';
+export const COVER_URL_PLACEHOLDER = '<the first https address of the row\'s imageUrl.urlList: a signed URL, never printed>';
+export const VIDEO_URI_PLACEHOLDER = '<the first address of the row\'s videoUrl.urlList without its https://: a signed URL, never printed>';
 
 export const options = {
     id: { type: 'string' }, item: { type: 'string' }, 'max-pages': { type: 'string' },
@@ -66,10 +69,11 @@ qianchuan heat-start can 追投 it. One request per run: POST ${ADD_PATH}
     productId: "2", teaParams: { uri } } ] } }
 built from the picker's own row of the video (GET ${VIDEOS_PATH}, the videos of the plan's 抖音号, newest first). Request and reads were SEEN ON THE WIRE (the page's own, 2026-12-02).
 Before the write (a preview too): the plan's detail, the 抖音号's videos until the one asked for is found, and GET ${USAGE_PATH} (whether the plan already carries it).
-BLOCKED, nothing sent: a plan that is not a 全域 推直播间 plan or whose detail names no 抖音号; a video that is not among the pages read (give --max-pages, or it is not this 抖音号's);
+BLOCKED, nothing sent: a deleted plan; a plan that is not a 全域 推直播间 plan or whose detail names no 抖音号; a video that is not among the pages read (give --max-pages, or it is not this 抖音号's);
 a row without a cover, a video address, a title or sizes; a video that is not taller than wide (only a vertical one was seen: imageMode 15). A video the plan already carries needs
 nothing (NO_CHANGE_NEEDED). The read-back is the usage read again — patient: after 2.5, 4 and 6 seconds while it still says the plan does not carry the video (reads only; the write is
-never sent again). VERIFIED_SUCCESS only when it then says it does. Taking a material off a plan is not built here: do it in the page.
+never sent again). VERIFIED_SUCCESS only when it then says it does. Taking a material off a plan is a write command of its own: qianchuan plan-live-video-remove --id <plan> --item <itemId>
+(a preview, then --execute). The printed request names the row's signed cover / video addresses by placeholders: they are sent, never printed.
 
 Availability (four levels): (1) registered and previewable; (2) the execution path is implemented and verified OFFLINE against a fake platform that answers in the captured shapes;
 (3) real execution authorized: NO; (4) really run and read back by this command: NO. Evidence grade A (the page's own request, answer and reads were captured; which of a row's
@@ -129,7 +133,8 @@ export async function run(opts, ctx) {
         let found = null;
         let built = null;
         let before = null;
-        if (state.awemeId === null) blocked.push('the plan\'s detail names no 抖音号 (boundUser[0].id): whose videos the picker would list is not known; nothing is sent');
+        if (state.deleted) blocked.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}): nothing is sent`);
+        else if (state.awemeId === null) blocked.push('the plan\'s detail names no 抖音号 (boundUser[0].id): whose videos the picker would list is not known; nothing is sent');
         else {
             found = await findVideo(t, account, state.awemeId, itemId, maxPages);
             if (found.row === null) {
@@ -151,17 +156,23 @@ export async function run(opts, ctx) {
             }),
         }];
         let parts = null;
-        const request = () => { parts = planWriteParts(account, ADD_PATH, body); return parts; };
+        // The printed request: the row's signed cover / video addresses are named by placeholders (docs/WRITE-PLAN.md section 4, point 8) — the request SENT carries the addresses themselves.
+        const shownBody = body === null ? null : addBody(planId, {
+            ...material,
+            coverImage: { ...material.coverImage, webUrl: COVER_URL_PLACEHOLDER },
+            teaParams: { ...material.teaParams, uri: VIDEO_URI_PLACEHOLDER },
+        });
+        const describe = () => { parts = planWriteParts(account, ADD_PATH, shownBody); return parts; };
         let reads = 1;
         let after = null;
         const readBackOnce = async () => { after = await readInUse(t, account, planId, material.videoId); return new Map([[itemId, { value: valueOf(after) }]]); };
-        const { flag: refusal, send } = watchRefusal(async () => sendWrite(t, site, buildPlanWrite(request())));
+        const { flag: refusal, send } = watchRefusal(async () => sendWrite(t, site, buildPlanWrite(planWriteParts(account, ADD_PATH, body))));
         const outcome = await runWritePlan({
             execute: opts.execute, plans, idKind: 'itemId', endpointName: 'add-uni-prom-materials', attempts: () => writeAttempts(t),
-            describeRequest: request,
+            describeRequest: describe,
             send,
             parse: parseCreateAnswer,
-            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && observed.value === p.current, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
+            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && observed.value !== IN_PLAN, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
             readValue: (o) => o.value,
             restorable: false, maxTargets: 1,
         });

@@ -97,6 +97,7 @@ export const OUTWARD_ACTION_WARNING = '【对外操作警示】此操作会向�
 export const options = {
     aweme: { type: 'string' },
     goal: { type: 'string' },
+    'max-pages': { type: 'string' },
     ...ACCOUNT_OPTIONS,
     ...WRITE_OPTIONS,
     ...TRANSPORT_OPTIONS,
@@ -108,6 +109,7 @@ export const help = `dy qianchuan aweme-auth-apply — 向达人抖音号提交�
 
   --aweme <uid>        required: 目标抖音号 uid（纯数字，单次 1 个；即 qianchuan aweme-accounts --goal live 返回的 userId，请求体字段为 awemeUId）
   --goal <g>           营销目标：live（直播全域投放，marGoal 2，默认）。product（商品全域投放，marGoal 1）需传 shopId 且尚未录到真实请求包，当前拒绝
+  --max-pages <n>      非官方抖音号授权列表最多读几页（每页 ${AUTH_LIST_PAGE_SIZE} 条，1–99，默认 ${MAX_AUTH_PAGES}）；列表没读完时不发送，记录多的账户给更大的值
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
 
@@ -121,7 +123,7 @@ One request per run: POST ${PATHS.apply} {"awemeUId":"<uid>","shopId":"","marGoa
 写前只读检查（预览与执行均执行）：
   1) GET ${PATHS.awemeList}（entry=${PICKER_ENTRY}, action=${PICKER_ACTION}, marGoal=${MAR_GOAL_LIVE}, authTypes=${PICKER_AUTH_TYPES}）核验目标抖音号在可选列表中及状态标志；
   2) GET ${PATHS.authList}（非官方抖音号授权列表）核验是否已「授权生效」（authStatus 1）或已有「待确认」申请（authStatus 3）；若已生效或已待确认则直接报 NO_CHANGE_NEEDED（0 写入，避免重复骚扰达人）。
-写后读回：默认耐心轮询 ${PATHS.authList}（2.5 / 4 / 6 秒，仅读回不重试写），若未立即出现待确认/生效记录则补充读取 ${PATHS.awemeList} 核查 uniPromApplyInfo.hasApplied / hasAuthorized；未观察到明确待确认或生效状态时如实报 ACCEPTED_UNVERIFIED（退出码 1），绝不伪造成功。
+写后读回：默认耐心轮询 ${PATHS.authList}（2.5 / 4 / 6 秒，仅读回不重试写），若未立即出现待确认/生效记录（列表没读完时也一样）则补充读取 ${PATHS.awemeList} 核查 uniPromApplyInfo.hasApplied / hasAuthorized；未观察到明确待确认或生效状态时如实报 ACCEPTED_UNVERIFIED（退出码 1），绝不伪造成功。
 Availability: registered and previewable; execution path implemented and verified OFFLINE against a fake platform; real execution NOT yet run.
 Evidence: 写请求体/URL/签名（Grade A，2026-12-07 rec-auth-apply.json blockedRaw 抓包，qc-auth 签名算法已校验吻合）与写前两路只读接口（Grade A，同份录制 200 响应）；写接口真实响应体与写后 authStatus=3（待确认）行形态因录制时拦截未实盘见到，按前端包 uni-aweme-auth/page.js 建模（Grade B）。${OUTCOMES_HELP}`;
 
@@ -138,7 +140,12 @@ export function requestOf(opts) {
     if (!Object.hasOwn(GOALS, rawGoal)) {
         throw usageError('--goal must be live (直播全域投放, marGoal 2); 未录到的营销目标枚举不开放');
     }
-    return { awemeUid, ...GOALS[rawGoal] };
+    let maxAuthPages = MAX_AUTH_PAGES;
+    if (opts['max-pages'] !== undefined) {
+        if (!/^[1-9]\d?$/.test(opts['max-pages'])) throw usageError('--max-pages must be a whole number from 1 to 99');
+        maxAuthPages = Number(opts['max-pages']);
+    }
+    return { awemeUid, ...GOALS[rawGoal], maxAuthPages };
 }
 
 /** 构造与线上抓包逐键一致的 POST 请求体：{"awemeUId":"<uid>","shopId":"","marGoal":2}。 */
@@ -399,7 +406,7 @@ export function summarizeAuthRecords(rows, awemeUid, marGoal = MAR_GOAL_LIVE) {
 }
 
 /** 综合两路只读检查结果，判定当前状态、是否无需变更（noChange）、拦截原因（blocked）与警示（warnings）。 */
-export function evaluateApplyState({ awemeUid, picker, authList, marGoal = MAR_GOAL_LIVE }) {
+export function evaluateApplyState({ awemeUid, picker, authList, marGoal = MAR_GOAL_LIVE, maxAuthPages = MAX_AUTH_PAGES }) {
     const records = summarizeAuthRecords(authList.rows, awemeUid, marGoal);
     const awemeRow = picker.row;
     const warnings = [];
@@ -434,7 +441,7 @@ export function evaluateApplyState({ awemeUid, picker, authList, marGoal = MAR_G
             : `申请授权可选抖音号列表未读完（已读 ${picker.returned}/${picker.total ?? '未知'} 条，${picker.pages} 页），未找到抖音号 ${awemeUid}；为防误发站内信不予发送`);
     }
     if (!authList.complete) {
-        blocked.push(`非官方全域授权列表未读完（已读 ${authList.returned}/${authList.total ?? '未知'} 条，${authList.pages} 页），无法确认是否存在已有生效/待确认申请；为防重复发站内信不予发送`);
+        blocked.push(`非官方全域授权列表未读完（已读 ${authList.returned}/${authList.total ?? '未知'} 条，${authList.pages} 页），无法确认是否存在已有生效/待确认申请；为防重复发站内信不予发送${authList.pages >= maxAuthPages ? `（列表还有后续页：give a larger --max-pages than ${maxAuthPages} to read on）` : ''}`);
     }
     if (records.unknown.length > 0) {
         blocked.push(`非官方全域授权列表中存在未识别的授权状态码 authStatus=${records.unknown[0].authStatus}（inviteId ${records.unknown[0].inviteId}），为防误发站内信不予发送`);
@@ -517,8 +524,8 @@ export async function run(opts, ctx) {
         const account = await qianchuanWriteContext(t, opts);
 
         const picker = await readAwemeApplyPicker(t, account, req.awemeUid);
-        const authList = await readUniPromAuthList(t, account);
-        const state = evaluateApplyState({ awemeUid: req.awemeUid, picker, authList, marGoal: req.marGoal });
+        const authList = await readUniPromAuthList(t, account, { maxPages: req.maxAuthPages });
+        const state = evaluateApplyState({ awemeUid: req.awemeUid, picker, authList, marGoal: req.marGoal, maxAuthPages: req.maxAuthPages });
         const beforeInviteIds = new Set(state.records.matched.map((r) => r.inviteId));
 
         if (state.noChangeReason) ctx.note?.(`note: ${state.noChangeReason}`);
@@ -548,7 +555,7 @@ export async function run(opts, ctx) {
         const { flag: refusal, send } = watchRefusal(() => sendWrite(t, site, buildPlanWrite(request())));
 
         const readBackOnce = async () => {
-            const backAuth = await readUniPromAuthList(t, account);
+            const backAuth = await readUniPromAuthList(t, account, { maxPages: req.maxAuthPages });
             const backRecords = summarizeAuthRecords(backAuth.rows, req.awemeUid, req.marGoal);
             const newPending = backRecords.pending.find((r) => !beforeInviteIds.has(r.inviteId)) ?? backRecords.pending[0] ?? null;
             if (newPending !== null) {
@@ -581,16 +588,6 @@ export async function run(opts, ctx) {
                 };
                 return new Map([[req.awemeUid, { value: observed }]]);
             }
-            if (!backAuth.complete) {
-                const observed = '(not listed — auth list incomplete)';
-                lastReadBack = {
-                    status: observed,
-                    verifiedVia: 'get_list_uni_prom_auth',
-                    record: null,
-                    authList: { total: backAuth.total, returned: backAuth.returned, pages: backAuth.pages, complete: backAuth.complete },
-                };
-                return new Map([[req.awemeUid, { value: observed }]]);
-            }
             // 授权列表尚未出现新记录时，补充读取 get-aweme-list-v2 (action=27) 核对 hasApplied / hasAuthorized
             const backPicker = await readAwemeApplyPicker(t, account, req.awemeUid);
             if (backPicker.row?.uniPromApplyInfo?.hasApplied === true) {
@@ -613,6 +610,18 @@ export async function run(opts, ctx) {
                 };
                 return new Map([[req.awemeUid, { value: STATE_AUTHORIZED }]]);
             }
+            if (!backAuth.complete) {
+                // 授权列表没读完（写后总数可能先于行出现）且弹窗也没说已申请 / 已授权：读回还没有答案，标 lagging 让耐心读回继续只读等待（写不重发）。
+                const observed = '(not listed — auth list incomplete)';
+                lastReadBack = {
+                    status: observed,
+                    verifiedVia: 'none',
+                    record: null,
+                    awemeApplyInfo: backPicker.row?.uniPromApplyInfo ?? null,
+                    authList: { total: backAuth.total, returned: backAuth.returned, pages: backAuth.pages, complete: backAuth.complete },
+                };
+                return new Map([[req.awemeUid, { value: observed, lagging: true }]]);
+            }
             lastReadBack = {
                 status: backRecords.status,
                 verifiedVia: 'none',
@@ -632,7 +641,7 @@ export async function run(opts, ctx) {
             describeRequest: request,
             send,
             parse: (data, o) => parseApplyAnswer(data, o, (meta) => { responseMeta = meta; }),
-            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && observed.value === p.current, {
+            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && (observed.value === p.current || observed.lagging === true), {
                 pause: ctx.sleep,
                 refused: () => refusal.refused,
                 onReads: (n) => { readBackReads = n; },

@@ -2,17 +2,71 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as heatEdit from '../src/commands/qianchuan/heat-edit.mjs';
 import { editBody, editWords } from '../src/commands/qianchuan/heat-edit.mjs';
+import { liveAd, liveAnswer, roomEntry } from './qianchuan-live-helpers.mjs';
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
-    AAVID, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OTHER_TASK, SHOP, T1, T2, T3, T4, UPDATE_PATH, freshHeat, get, item, makeHeatGo, noSecrets, post, sentTo, task, writesOf,
+    AAVID, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OTHER_SHOP, OTHER_TASK, SHOP, T1, T2, T3, T4, UPDATE_PATH, WHITELIST_PATH, freshHeat, get, heatPlatform, item, noSecrets, post,
+    runningOps, seenOf, sentTo, task, writesOf,
 } from './qianchuan-heat-tasks-helpers.mjs';
+import { watch } from './qianchuan-watch-helpers.mjs';
+import { pageFactory, runCommand } from './qianchuan-write-helpers.mjs';
 
 // The write `qianchuan heat-edit`: a fake 千川 platform behind the real page transport, and the request FIDELITY check — the body equals, literally, the one the task modal's Edit submit
 // builds for a 放量追投 task of a live plan (uni-pmc as served 2026-12-02: index~161 eX @23658 / @26481 → update-uni-prom-assist-task): { MarGoal, PrimaryAID, AssistTaskID, Scene,
 // SmartBidType 7, the task's own materials, Budget, Duration, Name }. The fake answers only in shapes that code reads; nothing of it was ever seen on the wire. Every id and name is made up.
 // T3 of the fake is the 放量追投 task: 500 yuan, 2 hours (startTime 1795000000, endTime 1795007200), one video; the plan LIVE has a budget of 500 yuan.
 
-const go = makeHeatGo(heatEdit, 'heat-edit');
+// The fake of qianchuan-heat-tasks-helpers.mjs (heatPlatform) answers the task list, the configuration, the whitelist and the edit. What heat-edit asks besides — only for a video that
+// --videos ADDS — is answered here, in the shapes heat-common.mjs reads (as qianchuan-heat-helpers.mjs answers them for heat-start): the plan table's own search (list-required without
+// UseNewChain), its list-optional (the row and its adRoomInfoMap, which names the 抖音号) and the video picker's material list-optional (data.materialInfoMap[<id>].canMaterialHeat).
+//   state.heat[<materialId>]: { enable, reason } | null (an entry without canMaterialHeat) | 'absent' (no entry); a video the map does not name can be boosted
+//   state.heatMode 'error': material list-optional answers a business error; state.noRooms: list-optional names no 抖音号; state.rowMode 'error': the plan table's search
+//   (list-required) answers a business error
+//   state.updateAnswer(body, apply): replaces the edit's answer (`apply()` is the fake's own handling: it applies the edit and gives its answer)
+const OPTIONAL_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-optional';
+const MATERIAL_PATH = '/ad/api/pmc/v1/uni-promotion/material/list-optional';
+const AWEME = '6600000000000000001';
+const QUOTA_FLAG = 'live_r2_assist_task_material_heat_quota';
+function editPlatform(state) {
+    const inner = heatPlatform(state);
+    state.materialBodies = [];
+    return (req) => {
+        const { url, body } = req;
+        const p = url.pathname;
+        const planRow = () => liveAd(LIVE, { smartBidType: state.plans[LIVE].smartBidType });
+        if (p === LIST_PATH && body?.UseNewChain !== true) {
+            if (state.rowMode === 'error') return { status_code: 40002, message: '服务繁忙' };
+            return liveAnswer([planRow()]);
+        }
+        if (p === OPTIONAL_PATH) {
+            const rooms = { [LIVE]: [{ ...roomEntry(1)[0], anchor: { ...roomEntry(1)[0].anchor, id: AWEME } }] };
+            return { status_code: 0, message: 'success', data: { adInfos: [planRow()], ...(state.noRooms ? {} : { adRoomInfoMap: rooms }), moduleErrors: {} } };
+        }
+        if (p === MATERIAL_PATH) {
+            state.materialBodies.push(body);
+            if (state.heatMode === 'error') return { status_code: 40002, message: '服务繁忙' };
+            const map = {};
+            for (const mid of body.LegoMidList) {
+                const h = Object.hasOwn(state.heat ?? {}, mid) ? state.heat[mid] : { enable: true };
+                if (h !== 'absent') map[mid] = h === null ? {} : { canMaterialHeat: h, materialHeatInfo: {} };
+            }
+            return { status_code: 0, message: 'success', data: { materialInfoMap: map } };
+        }
+        if (p === UPDATE_PATH && state.updateAnswer) return state.updateAnswer(body, () => inner(req));
+        return inner(req);
+    };
+}
+/** One run; every run asserts its cleanup, as makeHeatGo does: the COMMAND closed every transport it made, and a usage error (expectMade 0) made none. */
+async function go(argv, state, { expectMade = 1 } = {}) {
+    const factory = pageFactory(editPlatform(state));
+    const w = watch(factory);
+    const r = await runCommand(argv, w.wrap(heatEdit), 'heat-edit', factory, {});
+    assert.equal(w.unclosed(), 0, `the command closed every transport it made (${argv.join(' ')})`);
+    assert.equal(factory.closed, factory.made, `every transport that was made was closed (${argv.join(' ')})`);
+    assert.equal(factory.made, expectMade, `transports made (${argv.join(' ')})`);
+    return { ...r, factory, seen: seenOf(factory), state };
+}
+const VIDEO_READS = [post(LIST_PATH), post(OPTIONAL_PATH), post(MATERIAL_PATH)];
 const BASE = ['--id', LIVE, '--task', T3];
 const ARGS = [...BASE, '--budget', '400', '--duration', '3'];
 const EXEC = ['--execute', '--expect-shop-id', SHOP, '--expect-aavid', AAVID];
@@ -79,6 +133,9 @@ test('usage errors come first, before anything is made or sent', async () => {
         [[...BASE, '--roi', '100.01'], /--roi 100\.01 is outside 0\.01 to 100/],
         [[...BASE, '--roi', '3.255'], /--roi must be plain digits with at most two decimals/],
         [[...BASE, '--roi', 'abc'], /--roi must be plain digits with at most two decimals/],
+        [[...BASE, '--videos', '7400000000000000599,7400000000000000599'], /--videos names the same id twice/],
+        [[...BASE, '--videos', `7400000000000000599,${LIVE}`], /--videos names the plan's own id/],
+        [[...BASE, '--videos', `${T3},7400000000000000599`], /--videos names the task's own id/],
     ];
     for (const [argv, pattern] of cases) {
         const r = await go(argv, freshHeat(), { expectMade: 0 });
@@ -180,8 +237,10 @@ test('BLOCKS — nothing is sent: the page\'s rules, a task of another kind or s
         [[...BASE, '--bid', '30'], freshHeat(), T3, /is a 放量追投 task: it has no bid/],
         [[...BASE, '--roi', '3.25'], freshHeat(), T3, /is a 放量追投 task: it has no ROI goal/],
         [['--id', LIVE, '--task', T1, '--roi', '3.25'], freshHeat(), T1, /is a 控成本追投 \(直播间成交\) task: it has a bid, not an ROI goal/],
-        [['--id', LIVE, '--task', T2, '--budget', '400'], freshHeat(), T2, /is a 控成本追投 task of the goal 支付ROI, not 直播间成交 or 净成交ROI/],
-        [['--id', LIVE, '--task', T1, '--bid', '70'], freshHeat(), T1, /the budget 300 yuan is below 5 × the bid 70 yuan \(the page: 预算建议高于5倍出价，请提高预算或降低出价\): give --budget of at least 350/],
+        [['--id', LIVE, '--task', T2, '--budget', '400'], freshHeat(), T2, /is a 控成本追投 task of the goal 支付ROI, not 直播间成交 or 净成交ROI \(externalAction 169, deepExternalAction 326\)/],
+        [['--id', LIVE, '--task', T1, '--budget', '400'], only(task({ deepExternalAction: 999 })), T1, /is a 控成本追投 task whose goal carries externalAction 169, deepExternalAction 999, which this command has not seen/],
+        [['--id', LIVE, '--task', T1, '--bid', '70'], freshHeat({ whitelist: { [QUOTA_FLAG]: true } }), T1, /the budget 300 yuan is below 5 × the bid 70 yuan.*预算建议高于5倍出价/],
+        [['--id', LIVE, '--task', T1, '--bid', '350'], freshHeat(), T1, /the bid 350 yuan is above the budget 300 yuan: the page refuses it \(出价不能高于预算\)/],
         [['--id', LIVE, '--task', T1, '--budget', '305'], freshHeat(), T1, /would change by 5 yuan \(300 → 305\)/],
         [['--id', LIVE, '--task', T1, '--budget', '400'], only(task({ audience: { gender: '2', district: 'all', guestShopId: '1' } })), T1, /its audience carries "guestShopId", which this command has not seen the modal send back/],
         [['--id', LIVE, '--task', T1, '--budget', '400'], only(task({ audience: undefined })), T1, /its row carries no audience/],
@@ -234,9 +293,14 @@ test('THE MATRIX — refused: FAILED; ignored: ACCEPTED_UNVERIFIED after four re
     assert.deepEqual(wall.seen, [...READS, post(UPDATE_PATH)], 'nothing after the wall');
 });
 
-test('what else moved is said: a task whose name changed with the edit is not hidden', async () => {
+test('what else moved is a SIDE EFFECT, not a success: a task whose name changed with the edit ends CHANGED_WITH_SIDE_EFFECT, exit 1, the write sent once', async () => {
     const r = await go([...ARGS, '--execute'], freshHeat({ sideEffect: true }));
+    assert.equal(r.code, 1);
+    assert.equal(item(r, T3).outcome, 'CHANGED_WITH_SIDE_EFFECT');
+    assert.match(item(r, T3).detail, /name: 测试追投任务C -> 测试追投任务C改/);
+    assert.notEqual(r.json().overall, 'VERIFIED');
     assert.deepEqual(r.json().readBack.movedBesides, ['name']);
+    assert.equal(sentTo(r, UPDATE_PATH).length, 1);
 });
 
 // ---- 控成本追投 (直播间成交): the budget and the bid. The body is the one the page itself sent on 2026-12-02 (four captures; docs/VALIDATION.md section 85); ids and names here are made up.
@@ -264,7 +328,7 @@ test('控成本: a real edit of budget and bid — ONE request with the page\'s 
     const state = roomState();
     const r = await go([...C_ARGS, ...EXEC], state);
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(r.seen, [IDENTITY, ...READS, post(UPDATE_PATH), post(LIST_PATH)]);
+    assert.deepEqual(r.seen, [IDENTITY, ...READS, get(WHITELIST_PATH), post(UPDATE_PATH), post(LIST_PATH)], 'a 直播间成交 task: the account\'s whitelist is read for the 5 × bid rule');
     const [write] = writesOf(r);
     assert.equal(
         write.body,
@@ -500,7 +564,10 @@ test('控成本 · 净成交ROI: BLOCKS and write matrix (refused / ignored / lo
     assert.equal(wall.code, 76);
     assert.deepEqual(wall.seen, [...READS, post(UPDATE_PATH)]);
     const moved = await go([...NR_BASE, '--budget', '320', '--execute'], netRoiState({}, { sideEffect: true }));
+    assert.equal(moved.code, 1);
+    assert.equal(item(moved, T5).outcome, 'CHANGED_WITH_SIDE_EFFECT');
     assert.deepEqual(moved.json().readBack.movedBesides, ['name']);
+    assert.equal(sentTo(moved, UPDATE_PATH).length, 1);
 });
 
 test('控成本 · 直播间成交: audience with EcomGuestType 1 and OwnAwemeNumber also passes through in captured tail order', async () => {
@@ -581,4 +648,305 @@ test('--videos replaces video Mids/VideoLegoMids on 控成本 & 放量 video tas
     assert.deepEqual(b3.Mids, [VID1, MID2]);
     assert.deepEqual(b3.VideoLegoMids, [VID1, MID2]);
     assert.equal(item(nobid, T3).outcome, 'VERIFIED_SUCCESS');
+});
+
+// ---- Review of 2026-12-14: what the read-back must not let through, the video checks, the account's 5 × bid switch, the row's 编辑任务 flag, the one-task listing. Every id is made up.
+const MID_NEW = '7400000000000000599';
+const VID1 = '7400000000000000501';
+const afterWrite = (fn) => (n, s) => { if (s.sinceWrite !== null) fn(s, s.sinceWrite); };
+const dealOf = (st) => st.tasks[LIVE].find((tk) => tk.id === T1);
+
+test('READ-BACK: an audience the platform emptied, or materials it swapped while --videos was not given, is CHANGED_WITH_SIDE_EFFECT (exit 1), never a success', async () => {
+    const cleared = freshHeat();
+    cleared.listHook = afterWrite((s) => { dealOf(s).audience = { district: 'all', audienceType: 2 }; });
+    const a = await go([...C_ARGS, '--execute'], cleared);
+    assert.equal(a.code, 1);
+    assert.equal(item(a, T1).outcome, 'CHANGED_WITH_SIDE_EFFECT');
+    assert.match(item(a, T1).detail, /audienceKey/);
+    assert.equal(sentTo(a, UPDATE_PATH).length, 1);
+
+    const swapped = freshHeat();
+    swapped.listHook = afterWrite((s) => { s.materials[T3] = [{ materialId: '7400000000000000777', videoMaterial: { videoId: 'v9' } }]; });
+    const m = await go([...ARGS, '--execute'], swapped);
+    assert.equal(m.code, 1);
+    assert.equal(item(m, T3).outcome, 'CHANGED_WITH_SIDE_EFFECT');
+    assert.match(item(m, T3).detail, /materialsKey/);
+    assert.equal(sentTo(m, UPDATE_PATH).length, 1);
+});
+
+test('READ-BACK: what the edit itself does is no side effect — the 调控失效 video the modal leaves out, a customCrowdEnabled 0 or ecomGuestType 0 the row gains', async () => {
+    const hinted = freshHeat({ materials: { [T3]: [
+        { materialId: '7400000000000000601', videoMaterial: { videoId: 'v1' } },
+        { materialId: '7400000000000000602', videoMaterial: { videoId: 'v2' }, hint: { text: '调控失效' } },
+    ] } });
+    const h = await go([...BASE, '--budget', '300', '--execute'], hinted);
+    assert.equal(h.code, 0, h.err);
+    assert.deepEqual(JSON.parse(writesOf(h)[0].body).Mids, ['7400000000000000601']);
+    assert.equal(item(h, T3).outcome, 'VERIFIED_SUCCESS');
+
+    const gained = freshHeat({ tasks: { [LIVE]: [task({ audience: { gender: '2', district: 'all', audienceType: 2 } })] } });
+    gained.listHook = afterWrite((s) => { dealOf(s).audience = { customCrowdEnabled: 0, gender: '2', district: 'all', ecomGuestType: 0, audienceType: 2 }; });
+    const g = await go(['--id', LIVE, '--task', T1, '--budget', '400', '--execute'], gained);
+    assert.equal(g.code, 0, g.err);
+    assert.equal(item(g, T1).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(heatEdit.audienceKey({ raw: { ad: { audience: { gender: '2', ecomGuestType: 0, customCrowdEnabled: 0, age: [3] } } } }), '{"age":[3],"gender":"2"}');
+    assert.equal(heatEdit.audienceKey({ raw: { ad: {} } }), '(none)');
+});
+
+test('READ-BACK waits while the task does not read ALL of the request yet: half of it first, a material list that is empty for a moment — reads only, the write sent once', async () => {
+    const half = freshHeat();
+    half.listHook = afterWrite((s, reads) => { taskOf(s).endTime = reads === 0 ? '1795007200' : '1795010800'; });
+    const r = await go([...ARGS, '--execute'], half);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r, T3).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(r.waits, [2500]);
+    assert.equal(r.json().readBack.reads, 2);
+    assert.equal(sentTo(r, UPDATE_PATH).length, 1);
+
+    // --videos: the list reads empty once after the write, then as written
+    const blink = freshHeat({ materials: { [T3]: [{ materialId: VID1, videoMaterial: { videoId: 'a' } }] } });
+    let kept = null;
+    blink.listHook = afterWrite((s, reads) => { if (reads === 0) { kept = s.materials[T3]; s.materials[T3] = []; } else if (kept !== null) { s.materials[T3] = kept; kept = null; } });
+    const v = await go([...BASE, '--videos', `${VID1},${MID_NEW}`, '--execute'], blink);
+    assert.equal(v.code, 0, v.err);
+    assert.equal(item(v, T3).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(v.waits, [2500]);
+    assert.equal(sentTo(v, UPDATE_PATH).length, 1);
+
+    // without --videos the materials are watched: a list that cannot be read is read again, and is "could not be checked" — not a success, not a side effect — when it stays so
+    const gone = freshHeat();
+    gone.listHook = afterWrite((s) => { s.materials[T3] = []; });
+    const g = await go([...ARGS, '--execute'], gone);
+    assert.equal(g.code, 1);
+    assert.notEqual(item(g, T3).outcome, 'VERIFIED_SUCCESS');
+    assert.notEqual(item(g, T3).outcome, 'CHANGED_WITH_SIDE_EFFECT');
+    assert.match(item(g, T3).detail, /materialsKey \(the re-read does not carry it\)/);
+    assert.deepEqual(g.waits, [2500, 4000, 6000]);
+    assert.equal(sentTo(g, UPDATE_PATH).length, 1);
+});
+
+test('restore is empty on purpose (the compared value is a text of several fields): no restore entry, the note, and how to put the task back', async () => {
+    const r = await go([...ARGS, '--execute'], freshHeat());
+    const res = r.json();
+    assert.deepEqual(res.restore, []);
+    assert.ok(item(r, T3).restore === undefined || item(r, T3).restore === null);
+    assert.match((res.notes ?? []).join(' '), /restorable: false/);
+    assert.match(res.undo, /run qianchuan heat-edit again with what "task" shows/);
+    assert.deepEqual([res.task.budgetYuan, res.task.durationHours], ['500', '2']);
+    assert.equal((await go(ARGS, freshHeat())).json().undo, undefined, 'a preview wrote nothing');
+});
+
+test('STOPS: a login problem at the write is exit 77 with nothing after it; another shop than --expect-shop-id is exit 79 with nothing written', async () => {
+    const login = await go([...ARGS, '--execute'], freshHeat({ write: 'login' }));
+    assert.equal(login.code, 77);
+    assert.equal(sentTo(login, UPDATE_PATH).length, 1);
+    assert.deepEqual(login.seen, [...READS, post(UPDATE_PATH)], 'nothing after the login stop');
+    const other = await go([...ARGS, '--execute', '--expect-shop-id', OTHER_SHOP], freshHeat());
+    assert.equal(other.code, 79);
+    assert.equal(writesOf(other).length, 0);
+    assert.equal(taskOf(other.state).budget, '50000000');
+});
+
+test('--videos: a video the task does not carry yet is asked of the video picker with the plan\'s 抖音号 — one that cannot be boosted BLOCKS; a video the task keeps is not asked', async () => {
+    const start = () => freshHeat({ materials: { [T3]: [{ materialId: VID1, videoMaterial: { videoId: 'a' } }] } });
+    const ok = await go([...BASE, '--videos', `${VID1},${MID_NEW}`, ...EXEC], start());
+    assert.equal(ok.code, 0, ok.err);
+    assert.deepEqual(ok.seen, [IDENTITY, ...READS, get(WHITELIST_PATH), ...VIDEO_READS, post(UPDATE_PATH), post(LIST_PATH)]);
+    assert.equal(ok.state.materialBodies.length, 1);
+    assert.deepEqual([ok.state.materialBodies[0].LegoMidList, ok.state.materialBodies[0].ObjectID, ok.state.materialBodies[0].AggregateAid], [[MID_NEW], AWEME, LIVE]);
+    assert.deepEqual(ok.json().checks.videos, [{ materialId: MID_NEW, enable: true, reason: null, listed: true }]);
+    assert.equal(item(ok, T3).outcome, 'VERIFIED_SUCCESS');
+    noSecrets(ok);
+
+    const cases = [
+        [{ heat: { [MID_NEW]: { enable: false, reason: '素材审核未通过' } } }, /video #2 of --videos \(\S+\) cannot be boosted \(canMaterialHeat\.enable is false\): 素材审核未通过/],
+        [{ heat: { [MID_NEW]: 'absent' } }, /video #2 of --videos \(\S+\) cannot be boosted \(the platform's answer has no entry for it\)/],
+        [{ heat: { [MID_NEW]: null } }, /cannot be boosted \(its entry carries no canMaterialHeat\.enable\)/],
+        [{ heatMode: 'error' }, /whether the 1 new video\(s\) of --videos can be boosted could not be read \(material list-optional was refused/],
+    ];
+    for (const [over, pattern] of cases) {
+        for (const extra of [[], ['--execute']]) {
+            const r = await go([...BASE, '--videos', `${VID1},${MID_NEW}`, ...extra], Object.assign(start(), over));
+            assert.equal(item(r, T3).outcome, extra.length ? 'FAILED' : 'PREVIEW', String(pattern));
+            assert.match(item(r, T3).detail, pattern);
+            assert.equal(writesOf(r).length, 0, `nothing sent: ${pattern}`);
+            assert.equal(r.code, extra.length ? 1 : 0);
+        }
+    }
+
+    // removing a video adds none: the picker is not asked, whatever it would say of the one that stays
+    const two = freshHeat({ materials: { [T3]: [{ materialId: VID1, videoMaterial: { videoId: 'a' } }, { materialId: MID_NEW, videoMaterial: { videoId: 'b' } }] }, heat: { [VID1]: { enable: false, reason: '投放中' } } });
+    const less = await go([...BASE, '--videos', VID1, '--execute'], two);
+    assert.equal(less.code, 0, less.err);
+    assert.equal(less.state.materialBodies.length, 0);
+    assert.deepEqual(less.seen, [...READS, post(UPDATE_PATH), post(LIST_PATH)]);
+    assert.equal(item(less, T3).outcome, 'VERIFIED_SUCCESS');
+
+    // a row list-optional names no 抖音号 for: asked without it, and said
+    const noRoom = await go([...BASE, '--videos', `${VID1},${MID_NEW}`], Object.assign(start(), { noRooms: true }));
+    assert.equal(noRoom.state.materialBodies[0].ObjectID, '0');
+    assert.match(noRoom.json().warnings.join(' '), /抖音号 could not be read/);
+
+    // a business refusal of the reads before the picker (the plan table's row, the whitelist) BLOCKS like the picker's own: nothing is sent, the picker is not asked, the run ends normally
+    const before = [
+        [{ rowMode: 'error' }, /could not be read \(the plan table's row \(list-required\) was refused: /],
+        [{ whitelistMode: 'error' }, /could not be read \(get-whitelist was refused: /],
+    ];
+    for (const [over, pattern] of before) {
+        for (const extra of [[], ['--execute']]) {
+            const r = await go([...BASE, '--videos', `${VID1},${MID_NEW}`, ...extra], Object.assign(start(), over));
+            assert.equal(item(r, T3).outcome, extra.length ? 'FAILED' : 'PREVIEW', String(pattern));
+            assert.match(item(r, T3).detail, pattern);
+            assert.equal(writesOf(r).length, 0, `nothing sent: ${pattern}`);
+            assert.equal(r.state.materialBodies.length, 0, `the picker is not asked: ${pattern}`);
+            assert.doesNotMatch(r.json().warnings.join(' '), /抖音号 could not be read/);
+            assert.equal(r.code, extra.length ? 1 : 0);
+        }
+    }
+});
+
+test('--videos is compared with ALL the task\'s videos: naming only the healthy one removes the 调控失效 one; naming them all changes nothing', async () => {
+    const mixed = () => freshHeat({ materials: { [T3]: [
+        { materialId: VID1, videoMaterial: { videoId: 'ok' } },
+        { materialId: '7400000000000000502', videoMaterial: { videoId: 'bad' }, hint: { text: '调控失效' } },
+    ] } });
+    const clean = await go([...BASE, '--videos', VID1, '--execute'], mixed());
+    assert.equal(clean.code, 0, clean.err);
+    assert.equal(writesOf(clean).length, 1);
+    assert.deepEqual(JSON.parse(writesOf(clean)[0].body).Mids, [VID1]);
+    assert.deepEqual([item(clean, T3).outcome, item(clean, T3).currentValue, item(clean, T3).observedValue],
+        ['VERIFIED_SUCCESS', `budget 500 yuan, 2 h, videos ${VID1},7400000000000000502`, `budget 500 yuan, 2 h, videos ${VID1}`]);
+    assert.equal(clean.state.materialBodies.length, 0, 'no video is added');
+    const same = await go([...BASE, '--videos', `7400000000000000502,${VID1}`, '--execute'], mixed());
+    assert.equal(item(same, T3).outcome, 'NO_CHANGE_NEEDED');
+    assert.equal(writesOf(same).length, 0);
+});
+
+test('the platform\'s words for single videos (data.failedReason) are shown: on a refusal (FAILED) and on an acknowledgement (not a success)', async () => {
+    const start = () => freshHeat({ materials: { [T3]: [{ materialId: VID1, videoMaterial: { videoId: 'a' } }] } });
+    const refused = start();
+    refused.updateAnswer = () => ({ status_code: 40001, message: '部分视频不可追投', data: { failedReason: { [MID_NEW]: { reason: `视频 ${MID_NEW} 审核未通过` } } } });
+    const r = await go([...BASE, '--videos', `${VID1},${MID_NEW}`, '--execute'], refused);
+    assert.equal(r.code, 1);
+    assert.equal(item(r, T3).outcome, 'FAILED');
+    assert.deepEqual(r.json().failedVideos, [{ materialId: MID_NEW, reason: '视频 <digits> 审核未通过' }]);
+    assert.deepEqual(r.waits, []);
+    assert.equal(sentTo(r, UPDATE_PATH).length, 1);
+
+    const acked = start();
+    acked.updateAnswer = (body, apply) => { const out = apply(); out.data.failedReason = { [MID_NEW]: { reason: '素材状态不支持追投' } }; return out; };
+    const a = await go([...BASE, '--videos', `${VID1},${MID_NEW}`, '--execute'], acked);
+    assert.equal(a.code, 1);
+    assert.notEqual(item(a, T3).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(a.json().failedVideos, [{ materialId: MID_NEW, reason: '素材状态不支持追投' }]);
+    assert.equal(sentTo(a, UPDATE_PATH).length, 1);
+});
+
+test('控成本 · 直播间成交: the 5 × bid rule is the ACCOUNT\'s (get-whitelist) and is the page\'s floating-point test; the bid is never above the budget', async () => {
+    const tight = (whitelist) => freshHeat({ tasks: { [LIVE]: [task({ budget: '10000000', bid: '5000000' })] }, materials: { [T1]: [{ materialId: VID1, videoMaterial: { videoId: 'a' } }] }, whitelist });
+    const D = ['--id', LIVE, '--task', T1];
+    // the flag off: a task of budget 100 / bid 50 is edited (here: its videos), as the page edits it
+    const off = await go([...D, '--videos', `${VID1},${MID_NEW}`, '--execute'], tight({}));
+    assert.equal(off.code, 0, off.err);
+    assert.equal(off.state.whitelistReads, 1, 'read once, also for the video check');
+    assert.equal(sentTo(off, UPDATE_PATH).length, 1);
+    assert.equal(item(off, T1).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual([off.json().checks.flags[QUOTA_FLAG], off.json().checks.fiveTimesBid], [null, 'not applied (the account flag is not on)']);
+    const offFalse = await go([...D, '--budget', '120', '--execute'], tight({ [QUOTA_FLAG]: false }));
+    assert.equal(item(offFalse, T1).outcome, 'VERIFIED_SUCCESS');
+    // the flag on: the same task is blocked
+    const on = await go([...D, '--videos', `${VID1},${MID_NEW}`, '--execute'], tight({ [QUOTA_FLAG]: true }));
+    assert.equal(on.code, 1);
+    assert.equal(writesOf(on).length, 0);
+    assert.match(item(on, T1).detail, /the budget 100 yuan is below 5 × the bid 50 yuan/);
+    assert.equal(on.json().checks.fiveTimesBid, 'applied');
+    // the page's own arithmetic: 5 × 20.01 = 100.05000000000001 > 100.05
+    const edge = await go([...D, '--budget', '100.05', '--bid', '20.01', '--execute'], freshHeat({ whitelist: { [QUOTA_FLAG]: true } }));
+    assert.equal(edge.code, 1);
+    assert.equal(writesOf(edge).length, 0);
+    assert.match(item(edge, T1).detail, /the budget 100\.05 yuan is below 5 × the bid 20\.01 yuan/);
+    const exact = await go([...D, '--budget', '100', '--bid', '20', '--execute'], freshHeat({ whitelist: { [QUOTA_FLAG]: true } }));
+    assert.equal(exact.code, 0, exact.err);
+    assert.equal(item(exact, T1).outcome, 'VERIFIED_SUCCESS');
+    // the flag off: the bid above the budget is still the page's 「出价不能高于预算」
+    const above = await go([...D, '--bid', '150', '--execute'], tight({}));
+    assert.equal(above.code, 1);
+    assert.equal(writesOf(above).length, 0);
+    assert.match(item(above, T1).detail, /the bid 150 yuan is above the budget 100 yuan: the page refuses it \(出价不能高于预算\)/);
+    // a whitelist that cannot be read stops the run: nothing is sent
+    const broken = await go([...D, '--budget', '400', '--execute'], freshHeat({ whitelistMode: 'error' }));
+    assert.notEqual(broken.code, 0);
+    assert.equal(writesOf(broken).length, 0);
+    // 放量 and 净成交ROI tasks have no bid: the whitelist is not asked
+    const nb = await go([...ARGS, '--execute'], freshHeat());
+    assert.equal(nb.state.whitelistReads, 0);
+});
+
+test('the row\'s 编辑任务 flag: an operation block WITHOUT "edit" BLOCKS (the row shows no icon); a row with no operation block at all is unknown — warned, and the platform decides', async () => {
+    const without = () => { const ops = runningOps(); delete ops.edit; return { 2: { showStatus: 0, operation: ops } }; };
+    const cases = [
+        [ARGS, only(nobid({ assistTaskInfoMap: without() })), T3],
+        [['--id', LIVE, '--task', T1, '--budget', '400'], only(task({ assistTaskInfoMap: without() })), T1],
+        [[...NR_BASE, '--budget', '320'], netRoiState({ assistTaskInfoMap: without() }), T5],
+    ];
+    for (const [argv, state, id] of cases) {
+        for (const extra of [[], ['--execute']]) {
+            const r = await go([...argv, ...extra], state);
+            assert.equal(item(r, id).outcome, extra.length ? 'FAILED' : 'PREVIEW');
+            assert.match(item(r, id).detail, /the tab does not offer 编辑任务 for task \d+ \(assistTaskInfoMap\[2\]\.operation carries no "edit" flag\): nothing is sent/);
+            assert.equal(writesOf(r).length, 0);
+            assert.equal(r.code, extra.length ? 1 : 0);
+        }
+    }
+    for (const [argv, state, id] of [
+        [ARGS, only(nobid({ assistTaskInfoMap: undefined })), T3],
+        [['--id', LIVE, '--task', T1, '--budget', '400'], only(task({ assistTaskInfoMap: undefined })), T1],
+    ]) {
+        const r = await go([...argv, '--execute'], state);
+        assert.equal(r.code, 0, r.err);
+        assert.match(r.json().warnings.join(' '), /carries no 编辑任务 flag \(assistTaskInfoMap\[2\]\.operation\.edit: the row carries no operation flags at all\)/);
+        assert.equal(item(r, id).outcome, 'VERIFIED_SUCCESS');
+    }
+});
+
+test('the list is asked for the ONE task (AssistTaskFilter.AssistTaskIDs, one page of 20), before the write and after it: a plan with 150 older tasks is not paged through', async () => {
+    const older = Array.from({ length: 150 }, (_, i) => task({ id: `18000000000000${String(10000 + i)}`, name: `旧任务${i}`, adDeliveryType: 51, createTime: String(1795000200 + i) }));
+    const state = freshHeat({ tasks: { [LIVE]: [...older, nobid({ createTime: '1795000050' })] } });
+    const r = await go([...ARGS, '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r, T3).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(r.seen, [...READS, post(UPDATE_PATH), post(LIST_PATH)]);
+    assert.equal(state.lists.length, 2);
+    for (const body of state.lists) {
+        assert.deepEqual(body.Params.AdFilter.AssistTaskFilter, { PrimaryAID: LIVE, AssistTaskScene: 2, AssistTaskIDs: [T3] });
+        assert.deepEqual(body.Params.PageParams, { Page: 1, PageSize: 20 });
+        // as the other heat writes read: the 消耗 metric alone (WRITE_READ_METRICS), so a metric group the account is not shown cannot stop the read before the write or after it
+        assert.deepEqual(body.Params.Metrics, ['stat_cost_for_roi2_assist']);
+    }
+    assert.deepEqual([r.json().listing.returned, r.json().listing.complete], [1, true]);
+});
+
+test('EVIDENCE: a request no capture shows is grade B whatever its kind — a changed video list, an Audience with CustomCrowdEnabled, the live-room material on 净成交ROI', async () => {
+    const videos = await go(['--id', LIVE, '--task', T1, '--videos', `${VID1},${MID_NEW}`], freshHeat());
+    assert.deepEqual([videos.json().evidence.grade, videos.json().evidence.seenOnTheWire], ['B', false]);
+    assert.match(videos.json().evidence.basis, /NOT seen on the wire in this request: a changed video list/);
+    const crowd = await go(['--id', LIVE, '--task', T1, '--budget', '350'], only(task({ audience: { gender: '2', district: 'all', customCrowdEnabled: 0, ecomGuestType: 0, audienceType: 2 } })));
+    assert.deepEqual([crowd.json().evidence.grade, crowd.json().evidence.seenOnTheWire], ['B', false]);
+    assert.match(crowd.json().evidence.basis, /an Audience that carries CustomCrowdEnabled/);
+    assert.match(crowd.json().warnings.join(' '), /customCrowdEnabled 0: it is sent back as CustomCrowdEnabled 0.*not seen on the wire/);
+    const room = await go([...NR_BASE, '--budget', '300'], netRoiState({}, { materials: { [T5]: [{ materialId: CID, roomMaterial: { roomId: '7300000000000000010' } }] } }));
+    assert.deepEqual([room.json().evidence.grade, room.json().evidence.seenOnTheWire], ['B', false]);
+    assert.match(room.json().evidence.basis, /the live-room material \(AggregateCids\) on a 净成交ROI task/);
+    // what the captures show stays grade A
+    const seen = await go(['--id', LIVE, '--task', T1, '--budget', '350'], freshHeat());
+    assert.deepEqual([seen.json().evidence.grade, seen.json().evidence.seenOnTheWire], ['A', true]);
+});
+
+test('the help says what --videos takes, when the 5 × bid rule applies, and what the read-back watches', () => {
+    assert.doesNotMatch(heatEdit.help, /deduplicated/);
+    assert.match(heatEdit.help, /the same id twice,\s+the plan's id or the task's id is a usage error/);
+    assert.match(heatEdit.help, /with the account flag live_r2_assist_task_material_heat_quota/);
+    assert.match(heatEdit.help, /an operation block\s+that carries no "edit" flag/);
+    assert.match(heatEdit.help, /CHANGED_WITH_SIDE_EFFECT \(exit 1\)/);
+    assert.match(heatEdit.help, /"restore" is empty on purpose/);
 });

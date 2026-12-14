@@ -25,7 +25,7 @@ import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, build
 import { isOverallPlan, readPlanState } from './plan-state.mjs';
 import { readPatiently } from './read-back.mjs';
 import {
-    BUDGET_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, EXTERNAL_ACTION_LIVE_PAY, MAR_GOAL_LIVE, PATHS, PURE_ROI_ALLCUT_FLAG, ROI_GUARANTEE_WARNING,
+    BUDGET_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, DELETED_CODE, EXTERNAL_ACTION_LIVE_PAY, MAR_GOAL_LIVE, PATHS, PURE_ROI_ALLCUT_FLAG, ROI_GUARANTEE_WARNING,
     SCENE_SEARCH_BOOST, SEARCH_BOOST_AVAILABILITY_HELP, SMART_BID, masked, parseSearchBoostBudget, parseSearchBoostRoi,
     readGrabFirstScreenLimit, readSearchBoostBudgetLimit, readSearchBoostTasks, searchBoostBudgetLimitProblem, searchBoostCreateBody, searchBoostCreateGate,
 } from './search-boost-common.mjs';
@@ -102,6 +102,7 @@ export async function readPlanSearchBoostTasks(t, account, { planId, plan, confi
         externalAction: row.goal.externalAction,
         deepExternalAction: row.goal.deepExternalAction,
         status: row.status,
+        recognised: row.recognised,
     }));
     return { tasks, complete: listing.complete === true, total: listing.total, returned: listing.returned, config: listing.config };
 }
@@ -166,6 +167,9 @@ export function observeSearchBoostStart({ baseline, after, createdId = null, req
         [task] = fresh;
     }
 
+    if (task.recognised === false) {
+        return { value: `(task ${task.id} is not recognised as a 搜索抢首屏 task)`, task: null, compared: [], problems: [] };
+    }
     const compared = [];
     const problems = [];
     const missing = [];
@@ -177,12 +181,10 @@ export function observeSearchBoostStart({ baseline, after, createdId = null, req
     cmp('name', task.name !== null && task.name !== undefined, () => task.name === request.name, 'its name is not the requested one');
     cmp('budget', task.budgetUnits !== null && task.budgetUnits !== undefined, () => bigEq(task.budgetUnits, request.budgetUnits), 'its budget is not the requested one');
     cmp('roi', task.roiGoalText !== null && task.roiGoalText !== undefined, () => task.roiGoalText === request.roiText, `its ecpRoi2Goal is ${task.roiGoalText}, not ${request.roiText}`);
-    if (task.externalAction !== null && task.externalAction !== undefined) {
-        cmp('externalAction', true, () => task.externalAction === EXTERNAL_ACTION_LIVE_PAY, `its externalAction is ${task.externalAction}, not ${EXTERNAL_ACTION_LIVE_PAY}`);
-    }
-    if (task.deepExternalAction !== null && task.deepExternalAction !== undefined) {
-        cmp('deepExternalAction', true, () => task.deepExternalAction === DEEP_EXTERNAL_ACTION_NET_ROI, `its deepExternalAction is ${task.deepExternalAction}, not ${DEEP_EXTERNAL_ACTION_NET_ROI}`);
-    }
+    // 任务行必带 externalAction / deepExternalAction（search-boost-common.mjs 文件头）：缺失即无法比对，不算校验通过。
+    cmp('externalAction', task.externalAction !== null && task.externalAction !== undefined, () => task.externalAction === EXTERNAL_ACTION_LIVE_PAY, `its externalAction is ${task.externalAction}, not ${EXTERNAL_ACTION_LIVE_PAY}`);
+    cmp('deepExternalAction', task.deepExternalAction !== null && task.deepExternalAction !== undefined, () => task.deepExternalAction === DEEP_EXTERNAL_ACTION_NET_ROI, `its deepExternalAction is ${task.deepExternalAction}, not ${DEEP_EXTERNAL_ACTION_NET_ROI}`);
+    if (task.status?.code === DELETED_CODE) problems.push(`it reads as deleted (已删除, adDeliveryType ${DELETED_CODE})`);
     const value = problems.length ? `${want} (but ${problems.join(' and ')})`
         : missing.length ? `(task ${task.id} is listed, but its row carries no ${missing.join(', ')} to compare)` : want;
     return { value, task, compared, problems, ...(missing.length ? { notCarried: missing } : {}) };
@@ -345,13 +347,15 @@ export function makeSearchBoostStart({ readTasks }) {
                     const foundIn = (list) => (createdId !== null
                         ? list.tasks.some((x) => x.id === createdId)
                         : usableBaseline && list.complete === true && newNamed(taskIdsOf(baseline), list, name).length > 0);
-                    const settled = (list) => refused || foundIn(list) || (createdId === null && (!usableBaseline || list.complete !== true));
-                    const config = baseline?.config ?? null;
+                    // 读回列表不完整（千川 totalNum 写后滞后）不是终止条件：继续耐心读（只读，写不重发）。
+                    const settled = (list) => refused || foundIn(list) || (createdId === null && !usableBaseline);
+                    let config = baseline?.config ?? null;
                     const readOnce = async () => {
                         const list = await readTasks(t, account, { planId: id, plan: state, config, now: (ctx.now ?? Date.now)() });
+                        config = list.config ?? config;
                         // 若服务端已返回新建 ID 且主列表未读全且未包含该 ID，再按 ID 精准搜索一次
                         if (createdId !== null && !list.tasks.some((x) => x.id === createdId) && list.complete !== true) {
-                            const narrowed = await readTasks(t, account, { planId: id, plan: state, config: list.config, search: createdId, now: (ctx.now ?? Date.now)() });
+                            const narrowed = await readTasks(t, account, { planId: id, plan: state, config, search: createdId, now: (ctx.now ?? Date.now)() });
                             if (narrowed.tasks.some((x) => x.id === createdId)) return narrowed;
                         }
                         return list;

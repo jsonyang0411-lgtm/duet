@@ -1,5 +1,14 @@
 # 交接：新窗口从这里开始
 
+> **2026-12-14 晚（先读这一段；直播全流程审核后的修复，纯离线，业务写 0，未提交、未推送）**：[VALIDATION 第九十二节](VALIDATION.md)。对照一份外部审核报告逐条核实后修复，命令数不变。
+> - **止损与误报成功**：`heat-edit` 接上副作用监看（名称 / 模式 / 目标、未改的素材、控成本任务的定向被动了判 `CHANGED_WITH_SIDE_EFFECT`）；`boost-stop` 拦乘方推直播间计划、把一键调速列表读全（没读完又没找到在跑任务时 BLOCKED，不再判 `NO_CHANGE_NEEDED`）、查 `finish` 标志；41 记为失败不算在跑。
+> - **读回更严**：`boost-start`、`search-boost-start`、`heating-create` 读回缺字段或素材形态不符不再判 `VERIFIED_SUCCESS`；`heat-edit` / `boost-stop` / `plan-live-video-add` / `-remove` / `aweme-auth-apply` 读回滞后时只读多等几次，写不重发。
+> - **新拦截**：`heating-edit` 拦托管 / 程序化创意 / 抖音号不一致 / 出价被锁；`heat-stop`、`heat-edit` 拦带 `operation` 块却缺对应键的行；`plan-edit-schedule`、`material-tags-set --plan` 拦乘方推直播间计划。
+> - **新选项**：`heating-switch --from on|off`、`aweme-auth-apply --max-pages`。`boost-edit` 的值与 `restore` 改成裸值；`heat-edit` 的 `restore` 恒为空。
+> - **五条 `heat-*` 写命令的读只请求消耗指标**，账户没开净成交 ROI 指标时 `heat-stop` 不再报错。
+> - **没改的**：第九十二节第七至九条——核实不成立的 5 处、要真实平台证据的 8 处（`heating-*` 的 `X-CSRFToken`、直播 ROI 建议读的 3001 等）、留给使用者定的 2 处。报告里的流程改进建议（8063 公共识别、`plan-switch` / `plan-roi` / `plan-budget` 接耐心读回、新增 `heating-detail`）没做。
+> - **验证**：整套 `npm test` 12075 条，11975 通过、1 失败、91 取消，失败与取消在动手前的快照上原样复现。**新拦截都没在真实平台上见过**，下一场直播第一次用 `heat-edit`、`boost-stop`、`heating-edit` 先预览。
+
 > **2026-12-14（全域控成本推商品计划加抖音号主页视频，工具业务写 0，未提交、未推送）**：[VALIDATION 第九十一节](VALIDATION.md)。页面「添加自选素材 → 添加视频」的保存（整表 `POST /ad/api/creation/v1/ad/update`）已在两条真实计划上实抓（A 级），据此给 `qianchuan plan-edit-materials` 加 `--add-aweme-video <作品 ID>`：作品行取自 `get-items-by-product`（同 `product-videos`），已存主页视频原样带回（封面加 `disabled: true`、带 `materialID` 与作品标题），不需要 `--title`；乘方 pair 与 `--card-video` 拒绝。离线 5 条新测试 + 整表编辑相关 404 条全过（含逐字差分守卫）；线上只读预览与实抓逐键一致。待办：工具第一次 `--execute`；乘方加主页视频未录。全量 `npm test` 里 `capture-interrupt` 一组被取消、`transport` 字节对照失败，与本次无关（后者对应工作区里别人未提交的 `src/transport.mjs` 改动）。
 
 > **2026-12-14（品牌竞价 · 直播加热补齐「直推直播间画面」，业务写 0，未提交、未推送）**：为 `qianchuan heating-create` 与 `qianchuan heating-edit` 补齐 `--material live`（只跑直播间画面、不选短视频）。

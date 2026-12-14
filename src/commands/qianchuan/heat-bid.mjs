@@ -18,7 +18,8 @@
 // not above the task's own budget (`R`: `Number(bid) > Number(formValue.budget)` → 「出价不能高于预算」; formValue.budget is the task's budget in yuan, `Cn3(assistTaskInfo.budget)`, index~160
 // @12136) and, when the account's whitelist holds `live_r2_assist_task_material_heat_quota` true, 5 × bid not above the budget (「根据您的出价，当前预算过低，预算建议高于5倍出价，请提高预算或降低出价」,
 // @15292) — BLOCKS (nothing sent), the whitelist read with GET get-whitelist (overall-table.mjs readWhitelist; a flag the map does not hold is off, as `window.whiteList.x` reads undefined).
-// STATE — the plan's task list (heat-tasks-common.mjs readHeatTasks, today, every status): the task must be listed (else BLOCKED, with what is known: not in the list as read now — another
+// STATE — the plan's task list asked for THIS task (heat-tasks-common.mjs readHeatTasks, today, every status, AssistTaskFilter.AssistTaskIDs [task], one page — as heat-stop reads it; the
+// re-read before the write and the read-back are the same read): the task must be listed (else BLOCKED, with what is known: not in the list as read now — another
 // plan's task or not listed yet; on a listing not read to its end, that it is incomplete), must be a 素材追投 task as the tab knows one (its own non-empty material list, smartBidType 0 / 7: the
 // answer names no primary plan for a row), must not be deleted or ended (BLOCKED: this tool does not touch
 // a task that is over), must be a 控成本 task (smartBidType 0) whose goal is 直播间成交 (the edit modal's own reading, index~160 @12602) and must carry a bid (BLOCKED otherwise: the cell has no
@@ -38,7 +39,7 @@ import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransp
 import { runWritePlan, safeText, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { bidQuotaProblem } from './heat-common.mjs';
-import { BID_PATH, DELETED_CODE, HEAT_AVAILABILITY_HELP, MODES, findHeatTask, notListedReason, readHeatTasks, refusedByFlags, unrecognisedReason } from './heat-tasks-common.mjs';
+import { BID_PATH, DELETED_CODE, HEAT_AVAILABILITY_HELP, MODES, WRITE_READ_METRICS, findHeatTask, notListedReason, readHeatTasks, refusedByFlags, unrecognisedReason } from './heat-tasks-common.mjs';
 import { flagValue, readWhitelist } from './overall-table.mjs';
 import { ID_HINT, OUTCOMES_HELP, RESTORE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
 import { parseYuan } from './plan-budget.mjs';
@@ -51,8 +52,10 @@ export const BID_MAX_UNITS = 1000000000;
 export const QUOTA_FLAG = 'live_r2_assist_task_material_heat_quota';
 /** The goal that has a bid: 直播间成交 (ExternalAction LiveSuccessPayAction 169, read back by the edit modal's rule). */
 const GOAL_LIVE_PAY = 169;
+/** The task list the state is read from: every status, narrowed to the target task via AssistTaskFilter.AssistTaskIDs (as heat-stop reads it). */
 const ALL = 'all-including-deleted';
-const LIST_PAGES = 10;
+const TARGET_PAGE_SIZE = 20;
+const LIST_PAGES = 1;
 /** What a bid change must not move (CHANGED_WITH_SIDE_EFFECT otherwise), and what may move. */
 const WATCH_FIELDS = ['name', 'smartBidType', 'goalCode', 'budgetYuan', 'ecpRoi2Goal'];
 const EXPECT_FIELDS = ['statusCode'];
@@ -75,7 +78,8 @@ Platform function: the 调控 tab's inline 出价 cell of a task row. It changes
 POST ${BID_PATH} { updateBidInfos: [{ id: <task id>, value: <yuan × 100000> }] } (the cell's own conversion: 30.5 yuan is 3050000).
 The answer: the page's cell says 「修改成功」 from status_code alone, even when the item failed; this command judges status_code AND the item's flag in data.results — a flag false is FAILED
 with the platform's words.
-Before the write (a preview too) the plan's task list is read (qianchuan heat-tasks' requests, today, every status) and the account's whitelist. A task it does not hold is BLOCKED, nothing
+Before the write (a preview too) the plan's task list is asked for this task (qianchuan heat-tasks' requests, today, every status, narrowed to the task id: one read however many tasks
+the plan has) and the account's whitelist. A task it does not hold is BLOCKED, nothing
 sent: not in the list as read now (another plan's task, or not listed yet — read qianchuan heat-tasks again shortly; on a listing not read to its end the block says it is incomplete); a row
 that is not a 素材追投 task as the tab knows one (no own non-empty material list, a smartBidType other than 0 / 7) is BLOCKED. The task must also be not deleted, not ended,
 a 控成本 task (smartBidType 0) with the goal 直播间成交 and a bid (the cell has no editor otherwise) — else BLOCKED, nothing sent. The page's rules, which the inline cell runs before it saves
@@ -168,7 +172,7 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, ...reuse });
+        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: [taskId], pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, ...reuse });
         const listing = await read({});
         const quotaFlag = flagValue(await readWhitelist(t, account), QUOTA_FLAG);
         const entry = findHeatTask(listing, taskId);

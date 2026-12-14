@@ -49,7 +49,10 @@ Reads POST ${HEATING_PATHS.list} with campaign_scene "8", dataSetKey "${DATASET_
 Each row carries id, orderId, name, mode (custom/nobid), status (switch/delivery), budgetYuan, bidYuan, campaign, anchor, operations,
 and today's metrics: 消耗 (stat_cost), 展示次数 (show_cnt), 点击次数 (click_cnt), 点击率 (ctr), 平均千次展现费用 (cpm_platform),
 有效看播数 (brand_qianchuan_effective_view_convert_count), 有效看播成本 (brand_qianchuan_effective_view_cpa_platform),
-and 有效看播率 (brand_qianchuan_effective_view_convert_rate). Missing stats stay null (never fabricated as 0).
+and 有效看播率 (brand_qianchuan_effective_view_convert_rate). Missing stats stay null (never fabricated as 0); a cell the platform sends is passed on as sent.
+A 放量投放 row has no bid: bid / bidYuan read null (a "0" on the row is not reported as 0 yuan).
+The list cannot tell 直推直播间画面 plans from short-video plans (creativeType is 1 for both and a row carries no creatives):
+read planBefore.material of a qianchuan heating-edit preview of the plan for that.
 Note: ${HEATING_COPY_NOTE}
 `;
 

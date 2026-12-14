@@ -2,7 +2,7 @@
 // 「编辑任务」, the task modal in its Edit mode (QC-16). Everything else of the task (its materials, its name, its mode) is sent again as the task carries it, as the modal does.
 // A 控成本追投 task is edited too — see THE 控成本 BRANCH below:
 //   - 直播间成交 (ExternalAction 169, DeepExternalAction 0): 调控日预算 and / or 我的出价 (--bid); that is the only way to raise a bid past a fifth of the budget
-//     (qianchuan heat-bid changes the bid alone, and the page wants the budget at 5 × the bid).
+//     (qianchuan heat-bid changes the bid alone, and on an account with the flag live_r2_assist_task_material_heat_quota the page wants the budget at 5 × the bid).
 //   - 净成交ROI (ExternalAction 169, DeepExternalAction 576): 调控日预算 and / or 净成交ROI目标 (--roi).
 //
 // AVAILABILITY, in the four levels: (1) registered and previewable; (2) the execution path is implemented and verified OFFLINE against a fake platform; (3) real execution
@@ -29,9 +29,10 @@
 // (@17422): 0.5 to 24 hours in steps of 0.5. The modal's name checks: an unchanged name skips the duplicate check (`W`, @19236); its text check of the name is NOT repeated here (the name
 // is the task's own, accepted when it was created) — said in the result.
 // THE ANSWER: the page reads status_code 0 and nothing else of a success (「操作成功」), and `data.failedReason` (per video) of a refusal — heat-start.mjs parseCreateAnswer.
-// STATE — the task list of the plan (readHeatTasks, today, AdStatusFilterType 30): a task the list does not hold, a row that is not a 素材追投 task as the tab knows one, a deleted or an ended
+// STATE — the task list of the plan narrowed to this one task (readHeatTasks, today, AdStatusFilterType 30, AssistTaskFilter.AssistTaskIDs [task], one page — as heat-stop reads it): a task the list does not hold, a row that is not a 素材追投 task as the tab knows one, a deleted or an ended
 // task, a task whose budget or times/bid/ROI the row does not carry, are BLOCKED. `operation.editOperation.editable` false BLOCKS with the platform's msg, and so does the row's
-// 「编辑任务」 flag (assistTaskInfoMap[2].operation.edit) when it is not visible and editable; a flag the row does not carry is unknown — said — and the platform decides.
+// 「编辑任务」 flag (assistTaskInfoMap[2].operation.edit) when it is not visible and editable, or when the row carries an operation block WITHOUT an "edit" key (the row then shows no 编辑任务
+// icon: heat-switch.mjs judges its own key the same way); a row that carries no operation block at all leaves it unknown — said — and the platform decides.
 // THE 控成本 BRANCH — SEEN ON THE WIRE:
 // 1. 直播间成交 (ExternalAction 169, DeepExternalAction 0): four tasks (抖音达人 audience; three live-room, one video) captured on 2026-12-02 (docs/VALIDATION.md section 85), each answered
 //    `{ data: { noticeInfos: [] }, status_code: 0 }` and read back changed:
@@ -51,13 +52,25 @@
 // Keys seen: Gender, AwemeFanTimeScope, Age, District, LocationType, AwemeFanAccounts, AwemeFanBehaviors, AutoExtendEnabled, [QcLimitedRegion,] AudienceType, [EcomGuestType,] [OwnAwemeNumber].
 // Any key outside those — or an `ecomGuestType` outside 0 / 1 — is BLOCKED: what the modal would send for it was never seen. A 控成本 task of another goal (such as 支付ROI) is BLOCKED.
 // RULES JUDGED HERE: budget at least 100 and a change of it at least 10 (the modal's, as above; the plan's daily 控成本 total budget cap from get-assist-task-total-budget is not pre-read here —
-// the platform enforces it on submit); for 直播间成交: bid 0.1 to 10000, budget at least 5 × the bid (「预算建议高于5倍出价」); for 净成交ROI: ROI goal 0.01 to 100 with at most two decimals
+// the platform enforces it on submit); for 直播间成交: bid 0.1 to 10000, the bid not above the budget (「出价不能高于预算」) and — ONLY when the account's whitelist (GET get-whitelist) holds
+// live_r2_assist_task_material_heat_quota true — the budget at least 5 × the bid (「预算建议高于5倍出价」; the page's own floating-point test, heat-common.mjs bidQuotaProblem); for 净成交ROI: ROI goal 0.01 to 100 with at most two decimals
 // (「支持范围: 0.01-100，最多两位小数」; roi2-goal/batch-get-suggestion / roi2UpperBound is not pre-read here). Platform notices on 成本保障 (changing bid >2 times/day or frequent ROI edits)
 // and the page's ≤10% ROI-lowering guidance are warned of, not counted or blocked.
-// THE READ-BACK: the same list again (patient: 2.5, 4 and 6 s while the task still reads as before; a refused write is not waited for). VERIFIED_SUCCESS only when the task reads the
-// requested budget AND duration / bid / ROI; the name, mode and goal must not have moved (said when they did). Never retried.
+// --videos: an id that is the plan's or the task's own is a usage error; every video the task does not already carry is asked of the video picker before anything is sent (heat-common.mjs
+// readVideoHeat — material list-optional with the plan's 抖音号, read as heat-start reads it: get-whitelist, the plan table's row) and one that is not selectable BLOCKS. A video the task
+// already carries is not asked (what the picker says of a video that is being boosted by this very task was never read). A business refusal of any of those reads (get-whitelist, the
+// plan table's row, the picker) BLOCKS too; a row the plan table does not find only leaves the 抖音号 out (warned). --videos is compared with ALL the row's videos, the 调控失效 ones
+// included, so naming only the healthy ones removes the failed ones.
+// THE READ-BACK: the same list again (patient: 2.5, 4 and 6 s while the task does not read the requested value yet — this command writes several fields at once, and a read that shows only
+// some of them is read again; a refused write is not waited for). VERIFIED_SUCCESS only when the task reads the requested budget AND duration / bid / ROI (AND videos with --videos), and
+// what the request sends again unchanged has not moved (runWritePlan's watchFields — CHANGED_WITH_SIDE_EFFECT otherwise): the name, the mode, the goal; without --videos the materials (as
+// the modal would send them: editMaterials); for a 控成本 task the audience. THE AUDIENCE COMPARISON IS A NORMALISATION THAT WAS NEVER CHECKED AGAINST A REAL READ-BACK: only the keys the
+// modal sends (AUDIENCE_SENT, AUDIENCE_TRAILING, customCrowdEnabled), sorted, with ecomGuestType 0, customCrowdEnabled 0 and empty values read as absent (a row edited by the page was seen
+// to gain customCrowdEnabled: 0). Should the platform answer an equivalent audience in another form, the run ends CHANGED_WITH_SIDE_EFFECT (exit 1) and a person looks: the fail-closed side.
+// A material list the read-back cannot read (the list is transiently empty at times) is read again, and is "could not be checked" — not verified — when it stays so.
+// Not restorable by the base (restorable: false): the value compared is a text of several fields, not something an option takes. Never retried.
 
-import { usageError } from '../../errors.mjs';
+import { DyError, usageError } from '../../errors.mjs';
 import { OUTCOME } from '../../outcome.mjs';
 import { qianchuanContext } from '../../qianchuan-account.mjs';
 import { beijingDate } from '../../read.mjs';
@@ -69,10 +82,11 @@ import { parseBoostDuration } from './boost-common.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import {
     BID_MAX_UNITS, BID_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, ECOM_GUEST_TYPE, EXTERNAL_ACTION_DEAL, MAR_GOAL_LIVE, MAX_VIDEOS, ROI_MAX, ROI_MIN, SCENE_HEAT, SMART_BID, UNITS_PER_YUAN,
-    capitalised, parseHeatBudget, parseHeatRoi,
+    FLAGS, bidQuotaProblem, capitalised, masked, parseHeatBudget, parseHeatRoi, readHeatRow, readVideoHeat, videoProblem,
 } from './heat-common.mjs';
-import { parseCreateAnswer } from './heat-start.mjs';
-import { DELETED_CODE, MODES, findHeatTask, notListedReason, planFacts, readHeatPlan, readHeatTasks, unrecognisedReason } from './heat-tasks-common.mjs';
+import { failedVideosOf, parseCreateAnswer } from './heat-start.mjs';
+import { DELETED_CODE, MODES, WRITE_READ_METRICS, findHeatTask, notListedReason, planFacts, readHeatPlan, readHeatTasks, unrecognisedReason } from './heat-tasks-common.mjs';
+import { flagValue, readWhitelist } from './overall-table.mjs';
 import { parseYuan, unitsToYuan } from './plan-budget.mjs';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
@@ -82,7 +96,9 @@ export const NOT_LISTED = '(not listed)';
 /** The smallest change of a budget the modal lets through in Edit mode (`Y`, index~161 @16893: 「预算修改幅度不能小于10」). */
 export const MIN_BUDGET_STEP_UNITS = 10 * UNITS_PER_YUAN;
 const ALL = 'all-including-deleted';
-const LIST_PAGES = 10;
+/** The list is narrowed to the one task (AssistTaskFilter.AssistTaskIDs), as heat-stop reads it: one page. */
+const TARGET_PAGE_SIZE = 20;
+const LIST_PAGES = 1;
 
 export const options = {
     id: { type: 'string' }, task: { type: 'string' }, budget: { type: 'string' }, duration: { type: 'string' }, bid: { type: 'string' }, roi: { type: 'string' }, videos: { type: 'string' },
@@ -93,13 +109,16 @@ export const help = `dy qianchuan heat-edit — change the budget and duration (
 
   --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
   --task <id>          the task (digits; ONE per run) — the "id" of a row of qianchuan heat-tasks --id <plan>
-  --budget <yuan>      the budget the task should have (放量: 调控总预算, not above the plan's own budget; 控成本: 调控日预算, for 直播间成交 at least 5 × the bid): plain digits,
+  --budget <yuan>      the budget the task should have (放量: 调控总预算, not above the plan's own budget; 控成本: 调控日预算, for 直播间成交 not below the bid and, with the account flag
+                       ${FLAGS.quota}, at least 5 × the bid): plain digits,
                        at most two decimals, at least 100, and — when it changes — by at least 10 yuan
   --duration <hours>   放量追投 only: the 调控时长 the task should have, counted from its start: 0.5 to 24 in steps of 0.5
   --bid <yuan>         控成本追投 (直播间成交) only: 我的出价, yuan per 成交 (0.1 to 10000, at most two decimals)
   --roi <n>            控成本追投 (净成交ROI) only: 净成交ROI目标 (0.01 to 100, at most two decimals). Changing EcpRoi2Goal is inferred from the modal's code and the 2026-12-07
                        budget-only capture (not yet seen on the wire — verify on the real platform after broadcast)
-  --videos <id,…>      video tasks only (Mids): replace the task's video material list with 1 to ${MAX_VIDEOS} video materialIds (comma-separated, deduplicated; BLOCKED on live-room AggregateCids tasks)
+  --videos <id,…>      video tasks only (Mids): replace the task's video material list with 1 to ${MAX_VIDEOS} video materialIds (comma-separated; the same id twice,
+                       the plan's id or the task's id is a usage error; BLOCKED on live-room AggregateCids tasks). The list is compared with ALL the task's videos (the 调控失效 ones too);
+                       a video the task does not carry yet is asked of the video picker first (material list-optional) and BLOCKS when it cannot be boosted
                        At least one of the five; what is left out is sent as the task has it. --duration, --bid and --roi are mutually exclusive, and an option of another mode/goal BLOCKS the task.
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
@@ -116,7 +135,9 @@ Audience (控成本 only): the row's own audience with top-level keys capitalise
   - OwnAwemeNumber (排除本号粉丝) is appended last when the row carries it.
 Wire evidence:
   - 控成本 · 直播间成交: SEEN ON THE WIRE (the page's own, 2026-12-02: four tasks with a 抖音达人 audience, three live-room and one video, each accepted and read back); a 直播间成交 task without
-    抖音达人 keys follows the same rule (warned). Rules: budget at least 5 × the bid (「预算建议高于5倍出价」), bid 0.1 to 10000.
+    抖音达人 keys follows the same rule (warned). Rules: bid 0.1 to 10000 and not above the budget (「出价不能高于预算」); with the account flag ${FLAGS.quota} on (GET get-whitelist,
+    read for a 直播间成交 task) the budget at least 5 × the bid (「预算建议高于5倍出价」), compared as the page compares it, in floating point (5 × 20.01 against 100.05 is refused).
+  - NOT seen on the wire (evidence grade B, warned): replacing the videos (--videos), an Audience that carries CustomCrowdEnabled, live-room AggregateCids on 净成交ROI.
   - 控成本 · 净成交ROI (改预算): SEEN ON THE WIRE (the page's own, 2026-12-07: one video task with EcomGuestType 1 and OwnAwemeNumber, no GuestShopID, Budget changed with EcpRoi2Goal unchanged,
     answered status_code 0). Editing EcpRoi2Goal (--roi) and live-room AggregateCids on 净成交ROI follow the modal's code (index~161) and have NOT been seen on the wire (evidence grade B / warned).
   - The platform's daily 控成本追投 total budget limit (get-assist-task-total-budget) and ROI suggestion upper bound (roi2-goal/batch-get-suggestion) are not pre-read here; the platform decides.
@@ -125,16 +146,20 @@ Wire evidence:
 The page's rules, judged before anything is sent: the budget at least 100 yuan (「预算需大于100元」), a change of it at least 10 yuan (「预算修改幅度不能小于10」), for 放量 not above the plan's own
 budget (「不得超出全域投放预算」); the duration 0.5 to 24 hours in steps of 0.5; ROI goal 0.01 to 100 with at most two decimals (「支持范围: 0.01-100，最多两位小数」). The modal's text check of the
 (unchanged) name is not repeated.
-Before the write (a preview too) the plan's detail and its task list are read (qianchuan heat-tasks' requests, today, every status including deleted). BLOCKED, nothing sent: a task the list
+Before the write (a preview too) the plan's detail and its task list are read (qianchuan heat-tasks' requests, today, every status including deleted, narrowed to this task). BLOCKED, nothing sent: a task the list
 does not hold; a row that is not a 素材追投 task as the tab knows one; a deleted or an ended task (调控结束: create a new one with qianchuan heat-start); a 控成本追投 task of a goal other
 than 直播间成交 or 净成交ROI (e.g. 支付ROI), or whose audience carries a key (or ecomGuestType other than 0 / 1) this command has not seen the modal send; an option for another mode or goal
 (--bid / --roi for 放量, --duration for 控成本, --roi for 直播间成交, --bid for 净成交ROI); a task whose row carries no budget, start/end time (放量), bid (直播间成交), or ecpRoi2Goal (净成交ROI),
 or a duration that is not whole half hours while --duration is not given, or an ecpRoi2Goal outside 0.01–100 / >2 decimals while --roi is not given; materials that are neither all live-room items nor
-all videos, or no usable one; the row's edits disabled (operation.editOperation.editable false, with the platform's msg) or its 「编辑任务」 flag not visible and editable. A flag the row does not
-carry is unknown: said on stderr and in "warnings", and the platform decides. A task that already has the requested values needs nothing (NO_CHANGE_NEEDED).
-The answer: success is status_code 0 only (what the page reads). The read-back is the same list again — patient: after 2.5, 4 and 6 seconds while the task still reads as before (reads only;
-the write is never sent again). VERIFIED_SUCCESS only when the task then reads the requested budget and duration / bid / ROI; anything else is ACCEPTED_UNVERIFIED (acknowledged) or INDETERMINATE (the
-answer was lost): read qianchuan heat-tasks --status all-including-deleted and look at the task in the 调控 tab before doing anything else.
+all videos, or no usable one; the row's edits disabled (operation.editOperation.editable false, with the platform's msg), its 「编辑任务」 flag not visible and editable, or an operation block
+that carries no "edit" flag (the row shows no 编辑任务 icon then). A row that carries no operation block at all leaves it unknown: said on stderr and in "warnings", and the platform decides.
+A task that already has the requested values needs nothing (NO_CHANGE_NEEDED).
+The answer: success is status_code 0 only (what the page reads); a data.failedReason (per video) is shown as "failedVideos". The read-back is the same list again — patient: after 2.5, 4 and
+6 seconds while the task does not read the requested values yet (reads only; the write is never sent again). VERIFIED_SUCCESS only when the task then reads the requested budget and
+duration / bid / ROI (and videos). What the request sends again unchanged must not have moved — the name, the mode, the goal, without --videos the materials, for 控成本 the audience
+(compared by a normalisation never checked against a real read-back: an equivalent audience in another form would read as moved) — else CHANGED_WITH_SIDE_EFFECT (exit 1). Anything else
+is ACCEPTED_UNVERIFIED (acknowledged) or INDETERMINATE (the answer was lost): read qianchuan heat-tasks --status all-including-deleted and look at the task in the 调控 tab before doing
+anything else. "restore" is empty on purpose: to put a task back, run this command again with the values "task" shows (what it read before the write).
 
 Availability (four levels): (1) registered and previewable; (2) the execution path is implemented and verified OFFLINE against a fake platform; (3) real execution authorized: NO; (4) really run and
 read back: 放量 only (控成本 直播间成交 and 净成交ROI: NO). Evidence: grade A for 控成本 直播间成交 (2026-12-02 captures) and 净成交ROI budget edit (2026-12-07 capture); grade B for 放量 (uni-pmc
@@ -190,10 +215,57 @@ export function editValue(entry, includeVideos = false) {
         base = editWords(f.budgetUnits, f.seconds);
     }
     if (!includeVideos) return base;
-    const mat = editMaterials(entry);
-    const vText = mat.key === 'Mids' ? videoKey(mat.ids) : 'unknown';
-    return `${base}, videos ${vText}`;
+    // with --videos the list is ALL the row's videos (the 调控失效 ones too): what --videos is compared with, and what the read-back must show gone
+    const all = allVideoIds(entry);
+    return `${base}, videos ${all === null ? 'unknown' : videoKey(all)}`;
 }
+
+/** Every video of the row's material list (materialId as text, "(no id)" for one without a usable id; the ones marked 调控失效 included), or null when the list is absent, empty, or not all videos. */
+export function allVideoIds(entry) {
+    const list = entry?.raw?.materialList;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!list.every((m) => isObj(m) && isObj(m.videoMaterial))) return null;
+    const ids = list.map((m) => (typeof m.materialId === 'string' && /^\d{1,32}$/.test(m.materialId) ? m.materialId.replace(/^0+(?=\d)/, '') : Number.isSafeInteger(m.materialId) && m.materialId > 0 ? String(m.materialId) : null));
+    return ids.map((id) => id ?? '(no id)');
+}
+
+/**
+ * The row's audience as the read-back compares it (see the header: a normalisation never checked against a real read-back): the keys the modal sends, sorted, with ecomGuestType 0,
+ * customCrowdEnabled 0 and empty values read as absent. A row without an audience object reads "(none)".
+ */
+export function audienceKey(entry) {
+    const a = entry?.raw?.ad?.audience;
+    if (a === null || typeof a !== 'object' || Array.isArray(a)) return '(none)';
+    const kept = {};
+    for (const k of [...AUDIENCE_SENT, ...AUDIENCE_TRAILING, 'customCrowdEnabled'].sort()) {
+        if (!Object.hasOwn(a, k)) continue;
+        const v = a[k];
+        if (v === undefined || v === null || v === '') continue;
+        if ((k === 'ecomGuestType' || k === 'customCrowdEnabled') && v === 0) continue;
+        kept[k] = v;
+    }
+    return JSON.stringify(kept);
+}
+
+/**
+ * What the read-back compares of a task (plain values only): `value` (editValue) and what the request sends again unchanged — the name, the mode, the goal; without --videos the materials
+ * as the modal would send them (editMaterials: the 调控失效 videos left out; NOT carried when the row's list cannot be read, so that it is "could not be checked", not "moved"); for a
+ * 控成本 task the audience (audienceKey).
+ */
+export function editState(entry, includeVideos = false) {
+    const { row } = entry;
+    const state = { value: editValue(entry, includeVideos), name: row.name ?? null, modeCode: row.mode.code ?? null, goalCode: row.goal.code ?? null };
+    if (!includeVideos) {
+        const mat = editMaterials(entry);
+        if (!mat.problem) state.materialsKey = `${mat.key} ${videoKey(mat.ids)}`;
+    }
+    if (row.mode.code === MODES.custom.code) state.audienceKey = audienceKey(entry);
+    return state;
+}
+
+/** The fields of editState a run watches (runWritePlan's watchFields). */
+export const watchedFields = (includeVideos, custom) => ['name', 'modeCode', 'goalCode', ...(includeVideos ? [] : ['materialsKey']), ...(custom ? ['audienceKey'] : [])];
 
 /** The value a run compares for a 控成本 (直播间成交) task: "budget <yuan> yuan, bid <yuan> yuan". */
 export const customWords = (budgetUnits, bidUnits) => `budget ${budgetUnits === null ? 'unknown' : unitsToYuan(budgetUnits)} yuan, bid ${bidUnits === null || bidUnits === '0' ? 'unknown' : unitsToYuan(bidUnits)} yuan`;
@@ -304,17 +376,31 @@ function resolveEditMaterials(entry, wantVideos) {
     if (current.key === 'AggregateCids') {
         return { materials: { problem: 'is a 直播间画面 task (AggregateCids): --videos applies only to video tasks' }, videosChanged: false };
     }
-    if (current.problem) {
-        const list = entry.raw?.materialList;
-        const allVideos = Array.isArray(list) && list.length > 0 && list.every((m) => m !== null && typeof m === 'object' && m.videoMaterial !== null && typeof m.videoMaterial === 'object');
-        if (!allVideos) return { materials: current, videosChanged: false };
-        return { materials: { key: 'Mids', ids: wantVideos }, videosChanged: true };
+    // compared with ALL the row's videos, the 调控失效 ones included (editMaterials leaves those out): naming only the healthy ones is a change — it removes the failed ones
+    const all = allVideoIds(entry);
+    if (all === null) return { materials: current, videosChanged: false };
+    return { materials: { key: 'Mids', ids: wantVideos }, videosChanged: videoKey(all) !== videoKey(wantVideos) };
+}
+
+/** The three readings of the row's 「编辑任务」 flag (as heat-switch.mjs reads its own key): no operation block — unknown, warned; a block without the key — BLOCKED; a key not visible and editable — BLOCKED. */
+function editFlagChecks(row, taskId, planId, { blocked, warnings }) {
+    if (row.operations === null) {
+        warnings.push('the task\'s row carries no 编辑任务 flag (assistTaskInfoMap[2].operation.edit: the row carries no operation flags at all): whether the tab offers the edit is unknown; the platform decides');
+        return;
     }
-    return { materials: { key: 'Mids', ids: wantVideos }, videosChanged: videoKey(current.ids) !== videoKey(wantVideos) };
+    if (!Object.hasOwn(row.operations, 'edit')) {
+        blocked.push(`the tab does not offer 编辑任务 for task ${taskId} (assistTaskInfoMap[2].operation carries no "edit" flag): nothing is sent`);
+        return;
+    }
+    const flag = row.operations.edit;
+    if (flag.visible !== true || flag.editable !== true) {
+        const reason = flag.reason === null ? 'no reason given' : `the platform's reason: ${safeText(flag.reason, [taskId, planId]).slice(0, 200)}`;
+        blocked.push(`the tab ${flag.visible !== true ? 'does not offer' : 'disables'} 编辑任务 for task ${taskId} (operation.edit: visible ${flag.visible}, editable ${flag.editable}; ${reason}; the row offers it only when both are true): nothing is sent`);
+    }
 }
 
 /** editChecks for a 控成本追投 task (直播间成交 or 净成交ROI): the same shape, with target and the audience. */
-function customChecks(entry, taskId, planId, want) {
+function customChecks(entry, taskId, planId, want, quotaFlag) {
     const { row } = entry;
     const stop = (reason) => ({ noChange: false, warnings: [], blocked: [reason], target: null, materials: null });
     if (want.duration !== null) return stop(`task ${taskId} is a 控成本追投 task: it has no 调控时长 (it runs until it is ended) — leave --duration out; nothing is sent`);
@@ -322,7 +408,12 @@ function customChecks(entry, taskId, planId, want) {
     const deal = row.goal.externalAction === EXTERNAL_ACTION_DEAL && (row.goal.deepExternalAction ?? 0) === 0;
     const netRoi = isNetRoiGoal(row.goal);
     if (!deal && !netRoi) {
-        return stop(`task ${taskId} is a 控成本追投 task of the goal ${row.goal.name ?? 'unknown'}, not 直播间成交 or 净成交ROI: the modal's Edit body for it was never seen; nothing is sent`);
+        // the goal's NAME is 直播间成交 for externalAction 169 with any deepExternalAction this tool does not know (heat-tasks-common.mjs goalCode): the codes say what the row carries
+        const codes = `externalAction ${row.goal.externalAction ?? 'none'}, deepExternalAction ${row.goal.deepExternalAction ?? 'none'}`;
+        const goal = row.goal.code === EXTERNAL_ACTION_DEAL
+            ? `whose goal carries ${codes}, which this command has not seen (it edits deepExternalAction 0 直播间成交 and ${DEEP_EXTERNAL_ACTION_NET_ROI} 净成交ROI)`
+            : `of the goal ${row.goal.name ?? 'unknown'}, not 直播间成交 or 净成交ROI (${codes})`;
+        return stop(`task ${taskId} is a 控成本追投 task ${goal}: the modal's Edit body for it was never seen; nothing is sent`);
     }
     if (deal && want.roi !== null) return stop(`task ${taskId} is a 控成本追投 (直播间成交) task: it has a bid, not an ROI goal — leave --roi out; nothing is sent`);
     if (netRoi && want.bid !== null) return stop(`task ${taskId} is a 控成本追投 (净成交ROI) task: it has an ROI goal (--roi), not a bid — leave --bid out; nothing is sent`);
@@ -344,13 +435,21 @@ function customChecks(entry, taskId, planId, want) {
     const unchanged = !mat.materials.problem && !mat.videosChanged && (netRoi
         ? target.budgetUnits === budgetUnits && target.roi.text === currentRoi.text
         : target.budgetUnits === budgetUnits && target.bidUnits === bidUnits);
-    if (unchanged) return { noChange: true, warnings, blocked, target, materials: null, custom: true, goal: netRoi ? 'net-roi' : 'deal', roiChanged: false };
+    if (unchanged) return { noChange: true, warnings, blocked, target, materials: null, custom: true, goal: netRoi ? 'net-roi' : 'deal', roiChanged: false, videosChanged: false };
     const diff = BigInt(target.budgetUnits) - BigInt(budgetUnits);
     const step = diff < 0n ? -diff : diff;
     if (BigInt(target.budgetUnits) < BigInt(100 * UNITS_PER_YUAN)) blocked.push(`the task's budget would be ${unitsToYuan(target.budgetUnits)} yuan, below 100 (the page: 预算需大于100元)`);
     if (step !== 0n && step < BigInt(MIN_BUDGET_STEP_UNITS)) blocked.push(`the budget would change by ${unitsToYuan(step.toString())} yuan (${unitsToYuan(budgetUnits)} → ${unitsToYuan(target.budgetUnits)}): the page refuses a change smaller than 10 yuan (预算修改幅度不能小于10)`);
-    if (deal && 5n * BigInt(target.bidUnits) > BigInt(target.budgetUnits)) {
-        blocked.push(`the budget ${unitsToYuan(target.budgetUnits)} yuan is below 5 × the bid ${unitsToYuan(target.bidUnits)} yuan (the page: 预算建议高于5倍出价，请提高预算或降低出价): give --budget of at least ${unitsToYuan((5n * BigInt(target.bidUnits)).toString())}`);
+    if (deal) {
+        // the page's own arithmetic on the same texts (index~160 @15292 `R`, as heat-bid.mjs bidChecks runs it): `Number(bid) > Number(budget)` always, and `5*Number(bid) > Number(budget)`
+        // in floating point ONLY with the account flag live_r2_assist_task_material_heat_quota — so 20.01 against 100.05 is refused exactly where the page refuses it
+        const bid = { text: unitsToYuan(target.bidUnits) };
+        const budget = { text: unitsToYuan(target.budgetUnits) };
+        if (Number(bid.text) > Number(budget.text)) blocked.push(`the bid ${bid.text} yuan is above the budget ${budget.text} yuan: the page refuses it (出价不能高于预算) — nothing is sent`);
+        else if (quotaFlag === true) {
+            const problem = bidQuotaProblem(bid, budget);
+            if (problem !== null) blocked.push(`${problem} — nothing is sent`);
+        }
     }
     if (netRoi && (target.roi.number < ROI_MIN || target.roi.number > ROI_MAX || !/^\d+(\.\d{1,2})?$/.test(target.roi.text))) {
         blocked.push(`the task's ROI goal reads ${target.roi.text}, not 0.01 to 100 with at most two decimals (the page: 支持范围: 0.01-100，最多两位小数): give --roi`);
@@ -363,12 +462,9 @@ function customChecks(entry, taskId, planId, want) {
     if (edit !== null && edit.editable === false) {
         blocked.push(`the tab disables the edits of task ${taskId} (operation.editOperation.editable false; ${edit.msg === null ? 'no reason given' : `the platform's msg: ${safeText(edit.msg, [taskId, planId]).slice(0, 200)}`}): nothing is sent`);
     }
-    const flag = row.operations !== null && Object.hasOwn(row.operations, 'edit') ? row.operations.edit : null;
-    if (flag === null) warnings.push('the task\'s row carries no 编辑任务 flag: whether the tab offers the edit is unknown; the platform decides');
-    else if (flag.visible !== true || flag.editable !== true) {
-        const reason = flag.reason === null ? 'no reason given' : `the platform's reason: ${safeText(flag.reason, [taskId, planId]).slice(0, 200)}`;
-        blocked.push(`the tab ${flag.visible !== true ? 'does not offer' : 'disables'} 编辑任务 for task ${taskId} (operation.edit: visible ${flag.visible}, editable ${flag.editable}; ${reason}; the row offers it only when both are true): nothing is sent`);
-    }
+    editFlagChecks(row, taskId, planId, { blocked, warnings });
+    const customCrowd = !audience.problem && Object.hasOwn(audience.audience, 'CustomCrowdEnabled');
+    if (customCrowd) warnings.push('the task\'s audience carries customCrowdEnabled 0: it is sent back as CustomCrowdEnabled 0, a key that was not in any captured Edit body (not seen on the wire)');
     const roiChanged = netRoi && target.roi.text !== currentRoi.text;
     if (deal && !audience.problem && !audience.fans) warnings.push('a 控成本 task without a 抖音达人 audience: its Audience follows the rule read from the captured bodies (the row\'s audience without ecomGuestType) but was not itself seen on the wire');
     if (deal && target.bidUnits !== bidUnits) warnings.push('the bid changes: the platform takes the 成本保障 from a task whose bid was changed more than twice in a day (this command does not count the changes)');
@@ -384,7 +480,7 @@ function customChecks(entry, taskId, planId, want) {
     }
     return {
         noChange: false, warnings, blocked, target, materials: materials.problem ? null : materials, audience: audience.problem ? null : audience.audience,
-        custom: true, goal: netRoi ? 'net-roi' : 'deal', roiChanged,
+        custom: true, goal: netRoi ? 'net-roi' : 'deal', roiChanged, videosChanged: mat.videosChanged, customCrowd,
     };
 }
 
@@ -423,10 +519,11 @@ export function editBody({ planId, taskId, materials, budgetUnits, durationSecon
 }
 
 /**
- * Why a task is not edited by this run, the warnings, and what would be sent: `want` is { budget, duration, bid, roi }, `planBudgetUnits` the plan's own budget (digits) or null.
+ * Why a task is not edited by this run, the warnings, and what would be sent: `want` is { budget, duration, bid, roi, videos }, `planBudgetUnits` the plan's own budget (digits) or null,
+ * `quotaFlag` the account's flag live_r2_assist_task_material_heat_quota (true turns the 5 × bid rule on; anything else leaves it off, as the page reads an absent flag).
  * @returns {{ blocked: string[], warnings: string[], noChange: boolean, target: object | null, materials: object | null }}
  */
-export function editChecks(entry, listing, taskId, planId, want, planBudgetUnits) {
+export function editChecks(entry, listing, taskId, planId, want, planBudgetUnits, { quotaFlag = null } = {}) {
     const stop = (reason) => ({ noChange: false, warnings: [], blocked: [reason], target: null, materials: null });
     if (entry === null) return stop(notListedReason(taskId, planId, listing));
     const { row } = entry;
@@ -434,7 +531,7 @@ export function editChecks(entry, listing, taskId, planId, want, planBudgetUnits
     if (unknown !== null) return stop(unknown);
     if (row.status.code === DELETED_CODE) return stop(`task ${taskId} reads as deleted (已删除): there is nothing to edit`);
     if (row.status.group === 'ended') return stop(`task ${taskId} reads 调控结束: an ended task is not edited — create a new one (qianchuan heat-start); nothing is sent`);
-    if (row.mode.code === MODES.custom.code) return customChecks(entry, taskId, planId, want);
+    if (row.mode.code === MODES.custom.code) return customChecks(entry, taskId, planId, want, quotaFlag);
     if (row.mode.code !== MODES.nobid.code) return stop(`task ${taskId} is a task of another mode, neither 放量追投 nor 控成本追投: nothing is sent`);
     if (want.bid !== null) return stop(`task ${taskId} is a 放量追投 task: it has no bid — leave --bid out; nothing is sent`);
     if (want.roi !== null) return stop(`task ${taskId} is a 放量追投 task: it has no ROI goal — leave --roi out; nothing is sent`);
@@ -466,15 +563,9 @@ export function editChecks(entry, listing, taskId, planId, want, planBudgetUnits
     if (edit !== null && edit.editable === false) {
         blocked.push(`the tab disables the edits of task ${taskId} (operation.editOperation.editable false; ${edit.msg === null ? 'no reason given' : `the platform's msg: ${safeText(edit.msg, [taskId, planId]).slice(0, 200)}`}): nothing is sent`);
     }
-    const flag = row.operations !== null && Object.hasOwn(row.operations, 'edit') ? row.operations.edit : null;
-    if (flag === null) {
-        warnings.push(`the task's row carries no 编辑任务 flag (assistTaskInfoMap[2].operation.edit${row.operations === null ? ': the row carries no operation flags at all' : ''}): whether the tab offers the edit is unknown; the platform decides`);
-    } else if (flag.visible !== true || flag.editable !== true) {
-        const reason = flag.reason === null ? 'no reason given' : `the platform's reason: ${safeText(flag.reason, [taskId, planId]).slice(0, 200)}`;
-        blocked.push(`the tab ${flag.visible !== true ? 'does not offer' : 'disables'} 编辑任务 for task ${taskId} (operation.edit: visible ${flag.visible}, editable ${flag.editable}; ${reason}; the row offers it only when both are true): nothing is sent`);
-    }
+    editFlagChecks(row, taskId, planId, { blocked, warnings });
     warnings.push('the modal\'s text check of the task\'s (unchanged) name is not repeated by this command');
-    return { noChange: false, warnings, blocked, target, materials: materials.problem ? null : materials };
+    return { noChange: false, warnings, blocked, target, materials: materials.problem ? null : materials, videosChanged: mat.videosChanged };
 }
 
 /** What a result shows of a task. */
@@ -509,6 +600,9 @@ export async function run(opts, ctx) {
         roi: given(opts.roi) ? parseEditRoi(opts.roi) : null,
         videos: given(opts.videos) ? parseIdList(opts.videos, { name: 'videos', max: MAX_VIDEOS }) : null,
     };
+    if (want.videos !== null && (want.videos.includes(planId) || want.videos.includes(taskId))) {
+        throw usageError(`--videos names ${want.videos.includes(planId) ? 'the plan\'s' : 'the task\'s'} own id: give video materialIds (the "materials" of a row of qianchuan heat-tasks, or qianchuan plan-live-videos)`);
+    }
     const t = await makeWriteTransport(site, opts, ctx);
     try {
         identityAdvice(opts, ctx, t);
@@ -516,11 +610,53 @@ export async function run(opts, ctx) {
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
         const state = await readHeatPlan(t, account, planId);
         const planBudgetUnits = digits(state.budget);
-        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, plan: state, ...reuse });
+        // the one task, by its id (AssistTaskFilter.AssistTaskIDs, as heat-stop reads it): a plan with hundreds of past tasks is not paged through, before the write or after it. It asks
+        // for WRITE_READ_METRICS, as the other heat writes do: the edit judges the row, not its numbers, and a metric group the account is not shown would stop the read otherwise.
+        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: [taskId], pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, plan: state, ...reuse });
         const listing = await read({});
         const warnings = [];
         const before = findHeatTask(listing, taskId);
-        const checks = editChecks(before, listing, taskId, planId, want, planBudgetUnits);
+        // The 5 × bid rule is the account's (window.whiteList.live_r2_assist_task_material_heat_quota): read for a 控成本 · 直播间成交 task, as heat-bid reads it. A read that fails stops the run.
+        const dealRow = before !== null && before.row.recognised && before.row.mode.code === MODES.custom.code
+            && before.row.goal.externalAction === EXTERNAL_ACTION_DEAL && (before.row.goal.deepExternalAction ?? 0) === 0;
+        let flags = dealRow ? await readWhitelist(t, account) : null;
+        const quotaFlag = flags === null ? null : flagValue(flags, FLAGS.quota);
+        const checks = editChecks(before, listing, taskId, planId, want, planBudgetUnits, { quotaFlag });
+        const checked = { ...(dealRow ? { flags: { [FLAGS.quota]: quotaFlag }, fiveTimesBid: quotaFlag === true ? 'applied' : 'not applied (the account flag is not on)' } : {}) };
+        // --videos: every video the task does not carry yet is asked of the video picker, with the plan's 抖音号 as heat-start reads it (the flags, the plan table's row). A video the task
+        // already carries is not asked (see the header). A business refusal (PLATFORM_ERROR) of any of these reads — the whitelist, the plan table's row, the picker — BLOCKS, nothing is
+        // sent; a wall, a login problem or an answer of another shape stops the run. A row the plan table's search does not find (or whose list-optional fails) only lacks the 抖音号: warned.
+        if (want.videos !== null && checks.blocked.length === 0 && !checks.noChange) {
+            const have = new Set(allVideoIds(before) ?? []);
+            const added = want.videos.filter((id) => !have.has(id));
+            if (added.length > 0) {
+                const refused = (err) => err instanceof DyError && err.code === 'PLATFORM_ERROR';
+                const cannot = (what, err) => `whether the ${added.length} new video(s) of --videos can be boosted could not be read (${what} was refused: ${masked(err.message).slice(0, 200)}): nothing is sent`;
+                let awemeId = null;
+                let rowRead = true;
+                if (state.smartBidType === SMART_BID.custom || state.smartBidType === SMART_BID.nobid) {
+                    try {
+                        flags ??= await readWhitelist(t, account);
+                        awemeId = (await readHeatRow(t, account, planId, { smartBidType: state.smartBidType, flags, day })).aweme?.id ?? null;
+                    } catch (err) {
+                        if (!refused(err)) throw err;
+                        rowRead = false;
+                        checks.blocked.push(cannot(flags === null ? 'get-whitelist' : 'the plan table\'s row (list-required)', err));
+                    }
+                }
+                if (rowRead) {
+                    if (awemeId === null) checks.warnings.push('the plan\'s 抖音号 could not be read from the plan table\'s row: the new videos were asked of the video picker without it (ObjectID "0")');
+                    try {
+                        const heat = await readVideoHeat(t, account, { planId, awemeId, videos: added, now: ctx.now?.() ?? Date.now() });
+                        checked.videos = heat.videos;
+                        for (const v of heat.videos) { const problem = videoProblem(v, want.videos.indexOf(v.materialId)); if (problem !== null) checks.blocked.push(`${problem}; nothing is sent`); }
+                    } catch (err) {
+                        if (!refused(err)) throw err;
+                        checks.blocked.push(cannot('material list-optional', err));
+                    }
+                }
+            }
+        }
         for (const w of checks.warnings) { warnings.push(`task ${taskId}: ${w}`); ctx.note?.(`note: task ${taskId}: ${w}`); }
         const custom = checks.custom === true || (checks.target !== null && (Object.hasOwn(checks.target, 'bidUnits') || Object.hasOwn(checks.target, 'roi')));
         const netRoi = checks.goal === 'net-roi' || (checks.target !== null && Object.hasOwn(checks.target, 'roi'));
@@ -535,6 +671,7 @@ export async function run(opts, ctx) {
         const currentValue = editValue(before, includeVideos);
         const plans = [{
             id: taskId, current: currentValue, desired, noChange: checks.noChange,
+            ...(before === null ? {} : { watched: editState(before, includeVideos) }),
             ...(checks.blocked.length ? { blocked: checks.blocked } : {
                 previewDetail: checks.noChange ? `task ${taskId} already reads ${desired}`
                     : `will edit ${kindLabel} task ${taskId} of plan ${planId} (编辑任务): ${currentValue} → ${desired}; ${includeVideos ? 'its videos are replaced as requested and ' : 'its materials, '}${custom ? 'its name and its audience' : 'its name'} are sent again as they are${checks.warnings.length ? ' — see warnings' : ''}`,
@@ -556,23 +693,47 @@ export async function run(opts, ctx) {
         let reads = 1;
         const readBackOnce = async (asked) => {
             lastRead = await read({ config: listing.config });
-            return new Map(asked.map((p) => [p.id, { value: editValue(findHeatTask(lastRead, p.id), includeVideos) }]));
+            const map = new Map();
+            for (const p of asked) { const again = findHeatTask(lastRead, p.id); if (again !== null) map.set(p.id, editState(again, includeVideos)); }
+            return map;
         };
-        const { flag: refusal, send } = watchRefusal(async () => sendWrite(t, site, buildPlanWrite(request())));
+        // The platform's words for single videos (data.failedReason; the page marks them on a refusal) are reported, on a refusal and on an acknowledgement alike: they decide nothing.
+        let failedVideos = [];
+        const { flag: refusal, send } = watchRefusal(async () => {
+            try {
+                const sent = await sendWrite(t, site, buildPlanWrite(request()));
+                failedVideos = failedVideosOf(sent.data?.failedReason);
+                return sent;
+            } catch (err) {
+                if (err?.kind === 'refused') failedVideos = failedVideosOf(err.refusedData?.failedReason);
+                throw err;
+            }
+        });
+        // Several fields are written at once: a read-back that does not show the requested value yet (the old one, or only a part of the new one) is read again; so is one whose material
+        // list cannot be read while the materials are watched. Reads only.
+        const pending = (p, observed) => observed !== undefined && (observed.value !== p.desired || (!includeVideos && observed.materialsKey === undefined));
         const outcome = await runWritePlan({
             execute: opts.execute, plans, idKind: 'adId', endpointName: 'update-uni-prom-assist-task', attempts: () => writeAttempts(t),
             describeRequest: request,
             send,
             parse: parseCreateAnswer,
-            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && observed.value === p.current, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
+            verify: patientVerify(readBackOnce, pending, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
             readValue: (o) => o.value,
-            maxTargets: 1,
+            watchFields: watchedFields(includeVideos, custom),
+            restorable: false, maxTargets: 1,
         });
         const wrote = outcome.platformWrites > 0;
         const unsettled = outcome.items.some((it) => it.outcome !== OUTCOME.VERIFIED_SUCCESS && it.outcome !== OUTCOME.FAILED && it.outcome !== OUTCOME.NO_CHANGE_NEEDED);
         const after = lastRead === null ? null : findHeatTask(lastRead, taskId);
         const moved = after === null || before === null ? [] : ['name', 'mode', 'goal'].filter((k) => JSON.stringify(after.row[k]) !== JSON.stringify(before.row[k]));
-        const evidence = parts === null ? null : netRoi ? (checks.roiChanged ? {
+        // What of THIS request no capture shows, whatever the grade of its kind: such a request is grade B.
+        const unseen = [
+            ...(checks.videosChanged === true ? ['a changed video list (--videos: Mids / VideoLegoMids other than the task\'s own)'] : []),
+            ...(custom && checks.customCrowd === true ? ['an Audience that carries CustomCrowdEnabled'] : []),
+            ...(netRoi && checks.materials?.key === 'AggregateCids' ? ['the live-room material (AggregateCids) on a 净成交ROI task'] : []),
+        ];
+        const lowered = (e) => (unseen.length === 0 ? e : { ...e, grade: 'B', seenOnTheWire: false, basis: `${e.basis}; NOT seen on the wire in this request: ${unseen.join('; ')}` });
+        const evidence = parts === null ? null : lowered(netRoi ? (checks.roiChanged ? {
             grade: 'B', seenOnTheWire: false, caller: 'task modal (Edit mode)',
             basis: 'the 2026-12-07 capture of 控成本追投 · 净成交ROI changed Budget with EcpRoi2Goal unchanged; editing EcpRoi2Goal in the same update-uni-prom-assist-task field is inferred from that capture and the modal\'s code (uni-pmc index~161 @12280, @17663, @25531) and has not been seen on the wire',
         } : {
@@ -584,7 +745,8 @@ export async function run(opts, ctx) {
         } : {
             grade: 'B', seenOnTheWire: false, caller: 'task modal (Edit mode)',
             basis: 'the task modal\'s Edit submit builds exactly this request for a 放量追投 task of a live plan (uni-pmc as served 2026-12-02: index~161.d0f3e9d8.js eX @23658, @26481 → Tvo, index~146.d0632c67.js @6601 → index~145.f49a73bb.js @58526 update-uni-prom-assist-task; the fields from the row: @12136, @12253, @13716, @14379, @29472)',
-        };
+        });
+        const settled = outcome.items.some((it) => it.outcome === OUTCOME.FAILED || it.outcome === OUTCOME.NO_CHANGE_NEEDED);
         return finishWrite({
             site, command: 'heat-edit', execute: opts.execute, run: outcome, ctx,
             extra: {
@@ -596,13 +758,16 @@ export async function run(opts, ctx) {
                 },
                 plan: { ...planFacts(state), budgetYuan: planBudgetUnits === null ? null : unitsToYuan(planBudgetUnits) }, day,
                 task: taskSummary(before),
+                ...(Object.keys(checked).length ? { checks: checked } : {}),
                 listing: {
                     total: listing.total, returned: listing.returned, complete: listing.complete, readToEnd: listing.readToEnd, status: ALL,
                     ...(listing.incompleteBecause ? { incompleteBecause: listing.incompleteBecause } : {}), ...(listing.unrecognised ? { unrecognised: listing.unrecognised } : {}),
                 },
                 ...(warnings.length ? { warnings } : {}),
+                ...(failedVideos.length ? { failedVideos } : {}),
                 ...(lastRead === null ? {} : { readBack: { task: taskSummary(after), ...(reads > 1 ? { reads } : {}), ...(moved.length ? { movedBesides: moved } : {}) } }),
                 evidence,
+                ...(wrote && !settled ? { undo: 'restore is empty on purpose: to put the task back, run qianchuan heat-edit again with what "task" shows it read before the write (budgetYuan, durationHours / bidYuan / ecpRoi2Goal; --videos with its materials) — a new edit with the page\'s rules (a budget change of at least 10 yuan; 放量: the duration counts from the task\'s start)' } : {}),
                 ...(wrote && unsettled
                     ? { next: 'read the task first (qianchuan heat-tasks --id <plan> --status all-including-deleted) and look at it in the 调控 tab: it may or may not have been edited. Nothing was retried' } : {}),
             },

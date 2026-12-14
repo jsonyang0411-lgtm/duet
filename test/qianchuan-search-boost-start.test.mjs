@@ -7,7 +7,7 @@ import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
     AAVID, BUDGET_LIMIT_PATH, CHECK_TEXT_PATH, CONFIG_PATH, CREATED, CREATE_PATH, DETAIL_PATH, GRAB_LIMIT_PATH, IDENTITY, LIST_PATH, LIVE, LIVE_NOBID,
     NAME_EXISTS_PATH, OPTIONAL_PATH, OTHER_SHOP, OVERALL, PRODUCT, SHOP, T1, WHITELIST_PATH,
-    freshSearchBoost, get, item, makeSearchBoostGo, noSecrets, post, searchTask, sentTo, writesOf,
+    assertHelpOptionsExist, capturedSearchBoostConfig, freshSearchBoost, get, item, makeSearchBoostGo, noSecrets, post, searchTask, sentTo, writesOf,
 } from './qianchuan-search-boost-helpers.mjs';
 
 const go = makeSearchBoostGo(searchBoostStart, 'search-boost-start');
@@ -23,6 +23,8 @@ test('help contract mentions WRITE preview, shared Scene 2 daily quota, ROI guar
     assert.match(searchBoostStart.help, /Scene 2/);
     assert.match(searchBoostStart.help, /保障资格/);
     assert.match(searchBoostStart.help, /http is refused for this command/);
+    // --task / --to：帮助里给出的退路是 search-boost-switch 的命令行。
+    assertHelpOptionsExist(searchBoostStart, ['task', 'to']);
 });
 
 test('searchBoostCreateBody matches 95-search-first-screen-create.json key order and types byte-for-byte', () => {
@@ -186,4 +188,96 @@ test('observeSearchBoostStart rejects incomplete baseline/after without createdI
     assert.equal(noBase.baseline, 'unavailable');
     const partAfter = observeSearchBoostStart({ baseline: { tasks: [], complete: true }, after: { tasks: [], complete: false, returned: 1, total: 2 }, request: req });
     assert.equal(partAfter.listing, 'incomplete');
+});
+
+const createdRow = (state) => state.tasks[LIVE].find((tk) => tk.id === CREATED);
+/** 写后（新任务已在假平台里）改它的行一次：模拟读回时行的形状。 */
+const afterCreate = (change) => (n, state) => { const row = createdRow(state); if (row !== undefined) change(row); };
+
+test('read-back of a created row that carries no externalAction / deepExternalAction is NOT verified (notCarried), write sent once', async () => {
+    const state = freshSearchBoost({ listHook: afterCreate((row) => { delete row.externalAction; delete row.deepExternalAction; }) });
+    const r = await go([...BASE_ARGS, '--execute'], state);
+    assert.equal(r.code, 1);
+    assert.equal(item(r, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(r.json().readBack.notCarried, ['externalAction', 'deepExternalAction']);
+    assert.deepEqual(r.json().readBack.compared, ['name', 'budget', 'roi']);
+    assert.equal(sentTo(r, CREATE_PATH).length, 1, 'write is NEVER retried');
+});
+
+test('read-back of a created row that is not a Scene 3 row, or reads as deleted, is NOT verified, write sent once', async () => {
+    const stranger = await go([...BASE_ARGS, '--execute'], freshSearchBoost({ listHook: afterCreate((row) => { row.smartBidType = 1; }) }));
+    assert.equal(stranger.code, 1);
+    assert.equal(item(stranger, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(item(stranger, LIVE).detail, /not recognised as a 搜索抢首屏 task/);
+    assert.equal(sentTo(stranger, CREATE_PATH).length, 1);
+
+    const deleted = await go([...BASE_ARGS, '--execute'], freshSearchBoost({ listHook: afterCreate((row) => { row.adDeliveryType = 4; row.adDeliveryName = '已删除'; }) }));
+    assert.equal(deleted.code, 1);
+    assert.notEqual(item(deleted, LIVE).outcome, 'VERIFIED_SUCCESS');
+    assert.match(deleted.json().readBack.problems.join(' '), /reads as deleted/);
+    assert.equal(sentTo(deleted, CREATE_PATH).length, 1);
+});
+
+test('without data.id, a task list whose total lags behind the write (not complete) is read patiently, never settled early', async () => {
+    // 写后前两次读 totalNum 比行数少（千川 total 滞后），第三次起正常。
+    const lagging = freshSearchBoost({
+        createReturnsId: false,
+        listHook: (n, state) => { if (state.sinceWrite !== null) state.totalMode = state.sinceWrite < 2 ? 'over' : 'string'; },
+    });
+    const r = await go([...BASE_ARGS, '--execute'], lagging);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r, LIVE).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(r.json().readBack.reads, 3);
+    assert.deepEqual(r.waits, [2500, 4000]);
+    assert.equal(sentTo(r, CREATE_PATH).length, 1, 'write is NEVER retried');
+
+    const never = freshSearchBoost({
+        createReturnsId: false,
+        listHook: (n, state) => { if (state.sinceWrite !== null) state.totalMode = 'over'; },
+    });
+    const r2 = await go([...BASE_ARGS, '--execute'], never);
+    assert.equal(r2.code, 1);
+    assert.equal(item(r2, LIVE).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.equal(r2.json().readBack.listing, 'incomplete');
+    assert.equal(r2.json().readBack.reads, 4);
+    assert.deepEqual(r2.waits, [2500, 4000, 6000]);
+    assert.equal(sentTo(r2, CREATE_PATH).length, 1, 'write is NEVER retried');
+});
+
+test('observeSearchBoostStart: missing target codes, unrecognised row and deleted status never read as the requested value', () => {
+    const req = { name: '测试任务', budgetUnits: 20000000, roiText: '5.8' };
+    const row = (over = {}) => ({
+        id: CREATED, name: '测试任务', budgetUnits: '20000000', roiGoalText: '5.8', externalAction: 169, deepExternalAction: 576,
+        status: { code: 0, group: 'running' }, recognised: true, ...over,
+    });
+    const see = (over) => observeSearchBoostStart({ baseline: null, after: { tasks: [row(over)], complete: true }, createdId: CREATED, request: req });
+    assert.equal(see({}).value, 'search-boost:测试任务');
+    const bare = see({ externalAction: null, deepExternalAction: undefined });
+    assert.deepEqual(bare.notCarried, ['externalAction', 'deepExternalAction']);
+    assert.match(bare.value, /^\(.*carries no externalAction, deepExternalAction to compare\)$/);
+    const stranger = see({ recognised: false });
+    assert.match(stranger.value, /^\(.*not recognised.*\)$/);
+    assert.equal(stranger.task, null);
+    const deleted = see({ status: { code: 4, group: 'deleted' } });
+    assert.notEqual(deleted.value, 'search-boost:测试任务');
+    assert.match(deleted.problems.join(' '), /deleted/);
+});
+
+test('column config is fetched once and reused across patient read-backs when the baseline read failed (no baseline config)', async () => {
+    // 基线读失败（列配置第一次报错）→ baseline.unavailable、无 config；写后三次读回只应再请求一次列配置。
+    let calls = 0;
+    const state = freshSearchBoost({
+        lagReads: 2,
+        configMode: () => {
+            calls += 1;
+            return calls === 1 ? { status_code: 40002, message: '配置读取失败' } : capturedSearchBoostConfig();
+        },
+    });
+    const r = await go([...BASE_ARGS, '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r, LIVE).outcome, 'VERIFIED_SUCCESS');
+    assert.ok(r.json().taskListBefore.unavailable !== undefined, 'baseline read must have failed');
+    assert.equal(r.json().readBack.reads, 3);
+    assert.equal(sentTo(r, CREATE_PATH).length, 1, 'write is NEVER retried');
+    assert.equal(sentTo(r, CONFIG_PATH).length, 2, 'one failed baseline config read + ONE config read reused by all 3 read-backs');
 });

@@ -136,6 +136,9 @@ not that the account has no live plan anywhere: the overall scene and plans this
 Availability of this command: registered; verified OFFLINE against a fake platform that answers only in shapes the page's code and the captured product rows show. NOT verified
 against the platform: no live list request or answer has been captured (request grade B: the page's code); the live row's fields, adRoomInfoMap and the search / status
 filters are read from that code. HTTP form: not sampled. Sorting: newest first (create_time). list-optional is not asked.
+The end of a listing is confirmed: a FULL page that brings the rows to the platform's total is not taken as the end (the plan table's total lags after a write), so one more page is asked
+and counts against --max-pages. A total that is a whole number of pages read to exactly --max-pages (e.g. 20 plans, --page-size 10, --max-pages 2) is therefore complete: false —
+the confirming page was not asked; give one more page to --max-pages.
 --page-size must be ${LIVE_PAGE_SIZES.join(', ')} (default 20): the sizes the page's pager offers; the platform answered status_code 3001 "pageSize is invalid" to 5 (a real read, 2026-09-30), so another size is not sent.
 With --format ndjson every line carries \`listing\` — the name of the listing its row belongs to (e.g. 推直播间 › 控成本投放) — and the summary's \`listings[i]\` carries the same name. So a field called \`listing\` cannot be asked for with --fields in that format (it is refused before any request).
 `;
@@ -189,6 +192,8 @@ export async function run(opts, ctx) {
             const notes = [];
             const list = await readList({
                 name: label, listing: label, ...paging, firstPage: 1,
+                // the plan tables of 千川 are read this way (paging.mjs rule 5: their total lags after a write), as uni-campaigns / overall-campaigns do
+                confirmEnd: true,
                 readPage: async (page, pageSize) => {
                     const what = `${label} page ${page}`;
                     const request = buildRequest({
@@ -196,7 +201,7 @@ export async function run(opts, ctx) {
                         body: liveBody({ aavid: account.aavid, smartBidType: view.smartBidType, start, end, page, pageSize, search: search.text, searchType: search.type, statusFilter: status.code }),
                     });
                     const json = await readJson(t, site, request, { what });
-                    const answer = livePage(json, what, { smartBidType: view.smartBidType });
+                    const answer = livePage(json, what, { smartBidType: view.smartBidType, totalMayLag: true });
                     if (answer.moduleErrors) notes.push({ page, moduleErrors: answer.moduleErrors });
                     if (!opts.raw && (json.data.adStatsMap === undefined || json.data.adStatsMap === null) && answer.rows.length > 0) {
                         notes.push({ page, statsMissing: 'list-required answered no adStatsMap: every plan of this page has stats null' });

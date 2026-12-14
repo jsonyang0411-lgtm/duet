@@ -55,7 +55,7 @@ import { flagValue, readWhitelist } from './overall-table.mjs';
 import { budgetUnits } from './plan-budget.mjs';
 import { OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import { readPatiently } from './read-back.mjs';
-import { readHeatTasks } from './heat-tasks-common.mjs';
+import { WRITE_READ_METRICS, readHeatTasks } from './heat-tasks-common.mjs';
 import { beijingDate } from '../../read.mjs';
 import { isOverallPlan, readPlanState } from './plan-state.mjs';
 
@@ -166,6 +166,13 @@ export function parseCreateAnswer(data, parseOptions) {
 export const TASK_LIST_STATUS = 'all-including-deleted';
 export const TASK_LIST_PAGES = 10;
 export const TARGETED_PAGE_SIZE = 10;
+/**
+ * The SearchFilter read (the baseline, and the read-back when the create's answer named no task): every task whose name holds the keyword may come back, so one page of ten is not the whole
+ * answer on a plan with tasks of the same name stem — and the list is read with confirmEnd, where a FULL page needs the next one to be called complete. The largest page the pager offers and
+ * room for that next page; more matches than these pages hold is still not complete (no task is called new on a partial list).
+ */
+export const SEARCH_PAGE_SIZE = 100;
+export const SEARCH_PAGES = 3;
 const digitsOrNull = (v) => (typeof v === 'string' && /^\d{1,32}$/.test(v) ? v.replace(/^0+(?=\d)/, '') : Number.isSafeInteger(v) && v >= 0 ? String(v) : null);
 
 /**
@@ -180,7 +187,9 @@ export async function readPlanTasks(t, account, { planId, plan, config = null, n
         planId, day: beijingDate(0, now), status: TASK_LIST_STATUS,
         ...(taskIds === null ? {} : { taskIds }),
         ...(search === null ? {} : { search }),
-        ...(targeted ? { pageSize: TARGETED_PAGE_SIZE, maxPages: 1 } : { maxPages: TASK_LIST_PAGES }),
+        ...(taskIds !== null ? { pageSize: TARGETED_PAGE_SIZE, maxPages: 1 } : targeted ? { pageSize: SEARCH_PAGE_SIZE, maxPages: SEARCH_PAGES } : { maxPages: TASK_LIST_PAGES }),
+        // a write's reads use no number: they ask for the one metric the list body needs (heat-tasks-common.mjs WRITE_READ_METRICS)
+        metrics: WRITE_READ_METRICS,
         plan, config,
     });
     const tasks = [...listing.byId.values()].map(({ row, raw }) => {
@@ -488,8 +497,9 @@ export function makeHeatStart({ readTasks }) {
                     // Keep waiting patiently through transient totalNum/row lag (`!list.complete`) while the newly created task has not appeared yet.
                     const byId = createdId !== null;
                     const usable = baseline !== null && baseline.unavailable === undefined && baseline.complete === true;
+                    // A row of the new task that is not recognised yet (the list now and then gives a row without its material entry for a few seconds: docs/VALIDATION.md sections 85, 86) is read again.
                     const settled = (list) => refused || (byId
-                        ? list.tasks.some((x) => x.id === createdId)
+                        ? list.tasks.some((x) => x.id === createdId && x.recognised !== false)
                         : (!usable || (list.complete === true && newNamed(taskIdsOf(baseline), list, name).length > 0)));
                     const config = baseline?.config ?? null;
                     const query = byId ? { taskIds: [createdId] } : { search: name };

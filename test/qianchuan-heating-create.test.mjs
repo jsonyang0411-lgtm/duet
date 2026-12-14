@@ -7,8 +7,8 @@ import * as heatingCreate from '../src/commands/qianchuan/heating-create.mjs';
 import { HEATING_PATHS } from '../src/commands/qianchuan/heating-common.mjs';
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
-    AAVID, AWEME_UID, CAMPAIGN_ID, CAMPAIGN_ID_2, EXCLUDE_TAG, FAN_IDS, IDENTITY_PATH, INCLUDE_TAG, ITEM_1, ITEM_2, ITEM_MISSING,
-    OTHER_SHOP, SHOP, assertNoSecrets, fakePickerVideo, freshHeating, get, itemOf, makeHeatingGo, post, writesOf,
+    AAVID, AD_CUSTOM, AWEME_UID, CAMPAIGN_ID, CAMPAIGN_ID_2, EXCLUDE_TAG, FAN_IDS, IDENTITY_PATH, INCLUDE_TAG, ITEM_1, ITEM_2, ITEM_MISSING,
+    OTHER_SHOP, SHOP, addHistoryPlans, assertNoSecrets, fakePickerVideo, freshHeating, get, itemOf, makeHeatingGo, post, writesOf,
 } from './qianchuan-heating-helpers.mjs';
 
 const go = makeHeatingGo(heatingCreate, 'heating-create');
@@ -489,4 +489,130 @@ test('omitting --material with --videos keeps video mode (grade A) and full cust
     assert.equal(aud.customCrowdEnabled, 1);
     assert.deepEqual(aud.retargetingTags, [INCLUDE_TAG]);
     assert.equal(itemOf(rFull).outcome, 'VERIFIED_SUCCESS');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 审核修复：用法自洽、写后详情核对素材形态、历史计划多于 500 条时按应答 adId 精确读回
+
+test('P2-7: an unknown --spec key, or --audience-type smart with any custom targeting, is a usage error before any transport', async () => {
+    const base = ['--mode', 'custom', '--name', '测试用法', '--aweme', AWEME_UID, '--budget', '500', '--bid', '1.34', '--videos', ITEM_1];
+    const specTypo = writeTempSpec({ budgett: 900, budget: '600' });
+    const specSmart = writeTempSpec({ audience: { audienceType: 1, gender: 2 } });
+    try {
+        const cases = [
+            [[...base, '--spec', specTypo.file], /unknown key\(s\) "budgett"/],
+            [[...base, '--audience-type', 'smart', '--gender', 'female'], /--audience-type smart cannot be combined with custom targeting/],
+            [[...base, '--audience-type', 'smart', '--age', '24-30'], /--audience-type smart cannot be combined with custom targeting/],
+            [[...base, '--audience-type', 'smart', '--include-tags', INCLUDE_TAG], /--audience-type smart cannot be combined with custom targeting/],
+        ];
+        for (const [argv, pattern] of cases) {
+            const r = await go(argv, freshHeating(), { expectMade: 0 });
+            assert.equal(r.code, 2, argv.join(' '));
+            assert.match(r.err, pattern, argv.join(' '));
+            assert.deepEqual(r.seen, []);
+        }
+    } finally {
+        specTypo.cleanup();
+        specSmart.cleanup();
+    }
+    // smart 不带任何自定义定向、custom 带定向照常可以预览
+    const rSmart = await go([...base, '--audience-type', 'smart'], freshHeating());
+    assert.equal(rSmart.code, 0, rSmart.err);
+    const rCustom = await go([...base, '--audience-type', 'custom', '--gender', 'female'], freshHeating());
+    assert.equal(rCustom.code, 0, rCustom.err);
+});
+
+test('A6: after the write the new plan detail is read once; --material live that landed as videos (or no live creative), or videos that did not all land, is not VERIFIED_SUCCESS', async () => {
+    const live = ['--material', 'live', '--mode', 'custom', '--name', '测试直推落地核对', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID, '--budget', '500', '--bid', '2', ...EXEC];
+    const ok = await go(live, freshHeating());
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(itemOf(ok).outcome, 'VERIFIED_SUCCESS');
+    assert.ok(ok.seen.includes(get(HEATING_PATHS.detail)), 'the new plan detail is read after the write');
+
+    const stLive = freshHeating({ writeMode: 'liveAsVideo' });
+    const rLive = await go(live, stLive);
+    assert.equal(rLive.code, 1);
+    assert.notEqual(itemOf(rLive).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(writesOf(rLive).length, 1, 'the write is sent once and never repeated');
+    assert.ok(rLive.json().readBack.problems.some((p) => /直推直播间画面|roomMaterial\.anchor/.test(p)), JSON.stringify(rLive.json().readBack.problems));
+
+    const video = ['--mode', 'nobid', '--name', '测试视频落地核对', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID, '--budget', '500', '--videos', `${ITEM_1},${ITEM_2}`, ...EXEC];
+    const rVideoOk = await go(video, freshHeating());
+    assert.equal(rVideoOk.code, 0, rVideoOk.err);
+    assert.equal(itemOf(rVideoOk).outcome, 'VERIFIED_SUCCESS');
+
+    const rDrop = await go(video, freshHeating({ writeMode: 'dropVideos' }));
+    assert.equal(rDrop.code, 1);
+    assert.notEqual(itemOf(rDrop).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(writesOf(rDrop).length, 1);
+    assert.ok(rDrop.json().readBack.problems.some((p) => /requested video itemId/.test(p)), JSON.stringify(rDrop.json().readBack.problems));
+});
+
+test('A6: more than 500 plans with an adId in the answer verifies by ONE ad_iDs read; without the adId the incomplete list stays ACCEPTED_UNVERIFIED', async () => {
+    const argv = ['--mode', 'nobid', '--name', '测试大量历史', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID, '--budget', '500', '--videos', ITEM_1, ...EXEC];
+
+    const stId = addHistoryPlans(freshHeating({ writeMode: 'returnId' }), 510);
+    const rId = await go(argv, stId);
+    assert.equal(rId.code, 0, rId.err);
+    assert.equal(itemOf(rId).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(rId.json().createdAdId, stId.nextCreatedId);
+    const writeAt = rId.sent.findIndex((s) => s.path === HEATING_PATHS.create);
+    const listAfter = rId.sent.slice(writeAt + 1).filter((s) => s.path === HEATING_PATHS.list);
+    assert.equal(listAfter.length, 1, 'one list read after the write');
+    assert.equal(JSON.parse(listAfter[0].body).ad_iDs, stId.nextCreatedId, 'read by the returned id');
+
+    const rNoId = await go(argv, addHistoryPlans(freshHeating(), 510));
+    assert.equal(rNoId.code, 1);
+    assert.equal(itemOf(rNoId).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.match(rNoId.json().readBack.problems[0], /not complete/);
+
+    // 应答里的 id 不是计划 ID：按 id 读不到，退回基线差分（基线完整时仍能找到新计划）
+    const rOther = await go(argv, freshHeating({ writeMode: 'returnOtherId' }));
+    assert.equal(rOther.code, 0, rOther.err);
+    assert.equal(itemOf(rOther).outcome, 'VERIFIED_SUCCESS');
+});
+
+test('an adId in the create answer that reads as another plan (another name) is never taken as the new plan: verify falls back to the baseline diff and the foreign id never reaches createdAdId or undo', async () => {
+    const argv = ['--mode', 'nobid', '--name', '测试应答别人的计划', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID, '--budget', '500', '--videos', ITEM_1, ...EXEC];
+
+    // 平台建好了新计划，应答却带着一个已有的、另一个名字的计划 id：按基线差分找到真正的新计划
+    const st = freshHeating({ answerAdId: AD_CUSTOM });
+    const r = await go(argv, st);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(writesOf(r).length, 1, 'the write is sent once');
+    assert.equal(itemOf(r).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(r.json().createdAdId, st.nextCreatedId);
+    assert.equal(r.json().undo, `qianchuan heating-switch --id ${st.nextCreatedId} --to off`);
+    assert.doesNotMatch(JSON.stringify(r.json().undo), new RegExp(AD_CUSTOM));
+
+    // 平台没建出来，应答带着另一个名字的计划 id：不判成功，不给那个 id 的 undo
+    const stIgnored = freshHeating({ answerAdId: AD_CUSTOM, writeMode: 'ignore' });
+    const rIgnored = await go(argv, stIgnored);
+    assert.equal(rIgnored.code, 1);
+    assert.equal(writesOf(rIgnored).length, 1, 'the write is sent once and never repeated');
+    assert.notEqual(itemOf(rIgnored).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(Object.hasOwn(rIgnored.json(), 'createdAdId'), false);
+    assert.match(rIgnored.json().undo, /heating-list to find the new plan id/);
+    assert.doesNotMatch(rIgnored.out, new RegExp(`--id ${AD_CUSTOM}`));
+    assert.ok(rIgnored.json().readBack.problems.some((p) => /does not carry the requested name/.test(p)), JSON.stringify(rIgnored.json().readBack.problems));
+});
+
+test('observeCreatedHeating: an entry read by the answered id under another name is not taken', () => {
+    const entry = { row: { id: AD_CUSTOM, name: '别的计划名', mode: { code: 7 } }, raw: { budget: '50000000' } };
+    const obs = heatingCreate.observeCreatedHeating({ expected: { name: '测试新计划', smartBidType: 7, budgetUnits: 50000000, bidUnits: null }, returnedAdId: AD_CUSTOM, entry });
+    assert.equal(obs.plan, null);
+    assert.match(obs.problems[0], /does not carry the requested name/);
+});
+
+test('A6: --material live that landed as 直推画面 but with another 抖音号 (or no 抖音号) on roomMaterial.anchor is not VERIFIED_SUCCESS', async () => {
+    const live = ['--material', 'live', '--mode', 'custom', '--name', '测试直推主播核对', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID, '--budget', '500', '--bid', '2', ...EXEC];
+    for (const mode of ['otherAnchor', 'noAnchor']) {
+        const r = await go(live, freshHeating({ writeMode: mode }));
+        assert.equal(r.code, 1, mode);
+        assert.notEqual(itemOf(r).outcome, 'VERIFIED_SUCCESS', mode);
+        assert.equal(writesOf(r).length, 1, mode);
+        const problems = r.json().readBack.problems;
+        assert.ok(problems.some((p) => /roomMaterial\.anchor/.test(p)), `${mode}: ${JSON.stringify(problems)}`);
+        assert.ok(!problems.some((p) => /does not read as a 直推直播间画面/.test(p)), `${mode}: it did land as 直推画面: ${JSON.stringify(problems)}`);
+    }
 });

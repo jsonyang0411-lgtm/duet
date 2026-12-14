@@ -101,6 +101,12 @@ function platform(state) {
         if (p === USAGE_PATH) {
             state.order.push(p);
             const ids = (url.searchParams.get('materialObjectIds') ?? '').split(',').filter(Boolean);
+            // afterDelete：set-opt 应答之后的占用读回，一次读一项——'silent'（应答里没有该视频的键）或 'old'（仍是写前状态）；用完后如实回答。
+            if (state.delBodies.length > 0 && state.afterDelete?.length) {
+                const say = state.afterDelete.shift();
+                return ok({ inUseMaterialMap: say === 'silent' ? {} : Object.fromEntries(ids.map((v) => [v, true])) });
+            }
+            if (state.delBodies.length === 0 && state.silentBefore) return ok({ inUseMaterialMap: {} });
             return ok({ inUseMaterialMap: Object.fromEntries(ids.map((v) => [v, state.inUse.has(v)])) });
         }
         if (p === MATERIAL_OPTIONAL_PATH) {
@@ -384,4 +390,47 @@ test('故障矩阵：send-opt-log 异常绝不发 set-opt；set-opt 被拒/忽�
     assert.equal(wrongShop.code, 79);
     assert.equal(allWrites(wrongShop).length, 0);
     noSecrets(wrongShop);
+});
+
+test('预览的 steps 不带明文的计划 ID 与抖音号 uid（写占位符）；--execute 发出的请求体不变', async () => {
+    for (const argv of [ARGS_ITEM, ARGS_LEGO]) {
+        const r = await go(argv, fresh());
+        assert.equal(r.code, 0, r.err);
+        assert.doesNotMatch(r.out + r.err, new RegExp(UID), '预览输出不含抖音号 uid');
+        const { steps } = r.json();
+        assert.match(steps.optLog.body.ObjectId, /^<.*>$/);
+        assert.match(steps.optLog.body.AggregateAid, /^<.*>$/);
+        assert.match(steps.delete.body.params.AdID, /^<.*>$/);
+        assert.deepEqual(Object.keys(steps.optLog.body), ['AggregateAid', 'Entry', 'MaterialLogInfos', 'ObjectId', 'ObjectType', 'OptType']);
+        assert.deepEqual([steps.optLog.body.Entry, steps.optLog.body.ObjectType, steps.optLog.body.OptType], [2, 1, 12]);
+        assert.deepEqual([steps.delete.body.optType, steps.delete.body.params.UseLegoMid], ['delete', true]);
+    }
+    const state = fresh();
+    const exec = await go([...ARGS_ITEM, ...EXEC], state);
+    assert.equal(exec.code, 0, exec.err);
+    assert.equal(state.logBodies[0].ObjectId, UID);
+    assert.equal(state.logBodies[0].AggregateAid, LIVE);
+    assert.equal(state.delBodies[0].params.AdID, LIVE);
+    assert.doesNotMatch(exec.out + exec.err, new RegExp(UID));
+});
+
+test('写后读回还没说「不在计划里」（缺键，或仍是写前状态）时继续只读等待；set-opt 只发一次', async () => {
+    // 写后第一次读回缺键 → 等 2.5 秒再读 → VERIFIED_SUCCESS
+    const once = await go([...ARGS_ITEM, '--execute'], fresh({ afterDelete: ['silent'] }));
+    assert.equal(once.json().items[1].outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(once.waits, [2500]);
+    assert.equal(once.json().readBack.reads, 2);
+    assert.equal(writesOf(once, SET_OPT_PATH).length, 1);
+    // 一直缺键 → 等满三次，ACCEPTED_UNVERIFIED，不重发
+    const never = await go([...ARGS_ITEM, '--execute'], fresh({ afterDelete: ['silent', 'silent', 'silent', 'silent'] }));
+    assert.equal(never.json().items[1].outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(never.waits, [2500, 4000, 6000]);
+    assert.equal(writesOf(never, SET_OPT_PATH).length, 1);
+    assert.equal(writesOf(never, SEND_OPT_LOG_PATH).length, 1);
+    // 写前读回缺键（unknown），写后第一次仍说在计划里（滞后）→ 也等
+    const lag = await go([...ARGS_LEGO, '--execute'], fresh({ silentBefore: true, afterDelete: ['old'] }));
+    assert.match(lag.json().items[1].currentValue, /^unknown/);
+    assert.equal(lag.json().items[1].outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(lag.waits, [2500]);
+    assert.equal(writesOf(lag, SET_OPT_PATH).length, 1);
 });

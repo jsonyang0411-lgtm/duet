@@ -110,6 +110,12 @@ export const DEFAULT_METRICS = Object.freeze([
     COST_METRIC, 'total_pay_order_count_for_roi2_assist', 'total_pay_order_gmv_include_coupon_for_roi2_assist', 'total_prepay_and_pay_order_roi2_assist',
     'total_prepay_and_pay_settle_roi2_1h_assist', 'total_cost_per_pay_order_for_roi2_assist', 'show_cnt_for_roi2_assist', 'click_cnt_for_roi2_assist',
 ]);
+/**
+ * The metrics a WRITE command's reads ask for (heat-stop, heat-switch, heat-bid, heat-start's read-back): the 消耗 metric alone. A write judges a task by its row (status, flags, amounts) and
+ * uses no number, so its reads do not depend on the rest of DEFAULT_METRICS being listed by the configuration (a metric group an account is not shown, such as 净成交, would otherwise stop a
+ * write's read with SCHEMA_MISMATCH). The list body needs at least one metric; this one is the one the tab's own 消耗 filter names. Missing from the configuration it is still SCHEMA_MISMATCH.
+ */
+export const WRITE_READ_METRICS = Object.freeze([COST_METRIC]);
 /** The most metric names one request asks for (the configuration lists 34). */
 export const MAX_METRICS = 60;
 
@@ -357,7 +363,8 @@ function cellOf(cell, at, what) {
 /**
  * The numbers of one task: for each asked metric { valueStr, value, controlType, label, unit, known } read where the tab reads them (`metric.<camelCase>.valueStr`): `valueStr` the text
  * the platform sent (the tab shows it: it may be "1,200" or "-"), `value` the platform's own value as sent (a number, or text; null when the cell carries none), `controlType` as sent,
- * and `known` false when the platform sent no cell for it — ABSENT IS UNKNOWN, NOT ZERO (all three values null then). Also the keys of the task's metrics that no asked metric maps to
+ * and `known` false when the platform sent no cell for it, or a cell that carries neither a valueStr nor a value (an empty object) — ABSENT IS UNKNOWN, NOT ZERO (valueStr and value null
+ * then). Also the keys of the task's metrics that no asked metric maps to
  * (`unmatchedKeys`) and the asked metrics without a cell (`missing`). With `strict`, a task that HAS a stats entry, lacks a cell for an asked metric and carries keys no asked metric maps to is
  * SCHEMA_MISMATCH: the platform spells the keys otherwise, and every number of the listing would read as unknown.
  */
@@ -368,19 +375,24 @@ function metricsOf(stats, metrics, at, what, { strict = false } = {}) {
     const out = {};
     const used = new Set();
     const missing = [];
+    // the asked metrics the answer carries no key for at all: what the strict check below is about (a cell that is there but empty is unknown, not a key spelled otherwise)
+    const absent = [];
     for (const m of metrics) {
-        const has = present(bag) && Object.hasOwn(bag, m.key) && present(bag[m.key]);
-        const cell = has ? cellOf(bag[m.key], `${at}: metrics.${m.key}`, what) : null;
-        if (has) used.add(m.key);
-        else missing.push(m.name);
+        const sent = present(bag) && Object.hasOwn(bag, m.key) && present(bag[m.key]);
+        const cell = sent ? cellOf(bag[m.key], `${at}: metrics.${m.key}`, what) : null;
+        // a cell with neither a text nor a value says nothing: unknown, like no cell
+        const has = cell !== null && (present(cell.valueStr) || present(cell.value));
+        if (sent) used.add(m.key);
+        else absent.push(m.name);
+        if (!has) missing.push(m.name);
         out[m.name] = {
             valueStr: cell === null ? null : (cell.valueStr ?? null), value: cell === null ? null : (cell.value ?? null), controlType: cell === null ? null : (cell.controlType ?? null),
             label: m.label, unit: m.unit, known: has,
         };
     }
     const unmatchedKeys = present(bag) ? Object.keys(bag).filter((k) => !used.has(k)) : [];
-    if (strict && present(stats) && missing.length > 0 && unmatchedKeys.length > 0) {
-        throw mismatch(what, `${at}: its numbers carry no cell under the key the tab reads for ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ` and ${missing.length - 3} more` : ''} `
+    if (strict && present(stats) && absent.length > 0 && unmatchedKeys.length > 0) {
+        throw mismatch(what, `${at}: its numbers carry no cell under the key the tab reads for ${absent.slice(0, 3).join(', ')}${absent.length > 3 ? ` and ${absent.length - 3} more` : ''} `
             + `(lodash camelCase of the name), but cells under other keys (${unmatchedKeys.slice(0, 3).join(', ')}${unmatchedKeys.length > 3 ? ' …' : ''}): the platform spells the keys otherwise; no number is read as zero`);
     }
     return { metrics: out, unmatchedKeys, statsSent: present(stats), missing };
@@ -652,6 +664,8 @@ export async function readHeatTasks(t, account, {
     let reported = false;
     const name = `计划 ${planId} 的素材追投任务 ${day}`;
     const byId = new Map();
+    // the ids in the order the pages gave them (the pages are read one after another): with a `limit`, what is counted and said below is about the rows RETURNED, not the whole page read
+    const order = [];
     const list = await readList({
         name, pageSize, limit, maxPages, firstPage: 1, confirmEnd: true,
         ...(output ? { [LIST_OUTPUT]: output } : {}),
@@ -674,6 +688,7 @@ export async function readHeatTasks(t, account, {
             for (const entry of answer.rows) {
                 const row = taskRow(entry, asked, what, { strictNumbers });
                 byId.set(entry.ad.id, { row, raw: rawTaskRow(entry) });
+                order.push(entry.ad.id);
             }
             return { list: answer.rows, total: answer.total };
         },
@@ -682,7 +697,8 @@ export async function readHeatTasks(t, account, {
     });
     if (!reported && list.returned > 0) notes.push('the answer carried no pagination.totalNum: the listing ends on a page with fewer rows than the page size, and "complete" rests on that alone');
     if (list.totalExceeded) notes.push(`the answer's own total (${list.totalExceeded.reported}) is below the rows it gave (${list.totalExceeded.returned}): 千川 totals lag behind a write, so the listing is kept and called not complete`);
-    const entries = [...byId.values()];
+    // `byId` keeps every row read (a write finds its target there; the writes give no limit); the counts and the notes are of the returned rows.
+    const entries = limit ? [...new Set(order.slice(0, limit))].map((id) => byId.get(id)) : [...byId.values()];
     const emptyMaterialRecognised = entries.filter((e) => e.row.recognised && Array.isArray(e.row.materials) && e.row.materials.length === 0).length;
     if (emptyMaterialRecognised) {
         notes.push(`${emptyMaterialRecognised} recognised task${emptyMaterialRecognised > 1 ? 's carried' : ' carried'} an empty material list (assistTaskMaterialInfoMap[id] = [], transient Module 30 behaviour) and ${emptyMaterialRecognised > 1 ? 'were' : 'was'} confirmed by assistTaskInfoMap["2"].operation`);
@@ -728,6 +744,18 @@ export function refusedByFlags(data, ids) {
     if (rows.some((r) => r === null || typeof r !== 'object' || r.flag !== false)) return false;
     const named = new Set(rows.map((r) => String(r.object?.objectId ?? '')));
     return ids.every((id) => named.has(id));
+}
+
+/**
+ * The tasks of the write an answer refuses BY NAME: the ids of `ids` that an entry of data.results names with flag false (and none names with flag true). A write of several tasks the platform
+ * answers per task applied nothing to these, so the read-back does not wait for them (the others are still waited for). Never a judgement: the base judges the answer (parseOperationAnswer).
+ */
+export function refusedIdsByFlags(data, ids) {
+    const rows = Array.isArray(data?.results) ? data.results.filter((r) => r !== null && typeof r === 'object') : [];
+    const named = (flag) => new Set(rows.filter((r) => r.flag === flag).map((r) => String(r.object?.objectId ?? '')));
+    const no = named(false);
+    const yes = named(true);
+    return new Set(ids.filter((id) => no.has(id) && !yes.has(id)));
 }
 
 /**

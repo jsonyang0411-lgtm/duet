@@ -415,10 +415,12 @@ export async function run(opts, ctx) {
         const states = await mapLimit(targets, (target) => readEditState(t, account, target.id, ['schedule']));
         // A 乘方 plan has no entry in the plan table's 修改投放时间: ONE of them, alone in the run, is changed through its edit form (above); a run that names it with others, or two of them, is refused here —
         // the plans' details have been read, nothing has been written.
-        const overallIds = states.filter(isOverallPlan).map((s) => s.id);
+        // Only a 乘方 推商品 plan has that form (/uni-creation/overall-product): a 乘方 plan of another goal (推直播间) is not asked for the form's read at all — it goes the ordinary way below, where blockReasons blocks it and nothing is sent for it.
+        const hasForm = (s) => isOverallPlan(s) && s.marGoal === MAR_GOAL_PRODUCT;
+        const overallIds = states.filter(hasForm).map((s) => s.id);
         if (overallIds.length > 0) {
             if (targets.length > 1) {
-                const others = states.filter((s) => !isOverallPlan(s)).map((s) => s.id);
+                const others = states.filter((s) => !hasForm(s)).map((s) => s.id);
                 throw usageError(
                     `plan-edit-schedule: this run names ${overallIds.length === 1 ? `the 乘方 plan ${overallIds[0]}` : `${overallIds.length} 乘方 plans (${overallIds.join(', ')})`}${others.length ? ` and plans that are not (${others.join(', ')})` : ''}: `
                     + 'a 乘方 plan has no entry in the plan table\'s 修改投放时间 (the 商品乘方 table\'s batch bar offers 开启 / 暂停 / 删除 / 预算 / 修改ROI目标: uni-pmc index~34.8bde2756.js @35977 `e6`), so its schedule is changed through the plan\'s edit form, '

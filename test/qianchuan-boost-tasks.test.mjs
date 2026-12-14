@@ -238,7 +238,7 @@ test('推直播间 plan: reads ad-detail-plus then POST list-required (live_roi2
     const [row0, row1] = res.rows;
     assert.equal(row0.id, TASK);
     assert.equal(row0.name, '直播测试起量_运行中');
-    assert.deepEqual(row0.status, { code: 0, name: '调控中', running: true, ended: false, deleted: false });
+    assert.deepEqual(row0.status, { code: 0, name: '调控中', running: true, ended: false, deleted: false, failed: false });
     assert.equal(row0.adOptType, 0);
     assert.equal(row0.smartBidType, 7);
     assert.equal(row0.budgetUnits, '40000000');
@@ -260,7 +260,7 @@ test('推直播间 plan: reads ad-detail-plus then POST list-required (live_roi2
     assert.deepEqual(row0.editOperation, { editable: true, msg: null });
 
     assert.equal(row1.id, TASK_2);
-    assert.deepEqual(row1.status, { code: 51, name: '已终止', running: false, ended: true, deleted: false });
+    assert.deepEqual(row1.status, { code: 51, name: '已终止', running: false, ended: true, deleted: false, failed: false });
     assert.equal(row1.adOptType, 1);
     assert.equal(row1.budgetYuan, '250');
     assert.equal(row1.durationHours, '2');

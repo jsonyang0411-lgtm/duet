@@ -83,7 +83,7 @@ export function searchBoostSwitchState(entry) {
                 : `(系统暂停: adOptType ${OPT_SYSTEM_PAUSED}; ${status})`;
             return { value: label, basis: 'adOptType', systemPaused: true };
         }
-        return { value: `adOptType ${opt}; ${status}`, basis: 'adOptType' };
+        return { value: `(adOptType ${opt}; ${status})`, basis: 'adOptType' };
     }
     if (row.status.code === SYSTEM_PAUSE_CODE) return { value: `(系统暂停: adDeliveryType ${SYSTEM_PAUSE_CODE})`, basis: 'status', systemPaused: true };
     const start = flagOf(row, 'start')?.visible === true;
@@ -91,7 +91,8 @@ export function searchBoostSwitchState(entry) {
     if (start !== pause) return { value: start ? OFF : ON, basis: 'operation flags' };
     if (row.status.code === MANUAL_PAUSE_CODE) return { value: OFF, basis: 'status' };
     if (row.status.group === 'running') return { value: ON, basis: 'status' };
-    return { value: `unknown; ${status}`, basis: 'unknown' };
+    // 括号值：write-plan 不把它当作可恢复的原值（未知原状态不生成 restore）。
+    return { value: `(unknown; ${status})`, basis: 'unknown' };
 }
 
 export const searchBoostSwitchValue = (entry) => searchBoostSwitchState(entry).value;
@@ -133,7 +134,7 @@ export function searchBoostSwitchChecks(entry, listing, taskId, planId, to) {
         return { noChange: false, warnings, blocked };
     }
     if (state.basis === 'unknown') {
-        warnings.push(`whether the task is paused by hand is not told by its row (${state.value}): the write is sent and only the read-back decides`);
+        warnings.push(`whether the task is paused by hand is not told by its row, which reads ${state.value}: the write is sent and only the read-back decides`);
     }
     if (to === ON && row.status.code === WAIT_PRIMARY_CODE) {
         warnings.push('task status is 119 (全域主计划投放后自动开启): when the primary plan is paused / room is offline, the platform refuses manual start until the primary plan is delivering');

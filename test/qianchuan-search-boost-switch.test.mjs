@@ -6,7 +6,7 @@ import { searchBoostSwitchBody } from '../src/commands/qianchuan/search-boost-co
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
     AAVID, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OP_PATH, OTHER_SHOP, OTHER_TASK, SHOP, T1, T2, T3,
-    freshSearchBoost, get, item, makeSearchBoostGo, noSecrets, pausedSearchOps, pausedSearchTask, post, runningSearchOps, searchTask, sentTo, writesOf,
+    assertHelpOptionsExist, freshSearchBoost, get, item, makeSearchBoostGo, noSecrets, pausedSearchOps, pausedSearchTask, post, runningSearchOps, searchTask, sentTo, writesOf,
 } from './qianchuan-search-boost-helpers.mjs';
 
 const go = makeSearchBoostGo(searchBoostSwitch, 'search-boost-switch');
@@ -14,6 +14,7 @@ const OFF_ARGS = ['--id', LIVE, '--task', T1, '--to', 'off'];
 const ON_ARGS = ['--id', LIVE, '--task', T2, '--to', 'on'];
 const EXEC = ['--execute', '--expect-shop-id', SHOP, '--expect-aavid', AAVID];
 const READS = [get(DETAIL_PATH), post(CONFIG_PATH), post(LIST_PATH)];
+const taskRowOfUnknown = () => ({ status: { name: '已暂停', detail: '关联直播间未开播', code: 114, group: 'paused' }, adOptType: undefined, operations: null });
 const taskOf = (state, id) => state.tasks[LIVE].find((tk) => tk.id === id);
 
 test('help contract mentions WRITE preview, pause optType 2 (grade A), resume optType 1 (grade B) and no list-output options', () => {
@@ -26,6 +27,7 @@ test('help contract mentions WRITE preview, pause optType 2 (grade A), resume op
     assert.match(searchBoostSwitch.help, /490-search-pause\.json/);
     assert.match(searchBoostSwitch.help, /grade B/);
     assert.match(searchBoostSwitch.help, /http is refused for this command/);
+    assertHelpOptionsExist(searchBoostSwitch);
 });
 
 test('searchBoostSwitchBody matches 490-search-pause.json (optType 2) and module 117122 Enable (optType 1)', () => {
@@ -153,6 +155,14 @@ test('row without assistTaskInfoMap warns and lets read-back decide; lagReads, r
     assert.equal(rBare.code, 0, rBare.err);
     assert.equal(item(rBare, T1).outcome, 'VERIFIED_SUCCESS');
     assert.ok(rBare.json().warnings.some((w) => w.includes('no operation flags')));
+    // 原状态未知：不给出不可执行的 restore（--to 只收 on / off）。
+    assert.deepEqual(rBare.json().restore, []);
+    assert.equal(item(rBare, T1).restore, null);
+    const unknown = searchBoostSwitchState({ row: taskRowOfUnknown() });
+    assert.equal(unknown.basis, 'unknown');
+    assert.match(unknown.value, /^\(unknown; .*\)$/);
+    const odd = searchBoostSwitchState({ row: { ...taskRowOfUnknown(), adOptType: 7 } });
+    assert.match(odd.value, /^\(adOptType 7; .*\)$/);
 
     const lag = await go([...OFF_ARGS, '--execute'], freshSearchBoost({ lagReads: 2 }));
     assert.equal(lag.code, 0, lag.err);
@@ -232,4 +242,14 @@ test('系统暂停 (adOptType 4, adDeliveryType 52): --to on allowed and marks p
     assert.equal(item(locked, T2).outcome, 'FAILED');
     assert.match(item(locked, T2).detail, /主计划暂停中/);
     assert.equal(writesOf(locked).length, 0);
+});
+
+test('adDeliveryType 41 (调控失败): no gate of this tool — the row\'s own operation flags decide (a row without "pause" is BLOCKED, nothing sent)', async () => {
+    const state = freshSearchBoost({
+        tasks: { [LIVE]: [searchTask({ adDeliveryType: 41, adDeliveryName: '调控失败', assistTaskInfoMap: { 3: { operation: { statistics: { visible: true, editable: true, reason: '' } } } } })] },
+    });
+    const r = await go([...OFF_ARGS, '--execute'], state);
+    assert.equal(r.code, 1);
+    assert.equal(writesOf(r).length, 0);
+    assert.match(item(r, T1).detail, /without "pause"/);
 });

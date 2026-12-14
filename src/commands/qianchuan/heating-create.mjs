@@ -27,14 +27,19 @@ import {
     AGE_BANDS, AUDIENCE_TYPES, CAMPAIGN_SCENE_HEATING, CAMPAIGN_TYPE_FEED, CREATIVE_TYPE_CUSTOM, DEFAULT_VIDEO_PAGES, ECOM_GUEST_TYPES,
     EMPTY_WEEK_SCHEDULE, EXTERNAL_ACTION_HEATING, FAN_BEHAVIORS, FAN_DAYS, GENDERS, HEATING_COPY_NOTE, HEATING_LIVE_EVIDENCE_BASIS,
     HEATING_MATERIALS, HEATING_MODES, HEATING_PATHS, MAR_GOAL_LIVE, MAX_CREATIVES, NETWORKS, RECOMMENDED_MIN_BUDGET_YUAN, SMART_BID,
-    STATUS_FILTERS, UNITS_PER_YUAN, buildCreateAudience, creativeItemIds, findVideosByItemIds, liveRoomCreative, parseDigitIdList,
-    parseEnumList, parseHeatingBid, parseHeatingBudget, parseMaxVideoPages, parseOnOff, pickerRowToCreative, readAllHeatingRows,
-    readHeatingAdGroups, readOrderNameExists, readSpecFile, unitsDigits, validatePlanName, validateSpecCreative,
+    STATUS_FILTERS, UNITS_PER_YUAN, buildCreateAudience, creativeItemIds, findVideosByItemIds, hasCustomTargeting, isLiveRoomHeatingDetail,
+    liveRoomCreative, parseDigitIdList, parseEnumList, parseHeatingBid, parseHeatingBudget, parseMaxVideoPages, parseOnOff, pickerRowToCreative,
+    readAllHeatingRows, readHeatingAdGroups, readHeatingDetail, readHeatingPlanRow, readOrderNameExists, readSpecFile, unitsDigits, validatePlanName,
+    validateSpecCreative,
 } from './heating-common.mjs';
 import { OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import { readPatiently } from './read-back.mjs';
 
 const PLAN_KEY = 'new-heating-plan';
+const SPEC_KEYS = [
+    'mode', 'name', 'awemeId', 'aweme', 'campaignId', 'campaign', 'budget', 'bid', 'material', 'videos', 'creatives', 'maxVideoPages',
+    'hideInAweme', 'enableComment', 'audience', 'scheduleType', 'weekSchedule',
+];
 
 export const options = {
     spec: { type: 'string' },
@@ -71,7 +76,7 @@ export const options = {
 export const help = `dy qianchuan heating-create — create a 品牌竞价 · 直播加热 plan (控成本 / 放量) (WRITE: a preview unless --execute)
 
   --spec <file>            optional JSON spec file supplying mode, name, awemeId, campaignId, budget, bid, videos or creatives, audience, etc.
-                           CLI flags override fields from --spec; no real business IDs are hardcoded anywhere in this command
+                           CLI flags override fields from --spec; a key this command does not read is a usage error; no real business IDs are hardcoded anywhere in this command
   --mode <m>               required (no default): custom (控成本投放, smartBidType 0) | nobid (放量投放, smartBidType 7)
   --name <text>            required: plan name (orderName, <= 50 Chinese chars, checked against isOrderNameExist)
   --aweme <userId>         required: bound 抖音号 userId (digits; sent as iesCoreUserId & boundUserID)
@@ -83,7 +88,7 @@ export const help = `dy qianchuan heating-create — create a 品牌竞价 · �
                            forbidden with --material live (together with spec.videos / spec.creatives)
   --max-video-pages <n>    pages (30/page) to scan in get-available-video when resolving --videos (default ${DEFAULT_VIDEO_PAGES}, max 99; video only)
  Audience (定向人群, optional; defaults to 智能推荐 when no custom targeting is given, 自定义 when any targeting option is set):
-  --audience-type <t>      smart (1, 智能推荐) | custom (2, 自定义)
+  --audience-type <t>      smart (1, 智能推荐) | custom (2, 自定义); smart together with any custom targeting option below is a usage error
   --gender <g>             all (0) | male (1) | female (2)
   --age <bands>            comma-separated: ${Object.keys(AGE_BANDS).join(', ')}
   --networks <n,…>         comma-separated: ${Object.keys(NETWORKS).join(', ')}
@@ -105,7 +110,9 @@ SPENDS MONEY: daily budget continues spending each day the room is live until pa
 One request per run: POST ${HEATING_PATHS.create} (video body from 2026-12-03 wire captures 60-heating-custom-publish.json & 62-heating-nobid-publish.json;
 直推直播间画面 creative block from 2026-12-14 frontend bundle app-creation-brand-bidding chunk 3481 module 48290: creativeType 1 + customCreativeList [{ imageMode: 166, roomMaterial }]).
 Note: the create response body was not captured on the wire; verification relies on reading back POST ${HEATING_PATHS.list} after the write
-(compared against a pre-write baseline list, or the returned adId when present). ${HEATING_COPY_NOTE}
+(by the returned adId when the answer carries one — one ad_iDs read; else compared against a pre-write baseline list), then ONE read of
+GET ${HEATING_PATHS.detail} of the new plan: --material live must read as a 直推直播间画面 plan of that 抖音号 without video creatives, --material video
+must carry exactly the requested video itemIds. A plan that is listed but whose creatives read otherwise is not VERIFIED_SUCCESS. ${HEATING_COPY_NOTE}
 
 Availability: registered and previewable; execution path implemented and verified OFFLINE against a fake platform; not yet real-executed by this CLI.
 Evidence grade A for video request body (wire captures 60 & 62); grade B (seenOnTheWire: false) for --material live creative body (frontend bundle) and for create response parsing (response body was null in captures).
@@ -115,7 +122,7 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** 解析并校验创建命令的 CLI 参数与 --spec 文件（全部在建 transport 前完成）。 */
 export function parseCreateArgs(opts) {
-    const spec = opts.spec !== undefined && opts.spec !== '' ? readSpecFile(opts.spec, '--spec') : {};
+    const spec = opts.spec !== undefined && opts.spec !== '' ? readSpecFile(opts.spec, '--spec', SPEC_KEYS) : {};
     const pick = (flagVal, specVal) => (flagVal !== undefined && flagVal !== '' ? flagVal : specVal);
 
     const mode = pick(opts.mode, spec.mode);
@@ -245,6 +252,9 @@ export function parseCreateArgs(opts) {
     }
 
     const audience = buildCreateAudience(audInput);
+    if (audience.audienceType === AUDIENCE_TYPES.smart && hasCustomTargeting(audInput)) {
+        throw usageError('--audience-type smart cannot be combined with custom targeting options (--gender/--age/--fan-*/--networks/--ecom-guest/--include-tags/--exclude-tags/--exclude-limited-region or their spec.audience fields)');
+    }
     const hasFans = audience.awemeFanAccounts.length > 0 || audience.awemeFanCategories.length > 0;
     if (hasFans && audience.awemeFanBehaviors.length === 0) {
         throw usageError('--fan-behaviors is required when targeting --fan-accounts or --fan-categories');
@@ -384,13 +394,21 @@ export function parseHeatingCreateAnswer(data, options, createdRef) {
     return parseWriteResponse({ list: [{ id: PLAN_KEY }], errorCount: 0, errorDetails: [] }, { ...options, idKind: 'id' });
 }
 
-/** 写后读回比对：按返回 ID 或「不在基线中的新 ID + 计划名」定位新计划，逐项校验方式、日预算与（控成本）出价。 */
-export function observeCreatedHeating({ baseline, after, expected, returnedAdId }) {
-    if (!after || after.complete !== true) {
-        return { value: '(list incomplete after write)', plan: null, problems: ['list_ads_required read after write was not complete'] };
-    }
+/**
+ * 写后读回比对：按返回 ID 或「不在基线中的新 ID + 计划名」定位新计划，逐项校验方式、日预算与（控成本）出价。
+ * `entry`（可选）：按应答里的 adId 用 ad_iDs 精确读到的那一行（readHeatingPlanRow 的结果，非 null）。给了就只判这一行，
+ * 不依赖全量列表是否读完；它的计划名也必须是请求的名字（应答里的 id 是从几个键里猜的，名字不符就不认）。
+ */
+export function observeCreatedHeating({ baseline, after, expected, returnedAdId, entry = null }) {
     let matched = [];
-    if (returnedAdId) {
+    if (entry !== null) {
+        if (entry.row.name !== expected.name) {
+            return { value: '(the plan of the returned id carries another name)', plan: null, problems: ['the plan read by the id in the create answer does not carry the requested name'] };
+        }
+        matched = [entry];
+    } else if (!after || after.complete !== true) {
+        return { value: '(list incomplete after write)', plan: null, problems: ['list_ads_required read after write was not complete'] };
+    } else if (returnedAdId) {
         const hit = after.rows.find((e) => String(e.row.id) === String(returnedAdId));
         if (hit) matched = [hit];
     }
@@ -427,6 +445,42 @@ export function observeCreatedHeating({ baseline, after, expected, returnedAdId 
         ? `created:${expected.name}`
         : `mismatch(${problems.join('; ')})`;
     return { value, plan: row, problems };
+}
+
+/**
+ * 读一次新计划的详情，核对素材形态：live 必须读成直推直播间画面（无短视频创意、创意上的抖音号就是请求的抖音号），
+ * video 必须恰好带着请求的那些视频 itemId。返回问题列表（空 = 相符）。墙 / 登录照常上抛，其它读错记成问题。
+ */
+export async function createdMaterialProblems(t, account, adId, { material, awemeId, videoItemIds }) {
+    let detail;
+    try {
+        detail = await readHeatingDetail(t, account, String(adId));
+    } catch (err) {
+        if (stopOf(err) !== null) throw err;
+        return [`adDetail of the new plan could not be read to check its creatives (${String(err?.code ?? err?.message ?? err).slice(0, 160)})`];
+    }
+    const problems = [];
+    const all = [
+        ...(Array.isArray(detail.info.customCreative) ? detail.info.customCreative : []),
+        ...(Array.isArray(detail.info.customCreativeList) ? detail.info.customCreativeList : []),
+        ...detail.creatives,
+    ];
+    const hasVideo = all.some((c) => isObject(c?.videoMaterial));
+    if (material === 'live') {
+        if (!isLiveRoomHeatingDetail(detail)) problems.push('adDetail does not read as a 直推直播间画面 plan (no creativeType 1 + imageMode 166 creative)');
+        if (hasVideo) problems.push('adDetail carries short-video creatives on a plan requested as 直推直播间画面');
+        if (detail.userIds.anchors.length !== 1 || detail.userIds.anchors[0] !== String(awemeId)) {
+            problems.push('adDetail live-room creative does not carry the requested 抖音号 as roomMaterial.anchor');
+        }
+    } else {
+        if (isLiveRoomHeatingDetail(detail)) problems.push('adDetail reads as a 直推直播间画面 plan, but short videos were requested');
+        const got = creativeItemIds(detail.creatives).sort();
+        const want = [...videoItemIds].map(String).sort();
+        if (got.length !== want.length || got.some((id, i) => id !== want[i])) {
+            problems.push(`adDetail carries ${got.length} video creative(s) that do not match the ${want.length} requested video itemId(s)`);
+        }
+    }
+    return problems;
 }
 
 export async function run(opts, ctx) {
@@ -543,6 +597,7 @@ export async function run(opts, ctx) {
         let refused = false;
         let observed = null;
         let reads = 0;
+        let idForeign = false;
 
         const expected = {
             name: args.name,
@@ -569,20 +624,60 @@ export async function run(opts, ctx) {
             parse: (data, o) => parseHeatingCreateAnswer(data, o, createdRef),
             verify: async () => {
                 const usableBaseline = baseline !== null && baseline.unavailable === undefined && baseline.complete === true;
-                const settled = (after) => {
-                    if (refused) return true;
-                    if (!createdRef.adId && !usableBaseline) return true;
-                    if (after.complete !== true) return true;
-                    const obs = observeCreatedHeating({ baseline, after, expected, returnedAdId: createdRef.adId });
-                    return obs.plan !== null;
-                };
-                const { result: after, reads: n } = await readPatiently(
-                    () => readAllHeatingRows(t, account, { date, statusFilter: STATUS_FILTERS['all-including-deleted'] }),
-                    settled,
-                    { pause: ctx.sleep },
-                );
-                reads = n;
-                observed = observeCreatedHeating({ baseline, after, expected, returnedAdId: createdRef.adId });
+                const readAll = () => readAllHeatingRows(t, account, { date, statusFilter: STATUS_FILTERS['all-including-deleted'] });
+                let entry = null;
+                idForeign = false;
+                if (createdRef.adId) {
+                    // 应答带了 adId：按 ad_iDs 精确读这一行（每次 1 个 POST），不依赖全量列表读完（历史计划多于 500 条时读不完）
+                    const byId = await readPatiently(
+                        () => readHeatingPlanRow(t, account, createdRef.adId, { date, statusFilter: STATUS_FILTERS['all-including-deleted'] }),
+                        (hit) => refused || hit !== null,
+                        { pause: ctx.sleep },
+                    );
+                    entry = byId.result;
+                    reads = byId.reads;
+                    // 按这个 id 读到的计划不是请求的名字：它不是这次新建的（应答里的 id 是从几个键里猜的），
+                    // 不认它，也不把它当成新计划的 id；和读不到行一样退回基线差分去找真正的新计划
+                    if (entry !== null && entry.row.name !== expected.name) {
+                        entry = null;
+                        idForeign = true;
+                    }
+                }
+                if (entry !== null) {
+                    observed = observeCreatedHeating({ expected, returnedAdId: createdRef.adId, entry });
+                } else if (createdRef.adId && !idForeign) {
+                    // 应答里的 id 读不到行（它可能不是计划 ID）：等待已经用完，再读一次全量列表按基线差分判
+                    const after = await readAll();
+                    reads += 1;
+                    observed = observeCreatedHeating({ baseline, after, expected, returnedAdId: createdRef.adId });
+                } else {
+                    const settled = (after) => {
+                        if (refused) return true;
+                        if (!usableBaseline) return true;
+                        if (after.complete !== true) return true;
+                        const obs = observeCreatedHeating({ baseline, after, expected, returnedAdId: null });
+                        return obs.plan !== null;
+                    };
+                    const { result: after, reads: n } = await readPatiently(readAll, settled, { pause: ctx.sleep });
+                    reads += n;
+                    observed = observeCreatedHeating({ baseline, after, expected, returnedAdId: null });
+                    if (idForeign && observed.plan === null) {
+                        const problems = ['the plan read by the id in the create answer does not carry the requested name', ...observed.problems];
+                        observed = { ...observed, problems };
+                    }
+                }
+                // 列表行不带创意：定位到新计划后读一次详情，核对素材真的落成请求的形态（只读，写不重发）
+                if (!refused && observed.plan !== null) {
+                    const materialProblems = await createdMaterialProblems(t, account, observed.plan.id, {
+                        material: args.material,
+                        awemeId: args.awemeId,
+                        videoItemIds: videoCreatives ? creativeItemIds(videoCreatives) : [],
+                    });
+                    if (materialProblems.length > 0) {
+                        const problems = [...observed.problems, ...materialProblems];
+                        observed = { ...observed, problems, value: `mismatch(${problems.join('; ')})` };
+                    }
+                }
                 return new Map([[PLAN_KEY, observed]]);
             },
             readValue: (o) => o.value,
@@ -592,7 +687,8 @@ export async function run(opts, ctx) {
 
         const wrote = outcome.platformWrites > 0;
         const item = outcome.items[0];
-        const createdId = observed?.plan?.id ?? createdRef.adId ?? null;
+        // 按应答的 id 读到的是另一个名字的计划时，这个 id 不是新计划的：不写进 createdAdId / undo（照着做会暂停别人的计划）
+        const createdId = observed?.plan?.id ?? (idForeign ? null : createdRef.adId) ?? null;
         const undo = !wrote || item.outcome === OUTCOME.FAILED
             ? undefined
             : createdId !== null

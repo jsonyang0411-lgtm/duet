@@ -379,11 +379,17 @@ export function parseTagList(rawText, what) {
     });
 }
 
+/** readPlanBasicCost 可以降级的错误码：平台对这一个读的业务应答。别的错误（墙、登录、断连、超时、代码缺陷）都上抛。 */
+const BASIC_COST_SOFT_CODES = new Set(['PLATFORM_ERROR', 'SCHEMA_MISMATCH', 'HTTP_STATUS']);
+
 function dimText(dim, field, at, what) {
     if (!present(dim)) return { value: null, valueStr: null };
     if (!isObject(dim)) throw mismatch(what, `${at}: dimensions.${field} is ${kindOf(dim)}, not an object`);
     if (present(dim.value) && typeof dim.value !== 'string' && typeof dim.value !== 'number') {
         throw mismatch(what, `${at}: dimensions.${field}.value is ${kindOf(dim.value)}, not text or number`);
+    }
+    if (typeof dim.value === 'number' && Number.isInteger(dim.value) && !Number.isSafeInteger(dim.value)) {
+        throw mismatch(what, `${at}: dimensions.${field}.value is a number too large to be read exactly`);
     }
     if (present(dim.valueStr) && typeof dim.valueStr !== 'string') {
         throw mismatch(what, `${at}: dimensions.${field}.valueStr is ${kindOf(dim.valueStr)}, not text`);
@@ -797,22 +803,14 @@ export async function readPlanBasicCost(t, account, state, { start, end }) {
         }
         return { planBasicCostYuan: stats.basic.costYuan, error: null, note: null };
     } catch (err) {
-        // 墙（76）、登出（77）、身份不符（79）或底层传输/断连失败必须立即向上抛出，绝不吞错。
-        if (err instanceof DyError && (
-            err.exitCode === EXIT.RISK
-            || err.exitCode === EXIT.AUTH
-            || err.exitCode === EXIT.IDENTITY
-            || err.code === 'CDP_DISCONNECTED'
-            || err.code === 'NO_BROWSER'
-            || err.code === 'TRANSPORT_ERROR'
-        )) {
-            throw err;
-        }
+        // 只有平台对这一个读的业务应答（业务拒绝、应答变形、HTTP 状态；退出码 1）才降级成 basicCostCheck.error；
+        // 墙（76）、登出（77）、身份不符（79）、断连 / 超时 / 没有应答（CDP_CLOSED、CDP_TIMEOUT、NO_ANSWER 等）以及不是 DyError 的错误一律上抛，绝不吞错。
+        if (!(err instanceof DyError) || err.exitCode !== EXIT.FAILURE || !BASIC_COST_SOFT_CODES.has(err.code)) throw err;
         return {
             planBasicCostYuan: null,
             error: {
-                code: err instanceof DyError ? err.code : 'UNKNOWN_ERROR',
-                message: err instanceof Error ? err.message : String(err),
+                code: err.code,
+                message: err.message,
             },
             note: `failed to read plan basic cost from POST ${LIVE_PLAN_LIST_PATH}`,
         };
@@ -1266,7 +1264,8 @@ export async function run(opts, ctx) {
         let rowsWithoutMetrics = 0;
         const videoBasicCosts = [];
         for (const row of list.rows) {
-            const id = opts.raw ? row?.dimensions?.materialId?.value : row?.legoMid;
+            const rawId = row?.dimensions?.materialId?.value;
+            const id = opts.raw ? (rawId === undefined || rawId === null ? undefined : String(rawId)) : row?.legoMid;
             const info = id !== undefined ? metaByLegoMid.get(id) : null;
             if (info?.hasUnknownMetrics) rowsWithUnknownMetrics += 1;
             if (info?.statsMissing) rowsWithoutMetrics += 1;

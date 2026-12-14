@@ -590,11 +590,12 @@ test('the read-back uses targeted queries — SearchFilter for baseline, AssistT
     const reads = taskReads(r).map((x) => JSON.parse(x.body));
     assert.equal(reads.length, 2);
     const res = r.json();
-    // baseline: SearchFilter by task name, PageSize 10
+    // baseline: SearchFilter by task name, PageSize 100 (a name search may match many tasks: one page of ten is not the whole answer), the 消耗 metric alone
     assert.equal(reads[0].UseNewChain, true);
     assert.deepEqual(reads[0].Params.AdFilter, { MarGoal: 2, AdStatusFilterType: 30, DataTimeRange: { StartTime: `${today()} 00:00:00`, EndTime: `${today()} 23:59:59` }, AssistTaskFilter: { PrimaryAID: L, AssistTaskScene: 2 } });
     assert.deepEqual(reads[0].Params.SearchFilter, { Type: 1, Keyword: NAME });
-    assert.equal(reads[0].Params.PageParams.PageSize, 10);
+    assert.equal(reads[0].Params.PageParams.PageSize, 100);
+    for (const read of reads) assert.deepEqual(read.Params.Metrics, ['stat_cost_for_roi2_assist'], 'a write\'s reads use no number');
     // read-back: AssistTaskFilter.AssistTaskIDs with the created task id, PageSize 10
     assert.deepEqual(reads[1].Params.AdFilter, { MarGoal: 2, AdStatusFilterType: 30, DataTimeRange: { StartTime: `${today()} 00:00:00`, EndTime: `${today()} 23:59:59` }, AssistTaskFilter: { PrimaryAID: L, AssistTaskScene: 2, AssistTaskIDs: [res.taskId] } });
     assert.equal(reads[1].Params.SearchFilter, undefined);
@@ -843,4 +844,101 @@ test('the read-back of a net-roi task compares the goal (169 / 576) and the ROI 
     const r = await go([...NET_ROI, '--execute'], state);
     assert.notEqual(item(r).outcome, 'VERIFIED_SUCCESS');
     assert.match(item(r).detail ?? JSON.stringify(r.json().readBack), /its ROI goal is 4\.5, not 4\.68/);
+});
+
+// ---- the audit of 2026-12-14 ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+test('the name search (the baseline, and the read-back when the create named no task) is read to its end among tasks of the same name stem: 9, 10 or 100 of them do not hide the new task; more than its pages hold is not complete', async () => {
+    const { task: makeTask } = await import('./qianchuan-heat-tasks-helpers.mjs');
+    const sameStem = (n) => Array.from({ length: n }, (_, i) => makeTask({ id: String(1800000000000007000n + BigInt(i)), name: `${NAME}旧${i}` }));
+    for (const n of [9, 10, 100]) {
+        const r = await go([...CUSTOM, '--execute'], freshHeat('ok', { createNoId: true, tasks: { [L]: sameStem(n) } }));
+        assert.equal(r.code, 0, `${n}: ${r.err}`);
+        assert.equal(item(r).outcome, 'VERIFIED_SUCCESS', `${n} tasks of the same name stem`);
+        assert.deepEqual([r.json().taskListBefore.tasks, r.json().taskListBefore.complete], [n, true], `${n}`);
+        assert.equal(r.json().readBack.lookup, 'name');
+        assert.deepEqual(r.waits, [], `${n}: the new task is seen at once`);
+        assert.equal(writesOf(r).length, 1);
+        for (const read of taskReads(r).map((x) => JSON.parse(x.body))) {
+            assert.deepEqual(read.Params.SearchFilter, { Type: 1, Keyword: NAME });
+            assert.equal(read.Params.PageParams.PageSize, 100);
+        }
+    }
+    // with the id the create answers (the platform's normal answer) the read-back is one task on one page, whatever the plan holds
+    const withId = await go([...CUSTOM, '--execute'], freshHeat('ok', { tasks: { [L]: sameStem(100) } }));
+    assert.equal(item(withId).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(JSON.parse(taskReads(withId).at(-1).body).Params.PageParams, { Page: 1, PageSize: 10 });
+    // more matches than the pages hold: no baseline, so no task is called new (never a guess)
+    const many = await go([...CUSTOM, '--execute'], freshHeat('ok', { createNoId: true, tasks: { [L]: sameStem(300) } }));
+    assert.equal(many.code, 1);
+    assert.equal(item(many).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.equal(many.json().taskListBefore.complete, false);
+    assert.equal(many.json().readBack.baseline, 'incomplete');
+    assert.equal(writesOf(many).length, 1, 'the create is never sent again');
+});
+
+test('a new task whose row is not recognised yet (the list gives it without its material entry for a moment) is read again — reads only; one that stays unrecognised is not a success', async () => {
+    const NEW_ID = '8000000000000000001';
+    // the first two reads after the create lack the task's assistTaskMaterialInfoMap entry (list reads: 1 the baseline, 2 and 3 the read-back), the third has it
+    const state = freshHeat('ok', { taskList: { materials: { [NEW_ID]: null }, listHook: (n, sub) => { if (n === 4) delete sub.materials[NEW_ID]; } } });
+    const r = await go([...CUSTOM, '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(r.json().taskId, NEW_ID);
+    assert.deepEqual(r.waits, [2500, 4000]);
+    assert.equal(r.json().readBack.reads, 3);
+    assert.equal(writesOf(r).length, 1, 'the create is never sent again');
+    const never = await go([...CUSTOM, '--execute'], freshHeat('ok', { taskList: { materials: { [NEW_ID]: null } } }));
+    assert.equal(never.code, 1);
+    assert.equal(item(never).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(never.waits, [2500, 4000, 6000]);
+    assert.equal(writesOf(never).length, 1);
+});
+
+test('店铺新客: the shop list is complete only when read to its end — a page count the answer does not carry (null, "", missing, 0) is unknown, not "one page"; a shop id that is not an id is SCHEMA_MISMATCH', async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => String(900000201 + i));
+    const eleventh = '900000299';
+    const page = (pagination) => ({ q }) => {
+        const n = Number(q.page);
+        const rows = [...ten, eleventh].slice((n - 1) * 10, n * 10).map((shopId) => ({ ecpShopInfo: { shopId } }));
+        return { status_code: 0, message: 'success', data: { ecpShopAuthorications: rows, ...(pagination === undefined ? {} : { pagination }) } };
+    };
+    for (const pagination of [{ totalPage: null }, { totalPage: '' }, {}, undefined, { totalPage: 0 }, { totalPage: '0' }, { totalPage: 'x' }, { totalPage: 1.5 }]) {
+        const words = JSON.stringify(pagination);
+        // nothing named: ten shops read and more may follow — never "has 10 authorised shops"
+        const open = await go([...NET_ROI, ...NEW_CUSTOMER], freshHeat('ok', { broken: { [SHOPS_PATH]: page(pagination) } }));
+        assert.deepEqual(open.json().checks.guestShops, { count: 10, complete: false }, words);
+        assert.match(item(open).detail, /has 10\+ authorised shops: name the one .* --guest-shop/, words);
+        assert.equal(sentTo(open, SHOPS_PATH).length, 1, words);
+        // a shop on a page that was not read is not called "not authorised"
+        const beyond = await go([...NET_ROI, ...NEW_CUSTOMER, '--guest-shop', eleventh, '--execute'], freshHeat('ok', { broken: { [SHOPS_PATH]: page(pagination) } }));
+        assert.equal(beyond.code, 1, words);
+        assert.match(item(beyond).detail, /is not among the 10 authorised shop\(s\) read, and the shop list was not read to its end/, words);
+        assert.doesNotMatch(item(beyond).detail, /is not one of the account's/, words);
+        assert.equal(writesOf(beyond).length, 0, words);
+        // a single shop is not chosen by itself on a list whose end is not known; named, it is sent
+        const single = () => ({ status_code: 0, message: 'success', data: { ecpShopAuthorications: [{ ecpShopInfo: { shopId: GSHOP1 } }], ...(pagination === undefined ? {} : { pagination }) } });
+        const alone = await go([...NET_ROI, ...NEW_CUSTOMER], freshHeat('ok', { broken: { [SHOPS_PATH]: single } }));
+        assert.match(item(alone).detail, /has 1\+ authorised shops: name the one/, words);
+        const named = await go([...NET_ROI, ...NEW_CUSTOMER, '--guest-shop', GSHOP1, '--execute'], freshHeat('ok', { broken: { [SHOPS_PATH]: single } }));
+        assert.equal(named.code, 0, `${words}: ${named.err}`);
+        assert.equal(JSON.parse(writesOf(named)[0].body).GuestShopID, GSHOP1);
+    }
+    // a page count the answer carries is followed, as text or as a number
+    for (const totalPage of ['2', 2]) {
+        const found = await go([...NET_ROI, ...NEW_CUSTOMER, '--guest-shop', eleventh], freshHeat('ok', { broken: { [SHOPS_PATH]: page({ totalPage }) } }));
+        assert.deepEqual(found.json().checks.guestShops, { count: 11, complete: true, chosen: eleventh }, String(totalPage));
+        assert.equal(sentTo(found, SHOPS_PATH).length, 2);
+    }
+    // an empty page is the end, whatever the count says
+    const none = await go([...NET_ROI, ...NEW_CUSTOMER], freshHeat('ok', { broken: { [SHOPS_PATH]: () => ({ status_code: 0, message: 'success', data: { ecpShopAuthorications: [] } }) } }));
+    assert.deepEqual(none.json().checks.guestShops, { count: 0, complete: true });
+    assert.match(item(none).detail, /no authorised shop for 店铺新客/);
+    for (const shopId of ['0', '0900000101']) {
+        const zero = await go([...NET_ROI, ...NEW_CUSTOMER, '--execute'], freshHeat('ok', { guestShops: [shopId] }));
+        assert.equal(zero.code, 1, shopId);
+        assert.match(zero.err, /SCHEMA_MISMATCH.*ecpShopAuthorications\[0\]\.ecpShopInfo\.shopId is a string, not an id/, shopId);
+        assert.doesNotMatch(zero.err, /INTERNAL|TypeError/, shopId);
+        assert.equal(writesOf(zero).length, 0, shopId);
+    }
 });

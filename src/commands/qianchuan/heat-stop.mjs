@@ -27,8 +27,10 @@
 // listed row that is not a 素材追投 task as the tab knows one (no own non-empty material list, or a smartBidType other than 0 / 7: heat-tasks-common.mjs unrecognisedBecause — the answer names
 // no primary plan for a row, so membership rests on the request's filter) is BLOCKED; a deleted task (adDeliveryType 4) is BLOCKED; a task that already reads 调控结束 (Frozen 51, TimeDone 12,
 // NoMaterials 56) is NO_CHANGE_NEEDED. The row's own flag `assistTaskInfoMap[2].operation.finish`, when the row carries it, must read visible true AND editable true — the row shows the icon only
-// when visible (~15 @12684) and acts only when editable (~15 @13430) — else the task is BLOCKED with the platform's reason; a flag the row does not carry is unknown — said (stderr, warnings) —
-// and the platform decides. A listing that is not complete (a total that lags behind its rows, unrecognised rows) still judges a target it holds: its row was read.
+// when visible (~15 @12684) and acts only when editable (~15 @13430) — else the task is BLOCKED with the platform's reason. A row that carries the operation block WITHOUT a `finish` key is
+// BLOCKED too (as heat-switch blocks a missing pause / start key): the real rows show the key is absent exactly when the tab does not offer 结束调控 — a task that never started (status 119:
+// start, statistics, edit, delete) and a 控成本 task in delivery (pause and delete, no finish) — docs/VALIDATION.md sections 85 and 86. Only a row with NO operation block at all leaves it
+// unknown — said (stderr, warnings) — and the platform decides. A listing that is not complete (a total that lags behind its rows, unrecognised rows) still judges a target it holds: its row was read.
 // THE READ-BACK: the same list again (reads only; patient: after 2.5, 4 and 6 s while the task still reads as before — read-back.mjs; a refused write is not waited for). "ended" when the task
 // reads 调控结束; anything else is not a success: ACCEPTED_UNVERIFIED when the platform acknowledged the task, INDETERMINATE when its answer was lost or unreadable. Never retried.
 // A 控成本 task has a DAILY budget and no end: until it is ended it spends every day the room is live (「控成本追投预算为日预算，每天均可按设置金额消耗预算。」, index~27 @48284).
@@ -42,7 +44,9 @@ import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
 import { runWritePlan, safeText, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
-import { DELETED_CODE, HEAT_AVAILABILITY_HELP, OPERATION_PATH, findHeatTask, notListedReason, readHeatTasks, refusedByFlags, unrecognisedReason } from './heat-tasks-common.mjs';
+import {
+    DELETED_CODE, HEAT_AVAILABILITY_HELP, OPERATION_PATH, WRITE_READ_METRICS, findHeatTask, notListedReason, readHeatTasks, refusedByFlags, refusedIdsByFlags, unrecognisedReason,
+} from './heat-tasks-common.mjs';
 
 export { refusedByFlags };
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
@@ -51,6 +55,8 @@ import { patientVerify, watchRefusal } from './read-back.mjs';
 /** The page's OperationType.Frozen (index~145 @29585): what 「结束调控」 sends. */
 export const OPT_FINISH = 6;
 export const ENDED = 'ended';
+/** adDeliveryType 119 (已暂停 · 全域主计划投放后自动开启): a task that has not started delivering — the tab offers 继续调控 and 删除任务, not 结束调控 (docs/VALIDATION.md section 85 item 2). */
+const NOT_STARTED_CODE = 119;
 export const NOT_LISTED = '(not listed)';
 /** The task list the state is read from: every status, the deleted ones included (STATUS_FILTERS 'all-including-deleted', AdStatusFilterType 30), narrowed to the target task ids via AssistTaskFilter.AssistTaskIDs. */
 const ALL = 'all-including-deleted';
@@ -85,7 +91,9 @@ not in the list as read now — another plan's task, or not listed yet (a task c
 the block says the listing is incomplete. A listed row that is not a 素材追投 task as the tab knows one (no own non-empty material list, or a smartBidType other than 0 / 7 — the answer names no
 primary plan for a row, so this is how a row the filter did not keep out is told) is BLOCKED; so is a deleted task. A task that already reads 调控结束 needs nothing (NO_CHANGE_NEEDED). The row's
 own 结束调控 flag (assistTaskInfoMap[2].operation.finish), when the row carries it, must read visible true and editable true (the row shows and acts on the icon only then) — anything else BLOCKS
-the task with the platform's reason; a row that does not carry the flag leaves it unknown: said on stderr and in "warnings", and the platform decides. A listing that is not complete (its total
+the task with the platform's reason; a row that carries its operation flags WITHOUT a finish flag is BLOCKED too (the tab does not offer 结束调控 for it: a task that never started, a 控成本
+task in delivery: the block names its stop instead — qianchuan heat-switch --to off pauses a task in delivery, and a task that never started (status 119) spends nothing
+and can be deleted in the tab); only a row that carries no operation flags at all leaves it unknown: said on stderr and in "warnings", and the platform decides. A listing that is not complete (its total
 lags behind its rows after a write, or it holds unrecognised rows) still judges and writes a target it holds: that row was read.
 The read-back is the same list again — patient: it is read again after 2.5, 4 and 6 seconds while the task still reads as before (reads only; the write is never sent again). The task counts as
 ended when it reads 调控结束 (Frozen 51, TimeDone 12, NoMaterials 56); anything else is ACCEPTED_UNVERIFIED (the platform acknowledged it) or INDETERMINATE (the answer was lost): read
@@ -137,8 +145,17 @@ export function stopChecks(entry, listing, taskId, planId) {
     const warnings = [];
     const blocked = [];
     const flag = row.operations !== null && Object.hasOwn(row.operations, 'finish') ? row.operations.finish : null;
-    if (flag === null) {
-        warnings.push(`the task's row carries no 结束调控 flag (assistTaskInfoMap[2].operation.finish${row.operations === null ? ': the row carries no operation flags at all' : ''}): whether the tab offers the finish is unknown; the platform decides`);
+    if (row.operations === null) {
+        warnings.push('the task\'s row carries no 结束调控 flag (assistTaskInfoMap[2].operation.finish: the row carries no operation flags at all): whether the tab offers the finish is unknown; the platform decides');
+    } else if (flag === null) {
+        // the row's icons are its operation keys (~15 @12684): a block without `finish` is a row the tab shows no 结束调控 on (docs/VALIDATION.md sections 85, 86) — as heat-switch reads a missing key
+        // what the tab does offer instead (docs/VALIDATION.md section 85 item 2: status 119 never started — 继续调控 / 删除任务, it spends nothing; section 86 item 2: a 控成本 task in delivery — pause / delete)
+        const instead = row.status.code === NOT_STARTED_CODE
+            ? `; it has not started delivering (adDeliveryType ${NOT_STARTED_CODE}, 全域主计划投放后自动开启) and spends nothing until it does — delete it in the tab if it is not wanted`
+            : row.operations.pause?.visible === true && row.operations.pause?.editable === true
+                ? `; to stop its spending pause it instead: qianchuan heat-switch --id <plan> --task ${taskId} --to off (暂停调控; it can be started again)`
+                : '';
+        blocked.push(`the tab does not offer 结束调控 for task ${taskId} (assistTaskInfoMap[2].operation carries no "finish" flag): nothing is sent${instead}`);
     } else if (flag.visible !== true || flag.editable !== true) {
         // the row shows the icon only when visible is true (~15 @12684 `l.visible && a.push`) and acts only when editable is true (~15 @13430 `if(!!e.editable)`)
         const reason = flag.reason === null ? 'no reason given' : `the platform's reason: ${safeText(flag.reason, [taskId, planId]).slice(0, 200)}`;
@@ -164,7 +181,7 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (ids, reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: ids, pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, ...reuse });
+        const read = (ids, reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: ids, pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, ...reuse });
         const listing = await read(taskIds, {});
         const warnings = [];
         const before = new Map();
@@ -195,10 +212,13 @@ export async function run(opts, ctx) {
             return new Map(asked.map((p) => [p.id, { value: stopValue(findHeatTask(lastRead, p.id)) }]));
         };
         // A refusal — status_code not 0 (watchRefusal), or every entry of data.results naming the tasks sent with flag false — applied nothing: the read-back is not waited for then.
+        // In a batch the platform answers per task: a task it refused by name (flag false) is not waited for either — only the others are (reads only; the judgement stays the base's).
         let flagRefused = false;
+        let refusedIds = new Set();
         const { flag: refusal, send } = watchRefusal(async (accepted) => {
             const sent = await sendWrite(t, site, buildPlanWrite(request(accepted)));
             flagRefused = refusedByFlags(sent.data, sentIds);
+            refusedIds = refusedIdsByFlags(sent.data, sentIds);
             return sent;
         });
         const outcome = await runWritePlan({
@@ -206,7 +226,8 @@ export async function run(opts, ctx) {
             describeRequest: request,
             send,
             parse: parseOperationAnswer,
-            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && observed.value === p.current, { pause: ctx.sleep, refused: () => refusal.refused || flagRefused, onReads: (n) => { reads = n; } }),
+            verify: patientVerify(readBackOnce, (p, observed) => !refusedIds.has(p.id) && observed !== undefined && observed.value === p.current,
+                { pause: ctx.sleep, refused: () => refusal.refused || flagRefused, onReads: (n) => { reads = n; } }),
             readValue: (o) => o.value,
             restorable: false, maxTargets: MAX_TASKS,
         });

@@ -768,3 +768,38 @@ test('targetsOf on its own: the flags, the agreement, and every refusal', () => 
     assert.throws(() => targetsOf({ id: A }, TODAY), /--to is required/);
     assert.throws(() => targetsOf({ id: A, to: '2026-09-30' }, TODAY), /is before today/);
 });
+
+// -- a 乘方 plan that is not a 推商品 plan: no edit form to read (audit P1-D7) ---------------------------------------------------------------------------------------------
+
+test('a 乘方 推直播间 plan (adlabScene 1, marGoal 2) is not sent to the 乘方 商品 edit form: no form read, blocked in a preview, FAILED / notSent with --execute, and a 全域 plan in the same run is written as usual', async () => {
+    const overallLive = (state) => {
+        state.readBroken = (id) => {
+            const d = editDetailOf(id, state.plans[id]);
+            if (id === A) d.data.adDetailInfo.autoManageCmd.adlabScene = 1;
+            return d;
+        };
+        return state;
+    };
+    const noFormRead = (r, label) => assert.deepEqual(r.factory.sent.filter((s) => /sectional/i.test(s.path)).map((s) => s.path), [], `${label}: the 乘方 商品 form is not read for a plan that has none`);
+    const p = await go(['--id', A, '--to', D1], overallLive(fresh('ok', { [A]: editPlan({ marGoal: 2 }) })));
+    assert.equal(p.code, 0);
+    assert.equal(item(p).blocked, true);
+    assert.match(item(p).detail, /乘方 plan \(adlabScene 1\)/);
+    assert.equal(p.json().request, undefined);
+    noFormRead(p, 'preview');
+    assert.deepEqual(writesOf(p), []);
+    const x = await go(['--id', A, '--to', D1, '--execute'], overallLive(fresh('ok', { [A]: editPlan({ marGoal: 2 }) })));
+    assert.equal(x.code, 1);
+    assert.equal(item(x).outcome, 'FAILED');
+    assert.equal(item(x).notSent, true);
+    noFormRead(x, 'execute');
+    assert.deepEqual(writesOf(x), []);
+    assert.deepEqual(otherWritesOf(x), []);
+    // with a 全域 plan next to it: per-plan blocked, not the "乘方 plans run alone" usage error; the other one is written
+    const mixed = await go(['--id', `${A},${B}`, '--to', D1, '--execute'], overallLive(fresh('ok', { [A]: editPlan({ marGoal: 2 }), [B]: editPlan({ name: '测试计划B' }) })));
+    assert.equal(item(mixed, A).outcome, 'FAILED');
+    assert.equal(item(mixed, A).notSent, true);
+    assert.equal(item(mixed, B).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(JSON.parse(writesOf(mixed)[0].body).adsData.length, 1);
+    noFormRead(mixed, 'mixed');
+});

@@ -11,6 +11,10 @@
 //   * pageRequest run against a stand-in XMLHttpRequest (in a sandbox) for a battery of payloads: what it opens, which headers it sets, what it sends, and what it resolves with;
 //   * a few commands through the real dispatch against the fake 千川 platform of test/qianchuan-asset-helpers.mjs (materials, material-detail, material-delete, asset-upload-image): the
 //     requests that left (method, URL, headers, body), stdout, stderr and the exit code.
+// A SECOND INTENDED DIFFERENCE from a8ed545 (2026-12, the shared change "S1" of fxg stock-set / sku-list): the result pageRequest resolves for an answered request also has `logId`, the value of
+// the answer's x-tt-logid header. That is ONE line of pageRequest (LOGID_LINE below). The fixture is NOT recorded again (it would stop being the proof against a8ed545): the line is taken out
+// of the source text before the digests (pageRequestAsOnMain, and the expression of each Runtime.evaluate), and `logId` out of what the sandbox scenarios resolve; the test pins the line and
+// the new key on their own. On the tree of a8ed545 none of this does anything: the line is not there.
 // The clock and the random draw of the request signatures are fixed while a scenario runs, so the bytes are the same on every run. Every id, name and number here is made up.
 import crypto from 'node:crypto';
 import vm from 'node:vm';
@@ -48,9 +52,13 @@ const methodSource = (name) => {
     return sha([d.value, d.get, d.set].filter(Boolean).map((f) => f.toString()).join('\n'));
 };
 
+/** The one line pageRequest has that it did not have at main a8ed545 (whole, with its indentation and its line end), and its source text without it. */
+export const LOGID_LINE = "            logId: x.getResponseHeader('x-tt-logid') || null,\n";
+export const pageRequestAsOnMain = () => pageRequest.toString().split(LOGID_LINE).join('');
+
 export function sources() {
     return {
-        pageRequest: sha(pageRequest.toString()), pageRequestLength: pageRequest.toString().length, pageStateProbe: sha(pageStateProbe.toString()), describeSigning: sha(describeSigning.toString()),
+        pageRequest: sha(pageRequestAsOnMain()), pageRequestLength: pageRequestAsOnMain().length, pageStateProbe: sha(pageStateProbe.toString()), describeSigning: sha(describeSigning.toString()),
         methods: Object.fromEntries(['connect', 'openFresh', 'closeCreatedTab', 'pageState', 'evaluate', 'request', 'supportsMultipart', 'describe', 'close'].map((name) => [name, methodSource(name)])),
     };
 }
@@ -59,6 +67,8 @@ export function sources() {
 // 2. the transport, over a stand-in for the DevTools connection
 
 const PREFIX = `(${pageRequest.toString()})(`;
+/** An expression as it was at a8ed545: the page function without LOGID_LINE, the payload untouched. */
+const expressionAsOnMain = (expression) => (expression.startsWith(PREFIX) ? `(${pageRequestAsOnMain()})(${expression.slice(PREFIX.length)}` : expression);
 
 function fakeConnection(script) {
     const calls = [];
@@ -82,15 +92,15 @@ function fakeConnection(script) {
 
 const callRecord = ({ method, params }) => (method === 'Runtime.evaluate'
     ? {
-        method, evalDigest: sha(params.expression), evalLength: params.expression.length, awaitPromise: params.awaitPromise, returnByValue: params.returnByValue,
+        method, evalDigest: sha(expressionAsOnMain(params.expression)), evalLength: expressionAsOnMain(params.expression).length, awaitPromise: params.awaitPromise, returnByValue: params.returnByValue,
         payload: params.expression.startsWith(PREFIX) ? JSON.parse(params.expression.slice(PREFIX.length, -1)) : null,
     }
     : { method, params });
 
-const okResult = (url) => ({ sent: true, status: 200, responseURL: url, contentType: 'application/json', text: '{"status_code":0,"data":{}}', headerNames: ['content-type'], iframeXhrNative: null });
+export const okResult = (url) => ({ sent: true, status: 200, responseURL: url, contentType: 'application/json', text: '{"status_code":0,"data":{}}', headerNames: ['content-type'], iframeXhrNative: null });
 
 /** Runs one scenario: `act(t)` on a PageTransport whose connection answers from `script`; records everything. */
-async function transportScenario({ site = SITES.qianchuan, script, act, closed = false }) {
+export async function transportScenario({ site = SITES.qianchuan, script, act, closed = false }) {
     const ledger = [];
     const { conn, calls } = fakeConnection(script);
     conn.closed = closed;
@@ -105,14 +115,14 @@ async function transportScenario({ site = SITES.qianchuan, script, act, closed =
     return JSON.parse(JSON.stringify({ calls: calls.map(callRecord), outcome, requests: t.requests, ledger, describe: t.describe(), supportsMultipart: t.supportsMultipart }));
 }
 
-const answering = (result, { before = () => {} } = {}) => ({ method, params, conn }) => {
+export const answering = (result, { before = () => {} } = {}) => ({ method, params, conn }) => {
     if (method !== 'Runtime.evaluate') return {};
     before({ params, conn });
     return { result: { value: typeof result === 'function' ? result(params) : result } };
 };
 
 const urlOf = (params) => JSON.parse(params.expression.slice(PREFIX.length, -1)).url;
-const qc = (path, extra = {}) => buildRequest({ site: SITES.qianchuan, path, ...extra });
+export const qc = (path, extra = {}) => buildRequest({ site: SITES.qianchuan, path, ...extra });
 
 const multipartRequest = () => ({
     ...qc('/ad/api/creation/v1/material/upload-image-by-mode', { method: 'POST', query: { aavid: '9300000000000001' } }),
@@ -182,7 +192,11 @@ export const TRANSPORT_SCENARIOS = {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 3. pageRequest itself, in a sandbox, against a stand-in XMLHttpRequest
 
-async function pageRequestScenario(payload, { event = 'load', openThrows = false, headerThrows = false, sendThrows = false, unsigned = false } = {}) {
+/**
+ * `logIdHeader` is the value of the answer's x-tt-logid header (null: the answer has none). `raw` returns what pageRequest resolved as it is; without it `logId` is taken out, so that the
+ * result compares with the fixture of a8ed545 (the second intended difference, above).
+ */
+export async function pageRequestScenario(payload, { event = 'load', openThrows = false, headerThrows = false, sendThrows = false, unsigned = false, logIdHeader = null, raw = false } = {}) {
     const events = { opened: [], headers: [], sent: [], instances: 0, frames: 0, removed: 0 };
     const make = (tag) => class FakeXHR {
         constructor() { events.instances += 1; this.tag = tag; this.status = 0; this.responseText = ''; this.responseURL = ''; }
@@ -200,8 +214,13 @@ async function pageRequestScenario(payload, { event = 'load', openThrows = false
                 if (event === 'abort') this.onabort();
             });
         }
-        getResponseHeader() { return 'application/json'; }
-        getAllResponseHeaders() { return 'Content-Type: application/json\r\nX-Vc-Bdturing-Parameters: 1\r\n'; }
+        // By name, as a browser answers: null for a header the answer does not have.
+        getResponseHeader(name) {
+            const k = String(name).toLowerCase();
+            if (k === 'content-type') return 'application/json';
+            return k === 'x-tt-logid' ? logIdHeader : null;
+        }
+        getAllResponseHeaders() { return `Content-Type: application/json\r\nX-Vc-Bdturing-Parameters: 1\r\n${logIdHeader === null ? '' : `X-Tt-Logid: ${logIdHeader}\r\n`}`; }
         set withCredentials(v) { events.withCredentials = v; }
         set timeout(v) { events.timeout = v; }
     };
@@ -214,10 +233,11 @@ async function pageRequestScenario(payload, { event = 'load', openThrows = false
     });
     const run = vm.runInContext(`(${pageRequest.toString()})`, context);
     const result = await run({ ...payload, ...(unsigned ? { unsigned: true } : {}) });
+    if (!raw) delete result.logId;
     return JSON.parse(JSON.stringify({ events, result }));
 }
 
-const base = { method: 'POST', url: 'https://qianchuan.jinritemai.com/ad/api/x', headers: [['Content-Type', 'application/json'], ['X-A', '1']], body: '{"a":1}', timeoutMs: 1234, unsigned: false, withCredentials: false };
+export const base = { method: 'POST', url: 'https://qianchuan.jinritemai.com/ad/api/x', headers: [['Content-Type', 'application/json'], ['X-A', '1']], body: '{"a":1}', timeoutMs: 1234, unsigned: false, withCredentials: false };
 const png = Buffer.from(Array.from({ length: 200 }, (_, i) => (i * 7) % 256)).toString('base64');
 
 export const PAGE_REQUEST_SCENARIOS = {

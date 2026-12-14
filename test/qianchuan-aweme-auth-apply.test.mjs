@@ -167,7 +167,9 @@ function buildPlatform(state) {
                 }
             }
             const rows = basePages[page - 1] ?? [];
-            const total = state.authTotal ?? basePages.reduce((sum, list) => sum + list.length, 0);
+            // incompleteReads：写后前 N 次授权列表读回里，总数已经 +1 而新行还没出现（列表读不完整）。
+            const bumped = applied && !ready && state.readBackAuthReads <= (state.incompleteReads ?? 0) ? 1 : 0;
+            const total = state.authTotal ?? basePages.reduce((sum, list) => sum + list.length, 0) + bumped;
             return {
                 status_code: 0,
                 message: 'success',
@@ -245,8 +247,9 @@ test('applyAuthBody 与 requestOf 严格校验请求体与营销目标枚举', (
     assert.throws(() => applyAuthBody('01234', MAR_GOAL_LIVE), /canonical digit string/);
     assert.throws(() => applyAuthBody(UID_ELIGIBLE, 1), /only marGoal 2/);
 
-    assert.deepEqual(requestOf({ aweme: UID_ELIGIBLE }), { awemeUid: UID_ELIGIBLE, goal: 'live', marGoal: 2, label: '直播全域投放' });
-    assert.deepEqual(requestOf({ aweme: UID_ELIGIBLE, goal: 'live' }), { awemeUid: UID_ELIGIBLE, goal: 'live', marGoal: 2, label: '直播全域投放' });
+    assert.deepEqual(requestOf({ aweme: UID_ELIGIBLE }), { awemeUid: UID_ELIGIBLE, goal: 'live', marGoal: 2, label: '直播全域投放', maxAuthPages: 20 });
+    assert.deepEqual(requestOf({ aweme: UID_ELIGIBLE, goal: 'live' }), { awemeUid: UID_ELIGIBLE, goal: 'live', marGoal: 2, label: '直播全域投放', maxAuthPages: 20 });
+    assert.equal(requestOf({ aweme: UID_ELIGIBLE, 'max-pages': '30' }).maxAuthPages, 30);
     assert.throws(() => requestOf({ aweme: UID_ELIGIBLE, goal: 'product' }), /暂不支持.*shopId/);
     assert.throws(() => requestOf({ aweme: UID_ELIGIBLE, goal: 'other' }), /--goal must be live/);
 });
@@ -264,6 +267,9 @@ test('参数错误在建 transport 前立即退出 2（0 次建传输层、0 次
         [['--aweme', UID_ELIGIBLE, '--goal', ''], /--goal must be live/],
         [['--aweme', UID_ELIGIBLE, '--aavid', 'not-digits'], /--aavid must be digits/],
         [['--aweme', UID_ELIGIBLE, '--transport', 'http'], /--transport http is not available for this write command/],
+        [['--aweme', UID_ELIGIBLE, '--max-pages', '0'], /--max-pages must be a whole number from 1 to 99/],
+        [['--aweme', UID_ELIGIBLE, '--max-pages', '100'], /--max-pages must be a whole number from 1 to 99/],
+        [['--aweme', UID_ELIGIBLE, '--max-pages', 'abc'], /--max-pages must be a whole number from 1 to 99/],
     ];
     for (const [argv, pattern] of cases) {
         const r = await go(argv, freshState(), { expectMade: 0 });
@@ -541,4 +547,56 @@ test('行结构异常触发 SCHEMA_MISMATCH（0 写入，退出 1）', async () 
     assert.equal(rBadAuth.code, 1);
     assert.match(rBadAuth.err, /SCHEMA_MISMATCH/);
     assert.equal(writesOf(rBadAuth).length, 0);
+});
+
+test('写后授权列表读不完整（总数先于行）：先读弹窗兜底；都没有答案时继续只读等待，写只发 1 次', async () => {
+    const readsOf = (r, path) => r.factory.sent.filter((x) => x.path === path).length;
+    // ① 列表一直不完整，但弹窗已是 hasApplied → VERIFIED_SUCCESS（不等待）
+    const rPicker = await go(['--aweme', UID_ELIGIBLE, ...EXEC], freshState({ afterWrite: 'hasApplied', lagReads: 99, incompleteReads: 99 }));
+    assert.equal(rPicker.code, 0, rPicker.err);
+    assert.equal(rPicker.json().items[0].outcome, 'VERIFIED_SUCCESS');
+    assert.equal(rPicker.json().readBack.verifiedVia, 'get-aweme-list-v2.uniPromApplyInfo.hasApplied');
+    assert.equal(rPicker.json().readBack.authList.complete, false);
+    assert.deepEqual(rPicker.waits, []);
+    assert.equal(writesOf(rPicker).length, 1);
+
+    // ② 前两次读回列表不完整，第三次出现 authStatus 3 → 等 2.5、4 秒，VERIFIED_SUCCESS
+    const rLag = await go(['--aweme', UID_ELIGIBLE, ...EXEC], freshState({ lagReads: 2, incompleteReads: 2 }));
+    assert.equal(rLag.code, 0, rLag.err);
+    assert.equal(rLag.json().items[0].outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(rLag.waits, [2500, 4000]);
+    assert.equal(rLag.json().readBack.reads, 3);
+    assert.equal(writesOf(rLag).length, 1);
+
+    // ③ 一直不完整、弹窗也没说 → 等满三次，ACCEPTED_UNVERIFIED，每次读回都问过弹窗，写不重发
+    const rNever = await go(['--aweme', UID_ELIGIBLE, ...EXEC], freshState({ afterWrite: 'unchanged', lagReads: 99, incompleteReads: 99 }));
+    assert.equal(rNever.code, 1);
+    assert.equal(rNever.json().items[0].outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(rNever.waits, [2500, 4000, 6000]);
+    assert.equal(rNever.json().readBack.reads, 4);
+    assert.equal(rNever.json().readBack.authList.complete, false);
+    assert.equal(readsOf(rNever, PATHS.awemeList), 5, '写前 1 次 + 每次读回 1 次');
+    assert.equal(writesOf(rNever).length, 1);
+    assert.match(rNever.json().next, /切勿盲目重复执行/);
+});
+
+test('授权记录超过默认 20 页：默认拦截并指向 --max-pages；给够页数后读完，不再因列表未读完被拦', async () => {
+    const pages = Array.from({ length: 21 }, (_, pg) => Array.from({ length: 10 }, (_, i) => makeAuthRecord({ inviteId: String(830000001 + pg * 10 + i), awemeUid: UID_AUTHORIZED, authStatus: 2 })));
+    const rDefault = await go(['--aweme', UID_ELIGIBLE, '--execute'], freshState({ authPages: pages }));
+    assert.equal(rDefault.json().items[0].outcome, 'FAILED');
+    assert.match(rDefault.json().items[0].detail, /非官方全域授权列表未读完（已读 200\/210 条，20 页）/);
+    assert.match(rDefault.json().items[0].detail, /give a larger --max-pages than 20/);
+    assert.equal(writesOf(rDefault).length, 0);
+
+    const rMore = await go(['--aweme', UID_ELIGIBLE, '--max-pages', '30'], freshState({ authPages: pages }));
+    assert.equal(rMore.code, 0, rMore.err);
+    assert.deepEqual([rMore.json().precheckReads.authList.pages, rMore.json().precheckReads.authList.returned, rMore.json().precheckReads.authList.complete], [21, 210, true]);
+    assert.equal(rMore.json().items[0].outcome, 'PREVIEW');
+    assert.doesNotMatch(rMore.json().items[0].detail ?? '', /未读完/);
+    assert.equal(writesOf(rMore).length, 0);
+
+    // 总数矛盾造成的不完整（不是页数用完）不提 --max-pages
+    const rShort = await go(['--aweme', UID_ELIGIBLE], freshState({ authPages: [[makeAuthRecord({ awemeUid: UID_AUTHORIZED, authStatus: 2 })]], authTotal: 5 }));
+    assert.match(rShort.json().items[0].detail, /非官方全域授权列表未读完/);
+    assert.doesNotMatch(rShort.json().items[0].detail, /--max-pages/);
 });

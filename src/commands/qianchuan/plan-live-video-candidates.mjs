@@ -24,7 +24,7 @@ import { SITES } from '../../sites.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { parseIdList } from '../../write-command.mjs';
 import { makeTransport } from '../request-options.mjs';
-import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, qianchuanContext } from './common.mjs';
+import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, mismatch, qianchuanContext } from './common.mjs';
 import { planFacts } from './heat-tasks-common.mjs';
 import { ID_HINT } from './plan-common.mjs';
 import {
@@ -90,12 +90,12 @@ Each projected row carries (signed cover / video URLs are omitted unless --raw):
 Evidence: grade A for all three read endpoints (2026-12-02 captures: 07-add-video-confirm-requests.json and 500-video-picker-open.json; live read-only verified). HTTP form: not sampled.
 `;
 
-/** 解析发布时间 Unix 秒（非负整数或纯数字串），无效返回 null。 */
+/** 解析发布时间 Unix 秒（正整数或纯数字串，最多 11 位），无效返回 null。12 位以上的值（13 位毫秒时间戳等）不是秒：按无效处理，不猜测换算。 */
 export function parseCreateTimeSeconds(value) {
-    if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : null;
+    if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 && value < 1e11 ? value : null;
     if (typeof value === 'string') {
         const trimmed = value.trim();
-        if (!/^[1-9]\d{0,15}$/.test(trimmed)) return null;
+        if (!/^[1-9]\d{0,10}$/.test(trimmed)) return null;
         const n = Number(trimmed);
         return Number.isSafeInteger(n) ? n : null;
     }
@@ -190,6 +190,7 @@ export async function run(opts, ctx) {
         let cursor = '';
         let seen = 0;
         let hasMore = null;
+        const sentCursors = new Set(['']);
         const projectedRows = [];
 
         const list = await readList({
@@ -209,10 +210,13 @@ export async function run(opts, ctx) {
                 }));
                 seen += entries.length;
                 const pageHasMore = answer.hasMore && answer.cursor !== '' && entries.length > 0;
+                // 游标没有前进（与已发出的某个游标相同）：继续读只会重复或原地打转，按应答变形处理。
+                if (pageHasMore && sentCursors.has(answer.cursor)) throw mismatch(what, 'the answer\'s cursor repeats one already sent: the list is not advancing');
                 hasMore = pageHasMore;
                 cursor = answer.cursor;
-                // 若平台返回短页但 hasMore 仍为真，给 readNumberedPages 一个大于已读数的临时总计以继续翻页；最终结果 total 在下方按 hasMore 收口。
-                const total = pageHasMore ? (entries.length < pageSize ? seen + 1 : null) : seen;
+                sentCursors.add(cursor);
+                // 游标列表没有平台总数：有下一页时每页都报「已读 + 1」（短页、满页都继续翻，且不让上一页报的数残留），末页报已读数；最终结果 total 在下方按 hasMore 收口。
+                const total = pageHasMore ? seen + 1 : seen;
                 return { list: entries, total };
             },
             rowKey: (entry) => entry.itemId,

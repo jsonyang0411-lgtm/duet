@@ -417,8 +417,9 @@ export async function run(opts, ctx) {
                 restorable: false, maxTargets: 1,
             });
             if (ready) {
-                steps.optLog = { method: 'POST', path: SEND_OPT_LOG_PATH, body: logPayload, note: 'sent first on --execute before set-opt' };
-                steps.delete = { method: 'POST', path: SET_OPT_PATH, body: delPayload };
+                // What the two steps would send, with the plan id and the 抖音号's uid named by placeholders: `extra` is printed as given (the run's own `request` is masked by the base).
+                steps.optLog = { method: 'POST', path: SEND_OPT_LOG_PATH, body: { ...logPayload, AggregateAid: '<the plan id>', ObjectId: '<the uid of the plan\'s 抖音号>' }, note: 'sent first on --execute before set-opt' };
+                steps.delete = { method: 'POST', path: SET_OPT_PATH, body: { ...delPayload, params: { ...delPayload.params, AdID: '<the plan id>' } } };
             }
         } else {
             // --execute: strictly serial Step 2 (send-opt-log) → Step 3 (set-opt) → patient readInUse read-back
@@ -444,7 +445,7 @@ export async function run(opts, ctx) {
                     describeRequest: describeDelete,
                     send: sendDelete,
                     parse: parseCreateAnswer,
-                    verify: patientVerify(readBackOnce, (p, obs) => obs !== undefined && obs.value === p.current, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
+                    verify: patientVerify(readBackOnce, (p, obs) => obs !== undefined && obs.value !== NOT_IN_PLAN, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
                     readValue: (o) => o.value,
                     restorable: false, maxTargets: 1,
                 });

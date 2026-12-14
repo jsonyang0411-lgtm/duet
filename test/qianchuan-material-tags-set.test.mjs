@@ -1990,3 +1990,84 @@ test('plan mode guards, cross-checks, paging, compare-and-set drift, and SCHEMA_
         (e) => e.code === 'SCHEMA_MISMATCH',
     );
 });
+
+// -- audit P1-D8 / P2-8: 乘方 live plans, the advice of a 推商品 plan, the restore of a plan-mode run, the list's fixed filter ---------------------------------------------
+
+test('plan mode: a 乘方 推直播间 plan (marGoal 2, adlabScene 1) is BLOCKED — the list request of the 全域 plan is not sent for it, nor the write; adlabScene 0 is read as ever', async () => {
+    assert.match(tagsSet.planStateBlockReason({ id: LIVE_PLAN_ID, deleted: false, marGoal: 2, adlabScene: 1, scene: 'overall', awemeId: AWEME_UID, smartBidType: 0 }),
+        /is a 乘方 plan \(adlabScene 1\): its 素材 → 视频 tab uses module overallPromLiveMaterialVideo, whose request\/answer was never captured; nothing is sent/);
+    assert.equal(tagsSet.planStateBlockReason({ id: LIVE_PLAN_ID, deleted: false, marGoal: 2, adlabScene: 0, scene: 'uni', awemeId: AWEME_UID, smartBidType: 0 }), null);
+    for (const flags of [[], ['--execute']]) {
+        const state = freshPlanState({ plan: { adlabScene: 1 } });
+        const r = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), ...flags], state);
+        assert.equal(r.code, flags.length ? 1 : 0, r.err);
+        assert.match(item(r, PM(1)).detail, /is a 乘方 plan \(adlabScene 1\)/);
+        if (flags.length) {
+            assert.equal(item(r, PM(1)).outcome, 'FAILED');
+            assert.equal(item(r, PM(1)).notSent, true);
+        } else {
+            assert.equal(item(r, PM(1)).blocked, true);
+        }
+        assert.deepEqual(state.planListCalls, [], 'material/list-required is not asked for a 乘方 plan');
+        assert.deepEqual(planWritesOf(r), []);
+        assert.deepEqual(state.planVideos[0].tags, []);
+    }
+    const uni = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ plan: { adlabScene: 0 } }));
+    assert.equal(item(uni, PM(1)).outcome, 'VERIFIED_SUCCESS');
+});
+
+test('plan mode: a 推商品 plan is never told to read `plan-live-videos` (it refuses such a plan) — the cut read-back and the long wait point at this command\'s preview; a 推直播间 plan keeps the pointer', async () => {
+    const product = { id: PROD_PLAN_ID, marGoal: 1, awemeId: null, smartBidType: 0 };
+    const cutOf = (plan) => freshPlanState({
+        plan,
+        planVideos: [planVideoFixture(1), planVideoFixture(2), planVideoFixture(3)],
+        planListOverride: ({ callIndex }) => (callIndex === 2
+            ? { status_code: 0, message: 'success', data: { statsData: { rows: [toPlanListRow(planVideoFixture(2))], totals: {}, totalCount: 3 } } }
+            : undefined),
+    });
+    const cut = await go(['--plan', PROD_PLAN_ID, '--id', PM(1), '--add', T(2), '--page-size', '1', '--max-pages', '1', '--execute'], cutOf(product));
+    assert.equal(cut.json().readBack.cut, true);
+    assert.match(cut.json().readBackNote, new RegExp(`run this command again for plan ${PROD_PLAN_ID} without --execute`));
+    assert.doesNotMatch(cut.json().readBackNote, /read qianchuan plan-live-videos/);
+    const liveCut = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--page-size', '1', '--max-pages', '1', '--execute'], cutOf({}));
+    assert.match(liveCut.json().readBackNote, new RegExp(`read qianchuan plan-live-videos --id ${LIVE_PLAN_ID}`));
+    // the long wait of a write the list never shows
+    const ignored = await go(['--plan', PROD_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], freshPlanState({ plan: product, planWriteMode: 'ignored' }));
+    assert.equal(item(ignored, PM(1)).outcome, 'FAILED');
+    assert.match(ignored.err, /this command again without --execute, a preview: materials\[\]\.tagsBefore; qianchuan plan-live-videos reads 推直播间 plans only/);
+    assert.doesNotMatch(ignored.err, /video list \(qianchuan plan-live-videos\)/);
+    assert.notEqual(tagsSet.PLAN_PRODUCT_LONG_WAIT_NOTE, tagsSet.PLAN_LONG_WAIT_NOTE);
+    // the usage hint, given before any plan is read, names both ways
+    const bare = await go(['--plan', PROD_PLAN_ID, '--add', T(1)], freshPlanState({ plan: product }), { expectMade: 0 });
+    assert.equal(bare.code, 2);
+    assert.match(bare.err, /plan-live-videos reads 推直播间 plans only/);
+});
+
+test('plan mode: the restore of a written plan video says to apply it with --plan (and that way back works); a 素材库 run\'s restoreNote is as ever', async () => {
+    const state = freshPlanState();
+    const r = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2), '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.json().restoreNote, new RegExp(`of plan ${LIVE_PLAN_ID}: apply it with --plan ${LIVE_PLAN_ID} --agreement <file>`));
+    const agFile = path.join(fs.mkdtempSync(path.join(TMP, 'plan-restore-')), 'restore.json');
+    fs.writeFileSync(agFile, JSON.stringify({ targets: r.json().restore.map((x) => ({ id: x.targetId, to: x.to, from: x.from })) }));
+    const undo = await go(['--plan', LIVE_PLAN_ID, '--agreement', agFile, '--execute'], state);
+    assert.equal(item(undo, PM(1)).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(state.planVideos[0].tags, []);
+    // a batch: the per-material note and the plan one
+    const batch = await go(['--plan', LIVE_PLAN_ID, '--id', `${PM(1)},${PM(2)}`, '--add', T(4), '--execute'], freshPlanState());
+    assert.match(batch.json().restoreNote, /one material per run/);
+    assert.match(batch.json().restoreNote, new RegExp(`apply each with --plan ${LIVE_PLAN_ID} --agreement <file>`));
+    // nothing written, nothing said; and the library mode does not speak of a plan
+    const preview = await go(['--plan', LIVE_PLAN_ID, '--id', PM(1), '--add', T(2)], freshPlanState());
+    assert.equal(preview.json().restoreNote, undefined);
+    const library = await go(['--type', 'video', '--id', V(2), '--add', T(1), '--execute'], fresh({ videos: [video(1), video(2, { tags: [T(2)] })] }));
+    assert.equal(library.json().restoreNote, undefined);
+});
+
+test('plan mode: a video that is not in the plan\'s list is told what that list leaves out — it is read with the page\'s one captured filter (投放中, video type 11)', async () => {
+    const absent = await go(['--plan', LIVE_PLAN_ID, '--id', PM(9), '--add', T(2), '--execute'], freshPlanState());
+    assert.deepEqual(planWritesOf(absent), []);
+    assert.match(item(absent, PM(9)).detail, /is not in plan \S+'s video list \(2 rows read; the plan's list is read with the one filter the page was captured sending — 投放中 \(roi2_material_status 1\), video type 11 — so a video in another state is not found here\)/);
+    assert.match(tagsSet.help.replace(/\s+/g, ' '), /read with the page's one captured filter \(投放中: roi2_material_status 1, video type 11\)/);
+    assert.match(tagsSet.help.replace(/\s+/g, ' '), /applied with --plan <planId> --agreement <file>/);
+});

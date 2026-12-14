@@ -360,7 +360,11 @@ export function assistOf(info, what) {
 // DataTimeRange sets the day for the per-task metrics in adStatsMap; adInfos itself returns all tasks of the plan ordered by create_time desc (verified 2026-12-07: tasks started days earlier appear
 // on page 1 alongside today's task). A task ended via 结束调控 reads adDeliveryType 51 「已终止」 and its operation block offers statistics and delete only. What a RUNNING row reads was not captured
 // (every captured list held ended tasks only), so a row is called ended by its code (51 / 12 / 56, the 素材追投 tab's ended codes; 4 is deleted) and running otherwise.
-// Write callers (boost-start / boost-stop / boost-edit) read page 1 (PageSize 10, newest first: the platform allows one running task per plan, among the newest); boost-tasks pages through the list.
+// A row whose code is 41 is FAILED, not running: the 素材追投 tab's status table (heat-tasks-common.mjs STATUS_TABLE, the table the ended codes were taken from) reads 41 as 调控失败 / 审核不通过
+// (docs/VALIDATION.md: 41 OfflineAudit). 119 (已暂停, 全域主计划投放后自动开启) is NOT ended — such a task starts by itself — so it stays "running" here; a real 119 row carried no finish key
+// (boost-stop blocks on that). 100 (Error) has no known meaning on a task row and is left as it was.
+// boost-start reads page 1 (PageSize 10, newest first: its new task is the newest). boost-stop and boost-edit read the list through readAllLiveRaiseTasks (the captured PageSize 10, page by page, a
+// few pages at most) and say when it was not read to its end: "no running task" is never claimed of a list read in part. boost-tasks pages through the list itself.
 
 export const LIVE_RAISE_MODULE_ID = '7493424502594420774';
 export const LIVE_RAISE_DATASET = 'live_roi2_onekeyspeed';
@@ -385,6 +389,10 @@ export const LIVE_RAISE_METRIC_META = Object.freeze([
 export const LIVE_RAISE_METRICS = Object.freeze(LIVE_RAISE_METRIC_META.map((m) => m.name));
 export const LIVE_RAISE_ENDED = Object.freeze([51, 12, 56]);
 export const LIVE_RAISE_DELETED = 4;
+/** 调控失败 / 审核不通过 in the 素材追投 tab's status table (heat-tasks-common.mjs STATUS_TABLE): a task that failed is not running. */
+export const LIVE_RAISE_FAILED = 41;
+/** How many pages (of LIVE_RAISE_PAGE_SIZE) readAllLiveRaiseTasks reads at most. */
+export const LIVE_RAISE_MAX_PAGES = 5;
 
 /** The captured list body, keys in the captured order. Defaults to page 1, pageSize 10 (as captured on the page). */
 export function liveRaiseListBody({ aavid, planId, day, page = 1, pageSize = LIVE_RAISE_PAGE_SIZE }) {
@@ -524,6 +532,7 @@ export function liveRaisePage(json, planId, what, { strictStats = false } = {}) 
         const budgetEditOperation = rowEditFlag(ad.operation, 'budgetEditOperation', at, what);
         const ended = code !== null && LIVE_RAISE_ENDED.includes(code);
         const deleted = code === LIVE_RAISE_DELETED;
+        const failed = code === LIVE_RAISE_FAILED;
         const rawStats = statsMap !== null && Object.hasOwn(statsMap, task.id) ? statsMap[task.id] : undefined;
         const stats = liveRaiseStatsOf(rawStats, `${at} (task ${task.id})`, what, { strict: strictStats });
         const rawDims = dimsMap !== null && Object.hasOwn(dimsMap, task.id) ? dimsMap[task.id] : undefined;
@@ -532,7 +541,9 @@ export function liveRaisePage(json, planId, what, { strictStats = false } = {}) 
             ...task, createTime, modifyTime, dailyDeliverySeconds, adOptType, smartBidType, marGoal,
             externalActionName: typeof ad.externalActionName === 'string' && ad.externalActionName !== '' ? ad.externalActionName : null,
             editOperation, budgetEditOperation, deliveryType: code, deliveryName: typeof ad.adDeliveryName === 'string' ? ad.adDeliveryName : null,
-            ended, deleted, running: code !== null && !ended && !deleted, stats,
+            // operationSeen: the row carried the operations of its task (assistTaskInfoMap["1"].operation) — only then does a missing `finish` key say the page offers no 结束调控
+            operationSeen: isObject(entry) && isObject(entry.operation),
+            ended, deleted, failed, running: code !== null && !ended && !deleted && !failed, stats,
         };
     });
     return { tasks, rawRows, total, totalPage, moduleErrors };
@@ -546,6 +557,56 @@ export async function readLiveRaiseTasks(t, account, planId, day = beijingDate(0
     const what = `计划 ${planId} 的一键调速任务列表${page > 1 ? ` page ${page}` : ''}`;
     const json = await readJson(t, site, readPost(account, PATHS.listRequired, liveRaiseListBody({ aavid: account.aavid, planId, day, page, pageSize })), { what });
     return { ...liveRaisePage(json, planId, what, { strictStats }), day, page, pageSize };
+}
+
+/**
+ * A live plan's 一键调速 list read page by page (the captured PageSize 10, newest first) to its end, or to `maxPages`. `complete` says the whole list was read: the rows read reach the platform's
+ * totalNum, or (no totalNum) its totalPage was read, or (neither) a page came short or empty. A page that repeats a task already read (the platform did not page), an empty page before the
+ * reported end, and a list longer than `maxPages` pages are NOT complete — a caller must not say "no such task" of a list read in part. A list of one page costs one request, as before.
+ * `untilId` (a read-back looking for ONE task's row): the paging stops after the page that holds that task — the rows further down are not read, so a read-back does not walk the whole history
+ * on every patient re-read. `found` says the row was read; when it was not, the read went on as without `untilId` and `complete` keeps its meaning. A caller that COUNTS rows (the running ones)
+ * must not pass `untilId`.
+ * @returns {Promise<{tasks: object[], day: string, total: number|null, totalPage: number|null, pages: number, complete: boolean, found?: boolean}>}
+ */
+export async function readAllLiveRaiseTasks(t, account, planId, { maxPages = LIVE_RAISE_MAX_PAGES, day = beijingDate(0), untilId = null } = {}) {
+    const tasks = [];
+    const seen = new Set();
+    let total = null;
+    let totalPage = null;
+    let pages = 0;
+    let complete = false;
+    for (let page = 1; page <= maxPages; page += 1) {
+        const answer = await readLiveRaiseTasks(t, account, planId, day, { page });
+        pages += 1;
+        if (answer.total !== null) total = answer.total;
+        if (answer.totalPage !== null) totalPage = answer.totalPage;
+        if (answer.tasks.some((x) => seen.has(x.id))) break;
+        for (const x of answer.tasks) { seen.add(x.id); tasks.push(x); }
+        if (untilId !== null && answer.tasks.some((x) => x.id === untilId)) {
+            complete = (total !== null && tasks.length >= total) || (total === null && totalPage !== null && page >= totalPage)
+                || (total === null && totalPage === null && answer.tasks.length < LIVE_RAISE_PAGE_SIZE);
+            break;
+        }
+        if (answer.tasks.length === 0) {
+            complete = !((total !== null && tasks.length < total) || (total === null && totalPage !== null && page < totalPage));
+            break;
+        }
+        if (total !== null) {
+            if (tasks.length >= total) { complete = true; break; }
+            if (totalPage !== null && page >= totalPage) break;
+        } else if (totalPage !== null) {
+            if (page >= totalPage) { complete = true; break; }
+        } else if (answer.tasks.length < LIVE_RAISE_PAGE_SIZE) {
+            complete = true;
+            break;
+        }
+    }
+    return { tasks, day, total, totalPage, pages, complete, ...(untilId === null ? {} : { found: seen.has(untilId) }) };
+}
+
+/** How much of the list a read that is not `complete` covered, for a message: "10 of 23 read (1 page)". */
+export function liveListCoverage(listing) {
+    return `${listing.tasks.length}${listing.total === null ? '' : ` of ${listing.total}`} read (${listing.pages} page${listing.pages === 1 ? '' : 's'})`;
 }
 
 /** The plan's state (plan-state.mjs planStateFrom) and its 一键起量 (assistOf) from ONE read of the detail. */
