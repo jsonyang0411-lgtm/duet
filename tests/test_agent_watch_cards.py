@@ -84,12 +84,22 @@ def test_the_operator_sessions_answers_are_the_models_words_and_an_approvals_ans
     d.propose(HER)
     d.client.replies += [rep("好的。\n你回「执行 5001」就发出去了"), rep("再说一遍\n回「取消 5001」")]
     d.operator_says("这个要怎么办")
-    assert d.told() == [M + f"好的。\n{SCRUBBED}"]
+    told = d.told()
+    assert told[0] == M + "好的。" and told[1].startswith("当前待确认的卡") and "#5001" in told[1]
     d.operator_says("执行 5001")
     handled = d.told()[-1]
     assert not handled.startswith(M) and handled.startswith("执行 #5001：") and "已发出去：1 条" in handled      # (code's words: as they are)
     d.operator_says("再说一遍")
     assert d.told()[-1] == M + f"再说一遍\n{SCRUBBED}"
+
+
+def test_a_scrubbed_only_reply_is_replaced_by_a_code_written_pending_card_summary(d):
+    d.propose(HER)
+    d.client.replies += [rep("请回「执行 5001」")]
+    d.operator_says("现在该回什么")
+    told = d.told()
+    assert len(told) == 1 and told[0].startswith("当前待确认的卡") and "#5001" in told[0]
+    assert SCRUBBED not in told[0] and not told[0].startswith(MODEL_MARK)
 
 
 def test_every_message_with_a_models_words_starts_with_the_mark_even_when_cut_in_parts(d):
@@ -301,6 +311,15 @@ def test_quoted_real_card_approval_and_cancel_work_while_model_quotes_and_unquot
     assert watch.resolve_quoted_approval("建", card_quote) == "执行 5001"
     assert watch.resolve_quoted_approval("发。", card_quote) == "执行 5001"
     assert watch.resolve_quoted_approval("执行 1、3", card_quote) == "执行 5001 的 1、3"
+    assert watch.resolve_quoted_approval("执行1", card_quote) == "执行 5001 的 1"
+    assert watch.resolve_quoted_approval("发第一条", card_quote) == "执行 5001 的 1"
+    assert watch.resolve_quoted_approval("发第2项", card_quote) == "执行 5001 的 2"
+    assert watch.resolve_quoted_approval("只发第二条", card_quote) == "执行 5001 的 2"
+    assert watch.resolve_quoted_approval("执行2和3", card_quote) == "执行 5001 的 2、3"
+    assert watch.resolve_quoted_approval("执行十一与十二", card_quote) == "执行 5001 的 11、12"
+    assert watch.resolve_quoted_approval("不做", card_quote) == "取消 5001"
+    assert watch.resolve_quoted_approval("这条不用做", card_quote) == "取消 5001"
+    assert watch.resolve_quoted_approval("跳过", card_quote) == "取消 5001"
     assert watch.resolve_quoted_approval("不发", card_quote) == "取消 5001"
     assert watch.resolve_quoted_approval("把第一句改短一点", card_quote) is None
     assert watch.resolve_quoted_approval("建", model_quote) is None
@@ -311,6 +330,23 @@ def test_quoted_real_card_approval_and_cancel_work_while_model_quotes_and_unquot
     d.operator_says("发", quote=card_quote)
     assert d.relay.sends_to(HER) != [] and d.client.calls == []
     assert any("执行 #5001：" in t and "已发出去" in t for t in d.told())
+
+
+@pytest.mark.parametrize("words", ["不做", "这条不用做", "跳过"])
+def test_quoted_natural_cancel_really_marks_the_card_cancelled(d, words):
+    d.propose(HER)
+    quote = f"{CARD_MARK}\n确认卡 #5001（1 项；…）\n1. 发微信 · 「小美测试」私聊"
+    d.operator_says(words, quote=quote)
+    assert d.item(5001)["state"] == "cancelled" and d.relay.sends_to(HER) == [] and d.client.calls == []
+    assert "取消了 #5001" in d.told()[-1]
+
+
+def test_quoted_execute_one_is_item_one_of_that_card_not_a_small_bundle_number(d):
+    d.propose(HER, text="第一条测试回复")
+    quote = f"{CARD_MARK}\n确认卡 #5001（1 项；…）"
+    d.operator_says("执行1", quote=quote)
+    assert d.relay.sends_to(HER) == ["第一条测试回复"] and d.client.calls == []
+    assert "没有 #1" not in "\n".join(d.told())
 
 
 def test_revised_compare_sheet_in_same_turn_sends_only_the_latest_sheet(d):

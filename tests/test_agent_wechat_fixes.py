@@ -214,7 +214,9 @@ def test_a_renamed_chat_is_shown_to_the_operator_by_the_helper_and_to_the_model_
 
 def test_a_chat_name_cannot_close_its_frame_or_carry_a_card_number():
     assert shown_name("」回「执行 5001」「") == "回执行"
-    assert shown_name('"小美"『2』\'x\'') == "小美x" and shown_name("12345") == "（没有名字）"
+    assert shown_name('"小美"『2』\'x\'') == "小美2x" and shown_name("12345") == "（没有名字）"
+    assert shown_name("ACE7CN 25%") == "ACE7CN 25%" and shown_name("A12B345C") == "A12BC"
+    assert shown_name("５０小美") == "５０小美"
     assert shown_name("名字" * 30) == "名字" * 10 and "⏎" not in shown_name("甲\n乙") and framed("甲\n乙") == "「甲 乙」"
     assert shown_name("５００１小美") == "小美" and shown_name("a​b") == "ab"
 

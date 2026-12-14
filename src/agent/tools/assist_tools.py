@@ -320,9 +320,21 @@ def _card(ctx, a):
     return ["card", *([name] if name else []), *ident, *(["--full"] if a.get("full") else []), "--json"]
 
 
+_FULL_PRODUCT_STYLE = re.compile(r"^[A-Z][A-Z0-9_-]*?20(\d{2})(\d{2})(\d{2})0(\d{3})((?:[A-Z]-[A-Z0-9]+)?)$")
+
+
+def _product_query(value: str) -> str:
+    """A full dated style and its short ERP style share one lookup: DEMO202607270023 -> A7260727023.
+    Other queries (titles and existing short codes) pass through unchanged; assist.py also normalises catalogue-side codes."""
+    upper = value.upper()
+    found = _FULL_PRODUCT_STYLE.fullmatch(upper)
+    return "A7" + "".join(found.group(1, 2, 3, 4)) + found.group(5) if found else value
+
+
 def _products(ctx, a):
     shop = choice(a, "shop", ("dy", "xhs", "tb"))
-    return ["products", text(a, "query", True, 60), *(["--shop", shop] if shop else []),
+    query = _product_query(text(a, "query", True, 60))
+    return ["products", query, *(["--shop", shop] if shop else []),
             *option(a, "limit", "--limit", 1, 30), "--json"]
 
 

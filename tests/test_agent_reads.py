@@ -387,6 +387,12 @@ def test_a_chat_vouches_only_for_the_ids_it_says_after_a_label_never_for_any_tok
 
 # ── the real subprocess ──────────────────────────────────────────────────────────────────────────────────────────
 
+def test_full_and_short_product_codes_are_normalised_before_the_catalogue_call():
+    assert assist_tools._product_query("DEMO202607270023") == "A7260727023"
+    assert assist_tools._product_query("DEMO202607270023A-F") == "A7260727023A-F"
+    assert assist_tools._product_query("测试贝雷帽") == "测试贝雷帽"
+    assert assist_tools._products(None, {"query": "DEMO202607270023"}) == ["products", "A7260727023", "--json"]
+
 def test_the_real_assist_py_answers_products_through_the_real_subprocess(tmp_path, monkeypatch):
     home, biz = tmp_path / "home", tmp_path / "biz"
     (biz / "kb").mkdir(parents=True)
@@ -394,6 +400,11 @@ def test_the_real_assist_py_answers_products_through_the_real_subprocess(tmp_pat
         "ok": True, "items": [{"id": "3000000000000000901", "title": "测试贝雷帽 羊毛", "price": "220.00", "skus": [
             {"id": "3100000000000000901", "name": "均码黑色", "code": "A7TEST0001-F", "price": "220.00"}]}]}}},
         ensure_ascii=False), encoding="utf-8")
+    catalogue_path = biz / "kb" / "products.json"
+    catalogue = json.loads(catalogue_path.read_text(encoding="utf-8"))
+    catalogue["platforms"]["dy"]["items"].append({"id": "3000000000000000902", "title": "测试渔夫帽", "price": "199.00", "skus": [
+        {"id": "3100000000000000902", "name": "均码米白", "code": "A7260727023A-F", "price": "199.00"}]})
+    catalogue_path.write_text(json.dumps(catalogue, ensure_ascii=False), encoding="utf-8")
     home.mkdir()
     (home / "config.json").write_text(json.dumps({"prm_workspace": str(biz)}), encoding="utf-8")
     monkeypatch.setenv("CLAUDE_RELAY_HOME", str(home))
@@ -405,6 +416,12 @@ def test_the_real_assist_py_answers_products_through_the_real_subprocess(tmp_pat
     assert not result.error, result.text
     found = json.loads(result.text)["found"]
     assert found[0]["shop"] == "dy" and found[0]["item"]["skus"][0]["code"] == "A7TEST0001-F"
+    full = registry.call(ctx, "products", {"query": "DEMO202607270023"})
+    assert not full.error and json.loads(full.text)["found"][0]["item"]["id"] == "3000000000000000902"
+    catalogue["platforms"]["dy"]["items"][1]["skus"][0]["code"] = "DEMO202607270023A-F"
+    catalogue_path.write_text(json.dumps(catalogue, ensure_ascii=False), encoding="utf-8")
+    reverse = registry.call(ctx, "products", {"query": "A7260727023"})
+    assert not reverse.error and json.loads(reverse.text)["found"][0]["item"]["id"] == "3000000000000000902"
     refused = registry.call(ctx, "order", {"order_no": "YP12"})
     assert refused.error and "YP" in refused.text
     assert json.loads(registry.call(ctx, "products", {"query": "没有这个款zzz"}).text)["found"] == []

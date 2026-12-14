@@ -14,6 +14,8 @@
       "site_poll_minutes": 0,     # picking-site submissions: 0 = off, else 1–240 minutes
       "site_tiers": {"dy": {"low_max_sales": 250000, "low_items": 3}},  # configurable link tiers and item limits
       "heartbeat_sec": 120,      # read-only relay keepalive during a slow model turn; 0 or a negative value disables
+      "auto_expire_send_hours": 4,  # pure-send cards become stale after this long; 0 disables only this earlier cleanup
+      "operator_coalesce_sec": 4.0,  # operator text/picture/file burst window; approval and switch commands never wait
       "auto_ack": {"text": "…", "cooldown_sec": 1800, "kinds": ["image", "file"],
                     "keywords": ["手卡", "提报"], "ignore_short_patterns": ["^谢谢[～~]*$"]}
     }
@@ -50,7 +52,7 @@ PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000}
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
-            "site_poll_minutes": 0, "deck_writes": "off"}
+            "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0}
 
 
 class SettingsError(Exception):
@@ -188,6 +190,12 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if heartbeat is not None and (isinstance(heartbeat, bool) or not isinstance(heartbeat, (int, float))
                                   or heartbeat != heartbeat or abs(heartbeat) == float("inf")):
         raise SettingsError("config.json 的 agent.heartbeat_sec 要是一个数字（秒，0 或负数关闭）")
+    for key, low, high, unit in (("auto_expire_send_hours", 0, 24, "小时（0 关闭提前清理）"),
+                                 ("operator_coalesce_sec", 0, 15, "秒")):
+        value = section.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or value != value or abs(value) == float("inf") or not low <= value <= high):
+            raise SettingsError(f"config.json 的 agent.{key} 要是 {low} 到 {high} 的{unit}")
     workspace = section.get("workspace") or ""
     if not isinstance(workspace, str):
         raise SettingsError("config.json 的 agent.workspace 要是一个文件夹的路径")

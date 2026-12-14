@@ -69,19 +69,25 @@ def looks_like_card(text) -> bool:
 
 
 def shown_name(name, limit: int = NAME_MAX) -> str:
-    """Another person's chat name as the operator reads it: quotes and digits taken out (it cannot close the frame it is shown
-    in, and no card number can be written in it), control and invisible characters taken out (a line break is a space), at most
-    ``limit`` characters.  Each character is judged by its NFKC form (a full-width digit is a digit); the name is not rewritten."""
-    kept = []
+    """Another person's chat name as the operator reads it: quotes, control and invisible characters taken out (a line break is
+    a space), at most ``limit`` characters.  Only a run of THREE OR MORE digits is taken out, so a name cannot carry a card
+    number, while ordinary short digits in a brand or a percentage stay.  NFKC makes full-width digits follow the same rule."""
+    kept, forms = [], []
     for char in str(name or ""):
         form = unicodedata.normalize("NFKC", char)
         if char in "\r\n\t\u2028\u2029":
             kept.append(" ")
-        elif form.translate(_QUOTES) != form or any(c.isdigit() or _hidden(c) and c != " " for c in form):
+            forms.append(" ")
+        elif form.translate(_QUOTES) != form or any(_hidden(c) and c != " " for c in form):
             continue
         else:
             kept.append(char)
-    return " ".join("".join(kept).split())[:limit].strip() or "（没有名字）"
+            forms.append(form)
+    normal = "".join(forms)
+    owners = [i for i, form in enumerate(forms) for _ in form]
+    drop = {i for found in re.finditer(r"[0-9]{3,}", normal) for i in owners[found.start():found.end()]}
+    cleaned = "".join(char for i, char in enumerate(kept) if i not in drop)
+    return " ".join(cleaned.split())[:limit].strip() or "（没有名字）"
 
 
 def framed(name, limit: int = NAME_MAX) -> str:

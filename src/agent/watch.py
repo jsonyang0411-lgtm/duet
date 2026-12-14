@@ -100,15 +100,24 @@ HEARTBEAT_SEC = 120.0                               # read-only relay poll while
 _CARD_COMMANDS = {"待办": "list", "看卡": "list", "待确认": "list",
                   "清旧卡": "old", "取消旧卡": "old", "清全部卡": "all", "取消全部卡": "all"}
 _QUOTE_BUNDLE = re.compile(r"确认卡\s*#([1-9][0-9]{0,5})")
-_QUOTE_APPROVE = {"执行", "建", "发", "确认", "通过", "执行吧", "建吧", "发吧"}
-_QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "取消吧"}
-_QUOTE_SUBSET = re.compile(r"^(?:执行|建|发|确认)[ \t]*(?:的[ \t]*)?([1-9][0-9]{0,2}(?:[ \t]*[、,，][ \t]*[1-9][0-9]{0,2})*)$")
+_QUOTE_APPROVE = {"执行", "執行", "建", "发", "确认", "確認", "通过", "批准", "执行吧", "建吧", "发吧"}
+_QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "不做", "跳过", "不用做", "取消吧", "不做吧", "跳过吧", "不用做吧"}
+_CN_ITEM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6",
+            "七": "7", "八": "8", "九": "9", "十": "10", "十一": "11", "十二": "12"}
+_ITEM_NUMBER = r"(?:[1-9][0-9]{0,2}|十二|十一|十|[一二三四五六七八九])"
+_SHORT_ITEM = rf"(?:第[ \t]*)?{_ITEM_NUMBER}(?:[ \t]*(?:条|项|項))?"
+_SHORT_SEP = r"(?:[ \t]*[、,，和与及][ \t]*|[ \t]+)"
+_QUOTE_SUBSET = re.compile(
+    rf"^(?:只[ \t]*)?(?:执行|執行|建|发|确认|確認)[ \t]*(?:的[ \t]*)?(?P<items>{_SHORT_ITEM}(?:{_SHORT_SEP}{_SHORT_ITEM})*)$")
+_QUOTED_CANCEL = re.compile(r"^(?:这条|这个|这项|此项|该项)?[ \t]*(?:取消|不发|不建|不用|不做|跳过|不用做)(?:吧)?$")
 
 
 def _parse_short_approval(text: Any) -> Optional[Tuple[str, Optional[str]]]:
     """Strict whole-line short approval/cancel/subset word (never casual chat like 「对」「好的」).
-    Returns ``(verb, items_spec)`` where ``verb`` is ``执行`` or ``取消``, else None."""
-    if not isinstance(text, str) or parse_line(text) is not None:
+    Returns ``(verb, items_spec)`` where ``verb`` is ``执行`` or ``取消``, else None.  Item numbers may be Chinese
+    (一 through 十二) and may be written as 「第一条」 / 「第2项」.  A caller WITHOUT a card quote must reject a full
+    ``parse_line`` command first: in a quote 「执行1」 means item 1, while an unquoted one keeps meaning bundle #1."""
+    if not isinstance(text, str):
         return None
     cleaned = text.translate(_FULL).strip()
     if "\n" in cleaned or "\r" in cleaned or len(cleaned) > 40:
@@ -116,18 +125,19 @@ def _parse_short_approval(text: Any) -> Optional[Tuple[str, Optional[str]]]:
     cleaned = cleaned.rstrip("。！!～~").strip()
     if cleaned in _QUOTE_APPROVE:
         return ("执行", None)
-    if cleaned in _QUOTE_CANCEL:
+    if cleaned in _QUOTE_CANCEL or _QUOTED_CANCEL.fullmatch(cleaned):
         return ("取消", None)
-    sub = _QUOTE_SUBSET.match(cleaned)
+    sub = _QUOTE_SUBSET.fullmatch(cleaned)
     if sub:
-        return ("执行", sub.group(1))
+        items = "、".join(_CN_ITEM.get(x, x) for x in re.findall(_ITEM_NUMBER, sub.group("items")))
+        return ("执行", items)
     return None
 
 
 def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
     """Turn a short approval/cancel reply that quotes a real code-sent confirmation card (``CARD_MARK`` + ``确认卡 #N``)
     into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
-    or unquoted short words)."""
+    or unquoted short words).  This runs BEFORE a bare command is parsed, so 「执行1」 here is item 1 of the quoted card."""
     if not isinstance(quote, str) or not quote.lstrip().startswith(CARD_MARK):
         return None
     found = _QUOTE_BUNDLE.search(quote)
@@ -628,7 +638,8 @@ class Watcher(Marking):
         if card:
             self._send_card(card, card_files)
             self._remember(f"{card_note}\n{fence_card(card)}")
-            if error is None and said and scrub(clean_terminal(said)).strip() != SCRUBBED:
+            if (error is None and said and scrub(clean_terminal(said)).strip() != SCRUBBED
+                    and not (self.notices and len(said) <= 80)):
                 self.tell_model(said)
         sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
@@ -881,6 +892,8 @@ class Watcher(Marking):
         """Resolve a bare 1-word approval/cancel to ONE fresh card; older cards never block that fresh card."""
         if isinstance(quote, str) and quote.strip():                        # (quoting a non-card line answers THAT line, not a card)
             return None, None
+        if parse_line(text) is not None:                                   # (an unquoted 执行 N always means bundle N, never item N)
+            return None, None
         parsed = _parse_short_approval(text)
         if parsed is None or self.proposals is None:
             return None, None
@@ -917,14 +930,16 @@ class Watcher(Marking):
     def _admin_lines(self) -> List[dict]:
         return [ln for ln in self.relay.chat(self.admin_ref, ADMIN_LINES).get("lines") or [] if isinstance(ln, dict)]
 
+    def _operator_coalesce_sec(self) -> float:
+        cfg = (getattr(self.settings, "config", None) or {}).get("agent") or {}
+        value = cfg.get("operator_coalesce_sec", 4.0) if isinstance(cfg, dict) else 4.0
+        return max(0.0, min(15.0, float(value))) if _num(value) else 4.0
+
     def _operator_lines(self) -> None:
-        """The new lines of the operator's chat, oldest first.  Each one is marked handled BEFORE it is carried out (an approval
-        is never carried out twice), and only lines of other people than this account and WeChat are the operator's.  How old the
-        batch is, is judged by ``age.py`` (the bot's own clock, from the events of his chat that were fetched): a batch older than ten
-        minutes was received while the door was not looking, and one with an event the bot marked ``late`` (WeChat gave it to the bot
-        long after it was typed) is as bad: nothing of it is carried out or answered, the operator is told once; one
-        whose age the feed cannot say (an older bot) is answered if it is talk and NOT carried out if it is an approval; one line that
-        fails does not lose the lines behind it."""
+        """The new lines of the operator's chat, oldest first.  Approvals, switches and card commands run alone without a
+        debounce wait.  A consecutive run of ordinary text / pictures / files is marked handled before it runs, then coalesced
+        into ONE turn; after a short quiet window one more read joins lines that arrived meanwhile.  A supplemented approval is
+        deliberately left unread until the next feed pass, where age.py judges its own event before anything can execute."""
         seen = self.state["admin"]["seen"]
         fresh = [ln for ln in self._admin_lines() if str(ln.get("id")) not in seen and ln.get("who") not in ("me", "", None)
                  and ln.get("kind") != "system"]
@@ -939,54 +954,127 @@ class Watcher(Marking):
             more = [f"（还有 {len(late) - MISSED_SHOWN} 句没列出来）"] if len(late) > MISSED_SHOWN else []
             head, tail = {OLD: (MISSED, [AGAIN]), LATE: (SYNCED_LATE, [SYNCED_WHY])}.get(verdict, (OLD_BOT, []))
             self.tell("\n".join([head, *shown, *more, *tail]))
-        for ln in (ln for ln in fresh if not any(ln is x for x in late)):
-            seen.append(str(ln.get("id")))
+        todo = [ln for ln in fresh if not any(ln is x for x in late)]
+        deferred: List[dict] = []
+        i = 0
+        while i < len(todo):
+            ln = todo[i]
+            seconds = self._operator_coalesce_sec()
+            if _is_approval_line(ln) or seconds <= 0:                       # 0 restores the old one-line-at-a-time test/runtime mode
+                group = [ln]
+            else:
+                j = i + 1
+                while j < len(todo) and not _is_approval_line(todo[j]):
+                    j += 1
+                group = todo[i:j]
+            consumed = len(group)
+            for part in group:
+                seen.append(str(part.get("id")))
             del seen[:-SEEN_KEPT]
             self._save()
             try:
-                self._operator_turn(ln)
+                if len(group) > 1 or not _is_approval_line(group[0]):
+                    commands_wait = any(_is_approval_line(x) for x in todo[i + consumed:])
+                    if seconds > 0 and not commands_wait:
+                        age = self.ages.age()
+                        wait = max(0.0, seconds - max(0.0, float(age or 0.0)))
+                        if wait:
+                            self._sleep(wait)
+                        try:
+                            body = self.relay.events(self.state["cursor"], 0.0, EVENTS_LIMIT)  # age witnesses only; cursor unchanged
+                            self.ages.note(body, body.get("events") or [], self.admin_ref)
+                            extra = [x for x in self._admin_lines() if str(x.get("id")) not in seen
+                                     and x.get("who") not in ("me", "", None) and x.get("kind") != "system"]
+                        except RelayError:
+                            extra = []
+                        if extra:
+                            if self.ages.verdict() in (OLD, LATE):
+                                deferred.extend(extra)
+                            else:
+                                first_command = next((n for n, x in enumerate(extra) if _is_approval_line(x)), len(extra))
+                                group.extend(extra[:first_command])
+                                deferred.extend(extra[first_command:])
+                                for part in extra[:first_command]:
+                                    seen.append(str(part.get("id")))
+                                del seen[:-SEEN_KEPT]
+                                self._save()
+                    self._operator_turn(group[0] if len(group) == 1 else {"batch": group})
+                else:
+                    self._operator_turn(group[0])
                 self._flush()
-            except Exception as e:                                  # (this one line is lost, told; the ones behind it are not)
+            except Exception as e:                                  # (this batch is lost, told; the ones behind it are not)
                 self.log(f"店主的一句话 出错：{type(e).__name__}")
                 self.tell(f"店主的这一句没有处理成（{type(e).__name__}）：请再发一次")
-        self.admin_dirty = False
+            i += consumed
+            if deferred:
+                break
+        self.admin_dirty = bool(deferred)
         self.ages.clear()
 
-    def _operator_turn(self, line: dict) -> None:
-        kind, text, images = line.get("kind"), line.get("text"), []
-        if kind in ("text", "link") and isinstance(text, str) and text.strip():
-            card_action = _parse_card_command(text)
-            if card_action is not None:
-                return self._manage_cards(card_action)
-            sw = parse_switch_cmd(text)
-            if sw is not None:
-                action, updates = sw
-                if action == "set" and updates:
-                    self.state["auto"].update(updates)
-                    self._save()
-                    return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
-                return self.tell(f"当前：{status_line(self.state['auto'])}")
-            said = resolve_quoted_approval(text, line.get("quote"))
-            if said is None:
-                bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
-                if bare_reply is not None:
-                    return self.tell(bare_reply)
-                said = bare_cmd or text
-        elif kind in ("image", "file") or line.get("has_image"):
-            try:
-                path, ctype, version = self._fetch(line)
-            except RelayError as e:
-                if kind == "file" and e.status == 404 and (e.body.get("absent") or e.body.get("unproven")):
-                    return self.tell("请先在电脑微信里点开这个文件，再发给我一次")
-                return self.tell(f"你发的图片 / 文件我没取到：{e}")
-            rel = path.relative_to(Path(self.settings.workspace).resolve()).as_posix()
-            if kind == "image" or (line.get("has_image") and kind != "file"):
-                images, said = [path], f"（店主发来一张图片，存在 {rel}）" + ("（只拿到缩略图：看不清的地方不要猜，告诉店主）" if version == "thumbnail" else "")
+    def _media_input(self, line: dict) -> Tuple[str, List[Path]]:
+        """One operator picture/file as a model-ready note and (for a picture) its image block."""
+        kind = line.get("kind")
+        try:
+            path, ctype, version = self._fetch(line)
+        except RelayError as e:
+            if kind == "file" and e.status == 404 and (e.body.get("absent") or e.body.get("unproven")):
+                self.tell("请先在电脑微信里点开这个文件，再发给我一次")
             else:
-                reader = {".pptx": "pptx_read", ".xlsx": "xlsx_read", ".xls": "xlsx_read"}.get(path.suffix.lower(), "read_text_file")
-                said = f"（店主发来一个文件，存在 {rel}：要看用 {reader}）"
+                self.tell(f"你发的图片 / 文件我没取到：{e}")
+            return "", []
+        rel = path.relative_to(Path(self.settings.workspace).resolve()).as_posix()
+        if kind == "image" or (line.get("has_image") and kind != "file"):
+            said = f"（店主发来一张图片，存在 {rel}）" + ("（只拿到缩略图：看不清的地方不要猜，告诉店主）" if version == "thumbnail" else "")
+            return said, [path]
+        reader = {".pptx": "pptx_read", ".xlsx": "xlsx_read", ".xls": "xlsx_read"}.get(path.suffix.lower(), "read_text_file")
+        return f"（店主发来一个文件，存在 {rel}：要看用 {reader}）", []
+
+    def _coalesced_input(self, lines: List[dict]) -> Tuple[str, List[Path]]:
+        parts, images = [], []
+        for line in lines:
+            kind, text = line.get("kind"), line.get("text")
+            if kind in ("text", "link") and isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+            elif kind in ("image", "file") or line.get("has_image"):
+                said, pics = self._media_input(line)
+                if said:
+                    parts.append(said)
+                images.extend(pics)
+            else:
+                self.tell("这种消息（语音、视频、聊天记录……）我读不了：请打成文字，或者当图片发。")
+        return "\n".join(parts), images
+
+    def _operator_turn(self, line: dict) -> None:
+        if isinstance(line.get("batch"), list):
+            said, images = self._coalesced_input(line["batch"])
+            if not said:
+                return
         else:
-            return self.tell("这种消息（语音、视频、聊天记录……）我读不了：请打成文字，或者当图片发。")
+            kind, text, images = line.get("kind"), line.get("text"), []
+            if kind in ("text", "link") and isinstance(text, str) and text.strip():
+                card_action = _parse_card_command(text)
+                if card_action is not None:
+                    return self._manage_cards(card_action)
+                sw = parse_switch_cmd(text)
+                if sw is not None:
+                    action, updates = sw
+                    if action == "set" and updates:
+                        self.state["auto"].update(updates)
+                        self._save()
+                        return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
+                    return self.tell(f"当前：{status_line(self.state['auto'])}")
+                said = resolve_quoted_approval(text, line.get("quote"))
+                if said is None:
+                    bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
+                    if bare_reply is not None:
+                        return self.tell(bare_reply)
+                    said = bare_cmd or text
+            elif kind in ("image", "file") or line.get("has_image"):
+                said, images = self._media_input(line)
+                if not said:
+                    return
+            else:
+                return self.tell("这种消息（语音、视频、聊天记录……）我读不了：请打成文字，或者当图片发。")
         session = self._operator()
         before, self.notices, self._marks_q = len(session.shown), [], []
         session.ctx.unlinked.clear()                                # (a chat cut off a dossier in this turn cannot be marked ignore in it)
@@ -1076,6 +1164,14 @@ class Watcher(Marking):
         """Queue words a MODEL wrote: scrubbed, and every message of them starts with ``MODEL_MARK`` (``head``: a line of
         code's own before the words, e.g. which chat they are about)."""
         words = scrub(clean_terminal(text)).strip()
+        remains = "\n".join(line for line in words.splitlines() if line.strip() != SCRUBBED).strip()
+        if SCRUBBED in words and (not remains or len(remains) < 6) and self.proposals is not None:
+            summaries = self.proposals._open_bundle_summaries()
+            if summaries:
+                if remains:
+                    self.tell_model(remains, head=head)
+                self.tell("当前待确认的卡（新到旧）：\n" + "\n".join(self._card_summary_lines(summaries)), files)
+                return
         parts = parts_of(words, PART_CHARS - len(MODEL_MARK) - len(head) - 2)
         if not parts and not files:
             return

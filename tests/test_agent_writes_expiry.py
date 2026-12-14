@@ -91,3 +91,37 @@ def test_a_new_database_starts_at_5001(tmp_path, monkeypatch):
     assert "确认卡 #5001 第 1 项" in fake_propose(env, "a")
     assert env.proposals.card("s1", env.turn).splitlines()[-1].startswith("回「执行 5001」")
     assert env.proposals.operator_line("s1", "取消 5001") is not None and env.state(1, 5001) == "cancelled"
+
+
+class FakeSend(FakeKind):
+    name = "send"
+
+
+def test_pure_send_cards_expire_after_the_configured_hours_but_mixed_cards_do_not(store):
+    send = FakeSend(store.settings)
+    store.proposals.kinds["send"] = send
+    store.proposals.propose(store.ctx(), "send", "旧回复", ["要做"], {"t": "旧回复"}, run={"steps": [1]})
+    store.clock.later(239)
+    assert store.proposals._open_bundles() and store.state() == "proposed"       # the default is four hours
+    store.clock.later(2)
+    assert store.proposals._open_bundles() == [] and store.state() == "stale"
+    assert store.proposals._item(store.proposals._q("SELECT * FROM items WHERE bundle = 1")[0])["result"] == "超时未发自动清理"
+    assert store.proposals.waiting() == []
+    out = store.proposals.operator_line("s1", "执行 1")
+    assert store.kind.ran == [] and send.ran == [] and "没有还能执行的项" in out.text
+
+    ctx = store.ctx()
+    store.proposals.propose(ctx, "send", "混合卡回复", ["要做"], {"t": "混合卡回复"}, run={"steps": [1]})
+    fake_propose(store, "同卡还有建单", ctx)
+    store.settings.config["agent"]["auto_expire_send_hours"] = 0.01
+    store.clock.later(1)
+    assert store.proposals._open_bundles() == [(2, store.clock() - 60)] and store.state(1, 2) == "proposed"
+
+
+def test_send_auto_expiry_can_be_disabled(store):
+    send = FakeSend(store.settings)
+    store.proposals = P.Proposals(store.settings, clock=store.clock, kinds={"send": send})
+    store.settings.config["agent"]["auto_expire_send_hours"] = 0
+    store.proposals.propose(store.ctx(), "send", "保留回复", ["要做"], {"t": "保留回复"}, run={"steps": [1]})
+    store.clock.later(10 * 60)
+    assert store.proposals._open_bundles() and store.state() == "proposed"

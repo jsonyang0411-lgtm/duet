@@ -52,9 +52,14 @@ from .words import CARD_MARK
 _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8",
                        "９": "9", "＃": "#", "　": " ", "\u00a0": " "})
 _END = re.compile(r"(?:\r\n|\n|\r)\Z")
-_SEP = r"(?:[ \t]*[、,，][ \t]*|[ \t]+)"
-_CMD = re.compile(r"(执行|取消|看|已处理)[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*的[ \t]*([1-9][0-9]{0,2}(?:%s[1-9][0-9]{0,2})*))?(?:[ \t]*。)?"
-                  % _SEP)
+_SEP = r"(?:[ \t]*[、,，和与及][ \t]*|[ \t]+)"
+_ITEM = r"[1-9][0-9]{0,2}"
+_CANCEL_WORDS = {"取消", "不发", "不建", "不做", "跳过", "不用做"}
+_CMD = re.compile(
+    r"(执行|取消|看|已处理|不发|不建|不做|跳过|不用做)[ \t]*#?[ \t]*([1-9][0-9]{0,5})"
+    r"(?:[ \t]*的[ \t]*(" + _ITEM + r"(?:" + _SEP + _ITEM + r")*)"
+    r"|[ \t]*(?:的[ \t]*)?(全部|所有|都执行))?(?:[ \t]*。)?")
+_CMD_ALL_FIRST = re.compile(r"全部[ \t]*执行[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*。)?")
 
 
 def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
@@ -68,10 +73,15 @@ def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
     if "\n" in line or "\r" in line or len(line) > 80:                     # a message of several lines is never a command
         return None
     m = _CMD.fullmatch(line)
-    if m is None:
-        return None
-    verb, number = m.group(1), int(m.group(2))
-    items = list(dict.fromkeys(int(x) for x in re.split(_SEP, m.group(3)))) if m.group(3) else None
+    if m is not None:
+        verb, number = m.group(1), int(m.group(2))
+        items = list(dict.fromkeys(int(x) for x in re.split(_SEP, m.group(3)))) if m.group(3) else None
+    else:
+        m = _CMD_ALL_FIRST.fullmatch(line)
+        if m is None:
+            return None
+        verb, number, items = "执行", int(m.group(1)), None
+    verb = "取消" if verb in _CANCEL_WORDS else verb
     if (verb == "看" and items is not None) or (verb == "已处理" and (items is None or len(items) != 1)):
         return None
     return verb, number, items
@@ -299,22 +309,48 @@ class Proposals:
                 voided.append((it["bundle"], it["n"], it["title"]))
         return voided
 
+    def _auto_expire_send_sec(self) -> float:
+        """Pure-send cards expire on their own; 0 disables this earlier cleanup (the general 24-hour limit still applies)."""
+        cfg = (getattr(self.settings, "config", None) or {}).get("agent") or {}
+        value = cfg.get("auto_expire_send_hours", 4.0) if isinstance(cfg, dict) else 4.0
+        return max(0.0, float(value)) * 3600.0 if isinstance(value, (int, float)) and not isinstance(value, bool) else 4.0 * 3600.0
+
+    def _expire_send_bundles(self) -> None:
+        """Mark every still-proposed item of an old, PURE-send bundle stale.  A mixed card (for example an order plus its
+        message) is never silently expired by this rule.  The newest item's age is the card's age."""
+        seconds = self._auto_expire_send_sec()
+        if seconds <= 0:
+            return
+        cutoff = self._now() - seconds
+        rows = self._q("SELECT DISTINCT bundle FROM items WHERE state = 'proposed' AND created_at < ?", cutoff)
+        for row in rows:
+            items = self._items(int(row["bundle"]))
+            if not items or any(it["kind"] != "send" for it in items):
+                continue
+            proposed = [it for it in items if it["state"] == "proposed"]
+            if proposed and max(float(it["created_at"]) for it in proposed) < cutoff:
+                for it in proposed:
+                    self._set(it["id"], "state = 'proposed'", state="stale", result="超时未发自动清理")
+
     def waiting(self, limit: int = 20) -> List[Tuple[int, int, str]]:
         """``[(bundle, item number, title)]`` of what still waits for the operator's 「执行」 (newest first; an item older than
         the 24-hour limit can no longer be approved and is not listed): the WeChat door tells a fresh look at a chat about
-        them, so the same thing is not proposed a second time.  Reads only."""
+        them, so the same thing is not proposed a second time.  Expired pure-send cards are cleaned first."""
+        self._expire_send_bundles()
         rows = self._q("SELECT * FROM items WHERE state = 'proposed' AND created_at >= ? ORDER BY bundle DESC, n LIMIT ?",
                        self._now() - MAX_AGE_SEC, int(limit))
         return [(it["bundle"], it["n"], it["title"]) for it in (self._item(r) for r in rows)]
 
     def _open_bundles(self, within_sec: float = MAX_AGE_SEC) -> List[Tuple[int, float]]:
-        """``[(bundle_id, latest_created_at)]`` of bundles with ``proposed`` items within ``within_sec`` (newest first). Reads only."""
+        """``[(bundle_id, latest_created_at)]`` of bundles with ``proposed`` items within ``within_sec`` (newest first)."""
+        self._expire_send_bundles()
         rows = self._q("SELECT bundle, MAX(created_at) AS at FROM items WHERE state = 'proposed' AND created_at >= ?"
                        " GROUP BY bundle ORDER BY bundle DESC", self._now() - float(within_sec))
         return [(int(r["bundle"]), float(r["at"])) for r in rows]
 
     def _open_bundle_summaries(self, within_sec: float = MAX_AGE_SEC) -> List[Tuple[int, float, List[str]]]:
-        """``[(bundle, latest_created_at, proposed item titles)]`` of open, unexpired cards, newest first. Reads only."""
+        """``[(bundle, latest_created_at, proposed item titles)]`` of open, unexpired cards, newest first."""
+        self._expire_send_bundles()
         rows = self._q("SELECT * FROM items WHERE state = 'proposed' AND created_at >= ? ORDER BY bundle DESC, n",
                        self._now() - float(within_sec))
         grouped: Dict[int, Tuple[float, List[str]]] = {}
@@ -371,6 +407,7 @@ class Proposals:
         if cmd is None:
             return None
         verb, number, items = cmd
+        self._expire_send_bundles()
         said = f"运营回了「{str(text).strip()[:40]}」"
         rows = self._q("SELECT id FROM bundles WHERE id = ?", number)
         if not rows:
