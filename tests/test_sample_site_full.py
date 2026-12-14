@@ -350,5 +350,15 @@ def test_full_puts_the_colours_of_one_listing_on_one_card_and_keeps_the_newest(t
     assert any("小红书店的销量这次读不到" in note for note in sold["notes"])
     assert not any("这次没有各店的销量" in note for note in sold["notes"])
     validate_catalog(sold["doc"])
+    # the 货盘 names another 抖店 listing of a hat than the one the catalogue chose: found by that listing's codes
+    twin = "390000000000000009"
+    products["platforms"]["dy"]["items"].append(item(twin, "ACE7CN 测试老款礼帽 第二个链接", [
+        {"id": "dy-twin", "name": "藏青/均码", "price": "199.00", "code": "A7DEMO0001A", "on_sale": False}],
+        f"assets/products/dy-{old}.jpg"))
+    huopan = tmp_path / "items.json"
+    huopan.write_text(json.dumps([{"n": 7, "dy": twin, "short": "测试老款礼帽"}]), encoding="utf-8")
+    numbered = mac.build_full({**conf, "catalog": {**conf["catalog"], "huopan_file": str(huopan)}}, **kwargs)
+    assert [(s["code"], s.get("no"), s["group"]) for s in numbered["doc"]["styles"]][0] == ("A7DEMO0001A", 7, "主推货盘")
+    assert not any("对上" in note for note in numbered["notes"])
     by_code = mac.build_full({**conf, "catalog": {**conf["catalog"], "order": "code"}}, jst=jst, **kwargs)
     assert [s["code"] for s in by_code["doc"]["styles"]][0] == "ACE7CN202612010001" and len(asked) == 3

@@ -1339,8 +1339,16 @@ def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = N
         twice = sorted({n for n in numbers if numbers.count(n) > 1})
         raise SiteError("unconfigured", "货盘和上新图的单子里有同一个序号：" + "、".join(f"{n:02d}" for n in twice))
     used_numbers, pinned_styles = set(), set()
+    # (a hat sold from two 抖店 listings is on the site under the one the catalogue chose; the 货盘 may name the other:
+    # then it is the card that holds one of that listing's codes)
+    listing_codes = {str(item.get("id")): {str(s.get("code") or "") for s in item.get("skus") or [] if isinstance(s, dict)}
+                     for item in (((products or {}).get("platforms") or {}).get("dy") or {}).get("items") or []
+                     if isinstance(item, dict)}
     for row in pinned:
         matches = [r for r in results if row["dy"] in r["dy_items"]]
+        if not matches:
+            codes = listing_codes.get(str(row["dy"]), set()) - {""}
+            matches = [r for r in results if codes & {key for key in r["map"] if not key.startswith("xhs:")}]
         if len(matches) != 1:
             notes.append(f"{huopan_label(row['no'], row['group'])}：{'没有唯一一款' if matches else '没有一款'}能和这个抖店商品对上")
             continue
