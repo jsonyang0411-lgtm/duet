@@ -44,8 +44,9 @@ hard budget (about 3,000 lines without tests and playbook); everything risky is 
 | `tools/__init__.py` | `all_tools(settings)`: calls `register(registry, settings)` of each tools module (done) |
 | `llm.py` | one request to the model: `Client(settings).chat(system, messages, tools) -> Reply` |
 | `loop.py` | `Session`: history, one operator turn = model ⇄ tools until a final answer; trajectory log |
+| `compact.py` | Before a turn: the turns older than the newest two made small (pictures → a note, results → first 1,500 characters); also used by the live-ops advisor |
 | `__main__.py` | the talk door: a terminal REPL (a paste of several lines is ONE message), input that is not a terminal (read whole as one message), `--once` (exit 2 when an approval left an item `unknown` / `failed`), `--check` |
-| `tools/local_tools.py` | `playbook_read`, `view_image`, files of the work folder (`list_files` fences a listing of `文件/` and `图片/`), `asset_list` (the shop's own `assets/`: read only, ≤ 200 paths) |
+| `tools/local_tools.py` | `playbook_read`, `view_image` (one `path`, or up to 4 `paths` at once), files of the work folder (`list_files` fences a listing of `文件/` and `图片/`), `asset_list` (the shop's own `assets/`: read only, ≤ 200 paths) |
 | `tools/office_tools.py` | `chat_files`, `chat_file` (a chat's file saved as `文件/<ref>-<date>/文件-<n><ext>`: the sender's name only in the fenced answer), `xlsx_read`, `xlsx_fill`, `pptx_read`, `pptx_fill` (LOCAL: a COPY in `outbox/` with `<file>.changes.json` beside it; results masked for phone numbers) |
 | `office.py`, `office_pptx.py` | the pure functions of the four office tools: read a file as text (80 columns, 500 rows a read), fill a copy by a plan, `check_package` (bounds judged before any library: 120 MB unpacked, a sheet 30 MB, 2,000,000 cells of dimension and of merges, 300 slides, a slide 10 MB), `fresh_picture` (a picture put into a file is made anew: no EXIF, no text chunks) |
 | `office_run.py`, `office_worker.py` | the child process of the office tools (see rule 7) and its JSON protocol |
@@ -85,13 +86,24 @@ block = {"type": "text", "text": str}
 ```
 
 `llm.Reply`: `text: str`, `tool_calls: [{"id","name","args"}]`, `message: dict` (the assistant message to append,
-neutral format), `usage: {"in","out"}`, `stop: "end"|"tools"|"length"`.  `llm.ModelError(kind, text)` with `kind` in
-`auth | rate | timeout | network | refused | bad_answer`; one retry inside `llm.py` for `timeout | network | rate`.
+neutral format), `usage: {"in","out"}`, `stop: "end"|"tools"|"length"`, `timing` (where the request's time went:
+`build` the body, `wait` until the answer's headers (the requests are not streamed: queue + prefill + the whole
+generation), `read`, `bytes`, `messages`, `images`, `attempts`, `retry_wait`, `failed`, `total`, `out_per_sec`).
+`llm.ModelError(kind, text)` with `kind` in `auth | rate | timeout | network | refused | bad_answer` (its `timing`
+says what the failed attempts cost); one retry inside `llm.py` for `timeout | network | rate`.  With `provider.stream` (true by
+default) the answer is streamed (server-sent events) and put back together into the same `Reply`; `timing` then also
+has `streamed`, `first_token` (the TTFT, thinking included), `first_answer` (the first text or tool call) and
+`generate`, and `timeout_sec` is the longest silence rather than the whole answer (which may take 5 times as long).
+`"stream": false` asks for one plain answer as before.
 
 **Loop → tools**: `registry.call(ctx, name, args) -> ToolResult` (never raises).  The loop wraps `untrusted` text in
 `<untrusted>…</untrusted>` (a closing tag inside the text is defused), attaches `images` (at most 4 a result; a picture
 the provider cannot take becomes a sentence), logs every step to `runs/<session>/steps.jsonl` (0600; arguments and
-results as given to the model, never the key).
+results as given to the model, never the key; each `model` line has the request's `timing`, a `turn_time` line
+closes each turn: steps, model / tool / other seconds, the history's size).  Before a turn starts, the turns older
+than the newest two are made small (`compact.py`: their pictures become a note, a tool result keeps its first 1,500
+characters; logged as `compact`), so every request does not send the whole day again.  `view_image` takes up to 4
+`paths` at once and `picture_cut` attaches the pieces it saved: one model round trip instead of one per picture.
 
 **Loop → proposals**.  `Session` holds the full `Proposals(settings)` (opens `<home>/agent/agent.db`, 0600); a tool is
 handed `ctx.proposals` = `ProposeOnly`, which has `propose(...)` and nothing else:

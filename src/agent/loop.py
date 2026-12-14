@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import compact
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .settings import PLAYBOOK_DIR
 from .words import CARD_MARK
@@ -28,6 +29,7 @@ KEEP_IMAGES = 6                # pictures kept when the history is trimmed
 IMAGES_PER_RESULT = 4
 TOOL_TEXT_MAX = 60_000         # characters of one tool result given to the model
 NOTE = "[系统记录] "
+NOW_NOTE = NOTE + "现在是 "    # the last block of an operator turn's first message (how a turn's start is found)
 OMITTED = "（较早的结果已省略）"
 OMITTED_PICTURE = "（较早的图片已省略）"
 CORE_FILE = "00-核心.md"
@@ -130,6 +132,7 @@ class Session:
         self.shown: List[Any] = []              # (tool name, [picture paths]) of every tool result that carried pictures
         self.id = session_id or time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
         self.history: List[Dict[str, Any]] = []
+        self._spent: Optional[Dict[str, Any]] = None   # this turn's time: steps, model seconds, tool seconds
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.model_text = ""                   # the model's own final words of the last turn ("" when it said none, or code answered)
         self.capped = False                    # the last turn had to be wound up because the steps ran out
@@ -218,13 +221,19 @@ class Session:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
                 return clean_terminal(handled.text)
         mark = len(self.history)
+        shrunk = compact.compact(self.history, self._turn_starts())
+        if any(shrunk.values()):
+            self.log({"event": "compact", **shrunk})
         blocks = [_text(text)] + [{"type": "image", "path": str(p)} for p in images]
-        blocks.append(_text(f"{NOTE}现在是 {time.strftime('%H:%M')}"))
+        blocks.append(_text(f"{NOW_NOTE}{time.strftime('%H:%M')}"))
         self.history.append({"role": "user", "content": blocks})
+        self._spent = {"steps": 0, "model": 0.0, "tools": 0.0, "started": time.time()}
         try:
             answer = self._converse()
         except BaseException as e:   # (KeyboardInterrupt too: the history must stay valid)
-            self.log({"event": "error", "error": f"{type(e).__name__}: {getattr(e, 'text', e)}"})
+            self.log({"event": "error", "error": f"{type(e).__name__}: {getattr(e, 'text', e)}",
+                      **({"timing": e.timing} if getattr(e, "timing", None) else {})})
+            self._log_spent("failed")
             self._settle(mark, e)
             card = self._card()
             if card:                 # what the turn filed before it failed is on the books: the operator is shown it
@@ -237,7 +246,30 @@ class Session:
             self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
                                                                     + fence_card(card))]})
             answer = f"{answer}\n\n{CARD_MARK}\n{card}"      # (the card CODE listed, behind the same marker line the delivered cards have)
+        self._log_spent("done")
         return clean_terminal(answer)
+
+    def _turn_starts(self) -> List[int]:
+        """The index of each operator turn's first message (it ends with the 「现在是 HH:MM」 note)."""
+        starts = []
+        for i, m in enumerate(self.history):
+            blocks = m.get("content") if m.get("role") == "user" else None
+            last = blocks[-1] if isinstance(blocks, list) and blocks else {}
+            if last.get("type") == "text" and str(last.get("text", "")).startswith(NOW_NOTE):
+                starts.append(i)
+        return starts
+
+    def _log_spent(self, how: str) -> None:
+        """One line per turn: where its time went (model requests, tools, the rest) and how big the history is."""
+        spent = getattr(self, "_spent", None)
+        if not spent:
+            return
+        total = time.time() - spent["started"]
+        self.log({"event": "turn_time", "how": how, "steps": spent["steps"], "seconds": round(total, 2),
+                  "model": round(spent["model"], 2), "tools": round(spent["tools"], 2),
+                  "other": round(max(0.0, total - spent["model"] - spent["tools"]), 2),
+                  "history_chars": self._chars(), "messages": len(self.history)})
+        self._spent = None
 
     def _card(self) -> str:
         """The confirmation card of this turn ("" when it proposed nothing); logged."""
@@ -263,11 +295,18 @@ class Session:
                     NOTE + "这一轮能用的次数用完了。现在不要再用工具：用已经查到的，告诉运营现在做到哪了、查到了什么、还差什么。")]})
             self._trim()
             started = time.time()
-            reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
+            try:
+                reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
+            finally:
+                if getattr(self, "_spent", None):
+                    self._spent["steps"] += 1
+                    self._spent["model"] += time.time() - started
             self.history.append(reply.message)
+            timing = getattr(reply, "timing", None) or {}
             self.log({"event": "model", "step": step, "text": reply.text,
                       "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
-                      "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2)})
+                      "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2),
+                      **({"timing": timing} if timing else {})})
             if not reply.tool_calls:
                 self.model_text = reply.text
                 return reply.text + ("\n（答复被截断了，没有写完。）" if reply.stop == "length" else "")
@@ -318,8 +357,11 @@ class Session:
         block = self._result(call["id"], res)
         if block["images"]:
             self.shown.append((name, list(block["images"])))
+        seconds = time.time() - started
+        if getattr(self, "_spent", None):
+            self._spent["tools"] += seconds
         self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
-                  "images": block["images"], "seconds": round(time.time() - started, 2)})
+                  "images": block["images"], "seconds": round(seconds, 2)})
         return block
 
     @staticmethod

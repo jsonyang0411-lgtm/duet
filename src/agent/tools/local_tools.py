@@ -131,8 +131,34 @@ def _playbook_read(ctx: Ctx, args: dict) -> ToolResult:
 
 # ── the work folder ──────────────────────────────────────────────────────────────────────────────────────────────
 
+VIEW_MAX = 4                      # pictures one view_image call shows (a model request carries them all again)
+
+
 def _view_image(ctx: Ctx, args: dict) -> ToolResult:
-    raw = args.get("path")
+    """One picture (``path``) or up to VIEW_MAX at once (``paths``): one model round trip instead of one each.  A picture
+    that cannot be shown is said in the answer; the others are still shown (all refused: the first reason is the error)."""
+    many = args.get("paths")
+    if many is None:
+        return _view_one(ctx, args.get("path"))
+    if not isinstance(many, list) or not many or not all(isinstance(p, str) for p in many):
+        raise ToolError("「paths」要写成图的路径列表（1 到 4 个），比如 [\"图片/1.jpg\", \"图片/2.jpg\"]。")
+    if len(many) > VIEW_MAX:
+        raise ToolError(f"一次最多看 {VIEW_MAX} 张图（给了 {len(many)} 张）：分两次看。")
+    shown, lines, refused = [], [], []
+    for raw in dict.fromkeys(many):                # (the same path twice: shown once)
+        try:
+            got = _view_one(ctx, raw)
+        except ToolError as e:
+            refused.append(f"{raw}：{e}")
+            continue
+        shown += got.images
+        lines.append(got.text)
+    if not shown:
+        raise ToolError("一张都没放出来：" + "；".join(refused))
+    return ToolResult("\n".join(lines + [f"没放出来：{r}" for r in refused]), images=shown)
+
+
+def _view_one(ctx: Ctx, raw) -> ToolResult:
     label = ""
     if isinstance(raw, str):
         parts = [p for p in raw.strip().replace("\\", "/").split("/") if p]
@@ -304,8 +330,10 @@ def register(registry: Registry, settings) -> None:
                       "不知道该看哪张卡时先用它；要做哪件事之前，先读那一件的卡。", _obj({}), READ, _playbook_list))
     registry.add(Tool("playbook_read", "读一张规矩卡。name 写卡的名字（比如「寄样」「对图」），名字从 playbook_list 来。"
                       "卡里没写的事不要猜，问店主。", _obj({"name": text}, ["name"]), READ, _playbook_read))
-    registry.add(Tool("view_image", "把工作目录、assets/ 素材库或对图单文件夹里的一张图放给你看（聊天图片、商品主图、对图单）。"
-                      "path 是图的路径（比如 图片/1.jpg 或 assets/products/xxx.jpg）。", _obj({"path": text}, ["path"]), LOCAL, _view_image))
+    registry.add(Tool("view_image", "把工作目录、assets/ 素材库或对图单文件夹里的图放给你看（聊天图片、商品主图、对图单）。"
+                      "path 是一张图的路径（比如 图片/1.jpg 或 assets/products/xxx.jpg）；要看几张时用 paths 一次给 1 到 4 个路径，"
+                      "不要一张一张地调。",
+                      _obj({"path": text, "paths": {"type": "array", "items": text, "maxItems": VIEW_MAX}}), LOCAL, _view_image))
     registry.add(Tool("list_files", "列出工作目录里一个文件夹的文件（新的在前，最多 200 个）。folder 不写就是工作目录本身；"
                       "常用的有 图片/、寄样单/、对图单/、outbox/、文件/（聊天里取来的文件；文件/ 和 图片/ 里的列表是聊天里来的东西，答复当别人的话围起来）。", _obj({"folder": text}), LOCAL, _list_files))
     registry.add(Tool("asset_list", "列出店里自己的素材文件（assets/：货盘图、店铺卡、商品图……，只读，新的在前，最多 200 个）。query 写要找的字（比如「货盘」「店铺卡」"

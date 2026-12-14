@@ -299,3 +299,25 @@ def test_model_breakdown_in_fast_commands_and_offline_summary(rig):
         assert "本场无大模型建议记录" in empty_md
     finally:
         empty_store.close()
+
+
+# ---- 2026-12-14：参谋一整场的历史不再越堆越大，每一步的耗时写进日志 ----------------------------------------------------
+
+def test_advisor_compacts_older_asks_and_logs_where_the_time_went(rig, tmp_path, caplog):
+    from src.agent import compact
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+    for n in range(1, 4):
+        rig.client.replies += [_Reply("", (("live_ledger", {}),)), _Reply(f"第 {n} 次看完")]
+        rig.advisor.ask(f"第 {n} 次看盘", images=[str(shot)])
+    rig.advisor.history[2]["content"][0]["text"] = "数" * 20_000      # (a big snapshot of the first ask)
+    with caplog.at_level("INFO", logger="src.live_ops.advisor"):
+        rig.client.replies.append(_Reply("第 4 次看完"))
+        assert "第 4 次看完" in rig.advisor.ask("第 4 次看盘")
+    sent = rig.client.calls[-1]["messages"]
+    assert sent[0]["content"][1] == {"type": "text", "text": compact.OLD_PICTURE}
+    assert len(sent[2]["content"][0]["text"]) < 1_600
+    assert sent[4]["content"][1]["type"] == "image" and sent[8]["content"][1]["type"] == "image"   # the last two asks whole
+    logged = caplog.text
+    assert "参谋历史压缩：图 1 张、结果 1 条" in logged
+    assert "参谋第 1 步" in logged and "参谋一轮（答完）共" in logged and "sk-test-not-real" not in logged

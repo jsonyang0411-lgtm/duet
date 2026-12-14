@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from src.agent import compact
 from src.agent.base import Ctx, READ, LOCAL, WRITE, Registry, Tool, ToolError, ToolResult
 from src.agent.llm import Client, ModelError
 from src.agent.words import SCRUBBED
@@ -21,6 +23,7 @@ from .commands import rebuild_plans, stack_plans
 from .settings import ROOT, load_qc_engine
 from .store import ADVICE_CATEGORIES
 
+LOG = logging.getLogger("src.live_ops.advisor")
 PLAYBOOK_FILE = Path(__file__).resolve().with_name("playbook.md")
 MAX_STEPS = 8
 IDLE_RESET_SEC = 4 * 3600
@@ -329,6 +332,9 @@ class Advisor:
         self._fresh_session()
         self._turn_plan_ids = []
         self._turn_verbal_ids = []
+        shrunk = compact.compact(self.history, self._turn_starts())
+        if any(shrunk.values()):
+            LOG.info("参谋历史压缩：图 %d 张、结果 %d 条、%d 字", shrunk["pictures"], shrunk["results"], shrunk["chars"])
         saved_len = len(self.history)
         blocks = [{"type": "text", "text": str(text or "（看图分析）")}]
         blocks += [{"type": "image", "path": str(p)} for p in images]
@@ -353,18 +359,50 @@ class Advisor:
             parts.append(f"📝 已记入参谋建议台账：{ids}（采纳回「采纳 {first_id}」，未采纳回「不采纳 {first_id} 原因」）")
         return "\n\n".join(parts)
 
+    def _turn_starts(self) -> List[int]:
+        """The index of each ask()'s first message (a user message that answers no tool)."""
+        return [i for i, m in enumerate(self.history) if m.get("role") == "user"
+                and not any(b.get("type") == "tool_result" for b in m.get("content") or [] if isinstance(b, dict))]
+
     def _converse(self) -> str:
         tools = self.registry.tools()
-        for step in range(1, MAX_STEPS + 1):
-            reply = self.client.chat(self.system_prompt(), self.history, tools,
-                                     **({"tool_choice": "none"} if step == MAX_STEPS else {}))
-            self.history.append(reply.message)
-            if not reply.tool_calls:
-                return scrub_model_text(reply.text)
-            results = []
-            for call in reply.tool_calls:
-                res = self.registry.call(self.ctx, call["name"], call["args"])
-                results.append({"type": "tool_result", "id": call["id"], "text": res.text[:30_000],
-                                "error": res.error, "images": []})
-            self.history.append({"role": "user", "content": results})
-        return "（这一轮查得有点久，先说到这；要看具体数字发「查数」或换个问法。）"
+        started, spent = self.mono(), {"model": 0.0, "tools": 0.0}
+        how = "答完"
+        try:
+            for step in range(1, MAX_STEPS + 1):
+                asked = self.mono()
+                try:
+                    reply = self.client.chat(self.system_prompt(), self.history, tools,
+                                             **({"tool_choice": "none"} if step == MAX_STEPS else {}))
+                except ModelError as e:
+                    how = f"模型出错 {e.kind}"
+                    LOG.info("参谋第 %d 步请求失败（%s）%.1fs timing=%s", step, e.kind, self.mono() - asked,
+                             json.dumps(getattr(e, "timing", {}) or {}, ensure_ascii=False))
+                    raise
+                finally:
+                    spent["model"] += self.mono() - asked
+                LOG.info("参谋第 %d 步 %.1fs tokens=%s 工具=%s timing=%s", step, self.mono() - asked,
+                         json.dumps(getattr(reply, "usage", {}) or {}), ",".join(c["name"] for c in reply.tool_calls) or "-",
+                         json.dumps(getattr(reply, "timing", {}) or {}, ensure_ascii=False))
+                self.history.append(reply.message)
+                if not reply.tool_calls:
+                    return scrub_model_text(reply.text)
+                results = []
+                ran = self.mono()
+                for call in reply.tool_calls:
+                    res = self.registry.call(self.ctx, call["name"], call["args"])
+                    results.append({"type": "tool_result", "id": call["id"], "text": res.text[:30_000],
+                                    "error": res.error, "images": []})
+                spent["tools"] += self.mono() - ran
+                self.history.append({"role": "user", "content": results})
+            how = "步数用完"
+            return "（这一轮查得有点久，先说到这；要看具体数字发「查数」或换个问法。）"
+        except BaseException as e:
+            if how == "答完":
+                how = f"出错 {type(e).__name__}"
+            raise
+        finally:
+            total = self.mono() - started
+            LOG.info("参谋一轮（%s）共 %.1fs：模型 %.1fs、工具 %.1fs、其他 %.1fs；历史 %d 条消息",
+                     how, total, spent["model"], spent["tools"], max(0.0, total - spent["model"] - spent["tools"]),
+                     len(self.history))

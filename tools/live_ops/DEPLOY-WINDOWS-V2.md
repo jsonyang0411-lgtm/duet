@@ -32,7 +32,7 @@
      }
    }
    ```
-   - `provider: null` 时直接复用 `agent.provider`；如需直播专用模型（Claude / Kimi / DeepSeek），按 `agent.provider` 相同结构填写。
+   - `provider: null` 时直接复用 `agent.provider`；如需直播专用模型（Claude / Kimi / DeepSeek），按 `agent.provider` 相同结构填写。默认流式输出（`"stream": true`）：日志里每一步的 `timing` 有首字时间 `first_token`、开始回答 `first_answer` 和生成时长 `generate`；某家模型流式出问题时写 `"stream": false` 退回一次答完。
    - 若 Windows 上 `node` 不在 PATH，在 `platforms.node_bin` 填 `node.exe` 全路径；若配置了 `C:/eng/qianchuan-dashboard` 的 2 分钟快照 JSON，把路径填进 `dashboard_snapshot_path`（`prepare` / `commit` 关前重读与 `--fresh` 仍强制直连千川）。
 
 ## 二、五步上线

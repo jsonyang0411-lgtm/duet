@@ -24,10 +24,12 @@ KEY = "sk-test-0123456789-SECRET"
 # ── a scripted fake model server ────────────────────────────────────────────────────────────────────────────────
 
 class Step:
-    """One scripted HTTP answer: a JSON body, raw bytes, a delay before answering, or a body cut short."""
+    """One scripted HTTP answer: a JSON body, raw bytes, a delay before answering, or a body cut short.  ``events``: a
+    server-sent event stream instead, each item ``(pause before it, a JSON-able event or a raw line string)``."""
 
-    def __init__(self, body=None, status=200, raw=None, delay=0.0, cut=False, headers=None):
+    def __init__(self, body=None, status=200, raw=None, delay=0.0, cut=False, headers=None, events=None):
         self.body, self.status, self.raw, self.delay, self.cut, self.headers = body, status, raw, delay, cut, headers or {}
+        self.events = events
 
 
 class FakeServer:
@@ -47,6 +49,19 @@ class FakeServer:
                 try:
                     if step.delay:
                         time.sleep(step.delay)
+                    if step.events is not None:
+                        self.send_response(step.status)
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.end_headers()
+                        for pause, event in step.events:
+                            if pause:
+                                time.sleep(pause)
+                            line = event if isinstance(event, str) else "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+                            self.wfile.write(line.encode("utf-8"))
+                            self.wfile.flush()
+                        self.close_connection = True
+                        return
                     raw = step.raw if step.raw is not None else json.dumps(step.body, ensure_ascii=False).encode("utf-8")
                     self.send_response(step.status)
                     self.send_header("Content-Type", "application/json")
@@ -543,3 +558,40 @@ def test_an_unreadable_picture_becomes_a_sentence_in_the_request(tmp_path, serve
     client_for(tmp_path, server).chat("s", [user(text("看"), {"type": "image", "path": str(tmp_path / "gone.png")})], [])
     content = server.requests[0]["body"]["messages"][1]["content"]
     assert isinstance(content, str) and "gone.png" in content and "没有发给模型" in content
+
+
+# ── timing (2026-12-14: where a slow answer's time went) ──────────────────────────────────────────────────────────
+
+def test_timing_of_a_retried_request_says_what_the_retry_cost(tmp_path, server):
+    server.add(Step({"error": {"message": "slow down"}}, 429, headers={"Retry-After": "3"}), Step(oa("过了")))
+    reply = client_for(tmp_path, server, slept=[]).chat("s", [user(text("q"))], [])
+    t = reply.timing
+    assert t["attempts"] == 2 and t["retry_wait"] == 3.0
+    assert [(f["kind"], f["status"]) for f in t["failed"]] == [("rate", 429)]
+    assert t["messages"] == 1 and t["bytes"] == len(json.dumps(server.requests[1]["body"], ensure_ascii=False).encode())
+
+
+def test_timing_rides_on_the_error_when_both_attempts_fail(tmp_path, server):
+    server.add(Step({"error": {"message": "boom"}}, 500), Step({"error": {"message": "boom"}}, 503))
+    with pytest.raises(ModelError) as e:
+        client_for(tmp_path, server).chat("s", [user(text("q"))], [])
+    t = e.value.timing
+    assert t["attempts"] == 2 and [f["status"] for f in t["failed"]] == [500, 503] and t["total"] >= 0
+
+
+def test_timing_wait_holds_the_server_time_and_the_output_rate_follows(tmp_path, server):
+    server.add(Step(oa("慢", tokens=(5, 40)), delay=0.4))
+    t = client_for(tmp_path, server).chat("s", [user(text("q"))], []).timing
+    assert t["wait"] >= 0.35 and t["attempts"] == 1 and "failed" not in t
+    assert t["out_per_sec"] == round(40 / t["wait"], 1)
+
+
+def test_timing_counts_the_pictures_sent_again_with_the_history(tmp_path, server):
+    server.add(Step(oa("看到了")))
+    png = tmp_path / "red.png"
+    png.write_bytes(png_bytes())
+    history = [user(text("看"), {"type": "image", "path": str(png)}),
+               {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "lookup", "args": {}}]},
+               user({"type": "tool_result", "id": "c1", "text": "图", "images": [str(png), str(png)]})]
+    t = client_for(tmp_path, server).chat("s", history, [tool()]).timing
+    assert t["images"] == 3 and t["messages"] == 3 and t["build"] >= 0

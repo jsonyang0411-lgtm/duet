@@ -522,3 +522,41 @@ def test_the_modules_register_without_the_others_and_without_duplicates(st):
     assert len(registry.names()) == len(set(registry.names()))
     with pytest.raises(ValueError):
         local_tools.register(registry, st)
+
+
+# ── batched pictures (2026-12-14: one model round trip instead of one per picture) ──────────────────────────────────
+
+def _pic(ctx, name):
+    path = Path(ctx.workspace) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+    return path
+
+
+def test_picture_cut_hands_back_the_pieces_it_saved(registry, ctx, run):
+    pieces = [_pic(ctx, f"图片/1-切-{n}.jpg") for n in (1, 2, 3, 4, 5)]
+    say(run, "切好了：图片/1.jpg（800×800 像素）左 0、上 0、右 1、下 1 这一块，分成 3 列 2 行，5 张：\n"
+             + "".join(f"  图片/1-切-{n}.jpg：第 1 行第 {n} 列（160×800 像素）\n" for n in (1, 2, 3, 4, 5))
+             + "  ../外面-切-9.jpg：第 1 行第 9 列（1×1 像素）\n"
+             + "（先看一眼切出来的图…）")
+    got = call(registry, ctx, "picture_cut", picture=PIC, box=[0, 0, 1, 1], grid="3x2")
+    assert not got.error and [Path(p) for p in got.images] == [p.resolve() for p in pieces]
+    assert "其余的用 view_image 的 paths 一次看" in got.text
+    say(run, "切好了：…1 张：\n  图片/1-切-1.jpg：整个框（160×800 像素）\n")
+    got = call(registry, ctx, "picture_cut", picture=PIC, box=[0, 0, 0.5, 0.5])
+    assert [Path(p) for p in got.images] == [pieces[0].resolve()] and "不用再 view_image" in got.text
+    say(run, "切好了：…1 张：\n  图片/9-切-1.jpg：整个框（1×1 像素）\n")      # (said, but not there): nothing attached
+    got = call(registry, ctx, "picture_cut", picture=PIC, box=[0, 0, 0.5, 0.5])
+    assert got.images == [] and "附在这里" not in got.text
+
+
+def test_view_image_shows_several_pictures_in_one_call(registry, ctx):
+    a, b = _pic(ctx, "图片/a.png"), _pic(ctx, "图片/b.png")
+    got = call(registry, ctx, "view_image", paths=["图片/a.png", "图片/b.png", "图片/a.png", "图片/没有.png"])
+    assert not got.error and [Path(p) for p in got.images] == [a.resolve(), b.resolve()]
+    assert "没放出来：图片/没有.png" in got.text
+    assert call(registry, ctx, "view_image", path="图片/a.png").images      # one path: as before
+    for bad in ([], ["1", "2", "3", "4", "5"], "图片/a.png", [1]):
+        assert call(registry, ctx, "view_image", paths=bad).error
+    none = call(registry, ctx, "view_image", paths=["图片/没有.png", "../x.png"])
+    assert none.error and "一张都没放出来" in none.text

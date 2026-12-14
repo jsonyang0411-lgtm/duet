@@ -2,7 +2,8 @@
 
     "agent": {
       "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
-                   "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000},
+                   "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
+                   "stream": true},
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
@@ -20,6 +21,9 @@
 
 ``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds) or
 ``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves).
+``stream`` (true or false, default true): the answer comes as server-sent events, put back together by llm.py; the
+first token's time is then measured and ``timeout_sec`` is the longest silence, not the whole answer.  false: one plain
+answer, as before 2026-12-14.
 ``protocol`` is ``openai`` (any OpenAI-compatible chat/completions with tools: DeepSeek, Kimi …) or ``anthropic``.
 Nothing here names a vendor: a missing ``provider`` falls back to the drafting provider's key file (``prm_provider``)
 with DeepSeek's OpenAI-compatible address, because that is the model the PC runs today.  The key is read from the key
@@ -48,7 +52,8 @@ WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
 
 PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
-                    "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000}
+                    "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
+                    "stream": True}
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off"}
 
@@ -155,6 +160,8 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
     out["timeout_sec"] = _int(out["timeout_sec"], 120, 5, 900, "provider.timeout_sec")
     out["max_tokens"] = _int(out["max_tokens"], 16000, 200, 64000, "provider.max_tokens")
     out["vision"] = bool(out["vision"])
+    if not isinstance(out["stream"], bool):
+        raise SettingsError("config.json 的 agent.provider.stream 只能是 true（流式输出）或 false（一次答完）")
     return out
 
 

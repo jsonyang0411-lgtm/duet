@@ -41,6 +41,8 @@ _LABELLED = re.compile(r"(?:抖音号|抖音ID|抖音id|小红书号|小红书ID
 _LINK = re.compile(r"^https://docs\.qq\.com/[^\s&#\"'<>]+$")
 _ROWS = re.compile(r"^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$")
 _SHEET = re.compile(r"(?:对图单|候选并排图)：(.+?)（")
+_PIECE = re.compile(r"^\s+(\S[^：\n]*-切-\d{1,2}\.jpg)：", re.M)    # a line of `cut`: 「  图片/x-切-1.jpg：第 1 行第 1 列（…）」
+PIECES_SHOWN = 4                                                    # the loop attaches at most 4 pictures of a result
 _GRID = re.compile(r"^\s*([1-4])\s*[xX×*]\s*([1-4])\s*$")
 TEMPLATE_KINDS = ("sample", "return", "loan", "commission", "link", "koulin")
 
@@ -161,6 +163,21 @@ def sheet_in(ctx: Ctx, out: str) -> List[Path]:
     return []
 
 
+def pieces_in(ctx: Ctx, out: str) -> List[Path]:
+    """The pieces `cut` says it saved (in its order), those inside the work folder that are there: shown to the model
+    with the answer, so a cut needs no view_image round trip after it."""
+    root = Path(ctx.workspace).resolve()
+    found: List[Path] = []
+    for match in _PIECE.finditer(out):
+        try:
+            real = (root / match.group(1).strip()).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if root in real.parents and real.is_file() and real not in found:
+            found.append(real)
+    return found
+
+
 def remember(ctx: Ctx, *values) -> None:
     for value in values:
         if isinstance(value, str) and _ID.match(value.strip()):
@@ -214,17 +231,25 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
     if spec.ids:
         spec.ids(ctx, args, data, out)                  # (before the answer is cut: what she was found by is not cut)
     shown = fit_json(data) if data is not None else fit_text(out or err or "（没有输出）")
-    return ToolResult(shown, images=sheet_in(ctx, out) if spec.sheet else [], untrusted=spec.untrusted)
+    images = sheet_in(ctx, out) if spec.sheet else []
+    if spec.pieces:
+        pieces = pieces_in(ctx, out)
+        images += pieces
+        if pieces:
+            shown += (f"\n（切出来的 {len(pieces)} 张已经附在这里给你看了，不用再 view_image）" if len(pieces) <= PIECES_SHOWN
+                      else f"\n（切出来的前 {PIECES_SHOWN} 张附在这里了，其余的用 view_image 的 paths 一次看）")
+    return ToolResult(shown, images=images, untrusted=spec.untrusted)
 
 
 class Spec:
     """One tool: its name, the text the model reads, the schema, how its arguments become argv, what its answer is."""
 
     def __init__(self, name, about, props, required, build, *, kind=READ, as_json=False, untrusted=False, sheet=False,
-                 heavy=False, ids=None, hint=""):
+                 heavy=False, ids=None, hint="", pieces=False):
         self.name, self.about, self.props, self.required, self.build = name, about, props, list(required), build
         self.kind, self.as_json, self.untrusted, self.sheet, self.heavy, self.ids, self.hint = (
             kind, as_json, untrusted, sheet, heavy, ids, hint)
+        self.pieces = pieces                     # the answer names pictures `cut` saved: attach them
 
     def tool(self) -> Tool:
         def run(ctx: Ctx, args: dict) -> ToolResult:
@@ -422,8 +447,10 @@ def specs() -> List[Spec]:
              "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。",
              {"pictures": {"type": "array", "items": S}}, ["pictures"], _hat_match, untrusted=True, sheet=True, heavy=True),
         Spec("picture_cut", "把图片/ 里一张图的一块切下来（再平分成几格），存成 <原名>-切-<n>.jpg，原图不动。box 是 [左,上,右,下]，四个 0 到 1 的数；"
-             "grid 写 列x行（各 1 到 4，比如 2x2）。切完用 view_image 看一眼，切歪了改数字再切。",
-             {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL),
+             "grid 写 列x行（各 1 到 4，比如 2x2）。一张图摆着几顶就用 grid 一次切完，不要一块一块地切；切出来的图（最多 4 张）直接附在答复里，"
+             "看一眼，切歪了改数字再切。",
+             {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL,
+             pieces=True),
         Spec("compare_sheet", "出对图单：每一行是她的图 | 店里这一款的模特图 | 这个颜色的图，下面写编码。pairs 是 [{picture, code}]，一张图一个编码"
              "（拿不准的同一张图写几次、各配一个编码）。只给店主看，不发给达人（微信里程序会自动把对图单发给店主，不用自己再贴）；「！要再看」的行要店主仔细看。",
              {"pairs": {"type": "array", "items": {"type": "object", "properties": {"picture": S, "code": S},
