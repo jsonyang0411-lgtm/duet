@@ -2,6 +2,11 @@
 .cat-filter[hidden], .card.cat-out, .hp-grp.cat-out { display: none; }
 .cat-filter { margin-top: 12px; }
 .cat-tabs, .cat-chips { display: flex; flex-wrap: wrap; margin: 0 -3px 6px; }
+/* The hat types are one row that scrolls sideways: thirty of them wrapped pushed the hats off the first screen. */
+.cat-chips { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; margin-bottom: 0; }
+.cat-chips::-webkit-scrollbar { display: none; }
+.cat-chips button { flex: 0 0 auto; white-space: nowrap; }
+.cat-search { margin-bottom: 10px; }
 .cat-tabs button, .cat-chips button {
   min-height: 36px;
   margin: 0 3px 6px;

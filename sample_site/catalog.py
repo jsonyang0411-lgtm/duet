@@ -7,7 +7,7 @@ import struct
 CODE_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 IMAGE_KEY_RE = re.compile(r"^[0-9a-f]{32}$")
 
-MAX_STYLES = 1000
+MAX_STYLES = 3000         # (a guard for the page's weight, not a business rule: the whole shop is about 1,000 cards)
 MAX_COLOURS = 40
 MAX_SIZES = 12
 MAX_NAME = 60
@@ -18,6 +18,8 @@ MAX_GROUP = 12            # the name of the group a style is shown in (``group``
 MAX_CATEGORY = 20
 MAX_TAGS = 6
 MAX_TAG = 20
+MAX_AKA = 16              # a style's other names: its titles in the other shops, its product ids there
+MAX_AKA_TEXT = 80         # ... only ever searched (``data-search``), never shown
 PLATFORMS = ("dy", "xhs")
 
 
@@ -159,6 +161,11 @@ def validate_catalog(body):
             tags = [_text(t, "%s.tags[%d]" % (where, i), MAX_TAG) for i, t in enumerate(tags)]
             if len(set(tags)) != len(tags):
                 raise CatalogError("%s.tags: duplicate tag" % where)
+        aka = raw.get("aka")
+        if aka is not None:
+            if not isinstance(aka, list) or len(aka) > MAX_AKA:
+                raise CatalogError("%s.aka: must be a list of at most %d other names" % (where, MAX_AKA))
+            aka = list(dict.fromkeys(_text(a, "%s.aka[%d]" % (where, i), MAX_AKA_TEXT) for i, a in enumerate(aka)))
         tier_min = raw.get("tier_min", 0)
         if isinstance(tier_min, bool) or not isinstance(tier_min, int) or not 0 <= tier_min <= 3:
             raise CatalogError("%s.tier_min: must be a whole number 0-3" % where)
@@ -183,6 +190,8 @@ def validate_catalog(body):
             style["shops"] = list(shops)
         if tags:
             style["tags"] = tags
+        if aka:
+            style["aka"] = aka
         if tier_min:
             style["tier_min"] = tier_min
         if sku_codes is not None:

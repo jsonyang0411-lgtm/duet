@@ -92,7 +92,10 @@ IMAGE_EDGE = 640                        # the longer edge after shrinking
 JST_GAP_SEC = 3.0                       # between two read-only 聚水潭 calls
 MAX_STYLES = 60
 FULL_SOURCE = "full"                   # every on-sale style the shop catalogue and the hat index both know
-FULL_MAX_STYLES = 1000                  # the site's P2 cap (the old sources keep MAX_STYLES = 60)
+FULL_MAX_STYLES = 3000                  # the site's guard for the page's weight (the old sources keep MAX_STYLES = 60)
+FULL_HEAVY_STYLES = 1500                # ... from here on the catalogue says the page is getting heavy
+AKA_MAX, AKA_TEXT = 16, 80              # a style's other names on the site (sample_site/catalog.py MAX_AKA, MAX_AKA_TEXT)
+SALES_SHOPS = (("DY", "抖店"), ("XHS", "小红书店"), ("TB", "淘宝店"))   # whose sales a full catalogue is ordered by
 SITE_MAX_COLOURS, SITE_MAX_SIZES, SITE_MAX_STYLE_IMAGES = 40, 12, 8   # the site's limits for one style (sample_site/catalog.py)
 FULL_GROUP = "主推货盘"
 FULL_REST_GROUP = "全店图库"
@@ -114,7 +117,7 @@ DEFAULTS = {
                 "pinned": [], "excluded": [], "styles": [], "names": {},
                 "descs": {}, "min_stock": 1, "image_url": IMAGE_URL, "image_hosts": [], "prefer_items": [],
                 "extra_images": 4, "huopan_file": "", "huopan_new_file": "", "huopan_stock": False,
-                "hat_index": ""},
+                "hat_index": "", "order": "sales"},
 }
 
 
@@ -722,7 +725,7 @@ def build_catalog(conf: dict, *, jst: Optional[Callable], products: Optional[dic
                             say=say)
     if source == FULL_SOURCE:
         return build_full(conf, products=products, fetch=fetch, local_image=local_image, say=say,
-                          reserved=reserved, hat_index=hat_index)
+                          reserved=reserved, hat_index=hat_index, jst=jst, sleep=sleep)
     if source not in RANKERS:
         raise SiteError("unconfigured", f"catalog.source 只能是 {'、'.join([*RANKERS, HUOPAN_SOURCE, FULL_SOURCE])}")
     notes = []
@@ -1123,8 +1126,13 @@ def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = N
                titles: Optional[list] = None, entries: Optional[list] = None, hat_index=None,
                reserved: Optional[Callable] = None, local_image: Optional[Callable] = None,
                fetch: Optional[Callable] = None, say: Optional[Callable] = None,
-               task_stage=None, draft_context=None, visual=None, platforms=None) -> dict:
-    """Build every style shared by the live dy/xhs catalogue and the hat index, without a 聚水潭 call.
+               task_stage=None, draft_context=None, visual=None, platforms=None,
+               jst: Optional[Callable] = None, sleep: Callable = time.sleep) -> dict:
+    """Build every style shared by the live dy/xhs catalogue and the hat index.
+
+    The order a creator sees (she was sent the 货盘 picture first and opens the page to pick from it): the 货盘 by its
+    numbers, the 上新 picture's, then the rest of the shop by what sold most (``catalog.order`` "sales", the default:
+    ``jst`` reads each shop's listing sales, read only; without it, or with "code", by code, the newest first).
 
     ``skus`` is the index's ``{style: [{code, colour, spec}]}``; ``titles`` its one-style shop listing titles;
     ``entries`` its picture entries.  The optional module arguments are test seams; production loads the same repo
@@ -1304,8 +1312,20 @@ def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = N
                                               for c in plain_colours]},
                         "dy_items": {item["item_id"] for key, item in style_map_all.items()
                                      if not key.startswith("xhs:")},
-                        "listing": _one_listing(primary, style_map)})
+                        "listing": _one_listing(primary, style_map), "styles": [style],
+                        "titles": [item["title"] for item in style_map_all.values() if item.get("title")],
+                        "ids": [item["item_id"] for item in style_map_all.values() if item.get("item_id")]})
     results = _merge_same_listing(results, notes)
+    by_sales = str(catalog_conf.get("order") or "sales") != "code"
+    rows = _shop_sales(jst, catalog_conf, notes, sleep) if by_sales and jst is not None else None
+    if by_sales and not rows:
+        notes.append("这次没有各店的销量（这台电脑没配聚水潭、没登录，或者读不到）：全店图库先按款号排，新的在前")
+    _take_sales(results, rows or [])
+    for result in results:
+        aka = _other_names(result)
+        if aka:
+            result["doc"]["aka"] = aka
+        result["shown"]["sales"] = result["sales"] if rows else None
 
     pinned = []
     first = str(catalog_conf.get("huopan_file") or "").strip()
@@ -1332,15 +1352,19 @@ def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = N
         found["shown"].update(no=row["no"], group=row["group"])
         used_numbers.add(row["no"])
         pinned_styles.add(found["doc"]["code"])
-    # The numbered 货盘 first, then 上新, then the rest of the shop with the newest codes first (the shop's codes carry
-    # their date, ACE7CN + yyyymmdd + n, and sort after the older A7... ones): what the cap drops is the oldest.
+    # The numbered 货盘 first, then 上新, then the rest of the shop: what sold most first; among those that sold the
+    # same (and when there are no sales to go by) the newest code first (the shop's codes carry their date, ACE7CN +
+    # yyyymmdd + n, and sort after the older A7... ones).  What the guard drops is the end of that.
     order = {FULL_GROUP: 0, HUOPAN_GROUP: 1, FULL_REST_GROUP: 2}
     results.sort(key=lambda r: r["doc"]["code"], reverse=True)
+    results.sort(key=lambda r: -r["sales"])
     results.sort(key=lambda r: (order.get(r["doc"].get("group"), 2), r["doc"].get("no", 0)))
     if len(results) > FULL_MAX_STYLES:
         left = results[FULL_MAX_STYLES:]
-        notes.append(f"full 一共有 {len(results)} 款能上架，网站最多 {FULL_MAX_STYLES} 款：款号最老的 {len(left)} 款没放"
-                     f"（{left[0]['doc']['code']} 及更早的）")
+        notes.append(f"full 一共有 {len(results)} 款能上架，网站最多放 {FULL_MAX_STYLES} 款：排在最后的 {len(left)} 款没放"
+                     f"（{left[0]['doc']['code']} 起）")
+    elif len(results) > FULL_HEAVY_STYLES:
+        notes.append(f"full 有 {len(results)} 款：一页放这么多，手机上打开会慢，留意一下")
     results = results[:FULL_MAX_STYLES]
     if not results:
         raise SiteError("error", "full 没有能放上网站的款：商品目录、skus.json、颜色图或独享款设置要检查")
@@ -1422,12 +1446,72 @@ def _merge_same_listing(results: list, notes: list) -> list:
                                if any(c["name"] == row["colour"] and c["image"] == row["image"] for c in colours)],
                     "shown": {**head["shown"], "pictures": len(used) + len(extra),
                               "colours": [f"{c['name']}（{'/'.join(z['label'] for z in c['sizes'])}）" for c in colours]},
-                    "dy_items": set().union(*(r["dy_items"] for r in taken)), "listing": head["listing"]})
+                    "dy_items": set().union(*(r["dy_items"] for r in taken)), "listing": head["listing"],
+                    "styles": [s for r in taken for s in r["styles"]],
+                    "titles": [x for r in taken for x in r["titles"]], "ids": [x for r in taken for x in r["ids"]]})
         out.extend(apart)
         joined += len(taken)
     if joined:
         notes.append(f"同一个商品链接的各颜色合成一张卡：{joined} 个款号并成 {len(out) - (len(results) - joined)} 张")
     return out
+
+
+def _shop_sales(jst: Callable, catalog_conf: dict, notes: list, sleep: Callable) -> list:
+    """Every listing our shops sell with what it sold in ``catalog.days`` (`jst shop-goods --all`, read only; one call a
+    shop, ``JST_GAP_SEC`` apart): ``[{"shop", "product", "code", "style", "title", "sold"}]``.  A shop that cannot be
+    read (this sub-account does not see it, the login ran out) is said in ``notes`` and left out."""
+    days = catalog_conf.get("days") if catalog_conf.get("days") in TB_PERIODS else 30
+    field, out = TB_PERIODS[days], []
+    for at, (shop, name) in enumerate(SALES_SHOPS):
+        if at:
+            sleep(JST_GAP_SEC)
+        try:
+            data = jst(["shop-goods", f"--platform={shop}", "--all"])
+        except SiteError as e:
+            notes.append(f"{name}的销量这次读不到（{str(e)[:80]}）：排序没算它")
+            continue
+        for row in (data.get("rows") if isinstance(data, dict) else None) or []:
+            if isinstance(row, dict):
+                out.append({"shop": shop, "product": str(row.get("productId") or ""), "code": str(row.get("itemCode") or ""),
+                            "style": str(row.get("styleCode") or ""), "title": str(row.get("title") or ""),
+                            "sold": max(0, _sold(row, field))})
+    return out
+
+
+def _take_sales(results: list, rows: list) -> None:
+    """Give each card what its listings sold (``result["sales"]``, all shops together) and, for the search, the titles
+    and product ids of the listings the shop catalogue did not have (the Taobao shop's).  A listing is a card's when
+    its one ERP code is one of the card's, else by its 款号, else by its product id."""
+    by_code, by_style, by_item = {}, {}, {}
+    for result in results:
+        result["sales"] = 0
+        for key, item in result["map"].items():
+            by_code.setdefault(key.split(":", 1)[-1], result)
+            by_item.setdefault(str(item.get("item_id") or ""), result)
+        for style in result["styles"]:
+            by_style.setdefault(style, result)
+    for row in rows:
+        card = by_code.get(row["code"]) or by_style.get(row["style"]) or by_item.get(row["product"])
+        if card is None:
+            continue
+        card["sales"] += row["sold"]
+        if row["title"]:
+            card["titles"].append(row["title"])
+        if row["product"]:
+            card["ids"].append(row["product"])
+
+
+def _other_names(result: dict) -> list:
+    """What a card is also found by on the site, never shown: its titles in our other shops (a creator who saw the hat
+    in the Taobao or 小红书 shop types that name) and its product ids there (she pastes the link)."""
+    def clean(text) -> str:
+        return " ".join("".join(ch if ch.isprintable() else " " for ch in str(text)).split())[:AKA_TEXT]
+
+    name = result["doc"]["name"]
+    titles = [t for t in dict.fromkeys(clean(x) for x in result["titles"]) if t and "专属" not in t and not t.startswith(name)]
+    ids = [i for i in dict.fromkeys(clean(x) for x in result["ids"]) if i]
+    titles = titles[:max(AKA_MAX // 2, AKA_MAX - len(ids))]
+    return titles + ids[:AKA_MAX - len(titles)]
 
 
 def save_map(mapping: dict, home: Optional[Path] = None, version=None) -> Path:
@@ -1750,8 +1834,16 @@ def main(argv=None) -> int:
             def reserved(code, style, item_id):
                 return platforms.reserved_hat(cfg, code=code, style=style, item_id=item_id, ids=())
 
-        # full reads only the synced shop catalogue and the local hat index; the old sources still get their JST runner.
-        runner = None if full else jst_runner(platforms, cfg, say=print)
+        # full is built from the synced shop catalogue and the local hat index; 聚水潭 is only read for the sales it is
+        # ordered by (catalog.order "sales"), and a Mac without it still builds: by code.  The old sources need it.
+        runner = None
+        if not full:
+            runner = jst_runner(platforms, cfg, say=print)
+        elif conf["catalog"].get("order") != "code":
+            try:
+                runner = jst_runner(platforms, cfg, say=print)
+            except SiteError as e:
+                print(f"  · 聚水潭用不了（{str(e)[:80]}）：全店图库不按销量排")
         built = build_catalog(conf, jst=runner, products=products, local_image=_local_image(workspace), say=print,
                               reserved=reserved, hat_index=hat_index)
         if built["source"] == HUOPAN_SOURCE:

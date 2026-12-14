@@ -216,7 +216,7 @@ def test_visual_index_uses_a_gzip_raw_body(monkeypatch):
 
 
 def test_old_upload_without_visual_and_old_limits_are_unchanged(tmp_path):
-    assert mac.MAX_STYLES == 60 and mac.FULL_MAX_STYLES == 1000
+    assert mac.MAX_STYLES == 60 and mac.FULL_MAX_STYLES == 3000
 
     class OldClient:
         def image_keys(self):
@@ -240,7 +240,8 @@ def test_main_full_does_not_construct_a_jst_runner(tmp_path, monkeypatch):
     (workspace / "kb" / "products.json").write_text(json.dumps(catalogue()), encoding="utf-8")
     config_file = tmp_path / "config.json"
     config_file.write_text(json.dumps({"prm_workspace": str(workspace), "sample_site": {
-        "url": "https://xuan.example.test", "token": TOKEN, "catalog": {"source": "full"}}}), encoding="utf-8")
+        "url": "https://xuan.example.test", "token": TOKEN, "catalog": {"source": "full", "order": "code"}}}),
+        encoding="utf-8")
     real_client_of = mac.client_of
     monkeypatch.setattr(mac, "client_of", lambda config: (object(), real_client_of(config)[1]))
     monkeypatch.setattr(mac, "jst_runner", lambda *a, **k: (_ for _ in ()).throw(AssertionError("JST runner used")))
@@ -254,6 +255,13 @@ def test_main_full_does_not_construct_a_jst_runner(tmp_path, monkeypatch):
     monkeypatch.setattr(mac, "build_catalog", fake_build)
     assert mac.main(["--config", str(config_file), "catalog", "--dry-run"]) == 0
     assert seen["jst"] is None and callable(seen["reserved"]) and seen["hat_index"] is not None
+    # by sales (the default) the runner is handed over; a computer without 聚水潭 still builds, by code
+    config_file.write_text(json.dumps({"prm_workspace": str(workspace), "sample_site": {
+        "url": "https://xuan.example.test", "token": TOKEN, "catalog": {"source": "full"}}}), encoding="utf-8")
+    monkeypatch.setattr(mac, "jst_runner", lambda *a, **k: "the runner")
+    assert mac.main(["--config", str(config_file), "catalog", "--dry-run"]) == 0 and seen["jst"] == "the runner"
+    monkeypatch.setattr(mac, "jst_runner", lambda *a, **k: (_ for _ in ()).throw(mac.SiteError("unconfigured", "没配")))
+    assert mac.main(["--config", str(config_file), "catalog", "--dry-run"]) == 0 and seen["jst"] is None
 
 
 def test_full_puts_the_colours_of_one_listing_on_one_card_and_keeps_the_newest(tmp_path, monkeypatch):
@@ -311,4 +319,36 @@ def test_full_puts_the_colours_of_one_listing_on_one_card_and_keeps_the_newest(t
     monkeypatch.setattr(mac, "FULL_MAX_STYLES", 4)                                  # the cap drops the oldest code
     capped = mac.build_full(conf, **kwargs)
     assert [s["code"] for s in capped["doc"]["styles"]] == ["ACE7CN202612010001", "A7DEMO0100D", "A7DEMO0100C", "A7DEMO0100A"]
-    assert any("款号最老的 1 款没放（A7DEMO0001A 及更早的）" in note for note in capped["notes"])
+    assert any("排在最后的 1 款没放（A7DEMO0001A 起）" in note for note in capped["notes"])
+    assert any("这次没有各店的销量" in note for note in capped["notes"])
+    monkeypatch.setattr(mac, "FULL_MAX_STYLES", 3000)
+
+    # with the shops' sales: what sold most first (all shops together), the newest among equals; Taobao's own title
+    # and product id become other names of the card, a creator-only ("专属") title does not
+    asked = []
+
+    def jst(words):
+        asked.append(words)
+        shop = words[1].split("=")[1]
+        if shop == "XHS":
+            raise mac.SiteError("error", "虚构的没读成")
+        if shop == "DY":
+            return {"rows": [{"productId": one, "itemCode": "A7DEMO0100B", "title": titles[one], "sale30d": 40},
+                             {"productId": old, "itemCode": "NOT-IN-THE-INDEX", "title": titles[old], "sale30d": 90}]}
+        return {"rows": [{"productId": "730000000001", "itemCode": "A7DEMO0100A", "styleCode": "A7DEMO0100A",
+                          "title": "淘宝店 复古羊毛\u200b贝雷帽  女", "sale30d": 70},
+                         {"productId": "730000000002", "itemCode": "A7DEMO0100A", "title": "老师专属 贝雷帽", "sale30d": 1},
+                         {"productId": "730000000009", "itemCode": "NOBODY", "title": "别的东西", "sale30d": 999}]}
+
+    sold = mac.build_full(conf, jst=jst, sleep=lambda seconds: None, **kwargs)
+    assert asked == [["shop-goods", f"--platform={shop}", "--all"] for shop in ("DY", "XHS", "TB")]
+    assert [(s["code"], s["sales"]) for s in sold["styles"]] == [
+        ("A7DEMO0100A", 111), ("A7DEMO0001A", 90), ("ACE7CN202612010001", 0), ("A7DEMO0100D", 0), ("A7DEMO0100C", 0)]
+    card = sold["doc"]["styles"][0]
+    assert card["aka"] == ["淘宝店 复古羊毛 贝雷帽 女", one, "7" + one, "730000000001", "730000000002"]
+    assert "sales" not in card and all("sales" not in s for s in sold["doc"]["styles"])   # (never sent to the site)
+    assert any("小红书店的销量这次读不到" in note for note in sold["notes"])
+    assert not any("这次没有各店的销量" in note for note in sold["notes"])
+    validate_catalog(sold["doc"])
+    by_code = mac.build_full({**conf, "catalog": {**conf["catalog"], "order": "code"}}, jst=jst, **kwargs)
+    assert [s["code"] for s in by_code["doc"]["styles"]][0] == "ACE7CN202612010001" and len(asked) == 3

@@ -337,7 +337,7 @@ def _bad_catalogues(keys):
     one_style = good["styles"][0]
     many = [dict(one_style, code="S%04d" % i, colours=[{"name": "黑", "image": keys["a"],
                                                          "sizes": [{"label": "均码", "sku": "K%05d" % i}]}])
-            for i in range(1001)]
+            for i in range(3001)]
     return [
         ("not-object", []),
         ("no-styles", {"styles": "x"}),

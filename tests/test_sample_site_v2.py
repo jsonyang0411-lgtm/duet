@@ -114,9 +114,10 @@ def test_catalog_optional_fields_and_limits(shop):
     style = shop.api("GET", "catalog").json()["styles"][0]
     assert style["category"] == "药盒帽" and style["shops"] == ["dy", "xhs"]
     assert style["tags"] == ["主推货盘", "上新"] and style["tier_min"] == 2
-    assert style["sku_codes"] == ["INTERNAL-DEMO-01"] and MAX_STYLES == 1000
+    assert style["sku_codes"] == ["INTERNAL-DEMO-01"] and MAX_STYLES == 3000
     for change in ({"shops": ["tb"]}, {"shops": []}, {"tier_min": 4}, {"tier_min": True},
-                   {"tags": ["a"] * 7}, {"category": "帽" * 21}, {"sku_codes": ["bad code"]}):
+                   {"tags": ["a"] * 7}, {"category": "帽" * 21}, {"sku_codes": ["bad code"]},
+                   {"aka": "别名"}, {"aka": ["别名"] * 17}, {"aka": ["名" * 81]}, {"aka": [""]}, {"aka": [7]}):
         bad = fake_catalogue(shop.keys)
         bad["styles"][0].update(change)
         assert shop.api("PUT", "catalog", bad).code == 400, change
@@ -306,3 +307,23 @@ def test_big_text_answers_are_gzipped_only_for_clients_that_take_it(shop):
     assert shop.get("/healthz", headers={"Accept-Encoding": "gzip"}).header("Content-Encoding") is None   # (tiny)
     css = shop.get(shop.app.static_urls["catalog_js"], headers={"Accept-Encoding": "gzip"})
     assert css.header("Content-Encoding") == "gzip" and gzip.decompress(css.body)
+
+
+def test_other_names_are_searched_by_the_creator_page_and_the_gallery_but_never_shown(shop):
+    body = fake_catalogue(shop.keys)
+    body["styles"][0].update(category="药盒帽", group="主推货盘", no=5,
+                             aka=["淘宝店里叫 复古羊毛小礼帽", "64f1a2b3c4d5e6f7a8b9c0d1", "730000000001", "淘宝店里叫 复古羊毛小礼帽"])
+    assert shop.api("PUT", "catalog", body).code == 200
+    assert shop.api("GET", "catalog").json()["styles"][0]["aka"] == [
+        "淘宝店里叫 复古羊毛小礼帽", "64f1a2b3c4d5e6f7a8b9c0d1", "730000000001"]
+    page = shop.get(path_of(new_link(shop)))
+    card = page.text.split("data-search=\"05")[1].split(">")[0]
+    assert "复古羊毛小礼帽" in card.split("data-ids")[0] and "730000000001" not in card.split("data-ids")[0]
+    assert 'data-ids="64f1a2b3c4d5e6f7a8b9c0d1 730000000001"' in card                 # (ids: only matched whole)
+    assert page.text.count("复古羊毛小礼帽") == 1 and page.text.count("730000000001") == 1      # (only in those attributes)
+    assert 'maxlength="400"' in page.text and "粘贴商品链接" in page.text
+    script = shop.get(shop.app.static_urls["catalog_js"]).text
+    assert "linkIds" in script and "nearness" in script
+    login(shop)
+    assert "测试渔夫帽" in shop.get("/admin/gallery?q=730000000001").text
+    assert "<details" not in shop.get("/admin/gallery?q=no-such-name").text

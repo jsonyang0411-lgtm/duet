@@ -154,7 +154,7 @@ class Admin(object):
         styles = []
         for style in cat.styles:
             haystack = " ".join([style["code"], style["name"], style.get("category", ""), style.get("group", ""),
-                                 " ".join(style.get("tags", []))]
+                                 " ".join(style.get("tags", [])), " ".join(style.get("aka", []))]
                                 + [c["name"] for c in style["colours"]]
                                 + [z["sku"] for c in style["colours"] for z in c["sizes"]]
                                 + list(style.get("sku_codes", []))).lower()
