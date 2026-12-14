@@ -38,7 +38,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
@@ -502,19 +502,58 @@ class Proposals:
         if not got:
             return Handled(BUSY_WORDS, f"{said}，另一个执行还在做，这次什么都没执行。")
         steps: List[Step] = []
+        # carried out, taken by the platform, its read-back not confirmed: this approval's, and the card's earlier ones the
+        # operator has not settled yet (「已处理 N 的 a」): what builds on them still waits
+        unsure: List[dict] = [o for o in (self._item(r) for r in self._q(
+            "SELECT * FROM items WHERE bundle = ? AND state = 'unknown' AND released = 0 ORDER BY n", number))
+            if self._unverified_only(o)] if self._tolerant() else []
+        waits: List[Tuple[dict, dict]] = []               # (an item not started, the unsure item it builds on)
         current = None
         try:
             for it in todo:
                 current = it
-                step = self._do_item(self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0]), say)
+                row = self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0])
+                behind = self._waits_for(row, unsure) if unsure else None
+                if behind is not None:
+                    waits.append((row, behind))
+                    continue
+                step = self._do_item(row, say)
                 steps.append(step)
-                if not step.ok:
+                if step.ok:
+                    continue
+                after = self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0])
+                if not self._goes_on_after(after, step):
                     break
+                unsure.append(after)
         except KeyboardInterrupt as e:
-            raise Interrupted(self._summary(number, said, steps + [self._interrupted(current)], todo, skipped)) from e
+            raise Interrupted(self._summary(number, said, steps + [self._interrupted(current)], todo, skipped, waits)) from e
         finally:
             lock.release()
-        return self._summary(number, said, steps, todo, skipped)
+        return self._summary(number, said, steps, todo, skipped, waits, unsure)
+
+    def _goes_on_after(self, item: dict, step: Step) -> bool:
+        """After this step the rest of the card is still looked at (``agent.continue_on_unverified_independent``, on by
+        default) only when the platform TOOK the write and just its read-back is missing (the record's outcome is
+        ACCEPTED_UNVERIFIED): the items that do not build on it are carried out, the others wait (``_waits_for``).  Anything
+        else that is not done — a failure, a wall, a login, an error, a preview that changed — stops the card as before."""
+        return self._tolerant() and step.state == "unknown" and self._unverified_only(item)
+
+    def _tolerant(self) -> bool:
+        return bool(getattr(self.settings, "continue_on_unverified_independent", True))
+
+    @staticmethod
+    def _unverified_only(item: dict) -> bool:
+        record = item.get("record") if isinstance(item.get("record"), dict) else {}
+        return item.get("state") == "unknown" and record.get("outcome") == "ACCEPTED_UNVERIFIED"
+
+    def _waits_for(self, item: dict, unsure: List[dict]) -> Optional[dict]:
+        """The unverified item of this approval that ``item`` builds on, or None when it is independent of every one of them
+        (its kind's ``independent_of``; a kind this store does not know waits)."""
+        kind = self.kinds.get(item["kind"])
+        for other in unsure:
+            if kind is None or not kind.independent_of(item["payload"], other):
+                return other
+        return None
 
     def _interrupted(self, it: dict) -> Step:
         """The item that was being carried out when Ctrl+C came: ``unknown`` when the executor had been called (it may have
@@ -526,19 +565,36 @@ class Proposals:
                 f"核对完了回「已处理 {row['bundle']} 的 {row['n']}」。"], "结果不确定：被运营 Ctrl+C 中断了，不要再提同样的事，等运营核对", "unknown")
         return Step(row["n"], row["title"], False, ["你按了 Ctrl+C，这一项还没有开始做（还是待执行）。"], "被中断了，这一项没有做", row["state"])
 
-    def _summary(self, number: int, said: str, steps: List[Step], todo: List[dict], skipped: List[dict]) -> Handled:
-        left = [it["n"] for it in todo[len(steps):]]
+    def _summary(self, number: int, said: str, steps: List[Step], todo: List[dict], skipped: List[dict],
+                 waits: Sequence[Tuple[dict, dict]] = (), unsure: Sequence[dict] = ()) -> Handled:
+        """What one approval did, for the operator and for the model.  ``waits``: the items not started because they build
+        on an unverified one (``_approve``); ``unsure``: those unverified items, listed once more at the end with what to
+        do about them."""
+        touched = {s.n for s in steps} | {it["n"] for it, _ in waits}
+        left = [it["n"] for it in todo if it["n"] not in touched]
+        kinds = {it["n"]: self.kinds.get(it["kind"]) for it in todo}
         text, note = [f"执行 #{number}："], [said + "，系统照他的话办了："]
-        for i, s in enumerate(steps):
+        for s in steps:
             text += [f"{s.n}. {plain(s.title)}：{plain(s.lines[0])}", *[f"   {plain(x)}" for x in s.lines[1:]]]
-            kind = self.kinds.get(todo[i]["kind"]) if i < len(todo) else None
+            kind = kinds.get(s.n)
             title = wrap_untrusted(s.title) if kind is not None and kind.names_others else s.title      # (a chat's name is in it)
             note.append(f"第 {s.n} 项（{title}）{s.note}。")
+        if waits:
+            held = "；".join(f"第 {it['n']} 项等第 {on['n']} 项" for it, on in waits)
+            text.append(f"没有动、在等核对的：{held}（它们要用到那一项的结果，那一项核对清楚以前不做）。")
+            note.append(f"第 {'、'.join(str(it['n']) for it, _ in waits)} 项没有执行：它们要等没核验上的那一项先核对。")
         if left:
             text.append(f"后面的第 {'、'.join(map(str, left))} 项没有动（前面一项没做成就停下；要接着做回「执行 {number} 的 …」）。")
             note.append(f"第 {'、'.join(map(str, left))} 项没有执行。")
         if skipped:
             text.append("跳过：" + "；".join(f"第 {it['n']} 项{STATE_WORDS.get(it['state'], '')}" for it in skipped))
+        if unsure and (waits or len(steps) > 1):
+            text.append("待核对（平台收下了、读回没核验上，其余互不相干的项照常做了）：")
+            for it in unsure:
+                after = [w["n"] for w, on in waits if on["n"] == it["n"]]
+                then = f"，再回「执行 {number} 的 {'、'.join(map(str, after))}」接着做" if after else ""
+                text.append(f"  第 {it['n']} 项 {plain(it['title'])}：到平台后台看一眼，有了就回「已处理 {number} 的 {it['n']}」{then}。")
+            note.append(f"待核对的是第 {'、'.join(str(it['n']) for it in unsure)} 项：等运营到平台核对，不要再提同样的事。")
         return Handled("\n".join(text), " ".join(note), tuple(s.state for s in steps))
 
     def _begin(self, item: dict, key: str) -> Tuple[bool, str]:

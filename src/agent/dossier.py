@@ -171,6 +171,44 @@ def chat_belongs_to_account(path, ref, account) -> bool:
     return any((str(r[0]).endswith(tail) if tail else str(r[0]) == shown_as) for r in rows)
 
 
+def chats_of_account(path, account, nickname: str = "") -> Optional[list]:
+    """The chats linked to THE one live creator who has the platform account ``account`` (a live, not rejected fact of any
+    account kind; a ``…1234`` ending only is matched by the last characters) or, when no account points at anybody, whose
+    name or alias is exactly ``nickname``: ``[{"ref", "name", "kind", "role"}]``, groups first ([] when she has no chat
+    linked).  None when no creator, or more than one, is pointed at (nobody is guessed).  Read-only like ``linked_refs``
+    (the file is never created or written); raises when it cannot be read."""
+    raw, name = str(account or "").strip(), norm(nickname)
+    tail = akey(raw[1:]) if raw.startswith("…") else ""
+    shown_as = "" if raw.startswith("…") else akey(raw)
+    path = Path(path)
+    if not path.is_file() or not (tail or shown_as or name):
+        return None
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    db.execute("PRAGMA busy_timeout = 30000")
+    try:
+        ids: set = set()
+        if tail or shown_as:
+            rows = db.execute("SELECT f.creator_id, f.vkey FROM facts f JOIN creators c ON c.id = f.creator_id AND c.merged_into IS NULL "
+                              "WHERE f.state != 'rejected' AND f.kind IN (%s)" % ",".join("?" * len(ACCOUNTS)), ACCOUNTS).fetchall()
+            ids = {int(r[0]) for r in rows if (str(r[1]).endswith(tail) if tail else str(r[1]) == shown_as)}
+        if not ids and name:
+            ids = {int(r[0]) for r in db.execute("SELECT id FROM creators WHERE merged_into IS NULL AND nkey = ?", (name,)).fetchall()}
+            ids |= {int(r[0]) for r in db.execute("SELECT a.creator_id FROM aliases a JOIN creators c ON c.id = a.creator_id "
+                                                  "AND c.merged_into IS NULL WHERE a.nkey = ?", (name,)).fetchall()}
+        if len(ids) != 1:
+            return None
+        links = db.execute("SELECT ref, name, kind, role FROM links WHERE creator_id = ? ORDER BY since", (ids.pop(),)).fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return None
+        raise
+    finally:
+        db.close()
+    out = [{"ref": str(r[0]), "name": str(r[1] or ""), "kind": "group" if r[2] == "group" else "private", "role": str(r[3] or "")}
+           for r in links]
+    return sorted(out, key=lambda c: c["kind"] != "group")
+
+
 # ── the bot's patterns, loaded by path (never the bot's ``src.prm`` package) ─────────────────────────────────────────
 
 def prm(name: str):

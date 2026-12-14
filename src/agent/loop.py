@@ -138,6 +138,9 @@ class Session:
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.model_text = ""                   # the model's own final words of the last turn ("" when it said none, or code answered)
         self.capped = False                    # the last turn had to be wound up because the steps ran out
+        self.on_tool: Any = None               # (tool name, args, answer text, error) after every tool call: the WeChat door reads
+                                               # what the answers say about the platforms' logins (``health.py``); may be called
+                                               # from a tool worker thread, and whatever it raises is dropped
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
         self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log,
                        notify=self._notify, scope=self._scope)
@@ -386,6 +389,12 @@ class Session:
         block = self._result(call["id"], res)
         self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
                   "images": block["images"], "seconds": round(time.time() - started, 2)})
+        hook = self.on_tool
+        if hook is not None and not refuse:
+            try:
+                hook(str(name), args, res.text if isinstance(res.text, str) else str(res.text), bool(res.error))
+            except Exception as e:                  # (a listener's trouble is never the tool's)
+                self.log({"event": "tool_listener", "tool": name, "error": type(e).__name__})
         return block
 
     @staticmethod

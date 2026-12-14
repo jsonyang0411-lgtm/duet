@@ -1845,6 +1845,8 @@ def config(settings: dict) -> dict:
     shop = str(raw.get("dy_expect_shop_id") or "").strip()
     if shop and _DIGITS.match(shop):
         out["dy_expect_shop_id"] = shop
+    # the waits before a 专属佣金's delayed read-back (``dy_recheck_waits``: a list, one number, 0 / [] for none)
+    out["dy_commission_recheck_sec"] = list(dy_recheck_waits(raw.get("dy_commission_recheck_sec", DY_COMMISSION_RECHECK_SEC)))
     # the contact a 邀约带货 card shows the creator: the shop's, set on the Mac, never from a draft
     for key, pattern in (("dy_invite_phone", _INVITE_PHONE), ("dy_invite_wechat", _INVITE_WECHAT)):
         value = str(raw.get(key) or "").strip()
@@ -2324,8 +2326,21 @@ DY_STEPS = {
     "create": ("抖店 · 按约定建渠道品", ("fxg", "channel-goods-create")),
     "bind": ("抖店 · 渠道品绑定达人", ("fxg", "channel-goods-bind")),
     "invite": ("百应 · 达人广场邀约带货", ("buyin", "author-invite")),
+    "recheck": ("百应 · 过几秒再读回专属佣金策略", ("buyin", "promotion-strategy-state")),
 }
 _NEEDS_PROMOTION = "create its promotion first"
+# 专属佣金 (dy.designated_commission) 的延迟复核 (P8.1): the write answered with the new strategy's id but its own read-back did
+# not confirm it (ACCEPTED_UNVERIFIED; 百应's list lags a few seconds behind the write).  The strategy list of the product
+# (`buyin promotion-strategy-state`, read only) is read again after each of these waits; the id found there as a
+# strategy that is live or about to be: VERIFIED_SUCCESS.  config.json ``platforms.dy_commission_recheck_sec``: a list of
+# seconds (at most DY_RECHECK_MAX_READS reads, each wait 0–DY_RECHECK_MAX_SEC), one number (that wait, then twice it),
+# or 0 / [] for none.  Nothing is ever written again.
+DY_COMMISSION_RECHECK_SEC = (3.0, 6.0)
+DY_RECHECK_MAX_READS = 5
+DY_RECHECK_MAX_SEC = 60.0
+DY_STRATEGY_LIVE = ("1", "4")           # the strategy drawer's status: 1 生效中, 4 待生效 (2 已结束 and 3 已失效 are no success)
+DY_STRATEGY_DESIGNATED = "2"            # validKolRange: 指定达人
+_dy_sleep = time.sleep                  # (the waits before a re-read; a test puts its own here)
 NO_INVITE_CONTACT = ("这台 Mac 没配邀约卡片上给达人看的联系方式：在 ~/.claude-relay/config.json 的 platforms 里写 "
                      "dy_invite_phone（11 位手机号）或 dy_invite_wechat（微信号），至少一个")
 
@@ -2390,6 +2405,11 @@ def _dy_argv(cfg: dict, step: str, action: dict, *, execute: bool, channel_id: s
         if not _DIGITS.match(str(channel_id)):
             raise _err("bad_channel", "渠道品 ID 不对")
         opts = [f"--product-id={a['item_id']}", f"--channel-id={channel_id}", f"--uid={a['creator_platform_id']}"]
+    elif step == "recheck":
+        # the product's strategies as the strategy commands read them (the 推广管理 strategy drawer's list): read only
+        if execute:
+            raise _err("bad_step", "读回策略这一步只读")
+        opts = [f"--product={a['item_id']}"]
     elif step == "invite":
         if not (cfg.get("dy_invite_phone") or cfg.get("dy_invite_wechat")):
             raise _err("no_contact", NO_INVITE_CONTACT)
@@ -3004,6 +3024,78 @@ def _preview_dy_invite(action: dict, cfg: dict, run_one, block: dict) -> None:
                                           "发出去收不回；达人的按钮从「邀约带货」变成「继续沟通」才算核验通过，才发微信回复"))
 
 
+def dy_recheck_waits(value) -> tuple:
+    """``platforms.dy_commission_recheck_sec`` as the waits (seconds) before each delayed read-back: a list of numbers, one
+    number (that, then twice that), 0 / [] / False for none; anything else: the default (3 s, 6 s)."""
+    def one(x) -> Optional[float]:
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or x != x or not 0 <= x <= DY_RECHECK_MAX_SEC:
+            return None
+        return float(x)
+
+    if value is False or value == 0 and not isinstance(value, bool) or value == []:
+        return ()
+    if isinstance(value, (list, tuple)):
+        waits = [one(x) for x in value[:DY_RECHECK_MAX_READS]]
+        return tuple(waits) if waits and None not in waits else DY_COMMISSION_RECHECK_SEC
+    first = one(value)
+    if first is None or first <= 0:
+        return DY_COMMISSION_RECHECK_SEC
+    return (first, min(DY_RECHECK_MAX_SEC, first * 2))
+
+
+def _dy_commission_recheck(action: dict, cfg: dict, run_one, record: dict, rec: dict) -> None:
+    """The delayed read-back of a 专属佣金 the platform took (``rec``: the write's step, ACCEPTED_UNVERIFIED) whose answer
+    named the new strategy (``record["created"]["strategy_ids"]``).  After each wait of ``dy_recheck_waits`` the product's
+    strategy list is read (read only); a strategy of those ids listed as 生效中 / 待生效 (and, when the row says its kind, as
+    指定达人): the write's outcome becomes VERIFIED_SUCCESS, what the first read-back said is kept as a fact.  Listed but
+    ended / void, or as another kind: it stays unverified and says so.  A read that fails ends the looking (the wall, the
+    login: not asked again).  Without an id in the answer nothing is read: there is nothing to look for."""
+    ids = [str(i) for i in record["created"].get("strategy_ids") or [] if _DIGITS.match(str(i))]
+    waits = dy_recheck_waits(cfg.get("dy_commission_recheck_sec", DY_COMMISSION_RECHECK_SEC))
+    if rec.get("outcome") != "ACCEPTED_UNVERIFIED" or not ids or not waits:
+        return
+    step, reads = None, 0
+    for delay in waits:
+        _dy_sleep(delay)
+        run = run_one(_dy_argv(cfg, "recheck", action, execute=False), "dy", False)
+        data = parse_json(run.stdout)
+        got = _step("recheck", DY_STEPS["recheck"][0], run, False)
+        if step is None:
+            step = got
+            record["steps"].append(step)
+        else:
+            step.update({k: got[k] for k in ("command", "exit_code", "seconds", "raw")})
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+            step["verdict"] = _EXIT_VERDICT.get(run.exit_code) or "error"
+            failed = run.exit_code or run.error or run.stopped
+            step["problems"].append("延迟读回没读成：" + (_exit_problem(run) if failed else "命令没有输出策略列表"))
+            return
+        reads += 1
+        step["verdict"] = "ready"
+        mine = [r for r in rows if isinstance(r, dict) and str(r.get("strategyId")) in ids]
+        live = [r for r in mine if str(r.get("status")) in DY_STRATEGY_LIVE
+                and r.get("validKolRange") in (None, int(DY_STRATEGY_DESIGNATED), DY_STRATEGY_DESIGNATED)]
+        if live:
+            first = "；".join(rec["problems"])
+            if first:
+                rec["facts"].append(_fact("第一次读回", first))
+            rec["problems"] = []
+            rec["outcome"] = VERIFIED
+            state = _clip(live[0].get("statusName") or f"状态 {live[0].get('status')}", 20)
+            words = f"等了 {delay:g} 秒再读（第 {reads} 次），策略 {live[0].get('strategyId')} 已经在商品的策略列表里（{state}）：核验成功"
+            rec["facts"].append(_fact("延迟读回", words))
+            step["facts"].append(_fact("延迟读回", words))
+            return
+        if mine:                                # (listed, but ended / void / not a designated one: no success, and no more reads)
+            row = mine[0]
+            step["problems"].append(_clip(f"策略 {row.get('strategyId')} 在列表里，但不是生效中的指定达人策略（"
+                                          f"{row.get('statusName') or row.get('status')}，{row.get('kindName') or row.get('validKolRange')}"
+                                          "）：到百应后台核对", 300))
+            return
+    step["facts"].append(_fact("延迟读回", f"又读了 {reads} 次（共等 {sum(waits):g} 秒），策略列表里还没有 {'、'.join(ids)}：到百应后台核对"))
+
+
 def _execute_dy(action: dict, cfg: dict, plan: dict, run_one, record: dict, context: Optional[dict] = None) -> None:
     def write(step: str, channel_id: str = "", expect: Optional[dict] = None, agreement: Optional[dict] = None) -> tuple:
         if agreement is not None:
@@ -3045,7 +3137,9 @@ def _execute_dy(action: dict, cfg: dict, plan: dict, run_one, record: dict, cont
                 again["outcome"] = "NOT_RUN"
                 record["problems"].append("推广建好了，但专属佣金的预览没通过，没有建专属佣金：" + "；".join(again["problems"]))
                 return
-        write("designated")
+        outcome, _ = write("designated")
+        if outcome == "ACCEPTED_UNVERIFIED":    # the platform took it and named the strategy: its list is read again in a moment
+            _dy_commission_recheck(action, cfg, run_one, record, record["steps"][-1])
         return
     # dy.channel_goods: the agreement the approval holds, previewed once more right before the write (anything that
     # stops it, or a daily price that moved since: NOT_RUN, nothing written); the channel product; its talent

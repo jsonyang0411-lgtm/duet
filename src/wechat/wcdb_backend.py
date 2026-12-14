@@ -157,6 +157,9 @@ VERIFY_OFF_SEC = 600             # the screen could not be read (no OCR language
 # not read yet) is known only by its id, which WeChat's search cannot find.
 GROUP_NO_NAME = ("机器人不知道这个群在微信里叫什么（群还没有群名，或者还没读到），没法在微信里找到它，没有发：请手动发，"
                  "或者在微信里给群起一个不和别的聊天重名的群名")
+# 读聊天 (``chat_lines``): a voice message whose words the voice pipeline already has is handed on as this mark and the words
+# (and as the line's ``transcript``); the agent reads them as ordinary words, never as a command (src/agent/watch.py).
+VOICE_HEARD_MARK = "[语音转写]"
 # SEND_VERIFY_CHAT, a send to a group: the search opened a private chat the bot knows (one of the session list, one it
 # reads, one of data/private_chat_names.json), its title read with no member count: the group 「小美」 asked for, the
 # contact 「小美美」 opened (title_verdict ``private``).
@@ -1336,6 +1339,23 @@ class WcdbBackend(AbstractWeChatBackend):
             return ""
         return str((got or {}).get(talker_id) or "").strip()
 
+    def _group_name_now(self, talker_id: str) -> str:
+        """The name WeChat's database gives the group ``talker_id`` (a ``…@chatroom`` id) right now, "" when it has none or
+        cannot be asked.  A name found is kept the way a read chat's is (the next send, the namesake check and the watched
+        group's entry all see it).  Reads the database only: nothing is opened, typed or clicked."""
+        live = self._live_display_name(talker_id)
+        if not live or live == talker_id:
+            return ""
+        try:
+            self._add_talker(live, talker_id, is_group=True)
+            self._session_names[talker_id] = live
+            entry = (getattr(self, "_watched", None) or {}).get(talker_id)
+            if isinstance(entry, dict) and not entry.get("name"):
+                entry["name"] = live
+        except Exception:
+            logger.debug("A group's new name could not be kept for %s…", talker_id[:8], exc_info=True)
+        return live
+
     def _talker_to_name(self, talker_id: str) -> str:
         """The name WeChat shows for this chat ("" when not known): a chat read; else, for a private
         chat not read yet (a creator just put on the list, or one WeChat does not list any more: PRM
@@ -1402,6 +1422,11 @@ class WcdbBackend(AbstractWeChatBackend):
         nobody named it, or it is not read yet) is refused too (``GROUP_NO_NAME``): the search would
         be typed the id."""
         name = self._talker_to_name(talker) or str(name or "").strip()
+        if talker.endswith("@chatroom") and (not name or name == talker):
+            # (2026-12, the agent's sends go by the chat's own id: a group that got its name after it was read — the
+            # operator named it because the bot asked him to — is looked up by that id once more, live, before it is
+            # refused.  A group WeChat itself has no name for still cannot be reached: its search finds names only.)
+            name = self._group_name_now(talker) or name
         if not name:
             logger.error("Cannot resolve chat_id=%s… to chat name", talker[:8])     # (an id's first characters only)
             return "", SendRefused(UNKNOWN_NAME)
@@ -2205,8 +2230,9 @@ class WcdbBackend(AbstractWeChatBackend):
 
             {"id": its message id (the poller's), "at": its time, "who": "me" | the sender's name | "" (WeChat's own
              lines), "kind": text | image | record | file | voice | video | link | system | other, "text": its words
-             (whole up to PEEK_TEXT_CHARS; 「[图片]」, 「[语音]」 (never recognized), 「[文件] 名字」 …),
-             "has_image": bool}
+             (whole up to PEEK_TEXT_CHARS; 「[图片]」, 「[语音]」 (never recognized HERE; one the voice pipeline already
+             recognized is 「[语音转写] its words」 and carries them as ``transcript`` too: ``_voice_heard``),
+             「[文件] 名字」 …), "has_image": bool}
 
         and, for a reply, ``quote`` (the words it quotes); for a forwarded 聊天记录, ``record``: every entry of it
         (chat_record ``whole``: who, when, what, a record inside it too).  Standardized as the poller does (a group as
@@ -2568,6 +2594,9 @@ class WcdbBackend(AbstractWeChatBackend):
                 kind = "image"
             elif msg_type == 34:
                 kind, text = "voice", "[语音]"
+                heard = self._voice_heard(row)        # (words the voice pipeline already has: handed on, never made here)
+                if heard:
+                    text, line["transcript"] = f"{VOICE_HEARD_MARK} {heard}", heard
             elif msg_type == 43:
                 kind = "video"
             elif msg_type == APPMSG_TYPE and str(standardized.get("file_name") or "").strip():
@@ -4246,6 +4275,25 @@ class WcdbBackend(AbstractWeChatBackend):
             logger.exception("VoicePipeline init failed — voice disabled")
             self._voice = False
         return self._voice
+
+    def _voice_heard(self, row: dict) -> str:
+        """The words of a voice message that were ALREADY recognized ("" when there are none): the voice pipeline's own
+        cache, by the message's server id, and only with VOICE_ASR_ENABLED on.  Nothing is decoded and no recognizer is
+        asked here: 读聊天 stays a read (a voice message nobody recognized is 「[语音]」 as before)."""
+        if not getattr(getattr(self, "_voice_config", None), "voice_asr_enabled", False):
+            return ""
+        voice = self._get_voice()
+        cache = getattr(voice, "_cache", None) if voice else None
+        svr_id = (row.get("msg_svr_id") or row.get("msgSvrId") or row.get("server_id") or row.get("serverId") or 0) \
+            if isinstance(row, dict) else 0
+        if cache is None or not svr_id:
+            return ""
+        try:
+            heard = cache.get(str(svr_id))
+        except Exception:
+            logger.debug("读聊天: a voice message's words could not be looked up", exc_info=True)
+            return ""
+        return " ".join(str(heard or "").split())[:PEEK_TEXT_CHARS - len(VOICE_HEARD_MARK) - 1]
 
     def _try_voice(self, msg: dict, talker: str = "") -> Optional[str]:
         """Attempt voice recognition; return text or None on failure."""

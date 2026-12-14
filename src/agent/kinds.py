@@ -157,6 +157,13 @@ class Kind:
     def make_key(self, item: dict) -> str:
         return str(item["payload"].get("fingerprint") or "")
 
+    def independent_of(self, payload: dict, other: dict) -> bool:
+        """May this item still be carried out in the same 「执行」 after ``other`` (an item of the card before it, its row)
+        ended accepted-but-unverified?  False (the default, every kind that does not say otherwise): it builds on what came
+        before — a message announces it, a sheet records it, an order goes with it — so it waits until the operator has
+        checked.  True only where the two provably do not touch (``PlatformKind``: another product, or another creator)."""
+        return False
+
     def ids(self, payload: dict) -> list:
         return []
 
@@ -256,6 +263,29 @@ class PlatformKind(Kind):
     def ids(self, payload):
         a = payload.get("action") or {}
         return [a.get("creator_platform_id") or ""]
+
+    @staticmethod
+    def _scope(payload) -> Optional[tuple]:
+        """``(platform, creator, {product ids})`` of a platform action, or None when it names no creator or no product (a
+        whole plan, 口令 by ``items_from``: it may cover any product, so nothing is independent of it)."""
+        a = (payload or {}).get("action") if isinstance(payload, dict) else None
+        if not isinstance(a, dict):
+            return None
+        name, creator = str(a.get("action") or ""), str(a.get("creator_platform_id") or "").strip().lower()
+        items = {str(i) for i in [a.get("item_id"), *(a.get("extra_item_ids") or [])] if i}
+        if "." not in name or not creator or not items:
+            return None
+        return name.split(".", 1)[0], creator, items
+
+    def independent_of(self, payload, other):
+        """Two platform actions do not touch when both name their products and they are on another platform, for another
+        creator, or share no product (商品 A 的佣金没核验上，不挡商品 B / C 的；同一个商品后面的渠道品要等)."""
+        if not isinstance(other, dict) or other.get("kind") != self.name:
+            return False
+        mine, theirs = self._scope(payload), self._scope(other.get("payload"))
+        if mine is None or theirs is None:
+            return False
+        return mine[0] != theirs[0] or mine[1] != theirs[1] or not mine[2] & theirs[2]
 
     def title(self, payload):
         platforms = self._env()[1]
