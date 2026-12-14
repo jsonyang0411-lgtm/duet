@@ -110,7 +110,19 @@ STALE_ROOT_GLOBS = (
     "voice-recognition-design.md",
     "wechat4-add-friend-handover.md",
     "sample-site.md",
+    "src/agent/README.md",
+    "src/edge/README.md",
 )
+
+# Legacy agent.DEFAULTS keys predating typed Settings fields; all NEW defaults MUST be Settings fields.
+LEGACY_HELPER_ONLY_DEFAULTS = {
+    "auto_expire_send_hours",
+    "deck_writes",
+    "operator_coalesce_sec",
+    "ships_minutes",
+    "site_poll_minutes",
+}
+PHONE_HELPERS = {"phone_in", "mask_phones", "phone_spans"}
 
 
 def _agent_py_files():
@@ -267,3 +279,35 @@ def test_ci_check_runner_exists_and_is_valid():
     runner = ROOT / "tools" / "run_checks.py"
     assert runner.exists(), "tools/run_checks.py required by .github/workflows/tests.yml"
     ast.parse(runner.read_text(encoding="utf-8"), filename=str(runner))
+
+
+def test_agent_settings_new_defaults_must_be_typed_dataclass_fields():
+    """Converted from recurring ablation failure mode #1 (9/9 trials):
+    every new key in settings.DEFAULTS must be exposed as a typed field on Settings,
+    avoiding dual-source config-dict helper precedence quirks or forgotten attributes.
+    """
+    import dataclasses
+    from src.agent import settings as agent_settings
+
+    field_names = {f.name for f in dataclasses.fields(agent_settings.Settings)}
+    missing_fields = sorted(set(agent_settings.DEFAULTS) - field_names - LEGACY_HELPER_ONLY_DEFAULTS)
+    assert not missing_fields, (
+        f"New agent.DEFAULTS keys must have typed Settings fields: {missing_fields}"
+    )
+
+
+def test_agent_tools_import_phone_helpers_from_phones_directly():
+    """Converted from recurring ablation failure mode #2 (5/9 trials):
+    tools must import phone_in / mask_phones / phone_spans directly from ..phones,
+    never indirectly via ..sendkind re-exports.
+    """
+    violations = []
+    for p in sorted(TOOLS_DIR.glob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and "sendkind" in node.module:
+                bad = sorted(a.name for a in node.names if a.name in PHONE_HELPERS)
+                if bad:
+                    violations.append(f"{p.name}:{node.lineno} imports {bad} via sendkind instead of ..phones")
+    assert not violations, "\n".join(violations)
+

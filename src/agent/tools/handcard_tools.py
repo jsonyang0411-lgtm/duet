@@ -30,7 +30,7 @@ from typing import Any, Optional
 from .. import selfcheck
 from .. import settings as agent_settings
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import phone_in
+from ..phones import phone_in
 from .local_tools import confine, relative
 
 HANDCARDS_FILE = agent_settings.ROOT / "src" / "prm" / "handcards.py"
