@@ -534,7 +534,7 @@ def test_link_url_behind_trusted_proxy(make_app):
 
 @pytest.mark.parametrize("body", [
     {}, {"ref": ""}, {"ref": "has space"}, {"ref": "x" * 65}, {"ref": "d", "owner": "bad owner"},
-    {"ref": "d", "kind": "group"}, {"ref": "d", "max_items": 0}, {"ref": "d", "max_items": 31},
+    {"ref": "d", "kind": "group"}, {"ref": "d", "max_items": 0}, {"ref": "d", "max_items": 100},
     {"ref": "d", "max_items": "3"}, {"ref": "d", "max_items": True}, {"ref": "d", "expires_days": 0},
     {"ref": "d", "expires_days": 91}, {"ref": "d", "ask_account": "yes"},
     {"ref": "d", "kind": "general", "max_uses": 0}, {"ref": "d", "kind": "general", "max_uses": 1001},

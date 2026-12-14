@@ -96,13 +96,26 @@ ls -l /var/lib/sample-site/backups/                   # 文件 0600、目录 070
      "agent": {
        "site_poll_minutes": 3,
        "site_tiers": {
-         "dy": {"low_max_sales": 250000, "mid_max_sales": 1000000, "low_items": 3, "mid_items": 5, "high_items": 10},
-         "xhs": {"low_max_sales": 500000, "mid_max_sales": 1000000, "low_items": 3, "mid_items": 5, "high_items": 10},
-         "default_items": 3
+         "dy": {"coop_a_min": 50000, "coop_b_min": 5000, "low_max_sales": 250000, "mid_max_sales": 1000000,
+                "low_items": 5, "mid_items": 14, "high_items": 99},
+         "xhs": {"coop_a_min": 50000, "coop_b_min": 5000, "low_max_sales": 500000, "mid_max_sales": 1000000,
+                 "low_items": 5, "mid_items": 14, "high_items": 99},
+         "default_items": 5,
+         "auto_ok_max_items": 5
        }
      }
    }
    ```
+
+   `site_tiers` 可以整段不写，上面就是默认值。三档怎么分（`site_tier_check`）：
+
+   | 档位 | 条件 | 能选几顶 |
+   |---|---|---|
+   | A 档 | 近 30 天在我们店的净成交 ≥ `coop_a_min` 元（聚水潭「我的达人」的合作数据） | `high_items`，99 = 不限，页面不显示上限 |
+   | B 档 | 净成交 ≥ `coop_b_min`，或者她自己的平台销量（抖音近 30 日销售总额 / 小红书直播场均）≥ `low_max_sales` | `mid_items` |
+   | C 档 | 其余，以及查不到数据的 | `low_items` |
+
+   平台销量再高（≥ `mid_max_sales`），没在我们店卖出过也只到 B 档，Agent 会提醒店主「要不要破例给 A 档由老板定」。合作成交读不到时最高推荐到 B 档。顶数超过 `auto_ok_max_items` 的链接不自动发，先出确认卡给店主。
 
 3. 先只读试生成，核对款数、颜色图、双平台映射及独享款排除；**不要跳过 dry-run**：
 
@@ -117,8 +130,8 @@ ls -l /var/lib/sample-site/backups/                   # 文件 0600、目录 070
 
 ### 0.6 上线前 4 项验收
 
-- [ ] 手机微信打开 **C 档 3 顶**专属链接：最多只能选 3 顶；货盘 / 上新 / 全店图库分组和搜索正常，页面不露内部编码。
-- [ ] 手机微信打开 **A 档 10 顶**专属链接：最多可选 10 顶，且能看到该档位应有的高阶款。
+- [ ] 手机微信打开 **C 档 5 顶**专属链接：最多只能选 5 顶；货盘 / 上新 / 全店图库分组和搜索正常，页面不露内部编码。
+- [ ] 手机微信打开 **A 档不限**专属链接（顶数 99）：底栏只写「已选 N 顶」、不显示上限，且能看到该档位应有的高阶款。
 - [ ] 手机或电脑登录 `/admin`：全图库搜索正常；上传一张测试帽子图能得到 Top-8 相似度对比；能一键生成新链接。
 - [ ] 提交 1 条虚构测试选款单：店里 Agent 在 3 分钟内拉回，并在店主微信里出现「建寄样单 + 通知群 / 私聊」二合一卡；处理完成后网站明文收件信息被清理。
 

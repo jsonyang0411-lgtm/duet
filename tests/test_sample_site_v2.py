@@ -278,3 +278,31 @@ def test_manual_compare_bad_image_and_gallery_xss(shop):
     upload = multipart([("action", "match"), ("nonce", nonce_of(page.text)), ("codes", "")], "bad.png", b"not an image")
     resp = shop.request("POST", "/admin/compare", body=upload, content_type="multipart/form-data; boundary=----sample-site-demo-boundary")
     assert resp.code == 400
+
+
+def test_unlimited_link_shows_no_upper_number_and_caps_at_99(shop):
+    assert shop.api("PUT", "catalog", fake_catalogue(shop.keys)).code == 200
+    assert shop.api("POST", "links", {"ref": "d", "max_items": 100}).code == 400
+    b = shop.get(path_of(new_link(shop, max_items=14, tier_level=1, tier_label="B档")))
+    assert 'data-max="14"' in b.text and "</b> / 14 顶" in b.text
+    a = shop.get(path_of(new_link(shop, max_items=99, tier_level=2, tier_label="A档·不限")))
+    assert 'data-max="99"' in a.text and "</b> 顶" in a.text and "/ 99" not in a.text and "不限" not in a.text
+    assert login(shop).code == 303
+    page = shop.get("/admin/links")
+    for text in ("C档 5顶", "B档 14顶", "A档 不限", 'data-max-preset="99"', 'max="99"'):
+        assert text in page.text, text
+
+
+def test_big_text_answers_are_gzipped_only_for_clients_that_take_it(shop):
+    import gzip
+    assert shop.api("PUT", "catalog", fake_catalogue(shop.keys)).code == 200
+    path = path_of(new_link(shop))
+    plain = shop.get(path)
+    assert plain.header("Content-Encoding") is None and plain.header("Vary") == "Accept-Encoding"
+    packed = shop.get(path, headers={"Accept-Encoding": "br, gzip"})
+    assert packed.header("Content-Encoding") == "gzip" and int(packed.header("Content-Length")) == len(packed.body)
+    assert len(packed.body) < len(plain.body) and "data-max" in gzip.decompress(packed.body).decode("utf-8")
+    assert shop.get(path, headers={"Accept-Encoding": "gzip;q=0"}).header("Content-Encoding") is None
+    assert shop.get("/healthz", headers={"Accept-Encoding": "gzip"}).header("Content-Encoding") is None   # (tiny)
+    css = shop.get(shop.app.static_urls["catalog_js"], headers={"Accept-Encoding": "gzip"})
+    assert css.header("Content-Encoding") == "gzip" and gzip.decompress(css.body)

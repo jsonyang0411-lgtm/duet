@@ -5,6 +5,11 @@ import unicodedata
 
 from .catalog import has_control_chars
 
+# A link lets its creator pick 1..MAX_LINK_ITEMS hats.  A link made with UNLIMITED_ITEMS is the A tier's
+# "不限": her page shows no upper number, the form still refuses more than that many.
+MAX_LINK_ITEMS = 99
+UNLIMITED_ITEMS = 99
+
 # The 34 province-level divisions, in the order the select lists them.
 PROVINCES = (
     "北京市", "天津市", "上海市", "重庆市",

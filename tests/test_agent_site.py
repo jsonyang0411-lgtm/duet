@@ -129,14 +129,16 @@ def test_status_tier_and_personal_link_use_the_real_local_api(site, tmp_path, mo
     status = registry.call(ctx, "site_status", {})
     assert not status.error and "1 款" in status.text and "待拉取提交 0 份" in status.text
 
-    sales = {"value": 50}
-    monkeypatch.setattr(site_tools.tiers, "run_jst_cli", lambda *args: {
-        "found": True, "daren": {"sales30d": {"available": True, "min": sales["value"], "label": "虚构区间"}}})
+    fake = fake_jst(monkeypatch, sales=50, coop=0)
     low = registry.call(ctx, "site_tier_check", {"platform": "dy", "account": ACCOUNT})
-    assert not low.error and "最多 3 顶" in low.text and "tier_level=0" in low.text
-    sales["value"] = 5000
+    assert not low.error and "最多 3 顶" in low.text and "tier_level=0" in low.text and "C档" in low.text
+    assert ("mine", "--platform", "DY", "--no", ACCOUNT) in fake["calls"]
+    fake.update(sales=5000)                       # a big one who has not sold ours: B, and A is the owner's call
+    big_new = registry.call(ctx, "site_tier_check", {"platform": "dy", "account": ACCOUNT})
+    assert "最多 5 顶" in big_new.text and "tier_level=1" in big_new.text and "由店主 / 老板定" in big_new.text
+    fake.update(sales=50, coop=60000)             # sells a lot of ours: A, whatever her own figure
     high = registry.call(ctx, "site_tier_check", {"platform": "dy", "account": ACCOUNT})
-    assert "最多 10 顶" in high.text and "tier_level=2" in high.text
+    assert "最多 10 顶" in high.text and "tier_level=2" in high.text and "净成交 60000 元、7 单" in high.text
 
     made = registry.call(ctx, "site_make_link", {
         "creator_ref": "p_demo", "platform": "dy", "max_items": 3, "tier_level": 0,
@@ -148,7 +150,83 @@ def test_status_tier_and_personal_link_use_the_real_local_api(site, tmp_path, mo
     big = registry.call(ctx, "site_make_link", {
         "creator_ref": "p_demo_big", "platform": "dy", "max_items": 10, "tier_level": 2,
         "tier_label": "A档", "ask_account": False, "expires_days": 7})
-    assert not big.error and "auto_ok=false" in big.text
+    assert not big.error and "auto_ok=false" in big.text and "超过 5 顶" in big.text
+
+
+def fake_jst(monkeypatch, **state):
+    """An invented 聚水潭: ``lookup`` answers her own platform figure, ``mine`` her sales in our shop (``coop``: a number,
+    None = not in 我的达人, "old" = a command line without coop30d, "down" = the command fails)."""
+    state.setdefault("calls", [])
+
+    def run(*args):
+        state["calls"].append(args)
+        if args[0] == "lookup":
+            band = {"available": state.get("sales") is not None, "min": state.get("sales"), "label": "虚构区间"}
+            return {"found": True, "daren": {"sales30d": band, "liveAvg": band}}
+        coop = state.get("coop")
+        if coop == "down":
+            raise site_tools.tiers.ERPNotReadyError("虚构的登录失效")
+        if coop is None:
+            return {"rows": []}
+        row = {"platformNo": ACCOUNT}
+        if coop != "old":
+            row["coop30d"] = {"orders": 7, "amount": coop, "netAmount": coop, "commission": 0}
+        return {"rows": [{"platformNo": "someone_else", "coop30d": {"netAmount": 999999}}, row]}
+
+    monkeypatch.setattr(site_tools.tiers, "run_jst_cli", run)
+    return state
+
+
+@pytest.mark.parametrize("platform", ["dy", "xhs"])
+def test_three_tiers_by_default_a_unlimited_b_fourteen_c_five(site, tmp_path, monkeypatch, platform):
+    put_one_style(site)
+    settings = settings_for(tmp_path, site)
+    settings.config["agent"] = {}                                    # (nothing configured: the boss's three tiers)
+    registry = all_tools(settings)
+    ctx = Ctx(settings=settings, session="site-tiers", workspace=settings.workspace)
+    b_line = site_tools.DEFAULT_RULES[platform]["low_max_sales"]
+
+    def tier(**state):
+        answer = registry.call(ctx, "site_tier_check", {"platform": platform, "account": ACCOUNT})
+        assert not answer.error, answer.text
+        return answer.text
+
+    fake = fake_jst(monkeypatch, sales=100, coop=50000)
+    a = tier()
+    assert "A档" in a and "tier_level=2" in a and "不限" in a and "max_items=99" in a and "A 档线" in a
+    fake.update(coop=49999)
+    assert "B档" in tier() and "max_items=14" in tier() and "tier_level=1" in tier()
+    fake.update(coop=4999)
+    c = tier()
+    assert "C档" in c and "max_items=5" in c and "tier_level=0" in c and "最多 5 顶" in c
+    fake.update(coop=0, sales=b_line)                                # (her own figure alone: B, never A)
+    assert "max_items=14" in tier() and "由店主" not in tier()
+    fake.update(sales=5000000)
+    assert "max_items=14" in tier() and "由店主 / 老板定" in tier() and "max_items=99" not in tier()
+    fake.update(coop=None, sales=100)
+    assert "不在「我的达人」里" in tier() and "max_items=5" in tier()
+    fake.update(coop=None, sales=None)
+    assert "没有可用数据" in tier() and "max_items=5" in tier()
+    fake.update(coop="down", sales=None)
+    assert "没有可用的数据" in tier() and "max_items=5" in tier()
+    for unreadable in ("down", "old"):                               # (her sales of ours unknown: decided without, at most B)
+        fake.update(coop=unreadable, sales=5000000)
+        text = tier()
+        assert "读不到" in text and "max_items=14" in text and "最高只推荐到 B 档" in text
+        fake.update(sales=100)
+        assert "max_items=5" in tier()
+
+    many = registry.call(ctx, "site_make_link", {"creator_ref": "p_b", "platform": platform, "max_items": 14,
+                                                 "tier_level": 1, "tier_label": "B档"})
+    assert not many.error and "最多 14 顶" in many.text and "auto_ok=false" in many.text
+    any_number = registry.call(ctx, "site_make_link", {"creator_ref": "p_a", "platform": platform, "max_items": 99,
+                                                       "tier_level": 2, "tier_label": "A档"})
+    assert not any_number.error and "不限" in any_number.text and "auto_ok=false" in any_number.text
+    assert registry.call(ctx, "site_make_link", {"creator_ref": "p_x", "platform": platform, "max_items": 100}).error
+    settings.config["agent"] = {"site_tiers": {"auto_ok_max_items": 14, platform: {"coop_a_min": 10, "coop_b_min": 20}}}
+    again = registry.call(ctx, "site_make_link", {"creator_ref": "p_b2", "platform": platform, "max_items": 14})
+    assert "auto_ok=true" in again.text
+    assert registry.call(ctx, "site_tier_check", {"platform": platform, "account": ACCOUNT}).error   # (b line above a's)
 
 
 def make_submission(site):

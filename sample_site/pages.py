@@ -20,7 +20,7 @@ was): ``[data-card]``'s ``data-no``, ``.hp-no`` (「货盘 05」), ``[data-grp]`
 
 import html
 
-from .forms import MESSAGES, PROVINCES, receiver_line
+from .forms import MESSAGES, PROVINCES, UNLIMITED_ITEMS, receiver_line
 
 TEXT = {
     "subtitle": "样品选款",
@@ -408,12 +408,13 @@ def page_pick(brand, static, action, catalog, sizes, max_items, ask_account, typ
                 % e(TEXT["to_confirm"]))
     form.append('</div></section></form>')
     parts.append("".join(form))
+    quota = "" if max_items >= UNLIMITED_ITEMS else " / %d" % max_items   # (the A tier's 不限 shows no upper number)
     bar = (
         '<div class="bar js-only" id="bar"><div class="bar-in">'
-        '<span class="bar-count">%s <b data-count>%d</b> / %d %s</span>'
+        '<span class="bar-count">%s <b data-count>%d</b>%s %s</span>'
         '<button type="button" class="btn btn-primary" data-next>%s</button></div></div>\n'
         '<div class="toast" data-toast role="status" aria-live="polite"></div>\n'
-    ) % (e(TEXT["bar_picked"]), len(selected), max_items, e(TEXT["bar_unit"]), e(TEXT["next"]))
+    ) % (e(TEXT["bar_picked"]), len(selected), quota, e(TEXT["bar_unit"]), e(TEXT["next"]))
     return layout(brand, "\n".join(parts), static, "page-pick", bar, huopan=numbered, catalog=multi)
 
 

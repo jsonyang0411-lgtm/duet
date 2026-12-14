@@ -93,6 +93,7 @@ JST_GAP_SEC = 3.0                       # between two read-only 聚水潭 calls
 MAX_STYLES = 60
 FULL_SOURCE = "full"                   # every on-sale style the shop catalogue and the hat index both know
 FULL_MAX_STYLES = 1000                  # the site's P2 cap (the old sources keep MAX_STYLES = 60)
+SITE_MAX_COLOURS, SITE_MAX_SIZES, SITE_MAX_STYLE_IMAGES = 40, 12, 8   # the site's limits for one style (sample_site/catalog.py)
 FULL_GROUP = "主推货盘"
 FULL_REST_GROUP = "全店图库"
 DEFAULT_HAT_INDEX = "~/.claude-relay/platform/hat-index"
@@ -1302,7 +1303,9 @@ def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = N
                                   "colours": [f"{c['name']}（{'/'.join(z['label'] for z in c['sizes'])}）"
                                               for c in plain_colours]},
                         "dy_items": {item["item_id"] for key, item in style_map_all.items()
-                                     if not key.startswith("xhs:")}})
+                                     if not key.startswith("xhs:")},
+                        "listing": _one_listing(primary, style_map)})
+    results = _merge_same_listing(results, notes)
 
     pinned = []
     first = str(catalog_conf.get("huopan_file") or "").strip()
@@ -1329,10 +1332,15 @@ def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = N
         found["shown"].update(no=row["no"], group=row["group"])
         used_numbers.add(row["no"])
         pinned_styles.add(found["doc"]["code"])
+    # The numbered 货盘 first, then 上新, then the rest of the shop with the newest codes first (the shop's codes carry
+    # their date, ACE7CN + yyyymmdd + n, and sort after the older A7... ones): what the cap drops is the oldest.
     order = {FULL_GROUP: 0, HUOPAN_GROUP: 1, FULL_REST_GROUP: 2}
-    results.sort(key=lambda r: (order.get(r["doc"].get("group"), 2), r["doc"].get("no", 0), r["doc"]["code"]))
+    results.sort(key=lambda r: r["doc"]["code"], reverse=True)
+    results.sort(key=lambda r: (order.get(r["doc"].get("group"), 2), r["doc"].get("no", 0)))
     if len(results) > FULL_MAX_STYLES:
-        notes.append(f"full 一共有 {len(results)} 款能上架，网站最多 {FULL_MAX_STYLES} 款，后面的没放")
+        left = results[FULL_MAX_STYLES:]
+        notes.append(f"full 一共有 {len(results)} 款能上架，网站最多 {FULL_MAX_STYLES} 款：款号最老的 {len(left)} 款没放"
+                     f"（{left[0]['doc']['code']} 及更早的）")
     results = results[:FULL_MAX_STYLES]
     if not results:
         raise SiteError("error", "full 没有能放上网站的款：商品目录、skus.json、颜色图或独享款设置要检查")
@@ -1344,6 +1352,82 @@ def build_full(conf: dict, *, products: Optional[dict], skus: Optional[dict] = N
     say(f"来源：full（dy + xhs 在售目录和帽子图库）；{len(doc['styles'])} 款、{len(visual_rows)} 个颜色")
     return {"doc": doc, "images": images, "map": mapping, "visual": visual_rows, "notes": notes,
             "styles": shown, "skipped": skipped, "source": FULL_SOURCE}
+
+
+def _one_listing(shop: str, style_map: dict) -> Optional[tuple]:
+    """``(shop, item id)`` when every code of a style is sold from one listing of its main shop, else None."""
+    ids = {str(item.get("item_id") or "") for item in style_map.values()}
+    return (shop, ids.pop()) if len(ids) == 1 and "" not in ids else None
+
+
+def _merge_same_listing(results: list, notes: list) -> list:
+    """One card for one shop listing.  聚水潭 gives each colour of a hat its own 款号, so the hat index has one "style" per
+    colour and a 12-colour listing came out as 12 cards of one colour each.  Styles whose codes are all sold from the
+    same listing (and on the same shops) are put together: the card takes the smallest of their codes, every colour
+    keeps its own codes, picture and sizes.  A style stays a card of its own when its colour is already on the card
+    with the same size, or the card is full (the site's colours and sizes per style)."""
+    groups, cards = {}, []
+    for result in results:
+        key = result.get("listing") and (result["listing"], tuple(result["doc"].get("shops") or ()))
+        if not key:
+            cards.append([result])
+        elif key in groups:
+            groups[key].append(result)
+        else:
+            groups[key] = [result]
+            cards.append(groups[key])
+    out, joined = [], 0
+    for members in cards:
+        members.sort(key=lambda r: r["doc"]["code"])
+        head, rest = members[0], members[1:]
+        if not rest:
+            out.append(head)
+            continue
+        colours = [{**c, "sizes": list(c["sizes"])} for c in head["doc"]["colours"]]
+        taken, apart = [head], []
+        for other in rest:
+            trial = [{**c, "sizes": list(c["sizes"])} for c in colours]
+            fits = True
+            for colour in other["doc"]["colours"]:
+                same = next((c for c in trial if c["name"] == colour["name"]), None)
+                if same is None:
+                    trial.append({**colour, "sizes": list(colour["sizes"])})
+                elif {z["label"] for z in same["sizes"]} & {z["label"] for z in colour["sizes"]}:
+                    fits = False
+                else:
+                    same["sizes"].extend(colour["sizes"])
+            if fits and len(trial) <= SITE_MAX_COLOURS and all(len(c["sizes"]) <= SITE_MAX_SIZES for c in trial):
+                colours = trial
+                taken.append(other)
+            else:
+                apart.append(other)
+        if len(taken) == 1:
+            out.extend(members)
+            continue
+        code = head["doc"]["code"]
+        doc = {**head["doc"], "colours": colours}
+        desc = next((r["doc"]["desc"] for r in taken if r["doc"].get("desc")), "")
+        if desc:
+            doc["desc"] = desc
+        used = {c["image"] for c in colours}
+        extra = [key for key in dict.fromkeys(k for r in taken for k in r["doc"].get("images") or ()) if key not in used]
+        extra = extra[:SITE_MAX_STYLE_IMAGES]
+        doc.pop("images", None)
+        if extra:
+            doc["images"] = extra
+        images = {key: value for r in taken for key, value in r["images"].items() if key in used or key in extra}
+        out.append({"doc": doc, "images": images,
+                    "map": {key: value for r in taken for key, value in r["map"].items()},
+                    "visual": [{**row, "code": code} for r in taken for row in r["visual"]
+                               if any(c["name"] == row["colour"] and c["image"] == row["image"] for c in colours)],
+                    "shown": {**head["shown"], "pictures": len(used) + len(extra),
+                              "colours": [f"{c['name']}（{'/'.join(z['label'] for z in c['sizes'])}）" for c in colours]},
+                    "dy_items": set().union(*(r["dy_items"] for r in taken)), "listing": head["listing"]})
+        out.extend(apart)
+        joined += len(taken)
+    if joined:
+        notes.append(f"同一个商品链接的各颜色合成一张卡：{joined} 个款号并成 {len(out) - (len(results) - joined)} 张")
+    return out
 
 
 def save_map(mapping: dict, home: Optional[Path] = None, version=None) -> Path:
