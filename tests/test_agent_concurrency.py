@@ -232,6 +232,7 @@ def test_prefetch_adds_chat_and_linked_dossier_without_another_model_round(tmp_p
 def test_products_and_playbook_batches_keep_legacy_single_calls(tmp_path, monkeypatch):
     d = Door(tmp_path, monkeypatch)
     try:
+        d.settings.read_cache_sec = 0     # (P8.5: every call counted here; the reads' short memory is test_agent_p85_speed.py's)
         spec = next(spec for spec in assist_tools.specs() if spec.name == "products")
         d.registry.add(spec.tool())
         calls = []

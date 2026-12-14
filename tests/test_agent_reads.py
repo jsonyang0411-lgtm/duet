@@ -27,7 +27,9 @@ def make_settings(tmp_path, config=None):
     home.mkdir(parents=True, exist_ok=True)
     return agent_settings.Settings(home=home, config=config or {}, config_file=home / "config.json", provider={},
                                    max_steps=40, preview_minutes=30, keep_days=14,
-                                   workspace=home / "agent" / "workspace")
+                                   workspace=home / "agent" / "workspace",
+                                   read_cache_sec=0)   # (P8.5: these tests script a new answer for the same question; the
+                                                       # short memory of the reads is tests/test_agent_p85_speed.py's)
 
 
 @pytest.fixture

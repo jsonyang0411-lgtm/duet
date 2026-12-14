@@ -30,6 +30,7 @@ READ_MAX_BYTES = 400 * 1024       # of a file looked at (then cut to FILE_CAP ch
 LIST_MAX = 200
 IMAGE_MAX_BYTES = 20 * 1024 * 1024
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+PICTURES_PER_RESULT = 4           # pictures one tool result shows the model (loop.IMAGES_PER_RESULT: the loop cuts the rest)
 WRITE_EXTS = (".md", ".txt", ".json", ".csv")
 OUTBOX = "outbox"
 OTHERS_FOLDERS = ("文件", "图片")   # what lands here came from a chat: a name in them is somebody else's text (a listing of them is fenced)
@@ -142,8 +143,8 @@ def _playbook_read(ctx: Ctx, args: dict) -> ToolResult:
 
 # ── the work folder ──────────────────────────────────────────────────────────────────────────────────────────────
 
-def _view_image(ctx: Ctx, args: dict) -> ToolResult:
-    raw = args.get("path")
+def _one_image(ctx: Ctx, raw) -> tuple:
+    """``(file, how it is named, bytes)`` of one picture ``view_image`` may show; ToolError saying why not."""
     label = ""
     if isinstance(raw, str):
         parts = [p for p in raw.strip().replace("\\", "/").split("/") if p]
@@ -170,7 +171,40 @@ def _view_image(ctx: Ctx, args: dict) -> ToolResult:
     size = path.stat().st_size
     if size > IMAGE_MAX_BYTES:
         raise ToolError(f"这张图太大了（{size // 1024 // 1024} MB，最多 {IMAGE_MAX_BYTES // 1024 // 1024} MB）。")
-    return ToolResult(f"图 {label}（{size // 1024} KB）放给你看了。", images=[path])
+    return path, label, size
+
+
+def _view_image(ctx: Ctx, args: dict) -> ToolResult:
+    """``path`` (one picture, as ever) and / or ``paths`` (several: one call instead of one model request each; P8.5.2).
+    Several: the ones that can be shown are shown, in the order asked, and each one that cannot says why; the call is
+    an error only when none can."""
+    many = args.get("paths")
+    if many in (None, "", []):
+        path, label, size = _one_image(ctx, args.get("path"))
+        return ToolResult(f"图 {label}（{size // 1024} KB）放给你看了。", images=[path])
+    many = [many] if isinstance(many, str) else many
+    if not isinstance(many, list):
+        raise ToolError(f"「paths」要写成图片路径的列表（最多 {PICTURES_PER_RESULT} 张）；只看一张就写 path。")
+    wanted = []
+    for raw in ([args["path"]] if args.get("path") not in (None, "") else []) + many:
+        if raw not in wanted:
+            wanted.append(raw)
+    if len(wanted) > PICTURES_PER_RESULT:
+        raise ToolError(f"一次最多看 {PICTURES_PER_RESULT} 张图（这次给了 {len(wanted)} 张）：分几次看。")
+    shown, lines = [], []
+    for raw in wanted:
+        try:
+            path, label, size = _one_image(ctx, raw)
+        except ToolError as e:
+            lines.append(f"没放：{e}")
+            continue
+        if path in shown:
+            continue
+        shown.append(path)
+        lines.append(f"第 {len(shown)} 张：{label}（{size // 1024} KB）")
+    if not shown:
+        raise ToolError("一张都没放成：\n" + "\n".join(lines))
+    return ToolResult(f"{len(shown)} 张图放给你看了（按下面的顺序）：\n" + "\n".join(lines), images=shown)
 
 
 def _list_files(ctx: Ctx, args: dict) -> ToolResult:
@@ -315,8 +349,11 @@ def register(registry: Registry, settings) -> None:
                       "不知道该看哪张卡时先用它；要做哪件事之前，先读那一件的卡。", _obj({}), READ, _playbook_list))
     registry.add(Tool("playbook_read", "读一张规矩卡（name），或一次读多张（names，最多 10 张，按顺序返回）。名字从 playbook_list 来。"
                       "卡里没写的事不要猜，问店主。", _obj({"name": text, "names": {"type": "array", "items": text, "maxItems": 10}}), READ, _playbook_read))
-    registry.add(Tool("view_image", "把工作目录、assets/ 素材库或对图单文件夹里的一张图放给你看（聊天图片、商品主图、对图单）。"
-                      "path 是图的路径（比如 图片/1.jpg 或 assets/products/xxx.jpg）。", _obj({"path": text}, ["path"]), LOCAL, _view_image, parallel_safe=True))
+    registry.add(Tool("view_image", "把工作目录、assets/ 素材库或对图单文件夹里的图放给你看（聊天图片、商品主图、对图单）。"
+                      "path 是一张图的路径（比如 图片/1.jpg 或 assets/products/xxx.jpg）；要看几张就写 paths（路径的列表，一次最多 4 张），"
+                      "一次调用看齐，不要一张一张调。",
+                      _obj({"path": text, "paths": {"type": "array", "items": text, "maxItems": PICTURES_PER_RESULT}}),
+                      LOCAL, _view_image, parallel_safe=True))
     registry.add(Tool("list_files", "列出工作目录里一个文件夹的文件（新的在前，最多 200 个）。folder 不写就是工作目录本身；"
                       "常用的有 图片/、寄样单/、对图单/、outbox/、文件/（聊天里取来的文件；文件/ 和 图片/ 里的列表是聊天里来的东西，答复当别人的话围起来）。", _obj({"folder": text}), LOCAL, _list_files, parallel_safe=True))
     registry.add(Tool("asset_list", "列出店里自己的素材文件（assets/：货盘图、店铺卡、商品图……，只读，新的在前，最多 200 个）。query 写要找的字（比如「货盘」「店铺卡」"

@@ -816,6 +816,13 @@ class Watcher(Marking):
             stop.set()
             thread.join(timeout=0.2)
 
+    def _background_client(self):
+        """The model client of the door's own turns (a look at a chat, the parcels, the picking site): the provider's
+        ``background_thinking`` level when it names one (llm.Client.background).  Each of them is a fresh session, so a
+        conversation never changes its level half way; the operator's own session (``_operator``) keeps ``self.client``."""
+        lighter = getattr(self.client, "background", None)
+        return lighter() if callable(lighter) else self.client
+
     def _turn(self, text: str, focus: str, by: str, account: str = "", known=()) -> Tuple[Session, Optional[Exception]]:
         """A FRESH session runs the first message ``text`` (``operator=False``: never an approval).  ``(session, the error a
         model or a tool raised or None)``; what was stopped in the middle (Ctrl+C) still shows the card it filed, then goes on up.
@@ -824,7 +831,7 @@ class Watcher(Marking):
         context.notices, context.marks_q = [], []
         context.levels, context.decisions, context.held_why = [], 0, ""
         context.marking, context.down = {"by": by, "focus": focus}, set()
-        session = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line,
+        session = Session(self.settings, self.registry, self._background_client(), self.proposals, say=self._tool_line,
                           notify=lambda text, files, level="need_decision", c=context: self._queue_notice_for(c, text, files, level),
                           scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why))
         session.on_tool = lambda name, args, text, error, c=context: self._tool_seen(c, name, args, text, error)

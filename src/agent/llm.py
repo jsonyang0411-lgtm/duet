@@ -12,12 +12,32 @@ Notes on the providers (their documentation, read 2026-12-09):
   endpoints use the same field name.  Both are kept in ``extra["reasoning_content"]`` and written back as they came.
 * ``thinking: {"type": "disabled"}`` and ``temperature`` are sent by default (the drafting code does the same: fast,
   repeatable answers).  A server that does not know one of them answers 400 naming it: it is dropped for the rest of
-  this client's life and the request is made again.  ``provider["thinking"] = "default"`` (not in settings.py yet)
-  leaves thinking to the server.
+  this client's life and the request is made again.  ``provider["thinking"] = "default"`` leaves thinking to the
+  server.
 * Tried for real on 2026-12-09 (deepseek-flash, openai protocol): tool calls and picture input work with thinking
   disabled; with the server's own default a tool-call reply came back with reasoning_content once and without once,
   and a request that carried it back was accepted.
 * ``max_tokens`` is the output cap on both protocols (Kimi calls it deprecated but still takes it).
+* The messages endpoint (P8.5; measured on the PC: a 59-character closing answer cost 2,222 output tokens and 61 s
+  because nothing said how much to think, and a 40k–58k token context was computed afresh by every request):
+
+  - ``provider["thinking"]``: ``off`` asks for ``{"type": "disabled"}``; ``low``, or ``default`` with a
+    ``thinking_budget``, asks for ``{"type": "enabled", "budget_tokens": N}`` (``low`` is ``LOW_BUDGET``; never with a
+    ``temperature``, which that mode does not take, and only when ``max_tokens`` is bigger than the budget);
+    ``default`` alone names nothing.  The newest models of that vendor refuse both shapes (HTTP 400): what was refused
+    is dropped for the life of the client and ``off`` / ``low`` then ask for ``output_config: {"effort": "low"}``, the
+    one lever those models have, and that is dropped too by a server that does not know it.
+  - ``provider["prompt_cache"]`` (on by default): ``cache_control`` breakpoints on the system text, the last tool
+    definition and the last block of the newest message: three, the endpoint allows four.  The prefix up to each is
+    read from the server's cache by the next request of the same conversation instead of being computed again.
+  - A gateway that names the field it does not know in its 400 loses that field.  One that only says "bad request"
+    (this endpoint only: before this stage its requests carried none of these fields, so a deployment that worked
+    must go on working) is asked once more with no optional field at all: when that request is answered, the fields
+    of the refused one that the server had never answered are dropped for good; when it is refused as well the first
+    refusal is the caller's, as before.  A field the server has answered once is never doubted again, so an ordinary
+    400 costs no second request.
+  - ``Client.background()`` is the same client with ``provider["background_thinking"]`` as its level (the door's
+    looks at a chat: short, routine, many at once); what was learnt about the server is shared.
 
 The key is read from its file for each request and lives in a local variable only: never in an object, a log or an
 exception text.  Standard library only (Pillow is used for pictures when it is installed).
@@ -31,6 +51,7 @@ import io
 import json
 import os
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -44,7 +65,14 @@ IMAGE_MAX_BYTES = 5 << 20       # a picture sent as it is must not be bigger
 IMAGE_READ_MAX = 40 << 20       # a file bigger than this is not even read
 RETRY_KINDS = ("timeout", "network", "rate")
 RETRY_PAUSE = 2.0
-OPTIONAL_FIELDS = ("thinking", "temperature")
+OPTIONAL_FIELDS = ("thinking", "temperature", "cache_control", "output_config")   # a 400 may cost a request each of these
+NAMED_BY = {"thinking": ("thinking", "budget_tokens"), "temperature": ("temperature",),     # how a 400 names each one
+            "cache_control": ("cache_control", "cache control"), "output_config": ("output_config", "effort")}
+EVERY_OPTIONAL = frozenset(("thinking.disabled", "thinking.enabled", "temperature", "cache_control", "output_config"))
+THINKING_LEVELS = ("default", "off", "low")
+LOW_BUDGET = 1024               # ``thinking: "low"``: the smallest budget the messages endpoint takes
+CACHE_MARK = {"type": "ephemeral"}
+CACHEABLE = ("text", "image", "tool_use", "tool_result", "document")   # (a thinking block cannot carry a breakpoint)
 STATUS_KIND = {401: "auth", 402: "auth", 403: "auth", 408: "timeout", 429: "rate", 529: "rate"}
 EMPTY = "（空）"
 
@@ -260,13 +288,91 @@ def _to_anthropic(messages: List[Dict[str, Any]], vision: bool) -> List[Dict[str
     return out
 
 
+# ── optional request fields ────────────────────────────────────────────────────────────────────────────────────
+
+def _whole(value: Any) -> int:
+    """A count out of a provider's settings or a server's answer: 0 for anything that is not a whole number >= 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _mark_cache(body: Dict[str, Any]) -> None:
+    """The prompt-cache breakpoints of a messages request, at most three (the endpoint allows four): the system text
+    (tools + system: the same for every conversation of the day), the last tool definition (the tools alone, which
+    outlive the date in the system text) and the last cacheable block of the newest message (the conversation so far:
+    the next request of this turn reads it instead of paying for it again).  Nothing of the caller's is changed: the
+    blocks that get a mark are copies."""
+    system = body.get("system")
+    if isinstance(system, str) and system.strip():
+        body["system"] = [{"type": "text", "text": system, "cache_control": dict(CACHE_MARK)}]
+    tools = body.get("tools")
+    if isinstance(tools, list) and tools:
+        body["tools"] = tools[:-1] + [{**tools[-1], "cache_control": dict(CACHE_MARK)}]
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1].get("content"), list):
+        return
+    content = messages[-1]["content"]
+    for at in range(len(content) - 1, -1, -1):
+        block = content[at]
+        if isinstance(block, dict) and block.get("type") in CACHEABLE and (block.get("type") != "text" or block.get("text")):
+            marked = content[:at] + [{**block, "cache_control": dict(CACHE_MARK)}] + content[at + 1:]
+            body["messages"] = messages[:-1] + [{**messages[-1], "content": marked}]
+            return
+
+
+def _cache_marked(body: Dict[str, Any]) -> bool:
+    system, tools, messages = body.get("system"), body.get("tools"), body.get("messages")
+    blocks = list(system) if isinstance(system, list) else []
+    blocks += list(tools) if isinstance(tools, list) else []
+    for m in messages if isinstance(messages, list) else []:
+        blocks += m["content"] if isinstance(m, dict) and isinstance(m.get("content"), list) else []
+    return any(isinstance(b, dict) and "cache_control" in b for b in blocks)
+
+
+def _optional_in(body: Dict[str, Any]) -> List[str]:
+    """What of a request body a server may not know, by the names ``Client._dropped`` remembers: ``thinking.disabled`` /
+    ``thinking.enabled`` (a server may take one shape and not the other), ``temperature``, ``output_config``,
+    ``cache_control``."""
+    sent = []
+    if isinstance(body.get("thinking"), dict):
+        sent.append("thinking." + str(body["thinking"].get("type")))
+    sent += [name for name in ("temperature", "output_config") if name in body]
+    if _cache_marked(body):
+        sent.append("cache_control")
+    return sent
+
+
 # ── the client ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Client:
     def __init__(self, settings: Any, sleep: Callable[[float], None] = time.sleep) -> None:
         self.provider = dict(settings.provider)   # the key FILE's path is in here, never the key
         self._sleep = sleep
-        self._dropped: set = set()                 # optional request fields this server does not know
+        self._dropped: set = set()                 # optional request fields this server does not know (``_optional_in``)
+        self._taken: set = set()                   # … and the ones a request that was answered carried: it does know them
+        self._lock = threading.Lock()              # the looks ask from several threads: both sets are read and written under it
+
+    def variant(self, thinking: str) -> "Client":
+        """This client asking with another thinking level.  What was learnt about the server (``_dropped``, ``_taken``)
+        is the same sets for both, under one lock; a level this code does not know, or the one it already has, is this client itself."""
+        if thinking not in THINKING_LEVELS or thinking == self.provider.get("thinking"):
+            return self
+        other = Client.__new__(type(self))
+        other.__dict__.update(self.__dict__)       # (the same sets, lock and ``_sleep``)
+        other.provider = {**self.provider, "thinking": thinking}
+        return other
+
+    def background(self) -> "Client":
+        """The client of the door's own looks: ``provider["background_thinking"]`` when it names a level, else this one.
+        A look is a session of its own from its first request to its last, so a conversation never changes level."""
+        return self.variant(str(self.provider.get("background_thinking") or ""))
+
+    def _off(self) -> frozenset:
+        with self._lock:
+            return frozenset(self._dropped)
+
+    def _drop(self, names: Any) -> None:
+        with self._lock:
+            self._dropped.update(names)
 
     def chat(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str = "auto") -> Reply:
         """One request.  ``tool_choice="none"`` keeps the tool definitions but forbids calling them."""
@@ -297,19 +403,35 @@ class Client:
         key = self._key()
         base = str(p["base_url"]).rstrip("/")
         anthropic = p["protocol"] == "anthropic"
-        for _ in range(3):   # again only after an optional field was dropped
-            body = self._anthropic_body(system, messages, tools, tool_choice) if anthropic \
-                else self._openai_body(system, messages, tools, tool_choice)
+        trial: List[str] = []                # optional fields a 400 that named nothing may have been about: ONE request
+        refused: Optional[ModelError] = None  # goes without any optional field to learn whether they were
+        for _ in range(len(OPTIONAL_FIELDS) + 3):   # again only after an optional field was dropped (or left out to see)
+            off = EVERY_OPTIONAL if trial else self._off()
+            body = self._anthropic_body(system, messages, tools, tool_choice, off) if anthropic \
+                else self._openai_body(system, messages, tools, tool_choice, off)
             headers = {"x-api-key": key, "anthropic-version": "2023-06-01"} if anthropic \
                 else {"Authorization": "Bearer " + key}
             try:
                 data = self._post(base + ("/v1/messages" if anthropic else "/chat/completions"), headers, body, key)
             except ModelError as e:
-                bad = [f for f in OPTIONAL_FIELDS if f in body and f in e.detail.lower()] if e.status == 400 else []
-                if not bad:
+                if e.status != 400:
                     raise
-                self._dropped.update(bad)
+                if refused is not None:      # refused without the extras as well: they were not the reason
+                    raise refused
+                detail, sent = e.detail.lower(), _optional_in(body)
+                bad = [name for name in sent if any(word in detail for word in NAMED_BY[name.split(".")[0]])]
+                if bad:
+                    self._drop(bad)
+                    continue
+                with self._lock:             # (a field this server has answered before is not what it refuses now)
+                    trial = [name for name in sent if name not in self._taken] if anthropic else []
+                if not trial:
+                    raise
+                refused = e
                 continue
+            with self._lock:
+                self._dropped.update(trial)  # answered without them: this server does not take them
+                self._taken.update(_optional_in(body))
             return self._anthropic_reply(data) if anthropic else self._openai_reply(data)
         raise ModelError("refused", "模型不接受这次请求。")
 
@@ -370,8 +492,12 @@ class Client:
         return ModelError(kind, f"{said}（HTTP {status}）{shown}。", detail=detail, status=status, retry_after=retry_after)
 
     # ── openai ──
-    def _openai_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str) -> Dict[str, Any]:
+    def _openai_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str,
+                     off: Any = None) -> Dict[str, Any]:
+        """``thinking``: ``off`` sends ``{"type": "disabled"}``; ``default`` and ``low`` name nothing (these endpoints have
+        no common word for "a little").  ``temperature`` is 0 unless the provider names another."""
         p = self.provider
+        off = self._off() if off is None else off
         body: Dict[str, Any] = {"model": p["model"], "messages": _to_openai(system, messages, bool(p.get("vision", True))),
                                 "max_tokens": p["max_tokens"]}
         if tools:
@@ -379,10 +505,10 @@ class Client:
                              for t in tools]
             if tool_choice == "none":
                 body["tool_choice"] = "none"
-        if p.get("thinking", "off") == "off" and "thinking" not in self._dropped:
+        if p.get("thinking", "off") == "off" and "thinking.disabled" not in off:
             body["thinking"] = {"type": "disabled"}
-        if p.get("temperature", 0) is not None and "temperature" not in self._dropped:
-            body["temperature"] = p.get("temperature", 0)
+        if "temperature" not in off:
+            body["temperature"] = 0 if p.get("temperature") is None else p["temperature"]
         return body
 
     @staticmethod
@@ -415,14 +541,30 @@ class Client:
                      {"in": int(usage.get("prompt_tokens") or 0), "out": int(usage.get("completion_tokens") or 0)}, stop)
 
     # ── anthropic ──
-    def _anthropic_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str) -> Dict[str, Any]:
+    def _anthropic_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str,
+                        off: Any = None) -> Dict[str, Any]:
+        """``off``: the optional fields to leave out (what the server refused before; None = what this client remembers)."""
         p = self.provider
+        off = self._off() if off is None else off
         body: Dict[str, Any] = {"model": p["model"], "max_tokens": p["max_tokens"], "system": system,
                                 "messages": _to_anthropic(messages, bool(p.get("vision", True)))}
         if tools:
             body["tools"] = [{"name": t.name, "description": t.about, "input_schema": t.schema} for t in tools]
             if tool_choice == "none":
                 body["tool_choice"] = {"type": "none"}
+        level = p.get("thinking", "default")
+        budget = LOW_BUDGET if level == "low" else _whole(p.get("thinking_budget")) if level == "default" else 0
+        if level == "off" and "thinking.disabled" not in off:
+            body["thinking"] = {"type": "disabled"}
+        elif budget and "thinking.enabled" not in off and _whole(p.get("max_tokens")) > budget:
+            body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        elif level in ("off", "low") and "output_config" not in off:
+            body["output_config"] = {"effort": "low"}       # the server refused the field above: its other word for "little"
+        thinks = (body.get("thinking") or {}).get("type") == "enabled"
+        if p.get("temperature") is not None and not thinks and "temperature" not in off:
+            body["temperature"] = p["temperature"]          # (a request that thinks takes no temperature of ours)
+        if p.get("prompt_cache", True) and "cache_control" not in off:
+            _mark_cache(body)
         return body
 
     @staticmethod
@@ -441,5 +583,8 @@ class Client:
         thinking = any(isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking") for b in blocks)
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         tokens_in = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        return Reply(text, calls, _neutral(text, calls, {"anthropic_content": blocks} if thinking else {}, stop),
-                     {"in": tokens_in, "out": int(usage.get("output_tokens") or 0)}, stop)
+        used = {"in": tokens_in, "out": int(usage.get("output_tokens") or 0)}
+        for name, key in (("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
+            if int(usage.get(key) or 0):                    # (in the trajectory: whether the prompt cache is being hit)
+                used[name] = int(usage.get(key) or 0)
+        return Reply(text, calls, _neutral(text, calls, {"anthropic_content": blocks} if thinking else {}, stop), used, stop)

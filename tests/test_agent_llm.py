@@ -428,7 +428,8 @@ def test_proxy_none_ignores_the_environment_proxy(tmp_path, server, monkeypatch)
 
 def test_anthropic_request_shape_and_replies(tmp_path, server):
     server.add(Step(an("好的", tokens=(9, 2))), Step(an("我查", [("lookup", {"q": "甲"})])))
-    c = client_for(tmp_path, server, "anthropic", base_url=f"http://127.0.0.1:{server.port}/")
+    # (prompt_cache off: the plain shape; the breakpoints it adds by default are tests/test_agent_p85_speed.py's)
+    c = client_for(tmp_path, server, "anthropic", base_url=f"http://127.0.0.1:{server.port}/", prompt_cache=False)
     reply = c.chat("系统话", [user(text("在吗"))], [tool()])
     req = server.requests[0]
     assert req["path"] == "/v1/messages"
@@ -436,7 +437,7 @@ def test_anthropic_request_shape_and_replies(tmp_path, server):
     assert "authorization" not in req["headers"]
     body = req["body"]
     assert body["system"] == "系统话" and body["max_tokens"] == 16000 and body["model"] == "model-x"
-    assert "temperature" not in body and "thinking" not in body
+    assert "temperature" not in body and body["thinking"] == {"type": "disabled"}   # (make_settings: thinking "off")
     assert body["messages"] == [{"role": "user", "content": [{"type": "text", "text": "在吗"}]}]
     assert body["tools"] == [{"name": "lookup", "description": "查一个东西", "input_schema": tool().schema}]
     assert reply.text == "好的" and reply.usage == {"in": 9, "out": 2} and reply.stop == "end"
