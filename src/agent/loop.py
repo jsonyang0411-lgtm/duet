@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import metrics
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .settings import PLAYBOOK_DIR, concurrency_of
 from .words import CARD_MARK
@@ -138,6 +139,7 @@ class Session:
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.model_text = ""                   # the model's own final words of the last turn ("" when it said none, or code answered)
         self.capped = False                    # the last turn had to be wound up because the steps ran out
+        self.stats = metrics.blank()           # the last turn in numbers: round trips to the model and their tokens (``metrics.py``)
         self.on_tool: Any = None               # (tool name, args, answer text, error) after every tool call: the WeChat door reads
                                                # what the answers say about the platforms' logins (``health.py``); may be called
                                                # from a tool worker thread, and whatever it raises is dropped
@@ -219,6 +221,7 @@ class Session:
         self.ctx.turn += 1
         self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})
         self.last_handled, self.model_text, self.capped = None, "", False
+        self.stats = metrics.blank()
         if operator and self.proposals is not None:
             try:
                 handled = self.proposals.operator_line(self.id, text, say=self.say)
@@ -280,6 +283,7 @@ class Session:
             started = time.time()
             reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
             self.history.append(reply.message)
+            metrics.add_usage(self.stats, reply.usage)
             self.log({"event": "model", "step": step, "text": reply.text,
                       "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2)})

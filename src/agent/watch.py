@@ -37,6 +37,10 @@ the daily line, the parcel events not yet looked at, the operator lines already 
 creators).  A file that does not read as what it should is kept as ``watch.json.bad`` and
 the state starts clean (a single mark that is not right is dropped alone).  Nothing of a chat's words is logged here: refs' first
 4 characters, counts, seconds.
+
+Figures: each look (at a chat, a parcel, a submission) and each turn of the operator's that went to the model leaves ONE line of
+numbers in ``<agent home>/metrics.jsonl`` as it ends (``metrics.py``: steps, seconds, tokens, how it ended; never a word of a chat,
+a name, an order number or a file name); 「自动状态」 ends with today's figures.  A line that cannot be written costs the look nothing.
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import autonomy as autonomy_mod
 from . import dossier as dossier_mod
 from . import health as health_mod
+from . import metrics as metrics_mod
 from . import scheduler as scheduler_mod
 from . import settings as settings_mod
 from . import ships as ships_mod
@@ -279,6 +284,7 @@ class RunContext:
     down: set = field(default_factory=set)               # platforms a tool of this run found logged out (``health.py``)
     look: Dict[str, Any] = field(default_factory=dict)   # the chat this run looks at ({ref, kind, since, n, label}): what waits
                                                          # for a platform when one is down
+    meter: Any = None                                    # ``metrics.Meter`` of this unit (numbers only), while ``_metered`` is open
 
 
 class Watcher(Marking):
@@ -322,6 +328,7 @@ class Watcher(Marking):
         self._in_flight_ships: set = set()
         self._in_flight_sites: set = set()
         self._in_flight_probes: set = set()
+        self._gauge = metrics_mod.Gauge()                    # how many sessions are in flight (``metrics.jsonl``'s concurrency_peak)
         self._shutdown = False
         # which platform is logged out, told once, and what waits for it (``health.py``; the state is ``watch.json``'s)
         self.health = health_mod.PlatformHealth(self.state["platform_health"], self._state_lock,
@@ -355,6 +362,28 @@ class Watcher(Marking):
             yield context
         finally:
             self._run_local.current = previous
+
+    @contextlib.contextmanager
+    def _metered(self, source: str):
+        """One unit of the door's work in numbers (``metrics.py``): when a session ran in it, one line goes to
+        ``metrics.jsonl`` as it ends, however it ends.  Nothing here can stop the unit: the meter swallows its own failures."""
+        context = self._run()
+        meter = context.meter = metrics_mod.Meter(source, self._gauge, self.mono)
+        try:
+            yield meter
+        except BaseException:
+            meter.outcome = metrics_mod.ERROR
+            raise
+        finally:
+            context.meter = None
+            meter.close(self.settings, self.clock())
+
+    def _mark_meter(self, **what: Any) -> None:
+        """Note how the running unit is going (``outcome`` / ``quiet_deferred`` / ``scrub_fallback``); outside a unit: nothing."""
+        meter = self._run().meter
+        if meter is not None:
+            for name, value in what.items():
+                setattr(meter, name, value)
 
     @property
     def notices(self) -> List[Tuple[str, List[str]]]:
@@ -744,7 +773,7 @@ class Watcher(Marking):
 
     def run(self, ref: str, p: dict, first: bool = False) -> None:
         context = RunContext(marking={"by": "look", "focus": ref})
-        with self._using_run(context):
+        with self._using_run(context), self._metered("look"):
             return self._run_in_context(ref, p, first=first)
 
     def _run_in_context(self, ref: str, p: dict, first: bool = False) -> None:
@@ -876,6 +905,7 @@ class Watcher(Marking):
             with self._keepalive():
                 session.turn(text, operator=False)
         except Exception as e:                                      # (a model error, a tool that crashed: told, not retried)
+            self._mark_meter(outcome=metrics_mod.ERROR)
             return session, e
         except BaseException:                                       # (stopped in the middle: what it proposed is still shown)
             card = self._card_of(session)
@@ -883,6 +913,9 @@ class Watcher(Marking):
                 self._send_card(card, self._card_files(session, card))
                 self._save()
             raise
+        finally:
+            if context.meter is not None:
+                context.meter.took(session.stats)
         return session, None
 
     def _try_auto_send(self, session: Session, first_look: bool, by: str = "look", label: str = "") -> bool:
@@ -922,6 +955,7 @@ class Watcher(Marking):
                     at = self._defer(it, bundle, release + len(steps))        # (the order of the card is the order they go in)
                     if at is None:
                         return self._auto_stopped(session, what, "静默时段里要顺延的一条回复没排上：这张卡请你看一下。")
+                    self._mark_meter(quiet_deferred=True)
                     steps.append(autonomy_mod.step_words(it, deferred_to=at))
                     continue
                 handled = self.proposals.operator_line(session.id, f"执行 {bundle} 的 {it['n']}", say=self._tool_line)
@@ -931,6 +965,7 @@ class Watcher(Marking):
             self.log(f"静默时段：#{bundle} 要发的话排到 {scheduler_mod.fmt_when(release)} 以后")
         legacy = eff["mode"] == "semi" and not quiet and all(it.get("kind") == "send" for it in items)
         receipt = auto_receipt(items) if legacy else autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps)
+        self._mark_meter(outcome=metrics_mod.AUTO_DONE)
         with self._state_lock:
             autonomy_mod.count(self.state, now, done=1)
             if eff["receipt_mode"] == "compact":                  # (a success nobody has to act on: summed up later)
@@ -944,6 +979,7 @@ class Watcher(Marking):
         """An automatic run that did not get to its end: the operator is told at once (never only in a digest); what is left of
         the card goes to him as a card."""
         self.tell(f"自动{what}未完成：\n{text}")
+        self._mark_meter(outcome=metrics_mod.ERROR)                  # (what is left of the card, when it goes out, makes it ``card``)
         return not self._card_of(session)
 
     def _defer(self, it: dict, bundle: int, at: float) -> Optional[float]:
@@ -1100,11 +1136,18 @@ class Watcher(Marking):
             self.tell(text)
             self._save()
 
-    def _autonomy_status(self) -> str:
+    def _autonomy_status(self, metrics: bool = False) -> str:
+        """The answer to 「自动状态」.  ``metrics``: it ends with today's figures in one line (``metrics.status_line``)."""
         waiting = self.sched.pending() if self.sched is not None else []
         with self._state_lock:
-            return autonomy_mod.status_text(self.settings, self.state, self.clock(), len(waiting),
+            text = autonomy_mod.status_text(self.settings, self.state, self.clock(), len(waiting),
                                             sum(1 for r in waiting if r["source"] == scheduler_mod.QUIET_DEFER))
+        if metrics:
+            try:
+                text += "\n" + metrics_mod.status_line(metrics_mod.summarize_day(self.settings, self.clock()), len(waiting))
+            except Exception as e:                                   # (figures that cannot be read never cost him the status)
+                self.log(f"今日指标读不了（{type(e).__name__}）")
+        return text
 
     def _autonomy_cmd(self, cmd: Tuple[str, Any]) -> None:
         """A switch line of the operator's (``autonomy.parse_autonomy_cmd``): carried out by code, saved in ``watch.json``."""
@@ -1122,7 +1165,7 @@ class Watcher(Marking):
                 extra = f"\n静默时段里排着的 {len(gone)} 条自动回复也取消了，不会再发。" if gone else ""
             return self.tell(f"已更新。托管模式：{autonomy_mod.MODE_WORDS[value]}{extra}\n{self._autonomy_status()}")
         if what == "status":
-            return self.tell(self._autonomy_status())
+            return self.tell(self._autonomy_status(metrics=True))
         if what in ("quiet", "quiet_window", "quiet_status"):
             with self._state_lock:
                 text = autonomy_mod.quiet_text(self.settings, self.state, now)
@@ -1173,8 +1216,12 @@ class Watcher(Marking):
                 autonomy_mod.count(self.state, self.clock(), cards=1)
             self._send_card(card, card_files)
             self._remember(f"{card_note}\n{fence_card(card)}")
-            if (error is None and said and scrub(clean_terminal(said)).strip() != SCRUBBED
-                    and not (self.notices and len(said) <= 80)):
+            if error is None:
+                self._mark_meter(outcome=metrics_mod.CARD)
+            scrubbed_out = bool(said) and scrub(clean_terminal(said)).strip() == SCRUBBED
+            if scrubbed_out:                                         # (the summary was scrubbed away whole: the card stands alone)
+                self._mark_meter(scrub_fallback=True)
+            if error is None and said and not scrubbed_out and not (self.notices and len(said) <= 80):
                 self.tell_model(said)
         sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
@@ -1254,7 +1301,7 @@ class Watcher(Marking):
 
     def _ships_look(self, event: dict) -> None:
         context = RunContext(marking={"by": "ships", "focus": ""})
-        with self._using_run(context):
+        with self._using_run(context), self._metered("ships"):
             return self._ships_look_in_context(event)
 
     def _ships_look_in_context(self, event: dict) -> None:
@@ -1493,7 +1540,7 @@ class Watcher(Marking):
 
     def _site_look(self, sub: dict) -> None:
         context = RunContext(marking={"by": "sites", "focus": ""})
-        with self._using_run(context):
+        with self._using_run(context), self._metered("sites"):
             return self._site_look_in_context(sub)
 
     def _site_look_in_context(self, sub: dict) -> None:
@@ -1544,6 +1591,7 @@ class Watcher(Marking):
             p["n"] = count if count is not None else int(p.get("n") or 1) + 1
             p["rate_tries"], p["hold"] = tries, self.mono() + wait
             p["due"] = p["hold"]
+        self._mark_meter(outcome=metrics_mod.RATE_REQUEUED)
         self.log(f"看聊天 {ref[:4]}… 时模型限流了（第 {tries} 次），{int(wait)} 秒后自动重看，消息都还在")
         self._save()
         return True
@@ -1868,7 +1916,7 @@ class Watcher(Marking):
 
     def _operator_turn(self, line: dict) -> None:
         context = RunContext(marking={"by": "operator", "focus": ""})
-        with self._using_run(context):
+        with self._using_run(context), self._metered("operator"):
             try:
                 return self._operator_turn_in_context(line)
             finally:
@@ -1895,7 +1943,7 @@ class Watcher(Marking):
                         self.state["auto"].update(updates)
                         self._save()
                         return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
-                    return self.tell(self._autonomy_status())
+                    return self.tell(self._autonomy_status(metrics=True))
                 link = _parse_link_cmd(text)
                 said = None if link is not None else resolve_quoted_approval(text, line.get("quote"))
                 if link is not None:                                 # (「连第1个」: his answer to a parcel's candidate chats)
@@ -1926,7 +1974,11 @@ class Watcher(Marking):
         coded = False
         try:
             with self._op_lock, self._keepalive():
-                out = session.turn(said, images)
+                try:
+                    out = session.turn(said, images)
+                finally:                                            # (numbers only, taken under the lock: the next turn starts them again)
+                    if context.meter is not None and session.last_handled is None:
+                        context.meter.took(session.stats)
         except ModelError as e:
             out, coded = f"没有答上来：{e.text}", True
         except Exception as e:
@@ -1944,6 +1996,11 @@ class Watcher(Marking):
         card = "" if handled else self._card_of(session)
         if card and not coded and self._try_auto_schedule(session):  # (full automation: a send for later he just asked for is put on the schedule)
             card = self._card_of(session)
+            self._mark_meter(outcome=metrics_mod.AUTO_DONE)
+        if coded:
+            self._mark_meter(outcome=metrics_mod.ERROR)
+        elif card:
+            self._mark_meter(outcome=metrics_mod.CARD)
         self._op_at = self.mono()
         card_files = self._card_files(session, card, before) if card else []
         if card:
@@ -2012,6 +2069,8 @@ class Watcher(Marking):
         code's own before the words, e.g. which chat they are about)."""
         words = scrub(clean_terminal(text)).strip()
         remains = "\n".join(line for line in words.splitlines() if line.strip() != SCRUBBED).strip()
+        if SCRUBBED in words and (not remains or len(remains) < 6):
+            self._mark_meter(scrub_fallback=True)                    # (the model's words were scrubbed away: code's own stand in below)
         if SCRUBBED in words and (not remains or len(remains) < 6) and self.proposals is not None:
             summaries = self.proposals._open_bundle_summaries()
             if summaries:
