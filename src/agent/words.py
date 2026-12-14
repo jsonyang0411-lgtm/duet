@@ -9,8 +9,11 @@ own, or point him at an older card (「回「执行 5001」」), so what reaches
   starts with ``MODEL_MARK``, and its words went through ``scrub`` first.
 
 ``scrub`` is deliberately blunt: after NFKC and with spaces and punctuation taken out, a LINE that names 「确认卡」, or has
-「执行 / 執行 / 取消 / 已处理」 followed (anywhere later) by three or more digits, or a ``#`` and four digits, is not shown:
-it is replaced by ``SCRUBBED``.  (Two or three neighbouring lines are looked at together too: the number may be on the next line.)
+「执行 / 執行 / 取消 / 已处理」 with three or more digits RIGHT AFTER it (nothing between but a short word that leads a card
+number: 「卡 / 编号 / 号 / 第」), or a ``#`` and four digits, is not shown: it is replaced by ``SCRUBBED``.  (P8.6: the digits
+used to count anywhere later in the line, which took 「没有执行成功回执。… code 1210」 for an instruction.)  Two or three
+neighbouring lines are looked at together too: the same test on the lines joined, so it is met only when one line ENDS with
+the verb (and its lead word) and the next line that is not empty STARTS with the digits (or the verb itself is cut in two).
 A creator's chat name goes into text for the operator only through ``shown_name`` / ``framed``.
 """
 
@@ -27,7 +30,8 @@ NAME_MAX = 20
 
 _QUOTES = dict.fromkeys(map(ord, "「」『』\"'“”‘’＂＇`´"))
 _CARDISH = re.compile(r"确认卡|確認卡")
-_APPROVAL = re.compile(r"(?:执行|執行|取消|已处理|已處理).*?[0-9]{3,}")
+_LEAD = r"(?:第|卡|编号|編號|号|號){0,2}"                # 「执行第5001号」「执行卡号 5001」「取消编号5002」: still the number of a card
+_APPROVAL = re.compile(r"(?:执行|執行|取消|已处理|已處理)" + _LEAD + r"[0-9]{3,}")
 _HASH = re.compile(r"#\D{0,2}[0-9]{4}")
 
 

@@ -19,7 +19,9 @@ from .. import proposals as P
 from .. import scheduler
 from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 from ..dossier import chat_belongs_to_account, is_linked
-from ..sendkind import MAX_FILE_BYTES, MAX_FILES, SendKind, assets_of, clean_text, file_entry, sheets_of, split_messages
+from ..sendkind import (MAX_CHARS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGES, SendKind, assets_of, clean_text, file_entry, sheets_of,
+                        split_messages)
+from ..settings import own_phones, return_address_of
 from ..words import looks_like_card
 from . import write_tools as W
 from .local_tools import IMAGE_EXTS
@@ -51,13 +53,41 @@ def _files(ctx: Ctx, value: Any, to_creator: bool = True) -> List[dict]:
     return out
 
 
+NO_RETURN_ADDRESS = ("这台电脑还没有配店铺的官方退样地址（config.json 的 agent.return_address）：append_return_address 用不了。"
+                     "不要自己写地址和电话：照私人卡「退样地址」抄（playbook_read），没有那张卡就告诉店主，请他自己发。")
+
+
+def _with_return_address(settings, messages: List[str]) -> List[str]:
+    """The reply with the shop's official return address after it, as a message of its own (joined to the second one when the
+    reply already has two).  The address is the operator's own text in this machine's config.json, typed as it stands: CODE
+    puts it there, so a model never retypes a receiver, a street or a phone number (P8.6)."""
+    address = return_address_of(settings)
+    if not address:
+        raise ToolError(NO_RETURN_ADDRESS)
+    address = "\n".join(line for line in clean_text(address, own_phones(settings)).split("\n") if line.strip())
+    if any(address in m for m in messages):
+        return messages                                         # (the reply already has it, word for word)
+    if len(messages) < MAX_MESSAGES:
+        return messages + [address]
+    joined = messages[:-1] + [messages[-1] + "\n" + address]
+    if len(joined[-1]) > MAX_CHARS:
+        raise ToolError(f"话加上退样地址超过 {MAX_CHARS} 个字了：把话写短一点。")
+    return joined
+
+
 def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
     W._need(ctx)
-    W._only(args, ("chat", "text", "files", "auto_ok"))
+    W._only(args, ("chat", "text", "files", "auto_ok", "append_return_address"))
     ref = str(args.get("chat") or "").strip().lower()
     if not _REF.match(ref):
         raise ToolError("chat 写聊天的 ref（chat_list 给的那 12 位，或者这一轮开头给你的）。")
-    messages, files = split_messages(clean_text(args.get("text") if args.get("text") is not None else "")), _files(ctx, args.get("files"))
+    append = args.get("append_return_address")
+    if append is not None and not isinstance(append, bool):
+        raise ToolError("append_return_address 只能是 true 或 false。")
+    messages = split_messages(clean_text(args.get("text") if args.get("text") is not None else "", own_phones(settings)))
+    files = _files(ctx, args.get("files"))
+    if append:
+        messages = _with_return_address(settings, messages)
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
     return _file_send(settings, ctx, {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": bool(args.get("auto_ok"))})
@@ -71,7 +101,8 @@ def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
     ref = str(args.get("chat") or "").strip().lower()
     if not _REF.match(ref):
         raise ToolError("chat 写聊天的 ref（chat_list 给的那 12 位，或者这一轮开头给你的）。")
-    messages, files = split_messages(clean_text(args.get("text") if args.get("text") is not None else "")), _files(ctx, args.get("files"))
+    messages = split_messages(clean_text(args.get("text") if args.get("text") is not None else "", own_phones(settings)))
+    files = _files(ctx, args.get("files"))
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
     try:
@@ -167,7 +198,8 @@ def _chat_scope(ctx: Ctx, args: dict) -> ToolResult:
     """Queue "look at this chat" (``ours``) or "never mind this chat" (``ignore``) with a one-line reason.  The mark is only QUEUED
     (through ``ctx.scope``, the way ``notify_operator`` queues its message): the WeChat door applies it after the look / the
     operator's turn, the terminal door prints it and writes nothing.  A chat a dossier links is never ``ignore``; in a look at one
-    chat only that chat can be marked; the operator's own chat can never be marked (the door refuses it)."""
+    chat only that chat can be marked; the operator's own chat can never be marked (the door refuses it).  A chat this run cut
+    off a dossier is not ``ignore`` in the same run, except in the operator's own session (``ctx.by == "operator"``)."""
     W._only(args, ("chat", "scope", "why"))
     ref = str(args.get("chat") or "").strip().lower()
     if not _REF.match(ref):
@@ -184,7 +216,9 @@ def _chat_scope(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("别在 why 里写「确认卡」，也别写「执行 编号」「取消 编号」「#编号」这样的话。")
     if ctx.focus and ref != ctx.focus:
         raise ToolError(f"这一轮是在看另一个聊天（{ctx.focus}）：只能标正在看的这个。")
-    if scope == "ignore" and ref in ctx.unlinked:
+    if scope == "ignore" and ref in ctx.unlinked and ctx.by != "operator":
+        # (P8.6: in the operator's own chat 「这个群解绑、以后不看」 is ONE sentence of his and both halves are his to say; a look
+        # that cut a chat off a dossier by itself still may not drop the chat in the same run)
         raise ToolError("这个聊天这一轮刚从档案里断开过：同一轮里不能再标成不看。断错了就连回去，或者告诉店主，由他定。")
     if scope == "ignore":
         try:
@@ -202,7 +236,9 @@ def register(registry: Registry, settings) -> None:
     registry.add(Tool(
         "propose_wechat_send",
         "为店主列一张「往微信聊天里发话」的确认卡。chat 写聊天的 ref（chat_list 给的，或者这一轮开头给你的）；text 是要发的话，"
-        "会原样一个字一个字打出去：不能有花括号占位符、〈手机N〉、手机号，最多 1500 字；按空行分成最多两条发（话越短越好，写法看「话术」那张卡）；"
+        "会原样一个字一个字打出去：不能有花括号占位符、〈手机N〉、手机号（店铺自己公开的退样 / 售后电话除外），最多 1500 字；"
+        "按空行分成最多两条发（话越短越好，写法看「话术」那张卡）；要给她退样地址就写 append_return_address=true，"
+        "程序把店里配好的官方退样地址（收件人、电话、地址）原样接在后面，你不用也不要自己写地址和电话，合作群里也可以这样发；"
         "files 是要一起发的文件（最多 9 个，每个 20 MB 内，只能是 png jpg jpeg gif webp pdf xlsx xls docx pptx zip）：只能来自 outbox/"
         "（工具做好的：填好的表、手卡的图）或者 assets/（店里自己的素材：货盘图、店铺卡、商品图，用 asset_list 找）；别人发来的文件（文件/、图片/）不能直接转发，"
         "不能是 对图单/ 寄样单/ 填表/ 里的东西；要说的话写在 text 里。填表工具做出来的文件，确认卡上会列出里面改了什么。预览会查聊天现在叫什么、是群还是私聊；"
@@ -211,7 +247,8 @@ def register(registry: Registry, settings) -> None:
             "chat": {"type": "string", "description": "聊天的 ref（12 位十六进制）"},
             "text": {"type": "string", "description": "要发的话，原样发；空行把它分成两条"},
             "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}, "description": "outbox/ 里的文件或 assets/ 里店里的素材，跟在最后一条后面发"},
-            "auto_ok": {"type": "boolean", "description": "常规、有把握、符合「微信里做事」里自动发口径的填 true（仅当店主打开对应自动开关时才会自动发）；拿不准、超规矩或需审的留 false"}},
+            "auto_ok": {"type": "boolean", "description": "常规、有把握、符合「微信里做事」里自动发口径的填 true（仅当店主打开对应自动开关时才会自动发）；拿不准、超规矩或需审的留 false"},
+            "append_return_address": {"type": "boolean", "description": "true = 程序在这段话后面接上店铺的官方退样地址（config.json 的 agent.return_address；没配会告诉你）"}},
          "required": ["chat", "text"], "additionalProperties": False},
         WRITE, lambda ctx, args: _send(settings, ctx, args)))
     registry.add(Tool(

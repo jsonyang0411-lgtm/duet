@@ -47,6 +47,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDE
                     PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind, DocKind, Kind, Outcome, OrderKind, PlatformKind,
                     Preview, digest_of, plain, preview_now, refusal, safe, state_name, tail)
 from .sendkind import SendKind
+from .settings import own_phones
 from .words import CARD_MARK
 
 
@@ -54,13 +55,89 @@ _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4
                        "９": "9", "＃": "#", "　": " ", "\u00a0": " "})
 _END = re.compile(r"(?:\r\n|\n|\r)\Z")
 _SEP = r"(?:[ \t]*[、,，和与及][ \t]*|[ \t]+)"
-_ITEM = r"[1-9][0-9]{0,2}"
+_ITEM = r"[1-9][0-9]{0,8}"                      # an item's number, or (P8.6) one-digit items written together: 「1234」
+_TO = r"[ \t]*(?:[-－–—~～〜]|到|至)[ \t]*"       # (P8.6) 「1-4」「1～4」「1到4」「1至4」: every item from the first to the last
+_TOKEN = _ITEM + r"(?:" + _TO + _ITEM + r")?"
+_TOKEN_RE = re.compile(r"(" + _ITEM + r")(?:" + _TO + r"(" + _ITEM + r"))?")
 _CANCEL_WORDS = {"取消", "不发", "不建", "不做", "跳过", "不用做"}
 _CMD = re.compile(
     r"(执行|取消|看|已处理|不发|不建|不做|跳过|不用做)[ \t]*#?[ \t]*([1-9][0-9]{0,5})"
-    r"(?:[ \t]*的[ \t]*(" + _ITEM + r"(?:" + _SEP + _ITEM + r")*)"
+    r"(?:[ \t]*的[ \t]*(" + _TOKEN + r"(?:" + _SEP + _TOKEN + r")*)"
     r"|[ \t]*(?:的[ \t]*)?(全部|所有|都执行))?(?:[ \t]*。)?")
 _CMD_ALL_FIRST = re.compile(r"全部[ \t]*执行[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*。)?")
+ITEM_MAX = 999                                  # an item's own number is never longer than three digits
+RANGE_MAX = 60                                  # 「1-4」 names at most this many items
+
+
+class Items(list):
+    """The items of an approval line as they read plainly (``[1, 3]``; a list like any other), with ``tokens``: how each one was
+    WRITTEN, ``(first, last or None)`` as digit strings.  What 「1234」 or 「2-5」 means depends on the items the card has, so
+    ``read_items`` settles it there (``Proposals._pick``); nothing is ever carried out from the plain reading of such a line."""
+
+    tokens: tuple = ()
+
+
+def compact_digits(digits: str) -> bool:
+    """Could ``digits`` be several one-digit items written together (「1234」)?  Two or more, each 1-9, none twice."""
+    return len(digits) >= 2 and "0" not in digits and len(set(digits)) == len(digits)
+
+
+def _items_of(text: str) -> Optional[Items]:
+    """The items part of a command line; None when a number in it can be neither an item (at most three digits) nor items
+    written together, or a range names an item past ``ITEM_MAX``: such a line is not a command."""
+    tokens, flat = [], []
+    for first, last in _TOKEN_RE.findall(text):
+        if last:
+            if len(first) > 3 or len(last) > 3:
+                return None
+            lo, hi = int(first), int(last)
+            flat += list(range(lo, hi + 1)) if lo <= hi and hi - lo < RANGE_MAX else [lo, hi]
+        else:
+            if len(first) > 3 and not compact_digits(first):
+                return None
+            flat.append(int(first))
+        tokens.append((first, last or None))
+    out = Items(dict.fromkeys(flat))
+    out.tokens = tuple(tokens)
+    return out
+
+
+def read_items(tokens, have) -> Tuple[List[int], str]:
+    """``(the items the operator named, "")`` or ``([], what is wrong)``, for a card whose items are ``have``.
+
+    * 「2-5」: every item from 2 to 5, all of which must be there (the smaller one first);
+    * 「1234」: the items 1, 2, 3 and 4, when every digit is 1-9, none comes twice and each of them is an item of this card;
+    * a number that is an item of this card AND reads as items written together (「12」 on a card of twelve) is refused, with
+      both ways of writing it unmistakably; a number that is neither is refused as before.  Nothing is guessed."""
+    out: List[int] = []
+    missing: List[int] = []
+    for first, last in tokens:
+        if last is not None:
+            lo, hi = int(first), int(last)
+            if lo > hi:
+                return [], f"「{first}-{last}」写反了：区间要小的在前（{last}-{first}）"
+            if hi - lo >= RANGE_MAX:
+                return [], f"「{first}-{last}」太长了：一次最多 {RANGE_MAX} 项"
+            missing += [n for n in range(lo, hi + 1) if n not in have]
+            out += range(lo, hi + 1)
+            continue
+        whole, digits = int(first), [int(c) for c in first]
+        split = compact_digits(first) and all(d in have for d in digits)
+        if whole in have and split:
+            apart = "、".join(map(str, digits))
+            return [], (f"「{first}」有两种读法（第 {first} 项，或者第 {apart} 项）：要第 {first} 项请写「{first}-{first}」，"
+                        f"要第 {apart} 项请写「{apart}」")
+        if whole in have:
+            out.append(whole)
+        elif split:
+            out += digits
+        elif compact_digits(first) and len(first) > 3:      # (longer than any item's number: it can only have been items written together)
+            missing += [d for d in digits if d not in have]
+        else:
+            missing.append(whole)
+    if missing:
+        return [], "没有第 " + "、".join(map(str, dict.fromkeys(missing))) + " 项"
+    return list(dict.fromkeys(out)), ""
 
 
 def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
@@ -76,15 +153,18 @@ def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
     m = _CMD.fullmatch(line)
     if m is not None:
         verb, number = m.group(1), int(m.group(2))
-        items = list(dict.fromkeys(int(x) for x in re.split(_SEP, m.group(3)))) if m.group(3) else None
+        items = _items_of(m.group(3)) if m.group(3) else None
+        if m.group(3) and items is None:
+            return None
     else:
         m = _CMD_ALL_FIRST.fullmatch(line)
         if m is None:
             return None
         verb, number, items = "执行", int(m.group(1)), None
     verb = "取消" if verb in _CANCEL_WORDS else verb
-    if (verb == "看" and items is not None) or (verb == "已处理" and (items is None or len(items) != 1)):
-        return None
+    if (verb == "看" and items is not None) or (verb == "已处理" and (items is None or len(items) != 1 or len(items.tokens[0][0]) > 3
+                                                                    or items.tokens[0][1] is not None)):
+        return None                                         # (「已处理」 names ONE item by its own number: never a range, never 「12」 as two)
     return verb, number, items
 
 
@@ -246,7 +326,8 @@ class Proposals:
         self._guard_single_xhs(ctx, kind, payload)
         k = self.kinds[kind]
         ids = k.ids(payload)
-        shown = [safe(x, ids) for x in lines]
+        keep = own_phones(self.settings) if kind == "send" else ()     # (P8.6: the shop's own public numbers stay whole on a send's card)
+        shown = [safe(x, ids, keep) for x in lines]
         now = self._now()
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
@@ -422,8 +503,16 @@ class Proposals:
             return self._cancel(number, every, items, said) if verb == "取消" else self._release(number, every, items[0], said)
         return self._approve(number, every, items, said, say)
 
-    def _pick(self, number, every, wanted, said):
+    def _pick(self, number, every, wanted, said, compact: bool = True):
+        """The items of card ``number`` the line named (all of them when it named none), or the refusal.  ``compact``: 「1234」
+        and 「2-5」 are read against this card's items (``read_items``); not for 「已处理」, which names one item."""
         have = {it["n"]: it for it in every}
+        tokens = getattr(wanted, "tokens", None)
+        if wanted and tokens and compact:
+            wanted, problem = read_items(tokens, have)
+            if problem:
+                tell = f"#{number} 上{problem}，什么都没动。" if problem.startswith("没有第") else f"#{number}：{problem}。什么都没动。"
+                return None, Handled(tell, f"{said}，{tell}")
         missing = [n for n in wanted or [] if n not in have]
         if missing:
             tell = f"#{number} 上没有第 {'、'.join(map(str, missing))} 项，什么都没动。"
@@ -445,7 +534,7 @@ class Proposals:
         return Handled(tell, f"{said}，{tell.replace(chr(10), ' ')}")
 
     def _release(self, number, every, n, said) -> Handled:
-        chosen, bad = self._pick(number, every, [n], said)
+        chosen, bad = self._pick(number, every, [n], said, compact=False)
         if bad:
             return bad
         it = chosen[0]

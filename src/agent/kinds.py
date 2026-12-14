@@ -77,12 +77,13 @@ def plain(text) -> str:
     return _CTRL.sub(LINE_MARK, text)
 
 
-def safe(text, ids=()) -> str:
-    """A line as a person reads it here: one line, the creators' ids by their last 4, phones masked."""
+def safe(text, ids=(), keep=()) -> str:
+    """A line as a person reads it here: one line, the creators' ids by their last 4, phones masked.  ``keep`` (P8.6): the
+    shop's own public numbers (``settings.own_phones``), which stay whole."""
     text = plain(text)
     for one in sorted({str(i).strip() for i in ids if len(str(i).strip()) > 4}, key=len, reverse=True):
         text = text.replace(one, tail(one))
-    return _PHONE.sub(r"\1****\2", text)
+    return _PHONE.sub(lambda m: m.group(0) if m.group(0) in keep else f"{m.group(1)}****{m.group(2)}", text)
 
 
 def last_fingerprint(out: str) -> str:
@@ -667,6 +668,10 @@ class OrderKind(_AssistKind):
             if not line.lstrip().startswith("手机 "):
                 model.append(line)
         card, model = self._compact_preview(_tidy(card)), _tidy(model)
+        note = str(payload.get("courier_note") or "")
+        if note:                                  # (P8.6: nobody named a courier; ``courier.choose`` did, and this is why)
+            at = next((i for i, x in enumerate(card) if x.strip().startswith("快递：")), len(card) - 1)
+            card.insert(at + 1, "  " + safe(note))
         found = last_fingerprint(out)
         if rc != 0 or not found:
             return Preview(False, problems=model[-40:] or [f"预览没有给出结果（退出码 {rc}）"])

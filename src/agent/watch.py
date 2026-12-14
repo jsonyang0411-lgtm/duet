@@ -45,6 +45,7 @@ import argparse
 import contextlib
 import json
 import os
+import random
 import re
 import secrets
 import signal
@@ -78,7 +79,7 @@ from .marking import Marking
 from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
-from .proposals import _FULL, parse_line
+from .proposals import _FULL, compact_digits, parse_line
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
 from .sendkind import assets_of, attach_path, sheets_of
 from .watchstate import (CANDIDATE_KEEP_SEC, CANDIDATES_KEPT, SAVED_PENDING, SETTLE_SEC, _fresh_state, _int, _num,  # noqa: F401
@@ -114,8 +115,10 @@ _QUOTE_APPROVE = {"执行", "執行", "建", "发", "确认", "確認", "通过"
 _QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "不做", "跳过", "不用做", "取消吧", "不做吧", "跳过吧", "不用做吧"}
 _CN_ITEM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6",
             "七": "7", "八": "8", "九": "9", "十": "10", "十一": "11", "十二": "12"}
-_ITEM_NUMBER = r"(?:[1-9][0-9]{0,2}|十二|十一|十|[一二三四五六七八九])"
-_SHORT_ITEM = rf"(?:第[ \t]*)?{_ITEM_NUMBER}(?:[ \t]*(?:条|项|項))?"
+_ITEM_NUMBER = r"(?:[1-9][0-9]{0,8}|十二|十一|十|[一二三四五六七八九])"     # (P8.6: 「1234」 = the items 1, 2, 3 and 4 written together)
+_SHORT_TO = r"[ \t]*(?:[-－–—~～〜]|到|至)[ \t]*"                             # (P8.6: 「1-4」「1～4」「1到4」「1至4」)
+_SHORT_ITEM = rf"(?:第[ \t]*)?{_ITEM_NUMBER}(?:{_SHORT_TO}(?:第[ \t]*)?{_ITEM_NUMBER})?(?:[ \t]*(?:条|项|項))?"
+_SHORT_TOKEN = re.compile(rf"({_ITEM_NUMBER})(?:{_SHORT_TO}(?:第[ \t]*)?({_ITEM_NUMBER}))?")
 _SHORT_SEP = r"(?:[ \t]*[、,，和与及][ \t]*|[ \t]+)"
 _QUOTE_SUBSET = re.compile(
     rf"^(?:只[ \t]*)?(?:执行|執行|建|发|确认|確認)[ \t]*(?:的[ \t]*)?(?P<items>{_SHORT_ITEM}(?:{_SHORT_SEP}{_SHORT_ITEM})*)$")
@@ -139,15 +142,35 @@ def _parse_short_approval(text: Any) -> Optional[Tuple[str, Optional[str]]]:
         return ("取消", None)
     sub = _QUOTE_SUBSET.fullmatch(cleaned)
     if sub:
-        items = "、".join(_CN_ITEM.get(x, x) for x in re.findall(_ITEM_NUMBER, sub.group("items")))
-        return ("执行", items)
+        items = _short_items(sub.group("items"))
+        return ("执行", items) if items else None
     return None
+
+
+def _short_items(text: str) -> str:
+    """The items of a short approval as ``parse_line`` reads them (「1、3」「1-4」「1234」); "" when a number in it can be
+    neither an item (three digits at most) nor one-digit items written together (``proposals.compact_digits``), or one end
+    of a range is longer than an item's number: such a line stays ordinary words.  What 「1234」 means is settled against
+    the card's own items when the line is carried out (``proposals.read_items``), never here."""
+    out = []
+    for first, last in _SHORT_TOKEN.findall(text):
+        first, last = _CN_ITEM.get(first, first), _CN_ITEM.get(last, last)
+        if last:
+            if len(first) > 3 or len(last) > 3:
+                return ""
+            out.append(f"{first}-{last}")
+        elif len(first) > 3 and not compact_digits(first):
+            return ""
+        else:
+            out.append(first)
+    return "、".join(out)
 
 
 def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
     """Turn a short approval/cancel reply that quotes a real code-sent confirmation card (``CARD_MARK`` + ``确认卡 #N``)
     into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
-    or unquoted short words).  This runs BEFORE a bare command is parsed, so 「执行1」 here is item 1 of the quoted card."""
+    or unquoted short words).  This runs BEFORE a bare command is parsed, so 「执行1」 here is item 1 of the quoted card, and
+    (P8.6) 「执行1234」 its items 1 to 4 and 「发1-4」 the same (``执行 N 的 1234`` / ``执行 N 的 1-4``)."""
     if not isinstance(quote, str) or not quote.lstrip().startswith(CARD_MARK):
         return None
     found = _QUOTE_BUNDLE.search(quote)
@@ -272,6 +295,7 @@ class Watcher(Marking):
         self.settings, self.relay, self.registry, self.client, self.proposals = settings, relay, registry, client, proposals
         self.clock, self._sleep, self._save_on, self._own_mail = clock, sleep, save, not keep_mail
         self.mono = mono or (time.monotonic if clock is time.time else clock)
+        self._rate_rand = random.uniform                            # (how long a rate-limited look waits inside its window)
         self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + msg, file=sys.stderr, flush=True))
         self.path = Path(settings.agent_home) / "watch.json"
         self._state_lock = threading.RLock()
@@ -590,7 +614,8 @@ class Watcher(Marking):
             if p is None:
                 pending[ref] = {"kind": kind, "since": at, "first": now, "due": now + settle, "n": count}
             else:                                                   # a new event pushes it, but not past 180 s after the first
-                p.update(kind=kind, due=min(now + settle, p["first"] + SETTLE_MAX_SEC), n=p["n"] + count)
+                p.update(kind=kind, due=max(min(now + settle, p["first"] + SETTLE_MAX_SEC), float(p.get("hold") or 0)),
+                         n=p["n"] + count)                           # (… and never to before a rate limit's wait is over)
 
     def _hand(self, ref: str, at: float) -> None:
         """A line of this account's own: the operator answered that chat by hand.  Its proposed sends are void (whatever the chat's
@@ -763,6 +788,11 @@ class Watcher(Marking):
         if isinstance(error, RelayError) and error.status != 0 and not self._card_of(session) and not self.notices:
             return self._unreadable(ref, p, error)
         label = framed(name)
+        if isinstance(error, ModelError) and error.kind == "rate" and not self._card_of(session) and not self.notices \
+                and self._requeue_rate(ref, p, session, since, int(p.get("n") or 1) if not p.get("again") else None):
+            return
+        p.pop("rate_tries", None)                                    # (this look ended some other way: the count of limits IN A ROW starts again)
+        p.pop("hold", None)
         with self._state_lock:
             self._apply_marks("look", session.ctx.unlinked)
             self._note_unlinks(session)
@@ -1491,6 +1521,39 @@ class Watcher(Marking):
                 self.tell(f"{label}的网站回执没写上（{type(e).__name__}）：网站还留着这份提交，下轮再试")
         self._save()
 
+    def _requeue_rate(self, ref: str, p: dict, session: Session, since: float, count: Optional[int]) -> bool:
+        """A look the model's rate limit ended (HTTP 429 / 529 after ``llm.py``'s own three tries) before it proposed or asked
+        anything: the chat goes back on the list for a random ``agent.rate_requeue_sec`` (60-120 s) with the ``since`` this
+        look started from (lines that came in while it ran had moved it forward: ``_schedule``), so the same lines are read
+        again and none is lost.  Nothing is counted against the chat (not a first-look try, not an unreadable try) and the
+        operator gets no error line.  False (the caller reports the failure as before): the chat is not on the waiting list
+        (a look asked for by hand), or this was the ``agent.rate_requeue_max``-th time in a row.  ``count``: the look's own
+        number of events (None: more came meanwhile and ``p`` counts only those)."""
+        low, high = self._rate_window()
+        most = getattr(self.settings, "rate_requeue_max", settings_mod.DEFAULTS["rate_requeue_max"])
+        most = most if isinstance(most, int) and not isinstance(most, bool) else settings_mod.DEFAULTS["rate_requeue_max"]
+        tries = int(p.get("rate_tries") or 0) + 1
+        with self._state_lock:
+            if tries > most or self.state["pending"].get(ref) is not p:
+                return False
+            self._apply_marks("look", session.ctx.unlinked)          # (what the look marked before the limit stays marked)
+            self._note_unlinks(session)
+            wait = self._rate_rand(low, high)
+            p.pop("again", None)                                     # (lines that came meanwhile are read by the same next look)
+            p["since"] = min(float(since), float(p.get("since") or since))
+            p["n"] = count if count is not None else int(p.get("n") or 1) + 1
+            p["rate_tries"], p["hold"] = tries, self.mono() + wait
+            p["due"] = p["hold"]
+        self.log(f"看聊天 {ref[:4]}… 时模型限流了（第 {tries} 次），{int(wait)} 秒后自动重看，消息都还在")
+        self._save()
+        return True
+
+    def _rate_window(self) -> Tuple[float, float]:
+        window = getattr(self.settings, "rate_requeue_sec", None)
+        if not (isinstance(window, (list, tuple)) and len(window) == 2 and all(_num(x) for x in window) and 0 < window[0] <= window[1]):
+            window = settings_mod.DEFAULTS["rate_requeue_sec"]
+        return float(window[0]), float(window[1])
+
     def _unreadable(self, ref: str, p: dict, e: RelayError) -> None:
         """One chat that cannot be read (or looked at) must not hold the others back: it is counted and put off; after the fifth
         try it is dropped and the operator is told."""
@@ -1858,7 +1921,8 @@ class Watcher(Marking):
         context.notices, context.marks_q = [], []
         context.levels, context.decisions, context.held_why = [], 0, ""
         context.marking = {"by": "operator", "focus": ""}
-        session.ctx.unlinked.clear()                                # (a chat cut off a dossier in this turn cannot be marked ignore in it)
+        session.ctx.unlinked.clear()                                # (what THIS turn cuts off a dossier; in his own session it may be
+                                                                    # marked ignore in the same turn: wechat_tools._chat_scope)
         coded = False
         try:
             with self._op_lock, self._keepalive():

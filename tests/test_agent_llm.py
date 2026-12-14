@@ -309,11 +309,13 @@ def test_http_429_is_retried_once_after_a_pause(tmp_path, server):
     assert len(server.requests) == 2 and slept == [3.0]
 
 
-def test_http_429_twice_is_rate(tmp_path, server):
-    server.add(Step({"error": {"message": "slow"}}, 429), Step({"error": {"message": "slow"}}, 429), Step(oa("不该读到")))
+def test_http_429_four_times_is_rate(tmp_path, server):
+    # P8.6: a rate limit is asked again three times (2 s, 6 s, 15 s), not once
+    server.add(*[Step({"error": {"message": "slow"}}, 429) for _ in range(4)], Step(oa("不该读到")))
+    slept = []
     with pytest.raises(ModelError) as e:
-        client_for(tmp_path, server).chat("s", [user(text("q"))], [])
-    assert e.value.kind == "rate" and len(server.requests) == 2
+        client_for(tmp_path, server, slept=slept).chat("s", [user(text("q"))], [])
+    assert e.value.kind == "rate" and len(server.requests) == 4 and slept == [2.0, 6.0, 15.0]
 
 
 def test_http_500_is_network_retried_once(tmp_path, server):
@@ -480,8 +482,8 @@ def test_anthropic_user_image_and_thinking_blocks_round_trip(tmp_path, server):
 
 
 def test_anthropic_stop_reasons_and_errors(tmp_path, server):
-    server.add(Step(an("半句", stop="max_tokens")), Step(an("x", stop="refusal")), Step({"error": {"message": "Overloaded"}}, 529),
-               Step({"error": {"message": "Overloaded"}}, 529), Step({"error": {"message": "invalid x-api-key"}}, 401),
+    server.add(Step(an("半句", stop="max_tokens")), Step(an("x", stop="refusal")),
+               *[Step({"error": {"message": "Overloaded"}}, 529) for _ in range(4)], Step({"error": {"message": "invalid x-api-key"}}, 401),
                Step({"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens: too large"}}, 400))
     c = client_for(tmp_path, server, "anthropic")
     assert c.chat("s", [user(text("q"))], []).stop == "length"
@@ -490,7 +492,7 @@ def test_anthropic_stop_reasons_and_errors(tmp_path, server):
             c.chat("s", [user(text("q"))], [])
         assert e.value.kind == kind
     assert "too large" in e.value.text
-    assert len(server.requests) == 6   # the 529 was retried once, the 401 and 400 were not
+    assert len(server.requests) == 8   # the 529 was asked again three times (P8.6), the 401 and 400 were not
 
 
 def test_anthropic_tool_choice_none(tmp_path, server):

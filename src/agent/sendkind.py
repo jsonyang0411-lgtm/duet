@@ -23,8 +23,8 @@ from typing import Any, Callable, List, Optional, Tuple
 from . import changes, scheduler
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
-from .settings import autonomy_of
-from .phones import mask_phones, phone_in, phone_spans, texts_of   # noqa: F401 (the ONE phone reader; the tools import it from here)
+from .settings import autonomy_of, own_phones
+from .phones import foreign_phone_in, mask_phones, phone_in, phone_spans, texts_of   # noqa: F401 (the ONE phone reader; the tools import it from here)
 from .wechat import Relay, RelayError
 from .words import framed
 
@@ -53,9 +53,10 @@ UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "�
           "unknown": "连不上机器人，不知道它收到没有"}
 
 
-def clean_text(value: Any) -> str:
+def clean_text(value: Any, own: Any = ()) -> str:
     """The words as they will be typed, or ``ToolError`` saying what is wrong with them.  The checks read the NFKC form; what is
-    typed is the words as written (NFKC would turn 「，」 into 「,」)."""
+    typed is the words as written (NFKC would turn 「，」 into 「,」).  ``own`` (P8.6, ``settings.own_phones``): the shop's own
+    public numbers, 11 digits each; a text may carry these (the return warehouse's phone in the return address) and no other."""
     if not isinstance(value, str):
         raise ToolError("text 要是一段文字（只发文件时写空字符串）。")
     text = value.replace("\r\n", "\n").strip()
@@ -68,8 +69,9 @@ def clean_text(value: Any) -> str:
         raise ToolError("要发的话里有花括号：像是没填的占位符（{…}），发出去就是原样的字。写成最后要发的话。")
     if _MASKED.search(norm):
         raise ToolError("要发的话里有〈手机N〉〈证件N〉这样的占位符：它是给你读聊天时看的，不是要发的字，也别把号码写进给达人的话。")
-    if phone_in(text):
-        raise ToolError("要发的话里有手机号：卡片上会打码，店主看不全，不发。要给她号码请让店主自己发。")
+    if foreign_phone_in(text, own):
+        raise ToolError("要发的话里有手机号：卡片上会打码，店主看不全，不发。要给她号码请让店主自己发。"
+                        + ("（店铺自己公开的退样 / 售后电话可以发，这个号码不是其中之一。）" if own else ""))
     if len(text) > MAX_CHARS:
         raise ToolError(f"要发的话有 {len(text)} 个字，最多 {MAX_CHARS}：分短一点（一两句就够）。")
     return text
@@ -312,7 +314,8 @@ class SendKind(Kind):
             images += pictures
         lines.append("批准一次，到点自动发，不再问；到点以前要撤回就回「取消定时 编号」（编号批准以后告诉你）。要发的就是上面的字，一个字不改。"
                      if later else "发出去就收不回来；要发的就是上面的字，一个字不改。")
-        return Preview(True, [safe(x) for x in lines], None, payload={"name": name, "chat_kind": chat["kind"]},
+        own = own_phones(self.s)                           # (the shop's own public numbers are shown whole: he checks them)
+        return Preview(True, [safe(x, keep=own) for x in lines], None, payload={"name": name, "chat_kind": chat["kind"]},
                        images=list(dict.fromkeys(images)))
 
     def _inside(self, files: List[dict]) -> Tuple[List[str], List[str], List[str]]:

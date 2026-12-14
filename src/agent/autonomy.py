@@ -11,7 +11,8 @@
   - **L0**: only replies, each of them routine (the model marked it, no chat warning, no blocked word, files only from the
     shop's ``assets/`` or cards ``handcard_make`` rendered without a red 「待定」 or a cut line): sent.
   - **L1**: also a standard write: a sample order (not a second one within 7 days, not a loan, at most N hats, an allowed
-    courier, every picture matched (a submission of the picking site needs none), nothing on the card that asks for a second
+    courier (``allowed_express``, and the ones ``agent.sample_logistics`` chooses by itself unless that list was written
+    in config.json), every picture matched (a submission of the picking site needs none), nothing on the card that asks for a second
     look), a return order, a platform action of the allowed list at no more than the allowed commission.  The door carries the
     items out in the card's order and stops at the first that is not ``done`` (the reply that would have announced it is NOT
     sent; the operator gets what happened and the rest of the card).
@@ -31,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from . import scheduler, selfcheck
+from . import courier, scheduler, selfcheck
 from .autosend import can_auto_send, policy_of, send_block_reason, status_line
 from .proposals import _FULL
 from .settings import AUTONOMY_MODES, RECEIPT_MODES, autonomy_of, autonomy_written
@@ -146,7 +147,11 @@ def _order_why(settings: Any, eff: dict, it: dict, by: str) -> str:
         return "spec_unreadable"
     if not hats or count > int(sample["max_items_per_order"]):
         return "too_many_hats"
-    if str(spec.get("logistics") or "ZTO").upper() not in {str(x).upper() for x in sample["allowed_express"]}:
+    express = {str(x).upper() for x in sample["allowed_express"]}
+    if "allowed_express" not in (autonomy_written(settings).get("allow_auto_sample_order") or {}):
+        express.update(courier.defaults(settings))         # (P8.6: the couriers ``agent.sample_logistics`` chooses by itself are
+                                                           # standard too, unless config.json wrote its own narrower list)
+    if str(spec.get("logistics") or "ZTO").upper() not in express:
         return "express"
     if sample["require_all_matched"] and by != "sites" and not payload.get("loan") \
             and not any(str(line).strip().startswith("对图单：全部") for line in it.get("lines") or []):

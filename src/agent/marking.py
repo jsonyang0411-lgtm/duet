@@ -65,7 +65,8 @@ class Marking:
             now = self.clock()
             self.scopes.forget_links()
             refused = ref == self.admin_ref or scope not in (OURS, IGNORE) or (
-                scope == IGNORE and (ref in unlinked or not self.scopes.readable(now) or self.scopes.linked(ref, now)))
+                scope == IGNORE and ((ref in unlinked and by != "operator")      # (P8.6: his own sentence may unlink AND drop a chat)
+                                     or not self.scopes.readable(now) or self.scopes.linked(ref, now)))
             if refused:
                 self.log(f"聊天 {ref[:4]}… 的标记没有记（{scope}）")
                 continue

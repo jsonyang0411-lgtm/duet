@@ -92,6 +92,7 @@ class Ctx:
     by: str = ""                        # who runs this session: "look" (a look at one chat), "ships" (a look for a parcel), "operator" (his own session); "" = the terminal (the operator at the keyboard)
     focus_account: str = ""             # a look for a parcel: the creator's platform account the ERP gave (what the chats it proposes into are checked against)
     unlinked: Dict[str, str] = field(default_factory=dict)    # chats this run cut off a dossier (ref -> the creator's name): they cannot be marked ``ignore`` in the same run
+    sales: Dict[str, float] = field(default_factory=dict)     # "dy:<account>" -> the sales figure ``site_tier_check`` read in this session (courier.py: ``dy_vip_min_sales``)
 
     def __post_init__(self) -> None:
         store = self.proposals

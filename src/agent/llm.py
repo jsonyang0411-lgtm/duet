@@ -65,6 +65,10 @@ IMAGE_MAX_BYTES = 5 << 20       # a picture sent as it is must not be bigger
 IMAGE_READ_MAX = 40 << 20       # a file bigger than this is not even read
 RETRY_KINDS = ("timeout", "network", "rate")
 RETRY_PAUSE = 2.0
+RATE_BACKOFF_SEC = (2.0, 6.0, 15.0)   # HTTP 429 / 529: asked again after each of these (``provider["rate_backoff_sec"]``)
+RATE_BACKOFF_CAP_SEC = 30.0     # … or after the server's own Retry-After when that is longer, up to here (``rate_backoff_cap_sec``)
+RATE_STAGGER_SEC = 1.0          # requests that waited out one cooldown together start this far apart (behind the one that was refused)
+RATE_STAGGER_MAX = 8            # … the ninth and later ones all start with the eighth
 OPTIONAL_FIELDS = ("thinking", "temperature", "cache_control", "output_config")   # a 400 may cost a request each of these
 NAMED_BY = {"thinking": ("thinking", "budget_tokens"), "temperature": ("temperature",),     # how a 400 names each one
             "cache_control": ("cache_control", "cache control"), "output_config": ("output_config", "effort")}
@@ -341,6 +345,36 @@ def _optional_in(body: Dict[str, Any]) -> List[str]:
     return sent
 
 
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf")
+
+
+class RateGate:
+    """The cooldown every request of one client shares (P8.6).  The looks ask from several threads: when the server tells
+    one of them to slow down (429 / 529), the others would each walk into the same refusal a moment later and each start a
+    back-off of its own.  ``hold`` notes until when the server asked for quiet; ``pause`` is how long a request that is
+    about to start should wait for it: the rest of the cooldown (when the refused request itself goes again), and
+    ``RATE_STAGGER_SEC`` more for itself and for every request already waiting, so they do not all start in the same
+    instant either."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock, self._lock = clock, threading.Lock()
+        self._until, self._queue = 0.0, 0
+
+    def hold(self, seconds: float) -> None:
+        with self._lock:
+            self._until = max(self._until, self._clock() + max(0.0, float(seconds)))
+
+    def pause(self) -> float:
+        with self._lock:
+            left = self._until - self._clock()
+            if left <= 0:
+                self._queue = 0
+                return 0.0
+            self._queue = min(self._queue + 1, RATE_STAGGER_MAX)
+            return left + self._queue * RATE_STAGGER_SEC
+
+
 # ── the client ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Client:
@@ -350,6 +384,7 @@ class Client:
         self._dropped: set = set()                 # optional request fields this server does not know (``_optional_in``)
         self._taken: set = set()                   # … and the ones a request that was answered carried: it does know them
         self._lock = threading.Lock()              # the looks ask from several threads: both sets are read and written under it
+        self._gate = RateGate()                    # … and one cooldown after a 429 / 529 (``variant`` clients share it)
 
     def variant(self, thinking: str) -> "Client":
         """This client asking with another thinking level.  What was learnt about the server (``_dropped``, ``_taken``)
@@ -357,7 +392,7 @@ class Client:
         if thinking not in THINKING_LEVELS or thinking == self.provider.get("thinking"):
             return self
         other = Client.__new__(type(self))
-        other.__dict__.update(self.__dict__)       # (the same sets, lock and ``_sleep``)
+        other.__dict__.update(self.__dict__)       # (the same sets, lock, rate gate and ``_sleep``)
         other.provider = {**self.provider, "thinking": thinking}
         return other
 
@@ -375,15 +410,40 @@ class Client:
             self._dropped.update(names)
 
     def chat(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str = "auto") -> Reply:
-        """One request.  ``tool_choice="none"`` keeps the tool definitions but forbids calling them."""
-        for attempt in (1, 2):
+        """One request.  ``tool_choice="none"`` keeps the tool definitions but forbids calling them.
+
+        A timeout or a network error is asked again once.  A rate limit (429 / 529) is asked again after each of
+        ``rate_backoff_sec`` (2 s, 6 s, 15 s; the server's Retry-After when it is longer, ``rate_backoff_cap_sec`` at most),
+        and the wait is noted on the gate every thread of this client shares: a request that starts meanwhile waits it out
+        first instead of collecting a refusal of its own."""
+        waits, cap = self._rate_backoff()
+        ahead = self._gate.pause()
+        if ahead > 0:
+            self._sleep(ahead)
+        rate_tries = other_tries = 0
+        while True:
             try:
                 return self._request(system, messages, tools, tool_choice)
             except ModelError as e:
-                if attempt == 2 or e.kind not in RETRY_KINDS:
+                if e.kind == "rate":
+                    if rate_tries >= len(waits):
+                        raise
+                    pause = min(max(e.retry_after, waits[rate_tries]), cap)
+                    rate_tries += 1
+                    self._gate.hold(pause)
+                elif e.kind in RETRY_KINDS and not other_tries:
+                    other_tries, pause = 1, min(max(e.retry_after, RETRY_PAUSE), 10.0)
+                else:
                     raise
-                self._sleep(min(max(e.retry_after, RETRY_PAUSE), 10.0))
-        raise AssertionError("unreachable")
+                self._sleep(pause)
+
+    def _rate_backoff(self) -> Tuple[Tuple[float, ...], float]:
+        """``(the waits after a rate limit, the longest one a Retry-After may ask for)``: the provider's, else the built-in ones."""
+        waits, cap = self.provider.get("rate_backoff_sec"), self.provider.get("rate_backoff_cap_sec")
+        if not (isinstance(waits, (list, tuple)) and all(_number(x) and x >= 0 for x in waits)):
+            waits = RATE_BACKOFF_SEC
+        cap = float(cap) if _number(cap) and cap > 0 else RATE_BACKOFF_CAP_SEC
+        return tuple(min(float(x), cap) for x in waits), cap
 
     def _key(self) -> str:
         path = str(self.provider.get("key_file") or "")

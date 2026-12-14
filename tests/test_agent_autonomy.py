@@ -290,7 +290,10 @@ def test_an_order_that_is_not_standard_waits_for_the_operator(tmp_path):
     assert verdict(s, [order(s, loan=True)]) == ("L2", False, "loan") and verdict(s, [order(s, action="jst.loan_order")]) == ("L2", False, "loan")
     assert verdict(s, [order(s, hats=6)]) == ("L2", False, "too_many_hats") and verdict(s, [order(s, hats=2, qty=3)]) == ("L2", False, "too_many_hats")
     assert verdict(s, [order(s, hats=0)]) == ("L2", False, "too_many_hats")
-    assert verdict(s, [order(s, logistics="SF")]) == ("L2", False, "express")
+    # P8.6: SF is a courier ``agent.sample_logistics`` chooses by itself (抖音 creators) and so standard; one nobody configured is not,
+    # and neither is SF once config.json wrote its own narrower ``allowed_express``
+    assert verdict(s, [order(s, logistics="YTO")]) == ("L2", False, "express")
+    assert verdict(env(tmp_path, allow_auto_sample_order={"allowed_express": ["ZTO"]}), [order(s, logistics="SF")]) == ("L2", False, "express")
     assert verdict(s, [order(s, lines=["对图单：1 顶对得上，1 顶需确认"])]) == ("L2", False, "sheet_unmatched")
     assert verdict(s, [order(s, lines=["帽子 2 顶"])]) == ("L2", False, "sheet_unmatched")              # (no sheet at all is not "all matched")
     assert verdict(s, [order(s, lines=[MATCHED, "A7TEST0001：整款图，颜色要再看"])]) == ("L2", False, "hold:要再看")

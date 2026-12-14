@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .. import courier
 from .. import proposals as P
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 
@@ -202,11 +203,18 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     if loan is not None and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
         raise ToolError("借样单的 hats 不收 sku_id / item_id / title（只有 code、photo、qty）。")
     spec["receiver"] = _receiver(args.get("receiver"))
+    note = ""
     if args.get("logistics") not in (None, ""):
         spec["logistics"] = _text(args["logistics"], "logistics", 30).upper()
+    elif loan is None:                                      # (P8.6: nobody named a courier: ``agent.sample_logistics`` does; a loan keeps its own default)
+        code, note = courier.choose(settings, platform, creator, ctx.sales.get(f"{platform}:{creator.lower()}"))
+        if code:
+            spec["logistics"] = code
     rel, sha = _write(ctx, "寄样单", spec)
     payload = {"spec": rel, "spec_sha256": sha, "command": "create-again" if again else "create", "loan": loan is not None,
                "action": action, "creator": creator}
+    if note:
+        payload["courier_note"] = note                      # (shown on the card under the courier: why this one)
     return _file_proposal(ctx, P.OrderKind(settings), rel, payload)
 
 
@@ -382,7 +390,7 @@ SAMPLE_SCHEMA = {
         "shop": _str("商品来源店铺：dy 抖店 / xhs 小红书店 / tb 淘宝店；不写就是她的平台。达人平台不随它改变", enum=["dy", "xhs", "tb"]),
         "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写则沿用来源店铺", enum=["dy", "xhs", "tb"]),
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
-        "logistics": _str("快递代码；不写就是中通 ZTO，顺丰只有店主说了才写 SF"),
+        "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
         "again": {"type": "boolean", "description": "她 7 天内已经有寄样单、店主明说再寄一张（补寄、多寄）才写 true"},
         "loan": {"type": "object", "description": "借样单（线下单）：只有老板亲口要借给造型工作室 / 明星 / 剧组才写；写了就不写 creator_*、shop、again",
                  "properties": {"studio": _str("借给谁（30 字以内）"), "asked_by": _str("谁要借的，在哪儿说的"),

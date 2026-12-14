@@ -155,6 +155,8 @@ def _tier(ctx: Ctx, args: dict) -> ToolResult:
     available = (isinstance(band, dict) and band.get("available")
                  and isinstance(band.get("min"), (int, float)) and not isinstance(band.get("min"), bool))
     sales = float(band["min"]) if available else None
+    if sales is not None:
+        ctx.sales[f"{platform}:{account.lower()}"] = sales          # (P8.6: a sample order of this session may choose its courier by it)
     coop, coop_words = _coop(platform, account)
     sales_words = f"{label}区间下限 {sales:g}" if sales is not None else f"{label}没有可用数据"
     extra = ""

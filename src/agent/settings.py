@@ -3,7 +3,8 @@
     "agent": {
       "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
                    "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
-                   "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": ""},
+                   "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": "",
+                   "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30},
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
@@ -35,6 +36,22 @@
                                   # made when the index fails.  0 = as before: the index's own timeout, no local sheet
       "sheet_fetch_workers": 4,        # the local sheet: main pictures not under assets/products/ are downloaded this many
       "sheet_fetch_timeout_sec": 6,    # at a time, each given this long (assist.py reads these three itself)
+      "own_public_phones": [],         # P8.6: the SHOP's own public numbers (the return / after-sales warehouse), written only
+                                  # in this machine's config.json: a message may carry one of these (sendkind.clean_text lets it
+                                  # through, the card shows it whole); any other mobile number is refused as before
+      "return_address": "",            # P8.6: the shop's official return address as it is typed to a creator (this machine only);
+                                  # propose_wechat_send(append_return_address=true) puts it after the reply.  A mobile number
+                                  # written in it counts as one of ``own_public_phones``
+      "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
+                           "dy_vip_tags": ["核心达人", …], "dy_vip_accounts": []},
+                                  # P8.6: the courier of a sample order nobody named one for (courier.py): 抖音 core creators
+                                  # (``dy_vip``; "" = the same as ``dy``), other 抖音 creators, 小红书 creators, anything else.
+                                  # A creator is ``dy_vip`` when her account / name is in ``dy_vip_accounts``, a note of her dossier
+                                  # has one of ``dy_vip_tags``, or (``dy_vip_min_sales`` > 0) this session's site_tier_check read
+                                  # sales of at least that.  A code that ``platforms.jst_logistics`` does not list is never chosen
+      "rate_requeue_sec": [60, 120],   # P8.6: a look that ended on the model's rate limit (429 / 529 after llm.py's own tries) is
+      "rate_requeue_max": 10,          # put back on the list for a random wait in this window, this many times in a row at most
+                                  # (0 = never: the operator is told at once, as before); its lines are read again, nothing is lost
       "autonomy": {"mode": "semi", …}   # the three-level automation (``AUTONOMY_DEFAULTS`` below, ``autonomy.py``): manual =
                                   # every card waits for 「执行」; semi = the private / group switches as before; full = routine
                                   # replies, standard orders and platform actions are carried out by code, the rest is a card.
@@ -50,7 +67,9 @@ than ``max_tokens``.  ``background_thinking`` is the level of the door's own loo
 ``thinking``.  ``temperature``: null = each protocol's habit (``openai`` sends 0, ``anthropic`` sends none), else 0–2
 (never sent with a request that thinks on a budget).  ``prompt_cache`` (``anthropic``): cache breakpoints on the system
 text, the tools and the conversation so far; a gateway that does not take one of these fields answers HTTP 400 once and
-the client goes on without it (llm.py).
+the client goes on without it (llm.py).  ``rate_backoff_sec``: after HTTP 429 / 529 the request is made again after each of
+these seconds (the server's Retry-After when it is longer, ``rate_backoff_cap_sec`` at most); every thread of the client
+waits the same cooldown out before its next request.
 ``protocol`` is ``openai`` (any OpenAI-compatible chat/completions with tools: DeepSeek, Kimi …) or ``anthropic``.
 Nothing here names a vendor: a missing ``provider`` falls back to the drafting provider's key file (``prm_provider``)
 with DeepSeek's OpenAI-compatible address, because that is the model the PC runs today.  The key is read from the key
@@ -67,10 +86,12 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlparse
+
+from . import phones
 
 ROOT = Path(__file__).resolve().parents[2]          # the checkout
 ASSIST_FILE = ROOT / "tools" / "assistant" / "assist.py"
@@ -82,7 +103,9 @@ PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                     # P8.5: 0 = no budget named; None = each protocol's own temperature; "" = the looks think as ``thinking`` says
-                    "thinking_budget": 0, "temperature": None, "prompt_cache": True, "background_thinking": ""}
+                    "thinking_budget": 0, "temperature": None, "prompt_cache": True, "background_thinking": "",
+                    # P8.6: HTTP 429 / 529 is asked again after each of these seconds (a longer Retry-After up to the cap)
+                    "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30}
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
@@ -91,7 +114,15 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             "continue_on_unverified_independent": True, "signed_hello_skip_days": 7, "ship_candidate_groups": 2,
             "ship_candidate_recent": 50, "platform_alert_hours": 2.0, "platform_probe_minutes": 10,
             # P8.5 (typed fields as well; tools/assistant/assist.py reads the three sheet_* ones out of config.json itself)
-            "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0}
+            "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0,
+            # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
+            "own_public_phones": [], "return_address": "", "rate_requeue_sec": [60.0, 120.0], "rate_requeue_max": 10,
+            "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
+                                 "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []}}
+SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
+SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
+RETURN_ADDRESS_MAX = 400
+_COURIER = re.compile(r"^[A-Za-z0-9_.\-]{1,30}$")   # a courier code of 聚水潭 (SF, ZTO …), as ``platforms.jst_logistics`` writes them
 CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
 AUTONOMY_MODES = ("manual", "semi", "full")
 RECEIPT_MODES = ("realtime", "compact")
@@ -162,6 +193,11 @@ class Settings:
     sheet_fast_sec: float = 60.0                       # assist.py sheet: the hat index's time for every 6 rows (0 = no local sheet)
     sheet_fetch_workers: int = 4                       # … the local sheet's downloads at a time
     sheet_fetch_timeout_sec: float = 6.0               # … and how long each one gets
+    own_public_phones: Tuple[str, ...] = ()            # sendkind.clean_text: the shop's own public numbers, 11 digits each
+    return_address: str = ""                           # wechat_tools: what ``append_return_address`` puts after a reply
+    rate_requeue_sec: Tuple[float, float] = (60.0, 120.0)   # watch._requeue_rate: the window a rate-limited look waits in
+    rate_requeue_max: int = 10                         # … and how often in a row (0 = never)
+    sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
 
     @property
     def agent_home(self) -> Path:
@@ -248,6 +284,13 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
         raise SettingsError("config.json 的 agent.provider.temperature 要是 0 到 2 的数字，或者不写")
     if not isinstance(out["prompt_cache"], bool):
         raise SettingsError("config.json 的 agent.provider.prompt_cache 要是 true 或 false")
+    waits = out["rate_backoff_sec"]
+    if not (isinstance(waits, list) and len(waits) <= 6 and all(_real(x) and 0 <= x <= 120 for x in waits)):
+        raise SettingsError("config.json 的 agent.provider.rate_backoff_sec 要是最多 6 个 0 到 120 的秒数（限流后隔多久再问；[] = 不再问）")
+    cap = out["rate_backoff_cap_sec"]
+    if not _real(cap) or not 1 <= cap <= 300:
+        raise SettingsError("config.json 的 agent.provider.rate_backoff_cap_sec 要是 1 到 300 的秒数")
+    out["rate_backoff_sec"] = [float(x) for x in waits]
     return out
 
 
@@ -350,6 +393,83 @@ def autonomy_of(settings: Any) -> Dict[str, Any]:
     return out
 
 
+def _own_phones(value: Any) -> Tuple[str, ...]:
+    """``agent.own_public_phones`` as 11-digit numbers; ``SettingsError`` when an entry is not ONE mobile number (``+86``,
+    spaces and dashes are fine: it is read by the reader every outgoing text is read by, ``phones.py``)."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > 20:
+        raise SettingsError("config.json 的 agent.own_public_phones 要是手机号的列表（最多 20 个）")
+    out: List[str] = []
+    for one in value:
+        found = phones.phone_numbers(one) if isinstance(one, str) else []
+        if len(set(found)) != 1 or re.sub(r"[0-9+\-() \t]", "", str(one)):
+            raise SettingsError("config.json 的 agent.own_public_phones 每一项写一个手机号（11 位，1 开头；可以带 +86、空格、横线），"
+                                "只写店铺自己公开的退样 / 售后电话")
+        out.append(found[0])
+    return tuple(dict.fromkeys(out))
+
+
+def own_phones(settings: Any) -> FrozenSet[str]:
+    """The numbers a message may carry: ``agent.own_public_phones`` and the ones written in ``agent.return_address`` (both
+    are the operator's own words in this machine's config.json).  Empty for a settings object that has neither."""
+    out = set()
+    for one in getattr(settings, "own_public_phones", None) or ():
+        out.update(phones.phone_numbers(str(one)))
+    out.update(phones.phone_numbers(return_address_of(settings)))
+    return frozenset(out)
+
+
+def return_address_of(settings: Any) -> str:
+    value = getattr(settings, "return_address", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def check_sample_logistics(section: Any, platforms_section: Any = None) -> None:
+    """``agent.sample_logistics`` as config.json wrote it; ``SettingsError`` saying what to change.  A courier written here
+    must be one ``platforms.jst_logistics`` lists when that list is there (the order would be refused at its preview)."""
+    where = "config.json 的 agent.sample_logistics"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(SAMPLE_LOGISTICS_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    listed = platforms_section.get("jst_logistics") if isinstance(platforms_section, dict) else None
+    listed = [listed] if isinstance(listed, str) else listed if isinstance(listed, list) else []
+    allowed = {c.upper() for c in listed if isinstance(c, str) and _COURIER.match(c)}
+    for tier in SAMPLE_TIERS:
+        if tier not in section:
+            continue
+        code = section[tier]
+        if code == "" and tier == "dy_vip":
+            continue
+        if not isinstance(code, str) or not _COURIER.match(code):
+            raise SettingsError(f"{where}.{tier} 要写聚水潭的快递代码（比如 SF、ZTO）" + ("，或者留空（跟 dy 一样）" if tier == "dy_vip" else ""))
+        if allowed and code.upper() not in allowed:
+            raise SettingsError(f"{where}.{tier} 写的 {code} 不在 platforms.jst_logistics 里（{'、'.join(sorted(allowed))}）：两边要对得上")
+    sales = section.get("dy_vip_min_sales")
+    if sales is not None and (not _real(sales) or sales < 0):
+        raise SettingsError(f"{where}.dy_vip_min_sales 要是不小于 0 的数字（0 = 不按销售额认）")
+    for key, most in (("dy_vip_tags", 30), ("dy_vip_accounts", 500)):
+        if key in section and not (isinstance(section[key], list) and len(section[key]) <= most
+                                   and all(isinstance(x, str) and x.strip() and len(x) <= 60 for x in section[key])):
+            raise SettingsError(f"{where}.{key} 要是一个字符串的列表（最多 {most} 个）")
+
+
+def sample_logistics_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.sample_logistics``: the defaults with what the settings object holds over them (couriers in upper
+    case).  A section that does not pass ``check_sample_logistics`` counts as not written."""
+    written = getattr(settings, "sample_logistics", None)
+    try:
+        check_sample_logistics(written if written is not None else {})
+    except SettingsError:
+        written = {}
+    out = {k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(written or {})}.items()}
+    for tier in SAMPLE_TIERS:
+        out[tier] = str(out[tier]).upper()
+    return out
+
+
 def load(config_file: Optional[Path] = None) -> Settings:
     base = home()
     path = Path(config_file) if config_file else base / "config.json"
@@ -416,6 +536,23 @@ def load(config_file: Optional[Path] = None) -> Settings:
         if value is not None and (not _real(value) or not low <= value <= high):
             raise SettingsError(f"config.json 的 agent.{key} 要是 {low} 到 {high} 的{unit}")
         seconds[key] = float(DEFAULTS[key] if value is None else value)
+    own = _own_phones(section.get("own_public_phones"))
+    address = section.get("return_address")
+    if address is None:
+        address = ""
+    if isinstance(address, str):
+        address = address.replace("\r\n", "\n").strip()
+    if not isinstance(address, str) or len(address) > RETURN_ADDRESS_MAX or re.search(r"[\x00-\x09\x0b-\x1f\x7f{}｛｝]", address):
+        raise SettingsError(f"config.json 的 agent.return_address 要是一段文字（店铺官方的退样收件信息，最多 {RETURN_ADDRESS_MAX} 个字，"
+                            "不带花括号和控制字符）")
+    window = section.get("rate_requeue_sec")
+    if window is None:
+        window = DEFAULTS["rate_requeue_sec"]
+    if not (isinstance(window, list) and len(window) == 2 and all(_real(x) for x in window) and 5 <= window[0] <= window[1] <= 3600):
+        raise SettingsError("config.json 的 agent.rate_requeue_sec 要是 [最少秒, 最多秒]（5 到 3600，前一个不大于后一个）")
+    logistics = section.get("sample_logistics")
+    if logistics is not None:
+        check_sample_logistics(logistics, config.get("platforms"))
     return Settings(
         home=base, config=config, config_file=path, provider=provider_of(config),
         max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
@@ -434,7 +571,11 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                     "platform_probe_minutes"),
         read_cache_sec=seconds["read_cache_sec"], sheet_fast_sec=seconds["sheet_fast_sec"],
         sheet_fetch_workers=_int(section.get("sheet_fetch_workers"), DEFAULTS["sheet_fetch_workers"], 1, 8, "sheet_fetch_workers"),
-        sheet_fetch_timeout_sec=seconds["sheet_fetch_timeout_sec"])
+        sheet_fetch_timeout_sec=seconds["sheet_fetch_timeout_sec"],
+        own_public_phones=own, return_address=address,
+        rate_requeue_sec=(float(window[0]), float(window[1])),
+        rate_requeue_max=_int(section.get("rate_requeue_max"), DEFAULTS["rate_requeue_max"], 0, 100, "rate_requeue_max"),
+        sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()})
 
 
 def prepare(settings: Settings) -> None:
