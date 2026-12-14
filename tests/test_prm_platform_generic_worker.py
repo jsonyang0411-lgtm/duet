@@ -248,6 +248,13 @@ RETURN_REWORDED = (
     ("  她只是问怎么寄回、或者发来的是我们寄给她的单号，不提。\n",
      "  常常和一张寄回来的样品的照片、一行我们自己的退样地址一起来。她只是问怎么寄回、或者发来的是我们寄给她的单号，不提。\n"),
 )
+# (2026-12-14: the owner asked for a one-line ack when she reports receiving the samples)
+SAMPLE_ACK_REWORDED = (
+    ("- 「收到了」「谢谢」「好的」这类话：什么都不提。\n",
+     "- 「收到了」「谢谢」「好的」这类话：不办寄样、链接这类事；但她报备收到样品（如发样品图说「收样」）时照下面回一句「好的老师～」。\n"),
+    ("- 道谢回「不客气～」；她只说「好的」「收到」时不用回，reply 写空字符串。\n",
+     "- 道谢回「不客气～」；她报备收到样品时 reply 只写「好的老师～」（不追问、不提下一步）；她只说「好的」「收到」时不用回，reply 写空字符串。\n"),
+)
 
 
 @pytest.mark.parametrize("gen", ["absent", {}, {"reads": False, "families": []}])
@@ -292,6 +299,9 @@ def test_with_the_switch_off_the_command_schema_note_and_preview_are_the_old_one
         assert added in then
         then = then.replace(added, "")
     for was, now in RETURN_REWORDED:
+        assert now in then
+        then = then.replace(now, was)
+    for was, now in SAMPLE_ACK_REWORDED:
         assert now in then
         then = then.replace(now, was)
     assert worker.plan_stage.plan_prompt(req, then, now=1.0) == plan_old.plan_prompt(req, old_rules, now=1.0)

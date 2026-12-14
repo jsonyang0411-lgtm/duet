@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from src.agent import settings as agent_settings
-from src.agent import tools as agent_tools
+from src.agent import ships, tools as agent_tools
 from src.agent.base import Ctx
 from test_agent_reads import make_settings
 
@@ -94,3 +94,14 @@ def test_the_model_can_read_every_card_through_the_tools(tmp_path):
 
 def test_the_private_return_address_card_is_not_in_the_repository():
     assert not list(PLAYBOOK.glob("*退样地址*")) and "退样地址" in text_of("03-退样")
+
+
+def test_reporting_a_received_sample_gets_a_short_ack_everywhere():
+    """店主 2026-12-14：她报备收到样品（含发图说「收样」）要回一句「好的老师~」，别和普通「收到」一起跳过。"""
+    wording = text_of("06-话术") + "\n" + (ROOT / "tools/assistant/workfolder/rules/话术.md").read_text(encoding="utf-8")
+    for text in (wording, text_of("07-容易判错的几种"),
+                 (ROOT / "tools/claude_relay/plan_rules.md").read_text(encoding="utf-8"),
+                 ships.STANDING["signed"]):
+        assert "好的老师" in text
+    assert "报备收到样品" in wording and "只说「好的」「收到」" in text_of("06-话术")
+    assert "还没回过这句" in ships.STANDING["signed"]
