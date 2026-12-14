@@ -346,6 +346,33 @@ def test_a_server_that_ignores_stream_and_answers_json(tmp_path, server, protoco
     assert reply.text == "照旧" and reply.usage == {"in": 3, "out": 2}
 
 
+def test_events_under_another_content_type_are_read_as_events(tmp_path, server):
+    """A gateway that streams but labels the answer as something else: neither JSON nor a reason to fail."""
+    server.add(Answer(oa_events(delta(content="照样"), delta(content="读到"), delta(finish="stop"), usage_chunk(4, 2)), ctype="text/plain"))
+    reply = ask(client(tmp_path, server))
+    assert reply.text == "照样读到" and reply.usage == {"in": 4, "out": 2}
+    server.add(Answer(an_events(start(input_tokens=6), block(0, "text"), piece(0, "text_delta", "也读到"), stop(0), *ending(out=3)),
+                      ctype="application/octet-stream"))
+    reply = ask(client(tmp_path, server, "anthropic"))
+    assert reply.text == "也读到" and reply.usage == {"in": 6, "out": 3}
+
+
+def test_what_is_neither_json_nor_events_is_a_bad_answer_and_cut_events_are_network(tmp_path, server):
+    server.add(Answer(["<html>网关出错了</html>"], ctype="text/html"))
+    with pytest.raises(ModelError) as e:
+        ask(client(tmp_path, server))
+    assert e.value.kind == "bad_answer" and len(server.requests) == 1
+    cut = Answer(oa_events(delta(content="写到一半"), done=False), ctype="text/plain")
+    server.add(cut, cut)
+    with pytest.raises(ModelError) as e:
+        ask(client(tmp_path, server))
+    assert e.value.kind == "network"
+    server.add(Answer(["data: 不是事件\n\n"], ctype="text/plain"))       # stream off: nothing is guessed
+    with pytest.raises(ModelError) as e:
+        ask(client(tmp_path, server, stream=False))
+    assert e.value.kind == "bad_answer"
+
+
 def test_a_stream_cut_short_is_network_and_asked_again(tmp_path, server):
     cut = oa_events(delta(content="写到一半"), done=False)
     server.add(Answer(cut), Answer(oa_events(delta(content="第二次"), delta(finish="stop"))))

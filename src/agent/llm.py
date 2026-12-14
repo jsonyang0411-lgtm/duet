@@ -45,7 +45,8 @@ Notes on the providers (their documentation, read 2026-12-09):
   answering; after that every read of the stream may wait ``stream_idle_sec`` for the next bytes (the socket's own
   timeout), and the whole answer is at most ``ANSWER_MAX`` bytes as before.  The events are put back together into the
   very JSON a plain request answers and read by the same code (``_openai_reply`` / ``_anthropic_reply``), so the two ways
-  give the same ``Reply``.  A server that answers ``application/json`` anyway is read as before; one that answers HTTP 400
+  give the same ``Reply``.  A server that answers ``application/json`` anyway is read as before (and one whose answer is
+  events under another Content-Type is read as events once it has come whole); one that answers HTTP 400
   naming ``stream_options`` loses that field and is asked again, one naming ``stream`` is asked without streaming: both
   for the rest of this client's life (``_dropped``, like the fields above).  A stream that ends before its last event is a
   ``network`` error, an event that is not JSON a ``bad_answer``, a stall a ``timeout``: ``chat`` asks again as for any.
@@ -595,6 +596,11 @@ def _copy_block(block: Dict[str, Any]) -> Dict[str, Any]:
     return json.loads(json.dumps(block))
 
 
+def _looks_like_events(raw: bytes) -> bool:
+    """An answer that is not JSON begins as server-sent events do (a field or a comment)."""
+    return raw.lstrip(b"\xef\xbb\xbf \t\r\n").startswith((b"data:", b"event:", b":"))
+
+
 def _socket_of(answer: Any) -> Any:
     """The socket under an ``http.client`` answer (for its read timeout), or None where it cannot be reached."""
     raw = getattr(getattr(answer, "fp", None), "raw", None)
@@ -750,13 +756,19 @@ class Client:
         idle = self.provider.get("stream_idle_sec")
         return float(idle) if _number(idle) and idle > 0 else STREAM_IDLE_SEC
 
-    def _read_stream(self, answer: Any, anthropic: bool) -> Dict[str, Any]:
+    def _read_stream(self, answer: Any, anthropic: bool, raw: Optional[bytes] = None) -> Dict[str, Any]:
         """The events of a streamed answer, read as they come, put back together into the JSON of a plain answer.  Every
-        read may wait ``stream_idle_sec`` (the socket's timeout from here on), all of it is at most ``ANSWER_MAX``."""
+        read may wait ``stream_idle_sec`` (the socket's timeout from here on), all of it is at most ``ANSWER_MAX``.
+        ``raw``: the bytes of an answer that was read whole already (events under another Content-Type)."""
         idle = self._idle()
-        sock = _socket_of(answer)
-        if sock is not None:
-            sock.settimeout(idle)
+        if raw is None:
+            sock = _socket_of(answer)
+            if sock is not None:
+                sock.settimeout(idle)
+            read = lambda: answer.read1(STREAM_READ)   # noqa: E731
+        else:
+            pieces = iter((raw,))
+            read = lambda: next(pieces, b"")           # noqa: E731
         parser, built = SSEParser(), (AnthropicStream() if anthropic else OpenAIStream())
         total = 0
 
@@ -781,7 +793,7 @@ class Client:
 
         try:
             while not built.done:
-                chunk = answer.read1(STREAM_READ)
+                chunk = read()
                 if not chunk:
                     break
                 total += len(chunk)
@@ -839,6 +851,8 @@ class Client:
         try:
             data = json.loads(raw.decode("utf-8"))
         except ValueError:
+            if streaming and _looks_like_events(raw):   # a gateway that streams under another Content-Type
+                return self._read_stream(None, self.provider.get("protocol") == "anthropic", raw)
             raise ModelError("bad_answer", "模型的答复读不懂（不是完整的 JSON，可能被截断了）。")
         if not isinstance(data, dict):
             raise ModelError("bad_answer", "模型的答复读不懂。")
