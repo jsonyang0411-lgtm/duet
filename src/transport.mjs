@@ -98,6 +98,7 @@ export function pageRequest(p) {
         x.onload = () => done({
             sent: true, status: x.status, responseURL: x.responseURL,
             contentType: x.getResponseHeader('content-type'), text: x.responseText,
+            logId: x.getResponseHeader('x-tt-logid') || null,
             // Names only: the caller looks for the platform's verification header, never at a value.
             headerNames: x.getAllResponseHeaders().split(/\r?\n/).map((l) => l.split(':')[0].trim().toLowerCase()).filter(Boolean),
         });

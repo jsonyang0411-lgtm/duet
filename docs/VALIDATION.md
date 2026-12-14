@@ -2951,3 +2951,14 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
    - **计划内达人主页视频打标签**：在已稳定入库的老达人视频上执行 `material-tags-set --plan <直播计划id> --id <legoMid> --add <标签> --execute` 核实落库与 `tagsSeen` 滞后；在刚新加入计划的视频上实测确认平台无报错但未落库时如实报 `FAILED`；另对推商品计划（`marGoal: 1`）做一次预览与实测。
    - **商品卡删达人主页视频**：先只读预览 `plan-edit-materials --id <商品卡乘方计划id> --card-video --remove-video <legoMid|videoId>` 核实 `list-required` 与 `is-gen-aigc-material` 返回契约；再在允许删视频的测试商品卡乘方计划上实删一次 `--execute`，核实 `set-opt` 响应体、不发 `delete_notice`/`send-opt-log` 是否被平台受理、以及 `list-required` 移除读回滞后时间。
 
+
+## 九十一、全域控成本推商品计划加抖音号主页视频：页面保存实抓 + `plan-edit-materials --add-aweme-video`（2026-12-14；真实平台：页面自己的写 2 个；工具业务写 0）
+
+- **页面实抓（A 级）**：在调试浏览器（9333）里自己开的标签页，对两条投放中的全域控成本推商品计划（1883823396385980、1883536223229242）走「编辑 → 素材设置 → 添加视频 → 选今天发的达人主页视频 → 确定 → 保存」，各加 1 条主页视频。编辑链接打开的是 `/uni-creation/product?aavid&adId&smartBidType=0&type=edit`（不是代码里推断的 `/creation/uni-prom-product`）。保存只发一个 `POST /ad/api/creation/v1/ad/update`，应答 `status_code 0`、`batchUpdateNotices: []`；`plan-edit-detail` 读回视频数 1→2、2→3，预算与 ROI 未变。原始请求存在仓库外 `~/Desktop/douyin-engineering-evidence/rec-card-video-add-2026-12-14.jsonl`。
+- **请求体要点**：`orderInfo.adUpdateInfo.uniPromDeleteAllMaterials: false`，商品条目 `isUserEdit: true`、`creativeSetting { iesCoreUserId, creativeSource, hideInAweme }`，`proceduralCreative` 带五个列表（图片、标题、排除均为空）。
+  - 新选的主页视频：`{ coverImage { webUrl, webUri, width, height }, videoId, awemeItemId, itemSource: 1, imageMode, title, productId, teaParams { uri } }`，没有 `materialID`；封面、文件地址、标题取自挂车视频列表 `GET /ad/api/creation/material/get-items-by-product`（同页同时读，`adlabMode=1`、`originRoi2Goal`=计划 ROI）。
+  - 已存的主页视频原样带回：`{ coverImage（已存的，文本宽高，加 disabled: true）, videoId, awemeItemId, itemSource: 1, imageMode, materialID（计划里的 materialId）, title, teaParams { uri } }`，没有 `productId`。
+  - 计划详情里已存的主页视频：`{ awemeItemId, materialId, videoDuration, legoMid（平台另做，≠作品 ID）, videoId, itemSource: 1, coverImage, imageMode, playResource, title }`；主页视频不配普通标题，页面写着「抖音主页视频 & 抖音主页图文标题不支持更改」。
+- **命令**：`plan-edit-materials` 新增 `--add-aweme-video <作品 ID>[,…]`（只在全域控成本推商品表单上；乘方 pair 与 `--card-video` 拒绝）。全域表单从此能带回已存的主页视频（`savedMaterialsOf(c, { homepage: true })`），乘方表单照旧拒绝；标题规则只看非主页视频；`--remove-video <作品 ID>` 可摘主页视频。
+- **验证**：离线 `test/qianchuan-plan-edit-materials-aweme-video.test.mjs` 5 条（条目与实抓逐键一致、预览、执行与读回、已在计划不发、按作品 ID 摘下、不在列表与乘方拒绝），整表编辑相关 404 条全过，含全域命令输出的逐字差分守卫。线上只读预览：短檐计划加 12-10 的作品 7717538802251664667，`bodyDiff` 只有 `orderInfo.createMultiProductsCreative`，3 条已存主页视频与新条目的键与键序和实抓一致；未 `--execute`。
+- **未做**：工具本身的第一次真实写；乘方·商品计划加主页视频（保存请求不同，未录）；挂车视频列表只读第一页（30 条）。

@@ -15,6 +15,13 @@
 //   - 保留所有未要求修改的字段（audience、creativeSetting、scheduleType、weekSchedule、预算、出价、未改视频的创意 id 与 materialID）；
 //   - 只替换用户显式指定的视频列表 / 出价 / 预算 / 定向覆写 / 创意设置；
 //   - 抓包中未保留 ad/update 的响应体（body: null），写后耐心重读 adDetail 验证所有变更字段已生效且未触碰字段未漂移。
+//
+// 直推直播间画面计划（--material live 创建的计划；证据等级 B，seenOnTheWire: false，2026-12-14 前端包 chunk 3481 模块 48290）：
+//   - adDetail 中 creativeType 仍为 1（CustomCreativeType），customCreative / customCreativeList 含 imageMode: 166（AWEME_LIVE_ROOM）+ roomMaterial；
+//   - 前端编辑页禁用切换创意形式，保存时按当前抖音号重建 customCreativeList: [{ imageMode: 166, roomMaterial: { anchor: { ID } } }]（不带创意 id），
+//     creativeSetting 仅 { iesCoreUserId, enableComment: true }（省略 hideInAweme）；
+//   - 因此本命令允许其视频创意为空，仅改预算 / 出价 / 定向；对直推画面计划传 --videos / --add-videos / --remove-videos / spec.creatives 或
+//     --hide-in-aweme / --enable-comment 一律 BLOCKED（不发写请求）。
 
 import { usageError } from '../../errors.mjs';
 import { OUTCOME } from '../../outcome.mjs';
@@ -25,10 +32,11 @@ import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransp
 import { parseWriteResponse, runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import {
-    DELETED_DELIVERY_TYPE, DEFAULT_VIDEO_PAGES, HEATING_BID_RULE_NOTE, HEATING_ID_HINT, HEATING_PATHS, MAX_CREATIVES,
-    RECOMMENDED_MIN_BUDGET_YUAN, SMART_BID, UNITS_PER_YUAN, creativeItemIds, detailAudienceToUpdate, detailCreativeToUpdate,
-    findVideosByItemIds, isHeatingPlan, parseDigitIdList, parseHeatingBid, parseHeatingBudget, parseMaxVideoPages, parseOnOff,
-    pickerRowToCreative, readHeatingDetail, readSpecFile, safePlatformMsg, validateSpecCreative,
+    DELETED_DELIVERY_TYPE, DEFAULT_VIDEO_PAGES, HEATING_BID_RULE_NOTE, HEATING_ID_HINT, HEATING_LIVE_EVIDENCE_BASIS,
+    HEATING_PATHS, MAX_CREATIVES, RECOMMENDED_MIN_BUDGET_YUAN, SMART_BID, UNITS_PER_YUAN, creativeItemIds, detailAudienceToUpdate,
+    detailCreativeToUpdate, findVideosByItemIds, isHeatingPlan, isLiveRoomHeatingDetail, liveRoomCreative, parseDigitIdList,
+    parseHeatingBid, parseHeatingBudget, parseMaxVideoPages, parseOnOff, pickerRowToCreative, readHeatingDetail, readSpecFile,
+    safePlatformMsg, validateSpecCreative,
 } from './heating-common.mjs';
 import { unitsToYuan } from './plan-budget.mjs';
 import { OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
@@ -72,6 +80,11 @@ export const help = `dy qianchuan heating-edit — edit videos, bid, budget or a
                            At least one change option (--videos / --add-videos / --remove-videos / --bid / --budget / --hide-in-aweme / --enable-comment / --spec) is required.
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
+
+直推直播间画面 plans (creativeType 1 + customCreative imageMode 166): --budget / --bid / --spec audience are supported and the live-room creative block
+is rebuilt as the page does ({ imageMode: 166, roomMaterial: { anchor: { ID } } }, creativeSetting { iesCoreUserId, enableComment: true }, no hideInAweme).
+Video options (--videos / --add-videos / --remove-videos / spec.videos / spec.creatives) and --hide-in-aweme / --enable-comment are BLOCKED on such plans.
+Evidence grade B (seenOnTheWire: false) for the 直推直播间画面 creative block (2026-12-14 frontend bundle chunk 3481 module 48290).
 
 Platform function: 品牌竞价 · 直播加热 编辑计划保存 (POST ${HEATING_PATHS.update}).
 Before the write (and in preview) the full current plan detail is read via GET ${HEATING_PATHS.detail}?adId=<id>&deliveryScene=2.
@@ -150,13 +163,20 @@ export function parseEditArgs(opts) {
         throw usageError('give at least one change: --videos, --add-videos, --remove-videos, --bid, --budget, --hide-in-aweme, --enable-comment or --spec');
     }
 
+    const maxVideoPagesGiven = given(opts['max-video-pages']) || (spec !== null && spec.maxVideoPages !== undefined);
     const maxVideoPages = parseMaxVideoPages(opts['max-video-pages'] ?? spec?.maxVideoPages, '--max-video-pages');
+    const videoEditRequested = opts.videos !== undefined
+        || opts['add-videos'] !== undefined
+        || opts['remove-videos'] !== undefined
+        || (spec !== null && (spec.videos !== undefined || spec.creatives !== undefined));
     return {
         adId,
         replaceVideos,
         specCreatives,
         addVideos,
         removeVideos,
+        videoEditRequested,
+        maxVideoPagesGiven,
         bid,
         budget,
         hideInAweme,
@@ -166,7 +186,7 @@ export function parseEditArgs(opts) {
     };
 }
 
-/** 构造 POST /ad/brand_bid/api/v1/ad/update 请求体（严格对齐 440-heating-edit.json 键序与类型）。 */
+/** 构造 POST /ad/brand_bid/api/v1/ad/update 请求体（短视频严格对齐 440-heating-edit.json 键序与类型；直推直播间画面 B 级对齐 3481 模块 48290）。 */
 export function heatingEditBody({
     detail, audience, budgetUnits, bidUnits, creatives, hideInAweme, enableComment,
 }) {
@@ -176,7 +196,10 @@ export function heatingEditBody({
     if (detail.smartBidType === SMART_BID.custom && (!Number.isSafeInteger(bidUnits) || bidUnits <= 0)) {
         throw new TypeError('heatingEditBody: bidUnits required for 控成本 plan');
     }
-    if (!Array.isArray(creatives) || creatives.length === 0) throw new TypeError('heatingEditBody: creatives must be non-empty');
+    const liveRoom = isLiveRoomHeatingDetail(detail);
+    if (!liveRoom && (!Array.isArray(creatives) || creatives.length === 0)) {
+        throw new TypeError('heatingEditBody: creatives must be non-empty');
+    }
 
     const adUpdateInfo = {
         audience,
@@ -189,16 +212,27 @@ export function heatingEditBody({
         weekSchedule: detail.weekSchedule,
     };
 
-    return {
-        orderInfo: {
-            adUpdateInfo,
+    const iesCoreUserId = String(detail.creativeSetting.iesCoreUserId ?? detail.boundUserId);
+    const creativeFields = liveRoom
+        ? {
+            creativeType: detail.creativeType,
+            creativeSetting: { iesCoreUserId, enableComment: true },
+            customCreativeList: [liveRoomCreative(detail.boundUserId)],
+        }
+        : {
             creativeType: detail.creativeType,
             creativeSetting: {
-                iesCoreUserId: String(detail.creativeSetting.iesCoreUserId ?? detail.boundUserId),
+                iesCoreUserId,
                 hideInAweme: Boolean(hideInAweme),
                 enableComment: Boolean(enableComment),
             },
             customCreativeList: creatives,
+        };
+
+    return {
+        orderInfo: {
+            adUpdateInfo,
+            ...creativeFields,
         },
         boundUserID: String(detail.boundUserId),
         orderId: String(detail.orderId),
@@ -206,13 +240,13 @@ export function heatingEditBody({
     };
 }
 
-/** 构造用于比对写前/目标/写后一致性的稳定指纹文本。 */
-export function editFingerprint({ budgetUnits, bidUnits, smartBidType, videoIds, hideInAweme, enableComment, audience }) {
+/** 构造用于比对写前/目标/写后一致性的稳定指纹文本（短视频格式保持不变；直推画面不含 hideInAweme）。 */
+export function editFingerprint({ budgetUnits, bidUnits, smartBidType, videoIds, hideInAweme, enableComment, audience, liveRoom = false }) {
     const parts = [
         `budget=${unitsToYuan(String(budgetUnits))}`,
         ...(smartBidType === SMART_BID.custom ? [`bid=${bidUnits ? unitsToYuan(String(bidUnits)) : 'none'}`] : []),
         `videos=[${videoIds.join(',')}]`,
-        `hideInAweme=${Boolean(hideInAweme)}`,
+        ...(liveRoom ? ['material=live-room'] : [`hideInAweme=${Boolean(hideInAweme)}`]),
         `enableComment=${Boolean(enableComment)}`,
     ];
     if (audience !== undefined) {
@@ -222,14 +256,16 @@ export function editFingerprint({ budgetUnits, bidUnits, smartBidType, videoIds,
 }
 
 function detailSnapshot(detail, includeAudience) {
+    const liveRoom = isLiveRoomHeatingDetail(detail);
     return {
         value: editFingerprint({
             budgetUnits: Number(detail.budgetUnits),
             bidUnits: detail.bidUnits ? Number(detail.bidUnits) : null,
             smartBidType: detail.smartBidType,
             videoIds: creativeItemIds(detail.creatives),
-            hideInAweme: detail.creativeSetting.hideInAweme ?? true,
-            enableComment: detail.creativeSetting.enableComment ?? true,
+            liveRoom,
+            hideInAweme: liveRoom ? null : (detail.creativeSetting.hideInAweme ?? true),
+            enableComment: liveRoom ? true : (detail.creativeSetting.enableComment ?? true),
             audience: includeAudience ? detailAudienceToUpdate(detail.audience) : undefined,
         }),
         orderId: detail.orderId,
@@ -274,6 +310,23 @@ export async function run(opts, ctx) {
             blocked.push(`plan ${args.adId} is a 放量投放 plan (smartBidType ${before.smartBidType}): 放量投放无法设置出价`);
         }
 
+        // 直推直播间画面（creativeType 1 + imageMode 166）：前端编辑页禁用切换创意形式，视频列表与 hideInAweme / enableComment 不适用
+        const liveRoom = isLiveRoomHeatingDetail(before);
+        if (liveRoom) {
+            if (before.creatives.some((c) => isObject(c?.videoMaterial))) {
+                blocked.push(`plan ${args.adId} mixes a live-room creative (imageMode 166) with short-video creatives: ambiguous creative state, refusing to silently drop videos; please check the plan in the UI first`);
+            }
+            if (args.videoEditRequested || args.replaceVideos !== null || args.specCreatives !== null || args.addVideos !== null || args.removeVideos !== null) {
+                blocked.push(`plan ${args.adId} is a 直推直播间画面 plan (imageMode 166, no short videos): --videos / --add-videos / --remove-videos / spec.videos / spec.creatives do not apply and are blocked; nothing is sent`);
+            }
+            if (args.maxVideoPagesGiven) {
+                blocked.push(`plan ${args.adId} is a 直推直播间画面 plan: --max-video-pages / spec.maxVideoPages only applies to video edits and is blocked; nothing is sent`);
+            }
+            if (args.hideInAweme !== null || args.enableComment !== null) {
+                blocked.push(`plan ${args.adId} is a 直推直播间画面 plan: its creativeSetting only carries { iesCoreUserId, enableComment: true } (no hideInAweme, enableComment fixed true), so --hide-in-aweme / --enable-comment are blocked; nothing is sent`);
+            }
+        }
+
         const targetBudgetUnits = args.budget !== null ? args.budget.units : Number(before.budgetUnits);
         const targetBidUnits = before.smartBidType === SMART_BID.custom
             ? (args.bid !== null ? args.bid.units : Number(before.bidUnits))
@@ -289,26 +342,28 @@ export async function run(opts, ctx) {
             warnings.push(HEATING_BID_RULE_NOTE);
         }
 
-        // 原样保留已有创意并映射为 update 形状（按 awemeItemId 建立索引）
+        // 原样保留已有创意并映射为 update 形状（按 awemeItemId 建立索引）；直推直播间画面无短视频，跳过视频创意转换
         const existingMap = new Map();
         const existingConverted = [];
-        for (const c of before.creatives) {
-            const conv = detailCreativeToUpdate(c);
-            if (conv.problem) {
-                if (args.specCreatives === null && args.replaceVideos === null) {
-                    blocked.push(`plan ${args.adId}: ${conv.problem}`);
+        if (!liveRoom) {
+            for (const c of before.creatives) {
+                const conv = detailCreativeToUpdate(c);
+                if (conv.problem) {
+                    if (args.specCreatives === null && args.replaceVideos === null) {
+                        blocked.push(`plan ${args.adId}: ${conv.problem}`);
+                    }
+                } else {
+                    existingConverted.push(conv.creative);
+                    const iid = conv.creative.videoMaterial.awemeItemId;
+                    if (iid && !existingMap.has(iid)) existingMap.set(iid, conv.creative);
                 }
-            } else {
-                existingConverted.push(conv.creative);
-                const iid = conv.creative.videoMaterial.awemeItemId;
-                if (iid && !existingMap.has(iid)) existingMap.set(iid, conv.creative);
             }
         }
 
         // 计算目标创意列表
         let targetCreatives = existingConverted;
         let videoSearch = null;
-        if (blocked.length === 0) {
+        if (blocked.length === 0 && !liveRoom) {
             if (args.specCreatives !== null) {
                 targetCreatives = args.specCreatives;
             } else if (args.replaceVideos !== null) {
@@ -371,13 +426,13 @@ export async function run(opts, ctx) {
             }
         }
 
-        if (blocked.length === 0 && targetCreatives.length === 0) {
+        if (blocked.length === 0 && !liveRoom && targetCreatives.length === 0) {
             blocked.push(`plan ${args.adId} has no usable creatives to submit`);
         }
 
         const targetAudience = detailAudienceToUpdate(before.audience, args.audienceOverride);
-        const targetHideInAweme = args.hideInAweme !== null ? args.hideInAweme : (before.creativeSetting.hideInAweme ?? true);
-        const targetEnableComment = args.enableComment !== null ? args.enableComment : (before.creativeSetting.enableComment ?? true);
+        const targetHideInAweme = liveRoom ? null : (args.hideInAweme !== null ? args.hideInAweme : (before.creativeSetting.hideInAweme ?? true));
+        const targetEnableComment = liveRoom ? true : (args.enableComment !== null ? args.enableComment : (before.creativeSetting.enableComment ?? true));
         const compareAudience = args.audienceOverride !== null;
 
         const snapBefore = detailSnapshot(before, compareAudience);
@@ -386,6 +441,7 @@ export async function run(opts, ctx) {
             bidUnits: targetBidUnits,
             smartBidType: before.smartBidType,
             videoIds: creativeItemIds(targetCreatives),
+            liveRoom,
             hideInAweme: targetHideInAweme,
             enableComment: targetEnableComment,
             audience: compareAudience ? targetAudience : undefined,
@@ -455,19 +511,23 @@ export async function run(opts, ctx) {
 
         const wrote = outcome.platformWrites > 0;
         const unsettled = outcome.items.some((it) => it.outcome !== OUTCOME.VERIFIED_SUCCESS && it.outcome !== OUTCOME.FAILED && it.outcome !== OUTCOME.NO_CHANGE_NEEDED);
-        const summaryOf = (d) => ({
-            id: d.id,
-            orderId: d.orderId,
-            name: d.name,
-            smartBidType: d.smartBidType,
-            budgetYuan: d.budgetYuan,
-            bidYuan: d.bidYuan,
-            videoItemIds: creativeItemIds(d.creatives),
-            videoCount: d.creatives.length,
-            hideInAweme: d.creativeSetting.hideInAweme ?? null,
-            enableComment: d.creativeSetting.enableComment ?? null,
-            status: d.status,
-        });
+        const summaryOf = (d) => {
+            const live = isLiveRoomHeatingDetail(d);
+            return {
+                id: d.id,
+                orderId: d.orderId,
+                name: d.name,
+                smartBidType: d.smartBidType,
+                material: live ? 'live' : 'video',
+                budgetYuan: d.budgetYuan,
+                bidYuan: d.bidYuan,
+                videoItemIds: creativeItemIds(d.creatives),
+                videoCount: live ? 0 : d.creatives.length,
+                hideInAweme: live ? null : (d.creativeSetting.hideInAweme ?? null),
+                enableComment: live ? true : (d.creativeSetting.enableComment ?? null),
+                status: d.status,
+            };
+        };
 
         return finishWrite({
             site,
@@ -478,6 +538,7 @@ export async function run(opts, ctx) {
             extra: {
                 planBefore: summaryOf(before),
                 requested: {
+                    material: liveRoom ? 'live' : 'video',
                     budgetYuan: unitsToYuan(String(targetBudgetUnits)),
                     ...(targetBidUnits !== null ? { bidYuan: unitsToYuan(String(targetBidUnits)) } : {}),
                     videoItemIds: creativeItemIds(targetCreatives),
@@ -488,11 +549,17 @@ export async function run(opts, ctx) {
                 ...(videoSearch ? { videoSearch } : {}),
                 ...(warnings.length ? { warnings } : {}),
                 ...(afterDetail === null ? {} : { readBack: { plan: summaryOf(afterDetail), ...(reads > 1 ? { reads } : {}) } }),
-                evidence: parts === null ? null : {
-                    grade: 'A',
-                    seenOnTheWire: true,
-                    basis: `request body matches 2026-12-03 wire capture (440-heating-edit.json) built from live GET ${HEATING_PATHS.detail}; update response body was null in capture, so read-back relies on adDetail`,
-                },
+                evidence: parts === null ? null : (liveRoom
+                    ? {
+                        grade: 'B',
+                        seenOnTheWire: false,
+                        basis: `${HEATING_LIVE_EVIDENCE_BASIS}; adUpdateInfo and read-back align with live GET ${HEATING_PATHS.detail} / 440-heating-edit.json`,
+                    }
+                    : {
+                        grade: 'A',
+                        seenOnTheWire: true,
+                        basis: `request body matches 2026-12-03 wire capture (440-heating-edit.json) built from live GET ${HEATING_PATHS.detail}; update response body was null in capture, so read-back relies on adDetail`,
+                    }),
                 ...(wrote && unsettled
                     ? { next: `read the plan detail or qianchuan heating-list --id ${args.adId} before acting again: the edit may or may not have applied. Nothing was retried` } : {}),
             },

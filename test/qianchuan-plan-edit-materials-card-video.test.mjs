@@ -209,7 +209,8 @@ test('help 首行与选项契约：声明商品卡删视频路径、明确不开
     for (const token of [CARD_SET_OPT_PATH, CARD_AIGC_CHECK_PATH, CARD_MATERIAL_LIST_PATH, CARD_VIDEO_DATASET_KEY, '--card-video', '--max-pages']) {
         assert.ok(help.includes(token), `help should mention ${token}`);
     }
-    assert.match(help, /adding 达人主页视频 to a 商品卡 plan is NOT/i);
+    assert.match(help, /adding 达人主页视频 to a 乘方·商品 plan is NOT/i);
+    assert.ok(help.includes('--add-aweme-video'), 'help should mention --add-aweme-video (全域 plans)');
     for (const forbidden of ['fields', 'format', 'limit']) assert.equal(forbidden in options, false, `write command must not have --${forbidden}`);
 });
 
@@ -279,12 +280,12 @@ test('参数校验与尝试商品卡加达人视频：在建 transport 之前即
     // 直接测 targetsOf 与真实命令分发两条路径
     assert.deepEqual(targetsOf({ id: CARD_PLAN, 'card-video': true, 'remove-video': LEGO_1 }), {
         id: CARD_PLAN, product: null, aweme: null, from: null,
-        change: { addVideo: [], removeVideo: [LEGO_1], title: [], removeTitle: [] },
+        change: { addVideo: [], addAwemeVideo: [], removeVideo: [LEGO_1], title: [], removeTitle: [] },
         cardVideo: true,
     });
     assert.deepEqual(targetsOf({ id: CARD_PLAN, 'remove-video': VID_1, 'max-pages': '5' }), {
         id: CARD_PLAN, product: null, aweme: null, from: null,
-        change: { addVideo: [], removeVideo: [VID_1], title: [], removeTitle: [] },
+        change: { addVideo: [], addAwemeVideo: [], removeVideo: [VID_1], title: [], removeTitle: [] },
         maxPages: 5,
     });
 
@@ -292,6 +293,7 @@ test('参数校验与尝试商品卡加达人视频：在建 transport 之前即
         [['--id', CARD_PLAN, '--card-video', '--add-video', LEGO_1], /商品卡添加达人主页视频暂未开放.*尚未录到/],
         [['--id', CARD_PLAN, '--card-video', '--add-video', LEGO_1, '--remove-video', LEGO_2], /商品卡添加达人主页视频暂未开放.*尚未录到/],
         [['--id', CARD_PLAN, '--card-video', '--add-video', LEGO_1, '--product', PROD_1, '--execute'], /商品卡添加达人主页视频暂未开放.*尚未录到/],
+        [['--id', CARD_PLAN, '--card-video', '--add-aweme-video', ITEM_1, '--product', PROD_1], /商品卡添加达人主页视频暂未开放.*尚未录到/],
         [['--id', CARD_PLAN, '--card-video', '--title', '这是一个测试创意标题'], /--card-video.*不支持 --title/],
         [['--id', CARD_PLAN, '--card-video', '--remove-title', '这是一个测试创意标题'], /--card-video.*不支持 --title/],
         [['--id', CARD_PLAN, '--card-video'], /--card-video requires --remove-video/],
@@ -443,7 +445,7 @@ test('带 --product 自动路由：乘方·商品计划含达人主页视频（i
     assert.equal(addFactory.closed, addFactory.made);
     assert.equal(rAdd.code, 1);
     assert.equal(rAdd.json().platformWrites, 0);
-    assert.match(rAdd.json().items[0].detail, /itemSource 1.*adding 抖音号 homepage videos to a 商品卡 plan is not supported yet \(save request not captured\)/);
+    assert.match(rAdd.json().items[0].detail, /itemSource 1.*抖音号主页视频 are carried on the 全域 控成本 推商品 form only, not on a 乘方 pair/);
     assert.equal(addFactory.sent.filter((s) => s.path === O.P.update || s.path === CARD_SET_OPT_PATH).length, 0);
 });
 

@@ -18,7 +18,12 @@
 //     3) 删前只读校验 `GET /ad/api/creation/uni-prom/is-gen-aigc-material?LegoMid=<legoMid>&AdID=<planId>&MarGoal=1`（预览与执行均执行，`isGenTopAigcMaterial: true` 给警告）；
 //     4) `--execute` 逐条严格串行发 `POST /ad/api/pmc/v1/uni-promotion/material/set-opt` `{ optType: "delete", params: { AdID, Vids: [videoId], LegoMids: [legoMid], UseLegoMid: true } }`（单发不重试，遇 76/77/79 立刻停）；
 //     5) 写后用同一商品卡素材列表耐心读回（2.5/4/6s）确认视频已从投放中列表移除。
-//   - 明确不做：商品卡「加」达人主页视频尚未录到保存请求体，传 `--card-video --add-video` 或尝试给含达人主页视频的商品卡计划加视频均明确拦截。
+//   - 明确不做：乘方·商品计划「加」达人主页视频尚未录到保存请求体，传 `--card-video --add-video` 或在乘方计划上用 `--add-aweme-video` 均明确拦截。
+//
+// 全域推商品（控成本，adlabScene 0）加抖音号主页视频（`--add-aweme-video <作品 ID>`，2026-12-14 页面「添加自选素材 → 添加视频」保存实抓，证据等级 A，docs/VALIDATION.md 第九十一节）：
+//   - 从商品的挂车视频列表（GET get-items-by-product，与 product-videos 同一请求，userId = 计划的抖音号，originRoi2Goal = 计划 ROI）取该作品的行，按页面的转换做成模型（plan-materials-body.mjs homepageVideoModel）；
+//   - 走同一个整表保存 POST /ad/api/creation/v1/ad/update：计划已存的主页视频原样带回（封面加 disabled: true、带 materialID 与作品标题），新视频带 awemeItemId、itemSource 1、作品标题、productId；
+//   - 主页视频用作品自带标题，页面不让改：只挂主页视频的商品不要求普通标题；`--remove-video <作品 ID>` 也能按作品 ID 摘下主页视频。
 //
 // AVAILABILITY:
 //   - 全量编辑表单（素材库视频与普通标题）：registered, previewable, and RUN FOR REAL on 2026-10-15 (docs/VALIDATION.md section 62), on tool-made test plans that were paused and dated in the future.
@@ -36,6 +41,7 @@ import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransp
 import { parseWriteResponse, runWritePlan, sendWrite, summarize, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, ADLAB_SCENE_OVERALL, accountGet, accountQuery, checkAccountOption } from './common.mjs';
 import { readDangerWords } from './create-reads.mjs';
+import { ANSWER_CODES as ITEMS_ANSWER_CODES, PATH as ITEMS_BY_PRODUCT_PATH, videosFrom, videosQuery } from './product-videos.mjs';
 import { HIGHEST_ACCOUNT_AUTH_AND_CREATE, MATERIAL } from './edit-form-body.mjs';
 import { FORM_EVIDENCE, FORM_HELP, runFormEdit } from './edit-form-write.mjs';
 import { detailPairPath, pairPath, withPairMaterials } from './edit-overall-body.mjs';
@@ -44,7 +50,7 @@ import { findMaterials } from './material-state.mjs';
 import { ID_HINT, OUTCOMES_HELP, RESTORE_HELP, SCOPE_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import {
     BUSINESS_TYPE_AWEME_INDEX, CARD_AIGC_CHECK_PATH, CARD_CREATIVE_TAB_REQ_FROM, CARD_MATERIAL_LIST_PAGE_SIZE, CARD_MATERIAL_LIST_PATH, CARD_SET_OPT_PATH, CARD_VIDEO_DATASET_KEY,
-    MATERIALS_MAX_MULTI, MATERIALS_MAX_SINGLE, cardAigcCheckQuery, cardVideoDeleteBody, cardVideosListBody, cardVideosPage, libraryVideoModel, materialsReasons, parseAigcCheck,
+    MATERIALS_MAX_MULTI, MATERIALS_MAX_SINGLE, cardAigcCheckQuery, cardVideoDeleteBody, cardVideosListBody, cardVideosPage, homepageVideoModel, libraryVideoModel, materialsReasons, parseAigcCheck,
     savedMaterialsOf, titleProblem,
 } from './plan-materials-body.mjs';
 import { DELIVERY_DELETED, MAR_GOAL_LIVE, MAR_GOAL_PRODUCT, PLAN_DETAIL_PATH, isOverallPlan, planStateFrom } from './plan-state.mjs';
@@ -65,7 +71,7 @@ export const CARD_NOT_FOUND = '(not listed among the plan\'s active videos)';
 
 export const options = {
     id: { type: 'string' }, product: { type: 'string' }, aweme: { type: 'string' },
-    'add-video': { type: 'string' }, 'remove-video': { type: 'string' }, title: { type: 'list' }, 'remove-title': { type: 'list' },
+    'add-video': { type: 'string' }, 'add-aweme-video': { type: 'string' }, 'remove-video': { type: 'string' }, title: { type: 'list' }, 'remove-title': { type: 'list' },
     'card-video': { type: 'boolean' }, 'max-pages': { type: 'string' },
     ...ACCOUNT_OPTIONS, ...WRITE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
@@ -76,15 +82,17 @@ export const help = `dy qianchuan plan-edit-materials — put library videos and
   --product <id>          the product the materials belong to (digits): required for library videos / titles; optional when removing 商品卡 达人主页视频 only (--remove-video alone or with --card-video)
   --aweme <id>            乘方 plans only: the 抖音号 of the pair (product, 抖音号) — required when the product has several 抖音号 in the plan, else the one it has
   --add-video <id>[,…]    library videos to ADD: the "materialId" of a row of qianchuan materials --type video (at most ${MAX_VIDEOS}); the row's cover and file address are read from the library listing.
-                          NOTE: adding 达人主页视频 to a 商品卡 plan is NOT supported yet (save request has not been captured; refused with --card-video or on a plan holding homepage videos)
-  --remove-video <id>[,…] videos to TAKE OFF: a materialId / legoMid, a video's Vid, or (for 商品卡 达人主页视频) its 19-digit AwemeItemId
+  --add-aweme-video <id>[,…]  全域 控成本 推商品 plans only: 抖音号主页视频 to ADD — the 19-digit itemId of a row of qianchuan product-videos (the product's 挂车视频; at most ${MAX_VIDEOS}); the row's
+                          cover, file address and title are read from that list (first page, 30 rows). The video keeps its own title (the page does not let it be changed), so no --title is needed for it.
+                          Refused on a 乘方 plan and with --card-video (that save request has not been captured)
+  --remove-video <id>[,…] videos to TAKE OFF: a materialId / legoMid, a video's Vid, or (for 达人主页视频) its 19-digit AwemeItemId
   --title <text>          an ordinary creative title to ADD (repeat the flag for several; at most ${MAX_TITLES}); 5 to 55 characters as the page counts them (a Chinese character 1, any other character 0.5,
                           rounded up), no emoji, no { or }; the platform's text check must name no dangerous word in it. THE PAGE REQUIRES A TITLE WITH A VIDEO: a product that ends up with a video
                           and no title is refused (and a title without a video)
   --remove-title <text>   a title to TAKE OFF (repeat for several): the exact text
   --card-video            explicitly use the 商品卡 (乘方·商品, marGoal 1, adlabScene 1) 素材 tab delete flow (${CARD_SET_OPT_PATH}, optType "delete") to remove 达人主页视频 with --remove-video;
                           omitting --product with --remove-video alone also takes this path, as does --product + --remove-video alone when the 乘方·商品 plan holds 达人主页视频 (itemSource 1).
-                          Refused with --add-video, --title or --remove-title (商品卡添加达人主页视频尚未录到保存请求，暂未开放)
+                          Refused with --add-video, --add-aweme-video, --title or --remove-title (乘方·商品计划加达人主页视频尚未录到保存请求，暂未开放)
   --max-pages <n>         商品卡 达人主页视频 delete path only: how many pages of ${CARD_MATERIAL_LIST_PAGE_SIZE} of the plan's 素材 list to scan (1-99, default ${DEFAULT_CARD_MAX_PAGES})
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file
@@ -92,24 +100,26 @@ ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 Platform function:
   1) Whole-form self-selected library videos & titles: 「添加自选素材」 of a 全域推广 推商品 plan's edit form (the 素材 field, saved with 保存): the material type gets 自选素材 next to 智能优选, and the product's creative carries the chosen library
      videos and titles. Evidence grade B (run for real on 2026-10-15 on paused test plans, docs/VALIDATION.md section 62).
+     With --add-aweme-video (全域 控成本 plans): the same form's 「添加视频」 from the product's 挂车视频 (GET get-items-by-product): the entry carries awemeItemId, itemSource 1, the work's title and productId; saved
+     抖音号主页视频 are sent again with their cover (plus disabled: true), materialID and title. Evidence grade A (the page's own save, captured 2026-12-14, docs/VALIDATION.md 第九十一节).
   2) 商品卡 (乘方·商品, marGoal 1, adlabScene 1) 达人主页视频 removal: the plan detail's 素材 → 视频 → 删除 flow (captured on 2026-12-07 on /overall-prom/detail, evidence grade A; set-opt was intercepted before sending, never executed for real by this command):
      - Reads the plan state (GET ${PLAN_DETAIL_PATH}) to verify marGoal 1, adlabScene 1 (乘方·商品) and not deleted;
      - Reads the plan's active video list (POST ${CARD_MATERIAL_LIST_PATH}?reqFrom=${CARD_CREATIVE_TAB_REQ_FROM}, DataSetKey "${CARD_VIDEO_DATASET_KEY}") to resolve each target's LegoMid and Vid;
      - Runs the captured pre-delete check (GET ${CARD_AIGC_CHECK_PATH}?LegoMid=<legoMid>&AdID=<planId>&MarGoal=1) in preview and execute alike (warns if isGenTopAigcMaterial is true; neither delete_notice nor send-opt-log is sent on this page);
      - On --execute, sends POST ${CARD_SET_OPT_PATH} { optType: "delete", params: { AdID, Vids: [videoId], LegoMids: [legoMid], UseLegoMid: true } } strictly serially (one video per request, never retried, stops immediately on exit 76/77/79);
      - Read-back re-reads POST ${CARD_MATERIAL_LIST_PATH} patiently (2.5, 4, 6 s while still listed; skipped on refusal) and requires the list to end without the video before VERIFIED_SUCCESS.
-     - Adding 达人主页视频 to a 商品卡 plan is NOT implemented (save request not captured yet) and is explicitly refused.
+     - Adding 达人主页视频 to a 乘方·商品 plan is NOT implemented (save request not captured yet) and is explicitly refused.
 SEEN IN THE REAL RUNS (whole-form library path): the platform accepts a video that is still being audited (a video uploaded just now reads auditStatus 0 — the preview shows each video's auditStatus and materialDeliveryStatus, numbers; whether it
 is delivered before the audit passes is NOT known); it saves a video with the library materialId as legoMid and a materialId of its own (a saved video is told by legoMid); it signs the cover's and the file's
 addresses anew on every read (the read-back and the freshness check look past them); it sets adDetailInfo.creativeCombineType itself, 0 -> 2 when the plan's first self-selected material is added and back to 0 when
 its last is taken off (set aside, and only then); a material left out of the lists is gone from the plan, a saved material sent again keeps its ids.
 Refused before anything is sent (FAILED, nothing sent): a product that is not in the plan or a pair that is not; a video that is not in the 视频库 listing; the page's rules above; a plan that already holds
-self-selected materials of a kind this tool does not carry (images, cross-advertiser / 星选 videos, titles with dynamic words, or 抖音号 homepage videos when adding or using whole-form); excluded materials; and everything the other whole-form
+self-selected materials of a kind this tool does not carry (images, cross-advertiser / 星选 videos, titles with dynamic words, or 抖音号 homepage videos on a 乘方 pair); a 抖音号主页视频 that is not in the product's 挂车视频 list; excluded materials; and everything the other whole-form
 commands refuse.
 ${SCOPE_HELP}${FORM_HELP}${OVERALL_HELP}THE EXCEPTION to the two paragraphs above, which list self-selected materials or titles among the plans a whole-form command refuses: THIS command is the one that carries them (a plan's library
-videos and ordinary titles; plus 商品卡 乘方·商品 达人主页视频 removal via ${CARD_SET_OPT_PATH}).
+videos, 抖音号主页视频 on a 全域 plan and ordinary titles; plus 商品卡 乘方·商品 达人主页视频 removal via ${CARD_SET_OPT_PATH}).
 On a 乘方 plan the materials are the multi form's per PAIR (index~98 module 14866, the entry builder \`W\`): the entry of the pair carries them, the plan-level creativeSetting.hideInAweme follows as the page computes it.
-${OUTCOMES_HELP}${RESTORE_HELP}The way back of an addition is this command with --remove-video / --remove-title for what it added; \`restore\` in the result is empty on purpose (re-adding a removed 商品卡 达人主页视频 must be done in 千川 UI until the add request is captured).`;
+${OUTCOMES_HELP}${RESTORE_HELP}The way back of an addition is this command with --remove-video / --remove-title for what it added; \`restore\` in the result is empty on purpose (re-adding a removed 乘方·商品 达人主页视频 must be done in 千川 UI until the add request is captured; on a 全域 plan use --add-aweme-video).`;
 
 const DIGITS = /^[1-9]\d{0,31}$/;
 const VID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -133,6 +143,7 @@ export function targetsOf(opts) {
         maxPages = Number(opts['max-pages']);
     }
     const addVideo = opts['add-video'] === undefined ? [] : parseIdList(opts['add-video'], { name: 'add-video', max: MAX_VIDEOS });
+    const addAwemeVideo = opts['add-aweme-video'] === undefined ? [] : parseIdList(opts['add-aweme-video'], { name: 'add-aweme-video', max: MAX_VIDEOS });
     const removeVideo = opts['remove-video'] === undefined ? [] : String(opts['remove-video']).split(',').map((s) => s.trim()).filter(Boolean);
     for (const r of removeVideo) if (!DIGITS.test(r) && !VID.test(r)) throw usageError(`--remove-video takes a materialId (digits) or a video's Vid, not ${JSON.stringify(r.slice(0, 40))}`);
     if (removeVideo.length > MAX_VIDEOS) throw usageError(`--remove-video takes at most ${MAX_VIDEOS} videos`);
@@ -143,7 +154,7 @@ export function targetsOf(opts) {
         if (texts.length > MAX_TITLES) throw usageError(`--${flag} takes at most ${MAX_TITLES} titles`);
     }
     if (cardVideo) {
-        if (addVideo.length > 0) {
+        if (addVideo.length > 0 || addAwemeVideo.length > 0) {
             throw usageError('商品卡添加达人主页视频暂未开放：尚未录到将达人主页视频加入商品卡计划的保存请求，无法构造写请求；--card-video 目前仅支持 --remove-video 删除商品卡计划内的达人主页视频');
         }
         if (title.length > 0 || removeTitle.length > 0) {
@@ -154,19 +165,19 @@ export function targetsOf(opts) {
         }
         if (new Set(removeVideo).size !== removeVideo.length) throw usageError('--remove-video names the same id twice');
     } else {
-        const standaloneCardRemove = product === null && removeVideo.length > 0 && addVideo.length === 0 && title.length === 0 && removeTitle.length === 0;
+        const standaloneCardRemove = product === null && removeVideo.length > 0 && addVideo.length === 0 && addAwemeVideo.length === 0 && title.length === 0 && removeTitle.length === 0;
         if (!standaloneCardRemove && product === null) {
             throw usageError('--product is required: the product the materials belong to（添加素材库视频与标题必须指定 --product；商品卡添加达人主页视频暂未开放，尚未录到保存请求；删除商品卡达人主页视频可省略 --product 仅传 --remove-video，或加 --card-video）');
         }
         if (standaloneCardRemove && new Set(removeVideo).size !== removeVideo.length) throw usageError('--remove-video names the same id twice');
     }
-    if (addVideo.length + removeVideo.length + title.length + removeTitle.length === 0) throw usageError('give at least one of --add-video, --remove-video, --title, --remove-title');
-    const both = addVideo.filter((x) => removeVideo.includes(x));
+    if (addVideo.length + addAwemeVideo.length + removeVideo.length + title.length + removeTitle.length === 0) throw usageError('give at least one of --add-video, --add-aweme-video, --remove-video, --title, --remove-title');
+    const both = [...addVideo, ...addAwemeVideo].filter((x) => removeVideo.includes(x));
     if (both.length) throw usageError(`${both.join(', ')} is in both --add-video and --remove-video`);
     const bothTitles = title.filter((x) => removeTitle.includes(x));
     if (bothTitles.length) throw usageError('a title is in both --title and --remove-title');
     return {
-        id, product, aweme, from: null, change: { addVideo, removeVideo, title, removeTitle },
+        id, product, aweme, from: null, change: { addVideo, addAwemeVideo, removeVideo, title, removeTitle },
         ...(cardVideo ? { cardVideo: true } : {}),
         ...(maxPages !== undefined ? { maxPages } : {}),
     };
@@ -176,13 +187,15 @@ export function targetsOf(opts) {
  * The identity of a video in the plan: the LIBRARY materialId. A video just picked is its library row's materialId; a saved one has it as legoMid (the platform makes a new materialId of its own for
  * the plan's reference — seen live 2026-10-15; the page tells them apart by `legoMid || materialId`, module 89028), else its materialId, else its Vid.
  */
-const keyOf = (model) => model.legoMid ?? model.materialId ?? model.videoId;
-/** Whether an id the operator gave (a library materialId, a Vid, or the id the plan's detail shows as materialId) names this video. */
-const matches = (model, id) => model.legoMid === id || model.materialId === id || model.videoId === id;
+const keyOf = (model) => (model.itemSource === BUSINESS_TYPE_AWEME_INDEX ? awemeKey(model.awemeItemId) : model.legoMid ?? model.materialId ?? model.videoId);
+/** 抖音号主页视频按作品 ID 认（已存的 legoMid 是平台另做的，和作品 ID 不同）。 */
+const awemeKey = (itemId) => `aweme:${itemId}`;
+/** Whether an id the operator gave (a library materialId, a Vid, the id the plan's detail shows as materialId, or a homepage video's itemId) names this video. */
+const matches = (model, id) => model.legoMid === id || model.materialId === id || model.videoId === id || (model.itemSource === BUSINESS_TYPE_AWEME_INDEX && model.awemeItemId === id);
 
 /**
  * What the change does to a product's materials: held = savedMaterialsOf(creative) ({ videos, titles }). Pure; knows only the ids and texts (the added videos' rows come later).
- * @returns {{ keptVideos: object[], addIds: string[], alreadyIds: string[], removedVideos: object[], absentRemove: string[], keptTitles: object[], addTitles: string[], alreadyTitles: string[], removedTitles: object[], absentTitles: string[] }}
+ * @returns {{ keptVideos: object[], addIds: string[], alreadyIds: string[], addAwemeIds: string[], alreadyAwemeIds: string[], removedVideos: object[], absentRemove: string[], keptTitles: object[], addTitles: string[], alreadyTitles: string[], removedTitles: object[], absentTitles: string[] }}
  */
 export function planMaterials(held, change) {
     const removedVideos = held.videos.filter((v) => change.removeVideo.some((id) => matches(v, id)));
@@ -190,22 +203,26 @@ export function planMaterials(held, change) {
     const absentRemove = change.removeVideo.filter((id) => !held.videos.some((v) => matches(v, id)));
     const alreadyIds = change.addVideo.filter((id) => keptVideos.some((v) => matches(v, id)));
     const addIds = [...new Set(change.addVideo.filter((id) => !alreadyIds.includes(id)))];
+    const addAweme = change.addAwemeVideo ?? [];
+    const alreadyAwemeIds = addAweme.filter((id) => keptVideos.some((v) => v.itemSource === BUSINESS_TYPE_AWEME_INDEX && v.awemeItemId === id));
+    const addAwemeIds = [...new Set(addAweme.filter((id) => !alreadyAwemeIds.includes(id)))];
     const removedTitles = held.titles.filter((x) => change.removeTitle.includes(x.title));
     const keptTitles = held.titles.filter((x) => !removedTitles.includes(x));
     const absentTitles = change.removeTitle.filter((text) => !held.titles.some((x) => x.title === text));
     const alreadyTitles = change.title.filter((text) => keptTitles.some((x) => x.title === text));
     const addTitles = [...new Set(change.title.filter((text) => !alreadyTitles.includes(text)))];
-    return { keptVideos, addIds, alreadyIds, removedVideos, absentRemove, keptTitles, addTitles, alreadyTitles, removedTitles, absentTitles };
+    return { keptVideos, addIds, alreadyIds, addAwemeIds, alreadyAwemeIds, removedVideos, absentRemove, keptTitles, addTitles, alreadyTitles, removedTitles, absentTitles };
 }
 
 /** The value as the command spells it (compared with the read-back): the videos' keys and the titles, sorted, as JSON text. */
 export const valueText = (videoKeys, titles) => JSON.stringify({ videos: [...videoKeys].sort(), titles: [...titles].sort() });
 
-const heldOf = (creative) => savedMaterialsOf(creative);
-const currentTextOf = (creative) => { const h = heldOf(creative); return valueText(h.videos.map(keyOf), h.titles.map((x) => x.title)); };
-const desiredTextOf = (creative, change) => {
-    const d = planMaterials(heldOf(creative), change);
-    return valueText([...d.keptVideos.map(keyOf), ...d.addIds], [...d.keptTitles.map((x) => x.title), ...d.addTitles]);
+// 抖音号主页视频只在全域（控成本）表单上带：乘方 pair 上照旧拒绝
+const heldOf = (creative, overall = false) => savedMaterialsOf(creative, { homepage: !overall });
+const currentTextOf = (creative, overall = false) => { const h = heldOf(creative, overall); return valueText(h.videos.map(keyOf), h.titles.map((x) => x.title)); };
+const desiredTextOf = (creative, change, overall = false) => {
+    const d = planMaterials(heldOf(creative, overall), change);
+    return valueText([...d.keptVideos.map(keyOf), ...d.addIds, ...d.addAwemeIds.map(awemeKey)], [...d.keptTitles.map((x) => x.title), ...d.addTitles]);
 };
 
 /** The creative the change is about: 控成本 — the product's; 乘方 — the pair's (the product's only pair when --aweme is not given). { creative } or { problem }. */
@@ -224,8 +241,23 @@ export function creativeOf(facts, target, { overall }) {
 /** The most materials one product holds (module 98717 `c`): none with the whitelist uni_material_unlimited; 乘方 — whose limit comes from module 59283 `Ib` / `tr`, not copied — none here (the platform answers). */
 const limitOf = (facts, accountFacts, { overall }) => (overall || accountFacts?.uniMaterialUnlimited === true ? null : new Set(facts.creatives.map((c) => c.productId)).size > 1 ? MATERIALS_MAX_MULTI : MATERIALS_MAX_SINGLE);
 
-/** What the command reads besides the form's own reads: the library rows of the videos being added, and the text check of the titles being added. */
-async function readMaterialInputs(t, account, target, c, held, awemeRow) {
+/**
+ * 商品挂车视频列表（GET get-items-by-product，product-videos 的同一请求；页面编辑页「添加视频」读的也是它）里要加的作品行。只读第一页（30 行），没找到且 hasMore 时如实说列表没读完。
+ * @returns {{ rows: Map<string, object>, missing: string[], complete: boolean }}
+ */
+async function readAwemeRows(t, account, { product, aweme, roi, ids }) {
+    const site = SITES.qianchuan;
+    const what = '商品挂车视频 get-items-by-product';
+    const json = await readJson(t, site, accountGet(site, account, ITEMS_BY_PRODUCT_PATH, videosQuery({ product, aweme, roi })), { what, returnCodes: [...ITEMS_ANSWER_CODES] });
+    const page = videosFrom(json, what);
+    const raw = json.data.videoList;
+    const rows = new Map();
+    page.videos.forEach((v, i) => { if (ids.includes(v.itemId)) rows.set(v.itemId, raw[i]); });
+    return { rows, missing: ids.filter((id) => !rows.has(id)), complete: !page.hasMore };
+}
+
+/** What the command reads besides the form's own reads: the library rows of the videos being added, the 挂车视频 rows of the 抖音号主页视频 being added, and the text check of the titles being added. */
+async function readMaterialInputs(t, account, target, c, held, awemeRow, { overall = false } = {}) {
     const d = planMaterials(held, target.change);
     const found = d.addIds.length ? await findMaterials(t, account, 'video', d.addIds, { maxPages: LIBRARY_PAGES }) : { rows: new Map(), missing: [], complete: true, pagesRead: 0, rowsRead: 0 };
     const models = new Map();
@@ -244,6 +276,20 @@ async function readMaterialInputs(t, account, target, c, held, awemeRow) {
         const words = await readDangerWords(t, account, text);
         if (words.length) dangerous.push({ words });
     }
+    // 抖音号主页视频：乘方 pair 上不读（blockReasonsOf 拒绝），全域按计划的抖音号与 ROI 读商品的挂车视频
+    let aweme = { rows: new Map(), missing: [], complete: true, asked: false };
+    if (d.addAwemeIds.length && !overall) {
+        const uid = c.facts.boundUserIds?.[0];
+        const roi = Number.isFinite(c.facts.ecpRoi2Goal) ? String(c.facts.ecpRoi2Goal) : null;
+        aweme = { ...(await readAwemeRows(t, account, { product: target.product, aweme: uid, roi, ids: d.addAwemeIds })), asked: true };
+        for (const id of d.addAwemeIds) {
+            const row = aweme.rows.get(id);
+            if (row === undefined) continue;
+            const r = homepageVideoModel(row, { productId: target.product });
+            if (r.model) models.set(awemeKey(id), r.model);
+            else problems.push(`抖音号主页视频 ${id}: ${r.unsupported}`);
+        }
+    }
     const videos = d.addIds.map((id) => {
         const row = found.rows.get(id);
         return row === undefined ? { materialId: id, found: false } : { materialId: id, found: true, auditStatus: row.auditStatus ?? null, deliveryStatus: row.materialDeliveryStatus ?? null, imageMode: row.imageMode ?? null, durationSeconds: typeof row.duration === 'number' ? row.duration : null };
@@ -251,8 +297,8 @@ async function readMaterialInputs(t, account, target, c, held, awemeRow) {
     // the 抖音号's highest authorization decides what the page's edit form keeps: modules 36728 / 14866 drop library videos and every title unless it is 5 (`WM`)
     const highestAuthType = Number.isInteger(awemeRow?.highestAuthType) ? awemeRow.highestAuthType : null;
     return {
-        found, models, problems, dangerous, highestAuthType,
-        report: { materials: { videosAsked: d.addIds.length, videos, library: { pagesRead: found.pagesRead, complete: found.complete }, titlesChecked: d.addTitles.filter((text) => titleProblem(text) === '').length, awemeHighestAuthType: highestAuthType } },
+        found, models, problems, dangerous, highestAuthType, aweme,
+        report: { materials: { videosAsked: d.addIds.length, videos, ...(aweme.asked ? { awemeVideos: d.addAwemeIds.map((id) => ({ itemId: id, found: aweme.rows.has(id) })), awemeList: { complete: aweme.complete } } : {}), library: { pagesRead: found.pagesRead, complete: found.complete }, titlesChecked: d.addTitles.filter((text) => titleProblem(text) === '').length, awemeHighestAuthType: highestAuthType } },
     };
 }
 
@@ -260,6 +306,11 @@ async function readMaterialInputs(t, account, target, c, held, awemeRow) {
 function blockReasonsOf(target, c, held, facts, { overall }) {
     const d = planMaterials(held, target.change);
     const reasons = [];
+    if (d.addAwemeIds.length && overall) {
+        reasons.push('--add-aweme-video is for 全域 控成本 推商品 plans: adding 抖音号主页视频 to a 乘方 pair has not been captured (its save request is another one), so it is not sent');
+    } else if (d.addAwemeIds.length && c.extra.aweme.missing.length) {
+        reasons.push(`抖音号主页视频 ${c.extra.aweme.missing.join(', ')} 不在商品 ${target.product} 的挂车视频列表里（first page read${c.extra.aweme.complete ? ', the list ended' : ', the list has more pages that are not read'}）：use an itemId of qianchuan product-videos --product ${target.product}`);
+    }
     if ((d.addIds.length > 0 || d.addTitles.length > 0) && c.extra.highestAuthType !== HIGHEST_ACCOUNT_AUTH_AND_CREATE) {
         reasons.push(`the 抖音号's highest authorization is ${c.extra.highestAuthType === null ? 'not given' : c.extra.highestAuthType}, not ${HIGHEST_ACCOUNT_AUTH_AND_CREATE} (账号授权并可创建抖音号内容): the page's edit form drops library videos and every title for such a 抖音号 on load `
             + '(modules 36728 / 14866: `WM`), so it cannot carry self-selected library videos for it; what the platform does with them is not known and this tool does not try');
@@ -270,7 +321,7 @@ function blockReasonsOf(target, c, held, facts, { overall }) {
     }
     for (const x of c.extra.dangerous) reasons.push(`请修改“${x.words[0]}”，否则无法进行下一步 (a title: the page's creative-title check, check-text, names ${x.words.length} word(s))`);
     // the requested state: a video whose row is missing still counts (its reason is above), so that the rules about videos and titles judge what was asked for
-    const after = { videos: [...d.keptVideos, ...d.addIds.map((id) => c.extra.models.get(id) ?? { videoId: `missing-${id}`, materialId: id })], titles: [...d.keptTitles, ...d.addTitles.map((title) => ({ title }))] };
+    const after = { videos: [...d.keptVideos, ...d.addIds.map((id) => c.extra.models.get(id) ?? { videoId: `missing-${id}`, materialId: id }), ...d.addAwemeIds.map((id) => c.extra.models.get(awemeKey(id)) ?? { videoId: `missing-aweme-${id}`, awemeItemId: id, itemSource: BUSINESS_TYPE_AWEME_INDEX })], titles: [...d.keptTitles, ...d.addTitles.map((title) => ({ title }))] };
     reasons.push(...materialsReasons(after, { limit: limitOf(facts, c.accountFacts, { overall }), lowEfficiencyV2: c.startUp?.white?.lowEfficiencyMaterialV2 === true }));
     return reasons;
 }
@@ -281,10 +332,10 @@ function blockReasonsOf(target, c, held, facts, { overall }) {
  */
 function holdsAny(facts, target, { overall }) {
     const mine = creativeOf(facts, target, { overall }).creative;
-    const holds = (creative) => { const h = heldOf(creative); return h.videos.length + h.titles.length > 0; };
+    const holds = (creative) => { const h = heldOf(creative, overall); return h.videos.length + h.titles.length > 0; };
     const others = facts.creatives.some((x) => x !== mine && holds(x));
-    const d = planMaterials(heldOf(mine), target.change);
-    return { before: others || holds(mine), after: others || d.keptVideos.length + d.addIds.length + d.keptTitles.length + d.addTitles.length > 0 };
+    const d = planMaterials(heldOf(mine, overall), target.change);
+    return { before: others || holds(mine), after: others || d.keptVideos.length + d.addIds.length + d.addAwemeIds.length + d.keptTitles.length + d.addTitles.length > 0 };
 }
 const COMBINE_TYPE = 'adDetailInfo.creativeCombineType';
 
@@ -295,6 +346,9 @@ function effectsOf(target, c, held, flips) {
     if (d.addIds.length) {
         out.push('the videos added are used as SELF-SELECTED materials of the product next to 智能优选 (the material type becomes 智能优选 + 自选素材): the platform delivers the chosen materials and, as before, its own; '
             + 'a video whose audit has not finished (auditStatus in reads.materials) may not be delivered until it passes — what this platform does with it is not known');
+    }
+    if (d.addAwemeIds.length) {
+        out.push('the 抖音号主页视频 added are self-selected materials of the product next to 智能优选; each keeps the work\'s own title (the page does not let it be changed) and stays as it is on the 抖音号 (hideInAweme as the creative holds it)');
     }
     if (flips) out.push('the platform sets adDetailInfo.creativeCombineType itself when the plan\'s first self-selected material is added or its last is taken off (0 -> 2 was seen on the first addition); the read-back sets that path aside and says so');
     if (d.removedVideos.length || d.removedTitles.length) {
@@ -308,6 +362,7 @@ function notesOf(target, c, held) {
     const d = planMaterials(held, target.change);
     return [
         ...(d.alreadyIds.length ? [`already on the product, nothing to add for video ${d.alreadyIds.join(', ')}`] : []),
+        ...(d.alreadyAwemeIds.length ? [`already on the product, nothing to add for 抖音号主页视频 ${d.alreadyAwemeIds.join(', ')}`] : []),
         ...(d.absentRemove.length ? [`not on the product, nothing to remove for video ${d.absentRemove.join(', ')}`] : []),
         ...(d.alreadyTitles.length ? [`${d.alreadyTitles.length} title(s) already on the product, nothing to add`] : []),
         ...(d.absentTitles.length ? [`${d.absentTitles.length} title(s) not on the product, nothing to remove`] : []),
@@ -317,7 +372,7 @@ function notesOf(target, c, held) {
 /** The materials of the product after the change, as models the form's builders take. */
 function afterOf(target, c, held) {
     const d = planMaterials(held, target.change);
-    const added = d.addIds.map((id) => c.extra.models.get(id));
+    const added = [...d.addIds.map((id) => c.extra.models.get(id)), ...d.addAwemeIds.map((id) => c.extra.models.get(awemeKey(id)))];
     if (added.some((m) => m === undefined)) throw new Error('plan-edit-materials: a video being added has no model (the reads that make it block the run first)');
     return { videos: [...d.keptVideos, ...added], titles: [...d.keptTitles, ...d.addTitles.map((title) => ({ title, materialId: undefined, generateMode: undefined }))] };
 }
@@ -377,15 +432,15 @@ const makeSpec = (target) => {
     const pairOf = (facts) => creativeOf(facts, target, { overall: true });
     const overall = {
         selfSelect: true,
-        currentOf: (facts) => { const r = pairOf(facts); return r.creative ? currentTextOf(r.creative) : '(no such pair)'; },
+        currentOf: (facts) => { const r = pairOf(facts); return r.creative ? currentTextOf(r.creative, true) : '(no such pair)'; },
         unsound: (facts) => { const r = pairOf(facts); return r.problem ? [r.problem] : []; },
-        desiredOf: (tgt, facts) => { const r = pairOf(facts); return r.creative ? desiredTextOf(r.creative, target.change) : '(no such pair)'; },
-        extraReads: async (t, account, tgt, c) => readMaterialInputs(t, account, target, c, heldOf(pairOf(c.facts).creative), c.lookup?.rows?.[pairOf(c.facts).creative.awemeUid]),
-        blockReasons: (tgt, c) => blockReasonsOf(target, c, heldOf(pairOf(c.facts).creative), c.facts, { overall: true }),
+        desiredOf: (tgt, facts) => { const r = pairOf(facts); return r.creative ? desiredTextOf(r.creative, target.change, true) : '(no such pair)'; },
+        extraReads: async (t, account, tgt, c) => readMaterialInputs(t, account, target, c, heldOf(pairOf(c.facts).creative, true), c.lookup?.rows?.[pairOf(c.facts).creative.awemeUid], { overall: true }),
+        blockReasons: (tgt, c) => blockReasonsOf(target, c, heldOf(pairOf(c.facts).creative, true), c.facts, { overall: true }),
         awemeIds: (tgt, c) => { const r = pairOf(c.facts); return r.creative ? [r.creative.awemeUid] : []; },
         apply: (model, tgt, c) => {
             const r = pairOf(c.facts);
-            const next = afterOf(target, c, heldOf(r.creative));
+            const next = afterOf(target, c, heldOf(r.creative, true));
             return withPairMaterials(model, target.product, r.creative.awemeUid, next);
         },
         intended: (tgt, c) => {
@@ -396,8 +451,8 @@ const makeSpec = (target) => {
                 detail: [...LISTS.map((list) => `${entry}.createCreativeInfo.proceduralCreative.${list}`), ...(flipsOf(c.facts, { overall: true }) ? [COMBINE_TYPE] : [])], detailExact: [`${entry}.createCreativeInfo.proceduralCreative`],
             };
         },
-        effects: (tgt, c) => effectsOf(target, c, heldOf(pairOf(c.facts).creative), flipsOf(c.facts, { overall: true })),
-        notes: (tgt, c) => notesOf(target, c, heldOf(pairOf(c.facts).creative)),
+        effects: (tgt, c) => effectsOf(target, c, heldOf(pairOf(c.facts).creative, true), flipsOf(c.facts, { overall: true })),
+        notes: (tgt, c) => notesOf(target, c, heldOf(pairOf(c.facts).creative, true)),
     };
     const wrapped = withOverall(baseSpec, overall);
     return {
@@ -439,7 +494,7 @@ function rawVideoMatches(entry, id) {
  * 确保原有素材库视频与标题整表更新路径 100% 不被误伤。
  */
 export function shouldRouteToCardVideoDelete(facts, target) {
-    if (target.change.addVideo.length > 0 || target.change.title.length > 0 || target.change.removeTitle.length > 0) return false;
+    if (target.change.addVideo.length > 0 || (target.change.addAwemeVideo?.length ?? 0) > 0 || target.change.title.length > 0 || target.change.removeTitle.length > 0) return false;
     if (target.change.removeVideo.length === 0) return false;
     if (facts.marGoal !== MAR_GOAL_PRODUCT || facts.adlabScene !== ADLAB_SCENE_OVERALL) return false;
     const resolved = creativeOf(facts, target, { overall: true });

@@ -7,8 +7,8 @@ import * as heatingCreate from '../src/commands/qianchuan/heating-create.mjs';
 import { HEATING_PATHS } from '../src/commands/qianchuan/heating-common.mjs';
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
-    AAVID, AWEME_UID, CAMPAIGN_ID, CAMPAIGN_ID_2, EXCLUDE_TAG, FAN_IDS, IDENTITY_PATH, ITEM_1, ITEM_2, ITEM_MISSING, OTHER_SHOP, SHOP,
-    assertNoSecrets, freshHeating, get, itemOf, makeHeatingGo, post, writesOf,
+    AAVID, AWEME_UID, CAMPAIGN_ID, CAMPAIGN_ID_2, EXCLUDE_TAG, FAN_IDS, IDENTITY_PATH, INCLUDE_TAG, ITEM_1, ITEM_2, ITEM_MISSING,
+    OTHER_SHOP, SHOP, assertNoSecrets, fakePickerVideo, freshHeating, get, itemOf, makeHeatingGo, post, writesOf,
 } from './qianchuan-heating-helpers.mjs';
 
 const go = makeHeatingGo(heatingCreate, 'heating-create');
@@ -27,6 +27,8 @@ test('help header and options conform to write command contract', () => {
     assert.equal(Object.hasOwn(heatingCreate.options, 'format'), false);
     assert.ok(heatingCreate.help.includes('--spec'));
     assert.ok(heatingCreate.help.includes('--mode'));
+    assert.ok(heatingCreate.help.includes('--material'));
+    assert.ok(heatingCreate.help.includes('seenOnTheWire: false'));
     assert.ok(heatingCreate.help.includes('450-heating-copy.json'));
 });
 
@@ -252,4 +254,239 @@ test('handles read-back mismatch (ACCEPTED_UNVERIFIED), refusal, lost, wall(76),
     const rId = await go([...argv, '--execute', '--expect-shop-id', OTHER_SHOP], freshHeating());
     assert.equal(rId.code, 79);
     assert.equal(writesOf(rId).length, 0);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// --material live（直推直播间画面，无短视频；证据等级 B，seenOnTheWire: false）
+
+const expectedLiveCreativeInfo = () => ({
+    customCreativeList: [{ imageMode: 166, roomMaterial: { anchor: { ID: AWEME_UID } } }],
+    creativeType: 1,
+    creativeSetting: { iesCoreUserId: AWEME_UID, enableComment: true },
+});
+
+// 预览输出里的 request.body 会把长数字 ID 打码为 '<digits>'
+const expectedMaskedLiveCreativeInfo = () => ({
+    customCreativeList: [{ imageMode: 166, roomMaterial: { anchor: { ID: '<digits>' } } }],
+    creativeType: 1,
+    creativeSetting: { iesCoreUserId: '<digits>', enableComment: true },
+});
+
+test('material live usage errors fail with exit 2 before any transport is created', async () => {
+    const liveBase = ['--material', 'live', '--mode', 'custom', '--name', '测试直推画面', '--aweme', AWEME_UID, '--budget', '500', '--bid', '2'];
+    const specCreatives = writeTempSpec({ creatives: [{ videoMaterial: {}, titleMaterial: {} }] });
+    const specVideos = writeTempSpec({ videos: [ITEM_1] });
+    const specEmptyVideos = writeTempSpec({ videos: [] });
+    const specEmptyStrVideos = writeTempSpec({ videos: '' });
+    const specNullVideos = writeTempSpec({ videos: null });
+    try {
+        const cases = [
+            [['--material', 'bogus', ...liveBase.slice(2)], /--material must be live/],
+            [['--material', 'video', ...liveBase.slice(2)], /--videos .* or spec\.creatives is required/],
+            [[...liveBase, '--videos', ITEM_1], /cannot be combined with --videos, spec\.videos or spec\.creatives/],
+            [[...liveBase, '--videos', ''], /cannot be combined with --videos, spec\.videos or spec\.creatives/],
+            [[...liveBase, '--spec', specCreatives.file], /cannot be combined with --videos, spec\.videos or spec\.creatives/],
+            [[...liveBase, '--spec', specVideos.file], /cannot be combined with --videos, spec\.videos or spec\.creatives/],
+            [[...liveBase, '--spec', specEmptyVideos.file], /cannot be combined with --videos, spec\.videos or spec\.creatives/],
+            [[...liveBase, '--spec', specEmptyStrVideos.file], /cannot be combined with --videos, spec\.videos or spec\.creatives/],
+            [[...liveBase, '--spec', specNullVideos.file], /cannot be combined with --videos, spec\.videos or spec\.creatives/],
+            [[...liveBase, '--hide-in-aweme', 'off'], /--hide-in-aweme only applies to --material video/],
+            [[...liveBase, '--enable-comment', 'off'], /--enable-comment only applies to --material video/],
+            [[...liveBase, '--enable-comment', 'on'], /--enable-comment only applies to --material video/],
+            [[...liveBase, '--max-video-pages', '2'], /--max-video-pages only applies to --material video/],
+        ];
+        for (const [argv, pattern] of cases) {
+            const r = await go(argv, freshHeating(), { expectMade: 0 });
+            assert.equal(r.code, 2, argv.join(' '));
+            assert.match(r.err, pattern, argv.join(' '));
+            assert.deepEqual(r.seen, []);
+        }
+    } finally {
+        specCreatives.cleanup();
+        specVideos.cleanup();
+        specEmptyVideos.cleanup();
+        specEmptyStrVideos.cleanup();
+        specNullVideos.cleanup();
+    }
+});
+
+test('material live + --mode custom + --include-tags builds verified live-room body, skips get-available-video, and verifies via list_ads_required', async () => {
+    const argv = [
+        '--material', 'live',
+        '--mode', 'custom',
+        '--name', '测试直推直播间控成本',
+        '--aweme', AWEME_UID,
+        '--campaign', CAMPAIGN_ID,
+        '--budget', '500',
+        '--bid', '2',
+        '--include-tags', INCLUDE_TAG,
+    ];
+
+    // 1. 预览（不加 --execute）：0 写、不阻塞、不触发 get-available-video
+    const prev = await go(argv, freshHeating());
+    assert.equal(prev.code, 0, prev.err);
+    assert.equal(prev.json().overall, 'PREVIEW_ONLY');
+    assert.equal(prev.json().platformWrites, 0);
+    assert.equal(itemOf(prev).blocked, false);
+    assert.equal(prev.seen.includes(get(HEATING_PATHS.videos)), false, 'live material must not scan get-available-video');
+    assert.deepEqual(prev.json().request.body.deliveryCmds[0].createCreativeInfo, expectedMaskedLiveCreativeInfo());
+    assert.equal(prev.json().evidence.grade, 'B');
+    assert.equal(prev.json().evidence.seenOnTheWire, false);
+    assertNoSecrets(prev);
+
+    // 2. 离线模拟 --execute：写后 list_ads_required 读回校验 smartBidType / budget / bid
+    const state = freshHeating({ writeMode: 'delay2' });
+    const r = await go([...argv, ...EXEC], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(writesOf(r).length, 1);
+    assert.equal(r.seen.includes(get(HEATING_PATHS.videos)), false, 'execute with live material must not call get-available-video');
+    assert.equal(r.json().videoSearch, undefined);
+
+    const [write] = writesOf(r);
+    assertSignedPost(write);
+    const body = JSON.parse(write.body);
+    const cmd = body.deliveryCmds[0];
+    assert.deepEqual(cmd.createCreativeInfo, expectedLiveCreativeInfo());
+    assert.equal(Object.hasOwn(cmd.createCreativeInfo.creativeSetting, 'hideInAweme'), false);
+    assert.equal(Object.hasOwn(cmd.createCreativeInfo, 'proceduralCreative'), false);
+    assert.deepEqual(cmd.deliveryStrategyCmd, {
+        scheduleType: 1,
+        weekSchedule: [[], [], [], [], [], [], []],
+        externalAction: 492,
+        budget: 50000000,
+        budgetMode: 0,
+        smartBidType: 0,
+        bid: 200000,
+    });
+    assert.deepEqual(cmd.audience, {
+        audienceType: 2,
+        district: 'all',
+        qcLimitedRegion: 0,
+        gender: 0,
+        age: [],
+        actionInterestType: 1,
+        smartInterestAction: 1,
+        awemeFanBehaviors: [],
+        awemeFanCategories: [],
+        awemeFanAccounts: [],
+        awemeFanTimeScope: 1,
+        ac: [],
+        ecomGuestType: 0,
+        customCrowdEnabled: 1,
+        retargetingTags: [INCLUDE_TAG],
+        retargetingTagsExclude: [],
+        name: '',
+        desc: '',
+    });
+    assert.deepEqual(cmd.promotionObjectCmd, { iesCoreUserId: AWEME_UID });
+    assert.deepEqual(body.extra, { boundUserID: [AWEME_UID] });
+
+    const res = r.json();
+    assert.equal(itemOf(r).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(res.requested.material, 'live');
+    assert.equal(res.requested.creativeType, 1);
+    assert.equal(res.requested.videoCount, 0);
+    assert.deepEqual(res.requested.videoItemIds, []);
+    assert.equal(res.requested.includeTagCount, 1);
+    assert.equal(res.readBack.plan.mode.code, 0);
+    assert.equal(res.readBack.plan.budgetYuan, 500);
+    assert.equal(res.readBack.plan.bidYuan, 2);
+    assert.equal(res.readBack.plan.creativeType, 1);
+    // 直接核对假平台落库状态：确为直播间画面创意，且自定义人群包已写入
+    const stored = state.plans.find((p) => p.id === state.nextCreatedId);
+    assert.equal(stored.customCreative.length, 1);
+    assert.equal(stored.customCreative[0].imageMode, 166);
+    assert.equal(stored.customCreative[0].roomMaterial.anchor.ID, AWEME_UID);
+    assert.equal(stored.customCreative[0].videoMaterial, undefined);
+    assert.deepEqual(stored.audience.retargetingTags, [INCLUDE_TAG]);
+    assert.equal(stored.audience.customCrowdEnabled, 1);
+    assert.equal(res.evidence.grade, 'B');
+    assert.equal(res.evidence.seenOnTheWire, false);
+    assertNoSecrets(r);
+});
+
+test('material live + --mode nobid works via CLI flag and via spec.material, skipping video scan', async () => {
+    const cliArgv = [
+        '--material', 'live', '--mode', 'nobid', '--name', '测试直推直播间放量', '--aweme', AWEME_UID,
+        '--campaign', CAMPAIGN_ID, '--budget', '500', '--include-tags', INCLUDE_TAG, '--exclude-tags', EXCLUDE_TAG,
+    ];
+    const rCli = await go([...cliArgv, ...EXEC], freshHeating({ writeMode: 'returnId' }));
+    assert.equal(rCli.code, 0, rCli.err);
+    assert.equal(rCli.seen.includes(get(HEATING_PATHS.videos)), false);
+    const body = JSON.parse(writesOf(rCli)[0].body);
+    assert.deepEqual(body.deliveryCmds[0].createCreativeInfo, expectedLiveCreativeInfo());
+    assert.deepEqual(body.deliveryCmds[0].deliveryStrategyCmd, {
+        scheduleType: 1,
+        startTime: null,
+        endTime: null,
+        weekSchedule: [[], [], [], [], [], [], []],
+        externalAction: 492,
+        budget: 50000000,
+        budgetMode: 0,
+        smartBidType: 7,
+        brandHeatingLevel: 0,
+    });
+    assert.equal(body.deliveryCmds[0].audience.customCrowdEnabled, 1);
+    assert.deepEqual(body.deliveryCmds[0].audience.retargetingTags, [INCLUDE_TAG]);
+    assert.deepEqual(body.deliveryCmds[0].audience.retargetingTagsExclude, [EXCLUDE_TAG]);
+    assert.equal(itemOf(rCli).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(rCli.json().evidence.grade, 'B');
+
+    const spec = writeTempSpec({
+        material: 'live',
+        mode: 'nobid',
+        name: '测试直推直播间规格放量',
+        awemeId: AWEME_UID,
+        budget: '500',
+    });
+    try {
+        const rSpec = await go(['--spec', spec.file, ...EXEC], freshHeating());
+        assert.equal(rSpec.code, 0, rSpec.err);
+        assert.equal(rSpec.seen.includes(get(HEATING_PATHS.videos)), false);
+        const specBody = JSON.parse(writesOf(rSpec)[0].body);
+        assert.equal(specBody.campaignID, CAMPAIGN_ID);
+        assert.deepEqual(specBody.deliveryCmds[0].createCreativeInfo, expectedLiveCreativeInfo());
+        assert.equal(itemOf(rSpec).outcome, 'VERIFIED_SUCCESS');
+        assert.equal(rSpec.json().requested.material, 'live');
+        assertNoSecrets(rSpec);
+    } finally {
+        spec.cleanup();
+    }
+});
+
+test('omitting --material with --videos keeps video mode (grade A) and full custom audience options work with --material live', async () => {
+    const rVideo = await go(['--mode', 'nobid', '--name', '测试默认视频', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID, '--budget', '500', '--videos', ITEM_1, ...EXEC], freshHeating());
+    assert.equal(rVideo.code, 0, rVideo.err);
+    assert.equal(rVideo.json().requested.material, 'video');
+    assert.equal(rVideo.json().evidence.grade, 'A');
+    assert.equal(rVideo.json().evidence.seenOnTheWire, true);
+
+    // 短视频缺失封面时仍按原逻辑阻塞（--material video 不放宽）
+    const rBadVideo = await go(
+        ['--material', 'video', '--mode', 'nobid', '--name', '测试缺封面', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID, '--budget', '500', '--videos', ITEM_2, ...EXEC],
+        freshHeating({ pickerVideos: [fakePickerVideo(ITEM_2, 2, { imageUrl: null })] }),
+    );
+    assert.equal(rBadVideo.code, 1);
+    assert.equal(writesOf(rBadVideo).length, 0);
+
+    // 直推直播间画面可搭配性别、年龄、网络、达人、新客、排除限投地区等全部自定义定向
+    const rFull = await go([
+        '--material', 'live', '--mode', 'custom', '--name', '测试直推全定向', '--aweme', AWEME_UID, '--campaign', CAMPAIGN_ID,
+        '--budget', '500', '--bid', '2', '--gender', 'female', '--age', '24-30,31-40', '--networks', 'wifi,5g',
+        '--fan-accounts', FAN_IDS.join(','), '--fan-behaviors', 'LIVE_EFFECTIVE_WATCH', '--ecom-guest', 'new',
+        '--include-tags', INCLUDE_TAG, '--exclude-limited-region', ...EXEC,
+    ], freshHeating());
+    assert.equal(rFull.code, 0, rFull.err);
+    const aud = JSON.parse(writesOf(rFull)[0].body).deliveryCmds[0].audience;
+    assert.equal(aud.audienceType, 2);
+    assert.equal(aud.gender, 2);
+    assert.deepEqual(aud.age, [3, 4]);
+    assert.deepEqual(aud.ac, [1, 7]);
+    assert.deepEqual(aud.awemeFanAccounts, [...FAN_IDS]);
+    assert.deepEqual(aud.awemeFanBehaviors, [6]);
+    assert.equal(aud.ecomGuestType, 1);
+    assert.equal(aud.qcLimitedRegion, 2);
+    assert.equal(aud.customCrowdEnabled, 1);
+    assert.deepEqual(aud.retargetingTags, [INCLUDE_TAG]);
+    assert.equal(itemOf(rFull).outcome, 'VERIFIED_SUCCESS');
 });

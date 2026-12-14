@@ -27,9 +27,13 @@ export const AD_NOBID = '1900000000000001002';
 export const AD_PAUSED = '1900000000000001003';
 export const AD_DELETED = '1900000000000001004';
 export const AD_OTHER_SCENE = '1900000000000001005';
+export const AD_LIVE_CUSTOM = '1900000000000001006';
+export const AD_LIVE_NOBID = '1900000000000001007';
 export const AD_MISSING = '1900000000000001999';
 export const ORDER_CUSTOM = '7900000000000001001';
 export const ORDER_NOBID = '7900000000000001002';
+export const ORDER_LIVE_CUSTOM = '7900000000000001006';
+export const ORDER_LIVE_NOBID = '7900000000000001007';
 
 export const ITEM_1 = '7800000000000001001';
 export const ITEM_2 = '7800000000000001002';
@@ -193,6 +197,23 @@ export function fakeHeatingPlan(id, over = {}) {
     };
 }
 
+/** 构造一条模拟的「直推直播间画面」加热计划（creativeType 1 + imageMode 166 + roomMaterial，无短视频）。 */
+export function fakeLiveHeatingPlan(id, over = {}) {
+    const base = fakeHeatingPlan(id, over);
+    return {
+        ...base,
+        creativeType: 1,
+        creativeSetting: {
+            iesCoreUserId: AWEME_UID,
+            enableComment: true,
+        },
+        customCreative: [
+            { id: CREATIVE_1, imageMode: 166, roomMaterial: { anchor: { ID: AWEME_UID } } },
+        ],
+        ...over,
+    };
+}
+
 /** 创建全新的假平台状态。 */
 export function freshHeating(over = {}) {
     const customPlan = fakeHeatingPlan(AD_CUSTOM, { orderId: ORDER_CUSTOM, name: '测试加热-控成本-1' });
@@ -340,7 +361,7 @@ export function heatingPlatform(state) {
                             titleMaterial: Array.isArray(c.titleMaterial) ? c.titleMaterial : [c.titleMaterial],
                         })),
                         creativeIDs: (info.customCreative ?? []).map((c) => c.id).filter(Boolean),
-                        customCreativeList: (info.customCreative ?? []).map(({ id, creativeOptType, titleMaterial, ...rest }) => ({
+                        customCreativeList: info.customCreativeList ?? (info.customCreative ?? []).map(({ id, creativeOptType, titleMaterial, ...rest }) => ({
                             ...rest,
                             titleMaterial: Array.isArray(titleMaterial) ? titleMaterial[0] : titleMaterial,
                         })),
@@ -411,6 +432,8 @@ export function heatingPlatform(state) {
                 const newId = state.nextCreatedId;
                 const cmd = body.deliveryCmds[0];
                 const ds = cmd.deliveryStrategyCmd;
+                const cci = cmd.createCreativeInfo ?? {};
+                const isLiveRoom = Array.isArray(cci.customCreativeList) && cci.customCreativeList.some((c) => c?.imageMode === 166 || c?.roomMaterial);
                 const mutate = () => {
                     const created = fakeHeatingPlan(newId, {
                         orderId: state.nextOrderId,
@@ -421,6 +444,12 @@ export function heatingPlatform(state) {
                         adOptType: 0,
                         adDeliveryType: 2,
                         adDeliveryName: '新建审核中',
+                        ...(cci.creativeType !== undefined ? { creativeType: cci.creativeType } : {}),
+                        ...(cci.creativeSetting ? { creativeSetting: { ...cci.creativeSetting } } : {}),
+                        ...(cmd.audience ? { audience: { ...cmd.audience } } : {}),
+                        ...(isLiveRoom
+                            ? { customCreative: cci.customCreativeList.map((c, idx) => ({ id: `19000000000000088${idx}`, ...c })) }
+                            : {}),
                     });
                     state.plans.unshift(created);
                 };
@@ -435,45 +464,52 @@ export function heatingPlatform(state) {
                 const adId = body.adId;
                 const ui = body.orderInfo.adUpdateInfo;
                 const cs = body.orderInfo.creativeSetting;
-                const list = body.orderInfo.customCreativeList;
+                const list = body.orderInfo.customCreativeList ?? [];
                 const mutate = () => {
                     const p = state.plans.find((x) => x.id === adId);
                     if (!p) return;
                     p.budget = String(ui.budget);
                     if (ui.bid !== undefined) p.bid = String(ui.bid);
-                    p.creativeSetting = { ...p.creativeSetting, hideInAweme: cs.hideInAweme, enableComment: cs.enableComment };
+                    if (body.orderInfo.creativeType !== undefined) p.creativeType = body.orderInfo.creativeType;
+                    p.creativeSetting = { ...cs };
                     p.audience = {
                         ...ui.audience,
                         gender: String(ui.audience.gender),
                         smartInterestAction: String(ui.audience.smartInterestAction),
                         awemeFanTimeScope: String(ui.audience.awemeFanTimeScope),
                     };
-                    p.customCreative = list.map((c, idx) => ({
-                        id: c.id ?? `19000000000000089${idx}`,
-                        imageMode: c.imageMode,
-                        creativeOptType: 0,
-                        videoMaterial: {
-                            videoId: c.videoMaterial.videoId,
-                            awemeItemId: c.videoMaterial.awemeItemId,
-                            itemSource: c.videoMaterial.itemSource,
-                            coverImage: {
-                                webUri: c.videoMaterial.coverImage.webUri,
-                                width: String(c.videoMaterial.coverImage.width),
-                                height: String(c.videoMaterial.coverImage.height),
-                                webUrl: c.videoMaterial.coverImage.webUrl,
+                    p.customCreative = list.map((c, idx) => {
+                        if (c?.imageMode === 166 || c?.roomMaterial) {
+                            return { id: c.id ?? `19000000000000088${idx}`, imageMode: 166, roomMaterial: c.roomMaterial };
+                        }
+                        return {
+                            id: c.id ?? `19000000000000089${idx}`,
+                            imageMode: c.imageMode,
+                            creativeOptType: 0,
+                            videoMaterial: {
+                                videoId: c.videoMaterial.videoId,
+                                awemeItemId: c.videoMaterial.awemeItemId,
+                                itemSource: c.videoMaterial.itemSource,
+                                coverImage: {
+                                    webUri: c.videoMaterial.coverImage.webUri,
+                                    width: String(c.videoMaterial.coverImage.width),
+                                    height: String(c.videoMaterial.coverImage.height),
+                                    webUrl: c.videoMaterial.coverImage.webUrl,
+                                },
+                                imageMode: c.videoMaterial.imageMode,
+                                playResource: { imageMode: 15, uri: '', urlList: [`https://${c.videoMaterial.teaParams.uri}`] },
+                                materialId: c.videoMaterial.materialID ?? `19000000000000079${idx}`,
                             },
-                            imageMode: c.videoMaterial.imageMode,
-                            playResource: { imageMode: 15, uri: '', urlList: [`https://${c.videoMaterial.teaParams.uri}`] },
-                            materialId: c.videoMaterial.materialID ?? `19000000000000079${idx}`,
-                        },
-                        titleMaterial: {
-                            title: c.titleMaterial.title,
-                            isDynamic: c.titleMaterial.isDynamic,
-                            materialId: c.titleMaterial.materialID ?? `19000000000000069${idx}`,
-                            materialSceneType: c.titleMaterial.materialSceneType,
-                        },
-                    }));
+                            titleMaterial: {
+                                title: c.titleMaterial.title,
+                                isDynamic: c.titleMaterial.isDynamic,
+                                materialId: c.titleMaterial.materialID ?? `19000000000000069${idx}`,
+                                materialSceneType: c.titleMaterial.materialSceneType,
+                            },
+                        };
+                    });
                     if (state.writeMode === 'sideEffect') p.orderId = '7900000000000009999';
+                    delete p.customCreativeList;
                 };
                 if (state.writeMode !== 'ignore') {
                     if (state.writeMode === 'delay2') { state.delayReadsLeft = 1; state.pendingMutations.push(mutate); }

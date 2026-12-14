@@ -11,6 +11,12 @@
 // - 改出价：POST /ad/ecom/marketing/api/v1/promotion/batch_update_bid（A 级请求与响应，190-heating-bid-2.68.json；value = 元×100000，带 bidLevelMap:{} 与 aavid）
 // - 整体编辑：POST /ad/brand_bid/api/v1/ad/update（A 级请求体，440-heating-edit.json；响应体未在抓包中保留）
 // - 复制：450-heating-copy.json 仅录到响应与随后的 list_ads_required，未录到请求体，暂不做独立命令。
+// - 直推直播间画面（--material live，B 级，seenOnTheWire: false）：2026-12-14 只读获取前端包 app-creation-brand-bidding
+//   （chunk 3481 模块 48290 creative_creative.front2back / back2front、chunk 7285 模块 6670 TT / 37862 customCrowd、模块 99747）。
+//   自定义（非托管）模式下「直推直播间」不是 creativeType 2/3，而是 creativeType: 1（CustomCreativeType）+
+//   customCreativeList: [{ imageMode: 166（AWEME_LIVE_ROOM）, roomMaterial: { anchor: { ID: <抖音号 userId> } } }]，
+//   creativeSetting 仅 { iesCoreUserId, enableComment: true }（省略 hideInAweme），不带 proceduralCreative；
+//   adDetail 以前端 creativeType === 1 且 customCreative 含 imageMode === 166 识别；编辑页禁用切换创意形式。
 
 import fs from 'node:fs';
 import { usageError } from '../../errors.mjs';
@@ -60,6 +66,17 @@ export const BUDGET_MAX_UNITS = 99999999999000;
 export const RECOMMENDED_MIN_BUDGET_YUAN = 300;
 export const MAX_CREATIVES = 10;
 export const DEFAULT_VIDEO_PAGES = 10;
+
+/** 自定义创意枚举（模块 51114 / 13910 H6.CustomCreativeType；直推直播间画面在自定义模式下同样发 1）。 */
+export const CREATIVE_TYPE_CUSTOM = 1;
+/** 直推直播间画面的 imageMode（模块 13910 AK.AWEME_LIVE_ROOM）。 */
+export const IMAGE_MODE_AWEME_LIVE_ROOM = 166;
+/** 素材模式（heating-create --material）：live = 直推直播间画面（无短视频），video = 短视频自定义创意。 */
+export const HEATING_MATERIALS = Object.freeze({
+    live: Object.freeze({ name: 'live', label: '直推直播间画面' }),
+    video: Object.freeze({ name: 'video', label: '短视频' }),
+});
+export const HEATING_LIVE_EVIDENCE_BASIS = '直推直播间画面创意结构来自 2026-12-14 前端包 app-creation-brand-bidding 静态代码（chunk 3481 module 48290 creative.front2back/back2front、chunk 7285 module 6670/37862、module 99747；grade B, seenOnTheWire: false），未经真实写抓包';
 
 export const HEATING_METRICS = Object.freeze([
     'stat_cost',
@@ -789,6 +806,30 @@ export function validateSpecCreative(c, idx) {
     }
     if (typeof tm.title !== 'string' || tm.title === '') throw usageError(`spec.creatives[${idx}].titleMaterial.title is required`);
     return c;
+}
+
+/** 构造「直推直播间画面」的创意条目（对齐 3481 模块 48290：{ imageMode: 166, roomMaterial: { anchor: { ID } } }，不带创意 id / videoMaterial / titleMaterial）。 */
+export function liveRoomCreative(awemeId) {
+    return { imageMode: IMAGE_MODE_AWEME_LIVE_ROOM, roomMaterial: { anchor: { ID: String(awemeId) } } };
+}
+
+/** 判断一条创意（adDetail 或请求体）是否为直推直播间画面条目。 */
+export function isLiveRoomCreative(c) {
+    return isObject(c) && (Number(c.imageMode) === IMAGE_MODE_AWEME_LIVE_ROOM || isObject(c.roomMaterial));
+}
+
+/**
+ * 判断计划详情（parseHeatingDetail 返回值或 adDetailInfo 原始对象）是否为「直推直播间画面」计划：
+ * 对齐前端 creative_form.back2front（creativeType === 1 且 customCreative 含 imageMode === 166），
+ * 同时兼容服务端在 customCreativeList 中返回直播间条目的情形。
+ */
+export function isLiveRoomHeatingDetail(detailOrInfo) {
+    if (!isObject(detailOrInfo)) return false;
+    const info = isObject(detailOrInfo.info) ? detailOrInfo.info : detailOrInfo;
+    const creativeType = detailOrInfo.creativeType ?? info.creativeType;
+    if (Number(creativeType) !== CREATIVE_TYPE_CUSTOM) return false;
+    return [info.customCreative, info.customCreativeList, detailOrInfo.creatives]
+        .some((list) => Array.isArray(list) && list.some((c) => isLiveRoomCreative(c)));
 }
 
 /** 从一组创意对象提取 awemeItemId 列表（用于预览与写后读回比对）。 */
