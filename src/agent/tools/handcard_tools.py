@@ -27,6 +27,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
+from .. import selfcheck
 from .. import settings as agent_settings
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..sendkind import phone_in
@@ -193,6 +194,7 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
         saved.append(target)
     if not saved:
         raise ToolError("渲染程序没有给出手卡的图：请店主看一下它的设置。")
+    selfcheck.record_handcards(settings, folder, saved, clean=not hc.flagged(made))      # (what the automation goes by: never an attachment)
     lines = [f"做好了 {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",
              f"前 {min(SEEN_MAX, len(saved))} 张附在这条回答里给你看" + ("，其余的用 view_image 按路径看。" if len(saved) > SEEN_MAX else "。")
              + "每张都看一遍：卡上红字「待定」的、被截短的，发之前先跟店主说清楚。还没有发给任何人：要发用 propose_wechat_send，files 写这些图的路径。"]

@@ -155,10 +155,15 @@ class Session:
         with self._tool_lock:
             self._out(clean_terminal(text))
 
-    def _notify(self, text: Any, files: Any = ()) -> None:
-        """``notify_operator``: to whoever listens for this session (the WeChat door queues it), else to the terminal."""
+    def _notify(self, text: Any, files: Any = (), level: str = "need_decision") -> None:
+        """``notify_operator``: to whoever listens for this session (the WeChat door queues it), else to the terminal.
+        ``level`` ``info`` (a plain report: it holds no automatic work back) is passed on as a third argument; the default
+        (``need_decision``) is the two-argument call every listener has always had."""
         if self._notify_to is not None:
-            self._notify_to(str(text), [str(f) for f in files or ()])
+            if level == "info":
+                self._notify_to(str(text), [str(f) for f in files or ()], "info")
+            else:
+                self._notify_to(str(text), [str(f) for f in files or ()])
             return
         self.say("（助手想告诉你）" + str(text) + "".join(f"\n  附：{f}" for f in files or ()))
 

@@ -36,7 +36,7 @@ def test_switch_commands_toggle_private_and_group_independently_and_persist(d):
     assert parse_switch_cmd("帮我开私信自动好吗") is None
 
     d.operator_says("自动状态")
-    assert d.told()[-1] == "当前：私信自动 关｜群聊自动 关｜自动接话 关" and d.client.calls == []
+    assert d.told()[-1].startswith("当前：私信自动 关｜群聊自动 关｜自动接话 关\n托管模式：半自动") and d.client.calls == []   # (P7: the status also says the mode, the quiet hours, the tally)
 
     d.operator_says("开私信自动")
     assert d.told()[-1] == "已更新。当前：私信自动 开｜群聊自动 关｜自动接话 关"

@@ -1,4 +1,5 @@
-"""The WeChat door's three tools: ``propose_wechat_send`` (WRITE: a reply into a chat, proposed, never sent by the tool),
+"""The WeChat door's tools: ``propose_wechat_send`` (WRITE: a reply into a chat, proposed, never sent by the tool),
+``propose_scheduled_send`` (WRITE: the same for a LATER time: approved once, written to the schedule, sent by the door when due),
 ``notify_operator`` (LOCAL: a line for the operator, queued for the door to deliver; it can only reach the operator) and
 ``chat_scope`` (LOCAL: says whether the door should look at a chat at all: queued like a notice, applied by the door after
 the look; the terminal door only prints it).
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, List
 
 from .. import proposals as P
+from .. import scheduler
 from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 from ..dossier import chat_belongs_to_account, is_linked
 from ..sendkind import MAX_FILE_BYTES, MAX_FILES, SendKind, assets_of, clean_text, file_entry, sheets_of, split_messages
@@ -26,6 +28,7 @@ _REF = re.compile(r"^[0-9a-f]{12}$")
 NOTE_MAX = 4000
 WHY_MAX = 60
 SCOPES = ("ours", "ignore")
+NOTIFY_LEVELS = ("info", "need_decision")
 OTHER_CHAT = "注意：这次看的是另一个聊天，这条要发到的不是它"
 LINKED = "这个聊天连着达人的档案，不能标成不看"
 NOT_HERS = "注意：这个聊天没有连在这位达人的档案上"          # (a look for a parcel proposed into a chat the creator's dossier does not link)
@@ -57,8 +60,29 @@ def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
     messages, files = split_messages(clean_text(args.get("text") if args.get("text") is not None else "")), _files(ctx, args.get("files"))
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
-    auto_ok = bool(args.get("auto_ok"))
-    payload = {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": auto_ok}
+    return _file_send(settings, ctx, {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": bool(args.get("auto_ok"))})
+
+
+def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
+    """A send for a LATER time: the same checks on the words and the files as ``propose_wechat_send``; the time must be at
+    least a minute and at most seven days ahead.  Approved once, it is written to the schedule and goes by itself when due."""
+    W._need(ctx)
+    W._only(args, ("chat", "text", "deliver_at", "files"))
+    ref = str(args.get("chat") or "").strip().lower()
+    if not _REF.match(ref):
+        raise ToolError("chat 写聊天的 ref（chat_list 给的那 12 位，或者这一轮开头给你的）。")
+    messages, files = split_messages(clean_text(args.get("text") if args.get("text") is not None else "")), _files(ctx, args.get("files"))
+    if not messages and not files:
+        raise ToolError("没有要发的内容：text 和 files 至少写一样。")
+    try:
+        at = scheduler.parse_deliver_at(args.get("deliver_at"), scheduler.wall())
+    except ValueError as e:
+        raise ToolError(str(e)) from None
+    return _file_send(settings, ctx, {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": False, "deliver_at": at})
+
+
+def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
+    ref = payload["ref"]
     kind = SendKind(settings)
     pv = P.preview_now(kind, payload)
     if not pv.ok:
@@ -114,7 +138,10 @@ def _notify_files(ctx: Ctx, value: Any) -> List[str]:
 
 
 def _notify(ctx: Ctx, args: dict) -> ToolResult:
-    W._only(args, ("text", "files"))
+    W._only(args, ("text", "files", "level"))
+    level = args.get("level") if args.get("level") not in (None, "") else "need_decision"
+    if level not in NOTIFY_LEVELS:
+        raise ToolError("level 只能写 info（只是告诉他一声进展）或 need_decision（要他拍板；不写就是这个）。")
     text = args.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ToolError("text 要写，是要告诉店主的话。")
@@ -126,7 +153,10 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
     if ctx.notify is None:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
     files = _notify_files(ctx, args.get("files"))
-    ctx.notify(text.strip(), files)
+    if level == "info":
+        ctx.notify(text.strip(), files, "info")          # (a plain report: it holds no automatic work back)
+    else:
+        ctx.notify(text.strip(), files)
     if ctx.by == "operator":
         return ToolResult("已把要发给店主的文件/内容并入本次回复；直接写简洁的最终回答即可，不必复述一遍，也不要报本机文件路径。")
     return ToolResult("已经交给程序，会发到店主的微信里。店主的回答不会回到这一轮：这一条要自己说得清楚（哪个聊天、哪位达人、要他定什么）；"
@@ -189,9 +219,24 @@ def register(registry: Registry, settings) -> None:
         "只在后台看达人聊天或查发货时给店主发微信消息，用在只有他能答的问题或异常情况。正在和店主私聊对话时直接写最终回答即可，"
         "不必调这个工具（除非要顺带发工作目录或对图单里的图）；不要把本机文件路径报给店主。text 要写清哪个聊天、哪位达人、要他定什么，"
         "因为他的回答不会回到你这一轮；files 是要给他看的 outbox/ 成品（PPT、Excel、手卡图）或对图单图片。没事别打扰他：达人说「好的」「收到」不用告诉他。",
-        {"type": "object", "properties": {"text": {"type": "string"}, "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}}},
+        {"type": "object", "properties": {
+            "text": {"type": "string"}, "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}},
+            "level": {"type": "string", "enum": list(NOTIFY_LEVELS),
+                      "description": "info = 只是同步进展，不用他回（不拦自动办理）；need_decision = 要他拍板（不写就是这个，这一轮的事会等他）"}},
          "required": ["text"], "additionalProperties": False},
         LOCAL, _notify))
+    registry.add(Tool(
+        "propose_scheduled_send",
+        "为店主列一张「定时往微信聊天里发话」的确认卡：店主说了「明天 9 点把链接发给某某群」这样的话才用。chat、text、files 的规矩和 propose_wechat_send 一样；"
+        "deliver_at 写哪一刻发（这台电脑的时间，「YYYY-MM-DD HH:MM」，也收 ISO 的写法），至少 1 分钟以后、最多 7 天以后。店主批准一次，到点程序自己发，"
+        "发出以后告诉店主；到点以前他回「取消定时 编号」可以撤回。只是预览：现在什么都没有发、也还没排上，要等店主自己回「执行 <编号>」。",
+        {"type": "object", "properties": {
+            "chat": {"type": "string", "description": "聊天的 ref（12 位十六进制）"},
+            "text": {"type": "string", "description": "要发的话，原样发；空行把它分成两条"},
+            "deliver_at": {"type": "string", "description": "哪一刻发：YYYY-MM-DD HH:MM（这台电脑的时间），1 分钟到 7 天以内"},
+            "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}, "description": "outbox/ 里的文件或 assets/ 里店里的素材，跟在最后一条后面发"}},
+         "required": ["chat", "text", "deliver_at"], "additionalProperties": False},
+        WRITE, lambda ctx, args: _schedule(settings, ctx, args)))
     registry.add(Tool(
         "chat_scope",
         "标一个聊天要不要看：scope=ours 是跟我们的达人和合作有关（要看）；scope=ignore 是明显无关（朋友闲聊、跟生意无关的群、服务号、广告），"

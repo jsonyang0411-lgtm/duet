@@ -25,7 +25,39 @@ def _num(v: Any) -> bool:
 def _fresh_state() -> dict:
     return {"cursor": None, "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False,
             "outbox": [], "lost": [], "looks": [], "firsts": [], "ignored": [], "ignored_at": 0.0, "ships_pending": [], "drops": {},
-            "drops_day": "", "auto": {"private": False, "group": False, "ack": False}}
+            "drops_day": "", "auto": {"private": False, "group": False, "ack": False}, "autonomy": _fresh_autonomy()}
+
+
+def _fresh_autonomy() -> dict:
+    """The operator's own switches of the automation (``autonomy.py``).  ``mode`` / ``receipt`` "" and ``quiet_enabled`` None:
+    he has not said, ``config.json``'s ``agent.autonomy`` (or its default) is in force.  ``ledger``: successes nobody was told
+    at once (``compact``), until the next digest; ``stats``: today's tally."""
+    return {"mode": "", "quiet_enabled": None, "quiet_start": "", "quiet_end": "", "receipt": "", "ledger": [], "digest_at": 0.0,
+            "stats": {"day": "", "done": 0, "cards": 0}}
+
+
+def clean_autonomy(value: Any) -> dict:
+    """The saved switches with every part that is not what it should be back at "not said" (one bad part is dropped alone:
+    the rest of ``watch.json`` is not thrown away over it)."""
+    out, value = _fresh_autonomy(), value if isinstance(value, dict) else {}
+    if value.get("mode") in ("manual", "semi", "full"):
+        out["mode"] = value["mode"]
+    if isinstance(value.get("quiet_enabled"), bool):
+        out["quiet_enabled"] = value["quiet_enabled"]
+    for key in ("quiet_start", "quiet_end"):
+        if isinstance(value.get(key), str) and len(value[key]) <= 5:
+            out[key] = value[key]
+    if value.get("receipt") in ("realtime", "compact"):
+        out["receipt"] = value["receipt"]
+    if isinstance(value.get("ledger"), list):
+        out["ledger"] = [{"at": float(e["at"]), "text": e["text"][:300]} for e in value["ledger"][-200:]
+                         if isinstance(e, dict) and _num(e.get("at")) and isinstance(e.get("text"), str)]
+    if _num(value.get("digest_at")):
+        out["digest_at"] = float(value["digest_at"])
+    stats = value.get("stats")
+    if isinstance(stats, dict) and isinstance(stats.get("day"), str) and _int(stats.get("done", 0)) and _int(stats.get("cards", 0)):
+        out["stats"] = {"day": stats["day"][:10], "done": int(stats.get("done", 0)), "cards": int(stats.get("cards", 0))}
+    return out
 
 
 def checked_state(data: Any) -> dict:
@@ -51,7 +83,8 @@ def checked_state(data: Any) -> dict:
         "drops": lambda v: isinstance(v, dict) and all(isinstance(r, str) and isinstance(c, dict) and _int(c.get("n")) and _num(c.get("at"))
                                                        for r, c in v.items()),
         "drops_day": lambda v: isinstance(v, str),
-        "auto": lambda v: isinstance(v, dict) and all(isinstance(v.get(k, False), bool) for k in ("private", "group", "ack"))}
+        "auto": lambda v: isinstance(v, dict) and all(isinstance(v.get(k, False), bool) for k in ("private", "group", "ack")),
+        "autonomy": lambda v: True}
     state = _fresh_state()
     for key, ok in rules.items():
         if key in data:
@@ -66,4 +99,5 @@ def checked_state(data: Any) -> dict:
     state["drops"] = {r: {"n": c["n"], "at": c["at"]} for r, c in list(state["drops"].items())[-DROPS_KEPT:]}
     state["auto"] = {"private": bool(state["auto"].get("private", False)), "group": bool(state["auto"].get("group", False)),
                      "ack": bool(state["auto"].get("ack", False))}
+    state["autonomy"] = clean_autonomy(state["autonomy"])
     return state

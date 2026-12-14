@@ -35,6 +35,7 @@ PAUSE_SEC = (30.0, 60.0, 120.0, 300.0)          # the wait of the whole queue wh
 PAUSE_AWAY_SEC = (5.0, 15.0, 30.0, 60.0)        # ... and when it cannot be reached (the door's own back-off is at most a minute)
 PAUSE_MAX_SEC = 3600.0
 TRANSIENT = (0, 429, 500, 502, 503, 504)       # RelayError statuses that say "not now" (0: not reached)
+AWAY = "away"                                   # ``deliver_scheduled``: the bot was not there, nothing was handed over
 KEPT = ("id", "text", "files", "uploads", "card", "tries")      # what is saved of a message ("at" is a monotonic time)
 
 
@@ -109,6 +110,25 @@ class Outbox:
     def deliver_fixed(self, send_id: str, ref: str, text: str, wait_sec: float):
         """One deterministic, idempotent acknowledgement to a creator chat (the configured automatic-ack path only)."""
         return self.relay.deliver(send_id, ref, text, [], wait_sec)
+
+    def deliver_scheduled(self, key: str, ref: str, messages: Any, files: Any, wait_sec: float) -> tuple:
+        """A message to a creator's chat whose time has come (``scheduler.py``'s rows: a reply the quiet hours held back, a send
+        the operator approved for later): ``(messages that went, the last status, its error)``.  The files (``[(path, sha256)]``)
+        go up first, their bytes compared with the hash they were proposed with, and ride with the last message; every message
+        is one send id (``<key>-<n>``): the bot never types one id twice.  The status ``AWAY``: the bot could not be had and
+        NOTHING went (the caller may try the row again later); ``failed`` with nothing gone: it did not go."""
+        messages = [str(m) for m in messages or ()] or [""]
+        went, status, error = 0, "sent", ""
+        try:
+            uploads = [self.relay.upload(path, sha256) for path, sha256 in files or ()]
+            for i, text in enumerate(messages, 1):
+                status, error = self.relay.deliver(f"{key}-{i}", ref, text, [], wait_sec, uploads=uploads if i == len(messages) else [])
+                if status != "sent":
+                    break
+                went += 1
+        except RelayError as e:                 # (an upload, or a message that was not handed over: that one did not go)
+            status, error = (AWAY if went == 0 and e.status in TRANSIENT else "failed"), str(e)
+        return went, status, error
 
     # ── when ──
     @_locked

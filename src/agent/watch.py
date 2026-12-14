@@ -56,12 +56,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from . import autonomy as autonomy_mod
+from . import scheduler as scheduler_mod
 from . import settings as settings_mod
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
 from .__main__ import _proposals_module, _utf8, setup
-from .autosend import auto_ack_policy, auto_receipt, can_auto_send, parse_switch_cmd, should_auto_ack, status_line
+from .autonomy import parse_autonomy_cmd
+from .autosend import (auto_ack_policy, auto_receipt, can_auto_send, parse_switch_cmd, policy_of, send_block_reason,  # noqa: F401
+                       should_auto_ack, status_line)
 from .base import ToolError, clean_terminal, wrap_untrusted
 from .filelock import TryLock
 from .kinds import HOW_TO, plain
@@ -69,7 +73,7 @@ from .llm import Client, ModelError
 from .lookmsg import FIRST_LOOK, PART_CHARS, STANDING_RULES, first_message, parts_of  # noqa: F401  (offered here as before)
 from .loop import NOTE, Session, fence_card
 from .marking import Marking
-from .outbox import Outbox
+from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
 from .proposals import _FULL, parse_line
@@ -167,7 +171,8 @@ def _is_approval_line(line: dict) -> bool:
             or _parse_card_command(text) is not None
             or resolve_quoted_approval(text, quote) is not None
             or (not has_quote and _parse_short_approval(text) is not None)
-            or parse_switch_cmd(text) is not None)
+            or parse_switch_cmd(text) is not None
+            or parse_autonomy_cmd(text) is not None)
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
@@ -175,6 +180,9 @@ LOOK_RETRY_SEC = (10.0, 30.0, 60.0, 120.0)
 SHIPS_PER_POLL = 10                                 # looks for parcels (``ships``) after one poll of the ERP; the rest is only counted to the operator
 SHIPS_KEPT = 200                                    # parcel events waiting for their look (``watch.json``) at most
 HAND_WHY = "店主已经亲手回过了"
+NEWER_WHY = "有了更新的回复"
+SCHEDULE_PER_STEP = 3                               # messages whose time has come (``scheduler.py``) handed over in one round of the poller
+SCHEDULE_RETRY_SEC = 60.0                           # ... and one the bot was away for is tried again this much later
 REF = re.compile(r"^[0-9a-f]{12}$")
 PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}
 
@@ -207,6 +215,9 @@ class RunContext:
     notices: List[Tuple[str, List[str]]] = field(default_factory=list)
     marks_q: List[Tuple[str, str, str]] = field(default_factory=list)
     marking: Dict[str, str] = field(default_factory=dict)
+    levels: List[str] = field(default_factory=list)      # the level of each notice (``info`` / ``need_decision``), beside ``notices``
+    decisions: int = 0                                   # ``need_decision`` notices of this run: only these hold automatic work back
+    held_why: str = ""                                   # full automation: why this run's bundle waits for the operator
 
 
 class Watcher(Marking):
@@ -255,6 +266,16 @@ class Watcher(Marking):
         self._pending_notes: List[str] = []
         self._op_at, self._health_at = 0.0, 0.0
         self._names: Dict[str, str] = {}                # (memory only: a chat's last known name, for a message that cannot read it)
+        self.sched = self._open_schedule()              # (``scheduled_sends`` of agent.db: a store with its own lock, no state of a run)
+
+    def _open_schedule(self) -> Any:
+        if getattr(self.settings, "db_file", None) is None:
+            return None
+        try:
+            return scheduler_mod.Scheduler(self.settings, clock=self.clock)
+        except Exception as e:                           # (no schedule: nothing is deferred or sent later; the door itself still works)
+            self.log(f"定时发送的表打不开（{type(e).__name__}）：这次运行不排定时")
+            return None
 
     def _run(self) -> RunContext:
         return getattr(self._run_local, "current", None) or self._default_run
@@ -349,6 +370,10 @@ class Watcher(Marking):
             self.state["admin"] = {"ref": self.admin_ref, "seen": [str(ln.get("id")) for ln in self._admin_lines()]}
         else:
             self.admin_dirty = True                                # (lines typed while this was not running are read now, and judged by the feed's word on them)
+        if self.sched is not None and self._save_on and self._own_mail:
+            for row in self.sched.recover():                       # (it died while the bot had the message: never sent again by itself)
+                self.tell(f"【定时没确认】给{self._row_label(row)}的定时 #{row['id']} 上次发到一半程序停了：不知道发出去没有，"
+                          "请到微信里看一眼；我不会再发。")
         self._save()
 
     # ── the feed ──
@@ -369,6 +394,8 @@ class Watcher(Marking):
         self._ships()
         self._sites()
         self._run_due()
+        self._release_due()
+        self._digest()
         self._tell_ignored()
         self._tell_links()
         self._daily_ignored()
@@ -387,6 +414,10 @@ class Watcher(Marking):
         times = [max(p["due"], self._held.get(r, 0.0)) for r, p in self.state["pending"].items()]
         if self.admin_ref and self.mail.next_at() is not None:
             times.append(self.mail.next_at())
+        if self.sched is not None and self._save_on and self._own_mail:
+            due = self.sched.next_at()                              # (a wall time: how far away it is, on the monotonic clock)
+            if due is not None:
+                times.append(now + max(0.0, due - self.clock()))
         return max(0.0, min(POLL_WAIT_SEC, min(times) - now)) if times else POLL_WAIT_SEC
 
     def _between(self) -> None:
@@ -525,9 +556,16 @@ class Watcher(Marking):
             mark = self.state["marks"].setdefault(ref, {})
             mark["spoke_at"] = max(float(mark.get("spoke_at") or 0), float(at))
             voided = self.proposals.stale_sends(ref, HAND_WHY) if self.proposals is not None else []
+            waiting = self.sched.cancel_chat(ref, HAND_WHY) if self.sched is not None else []    # (replies the quiet hours held back)
+            said = []
             if voided:
                 rows = [f"#{b} 第 {n} 项：{plain(title)}" for b, n, title in voided]
-                self.tell("你刚才亲手回了这个聊天，下面这几项我作废了（不用再回「执行」）：\n" + "\n".join(rows))
+                said.append("你刚才亲手回了这个聊天，下面这几项我作废了（不用再回「执行」）：\n" + "\n".join(rows))
+            if waiting:
+                said.append(("另外，" if voided else "你刚才亲手回了这个聊天：") + f"静默时段里排着要自动发过去的 {len(waiting)} 条回复"
+                            f"（定时 {'、'.join('#' + str(r['id']) for r in waiting)}）也取消了，不会再发。")
+            if said:
+                self.tell("\n".join(said))
 
     def _recent(self) -> None:
         """After a ``reset`` / ``dropped`` feed: every chat with activity since this watcher was last alive may be unseen."""
@@ -603,6 +641,11 @@ class Watcher(Marking):
                         first: bool, manual: bool, spoke: bool) -> bool:
         """Send one deterministic acknowledgement before a heavy group look; never call the model to decide it."""
         if not self.state["auto"].get("ack") or kind != "group" or first or manual or spoke:
+            return False
+        if autonomy_mod.effective(self.settings, self.state)["mode"] == "manual":
+            return False
+        if autonomy_mod.in_quiet(self.settings, self.state, self.clock(), "auto_ack"):
+            self.log("静默时段：自动接话不发")                   # (hard block: nothing is typed into a creator's chat at night)
             return False
         try:
             lines = self.relay.chat(ref, 10).get("lines") or []
@@ -729,9 +772,10 @@ class Watcher(Marking):
         ``by``: ``look`` (at the chat ``focus``) or ``ships`` (``account``: the creator's account the ERP gave): the tools know it."""
         context = self._run()
         context.notices, context.marks_q = [], []
+        context.levels, context.decisions, context.held_why = [], 0, ""
         context.marking = {"by": by, "focus": focus}
         session = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line,
-                          notify=lambda text, files, c=context: self._queue_notice_for(c, text, files),
+                          notify=lambda text, files, level="need_decision", c=context: self._queue_notice_for(c, text, files, level),
                           scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why))
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
         session.ctx.known.update(str(k) for k in known if str(k).strip())
@@ -753,26 +797,271 @@ class Watcher(Marking):
             raise
         return session, None
 
-    def _try_auto_send(self, session: Session, first_look: bool, by: str = "look") -> bool:
-        """Auto-execute an eligible send bundle when the matching switch (private/group) is on and policy permits.
-        Returns True when handled automatically (caller skips sending the confirmation card)."""
+    def _try_auto_send(self, session: Session, first_look: bool, by: str = "look", label: str = "") -> bool:
+        """Carry this look's bundle out by code when the automation allows it (``autonomy.evaluate_bundle``: ``semi`` is the one
+        routine reply of before; ``full`` also the standard orders and platform actions, in the card's order).  True when
+        nothing of the card is left for the operator.  A step that is not ``done`` stops the rest (the reply that would have
+        announced it is not sent): the operator is told what happened and gets the rest of the card.  In the quiet hours the
+        writes are still made, but a message to a creator is never typed: it goes on the schedule for the morning."""
         if self.proposals is None:
             return False
         bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
-        ok, _ = can_auto_send(self.settings, self.state.get("auto") or {}, items,
-                              first_look=first_look, has_notices=bool(self.notices), by=by)
-        if not ok:
+        if not items:
             return False
+        context, now = self._run(), self.clock()
+        with self._state_lock:
+            verdict = autonomy_mod.evaluate_bundle(self.settings, self.state, items, first_look=first_look,
+                                                   decisions=context.decisions, by=by)
+            eff = autonomy_mod.effective(self.settings, self.state)
+        if not verdict.auto:
+            context.held_why = verdict.reason if eff["mode"] == "full" else ""
+            return False
+        quiet = self.sched is not None and any(it.get("kind") == "send" for it in items) and scheduler_mod.in_quiet_hours(
+            now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send")
+        what = "发送" if verdict.level == autonomy_mod.L0 else "办理"
+        steps: List[str] = []
+        if not quiet:
+            handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
+            if handled is None:
+                return False
+            if not (handled.states and all(s == "done" for s in handled.states)):
+                return self._auto_stopped(session, what, handled.text)
+            steps = [autonomy_mod.step_words(it) for it in items]
+        else:
+            release = scheduler_mod.release_at(now, eff["quiet_hours"])
+            for it in items:
+                if it.get("kind") == "send":
+                    at = self._defer(it, bundle, release + len(steps))        # (the order of the card is the order they go in)
+                    if at is None:
+                        return self._auto_stopped(session, what, "静默时段里要顺延的一条回复没排上：这张卡请你看一下。")
+                    steps.append(autonomy_mod.step_words(it, deferred_to=at))
+                    continue
+                handled = self.proposals.operator_line(session.id, f"执行 {bundle} 的 {it['n']}", say=self._tool_line)
+                if handled is None or not (handled.states and all(s == "done" for s in handled.states)):
+                    return self._auto_stopped(session, what, handled.text if handled is not None else "这一项没有执行。")
+                steps.append(autonomy_mod.step_words(it))
+            self.log(f"静默时段：#{bundle} 要发的话排到 {scheduler_mod.fmt_when(release)} 以后")
+        legacy = eff["mode"] == "semi" and not quiet and all(it.get("kind") == "send" for it in items)
+        receipt = auto_receipt(items) if legacy else autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps)
+        with self._state_lock:
+            autonomy_mod.count(self.state, now, done=1)
+            if eff["receipt_mode"] == "compact":                  # (a success nobody has to act on: summed up later)
+                autonomy_mod.ledger_add(self.state, now, autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps))
+        if eff["receipt_mode"] != "compact":
+            self.tell(receipt)
+        self._remember(receipt)
+        return True
+
+    def _auto_stopped(self, session: Session, what: str, text: str) -> bool:
+        """An automatic run that did not get to its end: the operator is told at once (never only in a digest); what is left of
+        the card goes to him as a card."""
+        self.tell(f"自动{what}未完成：\n{text}")
+        return not self._card_of(session)
+
+    def _defer(self, it: dict, bundle: int, at: float) -> Optional[float]:
+        """The quiet hours' hard block: a reply code was about to send goes on the schedule for ``at`` instead; its proposal is
+        closed (nothing of it waits for 「执行」).  An older reply still waiting for the same chat gives way to this newer one.
+        None when it could not be put there (the proposal is then left as it was)."""
+        p = it.get("payload") or {}
+        ref = str(p.get("ref") or "")
+        try:
+            for old in self.sched.pending(ref, scheduler_mod.QUIET_DEFER):
+                if int(old.get("bundle") or 0) != int(bundle):
+                    self.sched.cancel(old["id"], NEWER_WHY)
+            row = self.sched.add(scheduler_mod.QUIET_DEFER, ref, str(p.get("name") or ""), p.get("messages") or [""], p.get("files") or [],
+                                 at, bundle=bundle, chat_kind=str(p.get("chat_kind") or "private"))
+        except Exception as e:
+            self.log(f"静默顺延没排上（{type(e).__name__}）")
+            return None
+        if not self.proposals._set(it["id"], "state = 'proposed'", state="stale",
+                                   result=f"静默时段：排到 {scheduler_mod.fmt_when(at)} 后自动发（定时 #{row}）"):
+            self.sched.cancel(row, "这一项的状态变了")
+            return None
+        return at
+
+    def _try_auto_schedule(self, session: Session) -> bool:
+        """Full automation, the operator's own turn: a card of nothing but sends for a later time (he has just asked for them) is
+        put on the schedule at once, when their words and files need no second look.  True when the card was handled."""
+        if self.proposals is None or self.sched is None:
+            return False
+        with self._state_lock:
+            eff = autonomy_mod.effective(self.settings, self.state)
+        bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
+        if eff["mode"] != "full" or not items or len(items) > int(eff["max_bundle_items"]):
+            return False
+        pol = {**policy_of(self.settings), "require_model_ok": False}       # (the operator asked for it himself)
+        clean = (lambda f: autonomy_mod.selfcheck.clean_handcard(self.settings, f.get("path"), f.get("sha256"))) \
+            if eff["allow_outbox_clean_handcards"] else None
+        for it in items:
+            if it.get("kind") != "send" or it.get("state") != "proposed" or not (it.get("payload") or {}).get("deliver_at") \
+                    or send_block_reason(pol, it, file_ok=clean, more_patterns=eff["block_patterns"]):
+                return False
         handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
         if handled is None:
             return False
-        if handled.states and all(s == "done" for s in handled.states):
-            receipt = auto_receipt(items)
-            self.tell(receipt)
-            self._remember(receipt)
-            return True
-        self.tell(f"自动发送未完成：\n{handled.text}")
-        return not self._card_of(session)
+        self.tell(handled.text)
+        self._remember(handled.note)
+        return True
+
+    # ── the schedule: what waits for its time (``scheduler.py``) ──
+    @staticmethod
+    def _row_label(row: dict) -> str:
+        return autonomy_mod.chat_label({"name": row.get("chat_name"), "chat_kind": row.get("chat_kind")})
+
+    def _release_due(self) -> None:
+        """The poller hands over the scheduled messages whose time has come (a few a round).  Only the real watcher does."""
+        if self.sched is None or self.stopping or not (self._save_on and self._own_mail):
+            return
+        try:
+            rows = self.sched.due(self.clock(), SCHEDULE_PER_STEP)
+        except Exception as e:
+            return self.log(f"定时发送的表读不了（{type(e).__name__}）")
+        for row in rows:
+            if self.stopping:
+                break
+            try:
+                self._release(row)
+            except RelayError:
+                raise
+            except Exception as e:                                   # (one row that cannot be handled does not stop the door)
+                self.log(f"定时 #{row.get('id')} 出错：{type(e).__name__}")
+                self.sched.drop(row["id"], f"出错（{type(e).__name__}）")
+                self.tell(f"【定时没发】给{self._row_label(row)}的定时 #{row['id']} 出错了（{type(e).__name__}），没有发：请你看一下。")
+
+    def _release(self, row: dict) -> None:
+        rid, ref, label, now = row["id"], row["chat_ref"], self._row_label(row), self.clock()
+        deferred = row["source"] == scheduler_mod.QUIET_DEFER
+        with self._state_lock:
+            eff = autonomy_mod.effective(self.settings, self.state)
+            on = autonomy_mod.still_on(self.settings, self.state)
+            spoke = float((self.state["marks"].get(ref) or {}).get("spoke_at") or 0)
+        head = f"给{label}的定时 #{rid}" + ("（静默顺延的回复）" if deferred else "")
+
+        def over(why: str, tell: str = "") -> None:
+            if self.sched.drop(rid, why) and tell:
+                self.tell(f"【定时没发】{head}{tell}")
+
+        if deferred:
+            if not on:
+                if self.sched.cancel(rid, "自动已经关了") is not None:
+                    self.tell(f"【定时没发】{head}没有发：自动已经关了。要回她请你自己回。")
+                return
+            if spoke > float(row["created_at"]):                      # (he answered that chat by hand meanwhile: not said twice)
+                self.sched.cancel(rid, HAND_WHY)
+                return
+            if scheduler_mod.in_quiet_hours(now, eff["quiet_hours"], "auto_send"):   # (the window was moved: it waits for its new end)
+                self.sched.postpone(rid, scheduler_mod.release_at(now, eff["quiet_hours"]))
+                return
+        late = int((now - float(row["deliver_at"])) // 60)
+        if late > int(eff["schedule_late_minutes"]):
+            return over("过了时间太久", f"已经过了 {late} 分钟（那时程序没在跑），没有再发：还要发请你自己发，或者重新定时间。")
+        try:
+            chat = self.relay.resolve(ref)
+        except RelayError as e:
+            if e.status in (403, 404):
+                return over("聊天找不到了", "没有发：这个聊天找不到了，或者机器人不让发到那里。")
+            self.sched.postpone(rid, now + SCHEDULE_RETRY_SEC)       # (the bot is away: later, until it is too late)
+            return
+        if str(chat.get("name") or "") != str(row.get("chat_name") or ""):
+            return over("聊天改名了", "没有发：这个聊天改名了（怕是换了别的聊天）。")
+        try:
+            files = [(attach_path(Path(self.settings.workspace), assets_of(self.settings), str(f.get("path") or "")), f.get("sha256"))
+                     for f in row.get("files") or []]
+        except ToolError:
+            return over("附件不能发了", "没有发：附件不见了，或者不能发了。")
+        if not self.sched.claim(rid):
+            return
+        went, status, error = self.mail.deliver_scheduled(f"sched-{rid}", ref, row["messages"], files, DELIVER_WAIT_SEC)
+        total = len(row["messages"]) or 1
+        if status == AWAY:
+            self.sched.put_back(rid, now + SCHEDULE_RETRY_SEC, "机器人联系不上")
+            return
+        if went < total:
+            why = scrub(plain(error))[:50] or status
+            if went == 0 and status in ("failed", "expired"):
+                self.sched.settle(rid, scheduler_mod.FAILED, why)
+                self.tell(f"【定时没发】{head}没有发出去，什么都没发（{why}）：还要发请你自己发。")
+            else:
+                self.sched.settle(rid, scheduler_mod.FAILED, f"不确定：{why}")
+                self.tell(f"【定时没确认】{head}" + (f"发出去了 {went} 条，后面的" if went else "") + f"不确定发出去没有（{why}）："
+                          "先到微信里看一眼，我不会重发。")
+            return
+        self.sched.settle(rid, scheduler_mod.SENT)
+        if deferred and row.get("bundle") and self.proposals is not None:
+            self.proposals.stale_sends(ref, f"已由定时 #{rid} 发出更新的回复", before_bundle=int(row["bundle"]))
+        words = " / ".join(str(m).strip() for m in row["messages"] if str(m).strip())
+        extra = f"（附 {len(row['files'])} 个文件）" if row.get("files") else ""
+        line = (f"{autonomy_mod.SCHEDULED_MARK}{label}（定时 #{rid}" + ("，静默顺延的回复" if deferred else "") + f"）{extra}：\n"
+                + ((words[:117] + "…") if len(words) > 120 else words or "（仅文件）"))
+        if deferred and eff["receipt_mode"] == "compact":
+            with self._state_lock:
+                autonomy_mod.ledger_add(self.state, now, autonomy_mod.receipt_line(label, ["静默顺延的回复已发出"]))
+        else:
+            self.tell(line)
+        self._remember(line)
+        self._save()
+
+    def _digest(self) -> None:
+        """``compact``: what code closed by itself since the last digest, in one message (not in the quiet hours)."""
+        if not (self._save_on and self._own_mail):
+            return
+        with self._state_lock:
+            now = self.clock()
+            text = autonomy_mod.digest_take(self.state, now) if autonomy_mod.digest_due(self.settings, self.state, now) else ""
+        if text:
+            self.tell(text)
+            self._save()
+
+    def _autonomy_status(self) -> str:
+        waiting = self.sched.pending() if self.sched is not None else []
+        with self._state_lock:
+            return autonomy_mod.status_text(self.settings, self.state, self.clock(), len(waiting),
+                                            sum(1 for r in waiting if r["source"] == scheduler_mod.QUIET_DEFER))
+
+    def _autonomy_cmd(self, cmd: Tuple[str, Any]) -> None:
+        """A switch line of the operator's (``autonomy.parse_autonomy_cmd``): carried out by code, saved in ``watch.json``."""
+        what, value = cmd
+        now = self.clock()
+        if what in ("mode", "quiet", "quiet_window", "receipt"):
+            with self._state_lock:
+                autonomy_mod.apply_cmd(self.state, cmd)
+                self._save()
+        deferred = self.sched.pending(None, scheduler_mod.QUIET_DEFER) if self.sched is not None else []
+        if what == "mode":
+            extra = ""
+            if value == "manual" and deferred:
+                gone = self.sched.cancel_source(scheduler_mod.QUIET_DEFER, "托管模式关了")
+                extra = f"\n静默时段里排着的 {len(gone)} 条自动回复也取消了，不会再发。" if gone else ""
+            return self.tell(f"已更新。托管模式：{autonomy_mod.MODE_WORDS[value]}{extra}\n{self._autonomy_status()}")
+        if what == "status":
+            return self.tell(self._autonomy_status())
+        if what in ("quiet", "quiet_window", "quiet_status"):
+            with self._state_lock:
+                text = autonomy_mod.quiet_text(self.settings, self.state, now)
+                inside = autonomy_mod.in_quiet(self.settings, self.state, now, "auto_send")
+            if what != "quiet_status" and deferred and not inside:     # (the block is off now: what it held back goes)
+                for i, row in enumerate(deferred):
+                    self.sched.postpone(row["id"], now + i)
+                text += f"\n排着的 {len(deferred)} 条自动回复现在就发。"
+            elif deferred:
+                text += f"\n现在排着 {len(deferred)} 条自动回复，静默结束以后发（回「看定时」看清单）。"
+            return self.tell(text if what == "quiet_status" else f"已更新。{text}")
+        if what == "receipt":
+            return self.tell(f"已更新。回执：{autonomy_mod.RECEIPT_WORDS[value]}\n{self._autonomy_status()}")
+        if what == "digest":
+            with self._state_lock:
+                text = autonomy_mod.digest_take(self.state, now)
+                self._save()
+            return self.tell(text or "现在没有还没汇总的自动办理记录。")
+        if self.sched is None:
+            return self.tell("这台电脑现在排不了定时（定时发送的表打不开）。")
+        if what == "sched_list":
+            return self.tell(autonomy_mod.scheduled_lines(self.sched.pending()))
+        if what == "sched_cancel":
+            row = self.sched.cancel(int(value), "店主取消了")
+            if row is None:
+                return self.tell(f"没有待发的定时 #{value}（可能已经发了、已经取消，或者编号不对）：回「看定时」看清单。")
+            return self.tell(f"已取消定时 #{row['id']}（原定 {scheduler_mod.fmt_when(row['deliver_at'])} 发到{self._row_label(row)}）：不会发了。")
 
     def _report(self, session: Session, error: Optional[Exception], card: str, label: str, error_line: str, head: str,
                 card_note: str, ask_note: str, quiet: bool = False, later: str = "", first_look: bool = False,
@@ -785,10 +1074,15 @@ class Watcher(Marking):
         if error is not None and error_line:
             why = scrub(plain(getattr(error, "text", "") or type(error).__name__))[:60]
             self.tell(error_line.replace("{why}", why))
-        if card and error is None and self._try_auto_send(session, first_look, by=by):
-            card = ""
+        if card and error is None:
+            card = "" if self._try_auto_send(session, first_look, by=by, label=label) else self._card_of(session)
+            held = self._run().held_why
+            if card and held:                                        # (full automation: one line on why this one is his)
+                card += f"\n（全自动没直接办：{autonomy_mod.why_text(held)}）"
         card_files = self._card_files(session, card) if card else []
         if card:
+            with self._state_lock:
+                autonomy_mod.count(self.state, self.clock(), cards=1)
             self._send_card(card, card_files)
             self._remember(f"{card_note}\n{fence_card(card)}")
             if (error is None and said and scrub(clean_terminal(said)).strip() != SCRUBBED
@@ -796,9 +1090,18 @@ class Watcher(Marking):
                 self.tell_model(said)
         sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
+        levels = self._run().levels
+        with self._state_lock:
+            compact = autonomy_mod.effective(self.settings, self.state)["receipt_mode"] == "compact"
         for i, (words, files) in enumerate(self.notices):
             files = [f for f in files if str(Path(f).resolve()) not in sent_on_card]
             extra = [p for p in sheets if p not in files] if i == 0 and sheets else []
+            if compact and i < len(levels) and levels[i] == "info" and not files and not extra and error is None:
+                brief = " ".join(scrub(clean_terminal(words)).split())    # (a plain report: kept for the digest, not sent now)
+                with self._state_lock:
+                    autonomy_mod.ledger_add(self.state, self.clock(), f"{head}助手说：{brief[:120]}")
+                self._remember(f"{ask_note}\n{wrap_untrusted(words)}")
+                continue
             self.tell_model(words, list(files) + extra, head=head)
             self._remember(f"{ask_note}\n{wrap_untrusted(words)}")
         if error is None and (session.capped or not said) and not quiet:
@@ -968,15 +1271,25 @@ class Watcher(Marking):
         if str(line).startswith("  · "):
             self.log(str(line).strip())
 
-    def _queue_notice(self, text: str, files: List[str]) -> None:
-        self._queue_notice_for(self._run(), text, files)
+    def _queue_notice(self, text: str, files: List[str], level: str = "need_decision") -> None:
+        self._queue_notice_for(self._run(), text, files, level)
 
-    def _queue_notice_for(self, context: RunContext, text: str, files: List[str]) -> None:
+    def _queue_notice_for(self, context: RunContext, text: str, files: List[str], level: str = "need_decision") -> None:
+        """``level``: ``info`` (a plain report) or ``need_decision`` (the operator has to say something).  Both are delivered; only
+        the second is counted in THIS run's ``decisions`` and keeps code from carrying the run's bundle out by itself."""
+        level = "info" if level == "info" else "need_decision"
+        if level != "info":
+            context.decisions += 1
+        while len(context.levels) < len(context.notices):         # (a notice queued before the levels were kept: the careful one)
+            context.levels.append("need_decision")
         if len(context.notices) >= NOTICES_PER_LOOK:              # (the rest of a chatty look is joined to the last one)
             words, kept = context.notices[-1]
             context.notices[-1] = (words + "\n\n" + text, kept + [f for f in files if f not in kept])
+            if level != "info":
+                context.levels[-1] = level
         else:
             context.notices.append((text, list(files)))
+            context.levels.append(level)
 
     def _card_of(self, session: Session) -> str:
         """The card this session's turn filed ("" when it filed none, or nothing on it waits for his answer any more: a proposal voided
@@ -1254,6 +1567,9 @@ class Watcher(Marking):
                 card_action = _parse_card_command(text)
                 if card_action is not None:
                     return self._manage_cards(card_action)
+                own = parse_autonomy_cmd(text)
+                if own is not None:
+                    return self._autonomy_cmd(own)
                 sw = parse_switch_cmd(text)
                 if sw is not None:
                     action, updates = sw
@@ -1261,7 +1577,7 @@ class Watcher(Marking):
                         self.state["auto"].update(updates)
                         self._save()
                         return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
-                    return self.tell(f"当前：{status_line(self.state['auto'])}")
+                    return self.tell(self._autonomy_status())
                 said = resolve_quoted_approval(text, line.get("quote"))
                 if said is None:
                     bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
@@ -1278,6 +1594,7 @@ class Watcher(Marking):
         context = self._run()
         before = len(session.shown)
         context.notices, context.marks_q = [], []
+        context.levels, context.decisions, context.held_why = [], 0, ""
         context.marking = {"by": "operator", "focus": ""}
         session.ctx.unlinked.clear()                                # (a chat cut off a dossier in this turn cannot be marked ignore in it)
         coded = False
@@ -1299,6 +1616,8 @@ class Watcher(Marking):
             self._apply_marks("operator", session.ctx.unlinked)      # (a chat_scope of this turn takes effect now)
         handled = session.last_handled is not None                  # (an approval: its answer was written by code)
         card = "" if handled else self._card_of(session)
+        if card and not coded and self._try_auto_schedule(session):  # (full automation: a send for later he just asked for is put on the schedule)
+            card = self._card_of(session)
         self._op_at = self.mono()
         card_files = self._card_files(session, card, before) if card else []
         if card:

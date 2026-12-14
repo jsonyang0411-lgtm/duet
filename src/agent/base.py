@@ -86,7 +86,7 @@ class Ctx:
     known: set = field(default_factory=set)   # creators' platform ids seen so far in this session (a read's provenance)
     turn: int = 0
     log: Callable[[dict], None] = lambda event: None   # one line into the session's trajectory
-    notify: Any = None                  # (text, files) -> None: a line for the operator (the WeChat door queues it; the terminal prints it)
+    notify: Any = None                  # (text, files[, "info"]) -> None: a line for the operator (the WeChat door queues it; the terminal prints it)
     focus: str = ""                     # the chat (ref) a WeChat look was started for ("": not a look at one chat)
     scope: Any = None                   # (chat ref, "ours" | "ignore", why) -> the sentence for the model: ``chat_scope`` queues a mark (the WeChat door applies it later; the terminal prints it)
     by: str = ""                        # who runs this session: "look" (a look at one chat), "ships" (a look for a parcel), "operator" (his own session); "" = the terminal (the operator at the keyboard)

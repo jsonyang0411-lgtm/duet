@@ -18,7 +18,11 @@
       "operator_coalesce_sec": 4.0,  # operator text/picture/file burst window; approval and switch commands never wait
       "concurrency": {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True},
       "auto_ack": {"text": "…", "cooldown_sec": 1800, "kinds": ["image", "file"],
-                    "keywords": ["手卡", "提报"], "ignore_short_patterns": ["^谢谢[～~]*$"]}
+                    "keywords": ["手卡", "提报"], "ignore_short_patterns": ["^谢谢[～~]*$"]},
+      "autonomy": {"mode": "semi", …}   # the three-level automation (``AUTONOMY_DEFAULTS`` below, ``autonomy.py``): manual =
+                                  # every card waits for 「执行」; semi = the private / group switches as before; full = routine
+                                  # replies, standard orders and platform actions are carried out by code, the rest is a card.
+                                  # ``quiet_hours`` holds every automatic message to a creator back until the morning.
     }
 
 ``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds) or
@@ -37,6 +41,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +60,29 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
 DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0}
 CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
+AUTONOMY_MODES = ("manual", "semi", "full")
+RECEIPT_MODES = ("realtime", "compact")
+QUIET_KINDS = ("auto_send", "auto_ack", "ships")
+AUTONOMY_DEFAULTS: Dict[str, Any] = {
+    "mode": "semi",                                     # manual | semi | full (the operator's 「托管模式 …」 overrides it in watch.json)
+    "auto_kinds": ["send", "order", "platform"],        # what ``full`` may carry out by itself at all
+    "allow_outbox_clean_handcards": True,               # outbox/手卡-…/ pictures whose self-check found no 待定 and nothing cut
+    "allow_auto_sample_order": {"enabled": True, "max_items_per_order": 5, "allow_repeat_within_7d": False,
+                                "require_all_matched": True, "allow_loan": False, "allowed_express": ["ZTO"]},
+    "allow_auto_return_order": True,
+    "allow_auto_platform": {"enabled": True, "actions": ["dy.designated_commission", "dy.channel_goods", "xhs.direct_plan"],
+                            "max_commission_rate": 25},
+    "max_bundle_items": 6,
+    "block_patterns": ["改价", "低价", "降价", "破价"],     # words that hold a reply for the operator, besides agent.auto_send's
+    "hold_words": ["需确认", "要再看", "没有这个编码", "整款图", "保价", "冲突", "对不上", "不一致"],   # on an order's / a platform
+                                                        # action's card: the preview is not plain, the operator looks first
+    "receipt_mode": "compact",                          # realtime | compact (not written: compact in ``full``, realtime in ``semi``)
+    "digest_minutes": 120,                              # compact: how often the silent successes are summed up for the operator
+    "schedule_late_minutes": 180,                       # a scheduled message this long past its time is not sent any more
+    "quiet_hours": {"enabled": True, "start": "23:00", "end": "08:00", "jitter_sec": [60, 300],
+                    "apply_to": ["auto_send", "auto_ack", "ships"]},
+}
+_HHMM = re.compile(r"^([01]?[0-9]|2[0-3]):[0-5][0-9]$")
 
 
 class SettingsError(Exception):
@@ -168,6 +196,99 @@ def concurrency_of(settings: Any) -> Dict[str, Any]:
     return {**CONCURRENCY_DEFAULTS, **(configured if isinstance(configured, dict) else {})}
 
 
+def _real(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf")
+
+
+def _strings(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(x, str) and x for x in value)
+
+
+def check_autonomy(section: Any) -> None:
+    """``agent.autonomy`` as config.json wrote it; ``SettingsError`` saying what to change."""
+    where = "config.json 的 agent.autonomy"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(AUTONOMY_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    if section.get("mode", "semi") not in AUTONOMY_MODES:
+        raise SettingsError(f"{where}.mode 只能是 {' / '.join(AUTONOMY_MODES)}")
+    if section.get("receipt_mode", "compact") not in RECEIPT_MODES:
+        raise SettingsError(f"{where}.receipt_mode 只能是 {' / '.join(RECEIPT_MODES)}")
+    for key in ("auto_kinds", "block_patterns", "hold_words"):
+        if key in section and not _strings(section[key]):
+            raise SettingsError(f"{where}.{key} 要是一个字符串的列表")
+    for key in ("allow_outbox_clean_handcards", "allow_auto_return_order"):
+        if key in section and not isinstance(section[key], bool):
+            raise SettingsError(f"{where}.{key} 要是 true 或 false")
+    for key, low, high in (("max_bundle_items", 1, 12), ("digest_minutes", 5, 1440), ("schedule_late_minutes", 5, 1440)):
+        _int(section.get(key), AUTONOMY_DEFAULTS[key], low, high, f"autonomy.{key}")
+    for key in ("allow_auto_sample_order", "allow_auto_platform", "quiet_hours"):
+        part = section.get(key)
+        if part is None:
+            continue
+        if not isinstance(part, dict):
+            raise SettingsError(f"{where}.{key} 要是一个对象")
+        unknown = sorted(set(part) - set(AUTONOMY_DEFAULTS[key]))
+        if unknown:
+            raise SettingsError(f"{where}.{key} 里有不认识的项：{'、'.join(unknown)}")
+        for name, default in AUTONOMY_DEFAULTS[key].items():
+            if name in part and isinstance(default, bool) and not isinstance(part[name], bool):
+                raise SettingsError(f"{where}.{key}.{name} 要是 true 或 false")
+    sample = section.get("allow_auto_sample_order") or {}
+    _int(sample.get("max_items_per_order"), 5, 1, 50, "autonomy.allow_auto_sample_order.max_items_per_order")
+    if "allowed_express" in sample and not _strings(sample["allowed_express"]):
+        raise SettingsError(f"{where}.allow_auto_sample_order.allowed_express 要是一个字符串的列表")
+    platform = section.get("allow_auto_platform") or {}
+    if "actions" in platform and not _strings(platform["actions"]):
+        raise SettingsError(f"{where}.allow_auto_platform.actions 要是一个字符串的列表")
+    rate = platform.get("max_commission_rate")
+    if rate is not None and (not _real(rate) or not 0 <= rate <= 100):
+        raise SettingsError(f"{where}.allow_auto_platform.max_commission_rate 要是 0 到 100 的数字")
+    quiet = section.get("quiet_hours") or {}
+    for name in ("start", "end"):
+        if name in quiet and not (isinstance(quiet[name], str) and _HHMM.match(quiet[name])):
+            raise SettingsError(f"{where}.quiet_hours.{name} 要写成 HH:MM（比如 23:00）")
+    if "start" in quiet or "end" in quiet:
+        merged = {**AUTONOMY_DEFAULTS["quiet_hours"], **quiet}
+        if merged["start"] == merged["end"]:
+            raise SettingsError(f"{where}.quiet_hours 的 start 和 end 不能一样（不要静默就写 enabled: false）")
+    jitter = quiet.get("jitter_sec")
+    if jitter is not None and not (isinstance(jitter, list) and len(jitter) == 2 and all(_real(x) for x in jitter)
+                                   and 0 <= jitter[0] <= jitter[1] <= 3600):
+        raise SettingsError(f"{where}.quiet_hours.jitter_sec 要是 [最少秒, 最多秒]（0 到 3600，前一个不大于后一个）")
+    kinds = quiet.get("apply_to")
+    if kinds is not None and not (_strings(kinds) and set(kinds) <= set(QUIET_KINDS)):
+        raise SettingsError(f"{where}.quiet_hours.apply_to 只能列 {' / '.join(QUIET_KINDS)}")
+
+
+def autonomy_written(settings: Any) -> Dict[str, Any]:
+    """``agent.autonomy`` exactly as config.json has it ({} when it has none, or it is not an object)."""
+    section = (getattr(settings, "config", None) or {}).get("agent") or {}
+    written = section.get("autonomy") if isinstance(section, dict) else None
+    return written if isinstance(written, dict) else {}
+
+
+def autonomy_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.autonomy``: the defaults with what config.json wrote over them (one level into the nested
+    objects).  A section that does not pass ``check_autonomy`` (config.json is checked when it is loaded; this is for a
+    settings object somebody changed afterwards) counts as not written: the safe defaults."""
+    written = autonomy_written(settings)
+    try:
+        check_autonomy(written)
+    except SettingsError:
+        written = {}
+    out: Dict[str, Any] = {}
+    for key, default in AUTONOMY_DEFAULTS.items():
+        value = written.get(key, default)
+        if isinstance(default, dict):
+            out[key] = {k: (list(v) if isinstance(v, list) else v) for k, v in {**default, **(value or {})}.items()}
+        else:
+            out[key] = list(value) if isinstance(value, list) else value
+    return out
+
+
 def load(config_file: Optional[Path] = None) -> Settings:
     base = home()
     path = Path(config_file) if config_file else base / "config.json"
@@ -183,7 +304,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if not isinstance(section, dict):
         raise SettingsError("config.json 的 agent 要是一个对象")
     unknown = sorted(set(section) - set(DEFAULTS) - {"provider", "auto_send", "auto_ack", "settle_sec", "heartbeat_sec", "site_tiers",
-                                                     "concurrency"})
+                                                     "concurrency", "autonomy"})
     if unknown:
         raise SettingsError(f"config.json 的 agent 里有不认识的项：{'、'.join(unknown)}")
     if section.get("auto_send") is not None and not isinstance(section.get("auto_send"), dict):
@@ -205,6 +326,8 @@ def load(config_file: Optional[Path] = None) -> Settings:
         _int(concurrency.get("tool_workers"), 4, 1, 32, "concurrency.tool_workers")
         if "enable_async_operator" in concurrency and not isinstance(concurrency["enable_async_operator"], bool):
             raise SettingsError("config.json 的 agent.concurrency.enable_async_operator 要是 true 或 false")
+    if section.get("autonomy") is not None:
+        check_autonomy(section["autonomy"])
     _int(section.get("site_poll_minutes"), 0, 0, 240, "site_poll_minutes")
     heartbeat = section.get("heartbeat_sec")
     if heartbeat is not None and (isinstance(heartbeat, bool) or not isinstance(heartbeat, (int, float))
