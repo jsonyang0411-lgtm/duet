@@ -25,6 +25,9 @@ def token_problem(token):
     return ""
 
 
+MOUNT_URL = re.compile(r"^(https?)://([A-Za-z0-9.\-]+(?::\d{1,5})?)((?:/[A-Za-z0-9._~\-]+)+)$", re.I)
+
+
 class ConfigError(ValueError):
     """A configuration value is missing or invalid (message is for the operator)."""
 
@@ -36,6 +39,9 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 8080
     public_url: str = ""
+    # The site as it is also served under a path of another site's domain, whose reverse proxy passes the path on
+    # unchanged: "https://form.example.com/yang".  Empty: served at its own root only.
+    mount_url: str = ""
     retention_days: int = 90
     trust_proxy: bool = False
     brand: str = "ACE7CN"
@@ -76,6 +82,10 @@ class Config:
             if not re.match(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~\-/]*)?$", url):
                 raise ConfigError("SAMPLE_SITE_PUBLIC_URL 格式不对，应当像 https://xuan.example.com")
             self.public_url = url.rstrip("/")
+        mount = (self.mount_url or "").strip().rstrip("/")
+        if mount and not MOUNT_URL.match(mount):
+            raise ConfigError("SAMPLE_SITE_MOUNT_URL 格式不对，应当像 https://form.example.com/yang（域名后面要带路径）")
+        self.mount_url = mount
         if not (1 <= int(self.retention_days) <= 3650):
             raise ConfigError("SAMPLE_SITE_RETENTION_DAYS 要在 1 到 3650 之间")
         if not (0 <= int(self.port) <= 65535):
@@ -91,6 +101,13 @@ class Config:
     @property
     def https(self):
         return self.public_url.startswith("https://")
+
+    def mount(self):
+        """``mount_url`` in parts: (path "/yang", host in lower case, is it https); ("", "", False) without one."""
+        found = MOUNT_URL.match((self.mount_url or "").strip().rstrip("/"))
+        if not found:
+            return "", "", False
+        return found.group(3), found.group(2).lower(), found.group(1).lower() == "https"
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None):
@@ -136,6 +153,7 @@ class Config:
             host=(env.get("SAMPLE_SITE_HOST") or "").strip() or "127.0.0.1",
             port=_int("SAMPLE_SITE_PORT", 8080),
             public_url=(env.get("SAMPLE_SITE_PUBLIC_URL") or "").strip(),
+            mount_url=(env.get("SAMPLE_SITE_MOUNT_URL") or "").strip(),
             retention_days=_int("SAMPLE_SITE_RETENTION_DAYS", 90),
             trust_proxy=_bool("SAMPLE_SITE_TRUST_PROXY"),
             brand=(env.get("SAMPLE_SITE_BRAND") or "").strip() or "ACE7CN",

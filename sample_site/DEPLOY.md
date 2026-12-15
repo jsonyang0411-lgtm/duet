@@ -167,6 +167,7 @@ ls -l /var/lib/sample-site/backups/                   # 文件 0600、目录 070
 | `SAMPLE_SITE_DB` | | `./data/sample_site.db` | 数据库文件（自动建，权限 600） |
 | `SAMPLE_SITE_HOST` | | `127.0.0.1` | 监听地址。前面有 Caddy/nginx 时保持默认 |
 | `SAMPLE_SITE_PORT` | | `8080` | 监听端口 |
+| `SAMPLE_SITE_MOUNT_URL` | | 不填 | 网站同时挂在别人域名的一个路径下时填那个地址，如 `https://form.example.com/yang`（对方的反向代理把 `/yang/...` 原样转过来，不去掉前缀）。填了以后，从这个路径进来的页面里的地址、跳转、Cookie 都带上前缀，经它建的链接也是这个地址；网站自己的地址照常能用 |
 | `SAMPLE_SITE_TRUST_PROXY` | | `0` | 前面有反向代理时设 `1`：只有从本机 / 内网地址（就是反向代理）来的请求，才认它带的 X-Forwarded-For 等（用来限流） |
 | `SAMPLE_SITE_RETENTION_DAYS` | | `90` | 收货信息最多保留几天 |
 | `SAMPLE_SITE_BRAND` | | `ACE7CN` | 页面顶上的品牌名 |

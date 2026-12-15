@@ -309,6 +309,91 @@ def test_big_text_answers_are_gzipped_only_for_clients_that_take_it(shop):
     assert css.header("Content-Encoding") == "gzip" and gzip.decompress(css.body)
 
 
+def test_the_site_also_answers_under_a_path_of_another_domain(make_app):
+    """config.mount_url: somebody else's reverse proxy serves the site as https://form.example.com/yang/… and passes
+    the path on unchanged, while the site's own address goes on working."""
+    shop = Client(make_app(public_url="http://203.0.113.9:2982", mount_url="https://form.example.com/yang/"))
+    shop.keys = upload_fake_catalogue(shop)
+    assert shop.app.config.mount() == ("/yang", "form.example.com", True)
+    link = new_link(shop)
+    assert link["url"].startswith("http://203.0.113.9:2982/s/")           # made at the site's own address
+    path = path_of(link)
+    own, there = shop.get(path), shop.get("/yang" + path, headers={"Host": "form.example.com"})
+    assert own.code == there.code == 200
+    assert 'href="/static/' in own.text and 'action="%s"' % path in own.text and "/yang" not in own.text
+    # the page's own addresses carry the path: styles, scripts, pictures (and the colours' pictures), the form
+    assert not re.search(r'\s(?:href|src|action|data-img)="/(?!yang/)', there.text)
+    for piece in ('href="/yang/static/', 'src="/yang/static/', 'src="/yang/img/', 'data-img="/yang/img/',
+                  'action="/yang%s"' % path):
+        assert piece in there.text, piece
+    assert shop.get("/yang" + shop.app.static_urls["catalog_js"]).code == 200
+    assert shop.get("/yang/healthz").text == "ok" and shop.get("/yang").code == 200
+    # redirects, cookies and new links too
+    assert shop.get("/yang/admin").header("Location") == "/yang/admin/login"
+    logged = shop.post_form("/yang/admin/login", [("password", TOKEN)], headers={"Host": "form.example.com"})
+    assert logged.code == 303 and logged.header("Location") == "/yang/admin/gallery"
+    assert "Path=/yang/admin" in logged.header("Set-Cookie") and "; Secure" in logged.header("Set-Cookie")
+    gallery = shop.get("/yang/admin/gallery", headers={"Host": "form.example.com"})
+    assert gallery.code == 200 and 'href="/yang/admin/' in gallery.text
+    assert not re.search(r'\s(?:href|src|action|data-img)="/(?!yang/)', gallery.text)
+    plain = Client(shop.app).post_form("/admin/login", [("password", TOKEN)])
+    assert plain.header("Location") == "/admin/gallery" and "Path=/admin;" in plain.header("Set-Cookie")
+    made = shop.request("POST", "/yang/admin/api/links", body=json.dumps({"ref": "deal:demo"}).encode("utf-8"),
+                        headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
+    assert made.code == 200 and made.json()["url"].startswith("https://form.example.com/yang/s/")
+    assert shop.get(urlsplit(made.json()["url"]).path).code == 200
+    assert shop.get("/yangs" + path).code == 404 and shop.get("/other" + path).code == 404
+
+
+def test_without_a_mount_url_no_path_is_a_mount_and_a_bad_one_is_refused(shop, make_app):
+    assert shop.app.config.mount() == ("", "", False)
+    path = path_of(new_link(shop))
+    assert shop.get("/yang" + path).code == 404 and "/yang" not in shop.get(path).text
+    for bad in ("https://form.example.com", "https://form.example.com/", "form.example.com/yang", "/yang",
+                "https://form.example.com/ya ng", "https://form.example.com/yang?x=1"):
+        with pytest.raises(ValueError):
+            Config(admin_token=TOKEN, mount_url=bad).validate()
+    assert Config(admin_token=TOKEN, mount_url=" https://Form.Example.com/a/b/ ").validate().mount() == (
+        "/a/b", "form.example.com", True)
+    assert Config.from_env({"SAMPLE_SITE_ADMIN_TOKEN": TOKEN, "SAMPLE_SITE_MOUNT_URL": "http://form.example.com/yang"}
+                           ).mount() == ("/yang", "form.example.com", False)
+
+
+def test_the_access_log_cuts_a_token_under_the_mount_path_too(make_app):
+    import logging
+    import threading
+    import urllib.request
+    from sample_site.app import make_wsgi_server
+    app = make_app(mount_url="https://form.example.com/yang")
+    server = make_wsgi_server(app, "127.0.0.1", 0)
+    lines = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    keep = Keep()
+    access = logging.getLogger("sample_site.access")
+    level = access.level
+    access.addHandler(keep)
+    access.setLevel(logging.INFO)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for path in ("/yang/s/SecretTokenOfALink0000000000000000?x=1", "/s/SecretTokenOfALink0000000000000000"):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:%d%s" % (server.server_port, path), timeout=5)
+            except Exception:
+                pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        access.removeHandler(keep)
+        access.setLevel(level)
+    assert len([line for line in lines if "/s/…" in line]) == 2, lines
+    assert not any("SecretToken" in line for line in lines), lines
+
+
 def test_other_names_are_searched_by_the_creator_page_and_the_gallery_but_never_shown(shop):
     body = fake_catalogue(shop.keys)
     body["styles"][0].update(category="药盒帽", group="主推货盘", no=5,

@@ -96,8 +96,21 @@ class Response(object):
 BODY_CHUNK = 16384
 
 
+# In a page served under a mount path, the addresses that start at the site's root.
+ROOT_HTML_URL = re.compile(rb'''(\s(?:href|src|action|data-img)=["'])/(?!/)''')
+
+
+def split_mount(path, mount):
+    """(the mount path the request came under or "", the path inside the site)."""
+    if mount and path == mount:
+        return mount, "/"
+    if mount and path.startswith(mount + "/"):
+        return mount, path[len(mount):]
+    return "", path
+
+
 class Request(object):
-    def __init__(self, environ, body_deadline=10.0):
+    def __init__(self, environ, body_deadline=10.0, mount=""):
         self.environ = environ
         self.body_deadline = body_deadline
         self.method = (environ.get("REQUEST_METHOD") or "GET").upper()
@@ -106,6 +119,8 @@ class Request(object):
             self.path = raw.encode("latin-1").decode("utf-8")
         except (UnicodeError, AttributeError):
             self.path = raw
+        # (config.mount_url: the same site under a path of another domain; "" when the request is not under it)
+        self.mount_path, self.path = split_mount(self.path, mount)
         try:
             self.query = parse_qs(environ.get("QUERY_STRING") or "", max_num_fields=20)
         except ValueError:
@@ -223,11 +238,12 @@ class App(object):
             "admin_js": "/static/admin.js?v=" + self.static["admin.js"][2],
         }
         self.admin_ui = Admin(self)
+        self.mount = self.config.mount()        # (path, host, https) of config.mount_url
 
     # -- WSGI ----------------------------------------------------------------
 
     def __call__(self, environ, start_response):
-        req = Request(environ, self.config.body_deadline)
+        req = Request(environ, self.config.body_deadline, self.mount[0])
         try:
             self.maybe_purge()
         except Exception:
@@ -243,6 +259,20 @@ class App(object):
 
     def _send(self, req, resp, start_response):
         body, packed = resp.body, []
+        # Under the mount path the proxy passes on, the page's own addresses, redirects and cookies carry it too.
+        answer_headers = resp.headers
+        if req.mount_path:
+            if resp.content_type.startswith("text/html"):
+                prefix = req.mount_path.encode("ascii")
+                body = ROOT_HTML_URL.sub(lambda found: found.group(1) + prefix + b"/", body)
+            answer_headers = []
+            for name, value in resp.headers:
+                if name.lower() == "location" and value.startswith("/") and not value.startswith("//"):
+                    value = req.mount_path + value
+                if name.lower() == "set-cookie":
+                    value = re.sub(r"(;\s*path=)/", lambda found: found.group(1) + req.mount_path + "/", value,
+                                   count=1, flags=re.I)
+                answer_headers.append((name, value))
         # A full catalogue page is megabytes of markup: text answers are gzipped for a client that takes it.
         if (len(body) >= GZIP_MIN_BYTES and resp.content_type.split(";")[0].strip() in GZIP_TYPES
                 and not any(k.lower() == "content-encoding" for k, _ in resp.headers)):
@@ -267,7 +297,7 @@ class App(object):
         if self.config.https:
             headers.append(("Strict-Transport-Security", "max-age=31536000"))
         headers.extend(packed)
-        headers.extend(resp.headers)
+        headers.extend(answer_headers)
         status = "%d %s" % (resp.status, http.HTTPStatus(resp.status).phrase)
         start_response(status, headers)
         return [b"" if req.method == "HEAD" else body]
@@ -336,6 +366,8 @@ class App(object):
             raise HttpError(429, "rate_limited", "too many requests, try again later")
 
     def _is_https(self, req):
+        if req.mount_path and (req.header("Host") or "").lower() == self.mount[1]:
+            return self.mount[2]
         if self.config.public_url:
             return self.config.https
         if self._proxied(req) and req.header("X-Forwarded-Proto").split(",")[-1].strip() == "https":
@@ -343,6 +375,8 @@ class App(object):
         return req.environ.get("wsgi.url_scheme") == "https"
 
     def base_url(self, req):
+        if req.mount_path:
+            return self.config.mount_url
         if self.config.public_url:
             return self.config.public_url
         scheme = "https" if self._is_https(req) else "http"
@@ -913,8 +947,10 @@ class _Handler(WSGIRequestHandler):
         return env
 
     def log_request(self, code="-", size="-"):
+        # (a path under the mount is logged as the site's own: a link's token is cut the same way)
+        mount = (getattr(self.server.get_app(), "mount", None) or ("",))[0]
         access_log.info("%s %s %s", getattr(self, "command", None) or "-",
-                        safe_path(getattr(self, "path", "") or ""), code)
+                        safe_path(split_mount((getattr(self, "path", "") or "").split("?", 1)[0], mount)[1]), code)
 
     def log_error(self, format, *args):
         code = args[0] if args and isinstance(args[0], int) else "-"
