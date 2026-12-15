@@ -23,7 +23,7 @@
 // (/ad/ecom/marketing/api/v1/promotion/batch_update_operation, one object per request, Pause and Delete only); the commands follow the
 // plan table instead, because that is the request an operator's click in the table sends.
 //
-// BEFORE A START (every plan a run would start, 推商品 and 推直播间 alike): the platform's own pre-check is asked, `POST
+// BEFORE A START of a 推商品 plan (the row call chain used for those plans): the platform's own pre-check is asked, `POST
 // /ad/api/creation/v1/ad/preCheckOperation` with { adId, optType: 2 } (the pre-check's own enum: TransMode 1, Enable 2, Update 3 — not the
 // operation's Enable 1; index~37.c33bfa16.js @19708, index~160 @4298 `qx`/`T_`), and `availableType` (Pass 1, Fail 2, PartialPass 3) and
 // `optUnavailableReason` are read. What the PAGE asks, by surface (read 2026-09-29): the plan TABLE's row switch (index~32.cacf31fe.js @49949, the
@@ -35,12 +35,11 @@
 // (index~37 modal-body @28189 `J` = optStatusOperation.hasUniPromInvalidMaterial || that answer) — "抖音号授权类型发生变更，开启投放将删除非抖音主页的视频和标题"
 // (@28436; "…将关闭智能优选视频和自选投放视频" for a live-room cooperation account), which the operator confirms. For a 推商品 plan a reason stops the
 // page (`optUnavailableReason` shown as a warning) and another non-Pass answer opens a dialog ("当前计划开启后系统将自动删除以下商品、素材"), which the
-// operator confirms. This command asks the question for EVERY plan it would start — a start can delete a plan's products, materials, videos and
-// titles, and only the detail header asks for a live plan — right before it sends (with --execute; a preview does not ask) and sends NOTHING for a plan that is not Pass: the operator's confirmation is the page's to take, and the platform's words are in the target's
-// detail. A 推直播间 plan the platform flags with `optStatusOperation.hasUniPromInvalidMaterial` is blocked for a start without asking. Not seen: any
-// answer of the pre-check (only availableType and optUnavailableReason are read, both from the page's code); above all what the platform answers for a
-// 推直播间 plan of an account outside the whitelist — an answer without a valid availableType, an error or a wall stops the whole run, nothing sent
-// (STATE_CONFLICT; the wall is exit 76): start such a plan in the page.
+// operator confirms. This command asks the question for every 推商品 plan it would start — a start can delete a plan's products, materials, videos and
+// titles — right before it sends (with --execute; a preview does not ask) and sends NOTHING for a 推商品 plan that is not Pass: the operator's confirmation is the page's to take, and the platform's words are in the target's
+// detail. A 推直播间 plan the platform flags with `optStatusOperation.hasUniPromInvalidMaterial` is still blocked for a start without asking. The live ROW does not ask this pre-check; see LIVE below
+// for the 2026-12-15 read-only real answer shapes and the current live behavior. For a 推商品 plan an unusable pre-check answer stops the run before the write
+// (STATE_CONFLICT; a wall is exit 76 and a lost login 77).
 //
 // WHAT THE PAGE WARNS OF (short quotes, for the result's platformEffects): the plan table's own dialog (`SwitchAdModal`, index~32 @53499, title
 // "为保证投放的唯一性，温馨提示您" for a start): "乘方投放时，受到互斥影响标准投放计划将会暂停（如有）。同时小店随心推订单将被终止，终止后不可恢复。" — and, where the account's
@@ -75,12 +74,11 @@
 // is the same. The row switch (uni-pmc index~32.cacf31fe.js module 535834 @47761, handler `G`) asks the platform's pre-check only when `marGoal === VideoPromGoods && turning
 // on`; for a live row it goes straight to the switch dialog and the row request (`xG`); it is disabled when the row's `operation.optStatusOperation.editable` is false (the
 // `msg` is its tooltip), and afterwards refreshes the row with the same detail request this command reads back with. The batch bar's actions for a live table are
-// `["start","pause"]` (module 533937): the same request shape as for 推商品 (two to ten plans, `isBatch: true`). THE ONE DEVIATION FROM THE PAGE is deliberate and stricter: this
-// command also asks the pre-check for a live plan before a start (see BEFORE A START), so a live start that the platform's pre-check refuses — or answers in a shape this tool
-// cannot use — is not sent, where the page's row switch would have sent it after its dialog; what the platform answers for a live plan is not captured (evidence request in the
-// qc-live handoff). A live plan's `optStatusOperation.hasUniPromInvalidMaterial` true blocks a START (the page's dialog warns that starting deletes materials). The way back from a live PAUSE is
-// such a start, so it passes the same stricter pre-check (and the start's effects on other plans): the pause's restore entry is conditional for a live plan — it may not be sent, and the plan then
-// stays paused until it is started in the page (tested: a live pause's restore entry as an agreement, with a Pass, a Fail, a PartialPass and a garbled pre-check answer).
+// `["start","pause"]` (module 533937): the same request shape as for 推商品 (two to ten plans, `isBatch: true`). CURRENT BEHAVIOR (2026-12-15): the command
+// follows that live ROW call chain — no preCheckOperation for a live start. Its own confirmation effects are still reported, the invalid-material and platform-lock
+// guards still block, and the switch is read back. Read-only real probes of preCheckOperation on one CUSTOM and one NO_BID live plan both answered Pass
+// (availableType 1, authTypeChange.hasChanged false, operationAdInfoMap naming the plan and its smartBidType); no switch was executed. Thus a local non-Pass fixture
+// no longer hard-blocks a native live row operation, while 推商品 pre-check behavior is unchanged.
 //
 // A 商品乘方 PLAN (adlabScene 1; 2026-10-09, overall-table.mjs): the bodies above are the 全域 table's and the Vue 乘方 table's. THIS account's 乘方 table is the React page (one of the page's seven redirect tests is true: a whitelist flag such as
 // pmc_overall_list_v2, or the A/B variable on version 1; the page redirects the 乘方 list and detail to it), whose row switch (qc-pmc 601.72eee48d6d.js module 96551 `S` @126640) sends the one-plan body above and whose batch bar `iC` (overall-prom/page.eec1419495.js
@@ -148,13 +146,12 @@ Platform function: the switch of a plan row in the 全域推广 plan table (one 
 start or a pause; a plan is NOT deleted (qianchuan plan-delete deletes). One request per run: POST /ad/api/pmc/v1/batch_update_operation
 { objects: [{ objectID, type: 1 }], optType } — for two or more plans the batch bar's shape { objects: [{ type: 1, objectID }, …], optType,
 isBatch: true }. More than ${MAX_PLANS} plans are the page's asynchronous task and are not offered.
-${SCOPE_HELP}${overallHelp('for one plan the body above (the row switch\'s), for two to ten { objects: [{ objectID, type: 1 }, …], optType } — objectID before type and NO isBatch — the batch bar `iC` of overall-prom/page.eec1419495.js @103612', OVERALL_RUN.switch)}Before a START the platform's own pre-check is asked for every plan the start would write — 推商品 and 推直播间 plans alike (a run, not a preview): a plan
+${SCOPE_HELP}${overallHelp('for one plan the body above (the row switch\'s), for two to ten { objects: [{ objectID, type: 1 }, …], optType } — objectID before type and NO isBatch — the batch bar `iC` of overall-prom/page.eec1419495.js @103612', OVERALL_RUN.switch)}Before a START of a 推商品 plan the platform's own pre-check is asked (a run, not a preview): a plan
 that is not "Pass" is not started (STATE_CONFLICT with the platform's words), because the page asks the operator to confirm what starting it would change (it can
-delete products and materials — or a live plan's videos and titles — from the plan); confirm and start it in the page. The page asks this question for 推商品
-plans always; for 推直播间 plans it asks it only on the plan detail header and only where its whitelist flag is set (a flag this tool cannot read), and the plan
-table's batch bar asks it for none, so what the platform answers for a 推直播间 plan outside that whitelist has not been seen: an answer this tool cannot use
-stops the run with nothing sent. A 推直播间 plan the platform flags as having invalid materials (optStatusOperation.hasUniPromInvalidMaterial; the page's start
-dialog warns of it for these plans) is blocked for a start the same way, without asking.
+delete products and materials). The 推直播间 table row does NOT make that 推商品 pre-check: its native call chain goes from the live confirmation dialog straight to
+the switch request, so this command does the same for CUSTOM and NO_BID. The live invalid-material guard remains: a plan the platform flags with
+optStatusOperation.hasUniPromInvalidMaterial is blocked for a start without asking, because the page warns that starting deletes videos and titles. Platform locks,
+deleted/unknown states, one-send and independent read-back apply in both modes.
 A plan's state is read with the request qianchuan campaign-detail sends: adOptType 0 = on, 1 = off, 4 = 系统暂停 (UniPromDisable in the page's AdOptType enum,
 shown as "${SYSTEM_PAUSED_TEXT}" — allowed for --to on to resume with optType 1 under the same lock/deleted/pre-check guards, and blocked for --to off because
 it is already paused by the system; restore does not restore back to 系统暂停 — use --to off to manually pause instead); any other code (the AdOptType enum also
@@ -175,12 +172,10 @@ request goes out (a record, not a gate: this tool asks nobody; read platformEffe
 ${availability('grade B (the plan table\'s own code: the row switch for one plan, the batch bar for two to ten)',
     'pausing one future-scheduled test plan (控成本 and 放量: sections 21, 23, 33), pausing two plans in one request (section 21), starting one future-scheduled 控成本 test plan (the platform\'s pre-check passed and the plan read on: section 21), pausing a 放量 test plan that had been on for three hours without spend (section 37), starting and pausing one future-scheduled 商品乘方 test plan (the pre-check passed, the plan read on and 不在投放时段, no other plan changed: section 57)',
     'a start or a pause of a plan with spend, a start of a 放量 plan, a 推直播间 plan, more than two plans in one request, the asynchronous path for more than ten plans, and two or more 商品乘方 plans in one request')}${OUTCOMES_HELP}${RESTORE_HELP}The way back from a PAUSE is a START: it is a start like
-any other — the platform's pre-check is asked again (it can refuse the plan, or need the page's confirmation) and the start's effects on other plans apply — so it
-is not a clean undo; the result says so in a note.
-Live plans (推直播间): the row switch and the batch bar's 开启 / 暂停 are offered for them like for 推商品 plans and this command sends the same request. The page's own row
-switch asks the pre-check for a 推商品 plan only; this command asks it for a live plan too (stricter than the page): a live start the pre-check refuses, or answers in a shape
-this tool cannot use, is not sent — start it in the page. The way back from a live PAUSE is such a start: the restore entry of a pause (--to on) goes through that stricter pre-check, so it may
-not be sent and the plan stays paused until it is started in the page — for a live plan the way back is conditional, not a plain undo.
+any other — a 推商品 start asks the pre-check again, a live start follows the live row without it, and the start's effects on other plans apply — so it is not a clean undo; the result says so in a note.
+Live plans (推直播间): CUSTOM and NO_BID use the same row/batch request and read-back. The native live row does not ask preCheckOperation; neither does this command. Read-only real probes
+(2026-12-15) of one CUSTOM and one NO_BID returned availableType 1 and operationAdInfoMap; no real live switch was executed. The pause's restore entry is therefore a normal live start, still subject
+to the invalid-material, platform-lock and state guards and to the start's disclosed effects on other plans.
 `;
 
 /** Value accepted by --from / agreement "from" to approve resuming a 「系统暂停」(adOptType 4) plan. */
@@ -283,8 +278,8 @@ export function platformEffects(to) {
 }
 
 /** The note a run that paused something carries: the way back is a start, and a start is not a clean undo. */
-export const PAUSE_RESTORE_NOTE = 'the way back from this pause is a start (--to on): a start asks the platform\'s pre-check again (it can refuse the plan, or need the page\'s confirmation) '
-    + 'and has the effects on other plans that platformEffects lists for a start — it is not a clean undo';
+export const PAUSE_RESTORE_NOTE = 'the way back from this pause is a start (--to on): a 推商品 start asks the platform\'s pre-check again, while a 推直播间 start follows the native live row without that pre-check; '
+    + 'either start has the effects on other plans that platformEffects lists for a start — it is not a clean undo';
 
 /**
  * Why the plan's switch cannot be COMPARED with the requested one at all — a plan in a state this tool cannot classify (or 「系统暂停」 adOptType 4
@@ -363,7 +358,9 @@ export async function run(opts, ctx) {
             const fromSystemPaused = state.adOptType === OPT_TYPE_SYSTEM_PAUSED;
             if (fromSystemPaused && askedFirst) systemPausedActiveIds.push(state.id);
             const previewDetail = askedFirst
-                ? `${fromSystemPaused ? '原状态为「系统暂停」(adOptType 4)，开启将恢复投放（optType 1）；' : ''}a run asks the platform's pre-check before it starts this plan and sends nothing for it unless the answer is Pass (a preview does not ask)`
+                ? state.marGoal === MAR_GOAL_LIVE
+                    ? `${fromSystemPaused ? '原状态为「系统暂停」(adOptType 4)，开启将恢复投放（optType 1）；' : ''}the live table row goes straight from its confirmation dialog to the switch request; it does not make the 推商品 pre-check`
+                    : `${fromSystemPaused ? '原状态为「系统暂停」(adOptType 4)，开启将恢复投放（optType 1）；' : ''}a run asks the platform's pre-check before it starts this plan and sends nothing for it unless the answer is Pass (a preview does not ask)`
                 : undefined;
             return {
                 id: target.id, current: state.switch, desired: to, noChange,
@@ -380,12 +377,14 @@ export async function run(opts, ctx) {
             described = accepted.length;
             return planWriteParts(account, OPERATION_PATH, bodyFor(accepted.map((p) => p.id), to, overall?.style));
         };
-        // A START is asked of the platform first, plan by plan, whatever the plan's kind (推商品 as the page does; 推直播间 too, see the header); only a
-        // run asks. The plans it refuses are not sent, the others are.
+        // The table row asks preCheckOperation for 推商品 only. A 推直播间 row goes from its own confirmation dialog straight to
+        // batch_update_operation, so live CUSTOM / NO_BID starts follow that real call chain (the invalid-material and lock guards above
+        // still apply). This also avoids inventing a hard refusal from a live warning the native row never asks for.
         const preSendCheck = to !== 'on' ? null : async (accepted) => {
             const refusals = new Map();
-            await mapLimit(accepted, async (p) => {
-                const verdict = await preCheckStart(t, account, p.id, { live: stateOf.get(p.id).marGoal === MAR_GOAL_LIVE });
+            const products = accepted.filter((p) => stateOf.get(p.id).marGoal !== MAR_GOAL_LIVE);
+            await mapLimit(products, async (p) => {
+                const verdict = await preCheckStart(t, account, p.id);
                 preChecks.set(p.id, { availableType: verdict.availableType, pass: verdict.pass });
                 if (!verdict.pass) refusals.set(p.id, verdict.detail);
             });

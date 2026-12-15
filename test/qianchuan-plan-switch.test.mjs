@@ -696,44 +696,49 @@ test('the pre-check of a START: Pass sends; a reason stops that plan with the pl
     assert.equal(all.json().overall, 'REFUSED');
 });
 
-test('a START of a 推直播间 plan is pre-checked like a 推商品 plan even when its own invalid-material flag reads false: a non-Pass answer stops that plan (the page\'s live start dialog explained), Pass sends — the other plans are still started', async () => {
+test('a START of a 推直播间 plan follows the live ROW call chain: no 推商品 pre-check, CUSTOM and NO_BID both start and read back; a product in the same run is still pre-checked', async () => {
     const plans = () => ({
-        [A]: plan({ ...OFF, marGoal: 2, hasInvalidMaterial: false }),
-        [B]: plan({ ...OFF, marGoal: 2, name: '测试计划B', budget: '5500000' }),
+        [A]: plan({ ...OFF, marGoal: 2, smartBidType: 0, hasInvalidMaterial: false }),
+        [B]: plan({ ...OFF, marGoal: 2, smartBidType: 7, name: '测试计划B', budget: '5500000' }),
         [C]: plan({ ...OFF, marGoal: 1, name: '测试计划C', budget: '4400000' }),
     });
     const state = fresh('ok', plans(), {
         precheck: {
-            [A]: { availableType: 3, authTypeChange: { hasChanged: true, oldAuthType: 1, newAuthType: 2 } },
-            [B]: { availableType: 1 },
+            [A]: { availableType: 3, optUnavailableReason: '开启将暂停同抖音号其他直播计划' },
+            [B]: { availableType: 2, optUnavailableReason: '直播间授权已失效' },
             [C]: { availableType: 1 },
         },
     });
     const r = await go(['--id', `${A},${B},${C}`, '--to', 'on', '--execute'], state);
-    assert.equal(r.code, 1);
-    assert.equal(item(r, A).outcome, 'STATE_CONFLICT');
-    assert.match(item(r, A).detail, /the platform's pre-check \(availableType 3 PartialPass\) says starting this 推直播间 plan first changes it \(the Douyin account's authorization type changed\)/);
-    assert.match(item(r, A).detail, /删除非抖音主页的视频和标题/, 'the page\'s own words for what a live start would do');
-    assert.match(item(r, A).detail, /this tool cannot confirm for you: start the plan in the page/);
-    assert.equal(item(r, B).outcome, 'VERIFIED_SUCCESS');
-    assert.equal(item(r, C).outcome, 'VERIFIED_SUCCESS');
-    assert.deepEqual(state.checks.map((c) => c.adId).sort(), [A, B, C], 'every plan of the start is asked, the live ones too');
-    assert.deepEqual(state.bodies, [{ objects: [{ type: 1, objectID: B }, { type: 1, objectID: C }], optType: 1, isBatch: true }], 'only the plans whose pre-check passed are in the request');
-    assert.equal(state.plans[A].adOptType, 1, 'the refused live plan is untouched');
-    assert.deepEqual(r.json().preChecks.map((c) => [c.id, c.availableType, c.pass]).sort(), [[A, 3, false], [B, 1, true], [C, 1, true]]);
-    // a reason is the platform's words, whichever kind the plan is
-    const reason = fresh('ok', { [A]: plan({ ...OFF, marGoal: 2 }) }, { precheck: { [A]: { availableType: 2, optUnavailableReason: '直播间授权已失效' } } });
-    const stopped = await go(['--id', A, '--to', 'on', '--execute'], reason);
-    assert.equal(stopped.code, 1);
-    assert.equal(item(stopped).outcome, 'STATE_CONFLICT');
-    assert.match(item(stopped).detail, /availableType 2 Fail\).*直播间授权已失效/);
-    assert.deepEqual(writes(stopped), []);
-    // a preview says a run would ask, for a live plan as for a product plan
+    assert.equal(r.code, 0, r.err);
+    for (const id of [A, B, C]) assert.equal(item(r, id).outcome, 'VERIFIED_SUCCESS', id);
+    assert.deepEqual(state.checks.map((c) => c.adId), [C], 'the native live row does not ask preCheckOperation');
+    assert.deepEqual(state.bodies, [{ objects: [{ type: 1, objectID: A }, { type: 1, objectID: B }, { type: 1, objectID: C }], optType: 1, isBatch: true }]);
+    assert.deepEqual(r.json().preChecks.map((c) => [c.id, c.availableType, c.pass]), [[C, 1, true]]);
     const preview = await go(['--id', A, '--to', 'on'], fresh('ok', { [A]: plan({ ...OFF, marGoal: 2 }) }));
-    assert.match(item(preview).detail, /a run asks the platform's pre-check before it starts this plan/);
+    assert.match(item(preview).detail, /live table row goes straight.*does not make the 推商品 pre-check/);
 });
 
-test('a live plan\'s pre-check that cannot be used stops the run before the write like a product plan\'s: nothing sent, every plan STATE_CONFLICT', async () => {
+test('CUSTOM and NO_BID live plans switch off/on smoothly in both directions, with no live pre-check and independent read-back each time', async () => {
+    for (const [first, second] of [[0, 7], [7, 0]]) {
+        const state = fresh('ok', {
+            [A]: plan({ marGoal: 2, smartBidType: first }),
+            [B]: plan({ ...OFF, marGoal: 2, smartBidType: second, name: '测试计划B', budget: '5500000' }),
+        }, { precheckMode: 'error' });
+        const paused = await go(['--id', A, '--to', 'off', '--execute'], state);
+        assert.equal(paused.code, 0, paused.err);
+        assert.equal(item(paused).outcome, 'VERIFIED_SUCCESS');
+        const started = await go(['--id', B, '--to', 'on', '--execute'], state);
+        assert.equal(started.code, 0, started.err);
+        assert.equal(item(started, B).outcome, 'VERIFIED_SUCCESS');
+        assert.equal(state.plans[A].adOptType, 1);
+        assert.equal(state.plans[B].adOptType, 0);
+        assert.deepEqual(state.checks, [], 'even a configured pre-check error is irrelevant to the native live row');
+        assert.deepEqual(state.bodies.map((b) => b.optType), [2, 1]);
+    }
+});
+
+test('a product pre-check error in a mixed run stops the whole run before the write; the live row itself is not asked', async () => {
     const state = fresh('ok', { [A]: plan({ ...OFF, marGoal: 2 }), [B]: plan(OFF) }, { precheckMode: 'error' });
     const r = await go(['--id', `${A},${B}`, '--to', 'on', '--execute'], state);
     assert.equal(r.code, 1);
@@ -742,18 +747,18 @@ test('a live plan\'s pre-check that cannot be used stops the run before the writ
         assert.equal(item(r, id).outcome, 'STATE_CONFLICT');
         assert.match(item(r, id).detail, /the pre-send check could not complete/);
     }
-    assert.deepEqual(state.checks.map((c) => c.adId).sort(), [A, B], 'the live plan\'s question was asked');
+    assert.deepEqual(state.checks.map((c) => c.adId), [B], 'only the 推商品 plan is asked');
 });
 
-test('the pre-check is asked only of a run and only for a start — but of EVERY plan the start would write, 推直播间 plans (marGoal 2) as well as 推商品 plans (marGoal 1)', async () => {
+test('the pre-check is asked only of a run, only for a start, and only for 推商品 plans; the 推直播间 row follows its native no-pre-check path', async () => {
     const live = fresh('ok', { [A]: plan({ ...OFF, marGoal: 2 }), [B]: plan(OFF) });
     const started = await go(['--id', `${A},${B}`, '--to', 'on', '--execute'], live);
     assert.equal(started.code, 0, started.err);
-    assert.deepEqual(live.checks.map((c) => c.adId).sort(), [A, B], 'the 推直播间 plan is pre-checked too: the page asks the same question for it on its detail header (whitelist-gated) and a start can delete its videos and titles');
+    assert.deepEqual(live.checks.map((c) => c.adId), [B], 'only the 推商品 plan is pre-checked');
     assert.equal(item(started, A).outcome, 'VERIFIED_SUCCESS');
     assert.equal(item(started, B).outcome, 'VERIFIED_SUCCESS');
-    assert.deepEqual(started.json().preChecks.map((c) => [c.id, c.availableType, c.pass]).sort(), [[A, 1, true], [B, 1, true]]);
-    assert.equal(started.json().platformWrites, 1, 'the two questions are not writes');
+    assert.deepEqual(started.json().preChecks.map((c) => [c.id, c.availableType, c.pass]), [[B, 1, true]]);
+    assert.equal(started.json().platformWrites, 1, 'the question is not a write');
     const preview = fresh('ok', { [A]: plan(OFF) });
     const p = await go(['--id', A, '--to', 'on'], preview);
     assert.equal(p.code, 0, p.err);
@@ -814,7 +819,7 @@ test('preCheckVerdict reads only what the page\'s code reads: availableType 1 / 
 });
 
 test('the header says what ran for real on a 乘方 plan: --to on and --to off on ONE plan (section 57, 2026-10-11), two or more in one request not', () => {
-    const head = fs.readFileSync(new URL('../src/commands/qianchuan/plan-switch.mjs', import.meta.url), 'utf8').split('\n').slice(0, 12).join('\n').replace(/\n\/\/ ?/g, ' ');
+    const head = fs.readFileSync(new URL('../src/commands/qianchuan/plan-switch.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n').split('\n').slice(0, 12).join('\n').replace(/\n\/\/ ?/g, ' ');
     assert.match(head, /and two or more 商品乘方 plans in one request\. On ONE 商品乘方 plan it ran for real on 2026-10-11 \(docs\/VALIDATION\.md section 57\): --to on and --to off, each VERIFIED_SUCCESS, on a tool-made test plan whose start lay two weeks ahead \(on, it read 不在投放时段; no other plan changed\)\./);
     assert.doesNotMatch(head, /and a start never/);
     assert.doesNotMatch(head, /was sent once for a 乘方 plan/);
@@ -1128,11 +1133,11 @@ test('--help says what the command is: the platform function, a pause is not a d
     assert.match(flat, /Availability: registered and previewable; execution path implemented and verified OFFLINE .* Run for real \(authorized runs, each on test objects this tool had made itself and each read back; the section of docs\/VALIDATION\.md that records an item is named after it\): pausing one future-scheduled test plan \(控成本 and 放量: sections 21, 23, 33\), pausing two plans in one request \(section 21\), starting one future-scheduled 控成本 test plan \(the platform's pre-check passed and the plan read on: section 21\), pausing a 放量 test plan that had been on for three hours without spend \(section 37\), starting and pausing one future-scheduled 商品乘方 test plan \(the pre-check passed, the plan read on and 不在投放时段, no other plan changed: section 57\)\. Not run for real: a start or a pause of a plan with spend, a start of a 放量 plan, a 推直播间 plan, more than two plans in one request, the asynchronous path for more than ten plans, and two or more 商品乘方 plans in one request\. See docs\/QIANCHUAN-CRUD\.md\./);
     assert.doesNotMatch(flat, /Other variants remain unverified|An authorized real test on 2026-09-30 independently verified/, 'the 2026-09-30 sentence was overtaken by the runs of sections 21 to 44');
     assert.match(flat, /Request-source evidence: the request is grade B/);
-    assert.match(flat, /Before a START the platform's own pre-check is asked for every plan the start would write — 推商品 and 推直播间 plans alike/);
-    assert.match(flat, /for 推直播间 plans it asks it only on the plan detail header and only where its whitelist flag is set \(a flag this tool cannot read\)/);
-    assert.match(flat, /the plan table's batch bar asks it for none/);
-    assert.match(flat, /A 推直播间 plan the platform flags as having invalid materials .* is blocked for a start the same way/);
-    assert.doesNotMatch(flat, /pre-check is asked for 推商品 plans/, 'the page also asks it for 推直播间 plans on its detail header');
+    assert.match(flat, /Before a START of a 推商品 plan the platform's own pre-check is asked/);
+    assert.match(flat, /The 推直播间 table row does NOT make that 推商品 pre-check/);
+    assert.match(flat, /CUSTOM and NO_BID/);
+    assert.match(flat, /The live invalid-material guard remains/);
+    assert.match(flat, /optStatusOperation\.hasUniPromInvalidMaterial is blocked for a start without asking/);
     assert.match(flat, /any other code \(.*Frozen.*SystemDisable\) is shown as unknown and is NOT written to: the plan is blocked \(FAILED, nothing sent\)/);
     // the platform's own lock is a block: the page disables the switch for such a plan, so no request the page never builds is sent for it
     assert.match(flat, /The platform's own lock on a plan's switch \(operation\.optStatusOperation\.editable false, with its reason\) BLOCKS the plan: the plan table disables the switch for it/);
@@ -1144,7 +1149,7 @@ test('--help says what the command is: the platform function, a pause is not a d
     assert.match(flat, /STARTING a 全域 plan makes the platform pause conflicting standard plans of the same 抖音号 and end 小店随心推 orders/);
     assert.match(flat, /HTTP writes have never been verified/);
     assert.match(flat, /Restore: the same command with --to/);
-    assert.match(flat, /The way back from a PAUSE is a START: it is a start like any other — the platform's pre-check is asked again .* not a clean undo/);
+    assert.match(flat, /The way back from a PAUSE is a START: it is a start like any other — a 推商品 start asks the pre-check again, a live start follows the live row without it,.*not a clean undo/);
     assert.match(flat, /关闭后，该抖音号下同商品的其他推商品计划投放需手动恢复（包括：全域投放、标准投放），小店随心推订单终止后不可恢复/, 'the page\'s pause dialog, with its 小店随心推 clause');
     // the transport block of a WRITE: page only, no http and no session options offered
     assert.match(flat, /--transport <t> page \(the only one a write has\)/);

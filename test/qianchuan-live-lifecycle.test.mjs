@@ -45,22 +45,21 @@ test('pause: a live plan is switched with the ROW request of the plan table (one
     assert.deepEqual(r.seen.filter((s) => s.startsWith('POST')), [`POST ${OP_PATH}`], 'a pause asks no pre-check');
 });
 
-test('start: a live plan is asked the platform\'s pre-check first (stricter than the page\'s row switch) and sent only on Pass; a refusal or a broken answer sends nothing', async () => {
+test('start: a live plan follows the native row without a pre-check and is read back; configured pre-check refusals or broken answers are not consulted', async () => {
     const pass = fresh('ok', { [A]: liveCustom({ ...OFF }) });
     const r = await goSwitch(['--id', A, '--to', 'on', '--execute'], pass);
     assert.equal(r.code, 0, r.err);
-    assert.deepEqual(pass.checks, [{ adId: A, optType: 2 }], 'the question the page asks before a start: the pre-check enum\'s Enable is 2');
+    assert.deepEqual(pass.checks, []);
     assert.deepEqual(pass.bodies, [{ objects: [{ objectID: A, type: 1 }], optType: 1 }]);
     assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
-    const refused = fresh('ok', { [A]: liveCustom({ ...OFF }) }, { precheck: { [A]: { availableType: 2, optUnavailableReason: '直播间授权已失效' } } });
-    const x = await goSwitch(['--id', A, '--to', 'on', '--execute'], refused);
-    assert.equal(x.code, 1);
-    assert.deepEqual(refused.bodies, [], 'nothing was sent for a start the platform\'s pre-check refuses');
-    assert.match(item(x).detail, /直播间授权已失效/);
-    const broken = fresh('ok', { [A]: liveCustom({ ...OFF }) }, { precheckMode: 'garbled' });
-    const y = await goSwitch(['--id', A, '--to', 'on', '--execute'], broken);
-    assert.equal(y.code, 1);
-    assert.deepEqual(broken.bodies, [], 'an answer this tool cannot use stops the start: start the plan in the page');
+    for (const options of [{ precheck: { [A]: { availableType: 2, optUnavailableReason: '直播间授权已失效' } } }, { precheckMode: 'garbled' }]) {
+        const state = fresh('ok', { [A]: liveCustom({ ...OFF }) }, options);
+        const started = await goSwitch(['--id', A, '--to', 'on', '--execute'], state);
+        assert.equal(started.code, 0, started.err);
+        assert.deepEqual(state.checks, []);
+        assert.equal(item(started).outcome, 'VERIFIED_SUCCESS');
+        assert.equal(state.plans[A].adOptType, 0);
+    }
 });
 
 test('batch: two live plans are one BATCH BAR request (type 1 first, isBatch true), a live and a product plan travel together in it', async () => {
@@ -76,39 +75,22 @@ test('batch: two live plans are one BATCH BAR request (type 1 first, isBatch tru
     assert.equal(mixed.bodies[0].objects.length, 2);
 });
 
-test('the way back from a live PAUSE is a START, and for a live plan it is the stricter one: the pause\'s restore entry, written as an agreement, starts the plan only through the live pre-check — Pass starts it, a refusal or a broken answer sends nothing and the plan stays paused (not a clean undo)', async () => {
+test('the way back from a live PAUSE is a normal live START: the restore agreement follows the native row without pre-check, starts and reads back, with the usual not-a-clean-undo effects warning', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-live-restore-'));
     const back = path.join(dir, 'back.json');
-    const state = fresh('ok', { [A]: liveCustom() });
+    const state = fresh('ok', { [A]: liveCustom() }, { precheckMode: 'garbled' });
     const first = await goSwitch(['--id', A, '--to', 'off', '--from', 'on', '--execute'], state);
     assert.equal(first.code, 0, first.err);
     assert.deepEqual(first.json().restore, [{ targetId: A, to: 'on', from: 'off' }]);
-    assert.match(first.json().notes.join('\n'), /not a clean undo/, 'the run itself says the way back is not a clean undo');
+    assert.match(first.json().notes.join('\n'), /not a clean undo/);
     fs.writeFileSync(back, JSON.stringify({ targets: first.json().restore.map((x) => ({ id: x.targetId, to: x.to, from: x.from })) }));
-    // the restore entry as an agreement is a start: the platform is asked the page's pre-check question first, for a live plan too
     const undone = await goSwitch(['--agreement', back, '--execute'], state);
     assert.equal(undone.code, 0, undone.err);
-    assert.deepEqual(state.checks, [{ adId: A, optType: 2 }], 'the pre-check enum\'s Enable is 2');
+    assert.deepEqual(state.checks, []);
     assert.equal(item(undone).outcome, 'VERIFIED_SUCCESS');
     assert.equal(state.plans[A].adOptType, 0, 'the plan is on again');
-    assert.deepEqual(undone.json().preChecks, [{ id: A, availableType: 1, pass: true }]);
-    assert.deepEqual(undone.json().restore, [{ targetId: A, to: 'off', from: 'on' }], 'and that start can be undone by another pause');
-    // a start the platform\'s pre-check refuses (Fail, or PartialPass: the page would ask the operator to confirm) is not sent: the plan stays paused and the platform's words are in the detail
-    for (const precheck of [{ availableType: 2, optUnavailableReason: '直播间授权已失效' }, { availableType: 3, optUnavailableReason: '直播间授权已失效' }]) {
-        const paused = fresh('ok', { [A]: liveCustom({ ...OFF }) }, { precheck: { [A]: precheck } });
-        const refused = await goSwitch(['--agreement', back, '--execute'], paused);
-        assert.equal(refused.code, 1, `availableType ${precheck.availableType}`);
-        assert.deepEqual(paused.bodies, [], 'nothing was sent');
-        assert.equal(paused.plans[A].adOptType, 1, 'still paused');
-        assert.match(item(refused).detail, /直播间授权已失效/);
-        assert.deepEqual(writesOf(refused), []);
-    }
-    // an answer this tool cannot use ends the run the same way: nothing sent, still paused
-    const broken = fresh('ok', { [A]: liveCustom({ ...OFF }) }, { precheckMode: 'garbled' });
-    const b = await goSwitch(['--agreement', back, '--execute'], broken);
-    assert.equal(b.code, 1);
-    assert.deepEqual(broken.bodies, []);
-    assert.equal(broken.plans[A].adOptType, 1);
+    assert.equal(undone.json().preChecks, undefined);
+    assert.deepEqual(undone.json().restore, [{ targetId: A, to: 'off', from: 'on' }]);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
@@ -372,8 +354,9 @@ test('the help of every plan command says what the plan table offers for a live 
         const r = await go(['--help'], fake, { expectMade: 0 });
         return r.out.replace(/\s+/g, ' ');
     };
-    assert.match(await text(planSwitch, 'plan-switch'), /Live plans \(推直播间\): the row switch and the batch bar's 开启 \/ 暂停 are offered for them like for 推商品 plans and this command sends the same request/);
-    assert.match(await text(planSwitch, 'plan-switch'), /The way back from a live PAUSE is such a start: the restore entry of a pause \(--to on\) goes through that stricter pre-check, so it may not be sent and the plan stays paused until it is started in the page — for a live plan the way back is conditional, not a plain undo/);
+    assert.match(await text(planSwitch, 'plan-switch'), /Live plans \(推直播间\): CUSTOM and NO_BID use the same row\/batch request and read-back/);
+    assert.match(await text(planSwitch, 'plan-switch'), /The native live row does not ask preCheckOperation; neither does this command/);
+    assert.match(await text(planSwitch, 'plan-switch'), /The pause's restore entry is therefore a normal live start/);
     assert.match(await text(planBudget, 'plan-budget'), /Live plans \(推直播间\), checked afterwards .* the row's budget cell is the same component for every kind of plan/);
     // the earlier sentences about the kinds of plan stay word for word (the plan-budget and plan-roi tests pin them), each followed by the statement that the live check overtakes it for 推直播间 plans —
     // the help no longer says "not checked" and "checked" of the same thing without saying which is later

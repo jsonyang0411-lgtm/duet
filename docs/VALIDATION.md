@@ -2951,6 +2951,7 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
    - **计划内达人主页视频打标签**：在已稳定入库的老达人视频上执行 `material-tags-set --plan <直播计划id> --id <legoMid> --add <标签> --execute` 核实落库与 `tagsSeen` 滞后；在刚新加入计划的视频上实测确认平台无报错但未落库时如实报 `FAILED`；另对推商品计划（`marGoal: 1`）做一次预览与实测。
    - **商品卡删达人主页视频**：先只读预览 `plan-edit-materials --id <商品卡乘方计划id> --card-video --remove-video <legoMid|videoId>` 核实 `list-required` 与 `is-gen-aigc-material` 返回契约；再在允许删视频的测试商品卡乘方计划上实删一次 `--execute`，核实 `set-opt` 响应体、不发 `delete_notice`/`send-opt-log` 是否被平台受理、以及 `list-required` 移除读回滞后时间。
 
+<<<<<<< HEAD
 
 ## 九十一、全域控成本推商品计划加抖音号主页视频：页面保存实抓 + `plan-edit-materials --add-aweme-video`（2026-12-14；真实平台：页面自己的写 2 个；工具业务写 0）
 
@@ -3022,3 +3023,12 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 **十、验证**：离线分组——`qianchuan-heating-*` 65 条、`qianchuan-heat-*` 151 条、`qianchuan-boost-*` 157 条（含新文件 `qianchuan-boost-guards.test.mjs`）、`qianchuan-search-boost-*` 46 条、直播视频与授权 63 条、传输 73 条，全过。整套 `npm test` 12075 条：11975 通过、8 跳过、1 失败、91 取消；动手前同一工作区是 11973 条：11870 通过、4 失败、91 取消。剩下的 1 个失败（`w0-tools-mutants`）与 91 个取消（`capture-*`、`file-download`、`write-interrupt` 等 8 个文件）在动手前的快照上原样复现，与本次改动无关。修复经独立复审，关键修复逐个还原后确认有测试守着。
 
 **十一、下一场直播前先做**：这些命令的新拦截都没在真实平台上见过。第一次用 `heat-edit`（尤其控成本任务只改预算）、`boost-stop`、`heating-edit` 时先预览；若 `heat-edit` 对一条没人动过的任务报 `CHANGED_WITH_SIDE_EFFECT`，多半是定向归一规则与平台读回不一致，把预览里的 `watched` 与读回对一眼再定。
+
+## 九十三、直播全域 NO_BID 创建与同抖音号控本/放量开关（2026-12-15；离线 + 真实只读，业务写 0）
+
+1. **原始页面证据**：通过工具自己的后台 `/uni-creation/live` 标签只读取得当前 chunk；未点击、未提交、未导航操作者标签。`index~109.9ae33b96.js` module 78798 明确创建体 `dailyDeliverySeconds: String(hours × 3600)`，0.5–24 小时、0.5 步长；`index~107.7f85721d.js` 明确直播 NO_BID `get-suggested-estimate` query（预算与每日秒数为 number）；`index~108.755badd3.js` module 67013 明确五项 `deliveryExtra`；`index~100.79dfe732.js` modules 84393/70247 明确 NO_BID 预算下限 30、CUSTOM 300；`index~109` module 71826 明确 `hitLiveNobidAllowList` 入口。证据在仓库外 `~/.douyin-engineering/evidence-2026-12-15-live-nobid/`。
+2. **创建实现**：`plan-create-uni-live --mode nobid` 禁用 `--roi`、要求 `--daily-hours`，预算建议带 `smartBidType 7`，跳过 `roi2-goal/batch-get-suggestion`，读取直播权益预估并构建 NO_BID 体；默认 CUSTOM 请求体、读顺序、错误码与 `PREVIEW_ONLY` 保持。NO_BID 新预览按本轮合同输出 `overall: "PREVIEW"`。`tc` / `noBid` 分模式判重，已有 CUSTOM 不再误拦 NO_BID，第二条同模式仍拦截；fake 写后核对 `smartBidTypeName: "NO_BID"`、预算与每日秒数，`--pause-after-create` 走原有两次写入与读回。
+3. **开关实现与真实只读预检**：直播表格行真实调用链不做推商品 pre-check，因此 `plan-switch` 仅对推商品保留预检，直播 CUSTOM / NO_BID 按原生行确认后单发并读回；无效素材和锁仍拦。真实 `preCheckOperation` 只读探测 CUSTOM / NO_BID 各一次均返回 `availableType: 1`、`authTypeChange.hasChanged: false` 与 `operationAdInfoMap`，没有发开关写请求。
+4. **离线验收**：指定命令 `node --test test/qianchuan-create-live.test.mjs test/qianchuan-create-live-suggest.test.mjs test/qianchuan-plan-switch.test.mjs` → **114/114 通过**；相关 `pause-after-create`、直播生命周期、共享 create reads 与推商品创建回归 → **140/140 通过**。新增覆盖 usage、NO_BID preview/fake execute/read-back/pause、双向判重和两种模式 off/on 切换。
+5. **真实只读 preview**：按本轮指定对象与参数运行，不带 `--execute`；结果 `executed: false`、`overall: "PREVIEW"`、条目 `PREVIEW`、`platformWrites: 0`、`blocked: []`，请求含 `smartBidType: 7`、正确预算单位、`dailyDeliverySeconds: "21600"`、DEA 与 `deliveryExtra`，ROI 建议未调用。**全程真实业务写 0，未提交、未推送。**
+6. **边界**：创建请求与应答尚无真实 wire capture，真实 NO_BID `ad-detail-plus` 是否携带 `smartBidTypeName` / `dailyDeliverySeconds` 未实证；结果 `evidence / warnings` 明示。真实创建和开关 `--execute` 留待另行人工授权，不由本轮验证推定可用。

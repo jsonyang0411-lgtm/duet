@@ -6,7 +6,9 @@
 // three things the code does not settle are ASSUMED (create-body-live.mjs header: the URL trace { aavid }, the browser clock on Beijing time, no extra whitelist field); the
 // fourth, orderChannel Local, is CHECKED on the user/info answer since 2026-11-25 (create-reads-live.mjs liveOrderChannel: a session that entered from 百应 is blocked). For a
 // 合作达人-直播 抖音号 the body is UNVERIFIED on one more point (two empty block-material lists the page may add; create-reads-live.mjs header): the result and stderr say so loudly.
-// A 推直播间 plan is created per 抖音号: the page refuses an account that already has one (its own rule, applied here).
+// A 推直播间 plan is created per 抖音号 AND delivery mode: one CUSTOM and one NO_BID may coexist; a duplicate of the requested mode is blocked. NO_BID was
+// checked against the current live-page chunks on 2026-12-15 (daily seconds as text, estimate query/body, 30-yuan fallback and allowlist) and previewed read-only
+// on the real account with platformWrites 0. No real create has been executed.
 //
 // WHAT IT DOES: one POST /ad/api/creation/v1/ad/create per run with the body the page's form engine merges (create-body-live.mjs), signed as the page signs a POST
 // (create-signing.mjs), query aavid + gfversion (the body itself carries no aavid on this page). It creates ONE plan; the platform starts it by its own rules: it spends the
@@ -37,21 +39,24 @@ import {
     MAR_GOAL_LIVE, buildUniLiveBody, defaultAigcLive, liveAwemeIneligibleReason, liveMaterialTypes, liveOrderName,
 } from './create-body-live.mjs';
 import { readPlanFile } from './create-plan-file.mjs';
-import { PATHS, readAccountFacts, readAwemeRow, readCreatedPlan, readSubmitGates } from './create-reads.mjs';
+import { PATHS, flagOf, readAccountFacts, readAwemeRow, readCreatedPlan, readSubmitGates } from './create-reads.mjs';
 import {
-    buyinBlockReason, cooperatorLiveWarning, liveBudgetCheck, liveDeaDefault, liveOrderChannel, liveRoiCheck, readLiveRoiSuggestion, readLiveSuggestedBudget,
+    buyinBlockReason, cooperatorLiveWarning, liveBudgetCheck, liveDeaDefault, liveOrderChannel, liveRoiCheck,
+    readLiveRoiSuggestion, readLiveSuggestedBudget, readLiveSuggestedEstimate,
 } from './create-reads-live.mjs';
 import { buildSignedPost } from './create-signing.mjs';
 import { SUGGESTION_PATH } from './create-shop-roi.mjs';
 import { PAUSE_HELP, PAUSE_OPTIONS, PAUSE_OPTION_HELP, makePauseAfterCreate, pauseRequested } from './pause-after-create.mjs';
+import { parseHours } from './plan-edit-hours.mjs';
 import { createdIds, parseCreateAnswer } from './plan-create-uni-product.mjs';
 
 /** The one target of a run: a synthetic local key (the platform gives the plan its id only after the write). */
 export const PLAN_KEY = 'new-1';
-const AGREEMENT_KEYS = ['aweme', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc', 'note'];
+const AGREEMENT_KEYS = ['aweme', 'mode', 'budget', 'roi', 'dailyHours', 'start', 'end', 'qcpx', 'aigc', 'note'];
 
 export const options = {
-    aweme: { type: 'string' }, budget: { type: 'string' }, roi: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, qcpx: { type: 'string' }, aigc: { type: 'string' },
+    aweme: { type: 'string' }, mode: { type: 'string' }, budget: { type: 'string' }, roi: { type: 'string' }, 'daily-hours': { type: 'string' },
+    start: { type: 'string' }, end: { type: 'string' }, qcpx: { type: 'string' }, aigc: { type: 'string' },
     ...AGREEMENT_OPTIONS, ...ACCOUNT_OPTIONS, ...WRITE_OPTIONS, ...PAUSE_OPTIONS, ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
 
@@ -63,27 +68,29 @@ Drives the page /uni-creation/live (its 创建 button): ONE plan per run, POST $
 no name field: the plan is named "<YYYY-MM-DD>_直播全域投放_<HH:mm:ss>" (this run's clock, Beijing time), as the page does. Not a delete, not a pause: to stop the plan afterwards
 use qianchuan plan-switch --to off (a pause). qianchuan plan-delete supports product plans only, so a live plan cannot be undone by that command.
 
-  --aweme <id>         the 抖音号 whose live room is promoted (its user id: the "userId" of qianchuan aweme-accounts --goal live; required). One plan per 抖音号: the page refuses
-                       an account that already has a 直播全域投放 (or a 直播乘方) plan, and so does this command
-  --budget <yuan>      日预算 in yuan (required; 300 ~ 999999999.99 for 控成本; at most two decimals). The platform may hold a tighter range for the account: the page reads it
+  --aweme <id>         the 抖音号 whose live room is promoted (its user id: the "userId" of qianchuan aweme-accounts --goal live; required). One plan per 抖音号 AND delivery mode:
+                       CUSTOM and NO_BID may coexist; a second plan of the same mode is blocked, as is a 直播乘方 plan
+  --mode custom|nobid  投放方式: custom = 控成本 (default; the legacy flags and request are unchanged), nobid = 放量投放 (requires the account's hitLiveNobidAllowList)
+  --budget <yuan>      日预算 in yuan (required; CUSTOM 300 ~ 999999999.99, NO_BID 30 ~ 999999999.99 before tighter platform limits; at most two decimals). The platform may hold a tighter range for the account: the page reads it
                        (get-suggested-budget, below) and so does this command — outside it BLOCKS, below the suggested budget is only a warning
-  --roi <n>            净成交ROI目标 (required; 0.01 ~ 10000, at most two decimals; the ROI type sent is 净成交ROI (${EXTERNAL_ACTION_PURE_PAY_ROI}), as the page's default does — this is not the 整体支付ROI目标,
+  --roi <n>            净成交ROI目标 (required for CUSTOM, forbidden for NO_BID; 0.01 ~ 10000, at most two decimals; the ROI type sent is 净成交ROI (${EXTERNAL_ACTION_PURE_PAY_ROI}), as the page's default does — this is not the 整体支付ROI目标,
                        a different goal that this command does not offer). The platform may cap it for the 抖音号 (roi2UpperBound of roi2-goal/batch-get-suggestion, below):
                        above the cap BLOCKS, above the 净成交ROI suggestion is only a warning
+  --daily-hours <n>    每日投放时长 (required for NO_BID, forbidden for CUSTOM): 0.5 ~ 24 hours in steps of 0.5; the create body sends dailyDeliverySeconds as String(hours × 3600)
   --start / --end      投放时间 "YYYY-MM-DD" or "YYYY-MM-DD HH:mm" in Beijing time; both or neither (neither = a long-running plan from now). A date alone is the day as the page's
                        date picker stores it: a start is 00:00:00 and an END IS 23:59:59 of that day (--end 2026-10-07 runs through the 7th); a time is used as given (the picker has no
                        time field, so the platform decides what it does with one). The latest end day is 2038-01-01
   --qcpx on|off        智能优惠券 (required: 'on' is the page's default, 'off' is what the page asks 「确定放弃平台补贴吗？」 for; it is a coupon feature, so the caller decides)
   --aigc auto|off      AIGC 动态创意: auto = what the page sets for this 抖音号 (default), off = switched off
-  --agreement <file>   the plan as a JSON file instead of the flags: { "targets": [ { "aweme", "budget", "roi", "start", "end", "qcpx", "aigc", "note" } ] } — exactly one target; the aweme as text
+  --agreement <file>   the plan as a JSON file instead of the flags: { "targets": [ { "aweme", "mode", "budget", "roi", "dailyHours", "start", "end", "qcpx", "aigc", "note" } ] } — exactly one target; the aweme as text
 ${PAUSE_OPTION_HELP}${ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-What is sent (the page's own defaults for everything not chosen above): 投放方式 控成本 (the only one offered: 放量 needs 每日投放时长 and the platform's estimate), 成本优化范围 basic,
+What is sent (the page's own defaults for everything not chosen above): 投放方式 CUSTOM or NO_BID, 成本优化范围 basic,
 budget mode per day, materials = the 直播间 (plus 智能优选 on an account with the whitelist flag default_open_material_type — except for a 合作达人-直播 抖音号, where the page allows the live
-room alone: "合作达人-直播仅支持选择投放直播间画面"), no self-selected material, the 抖音主页 visibility default.
-An account that has the 千川星选素材 block on this page (whitelist inFrozenStarWhiteList) is blocked: its fields are not modelled here. Not offered: 放量投放, 综合营销ROI, self-selected
-materials, 转投 / 复制. What publishing does to other objects (the page's own dialog; the result's platformEffects repeats it): the 抖音号's standard live plans are paused (resumable) and
+room alone: "合作达人-直播仅支持选择投放直播间画面"), no self-selected material, the 抖音主页 visibility default. NO_BID has no ecpRoi2Goal, sends its five-field estimate in deliveryExtra and its
+daily seconds as text, retains the DEA field's 326/576 default, and sets AIGC false. An account that has the 千川星选素材 block on this page (whitelist inFrozenStarWhiteList) is blocked: its fields
+are not modelled here. Not offered: 综合营销ROI, self-selected materials, 转投 / 复制. What publishing does to other objects (the page's own dialog; the result's platformEffects repeats it): the 抖音号's standard live plans are paused (resumable) and
 its 小店随心推 live orders are ended (they cannot be resumed); running with --execute is the confirmation the page asks for. The request is printed in the result ("request",
 digit runs masked by the write base) and as "bodyPreview" (only the account is hidden).
 
@@ -95,6 +102,9 @@ What is read before the write (a preview makes the same reads and writes nothing
                        { …, deepExternalAction 576, adId 0 } ] }, signed, aavid and gfversion in the query (not asked for an account with the 千川星选素材 block, which is blocked)
 and with --execute the risk decision once more right before the create. Neither suggestion read changes the request; their answers decide, as the page's validators do, whether
 it may be sent. The suggestions and bounds are in the result (reads.budgetSuggestion, reads.roiSuggestion), in a preview too.
+For --mode nobid the budget GET instead carries smartBidType 7 and the ROI suggestion POST is skipped. After the budget passes, one read-only GET ${PATHS.suggestedEstimate}
+carries marGoal 2, smartBidType 7, budget in yuan, dailyDeliverySeconds (hours × 3600), awemeId and the same DEA; its five values feed deliveryExtra. A missing or malformed estimate
+stops the run before a write. The explicit --daily-hours means the page's optional get-suggested-daily-delivery-seconds auto-fill read is not needed.
 BLOCKED (FAILED, nothing sent, the page's words): a goal above the 净成交ROI roi2UpperBound ("支持范围：0.01 ~ <cap>，最多两位小数"); a budget outside the platform's
 budgetMin ~ budgetMax ("预算不少于<min>元，不超过<max>元，请正确输入"); a session that entered from 百应 (user/info userInfo.enterFrom or loginFrom "buyin": the page would send
 another orderChannel, which this command does not model — otherwise reads.orderChannel says the channel 1 it sends was checked).
@@ -115,7 +125,7 @@ ${PAUSE_HELP}`;
 
 /** The plan file: strict JSON, exactly one target, known keys only, the aweme as text, no key twice (create-plan-file.mjs). */
 export function readLivePlanAgreement(file) {
-    return readPlanFile(file, { keys: AGREEMENT_KEYS, text: ['aweme', 'start', 'end', 'qcpx', 'aigc', 'note'], numberOrText: ['budget', 'roi'] });
+    return readPlanFile(file, { keys: AGREEMENT_KEYS, text: ['aweme', 'mode', 'start', 'end', 'qcpx', 'aigc', 'note'], numberOrText: ['budget', 'roi', 'dailyHours'] });
 }
 
 /**
@@ -125,22 +135,33 @@ export function readLivePlanAgreement(file) {
 export function requestOf(opts) {
     let raw;
     if (opts.agreement !== undefined) {
-        const clash = ['aweme', 'budget', 'roi', 'start', 'end', 'qcpx', 'aigc'].filter((k) => opts[k] !== undefined);
+        const clash = ['aweme', 'mode', 'budget', 'roi', 'daily-hours', 'start', 'end', 'qcpx', 'aigc'].filter((k) => opts[k] !== undefined);
         if (clash.length) throw usageError(`give --agreement or the plan flags, not both (also given: ${clash.map((k) => `--${k}`).join(', ')})`);
         raw = readLivePlanAgreement(opts.agreement);
     } else {
-        raw = { aweme: opts.aweme, budget: opts.budget, roi: opts.roi, start: opts.start, end: opts.end, qcpx: opts.qcpx, aigc: opts.aigc, note: null };
+        raw = {
+            aweme: opts.aweme, mode: opts.mode, budget: opts.budget, roi: opts.roi, dailyHours: opts['daily-hours'],
+            start: opts.start, end: opts.end, qcpx: opts.qcpx, aigc: opts.aigc, note: null,
+        };
     }
     try {
-        const missing = ['aweme', 'budget', 'roi', 'qcpx'].filter((k) => raw[k] === undefined || raw[k] === '');
-        if (missing.length) throw new CreateInputError(`missing: ${missing.map((k) => `--${k}`).join(', ')}`);
+        const mode = raw.mode ?? 'custom';
+        if (mode !== 'custom' && mode !== 'nobid') throw new CreateInputError(`--mode must be custom (控成本投放) or nobid (放量投放; got "${String(mode).slice(0, 40)}")`);
+        const missing = ['aweme', 'budget', 'qcpx', ...(mode === 'custom' ? ['roi'] : ['dailyHours'])].filter((k) => raw[k] === undefined || raw[k] === '');
+        if (missing.length) throw new CreateInputError(`missing: ${missing.map((k) => `--${k === 'dailyHours' ? 'daily-hours' : k}`).join(', ')}`);
+        const hasRoi = raw.roi !== undefined && raw.roi !== null;
+        const hasDailyHours = raw.dailyHours !== undefined && raw.dailyHours !== null;
+        if (mode === 'nobid' && hasRoi) throw new CreateInputError('--roi is not accepted with --mode nobid: the page hides the ROI goal for 放量投放; leave it out');
+        if (mode === 'custom' && hasDailyHours) throw new CreateInputError('--daily-hours is only accepted with --mode nobid (控成本投放 has no 每日投放时长 field)');
         if (raw.qcpx !== 'on' && raw.qcpx !== 'off') throw new CreateInputError('--qcpx must be on or off (智能优惠券: it decides whether the platform may issue coupons for this plan; the caller has to say)');
         const aigc = raw.aigc ?? 'auto';
         if (aigc !== 'auto' && aigc !== 'off') throw new CreateInputError(`--aigc must be auto or off (got "${String(aigc).slice(0, 40)}")`);
         return {
             aweme: parseIdList(raw.aweme, { name: 'aweme', max: 1 })[0],
-            budget: checkBudget(raw.budget, 'custom'),
-            roi: checkRoi(raw.roi),
+            mode,
+            budget: checkBudget(raw.budget, mode),
+            roi: mode === 'custom' ? checkRoi(raw.roi) : null,
+            daily: mode === 'nobid' ? parseHours(raw.dailyHours, { label: '--daily-hours' }) : null,
             schedule: checkSchedule({ start: raw.start, end: raw.end }),
             qcpx: raw.qcpx, aigc,
             note: raw.note ?? null,
@@ -154,13 +175,16 @@ export function requestOf(opts) {
 const same = (a, b) => a === b;
 /** The per-field checks of the read-back: what the platform must hold for this request. A list the detail did not carry (`awemeUserIds` null: planFacts) has read nothing and matches nothing. */
 export function expectationsOf(req, sent) {
+    const bid = req.mode ?? 'custom';
     const list = [
         { field: 'marGoal', desired: MAR_GOAL_LIVE, matches: (r) => same(r.marGoal, MAR_GOAL_LIVE), observed: (r) => r.marGoal },
         { field: 'budget', desired: req.budget.units, matches: (r) => same(r.budget, req.budget.units), observed: (r) => r.budget },
         { field: 'budgetMode', desired: 0, matches: (r) => same(r.budgetMode, 0), observed: (r) => r.budgetMode },
-        { field: 'smartBidType', desired: SMART_BID_TYPES.custom, matches: (r) => same(r.smartBidType, SMART_BID_TYPES.custom), observed: (r) => r.smartBidType },
-        { field: 'ecpRoi2Goal', desired: req.roi, matches: (r) => same(r.ecpRoi2Goal, req.roi), observed: (r) => r.ecpRoi2Goal },
-        { field: 'deepExternalAction', desired: EXTERNAL_ACTION_PURE_PAY_ROI, matches: (r) => same(r.deepExternalAction, EXTERNAL_ACTION_PURE_PAY_ROI), observed: (r) => r.deepExternalAction },
+        { field: 'smartBidType', desired: SMART_BID_TYPES[bid], matches: (r) => same(r.smartBidType, SMART_BID_TYPES[bid]), observed: (r) => r.smartBidType },
+        ...(bid === 'nobid' ? [{ field: 'smartBidTypeName', desired: 'NO_BID', matches: (r) => same(r.smartBidTypeName, 'NO_BID'), observed: (r) => r.smartBidTypeName }] : []),
+        ...(bid === 'custom' ? [{ field: 'ecpRoi2Goal', desired: req.roi, matches: (r) => same(r.ecpRoi2Goal, req.roi), observed: (r) => r.ecpRoi2Goal }] : []),
+        { field: 'deepExternalAction', desired: sent.deepExternalAction ?? EXTERNAL_ACTION_PURE_PAY_ROI, matches: (r) => same(r.deepExternalAction, sent.deepExternalAction ?? EXTERNAL_ACTION_PURE_PAY_ROI), observed: (r) => r.deepExternalAction },
+        ...(bid === 'nobid' ? [{ field: 'dailyDeliverySeconds', desired: req.daily.seconds, matches: (r) => same(r.dailyDeliverySeconds, req.daily.seconds), observed: (r) => r.dailyDeliverySeconds }] : []),
         { field: 'scheduleType', desired: req.schedule.scheduleType, matches: (r) => same(r.scheduleType, req.schedule.scheduleType), observed: (r) => r.scheduleType },
         { field: 'qcpxMode', desired: QCPX_MODES[req.qcpx], matches: (r) => same(r.qcpxMode, QCPX_MODES[req.qcpx]), observed: (r) => r.qcpxMode },
         { field: 'aweme', desired: req.aweme, matches: (r) => r.awemeUserIds !== null && r.awemeUserIds.length === 1 && same(r.awemeUserIds[0], req.aweme), observed: (r) => (r.awemeUserIds === null ? null : r.awemeUserIds.join(',')) },
@@ -187,15 +211,18 @@ export function platformEffects() {
 }
 
 /** How well the request of this run is evidenced, in the ledger's grades. */
-export function evidenceOf() {
+export function evidenceOf(bid = 'custom') {
     return {
         grade: 'B',
-        basis: 'the body is what the page\'s own form engine merges from its transformers (create-body-live.mjs cites each); no create request has been captured on the wire; three things the code does not settle are assumed (the URL trace { aavid }, the browser clock on Beijing time, no extra whitelist field), and orderChannel Local is checked on user/info (a session that entered from 百应 is blocked)',
+        basis: 'the body is what the page\'s own form engine merges from its transformers (create-body-live.mjs cites each); no create request has been captured on the wire; three things the code does not settle are assumed (the URL trace { aavid }, the browser clock on Beijing time, no extra whitelist field), and orderChannel Local is checked on user/info (a session that entered from 百应 is blocked)'
+            + (bid === 'nobid' ? '; NO_BID daily seconds (text), estimate query/deliveryExtra, DEA, AIGC and the 30-yuan fallback were re-read from the current live-page chunks on 2026-12-15; the create response and real NO_BID detail remain uncaptured' : ''),
     };
 }
 
 const NOT_ASKED_NO_AWEME = 'the 抖音号 was not found: the page asks only once the 抖音号 has a userId';
 const NOT_ASKED_STAR = 'the account has the 千川星选素材 block (blocked): its page asks with a third, 综合营销 input (成本优化范围 OVERALL) that this command does not model';
+const NOT_ASKED_NOBID = 'not needed for 放量投放: the page hides the ROI goal and asks roi2-goal/batch-get-suggestion only for 控成本';
+const NOT_ASKED_NOBID_ALLOWLIST = 'the account has no live NO_BID entry (hitLiveNobidAllowList is not true), so the target is blocked without its NO_BID suggestion reads';
 
 /**
  * A suggestion read as the result shows it (create-reads-live.mjs): what the platform answered and the range the page holds with it, with the page's verdict on this run's value
@@ -224,25 +251,29 @@ export async function run(opts, ctx) {
         const channel = liveOrderChannel(startUp.info);
         const gates = await readSubmitGates(t, account, { page: 'live', facts });
         const { row: awemeRow, complete: awemeListComplete } = await readAwemeRow(t, account, req.aweme, { goal: 'live' });
-        // The two reads the page makes once the 抖音号 has a userId (create-reads-live.mjs), in the page's order: the budget field's reaction asks at once, the ROI field's after its
-        // 300 ms debounce. Neither changes the body; their answers decide, as the page's validators do, whether the goal and the budget may be sent.
+        const deepExternalAction = liveDeaDefault(startUp.white);
+        const liveNobidAllowed = req.mode !== 'nobid' || flagOf(startUp.white, 'hitLiveNobidAllowList', '千川功能白名单 get-whitelist');
+        // CUSTOM reads its budget and ROI suggestions. NO_BID reads the budget with smartBidType 7 and then the estimate that feeds
+        // deliveryExtra; it never asks roi2-goal/batch-get-suggestion (the ROI field is hidden).
         let budgetRead = null;
-        if (awemeRow !== null) {
-            const deepExternalAction = liveDeaDefault(startUp.white); // the DEA field's create default, which the page's budget read carries
-            budgetRead = { deepExternalAction, ...await readLiveSuggestedBudget(t, account, { userId: awemeRow.userId, deepExternalAction }) };
+        if (awemeRow !== null && liveNobidAllowed) {
+            budgetRead = { deepExternalAction, ...await readLiveSuggestedBudget(t, account, { userId: awemeRow.userId, deepExternalAction, bid: req.mode }) };
         }
-        // an account with the 千川星选素材 block is blocked below: its page asks with a third, 综合营销 input (成本优化范围 OVERALL) that this command does not model
-        const roiRead = awemeRow === null || facts.inFrozenStarWhiteList ? null : await readLiveRoiSuggestion(t, account, awemeRow.userId);
+        const roiRead = req.mode === 'nobid' || awemeRow === null || facts.inFrozenStarWhiteList ? null : await readLiveRoiSuggestion(t, account, awemeRow.userId);
         const roiCheck = roiRead === null ? null : liveRoiCheck(req.roi, roiRead);
-        const budgetCheck = budgetRead === null ? null : liveBudgetCheck(req.budget.units, budgetRead);
+        const budgetCheck = budgetRead === null ? null : liveBudgetCheck(req.budget.units, budgetRead, req.mode);
+        const estimate = req.mode === 'nobid' && awemeRow !== null && liveNobidAllowed && !budgetCheck?.blocked
+            ? await readLiveSuggestedEstimate(t, account, { userId: awemeRow.userId, budgetYuan: req.budget.yuan, dailyDeliverySeconds: req.daily.seconds, deepExternalAction })
+            : null;
 
         // The page's own rules; a rule the plan breaks blocks the target.
         const blocked = [];
         if (awemeRow === null) blocked.push(awemeListComplete ? '抖音号不在本账户绑定的抖音号里（get-aweme-list-v2 推直播间）' : '抖音号没有在读到的前几页绑定抖音号里找到（列表没有读完）');
         else {
-            const why = liveAwemeIneligibleReason(awemeRow);
+            const why = liveAwemeIneligibleReason(awemeRow, req.mode);
             if (why) blocked.push(`抖音号校验失败：${why}`);
         }
+        if (!liveNobidAllowed) blocked.push('该账户未开放直播全域放量投放（get-whitelist 的 hitLiveNobidAllowList 不是 true）：页面的放量入口不可用');
         if (facts.inFrozenStarWhiteList) blocked.push('这个账户的直播全域创建页带有「千川星选素材」区块（白名单 inFrozenStarWhiteList），它的字段本工具没有建模，不发页面不会发的请求');
         if (channel.fromBuyin.length > 0) blocked.push(buyinBlockReason(channel));
         if (roiCheck?.blocked) {
@@ -252,19 +283,24 @@ export async function run(opts, ctx) {
             blocked.push(`日预算校验失败：${budgetCheck.blocked}（${budgetCheck.minFromPlatform || budgetCheck.maxFromPlatform ? '范围是平台的 budgetMin / budgetMax，get-suggested-budget' : '页面自己的范围'}）`);
         }
         // What the page only warns about, what could not be read, and the point of the body that is not verified for this 抖音号: in the result and on stderr, in a preview too.
-        const warnings = [roiCheck?.warning, roiCheck?.unread, budgetCheck?.warning, budgetCheck?.unread, cooperatorLiveWarning(awemeRow?.authTypes)].filter((w) => typeof w === 'string');
+        const warnings = [
+            roiCheck?.warning, roiCheck?.unread, budgetCheck?.warning, budgetCheck?.unread, cooperatorLiveWarning(awemeRow?.authTypes),
+            ...(req.mode === 'nobid' ? ['the live NO_BID ad-detail-plus answer has not been captured: the fake read-back verifies smartBidTypeName and dailyDeliverySeconds, but a real detail that omits either field cannot be reported as VERIFIED_SUCCESS'] : []),
+        ].filter((w) => typeof w === 'string');
 
         const name = liveOrderName(Date.now());
-        const aigc = req.aigc === 'off' ? false : (awemeRow === null ? null : defaultAigcLive({ authTypes: awemeRow.authTypes, highestAuthType: awemeRow.highestAuthType }));
-        const sent = { aigc };
+        const aigc = req.aigc === 'off' ? false : (awemeRow === null ? null : defaultAigcLive({ authTypes: awemeRow.authTypes, highestAuthType: awemeRow.highestAuthType, bid: req.mode }));
+        const sent = { aigc, deepExternalAction: req.mode === 'custom' ? EXTERNAL_ACTION_PURE_PAY_ROI : deepExternalAction };
         let body = null;
-        if (awemeRow !== null) {
+        if (awemeRow !== null && (req.mode === 'custom' || estimate !== null)) {
             body = buildUniLiveBody({
                 aavid: account.aavid, aweme: { userId: awemeRow.awemeUserInfo.id, nickName: awemeRow.awemeUserInfo.name }, name,
-                budgetUnits: req.budget.units, roi: req.roi, schedule: req.schedule, qcpx: QCPX_MODES[req.qcpx], aigc,
+                bid: req.mode, budgetUnits: req.budget.units, roi: req.roi, estimate, dailyDeliverySeconds: req.daily?.seconds,
+                deepExternalAction, schedule: req.schedule, qcpx: QCPX_MODES[req.qcpx], aigc,
                 materialTypes: liveMaterialTypes({ authTypes: awemeRow.authTypes, defaultOpenMaterialType: facts.defaultOpenMaterialType }),
             }).body;
         }
+        if (body === null && blocked.length === 0) throw new Error('plan-create-uni-live: no request could be built and no reason was recorded (nothing has been sent)');
 
         const created = { adId: null, orderId: null };
         pause = pauses ? makePauseAfterCreate({ t, site, account, ctx, execute: opts.execute, kind: 'live', created, idsOf: createdIds, planKey: PLAN_KEY, name }) : null;
@@ -274,7 +310,7 @@ export async function run(opts, ctx) {
             previewDetail: blocked.length ? `blocked: ${blocked.join('; ')}; nothing would be sent` : `would create the plan "${name}"`,
             alsoRequested: expectationsOf(req, sent),
         }];
-        const evidence = body === null ? null : evidenceOf();
+        const evidence = body === null ? null : evidenceOf(req.mode);
         // What the result shows of the request is made BEFORE the send: after a write went out nothing here may throw (hideAccount walks the data, it never re-reads JSON text).
         const shown = body === null ? null : hideAccount(body, account.aavid);
         // What a reader of stderr needs BEFORE the create is sent, not after the effects have happened: what the request rests on, and what publishing does to other objects (the
@@ -301,17 +337,22 @@ export async function run(opts, ctx) {
             ctx.note?.('note: the answer named an orderId but no plan id the run could read, so there is no way back to print: find the plan in the 推直播间 plan table before pausing or deleting it (this command cannot look it up by name).');
         }
         const paused = pause === null ? null : await pause.finish(outcome);
-        return finishWrite({
+        const finished = finishWrite({
             site, command: 'plan-create-uni-live', execute: opts.execute, run: paused === null ? outcome : paused.run, ctx,
             extra: {
-                plan: { name, aweme: req.aweme, bid: 'custom', budgetYuan: req.budget.yuan, budgetUnits: req.budget.units, roi: req.roi, schedule: req.schedule, qcpx: req.qcpx, aigc: { requested: req.aigc, sent: aigc }, note: req.note },
+                plan: {
+                    name, aweme: req.aweme, bid: req.mode, budgetYuan: req.budget.yuan, budgetUnits: req.budget.units, roi: req.roi,
+                    ...(req.mode === 'nobid' ? { smartBidTypeName: 'NO_BID', dailyHours: req.daily.text, dailyDeliverySeconds: req.daily.seconds } : {}),
+                    schedule: req.schedule, qcpx: req.qcpx, aigc: { requested: req.aigc, sent: aigc }, note: req.note,
+                },
                 created: created.adId === null && created.orderId === null && created.orderIdUnreadable !== true ? null
                     : { adId: created.adId, orderId: created.orderId, ...(created.orderIdUnreadable === true ? { orderIdUnreadable: true } : {}) },
                 reads: {
                     accountFacts: facts, submitGates: gates, awemeFound: awemeRow !== null, ...(awemeRow === null ? { awemeListComplete } : {}),
                     orderChannel: { sent: channel.sent, pageSends: channel.pageSends, checked: true, fromBuyin: channel.fromBuyin },
-                    budgetSuggestion: suggestionView(budgetRead, budgetCheck, awemeRow === null ? NOT_ASKED_NO_AWEME : null),
-                    roiSuggestion: suggestionView(roiRead, roiCheck, awemeRow === null ? NOT_ASKED_NO_AWEME : NOT_ASKED_STAR),
+                    budgetSuggestion: suggestionView(budgetRead, budgetCheck, awemeRow === null ? NOT_ASKED_NO_AWEME : (!liveNobidAllowed ? NOT_ASKED_NOBID_ALLOWLIST : null)),
+                    roiSuggestion: suggestionView(roiRead, roiCheck, req.mode === 'nobid' ? NOT_ASKED_NOBID : (awemeRow === null ? NOT_ASKED_NO_AWEME : NOT_ASKED_STAR)),
+                    ...(req.mode === 'nobid' ? { nobid: { allowListed: liveNobidAllowed, estimate } } : {}),
                 },
                 warnings, evidence, bodyPreview: shown, blocked, platformEffects: platformEffects(),
                 wayBack: created.adId === null ? null : {
@@ -322,6 +363,13 @@ export async function run(opts, ctx) {
                 ...(paused === null ? {} : paused.extra),
             },
         });
+        // The new NO_BID surface uses the requested PREVIEW spelling. Keep the legacy CUSTOM result byte-for-byte compatible
+        // (PREVIEW_ONLY), and keep the summary in step when the new alias is used.
+        if (req.mode === 'nobid' && !finished.result.executed && finished.result.overall === 'PREVIEW_ONLY') {
+            finished.result.overall = 'PREVIEW';
+            finished.result.summary = { ...finished.result.summary, overall: 'PREVIEW' };
+        }
+        return finished;
     } finally {
         pause?.close();
         t.close();

@@ -1,6 +1,12 @@
 # 交接：新窗口从这里开始
 
-> **2026-12-14 晚（先读这一段；直播全流程审核后的修复，纯离线，业务写 0，未提交、未推送）**：[VALIDATION 第九十二节](VALIDATION.md)。对照一份外部审核报告逐条核实后修复，命令数不变。
+> **2026-12-15（直播全域 NO_BID 创建与控本/放量开关；真实写 0）**：[VALIDATION 第九十三节](VALIDATION.md)。
+> - `plan-create-uni-live` 新增 `--mode custom|nobid`（默认 `custom` 不变）与 NO_BID 必填 `--daily-hours`；按当前 `/uni-creation/live` 原始 chunk 实现 `smartBidType 7`、文本 `dailyDeliverySeconds`、直播 `get-suggested-estimate` 及五项 `deliveryExtra`、DEA 326/576、30 元预算下限、`hitLiveNobidAllowList`、AIGC false，跳过 CUSTOM-only ROI 建议。判重改为同抖音号 + 同投放方式（`tc` / `noBid`），CUSTOM 与 NO_BID 可并存。
+> - `plan-switch --to on` 对齐直播表格行真实调用链：推商品仍做 `preCheckOperation`，推直播间行走原生确认后直接开关，不再被本地额外预检硬拦；无效素材、平台锁、单发与独立读回保留。真实只读预检 CUSTOM / NO_BID 各一次均返回 Pass + `operationAdInfoMap`，没有切换计划。
+> - 验收：指定三文件 **114/114**，相关暂停/恢复/生命周期/共享读回 **140/140**。指定真实 NO_BID preview 输出 `executed: false`、`overall: "PREVIEW"`、`platformWrites: 0`、无已有 CUSTOM 误拦截；完整 NO_BID 请求体与建议读已核对。**没有真实 `--execute`**。
+> - 原始 chunk、只读预检和最终 preview 在仓库外 `~/.douyin-engineering/evidence-2026-12-15-live-nobid/`。真实创建应答与真实 NO_BID `ad-detail-plus` 的 `smartBidTypeName` / `dailyDeliverySeconds` 仍未捕获；真实写验证留待另行人工授权。
+
+> **2026-12-14 晚（直播全流程审核后的修复，纯离线，业务写 0）**：[VALIDATION 第九十二节](VALIDATION.md)。对照一份外部审核报告逐条核实后修复，命令数不变。
 > - **止损与误报成功**：`heat-edit` 接上副作用监看（名称 / 模式 / 目标、未改的素材、控成本任务的定向被动了判 `CHANGED_WITH_SIDE_EFFECT`）；`boost-stop` 拦乘方推直播间计划、把一键调速列表读全（没读完又没找到在跑任务时 BLOCKED，不再判 `NO_CHANGE_NEEDED`）、查 `finish` 标志；41 记为失败不算在跑。
 > - **读回更严**：`boost-start`、`search-boost-start`、`heating-create` 读回缺字段或素材形态不符不再判 `VERIFIED_SUCCESS`；`heat-edit` / `boost-stop` / `plan-live-video-add` / `-remove` / `aweme-auth-apply` 读回滞后时只读多等几次，写不重发。
 > - **新拦截**：`heating-edit` 拦托管 / 程序化创意 / 抖音号不一致 / 出价被锁；`heat-stop`、`heat-edit` 拦带 `operation` 块却缺对应键的行；`plan-edit-schedule`、`material-tags-set --plan` 拦乘方推直播间计划。

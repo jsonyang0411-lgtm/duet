@@ -130,6 +130,10 @@ export function fresh(over = {}) {
         // (整体支付ROI 326, 净成交ROI 576) of roi2-goal/batch-get-suggestion for marGoal 2 inputs. *Answer, when set, is the platform's whole JSON answer; liveRoiRefuse answers a business refusal.
         liveBudget: { budget: 300, budgetMin: 300, budgetMax: 999999999.99, budgetDanger: 0, isNobidCompensateInvalid: false, suggestedBudgetList: [], estimateTransCostList: [], uuid: 'ceshi-uuid-3' },
         liveBudgetAnswer: undefined,
+        liveEstimate: {
+            isShowEstimate: true, minEstimateConvert: '8', estimateConvert: '14', estimateRoi: 2.4, minEstimateRoi: 1.8,
+        },
+        liveEstimateAnswer: undefined,
         liveRoiOutputs: [
             { ecpRoi2Goal: 2.4, roi2UpperBound: 9.6, orderPayRate: '0.9', roi2GoalEstimationList: [] },
             { ecpRoi2Goal: 3.1, roi2UpperBound: 12.5, orderPayRate: '0.8', roi2GoalEstimationList: [] },
@@ -162,7 +166,8 @@ export function detailFromBody(id, body) {
     const s = cmd.deliveryStrategyCmd;
     return {
         adDetailInfo: {
-            id, orderId: ORDER_ID, name: body.orderName, budget: s.budget, budgetMode: s.budgetMode, budgetModeView: s.budgetMode, smartBidType: s.smartBidType, ecpRoi2Goal: s.ecpRoi2Goal,
+            id, orderId: ORDER_ID, name: body.orderName, budget: s.budget, budgetMode: s.budgetMode, budgetModeView: s.budgetMode,
+            smartBidType: s.smartBidType, smartBidTypeName: s.smartBidType === 7 ? 'NO_BID' : 'CUSTOM', dailyDeliverySeconds: s.dailyDeliverySeconds, ecpRoi2Goal: s.ecpRoi2Goal,
             deepExternalAction: s.deepExternalAction, scheduleType: s.scheduleType, startTime: s.startTime ?? '1789500000', endTime: s.endTime ?? '1901000000', qcpxMode: s.QCPXMode, marGoal: body.marGoal,
             adOptType: 0, adDeliveryType: 45, adDeliveryName: '投放中', modifyTime: '1789500001',
             autoManageCmd: { enableAutoManage: true, enableFollowMaterial: false, enableAutoPause: false, enableAigcCreative: body.autoManageCmd.enableAigcCreative ?? false, enableStarCreative: false, adlabMode: 1 },
@@ -236,7 +241,10 @@ export function platform(state) {
             if (url.searchParams.get('marGoal') === '2') return state.liveBudgetAnswer ?? ok(state.liveBudget);
             return state.suggestedAnswer ?? ok(state.suggested);
         }
-        if (method === 'GET' && p === P.suggestedEstimate) return state.estimateAnswer ?? ok(state.estimate);
+        if (method === 'GET' && p === P.suggestedEstimate) {
+            if (url.searchParams.get('marGoal') === '2') return state.liveEstimateAnswer ?? ok(state.liveEstimate);
+            return state.estimateAnswer ?? ok(state.estimate);
+        }
         if (method === 'GET' && p === P.nobidAigc) return state.nobidAigcAnswer ?? ok(state.nobidAigc);
         if (method === 'POST' && p === P.roiSuggestion) {
             state.suggestionBodies.push(body);

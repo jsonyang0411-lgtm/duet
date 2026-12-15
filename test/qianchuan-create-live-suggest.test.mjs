@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import * as cmd from '../src/commands/qianchuan/plan-create-uni-live.mjs';
 import {
-    DEA_FLAG, LIVE_BUDGET_RANGE, LIVE_ROI_RANGE, cooperatorLiveWarning, liveBudgetCheck, liveBudgetFromAnswer, liveBudgetQuery, liveOrderChannel, liveRoiCheck,
+    DEA_FLAG, LIVE_BUDGET_RANGE, LIVE_NOBID_BUDGET_RANGE, LIVE_ROI_RANGE, cooperatorLiveWarning, liveBudgetCheck, liveBudgetFromAnswer, liveBudgetQuery,
+    liveEstimateQuery, liveOrderChannel, liveRoiCheck,
     liveRoiSuggestionFromAnswer, liveRoiSuggestionInputs, pageCents,
 } from '../src/commands/qianchuan/create-reads-live.mjs';
 import {
@@ -16,6 +17,8 @@ import {
 
 const go = makeGo(cmd, 'plan-create-uni-live');
 const flags = (over = {}) => Object.entries({ '--aweme': AWEME, '--budget': '300.5', '--roi': '2.5', '--qcpx': 'off', ...over }).flatMap(([k, v]) => (v === null ? [] : [k, v]));
+const nobidFlags = (over = {}) => flags({ '--mode': 'nobid', '--roi': null, '--daily-hours': '6', ...over });
+const nobidState = (over = {}) => fresh({ whitelist: { hitLiveNobidAllowList: true }, ...over });
 const RUN = ['--execute'];
 const BUDGET_READ = `GET ${P.suggestedBudget}`;
 const ROI_READ = `POST ${P.roiSuggestion}`;
@@ -57,6 +60,50 @@ test('the two reads are the page\'s requests: GET get-suggested-budget with the 
     assert.deepEqual(liveRoiSuggestionInputs(''), liveRoiSuggestionInputs(undefined), 'no userId is "0", as the page writes it');
     assert.equal(liveRoiSuggestionInputs('')[0].authorId, '0');
     closedAll(r);
+});
+
+test('NO_BID reads budget with smartBidType 7 and then the live estimate with numeric yuan/seconds; it skips ROI and sends no adId on a create', async () => {
+    const r = await go(nobidFlags(), nobidState());
+    assert.equal(r.code, 0, r.err);
+    const [budget] = sentTo(r, P.suggestedBudget);
+    assert.deepEqual(Object.entries(budget.query), [
+        ['awemeId', AWEME], ['smartBidType', '7'], ['marGoal', '2'], ['externalAction', '169'], ['deepExternalAction', '326'], ['aavid', AAVID], ['gfversion', GFVERSION],
+    ]);
+    const [estimate] = sentTo(r, P.suggestedEstimate);
+    assert.deepEqual(Object.entries(estimate.query), [
+        ['marGoal', '2'], ['smartBidType', '7'], ['budget', '300.5'], ['dailyDeliverySeconds', '21600'], ['awemeId', AWEME],
+        ['deepExternalAction', '326'], ['aavid', AAVID], ['gfversion', GFVERSION],
+    ]);
+    assert.equal(Object.hasOwn(estimate.query, 'adId'), false);
+    assert.equal(sentTo(r, P.roiSuggestion).length, 0);
+    assert.deepEqual(liveEstimateQuery({ userId: AWEME, budgetYuan: '300.5', dailyDeliverySeconds: 21600, deepExternalAction: 326 }), {
+        marGoal: 2, smartBidType: 7, budget: 300.5, dailyDeliverySeconds: 21600, awemeId: AWEME, deepExternalAction: 326,
+    });
+    closedAll(r);
+});
+
+test('the NO_BID budget fallback is 30 yuan and its suggestion is clamped to 30, while CUSTOM remains 300; the lower-budget warning is CUSTOM-only', () => {
+    assert.deepEqual(LIVE_NOBID_BUDGET_RANGE, { min: 30, max: 999999999.99 });
+    assert.equal(liveBudgetFromAnswer(ok({ budget: 2 }), 'w', 'nobid').suggestedBudget, 30);
+    assert.equal(liveBudgetFromAnswer(ok({ budget: 2 }), 'w').suggestedBudget, 300);
+    const unavailable = { available: false, reason: 'not read' };
+    assert.match(liveBudgetCheck('2990000', unavailable, 'nobid').blocked, /预算不少于30元/);
+    assert.equal(liveBudgetCheck('3000000', unavailable, 'nobid').blocked, null);
+    const suggested = { available: true, reason: null, budget: 800, suggestedBudget: 800, budgetMin: 30, budgetMax: 20000, budgetMinText: null };
+    assert.equal(liveBudgetCheck('50000000', suggested, 'nobid').warning, null);
+    assert.match(liveBudgetCheck('50000000', suggested, 'custom').warning, /预算偏低/);
+    assert.equal(liveBudgetQuery(AWEME, 326, 'nobid').smartBidType, 7);
+});
+
+test('without hitLiveNobidAllowList the NO_BID target is blocked before its suggestion reads or any write', async () => {
+    const r = await go([...nobidFlags(), ...RUN], fresh({ whitelist: { hitLiveNobidAllowList: false } }));
+    assert.equal(r.code, 1);
+    assert.equal(item(r).notSent, true);
+    assert.match(item(r).detail, /hitLiveNobidAllowList/);
+    assert.equal(sentTo(r, P.suggestedBudget).length, 0);
+    assert.equal(sentTo(r, P.suggestedEstimate).length, 0);
+    assert.equal(sentTo(r, P.roiSuggestion).length, 0);
+    assert.deepEqual(writesOf(r), []);
 });
 
 test('the budget read carries the DEA field\'s create default: 576 on an account with uni_net_roi_nobid_adv, else 326; a flag that is not true/false is a changed answer and nothing is sent', async () => {
