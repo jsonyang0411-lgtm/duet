@@ -14,6 +14,8 @@ import {
     AAVID, AWEME, AWEME2, CREATE, DETAIL, GFVERSION, NAME, NICK, ORDER_ID, OTHER_SHOP, P, PLAN_ID, SAFE_ID, SHOP, awemeLiveRow, closedAll, fresh, item, makeGo, makeGoRecordingStderr, noSecrets, writesOf,
 } from './qianchuan-create-helpers.mjs';
 
+import { makeGoPause, OP_PATH } from './qianchuan-pause-helpers.mjs';
+
 // The write `qianchuan plan-create-uni-live` (QC-06-b) and the pure half of it (create-body-live.mjs): the body the /uni-creation/live page's form engine merges from its
 // transformers, checked against a SECOND transcription of those transformers, the page's own rules for the chosen 抖音号, and the whole matrix of test/write-reference.test.mjs
 // against a fake 千川 platform behind the REAL page transport. Every id, name and number is made up.
@@ -28,6 +30,10 @@ const liveFlags = (over = {}) => {
     const merged = { '--aweme': AWEME, '--budget': '300.5', '--roi': '2.5', '--qcpx': 'off', ...over };
     return Object.entries(merged).flatMap(([k, v]) => (v === null ? [] : [k, v]));
 };
+const goPause = makeGoPause(cmd, 'plan-create-uni-live');
+const nobidFlags = (over = {}) => liveFlags({ '--mode': 'nobid', '--roi': null, '--daily-hours': '6', ...over });
+const nobidState = (over = {}) => fresh({ whitelist: { hitLiveNobidAllowList: true }, ...over });
+const NOBID_READS = [`GET ${P.userInfo}`, `GET ${P.whitelist}`, `GET ${P.riskDefense}`, `GET ${P.awemeList}`, `GET ${P.suggestedBudget}`, `GET ${P.suggestedEstimate}`];
 const strip = (o) => JSON.parse(JSON.stringify(o));
 
 // -- the reference: the page's transformers written out again, with an independent immutable merge --------------------------------------------------------------------
@@ -113,7 +119,7 @@ test('the fragments come in the order the page runs its transformers: the three 
         'CreateOrderForUniPromLive (overallROICostItems)', 'CreateOrder (budget)', 'CreateOrder (roi2 goal)', 'CreateOrderForUniPromLive (ROI type)', 'CreateOrder (schedule)', 'QcpxCreateOrder',
         'MaterialTypeCreateOrderForUniPromLive', 'CreateOrderForUniPromLive (MaterialInfo)', 'HideInAwemeCreateOrder', 'EnableAigcCreativeCreateOrderForUniPromLive',
     ]);
-    assert.throws(() => buildUniLiveBody({ ...decisions(), aweme: { userId: AWEME, nickName: NICK }, bid: 'nobid' }), /only the custom bid/);
+    assert.throws(() => buildUniLiveBody({ ...decisions(), aweme: { userId: AWEME, nickName: NICK }, bid: 'nobid' }), /has no ROI goal/);
     assert.throws(() => buildUniLiveBody({ aavid: AAVID, aweme: { userId: AWEME, nickName: NICK }, name: 'n', budgetUnits: '1', roi: null, schedule: { scheduleType: 1 }, qcpx: 2, aigc: true, materialTypes: [1] }), /needs its ROI goal/);
 });
 
@@ -143,6 +149,12 @@ test('liveAwemeIneligibleReason follows the page\'s rule for 推直播间 (modul
     assert.match(liveAwemeIneligibleReason(row({ uniPromApplyInfo: { applyType: 1 }, uniPromLimitInfo: { isRoi2GroupCreated: true } })), /暂无该抖音号直播全域投放权限/);
     assert.match(liveAwemeIneligibleReason(row({ uniPromLimitInfo: { isOverallMarketingAdCreated: true, isRoi2GroupCreated: true } })), /乘方/);
     assert.equal(liveAwemeIneligibleReason(row({ uniPromApplyInfo: undefined, uniPromLimitInfo: undefined, anchorLimitInfo: undefined })), null);
+    const modes = (tc, noBid) => row({ uniPromLimitInfo: { isRoi2GroupCreated: tc || noBid, isOverallMarketingAdCreated: false, tc: { isLimitEffective: tc }, noBid: { isLimitEffective: noBid } } });
+    assert.equal(liveAwemeIneligibleReason(modes(true, false), 'nobid'), null, 'an existing CUSTOM does not block NO_BID');
+    assert.equal(liveAwemeIneligibleReason(modes(false, true), 'custom'), null, 'an existing NO_BID does not block CUSTOM');
+    assert.match(liveAwemeIneligibleReason(modes(true, false), 'custom'), /已存在直播全域投放/);
+    assert.match(liveAwemeIneligibleReason(modes(false, true), 'nobid'), /已存在直播全域放量投放/);
+    assert.equal(liveAwemeIneligibleReason(modes(false, false), 'nobid'), null);
 });
 
 test('defaultAigcLive: true, except a 合作达人 (3), a 合作达人-直播 (5) and a 官方 account that is not the create-aweme kind', () => {
@@ -154,8 +166,95 @@ test('defaultAigcLive: true, except a 合作达人 (3), a 合作达人-直播 (5
     assert.equal(d({ authTypes: [4] }), true, 'the single-video cooperator is only excluded on the 推商品 page');
     assert.equal(d({ authTypes: [1], highestAuthType: 2 }), false);
     assert.equal(d({ authTypes: [2], highestAuthType: 2 }), true);
+    assert.equal(d({ bid: 'nobid' }), false, 'the live page forces AIGC off for NO_BID');
     assert.equal(d({ authTypes: undefined }), true);
     assert.deepEqual(LIVE_MATERIAL_TYPES, { liveRoom: 1, smartSelect: 2, selfSelect: 3 });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// NO_BID: current live-page transformers, estimate, per-mode uniqueness and the same write/read-back safety base
+
+test('NO_BID preview builds the live page request: smartBidType 7, text daily seconds, estimate, DEA 326, no ROI, AIGC false; preview writes nothing', async () => {
+    const r = await go(nobidFlags(), nobidState());
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.seen, NOBID_READS);
+    assert.equal(r.json().executed, false);
+    assert.equal(r.json().overall, 'PREVIEW');
+    assert.equal(r.json().summary.overall, 'PREVIEW');
+    assert.equal(item(r).outcome, 'PREVIEW');
+    assert.equal(r.json().platformWrites, 0);
+    assert.equal(r.json().plan.bid, 'nobid');
+    assert.equal(r.json().plan.smartBidTypeName, 'NO_BID');
+    assert.equal(r.json().plan.budgetYuan, '300.5');
+    assert.equal(r.json().plan.dailyHours, '6');
+    assert.equal(r.json().plan.dailyDeliverySeconds, 21600);
+    const body = r.json().bodyPreview;
+    const strategy = body.deliveryCmds[0].deliveryStrategyCmd;
+    assert.equal(strategy.smartBidType, 7);
+    assert.equal(strategy.dailyDeliverySeconds, '21600');
+    assert.equal(strategy.deepExternalAction, 326);
+    assert.equal(Object.hasOwn(strategy, 'ecpRoi2Goal'), false);
+    assert.equal(Object.hasOwn(strategy, 'externalAction'), false, '169 belongs to the suggestion query, not the live create body');
+    assert.deepEqual(body.deliveryCmds[0].deliveryExtra, {
+        roi2IsShowEstimate: true, roi2MinEstimateConvert: '8', roi2EstimateConvert: '14', estimateRoi2Goal: 2.4, minEstimateRoi2Goal: 1.8,
+    });
+    assert.equal(body.autoManageCmd.enableAigcCreative, false);
+    assert.equal(r.json().reads.roiSuggestion.asked, false);
+    assert.equal(r.factory.sent.filter((s) => s.path === P.roiSuggestion).length, 0);
+    assert.equal(r.factory.sent.filter((s) => s.path === P.suggestedBudget)[0].query.smartBidType, '7');
+    assert.match(r.json().warnings.join('\n'), /real NO_BID detail|real detail that omits/);
+    closedAll(r);
+});
+
+test('NO_BID fake execute sends once and independently reads back NO_BID, budget and daily seconds as VERIFIED_SUCCESS; DEA 576 is preserved when that is the page default', async () => {
+    const state = nobidState({ whitelist: { hitLiveNobidAllowList: true, uni_net_roi_nobid_adv: true } });
+    const r = await go([...nobidFlags(), '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(writes(r).length, 1);
+    const body = JSON.parse(writes(r)[0].body);
+    assert.equal(body.deliveryCmds[0].deliveryStrategyCmd.deepExternalAction, 576);
+    const checks = expectationsOf(requestOf({ aweme: AWEME, mode: 'nobid', budget: '300.5', 'daily-hours': '6', qcpx: 'off' }), { aigc: false, deepExternalAction: 576 });
+    const wanted = Object.fromEntries(checks.map((c) => [c.field, c.desired]));
+    assert.equal(wanted.smartBidType, 7);
+    assert.equal(wanted.smartBidTypeName, 'NO_BID');
+    assert.equal(wanted.budget, '30050000');
+    assert.equal(wanted.dailyDeliverySeconds, 21600);
+    assert.equal(wanted.ecpRoi2Goal, undefined);
+    assert.equal(wanted.deepExternalAction, 576);
+    closedAll(r);
+});
+
+test('NO_BID --pause-after-create works in the fake platform: create then one pause, both rows verified, no ROI suggestion', async () => {
+    const r = await goPause([...nobidFlags(), '--execute', '--pause-after-create'], nobidState());
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json().items.map((x) => x.outcome), ['VERIFIED_SUCCESS', 'VERIFIED_SUCCESS']);
+    assert.equal(r.json().platformWrites, 2);
+    assert.equal(r.state.opBodies.length, 1);
+    assert.equal(r.state.opBodies[0].optType, 2);
+    assert.equal(r.state.plans[PLAN_ID].adDetailInfo.adOptType, 1);
+    assert.equal(r.factory.sent.filter((s) => s.path === P.roiSuggestion).length, 0);
+    assert.equal(r.factory.sent.filter((s) => s.path === OP_PATH).length, 1);
+});
+
+test('same aweme uniqueness is per delivery mode: CUSTOM and NO_BID coexist, a second plan of either same mode is blocked', async () => {
+    const limits = (tc, noBid) => ({ isRoi2GroupCreated: tc || noBid, isOverallMarketingAdCreated: false, tc: { isLimitEffective: tc }, noBid: { isLimitEffective: noBid } });
+    const stateWith = (tc, noBid) => nobidState({ awemesLive: [awemeLiveRow({ uniPromLimitInfo: limits(tc, noBid) })] });
+    const cross = await go(nobidFlags(), stateWith(true, false));
+    assert.equal(item(cross).blocked, false, cross.err);
+    assert.equal(cross.json().bodyPreview.deliveryCmds[0].deliveryStrategyCmd.smartBidType, 7);
+    const customAgainstNobid = await go(liveFlags(), stateWith(false, true));
+    assert.equal(item(customAgainstNobid).blocked, false, customAgainstNobid.err);
+    for (const [argv, state, words] of [
+        [nobidFlags(), stateWith(false, true), /已存在直播全域放量投放/],
+        [liveFlags(), stateWith(true, false), /已存在直播全域投放/],
+    ]) {
+        const r = await go([...argv, '--execute'], state);
+        assert.equal(r.code, 1);
+        assert.equal(item(r).notSent, true);
+        assert.match(item(r).detail, words);
+        assert.deepEqual(writes(r), []);
+    }
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -360,6 +459,14 @@ const USAGE = [
     ['no aweme', liveFlags({ '--aweme': null }), /missing: --aweme/],
     ['no budget', liveFlags({ '--budget': null }), /missing: --budget/],
     ['no roi', liveFlags({ '--roi': null }), /missing: --roi/],
+    ['NO_BID without daily hours', nobidFlags({ '--daily-hours': null }), /missing: --daily-hours/],
+    ['NO_BID with an ROI', nobidFlags({ '--roi': '2.5' }), /--roi is not accepted with --mode nobid/],
+    ['NO_BID with an explicitly empty ROI', nobidFlags({ '--roi': '' }), /--roi is not accepted with --mode nobid/],
+    ['CUSTOM with daily hours', liveFlags({ '--daily-hours': '6' }), /--daily-hours is only accepted with --mode nobid/],
+    ['an invalid mode', liveFlags({ '--mode': 'other' }), /--mode must be custom/],
+    ['NO_BID hours below the range', nobidFlags({ '--daily-hours': '0' }), /between 0.5 and 24 hours/],
+    ['NO_BID hours above the range', nobidFlags({ '--daily-hours': '24.5' }), /between 0.5 and 24 hours/],
+    ['NO_BID hours off the step', nobidFlags({ '--daily-hours': '6.25' }), /multiple of 0.5 hours/],
     ['no qcpx', liveFlags({ '--qcpx': null }), /missing: --qcpx/],
     ['an aweme that is not an id', liveFlags({ '--aweme': 'abc' }), /--aweme: "abc" is not an id/],
     ['two awemes', liveFlags({ '--aweme': `${AWEME},${AWEME2}` }), /at most 1/],

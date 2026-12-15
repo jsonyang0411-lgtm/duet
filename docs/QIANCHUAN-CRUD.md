@@ -9,7 +9,7 @@
 | 对象 | 新建 | 查询 | 修改 | 删除 |
 |---|---|---|---|---|
 | 全域推商品计划 | `plan-create-uni-product`：商品自选，控成本 / 放量（可加 `--pause-after-create`） | `uni-campaigns` 四视图、`campaign-detail`；新建前的选品抽屉 `plan-product-candidates`（每个商品页面自己的可选判断 `available` 与行下原因，`inShopPlan` 为真的商品选了会被新计划从全店托管里接走；命令文件加共用件 `product-picker.mjs`；B 级，2026-10-09 线上读过，[第三十四节](VALIDATION.md)）；全店托管计划的排除商品 `shop-plan-excluded`（请求 A，键 `blockedProductIds` B；2026-10-09 线上读到的就是缺这个键：答 SCHEMA_MISMATCH，排除名单现在读不出；只走页面） | `plan-switch`、`plan-budget`、`plan-roi`、`plan-rename`；`plan-edit-aigc`（只开不关；关用 `plan-edit-form-aigc --to off`）；整计划编辑（编辑表单的 `ad/update`，B 级，2026-10-09 在一条控成本测试计划上都真实执行过，[第三十五节](VALIDATION.md)；先 `plan-edit-detail` 看 `editForm.rebuildable`）：`plan-edit-products`（增删商品）、`plan-edit-form-aigc`（AIGC 开 / 关）、`plan-edit-qcpx`（智能优惠券）、`plan-edit-start`（开始日期，要白名单 `uni_modify_delivery_date`）；共用件 `edit-form-body.mjs`（纯构造与核对）、`edit-form-detail.mjs`（adDetail 请求与契约）、`edit-form-reads.mjs`（编辑页的其他读）、`edit-form-write.mjs`（共用的写运行） | `plan-delete`，仅推商品，最多 10 个目标 |
-| 全域推直播间计划 | `plan-create-uni-live`：控成本，页面默认素材方式（可加 `--pause-after-create`） | 已知 ID 可用 `campaign-detail`，直播详情形状仍待实证；直播列表尚无命令 | 生命周期命令按计划字段及操作许可判断支持范围 | 未实现直播删除，暂停用 `plan-switch --to off` |
+| 全域推直播间计划 | `plan-create-uni-live`：控成本 / 放量（`--mode custom|nobid`；放量含每日时长与权益预估，可加 `--pause-after-create`）；2026-12-15 原始 chunk + 离线 fake + 真实只读 preview，未真实创建 | 已知 ID 可用 `campaign-detail`，直播详情形状仍待实证；直播列表尚无命令 | 生命周期命令按计划字段及操作许可判断支持范围 | 未实现直播删除，暂停用 `plan-switch --to off` |
 | 素材库 | 图片：`asset-upload-image`（上传并入库，两次写）；图文：`asset-create-atlas`（用库里已有的图片）；视频上传未实现 | `materials`、`material-atlases`、`material-detail` | `material-rename`、`material-tags-set` | `material-delete`（`--type` 视频 / 图片 / 图文三种） |
 | 素材标签 | `material-tag-create` | `material-tags` | `material-tags-set` 修改素材关联；标签本身重命名未实现 | `material-tag-delete` |
 | 基础定向包 | `audience-package-create` | `audience-packages`、`audience-package-detail`、`audience-package-ads` | `audience-package-update` | `audience-package-delete`（要已加载的原生 Tools 页，见工具交付） |
@@ -79,10 +79,10 @@ node bin/dy.mjs qianchuan plan-delete --id "$PLAN_ID" --from "$OLD_NAME"
 |---|---|---|
 | QC-01 | 身份、余额、账户预算读取；创建读取账户角色/能力 | 可用广告账户切换与完整权限表；真实期望身份核对 |
 | QC-02 | 推商品四视图查询、详情、新建与生命周期修改；全店托管计划的排除商品 `shop-plan-excluded`（读，2026-10-08 登记，2026-10-09 线上读过一次，答 SCHEMA_MISMATCH） | 更多筛选、状态实例、全店托管新建；排除商品的键 `blockedProductIds` 线上读到的每一处都没有（第三十四节），改排除商品的写（`batch-block-product`）没有请求体证据、没做 |
-| QC-03 | 直播控成本创建路径；按 ID 详情读回 | 完整直播列表请求、播前/在播视图、直播真实详情、直播删除 |
+| QC-03 | 直播控成本/放量创建路径（真实写未做）；按 ID 详情读回 | 完整直播列表请求、播前/在播视图、直播真实详情、直播删除 |
 | QC-04 | 标准推广列表 | 非空应答、标准推广的创建/复制/完整编辑契约 |
 | QC-05 | 开关、详情状态/操作许可、诊断、锁定原因 | 关闭/审核/冻结真实样本、审核记录 |
-| QC-06 | 商品控成本/放量、直播控成本创建；整计划编辑（编辑表单的 `ad/update`：商品、AIGC、智能优惠券、开始日期，`plan-edit-*`，B 级、离线） | 复制、素材 / 标题 / 排除素材 / 抖音号的编辑；整计划编辑的请求从没抓到过、未真实执行；前端 ROI 上限建议只记录限制，尚未完整建模 |
+| QC-06 | 商品控成本/放量、直播控成本/放量创建；整计划编辑（编辑表单的 `ad/update`：商品、AIGC、智能优惠券、开始日期，`plan-edit-*`，B 级、离线） | 复制、素材 / 标题 / 排除素材 / 抖音号的编辑；整计划编辑的请求从没抓到过、未真实执行；前端 ROI 上限建议只记录限制，尚未完整建模 |
 | QC-07 | 启停、推商品删除、单计划改名 | 改名原生 UI 来源仍为 C 级，但工具已真实改名并读回；直播删除仍待验。启动与批量写入已在 2026-09-30 夜的验收里真实执行并逐目标读回（只在工具新建的未来开始的测试计划上做过，没有对在投计划写过；[VALIDATION 第二十一节](VALIDATION.md)） |
 | QC-08 | 日预算、ROI 修改及冲突保护 | 出价、地域、投放时间修改的调用体、限制条件和读回字段 |
 | QC-09 | 列表/详情中的关联商品，新建时选商品；选品抽屉 `plan-product-candidates`（页面的可选规则与原因：同抖音号已有全域计划即互斥、全店托管接管、店铺授权、灰置；B 级，2026-10-08 登记、2026-10-09 线上读过，第三十四节） | 在已有计划添加/移除商品（`plan-edit-products`，B 级，2026-10-09 在测试计划上加减过一个商品，第三十五节）的副作用；`plan-create-uni-product` 没有接选品抽屉 |

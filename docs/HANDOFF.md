@@ -1,5 +1,11 @@
 # 交接：新窗口从这里开始
 
+> **2026-12-15（直播全域 NO_BID 创建与控本/放量开关；真实写 0，未提交、未推送）**：[VALIDATION 第九十一节](VALIDATION.md)。
+> - `plan-create-uni-live` 新增 `--mode custom|nobid`（默认 `custom` 不变）与 NO_BID 必填 `--daily-hours`；按当前 `/uni-creation/live` 原始 chunk 实现 `smartBidType 7`、文本 `dailyDeliverySeconds`、直播 `get-suggested-estimate` 及五项 `deliveryExtra`、DEA 326/576、30 元预算下限、`hitLiveNobidAllowList`、AIGC false，跳过 CUSTOM-only ROI 建议。判重改为同抖音号 + 同投放方式（`tc` / `noBid`），CUSTOM 与 NO_BID 可并存。
+> - `plan-switch --to on` 对齐直播表格行真实调用链：推商品仍做 `preCheckOperation`，推直播间行走原生确认后直接开关，不再被本地额外预检硬拦；无效素材、平台锁、单发与独立读回保留。真实只读预检 CUSTOM / NO_BID 各一次均返回 Pass + `operationAdInfoMap`，没有切换计划。
+> - 验收：指定三文件 **114/114**，相关暂停/恢复/生命周期/共享读回 **140/140**。指定真实 NO_BID preview 输出 `executed: false`、`overall: "PREVIEW"`、`platformWrites: 0`、无已有 CUSTOM 误拦截；完整 NO_BID 请求体与建议读已核对。**没有真实 `--execute`**。
+> - 原始 chunk、只读预检和最终 preview 在仓库外 `~/.douyin-engineering/evidence-2026-12-15-live-nobid/`。真实创建应答与真实 NO_BID `ad-detail-plus` 的 `smartBidTypeName` / `dailyDeliverySeconds` 仍未捕获；真实写验证留待另行人工授权。
+
 > **2026-12-07 晚（先读这一段；纯离线补齐 4 项，业务写 0，未线上运行、未提交、未推送）**：[VALIDATION 第九十节](VALIDATION.md)。基于仓库外四份 `--block-writes` 抓包（`rec-resume-system-paused.json`、`rec-auth-apply.json`、`rec-video-tag.json`、`rec-card-video.json`）完成千川 4 项功能补齐，**418 条平台命令（268 读、150 写）：千川 133、罗盘 114、抖店 72、百应 99**，另加 `overview products`：
 > - **开启「系统暂停」计划与追投（`plan-switch` / `heat-switch` / `search-boost-switch`）**：对照 `rec-resume-system-paused.json` `blockedRaw` 实证 `adOptType: 4` / `adDeliveryType: 52`「系统暂停」开启发 `POST /ad/api/pmc/v1/batch_update_operation` `optType: 1`（与普通开启同体）；三命令均放行 `--to on`（`plan-switch` 另支持 `--from system-paused`），在 `currentValue`/状态/预览 `detail`/`notes` 中明确标明原状态为「系统暂停」且不产出恢复回系统暂停的 `restore`，`--to off` 明确拦截。
 > - **新写命令 `qianchuan aweme-auth-apply`（提交直播全域授权申请，QC-14）**：对照 `rec-auth-apply.json` `blockedRaw` 实现 `POST /ad/api/v1/account/uni_prom/apply-uni-prom-auth`（`{"awemeUId":"<uid>","shopId":"","marGoal":2}`，A 级；写前双路读 `get-aweme-list-v2` `action=27` 与 `get_list_uni_prom_auth`，A 级；写响应与待确认行形态 B 级）；**对外操作会向达人发站内信（24 小时有效、不可撤回）**，默认仅预览，已授权或已待确认返 `NO_CHANGE_NEEDED` 防重发，写后耐心读回未见明确状态判 `ACCEPTED_UNVERIFIED`；`--goal product`（`marGoal: 1` 需 `shopId`）未抓包已拒绝。

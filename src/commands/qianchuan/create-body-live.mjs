@@ -123,15 +123,41 @@ export function fragmentLiveAigc(enabled) {
     return { transformer: 'EnableAigcCreativeCreateOrderForUniPromLive', module: 93653, data: { autoManageCmd: { enableAigcCreative: enabled } } };
 }
 
+/** The live estimate field's `EstimateCreateOrderForUniPromLive` (current /uni-creation/live chunk index~108, module 67013): NO_BID only. */
+export function fragmentLiveEstimate(value) {
+    return {
+        transformer: 'EstimateCreateOrderForUniPromLive', module: 67013,
+        data: {
+            deliveryCmds: [{
+                deliveryExtra: {
+                    roi2IsShowEstimate: value?.isShowEstimate, roi2MinEstimateConvert: value.minEstimateConvert, roi2EstimateConvert: value.estimateConvert,
+                    estimateRoi2Goal: value.estimateRoi, minEstimateRoi2Goal: value.minEstimateRoi,
+                },
+            }],
+        },
+    };
+}
+
+/** The live daily-hours field (current /uni-creation/live chunk index~109, module 78798): create sends seconds as TEXT. */
+export function fragmentLiveDailyDeliverySeconds(seconds) {
+    return {
+        transformer: 'DailyDeliverySecondsModel (CreateOrder)', module: 78798,
+        data: { deliveryCmds: [{ deliveryStrategyCmd: { dailyDeliverySeconds: String(seconds) } }] },
+    };
+}
+
 /**
- * The whole 推直播间 create body for these decisions (控成本 only), and the fragments it was merged from, in the order the page runs them: the three form-level
+ * The whole 推直播间 create body for these decisions (CUSTOM and NO_BID), and the fragments it was merged from, in the order the page runs them: the three form-level
  * transformers, then the fields in layout order.
  * @param {object} p
  * @param {string} p.aavid
  * @param {{userId: string, nickName: string}} p.aweme
  * @param {string} p.name          the generated plan name (liveOrderName)
  * @param {string} p.budgetUnits   the day budget in 1/100000 yuan, as text
- * @param {number|string} p.roi
+ * @param {'custom'|'nobid'} [p.bid]  delivery mode (default custom)
+ * @param {number|string|null} p.roi  CUSTOM only
+ * @param {number} [p.dailyDeliverySeconds]  NO_BID: 1800–86400, in 1800-second steps
+ * @param {object} [p.estimate]  NO_BID: the five values read from the live get-suggested-estimate
  * @param {{scheduleType: number, startDate?: number|null, endDate?: number|null}} p.schedule
  * @param {number} p.qcpx          1 or 2
  * @param {boolean} p.aigc
@@ -139,21 +165,30 @@ export function fragmentLiveAigc(enabled) {
  * @param {number} [p.deepExternalAction]  the DEA field's create default (uni_net_roi_nobid_adv ? 576 : 326)
  */
 export function buildUniLiveBody(p) {
-    if (p.bid !== undefined && p.bid !== 'custom') throw new TypeError(`buildUniLiveBody: only the custom bid is built (got ${String(p.bid).slice(0, 40)})`);
-    if (p.roi === null || p.roi === undefined) throw new TypeError('buildUniLiveBody: a 控成本 plan needs its ROI goal');
+    const bid = p.bid ?? 'custom';
+    if (bid !== 'custom' && bid !== 'nobid') throw new TypeError(`buildUniLiveBody: bid must be custom or nobid (got ${String(bid).slice(0, 40)})`);
+    if (bid === 'custom' && (p.roi === null || p.roi === undefined)) throw new TypeError('buildUniLiveBody: a 控成本 plan needs its ROI goal');
+    if (bid === 'nobid' && p.roi !== null && p.roi !== undefined) throw new TypeError('buildUniLiveBody: a 放量 plan has no ROI goal (its field is hidden on the page)');
+    if (bid === 'nobid' && (!Number.isSafeInteger(p.dailyDeliverySeconds) || p.dailyDeliverySeconds < 1800 || p.dailyDeliverySeconds > 86400 || p.dailyDeliverySeconds % 1800 !== 0)) {
+        throw new TypeError('buildUniLiveBody: a 放量 plan needs dailyDeliverySeconds in whole half-hours, 0.5 to 24 hours');
+    }
+    if (bid === 'nobid' && (p.estimate === null || p.estimate === undefined)) throw new TypeError('buildUniLiveBody: a 放量 plan needs its 权益预估');
     const { userId, nickName } = p.aweme;
+    const smartBidType = SMART_BID_TYPES[bid];
     const fragments = [
         fragmentLiveBase({ aavid: p.aavid, userId, nickName }),
         fragmentLiveOrderName(p.name),
         fragmentUtm(),
         fragmentAweme({ userId }),
         fragmentLiveDeepExternalAction(p.deepExternalAction ?? EXTERNAL_ACTION_LIVE_PAY_ROI),
-        fragmentSmartBidType(SMART_BID_TYPES.custom),
+        fragmentSmartBidType(smartBidType),
         fragmentLiveCostItems([]),
         fragmentBudget(p.budgetUnits),
-        fragmentRoiGoal(p.roi),
-        fragmentLiveRoiType(SMART_BID_TYPES.custom),
+        ...(bid === 'nobid' ? [fragmentLiveEstimate(p.estimate)] : []),
+        ...(bid === 'custom' ? [fragmentRoiGoal(p.roi)] : []),
+        fragmentLiveRoiType(smartBidType),
         fragmentSchedule(p.schedule),
+        ...(bid === 'nobid' ? [fragmentLiveDailyDeliverySeconds(p.dailyDeliverySeconds)] : []),
         fragmentQcpx(p.qcpx),
         fragmentLiveMaterialType(p.materialTypes),
         fragmentLiveMaterials({ userId }),
@@ -185,10 +220,10 @@ export function liveMaterialTypes({ authTypes, defaultOpenMaterialType }) {
 }
 
 /**
- * The AIGC value the page sets for a NEW 推直播间 plan (index~96.c258eb5f.js @61738, reaction `EnableAigcCreativeValueForUniPromLive`): false for 放量 (not built
- * here), a 合作达人 (auth type 3), a 合作达人-直播 (5), a 官方 account that is not the create-aweme kind (政媒号); true otherwise.
+ * The AIGC value the page sets for a NEW 推直播间 plan (index~96.c258eb5f.js @61738, reaction `EnableAigcCreativeValueForUniPromLive`): false for 放量, a 合作达人 (auth type 3), a 合作达人-直播 (5), a 官方 account that is not the create-aweme kind (政媒号); true otherwise.
  */
-export function defaultAigcLive({ authTypes, highestAuthType }) {
+export function defaultAigcLive({ authTypes, highestAuthType, bid = 'custom' }) {
+    if (bid === 'nobid') return false;
     const types = authTypes ?? [];
     if (types.includes(3) || types.includes(5)) return false;
     if (types.includes(1) && highestAuthType !== HIGHEST_ACCOUNT_AUTH_AND_CREATE) return false;
@@ -199,7 +234,8 @@ export function defaultAigcLive({ authTypes, highestAuthType }) {
  * The page's own eligibility rule for the chosen 抖音号 on the 推直播间 page (module 47489, index~101.3f084509.js @59610), from a raw list row of
  * get-aweme-list-v2 (marGoal 2), with the page's words for the PC entry. Returns the reason, or null when the row passes.
  */
-export function liveAwemeIneligibleReason(row) {
+export function liveAwemeIneligibleReason(row, bid = 'custom') {
+    if (bid !== 'custom' && bid !== 'nobid') throw new TypeError(`liveAwemeIneligibleReason: bid must be custom or nobid (got ${String(bid).slice(0, 40)})`);
     if (!row || !row.userId) return '暂无可投抖音号，不可进行直播全域投放';
     if (row.anchorLimitInfo?.isAnchorLivePermissionLimit) return '该抖音号暂无直播带货权限，该权限不等同于橱窗带货权限，更多开通条件请点击蓝色文字查看';
     const { applyType, canControl } = row.uniPromApplyInfo ?? {};
@@ -207,7 +243,14 @@ export function liveAwemeIneligibleReason(row) {
     if (applyType === 1 || applyType === 2) return '暂无该抖音号直播全域投放权限，不可进行直播全域投放';
     if (canControl) return '暂无该抖音号直播全域投放权限，该抖音号权限已授权给其他账户，不可进行直播全域投放';
     if (row.uniPromLimitInfo?.isOverallMarketingAdCreated) return '该抖音号已经投放了直播乘方计划, 不可进行直播全域投放';
-    if (row.uniPromLimitInfo?.isRoi2GroupCreated) return '该抖音号已存在直播全域投放， 不可进行直播全域投放';
+    const limit = row.uniPromLimitInfo;
+    // The current page exposes one limit per delivery mode. The aggregate isRoi2GroupCreated is true for either mode, so it cannot
+    // block both. Keep its legacy CUSTOM-only fallback only when NO_BID is not the mode that exists (the old row and its tests carry
+    // the aggregate without either specific limit).
+    if (bid === 'nobid' && limit?.noBid?.isLimitEffective) return '该抖音号已存在直播全域放量投放，不可重复创建';
+    if (bid === 'custom' && (limit?.tc?.isLimitEffective || (limit?.isRoi2GroupCreated && !limit?.noBid?.isLimitEffective))) {
+        return '该抖音号已存在直播全域投放， 不可进行直播全域投放';
+    }
     return null;
 }
 

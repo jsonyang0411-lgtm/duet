@@ -366,6 +366,12 @@ export function planFacts(json, id, what) {
         if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v)) return Number(v);
         throw schemaMismatch(what, `"${name}" is ${kind(v)}${typeof v === 'string' ? ' (not a number)' : ''}, not a number`);
     };
+    const optionalNum = (name) => {
+        const v = info[name];
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+        if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+        return null; // a new, optional projection: legacy reads do not gain a new schema rejection
+    };
     // planDetail has already refused a goodsInfos that is not a list of rows with an id
     const productIds = data.goodsInfos === undefined || data.goodsInfos === null ? null : data.goodsInfos.map((g, i) => idText(g.id, what, `goodsInfos[${i}].id`));
     let awemeUserIds = null;
@@ -383,6 +389,8 @@ export function planFacts(json, id, what) {
         budget: digitsText(info.budget, what, 'budget'),
         budgetMode: num('budgetMode'),
         smartBidType: num('smartBidType'),
+        smartBidTypeName: typeof info.smartBidTypeName === 'string' ? info.smartBidTypeName : null,
+        dailyDeliverySeconds: optionalNum('dailyDeliverySeconds'),
         ecpRoi2Goal: num('ecpRoi2Goal'),
         deepExternalAction: num('deepExternalAction'),
         scheduleType: num('scheduleType'),

@@ -73,6 +73,8 @@ export const DEA_FLAG = 'uni_net_roi_nobid_adv';
 export const LIVE_ROI_RANGE = Object.freeze({ min: 0.01, max: 10000 });
 /** The 控成本 budget range when the platform names none, in yuan: zQ 300 and RV 999999999.99 (module 70247, index~98 @18108; module 84393 `G7` @36255). */
 export const LIVE_BUDGET_RANGE = Object.freeze({ min: 300, max: 999999999.99 });
+/** The NO_BID default range: module 84393 chooses module 70247 dM = 30 for NO_BID, zQ = 300 for CUSTOM. */
+export const LIVE_NOBID_BUDGET_RANGE = Object.freeze({ min: 30, max: 999999999.99 });
 
 /**
  * An amount in cents as currency.js holds it at its default precision 2 (module 9744: the value times 100, `toFixed(4)`, then Math.round), the way the page's range rules compare
@@ -180,8 +182,9 @@ export function liveDeaDefault(whitelist, what = '千川功能白名单 get-whit
 }
 
 /** The page's query for a 控成本 create (index~98 @23928), in its order; `adId` is undefined on a create and axios leaves it out. The request layer adds aavid and gfversion. */
-export function liveBudgetQuery(userId, deepExternalAction) {
-    return { awemeId: userId ?? '0', smartBidType: SMART_BID_TYPES.custom, marGoal: MAR_GOAL_LIVE, externalAction: EXTERNAL_ACTION_LIVE_SUCCESS_ORDER_PAY, deepExternalAction };
+export function liveBudgetQuery(userId, deepExternalAction, bid = 'custom') {
+    if (bid !== 'custom' && bid !== 'nobid') throw new TypeError(`liveBudgetQuery: bid must be custom or nobid (got ${String(bid).slice(0, 40)})`);
+    return { awemeId: userId ?? '0', smartBidType: SMART_BID_TYPES[bid], marGoal: MAR_GOAL_LIVE, externalAction: EXTERNAL_ACTION_LIVE_SUCCESS_ORDER_PAY, deepExternalAction };
 }
 
 const noBudget = (reason, over = {}) => ({ available: false, reason, budget: null, suggestedBudget: null, budgetMin: null, budgetMax: null, budgetMinText: null, ...over });
@@ -193,7 +196,8 @@ const noBudget = (reason, over = {}) => ({ available: false, reason, budget: nul
  * `available: false` with the reason; a value of the wrong type is SCHEMA_MISMATCH.
  * @returns {{ available: boolean, reason: string|null, budget: number|string|null, suggestedBudget: number|null, budgetMin: number|null, budgetMax: number|null, budgetMinText: string|null }}
  */
-export function liveBudgetFromAnswer(json, what) {
+export function liveBudgetFromAnswer(json, what, bid = 'custom') {
+    if (bid !== 'custom' && bid !== 'nobid') throw new TypeError(`liveBudgetFromAnswer: bid must be custom or nobid (got ${String(bid).slice(0, 40)})`);
     const data = json?.data;
     if (data === undefined || data === null) return noBudget('the answer carries no data');
     if (!isObject(data)) throw schemaMismatch(what, `"data" is ${kind(data)}, not an object`);
@@ -204,7 +208,8 @@ export function liveBudgetFromAnswer(json, what) {
         return noBudget('the answer names no budget (the page then keeps no suggestion and holds its own range)', { budgetMin, budgetMax, budgetMinText });
     }
     const raw = data.budget === null ? 0 : numberLike(data.budget, what, 'budget');
-    const clamped = Math.max(Math.min(raw, LIVE_BUDGET_RANGE.max), LIVE_BUDGET_RANGE.min);
+    const range = bid === 'nobid' ? LIVE_NOBID_BUDGET_RANGE : LIVE_BUDGET_RANGE;
+    const clamped = Math.max(Math.min(raw, range.max), range.min);
     const suggestedBudget = Math.round(Number(clamped.toFixed(4))); // currency.js at precision 0
     return { available: true, reason: null, budget: data.budget, suggestedBudget, budgetMin, budgetMax, budgetMinText };
 }
@@ -213,15 +218,15 @@ export function liveBudgetFromAnswer(json, what) {
  * Ask the platform the way the page asks for this 抖音号 (`deepExternalAction`: liveDeaDefault) and read the answer. A business refusal is `available: false` with the platform's words
  * (the page asks with checkStatusCode false and keeps its defaults); a wall, a lost login, a changed answer and every other failure throw.
  */
-export async function readLiveSuggestedBudget(t, account, { userId, deepExternalAction }, what = '直播建议预算 get-suggested-budget') {
+export async function readLiveSuggestedBudget(t, account, { userId, deepExternalAction, bid = 'custom' }, what = '直播建议预算 get-suggested-budget') {
     let json;
     try {
-        json = await readJson(t, site, accountGet(site, account, PATHS.suggestedBudget, liveBudgetQuery(userId, deepExternalAction)), { what });
+        json = await readJson(t, site, accountGet(site, account, PATHS.suggestedBudget, liveBudgetQuery(userId, deepExternalAction, bid)), { what });
     } catch (err) {
         if (err instanceof DyError && err.code === 'PLATFORM_ERROR') return noBudget(`the platform refused the read (${err.message})`);
         throw err;
     }
-    return liveBudgetFromAnswer(json, what);
+    return liveBudgetFromAnswer(json, what, bid);
 }
 
 /**
@@ -230,26 +235,28 @@ export async function readLiveSuggestedBudget(t, account, { userId, deepExternal
  * sentence to show when the platform's range was not read, or named only in part.
  * @returns {{ min: number, max: number, minFromPlatform: boolean, maxFromPlatform: boolean, range: string, verdict: 'ok'|'warning'|'blocked', blocked: string|null, warning: string|null, unread: string|null }}
  */
-export function liveBudgetCheck(units, suggestion) {
+export function liveBudgetCheck(units, suggestion, bid = 'custom') {
+    if (bid !== 'custom' && bid !== 'nobid') throw new TypeError(`liveBudgetCheck: bid must be custom or nobid (got ${String(bid).slice(0, 40)})`);
     const read = suggestion?.available === true;
+    const defaults = bid === 'nobid' ? LIVE_NOBID_BUDGET_RANGE : LIVE_BUDGET_RANGE;
     const minFromPlatform = read && Boolean(suggestion.budgetMin);
     const maxFromPlatform = read && Boolean(suggestion.budgetMax);
-    const min = minFromPlatform ? suggestion.budgetMin : LIVE_BUDGET_RANGE.min;
-    const max = maxFromPlatform ? suggestion.budgetMax : LIVE_BUDGET_RANGE.max;
+    const min = minFromPlatform ? suggestion.budgetMin : defaults.min;
+    const max = maxFromPlatform ? suggestion.budgetMax : defaults.max;
     const minText = minFromPlatform && suggestion.budgetMinText !== null ? suggestion.budgetMinText : String(min);
     const words = `预算不少于${minText}元，不超过${enDigits(max)}元，请正确输入`;
     let unread = null;
     if (!read) {
-        unread = `the platform's budget range was NOT read (get-suggested-budget: ${suggestion?.reason ?? 'not asked'}): the budget was checked against the page's own range 300 ~ 999,999,999.99 only, `
+        unread = `the platform's budget range was NOT read (get-suggested-budget: ${suggestion?.reason ?? 'not asked'}): the budget was checked against the page's own range ${defaults.min} ~ ${enDigits(defaults.max)} only, `
             + 'as the page does without a suggestion; the platform decides at the create';
     } else if (!minFromPlatform || !maxFromPlatform) {
-        const sides = [...(minFromPlatform ? [] : ['budgetMin (the page\'s 300 holds)']), ...(maxFromPlatform ? [] : ['budgetMax (the page\'s 999,999,999.99 holds)'])];
+        const sides = [...(minFromPlatform ? [] : [`budgetMin (the page's ${defaults.min} holds)`]), ...(maxFromPlatform ? [] : [`budgetMax (the page's ${enDigits(defaults.max)} holds)`])];
         unread = `get-suggested-budget names no ${sides.join(' and no ')}: so does this run`;
     }
     const out = { min, max, minFromPlatform, maxFromPlatform, range: `${minText} ~ ${enDigits(max)}`, verdict: 'ok', blocked: null, warning: null, unread };
     const cents = Number(BigInt(units) / 1000n);
     if (cents < pageCents(min) || cents > pageCents(max)) return { ...out, verdict: 'blocked', blocked: words };
-    if (read && cents < suggestion.suggestedBudget * 100) {
+    if (bid === 'custom' && read && cents < suggestion.suggestedBudget * 100) {
         return {
             ...out, verdict: 'warning',
             warning: `the budget ${cents / 100} yuan is below the platform's suggested budget ${suggestion.suggestedBudget} yuan: the page only WARNS (it lets the plan be published): `
@@ -257,6 +264,41 @@ export function liveBudgetCheck(units, suggestion) {
         };
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The NO_BID estimate (the live page's own get-suggested-estimate and the five fields its create transformer sends)
+
+/** Current live-page query (index~107, SuggestEstimateForUniPromLive): budget and seconds are numbers in this GET. */
+export function liveEstimateQuery({ userId, budgetYuan, dailyDeliverySeconds, deepExternalAction }) {
+    return {
+        marGoal: MAR_GOAL_LIVE, smartBidType: SMART_BID_TYPES.nobid, budget: Number(budgetYuan), dailyDeliverySeconds,
+        awemeId: userId || '0', deepExternalAction,
+    };
+}
+
+const estimateScalar = (v) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+
+/** Strict because these values feed deliveryExtra in the create body; an absent optional scalar stays undefined and drops out. */
+export function liveEstimateFromAnswer(json, what) {
+    const data = json?.data;
+    if (!isObject(data)) throw schemaMismatch(what, `"data" is ${kind(data)}, not an object`);
+    if (typeof data.isShowEstimate !== 'boolean') throw schemaMismatch(what, `"isShowEstimate" is ${kind(data.isShowEstimate)}, not a boolean`);
+    for (const name of ['minEstimateConvert', 'estimateConvert', 'estimateRoi', 'minEstimateRoi']) {
+        const v = data[name];
+        if (v !== undefined && v !== null && !estimateScalar(v)) throw schemaMismatch(what, `"${name}" is ${kind(v)}, not a string, number or boolean`);
+    }
+    return {
+        isShowEstimate: data.isShowEstimate, minEstimateConvert: data.minEstimateConvert, estimateConvert: data.estimateConvert,
+        estimateRoi: data.estimateRoi, minEstimateRoi: data.minEstimateRoi,
+    };
+}
+
+/** One read-only GET; the create body cannot be built without this NO_BID estimate. */
+export async function readLiveSuggestedEstimate(t, account, input) {
+    const what = '直播放量权益预估 get-suggested-estimate';
+    const json = await readJson(t, site, accountGet(site, account, PATHS.suggestedEstimate, liveEstimateQuery(input)), { what });
+    return liveEstimateFromAnswer(json, what);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
