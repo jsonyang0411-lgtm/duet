@@ -67,7 +67,7 @@ export const options = {
 
 export const help = `dy qianchuan heat-bid — change the bid of a 控成本 素材追投 task (直播间成交) of a 推直播间 plan (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 with --scene overall)
   --task <task id>     the task (digits; ONE) — the "id" of a row of qianchuan heat-tasks --id <plan>
   --to <yuan>          the bid (元/成交) the task should have: plain digits with at most two decimals, 0.1 to 10000 (the page's own limits)
   --from <yuan>        (optional) the bid the task is approved to have NOW: a task that no longer reads it is not written
@@ -172,7 +172,7 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: [taskId], pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, ...reuse });
+        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: [taskId], pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, allowOverall: true, ...reuse });
         const listing = await read({});
         const quotaFlag = flagValue(await readWhitelist(t, account), QUOTA_FLAG);
         const entry = findHeatTask(listing, taskId);

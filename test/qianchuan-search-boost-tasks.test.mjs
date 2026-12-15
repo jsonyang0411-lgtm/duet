@@ -9,7 +9,7 @@ import { main } from '../src/cli.mjs';
 import { pageFactory } from './qianchuan-write-helpers.mjs';
 import {
     AAVID, CONFIG_NAMES, CONFIG_PATH, DATASET, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, MODULE, OTHER_SHOP, OVERALL, PRODUCT, SHOP, T1, T2, T3,
-    freshSearchBoost, get, makeSearchBoostGo, noSecrets, post, searchBoostPlatform, searchTask, sentTo, today,
+    capturedSearchBoostConfig, freshSearchBoost, get, makeSearchBoostGo, noSecrets, post, searchBoostPlatform, searchTask, sentTo, today,
 } from './qianchuan-search-boost-helpers.mjs';
 
 const go = makeSearchBoostGo(searchBoostTasks, 'search-boost-tasks');
@@ -129,14 +129,32 @@ test('row projection extracts status, adOptType, budget, ROI goal, compensate, o
     assert.equal(t3.status.group, 'ended');
 });
 
-test('non-live and overall (乘方) plans are refused as NOT_MODELLED before asking config or list', async () => {
-    for (const [id, pattern] of [[PRODUCT, /not a 推直播间 plan/], [OVERALL, /乘方 plan/]]) {
-        const r = await go(['--id', id], freshSearchBoost());
-        assert.equal(r.code, 1);
-        assert.match(r.err, /NOT_MODELLED/);
-        assert.match(r.err, pattern);
-        assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
-    }
+test('a non-live plan is refused as NOT_MODELLED before asking config or list', async () => {
+    const r = await go(['--id', PRODUCT], freshSearchBoost());
+    assert.equal(r.code, 1);
+    assert.match(r.err, /NOT_MODELLED/);
+    assert.match(r.err, /not a 推直播间 plan/);
+    assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
+});
+
+test('乘方推直播间计划（adlabScene 1）：读乘方列配置模块 7661915318016770074，列表体与全域同构、数据集 overall_live_roi2_grab_first_screen_list，不带 _origin_ajax_ 与 body 内 aavid（2026-12-15 实抓）', async () => {
+    const configMode = (body) => {
+        const conf = capturedSearchBoostConfig();
+        conf.data.ModuleInfo.ModuleId = body.ModuleId;
+        conf.data.ModuleInfo.DataSetInfo.Identifier = body.ModuleId === '7661915318016770074' ? 'overall_live_roi2_grab_first_screen_list' : DATASET;
+        return conf;
+    };
+    const r = await go(['--id', OVERALL], freshSearchBoost({ configMode, tasks: { [OVERALL]: [searchTask({ id: T1 })] } }));
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(JSON.parse(sentTo(r, CONFIG_PATH)[0].body), { ModuleId: '7661915318016770074' });
+    const list = JSON.parse(sentTo(r, LIST_PATH)[0].body);
+    assert.deepEqual(Object.keys(list), ['UseNewChain', 'Params']);
+    assert.equal(list.Params.SophonxDataSetKey, 'overall_live_roi2_grab_first_screen_list');
+    assert.deepEqual(list.Params.AdFilter.AssistTaskFilter, { PrimaryAID: OVERALL, AssistTaskScene: 3 });
+    assert.deepEqual(list.Params.ListAdsModules, [10, 31, 39, 36]);
+    const res = r.json();
+    assert.equal(res.returned, 1);
+    assert.match(res.evidence.list.basis, /乘方 detail page/);
 });
 
 test('primary plan id appearing in adInfos throws SCHEMA_MISMATCH; wrong-scene row is marked unrecognised', async () => {

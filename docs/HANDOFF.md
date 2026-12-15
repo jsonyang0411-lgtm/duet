@@ -1,5 +1,10 @@
 # 交接：新窗口从这里开始
 
+> **2026-12-15 夜（千川乘方 · 推直播间 adlabScene 1 读写适配；业务写 0）**：[VALIDATION 第九十四节](VALIDATION.md)，对照地图 [OVERALL_LIVE_MAP.md](OVERALL_LIVE_MAP.md)。
+> - 已支持乘方推直播间：`uni-live-campaigns --scene overall|all`（列表 + overall/basic/综合营销口径）、`heat-tasks`、`boost-tasks`、`search-boost-tasks`；写的预览 `heat-switch` / `heat-bid` / `heat-edit` / `heat-stop`、`plan-roi` / `plan-budget` / `plan-switch` 与乘方页实抓（被拦截）的请求体一致。
+> - 仍未建模：`heat-start` / `boost-start`（未开播不开放新建）、`boost-stop` / `boost-edit`（无进行中任务）、search-boost 写、`plan-live-videos` 系列（乘方素材页另一数据集）。下次开播时补抓。
+> - 原有失败（本轮未动，干净 HEAD 同样失败）：`qianchuan-overall-upgrade-differential` 两项基线不符、`w0-tools-mutants` 挂起用例计时一项；`capture-interrupt` 偶发超时。
+
 > **2026-12-15（直播全域 NO_BID 创建与控本/放量开关；真实写 0）**：[VALIDATION 第九十三节](VALIDATION.md)。
 > - `plan-create-uni-live` 新增 `--mode custom|nobid`（默认 `custom` 不变）与 NO_BID 必填 `--daily-hours`；按当前 `/uni-creation/live` 原始 chunk 实现 `smartBidType 7`、文本 `dailyDeliverySeconds`、直播 `get-suggested-estimate` 及五项 `deliveryExtra`、DEA 326/576、30 元预算下限、`hitLiveNobidAllowList`、AIGC false，跳过 CUSTOM-only ROI 建议。判重改为同抖音号 + 同投放方式（`tc` / `noBid`），CUSTOM 与 NO_BID 可并存。
 > - `plan-switch --to on` 对齐直播表格行真实调用链：推商品仍做 `preCheckOperation`，推直播间行走原生确认后直接开关，不再被本地额外预检硬拦；无效素材、平台锁、单发与独立读回保留。真实只读预检 CUSTOM / NO_BID 各一次均返回 Pass + `operationAdInfoMap`，没有切换计划。

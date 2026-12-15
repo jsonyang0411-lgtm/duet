@@ -109,6 +109,14 @@ export const capturedConfig = () => ({
 });
 
 /** The 34 metric names of the captured configuration, in its order. */
+/** 乘方推直播间的素材追投列配置应答（configMode 用）：模块按请求原样回答，7600300037932597298 的数据集为 overall_live_combine_heat（2026-12-15 实抓名称），指标沿用全域夹具。 */
+export const overallHeatConfig = (body) => {
+    const conf = capturedConfig();
+    conf.data.ModuleInfo.ModuleId = body.ModuleId;
+    conf.data.ModuleInfo.DataSetInfo.Identifier = body.ModuleId === '7600300037932597298' ? 'overall_live_combine_heat' : DATASET;
+    return conf;
+};
+
 export const CAPTURED_NAMES = capturedConfig().data.ModuleInfo.DataSetInfo.DataSetGroupInfos.flatMap((g) => g.MetricOrDimension.map((m) => m.Name));
 
 const allowed = () => ({ visible: true, editable: true, reason: '' });

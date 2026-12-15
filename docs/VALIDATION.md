@@ -3032,3 +3032,13 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 4. **离线验收**：指定命令 `node --test test/qianchuan-create-live.test.mjs test/qianchuan-create-live-suggest.test.mjs test/qianchuan-plan-switch.test.mjs` → **114/114 通过**；相关 `pause-after-create`、直播生命周期、共享 create reads 与推商品创建回归 → **140/140 通过**。新增覆盖 usage、NO_BID preview/fake execute/read-back/pause、双向判重和两种模式 off/on 切换。
 5. **真实只读 preview**：按本轮指定对象与参数运行，不带 `--execute`；结果 `executed: false`、`overall: "PREVIEW"`、条目 `PREVIEW`、`platformWrites: 0`、`blocked: []`，请求含 `smartBidType: 7`、正确预算单位、`dailyDeliverySeconds: "21600"`、DEA 与 `deliveryExtra`，ROI 建议未调用。**全程真实业务写 0，未提交、未推送。**
 6. **边界**：创建请求与应答尚无真实 wire capture，真实 NO_BID `ad-detail-plus` 是否携带 `smartBidTypeName` / `dailyDeliverySeconds` 未实证；结果 `evidence / warnings` 明示。真实创建和开关 `--execute` 留待另行人工授权，不由本轮验证推定可用。
+
+## 九十四、千川乘方 · 推直播间（adlabScene 1）读写适配（2026-12-15 夜；真实只读 + 拦截下的页面写，业务写 0）
+
+1. **对象**：计划 1883430945123383（当日 22:13 升级为乘方，直播间未开播）。对照地图见 [OVERALL_LIVE_MAP.md](OVERALL_LIVE_MAP.md)。
+2. **只读实抓**（A）：乘方列表 `list-summary` + `list-required`（`overall_roi_promotion_list_for_live_v2`）；详情「调控」三个子页签：素材追投 `overall_live_combine_heat`（模块 7600300037932597298）、一键调速 `overall_live_roi2_onekeyspeed`（7664692111421243402）、搜索抢首屏 `overall_live_roi2_grab_first_screen_list`（7661915318016770074）；「素材」页签 `overall_roi_promotion_matrial_tab_live`（7580267836992487462，未建模）。三个调控列表与全域逐键同构，只换数据集，React 页的请求体不带 `_origin_ajax_` 和 aavid。
+3. **写请求实抓**（A(req)，全部在工具自开的后台标签页里截下并让它失败）：追投开启 optType 1、追投编辑 `update-uni-prom-assist-task`、追投改出价 `batch_update_bid`、计划 ROI、计划预算、计划开关（optType 2）。用 `capture --block-writes --script` 时，武装后读 POST 也被拦，编辑抽屉加载不出来，所以后几项改用自开标签页 + 千川读接口白名单的一次性脚本完成（未进仓库）。逃逸：只有埋点主机。
+4. **读回**：计划 ROI 17.8、预算 300000、开关开；任务 1884633056947335 出价 55、手动暂停；任务 1884638882438428 出价 60。均与抓包前相同。
+5. **实跑**：`uni-live-campaigns --scene overall` 读出该计划（adlabScene 1、roi2Goal 17.8、stats 齐全）；`heat-tasks` 441 个任务、`boost-tasks` 10 个、`search-boost-tasks` 1 个，均为 complete。预览（未带 `--execute`）：heat-switch on、heat-bid 与实抓逐字一致；heat-edit 键序结构一致；plan-roi 逐字一致；plan-budget / plan-switch 同构；heat-stop 因任务无「结束调控」标志判 blocked。
+6. **离线**：新增 `test/qianchuan-live-overall-campaigns.test.mjs`，并在 heat-tasks / heat-bid / heat-stop / boost-tasks / search-boost-tasks 测试里补了乘方用例；全量 `npm test` 的剩余失败全部是原有失败（见 HANDOFF 页首）。
+

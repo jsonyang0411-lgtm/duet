@@ -387,6 +387,30 @@ export const LIVE_RAISE_METRIC_META = Object.freeze([
     Object.freeze({ name: 'total_refund_order_gmv_for_roi2_1h_rate_assist', key: 'totalRefundOrderGmvForRoi21HRateAssist', label: '调控1小时内退款率', unit: 'Percent', unitCode: 10 }),
 ]);
 export const LIVE_RAISE_METRICS = Object.freeze(LIVE_RAISE_METRIC_META.map((m) => m.name));
+
+// 乘方推直播间计划（adlabScene 1）的一键调速：2026-12-15 在 React 乘方详情页 /overall-prom/detail（调控 → 一键调速）实抓请求与应答
+// （证据 ~/.douyin-engineering/evidence-2026-12-15/tabrec-1.json）。列配置 getUserConfAndDataSet { ModuleId: "7664692111421243402", FilterParams } → 数据集 overall_live_roi2_onekeyspeed；
+// 列表请求与全域逐键同构：{ UseNewChain: true, Params: { SophonxDataSetKey: "overall_live_roi2_onekeyspeed", AdFilter: { MarGoal: 2, DataTimeRange, AssistTaskFilter: { PrimaryAID, AssistTaskScene: 1 } },
+// OrderBy, PageParams(10), Metrics[17], ListAdsModules: [10, 31] } }（不带 _origin_ajax_ 与 body 内 aavid）。Metrics 是页面选中的 17 列：全域 14 个 + 3 个综合营销指标，顺序照抓包。
+// 应答与全域同形（pagination.totalNum / totalPage，任务行 assistTaskInfoMap["1"].operation，任务本身 adlabScene 0），同一解析器读。
+export const OVERALL_LIVE_RAISE_MODULE_ID = '7664692111421243402';
+export const OVERALL_LIVE_RAISE_DATASET = 'overall_live_roi2_onekeyspeed';
+const OVERALL_RAISE_EXTRA_META = Object.freeze([
+    Object.freeze({ name: 'stat_cost_for_overall_roi2_assist', key: 'statCostForOverallRoi2Assist', label: '调控综合成本', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_prepay_and_pay_settle_overall_roi2_1h_assist', key: 'totalPrepayAndPaySettleOverallRoi21HAssist', label: '调控综合营销ROI', unit: 'None', unitCode: 0 }),
+    Object.freeze({ name: 'total_cost_per_pay_order_settle_for_overall_roi2_1h_assist', key: 'totalCostPerPayOrderSettleForOverallRoi21HAssist', label: '调控综合订单成本', unit: 'Yuan', unitCode: 3 }),
+]);
+/** 乘方一键调速页面实发的 17 个 Metrics（顺序照抓包）。 */
+export const OVERALL_LIVE_RAISE_METRICS = Object.freeze([
+    'show_cnt_for_roi2_assist', 'click_cnt_for_roi2_assist', 'ctr_for_roi2_assist', 'convert_rate_for_roi2_assist', 'stat_cost_for_roi2_assist', 'total_pay_order_count_for_roi2_assist',
+    'total_pay_order_gmv_include_coupon_for_roi2_assist', 'total_prepay_and_pay_order_roi2_assist', 'total_cost_per_pay_order_for_roi2_assist', 'total_pay_order_gmv_for_roi2_assist',
+    'total_pay_order_coupon_amount_for_roi2_assist', 'stat_cost_for_overall_roi2_assist', 'total_prepay_and_pay_settle_overall_roi2_1h_assist',
+    'total_cost_per_pay_order_settle_for_overall_roi2_1h_assist', 'total_order_settle_amount_for_roi2_1h_assist', 'total_prepay_and_pay_settle_roi2_1h_assist',
+    'total_refund_order_gmv_for_roi2_1h_rate_assist',
+]);
+const metaByName = new Map([...LIVE_RAISE_METRIC_META, ...OVERALL_RAISE_EXTRA_META].map((m) => [m.name, m]));
+/** 乘方一键调速每列的元数据（按页面顺序）。 */
+export const OVERALL_LIVE_RAISE_METRIC_META = Object.freeze(OVERALL_LIVE_RAISE_METRICS.map((n) => metaByName.get(n)));
 export const LIVE_RAISE_ENDED = Object.freeze([51, 12, 56]);
 export const LIVE_RAISE_DELETED = 4;
 /** 调控失败 / 审核不通过 in the 素材追投 tab's status table (heat-tasks-common.mjs STATUS_TABLE): a task that failed is not running. */
@@ -395,20 +419,18 @@ export const LIVE_RAISE_FAILED = 41;
 export const LIVE_RAISE_MAX_PAGES = 5;
 
 /** The captured list body, keys in the captured order. Defaults to page 1, pageSize 10 (as captured on the page). */
-export function liveRaiseListBody({ aavid, planId, day, page = 1, pageSize = LIVE_RAISE_PAGE_SIZE }) {
+export function liveRaiseListBody({ aavid, planId, day, page = 1, pageSize = LIVE_RAISE_PAGE_SIZE, overall = false }) {
     if (typeof planId !== 'string' || !/^[1-9]\d{0,31}$/.test(planId)) throw new TypeError('liveRaiseListBody: planId must be a plan id as text');
     if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new TypeError('liveRaiseListBody: day must be YYYY-MM-DD');
     if (!Number.isSafeInteger(page) || page < 1) throw new TypeError('liveRaiseListBody: page must be a whole number of 1 or more');
     if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new TypeError('liveRaiseListBody: pageSize must be a whole number from 1 to 100');
-    return {
-        _origin_ajax_: 1, UseNewChain: true,
-        Params: {
-            SophonxDataSetKey: LIVE_RAISE_DATASET,
-            AdFilter: { MarGoal: MAR_GOAL_LIVE, DataTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` }, AssistTaskFilter: { PrimaryAID: planId, AssistTaskScene: SCENE_RAISE } },
-            OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: page, PageSize: pageSize }, Metrics: [...LIVE_RAISE_METRICS], ListAdsModules: [10, 31],
-        },
-        aavid,
+    const params = {
+        SophonxDataSetKey: overall ? OVERALL_LIVE_RAISE_DATASET : LIVE_RAISE_DATASET,
+        AdFilter: { MarGoal: MAR_GOAL_LIVE, DataTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` }, AssistTaskFilter: { PrimaryAID: planId, AssistTaskScene: SCENE_RAISE } },
+        OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: page, PageSize: pageSize }, Metrics: [...(overall ? OVERALL_LIVE_RAISE_METRICS : LIVE_RAISE_METRICS)], ListAdsModules: [10, 31],
     };
+    // 乘方详情页（React）实抓形态：不带 _origin_ajax_ 与 body 内 aavid
+    return overall ? { UseNewChain: true, Params: params } : { _origin_ajax_: 1, UseNewChain: true, Params: params, aavid };
 }
 
 /** One editable flag of a row's `operation` block (`editOperation` / `budgetEditOperation`): { editable, msg } or null when absent. */
@@ -436,7 +458,7 @@ function optionalInt(row, field, at, what) {
     return v;
 }
 
-function liveRaiseStatsOf(stats, at, what, { strict = false } = {}) {
+function liveRaiseStatsOf(stats, at, what, { strict = false, meta = LIVE_RAISE_METRIC_META } = {}) {
     const sent = stats !== undefined && stats !== null;
     if (sent && !isObject(stats)) throw mismatch(what, `${at}: its adStatsMap entry is not an object`);
     const bag = sent ? stats.metrics : undefined;
@@ -444,7 +466,7 @@ function liveRaiseStatsOf(stats, at, what, { strict = false } = {}) {
     const metrics = {};
     const used = new Set();
     const missing = [];
-    for (const m of LIVE_RAISE_METRIC_META) {
+    for (const m of meta) {
         const has = bag !== undefined && bag !== null && Object.hasOwn(bag, m.key) && bag[m.key] !== undefined && bag[m.key] !== null;
         let cell = null;
         if (has) {
@@ -483,7 +505,7 @@ function liveRaiseStatsOf(stats, at, what, { strict = false } = {}) {
  * Checks `data`, `adInfos` (must be a list), `pagination` (optional; `totalNum` / `totalPage` checked when present), `adStatsMap` (optional; checked when present), and every row.
  * A row whose id equals `planId` is SCHEMA_MISMATCH (the platform did not apply AssistTaskFilter).
  */
-export function liveRaisePage(json, planId, what, { strictStats = false } = {}) {
+export function liveRaisePage(json, planId, what, { strictStats = false, overall = false } = {}) {
     if (!isObject(json?.data)) throw mismatch(what, '"data" is missing or not an object');
     const { data } = json;
     if (!Array.isArray(data.adInfos)) throw mismatch(what, '"data.adInfos" is missing or not a list');
@@ -534,7 +556,7 @@ export function liveRaisePage(json, planId, what, { strictStats = false } = {}) 
         const deleted = code === LIVE_RAISE_DELETED;
         const failed = code === LIVE_RAISE_FAILED;
         const rawStats = statsMap !== null && Object.hasOwn(statsMap, task.id) ? statsMap[task.id] : undefined;
-        const stats = liveRaiseStatsOf(rawStats, `${at} (task ${task.id})`, what, { strict: strictStats });
+        const stats = liveRaiseStatsOf(rawStats, `${at} (task ${task.id})`, what, { strict: strictStats, meta: overall ? OVERALL_LIVE_RAISE_METRIC_META : LIVE_RAISE_METRIC_META });
         const rawDims = dimsMap !== null && Object.hasOwn(dimsMap, task.id) ? dimsMap[task.id] : undefined;
         rawRows.push({ ad, stats: rawStats ?? null, ...(rawDims === undefined ? {} : { dimensions: rawDims }) });
         return {
@@ -552,11 +574,12 @@ export function liveRaisePage(json, planId, what, { strictStats = false } = {}) 
 /**
  * One page of a live plan's 一键调速 list (newest first). Defaults to page 1, pageSize 10 (as captured on the page and expected by boost-start / boost-stop / boost-edit).
  */
-export async function readLiveRaiseTasks(t, account, planId, day = beijingDate(0), { page = 1, pageSize = LIVE_RAISE_PAGE_SIZE, strictStats = false } = {}) {
+export async function readLiveRaiseTasks(t, account, planId, day = beijingDate(0), { page = 1, pageSize = LIVE_RAISE_PAGE_SIZE, strictStats = false, overall = false } = {}) {
     const site = SITES.qianchuan;
-    const what = `计划 ${planId} 的一键调速任务列表${page > 1 ? ` page ${page}` : ''}`;
-    const json = await readJson(t, site, readPost(account, PATHS.listRequired, liveRaiseListBody({ aavid: account.aavid, planId, day, page, pageSize })), { what });
-    return { ...liveRaisePage(json, planId, what, { strictStats }), day, page, pageSize };
+    const what = `计划 ${planId} 的${overall ? '乘方' : ''}一键调速任务列表${page > 1 ? ` page ${page}` : ''}`;
+    const body = liveRaiseListBody({ aavid: account.aavid, planId, day, page, pageSize, overall });
+    const json = await readJson(t, site, readPost(account, PATHS.listRequired, body), { what });
+    return { ...liveRaisePage(json, planId, what, { strictStats, overall }), day, page, pageSize };
 }
 
 /**

@@ -5,7 +5,7 @@ import { QUOTA_FLAG, bidBody, bidOption, bidState } from '../src/commands/qianch
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
     AAVID, BID_PATH, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OTHER_SHOP, OTHER_TASK, OVERALL, PRODUCT, SHOP, T1, T2, T3, T4, WHITELIST_PATH, freshHeat, get, item, makeHeatGo,
-    noSecrets, post, sentTo, task, writesOf,
+    noSecrets, overallHeatConfig, post, sentTo, task, writesOf,
 } from './qianchuan-heat-tasks-helpers.mjs';
 
 // The write `qianchuan heat-bid`: the matrix of test/write-reference.test.mjs against a fake 千川 platform behind the real page transport, and the request FIDELITY check — the body equals,
@@ -235,13 +235,17 @@ test('--from is the bid approved NOW: re-read immediately before the write; a bi
     assert.equal(writesOf(moved).length, 0);
 });
 
-test('the plan must be a 全域 推直播间 plan (NOT_MODELLED otherwise, only its detail read); another login is 79 and nothing else is sent', async () => {
-    for (const id of [PRODUCT, OVERALL]) {
-        const r = await go(['--id', id, '--task', T1, '--to', '33', '--execute'], freshHeat());
-        assert.equal(r.code, 1);
-        assert.match(r.err, /NOT_MODELLED/);
-        assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
-    }
+test('the plan must be a 推直播间 plan (NOT_MODELLED otherwise, only its detail read); a 乘方推直播间 plan reads its tasks with the 乘方 module and previews the body captured on the 乘方 detail page (2026-12-15); another login is 79 and nothing else is sent', async () => {
+    const r = await go(['--id', PRODUCT, '--task', T1, '--to', '33', '--execute'], freshHeat());
+    assert.equal(r.code, 1);
+    assert.match(r.err, /NOT_MODELLED/);
+    assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
+    const ov = await go(['--id', OVERALL, '--task', T1, '--to', '33'], freshHeat({ configMode: overallHeatConfig, tasks: { [OVERALL]: [task({ id: T1 })] } }));
+    assert.equal(ov.code, 0, ov.err);
+    assert.equal(item(ov).outcome, 'PREVIEW');
+    assert.deepEqual(JSON.parse(sentTo(ov, CONFIG_PATH)[0].body), { ModuleId: '7600300037932597298' });
+    assert.equal(Object.hasOwn(JSON.parse(sentTo(ov, LIST_PATH)[0].body), '_origin_ajax_'), false);
+    assert.deepEqual(ov.json().request.body, { updateBidInfos: [{ id: T1, value: 3300000 }] }, 'the body captured on the 乘方 detail page has this shape');
     const other = await go([...ARGS, '--to', '33', ...EXEC], freshHeat({ shop: OTHER_SHOP }));
     assert.equal(other.code, 79);
     assert.deepEqual(other.seen, [IDENTITY]);

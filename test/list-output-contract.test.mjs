@@ -141,7 +141,7 @@ test('a command that puts several listings into `listings` names each one for re
     const helpers = own.flatMap((file) => [...text(file).matchAll(/from '\.\/([\w-]+\.mjs)'/g)].map((m) => path.join(path.dirname(file), m[1])))
         .filter((file) => !own.includes(file) && fs.existsSync(file) && /\breadList\(/.test(text(file)));
     const several = [...new Set([...own, ...helpers])].map((file) => path.relative(commands, file));
-    assert.deepEqual(several.sort(), ['qianchuan/boost-plans.mjs', 'qianchuan/live-campaigns.mjs', 'qianchuan/overall-campaigns.mjs', 'qianchuan/shop-plan-excluded.mjs', 'qianchuan/uni-campaigns.mjs'], 'the commands that read several listings, and the module that reads some of them');
+    assert.deepEqual(several.sort(), ['qianchuan/boost-plans.mjs', 'qianchuan/live-campaigns.mjs', 'qianchuan/live-overall-common.mjs', 'qianchuan/overall-campaigns.mjs', 'qianchuan/shop-plan-excluded.mjs', 'qianchuan/uni-campaigns.mjs'], 'the commands that read several listings, and the module that reads some of them');
     for (const file of several.filter((f) => !exempt.has(f))) {
         assert.match(text(path.join(commands, file)), /readList\(\{\s*name: label, listing: label, \.\.\.paging/, `${file} names its listings`);
     }

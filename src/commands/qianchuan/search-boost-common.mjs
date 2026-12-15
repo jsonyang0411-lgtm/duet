@@ -68,6 +68,12 @@ export const PATHS = Object.freeze({
 export const SCENE_SEARCH_BOOST = 3;
 /** 全域直播计划「调控 → 搜索抢首屏」列配置模块 ID（uniPromLiveGrabFirstScreen，2026-12-03 线上抓包确认）。 */
 export const MODULE_ID = '7419092534330130459';
+/**
+ * 乘方推直播间计划（adlabScene 1）的「调控 → 搜索抢首屏」列配置模块 overallPromLiveGrabFirstScreen。2026-12-15 在 React 乘方详情页实抓（证据 ~/.douyin-engineering/evidence-2026-12-15/tabrec-1.json）：
+ * 数据集 overall_live_roi2_grab_first_screen_list；任务列表请求与全域逐键同构（AssistTaskScene 3，ListAdsModules [10, 31, 39, 36]），只有数据集不同，且不带 _origin_ajax_ 与 body 内 aavid；应答同形。
+ * 只放开读（search-boost-tasks）；乘方计划上的搜索抢首屏写请求未抓，写命令仍为 NOT_MODELLED。
+ */
+export const OVERALL_MODULE_ID = '7661915318016770074';
 /** 列配置对应的数据集标识（DataSetInfo.Identifier）。 */
 export const DEFAULT_DATASET = 'live_roi2_grab_first_screen_list';
 /** 直播搜索抢首屏列表模块：AdStats(10), PrimaryAdInfo(31), GrabFirstScreenCompensate(39), Roi2TcSuggestedRoi2Goal(36)。 */
@@ -269,16 +275,17 @@ export function searchBoostSwitchBody(taskId, to) {
 // 计划与行操作解析
 
 /** 校验计划是否为全域推直播间计划（乘方计划的搜索抢首屏列配置模块未抓包，按 NOT_MODELLED 拒绝）。 */
-export function searchBoostPlanProblem(state) {
+export function searchBoostPlanProblem(state, { allowOverall = false } = {}) {
     if (state.marGoal !== MAR_GOAL_LIVE) return `plan ${state.id} is not a 推直播间 plan (marGoal ${state.marGoal}): 搜索抢首屏 commands are built for 全域推广 · 推直播间 plans only`;
-    if (state.adlabScene === 1) return `plan ${state.id} is a 乘方 plan (adlabScene 1): its 搜索抢首屏 tab reads column module overallPromLiveGrabFirstScreen (7661915318016770074), which was not captured`;
+    if (state.adlabScene === 1 && allowOverall) return null;
+    if (state.adlabScene === 1) return `plan ${state.id} is a 乘方推直播间 plan (adlabScene 1): its 搜索抢首屏 task list is read (qianchuan search-boost-tasks), but this write's request on the 乘方 detail page was never captured`;
     return null;
 }
 
 /** 读取主计划详情并校验其属于全域推直播间计划。 */
-export async function readSearchBoostPlan(t, account, planId) {
+export async function readSearchBoostPlan(t, account, planId, { allowOverall = false } = {}) {
     const state = await readPlanState(t, account, planId);
-    const problem = searchBoostPlanProblem(state);
+    const problem = searchBoostPlanProblem(state, { allowOverall });
     if (problem !== null) {
         throw new DyError('NOT_MODELLED', `${problem}; nothing was asked for its 搜索抢首屏 task list`, {
             hint: 'This tool supports 全域推广 · 推直播间 plans only (qianchuan uni-live-campaigns lists them).',
@@ -443,15 +450,16 @@ export const rawSearchBoostRow = (entry) => ({
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 列配置读取
 
-export function searchBoostConfigRequest(account) {
-    return buildRequest({ site: SITES.qianchuan, method: 'POST', path: PATHS.config, query: accountQuery(account), body: { ModuleId: MODULE_ID } });
+export function searchBoostConfigRequest(account, moduleId = MODULE_ID) {
+    if (moduleId !== MODULE_ID && moduleId !== OVERALL_MODULE_ID) throw new TypeError('searchBoostConfigRequest: moduleId is MODULE_ID or OVERALL_MODULE_ID');
+    return buildRequest({ site: SITES.qianchuan, method: 'POST', path: PATHS.config, query: accountQuery(account), body: { ModuleId: moduleId } });
 }
 
-export function searchBoostConfigFrom(json, what = '搜索抢首屏列配置 getUserConfAndDataSet') {
+export function searchBoostConfigFrom(json, what = '搜索抢首屏列配置 getUserConfAndDataSet', moduleId = MODULE_ID) {
     const data = objectField(json, 'data', what);
     const info = objectField(data, 'ModuleInfo', what);
-    if (String(info.ModuleId ?? '') !== MODULE_ID) {
-        throw mismatch(what, `"ModuleInfo.ModuleId" is ${typeof info.ModuleId === 'string' ? 'another module' : kindOf(info.ModuleId)}, not the module asked for (${MODULE_ID})`);
+    if (String(info.ModuleId ?? '') !== moduleId) {
+        throw mismatch(what, `"ModuleInfo.ModuleId" is ${typeof info.ModuleId === 'string' ? 'another module' : kindOf(info.ModuleId)}, not the module asked for (${moduleId})`);
     }
     const ds = objectField(info, 'DataSetInfo', what);
     if (typeof ds.Identifier !== 'string' || ds.Identifier.trim() === '') throw mismatch(what, `"DataSetInfo.Identifier" is ${kindOf(ds.Identifier)}, not the dataset key`);
@@ -492,12 +500,12 @@ export function searchBoostConfigFrom(json, what = '搜索抢首屏列配置 get
     const selects = info.SelectInfos;
     if (present(selects) && !Array.isArray(selects)) throw mismatch(what, `"ModuleInfo.SelectInfos" is ${kindOf(selects)}, not a list`);
     const selected = (selects ?? []).map((s) => (isObject(s) && typeof s.SelectMetricsOrDimension === 'string' ? s.SelectMetricsOrDimension : null)).filter((s) => s !== null);
-    return { moduleId: MODULE_ID, dataSetKey: ds.Identifier, metrics, order: [...metrics.keys()], selected, skipped };
+    return { moduleId, dataSetKey: ds.Identifier, metrics, order: [...metrics.keys()], selected, skipped };
 }
 
-export async function readSearchBoostConfig(t, account) {
+export async function readSearchBoostConfig(t, account, moduleId = MODULE_ID) {
     const what = '搜索抢首屏列配置 getUserConfAndDataSet';
-    return searchBoostConfigFrom(await readJson(t, SITES.qianchuan, searchBoostConfigRequest(account), { what }), what);
+    return searchBoostConfigFrom(await readJson(t, SITES.qianchuan, searchBoostConfigRequest(account, moduleId), { what }), what, moduleId);
 }
 
 export function resolveSearchBoostMetrics(config, requested, { given = false } = {}) {
@@ -518,7 +526,8 @@ export function resolveSearchBoostMetrics(config, requested, { given = false } =
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 任务列表读取（Scene 3）
 
-export function searchBoostListBody({ aavid, dataSetKey, planId, day, statusFilter = null, spent = null, search = null, metrics, page, pageSize }) {
+export function searchBoostListBody({ aavid, dataSetKey, planId, day, statusFilter = null, spent = null, search = null, metrics, page, pageSize, form = 'vue' }) {
+    if (form !== 'vue' && form !== 'react') throw new TypeError('searchBoostListBody: form is vue (全域 detail) or react (乘方 detail)');
     if (typeof planId !== 'string' || !ID.test(planId)) throw new TypeError('searchBoostListBody: planId must be a plan id as text');
     if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new TypeError('searchBoostListBody: day must be YYYY-MM-DD');
     if (typeof dataSetKey !== 'string' || dataSetKey === '') throw new TypeError('searchBoostListBody: dataSetKey must be text');
@@ -545,7 +554,8 @@ export function searchBoostListBody({ aavid, dataSetKey, planId, day, statusFilt
     };
     if (spent !== null) params.HavingFilter = { IsZero: SPENT[spent], Metric: COST_METRIC };
     if (search !== null) params.SearchFilter = { Type: 1, Keyword: search };
-    return { _origin_ajax_: 1, UseNewChain: true, Params: params, aavid };
+    // 乘方详情页（React）实抓形态：不带 _origin_ajax_ 与 body 内 aavid
+    return form === 'react' ? { UseNewChain: true, Params: params } : { _origin_ajax_: 1, UseNewChain: true, Params: params, aavid };
 }
 
 export function searchBoostPage(json, what) {
@@ -578,14 +588,16 @@ export function searchBoostPage(json, what) {
 export async function readSearchBoostTasks(t, account, {
     planId, day, status = null, spent = null, search = null, metrics = null, metricsGiven = false,
     pageSize = DEFAULT_PAGE_SIZE, limit = null, maxPages = 10, raw = false,
-    config = null, plan = null, strictNumbers = false, [LIST_OUTPUT]: output = null,
+    config = null, plan = null, strictNumbers = false, allowOverall = false, [LIST_OUTPUT]: output = null,
 } = {}) {
     if (typeof planId !== 'string' || !ID.test(planId)) throw new TypeError('readSearchBoostTasks: planId must be a plan id as text');
     if (status !== null && !Object.hasOwn(STATUS_FILTERS, status)) throw new TypeError('readSearchBoostTasks: status is a key of STATUS_FILTERS or null');
     const site = SITES.qianchuan;
-    const state = plan ?? await readSearchBoostPlan(t, account, planId);
-    if (plan !== null && searchBoostPlanProblem(plan) !== null) throw new TypeError('readSearchBoostTasks: the plan given is not a 全域 推直播间 plan');
-    const conf = config ?? await readSearchBoostConfig(t, account);
+    const state = plan ?? await readSearchBoostPlan(t, account, planId, { allowOverall });
+    if (plan !== null && searchBoostPlanProblem(plan, { allowOverall }) !== null) throw new TypeError('readSearchBoostTasks: the plan given is not a 推直播间 plan this reader takes');
+    const moduleId = state.adlabScene === 1 ? OVERALL_MODULE_ID : MODULE_ID;
+    const conf = config ?? await readSearchBoostConfig(t, account, moduleId);
+    if (conf.moduleId !== undefined && conf.moduleId !== moduleId) throw new TypeError('readSearchBoostTasks: the config given is not the one of this plan\'s scene');
     const asked = resolveSearchBoostMetrics(conf, metrics, { given: metricsGiven });
     const names = asked.map((m) => m.name);
     const notes = [];
@@ -602,7 +614,7 @@ export async function readSearchBoostTasks(t, account, {
                 body: searchBoostListBody({
                     aavid: account.aavid, dataSetKey: conf.dataSetKey, planId, day,
                     statusFilter: status === null ? null : STATUS_FILTERS[status].code,
-                    spent, search, metrics: names, page, pageSize: size,
+                    spent, search, metrics: names, page, pageSize: size, form: moduleId === OVERALL_MODULE_ID ? 'react' : 'vue',
                 }),
             });
             const answer = searchBoostPage(await readJson(t, site, request, { what }), what);

@@ -96,6 +96,15 @@ export const OPERATION_PATH = '/ad/api/pmc/v1/batch_update_operation';
 export const BID_PATH = '/ad/api/promotion/v1/batch_update_bid';
 /** The column module of the live 素材追投 tab (uniPromLiveMaterialHeat, index~165 @20390), as the captured answer names it: a string. */
 export const MODULE_ID = '7396885770868359178';
+/**
+ * 乘方推直播间计划（adlabScene 1）的「素材/人群追投」列配置模块 overallPromLiveMaterialHeatList。2026-12-15 在 React 乘方详情页 /overall-prom/detail（adDetailTab=uni_task_center）
+ * 页面加载时实抓（证据 ~/.douyin-engineering/evidence-2026-12-15/cap-detail-taskcenter.json）：配置应答的数据集 overall_live_combine_heat（34 个指标，DEFAULT_METRICS 全在其中）；
+ * 随后的任务列表请求与全域逐键同构（AdFilter 同样不带 AdlabScene，ListAdsModules 同为 [10, 31, 9, 30, 7, 36, 44]），只有数据集不同，且 React 页的请求体不带 `_origin_ajax_` 与 body 内 aavid；
+ * 应答同形（pagination.totalNum 有值，任务行本身是 adlabScene 0 的追投行）。只放开读（heat-tasks）；heat-* 写命令在乘方上的请求未抓，仍为 NOT_MODELLED。
+ */
+export const OVERALL_MODULE_ID = '7600300037932597298';
+/** 计划用哪个列配置模块：乘方推直播间用 OVERALL_MODULE_ID，其余 MODULE_ID。 */
+export const heatModuleOf = (state) => (state?.adlabScene === 1 ? OVERALL_MODULE_ID : MODULE_ID);
 /** AssistTaskScene.MaterialHeat (index~146 @13826). */
 export const SCENE_MATERIAL_HEAT = 2;
 /** The list modules of a live scene-2 list, in the builder's order (see the header, point 3). */
@@ -471,8 +480,9 @@ export const rawTaskRow = (entry) => ({ ad: entry.ad, materialList: entry.materi
 // The configuration
 
 /** The request of the column configuration, in the captured form (notes E): the module id alone in the body, the account in the query. */
-export function configRequest(account) {
-    return buildRequest({ site: SITES.qianchuan, method: 'POST', path: CONFIG_PATH, query: accountQuery(account), body: { ModuleId: MODULE_ID } });
+export function configRequest(account, moduleId = MODULE_ID) {
+    if (moduleId !== MODULE_ID && moduleId !== OVERALL_MODULE_ID) throw new TypeError('configRequest: moduleId is MODULE_ID or OVERALL_MODULE_ID');
+    return buildRequest({ site: SITES.qianchuan, method: 'POST', path: CONFIG_PATH, query: accountQuery(account), body: { ModuleId: moduleId } });
 }
 
 /**
@@ -480,10 +490,10 @@ export function configRequest(account) {
  * selected: [names], skipped }. `data.ModuleInfo.ModuleId` must be the module asked for, `DataSetInfo.Identifier` non-empty text, `DataSetGroupInfos` a list; an entry is a metric when it
  * carries a MetricItemInfo object, and its `Name` must then be a metric name (METRIC_NAME) — other entries (a dimension, a name of another form) are counted in `skipped` and cannot be asked for.
  */
-export function heatConfigFrom(json, what = '素材追投列配置 getUserConfAndDataSet') {
+export function heatConfigFrom(json, what = '素材追投列配置 getUserConfAndDataSet', moduleId = MODULE_ID) {
     const data = objectField(json, 'data', what);
     const info = objectField(data, 'ModuleInfo', what);
-    if (String(info.ModuleId ?? '') !== MODULE_ID) throw mismatch(what, `"ModuleInfo.ModuleId" is ${typeof info.ModuleId === 'string' ? 'another module' : kindOf(info.ModuleId)}, not the module asked for (${MODULE_ID})`);
+    if (String(info.ModuleId ?? '') !== moduleId) throw mismatch(what, `"ModuleInfo.ModuleId" is ${typeof info.ModuleId === 'string' ? 'another module' : kindOf(info.ModuleId)}, not the module asked for (${moduleId})`);
     const ds = objectField(info, 'DataSetInfo', what);
     if (typeof ds.Identifier !== 'string' || ds.Identifier.trim() === '') throw mismatch(what, `"DataSetInfo.Identifier" is ${kindOf(ds.Identifier)}, not the dataset key`);
     const groups = ds.DataSetGroupInfos;
@@ -520,13 +530,13 @@ export function heatConfigFrom(json, what = '素材追投列配置 getUserConfAn
     const selects = info.SelectInfos;
     if (present(selects) && !Array.isArray(selects)) throw mismatch(what, `"ModuleInfo.SelectInfos" is ${kindOf(selects)}, not a list`);
     const selected = (selects ?? []).map((s) => (isObject(s) && typeof s.SelectMetricsOrDimension === 'string' ? s.SelectMetricsOrDimension : null)).filter((s) => s !== null);
-    return { moduleId: MODULE_ID, dataSetKey: ds.Identifier, metrics, order: [...metrics.keys()], selected, skipped };
+    return { moduleId, dataSetKey: ds.Identifier, metrics, order: [...metrics.keys()], selected, skipped };
 }
 
 /** One read of the configuration (see configRequest / heatConfigFrom). */
-export async function readHeatConfig(t, account) {
+export async function readHeatConfig(t, account, moduleId = MODULE_ID) {
     const what = '素材追投列配置 getUserConfAndDataSet';
-    return heatConfigFrom(await readJson(t, SITES.qianchuan, configRequest(account), { what }), what);
+    return heatConfigFrom(await readJson(t, SITES.qianchuan, configRequest(account, moduleId), { what }), what, moduleId);
 }
 
 /**
@@ -566,7 +576,8 @@ export function metricsOption(opts) {
 // The list
 
 /** The list body of one page (see the header, point 3): the builder's keys in the builder's order, nothing the serialiser would drop. Optional `taskIds` (AssistTaskFilter.AssistTaskIDs) and `search` (Params.SearchFilter { Type: 1, Keyword }) were verified read-only against the real platform on 2026-12-03. */
-export function heatListBody({ aavid, dataSetKey, planId, day, smartBidType = null, statusFilter = null, spent = null, taskIds = null, search = null, metrics, page, pageSize }) {
+export function heatListBody({ aavid, dataSetKey, planId, day, smartBidType = null, statusFilter = null, spent = null, taskIds = null, search = null, metrics, page, pageSize, form = 'vue' }) {
+    if (form !== 'vue' && form !== 'react') throw new TypeError('heatListBody: form is vue (全域 detail) or react (乘方 detail)');
     if (typeof planId !== 'string' || !ID.test(planId)) throw new TypeError('heatListBody: planId must be a plan id as text');
     if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new TypeError('heatListBody: day must be YYYY-MM-DD');
     if (typeof dataSetKey !== 'string' || dataSetKey === '') throw new TypeError('heatListBody: dataSetKey must be text');
@@ -592,7 +603,8 @@ export function heatListBody({ aavid, dataSetKey, planId, day, smartBidType = nu
     };
     if (spent !== null) params.HavingFilter = { IsZero: SPENT[spent], Metric: COST_METRIC };
     if (search !== null) params.SearchFilter = { Type: 1, Keyword: search };
-    return { _origin_ajax_: 1, UseNewChain: true, Params: params, aavid };
+    // 乘方详情页（React）实抓：{ UseNewChain, Params }，不带 _origin_ajax_ 与 body 内 aavid
+    return form === 'react' ? { UseNewChain: true, Params: params } : { _origin_ajax_: 1, UseNewChain: true, Params: params, aavid };
 }
 
 /**
@@ -629,17 +641,18 @@ export function heatPage(json, what) {
 }
 
 /** Why a plan's 素材追投 tab is not the one this tool reads (NOT_MODELLED), or null. `state` is plan-state.mjs planStateFrom's. */
-export function heatPlanProblem(state) {
+export function heatPlanProblem(state, { allowOverall = false } = {}) {
     if (state.marGoal !== MAR_GOAL_LIVE) return `plan ${state.id} is not a 推直播间 plan (marGoal ${state.marGoal}): its 素材追投 tab has other columns and requests, which were not read`;
-    if (state.adlabScene === 1) return `plan ${state.id} is a 乘方 plan (adlabScene 1): its 素材追投 tab reads the column module overallPromLiveMaterialHeatList (7600300037932597298), whose answer was never captured`;
+    if (state.adlabScene === 1 && allowOverall) return null;
+    if (state.adlabScene === 1) return `plan ${state.id} is a 乘方推直播间 plan (adlabScene 1): its 素材追投 task list is read (qianchuan heat-tasks), but this write's request on the 乘方 detail page was never captured`;
     return null;
 }
 
 /** The plan this tab belongs to: one GET of its detail, refused (NOT_MODELLED) when it is not a 全域 推直播间 plan. */
-export async function readHeatPlan(t, account, planId) {
+export async function readHeatPlan(t, account, planId, { allowOverall = false } = {}) {
     const state = await readPlanState(t, account, planId);
-    const problem = heatPlanProblem(state);
-    if (problem !== null) throw new DyError('NOT_MODELLED', `${problem}; nothing was asked for its task list`, { hint: 'This tool reads the 素材追投 tasks of a 全域推广 · 推直播间 plan only (qianchuan uni-live-campaigns lists them).' });
+    const problem = heatPlanProblem(state, { allowOverall });
+    if (problem !== null) throw new DyError('NOT_MODELLED', `${problem}; nothing was asked for its task list`, { hint: 'Writes on 素材追投 tasks cover 全域推广 · 推直播间 plans only; a 乘方推直播间 plan\'s tasks can be read with qianchuan heat-tasks (do the write in the page).' });
     return state;
 }
 
@@ -649,15 +662,18 @@ export const planFacts = (state) => ({ id: state.id, name: state.name, marGoal: 
 /** See THE READER'S CONTRACT in the header. */
 export async function readHeatTasks(t, account, {
     planId, day, status = null, mode = null, spent = null, taskIds = null, search = null, metrics = null, metricsGiven = false, pageSize = DEFAULT_PAGE_SIZE, limit = null, maxPages = 10, raw = false,
-    config = null, plan = null, strictNumbers = false, [LIST_OUTPUT]: output = null,
+    config = null, plan = null, strictNumbers = false, allowOverall = false, [LIST_OUTPUT]: output = null,
 } = {}) {
     if (typeof planId !== 'string' || !ID.test(planId)) throw new TypeError('readHeatTasks: planId must be a plan id as text');
     if (status !== null && !Object.hasOwn(STATUS_FILTERS, status)) throw new TypeError('readHeatTasks: status is a key of STATUS_FILTERS or null');
     if (mode !== null && !Object.hasOwn(MODES, mode)) throw new TypeError('readHeatTasks: mode is custom, nobid or null');
     const site = SITES.qianchuan;
-    const state = plan ?? await readHeatPlan(t, account, planId);
-    if (plan !== null && heatPlanProblem(plan) !== null) throw new TypeError('readHeatTasks: the plan given is not a 全域 推直播间 plan');
-    const conf = config ?? await readHeatConfig(t, account);
+    const state = plan ?? await readHeatPlan(t, account, planId, { allowOverall });
+    if (plan !== null && heatPlanProblem(plan, { allowOverall }) !== null) throw new TypeError('readHeatTasks: the plan given is not a 推直播间 plan this reader takes');
+    const moduleId = heatModuleOf(state);
+    const conf = config ?? await readHeatConfig(t, account, moduleId);
+    if (conf.moduleId !== moduleId) throw new TypeError('readHeatTasks: the config given is not the one of this plan\'s scene');
+    const form = moduleId === OVERALL_MODULE_ID ? 'react' : 'vue';
     const asked = resolveMetrics(conf, metrics, { given: metricsGiven });
     const names = asked.map((m) => m.name);
     const notes = [];
@@ -675,7 +691,7 @@ export async function readHeatTasks(t, account, {
                 site, method: 'POST', path: LIST_PATH, query: accountQuery(account),
                 body: heatListBody({
                     aavid: account.aavid, dataSetKey: conf.dataSetKey, planId, day, smartBidType: mode === null ? null : MODES[mode].code,
-                    statusFilter: status === null ? null : STATUS_FILTERS[status].code, spent, taskIds, search, metrics: names, page, pageSize: size,
+                    statusFilter: status === null ? null : STATUS_FILTERS[status].code, spent, taskIds, search, metrics: names, page, pageSize: size, form,
                 }),
             });
             const answer = heatPage(await readJson(t, site, request, { what }), what);

@@ -84,7 +84,7 @@ export async function run(opts, ctx) {
         const account = await qianchuanContext(t, opts);
         const listing = await readSearchBoostTasks(t, account, {
             planId: id, day, status, spent, search, metrics, metricsGiven: metrics !== null,
-            raw: Boolean(opts.raw), strictNumbers: true, ...paging,
+            raw: Boolean(opts.raw), strictNumbers: true, allowOverall: true, ...paging,
         });
         for (const note of listing.notes) ctx.note?.(`note: ${note}`);
         const { config } = listing;
@@ -117,7 +117,10 @@ export async function run(opts, ctx) {
                 ...(listing.totalExceeded ? { totalExceeded: listing.totalExceeded } : {}),
                 ...(listing.notes.length ? { notes: listing.notes } : {}),
                 rows: listing.rows,
-                evidence: {
+                evidence: listing.plan.adlabScene === 1 ? {
+                    configuration: { grade: 'A', seenOnTheWire: true, basis: '2026-12-15 read-only capture on the 乘方 detail page of 调控 → 搜索抢首屏 (ModuleId 7661915318016770074)' },
+                    list: { grade: 'A', seenOnTheWire: true, basis: '2026-12-15 read-only capture on the 乘方 detail page: list-required with dataset overall_live_roi2_grab_first_screen_list (AssistTaskScene 3, ListAdsModules [10, 31, 39, 36])' },
+                } : {
                     configuration: { grade: 'A', seenOnTheWire: true, basis: '2026-12-03 read-only capture of 调控 → 搜索抢首屏 (ModuleId 7419092534330130459)' },
                     list: { grade: 'A', seenOnTheWire: true, basis: '2026-12-03 read-only capture of 调控 → 搜索抢首屏 list-required (AssistTaskScene 3, ListAdsModules [10, 31, 39, 36])' },
                 },

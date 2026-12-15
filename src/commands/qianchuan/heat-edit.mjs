@@ -107,7 +107,7 @@ export const options = {
 
 export const help = `dy qianchuan heat-edit — change the budget and duration (放量追投), budget and bid (控成本 · 直播间成交), or budget and ROI goal (控成本 · 净成交ROI) of a 素材追投 task of a 推直播间 plan (编辑任务) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 with --scene overall)
   --task <id>          the task (digits; ONE per run) — the "id" of a row of qianchuan heat-tasks --id <plan>
   --budget <yuan>      the budget the task should have (放量: 调控总预算, not above the plan's own budget; 控成本: 调控日预算, for 直播间成交 not below the bid and, with the account flag
                        ${FLAGS.quota}, at least 5 × the bid): plain digits,
@@ -608,11 +608,11 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const state = await readHeatPlan(t, account, planId);
+        const state = await readHeatPlan(t, account, planId, { allowOverall: true });
         const planBudgetUnits = digits(state.budget);
         // the one task, by its id (AssistTaskFilter.AssistTaskIDs, as heat-stop reads it): a plan with hundreds of past tasks is not paged through, before the write or after it. It asks
         // for WRITE_READ_METRICS, as the other heat writes do: the edit judges the row, not its numbers, and a metric group the account is not shown would stop the read otherwise.
-        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: [taskId], pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, plan: state, ...reuse });
+        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: [taskId], pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, plan: state, allowOverall: true, ...reuse });
         const listing = await read({});
         const warnings = [];
         const before = findHeatTask(listing, taskId);

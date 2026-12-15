@@ -6,7 +6,7 @@ import { refusedIdsByFlags } from '../src/commands/qianchuan/heat-tasks-common.m
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
     AAVID, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OP_PATH, OTHER_SHOP, OTHER_TASK, OVERALL, PRODUCT, SHOP, T1, T2, T3, T4, freshHeat, get, item, liveTasks, makeHeatGo, noSecrets,
-    post, sentTo, task, writesOf,
+    overallHeatConfig, post, sentTo, task, writesOf,
 } from './qianchuan-heat-tasks-helpers.mjs';
 
 // The write `qianchuan heat-stop`: the matrix of test/write-reference.test.mjs against a fake 千川 platform behind the real page transport, and the request FIDELITY check — the body equals,
@@ -218,13 +218,15 @@ test('a row that carries no 结束调控 flag: unknown, said on stderr and in wa
     assert.equal(sentTo(r, OP_PATH).length, 1);
 });
 
-test('the plan must be a 全域 推直播间 plan: a 推商品 or a 乘方 plan is NOT_MODELLED and nothing but its detail is read; an answer of another shape stops the run before any write', async () => {
-    for (const id of [PRODUCT, OVERALL]) {
-        const r = await go(['--id', id, '--task', T1, '--execute'], freshHeat());
-        assert.equal(r.code, 1);
-        assert.match(r.err, /NOT_MODELLED/);
-        assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
-    }
+test('the plan must be a 推直播间 plan: a 推商品 plan is NOT_MODELLED and nothing but its detail is read; a 乘方推直播间 plan reads with the 乘方 module and previews the same finish body; an answer of another shape stops the run before any write', async () => {
+    const r = await go(['--id', PRODUCT, '--task', T1, '--execute'], freshHeat());
+    assert.equal(r.code, 1);
+    assert.match(r.err, /NOT_MODELLED/);
+    assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
+    const ov = await go(['--id', OVERALL, '--task', T1], freshHeat({ configMode: overallHeatConfig, tasks: { [OVERALL]: [task({ id: T1 })] } }));
+    assert.equal(ov.code, 0, ov.err);
+    assert.deepEqual(JSON.parse(sentTo(ov, CONFIG_PATH)[0].body), { ModuleId: '7600300037932597298' });
+    assert.equal(writesOf(ov).length, 0, 'a preview writes nothing');
     const garbled = await go([...ARGS, '--execute'], freshHeat({ listMode: () => ({ status_code: 0, message: 'success', data: { adInfos: {} } }) }));
     assert.equal(garbled.code, 1);
     assert.match(garbled.err, /SCHEMA_MISMATCH/);
