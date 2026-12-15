@@ -67,7 +67,7 @@ def test_q1_is_never_q10():
     "确认一下数据", "取消叠投那条", "执行吧", "确认一下", "请确认一下数据", "@机器人 取消叠投那条",
     "【确认一下】", "确认Q", "请帮我确认 Q1", "确认下 Q1",
     # (b) 裸的模糊词
-    "同意", "好的", "ok", "OK", "行", "@机器人 好的", "同意 Q1",
+    "同意", "好的", "ok", "OK", "行", "@机器人 好的", "同意 一下", "批准", "通过了", "通过率 Q1",
     # (c) 多行：不把后续行解释成单号
     "确认\nQ1", "确认 Q1\nQ2", "【确认\nQ1】",
 ])
@@ -88,3 +88,12 @@ def test_question_mark_help_matches_after_nfkc():
     for text in ("?", "？"):
         res = commands.handle_fast_command(None, None, text)
         assert res is not None and res.text == commands.HELP_TEXT
+
+
+@pytest.mark.parametrize("text,ids", [
+    ("同意 Q1", ["Q1"]), ("同意Q1", ["Q1"]), ("批准 Q2", ["Q2"]), ("通过Q1-Q3", ["Q1", "Q2", "Q3"]),
+    ("@机器人 同意 Q1", ["Q1"]), ("【批准：Q1 Q3】", ["Q1", "Q3"]),
+])
+def test_spoken_approval_verbs_with_a_number_mean_confirm(text, ids):
+    parsed = commands.parse_approval(text)
+    assert parsed and parsed.get("verb") == "确认" and parsed.get("plan_ids") == ids and not parsed.get("force_close")

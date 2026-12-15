@@ -33,10 +33,11 @@ HELP_TEXT = "\n".join([
     "· 起量 200 2：一键起量",
     "· 关 #15 / 暂停 #15 / 开启 #15",
     "· 加预算 #24 200 / 改预算 #24 100 / 改ROI 21.5",
-    "审批：确认 Q1｜确认 Q1-Q3｜确认 Q1 Q3｜拒绝 Q1｜强关 Q1（语音与「好的」无效）",
+    "审批：确认 Q1｜确认 Q1-Q3｜确认 Q1 Q3｜拒绝 Q1｜强关 Q1（「同意 Q1」也行；语音与不带单号的「好的」无效）",
 ])
 
-_APPROVAL_HEAD = re.compile(r"^(确认|执行|拒绝|取消|强关)(.*)$")
+_APPROVAL_HEAD = re.compile(r"^(确认|执行|拒绝|取消|强关|同意|批准|通过)(.*)$")
+_APPROVAL_ALIAS = ("同意", "批准", "通过")            # 口语里的「确认」：必须带 Q 单号才算，单说「同意」不触发
 _APPROVAL_SEP = re.compile(r"^[\s:,、]*")              # 动词与单号之间容忍的空白和分隔标点（已 NFKC）
 _APPROVAL_AT = re.compile(r"^@\S+\s+")                  # 开头的「@昵称 」
 _APPROVAL_WRAP = {"【": "】", "「": "」", "(": ")", "[": "]"}
@@ -179,6 +180,8 @@ def parse_approval(text: str) -> Optional[Dict[str, Any]]:
     if not match:
         return None
     verb, rest = match.group(1), match.group(2)
+    if verb in _APPROVAL_ALIAS:
+        verb, loose = "确认", True
     tail = rest[_APPROVAL_SEP.match(rest).end():].strip()
     if not re.match(r"[Qq]\d", tail):
         if loose or (rest and not rest[0].isspace()):
