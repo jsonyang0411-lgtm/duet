@@ -31,6 +31,7 @@ export const LIVE = '1000000000000000004';
 export const LIVE_NOBID = '1000000000000000006';
 export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
 export const OPTIONAL_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-optional';
+export const SUMMARY_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-summary';
 export const TASK = '2000000000000000101';
 export const TASK_2 = '2000000000000000102';
 /** The ChildAdID the fake gives a live task's 起量任务 entry (made up, like every id here). */
@@ -178,6 +179,22 @@ export function boostPlatform(state) {
                 sessionId: '',
                 pagination: { page, pageSize, totalPage: Math.ceil(rows.length / pageSize), totalNum: String(rows.length) },
             });
+        }
+        if (p === SUMMARY_PATH) {
+            // the 乘方推直播间 table's total (live-overall-common.mjs readOverallLiveTotal): the plans the test marks as 乘方 (`overallLive`)
+            state.summaries = [...(state.summaries ?? []), body];
+            return okBody({ totalNum: String((state.overallLive ?? []).length), totalMetrics: { metrics: {} } });
+        }
+        if (p === LIST_PATH && body.Params?.AdFilter?.AdlabScene === 1 && body.Params?.AdFilter?.MarGoal === 2) {
+            // the 乘方推直播间 table's rows (heat-common.mjs readOverallHeatRow), in the captured shape: no totalNum, a sessionId for list-optional
+            state.overallLists = [...(state.overallLists ?? []), body];
+            const ids = state.overallLive ?? [];
+            state.lastSearch = ids[0] ?? null;
+            const rows = ids.map((id) => liveAd(id, { adlabScene: 1, smartBidType: 0, budget: typeof state.plans[id]?.budget === 'string' ? state.plans[id].budget : '50000000' }));
+            const answer = liveAnswer(rows, { pageSize: body.Params.PageParams.PageSize });
+            answer.data.pagination = { page: body.Params.PageParams.Page, pageSize: body.Params.PageParams.PageSize };
+            answer.data.sessionId = 'session-overall';
+            return answer;
         }
         if (p === LIST_PATH && body.mar_goal === 2) {
             // the live view's own search by plan id (readHeatRow): the plan's row when its kind and bid type are the view's

@@ -50,7 +50,7 @@ export const options = {
 
 export const help = `dy qianchuan search-boost-switch — PAUSE or START AGAIN a 搜索抢首屏 task of a 推直播间 plan (暂停调控 / 继续调控) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --task <task id>     the task (digits; ONE per run) — the "id" of a row of qianchuan search-boost-tasks --id <plan>
   --to on|off          the switch the task should end at: off = 暂停调控 (optType ${OPT_PAUSE}), on = 继续调控 (optType ${OPT_ENABLE})
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
@@ -169,7 +169,7 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (reuse) => readSearchBoostTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, ...reuse });
+        const read = (reuse) => readSearchBoostTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, allowOverall: true, ...reuse });
         const listing = await read({});
         const warnings = [];
         const before = findSearchBoostTask(listing, taskId);

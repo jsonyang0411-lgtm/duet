@@ -43,7 +43,7 @@ export const options = {
 
 export const help = `dy qianchuan search-boost-edit-roi — change the ROI goal of ONE 搜索抢首屏 task of a 推直播间 plan (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --task <task id>     the task (digits; ONE) — the "id" of a row of qianchuan search-boost-tasks --id <plan>
   --to <roi>           required: the target 净成交ROI目标, plain digits with at most two decimals, 0.01 to 100
   --from <roi>         (optional) the ROI goal the task is approved to have NOW: a task that no longer reads it is not written (STATE_CONFLICT)
@@ -122,7 +122,7 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (reuse) => readSearchBoostTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, ...reuse });
+        const read = (reuse) => readSearchBoostTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, allowOverall: true, ...reuse });
         const listing = await read({});
         const entry = findSearchBoostTask(listing, taskId);
         const { unsound, gates, warnings } = editRoiChecks(entry, listing, { taskId, planId });

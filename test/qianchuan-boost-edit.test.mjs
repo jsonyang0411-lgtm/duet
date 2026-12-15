@@ -221,10 +221,9 @@ test('NO_CHANGE_NEEDED when values already match; only the changed step is sent 
 
 // ---- blocks
 
-test('BLOCKS — nothing is sent for wrong plan kind, overall scene, over-cap budget, no running task, multiple running tasks without --task, ended task, disabled editOperation, missing startTime', async () => {
+test('BLOCKS — nothing is sent for wrong plan kind, over-cap budget, no running task, multiple running tasks without --task, ended task, disabled editOperation, missing startTime', async () => {
     const cases = [
         ['product plan', ['--id', A, '--budget', '400'], stateWith(), A, /推商品 plan.*boost-edit is built for a 全域 推直播间 plan/],
-        ['overall live plan', ['--id', LIVE, '--budget', '400'], overallLive(stateWith()), LIVE, /乘方 plan/],
         ['budget above plan budget', ['--id', LIVE, '--budget', '500.01'], stateWith(), LIVE, /above the plan's own daily budget 500 yuan/],
         ['no running task', ['--id', LIVE, '--budget', '400'], stateWith([endedRaiseRow()]), LIVE, /no running 一键起量 task/],
         ['two running tasks without --task', ['--id', LIVE, '--budget', '400'], stateWith([RUNNING(), raiseRow({ id: TASK_2 })]), LIVE, /shows 2 running tasks.*pass --task/],
@@ -247,6 +246,17 @@ test('BLOCKS — nothing is sent for wrong plan kind, overall scene, over-cap bu
     assert.equal(picked.code, 0, picked.err);
     assert.equal(writesOf(picked).length, 1);
     assert.equal(JSON.parse(writesOf(picked)[0].body).AdsData[0].AdId, TASK_2);
+});
+
+test('a 推直播间 plan of the 乘方 scene: the 乘方 一键调速 dataset is read and the 全域 budget body is sent, marked INFERRED', async () => {
+    const state = overallLive(stateWith());
+    const r = await editGo(['--id', LIVE, '--budget', '400', '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(state.raiseLists[0].Params.SophonxDataSetKey, 'overall_live_roi2_onekeyspeed');
+    assert.equal(writesOf(r).length, 1);
+    assert.deepEqual(Object.keys(JSON.parse(writesOf(r)[0].body)), ['ForceAsync', 'AdsData']);
+    assert.equal(r.json().evidence.grade, 'inferred');
+    assert.ok(r.json().warnings.some((w) => /INFERRED for a 乘方推直播间 plan/.test(w)));
 });
 
 // ---- failure matrix and stop guarantees

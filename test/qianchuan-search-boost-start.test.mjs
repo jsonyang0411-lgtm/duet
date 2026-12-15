@@ -135,7 +135,6 @@ test('read-back detects field mismatch or missing returned task -> ACCEPTED_UNVE
 test('pre-write blocks prevent sending any write request across every guardrail', async () => {
     const cases = [
         ['non-live plan', ['--id', PRODUCT, '--budget', '200', '--roi', '5.8', '--name', '测试', '--execute'], freshSearchBoost(), /推商品 plan/],
-        ['overall (乘方) plan', ['--id', OVERALL, '--budget', '200', '--roi', '5.8', '--name', '测试', '--execute'], freshSearchBoost(), /乘方 plan/],
         ['nobid live plan', ['--id', LIVE_NOBID, '--budget', '200', '--roi', '5.8', '--name', '测试', '--execute'], freshSearchBoost(), /not a 控成本 plan/],
         ['assist_pure_roi_allcut false', [...BASE_ARGS, '--execute'], freshSearchBoost({ whitelist: { assist_pure_roi_allcut: false } }), /assist_pure_roi_allcut is false/],
         ['already has task (create.editable false)', [...BASE_ARGS, '--execute'], freshSearchBoost({ rowCreate: { visible: true, editable: false, reason: '您已为当前计划创建搜索抢首屏调控' } }), /您已为当前计划创建搜索抢首屏调控/],

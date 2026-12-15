@@ -54,7 +54,7 @@ export const options = {
 
 export const help = `dy qianchuan plan-live-video-remove — remove one video from a 推直播间 plan (素材 → 视频 → 删除) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --item <id>          the video's 抖音 item id (digits; ONE — paired with plan-live-video-add --item). Give --item OR --lego-mid
   --lego-mid <id>      the video's materialId / legoMid in the plan's 素材 list (digits; ONE). Give --item OR --lego-mid
   --max-pages <n>      how many pages of ${MATERIAL_LIST_PAGE_SIZE} of the plan's videos (and the 抖音号's videos for --item fallback) to read (default ${DEFAULT_MAX_PAGES})
@@ -104,9 +104,10 @@ export function parsePlayInfo(rawText, what) {
 }
 
 /** Body of the plan's video material list (captured 2026-12-02, verified read-only 2026-12-03). */
-export function planVideosListBody({ awemeId, smartBidType, day, limit = MATERIAL_LIST_PAGE_SIZE, offset = 0 }) {
+export function planVideosListBody({ awemeId, smartBidType, day, limit = MATERIAL_LIST_PAGE_SIZE, offset = 0, overall = false }) {
     return {
-        DataSetKey: 'site_promotion_post_data_video',
+        // 乘方推直播间计划：素材 → 视频 的数据集（2026-12-15 实抓；同样的过滤条件，stat_cost_for_roi2 在其中）
+        DataSetKey: overall ? 'overall_roi_promotion_matrial_tab_video_live' : 'site_promotion_post_data_video',
         Metrics: ['stat_cost_for_roi2'],
         Filters: {
             ConditionRelationshipType: 1,
@@ -149,7 +150,7 @@ export function planVideosPage(json, what) {
 }
 
 /** Read up to `maxPages` pages of the plan's video materials to locate the target by `--lego-mid`, `--item`, or `videoId`. */
-export async function findPlanVideo(t, account, { awemeId, smartBidType, day, legoMid = null, itemId = null, videoId = null, maxPages = DEFAULT_MAX_PAGES }) {
+export async function findPlanVideo(t, account, { awemeId, smartBidType, day, legoMid = null, itemId = null, videoId = null, maxPages = DEFAULT_MAX_PAGES, overall = false }) {
     const site = SITES.qianchuan;
     let read = 0;
     for (let page = 1; page <= maxPages; page += 1) {
@@ -158,7 +159,7 @@ export async function findPlanVideo(t, account, { awemeId, smartBidType, day, le
         const req = buildRequest({
             site, method: 'POST', path: MATERIAL_LIST_PATH,
             query: { reqFrom: CREATIVE_TAB_REQ_FROM, ...accountQuery(account) },
-            body: planVideosListBody({ awemeId, smartBidType, day, limit: MATERIAL_LIST_PAGE_SIZE, offset }),
+            body: planVideosListBody({ awemeId, smartBidType, day, limit: MATERIAL_LIST_PAGE_SIZE, offset, overall }),
         });
         const rows = planVideosPage(await readJson(t, site, req, { what }), what);
         read += rows.length;
@@ -310,7 +311,9 @@ export async function run(opts, ctx) {
     try {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
-        const state = await readHeatPlan(t, account, planId);
+        // 乘方推直播间计划：删除三步请求 2026-12-15 在乘方详情页「素材 → 视频 → 删除」实抓（拦截下），与全域构造逐键一致
+        const state = await readHeatPlan(t, account, planId, { allowOverall: true });
+        const overall = state.adlabScene === 1;
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
         const blocked = [];
         const warnings = [];
@@ -327,7 +330,7 @@ export async function run(opts, ctx) {
         else if (!Number.isSafeInteger(state.smartBidType)) blocked.push(`the plan's smartBidType reads ${JSON.stringify(state.smartBidType)}, not an integer: nothing is sent`);
         else {
             // Locate video in plan's 素材 → 视频 list
-            found = await findPlanVideo(t, account, { awemeId: state.awemeId, smartBidType: state.smartBidType, day, legoMid: legoOpt, itemId: itemOpt, maxPages });
+            found = await findPlanVideo(t, account, { awemeId: state.awemeId, smartBidType: state.smartBidType, day, legoMid: legoOpt, itemId: itemOpt, maxPages, overall });
             // If --item wasn't directly matched in plan list, look up its videoId in the 抖音号 picker list to check usage (may already be NOT_IN_PLAN, or match by videoId)
             if (found.row === null && itemOpt !== null) {
                 const picked = await findVideo(t, account, state.awemeId, itemOpt, maxPages);
@@ -335,7 +338,7 @@ export async function run(opts, ctx) {
                 if (pickerRow !== null && typeof pickerRow.videoId === 'string' && pickerRow.videoId !== '') {
                     inUseBefore = await readInUse(t, account, planId, pickerRow.videoId);
                     if (inUseBefore === true) {
-                        found = await findPlanVideo(t, account, { awemeId: state.awemeId, smartBidType: state.smartBidType, day, videoId: pickerRow.videoId, maxPages });
+                        found = await findPlanVideo(t, account, { awemeId: state.awemeId, smartBidType: state.smartBidType, day, videoId: pickerRow.videoId, maxPages, overall });
                     }
                 }
             }

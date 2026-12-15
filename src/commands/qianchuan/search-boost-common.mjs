@@ -74,6 +74,8 @@ export const MODULE_ID = '7419092534330130459';
  * 只放开读（search-boost-tasks）；乘方计划上的搜索抢首屏写请求未抓，写命令仍为 NOT_MODELLED。
  */
 export const OVERALL_MODULE_ID = '7661915318016770074';
+/** 乘方推直播间计划上的搜索抢首屏新建未实抓（2026-12-15 该计划已有一个任务，平台不再开放新建）；开关与改 ROI 已实抓、与全域逐字一致，新建按同一 Vue 组件 UniAssistTask 的全域构造推断。 */
+export const SEARCH_BOOST_OVERALL_INFERRED = 'INFERRED for a 乘方推直播间 plan: the 搜索抢首屏 create was not captured on a 乘方 plan (2026-12-15: the plan already had a task, so the page offered no create); the body is the 全域 one, inferred from the same Vue component UniAssistTask whose switch and ROI edit on this plan were captured identical to the 全域 ones — capture it once before relying on it';
 /** 列配置对应的数据集标识（DataSetInfo.Identifier）。 */
 export const DEFAULT_DATASET = 'live_roi2_grab_first_screen_list';
 /** 直播搜索抢首屏列表模块：AdStats(10), PrimaryAdInfo(31), GrabFirstScreenCompensate(39), Roi2TcSuggestedRoi2Goal(36)。 */

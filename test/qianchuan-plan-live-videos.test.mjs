@@ -774,11 +774,18 @@ test('计划类型拦截、错误响应、墙/登出/身份不符与 SCHEMA_MISM
     assert.match(prod.err, /NOT_MODELLED.*not a 推直播间 plan/);
     assert.deepEqual(prod.seen, [`GET ${DETAIL_PATH}`]);
 
-    // 乘方直播计划 → NOT_MODELLED
-    const overall = await goCli(['--id', LIVE_OVERALL], fresh());
-    assert.equal(overall.code, 1);
-    assert.match(overall.err, /NOT_MODELLED.*乘方 plan/);
-    assert.deepEqual(overall.seen, [`GET ${DETAIL_PATH}`]);
+    // 乘方直播计划 → 读乘方「素材 → 视频」数据集（2026-12-15 实抓），默认 14 项指标、按综合成本排序；不读全域的直播间画面与基础消耗
+    const asked = [];
+    const overall = await goCli(['--id', LIVE_OVERALL], fresh({ listOverride: ({ body }) => { asked.push(body); return { status_code: 0, message: 'success', data: { statsData: { rows: [], totalCount: 0 } } }; } }));
+    assert.equal(overall.code, 0, overall.err);
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].DataSetKey, 'overall_roi_promotion_matrial_tab_video_live');
+    assert.equal(asked[0].Metrics.length, 14);
+    assert.deepEqual(asked[0].OrderBy, [{ Type: 2, Field: 'stat_cost_for_overall_roi2' }]);
+    assert.equal(overall.json().dataSetKey, 'overall_roi_promotion_matrial_tab_video_live');
+    assert.equal(overall.json().liveRoom, null);
+    assert.ok(overall.json().basicCostCheck.skipped);
+    assert.equal(overall.state.liveRoomBodies.length, 0);
 
     // 计划缺少抖音号 boundUser[0].id → SCHEMA_MISMATCH
     const noAweme = await goCli(['--id', LIVE_CUSTOM], fresh({ bound: {} }));

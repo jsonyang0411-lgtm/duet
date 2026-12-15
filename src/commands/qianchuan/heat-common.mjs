@@ -47,6 +47,7 @@ import { checkTaskName, parseBoostDuration, readPost, unitsYuan } from './boost-
 import { accountGet, accountQuery, mismatch } from './common.mjs';
 import { BEHAVIORS, TIME_SCOPES } from './dict-fan-targets.mjs';
 import { LIST_PATH, SEARCH_TYPES, liveBody, livePage, roomOf } from './live-common.mjs';
+import { OVERALL_LIVE_OPTIONAL_MODULES, overallLiveBody, overallLivePage, readOverallLiveTotal } from './live-overall-common.mjs';
 import { flagValue } from './overall-table.mjs';
 import { parseYuan } from './plan-budget.mjs';
 
@@ -504,7 +505,8 @@ export function aggregateCidOf(row) {
  * (liveOptionalModules), which holds AssistTaskROI2Raise 29 and AssistTaskMaterialHeat 30 for a 控成本 view and neither for a 放量 one.
  * @returns {Promise<{found: boolean, sessionId: string|null, optionalError: string|null, row: object|null, aweme: object|null, entry: object|null, modules: number[]|null}>}
  */
-export async function readHeatRow(t, account, planId, { smartBidType, flags, day = beijingDate(0), scene = SCENE_HEAT }) {
+export async function readHeatRow(t, account, planId, { smartBidType, flags, day = beijingDate(0), scene = SCENE_HEAT, overall = false }) {
+    if (overall) return readOverallHeatRow(t, account, planId, { day, scene });
     const site = SITES.qianchuan;
     const what = `推直播间计划 ${planId}`;
     const body = { ...liveBody({ aavid: account.aavid, smartBidType, start: day, end: day, page: 1, pageSize: 10, search: planId, searchType: SEARCH_TYPES.ad }), needRequestOptional: true };
@@ -538,6 +540,59 @@ export async function readHeatRow(t, account, planId, { smartBidType, flags, day
     // The table rebuilds `roomInfo` from THIS answer's adRoomInfoMap (the UserInfo handler runs over list-optional's answer, index~163 @43506): no map, no 抖音号.
     const aweme = isObject(rooms) ? roomOf(rooms, planId, owhat).aweme : null;
     return { found: true, sessionId, optionalError: null, row, aweme, entry: heatEntryOf(row.assistTaskInfoMap, owhat, scene), modules };
+}
+
+/** 乘方推直播间表的行最多翻几页去找计划（页大小 10，与页面一致）。 */
+const OVERALL_ROW_PAGES = 10;
+const OVERALL_ROW_PAGE_SIZE = 10;
+
+/**
+ * 乘方推直播间计划（adlabScene 1）的表格行：调控工具列在乘方表（/overall-prom 推直播间视图）里，创建标志、aggregateCid 与抖音号来自该表的 list-optional。
+ * 2026-12-15 实抓（证据 cap-overall-live-list.json）：list-required 带 NeedRequestOptional true 返回 sessionId，随后 list-optional { SessionId, SessionID, ListAdsModules: [22 个模块] }
+ * （不带 _origin_ajax_ 与 aavid），应答行带 assistTaskInfoMap（"1" 一键调速 / "2" 素材追投 / "3" 搜索抢首屏，各自 operation.create）、aggregateCid，adRoomInfoMap 给抖音号。
+ * 乘方表没有搜索（未抓），按 create_time 倒序逐页找这一行；返回值与 readHeatRow 相同。
+ */
+async function readOverallHeatRow(t, account, planId, { day, scene }) {
+    const site = SITES.qianchuan;
+    const what = `乘方推直播间计划 ${planId}`;
+    const none = { sessionId: null, optionalError: null, row: null, aweme: null, entry: null, modules: null };
+    const total = await readOverallLiveTotal(t, site, account, { label: what, start: day, end: day });
+    let hit = null;
+    let sessionId = null;
+    for (let page = 1, seen = 0; page <= OVERALL_ROW_PAGES && seen < total; page += 1) {
+        const json = await readJson(t, site, buildRequest({
+            site, path: PATHS.listRequired, method: 'POST', query: accountQuery(account), body: overallLiveBody({ start: day, end: day, page, pageSize: OVERALL_ROW_PAGE_SIZE }),
+        }), { what: `${what} page ${page}` });
+        const answer = overallLivePage(json, `${what} page ${page}`, { total });
+        const hits = answer.rows.filter((r) => r.ad.id === planId);
+        if (hits.length > 1) throw mismatch(what, `the 乘方 table answered ${hits.length} rows carrying this plan's id`);
+        if (hits.length === 1) { hit = hits[0]; sessionId = json.data.sessionId; break; }
+        seen += answer.rows.length;
+        if (answer.rows.length < OVERALL_ROW_PAGE_SIZE) break;
+    }
+    if (hit === null) return { found: false, ...none };
+    if (typeof sessionId !== 'string' || sessionId === '') return { found: true, ...none, optionalError: 'list-required answered no sessionId, so list-optional (asked with it) could not be asked' };
+    const modules = [...OVERALL_LIVE_OPTIONAL_MODULES];
+    const owhat = `${what} list-optional`;
+    let opt;
+    try {
+        opt = await readJson(t, site, buildRequest({
+            site, path: PATHS.listOptional, method: 'POST', query: accountQuery(account), body: { SessionId: sessionId, SessionID: sessionId, ListAdsModules: modules },
+        }), { what: owhat });
+    } catch (err) {
+        if (err instanceof DyError && err.code === 'PLATFORM_ERROR') return { found: true, ...none, sessionId, modules, optionalError: masked(err.message) };
+        throw err;
+    }
+    const data = objectField(opt, 'data', owhat);
+    const ads = rowsField(data, 'adInfos', owhat, { id: 'id' });
+    const mine = ads.filter((ad) => isObject(ad) && (ad.id === planId || (Number.isSafeInteger(ad.id) && String(ad.id) === planId)));
+    if (mine.length > 1) throw mismatch(owhat, `the answer holds ${mine.length} rows carrying this plan's id`);
+    if (mine.length === 0) return { found: true, ...none, sessionId, modules, optionalError: 'list-optional answered no row for this plan' };
+    const row = mine[0];
+    const rooms = data.adRoomInfoMap;
+    if (rooms !== undefined && rooms !== null && !isObject(rooms)) throw mismatch(owhat, `"adRoomInfoMap" is ${kindOf(rooms)}, not an object`);
+    const aweme = isObject(rooms) ? roomOf(rooms, planId, owhat).aweme : null;
+    return { found: true, sessionId, optionalError: null, row, aweme, entry: heatEntryOf(row.assistTaskInfoMap, owhat, scene), modules, overall: true };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

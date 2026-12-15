@@ -471,11 +471,12 @@ test('计划类型拦截、墙（76）、登出（77）、身份不符（79）�
     assert.match(rProd.err, /\[NOT_MODELLED\]/);
     assert.deepEqual(rProd.seen, [`GET ${DETAIL_PATH}`]);
 
-    // 乘方直播计划拦截
+    // 乘方直播计划：不再拦截，计划视频改读乘方「素材 → 视频」数据集
     const rOverall = await runCli(['--id', LIVE_OVERALL], fresh());
-    assert.equal(rOverall.code, 1);
-    assert.match(rOverall.err, /\[NOT_MODELLED\]/);
-    assert.deepEqual(rOverall.seen, [`GET ${DETAIL_PATH}`]);
+    assert.doesNotMatch(rOverall.err, /\[NOT_MODELLED\]/);
+    const overallLists = rOverall.factory.sent.filter((s) => s.path.endsWith('/material/list-required')).map((s) => JSON.parse(s.body));
+    assert.ok(overallLists.length >= 1);
+    assert.equal(overallLists[0].DataSetKey, 'overall_roi_promotion_matrial_tab_video_live');
 
     // 缺抖音号拦截
     const rNoUid = await runCli(['--id', LIVE_CUSTOM], fresh({ bound: {} }));

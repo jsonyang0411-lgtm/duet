@@ -10,6 +10,7 @@ import {
     QUOTA_PATH, SHOP, SUGGEST_PATH, TEXT_PATH, V1, V2, WHITELIST_PATH, CONFIG_PATH, DELETED, assertSignedPost, freshHeat, item, makeHeatGo, noSecrets, openEntry, plan, raw, rowSearches, sentTo, taskReads, writesOf,
     ROI_SUGGEST_PATH, SHOPS_PATH, GSHOP1, GSHOP2,
 } from './qianchuan-heat-helpers.mjs';
+import { overallHeatConfig } from './qianchuan-heat-tasks-helpers.mjs';
 
 // The write `qianchuan heat-start` (素材追投 on a 推直播间 plan): the request FIDELITY — each body the command builds equals, literally and in key order, the one derived from the plan table's own
 // code (uni-pmc as served 2026-11-25: the modal's submit index~160 @23658 → wrapper index~144 @58455) —, the page's validators at their boundaries, every block (nothing sent), the write
@@ -350,11 +351,10 @@ test('20 videos pass, 21 are a usage error; 30 fan targets pass, 31 are a usage 
     assert.equal(fans.json().request.body.Audience.AwemeFanTimeScope, 3);
 });
 
-test('blocks before the row: a 推商品 plan, a deleted plan, a 乘方 plan, a bid type that is neither 0 nor 7 — nothing else is read, nothing is sent (FAILED notSent)', async () => {
+test('blocks before the row: a 推商品 plan, a deleted plan, a bid type that is neither 0 nor 7 — nothing else is read, nothing is sent (FAILED notSent)', async () => {
     const cases = [
         [P, freshHeat(), /a 推商品 plan \(marGoal 1\).*qianchuan boost-start/s],
         [N, freshHeat('ok', { plans: { [N]: plan({ marGoal: 2, smartBidType: 7, budget: '30000000', ...DELETED }) } }), /reads as deleted \(adDeliveryType 4\)/],
-        [N, freshHeat('ok', { plans: { [N]: plan({ marGoal: 2, smartBidType: 7, budget: '30000000', adlabScene: 1 }) } }), /a 乘方 plan \(adlabScene 1\)/],
         [N, freshHeat('ok', { plans: { [N]: plan({ marGoal: 2, smartBidType: 106, budget: '30000000' }) } }), /smartBidType reads 106, neither 0 \(控成本\) nor 7 \(放量\)/],
     ];
     for (const [id, state, pattern] of cases) {
@@ -940,5 +940,36 @@ test('店铺新客: the shop list is complete only when read to its end — a pa
         assert.match(zero.err, /SCHEMA_MISMATCH.*ecpShopAuthorications\[0\]\.ecpShopInfo\.shopId is a string, not an id/, shopId);
         assert.doesNotMatch(zero.err, /INTERNAL|TypeError/, shopId);
         assert.equal(writesOf(zero).length, 0, shopId);
+    }
+});
+
+
+// ---- 千川乘方 · 推直播间（adlabScene 1）：2026-12-15 在乘方表「调控工具 → 素材/人群追投 → 创建」拦截下实抓的三个请求体（放量 / 综合营销ROI / 直播间成交）
+
+test('乘方推直播间计划：计划行读乘方表（list-summary → list-required AdlabScene 1 → list-optional { SessionId, SessionID, ListAdsModules }），三种组合的请求体与实抓逐键一致', async () => {
+    const O = '1883000000000000777';
+    const state = () => freshHeat('ok', {
+        plans: { ...freshHeat().plans, [O]: plan({ name: '测试乘方直播计划', marGoal: 2, smartBidType: 0, budget: '30000000000', adlabScene: 1 }) },
+        rows: { ...freshHeat().rows, [O]: { assistTaskInfoMap: { 2: openEntry() }, aggregateCid: CID, budget: '30000000000' } },
+        taskList: { configMode: overallHeatConfig },
+    });
+    const cases = [
+        [['--id', O, '--mode', 'nobid', '--material', 'live', '--budget', '100', '--duration', '1', '--name', NAME],
+            { MarGoal: 2, PrimaryAID: O, Scene: 2, SmartBidType: 7, AggregateCids: [CID], Budget: 10000000, Duration: 3600, Name: NAME }],
+        [['--id', O, '--mode', 'custom', '--goal', 'net-roi', '--material', 'live', '--budget', '100', '--roi', '3', '--name', NAME],
+            { MarGoal: 2, PrimaryAID: O, Scene: 2, SmartBidType: 0, AggregateCids: [CID], ExternalAction: 169, DeepExternalAction: 576, EcpRoi2Goal: 3, Budget: 10000000, Name: NAME }],
+        [['--id', O, '--mode', 'custom', '--goal', 'deal', '--material', 'live', '--budget', '300', '--bid', '30', '--name', NAME],
+            { MarGoal: 2, PrimaryAID: O, Scene: 2, SmartBidType: 0, AggregateCids: [CID], ExternalAction: 169, DeepExternalAction: 0, Budget: 30000000, Bid: 3000000, Name: NAME }],
+    ];
+    for (const [argv, want] of cases) {
+        const st = state();
+        const r = await go(argv, st);
+        assert.equal(r.code, 0, r.err);
+        assert.equal(item(r, O).blocked, false, item(r, O).detail);
+        const body = r.json().request.body;
+        assert.deepEqual(Object.keys(body), Object.keys(want), argv.join(' '));
+        assert.deepEqual({ ...body, AggregateCids: body.AggregateCids?.length }, { ...want, AggregateCids: want.AggregateCids.length }, argv.join(' '));
+        assert.equal(st.overallLists[0].Params.AdFilter.AdlabScene, 1);
+        assert.deepEqual(Object.keys(st.optionalBodies.at(-1)), ['SessionId', 'SessionID', 'ListAdsModules']);
     }
 });

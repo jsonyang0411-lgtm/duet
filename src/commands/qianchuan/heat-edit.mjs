@@ -107,7 +107,7 @@ export const options = {
 
 export const help = `dy qianchuan heat-edit — change the budget and duration (放量追投), budget and bid (控成本 · 直播间成交), or budget and ROI goal (控成本 · 净成交ROI) of a 素材追投 task of a 推直播间 plan (编辑任务) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 with --scene overall)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --task <id>          the task (digits; ONE per run) — the "id" of a row of qianchuan heat-tasks --id <plan>
   --budget <yuan>      the budget the task should have (放量: 调控总预算, not above the plan's own budget; 控成本: 调控日预算, for 直播间成交 not below the bid and, with the account flag
                        ${FLAGS.quota}, at least 5 × the bid): plain digits,

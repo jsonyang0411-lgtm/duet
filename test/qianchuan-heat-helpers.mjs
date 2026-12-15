@@ -21,6 +21,7 @@ export { AAVID, GFVERSION, OTHER_AAVID, OTHER_SHOP, SHOP, DELETED, DETAIL_PATH, 
 export const CREATE_PATH = '/ad/api/pmc/v1/uni-promotion/ad/create-uni-prom-assist-task';
 export const LIST_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-required';
 export const OPTIONAL_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-optional';
+export const SUMMARY_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-summary';
 export const MATERIAL_PATH = '/ad/api/pmc/v1/uni-promotion/material/list-optional';
 export const LIMIT_PATH = '/ad/api/pmc/v1/uni-promotion/ad/get-assist-task-total-budget';
 export const SUGGEST_PATH = '/ad/api/creation/v1/delivery-strategy/get-suggested-bid';
@@ -101,6 +102,16 @@ export function heatPlatform(state) {
         const q = Object.fromEntries(url.searchParams);
         const hook = state.broken?.[p];
         if (hook) { const out = hook({ url, body, q }); if (out !== undefined) return out; }
+        if (p === SUMMARY_PATH) return okBody({ totalNum: String(Object.values(state.plans).filter((pl) => pl.marGoal === 2 && pl.adlabScene === 1).length), totalMetrics: { metrics: {} } });
+        if (p === LIST_PATH && body?.Params?.AdFilter?.AdlabScene === 1) {
+            // the 乘方推直播间 table (heat-common.mjs readOverallHeatRow), in the captured shape: no totalNum, a sessionId; list-optional then answers this plan's row
+            state.overallLists = [...(state.overallLists ?? []), body];
+            const ids = Object.entries(state.plans).filter(([, pl]) => pl.marGoal === 2 && pl.adlabScene === 1).map(([id]) => id);
+            state.lastSearch = ids[0] ?? null;
+            const answer = liveAnswer(ids.map((id) => liveAd(id, { adlabScene: 1, smartBidType: 0, budget: state.plans[id].budget })), { pageSize: body.Params.PageParams.PageSize });
+            answer.data.pagination = { page: body.Params.PageParams.Page, pageSize: body.Params.PageParams.PageSize };
+            return answer;
+        }
         if (p === CONFIG_PATH || (p === LIST_PATH && body?.UseNewChain === true)) {
             // `taskListBroken(n, state, body)`: replaces the n-th task-list answer (1 is the baseline's) when it returns one
             if (p === LIST_PATH && state.taskListBroken) { const out = state.taskListBroken(state.sub.lists.length + 1, state, body); if (out !== undefined) { state.sub.lists.push(body); return out; } }

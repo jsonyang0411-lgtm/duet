@@ -37,7 +37,7 @@ const statusLines = Object.entries(STATUS_FILTERS).map(([k, v]) => `${k} (${v.wo
 
 export const help = `dy qianchuan search-boost-tasks — the 搜索抢首屏 tasks of one 推直播间 plan with their numbers of one day (read only)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; a 乘方 plan is not covered)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --date <date>        the day of the numbers, YYYY-MM-DD (default: today, Beijing time). The numbers are that DAY's (00:00:00–23:59:59), not a task's lifetime
   --status <s>         the tab's 投放状态 filter: ${statusLines}
                        (default: not sent — use all-including-deleted to see every task including deleted ones)

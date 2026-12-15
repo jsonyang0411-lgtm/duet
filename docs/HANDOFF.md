@@ -1,5 +1,7 @@
 # 交接：新窗口从这里开始
 
+> **2026-12-15 深夜（乘方推直播间剩余写命令：实抓 + 推断；业务写 0）**：[VALIDATION 第九十五节](VALIDATION.md)，逐命令状态见 [OVERALL_LIVE_MAP.md 第 3 节](OVERALL_LIVE_MAP.md)。推断项（boost-start/stop/edit、search-boost-start、plan-live-video-add）开播时按地图第 4 节补抓一次。
+
 > **2026-12-15 夜（千川乘方 · 推直播间 adlabScene 1 读写适配；业务写 0）**：[VALIDATION 第九十四节](VALIDATION.md)，对照地图 [OVERALL_LIVE_MAP.md](OVERALL_LIVE_MAP.md)。
 > - 已支持乘方推直播间：`uni-live-campaigns --scene overall|all`（列表 + overall/basic/综合营销口径）、`heat-tasks`、`boost-tasks`、`search-boost-tasks`；写的预览 `heat-switch` / `heat-bid` / `heat-edit` / `heat-stop`、`plan-roi` / `plan-budget` / `plan-switch` 与乘方页实抓（被拦截）的请求体一致。
 > - 仍未建模：`heat-start` / `boost-start`（未开播不开放新建）、`boost-stop` / `boost-edit`（无进行中任务）、search-boost 写、`plan-live-videos` 系列（乘方素材页另一数据集）。下次开播时补抓。

@@ -38,6 +38,9 @@ import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { parseCreateAnswer } from './heat-start.mjs';
 import { planFacts, readHeatPlan } from './heat-tasks-common.mjs';
+
+/** 乘方推直播间计划上的添加视频未实抓：按全域请求体推断（见 run 里的说明）。 */
+export const ADD_OVERALL_INFERRED = 'INFERRED for a 乘方推直播间 plan: adding a video was not captured on a 乘方 plan; the body (aggregateAID + proceduralCreative, no scene field) is the 全域 one — the 乘方 素材 tab is the same Vue plugin, whose delete was captured identical to the 全域 one on 2026-12-15. Capture it once before relying on it';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import { DEFAULT_MAX_PAGES, PICKER_PAGE_SIZE, USAGE_PATH, VIDEOS_PATH, findVideo, readInUse, videosPage, videosQuery } from './plan-live-video-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
@@ -57,7 +60,7 @@ export const options = {
 
 export const help = `dy qianchuan plan-live-video-add — put one video of the plan's 抖音号 on a 推直播间 plan as a material (素材 → 视频 → 添加视频) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --item <id>          the video (digits; ONE per run): its 抖音 item id — the number at the end of the video's own address, the picker's "itemId"
   --max-pages <n>      how many pages of ${PICKER_PAGE_SIZE} of the 抖音号's videos (newest first) to read while looking for it (default ${DEFAULT_MAX_PAGES})
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
@@ -128,7 +131,10 @@ export async function run(opts, ctx) {
     try {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
-        const state = await readHeatPlan(t, account, planId);
+        const state = await readHeatPlan(t, account, planId, { allowOverall: true });
+        // 乘方推直播间计划：添加请求未实抓（推断）——请求体 { aggregateAID, proceduralCreative } 不含场景字段，乘方「素材 → 视频」是全域同一个 Vue 素材插件，同插件的删除三步已实抓、与全域逐字一致
+        const overall = state.adlabScene === 1;
+        if (overall) ctx.note?.(`note: ${ADD_OVERALL_INFERRED}`);
         const blocked = [];
         let found = null;
         let built = null;
@@ -186,7 +192,11 @@ export async function run(opts, ctx) {
                 search: found === null ? null : { pages: found.pages, videosRead: found.read, listEnded: found.exhausted },
                 inPlanBefore: before,
                 ...(after === null ? {} : { readBack: { inPlan: after, ...(reads > 1 ? { reads } : {}) } }),
-                evidence: parts === null ? null : {
+                ...(overall ? { warnings: [ADD_OVERALL_INFERRED] } : {}),
+                evidence: parts === null ? null : overall ? {
+                    grade: 'inferred', seenOnTheWire: false, caller: 'the 乘方 detail\'s 素材 → 视频 → 添加视频 picker',
+                    basis: 'not captured on a 乘方 plan; the 全域 add was captured on 2026-12-02 and the 乘方 素材 tab is the same Vue plugin (its delete was captured identical on 2026-12-15)',
+                } : {
                     grade: 'A', seenOnTheWire: true, caller: 'the 素材 tab\'s 添加视频 picker',
                     basis: 'the page\'s own add of one vertical video to a 推直播间 plan and the picker\'s two reads were captured on 2026-12-02 (docs/VALIDATION.md section 85); which of the row\'s signed cover / video addresses the page takes was not determined — the first is sent',
                 },

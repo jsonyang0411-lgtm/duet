@@ -27,7 +27,7 @@ import { readPatiently } from './read-back.mjs';
 import {
     BUDGET_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, DELETED_CODE, EXTERNAL_ACTION_LIVE_PAY, MAR_GOAL_LIVE, PATHS, PURE_ROI_ALLCUT_FLAG, ROI_GUARANTEE_WARNING,
     SCENE_SEARCH_BOOST, SEARCH_BOOST_AVAILABILITY_HELP, SMART_BID, masked, parseSearchBoostBudget, parseSearchBoostRoi,
-    readGrabFirstScreenLimit, readSearchBoostBudgetLimit, readSearchBoostTasks, searchBoostBudgetLimitProblem, searchBoostCreateBody, searchBoostCreateGate,
+    SEARCH_BOOST_OVERALL_INFERRED, readGrabFirstScreenLimit, readSearchBoostBudgetLimit, readSearchBoostTasks, searchBoostBudgetLimitProblem, searchBoostCreateBody, searchBoostCreateGate,
 } from './search-boost-common.mjs';
 
 export const TASK_LIST_STATUS = 'all-including-deleted';
@@ -90,7 +90,7 @@ export function parseSearchBoostCreateAnswer(data, parseOptions) {
 /** 读取计划下的搜索抢首屏任务列表快照，供创建前后比对。 */
 export async function readPlanSearchBoostTasks(t, account, { planId, plan, config = null, search = null, now = Date.now() }) {
     const listing = await readSearchBoostTasks(t, account, {
-        planId, day: beijingDate(0, now), status: TASK_LIST_STATUS, search, maxPages: TASK_LIST_PAGES, plan, config,
+        planId, day: beijingDate(0, now), status: TASK_LIST_STATUS, search, maxPages: TASK_LIST_PAGES, plan, config, allowOverall: true,
     });
     const tasks = [...listing.byId.values()].map(({ row }) => ({
         id: row.id,
@@ -213,12 +213,13 @@ export function makeSearchBoostStart({ readTasks }) {
             if (state.deleted) blocked.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}); a deleted plan takes no 搜索抢首屏 task`);
             if (state.marGoal !== MAR_GOAL_LIVE) {
                 blocked.push(`the plan is ${state.kind === 'product' ? 'a 推商品 plan' : 'a plan of another kind'} (marGoal ${state.marGoal}); 搜索抢首屏 is built for 全域推广 · 推直播间 plans only`);
-            } else if (isOverallPlan(state)) {
-                blocked.push('the plan is a 乘方 plan (adlabScene 1): its 搜索抢首屏 create flow and list module were not captured');
             } else if (state.smartBidType !== SMART_BID.custom) {
                 blocked.push(`the plan is not a 控成本 plan (smartBidType ${state.smartBidType ?? 'missing'}): 搜索抢首屏 is offered on 控成本 live plans only`);
             }
             const planBudget = typeof state.budget === 'string' && /^\d+$/.test(state.budget) ? budgetUnits(state, `计划 ${id} 的预算`) : null;
+            // 乘方推直播间计划：行在乘方表（readHeatRow 的乘方分支），任务列表读乘方数据集；新建请求按全域构造推断
+            const overallLive = state.marGoal === MAR_GOAL_LIVE && isOverallPlan(state);
+            if (overallLive) warn(SEARCH_BOOST_OVERALL_INFERRED);
 
             // 2. 读取白名单开关与计划行 assistTaskInfoMap["3"] 创建资格
             let flags = null;
@@ -230,7 +231,7 @@ export function makeSearchBoostStart({ readTasks }) {
                 if (pureCut === false) {
                     blocked.push(`account flag ${PURE_ROI_ALLCUT_FLAG} is false: this command sends 净成交ROI (ExternalAction 169, DeepExternalAction 576), which the page sends only when ${PURE_ROI_ALLCUT_FLAG} is on`);
                 }
-                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags, scene: SCENE_SEARCH_BOOST, day: beijingDate(0, (ctx.now ?? Date.now)()) });
+                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags, scene: SCENE_SEARCH_BOOST, day: beijingDate(0, (ctx.now ?? Date.now)()), overall: overallLive });
                 if (!row.found) {
                     blocked.push('the plan was not found by the plan table\'s own search in its 控成本 live view: the row carrying assistTaskInfoMap["3"] could not be read');
                 } else if (row.optionalError !== null) {

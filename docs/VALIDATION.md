@@ -3042,3 +3042,12 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 5. **实跑**：`uni-live-campaigns --scene overall` 读出该计划（adlabScene 1、roi2Goal 17.8、stats 齐全）；`heat-tasks` 441 个任务、`boost-tasks` 10 个、`search-boost-tasks` 1 个，均为 complete。预览（未带 `--execute`）：heat-switch on、heat-bid 与实抓逐字一致；heat-edit 键序结构一致；plan-roi 逐字一致；plan-budget / plan-switch 同构；heat-stop 因任务无「结束调控」标志判 blocked。
 6. **离线**：新增 `test/qianchuan-live-overall-campaigns.test.mjs`，并在 heat-tasks / heat-bid / heat-stop / boost-tasks / search-boost-tasks 测试里补了乘方用例；全量 `npm test` 的剩余失败全部是原有失败（见 HANDOFF 页首）。
 
+## 九十五、乘方推直播间：剩余写命令补抓与推断（2026-12-15 深夜；拦截下的页面写 + 真实只读，业务写 0）
+
+1. **实抓**（工具自开标签页，千川读接口白名单拦截，其余非 GET 全部截下并失败）：heat-start 三种组合（放量 / 综合营销ROI / 直播间成交）、搜索抢首屏开关与改 ROI、视频删除三步、「素材 → 视频」列表（A）。均与全域构造逐键一致。
+2. **前端代码**（qc-pmc async-main / 调控 chunk，只读下载到 `~/.douyin-engineering/bundles-2026-12-15/`）：乘方列表「调控工具」新建弹窗对场景 1/2/3 渲染远程 Vue 组件 `UniAssistTask`（`inVueVmok: true`），只有场景 6（看后搜）是 React 自己拼的。
+3. **推断放开**：boost-start / stop / edit、search-boost-start、plan-live-video-add，结果带 `INFERRED…` 警告（boost-edit / add 的 evidence.grade 为 `inferred`）。
+4. **实跑**：plan-live-videos 15 条、plan-live-video-candidates 210 个；heat-start 三种预览与实抓一致；search-boost-edit-roi、plan-live-video-remove 预览与实抓一致；boost-start / search-boost-start / boost-stop / boost-edit 按平台标志拦下或无任务。
+5. **读回**：见 OVERALL_LIVE_MAP 第 5 节，均未变化。
+6. **离线**：heat-start 新增乘方三种请求体用例；boost / search-boost / 视频测试改为断言乘方读取路径；全量只剩原有 3 个失败。
+

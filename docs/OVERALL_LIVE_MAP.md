@@ -32,50 +32,53 @@
 
 计划升级为乘方后，乘方表的统计从升级时刻开始算：1883430945123383 在乘方表里 12-02~12-15 各项为 0，升级前的数据在全域表里也读不到它了。
 
-## 2. 素材 / 人群追投（heat-*）
+## 2. 结论：乘方推直播间与全域的差别
 
-乘方详情页「调控 → 素材/人群追投」用的是全域同一个 Vue 组件（`main-vmok-plugin`，行内图标 `iconPlay` / `oc-icon-light-edit` / `oc-icon-delete`），写请求实抓与全域构造同形。
+- **列表读取**：结构相同，差 3 处——数据集 / 列配置模块换一套；乘方页（React）请求体不带 `_origin_ajax_` 与 body 内 aavid；指标多出综合营销几项。
+- **调控任务的写**：乘方详情「调控」页签、乘方列表「调控工具」的新建弹窗（场景 1/2/3）、「素材」页签，都是全域同一套 Vue 组件（qc-pmc 包里 `uY → loadRemote("UniAssistTask")`，`inVueVmok: true`），实抓的请求体与全域构造逐字一致。乘方的「综合营销ROI」目标就是全域的 net-roi（169 + 576 + EcpRoi2Goal）。
+- **计划级的写**（ROI / 预算 / 开关）：走 React 乘方表，之前按 React 代码建模，这次实抓核对一致。
 
-| 项 | 全域 | 乘方 | 乘方状态 |
-|---|---|---|---|
-| 列配置 | `{ ModuleId:"7396885770868359178" }` | `{ ModuleId:"7600300037932597298" }` → `overall_live_combine_heat`（34 个指标，全域默认 8 个都在） | A |
-| 任务列表 | `list-required { _origin_ajax_, UseNewChain, Params:{ SophonxDataSetKey, AdFilter:{ MarGoal:2, [SmartBidType], [AdStatusFilterType], DataTimeRange, AssistTaskFilter:{ PrimaryAID, AssistTaskScene:2 } }, OrderBy, PageParams, Metrics, ListAdsModules:[10,31,9,30,7,36,44] }, aavid }` | 逐键同构，只换数据集，不带 `_origin_ajax_` 和 aavid；应答同形（`pagination.totalNum` 有值，任务行 adlabScene 0） | A |
-| heat-tasks | 详情 → 配置 → 分页列表 | 按计划场景选模块（`heatModuleOf`）。实跑返回 441 个任务，列表完整 | **已支持** |
-| heat-switch | `batch_update_operation { objects:[{objectID,type:1}], optType:1\|2 }` | 实抓 on：`{"objects":[{"objectID":"1884633056947335","type":1}],"optType":1}`，预览逐字一致；off 同构造（optType 2） | **已支持**（on A(req)） |
-| heat-bid | `POST /ad/api/promotion/v1/batch_update_bid { updateBidInfos:[{ id, value }] }` | 实抓 `{"updateBidInfos":[{"id":"1884633056947335","value":5600000}]}`，预览逐字一致 | **已支持**（A(req)） |
-| heat-edit | `POST …/ad/update-uni-prom-assist-task` | 实抓 `{ MarGoal:2, PrimaryAID, AssistTaskID, Scene:2, SmartBidType:0, Mids, VideoLegoMids, ExternalAction:169, DeepExternalAction:0, Budget, Bid, Name, Audience:{LocationType:0,AutoExtendEnabled:0,AudienceType:2} }`。预览（预算改 400）键序与结构一致，只有 Budget 不同 | **已支持**（控成本直播间成交 A(req)） |
-| heat-stop | 同 `batch_update_operation`，optType 6 | 与开关同一个构造函数。当前任务都没有「结束调控」入口：预览按平台标志判 blocked，什么都不发 | 已放开；optType 6 的请求未在乘方上单独见过 |
-| heat-start | `create-uni-prom-assist-task` | 乘方详情里没有新建入口；列表行「调控工具 → 素材/人群追投」浮层显示「直播间未开播」，不让新建 | **blocked**（第 5 节） |
+## 3. 逐命令状态（2026-12-15 夜，计划 1883430945123383）
 
-## 3. 一键调速 / 一键起量（boost-*）
+证据：A = 乘方上真实请求与应答都见过；A(req) = 乘方上请求在拦截下见过（未发到平台）；推断 = 乘方上未见，按同一组件的全域请求体，结果里带 `INFERRED…` 警告。
 
-| 项 | 全域 | 乘方 | 乘方状态 |
-|---|---|---|---|
-| 列配置 | `7493424502594420774` → `live_roi2_onekeyspeed`，14 个指标 | `7664692111421243402` → `overall_live_roi2_onekeyspeed`（32 个指标，选中 17 个） | A |
-| 任务列表 | `list-required { _origin_ajax_, UseNewChain, Params:{ SophonxDataSetKey:"live_roi2_onekeyspeed", AdFilter:{ MarGoal:2, DataTimeRange, AssistTaskFilter:{ PrimaryAID, AssistTaskScene:1 } }, OrderBy, PageParams(10), Metrics[14], ListAdsModules:[10,31] }, aavid }` | 逐键同构，数据集 `overall_live_roi2_onekeyspeed`，Metrics 为页面的 17 个（全域 14 个 + `stat_cost_for_overall_roi2_assist`、`total_prepay_and_pay_settle_overall_roi2_1h_assist`、`total_cost_per_pay_order_settle_for_overall_roi2_1h_assist`，顺序照抓包），不带 `_origin_ajax_` 和 aavid；应答同形 | A |
-| boost-tasks | `runLiveBoostTasks` | 同一解析器，按场景换数据集与指标元数据。实跑返回 10 个任务，列表完整 | **已支持** |
-| boost-start | `create-uni-prom-assist-task`（Scene 1） | 创建入口浮层「直播间未开播」 | **blocked** |
-| boost-stop / boost-edit | `batch_update_operation` optType 6 / `batch_update_budget`、`batch_update_schedule_type` | 10 个任务都已结束（51 / 12），行上只有统计和删除，没有可结束或编辑的任务，请求抓不到 | **blocked** |
+| 命令 | 乘方读取（数据集 / 模块） | 乘方写请求 | 证据 | 实跑 / 预览 |
+|---|---|---|---|---|
+| uni-live-campaigns `--scene overall\|all` | `overall_roi_promotion_list_for_live_v2`（7580267836992389158）+ list-summary | — | A | 读出计划，stats 齐全 |
+| heat-tasks | `overall_live_combine_heat`（7600300037932597298） | — | A | 441 个任务 |
+| heat-start | 计划行：乘方表 list-summary → list-required → list-optional `{SessionId, SessionID, ListAdsModules[22]}` | 放量 `{MarGoal,PrimaryAID,Scene:2,SmartBidType:7,AggregateCids,Budget,Duration,Name}`；综合营销ROI `{…SmartBidType:0,…,ExternalAction:169,DeepExternalAction:576,EcpRoi2Goal,Budget,Name}`；直播间成交 `{…,ExternalAction:169,DeepExternalAction:0,Budget,Bid,Name}` | A(req)，3 种组合 | 三种预览与实抓逐键一致 |
+| heat-switch | 同 heat-tasks | `batch_update_operation {objects:[{objectID,type:1}],optType:1}` | A(req) | 预览逐字一致 |
+| heat-bid | 同上 | `batch_update_bid {updateBidInfos:[{id,value}]}` | A(req) | 预览逐字一致 |
+| heat-edit | 同上 | `update-uni-prom-assist-task {MarGoal,PrimaryAID,AssistTaskID,Scene:2,SmartBidType,Mids,VideoLegoMids,ExternalAction,DeepExternalAction,Budget,Bid,Name,Audience}` | A(req) | 键序一致 |
+| heat-stop | 同上 | optType 6，与开关同一个构造 | 推断（同函数） | 当前任务无「结束调控」，按平台标志拦下 |
+| boost-tasks | `overall_live_roi2_onekeyspeed`（7664692111421243402），17 个指标 | — | A | 10 个任务 |
+| boost-start | 计划行同 heat-start | 全域 Scene 1 体 | **推断**（未开播不开放新建） | 按「仅在投放中状态下支持开启一键起量」拦下 |
+| boost-stop / boost-edit | 同 boost-tasks | 全域 optType 6 / `batch_update_budget`、`batch_update_schedule_type` | **推断**（当晚无进行中任务） | 无进行中任务 |
+| search-boost-tasks | `overall_live_roi2_grab_first_screen_list`（7661915318016770074） | — | A | 1 个任务 |
+| search-boost-switch | 同上 | `batch_update_operation … optType:1` | A(req) | 同构 |
+| search-boost-edit-roi | 同上 | `{"UpdateRoi2Infos":[{"ID","Value","DeepExternalAction":576}]}` | A(req) | 预览逐字一致 |
+| search-boost-start | 计划行同 heat-start | 全域 Scene 3 体 | **推断**（计划已有任务，不开放新建） | 按「您已为当前计划创建搜索抢首屏调控」拦下 |
+| plan-live-videos | 「素材 → 视频」`overall_roi_promotion_matrial_tab_video_live`，14 个指标，按综合成本排序；同样的 7 个过滤与 9 个维度，**无 aggregate_aid** | — | A | 15 条视频；直播间画面行与基础消耗对账不读（全域数据集，乘方无基础口径） |
+| plan-live-video-candidates | 计划视频同上 | — | A | 210 个候选 |
+| plan-live-video-remove | 计划视频同上 | `batch_get_uni_porm_material_delete_notice` → `send-opt-log {AggregateAid,Entry:2,MaterialLogInfos,ObjectId,ObjectType:1,OptType:12}` → `set-opt {optType:"delete",params:{AdID,Vids,LegoMids,UseLegoMid:true}}` | A(req) | 预览三步逐键一致 |
+| plan-live-video-add | — | 全域 `add-uni-prom-materials {aggregateAID, proceduralCreative}`（无场景字段） | **推断**（选择器未能稳定驱动） | — |
+| plan-roi / plan-budget / plan-switch | — | React 乘方表体 | A(req) | 一致 |
+| plan-upgrade-overall | — | 推直播间升级入口未抓 | — | 保持拒绝 |
 
-## 4. 其余计划级命令
+乘方「素材」页签的直播间画面用的是 `overall_roi_promotion_matrial_tab_live`（`roi2_material_type_v3=4`，带 aggregate_aid），已实抓，尚未接入命令。
 
-| 命令 | 接口 | 乘方推直播间（1883430945123383） | 状态 |
-|---|---|---|---|
-| plan-roi | `POST …/ad/update_uni_promotion_roi` | 实抓 `{"UpdateRoi2Infos":[{"ID":"1883430945123383","value":17.9,"DeepExternalAction":576,"OverallROICostItems":[3,4]}]}`（React 列表单元格，有二次确认）。预览逐字一致，当前值 17.8 | **已支持**（A(req)） |
-| plan-budget | `POST /ad/api/data/v1/creation/batch_update_budget` | 实抓 `{"UpdateBudgetInfos":[{"ID","AdId","Value","AdBudget","DeliveryExtra":null}],"ForceAsync":false}`，预览同构 | **已支持**（A(req)） |
-| plan-switch | `POST …/batch_update_operation` | 实抓 `{"objects":[{"objectID":"1883430945123383","type":1}],"optType":2}`，预览同构 | **已支持**（A(req)） |
-| search-boost-tasks | 配置 `7419092534330130459` → `live_roi2_grab_first_screen_list`，`ListAdsModules:[10,31,39,36]` | `7661915318016770074` → `overall_live_roi2_grab_first_screen_list`，逐键同构（不带 `_origin_ajax_` 和 aavid）。实跑返回 1 个任务 | **已支持** |
-| search-boost-start / -edit-roi / -switch | create / `update_uni_promotion_roi` / `batch_update_operation` | 写请求未抓 | NOT_MODELLED |
-| plan-live-videos / -add / -remove | `material/list-required`（全域数据集 `site_promotion_post_data_video`） | 乘方「素材」页签实抓：配置 `7580267836992487462` → `overall_roi_promotion_matrial_tab_live`，请求体 `{ DataSetKey, Metrics:[stat_cost_for_overall_roi2, …, *_fork, additional_delivery_*…] }`，应答键为 `statsData`，与全域结构不同，尚未建模 | NOT_MODELLED |
-| plan-upgrade-overall | 升级乘方（推商品） | 推直播间升级入口未抓 | 保持拒绝 |
+## 4. 开播时要补抓的（推断项）
 
-## 5. 仍未建模的分支（保持 NOT_MODELLED / blocked）
+1. boost-start / boost-stop / boost-edit：计划投放中、有进行中的一键调速任务时，在乘方列表「调控工具 → 一键调速 → 创建」以及详情「调控 → 一键调速」行上各操作一次（拦截下）。
+2. search-boost-start：删掉现有搜索抢首屏任务后才会开放新建（或换一个乘方计划）。
+3. plan-live-video-add：「素材 → 视频 → 添加视频」选一条视频确定。
+4. heat-stop / heat-switch off：有进行中的追投任务时各点一次。
 
-1. **heat-start、boost-start（新建）**：直播间未开播时平台不提供新建入口。下次开播时用同样的拦截方式抓「调控工具 → 素材/人群追投 / 一键调速 → 创建」的提交请求。
-2. **boost-stop、boost-edit**：需要一个进行中的一键调速任务才能抓到。
-3. **heat-switch off、heat-stop optType 6 在乘方上的单独实抓**：现在没有进行中的追投任务。两者与已实抓的 on 共用同一个构造函数，已放开，但还没有单独的实抓。
-4. **search-boost 写操作、plan-live-videos 系列**：见第 4 节。
-5. **乘方推直播间的放量视图（SmartBidType 7）与列表筛选**：未抓。
+抓包方法：在工具自开的后台标签页里，用只放行千川读接口的白名单拦截来驱动页面（证据文件 `drv2-*`、`drv3-*`）。抓完读回核对。
+
+## 5. 抓包与读回（业务写 0）
+
+每一轮抓完都用只读命令核对过：计划 ROI 17.8、预算 300000、开关开；追投任务 441 个（无新建）、任务 1884633056947335 出价 55；搜索抢首屏任务 ROI 3.6；视频 15 条（7719411660813139968 仍在）。
 
 ## 6. 向后兼容
 

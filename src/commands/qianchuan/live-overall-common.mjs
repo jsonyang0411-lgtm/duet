@@ -39,6 +39,8 @@ export const OVERALL_LIVE_MODULE_ID = '7580267836992389158';
 /** 乘方推直播间表只有控成本视图被抓到（SmartBidType 0）。 */
 export const OVERALL_LIVE_BID = 0;
 export const OVERALL_LIVE_LIST_MODULES = Object.freeze([10, 4, 20, 7]);
+/** 乘方推直播间表 list-optional 的模块（实抓：{ SessionId, SessionID, ListAdsModules: 这 22 个 }，不带 _origin_ajax_ 与 aavid）；应答行带 assistTaskInfoMap 与 aggregateCid。 */
+export const OVERALL_LIVE_OPTIONAL_MODULES = Object.freeze([22, 29, 34, 36, 9, 17, 18, 21, 25, 37, 38, 40, 42, 43, 24, 41, 54, 55, 32, 35, 30, 46]);
 /** 页面默认每页 10；100 在只读复核里未试，故上限按页面分页器 [10, 20, 50, 100] 的 live 表规则走（live-campaigns.mjs LIVE_PAGE_SIZES）。 */
 export const OVERALL_LIVE_DEFAULT_PAGE_SIZE = 10;
 

@@ -61,6 +61,7 @@ import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
 import { runWritePlan, safeText, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
 import {
+    OVERALL_LIVE_INFERRED,
     BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, OPT_FINISH, PATHS, assistShape, beijingNowText, boostShape, finishBody, finishFlagWarning, liveListCoverage, readAllLiveRaiseTasks, readBoostState,
     readLatestInterfere, unitsYuan, windowContains,
 } from './boost-common.mjs';
@@ -115,7 +116,7 @@ running row is BLOCKED, never "nothing to stop". A row that reads 41 (调控失�
 editable, or no finish among the operations the row carries (an ended row, a paused 119 row) is BLOCKED; a row that carries no operations is warned of and sent. The read-back waits 2.5, 4 and 6 s
 while the row still reads as not ended (reads only; the finish is sent once).
 A 乘方 plan (adlabScene 1) has the same 调控工具 column in its own table: the command runs as for a 全域 plan and says the scene (plan.adlabScene, plan.scene and one note).
-That is a 推商品 plan of the 乘方 scene; a 推直播间 plan of the 乘方 scene is BLOCKED (nothing sent): its 一键调速 list and finish were never read — end the task in the page.
+That is a 推商品 plan of the 乘方 scene; a 推直播间 plan of the 乘方 scene reads its 一键调速 list from the 乘方 dataset (captured 2026-12-15); its finish body is INFERRED from the 全域 one (the run warns).
 ${BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}`;
 
 const summaryOf = (task) => (task === null ? null : { id: task.id, name: task.name, budgetYuan: task.budgetUnits === null ? null : unitsYuan(task.budgetUnits), startTime: task.startTime, endTime: task.endTime, showStatus: task.showStatus });
@@ -203,19 +204,16 @@ export async function run(opts, ctx) {
         const blocked = [];
         const warnings = [];
         let corroboration = null;
-        // A 推直播间 plan of the 乘方 scene: neither its 一键调速 list nor its finish was ever read (boost-tasks: NOT_MODELLED; boost-start and boost-edit block it) — nothing is read further, nothing sent.
+        // 乘方推直播间计划：一键调速列表读乘方数据集（2026-12-15 实抓）；结束请求按全域构造推断（OVERALL_LIVE_INFERRED）
         const overallLive = before.state.marGoal === MAR_GOAL_LIVE && isOverallPlan(before.state);
-        if (overallLive) {
-            blocked.push(`the plan is a 推直播间 plan of the 乘方 scene (adlabScene ${before.state.adlabScene}): this command ends the 一键起量 task of a 全域 plan, read from the 全域 plan's 一键调速 list, and the `
-                + '乘方 tables\' live 一键调速 list and finish were never read — not covered, so neither "nothing to stop" nor a finish is claimed: end the task in the page');
-        }
+        if (overallLive) { warnings.push(OVERALL_LIVE_INFERRED); ctx.note?.(`note: ${OVERALL_LIVE_INFERRED}`); }
         // A live plan whose detail lists no task: its task is in the 一键调速 list (header: A 推直播间 PLAN).
-        const fromList = !overallLive && task === null && before.state.kind === 'live';
-        const liveRunning = async () => (await readAllLiveRaiseTasks(t, account, id)).tasks.filter((x) => x.running);
+        const fromList = task === null && before.state.kind === 'live';
+        const liveRunning = async () => (await readAllLiveRaiseTasks(t, account, id, { overall: overallLive })).tasks.filter((x) => x.running);
         let liveList = null;
         let failedListed = 0;
         if (fromList) {
-            const listing = await readAllLiveRaiseTasks(t, account, id);
+            const listing = await readAllLiveRaiseTasks(t, account, id, { overall: overallLive });
             const running = listing.tasks.filter((x) => x.running);
             const failed = listing.tasks.filter((x) => x.failed);
             failedListed = failed.length;
@@ -304,7 +302,7 @@ export async function run(opts, ctx) {
             // The list may lag behind the finish (boost-start and boost-edit wait on the same list): READS only, while the row still reads as not ended; never after a refusal.
             verify: fromList ? patientVerify(async () => {
                 // only the task's own row is looked for: the paging stops at its page (boost-common.mjs readAllLiveRaiseTasks untilId)
-                const listing = await readAllLiveRaiseTasks(t, account, id, { untilId: task.id });
+                const listing = await readAllLiveRaiseTasks(t, account, id, { untilId: task.id, overall: overallLive });
                 const row = listing.tasks.find((x) => x.id === task.id) ?? null;
                 observed = { value: liveStopValue(row, listing), shape: null, task: row === null ? null : { ...summaryOf(row), deliveryType: row.deliveryType, deliveryName: row.deliveryName } };
                 return new Map([[id, observed]]);

@@ -32,6 +32,7 @@ import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
 import { runWritePlan, safeText, sendWrite, summarize, writeAttempts } from '../../write-plan.mjs';
 import {
+    OVERALL_LIVE_INFERRED,
     BUDGET_MIN_UNITS, PATHS, boostShape, editBudgetBody, editScheduleBody, liveListCoverage, parseBoostBudget, parseBoostDuration, readAllLiveRaiseTasks, readBoostState, unitsYuan,
 } from './boost-common.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
@@ -50,7 +51,7 @@ export const options = {
 
 export const help = `dy qianchuan boost-edit — change the budget and / or duration of a live plan's running 一键起量 task (调控 → 一键调速行内编辑) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --task <id>          (optional) the 一键起量 task id (digits; ONE). Left out: the one running task in the plan's 一键调速 list
   --budget <yuan>      new 调控总预算 in yuan (plain digits, at most two decimals, at least 100, not above the plan's daily budget)
   --duration <hours>   new 调控时长 in hours (0.5 to 24 in steps of 0.5; sets EndTime = task startTime + new duration)
@@ -162,9 +163,10 @@ export async function run(opts, ctx) {
         if (state.deleted) blocked.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}); a deleted plan's 一键起量 task cannot be edited`);
         if (state.marGoal !== MAR_GOAL_LIVE) {
             blocked.push(`the plan is ${state.kind === 'product' ? 'a 推商品 plan' : 'a plan of another kind'} (marGoal ${state.marGoal}); boost-edit is built for a 全域 推直播间 plan's 一键调速 tasks only`);
-        } else if (isOverallPlan(state)) {
-            blocked.push(`the plan is a 乘方 plan (adlabScene ${state.adlabScene}); boost-edit reads the 全域 推直播间 plan's 一键调速 list only`);
         }
+        // 乘方推直播间计划：一键调速列表读乘方数据集（2026-12-15 实抓）；改预算 / 时长请求按全域构造推断（OVERALL_LIVE_INFERRED）
+        const overallLive = state.marGoal === MAR_GOAL_LIVE && isOverallPlan(state);
+        if (overallLive) ctx.note?.(`note: ${OVERALL_LIVE_INFERRED}`);
         let planBudget = null;
         if (typeof state.budget === 'string' && /^\d+$/.test(state.budget)) planBudget = budgetUnits(state, `计划 ${planId} 的日预算`);
         if (budget !== null && planBudget !== null && BigInt(budget.unitsText) > BigInt(planBudget)) {
@@ -173,7 +175,7 @@ export async function run(opts, ctx) {
         let listing = null;
         let task = null;
         if (blocked.length === 0) {
-            listing = await readAllLiveRaiseTasks(t, account, planId);
+            listing = await readAllLiveRaiseTasks(t, account, planId, { overall: overallLive });
             if (taskOpt !== null) {
                 task = listing.tasks.find((x) => x.id === taskOpt) ?? null;
                 if (task === null && !listing.complete) blocked.push(`task ${taskOpt} is not among the rows read of plan ${planId}'s 一键调速 list, which was not read to its end (${liveListCoverage(listing)}): it may be further down; nothing is sent — read the list with qianchuan boost-tasks`);
@@ -256,7 +258,7 @@ export async function run(opts, ctx) {
                 return sent;
             });
             const readBackOnce = async () => {
-                const read = await readAllLiveRaiseTasks(t, account, planId, { untilId: task.id });
+                const read = await readAllLiveRaiseTasks(t, account, planId, { untilId: task.id, overall: overallLive });
                 lastRow = read.tasks.find((x) => x.id === task.id) ?? null;
                 readBack = true;
                 const value = lastRow === null && !read.complete ? `(not among the rows read of the 一键调速 list: ${liveListCoverage(read)})` : budgetValue(lastRow);
@@ -304,7 +306,7 @@ export async function run(opts, ctx) {
                 return sent;
             });
             const readBackOnce = async () => {
-                const read = await readAllLiveRaiseTasks(t, account, planId, { untilId: task.id });
+                const read = await readAllLiveRaiseTasks(t, account, planId, { untilId: task.id, overall: overallLive });
                 lastRow = read.tasks.find((x) => x.id === task.id) ?? null;
                 readBack = true;
                 let value = lastRow === null && !read.complete ? `(not among the rows read of the 一键调速 list: ${liveListCoverage(read)})` : durationValue(lastRow);
@@ -423,10 +425,14 @@ export async function run(opts, ctx) {
                 ...(Object.keys(steps).length ? { steps } : {}),
                 ...(Object.keys(answers).length ? { answerShapes: answers } : {}),
                 ...(finalRead === null ? {} : { readBack: { after: finalRead.after, task: summaryOf(finalRead.row) } }),
-                evidence: evidenceBasis.length === 0 ? null : {
+                evidence: evidenceBasis.length === 0 ? null : overallLive ? {
+                    grade: 'inferred', seenOnTheWire: false,
+                    basis: `全域: the 调控 → 一键调速 inline editors were captured on 2026-12-03 (${evidenceBasis.join(' and ')}); on a 乘方 plan not captured — inferred from the same Vue component`,
+                } : {
                     grade: 'A', seenOnTheWire: true,
                     basis: `the 调控 → 一键调速 inline editors were captured on the real platform on 2026-12-03: ${evidenceBasis.join(' and ')}`,
                 },
+                ...(overallLive ? { warnings: [OVERALL_LIVE_INFERRED] } : {}),
                 ...(wrote && unsettled ? { next: 'read the plan\'s 一键调速 list in the 调控 tab before anything else: the task may or may not reflect the edit. Nothing was retried' } : {}),
             },
         });

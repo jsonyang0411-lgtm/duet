@@ -74,7 +74,7 @@ export const options = {
 
 export const help = `dy qianchuan heat-start — create a 素材追投 task on a 推直播间 plan (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE per run) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE per run) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --mode <m>           required, no default: nobid 放量追投 (SmartBidType 7) | custom 控成本追投 (SmartBidType 0)
   --goal <g>           with --mode custom, required: deal 直播间成交 (ExternalAction 169, a bid per order) | net-roi 净成交ROI (ExternalAction 169 +
                        DeepExternalAction 576, an ROI goal, no bid). 支付ROI is NOT built (--goal roi is a usage error)
@@ -190,7 +190,7 @@ export async function readPlanTasks(t, account, { planId, plan, config = null, n
         ...(taskIds !== null ? { pageSize: TARGETED_PAGE_SIZE, maxPages: 1 } : targeted ? { pageSize: SEARCH_PAGE_SIZE, maxPages: SEARCH_PAGES } : { maxPages: TASK_LIST_PAGES }),
         // a write's reads use no number: they ask for the one metric the list body needs (heat-tasks-common.mjs WRITE_READ_METRICS)
         metrics: WRITE_READ_METRICS,
-        plan, config,
+        plan, config, allowOverall: true,
     });
     const tasks = [...listing.byId.values()].map(({ row, raw }) => {
         const bid = digitsOrNull(raw.ad.bid);
@@ -322,8 +322,6 @@ export function makeHeatStart({ readTasks }) {
             if (state.deleted) blocked.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}); a deleted plan takes no 素材追投 task`);
             if (state.marGoal !== MAR_GOAL_LIVE) {
                 blocked.push(`the plan is ${state.kind === 'product' ? 'a 推商品 plan' : 'a plan of another kind'} (marGoal ${state.marGoal}); 素材追投 is built for a 推直播间 plan only (the 推商品 tool card is 一键起量: qianchuan boost-start)`);
-            } else if (isOverallPlan(state)) {
-                blocked.push('the plan is a 乘方 plan (adlabScene 1): its row is in the 商品乘方 table, whose list (and its own list-optional modules) this command does not read, so the create flag the page\'s cell shows cannot be read');
             } else if (state.smartBidType !== SMART_BID.custom && state.smartBidType !== SMART_BID.nobid) {
                 blocked.push(`the plan's own smartBidType reads ${JSON.stringify(state.smartBidType)}, neither 0 (控成本) nor 7 (放量): the live view its row is in cannot be told`);
             }
@@ -343,7 +341,8 @@ export function makeHeatStart({ readTasks }) {
                     const p = bidQuotaProblem(bid, budget);
                     if (p !== null) blocked.push(p);
                 }
-                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags });
+                // 乘方推直播间计划：行在乘方表里（readHeatRow 的乘方分支）；新建请求 2026-12-15 在乘方表「调控工具 → 素材/人群追投 → 创建」实抓（拦截下），与全域同构
+                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags, overall: isOverallPlan(state) });
                 if (!row.found) blocked.push(`the plan was not found by the plan table's own search in its live view (${state.smartBidType === 0 ? '控成本投放' : '放量投放'}): the row the 素材追投 cell reads cannot be read`);
                 else if (row.optionalError !== null) blocked.push(`the plan table's 调控工具 cell is drawn only from the row list-optional answers, and it did not: ${row.optionalError}`);
                 else {

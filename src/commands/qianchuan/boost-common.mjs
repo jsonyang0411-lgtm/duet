@@ -394,6 +394,12 @@ export const LIVE_RAISE_METRICS = Object.freeze(LIVE_RAISE_METRIC_META.map((m) =
 // OrderBy, PageParams(10), Metrics[17], ListAdsModules: [10, 31] } }（不带 _origin_ajax_ 与 body 内 aavid）。Metrics 是页面选中的 17 列：全域 14 个 + 3 个综合营销指标，顺序照抓包。
 // 应答与全域同形（pagination.totalNum / totalPage，任务行 assistTaskInfoMap["1"].operation，任务本身 adlabScene 0），同一解析器读。
 export const OVERALL_LIVE_RAISE_MODULE_ID = '7664692111421243402';
+/**
+ * 乘方推直播间计划上的一键调速写操作（新建 / 结束 / 改预算 / 改时长）未实抓：2026-12-15 平台只在计划投放中时开放新建，且当晚没有进行中的任务。依据：乘方列表「调控工具」的新建弹窗对场景 1/2/3
+ * 渲染的是全域同一个 Vue 组件 UniAssistTask（qc-pmc async-main chunk：uY → loadRemote("UniAssistTask")，inVueVmok: true），同一组件的素材追投新建（3 种组合）、追投开关 / 编辑 / 改出价、
+ * 搜索抢首屏开关 / 改 ROI 在乘方计划上实抓的请求体都与全域构造逐字一致，因此按全域请求体推断。开播后用拦截抓一次核对。
+ */
+export const OVERALL_LIVE_INFERRED = 'INFERRED for a 乘方推直播间 plan: this 一键调速 write was not captured on a 乘方 plan (2026-12-15: the platform offers the create only while the plan delivers, and no task was running); the body is the 全域 one, inferred from the same Vue component UniAssistTask whose other writes on this plan were captured identical to the 全域 ones — capture it once before relying on it';
 export const OVERALL_LIVE_RAISE_DATASET = 'overall_live_roi2_onekeyspeed';
 const OVERALL_RAISE_EXTRA_META = Object.freeze([
     Object.freeze({ name: 'stat_cost_for_overall_roi2_assist', key: 'statCostForOverallRoi2Assist', label: '调控综合成本', unit: 'Yuan', unitCode: 3 }),
@@ -591,7 +597,7 @@ export async function readLiveRaiseTasks(t, account, planId, day = beijingDate(0
  * must not pass `untilId`.
  * @returns {Promise<{tasks: object[], day: string, total: number|null, totalPage: number|null, pages: number, complete: boolean, found?: boolean}>}
  */
-export async function readAllLiveRaiseTasks(t, account, planId, { maxPages = LIVE_RAISE_MAX_PAGES, day = beijingDate(0), untilId = null } = {}) {
+export async function readAllLiveRaiseTasks(t, account, planId, { maxPages = LIVE_RAISE_MAX_PAGES, day = beijingDate(0), untilId = null, overall = false } = {}) {
     const tasks = [];
     const seen = new Set();
     let total = null;
@@ -599,7 +605,7 @@ export async function readAllLiveRaiseTasks(t, account, planId, { maxPages = LIV
     let pages = 0;
     let complete = false;
     for (let page = 1; page <= maxPages; page += 1) {
-        const answer = await readLiveRaiseTasks(t, account, planId, day, { page });
+        const answer = await readLiveRaiseTasks(t, account, planId, day, { page, overall });
         pages += 1;
         if (answer.total !== null) total = answer.total;
         if (answer.totalPage !== null) totalPage = answer.totalPage;

@@ -63,7 +63,7 @@ export const options = {
 
 export const help = `dy qianchuan plan-live-video-candidates — list candidate 抖音号 videos for a 推直播间 plan and whether each is already in the plan (read only)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 乘方 plans are not covered)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
 ${ACCOUNT_HELP}${LIST_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
@@ -174,7 +174,7 @@ export async function run(opts, ctx) {
     const t = await makeTransport(site, opts, ctx);
     try {
         const account = await qianchuanContext(t, opts);
-        const state = await readLivePlanForVideos(t, account, planId);
+        const state = await readLivePlanForVideos(t, account, planId, { allowOverall: true });
         const today = beijingDate(0, nowMs);
         const planVideos = await readAllPlanLiveVideos(t, account, state, { date: today });
 

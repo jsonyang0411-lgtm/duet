@@ -77,21 +77,18 @@ test('readAllLiveRaiseTasks reads page by page to the end (PageSize 10 as captur
 
 // ---- boost-stop
 
-test('boost-stop on a 推直播间 plan of the 乘方 scene is BLOCKED (nothing read of the list, nothing sent), never NO_CHANGE_NEEDED — and without the 商品乘方 table note', async () => {
-    for (const rows of [[], [RUNNING()]]) {
-        for (const execute of [false, true]) {
-            const state = overallLive(freshBoost('ok', { liveRaise: { [LIVE]: rows } }));
-            const r = await stopGo(['--id', LIVE, ...(execute ? ['--execute'] : [])], state);
-            assert.equal(item(r, LIVE).blocked, true, `${rows.length} rows, execute ${execute}`);
-            assert.notEqual(item(r, LIVE).outcome, 'NO_CHANGE_NEEDED');
-            assert.match(item(r, LIVE).detail, /推直播间 plan of the 乘方 scene \(adlabScene 1\).*end the task in the page/s);
-            assert.equal(writesOf(r).length, 0);
-            assert.equal(state.raiseLists.length, 0, 'the 一键调速 list is not read');
-            assert.equal(state.latests.length, 0, 'the 起量任务 list is not read either');
-            assert.ok(!(r.json().notes ?? []).some((n) => n.includes(BOOST_SCENE_ENTRY)), 'the 商品乘方 table note is not said of a live plan');
-            if (execute) assert.equal(r.code, 1);
-        }
-    }
+test('boost-stop on a 推直播间 plan of the 乘方 scene reads the 乘方 一键调速 dataset (no _origin_ajax_ / aavid in the body), ends a running task with the 全域 finish body marked INFERRED — and without the 商品乘方 table note', async () => {
+    const none = overallLive(freshBoost('ok', { liveRaise: { [LIVE]: [] } }));
+    const r0 = await stopGo(['--id', LIVE], none);
+    assert.equal(item(r0, LIVE).outcome, 'NO_CHANGE_NEEDED', item(r0, LIVE).detail);
+    assert.equal(none.raiseLists[0].Params.SophonxDataSetKey, 'overall_live_roi2_onekeyspeed');
+    assert.deepEqual(Object.keys(none.raiseLists[0]), ['UseNewChain', 'Params']);
+    const running = overallLive(freshBoost('ok', { liveRaise: { [LIVE]: [RUNNING()] } }));
+    const r = await stopGo(['--id', LIVE, '--execute'], running);
+    assert.equal(writesOf(r).length, 1, r.err);
+    assert.deepEqual(JSON.parse(writesOf(r)[0].body), { objects: [{ objectID: TASK, type: 1 }], optType: 6 });
+    assert.ok(r.json().warnings.some((w) => /INFERRED for a 乘方推直播间 plan/.test(w)));
+    assert.ok(!(r.json().notes ?? []).some((n) => n.includes(BOOST_SCENE_ENTRY)), 'the 商品乘方 table note is not said of a live plan');
     // a 推商品 plan of the 乘方 scene is not blocked by it (its note is still said)
     const product = freshBoost('ok', { tasks: { [A]: taskEntry() } });
     product.readBroken = (asked) => {

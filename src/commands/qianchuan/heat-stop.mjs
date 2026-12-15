@@ -72,7 +72,7 @@ export const options = {
 
 export const help = `dy qianchuan heat-stop — END a 素材追投 task of a 推直播间 plan (结束调控; it cannot be started again) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 with --scene overall)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --task <id>[,<id>…]  the task(s) to end (digits; at most ${MAX_TASKS}) — the "id" of a row of qianchuan heat-tasks --id <plan>
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
