@@ -419,6 +419,7 @@ def norm_row(row: dict) -> dict:
         "start_time": _number(row.get("startTime")),
         "end_time": _number(row.get("endTime")),
         "end_time_text": _first(row, ("endTimeText", "end_time_text")),
+        "upload_time": _first(row, ("uploadTime", "createTime", "upload_time")),   # 素材行才有：素材进计划的时间
         "video_label": str(first.get("name") or first.get("title") or row.get("video_label") or ""),
         # 直播间画面（kind=room）的 materialId 是画面 ID，不是视频 ID，绝不放进 video_id
         "video_id": "" if material == "live" else (_first(first, ("id", "materialId", "legoMid", "videoId"))
@@ -1984,7 +1985,8 @@ class Engine:
             ctr = row.get("ctr")
             if ctr is None and clicks is not None and impressions:
                 ctr = round(clicks / impressions * 100, 2)
-            return {"material_id": row["id"], "title": row["name"], "cost": cost,
+            return {"material_id": row["id"], "title": row["name"], "upload_time": row.get("upload_time") or "",
+                    "cost": cost,
                     "basic_cost": (row.get("basic") or {}).get("cost"), "impressions": impressions,
                     "cpm": cpm, "ctr": ctr, "orders": row.get("orders"), "net_roi": row.get("net_roi")}
         enriched = [{**row, **metrics(row)} for row in rows]

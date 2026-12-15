@@ -1040,6 +1040,7 @@ def test_three_table_snapshot_basic_deltas_videos_and_groups(tmp_path, fake, clo
     fake.tables = {
         "plan-live-videos": [
             {"materialId": "7412345678901234567", "title": "短檐爵士帽", "impressions": 10000, "clicks": 250,
+             "uploadTime": "2026-12-07 10:00:00", "createTime": "2026-12-07 09:58:00",
              "overall": {"costYuan": 120.5, "payOrderCount": 6, "netRoi": 4.2}},
             {"materialId": "7412345678901234568", "title": "渔夫帽", "impressions": 5000,
              "cpm": 30.0, "ctr": 4.5, "overall": {"costYuan": 60.0, "payOrderCount": 2, "netRoi": 3.1}},
@@ -1065,6 +1066,8 @@ def test_three_table_snapshot_basic_deltas_videos_and_groups(tmp_path, fake, clo
     assert [v["material_id"] for v in videos] == ["7412345678901234567", "7412345678901234568"]
     assert (videos[0]["cpm"], videos[0]["ctr"]) == (12.05, 2.5)
     assert (videos[1]["cpm"], videos[1]["ctr"]) == (30.0, 4.5)
+    # 上传时间带给参谋（运营说「除了最老的那条」时靠它挑，不靠名字猜）；读不到留空
+    assert (videos[0]["upload_time"], videos[1]["upload_time"]) == ("2026-12-07 10:00:00", "")
     groups = first["heat_groups"]
     assert set(groups) == {"叠投", "放量·画面", "铺底", "控本", "搜索"}
     assert [t["short_no"] for t in groups["叠投"]["running"]] == [1]

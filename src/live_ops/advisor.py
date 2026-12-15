@@ -324,7 +324,8 @@ class Advisor:
                      _schema({"fresh": {"type": "boolean"}}), READ, _snapshot))
         reg.add(Tool("live_dashboard_trend", "只读：近期快照增量与最近写操作记录趋势。",
                      _schema({"limit": {"type": "integer"}}), READ, _trend))
-        reg.add(Tool("live_videos", "只读：大计划视频素材明细（消耗、展现、CPM、CTR、成交、净 ROI）。",
+        reg.add(Tool("live_videos", "只读：大计划视频素材明细（素材 ID、标题、上传时间 upload_time、消耗、展现、CPM、CTR、成交、净 ROI）。"
+                     "看板数据没有上传时间，要按新老挑素材时传 fresh=true。",
                      _schema({"fresh": {"type": "boolean"}}), READ, _videos))
         reg.add(Tool("live_ledger", "只读：本场已用新增预算、降 ROI 次数与写操作账本。", _schema({}), READ, _ledger))
         reg.add(Tool("live_read_note", "只读：读工作区 handbook.md 或 sessions/ 下的复盘笔记。",
