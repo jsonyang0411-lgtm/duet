@@ -1566,3 +1566,155 @@ def test_dashboard_missing_or_invalid_updated_at_always_falls_back(tmp_path, fak
     assert qc._load_dashboard_snapshot(dash, 150, now_ts=now_ts) is None
     snap = make_engine(tmp_path / "ws", fake, clock, dashboard_snapshot_path=str(dash)).snapshot()
     assert snap["from_cache"] is False and fake.calls             # 回退直连千川
+
+
+# ---- 跨零点：业务日在 business_day_start_hour 切换，夜场过 0 点限额不清零、#编号不换对象 ----------------------------------
+
+def _at(clock, day, hour, minute=0):
+    clock.at = datetime(2026, 12, day, hour, minute, tzinfo=qc.BEIJING)
+
+
+def test_session_budget_keeps_counting_past_midnight(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["budgets"]["session_added_budget_cap_yuan"] = 250
+    engine = make_engine(tmp_path, fake, clock, limits)
+    _at(clock, 8, 23, 50)
+    approve(engine, engine.prepare("heat_start", NOBID_START))
+    approve(engine, engine.prepare("heat_start", NOBID_START))
+    _at(clock, 9, 0, 10)                                          # 同一场直播，过了 0 点
+    assert engine.ledger()["session_added_budget_yuan"] == 200
+    error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "heat_start", NOBID_START)
+    assert error.extra["violations"] == ["session_budget_cap"]
+    assert len(fake.executed()) == 2
+
+
+def test_session_budget_is_rechecked_at_commit_past_midnight(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["budgets"]["session_added_budget_cap_yuan"] = 250
+    engine = make_engine(tmp_path, fake, clock, limits)
+    _at(clock, 8, 23, 58)
+    plans = [engine.prepare("heat_start", NOBID_START) for _ in range(3)]
+    approve(engine, plans[0])
+    approve(engine, plans[1])
+    _at(clock, 9, 0, 1)
+    assert refused(qc.EXIT_LIMIT_REJECTED, approve, engine, plans[2]).extra["violations"] == ["session_budget_cap"]
+
+
+def test_roi_drops_keep_counting_past_midnight(engine, fake, clock):
+    _at(clock, 8, 23, 40)
+    for target in (16.2, 15.9):
+        approve(engine, engine.prepare("plan_roi", {"to": target}))
+        fake.plan["roiGoal"] = target
+    _at(clock, 9, 0, 20)
+    error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "plan_roi", {"to": 15.6})
+    assert error.extra["violations"] == ["roi_drops_per_day"]
+    assert engine.ledger()["roi_drops_today"] == 2
+
+
+def test_business_day_switches_at_the_default_hour_and_is_never_looser(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["budgets"]["session_added_budget_cap_yuan"] = 250
+    engine = make_engine(tmp_path, fake, clock, limits)           # 测试的 LIMITS 没写 business_day_start_hour：默认 6 点
+    _at(clock, 8, 23, 50)
+    approve(engine, engine.prepare("heat_start", NOBID_START))
+    _at(clock, 9, 0, 10)
+    approve(engine, engine.prepare("heat_start", NOBID_START))
+    _at(clock, 9, 5, 59)
+    assert engine.day() == "2026-12-08" and engine.ledger()["session_added_budget_yuan"] == 200
+    _at(clock, 9, 6, 0)                                           # 新业务日
+    assert engine.day() == "2026-12-09"
+    assert engine.ledger()["session_added_budget_yuan"] == 100    # 0 点后的那笔照旧算进自然日 12-09，不比修之前松
+    assert engine.prepare("heat_start", NOBID_START)["ok"]
+    _at(clock, 10, 2, 0)                                          # 12-09 夜场过 0 点：12-09 清晨那笔不再算
+    assert engine.day() == "2026-12-09" and engine.ledger()["session_added_budget_yuan"] == 0
+
+
+def test_business_day_start_hour_is_configurable(tmp_path, fake, clock):
+    limits = copy.deepcopy(LIMITS)
+    limits["runtime"]["business_day_start_hour"] = 0              # 0 = 按自然日
+    limits["budgets"]["session_added_budget_cap_yuan"] = 250
+    assert qc.schema_problems(limits) == []
+    engine = make_engine(tmp_path, fake, clock, limits)
+    _at(clock, 8, 23, 50)
+    approve(engine, engine.prepare("heat_start", NOBID_START))
+    approve(engine, engine.prepare("heat_start", NOBID_START))
+    _at(clock, 9, 0, 10)
+    assert engine.day() == "2026-12-09" and engine.ledger()["session_added_budget_yuan"] == 0
+    limits["runtime"]["business_day_start_hour"] = 9
+    _at(clock, 9, 8, 59)
+    assert make_engine(tmp_path, fake, clock, limits).day() == "2026-12-08"
+
+
+@pytest.mark.parametrize("value,ok", [(0, True), (6, True), (12, True), (13, False), (-1, False), (6.5, False),
+                                      ("6", False)])
+def test_business_day_start_hour_schema_bounds(value, ok):
+    limits = copy.deepcopy(LIMITS)
+    limits["runtime"]["business_day_start_hour"] = value
+    problems = qc.schema_problems(limits)
+    assert (problems == []) is ok, problems
+    if not ok:
+        assert "business_day_start_hour" in problems[0]
+
+
+def test_short_number_keeps_its_task_past_midnight(engine, fake, clock):
+    _at(clock, 8, 23, 50)
+    first = engine.snapshot(fresh=True)
+    assert {t["task_id"]: t["short_no"] for t in first["heat_tasks"]} == {NOBID: 1, CUSTOM: 2}
+    _at(clock, 9, 0, 10)                                          # 0 点后平台列表变了：#1 原来那条没了、来了新任务
+    del fake.tasks[NOBID]
+    fake.tasks["90123499"] = _task("90123499", "nobid", 5, 0, 100)
+    again = engine.snapshot(fresh=True)
+    assert {t["task_id"]: t["short_no"] for t in again["heat_tasks"]} == {CUSTOM: 2, "90123499": 3}
+    assert engine.task_id("#1") == NOBID and engine.task_id("#2") == CUSTOM
+    assert engine.prepare("heat_stop", {"task": "#2"})["dy_argv_preview"][-2:] == ["--task", CUSTOM]
+
+
+def test_short_numbers_of_the_last_business_day_are_refused_not_reused(engine, fake, clock):
+    _at(clock, 8, 23, 50)
+    engine.snapshot(fresh=True)                                   # 昨晚：#1 NOBID、#2 CUSTOM
+    _at(clock, 9, 6, 30)                                          # 新业务日：重新编号，但不复用上一场的号
+    fake.tasks = {CUSTOM: fake.tasks[CUSTOM], "90123499": _task("90123499", "nobid", 5, 0, 100)}
+    snap = engine.snapshot(fresh=True)
+    numbers = {t["task_id"]: t["short_no"] for t in snap["heat_tasks"]}
+    assert numbers == {CUSTOM: 3, "90123499": 4}
+    for old in ("#1", "#2"):
+        error = refused(qc.EXIT_USAGE, engine.prepare, "heat_stop", {"task": old})
+        assert "上一场" in error.message and "查数" in error.message
+    assert engine.task_id("#3") == CUSTOM
+    _at(clock, 10, 7, 0)                                          # 再下一个业务日：只避开上一场（#3、#4），编号不会无限涨
+    assert {t["task_id"]: t["short_no"] for t in engine.snapshot(fresh=True)["heat_tasks"]} == {CUSTOM: 1, "90123499": 2}
+    assert fake.executed() == []
+
+
+def test_snapshot_deltas_continue_past_midnight(engine, fake, clock):
+    _at(clock, 8, 23, 59)
+    engine.snapshot(fresh=True)
+    fake.plan["metrics"]["stat_cost"] = 2450.5
+    _at(clock, 9, 0, 1)
+    deltas = engine.snapshot(fresh=True)["deltas"]
+    assert deltas["prev_snapshot_at"].startswith("2026-12-08T23:59") and deltas["overall_cost_delta"] == 40
+
+
+def test_upgrade_night_with_natural_day_files_is_never_looser(tmp_path, fake, clock):
+    """升级前按自然日写的账本行和编号文件已经在了：限额照算，旧编号一律拒绝、新编号不撞旧号。"""
+    limits = copy.deepcopy(LIMITS)
+    limits["budgets"]["session_added_budget_cap_yuan"] = 250
+    engine = make_engine(tmp_path, fake, clock, limits)
+    old_rows = [("Q1", "2026-12-08", "2026-12-08T23:30:00+08:00"), ("Q2", "2026-12-09", "2026-12-09T00:30:00+08:00")]
+    with open(engine.ledger_path, "w", encoding="utf-8") as f:
+        for plan_id, day, at in old_rows:
+            f.write(json.dumps({"plan_id": plan_id, "digest": "sha256:" + plan_id, "action": "heat_start", "day": day,
+                                "budget_delta_yuan": 100, "counters": {}, "state": "verified_success", "at": at}) + "\n")
+    (engine.sessions_dir / "2026-12-08-index.json").write_text(json.dumps({"next": 3, "map": {NOBID: 1, CUSTOM: 2}}))
+    (engine.sessions_dir / "2026-12-09-index.json").write_text(json.dumps({"next": 2, "map": {"90123499": 1}}))
+    _at(clock, 9, 2, 0)                                           # 凌晨 2 点升级，直播还在播
+    assert engine.ledger()["session_added_budget_yuan"] == 200
+    assert refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "heat_start", NOBID_START).extra["violations"] == \
+        ["session_budget_cap"]
+    for old in ("#1", "#2"):
+        assert "上一场" in refused(qc.EXIT_USAGE, engine.task_id, old).message
+    numbers = {t["task_id"]: t["short_no"] for t in engine.snapshot(fresh=True)["heat_tasks"]}
+    assert numbers == {NOBID: 3, CUSTOM: 4}
+    _at(clock, 9, 6, 30)                                          # 到了 12-09 业务日：0 点后旧代码发的 #1 也不复用
+    assert "上一场" in refused(qc.EXIT_USAGE, engine.task_id, "#1").message
+    assert {t["task_id"]: t["short_no"] for t in engine.snapshot(fresh=True)["heat_tasks"]} == {NOBID: 2, CUSTOM: 5}

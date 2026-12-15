@@ -10,6 +10,11 @@
   省掉回复前的一整次来回。
 * 模型边调工具边写下的长分析（≥ ``KEPT_TEXT_MIN`` 字）不再丢：最后那句比它短时接在前面一起发。
 * 模型想完却一个字都没答（服务端偶发）时这一步重问一次。
+
+稳（2026-12-15，审计清单 P1）：
+* 一问有墙钟预算（``live_ops.advisor_budget_sec``）：超了不再开新的一步，已写下的分析加一句「没查完」发出去。
+* 对话只在闲置 ``IDLE_RESET_SEC`` 后清零，不按日历日切断（夜场过零点还能「跟刚才一样」）；每一问带上当前时间。
+* 很长的截图先切成几块（``llm.cut_long``）按顺序发，千川表格的小字不至于被整张压没。
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from src.agent import compact
 from src.agent.base import Ctx, READ, LOCAL, WRITE, Registry, Tool, ToolError, ToolResult
-from src.agent.llm import Client, ModelError
+from src.agent.llm import Client, ModelError, cut_long
 from src.agent.words import SCRUBBED
 
 from .commands import rebuild_plans, stack_plans
@@ -44,6 +49,14 @@ PREFETCH_MAX = 12_000              # 预读放进这一问的字数上限
 PREFETCH_HEAD = "【程序在这一问之前刚读好的数据（live_snapshot 缓存读数 + live_ledger），不用再调这两个工具；要直连千川的最新数再调 live_snapshot fresh=true】"
 PREFETCH_OLD = "（较早那一问的预读数据已省略）"
 PREFETCH_FAILED = "【程序预读数据没读成：{why}；需要数据请自己调工具】"
+NOW_LINE = "【现在是 {day} {weekday} {clock}{note}】"
+NOW_AFTER_MIDNIGHT = "；刚过零点，上文是零点前说的，里面的数字和 #编号以这一问的预读为准"
+WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+OUT_OF_TIME = "（这一问查得太久，先说到这，后面没查完；要接着看就再问我一句，或发「查数」看现成数字。）"
+OUT_OF_STEPS = "（这一轮查得有点久，先说到这；要看具体数字发「查数」或换个问法。）"
+LONG_PICTURE = "（长图「{name}」切成 {n} 块按原图顺序发，相邻两块有一点重叠，重叠处的同一行别算两遍）"
+PIECES_FOLDER = ("cache", "pieces")   # 工作区里放切块的地方
+PIECES_KEEP_SEC = 24 * 3600         # 切块留一天：历史里较早的图两问后就换成一句话，不会再读
 TOOL_NAMES = (
     "live_doctor", "live_snapshot", "live_dashboard_trend", "live_videos", "live_ledger",
     "live_read_note", "live_write_note",
@@ -55,22 +68,76 @@ _ADVICE_LINE = re.compile(r"^[ \t]*[〔\[【(（][ \t]*记账[ \t]*[｜|·:：/]
 _FAKE_CARD = re.compile(
     r"【\s*待审批"
     r"|^\s*(?:【[^】]*】\s*)?待审批(?:\s|[QqＱ\d：:｜|]|$)"
-    r"|(?:确认|確認|執行|执行|拒绝|取消|強關|强关)\s*[QqＱ]\s*\d+"
     r"|[QqＱ]\s*\d+\s*(?:已|待|请|｜|\|)"
     r"|(?:确认卡|確認卡)\s*(?:[QqＱ]\s*\d+|[：:])"
 )
-_APPROVAL_NUM = re.compile(r"(?:执行|執行|取消|已处理|已處理).*?[0-9]{3,}")
-_HASH_REF = re.compile(r"#\D{0,2}[0-9]{4}")
+# 审批口令「动词 + Q 单号」：动词与 commands._APPROVAL_HEAD 一致（另加繁体），中间可隔分隔标点；
+# 在 NFKC、去掉空白后的文字上找（全角 Ｑ、「：」「，」都已归一）。只认带 Q 单号的，带金额的普通建议不碰
+_APPROVAL_CMD = re.compile(r"(?:确认|確認|执行|執行|拒绝|拒絕|取消|强关|強關|同意|批准|通过|通過)[:,、]*[Qq]\d+")
 _SECRET = re.compile(r"(?:sk-[A-Za-z0-9_-]{6,}|Bearer\s+\S+|token[=:]\S+)", re.I)
 
 RULES = """
 # 安全、思考与排版规则
 - 事实只来自工具读数与运营发来的截图；读不到就说读不到。
-- 每次看盘、看图或分析状态（含「只读分析 / 先不要出单」）都按三段输出：① 盘面诊断 → ② 原因思考 → ③ 下一步建议（1–3 条可执行选项，含明确建议观望）；只读不等于只念数，严禁写死固定业务打法阈值。
-- 你没有 commit 和 Bash 权限：所有写操作只能调 live_prepare_* 出待批单，由程序附真实待批卡，运营回「确认 Qxx」才执行。
-- 禁止自己编写单号或「确认 Q1」之类指令；手机微信排版禁用 Markdown 表格、标题和加粗，用 ① ② ③ 与 ·。
+- 看盘、看图、问状态或分析（含「只读分析 / 先不要出单」）按三段输出：① 盘面诊断 → ② 原因思考 → ③ 下一步建议（1–3 条可执行选项，含明确建议观望）；只读不等于只念数，严禁写死固定业务打法阈值。运营下的明确指令（「这条不行关了」「ROI 拉到 2」）直接出单，一两句说明即可，不套三段。
+- 你没有 commit 和 Bash 权限：所有写操作只能调 live_prepare_* 出待批单。待批卡和怎么回复由程序附在你的回复后面，你的回复里不写单号和审批口令（写了会被当成伪造的卡删掉）。
+- 手机微信排版禁用 Markdown 表格、标题和加粗，用 ① ② ③ 与 ·。
 - 给了明确但未出 Qxx 卡的建议时，在回复最末尾单独一行一条写「〔记账｜类别〕一句话摘要」（类别只能是 止损 叠投 铺底 控本 调ROI 起量 搜索 重建 观望 其他；同一轮最多 3 条核心建议，寒暄和纯念数不写）。程序会把这几行摘走记进台账并附上编号，你不要自己写「已记入台账」。运营口语反馈某条口头建议采纳/不采纳时调 live_mark_advice 回填结果和原因。
 """
+
+
+# live_prepare_action 每个动作收的参数键（以 tools/live_ops/qc_engine.py 的 Engine._<动作> 为准；
+# tests/test_live_ops_v2_advisor.py 核对两边的键一致）。各动作都还可带 plan_id，不带用默认直播大计划
+ACTION_ABOUT = {
+    "heat_start": "新建素材追投（放量、铺底、控本都是它）",
+    "heat_stop": "结束素材追投（关停，不可恢复）",
+    "heat_switch": "暂停或重新开启素材追投",
+    "heat_edit": "改素材追投（加预算 / 改预算；duration、bid、roi 一次只改一个）",
+    "heat_bid": "素材追投改出价",
+    "plan_roi": "大计划改 ROI 目标（降 ROI / 拉 ROI）",
+    "boost_start": "新建一键起量",
+    "boost_edit": "改一键起量",
+    "boost_stop": "结束一键起量",
+    "search_boost_start": "新建搜索抢首屏",
+    "search_boost_edit_roi": "搜索抢首屏改 ROI",
+    "search_boost_switch": "搜索抢首屏暂停或继续",
+}
+_TASK = "任务 ID 或 #编号"
+_FROM = "当前值，可不传（程序现读）"
+ACTION_PARAMS: Dict[str, Dict[str, str]] = {
+    "heat_start": {
+        "mode": "nobid 放量（默认）或 custom 控本",
+        "budget": "元；放量是总预算，控本是日预算",
+        "duration": "放量时长，小时，0.5 一档（控本不要）",
+        "goal": "控本才要：deal 按成交出价，net-roi 按净成交 ROI",
+        "bid": "goal=deal 的成交出价，元",
+        "roi": "goal=net-roi 的目标净成交 ROI",
+        "material": "video 视频（默认）或 live 直播间画面（这时不传 videos、video_keyword，别把直播间 ID 填进 videos）",
+        "videos": "视频 ID 列表",
+        "video_keyword": "视频标题里的词（商品昵称），要正好对上 1 条视频；和 videos 二选一",
+        "name": "任务名，一般不传，程序按规范起名",
+    },
+    "heat_stop": {"task": _TASK + "；一次关几条就传列表"},
+    "heat_switch": {"task": _TASK, "to": "off 暂停，on 开启"},
+    "heat_edit": {"task": _TASK, "add_budget": "在现预算上加多少元", "budget": "预算改成多少元",
+                  "duration": "时长改成几小时", "bid": "出价改成多少元", "roi": "ROI 改成多少"},
+    "heat_bid": {"task": _TASK, "to": "新出价，元", "from": _FROM},
+    "plan_roi": {"to": "新的 ROI 目标", "from": _FROM},
+    "boost_start": {"budget": "元", "duration": "小时", "name": "任务名", "target": "buy 成交 或 popularity 人气"},
+    "boost_edit": {"task": "起量任务 ID，可不传", "budget": "改成多少元", "duration": "改成几小时"},
+    "boost_stop": {"from": "起量任务 ID"},
+    "search_boost_start": {"budget": "元", "roi": "ROI 目标", "name": "任务名"},
+    "search_boost_edit_roi": {"task": "任务 ID", "to": "新的 ROI 目标", "from": _FROM},
+    "search_boost_switch": {"task": "任务 ID", "to": "off 暂停，on 继续"},
+}
+
+
+def _prepare_action_about() -> str:
+    lines = ["提案：单条投放动作出待批卡，不执行。action 和 params 照下面填（钱是元，时长是小时；"
+             "各动作都可带 plan_id，不带用默认直播大计划）："]
+    for action, keys in ACTION_PARAMS.items():
+        lines.append(f"· {action} {ACTION_ABOUT[action]}：" + "；".join(f"{k} {v}" for k, v in keys.items()))
+    return "\n".join(lines)
 
 
 def sanitize_error(text: Any, limit: int = ERROR_MAX) -> str:
@@ -80,20 +147,19 @@ def sanitize_error(text: Any, limit: int = ERROR_MAX) -> str:
     return clean if len(clean) <= limit else clean[:max(1, limit - 1)] + "…"
 
 
+def _bare(line: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKC", line) if not c.isspace())
+
+
 def scrub_model_text(text: Any) -> str:
-    """按行清洗伪造的待批卡与审批指令；保留与同事的 ``Qxx`` 卡格式无关的正常说明（如「未生成确认卡」「不会出待审批单」）。"""
+    """按行清洗伪造的待批卡与审批口令（「确认 Q3」「同意Q3」「【待审批 …】」）；真卡由程序拼接。
+    带金额、带「执行 / 取消」字样的普通建议（「建议执行放量，预算 200 元」）和「未生成确认卡」这类说明照常保留。"""
     lines = str(text or "").split("\n")
-    flagged = []
-    for line in lines:
-        bare = "".join(c for c in unicodedata.normalize("NFKC", line) if not c.isspace())
-        flagged.append(bool(_FAKE_CARD.search(line) or _APPROVAL_NUM.search(bare) or _HASH_REF.search(bare)))
-    for size in (2, 3):                             # 动词与数字编号分行写时也一并拦下
+    flagged = [bool(_FAKE_CARD.search(line) or _APPROVAL_CMD.search(_bare(line))) for line in lines]
+    for size in (2, 3):                             # 动词与 Q 单号分行写（中间可夹一个空行）时也一并拦下
         for i in range(len(lines) - size + 1):
-            if not any(flagged[i:i + size]):
-                joined = "".join("".join(c for c in unicodedata.normalize("NFKC", ln) if not c.isspace())
-                                 for ln in lines[i:i + size])
-                if _APPROVAL_NUM.search(joined):
-                    flagged[i:i + size] = [True] * size
+            if not any(flagged[i:i + size]) and _APPROVAL_CMD.search("".join(_bare(ln) for ln in lines[i:i + size])):
+                flagged[i:i + size] = [True] * size
     out: List[str] = []
     for line, bad in zip(lines, flagged):
         if not bad:
@@ -136,6 +202,7 @@ class Advisor:
         self._turn_verbal_ids: List[str] = []     # 本轮 ask() 记录的纯口头建议编号（最多 3 条）
         self.last_active = 0.0
         self.day = ""
+        self._asked_at = 0.0                       # 这一问开始的 mono 时刻（墙钟预算从这里算，含预读）
 
     def _build_registry(self) -> Registry:
         reg = Registry()
@@ -264,8 +331,7 @@ class Advisor:
                      _schema({"name": {"type": "string"}}), LOCAL, _read_note))
         reg.add(Tool("live_write_note", "写本机笔记：只能写 sessions/ 下的 .md 复盘笔记。",
                      _schema({"name": {"type": "string"}, "content": {"type": "string"}}, ("content",)), LOCAL, _write_note))
-        reg.add(Tool("live_prepare_action", "提案：单条投放动作出待批卡（heat_start/heat_stop/heat_edit/plan_roi/boost_start 等），不执行。"
-                     "heat_start（放量或控本）投直播间画面时 params 传 material=\"live\" 且不传 videos/video_keyword，禁止把直播间 ID 塞进 videos。",
+        reg.add(Tool("live_prepare_action", _prepare_action_about(),
                      _schema({"action": {"type": "string"}, "params": {"type": "object"}}, ("action", "params")), WRITE, _prepare))
         reg.add(Tool("live_prepare_stack", "提案：一键叠投多条放量追投（1–6 个时长），只出待批卡。video 传视频 ID 或标题关键词；投直播间画面传「画面」。",
                      _schema({"budget": {"type": "number"}, "durations": {"type": "array", "items": {"type": "number"}},
@@ -355,13 +421,37 @@ class Advisor:
             pass
         return "\n\n".join(parts)
 
-    def _fresh_session(self) -> None:
+    def _fresh_session(self) -> str:
+        """闲置超过 ``IDLE_RESET_SEC``（两场之间）才清空对话，不按日历日切断：夜场过零点还接得上「跟刚才一样」。
+        返回这一问要带的当前时间一行；接着零点前的对话时提醒上文的数是零点前的（每一问的预读照旧是现读的）。"""
         now = self.wall()
-        today = time.strftime("%Y-%m-%d", time.localtime(now))
-        if self.history and (now - self.last_active > IDLE_RESET_SEC or today != self.day):
+        local = time.localtime(now)
+        today = time.strftime("%Y-%m-%d", local)
+        if self.history and now - self.last_active > IDLE_RESET_SEC:
             self.history = []
+        crossed = bool(self.history) and today != self.day
         self.last_active = now
         self.day = today
+        return NOW_LINE.format(day=today, weekday=WEEKDAYS[local.tm_wday], clock=time.strftime("%H:%M", local),
+                               note=NOW_AFTER_MIDNIGHT if crossed else "")
+
+    def _picture_blocks(self, images: Sequence[Any]) -> List[Dict[str, Any]]:
+        """运营发的图；很长的截图切成几块按顺序发（切不了就原图）。"""
+        folder = Path(self.settings.workspace).joinpath(*PIECES_FOLDER)
+        try:                                        # (旧切块留一天就删：两问以后历史里的图已换成一句话)
+            for old in folder.glob("*.jpg"):
+                if self.wall() - old.stat().st_mtime > PIECES_KEEP_SEC:
+                    old.unlink()
+        except OSError:
+            pass
+        blocks: List[Dict[str, Any]] = []
+        for path in images:
+            pieces = cut_long(path, folder)
+            if len(pieces) > 1:
+                blocks.append({"type": "text", "text": LONG_PICTURE.format(name=Path(str(path)).name, n=len(pieces))})
+                LOG.info("参谋长图切块：%s → %d 块", Path(str(path)).name, len(pieces))
+            blocks += [{"type": "image", "path": str(p)} for p in pieces]
+        return blocks
 
     def ask(self, text: str, images: Sequence[Any] = ()) -> str:
         """跑一轮参谋对话；返回给微信群的文字（模型的话经清洗，真实待批卡由代码附在末尾）。
@@ -369,7 +459,8 @@ class Advisor:
         异常时整轮回滚 ``history``，绝不残留未配对的 ``tool_use`` 导致后续请求永久 400；
         异常前本轮已登记成功的待批卡仍然有效，附在报错摘要后返回。
         """
-        self._fresh_session()
+        self._asked_at = self.mono()
+        now_line = self._fresh_session()
         self._turn_plan_ids = []
         self._turn_verbal_ids = []
         shrunk = compact.compact(self.history, self._turn_starts())
@@ -383,8 +474,8 @@ class Advisor:
         prefetched = self._prefetch()
         LOG.info("参谋预读快照和账本 %.1fs（%d 字）", self.mono() - read_at, len(prefetched))
         blocks = [{"type": "text", "text": str(text or "（看图分析）")}]
-        blocks += [{"type": "image", "path": str(p)} for p in images]
-        blocks.append({"type": "text", "text": prefetched})
+        blocks += self._picture_blocks(images)
+        blocks.append({"type": "text", "text": f"{prefetched}\n{now_line}"})   # (时间放这一问里，不放系统提示：缓存照旧命中)
         self.history.append({"role": "user", "content": blocks})
         try:
             answer = self._converse()
@@ -406,6 +497,10 @@ class Advisor:
             parts.append(f"📝 已记入参谋建议台账：{ids}（采纳回「采纳 {first_id}」，未采纳回「不采纳 {first_id} 原因」）")
         return "\n\n".join(parts)
 
+    def _wrap_up(self, kept: List[str], note: str) -> str:
+        """没答完就收尾：调工具时已写下的分析照发，后面跟一句为什么停了。"""
+        return scrub_model_text(self._take_advice_lines("\n\n".join([*kept, note])))
+
     def _turn_starts(self) -> List[int]:
         """The index of each ask()'s first message (a user message that answers no tool)."""
         return [i for i, m in enumerate(self.history) if m.get("role") == "user"
@@ -417,8 +512,12 @@ class Advisor:
         how = "答完"
         kept: List[str] = []                        # 调工具那一步顺手写下的分析（见模块说明）
         retried = False
+        budget = float(self.settings.advisor_budget_sec)
         try:
             for step in range(1, MAX_STEPS + 1):
+                if step > 1 and self.mono() - self._asked_at >= budget:
+                    how = "超时收尾"                # (第一步总要问；之后超了预算不再开新的一步)
+                    return self._wrap_up(kept, OUT_OF_TIME)
                 while True:
                     asked = self.mono()
                     try:
@@ -428,7 +527,8 @@ class Advisor:
                     except ModelError as e:
                         LOG.info("参谋第 %d 步请求失败（%s）%.1fs timing=%s", step, e.kind, self.mono() - asked,
                                  json.dumps(getattr(e, "timing", {}) or {}, ensure_ascii=False))
-                        if e.kind == "bad_answer" and "答复是空的" in str(e.text) and not retried:
+                        if e.kind == "bad_answer" and "答复是空的" in str(e.text) and not retried \
+                                and self.mono() - self._asked_at < budget:
                             retried = True          # (想完了一个字都没答：服务端偶发，重问一次)
                             continue
                         how = f"模型出错 {e.kind}"
@@ -456,7 +556,7 @@ class Advisor:
                 spent["tools"] += self.mono() - ran
                 self.history.append({"role": "user", "content": results})
             how = "步数用完"
-            return "（这一轮查得有点久，先说到这；要看具体数字发「查数」或换个问法。）"
+            return self._wrap_up(kept, OUT_OF_STEPS)
         except BaseException as e:
             if how == "答完":
                 how = f"出错 {type(e).__name__}"

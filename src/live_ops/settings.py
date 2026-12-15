@@ -25,7 +25,9 @@ WORKSPACE_FOLDERS = ("plans", "sessions", "inbox", "reports", ".locks", "logs", 
 LIVE_KEYS = {
     "workspace", "dy_dir", "chat_name", "chat_ref", "dashboard_snapshot_path", "dashboard_max_age_sec",
     "require_admin_flag", "admin_wxid", "health_check_minutes", "health_notify_target", "provider",
+    "advisor_budget_sec",
 }
+ADVISOR_BUDGET_SEC = 120     # 参谋一问的墙钟预算：超了不再开新的一步，先把已有分析发出去（群里干等两分钟已经算久）
 
 
 @dataclass
@@ -45,6 +47,7 @@ class LiveSettings:
     health_notify_target: str
     provider: Dict[str, Any]
     admin_wxid: str = ""
+    advisor_budget_sec: int = ADVISOR_BUDGET_SEC
 
     @property
     def limits_file(self) -> Path:
@@ -128,6 +131,7 @@ def load(config_file: Optional[Path] = None) -> LiveSettings:
         health_notify_target=target,
         provider=_provider_of(config, section.get("provider")),
         admin_wxid=admin_wxid.strip(),
+        advisor_budget_sec=_int(section.get("advisor_budget_sec"), ADVISOR_BUDGET_SEC, 30, 1800, "advisor_budget_sec"),
     )
     for folder in (settings.workspace, *(settings.workspace / name for name in WORKSPACE_FOLDERS)):
         folder.mkdir(parents=True, exist_ok=True)

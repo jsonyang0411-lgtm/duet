@@ -43,6 +43,11 @@ _APPROVAL_AT = re.compile(r"^@\S+\s+")                  # 开头的「@昵称 �
 _APPROVAL_WRAP = {"【": "】", "「": "」", "(": ")", "[": "]"}
 _APPROVAL_ITEM = re.compile(r"^[Qq](\d+)(?:\s*([-~到至])\s*[Qq]?(\d+))?$")
 _MARK_ADVICE = re.compile(r"^(采纳|不采纳)(?:\s+(\S+))?(?:\s+(.*))?$")
+_TASK_REF = re.compile(r"^#?\d+$")                     # 任务参数的形状：#编号或数字 ID（真假由引擎核对）
+
+
+class NotACommand(ValueError):
+    """口令词后面跟的是口语（「关 这条」「放量 100元」）：这句不走快轨，交给参谋。"""
 
 
 def _pct(value: Optional[float]) -> str:
@@ -90,7 +95,7 @@ def _adoption_report(store: Any, body: str, today: str) -> str:
         lines += _breakdown_lines("按分类拆解：", all_stats.get("by_category", {}))
         return "\n".join(lines)
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", arg):
-        raise ValueError("「采用率」后面只支持「全部」或日期 YYYY-MM-DD")
+        raise NotACommand(arg)
     day_stats = store.adoption_stats(day=arg)
     lines = _stats_lines(f"参谋建议采用率 · {arg}", day_stats)
     items = list(reversed(store.list_advice(day=arg, limit=20)))
@@ -218,10 +223,16 @@ def _number(text: str, what: str) -> float:
     try:
         value = float(text)
     except ValueError:
-        raise ValueError(f"{what}要是数字：{text[:20]}")
+        raise NotACommand(text) from None
     if value <= 0:
         raise ValueError(f"{what}要大于 0")
     return value
+
+
+def _task(token: str) -> str:
+    if not _TASK_REF.match(token):
+        raise NotACommand(token)
+    return token
 
 
 def _video_param(token: str) -> Dict[str, Any]:
@@ -310,7 +321,17 @@ def format_abort(plan_id: str, extra: Dict[str, Any], message: str) -> str:
 
 
 def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast") -> Optional[FastResult]:
-    """识别并执行快轨口令；不是快轨口令返回 ``None``（交给 AI 参谋）。参数错误抛 ``ValueError`` 由调用方回群。"""
+    """识别并执行快轨口令；不是快轨口令返回 ``None``（交给 AI 参谋）。
+
+    参数解析不了（口语）也返回 ``None``；参数能解析但越界（如预算 0、叠投 7 条）抛 ``ValueError``，
+    引擎出单失败抛 ``EngineError``，都由调用方如实回群。"""
+    try:
+        return _fast_command(engine, store, text, source)
+    except NotACommand:
+        return None
+
+
+def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[FastResult]:
     body = normalize_command_body(text)
     if body in ("", "帮助", "help", "?"):              # body 已 NFKC，全角「？」在这里是半角
         return FastResult(HELP_TEXT)
@@ -357,7 +378,7 @@ def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast"
         plans = stack_plans(engine, store, _number(args[0], "预算"), durations, args[2], source=source)
         return FastResult(_cards_text(plans), plans=plans)
     elif cmd == "重建" and len(args) == 1:
-        plans = rebuild_plans(engine, store, args[0], source=source)
+        plans = rebuild_plans(engine, store, _task(args[0]), source=source)
         return FastResult(_cards_text(plans), plans=plans)
     elif cmd == "控本" and len(args) == 3:
         plan = engine.prepare("heat_start", {"mode": "custom", "goal": "net-roi", "material": "video",
@@ -368,19 +389,34 @@ def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast"
                                               "name": f"起量-{engine.now().strftime('%H%M')}", "target": "buy"}, source=source)
     elif cmd in ("关", "关停", "暂停", "开启") and len(args) == 1:
         if cmd in ("关", "关停"):
-            plan = engine.prepare("heat_stop", {"task": args[0]}, source=source)
+            plan = engine.prepare("heat_stop", {"task": _task(args[0])}, source=source)
         else:
-            plan = engine.prepare("heat_switch", {"task": args[0], "to": "off" if cmd == "暂停" else "on"}, source=source)
+            plan = engine.prepare("heat_switch", {"task": _task(args[0]), "to": "off" if cmd == "暂停" else "on"},
+                                  source=source)
     elif cmd == "加预算" and len(args) == 2:
-        plan = engine.prepare("heat_edit", {"task": args[0], "add_budget": _number(args[1], "加预算金额")}, source=source)
+        plan = engine.prepare("heat_edit", {"task": _task(args[0]), "add_budget": _number(args[1], "加预算金额")},
+                              source=source)
     elif cmd == "改预算" and len(args) == 2:
-        plan = engine.prepare("heat_edit", {"task": args[0], "budget": _number(args[1], "预算")}, source=source)
+        plan = engine.prepare("heat_edit", {"task": _task(args[0]), "budget": _number(args[1], "预算")}, source=source)
     elif cmd == "改ROI" and len(args) == 1:
         plan = engine.prepare("plan_roi", {"to": _number(args[0], "目标 ROI")}, source=source)
     else:
         return None
     _register(store, plan)
     return FastResult(plan["card_text"], plans=[plan])
+
+
+def _replayed(store: Any, plan_id: str, extra: Dict[str, Any]) -> str:
+    """退出码 42（账本里已有这张单）：按账本 ``state`` 回话，只有核实成功才算已执行。"""
+    state = extra.get("state")
+    if state == "verified_success":
+        store.mark(plan_id, "executed", extra)
+        return f"· {plan_id} 此前已执行过，未重复写入"
+    if state == "failed":
+        store.mark(plan_id, "failed", extra)
+        return f"❌ {plan_id} 上次执行没写出去，千川没有改动；这张单不能再用，需要的话重新出单"
+    store.mark(plan_id, "uncertain", extra)                # claimed / uncertain：可能已写
+    return f"⚠️ {plan_id} 上次执行结果不确定，不重复操作：请先到千川页面核对实际状态"
 
 
 def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_id: str) -> str:
@@ -392,6 +428,9 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
         row = store.get(plan_id) if store is not None else None
         if row is None:
             lines.append(f"· {plan_id} 不存在或没登记在直播待批库里")
+            continue
+        if row["status"] == "uncertain":
+            lines.append(f"⚠️ {plan_id} 上次执行结果不确定，不重复操作：请先到千川页面核对实际状态")
             continue
         if row["status"] != "pending":
             lines.append(f"· {plan_id} 已处理（{row['status']}），不重复操作")
@@ -428,8 +467,7 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
                 if group_id:
                     stopped_groups[group_id] = plan_id
             elif code == 42:
-                store.mark(plan_id, "executed", extra)
-                lines.append(f"· {plan_id} 此前已执行过，未重复写入")
+                lines.append(_replayed(store, plan_id, extra))
             else:
                 store.mark(plan_id, "failed", {"code": code, "error": message})
                 lines.append(f"❌ {plan_id} 未执行成（{code}）：{message}")

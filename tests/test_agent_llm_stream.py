@@ -495,3 +495,17 @@ def test_stream_settings_refuse_what_cannot_work(section, word):
     with pytest.raises(agent_settings.SettingsError) as e:
         provider(**section)
     assert word in str(e.value) and "config.json" in str(e.value)
+
+
+def test_a_stream_that_never_ends_stops_at_the_total_limit(tmp_path, server, monkeypatch):
+    """Pieces keep coming (a gateway's heartbeat, a model that never stops): each comes well inside ``stream_idle_sec``,
+    but the whole answer may take only ``STREAM_TOTAL_FACTOR`` × ``timeout_sec``."""
+    monkeypatch.setattr(llm, "STREAM_TOTAL_FACTOR", 0.2, raising=False)   # 5 s × 0.2 = 1 s in all
+    endless = [delta(content=str(n)) for n in range(40)]
+    server.add(Answer(oa_events(*endless, delta(finish="stop")), pause=0.1),
+               Answer(oa_events(*endless, delta(finish="stop")), pause=0.1))
+    began = time.monotonic()
+    with pytest.raises(ModelError) as e:
+        ask(client(tmp_path, server, stream_idle_sec=10))
+    assert e.value.kind == "timeout" and "总时限" in e.value.text and len(server.requests) == 2
+    assert time.monotonic() - began < 3.5

@@ -10,7 +10,8 @@
     "writer_host": "<Windows计算机名>",
     "allow_beta_execute": false,
     "snapshot_cache_ttl_sec": 20,
-    "write_lock_timeout_sec": 30
+    "write_lock_timeout_sec": 30,
+    "business_day_start_hour": 6
   },
   "approval": {
     "approver_wxid": "<填你的wxid>",

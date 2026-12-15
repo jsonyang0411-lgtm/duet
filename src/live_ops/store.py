@@ -291,7 +291,7 @@ class LiveStore:
                 n = len(linked)
                 m_exec = sum(s == "executed" for s in statuses)
                 m_rej = sum(s in ("rejected", "cancelled") for s in statuses)
-                m_fail = sum(s == "failed" for s in statuses)
+                m_fail = sum(s in ("failed", "uncertain") for s in statuses)     # 结果不确定的单也算「执行未成」，不能落到「过期」
                 m_skip = sum(s == "skipped" for s in statuses)
                 unexpired_pending = [r for r in linked if r["status"] == "pending" and float(r["expires_ts"]) >= now]
                 group_id = item["group_id"]

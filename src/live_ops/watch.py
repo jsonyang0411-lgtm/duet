@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import secrets
 import signal
 import sys
@@ -38,7 +39,7 @@ LOG = logging.getLogger("src.live_ops.watch")
 MAX_TEXT = 1500
 EVENTS_LIMIT = 100
 LIVE_LINES = 30
-DELIVER_WAIT_SEC = 2.0
+DELIVER_WAIT_SEC = 30.0          # 一条消息最多等机器人这么久（发完立即返回）；等不到才算一次失败，按 20/60/180/300 秒退避
 IMAGE_RETRY_GAP_SEC = 1.5
 IMAGE_MAX_RETRIES = 4
 TEXT_IMAGE_MERGE_SEC = 120.0
@@ -48,6 +49,13 @@ ACK_BUSY = "收到，前面还有问题在答，答完接着看这个。"
 HD_IMAGE_HINT = "高清截图已收到（10 分钟内有效）：接着发一句文字说明，参谋会结合图片一起分析。"
 THUMBNAIL_IMAGE_HINT = ("截图已收到，但目前只拿到缩略图（表格小字可能模糊）：请在电脑微信点一下这张图加载原图，"
                         "再发一句文字说明即可自动取高清图分析。")
+THUMBNAIL_NOTE = "（只拿到缩略图：看不清的地方不要猜，告诉运营）"     # 写给参谋的
+COMMIT_VERBS = ("确认", "执行", "强关")
+CARD_HEAD = re.compile(r"【待审批 Q(\d+)｜")
+
+
+class LiveOutbox(Outbox):
+    LOST_CARD = "待批卡 Q{n} 刚才没发出去：发「状态」能看到待批单"
 
 
 def split_text(text: str, limit: int = MAX_TEXT) -> List[str]:
@@ -105,9 +113,11 @@ class ThreadSafeOutbox:
         files = [str(f) for f in files or () if f]
         if not parts and not files:
             return
+        head = CARD_HEAD.search(text or "")
+        card = int(head.group(1)) if head else 0         # 带待批卡的消息发不出去时，下一条发出去的会补报
         with self._lock:
             for i, part in enumerate(parts or [""]):
-                self._box.add(part, files[:9] if i == len(parts) - 1 or not parts else [])
+                self._box.add(part, files[:9] if i == len(parts) - 1 or not parts else [], card=card)
                 self._version += 1
             for i in range(9, len(files), 9):
                 self._box.add("", files[i:i + 9])
@@ -139,10 +149,10 @@ class LiveWatch:
         self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + msg, file=sys.stderr, flush=True))
         self.state = store.load_state()
         outbox_lock = threading.RLock()              # 两个发件箱共用一把锁：_save 要同时取两边快照
-        self.outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
+        self.outbox = ThreadSafeOutbox(LiveOutbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
                                               lock=outbox_lock), outbox_lock)
         self.outbox.load(self.state["outbox"], self.state["lost"])
-        self.admin_outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
+        self.admin_outbox = ThreadSafeOutbox(LiveOutbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
                                                     lock=outbox_lock), outbox_lock)
         self.admin_outbox.load(self.state.get("admin_outbox", []), [])
         self._admin_ref_cache = ""
@@ -189,12 +199,24 @@ class LiveWatch:
             seen = {str(ln.get("id")) for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])}
             self.state["seen"] = sorted(seen)[-300:]
             self._save()
+        self._report_interrupted()
         if self._start_background and not self._bg_threads:
             self._bg_threads.append(threading.Thread(target=self.sentinel.run, name="live-ops-sentinel", daemon=True))
             if self.settings.health_check_minutes > 0:
                 self._bg_threads.append(threading.Thread(target=self.health.run, name="live-ops-health", daemon=True))
             for thread in self._bg_threads:
                 thread.start()
+
+    def _report_interrupted(self) -> None:
+        """上次 commit 记了 claimed 就停了（账本里没有结果行）：在群里报一次让运营去千川核对；
+        报过的单在待批库标 ``uncertain``，再重启不重复报，再发「确认」也不会重做。"""
+        cut = [plan_id for plan_id, row in self.engine.ledger_latest().items()
+               if row.get("state") == "claimed" and (self.store.get(plan_id) or {}).get("status") == "pending"]
+        if not cut:
+            return
+        self.tell(f"⚠️ 上次 {'、'.join(cut)} 执行到一半程序就停了，结果不确定：请先到千川页面核对，别重复下单")
+        for plan_id in cut:
+            self.store.mark(plan_id, "uncertain", {"why": "执行中断"})
 
     # ---- 一轮轮询（主线程） ----
     def step(self, wait: float = 0.5) -> None:
@@ -322,8 +344,9 @@ class LiveWatch:
                 else:
                     last_text = self._pop_recent_image_text()
                     if last_text is not None:
-                        held = self._take_held_images()
-                        self._enqueue_advisor(f"{last_text}（已补充截图）", list(dict.fromkeys([str(path), *held])))
+                        held, thumb = self._take_held_images()
+                        self._enqueue_advisor(f"{last_text}（已补充截图）" + (THUMBNAIL_NOTE if thumb else ""),
+                                              list(dict.fromkeys([str(path), *held])))
                     else:
                         self.tell(HD_IMAGE_HINT)
                 return
@@ -339,6 +362,7 @@ class LiveWatch:
             if "error" in parsed:
                 self.tell(parsed["error"])
             else:
+                self._say_running(parsed)
                 self.tell(execute_approval(self.engine, self.store, parsed, self._approver_id()))
             return
         try:
@@ -352,13 +376,23 @@ class LiveWatch:
             self.tell(fast.text, files=[fast.png_path] if fast.png_path else ())
             return
 
-        held = self._take_held_images()
+        held, thumb = self._take_held_images()
         all_images = list(dict.fromkeys([*images, *held]))
+        ask = text + _quote_note(line)               # 引用只给参谋看，绝不参与上面的审批与快轨解析
         if all_images:
             self._last_text_request = None
         else:
-            self._last_text_request = (text, self.clock())
-        self._enqueue_advisor(text, all_images)
+            self._last_text_request = (ask, self.clock())
+        self._enqueue_advisor(ask + (THUMBNAIL_NOTE if thumb else ""), all_images)
+
+    def _say_running(self, parsed: dict) -> None:
+        """真要去千川写的审批先回一句再执行（关前重读 + 写入要一会儿），回执出来前运营知道在办。"""
+        if parsed["verb"] not in COMMIT_VERBS:
+            return
+        ids = [pid for pid in parsed["plan_ids"] if (self.store.get(pid) or {}).get("status") == "pending"]
+        if ids:
+            self.tell(f"收到，正在执行 {'、'.join(ids)}，稍等～")
+            self._flush()
 
     def _enqueue_advisor(self, text: str, images: List[str]) -> bool:
         busy = self._asking or not self._tasks.empty()
@@ -428,24 +462,27 @@ class LiveWatch:
         self.state["held_images"] = held[-6:]
         self._save()
 
-    def _take_held_images(self) -> List[str]:
+    def _take_held_images(self) -> Tuple[List[str], bool]:
+        """带走 10 分钟内的暂存图：``(路径, 其中是否还有缩略图)``。"""
         now = self.clock()
         paths: List[str] = []
+        thumb = False
         for item in self.state["held_images"]:
             if now - item["at"] > 600 or not Path(item["path"]).is_file():
                 continue
-            path = item["path"]
-            if item.get("thumbnail") and item.get("line_id"):
+            path, still = item["path"], bool(item.get("thumbnail"))
+            if still and item.get("line_id"):
                 try:                                    # 发文字带走前单次探测原图是否已下载，不循环等待
                     data, ctype, version = self.relay.image(self.live_chat_ref, item["line_id"])
                     if version != "thumbnail":
-                        path = str(self._save_inbox_image(data, ctype))
+                        path, still = str(self._save_inbox_image(data, ctype)), False
                 except RelayError:
                     pass
             paths.append(path)
+            thumb = thumb or still
         self.state["held_images"] = []
         self._save()
-        return paths
+        return paths, thumb
 
     # ---- 慢轨参谋线程 ----
     def _advisor_loop(self) -> None:
@@ -513,6 +550,19 @@ class LiveWatch:
                 signal.signal(getattr(signal, name), handler)
             except (ValueError, OSError, AttributeError):
                 pass
+
+
+def _quote_note(line: dict) -> str:
+    """引用回复里被引用的那条，写成给参谋看的「（引用：…）」；被引用的是图时不假装看到了图。"""
+    quote = " ".join(str(line.get("quote") or "").split())
+    if not quote:
+        return ""
+    if line.get("quote_kind") == "image":
+        return "（引用了一张图：这里看不到那张图，要看图请运营重发）"
+    if quote == "[消息]":                                # 中继对图片、链接、聊天记录等只给占位符
+        title = " ".join(str(line.get("quote_text") or "").split())
+        return f"（引用：{title}）" if title else "（引用了一条消息，看不到内容）"
+    return f"（引用：{quote}）"
 
 
 def handle_fast_command_is_known(text: str) -> bool:

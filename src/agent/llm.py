@@ -43,7 +43,8 @@ Notes on the providers (their documentation, read 2026-12-09):
   text/event-stream``, and the answer is read as server-sent events, so a long answer keeps the connection busy instead
   of leaving it silent until a proxy or the server drops it.  ``timeout_sec`` is how long the server may take to begin
   answering; after that every read of the stream may wait ``stream_idle_sec`` for the next bytes (the socket's own
-  timeout), and the whole answer is at most ``ANSWER_MAX`` bytes as before.  The events are put back together into the
+  timeout), the whole answer is at most ``ANSWER_MAX`` bytes as before, and it may take ``STREAM_TOTAL_FACTOR`` ×
+  ``timeout_sec`` in all from the request (流式总时限：上游一直吐心跳或停不下来时到点算 ``timeout``).  The events are put back together into the
   very JSON a plain request answers and read by the same code (``_openai_reply`` / ``_anthropic_reply``), so the two ways
   give the same ``Reply``.  A server that answers ``application/json`` anyway is read as before (and one whose answer is
   events under another Content-Type is read as events once it has come whole); one that answers HTTP 400
@@ -60,9 +61,11 @@ exception text.  Standard library only (Pillow is used for pictures when it is i
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import io
 import json
+import math
 import os
 import re
 import socket
@@ -78,6 +81,11 @@ ANSWER_MAX = 8 << 20            # bytes of an answer read at most
 IMAGE_SIDE = 1568               # longest side sent, px
 IMAGE_MAX_BYTES = 5 << 20       # a picture sent as it is must not be bigger
 IMAGE_READ_MAX = 40 << 20       # a file bigger than this is not even read
+# 长图切块（``cut_long``）：整张压到 IMAGE_SIDE 时，1080×6000 的长截图只剩 26%，千川表格的小字读不出
+CUT_RATIO = 2.5                 # 长边超过短边这么多倍（且超过 IMAGE_SIDE）才切：手机竖屏截图约 2.2 倍，照常整张发
+PIECE_RATIO = 2.0               # 每块的长边约为短边的这么多倍，和一张手机截图差不多：压到 IMAGE_SIDE 后还剩七成多
+PIECE_OVERLAP = 0.08            # 相邻两块重叠短边的这一比例（1080 宽约 86 像素，够一行表格），不把一行数字切断
+PIECES_MAX = 6                  # 最多切几块：再长的图每块变长、压得更狠，但一次请求的图数和 token 有个头
 RETRY_KINDS = ("timeout", "network", "rate")
 RETRY_PAUSE = 2.0
 RATE_BACKOFF_SEC = (2.0, 6.0, 15.0)   # HTTP 429 / 529: asked again after each of these (``provider["rate_backoff_sec"]``)
@@ -95,6 +103,7 @@ CACHEABLE = ("text", "image", "tool_use", "tool_result", "document")   # (a thin
 STATUS_KIND = {401: "auth", 402: "auth", 403: "auth", 408: "timeout", 429: "rate", 529: "rate"}
 EMPTY = "（空）"
 STREAM_IDLE_SEC = 60.0          # ``provider["stream_idle_sec"]`` when it names none: the longest silence inside a stream
+STREAM_TOTAL_FACTOR = 5         # 一次流式答复从发出请求起最多 timeout_sec 的这么多倍（默认 120 秒 → 10 分钟）
 STREAM_READ = 64 << 10          # bytes asked of the socket per read of a stream
 STREAM_ERROR_KIND = {"overloaded_error": "rate", "rate_limit_error": "rate", "authentication_error": "auth",
                      "permission_error": "auth", "invalid_request_error": "refused", "timeout_error": "timeout"}
@@ -192,6 +201,49 @@ def encode_image(path: Any, vision: bool = True) -> Union[Tuple[str, str], str]:
     if len(raw) > IMAGE_MAX_BYTES:
         return sentence("超过 5 MB" + ("" if lib else "，又没有装图片库，缩不了"))
     return mime, base64.b64encode(raw).decode("ascii")
+
+
+def cut_long(path: Any, folder: Any) -> List[Path]:
+    """很长或很宽的图沿长边切成几块（按原图顺序，相邻块重叠 ``PIECE_OVERLAP``，最多 ``PIECES_MAX`` 块），存进 ``folder``；
+    普通比例的图、没装 Pillow 或读不了的图原样返回 ``[path]``，之后照旧由 ``encode_image`` 压缩。"""
+    original = Path(str(path))
+    lib = _pillow()
+    if lib is None:
+        return [original]
+    Image, ImageOps = lib
+    try:
+        with Image.open(original) as opened:
+            try:
+                im = ImageOps.exif_transpose(opened)
+            except Exception:
+                im = opened
+            short, long_ = min(im.size), max(im.size)
+            if long_ <= IMAGE_SIDE or long_ <= short * CUT_RATIO:
+                return [original]
+            if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:   # 透明处垫白（截图的 PNG）
+                rgba = im.convert("RGBA")
+                flat = Image.new("RGB", rgba.size, "white")
+                flat.paste(rgba, mask=rgba.split()[-1])
+                im = flat
+            else:
+                im = im.convert("RGB")
+            overlap = round(short * PIECE_OVERLAP)
+            count = min(PIECES_MAX, math.ceil((long_ - overlap) / (short * PIECE_RATIO - overlap)))
+            span = math.ceil((long_ + (count - 1) * overlap) / count)
+            tall = im.height >= im.width
+            digest = hashlib.sha1(original.read_bytes()).hexdigest()[:8]
+            out = Path(str(folder))
+            out.mkdir(parents=True, exist_ok=True)
+            pieces = []
+            for n in range(count):
+                start = round(n * (long_ - span) / (count - 1))
+                box = (0, start, short, start + span) if tall else (start, 0, start + span, short)
+                dest = out / f"{original.stem}-{digest}-{n + 1}.jpg"
+                im.crop(box).save(str(dest), "JPEG", quality=90)
+                pieces.append(dest)
+            return pieces
+    except Exception:   # (Pillow 读不了、磁盘写不了：照旧整张发)
+        return [original]
 
 
 # ── the neutral message format → each protocol ─────────────────────────────────────────────────────────────────
@@ -756,10 +808,12 @@ class Client:
         idle = self.provider.get("stream_idle_sec")
         return float(idle) if _number(idle) and idle > 0 else STREAM_IDLE_SEC
 
-    def _read_stream(self, answer: Any, anthropic: bool, raw: Optional[bytes] = None) -> Dict[str, Any]:
+    def _read_stream(self, answer: Any, anthropic: bool, raw: Optional[bytes] = None,
+                     deadline: Optional[float] = None) -> Dict[str, Any]:
         """The events of a streamed answer, read as they come, put back together into the JSON of a plain answer.  Every
         read may wait ``stream_idle_sec`` (the socket's timeout from here on), all of it is at most ``ANSWER_MAX``.
-        ``raw``: the bytes of an answer that was read whole already (events under another Content-Type)."""
+        ``raw``: the bytes of an answer that was read whole already (events under another Content-Type).
+        ``deadline``：``time.monotonic()`` 的总时限，过了还没读完就是 ``timeout``（每读到一段核对一次）。"""
         idle = self._idle()
         if raw is None:
             sock = _socket_of(answer)
@@ -799,6 +853,8 @@ class Client:
                 total += len(chunk)
                 if total > ANSWER_MAX:
                     raise ModelError("bad_answer", "模型的答复太长，没有读完。")
+                if deadline is not None and time.monotonic() > deadline:
+                    raise ModelError("timeout", "模型的流式答复太慢，超过了总时限，没有读完。")
                 take(parser.feed(chunk), False)
             if not built.done:
                 take(parser.close(), True)
@@ -819,11 +875,13 @@ class Client:
                                                   "User-Agent": "webot-agent/1"})
         opener = urllib.request.build_opener() if self.provider.get("proxy") == "env" \
             else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        sent = time.monotonic()
         try:
             with opener.open(request, timeout=timeout) as answer:
                 content_type = answer.headers.get_content_type() if answer.headers is not None else ""
                 if content_type == "text/event-stream":   # (asked for or not: read as what it is)
-                    return self._read_stream(answer, self.provider.get("protocol") == "anthropic")
+                    return self._read_stream(answer, self.provider.get("protocol") == "anthropic",
+                                             deadline=sent + timeout * STREAM_TOTAL_FACTOR)
                 raw = answer.read(ANSWER_MAX + 1)   # a server that does not stream answers JSON: read as before
         except urllib.error.HTTPError as e:
             try:

@@ -97,3 +97,83 @@ def test_question_mark_help_matches_after_nfkc():
 def test_spoken_approval_verbs_with_a_number_mean_confirm(text, ids):
     parsed = commands.parse_approval(text)
     assert parsed and parsed.get("verb") == "确认" and parsed.get("plan_ids") == ids and not parsed.get("force_close")
+
+
+# ---- 审计 P1-1：口语参数不抢话，交给参谋 ---------------------------------------------------------------------------------
+
+class _NeverEngine:
+    """参数还没解析通就不该碰引擎：一调就炸。"""
+
+    def prepare(self, action, params, source="fast"):
+        raise AssertionError(f"不该出单：{action} {params}")
+
+    def inspect_task_for_rebuild(self, ref):
+        raise AssertionError(f"不该重建：{ref}")
+
+    def day(self):
+        return "2026-12-15"
+
+
+@pytest.mark.parametrize("text", [
+    "关 这条", "暂停 那个", "开启 刚才那条", "放量 100元 1.5小时 短檐", "叠投 100 3条 短檐", "改ROI 到2",
+    "控本 短檐 ROI 4", "放量 看起来 不太 行", "起量 两百 2", "加预算 这条 100", "改预算 #2 多一点", "重建 那条",
+    "采用率 怎么样",
+])
+def test_colloquial_arguments_go_to_the_advisor(text):
+    assert commands.handle_fast_command(_NeverEngine(), object(), text) is None
+
+
+@pytest.mark.parametrize("text,word", [("放量 0 1 短檐", "大于 0"), ("叠投 100 1,1.5,2,2.5,3,3.5,4 短檐", "1–6")])
+def test_parseable_but_out_of_range_still_says_why(text, word):
+    with pytest.raises(ValueError, match=word):
+        commands.handle_fast_command(_NeverEngine(), None, text)
+
+
+# ---- 审计 P1-7(a)：退出码 42 按账本 state 区分 -----------------------------------------------------------------------
+
+class _ReplayError(Exception):
+    def __init__(self, state):
+        super().__init__(f"Q1 已执行过（{state}），不重放")
+        self.code, self.extra = 42, {"plan_id": "Q1", "state": state, "receipt": ""}
+
+
+class _ReplayEngine:
+    def __init__(self, state):
+        self.state = state
+
+    def commit(self, plan_id, digest, approver, force_close=False):
+        raise _ReplayError(self.state)
+
+
+class _OneRowStore:
+    def __init__(self):
+        self.row = {"plan_id": "Q1", "status": "pending", "group_id": "", "action": "heat_start", "digest": "sha256:x"}
+        self.marks = []
+
+    def get(self, plan_id):
+        return dict(self.row) if plan_id == "Q1" else None
+
+    def mark(self, plan_id, status, result=None):
+        self.marks.append((plan_id, status))
+        self.row["status"] = status
+
+
+@pytest.mark.parametrize("state,status,word", [
+    ("verified_success", "executed", "此前已执行过"),
+    ("uncertain", "uncertain", "结果不确定"),
+    ("claimed", "uncertain", "结果不确定"),
+    ("failed", "failed", "没写出去"),
+])
+def test_replayed_plan_reports_its_ledger_state(state, status, word):
+    store = _OneRowStore()
+    reply = commands.execute_approval(_ReplayEngine(state), store, commands.parse_approval("确认 Q1"), "approver")
+    assert word in reply and store.marks == [("Q1", status)]
+    if state != "verified_success":
+        assert "此前已执行过" not in reply
+
+
+def test_an_uncertain_plan_is_not_confirmed_again():
+    store = _OneRowStore()
+    store.row["status"] = "uncertain"
+    reply = commands.execute_approval(_ReplayEngine("uncertain"), store, commands.parse_approval("确认 Q1"), "approver")
+    assert "千川" in reply and "uncertain" not in reply and store.marks == []

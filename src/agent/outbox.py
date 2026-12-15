@@ -61,6 +61,8 @@ def _locked(method):
 
 
 class Outbox:
+    LOST_CARD = "确认卡 #{n} 之前没发到你这里，回「看 {n}」可以再看一遍"     # (another door words it its own way)
+
     def __init__(self, relay: Any, mono: Callable[[], float], wait_sec: Callable[[], float], log: Callable[[str], Any],
                  persist: Callable[[], Any], lock: Any = None) -> None:
         self.relay, self.mono, self.wait, self.log, self.persist = relay, mono, wait_sec, log, persist
@@ -163,7 +165,7 @@ class Outbox:
             self._drop(msg)
             missed, self.lost = self.lost, []
             for number in missed:                                 # (a way to the operator is open again: he is told what he missed)
-                self.add(f"确认卡 #{number} 之前没发到你这里，回「看 {number}」可以再看一遍")
+                self.add(self.LOST_CARD.format(n=number))
             self.persist()
             return True
         if status == "unknown":                                    # (the bot did not answer: the same id is asked again later)

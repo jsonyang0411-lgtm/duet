@@ -88,6 +88,7 @@ Windows 生产机（单一微信主控节点）
 - `chat_name` / `chat_ref`（二选一，推荐填 `chat_name` 或 `--check` 解析出的 `chat_ref`）：直播投放专属群定位标识；若 `chat_name` 匹配到多个群，`--check` 报错拒绝启动并要求改填精确 `chat_ref`。
 - `dashboard_snapshot_path`（可选）：`C:/eng/qianchuan-dashboard` 落盘的实时快照 JSON 路径；留空则全走 `qc_engine` 原生缓存与千川直读。
 - `dashboard_max_age_sec`（默认 `150`，范围 `15–600`）：看板快照有效期（适配 2 分钟采集周期 + 落盘余量）；超过此秒数自动回退直连千川。
+- `advisor_budget_sec`（默认 `120`，范围 `30–1800`）：参谋答一问的总时间预算；超了不再继续查，先把已有分析发出并说明没查完。
 - `health_check_minutes`（默认 `60`，`0` 为关闭）：全平台只读掉线体检周期；`health_notify_target` 可选 `"admin"`（发管理员私聊，默认）或 `"live"`（发直播专属群）。
 - `provider`（可选，默认 `null`）：留空复用 `config.json` 的 `agent.provider`；填写时结构与 `src/agent/settings.py` 的 `agent.provider` 完全一致（`protocol`: `"anthropic" | "openai"`、`base_url`、`key_file`、`model`、`vision`、`thinking`、`proxy`、`timeout_sec`、`max_tokens`），直接传入 `src.agent.llm.Client`。
 
@@ -101,6 +102,7 @@ Windows 生产机（单一微信主控节点）
 | `sentinel.poll_interval_sec` | 默认 `60` | **默认 `30`**（范围 `15–300`） | 压低止损与低预算通知延迟 |
 | `sentinel.nobid_confirm_sec` | 无 | **可选，默认 `300`**（范围 `0–1800`） | 放量首次过线 0 单后的二次确认观察期（5 分钟防归因延迟误杀；`0` 为立刻出单） |
 | `sentinel.pudi_stop_cost_yuan` | 无 | **可选，默认 `30.0`**（范围 `5–500`） | 任务名含「铺底」的放量止损线；其余放量（含叠投）走 `nobid_stop_cost_yuan`（默认 `25.0`） |
+| `runtime.business_day_start_hour` | 无（按自然日 0 点） | **可选，默认 `6`**（范围 `0–12` 整数） | 业务日切换钟点：本场新增预算、每日降 ROI / 改价次数、`#编号` 按业务日算，夜场跨 0 点不清零；0 点到切换钟点之间的写操作前后两个业务日都算（不比按自然日更松）；新业务日编号跳过上一场用过的号，上一场的 `#n` 一律拒绝 |
 
 ---
 

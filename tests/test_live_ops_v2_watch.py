@@ -403,7 +403,7 @@ def test_advisor_whitelist_multimodal_and_unforgeable_card(rig):
     rig.watch._hold_image(inbox_files[0], False)
     rig.clock.at += timedelta(minutes=11)
     rig.wall.t += 660
-    assert rig.watch._take_held_images() == []
+    assert rig.watch._take_held_images() == ([], False)
 
 
 def test_advisor_error_sanitized_and_truncated(rig):
@@ -797,7 +797,7 @@ def test_held_thumbnail_refresh_falls_back_smoothly(rig, monkeypatch):
     thumb_path = rig.watch._save_inbox_image(b"OLD-THUMB", "image/png")
     rig.watch._hold_image(thumb_path, True, line_id="still-thumb")
     monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (_ for _ in ()).throw(RelayError("404", 404)))
-    assert rig.watch._take_held_images() == [str(thumb_path)]     # 单次探测 404 平滑沿用原暂存图
+    assert rig.watch._take_held_images() == ([str(thumb_path)], True)   # 单次探测 404 平滑沿用原暂存图
 
 
 def test_text_then_hd_image_within_120s_auto_merges(rig, monkeypatch):
@@ -1151,3 +1151,188 @@ def test_advisor_thread_survives_a_failed_save(rig, monkeypatch):
     rig.watch.step(0.0)
     assert wait_for(lambda: any("第二题答案" in t for _, t, _ in rig.relay.sent), timeout=3.0)
     assert rig.watch._advisor_thread.is_alive()
+
+
+# ---- 审计 P1-1 / P1-4 / P1-5 / P1-7 / P1-8 / P1-9 回归 -----------------------------------------------------------------
+
+def _spy_ask(rig, monkeypatch):
+    captured = []
+    orig_ask = rig.watch.advisor.ask
+
+    def spy_ask(text, images=()):
+        captured.append((text, list(images)))
+        return orig_ask(text, images)
+
+    monkeypatch.setattr(rig.watch.advisor, "ask", spy_ask)
+    return captured
+
+
+@pytest.mark.parametrize("text", ["关 这条", "放量 100元 1.5小时 短檐", "叠投 100 3条 短檐", "改ROI 到2",
+                                  "控本 短檐 ROI 4", "放量 看起来 不太 行"])
+def test_colloquial_command_words_go_to_the_advisor_not_an_error(rig, monkeypatch, text):
+    captured = _spy_ask(rig, monkeypatch)
+    say(rig, text, line_id="cq1")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 1) and captured[0][0] == text
+    texts = [t for _, t, _ in rig.relay.sent]
+    assert texts[0] == ACK_TEXT and not any("没执行成" in t for t in texts)
+
+
+def test_a_real_engine_failure_of_a_command_is_still_reported(rig):
+    say(rig, "关 #9", line_id="cq2")                       # 今天没有 #9：引擎如实说，不转给参谋
+    rig.watch.step(0.0)
+    texts = [t for _, t, _ in rig.relay.sent]
+    assert len(texts) == 1 and "没执行成" in texts[0] and "#9" in texts[0]
+    assert rig.watch._tasks.empty() and rig.client.calls == []
+
+
+def test_a_reply_brings_its_quote_to_the_advisor(rig, monkeypatch):
+    captured = _spy_ask(rig, monkeypatch)
+    say(rig, "第二条这个关掉", line_id="qt1",
+        extra={"quote": "③ 建议：#15 关停，#18 观望", "quote_kind": "text", "quote_text": "③ 建议：#15 关停，#18 观望"})
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 1)
+    assert captured[0][0] == "第二条这个关掉（引用：③ 建议：#15 关停，#18 观望）"
+
+
+def test_a_quoted_picture_is_not_pretended_to_be_seen(rig, monkeypatch):
+    captured = _spy_ask(rig, monkeypatch)
+    say(rig, "这张图里消耗多少", line_id="qt2", extra={"quote": "[消息]", "quote_kind": "image", "quote_text": ""})
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 1)
+    text, images = captured[0]
+    assert text.startswith("这张图里消耗多少（引用了一张图") and "看不到" in text and images == []
+
+
+def test_a_quoted_card_never_counts_as_an_approval(rig, monkeypatch):
+    captured = _spy_ask(rig, monkeypatch)
+    plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
+    rig.store.register(plan)
+    card = " ".join(plan["card_text"].split())[:300]
+    assert "确认 Q1" in card
+    say(rig, "好的", line_id="qt3", extra={"quote": card, "quote_kind": "text", "quote_text": card})
+    rig.watch.step(0.0)
+    say(rig, "确认", line_id="qt4", extra={"quote": card, "quote_kind": "text", "quote_text": card})
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 1) and captured[0][0].startswith("好的（引用：")
+    assert rig.fake.executed() == [] and rig.store.get("Q1")["status"] == "pending"
+    assert any("后面要带单号" in t for _, t, _ in rig.relay.sent)
+
+
+def test_a_thumbnail_is_flagged_to_the_advisor(rig, monkeypatch):
+    rig.watch._sleep = lambda sec: None
+    monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (b"THUMB", "image/png", "thumbnail"))
+    captured = _spy_ask(rig, monkeypatch)
+    say(rig, "[图片]", line_id="tn1", kind="image")
+    rig.watch.step(0.0)
+    say(rig, "帮我看下这张表", line_id="tn2")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 1)
+    text, images = captured[0]
+    assert len(images) == 1 and text == "帮我看下这张表（只拿到缩略图：看不清的地方不要猜，告诉运营）"
+
+
+def test_an_hd_picture_is_not_flagged(rig, monkeypatch):
+    captured = _spy_ask(rig, monkeypatch)
+    say(rig, "[图片]", line_id="hd9", kind="image")
+    rig.watch.step(0.0)
+    say(rig, "帮我看下这张表", line_id="hd10")
+    rig.watch.step(0.0)
+    assert wait_for(lambda: len(captured) == 1) and captured[0][0] == "帮我看下这张表"
+
+
+def test_a_slow_send_does_not_hold_back_the_next_reply(rig, monkeypatch):
+    went = []
+
+    def deliver(send_id, ref, text, files, wait_sec, uploads=None):
+        if text == "带长图的战报" and wait_sec < 5:          # 这一条机器人要发 5 秒
+            return "sending", ""
+        went.append(text)
+        return "sent", ""
+
+    monkeypatch.setattr(rig.relay, "deliver", deliver)
+    rig.watch.tell("带长图的战报")
+    rig.watch.tell("收到，参谋在看数，稍等～")
+    rig.watch._flush()
+    assert went == ["带长图的战报", "收到，参谋在看数，稍等～"]
+
+
+def test_a_lost_pending_card_is_reported(rig, monkeypatch):
+    went = []
+
+    def deliver(send_id, ref, text, files, wait_sec, uploads=None):
+        if text.startswith("【待审批 Q7"):
+            return "failed", "微信窗口被挡住"
+        went.append(text)
+        return "sent", ""
+
+    monkeypatch.setattr(rig.relay, "deliver", deliver)
+    rig.watch.tell("【待审批 Q7｜新建素材追投】\n预算 ¥100\n回复「确认 Q7」执行")
+    for _ in range(6):
+        rig.watch._flush()
+        rig.wall.t += 400
+    rig.watch.tell("今天消耗 3000")
+    rig.watch._flush()
+    assert went[0] == "今天消耗 3000"
+    assert any("Q7" in t and "没发出去" in t for t in went[1:]), went
+
+
+def test_a_confirm_is_acknowledged_before_it_runs(rig, monkeypatch):
+    plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
+    rig.store.register(plan)
+    seen_at_commit = []
+    real_commit = rig.engine.commit
+
+    def commit(*args, **kwargs):
+        seen_at_commit.append([t for _, t, _ in rig.relay.sent])
+        return real_commit(*args, **kwargs)
+
+    monkeypatch.setattr(rig.engine, "commit", commit)
+    say(rig, "确认 Q1", line_id="ak1")
+    rig.watch.step(0.0)
+    assert seen_at_commit == [["收到，正在执行 Q1，稍等～"]]
+    assert "已执行并核实" in rig.relay.sent[-1][1]
+
+
+def test_a_reject_or_unknown_number_gets_no_running_note(rig):
+    plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
+    rig.store.register(plan)
+    say(rig, "确认 Q99", line_id="ak2")
+    rig.watch.step(0.0)
+    say(rig, "拒绝 Q1", line_id="ak3")
+    rig.watch.step(0.0)
+    assert not any("正在执行" in t for _, t, _ in rig.relay.sent)
+
+
+class _Killed(BaseException):
+    """模拟进程在 commit 写完 claimed 之后被杀。"""
+
+
+def test_a_commit_cut_off_mid_way_is_reported_once_after_restart(rig, monkeypatch):
+    plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
+    rig.store.register(plan)
+
+    def killed(plan):
+        raise _Killed()
+
+    monkeypatch.setattr(rig.engine, "_execute", killed)
+    with pytest.raises(_Killed):
+        commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q1"), APPROVER)
+    assert rig.engine.ledger_latest()["Q1"]["state"] == "claimed" and rig.store.get("Q1")["status"] == "pending"
+    rig.watch.stop()
+
+    def restart():
+        relay = FakeRelay()
+        watch = LiveWatch(rig.settings, rig.engine, rig.store, relay=relay, client=FakeClient(), clock=rig.wall,
+                          mono=rig.wall, start_advisor=False, start_background=False)
+        watch.start()
+        watch._flush()
+        watch.stop()
+        return [t for _, t, _ in relay.sent]
+
+    first = restart()
+    assert len(first) == 1 and "Q1" in first[0] and "千川" in first[0]
+    assert rig.store.get("Q1")["status"] == "uncertain"
+    assert restart() == []                                  # 再重启不重复报
+    reply = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q1"), APPROVER)
+    assert "结果不确定" in reply and "此前已执行过" not in reply

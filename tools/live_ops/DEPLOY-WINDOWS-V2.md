@@ -13,6 +13,7 @@
    - 确认 `C:\qc-chrome` 专用 Chrome 配置目录可用，启动 `tools\live_ops\start-qianchuan-chrome.cmd`（独立 9224 端口 + 防休眠三参数），在打开的窗口里登录千川并停留在带 `aavid=` 的广告后台页。
 2. **创建工作区与限额文件**
    - 新建目录 `C:\live-ops-workspace`，复制 `tools\live_ops\limits.example.json` 为 `C:\live-ops-workspace\limits.json`，把 `<填真实千川aavid>`、`<填真实抖店shop_id>`、`<Windows计算机名>`、`<填你的wxid>` 替换为真实值。
+   - `runtime.business_day_start_hour`（可选，默认 `6`，范围 `0–12` 的整数）：业务日几点切换。「本场新增预算」、每日降 ROI 次数和 `#编号` 按业务日算，夜场过 0 点不清零；填一个不会有直播的钟点，`0` 即按自然日。旧的 `limits.json` 不写这个键按 6 点算。
    - 复制 `tools\live_ops\handbook.example.md` 为 `C:\live-ops-workspace\handbook.md`（可后续让参谋在 `sessions/` 下累积复盘）。
 3. **配置 `~/.claude-relay/config.json`**
    在顶层新增 `live_ops` 段（与 `agent`、`platforms` 平级）：
@@ -35,6 +36,7 @@
    - `provider: null` 时直接复用 `agent.provider`；如需直播专用模型（Claude / Kimi / DeepSeek），按 `agent.provider` 相同结构填写。默认流式输出（`"stream": true`）：日志里每一步的 `timing` 有首字时间 `first_token`、开始回答 `first_answer` 和生成时长 `generate`；某家模型流式出问题时写 `"stream": false` 退回一次答完。
    - 选模型（2026-12-14 在参谋真链路上 A/B，各 2 遍）：`deepseek-flash`（开思考）一问 5～11 秒，Kimi `k3.1-pro` 20～82 秒、`k3.1-pro-highspeed` 30～63 秒，结论一样；直播参谋建议 `{"protocol": "openai", "base_url": "https://api.deepseek.com", "model": "deepseek-flash"}`，`key_file` 不写就用 `prm_provider` 的。不要关思考（`thinking: off` 快一半，但会算错账）；Kimi 的 K3.1 不认关思考的写法。
    - 参谋收到问题马上在群里回「收到，参谋在看数，稍等～」（前面还有问题在答时回「收到，前面还有问题在答…」）；每一问之前程序先读好快照和账本放进去（日志「参谋预读快照和账本 N s」），口头建议从回复末尾的「〔记账｜类别〕」行摘进台账，一问通常只和模型来回 1～2 次。
+   - `advisor_budget_sec`（可选，默认 `120`，范围 `30–1800`）：参谋答一问的总时间预算，超了先把已有分析发出并说明没查完。
    - 若 Windows 上 `node` 不在 PATH，在 `platforms.node_bin` 填 `node.exe` 全路径；若配置了 `C:/eng/qianchuan-dashboard` 的 2 分钟快照 JSON，把路径填进 `dashboard_snapshot_path`（`prepare` / `commit` 关前重读与 `--fresh` 仍强制直连千川）。
 
 ## 二、五步上线

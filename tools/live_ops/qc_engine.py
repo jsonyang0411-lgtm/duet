@@ -71,6 +71,7 @@ SENTINEL_DEFAULTS = {
     "nobid_confirm_sec": 300,
 }
 DEFAULT_DASHBOARD_MAX_AGE_SEC = 150.0
+DEFAULT_BUSINESS_DAY_START_HOUR = 6   # 业务日几点切换：夜场一般 3、4 点前下播，6 点前后没有直播
 DASHBOARD_CLOCK_SKEW_SEC = 60.0
 
 
@@ -120,6 +121,7 @@ LIMITS_SCHEMA = _obj(
             "write_lock_timeout_sec": _num(5, 120, "integer"),
             "dashboard_snapshot_path": {"type": "string"},
             "dashboard_max_age_sec": _num(15, 600, "integer"),
+            "business_day_start_hour": _num(0, 12, "integer"),
         }),
         "approval": _obj(["approver_wxid", "plan_ttl_sec"], {
             "approver_wxid": {"type": "string", "minLength": 3},
@@ -886,6 +888,7 @@ class Engine:
         self.sleep = sleep
         runtime = limits["runtime"]
         self.lock_timeout = float(runtime["write_lock_timeout_sec"])
+        self.day_start_hour = int(runtime.get("business_day_start_hour", DEFAULT_BUSINESS_DAY_START_HOUR))
         self.dashboard_snapshot_path = (
             dashboard_snapshot_path or os.environ.get("LIVE_OPS_DASHBOARD_SNAPSHOT_PATH")
             or runtime.get("dashboard_snapshot_path") or "")
@@ -914,8 +917,27 @@ class Engine:
         except OSError:
             pass
 
+    def _business_day(self, at: datetime) -> str:
+        return (at - timedelta(hours=self.day_start_hour)).strftime("%Y-%m-%d")
+
     def day(self) -> str:
-        return self.now().strftime("%Y-%m-%d")
+        """业务日：每天 ``business_day_start_hour`` 点（默认 6 点）切换，夜场过 0 点还是同一天。
+
+        账本统计、``#编号``、场次日志、复盘文件名都按它；它是引擎自己算的，不依赖哨兵在跑。
+        """
+        return self._business_day(self.now())
+
+    def _counted_since(self) -> float:
+        """限额统计从哪一刻算起（epoch 秒）：本业务日开始与今天自然日 0 点取较早的那个。
+
+        0 点到切换钟点之间的写操作同时算进前后两个业务日：夜场过 0 点不清零，也绝不比按自然日统计更松。
+        """
+        now = self.now()
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        start = midnight + timedelta(hours=self.day_start_hour)
+        if now < start:
+            start -= timedelta(days=1)
+        return min(midnight, start).timestamp()
 
     def aavid_tail(self) -> str:
         return self.limits["account"]["expect_aavid"][-4:]
@@ -1019,8 +1041,18 @@ class Engine:
             os.fsync(f.fileno())
 
     def counted_today(self) -> list:
-        """今天算数的账本行：除了确定没写出去的（failed），其余都算（含 claimed、uncertain）。"""
-        return [r for r in self.ledger_latest().values() if r.get("day") == self.day() and r.get("state") != "failed"]
+        """本业务日算数的账本行：除了确定没写出去的（failed），其余都算（含 claimed、uncertain）。
+
+        按每行的 ``at`` 判断是否落在统计窗口（见 ``_counted_since``），不看行里的 ``day``：升级前按自然日写的行照样算对。
+        ``at`` 读不懂的行一律算上。
+        """
+        since = self._counted_since()
+        rows = []
+        for row in self.ledger_latest().values():
+            at = _parse_iso_ts(row.get("at"))
+            if row.get("state") != "failed" and (at is None or at >= since):
+                rows.append(row)
+        return rows
 
     def session_added(self) -> float:
         return sum(float(r.get("budget_delta_yuan") or 0) for r in self.counted_today())
@@ -1032,6 +1064,8 @@ class Engine:
         return sum(1 for r in self.counted_today() if r.get("counters", {}).get("heating_bid_plan") == heating_id)
 
     # ---- 会话内短编号 -------------------------------------------------------------------------------------------
+    # 每个业务日一份 ``sessions/<业务日>-index.json``：{"next", "map": {任务ID: 号}, "retired": [上一场用过的号]}。
+    # 新业务日重新编号时跳过 ``retired``：上一场卡片里的 #n 在新的一天要么还是原任务，要么查不到被拒，不会换成别的任务。
 
     def _index_path(self) -> Path:
         return self.sessions_dir / f"{self.day()}-index.json"
@@ -1047,17 +1081,40 @@ class Engine:
 
     def _index(self) -> dict:
         with self._lock:
-            try:
-                return json.loads(self._index_path().read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return {"next": 1, "map": {}}
+            path = self._index_path()
+            current = self._read_index(path)
+            if current is not None and isinstance(current.get("retired"), list):
+                return current
+            # 本业务日还没编过号（或是升级前旧代码按自然日写的同名文件）：从头编，避开最近还可能被引用的号。
+            # 要避开的：上一份编号文件、日期在今天之后的（升级当晚 0 点后旧代码写的），以及同名旧文件里发过的号。
+            others = sorted(f for f in self.sessions_dir.glob("*-index.json")
+                            if re.fullmatch(r"\d{4}-\d{2}-\d{2}-index\.json", f.name) and f.name != path.name)
+            sources = [f for f in others if f.name > path.name]
+            earlier = [f for f in others if f.name < path.name]
+            if earlier:
+                sources.append(earlier[-1])
+            retired = set((current or {}).get("map", {}).values())
+            for source in sources:
+                retired.update((self._read_index(source) or {}).get("map", {}).values())
+            return {"next": 1, "map": {}, "retired": sorted(n for n in retired if isinstance(n, int))}
+
+    @staticmethod
+    def _read_index(path: Path) -> Optional[dict]:
+        try:
+            index = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return index if isinstance(index, dict) and isinstance(index.get("map"), dict) else None
 
     def short_numbers(self, task_ids: list) -> dict:
         """给任务发 ``#n``：只增不复用，持锁读改写并原子落盘。"""
         with self._lock:
             index = self._index()
+            retired = set(index["retired"])
             for task_id in task_ids:
                 if task_id not in index["map"]:
+                    while index["next"] in retired:
+                        index["next"] += 1
                     index["map"][task_id] = index["next"]
                     index["next"] += 1
             _write_json_atomic(self._index_path(), index)
@@ -1068,10 +1125,12 @@ class Engine:
         text = str(given or "").strip()
         if text.startswith("#"):
             with self._lock:
-                mapping = dict(self._index()["map"])
-            for task_id, number in mapping.items():
+                index = self._index()
+            for task_id, number in index["map"].items():
                 if str(number) == text[1:]:
                     return task_id
+            if text[1:] in {str(n) for n in index["retired"]}:
+                raise usage(f"{text} 是上一场的编号，现在不一定是同一个任务，先「查数」")
             raise usage(f"今天没有 {text} 这个编号，先「查数」")
         if not re.fullmatch(r"\d{4,24}", text):
             raise usage(f"任务 ID 应为数字或 #编号：{text[:30]!r}")
@@ -1818,10 +1877,10 @@ class Engine:
             prev = cached["data"] if cached is not None else None
             if prev is None or prev["plan"]["id"] != plan_id:
                 return None
-            if str(prev.get("snapshot_at", ""))[:10] != self.day():
+            if self._business_day(datetime.fromisoformat(prev["snapshot_at"])) != self.day():
                 return None
             return prev
-        except (KeyError, TypeError):
+        except (KeyError, TypeError, ValueError):
             return None
 
     @staticmethod
