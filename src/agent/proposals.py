@@ -43,9 +43,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import readcache
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
-from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
-                    PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind, DocKind, Kind, Outcome, OrderKind, PlatformKind,
-                    Preview, digest_of, plain, preview_now, refusal, safe, state_name, tail)
+from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_MODULE, NOT_SET_UP,  # noqa: F401
+                    ORDER_PREVIEW_SEC, PLATFORM_ACTIONS, PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind,
+                    DocKind, Kind, Outcome, OrderKind, PlatformKind, Preview, digest_of, plain, preview_now, refusal, safe,
+                    state_name, tail)
 from .sendkind import SendKind
 from .settings import own_phones
 from .words import CARD_MARK
@@ -203,6 +204,7 @@ MAX_ITEMS = 12                 # items in one bundle
 MAX_AGE_SEC = 24 * 3600.0      # a proposal older than this can no longer be approved (it is proposed again)
 HEADER_WORDS = "放久了我会先重新预览：没变就照做，变了再问你；超过 24 小时作废"
 BUSY_WORDS = "另一个「执行」还在做，等它做完再回。"
+REVISED_WHY = "店主更新了发话内容或附件"     # (an older unsent send to the chat his own session just wrote to again)
 RECENT_DONE_SEC = 3600.0       # items done this recently are handed to a kind's ``duplicate`` check
 
 
@@ -346,6 +348,8 @@ class Proposals:
                 n = self._db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM items WHERE bundle = ?", (bundle,)).fetchone()[0]
                 if n > MAX_ITEMS:
                     raise ToolError(f"这一轮已经列了 {MAX_ITEMS} 项确认卡，不能再多：先让店主处理（执行 / 取消）这些，下一轮再提议。")
+                revised = (self._revised_sends(payload.get("ref"), bundle, now)
+                           if kind == "send" and getattr(ctx, "by", "") == "operator" and not payload.get("deliver_at") else [])
                 self._db.execute(
                     "INSERT INTO items (bundle, n, kind, title, lines, payload, run, images, digest, targets, state,"
                     " previewed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)",
@@ -363,9 +367,27 @@ class Proposals:
             pass
         shown = safe(title, ids)
         shown = wrap_untrusted(shown) if k.names_others else shown                 # (a chat's name is in it: the model reads it fenced)
+        replaced = (f"同一个聊天里还没发的旧话（{len(revised)} 项）已作废：{REVISED_WHY}。" if revised else "")
         return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，但现在什么都没有做：要等店主回"
                 f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了；"
-                f"程序会自动把完整卡片发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。")
+                f"程序会自动把完整卡片发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。{replaced}")
+
+    def _revised_sends(self, ref: Any, bundle: int, now: float) -> List[Tuple[int, int]]:
+        """(Inside ``propose``'s transaction: the connection's own statements, never ``_set``.)  The operator's own session
+        proposed new words or files for ``ref``: every send to that chat still waiting on an OLDER card (not one for a later
+        time) is ``stale`` with ``REVISED_WHY``, so his revision needs no 「取消」 first (P11).  ``[(bundle, n)]`` voided."""
+        voided = []
+        rows = self._db.execute("SELECT * FROM items WHERE kind = 'send' AND state = 'proposed' AND bundle != ? ORDER BY bundle, n",
+                                (bundle,)).fetchall()
+        for row in rows:
+            it = self._item(row)
+            if not ref or it["payload"].get("ref") != ref or it["payload"].get("deliver_at"):
+                continue
+            changed = self._db.execute("UPDATE items SET state = 'stale', result = ?, updated_at = ? WHERE id = ? AND state = 'proposed'",
+                                       (REVISED_WHY, now, it["id"])).rowcount
+            if changed == 1:
+                voided.append((it["bundle"], it["n"]))
+        return voided
 
     # -- the card -------------------------------------------------------------------------------------------------
 

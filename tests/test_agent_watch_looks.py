@@ -170,40 +170,42 @@ def test_an_approval_typed_during_a_20_hour_downtime_is_not_run_after_the_restar
     assert len([t for t in d.told() if "没有照办" in t]) == 1
 
 
-def test_plain_talk_that_is_too_old_is_not_answered_either_and_a_line_just_inside_the_ten_minutes_is(d):
-    d.client.replies += [rep("看到了")]
+def test_plain_talk_that_is_too_old_is_answered_with_a_note_of_its_age_and_a_line_inside_the_ten_minutes_without(d):
+    d.client.replies += [rep("看过了"), rep("看到了")]
     typed_ago(d, "帮我看看小美的寄样单", 601)
     d.step()
-    told = d.told()
-    assert told == [MISSED + "\n· 「帮我看看小美的寄样单」\n" + watch.AGAIN] and d.client.calls == []
+    asked = json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
+    assert d.told() == [M + "看过了"] and "帮我看看小美的寄样单" in asked                   # (P11: a question is never dropped)
+    assert watch.AGE_NOTE.format(when="约 10 分钟前") in asked and MISSED not in "\n".join(d.told())
     typed_ago(d, "再看看她的运单", 599)
     d.step()
-    assert d.told()[1:] == [M + "看到了"] and len(d.client.calls) == 1 and "再看看她的运单" in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
-    assert "帮我看看小美" not in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
+    again = json.dumps(d.client.calls[1]["messages"][-1], ensure_ascii=False)
+    assert d.told()[1:] == [M + "看到了"] and "再看看她的运单" in again and "我现在才收到" not in again
 
 
 def test_the_missed_lines_are_listed_three_at_most_each_cut_to_twenty_characters(d):
     for i in range(5):
-        d.relay.say(ADMIN, f"第{i}句" + "字" * 30, who="店主", at=int(d.clock()) - 3600)
+        d.relay.say(ADMIN, f"执行 500{i} 的 1、2、3、4、5、6、7、8、9", who="店主", at=int(d.clock()) - 3600)
     d.relay.event(ADMIN, "other", created=d.relay.bot_now() - 3600)
     d.step()
     told = d.told()
     assert len(told) == 1 and told[0].splitlines()[0] == MISSED
     rows = [row for row in told[0].splitlines() if row.startswith("· ")]
-    assert len(rows) == 3 and all(len(row) <= 2 + 2 + 20 for row in rows) and rows[0] == "· 「第0句" + "字" * 17 + "」"
+    assert len(rows) == 3 and all(len(row) <= 2 + 2 + 20 for row in rows) and rows[0] == "· 「执行 5000 的 1、2、3、4、5、」"
     assert "还有 2 句" in told[0] and d.client.calls == []
     d.step(100)
     assert len(d.told()) == 1                                         # (they are marked seen: not told again)
 
 
-def test_a_picture_that_is_too_old_is_not_fetched_or_looked_at(d):
+def test_a_picture_that_is_too_old_is_still_looked_at_with_a_note_of_its_age(d):
     from agent_wechat_support import PNG
     line = d.relay.say(ADMIN, "[图片]", who="店主", kind="image", at=int(d.clock()) - 3600)
     d.relay.images[(ADMIN, line["id"])] = (PNG, "image/png", "original")
     d.relay.event(ADMIN, "other", created=d.relay.bot_now() - 3600)
-    d.step()
-    assert d.client.calls == [] and "没有照办" in d.told()[0] and "· 「[图片]」" in d.told()[0]
-    assert not list((d.settings.workspace / "图片").glob("店主-*"))
+    d.client.replies += [rep("图看到了")]
+    d.step()                                                          # (P11: a picture is no approval: looked at, its age told)
+    assert d.told() == [M + "图看到了"] and len(list((d.settings.workspace / "图片").glob("店主-*"))) == 1
+    assert watch.AGE_NOTE.format(when="约 60 分钟前") in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
 
 
 # ── H12: one line that raises does not lose the following ones ──

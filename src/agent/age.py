@@ -10,8 +10,9 @@ THE RULE.  When the door fetches events, each event of the operator's chat with 
 created`` and the moment of the fetch on this computer's MONOTONIC clock (and, as a second witness, its wall clock: a computer that
 slept between the fetch and the reading must not make an old line look young).  When the operator's new lines are read, the batch is
 as old as the OLDEST event not yet used: ``max(age_at_fetch + the time since that fetch)``.  Older than ``STALE_SEC``: the whole batch was
-"received while I was not looking": no approval is carried out and no plain talk is answered; the operator is told once and sends it
-again.  A batch with no event noted at all (lines found at start-up that the feed does not say anything about) is such a batch too.
+"received while I was not looking": no approval (switch, card command) is carried out, the operator is told once and sends it again;
+his plain talk of the batch is still answered, the model told how old it is (P11: ``watch.AGE_NOTE``).  A batch with no event noted at
+all (lines found at start-up that the feed does not say anything about) is such a batch too.
 An answer without ``now``, an event without ``created`` (an older bot), or a ``created`` far in the bot's future (its clock went back)
 leaves the age UNKNOWN: an approval is not carried out (he is told to update the bot or to answer in the terminal window), plain talk is
 answered.  When in doubt, never execute.
@@ -19,8 +20,8 @@ answered.  When in doubt, never execute.
 LATE LINES.  ``created`` is when the BOT heard a line; WeChat on the bot's computer may have been offline for hours and synced back, so
 an approval typed 13 hours ago is heard now.  The bot sees both stamps and marks such an event ``late: true`` (``agent_events.py``, "LATE
 LINES": its ``created - at`` is more than ten minutes above the smallest of the last day).  A batch with a late event of the operator's
-chat is treated exactly like one that is too old: nothing is carried out or answered, he is told once, with the other wording
-("it came from WeChat long after it was typed").  An older bot has no ``late`` key ever: nothing changes for it.
+chat is treated exactly like one that is too old: no approval is carried out, he is told once, with the other wording ("it came
+from WeChat long after it was typed"); plain talk is answered with a note.  An older bot has no ``late`` key ever: nothing changes for it.
 
 Nothing is saved (a restart has no memory of ages, and needs none: the feed keeps what a stopped door did not fetch, with its ``created``).
 """

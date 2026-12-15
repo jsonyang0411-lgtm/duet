@@ -82,7 +82,10 @@ def signals(tool: Any, args: Any, text: Any, error: bool = False) -> Dict[str, s
     if out:
         return out
     if asked == "site" and error and _UNREACHABLE.search(text):
-        return {"site": " ".join(text.split())[:WHY_MAX]}
+        # A site tool that reads 聚水潭 itself (site_tier_check) and could not reach it: 聚水潭 is down, not the site (P11).
+        lines = [line for line in text.splitlines() if _UNREACHABLE.search(line)]
+        platform = next((p for p in (platform_in(line) for line in lines) if p), "") or platform_in(text) or "site"
+        return {platform: " ".join(text.split())[:WHY_MAX]}
     if asked and not error and not WALL.search(text):
         return {asked: ""}
     return {}
@@ -204,10 +207,13 @@ def alert_text(platform: str, why: str = "", label: str = "", hours: float = 2.0
     """The one line the operator gets when a platform went down (code's words)."""
     name = PLATFORMS.get(platform, platform)
     seen = f"（看{label}时发现的）" if label else ""
-    how = "网站连不上了" if platform == "site" else "登录掉了"
+    lost = bool(LOGIN.search(why))                     # (what it said decides: a lost login, or no answer at all)
+    unreachable = not lost and (platform == "site" or bool(_UNREACHABLE.search(why)))
+    how = "连不上了" if unreachable else "登录掉了"
+    fix = ("请看一下网站和网络；" if platform == "site" else "请看一下网络和调试 Chrome；" if unreachable
+           else "请在调试 Chrome 里重新登录；")
     tail = f"{hours:g} 小时内不再重复提醒" if hours > 0 else "每次遇到都会提醒"
-    return (f"【平台掉线】{name}{how}{seen}" + (f"：{why}" if why else "") + "。"
-            + ("请看一下网站和网络；" if platform == "site" else "请在调试 Chrome 里重新登录；")
+    return (f"【平台掉线】{name}{how}{seen}" + (f"：{why}" if why else "") + "。" + fix
             + f"恢复以后，因为它没办完的聊天我会自己接着办。同一个平台 {tail}。")
 
 

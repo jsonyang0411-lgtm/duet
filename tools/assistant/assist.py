@@ -26,6 +26,9 @@
   find-creator 名字|号码   在聚水潭达人广场按名字 / 号码找她的平台号（只认一模一样的；按名字找时先印她资料卡上的号）
   products 编码|款号|字    商品目录（kb/products.json）：编码、颜色、每家店的价，从不说库存
   shop-goods 编码 [--platform all]   聚水潭实时店铺商品（只读）：跨平台按编码找来源店和商品；选中后 --platform/--shop/--product 看 SKU
+                          （看 SKU 时这款商品目录里还没有的：单款补进 kb/products.json，全量同步时间不变）
+  resolve-link 链接        达人发来的分享短链（e.tb.cn、m.tb.cn、v.douyin.com、xhslink.com）展开一次，取商品 ID，
+                          查商品目录 / 聚水潭实时商品给编码和 SKU（只连这几个短链域名，不带登录态，不连内网）
   sheet 图=编码 …          对图单（hat_match.py sheet：她的图、店里这一款的模特图、这个颜色的图并排）
   match 图 …               看图认款（hat_match.py match --no-stock，本地、不碰平台）：每张图最像的几款、编码和颜色、
                           「有把握 / 没把握」（和机器人的 worker 同一套门槛：draft_context.verdict），截图里的商品小图一格一格认；
@@ -62,14 +65,19 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import hashlib
+import html
+import http.client
 import importlib.util
+import ipaddress
 import json
 import logging
 import math
 import os
 import re
 import secrets
+import socket
 import sqlite3
+import ssl
 import struct
 import subprocess
 import sys
@@ -81,6 +89,7 @@ import unicodedata
 import urllib.parse
 import urllib.request
 import zlib
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -207,8 +216,9 @@ def write_private(path: Path, value) -> None:
 
 def load(config: Optional[str] = None) -> dict:
     """What every command needs: ``settings`` (config.json over the worker's DEFAULTS), ``cfg`` (platforms.config),
-    ``workspace`` (prm_workspace, only looked at: nothing made), ``catalog``, ``mine`` (assistant.json, next to
-    config.json).  ``config``: doctor's own; every other command reads ~/.claude-relay's (review 2026-12-01 #3)."""
+    ``workspace`` (prm_workspace, only looked at: nothing made but ``backfill``'s one product in its catalogue),
+    ``catalog``, ``mine`` (assistant.json, next to config.json).  ``config``: doctor's own; every other command reads
+    ~/.claude-relay's (review 2026-12-01 #3)."""
     path = Path(config) if config else home() / "config.json"
     raw, why = read_json(path)
     settings = {**worker.DEFAULTS, **(raw or {})}
@@ -1376,6 +1386,19 @@ def cmd_return_match(env: dict, args) -> int:
 
 # ── commands: find-creator ───────────────────────────────────────────────────────────────────────────────────────
 
+UID_EXACT = re.compile(r"^[0-9]{15,19}$")         # a whole 抖音 UID as a group writes it out
+UID_TRUSTED = ("按完整 UID 在聚水潭精确找到唯一一个账号：就是这个号，直接用；平台昵称和群里的叫法不一样（机构起的称呼、她改过名）"
+               "不拦，提议时把平台昵称写进备注就行，不用再问")
+
+
+def uid_trusted(search: dict) -> bool:
+    """A search by a whole 15–19 digit 抖音 UID that found exactly one account (``platforms.find_matches``: that UID
+    itself): the account is hers, whatever nickname it has (P11)."""
+    candidates = search.get("candidates") if isinstance(search.get("candidates"), list) else []
+    return (search.get("by") == "uid" and search.get("platform") == "DY" and not search.get("stopped")
+            and bool(UID_EXACT.match(str(search.get("query") or "").strip())) and len(candidates) == 1)
+
+
 def cmd_find(env: dict, args) -> int:
     text = args.text.strip()
     by = args.by
@@ -1399,6 +1422,8 @@ def cmd_find(env: dict, args) -> int:
     for search in result["searches"]:
         for c in search.get("candidates") or []:
             hide(c.get("uid"), *(() if args.full else (c.get("account"),)))
+        if uid_trusted(search):
+            search["trusted"] = UID_TRUSTED
     if args.json:
         show_json(result)
         return 0
@@ -1423,6 +1448,8 @@ def cmd_find(env: dict, args) -> int:
                      f"{platforms.FIND_BANDS.get(c['platform'], ('', ''))[1]} {c['band']}" if c.get("band") else "",
                      {True: "已在我们的达人里", False: "不在我们的达人里"}.get(c.get("added"), "")]
             say("  " + "，".join(p for p in parts if p))
+        if search.get("trusted"):
+            say("  " + search["trusted"])
     if not args.full:
         say("（号码只显示最后 4 位；要写进单子时加 --full 看完整的抖音号 / 小红书号）")
     return 0
@@ -2129,8 +2156,10 @@ def cmd_shop_goods(env: dict, args) -> int:
         if args.shop:
             words.append(f"--shop={args.shop}")
     data = locked(env, lambda: jst_read(env, words, command="shop-goods"))
+    added = backfill(env, {**data, "platform": data.get("platform") or platform,
+                           "productId": data.get("productId") or args.product}) if args.product else {}
     if args.json:
-        show_json(data)
+        show_json({**data, "catalog_backfill": added["note"]} if added else data)
         return 0
     say("聚水潭店铺商品（实时、只读）：商品来源平台和来源店铺不是达人平台，也不是归属成本店铺；成本店铺建单时另写 cost_shop。")
     rows = data.get("rows") or []
@@ -2144,6 +2173,344 @@ def cmd_shop_goods(env: dict, args) -> int:
         say(f"商品来源 {data.get('platform')} · shopId {data.get('shopId')} · 商品 ID {data.get('productId')} 的 SKU：")
         for sku in data.get("skus") or []:
             say(f"  编码 {sku.get('itemCode')}  SKU ID {sku.get('shopSkuId')}  {sku.get('properties') or ''}  售价 {sku.get('price')}")
+    if added:
+        say(added["note"])
+    return 0
+
+
+# ── P11: one product the live shop list showed, into the catalogue ────────────────────────────────────────────────
+# A product new on sale is not in kb/products.json until the next full sync (once a day): a 小红书 口令 plan or a 手卡 said
+# 「目录里找不到」 until then.  A ``shop-goods --product`` that shows its SKUs (with codes) adds that ONE product to its
+# platform's part: the file written whole (a .tmp, then a replace; read again when the full sync wrote it meanwhile), the
+# catalogue's and the part's ``synced_at`` as they were (nothing pretends a full sync), the product marked
+# ``backfilled_at`` / ``backfilled_from``.  A product the catalogue has stays the full sync's.  A part the catalogue does not
+# keep (a platform never synced here) is not made up.  The main picture comes from the platform's own CDN only
+# (``platforms.image_url`` / ``fetch_image``, as the full sync does): without it a 手卡 still waits for the full sync.
+
+BACKFILL_PARTS = {"DY": "dy", "XHS": "xhs", "TB": "tb", "TM": "tb", "WXSPH": "wx"}   # 聚水潭's source platform → catalogue part
+BACKFILL_SKUS = 200
+_BACKFILL_ID = re.compile(r"^[0-9A-Za-z_-]{4,64}$")
+_PICTURE_KINDS = ((b"\xff\xd8\xff", "jpg"), (b"\x89PNG\r\n\x1a\n", "png"))
+
+
+def _yuan_text(value) -> str:
+    """A price in yuan as the catalogue writes it ("19.90"), "" for none."""
+    if value in (None, "") or isinstance(value, bool):
+        return ""
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return ""
+    return format(number.quantize(Decimal("0.01")), "f") if number.is_finite() and number >= 0 else ""
+
+
+def _backfill_skus(data: dict) -> list:
+    skus = []
+    for sku in (data.get("skus") if isinstance(data.get("skus"), list) else [])[:BACKFILL_SKUS]:
+        sku_id = str(sku.get("shopSkuId") or "").strip() if isinstance(sku, dict) else ""
+        if not _BACKFILL_ID.match(sku_id):
+            continue
+        entry = {"id": sku_id, "name": " ".join(str(sku.get("properties") or sku.get("name") or "").split())[:60],
+                 "price": _yuan_text(sku.get("price"))}
+        code = str(sku.get("itemCode") or "").strip().upper()
+        if _CODE.match(code):
+            entry["code"] = code
+        skus.append(entry)
+    return skus
+
+
+def _backfill_picture(ws: Path, part: str, item_id: str, raw, fetch=None) -> str:
+    """``assets/products/<part>-<id>.<jpg|png>`` of the product's main picture, or "" (none, not the platform's CDN, not
+    downloaded): best effort, never in the way of the product itself."""
+    url = platforms.image_url(part, raw)
+    if not url or not re.fullmatch(r"[0-9A-Za-z]{1,40}", item_id):
+        return ""
+    try:
+        data = (fetch or platforms.fetch_image)(url, part)
+    except Exception:
+        return ""
+    kind = next((k for head, k in _PICTURE_KINDS if data[:len(head)] == head), "")
+    if not kind:
+        return ""
+    rel = f"{platforms.IMAGE_DIR}/{part}-{item_id}.{kind}"
+    path = ws / rel
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_bytes(data)
+        os.replace(str(temp), str(path))
+    except OSError:
+        return ""
+    return rel
+
+
+def backfill(env: dict, data: dict, now: Optional[float] = None) -> dict:
+    """``{"part", "item_id", "skus", "picture", "note"}`` of the product a ``shop-goods --product`` read put into the
+    catalogue, or {} when nothing was written (see the comment above)."""
+    ws = env.get("workspace")
+    part_name = BACKFILL_PARTS.get(str(data.get("platform") or "").upper()) if isinstance(data, dict) else None
+    item_id = str(data.get("productId") or "").strip() if part_name else ""
+    if ws is None or not part_name or not _BACKFILL_ID.match(item_id):
+        return {}
+    skus = _backfill_skus(data)
+    if not any("code" in sku for sku in skus):
+        return {}
+    path = Path(ws) / platforms.CATALOG_JSON
+    for _ in range(2):
+        try:
+            before = path.stat()
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        parts = catalog.get("platforms") if isinstance(catalog, dict) else None
+        part = parts.get(part_name) if isinstance(parts, dict) else None
+        if not isinstance(part, dict) or not isinstance(part.get("items"), list):
+            return {}
+        if any(isinstance(item, dict) and str(item.get("id")) == item_id for item in part["items"]):
+            return {}
+        title = " ".join(str(data.get("title") or "").split())[:120]
+        if not title:                                     # (the same codes under another shop's product: its title)
+            title = next((str(item.get("title") or "") for sku in skus if sku.get("code")
+                          for _, item, _, how in search_products(catalog, sku["code"]) if how == "编码" and item.get("title")), "")
+        prices = [Decimal(sku["price"]) for sku in skus if sku["price"]]
+        item = {"id": item_id, "title": title, "price": format(min(prices), "f") if prices else "", "skus": skus,
+                "backfilled_at": round(time.time() if now is None else now, 3), "backfilled_from": "shop-goods"}
+        picture = data.get("pic") or next((s.get("pic") for s in data.get("skus") or [] if isinstance(s, dict) and s.get("pic")), None)
+        if platforms.image_url(part_name, picture):
+            item["image"] = platforms.image_url(part_name, picture)
+            item["image_file"] = _backfill_picture(Path(ws), part_name, item_id, picture)
+            if not item["image_file"]:
+                item.pop("image_file")
+        part["items"].append(item)
+        try:
+            now_stat = path.stat()
+            if (now_stat.st_mtime_ns, now_stat.st_size) != (before.st_mtime_ns, before.st_size):
+                continue                                  # (the full sync wrote it meanwhile: read it again)
+            write_catalog_whole(Path(ws), catalog)
+        except OSError:
+            return {}
+        codes = sorted({sku["code"] for sku in skus if sku.get("code")})
+        note = (f"这款（{SHOP_NAMES.get(part_name, part_name)}商品 {item_id}）本地商品目录里原来没有：已把它和 {len(skus)} 个 SKU"
+                f"（编码 {'、'.join(codes[:6])}{' 等' if len(codes) > 6 else ''}）单款补进商品目录（kb/products.json；全量同步时间没变），"
+                "现在小红书口令、做手卡都能认出它。")
+        if part_name == "dy" and not item.get("image_file"):
+            note += "主图这次没拿到：做手卡还要等下次全量同步的主图。"
+        return {"part": part_name, "item_id": item_id, "skus": len(skus), "picture": item.get("image_file", ""), "note": note}
+    return {}
+
+
+def write_catalog_whole(ws: Path, catalog: dict) -> None:
+    """kb/products.json and kb/products.md, each written whole (a .tmp, then a replace)."""
+    for rel, body in ((platforms.CATALOG_JSON, json.dumps(catalog, ensure_ascii=False, indent=1)),
+                      (platforms.CATALOG_MD, platforms.catalog_markdown(catalog))):
+        path = ws / rel
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(body, encoding="utf-8")
+        os.replace(str(temp), str(path))
+
+
+# ── P11: a creator's shared short link, to its product ─────────────────────────────────────────────────────────────
+# 「请店主点开淘宝短链看图认款」 was asked for every e.tb.cn a creator pasted.  ``resolve-link`` opens the link as a browser
+# without any cookie would, but ONLY on the short-link services' own hosts (``LINK_HOSTS``): each hop's address looked up
+# and checked public first (no loopback, private, link-local, reserved address: ``public_address``) and the connection
+# made to that very address (``_PinnedHTTPS``: no second DNS answer can point it inward), HTTPS, no proxy, no cookie,
+# ``link_timeout_sec`` (5 s, assistant.json) a hop, LINK_HOPS hops at most.  Where it lands (a redirect's Location, or the
+# address in 淘宝's own page) is only READ for the product id, never opened.  The id is looked up in the catalogue, else
+# (no SKU codes there) in 聚水潭's live shop goods of that shop (``jst_shops``), which ``backfill`` then keeps.
+
+LINK_HOSTS = ("e.tb.cn", "m.tb.cn", "s.tb.cn", "v.douyin.com", "xhslink.com", "www.xhslink.com")
+LINK_HOPS = 4
+LINK_BODY_MAX = 256 * 1024
+LINK_TIMEOUT_SEC = 5.0
+LINK_AGENT = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+              "Mobile/15E148")
+LINK_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")  # (a proxy's fake-ip DNS answers in it: it is not a network inside)
+LINK_SITES = {"tb": ("taobao.com", "tmall.com", "tmall.hk", "tb.cn"), "dy": ("jinritemai.com", "douyin.com", "iesdouyin.com"),
+              "xhs": ("xiaohongshu.com", "xhslink.com")}
+LINK_JST = {"tb": "TB", "dy": "DY", "xhs": "XHS"}
+LINK_NAMES = {"tb": "淘宝", "dy": "抖音", "xhs": "小红书"}
+_URL_IN_TEXT = re.compile(r"https?://[^\s，。、；！？「」【】《》<>\"'()（）]+", re.IGNORECASE)
+
+
+def _under(host: str, domains) -> bool:
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def link_product(url: str) -> tuple:
+    """``(platform, item id)`` a product page's address names (淘宝 / 天猫 ``id=``, ``/i<id>.htm``; 抖音商品 ``id=``;
+    小红书 ``/goods-detail/<24>``), or ``("", "")``."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return "", ""
+    host = (parts.hostname or "").lower()
+    query = urllib.parse.parse_qs(parts.query)
+    values = lambda *keys: [v for k in keys for v in query.get(k) or []]   # noqa: E731
+    if _under(host, LINK_SITES["tb"]):
+        for value in values("id", "itemId", "item_id"):
+            if re.fullmatch(r"[1-9]\d{5,19}", value):
+                return "tb", value
+        found = re.search(r"/i([1-9]\d{5,19})\.htm", parts.path)
+        return ("tb", found.group(1)) if found else ("", "")
+    if _under(host, LINK_SITES["dy"]):
+        for value in values("id", "product_id", "productId", "goods_id"):
+            if re.fullmatch(r"[1-9]\d{7,24}", value):
+                return "dy", value
+        found = re.search(r"/(?:product|goods)/([1-9]\d{7,24})(?:[/?#]|$)", parts.path)
+        return ("dy", found.group(1)) if found else ("", "")
+    if _under(host, LINK_SITES["xhs"]):
+        found = re.search(r"/goods-detail/([0-9A-Za-z]{24})(?:[/?#]|$)", parts.path)
+        if found:
+            return "xhs", found.group(1)
+        for value in values("goods_id", "goodsId", "item_id", "itemId"):
+            if re.fullmatch(r"[0-9A-Za-z]{24}", value):
+                return "xhs", value
+    return "", ""
+
+
+def public_address(host: str, resolve=None) -> str:
+    """The address to connect to for ``host``: every answer of its DNS must be a public one (``Refused`` otherwise)."""
+    try:
+        answers = (resolve or socket.getaddrinfo)(host, 443, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise Refused(f"短链的域名解析不了（{host}）：过一会儿再试，或者请店主点开看") from None
+    found = []
+    for answer in answers:
+        try:
+            address = ipaddress.ip_address(str(answer[4][0]).split("%")[0])
+        except (ValueError, IndexError, TypeError):
+            raise Refused(f"短链的域名给了认不得的地址（{host}），不连") from None
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if not (address.is_global or address in LINK_FAKE_IP) or address.is_multicast:
+            raise Refused(f"短链的域名指到了内网 / 本机的地址（{host}），不连")
+        found.append(str(address))
+    if not found:
+        raise Refused(f"短链的域名解析不了（{host}）")
+    return next((a for a in found if ":" not in a), found[0])
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    """HTTPS to ``address`` (checked public) for ``host``: the certificate and SNI are the host's."""
+
+    def __init__(self, host: str, address: str, timeout: float):
+        self._pinned_context = ssl.create_default_context()
+        super().__init__(host, 443, timeout=timeout, context=self._pinned_context)
+        self._pinned_address = address
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self._pinned_address, self.port), self.timeout)
+        self.sock = self._pinned_context.wrap_socket(raw, server_hostname=self.host)
+
+
+def link_hop(url: str, timeout: float) -> tuple:
+    """One GET of ``url`` (a LINK_HOSTS host: the caller checked), not following anything: ``(status, location, body)``
+    (the body of a 200 only, LINK_BODY_MAX at most); ``Refused``."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    connection = _PinnedHTTPS(host, public_address(host), timeout)
+    try:
+        connection.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""),
+                           headers={"User-Agent": LINK_AGENT, "Accept": "text/html,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9"})
+        answer = connection.getresponse()
+        body = answer.read(LINK_BODY_MAX) if answer.status == 200 else b""
+        return answer.status, answer.getheader("Location") or "", body
+    except (OSError, http.client.HTTPException) as e:
+        raise Refused(f"短链打不开（{' '.join(str(e).split())[:80] or type(e).__name__}）：过一会儿再试，或者请店主点开看") from None
+    finally:
+        connection.close()
+
+
+def resolve_link(words: str, timeout: float = LINK_TIMEOUT_SEC, hop=None) -> dict:
+    """``{"platform", "item_id", "hops"}`` of the product a shared link (or the text it came in) points at; ``Refused``
+    with what to do when it cannot be told."""
+    hop = hop or link_hop
+    found = _URL_IN_TEXT.search(str(words or ""))
+    if not found:
+        raise Refused("没看到链接：把她发来的整段分享文字或者链接原样写进来")
+    url = found.group(0).rstrip(".,;:!?")
+    for hops in range(LINK_HOPS + 1):
+        platform, item_id = link_product(url)
+        if item_id:
+            return {"platform": platform, "item_id": item_id, "hops": hops}
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            raise Refused("链接写坏了：照她发的原样写") from None
+        host = (parts.hostname or "").lower()
+        if host not in LINK_HOSTS:
+            site = next((LINK_NAMES[p] for p, domains in LINK_SITES.items() if _under(host, domains)), "")
+            raise Refused(f"这是{site}的链接，但不是商品页（笔记 / 视频 / 店铺页？），看不出是哪个商品：请店主点开看一下" if site else
+                          f"不展开这个链接（只认 {'、'.join(LINK_HOSTS)} 的分享短链），也看不出商品 ID：请店主点开看一下")
+        if hops == LINK_HOPS:
+            break
+        status, location, body = hop(urllib.parse.urlunsplit(("https", parts.netloc, parts.path, parts.query, "")), timeout)
+        if 300 <= status < 400 and location:
+            url = urllib.parse.urljoin(url, location)
+            continue
+        if status == 200 and body:
+            page = html.unescape(body.decode("utf-8", "ignore").replace("\\/", "/"))
+            for candidate in _URL_IN_TEXT.findall(page):
+                platform, item_id = link_product(candidate)
+                if item_id:
+                    return {"platform": platform, "item_id": item_id, "hops": hops + 1}
+            raise Refused("短链打开了，但页面里看不出是哪个商品（可能是笔记、视频或者店铺链接）：请店主点开看一下")
+        raise Refused(f"短链没展开（平台回了 {status}）：过一会儿再试，或者请店主点开看一下")
+    raise Refused("短链跳了太多次，停了：请店主点开看一下")
+
+
+def product_page(platform: str, item_id: str) -> str:
+    """The product page's plain address (none of the share's tracking parameters)."""
+    return {"tb": f"https://item.taobao.com/item.htm?id={item_id}",
+            "dy": f"https://haohuo.jinritemai.com/views/product/item2?id={item_id}",
+            "xhs": f"https://www.xiaohongshu.com/goods-detail/{item_id}"}.get(platform, "")
+
+
+def cmd_resolve_link(env: dict, args) -> int:
+    timeout = number(env["mine"], "link_timeout_sec", LINK_TIMEOUT_SEC, 1, 15)
+    got = resolve_link(" ".join(args.link), timeout)
+    platform, item_id = got["platform"], got["item_id"]
+    catalog = env["catalog"]
+    item = platforms.catalog_item(catalog, platform, item_id) if catalog else None
+    skus = [s for s in (item or {}).get("skus") or [] if isinstance(s, dict)]
+    out = {"platform": platform, "item_id": item_id, "page": product_page(platform, item_id), "hops": got["hops"],
+           "catalog": None, "live": None, "live_why": "", "catalog_backfill": ""}
+    if item is not None:
+        out["catalog"] = {"title": item.get("title") or "", "price": item.get("price") or "",
+                          "skus": [{"code": s.get("code") or "", "name": s.get("name") or "", "price": s.get("price") or "",
+                                    "sku_id": s.get("id")} for s in skus]}
+    shop = (env["cfg"].get("jst_shops") or {}).get(platform)
+    if not any(s.get("code") for s in skus):              # (淘宝's catalogue has no SKUs: 聚水潭's live goods have them)
+        if not shop:
+            out["live_why"] = f"config.json 的 platforms.jst_shops 里没有{LINK_NAMES[platform]}店的聚水潭店铺 ID，查不了实时商品"
+        else:
+            try:
+                data = locked(env, lambda: jst_read(env, [f"--platform={LINK_JST[platform]}", f"--shop={shop}",
+                                                          f"--product={item_id}"], command="shop-goods"))
+                out["live"] = {"platform": LINK_JST[platform], "shop": shop, "product": item_id, "title": data.get("title") or "",
+                               "skus": [{"code": s.get("itemCode") or "", "name": s.get("properties") or s.get("name") or "",
+                                         "price": s.get("price"), "sku_id": s.get("shopSkuId")}
+                                        for s in data.get("skus") or [] if isinstance(s, dict)]}
+                added = backfill(env, {**data, "platform": data.get("platform") or LINK_JST[platform],
+                                       "productId": data.get("productId") or item_id})
+                out["catalog_backfill"] = added.get("note", "")
+            except Refused as e:
+                out["live_why"] = str(e)
+    codes = [s["code"] for s in ((out["live"] or {}).get("skus") or (out["catalog"] or {}).get("skus") or []) if s.get("code")]
+    out["note"] = ("链接认出的是这个商品；她要的颜色 / 款式还要按她的图认（hat_match → compare_sheet），不按标题猜。"
+                   + ("" if codes else "这个商品的编码还没查到：用 shop_goods 按标题或编码再查。"))
+    if args.json:
+        show_json(out)
+        return 0
+    say(f"{LINK_NAMES[platform]}商品 {item_id}（{product_page(platform, item_id)}）")
+    for source in ("catalog", "live"):
+        if out[source]:
+            say(("商品目录：" if source == "catalog" else "聚水潭实时商品：") + f"「{out[source].get('title') or ''}」")
+            for sku in out[source]["skus"][:30]:
+                say(f"  编码 {sku['code'] or '（没有编码）'}  {sku['name']}  {sku['price'] or ''}  SKU {sku['sku_id']}")
+    for line in (out["live_why"], out["catalog_backfill"], out["note"]):
+        if line:
+            say(line)
     return 0
 
 
@@ -3225,7 +3592,7 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
 
 
 SPEC_KEYS = {"creator_platform", "creator_account", "creator_uid", "shop", "cost_shop", "hats", "receiver", "logistics", "action",
-             "note", "from_chat"}
+             "note", "from_chat", "allow_repeat"}
 
 
 def chat_numbers(spec: dict, receiver: dict) -> dict:
@@ -3295,6 +3662,10 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
         action["logistics"] = str(spec["logistics"]).strip().upper()
     if str(spec.get("cost_shop") or "").strip():
         action["cost_shop"] = str(spec["cost_shop"]).strip().lower()
+    if spec.get("allow_repeat") not in (None, False):
+        if spec["allow_repeat"] is not True:
+            raise Refused("allow_repeat 只能写 true（她寄过同款、确实要再寄）或者不写")
+        action["allow_repeat"] = True                      # (聚水潭 is told allowRepeat: it builds what it would refuse)
     try:
         checked = platforms.check_action(action, catalog=catalog, limits=limits)
     except platforms.ActionError as e:
@@ -5599,6 +5970,9 @@ def parser() -> argparse.ArgumentParser:
     sg.add_argument("--shop", default="", help="商品来源店铺 ID（不是成本店铺）")
     sg.add_argument("--product", default="", help="选中的平台商品 ID；和实际来源 --platform、--shop 一起用")
     sg.add_argument("--json", action="store_true")
+    rl = add("resolve-link", "达人发来的分享短链展开一次，取商品 ID，查编码和 SKU（只连 e.tb.cn、v.douyin.com、xhslink.com 这些短链域名）")
+    rl.add_argument("link", nargs="+", metavar="链接", help="她发来的链接（或者整段分享文字）")
+    rl.add_argument("--json", action="store_true")
     s = add("sheet", "对图单")
     s.add_argument("pairs", nargs="+", help="她的图=编码")
     m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")
@@ -5653,7 +6027,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS = {"doctor": cmd_doctor, "orders": cmd_orders, "order": cmd_order, "find-creator": cmd_find,
             "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "her-orders": cmd_her_orders,
             "return-match": cmd_return_match, "plans": cmd_plans, "card": cmd_card,
-            "products": cmd_products, "shop-goods": cmd_shop_goods, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
+            "products": cmd_products, "shop-goods": cmd_shop_goods, "resolve-link": cmd_resolve_link, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
             "preview-again": lambda env, args: cmd_preview(env, args, again=True), "create": cmd_create,
             "create-again": lambda env, args: cmd_create(env, args, again=True), "settle": cmd_settle,
             "template": cmd_template, "doc": cmd_doc}

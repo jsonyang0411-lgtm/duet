@@ -56,6 +56,8 @@
                                   # every card waits for 「执行」; semi = the private / group switches as before; full = routine
                                   # replies, standard orders and platform actions are carried out by code, the rest is a card.
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
+      "ship_note_days": 14,            # P11: words the operator wants sent with her next waybill (dossier_update on_ship_note)
+                                  # wait this many days (1–60), then they are dropped unused
       "ships_fast_path": true,         # P10: a parcel's news that code can settle alone takes no model turn: nobody to tell it to
                                   # (no dossier / no linked chat: code tells the operator once in 7 days, with the candidate chats
                                   # and 「忽略 尾号」), and a standard 「sent」 for her one linked chat (code checks the chat for the
@@ -135,7 +137,9 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                  "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
             # P10 (typed fields too)
-            "ships_fast_path": True, "suppress_stale_on_again": True}
+            "ships_fast_path": True, "suppress_stale_on_again": True,
+            # P11 (a typed field too)
+            "ship_note_days": 14}
 SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
 SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
 RETURN_ADDRESS_MAX = 400
@@ -152,6 +156,8 @@ AUTONOMY_DEFAULTS: Dict[str, Any] = {
     "allow_auto_sample_order": {"enabled": True, "max_items_per_order": 5, "allow_repeat_within_7d": False,
                                 "require_all_matched": True, "allow_loan": False, "allowed_express": ["ZTO"]},
     "allow_auto_return_order": True,
+    "allow_l0_with_decision_notice": True,               # P11: a look that also asks him to decide something may still send its
+                                                        # plain, independent reply by itself (``autonomy.split_l0``)
     "allow_auto_platform": {"enabled": True, "actions": ["dy.designated_commission", "dy.channel_goods", "xhs.direct_plan"],
                             "max_commission_rate": 25},
     "max_bundle_items": 6,
@@ -218,6 +224,7 @@ class Settings:
     sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
     ships_fast_path: bool = True                       # watch._ships_fast: a parcel's news code settles alone takes no model turn
     suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
+    ship_note_days: int = 14                           # dossier_update(on_ship_note): how long the words wait for her next waybill
 
     @property
     def agent_home(self) -> Path:
@@ -348,7 +355,7 @@ def check_autonomy(section: Any) -> None:
     for key in ("auto_kinds", "block_patterns", "hold_words"):
         if key in section and not _strings(section[key]):
             raise SettingsError(f"{where}.{key} 要是一个字符串的列表")
-    for key in ("allow_outbox_clean_handcards", "allow_auto_return_order"):
+    for key in ("allow_outbox_clean_handcards", "allow_auto_return_order", "allow_l0_with_decision_notice"):
         if key in section and not isinstance(section[key], bool):
             raise SettingsError(f"{where}.{key} 要是 true 或 false")
     for key, low, high in (("max_bundle_items", 1, 12), ("digest_minutes", 5, 1440), ("schedule_late_minutes", 5, 1440)):
@@ -608,6 +615,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
         rate_requeue_sec=(float(window[0]), float(window[1])),
         rate_requeue_max=_int(section.get("rate_requeue_max"), DEFAULTS["rate_requeue_max"], 0, 100, "rate_requeue_max"),
         sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()},
+        ship_note_days=_int(section.get("ship_note_days"), DEFAULTS["ship_note_days"], 1, 60, "ship_note_days"),
         **switches)
 
 

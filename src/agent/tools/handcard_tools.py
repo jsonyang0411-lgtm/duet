@@ -39,6 +39,9 @@ SEEN_MAX = 4                                  # pictures attached to the answer 
 ITEM_KEYS = ("item_id", "short", "brand_line", "audience", "sells", "colors", "photo_cell", "cut_bottom", "material")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f؜​-‏‪-‮⁠-⁩﻿]")
 _ITEM_ID = re.compile(r"^\d{6,25}$")
+_XHS_ITEM_ID = re.compile(r"^[0-9A-Za-z]{24}$")              # (P11: a 小红书 product, as kb/products.json's xhs part has it)
+_TOKEN = re.compile(r"^[0-9A-Za-z\u4e00-\u9fff_-]{2,32}$")  # (a 小红书 带货口令)
+SHOP_WORDS = {"dy": "抖店", "xhs": "小红书"}
 
 
 def _module():
@@ -85,7 +88,7 @@ def _line(value: Any, what: str, limit: int, empty_ok: bool = False) -> str:
     return text
 
 
-def _request(hc: Any, items: Any, call: Any) -> dict:
+def _request(hc: Any, items: Any, call: Any, shop: str = "dy") -> dict:
     if not isinstance(items, list) or not 1 <= len(items) <= hc.MAX_CARDS:
         raise ToolError(f"items 写成列表，一款一项，1 到 {hc.MAX_CARDS} 款。")
     products = []
@@ -98,8 +101,11 @@ def _request(hc: Any, items: Any, call: Any) -> dict:
             raise ToolError(f"{where} 里有不认识的项：{'、'.join(extra)}。价格、尺码、库存、颜色的字、佣金都是程序从商品目录和设置里算的，不用写，也不能写；"
                             f"能写的只有 {'、'.join(ITEM_KEYS)}。")
         item_id = str(item.get("item_id") or "").strip()
-        if not _ITEM_ID.match(item_id):
-            raise ToolError(f"{where} 的 item_id 要是抖店商品 ID（一长串数字，商品目录 / products 工具里的那个）。")
+        if shop == "xhs" and not _XHS_ITEM_ID.match(item_id):
+            raise ToolError(f"{where} 的 item_id 要是小红书商品 ID（24 位字母数字，products 工具 shop=xhs 查到的那个）；抖店的商品 shop 写 dy。")
+        if shop != "xhs" and not _ITEM_ID.match(item_id):
+            raise ToolError(f"{where} 的 item_id 要是抖店商品 ID（一长串数字，商品目录 / products 工具里的那个）"
+                            + ("；小红书的商品（24 位字母数字）要写 shop: \"xhs\"。" if _XHS_ITEM_ID.match(item_id) else "。"))
         short = _line(item.get("short"), f"{where} 的 short", 20)
         clean, fits = hc.short_name(short)
         if not clean or not fits:
@@ -169,10 +175,46 @@ def _price_mode(hc: Any, value: Any) -> str:
     return value
 
 
+def _shop(args: dict) -> tuple:
+    """``(shop, token)`` as given (P11): the 抖店's cards by default; a 小红书 card may carry her 带货口令."""
+    shop = args.get("shop") if args.get("shop") not in (None, "") else "dy"
+    if shop not in SHOP_WORDS:
+        raise ToolError("shop 只能写 dy（抖店的卡，默认）或 xhs（小红书的卡：item_id 写 24 位的小红书商品 ID）。")
+    token = args.get("token")
+    if token in (None, ""):
+        return shop, ""
+    if shop != "xhs":
+        raise ToolError("token（带货口令）只写在小红书的卡上：shop 写 xhs，或者去掉 token。")
+    if not isinstance(token, str) or not _TOKEN.match(token.strip()) or phone_in(token):
+        raise ToolError("token 写她这次的小红书带货口令（2 到 32 个字母、数字或汉字，照计划里读出来的抄，不要编）。")
+    return shop, token.strip()
+
+
+def promo_words(hc: Any, promo: Any, shop: str, made: dict, mode: str) -> str:
+    """(P11) Where the cards' 活动价 comes from, said once so that nobody calls it a breach of a discount floor: the
+    activity handcards.json approves for this shop now (its dates, its shops, whether it stacks on the live discount),
+    or why these cards carry none."""
+    if not promo:
+        return ""
+    mine = hc.promo_for(promo, shop)
+    shops = "、".join(SHOP_WORDS.get(x, x) for x in (promo.get("platforms") or ["dy"]))
+    since = f"{promo['from']:%m-%d} 起" if promo.get("from") else ""
+    if mine is None:
+        return (f"活动口径：店里配置文件（handcards.json）的当期活动只用在{shops}的卡上，这批{SHOP_WORDS[shop]}卡没有活动价，"
+                "直播价就是日常价打折。")
+    if not made.get("promo_until"):
+        return f"活动口径：店里配置文件的活动「{promo['text']}」（{since}到 {promo['until']:%m-%d}）今天不在活动期，这批卡没有活动价。"
+    stack = "在直播折扣上再打" if promo.get("stack", True) else "按日常价打、不叠加直播折扣"
+    where = "直播价一栏就是活动到手价" if mode == hc.FINAL_PROMO else "卡上另写了一行活动价"
+    return (f"活动口径：卡上的活动价出自店里配置文件（handcards.json）已批准的当期活动「{promo['text']}」"
+            f"（{since}到 {promo['until']:%m-%d}，{shops}的卡适用，{stack}；{where}）。这是店里批准的当期活动价，"
+            "数字全是程序按配置算的：不要再拿别的折扣底线说它不对；过了截止日这批卡就不能再发。")
+
+
 def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
-    extra = sorted(set(args) - {"creator", "items", "call", "price_mode"})
+    extra = sorted(set(args) - {"creator", "items", "call", "price_mode", "shop", "token"})
     if extra:
-        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 creator、items、call、price_mode；价格的数字不能写）。")
+        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 creator、items、call、price_mode、shop、token；价格的数字不能写）。")
     creator = " ".join(str(args.get("creator") or "").split())
     if not creator or len(creator) > 60 or _CONTROL.search(creator):
         raise ToolError("creator 写达人的名字（微信备注或档案里的，用来写卡上的「…专属」；称呼另外写在 call 里更好）。")
@@ -183,18 +225,19 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
     except Exception as e:
         raise ToolError(f"手卡的程序（src/prm/handcards.py）读不进来（{type(e).__name__}）：这台电脑做不了手卡，告诉店主。") from None
     asked_mode = _price_mode(hc, args.get("price_mode"))
-    request = _request(hc, args.get("items"), args.get("call"))
+    shop, token = _shop(args)
+    request = _request(hc, args.get("items"), args.get("call"), shop)
     report = hc.config_report(Path(settings.home) / hc.CONFIG_FILE)
     if report["config"] is None:
         raise ToolError(f"这台电脑没有设好直播手卡，做不了：{report['why']}。告诉店主，不要自己去配。")
-    mode, fallback = hc.resolve_price_mode(asked_mode, report["config"].get("promo"), hc.beijing_today())
+    mode, fallback = hc.resolve_price_mode(asked_mode, hc.promo_for(report["config"].get("promo"), shop), hc.beijing_today())
     workspace = os.path.expanduser(str((settings.config or {}).get("prm_workspace") or ""))
     if not workspace or not Path(workspace).is_dir():
         raise ToolError("config.json 里没有可用的 prm_workspace：手卡要用里面的商品目录（kb/products.json）和主图（assets/products/）。告诉店主。")
     try:
         made, files = hc.make(request, workspace=workspace, config=report["config"], name=creator,
                               job_id=1_000_000 + secrets.randbelow(9_000_000), home=Path(settings.home) / "platform" / "handcards",
-                              price_mode=mode)
+                              price_mode=mode, shop=shop, token=token)
     except Exception as e:                                           # (as the worker: never lose the turn over the cards)
         raise ToolError(f"做手卡出错了（{type(e).__name__}）：{str(e)[:200]}") from None
     if not made["ok"] or not files:
@@ -221,6 +264,9 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
              + "每张都看一遍：卡上红字「待定」的、被截短的，发之前先跟店主说清楚。还没有发给任何人：要发用 propose_wechat_send，files 写这些图的路径。"]
     if asked_mode != hc.LIVE_DISCOUNT or fallback:
         lines.append(f"价格口径：{mode}（{PRICE_MODE_WORDS[mode]}）。" + (f"{fallback}。先把这一点告诉店主，不要当成最终优惠价的卡发出去。" if fallback else ""))
+    said = promo_words(hc, report["config"].get("promo"), shop, made, mode)
+    if said:
+        lines.append(said)
     if hc.flagged(made):
         lines.append("这一批有待定或截短的地方（下面的说明里列了）：不要原样发出去。")
     if made.get("note"):
@@ -234,7 +280,7 @@ def register(registry: Registry, settings) -> None:
         "head": {"type": "string", "description": "加粗的几个字，14 个字以内"}, "rest": {"type": "string", "description": "后面接的一句，26 个字以内"}},
         "required": ["head", "rest"], "additionalProperties": False}}
     item = {"type": "object", "properties": {
-        "item_id": {"type": "string", "description": "抖店商品 ID（商品目录里的）"},
+        "item_id": {"type": "string", "description": "抖店商品 ID（商品目录里的）；shop 是 xhs 时写 24 位的小红书商品 ID"},
         "short": {"type": "string", "description": "卡上的产品名，最多 6 个字（字母算半个），抓款式特征，如「西部巴拿马帽」"},
         "brand_line": {"type": "string", "description": "品牌句，30 个字以内，按商品标题写"},
         "audience": {"type": "string", "description": "适用人群，24 个字以内"},
@@ -249,11 +295,15 @@ def register(registry: Registry, settings) -> None:
         "做直播手卡的图（一款一张，给达人上播时看）：用店里现成的手卡程序，价格（日常价、直播价 = 9 折取整）、尺码、库存（一律「充足」）、颜色的字、佣金、发货信息"
         "都是程序按商品目录和设置算出来的，你不写也不能写；你只写哪几款（item_id）、卡上的名字和卖点这些话。做好的图放在 outbox/手卡-日期-几/，前 4 张直接给你看。"
         "程序的说明会列出哪里是红字「待定」、哪些话被截短、商品目录是哪天同步的：要先跟店主说清楚才发，从不自己编价格、颜色或库存。"
-        "没设好手卡的电脑会直接说为什么。creator 是达人的名字，call 是卡上写的称呼（写 call 更稳）。最多 9 款。",
+        "没设好手卡的电脑会直接说为什么。creator 是达人的名字，call 是卡上写的称呼（写 call 更稳）。最多 9 款。"
+        "小红书的卡写 shop: xhs（item_id 用小红书商品 ID，token 写她的带货口令）。卡上的活动价出自店里配置文件批准的当期活动，回答里会写明。",
         {"type": "object", "properties": {
             "creator": {"type": "string", "description": "达人的名字（微信备注或档案里的）"},
             "items": {"type": "array", "minItems": 1, "maxItems": 9, "items": item},
             "call": {"type": "string", "description": "卡上「XX专属」里的称呼，16 个字以内"},
+            "shop": {"type": "string", "enum": ["dy", "xhs"],
+                     "description": "哪家店的卡：dy 抖店（默认）；xhs 小红书（item_id 写小红书商品 ID，价格、颜色、尺码、主图取商品目录的小红书部分）"},
+            "token": {"type": "string", "description": "小红书卡上的带货口令（只有 shop 是 xhs 才写，照定向计划读出来的抄；不写卡上是红字待定）"},
             "price_mode": {"type": "string", "enum": ["live_discount", "final_promo"],
                            "description": "卡上直播价一栏的口径，只有店主明说才改：live_discount（默认）直播价 = 日常价打折，大促时下面另写活动到手价；"
                                           "final_promo 直播价一栏直接写最终优惠到手价、不再重复写活动价（没有在跑的大促会退回默认并说明）。"

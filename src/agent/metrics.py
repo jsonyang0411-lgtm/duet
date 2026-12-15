@@ -11,7 +11,8 @@ What a line may hold is fixed by ``FIELDS`` and by the TYPE of each field, and b
 * ``tokens_in`` / ``tokens_out`` / ``cache_read`` / ``cache_write``   the provider's usage, summed over the turn
   (``tokens_in`` already contains the cached part, as ``llm.py`` reports it);
 * ``quiet_deferred``     a reply of this session was put off by the quiet hours;
-* ``scrub_fallback``     the model's own words were scrubbed away whole and code's fallback stood in for them;
+* ``scrub_fallback``     a line of the model's words looked like a card or an approval and was taken out (P11: among
+  other words it just goes; when little or nothing is left, code's own list of the open cards stands in);
 * ``concurrency_peak``   the most sessions that were in flight at once while this one ran;
 * ``settle_wait_sec``    (P10, a look at a chat) from the first new event of the burst to the end of its quiet time;
 * ``queue_wait_sec``     (P10, a look at a chat) from the end of the quiet time to the moment a worker started the look;

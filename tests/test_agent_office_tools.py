@@ -103,6 +103,32 @@ def test_xlsx_fill_puts_a_picture_from_the_work_folder_into_a_cell(world):
     assert bad.error and "不是工作目录里的图片文件" in bad.text
 
 
+def test_xlsx_fill_of_values_already_there_is_no_error_makes_no_file_and_lists_them(world):
+    same = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="不变",
+                      cells=[{"cell": "A4", "value": "ACE7CN"}, {"cell": "D4", "value": "104", "overwrite": True}])
+    assert not same.error and same.untrusted and "什么都不用改，没有生成新文件" in same.text
+    assert "- A4: 「ACE7CN」" in same.text and "- D4: 「104」" in same.text and "覆盖" not in same.text
+    assert not (world.ws / "outbox").exists() or not list((world.ws / "outbox").iterdir())
+    mixed = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="部分",
+                       cells=[{"cell": "A4", "value": "ACE7CN"}, {"cell": "A6", "value": "ACE7CN"}])
+    assert not mixed.error and "写了 1 格" in mixed.text and "本来就是要写的内容、没有动的 1 格：" in mixed.text and "- A4: 「ACE7CN」" in mixed.text
+    refused = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="拒",
+                         cells=[{"cell": "A4", "value": "ACE7CN"}, {"cell": "F4", "value": "1"}])
+    assert refused.error and "一格也没写成" in refused.text and "F4：这一格是公式" in refused.text and "没有动的 1 格" in refused.text
+
+
+def test_pptx_fill_deletes_pages_it_is_told_to_and_after_a_copy_says_how_to_delete_the_unused_ones(world):
+    copied = world.call("pptx_fill", path="文件/手卡.pptx", out_name="复制", copy_slide={"slide": 2, "times": 2},
+                        fills=[{"shape": "s3#1", "text": "贝雷帽"}])
+    assert not copied.error and "delete_slides" in copied.text and "不要说删不了" in copied.text and "一共 5 页" in copied.text
+    trimmed = world.call("pptx_fill", path="outbox/复制.pptx", out_name="删页", fills=[], delete_slides=[2, 5])
+    assert not trimmed.error and "删掉了第 2、5 页（复制以后的页序）" in trimmed.text and "一共 3 页" in trimmed.text
+    assert "不要说删不了" not in trimmed.text
+    both = world.call("pptx_fill", path="文件/手卡.pptx", out_name="一起", copy_slide={"slide": 2, "times": 1}, fills=[], delete_slides=[2])
+    assert not both.error and "删掉了第 2 页" in both.text and "不要说删不了" not in both.text
+    assert world.call("pptx_fill", path="文件/手卡.pptx", out_name="多", fills=[], delete_slides=[1, 2, 3]).error
+
+
 def test_pptx_read_and_fill_answer_in_the_same_way(world):
     read = world.call("pptx_read", path="文件/手卡.pptx", slides="2")
     assert not read.error and read.untrusted and "s2#2「TextBox 2」文本框" in read.text

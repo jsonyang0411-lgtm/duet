@@ -91,10 +91,19 @@ def test_auto_send_holds_for_card_when_model_not_auto_ok_redline_or_notice_prese
     d.look(HER, wait=50)
     assert d.relay.sends_to(HER) == [] and any(t.startswith(C) for t in d.told())
 
-    # Look also notified operator with a question -> confirmation card
+    # Look also notified operator with a question: the plain holding reply still goes (P11), the question is his; no card
     d.relay.went.clear()
     d.client.replies += [rep("", ("notify_operator", {"text": "这个颜色拿不准"}),
                              ("propose_wechat_send", {"chat": HER, "text": "好的稍等～", "auto_ok": True})), rep("好")]
+    d.look(HER, wait=50)
+    assert d.relay.sends_to(HER) == ["好的稍等～"] and not any(t.startswith(C) for t in d.told())
+    assert any("这个颜色拿不准" in t for t in d.told())
+
+    # ... and with agent.autonomy.allow_l0_with_decision_notice off: the confirmation card of before
+    d.settings.config["agent"]["autonomy"] = {"allow_l0_with_decision_notice": False}
+    d.relay.went.clear()
+    d.client.replies += [rep("", ("notify_operator", {"text": "这个颜色拿不准"}),
+                             ("propose_wechat_send", {"chat": HER, "text": "好的再稍等～", "auto_ok": True})), rep("好")]
     d.look(HER, wait=50)
     assert d.relay.sends_to(HER) == [] and any(t.startswith(C) for t in d.told())
 

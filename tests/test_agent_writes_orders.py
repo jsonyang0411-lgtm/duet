@@ -133,6 +133,18 @@ def test_cross_shop_selection_and_cost_shop_are_written_into_the_private_spec(en
         assert env.call("propose_sample_order", bad).error
 
 
+def test_allow_repeat_goes_into_the_private_spec_and_stands_first_on_the_card(env, fake):
+    out = env.call("propose_sample_order", {**SAMPLE, "allow_repeat": True})
+    assert not out.error, out.text
+    payload, path = spec_of(env)
+    assert json.loads(path.read_text(encoding="utf-8"))["allow_repeat"] is True and payload["allow_repeat"] is True
+    card = env.proposals.card("s1", env.turn)
+    assert "包含她曾寄过的商品（已启用 allowRepeat）" in card and "（含她寄过的同款）" in card
+    for bad in ({**SAMPLE, "allow_repeat": "yes"}, {**LOAN, "allow_repeat": True}):
+        assert env.call("propose_sample_order", bad).error
+    assert not env.call("propose_sample_order", {**SAMPLE, "allow_repeat": False}).error
+
+
 def test_again_loan_and_return_use_their_own_commands(env, fake):
     ctx = env.ctx()
     assert not env.call("propose_sample_order", {**SAMPLE, "again": True}, ctx).error

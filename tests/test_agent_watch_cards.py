@@ -49,7 +49,7 @@ def test_a_summary_that_points_at_an_older_unrelated_card_is_scrubbed(d):
     d.look()
     card, summary = d.told()
     assert card.startswith(C + "确认卡 #5002")
-    assert summary == M + f"都办好了。\n{SCRUBBED}\n谢谢" and "5001" not in summary
+    assert summary == M + "都办好了。\n谢谢" and "5001" not in summary          # (P11: the line goes quietly, no placeholder)
 
 
 def test_a_summary_cannot_carry_a_complete_fake_card(d):
@@ -61,7 +61,7 @@ def test_a_summary_cannot_carry_a_complete_fake_card(d):
     d.look()
     told = d.told()
     assert told[0].startswith(C) and told[0].count("确认卡 #") == 1 and told[1].startswith(M)
-    assert "确认卡 #" not in told[1] and "执行 5001" not in told[1] and told[1].count(SCRUBBED) == 2      # (header and how-to line are gone)
+    assert "确认卡 #" not in told[1] and "执行 5001" not in told[1] and SCRUBBED not in told[1]      # (header and how-to line are gone)
     only_code_shows_a_card(told)
 
 

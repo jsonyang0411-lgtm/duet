@@ -408,7 +408,8 @@ def test_the_tool_offers_the_two_words_and_still_no_number(world):
     tool = world.registry.get("handcard_make")
     mode = tool.schema["properties"]["price_mode"]
     assert mode["type"] == "string" and mode["enum"] == ["live_discount", "final_promo"]
-    assert set(tool.schema["properties"]) == {"creator", "items", "call", "price_mode"} and tool.schema["additionalProperties"] is False
+    assert set(tool.schema["properties"]) == {"creator", "items", "call", "price_mode", "shop", "token"}   # (P11: shop, token)
+    assert tool.schema["additionalProperties"] is False and "price" not in "".join(tool.schema["properties"]["shop"]["enum"])
     assert tool.schema["required"] == ["creator", "items"]                    # (optional: the default is the old cards)
 
 
@@ -811,6 +812,10 @@ def test_a_saved_state_is_cleaned_part_by_part():
     ("platform_read", {"action": "dy.shop_goods"}, "遇到验证码（退出码 76），先停一停", True, {}),               # (a wall is not an outage)
     ("platform_read", {"action": "dy.shop_goods"}, "参数不对", True, {}),                                       # (an error says nothing)
     ("site_submissions", {}, "选款网站连不上：timed out", True, {"site": "选款网站连不上：timed out"}),
+    ("site_submissions", {}, "连接超时", True, {"site": "连接超时"}),                                          # (nothing named: the site)
+    # site_tier_check reads 聚水潭 itself: its 聚水潭 timing out is 聚水潭's outage, never the site's (P11)
+    ("site_tier_check", {}, "聚水潭查不了：连接超时", True, {"jst": "聚水潭查不了：连接超时"}),
+    ("site_tier_check", {}, "聚水潭查不了：\n连接超时 timed out", True, {"jst": "聚水潭查不了： 连接超时 timed out"}),
     ("site_submissions", {}, "2 份新提交", False, {"site": ""}),
     ("chat_read", {"target": "x"}, "她说：抖店登录失效了吗", False, {}),                                        # (other people's words decide nothing)
     ("read_text_file", {}, "千帆登录已失效", False, {}), ("doctor", {}, "一切正常", False, {}),
@@ -823,6 +828,12 @@ def test_the_alert_and_the_recovery_are_code_words():
     alert = H.alert_text("dy", "抖店登录失效", "「小美测试」", 2.0)
     assert alert.startswith("【平台掉线】抖音（抖店 / 百应）登录掉了（看「小美测试」时发现的）：抖店登录失效。") and "2 小时内不再重复提醒" in alert
     assert "网站连不上了" in H.alert_text("site") and "每次遇到都会提醒" in H.alert_text("jst", hours=0)
+    site = H.alert_text("site", "选款网站连不上：timed out")
+    assert site.startswith("【平台掉线】选款网站连不上了：") and "网站网站" not in site and "请看一下网站和网络" in site
+    jst = H.alert_text("jst", "聚水潭查不了：连接超时")
+    assert jst.startswith("【平台掉线】聚水潭连不上了：") and "请看一下网络和调试 Chrome" in jst and "重新登录" not in jst
+    assert H.alert_text("jst", "读寄样单失败（退出码 77）").startswith("【平台掉线】聚水潭登录掉了")
+    assert "登录掉了" in H.alert_text("jst") and "连不上了" in H.alert_text("site", "")
     assert H.recovered_text("dy", 2) == "【平台恢复】抖音（抖店 / 百应）又读得到了：掉线时没办完的 2 个聊天我重新排上了，接着办。"
     assert H.recovered_text("jst", 0) == "【平台恢复】聚水潭又读得到了。"
     assert P.parse_line(alert) is None and P.parse_line(H.recovered_text("dy", 2)) is None

@@ -192,6 +192,12 @@ def nameless(name: Any) -> bool:
     return text in NO_NAME_WORDS or text.endswith("@chatroom")
 
 
+def files_key(payload: dict) -> List[Tuple[str, str]]:
+    """The files of a send as ``duplicate`` compares them: ``(path, sha256)`` of each, sorted."""
+    files = payload.get("files") if isinstance(payload, dict) else None
+    return sorted((str(f.get("path") or ""), str(f.get("sha256") or "")) for f in (files or []) if isinstance(f, dict))
+
+
 class SendKind(Kind):
     name = "send"
     names_others = True
@@ -217,11 +223,12 @@ class SendKind(Kind):
         return uuid.uuid4().hex                          # the send ids are ``<key>-<n>``: new for every approval
 
     def duplicate(self, payload: dict, others: List[dict], now: float) -> str:
-        """The same words to the same chat are already on a card (or went a moment ago): a sentence, else ``""``."""
+        """The same words WITH THE SAME FILES to the same chat are already on a card (or went a moment ago): a sentence, else
+        ``""``.  The files are compared by path and content (P11: the same words with a picture added or changed are new)."""
         for o in others:
             their = o["payload"]
             if their.get("ref") != payload.get("ref") or their.get("messages") != payload.get("messages") \
-                    or their.get("deliver_at") != payload.get("deliver_at"):
+                    or their.get("deliver_at") != payload.get("deliver_at") or files_key(their) != files_key(payload):
                 continue
             at = f"确认卡 #{o['bundle']} 第 {o['n']} 项"
             if o["state"] == "done" and payload.get("deliver_at"):

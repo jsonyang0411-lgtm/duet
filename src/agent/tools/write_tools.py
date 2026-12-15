@@ -165,15 +165,17 @@ def _hats(ctx: Ctx, value: Any) -> list:
 def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     _need(ctx)
     _only(args, ("creator_platform", "creator_account", "creator_uid", "shop", "cost_shop", "hats", "receiver", "logistics",
-                 "again", "loan"))
+                 "again", "loan", "allow_repeat"))
     if args.get("again") is not None and not isinstance(args["again"], bool):
         raise ToolError("again 只能是 true 或 false。")
-    again = args.get("again") is True
+    if args.get("allow_repeat") is not None and not isinstance(args["allow_repeat"], bool):
+        raise ToolError("allow_repeat 只能是 true 或 false。")
+    again, repeat = args.get("again") is True, args.get("allow_repeat") is True
     spec: Dict[str, Any] = {}
     loan = args.get("loan")
     if loan is not None:                                    # a 借样单: the boss's own word only (rules/寄样.md)
-        if again or any(args.get(k) for k in ("creator_platform", "creator_account", "creator_uid", "shop", "cost_shop")):
-            raise ToolError("借样单不挂达人的平台号、没有「再寄一张」：loan 里写借给谁，别的都不写。")
+        if again or repeat or any(args.get(k) for k in ("creator_platform", "creator_account", "creator_uid", "shop", "cost_shop")):
+            raise ToolError("借样单不挂达人的平台号、没有「再寄一张」和 allow_repeat：loan 里写借给谁，别的都不写。")
         if not isinstance(loan, dict) or set(loan) != set(LOAN_KEYS):
             raise ToolError("loan 要写这几项（一项不多、一项不少）：" + "、".join(LOAN_KEYS))
         spec["loan"] = {k: _text(loan[k], f"loan.{k}", 30 if k == "studio" else 120) for k in LOAN_KEYS}
@@ -198,6 +200,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
             if args["cost_shop"] not in ("dy", "xhs", "tb"):
                 raise ToolError("cost_shop 是独立的归属成本店铺，只能是 dy、xhs 或 tb。")
             spec["cost_shop"] = args["cost_shop"]
+        if repeat:                                          # (P11: she was sent one of these before: 聚水潭 is told allowRepeat)
+            spec["allow_repeat"] = True
         action = "jst.sample_order"
     spec["hats"] = _hats(ctx, args.get("hats"))
     if loan is not None and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
@@ -215,6 +219,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
                "action": action, "creator": creator}
     if note:
         payload["courier_note"] = note                      # (shown on the card under the courier: why this one)
+    if repeat:
+        payload["allow_repeat"] = True                      # (the card says so; ``autonomy`` never makes such an order alone)
     return _file_proposal(ctx, P.OrderKind(settings), rel, payload)
 
 
@@ -261,7 +267,12 @@ def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
 
 def _file_proposal_platform(settings, ctx: Ctx, raw: dict) -> ToolResult:
     kind = P.PlatformKind(settings)
-    pv = P.preview_now(kind, {"action": raw})
+    try:
+        pv = P.preview_now(kind, {"action": raw})
+    except ToolError as e:                      # (P11: a computer without the platform module is not 「做不了」 to her)
+        if str(e) == P.NO_MODULE:
+            raise ToolError(P.NO_MODULE + P.NOT_SET_UP + "。") from None
+        raise
     if not pv.ok:
         raise ToolError(P.refusal(pv), untrusted=True)
     payload = {"action": pv.payload["action"]}
@@ -392,6 +403,8 @@ SAMPLE_SCHEMA = {
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
         "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
         "again": {"type": "boolean", "description": "她 7 天内已经有寄样单、店主明说再寄一张（补寄、多寄）才写 true"},
+        "allow_repeat": {"type": "boolean", "description": "她确实寄过其中的同款（补寄别的颜色、店主明说重寄）才写 true："
+                                                          "聚水潭照建不拦；卡上会标出来，一定等店主回执行"},
         "loan": {"type": "object", "description": "借样单（线下单）：只有老板亲口要借给造型工作室 / 明星 / 剧组才写；写了就不写 creator_*、shop、again",
                  "properties": {"studio": _str("借给谁（30 字以内）"), "asked_by": _str("谁要借的，在哪儿说的"),
                                 "for": _str("借去做什么"), "return_by": _str("哪天前寄回 YYYY-MM-DD")},

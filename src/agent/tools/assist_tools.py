@@ -442,6 +442,10 @@ def _shop_goods(ctx, a):
             *(["--shop", shop] if shop else []), *(["--product", product] if product else []), "--json"]
 
 
+def _resolve_link(ctx, a):
+    return ["resolve-link", text(a, "link", True, 600), "--json"]
+
+
 def _hat_match(ctx, a):
     return ["match", *_pictures(ctx, a)]
 
@@ -541,6 +545,10 @@ def specs() -> List[Spec]:
              "propose_sample_order 每顶照选中结果写 code、item_id=productId、title、sku_id；shop 写来源平台，cost_shop 可另选成本店铺。"
              "抖店目录或标题没有链接不等于不能建单：先用这里按编码跨平台查。搜索无结果只代表这次查询无结果。",
              {"query": S, "by": S, "platform": S, "shop": S, "product": S}, [], _shop_goods, as_json=True),
+        Spec("resolve_shop_link", "她发来淘宝 / 抖音 / 小红书的分享短链（e.tb.cn、m.tb.cn、v.douyin.com、xhslink.com）或商品页链接时先用它："
+             "展开一次取商品 ID（只连这几个短链域名，不带登录态），再查商品目录、没编码时查聚水潭实时商品，给编码和 SKU。"
+             "link 照抄她发的链接或整段分享文字。展开不了才请店主点开看；她要哪个颜色仍按图认。",
+             {"link": S}, ["link"], _resolve_link, as_json=True),
         Spec("hat_match", "看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，和图库有没有把握。pictures 最多 12 张（工作目录里的图）。"
              "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。",
              {"pictures": {"type": "array", "items": S}}, ["pictures"], _hat_match, untrusted=True, sheet=True, heavy=True),

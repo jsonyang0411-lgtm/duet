@@ -1843,6 +1843,23 @@ def test_sample_order_preview_reads_with_a_private_order_file(node, jcfg):
     assert facts["执行时会做"] == "新增收货地址、提交寄样单" and "张*" in facts["收货"]
 
 
+def test_allow_repeat_is_internal_and_reaches_the_jst_spec_as_allow_repeat_only_when_true(node, jcfg):
+    """P11: a creator sent this product before (another colour, the boss said again): the assistant / agent may say so,
+    聚水潭's sample-create is told ``allowRepeat``.  A draft's schema never has it, and nothing but True is taken."""
+    assert platforms.check_action({**SAMPLE, "allow_repeat": True})["allow_repeat"] is True
+    assert "allow_repeat" not in platforms.check_action(SAMPLE) and "allow_repeat" not in platforms.check_action({**SAMPLE, "allow_repeat": False})
+    for bad in ("yes", 1, "true"):
+        with pytest.raises(ActionError) as e:
+            platforms.check_action({**SAMPLE, "allow_repeat": bad})
+        assert e.value.code == "bad_repeat"
+    assert "allow_repeat" not in platforms.ACTION_SCHEMA["properties"]
+    node.rules([rule(["sample-create"], jst_preview(), execute=False)])
+    assert platforms.preview({**SAMPLE, "allow_repeat": True}, jcfg, catalog=catalog())["verdict"] == "ready"
+    assert platforms.preview(SAMPLE, jcfg, catalog=catalog())["verdict"] == "ready"
+    repeat, plain = node.calls()
+    assert repeat["spec"]["allowRepeat"] is True and "allowRepeat" not in plain["spec"]
+
+
 def test_live_tb_product_and_independent_dy_cost_shop_reach_the_jst_spec_without_a_local_catalog(node, jcfg):
     source = "30000009"
     cfg = {**jcfg, "jst_shops": {**jcfg["jst_shops"], "tb": source}}

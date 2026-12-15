@@ -730,6 +730,13 @@ def _same(choice: Any, value: Any) -> bool:
         return False
 
 
+WRAP_CHARS = 18                  # (P11) a written text longer than this, or of several lines, is wrapped and its row made higher
+LINE_PT = 15.0                   # … a line of text in points
+ROW_MAX_PT = 220.0               # … but a row is never made higher than this for it
+PICTURE_ROW_MIN_PT = 95.0        # a picture's rows lower than this together …
+PICTURE_ROW_PT = 100.0           # … are raised to this before the picture is fitted in
+
+
 def _col_px(ws: Any, index: int) -> float:
     for key, dim in ws.column_dimensions.items():
         lo = int(dim.min or col_index(key))
@@ -748,8 +755,14 @@ def _row_px(ws: Any, index: int) -> float:
 
 def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pictures: Any = ()) -> dict:
     """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``; ``{"path", "lines", "card", "refused", "pictures",
-    "inserted", "warnings", "written"}`` (``path`` None when nothing could be written: then no file was made; ``card`` the
-    writes with every value in full, ``inserted`` the pictures put in: cell and source path; each is made anew from its pixels).
+    "inserted", "warnings", "written", "unchanged"}`` (``path`` None when nothing could be written: then no file was made;
+    ``card`` the writes with every value in full, ``inserted`` the pictures put in: cell and source path; each is made anew
+    from its pixels; ``unchanged`` the cells that already held exactly the value: not written, not called an overwrite).
+
+    The layout follows what is put in (P11): a picture's rows lower than ``PICTURE_ROW_MIN_PT`` are first raised to
+    ``PICTURE_ROW_PT`` (the picture keeps all its pixels and is drawn shrunk to the cell); a written text of several lines or
+    longer than ``WRAP_CHARS`` is wrapped and its row raised to the lines it takes (at most ``ROW_MAX_PT``).  Rows are only
+    ever made higher.
 
     ``cells`` = ``[{"cell": "D7", "value": "…", "overwrite": bool, "number": bool}]``; ``pictures`` = ``[{"cell": "B7",
     "path": Path}]`` (the caller has confined the paths).  A structural mistake (no such sheet, a bad address, a cell named
@@ -811,6 +824,7 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
     lines: List[str] = []
     card: List[str] = []                                  # (the same writes with every value IN FULL: what the card of the operator shows)
     refused: List[str] = []
+    unchanged: List[str] = []                             # (P11: the cells that already held exactly the value: not written)
     todo: List[Tuple[str, Any, bool]] = []
     protected = bool(ws.protection.sheet)
     for coord, entry in plan:
@@ -826,6 +840,9 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
                 why = "表有保护，这一格是锁定的，不写"
             else:
                 old = _show(cell, 60)
+                if old is not None and _unchanged(cell, value):     # (P11: the same thing already there: no write, no "overwrite")
+                    unchanged.append(f"{coord}: 「{old}」")
+                    continue
                 if old is not None and entry.get("overwrite") is not True:
                     why = f"已经有内容「{old}」，没写（要盖掉就在这一项里加 \"overwrite\": true，旧的会写进报告）"
                 else:
@@ -860,16 +877,19 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
         else:
             data, _ = fresh_picture(path)                 # (only the pixels go into the file)
             img = openpyxl.drawing.image.Image(io.BytesIO(data))
+            raised = _room_for_picture(ws, coord)         # (P11: a row of 15 pt would make a hat a 20×20 dot)
             width, height = _fit_box(ws, coord, img.width, img.height)
             img.width, img.height = width, height
             placed.append((coord, img))
             inserted.append({"cell": coord, "path": str(path)})
             small = "（格子很小，图只有 %d×%d 像素：要大一点请店主在 Excel 里拉大这一行 / 列）" % (width, height) if min(width, height) < 30 else ""
-            picture_lines.append(f"{coord}: 放了图 {clip(path.name, 40)}（{width}×{height} 像素，缩到格子里）{small}")
+            taller = f"，第 {raised} 行拉高了好放图" if raised else ""
+            picture_lines.append(f"{coord}: 放了图 {clip(path.name, 40)}（{width}×{height} 像素，缩到格子里{taller}）{small}")
         if why:
             refused.append(f"{coord}（图 {clip(path.name, 40)}）：{why}")
     if not todo and not placed:
-        return {"path": None, "lines": [], "card": [], "refused": refused, "pictures": [], "inserted": [], "warnings": [], "written": 0}
+        return {"path": None, "lines": [], "card": [], "refused": refused, "pictures": [], "inserted": [], "warnings": [], "written": 0,
+                "unchanged": unchanged}
     for coord, value, guard in todo:
         cell = ws[coord]
         cell.value = value
@@ -877,6 +897,8 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
             cell.data_type = "s"                      # (a string is text, whatever it starts with: never a formula)
             if guard:
                 cell.quotePrefix = True
+            if "\n" in value or len(value) > WRAP_CHARS:  # (P11: a long or several-line value is read whole when the file opens)
+                _wrap(openpyxl, ws, cell, coord, value)
     for coord, img in placed:
         ws.add_image(img, coord)
     out = reserve(folder, safe_stem(out_name, "副本"), ".xlsx")
@@ -899,7 +921,64 @@ def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pi
     except OSError:
         pass
     return {"path": out, "lines": lines, "card": card, "refused": refused, "pictures": picture_lines, "inserted": inserted,
-            "warnings": xlsx_warnings(src) + caught, "written": len(todo)}
+            "warnings": xlsx_warnings(src) + caught, "written": len(todo), "unchanged": unchanged}
+
+
+def _unchanged(cell: Any, value: Any) -> bool:
+    """The cell already holds ``value`` (a formula never does): a text as text (spaces at the ends aside); a number, or a
+    plain-number text, as the number a number cell holds (that cell is left a number)."""
+    old = cell.value
+    if old is None or cell.data_type == "f" or isinstance(old, bool) or isinstance(value, bool):
+        return False
+    if isinstance(old, str):
+        return isinstance(value, str) and old.replace("\r\n", "\n").strip() == value.strip()
+    if not isinstance(old, (int, float)):
+        return False                                      # (a date, a time, rich text: written only on purpose)
+    number = plain_number(value) if isinstance(value, str) else value
+    return number is not None and float(number) == float(old)
+
+
+def _box(ws: Any, coord: str) -> Tuple[int, int, int, int]:
+    """``(first col, first row, last col, last row)`` of the cell, or of the merged range it heads."""
+    col, row = split_cell(coord)
+    for rng in ws.merged_cells.ranges:
+        if (rng.min_col, rng.min_row) == (col, row):
+            return col, row, rng.max_col, rng.max_row
+    return col, row, col, row
+
+
+def _row_pt(ws: Any, index: int) -> float:
+    dim = ws.row_dimensions.get(index)
+    return float((dim.height if dim is not None and dim.height else None) or getattr(ws.sheet_format, "defaultRowHeight", None) or 15)
+
+
+def _room_for_picture(ws: Any, coord: str) -> int:
+    """A picture's rows lower than ``PICTURE_ROW_MIN_PT`` together: its first row raised so the box is
+    ``PICTURE_ROW_PT`` high (rows are only ever made higher, never lower); the row raised, or 0."""
+    col, row, _, last = _box(ws, coord)
+    high = sum(_row_pt(ws, r) for r in range(row, last + 1))
+    if high >= PICTURE_ROW_MIN_PT:
+        return 0
+    ws.row_dimensions[row].height = _row_pt(ws, row) + (PICTURE_ROW_PT - high)
+    return row
+
+
+def _wrap(openpyxl: Any, ws: Any, cell: Any, coord: str, value: str) -> None:
+    """Wrap the cell's text (centred up and down, the rest of its alignment kept) and make its row high enough for the lines
+    the text takes in the cell's width (a CJK character counts two), at most ``ROW_MAX_PT``; never lower."""
+    old = cell.alignment
+    cell.alignment = openpyxl.styles.Alignment(horizontal=old.horizontal, vertical="center", wrap_text=True,
+                                               shrink_to_fit=False, indent=old.indent, text_rotation=old.text_rotation)
+    col, row, last_col, last_row = _box(ws, coord)
+    chars = max(4.0, sum((_col_px(ws, c) - 5) / 7 for c in range(col, last_col + 1)))
+    lines = 0
+    for part in value.split("\n"):
+        wide = sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in part)
+        lines += max(1, math.ceil(wide / chars))
+    need = min(ROW_MAX_PT, lines * LINE_PT + 4)
+    have = sum(_row_pt(ws, r) for r in range(row, last_row + 1))
+    if need > have:
+        ws.row_dimensions[row].height = _row_pt(ws, row) + (need - have)
 
 
 def _fit_box(ws: Any, coord: str, width: int, height: int) -> Tuple[int, int]:

@@ -284,6 +284,19 @@ def test_a_standard_sample_order_with_its_reply_is_done_in_order(tmp_path):
     assert verdict(s, [order(s, lines=["帽子 2 顶"])], by="sites") == ("L1", True, "ok")               # (named by code on the picking site: no picture to match)
 
 
+def test_an_order_with_allow_repeat_always_waits_for_his_word_even_in_full_mode(tmp_path):
+    s = env(tmp_path, allow_auto_sample_order={"allow_repeat_within_7d": True})
+    flagged = order(s)
+    flagged["payload"]["allow_repeat"] = True
+    assert verdict(s, [flagged, send()]) == ("L2", False, "allow_repeat")
+    in_spec = order(s, name="spec2")                                     # (the spec file alone says it: the same)
+    path = Path(s.workspace) / "orders" / "spec2.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "allow_repeat": True}), encoding="utf-8")
+    assert verdict(s, [in_spec]) == ("L2", False, "allow_repeat")
+    assert A.why_text("allow_repeat") == "包含她曾寄过的商品（已启用 allowRepeat）"
+    assert verdict(s, [order(s, name="spec3")]) == ("L1", True, "ok")
+
+
 def test_an_order_that_is_not_standard_waits_for_the_operator(tmp_path):
     s = env(tmp_path)
     assert verdict(s, [order(s, command="create-again"), send()]) == ("L2", False, "repeat_7d")
@@ -574,8 +587,19 @@ def test_an_info_notice_does_not_hold_the_bundle_back_and_a_plain_one_does(d):
                               ("propose_wechat_send", {"chat": HER, "text": "好的老师，我问一下哈", "auto_ok": True})), rep("问店主了")]
     d.now_look()
     said = d.told()[told:]
-    assert d.relay.sends_to(HER) == [OK_TEXT]                                             # (nothing more went by itself)
-    assert said[0].startswith(C + "确认卡 #5002") and said[0].endswith("（全自动没直接办：这一轮有要你拍板的提醒）")
+    # P11: the plain reply needs none of his decision: it goes by itself, and he gets the decision alone (no card)
+    assert d.relay.sends_to(HER) == [OK_TEXT, "好的老师，我问一下哈"]
+    assert said[0] == "【已自动办】私聊「小美测试」：已回私聊" and not any(t.startswith(C) for t in said)
+    assert any("她想要 30% 的佣金" in t for t in said[1:])
+
+    d.settings.config["agent"]["autonomy"] = {"allow_l0_with_decision_notice": False}       # (the switch off: as before P11)
+    told = len(d.told())
+    d.client.replies += [rep("", ("notify_operator", {"text": "她想要 30% 的佣金，你定一下"}),
+                              ("propose_wechat_send", {"chat": HER, "text": "好的老师，我再问一下哈", "auto_ok": True})), rep("问店主了")]
+    d.now_look()
+    said = d.told()[told:]
+    assert d.relay.sends_to(HER) == [OK_TEXT, "好的老师，我问一下哈"]                       # (nothing more went by itself)
+    assert said[0].startswith(C + "确认卡 #5003") and said[0].endswith("（全自动没直接办：这一轮有要你拍板的提醒）")
     assert any("她想要 30% 的佣金" in t for t in said[1:])
 
 

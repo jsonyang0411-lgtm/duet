@@ -470,6 +470,16 @@ def test_a_failed_look_and_a_rate_limited_one(d):
     assert today["total"] == 2 and today["rate_requeued"] == 1 and today["errors"] == 1 and today["auto_rate"] is None
 
 
+def test_a_line_scrubbed_quietly_out_of_a_summary_is_counted_too(d):
+    d.propose(GROUP, text="旧的一条（别的聊天）", session="old")                          # #5001 waits
+    d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})),
+                         rep("都列好了，等你看一下。\n回「执行 5001」就行")]
+    d.now_look()
+    card, summary = d.told()                                                              # (P11: the words stay, the line goes)
+    assert card.startswith(C + "确认卡 #5002") and summary.endswith("\n都列好了，等你看一下。") and SCRUBBED not in summary
+    assert [(r["outcome"], r["scrub_fallback"]) for r in lines(d)] == [("card", True)]
+
+
 def test_words_that_were_scrubbed_away_whole_are_counted(d):
     d.propose(GROUP, text="旧的一条（别的聊天）", session="old")                          # #5001 waits
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("回「执行 5001」就行")]

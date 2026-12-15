@@ -46,6 +46,11 @@ CREATED_WORDS = {"invite_code": "口令", "link": "专属链接", "wx_links": "�
                  "group_id": "计划 ID", "plan_name": "计划名", "item_count": "款数", "live_price": "直播价（元）",
                  "strategy_ids": "策略号", "item_id": "渠道商品 ID", "campaign_id": "计划号", "return_status": "状态",
                  "sample_order_no": "寄样单号", "return_order_no": "退样单号"}
+NOT_SET_UP = ("这只说明这台电脑没配好这个平台的工具，不是这件事做不了：别跟达人说「做不了」「这边不支持」，也别提议这样回她；"
+              "用 notify_operator 请店主在平台后台手动办，跟她只说「我这边确认一下，稍后回复您」")   # (P11: never a refusal to her)
+NO_MODULE = "这台电脑的 worker 没有平台模块（src/prm/platforms.py）：不碰平台。"
+ASK_WX_ID = ("她给的 sph 开头的是视频号主页 ID，不是带货 ID：请她（或群里）补发视频号的「带货 ID」（wx 开头、后面 16 位），"
+             "别说视频号做不了")
 LEDGER_DAYS = 14                # how far back the old bot's ledger entries are looked at
 LEDGER_QUIET_SEC = 600.0        # a 「started」 entry younger than this may be a run still on its way
 NOT_WRITTEN_CODES = ("FAILED", "NOT_RUN", "STATE_CONFLICT")    # the outcomes of platforms.py that wrote nothing
@@ -190,7 +195,7 @@ class PlatformKind(Kind):
         worker = load_module("webot_agent_worker", WORKER_FILE)
         platforms = getattr(worker, "platforms", None)
         if platforms is None:
-            raise ToolError("这台电脑的 worker 没有平台模块（src/prm/platforms.py）：不碰平台。")
+            raise ToolError(NO_MODULE)
         if Path(worker.HOME_DIR).resolve() != Path(self.s.home).resolve():
             raise ToolError("worker 用的家目录和 agent 的不一样：锁和台账会对不上，不碰平台。")
         config = {**worker.DEFAULTS, **self.s.config}
@@ -264,6 +269,21 @@ class PlatformKind(Kind):
     def ids(self, payload):
         a = payload.get("action") or {}
         return [a.get("creator_platform_id") or ""]
+
+    @staticmethod
+    def _refusal_hints(platforms, block: dict) -> List[str]:
+        """What a refused preview means for her (P11): a platform this computer cannot do (``unavailable``: no CLI, the
+        微信小店 shop not set up; not the shop's own AppID given as hers) is the operator's to do by hand, never 「做不了」
+        to her; a 视频号 ID (``sph…``) given for her 带货 ID is asked again (WX_NOT_SPH)."""
+        problems = [str(p) for p in block.get("problems") or []]
+        is_shop = getattr(platforms, "WX_IS_SHOP", None)
+        hints = []
+        if block.get("verdict") == "unavailable" and not (is_shop and is_shop in problems):
+            hints.append(NOT_SET_UP)
+        not_sph = getattr(platforms, "WX_NOT_SPH", None)
+        if not_sph and any(not_sph in p for p in problems):
+            hints.append(ASK_WX_ID)
+        return hints
 
     @staticmethod
     def _scope(payload) -> Optional[tuple]:
@@ -405,7 +425,12 @@ class PlatformKind(Kind):
         if block.get("verdict") != "ready" or not isinstance(action, dict):
             why = platforms.VERDICTS.get(block.get("verdict"), str(block.get("verdict")))
             problems = [safe(p, ids) for p in block.get("problems") or []] or [why]
-            return Preview(False, problems=[f"{why}：" + "；".join(problems)] if problems != [why] else problems)
+            said = [f"{why}：" + "；".join(problems)] if problems != [why] else problems
+            hints = self._refusal_hints(platforms, block)
+            if hints:                                   # (kept whole: the refusal's 1,500 characters end with them)
+                room = 1500 - sum(len(h) + 1 for h in hints)
+                said = ["；".join(said)[:max(room, 200)], *hints]
+            return Preview(False, problems=said)
         old = self._ledger_block(action)
         if old:
             return Preview(False, problems=[old])
@@ -567,6 +592,9 @@ class _AssistKind(Kind):
         return True
 
 
+REPEAT_LINE = "  ！包含她曾寄过的商品（已启用 allowRepeat）：聚水潭不会再拦，确认确实要再寄"
+
+
 class OrderKind(_AssistKind):
     """A sample order, a return order, a loan: ``assist.py preview`` then ``create --yes-i-read-this <fingerprint>``."""
 
@@ -583,7 +611,8 @@ class OrderKind(_AssistKind):
     def title(self, payload):
         what = {"jst.sample_order": "寄样单", "jst.return_order": "退样单", "jst.loan_order": "借样单"}[payload["action"]]
         who = str(payload.get("creator") or "") if payload.get("loan") else tail(payload.get("creator"))
-        return f"{what} · {who}" + ("（再寄一张）" if payload.get("command") == "create-again" else "")
+        return (f"{what} · {who}" + ("（再寄一张）" if payload.get("command") == "create-again" else "")
+                + ("（含她寄过的同款）" if payload.get("allow_repeat") else ""))
 
     def targets(self, payload, run):
         return [f"order|{payload['action']}|{str(payload.get('creator') or '').lower()}"]
@@ -672,6 +701,8 @@ class OrderKind(_AssistKind):
         if note:                                  # (P8.6: nobody named a courier; ``courier.choose`` did, and this is why)
             at = next((i for i, x in enumerate(card) if x.strip().startswith("快递：")), len(card) - 1)
             card.insert(at + 1, "  " + safe(note))
+        if payload.get("allow_repeat"):           # (P11: first, where he cannot miss it)
+            card.insert(0, REPEAT_LINE)
         found = last_fingerprint(out)
         if rc != 0 or not found:
             return Preview(False, problems=model[-40:] or [f"预览没有给出结果（退出码 {rc}）"])
