@@ -18,7 +18,7 @@ from src.agent.settings import SettingsError
 from src.agent.tools import wechat_tools
 from src.agent.wechat import Relay, RelayError
 
-from agent_wechat_support import ADMIN, GROUP, HER, FakeRelay, make_env
+from agent_wechat_support import ADMIN, GROUP, HER, OTHER, FakeRelay, make_env
 from test_agent_loop import ScriptClient, rep
 
 T0 = 1_800_000_000
@@ -27,8 +27,11 @@ SAY = "好的老师，表格稍后发您"
 
 @pytest.fixture(autouse=True)
 def the_guard_ends_with_the_test(monkeypatch):
-    """``no_sends`` closes every Relay of the process for good: here it is taken back after each test."""
+    """``no_sends`` closes every Relay of the process for good, ``as_of`` changes how each reads a chat: here both are
+    taken back after each test."""
     monkeypatch.setattr(Relay, "_once", Relay._once)
+    monkeypatch.setattr(Relay, "chat", Relay.chat)
+    monkeypatch.setitem(bench._AS_OF, "at", None)
 
 
 class Env:
@@ -412,6 +415,212 @@ def test_find_lists_the_chats_with_their_refs_and_runs_nothing(e, monkeypatch, c
     with pytest.raises(SystemExit):
         bench.main(["--chat", "小美测试"])                                # (no candidates: nothing to compare)
     assert not (e.settings.agent_home / "bench").exists()
+
+
+# ── P9.3: the last days' real moments, looked at again ──
+
+def knows_before(relay):
+    """The fake bot made to answer ``before`` as the real one does (lines older than it only)."""
+    plain = relay.route
+
+    def route(method, path, query, body):
+        status, answer, raw, headers = plain(method, path, query, body)
+        if method == "GET" and path == "/relay/chat" and status == 200 and (query.get("before") or [""])[0]:
+            relay.asked_before = float(query["before"][0])
+            early = [ln for ln in relay.lines[query["ref"][0]] if ln["at"] < relay.asked_before]
+            answer = {**answer, "lines": early[-int((query.get("last") or ["30"])[0]):]}
+        return status, answer, raw, headers
+    relay.route = route
+
+
+def a_morning(e):
+    """HER: two lines, our answer four minutes on, a line an hour later nobody answered; then what came after the moment."""
+    for at, who, text in ((100, "小美测试", "老师在吗"), (160, "小美测试", "想问下帽子尺码"), (400, "me", "在的，M 码 56-58"),
+                          (4000, "小美测试", "好的，那发货了吗"), (9000, "me", "今天发"), (9100, "小美测试", "收到谢谢")):
+        e.relay.say(HER, text, who=who, at=T0 + at)
+
+
+def test_the_moments_of_a_chat_are_the_runs_of_the_others_lines():
+    def line(at, who, kind="text"):
+        return {"id": f"m{at}", "at": at, "who": who, "kind": kind, "text": "x"}
+    lines = [line(100, "她"), line(160, "她"), line(170, "", "system"), line(400, "me"), line(500, "me"), line(4000, "她"),
+             line(4000 + bench.BURST_GAP_SEC + 1, "他"), {"at": "坏的"}, "不是一行", line(9000, "me"), line(9100, "她")]
+    assert bench.bursts_of(lines) == [
+        {"since": 100.0, "at": 160.0, "n": 2, "answered_sec": 240.0},
+        {"since": 4000.0, "at": 4000.0, "n": 1, "answered_sec": None},              # (a long silence: the next line is a moment of its own)
+        {"since": 4601.0, "at": 4601.0, "n": 1, "answered_sec": 4399.0},
+        {"since": 9100.0, "at": 9100.0, "n": 1, "answered_sec": None}]
+    assert bench.bursts_of([]) == [] and bench.bursts_of([line(5, "me")]) == []
+
+
+@pytest.mark.parametrize("bot_knows_before", [True, False])
+def test_a_chat_is_read_as_it_stood_then_by_every_relay_of_the_process(e, bot_knows_before):
+    a_morning(e)
+    if bot_knows_before:
+        knows_before(e.relay)
+    bench.as_of(T0 + 160)
+    assert [ln["text"] for ln in Relay(e.settings).chat(HER, 30)["lines"]] == ["老师在吗", "想问下帽子尺码"]
+    assert [ln["text"] for ln in bench.DryRelay(e.settings).chat(HER, 1)["lines"]] == ["想问下帽子尺码"]      # (the newest of THEN)
+    assert Relay(e.settings).resolve(HER)["name"] == "小美测试"
+    assert [ln["text"] for ln in Relay(e.settings).chat(HER, 30, before=T0 + 150)["lines"]] == ["老师在吗"]   # (an earlier page stays one)
+    if bot_knows_before:
+        assert e.relay.asked_before == T0 + 150
+    bench.as_of(T0 + 4000)
+    assert len(Relay(e.settings).chat(HER, 30)["lines"]) == 4
+    bench.as_of(None)
+    assert len(Relay(e.settings).chat(HER, 30)["lines"]) == 6 and Relay.chat.shadow_as_of is True
+    bench.as_of(float("nan"))                                            # (no time at all: as it is)
+    assert bench._AS_OF["at"] is None
+
+
+def test_the_moments_are_found_in_our_chats_only_newest_first_and_slowly(e):
+    a_morning(e)
+    e.relay.say(GROUP, "群里问一句", who="小美测试", at=T0 + 5000)
+    e.relay.say(ADMIN, "店主自己的话", who="店主测试", at=T0 + 6000)
+    e.relay.say(OTHER, "路人的话", who="路人测试", at=T0 + 7000)
+    for ref in e.relay.chats:
+        e.relay.chats[ref]["last_at"] = T0 + 9100
+    relay, slept = bench.DryRelay(e.settings), []
+    found = bench.find_moments(relay, lambda ref: ref != OTHER, now=T0 + 10000, days=1, limit=10, per_chat=2, skip=(ADMIN,), sleep=slept.append)
+    assert [(m["ref"], m["at"] - T0, m["n"], m["answered_sec"]) for m in found] == [
+        (HER, 9100, 1, None), (GROUP, 5000, 1, None), (HER, 4000, 1, 5000.0)]       # (two of a chat at most: its oldest is left out)
+    assert [m["kind"] for m in found] == ["private", "group", "private"] and slept == [bench.SCAN_PAUSE_SEC]
+    assert [m["at"] - T0 for m in bench.find_moments(relay, lambda ref: True, now=T0 + 10000, days=1, limit=2, per_chat=5, sleep=slept.append)] \
+        == [9100, 7000]
+    assert bench.find_moments(relay, lambda ref: True, now=T0 + 10000, days=5000 / 86400, limit=9, per_chat=9, skip=(ADMIN, OTHER),
+                              sleep=slept.append)[-1]["at"] == T0 + 5000                # (older than the days asked for: left out)
+    e.relay.chats[HER]["last_at"] = T0 - 86400 * 9                                      # (a chat silent for days is not even read)
+    before = len(e.relay.log)
+    assert bench.find_moments(relay, lambda ref: ref == HER, now=T0 + 10000, days=1, sleep=slept.append) == []
+    assert [path for _, path in e.relay.log[before:]] == ["/relay/chats"] and e.relay.posts() == []
+    table = bench.moments_table(found)
+    assert "一直没回" in table and "83 分钟" in table and "群聊 d1d1…" in table and "小美" not in table and "发货" not in table
+
+
+def moment(since, at, n, ref=HER, kind="private", answered=None):
+    return {"ref": ref, "kind": kind, "since": float(T0 + since), "at": float(T0 + at), "n": n, "answered_sec": answered}
+
+
+def test_a_replayed_look_begins_as_the_door_begins_one_and_sees_nothing_of_later(e):
+    a_morning(e)
+    state = json.loads((e.settings.agent_home / "watch.json").read_text(encoding="utf-8"))
+    state["marks"][HER].update(spoke_at=T0 + 400, acked_at=T0 + 9000)       # (the real door answered her after the moment)
+    (e.settings.agent_home / "watch.json").write_text(json.dumps(state), encoding="utf-8")
+    seen = []
+
+    def peek(ctx, args):
+        seen.append([ln["text"] for ln in Relay(e.settings).chat(HER, 30)["lines"]])     # (as the real tools read: a Relay of their own)
+        return ToolResult("读了", untrusted=True)
+    e.registry.add(Tool("peek", "读", {"type": "object", "properties": {}}, READ, peek))
+    e.script("a", rep("", ("peek", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": "M 码 56-58"})), rep("提议了一句"))
+    got = bench.run_one(e.settings, e.candidate("a"), HER, e.tmp / "out" / "m01-a-1", moment=moment(100, 160, 2, answered=240.0), **e.more())
+    first = e.clients["a"].calls[0]["messages"][0]["content"][0]["text"]
+    assert "起有新消息（2 次动静）" in first and "店主手动叫你看一眼" not in first and "说过话" not in first
+    assert seen == [["老师在吗", "想问下帽子尺码"]]
+    assert got["ok"] and got["replies"] == 1 and got["outcome"] == "card" and e.relay.went == [] and e.relay.posts() == []
+    mark = json.loads((Path(got["home"]) / "watch.json").read_text(encoding="utf-8"))["marks"][HER]
+    assert "spoke_at" not in mark and "acked_at" not in mark and mark["scope"] == "ours"
+    assert bench._AS_OF["at"] is None and len(Relay(e.settings).chat(HER, 30)["lines"]) == 6     # (after the run a chat is read as it is)
+    kept = json.loads((e.settings.agent_home / "watch.json").read_text(encoding="utf-8"))["marks"][HER]
+    assert kept["spoke_at"] == T0 + 400 and kept["acked_at"] == T0 + 9000   # (the real folder's own file is as it was)
+
+
+def test_a_replayed_look_that_fails_leaves_the_chats_readable_as_they_are(e):
+    a_morning(e)
+    e.clients["a"] = ScriptClient()
+    e.clients["a"].replies = [ModelError("timeout", "模型一直没有回答")]
+    got = bench.run_one(e.settings, e.candidate("a"), HER, e.tmp / "out" / "m01-a-1", moment=moment(100, 160, 2), **e.more())
+    assert not got["ok"] and bench._AS_OF["at"] is None and len(Relay(e.settings).chat(HER, 30)["lines"]) == 6
+
+
+def test_what_the_copies_noted_after_the_moment_is_taken_out(tmp_path):
+    home = tmp_path / "run"
+    home.mkdir()
+    (home / "watch.json").write_text(json.dumps({"marks": {HER: {"scope": "ours", "spoke_at": 500, "acked_at": 90, "last_run": 700},
+                                                           GROUP: {"spoke_at": 900}}}), encoding="utf-8")
+    con = sqlite3.connect(str(home / "dossiers.db"))
+    con.executescript("CREATE TABLE history(at REAL, what TEXT); CREATE TABLE facts(noted_at REAL, what TEXT);"
+                      "INSERT INTO history VALUES (50, '早的'), (150, '晚的'); INSERT INTO facts VALUES (99, '早的'), (101, '晚的');")
+    con.commit()
+    con.close()
+    bench.scrub(home, HER, 100.0)
+    marks = json.loads((home / "watch.json").read_text(encoding="utf-8"))["marks"]
+    assert marks[HER] == {"scope": "ours", "acked_at": 90} and marks[GROUP] == {"spoke_at": 900}
+    con = sqlite3.connect(str(home / "dossiers.db"))
+    assert [r[0] for r in con.execute("SELECT what FROM history")] == ["早的"] and [r[0] for r in con.execute("SELECT what FROM facts")] == ["早的"]
+    con.close()
+    said = []
+    (home / "watch.json").write_text("坏的", encoding="utf-8")
+    sqlite3.connect(str(home / "dossiers.db")).executescript("DROP TABLE facts;")
+    bench.scrub(home, HER, 100.0, said.append)                           # (a copy it cannot clean: said, and the run goes on)
+    assert len(said) == 1 and "档案" in said[0]
+    bench.scrub(tmp_path / "没有这个文件夹", HER, 100.0, said.append)
+    assert len(said) == 1
+
+
+def test_two_candidates_look_at_every_moment_and_take_turns_going_first(e):
+    a_morning(e)
+    e.relay.say(GROUP, "群里问一句", who="小美测试", at=T0 + 5000)
+    moments = [moment(4000, 4000, 1, answered=5000.0), moment(5000, 5000, 1, GROUP, "group")]
+    for _ in moments:
+        e.script("a", rep("", ("propose_wechat_send", {"chat": HER, "text": SAY})), rep("提议了一句"))
+        e.script("b", rep("这句不用回"))
+    said, out = [], e.tmp / "bench"
+    results, summary = bench.replay(e.settings, [e.candidate("a"), e.candidate("b")], moments, out, 1, said.append, **e.more())
+    assert [(r["moment"], r["name"]) for r in results] == [(1, "a"), (1, "b"), (2, "b"), (2, "a")]
+    assert e.relay.went == [] and e.relay.posts() == [] and all(r["ok"] for r in results) and bench._AS_OF["at"] is None
+    a, b = summary
+    assert (a["name"], a["runs"], a["ok"], a["replied"], a["quiet"]) == ("a", 2, 2, 2, 0)
+    assert (b["name"], b["replied"], b["quiet"]) == ("b", 0, 2) and a["wall_p90"] >= a["wall_sec"] >= 0
+    assert sorted(p.name for p in out.iterdir()) == ["m01-a-1", "m01-b-1", "m02-a-1", "m02-b-1", "report.md", "result.json"]
+    text = (out / "report.md").read_text(encoding="utf-8")
+    assert "## 日常消息" in text and "### 第 2 条 · a 第 1 次" in text and "平台上的单子、库存是现在的" in text and SAY in text
+    saved = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert saved["moments"] == moments and [r["moment"] for r in saved["results"]] == [1, 1, 2, 2]
+    daily, each = bench.daily_table(summary), bench.by_moment_table(moments, results)
+    assert "| a | 2 / 2 | 2 |" in daily and "| b | 2 / 2 | 0 | — | 2 |" in daily
+    assert "出了卡（回话 1 条）" in each and "没动作" in each and "83 分钟" in each and "群聊 d1d1…" in each
+    for words in (daily, each, "\n".join(said)):                        # what is printed: no word of a chat, no name
+        assert SAY not in words and "小美" not in words and "这句不用回" not in words
+    if os.name == "posix":
+        assert stat.S_IMODE((out / "report.md").stat().st_mode) == 0o600
+
+
+def recent_config(e, monkeypatch):
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(e.settings.home))
+    config = json.loads(Path(e.settings.config_file).read_text(encoding="utf-8"))
+    Path(e.settings.config_file).write_text(json.dumps({**config, "agent": {"provider": {"key_file": str(e.key)}}}), encoding="utf-8")
+
+
+def test_the_plan_lists_the_moments_and_runs_nothing(e, monkeypatch, capsys):
+    import time as real_time
+    recent_config(e, monkeypatch)
+    now = real_time.time()
+    for at, who in ((now - 7200, "小美测试"), (now - 7000, "me"), (now - 600, "小美测试")):
+        e.relay.say(HER, "一句话", who=who, at=at)
+    e.relay.say(ADMIN, "店主的话", who="店主测试", at=now - 300)
+    e.relay.say(OTHER, "路人的话", who="路人测试", at=now - 200)            # (a chat the door does not look after)
+    for ref in e.relay.chats:
+        e.relay.chats[ref]["last_at"] = now
+    monkeypatch.setattr(bench.time, "sleep", lambda seconds: None)
+    out = e.tmp / "plan"
+    assert bench.main(["--recent", "5", "--plan", "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert printed.count("私聊 c0c0…") == 2 and "一直没回" in printed and "e2e2" not in printed and "a1a1" not in printed and "一句话" not in printed
+    assert e.relay.went == [] and e.relay.posts() == [] and sorted(p.name for p in out.iterdir()) == ["_scan"]
+    assert not (out / "_scan" / "agent.db").exists()
+    e.relay.lines[HER].clear()
+    assert bench.main(["--recent", "5", "--plan", "--out", str(out)]) == 1 and "没有找到" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [
+    ["--recent", "0", "--plan"], ["--recent", "99", "--plan"], ["--recent", "5"], ["--recent", "5", "--chat", "小美测试", "--plan"],
+    ["--recent", "5", "--plan", "--days", "0"], ["--recent", "5", "--plan", "--per-chat", "0"], ["--find", "小美", "--recent", "3", "--plan"], []])
+def test_main_says_which_options_go_together(e, monkeypatch, argv):
+    recent_config(e, monkeypatch)
+    with pytest.raises(SystemExit):
+        bench.main(argv)
+    assert e.relay.log == []
 
 
 def test_the_module_keeps_to_the_standard_library_and_names_no_machine():
