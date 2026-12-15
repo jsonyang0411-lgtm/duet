@@ -1049,7 +1049,7 @@ def test_a_fast_command_gets_no_acknowledgement(rig):
 
 @pytest.mark.parametrize("kind,text", [
     ("other", "[表情]"), ("video", "[视频]"), ("file", "[文件] 报价单.xlsx"),
-    ("record", "[聊天记录：直播复盘]"), ("other", "[名片] 小美"),
+    ("other", "[名片] 小美"),
 ])
 def test_non_text_placeholders_are_not_sent_to_the_advisor(rig, kind, text):
     say(rig, text, line_id="nt1", kind=kind)
@@ -1064,6 +1064,16 @@ def test_a_link_still_goes_to_the_advisor(rig):
     rig.watch.step(0.0)
     assert rig.relay.sent[0][1] == ACK_TEXT
     assert wait_for(lambda: any("链接看过了" in t for _, t, _ in rig.relay.sent))
+
+
+def test_a_forwarded_chat_record_goes_to_the_advisor_with_its_words(rig):
+    rig.client.replies.append(_Reply("复盘看过了"))
+    record = "[聊天记录：直播复盘] 小美：短檐这条 ROI 掉到 1.8；老王：先观望"
+    say(rig, record, line_id="rc1", kind="record")
+    rig.watch.step(0.0)
+    assert rig.relay.sent[0][1] == ACK_TEXT
+    assert wait_for(lambda: any("复盘看过了" in t for _, t, _ in rig.relay.sent))
+    assert "短檐这条 ROI 掉到 1.8" in json.dumps(rig.client.calls[0], ensure_ascii=False, default=str)
 
 
 def test_a_failed_read_of_the_group_is_read_again_without_a_new_event(rig, monkeypatch):

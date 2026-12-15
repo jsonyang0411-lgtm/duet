@@ -31,7 +31,7 @@ from .health_watch import HealthWatch
 from .sentinel import Sentinel
 from .settings import LiveSettings, load_qc_engine, resolve_chat_ref
 
-READABLE_KINDS = ("", "text", "link")      # 中继 chat 行里有真实文字的类型；表情 / 视频 / 文件 / 聊天记录等只有占位符
+READABLE_KINDS = ("", "text", "link", "record")   # 中继 chat 行里有真实文字的类型（转发的聊天记录带每条原话）；表情 / 视频 / 文件等只有占位符
 PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 
 LOG = logging.getLogger("src.live_ops.watch")
