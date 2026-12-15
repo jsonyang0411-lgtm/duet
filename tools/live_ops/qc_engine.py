@@ -857,6 +857,9 @@ def _mark(check: dict) -> str:
 # --------------------------------------------------------------------------------------------------------------------
 # 引擎
 
+# 直播大计划列表：全域推广与千川乘方两张表都读（乘方计划只在 --scene overall 里）
+PLAN_LIST_ARGS = ["--scene", "all", "--bid", "all"]
+
 TARGET_READS = {
     "plan": ("uni-live-campaigns", False),
     "heat_task": ("heat-tasks", True),
@@ -976,7 +979,7 @@ class Engine:
     def read_target(self, kind: str, plan_id: str, target_id: str) -> dict:
         """单个对象的现状（基线和关前重读都走这里）。"""
         command, needs_plan = TARGET_READS[kind]
-        rows = self.read(command, ["--id", plan_id] if needs_plan else (["--bid", "all"] if kind == "plan" else []))
+        rows = self.read(command, ["--id", plan_id] if needs_plan else (PLAN_LIST_ARGS if kind == "plan" else []))
         for row in rows:
             if row["id"] == target_id:
                 return row
@@ -988,7 +991,7 @@ class Engine:
             if not re.fullmatch(r"\d{6,24}", chosen):
                 raise usage("plan_id 应为数字")
             return chosen
-        live = [r for r in self.read("uni-live-campaigns", ["--bid", "all"]) if r["status"] == LIVE_STATUS]
+        live = [r for r in self.read("uni-live-campaigns", PLAN_LIST_ARGS) if r["status"] == LIVE_STATUS]
         if len(live) != 1:
             raise usage(f"投放中的直播大计划有 {len(live)} 个，请指定 plan_id 或在 limits.json 填 default_live_plan_id")
         return live[0]["id"]
@@ -2157,7 +2160,7 @@ class Engine:
             code = EXIT_LOGIN_EXPIRED if report["tab_status"] == "login-page" else EXIT_ERROR_OR_UNCERTAIN
         else:
             try:
-                rows = self.read("uni-live-campaigns", ["--bid", "all"])       # 带 --expect-*：账号不对即 79
+                rows = self.read("uni-live-campaigns", PLAN_LIST_ARGS)       # 带 --expect-*：账号不对即 79
                 report["account_verified"] = True
                 report["live_plans_found"] = sum(1 for r in rows if r["status"] == LIVE_STATUS)
             except EngineError as e:

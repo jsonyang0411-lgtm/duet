@@ -1724,3 +1724,14 @@ def test_upgrade_night_with_natural_day_files_is_never_looser(tmp_path, fake, cl
     _at(clock, 9, 6, 30)                                          # 到了 12-09 业务日：0 点后旧代码发的 #1 也不复用
     assert "上一场" in refused(qc.EXIT_USAGE, engine.task_id, "#1").message
     assert {t["task_id"]: t["short_no"] for t in engine.snapshot(fresh=True)["heat_tasks"]} == {NOBID: 2, CUSTOM: 5}
+
+
+def test_plan_list_reads_both_live_tables(engine, fake):
+    """大计划已升级千川乘方（adlabScene 1）时只在 --scene overall 里：每次读直播大计划列表都必须带 --scene all。"""
+    engine.read_target("plan", PLAN, PLAN)
+    engine.doctor()
+    reads = [c for c in fake.calls if len(c) > 3 and c[3] == "uni-live-campaigns"]
+    assert len(reads) >= 2
+    for call in reads:
+        assert call[call.index("--scene") + 1] == "all", call
+        assert call[call.index("--bid") + 1] == "all", call
