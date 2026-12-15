@@ -679,3 +679,19 @@ def test_health_watch_takes_each_platforms_own_lock_and_skips_only_the_busy_one(
     plat.checked.clear()
     found = health.probe()
     assert plat.checked == ["jst"] and "dy" not in found and "xhs" not in found and "jst" in found
+
+
+def test_stale_snapshot_says_zero_orders_but_fresh_read_has_orders_no_card(rig):
+    rig.fake.tasks = {NOBID: nobid_task(26.0, 0)}
+    rig.sentinel.tick()                                                 # 进观察期
+    advance(rig, 301)
+    stale = rig.engine.snapshot(fresh=True)                             # 看板旧快照：仍 0 单
+    rig.fake.tasks[NOBID]["metrics"]["total_pay_order_count_for_roi2_assist"]["value"] = 2   # 现读已出 2 单
+    rig.engine.snapshot = lambda **kwargs: stale
+    rig.sentinel.tick()
+    assert not any("止损预警" in t for t, _ in rig.sent)
+    assert rig.store.pending() == []
+    assert NOBID not in rig.sentinel.state["nobid_watch"]
+    voided = rig.store.get("Q1")                                        # 已生成的单作废，不能被「确认 Q1」批掉
+    assert voided is not None and voided["status"] == "cancelled"
+    assert rig.sentinel._prior_stop(NOBID) is None                      # 作废的单不挡后续止损

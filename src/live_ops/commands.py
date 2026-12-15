@@ -36,7 +36,10 @@ HELP_TEXT = "\n".join([
     "审批：确认 Q1｜确认 Q1-Q3｜确认 Q1 Q3｜拒绝 Q1｜强关 Q1（语音与「好的」无效）",
 ])
 
-_APPROVAL_HEAD = re.compile(r"^(确认|执行|拒绝|取消|强关)(?:\s+(.*))?$")
+_APPROVAL_HEAD = re.compile(r"^(确认|执行|拒绝|取消|强关)(.*)$")
+_APPROVAL_SEP = re.compile(r"^[\s:,、]*")              # 动词与单号之间容忍的空白和分隔标点（已 NFKC）
+_APPROVAL_AT = re.compile(r"^@\S+\s+")                  # 开头的「@昵称 」
+_APPROVAL_WRAP = {"【": "】", "「": "」", "(": ")", "[": "]"}
 _APPROVAL_ITEM = re.compile(r"^[Qq](\d+)(?:\s*([-~到至])\s*[Qq]?(\d+))?$")
 _MARK_ADVICE = re.compile(r"^(采纳|不采纳)(?:\s+(\S+))?(?:\s+(.*))?$")
 
@@ -155,19 +158,33 @@ def normalize_command_body(text: str) -> str:
 
 
 def parse_approval(text: str) -> Optional[Dict[str, Any]]:
-    """整行精确解析显式审批码；不是审批格式返回 ``None``，是审批格式但编号非法返回带 ``error`` 的字典。"""
+    """整行解析显式审批码；不是审批格式返回 ``None``，是审批格式但编号非法返回带 ``error`` 的字典。
+
+    容忍开头的「@昵称」「请」、整句括号包裹，以及动词与单号之间 0 个或多个空白 / 冒号 / 逗号 / 顿号；
+    这些宽松写法必须紧跟 ``Q<数字>`` 才算审批，「确认一下数据」「取消叠投那条」之类仍交回参谋。多行消息一律不认。
+    """
     raw = str(text or "").strip()
     if not raw or "\n" in raw:
         return None
-    norm = unicodedata.normalize("NFKC", raw).strip()
-    if norm.endswith("。"):
-        norm = norm[:-1].strip()
+    norm = unicodedata.normalize("NFKC", raw).strip().removesuffix("。").strip()
+    loose = False
+    at = _APPROVAL_AT.match(norm)
+    if at:
+        norm, loose = norm[at.end():], True
+    if norm[:1] in _APPROVAL_WRAP and norm.endswith(_APPROVAL_WRAP[norm[0]]):
+        norm, loose = norm[1:-1].strip().removesuffix("。").strip(), True
+    if norm.startswith("请"):
+        norm, loose = norm[1:], True
     match = _APPROVAL_HEAD.match(norm)
     if not match:
         return None
-    verb, tail = match.group(1), (match.group(2) or "").strip()
-    if not tail:
-        return {"verb": verb, "error": f"「{verb}」后面要带单号，例如「{verb} Q1」或「{verb} Q1-Q3」"}
+    verb, rest = match.group(1), match.group(2)
+    tail = rest[_APPROVAL_SEP.match(rest).end():].strip()
+    if not re.match(r"[Qq]\d", tail):
+        if loose or (rest and not rest[0].isspace()):
+            return None                         # 没紧跟单号的口语交回参谋；只有「确认」「确认 xx」这类老格式回提示
+        if not tail:
+            return {"verb": verb, "error": f"「{verb}」后面要带单号，例如「{verb} Q1」或「{verb} Q1-Q3」"}
     numbers: List[int] = []
     for token in re.split(r"[\s,，、]+", tail):
         if not token:
@@ -266,7 +283,7 @@ def rebuild_plans(engine: Any, store: Any, ref: str, source: str = "fast") -> Li
 def _cards_text(plans: List[Dict[str, Any]], tail: str = "") -> str:
     parts = [p["card_text"] for p in plans]
     if len(plans) > 1:
-        ids = f"{plans[0]['plan_id']}-{plans[-1]['plan_id']}"
+        ids = " ".join(p["plan_id"] for p in plans)      # 逐张 prepare 期间别路可能插单，单号不一定连续，不写首尾区间
         parts.append(f"以上 {len(plans)} 张可一起回「确认 {ids}」按顺序执行。")
     if tail:
         parts.append(tail)
@@ -292,7 +309,7 @@ def format_abort(plan_id: str, extra: Dict[str, Any], message: str) -> str:
 def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast") -> Optional[FastResult]:
     """识别并执行快轨口令；不是快轨口令返回 ``None``（交给 AI 参谋）。参数错误抛 ``ValueError`` 由调用方回群。"""
     body = normalize_command_body(text)
-    if body in ("", "帮助", "help", "？"):
+    if body in ("", "帮助", "help", "?"):              # body 已 NFKC，全角「？」在这里是半角
         return FastResult(HELP_TEXT)
     if body == "体检":
         report, code = engine.doctor()

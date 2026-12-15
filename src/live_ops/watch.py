@@ -31,6 +31,7 @@ from .health_watch import HealthWatch
 from .sentinel import Sentinel
 from .settings import LiveSettings, load_qc_engine, resolve_chat_ref
 
+READABLE_KINDS = ("", "text", "link")      # 中继 chat 行里有真实文字的类型；表情 / 视频 / 文件 / 聊天记录等只有占位符
 PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 
 LOG = logging.getLogger("src.live_ops.watch")
@@ -74,11 +75,14 @@ def split_text(text: str, limit: int = MAX_TEXT) -> List[str]:
 
 
 class ThreadSafeOutbox:
-    """给 ``Outbox`` 套一把可重入锁，并维护单调递增 ``_version`` 供无嵌套锁的快照落盘。"""
+    """给 ``Outbox`` 套一把可重入锁，并维护单调递增 ``_version`` 供无嵌套锁的快照落盘。
 
-    def __init__(self, outbox: Outbox) -> None:
+    ``lock`` 必须与 ``Outbox`` 自己的锁是同一把；群发件箱和管理员发件箱也共用这一把，
+    否则 ``persist`` 回调 ``_save`` 去取另一个发件箱的快照时会交叉取锁死锁。"""
+
+    def __init__(self, outbox: Outbox, lock: Any) -> None:
         self._box = outbox
-        self._lock = threading.RLock()
+        self._lock = lock
         self._version = 0
 
     def load(self, items: List[dict], lost: List[int]) -> None:
@@ -134,9 +138,12 @@ class LiveWatch:
         self._sleep = sleep
         self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + msg, file=sys.stderr, flush=True))
         self.state = store.load_state()
-        self.outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save))
+        outbox_lock = threading.RLock()              # 两个发件箱共用一把锁：_save 要同时取两边快照
+        self.outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
+                                              lock=outbox_lock), outbox_lock)
         self.outbox.load(self.state["outbox"], self.state["lost"])
-        self.admin_outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save))
+        self.admin_outbox = ThreadSafeOutbox(Outbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
+                                                    lock=outbox_lock), outbox_lock)
         self.admin_outbox.load(self.state.get("admin_outbox", []), [])
         self._admin_ref_cache = ""
         self.ages = Ages(self.mono, self.clock)
@@ -144,6 +151,7 @@ class LiveWatch:
         self.live_chat_ref = ""
         self.stopping = False
         self.backoff = 0.0
+        self._reread = False                     # 上一轮读群失败：下一轮不等新事件也要再读
         self._state_lock = threading.RLock()
         self._outbox_saved_ver = -1
         self._admin_saved_ver = -1
@@ -203,8 +211,10 @@ class LiveWatch:
             self.state["cursor"] = max(int(self.state["cursor"] or 0), body["last"])
         touched = body.get("dropped") is True or any(
             e.get("ref") == self.live_chat_ref and e.get("who") == "other" for e in events)
-        if touched and self.live_chat_ref:
+        if (touched or self._reread) and self.live_chat_ref:
+            self._reread = True                      # 游标已推进：读群抛错时留给下一轮补读
             self._read_live_lines()
+            self._reread = False
         self._flush()
         self._save()
 
@@ -292,6 +302,10 @@ class LiveWatch:
         if kind == "voice":
             self.tell("语音不能用于审批或快轨口令，请打字发送（如「确认 Q1」）。")
             return
+        if kind == "image":
+            text = ""                                # 真实中继的图片行文字是占位符「[图片]」
+        elif kind not in READABLE_KINDS:
+            text = ""                                # 只有占位符，交给下面「读不了」
         images: List[str] = []
         if kind == "image" or line.get("has_image"):
             line_id = str(line.get("id"))
@@ -440,18 +454,21 @@ class LiveWatch:
                 text, images = self._tasks.get(timeout=0.2)
             except queue.Empty:
                 continue
-            self._asking = True
             try:
-                reply = self.advisor.ask(text, images)
-            except Exception as e:
-                reply = f"参谋出错了（{type(e).__name__}）"
-            finally:
-                self._asking = False
-            if self.stopping:                       # 退出等待期间慢调用才返回：不再写状态、不再往群里发
-                break
-            # Advisor.ask 已在拼接真实待批卡之前清洗过模型文本；这里不能再整体 scrub，否则会把真卡也抹掉
-            self.tell(reply)
-            self._flush()
+                self._asking = True
+                try:
+                    reply = self.advisor.ask(text, images)
+                except Exception as e:
+                    reply = f"参谋出错了（{type(e).__name__}）"
+                finally:
+                    self._asking = False
+                if self.stopping:                   # 退出等待期间慢调用才返回：不再写状态、不再往群里发
+                    break
+                # Advisor.ask 已在拼接真实待批卡之前清洗过模型文本；这里不能再整体 scrub，否则会把真卡也抹掉
+                self.tell(reply)
+                self._flush()
+            except Exception as e:                  # 发回复或落盘出错：记一笔接着答下一题，线程不能死
+                self.log(f"参谋回复没发成（{type(e).__name__}）")
 
     # ---- 外发与主循环 ----
     def tell(self, text: str, files: Any = ()) -> None:

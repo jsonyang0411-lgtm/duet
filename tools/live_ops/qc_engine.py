@@ -1322,10 +1322,13 @@ class Engine:
             effective = budget if budget is not None else row["budget"]
             if effective is not None:
                 checks.append(self.check_ratio(effective, bid))
-        return {"key": "heat_edit_nobid" if row["mode"] == "nobid" else "heat_edit_custom",
-                "calls": [["heat-edit", args]], "checks": checks, "delta": delta, "fresh": fresh,
-                "targets": [["heat_task", plan, task, row]],
-                "lines": [f"对象：{self._label(row)}", "参数：" + "｜".join(words)]}
+        draft = {"key": "heat_edit_nobid" if row["mode"] == "nobid" else "heat_edit_custom",
+                 "calls": [["heat-edit", args]], "checks": checks, "delta": delta, "fresh": fresh,
+                 "targets": [["heat_task", plan, task, row]],
+                 "lines": [f"对象：{self._label(row)}", "参数：" + "｜".join(words)]}
+        if budget is not None:
+            draft["budget_from"] = row["budget"]          # 预算按出单时的现值落成绝对值：commit 前要核对没变过
+        return draft
 
     def _retarget(self, p: dict, kind: str, plan: str, target: str, command: str, id_args: list, field: str,
                   key: str, what: str) -> dict:
@@ -1534,6 +1537,8 @@ class Engine:
             "created_at": now.isoformat(timespec="seconds"), "expires_at": expires.isoformat(timespec="seconds"),
             "expires_ts": expires.timestamp(), "requester": requester, "source": source,
         }
+        if "budget_from" in draft:
+            plan["budget_from"] = draft["budget_from"]
         plan_id = self._save_new_plan(plan)
         minutes = max(1, round(self.limits["approval"]["plan_ttl_sec"] / 60))
         shown = [c for c in checks if c["rule"] != "account_bound"]
@@ -1663,6 +1668,13 @@ class Engine:
         if failed:
             raise EngineError(EXIT_LIMIT_REJECTED, "被硬风控拦截：" + "；".join(c["detail"] for c in failed),
                               violations=[c["rule"] for c in failed], checks=checks)
+        if "budget_from" in plan:                                              # 改预算：现读一次，基线变了就不按旧值写
+            target = plan["targets"][0]
+            before = plan["budget_from"]
+            now = self.read_target(target["kind"], target["plan_id"], target["id"])["budget"]
+            if (before is None) != (now is None) or (before is not None and abs(now - before) > EPS):
+                shown = lambda v: "?" if v is None else f"¥{fmt(v)}"            # noqa: E731
+                raise usage(f"{plan_id} 出单时预算 {shown(before)}，现在是 {shown(now)}，已经变了，没有执行；请重新出单")
         fresh = self.limits["fresh_read"]
         if plan["requires_fresh_read"] and fresh["enabled"] and not force_close:    # 5 / 风控 6. 关前重读
             read_at = self.clock()

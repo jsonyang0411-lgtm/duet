@@ -453,6 +453,31 @@ def test_new_order_before_stop_aborts_41_then_force_close(engine, fake):
     assert engine.ledger_rows()[-1]["force_close"] is True
 
 
+def test_budget_edit_commits_when_budget_unchanged(engine, fake):
+    plan = engine.prepare("heat_edit", {"task": NOBID, "add_budget": 200})
+    assert approve(engine, plan)["state"] == "verified_success"
+    sent = fake.executed()[0]
+    assert sent[sent.index("--budget") + 1] == "300"
+
+
+@pytest.mark.parametrize("params", [{"add_budget": 200}, {"budget": 300}])
+def test_budget_changed_before_commit_is_refused(engine, fake, params):
+    plan = engine.prepare("heat_edit", {"task": NOBID, **params})        # 出单时 ¥100 → ¥300
+    fake.tasks[NOBID]["budgetYuan"] = 1000                                # 批准前被手动改成 ¥1000
+    error = refused(qc.EXIT_USAGE, approve, engine, plan)
+    assert "1000" in error.message and "重新出单" in error.message
+    assert fake.executed() == [] and engine.ledger_rows() == []
+
+
+def test_second_add_budget_on_the_same_baseline_is_refused(engine, fake):
+    first = engine.prepare("heat_edit", {"task": NOBID, "add_budget": 100})
+    second = engine.prepare("heat_edit", {"task": NOBID, "add_budget": 100})   # 两张都按 ¥100 基线算成 ¥200
+    approve(engine, first)
+    fake.tasks[NOBID]["budgetYuan"] = 200
+    refused(qc.EXIT_USAGE, approve, engine, second)
+    assert len(fake.executed()) == 1 and engine.ledger()["session_added_budget_yuan"] == 100
+
+
 def test_fresh_read_passes_when_nothing_changed(engine, fake):
     approve(engine, engine.prepare("heat_stop", {"task": NOBID}))
     assert len(fake.executed()) == 1

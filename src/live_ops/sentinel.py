@@ -220,6 +220,15 @@ class Sentinel:
                 self._alert(f"{key}:err", f"🚨 #{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单，"
                                           f"但关停单没出成：{err.message}。请到千川页面手动处理。", ts)
                 continue
+            orders = (plan.get("baseline_metrics") or {}).get("orders")
+            if orders != 0:
+                # 快照可能是旧看板；prepare 现读到已出单（或读不到单数）就作废这张单：登记成 cancelled，
+                # 既不会被「确认」批掉，也不挡后面的止损；观察记录清零重新计时
+                self.store.register(plan, source="sentinel")
+                self.store.mark(plan["plan_id"], "cancelled", {"why": f"现读成交 {orders} 单，不出止损单"})
+                watch.pop(task_id, None)
+                self.log(f"#{task['short_no']} 快照 0 单但现读 {orders} 单，作废 {plan['plan_id']}，不推送")
+                continue
             self.store.register(plan, source="sentinel")
             self.notify(f"🚨 止损预警：#{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单"
                         f"（满 {int(confirm_sec)}s 二次确认仍 0 单，阈值 ¥{self.qc.fmt(task['stop_loss_threshold'])}）\n"
