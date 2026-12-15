@@ -359,6 +359,26 @@ def test_without_a_mount_url_no_path_is_a_mount_and_a_bad_one_is_refused(shop, m
                            ).mount() == ("/yang", "form.example.com", False)
 
 
+def test_the_per_client_limits_are_settings_for_a_site_whose_visitors_share_one_address(make_app):
+    env = {"SAMPLE_SITE_ADMIN_TOKEN": TOKEN}
+    cfg = Config.from_env(env)
+    assert (cfg.rate_page, cfg.rate_asset, cfg.rate_post, cfg.general_per_client) == (
+        (300, 300), (3000, 300), (30, 600), (3, 86400))
+    cfg = Config.from_env({**env, "SAMPLE_SITE_RATE_PAGE": "6000/300", "SAMPLE_SITE_RATE_ASSET": " 150000/300 ",
+                           "SAMPLE_SITE_RATE_POST": "600/600", "SAMPLE_SITE_GENERAL_PER_CLIENT": "300/86400"})
+    assert (cfg.rate_page, cfg.rate_asset, cfg.rate_post, cfg.general_per_client) == (
+        (6000, 300), (150000, 300), (600, 600), (300, 86400))
+    for name in ("SAMPLE_SITE_RATE_PAGE", "SAMPLE_SITE_RATE_ASSET", "SAMPLE_SITE_RATE_POST",
+                 "SAMPLE_SITE_GENERAL_PER_CLIENT"):
+        for bad in ("3000", "0/300", "300/0", "many/300", "3000/300/1", "-1/300"):
+            with pytest.raises(ValueError):
+                Config.from_env({**env, name: bad})
+    # the setting is the limit the site keeps: three pictures, the fourth is refused
+    shop = Client(make_app(rate_asset=(3, 300)))
+    url = shop.app.static_urls["catalog_js"]
+    assert [shop.get(url).code for _ in range(4)] == [200, 200, 200, 429]
+
+
 def test_the_access_log_cuts_a_token_under_the_mount_path_too(make_app):
     import logging
     import threading

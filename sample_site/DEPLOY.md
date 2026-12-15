@@ -169,8 +169,14 @@ ls -l /var/lib/sample-site/backups/                   # 文件 0600、目录 070
 | `SAMPLE_SITE_PORT` | | `8080` | 监听端口 |
 | `SAMPLE_SITE_MOUNT_URL` | | 不填 | 网站同时挂在别人域名的一个路径下时填那个地址，如 `https://form.example.com/yang`（对方的反向代理把 `/yang/...` 原样转过来，不去掉前缀）。填了以后，从这个路径进来的页面里的地址、跳转、Cookie 都带上前缀，经它建的链接也是这个地址；网站自己的地址照常能用 |
 | `SAMPLE_SITE_TRUST_PROXY` | | `0` | 前面有反向代理时设 `1`：只有从本机 / 内网地址（就是反向代理）来的请求，才认它带的 X-Forwarded-For 等（用来限流） |
+| `SAMPLE_SITE_RATE_PAGE` | | `300/300` | 同一个访客地址打开页面的上限，写成 `次数/秒数` |
+| `SAMPLE_SITE_RATE_ASSET` | | `3000/300` | 同一个访客地址取图片、样式的上限（把全部款式滑一遍约一千张图） |
+| `SAMPLE_SITE_RATE_POST` | | `30/600` | 同一个访客地址提交表单的上限 |
+| `SAMPLE_SITE_GENERAL_PER_CLIENT` | | `3/86400` | 同一个访客地址在一个通用链接上能提交几份 |
 | `SAMPLE_SITE_RETENTION_DAYS` | | `90` | 收货信息最多保留几天 |
 | `SAMPLE_SITE_BRAND` | | `ACE7CN` | 页面顶上的品牌名 |
+
+**访客都从同一个地址进来时要调大上面四个上限。** 服务器在端口映射 / NAT 后面、网站看到的访客地址全是网关那一个时（在服务器上 `ss -tn sport = :端口` 看到的对端都是同一个内网地址），这些「每个访客」的上限就变成全站合计：三四位达人同时把款式滑一遍，图片就开始报 429；一个通用链接一天只收得下 3 份。这种情况按全站的量来写，如 `SAMPLE_SITE_RATE_ASSET=150000/300`、`SAMPLE_SITE_RATE_PAGE=6000/300`、`SAMPLE_SITE_RATE_POST=600/600`、`SAMPLE_SITE_GENERAL_PER_CLIENT=300/86400`。
 
 管理口令至少 32 个字符、不能有空格、至少 8 种不同的字符；示例文件里的占位写法和 `xxxx…`、`abcabc…` 这种都会被拒绝，网站不启动。生成一个：
 

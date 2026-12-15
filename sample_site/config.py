@@ -139,6 +139,17 @@ class Config:
                 return True
             raise ConfigError("%s 只能是 0 或 1" % name)
 
+        def _rate(name, default):
+            # "COUNT/SECONDS".  Behind a port mapping or NAT every visitor has the gateway's address: the limits "per
+            # client" are then the whole site's, and the defaults (one visitor's) turn real visitors away.
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                return default
+            found = re.match(r"^(\d{1,9})/(\d{1,9})$", raw)
+            if not found or not int(found.group(1)) or not int(found.group(2)):
+                raise ConfigError("%s 要写成 次数/秒数，如 3000/300" % name)
+            return int(found.group(1)), int(found.group(2))
+
         web_password = (env.get("SAMPLE_SITE_ADMIN_WEB_PASSWORD") or "").strip()
         web_file = (env.get("SAMPLE_SITE_ADMIN_WEB_PASSWORD_FILE") or "").strip()
         if not web_password and web_file:
@@ -158,5 +169,9 @@ class Config:
             trust_proxy=_bool("SAMPLE_SITE_TRUST_PROXY"),
             brand=(env.get("SAMPLE_SITE_BRAND") or "").strip() or "ACE7CN",
             admin_web_password=web_password,
+            rate_page=_rate("SAMPLE_SITE_RATE_PAGE", cls.rate_page),
+            rate_asset=_rate("SAMPLE_SITE_RATE_ASSET", cls.rate_asset),
+            rate_post=_rate("SAMPLE_SITE_RATE_POST", cls.rate_post),
+            general_per_client=_rate("SAMPLE_SITE_GENERAL_PER_CLIENT", cls.general_per_client),
         )
         return cfg.validate()
