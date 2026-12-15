@@ -31,7 +31,8 @@ DOWN = "达人档案读不了"
 @pytest.fixture
 def d(tmp_path, monkeypatch):
     door = Door(tmp_path, monkeypatch, begin=False, ours=False)
-    dossier_tools.register(door.registry, door.settings)
+    door.settings.ships_fast_path = False      # (P10: the looks a parcel gets from the model, whose guards these are; code's
+    dossier_tools.register(door.registry, door.settings)                       # own notices: tests/test_agent_p10_ships_fast.py)
     door.script = Script(printed())
     door.w = door.watcher(ships=S.Ships(door.settings, run=door.script, clock=door.clock))
     door.w.start()

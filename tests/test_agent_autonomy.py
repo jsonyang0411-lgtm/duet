@@ -876,10 +876,12 @@ def test_the_acknowledgement_is_not_typed_at_night_and_not_in_manual(d):
     assert len(d.relay.sends_to(GROUP)) == 1
 
 
-def test_the_parcel_s_notice_waits_for_the_morning_too(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fast", [True, False], ids=["code-s-own-words", "the-model-s-words"])
+def test_the_parcel_s_notice_waits_for_the_morning_too(tmp_path, monkeypatch, fast):
     from src.agent.dossier import Dossiers
     script = Script(printed())
     door = AutoDoor(tmp_path, monkeypatch, ships=None)
+    door.settings.ships_fast_path = fast                      # (P10: a plain parcel to a chat of her file is code's own notice)
     try:
         door.w = door.watcher(ships=ships_mod.Ships(door.settings, run=script, clock=door.clock))
         door.w.start()
@@ -893,8 +895,11 @@ def test_the_parcel_s_notice_waits_for_the_morning_too(tmp_path, monkeypatch):
         door.operator_says("托管模式 全自动")
         door.operator_says("回执实时")
         door.at(NIGHT)
-        words = "老师，样品已发出～\n中通 ZT0000000011"
-        door.client.replies += [rep("", ("propose_wechat_send", {"chat": GROUP, "text": words, "auto_ok": True})), rep("已同步")]
+        if fast:
+            words = "老师，快递单号出来了：中通 ZT0000000011"
+        else:
+            words = "老师，样品已发出～\n中通 ZT0000000011"
+            door.client.replies += [rep("", ("propose_wechat_send", {"chat": GROUP, "text": words, "auto_ok": True})), rep("已同步")]
         script.put(printed(out(NO1)))
         door.step(20 * 60)
         row, = door.schedule()
@@ -903,6 +908,7 @@ def test_the_parcel_s_notice_waits_for_the_morning_too(tmp_path, monkeypatch):
         door.at(row["deliver_at"] + 1)
         door.step()
         assert door.relay.sends_to(GROUP) == [words]
+        assert (door.client.calls == []) is fast                                           # (code's own notice asked no model)
     finally:
         door.stop()
 

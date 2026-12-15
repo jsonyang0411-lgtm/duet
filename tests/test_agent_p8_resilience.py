@@ -536,8 +536,10 @@ def test_the_chats_of_a_creator_by_her_account_or_her_exact_name(tmp_path):
 
 @pytest.fixture
 def sd(tmp_path, monkeypatch):
-    """The door of tests/test_agent_watch_ships.py: a watcher that asks a scripted ERP."""
+    """The door of tests/test_agent_watch_ships.py: a watcher that asks a scripted ERP, and whose parcels are looked at by
+    the model (P10's code-only notices are switched off here: tests/test_agent_p10_ships_fast.py)."""
     door = Door(tmp_path, monkeypatch, begin=False)
+    door.settings.ships_fast_path = False
     door.script = Script(printed())
     door.w = door.watcher(ships=S.Ships(door.settings, run=door.script, clock=door.clock))
     door.w.start()

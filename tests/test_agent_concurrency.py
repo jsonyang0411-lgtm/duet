@@ -376,7 +376,8 @@ def test_concurrency_config_defaults_and_validation(tmp_path):
     path = tmp_path / "config.json"
     path.write_text("{}", encoding="utf-8")
     loaded = agent_settings.load(path)
-    assert agent_settings.concurrency_of(loaded) == {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
+    assert agent_settings.concurrency_of(loaded) == {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True,
+                                                     "bg_workers": 1}
     path.write_text(json.dumps({"agent": {"concurrency": {"chat_workers": 1, "tool_workers": 2,
                                                             "enable_async_operator": False}}}), encoding="utf-8")
     assert agent_settings.concurrency_of(agent_settings.load(path))["chat_workers"] == 1

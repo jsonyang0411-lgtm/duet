@@ -56,7 +56,17 @@
                                   # every card waits for 「执行」; semi = the private / group switches as before; full = routine
                                   # replies, standard orders and platform actions are carried out by code, the rest is a card.
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
+      "ships_fast_path": true,         # P10: a parcel's news that code can settle alone takes no model turn: nobody to tell it to
+                                  # (no dossier / no linked chat: code tells the operator once in 7 days, with the candidate chats
+                                  # and 「忽略 尾号」), and a standard 「sent」 for her one linked chat (code checks the chat for the
+                                  # waybills, then files the usual notice through Proposals); false = every event is a look as before
+      "suppress_stale_on_again": true, # P10: she wrote again while a look of her chat ran: what it proposed from the older lines
+                                  # (sends, comparison sheets, notices; no order, no platform action) is dropped and the next look
+                                  # answers with everything; at most twice in a row
     }
+
+``concurrency.bg_workers`` (P10, 1–4): the looks at parcels and picking-site submissions run on a pool of their own, so they
+never take a place of the chats' ``chat_workers``; the ERP and the site are polled on a thread of their own too.
 
 ``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds),
 ``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves) or ``low`` (the
@@ -123,12 +133,15 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
             "own_public_phones": [], "return_address": "", "rate_requeue_sec": [60.0, 120.0], "rate_requeue_max": 10,
             "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
-                                 "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []}}
+                                 "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
+            # P10 (typed fields too)
+            "ships_fast_path": True, "suppress_stale_on_again": True}
 SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
 SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
 RETURN_ADDRESS_MAX = 400
 _COURIER = re.compile(r"^[A-Za-z0-9_.\-]{1,30}$")   # a courier code of 聚水潭 (SF, ZTO …), as ``platforms.jst_logistics`` writes them
-CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
+CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True, "bg_workers": 1}
+BG_WORKERS_MAX = 4                                   # (P10: the parcels' and submissions' own pool: 1–4)
 AUTONOMY_MODES = ("manual", "semi", "full")
 RECEIPT_MODES = ("realtime", "compact")
 QUIET_KINDS = ("auto_send", "auto_ack", "ships")
@@ -203,6 +216,8 @@ class Settings:
     rate_requeue_sec: Tuple[float, float] = (60.0, 120.0)   # watch._requeue_rate: the window a rate-limited look waits in
     rate_requeue_max: int = 10                         # … and how often in a row (0 = never)
     sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
+    ships_fast_path: bool = True                       # watch._ships_fast: a parcel's news code settles alone takes no model turn
+    suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
 
     @property
     def agent_home(self) -> Path:
@@ -515,6 +530,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
             raise SettingsError(f"config.json 的 agent.concurrency 里有不认识的项：{'、'.join(unknown)}")
         _int(concurrency.get("chat_workers"), 3, 1, 32, "concurrency.chat_workers")
         _int(concurrency.get("tool_workers"), 4, 1, 32, "concurrency.tool_workers")
+        _int(concurrency.get("bg_workers"), 1, 1, BG_WORKERS_MAX, "concurrency.bg_workers")
         if "enable_async_operator" in concurrency and not isinstance(concurrency["enable_async_operator"], bool):
             raise SettingsError("config.json 的 agent.concurrency.enable_async_operator 要是 true 或 false")
     if section.get("autonomy") is not None:
@@ -563,6 +579,12 @@ def load(config_file: Optional[Path] = None) -> Settings:
     logistics = section.get("sample_logistics")
     if logistics is not None:
         check_sample_logistics(logistics, config.get("platforms"))
+    switches = {}
+    for key in ("ships_fast_path", "suppress_stale_on_again"):
+        value = section.get(key)
+        if value is not None and not isinstance(value, bool):
+            raise SettingsError(f"config.json 的 agent.{key} 要是 true 或 false")
+        switches[key] = DEFAULTS[key] if value is None else value
     return Settings(
         home=base, config=config, config_file=path, provider=provider_of(config),
         max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
@@ -585,7 +607,8 @@ def load(config_file: Optional[Path] = None) -> Settings:
         own_public_phones=own, return_address=address,
         rate_requeue_sec=(float(window[0]), float(window[1])),
         rate_requeue_max=_int(section.get("rate_requeue_max"), DEFAULTS["rate_requeue_max"], 0, 100, "rate_requeue_max"),
-        sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()})
+        sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()},
+        **switches)
 
 
 def prepare(settings: Settings) -> None:

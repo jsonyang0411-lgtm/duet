@@ -26,6 +26,8 @@ NO1, NO2 = "YP2612010000001", "YP2612010000002"
 @pytest.fixture
 def d(tmp_path, monkeypatch):
     door = Door(tmp_path, monkeypatch, begin=False)
+    door.settings.ships_fast_path = False      # (P10: these are the looks a parcel gets when code cannot settle it alone; the
+                                               #  code-only paths are tests/test_agent_p10_ships_fast.py's)
     door.script = Script(printed())
     door.focus = []
     door.registry.add(Tool("probe", "看 ctx", {"type": "object", "properties": {}}, READ,
@@ -245,14 +247,15 @@ def test_the_looks_for_parcels_count_in_the_hours_allowance_and_when_it_is_used_
     assert d.told() == ["寄样有 1 个单子有动静，没有看（这一小时看的次数用完了）：请你到聚水潭看一眼"]
 
 
-def test_a_look_for_a_parcel_and_a_look_at_a_chat_in_the_same_step_both_run_the_parcel_first(d):
+def test_a_look_for_a_parcel_and_a_look_at_a_chat_in_the_same_step_both_run_the_chat_first(d):
+    # P10: the chats go first (a parcel's news never makes her wait), then the parcels
     baseline(d, waiting())
     d.relay.event(HER, "other", at=T0)
     d.step()
     d.client.replies += [rep("不用做什么"), rep("不用做什么")]
     poll(d, out())
-    assert len(d.client.calls) == 2 and d.first_text(0).startswith("【寄样有动静】") and d.first_text(1).startswith("【微信里有新消息】")
-    assert "私聊，ref " + HER in d.first_text(1) and d.w.state["pending"] == {}
+    assert len(d.client.calls) == 2 and d.first_text(0).startswith("【微信里有新消息】") and d.first_text(1).startswith("【寄样有动静】")
+    assert "私聊，ref " + HER in d.first_text(0) and d.w.state["pending"] == {}
 
 
 # ── how it is started ──

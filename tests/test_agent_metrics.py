@@ -43,7 +43,8 @@ LINE = re.compile(
     r'\{"ts":\d{1,10}(\.\d{1,3})?,"source":"(operator|look|ships|sites)","steps":\d{1,9},"seconds":\d{1,6}(\.\d{1,2})?,'
     r'"tokens_in":\d{1,9},"tokens_out":\d{1,9},"cache_read":\d{1,9},"cache_write":\d{1,9},'
     r'"outcome":"(auto_done|card|noop|error|rate_requeued)","quiet_deferred":(true|false),"scrub_fallback":(true|false),'
-    r'"concurrency_peak":\d{1,5}\}')
+    r'"concurrency_peak":\d{1,5},"settle_wait_sec":\d{1,6}(\.\d{1,2})?,"queue_wait_sec":\d{1,6}(\.\d{1,2})?,'
+    r'"prefetch_sec":\d{1,6}(\.\d{1,2})?\}')
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +69,8 @@ def rows(settings):
 
 def row(outcome="noop", source="look", ts=NOW, **more):
     return {"ts": ts, "source": source, "outcome": outcome, "steps": 1, "seconds": 1.0, "tokens_in": 0, "tokens_out": 0,
-            "cache_read": 0, "cache_write": 0, "quiet_deferred": False, "scrub_fallback": False, "concurrency_peak": 1, **more}
+            "cache_read": 0, "cache_write": 0, "quiet_deferred": False, "scrub_fallback": False, "concurrency_peak": 1,
+            "settle_wait_sec": 0.0, "queue_wait_sec": 0.0, "prefetch_sec": 0.0, **more}
 
 
 # ── one line ──
@@ -79,7 +81,8 @@ def test_a_line_has_exactly_the_fields_and_the_file_is_private(tmp_path):
                        cache_write=40, quiet_deferred=True, scrub_fallback=False, concurrency_peak=2, now=NOW + 0.12345)
     assert written == {"ts": round(NOW + 0.12345, 3), "source": "look", "steps": 3, "seconds": 12.35, "tokens_in": 1200,
                        "tokens_out": 80, "cache_read": 900, "cache_write": 40, "outcome": "auto_done", "quiet_deferred": True,
-                       "scrub_fallback": False, "concurrency_peak": 2}
+                       "scrub_fallback": False, "concurrency_peak": 2, "settle_wait_sec": 0.0, "queue_wait_sec": 0.0,
+                       "prefetch_sec": 0.0}
     assert tuple(written) == X.FIELDS and rows(s) == [written] and LINE.fullmatch(raw(s)[0])
     assert X.read(s) == [written]
     if sys.platform != "win32":
@@ -419,7 +422,10 @@ def test_a_look_that_does_nothing_leaves_one_line_of_numbers(d):
     d.now_look()
     assert lines(d) == [{"ts": d.clock(), "source": "look", "steps": 2, "seconds": 5.0, "tokens_in": 2100, "tokens_out": 28,
                          "cache_read": 900, "cache_write": 900, "outcome": "noop", "quiet_deferred": False,
-                         "scrub_fallback": False, "concurrency_peak": 1}]
+                         "scrub_fallback": False, "concurrency_peak": 1,
+                         "settle_wait_sec": 8.0, "queue_wait_sec": 17.0, "prefetch_sec": 0.0}]
+    # (P10: her one line waited out the private chat's 8 quiet seconds; the door's next step came 25 seconds after it, so
+    # the look started 17 seconds after it was due; the fake clock does not move while the chats are read beforehand)
     assert LINE.fullmatch(raw(d.settings)[0])
     if sys.platform != "win32":
         assert X.path_of(d.settings).stat().st_mode & 0o777 == 0o600
@@ -501,7 +507,8 @@ def test_the_operators_turn_leaves_a_line_and_his_command_lines_leave_none(d):
 
 def test_a_parcel_s_look_and_a_submission_s_look_have_their_own_source(tmp_path, monkeypatch):
     door = AutoDoor(tmp_path, monkeypatch, ships=None)
-    try:
+    door.settings.ships_fast_path = False                    # (P10: a parcel without a file would be code's alone, and code's own
+    try:                                                     # answer is no session and no line: tests/test_agent_p10_ships_fast.py)
         door.script = Script(printed())
         door.w = door.watcher(ships=ships_mod.Ships(door.settings, run=door.script, clock=door.clock))
         door.w.start()
@@ -612,7 +619,8 @@ def test_the_status_ends_with_today_s_figures(d):
     d.operator_says("自动状态")
     said = d.told()[-1].splitlines()
     assert said[4] == "今天自动办了 2 件，发确认卡 1 张｜待发定时 1 条（其中静默顺延 1 条）"
-    assert said[5] == "今日指标：处理 4 次｜均 2.0 步｜P50 4.0 秒｜自动闭环 67%｜缓存命中 79%｜静默顺延 1 次｜待发定时 1 条"
+    assert said[5] == "今日指标：处理 4 次｜均 2.0 步｜P50 4.0 秒｜自动闭环 67%｜缓存命中 79%｜静默顺延 1 次｜待发定时 1 条｜排队P50 17.0 秒"
+    assert today["p50_queue_wait"] == 17.0 and today["p50_settle_wait"] == 8.0 and today["p50_prefetch"] == 0.0
     assert len(said) == 6 and len(lines(d)) == 4                                          # (asking for the status is no session)
     d.operator_says("托管状态")                                                           # (the other spelling of the same question)
     assert d.told()[-1].splitlines()[5] == said[5]
@@ -622,6 +630,7 @@ def test_the_status_ends_with_today_s_figures(d):
 
 def test_nothing_of_a_chat_a_creator_an_order_or_a_file_reaches_the_file(tmp_path, monkeypatch):
     door = AutoDoor(tmp_path, monkeypatch, ships=None)
+    door.settings.ships_fast_path = False                                                 # (the parcel's look is the model's here)
     try:
         door.script = Script(printed())
         door.w = door.watcher(ships=ships_mod.Ships(door.settings, run=door.script, clock=door.clock))
