@@ -88,6 +88,7 @@ def test_the_bot_answering_503_or_not_at_all_to_a_send_keeps_the_mail_and_the_do
 # ── H4a: the outbox is in watch.json ──
 
 def test_a_card_in_the_outbox_goes_out_after_a_restart_and_is_gone_from_the_file_once_delivered(d):
+    d.settings.card_style = "verbose"                 # (the summary behind the card: compact sends the card alone)
     proposing_run(d)
     real = d.w.relay.deliver
 
@@ -125,6 +126,7 @@ def test_a_second_ctrl_c_in_the_middle_of_a_look_still_gives_the_operator_the_ca
 
 @pytest.mark.parametrize("outcome", ["failed:send_error", "expired:ttl_sec", "indeterminate:restart"])
 def test_a_card_that_the_bot_could_not_send_is_sent_again_under_a_new_id(d, outcome):
+    d.settings.card_style = "verbose"                 # (the summary behind the card: compact sends the card alone)
     d.relay.outcomes = [outcome]                      # the first send (the card) ends so
     proposing_run(d)
     d.look()
@@ -139,6 +141,7 @@ def test_a_card_that_the_bot_could_not_send_is_sent_again_under_a_new_id(d, outc
 
 
 def test_a_card_that_cannot_be_delivered_after_all_its_tries_is_remembered_and_the_operator_is_told_when_a_message_gets_through(d):
+    d.settings.card_style = "verbose"                 # (the summary behind the card: compact sends the card alone)
     d.relay.outcomes = ["failed:send_error"] * outbox_mod.MAX_TRIES
     proposing_run(d)
     d.look()
@@ -153,6 +156,7 @@ def test_a_card_that_cannot_be_delivered_after_all_its_tries_is_remembered_and_t
 
 
 def test_a_refusal_of_the_operators_chat_is_tried_five_times_and_then_remembered_not_dropped_silently(d, monkeypatch):
+    d.settings.card_style = "verbose"                 # (the summary behind the card: compact sends the card alone)
     proposing_run(d)
     refuse_operator_sends(d, monkeypatch, 404, {"error": "not found", "why": "这个号的聊天列表里没有这个 ref"}, until=lambda: d.clock() > T0 + 2000)
     d.look()

@@ -74,8 +74,8 @@ def test_a_creators_line_becomes_a_card_and_the_operators_approval_types_it_once
         w.step(0)
         assert len(script.calls) == 3
         cards = [v for kind, chat, v, _ in door.sent if chat == ADMIN]
-        assert len(cards) == 2 and cards[0].startswith("【确认卡】") and "确认卡 #5001" in cards[0] and f"第 1 条（共 1 条）：{OK_TEXT}" in cards[0]
-        assert cards[1] == "【助手说的话，不是确认卡】\n提议了一条回复"        # (the card first, then the model's words)
+        assert len(cards) == 1 and cards[0].startswith("【确认卡】") and "确认卡 #5001" in cards[0] and f"内容：{OK_TEXT}" in cards[0]
+        assert "提议了一条回复" not in cards[0]                          # (P12 compact: the card alone, no summary after it)
         assert [v for kind, chat, v, _ in door.sent if chat == HER] == []         # (nothing went to her: only proposed)
 
         # the operator answers in his own chat

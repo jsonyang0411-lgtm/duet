@@ -475,9 +475,16 @@ def test_a_line_scrubbed_quietly_out_of_a_summary_is_counted_too(d):
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})),
                          rep("都列好了，等你看一下。\n回「执行 5001」就行")]
     d.now_look()
-    card, summary = d.told()                                                              # (P11: the words stay, the line goes)
-    assert card.startswith(C + "确认卡 #5002") and summary.endswith("\n都列好了，等你看一下。") and SCRUBBED not in summary
+    card, = d.told()                                                                      # (P12 compact: the summary is kept, not
+    assert card.startswith(C + "确认卡 #5002")                                             #  sent; its card line is counted all the same)
     assert [(r["outcome"], r["scrub_fallback"]) for r in lines(d)] == [("card", True)]
+    d.settings.card_style = "verbose"
+    d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT + "～"})),
+                         rep("都列好了，等你看一下。\n回「执行 5001」就行")]
+    d.now_look()
+    card, summary = d.told()[-2:]                                                         # (P11: the words stay, the line goes)
+    assert card.startswith(C + "确认卡 #5003") and summary.endswith("\n都列好了，等你看一下。") and SCRUBBED not in summary
+    assert [(r["outcome"], r["scrub_fallback"]) for r in lines(d)] == [("card", True), ("card", True)]
 
 
 def test_words_that_were_scrubbed_away_whole_are_counted(d):
@@ -641,6 +648,7 @@ def test_the_status_ends_with_today_s_figures(d):
 def test_nothing_of_a_chat_a_creator_an_order_or_a_file_reaches_the_file(tmp_path, monkeypatch):
     door = AutoDoor(tmp_path, monkeypatch, ships=None)
     door.settings.ships_fast_path = False                                                 # (the parcel's look is the model's here)
+    door.settings.card_style = "verbose"                                                  # (the summary full of names is sent too)
     try:
         door.script = Script(printed())
         door.w = door.watcher(ships=ships_mod.Ships(door.settings, run=door.script, clock=door.clock))

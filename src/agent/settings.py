@@ -65,6 +65,14 @@
       "suppress_stale_on_again": true, # P10: she wrote again while a look of her chat ran: what it proposed from the older lines
                                   # (sends, comparison sheets, notices; no order, no platform action) is dropped and the next look
                                   # answers with everything; at most twice in a row
+      "card_style": "compact",         # P12: compact = a card says what is decided and nothing twice (a send's boilerplate, a
+                                  # filled file's every new cell: counted, only what it overwrites and its warnings one by one;
+                                  # the 图 lines of what goes with the card), and a look's summary after a card is not sent;
+                                  # verbose = every line as before (the full record stays beside the file either way)
+      "quick_answer_hours": 24,        # P12: a return 图鉴 / comparison sheet / decision card sent to the operator can be answered
+                                  # this long (1–72) with 「退样 1A 2C」「认款 1A」「全对」「按推荐」「1B 2A」 (picks.py)
+      "sheet_repeat_hours": 24,        # P12: the same pictures in the same chat within this long (0–168; 0 = off) get the
+                                  # comparison sheet's answer again, without a new sheet sent to the operator (sheetseen.py)
     }
 
 ``concurrency.bg_workers`` (P10, 1–4): the looks at parcels and picking-site submissions run on a pool of their own, so they
@@ -139,7 +147,9 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             # P10 (typed fields too)
             "ships_fast_path": True, "suppress_stale_on_again": True,
             # P11 (a typed field too)
-            "ship_note_days": 14}
+            "ship_note_days": 14,
+            # P12 (typed fields too)
+            "card_style": "compact", "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0}
 SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
 SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
 RETURN_ADDRESS_MAX = 400
@@ -148,6 +158,7 @@ CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_oper
 BG_WORKERS_MAX = 4                                   # (P10: the parcels' and submissions' own pool: 1–4)
 AUTONOMY_MODES = ("manual", "semi", "full")
 RECEIPT_MODES = ("realtime", "compact")
+CARD_STYLES = ("compact", "verbose")                  # P12: agent.card_style
 QUIET_KINDS = ("auto_send", "auto_ack", "ships")
 AUTONOMY_DEFAULTS: Dict[str, Any] = {
     "mode": "semi",                                     # manual | semi | full (the operator's 「托管模式 …」 overrides it in watch.json)
@@ -225,6 +236,9 @@ class Settings:
     ships_fast_path: bool = True                       # watch._ships_fast: a parcel's news code settles alone takes no model turn
     suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
     ship_note_days: int = 14                           # dossier_update(on_ship_note): how long the words wait for her next waybill
+    card_style: str = "compact"                        # P12: compact = cards without what they say twice; verbose = as before
+    quick_answer_hours: float = 24.0                   # picks.py: how long a sheet's map / a decision card can be answered
+    sheet_repeat_hours: float = 24.0                   # sheetseen.py: the same pictures in one chat get no new sheet (0 = off)
 
     @property
     def agent_home(self) -> Path:
@@ -586,6 +600,15 @@ def load(config_file: Optional[Path] = None) -> Settings:
     logistics = section.get("sample_logistics")
     if logistics is not None:
         check_sample_logistics(logistics, config.get("platforms"))
+    hours = {}
+    for key, low, high in (("quick_answer_hours", 1, 72), ("sheet_repeat_hours", 0, 168)):
+        value = section.get(key)
+        if value is not None and (not _real(value) or not low <= value <= high):
+            raise SettingsError(f"config.json 的 agent.{key} 要是 {low} 到 {high} 的小时数")
+        hours[key] = float(DEFAULTS[key] if value is None else value)
+    style = section.get("card_style")
+    if style is not None and style not in CARD_STYLES:
+        raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列）")
     switches = {}
     for key in ("ships_fast_path", "suppress_stale_on_again"):
         value = section.get(key)
@@ -616,7 +639,15 @@ def load(config_file: Optional[Path] = None) -> Settings:
         rate_requeue_max=_int(section.get("rate_requeue_max"), DEFAULTS["rate_requeue_max"], 0, 100, "rate_requeue_max"),
         sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()},
         ship_note_days=_int(section.get("ship_note_days"), DEFAULTS["ship_note_days"], 1, 60, "ship_note_days"),
+        card_style=DEFAULTS["card_style"] if style is None else style,
+        quick_answer_hours=hours["quick_answer_hours"], sheet_repeat_hours=hours["sheet_repeat_hours"],
         **switches)
+
+
+def compact_cards(settings: Any) -> bool:
+    """P12: does this machine show compact cards (``agent.card_style``; the default, also for a settings object without the
+    field)?  ``verbose`` keeps every line as before."""
+    return getattr(settings, "card_style", DEFAULTS["card_style"]) != "verbose"
 
 
 def prepare(settings: Settings) -> None:

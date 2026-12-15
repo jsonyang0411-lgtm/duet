@@ -97,6 +97,7 @@ def test_the_eight_characters_are_the_line(d):
 
 
 def test_a_summary_after_a_card_keeps_its_words(d):
+    d.settings.card_style = "verbose"                     # (P12: a compact card sends no summary: tests/test_agent_p12_cards.py)
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})),
                          rep("列好了一条回复，等你看。\n（卡号见确认卡）")]
     d.look()

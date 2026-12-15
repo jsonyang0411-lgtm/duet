@@ -48,7 +48,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_M
                     DocKind, Kind, Outcome, OrderKind, PlatformKind, Preview, digest_of, plain, preview_now, refusal, safe,
                     state_name, tail)
 from .sendkind import SendKind
-from .settings import own_phones
+from .settings import compact_cards, own_phones
 from .words import CARD_MARK
 
 
@@ -203,6 +203,7 @@ FIRST_BUNDLE = 5001            # bundle numbers start here: never mistaken for a
 MAX_ITEMS = 12                 # items in one bundle
 MAX_AGE_SEC = 24 * 3600.0      # a proposal older than this can no longer be approved (it is proposed again)
 HEADER_WORDS = "放久了我会先重新预览：没变就照做，变了再问你；超过 24 小时作废"
+HEADER_SHORT = "24 小时内有效，放久了先重新预览"          # (P12 compact cards: the same two facts)
 BUSY_WORDS = "另一个「执行」还在做，等它做完再回。"
 REVISED_WHY = "店主更新了发话内容或附件"     # (an older unsent send to the chat his own session just wrote to again)
 RECENT_DONE_SEC = 3600.0       # items done this recently are handed to a kind's ``duplicate`` check
@@ -484,7 +485,8 @@ class Proposals:
         through ``plain`` (a newline or control character in it shows as 「⏎」), so no value can start a line of its own
         or look like the card's last line."""
         items = self._items(bundle)
-        out = [f"确认卡 #{bundle}（{len(items)} 项；{HEADER_WORDS}）"]
+        words = HEADER_SHORT if compact_cards(self.settings) else HEADER_WORDS
+        out = [f"确认卡 #{bundle}（{len(items)} 项；{words}）"]
         seen_notes = set()
         for it in items:
             out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")

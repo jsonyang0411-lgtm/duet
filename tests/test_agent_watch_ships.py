@@ -137,10 +137,10 @@ def test_the_card_of_such_a_look_is_delivered_as_for_a_chat_look_and_does_not_sa
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("提议了一条发货通知")]
     poll(d, out())
     told = d.told()
-    assert len(told) == 2 and told[0].startswith(C + "确认卡 #5001") and "注意：这次看的是另一个聊天" not in told[0]
-    assert f"第 1 条（共 1 条）：{OK_TEXT}" in told[0] and told[1] == M + "提议了一条发货通知"
+    assert len(told) == 1 and told[0].startswith(C + "确认卡 #5001") and "注意：这次看的是另一个聊天" not in told[0]
+    assert f"内容：{OK_TEXT}" in told[0] and "提议了一条发货通知" not in told[0]       # (P12 compact: no summary after the card)
     assert d.relay.sends_to(HER) == []                                          # (only proposed)
-    note = json.dumps(d.w._op.history[-1], ensure_ascii=False)
+    note = json.dumps(d.w._op.history[-2:], ensure_ascii=False)
     assert "寄样单 …0001" in note and "确认卡 #5001" in note                     # (the operator's session knows what he was shown)
     d.operator_says("执行 5001")
     assert d.relay.sends_to(HER) == [OK_TEXT]

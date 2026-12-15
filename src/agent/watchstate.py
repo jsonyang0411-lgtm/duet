@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import health
+from . import picks
 from .outbox import Outbox
 from .scope import clean_mark
 
@@ -37,7 +38,8 @@ def _fresh_state() -> dict:
             "outbox": [], "lost": [], "looks": [], "firsts": [], "ignored": [], "ignored_at": 0.0, "ships_pending": [], "drops": {},
             "drops_day": "", "auto": {"private": False, "group": False, "ack": False}, "autonomy": _fresh_autonomy(),
             "platform_health": health.fresh(), "ship_candidates": [],
-            "ignored_orders": {}, "ignored_nicknames": [], "unmatched_told": {}}
+            "ignored_orders": {}, "ignored_nicknames": [], "unmatched_told": {},
+            "pending_picks": [], "decisions": []}            # (P12: the sheets and decision cards he can answer in a word)
 
 
 def clean_stamps(value: Any, kept: int, key_max: int = _ORDER_KEY_MAX) -> dict:
@@ -130,7 +132,8 @@ def checked_state(data: Any) -> dict:
         "drops_day": lambda v: isinstance(v, str),
         "auto": lambda v: isinstance(v, dict) and all(isinstance(v.get(k, False), bool) for k in ("private", "group", "ack")),
         "autonomy": lambda v: True, "platform_health": lambda v: True, "ship_candidates": lambda v: True,
-        "ignored_orders": lambda v: True, "ignored_nicknames": lambda v: True, "unmatched_told": lambda v: True}
+        "ignored_orders": lambda v: True, "ignored_nicknames": lambda v: True, "unmatched_told": lambda v: True,
+        "pending_picks": lambda v: True, "decisions": lambda v: True}
     state = _fresh_state()
     for key, ok in rules.items():
         if key in data:
@@ -151,4 +154,6 @@ def checked_state(data: Any) -> dict:
     state["ignored_orders"] = clean_stamps(state["ignored_orders"], IGNORED_ORDERS_KEPT)
     state["ignored_nicknames"] = clean_nicknames(state["ignored_nicknames"])
     state["unmatched_told"] = clean_stamps(state["unmatched_told"], UNMATCHED_KEPT)
+    state["pending_picks"] = picks.clean_picks(state["pending_picks"])     # (one that is not right is dropped alone)
+    state["decisions"] = picks.clean_decisions(state["decisions"])
     return state

@@ -114,8 +114,8 @@ def test_a_shadow_look_sends_nothing_and_says_what_it_would_have_sent(e):
     got = e.run("a")
     assert e.relay.went == [] and e.relay.posts() == []                 # the bot was never asked to send
     assert got["ok"] and got["failed"] == "" and got["to_others"] == 0 and got["executions_refused"] == 0
-    card, words = got["to_operator"]                                    # the card, then what the model said: as the real door sends them
-    assert SAY in card["text"] and "5001" in card["text"] and "表填好了，提议了一条回复" in words["text"]
+    card, = got["to_operator"]                                          # the card alone, as the real door sends it (P12 compact:
+    assert SAY in card["text"] and "5001" in card["text"] and "表填好了，提议了一条回复" not in card["text"]   # no summary)
     assert got["proposals"] == [{"kind": "send", "title": got["proposals"][0]["title"], "state": "proposed"}]
     assert got["said"] == "表填好了，提议了一条回复" and got["outcome"] == "card"
     assert got["model_calls"] == 3 and got["tokens_in"] == 9 and got["tokens_out"] == 12

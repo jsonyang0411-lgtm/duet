@@ -34,7 +34,9 @@ from test_agent_wechat_send import World, w  # noqa: E402,F401 (fixture)
 
 @pytest.fixture
 def v(w):
-    """The world of the send tests, plus the office and local tools, a form and a deck received, and a shop folder with assets/."""
+    """The world of the send tests, plus the office and local tools, a form and a deck received, and a shop folder with assets/.
+    Verbose cards: these tests read the record's every line (compact cards: tests/test_agent_p12_cards.py)."""
+    w.settings.card_style = "verbose"
     office_tools.register(w.registry, w.settings)
     local_tools.register(w.registry, w.settings)
     (w.work / "文件" / "chat").mkdir(parents=True, exist_ok=True)

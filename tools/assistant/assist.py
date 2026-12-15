@@ -1350,6 +1350,7 @@ def cmd_return_match(env: dict, args) -> int:
         pairs += [(p["path"], code) for code in codes[:RETURN_SHEET_EACH]]
     pairs = pairs[:RETURN_SHEET_MAX]
     sheet, rows, sheet_problem = make_sheet(env, pairs) if pairs else (None, [], "")
+    atlas, atlas_map, atlas_said = return_atlas(env, result, entries)          # (P12: whether the index found any or not)
     marks: dict = {}
     for p in result:
         for c in p.get("candidates") or []:
@@ -1362,6 +1363,7 @@ def cmd_return_match(env: dict, args) -> int:
         show_json({"orders": entries, "pages": found["pages"], "complete": found["complete"], "stop": found["stop"],
                    "pictures": [{k: v for k, v in p.items() if k != "path"} for p in result],
                    "sheet": str(sheet) if sheet else None, "sheet_rows": rows, "sheet_problem": sheet_problem,
+                   "atlas": [str(p) for p in atlas], "atlas_problem": atlas_said, "atlas_best": atlas_map.get("best") or {},
                    "note": RETURN_PILE})
         return 0
     say(f"她寄回来的帽子 × 她的寄样单（{time.strftime('%m-%d %H:%M')}；她的单：{her_reach(found, days)}，一共 {len(entries)} 张）。",
@@ -1369,6 +1371,7 @@ def cmd_return_match(env: dict, args) -> int:
         f"先看：{RETURN_PILE}（这条命令不会自己把摆在一起的几顶分开）")
     for p in result:
         say(*returned_lines(p, RETURN_TOP))
+    say(*atlas_lines(atlas, atlas_map, atlas_said))
     if pairs:
         say(*sheet_lines(sheet, rows, pairs, sheet_problem))
         if sheet:
@@ -3047,6 +3050,385 @@ def local_sheet_lines(path, rows: list, pairs: list, why: str) -> list:
     return lines
 
 
+# ── P12: pictures the operator answers in 3 seconds ─────────────────────────────────────────────────────────────────
+# The return 图鉴 (``return-match``): on top every picture she sent back, numbered ①②③ (a drawn circle: no font needs
+# the glyph); below, every hat of her sample orders (the newest first, ATLAS_PAGE a page, ATLAS_MAX at most), lettered
+# A B C … with its colour, a short name and the code's last 4, the catalogue's main picture of it; the hat the index put
+# first among her orders for a picture is framed green and says 「像①」.  Made whenever her orders are there and Pillow
+# is: the less sure the index, the more it is worth.  The grouped sheet (``sheet``): the rows of the comparison sheet
+# put under her picture they belong to (「第 1 顶」), each with a letter, the first one framed green (the first choice),
+# a hat of her sent orders marked 「[已寄样]」.  Beside each such picture ``<picture>.picks.json`` says which number is
+# which of her pictures and which letter which hat (src/agent/picks.py reads it: the door turns 「退样 1A 2C」 /
+# 「认款 1A」 / 「全对」 into codes).
+
+ATLAS_PAGE = 24                           # hats on one page of the 图鉴 (more: another page, the letters going on)
+ATLAS_MAX = 48                            # hats drawn at most (the newest orders' first; the rest are counted)
+ATLAS_COLS = 6
+ATLAS_CELL = 300                          # px: one hat
+ATLAS_PHOTO = 360                         # px: one of her pictures
+ATLAS_TEXT = 96                           # px under a hat: two lines
+ATLAS_HEAD = 76
+ATLAS_FOOT_PX = 110
+ATLAS_FOOT = "核对完直接回：退样 1A 2C 3D（全对回：退样全对）"
+PICK_FOOT = "全对回「全对」｜挑项回「认款 1A 2B 3A」"
+PICK_LEFT = 150                           # px left of a grouped sheet's rows: the letter and its marks
+PICK_HEAD = 70
+PICK_GREEN = "#1a9a3a"
+PICK_RED = "#d22222"
+PICK_ORANGE = "#d86a00"
+PICKS_SIDECAR = ".picks.json"             # (src/agent/picks.py SIDECAR: the two are the same)
+SENT_TAG = "[已寄样]"
+SENT_DAYS = 60                            # her shipped orders looked at for 「已寄样」 (--creator of match / sheet)
+SENT_PAGES = 6
+PRIORITY_MAX = 40
+
+
+def pick_label(i: int) -> str:
+    """A … Z, then AA, AB …: the letter of the ``i``-th hat (from 0)."""
+    return chr(65 + i) if i < 26 else "A" + chr(65 + i - 26)
+
+
+def short_name(title: str, most: int = 6) -> str:
+    """A product title as a cell has room for: what follows a leading brand-like run of Latin letters and digits."""
+    words = " ".join(str(title or "").split())
+    return (re.sub(r"^[A-Za-z0-9 &._-]+", "", words).strip() or words)[:most]
+
+
+def short_colour(colour: str, most: int = 6) -> str:
+    return " ".join(str(colour or "").replace("均码", " ").split())[:most]
+
+
+def file_sha(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 20), b""):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
+def write_picks(picture: Path, mapping: dict) -> None:
+    """``<picture>.picks.json`` (0600): the map of a sheet the operator can answer by numbers and letters."""
+    target = Path(str(picture) + PICKS_SIDECAR)
+    try:
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(mapping, f, ensure_ascii=False)
+    except OSError:
+        pass                                               # (the picture is still there: answered in words, not by letters)
+
+
+def picture_shas(pictures: dict) -> dict:
+    """``{"1": sha256}`` of her pictures (by number) that can be read."""
+    out = {}
+    for number, path in pictures.items():
+        try:
+            out[number] = file_sha(path)
+        except OSError:
+            continue
+    return out
+
+
+def _badge(draw, x: float, y: float, text: str, font, colour: str, radius: int = 40) -> None:
+    """A number in a circle (her picture's ①②③, drawn: no font needs the circled glyphs)."""
+    draw.ellipse([x, y, x + 2 * radius, y + 2 * radius], fill="white", outline=colour, width=5)
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    draw.text((x + radius - (right - left) / 2 - left, y + radius - (bottom - top) / 2 - top), text, fill=colour, font=font)
+
+
+def _letter_box(draw, x: float, y: float, text: str, font, size: int = 72) -> None:
+    width = size if len(text) == 1 else size + 34
+    draw.rectangle([x, y, x + width, y + size], fill="black")
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    draw.text((x + width / 2 - (right - left) / 2 - left, y + size / 2 - (bottom - top) / 2 - top), text, fill="white",
+              font=font)
+
+
+def _fit(draw, text: str, font, room: int) -> str:
+    """``text`` cut to what fits in ``room`` px."""
+    while text and draw.textlength(text, font=font) > room:
+        text = text[:-1]
+    return text
+
+
+def atlas_cells(entries: list, names: dict) -> tuple:
+    """``(cells, left)``: her ordered hats as the 图鉴's cells, one per code (the newest order's first), at most
+    ATLAS_MAX: ``{"code", "colour", "name", "order", "n"}``; ``left``: how many more codes there were."""
+    cells, seen = [], set()
+    for entry in entries:
+        for item in entry.get("items") or []:
+            code = str(item.get("code") or "").upper()
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            title = item.get("title") or names.get(code, ("", ""))[0] or item.get("name") or ""
+            cells.append({"code": code, "colour": short_colour(item.get("colour") or ""), "name": short_name(title),
+                          "order": str(entry.get("order_no") or ""), "n": str(item.get("n") or "")})
+    return cells[:ATLAS_MAX], max(0, len(cells) - ATLAS_MAX)
+
+
+def atlas_best(result: list, letters: dict) -> dict:
+    """``{picture number: letter}``: for each of her pictures the hat the index put first among her orders (a code
+    before a style-only match), when it found one."""
+    by_code = {cell["code"]: letter for letter, cell in letters.items()}
+    best = {}
+    for p in result:
+        for c in p.get("candidates") or []:
+            hit = next((by_code[i["code"]] for i in c["items"] if i["code"] in by_code and i["how"] == "code"), None) \
+                or next((by_code[i["code"]] for i in c["items"] if i["code"] in by_code), None)
+            if hit:
+                best[str(p["n"])] = hit
+                break
+    return best
+
+
+def return_atlas(env: dict, result: list, entries: list, *, fetch=None) -> tuple:
+    """The return 图鉴: ``(pages, map, said)``; ``pages`` its pictures ([] with ``said`` why there is none: no Pillow,
+    no hat with a code in the orders that went out to her), ``map`` what ``picks.json`` beside each page says.  Only the
+    orders shipped to her are drawn (``draft_context.confirmed_codes``' rule: SENT / SIGNED or a waybill, never a
+    rejected or cancelled one): a hat that never reached her cannot come back."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageOps
+    except ImportError:
+        return [], {}, "这台电脑跑助手的 Python 没有 Pillow"
+    if draft_context is None or platforms is None:
+        return [], {}, "worker 的模块没加载"
+    went = [e for e in entries if draft_context.confirmed_codes({"orders": [e]})]
+    cells, left = atlas_cells(went, code_names(env.get("catalog")))
+    if not cells:
+        return [], {}, "她已寄出的单里没有带编码的帽子"
+    letters = {pick_label(i): cell for i, cell in enumerate(cells)}
+    best = atlas_best(result, letters)
+    found = catalog_pictures(env, [c["code"] for c in cells]) if isinstance(env.get("catalog"), dict) else {}
+    try:
+        out = new_sheet_folder(env)
+    except OSError as e:
+        return [], {}, f"放图鉴的文件夹建不了（{type(e).__name__}）"
+    missing = {code: (ref["shop"], ref["url"]) for code, ref in found.items() if ref["file"] is None and ref["url"]}
+    fetched = fetch_missing(missing, out, workers=int(agent_number(env, "sheet_fetch_workers", SHEET_FETCH_WORKERS, 1, 8)),
+                            timeout=agent_number(env, "sheet_fetch_timeout_sec", SHEET_FETCH_TIMEOUT_SEC, 1, 30),
+                            fetch=fetch) if missing else {}
+
+    def tile(path, side):
+        with Image.open(path) as opened:
+            image = _flat(ImageOps.exif_transpose(opened))
+        image.thumbnail((side, side))
+        square = Image.new("RGB", (side, side), "white")
+        square.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+        return square
+
+    photos = [p for p in result if p.get("path")]
+    marks: dict = {}
+    for number, letter in best.items():
+        marks.setdefault(letter, []).append(number)
+    width = ATLAS_COLS * ATLAS_CELL
+    per_row = max(1, width // ATLAS_PHOTO)
+    photo_rows = -(-len(photos) // per_row) if photos else 0
+    cell_h = ATLAS_CELL + ATLAS_TEXT
+    huge, big, mid, small = (draft_context._font(ImageFont, size) for size in (56, 38, 28, 22))
+    pages, stamp = [], time.strftime("%Y%m%d-%H%M%S")
+    chunks = [list(letters.items())[i:i + ATLAS_PAGE] for i in range(0, len(letters), ATLAS_PAGE)]
+    for page, chunk in enumerate(chunks, 1):
+        hat_rows = -(-len(chunk) // ATLAS_COLS)
+        y1 = ATLAS_HEAD + photo_rows * (ATLAS_PHOTO + 16)
+        sheet = Image.new("RGB", (width, y1 + ATLAS_HEAD + hat_rows * cell_h + ATLAS_FOOT_PX), "white")
+        draw = ImageDraw.Draw(sheet)
+        draw.text((20, 18), f"她寄回的图（{len(photos)} 张）" + (f"　第 {page}/{len(chunks)} 页" if len(chunks) > 1 else ""),
+                  fill="black", font=big)
+        for i, p in enumerate(photos):
+            x, y = (i % per_row) * ATLAS_PHOTO, ATLAS_HEAD + (i // per_row) * (ATLAS_PHOTO + 16)
+            try:
+                sheet.paste(tile(p["path"], ATLAS_PHOTO - 12), (x + 6, y + 6))
+            except Exception:                              # (her picture does not open: its place says so)
+                draw.text((x + 40, y + ATLAS_PHOTO // 2), "这张图打不开", fill=PICK_RED, font=mid)
+            _badge(draw, x + 12, y + 12, str(p["n"]), huge, PICK_RED)
+        draw.line([(0, y1 + 4), (width, y1 + 4)], fill="#333333", width=6)
+        draw.text((20, y1 + 18), f"她已寄出的帽子（{len(cells)} 顶" + (f"，还有 {left} 顶更早的没画" if left else "") + "）",
+                  fill="black", font=big)
+        for i, (letter, cell) in enumerate(chunk):
+            x, y = (i % ATLAS_COLS) * ATLAS_CELL, y1 + ATLAS_HEAD + (i // ATLAS_COLS) * cell_h
+            ref = found.get(cell["code"])
+            got = ref["file"] if ref and ref["file"] is not None else fetched.get(cell["code"]) if ref else None
+            if isinstance(got, Path):
+                try:
+                    sheet.paste(tile(got, ATLAS_CELL - 24), (x + 12, y + 12))
+                except Exception:
+                    got = None
+            if not isinstance(got, Path):
+                draw.rectangle([x + 12, y + 12, x + ATLAS_CELL - 12, y + ATLAS_CELL - 12], fill="#eeeeee")
+                draw.text((x + 60, y + ATLAS_CELL // 2), "没有这款的图", fill="gray", font=small)
+            if letter in marks:
+                draw.rectangle([x + 3, y + 3, x + ATLAS_CELL - 3, y + ATLAS_CELL - 3], outline=PICK_GREEN, width=10)
+                draw.text((x + 100, y + 20), "像", fill=PICK_GREEN, font=big)
+                for k, number in enumerate(marks[letter][:3]):
+                    _badge(draw, x + 140 + k * 52, y + 16, number, small, PICK_GREEN, radius=24)
+            _letter_box(draw, x + 12, y + 12, letter, huge)
+            line1 = _fit(draw, " ".join(s for s in (cell["colour"], cell["name"]) if s) or "？", mid, ATLAS_CELL - 24)
+            draw.text((x + 12, y + ATLAS_CELL + 2), line1, fill="black", font=mid)
+            draw.text((x + 12, y + ATLAS_CELL + 46), _fit(draw, f"编码 …{cell['code'][-4:]}", mid, ATLAS_CELL - 24),
+                      fill="#333333", font=mid)
+        draw.rectangle([0, sheet.height - ATLAS_FOOT_PX, width, sheet.height], fill="#fff4d6")
+        draw.text((24, sheet.height - ATLAS_FOOT_PX + 30), ATLAS_FOOT, fill="black", font=big)
+        path = out / (f"atlas-{stamp}" + (f"-{page}" if len(chunks) > 1 else "") + ".jpg")
+        try:
+            sheet.save(str(path), "JPEG", quality=LOCAL_QUALITY)
+        except OSError as e:
+            if not pages:
+                _remove_folder(out)
+                return [], {}, f"退样图鉴存不了（{type(e).__name__}）"
+            break
+        pages.append(path)
+    nick = next((str((e.get("daren") or {}).get("nickname") or "") for e in entries if (e.get("daren") or {}).get("nickname")), "")
+    pictures = {str(p["n"]): p["path"] for p in photos}
+    mapping = {"kind": "return", "creator": nick[:40],
+               "pictures": {str(p["n"]): str(p.get("picture") or "") for p in photos},
+               "shas": picture_shas(pictures),
+               "letters": {k: {key: v for key, v in cell.items() if v} for k, cell in letters.items()}, "best": best}
+    for path in pages:
+        write_picks(path, mapping)
+    return pages, mapping, ""
+
+
+def atlas_lines(pages: list, mapping: dict, said: str) -> list:
+    """What ``return-match`` says of its 图鉴 (``退样图鉴：<path>（`` is how the agent finds each page)."""
+    if not pages:
+        return [f"退样图鉴：没做（{said}）"] if said else []
+    lines = []
+    for page, path in enumerate(pages, 1):
+        lines.append(f"退样图鉴：{path}（" + (f"第 {page}/{len(pages)} 页；" if len(pages) > 1 else "")
+                     + "只给店主看：上面是她寄回的图 1、2、3…，下面是她寄出的帽子 A、B、C…，绿框是图库觉得像的；"
+                     "店主回「退样 1A 2C」或「退样全对」，程序会把字母翻成编码）")
+    letters = mapping.get("letters") or {}
+    lines.append("  图鉴上的字母：" + "；".join(f"{k} {c['code']}" + (f" {c['colour']}" if c.get("colour") else "")
+                                             for k, c in letters.items()))
+    best = mapping.get("best") or {}
+    if best:
+        lines.append("  绿框（图库的首选）：" + "；".join(f"第 {n} 张 → {k}" for n, k in sorted(best.items(), key=lambda x: int(x[0]))))
+    return lines
+
+
+def sent_codes(env: dict, creators: list, given: list) -> tuple:
+    """``(codes, said)``: the codes given (``--priority``) and those of her orders shipped within SENT_DAYS
+    (``--creator``: ``draft_context.confirmed_codes``); ``said`` one line on what was read (or why it was not)."""
+    codes = []
+    for value in given or []:
+        code = str(value or "").strip().upper()
+        if not _CODE.match(code):
+            raise Refused(f"「{value}」不是商品编码（--priority 写她寄样单里的编码）")
+        if code not in codes:
+            codes.append(code)
+    if len(codes) > PRIORITY_MAX:
+        raise Refused(f"--priority 最多 {PRIORITY_MAX} 个编码")
+    said = f"给定的已寄样编码 {len(codes)} 个" if codes else ""
+    if creators:
+        wants = her_wants(creators)
+        try:
+            found = her_orders(env, wants, SENT_DAYS, SENT_PAGES, time.time())
+        except Refused as e:
+            return set(codes), ((said + "；") if said else "") + f"她近 {SENT_DAYS} 天的寄样单这次没读到（{e}）：照常认"
+        entries = her_entries(found["rows"], code_names(env.get("catalog")))
+        shipped = [c for c in draft_context.confirmed_codes({"orders": entries}) if c not in codes]
+        codes += shipped
+        said = ((said + "；") if said else "") + (f"她近 {SENT_DAYS} 天已寄出的单里有 {len(shipped)} 个编码"
+                                                 + ("" if found["complete"] else f"（{found['stop']}）"))
+    return set(codes), said
+
+
+def grouped_pairs(pairs: list, sent: set) -> list:
+    """``pairs`` grouped by her picture (in the order the pictures first come), the hats of her sent orders first in each
+    group, the rest in the order given."""
+    order, groups = [], {}
+    for photo, code in pairs:
+        if photo not in groups:
+            order.append(photo)
+            groups[photo] = []
+        groups[photo].append(code)
+    out = []
+    for photo in order:
+        codes = groups[photo]
+        out += [(photo, c) for c in [c for c in codes if c in sent] + [c for c in codes if c not in sent]]
+    return out
+
+
+def group_sheet(env: dict, path, pairs: list, sent: set) -> tuple:
+    """The grouped sheet made of a comparison sheet whose rows are all one height (the index's own, or ``local_sheet``):
+    ``(path | None, map | None)``; None when Pillow is missing or the sheet's rows cannot be told apart."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None, None
+    if draft_context is None or not pairs:
+        return None, None
+    try:
+        with Image.open(path) as opened:
+            sheet = opened.convert("RGB")
+    except Exception:
+        return None, None
+    if sheet.height % len(pairs) or sheet.height // len(pairs) < 100:
+        return None, None
+    row_h = sheet.height // len(pairs)
+    groups: list = []
+    for i, (photo, code) in enumerate(pairs):
+        if not groups or groups[-1][0] != photo:
+            groups.append((photo, []))
+        groups[-1][1].append((i, code))
+    width = PICK_LEFT + sheet.width
+    height = sum(PICK_HEAD + len(rows) * row_h + 14 for _, rows in groups) + ATLAS_FOOT_PX
+    canvas = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(canvas)
+    huge, big, mid, small = (draft_context._font(ImageFont, size) for size in (56, 40, 28, 22))
+    names = code_names(env.get("catalog"))
+    mapping = {"kind": "sample", "creator": "", "pictures": {}, "groups": {}, "best": {}}
+    y = 0
+    for k, (photo, rows) in enumerate(groups, 1):
+        if k > 1:
+            draw.rectangle([0, y, width, y + 8], fill="#222222")
+        draw.text((20, y + 16), f"第 {k} 顶", fill="black", font=big)
+        draw.text((200, y + 26), _fit(draw, f"（她的图：{Path(photo).name}）", small, width - 220), fill="#555555", font=small)
+        y += PICK_HEAD
+        group = {}
+        for j, (i, code) in enumerate(rows):
+            letter = pick_label(j)
+            canvas.paste(sheet.crop((0, i * row_h, sheet.width, (i + 1) * row_h)), (PICK_LEFT, y))
+            _letter_box(draw, 30, y + 20, letter, huge)
+            if j == 0:
+                draw.rectangle([PICK_LEFT - 6, y - 2, width - 2, y + row_h + 2], outline=PICK_GREEN, width=8)
+                draw.text((26, y + 104), "首选", fill=PICK_GREEN, font=big)
+            else:
+                draw.text((26, y + 104), "备选", fill="#777777", font=mid)
+            if code in sent:
+                draw.text((10, y + 158), SENT_TAG, fill=PICK_ORANGE, font=small)
+            title, sku = names.get(code, ("", ""))
+            group[letter] = {k2: v for k2, v in (("code", code), ("colour", short_colour(sku)), ("name", short_name(title)),
+                                                  ("sent", code in sent)) if v}
+            y += row_h
+        y += 14
+        mapping["pictures"][str(k)] = Path(photo).as_posix()
+        mapping["groups"][str(k)] = group
+        mapping["best"][str(k)] = "A"
+    draw.rectangle([0, height - ATLAS_FOOT_PX, width, height], fill="#fff4d6")
+    draw.text((24, height - ATLAS_FOOT_PX + 30), PICK_FOOT, fill="black", font=big)
+    target = Path(path).with_name(Path(path).stem + "-picks.jpg")
+    try:
+        canvas.save(str(target), "JPEG", quality=LOCAL_QUALITY)
+    except OSError:
+        return None, None
+    mapping["shas"] = picture_shas({str(k): photo for k, (photo, _) in enumerate(groups, 1)})
+    write_picks(target, mapping)
+    return target, mapping
+
+
+def grouped_lines(lines: list, path, grouped, mapping: dict) -> list:
+    """``sheet_lines`` of a sheet that was grouped: the first line names the grouped picture, the letters follow."""
+    out = list(lines)
+    out[0] = out[0].replace(str(path), str(grouped), 1)
+    out.insert(1, "  （按她的图分组：每组 A 是首选（绿框）、B、C 是备选，标「[已寄样]」的是她寄样单里有的；"
+                  "店主回「全对」或「认款 1A 2B」，程序会把字母翻成编码）")
+    for number, group in (mapping.get("groups") or {}).items():
+        out.append(f"  第 {number} 顶 {mapping['pictures'][number]}：" + "；".join(
+            f"{letter} {c['code']}" + (f" {SENT_TAG}" if c.get("sent") else "") for letter, c in group.items()))
+    return out
+
+
 def grey_png(size: int = 64, level: int = 200) -> bytes:
     """A small grey PNG, standard library only (doctor's sheet trial: no Pillow needed in this Python)."""
     raw = b"".join(b"\x00" + bytes([level]) * (size * 3) for _ in range(size))
@@ -3128,6 +3510,9 @@ def parse_pairs(values: list) -> list:
 
 def cmd_sheet(env: dict, args) -> int:
     pairs = parse_pairs(args.pairs)
+    sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
+                       else (set(), ""))
+    pairs = grouped_pairs(pairs, sent)                         # (P12: her picture's rows together, her sent hats first)
     reads_left(env)
     budget = sheet_budget(env, len(pairs))
     path, rows, problem, _ = sheet_run(env, pairs, budget=budget)
@@ -3136,6 +3521,12 @@ def cmd_sheet(env: dict, args) -> int:
         made, plain, _ = local_sheet(env, pairs, problem)      # (the index was slow or failed: a plain sheet to look at)
         if made is not None:
             path, rows, lines, problem = made, plain, local_sheet_lines(made, plain, pairs, problem), ""
+    if path is not None and not problem:
+        grouped, mapping = group_sheet(env, path, pairs, sent)
+        if grouped is not None:
+            lines = grouped_lines(lines, path, grouped, mapping)
+    if sent_said:
+        lines.insert(1, f"  （已寄样优先：{sent_said}）")
     say(*lines)
     if env["catalog"] is not None:
         codes = draft_context.catalog_codes(env["catalog"])
@@ -3311,7 +3702,29 @@ def match_cell(work: Path, cell: dict, opts: dict) -> dict:
     return out
 
 
-def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict) -> dict:
+def sent_first(raw, cands: list, sent: set) -> list:
+    """P12: the hats of the index's wider ranking (``RETURN_TOP``) that have a code of her sent orders, first (at most
+    MATCH_SHOWN, each ``sent``, its sent colours first), then the usual best ones that are not among them."""
+    hits = []
+    for rank, hat in enumerate(raw if isinstance(raw, list) else [], 1):
+        if not isinstance(hat, dict):
+            continue
+        colours = [c for c in hat.get("colours") or [] if isinstance(c, dict)]
+        mine = [c for c in colours if any(str(k).upper() in sent for k in c.get("codes") or [] if isinstance(k, str))]
+        if not mine:
+            continue
+        hits.append({"rank": rank, "family": hat.get("family") or "", "name": hat.get("name") or "",
+                     "score": hat.get("score"), "near": "", "sent": True,
+                     "colours": [{"colour": c.get("colour") or "", "codes": [k for k in c.get("codes") or [] if isinstance(k, str)],
+                                  "de": c.get("de"), "own": bool(c.get("own"))}
+                                 for c in (mine + [c for c in colours if c not in mine])[:MATCH_COLOURS_SHOWN]]})
+        if len(hits) >= MATCH_SHOWN:
+            break
+    ranks = {h["rank"] for h in hits}
+    return hits + [c for c in cands if c["rank"] not in ranks]
+
+
+def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict, sent: frozenset = frozenset()) -> dict:
     result = []
     for n, (path, answer) in enumerate(zip(pictures, photos), 1):
         entry = {"n": n, "picture": shown_path(work, path)}
@@ -3321,7 +3734,9 @@ def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict
             result.append(entry)
             continue
         hats = draft_context.trimmed(answer.get("hats"), MATCH_TOP)
-        entry.update(verdict=draft_context.verdict(hats, opts), candidates=match_candidates(hats, opts),
+        cands = match_candidates(hats, opts)
+        entry.update(verdict=draft_context.verdict(hats, opts),
+                     candidates=sent_first(answer.get("hats"), cands, set(sent)) if sent else cands,
                      sheet=shown_path(work, draft_context._crop_of(answer.get("sheet"), out)))
         cells = draft_context.trimmed_cells(answer.get("cells"), MATCH_TOP, out)
         if cells:
@@ -3350,7 +3765,8 @@ def candidate_lines(cands: list, indent: str) -> list:
     for c in cands:
         score = f"{c['score']:.3f}" if isinstance(c.get("score"), (int, float)) else "?"
         near = {"tie": "（和第 1 款分数一样）", "near": "（和第 1 款分数差不多）"}.get(c["near"], "")
-        lines.append(f"{indent}{c['rank']}. 款 {c['family'] or '?'}「{c['name']}」 分数 {score}{near}")
+        tag = f" {SENT_TAG}（她寄样单里有，图库排第 {c['rank']}）" if c.get("sent") else ""
+        lines.append(f"{indent}{c['rank']}. 款 {c['family'] or '?'}「{c['name']}」 分数 {score}{near}{tag}")
         if c["colours"]:
             lines.append(f"{indent}   颜色（最像她图上的在前）：" + "；".join(colour_words(x) for x in c["colours"]))
     return lines
@@ -3358,6 +3774,8 @@ def candidate_lines(cands: list, indent: str) -> list:
 
 def match_lines(result: dict) -> list:
     lines = ["看图认款（帽子图库按图找最像的款：分数越高越像，色差越小颜色越像；只是候选）："]
+    if result.get("sent_note"):
+        lines.append(f"（已寄样优先：{result['sent_note']}；标 {SENT_TAG} 的排在前面，仍要按图核对）")
     for p in result["pictures"]:
         head = f"第 {p['n']} 张 {p['picture']}"
         if p.get("error"):
@@ -3403,15 +3821,19 @@ def cmd_match(env: dict, args) -> int:
     problem = draft_context.tool_problem(opts)
     if problem:
         raise Refused(f"看图认款没做成：{problem}。请店主找装电脑的人修好图库；这之前只能请店主自己认款")
+    sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
+                       else (set(), ""))
     out = match_folder(work)
-    photos, problem = run_match(env, opts, pictures, out)
+    photos, problem = run_match(env, opts, pictures, out, top=RETURN_TOP if sent else MATCH_TOP)
     if problem:
         try:
             out.rmdir()                                     # (only when the index left nothing in it)
         except OSError:
             pass
         raise Refused(f"看图认款没做成：{problem}")
-    result = match_result(work, out, pictures, photos, opts)
+    result = match_result(work, out, pictures, photos, opts, frozenset(sent))
+    if sent_said:
+        result["sent_note"] = sent_said
     if args.json:
         show_json(result)
     else:
@@ -5978,6 +6400,11 @@ def parser() -> argparse.ArgumentParser:
     m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")
     m.add_argument("pictures", nargs="+", metavar="图", help="工作目录里的图（chat 印的路径，或者 图片/ 里的文件）")
     m.add_argument("--json", action="store_true")
+    for one_of in (s, m):                                   # (P12: the hats she was sent go first, marked [已寄样])
+        one_of.add_argument("--priority", action="append", default=[], metavar="编码",
+                            help=f"她寄样单里的编码（一个写一次，最多 {PRIORITY_MAX} 个）：排在前面，标 {SENT_TAG}")
+        one_of.add_argument("--creator", action="append", default=[],
+                            help=f"她的号或完整昵称：读她近 {SENT_DAYS} 天已寄出的寄样单，那些编码排在前面（慢，读聚水潭）")
     ct = add("cut", "把 图片/ 里一张图的一块切下来（再平分成几格），存成 <原名>-切-<n>.jpg")
     ct.add_argument("picture", metavar="图")
     ct.add_argument("box", metavar="左,上,右,下", help="四个 0 到 1 的数：占图的宽、高的几分之几")

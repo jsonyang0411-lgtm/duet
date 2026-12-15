@@ -212,15 +212,15 @@ def test_a_look_that_proposes_sends_the_card_its_pictures_and_the_sheet_to_the_o
     pic.write_bytes(PNG)
     proposing_run(d, files=["outbox/说明.png"])
     d.look()
-    assert d.relay.went[0][0] == ADMIN and len(d.relay.went) == 2
+    assert d.relay.went[0][0] == ADMIN and len(d.relay.went) == 1     # (P12 compact: the card alone, no summary after it)
     _, text, files = d.relay.went[0]                                  # (the card first, as a message of its own, marked as code's)
     assert text.startswith(C + "确认卡 #5001") and "1. 发微信 · 「小美测试」私聊" in text
-    assert "第 1 条（共 1 条）：" + OK_TEXT in text and "回「执行 5001」全部执行" in text and "提议了一条回复" not in text
+    assert "内容：" + OK_TEXT in text and "回「执行 5001」全部执行" in text and "提议了一条回复" not in text
     assert files == ["说明.png", "对图单.png"]                        # (the proposal's picture, then the sheet the look made)
-    assert d.relay.went[1][1:] == (M + "提议了一条回复", [])           # (then the model's summary, marked as the model's)
     assert d.relay.sends_to(HER) == []                                # (nothing went to her)
-    note = json.dumps(d.w._op.history[-1], ensure_ascii=False)
-    assert "确认卡 #5001" in note and "系统记录" in note              # (the operator's session knows what was put to him)
+    notes = json.dumps(d.w._op.history[-2:], ensure_ascii=False)
+    assert "确认卡 #5001" in notes and "系统记录" in notes            # (the operator's session knows what was put to him)
+    assert "提议了一条回复" in notes and "没有发" in notes             # (and the summary it was not sent)
 
 
 def test_a_look_that_does_nothing_sends_nothing_not_even_a_summary(d):
@@ -603,7 +603,7 @@ def test_a_picture_outside_the_work_folder_and_the_assistants_sheets_is_never_se
     d.sheet.write_bytes(PNG)
     d.client.replies += [rep("", ("compare_sheet", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("好")]
     d.look()
-    assert len(d.relay.went) == 2 and d.relay.went[0][2] == []
+    assert len(d.relay.went) == 1 and d.relay.went[0][2] == []        # (P12 compact: the card alone)
 
 
 def test_a_picture_that_is_gone_from_this_disk_does_not_hold_the_operators_mail_back(d):

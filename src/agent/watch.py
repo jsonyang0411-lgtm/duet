@@ -78,8 +78,10 @@ from . import autonomy as autonomy_mod
 from . import dossier as dossier_mod
 from . import health as health_mod
 from . import metrics as metrics_mod
+from . import picks as picks_mod
 from . import scheduler as scheduler_mod
 from . import settings as settings_mod
+from . import sheetseen
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
@@ -100,6 +102,7 @@ from . import prefetch as prefetch_mod
 from .proposals import _FULL, compact_digits, parse_line
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
 from .sendkind import assets_of, attach_path, sheets_of
+from .settings import compact_cards
 from .watchstate import (CANDIDATE_KEEP_SEC, CANDIDATES_KEPT, IGNORED_NICKNAMES_KEPT, IGNORED_ORDER_KEEP_SEC,  # noqa: F401
                          IGNORED_ORDERS_KEPT, SAVED_PENDING, SETTLE_SEC, UNMATCHED_KEPT, UNMATCHED_TELL_SEC, _fresh_state, _int,
                          _num, checked_state)                        # (offered here as before)
@@ -138,7 +141,11 @@ BARE_APPROVAL_WINDOW_SEC = 1800.0                   # bare 1-word approval/cance
 HEARTBEAT_SEC = 120.0                               # read-only relay poll while a model turn is running; <= 0 in config disables
 _CARD_COMMANDS = {"待办": "list", "看卡": "list", "待确认": "list",
                   "清旧卡": "old", "取消旧卡": "old", "清全部卡": "all", "取消全部卡": "all"}
-_QUOTE_BUNDLE = re.compile(r"确认卡\s*#([1-9][0-9]{0,5})")
+_QUOTE_BUNDLE = re.compile(r"^(?:确认卡\s*#([1-9][0-9]{0,5})|回「执行\s*([1-9][0-9]{0,5})」"   # (P12: the header, the 「（续）」 line
+                           r"|(?![0-9]+\. )[^ \n][^\n]*｜「取消\s*([1-9][0-9]{0,5})」)", re.M)  #  of a later part, the how-to
+                                                                                     #  line; never an item's own line)
+SUMMARY_KEPT = "助手看{label}时写的总结（确认卡已经发给店主了，这段没有发：他问起再用）："   # P12 compact: not sent after a card
+CONTINUED = "确认卡 #{b}（续）"                      # P12: the second line of every later part of a card cut in parts
 _QUOTE_APPROVE = {"执行", "執行", "建", "发", "确认", "確認", "通过", "批准", "执行吧", "建吧", "发吧"}
 _QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "不做", "跳过", "不用做", "取消吧", "不做吧", "跳过吧", "不用做吧"}
 _CN_ITEM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6",
@@ -206,7 +213,7 @@ def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
     if parsed is None:
         return None
     verb, items = parsed
-    bundle = found.group(1)
+    bundle = next(g for g in found.groups() if g)        # (P12: any part of a card cut in parts names its number)
     return f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"
 
 
@@ -1465,8 +1472,13 @@ class Watcher(Marking):
             scrubbed_out = bool(said) and scrub(clean_terminal(said)).strip() == SCRUBBED
             if scrubbed_out:                                         # (the summary was scrubbed away whole: the card stands alone)
                 self._mark_meter(scrub_fallback=True)
-            if error is None and said and not scrubbed_out and not quiet_summary and not (self.notices and len(said) <= 80):
-                self.tell_model(said)
+            if error is None and said and not scrubbed_out and not quiet_summary:
+                if not compact_cards(self.settings) and not (self.notices and len(said) <= 80):
+                    self.tell_model(said)
+                else:                                                # (P12: the card and the notices are what he reads; the
+                    if SCRUBBED in scrub(clean_terminal(said)):      #  summary stays in his history, and a card's line in it
+                        self._mark_meter(scrub_fallback=True)        #  is counted as if it had gone)
+                    self._remember(f"{SUMMARY_KEPT.format(label=label)}\n{wrap_untrusted(said)}")
         sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
         levels = self._run().levels
@@ -2485,7 +2497,10 @@ class Watcher(Marking):
                     bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
                     if bare_reply is not None:
                         return self.tell(bare_reply)
-                    said = bare_cmd or text
+                    quick, quick_reply = ("", "") if bare_cmd else self._quick_answer(text)
+                    if quick_reply:                                  # (P12: 「退样 1Z」 names what the sheet does not have)
+                        return self.tell(quick_reply)
+                    said = bare_cmd or quick or text
             elif kind in ("image", "file") or line.get("has_image"):
                 said, images = self._media_input(line, alone=True)
                 if not said:
@@ -2567,6 +2582,41 @@ class Watcher(Marking):
             for words, files in self.notices:
                 self.tell_model(words, files)
 
+    def _quick_answer(self, text: str) -> Tuple[str, str]:
+        """P12: 「退样 1A 2C」「认款 1A」「全对」 against the newest sheet he can answer that way, 「按推荐」「1B 2A」 against the one
+        decision card that waits (``picks.py``): ``(what the model reads instead of his bare words, "")``, ``("", what he
+        is told)`` when the answer names what is not there, ``("", "")`` when the line is not such an answer (or a bare
+        「全对」 / 「按推荐」 with nothing waiting: his words go on as they are)."""
+        window = picks_mod.answer_sec(self.settings)
+        parsed = picks_mod.parse(text)
+        if parsed is not None:
+            with self._state_lock:
+                if parsed[0] is None and picks_mod.newest(self.state, None, window, self.clock()) is None:
+                    return "", ""
+                said, reply, entry = picks_mod.expand(self.state, parsed, text, window=window, now=self.clock())
+            if entry is not None:
+                sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock())
+            return said, reply
+        answer = picks_mod.parse_decision(text)
+        if answer is None:
+            return "", ""
+        with self._state_lock:
+            said, reply = picks_mod.anchor(self.state, answer, text, window=window, now=self.clock())
+        if said:
+            self._save()
+        return said, reply
+
+    def _keep_picks(self, files: List[str]) -> None:
+        """P12: a sheet he can answer by numbers and letters (a ``picks.json`` beside it) is going to him: its map is kept in
+        ``watch.json`` (with the chat this run looks at) for his 「退样 1A」 / 「全对」."""
+        maps = [m for m in (picks_mod.read_sidecar(f) for f in files) if m is not None]
+        if not maps:
+            return
+        ref = str((self._run().look or {}).get("ref") or "")
+        with self._state_lock:
+            for m in maps:
+                picks_mod.remember(self.state, m, chat_ref=ref, now=self.clock())
+
     def _fetch(self, line: dict) -> Tuple[Path, str, str]:
         if line.get("kind") == "file" and not line.get("has_image"):
             data, original, ctype = self.relay.file(self.admin_ref, str(line.get("id")))
@@ -2616,14 +2666,27 @@ class Watcher(Marking):
         parts = parts_of(words, PART_CHARS - len(MODEL_MARK) - len(head) - 2)
         if not parts and not files:
             return
+        if picks_mod.is_decision(words):                             # (P12: his 「按推荐」 / 「1B 2A」 goes with this card)
+            with self._state_lock:
+                picks_mod.remember_decision(self.state, words, now=self.clock())
         self._post([f"{MODEL_MARK}\n{head if i == 0 else ''}{part}" for i, part in enumerate(parts or [""])], files)
 
     def _send_card(self, card: str, files: Any = ()) -> None:
-        """The card CODE listed: a message of its own (or several) whose first line says so, sent before any model words."""
+        """The card CODE listed: a message of its own (or several) whose first line says so, sent before any model words.
+        P12: every part after the first says whose it is on its second line (``CONTINUED``): his 「取消」 quoting any part
+        reaches the card.  Compact cards (``agent.card_style``) leave out the 图 lines of what goes with the card or is
+        named on its 附件 line, and of the shop's own assets/ (inside the attached file, or named above)."""
         found = re.match(r"确认卡 #(\d+)", card)
         attached = {str(Path(f).resolve()) for f in (files or ())}
-        shown_lines = []
+        compact = compact_cards(self.settings)
+        work = Path(self.settings.workspace)
+        shown_lines: List[str] = []
+        named: set = set()                                              # (the names on this item's 附件 line)
         for line in card.splitlines():
+            if re.match(r"\d+\. ", line):
+                named = set()
+            elif line.startswith("   附件："):
+                named = set(line[len("   附件："):].split("、"))
             if line.startswith("   图："):
                 raw = line[len("   图："):]
                 if Path(raw).is_absolute():
@@ -2634,12 +2697,26 @@ class Watcher(Marking):
                         pass
                     shown_lines.append(f"   图：{Path(raw).name}")
                     continue
+                if compact and (raw.startswith("assets/") or Path(raw).name in named or self._attached(work / raw, attached)):
+                    continue
             shown_lines.append(line)
         shown = "\n".join(shown_lines)
-        self._post([f"{CARD_MARK}\n{part}" for part in parts_of(shown, PART_CHARS - len(CARD_MARK) - 1)], files, int(found.group(1)) if found else 0)
+        bundle = int(found.group(1)) if found else 0
+        more = CONTINUED.format(b=bundle) if bundle else ""
+        parts = parts_of(shown, PART_CHARS - len(CARD_MARK) - 1 - (len(more) + 1 if more else 0))
+        self._post([f"{CARD_MARK}\n{part}" if i == 0 or not more else f"{CARD_MARK}\n{more}\n{part}"
+                    for i, part in enumerate(parts)], files, bundle)
+
+    @staticmethod
+    def _attached(path: Path, attached: set) -> bool:
+        try:
+            return str(path.resolve()) in attached
+        except (OSError, RuntimeError):
+            return False
 
     def _post(self, texts: List[str], files: Any = (), card: int = 0) -> None:
         files = [str(f) for f in files or ()]
+        self._keep_picks(files)
         texts = texts or ([""] if files else [])
         for i, text in enumerate(texts):
             self.mail.add(text, files[:9] if i == len(texts) - 1 else [], card)

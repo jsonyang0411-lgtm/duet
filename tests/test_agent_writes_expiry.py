@@ -57,6 +57,10 @@ def test_the_clock_that_counts_is_the_proposals_age_not_its_last_preview(store):
 def test_the_card_says_what_really_happens_to_an_old_proposal(store):
     fake_propose(store, "a")
     header = store.proposals.card("s1", store.turn).splitlines()[0]
+    assert header == "确认卡 #1（1 项；24 小时内有效，放久了先重新预览）"         # (P12 compact: the same two facts, short)
+    assert "分钟内回话有效" not in header
+    store.settings.card_style = "verbose"
+    header = store.proposals.card("s1", store.turn).splitlines()[0]
     assert header == f"确认卡 #1（1 项；{OLD_SENTENCE}）"
     assert "分钟内回话有效" not in header and "再问你" in header
     readme = Path(P.__file__).with_name("README.md")        # (removed by the 2026-12 audit: checked only where it still exists)

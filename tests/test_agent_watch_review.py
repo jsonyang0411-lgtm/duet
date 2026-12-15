@@ -363,7 +363,7 @@ def test_k9_a_parcel_look_that_proposes_into_a_chat_not_linked_to_the_creator_sa
     baseline(d, waiting())
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": OTHER, "text": OK_TEXT})), rep("提议了")]
     poll(d, out())
-    [card, summary] = d.told()
+    [card] = d.told()                                     # (P12 compact: the card alone)
     assert card.startswith(C + "确认卡 #5001") and "注意：这个聊天没有连在这位达人的档案上" in card and "路人测试" in card
 
 

@@ -23,7 +23,7 @@ from typing import Any, Callable, List, Optional, Tuple
 from . import changes, scheduler
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
-from .settings import autonomy_of, own_phones
+from .settings import autonomy_of, compact_cards, own_phones
 from .phones import foreign_phone_in, mask_phones, phone_in, phone_spans, texts_of   # noqa: F401 (the ONE phone reader; the tools import it from here)
 from .wechat import Relay, RelayError
 from .words import framed
@@ -307,25 +307,36 @@ class SendKind(Kind):
         msgs, files = payload["messages"], payload.get("files") or []
         where = f"群{framed(name)}" if group else f"{framed(name)}的私聊"
         later = payload.get("deliver_at")
-        lines = [f"将在 {scheduler.fmt_when(later)} 自动发到 {where}" if later else f"发到：{where}"] + (["群里的人都看得到"] if group else [])
+        compact = compact_cards(self.s)                    # (P12: the title says where; what is sent is said once)
+        if compact:
+            lines = [f"将在 {scheduler.fmt_when(later)} 自动发到 {where}"] if later else []
+        else:
+            lines = [f"将在 {scheduler.fmt_when(later)} 自动发到 {where}" if later else f"发到：{where}"] + (["群里的人都看得到"] if group else [])
         if later and scheduler.in_quiet_hours(float(later), autonomy_of(self.s)["quiet_hours"]):
             lines.append("注意：这个时间在静默时段里；你批准了就照这个时间发（静默只拦程序自己要发的）")
-        lines += [f"第 {i} 条（共 {len(msgs)} 条）：{m}" for i, m in enumerate(msgs, 1) if m]
+        if compact:
+            lines += [(f"内容：{m}" if len(msgs) == 1 else f"内容 {i}/{len(msgs)}：{m}") for i, m in enumerate(msgs, 1) if m]
+        else:
+            lines += [f"第 {i} 条（共 {len(msgs)} 条）：{m}" for i, m in enumerate(msgs, 1) if m]
         images = [f["path"] for f in files]
         if files:
             lines.append("附件：" + "、".join(Path(f["path"]).name for f in files))
-            inside, problems, pictures = self._inside(files)
+            inside, problems, pictures = self._inside(files, compact)
             if problems:
                 return Preview(False, problems=problems)
             lines += inside
             images += pictures
-        lines.append("批准一次，到点自动发，不再问；到点以前要撤回就回「取消定时 编号」（编号批准以后告诉你）。要发的就是上面的字，一个字不改。"
-                     if later else "发出去就收不回来；要发的就是上面的字，一个字不改。")
+        if compact:
+            if later:
+                lines.append("批准一次，到点自动发；到点前撤回回「取消定时 编号」（编号批准后告诉你）")
+        else:
+            lines.append("批准一次，到点自动发，不再问；到点以前要撤回就回「取消定时 编号」（编号批准以后告诉你）。要发的就是上面的字，一个字不改。"
+                         if later else "发出去就收不回来；要发的就是上面的字，一个字不改。")
         own = own_phones(self.s)                           # (the shop's own public numbers are shown whole: he checks them)
         return Preview(True, [safe(x, keep=own) for x in lines], None, payload={"name": name, "chat_kind": chat["kind"]},
                        images=list(dict.fromkeys(images)))
 
-    def _inside(self, files: List[dict]) -> Tuple[List[str], List[str], List[str]]:
+    def _inside(self, files: List[dict], compact: bool = False) -> Tuple[List[str], List[str], List[str]]:
         """``(card lines, problems, pictures)`` on what is INSIDE the attached office files: a copy a fill tool made has its record
         (``changes.py``: where it came from, the writes, the pictures put in), listed on the card; an office-type file without a
         record that matches its bytes is said to be unlistable.  A picture of the record that is not the one put in any more (the
@@ -348,7 +359,7 @@ class SendKind(Kind):
             if state != "ok":
                 out.append(changes.NO_RECORD)
                 continue
-            out += changes.card_lines(record)
+            out += changes.card_lines(record, compact)
             for pic in record.get("pictures") or []:
                 pic_path = str(pic.get("path") or "")
                 try:

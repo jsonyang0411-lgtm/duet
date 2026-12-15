@@ -268,11 +268,11 @@ def test_a_first_look_that_failed_does_not_snooze_the_chat_it_is_tried_again_lat
     assert len(d.client.calls) == 1                                             # (not before the 10 minutes are over)
 
 
-def test_a_first_look_that_files_a_card_sends_the_card_and_the_summary_once_as_always(d):
+def test_a_first_look_that_files_a_card_sends_the_card_once_as_always(d):
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("提议了一条回复")]
     link(d)
     d.look(HER)
-    assert d.told()[0].startswith(C + "确认卡 #5001") and d.told()[1:] == [M + "提议了一条回复"]
+    assert len(d.told()) == 1 and d.told()[0].startswith(C + "确认卡 #5001")        # (P12 compact: no summary after it)
 
 
 def test_a_look_by_hand_is_not_a_first_look_and_is_outside_the_allowance(d):
