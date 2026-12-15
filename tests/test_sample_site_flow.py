@@ -542,7 +542,7 @@ def test_general_link_in_a_phone_browser(browser, site):
 def test_multi_group_catalogue_filters_by_channel_category_and_live_search(browser, site):
     from sample_site_fakes import fake_catalogue
     body = fake_catalogue(site.keys)
-    body["styles"][0].update(group="主推货盘", category="药盒帽", tags=["主推货盘"], no=5)
+    body["styles"][0].update(group="主推货盘", category="药盒帽", tags=["主推货盘"], no=5, aka=["复古羊毛小檐渔夫帽"])
     body["styles"][1].update(group="上新", category="贝雷帽", tags=["上新"])
     body["styles"][2].update(category="毛线帽", aka=["淘宝店 复古羊毛小礼帽 女", "730000000501", "64f1a2b3c4d5e6f7a8b9c0d1"])
     body["styles"][1]["name"] = "测试棒球帽 2005 复刻"
@@ -592,8 +592,42 @@ def test_multi_group_catalogue_filters_by_channel_category_and_live_search(brows
         assert shown() == []
         search.fill("这个好看 https://www.xiaohongshu.com/goods-detail/64f1a2b3c4d5e6f7a8b9c0d1?xsec=1")
         assert shown() == ["T1003"]
-        search.fill("【淘宝】https://e.tb.cn/h.TestOnly 「帽子」")   # a short link names no product
+        search.fill("【淘宝】https://e.tb.cn/h.TestOnly 「帽子」")   # a short link names no product, nor does its title
         assert shown() == [] and "认不出" in message.inner_text()
+        # what 淘宝's 复制链接 gives: a short link with no id, the title in 「…」, the app's words around them
+        search.fill("【淘宝】7天无理由退货 https://e.tb.cn/h.TestOnly?tk=AbCd1234 CZ028 "
+                    "「淘宝店 复古羊毛小礼帽 女」\n点击链接直接打开 或者 淘宝搜索直接打开")
+        assert shown() == ["T1003"] and "显示 1 款" in message.inner_text()
+        search.fill("【淘宝】https://e.tb.cn/h.TestOnly CZ0001 「复古小礼帽秋冬新款…」 点击链接直接打开")
+        assert shown() == ["T1003"] and "最接近" in message.inner_text()      # (a title the shop has since changed)
+        search.fill("【小红书】复古羊毛小礼帽 😆 Ab12Cd34Ef 😆 http://xhslink.com/a/TestOnly，复制本条信息，"
+                    "打开【小红书】App查看精彩内容！")
+        assert shown() == ["T1003"] and "显示 1 款" in message.inner_text()
+        search.fill("【复古羊毛小礼帽】长按复制此条消息，打开抖音搜索，查看商品详情！ https://v.douyin.com/TestOnly/")
+        assert shown() == ["T1003"] and "显示 1 款" in message.inner_text()
+        search.fill("复古羊毛小礼帽女款")                # nearly a whole title: that hat, not the lookalikes too
+        assert shown() == ["T1003"] and "最接近" in message.inner_text()
+        search.fill("https://item.taobao.com/item.htm?id=799999999999 「复古羊毛小礼帽」")   # (an id no card has)
+        assert shown() == ["T1003"]
+        # a search under another channel or hat type than the hat's: the whole catalogue, and the buttons say so
+        search.fill("")
+        page.locator('[data-channel="main"]').click()
+        page.locator('[data-filter] [data-category="药盒帽"]').click()
+        assert shown() == ["T1001"]
+        search.fill("羊毛 小礼帽")
+        assert shown() == ["T1003"] and "已换到全部款式" in message.inner_text()
+        assert page.locator('[data-channel="all"]').get_attribute("aria-pressed") == "true"
+        assert page.locator('[data-channel="main"]').get_attribute("aria-pressed") == "false"
+        assert page.locator('[data-filter] [data-category=""]').get_attribute("aria-pressed") == "true"
+        search.fill("")
+        assert shown() == ["T1001", "T1002", "T1003"]
+        page.locator('[data-channel="new"]').click()
+        search.fill("棒球")                               # (found where she is: stays there)
+        assert shown() == ["T1002"] and "已换到" not in message.inner_text()
+        assert page.locator('[data-channel="new"]').get_attribute("aria-pressed") == "true"
+        search.fill("5")                                  # (the 货盘's number is another channel's)
+        assert shown() == ["T1001"] and "已换到全部款式" in message.inner_text()
+        search.fill("")
         search.fill("帽")                                # one character is never "near"
         assert shown() == ["T1001", "T1002", "T1003"]
         search.fill("围巾手套")
