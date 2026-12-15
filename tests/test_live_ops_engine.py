@@ -1346,6 +1346,9 @@ def test_real_qianchuan_dashboard_snapshot_mapping_and_png(tmp_path, fake, clock
     assert by_id["90123005"]["duration_hours"] == 12.0                        # 15:04 -> 03:04 跨午夜
     assert by_id["90123007"]["mode"] == "custom" and by_id["90123007"]["goal"] == "net-roi" and by_id["90123007"]["roi"] == 3.58
     assert by_id["90123008"]["status"] == "已暂停" and by_id["90123008"]["ended"] is False
+    # 看板的控本 / 铺底桶不分画面还是视频：素材留空，不能一律写成视频（否则参谋把画面任务当成缺视频 ID）
+    assert by_id["90123007"]["material"] == "" and by_id["90123005"]["material"] == ""
+    assert by_id["90123003"]["material"] == "live"
     assert not qc.is_running_task(by_id["90123008"])                          # 已暂停不进在跑
     assert [a["task_id"] for a in snap["alerts"]] == ["90123001"]             # 叠投 ¥26.5 · 0单进预警
     assert "在投 3 / 总 8" in snap["summary_text"]

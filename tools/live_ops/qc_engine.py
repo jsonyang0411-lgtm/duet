@@ -689,11 +689,12 @@ def _parse_qianchuan_dashboard(raw: dict, mtime: float, max_age_sec: float, now:
     })
 
     heat: list[dict] = []
+    # 看板只有叠投（非画面）和放量·画面两桶能确定素材；铺底、控本两桶画面和视频都有，看板不给素材字段，留空不猜
     bucket_specs = (
         ("dieTou", "nobid", "video"),
         ("liveHeat", "nobid", "live"),
-        ("puDi", "nobid", "video"),
-        ("kongBen", "custom", "video"),
+        ("puDi", "nobid", ""),
+        ("kongBen", "custom", ""),
     )
     for bucket_key, mode, material in bucket_specs:
         bucket = chase.get(bucket_key)
