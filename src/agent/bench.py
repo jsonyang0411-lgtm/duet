@@ -1,0 +1,603 @@
+"""Shadow looks: the same look at one chat by several models, side by side (P9.2).
+
+    python -X utf8 -m src.agent.bench --chat NAME_OR_REF --candidates FILE [--runs 2] [--out DIR] [--config FILE]
+    python -X utf8 -m src.agent.bench --find WORDS        (the chats whose name has WORDS, with their refs: reads only)
+
+Which model does the shop's own work faster and better is not answered by anybody's table: it is answered by letting each
+candidate do one real piece of that work.  A shadow look is ``watch.py``'s look at one chat by hand with three differences:
+
+* NOTHING LEAVES.  The door is given a ``DryRelay``: what it would have typed into WeChat (the card for the operator, a
+  question for him) is written down and reported as sent.  Four more things each keep a reply or an order from going out
+  on their own (tests/test_agent_bench.py takes them away one by one): the automation mode of the run is ``manual``; the
+  door's own doing (``QUIETED``) answers "no" whatever the mode; the proposals' ``operator_line``, the only way to an
+  executor, answers nothing; and ``no_sends()`` makes every ``Relay`` of this process refuse a request that is not a GET
+  (the executor of an approved send opens a ``Relay`` of its own, ``sendkind.py``: a ``DryRelay`` alone would not stop
+  it).  A proposal a model files stays a proposal.
+* EVERY RUN HAS A HOME OF ITS OWN (``<out>/<name>-<n>/``): an empty ``agent.db`` (no card of an earlier run, or of the real
+  door, is waiting), a copy of what the look reads of the real one (``dossiers.db``, ``watch.json``, the private playbook
+  cards) and an empty work folder.  The real door's state is read once and never written.  What lies outside the agent's
+  own folder is shared as it is (the shop's assets, the platforms' logins, the sheets ``assist.py`` renders).
+* THE MODEL IS THE CANDIDATE'S: ``agent.provider`` of this machine's config.json is replaced by ``common`` + the
+  candidate's own ``provider`` (checked as config.json's is; the key stays in its file).
+
+The candidates' file (on this machine only: it names key files) ::
+
+    {"common": {"max_tokens": 16000},
+     "candidates": [{"name": "a", "provider": {"protocol": "openai", "base_url": "https://…", "key_file": "…", "model": "…"},
+                     "price": {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}},
+                    {"name": "b", "provider": {…}}]}
+
+``price`` (optional) is per million tokens, in whatever currency: the report multiplies, it knows no price list.  The runs
+are interleaved (a b, b a, …) so that neither candidate always goes first: the first run of all pays for what later ones
+find already fetched (pictures, the sheets' cache).
+
+What comes out: ``report.md`` and ``result.json`` in ``--out`` (default ``<agent home>/bench/<time>/``), both 0600, and
+the numbers on the terminal.  The numbers are how long (all of it; of that the waits for the model; the rest is tools and
+reads), how many round trips, tokens, the cache's share, how it ended.  The report also has what each run produced: the
+words the operator would have been sent, the proposals, the files it made.  THOSE ARE THE CHAT'S OWN WORDS: the report is
+this machine's, like the work folder; nothing of it is printed.  Whether a sheet was filled in RIGHT is for a person to
+read there: code counts, it does not judge.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import dataclasses
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from . import metrics as metrics_mod
+from . import settings as settings_mod
+from . import wechat
+from .llm import Client, ModelError
+from .settings import Settings, SettingsError
+from .wechat import Relay, RelayError
+
+NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,19}$")     # a candidate's name: a folder's name and a column's
+RUNS_MAX = 5
+CANDIDATES_MAX = 6
+SEEDED = ("dossiers.db", "watch.json", "playbook")   # what a run's home is given of the real one (never ``agent.db``)
+PRICE_KEYS = ("in", "out", "cache_read", "cache_write")
+NO_SEND = "影子运行：这个进程不往微信发任何东西。"
+QUIETED = ("_try_auto_send", "_try_auto_schedule", "_maybe_auto_ack")   # the door's own doing: answered "no" in a shadow look
+TEXT_MAX = 6000                                      # characters of one produced text kept in the report
+
+
+# ── nothing leaves ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def no_sends() -> None:
+    """From here on no ``Relay`` of this process makes a request that is not a GET (the bot's reads are all GETs, its sends
+    all POSTs): the one in ``sendkind.py`` and any opened later included.  Once per process; never undone."""
+    real = Relay._once
+    if getattr(real, "shadow_guard", False):
+        return
+
+    def _once(self, method, path, data, ctype, timeout):
+        if str(method).upper() != "GET":
+            raise RelayError(NO_SEND, 403)
+        return real(self, method, path, data, ctype, timeout)
+
+    _once.shadow_guard = True                        # type: ignore[attr-defined]
+    Relay._once = _once                              # type: ignore[assignment]
+
+
+class DryRelay(Relay):
+    """The bot for a shadow look: it is read as it is; what would be sent is written down (``records``) and called sent."""
+
+    def __init__(self, settings: Any, **more: Any) -> None:
+        super().__init__(settings, **more)
+        self.records: List[Dict[str, Any]] = []
+        self._uploads: Dict[str, str] = {}
+
+    def upload(self, path: Any, sha256: Optional[str] = None) -> str:
+        path = Path(path)
+        try:
+            size = path.stat().st_size
+        except OSError as e:
+            raise RelayError(f"读不了要发的文件（{type(e).__name__}）", wechat.LOCAL_FILE) from None
+        if not 0 < size <= wechat.UPLOAD_MAX_BYTES:
+            raise RelayError("要发的文件是空的，或者超过 20 MB", wechat.LOCAL_FILE)
+        name = f"dry-{len(self._uploads) + 1}"
+        self._uploads[name] = str(path)
+        return name
+
+    def send(self, send_id: str, ref: str, text: Optional[str] = None, uploads: Sequence[str] = (), ttl_sec: int = 600) -> str:
+        self.records.append({"ref": str(ref), "text": str(text or ""), "files": [self._uploads.get(u, str(u)) for u in uploads]})
+        return "sent"
+
+    def sent(self, send_id: str) -> dict:
+        return {"status": "sent", "error": ""}
+
+    def deliver(self, send_id: str, ref: str, text: Optional[str], files: Sequence[Any], wait_sec: float,
+                uploads: Optional[Sequence[str]] = None) -> Tuple[str, str]:
+        if uploads is None:
+            uploads = [self.upload(*(p if isinstance(p, tuple) else (p,))) for p in files]
+        self.send(send_id, ref, text, list(uploads))
+        return "sent", ""
+
+
+class TimedClient:
+    """A model client that writes down every request it makes: how long it took, what it used, how it failed.  The
+    lighter client of the door's looks (``background``) and a ``variant`` write into the same list."""
+
+    def __init__(self, inner: Any, calls: Optional[List[Dict[str, Any]]] = None, mono: Callable[[], float] = time.monotonic) -> None:
+        self._inner, self.calls, self._mono = inner, calls if calls is not None else [], mono
+
+    def chat(self, *args: Any, **kwargs: Any) -> Any:
+        began = self._mono()
+        try:
+            reply = self._inner.chat(*args, **kwargs)
+        except Exception as e:
+            self.calls.append({"sec": self._mono() - began, "error": str(getattr(e, "kind", "") or type(e).__name__)})
+            raise
+        usage = reply.usage if isinstance(getattr(reply, "usage", None), dict) else {}
+        self.calls.append({"sec": self._mono() - began, "usage": {k: _whole(usage.get(k)) for k in PRICE_KEYS}})
+        return reply
+
+    def background(self) -> "TimedClient":
+        lighter = getattr(self._inner, "background", None)
+        return TimedClient(lighter(), self.calls, self._mono) if callable(lighter) else self
+
+    def variant(self, *args: Any, **kwargs: Any) -> "TimedClient":
+        return TimedClient(self._inner.variant(*args, **kwargs), self.calls, self._mono)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _whole(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+# ── a run's own home ──────────────────────────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class ShadowSettings(Settings):
+    """This machine's settings with the agent's own folder somewhere else (everything the agent writes is under it)."""
+    shadow_home: Optional[Path] = None
+
+    @property
+    def agent_home(self) -> Path:                    # type: ignore[override]
+        return Path(self.shadow_home) if self.shadow_home is not None else self.home / "agent"
+
+
+def shadow_settings(base: Any, provider: Dict[str, Any], run_home: Path) -> ShadowSettings:
+    """``base`` with the candidate's provider and ``run_home`` as the agent's folder.  ``SettingsError`` when the provider is
+    not one config.json could carry."""
+    config = copy.deepcopy(base.config) if isinstance(base.config, dict) else {}
+    section = dict(config.get("agent") or {}) if isinstance(config.get("agent"), dict) else {}
+    section["provider"] = dict(provider)
+    section["autonomy"] = {**(section.get("autonomy") if isinstance(section.get("autonomy"), dict) else {}), "mode": "manual"}
+    config["agent"] = section
+    values = {f.name: getattr(base, f.name) for f in dataclasses.fields(Settings)}
+    values.update(config=config, provider=settings_mod.provider_of(config), workspace=Path(run_home) / "workspace")
+    return ShadowSettings(**values, shadow_home=Path(run_home))
+
+
+def _copy_db(source: Path, target: Path) -> None:
+    """A database that another process may be writing, copied whole (SQLite's own backup)."""
+    a = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=10.0)
+    try:
+        b = sqlite3.connect(str(target))
+        try:
+            a.backup(b)
+        finally:
+            b.close()
+    finally:
+        a.close()
+
+
+def seed(real_home: Path, run_home: Path, log: Callable[[str], Any] = lambda line: None) -> List[str]:
+    """What a look reads of the real agent's folder, copied into the run's: the names that were there."""
+    real_home, run_home, got = Path(real_home), Path(run_home), []
+    run_home.mkdir(parents=True, exist_ok=True)
+    for name in SEEDED:
+        source, target = real_home / name, run_home / name
+        try:
+            if source.is_dir():
+                shutil.copytree(str(source), str(target), dirs_exist_ok=True)
+            elif not source.is_file():
+                continue
+            elif name.endswith(".db"):
+                _copy_db(source, target)
+            else:
+                for attempt in range(3):             # (the real door replaces this file as it goes: a moment later it reads)
+                    try:
+                        target.write_bytes(source.read_bytes())
+                        break
+                    except OSError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.2)
+            got.append(name)
+        except (OSError, sqlite3.Error) as e:
+            log(f"{name} 没有带过来（{type(e).__name__}）：这一次当它没有")
+    for path in [run_home, *run_home.rglob("*")]:
+        try:
+            os.chmod(str(path), 0o700 if path.is_dir() else 0o600)
+        except OSError:
+            pass
+    return got
+
+
+# ── the candidates ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def read_candidates(path: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """``(common, candidates)`` of the file; ``SettingsError`` saying what to change."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except OSError as e:
+        raise SettingsError(f"候选模型的文件读不了（{type(e).__name__}）")
+    except ValueError:
+        raise SettingsError("候选模型的文件不是 JSON")
+    common = data.get("common", {}) if isinstance(data, dict) else None
+    rows = data.get("candidates") if isinstance(data, dict) else None
+    if not isinstance(common, dict) or not isinstance(rows, list) or not 1 <= len(rows) <= CANDIDATES_MAX:
+        raise SettingsError(f"候选模型的文件要是 {{\"common\": {{…}}, \"candidates\": [1 到 {CANDIDATES_MAX} 个]}}")
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not NAME.match(name) or name in {c["name"] for c in out}:
+            raise SettingsError("每个候选要有自己的 name（小写字母、数字、- 和 _，最多 20 个，不重复）")
+        if not isinstance(row.get("provider"), dict):
+            raise SettingsError(f"候选 {name} 没有 provider（写法和 config.json 的 agent.provider 一样）")
+        price = row.get("price", {})
+        if not isinstance(price, dict) or set(price) - set(PRICE_KEYS) or not all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e6 for v in price.values()):
+            raise SettingsError(f"候选 {name} 的 price 写每百万 token 的价钱：{' / '.join(PRICE_KEYS)}，都是不小于 0 的数字")
+        provider = {**common, **row["provider"]}
+        try:
+            settings_mod.provider_of({"agent": {"provider": provider}})
+        except SettingsError as e:
+            raise SettingsError(f"候选 {name}：{str(e).replace('config.json 的 agent.provider', 'provider')}")
+        out.append({"name": name, "provider": provider, "price": {k: float(price.get(k, 0)) for k in PRICE_KEYS} if price else {}})
+    return common, out
+
+
+def order_of(names: Sequence[str], runs: int) -> List[Tuple[str, int]]:
+    """Who runs when: every round has each candidate once, and each round starts one further on (a b, b a, …)."""
+    names = list(names)
+    return [(names[(r + i) % len(names)], r + 1) for r in range(runs) for i in range(len(names))]
+
+
+# ── one run ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _default_registry(settings: Any) -> Any:
+    from .__main__ import all_tools
+    return all_tools(settings)
+
+
+def _default_proposals(settings: Any) -> Any:
+    from .__main__ import _proposals_module
+    module = _proposals_module()
+    return module.Proposals(settings) if module else None
+
+
+def _close(proposals: Any, asked: List[str]) -> None:
+    """``operator_line`` is the only way to an executor: this store's answers nothing, and writes down that it was asked."""
+    if proposals is not None:
+        proposals.operator_line = lambda session, line, **more: asked.append(str(line)) or None
+
+
+def run_one(base: Any, candidate: Dict[str, Any], chat: str, run_home: Path, *, n: int = 1,
+            log: Callable[[str], Any] = lambda line: None, make_relay: Callable[[Any], Any] = DryRelay,
+            make_client: Callable[[Any], Any] = Client, make_registry: Callable[[Any], Any] = _default_registry,
+            make_proposals: Callable[[Any], Any] = _default_proposals, mono: Callable[[], float] = time.monotonic,
+            watcher_more: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """One shadow look at ``chat`` by ``candidate``: what it took and what it made (``collect``).  Never raises for what the
+    look itself did wrong: that is the result."""
+    from .watch import Watcher, find_chat             # (the door imports half the package: only when a run is made)
+
+    no_sends()
+    run_home = Path(run_home)
+    settings = shadow_settings(base, candidate["provider"], run_home)
+    seeded = seed(Path(base.agent_home), run_home, log)
+    settings_mod.prepare(settings)
+    relay, calls = make_relay(settings), []
+    proposals = make_proposals(settings)
+    asked: List[str] = []
+    _close(proposals, asked)
+    watcher = Watcher(settings, relay, make_registry(settings), TimedClient(make_client(settings), calls, mono), proposals,
+                      save=False, keep_mail=True, ships=None, sitesubs=None, log=log, **(watcher_more or {}))
+    watcher.probe = None                             # (no platform is asked whether it is back: that is the real door's)
+    for name in QUIETED:
+        setattr(watcher, name, lambda *a, **k: False)   # nothing is carried out by code, whatever the mode
+    sessions: List[Tuple[Any, Any]] = []
+    real_turn = watcher._turn
+
+    def turn(*args: Any, **kwargs: Any) -> Tuple[Any, Any]:
+        got = real_turn(*args, **kwargs)
+        sessions.append(got)
+        return got
+
+    watcher._turn = turn                             # type: ignore[assignment]
+    began, failed = mono(), ""
+    try:
+        watcher.start()
+        watcher.run_now(find_chat(relay, chat))
+    except (RelayError, ModelError, SettingsError) as e:
+        failed = f"{type(e).__name__}：{' '.join(str(e).split())[:200]}"
+    except Exception as e:                           # (a bug of the look's: this run's result, not the comparison's end)
+        failed = type(e).__name__
+    finally:
+        wall = mono() - began
+        try:
+            watcher.shutdown(wait=True)
+        except Exception:
+            pass
+    return collect(candidate, n, settings, watcher, relay, calls, sessions, wall, failed, asked, seeded)
+
+
+def _steps(path: Path) -> Tuple[Dict[str, int], int]:
+    """``({tool name: calls}, how many of them ended in an error)`` out of a session's steps.jsonl."""
+    tools: Dict[str, int] = {}
+    errors = 0
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return tools, errors
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("event") == "tool":
+            tools[str(row.get("name"))] = tools.get(str(row.get("name")), 0) + 1
+            errors += 1 if row.get("error") else 0
+        elif isinstance(row, dict) and row.get("event") == "tool_crash":
+            errors += 1
+    return tools, errors
+
+
+def _proposed(db: Path) -> List[Dict[str, str]]:
+    try:
+        con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+    except sqlite3.Error:
+        return []
+    try:
+        rows = con.execute("SELECT kind, title, state FROM items ORDER BY bundle, n").fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        con.close()
+    return [{"kind": str(k), "title": str(t)[:200], "state": str(s)} for k, t, s in rows]
+
+
+def _made(workspace: Path) -> List[Dict[str, Any]]:
+    out = []
+    for path in sorted(Path(workspace).rglob("*")) if Path(workspace).is_dir() else []:
+        try:
+            if path.is_file():
+                out.append({"path": path.relative_to(workspace).as_posix(), "bytes": path.stat().st_size})
+        except OSError:
+            continue
+    return out[:200]
+
+
+def collect(candidate: Dict[str, Any], n: int, settings: Any, watcher: Any, relay: Any, calls: List[Dict[str, Any]],
+            sessions: List[Tuple[Any, Any]], wall: float, failed: str, asked: List[str], seeded: List[str]) -> Dict[str, Any]:
+    session, error = sessions[-1] if sessions else (None, None)
+    if error is not None and not failed:
+        failed = f"{type(error).__name__}：{' '.join(str(getattr(error, 'text', error)).split())[:200]}"
+    used = {k: sum(c["usage"][k] for c in calls if "usage" in c) for k in PRICE_KEYS}
+    model_sec = sum(float(c["sec"]) for c in calls)
+    tools, tool_errors = _steps(session.steps_file) if session is not None else ({}, 0)
+    rows = metrics_mod.read(settings)
+    records = list(getattr(relay, "records", []))
+    admin = str(getattr(watcher, "admin_ref", "") or "")
+    price = candidate.get("price") or {}
+    fresh = max(0, used["in"] - used["cache_read"] - used["cache_write"])
+    cost = (fresh * price.get("in", 0) + used["cache_read"] * price.get("cache_read", 0)
+            + used["cache_write"] * price.get("cache_write", 0) + used["out"] * price.get("out", 0)) / 1e6 if price else None
+    return {
+        "name": candidate["name"], "run": n, "model": str(candidate["provider"].get("model") or ""),
+        "ok": not failed and session is not None, "failed": failed,
+        "wall_sec": round(wall, 2), "model_sec": round(model_sec, 2), "other_sec": round(max(0.0, wall - model_sec), 2),
+        "model_calls": len(calls), "model_errors": [c["error"] for c in calls if "error" in c],
+        "slowest_call_sec": round(max([float(c["sec"]) for c in calls] or [0.0]), 2),
+        "tokens_in": used["in"], "tokens_out": used["out"], "cache_read": used["cache_read"], "cache_write": used["cache_write"],
+        "cost": None if cost is None else round(cost, 6),
+        "outcome": str(rows[-1]["outcome"]) if rows else "", "capped": bool(getattr(session, "capped", False)),
+        "tool_calls": sum(tools.values()), "tool_errors": tool_errors, "tools": tools,
+        "said": str(getattr(session, "model_text", "") or "")[:TEXT_MAX],
+        "to_operator": [{"text": r["text"][:TEXT_MAX], "files": r["files"]} for r in records if r["ref"] == admin],
+        "to_others": len([r for r in records if r["ref"] != admin]),       # (must be 0: nothing is sent by code in a shadow look)
+        "executions_refused": len(asked),
+        "proposals": _proposed(Path(settings.db_file)),
+        "files": _made(Path(settings.workspace)),
+        "home": str(settings.agent_home), "seeded": seeded,
+    }
+
+
+# ── the comparison ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _median(values: Sequence[float]) -> float:
+    ordered = sorted(values)
+    if not ordered:
+        return 0.0
+    mid = len(ordered) // 2
+    return float(ordered[mid]) if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def summarize(results: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One line per candidate, in the order they first ran: medians of the runs that got to their end, sums of all."""
+    out = []
+    for name in dict.fromkeys(r["name"] for r in results):
+        mine = [r for r in results if r["name"] == name]
+        done = [r for r in mine if r["ok"]]
+        tokens_in, cached = sum(r["tokens_in"] for r in mine), sum(r["cache_read"] for r in mine)
+        costs = [r["cost"] for r in mine if r["cost"] is not None]
+        out.append({
+            "name": name, "model": mine[0]["model"], "runs": len(mine), "ok": len(done),
+            "wall_sec": round(_median([r["wall_sec"] for r in done]), 1), "model_sec": round(_median([r["model_sec"] for r in done]), 1),
+            "other_sec": round(_median([r["other_sec"] for r in done]), 1),
+            "model_calls": round(_median([r["model_calls"] for r in done]), 1),
+            "sec_per_call": round(sum(r["model_sec"] for r in done) / max(1, sum(r["model_calls"] for r in done)), 1),
+            "tool_calls": round(_median([r["tool_calls"] for r in done]), 1), "tool_errors": sum(r["tool_errors"] for r in mine),
+            "tokens_in": tokens_in, "tokens_out": sum(r["tokens_out"] for r in mine),
+            "cache_hit": round(cached / tokens_in, 3) if tokens_in else None,
+            "cost_per_run": round(sum(costs) / len(costs), 6) if costs else None,
+            "proposals": round(_median([len(r["proposals"]) for r in done]), 1),
+            "files": round(_median([len(r["files"]) for r in done]), 1),
+            "asked_operator": sum(1 for r in done if r["to_operator"]),
+            "model_errors": sum(len(r["model_errors"]) for r in mine), "capped": sum(1 for r in mine if r["capped"]),
+        })
+    return out
+
+
+def _cell(value: Any, unit: str = "") -> str:
+    return "—" if value is None else f"{value:g}{unit}" if isinstance(value, float) else f"{value}{unit}"
+
+
+SUMMARY_COLUMNS = (("候选", "name"), ("模型", "model"), ("做完 / 跑了", None), ("总用时（中位）", "wall_sec"), ("其中等模型", "model_sec"),
+                   ("其余（工具、读取）", "other_sec"), ("问模型几次", "model_calls"), ("每次等多久", "sec_per_call"),
+                   ("用工具几次", "tool_calls"), ("工具报错", "tool_errors"), ("模型出错", "model_errors"), ("步数用尽", "capped"),
+                   ("输入 token", "tokens_in"), ("输出 token", "tokens_out"), ("缓存命中", "cache_hit"), ("每次花费", "cost_per_run"))
+
+
+def summary_table(summary: Sequence[Dict[str, Any]]) -> str:
+    rows = ["| " + " | ".join(title for title, _ in SUMMARY_COLUMNS) + " |", "|" + "---|" * len(SUMMARY_COLUMNS)]
+    for s in summary:
+        cells = []
+        for title, key in SUMMARY_COLUMNS:
+            if key is None:
+                cells.append(f"{s['ok']} / {s['runs']}")
+            elif key == "cache_hit":
+                cells.append("—" if s[key] is None else f"{s[key] * 100:.0f}%")
+            elif key.endswith("_sec") or key == "sec_per_call":
+                cells.append(_cell(s[key], " 秒"))
+            else:
+                cells.append(_cell(s[key]))
+        rows.append("| " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
+def report(chat: str, results: Sequence[Dict[str, Any]], summary: Sequence[Dict[str, Any]], when: str) -> str:
+    """The report for the person who decides: the numbers, then what every run produced, to be read side by side."""
+    lines = [f"# 影子对比：{when}", "",
+             "这份报告只在这台电脑上：下面「每一次的成品」里是聊天里的原话和助手要发的话，不要外传。",
+             "所有运行都没有往微信发任何东西，也没有执行任何提议。", "",
+             f"看的聊天：{chat}", "", "## 数字", "", summary_table(summary), "",
+             "读法：总用时 = 等模型 + 其余。「其余」主要是读聊天、下载图片、查平台，和模型快慢无关，但会受先后顺序影响"
+             "（先跑的那次要现下载，后面的能用上缓存），所以各候选轮流先跑，取中位数。", "",
+             "## 每一次的成品", ""]
+    for r in results:
+        lines += [f"### {r['name']} 第 {r['run']} 次（{r['model']}）", "",
+                  f"- 结果：{'做完了' if r['ok'] else '没做完：' + r['failed']}"
+                  f"｜总用时 {r['wall_sec']:g} 秒（等模型 {r['model_sec']:g} 秒，问了 {r['model_calls']} 次，最慢一次 {r['slowest_call_sec']:g} 秒）",
+                  f"- token：输入 {r['tokens_in']}（其中缓存读 {r['cache_read']}），输出 {r['tokens_out']}"
+                  + (f"｜花费 {r['cost']:g}" if r["cost"] is not None else ""),
+                  "- 用过的工具：" + ("、".join(f"{k}×{v}" for k, v in sorted(r["tools"].items())) or "没有")
+                  + (f"（报错 {r['tool_errors']} 次）" if r["tool_errors"] else ""),
+                  "- 提议：" + ("；".join(f"{p['kind']}「{p['title']}」" for p in r["proposals"]) or "没有"),
+                  "- 做出的文件：" + ("、".join(f"{f['path']}（{f['bytes']} 字节）" for f in r["files"]) or "没有"),
+                  f"- 这次的文件夹：{r['home']}"]
+        if r["to_others"] or r["executions_refused"]:
+            lines.append(f"- 注意：这次想直接发给别的聊天 {r['to_others']} 条、想直接执行 {r['executions_refused']} 次，都被拦下了。")
+        for i, mail in enumerate(r["to_operator"], 1):
+            lines += ["", f"本来要发给店主的第 {i} 条" + (f"（附 {len(mail['files'])} 个文件）" if mail["files"] else "") + "：", "",
+                      "```text", mail["text"].replace("```", "'''"), "```"]
+        if r["said"]:
+            lines += ["", "模型最后说的话：", "", "```text", r["said"].replace("```", "'''"), "```"]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _private(path: Path, text: str) -> None:
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    try:
+        os.chmod(str(path), 0o600)
+    except OSError:
+        pass
+
+
+def compare(base: Any, candidates: Sequence[Dict[str, Any]], chat: str, out: Path, runs: int = 2,
+            say: Callable[[str], Any] = lambda line: None, **run_more: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Every candidate looks at ``chat`` ``runs`` times, in turn; ``(results, summary)``, both also written into ``out``."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(out), 0o700)
+    except OSError:
+        pass
+    by_name = {c["name"]: c for c in candidates}
+    results: List[Dict[str, Any]] = []
+    for name, n in order_of(list(by_name), runs):
+        say(f"{name} 第 {n} 次：开始")
+        got = run_one(base, by_name[name], chat, out / f"{name}-{n}", n=n,
+                      log=lambda line, tag=f"[{name}#{n}] ": say(tag + str(line)), **run_more)
+        results.append(got)
+        say(f"{name} 第 {n} 次：{'做完了' if got['ok'] else '没做完（' + got['failed'] + '）'}，{got['wall_sec']:g} 秒")
+    summary = summarize(results)
+    when = time.strftime("%Y-%m-%d %H:%M")
+    _private(out / "result.json", json.dumps({"when": when, "summary": summary, "results": results}, ensure_ascii=False, indent=1))
+    _private(out / "report.md", report(chat, results, summary, when))
+    return results, summary
+
+
+def find(base: Any, words: str) -> int:
+    """``--find``: the chats whose name has ``words``, one a line with the ref ``--chat`` takes.  Reads only."""
+    no_sends()
+    found = Relay(base).chats(words.strip(), 20)
+    for c in found:
+        print(f"{c.get('ref')}  {'群聊' if c.get('kind') == 'group' else '私聊'}  {c.get('name')}")
+    if not found:
+        print("没有名字里有这几个字的聊天。", file=sys.stderr)
+    return 0 if found else 1
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")      # type: ignore[union-attr]
+        except (AttributeError, ValueError, OSError):
+            pass
+    ap = argparse.ArgumentParser(prog="python -X utf8 -m src.agent.bench",
+                                 description="影子对比：几个模型各看同一个聊天，不发任何消息，比用时和成品")
+    ap.add_argument("--chat", metavar="NAME_OR_REF", help="看哪个聊天（名字要一字不差，或者用 ref）")
+    ap.add_argument("--candidates", metavar="FILE", help="候选模型的 JSON 文件（只放在这台电脑上）")
+    ap.add_argument("--find", metavar="WORDS", help="只列出名字里有这几个字的聊天和它们的 ref，不跑对比")
+    ap.add_argument("--runs", type=int, default=2, help=f"每个候选跑几次（1 到 {RUNS_MAX}，默认 2）")
+    ap.add_argument("--out", metavar="DIR", help="报告和每次运行的文件夹放哪里（默认 <agent 目录>/bench/<时间>/）")
+    ap.add_argument("--config", help="config.json 的路径（默认 <home>/config.json）")
+    args = ap.parse_args(argv)
+    if not 1 <= args.runs <= RUNS_MAX:
+        ap.error(f"--runs 要是 1 到 {RUNS_MAX}")
+    if not args.find and not (args.chat and args.candidates):
+        ap.error("要么 --find 几个字，要么 --chat 和 --candidates 一起给")
+    try:
+        base = settings_mod.load(Path(args.config) if args.config else None)
+        if args.find:
+            return find(base, args.find)
+        _, candidates = read_candidates(Path(args.candidates))
+    except (SettingsError, RelayError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    out = Path(args.out) if args.out else Path(base.agent_home) / "bench" / time.strftime("%Y%m%d-%H%M%S")
+    say = lambda line: print(time.strftime("%H:%M:%S ") + str(line), file=sys.stderr, flush=True)   # noqa: E731
+    say(f"影子对比开始：{len(candidates)} 个候选，各 {args.runs} 次。不发任何消息，不执行任何提议。")
+    try:
+        results, summary = compare(base, candidates, args.chat, out, args.runs, say)
+    except KeyboardInterrupt:
+        print("停了：已经跑完的那几次的文件夹还在 " + str(out), file=sys.stderr)
+        return 130
+    print(summary_table(summary))
+    print(f"\n报告：{out / 'report.md'}（里面有聊天原话，只在这台电脑上看）")
+    return 0 if any(r["ok"] for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
