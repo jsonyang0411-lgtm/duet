@@ -234,3 +234,13 @@ def test_prepare_action_tells_the_model_every_key(rig):
         assert action in shown
         for key in keys:
             assert re.search(rf"\b{key}\b", shown), (action, key)
+
+
+# ---- 术语：「加热」是直播加热，不是放量（真实群里被当成放量反问预算和时长） --------------------------------------------
+
+def test_playbook_says_heating_is_not_a_boost_and_cannot_be_carded_yet():
+    text = advisor_mod.PLAYBOOK_FILE.read_text(encoding="utf-8")
+    line = next(l for l in text.splitlines() if l.startswith("- **加热"))
+    assert "直播加热" in line and "不是放量" in line and "预热" in line and "后台手动开" in line
+    # 参谋手里没有加热动作时，手册不能暗示它能出加热卡
+    assert not any(a.startswith("heating_") for a in ACTION_PARAMS)
