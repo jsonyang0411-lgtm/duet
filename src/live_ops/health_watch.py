@@ -1,11 +1,13 @@
 """LiveOps v2 全平台只读掉线体检：千川 + 抖店 / 小红书千帆 / 聚水潭 + 直播群 ignore 续期提醒。
 
 - 复用同事 ``src.prm.platforms`` 的只读单行检查（``login_check`` / ``samples_mine_argv``，从不带 ``--execute``），
-  探测时短等 ``~/.claude-relay/platform/cli.lock``；锁忙直接跳过本轮平台探测，不误报掉线也不误报恢复。
+  探测时短等各平台自己的锁（``platform/cli-<平台>.lock``，``platforms.cli_lock_path``）；哪一把忙就跳过那个平台，不误报掉线也不误报恢复。
 - 正常 → 异常立即通知；未恢复每 4 小时提醒一次；北京时间 23:00–08:00 静默，顺延到 08:00 发；恢复立即发一句。
 """
 
 from __future__ import annotations
+
+import contextlib
 
 import json
 import os
@@ -77,16 +79,25 @@ class HealthWatch:
             found["qianchuan"] = f"体检异常（{type(e).__name__}）"
 
         cfg = platforms.config(self.settings.config)
-        lock_path = self.settings.home / "platform" / "cli.lock"
+        # 平台锁按平台各一把（platforms.cli_lock_path）：和助手、worker 抢的是同一把；哪一把忙就只跳过那一个平台
         try:
-            with platforms.CliLock(lock_path, wait=self.lock_wait_sec):
-                if "dy" in cfg["dirs"] or "xhs" in cfg["dirs"]:
+            with contextlib.ExitStack() as held:
+                names = [n for n in ("dy", "xhs") if n in cfg["dirs"]]
+                for name in names:
+                    held.enter_context(platforms.CliLock(platforms.cli_lock_path(self.settings.home, name), wait=self.lock_wait_sec))
+                if names:
                     result = platforms.login_check(cfg, sleep=self._sleep)
                     for name in ("dy", "xhs"):
                         if name in result["platforms"]:
                             stop = result["platforms"][name]["stopped"]
                             found[name] = None if stop is None else VERDICT_WORDS.get(stop["verdict"], stop["verdict"])
-                if "jst" in cfg["dirs"]:
+        except TimeoutError:
+            self.log("平台命令行锁忙：本轮跳过抖店/千帆探测，不误报")
+        except Exception as e:
+            self.log(f"平台探测出错（{type(e).__name__}）：本轮跳过，不误报")
+        try:
+            if "jst" in cfg["dirs"]:
+                with platforms.CliLock(platforms.cli_lock_path(self.settings.home, "jst"), wait=self.lock_wait_sec):
                     run = platforms.run_cli(platforms.samples_mine_argv(cfg) + ["--page-size=1"], cfg["dirs"]["jst"],
                                             timeout=60.0, env=platforms.cli_env(cfg), interruptible=True)
                     data = platforms.parse_json(run.stdout)
@@ -96,7 +107,7 @@ class HealthWatch:
                         verdict = platforms._EXIT_VERDICT.get(run.exit_code)
                         found["jst"] = VERDICT_WORDS.get(verdict, platforms._exit_problem(run)[:120])
         except TimeoutError:
-            self.log("平台命令行锁忙：本轮跳过抖店/千帆/聚水潭探测，不误报")
+            self.log("平台命令行锁忙：本轮跳过聚水潭探测，不误报")
         except Exception as e:
             self.log(f"平台探测出错（{type(e).__name__}）：本轮跳过，不误报")
 

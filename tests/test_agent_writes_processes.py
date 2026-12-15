@@ -30,7 +30,7 @@ class Gated(FakeKind):
     def targets(self, payload, run):
         return ["platform|dy.designated_commission|ITEM|creator"] if payload.get("target") else []
 
-    def enter(self, stack, wait):
+    def enter(self, stack, wait, payload=None):
         if self.gate is not None:
             self.waiting.set()
             assert self.gate.wait(10)
@@ -95,7 +95,7 @@ def test_a_block_that_appears_while_waiting_for_the_platform_lock_stops_the_item
     fake_propose(env, "开专属佣金", env.ctx(), target=1)             # #2 第 1 项 (the same target)
     first_check_passed = []
 
-    def enter(stack, wait):                                          # while A waits for the CLI lock another run of the
+    def enter(stack, wait, payload=None):                          # while A waits for the CLI lock another run of the
         first_check_passed.append(1)                                 # same target ends 'unknown' (written by a process that
         pa._db.execute("UPDATE items SET state = 'unknown' WHERE bundle = 2")      # held neither lock: the old kind of race)
         return None

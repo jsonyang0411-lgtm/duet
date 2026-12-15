@@ -1,0 +1,33 @@
+# Caddy v2 template.  No access log is enabled: creator URLs contain private tokens.
+# Replace xuan.example.com only; keep the upstream on loopback.
+
+# ── 域名自动 HTTPS（微信打开强烈推荐）──────────────────────────────────────
+# DNS 先指向这台服务器，并开放 80/443；Caddy 自动申请、续期证书。
+xuan.example.com {
+    request_body {
+        max_size 16MB
+    }
+    header /admin* {
+        Cache-Control "no-store"
+    }
+    reverse_proxy 127.0.0.1:8088 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+
+# ── 无域名纯端口测试（只作临时联调，不正式发达人）──────────────────────────
+# 删除上面域名块，再把下面地址换成 http://<SERVER_IP>:<HTTP_PORT>。
+# site.env 的 SAMPLE_SITE_PUBLIC_URL 也要写同一个 http 地址。
+# http://<SERVER_IP>:<HTTP_PORT> {
+#     request_body {
+#         max_size 16MB
+#     }
+#     header /admin* {
+#         Cache-Control "no-store"
+#     }
+#     reverse_proxy 127.0.0.1:8088 {
+#         header_up X-Forwarded-Proto {scheme}
+#         header_up X-Forwarded-For {remote_host}
+#     }
+# }

@@ -1758,7 +1758,7 @@ def test_a_sample_order_is_normalised_and_held_to_the_catalogue():
 
 
 @pytest.mark.parametrize("change, code", [
-    ({"shop": "tb"}, "bad_shop"),
+    ({"shop": "pdd"}, "bad_shop"),
     ({"shop": None}, "missing_param"),
     ({"item_id": XHS_ITEM}, "bad_item"),                                        # a 小红书 id for the 抖店
     ({"skus": [{"sku_id": DY_SKU, "qty": 3}]}, "over_limit"),                   # the Mac's own cap (2)
@@ -1806,7 +1806,7 @@ def test_a_sample_orders_limits_are_the_macs_and_the_form_is_wider():
 def test_the_jst_settings_are_read(node):
     cfg = platforms.config(node.settings(jst_shops={"dy": 30000001, "xhs": "x1", "tb": "1"}, jst_expect_uid="9 0",
                                          jst_logistics="SF"))
-    assert cfg["jst_shops"] == {"dy": "30000001"} and cfg["jst_expect_uid"] == "" and cfg["jst_logistics"] == ["SF"]
+    assert cfg["jst_shops"] == {"dy": "30000001", "tb": "1"} and cfg["jst_expect_uid"] == "" and cfg["jst_logistics"] == ["SF"]
     assert "jst" in cfg["dirs"]
     cfg = platforms.config(node.settings(jst_logistics=["SF.COLLECT", "顺丰", 3]))
     assert cfg["jst_logistics"] == ["SF.COLLECT"]
@@ -1814,7 +1814,7 @@ def test_the_jst_settings_are_read(node):
 
 def test_the_console_shows_a_sample_orders_parameters():
     shown = {p["label"]: p["value"] for p in platforms.describe(platforms.check_action(SAMPLE))}
-    assert shown["发货店铺"] == "抖音（dy）" and shown["寄样商品：SKU × 数量"] == f"{DY_ITEM}：{DY_SKU} × 1"
+    assert shown["商品来源店铺"] == "抖音（dy）" and shown["寄样商品：SKU × 数量"] == f"{DY_ITEM}：{DY_SKU} × 1"
     assert "商品 ID" not in shown                                               # the order lists its products
     assert shown["收货信息"] == "张三 〈手机1〉 广东省佛山市南海区 某某路 100 号 1 栋 101"
     assert platforms.reply_problems("寄样单建好啦：{寄样单号}", platforms.check_action(SAMPLE)) == []
@@ -1841,6 +1841,31 @@ def test_sample_order_preview_reads_with_a_private_order_file(node, jcfg):
     assert facts["快递"] == "菜鸟顺丰-优惠陆运（SF）" and "T100-RED-M 红色/M × 1" in facts["商品"]
     assert "归这个子账号跟进" in facts["达人"] and facts["查重"] == "这位达人没寄过这个商品"
     assert facts["执行时会做"] == "新增收货地址、提交寄样单" and "张*" in facts["收货"]
+
+
+def test_live_tb_product_and_independent_dy_cost_shop_reach_the_jst_spec_without_a_local_catalog(node, jcfg):
+    source = "30000009"
+    cfg = {**jcfg, "jst_shops": {**jcfg["jst_shops"], "tb": source}}
+    action = {k: v for k, v in SAMPLE.items() if k not in ("item_id", "skus")}
+    action.update(shop="tb", cost_shop="dy", items=[{
+        "item_id": TB_ITEM, "title": "测试淘宝实时商品", "skus": [{"sku_id": "tb-sku-1", "qty": 1, "code": "T9001A-F"}],
+    }])
+    answer = jst_preview(
+        goods=[{"platform": "TB", "shopId": source, "shopName": "测试淘宝店", "productId": TB_ITEM,
+                "title": "测试淘宝实时商品", "skus": [{"itemCode": "T9001A-F", "shopSkuId": "tb-sku-1",
+                                                       "properties": "黑色", "qty": 1, "price": 100}]}],
+        costShop={"shopId": JST_SHOP_DY, "shopName": "测试成本店", "platform": "DY"})
+    node.rules([rule(["sample-create"], answer, execute=False)])
+    block = platforms.preview(action, cfg, catalog={})
+    assert block["verdict"] == "ready", block
+    [call] = node.calls()
+    assert call["spec"]["daren"] == {"platform": "DY", "uid": DY_UID}
+    assert call["spec"]["costShop"] == JST_SHOP_DY
+    assert call["spec"]["goods"] == [{"platform": "TB", "shop": source, "product": TB_ITEM,
+                                      "title": "测试淘宝实时商品", "sku": "T9001A-F", "qty": 1}]
+    facts = {f["label"]: f["value"] for f in block["steps"][0]["facts"]}
+    assert "测试淘宝店" in facts["商品"] and "测试成本店" in facts["归属成本店铺"]
+    assert "cost_shop" not in platforms.ACTION_SCHEMA["properties"]
 
 
 @pytest.mark.parametrize("answer, verdict", [

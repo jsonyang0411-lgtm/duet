@@ -77,12 +77,13 @@ def plain(text) -> str:
     return _CTRL.sub(LINE_MARK, text)
 
 
-def safe(text, ids=()) -> str:
-    """A line as a person reads it here: one line, the creators' ids by their last 4, phones masked."""
+def safe(text, ids=(), keep=()) -> str:
+    """A line as a person reads it here: one line, the creators' ids by their last 4, phones masked.  ``keep`` (P8.6): the
+    shop's own public numbers (``settings.own_phones``), which stay whole."""
     text = plain(text)
     for one in sorted({str(i).strip() for i in ids if len(str(i).strip()) > 4}, key=len, reverse=True):
         text = text.replace(one, tail(one))
-    return _PHONE.sub(r"\1****\2", text)
+    return _PHONE.sub(lambda m: m.group(0) if m.group(0) in keep else f"{m.group(1)}****{m.group(2)}", text)
 
 
 def last_fingerprint(out: str) -> str:
@@ -138,7 +139,7 @@ class Kind:
         minutes = min(self.s.preview_minutes, ASSIST_FP_MINUTES) if self.assist_fingerprint else self.s.preview_minutes
         return minutes * 60.0
 
-    def enter(self, stack: contextlib.ExitStack, wait: float):
+    def enter(self, stack: contextlib.ExitStack, wait: float, payload: Optional[dict] = None):
         return None
 
     def verify(self, payload: dict) -> str:
@@ -156,6 +157,13 @@ class Kind:
 
     def make_key(self, item: dict) -> str:
         return str(item["payload"].get("fingerprint") or "")
+
+    def independent_of(self, payload: dict, other: dict) -> bool:
+        """May this item still be carried out in the same 「执行」 after ``other`` (an item of the card before it, its row)
+        ended accepted-but-unverified?  False (the default, every kind that does not say otherwise): it builds on what came
+        before — a message announces it, a sheet records it, an order goes with it — so it waits until the operator has
+        checked.  True only where the two provably do not touch (``PlatformKind``: another product, or another creator)."""
+        return False
 
     def ids(self, payload: dict) -> list:
         return []
@@ -190,11 +198,15 @@ class PlatformKind(Kind):
         catalog = platforms.load_catalog(os.path.realpath(os.path.expanduser(configured))) if configured else None
         return worker, platforms, config, platforms.config(config), catalog
 
-    def enter(self, stack, wait):
+    def enter(self, stack, wait, payload=None):
         platforms = self._env()[1]
-        lock = platforms.CliLock(Path(self.s.home) / "platform" / "cli.lock", wait=wait)
+        names = platforms.action_cli_names((payload or {}).get("action") or {})
+        held = []
         try:
-            return stack.enter_context(lock)
+            for name in sorted(names):                  # one global order for the rare multi-platform preview
+                lock = platforms.CliLock(platforms.cli_lock_path(self.s.home, name), wait=wait)
+                held.append(stack.enter_context(lock))
+            return held[0] if len(held) == 1 else held
         except (TimeoutError, OSError, platforms.Cancelled) as e:
             raise Busy(f"平台命令锁一直没拿到（{type(e).__name__}）：机器人那边在用平台，什么都没动。过一会儿再试。")
 
@@ -252,6 +264,29 @@ class PlatformKind(Kind):
     def ids(self, payload):
         a = payload.get("action") or {}
         return [a.get("creator_platform_id") or ""]
+
+    @staticmethod
+    def _scope(payload) -> Optional[tuple]:
+        """``(platform, creator, {product ids})`` of a platform action, or None when it names no creator or no product (a
+        whole plan, 口令 by ``items_from``: it may cover any product, so nothing is independent of it)."""
+        a = (payload or {}).get("action") if isinstance(payload, dict) else None
+        if not isinstance(a, dict):
+            return None
+        name, creator = str(a.get("action") or ""), str(a.get("creator_platform_id") or "").strip().lower()
+        items = {str(i) for i in [a.get("item_id"), *(a.get("extra_item_ids") or [])] if i}
+        if "." not in name or not creator or not items:
+            return None
+        return name.split(".", 1)[0], creator, items
+
+    def independent_of(self, payload, other):
+        """Two platform actions do not touch when both name their products and they are on another platform, for another
+        creator, or share no product (商品 A 的佣金没核验上，不挡商品 B / C 的；同一个商品后面的渠道品要等)."""
+        if not isinstance(other, dict) or other.get("kind") != self.name:
+            return False
+        mine, theirs = self._scope(payload), self._scope(other.get("payload"))
+        if mine is None or theirs is None:
+            return False
+        return mine[0] != theirs[0] or mine[1] != theirs[1] or not mine[2] & theirs[2]
 
     def title(self, payload):
         platforms = self._env()[1]
@@ -633,6 +668,10 @@ class OrderKind(_AssistKind):
             if not line.lstrip().startswith("手机 "):
                 model.append(line)
         card, model = self._compact_preview(_tidy(card)), _tidy(model)
+        note = str(payload.get("courier_note") or "")
+        if note:                                  # (P8.6: nobody named a courier; ``courier.choose`` did, and this is why)
+            at = next((i for i, x in enumerate(card) if x.strip().startswith("快递：")), len(card) - 1)
+            card.insert(at + 1, "  " + safe(note))
         found = last_fingerprint(out)
         if rc != 0 or not found:
             return Preview(False, problems=model[-40:] or [f"预览没有给出结果（退出码 {rc}）"])
@@ -838,7 +877,7 @@ def preview_now(kind: Kind, payload: dict) -> Preview:
     """A tool's preview: read-only, under the lock when the kind takes it.  Raises ToolError when it cannot be made."""
     with contextlib.ExitStack() as stack:
         try:
-            held = kind.enter(stack, PREVIEW_WAIT_SEC)
+            held = kind.enter(stack, PREVIEW_WAIT_SEC, payload)
         except Busy as e:
             raise ToolError(str(e))
         return kind.preview(payload, held)

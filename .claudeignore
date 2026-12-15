@@ -1,0 +1,9 @@
+# Keep legacy / non-active code and binary assets out of default agent context scans.
+src/edge/
+src/influencer/
+tools/assistant/workfolder/
+tools/claude_relay/prm_workspace_template/
+ui/src/assets/fonts/
+tests/test_prm*.py
+tests/test_edge*.py
+tests/test_influencer*.py

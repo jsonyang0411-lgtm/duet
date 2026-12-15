@@ -321,6 +321,52 @@ def test_products_by_code_style_and_words_never_stock(tool, pc, capsys):
     assert "可用" not in out and "没货" not in out
 
 
+def test_shop_goods_cross_platform_read_and_live_cross_shop_preview(tool, pc, capsys):
+    """A DY creator's TB product is selected live; the independent DY cost shop is explicit in the read-only preview."""
+    source, item, sku = "30000009", "9000123456789", "tb-sku-1"
+    rows = {"platform": "ALL", "rows": [{"platform": "TB", "shopId": source, "shopName": "测试淘宝店",
+                                        "productId": item, "title": "测试淘宝实时商品", "itemCode": CODE_A}]}
+    pc.node.rules([rule(["shop-goods", "--platform=ALL", f"--item-code={CODE_A}"], rows)])
+    code, out = run(tool, capsys, "shop-goods", CODE_A, "--platform", "all")
+    assert code == 0, out
+    assert "商品来源 TB" in out and "测试淘宝店" in out and "不等于这款不能建单" not in out
+    assert all("--execute" not in a for a in pc.node.calls())
+
+    config_path = pc.home / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["platforms"]["jst_shops"]["tb"] = source
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    answer = jst_preview(
+        goods=[{"platform": "TB", "shopId": source, "shopName": "测试淘宝店", "productId": item,
+                "title": "测试淘宝实时商品", "skus": [{"itemCode": CODE_A, "shopSkuId": sku, "properties": "黑色",
+                                                       "qty": 1, "price": 100}]}],
+        costShop={"shopId": JST_SHOP_DY, "shopName": "测试成本店", "platform": "DY"})
+    rules = base_rules()
+    rules[0] = rule(["sample-create"], answer, execute=False)
+    pc.node.rules(rules)
+    name = write_spec(pc, shop="tb", cost_shop="dy", hats=[{
+        "code": CODE_A, "item_id": item, "title": "测试淘宝实时商品", "sku_id": sku,
+    }])
+    code, out = run(tool, capsys, "preview", name)
+    assert code == 0, out
+    assert "淘宝的商品" in out and "归属成本店铺：抖店" in out
+    assert "商品：TB 店铺 测试淘宝店" in out and "归属成本店铺：测试成本店" in out
+    assert "抖音号" in out and "指纹：" in out and not executes(pc)
+    created = next(c for c in pc.node.calls() if "sample-create" in c["argv"])
+    assert created["spec"]["daren"] == {"platform": "DY", "account": ACCOUNT}
+    assert created["spec"]["costShop"] == JST_SHOP_DY
+    assert created["spec"]["goods"] == [{"platform": "TB", "shop": source, "product": item,
+                                         "title": "测试淘宝实时商品", "sku": CODE_A, "qty": 1}]
+
+
+def test_live_shop_selection_needs_all_three_fields_and_keeps_old_catalog_specs(tool):
+    old, _ = tool.sample_action(spec(), coded_catalog())
+    assert "cost_shop" not in old and "title" not in old["items"][0] and "code" not in old["items"][0]["skus"][0]
+    partial = spec(shop="tb", hats=[{"code": CODE_A, "item_id": "9000123456789"}])
+    with pytest.raises(tool.Refused):
+        tool.sample_action(partial, None)
+
+
 def test_sheet_is_hat_match_sheet_and_says_when_the_index_is_missing(tool, pc, capsys):
     """sheet: hat_match.py sheet <her picture>=<code> --json --out <the tool's folder> (models offline); without the
     index or the picture it says so and makes nothing."""

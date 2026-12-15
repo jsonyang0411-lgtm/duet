@@ -14,13 +14,15 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import compact
+from . import compact, metrics
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
-from .settings import PLAYBOOK_DIR
+from .settings import PLAYBOOK_DIR, concurrency_of
 from .words import CARD_MARK
 
 CONTEXT_CHARS = 240_000        # history size (characters) above which the oldest results are dropped
@@ -45,6 +47,7 @@ RULES = """# 工作规矩（固定）
 - 达人的平台号对人只说最后 4 位。
 - 今天是 {today}。
 - 工作文件夹：{workspace}（图片、寄样单、对图单、outbox 都在里面）。
+- 需要同时查多项独立资料时，在同一轮一次性并发调用多个只读工具，不要拆成多轮逐个查。
 - 回答用中文，简短、直接。"""
 
 
@@ -126,6 +129,8 @@ class Session:
     def __init__(self, settings: Any, registry: Any, client: Any, proposals: Any = None, say=print,
                  session_id: Optional[str] = None, notify: Any = None, scope: Any = None) -> None:
         self.settings, self.registry, self.client, self.proposals = settings, registry, client, proposals
+        self._tool_lock = threading.RLock()
+        self._tool_workers = int(concurrency_of(settings)["tool_workers"])
         self._out = say
         self._notify_to = notify                # (text, files): where ``notify_operator`` goes; None = this terminal
         self._scope_to = scope                  # (chat, scope, why) -> sentence: where ``chat_scope`` queues a mark; None = this terminal
@@ -136,6 +141,10 @@ class Session:
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.model_text = ""                   # the model's own final words of the last turn ("" when it said none, or code answered)
         self.capped = False                    # the last turn had to be wound up because the steps ran out
+        self.stats = metrics.blank()           # the last turn in numbers: round trips to the model and their tokens (``metrics.py``)
+        self.on_tool: Any = None               # (tool name, args, answer text, error) after every tool call: the WeChat door reads
+                                               # what the answers say about the platforms' logins (``health.py``); may be called
+                                               # from a tool worker thread, and whatever it raises is dropped
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
         self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log,
                        notify=self._notify, scope=self._scope)
@@ -150,12 +159,18 @@ class Session:
 
     def say(self, text: Any) -> None:
         """A line for the operator's terminal (control characters and bidi marks taken out)."""
-        self._out(clean_terminal(text))
+        with self._tool_lock:
+            self._out(clean_terminal(text))
 
-    def _notify(self, text: Any, files: Any = ()) -> None:
-        """``notify_operator``: to whoever listens for this session (the WeChat door queues it), else to the terminal."""
+    def _notify(self, text: Any, files: Any = (), level: str = "need_decision") -> None:
+        """``notify_operator``: to whoever listens for this session (the WeChat door queues it), else to the terminal.
+        ``level`` ``info`` (a plain report: it holds no automatic work back) is passed on as a third argument; the default
+        (``need_decision``) is the two-argument call every listener has always had."""
         if self._notify_to is not None:
-            self._notify_to(str(text), [str(f) for f in files or ()])
+            if level == "info":
+                self._notify_to(str(text), [str(f) for f in files or ()], "info")
+            else:
+                self._notify_to(str(text), [str(f) for f in files or ()])
             return
         self.say("（助手想告诉你）" + str(text) + "".join(f"\n  附：{f}" for f in files or ()))
 
@@ -186,9 +201,10 @@ class Session:
         """One line into steps.jsonl (0600).  Never raises: a full disk must not end the session."""
         line = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "turn": self.ctx.turn, **event}
         try:
-            fd = os.open(str(self.steps_file), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as f:
-                f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
+            with self._tool_lock:
+                fd = os.open(str(self.steps_file), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
         except (OSError, ValueError, TypeError):
             pass
 
@@ -207,6 +223,7 @@ class Session:
         self.ctx.turn += 1
         self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})
         self.last_handled, self.model_text, self.capped = None, "", False
+        self.stats = metrics.blank()
         if operator and self.proposals is not None:
             try:
                 handled = self.proposals.operator_line(self.id, text, say=self.say)
@@ -303,6 +320,7 @@ class Session:
                     self._spent["model"] += time.time() - started
             self.history.append(reply.message)
             timing = getattr(reply, "timing", None) or {}
+            metrics.add_usage(self.stats, reply.usage)
             self.log({"event": "model", "step": step, "text": reply.text,
                       "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2),
@@ -329,21 +347,77 @@ class Session:
             self.history.append({"role": "assistant", "content": [_text(f"（这一轮没有做完：{why}）")]})
 
     # ── tools ──
+    def _parallel_safe(self, call: Dict[str, Any], refuse: bool) -> bool:
+        if refuse or not hasattr(self.registry, "get"):
+            return False
+        tool = self.registry.get(call.get("name"))
+        return bool(tool is not None and tool.parallel_safe and not (
+            isinstance(call.get("args"), dict) and set(call["args"]) == {"_raw"}))
+
+    def _record_shown(self, calls: List[Dict[str, Any]], results: list) -> None:
+        """Picture history follows the model's call order, never the workers' completion order."""
+        with self._tool_lock:
+            for call, block in zip(calls, results):
+                if block is not None and block["images"]:
+                    self.shown.append((call["name"], list(block["images"])))
+
     def _run_tools(self, calls: List[Dict[str, Any]], refuse: bool = False) -> None:
-        results: List[Dict[str, Any]] = []
+        results: list = [None] * len(calls)
         try:
-            for call in calls:
-                results.append(self._call(call, refuse))
-        except BaseException:   # Ctrl+C inside a tool: the calls not answered yet are answered "interrupted"
-            for call in calls[len(results):]:
-                results.append(self._result(call["id"], ToolResult("（被中断，没有执行）", error=True)))
+            i = 0
+            while i < len(calls):
+                if not self._parallel_safe(calls[i], refuse):
+                    results[i] = self._call(calls[i], refuse)
+                    i += 1
+                    continue
+                j = i + 1
+                while j < len(calls) and self._parallel_safe(calls[j], refuse):
+                    j += 1
+                for k in range(i, j):
+                    self.say(f"  · {str(calls[k]['name'])[:60]}")
+                if j - i == 1:
+                    results[i] = self._call(calls[i], refuse, announce=False)
+                    i = j
+                    continue
+                pool = ThreadPoolExecutor(max_workers=min(self._tool_workers, j - i), thread_name_prefix="agent-tools")
+                futures, interrupted = {}, None
+                try:
+                    for k in range(i, j):
+                        futures[k] = pool.submit(self._call, calls[k], refuse, False)
+                    for k, future in futures.items():
+                        try:
+                            results[k] = future.result()
+                        except BaseException as e:               # collect every started call before leaving the batch
+                            results[k] = self._result(calls[k]["id"], ToolResult("（被中断，没有执行完）", error=True))
+                            interrupted = interrupted or e
+                except BaseException as e:
+                    interrupted = interrupted or e
+                finally:
+                    pool.shutdown(wait=True)
+                for k, future in futures.items():                # a submit/result interruption still leaves no background writers
+                    if results[k] is None:
+                        try:
+                            results[k] = future.result()
+                        except BaseException as e:
+                            results[k] = self._result(calls[k]["id"], ToolResult("（被中断，没有执行完）", error=True))
+                            interrupted = interrupted or e
+                if interrupted is not None:
+                    raise interrupted
+                i = j
+        except BaseException:
+            for k, block in enumerate(results):
+                if block is None:
+                    results[k] = self._result(calls[k]["id"], ToolResult("（被中断，没有执行）", error=True))
+            self._record_shown(calls, results)
             self.history.append({"role": "user", "content": results})
             raise
+        self._record_shown(calls, results)
         self.history.append({"role": "user", "content": results})
 
-    def _call(self, call: Dict[str, Any], refuse: bool) -> Dict[str, Any]:
+    def _call(self, call: Dict[str, Any], refuse: bool, announce: bool = True) -> Dict[str, Any]:
         name, args, started = call["name"], call["args"], time.time()
-        self.say(f"  · {str(name)[:60]}")
+        if announce:
+            self.say(f"  · {str(name)[:60]}")
         if refuse:
             res = ToolResult("这一轮的次数用完了，这个工具没有执行。", error=True)
         elif isinstance(args, dict) and set(args) == {"_raw"}:
@@ -355,13 +429,17 @@ class Session:
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
         block = self._result(call["id"], res)
-        if block["images"]:
-            self.shown.append((name, list(block["images"])))
         seconds = time.time() - started
         if getattr(self, "_spent", None):
             self._spent["tools"] += seconds
         self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
                   "images": block["images"], "seconds": round(seconds, 2)})
+        hook = self.on_tool
+        if hook is not None and not refuse:
+            try:
+                hook(str(name), args, res.text if isinstance(res.text, str) else str(res.text), bool(res.error))
+            except Exception as e:                  # (a listener's trouble is never the tool's)
+                self.log({"event": "tool_listener", "tool": name, "error": type(e).__name__})
         return block
 
     @staticmethod

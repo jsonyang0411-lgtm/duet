@@ -9,7 +9,7 @@ from the operator's own WeChat chat without restarting.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .proposals import _FULL
 from .tools.wechat_tools import NOT_HERS, OTHER_CHAT
@@ -189,12 +189,9 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
     if has_notices and not pol.get("allow_with_notices", False):
         return False, "has_notices"
     allowed_kinds = set(pol.get("allowed_kinds") or ())
-    patterns = [str(p) for p in (pol.get("block_patterns") or ()) if str(p)]
-    allow_outbox = bool(pol.get("allow_outbox", False))
     allow_first = bool(pol.get("allow_first_look", False))
     allow_first_private = bool(pol.get("allow_first_look_private", True))
     allow_ships_auto = bool(pol.get("allow_ships_auto", True))
-    require_model_ok = bool(pol.get("require_model_ok", True))
     for it in items:
         if it.get("state") != "proposed":
             return False, "not_proposed"
@@ -203,30 +200,47 @@ def can_auto_send(settings: Any, switches: Dict[str, bool], items: List[dict], *
         if it.get("kind") != "send":
             continue
         payload = it.get("payload") or {}
+        if payload.get("deliver_at"):
+            return False, "scheduled"                       # a send for a later time is approved by the operator, once
         chat_kind = "group" if payload.get("chat_kind") == "group" else "private"
         if first_look and not (allow_first or (chat_kind == "private" and allow_first_private)):
             return False, "first_look"
         ships_ok = by == "ships" and allow_ships_auto and any(switches.get(k) for k in ("private", "group"))
         if not (switches.get(chat_kind) or ships_ok):
             return False, f"switch_off:{chat_kind}"
-        if require_model_ok and not payload.get("auto_ok"):
-            return False, "model_not_auto_ok"
-        lines = it.get("lines") or []
-        if any(w in lines for w in (OTHER_CHAT, NOT_HERS)):
-            return False, "chat_warning"
-        for f in payload.get("files") or []:
-            path = str((f.get("path") if isinstance(f, dict) else f) or "").replace("\\", "/")
-            if not allow_outbox and not path.startswith("assets/"):
-                return False, "non_asset_file"
-        body = "\n".join(str(m) for m in (payload.get("messages") or []))
-        for pat in patterns:
-            try:
-                if re.search(pat, body, re.IGNORECASE):
-                    return False, f"blocked:{pat}"
-            except re.error:
-                if pat in body:
-                    return False, f"blocked:{pat}"
+        why = send_block_reason(pol, it)
+        if why:
+            return False, why
     return True, "ok"
+
+
+def send_block_reason(pol: Dict[str, Any], it: dict, file_ok: Optional[Callable[[dict], bool]] = None,
+                      more_patterns: Sequence[str] = ()) -> str:
+    """Why the WORDS and FILES of one proposed send keep it for the operator (``""``: nothing does): the model did not mark it
+    routine, the card carries a chat warning, a file is not the shop's own material, a blocked word.  ``file_ok``: a say on a file
+    that is not under ``assets/`` (``autonomy.py``: a clean handcard); ``more_patterns``: blocked words besides the policy's."""
+    payload = it.get("payload") or {}
+    if bool(pol.get("require_model_ok", True)) and not payload.get("auto_ok"):
+        return "model_not_auto_ok"
+    lines = it.get("lines") or []
+    if any(w in lines for w in (OTHER_CHAT, NOT_HERS)):
+        return "chat_warning"
+    allow_outbox = bool(pol.get("allow_outbox", False))
+    for f in payload.get("files") or []:
+        entry = f if isinstance(f, dict) else {"path": f}
+        path = str(entry.get("path") or "").replace("\\", "/")
+        if allow_outbox or path.startswith("assets/") or (file_ok is not None and file_ok(entry)):
+            continue
+        return "non_asset_file"
+    body = "\n".join(str(m) for m in (payload.get("messages") or []))
+    for pat in [str(p) for p in list(pol.get("block_patterns") or ()) + list(more_patterns) if str(p)]:
+        try:
+            if re.search(pat, body, re.IGNORECASE):
+                return f"blocked:{pat}"
+        except re.error:
+            if pat in body:
+                return f"blocked:{pat}"
+    return ""
 
 
 def auto_receipt(items: List[dict]) -> str:

@@ -2178,6 +2178,10 @@ class PrmService:
             logger.warning("PRM: PRM_SIGNED_HELLO_HOURS is not HH:MM-HH:MM (like 10:00-20:00); %s is used",
                            SIGNED_HELLO_HOURS)
             self._hello_hours = gates.night_window(SIGNED_HELLO_HOURS)
+        try:                                        # the signature's quiet period, 0 = ask at once
+            self._signed_delay_sec = max(0, int(getattr(config, "prm_signed_hello_delay_hours", 24))) * 3600
+        except (TypeError, ValueError):
+            self._signed_delay_sec = 24 * 3600
         self._hello_waits: dict = {}               # order -> why its hello waits, as last logged (a line per change)
         # PRM_HANDCARDS (off: nothing of it; a config object without it, an older caller's: off): WeChat draft jobs say the
         # Mac may make 直播手卡 (``_reply_meta``) and the console's 「做手卡」 asks for them (``ask_handcards``).  A draft that
@@ -11701,6 +11705,8 @@ class PrmService:
             return _moved_on(deal), ""
         if now - signed >= SIGNED_HELLO_DAYS * 86400:
             return f"签收 {SIGNED_HELLO_DAYS} 天了还没问成", ""
+        if now - signed < self._signed_delay_sec:
+            return "", f"签收未满 {self._signed_delay_sec // 3600} 小时，到时间再问"
         if not gates.in_night(self._hello_hours, now):
             return "", f"不在 {gates.night_window_text(self._hello_hours)} 之内，到点再问"
         if not party.get("active"):

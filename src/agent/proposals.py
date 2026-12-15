@@ -38,23 +38,106 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import readcache
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, ORDER_PREVIEW_SEC, PLATFORM_ACTIONS,  # noqa: F401
                     PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind, DocKind, Kind, Outcome, OrderKind, PlatformKind,
                     Preview, digest_of, plain, preview_now, refusal, safe, state_name, tail)
 from .sendkind import SendKind
+from .settings import own_phones
 from .words import CARD_MARK
 
 
 _FULL = str.maketrans({"０": "0", "１": "1", "２": "2", "３": "3", "４": "4", "５": "5", "６": "6", "７": "7", "８": "8",
                        "９": "9", "＃": "#", "　": " ", "\u00a0": " "})
 _END = re.compile(r"(?:\r\n|\n|\r)\Z")
-_SEP = r"(?:[ \t]*[、,，][ \t]*|[ \t]+)"
-_CMD = re.compile(r"(执行|取消|看|已处理)[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*的[ \t]*([1-9][0-9]{0,2}(?:%s[1-9][0-9]{0,2})*))?(?:[ \t]*。)?"
-                  % _SEP)
+_SEP = r"(?:[ \t]*[、,，和与及][ \t]*|[ \t]+)"
+_ITEM = r"[1-9][0-9]{0,8}"                      # an item's number, or (P8.6) one-digit items written together: 「1234」
+_TO = r"[ \t]*(?:[-－–—~～〜]|到|至)[ \t]*"       # (P8.6) 「1-4」「1～4」「1到4」「1至4」: every item from the first to the last
+_TOKEN = _ITEM + r"(?:" + _TO + _ITEM + r")?"
+_TOKEN_RE = re.compile(r"(" + _ITEM + r")(?:" + _TO + r"(" + _ITEM + r"))?")
+_CANCEL_WORDS = {"取消", "不发", "不建", "不做", "跳过", "不用做"}
+_CMD = re.compile(
+    r"(执行|取消|看|已处理|不发|不建|不做|跳过|不用做)[ \t]*#?[ \t]*([1-9][0-9]{0,5})"
+    r"(?:[ \t]*的[ \t]*(" + _TOKEN + r"(?:" + _SEP + _TOKEN + r")*)"
+    r"|[ \t]*(?:的[ \t]*)?(全部|所有|都执行))?(?:[ \t]*。)?")
+_CMD_ALL_FIRST = re.compile(r"全部[ \t]*执行[ \t]*#?[ \t]*([1-9][0-9]{0,5})(?:[ \t]*。)?")
+ITEM_MAX = 999                                  # an item's own number is never longer than three digits
+RANGE_MAX = 60                                  # 「1-4」 names at most this many items
+
+
+class Items(list):
+    """The items of an approval line as they read plainly (``[1, 3]``; a list like any other), with ``tokens``: how each one was
+    WRITTEN, ``(first, last or None)`` as digit strings.  What 「1234」 or 「2-5」 means depends on the items the card has, so
+    ``read_items`` settles it there (``Proposals._pick``); nothing is ever carried out from the plain reading of such a line."""
+
+    tokens: tuple = ()
+
+
+def compact_digits(digits: str) -> bool:
+    """Could ``digits`` be several one-digit items written together (「1234」)?  Two or more, each 1-9, none twice."""
+    return len(digits) >= 2 and "0" not in digits and len(set(digits)) == len(digits)
+
+
+def _items_of(text: str) -> Optional[Items]:
+    """The items part of a command line; None when a number in it can be neither an item (at most three digits) nor items
+    written together, or a range names an item past ``ITEM_MAX``: such a line is not a command."""
+    tokens, flat = [], []
+    for first, last in _TOKEN_RE.findall(text):
+        if last:
+            if len(first) > 3 or len(last) > 3:
+                return None
+            lo, hi = int(first), int(last)
+            flat += list(range(lo, hi + 1)) if lo <= hi and hi - lo < RANGE_MAX else [lo, hi]
+        else:
+            if len(first) > 3 and not compact_digits(first):
+                return None
+            flat.append(int(first))
+        tokens.append((first, last or None))
+    out = Items(dict.fromkeys(flat))
+    out.tokens = tuple(tokens)
+    return out
+
+
+def read_items(tokens, have) -> Tuple[List[int], str]:
+    """``(the items the operator named, "")`` or ``([], what is wrong)``, for a card whose items are ``have``.
+
+    * 「2-5」: every item from 2 to 5, all of which must be there (the smaller one first);
+    * 「1234」: the items 1, 2, 3 and 4, when every digit is 1-9, none comes twice and each of them is an item of this card;
+    * a number that is an item of this card AND reads as items written together (「12」 on a card of twelve) is refused, with
+      both ways of writing it unmistakably; a number that is neither is refused as before.  Nothing is guessed."""
+    out: List[int] = []
+    missing: List[int] = []
+    for first, last in tokens:
+        if last is not None:
+            lo, hi = int(first), int(last)
+            if lo > hi:
+                return [], f"「{first}-{last}」写反了：区间要小的在前（{last}-{first}）"
+            if hi - lo >= RANGE_MAX:
+                return [], f"「{first}-{last}」太长了：一次最多 {RANGE_MAX} 项"
+            missing += [n for n in range(lo, hi + 1) if n not in have]
+            out += range(lo, hi + 1)
+            continue
+        whole, digits = int(first), [int(c) for c in first]
+        split = compact_digits(first) and all(d in have for d in digits)
+        if whole in have and split:
+            apart = "、".join(map(str, digits))
+            return [], (f"「{first}」有两种读法（第 {first} 项，或者第 {apart} 项）：要第 {first} 项请写「{first}-{first}」，"
+                        f"要第 {apart} 项请写「{apart}」")
+        if whole in have:
+            out.append(whole)
+        elif split:
+            out += digits
+        elif compact_digits(first) and len(first) > 3:      # (longer than any item's number: it can only have been items written together)
+            missing += [d for d in digits if d not in have]
+        else:
+            missing.append(whole)
+    if missing:
+        return [], "没有第 " + "、".join(map(str, dict.fromkeys(missing))) + " 项"
+    return list(dict.fromkeys(out)), ""
 
 
 def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
@@ -68,12 +151,20 @@ def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
     if "\n" in line or "\r" in line or len(line) > 80:                     # a message of several lines is never a command
         return None
     m = _CMD.fullmatch(line)
-    if m is None:
-        return None
-    verb, number = m.group(1), int(m.group(2))
-    items = list(dict.fromkeys(int(x) for x in re.split(_SEP, m.group(3)))) if m.group(3) else None
-    if (verb == "看" and items is not None) or (verb == "已处理" and (items is None or len(items) != 1)):
-        return None
+    if m is not None:
+        verb, number = m.group(1), int(m.group(2))
+        items = _items_of(m.group(3)) if m.group(3) else None
+        if m.group(3) and items is None:
+            return None
+    else:
+        m = _CMD_ALL_FIRST.fullmatch(line)
+        if m is None:
+            return None
+        verb, number, items = "执行", int(m.group(1)), None
+    verb = "取消" if verb in _CANCEL_WORDS else verb
+    if (verb == "看" and items is not None) or (verb == "已处理" and (items is None or len(items) != 1 or len(items.tokens[0][0]) > 3
+                                                                    or items.tokens[0][1] is not None)):
+        return None                                         # (「已处理」 names ONE item by its own number: never a range, never 「12」 as two)
     return verb, number, items
 
 
@@ -143,6 +234,8 @@ class Proposals:
         # (two processes at a time use this file: a terminal and a watcher; a busy database is waited for, not an error)
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False, timeout=30.0)
         self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA busy_timeout = 30000")
+        self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
         self._db.executescript(SCHEMA)
         self._seed_bundle_numbers()
@@ -233,7 +326,8 @@ class Proposals:
         self._guard_single_xhs(ctx, kind, payload)
         k = self.kinds[kind]
         ids = k.ids(payload)
-        shown = [safe(x, ids) for x in lines]
+        keep = own_phones(self.settings) if kind == "send" else ()     # (P8.6: the shop's own public numbers stay whole on a send's card)
+        shown = [safe(x, ids, keep) for x in lines]
         now = self._now()
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
@@ -289,32 +383,58 @@ class Proposals:
 
     def stale_sends(self, ref: str, why: str, before_bundle: Optional[int] = None) -> List[Tuple[int, int, str]]:
         """Every proposed ``send`` item for ``ref`` (optionally only from bundles older than ``before_bundle``) is marked
-        ``stale`` with ``why``.  Returns ``[(bundle, item number, title)]`` of voided items."""
+        ``stale`` with ``why``; a send proposed for a LATER time (``deliver_at``) is left as it is.  Returns ``[(bundle, item number, title)]`` of voided items."""
         voided = []
         for row in self._q("SELECT * FROM items WHERE kind = 'send' AND state = 'proposed' ORDER BY bundle, n"):
             it = self._item(row)
-            if before_bundle is not None and it["bundle"] >= before_bundle:
-                continue
+            if (before_bundle is not None and it["bundle"] >= before_bundle) or it["payload"].get("deliver_at"):
+                continue                                    # (a send for a later time is not a reply to what was just said)
             if it["payload"].get("ref") == ref and self._set(it["id"], "state = 'proposed'", state="stale", result=why):
                 voided.append((it["bundle"], it["n"], it["title"]))
         return voided
 
+    def _auto_expire_send_sec(self) -> float:
+        """Pure-send cards expire on their own; 0 disables this earlier cleanup (the general 24-hour limit still applies)."""
+        cfg = (getattr(self.settings, "config", None) or {}).get("agent") or {}
+        value = cfg.get("auto_expire_send_hours", 4.0) if isinstance(cfg, dict) else 4.0
+        return max(0.0, float(value)) * 3600.0 if isinstance(value, (int, float)) and not isinstance(value, bool) else 4.0 * 3600.0
+
+    def _expire_send_bundles(self) -> None:
+        """Mark every still-proposed item of an old, PURE-send bundle stale.  A mixed card (for example an order plus its
+        message) is never silently expired by this rule.  The newest item's age is the card's age."""
+        seconds = self._auto_expire_send_sec()
+        if seconds <= 0:
+            return
+        cutoff = self._now() - seconds
+        rows = self._q("SELECT DISTINCT bundle FROM items WHERE state = 'proposed' AND created_at < ?", cutoff)
+        for row in rows:
+            items = self._items(int(row["bundle"]))
+            if not items or any(it["kind"] != "send" for it in items):
+                continue
+            proposed = [it for it in items if it["state"] == "proposed"]
+            if proposed and max(float(it["created_at"]) for it in proposed) < cutoff:
+                for it in proposed:
+                    self._set(it["id"], "state = 'proposed'", state="stale", result="超时未发自动清理")
+
     def waiting(self, limit: int = 20) -> List[Tuple[int, int, str]]:
         """``[(bundle, item number, title)]`` of what still waits for the operator's 「执行」 (newest first; an item older than
         the 24-hour limit can no longer be approved and is not listed): the WeChat door tells a fresh look at a chat about
-        them, so the same thing is not proposed a second time.  Reads only."""
+        them, so the same thing is not proposed a second time.  Expired pure-send cards are cleaned first."""
+        self._expire_send_bundles()
         rows = self._q("SELECT * FROM items WHERE state = 'proposed' AND created_at >= ? ORDER BY bundle DESC, n LIMIT ?",
                        self._now() - MAX_AGE_SEC, int(limit))
         return [(it["bundle"], it["n"], it["title"]) for it in (self._item(r) for r in rows)]
 
     def _open_bundles(self, within_sec: float = MAX_AGE_SEC) -> List[Tuple[int, float]]:
-        """``[(bundle_id, latest_created_at)]`` of bundles with ``proposed`` items within ``within_sec`` (newest first). Reads only."""
+        """``[(bundle_id, latest_created_at)]`` of bundles with ``proposed`` items within ``within_sec`` (newest first)."""
+        self._expire_send_bundles()
         rows = self._q("SELECT bundle, MAX(created_at) AS at FROM items WHERE state = 'proposed' AND created_at >= ?"
                        " GROUP BY bundle ORDER BY bundle DESC", self._now() - float(within_sec))
         return [(int(r["bundle"]), float(r["at"])) for r in rows]
 
     def _open_bundle_summaries(self, within_sec: float = MAX_AGE_SEC) -> List[Tuple[int, float, List[str]]]:
-        """``[(bundle, latest_created_at, proposed item titles)]`` of open, unexpired cards, newest first. Reads only."""
+        """``[(bundle, latest_created_at, proposed item titles)]`` of open, unexpired cards, newest first."""
+        self._expire_send_bundles()
         rows = self._q("SELECT * FROM items WHERE state = 'proposed' AND created_at >= ? ORDER BY bundle DESC, n",
                        self._now() - float(within_sec))
         grouped: Dict[int, Tuple[float, List[str]]] = {}
@@ -371,6 +491,7 @@ class Proposals:
         if cmd is None:
             return None
         verb, number, items = cmd
+        self._expire_send_bundles()
         said = f"运营回了「{str(text).strip()[:40]}」"
         rows = self._q("SELECT id FROM bundles WHERE id = ?", number)
         if not rows:
@@ -382,8 +503,16 @@ class Proposals:
             return self._cancel(number, every, items, said) if verb == "取消" else self._release(number, every, items[0], said)
         return self._approve(number, every, items, said, say)
 
-    def _pick(self, number, every, wanted, said):
+    def _pick(self, number, every, wanted, said, compact: bool = True):
+        """The items of card ``number`` the line named (all of them when it named none), or the refusal.  ``compact``: 「1234」
+        and 「2-5」 are read against this card's items (``read_items``); not for 「已处理」, which names one item."""
         have = {it["n"]: it for it in every}
+        tokens = getattr(wanted, "tokens", None)
+        if wanted and tokens and compact:
+            wanted, problem = read_items(tokens, have)
+            if problem:
+                tell = f"#{number} 上{problem}，什么都没动。" if problem.startswith("没有第") else f"#{number}：{problem}。什么都没动。"
+                return None, Handled(tell, f"{said}，{tell}")
         missing = [n for n in wanted or [] if n not in have]
         if missing:
             tell = f"#{number} 上没有第 {'、'.join(map(str, missing))} 项，什么都没动。"
@@ -405,7 +534,7 @@ class Proposals:
         return Handled(tell, f"{said}，{tell.replace(chr(10), ' ')}")
 
     def _release(self, number, every, n, said) -> Handled:
-        chosen, bad = self._pick(number, every, [n], said)
+        chosen, bad = self._pick(number, every, [n], said, compact=False)
         if bad:
             return bad
         it = chosen[0]
@@ -463,19 +592,58 @@ class Proposals:
         if not got:
             return Handled(BUSY_WORDS, f"{said}，另一个执行还在做，这次什么都没执行。")
         steps: List[Step] = []
+        # carried out, taken by the platform, its read-back not confirmed: this approval's, and the card's earlier ones the
+        # operator has not settled yet (「已处理 N 的 a」): what builds on them still waits
+        unsure: List[dict] = [o for o in (self._item(r) for r in self._q(
+            "SELECT * FROM items WHERE bundle = ? AND state = 'unknown' AND released = 0 ORDER BY n", number))
+            if self._unverified_only(o)] if self._tolerant() else []
+        waits: List[Tuple[dict, dict]] = []               # (an item not started, the unsure item it builds on)
         current = None
         try:
             for it in todo:
                 current = it
-                step = self._do_item(self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0]), say)
+                row = self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0])
+                behind = self._waits_for(row, unsure) if unsure else None
+                if behind is not None:
+                    waits.append((row, behind))
+                    continue
+                step = self._do_item(row, say)
                 steps.append(step)
-                if not step.ok:
+                if step.ok:
+                    continue
+                after = self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0])
+                if not self._goes_on_after(after, step):
                     break
+                unsure.append(after)
         except KeyboardInterrupt as e:
-            raise Interrupted(self._summary(number, said, steps + [self._interrupted(current)], todo, skipped)) from e
+            raise Interrupted(self._summary(number, said, steps + [self._interrupted(current)], todo, skipped, waits)) from e
         finally:
             lock.release()
-        return self._summary(number, said, steps, todo, skipped)
+        return self._summary(number, said, steps, todo, skipped, waits, unsure)
+
+    def _goes_on_after(self, item: dict, step: Step) -> bool:
+        """After this step the rest of the card is still looked at (``agent.continue_on_unverified_independent``, on by
+        default) only when the platform TOOK the write and just its read-back is missing (the record's outcome is
+        ACCEPTED_UNVERIFIED): the items that do not build on it are carried out, the others wait (``_waits_for``).  Anything
+        else that is not done — a failure, a wall, a login, an error, a preview that changed — stops the card as before."""
+        return self._tolerant() and step.state == "unknown" and self._unverified_only(item)
+
+    def _tolerant(self) -> bool:
+        return bool(getattr(self.settings, "continue_on_unverified_independent", True))
+
+    @staticmethod
+    def _unverified_only(item: dict) -> bool:
+        record = item.get("record") if isinstance(item.get("record"), dict) else {}
+        return item.get("state") == "unknown" and record.get("outcome") == "ACCEPTED_UNVERIFIED"
+
+    def _waits_for(self, item: dict, unsure: List[dict]) -> Optional[dict]:
+        """The unverified item of this approval that ``item`` builds on, or None when it is independent of every one of them
+        (its kind's ``independent_of``; a kind this store does not know waits)."""
+        kind = self.kinds.get(item["kind"])
+        for other in unsure:
+            if kind is None or not kind.independent_of(item["payload"], other):
+                return other
+        return None
 
     def _interrupted(self, it: dict) -> Step:
         """The item that was being carried out when Ctrl+C came: ``unknown`` when the executor had been called (it may have
@@ -487,19 +655,36 @@ class Proposals:
                 f"核对完了回「已处理 {row['bundle']} 的 {row['n']}」。"], "结果不确定：被运营 Ctrl+C 中断了，不要再提同样的事，等运营核对", "unknown")
         return Step(row["n"], row["title"], False, ["你按了 Ctrl+C，这一项还没有开始做（还是待执行）。"], "被中断了，这一项没有做", row["state"])
 
-    def _summary(self, number: int, said: str, steps: List[Step], todo: List[dict], skipped: List[dict]) -> Handled:
-        left = [it["n"] for it in todo[len(steps):]]
+    def _summary(self, number: int, said: str, steps: List[Step], todo: List[dict], skipped: List[dict],
+                 waits: Sequence[Tuple[dict, dict]] = (), unsure: Sequence[dict] = ()) -> Handled:
+        """What one approval did, for the operator and for the model.  ``waits``: the items not started because they build
+        on an unverified one (``_approve``); ``unsure``: those unverified items, listed once more at the end with what to
+        do about them."""
+        touched = {s.n for s in steps} | {it["n"] for it, _ in waits}
+        left = [it["n"] for it in todo if it["n"] not in touched]
+        kinds = {it["n"]: self.kinds.get(it["kind"]) for it in todo}
         text, note = [f"执行 #{number}："], [said + "，系统照他的话办了："]
-        for i, s in enumerate(steps):
+        for s in steps:
             text += [f"{s.n}. {plain(s.title)}：{plain(s.lines[0])}", *[f"   {plain(x)}" for x in s.lines[1:]]]
-            kind = self.kinds.get(todo[i]["kind"]) if i < len(todo) else None
+            kind = kinds.get(s.n)
             title = wrap_untrusted(s.title) if kind is not None and kind.names_others else s.title      # (a chat's name is in it)
             note.append(f"第 {s.n} 项（{title}）{s.note}。")
+        if waits:
+            held = "；".join(f"第 {it['n']} 项等第 {on['n']} 项" for it, on in waits)
+            text.append(f"没有动、在等核对的：{held}（它们要用到那一项的结果，那一项核对清楚以前不做）。")
+            note.append(f"第 {'、'.join(str(it['n']) for it, _ in waits)} 项没有执行：它们要等没核验上的那一项先核对。")
         if left:
             text.append(f"后面的第 {'、'.join(map(str, left))} 项没有动（前面一项没做成就停下；要接着做回「执行 {number} 的 …」）。")
             note.append(f"第 {'、'.join(map(str, left))} 项没有执行。")
         if skipped:
             text.append("跳过：" + "；".join(f"第 {it['n']} 项{STATE_WORDS.get(it['state'], '')}" for it in skipped))
+        if unsure and (waits or len(steps) > 1):
+            text.append("待核对（平台收下了、读回没核验上，其余互不相干的项照常做了）：")
+            for it in unsure:
+                after = [w["n"] for w, on in waits if on["n"] == it["n"]]
+                then = f"，再回「执行 {number} 的 {'、'.join(map(str, after))}」接着做" if after else ""
+                text.append(f"  第 {it['n']} 项 {plain(it['title'])}：到平台后台看一眼，有了就回「已处理 {number} 的 {it['n']}」{then}。")
+            note.append(f"待核对的是第 {'、'.join(str(it['n']) for it in unsure)} 项：等运营到平台核对，不要再提同样的事。")
         return Handled("\n".join(text), " ".join(note), tuple(s.state for s in steps))
 
     def _begin(self, item: dict, key: str) -> Tuple[bool, str]:
@@ -555,7 +740,7 @@ class Proposals:
             return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
         with contextlib.ExitStack() as stack:
             try:
-                held = kind.enter(stack, EXECUTE_WAIT_SEC)
+                held = kind.enter(stack, EXECUTE_WAIT_SEC, item["payload"])
             except (Busy, ToolError) as e:
                 return stop([f"没有执行：{e}"], "没有执行：平台命令锁没拿到或者平台模块不能用")
             bad = kind.verify(item["payload"])
@@ -604,8 +789,10 @@ class Proposals:
                 return Step(n, title, False, [f"结果不确定：执行的时候出错了（{type(e).__name__}），平台上可能已经做了。"
                                               f"先核对，别再提同样的事；核对完了回「已处理 {item['bundle']} 的 {n}」。"],
                             "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对", "unknown")
+            finally:
+                readcache.clear()                # an executor was called: what the look-ups read before it is stale now
         self._set(iid, "state IN ('executing', 'unknown')", state=out.state, result=out.result, record=out.record)
-        if out.state == "done" and item["kind"] == "send":
+        if out.state == "done" and item["kind"] == "send" and not (item.get("payload") or {}).get("deliver_at"):
             ref = str((item.get("payload") or {}).get("ref") or "")
             if ref:
                 self.stale_sends(ref, f"已由 #{item['bundle']} 发出更新的回复", before_bundle=item["bundle"])

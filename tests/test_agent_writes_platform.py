@@ -242,7 +242,8 @@ def test_an_item_left_executing_is_unknown_after_reopening(env, node):
     assert "不能再执行" in again.operator_line("s1", "执行 1 的 1").text and executes(node) == []
 
 
-def test_an_uncertain_result_blocks_the_same_target_until_it_is_released(env, node):
+def test_an_uncertain_result_blocks_the_same_target_until_it_is_released(env, node, monkeypatch):
+    monkeypatch.setattr(env.platforms, "_dy_sleep", lambda seconds: None)
     node.rules([PREVIEW, rule(["promotion-strategy-create-designated"], dy_designated_done("ACCEPTED_UNVERIFIED"),
                               execute=True)])
     propose(env)
@@ -270,7 +271,11 @@ def test_a_verified_action_is_not_made_a_second_time(env, node):
     assert "已处理 1 的 1" in out.text and env.state(1, 2) == "proposed"
 
 
-def test_a_stopped_item_does_not_run_the_rest_of_a_multi_item_approval(env, node):
+def test_a_stopped_item_does_not_run_the_rest_of_a_multi_item_approval(env, node, monkeypatch):
+    """With ``agent.continue_on_unverified_independent`` off (P8.1: on by default, tests/test_agent_p8_resilience.py), an
+    item that is not done stops the card as it always did."""
+    monkeypatch.setattr(env.platforms, "_dy_sleep", lambda seconds: None)
+    env.settings.continue_on_unverified_independent = False
     node.rules([PREVIEW, rule(["promotion-strategy-create-designated"], dy_designated_done("ACCEPTED_UNVERIFIED"),
                               execute=True)])
     ctx = env.ctx()
@@ -283,7 +288,7 @@ def test_a_stopped_item_does_not_run_the_rest_of_a_multi_item_approval(env, node
 def test_the_lock_is_held_around_preview_and_execute(env, node, monkeypatch):
     node.rules([PREVIEW, DONE])
     platforms = env.platforms
-    lock_file = env.home / "platform" / "cli.lock"
+    lock_file = env.home / "platform" / "cli-dy.lock"
     held = {}
 
     def probe(label):
@@ -325,7 +330,7 @@ def test_a_lock_that_cannot_be_had_leaves_the_item_waiting(env, node):
     propose(env)
     P.EXECUTE_WAIT_SEC, saved = 0.2, P.EXECUTE_WAIT_SEC
     try:
-        with env.platforms.CliLock(env.home / "platform" / "cli.lock", wait=1):
+        with env.platforms.CliLock(env.home / "platform" / "cli-dy.lock", wait=1):
             out = env.proposals.operator_line("s1", "执行 1")
     finally:
         P.EXECUTE_WAIT_SEC = saved

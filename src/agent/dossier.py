@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import sys
 import time
 import types
@@ -105,7 +106,8 @@ def linked_refs(path) -> set:
     path = Path(path)
     if not path.is_file():
         return set()
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    db.execute("PRAGMA busy_timeout = 30000")
     try:
         rows = db.execute("SELECT DISTINCT l.ref FROM links l JOIN creators c ON c.id = l.creator_id AND c.merged_into IS NULL").fetchall()
     except sqlite3.OperationalError as e:
@@ -115,6 +117,26 @@ def linked_refs(path) -> set:
     finally:
         db.close()
     return {str(r[0]).strip().lower() for r in rows}
+
+
+def linked_creator_ids(path, ref) -> list:
+    """Live creator IDs linked to this chat, in stable order; READ-only and never creates a missing database."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    db.execute("PRAGMA busy_timeout = 30000")
+    try:
+        rows = db.execute("SELECT DISTINCT l.creator_id FROM links l JOIN creators c ON c.id = l.creator_id "
+                          "AND c.merged_into IS NULL WHERE l.ref = ? ORDER BY l.creator_id",
+                          (str(ref or "").strip().lower(),)).fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return []
+        raise
+    finally:
+        db.close()
+    return [int(r[0]) for r in rows]
 
 
 def is_linked(path, ref) -> bool:
@@ -134,7 +156,8 @@ def chat_belongs_to_account(path, ref, account) -> bool:
     path = Path(path)
     if not path.is_file():
         return False
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    db.execute("PRAGMA busy_timeout = 30000")
     try:
         rows = db.execute("SELECT f.vkey FROM facts f JOIN links l ON l.creator_id = f.creator_id AND l.ref = ? "
                           "JOIN creators c ON c.id = f.creator_id AND c.merged_into IS NULL "
@@ -146,6 +169,44 @@ def chat_belongs_to_account(path, ref, account) -> bool:
     finally:
         db.close()
     return any((str(r[0]).endswith(tail) if tail else str(r[0]) == shown_as) for r in rows)
+
+
+def chats_of_account(path, account, nickname: str = "") -> Optional[list]:
+    """The chats linked to THE one live creator who has the platform account ``account`` (a live, not rejected fact of any
+    account kind; a ``…1234`` ending only is matched by the last characters) or, when no account points at anybody, whose
+    name or alias is exactly ``nickname``: ``[{"ref", "name", "kind", "role"}]``, groups first ([] when she has no chat
+    linked).  None when no creator, or more than one, is pointed at (nobody is guessed).  Read-only like ``linked_refs``
+    (the file is never created or written); raises when it cannot be read."""
+    raw, name = str(account or "").strip(), norm(nickname)
+    tail = akey(raw[1:]) if raw.startswith("…") else ""
+    shown_as = "" if raw.startswith("…") else akey(raw)
+    path = Path(path)
+    if not path.is_file() or not (tail or shown_as or name):
+        return None
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    db.execute("PRAGMA busy_timeout = 30000")
+    try:
+        ids: set = set()
+        if tail or shown_as:
+            rows = db.execute("SELECT f.creator_id, f.vkey FROM facts f JOIN creators c ON c.id = f.creator_id AND c.merged_into IS NULL "
+                              "WHERE f.state != 'rejected' AND f.kind IN (%s)" % ",".join("?" * len(ACCOUNTS)), ACCOUNTS).fetchall()
+            ids = {int(r[0]) for r in rows if (str(r[1]).endswith(tail) if tail else str(r[1]) == shown_as)}
+        if not ids and name:
+            ids = {int(r[0]) for r in db.execute("SELECT id FROM creators WHERE merged_into IS NULL AND nkey = ?", (name,)).fetchall()}
+            ids |= {int(r[0]) for r in db.execute("SELECT a.creator_id FROM aliases a JOIN creators c ON c.id = a.creator_id "
+                                                  "AND c.merged_into IS NULL WHERE a.nkey = ?", (name,)).fetchall()}
+        if len(ids) != 1:
+            return None
+        links = db.execute("SELECT ref, name, kind, role FROM links WHERE creator_id = ? ORDER BY since", (ids.pop(),)).fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return None
+        raise
+    finally:
+        db.close()
+    out = [{"ref": str(r[0]), "name": str(r[1] or ""), "kind": "group" if r[2] == "group" else "private", "role": str(r[3] or "")}
+           for r in links]
+    return sorted(out, key=lambda c: c["kind"] != "group")
 
 
 # ── the bot's patterns, loaded by path (never the bot's ``src.prm`` package) ─────────────────────────────────────────
@@ -214,6 +275,8 @@ def safe(value: Any, what: str, limit: int, street: bool = False) -> str:
 class Dossiers:
     """The store.  Every public write is one transaction; a refusal raises ``DossierError`` and changes nothing."""
 
+    _mutex = threading.RLock()                       # shared across instances: one SQLite transaction sequence per process
+
     def __init__(self, path, clock=time.time):
         self.path, self.clock = Path(path), clock
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,8 +286,10 @@ class Dossiers:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
-        self.db = sqlite3.connect(str(self.path), timeout=10, check_same_thread=False)
+        self.db = sqlite3.connect(str(self.path), timeout=30, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA busy_timeout = 30000")
+        self.db.execute("PRAGMA journal_mode = WAL")
         self.db.executescript(_SCHEMA)
         self.db.commit()
 
@@ -232,16 +297,19 @@ class Dossiers:
         self.db.close()
 
     def _all(self, sql: str, *args) -> list:
-        return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+        with self._mutex:
+            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
 
     def _one(self, sql: str, *args) -> Optional[dict]:
-        row = self.db.execute(sql, args).fetchone()
+        with self._mutex:
+            row = self.db.execute(sql, args).fetchone()
         return dict(row) if row else None
 
     # ── creators ──────────────────────────────────────────────────────────────────────────────────────────────────
 
     def count(self) -> int:
-        return self.db.execute("SELECT COUNT(*) FROM creators WHERE merged_into IS NULL").fetchone()[0]
+        with self._mutex:
+            return self.db.execute("SELECT COUNT(*) FROM creators WHERE merged_into IS NULL").fetchone()[0]
 
     def get(self, cid) -> dict:
         """The creator ``cid`` (a merged one: the one it went into); DossierError when there is none."""
@@ -266,7 +334,7 @@ class Dossiers:
                                    "真是同名的另一位，先问店主。")
         note = safe(note, "备注", 600, True) if str(note or "").strip() else ""
         now = self.clock()
-        with self.db:
+        with self._mutex, self.db:
             cid = self.db.execute("INSERT INTO creators (name, nkey, note, created_at, updated_at) VALUES (?,?,?,?,?)",
                                   (name, norm(name), note, now, now)).lastrowid
         for alias in aliases:
@@ -281,7 +349,7 @@ class Dossiers:
         return int(row["creator_id"]) if row else None
 
     def mark_imported(self, key: str, cid: int) -> None:
-        with self.db:
+        with self._mutex, self.db:
             self.db.execute("INSERT OR IGNORE INTO imported (key, creator_id, at) VALUES (?,?,?)", (key, cid, self.clock()))
 
     # ── finding ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -403,7 +471,7 @@ class Dossiers:
             other = self._holder(kind, key, me["id"])
             if other:
                 self._refuse_taken(kind, value, me, other)
-        with self.db:
+        with self._mutex, self.db:
             if old is None:
                 self.db.execute("INSERT INTO facts (creator_id, kind, value, vkey, state, source, who, said_at, noted_at, detail) "
                                 "VALUES (?,?,?,?,?,?,?,?,?,?)", (me["id"], kind, value, key, state, source, who, said_at, self.clock(),
@@ -424,7 +492,7 @@ class Dossiers:
                     self._refuse_taken(kind, old["value"], self.get(old["creator_id"]), other)
         elif RANK[state] <= RANK[old["state"]]:
             return f"{here} 已经记着了（{STATE_WORDS[old['state']]}），没改。"
-        with self.db:
+        with self._mutex, self.db:
             self.db.execute("UPDATE facts SET state = ?, source = ?, who = ?, said_at = ?, noted_at = ? WHERE id = ?",
                             (state, source, who, said_at, self.clock(), old["id"]))
         return f"{here} 改成「{STATE_WORDS[state]}」（{source}；{WHO_WORDS[who]}）。"
@@ -445,7 +513,7 @@ class Dossiers:
         if old is None:
             raise DossierError(f"「{me['name']}」的档案里没有{LABELS[kind]} {shown(kind, text)}。先用 add_fact 记下它。")
         if state == "rejected" and old["state"] != "rejected":
-            with self.db:
+            with self._mutex, self.db:
                 self.db.execute("UPDATE facts SET state = 'rejected', source = ?, who = ?, said_at = ?, noted_at = ? WHERE id = ?",
                                 (source, who, self.clock(), self.clock(), old["id"]))
             return f"{LABELS[kind]} {shown(kind, old['value'])} 记成「不是她的」（{source}；{WHO_WORDS[who]}），以后不会再记回来。"
@@ -460,7 +528,7 @@ class Dossiers:
         found = [r for r in rows if str(r["id"]) == text] or [r for r in rows if text and akey(text) in r["vkey"]]
         if len(found) != 1:
             raise DossierError(f"「{text[:30]}」没对上{'好几条' if found else '哪一条'}没办完的承诺或待办。用读档案里的编号（#34）。")
-        with self.db:
+        with self._mutex, self.db:
             self.db.execute("UPDATE facts SET done_at = ? WHERE id = ?", (self.clock(), found[0]["id"]))
         return f"办完了：{LABELS[found[0]['kind']]}「{found[0]['value'][:40]}」。"
 
@@ -471,7 +539,7 @@ class Dossiers:
         alias = safe(alias, "别名", 40)
         if not norm(alias) or norm(alias) == me["nkey"]:
             return f"「{alias}」就是她的名字（或者没有字），没加。"
-        with self.db:
+        with self._mutex, self.db:
             new = self.db.execute("INSERT OR IGNORE INTO aliases (creator_id, alias, nkey) VALUES (?,?,?)", (me["id"], alias, norm(alias))).rowcount
         return f"别名加上了：{alias}。" if new else f"别名「{alias}」已经有了。"
 
@@ -483,7 +551,7 @@ class Dossiers:
         if kind not in CHAT_KINDS:
             raise DossierError("聊天的 kind 只能是 private（私聊）或 group（群）。")
         name, role = safe(name, "聊天名字", 60), safe(role or DEFAULT_ROLE[kind], "这个聊天是她的什么", 30)
-        with self.db:
+        with self._mutex, self.db:
             self.db.execute("INSERT INTO links (creator_id, ref, name, nkey, kind, role, since) VALUES (?,?,?,?,?,?,?) "
                             "ON CONFLICT (creator_id, ref) DO UPDATE SET name = excluded.name, nkey = excluded.nkey, "
                             "kind = excluded.kind, role = excluded.role", (me["id"], ref, name, norm(name), kind, role, self.clock()))
@@ -498,7 +566,7 @@ class Dossiers:
 
     def unlink_chat(self, cid, ref: str) -> str:
         me = self.get(cid)
-        with self.db:
+        with self._mutex, self.db:
             n = self.db.execute("DELETE FROM links WHERE creator_id = ? AND ref = ?", (me["id"], str(ref or "").strip().lower())).rowcount
         touched()
         if not n:
@@ -510,7 +578,7 @@ class Dossiers:
         if kind not in HISTORY_KINDS:
             raise DossierError(f"记录的种类只能是：{'、'.join(HISTORY_KINDS)}")
         text, source, ref = safe(text, "记录", 200, True), safe(source, "来源（source）", 80), (safe(ref, "编号", 40) if ref else "")
-        with self.db:
+        with self._mutex, self.db:
             new = self.db.execute("INSERT OR IGNORE INTO history (creator_id, at, kind, text, ref, source) VALUES (?,?,?,?,?,?)",
                                   (me["id"], self._when(at), kind, text, ref, source)).rowcount
         return "记下了。" if new else "这一条已经记过了。"
@@ -518,7 +586,7 @@ class Dossiers:
     def set_note(self, cid, text: str) -> str:
         me = self.get(cid)
         text = safe(text, "备注", 600, True) if str(text or "").strip() else ""
-        with self.db:
+        with self._mutex, self.db:
             self.db.execute("UPDATE creators SET note = ?, updated_at = ? WHERE id = ?", (text, self.clock(), me["id"]))
         return "备注改好了。" if text else "备注清空了。"
 
@@ -566,7 +634,7 @@ class Dossiers:
             if k and r["kind"] in ACCOUNTS and (k["state"] == "rejected") != (r["state"] == "rejected"):
                 raise DossierError(f"不能合并：{LABELS[r['kind']]} {shown(r['kind'], r['value'])} 在「{a['name']}」和「{b['name']}」"
                                    "那边一边认、一边说「不是她的」，先请店主说清是哪个。")
-        with self.db:
+        with self._mutex, self.db:
             for r in self.facts(b["id"], live=False):
                 k = mine.get((r["kind"], r["vkey"]))
                 if k is None:

@@ -38,6 +38,8 @@ class Door:
         self.ours = ours
         self.relay = FakeRelay().start()
         self.settings, self.clock = make_env(tmp_path, self.relay)
+        self.settings.config.setdefault("agent", {})["operator_coalesce_sec"] = 0.0  # old one-line tests stay deterministic
+        self.settings.config["agent"]["concurrency"] = {"chat_workers": 1, "enable_async_operator": False}
         self.clock.t = T0
         self.relay.clock = self.clock                      # (the bot's clock goes with the fake one; tests move it apart with ``relay.bot_offset``)
         monkeypatch.setattr(sendkind, "DELIVER_WAIT_SEC", 5.0)
@@ -64,6 +66,7 @@ class Door:
         for ref in (HER, GROUP, OTHER) if self.ours else ():
             w.state["marks"].setdefault(ref, {}).update(scope="ours", scope_at=T0)
         w.daily_hour = 24                                  # (the daily line about ignored chats is the tests' own business: tests/test_agent_watch_review.py)
+        w.probe = None                                     # (no platform is asked from a test; the probe's own tests set one: tests/test_agent_p8_resilience.py)
         return w
 
     def begin(self):
@@ -223,7 +226,7 @@ def test_a_look_that_proposes_sends_the_card_its_pictures_and_the_sheet_to_the_o
 def test_a_look_that_does_nothing_sends_nothing_not_even_a_summary(d):
     d.client.replies += [rep("", ("chat_read", {"target": HER})), rep("不用做什么")]
     d.look()
-    assert d.client.calls and d.reads == [{"target": HER}] and d.relay.went == [] and d.relay.posts() == []
+    assert d.client.calls and d.reads == [{"target": HER, "last": 20}, {"target": HER}] and d.relay.went == [] and d.relay.posts() == []
 
 
 def test_a_question_asked_with_notify_operator_reaches_the_operator(d):
@@ -239,7 +242,8 @@ def test_a_look_that_proposes_and_asks_sends_the_card_first(d):
     d.client.replies[-1:] = [rep("提议了一条回复")]
     d.look()
     told = d.told()
-    assert told[0].startswith(C + "确认卡 #5001") and told[1] == M + "提议了一条回复" and told[2] == M + "关于「小美测试」：这个她是不是要两顶？"
+    assert told[0].startswith(C + "确认卡 #5001") and told[1] == M + "关于「小美测试」：这个她是不是要两顶？"
+    assert len(told) == 2                                           # card + notice: the redundant short summary is suppressed
 
 
 def test_notify_operator_in_the_terminal_prints(tmp_path):
@@ -282,6 +286,57 @@ def test_the_operators_plain_line_reaches_the_operators_session_and_the_session_
     assert "帮我看看小美的寄样单" in json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
     d.operator_says("她的运单号呢")
     assert d.told()[-1] == M + "查到了" and len(d.client.calls[1]["messages"]) > len(d.client.calls[0]["messages"])
+
+
+def test_operator_burst_of_two_codes_and_two_images_is_one_model_turn(d):
+    d.settings.config["agent"]["operator_coalesce_sec"] = 4.0
+    now = int(d.clock())
+    d.relay.say(ADMIN, "DEMO202607270023", who="店主", at=now)
+    d.relay.say(ADMIN, "A7TEST0002", who="店主", at=now)
+    pictures = [d.relay.say(ADMIN, "[图片]", who="店主", kind="image", at=now) for _ in range(2)]
+    for line in pictures:
+        d.relay.images[(ADMIN, line["id"])] = (PNG, "image/png", "original")
+    d.relay.event(ADMIN, "other", at=now)
+    d.client.replies += [rep("两款和两张图都收到了")]
+    d.step()
+    assert len(d.client.calls) == 1 and d.clock.slept == [4.0]
+    blocks = d.client.calls[0]["messages"][0]["content"]
+    text = blocks[0]["text"]
+    assert "DEMO202607270023\nA7TEST0002" in text and text.count("店主发来一张图片") == 2
+    assert len([b for b in blocks if b["type"] == "image"]) == 2
+    assert d.told() == [M + "两款和两张图都收到了"]
+
+
+def test_operator_coalescing_pulls_a_line_that_arrives_during_the_window(d):
+    d.settings.config["agent"]["operator_coalesce_sec"] = 4.0
+    now = int(d.clock())
+    d.relay.say(ADMIN, "先安排第一款", who="店主", at=now)
+    d.relay.event(ADMIN, "other", at=now)
+
+    def arrive(seconds):
+        d.clock.advance(seconds)
+        at = int(d.clock())
+        d.relay.say(ADMIN, "第二款也一起", who="店主", at=at)
+        d.relay.event(ADMIN, "other", at=at)
+
+    d.w._sleep = arrive
+    d.client.replies += [rep("两款一起安排")]
+    d.step()
+    assert len(d.client.calls) == 1
+    text = d.client.calls[0]["messages"][0]["content"][0]["text"]
+    assert "先安排第一款\n第二款也一起" in text
+
+
+def test_approval_switch_and_card_commands_never_wait_for_the_coalescing_window(d):
+    d.settings.config["agent"]["operator_coalesce_sec"] = 4.0
+    d.propose(HER)
+    d.clock.slept.clear()
+    d.operator_says("待办")
+    assert d.clock.slept == [] and d.client.calls == [] and "#5001" in d.told()[-1]
+    d.operator_says("开私信自动")
+    assert d.clock.slept == [] and d.w.state["auto"]["private"] is True
+    d.operator_says("执行 5001")
+    assert d.clock.slept == [] and d.relay.sends_to(HER) == [OK_TEXT]
 
 
 def test_the_operators_session_is_new_after_two_hours_of_silence(d):

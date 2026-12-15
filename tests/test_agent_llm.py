@@ -324,11 +324,13 @@ def test_http_429_is_retried_once_after_a_pause(tmp_path, server):
     assert len(server.requests) == 2 and slept == [3.0]
 
 
-def test_http_429_twice_is_rate(tmp_path, server):
-    server.add(Step({"error": {"message": "slow"}}, 429), Step({"error": {"message": "slow"}}, 429), Step(oa("不该读到")))
+def test_http_429_four_times_is_rate(tmp_path, server):
+    # P8.6: a rate limit is asked again three times (2 s, 6 s, 15 s), not once
+    server.add(*[Step({"error": {"message": "slow"}}, 429) for _ in range(4)], Step(oa("不该读到")))
+    slept = []
     with pytest.raises(ModelError) as e:
-        client_for(tmp_path, server).chat("s", [user(text("q"))], [])
-    assert e.value.kind == "rate" and len(server.requests) == 2
+        client_for(tmp_path, server, slept=slept).chat("s", [user(text("q"))], [])
+    assert e.value.kind == "rate" and len(server.requests) == 4 and slept == [2.0, 6.0, 15.0]
 
 
 def test_http_500_is_network_retried_once(tmp_path, server):
@@ -443,7 +445,8 @@ def test_proxy_none_ignores_the_environment_proxy(tmp_path, server, monkeypatch)
 
 def test_anthropic_request_shape_and_replies(tmp_path, server):
     server.add(Step(an("好的", tokens=(9, 2))), Step(an("我查", [("lookup", {"q": "甲"})])))
-    c = client_for(tmp_path, server, "anthropic", base_url=f"http://127.0.0.1:{server.port}/")
+    # (prompt_cache off: the plain shape; the breakpoints it adds by default are tests/test_agent_p85_speed.py's)
+    c = client_for(tmp_path, server, "anthropic", base_url=f"http://127.0.0.1:{server.port}/", prompt_cache=False)
     reply = c.chat("系统话", [user(text("在吗"))], [tool()])
     req = server.requests[0]
     assert req["path"] == "/v1/messages"
@@ -451,7 +454,7 @@ def test_anthropic_request_shape_and_replies(tmp_path, server):
     assert "authorization" not in req["headers"]
     body = req["body"]
     assert body["system"] == "系统话" and body["max_tokens"] == 16000 and body["model"] == "model-x"
-    assert "temperature" not in body and "thinking" not in body
+    assert "temperature" not in body and body["thinking"] == {"type": "disabled"}   # (make_settings: thinking "off")
     assert body["messages"] == [{"role": "user", "content": [{"type": "text", "text": "在吗"}]}]
     assert body["tools"] == [{"name": "lookup", "description": "查一个东西", "input_schema": tool().schema}]
     assert reply.text == "好的" and reply.usage == {"in": 9, "out": 2} and reply.stop == "end"
@@ -494,8 +497,8 @@ def test_anthropic_user_image_and_thinking_blocks_round_trip(tmp_path, server):
 
 
 def test_anthropic_stop_reasons_and_errors(tmp_path, server):
-    server.add(Step(an("半句", stop="max_tokens")), Step(an("x", stop="refusal")), Step({"error": {"message": "Overloaded"}}, 529),
-               Step({"error": {"message": "Overloaded"}}, 529), Step({"error": {"message": "invalid x-api-key"}}, 401),
+    server.add(Step(an("半句", stop="max_tokens")), Step(an("x", stop="refusal")),
+               *[Step({"error": {"message": "Overloaded"}}, 529) for _ in range(4)], Step({"error": {"message": "invalid x-api-key"}}, 401),
                Step({"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens: too large"}}, 400))
     c = client_for(tmp_path, server, "anthropic")
     assert c.chat("s", [user(text("q"))], []).stop == "length"
@@ -504,7 +507,7 @@ def test_anthropic_stop_reasons_and_errors(tmp_path, server):
             c.chat("s", [user(text("q"))], [])
         assert e.value.kind == kind
     assert "too large" in e.value.text
-    assert len(server.requests) == 6   # the 529 was retried once, the 401 and 400 were not
+    assert len(server.requests) == 8   # the 529 was asked again three times (P8.6), the 401 and 400 were not
 
 
 def test_anthropic_tool_choice_none(tmp_path, server):
@@ -558,40 +561,3 @@ def test_an_unreadable_picture_becomes_a_sentence_in_the_request(tmp_path, serve
     client_for(tmp_path, server).chat("s", [user(text("看"), {"type": "image", "path": str(tmp_path / "gone.png")})], [])
     content = server.requests[0]["body"]["messages"][1]["content"]
     assert isinstance(content, str) and "gone.png" in content and "没有发给模型" in content
-
-
-# ── timing (2026-12-14: where a slow answer's time went) ──────────────────────────────────────────────────────────
-
-def test_timing_of_a_retried_request_says_what_the_retry_cost(tmp_path, server):
-    server.add(Step({"error": {"message": "slow down"}}, 429, headers={"Retry-After": "3"}), Step(oa("过了")))
-    reply = client_for(tmp_path, server, slept=[]).chat("s", [user(text("q"))], [])
-    t = reply.timing
-    assert t["attempts"] == 2 and t["retry_wait"] == 3.0
-    assert [(f["kind"], f["status"]) for f in t["failed"]] == [("rate", 429)]
-    assert t["messages"] == 1 and t["bytes"] == len(json.dumps(server.requests[1]["body"], ensure_ascii=False).encode())
-
-
-def test_timing_rides_on_the_error_when_both_attempts_fail(tmp_path, server):
-    server.add(Step({"error": {"message": "boom"}}, 500), Step({"error": {"message": "boom"}}, 503))
-    with pytest.raises(ModelError) as e:
-        client_for(tmp_path, server).chat("s", [user(text("q"))], [])
-    t = e.value.timing
-    assert t["attempts"] == 2 and [f["status"] for f in t["failed"]] == [500, 503] and t["total"] >= 0
-
-
-def test_timing_wait_holds_the_server_time_and_the_output_rate_follows(tmp_path, server):
-    server.add(Step(oa("慢", tokens=(5, 40)), delay=0.4))
-    t = client_for(tmp_path, server).chat("s", [user(text("q"))], []).timing
-    assert t["wait"] >= 0.35 and t["attempts"] == 1 and "failed" not in t
-    assert t["out_per_sec"] == round(40 / t["wait"], 1)
-
-
-def test_timing_counts_the_pictures_sent_again_with_the_history(tmp_path, server):
-    server.add(Step(oa("看到了")))
-    png = tmp_path / "red.png"
-    png.write_bytes(png_bytes())
-    history = [user(text("看"), {"type": "image", "path": str(png)}),
-               {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "lookup", "args": {}}]},
-               user({"type": "tool_result", "id": "c1", "text": "图", "images": [str(png), str(png)]})]
-    t = client_for(tmp_path, server).chat("s", history, [tool()]).timing
-    assert t["images"] == 3 and t["messages"] == 3 and t["build"] >= 0

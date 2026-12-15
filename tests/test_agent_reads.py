@@ -27,7 +27,9 @@ def make_settings(tmp_path, config=None):
     home.mkdir(parents=True, exist_ok=True)
     return agent_settings.Settings(home=home, config=config or {}, config_file=home / "config.json", provider={},
                                    max_steps=40, preview_minutes=30, keep_days=14,
-                                   workspace=home / "agent" / "workspace")
+                                   workspace=home / "agent" / "workspace",
+                                   read_cache_sec=0)   # (P8.5: these tests script a new answer for the same question; the
+                                                       # short memory of the reads is tests/test_agent_p85_speed.py's)
 
 
 @pytest.fixture
@@ -103,6 +105,10 @@ ARGV = [
     ("creator_card", {"id": 3, "full": True}, ["card", "--id", "3", "--full", "--json"]),
     ("products", {"query": "A7TEST0001"}, ["products", "A7TEST0001", "--json"]),
     ("products", {"query": "贝雷帽", "shop": "xhs", "limit": 4}, ["products", "贝雷帽", "--shop", "xhs", "--limit", "4", "--json"]),
+    ("shop_goods", {"query": "A7TEST0001-F", "platform": "all"},
+     ["shop-goods", "A7TEST0001-F", "--by", "item-code", "--platform", "all", "--json"]),
+    ("shop_goods", {"product": "9000123456789", "shop": "30000009", "platform": "tb"},
+     ["shop-goods", "--by", "item-code", "--platform", "tb", "--shop", "30000009", "--product", "9000123456789", "--json"]),
     ("hat_match", {"pictures": [PIC]}, ["match", PIC]),
     ("picture_cut", {"picture": PIC, "box": [0, 0.25, 0.5, 0.75]}, ["cut", PIC, "0.0,0.25,0.5,0.75"]),
     ("picture_cut", {"picture": PIC, "box": [0, 0, 1, 1], "grid": "2X3"}, ["cut", PIC, "0.0,0.0,1.0,1.0", "--grid", "2x3"]),
@@ -130,7 +136,7 @@ def test_each_tool_builds_exactly_its_argv(registry, ctx, run, name, args, argv)
 
 def test_the_tools_are_the_listed_ones_with_valid_names_and_kinds(registry):
     expected = {"orders", "order", "her_orders", "returns", "return_match", "find_creator", "chat_list", "chat_read",
-                "creator_card", "products", "hat_match", "picture_cut", "compare_sheet", "order_template", "doc_info",
+                "creator_card", "products", "shop_goods", "hat_match", "picture_cut", "compare_sheet", "order_template", "doc_info",
                 "doc_read", "doc_check_empty", "doctor", "playbook_list", "playbook_read", "view_image", "list_files",
                 "read_text_file", "write_text_file", "platform_read", "platform_help"}
     assert expected <= set(registry.names())
@@ -139,7 +145,8 @@ def test_the_tools_are_the_listed_ones_with_valid_names_and_kinds(registry):
     assert kinds["orders"] == kinds["chat_read"] == kinds["platform_read"] == kinds["playbook_read"] == "read"
     assert not [n for n in expected if kinds[n] == "write"]            # (the write tools are another module's)
     assert {n for n, k in kinds.items() if k == "write"} <= {"propose_sample_order", "propose_return_order",
-                                                             "propose_platform_action", "propose_doc_fill", "propose_wechat_send", "propose_deck_fill"}
+                                                             "propose_platform_action", "propose_doc_fill", "propose_wechat_send", "propose_deck_fill",
+                                                             "propose_scheduled_send"}
     for tool in registry.tools():
         assert tool.schema["type"] == "object" and set(tool.schema["required"]) <= set(tool.schema["properties"]), tool.name
         assert tool.about.strip() and "assist.py" not in tool.about
@@ -148,7 +155,7 @@ def test_the_tools_are_the_listed_ones_with_valid_names_and_kinds(registry):
 def test_nothing_of_the_write_commands_is_wrapped():
     commands = {argv[0] for _, _, argv in ARGV}
     assert commands == {"orders", "order", "her-orders", "returns", "return-match", "find-creator", "chats", "chat", "card",
-                        "products", "match", "cut", "sheet", "template", "doc", "doctor"}
+                        "products", "shop-goods", "match", "cut", "sheet", "template", "doc", "doctor"}
     assert {argv[1] for _, _, argv in ARGV if argv[0] == "doc"} == {"info", "read", "check-empty"}
     assert not any("--write" in argv or "--yes-i-read-this" in argv or "--execute" in argv for _, _, argv in ARGV)
 
@@ -163,7 +170,9 @@ RANGES = [("orders", {"limit": 0}), ("orders", {"limit": 101}), ("her_orders", {
           ("chat_read", {"target": "abcdef123456", "last": 201}), ("chat_read", {"target": "abcdef123456", "last": 0}),
           ("chat_read", {"target": "abcdef123456", "before": -5}), ("chat_read", {"target": "abcdef123456", "before": 5e9}),
           ("creator_card", {}), ("creator_card", {"id": 0}), ("products", {"query": "x", "limit": 31}),
-          ("products", {"query": "x", "shop": "tmall"}), ("find_creator", {"text": "x", "by": "phone"}),
+          ("products", {"query": "x", "shop": "tmall"}), ("shop_goods", {}),
+          ("shop_goods", {"product": "9000123456789", "platform": "tb"}),
+          ("shop_goods", {"query": "x", "platform": "pdd"}), ("find_creator", {"text": "x", "by": "phone"}),
           ("find_creator", {"text": "x", "platform": "KS"}), ("order", {"order_no": "A123456"}),
           ("picture_cut", {"picture": PIC, "box": [0, 0, 0.01, 1]}), ("picture_cut", {"picture": PIC, "box": [0.5, 0, 0.5, 1]}),
           ("picture_cut", {"picture": PIC, "box": [0, 0, 2, 1]}), ("picture_cut", {"picture": PIC, "box": [0, 0, 1]}),
@@ -381,6 +390,12 @@ def test_a_chat_vouches_only_for_the_ids_it_says_after_a_label_never_for_any_tok
 
 # ── the real subprocess ──────────────────────────────────────────────────────────────────────────────────────────
 
+def test_full_and_short_product_codes_are_normalised_before_the_catalogue_call():
+    assert assist_tools._product_query("DEMO202607270023") == "A7260727023"
+    assert assist_tools._product_query("DEMO202607270023A-F") == "A7260727023A-F"
+    assert assist_tools._product_query("测试贝雷帽") == "测试贝雷帽"
+    assert assist_tools._products(None, {"query": "DEMO202607270023"}) == ["products", "A7260727023", "--json"]
+
 def test_the_real_assist_py_answers_products_through_the_real_subprocess(tmp_path, monkeypatch):
     home, biz = tmp_path / "home", tmp_path / "biz"
     (biz / "kb").mkdir(parents=True)
@@ -388,6 +403,11 @@ def test_the_real_assist_py_answers_products_through_the_real_subprocess(tmp_pat
         "ok": True, "items": [{"id": "3000000000000000901", "title": "测试贝雷帽 羊毛", "price": "220.00", "skus": [
             {"id": "3100000000000000901", "name": "均码黑色", "code": "A7TEST0001-F", "price": "220.00"}]}]}}},
         ensure_ascii=False), encoding="utf-8")
+    catalogue_path = biz / "kb" / "products.json"
+    catalogue = json.loads(catalogue_path.read_text(encoding="utf-8"))
+    catalogue["platforms"]["dy"]["items"].append({"id": "3000000000000000902", "title": "测试渔夫帽", "price": "199.00", "skus": [
+        {"id": "3100000000000000902", "name": "均码米白", "code": "A7260727023A-F", "price": "199.00"}]})
+    catalogue_path.write_text(json.dumps(catalogue, ensure_ascii=False), encoding="utf-8")
     home.mkdir()
     (home / "config.json").write_text(json.dumps({"prm_workspace": str(biz)}), encoding="utf-8")
     monkeypatch.setenv("CLAUDE_RELAY_HOME", str(home))
@@ -399,6 +419,12 @@ def test_the_real_assist_py_answers_products_through_the_real_subprocess(tmp_pat
     assert not result.error, result.text
     found = json.loads(result.text)["found"]
     assert found[0]["shop"] == "dy" and found[0]["item"]["skus"][0]["code"] == "A7TEST0001-F"
+    full = registry.call(ctx, "products", {"query": "DEMO202607270023"})
+    assert not full.error and json.loads(full.text)["found"][0]["item"]["id"] == "3000000000000000902"
+    catalogue["platforms"]["dy"]["items"][1]["skus"][0]["code"] = "DEMO202607270023A-F"
+    catalogue_path.write_text(json.dumps(catalogue, ensure_ascii=False), encoding="utf-8")
+    reverse = registry.call(ctx, "products", {"query": "A7260727023"})
+    assert not reverse.error and json.loads(reverse.text)["found"][0]["item"]["id"] == "3000000000000000902"
     refused = registry.call(ctx, "order", {"order_no": "YP12"})
     assert refused.error and "YP" in refused.text
     assert json.loads(registry.call(ctx, "products", {"query": "没有这个款zzz"}).text)["found"] == []
@@ -531,32 +557,3 @@ def _pic(ctx, name):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
     return path
-
-
-def test_picture_cut_hands_back_the_pieces_it_saved(registry, ctx, run):
-    pieces = [_pic(ctx, f"图片/1-切-{n}.jpg") for n in (1, 2, 3, 4, 5)]
-    say(run, "切好了：图片/1.jpg（800×800 像素）左 0、上 0、右 1、下 1 这一块，分成 3 列 2 行，5 张：\n"
-             + "".join(f"  图片/1-切-{n}.jpg：第 1 行第 {n} 列（160×800 像素）\n" for n in (1, 2, 3, 4, 5))
-             + "  ../外面-切-9.jpg：第 1 行第 9 列（1×1 像素）\n"
-             + "（先看一眼切出来的图…）")
-    got = call(registry, ctx, "picture_cut", picture=PIC, box=[0, 0, 1, 1], grid="3x2")
-    assert not got.error and [Path(p) for p in got.images] == [p.resolve() for p in pieces]
-    assert "其余的用 view_image 的 paths 一次看" in got.text
-    say(run, "切好了：…1 张：\n  图片/1-切-1.jpg：整个框（160×800 像素）\n")
-    got = call(registry, ctx, "picture_cut", picture=PIC, box=[0, 0, 0.5, 0.5])
-    assert [Path(p) for p in got.images] == [pieces[0].resolve()] and "不用再 view_image" in got.text
-    say(run, "切好了：…1 张：\n  图片/9-切-1.jpg：整个框（1×1 像素）\n")      # (said, but not there): nothing attached
-    got = call(registry, ctx, "picture_cut", picture=PIC, box=[0, 0, 0.5, 0.5])
-    assert got.images == [] and "附在这里" not in got.text
-
-
-def test_view_image_shows_several_pictures_in_one_call(registry, ctx):
-    a, b = _pic(ctx, "图片/a.png"), _pic(ctx, "图片/b.png")
-    got = call(registry, ctx, "view_image", paths=["图片/a.png", "图片/b.png", "图片/a.png", "图片/没有.png"])
-    assert not got.error and [Path(p) for p in got.images] == [a.resolve(), b.resolve()]
-    assert "没放出来：图片/没有.png" in got.text
-    assert call(registry, ctx, "view_image", path="图片/a.png").images      # one path: as before
-    for bad in ([], ["1", "2", "3", "4", "5"], "图片/a.png", [1]):
-        assert call(registry, ctx, "view_image", paths=bad).error
-    none = call(registry, ctx, "view_image", paths=["图片/没有.png", "../x.png"])
-    assert none.error and "一张都没放出来" in none.text

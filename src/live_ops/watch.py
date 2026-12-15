@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from src.agent.console import no_quick_edit
 from src.agent.age import FRESH, LATE, NO_CLOCK, OLD, Ages
 from src.agent.filelock import TryLock
 from src.agent.outbox import Outbox
@@ -514,6 +515,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from .store import LiveStore
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    no_quick_edit()                                                # 在窗口里点一下不能把下一行日志挂住
     parser = argparse.ArgumentParser(prog="python -X utf8 -m src.live_ops", description="LiveOps v2 直播投放守护门")
     parser.add_argument("--config", help="config.json 路径（默认 ~/.claude-relay/config.json）")
     parser.add_argument("--check", action="store_true", help="只跑上线自检，不启动守护门")

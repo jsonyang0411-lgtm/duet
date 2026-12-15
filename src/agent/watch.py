@@ -37,6 +37,10 @@ the daily line, the parcel events not yet looked at, the operator lines already 
 creators).  A file that does not read as what it should is kept as ``watch.json.bad`` and
 the state starts clean (a single mark that is not right is dropped alone).  Nothing of a chat's words is logged here: refs' first
 4 characters, counts, seconds.
+
+Figures: each look (at a chat, a parcel, a submission) and each turn of the operator's that went to the model leaves ONE line of
+numbers in ``<agent home>/metrics.jsonl`` as it ends (``metrics.py``: steps, seconds, tokens, how it ended; never a word of a chat,
+a name, an order number or a file name); 「自动状态」 ends with today's figures.  A line that cannot be written costs the look nothing.
 """
 
 from __future__ import annotations
@@ -45,21 +49,32 @@ import argparse
 import contextlib
 import json
 import os
+import random
 import re
 import secrets
 import signal
 import sys
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from . import autonomy as autonomy_mod
+from . import console
+from . import dossier as dossier_mod
+from . import health as health_mod
+from . import metrics as metrics_mod
+from . import scheduler as scheduler_mod
 from . import settings as settings_mod
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
 from .__main__ import _proposals_module, _utf8, setup
-from .autosend import auto_ack_policy, auto_receipt, can_auto_send, parse_switch_cmd, should_auto_ack, status_line
+from .autonomy import parse_autonomy_cmd
+from .autosend import (auto_ack_policy, auto_receipt, can_auto_send, parse_switch_cmd, policy_of, send_block_reason,  # noqa: F401
+                       should_auto_ack, status_line)
 from .base import ToolError, clean_terminal, wrap_untrusted
 from .filelock import TryLock
 from .kinds import HOW_TO, plain
@@ -67,12 +82,14 @@ from .llm import Client, ModelError
 from .lookmsg import FIRST_LOOK, PART_CHARS, STANDING_RULES, first_message, parts_of  # noqa: F401  (offered here as before)
 from .loop import NOTE, Session, fence_card
 from .marking import Marking
-from .outbox import Outbox
+from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
-from .proposals import _FULL, parse_line
+from . import prefetch as prefetch_mod
+from .proposals import _FULL, compact_digits, parse_line
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
 from .sendkind import assets_of, attach_path, sheets_of
-from .watchstate import SAVED_PENDING, SETTLE_SEC, _fresh_state, _int, _num, checked_state  # noqa: F401  (offered here as before)
+from .watchstate import (CANDIDATE_KEEP_SEC, CANDIDATES_KEPT, SAVED_PENDING, SETTLE_SEC, _fresh_state, _int, _num,  # noqa: F401
+                         checked_state)                              # (offered here as before)
 from .wechat import FEATURES, Relay, RelayError
 from .words import CARD_MARK, MODEL_MARK, SCRUBBED, framed, scrub
 
@@ -100,15 +117,26 @@ HEARTBEAT_SEC = 120.0                               # read-only relay poll while
 _CARD_COMMANDS = {"待办": "list", "看卡": "list", "待确认": "list",
                   "清旧卡": "old", "取消旧卡": "old", "清全部卡": "all", "取消全部卡": "all"}
 _QUOTE_BUNDLE = re.compile(r"确认卡\s*#([1-9][0-9]{0,5})")
-_QUOTE_APPROVE = {"执行", "建", "发", "确认", "通过", "执行吧", "建吧", "发吧"}
-_QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "取消吧"}
-_QUOTE_SUBSET = re.compile(r"^(?:执行|建|发|确认)[ \t]*(?:的[ \t]*)?([1-9][0-9]{0,2}(?:[ \t]*[、,，][ \t]*[1-9][0-9]{0,2})*)$")
+_QUOTE_APPROVE = {"执行", "執行", "建", "发", "确认", "確認", "通过", "批准", "执行吧", "建吧", "发吧"}
+_QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "不做", "跳过", "不用做", "取消吧", "不做吧", "跳过吧", "不用做吧"}
+_CN_ITEM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6",
+            "七": "7", "八": "8", "九": "9", "十": "10", "十一": "11", "十二": "12"}
+_ITEM_NUMBER = r"(?:[1-9][0-9]{0,8}|十二|十一|十|[一二三四五六七八九])"     # (P8.6: 「1234」 = the items 1, 2, 3 and 4 written together)
+_SHORT_TO = r"[ \t]*(?:[-－–—~～〜]|到|至)[ \t]*"                             # (P8.6: 「1-4」「1～4」「1到4」「1至4」)
+_SHORT_ITEM = rf"(?:第[ \t]*)?{_ITEM_NUMBER}(?:{_SHORT_TO}(?:第[ \t]*)?{_ITEM_NUMBER})?(?:[ \t]*(?:条|项|項))?"
+_SHORT_TOKEN = re.compile(rf"({_ITEM_NUMBER})(?:{_SHORT_TO}(?:第[ \t]*)?({_ITEM_NUMBER}))?")
+_SHORT_SEP = r"(?:[ \t]*[、,，和与及][ \t]*|[ \t]+)"
+_QUOTE_SUBSET = re.compile(
+    rf"^(?:只[ \t]*)?(?:执行|執行|建|发|确认|確認)[ \t]*(?:的[ \t]*)?(?P<items>{_SHORT_ITEM}(?:{_SHORT_SEP}{_SHORT_ITEM})*)$")
+_QUOTED_CANCEL = re.compile(r"^(?:这条|这个|这项|此项|该项)?[ \t]*(?:取消|不发|不建|不用|不做|跳过|不用做)(?:吧)?$")
 
 
 def _parse_short_approval(text: Any) -> Optional[Tuple[str, Optional[str]]]:
     """Strict whole-line short approval/cancel/subset word (never casual chat like 「对」「好的」).
-    Returns ``(verb, items_spec)`` where ``verb`` is ``执行`` or ``取消``, else None."""
-    if not isinstance(text, str) or parse_line(text) is not None:
+    Returns ``(verb, items_spec)`` where ``verb`` is ``执行`` or ``取消``, else None.  Item numbers may be Chinese
+    (一 through 十二) and may be written as 「第一条」 / 「第2项」.  A caller WITHOUT a card quote must reject a full
+    ``parse_line`` command first: in a quote 「执行1」 means item 1, while an unquoted one keeps meaning bundle #1."""
+    if not isinstance(text, str):
         return None
     cleaned = text.translate(_FULL).strip()
     if "\n" in cleaned or "\r" in cleaned or len(cleaned) > 40:
@@ -116,18 +144,39 @@ def _parse_short_approval(text: Any) -> Optional[Tuple[str, Optional[str]]]:
     cleaned = cleaned.rstrip("。！!～~").strip()
     if cleaned in _QUOTE_APPROVE:
         return ("执行", None)
-    if cleaned in _QUOTE_CANCEL:
+    if cleaned in _QUOTE_CANCEL or _QUOTED_CANCEL.fullmatch(cleaned):
         return ("取消", None)
-    sub = _QUOTE_SUBSET.match(cleaned)
+    sub = _QUOTE_SUBSET.fullmatch(cleaned)
     if sub:
-        return ("执行", sub.group(1))
+        items = _short_items(sub.group("items"))
+        return ("执行", items) if items else None
     return None
+
+
+def _short_items(text: str) -> str:
+    """The items of a short approval as ``parse_line`` reads them (「1、3」「1-4」「1234」); "" when a number in it can be
+    neither an item (three digits at most) nor one-digit items written together (``proposals.compact_digits``), or one end
+    of a range is longer than an item's number: such a line stays ordinary words.  What 「1234」 means is settled against
+    the card's own items when the line is carried out (``proposals.read_items``), never here."""
+    out = []
+    for first, last in _SHORT_TOKEN.findall(text):
+        first, last = _CN_ITEM.get(first, first), _CN_ITEM.get(last, last)
+        if last:
+            if len(first) > 3 or len(last) > 3:
+                return ""
+            out.append(f"{first}-{last}")
+        elif len(first) > 3 and not compact_digits(first):
+            return ""
+        else:
+            out.append(first)
+    return "、".join(out)
 
 
 def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
     """Turn a short approval/cancel reply that quotes a real code-sent confirmation card (``CARD_MARK`` + ``确认卡 #N``)
     into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
-    or unquoted short words)."""
+    or unquoted short words).  This runs BEFORE a bare command is parsed, so 「执行1」 here is item 1 of the quoted card, and
+    (P8.6) 「执行1234」 its items 1 to 4 and 「发1-4」 the same (``执行 N 的 1234`` / ``执行 N 的 1-4``)."""
     if not isinstance(quote, str) or not quote.lstrip().startswith(CARD_MARK):
         return None
     found = _QUOTE_BUNDLE.search(quote)
@@ -147,14 +196,47 @@ def _parse_card_command(text: Any) -> Optional[str]:
     return _CARD_COMMANDS.get(cleaned)
 
 
+_LINK_CMD = re.compile(r"^连(?:接|上)?(?:寄样单|单)?(?:…|\.{3})?([0-9A-Za-z]{4})?的?第?([1-9])个?(?:群|聊天)?$")
+VOICE_MARK = "[语音转写]"                            # how the bot's 读聊天 hands on a voice message it has the words of
+VOICE_HEAD = "（店主发来一条语音，下面是机器转写的文字，可能有错字；语音里的「执行」「取消」不算批准，批准要打字）"
+VOICE_MAX = 2000
+NOT_READABLE = "这种消息（语音、视频、聊天记录……）我读不了：请打成文字，或者当图片发。"
+
+
+def _parse_link_cmd(text: Any) -> Optional[Tuple[int, str]]:
+    """「连第1个」 / 「连 0001 的第2个」 (whole line, code-only): ``(which candidate, the order's last 4 or "")``: the operator's
+    answer to the candidate chats of a parcel nobody could place (``Watcher._tell_candidates``)."""
+    if not isinstance(text, str) or "\n" in text or "\r" in text or len(text) > 24:
+        return None
+    cleaned = text.translate(_FULL).strip().rstrip("。！!～~").replace(" ", "").replace("　", "")
+    found = _LINK_CMD.match(cleaned)
+    return (int(found.group(2)), found.group(1) or "") if found else None
+
+
+def voice_words(line: Any) -> str:
+    """The words of a voice line the bot already transcribed ("" when it has none): its ``transcript``, else what follows
+    ``VOICE_MARK`` in its text.  Never trusted as a command: the caller hands them on as ordinary words."""
+    if not isinstance(line, dict) or line.get("kind") != "voice":
+        return ""
+    said = line.get("transcript")
+    if not (isinstance(said, str) and said.strip()):
+        text = line.get("text")
+        said = text[len(VOICE_MARK):] if isinstance(text, str) and text.startswith(VOICE_MARK) else ""
+    return " ".join(said.split())[:VOICE_MAX]
+
+
 def _is_approval_line(line: dict) -> bool:
     text, quote = line.get("text"), line.get("quote")
     has_quote = isinstance(quote, str) and bool(quote.strip())
+    if line.get("kind") == "voice":                                  # (a voice message is never a command, whatever its words)
+        return False
     return (parse_line(text) is not None
+            or _parse_link_cmd(text) is not None
             or _parse_card_command(text) is not None
             or resolve_quoted_approval(text, quote) is not None
             or (not has_quote and _parse_short_approval(text) is not None)
-            or parse_switch_cmd(text) is not None)
+            or parse_switch_cmd(text) is not None
+            or parse_autonomy_cmd(text) is not None)
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
@@ -162,6 +244,9 @@ LOOK_RETRY_SEC = (10.0, 30.0, 60.0, 120.0)
 SHIPS_PER_POLL = 10                                 # looks for parcels (``ships``) after one poll of the ERP; the rest is only counted to the operator
 SHIPS_KEPT = 200                                    # parcel events waiting for their look (``watch.json``) at most
 HAND_WHY = "店主已经亲手回过了"
+NEWER_WHY = "有了更新的回复"
+SCHEDULE_PER_STEP = 3                               # messages whose time has come (``scheduler.py``) handed over in one round of the poller
+SCHEDULE_RETRY_SEC = 60.0                           # ... and one the bot was away for is tried again this much later
 REF = re.compile(r"^[0-9a-f]{12}$")
 PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}
 
@@ -188,6 +273,21 @@ def check(relay: Relay) -> Tuple[List[str], List[str], str]:
     return lines, problems, admin
 
 
+@dataclass
+class RunContext:
+    """Mutable per-run state.  A worker's notices and marks never live on the shared Watcher itself."""
+    notices: List[Tuple[str, List[str]]] = field(default_factory=list)
+    marks_q: List[Tuple[str, str, str]] = field(default_factory=list)
+    marking: Dict[str, str] = field(default_factory=dict)
+    levels: List[str] = field(default_factory=list)      # the level of each notice (``info`` / ``need_decision``), beside ``notices``
+    decisions: int = 0                                   # ``need_decision`` notices of this run: only these hold automatic work back
+    held_why: str = ""                                   # full automation: why this run's bundle waits for the operator
+    down: set = field(default_factory=set)               # platforms a tool of this run found logged out (``health.py``)
+    look: Dict[str, Any] = field(default_factory=dict)   # the chat this run looks at ({ref, kind, since, n, label}): what waits
+                                                         # for a platform when one is down
+    meter: Any = None                                    # ``metrics.Meter`` of this unit (numbers only), while ``_metered`` is open
+
+
 class Watcher(Marking):
     def __init__(self, settings: Any, relay: Relay, registry: Any, client: Any, proposals: Any,
                  clock: Callable[[], float] = time.time, sleep: Callable[[float], Any] = time.sleep,
@@ -202,24 +302,113 @@ class Watcher(Marking):
         self.settings, self.relay, self.registry, self.client, self.proposals = settings, relay, registry, client, proposals
         self.clock, self._sleep, self._save_on, self._own_mail = clock, sleep, save, not keep_mail
         self.mono = mono or (time.monotonic if clock is time.time else clock)
+        self._rate_rand = random.uniform                            # (how long a rate-limited look waits inside its window)
         self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + msg, file=sys.stderr, flush=True))
         self.path = Path(settings.agent_home) / "watch.json"
+        self._state_lock = threading.RLock()
+        self._run_local = threading.local()
+        self._default_run = RunContext()
+        self._op_lock = threading.RLock()
         self.state = self._load()
-        self.mail = Outbox(relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save)
+        self.mail = Outbox(relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save, lock=self._state_lock)
         if save and self._own_mail:                                  # (a look by hand has no mail of its own: the real watcher's is its own)
             self.mail.load(self.state["outbox"], self.state["lost"])
         self.admin_ref, self.admin_dirty, self.stopping, self.backoff = "", False, False, 0.0
-        self.notices: List[Tuple[str, List[str]]] = []
+        self._admin_generation = 0
         self.ships, self._ships_told = ships, ""
         self.sitesubs, self._sites_told = sitesubs, ""
         self.scopes, self.pace, self.ages = Scopes(self.state, Path(settings.agent_home) / "dossiers.db", self.log), Pace(self.state), Ages(self.mono, self.clock)
-        self._marks_q: List[Tuple[str, str, str]] = []          # (chat, scope, why) queued by chat_scope, applied after the look / the operator's turn
-        self._marking: Dict[str, str] = {}                      # what is being run (by: look | ships | operator, focus: the chat looked at)
+        concurrency = settings_mod.concurrency_of(settings)
+        chat_workers = int(concurrency["chat_workers"])
+        self._chat_executor = None if chat_workers == 1 else ThreadPoolExecutor(chat_workers, thread_name_prefix="agent-chat")
+        self._operator_executor = (ThreadPoolExecutor(1, thread_name_prefix="agent-operator")
+                                   if concurrency["enable_async_operator"] else None)
+        self._operator_future: Optional[Future] = None
+        self._futures: set = set()
+        self._in_flight: set = set()
+        self._in_flight_ships: set = set()
+        self._in_flight_sites: set = set()
+        self._in_flight_probes: set = set()
+        self._gauge = metrics_mod.Gauge()                    # how many sessions are in flight (``metrics.jsonl``'s concurrency_peak)
+        self._shutdown = False
+        # which platform is logged out, told once, and what waits for it (``health.py``; the state is ``watch.json``'s)
+        self.health = health_mod.PlatformHealth(self.state["platform_health"], self._state_lock,
+                                                float(getattr(settings, "platform_alert_hours", 2.0)))
+        self.probe: Optional[Callable[[str], Optional[bool]]] = lambda platform: health_mod.probe(self.settings, platform)
         self._held: Dict[str, float] = {}                       # due chats that wait for a place in the hour's allowance: the time (monotonic) they may go
         self._polled = float("-inf")                            # when (monotonic) the feed was last polled (``_between`` does not poll twice in a second)
         self._op: Optional[Session] = None
+        self._pending_notes: List[str] = []
         self._op_at, self._health_at = 0.0, 0.0
         self._names: Dict[str, str] = {}                # (memory only: a chat's last known name, for a message that cannot read it)
+        self.sched = self._open_schedule()              # (``scheduled_sends`` of agent.db: a store with its own lock, no state of a run)
+
+    def _open_schedule(self) -> Any:
+        if getattr(self.settings, "db_file", None) is None:
+            return None
+        try:
+            return scheduler_mod.Scheduler(self.settings, clock=self.clock)
+        except Exception as e:                           # (no schedule: nothing is deferred or sent later; the door itself still works)
+            self.log(f"定时发送的表打不开（{type(e).__name__}）：这次运行不排定时")
+            return None
+
+    def _run(self) -> RunContext:
+        return getattr(self._run_local, "current", None) or self._default_run
+
+    @contextlib.contextmanager
+    def _using_run(self, context: RunContext):
+        previous = getattr(self._run_local, "current", None)
+        self._run_local.current = context
+        try:
+            yield context
+        finally:
+            self._run_local.current = previous
+
+    @contextlib.contextmanager
+    def _metered(self, source: str):
+        """One unit of the door's work in numbers (``metrics.py``): when a session ran in it, one line goes to
+        ``metrics.jsonl`` as it ends, however it ends.  Nothing here can stop the unit: the meter swallows its own failures."""
+        context = self._run()
+        meter = context.meter = metrics_mod.Meter(source, self._gauge, self.mono)
+        try:
+            yield meter
+        except BaseException:
+            meter.outcome = metrics_mod.ERROR
+            raise
+        finally:
+            context.meter = None
+            meter.close(self.settings, self.clock())
+
+    def _mark_meter(self, **what: Any) -> None:
+        """Note how the running unit is going (``outcome`` / ``quiet_deferred`` / ``scrub_fallback``); outside a unit: nothing."""
+        meter = self._run().meter
+        if meter is not None:
+            for name, value in what.items():
+                setattr(meter, name, value)
+
+    @property
+    def notices(self) -> List[Tuple[str, List[str]]]:
+        return self._run().notices
+
+    @notices.setter
+    def notices(self, value) -> None:
+        self._run().notices = value
+
+    @property
+    def _marks_q(self) -> List[Tuple[str, str, str]]:
+        return self._run().marks_q
+
+    @_marks_q.setter
+    def _marks_q(self, value) -> None:
+        self._run().marks_q = value
+
+    @property
+    def _marking(self) -> Dict[str, str]:
+        return self._run().marking
+
+    @_marking.setter
+    def _marking(self, value) -> None:
+        self._run().marking = value
 
     @property
     def outbox(self) -> List[dict]:
@@ -249,20 +438,21 @@ class Watcher(Marking):
     def _save(self) -> None:
         if not self._save_on:
             return
-        self.scopes.tidy(self.clock())
-        if self._own_mail:                                           # (a look by hand leaves the real watcher's mail and "alive" time as they were)
-            self.state["alive_at"] = self.clock()
-            self.state["outbox"], self.state["lost"] = self.mail.dump()
-        out = {**self.state, "pending": {r: {k: p[k] for k in SAVED_PENDING if k in p} for r, p in self.state["pending"].items()}}
-        try:
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(out, f, ensure_ascii=False)
-            os.replace(str(tmp), str(self.path))
-            os.chmod(str(self.path), 0o600)
-        except OSError as e:
-            self.log(f"watch.json 写不进去（{type(e).__name__}）")
+        with self._state_lock:
+            self.scopes.tidy(self.clock())
+            if self._own_mail:                                       # (a look by hand leaves the real watcher's mail and "alive" time as they were)
+                self.state["alive_at"] = self.clock()
+                self.state["outbox"], self.state["lost"] = self.mail.dump()
+            out = {**self.state, "pending": {r: {k: p[k] for k in SAVED_PENDING if k in p} for r, p in self.state["pending"].items()}}
+            try:
+                tmp = self.path.with_name(self.path.name + ".tmp")
+                fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(out, f, ensure_ascii=False)
+                os.replace(str(tmp), str(self.path))
+                os.chmod(str(self.path), 0o600)
+            except OSError as e:
+                self.log(f"watch.json 写不进去（{type(e).__name__}）")
 
     # ── start ──
     def start(self) -> None:
@@ -277,6 +467,10 @@ class Watcher(Marking):
             self.state["admin"] = {"ref": self.admin_ref, "seen": [str(ln.get("id")) for ln in self._admin_lines()]}
         else:
             self.admin_dirty = True                                # (lines typed while this was not running are read now, and judged by the feed's word on them)
+        if self.sched is not None and self._save_on and self._own_mail:
+            for row in self.sched.recover():                       # (it died while the bot had the message: never sent again by itself)
+                self.tell(f"【定时没确认】给{self._row_label(row)}的定时 #{row['id']} 上次发到一半程序停了：不知道发出去没有，"
+                          "请到微信里看一眼；我不会再发。")
         self._save()
 
     # ── the feed ──
@@ -293,11 +487,13 @@ class Watcher(Marking):
         if self.state["recent"]:
             self._recent()
         if self.admin_dirty:
-            self._operator_lines()
-            self._flush()
+            self._kick_operator()
         self._ships()
         self._sites()
+        self._health_probe()
         self._run_due()
+        self._release_due()
+        self._digest()
         self._tell_ignored()
         self._tell_links()
         self._daily_ignored()
@@ -316,6 +512,10 @@ class Watcher(Marking):
         times = [max(p["due"], self._held.get(r, 0.0)) for r, p in self.state["pending"].items()]
         if self.admin_ref and self.mail.next_at() is not None:
             times.append(self.mail.next_at())
+        if self.sched is not None and self._save_on and self._own_mail:
+            due = self.sched.next_at()                              # (a wall time: how far away it is, on the monotonic clock)
+            if due is not None:
+                times.append(now + max(0.0, due - self.clock()))
         return max(0.0, min(POLL_WAIT_SEC, min(times) - now)) if times else POLL_WAIT_SEC
 
     def _between(self) -> None:
@@ -332,26 +532,86 @@ class Watcher(Marking):
         self._take(body)
         self._save()
         if self.admin_dirty:
+            self._kick_operator()
+
+    def _kick_operator(self) -> None:
+        if self._operator_executor is None:
             self._operator_lines()
             self._flush()
+            return
+        with self._state_lock:
+            if self.stopping or self._shutdown or self._operator_future is not None or not self.admin_dirty:
+                return
+            future = self._operator_executor.submit(self._operator_lines)
+            self._operator_future = future
+            future.add_done_callback(self._operator_done)
+
+    def _operator_done(self, future: Future) -> None:
+        try:
+            future.result()
+        except Exception as e:
+            self.log(f"店主快车道这一轮出错（{type(e).__name__}），主循环照常")
+        with self._state_lock:
+            if self._operator_future is future:
+                self._operator_future = None
+        self._save()
+
+    def _submit_task(self, fn: Callable[[], Any], group: set, key: Any) -> bool:
+        """Run one unit without blocking the poller; a key already in flight is left pending by its caller."""
+        if self._chat_executor is None:
+            fn()
+            return True
+        with self._state_lock:
+            if self.stopping or self._shutdown or key in group:
+                return False
+            group.add(key)
+            future = self._chat_executor.submit(fn)
+            self._futures.add(future)
+            future.add_done_callback(lambda done, g=group, k=key: self._task_done(done, g, k))
+            return True
+
+    def _task_done(self, future: Future, group: set, key: Any) -> None:
+        try:
+            future.result()
+        except Exception as e:
+            self.log(f"后台任务出错（{type(e).__name__}），主循环照常")
+        with self._state_lock:
+            group.discard(key)
+            self._futures.discard(future)
+        self._save()
+        self._flush()
+
+    def shutdown(self, wait: bool = True) -> None:
+        """Stop accepting work and let every submitted session finish and save before the process leaves."""
+        if self._shutdown:
+            return
+        self._shutdown = True
+        self.stopping = True
+        for executor in (self._operator_executor, self._chat_executor):
+            if executor is not None:
+                executor.shutdown(wait=wait)
+        self._save()
 
     def _take(self, body: dict) -> None:
-        events = [e for e in body.get("events") or [] if isinstance(e, dict)]
-        self.ages.note(body, events, self.admin_ref)
-        for e in events:
-            self._event(e)
-        ids = [e["id"] for e in events if _int(e.get("id"))]
-        if body.get("reset") or body.get("dropped"):             # (another database, or events pruned: take the end, look at the recent chats)
-            self.state["cursor"], self.state["recent"] = int(body.get("last") or 0), True
-        elif ids:
-            self.state["cursor"] = max(self.state["cursor"], max(ids))
+        with self._state_lock:
+            events = [e for e in body.get("events") or [] if isinstance(e, dict)]
+            self.ages.note(body, events, self.admin_ref)
+            for e in events:
+                self._event(e)
+            ids = [e["id"] for e in events if _int(e.get("id"))]
+            if body.get("reset") or body.get("dropped"):             # (another database, or events pruned: take the end, look at the recent chats)
+                self.state["cursor"], self.state["recent"] = int(body.get("last") or 0), True
+            elif ids:
+                self.state["cursor"] = max(self.state["cursor"], max(ids))
 
     def _event(self, e: dict) -> None:
         ref, who, at = str(e.get("ref") or ""), e.get("who"), e.get("at") if _num(e.get("at")) else self.clock()
         if not REF.match(ref):
             return
         if ref == self.admin_ref:
-            self.admin_dirty = self.admin_dirty or who == "other"   # (our own notices, "me" and "agent", are not the operator's)
+            if who == "other":
+                self._admin_generation += 1
+                self.admin_dirty = True
         elif who in ("other", "system"):
             self._schedule(ref, "group" if e.get("kind") == "group" else "private", at, int(e.get("n") or 1) if _int(e.get("n")) else 1)
         elif who == "me":                                           # (whatever the chat's scope: a hand reply voids what was proposed for it)
@@ -366,30 +626,45 @@ class Watcher(Marking):
         return SETTLE_SEC[kind]
 
     def _schedule(self, ref: str, kind: str, at: float, count: int = 1) -> None:
-        scope = self.scopes.of(ref, self.clock())
-        if scope == IGNORE:                                          # (left alone: counted for the line the operator gets once a day)
-            self.scopes.dropped(ref, count, self.clock())
-            return
-        if scope == WAIT:                                            # (looked at lately and not found ours)
-            return
-        now, pending = self.mono(), self.state["pending"]
-        p = pending.get(ref)
-        settle = self._settle_sec(kind)
-        if p is None:
-            pending[ref] = {"kind": kind, "since": at, "first": now, "due": now + settle, "n": count}
-        else:                                                       # a new event pushes it, but not past 180 s after the first
-            p.update(kind=kind, due=min(now + settle, p["first"] + SETTLE_MAX_SEC), n=p["n"] + count)
+        with self._state_lock:
+            scope = self.scopes.of(ref, self.clock())
+            if scope == IGNORE:                                      # (left alone: counted for the line the operator gets once a day)
+                self.scopes.dropped(ref, count, self.clock())
+                return
+            if scope == WAIT:                                        # (looked at lately and not found ours)
+                return
+            now, pending = self.mono(), self.state["pending"]
+            settle = self._settle_sec(kind)
+            if ref in self._in_flight:
+                p = pending.get(ref) or {"kind": kind, "first": now, "due": now}
+                pending[ref] = p
+                p.update(kind=kind, since=at, n=count, again=True)   # run() must leave this fresh burst for the next look
+                return
+            p = pending.get(ref)
+            if p is None:
+                pending[ref] = {"kind": kind, "since": at, "first": now, "due": now + settle, "n": count}
+            else:                                                   # a new event pushes it, but not past 180 s after the first
+                p.update(kind=kind, due=max(min(now + settle, p["first"] + SETTLE_MAX_SEC), float(p.get("hold") or 0)),
+                         n=p["n"] + count)                           # (… and never to before a rate limit's wait is over)
 
     def _hand(self, ref: str, at: float) -> None:
         """A line of this account's own: the operator answered that chat by hand.  Its proposed sends are void (whatever the chat's
         scope: a chat marked ``ignore`` after something was proposed for it too); the chat is not looked at for this alone (the next
         look is told that we spoke)."""
-        mark = self.state["marks"].setdefault(ref, {})
-        mark["spoke_at"] = max(float(mark.get("spoke_at") or 0), float(at))
-        voided = self.proposals.stale_sends(ref, HAND_WHY) if self.proposals is not None else []
-        if voided:
-            rows = [f"#{b} 第 {n} 项：{plain(title)}" for b, n, title in voided]
-            self.tell("你刚才亲手回了这个聊天，下面这几项我作废了（不用再回「执行」）：\n" + "\n".join(rows))
+        with self._state_lock:
+            mark = self.state["marks"].setdefault(ref, {})
+            mark["spoke_at"] = max(float(mark.get("spoke_at") or 0), float(at))
+            voided = self.proposals.stale_sends(ref, HAND_WHY) if self.proposals is not None else []
+            waiting = self.sched.cancel_chat(ref, HAND_WHY) if self.sched is not None else []    # (replies the quiet hours held back)
+            said = []
+            if voided:
+                rows = [f"#{b} 第 {n} 项：{plain(title)}" for b, n, title in voided]
+                said.append("你刚才亲手回了这个聊天，下面这几项我作废了（不用再回「执行」）：\n" + "\n".join(rows))
+            if waiting:
+                said.append(("另外，" if voided else "你刚才亲手回了这个聊天：") + f"静默时段里排着要自动发过去的 {len(waiting)} 条回复"
+                            f"（定时 {'、'.join('#' + str(r['id']) for r in waiting)}）也取消了，不会再发。")
+            if said:
+                self.tell("\n".join(said))
 
     def _recent(self) -> None:
         """After a ``reset`` / ``dropped`` feed: every chat with activity since this watcher was last alive may be unseen."""
@@ -415,6 +690,10 @@ class Watcher(Marking):
 
     # ── a look at a chat ──
     def _run_due(self) -> None:
+        with self._state_lock:
+            self._run_due_locked()
+
+    def _run_due_locked(self) -> None:
         """The chats whose quiet time is over, oldest due first (a first look of a private chat before one of a group: a new creator's
         chat must not wait behind strangers' groups).  A chat whose scope changed meanwhile (marked ``ignore``, looked at lately) is
         dropped; a first look is only started when the hour's allowances have room (``pace.py``): the others wait (``_held``: when
@@ -428,7 +707,7 @@ class Watcher(Marking):
         for ref in sorted(pending, key=order):
             if self.stopping:
                 break
-            if ref not in pending or pending[ref]["due"] > self.mono():
+            if ref not in pending or pending[ref]["due"] > self.mono() or ref in self._in_flight:
                 continue
             scope = self.scopes.of(ref, self.clock())
             if scope in (IGNORE, WAIT):
@@ -446,7 +725,8 @@ class Watcher(Marking):
             if scope in (IGNORE, WAIT):
                 pending.pop(ref, None)
                 continue
-            self.run(ref, pending[ref], first=scope == FIRST)
+            p = pending[ref]
+            self._submit_task(lambda ref=ref, p=p, first=scope == FIRST: self.run(ref, p, first=first), self._in_flight, ref)
             self._flush()
         self._held = {r: t for r, t in held.items() if r in pending}
         if full and self.pace.tell_due(self.clock()):
@@ -460,6 +740,11 @@ class Watcher(Marking):
                         first: bool, manual: bool, spoke: bool) -> bool:
         """Send one deterministic acknowledgement before a heavy group look; never call the model to decide it."""
         if not self.state["auto"].get("ack") or kind != "group" or first or manual or spoke:
+            return False
+        if autonomy_mod.effective(self.settings, self.state)["mode"] == "manual":
+            return False
+        if autonomy_mod.in_quiet(self.settings, self.state, self.clock(), "auto_ack"):
+            self.log("静默时段：自动接话不发")                   # (hard block: nothing is typed into a creator's chat at night)
             return False
         try:
             lines = self.relay.chat(ref, 10).get("lines") or []
@@ -488,6 +773,11 @@ class Watcher(Marking):
         return True
 
     def run(self, ref: str, p: dict, first: bool = False) -> None:
+        context = RunContext(marking={"by": "look", "focus": ref})
+        with self._using_run(context), self._metered("look"):
+            return self._run_in_context(ref, p, first=first)
+
+    def _run_in_context(self, ref: str, p: dict, first: bool = False) -> None:
         """One fresh session looks at one chat.  A run that fails does not come back (the operator is told); a chat that cannot
         be read is tried again a few times and skipped meanwhile; the bot being away is raised (the chat stays waiting).
         ``first``: nobody has looked at this chat before (its first message says so; what the look marks or links, or the way it
@@ -496,36 +786,55 @@ class Watcher(Marking):
             chat = self.relay.resolve(ref)
         except RelayError as e:
             if e.status in (403, 404):
-                self.state["pending"].pop(ref, None)                # (a chat that is gone or not allowed any more)
+                with self._state_lock:
+                    self.state["pending"].pop(ref, None)                # (a chat that is gone or not allowed any more)
                 return
             if e.status == 0:
                 raise
             return self._unreadable(ref, p, e)
         name, kind = str(chat.get("name") or ""), "group" if chat.get("kind") == "group" else "private"
-        self._names[ref] = name
-        mark, manual = self.state["marks"].setdefault(ref, {}), bool(p.get("manual"))
-        mark["last_run"] = self.clock()
+        with self._state_lock:
+            self._names[ref] = name
+            mark = self.state["marks"].setdefault(ref, {})
+            mark["last_run"] = self.clock()
+        manual = bool(p.get("manual"))
         first = first and not manual
         since = float(p.get("since") or self.clock())
         spoke = float(mark.get("spoke_at") or 0) >= since and not manual
         acked = self._maybe_auto_ack(ref, kind, name, since, mark, first, manual, spoke)
         text = first_message(name, kind, ref, since, int(p.get("n") or 1), spoke, manual,
                              waiting=self.proposals.waiting() if self.proposals else (), first=first, acked=acked)
+        with self._state_lock:
+            resume = str(p.pop("resume", "") or "")
+        if resume in health_mod.PLATFORMS:                            # (queued again by ``_platform_up``: what it waited for is back)
+            text += (f"\n\n（程序提醒：上次看这个聊天时，{health_mod.PLATFORMS[resume]}掉线了，有的事没办完；现在它恢复了。"
+                     "把没办完的接着办完；已经办好的、已经发过的话不要重复。）")
+        self._run().look = {"ref": ref, "kind": kind, "since": since, "n": int(p.get("n") or 1), "label": framed(name)}
         self.log(f"看聊天 {ref[:4]}…（{p.get('n', 1)} 次动静）" + ("，第一次看" if first else ""))
         if not manual:                                              # (a look the operator asked for by hand is outside the allowance)
-            self.pace.note(first, self.clock())
+            with self._state_lock:
+                self.pace.note(first, self.clock())
         session, error = self._turn(text, ref, "look")
         if isinstance(error, RelayError) and error.status != 0 and not self._card_of(session) and not self.notices:
             return self._unreadable(ref, p, error)
         label = framed(name)
-        self._apply_marks("look", session.ctx.unlinked)
-        self._note_unlinks(session)
-        card = self._card_of(session)
-        waits, quiet = self._settle_first(ref, label, session, error, card) if first else (False, False)
-        if waits:
-            p["due"] = self.mono() + FIRST_RETRY_SEC                # (a first look that failed: the chat stays on the list, tried again later)
-        else:
-            self.state["pending"].pop(ref, None)
+        if isinstance(error, ModelError) and error.kind == "rate" and not self._card_of(session) and not self.notices \
+                and self._requeue_rate(ref, p, session, since, int(p.get("n") or 1) if not p.get("again") else None):
+            return
+        p.pop("rate_tries", None)                                    # (this look ended some other way: the count of limits IN A ROW starts again)
+        p.pop("hold", None)
+        with self._state_lock:
+            self._apply_marks("look", session.ctx.unlinked)
+            self._note_unlinks(session)
+            card = self._card_of(session)
+            waits, quiet = self._settle_first(ref, label, session, error, card) if first else (False, False)
+            if waits:
+                p["due"] = self.mono() + FIRST_RETRY_SEC            # (a first look that failed: the chat stays on the list, tried again later)
+            elif ref in self.state["pending"] and p.pop("again", False):
+                now = self.mono()
+                p.update(first=now, due=now + self._settle_sec(p.get("kind") or kind))
+            else:
+                self.state["pending"].pop(ref, None)
         if error is not None:
             self.log(f"看聊天 {ref[:4]}… 出错：{type(error).__name__}")
         self._report(session, error, card, label, (f"看{label}的新消息时出错了（{{why}}），" + ("10 分钟后我再试一次" if waits else "这几句没有处理：请你看一下")) if not quiet else "",
@@ -567,20 +876,37 @@ class Watcher(Marking):
             stop.set()
             thread.join(timeout=0.2)
 
+    def _background_client(self):
+        """The model client of the door's own turns (a look at a chat, the parcels, the picking site): the provider's
+        ``background_thinking`` level when it names one (llm.Client.background).  Each of them is a fresh session, so a
+        conversation never changes its level half way; the operator's own session (``_operator``) keeps ``self.client``."""
+        lighter = getattr(self.client, "background", None)
+        return lighter() if callable(lighter) else self.client
+
     def _turn(self, text: str, focus: str, by: str, account: str = "", known=()) -> Tuple[Session, Optional[Exception]]:
         """A FRESH session runs the first message ``text`` (``operator=False``: never an approval).  ``(session, the error a
         model or a tool raised or None)``; what was stopped in the middle (Ctrl+C) still shows the card it filed, then goes on up.
         ``by``: ``look`` (at the chat ``focus``) or ``ships`` (``account``: the creator's account the ERP gave): the tools know it."""
-        self.notices, self._marks_q = [], []
-        self._marking = {"by": by, "focus": focus}
-        session = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line, notify=self._queue_notice,
-                          scope=self._queue_mark)
+        context = self._run()
+        context.notices, context.marks_q = [], []
+        context.levels, context.decisions, context.held_why = [], 0, ""
+        context.marking, context.down = {"by": by, "focus": focus}, set()
+        session = Session(self.settings, self.registry, self._background_client(), self.proposals, say=self._tool_line,
+                          notify=lambda text, files, level="need_decision", c=context: self._queue_notice_for(c, text, files, level),
+                          scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why))
+        session.on_tool = lambda name, args, text, error, c=context: self._tool_seen(c, name, args, text, error)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
         session.ctx.known.update(str(k) for k in known if str(k).strip())
+        if by == "look" and focus:
+            try:
+                text += prefetch_mod.hydrate(session, focus)
+            except Exception as e:
+                self.log(f"预取上下文没做成（{type(e).__name__}），本轮照常看")
         try:
             with self._keepalive():
                 session.turn(text, operator=False)
         except Exception as e:                                      # (a model error, a tool that crashed: told, not retried)
+            self._mark_meter(outcome=metrics_mod.ERROR)
             return session, e
         except BaseException:                                       # (stopped in the middle: what it proposed is still shown)
             card = self._card_of(session)
@@ -588,28 +914,286 @@ class Watcher(Marking):
                 self._send_card(card, self._card_files(session, card))
                 self._save()
             raise
+        finally:
+            if context.meter is not None:
+                context.meter.took(session.stats)
         return session, None
 
-    def _try_auto_send(self, session: Session, first_look: bool, by: str = "look") -> bool:
-        """Auto-execute an eligible send bundle when the matching switch (private/group) is on and policy permits.
-        Returns True when handled automatically (caller skips sending the confirmation card)."""
+    def _try_auto_send(self, session: Session, first_look: bool, by: str = "look", label: str = "") -> bool:
+        """Carry this look's bundle out by code when the automation allows it (``autonomy.evaluate_bundle``: ``semi`` is the one
+        routine reply of before; ``full`` also the standard orders and platform actions, in the card's order).  True when
+        nothing of the card is left for the operator.  A step that is not ``done`` stops the rest (the reply that would have
+        announced it is not sent): the operator is told what happened and gets the rest of the card.  In the quiet hours the
+        writes are still made, but a message to a creator is never typed: it goes on the schedule for the morning."""
         if self.proposals is None:
             return False
         bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
-        ok, _ = can_auto_send(self.settings, self.state.get("auto") or {}, items,
-                              first_look=first_look, has_notices=bool(self.notices), by=by)
-        if not ok:
+        if not items:
             return False
+        context, now = self._run(), self.clock()
+        with self._state_lock:
+            verdict = autonomy_mod.evaluate_bundle(self.settings, self.state, items, first_look=first_look,
+                                                   decisions=context.decisions, by=by)
+            eff = autonomy_mod.effective(self.settings, self.state)
+        if not verdict.auto:
+            context.held_why = verdict.reason if eff["mode"] == "full" else ""
+            return False
+        quiet = self.sched is not None and any(it.get("kind") == "send" for it in items) and scheduler_mod.in_quiet_hours(
+            now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send")
+        what = "发送" if verdict.level == autonomy_mod.L0 else "办理"
+        steps: List[str] = []
+        if not quiet:
+            handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
+            if handled is None:
+                return False
+            if not (handled.states and all(s == "done" for s in handled.states)):
+                return self._auto_stopped(session, what, handled.text)
+            steps = [autonomy_mod.step_words(it) for it in items]
+        else:
+            release = scheduler_mod.release_at(now, eff["quiet_hours"])
+            for it in items:
+                if it.get("kind") == "send":
+                    at = self._defer(it, bundle, release + len(steps))        # (the order of the card is the order they go in)
+                    if at is None:
+                        return self._auto_stopped(session, what, "静默时段里要顺延的一条回复没排上：这张卡请你看一下。")
+                    self._mark_meter(quiet_deferred=True)
+                    steps.append(autonomy_mod.step_words(it, deferred_to=at))
+                    continue
+                handled = self.proposals.operator_line(session.id, f"执行 {bundle} 的 {it['n']}", say=self._tool_line)
+                if handled is None or not (handled.states and all(s == "done" for s in handled.states)):
+                    return self._auto_stopped(session, what, handled.text if handled is not None else "这一项没有执行。")
+                steps.append(autonomy_mod.step_words(it))
+            self.log(f"静默时段：#{bundle} 要发的话排到 {scheduler_mod.fmt_when(release)} 以后")
+        legacy = eff["mode"] == "semi" and not quiet and all(it.get("kind") == "send" for it in items)
+        receipt = auto_receipt(items) if legacy else autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps)
+        self._mark_meter(outcome=metrics_mod.AUTO_DONE)
+        with self._state_lock:
+            autonomy_mod.count(self.state, now, done=1)
+            if eff["receipt_mode"] == "compact":                  # (a success nobody has to act on: summed up later)
+                autonomy_mod.ledger_add(self.state, now, autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps))
+        if eff["receipt_mode"] != "compact":
+            self.tell(receipt)
+        self._remember(receipt)
+        return True
+
+    def _auto_stopped(self, session: Session, what: str, text: str) -> bool:
+        """An automatic run that did not get to its end: the operator is told at once (never only in a digest); what is left of
+        the card goes to him as a card."""
+        self.tell(f"自动{what}未完成：\n{text}")
+        self._mark_meter(outcome=metrics_mod.ERROR)                  # (what is left of the card, when it goes out, makes it ``card``)
+        return not self._card_of(session)
+
+    def _defer(self, it: dict, bundle: int, at: float) -> Optional[float]:
+        """The quiet hours' hard block: a reply code was about to send goes on the schedule for ``at`` instead; its proposal is
+        closed (nothing of it waits for 「执行」).  An older reply still waiting for the same chat gives way to this newer one.
+        None when it could not be put there (the proposal is then left as it was)."""
+        p = it.get("payload") or {}
+        ref = str(p.get("ref") or "")
+        try:
+            for old in self.sched.pending(ref, scheduler_mod.QUIET_DEFER):
+                if int(old.get("bundle") or 0) != int(bundle):
+                    self.sched.cancel(old["id"], NEWER_WHY)
+            row = self.sched.add(scheduler_mod.QUIET_DEFER, ref, str(p.get("name") or ""), p.get("messages") or [""], p.get("files") or [],
+                                 at, bundle=bundle, chat_kind=str(p.get("chat_kind") or "private"))
+        except Exception as e:
+            self.log(f"静默顺延没排上（{type(e).__name__}）")
+            return None
+        if not self.proposals._set(it["id"], "state = 'proposed'", state="stale",
+                                   result=f"静默时段：排到 {scheduler_mod.fmt_when(at)} 后自动发（定时 #{row}）"):
+            self.sched.cancel(row, "这一项的状态变了")
+            return None
+        return at
+
+    def _try_auto_schedule(self, session: Session) -> bool:
+        """Full automation, the operator's own turn: a card of nothing but sends for a later time (he has just asked for them) is
+        put on the schedule at once, when their words and files need no second look.  True when the card was handled."""
+        if self.proposals is None or self.sched is None:
+            return False
+        with self._state_lock:
+            eff = autonomy_mod.effective(self.settings, self.state)
+        bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
+        if eff["mode"] != "full" or not items or len(items) > int(eff["max_bundle_items"]):
+            return False
+        pol = {**policy_of(self.settings), "require_model_ok": False}       # (the operator asked for it himself)
+        clean = (lambda f: autonomy_mod.selfcheck.clean_handcard(self.settings, f.get("path"), f.get("sha256"))) \
+            if eff["allow_outbox_clean_handcards"] else None
+        for it in items:
+            if it.get("kind") != "send" or it.get("state") != "proposed" or not (it.get("payload") or {}).get("deliver_at") \
+                    or send_block_reason(pol, it, file_ok=clean, more_patterns=eff["block_patterns"]):
+                return False
         handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
         if handled is None:
             return False
-        if handled.states and all(s == "done" for s in handled.states):
-            receipt = auto_receipt(items)
-            self.tell(receipt)
-            self._remember(receipt)
-            return True
-        self.tell(f"自动发送未完成：\n{handled.text}")
-        return not self._card_of(session)
+        self.tell(handled.text)
+        self._remember(handled.note)
+        return True
+
+    # ── the schedule: what waits for its time (``scheduler.py``) ──
+    @staticmethod
+    def _row_label(row: dict) -> str:
+        return autonomy_mod.chat_label({"name": row.get("chat_name"), "chat_kind": row.get("chat_kind")})
+
+    def _release_due(self) -> None:
+        """The poller hands over the scheduled messages whose time has come (a few a round).  Only the real watcher does."""
+        if self.sched is None or self.stopping or not (self._save_on and self._own_mail):
+            return
+        try:
+            rows = self.sched.due(self.clock(), SCHEDULE_PER_STEP)
+        except Exception as e:
+            return self.log(f"定时发送的表读不了（{type(e).__name__}）")
+        for row in rows:
+            if self.stopping:
+                break
+            try:
+                self._release(row)
+            except RelayError:
+                raise
+            except Exception as e:                                   # (one row that cannot be handled does not stop the door)
+                self.log(f"定时 #{row.get('id')} 出错：{type(e).__name__}")
+                self.sched.drop(row["id"], f"出错（{type(e).__name__}）")
+                self.tell(f"【定时没发】给{self._row_label(row)}的定时 #{row['id']} 出错了（{type(e).__name__}），没有发：请你看一下。")
+
+    def _release(self, row: dict) -> None:
+        rid, ref, label, now = row["id"], row["chat_ref"], self._row_label(row), self.clock()
+        deferred = row["source"] == scheduler_mod.QUIET_DEFER
+        with self._state_lock:
+            eff = autonomy_mod.effective(self.settings, self.state)
+            on = autonomy_mod.still_on(self.settings, self.state)
+            spoke = float((self.state["marks"].get(ref) or {}).get("spoke_at") or 0)
+        head = f"给{label}的定时 #{rid}" + ("（静默顺延的回复）" if deferred else "")
+
+        def over(why: str, tell: str = "") -> None:
+            if self.sched.drop(rid, why) and tell:
+                self.tell(f"【定时没发】{head}{tell}")
+
+        if deferred:
+            if not on:
+                if self.sched.cancel(rid, "自动已经关了") is not None:
+                    self.tell(f"【定时没发】{head}没有发：自动已经关了。要回她请你自己回。")
+                return
+            if spoke > float(row["created_at"]):                      # (he answered that chat by hand meanwhile: not said twice)
+                self.sched.cancel(rid, HAND_WHY)
+                return
+            if scheduler_mod.in_quiet_hours(now, eff["quiet_hours"], "auto_send"):   # (the window was moved: it waits for its new end)
+                self.sched.postpone(rid, scheduler_mod.release_at(now, eff["quiet_hours"]))
+                return
+        late = int((now - float(row["deliver_at"])) // 60)
+        if late > int(eff["schedule_late_minutes"]):
+            return over("过了时间太久", f"已经过了 {late} 分钟（那时程序没在跑），没有再发：还要发请你自己发，或者重新定时间。")
+        try:
+            chat = self.relay.resolve(ref)
+        except RelayError as e:
+            if e.status in (403, 404):
+                return over("聊天找不到了", "没有发：这个聊天找不到了，或者机器人不让发到那里。")
+            self.sched.postpone(rid, now + SCHEDULE_RETRY_SEC)       # (the bot is away: later, until it is too late)
+            return
+        if str(chat.get("name") or "") != str(row.get("chat_name") or ""):
+            return over("聊天改名了", "没有发：这个聊天改名了（怕是换了别的聊天）。")
+        try:
+            files = [(attach_path(Path(self.settings.workspace), assets_of(self.settings), str(f.get("path") or "")), f.get("sha256"))
+                     for f in row.get("files") or []]
+        except ToolError:
+            return over("附件不能发了", "没有发：附件不见了，或者不能发了。")
+        if not self.sched.claim(rid):
+            return
+        went, status, error = self.mail.deliver_scheduled(f"sched-{rid}", ref, row["messages"], files, DELIVER_WAIT_SEC)
+        total = len(row["messages"]) or 1
+        if status == AWAY:
+            self.sched.put_back(rid, now + SCHEDULE_RETRY_SEC, "机器人联系不上")
+            return
+        if went < total:
+            why = scrub(plain(error))[:50] or status
+            if went == 0 and status in ("failed", "expired"):
+                self.sched.settle(rid, scheduler_mod.FAILED, why)
+                self.tell(f"【定时没发】{head}没有发出去，什么都没发（{why}）：还要发请你自己发。")
+            else:
+                self.sched.settle(rid, scheduler_mod.FAILED, f"不确定：{why}")
+                self.tell(f"【定时没确认】{head}" + (f"发出去了 {went} 条，后面的" if went else "") + f"不确定发出去没有（{why}）："
+                          "先到微信里看一眼，我不会重发。")
+            return
+        self.sched.settle(rid, scheduler_mod.SENT)
+        if deferred and row.get("bundle") and self.proposals is not None:
+            self.proposals.stale_sends(ref, f"已由定时 #{rid} 发出更新的回复", before_bundle=int(row["bundle"]))
+        words = " / ".join(str(m).strip() for m in row["messages"] if str(m).strip())
+        extra = f"（附 {len(row['files'])} 个文件）" if row.get("files") else ""
+        line = (f"{autonomy_mod.SCHEDULED_MARK}{label}（定时 #{rid}" + ("，静默顺延的回复" if deferred else "") + f"）{extra}：\n"
+                + ((words[:117] + "…") if len(words) > 120 else words or "（仅文件）"))
+        if deferred and eff["receipt_mode"] == "compact":
+            with self._state_lock:
+                autonomy_mod.ledger_add(self.state, now, autonomy_mod.receipt_line(label, ["静默顺延的回复已发出"]))
+        else:
+            self.tell(line)
+        self._remember(line)
+        self._save()
+
+    def _digest(self) -> None:
+        """``compact``: what code closed by itself since the last digest, in one message (not in the quiet hours)."""
+        if not (self._save_on and self._own_mail):
+            return
+        with self._state_lock:
+            now = self.clock()
+            text = autonomy_mod.digest_take(self.state, now) if autonomy_mod.digest_due(self.settings, self.state, now) else ""
+        if text:
+            self.tell(text)
+            self._save()
+
+    def _autonomy_status(self, metrics: bool = False) -> str:
+        """The answer to 「自动状态」.  ``metrics``: it ends with today's figures in one line (``metrics.status_line``)."""
+        waiting = self.sched.pending() if self.sched is not None else []
+        with self._state_lock:
+            text = autonomy_mod.status_text(self.settings, self.state, self.clock(), len(waiting),
+                                            sum(1 for r in waiting if r["source"] == scheduler_mod.QUIET_DEFER))
+        if metrics:
+            try:
+                text += "\n" + metrics_mod.status_line(metrics_mod.summarize_day(self.settings, self.clock()), len(waiting))
+            except Exception as e:                                   # (figures that cannot be read never cost him the status)
+                self.log(f"今日指标读不了（{type(e).__name__}）")
+        return text
+
+    def _autonomy_cmd(self, cmd: Tuple[str, Any]) -> None:
+        """A switch line of the operator's (``autonomy.parse_autonomy_cmd``): carried out by code, saved in ``watch.json``."""
+        what, value = cmd
+        now = self.clock()
+        if what in ("mode", "quiet", "quiet_window", "receipt"):
+            with self._state_lock:
+                autonomy_mod.apply_cmd(self.state, cmd)
+                self._save()
+        deferred = self.sched.pending(None, scheduler_mod.QUIET_DEFER) if self.sched is not None else []
+        if what == "mode":
+            extra = ""
+            if value == "manual" and deferred:
+                gone = self.sched.cancel_source(scheduler_mod.QUIET_DEFER, "托管模式关了")
+                extra = f"\n静默时段里排着的 {len(gone)} 条自动回复也取消了，不会再发。" if gone else ""
+            return self.tell(f"已更新。托管模式：{autonomy_mod.MODE_WORDS[value]}{extra}\n{self._autonomy_status()}")
+        if what == "status":
+            return self.tell(self._autonomy_status(metrics=True))
+        if what in ("quiet", "quiet_window", "quiet_status"):
+            with self._state_lock:
+                text = autonomy_mod.quiet_text(self.settings, self.state, now)
+                inside = autonomy_mod.in_quiet(self.settings, self.state, now, "auto_send")
+            if what != "quiet_status" and deferred and not inside:     # (the block is off now: what it held back goes)
+                for i, row in enumerate(deferred):
+                    self.sched.postpone(row["id"], now + i)
+                text += f"\n排着的 {len(deferred)} 条自动回复现在就发。"
+            elif deferred:
+                text += f"\n现在排着 {len(deferred)} 条自动回复，静默结束以后发（回「看定时」看清单）。"
+            return self.tell(text if what == "quiet_status" else f"已更新。{text}")
+        if what == "receipt":
+            return self.tell(f"已更新。回执：{autonomy_mod.RECEIPT_WORDS[value]}\n{self._autonomy_status()}")
+        if what == "digest":
+            with self._state_lock:
+                text = autonomy_mod.digest_take(self.state, now)
+                self._save()
+            return self.tell(text or "现在没有还没汇总的自动办理记录。")
+        if self.sched is None:
+            return self.tell("这台电脑现在排不了定时（定时发送的表打不开）。")
+        if what == "sched_list":
+            return self.tell(autonomy_mod.scheduled_lines(self.sched.pending()))
+        if what == "sched_cancel":
+            row = self.sched.cancel(int(value), "店主取消了")
+            if row is None:
+                return self.tell(f"没有待发的定时 #{value}（可能已经发了、已经取消，或者编号不对）：回「看定时」看清单。")
+            return self.tell(f"已取消定时 #{row['id']}（原定 {scheduler_mod.fmt_when(row['deliver_at'])} 发到{self._row_label(row)}）：不会发了。")
 
     def _report(self, session: Session, error: Optional[Exception], card: str, label: str, error_line: str, head: str,
                 card_note: str, ask_note: str, quiet: bool = False, later: str = "", first_look: bool = False,
@@ -622,25 +1206,48 @@ class Watcher(Marking):
         if error is not None and error_line:
             why = scrub(plain(getattr(error, "text", "") or type(error).__name__))[:60]
             self.tell(error_line.replace("{why}", why))
-        if card and error is None and self._try_auto_send(session, first_look, by=by):
-            card = ""
+        if card and error is None:
+            card = "" if self._try_auto_send(session, first_look, by=by, label=label) else self._card_of(session)
+            held = self._run().held_why
+            if card and held:                                        # (full automation: one line on why this one is his)
+                card += f"\n（全自动没直接办：{autonomy_mod.why_text(held)}）"
         card_files = self._card_files(session, card) if card else []
         if card:
+            with self._state_lock:
+                autonomy_mod.count(self.state, self.clock(), cards=1)
             self._send_card(card, card_files)
             self._remember(f"{card_note}\n{fence_card(card)}")
-            if error is None and said and scrub(clean_terminal(said)).strip() != SCRUBBED:
+            if error is None:
+                self._mark_meter(outcome=metrics_mod.CARD)
+            scrubbed_out = bool(said) and scrub(clean_terminal(said)).strip() == SCRUBBED
+            if scrubbed_out:                                         # (the summary was scrubbed away whole: the card stands alone)
+                self._mark_meter(scrub_fallback=True)
+            if error is None and said and not scrubbed_out and not (self.notices and len(said) <= 80):
                 self.tell_model(said)
         sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
+        levels = self._run().levels
+        with self._state_lock:
+            compact = autonomy_mod.effective(self.settings, self.state)["receipt_mode"] == "compact"
         for i, (words, files) in enumerate(self.notices):
             files = [f for f in files if str(Path(f).resolve()) not in sent_on_card]
             extra = [p for p in sheets if p not in files] if i == 0 and sheets else []
+            if compact and i < len(levels) and levels[i] == "info" and not files and not extra and error is None:
+                brief = " ".join(scrub(clean_terminal(words)).split())    # (a plain report: kept for the digest, not sent now)
+                with self._state_lock:
+                    autonomy_mod.ledger_add(self.state, self.clock(), f"{head}助手说：{brief[:120]}")
+                self._remember(f"{ask_note}\n{wrap_untrusted(words)}")
+                continue
             self.tell_model(words, list(files) + extra, head=head)
             self._remember(f"{ask_note}\n{wrap_untrusted(words)}")
         if error is None and (session.capped or not said) and not quiet:
             self.tell(f"{label}这次没看完（{'步数用完了' if session.capped else '没有写出结论'}）" + (later or "：请你看一下"))
 
     # ── parcels: the ERP's news ──
+    def _pace_wait(self) -> bool:
+        with self._state_lock:
+            return bool(self.pace.wait(False, self.clock())[0])
+
     def _ships(self) -> None:
         """When the ERP is due (``ships.due``): one read; a problem is told once; each event gets a look of its own (a fresh
         session, no chat ref, not the operator's word), at most ``SHIPS_PER_POLL`` and while the hour's allowance has room: the
@@ -653,16 +1260,21 @@ class Watcher(Marking):
         waiting = self.state["ships_pending"]
         if self.ships.due(self.clock()):
             polled = self.ships.poll()
-            waiting.extend(polled)
-            del waiting[:-SHIPS_KEPT]
+            with self._state_lock:
+                waiting.extend(polled)
+                del waiting[:-SHIPS_KEPT]
             if polled:
                 self._save()                                         # (before the first look starts)
             problem = self.ships.last_problem
-            if problem and problem != self._ships_told:
+            if problem and health_mod.LOGIN.search(problem):         # (a lost login: one alert for every look that meets it)
+                self._ships_told = problem
+                self._platform_down("jst", problem)
+            elif problem and problem != self._ships_told:
                 self._ships_told = problem
                 self.tell("问聚水潭发货情况没问成：" + scrub(plain(problem))[:150])
             elif not problem:
                 self._ships_told = ""
+                self._platform_up("jst")
         left, why = [], []
         for n, event in enumerate(list(waiting)):
             if self.stopping:
@@ -670,12 +1282,12 @@ class Watcher(Marking):
             if n >= SHIPS_PER_POLL:
                 left.append(event)
                 why.append(f"一轮最多看 {SHIPS_PER_POLL} 个")
-            elif self.pace.wait(False, self.clock())[0]:
+            elif self._pace_wait():
                 left.append(event)
                 why.append("这一小时看的次数用完了")
             else:
                 self._between()
-                self._ships_look(event)
+                self._submit_task(lambda event=event: self._ships_look(event), self._in_flight_ships, id(event))
                 self._flush()
         if left:
             orders = len({str(e.get("order_no") or "") for e in left})
@@ -685,9 +1297,15 @@ class Watcher(Marking):
 
     def _ships_done(self, *events: dict) -> None:
         """These events are over (looked at, or counted to the operator): off the list, by identity."""
-        self.state["ships_pending"][:] = [e for e in self.state["ships_pending"] if not any(e is x for x in events)]
+        with self._state_lock:
+            self.state["ships_pending"][:] = [e for e in self.state["ships_pending"] if not any(e is x for x in events)]
 
     def _ships_look(self, event: dict) -> None:
+        context = RunContext(marking={"by": "ships", "focus": ""})
+        with self._using_run(context), self._metered("ships"):
+            return self._ships_look_in_context(event)
+
+    def _ships_look_in_context(self, event: dict) -> None:
         label = f"寄样单 …{str(event.get('order_no') or '')[-4:]}"
         try:
             text = ships_mod.first_message(event)
@@ -695,16 +1313,201 @@ class Watcher(Marking):
             self.log(f"看寄样的动静 {label}：事件读不懂（{type(e).__name__}）")
             self.tell(f"{label}有动静，可我读不懂它（{type(e).__name__}）：请你到聚水潭看一眼")
             return self._ships_done(event)
+        known, chats = self._ships_chats(event)
+        if known and chats and event.get("kind") == "signed":         # (her chat already shows she is past the parcel: no hello)
+            why = self._signed_quiet(chats)
+            if why:
+                self.log(f"{label} 签收了，不问「收到了吗」：{why}")
+                with self._state_lock:
+                    if autonomy_mod.effective(self.settings, self.state)["receipt_mode"] == "compact":
+                        autonomy_mod.ledger_add(self.state, self.clock(), f"{label}签收了，没有再问「收到了吗」（{why}）")
+                self._ships_done(event)
+                return self._save()
+        found = self._ship_candidates(event) if known and not chats else []
         self.log(f"看寄样的动静（{event.get('kind')}）{label}")
-        self.pace.note(False, self.clock())
+        with self._state_lock:
+            self.pace.note(False, self.clock())
         session, error = self._turn(text, "", "ships", str(event.get("account") or ""))
         if error is not None:
             self.log(f"看{label} 出错：{type(error).__name__}")
-        self._report(session, error, self._card_of(session), label, f"看{label}的动静时出错了（{{why}}），这一单没有处理：请你看一下",
+        card = self._card_of(session)
+        self._report(session, error, card, label, f"看{label}的动静时出错了（{{why}}），这一单没有处理：请你看一下",
                      f"关于{label}：", f"助手看了寄样的动静（{label}），给店主发了确认卡：", f"助手看寄样的动静（{label}）时问了店主（店主接着在这里回）：",
                      by="ships")
+        if found and not card and self.notices:                      # (the look told the operator it could not place her: the
+            self._tell_candidates(event, label, found)               #  chats whose names look like hers go with that)
         self._ships_done(event)
         self._save()
+
+    # ── a parcel and the chats: what code checks before (and after) the look ──
+    def _ships_chats(self, event: dict) -> Tuple[bool, Optional[list]]:
+        """``(could be told, her linked chats)``: the chats of THE creator the event's account (else its nickname, exactly)
+        points at; None: no dossier, or several; ``(False, None)``: the dossiers cannot be read now (nothing is concluded)."""
+        try:
+            return True, dossier_mod.chats_of_account(Path(self.settings.agent_home) / "dossiers.db",
+                                                      event.get("account"), str(event.get("nickname") or ""))
+        except Exception as e:
+            self.log(f"寄样的动静：档案读不了（{type(e).__name__}），照常看")
+            return False, None
+
+    def _signed_quiet(self, chats: list) -> str:
+        """Why no hello follows this signed parcel ("" = ask as before): her linked chats (groups first, three at most) are
+        read by code, ``ships.signed_skip`` over the last ``agent.signed_hello_skip_days`` days.  A chat that cannot be read
+        says nothing."""
+        days = getattr(self.settings, "signed_hello_skip_days", ships_mod.SIGNED_SKIP_DAYS)
+        if not _num(days) or days <= 0:
+            return ""
+        for chat in chats[:3]:
+            try:
+                lines = self.relay.chat(chat["ref"], 80).get("lines")
+            except Exception as e:                                   # (RelayError, a bot that is away: the look decides as before)
+                self.log(f"签收前读聊天 {str(chat.get('ref'))[:4]}… 没读成（{type(e).__name__}）")
+                continue
+            why = ships_mod.signed_skip(lines, self.clock(), days)
+            if why:
+                return why
+        return ""
+
+    def _ship_candidates(self, event: dict) -> List[dict]:
+        """The chats among the recently active ones whose names look like the event's nickname (``ships.candidates``:
+        ``agent.ship_candidate_groups`` of the latest ``agent.ship_candidate_recent``); [] when off or the list cannot be had."""
+        top = getattr(self.settings, "ship_candidate_groups", ships_mod.CANDIDATES)
+        recent = getattr(self.settings, "ship_candidate_recent", 50)
+        if not _int(top) or top <= 0 or not str(event.get("nickname") or "").strip():
+            return []
+        try:
+            chats = [c for c in self.relay.chats("", int(recent)) if str(c.get("ref") or "") != self.admin_ref]
+        except Exception as e:
+            self.log(f"寄样的候选群没找成（{type(e).__name__}）")
+            return []
+        return ships_mod.candidates(event.get("nickname"), chats, int(top))
+
+    def _tell_candidates(self, event: dict, label: str, found: List[dict]) -> None:
+        """The operator gets the candidates (numbered, with their refs) and how to answer; they are kept in ``watch.json``
+        until he does (``_link_candidate``) or three days pass."""
+        tail = str(event.get("order_no") or "")[-4:]
+        with self._state_lock:
+            kept = [e for e in self.state["ship_candidates"] if e.get("tail") != tail]
+            kept.append({"at": self.clock(), "tail": tail, "event": dict(event),
+                         "chats": [{"ref": c["ref"], "name": c["name"], "kind": c["kind"]} for c in found]})
+            self.state["ship_candidates"][:] = kept[-CANDIDATES_KEPT:]
+        self.tell("\n".join([f"{label}没对上聊天：我按昵称在最近活跃的群里找了找，名字像的有（只是像，不是结论）：",
+                             *ships_mod.candidate_lines(found, framed),
+                             f"是哪个就回「连第1个」" + ("或「连第2个」" if len(found) > 1 else "")
+                             + "：我把它连到她的档案，再接着办这一单。都不是就不用回。"]))
+
+    def _link_candidate(self, n: int, tail: str) -> Optional[str]:
+        """「连第 n 个」: the candidates it answers (the latest told, or the order whose number ends in ``tail``) are taken off
+        the list and the operator's own session gets what to do (``ships.link_message``).  None: told why there is nothing to link."""
+        now = self.clock()
+        with self._state_lock:
+            fresh = [e for e in self.state["ship_candidates"] if 0 <= now - float(e.get("at") or 0) <= CANDIDATE_KEEP_SEC]
+            pick = next((e for e in reversed(fresh) if not tail or e.get("tail") == tail), None)
+            if pick is not None and 1 <= n <= len(pick["chats"]):
+                self.state["ship_candidates"][:] = [e for e in fresh if e is not pick]
+        if pick is None:
+            self.tell("现在没有在等你选的候选群" + (f"（没有尾号 {tail} 的寄样单）" if tail else "") + "：可能已经处理过，或者过了 3 天。")
+            return None
+        if not 1 <= n <= len(pick["chats"]):
+            self.tell(f"寄样单 …{pick['tail']} 只有 {len(pick['chats'])} 个候选，没有第 {n} 个。")
+            return None
+        self._save()
+        try:
+            return ships_mod.link_message(pick["event"], pick["chats"][n - 1], n)
+        except Exception as e:
+            self.tell(f"寄样单 …{pick['tail']} 的候选读不懂了（{type(e).__name__}）：请你直接告诉我连哪个聊天。")
+            return None
+
+    # ── the platforms' logins: told once, and what waited comes back (``health.py``) ──
+    def _tool_seen(self, context: Optional[RunContext], name: str, args: Any, text: str, error: bool) -> None:
+        """After every tool call of a session (maybe on a tool worker's thread): what its answer says about the platforms.
+        ``context`` None: the operator's own session (he reads the answer himself: nothing more is sent to him)."""
+        for platform, why in health_mod.signals(name, args, text, error).items():
+            if why:
+                self._platform_down(platform, why, context, quiet=context is None)
+            else:
+                self._platform_up(platform)
+
+    def _platform_down(self, platform: str, why: str = "", context: Optional[RunContext] = None, quiet: bool = False) -> None:
+        """A platform was seen logged out.  The chat this run looks at waits for it (``held``); the operator is told at most
+        once per platform in ``agent.platform_alert_hours``, whatever number of chats meet the outage."""
+        hold, label = None, ""
+        if context is not None:
+            with self._state_lock:
+                context.down.add(platform)
+                look = dict(context.look)
+            if look.get("ref") and context.marking.get("by") == "look":
+                hold, label = look, str(look.get("label") or "")
+        why = scrub(plain(why))[:health_mod.WHY_MAX]
+        if self.health.note_down(platform, self.clock(), hold=hold, why=why, quiet=quiet):
+            self.tell(health_mod.alert_text(platform, why, label, self.health.window / 3600.0))
+            self.log(f"{health_mod.PLATFORMS[platform]}掉线了，告诉了店主")
+        self._save()
+
+    def _platform_up(self, platform: str) -> None:
+        """A platform answers again: the chats that waited for it are queued again (each look is told what it waited for),
+        and the operator hears it once."""
+        got = self.health.note_up(platform, self.clock())
+        if got is None:
+            return
+        queued = 0
+        with self._state_lock:
+            now, pending = self.mono(), self.state["pending"]
+            for h in got["held"]:
+                ref = h["ref"]
+                if self.scopes.of(ref, self.clock()) == IGNORE:
+                    continue
+                p = pending.get(ref)
+                if p is None:
+                    p = pending[ref] = {"kind": h["kind"], "since": h["since"], "first": now, "due": now, "n": h["n"]}
+                elif ref in self._in_flight:
+                    p["again"] = True
+                p["resume"] = platform
+                queued += 1
+        if got["told"] or queued:
+            self.tell(health_mod.recovered_text(platform, queued))
+        self.log(f"{health_mod.PLATFORMS[platform]}恢复了，{queued} 个聊天重新排上")
+        self._save()
+
+    def _outage_repeat(self, context: RunContext, text: Any, files: Any) -> bool:
+        """Is this notice of a look only the outage the operator already heard of?  (A tool of this run found the platform
+        logged out, the alert for it is inside its window, the words are about a login, nothing is attached.)  Then it is
+        not sent a second time: kept in the log and in his own session's notes."""
+        if not context.down or files or context.marking.get("by") == "operator":
+            return False
+        if not isinstance(text, str) or not health_mod.OUTAGE_WORDS.search(text):
+            return False
+        now = self.clock()
+        if not all(self.health.alerted(p, now) for p in context.down):
+            return False
+        names = "、".join(health_mod.PLATFORMS[p] for p in sorted(context.down))
+        self.log(f"{names}掉线已经告诉过店主，这一条重复的提醒没有再发")
+        self._remember(f"助手看聊天时遇到{names}掉线，想告诉店主下面的话；掉线已经提醒过，这一条没有再发（恢复后这个聊天会自动接着办）：\n"
+                       + wrap_untrusted(text))
+        return True
+
+    def _health_probe(self) -> None:
+        """A platform that is down is asked again every ``agent.platform_probe_minutes`` (read only, off the poller's thread):
+        back → ``_platform_up``; still out → nothing new is said before the alert window is over."""
+        minutes = getattr(self.settings, "platform_probe_minutes", 10)
+        if self.stopping or self.probe is None or not _num(minutes) or minutes <= 0:
+            return
+        now = self.clock()
+        for platform in self.health.down():
+            if self.health.probe_due(platform, now, minutes):
+                self.health.note_probe(platform, now)
+                self._submit_task(lambda p=platform: self._probe_one(p), self._in_flight_probes, platform)
+
+    def _probe_one(self, platform: str) -> None:
+        try:
+            ok = self.probe(platform) if self.probe is not None else None
+        except Exception as e:
+            self.log(f"问{health_mod.PLATFORMS[platform]}恢复没有：没问成（{type(e).__name__}）")
+            return
+        if ok is True:
+            self._platform_up(platform)
+        elif ok is False:
+            self._platform_down(platform)                            # (still out: said again only when the window is over)
 
     # ── the picking site's new submissions ──
     def _sites(self) -> None:
@@ -715,24 +1518,33 @@ class Watcher(Marking):
         if self.sitesubs.due(self.clock()):
             events = self.sitesubs.poll()
             problem = self.sitesubs.last_problem
-            if problem and problem != self._sites_told:
+            if problem and problem.startswith("拉取失败"):            # (the site cannot be reached: the health line, once)
+                self._sites_told = problem
+                self._platform_down("site", problem)
+            elif problem and problem != self._sites_told:
                 self._sites_told = problem
                 self.tell("选款网站的新提交没取到：" + scrub(plain(problem))[:120])
             elif not problem:
                 self._sites_told = ""
+                self._platform_up("site")
         for event in events[:SHIPS_PER_POLL]:
             if self.stopping:
                 break
-            if self.pace.wait(False, self.clock())[0]:
+            if self._pace_wait():
                 self.tell("选款网站还有新提交没看（这一小时看的次数用完了）：网站会留着，下一小时再处理")
                 break
             self._between()
-            self._site_look(event)
+            self._submit_task(lambda event=event: self._site_look(event), self._in_flight_sites, id(event))
             self._flush()
         if len(events) > SHIPS_PER_POLL:
             self.tell(f"选款网站这轮还有 {len(events) - SHIPS_PER_POLL} 份提交没看：网站会留着，下轮接着处理")
 
     def _site_look(self, sub: dict) -> None:
+        context = RunContext(marking={"by": "sites", "focus": ""})
+        with self._using_run(context), self._metered("sites"):
+            return self._site_look_in_context(sub)
+
+    def _site_look_in_context(self, sub: dict) -> None:
         label = f"选款网站提交 #{sub.get('id')}"
         try:
             text = sites_mod.first_message(sub)
@@ -741,7 +1553,8 @@ class Watcher(Marking):
             self.tell(f"{label}读不懂（{type(e).__name__}）：网站还没回执，请你看一下")
             return
         self.log(f"看{label}")
-        self.pace.note(False, self.clock())
+        with self._state_lock:
+            self.pace.note(False, self.clock())
         account = str(sub.get("account") or "")
         session, error = self._turn(text, "", "sites", account, known=[account] if account else [])
         if error is not None:
@@ -755,6 +1568,40 @@ class Watcher(Marking):
             except Exception as e:
                 self.tell(f"{label}的网站回执没写上（{type(e).__name__}）：网站还留着这份提交，下轮再试")
         self._save()
+
+    def _requeue_rate(self, ref: str, p: dict, session: Session, since: float, count: Optional[int]) -> bool:
+        """A look the model's rate limit ended (HTTP 429 / 529 after ``llm.py``'s own three tries) before it proposed or asked
+        anything: the chat goes back on the list for a random ``agent.rate_requeue_sec`` (60-120 s) with the ``since`` this
+        look started from (lines that came in while it ran had moved it forward: ``_schedule``), so the same lines are read
+        again and none is lost.  Nothing is counted against the chat (not a first-look try, not an unreadable try) and the
+        operator gets no error line.  False (the caller reports the failure as before): the chat is not on the waiting list
+        (a look asked for by hand), or this was the ``agent.rate_requeue_max``-th time in a row.  ``count``: the look's own
+        number of events (None: more came meanwhile and ``p`` counts only those)."""
+        low, high = self._rate_window()
+        most = getattr(self.settings, "rate_requeue_max", settings_mod.DEFAULTS["rate_requeue_max"])
+        most = most if isinstance(most, int) and not isinstance(most, bool) else settings_mod.DEFAULTS["rate_requeue_max"]
+        tries = int(p.get("rate_tries") or 0) + 1
+        with self._state_lock:
+            if tries > most or self.state["pending"].get(ref) is not p:
+                return False
+            self._apply_marks("look", session.ctx.unlinked)          # (what the look marked before the limit stays marked)
+            self._note_unlinks(session)
+            wait = self._rate_rand(low, high)
+            p.pop("again", None)                                     # (lines that came meanwhile are read by the same next look)
+            p["since"] = min(float(since), float(p.get("since") or since))
+            p["n"] = count if count is not None else int(p.get("n") or 1) + 1
+            p["rate_tries"], p["hold"] = tries, self.mono() + wait
+            p["due"] = p["hold"]
+        self._mark_meter(outcome=metrics_mod.RATE_REQUEUED)
+        self.log(f"看聊天 {ref[:4]}… 时模型限流了（第 {tries} 次），{int(wait)} 秒后自动重看，消息都还在")
+        self._save()
+        return True
+
+    def _rate_window(self) -> Tuple[float, float]:
+        window = getattr(self.settings, "rate_requeue_sec", None)
+        if not (isinstance(window, (list, tuple)) and len(window) == 2 and all(_num(x) for x in window) and 0 < window[0] <= window[1]):
+            window = settings_mod.DEFAULTS["rate_requeue_sec"]
+        return float(window[0]), float(window[1])
 
     def _unreadable(self, ref: str, p: dict, e: RelayError) -> None:
         """One chat that cannot be read (or looked at) must not hold the others back: it is counted and put off; after the fifth
@@ -786,12 +1633,27 @@ class Watcher(Marking):
         if str(line).startswith("  · "):
             self.log(str(line).strip())
 
-    def _queue_notice(self, text: str, files: List[str]) -> None:
-        if len(self.notices) >= NOTICES_PER_LOOK:                   # (the rest of a chatty look is joined to the last one)
-            words, kept = self.notices[-1]
-            self.notices[-1] = (words + "\n\n" + text, kept + [f for f in files if f not in kept])
+    def _queue_notice(self, text: str, files: List[str], level: str = "need_decision") -> None:
+        self._queue_notice_for(self._run(), text, files, level)
+
+    def _queue_notice_for(self, context: RunContext, text: str, files: List[str], level: str = "need_decision") -> None:
+        """``level``: ``info`` (a plain report) or ``need_decision`` (the operator has to say something).  Both are delivered; only
+        the second is counted in THIS run's ``decisions`` and keeps code from carrying the run's bundle out by itself."""
+        level = "info" if level == "info" else "need_decision"
+        if level != "info":
+            context.decisions += 1
+        if self._outage_repeat(context, text, files):                # (the platform's outage was told already: once is enough)
+            return
+        while len(context.levels) < len(context.notices):         # (a notice queued before the levels were kept: the careful one)
+            context.levels.append("need_decision")
+        if len(context.notices) >= NOTICES_PER_LOOK:              # (the rest of a chatty look is joined to the last one)
+            words, kept = context.notices[-1]
+            context.notices[-1] = (words + "\n\n" + text, kept + [f for f in files if f not in kept])
+            if level != "info":
+                context.levels[-1] = level
         else:
-            self.notices.append((text, list(files)))
+            context.notices.append((text, list(files)))
+            context.levels.append(level)
 
     def _card_of(self, session: Session) -> str:
         """The card this session's turn filed ("" when it filed none, or nothing on it waits for his answer any more: a proposal voided
@@ -881,6 +1743,8 @@ class Watcher(Marking):
         """Resolve a bare 1-word approval/cancel to ONE fresh card; older cards never block that fresh card."""
         if isinstance(quote, str) and quote.strip():                        # (quoting a non-card line answers THAT line, not a card)
             return None, None
+        if parse_line(text) is not None:                                   # (an unquoted 执行 N always means bundle N, never item N)
+            return None, None
         parsed = _parse_short_approval(text)
         if parsed is None or self.proposals is None:
             return None, None
@@ -902,30 +1766,49 @@ class Watcher(Marking):
 
     # ── the operator ──
     def _operator(self) -> Session:
-        now = self.mono()
-        if self._op is None or now - self._op_at > OPERATOR_IDLE_SEC:
-            self._op = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line, notify=self._queue_notice,
-                               scope=self._queue_mark)
-            self._op.ctx.by = "operator"
-        self._op_at = now
-        return self._op
+        with self._op_lock:
+            now = self.mono()
+            if self._op is None or now - self._op_at > OPERATOR_IDLE_SEC:
+                self._op = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line, notify=self._queue_notice,
+                                   scope=self._queue_mark)
+                self._op.ctx.by = "operator"
+                self._op.on_tool = lambda name, args, text, error: self._tool_seen(None, name, args, text, error)
+            self._op_at = now
+            return self._op
 
     def _remember(self, note: str) -> None:
-        """Tell the operator's session what was just put to the operator, so his plain answer has something to answer."""
-        self._operator().history.append({"role": "user", "content": [{"type": "text", "text": f"{NOTE}{time.strftime('%H:%M')} {note}"}]})
+        """Append operator-history notes without making a worker (or the poller) wait behind an operator model call."""
+        if not self._op_lock.acquire(blocking=False):
+            with self._state_lock:
+                self._pending_notes.append(note)
+            return
+        try:
+            self._operator().history.append({"role": "user", "content": [{"type": "text", "text": f"{NOTE}{time.strftime('%H:%M')} {note}"}]})
+        finally:
+            self._op_lock.release()
+
+    def _drain_notes(self) -> None:
+        with self._op_lock:
+            with self._state_lock:
+                notes, self._pending_notes = self._pending_notes, []
+            for note in notes:
+                self._operator().history.append({"role": "user", "content": [{"type": "text", "text": f"{NOTE}{time.strftime('%H:%M')} {note}"}]})
 
     def _admin_lines(self) -> List[dict]:
         return [ln for ln in self.relay.chat(self.admin_ref, ADMIN_LINES).get("lines") or [] if isinstance(ln, dict)]
 
+    def _operator_coalesce_sec(self) -> float:
+        cfg = (getattr(self.settings, "config", None) or {}).get("agent") or {}
+        value = cfg.get("operator_coalesce_sec", 4.0) if isinstance(cfg, dict) else 4.0
+        return max(0.0, min(15.0, float(value))) if _num(value) else 4.0
+
     def _operator_lines(self) -> None:
-        """The new lines of the operator's chat, oldest first.  Each one is marked handled BEFORE it is carried out (an approval
-        is never carried out twice), and only lines of other people than this account and WeChat are the operator's.  How old the
-        batch is, is judged by ``age.py`` (the bot's own clock, from the events of his chat that were fetched): a batch older than ten
-        minutes was received while the door was not looking, and one with an event the bot marked ``late`` (WeChat gave it to the bot
-        long after it was typed) is as bad: nothing of it is carried out or answered, the operator is told once; one
-        whose age the feed cannot say (an older bot) is answered if it is talk and NOT carried out if it is an approval; one line that
-        fails does not lose the lines behind it."""
+        """The new lines of the operator's chat, oldest first.  Approvals, switches and card commands run alone without a
+        debounce wait.  A consecutive run of ordinary text / pictures / files is marked handled before it runs, then coalesced
+        into ONE turn; after a short quiet window one more read joins lines that arrived meanwhile.  A supplemented approval is
+        deliberately left unread until the next feed pass, where age.py judges its own event before anything can execute."""
         seen = self.state["admin"]["seen"]
+        generation = self._admin_generation
         fresh = [ln for ln in self._admin_lines() if str(ln.get("id")) not in seen and ln.get("who") not in ("me", "", None)
                  and ln.get("kind") != "system"]
         verdict = self.ages.verdict() if fresh else FRESH
@@ -939,62 +1822,164 @@ class Watcher(Marking):
             more = [f"（还有 {len(late) - MISSED_SHOWN} 句没列出来）"] if len(late) > MISSED_SHOWN else []
             head, tail = {OLD: (MISSED, [AGAIN]), LATE: (SYNCED_LATE, [SYNCED_WHY])}.get(verdict, (OLD_BOT, []))
             self.tell("\n".join([head, *shown, *more, *tail]))
-        for ln in (ln for ln in fresh if not any(ln is x for x in late)):
-            seen.append(str(ln.get("id")))
+        todo = [ln for ln in fresh if not any(ln is x for x in late)]
+        deferred: List[dict] = []
+        i = 0
+        while i < len(todo):
+            ln = todo[i]
+            seconds = self._operator_coalesce_sec()
+            if _is_approval_line(ln) or seconds <= 0:                       # 0 restores the old one-line-at-a-time test/runtime mode
+                group = [ln]
+            else:
+                j = i + 1
+                while j < len(todo) and not _is_approval_line(todo[j]):
+                    j += 1
+                group = todo[i:j]
+            consumed = len(group)
+            for part in group:
+                seen.append(str(part.get("id")))
             del seen[:-SEEN_KEPT]
             self._save()
             try:
-                self._operator_turn(ln)
+                if len(group) > 1 or not _is_approval_line(group[0]):
+                    commands_wait = any(_is_approval_line(x) for x in todo[i + consumed:])
+                    if seconds > 0 and not commands_wait:
+                        age = self.ages.age()
+                        wait = max(0.0, seconds - max(0.0, float(age or 0.0)))
+                        if wait:
+                            self._sleep(wait)
+                        try:
+                            body = self.relay.events(self.state["cursor"], 0.0, EVENTS_LIMIT)  # age witnesses only; cursor unchanged
+                            self.ages.note(body, body.get("events") or [], self.admin_ref)
+                            extra = [x for x in self._admin_lines() if str(x.get("id")) not in seen
+                                     and x.get("who") not in ("me", "", None) and x.get("kind") != "system"]
+                        except RelayError:
+                            extra = []
+                        if extra:
+                            if self.ages.verdict() in (OLD, LATE):
+                                deferred.extend(extra)
+                            else:
+                                first_command = next((n for n, x in enumerate(extra) if _is_approval_line(x)), len(extra))
+                                group.extend(extra[:first_command])
+                                deferred.extend(extra[first_command:])
+                                for part in extra[:first_command]:
+                                    seen.append(str(part.get("id")))
+                                del seen[:-SEEN_KEPT]
+                                self._save()
+                    self._operator_turn(group[0] if len(group) == 1 else {"batch": group})
+                else:
+                    self._operator_turn(group[0])
                 self._flush()
-            except Exception as e:                                  # (this one line is lost, told; the ones behind it are not)
+            except Exception as e:                                  # (this batch is lost, told; the ones behind it are not)
                 self.log(f"店主的一句话 出错：{type(e).__name__}")
                 self.tell(f"店主的这一句没有处理成（{type(e).__name__}）：请再发一次")
-        self.admin_dirty = False
+            i += consumed
+            if deferred:
+                break
+        with self._state_lock:
+            self.admin_dirty = bool(deferred) or self._admin_generation != generation
         self.ages.clear()
 
-    def _operator_turn(self, line: dict) -> None:
-        kind, text, images = line.get("kind"), line.get("text"), []
-        if kind in ("text", "link") and isinstance(text, str) and text.strip():
-            card_action = _parse_card_command(text)
-            if card_action is not None:
-                return self._manage_cards(card_action)
-            sw = parse_switch_cmd(text)
-            if sw is not None:
-                action, updates = sw
-                if action == "set" and updates:
-                    self.state["auto"].update(updates)
-                    self._save()
-                    return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
-                return self.tell(f"当前：{status_line(self.state['auto'])}")
-            said = resolve_quoted_approval(text, line.get("quote"))
-            if said is None:
-                bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
-                if bare_reply is not None:
-                    return self.tell(bare_reply)
-                said = bare_cmd or text
-        elif kind in ("image", "file") or line.get("has_image"):
-            try:
-                path, ctype, version = self._fetch(line)
-            except RelayError as e:
-                if kind == "file" and e.status == 404 and (e.body.get("absent") or e.body.get("unproven")):
-                    return self.tell("请先在电脑微信里点开这个文件，再发给我一次")
-                return self.tell(f"你发的图片 / 文件我没取到：{e}")
-            rel = path.relative_to(Path(self.settings.workspace).resolve()).as_posix()
-            if kind == "image" or (line.get("has_image") and kind != "file"):
-                images, said = [path], f"（店主发来一张图片，存在 {rel}）" + ("（只拿到缩略图：看不清的地方不要猜，告诉店主）" if version == "thumbnail" else "")
+    def _media_input(self, line: dict) -> Tuple[str, List[Path]]:
+        """One operator picture/file as a model-ready note and (for a picture) its image block."""
+        kind = line.get("kind")
+        try:
+            path, ctype, version = self._fetch(line)
+        except RelayError as e:
+            if kind == "file" and e.status == 404 and (e.body.get("absent") or e.body.get("unproven")):
+                self.tell("请先在电脑微信里点开这个文件，再发给我一次")
             else:
-                reader = {".pptx": "pptx_read", ".xlsx": "xlsx_read", ".xls": "xlsx_read"}.get(path.suffix.lower(), "read_text_file")
-                said = f"（店主发来一个文件，存在 {rel}：要看用 {reader}）"
+                self.tell(f"你发的图片 / 文件我没取到：{e}")
+            return "", []
+        rel = path.relative_to(Path(self.settings.workspace).resolve()).as_posix()
+        if kind == "image" or (line.get("has_image") and kind != "file"):
+            said = f"（店主发来一张图片，存在 {rel}）" + ("（只拿到缩略图：看不清的地方不要猜，告诉店主）" if version == "thumbnail" else "")
+            return said, [path]
+        reader = {".pptx": "pptx_read", ".xlsx": "xlsx_read", ".xls": "xlsx_read"}.get(path.suffix.lower(), "read_text_file")
+        return f"（店主发来一个文件，存在 {rel}：要看用 {reader}）", []
+
+    def _coalesced_input(self, lines: List[dict]) -> Tuple[str, List[Path]]:
+        parts, images = [], []
+        for line in lines:
+            kind, text = line.get("kind"), line.get("text")
+            if kind in ("text", "link") and isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+            elif kind in ("image", "file") or line.get("has_image"):
+                said, pics = self._media_input(line)
+                if said:
+                    parts.append(said)
+                images.extend(pics)
+            elif voice_words(line):                                  # (the bot transcribed it: read as his words, never a command)
+                parts.append(f"{VOICE_HEAD}\n{voice_words(line)}")
+            else:
+                self.tell(NOT_READABLE)
+        return "\n".join(parts), images
+
+    def _operator_turn(self, line: dict) -> None:
+        context = RunContext(marking={"by": "operator", "focus": ""})
+        with self._using_run(context), self._metered("operator"):
+            try:
+                return self._operator_turn_in_context(line)
+            finally:
+                self._drain_notes()
+
+    def _operator_turn_in_context(self, line: dict) -> None:
+        if isinstance(line.get("batch"), list):
+            said, images = self._coalesced_input(line["batch"])
+            if not said:
+                return
         else:
-            return self.tell("这种消息（语音、视频、聊天记录……）我读不了：请打成文字，或者当图片发。")
+            kind, text, images = line.get("kind"), line.get("text"), []
+            if kind in ("text", "link") and isinstance(text, str) and text.strip():
+                card_action = _parse_card_command(text)
+                if card_action is not None:
+                    return self._manage_cards(card_action)
+                own = parse_autonomy_cmd(text)
+                if own is not None:
+                    return self._autonomy_cmd(own)
+                sw = parse_switch_cmd(text)
+                if sw is not None:
+                    action, updates = sw
+                    if action == "set" and updates:
+                        self.state["auto"].update(updates)
+                        self._save()
+                        return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
+                    return self.tell(self._autonomy_status(metrics=True))
+                link = _parse_link_cmd(text)
+                said = None if link is not None else resolve_quoted_approval(text, line.get("quote"))
+                if link is not None:                                 # (「连第1个」: his answer to a parcel's candidate chats)
+                    said = self._link_candidate(*link)
+                    if said is None:
+                        return
+                elif said is None:
+                    bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
+                    if bare_reply is not None:
+                        return self.tell(bare_reply)
+                    said = bare_cmd or text
+            elif kind in ("image", "file") or line.get("has_image"):
+                said, images = self._media_input(line)
+                if not said:
+                    return
+            elif voice_words(line):                                  # (transcribed by the bot: ordinary words for the model, the
+                said = f"{VOICE_HEAD}\n{voice_words(line)}"          #  head keeps them from ever reading as 「执行 N」)
+            else:
+                return self.tell(NOT_READABLE)
         session = self._operator()
-        before, self.notices, self._marks_q = len(session.shown), [], []
-        session.ctx.unlinked.clear()                                # (a chat cut off a dossier in this turn cannot be marked ignore in it)
-        self._marking = {"by": "operator", "focus": ""}
+        context = self._run()
+        before = len(session.shown)
+        context.notices, context.marks_q = [], []
+        context.levels, context.decisions, context.held_why = [], 0, ""
+        context.marking = {"by": "operator", "focus": ""}
+        session.ctx.unlinked.clear()                                # (what THIS turn cuts off a dossier; in his own session it may be
+                                                                    # marked ignore in the same turn: wechat_tools._chat_scope)
         coded = False
         try:
-            with self._keepalive():
-                out = session.turn(said, images)
+            with self._op_lock, self._keepalive():
+                try:
+                    out = session.turn(said, images)
+                finally:                                            # (numbers only, taken under the lock: the next turn starts them again)
+                    if context.meter is not None and session.last_handled is None:
+                        context.meter.took(session.stats)
         except ModelError as e:
             out, coded = f"没有答上来：{e.text}", True
         except Exception as e:
@@ -1006,9 +1991,17 @@ class Watcher(Marking):
                 self._send_card(card, self._card_files(session, card, before))
                 self._save()
             raise
-        self._apply_marks("operator", session.ctx.unlinked)         # (a chat_scope of this turn takes effect now)
+        with self._state_lock:
+            self._apply_marks("operator", session.ctx.unlinked)      # (a chat_scope of this turn takes effect now)
         handled = session.last_handled is not None                  # (an approval: its answer was written by code)
         card = "" if handled else self._card_of(session)
+        if card and not coded and self._try_auto_schedule(session):  # (full automation: a send for later he just asked for is put on the schedule)
+            card = self._card_of(session)
+            self._mark_meter(outcome=metrics_mod.AUTO_DONE)
+        if coded:
+            self._mark_meter(outcome=metrics_mod.ERROR)
+        elif card:
+            self._mark_meter(outcome=metrics_mod.CARD)
         self._op_at = self.mono()
         card_files = self._card_files(session, card, before) if card else []
         if card:
@@ -1076,6 +2069,16 @@ class Watcher(Marking):
         """Queue words a MODEL wrote: scrubbed, and every message of them starts with ``MODEL_MARK`` (``head``: a line of
         code's own before the words, e.g. which chat they are about)."""
         words = scrub(clean_terminal(text)).strip()
+        remains = "\n".join(line for line in words.splitlines() if line.strip() != SCRUBBED).strip()
+        if SCRUBBED in words and (not remains or len(remains) < 6):
+            self._mark_meter(scrub_fallback=True)                    # (the model's words were scrubbed away: code's own stand in below)
+        if SCRUBBED in words and (not remains or len(remains) < 6) and self.proposals is not None:
+            summaries = self.proposals._open_bundle_summaries()
+            if summaries:
+                if remains:
+                    self.tell_model(remains, head=head)
+                self.tell("当前待确认的卡（新到旧）：\n" + "\n".join(self._card_summary_lines(summaries)), files)
+                return
         parts = parts_of(words, PART_CHARS - len(MODEL_MARK) - len(head) - 2)
         if not parts and not files:
             return
@@ -1118,9 +2121,11 @@ class Watcher(Marking):
 
     # ── the loop ──
     def serve(self) -> None:
-        while not self.stopping:
-            self.step_safely()
-        self._save()
+        try:
+            while not self.stopping:
+                self.step_safely()
+        finally:
+            self.shutdown(wait=True)
 
     def step_safely(self) -> bool:
         try:
@@ -1168,6 +2173,7 @@ def find_chat(relay: Relay, target: str) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     _utf8()
+    console.no_quick_edit()                                        # (a click in the window must not hang the next print)
     ap = argparse.ArgumentParser(prog="python -X utf8 -m src.agent.watch", description="店里的助手（微信这一扇门）")
     ap.add_argument("--config", help="config.json 的路径（默认 <home>/config.json）")
     ap.add_argument("--check", action="store_true", help="只看机器人那边的事件、发送、读聊天开了没有，不开始看")

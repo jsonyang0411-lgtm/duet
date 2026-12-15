@@ -221,8 +221,11 @@ ACTIONS = {
         "platform": "jst", "label": "聚水潭 · 达人寄样单",
         "required": ("shop", "creator_platform"),
         "optional": ("items", "item_id", "skus", "creator_uid", "creator_account", "receiver", "logistics"),
+        # Assistant/agent-only: the legacy drafting schema and old workers keep their previous contract.
+        "internal": ("cost_shop",),
         "link": False,
-        "effect": "在聚水潭建一张寄样单：这位达人、收货地址、快递、同一家店的一个或几个商品和各自的 SKU、数量（这台 Mac 配的店铺）；"
+        "effect": "在聚水潭建一张寄样单：这位达人、收货地址、快递、同一商品来源店的一个或几个商品和各自的 SKU、数量；"
+                  "归属成本店铺可由助手 / Agent 独立选择，商品来源和成本店铺可以不同，达人平台不变；"
                   "达人不在达人库先加入并认领到这台 Mac 登录的子账号，新地址存到达人名下。建好后在聚水潭寄样管理审核，仓库发货",
         "caveat": "建寄样单这条写命令还没在真实账号上提交过：第一次执行后请到聚水潭寄样管理核对；"
                   "已经归别的账号跟进、或者寄过这个商品的达人，命令会拦下不建",
@@ -272,7 +275,7 @@ PARAM_LABELS = {
     "title_prefix": "标题前缀", "stock_per_sku": "每个颜色的库存（件）",
     "creator_douyin_id": "达人抖音号", "invite_text": "邀约信息", "extra_item_ids": "其他推荐商品", "rights": "专属权益",
     "bid_target": "出价目标", "day_budget": "日预算（元）", "note": "说明",
-    "shop": "发货店铺", "items": "寄样商品：SKU × 数量", "skus": "寄样 SKU × 数量", "creator_platform": "达人平台",
+    "shop": "商品来源店铺", "cost_shop": "归属成本店铺", "items": "寄样商品：SKU × 数量", "skus": "寄样 SKU × 数量", "creator_platform": "达人平台",
     "creator_uid": "达人 UID",
     "creator_account": "达人号码（抖音号 / 小红书号）", "receiver": "收货信息", "logistics": "快递",
     "items_from": "商品", "coupon_discount": "直播价券的折扣",
@@ -285,7 +288,8 @@ WX_LABELS = {"creator_platform_id": "她的视频号带货 ID", "extra_item_ids"
 NAMED_EFFECT = ("按点名的款（编码）在商品目录里找到小红书的商品：她还没有在跑的定向计划就新建一个（长期有效，每款按公司定的佣金），"
                 "执行后读出口令填进回复；她已经有在跑的计划，含这几款就只读出口令，缺哪几款就先把缺的加进去（加商品，读回核验），"
                 "再读出口令。这台电脑开了直播价券时，同一次批准还给计划里还没有券的每款建一张买手专属券；每一步都读回核验")
-SHOPS = ("dy", "xhs")                                   # a sample order sends one of this Mac's two shops' products
+SHOPS = ("dy", "xhs")                                   # creator platforms; the legacy draft schema stays unchanged
+SAMPLE_SHOPS = ("dy", "xhs", "tb")                     # assistant/agent may select a live 聚水潭 shop product
 RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
 BID_TARGETS = {"display_pay": "成交", "display_cart": "加购", "display_click": "点击"}
 # The 专属权益 of a 邀约带货 card, in the page's order: the word of a draft -> (the CLI's word, the page's name).
@@ -382,6 +386,8 @@ FORM_LIMITS = {**DEFAULT_LIMITS, "max_day_budget": 100_000_000,
                "max_sample_skus": 50, "max_sample_qty": 99}
 
 _DIGITS = re.compile(r"^[1-9]\d{3,31}$")              # dy / tb ids (no leading zero)
+_LIVE_SKU_ID = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{0,63}$")  # live TB shop SKU id, checked again by 聚水潭
+_LIVE_ITEM_CODE = re.compile(r"^[0-9A-Z][0-9A-Z_-]{2,63}$")    # ERP item code used for the actual JST SKU match
 _HEX24 = re.compile(r"^[0-9A-Za-z]{24}$")              # a 千帆 user id
 _XHS_ID = re.compile(r"^[0-9A-Za-z]{24}$")             # an item / SKU id of 千帆
 _KEY = re.compile(r"^[0-9a-f]{32}$")
@@ -617,8 +623,8 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
         out.update(_return_order(raw))
         return _with_note(out, raw)
     if platform == "jst":
-        if raw.get("shop") not in SHOPS:
-            raise _err("bad_shop", "发货店铺（shop）只能是 dy（抖店）或 xhs（小红书店）")
+        if raw.get("shop") not in SAMPLE_SHOPS:
+            raise _err("bad_shop", "商品来源店铺（shop）只能是 dy（抖店）、xhs（小红书店）或 tb（淘宝店）")
         out["shop"] = raw["shop"]
         platform = raw["shop"]                  # the products are that shop's (its catalogue, its id format)
         raw = {**raw, "item_id": _first_item(raw)}     # the first product stands for the order (title, catalogue)
@@ -626,8 +632,10 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
         out["item_id"] = _text_id(raw["item_id"], _XHS_ID, "bad_item", "商品 ID")
     else:
         out["item_id"] = _text_id(raw["item_id"], _DIGITS, "bad_item", "商品 ID")
-    item = catalog_item(catalog, platform, out["item_id"]) if catalog is not None else None
-    if catalog is not None and item is None:
+    # A live shop product selected by the assistant/agent is checked by 聚水潭 itself in the read-only preview.
+    # Its item_id/title/SKU must not be rejected merely because the offline catalogue has no DY link or no TB row.
+    item = catalog_item(catalog, platform, out["item_id"]) if catalog is not None and name != "jst.sample_order" else None
+    if catalog is not None and item is None and name != "jst.sample_order":
         raise _err("not_in_catalog", f"商品 {out['item_id']} 不在{PLATFORMS[platform]}的商品目录里（kb/products.md），"
                                      "先在 Mac 上同步商品目录，或者换目录里的商品")
     if name == "xhs.direct_plan":
@@ -1230,9 +1238,10 @@ def _first_item(raw: dict):
 
 
 def _sample_order(raw: dict, shop: str, lim: dict, catalog: Optional[dict]) -> dict:
-    """The parameters of jst.sample_order besides the shop, checked: its products (``items``, or the
-    old single ``item_id`` + ``skus``), each in this shop's catalogue with SKUs of its own, at
-    most ``max_sample_skus`` SKUs in all (and 聚水潭's 50); the creator, the receiver, the courier."""
+    """The parameters of jst.sample_order besides the source shop, checked: its products (``items``, or the
+    old single ``item_id`` + ``skus``). Legacy entries belong to the offline catalogue; an assistant/agent live
+    selection also carries the title and is verified by 聚水潭's own preview. At most ``max_sample_skus`` SKUs
+    (and 聚水潭's 50); the creator stays on her real platform; ``cost_shop`` is independent."""
     out: dict = {}
     if raw.get("items") not in (None, []):
         if raw.get("skus") not in (None, []):
@@ -1245,24 +1254,28 @@ def _sample_order(raw: dict, shop: str, lim: dict, catalog: Optional[dict]) -> d
     cap = min(lim["max_sample_skus"], MAX_ORDER_SKUS)
     items, count = [], 0
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) - {"item_id", "skus"}:
-            raise _err("bad_items", "items 的每项写成 {item_id, skus}")
+        if not isinstance(entry, dict) or set(entry) - {"item_id", "skus", "title"}:
+            raise _err("bad_items", "items 的每项写成 {item_id, skus}；助手按聚水潭实时选中的商品可另带 title")
         item_id = _text_id(entry.get("item_id"), _XHS_ID if shop == "xhs" else _DIGITS, "bad_item", "商品 ID")
         if any(i["item_id"] == item_id for i in items):
             raise _err("bad_items", f"商品 {item_id} 写了两次：它的 SKU 写在一项里")
         listed_item = catalog_item(catalog, shop, item_id) if catalog is not None else None
-        if catalog is not None and listed_item is None:
-            raise _err("not_in_catalog", f"商品 {item_id} 不在{PLATFORMS[shop]}的商品目录里（kb/products.md），"
-                                         "先在 Mac 上同步商品目录，或者换目录里的商品")
+        live_title = ""
+        if entry.get("title") not in (None, ""):
+            live_title = _free_text(entry["title"], "bad_item", "聚水潭商品标题", 100)
+        if catalog is not None and listed_item is None and not live_title:
+            raise _err("not_in_catalog", f"商品 {item_id} 不在{PLATFORMS[shop]}的商品目录里（kb/products.md）；"
+                                         "可先用 shop-goods 按编码跨平台查并选中实时商品，不要只按抖店链接判断")
         skus = entry.get("skus")
         if not isinstance(skus, list) or not skus:
             raise _err("bad_sku", f"商品 {item_id} 要写寄哪些 SKU：[{{sku_id, qty}}]")
         listed = {s.get("id") for s in (listed_item or {}).get("skus") or []}
         clean = []
         for sku_entry in skus:
-            if not isinstance(sku_entry, dict) or set(sku_entry) - {"sku_id", "qty"}:
-                raise _err("bad_sku", "每个寄样 SKU 写成 {sku_id, qty}")
-            sku = _text_id(sku_entry.get("sku_id"), _XHS_ID if shop == "xhs" else _DIGITS, "bad_sku", "SKU ID")
+            if not isinstance(sku_entry, dict) or set(sku_entry) - {"sku_id", "qty", "code"}:
+                raise _err("bad_sku", "每个寄样 SKU 写成 {sku_id, qty}；实时选择可另带 ERP 编码 code")
+            sku_pattern = _XHS_ID if shop == "xhs" else _LIVE_SKU_ID if shop == "tb" and live_title else _DIGITS
+            sku = _text_id(sku_entry.get("sku_id"), sku_pattern, "bad_sku", "SKU ID")
             if any(c["sku_id"] == sku for c in clean):
                 raise _err("bad_sku", f"SKU {sku} 写了两次：数量写在一处")
             if listed and sku not in listed:
@@ -1272,9 +1285,15 @@ def _sample_order(raw: dict, shop: str, lim: dict, catalog: Optional[dict]) -> d
                 raise _err("bad_qty", "每个 SKU 的数量要是 1–99 的整数")
             if qty > lim["max_sample_qty"]:
                 raise _err("over_limit", f"SKU {sku} 寄 {qty} 件，超过这台 Mac 设的上限 {lim['max_sample_qty']} 件")
-            clean.append({"sku_id": sku, "qty": qty})
+            code = ""
+            if sku_entry.get("code") not in (None, ""):
+                if not live_title or not isinstance(sku_entry["code"], str) \
+                        or not _LIVE_ITEM_CODE.match(sku_entry["code"].strip().upper()):
+                    raise _err("bad_sku", "实时商品的 code 要是 3–64 位 ERP 商品编码（字母、数字、-、_）")
+                code = sku_entry["code"].strip().upper()
+            clean.append({"sku_id": sku, "qty": qty, **({"code": code} if code else {})})
         count += len(clean)
-        items.append({"item_id": item_id, "skus": clean})
+        items.append({"item_id": item_id, "skus": clean, **({"title": live_title} if live_title else {})})
     if count > cap:
         raise _err("over_limit", f"这张寄样单有 {count} 个 SKU，超过上限 {cap} 个（这台 Mac 的 max_sample_skus，"
                                  f"聚水潭一张单最多 {MAX_ORDER_SKUS} 个）：分成几张单")
@@ -1282,6 +1301,10 @@ def _sample_order(raw: dict, shop: str, lim: dict, catalog: Optional[dict]) -> d
     if raw.get("creator_platform") not in SHOPS:
         raise _err("bad_creator", "达人平台（creator_platform）只能是 dy（抖音）或 xhs（小红书）")
     out["creator_platform"] = raw["creator_platform"]
+    if raw.get("cost_shop") not in (None, ""):
+        if raw["cost_shop"] not in SAMPLE_SHOPS:
+            raise _err("bad_shop", "归属成本店铺（cost_shop）只能是 dy、xhs 或 tb（config.json 里配了对应聚水潭店铺 ID）")
+        out["cost_shop"] = raw["cost_shop"]
     given = [k for k in ("creator_uid", "creator_account") if raw.get(k) not in (None, "")]
     if len(given) != 1:
         raise _err("bad_creator", "达人的 UID（creator_uid）和号码（creator_account，抖音号 / 小红书号）给一个")
@@ -1822,6 +1845,8 @@ def config(settings: dict) -> dict:
     shop = str(raw.get("dy_expect_shop_id") or "").strip()
     if shop and _DIGITS.match(shop):
         out["dy_expect_shop_id"] = shop
+    # the waits before a 专属佣金's delayed read-back (``dy_recheck_waits``: a list, one number, 0 / [] for none)
+    out["dy_commission_recheck_sec"] = list(dy_recheck_waits(raw.get("dy_commission_recheck_sec", DY_COMMISSION_RECHECK_SEC)))
     # the contact a 邀约带货 card shows the creator: the shop's, set on the Mac, never from a draft
     for key, pattern in (("dy_invite_phone", _INVITE_PHONE), ("dy_invite_wechat", _INVITE_WECHAT)):
         value = str(raw.get(key) or "").strip()
@@ -1847,7 +1872,7 @@ def config(settings: dict) -> dict:
         out["jst_expect_uid"] = uid
     shops = raw.get("jst_shops") if isinstance(raw.get("jst_shops"), dict) else {}
     out["jst_shops"] = {k: str(v).strip() for k, v in shops.items()
-                        if k in SHOPS and isinstance(v, (str, int)) and _JST_SHOP.match(str(v).strip())}
+                        if k in SAMPLE_SHOPS and isinstance(v, (str, int)) and _JST_SHOP.match(str(v).strip())}
     couriers = raw.get("jst_logistics")
     couriers = [couriers] if isinstance(couriers, str) else couriers if isinstance(couriers, list) else []
     out["jst_logistics"] = [c for c in couriers if isinstance(c, str) and _LOGISTICS.match(c)][:10]
@@ -2021,6 +2046,25 @@ def _run_to_end(proc: subprocess.Popen, argv: list, started: float, timeout: flo
 
 class Cancelled(Exception):
     """The job was cancelled before its command started (``CliLock`` while it waited): nothing ran."""
+
+
+CLI_LOCK_PLATFORMS = ("dy", "xhs", "jst", "wx")
+
+
+def cli_lock_path(home, cli: str = "") -> Path:
+    """One lock family per browser/tool platform.  Unknown legacy families keep the old shared lock, never no lock."""
+    name = str(cli or "").strip().lower()
+    return Path(home) / "platform" / (f"cli-{name}.lock" if name in CLI_LOCK_PLATFORMS else "cli.lock")
+
+
+def action_cli_names(action: dict) -> tuple:
+    """Lock families an action touches.  Samples-based XHS plans read JST before using XHS: both, in a fixed order."""
+    action = action if isinstance(action, dict) else {}
+    name = str(action.get("action") or "")
+    platform = str((ACTIONS.get(name) or {}).get("platform") or "").lower()
+    if name == "xhs.direct_plan" and action.get("items_from") == "samples":
+        return ("jst", "xhs")
+    return (platform,) if platform in CLI_LOCK_PLATFORMS else ("",)
 
 
 class CliLock:
@@ -2282,8 +2326,21 @@ DY_STEPS = {
     "create": ("抖店 · 按约定建渠道品", ("fxg", "channel-goods-create")),
     "bind": ("抖店 · 渠道品绑定达人", ("fxg", "channel-goods-bind")),
     "invite": ("百应 · 达人广场邀约带货", ("buyin", "author-invite")),
+    "recheck": ("百应 · 过几秒再读回专属佣金策略", ("buyin", "promotion-strategy-state")),
 }
 _NEEDS_PROMOTION = "create its promotion first"
+# 专属佣金 (dy.designated_commission) 的延迟复核 (P8.1): the write answered with the new strategy's id but its own read-back did
+# not confirm it (ACCEPTED_UNVERIFIED; 百应's list lags a few seconds behind the write).  The strategy list of the product
+# (`buyin promotion-strategy-state`, read only) is read again after each of these waits; the id found there as a
+# strategy that is live or about to be: VERIFIED_SUCCESS.  config.json ``platforms.dy_commission_recheck_sec``: a list of
+# seconds (at most DY_RECHECK_MAX_READS reads, each wait 0–DY_RECHECK_MAX_SEC), one number (that wait, then twice it),
+# or 0 / [] for none.  Nothing is ever written again.
+DY_COMMISSION_RECHECK_SEC = (3.0, 6.0)
+DY_RECHECK_MAX_READS = 5
+DY_RECHECK_MAX_SEC = 60.0
+DY_STRATEGY_LIVE = ("1", "4")           # the strategy drawer's status: 1 生效中, 4 待生效 (2 已结束 and 3 已失效 are no success)
+DY_STRATEGY_DESIGNATED = "2"            # validKolRange: 指定达人
+_dy_sleep = time.sleep                  # (the waits before a re-read; a test puts its own here)
 NO_INVITE_CONTACT = ("这台 Mac 没配邀约卡片上给达人看的联系方式：在 ~/.claude-relay/config.json 的 platforms 里写 "
                      "dy_invite_phone（11 位手机号）或 dy_invite_wechat（微信号），至少一个")
 
@@ -2348,6 +2405,11 @@ def _dy_argv(cfg: dict, step: str, action: dict, *, execute: bool, channel_id: s
         if not _DIGITS.match(str(channel_id)):
             raise _err("bad_channel", "渠道品 ID 不对")
         opts = [f"--product-id={a['item_id']}", f"--channel-id={channel_id}", f"--uid={a['creator_platform_id']}"]
+    elif step == "recheck":
+        # the product's strategies as the strategy commands read them (the 推广管理 strategy drawer's list): read only
+        if execute:
+            raise _err("bad_step", "读回策略这一步只读")
+        opts = [f"--product={a['item_id']}"]
     elif step == "invite":
         if not (cfg.get("dy_invite_phone") or cfg.get("dy_invite_wechat")):
             raise _err("no_contact", NO_INVITE_CONTACT)
@@ -2962,6 +3024,78 @@ def _preview_dy_invite(action: dict, cfg: dict, run_one, block: dict) -> None:
                                           "发出去收不回；达人的按钮从「邀约带货」变成「继续沟通」才算核验通过，才发微信回复"))
 
 
+def dy_recheck_waits(value) -> tuple:
+    """``platforms.dy_commission_recheck_sec`` as the waits (seconds) before each delayed read-back: a list of numbers, one
+    number (that, then twice that), 0 / [] / False for none; anything else: the default (3 s, 6 s)."""
+    def one(x) -> Optional[float]:
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or x != x or not 0 <= x <= DY_RECHECK_MAX_SEC:
+            return None
+        return float(x)
+
+    if value is False or value == 0 and not isinstance(value, bool) or value == []:
+        return ()
+    if isinstance(value, (list, tuple)):
+        waits = [one(x) for x in value[:DY_RECHECK_MAX_READS]]
+        return tuple(waits) if waits and None not in waits else DY_COMMISSION_RECHECK_SEC
+    first = one(value)
+    if first is None or first <= 0:
+        return DY_COMMISSION_RECHECK_SEC
+    return (first, min(DY_RECHECK_MAX_SEC, first * 2))
+
+
+def _dy_commission_recheck(action: dict, cfg: dict, run_one, record: dict, rec: dict) -> None:
+    """The delayed read-back of a 专属佣金 the platform took (``rec``: the write's step, ACCEPTED_UNVERIFIED) whose answer
+    named the new strategy (``record["created"]["strategy_ids"]``).  After each wait of ``dy_recheck_waits`` the product's
+    strategy list is read (read only); a strategy of those ids listed as 生效中 / 待生效 (and, when the row says its kind, as
+    指定达人): the write's outcome becomes VERIFIED_SUCCESS, what the first read-back said is kept as a fact.  Listed but
+    ended / void, or as another kind: it stays unverified and says so.  A read that fails ends the looking (the wall, the
+    login: not asked again).  Without an id in the answer nothing is read: there is nothing to look for."""
+    ids = [str(i) for i in record["created"].get("strategy_ids") or [] if _DIGITS.match(str(i))]
+    waits = dy_recheck_waits(cfg.get("dy_commission_recheck_sec", DY_COMMISSION_RECHECK_SEC))
+    if rec.get("outcome") != "ACCEPTED_UNVERIFIED" or not ids or not waits:
+        return
+    step, reads = None, 0
+    for delay in waits:
+        _dy_sleep(delay)
+        run = run_one(_dy_argv(cfg, "recheck", action, execute=False), "dy", False)
+        data = parse_json(run.stdout)
+        got = _step("recheck", DY_STEPS["recheck"][0], run, False)
+        if step is None:
+            step = got
+            record["steps"].append(step)
+        else:
+            step.update({k: got[k] for k in ("command", "exit_code", "seconds", "raw")})
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if run.exit_code != 0 or run.error or run.stopped or not isinstance(rows, list):
+            step["verdict"] = _EXIT_VERDICT.get(run.exit_code) or "error"
+            failed = run.exit_code or run.error or run.stopped
+            step["problems"].append("延迟读回没读成：" + (_exit_problem(run) if failed else "命令没有输出策略列表"))
+            return
+        reads += 1
+        step["verdict"] = "ready"
+        mine = [r for r in rows if isinstance(r, dict) and str(r.get("strategyId")) in ids]
+        live = [r for r in mine if str(r.get("status")) in DY_STRATEGY_LIVE
+                and r.get("validKolRange") in (None, int(DY_STRATEGY_DESIGNATED), DY_STRATEGY_DESIGNATED)]
+        if live:
+            first = "；".join(rec["problems"])
+            if first:
+                rec["facts"].append(_fact("第一次读回", first))
+            rec["problems"] = []
+            rec["outcome"] = VERIFIED
+            state = _clip(live[0].get("statusName") or f"状态 {live[0].get('status')}", 20)
+            words = f"等了 {delay:g} 秒再读（第 {reads} 次），策略 {live[0].get('strategyId')} 已经在商品的策略列表里（{state}）：核验成功"
+            rec["facts"].append(_fact("延迟读回", words))
+            step["facts"].append(_fact("延迟读回", words))
+            return
+        if mine:                                # (listed, but ended / void / not a designated one: no success, and no more reads)
+            row = mine[0]
+            step["problems"].append(_clip(f"策略 {row.get('strategyId')} 在列表里，但不是生效中的指定达人策略（"
+                                          f"{row.get('statusName') or row.get('status')}，{row.get('kindName') or row.get('validKolRange')}"
+                                          "）：到百应后台核对", 300))
+            return
+    step["facts"].append(_fact("延迟读回", f"又读了 {reads} 次（共等 {sum(waits):g} 秒），策略列表里还没有 {'、'.join(ids)}：到百应后台核对"))
+
+
 def _execute_dy(action: dict, cfg: dict, plan: dict, run_one, record: dict, context: Optional[dict] = None) -> None:
     def write(step: str, channel_id: str = "", expect: Optional[dict] = None, agreement: Optional[dict] = None) -> tuple:
         if agreement is not None:
@@ -3003,7 +3137,9 @@ def _execute_dy(action: dict, cfg: dict, plan: dict, run_one, record: dict, cont
                 again["outcome"] = "NOT_RUN"
                 record["problems"].append("推广建好了，但专属佣金的预览没通过，没有建专属佣金：" + "；".join(again["problems"]))
                 return
-        write("designated")
+        outcome, _ = write("designated")
+        if outcome == "ACCEPTED_UNVERIFIED":    # the platform took it and named the strategy: its list is read again in a moment
+            _dy_commission_recheck(action, cfg, run_one, record, record["steps"][-1])
         return
     # dy.channel_goods: the agreement the approval holds, previewed once more right before the write (anything that
     # stops it, or a daily price that moved since: NOT_RUN, nothing written); the channel product; its talent
@@ -7203,9 +7339,10 @@ def _wx_recheck(action: dict, cfg: dict, run_one, record: dict, pending: list, c
 # ── 聚水潭 (jushuitan-engineering, node bin/jst.mjs) ─────────────────────
 # sample-create takes its order as a JSON file (a receiver's phone must not be on a command
 # line): written 0600 to a temp file for the one run, removed right after.  Its preview (no
-# --execute) only reads: the shop's on-sale product found by title (聚水潭 cannot search shop
-# products by id; the title comes from the catalogue), its SKUs (matched by the platform's SKU
-# id), the creator (UID or 抖音号 / 小红书号, exact), saved addresses, couriers, earlier samples.
+# --execute) only reads: the source shop's on-sale product (legacy: catalogue title; live
+# assistant/agent selection: its title plus product id, with the CLI's exact-id fallback),
+# its SKUs, the creator (UID or 抖音号 / 小红书号, exact), saved addresses, couriers, earlier
+# samples and the independently selected cost shop.
 # A draft's phone is 〈手机N〉: the preview goes without it; the bot puts the number in when the
 # approved action comes back to be executed.
 
@@ -7240,15 +7377,21 @@ def _jst_spec(action: dict, cfg: dict, catalog: Optional[dict], *, execute: bool
     items = action.get("items") or [{"item_id": action["item_id"], "skus": action.get("skus") or []}]
     goods = []
     for item in items:
-        title = _jst_title(catalog_item(catalog, action["shop"], item["item_id"]))
+        title = _jst_title(item if item.get("title") else catalog_item(catalog, action["shop"], item["item_id"]))
         if not title:
-            raise _err("no_title", f"商品目录里没有商品 {item['item_id']} 的标题（聚水潭的店铺商品只能按标题搜）："
-                                   "先同步商品目录")
+            raise _err("no_title", f"没有商品 {item['item_id']} 的标题：先用 shop-goods 按编码选中聚水潭实时商品，"
+                                   "不要因抖店目录没有链接就说不能建单")
         goods += [{"platform": action["shop"].upper(), "shop": shop, "product": item["item_id"],
-                   "title": title, "sku": s["sku_id"], "qty": s["qty"]} for s in item["skus"]]
+                   "title": title, "sku": s.get("code") or s["sku_id"], "qty": s["qty"]} for s in item["skus"]]
     by = "uid" if action.get("creator_uid") else "account"
     spec = {"daren": {"platform": action["creator_platform"].upper(), by: action[f"creator_{by}"]},
             "logistics": code, "goods": goods}
+    if action.get("cost_shop"):
+        cost_shop = (cfg.get("jst_shops") or {}).get(action["cost_shop"])
+        if not cost_shop:
+            raise _err("no_shop", f"这台电脑没有配归属成本店铺 {action['cost_shop']} 的聚水潭 ID"
+                                  f"（config.json 的 platforms.jst_shops.{action['cost_shop']}）")
+        spec["costShop"] = cost_shop
     receiver = action.get("receiver")
     if receiver:
         phone = receiver["phone"]
@@ -7306,7 +7449,15 @@ def _jst_facts(data: dict, rec: dict) -> None:
         skus = "；".join(f"{k.get('itemCode')} {k.get('properties') or ''} × {k.get('qty')}"
                         f"（售价 {k.get('price')}，平台库存 {k.get('platformStock')}）"
                         for k in g.get("skus") or [] if isinstance(k, dict))
-        rec["facts"].append(_fact("商品", f"{g.get('title')}（{g.get('shopName') or g.get('shopId')}）：{skus}"))
+        # Keep the established "商品" label: boss_dm and wechat_review consume it when building follow-ups.
+        # The value itself names the source shop; the independent cost shop remains a separate fact below.
+        rec["facts"].append(_fact("商品", f"{g.get('platform')} 店铺 {g.get('shopName') or g.get('shopId')}"
+                                               f"（shopId {g.get('shopId')}）：{g.get('title')}；{skus}"))
+    cost = data.get("costShop") if isinstance(data.get("costShop"), dict) else None
+    if cost:
+        rec["facts"].append(_fact("归属成本店铺", f"{cost.get('shopName') or cost.get('shopId')}"
+                                                  f"（shopId {cost.get('shopId')}，平台 {cost.get('platform') or '?'}）；"
+                                                  "和上面的商品来源店铺分开"))
     if isinstance(data.get("repeat"), list):
         hits = [str(h.get("orderNo") or h.get("productId")) for h in data["repeat"] if isinstance(h, dict)]
         rec["facts"].append(_fact("查重", "寄过：" + "、".join(hits) if hits else "这位达人没寄过这个商品"))

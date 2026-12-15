@@ -24,6 +24,7 @@ AGAIN = watch.AGAIN
 @pytest.fixture
 def d(tmp_path, monkeypatch):
     door = Door(tmp_path, monkeypatch)
+    door.settings.config["agent"]["auto_expire_send_hours"] = 0  # isolate the event-age rules from P5's separate send expiry
     yield door
     door.stop()
 

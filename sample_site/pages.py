@@ -19,8 +19,11 @@ was): ``[data-card]``'s ``data-no``, ``.hp-no`` (「货盘 05」), ``[data-grp]`
 """
 
 import html
+import re
 
-from .forms import MESSAGES, PROVINCES, receiver_line
+from .forms import MESSAGES, PROVINCES, UNLIMITED_ITEMS, receiver_line
+
+PRODUCT_ID_RE = re.compile(r"^(?:\d{9,}|[0-9a-f]{24})$")     # a shop's product id among a style's other names
 
 TEXT = {
     "subtitle": "样品选款",
@@ -80,7 +83,7 @@ TEXT = {
     "filter_new": "✨ 本月上新",
     "filter_all": "👒 全部款式",
     "filter_category_all": "全部",
-    "filter_search": "搜索序号、名称或颜色",
+    "filter_search": "搜货盘序号、款名、颜色，或粘贴商品链接",
     "choice_title": "这台手机刚用这个链接提交过选款",
     "choice_sub": "如果是帮另一位老师填写，请点下面第二个按钮。",
     "choice_mine": "查看刚才的提交",
@@ -257,17 +260,21 @@ def _find_box():
 
 def _filter_box(styles):
     """Channel / category chips and live search for a multi-group catalogue."""
-    categories = list(dict.fromkeys(s.get("category") or "其他" for s in styles))
+    # the hat types with the most styles first (其他 last): they are one row that scrolls sideways
+    counts = {}
+    for s in styles:
+        counts[s.get("category") or "其他"] = counts.get(s.get("category") or "其他", 0) + 1
+    categories = sorted(counts, key=lambda c: (c == "其他", -counts[c]))
     buttons = "".join('<button type="button" data-channel="%s" aria-pressed="false">%s</button>' % (
         key, e(TEXT["filter_" + key])) for key in ("main", "new", "all"))
     chips = ['<button type="button" data-category="" aria-pressed="true">%s</button>' % e(TEXT["filter_category_all"])]
     chips += ['<button type="button" data-category="%s" aria-pressed="false">%s</button>' % (e(c), e(c))
               for c in categories]
-    return ('<div class="cat-filter" data-filter hidden><div class="cat-tabs">%s</div>'
-            '<div class="cat-chips">%s</div><label class="cat-search">'
-            '<input id="catalog-q" type="search" maxlength="30" autocomplete="off" placeholder="%s">'
-            '</label><p data-filter-msg aria-live="polite"></p></div>') % (
-        buttons, "".join(chips), e(TEXT["filter_search"]))
+    return ('<div class="cat-filter" data-filter hidden><label class="cat-search">'
+            '<input id="catalog-q" type="search" maxlength="400" autocomplete="off" enterkeyhint="search" '
+            'placeholder="%s"></label><div class="cat-tabs">%s</div>'
+            '<div class="cat-chips">%s</div><p data-filter-msg aria-live="polite"></p></div>') % (
+        e(TEXT["filter_search"]), buttons, "".join(chips))
 
 
 def _cards(styles, selected, sizes):
@@ -321,13 +328,18 @@ def _card(n, style, selected, sizes):
         channels.append("main")
     if group == "上新" or "上新" in tags:
         channels.append("new")
+    # A style's other names: its titles in our other shops are searched like its own; its product ids there are only
+    # matched by a pasted link or a whole id (``data-ids``), so that 05 stays the 货盘's number 05.
+    aka = list(style.get("aka") or [])
+    ids = [a for a in aka if PRODUCT_ID_RE.match(a)]
     search = " ".join([("%02d" % style["no"] if style.get("no") is not None else ""),
                        style["name"], style.get("desc", ""), category, group,
-                       " ".join(tags)] + [c["name"] for c in colours])
+                       " ".join(tags)] + [c["name"] for c in colours] + [a for a in aka if a not in ids])
     enhanced = ""
     if category or group or tags:
-        enhanced = ' data-category="%s" data-channels="%s" data-search="%s"' % (
-            e(category or "其他"), e(" ".join(channels)), e(search))
+        enhanced = ' data-category="%s" data-channels="%s" data-search="%s"%s' % (
+            e(category or "其他"), e(" ".join(channels)), e(search),
+            (' data-ids="%s"' % e(" ".join(ids))) if ids else "")
     return (
         '<article class="card" data-card data-style="%s"%s%s data-first="%d" aria-labelledby="s%d">'
         '<div class="ph">%s<span class="badge" data-badge></span></div>'
@@ -355,7 +367,10 @@ def page_pick(brand, static, action, catalog, sizes, max_items, ask_account, typ
     multi = (len({s.get("group", "") for s in styles}) > 1 or any(s.get("category") or s.get("tags") for s in styles))
     parts = []
     parts.append('<section class="intro"><h1 class="greet">%s</h1><p>%s</p>%s%s</section>' % (
-        e(TEXT["greet"]), e(TEXT["intro"]), _find_box() if numbered else "", _filter_box(styles) if multi else ""))
+        e(TEXT["greet"]), e(TEXT["intro"]),
+        # (a catalogue with hat types has the filter's own search, which finds the 货盘's numbers too: one box, not two)
+        _find_box() if numbered and not (multi and any(s.get("category") for s in styles)) else "",
+        _filter_box(styles) if multi else ""))
     if stale:
         parts.append('<p class="notice">%s</p>' % e(TEXT["stale"]))
     form = []
@@ -408,12 +423,13 @@ def page_pick(brand, static, action, catalog, sizes, max_items, ask_account, typ
                 % e(TEXT["to_confirm"]))
     form.append('</div></section></form>')
     parts.append("".join(form))
+    quota = "" if max_items >= UNLIMITED_ITEMS else " / %d" % max_items   # (the A tier's 不限 shows no upper number)
     bar = (
         '<div class="bar js-only" id="bar"><div class="bar-in">'
-        '<span class="bar-count">%s <b data-count>%d</b> / %d %s</span>'
+        '<span class="bar-count">%s <b data-count>%d</b>%s %s</span>'
         '<button type="button" class="btn btn-primary" data-next>%s</button></div></div>\n'
         '<div class="toast" data-toast role="status" aria-live="polite"></div>\n'
-    ) % (e(TEXT["bar_picked"]), len(selected), max_items, e(TEXT["bar_unit"]), e(TEXT["next"]))
+    ) % (e(TEXT["bar_picked"]), len(selected), quota, e(TEXT["bar_unit"]), e(TEXT["next"]))
     return layout(brand, "\n".join(parts), static, "page-pick", bar, huopan=numbered, catalog=multi)
 
 

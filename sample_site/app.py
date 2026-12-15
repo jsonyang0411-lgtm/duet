@@ -52,7 +52,7 @@ from . import pages, visual
 from .admin import Admin
 from .catalog import IMAGE_KEY_RE, Catalog, CatalogError, image_key, sniff_image, validate_catalog
 from .config import Config, ConfigError
-from .forms import check_form
+from .forms import MAX_LINK_ITEMS, check_form
 from .security import (RateLimiter, Signer, client_key, is_internal_peer, is_loopback_host, new_token,
                        safe_path, scrub, token_hash, token_ok)
 from .store import Store
@@ -77,6 +77,10 @@ class HttpError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+GZIP_MIN_BYTES = 1024
+GZIP_TYPES = ("text/html", "text/css", "application/javascript", "text/javascript", "application/json")
 
 
 class Response(object):
@@ -238,9 +242,17 @@ class App(object):
         return self._send(req, resp, start_response)
 
     def _send(self, req, resp, start_response):
+        body, packed = resp.body, []
+        # A full catalogue page is megabytes of markup: text answers are gzipped for a client that takes it.
+        if (len(body) >= GZIP_MIN_BYTES and resp.content_type.split(";")[0].strip() in GZIP_TYPES
+                and not any(k.lower() == "content-encoding" for k, _ in resp.headers)):
+            packed = [("Vary", "Accept-Encoding")]
+            if re.search(r"(^|,)\s*gzip\s*(;\s*q=(1|0\.0*[1-9]\d*)[\d.]*)?\s*(,|$)", req.header("Accept-Encoding") or "", re.I):
+                body = gzip.compress(body, 6)
+                packed.append(("Content-Encoding", "gzip"))
         headers = [
             ("Content-Type", resp.content_type),
-            ("Content-Length", str(len(resp.body))),
+            ("Content-Length", str(len(body))),
             ("Cache-Control", resp.cache),
             ("Content-Security-Policy", CSP),
             ("X-Content-Type-Options", "nosniff"),
@@ -254,10 +266,11 @@ class App(object):
             headers.append(("Pragma", "no-cache"))
         if self.config.https:
             headers.append(("Strict-Transport-Security", "max-age=31536000"))
+        headers.extend(packed)
         headers.extend(resp.headers)
         status = "%d %s" % (resp.status, http.HTTPStatus(resp.status).phrase)
         start_response(status, headers)
-        return [b"" if req.method == "HEAD" else resp.body]
+        return [b"" if req.method == "HEAD" else body]
 
     def _error_response(self, req, err):
         if req.path.startswith("/admin/api/"):
@@ -743,7 +756,7 @@ class App(object):
         kind = body.get("kind", "personal")
         if kind not in ("personal", "general"):
             raise HttpError(400, "invalid", "kind must be personal or general")
-        max_items = self._int(body, "max_items", 3, 1, 30)
+        max_items = self._int(body, "max_items", 3, 1, MAX_LINK_ITEMS)
         days = self._int(body, "expires_days", 14, 1, 90)
         ask = body.get("ask_account", False)
         if not isinstance(ask, bool):

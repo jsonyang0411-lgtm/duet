@@ -544,7 +544,8 @@ def test_multi_group_catalogue_filters_by_channel_category_and_live_search(brows
     body = fake_catalogue(site.keys)
     body["styles"][0].update(group="主推货盘", category="药盒帽", tags=["主推货盘"], no=5)
     body["styles"][1].update(group="上新", category="贝雷帽", tags=["上新"])
-    body["styles"][2].update(category="毛线帽")
+    body["styles"][2].update(category="毛线帽", aka=["淘宝店 复古羊毛小礼帽 女", "730000000501", "64f1a2b3c4d5e6f7a8b9c0d1"])
+    body["styles"][1]["name"] = "测试棒球帽 2005 复刻"
     assert site.api("PUT", "catalog", body).code == 200
     url = _link(site, max_items=3)
     ctx, page, problems = _phone(browser)
@@ -571,6 +572,32 @@ def test_multi_group_catalogue_filters_by_channel_category_and_live_search(brows
         assert shown() == ["T1002"]
         search.fill("不存在的词")
         assert shown() == [] and "没有找到" in page.locator("[data-filter-msg]").inner_text()
+        message = page.locator("[data-filter-msg]")
+        search.fill("羊毛 小礼帽")                       # her name for it in another shop: found by that title
+        assert shown() == ["T1003"] and "显示 1 款" in message.inner_text()
+        search.fill("复古小礼帽秋冬款")                  # no name holds all of it: the nearest ones
+        assert shown() == ["T1003"] and "最接近" in message.inner_text()
+        search.fill("https://item.taobao.com/item.htm?id=730000000501&spm=a1z10.1")
+        assert shown() == ["T1003"] and "显示 1 款" in message.inner_text()
+        search.fill(" 730000000501 ")                    # (the id alone)
+        assert shown() == ["T1003"]
+        search.fill("7300000005")                        # (a part of an id is no id)
+        assert shown() == []
+        for number in ("5", "05", "005"):                # the 货盘's number: not the 05 in an id or in 2005
+            search.fill(number)
+            assert shown() == ["T1001"], number
+        search.fill("2005")
+        assert shown() == ["T1002"]
+        search.fill("7")                                 # (no card has that number: an ordinary search)
+        assert shown() == []
+        search.fill("这个好看 https://www.xiaohongshu.com/goods-detail/64f1a2b3c4d5e6f7a8b9c0d1?xsec=1")
+        assert shown() == ["T1003"]
+        search.fill("【淘宝】https://e.tb.cn/h.TestOnly 「帽子」")   # a short link names no product
+        assert shown() == [] and "认不出" in message.inner_text()
+        search.fill("帽")                                # one character is never "near"
+        assert shown() == ["T1001", "T1002", "T1003"]
+        search.fill("围巾手套")
+        assert shown() == [] and "没有找到" in message.inner_text()
         search.fill("")
         page.locator("[data-card]").nth(0).locator("[data-colours] .chip").nth(0).click()
         page.locator("[data-card]").nth(0).locator("[data-pick]").click()

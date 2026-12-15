@@ -16,6 +16,7 @@ Search and read answers are our own notes but carry names other people chose (a 
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Optional
 
@@ -48,11 +49,14 @@ class Tools:
     def __init__(self, settings):
         self.settings = settings
         self._store: Optional[Dossiers] = None
+        self._store_lock = threading.RLock()
 
     @property
     def store(self) -> Dossiers:
         if self._store is None:
-            self._store = Dossiers(self.settings.agent_home / "dossiers.db")
+            with self._store_lock:
+                if self._store is None:
+                    self._store = Dossiers(self.settings.agent_home / "dossiers.db")
         return self._store
 
     def _creator(self, a: dict, strict: bool) -> int:

@@ -117,6 +117,7 @@ def test_with_no_group_what_the_bot_starts_goes_nowhere_and_says_so(clock, tmp_p
             assert out["ok"] is False and UNREACHABLE_TEXT in out["error"], out
         deal = bot.prm.store.deal(deal_id)
         assert UNREACHABLE_TEXT in bot.prm._step_blocked(deal, party, bot.clock.now)
+        bot.prm._signed_delay_sec = 0
         assert bot.prm._hello_check({"signed_at": bot.clock.now - 60, "hand": 0}, deal, party,
                                     bot.clock.now) == ("", UNREACHABLE_TEXT)
         bot.prm.send_approved()
@@ -528,6 +529,7 @@ def test_everything_the_bot_starts_for_her_goes_into_her_group(clock, tmp_path):
             jobs.append(job)
             assert b.relay.store.cancel_if_pending(job["id"], b.clock.now)
         row = {"order_no": "JST000000001", "signed_at": b.clock.now - 60, "hand": 0}
+        b.prm._signed_delay_sec = 0
         assert b.prm._hello_check(row, b.prm.store.deal(deal["id"]), party, b.clock.now) == ("", "")
         job = b.relay.store.get(b.prm._ask_signed_hello(row, b.prm.store.deal(deal["id"]), party, b.clock.now))
         assert job["chat_id"] == GROUP and json.loads(job["meta"])["signed"]["order"] == "JST000000001"

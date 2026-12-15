@@ -9,7 +9,13 @@ What a tool hands the model: assist.py's ``--json`` where it has one (as compact
 12,000 characters (the longest lists are cut from the end).  A non-zero exit code is an error result carrying what the
 command printed: its refusals are written for people, and the model should read them.  The tools that carry other
 people's words are marked ``untrusted``.  Pictures a chat read saved are NOT attached (tokens): their paths stay in the
-text and the model asks ``view_image``; the sheet a ``compare_sheet`` / ``hat_match`` / ``return_match`` names is.
+text and the model asks ``view_image``; the sheet a ``compare_sheet`` / ``hat_match`` / ``return_match`` names is, and so
+are the pieces a ``picture_cut`` made (P8.5.2: four cuts used to cost eight model requests, a cut and then a look each;
+at most ``PICTURES_PER_RESULT`` of them, the rest are named for one ``view_image`` with ``paths``).
+
+The page-walking look-ups (``orders`` / ``her_orders`` / ``returns`` / ``products``) are answered from a short memory
+when the same argv was asked within ``agent.read_cache_sec`` (``readcache.py``; P8.5.3).  What is remembered is what the
+command printed: the ids below are worked out of it again for every session that asks.
 
 ``ctx.known`` (the creators' platform ids of this session: what ``generic.do_read``'s provenance rule accepts as hers)
 is filled with what these tools show IN FULL and vouch for: a find-creator candidate's 号, the 号 of a card's trusted /
@@ -27,12 +33,14 @@ import re
 from pathlib import Path
 from typing import List, Optional
 
-from .. import assist
+from .. import assist, readcache
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
 from ..sendkind import sheets_of
-from .local_tools import IMAGE_EXTS, TEXT_CAP, confine, fit_text, one_line, relative
+from .local_tools import IMAGE_EXTS, IMAGE_MAX_BYTES, PICTURES_PER_RESULT, TEXT_CAP, confine, fit_text, one_line, relative
 
 HEAVY_SEC = 600.0                      # her-orders reads up to 20 pages, a hat match a few minutes
+READ_CACHE_MAX_SEC = 600.0             # (settings.py checks agent.read_cache_sec; a settings object of a test may not)
+_CUT_PIECE = re.compile(r"^\s+(\S.*?-切-\d{1,2}\.jpg)：", re.M)       # assist.py cut: 「  图片/x-切-1.jpg：整个框（…」
 _ORDER = re.compile(r"^YP[0-9A-Za-z]{6,30}$")
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 _WAYBILL = re.compile(r"^[0-9A-Za-z]{8,30}$")
@@ -41,8 +49,6 @@ _LABELLED = re.compile(r"(?:抖音号|抖音ID|抖音id|小红书号|小红书ID
 _LINK = re.compile(r"^https://docs\.qq\.com/[^\s&#\"'<>]+$")
 _ROWS = re.compile(r"^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$")
 _SHEET = re.compile(r"(?:对图单|候选并排图)：(.+?)（")
-_PIECE = re.compile(r"^\s+(\S[^：\n]*-切-\d{1,2}\.jpg)：", re.M)    # a line of `cut`: 「  图片/x-切-1.jpg：第 1 行第 1 列（…）」
-PIECES_SHOWN = 4                                                    # the loop attaches at most 4 pictures of a result
 _GRID = re.compile(r"^\s*([1-4])\s*[xX×*]\s*([1-4])\s*$")
 TEMPLATE_KINDS = ("sample", "return", "loan", "commission", "link", "koulin")
 
@@ -163,19 +169,60 @@ def sheet_in(ctx: Ctx, out: str) -> List[Path]:
     return []
 
 
-def pieces_in(ctx: Ctx, out: str) -> List[Path]:
-    """The pieces `cut` says it saved (in its order), those inside the work folder that are there: shown to the model
-    with the answer, so a cut needs no view_image round trip after it."""
-    root = Path(ctx.workspace).resolve()
-    found: List[Path] = []
-    for match in _PIECE.finditer(out):
+def cuts_in(ctx: Ctx, out: str) -> List[Path]:
+    """The pieces a ``cut`` says it made (``  图片/<原名>-切-<n>.jpg：…``), in its order: files of the work folder only."""
+    root, found = Path(ctx.workspace).resolve(), []
+    for given in _CUT_PIECE.findall(out):
         try:
-            real = (root / match.group(1).strip()).resolve()
+            real = (Path(ctx.workspace) / given.strip()).resolve()
         except (OSError, RuntimeError):
             continue
-        if root in real.parents and real.is_file() and real not in found:
+        if (root in real.parents and real.is_file() and not real.is_symlink() and real not in found
+                and real.stat().st_size <= IMAGE_MAX_BYTES):
             found.append(real)
     return found
+
+
+def cut_result(ctx: Ctx, out: str) -> ToolResult:
+    """What ``picture_cut`` hands back: the command's text and the pieces themselves, so the model sees them in the
+    same step (no ``view_image`` after every cut)."""
+    pieces = cuts_in(ctx, out)
+    shown, rest = pieces[:PICTURES_PER_RESULT], pieces[PICTURES_PER_RESULT:]
+    said = fit_text(out or "（没有输出）")
+    if shown:
+        said += f"\n（切出来的{'前 ' if rest else ''}{len(shown)} 张图已经附在这条结果里，直接看，不用再 view_image。）"
+    if rest:
+        said += (f"\n（还有 {len(rest)} 张没附上，一次最多附 {PICTURES_PER_RESULT} 张：用 view_image 的 paths 一次看"
+                 f"最多 {PICTURES_PER_RESULT} 张：{'、'.join(relative(ctx, p) for p in rest)}）")
+    return ToolResult(said, images=shown)
+
+
+def read_ttl(ctx: Ctx) -> float:
+    """``agent.read_cache_sec`` of this session's settings: 0 (off) for anything that is not a sensible number."""
+    value = getattr(ctx.settings, "read_cache_sec", 0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return 0.0
+    return float(value) if 0 < value <= READ_CACHE_MAX_SEC else 0.0
+
+
+def run_cached(ctx: Ctx, argv: list, spec: "Spec") -> tuple:
+    """``assist.run`` of a look-up; a ``spec.cache`` one is answered from the short memory when the same argv ended
+    well within ``agent.read_cache_sec`` in this process (and nothing was carried out since: ``readcache``)."""
+    more = {"timeout": HEAVY_SEC} if spec.heavy else {}
+    ttl = read_ttl(ctx) if spec.cache else 0.0
+    if ttl <= 0:
+        return assist.run(ctx.settings, ctx.workspace, argv, **more)
+    cache = readcache.SHARED
+    key = (str(ctx.settings.home), str(ctx.workspace), tuple(str(a) for a in argv))
+    with cache.flight(key):
+        kept = cache.get(key, ttl)
+        if kept is not None:
+            return kept
+        epoch = cache.epoch()
+        got = assist.run(ctx.settings, ctx.workspace, argv, **more)
+        if got[0] == 0:
+            cache.put(key, got, epoch)
+        return got
 
 
 def remember(ctx: Ctx, *values) -> None:
@@ -215,7 +262,7 @@ def ids_from_chat(ctx: Ctx, a: dict, data, out: str) -> None:
 
 
 def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
-    code, out, err = assist.run(ctx.settings, ctx.workspace, argv, **({"timeout": HEAVY_SEC} if spec.heavy else {}))
+    code, out, err = run_cached(ctx, argv, spec)
     out, err = out.strip(), err.strip()
     if code != 0:
         shown = "\n".join(part for part in (out, err) if part) or f"（命令没有输出，退出码 {code}）"
@@ -229,30 +276,29 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
         except ValueError:
             data = None
     if spec.ids:
-        spec.ids(ctx, args, data, out)                  # (before the answer is cut: what she was found by is not cut)
-    shown = fit_json(data) if data is not None else fit_text(out or err or "（没有输出）")
-    images = sheet_in(ctx, out) if spec.sheet else []
+        spec.ids(ctx, args, data, out)                  # (before the answer is cut: what she was found by is not cut;
+                                                        # for an answer out of the short memory as well: each session's own)
     if spec.pieces:
-        pieces = pieces_in(ctx, out)
-        images += pieces
-        if pieces:
-            shown += (f"\n（切出来的 {len(pieces)} 张已经附在这里给你看了，不用再 view_image）" if len(pieces) <= PIECES_SHOWN
-                      else f"\n（切出来的前 {PIECES_SHOWN} 张附在这里了，其余的用 view_image 的 paths 一次看）")
-    return ToolResult(shown, images=images, untrusted=spec.untrusted)
+        return cut_result(ctx, out)
+    shown = fit_json(data) if data is not None else fit_text(out or err or "（没有输出）")
+    return ToolResult(shown, images=sheet_in(ctx, out) if spec.sheet else [], untrusted=spec.untrusted)
 
 
 class Spec:
     """One tool: its name, the text the model reads, the schema, how its arguments become argv, what its answer is."""
 
     def __init__(self, name, about, props, required, build, *, kind=READ, as_json=False, untrusted=False, sheet=False,
-                 heavy=False, ids=None, hint="", pieces=False):
+                 heavy=False, ids=None, hint="", cache=False, pieces=False):
         self.name, self.about, self.props, self.required, self.build = name, about, props, list(required), build
         self.kind, self.as_json, self.untrusted, self.sheet, self.heavy, self.ids, self.hint = (
             kind, as_json, untrusted, sheet, heavy, ids, hint)
-        self.pieces = pieces                     # the answer names pictures `cut` saved: attach them
+        self.cache = cache            # a page-walking read: the same argv within agent.read_cache_sec is not asked again
+        self.pieces = pieces          # picture_cut: the pieces it made go back as pictures
 
     def tool(self) -> Tool:
         def run(ctx: Ctx, args: dict) -> ToolResult:
+            if self.name == "products" and "queries" in args:
+                return _products_batch(ctx, self, args)
             return run_command(ctx, self.build(ctx, args), self, args)
         return Tool(self.name, self.about, {"type": "object", "properties": self.props, "required": self.required},
                     self.kind, run)
@@ -345,10 +391,55 @@ def _card(ctx, a):
     return ["card", *([name] if name else []), *ident, *(["--full"] if a.get("full") else []), "--json"]
 
 
+_FULL_PRODUCT_STYLE = re.compile(r"^[A-Z][A-Z0-9_-]*?20(\d{2})(\d{2})(\d{2})0(\d{3})((?:[A-Z]-[A-Z0-9]+)?)$")
+
+
+def _product_query(value: str) -> str:
+    """A full dated style and its short ERP style share one lookup: DEMO202607270023 -> A7260727023.
+    Other queries (titles and existing short codes) pass through unchanged; assist.py also normalises catalogue-side codes."""
+    upper = value.upper()
+    found = _FULL_PRODUCT_STYLE.fullmatch(upper)
+    return "A7" + "".join(found.group(1, 2, 3, 4)) + found.group(5) if found else value
+
+
 def _products(ctx, a):
     shop = choice(a, "shop", ("dy", "xhs", "tb"))
-    return ["products", text(a, "query", True, 60), *(["--shop", shop] if shop else []),
+    query = _product_query(text(a, "query", True, 60))
+    return ["products", query, *(["--shop", shop] if shop else []),
             *option(a, "limit", "--limit", 1, 30), "--json"]
+
+
+def _products_batch(ctx, spec: "Spec", a: dict) -> ToolResult:
+    if a.get("query") not in (None, ""):
+        raise ToolError("query 和 queries 二选一；批量查多款时只写 queries。")
+    queries = a.get("queries")
+    if not isinstance(queries, list) or not 1 <= len(queries) <= 10:
+        raise ToolError("queries 要写成 1 到 10 个编码 / 关键词的列表。")
+    calls = [(raw, _products(ctx, {**a, "query": raw})) for raw in queries]  # every item is valid before the first subprocess
+    rows = []
+    for raw, argv in calls:
+        one = run_command(ctx, argv, spec, {**a, "query": raw})
+        row = {"query": raw}
+        try:
+            data = json.loads(one.text)
+        except ValueError:
+            data = None
+        row.update(data if isinstance(data, dict) else {"message": one.text})
+        if one.error:
+            row["error"] = True
+        rows.append(row)
+    return ToolResult(fit_json({"results": rows}), error=any(row.get("error") for row in rows))
+
+
+def _shop_goods(ctx, a):
+    platform = choice(a, "platform", ("all", "dy", "xhs", "tb", "tm", "ks", "wxsph"), "all")
+    by = choice(a, "by", ("item-code", "style-code", "title"), "item-code")
+    product, shop = text(a, "product", limit=64), text(a, "shop", limit=20)
+    query = text(a, "query", not product, 100)
+    if product and (not shop or platform == "all"):
+        raise ToolError("看 SKU 时 product、shop 和实际来源 platform（不能是 all）都要照搜索结果写。")
+    return ["shop-goods", *([query] if query else []), "--by", by, "--platform", platform,
+            *(["--shop", shop] if shop else []), *(["--product", product] if product else []), "--json"]
 
 
 def _hat_match(ctx, a):
@@ -413,17 +504,18 @@ def specs() -> List[Spec]:
     return [
         Spec("orders", "我们子账号最近的寄样单（聚水潭最新 100 张里的）：状态、几顶、运单号。creator 写她的抖音号 / 小红书号或完整的昵称，"
              "不写就是我们最新的几张。没找到不等于没寄（更早的单用 her_orders 或单号 order 查）。",
-             {"creator": S, "limit": I}, [], _orders, as_json=True, ids=ids_from_lookup),
+             {"creator": S, "limit": I}, [], _orders, as_json=True, ids=ids_from_lookup, cache=True),
         Spec("order", "按寄样单号（YP 开头）查一张单：状态、几个包裹、每个运单号发没发出、帽子。「已出单号、还没发出」是包裹还没走。",
              {"order_no": S}, ["order_no"], _order, as_json=True),
         Spec("her_orders", "她的每一张寄样单（全公司每个子账号建的、所有状态，一页一页往前读，慢）：一顶一顶列出来。登记退样、查她一共寄过什么、"
              "还有哪几顶没退回时用。creators 写她的号和昵称（最多 3 个）；still_out 再读她的退样单、算出每张单还没退回的；"
              "back 是这次寄回、店主认过、仓库还没收到的编码（一顶一个，要和 still_out 一起）。days 最多 365，pages 最多 20。",
              {"creators": {"type": "array", "items": S}, "days": I, "pages": I, "still_out": B,
-              "back": {"type": "array", "items": S}}, ["creators"], _her_orders, as_json=True, heavy=True, ids=ids_from_lookup),
+              "back": {"type": "array", "items": S}}, ["creators"], _her_orders, as_json=True, heavy=True, ids=ids_from_lookup,
+             cache=True),
         Spec("returns", "聚水潭「退样管理」里的退样单（最近 250 张）：退样单号、状态、仓库收到什么。waybill 写她寄回的运单号可以查有没有退样单；"
              "creator 查她的。有没有登记过退样，先用它。", {"creator": S, "waybill": S, "limit": I}, [], _returns, as_json=True,
-             ids=ids_from_lookup),
+             ids=ids_from_lookup, cache=True),
         Spec("return_match", "她寄回来的帽子的图 × 她的每一张寄样单：每张图像她哪张单的哪一顶（只是候选，从不是「就是这一顶」），并出一张对图单（微信里程序会自动把对图单发给店主）。"
              "pictures 是工作目录里的图（一张图一顶帽子：摆在一起的先 picture_cut）；creators 写她的号和昵称。慢。",
              {"pictures": {"type": "array", "items": S}, "creators": {"type": "array", "items": S}, "days": I, "pages": I},
@@ -441,14 +533,20 @@ def specs() -> List[Spec]:
              "name 写她名字里的字，同名的两位用 id（名字后面的 #几）；full 看完整的抖音号 / 小红书号。「聊天里说过、还没核」的号先给店主认。",
              {"name": S, "id": I, "full": B}, [], _card, as_json=True, ids=ids_from_card),
         Spec("products", "查商品目录（kb/products.json，不联网）：编码、颜色、每家店的价和 9 折直播价，从不说库存。query 写编码、款号或标题里的字；"
-             "shop：dy、xhs、tb。标题只拿来核对，认款要按图（hat_match）。",
-             {"query": S, "shop": S, "limit": I}, ["query"], _products, as_json=True),
+             "queries 可一次写最多 10 个编码 / 关键词，按顺序批量返回（与 query 二选一）。shop：dy、xhs、tb。标题只拿来核对，认款要按图（hat_match）。",
+             {"query": S, "queries": {"type": "array", "items": S, "maxItems": 10}, "shop": S, "limit": I}, [], _products, as_json=True,
+             cache=True),
+        Spec("shop_goods", "查聚水潭实时店铺商品（只读）：platform=all 跨页面全部平台，by=item-code 按商品 / SKU 编码、style-code 按款式编码精确搜索。"
+             "每行有商品来源 platform、shopId / shopName、productId、title、itemCode。选中一款后，用它的实际 platform + shop + product 再调用一次看全部 SKU。"
+             "propose_sample_order 每顶照选中结果写 code、item_id=productId、title、sku_id；shop 写来源平台，cost_shop 可另选成本店铺。"
+             "抖店目录或标题没有链接不等于不能建单：先用这里按编码跨平台查。搜索无结果只代表这次查询无结果。",
+             {"query": S, "by": S, "platform": S, "shop": S, "product": S}, [], _shop_goods, as_json=True),
         Spec("hat_match", "看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，和图库有没有把握。pictures 最多 12 张（工作目录里的图）。"
              "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。",
              {"pictures": {"type": "array", "items": S}}, ["pictures"], _hat_match, untrusted=True, sheet=True, heavy=True),
         Spec("picture_cut", "把图片/ 里一张图的一块切下来（再平分成几格），存成 <原名>-切-<n>.jpg，原图不动。box 是 [左,上,右,下]，四个 0 到 1 的数；"
-             "grid 写 列x行（各 1 到 4，比如 2x2）。一张图摆着几顶就用 grid 一次切完，不要一块一块地切；切出来的图（最多 4 张）直接附在答复里，"
-             "看一眼，切歪了改数字再切。",
+             "grid 写 列x行（各 1 到 4，比如 2x2）。切出来的图（最多 4 张）直接附在结果里给你看，不用再 view_image；"
+             "多于 4 张时其余的用 view_image 的 paths 一次看。切歪了改数字再切。",
              {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL,
              pieces=True),
         Spec("compare_sheet", "出对图单：每一行是她的图 | 店里这一款的模特图 | 这个颜色的图，下面写编码。pairs 是 [{picture, code}]，一张图一个编码"

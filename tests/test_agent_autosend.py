@@ -36,7 +36,7 @@ def test_switch_commands_toggle_private_and_group_independently_and_persist(d):
     assert parse_switch_cmd("帮我开私信自动好吗") is None
 
     d.operator_says("自动状态")
-    assert d.told()[-1] == "当前：私信自动 关｜群聊自动 关｜自动接话 关" and d.client.calls == []
+    assert d.told()[-1].startswith("当前：私信自动 关｜群聊自动 关｜自动接话 关\n托管模式：半自动") and d.client.calls == []   # (P7: the status also says the mode, the quiet hours, the tally)
 
     d.operator_says("开私信自动")
     assert d.told()[-1] == "已更新。当前：私信自动 开｜群聊自动 关｜自动接话 关"
@@ -214,6 +214,8 @@ def test_settings_load_accepts_optional_auto_send_config(tmp_path):
             "auto_send": {"allow_outbox": True, "block_patterns": ["坑位"]},
             "auto_ack": {"text": "自定义接话", "cooldown_sec": 0, "kinds": [], "keywords": ["定制"], "ignore_short_patterns": []},
             "heartbeat_sec": 0.05,
+            "auto_expire_send_hours": 2.5,
+            "operator_coalesce_sec": 0,
             "settle_sec": {"private": 5, "group": 12},
         }
     }), encoding="utf-8")
@@ -221,6 +223,17 @@ def test_settings_load_accepts_optional_auto_send_config(tmp_path):
     assert policy_of(loaded)["allow_outbox"] is True
     assert policy_of(loaded)["block_patterns"] == ["坑位"]
     assert auto_ack_policy(loaded)["text"] == "自定义接话" and auto_ack_policy(loaded)["keywords"] == ["定制"]
+    assert loaded.config["agent"]["auto_expire_send_hours"] == 2.5 and loaded.config["agent"]["operator_coalesce_sec"] == 0
+
+
+@pytest.mark.parametrize("key,value", [("auto_expire_send_hours", -1), ("auto_expire_send_hours", 25),
+                                       ("operator_coalesce_sec", -0.1), ("operator_coalesce_sec", 16),
+                                       ("operator_coalesce_sec", True)])
+def test_new_p5_timing_settings_reject_out_of_range_values(tmp_path, key, value):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"agent": {key: value}}), encoding="utf-8")
+    with pytest.raises(agent_settings.SettingsError, match=key):
+        agent_settings.load(cfg)
 
 
 def test_executing_newer_send_auto_voids_older_ghost_draft_and_custom_settle_sec_works(d):

@@ -284,6 +284,7 @@ def test_ctrl_c_in_the_middle_of_two_tool_calls_answers_both_and_closes_the_turn
     def stop(ctx, args):
         raise KeyboardInterrupt
     registry = make_registry(add=add_run, stop=stop)
+    registry.get("stop").parallel_safe = False                 # serial interruption semantics; parallel batches are tested separately
     client = ScriptClient(rep("", ("add", {"a": 1, "b": 1}), ("stop", {}), ("add", {"a": 5, "b": 5})), rep("好"))
     session = new_session(tmp_path, client, registry)
     with pytest.raises(KeyboardInterrupt):
@@ -444,10 +445,6 @@ def test_steps_jsonl_is_private_complete_and_never_holds_the_key(tmp_path, serve
     events = [json.loads(line) for line in raw.splitlines()]
     assert [e["event"] for e in events] == ["operator", "model", "tool", "model", "turn_time", "from_a_tool"]
     assert events[0]["text"] == "查甲" and events[0]["turn"] == 1
-    timing = events[1]["timing"]          # where one request's time went (the P1 timing of 2026-12-14)
-    assert timing["attempts"] == 1 and timing["retry_wait"] == 0 and "failed" not in timing
-    assert timing["messages"] == 1 and timing["images"] == 0 and timing["bytes"] > 100
-    assert all(isinstance(timing[k], (int, float)) and timing[k] >= 0 for k in ("build", "wait", "read", "total"))
     spent = events[4]
     assert spent["how"] == "done" and spent["steps"] == 2 and spent["messages"] == 4 and spent["history_chars"] > 0
     assert abs(spent["model"] + spent["tools"] + spent["other"] - spent["seconds"]) < 0.05

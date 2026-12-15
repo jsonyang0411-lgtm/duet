@@ -12,31 +12,46 @@ Notes on the providers (their documentation, read 2026-12-09):
   endpoints use the same field name.  Both are kept in ``extra["reasoning_content"]`` and written back as they came.
 * ``thinking: {"type": "disabled"}`` and ``temperature`` are sent by default (the drafting code does the same: fast,
   repeatable answers).  A server that does not know one of them answers 400 naming it: it is dropped for the rest of
-  this client's life and the request is made again.  ``provider["thinking"] = "default"`` (not in settings.py yet)
-  leaves thinking to the server.
+  this client's life and the request is made again.  ``provider["thinking"] = "default"`` leaves thinking to the
+  server.
 * Tried for real on 2026-12-09 (deepseek-flash, openai protocol): tool calls and picture input work with thinking
   disabled; with the server's own default a tool-call reply came back with reasoning_content once and without once,
   and a request that carried it back was accepted.
 * ``max_tokens`` is the output cap on both protocols (Kimi calls it deprecated but still takes it).
+* The messages endpoint (P8.5; measured on the PC: a 59-character closing answer cost 2,222 output tokens and 61 s
+  because nothing said how much to think, and a 40k–58k token context was computed afresh by every request):
 
-Streaming (``provider["stream"]``, on in settings.py's defaults; a provider dict without it does not stream): the
-request asks for server-sent events and the pieces are put back together into the very answer a plain request gets
-(text, tool calls whose arguments came in fragments, reasoning_content / thinking blocks, finish reason, usage), so
-nothing after ``_post`` knows the difference.  ``timeout_sec`` is then the longest SILENCE (before the headers, between
-two events), and the whole answer may take ``STREAM_TOTAL_FACTOR`` times as long.  A server that ignores ``stream``
-and answers plain JSON is read as before; an OpenAI-style server that does not know ``stream_options`` (asked for the
-usage) answers 400 naming it and it is dropped like the other optional fields.  An error sent inside the stream is a
-ModelError like an HTTP one.
-
-Timing (``Reply.timing``, written to the trajectory by loop.py and to the log by the live-ops advisor): ``build`` is the
-seconds spent turning the history into the request body (pictures are re-encoded here every request), ``wait`` from
-sending it to the answer's headers, ``read`` reading the answer.  Streamed (``streamed``: true): ``first_token`` is the
-time from sending to the first piece of anything the model wrote (reasoning included: the TTFT), ``first_answer`` to
-the first piece of its answer (text or a tool call; after the thinking), ``generate`` from the first piece to the last.
-Not streamed, ``wait`` holds the server's queue, the prompt's prefill AND the whole generation.  ``bytes`` / ``images``
-/ ``messages`` say how big the request was; ``attempts`` and ``retry_wait`` what the retries cost (``failed``: the
-kind and seconds of each failed attempt); ``out_per_sec`` is the output tokens over the generation (streamed) or the
-wait (not).
+  - ``provider["thinking"]``: ``off`` asks for ``{"type": "disabled"}``; ``low``, or ``default`` with a
+    ``thinking_budget``, asks for ``{"type": "enabled", "budget_tokens": N}`` (``low`` is ``LOW_BUDGET``; never with a
+    ``temperature``, which that mode does not take, and only when ``max_tokens`` is bigger than the budget);
+    ``default`` alone names nothing.  The newest models of that vendor refuse both shapes (HTTP 400): what was refused
+    is dropped for the life of the client and ``off`` / ``low`` then ask for ``output_config: {"effort": "low"}``, the
+    one lever those models have, and that is dropped too by a server that does not know it.
+  - ``provider["prompt_cache"]`` (on by default): ``cache_control`` breakpoints on the system text, the last tool
+    definition and the last block of the newest message: three, the endpoint allows four.  The prefix up to each is
+    read from the server's cache by the next request of the same conversation instead of being computed again.
+  - A gateway that names the field it does not know in its 400 loses that field.  One that only says "bad request"
+    (this endpoint only: before this stage its requests carried none of these fields, so a deployment that worked
+    must go on working) is asked once more with no optional field at all: when that request is answered, the fields
+    of the refused one that the server had never answered are dropped for good; when it is refused as well the first
+    refusal is the caller's, as before.  A field the server has answered once is never doubted again, so an ordinary
+    400 costs no second request.
+  - ``Client.background()`` is the same client with ``provider["background_thinking"]`` as its level (the door's
+    looks at a chat: short, routine, many at once); what was learnt about the server is shared.
+* Streaming (P9.1; ``provider["stream"]``, on by default): the request asks for ``"stream": true`` (and, on the openai
+  protocol, ``stream_options: {"include_usage": true}`` so the last event carries the token counts) with ``Accept:
+  text/event-stream``, and the answer is read as server-sent events, so a long answer keeps the connection busy instead
+  of leaving it silent until a proxy or the server drops it.  ``timeout_sec`` is how long the server may take to begin
+  answering; after that every read of the stream may wait ``stream_idle_sec`` for the next bytes (the socket's own
+  timeout), and the whole answer is at most ``ANSWER_MAX`` bytes as before.  The events are put back together into the
+  very JSON a plain request answers and read by the same code (``_openai_reply`` / ``_anthropic_reply``), so the two ways
+  give the same ``Reply``.  A server that answers ``application/json`` anyway is read as before (and one whose answer is
+  events under another Content-Type is read as events once it has come whole); one that answers HTTP 400
+  naming ``stream_options`` loses that field and is asked again, one naming ``stream`` is asked without streaming: both
+  for the rest of this client's life (``_dropped``, like the fields above).  A stream that ends before its last event is a
+  ``network`` error, an event that is not JSON a ``bad_answer``, a stall a ``timeout``: ``chat`` asks again as for any.
+  Assumed of the servers, not tried here: the openai usage comes in an event of its own or the last one (whichever
+  carries ``usage`` last wins), and a gateway's 400 about streaming says the word ``stream`` / ``stream_options``.
 
 The key is read from its file for each request and lives in a local variable only: never in an object, a log or an
 exception text.  Standard library only (Pillow is used for pictures when it is installed).
@@ -49,7 +64,9 @@ import http.client
 import io
 import json
 import os
+import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -63,11 +80,26 @@ IMAGE_MAX_BYTES = 5 << 20       # a picture sent as it is must not be bigger
 IMAGE_READ_MAX = 40 << 20       # a file bigger than this is not even read
 RETRY_KINDS = ("timeout", "network", "rate")
 RETRY_PAUSE = 2.0
-OPTIONAL_FIELDS = ("thinking", "temperature", "stream_options")
-STREAM_TOTAL_FACTOR = 5         # a streamed answer may take this many times timeout_sec in all
-STREAM_LINE_MAX = 1 << 20       # one line of the event stream, bytes
+RATE_BACKOFF_SEC = (2.0, 6.0, 15.0)   # HTTP 429 / 529: asked again after each of these (``provider["rate_backoff_sec"]``)
+RATE_BACKOFF_CAP_SEC = 30.0     # … or after the server's own Retry-After when that is longer, up to here (``rate_backoff_cap_sec``)
+RATE_STAGGER_SEC = 1.0          # requests that waited out one cooldown together start this far apart (behind the one that was refused)
+RATE_STAGGER_MAX = 8            # … the ninth and later ones all start with the eighth
+OPTIONAL_FIELDS = ("thinking", "temperature", "cache_control", "output_config")   # a 400 may cost a request each of these
+NAMED_BY = {"thinking": ("thinking", "budget_tokens"), "temperature": ("temperature",),     # how a 400 names each one
+            "cache_control": ("cache_control", "cache control"), "output_config": ("output_config", "effort")}
+EVERY_OPTIONAL = frozenset(("thinking.disabled", "thinking.enabled", "temperature", "cache_control", "output_config"))
+THINKING_LEVELS = ("default", "off", "low")
+LOW_BUDGET = 1024               # ``thinking: "low"``: the smallest budget the messages endpoint takes
+CACHE_MARK = {"type": "ephemeral"}
+CACHEABLE = ("text", "image", "tool_use", "tool_result", "document")   # (a thinking block cannot carry a breakpoint)
 STATUS_KIND = {401: "auth", 402: "auth", 403: "auth", 408: "timeout", 429: "rate", 529: "rate"}
 EMPTY = "（空）"
+STREAM_IDLE_SEC = 60.0          # ``provider["stream_idle_sec"]`` when it names none: the longest silence inside a stream
+STREAM_READ = 64 << 10          # bytes asked of the socket per read of a stream
+STREAM_ERROR_KIND = {"overloaded_error": "rate", "rate_limit_error": "rate", "authentication_error": "auth",
+                     "permission_error": "auth", "invalid_request_error": "refused", "timeout_error": "timeout"}
+NAMES_STREAM_OPTIONS = re.compile(r"stream_options|include_usage", re.I)   # how a 400 names each streaming field
+NAMES_STREAM = re.compile(r"\bstream\b|\bstreaming\b|event-stream", re.I)    # (not "upstream", not "stream_options")
 
 
 class ModelError(Exception):
@@ -77,7 +109,6 @@ class ModelError(Exception):
     def __init__(self, kind: str, text: str, detail: str = "", status: int = 0, retry_after: float = 0.0) -> None:
         super().__init__(text)
         self.kind, self.text, self.detail, self.status, self.retry_after = kind, text, detail, status, retry_after
-        self.timing: Dict[str, Any] = {}       # set by Client.chat (the same keys as Reply.timing)
 
 
 @dataclass
@@ -87,7 +118,6 @@ class Reply:
     message: Dict[str, Any] = field(default_factory=dict)            # the assistant message to append (neutral format)
     usage: Dict[str, int] = field(default_factory=lambda: {"in": 0, "out": 0})
     stop: str = "end"                                                 # "end" | "tools" | "length"
-    timing: Dict[str, Any] = field(default_factory=dict)             # see the module's note on timing
 
 
 # ── pictures ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -283,43 +313,370 @@ def _to_anthropic(messages: List[Dict[str, Any]], vision: bool) -> List[Dict[str
     return out
 
 
+# ── optional request fields ────────────────────────────────────────────────────────────────────────────────────
+
+def _whole(value: Any) -> int:
+    """A count out of a provider's settings or a server's answer: 0 for anything that is not a whole number >= 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _mark_cache(body: Dict[str, Any]) -> None:
+    """The prompt-cache breakpoints of a messages request, at most three (the endpoint allows four): the system text
+    (tools + system: the same for every conversation of the day), the last tool definition (the tools alone, which
+    outlive the date in the system text) and the last cacheable block of the newest message (the conversation so far:
+    the next request of this turn reads it instead of paying for it again).  Nothing of the caller's is changed: the
+    blocks that get a mark are copies."""
+    system = body.get("system")
+    if isinstance(system, str) and system.strip():
+        body["system"] = [{"type": "text", "text": system, "cache_control": dict(CACHE_MARK)}]
+    tools = body.get("tools")
+    if isinstance(tools, list) and tools:
+        body["tools"] = tools[:-1] + [{**tools[-1], "cache_control": dict(CACHE_MARK)}]
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1].get("content"), list):
+        return
+    content = messages[-1]["content"]
+    for at in range(len(content) - 1, -1, -1):
+        block = content[at]
+        if isinstance(block, dict) and block.get("type") in CACHEABLE and (block.get("type") != "text" or block.get("text")):
+            marked = content[:at] + [{**block, "cache_control": dict(CACHE_MARK)}] + content[at + 1:]
+            body["messages"] = messages[:-1] + [{**messages[-1], "content": marked}]
+            return
+
+
+def _cache_marked(body: Dict[str, Any]) -> bool:
+    system, tools, messages = body.get("system"), body.get("tools"), body.get("messages")
+    blocks = list(system) if isinstance(system, list) else []
+    blocks += list(tools) if isinstance(tools, list) else []
+    for m in messages if isinstance(messages, list) else []:
+        blocks += m["content"] if isinstance(m, dict) and isinstance(m.get("content"), list) else []
+    return any(isinstance(b, dict) and "cache_control" in b for b in blocks)
+
+
+def _optional_in(body: Dict[str, Any]) -> List[str]:
+    """What of a request body a server may not know, by the names ``Client._dropped`` remembers: ``thinking.disabled`` /
+    ``thinking.enabled`` (a server may take one shape and not the other), ``temperature``, ``output_config``,
+    ``cache_control``."""
+    sent = []
+    if isinstance(body.get("thinking"), dict):
+        sent.append("thinking." + str(body["thinking"].get("type")))
+    sent += [name for name in ("temperature", "output_config") if name in body]
+    if _cache_marked(body):
+        sent.append("cache_control")
+    return sent
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf")
+
+
+class RateGate:
+    """The cooldown every request of one client shares (P8.6).  The looks ask from several threads: when the server tells
+    one of them to slow down (429 / 529), the others would each walk into the same refusal a moment later and each start a
+    back-off of its own.  ``hold`` notes until when the server asked for quiet; ``pause`` is how long a request that is
+    about to start should wait for it: the rest of the cooldown (when the refused request itself goes again), and
+    ``RATE_STAGGER_SEC`` more for itself and for every request already waiting, so they do not all start in the same
+    instant either."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock, self._lock = clock, threading.Lock()
+        self._until, self._queue = 0.0, 0
+
+    def hold(self, seconds: float) -> None:
+        with self._lock:
+            self._until = max(self._until, self._clock() + max(0.0, float(seconds)))
+
+    def pause(self) -> float:
+        with self._lock:
+            left = self._until - self._clock()
+            if left <= 0:
+                self._queue = 0
+                return 0.0
+            self._queue = min(self._queue + 1, RATE_STAGGER_MAX)
+            return left + self._queue * RATE_STAGGER_SEC
+
+
+# ── server-sent events (P9.1) ──────────────────────────────────────────────────────────────────────────────────
+
+class SSEParser:
+    """Server-sent events out of the bytes of a stream, however they were cut into reads: ``feed`` gives back the events
+    whose blank line has come, as ``(event name, data)``.  Lines end in LF, CRLF or a lone CR; a line that starts with
+    ``:`` is a comment (a keep-alive); several ``data:`` lines of one event are joined by LF.  Lines are decoded only
+    when whole, so a character whose UTF-8 bytes were split between two reads is read as one."""
+
+    def __init__(self) -> None:
+        self._buffer = b""
+        self._event = ""
+        self._data: List[str] = []
+
+    def feed(self, chunk: bytes) -> List[Tuple[str, str]]:
+        self._buffer += chunk
+        events: List[Tuple[str, str]] = []
+        while True:
+            lf, cr = self._buffer.find(b"\n"), self._buffer.find(b"\r")
+            if lf < 0 and cr < 0:
+                break
+            if cr >= 0 and (lf < 0 or cr < lf):        # a CR: CRLF, or a lone CR (unless its LF may be in the next read)
+                if cr + 1 == len(self._buffer):
+                    break
+                end, skip = cr, (2 if self._buffer[cr + 1:cr + 2] == b"\n" else 1)
+            else:
+                end, skip = lf, 1
+            line, self._buffer = self._buffer[:end], self._buffer[end + skip:]
+            self._line(line.decode("utf-8", "replace"), events)
+        return events
+
+    def close(self) -> List[Tuple[str, str]]:
+        """The end of the stream: an event that had data but no blank line yet is given too (marked by the caller as cut
+        short when it is not whole JSON)."""
+        events: List[Tuple[str, str]] = []
+        if self._buffer:
+            line, self._buffer = self._buffer.rstrip(b"\r"), b""
+            self._line(line.decode("utf-8", "replace"), events)
+        self._line("", events)
+        return events
+
+    def _line(self, line: str, events: List[Tuple[str, str]]) -> None:
+        if not line:
+            if self._data:
+                events.append((self._event or "message", "\n".join(self._data)))
+            self._event, self._data = "", []
+            return
+        if line.startswith(":"):
+            return
+        name, _, value = line.partition(":")
+        if value.startswith(" "):
+            value = value[1:]
+        if name == "data":
+            self._data.append(value)
+        elif name == "event":
+            self._event = value
+
+
+def _stream_error(error: Any) -> ModelError:
+    """An ``error`` the server put inside a stream (after its HTTP 200): its type says the kind, as a status would."""
+    error = error if isinstance(error, dict) else {"message": str(error or "")}
+    kind = STREAM_ERROR_KIND.get(str(error.get("type") or ""), "network")
+    detail = " ".join(str(error.get("message") or error.get("type") or "").split())[:300]
+    said = {"rate": "模型那边忙不过来（流式答复中途）", "auth": "密钥不对，或者没有权限（流式答复中途）",
+            "refused": "模型不接受这次请求（流式答复中途）", "timeout": "模型那边超时了（流式答复中途）"}.get(kind, "模型的服务器在流式答复中途出错了")
+    return ModelError(kind, f"{said}" + (f"：{detail}" if detail and kind in ("refused", "network") else "") + "。", detail=detail)
+
+
+class OpenAIStream:
+    """The chunks of a chat/completions stream put back into the JSON a plain request answers."""
+
+    def __init__(self) -> None:
+        self.text: List[str] = []
+        self.reasoning: List[str] = []
+        self.finish: Any = None
+        self.usage: Any = None
+        self.calls: Dict[int, Dict[str, Any]] = {}
+        self.done = False
+
+    def take(self, chunk: Dict[str, Any]) -> None:
+        if chunk.get("error"):
+            raise _stream_error(chunk["error"])
+        if isinstance(chunk.get("usage"), dict):
+            self.usage = chunk["usage"]
+        choices = chunk.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return                                   # (the usage event has no choices)
+        choice = choices[0]
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+        if isinstance(delta.get("content"), str):
+            self.text.append(delta["content"])
+        if isinstance(delta.get("reasoning_content"), str):
+            self.reasoning.append(delta["reasoning_content"])
+        for n, piece in enumerate(delta.get("tool_calls") or []):
+            if not isinstance(piece, dict):
+                continue
+            at = piece["index"] if isinstance(piece.get("index"), int) else n
+            call = self.calls.setdefault(at, {"id": "", "name": "", "arguments": ""})
+            fn = piece.get("function") if isinstance(piece.get("function"), dict) else {}
+            for name, value in (("id", piece.get("id")), ("name", fn.get("name"))):
+                if isinstance(value, str) and value and value != call[name]:   # (some gateways repeat them in every chunk)
+                    call[name] += value
+            if isinstance(fn.get("arguments"), str):
+                call["arguments"] += fn["arguments"]
+        if choice.get("finish_reason"):
+            self.finish = choice["finish_reason"]
+
+    def answer(self) -> Dict[str, Any]:
+        msg: Dict[str, Any] = {"role": "assistant", "content": "".join(self.text) or None}
+        if self.reasoning:
+            msg["reasoning_content"] = "".join(self.reasoning)
+        if self.calls:
+            msg["tool_calls"] = [{"id": c["id"] or None, "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                                 for _, c in sorted(self.calls.items())]
+        data: Dict[str, Any] = {"choices": [{"index": 0, "message": msg, "finish_reason": self.finish}]}
+        if self.usage is not None:
+            data["usage"] = self.usage
+        return data
+
+    @property
+    def whole(self) -> bool:
+        """``[DONE]`` came, or at least the finish reason (a server that closes without ``[DONE]``)."""
+        return self.done or self.finish is not None
+
+
+class AnthropicStream:
+    """The events of a messages stream put back into the JSON a plain request answers: every block, thinking and
+    redacted thinking with their signatures included, as the server would have answered it."""
+
+    def __init__(self) -> None:
+        self.blocks: Dict[int, Dict[str, Any]] = {}
+        self.partial: Dict[int, List[str]] = {}       # a tool_use's input as it comes, in pieces of JSON text
+        self.message: Dict[str, Any] = {}
+        self.usage: Dict[str, Any] = {}
+        self.stop_reason: Any = None
+        self.done = False
+
+    def take(self, event: Dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "error":
+            raise _stream_error(event.get("error"))
+        if kind == "message_start":
+            message = event.get("message") if isinstance(event.get("message"), dict) else {}
+            self.message = {k: v for k, v in message.items() if k not in ("content", "usage")}
+            self.usage.update(message.get("usage") if isinstance(message.get("usage"), dict) else {})
+        elif kind == "content_block_start":
+            at, block = event.get("index"), event.get("content_block")
+            if isinstance(at, int) and isinstance(block, dict):
+                self.blocks[at] = _copy_block(block)
+        elif kind == "content_block_delta":
+            at, delta = event.get("index"), event.get("delta")
+            block = self.blocks.get(at) if isinstance(at, int) else None
+            if block is None or not isinstance(delta, dict):
+                return
+            what = delta.get("type")
+            for name, field_name in (("text_delta", "text"), ("thinking_delta", "thinking"), ("signature_delta", "signature")):
+                if what == name and isinstance(delta.get(field_name), str):
+                    block[field_name] = str(block.get(field_name) or "") + delta[field_name]
+            if what == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                self.partial.setdefault(at, []).append(delta["partial_json"])
+        elif kind == "content_block_stop":
+            if isinstance(event.get("index"), int):
+                self._finish(event["index"])
+        elif kind == "message_delta":
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+            if delta.get("stop_reason"):
+                self.stop_reason = delta["stop_reason"]
+            usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+            self.usage.update({k: v for k, v in usage.items() if v is not None})   # (the counts so far, not more of them)
+        elif kind == "message_stop":
+            self.done = True
+
+    def _finish(self, at: int) -> None:
+        pieces = self.partial.pop(at, None)
+        block = self.blocks.get(at)
+        if pieces is None or block is None:
+            return
+        raw = "".join(pieces)
+        if not raw.strip():
+            return                                    # (no arguments: the ``{}`` of content_block_start stays)
+        try:
+            block["input"] = json.loads(raw)
+        except ValueError:
+            block["input"] = raw                      # (cut off by max_tokens: ``_anthropic_reply`` makes it ``_raw``)
+
+    def answer(self) -> Dict[str, Any]:
+        for at in list(self.partial):
+            self._finish(at)
+        blocks = [b for _, b in sorted(self.blocks.items()) if not (b.get("type") == "text" and not b.get("text"))]
+        return {**self.message, "type": "message", "role": "assistant", "content": blocks,
+                "stop_reason": self.stop_reason, "usage": dict(self.usage)}
+
+    @property
+    def whole(self) -> bool:
+        return self.done or self.stop_reason is not None
+
+
+def _copy_block(block: Dict[str, Any]) -> Dict[str, Any]:
+    return json.loads(json.dumps(block))
+
+
+def _looks_like_events(raw: bytes) -> bool:
+    """An answer that is not JSON begins as server-sent events do (a field or a comment)."""
+    return raw.lstrip(b"\xef\xbb\xbf \t\r\n").startswith((b"data:", b"event:", b":"))
+
+
+def _socket_of(answer: Any) -> Any:
+    """The socket under an ``http.client`` answer (for its read timeout), or None where it cannot be reached."""
+    raw = getattr(getattr(answer, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    return sock if callable(getattr(sock, "settimeout", None)) else None
+
+
 # ── the client ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Client:
     def __init__(self, settings: Any, sleep: Callable[[float], None] = time.sleep) -> None:
         self.provider = dict(settings.provider)   # the key FILE's path is in here, never the key
         self._sleep = sleep
-        self._dropped: set = set()                 # optional request fields this server does not know
-        self._timing: Dict[str, Any] = {}          # the attempt being made (see the module's note on timing)
+        self._dropped: set = set()                 # optional request fields this server does not know (``_optional_in``)
+        self._taken: set = set()                   # … and the ones a request that was answered carried: it does know them
+        self._lock = threading.Lock()              # the looks ask from several threads: both sets are read and written under it
+        self._gate = RateGate()                    # … and one cooldown after a 429 / 529 (``variant`` clients share it)
+
+    def variant(self, thinking: str) -> "Client":
+        """This client asking with another thinking level.  What was learnt about the server (``_dropped``, ``_taken``)
+        is the same sets for both, under one lock; a level this code does not know, or the one it already has, is this client itself."""
+        if thinking not in THINKING_LEVELS or thinking == self.provider.get("thinking"):
+            return self
+        other = Client.__new__(type(self))
+        other.__dict__.update(self.__dict__)       # (the same sets, lock, rate gate and ``_sleep``)
+        other.provider = {**self.provider, "thinking": thinking}
+        return other
+
+    def background(self) -> "Client":
+        """The client of the door's own looks: ``provider["background_thinking"]`` when it names a level, else this one.
+        A look is a session of its own from its first request to its last, so a conversation never changes level."""
+        return self.variant(str(self.provider.get("background_thinking") or ""))
+
+    def _off(self) -> frozenset:
+        with self._lock:
+            return frozenset(self._dropped)
+
+    def _drop(self, names: Any) -> None:
+        with self._lock:
+            self._dropped.update(names)
 
     def chat(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str = "auto") -> Reply:
-        """One request.  ``tool_choice="none"`` keeps the tool definitions but forbids calling them."""
-        started = time.monotonic()
-        failed: List[Dict[str, Any]] = []
-        retry_wait = 0.0
-        for attempt in (1, 2):
-            self._timing = {}
-            tried = time.monotonic()
+        """One request.  ``tool_choice="none"`` keeps the tool definitions but forbids calling them.
+
+        A timeout or a network error is asked again once.  A rate limit (429 / 529) is asked again after each of
+        ``rate_backoff_sec`` (2 s, 6 s, 15 s; the server's Retry-After when it is longer, ``rate_backoff_cap_sec`` at most),
+        and the wait is noted on the gate every thread of this client shares: a request that starts meanwhile waits it out
+        first instead of collecting a refusal of its own."""
+        waits, cap = self._rate_backoff()
+        ahead = self._gate.pause()
+        if ahead > 0:
+            self._sleep(ahead)
+        rate_tries = other_tries = 0
+        while True:
             try:
-                reply = self._request(system, messages, tools, tool_choice)
+                return self._request(system, messages, tools, tool_choice)
             except ModelError as e:
-                failed.append({"kind": e.kind, "status": e.status, "seconds": round(time.monotonic() - tried, 2)})
-                e.timing = {**self._timing, "attempts": attempt, "failed": failed,
-                            "retry_wait": round(retry_wait, 2), "total": round(time.monotonic() - started, 2)}
-                if attempt == 2 or e.kind not in RETRY_KINDS:
+                if e.kind == "rate":
+                    if rate_tries >= len(waits):
+                        raise
+                    pause = min(max(e.retry_after, waits[rate_tries]), cap)
+                    rate_tries += 1
+                    self._gate.hold(pause)
+                elif e.kind in RETRY_KINDS and not other_tries:
+                    other_tries, pause = 1, min(max(e.retry_after, RETRY_PAUSE), 10.0)
+                else:
                     raise
-                pause = min(max(e.retry_after, RETRY_PAUSE), 10.0)
-                retry_wait += pause
                 self._sleep(pause)
-                continue
-            reply.timing = {**self._timing, "attempts": attempt, "retry_wait": round(retry_wait, 2),
-                            "total": round(time.monotonic() - started, 2), **({"failed": failed} if failed else {})}
-            out = reply.usage.get("out") or 0
-            span = reply.timing.get("generate") if reply.timing.get("streamed") else reply.timing.get("wait")
-            if out and span and span > 0:
-                reply.timing["out_per_sec"] = round(out / span, 1)
-            return reply
-        raise AssertionError("unreachable")
+
+    def _rate_backoff(self) -> Tuple[Tuple[float, ...], float]:
+        """``(the waits after a rate limit, the longest one a Retry-After may ask for)``: the provider's, else the built-in ones."""
+        waits, cap = self.provider.get("rate_backoff_sec"), self.provider.get("rate_backoff_cap_sec")
+        if not (isinstance(waits, (list, tuple)) and all(_number(x) and x >= 0 for x in waits)):
+            waits = RATE_BACKOFF_SEC
+        cap = float(cap) if _number(cap) and cap > 0 else RATE_BACKOFF_CAP_SEC
+        return tuple(min(float(x), cap) for x in waits), cap
 
     def _key(self) -> str:
         path = str(self.provider.get("key_file") or "")
@@ -339,54 +696,136 @@ class Client:
         key = self._key()
         base = str(p["base_url"]).rstrip("/")
         anthropic = p["protocol"] == "anthropic"
-        for _ in range(3):   # again only after an optional field was dropped
-            built = time.monotonic()
-            body = self._anthropic_body(system, messages, tools, tool_choice) if anthropic \
-                else self._openai_body(system, messages, tools, tool_choice)
-            self._timing["build"] = round(self._timing.get("build", 0.0) + time.monotonic() - built, 3)
-            self._timing["messages"] = len(messages)
-            self._timing["images"] = sum(1 for m in messages for b in _blocks(m) if b.get("type") == "image") \
-                + sum(len(b.get("images") or []) for m in messages for b in _blocks(m) if b.get("type") == "tool_result")
+        trial: List[str] = []                # optional fields a 400 that named nothing may have been about: ONE request
+        refused: Optional[ModelError] = None  # goes without any optional field to learn whether they were
+        for _ in range(len(OPTIONAL_FIELDS) + 5):   # again only after an optional field was dropped (or left out to see)
+            off = EVERY_OPTIONAL if trial else self._off()
+            body = self._anthropic_body(system, messages, tools, tool_choice, off) if anthropic \
+                else self._openai_body(system, messages, tools, tool_choice, off)
+            self._ask_stream(body, anthropic, self._off())   # (streaming is no "optional field": a trial streams as well)
             headers = {"x-api-key": key, "anthropic-version": "2023-06-01"} if anthropic \
                 else {"Authorization": "Bearer " + key}
             try:
-                data = self._post(base + ("/v1/messages" if anthropic else "/chat/completions"), headers, body, key, anthropic)
+                data = self._post(base + ("/v1/messages" if anthropic else "/chat/completions"), headers, body, key)
             except ModelError as e:
-                bad = [f for f in OPTIONAL_FIELDS if f in body and f in e.detail.lower()] if e.status == 400 else []
-                if not bad:
+                if e.status != 400:
                     raise
-                self._dropped.update(bad)
-                self._timing["field_retries"] = self._timing.get("field_retries", 0) + 1
+                named = self._stream_named(body, e.detail)
+                if named:                    # a server that does not stream (or not with ``stream_options``)
+                    self._drop([named])
+                    continue
+                if refused is not None:      # refused without the extras as well: they were not the reason
+                    raise refused
+                detail, sent = e.detail.lower(), _optional_in(body)
+                bad = [name for name in sent if any(word in detail for word in NAMED_BY[name.split(".")[0]])]
+                if bad:
+                    self._drop(bad)
+                    continue
+                with self._lock:             # (a field this server has answered before is not what it refuses now)
+                    trial = [name for name in sent if name not in self._taken] if anthropic else []
+                if not trial:
+                    raise
+                refused = e
                 continue
+            with self._lock:
+                self._dropped.update(trial)  # answered without them: this server does not take them
+                self._taken.update(_optional_in(body))
             return self._anthropic_reply(data) if anthropic else self._openai_reply(data)
         raise ModelError("refused", "模型不接受这次请求。")
 
-    def _post(self, url: str, headers: Dict[str, str], body: Dict[str, Any], key: str,
-              anthropic: bool = False) -> Dict[str, Any]:
+    # ── streaming ──
+    def _ask_stream(self, body: Dict[str, Any], anthropic: bool, off: Any) -> None:
+        """``"stream": true`` (and on the openai protocol ``stream_options``) unless switched off or refused before."""
+        if not self.provider.get("stream", True) or "stream" in off:
+            return
+        body["stream"] = True
+        if not anthropic and "stream_options" not in off:
+            body["stream_options"] = {"include_usage": True}
+
+    @staticmethod
+    def _stream_named(body: Dict[str, Any], detail: str) -> str:
+        """Which streaming field a 400 is about: ``stream_options`` first (the request is made again streaming without
+        it), else ``stream`` (made again without streaming); "" when it names neither or none was sent."""
+        if "stream_options" in body and NAMES_STREAM_OPTIONS.search(detail or ""):
+            return "stream_options"
+        if body.get("stream") and NAMES_STREAM.search(detail or ""):
+            return "stream"
+        return ""
+
+    def _idle(self) -> float:
+        idle = self.provider.get("stream_idle_sec")
+        return float(idle) if _number(idle) and idle > 0 else STREAM_IDLE_SEC
+
+    def _read_stream(self, answer: Any, anthropic: bool, raw: Optional[bytes] = None) -> Dict[str, Any]:
+        """The events of a streamed answer, read as they come, put back together into the JSON of a plain answer.  Every
+        read may wait ``stream_idle_sec`` (the socket's timeout from here on), all of it is at most ``ANSWER_MAX``.
+        ``raw``: the bytes of an answer that was read whole already (events under another Content-Type)."""
+        idle = self._idle()
+        if raw is None:
+            sock = _socket_of(answer)
+            if sock is not None:
+                sock.settimeout(idle)
+            read = lambda: answer.read1(STREAM_READ)   # noqa: E731
+        else:
+            pieces = iter((raw,))
+            read = lambda: next(pieces, b"")           # noqa: E731
+        parser, built = SSEParser(), (AnthropicStream() if anthropic else OpenAIStream())
+        total = 0
+
+        def take(events: List[Tuple[str, str]], last: bool) -> None:
+            for name, data in events:
+                if built.done:
+                    return
+                if not anthropic and data.strip() == "[DONE]":
+                    built.done = True
+                    return
+                try:
+                    event = json.loads(data)
+                except ValueError:
+                    if last:                         # (the stream ended in the middle of it)
+                        raise ModelError("network", "模型的流式答复中途断了（最后一段不完整）。")
+                    raise ModelError("bad_answer", "模型的流式答复读不懂（有一段不是 JSON）。")
+                if not isinstance(event, dict):
+                    raise ModelError("bad_answer", "模型的流式答复读不懂。")
+                if anthropic and name == "error" and "type" not in event:
+                    event = {"type": "error", "error": event.get("error", event)}
+                built.take(event)
+
+        try:
+            while not built.done:
+                chunk = read()
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > ANSWER_MAX:
+                    raise ModelError("bad_answer", "模型的答复太长，没有读完。")
+                take(parser.feed(chunk), False)
+            if not built.done:
+                take(parser.close(), True)
+        except (socket.timeout, TimeoutError):
+            raise ModelError("timeout", f"模型的流式答复停了 {idle:g} 秒没有新内容。")
+        except (OSError, http.client.HTTPException) as e:   # (a dropped connection, a chunk cut off)
+            raise ModelError("network", f"跟模型的连接断了（流式答复中途，{type(e).__name__}）。")
+        if not built.whole:
+            raise ModelError("network", "模型的流式答复中途断了（没有收到结尾）。")
+        return built.answer()
+
+    def _post(self, url: str, headers: Dict[str, str], body: Dict[str, Any], key: str) -> Dict[str, Any]:
         timeout = float(self.provider.get("timeout_sec") or 120)
-        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        self._timing["bytes"] = len(payload)
-        streamed = bool(body.get("stream"))
-        request = urllib.request.Request(url, data=payload, method="POST",
+        streaming = bool(body.get("stream"))
+        request = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
                                          headers={**headers, "Content-Type": "application/json",
-                                                  "Accept": "text/event-stream" if streamed else "application/json",
+                                                  "Accept": "text/event-stream" if streaming else "application/json",
                                                   "User-Agent": "webot-agent/1"})
         opener = urllib.request.build_opener() if self.provider.get("proxy") == "env" \
             else urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        sent = time.monotonic()
         try:
             with opener.open(request, timeout=timeout) as answer:
-                headed = time.monotonic()
-                self._timing["wait"] = round(headed - sent, 2)
-                kind = str(answer.headers.get("Content-Type") or "").lower()
-                if streamed and "text/event-stream" in kind:
-                    data = self._read_stream(answer, anthropic, sent, sent + timeout * STREAM_TOTAL_FACTOR, key)
-                    self._timing["read"] = round(time.monotonic() - headed, 2)
-                    return data
-                raw = answer.read(ANSWER_MAX + 1)
-                self._timing["read"] = round(time.monotonic() - headed, 2)
+                content_type = answer.headers.get_content_type() if answer.headers is not None else ""
+                if content_type == "text/event-stream":   # (asked for or not: read as what it is)
+                    return self._read_stream(answer, self.provider.get("protocol") == "anthropic")
+                raw = answer.read(ANSWER_MAX + 1)   # a server that does not stream answers JSON: read as before
         except urllib.error.HTTPError as e:
-            self._timing["wait"] = round(time.monotonic() - sent, 2)
             try:
                 detail = e.read(2000).decode("utf-8", "replace")
             except Exception:
@@ -412,6 +851,8 @@ class Client:
         try:
             data = json.loads(raw.decode("utf-8"))
         except ValueError:
+            if streaming and _looks_like_events(raw):   # a gateway that streams under another Content-Type
+                return self._read_stream(None, self.provider.get("protocol") == "anthropic", raw)
             raise ModelError("bad_answer", "模型的答复读不懂（不是完整的 JSON，可能被截断了）。")
         if not isinstance(data, dict):
             raise ModelError("bad_answer", "模型的答复读不懂。")
@@ -432,151 +873,13 @@ class Client:
         shown = f"：{detail}" if detail and kind in ("refused", "network") else ""
         return ModelError(kind, f"{said}（HTTP {status}）{shown}。", detail=detail, status=status, retry_after=retry_after)
 
-    # ── the event stream ──
-    def _events(self, answer: Any, deadline: float, key: str):
-        """The JSON of each ``data:`` event of a server-sent event stream (``[DONE]`` ends it)."""
-        total, lines = 0, []
-        while True:
-            if time.monotonic() > deadline:
-                raise ModelError("timeout", "模型的答复太慢，流式输出超过了总时限，没有读完。")
-            line = answer.readline(STREAM_LINE_MAX + 1)
-            total += len(line)
-            if total > ANSWER_MAX or len(line) > STREAM_LINE_MAX:
-                raise ModelError("bad_answer", "模型的答复太长，没有读。")
-            text = line.decode("utf-8", "replace").rstrip("\r\n") if line else ""
-            if text.startswith("data:"):
-                lines.append(text[5:].lstrip(" "))
-                continue
-            if text and line:                                 # (event:, id:, retry:, a comment: nothing to read)
-                continue
-            if lines:                                         # a blank line (or the end) closes an event
-                data, lines = "\n".join(lines), []
-                if data.strip() == "[DONE]":
-                    return
-                try:
-                    event = json.loads(data)
-                except ValueError:
-                    raise ModelError("bad_answer", "模型的流式答复读不懂（有一段不是 JSON）。")
-                if isinstance(event, dict):
-                    self._stream_error(event, key)
-                    yield event
-            if not line:
-                return
-
-    @staticmethod
-    def _stream_error(event: Dict[str, Any], key: str) -> None:
-        """An error sent inside the stream (the status was already 200): the same ModelError as an HTTP one."""
-        error = event.get("error")
-        if event.get("type") != "error" and not error:
-            return
-        error = error if isinstance(error, dict) else {"message": str(error)}
-        detail = " ".join(str(error.get("message") or error.get("type") or "").replace(key, "***").split())[:300]
-        kind = {"overloaded_error": "rate", "rate_limit_error": "rate", "api_error": "network",
-                "authentication_error": "auth", "permission_error": "auth"}.get(str(error.get("type") or ""), "network")
-        said = {"rate": "模型那边限流了，请求太频繁", "auth": "密钥不对，或者没有权限"}.get(kind, "模型的服务器在输出途中出错了")
-        raise ModelError(kind, f"{said}（流式输出中）" + (f"：{detail}。" if detail and kind == "network" else "。"), detail=detail)
-
-    def _mark(self, sent: float, answer: bool) -> None:
-        now = time.monotonic()
-        if "first_token" not in self._timing:
-            self._timing["first_token"] = round(now - sent, 2)
-            self._first = now
-        if answer and "first_answer" not in self._timing:
-            self._timing["first_answer"] = round(now - sent, 2)
-        self._last = now
-
-    def _read_stream(self, answer: Any, anthropic: bool, sent: float, deadline: float, key: str) -> Dict[str, Any]:
-        """The events put back together into the answer a plain request gets (then read by ``_openai_reply`` /
-        ``_anthropic_reply`` as always)."""
-        self._timing["streamed"] = True
-        self._first = self._last = 0.0
-        data = self._anthropic_stream(answer, sent, deadline, key) if anthropic else self._openai_stream(answer, sent, deadline, key)
-        if self._first:
-            self._timing["generate"] = round(self._last - self._first, 2)
-        return data
-
-    def _openai_stream(self, answer: Any, sent: float, deadline: float, key: str) -> Dict[str, Any]:
-        text, reasoning, calls, finish, usage, seen = [], [], {}, None, {}, False
-        for event in self._events(answer, deadline, key):
-            seen = True
-            if isinstance(event.get("usage"), dict):
-                usage = event["usage"]
-            for choice in event.get("choices") or []:
-                if not isinstance(choice, dict) or choice.get("index", 0) != 0:
-                    continue
-                if isinstance(choice.get("usage"), dict):          # (Kimi puts it here, in the last piece)
-                    usage = choice["usage"]
-                finish = choice.get("finish_reason") or finish
-                delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-                if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
-                    reasoning.append(delta["reasoning_content"])
-                    self._mark(sent, False)
-                if isinstance(delta.get("content"), str) and delta["content"]:
-                    text.append(delta["content"])
-                    self._mark(sent, True)
-                for n, piece in enumerate(delta.get("tool_calls") or []):
-                    if not isinstance(piece, dict):
-                        continue
-                    slot = calls.setdefault(piece.get("index", n), {"id": "", "name": "", "args": []})
-                    fn = piece.get("function") if isinstance(piece.get("function"), dict) else {}
-                    slot["id"] = slot["id"] or str(piece.get("id") or "")
-                    if isinstance(fn.get("name"), str) and fn["name"] and not slot["name"]:
-                        slot["name"] = fn["name"]
-                    if isinstance(fn.get("arguments"), str):
-                        slot["args"].append(fn["arguments"])
-                    self._mark(sent, True)
-        if not seen:
-            raise ModelError("bad_answer", "模型的流式答复是空的。")
-        message: Dict[str, Any] = {"content": "".join(text)}
-        if reasoning:
-            message["reasoning_content"] = "".join(reasoning)
-        if calls:
-            message["tool_calls"] = [{"id": c["id"] or None, "type": "function",
-                                      "function": {"name": c["name"], "arguments": "".join(c["args"])}}
-                                     for _, c in sorted(calls.items(), key=lambda kv: kv[0] if isinstance(kv[0], int) else 0)]
-        return {"choices": [{"message": message, "finish_reason": finish}], "usage": usage}
-
-    def _anthropic_stream(self, answer: Any, sent: float, deadline: float, key: str) -> Dict[str, Any]:
-        blocks: Dict[int, Dict[str, Any]] = {}
-        partial: Dict[int, List[str]] = {}
-        stop, usage, seen = None, {}, False
-        for event in self._events(answer, deadline, key):
-            seen = True
-            kind = event.get("type")
-            if kind == "message_start":
-                usage.update((event.get("message") or {}).get("usage") or {})
-            elif kind == "content_block_start" and isinstance(event.get("content_block"), dict):
-                blocks[int(event.get("index", len(blocks)))] = dict(event["content_block"])
-            elif kind == "content_block_delta" and isinstance(event.get("delta"), dict):
-                i, delta = int(event.get("index", 0)), event["delta"]
-                block = blocks.setdefault(i, {"type": "text", "text": ""})
-                if delta.get("type") == "text_delta":
-                    block["text"] = block.get("text", "") + str(delta.get("text") or "")
-                    self._mark(sent, True)
-                elif delta.get("type") == "input_json_delta":
-                    partial.setdefault(i, []).append(str(delta.get("partial_json") or ""))
-                    self._mark(sent, True)
-                elif delta.get("type") == "thinking_delta":
-                    block["thinking"] = block.get("thinking", "") + str(delta.get("thinking") or "")
-                    self._mark(sent, False)
-                elif delta.get("type") == "signature_delta":
-                    block["signature"] = str(delta.get("signature") or "")
-            elif kind == "message_delta":
-                stop = (event.get("delta") or {}).get("stop_reason") or stop
-                usage.update(event.get("usage") or {})
-        if not seen:
-            raise ModelError("bad_answer", "模型的流式答复是空的。")
-        for i, pieces in partial.items():
-            raw = "".join(pieces)
-            try:
-                blocks[i]["input"] = json.loads(raw) if raw.strip() else {}
-            except ValueError:
-                blocks[i]["input"] = raw            # (read as {"_raw": …} by _anthropic_reply)
-        return {"content": [blocks[i] for i in sorted(blocks)], "stop_reason": stop, "usage": usage}
-
     # ── openai ──
-    def _openai_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str) -> Dict[str, Any]:
+    def _openai_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str,
+                     off: Any = None) -> Dict[str, Any]:
+        """``thinking``: ``off`` sends ``{"type": "disabled"}``; ``default`` and ``low`` name nothing (these endpoints have
+        no common word for "a little").  ``temperature`` is 0 unless the provider names another."""
         p = self.provider
+        off = self._off() if off is None else off
         body: Dict[str, Any] = {"model": p["model"], "messages": _to_openai(system, messages, bool(p.get("vision", True))),
                                 "max_tokens": p["max_tokens"]}
         if tools:
@@ -584,14 +887,10 @@ class Client:
                              for t in tools]
             if tool_choice == "none":
                 body["tool_choice"] = "none"
-        if p.get("thinking", "off") == "off" and "thinking" not in self._dropped:
+        if p.get("thinking", "off") == "off" and "thinking.disabled" not in off:
             body["thinking"] = {"type": "disabled"}
-        if p.get("temperature", 0) is not None and "temperature" not in self._dropped:
-            body["temperature"] = p.get("temperature", 0)
-        if p.get("stream") is True:
-            body["stream"] = True
-            if "stream_options" not in self._dropped:
-                body["stream_options"] = {"include_usage": True}
+        if "temperature" not in off:
+            body["temperature"] = 0 if p.get("temperature") is None else p["temperature"]
         return body
 
     @staticmethod
@@ -620,20 +919,38 @@ class Client:
         extra = {"reasoning_content": msg["reasoning_content"]} if isinstance(msg.get("reasoning_content"), str) \
             and msg["reasoning_content"] else {}
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        return Reply(text, calls, _neutral(text, calls, extra, stop),
-                     {"in": int(usage.get("prompt_tokens") or 0), "out": int(usage.get("completion_tokens") or 0)}, stop)
+        used = {"in": int(usage.get("prompt_tokens") or 0), "out": int(usage.get("completion_tokens") or 0)}
+        details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+        cached = _whole(details.get("cached_tokens")) or _whole(usage.get("prompt_cache_hit_tokens"))
+        if cached:                                          # (P9.1: part of ``in``, read from the server's prompt cache)
+            used["cache_read"] = cached
+        return Reply(text, calls, _neutral(text, calls, extra, stop), used, stop)
 
     # ── anthropic ──
-    def _anthropic_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str) -> Dict[str, Any]:
+    def _anthropic_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str,
+                        off: Any = None) -> Dict[str, Any]:
+        """``off``: the optional fields to leave out (what the server refused before; None = what this client remembers)."""
         p = self.provider
+        off = self._off() if off is None else off
         body: Dict[str, Any] = {"model": p["model"], "max_tokens": p["max_tokens"], "system": system,
                                 "messages": _to_anthropic(messages, bool(p.get("vision", True)))}
         if tools:
             body["tools"] = [{"name": t.name, "description": t.about, "input_schema": t.schema} for t in tools]
             if tool_choice == "none":
                 body["tool_choice"] = {"type": "none"}
-        if p.get("stream") is True:
-            body["stream"] = True
+        level = p.get("thinking", "default")
+        budget = LOW_BUDGET if level == "low" else _whole(p.get("thinking_budget")) if level == "default" else 0
+        if level == "off" and "thinking.disabled" not in off:
+            body["thinking"] = {"type": "disabled"}
+        elif budget and "thinking.enabled" not in off and _whole(p.get("max_tokens")) > budget:
+            body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        elif level in ("off", "low") and "output_config" not in off:
+            body["output_config"] = {"effort": "low"}       # the server refused the field above: its other word for "little"
+        thinks = (body.get("thinking") or {}).get("type") == "enabled"
+        if p.get("temperature") is not None and not thinks and "temperature" not in off:
+            body["temperature"] = p["temperature"]          # (a request that thinks takes no temperature of ours)
+        if p.get("prompt_cache", True) and "cache_control" not in off:
+            _mark_cache(body)
         return body
 
     @staticmethod
@@ -652,5 +969,8 @@ class Client:
         thinking = any(isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking") for b in blocks)
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         tokens_in = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        return Reply(text, calls, _neutral(text, calls, {"anthropic_content": blocks} if thinking else {}, stop),
-                     {"in": tokens_in, "out": int(usage.get("output_tokens") or 0)}, stop)
+        used = {"in": tokens_in, "out": int(usage.get("output_tokens") or 0)}
+        for name, key in (("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
+            if int(usage.get(key) or 0):                    # (in the trajectory: whether the prompt cache is being hit)
+                used[name] = int(usage.get(key) or 0)
+        return Reply(text, calls, _neutral(text, calls, {"anthropic_content": blocks} if thinking else {}, stop), used, stop)

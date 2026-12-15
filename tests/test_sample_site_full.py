@@ -216,7 +216,7 @@ def test_visual_index_uses_a_gzip_raw_body(monkeypatch):
 
 
 def test_old_upload_without_visual_and_old_limits_are_unchanged(tmp_path):
-    assert mac.MAX_STYLES == 60 and mac.FULL_MAX_STYLES == 1000
+    assert mac.MAX_STYLES == 60 and mac.FULL_MAX_STYLES == 3000
 
     class OldClient:
         def image_keys(self):
@@ -240,7 +240,8 @@ def test_main_full_does_not_construct_a_jst_runner(tmp_path, monkeypatch):
     (workspace / "kb" / "products.json").write_text(json.dumps(catalogue()), encoding="utf-8")
     config_file = tmp_path / "config.json"
     config_file.write_text(json.dumps({"prm_workspace": str(workspace), "sample_site": {
-        "url": "https://xuan.example.test", "token": TOKEN, "catalog": {"source": "full"}}}), encoding="utf-8")
+        "url": "https://xuan.example.test", "token": TOKEN, "catalog": {"source": "full", "order": "code"}}}),
+        encoding="utf-8")
     real_client_of = mac.client_of
     monkeypatch.setattr(mac, "client_of", lambda config: (object(), real_client_of(config)[1]))
     monkeypatch.setattr(mac, "jst_runner", lambda *a, **k: (_ for _ in ()).throw(AssertionError("JST runner used")))
@@ -254,3 +255,110 @@ def test_main_full_does_not_construct_a_jst_runner(tmp_path, monkeypatch):
     monkeypatch.setattr(mac, "build_catalog", fake_build)
     assert mac.main(["--config", str(config_file), "catalog", "--dry-run"]) == 0
     assert seen["jst"] is None and callable(seen["reserved"]) and seen["hat_index"] is not None
+    # by sales (the default) the runner is handed over; a computer without 聚水潭 still builds, by code
+    config_file.write_text(json.dumps({"prm_workspace": str(workspace), "sample_site": {
+        "url": "https://xuan.example.test", "token": TOKEN, "catalog": {"source": "full"}}}), encoding="utf-8")
+    monkeypatch.setattr(mac, "jst_runner", lambda *a, **k: "the runner")
+    assert mac.main(["--config", str(config_file), "catalog", "--dry-run"]) == 0 and seen["jst"] == "the runner"
+    monkeypatch.setattr(mac, "jst_runner", lambda *a, **k: (_ for _ in ()).throw(mac.SiteError("unconfigured", "没配")))
+    assert mac.main(["--config", str(config_file), "catalog", "--dry-run"]) == 0 and seen["jst"] is None
+
+
+def test_full_puts_the_colours_of_one_listing_on_one_card_and_keeps_the_newest(tmp_path, monkeypatch):
+    """聚水潭's 款号 is per colour here: four "styles" of one invented listing, an older listing and a newer one."""
+    hat, workspace = tmp_path / "hat-index", tmp_path / "workspace"
+    (hat / "images").mkdir(parents=True)
+    (workspace / "assets" / "products").mkdir(parents=True)
+    one, old, new = "390000000000000001", "390000000000000002", "390000000000000003"
+    rows = {  # style (= code here): (listing, colour, on sale on xhs)
+        "A7DEMO0100A": (one, "黑色", True), "A7DEMO0100B": (one, "米白", True), "A7DEMO0100C": (one, "焦糖", False),
+        "A7DEMO0100D": (one, "黑色", True),                                   # (a second 黑色 均码: stays its own card)
+        "A7DEMO0001A": (old, "藏青", True), "ACE7CN202612010001": (new, "酒红", True),
+    }
+    titles = {one: "ACE7CN 测试多色贝雷帽", old: "ACE7CN 测试老款礼帽", new: "ACE7CN 测试新款毛线帽"}
+
+    def listing(shop, item_id):
+        skus = [sku(f"{shop}-{code}", code, on_sale=(shop == "dy" or on_xhs))
+                for code, (owner, _colour, on_xhs) in rows.items() if owner == item_id]
+        return item(("7" if shop == "xhs" else "") + item_id, titles[item_id], skus, f"assets/products/{shop}-{item_id}.jpg")
+
+    products = {"version": 1, "synced_at": 1800000000.0, "platforms": {
+        shop: {"ok": True, "complete": True, "items": [listing(shop, i) for i in (one, old, new)]} for shop in ("dy", "xhs")}}
+    entries = []
+    for n, (code, (item_id, colour, _)) in enumerate(rows.items(), 1):
+        path = hat / "images" / f"sku-{n}.png"
+        path.write_bytes(png_bytes((25 * n, 200 - 20 * n, 90), 18))
+        entries.append({"kind": "sku", "style": code, "colour": colour, "codes": [code], "path": str(path)})
+        (workspace / f"assets/products/dy-{item_id}.jpg").write_bytes(png_bytes((1, 2, 3), 18))
+    conf = mac.settings_of({"sample_site": {"url": "https://xuan.example.test",
+                                            "catalog": {"source": "full", "extra_images": 0}}})
+    kwargs = dict(products=products, titles=[], entries=entries, hat_index=hat, reserved=None,
+                  skus={code: [{"code": code, "colour": colour, "spec": "均码"}] for code, (_, colour, _x) in rows.items()},
+                  local_image=lambda entry: b"", fetch=lambda url: b"", task_stage=SimpleNamespace(),
+                  draft_context=draft_context, visual=visual, platforms=platforms)
+    built = mac.build_full(conf, **kwargs)
+    styles = built["doc"]["styles"]
+    # newest codes first; the listing's dy+xhs colours are one card under its smallest code
+    assert [s["code"] for s in styles] == ["ACE7CN202612010001", "A7DEMO0100D", "A7DEMO0100C", "A7DEMO0100A", "A7DEMO0001A"]
+    card = styles[3]
+    assert [(c["name"], [z["sku"] for z in c["sizes"]]) for c in card["colours"]] == [
+        ("黑色", ["A7DEMO0100A"]), ("米白", ["A7DEMO0100B"])]
+    assert card["shops"] == ["dy", "xhs"] and styles[2]["shops"] == ["dy"]           # (焦糖 is not sold on xhs: apart)
+    assert [c["name"] for c in styles[1]["colours"]] == ["黑色"]                    # (the second 黑色 均码: apart)
+    assert {(r["code"], r["colour"]) for r in built["visual"]} >= {("A7DEMO0100A", "黑色"), ("A7DEMO0100A", "米白")}
+    assert not any(r["code"] == "A7DEMO0100B" for r in built["visual"])
+    assert built["map"]["A7DEMO0100B"]["item_id"] == one and built["map"]["xhs:A7DEMO0100B"]["item_id"] == "7" + one
+    assert built["map"]["A7DEMO0100B"]["style"] == "A7DEMO0100B"                    # (an order still names her own 款号)
+    assert {c["image"] for s in styles for c in s["colours"]} == set(built["images"])
+    assert any("2 个款号并成 1 张" in note for note in built["notes"])
+    shown = next(s for s in built["styles"] if s["code"] == "A7DEMO0100A")
+    assert shown["colours"] == ["黑色（均码）", "米白（均码）"] and shown["pictures"] == 2
+    from sample_site.catalog import validate_catalog
+    validate_catalog(built["doc"])
+
+    monkeypatch.setattr(mac, "FULL_MAX_STYLES", 4)                                  # the cap drops the oldest code
+    capped = mac.build_full(conf, **kwargs)
+    assert [s["code"] for s in capped["doc"]["styles"]] == ["ACE7CN202612010001", "A7DEMO0100D", "A7DEMO0100C", "A7DEMO0100A"]
+    assert any("排在最后的 1 款没放（A7DEMO0001A 起）" in note for note in capped["notes"])
+    assert any("这次没有各店的销量" in note for note in capped["notes"])
+    monkeypatch.setattr(mac, "FULL_MAX_STYLES", 3000)
+
+    # with the shops' sales: what sold most first (all shops together), the newest among equals; Taobao's own title
+    # and product id become other names of the card, a creator-only ("专属") title does not
+    asked = []
+
+    def jst(words):
+        asked.append(words)
+        shop = words[1].split("=")[1]
+        if shop == "XHS":
+            raise mac.SiteError("error", "虚构的没读成")
+        if shop == "DY":
+            return {"rows": [{"productId": one, "itemCode": "A7DEMO0100B", "title": titles[one], "sale30d": 40},
+                             {"productId": old, "itemCode": "NOT-IN-THE-INDEX", "title": titles[old], "sale30d": 90}]}
+        return {"rows": [{"productId": "730000000001", "itemCode": "A7DEMO0100A", "styleCode": "A7DEMO0100A",
+                          "title": "淘宝店 复古羊毛\u200b贝雷帽  女", "sale30d": 70},
+                         {"productId": "730000000002", "itemCode": "A7DEMO0100A", "title": "老师专属 贝雷帽", "sale30d": 1},
+                         {"productId": "730000000009", "itemCode": "NOBODY", "title": "别的东西", "sale30d": 999}]}
+
+    sold = mac.build_full(conf, jst=jst, sleep=lambda seconds: None, **kwargs)
+    assert asked == [["shop-goods", f"--platform={shop}", "--all"] for shop in ("DY", "XHS", "TB")]
+    assert [(s["code"], s["sales"]) for s in sold["styles"]] == [
+        ("A7DEMO0100A", 111), ("A7DEMO0001A", 90), ("ACE7CN202612010001", 0), ("A7DEMO0100D", 0), ("A7DEMO0100C", 0)]
+    card = sold["doc"]["styles"][0]
+    assert card["aka"] == ["淘宝店 复古羊毛 贝雷帽 女", one, "7" + one, "730000000001", "730000000002"]
+    assert "sales" not in card and all("sales" not in s for s in sold["doc"]["styles"])   # (never sent to the site)
+    assert any("小红书店的销量这次读不到" in note for note in sold["notes"])
+    assert not any("这次没有各店的销量" in note for note in sold["notes"])
+    validate_catalog(sold["doc"])
+    # the 货盘 names another 抖店 listing of a hat than the one the catalogue chose: found by that listing's codes
+    twin = "390000000000000009"
+    products["platforms"]["dy"]["items"].append(item(twin, "ACE7CN 测试老款礼帽 第二个链接", [
+        {"id": "dy-twin", "name": "藏青/均码", "price": "199.00", "code": "A7DEMO0001A", "on_sale": False}],
+        f"assets/products/dy-{old}.jpg"))
+    huopan = tmp_path / "items.json"
+    huopan.write_text(json.dumps([{"n": 7, "dy": twin, "short": "测试老款礼帽"}]), encoding="utf-8")
+    numbered = mac.build_full({**conf, "catalog": {**conf["catalog"], "huopan_file": str(huopan)}}, **kwargs)
+    assert [(s["code"], s.get("no"), s["group"]) for s in numbered["doc"]["styles"]][0] == ("A7DEMO0001A", 7, "主推货盘")
+    assert not any("对上" in note for note in numbered["notes"])
+    by_code = mac.build_full({**conf, "catalog": {**conf["catalog"], "order": "code"}}, jst=jst, **kwargs)
+    assert [s["code"] for s in by_code["doc"]["styles"]][0] == "ACE7CN202612010001" and len(asked) == 3

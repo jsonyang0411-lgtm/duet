@@ -2,6 +2,141 @@
 
 给部署的同事看：照着做就能把网站放到公网上。整份程序只有这一个文件夹，不需要仓库里别的东西。
 
+## 0. Ubuntu 24.04 生产部署（P4 推荐）
+
+目标规格：4 vCPU / 8 GiB / 80 GiB，无 GPU。生产进程固定为 **gunicorn 单进程、4 线程**，不能用多 worker：SQLite 写入要串行，`/admin/compare` 的临时对比内容也只留在当前进程。
+
+### 0.1 首次安装
+
+在仓库根目录执行：
+
+```bash
+sudo bash sample_site/deploy/setup-ubuntu.sh
+```
+
+脚本会安装 Python venv、gunicorn 和 sqlite3，创建 `samplesite` 系统用户，并把程序放到 `/opt/sample-site/sample_site`。它**不会覆盖**已有数据库或 `/etc/sample-site/site.env`。
+
+- 数据：`/var/lib/sample-site/`，目录 0700，数据库由服务以 0600 权限创建。
+- 配置：`/etc/sample-site/site.env`，root 所有、0600。首次安装时生成独立的随机 32 字节管理 Token 和后台登录口令，二者都从安全随机数生成，**脚本不打印明文**。
+- 服务只监听 `127.0.0.1:8088`，公网入口由 Caddy 或 nginx 提供。
+
+编辑 `SAMPLE_SITE_PUBLIC_URL` 后启动：
+
+```bash
+sudo nano /etc/sample-site/site.env       # 只改公网地址，不把文件内容贴到聊天或文档里
+sudo systemctl enable --now sample-site sample-site-backup.timer
+sudo systemctl status sample-site --no-pager
+curl http://127.0.0.1:8088/healthz        # 应回 ok
+```
+
+部署模板位于 `sample_site/deploy/`：
+
+| 文件 | 用途 |
+|---|---|
+| `sample-site.service` | `gunicorn -w 1 --threads 4`，运行 `sample_site.wsgi:application` |
+| `sample-site-backup.service` / `.timer` | 每天安全热备 |
+| `backup-sqlite.sh` | SQLite `.backup` 热备与 14 天清理 |
+| `Caddyfile.template` | 域名自动 HTTPS / 无域名端口测试 |
+| `nginx.conf.template` | nginx 备选，16M 请求上限、转发协议头、后台禁缓存 |
+| `setup-ubuntu.sh` | 非破坏性初始化 |
+
+### 0.2 域名自动 HTTPS（微信内打开强烈推荐）
+
+1. 把 `xuan.example.com` 换成实际域名，DNS 指向服务器，安全组放行 80/443；域名备案按第 6 节处理。
+2. `SAMPLE_SITE_PUBLIC_URL=https://xuan.example.com`。
+3. 安装 Caddy，复制模板并替换域名：
+
+```bash
+sudo apt install caddy
+sudo cp sample_site/deploy/Caddyfile.template /etc/caddy/Caddyfile
+sudo nano /etc/caddy/Caddyfile              # 替换 xuan.example.com
+sudo systemctl reload caddy
+curl https://xuan.example.com/healthz
+```
+
+模板没有访问日志，限制请求体 16M，`/admin` 禁止缓存。正式发链接前，先在公司微信里实际打开一次，确认没有域名警告页。
+
+### 0.3 无域名纯端口测试（仅临时联调）
+
+把 Caddy 模板第二段改成 `http://<SERVER_IP>:<HTTP_PORT>`，并将 `SAMPLE_SITE_PUBLIC_URL` 写成同一地址。开放的安全组端口只选实际测试端口，应用本身仍只绑定回环地址。
+
+也可用 `nginx.conf.template`：替换域名和证书路径；无域名时按文件末尾注释改成测试端口。模板已包含 16M 上限、10 秒收包超时、`X-Forwarded-Proto`、`/admin` 禁缓存和关闭访问日志。
+
+**裸 HTTP 只用于临时测试，不正式发给达人。** 测试完改回域名 HTTPS 并重启服务。
+
+### 0.4 每日热备与恢复
+
+```bash
+sudo systemctl list-timers sample-site-backup.timer
+sudo systemctl start sample-site-backup.service       # 手动验证一次热备
+ls -l /var/lib/sample-site/backups/                   # 文件 0600、目录 0700
+```
+
+脚本使用 `sqlite3 .backup`，不用停服务，保留最近 14 天。备份含当时的完整收件信息，不得同步到公共网盘或群聊。恢复时先停止服务，把选定备份复制为 `/var/lib/sample-site/sample_site.db`，所有者改为 `samplesite:samplesite`、权限 0600，再启动服务。
+
+### 0.5 店里 Windows 对接与 full 同步
+
+1. 用安全方式把 `site.env` 里的管理 Token 转给运营（不要打印、发群或写进文档），写入：
+
+   ```text
+   C:\Users\<WINDOWS_USER>\.claude-relay\sample-site.token
+   ```
+
+   文件只放一行 Token，并限制为当前 Windows 用户可读。后台 `/admin` 登录使用另一个独立口令，不与管理 Token 混用。
+
+2. 在 `C:\Users\<WINDOWS_USER>\.claude-relay\config.json` 合并以下配置（保留原有平台、独享款和图库配置）：
+
+   ```json
+   {
+     "sample_site": {
+       "url": "https://xuan.example.com",
+       "token_file": "C:\\Users\\<WINDOWS_USER>\\.claude-relay\\sample-site.token",
+       "catalog": {"source": "full"}
+     },
+     "agent": {
+       "site_poll_minutes": 3,
+       "site_tiers": {
+         "dy": {"coop_a_min": 50000, "coop_b_min": 5000, "low_max_sales": 250000, "mid_max_sales": 1000000,
+                "low_items": 5, "mid_items": 14, "high_items": 99},
+         "xhs": {"coop_a_min": 50000, "coop_b_min": 5000, "low_max_sales": 500000, "mid_max_sales": 1000000,
+                 "low_items": 5, "mid_items": 14, "high_items": 99},
+         "default_items": 5,
+         "auto_ok_max_items": 5
+       }
+     }
+   }
+   ```
+
+   `site_tiers` 可以整段不写，上面就是默认值。三档怎么分（`site_tier_check`）：
+
+   | 档位 | 条件 | 能选几顶 |
+   |---|---|---|
+   | A 档 | 近 30 天在我们店的净成交 ≥ `coop_a_min` 元（聚水潭「我的达人」的合作数据） | `high_items`，99 = 不限，页面不显示上限 |
+   | B 档 | 净成交 ≥ `coop_b_min`，或者她自己的平台销量（抖音近 30 日销售总额 / 小红书直播场均）≥ `low_max_sales` | `mid_items` |
+   | C 档 | 其余，以及查不到数据的 | `low_items` |
+
+   平台销量再高（≥ `mid_max_sales`），没在我们店卖出过也只到 B 档，Agent 会提醒店主「要不要破例给 A 档由老板定」。合作成交读不到时最高推荐到 B 档。顶数超过 `auto_ok_max_items` 的链接不自动发，先出确认卡给店主。
+
+3. 先只读试生成，核对款数、颜色图、双平台映射及独享款排除；**不要跳过 dry-run**：
+
+   ```bat
+   python -X utf8 tools\claude_relay\sample_site.py catalog --dry-run
+   python -X utf8 tools\claude_relay\sample_site.py catalog
+   ```
+
+   正式同步会上传目录、图片和 96 维视觉索引。full 不需要聚水潭排行调用，但仍需要已同步的 `kb/products.json` 和完整 hat-index。
+
+4. `site_poll_minutes` 为 0 时关闭。确认前 3 步后再设为 3 并重启 Agent watcher；此后新提交才会自动拉回。网站回执只在这份提交处理完成后发送。
+
+### 0.6 上线前 4 项验收
+
+- [ ] 手机微信打开 **C 档 5 顶**专属链接：最多只能选 5 顶；货盘 / 上新 / 全店图库分组和搜索正常，页面不露内部编码。
+- [ ] 手机微信打开 **A 档不限**专属链接（顶数 99）：底栏只写「已选 N 顶」、不显示上限，且能看到该档位应有的高阶款。
+- [ ] 手机或电脑登录 `/admin`：全图库搜索正常；上传一张测试帽子图能得到 Top-8 相似度对比；能一键生成新链接。
+- [ ] 提交 1 条虚构测试选款单：店里 Agent 在 3 分钟内拉回，并在店主微信里出现「建寄样单 + 通知群 / 私聊」二合一卡；处理完成后网站明文收件信息被清理。
+
+以下旧章节保留作通用配置、隐私和兼容性说明；生产部署以本节的 8088、单进程 4 线程和 14 天备份为准。
+
 ## 1. 这是什么
 
 达人（博主）打开运营发给她的专属链接，在手机上挑样品帽子（款式、颜色、尺码），填收货信息，提交。
@@ -18,7 +153,7 @@
 ## 2. 需要什么
 
 - 一台 Linux 服务器（1 核 1G 足够），Python 3.9 或更新版本，**或者** Docker。
-- 不用装任何 Python 包（只用标准库）。磁盘约 50 MB。
+- 核心页面只用 Python 标准库；96 维图库对比需要 Pillow。第 0 节脚本会把 gunicorn 和 Pillow 装进 venv；直接运行系统 `app.py` 时，Ubuntu 可安装 `python3-pil`。磁盘另需预留目录图片空间。
 - 入站：80 和 443 端口（给 HTTPS）。出站：不需要（Caddy 申请证书时要访问 Let's Encrypt）。
 - 一个域名，最好是公司已有备案域名下的子域名，比如 `xuan.公司域名.com`（原因见第 6 节）。
 
@@ -183,7 +318,7 @@ sqlite3 /opt/sample_site/data/sample_site.db ".backup '/root/backup/sample_site-
 **备份里是做备份那一刻的完整数据**：那时还没被 Mac 取走确认的选款，备份里就有达人的完整姓名、手机号和地址，网站之后清掉了，备份里也不会跟着清。所以：
 
 - 备份放在只有管理员能读的地方；
-- **备份最多留 7 天，更早的删掉**（例如每天备份的那条命令后面加 `find /root/backup -name 'sample_site-*.db' -mtime +7 -delete`）；
+- **备份最多留 14 天，更早的删掉**（生产环境直接使用第 0.4 节的 `sample-site-backup.timer`，不要另建一份重复任务）；
 - 不备份也行：Mac 那边取走以后就有完整记录了，网站上的只是暂存。
 
 ## 11. 换管理口令

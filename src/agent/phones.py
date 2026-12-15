@@ -78,12 +78,13 @@ def _chains(text: str) -> Iterator[List[Tuple[str, int, int]]]:
         yield chain
 
 
-def phone_spans(text: Any) -> List[Tuple[int, int]]:
-    """The places of ``text`` (raw offsets, merged, in order) where a phone number is written."""
+def _readings(text: Any) -> List[Tuple[int, int, str]]:
+    """Every way a phone number can be read in ``text``: ``(raw start, raw end, its 11 national digits)``, not merged (two
+    readings may overlap: ``86 138…`` is one with the country code and one without)."""
     text = text if isinstance(text, str) else str(text)
     if len(_DIGITISH.findall(unicodedata.normalize("NFKC", text))) < 11:        # (a number has 11 digits at least: most texts end here, fast)
         return []
-    found: List[Tuple[int, int]] = []
+    found: List[Tuple[int, int, str]] = []
     for chain in _chains(text):
         for i in range(len(chain)):
             joined = ""
@@ -93,9 +94,28 @@ def phone_spans(text: Any) -> List[Tuple[int, int]]:
                     break
                 shape = _PHONE_SHAPE.get(len(joined))
                 if shape is not None and shape.match(joined):
-                    found.append((chain[i][1], chain[j][2]))
+                    found.append((chain[i][1], chain[j][2], joined[-11:]))
         if len(found) > MAX_SPANS * 4:
             break
+    return found
+
+
+def phone_numbers(text: Any) -> List[str]:
+    """The numbers written in ``text``, each as its 11 national digits (``+86 138-0013-8000`` is ``13800138000``), every reading
+    of it, in the order they are met.  What a whitelist of the shop's own numbers is compared with (P8.6)."""
+    return [number for _, _, number in _readings(text)]
+
+
+def foreign_phone_in(text: Any, own: Any = ()) -> bool:
+    """A phone number in ``text`` that is NOT one of ``own`` (11-digit numbers).  Every reading must be one of them: a number
+    that can also be read as somebody else's is somebody else's.  With no ``own`` this is ``phone_in``."""
+    own = set(own or ())
+    return any(number not in own for number in phone_numbers(text))
+
+
+def phone_spans(text: Any) -> List[Tuple[int, int]]:
+    """The places of ``text`` (raw offsets, merged, in order) where a phone number is written."""
+    found = [(a, b) for a, b, _ in _readings(text)]
     merged: List[Tuple[int, int]] = []
     for a, b in sorted(found):
         if merged and a <= merged[-1][1]:

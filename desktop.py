@@ -82,6 +82,11 @@ def start_bot():
 
 
 def main():
+    try:                                                         # 在黑窗口里点一下不能把机器人的日志（和它自己）挂住
+        from src.agent.console import no_quick_edit
+        no_quick_edit()
+    except Exception:
+        pass
     # ── Set CWD to app home directory ──────────────────────────────
     # Regardless of how the app is launched (double-click EXE / CLI /
     # shortcut), fix the current working directory to the application

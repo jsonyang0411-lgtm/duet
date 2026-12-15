@@ -644,3 +644,38 @@ def test_engine_stop_plans_lists_every_source_and_its_ledger_state(rig):
     got = {p["plan_id"]: p["state"] for p in rig.engine.stop_plans(NOBID)}
     assert got == {a["plan_id"]: None, b["plan_id"]: "verified_success"}
     assert rig.engine.stop_plans("90199999") == []
+
+
+def test_health_watch_takes_each_platforms_own_lock_and_skips_only_the_busy_one(rig, monkeypatch):
+    """合并同事 P6 以后平台锁按平台各一把（platforms.cli_lock_path）：体检拿的必须是助手、worker 抢的那几把，
+    不是旧的 platform/cli.lock；聚水潭的锁忙只跳过聚水潭，抖店/千帆照常探测。"""
+    plat = FakePlatforms(rig, monkeypatch)
+    taken, busy = [], set()
+
+    class Lock:
+        def __init__(self, path, wait=0):
+            self.path = Path(path)
+
+        def __enter__(self):
+            if self.path.name in busy:
+                raise TimeoutError("lock busy")
+            taken.append(self.path.name)
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(hw.platforms, "CliLock", Lock)
+    health = hw.HealthWatch(rig.settings, rig.engine, lambda target, text: None, live_chat_ref=GROUP_REF, clock=rig.wall)
+    found = health.probe()
+    assert taken == ["cli-dy.lock", "cli-xhs.lock", "cli-jst.lock"] and plat.checked == ["dy/xhs", "jst"]
+    assert {"dy", "xhs", "jst"} <= set(found)
+    assert all(hw.platforms.cli_lock_path(rig.settings.home, n).name == f"cli-{n}.lock" for n in ("dy", "xhs", "jst"))
+    busy.add("cli-jst.lock")
+    plat.checked.clear()
+    found = health.probe()
+    assert plat.checked == ["dy/xhs"] and "jst" not in found and "dy" in found
+    busy.clear(); busy.add("cli-xhs.lock")
+    plat.checked.clear()
+    found = health.probe()
+    assert plat.checked == ["jst"] and "dy" not in found and "xhs" not in found and "jst" in found

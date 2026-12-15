@@ -7,7 +7,7 @@ import time
 
 from . import visual
 from .catalog import sniff_image
-from .forms import receiver_line
+from .forms import MAX_LINK_ITEMS, UNLIMITED_ITEMS, receiver_line
 from .pages import e
 
 SESSION_COOKIE = "sample_admin"
@@ -154,7 +154,7 @@ class Admin(object):
         styles = []
         for style in cat.styles:
             haystack = " ".join([style["code"], style["name"], style.get("category", ""), style.get("group", ""),
-                                 " ".join(style.get("tags", []))]
+                                 " ".join(style.get("tags", [])), " ".join(style.get("aka", []))]
                                 + [c["name"] for c in style["colours"]]
                                 + [z["sku"] for c in style["colours"] for z in c["sizes"]]
                                 + list(style.get("sku_codes", []))).lower()
@@ -224,20 +224,21 @@ class Admin(object):
                 '<form method="post" class="inline">%s<input type="hidden" name="action" value="revoke">'
                 '<input type="hidden" name="link_id" value="%d"><button type="submit">作废</button></form>'
                 % (self._nonce(), link["id"]))
-            rows.append('<tr><td>#%d</td><td>%s</td><td>%s / %s</td><td>%d 顶</td><td>%s</td><td>%s</td></tr>' % (
+            most = "不限" if link["max_items"] >= UNLIMITED_ITEMS else "%d 顶" % link["max_items"]
+            rows.append('<tr><td>#%d</td><td>%s</td><td>%s / %s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
                 link["id"], e(link["ref"]), e(PLATFORMS.get(link.get("platform", "dy"), "抖音")),
                 e(link.get("tier_label") or TIERS.get(link.get("tier_level", 0), "C档")),
-                link["max_items"], e(state), revoke))
+                most, e(state), revoke))
         body = created + ('<section><h2>生成专属链接</h2><form method="post" class="grid">%s'
             '<input type="hidden" name="action" value="create">'
             '<label>达人备注<input name="ref" required maxlength="64" value="deal:demo"></label>'
             '<label>平台<select name="platform"><option value="dy">抖音</option><option value="xhs">小红书</option></select></label>'
             '<label>档位<select name="tier_level"><option value="0">C档</option><option value="1">B档</option>'
             '<option value="2">A档</option><option value="3">专场</option></select></label>'
-            '<label>顶数<input type="number" name="max_items" min="1" max="30" value="3"></label>'
-            '<span class="presets">快捷：<button type="button" data-max-preset="3" data-tier-preset="0">C档 3顶</button>'
-            '<button type="button" data-max-preset="5" data-tier-preset="1">B档 5顶</button>'
-            '<button type="button" data-max-preset="10" data-tier-preset="2">A档 10顶</button></span>'
+            '<label>顶数（%d = 不限）<input type="number" name="max_items" min="1" max="%d" value="5"></label>'
+            '<span class="presets">快捷：<button type="button" data-max-preset="5" data-tier-preset="0">C档 5顶</button>'
+            '<button type="button" data-max-preset="14" data-tier-preset="1">B档 14顶</button>'
+            '<button type="button" data-max-preset="%d" data-tier-preset="2">A档 不限</button></span>'
             '<label>内部档位备注<input name="tier_label" maxlength="40" placeholder="例如：C档·3顶"></label>'
             '<label>可见分组（逗号分隔，可空）<input name="visible_groups" placeholder="主推货盘,上新"></label>'
             '<label>有效天数<input type="number" name="expires_days" min="1" max="90" value="14"></label>'
@@ -246,7 +247,7 @@ class Admin(object):
             '<section><h2>最近链接</h2><table><thead><tr><th>编号</th><th>备注</th><th>平台/档位</th>'
             '<th>顶数</th><th>状态</th><th>操作</th></tr></thead><tbody>%s</tbody></table></section>'
             '<form method="post" action="/admin/logout">%s<button type="submit">退出登录</button></form>'
-        ) % (self._nonce(), "".join(rows), self._nonce())
+        ) % (self._nonce(), UNLIMITED_ITEMS, MAX_LINK_ITEMS, UNLIMITED_ITEMS, "".join(rows), self._nonce())
         return self._page("专属链接", body)
 
     # -- submissions ---------------------------------------------------------

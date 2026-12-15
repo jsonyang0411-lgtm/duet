@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .. import courier
 from .. import proposals as P
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 
@@ -138,8 +139,8 @@ def _hats(ctx: Ctx, value: Any) -> list:
     out = []
     for hat in value:
         hat = {"code": hat} if isinstance(hat, str) else hat
-        if not isinstance(hat, dict) or set(hat) - {"code", "photo", "sku_id", "qty"}:
-            raise ToolError("hats 的每一顶写成编码，或者 {code, photo, sku_id, qty}。")
+        if not isinstance(hat, dict) or set(hat) - {"code", "photo", "sku_id", "qty", "item_id", "title"}:
+            raise ToolError("hats 的每一顶写成编码，或者 {code, photo, sku_id, qty}；实时店铺商品另带 item_id、title。")
         code = _text(hat.get("code"), "hats.code", 64).upper()
         if not _CODE.match(code):
             raise ToolError(f"「{code}」不像聚水潭的编码。")
@@ -148,6 +149,11 @@ def _hats(ctx: Ctx, value: Any) -> list:
             one["photo"] = _inside(ctx, _text(hat["photo"], "hats.photo", 300))
         if hat.get("sku_id") not in (None, ""):
             one["sku_id"] = _text(hat["sku_id"], "hats.sku_id", 40)
+        if hat.get("item_id") not in (None, "") or hat.get("title") not in (None, ""):
+            one["item_id"] = _text(hat.get("item_id"), "hats.item_id", 64)
+            one["title"] = _text(hat.get("title"), "hats.title", 100)
+            if not one.get("sku_id"):
+                raise ToolError("实时店铺商品的每一顶要同时写 item_id、title、sku_id（照 shop_goods 的选中结果）。")
         if hat.get("qty") is not None:
             if isinstance(hat["qty"], bool) or not isinstance(hat["qty"], int) or not 1 <= hat["qty"] <= 5:
                 raise ToolError("hats.qty 是 1 到 5 的整数（预览会按规矩再查一遍）。")
@@ -158,7 +164,7 @@ def _hats(ctx: Ctx, value: Any) -> list:
 
 def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     _need(ctx)
-    _only(args, ("creator_platform", "creator_account", "creator_uid", "shop", "hats", "receiver", "logistics",
+    _only(args, ("creator_platform", "creator_account", "creator_uid", "shop", "cost_shop", "hats", "receiver", "logistics",
                  "again", "loan"))
     if args.get("again") is not None and not isinstance(args["again"], bool):
         raise ToolError("again 只能是 true 或 false。")
@@ -166,7 +172,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     spec: Dict[str, Any] = {}
     loan = args.get("loan")
     if loan is not None:                                    # a 借样单: the boss's own word only (rules/寄样.md)
-        if again or any(args.get(k) for k in ("creator_platform", "creator_account", "creator_uid", "shop")):
+        if again or any(args.get(k) for k in ("creator_platform", "creator_account", "creator_uid", "shop", "cost_shop")):
             raise ToolError("借样单不挂达人的平台号、没有「再寄一张」：loan 里写借给谁，别的都不写。")
         if not isinstance(loan, dict) or set(loan) != set(LOAN_KEYS):
             raise ToolError("loan 要写这几项（一项不多、一项不少）：" + "、".join(LOAN_KEYS))
@@ -185,19 +191,30 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         _known(ctx, creator)
         spec.update(creator_platform=platform, **{given[0]: creator})
         if args.get("shop") not in (None, ""):
-            if args["shop"] not in ("dy", "xhs"):
-                raise ToolError("shop 只能是 dy 或 xhs。")
+            if args["shop"] not in ("dy", "xhs", "tb"):
+                raise ToolError("shop 是商品来源店铺，只能是 dy、xhs 或 tb；达人平台不随它改变。")
             spec["shop"] = args["shop"]
+        if args.get("cost_shop") not in (None, ""):
+            if args["cost_shop"] not in ("dy", "xhs", "tb"):
+                raise ToolError("cost_shop 是独立的归属成本店铺，只能是 dy、xhs 或 tb。")
+            spec["cost_shop"] = args["cost_shop"]
         action = "jst.sample_order"
     spec["hats"] = _hats(ctx, args.get("hats"))
-    if loan is not None and any("sku_id" in h for h in spec["hats"]):
-        raise ToolError("借样单的 hats 不收 sku_id（只有 code、photo、qty）。")
+    if loan is not None and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
+        raise ToolError("借样单的 hats 不收 sku_id / item_id / title（只有 code、photo、qty）。")
     spec["receiver"] = _receiver(args.get("receiver"))
+    note = ""
     if args.get("logistics") not in (None, ""):
         spec["logistics"] = _text(args["logistics"], "logistics", 30).upper()
+    elif loan is None:                                      # (P8.6: nobody named a courier: ``agent.sample_logistics`` does; a loan keeps its own default)
+        code, note = courier.choose(settings, platform, creator, ctx.sales.get(f"{platform}:{creator.lower()}"))
+        if code:
+            spec["logistics"] = code
     rel, sha = _write(ctx, "寄样单", spec)
     payload = {"spec": rel, "spec_sha256": sha, "command": "create-again" if again else "create", "loan": loan is not None,
                "action": action, "creator": creator}
+    if note:
+        payload["courier_note"] = note                      # (shown on the card under the courier: why this one)
     return _file_proposal(ctx, P.OrderKind(settings), rel, payload)
 
 
@@ -357,9 +374,11 @@ RECEIVER_SCHEMA = {"type": "object", "description": "收件信息，一项都不
                    "phone 写聊天里读到的〈手机N〉，不要自己写号码。",
                    "properties": {k: {"type": "string"} for k in RECEIVER_KEYS}, "required": list(RECEIVER_KEYS),
                    "additionalProperties": False}
-HATS_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 10, "description": "寄哪几顶：每顶写聚水潭编码；对过图的写 photo（工作目录里她的图）。",
+HATS_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 10, "description": "寄哪几顶：每顶写聚水潭编码；对过图的写 photo。实时店铺商品照 shop_goods 选中结果同时写 item_id、title、sku_id。",
                "items": {"type": "object", "properties": {"code": _str("聚水潭编码"), "photo": _str("工作目录里她的图，比如 图片/1.jpg"),
-                                                          "sku_id": _str("编码对上几个 SKU 时选一个"),
+                                                          "sku_id": _str("编码对上几个 SKU 时选一个；实时商品必填"),
+                                                          "item_id": _str("shop_goods 选中商品的 productId"),
+                                                          "title": _str("shop_goods 选中商品的完整标题"),
                                                           "qty": {"type": "integer", "minimum": 1, "maximum": 5}},
                          "required": ["code"], "additionalProperties": False}}
 SAMPLE_SCHEMA = {
@@ -368,9 +387,10 @@ SAMPLE_SCHEMA = {
         "creator_platform": _str("她带货的平台：dy 抖音 / xhs 小红书（借样单不写）", enum=["dy", "xhs"]),
         "creator_account": _str("她的抖音号 / 小红书号（不是昵称）；和 creator_uid 二选一"),
         "creator_uid": _str("她的 UID；和 creator_account 二选一"),
-        "shop": _str("发货的店：dy 抖店 / xhs 小红书店；不写就是她的平台", enum=["dy", "xhs"]),
+        "shop": _str("商品来源店铺：dy 抖店 / xhs 小红书店 / tb 淘宝店；不写就是她的平台。达人平台不随它改变", enum=["dy", "xhs", "tb"]),
+        "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写则沿用来源店铺", enum=["dy", "xhs", "tb"]),
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
-        "logistics": _str("快递代码；不写就是中通 ZTO，顺丰只有店主说了才写 SF"),
+        "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
         "again": {"type": "boolean", "description": "她 7 天内已经有寄样单、店主明说再寄一张（补寄、多寄）才写 true"},
         "loan": {"type": "object", "description": "借样单（线下单）：只有老板亲口要借给造型工作室 / 明星 / 剧组才写；写了就不写 creator_*、shop、again",
                  "properties": {"studio": _str("借给谁（30 字以内）"), "asked_by": _str("谁要借的，在哪儿说的"),

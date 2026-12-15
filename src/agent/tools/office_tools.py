@@ -20,7 +20,8 @@ from typing import Any, List, Optional
 
 from .. import changes, office, office_run
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
-from ..sendkind import NOT_FOR_OTHERS, assets_of, attach_path, mask_phones, phone_in, texts_of
+from ..phones import mask_phones, phone_in
+from ..sendkind import NOT_FOR_OTHERS, assets_of, attach_path, texts_of
 from ..wechat import RelayError, fetch_file, file_lines
 from .local_tools import TEXT_CAP, confine, fit_text, relative
 

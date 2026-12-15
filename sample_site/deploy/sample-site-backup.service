@@ -1,0 +1,15 @@
+[Unit]
+Description=Safe hot backup of the sample-site SQLite database
+
+[Service]
+Type=oneshot
+User=samplesite
+Group=samplesite
+EnvironmentFile=/etc/sample-site/site.env
+ExecStart=/opt/sample-site/sample_site/deploy/backup-sqlite.sh
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sample-site

@@ -154,6 +154,7 @@ def typed_ago(d, text, seconds, **more):
 
 
 def test_an_approval_typed_during_a_20_hour_downtime_is_not_run_after_the_restart_and_the_operator_is_told(d):
+    d.settings.config["agent"]["auto_expire_send_hours"] = 0                 # this case is about event age, not P5 send expiry
     proposing_run(d)
     d.look()                                                          # #5001 delivered, the watcher then stops
     d.relay.say(ADMIN, "执行 5001", who="店主", at=int(d.clock()))        # he typed it ... (the watcher is not running)

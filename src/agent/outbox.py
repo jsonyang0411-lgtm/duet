@@ -22,6 +22,8 @@ Nothing of a text, a name or a file is logged.
 from __future__ import annotations
 
 import secrets
+import threading
+from functools import wraps
 from typing import Any, Callable, List, Optional
 
 from .wechat import LOCAL_FILE, RelayError
@@ -33,6 +35,7 @@ PAUSE_SEC = (30.0, 60.0, 120.0, 300.0)          # the wait of the whole queue wh
 PAUSE_AWAY_SEC = (5.0, 15.0, 30.0, 60.0)        # ... and when it cannot be reached (the door's own back-off is at most a minute)
 PAUSE_MAX_SEC = 3600.0
 TRANSIENT = (0, 429, 500, 502, 503, 504)       # RelayError statuses that say "not now" (0: not reached)
+AWAY = "away"                                   # ``deliver_scheduled``: the bot was not there, nothing was handed over
 KEPT = ("id", "text", "files", "uploads", "card", "tries")      # what is saved of a message ("at" is a monotonic time)
 
 
@@ -48,10 +51,20 @@ def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _locked(method):
+    """One queue lock also covers its persist callback (an RLock, because save asks for a fresh dump)."""
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class Outbox:
     def __init__(self, relay: Any, mono: Callable[[], float], wait_sec: Callable[[], float], log: Callable[[str], Any],
-                 persist: Callable[[], Any]) -> None:
+                 persist: Callable[[], Any], lock: Any = None) -> None:
         self.relay, self.mono, self.wait, self.log, self.persist = relay, mono, wait_sec, log, persist
+        self._lock = lock or threading.RLock()
         self.items: List[dict] = []
         self.lost: List[int] = []                   # bundle numbers of cards that never got through
         self._pause = 0.0                           # nothing is handed over before this (monotonic)
@@ -67,15 +80,18 @@ class Outbox:
                                                 for k in ("files", "uploads")) for m in items)
                 and isinstance(lost, list) and all(_int(n) for n in lost))
 
+    @_locked
     def dump(self) -> tuple:
         return [{k: m[k] for k in KEPT} for m in self.items], list(self.lost)
 
+    @_locked
     def load(self, items: List[dict], lost: List[int]) -> None:
         self.items = [{"id": m["id"], "text": m["text"], "files": list(m.get("files", [])), "uploads": list(m.get("uploads", [])),
                        "card": int(m.get("card", 0)), "tries": int(m.get("tries", 0)), "at": 0.0} for m in items]
         self.lost = [int(n) for n in lost]
 
     # ── what goes in ──
+    @_locked
     def add(self, text: str, files: Any = (), card: int = 0) -> None:
         self.items.append({"id": new_id(), "text": text, "files": [str(f) for f in files], "uploads": [], "card": int(card),
                            "tries": 0, "at": 0.0})
@@ -95,16 +111,38 @@ class Outbox:
         """One deterministic, idempotent acknowledgement to a creator chat (the configured automatic-ack path only)."""
         return self.relay.deliver(send_id, ref, text, [], wait_sec)
 
+    def deliver_scheduled(self, key: str, ref: str, messages: Any, files: Any, wait_sec: float) -> tuple:
+        """A message to a creator's chat whose time has come (``scheduler.py``'s rows: a reply the quiet hours held back, a send
+        the operator approved for later): ``(messages that went, the last status, its error)``.  The files (``[(path, sha256)]``)
+        go up first, their bytes compared with the hash they were proposed with, and ride with the last message; every message
+        is one send id (``<key>-<n>``): the bot never types one id twice.  The status ``AWAY``: the bot could not be had and
+        NOTHING went (the caller may try the row again later); ``failed`` with nothing gone: it did not go."""
+        messages = [str(m) for m in messages or ()] or [""]
+        went, status, error = 0, "sent", ""
+        try:
+            uploads = [self.relay.upload(path, sha256) for path, sha256 in files or ()]
+            for i, text in enumerate(messages, 1):
+                status, error = self.relay.deliver(f"{key}-{i}", ref, text, [], wait_sec, uploads=uploads if i == len(messages) else [])
+                if status != "sent":
+                    break
+                went += 1
+        except RelayError as e:                 # (an upload, or a message that was not handed over: that one did not go)
+            status, error = (AWAY if went == 0 and e.status in TRANSIENT else "failed"), str(e)
+        return went, status, error
+
     # ── when ──
+    @_locked
     def ready(self, now: float, ref: str) -> bool:
         """Something can really be handed over right now."""
         return bool(ref and self.items and now >= self._pause and now >= self.items[0]["at"])
 
+    @_locked
     def next_at(self) -> Optional[float]:
         """The monotonic time the head of the queue can next be tried, or None when nothing waits."""
         return max(self._pause, self.items[0]["at"]) if self.items else None
 
     # ── the delivery ──
+    @_locked
     def flush(self, ref: str) -> None:
         """Hand over what can go, in order, to the chat ``ref``; stop at the first message that cannot go yet."""
         while self.items and ref:

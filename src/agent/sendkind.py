@@ -20,10 +20,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
-from . import changes
+from . import changes, scheduler
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
-from .phones import mask_phones, phone_in, phone_spans, texts_of   # noqa: F401 (the ONE phone reader; the tools import it from here)
+from .settings import autonomy_of, own_phones
+from .phones import foreign_phone_in, mask_phones, phone_in, phone_spans, texts_of   # noqa: F401 (the ONE phone reader; the tools import it from here)
 from .wechat import Relay, RelayError
 from .words import framed
 
@@ -44,7 +45,7 @@ REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "c
            "not_allowed": "机器人的「读聊天」设置不让发到这个聊天", "ttl_sec": "过了时限没来得及发，已经作废",
            "upload_missing": "附件在机器人那边不见了", "files_unsupported": "这个机器人发不了文件",
            "note_failed": "机器人那边记账没成功，没发", "send_error": "微信那边出错了，可能已经发出去了",
-           "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群没有群名，找不到它",
+           "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群在微信里还没有群名（按它的 ref 找过了，微信只能按名字打开聊天）：请在微信里给它起个群名，再回一次「执行」",
            "WRONG_CHAT": "微信打开的不是这个聊天", "NOT_A_GROUP": "这个名字的聊天不是群", "UNKNOWN_NAME": "找不到这个名字的聊天",
            "bookkeeping_failed": "机器人那边记账出了错，可能已经发出去了", "restart": "机器人重启了，不知道发出去没有"}
 UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "只发出去了一部分（话和文件各一半）",
@@ -52,9 +53,10 @@ UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "�
           "unknown": "连不上机器人，不知道它收到没有"}
 
 
-def clean_text(value: Any) -> str:
+def clean_text(value: Any, own: Any = ()) -> str:
     """The words as they will be typed, or ``ToolError`` saying what is wrong with them.  The checks read the NFKC form; what is
-    typed is the words as written (NFKC would turn 「，」 into 「,」)."""
+    typed is the words as written (NFKC would turn 「，」 into 「,」).  ``own`` (P8.6, ``settings.own_phones``): the shop's own
+    public numbers, 11 digits each; a text may carry these (the return warehouse's phone in the return address) and no other."""
     if not isinstance(value, str):
         raise ToolError("text 要是一段文字（只发文件时写空字符串）。")
     text = value.replace("\r\n", "\n").strip()
@@ -67,8 +69,9 @@ def clean_text(value: Any) -> str:
         raise ToolError("要发的话里有花括号：像是没填的占位符（{…}），发出去就是原样的字。写成最后要发的话。")
     if _MASKED.search(norm):
         raise ToolError("要发的话里有〈手机N〉〈证件N〉这样的占位符：它是给你读聊天时看的，不是要发的字，也别把号码写进给达人的话。")
-    if phone_in(text):
-        raise ToolError("要发的话里有手机号：卡片上会打码，店主看不全，不发。要给她号码请让店主自己发。")
+    if foreign_phone_in(text, own):
+        raise ToolError("要发的话里有手机号：卡片上会打码，店主看不全，不发。要给她号码请让店主自己发。"
+                        + ("（店铺自己公开的退样 / 售后电话可以发，这个号码不是其中之一。）" if own else ""))
     if len(text) > MAX_CHARS:
         raise ToolError(f"要发的话有 {len(text)} 个字，最多 {MAX_CHARS}：分短一点（一两句就够）。")
     return text
@@ -178,13 +181,32 @@ def _why(error: str) -> Tuple[str, str]:
     return known or (other if re.search("[\u4e00-\u9fff]", other) else "") or "机器人没说清为什么", known or "没说清为什么"
 
 
+NO_NAME_WORDS = ("", "（没有名字）", "(没有名字)", "（没有群名）", "(没有群名)", "（空）")
+
+
+def nameless(name: Any) -> bool:
+    """Is this what a chat WITHOUT a name of its own is shown as (empty, a placeholder, or a raw ``…@chatroom`` id)?  Such a
+    chat is known by its ref alone: a send goes by the ref, and its getting a name later is no rename to be afraid of (the
+    ref cannot point at another chat: the bot refuses a ref that changed, ``chat_changed``)."""
+    text = " ".join(str(name or "").split())
+    return text in NO_NAME_WORDS or text.endswith("@chatroom")
+
+
 class SendKind(Kind):
     name = "send"
     names_others = True
 
-    def __init__(self, settings, relay: Any = None) -> None:
+    def __init__(self, settings, relay: Any = None, schedule: Any = None) -> None:
+        """``schedule``: the ``scheduler.Scheduler`` a send for a later time (payload ``deliver_at``) is written to when it
+        is approved (None: one over this settings' ``agent.db``, made when first needed)."""
         super().__init__(settings)
         self._relay = relay
+        self._schedule = schedule
+
+    def schedule(self) -> Any:
+        if self._schedule is None:
+            self._schedule = scheduler.Scheduler(self.s)
+        return self._schedule
 
     def relay(self) -> Relay:
         if self._relay is None:
@@ -198,9 +220,14 @@ class SendKind(Kind):
         """The same words to the same chat are already on a card (or went a moment ago): a sentence, else ``""``."""
         for o in others:
             their = o["payload"]
-            if their.get("ref") != payload.get("ref") or their.get("messages") != payload.get("messages"):
+            if their.get("ref") != payload.get("ref") or their.get("messages") != payload.get("messages") \
+                    or their.get("deliver_at") != payload.get("deliver_at"):
                 continue
             at = f"确认卡 #{o['bundle']} 第 {o['n']} 项"
+            if o["state"] == "done" and payload.get("deliver_at"):
+                if float(payload["deliver_at"]) > now:
+                    return f"同样的定时已经排好了（{at}）：不用再提议一次。"
+                continue
             if o["state"] == "done":
                 if now - float(o["updated_at"]) <= DUPLICATE_DONE_SEC:
                     return f"这些话半小时内刚发过（{at}）：不用再提议一次。"
@@ -210,11 +237,13 @@ class SendKind(Kind):
 
     def title(self, payload: dict) -> str:
         name = framed(payload.get("name") or "")
-        return f"发微信 · 群{name}" if payload.get("chat_kind") == "group" else f"发微信 · {name}私聊"
+        what = f"定时发微信（{scheduler.fmt_when(payload['deliver_at'])}）" if payload.get("deliver_at") else "发微信"
+        return f"{what} · 群{name}" if payload.get("chat_kind") == "group" else f"{what} · {name}私聊"
 
     def targets(self, payload: dict, run: Any) -> List[str]:
         words = hashlib.sha256("\n".join(payload["messages"]).encode("utf-8")).hexdigest()[:16]
-        return [f"wechat|{payload['ref']}|{words}"]
+        later = f"|@{int(float(payload['deliver_at']))}" if payload.get("deliver_at") else ""
+        return [f"wechat|{payload['ref']}|{words}{later}"]
 
     # ── the chat as it is now ──
     def look(self, payload: dict, same_name: bool = True) -> Tuple[dict, str, str]:
@@ -237,7 +266,7 @@ class SendKind(Kind):
         if ref == str((health.get("agent") or {}).get("admin_ref") or ""):
             return {"name": name, "kind": kind}, OWN_CHAT, ""
         old = payload.get("name")
-        if same_name and old is not None and old != name:
+        if same_name and old is not None and old != name and not nameless(old):
             return {"name": name, "kind": kind}, f"这个聊天改名了：提议的时候叫{framed(old)}，现在叫{framed(name)}，不发了（怕是换了别的聊天）。", ""
         return {"name": name, "kind": kind}, "", ""
 
@@ -255,6 +284,8 @@ class SendKind(Kind):
                 return f"文件 {f['path']} 不见了，或者不能发了"
             if entry["sha256"] != f["sha256"]:
                 return f"文件 {f['path']} 在提议以后被改过"
+        if payload.get("deliver_at") and float(payload["deliver_at"]) <= scheduler.wall():
+            return f"定的时间（{scheduler.fmt_when(payload['deliver_at'])}）已经过了"
         return self.look(payload)[1]
 
     def guard(self, item: dict) -> str:
@@ -267,7 +298,11 @@ class SendKind(Kind):
             return Preview(False, problems=[dead or down], retry=down if not dead else "")
         name, group = chat["name"], chat["kind"] == "group"
         msgs, files = payload["messages"], payload.get("files") or []
-        lines = [f"发到：群{framed(name)}" if group else f"发到：{framed(name)}的私聊"] + (["群里的人都看得到"] if group else [])
+        where = f"群{framed(name)}" if group else f"{framed(name)}的私聊"
+        later = payload.get("deliver_at")
+        lines = [f"将在 {scheduler.fmt_when(later)} 自动发到 {where}" if later else f"发到：{where}"] + (["群里的人都看得到"] if group else [])
+        if later and scheduler.in_quiet_hours(float(later), autonomy_of(self.s)["quiet_hours"]):
+            lines.append("注意：这个时间在静默时段里；你批准了就照这个时间发（静默只拦程序自己要发的）")
         lines += [f"第 {i} 条（共 {len(msgs)} 条）：{m}" for i, m in enumerate(msgs, 1) if m]
         images = [f["path"] for f in files]
         if files:
@@ -277,8 +312,10 @@ class SendKind(Kind):
                 return Preview(False, problems=problems)
             lines += inside
             images += pictures
-        lines.append("发出去就收不回来；要发的就是上面的字，一个字不改。")
-        return Preview(True, [safe(x) for x in lines], None, payload={"name": name, "chat_kind": chat["kind"]},
+        lines.append("批准一次，到点自动发，不再问；到点以前要撤回就回「取消定时 编号」（编号批准以后告诉你）。要发的就是上面的字，一个字不改。"
+                     if later else "发出去就收不回来；要发的就是上面的字，一个字不改。")
+        own = own_phones(self.s)                           # (the shop's own public numbers are shown whole: he checks them)
+        return Preview(True, [safe(x, keep=own) for x in lines], None, payload={"name": name, "chat_kind": chat["kind"]},
                        images=list(dict.fromkeys(images)))
 
     def _inside(self, files: List[dict]) -> Tuple[List[str], List[str], List[str]]:
@@ -324,8 +361,11 @@ class SendKind(Kind):
 
     # ── the execution ──
     def execute(self, item: dict, key: str, say: Callable, held: Any) -> Outcome:
-        p, relay = item["payload"], self.relay()
+        p = item["payload"]
         msgs, files = p["messages"], p.get("files") or []
+        if p.get("deliver_at"):
+            return self._put_on_schedule(item, msgs, files)
+        relay = self.relay()
         went, status, error, uploads = 0, "sent", "", []
         try:
             for f in files:                                # (each file's bytes are read once and hashed as they go up: before any word is typed)
@@ -357,3 +397,18 @@ class SendKind(Kind):
             f"没有发出去（{said_why}）" if definite else f"不确定（{UNSURE.get(status, '状态不明')}）")
         return Outcome("unknown", [f"{said}：先到微信里看一眼，别重发同样的话；看过了回「已处理 {item['bundle']} 的 {item['n']}」。"],
                        f"{note}：不要再提同样的事，等店主核对", record, said)
+
+    def _put_on_schedule(self, item: dict, msgs: List[str], files: List[dict]) -> Outcome:
+        """The approval of a send for a later time: nothing is typed now.  The words, the files (path and hash, as approved) and
+        the time go into ``scheduled_sends``; the WeChat door's poller sends them when the time has come and tells the operator."""
+        p = item["payload"]
+        at = float(p["deliver_at"])
+        if at <= scheduler.wall():
+            return Outcome("failed", ["没有排上：定的时间已经过了，什么都没发。"], "没排上：定的时间已经过了", {}, "定的时间已经过了")
+        where = f"群{framed(p.get('name') or '')}" if p.get("chat_kind") == "group" else f"{framed(p.get('name') or '')}的私聊"
+        row = self.schedule().add(scheduler.OPERATOR_SCHEDULE, p["ref"], str(p.get("name") or ""), msgs, files, at,
+                                  bundle=int(item.get("bundle") or 0), chat_kind=str(p.get("chat_kind") or "private"))
+        when = scheduler.fmt_when(at)
+        return Outcome("done", [f"已排好定时 #{row}：{when} 自动发到{where}（现在还没发）。到点以前要撤回就回「取消定时 {row}」。"],
+                       f"已排好定时 #{row}，{when} 自动发（现在还没有发出去，别跟她说已经发了）", {"scheduled": row, "deliver_at": at},
+                       f"已排好定时 #{row}")
