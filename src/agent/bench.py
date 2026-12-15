@@ -34,7 +34,8 @@ find already fetched (pictures, the sheets' cache).
 
 ``--recent N`` is the everyday work instead of one chosen chat: the last N MOMENTS of the last ``--days`` days at which a
 chat we look after was waiting for us (a run of lines of the others; ``find_moments``), each looked at by every candidate
-AS THE CHAT STOOD THEN.  ``as_of`` makes every ``Relay.chat`` of the process leave out the lines after the moment's last
+AS THE CHAT STOOD THEN.  ``as_of`` makes every read of a chat by the process (``Relay.chat``, and the ``chat_read``
+tool's ``assist.py chat``) leave out the lines after the moment's last
 one (our answer and what came later), the look begins with the message the real door writes for new lines (not the "by
 hand" one), and the run's copies are told nothing of later (``scrub``: that we spoke since, what the dossier noted
 since).  ``--plan`` only lists the moments (times and counts, no word of a chat).  What cannot be turned back: the
@@ -67,6 +68,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import assist as assist_mod
 from . import metrics as metrics_mod
 from . import settings as settings_mod
 from . import wechat
@@ -148,10 +150,12 @@ def _real(value: Any) -> bool:
 
 
 def as_of(at: Optional[float]) -> None:
-    """From here on every ``Relay.chat`` of this process shows a chat as it stood at ``at`` (the lines after it are left
-    out: our answer, what came later); None: as it is.  The tools' own reads make a ``Relay`` each (``wechat.py``): the
-    class is what is changed, once."""
+    """From here on every read of a chat by this process shows it as it stood at ``at`` (the lines after it are left
+    out: our answer, what came later); None: as it is.  There are two ways to a chat's lines and both are changed, once:
+    ``Relay.chat`` (the door's own reads and ``wechat.py``'s helpers make a ``Relay`` each: the class is what is changed)
+    and ``assist.py chat`` (the ``chat_read`` tool, a process of its own: it is started with ``--before``)."""
     _AS_OF["at"] = float(at) if _real(at) else None
+    _assist_as_of()
     real = Relay.chat
     if getattr(real, "shadow_as_of", False):
         return
@@ -177,6 +181,34 @@ def as_of(at: Optional[float]) -> None:
 
     chat.shadow_as_of = True                         # type: ignore[attr-defined]
     Relay.chat = chat                                # type: ignore[assignment]
+
+
+def capped(argv: Sequence[Any], cut: Optional[float]) -> List[str]:
+    """``assist.py``'s argv with its ``chat`` command held to the lines up to ``cut`` (``--before`` added, or lowered)."""
+    out = [str(a) for a in argv]
+    if cut is None or not out or out[0] != "chat":
+        return out
+    cap = cut + 1
+    if "--before" in out[1:-1]:
+        i = out.index("--before", 1)
+        try:
+            out[i + 1] = str(min(float(out[i + 1]), cap))
+        except ValueError:
+            out[i + 1] = str(cap)
+        return out
+    return [*out, "--before", str(cap)]
+
+
+def _assist_as_of() -> None:
+    real = assist_mod.run
+    if getattr(real, "shadow_as_of", False):
+        return
+
+    def run(settings: Any, workspace: Any, argv: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
+        return real(settings, workspace, capped(argv, _AS_OF["at"]), *args, **kwargs)
+
+    run.shadow_as_of = True                          # type: ignore[attr-defined]
+    assist_mod.run = run                             # type: ignore[assignment]
 
 
 def wechat_last_max() -> int:
@@ -287,9 +319,16 @@ def seed(real_home: Path, run_home: Path, log: Callable[[str], Any] = lambda lin
     return got
 
 
+SCRUB = ("DELETE FROM history WHERE at > ?", "DELETE FROM facts WHERE noted_at > ?",
+         "UPDATE facts SET done_at = NULL WHERE done_at > ?", "UPDATE creators SET note = '' WHERE updated_at > ? AND note != ''")
+
+
 def scrub(run_home: Path, ref: str, cutoff: float, log: Callable[[str], Any] = lambda line: None) -> None:
     """What the run's own copies know of the time after ``cutoff`` is taken out: that we spoke in this chat since (the look
-    would be told "we answered already"), and what the dossiers noted or recorded since."""
+    would be told "we answered already"), and what the dossiers noted or recorded since: later facts and history rows
+    go, a to-do ticked since is open again, and a creator's note rewritten since is emptied (what it said before is
+    not kept anywhere: the look knows a little less than the real one did, never more).  What stays: a history row
+    written since but dated earlier (the table keeps one time only)."""
     path = Path(run_home) / "watch.json"
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
@@ -304,15 +343,20 @@ def scrub(run_home: Path, ref: str, cutoff: float, log: Callable[[str], Any] = l
     db = Path(run_home) / "dossiers.db"
     if not db.is_file():
         return
-    con = sqlite3.connect(str(db))
+    con, failed = sqlite3.connect(str(db)), ""
     try:
-        con.execute("DELETE FROM history WHERE at > ?", (cutoff,))
-        con.execute("DELETE FROM facts WHERE noted_at > ?", (cutoff,))
+        for statement in SCRUB:                      # (each by itself: a file of an older shape is cleaned as far as it goes)
+            try:
+                con.execute(statement, (cutoff,))
+            except sqlite3.Error as e:
+                failed = failed or type(e).__name__
         con.commit()
     except sqlite3.Error as e:
-        log(f"档案里那之后记的事没有拿掉（{type(e).__name__}）：这一次照现在的档案看")
+        failed = failed or type(e).__name__
     finally:
         con.close()
+    if failed:
+        log(f"档案里那之后记的事没有全拿掉（{failed}）：这一次可能知道一点后来的事")
 
 
 # ── the moments of the last days ──────────────────────────────────────────────────────────────────────────────────
@@ -670,7 +714,8 @@ def by_moment_table(moments: Sequence[Dict[str, Any]], results: Sequence[Dict[st
         for name in names:
             mine = [r for r in results if r["name"] == name and r.get("moment") == i]
             cells.append("；".join(
-                (f"{r['wall_sec']:g} 秒，{OUTCOME_WORDS.get(r['outcome'], r['outcome'] or '？')}" + (f"（回话 {r['replies']} 条）" if r.get("replies") else ""))
+                (f"{r['wall_sec']:g} 秒，{OUTCOME_WORDS.get(r['outcome'], r['outcome'] or '？')}" + (f"（回话 {r['replies']} 条）" if r.get("replies") else "")
+                 + (f"，做了 {len(r['files'])} 个文件" if r.get("files") else ""))
                 if r["ok"] else "没做完" for r in mine) or "—")
         waited = "一直没回" if m["answered_sec"] is None else _span(m["answered_sec"])
         rows.append(f"| {i} | {time.strftime('%m-%d %H:%M', time.localtime(m['at']))} | {'群聊' if m['kind'] == 'group' else '私聊'} {m['ref'][:4]}… "

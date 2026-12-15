@@ -31,6 +31,7 @@ def the_guard_ends_with_the_test(monkeypatch):
     taken back after each test."""
     monkeypatch.setattr(Relay, "_once", Relay._once)
     monkeypatch.setattr(Relay, "chat", Relay.chat)
+    monkeypatch.setattr(bench.assist_mod, "run", bench.assist_mod.run)
     monkeypatch.setitem(bench._AS_OF, "at", None)
 
 
@@ -497,6 +498,40 @@ def test_the_moments_are_found_in_our_chats_only_newest_first_and_slowly(e):
     assert "一直没回" in table and "83 分钟" in table and "群聊 d1d1…" in table and "小美" not in table and "发货" not in table
 
 
+def test_the_chat_reading_tool_is_started_with_the_moments_time():
+    cut = float(T0 + 160)
+    assert bench.capped(["chat", HER, "--last", "30"], cut) == ["chat", HER, "--last", "30", "--before", str(cut + 1)]
+    assert bench.capped(["chat", HER, "--before", str(T0 + 100.0), "--no-images"], cut) == ["chat", HER, "--before", str(T0 + 100.0), "--no-images"]
+    assert bench.capped(["chat", HER, "--before", str(T0 + 9000.0)], cut) == ["chat", HER, "--before", str(cut + 1)]   # (not past the moment)
+    assert bench.capped(["chat", HER, "--before", "坏的", "--last", 5], cut) == ["chat", HER, "--before", str(cut + 1), "--last", "5"]
+    assert bench.capped(["chats", "小美"], cut) == ["chats", "小美"] and bench.capped(["orders", "--before", "1"], cut) == ["orders", "--before", "1"]
+    assert bench.capped(["chat", HER], None) == ["chat", HER] and bench.capped([], cut) == []
+
+
+def test_chat_read_the_tool_the_looks_really_use_sees_the_chat_as_it_stood(e):
+    """``chat_read`` is ``assist.py chat``, a process of its own that asks the bot itself: nothing changed in THIS process's
+    ``Relay`` reaches it.  The real tool, the real assist.py, a bot that knows ``before`` as the real one does."""
+    from src.agent.base import Ctx
+    from src.agent import tools as agent_tools
+    a_morning(e)
+    knows_before(e.relay)
+    registry = agent_tools.all_tools(e.settings)
+    ctx = Ctx(settings=e.settings, session="s-replay", workspace=e.settings.workspace)
+    Path(e.settings.workspace).mkdir(parents=True, exist_ok=True)
+    now = registry.call(ctx, "chat_read", {"target": HER, "no_images": True})
+    assert not now.error and "收到谢谢" in now.text and "今天发" in now.text
+    bench.as_of(T0 + 160)
+    then = registry.call(ctx, "chat_read", {"target": HER, "no_images": True})
+    assert not then.error and "想问下帽子尺码" in then.text and "老师在吗" in then.text
+    for later in ("在的，M 码 56-58", "那发货了吗", "今天发", "收到谢谢"):
+        assert later not in then.text
+    assert e.relay.asked_before == T0 + 161
+    page = registry.call(ctx, "chat_read", {"target": HER, "before": T0 + 150, "no_images": True})
+    assert "老师在吗" in page.text and "想问下帽子尺码" not in page.text      # (an earlier page stays one)
+    bench.as_of(None)
+    assert "收到谢谢" in registry.call(ctx, "chat_read", {"target": HER, "no_images": True}).text
+
+
 def moment(since, at, n, ref=HER, kind="private", answered=None):
     return {"ref": ref, "kind": kind, "since": float(T0 + since), "at": float(T0 + at), "n": n, "answered_sec": answered}
 
@@ -539,21 +574,31 @@ def test_what_the_copies_noted_after_the_moment_is_taken_out(tmp_path):
     (home / "watch.json").write_text(json.dumps({"marks": {HER: {"scope": "ours", "spoke_at": 500, "acked_at": 90, "last_run": 700},
                                                            GROUP: {"spoke_at": 900}}}), encoding="utf-8")
     con = sqlite3.connect(str(home / "dossiers.db"))
-    con.executescript("CREATE TABLE history(at REAL, what TEXT); CREATE TABLE facts(noted_at REAL, what TEXT);"
-                      "INSERT INTO history VALUES (50, '早的'), (150, '晚的'); INSERT INTO facts VALUES (99, '早的'), (101, '晚的');")
+    con.executescript("CREATE TABLE history(at REAL, what TEXT); CREATE TABLE facts(noted_at REAL, done_at REAL, what TEXT);"
+                      "CREATE TABLE creators(name TEXT, note TEXT, updated_at REAL);"
+                      "INSERT INTO history VALUES (50, '早的'), (150, '晚的');"
+                      "INSERT INTO facts VALUES (99, NULL, '早的'), (101, NULL, '晚的'), (10, 60, '早就办完的'), (20, 300, '后来才办完的');"
+                      "INSERT INTO creators VALUES ('小美测试', '后来改写的备注：已经回过她了', 400), ('demo_01', '早先的备注', 80);")
     con.commit()
     con.close()
-    bench.scrub(home, HER, 100.0)
-    marks = json.loads((home / "watch.json").read_text(encoding="utf-8"))["marks"]
-    assert marks[HER] == {"scope": "ours", "acked_at": 90} and marks[GROUP] == {"spoke_at": 900}
-    con = sqlite3.connect(str(home / "dossiers.db"))
-    assert [r[0] for r in con.execute("SELECT what FROM history")] == ["早的"] and [r[0] for r in con.execute("SELECT what FROM facts")] == ["早的"]
-    con.close()
     said = []
+    bench.scrub(home, HER, 100.0, said.append)
+    marks = json.loads((home / "watch.json").read_text(encoding="utf-8"))["marks"]
+    assert marks[HER] == {"scope": "ours", "acked_at": 90} and marks[GROUP] == {"spoke_at": 900} and said == []
+    con = sqlite3.connect(str(home / "dossiers.db"))
+    assert [r[0] for r in con.execute("SELECT what FROM history")] == ["早的"]
+    assert list(con.execute("SELECT what, done_at FROM facts ORDER BY noted_at")) == [("早就办完的", 60.0), ("后来才办完的", None), ("早的", None)]
+    assert list(con.execute("SELECT name, note FROM creators")) == [("小美测试", ""), ("demo_01", "早先的备注")]
+    con.execute("INSERT INTO history VALUES (500, '又一条晚的')")
+    con.commit()
+    con.close()
     (home / "watch.json").write_text("坏的", encoding="utf-8")
     sqlite3.connect(str(home / "dossiers.db")).executescript("DROP TABLE facts;")
-    bench.scrub(home, HER, 100.0, said.append)                           # (a copy it cannot clean: said, and the run goes on)
+    bench.scrub(home, HER, 100.0, said.append)                           # (a copy it cannot clean all of: said, the rest is cleaned)
     assert len(said) == 1 and "档案" in said[0]
+    con = sqlite3.connect(str(home / "dossiers.db"))
+    assert [r[0] for r in con.execute("SELECT what FROM history")] == ["早的"]
+    con.close()
     bench.scrub(tmp_path / "没有这个文件夹", HER, 100.0, said.append)
     assert len(said) == 1
 
@@ -565,6 +610,8 @@ def test_two_candidates_look_at_every_moment_and_take_turns_going_first(e):
     for _ in moments:
         e.script("a", rep("", ("propose_wechat_send", {"chat": HER, "text": SAY})), rep("提议了一句"))
         e.script("b", rep("这句不用回"))
+    e.clients["b"].replies[0] = rep("", ("make_sheet", {}))              # (b's first look makes a sheet and proposes nothing)
+    e.clients["b"].replies.insert(1, rep("表做好了，放着等店主看"))
     said, out = [], e.tmp / "bench"
     results, summary = bench.replay(e.settings, [e.candidate("a"), e.candidate("b")], moments, out, 1, said.append, **e.more())
     assert [(r["moment"], r["name"]) for r in results] == [(1, "a"), (1, "b"), (2, "b"), (2, "a")]
@@ -579,7 +626,7 @@ def test_two_candidates_look_at_every_moment_and_take_turns_going_first(e):
     assert saved["moments"] == moments and [r["moment"] for r in saved["results"]] == [1, 1, 2, 2]
     daily, each = bench.daily_table(summary), bench.by_moment_table(moments, results)
     assert "| a | 2 / 2 | 2 |" in daily and "| b | 2 / 2 | 0 | — | 2 |" in daily
-    assert "出了卡（回话 1 条）" in each and "没动作" in each and "83 分钟" in each and "群聊 d1d1…" in each
+    assert "出了卡（回话 1 条）" in each and "没动作，做了 1 个文件" in each and each.count("做了 1 个文件") == 1 and "83 分钟" in each and "群聊 d1d1…" in each
     for words in (daily, each, "\n".join(said)):                        # what is printed: no word of a chat, no name
         assert SAY not in words and "小美" not in words and "这句不用回" not in words
     if os.name == "posix":
