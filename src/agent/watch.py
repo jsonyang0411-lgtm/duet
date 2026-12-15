@@ -95,6 +95,11 @@ from .words import CARD_MARK, MODEL_MARK, SCRUBBED, framed, scrub
 SETTLE_MAX_SEC = 180.0                              # the quiet time before a look (``SETTLE_SEC``) is at most this long after the chat's first new event
 RESTART_SETTLE_SEC = 10.0                           # a chat that waited when the watcher stopped is looked at this soon after the start
 POLL_WAIT_SEC = 25.0
+BUSY_WAIT_SEC = 3.0                                 # the long poll's wait while a look or the operator's turn runs on another thread: what
+                                                    # it leaves behind (a chat to look at again, his next lines) is picked up this soon
+SAVE_TRIES = 5                                      # watch.json: Windows refuses the replace while a scanner has the file open (a moment)
+SAVE_RETRY_SEC = 0.05
+SAVE_LOG_EVERY_SEC = 60.0                           # a save that keeps failing is said once in this long, with how often
 EVENTS_LIMIT = 200
 OPERATOR_IDLE_SEC = 2 * 3600.0                      # the operator's session is new after this much silence
 BACKOFF_MAX_SEC = 60.0
@@ -318,6 +323,7 @@ class Watcher(Marking):
         self.sitesubs, self._sites_told = sitesubs, ""
         self.scopes, self.pace, self.ages = Scopes(self.state, Path(settings.agent_home) / "dossiers.db", self.log), Pace(self.state), Ages(self.mono, self.clock)
         concurrency = settings_mod.concurrency_of(settings)
+        self._save_misses, self._save_said = 0, None
         chat_workers = int(concurrency["chat_workers"])
         self._chat_executor = None if chat_workers == 1 else ThreadPoolExecutor(chat_workers, thread_name_prefix="agent-chat")
         self._operator_executor = (ThreadPoolExecutor(1, thread_name_prefix="agent-operator")
@@ -448,10 +454,29 @@ class Watcher(Marking):
                 fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(out, f, ensure_ascii=False)
-                os.replace(str(tmp), str(self.path))
+                for left in range(SAVE_TRIES - 1, -1, -1):
+                    try:
+                        os.replace(str(tmp), str(self.path))
+                        break
+                    except PermissionError:                          # (Windows: somebody has watch.json open right now)
+                        if not left:
+                            raise
+                        time.sleep(SAVE_RETRY_SEC)
                 os.chmod(str(self.path), 0o600)
             except OSError as e:
-                self.log(f"watch.json 写不进去（{type(e).__name__}）")
+                self._save_failed(type(e).__name__)
+                return
+            if self._save_misses:
+                self.log(f"watch.json 又能写了（中间 {self._save_misses} 次没写成）")
+                self._save_misses, self._save_said = 0, None
+
+    def _save_failed(self, why: str) -> None:
+        """A save that did not happen is said once, then once a minute with the count: never a line a round."""
+        self._save_misses += 1
+        now = self.mono()
+        if self._save_said is None or now - self._save_said >= SAVE_LOG_EVERY_SEC:
+            self._save_said = now
+            self.log(f"watch.json 写不进去（{why}）" + (f"：已经 {self._save_misses} 次" if self._save_misses > 1 else ""))
 
     # ── start ──
     def start(self) -> None:
@@ -506,9 +531,17 @@ class Watcher(Marking):
         """The long poll's wait: the normal one, shortened for what is due; none when the mail can really go now (an operator
         chat is known and nothing says "not before") or the operator's lines wait to be read."""
         now = self.mono()
-        if self.admin_dirty or self.mail.ready(now, self.admin_ref):
-            return 0.0
-        times = [max(p["due"], self._held.get(r, 0.0)) for r, p in self.state["pending"].items()]
+        with self._state_lock:
+            flying, operator_busy = set(self._in_flight), self._operator_future is not None
+            # A look that runs on another thread keeps its chat on ``pending`` (its ``due`` long past), and the operator's turn
+            # keeps ``admin_dirty``: neither is something this loop can do anything about now.  Asking the poll to answer at
+            # once for them made the loop spin (hundreds of rounds a second, each saving watch.json twice) for as long as the
+            # look took.
+            if (self.admin_dirty and not operator_busy) or self.mail.ready(now, self.admin_ref):
+                return 0.0
+            times = [max(p["due"], self._held.get(r, 0.0)) for r, p in self.state["pending"].items() if r not in flying]
+        if flying or operator_busy:
+            times.append(now + BUSY_WAIT_SEC)
         if self.admin_ref and self.mail.next_at() is not None:
             times.append(self.mail.next_at())
         if self.sched is not None and self._save_on and self._own_mail:
