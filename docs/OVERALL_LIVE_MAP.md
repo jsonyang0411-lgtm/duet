@@ -58,21 +58,19 @@
 | search-boost-switch | 同上 | `batch_update_operation … optType:1` | A(req) | 同构 |
 | search-boost-edit-roi | 同上 | `{"UpdateRoi2Infos":[{"ID","Value","DeepExternalAction":576}]}` | A(req) | 预览逐字一致 |
 | search-boost-start | 计划行同 heat-start | 全域 Scene 3 体 | **推断**（计划已有任务，不开放新建） | 按「您已为当前计划创建搜索抢首屏调控」拦下 |
-| plan-live-videos | 「素材 → 视频」`overall_roi_promotion_matrial_tab_video_live`，14 个指标，按综合成本排序；同样的 7 个过滤与 9 个维度，**无 aggregate_aid** | — | A | 15 条视频；直播间画面行与基础消耗对账不读（全域数据集，乘方无基础口径） |
+| plan-live-videos | 「素材 → 视频」`overall_roi_promotion_matrial_tab_video_live`，14 个指标，按综合成本排序；同样的 7 个过滤与 9 个维度，**无 aggregate_aid**；直播间画面行 `overall_roi_promotion_matrial_tab_live`（14 个指标，`roi2_material_type_v3=4`，带 aggregate_aid） | — | A | 15 条视频 + 直播间画面一行；基础消耗对账不做（乘方无基础口径） |
 | plan-live-video-candidates | 计划视频同上 | — | A | 210 个候选 |
 | plan-live-video-remove | 计划视频同上 | `batch_get_uni_porm_material_delete_notice` → `send-opt-log {AggregateAid,Entry:2,MaterialLogInfos,ObjectId,ObjectType:1,OptType:12}` → `set-opt {optType:"delete",params:{AdID,Vids,LegoMids,UseLegoMid:true}}` | A(req) | 预览三步逐键一致 |
-| plan-live-video-add | — | 全域 `add-uni-prom-materials {aggregateAID, proceduralCreative}`（无场景字段） | **推断**（选择器未能稳定驱动） | — |
+| plan-live-video-add | 选择器读 `get-available-video` / `check-ad-material-usage`（GET，与全域同） | `add-uni-prom-materials {aggregateAID, proceduralCreative}`（无场景字段；页面先弹「确认添加并开始投放 N 个素材吗？」） | A(req)（2026-12-16） | 同一条视频的预览与实抓逐键一致 |
 | plan-roi / plan-budget / plan-switch | — | React 乘方表体 | A(req) | 一致 |
 | plan-upgrade-overall | — | 推直播间升级入口未抓 | — | 保持拒绝 |
 
-乘方「素材」页签的直播间画面用的是 `overall_roi_promotion_matrial_tab_live`（`roi2_material_type_v3=4`，带 aggregate_aid），已实抓，尚未接入命令。
 
 ## 4. 开播时要补抓的（推断项）
 
 1. boost-start / boost-stop / boost-edit：计划投放中、有进行中的一键调速任务时，在乘方列表「调控工具 → 一键调速 → 创建」以及详情「调控 → 一键调速」行上各操作一次（拦截下）。
 2. search-boost-start：删掉现有搜索抢首屏任务后才会开放新建（或换一个乘方计划）。
-3. plan-live-video-add：「素材 → 视频 → 添加视频」选一条视频确定。
-4. heat-stop / heat-switch off：有进行中的追投任务时各点一次。
+3. heat-stop / heat-switch off：有进行中的追投任务时各点一次。
 
 抓包方法：在工具自开的后台标签页里，用只放行千川读接口的白名单拦截来驱动页面（证据文件 `drv2-*`、`drv3-*`）。抓完读回核对。
 

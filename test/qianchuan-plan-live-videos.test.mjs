@@ -277,7 +277,7 @@ function platform(state) {
             return out;
         }
         if (p === MATERIAL_LIST_PATH) {
-            if (body?.DataSetKey === LIVE_ROOM_DATASET_KEY) {
+            if (body?.DataSetKey === LIVE_ROOM_DATASET_KEY || body?.DataSetKey === 'overall_roi_promotion_matrial_tab_live') {
                 state.liveRoomBodies.push({ query: Object.fromEntries(url.searchParams.entries()), body });
                 if (typeof state.liveRoomOverride === 'function') return state.liveRoomOverride({ url, body });
                 if (state.liveRoomOverride !== null) return state.liveRoomOverride;
@@ -774,18 +774,54 @@ test('计划类型拦截、错误响应、墙/登出/身份不符与 SCHEMA_MISM
     assert.match(prod.err, /NOT_MODELLED.*not a 推直播间 plan/);
     assert.deepEqual(prod.seen, [`GET ${DETAIL_PATH}`]);
 
-    // 乘方直播计划 → 读乘方「素材 → 视频」数据集（2026-12-15 实抓），默认 14 项指标、按综合成本排序；不读全域的直播间画面与基础消耗
+    // 乘方直播计划 → 视频读乘方「素材 → 视频」、画面读乘方「素材 → 直播间画面」（2026-12-15 实抓），各 14 项指标；不做基础消耗对账
     const asked = [];
-    const overall = await goCli(['--id', LIVE_OVERALL], fresh({ listOverride: ({ body }) => { asked.push(body); return { status_code: 0, message: 'success', data: { statsData: { rows: [], totalCount: 0 } } }; } }));
+    const overallRoomRow = liveRoomRow({
+        metrics: {
+            statCostForOverallRoi2: cell(0, '-'),
+            totalPrepayAndPaySettleOverallRoi21H: cell(0, '-'),
+            totalCostPerPayOrderSettleForOverallRoi21H: cell(0, '-'),
+            totalOrderSettleAmountForRoi21H: cell(3156.15, '3,156.15'),
+            statCostForRoi2Fork: cell(264.58, '264.58'),
+            totalOrderSettleCountForRoi21H: cell(13, '13'),
+            totalOrderRealSettleAmountForRoi21H: cell(2977.83, '2,977.83'),
+            totalOrderSettleAmountRateForRoi21H: cell(84.96, '84.96%'),
+            totalRefundOrderGmvForRoi21HRate: cell(15.04, '15.04%'),
+            totalPayOrderGmvIncludeCouponForRoi2Fork: cell(3714.8, '3,714.80'),
+            totalPayOrderGmvForRoi2Fork: cell(3491.02, '3,491.02'),
+            additionalDeliveryStatCostForOverallRoi2Assist: cell(0, '-'),
+            additionalDeliveryTotalPrepayAndPaySettleOverallRoi21HAssist: cell(0, '-'),
+            additionalDeliveryTotalCostPerPayOrderSettleForOverallRoi21HAssist: cell(0, '-'),
+        },
+    });
+    const overall = await goCli(['--id', LIVE_OVERALL], fresh({
+        listOverride: ({ body }) => { asked.push(body); return { status_code: 0, message: 'success', data: { statsData: { rows: [], totalCount: 0 } } }; },
+        liveRoomRows: [overallRoomRow],
+    }));
     assert.equal(overall.code, 0, overall.err);
     assert.equal(asked.length, 1);
     assert.equal(asked[0].DataSetKey, 'overall_roi_promotion_matrial_tab_video_live');
     assert.equal(asked[0].Metrics.length, 14);
     assert.deepEqual(asked[0].OrderBy, [{ Type: 2, Field: 'stat_cost_for_overall_roi2' }]);
     assert.equal(overall.json().dataSetKey, 'overall_roi_promotion_matrial_tab_video_live');
-    assert.equal(overall.json().liveRoom, null);
     assert.ok(overall.json().basicCostCheck.skipped);
-    assert.equal(overall.state.liveRoomBodies.length, 0);
+    assert.equal(overall.state.liveRoomBodies.length, 1);
+    const roomBody = overall.state.liveRoomBodies[0].body;
+    assert.equal(roomBody.DataSetKey, 'overall_roi_promotion_matrial_tab_live');
+    assert.deepEqual(roomBody.Metrics, [...planLiveVideos.OVERALL_LIVE_ROOM_METRICS]);
+    assert.equal(roomBody.Metrics.length, 14);
+    assert.deepEqual(roomBody.Filters.Conditions.find((c) => c.Field === 'roi2_material_type_v3').Values, ['4']);
+    assert.deepEqual(roomBody.Filters.Conditions.find((c) => c.Field === 'aggregate_aid').Values, [LIVE_OVERALL]);
+    assert.equal(overall.json().liveRoomDataSetKey, 'overall_roi_promotion_matrial_tab_live');
+    const room = overall.json().liveRoom;
+    assert.equal(room.rowType, 'live-room');
+    assert.equal(room.overall.costYuan, 264.58);
+    assert.equal(room.overall.payOrderGmvYuan, 3714.8);
+    assert.equal(room.overall.netOrderCount, 13);
+    assert.equal(room.overall.payRoi, null);
+    assert.equal(room.basic.costYuan, null);
+    assert.equal(room.metrics.total_order_real_settle_amount_for_roi2_1h.value, 2977.83);
+    assert.equal(room.metrics.stat_cost_for_overall_roi2.value, null);
 
     // 计划缺少抖音号 boundUser[0].id → SCHEMA_MISMATCH
     const noAweme = await goCli(['--id', LIVE_CUSTOM], fresh({ bound: {} }));

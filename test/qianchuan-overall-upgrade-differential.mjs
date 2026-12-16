@@ -36,6 +36,10 @@
 //     words of that create were added to SET_ASIDE and no entry of the fixture was recorded again: none moved. Every other word is held.
 // The one new behaviour — the variable on version 1 on an account whose six flags are false makes the table the React page — has no old behaviour to be compared with: qianchuan-overall-table-survey.test.mjs.
 //
+// RECORDED AGAIN ON 2026-12-16, plan-switch only, 69 entries (both sets): commit 51cbdca (2026-12-15) made a 推直播间 start follow the live table row, which does not ask
+// preCheckOperation, and reworded the note on the way back from a pause (PAUSE_RESTORE_NOTE) and the live preview detail. Those entries were recorded from the source tree after that commit;
+// 68 moved only in outDigest / errDigest (the words), and `switch/on-live` also in its requests: 4 → 3, the pre-check gone, still one write and VERIFIED. For the overall-vue entries
+// userInfoReads was stored one below the run, as this header says of that group. Every other entry is the one recorded before.
 // To record again (after a change that legitimately alters what these commands do for a plan that is not a 乘方 plan): check out the source to compare with into a scratch tree, put this
 // directory's `test/` over its `test/`, and run
 //   node --import ./test/hermetic.mjs test/qianchuan-overall-upgrade-differential.mjs > test/qianchuan-overall-upgrade-differential.fixture.json

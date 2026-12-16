@@ -3051,3 +3051,10 @@ P 上原定的第 8 步（已是长期的计划上开智能优惠券）在写之
 5. **读回**：见 OVERALL_LIVE_MAP 第 5 节，均未变化。
 6. **离线**：heat-start 新增乘方三种请求体用例；boost / search-boost / 视频测试改为断言乘方读取路径；全量只剩原有 3 个失败。
 
+## 九十六、乘方推直播间：直播间画面行接入、添加视频补抓（2026-12-16；拦截下的页面写 + 真实只读，业务写 0）
+
+1. **直播间画面**：「素材」页签的 `overall_roi_promotion_matrial_tab_live`（2026-12-15 已实抓，A）接入 `plan-live-videos`：同一接口、同样 6 个过滤和 5 个维度，只换数据集和 14 个指标。乘方计划的结果里 `liveRoom` 不再是 null，`liveRoomDataSetKey` 是乘方数据集；乘方没有基础口径，`basic` 都是 null，基础消耗对账照旧跳过。实跑计划 1883430945123383（2026-12-15）：视频 15 条 + 画面一行，整体消耗、含券成交额、净成交单数等有值；全域计划 1884431876150379 读法不变。
+2. **添加视频**（A(req)）：工具自开的后台标签页里点「素材 → 视频 → 添加视频」，勾一条计划里没有的竖版视频 →「确定」→ 二次确认「确认添加并开始投放 1 个素材吗？」→「确定」。`add-uni-prom-materials` 被截下（页面提示「添加失败」），请求体 `{aggregateAID, proceduralCreative:{videoMaterial:[…]}}`，和命令对同一条视频的预览逐键一致（签名地址除外）。`plan-live-video-add` 去掉 `INFERRED` 警告，evidence 改为 A；乘方计划上平台的应答仍未见过。
+3. **读回**：抓包后对同一条视频跑预览，`inPlanBefore: false`，计划里没有多出视频。
+4. **离线**：`plan-live-videos` 乘方用例改为断言画面行的请求体与解析；`plan-live-video-add` 新增乘方预览用例。相关测试全过。
+5. **基线重录**：`qianchuan-overall-upgrade-differential` 的 2 条失败，来自 `51cbdca`（2026-12-15）对 plan-switch 的有意改动：推直播间开启跟页面行一样不再做预检，「暂停后怎么恢复」的提示也改了说法。按新行为只重录 plan-switch 的 69 条：68 条只是输出文字变了；`switch/on-live` 请求从 4 个变成 3 个，少的正是那次预检，仍然只写 1 次，结论仍是 VERIFIED。其余条目没动。全量 `npm test` 12095 条，只有 `capture-interrupt` 一个文件没过：它在不带改动的 HEAD 上单独跑也是 22 条一条都起不来，是运行环境的问题。
