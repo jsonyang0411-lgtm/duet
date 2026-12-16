@@ -367,6 +367,9 @@ FAULT_WORDS = {"cramped": "挤行", "cut": "截断", "no_wrap": "没换行", "ti
                "duplicate_slide": "没填的复制页", "template_left": "没删的模板页"}
 
 
+LEGEND_HEAD = "审阅图（按文件里的真实行高、列宽、换行和插图尺寸画的；蓝框 = 这次写的格子，红框 = 要看的问题）"
+
+
 def _draw_xlsx(ws: Any, region: Tuple[int, int, int, int], faults: List[dict], ours: Set[str], pictures: list,
                target: Path) -> str:
     """The Pillow drawing of ``region``: the grid at the file's own widths and heights, the words as they fit (a red 「…」 where
@@ -387,11 +390,13 @@ def _draw_xlsx(ws: Any, region: Tuple[int, int, int, int], faults: List[dict], o
     for r in range(top, bottom + 1):
         ys[r + 1] = ys[r] + heights[r] * scale
     listed = [f for f in faults if f.get("where") and _in_region(f["where"], region)][:LEGEND_MAX]
-    width = int(xs[right + 1]) + 2
-    height = int(ys[bottom + 1]) + LEGEND_LINE * (len(listed) + 2) + 8
-    canvas = Image.new("RGB", (max(width, 480), height), "white")
-    draw = ImageDraw.Draw(canvas)
     small, body = font(12), font(max(9, int(14 * scale)))
+    legend = [LEGEND_HEAD] + [f"{n}. {f['where']} {FAULT_WORDS.get(f['code'], f['code'])}" + _numbers(f)
+                              for n, f in enumerate(listed, 1)]
+    width = max(int(xs[right + 1]) + 2, 480, *(int(_length(small, line)) + 16 for line in legend))   # (the list fits whole)
+    height = int(ys[bottom + 1]) + LEGEND_LINE * (len(listed) + 2) + 8
+    canvas = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(canvas)
     for c in range(left, right + 1):
         if widths[c]:
             draw.text((xs[c] + 3, 3), office.col_letter(c), fill=(110, 110, 110), font=small)
@@ -457,12 +462,10 @@ def _draw_xlsx(ws: Any, region: Tuple[int, int, int, int], faults: List[dict], o
         draw.rectangle((x, box[1], x + tag_w, box[1] + 16), fill=(215, 30, 30))
         draw.text((x + 4, box[1] + 1), tag, fill="white", font=small)
     y = ys[bottom + 1] + 8
-    draw.text((8, y), "审阅图（按文件里的真实行高、列宽、换行和插图尺寸画的；蓝框 = 这次写的格子，红框 = 要看的问题）",
-              fill=(60, 60, 60), font=small)
-    for n, fault in enumerate(listed, 1):
+    draw.text((8, y), legend[0], fill=(60, 60, 60), font=small)
+    for fault, line in zip(listed, legend[1:]):
         y += LEGEND_LINE
-        draw.text((8, y), f"{n}. {fault['where']} {FAULT_WORDS.get(fault['code'], fault['code'])}" + _numbers(fault),
-                  fill=(215, 30, 30) if fault.get("ours") else (150, 90, 0), font=small)
+        draw.text((8, y), line, fill=(215, 30, 30) if fault.get("ours") else (150, 90, 0), font=small)
     canvas.save(str(target), "PNG")
     return str(target)
 

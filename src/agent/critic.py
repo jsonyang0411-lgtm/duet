@@ -278,7 +278,7 @@ def price_issues(where: str, daily: float, live: float, conf: dict) -> List[dict
         return [_issue("price", where, f"直播价 {live:g} 比日常价 {daily:g} 还高", f"直播价写 {expected}（日常价 × {rate:g} 往下取整）")]
     if live < expected - 0.01:
         return [_issue("price_low", where, f"直播价 {live:g} 低于日常价 {daily:g} 的 {tenth}（{expected}）",
-                       f"{tenth}以下只有店主能给：先问他，他点头了才能这样写", fixable=False)]
+                       f"{tenth}以下只有店主能给：先问店主，店主点头了才能这样写", fixable=False)]
     if abs(live - expected) > 0.01:
         return [_issue("price", where, f"直播价 {live:g} 不是日常价 {daily:g} × {rate:g} 往下取整（{expected}）", f"直播价写 {expected}")]
     return []
@@ -513,7 +513,7 @@ def handcard_issues(made: dict, saved: Sequence[Path]) -> List[dict]:
     house = [str(t) for t in (made.get("house_todo") or []) if str(t).strip()]
     if house:
         issues.append(_issue("pending", "每张卡", f"都有红字待定：{'、'.join(house[:8])}（店里的手卡设置缺这几项）",
-                             "告诉店主，请他补上设置", fixable=False))
+                             "告诉店主补上设置", fixable=False))
     for path in saved:
         size = png_size(Path(path))
         if size is None or min(size) < HANDCARD_MIN_PX:
@@ -566,9 +566,9 @@ def answer_lines(settings: Any, verdict: Optional[dict]) -> List[str]:
         lines.append(f"- ……还有 {len(issues) - SHOWN} 处（审阅图上都标了）")
     if any(i.get("fixable") for i in issues):
         lines.append(f"能改的先照改法返工，做出新副本再交（交给店主或提议发出时程序会再查：最多打回 {critic_retries(settings)} 次，"
-                     "之后带着诊断图和问题清单交给店主）；要店主定的，在给他的话里说清楚。")
+                     "之后带着诊断图和问题清单交给店主）；要店主定的，在给店主的话里说清楚。")
     else:
-        lines.append("这些要店主定：交给他的时候说清楚，别原样发给达人。")
+        lines.append("这些要店主定：交给店主的时候说清楚，别原样发给达人。")
     return lines
 
 

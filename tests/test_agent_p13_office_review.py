@@ -134,6 +134,18 @@ def test_review_xlsx_draws_the_diagnosis_and_reads_the_header_and_our_rows_maske
     assert len(list((tmp_path / "审阅").glob("*.png"))) == 1 and again["faults"]       # (the folder holds this review only)
 
 
+def test_the_diagnosis_of_a_narrow_sheet_is_wide_enough_for_its_whole_list(tmp_path):
+    def narrow(ws):
+        ws.append(["款号", "说明"])
+        ws.append(["T1", "待定"])
+        ws.column_dimensions["A"].width = ws.column_dimensions["B"].width = 6
+    got = office_review.review_xlsx(sheet(tmp_path, narrow, "窄.xlsx"), tmp_path / "审阅", "表", ["B2"], native=False)
+    small = office_review.font(12)
+    lines = [office_review.LEGEND_HEAD] + [f"{f['where']} {office_review.FAULT_WORDS[f['code']]}" for f in got["faults"]]
+    with Image.open(got["images"][0]) as drawn:
+        assert drawn.size[0] >= max(office_review._length(small, line) for line in lines) + 8
+
+
 def test_review_xlsx_runs_in_the_office_child(tmp_path):
     got = office_run.review_xlsx(faulty_form(tmp_path), tmp_path / "看", "表", ["C2", "G2"], 40, False, 60)
     assert got["renderer"] == "pillow" and {f["code"] for f in got["faults"]} >= {"cramped", "tiny_picture"}
