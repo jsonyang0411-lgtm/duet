@@ -252,7 +252,8 @@ class TimedClient:
         return TimedClient(lighter(), self.calls, self._mono) if callable(lighter) else self
 
     def variant(self, *args: Any, **kwargs: Any) -> "TimedClient":
-        return TimedClient(self._inner.variant(*args, **kwargs), self.calls, self._mono)
+        other = getattr(self._inner, "variant", None)    # (a fast look's: a client without variants is used as it is)
+        return TimedClient(other(*args, **kwargs), self.calls, self._mono) if callable(other) else self
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

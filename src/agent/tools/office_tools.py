@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 
-from .. import changes, office, office_run
+from .. import changes, critic, office, office_run
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..phones import mask_phones, phone_in
 from ..sendkind import NOT_FOR_OTHERS, assets_of, attach_path, texts_of
@@ -230,16 +230,32 @@ def _chat_file(ctx: Ctx, args: dict) -> ToolResult:
 
 
 def _record(ctx: Ctx, done: dict, source: Path) -> None:
-    """The record beside the copy (``changes.py``): what the card of a send of it will list.  Without it the copy is removed."""
+    """The record beside the copy (``changes.py``): what the card of a send of it will list.  Without it the copy is removed.
+    A copy filled from an earlier copy of ``outbox/`` (a rework after the visual critic, P13) carries that copy's record on:
+    the original's name, its writes first, its pictures and warnings, so the card still lists everything in the file."""
     out = Path(done["path"])
     seen, pictures = set(), []
+    origin, writes = source.name, list(done.get("card") or done.get("lines") or [])
+    warnings = list(done.get("warnings") or [])
+    if relative(ctx, source).startswith("outbox/"):
+        state, parent = changes.check(source)
+        if state == "ok":
+            origin = str(parent.get("source") or source.name)
+            writes = [str(w) for w in parent.get("writes") or []] + writes
+            warnings = list(dict.fromkeys([str(w) for w in parent.get("warnings") or []] + warnings))
+            for picture in parent.get("pictures") or []:
+                key = (str(picture.get("path")), str(picture.get("sha256")))
+                if key not in seen:
+                    seen.add(key)
+                    pictures.append({"path": key[0], "sha256": key[1]})
     for item in done.get("inserted") or []:
         picture = Path(item["path"])
-        if picture not in seen:
-            seen.add(picture)
-            pictures.append({"path": _picture_label(ctx, picture), "sha256": changes.sha256_of(picture)})
+        entry = {"path": _picture_label(ctx, picture), "sha256": changes.sha256_of(picture)}
+        if (entry["path"], entry["sha256"]) not in seen:
+            seen.add((entry["path"], entry["sha256"]))
+            pictures.append(entry)
     try:
-        changes.write(out, source.name, done.get("card") or done.get("lines") or [], pictures, done.get("warnings") or [])
+        changes.write(out, origin, writes, pictures, warnings)
     except OSError as e:
         try:
             out.unlink()
@@ -263,14 +279,17 @@ def _xlsx_read(ctx: Ctx, args: dict) -> ToolResult:
 
 
 def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
-    _only(args, ("path", "sheet", "cells", "out_name", "pictures"))
+    _only(args, ("path", "sheet", "cells", "out_name", "pictures", "layout"))
     path = _source(ctx, args.get("path"), ".xlsx")
     sheet, cells, pictures = args.get("sheet"), args.get("cells"), args.get("pictures") or []
+    layout = args.get("layout") or None
     if not isinstance(sheet, str) or not sheet:
         raise ToolError("sheet 写工作表的名字（xlsx_read 的第一段列了出来）。")
     if not isinstance(cells, list) or not isinstance(pictures, list):
         raise ToolError("cells 和 pictures 要写成列表。")
-    if not cells and not pictures:
+    if layout is not None and not isinstance(layout, dict):
+        raise ToolError("layout 写成 {\"row_height\": {\"7\": 64}, \"col_width\": {\"C\": 24}}（只加高、加宽）。")
+    if not cells and not pictures and not layout:
         raise ToolError("cells 里没有要写的格子。")
     _no_phones([e.get("value") for e in cells if isinstance(e, dict)], "要写的格子")
     pics = []
@@ -280,7 +299,8 @@ def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
         pics.append({"cell": entry.get("cell"), "path": _picture_path(ctx, entry.get("path"), f"pictures 第 {n} 项")})
     folder, name = _outbox(ctx), _out_name(args.get("out_name"))
     _no_phones([name], "副本的名字")
-    done = _guard(lambda: office_run.fill_xlsx(path, folder, name, sheet, cells, pics))
+    more = {"layout": layout} if layout else {}
+    done = _guard(lambda: office_run.fill_xlsx(path, folder, name, sheet, cells, pics, **more))
     refused = "\n".join("- " + r for r in done["refused"])
     same = done.get("unchanged") or []
     same_lines = [f"本来就是要写的内容、没有动的 {len(same)} 格：", *("- " + u for u in same)] if same else []
@@ -291,15 +311,19 @@ def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("一格也没写成，没有生成文件。\n没写的：\n" + (refused or "-") + ("\n" + "\n".join(same_lines) if same else ""),
                         untrusted=True)
     _record(ctx, done, path)
+    asked = [e.get("cell") for e in cells if isinstance(e, dict)] + [p["cell"] for p in pics]
+    verdict = critic.review_xlsx(ctx, done["path"], path, sheet, asked)
     text = [f"已经存成副本，原件没动。写了 {done['written']} 格："] + done["lines"]
     text += done["pictures"]
+    text += ["版面：" + line for line in done.get("layout") or []]
     text += same_lines
     if done["refused"]:
         text += [f"没写的 {len(done['refused'])} 处（规矩不让写，要告诉店主）：", refused]
     if done["warnings"]:
         text += ["注意：原件里有这些，副本里没有或者变了样（发出去之前告诉店主，必要时请他在 Excel 里看一眼）："] + ["- " + w for w in done["warnings"]]
+    text += critic.answer_lines(ctx.settings, verdict)
     text.append(_sent_how(ctx, done["path"]))
-    return ToolResult(fit_text("\n".join(text), TEXT_CAP), untrusted=True)
+    return ToolResult(fit_text("\n".join(text), TEXT_CAP), images=critic.answer_images(ctx, verdict), untrusted=True)
 
 
 # ── pptx ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -329,6 +353,7 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
     _no_phones([name], "副本的名字")
     done = _guard(lambda: office_run.fill_pptx(path, folder, name, copy_slide or None, plan, args.get("delete_slides")))
     _record(ctx, done, path)
+    verdict = critic.review_pptx(ctx, done["path"], path, done, copy_slide or None, args.get("delete_slides"))
     text = ["已经存成副本，原件没动。" + (done["copied"] + "。" if done["copied"] else ""), f"一共 {done['slides']} 页。改了 {len(done['lines'])} 处："]
     text += done["lines"]
     gone = args.get("delete_slides")
@@ -336,9 +361,10 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
         text.append("删掉了第 " + "、".join(str(n) for n in sorted(set(gone))) + " 页（复制以后的页序）。")
     elif copy_slide:
         text.append(DELETE_HINT)
-    text.append("文字有没有超出框、版面好不好看，这里看不出来：发出去之前请店主打开看一眼。")
+    seen = critic.answer_lines(ctx.settings, verdict)
+    text += seen or ["文字有没有超出框、版面好不好看，这里看不出来：发出去之前请店主打开看一眼。"]
     text.append(_sent_how(ctx, done["path"]))
-    return ToolResult(fit_text("\n".join(text), TEXT_CAP), untrusted=True)
+    return ToolResult(fit_text("\n".join(text), TEXT_CAP), images=critic.answer_images(ctx, verdict), untrusted=True)
 
 
 def _pptx_preview(ctx: Ctx, args: dict) -> ToolResult:
@@ -385,13 +411,19 @@ def register(registry: Registry, settings) -> None:
         "照你写的计划把值写进一个 .xlsx 的副本（outbox/<out_name>.xlsx，原件不动，重名自动加 -2）。cells 每项 {cell: \"D7\", value: \"…\"}（最多 400 个），"
         "value 一律写成文字；要写成数字的加 number: true（只收 0.25 这样的小数，25% 要自己换成 0.25）；格子里已经有内容的不写，要盖掉加 overwrite: true"
         "（旧的会写进报告）；公式格从不写；合并格只能写左上角；有下拉的格只能填下拉里有的；=、+、-、@ 开头的字按文字写。pictures 每项 {cell, path}（工作目录里的图或 assets/ 商品主图，最多 30 张）。"
-        "手机号不能写进文件。答复会逐格列出写了什么、没写什么、副本在哪、原件里副本保不住的东西。只是存成文件，没有发给任何人。填什么、怎么填先读「填表」那张卡。",
+        "layout 只加高行、加宽列（视觉自检的改法）：{row_height: {\"7\": 64}, col_width: {\"C\": 24}}，可以只写 layout、cells 写 []。"
+        "手机号不能写进文件。答复会逐格列出写了什么、没写什么、副本在哪、原件里副本保不住的东西，再附视觉自检（审阅图和问题清单）。只是存成文件，没有发给任何人。填什么、怎么填先读「填表」那张卡。",
         _obj({"path": text, "sheet": {"type": "string", "description": "工作表名（xlsx_read 列的）"},
               "cells": {"type": "array", "maxItems": office.MAX_CELLS, "items": _obj({
                   "cell": {"type": "string", "description": "格子地址，如 D7"}, "value": {"type": "string"},
                   "overwrite": boolean, "number": boolean}, ["cell", "value"])},
               "out_name": {"type": "string", "description": "副本的名字，不用写 .xlsx"},
-              "pictures": {"type": "array", "maxItems": office.MAX_PICTURES, "items": _obj({"cell": text, "path": text}, ["cell", "path"])}},
+              "pictures": {"type": "array", "maxItems": office.MAX_PICTURES, "items": _obj({"cell": text, "path": text}, ["cell", "path"])},
+              "layout": _obj({
+                  "row_height": {"type": "object", "additionalProperties": {"type": "number"},
+                                 "description": "行号 → 磅，如 {\"7\": 64}（最多 409）"},
+                  "col_width": {"type": "object", "additionalProperties": {"type": "number"},
+                                "description": "列字母 → 字符宽，如 {\"C\": 24}（最多 100）"}})},
              ["path", "sheet", "cells", "out_name"]), LOCAL, _xlsx_fill))
     registry.add(Tool(
         "pptx_read",
@@ -405,7 +437,7 @@ def register(registry: Registry, settings) -> None:
         "{shape: \"s5#7\", cell: \"r2c3\", text: \"…\"} 改表格的格子；{shape: \"s5#4\", picture: \"工作目录里的图或 assets/ 商品主图\"} 换图（普通文本框/形状也行，移掉原框居中放图）；"
         "picture 可再加 box: [左, 上, 宽, 高] 4 个厘米数，在指定矩形内按比例居中；不写 shape 时 picture + box 直接放到第 1 页。"
         "delete_slides 按复制后页序删废页（程序删得掉：用不上的空白模板页就用它删；同一次里 fills 的页码按删页以后算，稳妥起见删页单独做一次，fills 写 []）；"
-        "文字项可加 font_size（磅）和 clear_highlight: true，长文本/多行自动设 normAutofit。交稿前用 pptx_preview 自检。"
+        "文字项可加 font_size（磅）和 clear_highlight: true，长文本/多行自动设 normAutofit。做完程序自动视觉自检（字装不下、空白模板页、待定、口径），照改法返工。"
         "text 写空的会把原来的字清掉，真要清空就加 clear: true。所有的先检查，有一个形状编号对不上就整个不做。手机号不能写进文件。答复列出每一处改了什么、副本在哪。只是存成文件，没有发给任何人。",
         _obj({"path": text, "out_name": {"type": "string", "description": "副本的名字，不用写 .pptx"},
               "copy_slide": _obj({"slide": integer, "times": integer}, ["slide", "times"]),

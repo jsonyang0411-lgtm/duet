@@ -127,8 +127,9 @@ def _text(text: str) -> Dict[str, Any]:
 
 class Session:
     def __init__(self, settings: Any, registry: Any, client: Any, proposals: Any = None, say=print,
-                 session_id: Optional[str] = None, notify: Any = None, scope: Any = None) -> None:
+                 session_id: Optional[str] = None, notify: Any = None, scope: Any = None, max_steps: Optional[int] = None) -> None:
         self.settings, self.registry, self.client, self.proposals = settings, registry, client, proposals
+        self.max_steps = max_steps              # (P13: a fast look's own cap, ``agent.router.fast_max_steps``; None: ``settings.max_steps``)
         self._tool_lock = threading.RLock()
         self._tool_workers = int(concurrency_of(settings)["tool_workers"])
         self._out = say
@@ -272,7 +273,7 @@ class Session:
         return card
 
     def _converse(self) -> str:
-        max_steps = self.settings.max_steps
+        max_steps = int(self.max_steps or self.settings.max_steps)
         tools = self.registry.tools()
         for step in range(1, max_steps + 1):
             last = step == max_steps   # the last request may not call tools: it says where things stand

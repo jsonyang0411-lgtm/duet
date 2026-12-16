@@ -74,7 +74,8 @@ def test_xlsx_fill_writes_a_copy_and_answers_what_it_wrote_what_it_refused_and_w
     got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="给机构",
                      cells=[{"cell": "A6", "value": "ACE7CN"}, {"cell": "D6", "value": "0.25", "number": True}, {"cell": "A4", "value": "x"},
                             {"cell": "E6", "value": "也许"}])
-    assert not got.error and got.untrusted and got.images == []
+    assert not got.error and got.untrusted and "视觉自检" in got.text            # (P13: the review pictures, operator-only, come along)
+    assert got.images and all("对图单/审阅图/给机构/" in p.as_posix() for p in got.images)
     assert "已经存成副本，原件没动。写了 2 格：" in got.text and "A6: (空) → 「ACE7CN」" in got.text and "D6: (空) → 0.25" in got.text
     assert "没写的 2 处" in got.text and "A4：已经有内容「ACE7CN」" in got.text and "E6：这一格是下拉" in got.text
     assert "有公式（副本里公式还在，但没有算好的值" in got.text
@@ -138,7 +139,7 @@ def test_pptx_read_and_fill_answer_in_the_same_way(world):
                      fills=[{"shape": "s3#1", "text": "贝雷帽"}, {"shape": "s3#6", "picture": "图片/红.png"}])
     assert not got.error and got.untrusted
     assert "已经存成副本，原件没动。复制了第 2 页 1 份：新的是第 3 页" in got.text and "一共 4 页。改了 2 处：" in got.text
-    assert "s3#1「Title 1」: 「品名」 → 「贝雷帽」" in got.text and "文字有没有超出框" in got.text
+    assert "s3#1「Title 1」: 「品名」 → 「贝雷帽」" in got.text and "视觉自检" in got.text
     assert "文件在 outbox/填好.pptx" in got.text and "现在还没有发给任何人" in got.text and sha(original) == digest
     wrong = world.call("pptx_fill", path="文件/手卡.pptx", out_name="错", fills=[{"shape": "s2#99", "text": "x"}])
     assert wrong.error and wrong.untrusted and "什么都没写" in wrong.text and not (world.ws / "outbox" / "错.pptx").exists()

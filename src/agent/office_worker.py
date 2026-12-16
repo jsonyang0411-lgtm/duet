@@ -8,8 +8,10 @@ what it started when its wall-clock limit is over.  Nothing a library prints can
 while the work is done, and stderr is thrown away by the parent).
 
 Requests: ``{"op": "xlsx_text", "path", "sheet", "rows", "max_cells"}``, ``{"op": "fill_xlsx", "src", "folder", "out_name",
-"sheet", "cells", "pictures": [{"cell", "path"}]}``, ``{"op": "pptx_text", "path", "slides"}``, ``{"op": "fill_pptx", "src",
-"folder", "out_name", "copy_slide", "fills"}`` (paths as text).  Replies: ``{"ok": true, "result": …}`` or ``{"ok": false,
+"sheet", "cells", "pictures": [{"cell", "path"}], "layout"}``, ``{"op": "pptx_text", "path", "slides"}``, ``{"op": "fill_pptx",
+"src", "folder", "out_name", "copy_slide", "fills"}``, ``{"op": "preview_pptx", "src", "folder"}`` and the visual critic's
+(P13, ``office_review``): ``{"op": "review_xlsx", "src", "folder", "sheet", "cells", "min_picture_px", "native", "timeout"}``,
+``{"op": "review_pptx", "src", "folder", "filled", "copies", "template", "min_picture_px", "native"}`` (paths as text).  Replies: ``{"ok": true, "result": …}`` or ``{"ok": false,
 "error": "<one plain sentence>", "missing": true when a library is not installed}``.  Python 3.9 floor.
 """
 
@@ -39,7 +41,8 @@ def handle(request: Dict[str, Any]) -> Dict[str, Any]:
         return {"text": _cut(office_pptx.pptx_text(Path(request["path"]), request.get("slides") or ""))}
     if op == "fill_xlsx":
         pictures = [{"cell": p.get("cell"), "path": Path(p["path"])} for p in request.get("pictures") or []]
-        done = office.fill_xlsx(Path(request["src"]), Path(request["folder"]), request["out_name"], request["sheet"], request["cells"], pictures)
+        done = office.fill_xlsx(Path(request["src"]), Path(request["folder"]), request["out_name"], request["sheet"], request["cells"], pictures,
+                                request.get("layout"))
         return {**done, "path": str(done["path"]) if done["path"] is not None else None}
     if op == "fill_pptx":
         fills = [{**f, "picture": Path(f["picture"])} if isinstance(f, dict) and isinstance(f.get("picture"), str) else f
@@ -49,6 +52,16 @@ def handle(request: Dict[str, Any]) -> Dict[str, Any]:
         return {**done, "path": str(done["path"])}
     if op == "preview_pptx":
         return office_pptx.preview_pptx(Path(request["src"]), Path(request["folder"]))
+    if op == "review_xlsx":
+        from . import office_review
+        return office_review.review_xlsx(Path(request["src"]), Path(request["folder"]), request.get("sheet") or "",
+                                         list(request.get("cells") or []), int(request.get("min_picture_px") or 40),
+                                         bool(request.get("native", True)), float(request.get("timeout") or 90))
+    if op == "review_pptx":
+        from . import office_review
+        return office_review.review_pptx(Path(request["src"]), Path(request["folder"]), list(request.get("filled") or []),
+                                         [int(n) for n in request.get("copies") or []], int(request.get("template") or 0),
+                                         int(request.get("min_picture_px") or 40), bool(request.get("native", True)))
     raise office.OfficeError("读写 Office 文件的程序不认识这个请求。")
 
 

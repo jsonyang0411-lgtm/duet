@@ -79,6 +79,7 @@ from . import dossier as dossier_mod
 from . import health as health_mod
 from . import metrics as metrics_mod
 from . import picks as picks_mod
+from . import router as router_mod
 from . import scheduler as scheduler_mod
 from . import settings as settings_mod
 from . import sheetseen
@@ -973,7 +974,14 @@ class Watcher(Marking):
         if not manual:                                              # (a look the operator asked for by hand is outside the allowance)
             with self._state_lock:
                 self.pace.note(first, self.clock())
-        session, error = self._turn(text, ref, "look")
+        route = self._route(ref, since, first, manual, bool(resume))
+        session, error = self._turn(text, ref, "look", route=route)
+        why = router_mod.escalation(session) if route.track == router_mod.FAST and error is None else ""
+        if why:                                                     # (P13: the fast track gave up: nothing of it shown, run deep)
+            voided = self._void_session(session, router_mod.ESCALATE_WHY)
+            self.log(f"看聊天 {ref[:4]}… 快速处理转完整处理（{why}）：作废 {voided} 项，重新完整看一遍")
+            self._mark_meter(route=router_mod.ESCALATED)
+            session, error = self._turn(text, ref, "look", add=True)
         if isinstance(error, RelayError) and error.status != 0 and not self._card_of(session) and not self.notices:
             return self._unreadable(ref, p, error)
         label = framed(name)
@@ -1084,6 +1092,30 @@ class Watcher(Marking):
             stop.set()
             thread.join(timeout=0.2)
 
+    def _route(self, ref: str, since: float, first: bool, manual: bool, resume: bool) -> "router_mod.Route":
+        """P13: the track of this look (``router.classify``), from the chat's newest lines; noted on the meter (a code word: no
+        word of the chat) and in the log.  The router off, or the chat unreadable here: the deep track, as before."""
+        if not settings_mod.router_of(self.settings).get("enabled", True):
+            return router_mod.Route(router_mod.DEEP, "off")
+        lines: List[Any] = []
+        if not (first or manual or resume):
+            try:
+                lines = self.relay.chat(ref, 20).get("lines") or []
+            except Exception as e:                                  # (a chat that cannot be read now: the look decides, deep)
+                self.log(f"分轨前读聊天没读成（{type(e).__name__}），走完整处理")
+        route = router_mod.classify(self.settings, lines, since, first=first, manual=manual, resume=resume)
+        self._mark_meter(route=route.track)
+        self.log(f"看聊天 {ref[:4]}… 走{'快速' if route.track == router_mod.FAST else '完整'}处理（{route.why}）")
+        return route
+
+    def _void_session(self, session: Session, why: str) -> int:
+        """P13: what a session proposed and nobody saw yet is void (``stale``, never shown); how many items."""
+        if self.proposals is None:
+            return 0
+        _, items = self.proposals._bundle_of(session.id, session.ctx.turn)
+        return len([it for it in items if it.get("state") == "proposed"
+                    and self.proposals._set(it["id"], "state = 'proposed'", state="stale", result=why)])
+
     def _background_client(self):
         """The model client of the door's own turns (a look at a chat, the parcels, the picking site): the provider's
         ``background_thinking`` level when it names one (llm.Client.background).  Each of them is a fresh session, so a
@@ -1091,17 +1123,26 @@ class Watcher(Marking):
         lighter = getattr(self.client, "background", None)
         return lighter() if callable(lighter) else self.client
 
-    def _turn(self, text: str, focus: str, by: str, account: str = "", known=()) -> Tuple[Session, Optional[Exception]]:
+    def _turn(self, text: str, focus: str, by: str, account: str = "", known=(), route: Any = None,
+              add: bool = False) -> Tuple[Session, Optional[Exception]]:
         """A FRESH session runs the first message ``text`` (``operator=False``: never an approval).  ``(session, the error a
         model or a tool raised or None)``; what was stopped in the middle (Ctrl+C) still shows the card it filed, then goes on up.
-        ``by``: ``look`` (at the chat ``focus``) or ``ships`` (``account``: the creator's account the ERP gave): the tools know it."""
+        ``by``: ``look`` (at the chat ``focus``) or ``ships`` (``account``: the creator's account the ERP gave): the tools know it.
+        ``route`` (P13): a ``router.Route``; on the fast track the session asks with the fast client, at most
+        ``agent.router.fast_max_steps`` times, and a deep tool escalates it (``router.FastRegistry``).  ``add``: its numbers
+        are added to the unit's (the deep run of an escalated look)."""
         context = self._run()
         context.notices, context.marks_q = [], []
         context.levels, context.decisions, context.held_why = [], 0, ""
         context.marking, context.down = {"by": by, "focus": focus}, set()
-        session = Session(self.settings, self.registry, self._background_client(), self.proposals, say=self._tool_line,
+        registry, client, more = self.registry, self._background_client(), {}
+        if route is not None and route.track == router_mod.FAST:
+            registry = router_mod.FastRegistry(self.registry)
+            client = router_mod.FastClient(router_mod.fast_client(client, self.settings), registry)
+            more = {"max_steps": int(settings_mod.router_of(self.settings)["fast_max_steps"])}
+        session = Session(self.settings, registry, client, self.proposals, say=self._tool_line,
                           notify=lambda text, files, level="need_decision", c=context: self._queue_notice_for(c, text, files, level),
-                          scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why))
+                          scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why), **more)
         session.on_tool = lambda name, args, text, error, c=context: self._tool_seen(c, name, args, text, error)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
         with self._state_lock:
@@ -1130,7 +1171,7 @@ class Watcher(Marking):
             raise
         finally:
             if context.meter is not None:
-                context.meter.took(session.stats)
+                context.meter.took(session.stats, add=add)
         return session, None
 
     def _try_auto_send(self, session: Session, first_look: bool, by: str = "look", label: str = "") -> bool:

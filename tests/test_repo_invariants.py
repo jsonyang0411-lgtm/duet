@@ -187,6 +187,26 @@ def test_agent_stdlib_only_no_unconditional_third_party_imports():
     assert not violations, "\n".join(violations)
 
 
+def test_office_review_renderer_runs_only_in_the_office_child():
+    """P13: ``office_review.py`` (the visual critic's renderer) is imported by ``office_worker.py`` alone, and only inside the
+    request handler: the libraries it reaches never load in the agent's own process."""
+    violations = []
+    for p in _agent_py_files():
+        tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.ImportFrom) and node.level >= 1:
+                names = [a.name for a in node.names] + ([node.module] if node.module else [])
+            elif isinstance(node, ast.Import):
+                names = [a.name.split(".")[-1] for a in node.names]
+            if "office_review" in names and p.name != "office_worker.py":
+                violations.append(f"{p.relative_to(ROOT)}:{node.lineno} imports office_review")
+    worker = ast.parse((AGENT_DIR / "office_worker.py").read_text(encoding="utf-8"))
+    top = [n for n in worker.body if isinstance(n, ast.ImportFrom) and any(a.name == "office_review" for a in n.names)]
+    assert not top, "office_worker.py must import office_review inside the handler only"
+    assert not violations, "\n".join(violations)
+
+
 def test_agent_python39_syntax_floor():
     violations = []
     for p in _agent_py_files():

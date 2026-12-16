@@ -1,6 +1,6 @@
 """P9: the run metrics (``src/agent/metrics.py``) and where the WeChat door writes them.
 
-* a line of ``metrics.jsonl`` is numbers, two booleans and two words out of closed lists: whatever a caller passes, no text
+* a line of ``metrics.jsonl`` is numbers, two booleans and three words out of closed lists: whatever a caller passes, no text
   gets in (no chat line, no chat name, no creator, no order number, no file name);
 * writing is safe from many threads, private (0600), pruned by ``keep_days`` and never in the way of the door's work;
 * what a day adds up to (``summarize``): the total, the mean steps, P50 / P95 by nearest rank, the closure rate
@@ -44,7 +44,7 @@ LINE = re.compile(
     r'"tokens_in":\d{1,9},"tokens_out":\d{1,9},"cache_read":\d{1,9},"cache_write":\d{1,9},'
     r'"outcome":"(auto_done|card|noop|error|rate_requeued)","quiet_deferred":(true|false),"scrub_fallback":(true|false),'
     r'"concurrency_peak":\d{1,5},"settle_wait_sec":\d{1,6}(\.\d{1,2})?,"queue_wait_sec":\d{1,6}(\.\d{1,2})?,'
-    r'"prefetch_sec":\d{1,6}(\.\d{1,2})?\}')
+    r'"prefetch_sec":\d{1,6}(\.\d{1,2})?,"route":"(fast|deep|escalated)?"\}')
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +70,7 @@ def rows(settings):
 def row(outcome="noop", source="look", ts=NOW, **more):
     return {"ts": ts, "source": source, "outcome": outcome, "steps": 1, "seconds": 1.0, "tokens_in": 0, "tokens_out": 0,
             "cache_read": 0, "cache_write": 0, "quiet_deferred": False, "scrub_fallback": False, "concurrency_peak": 1,
-            "settle_wait_sec": 0.0, "queue_wait_sec": 0.0, "prefetch_sec": 0.0, **more}
+            "settle_wait_sec": 0.0, "queue_wait_sec": 0.0, "prefetch_sec": 0.0, "route": "", **more}
 
 
 # ── one line ──
@@ -82,7 +82,7 @@ def test_a_line_has_exactly_the_fields_and_the_file_is_private(tmp_path):
     assert written == {"ts": round(NOW + 0.12345, 3), "source": "look", "steps": 3, "seconds": 12.35, "tokens_in": 1200,
                        "tokens_out": 80, "cache_read": 900, "cache_write": 40, "outcome": "auto_done", "quiet_deferred": True,
                        "scrub_fallback": False, "concurrency_peak": 2, "settle_wait_sec": 0.0, "queue_wait_sec": 0.0,
-                       "prefetch_sec": 0.0}
+                       "prefetch_sec": 0.0, "route": ""}
     assert tuple(written) == X.FIELDS and rows(s) == [written] and LINE.fullmatch(raw(s)[0])
     assert X.read(s) == [written]
     if sys.platform != "win32":
@@ -423,7 +423,7 @@ def test_a_look_that_does_nothing_leaves_one_line_of_numbers(d):
     assert lines(d) == [{"ts": d.clock(), "source": "look", "steps": 2, "seconds": 5.0, "tokens_in": 2100, "tokens_out": 28,
                          "cache_read": 900, "cache_write": 900, "outcome": "noop", "quiet_deferred": False,
                          "scrub_fallback": False, "concurrency_peak": 1,
-                         "settle_wait_sec": 8.0, "queue_wait_sec": 17.0, "prefetch_sec": 0.0}]
+                         "settle_wait_sec": 8.0, "queue_wait_sec": 17.0, "prefetch_sec": 0.0, "route": "deep"}]
     # (P10: her one line waited out the private chat's 8 quiet seconds; the door's next step came 25 seconds after it, so
     # the look started 17 seconds after it was due; the fake clock does not move while the chats are read beforehand)
     assert LINE.fullmatch(raw(d.settings)[0])
@@ -685,6 +685,6 @@ def test_nothing_of_a_chat_a_creator_an_order_or_a_file_reaches_the_file(tmp_pat
             assert secret not in timeless, secret
         assert not re.search(r"\d{6,}", timeless)                                         # (apart from the time, no long number at all)
         for value in (v for r in lines(d) for v in r.values()):
-            assert isinstance(value, (bool, int, float)) or value in X.SOURCES + X.OUTCOMES
+            assert isinstance(value, (bool, int, float)) or value in X.SOURCES + X.OUTCOMES + X.ROUTES     # (P13: the track, a closed list)
     finally:
         door.stop()

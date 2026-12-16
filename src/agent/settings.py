@@ -76,6 +76,20 @@
                                   # this long (1–72) with 「退样 1A 2C」「认款 1A」「全对」「按推荐」「1B 2A」 (picks.py)
       "sheet_repeat_hours": 24,        # P12: the same pictures in the same chat within this long (0–168; 0 = off) get the
                                   # comparison sheet's answer again, without a new sheet sent to the operator (sheetseen.py)
+      "critic_max_retries": 2,         # P13: a file the visual critic (critic.py) finds wrong is handed back for rework at most
+                                  # this often (0–5); then it goes to the operator with its review pictures and the faults listed
+      "critic": {"enabled": true, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25, "min_stock": 15,
+                 "render_sec": 120, "native": true},
+                                  # P13: what the critic checks: a picture smaller than ``min_picture_px`` on its short side, a
+                                  # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
+                                  # ``commission_pct`` %, a 现货 under ``min_stock`` / repeated / a round ten (0 = no stock
+                                  # check); ``native``: LibreOffice renders the review pictures when it is installed
+      "router": {"enabled": true, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+                 "deep_words": [], "fast_max_chars": 40},
+                                  # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
+                                  # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
+                                  # most ``fast_max_steps`` model requests, ``fast_model`` = "" the same model); files, pictures,
+                                  # forms, cards, links, returns and disputes go ``deep`` (as before, with the critic)
     }
 
 ``concurrency.bg_workers`` (P10, 1–4): the looks at parcels and picking-site submissions run on a pool of their own, so they
@@ -154,8 +168,18 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             # P11 (a typed field too)
             "ship_note_days": 14,
             # P12 (typed fields too)
-            "card_style": "compact", "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0}
+            "card_style": "compact", "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
+            # P13 (typed fields too): the visual critic and the fast / deep tracks
+            "critic_max_retries": 2,
+            "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
+                       "render_sec": 120.0, "native": True},
+            "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+                       "deep_words": [], "fast_max_chars": 40}}
 SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
+CRITIC_DEFAULTS: Dict[str, Any] = DEFAULTS["critic"]
+ROUTER_DEFAULTS: Dict[str, Any] = DEFAULTS["router"]
+CRITIC_RETRIES_MAX = 5
+WORDS_MAX = 60                                       # (router.fast_words / deep_words: at most this many, each 1–20 characters)
 SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
 RETURN_ADDRESS_MAX = 400
 _COURIER = re.compile(r"^[A-Za-z0-9_.\-]{1,30}$")   # a courier code of 聚水潭 (SF, ZTO …), as ``platforms.jst_logistics`` writes them
@@ -245,6 +269,9 @@ class Settings:
     card_style: str = "compact"                        # P12: compact = cards without what they say twice; verbose = as before
     quick_answer_hours: float = 24.0                   # picks.py: how long a sheet's map / a decision card can be answered
     sheet_repeat_hours: float = 24.0                   # sheetseen.py: the same pictures in one chat get no new sheet (0 = off)
+    critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
+    critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
+    router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
 
     @property
     def agent_home(self) -> Path:
@@ -522,6 +549,84 @@ def sample_logistics_of(settings: Any) -> Dict[str, Any]:
     return out
 
 
+def check_critic(section: Any) -> None:
+    """``agent.critic`` as config.json wrote it (P13); ``SettingsError`` saying what to change."""
+    where = "config.json 的 agent.critic"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(CRITIC_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    for key in ("enabled", "native"):
+        if key in section and not isinstance(section[key], bool):
+            raise SettingsError(f"{where}.{key} 要是 true 或 false")
+    _int(section.get("min_picture_px"), 40, 8, 400, "critic.min_picture_px")
+    _int(section.get("min_stock"), 15, 0, 100000, "critic.min_stock")
+    for key, low, high, words in (("live_discount", 0.5, 1.0, "0.5 到 1 的小数（直播价至少是日常价的几成：0.9 = 9 折）"),
+                                  ("commission_pct", 0, 100, "0 到 100 的数字（店里的佣金口径，百分比：25 = 25%）"),
+                                  ("render_sec", 20, 600, "20 到 600 的秒数（出一张审阅图最多等多久）")):
+        value = section.get(key)
+        if value is not None and (not _real(value) or not low <= value <= high):
+            raise SettingsError(f"{where}.{key} 要是 {words}")
+
+
+def critic_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.critic``: the defaults with what the settings object holds over them.  A section that does not
+    pass ``check_critic`` counts as not written (the safe defaults: the critic on)."""
+    written = getattr(settings, "critic", None)
+    try:
+        check_critic(written if written is not None else {})
+    except SettingsError:
+        written = {}
+    return {**CRITIC_DEFAULTS, **(written or {})}
+
+
+def critic_retries(settings: Any) -> int:
+    """``agent.critic_max_retries`` of a settings object (the default for one without it, or with a value out of range)."""
+    value = getattr(settings, "critic_max_retries", DEFAULTS["critic_max_retries"])
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= CRITIC_RETRIES_MAX:
+        return int(DEFAULTS["critic_max_retries"])
+    return value
+
+
+def _words(value: Any) -> bool:
+    return (isinstance(value, list) and len(value) <= WORDS_MAX
+            and all(isinstance(x, str) and 1 <= len(x.strip()) <= 20 for x in value))
+
+
+def check_router(section: Any) -> None:
+    """``agent.router`` as config.json wrote it (P13); ``SettingsError`` saying what to change."""
+    where = "config.json 的 agent.router"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(ROUTER_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    if "enabled" in section and not isinstance(section["enabled"], bool):
+        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    if section.get("fast_thinking", "off") not in THINKING_LEVELS:
+        raise SettingsError(f"{where}.fast_thinking 只能是 off（不想，最快）、low（少想一点）或 default（跟平时一样）")
+    _int(section.get("fast_max_steps"), 4, 2, 20, "router.fast_max_steps")
+    _int(section.get("fast_max_chars"), 40, 4, 200, "router.fast_max_chars")
+    model = section.get("fast_model", "")
+    if not isinstance(model, str) or len(model) > 80 or re.search(r"[\x00-\x1f\x7f\s]", model):
+        raise SettingsError(f"{where}.fast_model 要是模型的名字（跟 provider 同一家，不带空格），或者留空（跟 provider.model 一样）")
+    for key in ("fast_words", "deep_words"):
+        if key in section and not _words(section[key]):
+            raise SettingsError(f"{where}.{key} 要是字的列表（最多 {WORDS_MAX} 个，每个 1 到 20 个字）")
+
+
+def router_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.router``: the defaults with what the settings object holds over them (lists copied).  A section
+    that does not pass ``check_router`` counts as not written."""
+    written = getattr(settings, "router", None)
+    try:
+        check_router(written if written is not None else {})
+    except SettingsError:
+        written = {}
+    return {k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(written or {})}.items()}
+
+
 def load(config_file: Optional[Path] = None) -> Settings:
     base = home()
     path = Path(config_file) if config_file else base / "config.json"
@@ -625,8 +730,17 @@ def load(config_file: Optional[Path] = None) -> Settings:
         if value is not None and not isinstance(value, bool):
             raise SettingsError(f"config.json 的 agent.{key} 要是 true 或 false")
         switches[key] = DEFAULTS[key] if value is None else value
+    critic = section.get("critic")
+    if critic is not None:
+        check_critic(critic)
+    router = section.get("router")
+    if router is not None:
+        check_router(router)
+    provider = provider_of(config)
+    if (router or {}).get("fast_thinking") == "low" and provider["max_tokens"] <= THINKING_BUDGET_MIN:
+        raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{THINKING_BUDGET_MIN}）：router.fast_thinking 写了 low")
     return Settings(
-        home=base, config=config, config_file=path, provider=provider_of(config),
+        home=base, config=config, config_file=path, provider=provider,
         max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
         preview_minutes=_int(section.get("preview_minutes"), DEFAULTS["preview_minutes"], 1, 240, "preview_minutes"),
         keep_days=_int(section.get("keep_days"), DEFAULTS["keep_days"], 1, 365, "keep_days"),
@@ -652,6 +766,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
         ship_note_days=_int(section.get("ship_note_days"), DEFAULTS["ship_note_days"], 1, 60, "ship_note_days"),
         card_style=DEFAULTS["card_style"] if style is None else style,
         quick_answer_hours=hours["quick_answer_hours"], sheet_repeat_hours=hours["sheet_repeat_hours"],
+        critic_max_retries=_int(section.get("critic_max_retries"), DEFAULTS["critic_max_retries"], 0, CRITIC_RETRIES_MAX,
+                                "critic_max_retries"),
+        critic={**CRITIC_DEFAULTS, **(critic or {})},
+        router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
         **switches)
 
 

@@ -17,10 +17,12 @@ What a line may hold is fixed by ``FIELDS`` and by the TYPE of each field, and b
 * ``settle_wait_sec``    (P10, a look at a chat) from the first new event of the burst to the end of its quiet time;
 * ``queue_wait_sec``     (P10, a look at a chat) from the end of the quiet time to the moment a worker started the look;
 * ``prefetch_sec``       (P10, a look at a chat) how long the read-only prefetch of the chat and the dossiers took (it is
-  part of ``seconds`` too).
+  part of ``seconds`` too);
+* ``route``              (P13, a look at a chat) one of ``ROUTES``: ``fast`` (closed on the fast track), ``deep`` (routed deep),
+  ``escalated`` (began fast, ended deep: ``router.py``), "" (not routed: another source, or the router off).
 
-A line written before P10 has no wait fields: it is read with 0.0 for them and is still a line of ours (never "foreign").
-So a line is numbers, two booleans and two words out of closed lists.  There is no free text in it and no way to put
+A line written before P10 has no wait fields, one written before P13 no ``route``: it is read with 0.0 / "" for them and is
+still a line of ours (never "foreign").  So a line is numbers, two booleans and three words out of closed lists.  There is no free text in it and no way to put
 one there: no chat line, no chat name, no creator, no order number, no file name, no reference of a chat.  ``record``
 takes each value by keyword and coerces it (a string is never parsed: it becomes 0 / False); a count is capped below ten
 digits, so even a number someone passed by mistake cannot be a phone number.  What is read back goes through the same
@@ -41,7 +43,8 @@ Definitions the summaries use (``summarize``):
 * ``cache_hit``     ``cache_read / tokens_in`` over ALL lines (None while no token was counted);
 * ``concurrency_peak``  the largest of the lines; ``quiet_deferred`` / ``scrub_fallback`` / ``rate_requeued`` / ``errors``: counts;
 * ``p50_settle_wait`` / ``p50_queue_wait`` / ``p50_prefetch``   nearest-rank P50 of the three waits over the finished looks at a
-  chat (``source == "look"``) written with the wait fields (None while there is none).
+  chat (``source == "look"``) written with the wait fields (None while there is none);
+* ``routes``        (P13) how many finished looks were ``fast`` / ``deep`` / ``escalated``.
 """
 
 from __future__ import annotations
@@ -65,7 +68,10 @@ FLAGS = ("quiet_deferred", "scrub_fallback")
 WAITS = ("settle_wait_sec", "queue_wait_sec", "prefetch_sec")                   # (P10: where a look's time went before the model)
 LEGACY_FIELDS = ("ts", "source", "steps", "seconds", "tokens_in", "tokens_out", "cache_read", "cache_write", "outcome",
                  "quiet_deferred", "scrub_fallback", "concurrency_peak")        # (a line as written before P10)
-FIELDS = LEGACY_FIELDS + WAITS
+P10_FIELDS = LEGACY_FIELDS + WAITS                                              # (a line as written from P10 to P12)
+ROUTES = ("", "fast", "deep", "escalated")                                      # (P13: the track of a look, router.py)
+FIELDS = P10_FIELDS + ("route",)
+ERAS = (FIELDS, P10_FIELDS, LEGACY_FIELDS)                                       # (the shapes a line of ours has had, newest first)
 COUNT_MAX = 10 ** 9 - 1                 # nine digits at most: no count can ever look like a phone number
 SECONDS_MAX = 7 * 86400.0
 PEAK_MAX = 10 ** 4
@@ -110,6 +116,8 @@ def _row(values: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     row["concurrency_peak"] = max(1, _count(values.get("concurrency_peak"), PEAK_MAX))
     for name in WAITS:                                       # (P10: absent in a line of before: 0.0)
         row[name] = _seconds(values.get(name))
+    route = values.get("route")                              # (P13: absent in a line of before, or not one of ours: "")
+    row["route"] = ROUTES[ROUTES.index(route)] if isinstance(route, str) and route in ROUTES else ""
     return {name: row[name] for name in FIELDS}
 
 
@@ -119,7 +127,21 @@ def _seconds(value: Any) -> float:
 
 def _legacy(obj: Dict[str, Any], row: Dict[str, Any]) -> bool:
     """Is ``obj`` a line as written before P10 (no wait field at all), whose own fields are exactly ``row``'s?"""
-    return not any(name in obj for name in WAITS) and all(row[name] == 0.0 for name in WAITS)
+    return not any(name in obj for name in WAITS) and all(row[name] == 0.0 for name in WAITS) and _before_p13(obj, row)
+
+
+def _before_p13(obj: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """Is ``obj`` a line as written before P13 (no ``route``), read as not routed?"""
+    return "route" not in obj and row["route"] == ""
+
+
+def _as_written(obj: Dict[str, Any], row: Dict[str, Any], line: bytes) -> bool:
+    """Is ``line`` exactly ``row`` in one of the shapes a line of ours has had (``ERAS``)?"""
+    if _dump(row) == line:
+        return True
+    if _before_p13(obj, row) and _dump({k: row[k] for k in P10_FIELDS}) == line:
+        return True
+    return _legacy(obj, row) and _dump({k: row[k] for k in LEGACY_FIELDS}) == line
 
 
 def blank() -> Dict[str, int]:
@@ -171,7 +193,7 @@ def _scan(path: Path) -> Tuple[List[Dict[str, Any]], int]:
                     continue
                 rows.append(row)
                 line = raw.rstrip(b"\r\n") + b"\n"
-                if _dump(row) != line and not (_legacy(obj, row) and _dump({k: row[k] for k in LEGACY_FIELDS}) == line):
+                if not _as_written(obj, row, line):
                     foreign += 1                                     # (kept, but only its own fields: the rewrite drops the rest)
     except OSError:
         return [], 0
@@ -236,7 +258,7 @@ def prune(settings: Any, now: Optional[float] = None) -> int:
 def record(settings: Any, source: Any, outcome: Any, *, steps: Any = 0, seconds: Any = 0.0, tokens_in: Any = 0,
            tokens_out: Any = 0, cache_read: Any = 0, cache_write: Any = 0, quiet_deferred: Any = False,
            scrub_fallback: Any = False, concurrency_peak: Any = 1, settle_wait_sec: Any = 0.0, queue_wait_sec: Any = 0.0,
-           prefetch_sec: Any = 0.0, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+           prefetch_sec: Any = 0.0, route: Any = "", now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """Append the line of one finished session.  The line as written, or None when nothing was (an unknown source or
     outcome, no home to write to, a disk that refused).  Never raises."""
     try:
@@ -244,7 +266,7 @@ def record(settings: Any, source: Any, outcome: Any, *, steps: Any = 0, seconds:
                     "seconds": seconds, "tokens_in": tokens_in, "tokens_out": tokens_out, "cache_read": cache_read,
                     "cache_write": cache_write, "quiet_deferred": quiet_deferred, "scrub_fallback": scrub_fallback,
                     "concurrency_peak": concurrency_peak, "settle_wait_sec": settle_wait_sec,
-                    "queue_wait_sec": queue_wait_sec, "prefetch_sec": prefetch_sec})
+                    "queue_wait_sec": queue_wait_sec, "prefetch_sec": prefetch_sec, "route": route})
         path = path_of(settings)
         if row is None or path is None:
             return None
@@ -321,6 +343,7 @@ def summarize(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
         "p50_settle_wait": percentile([r["settle_wait_sec"] for r in timed], 50),
         "p50_queue_wait": percentile([r["queue_wait_sec"] for r in timed], 50),
         "p50_prefetch": percentile([r["prefetch_sec"] for r in timed], 50),
+        "routes": {name: sum(1 for r in done if r["route"] == name) for name in ROUTES if name},
         **sums,
     }
 
@@ -363,10 +386,13 @@ def _num(value: Optional[float]) -> str:
 def status_line(summary: Dict[str, Any], scheduled: int = 0) -> str:
     """The one line 「自动状态」 ends with.  ``scheduled``: the sends waiting for their time right now (the door counts them)."""
     queue = summary.get("p50_queue_wait")
+    routes = summary.get("routes") if isinstance(summary.get("routes"), dict) else {}
+    fast, up = _count(routes.get("fast")), _count(routes.get("escalated"))
     return (f"今日指标：处理 {summary['total']} 次｜均 {_num(summary['avg_steps'])} 步｜P50 {_num(summary['p50_seconds'])} 秒"
             f"｜自动闭环 {_pct(summary['auto_rate'])}｜缓存命中 {_pct(summary['cache_hit'])}"
             f"｜静默顺延 {summary['quiet_deferred']} 次｜待发定时 {_count(scheduled)} 条"
-            + (f"｜排队P50 {_num(queue)} 秒" if _real(queue) is not None else ""))
+            + (f"｜排队P50 {_num(queue)} 秒" if _real(queue) is not None else "")
+            + (f"｜快速处理 {fast} 次" + (f"（转完整 {up} 次）" if up else "") if fast or up else ""))
 
 
 # ── while a session runs ──
@@ -404,12 +430,13 @@ class Meter:
     there is: nothing of a chat can be hung on it."""
 
     __slots__ = ("source", "outcome", "quiet_deferred", "scrub_fallback", "settle_wait_sec", "queue_wait_sec", "prefetch_sec",
-                 "ran", "stats", "_gauge", "_token", "_clock", "_started", "_closed")
+                 "route", "ran", "stats", "_gauge", "_token", "_clock", "_started", "_closed")
 
     def __init__(self, source: str, gauge: Optional[Gauge] = None, clock: Callable[[], float] = time.monotonic) -> None:
         self.source, self.outcome = source, NOOP
         self.quiet_deferred = self.scrub_fallback = self.ran = self._closed = False
         self.settle_wait_sec = self.queue_wait_sec = self.prefetch_sec = 0.0
+        self.route = ""
         self.stats: Dict[str, int] = blank()
         self._gauge, self._clock = gauge, clock
         self._token = gauge.enter() if gauge is not None else 0
@@ -421,10 +448,13 @@ class Meter:
         except Exception:
             return 0.0
 
-    def took(self, stats: Any) -> None:
-        """A session's turn is over (however it ended): its counters are copied (the session may go on to another turn)."""
+    def took(self, stats: Any, add: bool = False) -> None:
+        """A session's turn is over (however it ended): its counters are copied (the session may go on to another turn).
+        ``add`` (P13: the deep session of an escalated look): added to what an earlier session of this unit took."""
+        before = self.stats if add and self.ran else blank()
         self.ran = True
-        self.stats = {name: _count(stats.get(name)) for name in COUNTS} if isinstance(stats, dict) else blank()
+        now = {name: _count(stats.get(name)) for name in COUNTS} if isinstance(stats, dict) else blank()
+        self.stats = {name: _count(before.get(name, 0) + now[name]) for name in COUNTS}
 
     def close(self, settings: Any, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         """Leave the gauge and write the line (once).  Never raises."""
@@ -438,6 +468,6 @@ class Meter:
             return record(settings, self.source, self.outcome, seconds=self._now() - self._started,
                           quiet_deferred=self.quiet_deferred, scrub_fallback=self.scrub_fallback, concurrency_peak=peak,
                           settle_wait_sec=self.settle_wait_sec, queue_wait_sec=self.queue_wait_sec,
-                          prefetch_sec=self.prefetch_sec, now=now, **self.stats)
+                          prefetch_sec=self.prefetch_sec, route=self.route, now=now, **self.stats)
         except Exception:
             return None

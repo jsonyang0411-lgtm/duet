@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, List
 
+from .. import critic
 from .. import proposals as P
 from .. import scheduler
 from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
@@ -119,12 +120,14 @@ def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
     if not pv.ok:
         raise ToolError(P.refusal(pv), untrusted=True)          # (the refusal may quote a chat's name)
     payload = {**payload, **pv.payload}
+    seen = critic.gate(ctx, payload.get("files") or [], to_creator=True)      # (P13: refuses a fixable file for rework)
     warn_other = bool(ctx.focus and ctx.focus != ref)
     warn_not_hers = bool(ctx.by in ("ships", "sites") and not _hers(settings, ref, ctx.focus_account))
-    if warn_other or warn_not_hers:
+    if warn_other or warn_not_hers or seen.flagged:
         payload["auto_ok"] = False
-    lines = ([OTHER_CHAT] if warn_other else []) + ([NOT_HERS] if warn_not_hers else []) + pv.lines
-    return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), lines, payload, run=None, images=pv.images))
+    lines = ([OTHER_CHAT] if warn_other else []) + ([NOT_HERS] if warn_not_hers else []) + pv.lines + seen.lines
+    images = list(dict.fromkeys(list(pv.images) + seen.images))
+    return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), lines, payload, run=None, images=images))
 
 
 def _hers(settings, ref: str, account: str) -> bool:
@@ -184,10 +187,13 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
     if ctx.notify is None:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
     files = _notify_files(ctx, args.get("files"))
-    if level == "info":
-        ctx.notify(text.strip(), files, "info")          # (a plain report: it holds no automatic work back)
+    seen = critic.gate(ctx, critic.files_of(ctx, files), to_creator=False)      # (P13: the operator gets reviewed files too)
+    text = text.strip() + ("\n" + "\n".join(seen.lines) if seen.lines else "")
+    files = list(dict.fromkeys(files + [str(Path(ctx.workspace).resolve() / r) for r in seen.images]))[:MAX_FILES]
+    if level == "info" and not seen.flagged:
+        ctx.notify(text, files, "info")          # (a plain report: it holds no automatic work back)
     else:
-        ctx.notify(text.strip(), files)
+        ctx.notify(text, files)
     if ctx.by == "operator":
         return ToolResult("已把要发给店主的文件/内容并入本次回复；直接写简洁的最终回答即可，不必复述一遍，也不要报本机文件路径。")
     return ToolResult("已经交给程序，会发到店主的微信里。店主的回答不会回到这一轮：这一条要自己说得清楚（哪个聊天、哪位达人、要他定什么）；"
