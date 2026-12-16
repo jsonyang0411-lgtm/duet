@@ -166,13 +166,16 @@ def test_lines_the_feed_says_nothing_about_are_lines_found_while_not_looking(d):
     assert d.relay.sends_to(HER) == [OK_TEXT]
 
 
-def test_plain_talk_that_is_too_old_is_not_answered_and_the_batch_is_judged_by_its_oldest_line(d):
+def test_plain_talk_that_is_too_old_is_answered_with_its_age_and_the_batch_is_judged_by_its_oldest_line(d):
+    d.settings.config["agent"]["operator_coalesce_sec"] = 2.0                  # (the two lines: one turn)
     d.client.replies += [rep("看到了")]
     typed_long_ago(d, "帮我看看小美的寄样单", 3600)
     d.relay.say(ADMIN, "再看看她的运单", who="店主", at=int(d.clock()))
     d.relay.event(ADMIN, "other")                                              # (a fresh one, in the same batch)
     d.step()
-    assert d.told() == ["\n".join([MISSED, "· 「帮我看看小美的寄样单」", "· 「再看看她的运单」", AGAIN])] and d.client.calls == []
+    asked = json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
+    assert d.told() == [M + "看到了"] and len(d.client.calls) == 1 and MISSED not in "\n".join(d.told())
+    assert watch.AGE_NOTE.format(when="约 60 分钟前") in asked and "帮我看看小美的寄样单" in asked and "再看看她的运单" in asked
 
 
 # ── a busy door does not make a fresh approval old ──
@@ -248,17 +251,20 @@ def test_a_late_synced_approval_is_not_carried_out_and_the_operator_is_told_why(
     assert len([t for t in d.told() if SYNCED_WHY in t]) == 1
 
 
-def test_a_late_batch_is_not_answered_either_and_a_fresh_line_in_the_same_hour_is(d):
-    d.client.replies += [rep("看到了")]
+def test_a_late_batch_is_answered_with_a_note_and_a_fresh_line_in_the_same_hour_without(d):
+    d.settings.config["agent"]["operator_coalesce_sec"] = 2.0                  # (the two lines: one turn)
+    d.client.replies += [rep("看过了"), rep("看到了")]
     d.relay.say(ADMIN, "帮我看看小美的寄样单", who="店主", at=T0)
     d.relay.event(ADMIN, "other", late=True)
     d.relay.say(ADMIN, "再看看她的运单", who="店主", at=int(d.clock()))
     d.relay.event(ADMIN, "other")                                              # (in the same batch: judged by the late one)
     d.step()
-    assert d.told() == ["\n".join([watch.SYNCED_LATE, "· 「帮我看看小美的寄样单」", "· 「再看看她的运单」", SYNCED_WHY])] and d.client.calls == []
+    asked = json.dumps(d.client.calls[0]["messages"], ensure_ascii=False)
+    assert d.told() == [M + "看过了"] and watch.AGE_NOTE.format(when="早些时候") in asked and SYNCED_WHY not in "\n".join(d.told())
     d.step(30)
     d.operator_says("再看看她的运单")                                          # (a fresh line of the same hour, a batch of its own)
-    assert d.told()[-1] == M + "看到了" and len(d.client.calls) == 1
+    assert d.told()[-1] == M + "看到了" and len(d.client.calls) == 2
+    assert "我现在才收到" not in json.dumps(d.client.calls[1]["messages"][-1], ensure_ascii=False)
 
 
 def test_a_bot_that_never_says_late_is_judged_by_the_age_alone_as_before(d):

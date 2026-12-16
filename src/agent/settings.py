@@ -56,7 +56,27 @@
                                   # every card waits for 「执行」; semi = the private / group switches as before; full = routine
                                   # replies, standard orders and platform actions are carried out by code, the rest is a card.
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
+      "ship_note_days": 14,            # P11: words the operator wants sent with her next waybill (dossier_update on_ship_note)
+                                  # wait this many days (1–60), then they are dropped unused
+      "ships_fast_path": true,         # P10: a parcel's news that code can settle alone takes no model turn: nobody to tell it to
+                                  # (no dossier / no linked chat: code tells the operator once in 7 days, with the candidate chats
+                                  # and 「忽略 尾号」), and a standard 「sent」 for her one linked chat (code checks the chat for the
+                                  # waybills, then files the usual notice through Proposals); false = every event is a look as before
+      "suppress_stale_on_again": true, # P10: she wrote again while a look of her chat ran: what it proposed from the older lines
+                                  # (sends, comparison sheets, notices; no order, no platform action) is dropped and the next look
+                                  # answers with everything; at most twice in a row
+      "card_style": "compact",         # P12: compact = a card says what is decided and nothing twice (a send's boilerplate, a
+                                  # filled file's every new cell: counted, only what it overwrites and its warnings one by one;
+                                  # the 图 lines of what goes with the card), and a look's summary after a card is not sent;
+                                  # verbose = every line as before (the full record stays beside the file either way)
+      "quick_answer_hours": 24,        # P12: a return 图鉴 / comparison sheet / decision card sent to the operator can be answered
+                                  # this long (1–72) with 「退样 1A 2C」「认款 1A」「全对」「按推荐」「1B 2A」 (picks.py)
+      "sheet_repeat_hours": 24,        # P12: the same pictures in the same chat within this long (0–168; 0 = off) get the
+                                  # comparison sheet's answer again, without a new sheet sent to the operator (sheetseen.py)
     }
+
+``concurrency.bg_workers`` (P10, 1–4): the looks at parcels and picking-site submissions run on a pool of their own, so they
+never take a place of the chats' ``chat_workers``; the ERP and the site are polled on a thread of their own too.
 
 ``thinking`` is ``default`` (the model thinks when it wants to: an agent's turns are judgement, worth the seconds),
 ``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves) or ``low`` (the
@@ -123,14 +143,22 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
             "own_public_phones": [], "return_address": "", "rate_requeue_sec": [60.0, 120.0], "rate_requeue_max": 10,
             "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
-                                 "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []}}
+                                 "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
+            # P10 (typed fields too)
+            "ships_fast_path": True, "suppress_stale_on_again": True,
+            # P11 (a typed field too)
+            "ship_note_days": 14,
+            # P12 (typed fields too)
+            "card_style": "compact", "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0}
 SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
 SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
 RETURN_ADDRESS_MAX = 400
 _COURIER = re.compile(r"^[A-Za-z0-9_.\-]{1,30}$")   # a courier code of 聚水潭 (SF, ZTO …), as ``platforms.jst_logistics`` writes them
-CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
+CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True, "bg_workers": 1}
+BG_WORKERS_MAX = 4                                   # (P10: the parcels' and submissions' own pool: 1–4)
 AUTONOMY_MODES = ("manual", "semi", "full")
 RECEIPT_MODES = ("realtime", "compact")
+CARD_STYLES = ("compact", "verbose")                  # P12: agent.card_style
 QUIET_KINDS = ("auto_send", "auto_ack", "ships")
 AUTONOMY_DEFAULTS: Dict[str, Any] = {
     "mode": "semi",                                     # manual | semi | full (the operator's 「托管模式 …」 overrides it in watch.json)
@@ -139,6 +167,8 @@ AUTONOMY_DEFAULTS: Dict[str, Any] = {
     "allow_auto_sample_order": {"enabled": True, "max_items_per_order": 5, "allow_repeat_within_7d": False,
                                 "require_all_matched": True, "allow_loan": False, "allowed_express": ["ZTO"]},
     "allow_auto_return_order": True,
+    "allow_l0_with_decision_notice": True,               # P11: a look that also asks him to decide something may still send its
+                                                        # plain, independent reply by itself (``autonomy.split_l0``)
     "allow_auto_platform": {"enabled": True, "actions": ["dy.designated_commission", "dy.channel_goods", "xhs.direct_plan"],
                             "max_commission_rate": 25},
     "max_bundle_items": 6,
@@ -203,6 +233,12 @@ class Settings:
     rate_requeue_sec: Tuple[float, float] = (60.0, 120.0)   # watch._requeue_rate: the window a rate-limited look waits in
     rate_requeue_max: int = 10                         # … and how often in a row (0 = never)
     sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
+    ships_fast_path: bool = True                       # watch._ships_fast: a parcel's news code settles alone takes no model turn
+    suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
+    ship_note_days: int = 14                           # dossier_update(on_ship_note): how long the words wait for her next waybill
+    card_style: str = "compact"                        # P12: compact = cards without what they say twice; verbose = as before
+    quick_answer_hours: float = 24.0                   # picks.py: how long a sheet's map / a decision card can be answered
+    sheet_repeat_hours: float = 24.0                   # sheetseen.py: the same pictures in one chat get no new sheet (0 = off)
 
     @property
     def agent_home(self) -> Path:
@@ -333,7 +369,7 @@ def check_autonomy(section: Any) -> None:
     for key in ("auto_kinds", "block_patterns", "hold_words"):
         if key in section and not _strings(section[key]):
             raise SettingsError(f"{where}.{key} 要是一个字符串的列表")
-    for key in ("allow_outbox_clean_handcards", "allow_auto_return_order"):
+    for key in ("allow_outbox_clean_handcards", "allow_auto_return_order", "allow_l0_with_decision_notice"):
         if key in section and not isinstance(section[key], bool):
             raise SettingsError(f"{where}.{key} 要是 true 或 false")
     for key, low, high in (("max_bundle_items", 1, 12), ("digest_minutes", 5, 1440), ("schedule_late_minutes", 5, 1440)):
@@ -515,6 +551,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
             raise SettingsError(f"config.json 的 agent.concurrency 里有不认识的项：{'、'.join(unknown)}")
         _int(concurrency.get("chat_workers"), 3, 1, 32, "concurrency.chat_workers")
         _int(concurrency.get("tool_workers"), 4, 1, 32, "concurrency.tool_workers")
+        _int(concurrency.get("bg_workers"), 1, 1, BG_WORKERS_MAX, "concurrency.bg_workers")
         if "enable_async_operator" in concurrency and not isinstance(concurrency["enable_async_operator"], bool):
             raise SettingsError("config.json 的 agent.concurrency.enable_async_operator 要是 true 或 false")
     if section.get("autonomy") is not None:
@@ -563,6 +600,21 @@ def load(config_file: Optional[Path] = None) -> Settings:
     logistics = section.get("sample_logistics")
     if logistics is not None:
         check_sample_logistics(logistics, config.get("platforms"))
+    hours = {}
+    for key, low, high in (("quick_answer_hours", 1, 72), ("sheet_repeat_hours", 0, 168)):
+        value = section.get(key)
+        if value is not None and (not _real(value) or not low <= value <= high):
+            raise SettingsError(f"config.json 的 agent.{key} 要是 {low} 到 {high} 的小时数")
+        hours[key] = float(DEFAULTS[key] if value is None else value)
+    style = section.get("card_style")
+    if style is not None and style not in CARD_STYLES:
+        raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列）")
+    switches = {}
+    for key in ("ships_fast_path", "suppress_stale_on_again"):
+        value = section.get(key)
+        if value is not None and not isinstance(value, bool):
+            raise SettingsError(f"config.json 的 agent.{key} 要是 true 或 false")
+        switches[key] = DEFAULTS[key] if value is None else value
     return Settings(
         home=base, config=config, config_file=path, provider=provider_of(config),
         max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
@@ -585,7 +637,17 @@ def load(config_file: Optional[Path] = None) -> Settings:
         own_public_phones=own, return_address=address,
         rate_requeue_sec=(float(window[0]), float(window[1])),
         rate_requeue_max=_int(section.get("rate_requeue_max"), DEFAULTS["rate_requeue_max"], 0, 100, "rate_requeue_max"),
-        sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()})
+        sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()},
+        ship_note_days=_int(section.get("ship_note_days"), DEFAULTS["ship_note_days"], 1, 60, "ship_note_days"),
+        card_style=DEFAULTS["card_style"] if style is None else style,
+        quick_answer_hours=hours["quick_answer_hours"], sheet_repeat_hours=hours["sheet_repeat_hours"],
+        **switches)
+
+
+def compact_cards(settings: Any) -> bool:
+    """P12: does this machine show compact cards (``agent.card_style``; the default, also for a settings object without the
+    field)?  ``verbose`` keeps every line as before."""
+    return getattr(settings, "card_style", DEFAULTS["card_style"]) != "verbose"
 
 
 def prepare(settings: Settings) -> None:

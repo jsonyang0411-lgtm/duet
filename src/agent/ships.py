@@ -407,7 +407,49 @@ def first_message(event: dict) -> str:
                       STANDING["find"], STANDING[str(kind)], STANDING["end"]])
 
 
-LINK_THEN = {"sent": "读这个聊天最近的话：还没告诉过她快递和运单号，就用 propose_wechat_send 提议一条发货通知（只写上面「这次新发出的」快递和运单号，"
+# ── a standard 「sent」 told by code (P10: no model turn) ───────────────────────────────────────────────────────────
+# The words are the 话术 card's own (2026-11-19): 「老师，快递单号出来了：中通 ……」 and, for a split order, 「老师，是分批发出的
+# 哈～这次发出的是：……，还剩 N 顶在安排～」 (no number of hats known: 「其余的仓库在安排～」).  Only the couriers and waybills of
+# THIS event; never the order number, never a day.
+
+FULL_SENT = "老师，快递单号出来了："
+SPLIT_SENT = "老师，是分批发出的哈～这次发出的是："
+
+
+def sent_parcels(event: Any) -> Optional[List[tuple]]:
+    """``[(courier, waybill)]`` of a ``sent`` event when every parcel of it has a courier and a waybill that is one; None
+    otherwise (code does not write a notice it cannot write whole: the look does)."""
+    if not isinstance(event, dict) or event.get("kind") != "sent":
+        return None
+    out = []
+    for p in event.get("parcels") or []:
+        courier = _words(p.get("courier"), 20) if isinstance(p, dict) else ""
+        waybill = str(p.get("waybill") or "").strip() if isinstance(p, dict) else ""
+        if not courier or not _WAYBILL.match(waybill):
+            return None
+        out.append((courier, waybill))
+    return out or None
+
+
+def format_sent_message(event: dict, private: bool = False) -> str:
+    """The notice of a ``sent`` event in the shop's words ("" when ``sent_parcels`` cannot vouch for every parcel).  A part
+    of the order: the hats still to come are counted when the ERP counted them, except in her private chat (``private``),
+    where no number of hats is said (playbook 00: 私聊里不说「寄几顶」)."""
+    parcels = sent_parcels(event)
+    if not parcels:
+        return ""
+    pairs = [f"{c} {w}" for c, w in parcels]
+    left, total = event.get("left"), event.get("total")
+    total_hats, sent_hats, remaining = event.get("total_hats"), event.get("sent_hats"), event.get("remaining_hats")
+    counted = all(_num(v) for v in (total_hats, sent_hats, remaining)) and remaining > 0
+    split = counted or (_num(left) and _num(total) and left < total)
+    if not split:
+        return FULL_SENT + (pairs[0] if len(pairs) == 1 else "\n" + "\n".join(pairs))
+    rest = f"还剩 {remaining:g} 顶在安排～" if counted and not private else "其余的仓库在安排～"
+    return SPLIT_SENT + "、".join(pairs) + "，" + rest
+
+
+LINK_THEN = {"sent":"读这个聊天最近的话：还没告诉过她快递和运单号，就用 propose_wechat_send 提议一条发货通知（只写上面「这次新发出的」快递和运单号，"
                      "一个包裹一行，不写寄样单号，口气照话术卡）；已经告诉过就什么都不用发。",
              "signed": "读这个聊天最近的话：签收以后没人提过、话术卡也让问，才提议一句很短的「样品收到了吗」；否则什么都不用发。",
              "changed": "读这个聊天最近的话：我们告诉过她的是上面「原来」那个运单号，才提议一句更正；否则什么都不用发。"}

@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import health
+from . import picks
 from .outbox import Outbox
 from .scope import clean_mark
 
@@ -16,6 +17,12 @@ CANDIDATES_KEPT = 8                                 # parcels whose creator had 
 CANDIDATE_KEEP_SEC = 3 * 86400
 SHIPS_KINDS = ("sent", "signed", "changed")         # the kinds of a parcel's news (``ships.py``)
 DROPS_KEPT = 300                                    # ignored chats whose dropped events are counted for the daily line
+# P10: parcels the operator does not want to hear of again (「忽略 1962」「永久忽略 昵称」), and those nobody could place that he
+# was already told of (told once in ``UNMATCHED_TELL_SEC``: an offline or test order is not reported at every change)
+IGNORED_ORDERS_KEPT, IGNORED_ORDER_KEEP_SEC = 200, 60 * 86400
+IGNORED_NICKNAMES_KEPT = 100
+UNMATCHED_KEPT, UNMATCHED_TELL_SEC = 300, 7 * 86400
+_ORDER_KEY_MAX, _NICKNAME_MAX = 32, 30
 
 
 def _int(v: Any) -> bool:
@@ -30,7 +37,26 @@ def _fresh_state() -> dict:
     return {"cursor": None, "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False,
             "outbox": [], "lost": [], "looks": [], "firsts": [], "ignored": [], "ignored_at": 0.0, "ships_pending": [], "drops": {},
             "drops_day": "", "auto": {"private": False, "group": False, "ack": False}, "autonomy": _fresh_autonomy(),
-            "platform_health": health.fresh(), "ship_candidates": []}
+            "platform_health": health.fresh(), "ship_candidates": [],
+            "ignored_orders": {}, "ignored_nicknames": [], "unmatched_told": {},
+            "pending_picks": [], "decisions": []}            # (P12: the sheets and decision cards he can answer in a word)
+
+
+def clean_stamps(value: Any, kept: int, key_max: int = _ORDER_KEY_MAX) -> dict:
+    """``{key: when}`` of a saved file (``ignored_orders`` / ``unmatched_told``): a key of letters and digits, a time that is a
+    number; a part that is not right is dropped alone, the newest ``kept`` stay."""
+    rows = [(k, float(v)) for k, v in (value.items() if isinstance(value, dict) else ())
+            if isinstance(k, str) and 4 <= len(k) <= key_max and k.isascii() and k.isalnum() and _num(v)]
+    return dict(sorted(rows, key=lambda kv: kv[1])[-kept:])
+
+
+def clean_nicknames(value: Any) -> list:
+    """``ignored_nicknames`` of a saved file: short non-empty strings, no duplicates, the latest ``IGNORED_NICKNAMES_KEPT``."""
+    out = []
+    for name in value if isinstance(value, list) else []:
+        if isinstance(name, str) and name.strip() and len(name) <= _NICKNAME_MAX and name not in out:
+            out.append(name)
+    return out[-IGNORED_NICKNAMES_KEPT:]
 
 
 def clean_candidates(value: Any) -> list:
@@ -105,7 +131,9 @@ def checked_state(data: Any) -> dict:
                                                        for r, c in v.items()),
         "drops_day": lambda v: isinstance(v, str),
         "auto": lambda v: isinstance(v, dict) and all(isinstance(v.get(k, False), bool) for k in ("private", "group", "ack")),
-        "autonomy": lambda v: True, "platform_health": lambda v: True, "ship_candidates": lambda v: True}
+        "autonomy": lambda v: True, "platform_health": lambda v: True, "ship_candidates": lambda v: True,
+        "ignored_orders": lambda v: True, "ignored_nicknames": lambda v: True, "unmatched_told": lambda v: True,
+        "pending_picks": lambda v: True, "decisions": lambda v: True}
     state = _fresh_state()
     for key, ok in rules.items():
         if key in data:
@@ -123,4 +151,9 @@ def checked_state(data: Any) -> dict:
     state["autonomy"] = clean_autonomy(state["autonomy"])
     state["platform_health"] = health.clean(state["platform_health"])
     state["ship_candidates"] = clean_candidates(state["ship_candidates"])
+    state["ignored_orders"] = clean_stamps(state["ignored_orders"], IGNORED_ORDERS_KEPT)
+    state["ignored_nicknames"] = clean_nicknames(state["ignored_nicknames"])
+    state["unmatched_told"] = clean_stamps(state["unmatched_told"], UNMATCHED_KEPT)
+    state["pending_picks"] = picks.clean_picks(state["pending_picks"])     # (one that is not right is dropped alone)
+    state["decisions"] = picks.clean_decisions(state["decisions"])
     return state

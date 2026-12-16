@@ -260,8 +260,13 @@ def test_a_picture_is_placed_in_its_cell_shrunk_to_fit_and_the_old_picture_stays
     assert len(images) == 2 and sorted(f"{i.anchor._from.col},{i.anchor._from.row}" for i in images) == ["1,5", "1,6"]
     placed = next(i for i in images if i.anchor._from.row == 6)
     shown_w, shown_h = placed.anchor.ext.width / 9525, placed.anchor.ext.height / 9525          # (the size it is DRAWN at, in pixels)
-    assert shown_w <= 64 + 1 and shown_h <= 20 + 1 and abs(shown_w / shown_h - 800 / 600) < 0.15
-    assert "放了图 大图.png" in done["pictures"][0] and "格子很小" in done["pictures"][0]       # (a default cell is small: it is said)
+    # (P11) row 7 (15 pt) is first raised to 100 pt: the picture is as wide as its column, not a dot of 26×20 pixels
+    assert wb[SHEET].row_dimensions[7].height == 100 and wb[SHEET].row_dimensions[6].height == 60
+    assert 60 <= shown_w <= 64 + 1 and shown_h <= 100 * 96 / 72 + 1 and abs(shown_w / shown_h - 800 / 600) < 0.15
+    assert "放了图 大图.png" in done["pictures"][0] and "第 7 行拉高了好放图" in done["pictures"][0] and "格子很小" not in done["pictures"][0]
+    banner = png_file(tmp_path / "横幅.png", 1600, 100)
+    thin = fill(form, outbox, [], pictures=[{"cell": "B9", "path": banner}], name="横幅")
+    assert "格子很小" in thin["pictures"][0]                                     # (a narrow column still makes a banner small: it is said)
     tall = png_file(tmp_path / "x.png", 100, 100)
     nothing = fill(form, outbox, [], pictures=[{"cell": "B6", "path": tall}, {"cell": "A4", "path": tall}, {"cell": "I4", "path": tall}], name="拒")
     assert nothing["path"] is None and len(nothing["refused"]) == 3
@@ -273,6 +278,52 @@ def test_a_picture_in_a_tall_row_keeps_its_ratio_and_is_never_enlarged(form, out
     done = fill(form, outbox, [], pictures=[{"cell": "C9", "path": small}])
     image = next(i for i in openpyxl.load_workbook(str(done["path"]))[SHEET]._images if i.anchor._from.row == 8)
     assert (image.anchor.ext.width / 9525, image.anchor.ext.height / 9525) == (20, 10)
+
+
+def test_a_picture_row_is_raised_only_when_low_and_a_merged_box_counts_all_its_rows(tmp_path, outbox):
+    def shape(wb, ws):
+        ws.row_dimensions[9].height = 120
+        ws.merge_cells("H10:H12")
+        ws.row_dimensions[11].height = 40                                        # (the box H10:H12 is 15 + 40 + 15 = 70 pt)
+    path = make_form(tmp_path / "高.xlsx", extra=shape)
+    pic = png_file(tmp_path / "p.png", 300, 300)
+    done = fill(path, outbox, [], pictures=[{"cell": "C9", "path": pic}, {"cell": "H10", "path": pic}, {"cell": "J13", "path": pic}])
+    rows = openpyxl.load_workbook(str(done["path"]))[SHEET].row_dimensions
+    assert rows[9].height == 120                                                 # (tall enough: left as it was)
+    assert rows[10].height == 45 and rows[11].height == 40                       # (the box made 100 pt by its first row)
+    assert rows[13].height == 100
+    assert "拉高" not in done["pictures"][0] and "第 10 行拉高了" in done["pictures"][1] and "第 13 行拉高了" in done["pictures"][2]
+    again = fill(done["path"], outbox, [], pictures=[{"cell": "K13", "path": pic}], name="再放")
+    assert openpyxl.load_workbook(str(again["path"]))[SHEET].row_dimensions[13].height == 100 and "拉高" not in again["pictures"][0]
+
+
+def test_a_long_or_several_line_text_is_wrapped_and_its_row_raised_to_fit_never_lowered(form, outbox):
+    title = "测试贝雷帽" * 10                                                     # (50 wide characters in column C, 40 wide: 3 lines)
+    done = fill(form, outbox, [{"cell": "C7", "value": title}, {"cell": "A9", "value": "第一行\n第二行"}, {"cell": "A10", "value": "x" * 2000},
+                               {"cell": "C6", "value": "两行\n的字"}, {"cell": "B9", "value": "短"}, {"cell": "C4", "value": title}])
+    assert done["written"] == 6 and done["refused"] == []
+    ws = openpyxl.load_workbook(str(done["path"]))[SHEET]
+    assert ws["C7"].alignment.wrap_text is True and ws["C7"].alignment.vertical == "center"
+    assert ws.row_dimensions[7].height == 3 * 15 + 4
+    assert ws.row_dimensions[9].height == 2 * 15 + 4 and ws["A9"].alignment.wrap_text is True
+    assert ws.row_dimensions[10].height == 220                                   # (never higher than this)
+    assert ws.row_dimensions[6].height == 60 and ws["C6"].alignment.wrap_text is True   # (high enough already: never lowered)
+    assert not ws["B9"].alignment.wrap_text                                      # (a short text is left as it is)
+    assert ws["C4"].fill.fgColor.rgb.endswith("FFFF00") and ws["C4"].border.left.style == "thin"   # (its other styles kept)
+
+
+def test_a_cell_that_already_holds_the_value_is_not_written_and_not_called_an_overwrite(form, outbox):
+    done = fill(form, outbox, [{"cell": "A4", "value": "ACE7CN"}, {"cell": "D4", "value": "104"}, {"cell": "D5", "value": "105", "number": True},
+                               {"cell": "A5", "value": " ACE7CN ", "overwrite": True}])
+    assert done["path"] is None and done["written"] == 0 and done["refused"] == [] and done["lines"] == []
+    assert done["unchanged"] == ["A4: 「ACE7CN」", "D4: 「104」", "D5: 「105」", "A5: 「ACE7CN」"]
+    assert not outbox.exists() or list(outbox.iterdir()) == []
+    mixed = fill(form, outbox, [{"cell": "A4", "value": "ACE7CN"}, {"cell": "A6", "value": "ACE7CN"},
+                                {"cell": "D4", "value": "104元", "overwrite": True}, {"cell": "A5", "value": "别的"}])
+    assert mixed["written"] == 2 and mixed["unchanged"] == ["A4: 「ACE7CN」"] and [r.split("：")[0] for r in mixed["refused"]] == ["A5"]
+    assert mixed["lines"] == ["A6: (空) → 「ACE7CN」", "D4: 「104」 → 「104元」（覆盖了原来的内容）"]
+    after = snapshot(mixed["path"])[SHEET]["cells"]
+    assert after["A4"][:2] == ("ACE7CN", "s") and after["D5"][:2] == ("105", "n")
 
 
 # ── what openpyxl keeps and what it drops: found by making the part and round-tripping it ───────────────────────────

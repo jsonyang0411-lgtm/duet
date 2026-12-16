@@ -51,6 +51,9 @@ DEFAULT_ROLE = {"private": "她本人的私聊", "group": "她的群"}
 OPEN_KINDS = ("promise", "todo")
 READ_LINES = 80
 TWO = "有两个，用之前要问清"
+VERIFIED = {"jst_exact": "聚水潭精确命中唯一有效账号", "operator_confirmed": "店主确认"}   # (P11: her main UID, and who said so)
+SHIP_NOTE_MAX = 300                          # (P11: the words the operator wants sent with her next waybill)
+SHIP_NOTE_DAYS = 14.0
 
 _PRM = "webot_agent_prm"
 _NO = re.compile(r"^[A-Za-z0-9_.\-]{4,40}$")
@@ -78,6 +81,8 @@ CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, creato
     kind TEXT NOT NULL, text TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', source TEXT NOT NULL,
     UNIQUE (creator_id, kind, ref, text));
 CREATE TABLE IF NOT EXISTS imported (key TEXT PRIMARY KEY, creator_id INTEGER NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS ship_notes (creator_id INTEGER PRIMARY KEY, text TEXT NOT NULL, created_at REAL NOT NULL,
+    expires_at REAL NOT NULL, used_at REAL);
 """
 
 
@@ -171,6 +176,41 @@ def chat_belongs_to_account(path, ref, account) -> bool:
     return any((str(r[0]).endswith(tail) if tail else str(r[0]) == shown_as) for r in rows)
 
 
+def _the_creator(db, account, nickname: str = "") -> Optional[int]:
+    """THE one live creator ``chats_of_account`` / ``creator_of_account`` point at (None: nobody, or several)."""
+    raw, name = str(account or "").strip(), norm(nickname)
+    tail = akey(raw[1:]) if raw.startswith("…") else ""
+    shown_as = "" if raw.startswith("…") else akey(raw)
+    ids: set = set()
+    if tail or shown_as:
+        rows = db.execute("SELECT f.creator_id, f.vkey FROM facts f JOIN creators c ON c.id = f.creator_id AND c.merged_into IS NULL "
+                          "WHERE f.state != 'rejected' AND f.kind IN (%s)" % ",".join("?" * len(ACCOUNTS)), ACCOUNTS).fetchall()
+        ids = {int(r[0]) for r in rows if (str(r[1]).endswith(tail) if tail else str(r[1]) == shown_as)}
+    if not ids and name:
+        ids = {int(r[0]) for r in db.execute("SELECT id FROM creators WHERE merged_into IS NULL AND nkey = ?", (name,)).fetchall()}
+        ids |= {int(r[0]) for r in db.execute("SELECT a.creator_id FROM aliases a JOIN creators c ON c.id = a.creator_id "
+                                              "AND c.merged_into IS NULL WHERE a.nkey = ?", (name,)).fetchall()}
+    return ids.pop() if len(ids) == 1 else None
+
+
+def creator_of_account(path, account, nickname: str = "") -> Optional[int]:
+    """The id of the creator ``chats_of_account`` would read the chats of (None: nobody, several, or no file).  Read-only."""
+    raw, name = str(account or "").strip(), norm(nickname)
+    path = Path(path)
+    if not path.is_file() or not (raw.lstrip("…") or name):
+        return None
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    db.execute("PRAGMA busy_timeout = 30000")
+    try:
+        return _the_creator(db, account, nickname)
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return None
+        raise
+    finally:
+        db.close()
+
+
 def chats_of_account(path, account, nickname: str = "") -> Optional[list]:
     """The chats linked to THE one live creator who has the platform account ``account`` (a live, not rejected fact of any
     account kind; a ``…1234`` ending only is matched by the last characters) or, when no account points at anybody, whose
@@ -186,18 +226,10 @@ def chats_of_account(path, account, nickname: str = "") -> Optional[list]:
     db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
     db.execute("PRAGMA busy_timeout = 30000")
     try:
-        ids: set = set()
-        if tail or shown_as:
-            rows = db.execute("SELECT f.creator_id, f.vkey FROM facts f JOIN creators c ON c.id = f.creator_id AND c.merged_into IS NULL "
-                              "WHERE f.state != 'rejected' AND f.kind IN (%s)" % ",".join("?" * len(ACCOUNTS)), ACCOUNTS).fetchall()
-            ids = {int(r[0]) for r in rows if (str(r[1]).endswith(tail) if tail else str(r[1]) == shown_as)}
-        if not ids and name:
-            ids = {int(r[0]) for r in db.execute("SELECT id FROM creators WHERE merged_into IS NULL AND nkey = ?", (name,)).fetchall()}
-            ids |= {int(r[0]) for r in db.execute("SELECT a.creator_id FROM aliases a JOIN creators c ON c.id = a.creator_id "
-                                                  "AND c.merged_into IS NULL WHERE a.nkey = ?", (name,)).fetchall()}
-        if len(ids) != 1:
+        cid = _the_creator(db, account, nickname)
+        if cid is None:
             return None
-        links = db.execute("SELECT ref, name, kind, role FROM links WHERE creator_id = ? ORDER BY since", (ids.pop(),)).fetchall()
+        links = db.execute("SELECT ref, name, kind, role FROM links WHERE creator_id = ? ORDER BY since", (cid,)).fetchall()
     except sqlite3.OperationalError as e:
         if "no such table" in str(e):
             return None
@@ -251,6 +283,15 @@ def day(at: Optional[float]) -> str:
         return time.strftime("%Y-%m-%d", time.localtime(float(at)))
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
+
+
+def _detail(row: Any) -> dict:
+    """A fact's ``detail`` JSON as a dict ({} when it is not one)."""
+    try:
+        value = json.loads(row["detail"] or "{}")
+    except (TypeError, ValueError, KeyError, IndexError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _line(value: Any, what: str, limit: int) -> str:
@@ -590,6 +631,79 @@ class Dossiers:
             self.db.execute("UPDATE creators SET note = ?, updated_at = ? WHERE id = ?", (text, self.clock(), me["id"]))
         return "备注改好了。" if text else "备注清空了。"
 
+    # ── P11: her main UID, and the words to send with her next waybill ──────────────────────────────────────────────
+
+    def verify_uid(self, cid, value: str, how: str) -> str:
+        """Mark one of her 抖音 UIDs as THE one (``how``: ``jst_exact`` 聚水潭 found exactly one valid account by it, the fact
+        already ``checked`` or ``confirmed``; ``operator_confirmed`` the operator said so: raised to ``confirmed`` by 店主).
+        Any other UID of hers loses the mark.  With a main UID, two UIDs (an old 百应 one, say) are no question any more."""
+        me = self.get(cid)
+        if how not in VERIFIED:
+            raise DossierError("how 只能是 jst_exact（聚水潭按这个 UID 精确命中唯一有效账号）或 operator_confirmed（店主说就是这个）。")
+        text = _line(value, "UID", 60).replace(" ", "")
+        rows = self.facts(me["id"], ("dy_uid",), live=False)
+        if text.startswith("…") or len(text) <= 5:
+            found = [r for r in rows if r["value"].endswith(text.lstrip("…"))] if len(text.lstrip("…")) >= 4 else []
+        else:
+            found = [r for r in rows if r["vkey"] == akey(text)]
+        if len(found) != 1:
+            raise DossierError(f"「{me['name']}」的档案里{'有好几个对上' if found else '没有'}这个抖音 UID：先用 add_fact 记下完整的 UID。")
+        fact = found[0]
+        if fact["state"] == "rejected":
+            raise DossierError(f"抖音 UID {shown('dy_uid', fact['value'])} 店主说过不是她的：不能记成主 UID。")
+        if how == "jst_exact" and fact["state"] not in ("checked", "confirmed"):
+            raise DossierError("聚水潭精确命中的才算：先用 set_state 把这个 UID 记成 checked（source 写聚水潭），再标主 UID。")
+        now = self.clock()
+        with self._mutex, self.db:
+            for r in rows:
+                detail = _detail(r)
+                if r["id"] != fact["id"] and "verified" in detail:
+                    detail.pop("verified", None)
+                    detail.pop("verified_at", None)
+                    self.db.execute("UPDATE facts SET detail = ? WHERE id = ?", (json.dumps(detail, ensure_ascii=False, sort_keys=True), r["id"]))
+            detail = {**_detail(fact), "verified": how, "verified_at": now}
+            self.db.execute("UPDATE facts SET detail = ? WHERE id = ?", (json.dumps(detail, ensure_ascii=False, sort_keys=True), fact["id"]))
+            if how == "operator_confirmed" and fact["state"] != "confirmed":
+                self.db.execute("UPDATE facts SET state = 'confirmed', source = ?, who = '店主', said_at = ?, noted_at = ? WHERE id = ?",
+                                ("店主说是她的主 UID", now, now, fact["id"]))
+        return (f"抖音 UID {shown('dy_uid', fact['value'])} 记成她的主 UID（{VERIFIED[how]}）：她有几个 UID 时以它为准，"
+                "不用再问店主。")
+
+    def main_uid(self, cid) -> Optional[dict]:
+        """Her main 抖音 UID (``verify_uid``), None when none is marked (or the marked one was rejected since)."""
+        return next((r for r in self.facts(cid, ("dy_uid",)) if _detail(r).get("verified") in VERIFIED), None)
+
+    def set_ship_note(self, cid, text: str, days: float = SHIP_NOTE_DAYS) -> str:
+        """The words to send with her NEXT real waybill (one note a creator: a new one replaces the one waiting), kept
+        ``days``; the door adds them to that parcel's notice once (``use_ship_note``).  No phone number, no street address."""
+        me = self.get(cid)
+        text = safe(text, "随单附言", SHIP_NOTE_MAX, True)
+        now = self.clock()
+        until = now + max(1.0, float(days)) * 86400.0
+        with self._mutex, self.db:
+            self.db.execute("INSERT OR REPLACE INTO ship_notes (creator_id, text, created_at, expires_at, used_at) VALUES (?,?,?,?,NULL)",
+                            (me["id"], text, now, until))
+        return f"随单附言记下了：她下一次真的发货时，跟运单号一起发「{text}」（{day(until)} 前有效，只附一次）。"
+
+    def drop_ship_note(self, cid) -> str:
+        me = self.get(cid)
+        with self._mutex, self.db:
+            gone = self.db.execute("DELETE FROM ship_notes WHERE creator_id = ? AND used_at IS NULL", (me["id"],)).rowcount
+        return "随单附言撤掉了。" if gone else "她没有在等着的随单附言。"
+
+    def ship_note(self, cid, now: Optional[float] = None) -> Optional[dict]:
+        """The note waiting for her next waybill: not used, not past ``expires_at`` (None else)."""
+        row = self._one("SELECT * FROM ship_notes WHERE creator_id = ?", self.get(cid)["id"])
+        now = self.clock() if now is None else now
+        return row if row is not None and row["used_at"] is None and now < float(row["expires_at"]) else None
+
+    def use_ship_note(self, cid, created_at: float) -> bool:
+        """The note went with a notice: used, once.  Only the note that was added (its ``created_at``): a newer one the
+        operator wrote meanwhile keeps waiting."""
+        with self._mutex, self.db:
+            return self.db.execute("UPDATE ship_notes SET used_at = ? WHERE creator_id = ? AND created_at = ? AND used_at IS NULL",
+                                   (self.clock(), self.get(cid)["id"], float(created_at))).rowcount == 1
+
     def apply(self, cid, ops: List[dict]) -> List[tuple]:
         """Run small operations in order, each its own transaction: ``[(ok, sentence)]``.  A refused one does not stop the rest."""
         out = []
@@ -618,7 +732,10 @@ class Dossiers:
             return self.set_note(cid, g("text"))
         if name == "done_todo":
             return self.done_todo(cid, g("id") if g("id") not in (None, "") else g("value"))
-        raise DossierError(f"不认识的操作「{name}」。能用：add_fact、set_state、add_alias、link_chat、unlink_chat、add_history、set_note、done_todo")
+        if name == "verify_uid":
+            return self.verify_uid(cid, g("value"), g("how"))
+        raise DossierError(f"不认识的操作「{name}」。能用：add_fact、set_state、add_alias、link_chat、unlink_chat、add_history、set_note、"
+                           "done_todo、verify_uid")
 
     # ── merging (the operator's word only: a function for a later command, never a tool) ────────────────────────────
 
@@ -655,6 +772,9 @@ class Dossiers:
             self.db.execute("UPDATE OR IGNORE history SET creator_id = ? WHERE creator_id = ?", (a["id"], b["id"]))
             self.db.execute("DELETE FROM history WHERE creator_id = ?", (b["id"],))
             self.db.execute("UPDATE imported SET creator_id = ? WHERE creator_id = ?", (a["id"], b["id"]))
+            self.db.execute("INSERT OR IGNORE INTO ship_notes SELECT ?, text, created_at, expires_at, used_at FROM ship_notes "
+                            "WHERE creator_id = ?", (a["id"], b["id"]))
+            self.db.execute("DELETE FROM ship_notes WHERE creator_id = ?", (b["id"],))
             note = a["note"] if not b["note"] or b["note"] in a["note"] else (a["note"] + " ／ " + b["note"]).strip(" ／")[:600]
             self.db.execute("UPDATE creators SET note = ?, updated_at = ? WHERE id = ?", (note, self.clock(), a["id"]))
             self.db.execute("UPDATE creators SET merged_into = ?, updated_at = ? WHERE id = ?", (a["id"], self.clock(), b["id"]))
@@ -692,10 +812,18 @@ class Dossiers:
         shownn = 0
         for kind in ACCOUNTS:
             rows = sorted([f for f in facts if f["kind"] == kind and f["state"] != "rejected"], key=lambda f: -RANK[f["state"]])
+            main = next((f for f in rows if _detail(f).get("verified") in VERIFIED), None) if kind == "dy_uid" else None
+            if main is not None:                                     # (P11: the main UID first; the others are old ones, no question)
+                rows = [main] + [f for f in rows if f is not main]
             for n, f in enumerate(rows):
-                lines.append(fact_line(f, "（现在认这个）" if n == 0 and len(rows) > 1 and RANK[f["state"]] > RANK[rows[1]["state"]] else ""))
+                if main is not None:
+                    extra = (f"（主 UID：{VERIFIED[_detail(f)['verified']]}，有几个时用它）" if f is main
+                             else "（旧号：以主 UID 为准，不用再问）")
+                else:
+                    extra = "（现在认这个）" if n == 0 and len(rows) > 1 and RANK[f["state"]] > RANK[rows[1]["state"]] else ""
+                lines.append(fact_line(f, extra))
                 shownn += 1
-            if len(rows) > 1:
+            if len(rows) > 1 and main is None:
                 warns.append(f"⚠ {LABELS[kind]}{TWO}")
         lines += [f"- （店主说不是她的）{LABELS[f['kind']]} {shown(f['kind'], f['value'])}" for f in facts if f["kind"] in ACCOUNTS and f["state"] == "rejected"]
         if not shownn:
@@ -712,6 +840,10 @@ class Dossiers:
         if open_:
             lines.append("## 没办完的承诺和待办")
             lines += [f"- [#{f['id']} {LABELS[f['kind']]}] {f['value']} · {f['source']} · {WHO_WORDS.get(f['who'], f['who'])} · {day(f['said_at'])}" for f in open_[:12]]
+        note = self.ship_note(me["id"])
+        if note is not None:
+            lines.append("## 随单附言（她下一次真的发货时跟运单号一起发，只附一次）")
+            lines.append(f"- {note['text']} · {day(note['created_at'])} 记 · {day(note['expires_at'])} 前有效")
         other = [f for f in facts if f["kind"] in ("receiver_at", "prefers", "note") and '"conflict"' not in f["detail"]]
         if other:
             lines.append("## 其他")

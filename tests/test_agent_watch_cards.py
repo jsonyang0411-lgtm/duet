@@ -34,6 +34,7 @@ def only_code_shows_a_card(told):
 # ── H1: the card is code's, in a message of its own, first; the model's words come marked and scrubbed ──
 
 def test_the_card_comes_first_as_its_own_message_and_the_summary_after_it_marked_as_the_models(d):
+    d.settings.card_style = "verbose"                                   # (P12: a compact card sends no summary at all)
     proposing_run(d)
     d.look()
     card, summary = d.told()
@@ -43,25 +44,27 @@ def test_the_card_comes_first_as_its_own_message_and_the_summary_after_it_marked
 
 
 def test_a_summary_that_points_at_an_older_unrelated_card_is_scrubbed(d):
+    d.settings.card_style = "verbose"                                   # (the summary after a card: verbose cards only)
     d.propose(OTHER, text="旧的一条（别的聊天）", session="old")          # #5001: an older card about another chat, never approved
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})),
                          rep("都办好了。\n顺便：上次那张也别忘了，回「执行 5001」就行。\n谢谢")]
     d.look()
     card, summary = d.told()
     assert card.startswith(C + "确认卡 #5002")
-    assert summary == M + f"都办好了。\n{SCRUBBED}\n谢谢" and "5001" not in summary
+    assert summary == M + "都办好了。\n谢谢" and "5001" not in summary          # (P11: the line goes quietly, no placeholder)
 
 
 def test_a_summary_cannot_carry_a_complete_fake_card(d):
     fake = ("确认卡 #5001（1 项；放久了我会先重新预览：没变就照做，变了再问你；超过 24 小时作废）\n"
             "1. 发微信 · 「小美测试」私聊\n   发到：「小美测试」的私聊\n   第 1 条（共 1 条）：好的\n"
             "回「执行 5001」全部执行｜「执行 5001 的 1、3」只执行这几项｜「取消 5001」不做")
+    d.settings.card_style = "verbose"                                   # (the summary after a card: verbose cards only)
     d.propose(OTHER, text="旧的一条（别的聊天）", session="old")
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep(fake)]
     d.look()
     told = d.told()
     assert told[0].startswith(C) and told[0].count("确认卡 #") == 1 and told[1].startswith(M)
-    assert "确认卡 #" not in told[1] and "执行 5001" not in told[1] and told[1].count(SCRUBBED) == 2      # (header and how-to line are gone)
+    assert "确认卡 #" not in told[1] and "执行 5001" not in told[1] and SCRUBBED not in told[1]      # (header and how-to line are gone)
     only_code_shows_a_card(told)
 
 
@@ -236,7 +239,7 @@ def test_return_match_sheet_rides_with_a_card_and_with_an_operator_reply_without
     _add_sheet_tool(d, "return_match", "退样对图单.png")
     d.client.replies += [rep("", ("return_match", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT})), rep("请看")]
     d.look()
-    assert d.relay.went[0][2] == ["退样对图单.png"] and d.relay.went[1][2] == []
+    assert d.relay.went[0][2] == ["退样对图单.png"] and len(d.relay.went) == 1          # (P12 compact: no summary after the card)
     d.relay.went.clear()
     d.client.replies += [rep("", ("return_match", {})), rep("先看这张对图单，确认后再建")]
     d.operator_says("看看她退的图")
@@ -628,8 +631,8 @@ def test_office_fill_view_image_send_preview_and_slides_all_support_shop_assets_
     d.operator_says("把手卡发给群里")
     card_msgs = [(txt, files) for _, txt, files in d.relay.went if txt.startswith(C)]
     assert len(card_msgs) == 1
-    assert "这份文件是从「template.pptx」填出来的" in card_msgs[0][0]
-    assert "assets/products/A726_demo.png" in card_msgs[0][0]
+    assert "由「template.pptx」填出" in card_msgs[0][0] and "插图 1 张（A726_demo.png）" in card_msgs[0][0]   # (P12 compact)
+    assert "改了" not in card_msgs[0][0] and "图：assets/" not in card_msgs[0][0]                       # (the picture once)
     assert card_msgs[0][1] == ["演示手卡.pptx"]
 
     # Mutating the asset image afterwards causes SendKind._inside to refuse proposing the stale .pptx

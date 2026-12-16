@@ -53,6 +53,7 @@ WHY = {
     "too_many_items": "一张卡上的项太多", "not_proposed": "卡上有一项已经不在等了", "first_look": "第一次看的聊天",
     "scheduled": "定时发送要你确认一次", "model_not_auto_ok": "助手没把这条回复标成常规回复", "chat_warning": "卡上有聊天对不上的提醒",
     "non_asset_file": "附件不是货盘素材，也不是自检全过的手卡", "loan": "线下借样", "repeat_7d": "7 天内再寄（加寄 / 换款）",
+    "allow_repeat": "包含她曾寄过的商品（已启用 allowRepeat）",
     "too_many_hats": "顶数超过自动上限", "express": "快递不在自动白名单里", "sheet_unmatched": "对图单没有全部对上",
     "spec_unreadable": "单子文件读不了", "sample_off": "寄样单没开自动", "return_off": "退样单没开自动", "platform_off": "平台动作没开自动",
     "order_kind": "认不出是哪一种单", "commission_over": "佣金超过自动上限", "commission_unknown": "佣金比例读不出",
@@ -145,6 +146,8 @@ def _order_why(settings: Any, eff: dict, it: dict, by: str) -> str:
         count = sum(int(h.get("qty") or 1) for h in hats)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return "spec_unreadable"
+    if payload.get("allow_repeat") or spec.get("allow_repeat"):
+        return "allow_repeat"                              # (P11: a product she was sent before: always his 「执行」, never alone)
     if not hats or count > int(sample["max_items_per_order"]):
         return "too_many_hats"
     express = {str(x).upper() for x in sample["allowed_express"]}
@@ -212,6 +215,50 @@ def evaluate_bundle(settings: Any, state: Any, items: List[dict], *, first_look:
         if why:
             return Verdict(L2, False, why)
     return Verdict(level, True, "ok")
+
+
+# P11, the safety floor of a split (config cannot loosen it): a reply that speaks of what is being decided or built is never
+# sent ahead of the operator's word: an order or a link "made / arranged / sent", a price, a commission, a 保价, a swap.
+SPLIT_HELD = re.compile(r"已建|建好|建了|已安排|安排好|安排了|已寄|寄出|已发出|发出了|单号|运单号|链接|口令|佣金|价格|价钱|降价|改价|"
+                        r"保价|换款|优惠|折扣|打折|[0-9]折")
+
+
+def split_l0(settings: Any, state: Any, items: List[dict], *, first_look: bool = False, decisions: int = 0,
+             by: str = "look") -> List[dict]:
+    """P11 (``agent.autonomy.allow_l0_with_decision_notice``): the sends of a bundle that ``evaluate_bundle`` held back ONLY
+    because the look also asked the operator to decide something, and that may go by themselves all the same: a plain reply
+    the model marked routine (``auto_ok``), that ``_send_why`` (``full``) or ``can_auto_send`` with the chat's switch
+    (``semi``) would send alone, that stands BEFORE every write of the card (a reply after one may announce it) and says
+    nothing of what is decided or built (``SPLIT_HELD``).  ``[]``: nothing goes, the whole card is his as before."""
+    if decisions <= 0 or not items or by == "sites":
+        return []
+    eff = effective(settings, state)
+    if eff["mode"] not in ("semi", "full") or not eff["allow_l0_with_decision_notice"]:
+        return []
+    if eff["mode"] == "full" and "send" not in set(eff["auto_kinds"]):
+        return []
+    switches = (state.get("auto") if isinstance(state, dict) else None) or {}
+    pol = policy_of(settings)
+    writes = [int(it.get("n") or 0) for it in items if it.get("kind") != "send"]
+    first_write = min(writes) if writes else None
+    out = []
+    for it in items:
+        payload = it.get("payload") or {}
+        if it.get("kind") != "send" or it.get("state") != "proposed" or payload.get("auto_ok") is not True:
+            continue
+        if first_write is not None and int(it.get("n") or 0) > first_write:
+            continue
+        if SPLIT_HELD.search("\n".join(str(m) for m in payload.get("messages") or [])):
+            continue
+        if eff["mode"] == "full":
+            why = _send_why(settings, eff, pol, it, first_look, by)
+        else:
+            ok, why = can_auto_send(settings, switches, [it], first_look=first_look, has_notices=False, by=by)
+            why = "" if ok else (why or "no")
+        if not why:
+            out.append(it)
+    most = int(eff["max_bundle_items"]) if eff["mode"] == "full" else int(pol.get("max_items", 1))
+    return out if len(out) <= most else []
 
 
 def why_text(reason: str) -> str:

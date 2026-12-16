@@ -790,12 +790,14 @@ def test_a_slow_hat_index_is_stopped_at_the_budget_and_the_local_sheet_comes_fro
     line = sheet_line(out)
     assert "本地简版" in line and "整款，不分颜色" in line and "只给运营看" in line
     made = Path(line[len("对图单："):line.index("（")])
-    assert made.is_file() and made.read_bytes()[:3] == b"\xff\xd8\xff" and made.name.endswith("-local.jpg")
+    local = made.with_name(made.name.replace("-local-picks.jpg", "-local.jpg"))     # (P12: what he gets is it grouped by
+    assert made.is_file() and made.name.endswith("-local-picks.jpg") and local.is_file()   #  her picture, the sheet beside it)
+    assert made.read_bytes()[:3] == local.read_bytes()[:3] == b"\xff\xd8\xff"
     assert "帽子图库这次没出对图单（超时" in out and "没有做图库核对" in out and "建单预览还是要图库自己的对图单" in out
     assert out.count("！要再看：图库没核对") == 2 and "有「！要再看」的行" in out and "√" not in out
     assert [p.name for p in sheets(pc)] == [made.parent.name]    # (the stopped run's own folder is gone)
     image = pytest.importorskip("PIL.Image")
-    with image.open(str(made)) as im:
+    with image.open(str(local)) as im:
         assert im.size == (360 * 2 + 520, 360 * 2)
         assert im.getpixel((360 + 180, 180))[0] > 150 and im.getpixel((360 + 180, 180))[2] < 120   # (the product's picture)
 

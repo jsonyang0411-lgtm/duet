@@ -10,7 +10,7 @@ from agent_wechat_support import ADMIN, GROUP, HER
 from test_agent_loop import ScriptClient, new_session, rep, tool_results
 from test_agent_watch import Door, OK_TEXT
 
-from src.agent import dossier, settings as agent_settings
+from src.agent import dossier, settings as agent_settings, watch
 from src.agent.base import LOCAL, READ, WRITE, Ctx, Tool, ToolError, ToolResult
 from src.agent.dossier import Dossiers
 from src.agent.tools import assist_tools, dossier_tools, local_tools
@@ -143,6 +143,98 @@ def test_same_chat_is_requeued_but_never_reentered(tmp_path, monkeypatch):
         assert client.calls == 2 and client.max_active == 1 and GROUP not in d.w.state["pending"]
     finally:
         client.release.set()
+        d.w.shutdown()
+        d.stop()
+
+
+def test_the_loop_waits_instead_of_spinning_while_a_look_runs_on_another_thread(tmp_path, monkeypatch):
+    """Found on the PC (2026-12-15): a chat whose look runs on a worker stays on ``pending`` with its ``due`` long past, and
+    the poll was asked to answer at once for it: hundreds of rounds a second, each saving watch.json twice, for as long as
+    the look took."""
+    d = async_door(tmp_path, monkeypatch)
+    client = BlockingClient()
+    d.client = d.w.client = client
+    try:
+        assert d.w._wait() == watch.POLL_WAIT_SEC
+        d.relay.event(GROUP, "other", at=d.clock())
+        d.step()
+        assert 0 < d.w._wait() <= watch.SETTLE_SEC["group"]               # (its quiet time: the poll comes back when it is over)
+        d.step(50)
+        assert client.entered.wait(timeout=2)
+        assert GROUP in d.w._in_flight and d.w.state["pending"][GROUP]["due"] < d.w.mono()
+        assert [d.w._wait() for _ in range(5)] == [watch.BUSY_WAIT_SEC] * 5
+        polls = len(d.relay.log)
+        d.step()                                                         # (a round while the look runs: nothing to start, nothing spun)
+        assert d.w._wait() == watch.BUSY_WAIT_SEC and len(d.relay.log) - polls <= 3 and client.calls == 1
+        d.relay.event(HER, "other", at=d.clock())                        # another chat's own time still counts when it is nearer
+        d.step()
+        assert d.w._wait() == watch.BUSY_WAIT_SEC
+        d.clock.advance(watch.SETTLE_SEC["private"] - 1)
+        assert d.w._wait() == 1.0
+        client.release.set()
+        wait_until(lambda: not d.w._in_flight)
+        d.step(1)
+        finish(d)
+        assert client.calls == 2 and not d.w.state["pending"] and d.w._wait() == watch.POLL_WAIT_SEC
+    finally:
+        client.release.set()
+        d.w.shutdown()
+        d.stop()
+
+
+def test_the_loop_waits_while_the_operators_turn_runs_on_its_own_thread(tmp_path, monkeypatch):
+    """The same spin by another door: ``admin_dirty`` stays set for as long as the operator's turn runs."""
+    d = async_door(tmp_path, monkeypatch)
+    d.settings.config["agent"]["operator_coalesce_sec"] = 0.0
+    client = BlockingClient()
+    d.client = d.w.client = client
+    try:
+        d.operator_says("帮我看一下今天寄了几单")
+        assert client.entered.wait(timeout=2)
+        assert d.w._operator_future is not None and d.w.admin_dirty
+        assert [d.w._wait() for _ in range(5)] == [watch.BUSY_WAIT_SEC] * 5
+        client.release.set()
+        wait_until(lambda: d.w._operator_future is None)
+        d.step()
+        wait_until(lambda: d.w._operator_future is None and not d.w.admin_dirty)
+        assert d.w._wait() > 0
+    finally:
+        client.release.set()
+        d.w.shutdown()
+        d.stop()
+
+
+def test_a_save_windows_refuses_for_a_moment_is_tried_again_and_a_lasting_one_is_said_once(tmp_path, monkeypatch):
+    d = Door(tmp_path, monkeypatch)
+    try:
+        real, naps, refusals = watch.os.replace, [], [2]
+
+        def replace(src, dst):
+            if refusals[0]:
+                refusals[0] -= 1
+                raise PermissionError(13, "拒绝访问")
+            return real(src, dst)
+        monkeypatch.setattr(watch.os, "replace", replace)
+        monkeypatch.setattr(watch.time, "sleep", naps.append)
+        before = len(d.logs)
+        d.w.state["marks"][HER]["note_for_test"] = 1
+        d.w._save()                                                      # refused twice, then written: nobody is told
+        assert naps == [watch.SAVE_RETRY_SEC] * 2 and d.logs[before:] == []
+        assert json.loads(d.w.path.read_text(encoding="utf-8"))["alive_at"] == d.clock()
+        refusals[0] = 10 ** 6                                            # refused for good (a file somebody holds open)
+        for _ in range(40):
+            d.w._save()
+        said = [line for line in d.logs[before:] if "watch.json" in line]
+        assert said == ["watch.json 写不进去（PermissionError）"]          # one line, not forty
+        d.clock.advance(watch.SAVE_LOG_EVERY_SEC + 1)
+        d.w._save()
+        assert [line for line in d.logs[before:] if "watch.json" in line][-1] == "watch.json 写不进去（PermissionError）：已经 41 次"
+        refusals[0] = 0
+        d.w._save()
+        assert d.logs[-1] == "watch.json 又能写了（中间 41 次没写成）"
+        d.w._save()
+        assert d.logs[-1] == "watch.json 又能写了（中间 41 次没写成）"        # (said once)
+    finally:
         d.w.shutdown()
         d.stop()
 
@@ -284,7 +376,8 @@ def test_concurrency_config_defaults_and_validation(tmp_path):
     path = tmp_path / "config.json"
     path.write_text("{}", encoding="utf-8")
     loaded = agent_settings.load(path)
-    assert agent_settings.concurrency_of(loaded) == {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True}
+    assert agent_settings.concurrency_of(loaded) == {"chat_workers": 3, "tool_workers": 4, "enable_async_operator": True,
+                                                     "bg_workers": 1}
     path.write_text(json.dumps({"agent": {"concurrency": {"chat_workers": 1, "tool_workers": 2,
                                                             "enable_async_operator": False}}}), encoding="utf-8")
     assert agent_settings.concurrency_of(agent_settings.load(path))["chat_workers"] == 1

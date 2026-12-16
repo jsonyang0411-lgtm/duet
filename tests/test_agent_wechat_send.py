@@ -65,14 +65,16 @@ def test_a_proposal_shows_where_what_and_which_files_and_sends_nothing(w):
     res = w.propose(GROUP, "好的老师，样品已安排\n\n寄出后第一时间把单号发您", [rel])
     assert not res.error and "已列入确认卡 #5001 第 1 项" in res.text and "现在什么都没有做" in res.text
     card = w.proposals.card("s1", 1)
-    assert "1. 发微信 · 群「小美合作测试群」" in card and "发到：群「小美合作测试群」" in card and "群里的人都看得到" in card
-    assert "第 1 条（共 2 条）：好的老师，样品已安排" in card and "第 2 条（共 2 条）：寄出后第一时间把单号发您" in card
+    assert "1. 发微信 · 群「小美合作测试群」" in card and "发到：" not in card and "群里的人都看得到" not in card   # (P12 compact: the title says it)
+    assert "内容 1/2：好的老师，样品已安排" in card and "内容 2/2：寄出后第一时间把单号发您" in card
     assert "附件：说明.png" in card and f"图：{rel}" in card and "回「执行 5001」全部执行" in card
+    assert "一个字不改" not in card and "（1 项；24 小时内有效，放久了先重新预览）" in card
     assert w.item()["images"] == [rel]
     assert w.relay.posts() == [] and w.relay.went == [] and w.relay.uploads == {}        # (the tool sent nothing, uploaded nothing)
 
 
 def test_a_private_chat_is_named_as_such_and_has_no_group_warning(w):
+    w.settings.card_style = "verbose"                                   # (P12: the lines of a verbose card, as before)
     w.propose(HER)
     card = w.proposals.card("s1", 1)
     assert "发到：「小美测试」的私聊" in card and "群里的人" not in card and "第 1 条（共 1 条）：好的老师，样品已安排" in card

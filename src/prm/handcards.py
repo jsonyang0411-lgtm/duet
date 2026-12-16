@@ -83,6 +83,11 @@ GLOBAL_KEYS = ("commission", "pack", "ship_time", "aftersale", "ship_from", "no_
 GLOBAL_LABELS = {"commission": "佣金", "pack": "包装", "ship_time": "发货", "aftersale": "售后", "ship_from": "发货地",
                  "no_ship": "不发货地", "express": "快递"}
 TODO_LABELS = {"daily": "日常价", "material": "材质", "size": "尺码", "colors": "颜色"}
+# P11: whose catalogue part a card is made from (``make(shop=)``, 抖店 as always by default) and the skill's 单子.json
+# ``platform`` for it (its 小红书 card: 券后到手, the coupon worked out from the two prices, the 带货口令 ``globals.token``)
+SHOPS = {"dy": "抖店", "xhs": "小红书"}
+SHEET_PLATFORMS = {"dy": "douyin", "xhs": "xhs"}
+TOKEN_LABEL = "带货口令"
 # A file of the cards: 手卡_01_<短名>.png (the relay may add 「(2)」 to a name it has already), the skill's zip.
 _CARD_FILE = re.compile(r"^手卡_\d{2}_.*\.png$")
 _ZIP_FILE = re.compile(r"直播手卡(?:\(\d+\))?\.zip$")
@@ -408,6 +413,18 @@ def load_config(path) -> tuple:
             return None, (f"{path.name} 的 promo 要写成 {{\"text\": \"双11再减15%实付约{{N}}\", \"factor\": 0.85, "
                           "\"until\": \"2026-11-11\"}（from 可省）")
         cfg["promo"] = {"text": text, "factor": factor, "until": until, "from": since}
+        # P11, both optional (a file without them works as before): the shops whose cards carry the activity (``platforms``;
+        # none named: the 抖店's only) and whether its factor comes on top of the live discount
+        # (``allow_stack_with_live_discount``, true as always: 日常价 × discount × factor; false: 日常价 × factor)
+        shops, stack = promo.get("platforms"), promo.get("allow_stack_with_live_discount", True)
+        if (shops is not None and (not isinstance(shops, list) or not shops or any(x not in SHOPS for x in shops))
+                or not isinstance(stack, bool)):
+            return None, (f"{path.name} 的 promo.platforms 要写成 [\"dy\", \"xhs\"] 里的几个，"
+                          "promo.allow_stack_with_live_discount 写 true（在直播折扣上再打）或 false（只按日常价打）")
+        if shops is not None:
+            cfg["promo"]["platforms"] = list(dict.fromkeys(shops))
+        if stack is False:
+            cfg["promo"]["stack"] = False
     for key, what in (("script", "手卡脚本"), ("python", "手卡用的 Python（技能自己的环境）")):
         if not os.path.isfile(cfg[key]):
             return None, f"找不到{what}：{cfg[key]}"
@@ -446,7 +463,7 @@ def config_report(path) -> dict:
 
 # ── the Mac: products, SKUs ──────────────────────────────────────────────
 
-def catalog_info(workspace) -> dict:
+def catalog_info(workspace, shop: str = "dy") -> dict:
     """The workspace's kb/products.json (``--sync-products``) as cards need it: ``items`` (its 抖店 products by id),
     ``synced_at`` (when the 抖店 part was synced; the file's own time for an older one; None when unknown),
     ``stale`` (its last sync failed and kept the earlier products), ``failed`` (the 抖店 part of the last sync did not
@@ -456,16 +473,19 @@ def catalog_info(workspace) -> dict:
     except (OSError, ValueError):
         data = None
     data = data if isinstance(data, dict) else {}
-    dy = (data.get("platforms") or {}).get("dy") if isinstance(data.get("platforms"), dict) else None
+    dy = (data.get("platforms") or {}).get(shop) if isinstance(data.get("platforms"), dict) else None   # (``shop``'s part: P11)
     dy = dy if isinstance(dy, dict) else {}
     items = dy.get("items") if isinstance(dy.get("items"), list) else []
     at = dy.get("synced_at") if isinstance(dy.get("synced_at"), (int, float)) else data.get("synced_at")
     tried = data.get("synced_at")
-    return {"items": {str(i["id"]): i for i in items if isinstance(i, dict) and str(i.get("id") or "").strip()},
-            "synced_at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
-            "stale": dy.get("stale") is True, "failed": dy.get("ok") is False,
-            "error": " ".join(str(dy.get("error") or "").split())[:80],
-            "tried_at": float(tried) if isinstance(tried, (int, float)) and not isinstance(tried, bool) else None}
+    out = {"items": {str(i["id"]): i for i in items if isinstance(i, dict) and str(i.get("id") or "").strip()},
+           "synced_at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
+           "stale": dy.get("stale") is True, "failed": dy.get("ok") is False,
+           "error": " ".join(str(dy.get("error") or "").split())[:80],
+           "tried_at": float(tried) if isinstance(tried, (int, float)) and not isinstance(tried, bool) else None}
+    if shop != "dy":
+        out["shop"] = shop
+    return out
 
 
 def catalogue_problem(info: dict, config: dict, now: Optional[float] = None) -> str:
@@ -477,8 +497,9 @@ def catalogue_problem(info: dict, config: dict, now: Optional[float] = None) -> 
         when = _day(info.get("tried_at"), clock=True) or "不知道哪天"
         return f"商品目录上次同步没成功（{when}：{info.get('error') or '没说为什么'}），先同步再做手卡"
     if not info.get("items"):
-        return _said("这台 Mac 的 kb/products.json 里没有抖店商品（先在 Mac 上 --sync-products）",
-                     "这台电脑的 kb/products.json 里没有抖店商品（先在这台电脑上 --sync-products）")
+        shop = SHOPS.get(info.get("shop") or "dy", "抖店")
+        return _said(f"这台 Mac 的 kb/products.json 里没有{shop}商品（先在 Mac 上 --sync-products）",
+                     f"这台电脑的 kb/products.json 里没有{shop}商品（先在这台电脑上 --sync-products）")
     synced = info.get("synced_at")
     days = int(config.get("max_catalogue_days") or CATALOGUE_DAYS)
     if info.get("stale") or synced is None or now - synced > days * 86400:
@@ -686,6 +707,20 @@ def resolve_price_mode(mode, promo: Optional[dict], today: date) -> tuple:
     return LIVE_DISCOUNT, f"要的是「最终优惠到手价」口径，但{why}，现在没有可用的活动：这次按平常的口径做（直播价 = 日常价打折，没有活动价）"
 
 
+def promo_for(promo: Optional[dict], shop: str = "dy") -> Optional[dict]:
+    """(P11) handcards.json's activity if it is on this shop's cards: one naming its ``platforms`` on theirs only, one
+    naming none on the 抖店's (as always)."""
+    if not promo:
+        return None
+    shops = promo.get("platforms")
+    return promo if (shop in shops if shops else shop == "dy") else None
+
+
+def promo_base(discount: float, promo: Optional[dict]) -> float:
+    """(P11) What the activity's factor multiplies: the live discount when it stacks on it (as always), else 1 (日常价)."""
+    return discount if not promo or promo.get("stack", True) else 1.0
+
+
 def combined_discount(discount: float, factor: float) -> float:
     """discount × factor in exact decimals (0.9 × 0.85 → 0.765: what the card's 「x 折」 says in ``final_promo``)."""
     return float((Decimal(str(discount)) * Decimal(str(factor))).normalize())
@@ -695,7 +730,7 @@ def promo_line(daily: Optional[int], discount: float, promo: Optional[dict], tod
     """The 双11 line of a card (``promo``: from–until, both days in) for this 日常价; "" outside it or without one."""
     if not promo or daily is None or today > promo["until"] or (promo.get("from") and today < promo["from"]):
         return ""
-    return promo["text"].replace("{N}", str(promo_price(daily, discount, promo["factor"])))
+    return promo["text"].replace("{N}", str(promo_price(daily, promo_base(discount, promo), promo["factor"])))
 
 
 def _width(text: str) -> float:
@@ -819,7 +854,7 @@ def _sells(raw, no: int) -> tuple:
 
 def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, today: date, workspace,
                 asked: Optional[list] = None, others: int = 0, reasked: bool = False, douyin_ids=(),
-                price_mode: str = LIVE_DISCOUNT) -> tuple:
+                price_mode: str = LIVE_DISCOUNT, shop: str = "dy", token: str = "") -> tuple:
     """The skill's 单子.json for a draft's request: ``(sheet, photos, report)``; its 场次 「<称呼>专属」 (``channel_of``:
     the request's ``call``, else ``name``, her deal's; ``douyin_ids``: her known 抖音号, for the friend add's tail).  ``photos``: per card the main image
     and its crop (``crop_photos``'s plan).  ``report``: ``problems`` (any: no card at all), ``todo`` per card (its null
@@ -827,8 +862,11 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
     ``cuts`` (words cut to fit the card) and ``items``.  ``asked``: the products an operator's 「做手卡」 named
     (``[{"item_id", "sku_ids"}]``; None or [] when none): those, in that order (one the draft left out is a problem, one
     it added is left out); ``others``: the files the draft sends besides (one draft carries at most MAX_CARDS);
-    ``reasked``: the model was asked once more about its short names (a short name still too long says so)."""
+    ``reasked``: the model was asked once more about its short names (a short name still too long says so).  ``shop``
+    (P11): whose catalogue part ``catalog`` is (``catalog_info(workspace, shop)``) and so which card the skill makes,
+    ``token`` its 小红书 card's 带货口令 (none: a red 待定 there); the activity only where ``promo_for`` puts it."""
     report: dict = {"problems": [], "notes": [], "todo": {}, "items": [], "crops": [], "cuts": []}
+    config = {**config, "promo": promo_for(config.get("promo"), shop)}
     try:
         mode, fallback = resolve_price_mode(price_mode, config.get("promo"), today)
     except ValueError as e:
@@ -869,7 +907,7 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
         item_id = str(entry.get("item_id") or "").strip()
         item = catalog.get(item_id)
         if item is None:
-            report["problems"].append(f"第 {no} 款：商品 {item_id or '（没写 ID）'} 不在 kb/products.md 的抖店目录里")
+            report["problems"].append(f"第 {no} 款：商品 {item_id or '（没写 ID）'} 不在 kb/products.md 的{SHOPS.get(shop, shop)}目录里")
             continue
         title = str(item.get("title") or "")
         short, fits = short_name(entry.get("short"))
@@ -882,7 +920,7 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
         image = str(item.get("image_file") or "")
         real = os.path.realpath(Path(workspace) / image) if image else ""
         if not image or not real.startswith(assets + os.sep) or not os.path.isfile(real):
-            report["problems"].append(f"第 {no} 款（{label}）：没有主图（{image or 'assets/products/dy-' + item_id + '.jpg'}）")
+            report["problems"].append(f"第 {no} 款（{label}）：没有主图（{image or 'assets/products/' + shop + '-' + item_id + '.jpg'}）")
             continue
         facts = item_facts(item, skus)
         if facts["named"]:
@@ -913,7 +951,7 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
         if odd or not colours:
             todo.append(TODO_LABELS["colors"])
             if odd:
-                report["notes"].append(f"第 {no} 款抖店 SKU 的颜色名（{'、'.join(c or '空' for c in odd)}）不像颜色，"
+                report["notes"].append(f"第 {no} 款{SHOPS.get(shop, shop)} SKU 的颜色名（{'、'.join(c or '空' for c in odd)}）不像颜色，"
                                        "卡上颜色写待定")
         brand, cut_brand = cut_words(entry.get("brand_line"), TEXT_MAX["brand_line"])
         audience, cut_audience = cut_words(entry.get("audience"), TEXT_MAX["audience"])
@@ -929,7 +967,7 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
         if daily is None:
             live = None
         elif final:                              # the final price itself, floored once (never the 直播价 floored again)
-            live = promo_price(daily, discount, config["promo"]["factor"])
+            live = promo_price(daily, promo_base(discount, config["promo"]), config["promo"]["factor"])
         else:
             live = floor_price(daily, discount)
         cell = CELLS.get(str(entry.get("photo_cell") or ""))
@@ -961,10 +999,14 @@ def build_sheet(request, *, catalog: dict, skus: dict, config: dict, name: str, 
     channel, cut_call = channel_of(request.get("call") or "", name, douyin_ids)
     if cut_call:
         report["cuts"].append(f"称呼截成「{channel}」")
-    shown = combined_discount(discount, config["promo"]["factor"]) if final else discount
+    shown = combined_discount(promo_base(discount, config["promo"]), config["promo"]["factor"]) if final else discount
     report["price"].update(discount=discount, factor=config["promo"]["factor"] if final else None)
-    sheet = {"channel": channel, "platform": "douyin", "pdf_name": f"{ZIP_NAME}_合集.pdf", "zip_name": ZIP_NAME,
-             "globals": {**house, "discount": shown}, "products": out}
+    if final and config["promo"].get("stack") is False:
+        report["price"]["stack"] = False
+    sheet = {"channel": channel, "platform": SHEET_PLATFORMS.get(shop, "douyin"), "pdf_name": f"{ZIP_NAME}_合集.pdf",
+             "zip_name": ZIP_NAME, "globals": {**house, "discount": shown}, "products": out}
+    if shop == "xhs" and token:
+        sheet["globals"]["token"] = token
     return sheet, photos, report
 
 
@@ -981,7 +1023,7 @@ def note_text(sheet: dict, report: dict, config: dict, today: date, folder: str 
     def live_of(p: dict) -> int:
         return p["live"] if final and p.get("live") is not None else floor_price(p["daily"], discount)
 
-    lines = ["做了 " + str(len(products)) + f" 张手卡（{sheet['channel']}，抖音）："
+    lines = ["做了 " + str(len(products)) + f" 张手卡（{sheet['channel']}，{'小红书' if sheet.get('platform') == 'xhs' else '抖音'}）："
              + "；".join(f"第 {n} 款 {p['short']}" + (f" {p['daily']} → 直播 {live_of(p)}"
                                                      if p.get("daily") is not None else "")
                         for n, p in enumerate(products, 1))]
@@ -991,9 +1033,11 @@ def note_text(sheet: dict, report: dict, config: dict, today: date, folder: str 
     if when:
         lines.append(f"价格按 {when} 同步的商品目录（kb/products.md）")
     todo = [f"第 {n} 款 {'、'.join(t)}" for n, t in report["todo"].items() if t]
-    house = [k for k in GLOBAL_KEYS if sheet["globals"].get(k) is None]
+    house = [GLOBAL_LABELS[k] for k in GLOBAL_KEYS if sheet["globals"].get(k) is None]
+    if sheet.get("platform") == "xhs" and not sheet["globals"].get("token"):
+        house.append(TOKEN_LABEL)
     if house:
-        todo.append("每张的 " + "、".join(GLOBAL_LABELS[k] for k in house))
+        todo.append("每张的 " + "、".join(house))
     lines.append("待定（卡上红字）：" + ("；".join(todo) if todo else "没有"))
     said = [f"第 {i + 1} 款" for i, item in enumerate(report["items"]) if item.get("material_from") == "said"]
     lines.append("推断的：短名、品牌句、适用人群、卖点是按商品标题写的；注意事项里的洗护是通用写法"
@@ -1002,12 +1046,13 @@ def note_text(sheet: dict, report: dict, config: dict, today: date, folder: str 
     words = "，".join(f"{GLOBAL_LABELS[k]} {sheet['globals'][k]}" for k in GLOBAL_KEYS if sheet["globals"].get(k))
     promo = config.get("promo")
     promo_said = ""
+    base = ((f"日常价 × {discount:g} × {promo['factor']:g}" if promo_base(discount, promo) == discount
+             else f"日常价 × {promo['factor']:g}（不叠加直播 {discount:g} 折）") if promo else "")
     if promo and products and any(p.get("promo") for p in products):
         line = promo["text"].replace("{N}", "N")
-        promo_said = (f"；{line}（N = 日常价 × {discount:g} × {promo['factor']:g} 取整，到 {promo['until']:%m-%d}，"
-                      "过了这天草稿就不能发）")
+        promo_said = f"；{line}（N = {base} 取整，到 {promo['until']:%m-%d}，过了这天草稿就不能发）"
     if final:
-        rule = (f"直播价这一栏写的是最终优惠到手价 = 日常价 × {discount:g} × {promo['factor']:g} 取整（卡上写成 "
+        rule = (f"直播价这一栏写的是最终优惠到手价 = {base} 取整（卡上写成 "
                 f"{sheet['globals']['discount'] * 10:g} 折，下面不再另写活动价），活动到 {promo['until']:%m-%d}，过了这天这批卡就不能发")
     else:
         rule = f"直播价 = 日常价 × {discount:g} 取整{promo_said}"
@@ -1278,23 +1323,26 @@ def session_folder(home, job_id: int, now: Optional[float] = None) -> Path:
 def make(request, *, workspace, config: dict, name: str, job_id: int, home, asked: Optional[list] = None,
          others: int = 0, today: Optional[date] = None, heartbeat: Optional[Callable[[], bool]] = None,
          popen=subprocess.Popen, now: Optional[float] = None, reasked: bool = False, douyin_ids=(),
-         price_mode: str = LIVE_DISCOUNT) -> tuple:
+         price_mode: str = LIVE_DISCOUNT, shop: str = "dy", token: str = "") -> tuple:
     """The cards of one draft's request, ``(verdict, files)``: ``made_block`` and the 1x PNGs to send (the skill's zip
     after them when ``send_zip`` and it fits), or a verdict saying why there are none (and no file).  A catalogue
     synced longer than ``max_catalogue_days`` ago, or whose last sync failed, makes none (``catalogue_problem``).
     ``reasked``: the worker asked the model once more about its short names (a problem says so); ``douyin_ids``: her
     known 抖音号 (the job's ``meta.creator``: the 场次 loses the friend add's tail of her name).  In a folder of its
-    own under ``home`` (kept KEEP_DAYS: 单子.json and the photos for a person who fixes a 待定 by hand)."""
+    own under ``home`` (kept KEEP_DAYS: 单子.json and the photos for a person who fixes a 待定 by hand).  ``shop`` / ``token``
+    (P11): a 小红书 card from that part of the catalogue (``build_sheet``); the activity only where ``promo_for`` puts it."""
     now = time.time() if now is None else now
     today = today or beijing_today(now)
-    info = catalog_info(workspace)
+    config = {**config, "promo": promo_for(config.get("promo"), shop)}
+    info = catalog_info(workspace, shop)
     synced = info["synced_at"]
     stale = catalogue_problem(info, config, now)
     if stale:
         return made_block(False, problems=[stale], catalog_at=synced), []
     sheet, photos, report = build_sheet(request, catalog=info["items"], skus=sku_index(config["skus"]), config=config,
                                         name=name, today=today, workspace=workspace, asked=asked, others=others,
-                                        reasked=reasked, douyin_ids=douyin_ids, price_mode=price_mode)
+                                        reasked=reasked, douyin_ids=douyin_ids, price_mode=price_mode, shop=shop,
+                                        token=token)
     if report["problems"]:
         return made_block(False, problems=report["problems"], items=report["items"], catalog_at=synced), []
     hide = (sheet["channel"], sheet["channel"][:-2])        # her 称呼: kept out of what goes back (a script's output)
@@ -1343,6 +1391,8 @@ def make(request, *, workspace, config: dict, name: str, job_id: int, home, aske
     note = note_text(sheet, report, config, today, folder=str(folder).replace(str(Path.home()), "~", 1),
                      catalog_at=synced)
     house = [GLOBAL_LABELS[k] for k in GLOBAL_KEYS if sheet["globals"].get(k) is None]
+    if sheet.get("platform") == "xhs" and not sheet["globals"].get("token"):
+        house.append(TOKEN_LABEL)
     return made_block(True, cards=[f.name for f in files], items=report["items"], note=note, cuts=report["cuts"],
                       promo_until=until, catalog_at=synced, house_todo=house), files
 

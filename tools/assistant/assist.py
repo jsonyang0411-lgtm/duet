@@ -26,6 +26,9 @@
   find-creator 名字|号码   在聚水潭达人广场按名字 / 号码找她的平台号（只认一模一样的；按名字找时先印她资料卡上的号）
   products 编码|款号|字    商品目录（kb/products.json）：编码、颜色、每家店的价，从不说库存
   shop-goods 编码 [--platform all]   聚水潭实时店铺商品（只读）：跨平台按编码找来源店和商品；选中后 --platform/--shop/--product 看 SKU
+                          （看 SKU 时这款商品目录里还没有的：单款补进 kb/products.json，全量同步时间不变）
+  resolve-link 链接        达人发来的分享短链（e.tb.cn、m.tb.cn、v.douyin.com、xhslink.com）展开一次，取商品 ID，
+                          查商品目录 / 聚水潭实时商品给编码和 SKU（只连这几个短链域名，不带登录态，不连内网）
   sheet 图=编码 …          对图单（hat_match.py sheet：她的图、店里这一款的模特图、这个颜色的图并排）
   match 图 …               看图认款（hat_match.py match --no-stock，本地、不碰平台）：每张图最像的几款、编码和颜色、
                           「有把握 / 没把握」（和机器人的 worker 同一套门槛：draft_context.verdict），截图里的商品小图一格一格认；
@@ -62,14 +65,19 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import hashlib
+import html
+import http.client
 import importlib.util
+import ipaddress
 import json
 import logging
 import math
 import os
 import re
 import secrets
+import socket
 import sqlite3
+import ssl
 import struct
 import subprocess
 import sys
@@ -81,6 +89,7 @@ import unicodedata
 import urllib.parse
 import urllib.request
 import zlib
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -207,8 +216,9 @@ def write_private(path: Path, value) -> None:
 
 def load(config: Optional[str] = None) -> dict:
     """What every command needs: ``settings`` (config.json over the worker's DEFAULTS), ``cfg`` (platforms.config),
-    ``workspace`` (prm_workspace, only looked at: nothing made), ``catalog``, ``mine`` (assistant.json, next to
-    config.json).  ``config``: doctor's own; every other command reads ~/.claude-relay's (review 2026-12-01 #3)."""
+    ``workspace`` (prm_workspace, only looked at: nothing made but ``backfill``'s one product in its catalogue),
+    ``catalog``, ``mine`` (assistant.json, next to config.json).  ``config``: doctor's own; every other command reads
+    ~/.claude-relay's (review 2026-12-01 #3)."""
     path = Path(config) if config else home() / "config.json"
     raw, why = read_json(path)
     settings = {**worker.DEFAULTS, **(raw or {})}
@@ -1340,6 +1350,7 @@ def cmd_return_match(env: dict, args) -> int:
         pairs += [(p["path"], code) for code in codes[:RETURN_SHEET_EACH]]
     pairs = pairs[:RETURN_SHEET_MAX]
     sheet, rows, sheet_problem = make_sheet(env, pairs) if pairs else (None, [], "")
+    atlas, atlas_map, atlas_said = return_atlas(env, result, entries)          # (P12: whether the index found any or not)
     marks: dict = {}
     for p in result:
         for c in p.get("candidates") or []:
@@ -1352,6 +1363,7 @@ def cmd_return_match(env: dict, args) -> int:
         show_json({"orders": entries, "pages": found["pages"], "complete": found["complete"], "stop": found["stop"],
                    "pictures": [{k: v for k, v in p.items() if k != "path"} for p in result],
                    "sheet": str(sheet) if sheet else None, "sheet_rows": rows, "sheet_problem": sheet_problem,
+                   "atlas": [str(p) for p in atlas], "atlas_problem": atlas_said, "atlas_best": atlas_map.get("best") or {},
                    "note": RETURN_PILE})
         return 0
     say(f"她寄回来的帽子 × 她的寄样单（{time.strftime('%m-%d %H:%M')}；她的单：{her_reach(found, days)}，一共 {len(entries)} 张）。",
@@ -1359,6 +1371,7 @@ def cmd_return_match(env: dict, args) -> int:
         f"先看：{RETURN_PILE}（这条命令不会自己把摆在一起的几顶分开）")
     for p in result:
         say(*returned_lines(p, RETURN_TOP))
+    say(*atlas_lines(atlas, atlas_map, atlas_said))
     if pairs:
         say(*sheet_lines(sheet, rows, pairs, sheet_problem))
         if sheet:
@@ -1375,6 +1388,19 @@ def cmd_return_match(env: dict, args) -> int:
 
 
 # ── commands: find-creator ───────────────────────────────────────────────────────────────────────────────────────
+
+UID_EXACT = re.compile(r"^[0-9]{15,19}$")         # a whole 抖音 UID as a group writes it out
+UID_TRUSTED = ("按完整 UID 在聚水潭精确找到唯一一个账号：就是这个号，直接用；平台昵称和群里的叫法不一样（机构起的称呼、她改过名）"
+               "不拦，提议时把平台昵称写进备注就行，不用再问")
+
+
+def uid_trusted(search: dict) -> bool:
+    """A search by a whole 15–19 digit 抖音 UID that found exactly one account (``platforms.find_matches``: that UID
+    itself): the account is hers, whatever nickname it has (P11)."""
+    candidates = search.get("candidates") if isinstance(search.get("candidates"), list) else []
+    return (search.get("by") == "uid" and search.get("platform") == "DY" and not search.get("stopped")
+            and bool(UID_EXACT.match(str(search.get("query") or "").strip())) and len(candidates) == 1)
+
 
 def cmd_find(env: dict, args) -> int:
     text = args.text.strip()
@@ -1399,6 +1425,8 @@ def cmd_find(env: dict, args) -> int:
     for search in result["searches"]:
         for c in search.get("candidates") or []:
             hide(c.get("uid"), *(() if args.full else (c.get("account"),)))
+        if uid_trusted(search):
+            search["trusted"] = UID_TRUSTED
     if args.json:
         show_json(result)
         return 0
@@ -1423,6 +1451,8 @@ def cmd_find(env: dict, args) -> int:
                      f"{platforms.FIND_BANDS.get(c['platform'], ('', ''))[1]} {c['band']}" if c.get("band") else "",
                      {True: "已在我们的达人里", False: "不在我们的达人里"}.get(c.get("added"), "")]
             say("  " + "，".join(p for p in parts if p))
+        if search.get("trusted"):
+            say("  " + search["trusted"])
     if not args.full:
         say("（号码只显示最后 4 位；要写进单子时加 --full 看完整的抖音号 / 小红书号）")
     return 0
@@ -2129,8 +2159,10 @@ def cmd_shop_goods(env: dict, args) -> int:
         if args.shop:
             words.append(f"--shop={args.shop}")
     data = locked(env, lambda: jst_read(env, words, command="shop-goods"))
+    added = backfill(env, {**data, "platform": data.get("platform") or platform,
+                           "productId": data.get("productId") or args.product}) if args.product else {}
     if args.json:
-        show_json(data)
+        show_json({**data, "catalog_backfill": added["note"]} if added else data)
         return 0
     say("聚水潭店铺商品（实时、只读）：商品来源平台和来源店铺不是达人平台，也不是归属成本店铺；成本店铺建单时另写 cost_shop。")
     rows = data.get("rows") or []
@@ -2144,6 +2176,344 @@ def cmd_shop_goods(env: dict, args) -> int:
         say(f"商品来源 {data.get('platform')} · shopId {data.get('shopId')} · 商品 ID {data.get('productId')} 的 SKU：")
         for sku in data.get("skus") or []:
             say(f"  编码 {sku.get('itemCode')}  SKU ID {sku.get('shopSkuId')}  {sku.get('properties') or ''}  售价 {sku.get('price')}")
+    if added:
+        say(added["note"])
+    return 0
+
+
+# ── P11: one product the live shop list showed, into the catalogue ────────────────────────────────────────────────
+# A product new on sale is not in kb/products.json until the next full sync (once a day): a 小红书 口令 plan or a 手卡 said
+# 「目录里找不到」 until then.  A ``shop-goods --product`` that shows its SKUs (with codes) adds that ONE product to its
+# platform's part: the file written whole (a .tmp, then a replace; read again when the full sync wrote it meanwhile), the
+# catalogue's and the part's ``synced_at`` as they were (nothing pretends a full sync), the product marked
+# ``backfilled_at`` / ``backfilled_from``.  A product the catalogue has stays the full sync's.  A part the catalogue does not
+# keep (a platform never synced here) is not made up.  The main picture comes from the platform's own CDN only
+# (``platforms.image_url`` / ``fetch_image``, as the full sync does): without it a 手卡 still waits for the full sync.
+
+BACKFILL_PARTS = {"DY": "dy", "XHS": "xhs", "TB": "tb", "TM": "tb", "WXSPH": "wx"}   # 聚水潭's source platform → catalogue part
+BACKFILL_SKUS = 200
+_BACKFILL_ID = re.compile(r"^[0-9A-Za-z_-]{4,64}$")
+_PICTURE_KINDS = ((b"\xff\xd8\xff", "jpg"), (b"\x89PNG\r\n\x1a\n", "png"))
+
+
+def _yuan_text(value) -> str:
+    """A price in yuan as the catalogue writes it ("19.90"), "" for none."""
+    if value in (None, "") or isinstance(value, bool):
+        return ""
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return ""
+    return format(number.quantize(Decimal("0.01")), "f") if number.is_finite() and number >= 0 else ""
+
+
+def _backfill_skus(data: dict) -> list:
+    skus = []
+    for sku in (data.get("skus") if isinstance(data.get("skus"), list) else [])[:BACKFILL_SKUS]:
+        sku_id = str(sku.get("shopSkuId") or "").strip() if isinstance(sku, dict) else ""
+        if not _BACKFILL_ID.match(sku_id):
+            continue
+        entry = {"id": sku_id, "name": " ".join(str(sku.get("properties") or sku.get("name") or "").split())[:60],
+                 "price": _yuan_text(sku.get("price"))}
+        code = str(sku.get("itemCode") or "").strip().upper()
+        if _CODE.match(code):
+            entry["code"] = code
+        skus.append(entry)
+    return skus
+
+
+def _backfill_picture(ws: Path, part: str, item_id: str, raw, fetch=None) -> str:
+    """``assets/products/<part>-<id>.<jpg|png>`` of the product's main picture, or "" (none, not the platform's CDN, not
+    downloaded): best effort, never in the way of the product itself."""
+    url = platforms.image_url(part, raw)
+    if not url or not re.fullmatch(r"[0-9A-Za-z]{1,40}", item_id):
+        return ""
+    try:
+        data = (fetch or platforms.fetch_image)(url, part)
+    except Exception:
+        return ""
+    kind = next((k for head, k in _PICTURE_KINDS if data[:len(head)] == head), "")
+    if not kind:
+        return ""
+    rel = f"{platforms.IMAGE_DIR}/{part}-{item_id}.{kind}"
+    path = ws / rel
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_bytes(data)
+        os.replace(str(temp), str(path))
+    except OSError:
+        return ""
+    return rel
+
+
+def backfill(env: dict, data: dict, now: Optional[float] = None) -> dict:
+    """``{"part", "item_id", "skus", "picture", "note"}`` of the product a ``shop-goods --product`` read put into the
+    catalogue, or {} when nothing was written (see the comment above)."""
+    ws = env.get("workspace")
+    part_name = BACKFILL_PARTS.get(str(data.get("platform") or "").upper()) if isinstance(data, dict) else None
+    item_id = str(data.get("productId") or "").strip() if part_name else ""
+    if ws is None or not part_name or not _BACKFILL_ID.match(item_id):
+        return {}
+    skus = _backfill_skus(data)
+    if not any("code" in sku for sku in skus):
+        return {}
+    path = Path(ws) / platforms.CATALOG_JSON
+    for _ in range(2):
+        try:
+            before = path.stat()
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        parts = catalog.get("platforms") if isinstance(catalog, dict) else None
+        part = parts.get(part_name) if isinstance(parts, dict) else None
+        if not isinstance(part, dict) or not isinstance(part.get("items"), list):
+            return {}
+        if any(isinstance(item, dict) and str(item.get("id")) == item_id for item in part["items"]):
+            return {}
+        title = " ".join(str(data.get("title") or "").split())[:120]
+        if not title:                                     # (the same codes under another shop's product: its title)
+            title = next((str(item.get("title") or "") for sku in skus if sku.get("code")
+                          for _, item, _, how in search_products(catalog, sku["code"]) if how == "编码" and item.get("title")), "")
+        prices = [Decimal(sku["price"]) for sku in skus if sku["price"]]
+        item = {"id": item_id, "title": title, "price": format(min(prices), "f") if prices else "", "skus": skus,
+                "backfilled_at": round(time.time() if now is None else now, 3), "backfilled_from": "shop-goods"}
+        picture = data.get("pic") or next((s.get("pic") for s in data.get("skus") or [] if isinstance(s, dict) and s.get("pic")), None)
+        if platforms.image_url(part_name, picture):
+            item["image"] = platforms.image_url(part_name, picture)
+            item["image_file"] = _backfill_picture(Path(ws), part_name, item_id, picture)
+            if not item["image_file"]:
+                item.pop("image_file")
+        part["items"].append(item)
+        try:
+            now_stat = path.stat()
+            if (now_stat.st_mtime_ns, now_stat.st_size) != (before.st_mtime_ns, before.st_size):
+                continue                                  # (the full sync wrote it meanwhile: read it again)
+            write_catalog_whole(Path(ws), catalog)
+        except OSError:
+            return {}
+        codes = sorted({sku["code"] for sku in skus if sku.get("code")})
+        note = (f"这款（{SHOP_NAMES.get(part_name, part_name)}商品 {item_id}）本地商品目录里原来没有：已把它和 {len(skus)} 个 SKU"
+                f"（编码 {'、'.join(codes[:6])}{' 等' if len(codes) > 6 else ''}）单款补进商品目录（kb/products.json；全量同步时间没变），"
+                "现在小红书口令、做手卡都能认出它。")
+        if part_name == "dy" and not item.get("image_file"):
+            note += "主图这次没拿到：做手卡还要等下次全量同步的主图。"
+        return {"part": part_name, "item_id": item_id, "skus": len(skus), "picture": item.get("image_file", ""), "note": note}
+    return {}
+
+
+def write_catalog_whole(ws: Path, catalog: dict) -> None:
+    """kb/products.json and kb/products.md, each written whole (a .tmp, then a replace)."""
+    for rel, body in ((platforms.CATALOG_JSON, json.dumps(catalog, ensure_ascii=False, indent=1)),
+                      (platforms.CATALOG_MD, platforms.catalog_markdown(catalog))):
+        path = ws / rel
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(body, encoding="utf-8")
+        os.replace(str(temp), str(path))
+
+
+# ── P11: a creator's shared short link, to its product ─────────────────────────────────────────────────────────────
+# 「请店主点开淘宝短链看图认款」 was asked for every e.tb.cn a creator pasted.  ``resolve-link`` opens the link as a browser
+# without any cookie would, but ONLY on the short-link services' own hosts (``LINK_HOSTS``): each hop's address looked up
+# and checked public first (no loopback, private, link-local, reserved address: ``public_address``) and the connection
+# made to that very address (``_PinnedHTTPS``: no second DNS answer can point it inward), HTTPS, no proxy, no cookie,
+# ``link_timeout_sec`` (5 s, assistant.json) a hop, LINK_HOPS hops at most.  Where it lands (a redirect's Location, or the
+# address in 淘宝's own page) is only READ for the product id, never opened.  The id is looked up in the catalogue, else
+# (no SKU codes there) in 聚水潭's live shop goods of that shop (``jst_shops``), which ``backfill`` then keeps.
+
+LINK_HOSTS = ("e.tb.cn", "m.tb.cn", "s.tb.cn", "v.douyin.com", "xhslink.com", "www.xhslink.com")
+LINK_HOPS = 4
+LINK_BODY_MAX = 256 * 1024
+LINK_TIMEOUT_SEC = 5.0
+LINK_AGENT = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+              "Mobile/15E148")
+LINK_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")  # (a proxy's fake-ip DNS answers in it: it is not a network inside)
+LINK_SITES = {"tb": ("taobao.com", "tmall.com", "tmall.hk", "tb.cn"), "dy": ("jinritemai.com", "douyin.com", "iesdouyin.com"),
+              "xhs": ("xiaohongshu.com", "xhslink.com")}
+LINK_JST = {"tb": "TB", "dy": "DY", "xhs": "XHS"}
+LINK_NAMES = {"tb": "淘宝", "dy": "抖音", "xhs": "小红书"}
+_URL_IN_TEXT = re.compile(r"https?://[^\s，。、；！？「」【】《》<>\"'()（）]+", re.IGNORECASE)
+
+
+def _under(host: str, domains) -> bool:
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def link_product(url: str) -> tuple:
+    """``(platform, item id)`` a product page's address names (淘宝 / 天猫 ``id=``, ``/i<id>.htm``; 抖音商品 ``id=``;
+    小红书 ``/goods-detail/<24>``), or ``("", "")``."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return "", ""
+    host = (parts.hostname or "").lower()
+    query = urllib.parse.parse_qs(parts.query)
+    values = lambda *keys: [v for k in keys for v in query.get(k) or []]   # noqa: E731
+    if _under(host, LINK_SITES["tb"]):
+        for value in values("id", "itemId", "item_id"):
+            if re.fullmatch(r"[1-9]\d{5,19}", value):
+                return "tb", value
+        found = re.search(r"/i([1-9]\d{5,19})\.htm", parts.path)
+        return ("tb", found.group(1)) if found else ("", "")
+    if _under(host, LINK_SITES["dy"]):
+        for value in values("id", "product_id", "productId", "goods_id"):
+            if re.fullmatch(r"[1-9]\d{7,24}", value):
+                return "dy", value
+        found = re.search(r"/(?:product|goods)/([1-9]\d{7,24})(?:[/?#]|$)", parts.path)
+        return ("dy", found.group(1)) if found else ("", "")
+    if _under(host, LINK_SITES["xhs"]):
+        found = re.search(r"/goods-detail/([0-9A-Za-z]{24})(?:[/?#]|$)", parts.path)
+        if found:
+            return "xhs", found.group(1)
+        for value in values("goods_id", "goodsId", "item_id", "itemId"):
+            if re.fullmatch(r"[0-9A-Za-z]{24}", value):
+                return "xhs", value
+    return "", ""
+
+
+def public_address(host: str, resolve=None) -> str:
+    """The address to connect to for ``host``: every answer of its DNS must be a public one (``Refused`` otherwise)."""
+    try:
+        answers = (resolve or socket.getaddrinfo)(host, 443, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise Refused(f"短链的域名解析不了（{host}）：过一会儿再试，或者请店主点开看") from None
+    found = []
+    for answer in answers:
+        try:
+            address = ipaddress.ip_address(str(answer[4][0]).split("%")[0])
+        except (ValueError, IndexError, TypeError):
+            raise Refused(f"短链的域名给了认不得的地址（{host}），不连") from None
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if not (address.is_global or address in LINK_FAKE_IP) or address.is_multicast:
+            raise Refused(f"短链的域名指到了内网 / 本机的地址（{host}），不连")
+        found.append(str(address))
+    if not found:
+        raise Refused(f"短链的域名解析不了（{host}）")
+    return next((a for a in found if ":" not in a), found[0])
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    """HTTPS to ``address`` (checked public) for ``host``: the certificate and SNI are the host's."""
+
+    def __init__(self, host: str, address: str, timeout: float):
+        self._pinned_context = ssl.create_default_context()
+        super().__init__(host, 443, timeout=timeout, context=self._pinned_context)
+        self._pinned_address = address
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self._pinned_address, self.port), self.timeout)
+        self.sock = self._pinned_context.wrap_socket(raw, server_hostname=self.host)
+
+
+def link_hop(url: str, timeout: float) -> tuple:
+    """One GET of ``url`` (a LINK_HOSTS host: the caller checked), not following anything: ``(status, location, body)``
+    (the body of a 200 only, LINK_BODY_MAX at most); ``Refused``."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    connection = _PinnedHTTPS(host, public_address(host), timeout)
+    try:
+        connection.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""),
+                           headers={"User-Agent": LINK_AGENT, "Accept": "text/html,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9"})
+        answer = connection.getresponse()
+        body = answer.read(LINK_BODY_MAX) if answer.status == 200 else b""
+        return answer.status, answer.getheader("Location") or "", body
+    except (OSError, http.client.HTTPException) as e:
+        raise Refused(f"短链打不开（{' '.join(str(e).split())[:80] or type(e).__name__}）：过一会儿再试，或者请店主点开看") from None
+    finally:
+        connection.close()
+
+
+def resolve_link(words: str, timeout: float = LINK_TIMEOUT_SEC, hop=None) -> dict:
+    """``{"platform", "item_id", "hops"}`` of the product a shared link (or the text it came in) points at; ``Refused``
+    with what to do when it cannot be told."""
+    hop = hop or link_hop
+    found = _URL_IN_TEXT.search(str(words or ""))
+    if not found:
+        raise Refused("没看到链接：把她发来的整段分享文字或者链接原样写进来")
+    url = found.group(0).rstrip(".,;:!?")
+    for hops in range(LINK_HOPS + 1):
+        platform, item_id = link_product(url)
+        if item_id:
+            return {"platform": platform, "item_id": item_id, "hops": hops}
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            raise Refused("链接写坏了：照她发的原样写") from None
+        host = (parts.hostname or "").lower()
+        if host not in LINK_HOSTS:
+            site = next((LINK_NAMES[p] for p, domains in LINK_SITES.items() if _under(host, domains)), "")
+            raise Refused(f"这是{site}的链接，但不是商品页（笔记 / 视频 / 店铺页？），看不出是哪个商品：请店主点开看一下" if site else
+                          f"不展开这个链接（只认 {'、'.join(LINK_HOSTS)} 的分享短链），也看不出商品 ID：请店主点开看一下")
+        if hops == LINK_HOPS:
+            break
+        status, location, body = hop(urllib.parse.urlunsplit(("https", parts.netloc, parts.path, parts.query, "")), timeout)
+        if 300 <= status < 400 and location:
+            url = urllib.parse.urljoin(url, location)
+            continue
+        if status == 200 and body:
+            page = html.unescape(body.decode("utf-8", "ignore").replace("\\/", "/"))
+            for candidate in _URL_IN_TEXT.findall(page):
+                platform, item_id = link_product(candidate)
+                if item_id:
+                    return {"platform": platform, "item_id": item_id, "hops": hops + 1}
+            raise Refused("短链打开了，但页面里看不出是哪个商品（可能是笔记、视频或者店铺链接）：请店主点开看一下")
+        raise Refused(f"短链没展开（平台回了 {status}）：过一会儿再试，或者请店主点开看一下")
+    raise Refused("短链跳了太多次，停了：请店主点开看一下")
+
+
+def product_page(platform: str, item_id: str) -> str:
+    """The product page's plain address (none of the share's tracking parameters)."""
+    return {"tb": f"https://item.taobao.com/item.htm?id={item_id}",
+            "dy": f"https://haohuo.jinritemai.com/views/product/item2?id={item_id}",
+            "xhs": f"https://www.xiaohongshu.com/goods-detail/{item_id}"}.get(platform, "")
+
+
+def cmd_resolve_link(env: dict, args) -> int:
+    timeout = number(env["mine"], "link_timeout_sec", LINK_TIMEOUT_SEC, 1, 15)
+    got = resolve_link(" ".join(args.link), timeout)
+    platform, item_id = got["platform"], got["item_id"]
+    catalog = env["catalog"]
+    item = platforms.catalog_item(catalog, platform, item_id) if catalog else None
+    skus = [s for s in (item or {}).get("skus") or [] if isinstance(s, dict)]
+    out = {"platform": platform, "item_id": item_id, "page": product_page(platform, item_id), "hops": got["hops"],
+           "catalog": None, "live": None, "live_why": "", "catalog_backfill": ""}
+    if item is not None:
+        out["catalog"] = {"title": item.get("title") or "", "price": item.get("price") or "",
+                          "skus": [{"code": s.get("code") or "", "name": s.get("name") or "", "price": s.get("price") or "",
+                                    "sku_id": s.get("id")} for s in skus]}
+    shop = (env["cfg"].get("jst_shops") or {}).get(platform)
+    if not any(s.get("code") for s in skus):              # (淘宝's catalogue has no SKUs: 聚水潭's live goods have them)
+        if not shop:
+            out["live_why"] = f"config.json 的 platforms.jst_shops 里没有{LINK_NAMES[platform]}店的聚水潭店铺 ID，查不了实时商品"
+        else:
+            try:
+                data = locked(env, lambda: jst_read(env, [f"--platform={LINK_JST[platform]}", f"--shop={shop}",
+                                                          f"--product={item_id}"], command="shop-goods"))
+                out["live"] = {"platform": LINK_JST[platform], "shop": shop, "product": item_id, "title": data.get("title") or "",
+                               "skus": [{"code": s.get("itemCode") or "", "name": s.get("properties") or s.get("name") or "",
+                                         "price": s.get("price"), "sku_id": s.get("shopSkuId")}
+                                        for s in data.get("skus") or [] if isinstance(s, dict)]}
+                added = backfill(env, {**data, "platform": data.get("platform") or LINK_JST[platform],
+                                       "productId": data.get("productId") or item_id})
+                out["catalog_backfill"] = added.get("note", "")
+            except Refused as e:
+                out["live_why"] = str(e)
+    codes = [s["code"] for s in ((out["live"] or {}).get("skus") or (out["catalog"] or {}).get("skus") or []) if s.get("code")]
+    out["note"] = ("链接认出的是这个商品；她要的颜色 / 款式还要按她的图认（hat_match → compare_sheet），不按标题猜。"
+                   + ("" if codes else "这个商品的编码还没查到：用 shop_goods 按标题或编码再查。"))
+    if args.json:
+        show_json(out)
+        return 0
+    say(f"{LINK_NAMES[platform]}商品 {item_id}（{product_page(platform, item_id)}）")
+    for source in ("catalog", "live"):
+        if out[source]:
+            say(("商品目录：" if source == "catalog" else "聚水潭实时商品：") + f"「{out[source].get('title') or ''}」")
+            for sku in out[source]["skus"][:30]:
+                say(f"  编码 {sku['code'] or '（没有编码）'}  {sku['name']}  {sku['price'] or ''}  SKU {sku['sku_id']}")
+    for line in (out["live_why"], out["catalog_backfill"], out["note"]):
+        if line:
+            say(line)
     return 0
 
 
@@ -2680,6 +3050,385 @@ def local_sheet_lines(path, rows: list, pairs: list, why: str) -> list:
     return lines
 
 
+# ── P12: pictures the operator answers in 3 seconds ─────────────────────────────────────────────────────────────────
+# The return 图鉴 (``return-match``): on top every picture she sent back, numbered ①②③ (a drawn circle: no font needs
+# the glyph); below, every hat of her sample orders (the newest first, ATLAS_PAGE a page, ATLAS_MAX at most), lettered
+# A B C … with its colour, a short name and the code's last 4, the catalogue's main picture of it; the hat the index put
+# first among her orders for a picture is framed green and says 「像①」.  Made whenever her orders are there and Pillow
+# is: the less sure the index, the more it is worth.  The grouped sheet (``sheet``): the rows of the comparison sheet
+# put under her picture they belong to (「第 1 顶」), each with a letter, the first one framed green (the first choice),
+# a hat of her sent orders marked 「[已寄样]」.  Beside each such picture ``<picture>.picks.json`` says which number is
+# which of her pictures and which letter which hat (src/agent/picks.py reads it: the door turns 「退样 1A 2C」 /
+# 「认款 1A」 / 「全对」 into codes).
+
+ATLAS_PAGE = 24                           # hats on one page of the 图鉴 (more: another page, the letters going on)
+ATLAS_MAX = 48                            # hats drawn at most (the newest orders' first; the rest are counted)
+ATLAS_COLS = 6
+ATLAS_CELL = 300                          # px: one hat
+ATLAS_PHOTO = 360                         # px: one of her pictures
+ATLAS_TEXT = 96                           # px under a hat: two lines
+ATLAS_HEAD = 76
+ATLAS_FOOT_PX = 110
+ATLAS_FOOT = "核对完直接回：退样 1A 2C 3D（全对回：退样全对）"
+PICK_FOOT = "全对回「全对」｜挑项回「认款 1A 2B 3A」"
+PICK_LEFT = 150                           # px left of a grouped sheet's rows: the letter and its marks
+PICK_HEAD = 70
+PICK_GREEN = "#1a9a3a"
+PICK_RED = "#d22222"
+PICK_ORANGE = "#d86a00"
+PICKS_SIDECAR = ".picks.json"             # (src/agent/picks.py SIDECAR: the two are the same)
+SENT_TAG = "[已寄样]"
+SENT_DAYS = 60                            # her shipped orders looked at for 「已寄样」 (--creator of match / sheet)
+SENT_PAGES = 6
+PRIORITY_MAX = 40
+
+
+def pick_label(i: int) -> str:
+    """A … Z, then AA, AB …: the letter of the ``i``-th hat (from 0)."""
+    return chr(65 + i) if i < 26 else "A" + chr(65 + i - 26)
+
+
+def short_name(title: str, most: int = 6) -> str:
+    """A product title as a cell has room for: what follows a leading brand-like run of Latin letters and digits."""
+    words = " ".join(str(title or "").split())
+    return (re.sub(r"^[A-Za-z0-9 &._-]+", "", words).strip() or words)[:most]
+
+
+def short_colour(colour: str, most: int = 6) -> str:
+    return " ".join(str(colour or "").replace("均码", " ").split())[:most]
+
+
+def file_sha(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 20), b""):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
+def write_picks(picture: Path, mapping: dict) -> None:
+    """``<picture>.picks.json`` (0600): the map of a sheet the operator can answer by numbers and letters."""
+    target = Path(str(picture) + PICKS_SIDECAR)
+    try:
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(mapping, f, ensure_ascii=False)
+    except OSError:
+        pass                                               # (the picture is still there: answered in words, not by letters)
+
+
+def picture_shas(pictures: dict) -> dict:
+    """``{"1": sha256}`` of her pictures (by number) that can be read."""
+    out = {}
+    for number, path in pictures.items():
+        try:
+            out[number] = file_sha(path)
+        except OSError:
+            continue
+    return out
+
+
+def _badge(draw, x: float, y: float, text: str, font, colour: str, radius: int = 40) -> None:
+    """A number in a circle (her picture's ①②③, drawn: no font needs the circled glyphs)."""
+    draw.ellipse([x, y, x + 2 * radius, y + 2 * radius], fill="white", outline=colour, width=5)
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    draw.text((x + radius - (right - left) / 2 - left, y + radius - (bottom - top) / 2 - top), text, fill=colour, font=font)
+
+
+def _letter_box(draw, x: float, y: float, text: str, font, size: int = 72) -> None:
+    width = size if len(text) == 1 else size + 34
+    draw.rectangle([x, y, x + width, y + size], fill="black")
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    draw.text((x + width / 2 - (right - left) / 2 - left, y + size / 2 - (bottom - top) / 2 - top), text, fill="white",
+              font=font)
+
+
+def _fit(draw, text: str, font, room: int) -> str:
+    """``text`` cut to what fits in ``room`` px."""
+    while text and draw.textlength(text, font=font) > room:
+        text = text[:-1]
+    return text
+
+
+def atlas_cells(entries: list, names: dict) -> tuple:
+    """``(cells, left)``: her ordered hats as the 图鉴's cells, one per code (the newest order's first), at most
+    ATLAS_MAX: ``{"code", "colour", "name", "order", "n"}``; ``left``: how many more codes there were."""
+    cells, seen = [], set()
+    for entry in entries:
+        for item in entry.get("items") or []:
+            code = str(item.get("code") or "").upper()
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            title = item.get("title") or names.get(code, ("", ""))[0] or item.get("name") or ""
+            cells.append({"code": code, "colour": short_colour(item.get("colour") or ""), "name": short_name(title),
+                          "order": str(entry.get("order_no") or ""), "n": str(item.get("n") or "")})
+    return cells[:ATLAS_MAX], max(0, len(cells) - ATLAS_MAX)
+
+
+def atlas_best(result: list, letters: dict) -> dict:
+    """``{picture number: letter}``: for each of her pictures the hat the index put first among her orders (a code
+    before a style-only match), when it found one."""
+    by_code = {cell["code"]: letter for letter, cell in letters.items()}
+    best = {}
+    for p in result:
+        for c in p.get("candidates") or []:
+            hit = next((by_code[i["code"]] for i in c["items"] if i["code"] in by_code and i["how"] == "code"), None) \
+                or next((by_code[i["code"]] for i in c["items"] if i["code"] in by_code), None)
+            if hit:
+                best[str(p["n"])] = hit
+                break
+    return best
+
+
+def return_atlas(env: dict, result: list, entries: list, *, fetch=None) -> tuple:
+    """The return 图鉴: ``(pages, map, said)``; ``pages`` its pictures ([] with ``said`` why there is none: no Pillow,
+    no hat with a code in the orders that went out to her), ``map`` what ``picks.json`` beside each page says.  Only the
+    orders shipped to her are drawn (``draft_context.confirmed_codes``' rule: SENT / SIGNED or a waybill, never a
+    rejected or cancelled one): a hat that never reached her cannot come back."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont, ImageOps
+    except ImportError:
+        return [], {}, "这台电脑跑助手的 Python 没有 Pillow"
+    if draft_context is None or platforms is None:
+        return [], {}, "worker 的模块没加载"
+    went = [e for e in entries if draft_context.confirmed_codes({"orders": [e]})]
+    cells, left = atlas_cells(went, code_names(env.get("catalog")))
+    if not cells:
+        return [], {}, "她已寄出的单里没有带编码的帽子"
+    letters = {pick_label(i): cell for i, cell in enumerate(cells)}
+    best = atlas_best(result, letters)
+    found = catalog_pictures(env, [c["code"] for c in cells]) if isinstance(env.get("catalog"), dict) else {}
+    try:
+        out = new_sheet_folder(env)
+    except OSError as e:
+        return [], {}, f"放图鉴的文件夹建不了（{type(e).__name__}）"
+    missing = {code: (ref["shop"], ref["url"]) for code, ref in found.items() if ref["file"] is None and ref["url"]}
+    fetched = fetch_missing(missing, out, workers=int(agent_number(env, "sheet_fetch_workers", SHEET_FETCH_WORKERS, 1, 8)),
+                            timeout=agent_number(env, "sheet_fetch_timeout_sec", SHEET_FETCH_TIMEOUT_SEC, 1, 30),
+                            fetch=fetch) if missing else {}
+
+    def tile(path, side):
+        with Image.open(path) as opened:
+            image = _flat(ImageOps.exif_transpose(opened))
+        image.thumbnail((side, side))
+        square = Image.new("RGB", (side, side), "white")
+        square.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+        return square
+
+    photos = [p for p in result if p.get("path")]
+    marks: dict = {}
+    for number, letter in best.items():
+        marks.setdefault(letter, []).append(number)
+    width = ATLAS_COLS * ATLAS_CELL
+    per_row = max(1, width // ATLAS_PHOTO)
+    photo_rows = -(-len(photos) // per_row) if photos else 0
+    cell_h = ATLAS_CELL + ATLAS_TEXT
+    huge, big, mid, small = (draft_context._font(ImageFont, size) for size in (56, 38, 28, 22))
+    pages, stamp = [], time.strftime("%Y%m%d-%H%M%S")
+    chunks = [list(letters.items())[i:i + ATLAS_PAGE] for i in range(0, len(letters), ATLAS_PAGE)]
+    for page, chunk in enumerate(chunks, 1):
+        hat_rows = -(-len(chunk) // ATLAS_COLS)
+        y1 = ATLAS_HEAD + photo_rows * (ATLAS_PHOTO + 16)
+        sheet = Image.new("RGB", (width, y1 + ATLAS_HEAD + hat_rows * cell_h + ATLAS_FOOT_PX), "white")
+        draw = ImageDraw.Draw(sheet)
+        draw.text((20, 18), f"她寄回的图（{len(photos)} 张）" + (f"　第 {page}/{len(chunks)} 页" if len(chunks) > 1 else ""),
+                  fill="black", font=big)
+        for i, p in enumerate(photos):
+            x, y = (i % per_row) * ATLAS_PHOTO, ATLAS_HEAD + (i // per_row) * (ATLAS_PHOTO + 16)
+            try:
+                sheet.paste(tile(p["path"], ATLAS_PHOTO - 12), (x + 6, y + 6))
+            except Exception:                              # (her picture does not open: its place says so)
+                draw.text((x + 40, y + ATLAS_PHOTO // 2), "这张图打不开", fill=PICK_RED, font=mid)
+            _badge(draw, x + 12, y + 12, str(p["n"]), huge, PICK_RED)
+        draw.line([(0, y1 + 4), (width, y1 + 4)], fill="#333333", width=6)
+        draw.text((20, y1 + 18), f"她已寄出的帽子（{len(cells)} 顶" + (f"，还有 {left} 顶更早的没画" if left else "") + "）",
+                  fill="black", font=big)
+        for i, (letter, cell) in enumerate(chunk):
+            x, y = (i % ATLAS_COLS) * ATLAS_CELL, y1 + ATLAS_HEAD + (i // ATLAS_COLS) * cell_h
+            ref = found.get(cell["code"])
+            got = ref["file"] if ref and ref["file"] is not None else fetched.get(cell["code"]) if ref else None
+            if isinstance(got, Path):
+                try:
+                    sheet.paste(tile(got, ATLAS_CELL - 24), (x + 12, y + 12))
+                except Exception:
+                    got = None
+            if not isinstance(got, Path):
+                draw.rectangle([x + 12, y + 12, x + ATLAS_CELL - 12, y + ATLAS_CELL - 12], fill="#eeeeee")
+                draw.text((x + 60, y + ATLAS_CELL // 2), "没有这款的图", fill="gray", font=small)
+            if letter in marks:
+                draw.rectangle([x + 3, y + 3, x + ATLAS_CELL - 3, y + ATLAS_CELL - 3], outline=PICK_GREEN, width=10)
+                draw.text((x + 100, y + 20), "像", fill=PICK_GREEN, font=big)
+                for k, number in enumerate(marks[letter][:3]):
+                    _badge(draw, x + 140 + k * 52, y + 16, number, small, PICK_GREEN, radius=24)
+            _letter_box(draw, x + 12, y + 12, letter, huge)
+            line1 = _fit(draw, " ".join(s for s in (cell["colour"], cell["name"]) if s) or "？", mid, ATLAS_CELL - 24)
+            draw.text((x + 12, y + ATLAS_CELL + 2), line1, fill="black", font=mid)
+            draw.text((x + 12, y + ATLAS_CELL + 46), _fit(draw, f"编码 …{cell['code'][-4:]}", mid, ATLAS_CELL - 24),
+                      fill="#333333", font=mid)
+        draw.rectangle([0, sheet.height - ATLAS_FOOT_PX, width, sheet.height], fill="#fff4d6")
+        draw.text((24, sheet.height - ATLAS_FOOT_PX + 30), ATLAS_FOOT, fill="black", font=big)
+        path = out / (f"atlas-{stamp}" + (f"-{page}" if len(chunks) > 1 else "") + ".jpg")
+        try:
+            sheet.save(str(path), "JPEG", quality=LOCAL_QUALITY)
+        except OSError as e:
+            if not pages:
+                _remove_folder(out)
+                return [], {}, f"退样图鉴存不了（{type(e).__name__}）"
+            break
+        pages.append(path)
+    nick = next((str((e.get("daren") or {}).get("nickname") or "") for e in entries if (e.get("daren") or {}).get("nickname")), "")
+    pictures = {str(p["n"]): p["path"] for p in photos}
+    mapping = {"kind": "return", "creator": nick[:40],
+               "pictures": {str(p["n"]): str(p.get("picture") or "") for p in photos},
+               "shas": picture_shas(pictures),
+               "letters": {k: {key: v for key, v in cell.items() if v} for k, cell in letters.items()}, "best": best}
+    for path in pages:
+        write_picks(path, mapping)
+    return pages, mapping, ""
+
+
+def atlas_lines(pages: list, mapping: dict, said: str) -> list:
+    """What ``return-match`` says of its 图鉴 (``退样图鉴：<path>（`` is how the agent finds each page)."""
+    if not pages:
+        return [f"退样图鉴：没做（{said}）"] if said else []
+    lines = []
+    for page, path in enumerate(pages, 1):
+        lines.append(f"退样图鉴：{path}（" + (f"第 {page}/{len(pages)} 页；" if len(pages) > 1 else "")
+                     + "只给店主看：上面是她寄回的图 1、2、3…，下面是她寄出的帽子 A、B、C…，绿框是图库觉得像的；"
+                     "店主回「退样 1A 2C」或「退样全对」，程序会把字母翻成编码）")
+    letters = mapping.get("letters") or {}
+    lines.append("  图鉴上的字母：" + "；".join(f"{k} {c['code']}" + (f" {c['colour']}" if c.get("colour") else "")
+                                             for k, c in letters.items()))
+    best = mapping.get("best") or {}
+    if best:
+        lines.append("  绿框（图库的首选）：" + "；".join(f"第 {n} 张 → {k}" for n, k in sorted(best.items(), key=lambda x: int(x[0]))))
+    return lines
+
+
+def sent_codes(env: dict, creators: list, given: list) -> tuple:
+    """``(codes, said)``: the codes given (``--priority``) and those of her orders shipped within SENT_DAYS
+    (``--creator``: ``draft_context.confirmed_codes``); ``said`` one line on what was read (or why it was not)."""
+    codes = []
+    for value in given or []:
+        code = str(value or "").strip().upper()
+        if not _CODE.match(code):
+            raise Refused(f"「{value}」不是商品编码（--priority 写她寄样单里的编码）")
+        if code not in codes:
+            codes.append(code)
+    if len(codes) > PRIORITY_MAX:
+        raise Refused(f"--priority 最多 {PRIORITY_MAX} 个编码")
+    said = f"给定的已寄样编码 {len(codes)} 个" if codes else ""
+    if creators:
+        wants = her_wants(creators)
+        try:
+            found = her_orders(env, wants, SENT_DAYS, SENT_PAGES, time.time())
+        except Refused as e:
+            return set(codes), ((said + "；") if said else "") + f"她近 {SENT_DAYS} 天的寄样单这次没读到（{e}）：照常认"
+        entries = her_entries(found["rows"], code_names(env.get("catalog")))
+        shipped = [c for c in draft_context.confirmed_codes({"orders": entries}) if c not in codes]
+        codes += shipped
+        said = ((said + "；") if said else "") + (f"她近 {SENT_DAYS} 天已寄出的单里有 {len(shipped)} 个编码"
+                                                 + ("" if found["complete"] else f"（{found['stop']}）"))
+    return set(codes), said
+
+
+def grouped_pairs(pairs: list, sent: set) -> list:
+    """``pairs`` grouped by her picture (in the order the pictures first come), the hats of her sent orders first in each
+    group, the rest in the order given."""
+    order, groups = [], {}
+    for photo, code in pairs:
+        if photo not in groups:
+            order.append(photo)
+            groups[photo] = []
+        groups[photo].append(code)
+    out = []
+    for photo in order:
+        codes = groups[photo]
+        out += [(photo, c) for c in [c for c in codes if c in sent] + [c for c in codes if c not in sent]]
+    return out
+
+
+def group_sheet(env: dict, path, pairs: list, sent: set) -> tuple:
+    """The grouped sheet made of a comparison sheet whose rows are all one height (the index's own, or ``local_sheet``):
+    ``(path | None, map | None)``; None when Pillow is missing or the sheet's rows cannot be told apart."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None, None
+    if draft_context is None or not pairs:
+        return None, None
+    try:
+        with Image.open(path) as opened:
+            sheet = opened.convert("RGB")
+    except Exception:
+        return None, None
+    if sheet.height % len(pairs) or sheet.height // len(pairs) < 100:
+        return None, None
+    row_h = sheet.height // len(pairs)
+    groups: list = []
+    for i, (photo, code) in enumerate(pairs):
+        if not groups or groups[-1][0] != photo:
+            groups.append((photo, []))
+        groups[-1][1].append((i, code))
+    width = PICK_LEFT + sheet.width
+    height = sum(PICK_HEAD + len(rows) * row_h + 14 for _, rows in groups) + ATLAS_FOOT_PX
+    canvas = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(canvas)
+    huge, big, mid, small = (draft_context._font(ImageFont, size) for size in (56, 40, 28, 22))
+    names = code_names(env.get("catalog"))
+    mapping = {"kind": "sample", "creator": "", "pictures": {}, "groups": {}, "best": {}}
+    y = 0
+    for k, (photo, rows) in enumerate(groups, 1):
+        if k > 1:
+            draw.rectangle([0, y, width, y + 8], fill="#222222")
+        draw.text((20, y + 16), f"第 {k} 顶", fill="black", font=big)
+        draw.text((200, y + 26), _fit(draw, f"（她的图：{Path(photo).name}）", small, width - 220), fill="#555555", font=small)
+        y += PICK_HEAD
+        group = {}
+        for j, (i, code) in enumerate(rows):
+            letter = pick_label(j)
+            canvas.paste(sheet.crop((0, i * row_h, sheet.width, (i + 1) * row_h)), (PICK_LEFT, y))
+            _letter_box(draw, 30, y + 20, letter, huge)
+            if j == 0:
+                draw.rectangle([PICK_LEFT - 6, y - 2, width - 2, y + row_h + 2], outline=PICK_GREEN, width=8)
+                draw.text((26, y + 104), "首选", fill=PICK_GREEN, font=big)
+            else:
+                draw.text((26, y + 104), "备选", fill="#777777", font=mid)
+            if code in sent:
+                draw.text((10, y + 158), SENT_TAG, fill=PICK_ORANGE, font=small)
+            title, sku = names.get(code, ("", ""))
+            group[letter] = {k2: v for k2, v in (("code", code), ("colour", short_colour(sku)), ("name", short_name(title)),
+                                                  ("sent", code in sent)) if v}
+            y += row_h
+        y += 14
+        mapping["pictures"][str(k)] = Path(photo).as_posix()
+        mapping["groups"][str(k)] = group
+        mapping["best"][str(k)] = "A"
+    draw.rectangle([0, height - ATLAS_FOOT_PX, width, height], fill="#fff4d6")
+    draw.text((24, height - ATLAS_FOOT_PX + 30), PICK_FOOT, fill="black", font=big)
+    target = Path(path).with_name(Path(path).stem + "-picks.jpg")
+    try:
+        canvas.save(str(target), "JPEG", quality=LOCAL_QUALITY)
+    except OSError:
+        return None, None
+    mapping["shas"] = picture_shas({str(k): photo for k, (photo, _) in enumerate(groups, 1)})
+    write_picks(target, mapping)
+    return target, mapping
+
+
+def grouped_lines(lines: list, path, grouped, mapping: dict) -> list:
+    """``sheet_lines`` of a sheet that was grouped: the first line names the grouped picture, the letters follow."""
+    out = list(lines)
+    out[0] = out[0].replace(str(path), str(grouped), 1)
+    out.insert(1, "  （按她的图分组：每组 A 是首选（绿框）、B、C 是备选，标「[已寄样]」的是她寄样单里有的；"
+                  "店主回「全对」或「认款 1A 2B」，程序会把字母翻成编码）")
+    for number, group in (mapping.get("groups") or {}).items():
+        out.append(f"  第 {number} 顶 {mapping['pictures'][number]}：" + "；".join(
+            f"{letter} {c['code']}" + (f" {SENT_TAG}" if c.get("sent") else "") for letter, c in group.items()))
+    return out
+
+
 def grey_png(size: int = 64, level: int = 200) -> bytes:
     """A small grey PNG, standard library only (doctor's sheet trial: no Pillow needed in this Python)."""
     raw = b"".join(b"\x00" + bytes([level]) * (size * 3) for _ in range(size))
@@ -2761,6 +3510,9 @@ def parse_pairs(values: list) -> list:
 
 def cmd_sheet(env: dict, args) -> int:
     pairs = parse_pairs(args.pairs)
+    sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
+                       else (set(), ""))
+    pairs = grouped_pairs(pairs, sent)                         # (P12: her picture's rows together, her sent hats first)
     reads_left(env)
     budget = sheet_budget(env, len(pairs))
     path, rows, problem, _ = sheet_run(env, pairs, budget=budget)
@@ -2769,6 +3521,12 @@ def cmd_sheet(env: dict, args) -> int:
         made, plain, _ = local_sheet(env, pairs, problem)      # (the index was slow or failed: a plain sheet to look at)
         if made is not None:
             path, rows, lines, problem = made, plain, local_sheet_lines(made, plain, pairs, problem), ""
+    if path is not None and not problem:
+        grouped, mapping = group_sheet(env, path, pairs, sent)
+        if grouped is not None:
+            lines = grouped_lines(lines, path, grouped, mapping)
+    if sent_said:
+        lines.insert(1, f"  （已寄样优先：{sent_said}）")
     say(*lines)
     if env["catalog"] is not None:
         codes = draft_context.catalog_codes(env["catalog"])
@@ -2944,7 +3702,29 @@ def match_cell(work: Path, cell: dict, opts: dict) -> dict:
     return out
 
 
-def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict) -> dict:
+def sent_first(raw, cands: list, sent: set) -> list:
+    """P12: the hats of the index's wider ranking (``RETURN_TOP``) that have a code of her sent orders, first (at most
+    MATCH_SHOWN, each ``sent``, its sent colours first), then the usual best ones that are not among them."""
+    hits = []
+    for rank, hat in enumerate(raw if isinstance(raw, list) else [], 1):
+        if not isinstance(hat, dict):
+            continue
+        colours = [c for c in hat.get("colours") or [] if isinstance(c, dict)]
+        mine = [c for c in colours if any(str(k).upper() in sent for k in c.get("codes") or [] if isinstance(k, str))]
+        if not mine:
+            continue
+        hits.append({"rank": rank, "family": hat.get("family") or "", "name": hat.get("name") or "",
+                     "score": hat.get("score"), "near": "", "sent": True,
+                     "colours": [{"colour": c.get("colour") or "", "codes": [k for k in c.get("codes") or [] if isinstance(k, str)],
+                                  "de": c.get("de"), "own": bool(c.get("own"))}
+                                 for c in (mine + [c for c in colours if c not in mine])[:MATCH_COLOURS_SHOWN]]})
+        if len(hits) >= MATCH_SHOWN:
+            break
+    ranks = {h["rank"] for h in hits}
+    return hits + [c for c in cands if c["rank"] not in ranks]
+
+
+def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict, sent: frozenset = frozenset()) -> dict:
     result = []
     for n, (path, answer) in enumerate(zip(pictures, photos), 1):
         entry = {"n": n, "picture": shown_path(work, path)}
@@ -2954,7 +3734,9 @@ def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict
             result.append(entry)
             continue
         hats = draft_context.trimmed(answer.get("hats"), MATCH_TOP)
-        entry.update(verdict=draft_context.verdict(hats, opts), candidates=match_candidates(hats, opts),
+        cands = match_candidates(hats, opts)
+        entry.update(verdict=draft_context.verdict(hats, opts),
+                     candidates=sent_first(answer.get("hats"), cands, set(sent)) if sent else cands,
                      sheet=shown_path(work, draft_context._crop_of(answer.get("sheet"), out)))
         cells = draft_context.trimmed_cells(answer.get("cells"), MATCH_TOP, out)
         if cells:
@@ -2983,7 +3765,8 @@ def candidate_lines(cands: list, indent: str) -> list:
     for c in cands:
         score = f"{c['score']:.3f}" if isinstance(c.get("score"), (int, float)) else "?"
         near = {"tie": "（和第 1 款分数一样）", "near": "（和第 1 款分数差不多）"}.get(c["near"], "")
-        lines.append(f"{indent}{c['rank']}. 款 {c['family'] or '?'}「{c['name']}」 分数 {score}{near}")
+        tag = f" {SENT_TAG}（她寄样单里有，图库排第 {c['rank']}）" if c.get("sent") else ""
+        lines.append(f"{indent}{c['rank']}. 款 {c['family'] or '?'}「{c['name']}」 分数 {score}{near}{tag}")
         if c["colours"]:
             lines.append(f"{indent}   颜色（最像她图上的在前）：" + "；".join(colour_words(x) for x in c["colours"]))
     return lines
@@ -2991,6 +3774,8 @@ def candidate_lines(cands: list, indent: str) -> list:
 
 def match_lines(result: dict) -> list:
     lines = ["看图认款（帽子图库按图找最像的款：分数越高越像，色差越小颜色越像；只是候选）："]
+    if result.get("sent_note"):
+        lines.append(f"（已寄样优先：{result['sent_note']}；标 {SENT_TAG} 的排在前面，仍要按图核对）")
     for p in result["pictures"]:
         head = f"第 {p['n']} 张 {p['picture']}"
         if p.get("error"):
@@ -3036,15 +3821,19 @@ def cmd_match(env: dict, args) -> int:
     problem = draft_context.tool_problem(opts)
     if problem:
         raise Refused(f"看图认款没做成：{problem}。请店主找装电脑的人修好图库；这之前只能请店主自己认款")
+    sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
+                       else (set(), ""))
     out = match_folder(work)
-    photos, problem = run_match(env, opts, pictures, out)
+    photos, problem = run_match(env, opts, pictures, out, top=RETURN_TOP if sent else MATCH_TOP)
     if problem:
         try:
             out.rmdir()                                     # (only when the index left nothing in it)
         except OSError:
             pass
         raise Refused(f"看图认款没做成：{problem}")
-    result = match_result(work, out, pictures, photos, opts)
+    result = match_result(work, out, pictures, photos, opts, frozenset(sent))
+    if sent_said:
+        result["sent_note"] = sent_said
     if args.json:
         show_json(result)
     else:
@@ -3225,7 +4014,7 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
 
 
 SPEC_KEYS = {"creator_platform", "creator_account", "creator_uid", "shop", "cost_shop", "hats", "receiver", "logistics", "action",
-             "note", "from_chat"}
+             "note", "from_chat", "allow_repeat"}
 
 
 def chat_numbers(spec: dict, receiver: dict) -> dict:
@@ -3295,6 +4084,10 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
         action["logistics"] = str(spec["logistics"]).strip().upper()
     if str(spec.get("cost_shop") or "").strip():
         action["cost_shop"] = str(spec["cost_shop"]).strip().lower()
+    if spec.get("allow_repeat") not in (None, False):
+        if spec["allow_repeat"] is not True:
+            raise Refused("allow_repeat 只能写 true（她寄过同款、确实要再寄）或者不写")
+        action["allow_repeat"] = True                      # (聚水潭 is told allowRepeat: it builds what it would refuse)
     try:
         checked = platforms.check_action(action, catalog=catalog, limits=limits)
     except platforms.ActionError as e:
@@ -5599,11 +6392,19 @@ def parser() -> argparse.ArgumentParser:
     sg.add_argument("--shop", default="", help="商品来源店铺 ID（不是成本店铺）")
     sg.add_argument("--product", default="", help="选中的平台商品 ID；和实际来源 --platform、--shop 一起用")
     sg.add_argument("--json", action="store_true")
+    rl = add("resolve-link", "达人发来的分享短链展开一次，取商品 ID，查编码和 SKU（只连 e.tb.cn、v.douyin.com、xhslink.com 这些短链域名）")
+    rl.add_argument("link", nargs="+", metavar="链接", help="她发来的链接（或者整段分享文字）")
+    rl.add_argument("--json", action="store_true")
     s = add("sheet", "对图单")
     s.add_argument("pairs", nargs="+", help="她的图=编码")
     m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")
     m.add_argument("pictures", nargs="+", metavar="图", help="工作目录里的图（chat 印的路径，或者 图片/ 里的文件）")
     m.add_argument("--json", action="store_true")
+    for one_of in (s, m):                                   # (P12: the hats she was sent go first, marked [已寄样])
+        one_of.add_argument("--priority", action="append", default=[], metavar="编码",
+                            help=f"她寄样单里的编码（一个写一次，最多 {PRIORITY_MAX} 个）：排在前面，标 {SENT_TAG}")
+        one_of.add_argument("--creator", action="append", default=[],
+                            help=f"她的号或完整昵称：读她近 {SENT_DAYS} 天已寄出的寄样单，那些编码排在前面（慢，读聚水潭）")
     ct = add("cut", "把 图片/ 里一张图的一块切下来（再平分成几格），存成 <原名>-切-<n>.jpg")
     ct.add_argument("picture", metavar="图")
     ct.add_argument("box", metavar="左,上,右,下", help="四个 0 到 1 的数：占图的宽、高的几分之几")
@@ -5653,7 +6454,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS = {"doctor": cmd_doctor, "orders": cmd_orders, "order": cmd_order, "find-creator": cmd_find,
             "chats": cmd_chats, "chat": cmd_chat, "returns": cmd_returns, "her-orders": cmd_her_orders,
             "return-match": cmd_return_match, "plans": cmd_plans, "card": cmd_card,
-            "products": cmd_products, "shop-goods": cmd_shop_goods, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
+            "products": cmd_products, "shop-goods": cmd_shop_goods, "resolve-link": cmd_resolve_link, "sheet": cmd_sheet, "match": cmd_match, "cut": cmd_cut, "preview": cmd_preview,
             "preview-again": lambda env, args: cmd_preview(env, args, again=True), "create": cmd_create,
             "create-again": lambda env, args: cmd_create(env, args, again=True), "settle": cmd_settle,
             "template": cmd_template, "doc": cmd_doc}

@@ -359,6 +359,16 @@ def test_shop_goods_cross_platform_read_and_live_cross_shop_preview(tool, pc, ca
                                          "title": "测试淘宝实时商品", "sku": CODE_A, "qty": 1}]
 
 
+def test_allow_repeat_of_a_spec_is_passed_on_and_nothing_else_is_taken_for_it(tool):
+    action, _ = tool.sample_action(spec(allow_repeat=True), coded_catalog())
+    assert action["allow_repeat"] is True
+    assert "allow_repeat" not in tool.sample_action(spec(), coded_catalog())[0]
+    assert "allow_repeat" not in tool.sample_action(spec(allow_repeat=False), coded_catalog())[0]
+    for bad in ("true", 1):
+        with pytest.raises(tool.Refused):
+            tool.sample_action(spec(allow_repeat=bad), coded_catalog())
+
+
 def test_live_shop_selection_needs_all_three_fields_and_keeps_old_catalog_specs(tool):
     old, _ = tool.sample_action(spec(), coded_catalog())
     assert "cost_shop" not in old and "title" not in old["items"][0] and "code" not in old["items"][0]["skus"][0]

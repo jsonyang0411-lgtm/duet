@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, List, Tuple
 
@@ -68,9 +69,51 @@ def check(path: Path) -> Tuple[str, dict]:
     return "changed", {}
 
 
-def card_lines(record: dict) -> List[str]:
+_CELL = re.compile(r"^([A-Z]{1,3})([1-9][0-9]{0,6}): ")
+_PICTURE_WRITE = re.compile(r": (?:图片换成|新增图片) ")
+PICTURES_NAMED = 3                               # compact: the pictures put in, named by file (the rest counted)
+OVERWRITE = "（覆盖了原来的内容）"
+KIND_WORDS = {".xlsx": "表格变更", ".xls": "表格变更", ".pptx": "PPT 变更", ".docx": "文档变更"}
+
+
+def compact_lines(record: dict) -> List[str]:
+    """P12 (``agent.card_style`` compact): the same record in a few lines.  One line counts it (where it came from, the new
+    cells and the rows they are in, the texts changed, the pictures put in, how many old contents were overwritten); then
+    only what needs his eye, one by one: every overwrite (in full) and every warning.  The record beside the file keeps
+    every write; the file itself goes with the card."""
+    writes = [str(w) for w in record.get("writes") or []]
+    over = [w for w in writes if w.endswith(OVERWRITE)]
+    cells = [_CELL.match(w) for w in writes]
+    new_cells = [m for m, w in zip(cells, writes) if m and w not in over]
+    rows = sorted({int(m.group(2)) for m in cells if m})
+    swaps = [w for w in writes if _PICTURE_WRITE.search(w)]            # (a deck's picture: counted with the pictures below)
+    texts = len(writes) - len(over) - len(new_cells) - len(swaps)
+    parts = []
+    if new_cells:
+        span = (f"第 {rows[0]} 行" if rows[0] == rows[-1] else f"第 {rows[0]}–{rows[-1]} 行") if rows else ""
+        parts.append(f"新增 {len(new_cells)} 格" + (f"（{span}）" if span else ""))
+    if texts:
+        parts.append(f"改了 {texts} 处文字")
+    pictures = record.get("pictures") or []
+    if pictures:
+        names = [Path(str(p.get("path") or "")).name for p in pictures[:PICTURES_NAMED]]
+        parts.append(f"插图 {len(pictures)} 张（{'、'.join(names)}" + ("…" if len(pictures) > PICTURES_NAMED else "") + "）")
+    parts.append(f"覆盖 {len(over)} 处" if over else "无覆盖")
+    what = KIND_WORDS.get(Path(str(record.get("file") or "")).suffix.lower(), "文件变更")
+    lines = [f"{what}：由「{str(record.get('source') or '？')}」填出，" + "、".join(parts) + "（详见附件）"]
+    lines += [f"  覆盖：{w}" for w in over[:SHOWN_WRITES]]
+    if len(over) > SHOWN_WRITES:
+        lines.append(f"  ……还有 {len(over) - SHOWN_WRITES} 处覆盖：发之前请打开文件看一眼")
+    lines += [f"  副本里没有或者变了样：{w}" for w in record.get("warnings") or []]
+    return lines
+
+
+def card_lines(record: dict, compact: bool = False) -> List[str]:
     """The lines of a card for a file with a matching record: where it came from, how many places were changed and the first
-    ``SHOWN_WRITES`` of them in full (the rest counted), the pictures put in, what the copy lacks."""
+    ``SHOWN_WRITES`` of them in full (the rest counted), the pictures put in, what the copy lacks.  ``compact`` (P12):
+    ``compact_lines``."""
+    if compact:
+        return compact_lines(record)
     writes = [str(w) for w in record.get("writes") or []]
     lines = [f"这份文件是从「{str(record.get('source') or '？')}」填出来的，改了 {len(writes)} 处："]
     lines += [f"  {w}" for w in writes[:SHOWN_WRITES]]

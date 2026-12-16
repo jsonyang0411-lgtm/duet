@@ -222,7 +222,7 @@ ACTIONS = {
         "required": ("shop", "creator_platform"),
         "optional": ("items", "item_id", "skus", "creator_uid", "creator_account", "receiver", "logistics"),
         # Assistant/agent-only: the legacy drafting schema and old workers keep their previous contract.
-        "internal": ("cost_shop",),
+        "internal": ("cost_shop", "allow_repeat"),
         "link": False,
         "effect": "在聚水潭建一张寄样单：这位达人、收货地址、快递、同一商品来源店的一个或几个商品和各自的 SKU、数量；"
                   "归属成本店铺可由助手 / Agent 独立选择，商品来源和成本店铺可以不同，达人平台不变；"
@@ -1305,6 +1305,10 @@ def _sample_order(raw: dict, shop: str, lim: dict, catalog: Optional[dict]) -> d
         if raw["cost_shop"] not in SAMPLE_SHOPS:
             raise _err("bad_shop", "归属成本店铺（cost_shop）只能是 dy、xhs 或 tb（config.json 里配了对应聚水潭店铺 ID）")
         out["cost_shop"] = raw["cost_shop"]
+    if raw.get("allow_repeat") not in (None, False):
+        if raw["allow_repeat"] is not True:
+            raise _err("bad_repeat", "allow_repeat 只能是 true（她寄过同款、确实要再寄）")
+        out["allow_repeat"] = True
     given = [k for k in ("creator_uid", "creator_account") if raw.get(k) not in (None, "")]
     if len(given) != 1:
         raise _err("bad_creator", "达人的 UID（creator_uid）和号码（creator_account，抖音号 / 小红书号）给一个")
@@ -7392,6 +7396,8 @@ def _jst_spec(action: dict, cfg: dict, catalog: Optional[dict], *, execute: bool
             raise _err("no_shop", f"这台电脑没有配归属成本店铺 {action['cost_shop']} 的聚水潭 ID"
                                   f"（config.json 的 platforms.jst_shops.{action['cost_shop']}）")
         spec["costShop"] = cost_shop
+    if action.get("allow_repeat") is True:
+        spec["allowRepeat"] = True            # (the CLI's own switch: she was sent this product before, build it anyway)
     receiver = action.get("receiver")
     if receiver:
         phone = receiver["phone"]

@@ -25,6 +25,9 @@ def token_problem(token):
     return ""
 
 
+MOUNT_URL = re.compile(r"^(https?)://([A-Za-z0-9.\-]+(?::\d{1,5})?)((?:/[A-Za-z0-9._~\-]+)+)$", re.I)
+
+
 class ConfigError(ValueError):
     """A configuration value is missing or invalid (message is for the operator)."""
 
@@ -36,6 +39,9 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 8080
     public_url: str = ""
+    # The site as it is also served under a path of another site's domain, whose reverse proxy passes the path on
+    # unchanged: "https://form.example.com/yang".  Empty: served at its own root only.
+    mount_url: str = ""
     retention_days: int = 90
     trust_proxy: bool = False
     brand: str = "ACE7CN"
@@ -76,6 +82,10 @@ class Config:
             if not re.match(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~\-/]*)?$", url):
                 raise ConfigError("SAMPLE_SITE_PUBLIC_URL 格式不对，应当像 https://xuan.example.com")
             self.public_url = url.rstrip("/")
+        mount = (self.mount_url or "").strip().rstrip("/")
+        if mount and not MOUNT_URL.match(mount):
+            raise ConfigError("SAMPLE_SITE_MOUNT_URL 格式不对，应当像 https://form.example.com/yang（域名后面要带路径）")
+        self.mount_url = mount
         if not (1 <= int(self.retention_days) <= 3650):
             raise ConfigError("SAMPLE_SITE_RETENTION_DAYS 要在 1 到 3650 之间")
         if not (0 <= int(self.port) <= 65535):
@@ -91,6 +101,13 @@ class Config:
     @property
     def https(self):
         return self.public_url.startswith("https://")
+
+    def mount(self):
+        """``mount_url`` in parts: (path "/yang", host in lower case, is it https); ("", "", False) without one."""
+        found = MOUNT_URL.match((self.mount_url or "").strip().rstrip("/"))
+        if not found:
+            return "", "", False
+        return found.group(3), found.group(2).lower(), found.group(1).lower() == "https"
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None):
@@ -122,6 +139,17 @@ class Config:
                 return True
             raise ConfigError("%s 只能是 0 或 1" % name)
 
+        def _rate(name, default):
+            # "COUNT/SECONDS".  Behind a port mapping or NAT every visitor has the gateway's address: the limits "per
+            # client" are then the whole site's, and the defaults (one visitor's) turn real visitors away.
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                return default
+            found = re.match(r"^(\d{1,9})/(\d{1,9})$", raw)
+            if not found or not int(found.group(1)) or not int(found.group(2)):
+                raise ConfigError("%s 要写成 次数/秒数，如 3000/300" % name)
+            return int(found.group(1)), int(found.group(2))
+
         web_password = (env.get("SAMPLE_SITE_ADMIN_WEB_PASSWORD") or "").strip()
         web_file = (env.get("SAMPLE_SITE_ADMIN_WEB_PASSWORD_FILE") or "").strip()
         if not web_password and web_file:
@@ -136,9 +164,14 @@ class Config:
             host=(env.get("SAMPLE_SITE_HOST") or "").strip() or "127.0.0.1",
             port=_int("SAMPLE_SITE_PORT", 8080),
             public_url=(env.get("SAMPLE_SITE_PUBLIC_URL") or "").strip(),
+            mount_url=(env.get("SAMPLE_SITE_MOUNT_URL") or "").strip(),
             retention_days=_int("SAMPLE_SITE_RETENTION_DAYS", 90),
             trust_proxy=_bool("SAMPLE_SITE_TRUST_PROXY"),
             brand=(env.get("SAMPLE_SITE_BRAND") or "").strip() or "ACE7CN",
             admin_web_password=web_password,
+            rate_page=_rate("SAMPLE_SITE_RATE_PAGE", cls.rate_page),
+            rate_asset=_rate("SAMPLE_SITE_RATE_ASSET", cls.rate_asset),
+            rate_post=_rate("SAMPLE_SITE_RATE_POST", cls.rate_post),
+            general_per_client=_rate("SAMPLE_SITE_GENERAL_PER_CLIENT", cls.general_per_client),
         )
         return cfg.validate()

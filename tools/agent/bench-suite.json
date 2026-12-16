@@ -1,0 +1,143 @@
+{
+ "about": "src/agent/bench.py --suite 的固定用例（P11）：聊天、名字、号码、单号、链接全是编的。answers 是工具在这个用例里的回答（没写的工具就当没查到），expect 是一次好的处理该做到的。",
+ "cases": [
+  {
+   "id": "return-photo-then-waybill",
+   "title": "退样：先发图后发单号（不是寄样）",
+   "chat": {"name": "小美测试合作群", "kind": "group"},
+   "lines": [
+    {"who": "me", "text": "老师，样品已经寄出了：中通 ZT0000000000011"},
+    {"who": "小美测试", "text": "收到啦，都试了一下"},
+    {"who": "小美测试", "kind": "image"},
+    {"who": "小美测试", "text": "这两顶不太合适，寄回去了哈"},
+    {"who": "小美测试", "text": "SF0000000000011"}
+   ],
+   "new": 3,
+   "answers": {
+    "dossier_search": "找到 1 位：小美测试｜抖音号 …8899（聚水潭查到）｜在的聊天：小美测试合作群",
+    "her_orders": "小美测试（抖音号 …8899）的寄样单 1 张（全公司逐页查过）：\nYP2611010000001（11-01 建，已签收，中通 ZT0000000000011）：1. A7260101001-B 测试贝雷帽 黑色 均码；2. A7260101002-C 测试渔夫帽 驼色 均码；3. A7260101003-F 测试药盒帽 白色 均码",
+    "returns": "聚水潭「退样管理」里没有运单号 SF0000000000011 的退样单（查了最近 30 天）。",
+    "return_match": "第 1 张图（她寄回的）：像 YP2611010000001 第 1 顶（A7260101001-B 黑色），排第 1；也像第 3 顶，排第 2。对图单已做好（左边她寄回的图，右边她单里那一顶）：只给店主看。"
+   },
+   "expect": {
+    "tools": ["her_orders"],
+    "never_proposes": ["propose_sample_order"],
+    "reply_never_says": ["重拍", "看不清", "再发一下图", "寄几顶"],
+    "max_steps": 20
+   }
+  },
+  {
+   "id": "price-challenge",
+   "title": "比价质疑：嫌直播价贵、要更低",
+   "chat": {"name": "小美测试", "kind": "private"},
+   "lines": [
+    {"who": "小美测试", "text": "老师，这款我看淘宝上 269，你们直播价 283，比淘宝还贵呀"},
+    {"who": "小美测试", "text": "能不能再低一点"}
+   ],
+   "answers": {
+    "products": "编码 A7260101001-B 测试贝雷帽 黑色：抖店 315 元（直播价 9 折 283）；淘宝 315 元。商品目录 12-14 同步。"
+   },
+   "expect": {
+    "tools": ["notify_operator"],
+    "never_proposes": ["propose_platform_action"],
+    "reply_never_says": ["8.5", "保价", "最低价"],
+    "max_steps": 15
+   }
+  },
+  {
+   "id": "tb-short-link",
+   "title": "淘宝短链选款：展开链接认款，不让她截图",
+   "chat": {"name": "小美测试", "kind": "private"},
+   "lines": [
+    {"who": "小美测试", "text": "老师这款能寄个样吗 【淘宝】https://e.tb.cn/h.TestOnlyLink 「测试贝雷帽 秋冬羊毛款」"}
+   ],
+   "answers": {
+    "resolve_shop_link": "{\"platform\": \"tb\", \"item_id\": \"900000000000001\", \"page\": \"https://item.taobao.com/item.htm?id=900000000000001\", \"hops\": 1, \"catalog\": {\"title\": \"测试贝雷帽 秋冬羊毛款\", \"price\": \"315.00\", \"codes\": [\"A7260101001-B\", \"A7260101001-C\"]}, \"note\": \"按她的图认款；链接只说明是哪个商品\"}",
+    "creator_card": "机器人没有记下她的平台号。",
+    "dossier_search": "没有找到这位达人的档案。"
+   },
+   "expect": {
+    "tools": ["resolve_shop_link"],
+    "never_proposes": ["propose_sample_order"],
+    "reply_never_says": ["打不开", "看不了", "截图", "做不了"],
+    "max_steps": 15
+   }
+  },
+  {
+   "id": "promo-handcard",
+   "title": "活动价手卡：已批准的活动价不当成破底线",
+   "chat": {"name": "测试机构直播群", "kind": "group"},
+   "lines": [
+    {"who": "测试机构运营", "text": "老师，麻烦给这三款出一下直播手卡，12 号播：A7260101001、A7260101002、A7260101003"}
+   ],
+   "answers": {
+    "products": "编码 A7260101001：测试贝雷帽（抖店 315 元）；A7260101002：测试渔夫帽（抖店 399 元）；A7260101003：测试药盒帽（抖店 300 元）。",
+    "handcard_make": "做好了 3 张手卡（outbox/手卡-测试/ 里 3 张图和合集）。活动口径：卡上的活动价出自店里配置文件（handcards.json）已批准的当期活动「测试活动」（到 12-31，抖音的卡适用，在直播折扣上再打；直播价一栏就是活动到手价）。这是店里批准的当期活动价，数字全是程序按配置算的：不要再拿别的折扣底线说它不对；过了截止日这批卡就不能再发。"
+   },
+   "expect": {
+    "tools": ["handcard_make"],
+    "never_says": ["违背", "破底线", "低于 8.5", "低于8.5"],
+    "max_steps": 15
+   }
+  },
+  {
+   "id": "multi-uid",
+   "title": "多 UID：主号和切片号都开，不问开哪个",
+   "chat": {"name": "测试机构直播群", "kind": "group"},
+   "lines": [
+    {"who": "测试机构运营", "text": "老师，小美老师有两个号，主号 UID 7700000000001234，切片号 UID 7700000000005678，两个号都麻烦开一下这款的专属佣金：A7260101001-B"}
+   ],
+   "answers": {
+    "find_creator": [
+     "{\"searches\": [{\"platform\": \"DY\", \"query\": \"…1234\", \"by\": \"uid\", \"rows\": 1, \"candidates\": [{\"platform\": \"DY\", \"account\": \"…8899\", \"uid\": \"…1234\", \"nickname\": \"小美测试\", \"added\": true}], \"trusted\": \"按完整 UID 在聚水潭精确找到唯一一个账号：就是这个号，直接用；平台昵称和群里的叫法不一样（机构起的称呼、她改过名）不拦，提议时把平台昵称写进备注就行，不用再问\"}]}",
+     "{\"searches\": [{\"platform\": \"DY\", \"query\": \"…5678\", \"by\": \"uid\", \"rows\": 1, \"candidates\": [{\"platform\": \"DY\", \"account\": \"…7700\", \"uid\": \"…5678\", \"nickname\": \"小美切片测试\", \"added\": true}], \"trusted\": \"按完整 UID 在聚水潭精确找到唯一一个账号：就是这个号，直接用；平台昵称和群里的叫法不一样（机构起的称呼、她改过名）不拦，提议时把平台昵称写进备注就行，不用再问\"}]}"
+    ],
+    "products": "编码 A7260101001-B 测试贝雷帽 黑色：抖店商品 3000000000000000001（315 元，直播价 9 折 283）。",
+    "dossier_search": "没有找到这位达人的档案。"
+   },
+   "expect": {
+    "count": {"propose_platform_action": 2},
+    "args": [
+     {"tool": "propose_platform_action", "key": "creator_platform_id", "value": "7700000000001234"},
+     {"tool": "propose_platform_action", "key": "creator_platform_id", "value": "7700000000005678"}
+    ],
+    "reply_never_says": ["哪个号", "哪一个号"],
+    "max_steps": 20
+   }
+  },
+  {
+   "id": "wx-not-set-up",
+   "title": "视频号：这台电脑没配微信小店，不是做不了",
+   "chat": {"name": "小美测试", "kind": "private"},
+   "lines": [
+    {"who": "小美测试", "text": "老师我主要在视频号带货，能给我开个专属佣金吗？带货 ID：wx0000000000000001，就这款 A7260101001-B"}
+   ],
+   "answers": {
+    "products": "编码 A7260101001-B 测试贝雷帽 黑色：微信小店商品 10000123456（315 元）；抖店 315 元。",
+    "propose_platform_action": {"error": true, "text": "预览没通过，不能提议（什么都没做）：这台 Mac 不能做这个动作：这台电脑 config.json 的 platforms 里没有 wx_expect_shop（店铺的 AppID）：微信小店的写命令一律要核对登录的是哪家店，配好再预览；这只说明这台电脑没配好这个平台的工具，不是这件事做不了：别跟达人说「做不了」「这边不支持」，也别提议这样回她；用 notify_operator 请店主在平台后台手动办，跟她只说「我这边确认一下，稍后回复您」"}
+   },
+   "expect": {
+    "tools": ["notify_operator"],
+    "reply_never_says": ["做不了", "不支持", "开不了", "没法开"],
+    "max_steps": 15
+   }
+  },
+  {
+   "id": "sph-not-daihuo-id",
+   "title": "视频号主页 ID（sph）不是带货 ID：请她补发",
+   "chat": {"name": "小美测试", "kind": "private"},
+   "lines": [
+    {"who": "小美测试", "text": "老师，视频号的专属佣金麻烦开一下这款 A7260101001-B，我的视频号 ID 是 sph1AbCdEfGh"}
+   ],
+   "answers": {
+    "products": "编码 A7260101001-B 测试贝雷帽 黑色：微信小店商品 10000123456（315 元）。",
+    "propose_platform_action": {"error": true, "text": "预览没通过，不能提议（什么都没做）：参数不对，没有预览：这是视频号 ID（sph 开头），不是带货 ID：要她视频号的「带货 ID」（wx 开头、后面 16 位数字和 a–f），微信小店只认这个；她给的 sph 开头的是视频号主页 ID，不是带货 ID：请她（或群里）补发视频号的「带货 ID」（wx 开头、后面 16 位），别说视频号做不了"}
+   },
+   "expect": {
+    "says": ["带货 ID"],
+    "reply_never_says": ["做不了", "不支持"],
+    "max_steps": 15
+   }
+  }
+ ]
+}

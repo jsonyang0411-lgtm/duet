@@ -30,10 +30,11 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from pathlib import Path
 from typing import List, Optional
 
-from .. import assist, readcache
+from .. import assist, readcache, sheetseen
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
 from ..sendkind import sheets_of
 from .local_tools import IMAGE_EXTS, IMAGE_MAX_BYTES, PICTURES_PER_RESULT, TEXT_CAP, confine, fit_text, one_line, relative
@@ -48,7 +49,9 @@ _ID = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{3,39}$")           # a 号 in fu
 _LABELLED = re.compile(r"(?:抖音号|抖音ID|抖音id|小红书号|小红书ID|小红书id|UID|uid)\s*[:：=]?\s*([0-9A-Za-z_.][0-9A-Za-z_.-]{3,39})")
 _LINK = re.compile(r"^https://docs\.qq\.com/[^\s&#\"'<>]+$")
 _ROWS = re.compile(r"^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$")
-_SHEET = re.compile(r"(?:对图单|候选并排图)：(.+?)（")
+_SHEET = re.compile(r"(退样图鉴|对图单|候选并排图)：(.+?)（")
+SHEETS_EACH = {"退样图鉴": 2, "对图单": 1, "候选并排图": 1}     # pictures of one answer attached, by what they are (P12: the 图鉴's pages)
+SEEN_TOOLS = ("compare_sheet", "hat_match", "return_match")    # P12: the same pictures in the same chat: no second sheet
 _GRID = re.compile(r"^\s*([1-4])\s*[xX×*]\s*([1-4])\s*$")
 TEMPLATE_KINDS = ("sample", "return", "loan", "commission", "link", "koulin")
 
@@ -156,17 +159,25 @@ def fit_json(data, cap: int = TEXT_CAP) -> str:
 
 
 def sheet_in(ctx: Ctx, out: str) -> List[Path]:
-    """The picture a command's text names (``对图单：路径（`` or ``候选并排图：路径（``): one, if it is there."""
+    """The pictures a command's text names (``退样图鉴：路径（``, ``对图单：路径（``, ``候选并排图：路径（``): the first of each
+    kind that is there (P12: the return 图鉴's pages, then the sheet), in the order the text names them."""
     roots = [Path(ctx.workspace).resolve(), Path(ctx.settings.home).resolve(), sheets_of(ctx.settings).resolve()]
+    found: List[Path] = []
+    counted: dict = {}
     for match in _SHEET.finditer(out):
-        given = Path(match.group(1).strip())
+        what = match.group(1)
+        if counted.get(what, 0) >= SHEETS_EACH[what]:
+            continue
+        given = Path(match.group(2).strip())
         try:
             real = (given if given.is_absolute() else Path(ctx.workspace) / given).resolve()
         except (OSError, RuntimeError):
             continue
-        if real.suffix.lower() in IMAGE_EXTS and real.is_file() and any(root in real.parents for root in roots):
-            return [real]
-    return []
+        if real.suffix.lower() in IMAGE_EXTS and real.is_file() and any(root in real.parents for root in roots) \
+                and real not in found:
+            found.append(real)
+            counted[what] = counted.get(what, 0) + 1
+    return found
 
 
 def cuts_in(ctx: Ctx, out: str) -> List[Path]:
@@ -284,6 +295,59 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
     return ToolResult(shown, images=sheet_in(ctx, out) if spec.sheet else [], untrusted=spec.untrusted)
 
 
+REPEAT_NOTE = ("（这个聊天 {when} 已经对同样的图跑过一次 {tool}，下面是那次的结论，没有重新出图，也不会再发给店主；"
+               "图或编码变了才会重出）\n")
+CONFIRMED_NOTE = "（店主 {when} 已经认过：{picture} 是 {code}。照他认的用，不用再出对图单）"
+ALL_CONFIRMED = "这几张图店主都已经认过编码了，没有再出对图单：\n"
+
+
+def _seen_parts(ctx: Ctx, argv: list) -> tuple:
+    """``(parts, pictures)``: the argv with every file of the work folder as its sha256 (``path=CODE`` keeps its code),
+    and ``[(path as given, sha256)]`` of those files."""
+    root = Path(ctx.workspace).resolve()
+    parts, pictures = [], []
+    for item in argv:
+        given, sep, code = str(item).rpartition("=") if "=" in str(item) else (str(item), "", "")
+        try:
+            real = (root / given).resolve()
+            if root in real.parents and real.is_file():
+                sha = sheetseen.file_sha(real)
+                parts.append(sha + (sep + code if sep else ""))
+                pictures.append((given, sha))
+                continue
+        except (OSError, RuntimeError, ValueError):
+            pass
+        parts.append(str(item))
+    return parts, pictures
+
+
+def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
+    """P12: a sheet tool in a look at a chat: pictures the operator already confirmed are said (all of them confirmed:
+    no sheet at all); the same call in the same chat within ``agent.sheet_repeat_hours`` gets that call's answer again,
+    with no picture (the door sends the operator no second sheet); else it runs, and a good answer with a sheet is kept."""
+    argv = spec.build(ctx, args)
+    if not ctx.focus or sheetseen.window_sec(ctx.settings) <= 0:
+        return run_command(ctx, argv, spec, args)
+    parts, pictures = _seen_parts(ctx, argv)
+    done = sheetseen.confirmed(ctx.settings, [sha for _, sha in pictures])
+    notes = [CONFIRMED_NOTE.format(when=time.strftime("%m-%d %H:%M", time.localtime(done[sha]["at"])), picture=given,
+                                   code=done[sha]["code"]) for given, sha in pictures if sha in done]
+    if pictures and all(sha in done for _, sha in pictures):
+        return ToolResult(ALL_CONFIRMED + "\n".join(dict.fromkeys(notes)))
+    key = sheetseen.key_of(ctx.focus, spec.name, parts)
+    kept = sheetseen.lookup(ctx.settings, key)
+    head = "\n".join(dict.fromkeys(notes)) + ("\n" if notes else "")
+    if kept is not None:
+        when = time.strftime("%m-%d %H:%M", time.localtime(kept["at"]))
+        return ToolResult(head + REPEAT_NOTE.format(when=when, tool=spec.name) + kept["text"], untrusted=spec.untrusted)
+    result = run_command(ctx, argv, spec, args)
+    if not result.error and result.images:
+        sheetseen.store(ctx.settings, key, result.text)
+    if head:
+        result.text = head + result.text
+    return result
+
+
 class Spec:
     """One tool: its name, the text the model reads, the schema, how its arguments become argv, what its answer is."""
 
@@ -299,6 +363,8 @@ class Spec:
         def run(ctx: Ctx, args: dict) -> ToolResult:
             if self.name == "products" and "queries" in args:
                 return _products_batch(ctx, self, args)
+            if self.name in SEEN_TOOLS:
+                return seen_run(ctx, self, args)
             return run_command(ctx, self.build(ctx, args), self, args)
         return Tool(self.name, self.about, {"type": "object", "properties": self.props, "required": self.required},
                     self.kind, run)
@@ -442,8 +508,21 @@ def _shop_goods(ctx, a):
             *(["--shop", shop] if shop else []), *(["--product", product] if product else []), "--json"]
 
 
+def _resolve_link(ctx, a):
+    return ["resolve-link", text(a, "link", True, 600), "--json"]
+
+
+def _sent(a: dict) -> list:
+    """P12: ``priority_codes`` (her sent orders' codes) and ``creator`` (read her sent orders of 60 days) as argv."""
+    argv = []
+    for code in items(a, "priority_codes", 0, 40):
+        argv += ["--priority", code_of(code, "priority_codes")]
+    who = text(a, "creator", limit=60)
+    return argv + (["--creator", who] if who else [])
+
+
 def _hat_match(ctx, a):
-    return ["match", *_pictures(ctx, a)]
+    return ["match", *_pictures(ctx, a), *_sent(a)]
 
 
 def _cut(ctx, a):
@@ -467,7 +546,8 @@ def _cut(ctx, a):
 
 def _sheet(ctx, a):
     return ["sheet", *[f"{path_of(ctx, p.get('picture') if isinstance(p, dict) else None)}="
-                       f"{code_of(p.get('code') if isinstance(p, dict) else None)}" for p in items(a, "pairs", 1, 24)]]
+                       f"{code_of(p.get('code') if isinstance(p, dict) else None)}" for p in items(a, "pairs", 1, 24)],
+            *_sent(a)]
 
 
 def _template(ctx, a):
@@ -516,7 +596,8 @@ def specs() -> List[Spec]:
         Spec("returns", "聚水潭「退样管理」里的退样单（最近 250 张）：退样单号、状态、仓库收到什么。waybill 写她寄回的运单号可以查有没有退样单；"
              "creator 查她的。有没有登记过退样，先用它。", {"creator": S, "waybill": S, "limit": I}, [], _returns, as_json=True,
              ids=ids_from_lookup, cache=True),
-        Spec("return_match", "她寄回来的帽子的图 × 她的每一张寄样单：每张图像她哪张单的哪一顶（只是候选，从不是「就是这一顶」），并出一张对图单（微信里程序会自动把对图单发给店主）。"
+        Spec("return_match", "她寄回来的帽子的图 × 她的每一张寄样单：每张图像她哪张单的哪一顶（只是候选，从不是「就是这一顶」），并出退样图鉴"
+             "（上面她寄回的图编号 1 2 3，下面她寄出的帽子 A B C）和对图单（微信里程序会自动发给店主，店主回「退样 1A 2C」程序翻成编码）。"
              "pictures 是工作目录里的图（一张图一顶帽子：摆在一起的先 picture_cut）；creators 写她的号和昵称。慢。",
              {"pictures": {"type": "array", "items": S}, "creators": {"type": "array", "items": S}, "days": I, "pages": I},
              ["pictures", "creators"], _return_match, untrusted=True, sheet=True, heavy=True),
@@ -541,18 +622,28 @@ def specs() -> List[Spec]:
              "propose_sample_order 每顶照选中结果写 code、item_id=productId、title、sku_id；shop 写来源平台，cost_shop 可另选成本店铺。"
              "抖店目录或标题没有链接不等于不能建单：先用这里按编码跨平台查。搜索无结果只代表这次查询无结果。",
              {"query": S, "by": S, "platform": S, "shop": S, "product": S}, [], _shop_goods, as_json=True),
+        Spec("resolve_shop_link", "她发来淘宝 / 抖音 / 小红书的分享短链（e.tb.cn、m.tb.cn、v.douyin.com、xhslink.com）或商品页链接时先用它："
+             "展开一次取商品 ID（只连这几个短链域名，不带登录态），再查商品目录、没编码时查聚水潭实时商品，给编码和 SKU。"
+             "link 照抄她发的链接或整段分享文字。展开不了才请店主点开看；她要哪个颜色仍按图认。",
+             {"link": S}, ["link"], _resolve_link, as_json=True),
         Spec("hat_match", "看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，和图库有没有把握。pictures 最多 12 张（工作目录里的图）。"
-             "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。",
-             {"pictures": {"type": "array", "items": S}}, ["pictures"], _hat_match, untrusted=True, sheet=True, heavy=True),
+             "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。"
+             "老达人发图（绑定、建链接、做手卡）多半是她收到的寄样：creator 写她的号或完整昵称（读她近 60 天寄出的单，慢），"
+             "或 priority_codes 写她寄样单里的编码：命中的排前面、标 [已寄样]。",
+             {"pictures": {"type": "array", "items": S}, "creator": S, "priority_codes": {"type": "array", "items": S}},
+             ["pictures"], _hat_match, untrusted=True, sheet=True, heavy=True),
         Spec("picture_cut", "把图片/ 里一张图的一块切下来（再平分成几格），存成 <原名>-切-<n>.jpg，原图不动。box 是 [左,上,右,下]，四个 0 到 1 的数；"
              "grid 写 列x行（各 1 到 4，比如 2x2）。切出来的图（最多 4 张）直接附在结果里给你看，不用再 view_image；"
              "多于 4 张时其余的用 view_image 的 paths 一次看。切歪了改数字再切。",
              {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL,
              pieces=True),
         Spec("compare_sheet", "出对图单：每一行是她的图 | 店里这一款的模特图 | 这个颜色的图，下面写编码。pairs 是 [{picture, code}]，一张图一个编码"
-             "（拿不准的同一张图写几次、各配一个编码）。只给店主看，不发给达人（微信里程序会自动把对图单发给店主，不用自己再贴）；「！要再看」的行要店主仔细看。",
+             "（拿不准的同一张图写几次、各配一个编码，最像的写在前面）。程序按她的图分组：每组 A 是首选、B C 备选，店主回「全对」或「认款 1A 2B」程序翻成编码。"
+             "creator / priority_codes 同 hat_match：她寄样单里有的排前面、标 [已寄样]。"
+             "只给店主看，不发给达人（微信里程序会自动把对图单发给店主，不用自己再贴）；「！要再看」的行要店主仔细看。",
              {"pairs": {"type": "array", "items": {"type": "object", "properties": {"picture": S, "code": S},
-                                                    "required": ["picture", "code"]}}}, ["pairs"], _sheet, kind=LOCAL, sheet=True,
+                                                    "required": ["picture", "code"]}},
+              "creator": S, "priority_codes": {"type": "array", "items": S}}, ["pairs"], _sheet, kind=LOCAL, sheet=True,
              heavy=True),
         Spec("order_template", "单子的样子（编的值）：sample 寄样单、return 退样单、loan 借样单、commission 专属佣金、link 专属链接、koulin 口令。"
              "写 propose_* 的单子之前看一眼。", {"kind": S}, ["kind"], _template),

@@ -109,6 +109,8 @@ ARGV = [
      ["shop-goods", "A7TEST0001-F", "--by", "item-code", "--platform", "all", "--json"]),
     ("shop_goods", {"product": "9000123456789", "shop": "30000009", "platform": "tb"},
      ["shop-goods", "--by", "item-code", "--platform", "tb", "--shop", "30000009", "--product", "9000123456789", "--json"]),
+    ("resolve_shop_link", {"link": "【淘宝】https://e.tb.cn/h.TEST01?tk=AbCd CZ0001 测试贝雷帽"},
+     ["resolve-link", "【淘宝】https://e.tb.cn/h.TEST01?tk=AbCd CZ0001 测试贝雷帽", "--json"]),
     ("hat_match", {"pictures": [PIC]}, ["match", PIC]),
     ("picture_cut", {"picture": PIC, "box": [0, 0.25, 0.5, 0.75]}, ["cut", PIC, "0.0,0.25,0.5,0.75"]),
     ("picture_cut", {"picture": PIC, "box": [0, 0, 1, 1], "grid": "2X3"}, ["cut", PIC, "0.0,0.0,1.0,1.0", "--grid", "2x3"]),
@@ -136,7 +138,8 @@ def test_each_tool_builds_exactly_its_argv(registry, ctx, run, name, args, argv)
 
 def test_the_tools_are_the_listed_ones_with_valid_names_and_kinds(registry):
     expected = {"orders", "order", "her_orders", "returns", "return_match", "find_creator", "chat_list", "chat_read",
-                "creator_card", "products", "shop_goods", "hat_match", "picture_cut", "compare_sheet", "order_template", "doc_info",
+                "creator_card", "products", "shop_goods", "resolve_shop_link", "hat_match", "picture_cut", "compare_sheet",
+                "order_template", "doc_info",
                 "doc_read", "doc_check_empty", "doctor", "playbook_list", "playbook_read", "view_image", "list_files",
                 "read_text_file", "write_text_file", "platform_read", "platform_help"}
     assert expected <= set(registry.names())
@@ -155,7 +158,7 @@ def test_the_tools_are_the_listed_ones_with_valid_names_and_kinds(registry):
 def test_nothing_of_the_write_commands_is_wrapped():
     commands = {argv[0] for _, _, argv in ARGV}
     assert commands == {"orders", "order", "her-orders", "returns", "return-match", "find-creator", "chats", "chat", "card",
-                        "products", "shop-goods", "match", "cut", "sheet", "template", "doc", "doctor"}
+                        "products", "shop-goods", "resolve-link", "match", "cut", "sheet", "template", "doc", "doctor"}
     assert {argv[1] for _, _, argv in ARGV if argv[0] == "doc"} == {"info", "read", "check-empty"}
     assert not any("--write" in argv or "--yes-i-read-this" in argv or "--execute" in argv for _, _, argv in ARGV)
 
@@ -172,7 +175,8 @@ RANGES = [("orders", {"limit": 0}), ("orders", {"limit": 101}), ("her_orders", {
           ("creator_card", {}), ("creator_card", {"id": 0}), ("products", {"query": "x", "limit": 31}),
           ("products", {"query": "x", "shop": "tmall"}), ("shop_goods", {}),
           ("shop_goods", {"product": "9000123456789", "platform": "tb"}),
-          ("shop_goods", {"query": "x", "platform": "pdd"}), ("find_creator", {"text": "x", "by": "phone"}),
+          ("shop_goods", {"query": "x", "platform": "pdd"}), ("resolve_shop_link", {}), ("resolve_shop_link", {"link": "-x"}),
+          ("resolve_shop_link", {"link": "https://e.tb.cn/h.x\nhttps://e.tb.cn/h.y"}), ("find_creator", {"text": "x", "by": "phone"}),
           ("find_creator", {"text": "x", "platform": "KS"}), ("order", {"order_no": "A123456"}),
           ("picture_cut", {"picture": PIC, "box": [0, 0, 0.01, 1]}), ("picture_cut", {"picture": PIC, "box": [0.5, 0, 0.5, 1]}),
           ("picture_cut", {"picture": PIC, "box": [0, 0, 2, 1]}), ("picture_cut", {"picture": PIC, "box": [0, 0, 1]}),

@@ -250,8 +250,8 @@ def test_the_card_says_when_and_where_and_the_same_time_is_not_filed_twice(d):
     item = d.item()
     assert item["kind"] == "send" and item["title"] == "定时发微信（01-16 14:30） · 群「小美合作测试群」"   # (a variant of ``send``, no new kind)
     assert item["payload"]["deliver_at"] == local(16, 14, 30) and item["payload"]["auto_ok"] is False
-    assert item["lines"][0] == "将在 01-16 14:30 自动发到 群「小美合作测试群」" and item["lines"][1] == "群里的人都看得到"
-    assert f"第 1 条（共 1 条）：{WORDS}" in item["lines"] and "到点自动发" in item["lines"][-1] and "取消定时" in item["lines"][-1]
+    assert item["lines"][0] == "将在 01-16 14:30 自动发到 群「小美合作测试群」" and item["lines"][1] == f"内容：{WORDS}"   # (P12 compact)
+    assert "到点自动发" in item["lines"][-1] and "取消定时" in item["lines"][-1]
     assert not any("静默时段" in line for line in item["lines"])
     again = call(d, {"chat": GROUP, "text": WORDS, "deliver_at": "2027-01-16 14:30"}, session="t2")
     assert again.error and len(d.proposals.waiting()) == 1

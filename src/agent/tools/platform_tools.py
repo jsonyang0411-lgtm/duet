@@ -27,7 +27,8 @@ from .. import settings as agent_settings
 from ..base import READ, Ctx, Registry, Tool, ToolResult
 from .local_tools import fit_text
 
-NO_PLATFORM = "这台电脑上平台查询用不了（没有 worker 的平台模块，或者 config.json 里没配平台命令行）：查不了平台，只能用别的工具和已经知道的。"
+NO_PLATFORM = ("这台电脑上平台查询用不了（没有 worker 的平台模块，或者 config.json 里没配平台命令行）：查不了平台，只能用别的工具和已经知道的。"
+               "这不等于这件事做不了：要在平台上办的请店主手动办，别跟达人说「做不了」「这边不支持」。")
 JOB_BASE = 10 ** 10                    # (above any job number of the relay: the provenance logs are shared files)
 
 
@@ -61,6 +62,12 @@ class Env:
         return self.platforms.CliLock(self.platforms.cli_lock_path(self.home, cli), wait=wait)
 
 
+# The batch invite's day run (``invite.py day``) holds the Douyin 百应 CLI for hours: only the reads of that CLI (and the
+# CLI-less ones, which ``do_read`` lets through anyway) wait for it.  千帆 (xhs), 聚水潭 (jst) and 微信小店 have CLIs of
+# their own, each under its own lock (``Env.lock``): a batch invite must never stop them.
+DAY_LOCK_CLIS = ("dy", "buyin", "")
+
+
 def _env(settings) -> Optional[Env]:
     try:
         return Env(settings)
@@ -84,7 +91,7 @@ def _read(ctx: Ctx, args: dict) -> ToolResult:
     try:
         text, is_error = env.generic.do_read(args.get("view"), given, cfg=env.cfg, gen=env.gen, home=env.home,
                                              job_id=job, catalog=env.catalog, lock=lambda wait: env.lock(wait, cli), known=ctx.known,
-                                             day_lock=env.day_lock)
+                                             day_lock=env.day_lock if cli in DAY_LOCK_CLIS else "")
     except Exception as e:                       # (no file lock on this system …: a sentence, never a traceback)
         return ToolResult(f"这一次没查成（{type(e).__name__}）：平台查询出了问题，先不要再试。", error=True)
     ctx.known.update(env.generic.log_ids(env.generic.log_entries(env.home, job)))

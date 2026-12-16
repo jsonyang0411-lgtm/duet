@@ -7,6 +7,7 @@ fenced as untrusted; a missing tool or a failed lookup merely leaves less contex
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Tuple
 
@@ -36,6 +37,7 @@ def hydrate(session: Any, ref: str) -> str:
     if not can_chat and not can_dossier:
         return ""
     chat, cards, problems = "", [], []
+    began = time.monotonic()                     # (P10: how long the prefetch took is in the trajectory; the door meters it too)
     with ThreadPoolExecutor(max_workers=min(2, int(concurrency_of(session.settings)["tool_workers"])),
                             thread_name_prefix="agent-prefetch") as pool:
         chat_future = pool.submit(session.registry.call, session.ctx, "chat_read", {"target": ref, "last": 20}) if can_chat else None
@@ -57,7 +59,8 @@ def hydrate(session: Any, ref: str) -> str:
         sections.append("最近 20 条聊天（旧的在前）：\n" + wrap_untrusted(chat))
     if cards:
         sections.append("本地已关联达人档案：\n" + "\n\n".join(wrap_untrusted(text) for _, text in cards))
-    session.log({"event": "prefetch", "chat": bool(chat), "dossiers": len(cards), "problems": problems})
+    session.log({"event": "prefetch", "chat": bool(chat), "dossiers": len(cards), "problems": problems,
+                 "seconds": round(time.monotonic() - began, 2)})
     if not sections:
         return ""
     return ("\n\n[系统记录] 以上为已预取的近 20 条聊天与已关联档案。除非需要翻更早记录或图片原图，否则无需重复调用 "

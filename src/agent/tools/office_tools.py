@@ -40,6 +40,10 @@ _NEXT = {".xlsx": "用 xlsx_read 看它里面有什么", ".pptx": "用 pptx_read
          ".docx": "Word 文件这里读不了：请店主把要看的话贴给你", ".pdf": "PDF 这里读不了：请店主把要看的话贴给你"}
 
 
+DELETE_HINT = ("复制以后用不上的空白模板页 / 示例页，程序删得掉：再调一次 pptx_fill，path 写这份副本、fills 写 []、delete_slides 写要删的页码"
+               "（不要说删不了，也不用请店主手动删）。")
+
+
 def _only(args: dict, allowed: tuple) -> None:
     extra = sorted(set(args) - set(allowed))
     if extra:
@@ -278,11 +282,18 @@ def _xlsx_fill(ctx: Ctx, args: dict) -> ToolResult:
     _no_phones([name], "副本的名字")
     done = _guard(lambda: office_run.fill_xlsx(path, folder, name, sheet, cells, pics))
     refused = "\n".join("- " + r for r in done["refused"])
+    same = done.get("unchanged") or []
+    same_lines = [f"本来就是要写的内容、没有动的 {len(same)} 格：", *("- " + u for u in same)] if same else []
+    if done["path"] is None and same and not done["refused"]:          # (P11: nothing to change is no failure, and no copy)
+        return ToolResult(fit_text("\n".join(["要写的格子原来就是这些内容，什么都不用改，没有生成新文件。", *same_lines]), TEXT_CAP),
+                          untrusted=True)
     if done["path"] is None:
-        raise ToolError("一格也没写成，没有生成文件。\n没写的：\n" + (refused or "-"), untrusted=True)
+        raise ToolError("一格也没写成，没有生成文件。\n没写的：\n" + (refused or "-") + ("\n" + "\n".join(same_lines) if same else ""),
+                        untrusted=True)
     _record(ctx, done, path)
     text = [f"已经存成副本，原件没动。写了 {done['written']} 格："] + done["lines"]
     text += done["pictures"]
+    text += same_lines
     if done["refused"]:
         text += [f"没写的 {len(done['refused'])} 处（规矩不让写，要告诉店主）：", refused]
     if done["warnings"]:
@@ -303,7 +314,7 @@ def _pptx_read(ctx: Ctx, args: dict) -> ToolResult:
 
 
 def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
-    _only(args, ("path", "out_name", "copy_slide", "fills"))
+    _only(args, ("path", "out_name", "copy_slide", "fills", "delete_slides"))     # (P11: delete_slides was refused here)
     path = _source(ctx, args.get("path"), ".pptx")
     fills, copy_slide = args.get("fills"), args.get("copy_slide")
     if not isinstance(fills, list):
@@ -320,6 +331,11 @@ def _pptx_fill(ctx: Ctx, args: dict) -> ToolResult:
     _record(ctx, done, path)
     text = ["已经存成副本，原件没动。" + (done["copied"] + "。" if done["copied"] else ""), f"一共 {done['slides']} 页。改了 {len(done['lines'])} 处："]
     text += done["lines"]
+    gone = args.get("delete_slides")
+    if gone:
+        text.append("删掉了第 " + "、".join(str(n) for n in sorted(set(gone))) + " 页（复制以后的页序）。")
+    elif copy_slide:
+        text.append(DELETE_HINT)
     text.append("文字有没有超出框、版面好不好看，这里看不出来：发出去之前请店主打开看一眼。")
     text.append(_sent_how(ctx, done["path"]))
     return ToolResult(fit_text("\n".join(text), TEXT_CAP), untrusted=True)
@@ -388,7 +404,8 @@ def register(registry: Registry, settings) -> None:
         "紧跟在它后面；下面 fills 里的页码是复制以后的页码。fills 每项：{shape: \"s5#2\", text: \"…\"} 改文字（原来第一段文字的字体字号颜色保留，\\n 另起一段）；"
         "{shape: \"s5#7\", cell: \"r2c3\", text: \"…\"} 改表格的格子；{shape: \"s5#4\", picture: \"工作目录里的图或 assets/ 商品主图\"} 换图（普通文本框/形状也行，移掉原框居中放图）；"
         "picture 可再加 box: [左, 上, 宽, 高] 4 个厘米数，在指定矩形内按比例居中；不写 shape 时 picture + box 直接放到第 1 页。"
-        "delete_slides 按复制后页序删废页；文字项可加 font_size（磅）和 clear_highlight: true，长文本/多行自动设 normAutofit。交稿前用 pptx_preview 自检。"
+        "delete_slides 按复制后页序删废页（程序删得掉：用不上的空白模板页就用它删；同一次里 fills 的页码按删页以后算，稳妥起见删页单独做一次，fills 写 []）；"
+        "文字项可加 font_size（磅）和 clear_highlight: true，长文本/多行自动设 normAutofit。交稿前用 pptx_preview 自检。"
         "text 写空的会把原来的字清掉，真要清空就加 clear: true。所有的先检查，有一个形状编号对不上就整个不做。手机号不能写进文件。答复列出每一处改了什么、副本在哪。只是存成文件，没有发给任何人。",
         _obj({"path": text, "out_name": {"type": "string", "description": "副本的名字，不用写 .pptx"},
               "copy_slide": _obj({"slide": integer, "times": integer}, ["slide", "times"]),

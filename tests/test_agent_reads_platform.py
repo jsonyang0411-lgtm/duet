@@ -142,18 +142,24 @@ def test_a_wall_cools_the_cli_down_and_the_next_turn_is_not_asked_again(box, nod
     assert again.error and "刚才停在" in again.text and len(node.calls()) == 2
 
 
-def test_the_day_lock_of_the_batch_invite_stops_the_reads(box, node):
-    node.rules([rule(["find"], find_row())])
+def test_the_day_lock_of_the_batch_invite_stops_the_douyin_reads_only(box, node):
+    node.rules([rule(["find"], find_row()), rule(["promotion-strategy-state"], {"rows": []}),
+                rule(["--find-buyer=testxhs_0427", "--raw"], xhs_buyers((XHS_BUYER, "测试买手")))])
     day = box.invites / "day" / "day.lock"
     day.parent.mkdir(parents=True)
     holder = platform_tools.Env(box.settings).platforms.oscompat.open_lock(day)
     assert platform_tools.Env(box.settings).platforms.oscompat.try_lock(holder)
     try:
-        answer = read(box, "jst.find", platform="DY", query="测试达人")
+        answer = read(box, "dy.strategies", item_id=DY_ITEM)
         assert answer.error and "批量邀约" in answer.text and not node.calls()
+        # 聚水潭 and 千帆 have CLIs (and locks) of their own: the Douyin batch invite never stops them (P11)
+        assert not read(box, "jst.find", platform="DY", query="测试达人").error
+        assert not read(box, "xhs.find_buyer", who="testxhs_0427").error
+        assert len(node.calls()) == 2 and not any("promotion-strategy-state" in c["argv"] for c in node.calls())
     finally:
         holder.close()
-    assert not read(box, "jst.find", platform="DY", query="测试达人").error
+    assert not read(box, "dy.strategies", item_id=DY_ITEM).error
+    assert platform_tools.DAY_LOCK_CLIS == ("dy", "buyin", "")
 
 
 def test_the_reads_of_a_turn_have_a_job_of_their_own_with_a_budget_and_a_private_log(box, node):
