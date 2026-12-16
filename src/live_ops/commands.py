@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from src.agent.base import clean_terminal
 
@@ -249,22 +249,29 @@ def _register(store: Any, plan: Dict[str, Any], group_id: str = "") -> None:
         store.register(plan, group_id=group_id, source=plan.get("source") or "fast")
 
 
-def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], video: str,
-                source: str = "fast") -> List[Dict[str, Any]]:
+def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], video: str = "",
+                source: str = "fast", videos: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """叠投：同一素材按多个时长各出一张放量追投卡。素材二选一：``video``（单个 ID / 标题关键词 / 「画面」）
+    或 ``videos``（视频 ID 列表，每张卡都挂这一整组）。"""
     if not 1 <= len(durations) <= MAX_STACK:
         raise ValueError(f"叠投一次 1–{MAX_STACK} 条，这次有 {len(durations)} 条")
+    video = str(video or "").strip()
+    ids = [str(v).strip() for v in videos or [] if str(v).strip()]
+    if bool(video) == bool(ids):
+        raise ValueError("素材要传 video（单个视频 ID、标题关键词或「画面」）或 videos（视频 ID 列表）其中一个，不能都传也不能都不传")
+    material = {"videos": ids} if ids else _video_param(video)
     plans = []
     for index, duration in enumerate(durations, 1):
         params = {"mode": "nobid", "budget": budget, "duration": duration, "stack": True,
-                  "name_suffix": f"-{index}", **_video_param(video)}
+                  "name_suffix": f"-{index}", **material}
         plan = engine.prepare("heat_start", params, source=source)
         _register(store, plan)
         plans.append(plan)
-    if plans and store is not None:
-        group_id = f"stack-{plans[0]['plan_id']}"
-        for plan in plans:
+    group_id = f"stack-{plans[0]['plan_id']}"
+    for plan in plans:
+        if store is not None:
             store.register(plan, group_id=group_id, source=source)
-            plan["group_id"] = group_id
+        plan["group_id"] = group_id
     return plans
 
 
@@ -301,6 +308,66 @@ def _cards_text(plans: List[Dict[str, Any]], tail: str = "") -> str:
         parts.append(f"以上 {len(plans)} 张可一起回「确认 {ids}」按顺序执行。")
     if tail:
         parts.append(tail)
+    return "\n\n".join(parts)
+
+
+_STACK_PARAMS = re.compile(r"总预算 ¥([\d.]+)｜时长 ([\d.]+)h｜名称 (.+)")
+_STACK_TARGET = re.compile(r"→ 视频 (\S+)|（(直播间画面)）")
+_CARD_TTL = re.compile(r"（(\d+)分钟有效")
+_CARD_BOILERPLATE = ("【待审批", "对象：", "参数：", "回复「")
+
+
+def _stack_target(card: str) -> str:
+    found = _STACK_TARGET.search(card)
+    if not found:
+        return ""
+    if found.group(2):
+        return found.group(2)
+    ids = found.group(1).split(",")
+    return "视频 " + "、".join(ids[:3]) + (f" 等 {len(ids)} 条" if len(ids) > 3 else "")
+
+
+def _stack_card(items: List[Dict[str, Any]]) -> str:
+    """同一叠投组的多张待批卡合成一条：概述一行、每张一行、末尾一句合批提示；
+    卡里的警告 / 风控未过等行跟在各自那一行下面，不丢。"""
+    first = items[0]["card_text"]
+    params = _STACK_PARAMS.search(first)
+    head = f"叠投 {len(items)} 条"
+    detail = "，".join(x for x in (_stack_target(first), f"每条预算 ¥{params.group(1)}" if params else "") if x)
+    lines = [f"{head}：{detail}" if detail else head]
+    for item in items:
+        card = item["card_text"]
+        found = _STACK_PARAMS.search(card)
+        row = [item["plan_id"]] + ([f"时长 {found.group(2)}h", f"预算 ¥{found.group(1)}", found.group(3)] if found else [])
+        lines.append("｜".join(row))
+        lines += [line for line in card.splitlines()
+                  if not line.startswith(_CARD_BOILERPLATE) and (not line.startswith("风控：") or "❌" in line)]
+    numbers = [re.fullmatch(r"Q(\d+)", item["plan_id"]) for item in items]
+    nums = [int(m.group(1)) for m in numbers if m]
+    consecutive = len(nums) == len(items) and all(b - a == 1 for a, b in zip(nums, nums[1:]))
+    ref = f"Q{nums[0]}-Q{nums[-1]}" if consecutive else " ".join(item["plan_id"] for item in items)
+    ttl = _CARD_TTL.search(first)
+    lines.append(f"回复「确认 {ref}」全部执行，也可单张确认" + (f"；{ttl.group(1)} 分钟有效" if ttl else ""))
+    return "\n".join(lines)
+
+
+def cards_text(items: Sequence[Mapping[str, Any]]) -> str:
+    """待批卡发群正文：同一叠投组（``group_id`` 以 ``stack-`` 开头、≥2 张）合并成一条摘要，其余卡原文。
+
+    ``items`` 是带 ``plan_id`` / ``card_text`` / ``group_id`` 的 plan 或 store 行；快轨叠投口令和参谋出卡都走这里。"""
+    stacks: Dict[str, List[Mapping[str, Any]]] = {}
+    for item in items:
+        group = item.get("group_id") or ""
+        if group.startswith("stack-"):
+            stacks.setdefault(group, []).append(item)
+    parts, merged = [], set()
+    for item in items:
+        group = item.get("group_id") or ""
+        if len(stacks.get(group, ())) < 2:
+            parts.append(item["card_text"])
+        elif group not in merged:
+            merged.add(group)
+            parts.append(_stack_card(stacks[group]))
     return "\n\n".join(parts)
 
 
@@ -376,7 +443,7 @@ def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[F
     elif cmd == "叠投" and len(args) == 3:
         durations = [_number(x, "时长") for x in re.split(r"[,，、/]+", args[1]) if x.strip()]
         plans = stack_plans(engine, store, _number(args[0], "预算"), durations, args[2], source=source)
-        return FastResult(_cards_text(plans), plans=plans)
+        return FastResult(cards_text(plans), plans=plans)
     elif cmd == "重建" and len(args) == 1:
         plans = rebuild_plans(engine, store, _task(args[0]), source=source)
         return FastResult(_cards_text(plans), plans=plans)

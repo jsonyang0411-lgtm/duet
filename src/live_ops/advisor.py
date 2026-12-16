@@ -32,7 +32,7 @@ from src.agent.base import Ctx, READ, LOCAL, WRITE, Registry, Tool, ToolError, T
 from src.agent.llm import Client, ModelError, cut_long
 from src.agent.words import SCRUBBED
 
-from .commands import rebuild_plans, stack_plans
+from .commands import cards_text, rebuild_plans, stack_plans
 from .settings import ROOT, load_qc_engine
 from .store import ADVICE_CATEGORIES
 
@@ -286,11 +286,16 @@ class Advisor:
         def _stack(ctx: Ctx, args: dict) -> ToolResult:
             def run():
                 durations = [float(x) for x in args.get("durations") or []]
-                plans = stack_plans(self.engine, self.store, float(args["budget"]), durations, str(args["video"]), source="ai")
+                videos = args.get("videos")
+                if videos is not None and not isinstance(videos, list):
+                    raise ValueError("videos 要是视频 ID 列表")
+                plans = stack_plans(self.engine, self.store, float(args["budget"]), durations,
+                                    str(args.get("video") or ""), source="ai", videos=videos)
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
+                what = f"视频 {args['video']}" if args.get("video") else f"{len(videos)} 条素材"
                 self._record_proposal(
                     category="叠投", group_id=plans[0].get("group_id", ""), plan_ids=[p["plan_id"] for p in plans],
-                    summary=f"叠投 {len(plans)} 条放量追投（视频 {args['video']}，单条 ¥{args['budget']}，时长 {'/'.join(f'{d:g}' for d in durations)}h）")
+                    summary=f"叠投 {len(plans)} 条放量追投（{what}，单条 ¥{args['budget']}，时长 {'/'.join(f'{d:g}' for d in durations)}h）")
                 return [p["plan_id"] for p in plans]
             return engine_call(run)
 
@@ -334,9 +339,12 @@ class Advisor:
                      _schema({"name": {"type": "string"}, "content": {"type": "string"}}, ("content",)), LOCAL, _write_note))
         reg.add(Tool("live_prepare_action", _prepare_action_about(),
                      _schema({"action": {"type": "string"}, "params": {"type": "object"}}, ("action", "params")), WRITE, _prepare))
-        reg.add(Tool("live_prepare_stack", "提案：一键叠投多条放量追投（1–6 个时长），只出待批卡。video 传视频 ID 或标题关键词；投直播间画面传「画面」。",
+        reg.add(Tool("live_prepare_stack", "提案：一键叠投多条放量追投（1–6 个时长），只出待批卡，群里合并成一条消息。"
+                     "素材二选一：video 传单个视频 ID 或标题关键词，投直播间画面传「画面」；"
+                     "多条素材打包用 videos（视频 ID 列表，每张卡都挂这一整组）——先用 live_videos（fresh=true）按标题和 upload_time 挑出 ID。",
                      _schema({"budget": {"type": "number"}, "durations": {"type": "array", "items": {"type": "number"}},
-                              "video": {"type": "string"}}, ("budget", "durations", "video")), WRITE, _stack))
+                              "video": {"type": "string"}, "videos": {"type": "array", "items": {"type": "string"}}},
+                             ("budget", "durations")), WRITE, _stack))
         reg.add(Tool("live_prepare_rebuild", "提案：按 #编号 或任务 ID 原参数出「关停 + 新建」同组两张待批卡，不执行。",
                      _schema({"ref": {"type": "string"}}, ("ref",)), WRITE, _rebuild))
         reg.add(Tool("live_mark_advice", "记账：运营口语反馈某条口头建议采纳/不采纳时回填结果与原因（带 Qxx 卡的建议不可改）。",
@@ -486,12 +494,8 @@ class Advisor:
         except Exception as e:
             del self.history[saved_len:]
             answer = f"参谋出错了（{type(e).__name__}）：{sanitize_error(e)}"
-        cards = []
-        for plan_id in self._turn_plan_ids:
-            row = self.store.get(plan_id)
-            if row is not None:
-                cards.append(row["card_text"])
-        parts = [part for part in (answer, *cards) if part]
+        rows = [row for row in (self.store.get(plan_id) for plan_id in self._turn_plan_ids) if row is not None]
+        parts = [part for part in (answer, cards_text(rows)) if part]
         if self._turn_verbal_ids:
             first_id = self._turn_verbal_ids[0]
             ids = "、".join(self._turn_verbal_ids)

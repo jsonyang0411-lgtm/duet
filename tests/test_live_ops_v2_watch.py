@@ -237,10 +237,89 @@ def test_fast_commands_with_and_without_prefix(rig):
 
 def test_stack_plans_and_six_item_cap(rig):
     res = commands.handle_fast_command(rig.engine, rig.store, "叠投 100 2,2.5,3 短檐")
-    assert len(res.plans) == 3 and "确认 Q1 Q2 Q3" in res.text
+    assert len(res.plans) == 3 and "确认 Q1-Q3" in res.text
     assert len({p["group_id"] for p in res.plans}) == 1 and res.plans[0]["group_id"]
     with pytest.raises(ValueError, match="最多|1–6"):
         commands.handle_fast_command(rig.engine, rig.store, "叠投 100 1,1.5,2,2.5,3,3.5,4 短檐")
+
+
+VIDEOS5 = ["74000000001", "74000000002", "74000000003", "74000000004", "74000000005"]
+
+
+def test_stack_with_videos_list_puts_the_same_videos_on_every_card(rig):
+    plans = commands.stack_plans(rig.engine, rig.store, 150, [14, 16, 18], videos=VIDEOS5)
+    assert len(plans) == 3
+    for plan in plans:                                       # 引擎预览参数：每张卡都挂这同一组视频
+        argv = plan["dy_argv_preview"]
+        assert argv[argv.index("--videos") + 1] == ",".join(VIDEOS5)
+        assert argv[argv.index("--budget") + 1] == "150"
+    assert [p["dy_argv_preview"][p["dy_argv_preview"].index("--duration") + 1] for p in plans] == ["14", "16", "18"]
+    assert len({p["group_id"] for p in plans}) == 1 and plans[0]["group_id"].startswith("stack-")
+
+
+def test_stack_needs_exactly_one_of_video_and_videos(rig):
+    with pytest.raises(ValueError, match="video.*videos"):
+        commands.stack_plans(rig.engine, rig.store, 150, [14, 16], "短檐", videos=VIDEOS5)
+    with pytest.raises(ValueError, match="video.*videos"):
+        commands.stack_plans(rig.engine, rig.store, 150, [14, 16])
+    with pytest.raises(ValueError, match="video.*videos"):
+        commands.stack_plans(rig.engine, rig.store, 150, [14, 16], videos=[])
+    assert rig.store.pending() == []                         # 报错时一张卡都没出
+    both = rig.watch.advisor.registry.call(rig.watch.advisor.ctx, "live_prepare_stack",
+                                     {"budget": 150, "durations": [14, 16], "video": "短檐", "videos": VIDEOS5})
+    none = rig.watch.advisor.registry.call(rig.watch.advisor.ctx, "live_prepare_stack", {"budget": 150, "durations": [14, 16]})
+    assert both.error and none.error and "videos" in both.text and "videos" in none.text
+    assert rig.store.pending() == []
+
+
+def test_advisor_stack_with_videos_sends_one_merged_message(rig):
+    rig.client.replies += [
+        _Reply("", (("live_prepare_stack", {"budget": 150, "durations": [14, 16, 18], "videos": VIDEOS5}),)),
+        _Reply("三条都排好了"),
+    ]
+    reply = rig.watch.advisor.ask("短檐除了最老那条，其余打包出 3 条放量，预算 150，14、16、18 小时")
+    assert "【待审批" not in reply                            # 三张卡不再各自全文进群
+    assert reply.startswith("三条都排好了")
+    merged = reply.split("\n\n", 1)[1]
+    lines = merged.splitlines()
+    assert lines[0].startswith("叠投 3 条") and "¥150" in lines[0] and VIDEOS5[0] in lines[0]
+    assert re.fullmatch(r"Q1｜时长 14h｜预算 ¥150｜叠投-素材0001-150-14h-\d{4}-1", lines[1])
+    assert lines[2].startswith("Q2｜时长 16h｜") and lines[3].startswith("Q3｜时长 18h｜")
+    assert lines[-1] == "回复「确认 Q1-Q3」全部执行，也可单张确认；5 分钟有效" and len(lines) == 5
+    assert commands.parse_approval("确认 Q1-Q3")["plan_ids"] == ["Q1", "Q2", "Q3"]
+    assert [rig.store.get(f"Q{i}")["status"] for i in (1, 2, 3)] == ["pending"] * 3     # 审批单照常各自在库
+
+
+def test_fast_stack_command_is_one_merged_message_and_single_card_is_untouched(rig):
+    res = commands.handle_fast_command(rig.engine, rig.store, "叠投 100 2,2.5,3 短檐")
+    assert len(res.plans) == 3 and "【待审批" not in res.text and "回复「确认 Q1-Q3」全部执行" in res.text
+    assert res.text.count("\n") == 4 and "Q2｜时长 2.5h｜预算 ¥100｜" in res.text
+    single = commands.handle_fast_command(rig.engine, rig.store, "叠投 100 2 短檐")      # 只叠一条：照单张卡原样
+    assert single.text == single.plans[0]["card_text"] and "回复「确认 Q4」执行" in single.text
+    one = commands.handle_fast_command(rig.engine, rig.store, "放量 100 1.5 短檐")
+    assert one.text == one.plans[0]["card_text"]
+
+
+def test_merged_stack_card_keeps_warning_and_failed_risk_lines():
+    def card(no, extra=()):
+        return {"plan_id": f"Q{no}", "group_id": "stack-Q5", "card_text": "\n".join([
+            f"【待审批 Q{no}｜新建素材追投】", "对象：大计划 1823456789 → 视频 7400000001",
+            f"参数：放量｜总预算 ¥150｜时长 {10 + no}h｜名称 叠投-短檐-150-{10 + no}h-1216-{no}",
+            "风控：预算 ¥150 ≥ ¥100 ✅", *extra,
+            f"回复「确认 Q{no}」执行，回复「拒绝 Q{no}」取消（5分钟有效，语音无效）"])}
+    items = [card(5), card(6, ("⚠️ beta 命令：执行后请到千川页面核对一眼",)), card(7),
+             {"plan_id": "Q8", "group_id": "", "card_text": "【待审批 Q8｜结束素材追投】\n对象：任务 1"}]
+    text = commands.cards_text(items)
+    lines = text.splitlines()
+    assert lines[1].startswith("Q5｜") and lines[2].startswith("Q6｜")
+    assert lines[3] == "⚠️ beta 命令：执行后请到千川页面核对一眼" and lines[4].startswith("Q7｜")   # 警告跟在它那张的下面
+    assert "风控：" not in text and text.count("⚠️") == 1
+    assert "回复「确认 Q5-Q7」全部执行，也可单张确认；5 分钟有效" in text
+    assert text.endswith("【待审批 Q8｜结束素材追投】\n对象：任务 1")          # 非叠投卡原文跟在后面
+    bad = card(6, ("风控：本场新增预算 ¥3200 ≤ ¥3000 ❌",))
+    assert "风控：本场新增预算 ¥3200 ≤ ¥3000 ❌" in commands.cards_text([card(5), bad, card(7)])
+    gap = commands.cards_text([card(5), card(7)])
+    assert "确认 Q5 Q7」" in gap and "Q5-Q7" not in gap
 
 
 def test_rebuild_batch_confirm_aborts_on_41_then_force_close(rig):
@@ -575,8 +654,8 @@ def test_advisor_appends_only_cards_registered_by_current_turn(rig):
         _Reply("已出两条叠投"),
     ]
     reply = rig.watch.advisor.ask("叠投两条")
-    assert "【待审批 Q2｜新建素材追投】" in reply and "【待审批 Q3｜新建素材追投】" in reply
-    assert "【待审批 Q1｜新建素材追投】" not in reply
+    assert "回复「确认 Q2-Q3」全部执行" in reply and "Q2｜时长 1h｜" in reply and "Q3｜时长 1.5h｜" in reply   # 叠投两张合并成一条
+    assert "Q1" not in reply and "【待审批" not in reply
 
     # 异常回滚路径：只附本轮自己在异常前登记的重建两张卡，不夹带外部卡
     rig.watch.advisor.client = rig.client
@@ -966,7 +1045,7 @@ def test_live_room_fast_commands_rebuild_and_ai_proposal(rig):
         _Reply("已出画面叠投待批卡"),
     ]
     reply2 = rig.watch.advisor.ask("画面叠投两条")
-    assert "已出画面叠投待批卡" in reply2 and reply2.count("（直播间画面）") == 2
+    assert "已出画面叠投待批卡" in reply2 and "叠投 2 条：直播间画面" in reply2 and "【待审批" not in reply2
     assert rig.fake.executed() == []
 
 

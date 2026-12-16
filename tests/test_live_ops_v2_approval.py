@@ -15,15 +15,25 @@ class _GapEngine:
 
     def prepare(self, action, params, source="fast"):
         plan_id = self.ids.pop(0)
-        return {"plan_id": plan_id, "digest": "sha256:x", "action": action, "card_text": f"【待审批 {plan_id}】"}
+        card = (f"【待审批 {plan_id}｜新建素材追投】\n对象：大计划 1823456789 → 视频 7400000001\n"
+                f"参数：放量｜总预算 ¥{params['budget']:g}｜时长 {params['duration']:g}h｜名称 叠投-短檐\n"
+                f"回复「确认 {plan_id}」执行，回复「拒绝 {plan_id}」取消（5分钟有效，语音无效）")
+        return {"plan_id": plan_id, "digest": "sha256:x", "action": action, "card_text": card}
 
 
 def test_multi_card_hint_lists_actual_ids_not_a_range():
     res = commands.handle_fast_command(_GapEngine(["Q1", "Q3", "Q4"]), None, "叠投 100 1,1.5,2 短檐")
-    assert "确认 Q1 Q3 Q4" in res.text and "Q1-Q4" not in res.text
-    hint = next(line for line in res.text.splitlines() if "一起回" in line)
+    hint = res.text.splitlines()[-1]
+    assert "确认 Q1 Q3 Q4" in hint and "Q1-Q4" not in res.text
     quoted = hint.split("「")[1].split("」")[0]
     assert commands.parse_approval(quoted)["plan_ids"] == ["Q1", "Q3", "Q4"]   # 照提示回不会夹进 Q2
+
+
+def test_multi_card_hint_uses_a_range_when_ids_are_consecutive():
+    res = commands.handle_fast_command(_GapEngine(["Q55", "Q56", "Q57"]), None, "叠投 100 1,1.5,2 短檐")
+    hint = res.text.splitlines()[-1]
+    assert hint == "回复「确认 Q55-Q57」全部执行，也可单张确认；5 分钟有效"
+    assert commands.parse_approval("确认 Q55-Q57")["plan_ids"] == ["Q55", "Q56", "Q57"]
 
 
 @pytest.mark.parametrize("text,verb,ids", [
