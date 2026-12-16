@@ -107,6 +107,38 @@ class _Canvas:
             text = text[:-1]
         return text + "…"
 
+    def fit_name(self, name: str, font, width: float) -> str:
+        """任务名超宽时截中间、留尾巴：`放量-报童7…-100-2h`。
+
+        能区分各条的是尾部「预算-时长(-序号)」，所以先去掉没信息量的 `-MMDD` 日期段，
+        再按像素宽度截头部，尾部从第一个纯数字段起整段保留；没有数字段就退回普通截断。
+        """
+        name = str(name)
+        if self.draw.textlength(name, font=font) <= width:
+            return name
+        # 前面已有带数字的参数段（时长 2h、预算 100、出价51）才认末尾的 -MMDD 是日期，「控本-爵士-1000」这类不动
+        if re.search(r"-[^-]*\d[^-]*-(?:[^-]+-)*(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:-\d+)?$", name):
+            name = re.sub(r"-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=-\d+$|$)", "", name)
+        if self.draw.textlength(name, font=font) <= width:
+            return name
+        # 表 3 按组分了标题，开头的类型词（放量 / 叠投…）是重复信息，让位给商品名
+        name = re.sub(r"^(?:放量|叠投|加叠|铺底|控本)-(?=.)", "", name)
+        if self.draw.textlength(name, font=font) <= width:
+            return name
+        parts = name.split("-")
+        cut = next((i for i, p in enumerate(parts) if i > 0 and re.fullmatch(r"\d+(?:\.\d+)?", p)), None)
+        if cut is None and len(parts) > 2 and re.search(r"\d", parts[-1]):   # 控本「…-出价51」：留最后一个带数字的段
+            cut = len(parts) - 1
+        if cut is None:
+            return self.fit(name, font, width)
+        head, tail = "-".join(parts[:cut]), "-" + "-".join(parts[cut:])
+        while head and self.draw.textlength(head + "…" + tail, font=font) > width:
+            head = head[:-1]
+        head = head.rstrip("-")
+        if not head:
+            return self.fit(name, font, width)
+        return head + "…" + tail
+
     def text(self, xy: tuple, text: str, size: int, fill: str = INK, weight: str = "regular", width: float = None,
              anchor: str = "la") -> None:
         font = self.font(size, weight)
@@ -312,6 +344,7 @@ def _render_table3(c: _Canvas, snapshot: dict, tasks: list, alerts: list, y: int
             if "｜" in tail:
                 tail = tail.split("｜", 1)[1]
             c.text((PAD + 24, ay + 26), head, 28, RED, "bold", anchor="lm")
+            tail = c.fit_name(tail, c.font(26), WIDTH - 2 * PAD - 444)
             c.text((PAD + 420, ay + 26), tail, 26, RED, width=WIDTH - 2 * PAD - 444, anchor="lm")
             ay += 52
         y += 48 + len(alerts) * 52 + 16 + 20
@@ -339,7 +372,10 @@ def _render_table3(c: _Canvas, snapshot: dict, tasks: list, alerts: list, y: int
                 c.draw.rectangle((PAD, ty, PAD + 10, ty + 68), fill=RED)
             short = task.get("short_id") or (f"#{task['short_no']}" if task.get("short_no") is not None else "·")
             label = str(task.get("name") or task.get("video_label") or task.get("task_id") or "")
-            c.text((PAD + 24, ty + 34), f"{short} {label}", 25, RED if warn else INK, "bold" if warn else "regular",
+            name_font = c.font(25, "bold" if warn else "regular")
+            prefix = f"{short} "
+            label = c.fit_name(label, name_font, 280 - c.draw.textlength(prefix, font=name_font))
+            c.text((PAD + 24, ty + 34), prefix + label, 25, RED if warn else INK, "bold" if warn else "regular",
                    width=280, anchor="lm")
             cost = num(task.get("cost"), "¥")
             c.text((PAD + 24 + 290, ty + 34), cost, 26, RED if warn else INK, "bold", anchor="lm")
