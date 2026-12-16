@@ -969,6 +969,12 @@ class Engine:
 
     def read(self, command: str, args: list) -> list:
         result = self.qc(command, args)
+        if result.code == EXIT_USAGE and "--scene" in args and "unknown option --scene" in (result.stderr or ""):
+            # 旧版 Douyin-engineering（2026-12-16 生产 PC 上的 563ce2e）没有 --scene：只读全域推广那张表，
+            # 千川乘方的计划读不到，直到那边的命令行更新；不退回就连全域的计划、自检都读不了
+            self.log(f"dy {command}: 命令行不认 --scene，这次只读全域推广的表（千川乘方的计划读不到：请更新 Douyin-engineering）")
+            i = args.index("--scene")
+            result = self.qc(command, args[:i] + args[i + 2:])
         if result.code in URGENT_EXITS:
             raise EngineError(result.code, f"千川读取被拦（{EXIT_NAMES[result.code]}）：{command}")
         if result.code != 0:

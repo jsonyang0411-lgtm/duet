@@ -1735,3 +1735,27 @@ def test_plan_list_reads_both_live_tables(engine, fake):
     for call in reads:
         assert call[call.index("--scene") + 1] == "all", call
         assert call[call.index("--bid") + 1] == "all", call
+
+
+def test_an_old_cli_without_scene_is_read_without_it(engine, fake, monkeypatch):
+    """2026-12-16 生产 PC：Douyin-engineering 还是 563ce2e，不认 --scene（用法错误、退出码 2），自检和主计划全读不了。
+    这时退回不带 --scene 再读一次（只读全域推广的表）；别的用法错误照旧报，不重试。"""
+    real = fake.__call__
+
+    def old_cli(argv):
+        if "--scene" in argv:
+            fake.calls.append(list(argv))
+            return qc.DyResult(qc.EXIT_USAGE, None, "[USAGE] unknown option --scene\nhint: Run the command with --help for its options.")
+        return real(argv)
+
+    monkeypatch.setattr(fake, "__call__", old_cli)
+    engine.runner = old_cli
+    assert engine.read_target("plan", PLAN, PLAN)["id"] == PLAN
+    reads = [c for c in fake.calls if len(c) > 3 and c[3] == "uni-live-campaigns"]
+    assert "--scene" in reads[0] and "--scene" not in reads[1] and reads[1][reads[1].index("--bid") + 1] == "all"
+    report, code = engine.doctor()
+    assert code == qc.EXIT_OK and report["account_verified"]
+    engine.runner = lambda argv: qc.DyResult(qc.EXIT_USAGE, None, "[USAGE] unknown option --bid")
+    with pytest.raises(qc.EngineError) as e:
+        engine.read("uni-live-campaigns", qc.PLAN_LIST_ARGS)
+    assert e.value.code == qc.EXIT_USAGE
