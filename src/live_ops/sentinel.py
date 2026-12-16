@@ -342,7 +342,9 @@ class Sentinel:
             f"- 大计划：{plan.get('name') or ''}（{plan['id']}），收场状态 {plan.get('status_text') or plan['status']}",
             f"- 整体：消耗 ¥{fmt(plan.get('overall_cost'))}（较上轮 {fmt(deltas.get('overall_cost_delta'))}）｜"
             f"成交 {fmt(plan.get('overall_orders'))} 单｜净 ROI {fmt(plan.get('overall_net_roi'))}｜"
-            f"支付 ROI {fmt(plan.get('overall_pay_roi'))}｜ROI 目标 {fmt(plan.get('roi_goal'))}",
+            f"支付 ROI {fmt(plan.get('overall_pay_roi'))}｜"
+            + (f"综合营销 ROI {fmt(plan.get('marketing_roi'))}｜ROI 目标 {fmt(plan.get('roi_goal'))}（对照综合营销 ROI）"
+               if plan.get("scene") == "overall" else f"ROI 目标 {fmt(plan.get('roi_goal'))}"),
             f"- 主计划自身：消耗 ¥{fmt(basic.get('basic_cost'))}｜成交 {fmt(basic.get('basic_orders'))} 单｜"
             f"净 ROI {fmt(basic.get('basic_net_roi'))}",
             f"- 当日新增预算：¥{fmt(ledger.get('session_added_budget_yuan'))} / "
