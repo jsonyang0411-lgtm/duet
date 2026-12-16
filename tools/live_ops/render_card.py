@@ -198,6 +198,9 @@ def _render_overview(c: _Canvas, snapshot: dict, plan: dict, y: int) -> int:
     tiles = [("整体消耗", num(cost, "¥"), INK), ("成交", num(plan.get("overall_orders"), suffix=" 单"), INK),
              ("净 ROI", num(plan.get("overall_net_roi")), BLUE), ("支付 ROI", num(plan.get("overall_pay_roi")), INK),
              ("ROI 目标", num(plan.get("roi_goal")), INK), ("日预算", num(budget, "¥"), INK)]
+    if plan.get("scene") == "overall":          # 乘方：ROI 目标对照的是综合营销 ROI，不是净 ROI
+        tiles.insert(4, ("综合营销 ROI", num(plan.get("marketing_roi")), BLUE))
+        tiles.insert(6, ("综合成本", num(plan.get("marketing_cost"), "¥"), INK))
     gap, tile_height = 24, 156
     tile_width = (inner - gap) // 2
     for i, (label, value, color) in enumerate(tiles):
@@ -206,7 +209,7 @@ def _render_overview(c: _Canvas, snapshot: dict, plan: dict, y: int) -> int:
         c.box(top, tile_height, left=left, right=left + tile_width)
         c.text((left + 32, top + 24), label, 28, MUTED)
         c.text((left + 32, top + 68), value, 60, color, "bold", width=tile_width - 64)
-    y += 3 * (tile_height + gap) + 4
+    y += ((len(tiles) + 1) // 2) * (tile_height + gap) + 4
     if isinstance(cost, (int, float)) and isinstance(budget, (int, float)) and budget > 0:
         used = max(0.0, min(1.0, cost / budget))
         c.text((PAD, y), f"日预算已用 {used * 100:.0f}%", 28, MUTED)

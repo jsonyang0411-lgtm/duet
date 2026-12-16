@@ -1091,6 +1091,124 @@ def test_three_table_snapshot_basic_deltas_videos_and_groups(tmp_path, fake, clo
     assert second["deltas"]["group_cost_deltas"]["叠投"] == 15.0
 
 
+# ---- 千川乘方：ROI 目标对照综合营销 ROI、素材无基础口径 ------------------------------------------------------------
+
+def _uni_roi_plan(**over):
+    """乘方计划行：形状照 Douyin-engineering 的 --scene overall 期望输出（adlabScene 1、scene overall、stats.overallMarketing）。"""
+    plan = copy.deepcopy(REAL_PLAN)
+    plan.update({"adlabScene": 1, "scene": "overall", "roi2Goal": 17.8})
+    plan["stats"]["overallMarketing"] = {
+        "overall": {"roi": 3.01, "costYuan": 302.5, "settleAmountYuan": 910.0},
+        "basic": {"roi": None, "costYuan": 402, "settleAmountYuan": 0}}
+    plan.update(over)
+    return plan
+
+
+# 乘方素材行：基础口径各项都是 null（数据集没有基础口径）
+UNI_ROI_VIDEOS = [
+    {"materialId": "7412345678901234567", "title": "短檐爵士帽", "impressions": 10000, "clicks": 250,
+     "overall": {"costYuan": 120.5, "payOrderCount": 6, "netRoi": 4.2},
+     "basic": {"costYuan": None, "payOrderCount": None, "payOrderGmvYuan": None, "payRoi": None, "netRoi": None}},
+    {"materialId": "7412345678901234568", "title": "渔夫帽", "impressions": 5000,
+     "overall": {"costYuan": 60.0, "payOrderCount": 2, "netRoi": 3.1}},
+]
+
+
+def test_uni_roi_plan_row_reads_scene_and_marketing_roi():
+    row = qc.norm_row(_uni_roi_plan())
+    assert row["scene"] == "overall"
+    assert (row["marketing_roi"], row["marketing_cost"], row["marketing_settle_amount"]) == (3.01, 302.5, 910.0)
+    assert (row["roi"], row["net_roi"]) == (17.8, 9.88)                    # 目标和净 ROI 照旧，综合营销 ROI 单独放
+    assert row["basic"]["cost"] == 980.2                                   # 计划级 basic 在乘方下照常
+    # 综合营销读不到就是 None，不拿净 ROI 顶
+    bare = _uni_roi_plan()
+    del bare["stats"]["overallMarketing"]
+    assert qc.norm_row(bare)["marketing_roi"] is None
+    assert qc.norm_row({**bare, "stats": {**bare["stats"], "overallMarketing": {"overall": {"roi": None}}}})["marketing_roi"] is None
+    # 全域计划：没有乘方口径，行里即便带了 overallMarketing 也不当乘方
+    uni = qc.norm_row({**REAL_PLAN, "adlabScene": 0, "scene": "uni"})
+    assert (uni["scene"], uni["marketing_roi"], uni["marketing_cost"], uni["marketing_settle_amount"]) == ("uni", None, None, None)
+    assert qc.norm_row(REAL_PLAN)["scene"] is None
+    leaked = _uni_roi_plan(adlabScene=0, scene="uni")
+    assert qc.norm_row(leaked)["marketing_roi"] is None
+    assert qc.norm_row({"id": "1", "adlabScene": 1})["scene"] == "overall"
+
+
+def test_uni_roi_snapshot_shows_marketing_roi_and_blank_material_basic(tmp_path, clock):
+    fake = RealQc()
+    fake.plan = _uni_roi_plan()
+    fake.tables = {"plan-live-videos": copy.deepcopy(UNI_ROI_VIDEOS), "boost-tasks": [], "search-boost-tasks": []}
+    engine = make_engine(tmp_path, fake, clock)
+    snap = engine.snapshot(fresh=True, png="auto")
+    plan = snap["plan"]
+    assert snap["problems"] == [] and snap["png_path"]
+    assert (plan["scene"], plan["marketing_roi"], plan["marketing_cost"], plan["marketing_settle_amount"]) == (
+        "overall", 3.01, 302.5, 910.0)
+    assert (plan["roi_goal"], plan["overall_net_roi"]) == (17.8, 9.88)
+    assert "综合营销ROI 3.01" in snap["summary_text"] and "净ROI 9.88" in snap["summary_text"]
+    assert plan["basic"]["basic_cost"] == 980.2 and plan["basic"]["basic_net_roi"] == 16.12   # 计划级基础口径照常
+    assert [v["basic_cost"] for v in snap["videos"]] == [None, None]                           # 素材基础口径留空，不是 0
+    assert [v["cost"] for v in snap["videos"]] == [120.5, 60.0]
+    # 综合营销 ROI 读不到：写「—」，不拿净 ROI 顶
+    gap = _uni_roi_plan()
+    gap["stats"]["overallMarketing"]["overall"]["roi"] = None
+    fake.plan = gap
+    assert "综合营销ROI —" in engine.snapshot(fresh=True)["summary_text"]
+
+
+def test_uni_roi_marketing_roi_survives_the_snapshot_cache_roundtrip(tmp_path, clock):
+    fake = RealQc()
+    fake.plan = _uni_roi_plan()
+    engine = make_engine(tmp_path, fake, clock)
+    fresh = engine.snapshot(fresh=True)
+    again = engine.snapshot()
+    assert again["from_cache"] and again["plan"]["marketing_roi"] == fresh["plan"]["marketing_roi"] == 3.01
+
+
+def test_default_scene_plan_snapshot_is_unchanged(tmp_path, clock):
+    fake = RealQc()
+    fake.plan = copy.deepcopy(REAL_PLAN)
+    snap = make_engine(tmp_path, fake, clock).snapshot(fresh=True)
+    assert not {"scene", "marketing_roi", "marketing_cost", "marketing_settle_amount"} & set(snap["plan"])
+    assert "综合营销" not in snap["summary_text"]
+
+
+def test_uni_roi_card_labels_marketing_roi_and_default_card_has_no_extra_tiles(tmp_path, clock):
+    fake = RealQc()
+    fake.plan = _uni_roi_plan()
+    uni_snap = make_engine(tmp_path, fake, clock).snapshot(fresh=True)
+    fake.plan = copy.deepcopy(REAL_PLAN)
+    default_snap = make_engine(tmp_path / "d", fake, clock).snapshot(fresh=True)
+    labels = []
+    original = render_card._Canvas.text
+
+    def spy(self, xy, text, *a, **k):
+        labels.append(str(text))
+        return original(self, xy, text, *a, **k)
+
+    render_card._Canvas.text = spy
+    try:
+        render_card.render(uni_snap, tmp_path / "uni.png")
+        uni_labels, labels[:] = list(labels), []
+        render_card.render(default_snap, tmp_path / "default.png")
+    finally:
+        render_card._Canvas.text = original
+    assert {"综合营销 ROI", "综合成本"} <= set(uni_labels) and "3.01" in uni_labels
+    assert not any("综合" in t for t in labels)
+
+
+def test_uni_roi_plan_roi_guards_compare_new_target_with_old_target(tmp_path, clock):
+    """护栏比的是新旧两个目标，和实际净 ROI / 综合营销 ROI 无关：乘方与全域同一把尺。"""
+    fake = RealQc()
+    fake.plan = _uni_roi_plan(roi2Goal=16.5)
+    engine = make_engine(tmp_path, fake, clock)
+    card = engine.prepare("plan_roi", {"to": 16.0})
+    checks = {c["rule"]: c for c in card["checks"]}
+    assert checks["roi_drop_step"]["passed"] and checks["roi_floor"]["passed"]
+    assert "0.5" in checks["roi_drop_step"]["detail"]
+    refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "plan_roi", {"to": 15.9})
+
+
 # ---- v2：三表竖屏 PNG 战报 ------------------------------------------------------------------------------------------
 
 def test_render_card_v2_three_table_png_and_alert_summary(tmp_path, fake, clock):

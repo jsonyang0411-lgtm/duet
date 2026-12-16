@@ -695,3 +695,15 @@ def test_stale_snapshot_says_zero_orders_but_fresh_read_has_orders_no_card(rig):
     voided = rig.store.get("Q1")                                        # 已生成的单作废，不能被「确认 Q1」批掉
     assert voided is not None and voided["status"] == "cancelled"
     assert rig.sentinel._prior_stop(NOBID) is None                      # 作废的单不挡后续止损
+
+
+def test_summary_md_labels_marketing_roi_for_uni_roi_plan(rig):
+    """乘方大计划的复盘：ROI 目标写明对照综合营销 ROI；全域计划的复盘行不变。"""
+    from test_live_ops_engine import REAL_PLAN, _uni_roi_plan
+    rig.fake.plan = _uni_roi_plan()
+    snap = rig.engine.snapshot(fresh=True)
+    md = rig.sentinel._summary_md({"day": "2026-12-08"}, snap, rig.engine.ledger())
+    assert "综合营销 ROI 3.01｜ROI 目标 17.8（对照综合营销 ROI）" in md
+    rig.fake.plan = copy.deepcopy(REAL_PLAN)
+    md = rig.sentinel._summary_md({"day": "2026-12-08"}, rig.engine.snapshot(fresh=True), rig.engine.ledger())
+    assert "综合营销" not in md and "支付 ROI 11.42｜ROI 目标 19.15" in md

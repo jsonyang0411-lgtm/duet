@@ -370,6 +370,12 @@ def norm_row(row: dict) -> dict:
     stats = row.get("stats") if isinstance(row.get("stats"), dict) else {}
     overall = next((o for o in (stats.get("overall"), row.get("overall")) if isinstance(o, dict)), {})   # 整体口径（含追投）
     basic_raw = next((b for b in (stats.get("basic"), row.get("basic")) if isinstance(b, dict)), {})
+    # 乘方（adlabScene 1）：ROI 目标对照的是综合营销 ROI（stats.overallMarketing.overall.roi），不是净成交 ROI
+    scene_text, ad_scene = _word(row.get("scene")), _number(row.get("adlabScene"))
+    scene = "overall" if (scene_text == "overall" or ad_scene == 1) else \
+        "uni" if (scene_text == "uni" or ad_scene == 0) else None
+    marketing = stats.get("overallMarketing") if isinstance(stats.get("overallMarketing"), dict) else {}
+    marketing_overall = marketing.get("overall") if isinstance(marketing.get("overall"), dict) and scene == "overall" else {}
     basic = None
     if basic_raw:
         basic = {
@@ -414,6 +420,10 @@ def norm_row(row: dict) -> dict:
         "cpm": _pick(row, ("cpm", "cpmYuan"), ("cpm",)),
         "ctr": _pick(row, ("ctr", "ctrPercent"), ("ctr",)),
         "basic": basic,
+        "scene": scene,
+        "marketing_roi": _number(marketing_overall.get("roi")),
+        "marketing_cost": _number(marketing_overall.get("costYuan")),
+        "marketing_settle_amount": _number(marketing_overall.get("settleAmountYuan")),
         "material": material,
         "duration_hours": duration,
         "start_time": _number(row.get("startTime")),
@@ -822,6 +832,7 @@ def _cached_norm_row(row: dict, is_plan: bool = False) -> dict:
             "budgetYuan": row.get("budget"),
             "bidYuan": row.get("bid"),
             "roi2Goal": row.get("roi_goal", row.get("roi")),
+            "adlabScene": 1 if row.get("scene") == "overall" else None,
             "materials": ([{"id": row["video_id"], "name": row.get("video_label") or ""}] if row.get("video_id") else []),
             "material": row.get("material"),
             "durationHours": row.get("duration_hours"),
@@ -835,6 +846,10 @@ def _cached_norm_row(row: dict, is_plan: bool = False) -> dict:
             }}
             if row.get("basic"):
                 mapped["stats"]["basic"] = row["basic"]
+            if row.get("scene") == "overall":
+                mapped["stats"]["overallMarketing"] = {"overall": {
+                    "roi": row.get("marketing_roi"), "costYuan": row.get("marketing_cost"),
+                    "settleAmountYuan": row.get("marketing_settle_amount")}}
         else:
             mapped["cost"] = row.get("cost")
             mapped["orders"] = row.get("orders")
@@ -1950,11 +1965,15 @@ class Engine:
                      "status_text": main["status_text"], "roi_goal": main["roi"],
                      "budget": main["budget"], "overall_cost": main["cost"], "overall_orders": main["orders"],
                      "overall_pay_roi": main["pay_roi"], "overall_net_roi": main["net_roi"],
-                     "overall_gmv": main.get("gmv"), "basic": basic},
+                     "overall_gmv": main.get("gmv"), "basic": basic,
+                     **({"scene": "overall", "marketing_roi": main["marketing_roi"],
+                         "marketing_cost": main["marketing_cost"],
+                         "marketing_settle_amount": main["marketing_settle_amount"]} if main["scene"] == "overall" else {})},
             "deltas": deltas, "heat_groups": heat_groups, "boost_summary": boost_summary,
             "heat_tasks": heat_tasks, **{**extra, "videos": videos}, "alerts": alerts, "problems": problems,
             "summary_text": (f"{now.strftime('%H:%M')} 直播快报｜消耗 ¥{shown(main['cost'])} / "
                              f"{shown(main['orders'])}单 / 净ROI {shown(main['net_roi'])}｜"
+                             f"{'综合营销ROI ' + shown(main['marketing_roi']) + '｜' if main['scene'] == 'overall' else ''}"
                              f"追投 在投 {active} / 总 {len(heat_tasks)}｜预警 {len(alerts)} 条"),
             "png_path": None,
         }
