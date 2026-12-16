@@ -1226,6 +1226,45 @@ def test_render_card_v2_three_table_png_and_alert_summary(tmp_path, fake, clock)
     assert any(a["summary"].startswith("#3 已花 ¥35 · 0单｜铺底-") for a in snap["alerts"])
 
 
+REAL_LONG_NAMES = ("放量-报童7素材-100-2h-1215", "放量-报童7素材-150-2.5h-1215", "叠投-直播间画面-100-12h-1215-1")
+
+
+def test_fit_name_keeps_budget_duration_tail_and_distinguishes_rows():
+    canvas = render_card._Canvas(100)
+    font = canvas.font(25)
+    width = 215  # 表 3 编号列 280 扣掉「#210 」之后的实际可用宽度
+    out = [canvas.fit_name(name, font, width) for name in REAL_LONG_NAMES]
+    for text, tail in zip(out, ("100-2h", "150-2.5h", "100-12h-1")):
+        assert tail in text and "…" in text and "1215" not in text
+        assert canvas.draw.textlength(text, font=font) <= width
+    assert out[0].startswith("放量") and out[2].startswith("叠投")
+    assert len(set(out)) == 3
+    # 同组叠投靠末尾序号区分
+    assert canvas.fit_name("叠投-直播间画面-100-12h-1215-2", font, width) != out[2]
+
+
+def test_fit_name_short_names_untouched_and_no_tail_falls_back():
+    canvas = render_card._Canvas(100)
+    font = canvas.font(25)
+    for name in ("叠投-爵士-100-1h", "控本-爵士-200", "放量-画面-200-2h"):
+        assert canvas.fit_name(name, font, 215) == name
+    # 宽度够时带日期的名字也原样不截
+    assert canvas.fit_name("放量-A-100-2h-1215", font, 400) == "放量-A-100-2h-1215"
+    # 没有预算段的超长名字退回普通截断，不报错
+    plain = canvas.fit_name("这是一个特别特别长而且没有任何数字段的任务名称", font, 215)
+    assert plain.endswith("…") and canvas.draw.textlength(plain, font=font) <= 215
+
+
+def test_render_card_table3_long_task_names_render(tmp_path, fake, clock):
+    fake.plan = copy.deepcopy(REAL_PLAN)
+    for i, name in enumerate(REAL_LONG_NAMES):
+        fake.tasks[f"9012360{i}"] = _real_task(f"9012360{i}", name, "nobid", 35.0 + i, 0, 100)
+    engine = make_engine(tmp_path, fake, clock)
+    snap = engine.snapshot(fresh=True, png="auto")
+    assert snap["problems"] == [] and snap["png_path"]
+    assert Path(snap["png_path"]).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
 def test_render_card_handles_legacy_snapshot_and_missing_font(tmp_path, engine, monkeypatch):
     legacy = engine.snapshot(fresh=True)
     for key in ("heat_groups", "deltas", "videos", "boost_summary"):
