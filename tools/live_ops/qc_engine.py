@@ -358,6 +358,12 @@ def _yuan(row: dict, name: str) -> Optional[float]:
     return _pick(row, (f"{name}Yuan",)) if f"{name}Yuan" in row else _pick(row, (name,))
 
 
+def _overall_inferred(data: Any) -> bool:
+    """预览结果顶层 ``warnings`` 里有命令行的「乘方推直播间请求体是按全域推断的」警告（boost-start / boost-stop / boost-edit / search-boost-start）。"""
+    warnings = data.get("warnings") if isinstance(data, dict) else None
+    return isinstance(warnings, list) and any(isinstance(w, str) and w.startswith("INFERRED for a 乘方") for w in warnings)
+
+
 def norm_row(row: dict) -> dict:
     """千川读命令的一行 → 引擎只认的那几个字段（读不到的是 None，绝不猜）。"""
     mode_text = _word(row.get("mode")).casefold()
@@ -1582,7 +1588,7 @@ class Engine:
         if failed:
             raise EngineError(EXIT_LIMIT_REJECTED, "被硬风控拦截：" + "；".join(c["detail"] for c in failed),
                               violations=[c["rule"] for c in failed], checks=checks)
-        argvs = []
+        argvs, inferred = [], False
         for command, args in draft["calls"]:                       # 预览：不带 --execute，什么都不写
             result = self.qc(command, args)
             overall = result.data.get("overall") if isinstance(result.data, dict) else None
@@ -1593,7 +1599,10 @@ class Engine:
                 raise EngineError(EXIT_USAGE, f"千川预览不通过（{command}：{overall or '参数被拒'}）", overall=overall)
             if result.code != 0:
                 raise EngineError(EXIT_ERROR_OR_UNCERTAIN, f"千川预览失败（{command}，退出码 {result.code}）")
+            inferred = inferred or _overall_inferred(result.data)
             argvs.append([self.node_bin, "bin/dy.mjs", "qianchuan", command, *args])
+        if inferred and maturity == "ga":                          # 乘方计划的请求体按全域推断、没实抓：复用 plan maturity 降级，commit 现有逻辑照 beta 拦
+            maturity = "beta"
         targets = [{"kind": kind, "plan_id": plan, "id": target, "cost": row["cost"], "orders": row["orders"],
                     "status": row["status"]} for kind, plan, target, row in draft.get("targets", [])]
         fresh = bool(draft.get("fresh"))
@@ -1615,6 +1624,8 @@ class Engine:
         card = [f"【待审批 {plan_id}｜{TITLES[action]}】", *draft["lines"]]
         if shown:
             card.append("风控：" + "｜".join(_mark(c) for c in shown))
+        if inferred:
+            card.append("⚠️ 乘方计划的这个操作还没实抓验证，按试用处理" + ("" if self.limits["runtime"]["allow_beta_execute"] else "，不会执行"))
         if maturity == "beta":
             card.append("⚠️ beta 命令：执行后请到千川页面核对一眼")
         card.append(f"回复「确认 {plan_id}」执行，回复「拒绝 {plan_id}」取消（{minutes}分钟有效，语音无效）")

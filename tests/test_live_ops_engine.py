@@ -1759,3 +1759,64 @@ def test_an_old_cli_without_scene_is_read_without_it(engine, fake, monkeypatch):
     with pytest.raises(qc.EngineError) as e:
         engine.read("uni-live-campaigns", qc.PLAN_LIST_ARGS)
     assert e.value.code == qc.EXIT_USAGE
+
+
+# ---- 乘方计划的推断写命令：预览结果带 INFERRED 警告 → 这张卡按 beta 算 --------------------------------------------------
+
+OVERALL_INFERRED_WARNING = ("INFERRED for a 乘方推直播间 plan: this 一键调速 write was not captured on a 乘方 plan "
+                            "(2026-12-15: ...) — capture it once before relying on it")
+INFERRED_ACTIONS = [
+    ("boost_start", {"budget": 200, "duration": 1, "name": "起量", "target": "buy"}),
+    ("boost_edit", {"task": "1851000000000201", "budget": 300}),
+    ("boost_stop", {"from": "1851000000000201"}),
+    ("search_boost_start", {"budget": 100, "roi": 10, "name": "抢首屏"}),
+]
+
+
+class OverallQc(RealQc):
+    """乘方计划：写命令预览的顶层 ``warnings`` 带命令行的 INFERRED 警告（Douyin-engineering finishWrite 把它放在结果顶层）。"""
+
+    def __init__(self, warnings):
+        super().__init__()
+        self.warnings = warnings
+
+    def __call__(self, argv):
+        result = super().__call__(argv)
+        if argv[3] in ("boost-start", "boost-edit", "boost-stop", "search-boost-start") and "--execute" not in argv:
+            result.data["warnings"] = list(self.warnings)
+        return result
+
+
+@pytest.mark.parametrize("action,params", INFERRED_ACTIONS)
+def test_overall_inferred_preview_warning_downgrades_card_to_beta(tmp_path, clock, action, params):
+    fake = OverallQc([OVERALL_INFERRED_WARNING])
+    engine = make_engine(tmp_path, fake, clock)
+    plan = engine.prepare(action, params)
+    assert plan["maturity"] == "beta" and plan["requires_page_verify"]
+    assert "⚠️ 乘方计划的这个操作还没实抓验证，按试用处理，不会执行" in plan["card_text"]
+    saved = json.loads((engine.plans_dir / f"{plan['plan_id']}.json").read_text(encoding="utf-8"))
+    assert saved["maturity"] == "beta"
+    assert refused(qc.EXIT_LIMIT_REJECTED, approve, engine, plan).extra["violations"] == ["beta_locked"]
+    assert fake.executed() == []
+
+
+def test_overall_inferred_card_says_no_execute_only_while_beta_is_locked(tmp_path, clock):
+    fake = OverallQc([OVERALL_INFERRED_WARNING])
+    limits = copy.deepcopy(LIMITS)
+    limits["runtime"]["allow_beta_execute"] = True
+    engine = make_engine(tmp_path, fake, clock, limits)
+    plan = engine.prepare("boost_start", INFERRED_ACTIONS[0][1])
+    assert "⚠️ 乘方计划的这个操作还没实抓验证，按试用处理" in plan["card_text"] and "不会执行" not in plan["card_text"]
+    assert approve(engine, plan)["state"] == "verified_success"
+
+
+@pytest.mark.parametrize("action,params", INFERRED_ACTIONS)
+def test_global_plan_and_unrelated_warnings_keep_their_maturity(tmp_path, clock, action, params):
+    other = "the platform's own finish flag for this task reads false; it will most likely refuse"
+    for warnings in ([], [other]):
+        fake = OverallQc(warnings)
+        engine = make_engine(tmp_path / str(len(warnings)), fake, clock)
+        plan = engine.prepare(action, params)
+        assert plan["maturity"] == engine.maturity(action) and "实抓验证" not in plan["card_text"]
+    boost_start = make_engine(tmp_path / "ga", OverallQc([]), clock).prepare("boost_start", INFERRED_ACTIONS[0][1])
+    assert boost_start["maturity"] == "ga" and not boost_start["requires_page_verify"]
