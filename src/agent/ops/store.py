@@ -208,6 +208,19 @@ class OpsStore:
                 ids.append(self.record(source, "approved", new, new["state"]))
         return ids
 
+    def add_reason(self, bundle: int, ns: Optional[List[int]], tag: str, reason: str, since: float) -> List[int]:
+        """A reason given after the fact (「取消 5012 口径不对」 after a bare 「取消 5012」): the rows of card ``bundle`` (its items
+        ``ns``, or all) rejected without a reason since ``since`` get this one.  The ids of the rows it went to."""
+        if tag and tag not in TAGS:
+            reason, tag = (f"{tag}：{reason}" if reason else tag), "其他"
+        rows = self._rows("SELECT id, n FROM feedback_events WHERE bundle = ? AND verdict = 'rejected' AND tag = '' AND reason = ''"
+                          " AND at >= ? ORDER BY id", int(bundle), float(since))
+        ids = [int(r["id"]) for r in rows if ns is None or int(r["n"]) in ns]
+        with self._lock:
+            for row_id in ids:
+                self._db.execute("UPDATE feedback_events SET tag = ?, reason = ? WHERE id = ?", (tag, _clip(reason, REASON_MAX), row_id))
+        return ids
+
     def feedback(self, limit: int = 50) -> List[Dict[str, Any]]:
         """The newest feedback rows, newest first."""
         return [dict(r) for r in self._rows("SELECT * FROM feedback_events ORDER BY id DESC LIMIT ?", int(limit))]

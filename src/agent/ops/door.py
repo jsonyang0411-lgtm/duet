@@ -18,6 +18,10 @@ or before his WeChat lines: never two at once, never beside a 「执行」 he ty
 Every result is also told in WeChat (「（工作台）…」), and every settled item is a row of ``feedback_events`` (``store.py``),
 the same for what he settles in WeChat (``ops_wechat_before`` / ``ops_wechat_after`` around his session's turn).
 
+The page is never needed: WeChat says all of it (``wechat.py``).  「取消 5012 口径不对」 is the ordinary 「取消」 with its reason
+kept (said after a bare 「取消 5012」, added to it; once a day a bare 「取消」 is told how); 「改成 5012：新的话」 is the
+console's 「改话术」 and 「改 5012：……」 its 「按你说的改」 (``ops_wechat_change``, the same code with ``source="wechat"``).
+
 ``agent.ops_console.mode`` (only while the console is up; otherwise every card goes to WeChat as before):
 ``wechat_only`` the card as always; ``hybrid`` one line per card; ``console_first`` a 「【待办 N 张】」 line at most every
 ``remind_minutes``.  「看 N」 always shows the whole card.  「工作台」 in his chat answers with the address and a one-time
@@ -31,6 +35,7 @@ import hashlib
 import json
 import re
 import secrets
+import time
 import types
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,10 +45,11 @@ from .. import settings as settings_mod
 from .. import sheetseen
 from ..base import Ctx, wrap_untrusted
 from ..kinds import plain, state_name
-from ..proposals import parse_line
+from ..proposals import parse_line, read_items
 from ..words import CARD_MARK
 from .auth import Auth
 from .store import OpsStore
+from .wechat import Change
 
 JOBS_KEPT = 50
 MARK = "（工作台）"
@@ -52,6 +58,12 @@ BRIEF_TITLES = 2
 REMIND_LINES = 8
 NO_CONSOLE = "工作台没开：要用的话在 config.json 的 agent.ops_console 里把 enabled 设成 true，再重启助手。"
 NOT_UP = "工作台这次没开起来（端口可能被占了，助手窗口里有提示）：卡照旧都发微信。"
+REASON_HINT = ("（想让助手记住为什么不要，回「取消 {b} 口径不对」这样补一句就行。下次也可以不取消直接改：话术回「改成 {b}：新的话」，"
+               "别的回「改 {b}：怎么改」）")
+
+
+def _where(source: str) -> str:
+    return "在工作台" if source == "console" else "在微信里"
 
 
 def ops_word(text: Any) -> bool:
@@ -81,6 +93,7 @@ class ConsoleDoor:
         self._ops_due: set = set()                       # console_first: cards not reminded of yet
         self._ops_remind_at = float("-inf")
         self._ops_picked: set = set()                    # sheets answered on the console (not shown again)
+        self._ops_hint_day = ""                          # the day 「取消」 without a reason last got ``REASON_HINT``
         self.ops_store: Optional[OpsStore] = None
         if self.proposals is None or getattr(self.settings, "db_file", None) is None:
             return
@@ -238,7 +251,8 @@ class ConsoleDoor:
         finally:
             self._save()
 
-    def _ops_check(self, bundle: int, items: List[int], digests: Dict[Any, str]) -> Tuple[str, Dict[int, Dict[str, Any]]]:
+    def _ops_check(self, bundle: int, items: List[int], digests: Dict[Any, str],
+                   source: str = "console") -> Tuple[str, Dict[int, Dict[str, Any]]]:
         """``("", snapshot)`` when every named item still waits and (``digests``) still shows what the page showed; else
         ``(why not, snapshot)``: nothing is done then."""
         snap = self.ops_store.snapshot(bundle) if self.ops_store is not None else {}
@@ -254,12 +268,12 @@ class ConsoleDoor:
             elif digests and str(it.get("digest") or "")[:16] != str(digests.get(n, digests.get(str(n), ""))):
                 problems.append(f"第 {n} 项的预览变了（页面上是旧的）")
         if problems:
-            return "；".join(problems) + "。什么都没动：刷新看最新的再点。", snap
+            return "；".join(problems) + ("。什么都没动：刷新看最新的再点。" if source == "console" else "。什么都没动。"), snap
         return "", snap
 
-    def _ops_line(self, cmd: str, bundle: int, tag: str = "", reason: str = "", record: bool = True) -> str:
-        """One whole-line command through his session, i.e. through ``Proposals.operator_line``; what it did is told in
-        WeChat too, and (``record``) every item it settled is a feedback row."""
+    def _ops_line(self, cmd: str, bundle: int, tag: str = "", reason: str = "", record: bool = True, source: str = "console") -> str:
+        """One whole-line command through his session, i.e. through ``Proposals.operator_line``; (``record``) every item it
+        settled is a feedback row.  From the console what it did is told in WeChat too (from WeChat the caller tells it)."""
         if parse_line(cmd) is None:                       # (built here: never anything but a command; a model never reads it)
             raise ValueError("not a command")
         session = self._operator()
@@ -270,8 +284,9 @@ class ConsoleDoor:
         if session.last_handled is None:                  # (cannot happen: parse_line said it is a command)
             raise RuntimeError("the command went to the model")
         if record and self.ops_store is not None:
-            self.ops_store.record_changes(before, after, "console", tag, reason)
-        self.tell(MARK + out)
+            self.ops_store.record_changes(before, after, source, tag, reason)
+        if source == "console":
+            self.tell(MARK + out)
         return out
 
     def _ops_approve(self, job: Dict[str, Any]) -> str:
@@ -289,16 +304,23 @@ class ConsoleDoor:
         tag, reason = str(job.get("tag") or ""), str(job.get("reason") or "")
         out = self._ops_line(command("取消", bundle, items), bundle, tag, reason)
         if tag or reason:                                 # (his session's model knows why: the next proposal does better)
-            titles = "；".join(plain(snap[n]["title"])[:40] for n in items if n in snap)
-            self._remember(f"店主在工作台驳回了确认卡 #{bundle} 的第 {'、'.join(map(str, items))} 项（{wrap_untrusted(titles)}），"
-                           f"原因：{tag or '其他'}{('，' + reason) if reason else ''}。同样的事以后照他的意思办。")
+            self._ops_note_reason("console", bundle, [snap[n] for n in items if n in snap], tag, reason)
         return out
+
+    def _ops_note_reason(self, source: str, bundle: int, items: List[Dict[str, Any]], tag: str, reason: str) -> None:
+        titles = "；".join(plain(it["title"])[:40] for it in items)
+        nums = "、".join(str(it["n"]) for it in items)
+        verb = "驳回" if source == "console" else "取消"
+        self._remember(f"店主{_where(source)}{verb}了确认卡 #{bundle} 的第 {nums} 项（{wrap_untrusted(titles)}），"
+                       f"原因：{tag or '其他'}{('，' + reason) if reason else ''}。同样的事以后照他的意思办。")
 
     def _ops_item(self, job: Dict[str, Any]) -> Tuple[str, Optional[Dict[str, Any]]]:
         item = self.ops_store.item(int(job["item"])) if self.ops_store is not None else None
+        source = str(job.get("source") or "console")
         if item is None:
-            return "这一项找不到了：刷新看看。", None
-        why, _ = self._ops_check(item["bundle"], [item["n"]], {item["n"]: job.get("digest", "")})
+            return ("这一项找不到了：刷新看看。" if source == "console" else "这一项找不到了。"), None
+        digests = {item["n"]: job.get("digest", "")} if source == "console" else {}   # (WeChat: he answers the card as it is now)
+        why, _ = self._ops_check(item["bundle"], [item["n"]], digests, source)
         return why, (None if why else item)
 
     def _ops_edit_send(self, job: Dict[str, Any]) -> str:
@@ -306,18 +328,21 @@ class ConsoleDoor:
         if item is None:
             return why
         payload = item.get("payload") or {}
+        source = str(job.get("source") or "console")
+        bundle, n = int(item["bundle"]), int(item["n"])
         if item["kind"] != "send" or payload.get("deliver_at"):
-            return "这一项不是现在就发的一条微信：用「按你说的改」那一栏写要怎么改。"
+            return ("这一项不是现在就发的一条微信：用「按你说的改」那一栏写要怎么改。" if source == "console" else
+                    f"#{bundle} 第 {n} 项不是现在就发的一条微信：回「改 {bundle} 的 {n}：……」说要怎么改，助手重新提议。")
         old = "\n\n".join(str(m) for m in payload.get("messages") or [] if str(m))
         new = str(job.get("text") or "").strip()
         if " ".join(new.split()) == " ".join(old.split()):
-            return "话没有改：要发就直接点「批准」。"
+            return "话没有改：要发就直接点「批准」。" if source == "console" else f"话没有改：要发就直接回「执行 {bundle}」。"
         tool = self.registry.get("propose_wechat_send") if self.registry is not None else None
         if tool is None:
-            return "这台电脑上的助手没有发微信的工具：改不了，请在微信里说。"
-        sid = f"console-{secrets.token_hex(6)}"
+            return "这台电脑上的助手没有发微信的工具：改不了，请直接跟助手说。"
+        sid = f"{source}-{secrets.token_hex(6)}"
         ctx = Ctx(settings=self.settings, session=sid, workspace=Path(self.settings.workspace), proposals=self.proposals,
-                  turn=1, by="console")
+                  turn=1, by=source)
         args: Dict[str, Any] = {"chat": payload.get("ref"), "text": new}
         files = [f["path"] for f in payload.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)]
         if files:
@@ -328,11 +353,10 @@ class ConsoleDoor:
         new_bundle = self.ops_store.bundle_of_session(sid)
         new_items = self.ops_store.bundle(new_bundle) if new_bundle else []
         replaced = f"#{new_bundle} 第 {new_items[0]['n']} 项" if new_items else ""
-        bundle, n = int(item["bundle"]), int(item["n"])
-        self._ops_line(command("取消", bundle, [n]), bundle, record=False)
+        self._ops_line(command("取消", bundle, [n]), bundle, record=False, source=source)
         after = self.ops_store.snapshot(bundle).get(n) or item
-        self.ops_store.record("console", "modified", after, after.get("state", ""), before=old, after=new, replaced_by=replaced)
-        self._remember(f"店主在工作台改了确认卡 #{bundle} 第 {n} 项要发的话，改完的新卡是 {replaced}。原来写的：{wrap_untrusted(old)}"
+        self.ops_store.record(source, "modified", after, after.get("state", ""), before=old, after=new, replaced_by=replaced)
+        self._remember(f"店主{_where(source)}改了确认卡 #{bundle} 第 {n} 项要发的话，改完的新卡是 {replaced}。原来写的：{wrap_untrusted(old)}"
                        f" 他改成：{wrap_untrusted(new)} 以后同样的话照他的写法。")
         filed = types.SimpleNamespace(id=sid, ctx=types.SimpleNamespace(turn=1), shown=[])
         card = self._card_of(filed)
@@ -344,17 +368,36 @@ class ConsoleDoor:
         why, item = self._ops_item(job)
         if item is None:
             return why
-        bundle, n, ask = int(item["bundle"]), int(item["n"]), str(job.get("ask") or "")
-        self._ops_line(command("取消", bundle, [n]), bundle, record=False)
-        after = self.ops_store.snapshot(bundle).get(n) or item
-        if after.get("state") != "cancelled":
-            return f"#{bundle} 第 {n} 项没取消掉（现在是「{state_name(after.get('state', ''))}」）：没有重新提议。"
-        shown = "\n".join([str(item["title"])] + [str(x) for x in item.get("lines") or []])
-        self.ops_store.record("console", "modified", after, "cancelled", reason=ask, before=shown)
-        self._operator_turn({"kind": "text", "text": (
-            f"{MARK}店主把确认卡 #{bundle} 第 {n} 项取消了，要你按他的修改重新提议这一项：\n他要改的：{ask}\n"
-            f"原来那一项卡上写的：\n{wrap_untrusted(shown)}\n只改他说的地方，其余照原来的；用原来那个工具重新提议，新的确认卡等他批。")})
-        return f"原来的 #{bundle} 第 {n} 项作废了，已经交给助手按「{ask}」重新提议：新的卡出来会在这里和微信里出现。"
+        reply, said = self._ops_redo_items(int(item["bundle"]), [int(item["n"])], str(job.get("ask") or ""), "console")
+        if said:
+            self._operator_turn({"kind": "text", "text": said})
+        return reply
+
+    def _ops_redo_items(self, bundle: int, ns: List[int], ask: str, source: str) -> Tuple[str, str]:
+        """Cancel these waiting items of card ``bundle`` (each a 「改过」 feedback row with his words): ``(what he is told, what
+        his session's model reads next to propose them again)``; ``(why not, "")`` when nothing was cancelled."""
+        why, snap = self._ops_check(bundle, ns, {}, source)
+        if why:
+            return why, ""
+        self._ops_line(command("取消", bundle, ns), bundle, record=False, source=source)
+        after = self.ops_store.snapshot(bundle)
+        done = [n for n in ns if (after.get(n) or {}).get("state") == "cancelled"]
+        if not done:
+            state = state_name((after.get(ns[0]) or {}).get("state", ""))
+            return f"#{bundle} 第 {'、'.join(map(str, ns))} 项没取消掉（现在是「{state}」）：没有重新提议。", ""
+        shown = []
+        for n in done:
+            text = "\n".join([str(snap[n]["title"])] + [str(x) for x in snap[n].get("lines") or []])
+            self.ops_store.record(source, "modified", after[n], "cancelled", reason=ask, before=text)
+            shown.append(text)
+        nums = "、".join(map(str, done))
+        one = len(done) == 1
+        said = (f"{MARK if source == 'console' else ''}店主{'' if source == 'console' else '在微信里'}把确认卡 #{bundle} 第 {nums} 项取消了，"
+                f"要你按他的修改重新提议{'这一项' if one else '这几项'}：\n他要改的：{ask}\n"
+                f"原来{'那一项' if one else '这几项'}卡上写的：\n{wrap_untrusted(chr(10).join(shown))}\n"
+                "只改他说的地方，其余照原来的；用原来那个工具重新提议，新的确认卡等他批。")
+        where = "：新的卡出来会在这里和微信里出现" if source == "console" else "，新的确认卡等你批"
+        return f"原来的 #{bundle} 第 {nums} 项作废了，已经交给助手按「{ask[:40]}」重新提议{where}。", said
 
     def _ops_picks_job(self, job: Dict[str, Any]) -> str:
         pid = str(job.get("pick") or "")
@@ -400,14 +443,72 @@ class ConsoleDoor:
         except Exception:                                 # (a feedback row is never worth his approval)
             return 0, {}
 
-    def ops_wechat_after(self, before: Tuple[int, Dict[int, Dict[str, Any]]], handled: bool) -> None:
+    def ops_wechat_after(self, before: Tuple[int, Dict[int, Dict[str, Any]]], handled: bool, said: Any = "",
+                         tag: str = "", reason: str = "") -> str:
+        """After his session's turn: what his 「执行」/「取消」 settled is a feedback row (with the reason of a 「取消 N 口径不对」:
+        ``wechat.parse_reason``).  Returns a line for his answer ("" for none): the reason taken; or, said again after a bare
+        「取消 N」, the reason added to that cancel; or, once a day after a bare 「取消」, how to give one."""
         bundle, snap = before
         if not bundle or not snap or not handled or self.ops_store is None:
-            return
+            return ""
         try:
-            self.ops_store.record_changes(snap, self.ops_store.snapshot(bundle), "wechat")
+            after = self.ops_store.snapshot(bundle)
+            self.ops_store.record_changes(snap, after, "wechat", tag, reason)
+            cancelled = [after[n] for n, old in sorted(snap.items())
+                         if old.get("state") == "proposed" and (after.get(n) or {}).get("state") == "cancelled"]
+            if not (tag or reason):
+                return self._ops_hint(bundle) if cancelled else ""
+            why = f"{tag}{('：' + reason) if reason else ''}"
+            if cancelled:
+                self._ops_note_reason("wechat", bundle, cancelled, tag, reason)
+                return f"原因记下了（{why}），以后同样的事照这个办。"
+            cmd = parse_line(said)
+            items = list(cmd[2]) if cmd is not None and cmd[2] is not None else None
+            since = self.clock() - float(self.ops_cfg()["recent_hours"]) * 3600.0
+            ids = self.ops_store.add_reason(bundle, items, tag, reason, since)
+            if ids:
+                late = [it for it in after.values() if items is None or it["n"] in items]
+                self._ops_note_reason("wechat", bundle, [it for it in late if it.get("state") == "cancelled"], tag, reason)
+                return f"#{bundle} 之前已经取消了，原因补记上了（{why}）。"
         except Exception as e:
             self.log(f"审批反馈没记上（{type(e).__name__}）")
+        return ""
+
+    def _ops_hint(self, bundle: int) -> str:
+        day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+        if self._ops_hint_day == day:
+            return ""
+        self._ops_hint_day = day
+        return REASON_HINT.format(b=bundle)
+
+    def ops_wechat_change(self, change: Change) -> Tuple[str, str]:
+        """His 「改成 N：新的话」 / 「改 N：……」 (``wechat.parse_change``), on his own thread: ``(what he is told, what his
+        session's model reads next)``.  「改成」: the console's 「改话术」 (a new card, the old item cancelled; nothing for the
+        model); 「改」: the console's 「按你说的改」 (the items cancelled, his words and what they said for the model)."""
+        if self.ops_store is None or self.proposals is None:
+            return "这台电脑上的助手读不了确认卡：请直接跟助手说要怎么改。", ""
+        bundle = int(change.bundle)
+        snap = self.ops_store.snapshot(bundle)
+        if not snap:
+            return f"没有 #{bundle} 这张确认卡：什么都没动。", ""
+        waiting = [n for n, it in sorted(snap.items()) if it["state"] == "proposed"]
+        if change.items:
+            cmd = parse_line(f"取消 {bundle} 的 {change.items}")
+            ns, why = read_items(cmd[2].tokens, set(snap)) if cmd is not None and cmd[2] is not None else ([], "看不懂是哪几项")
+            if why:
+                return f"{why}：什么都没动。", ""
+        else:
+            ns = waiting
+        if not ns:
+            return f"#{bundle} 上没有还在等批的项了：要改请直接跟助手说。", ""
+        if not change.text:
+            return self._ops_redo_items(bundle, ns, change.words, "wechat")
+        if len(ns) > 1:
+            sends = [n for n in ns if snap[n]["kind"] == "send" and not (snap[n].get("payload") or {}).get("deliver_at")]
+            if change.items or len(sends) != 1:
+                return f"#{bundle} 上有 {len(ns)} 项在等批：回「改成 {bundle} 的 {ns[0]}：新的话」说改哪一项。", ""
+            ns = sends
+        return self._ops_edit_send({"source": "wechat", "item": snap[ns[0]]["id"], "text": change.words}), ""
 
     def ops_link(self) -> str:
         """The answer to 「工作台」."""

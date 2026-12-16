@@ -98,6 +98,7 @@ from .lookmsg import FIRST_LOOK, PART_CHARS, STANDING_RULES, first_message, part
 from .loop import NOTE, Session, fence_card
 from .marking import Marking
 from .ops.door import ConsoleDoor, ops_word
+from .ops.wechat import parse_change, parse_reason
 from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
@@ -224,6 +225,14 @@ def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
     return f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"
 
 
+def _quoted_card(quote: Any) -> Optional[int]:
+    """The number of the code-sent confirmation card a line quotes (any part of it), else None."""
+    if not isinstance(quote, str) or not quote.lstrip().startswith(CARD_MARK):
+        return None
+    found = _QUOTE_BUNDLE.search(quote)
+    return int(next(g for g in found.groups() if g)) if found else None
+
+
 def _parse_card_command(text: Any) -> Optional[str]:
     """Whole-line, code-only card management command from the operator."""
     if not isinstance(text, str) or "\n" in text or "\r" in text or len(text) > 20:
@@ -306,7 +315,9 @@ def _is_approval_line(line: dict) -> bool:
             or (not has_quote and _parse_short_approval(text) is not None)
             or parse_switch_cmd(text) is not None
             or parse_autonomy_cmd(text) is not None
-            or ops_word(text))
+            or ops_word(text)
+            or parse_reason(text, _quoted_card(quote)) is not None       # (P14 补: 「取消 N 口径不对」「改成 N：…」「改 N：…」
+            or parse_change(text, _quoted_card(quote)) is not None)      #  cancel a card's items: alone, and never when late)
 BETWEEN_SEC = 1.0                                   # the feed is not polled again before a look when it was polled this recently
 NOTICES_PER_LOOK = 3                                # notify_operator messages of one look; the rest are joined to the last
 LOOK_TRIES = 5                                      # a chat that cannot be read is tried this often, then the operator is told
@@ -2543,6 +2554,7 @@ class Watcher(ConsoleDoor, Marking):
 
     def _operator_turn_in_context(self, line: dict) -> None:
         note = str(line.get("age_note") or "")                       # (``_operator_lines``: his words are older than they look)
+        feedback = ("", "")                                          # (P14 补: the reason of his 「取消 N 口径不对」)
         if isinstance(line.get("batch"), list):
             said, images = self._coalesced_input(line["batch"])
             if not said:
@@ -2550,6 +2562,7 @@ class Watcher(ConsoleDoor, Marking):
         else:
             kind, text, images = line.get("kind"), line.get("text"), []
             if kind in ("text", "link") and isinstance(text, str) and text.strip():
+                quoted = _quoted_card(line.get("quote"))
                 if ops_word(text):                                   # (P14: the console's address and a one-time login link)
                     return self.tell(self.ops_link())
                 card_action = _parse_card_command(text)
@@ -2571,9 +2584,19 @@ class Watcher(ConsoleDoor, Marking):
                     return self._ignore_cmd(*ignore)
                 link = _parse_link_cmd(text)
                 said = None if link is not None else resolve_quoted_approval(text, line.get("quote"))
+                why = parse_reason(text, quoted) if link is None and said is None else None   # (P14 补: what the console's
+                change = parse_change(text, quoted) if link is None and said is None and why is None else None   # buttons do)
                 if link is not None:                                 # (「连第1个」: his answer to a parcel's candidate chats)
                     said = self._link_candidate(*link)
                     if said is None:
+                        return
+                elif why is not None:                                # (「取消 5012 口径不对」: the 「取消」, the reason kept)
+                    said, feedback = why.cmd, (why.tag, why.reason)
+                elif change is not None:                             # (「改成 5012：…」「改 5012：…」)
+                    reply, said = self.ops_wechat_change(change)
+                    if reply:
+                        self.tell(reply)
+                    if not said:
                         return
                 elif said is None:
                     bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
@@ -2603,6 +2626,7 @@ class Watcher(ConsoleDoor, Marking):
                                                                     # marked ignore in the same turn: wechat_tools._chat_scope)
         coded = False
         settled: Tuple[int, Dict[int, Any]] = (0, {})
+        taken = ""
         try:
             with self._op_lock, self._keepalive():
                 settled = self.ops_wechat_before(said) if not images else settled   # (P14: what his 「执行」/「取消」 settles is a feedback row)
@@ -2611,7 +2635,7 @@ class Watcher(ConsoleDoor, Marking):
                 finally:                                            # (numbers only, taken under the lock: the next turn starts them again)
                     if context.meter is not None and session.last_handled is None:
                         context.meter.took(session.stats)
-                    self.ops_wechat_after(settled, session.last_handled is not None)
+                    taken = self.ops_wechat_after(settled, session.last_handled is not None, said, *feedback)
         except ModelError as e:
             out, coded = f"没有答上来：{e.text}", True
         except Exception as e:
@@ -2626,6 +2650,8 @@ class Watcher(ConsoleDoor, Marking):
         with self._state_lock:
             self._apply_marks("operator", session.ctx.unlinked)      # (a chat_scope of this turn takes effect now)
         handled = session.last_handled is not None                  # (an approval: its answer was written by code)
+        if handled and taken and not out.startswith(CARD_MARK + "\n"):
+            out = f"{out}\n{taken}"                                 # (P14 补: the reason taken, or how to give one)
         card = "" if handled else self._card_of(session)
         if card and not coded and self._try_auto_schedule(session):  # (full automation: a send for later he just asked for is put on the schedule)
             card = self._card_of(session)
