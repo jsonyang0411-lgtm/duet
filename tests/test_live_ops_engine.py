@@ -1235,12 +1235,16 @@ def test_fit_name_keeps_budget_duration_tail_and_distinguishes_rows():
     width = 215  # 表 3 编号列 280 扣掉「#210 」之后的实际可用宽度
     out = [canvas.fit_name(name, font, width) for name in REAL_LONG_NAMES]
     for text, tail in zip(out, ("100-2h", "150-2.5h", "100-12h-1")):
-        assert tail in text and "…" in text and "1215" not in text
+        assert tail in text and "1215" not in text
         assert canvas.draw.textlength(text, font=font) <= width
-    assert out[0].startswith("放量") and out[2].startswith("叠投")
+    # 组标题已写类型，名字让位给商品：「放量-」「叠投-」去掉，商品名尽量留
+    assert out[0].startswith("报童") and out[1].startswith("报童") and out[2].startswith("直播")
     assert len(set(out)) == 3
     # 同组叠投靠末尾序号区分
     assert canvas.fit_name("叠投-直播间画面-100-12h-1215-2", font, width) != out[2]
+    # 时长段后面隔了别的词，末尾日期照样去掉，尾部不被挤没
+    assert "150-2h" in canvas.fit_name("放量-新报童单素材-150-2h-加叠-1215", font, width)
+    assert canvas.fit_name("拉飞-画面-小通投-出价51-1215", font, width).endswith("-出价51")
 
 
 def test_fit_name_short_names_untouched_and_no_tail_falls_back():

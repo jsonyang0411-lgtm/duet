@@ -116,11 +116,19 @@ class _Canvas:
         name = str(name)
         if self.draw.textlength(name, font=font) <= width:
             return name
-        name = re.sub(r"(?<=\d)h-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=-\d+$|$)", "h", name)
+        # 前面已有带数字的参数段（时长 2h、预算 100、出价51）才认末尾的 -MMDD 是日期，「控本-爵士-1000」这类不动
+        if re.search(r"-[^-]*\d[^-]*-(?:[^-]+-)*(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:-\d+)?$", name):
+            name = re.sub(r"-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=-\d+$|$)", "", name)
+        if self.draw.textlength(name, font=font) <= width:
+            return name
+        # 表 3 按组分了标题，开头的类型词（放量 / 叠投…）是重复信息，让位给商品名
+        name = re.sub(r"^(?:放量|叠投|加叠|铺底|控本)-(?=.)", "", name)
         if self.draw.textlength(name, font=font) <= width:
             return name
         parts = name.split("-")
         cut = next((i for i, p in enumerate(parts) if i > 0 and re.fullmatch(r"\d+(?:\.\d+)?", p)), None)
+        if cut is None and len(parts) > 2 and re.search(r"\d", parts[-1]):   # 控本「…-出价51」：留最后一个带数字的段
+            cut = len(parts) - 1
         if cut is None:
             return self.fit(name, font, width)
         head, tail = "-".join(parts[:cut]), "-" + "-".join(parts[cut:])
