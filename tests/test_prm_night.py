@@ -418,7 +418,7 @@ def test_a_draft_short_of_its_files_or_without_its_platform_action_waits(bot):
     whole = pending_packet(bot, {**SHORT, "attachments_to_send": ["assets/a.txt", "assets/b.txt"],
                                  "attachments_missing": []}, files=[("a.txt", b"a"), ("b.txt", b"b")])
     assert state(whole) == GOES
-    over = {**block(), "action": {**platforms.check_action(DESIGNATED), "commission_rate": "26"}}
+    over = {**block(), "action": {**platforms.check_action(DESIGNATED), "commission_rate": "31"}}
     refused = drafted(bot, {**reply("money", "专属佣金设好啦～"), "platform": over})
     assert state(refused) == WAITS and refused["tool"] == "message.send"
     assert refused["meta"]["night_held"] == "平台动作被去掉了，回复是按执行成功写的"

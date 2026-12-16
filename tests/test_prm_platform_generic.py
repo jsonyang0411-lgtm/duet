@@ -109,7 +109,7 @@ def with_argv(raw, *argv, **more):
     (with_argv(CREATE, *CREATE["argv"][:3], "--long-term=true"), "bad_argv"),
     (with_argv(CREATE, *CREATE["argv"][:3]), "missing_flag"),
     (with_argv(CREATE, CREATE["argv"][0], CREATE["argv"][1], f"--item={XHS_ITEM}:25.01", "--long-term"), "bad_rate"),
-    (with_argv(CREATE, CREATE["argv"][0], CREATE["argv"][1], f"--item={XHS_ITEM}:30", "--long-term"), "over_limit"),
+    (with_argv(CREATE, CREATE["argv"][0], CREATE["argv"][1], f"--item={XHS_ITEM}:31", "--long-term"), "over_limit"),
     (with_argv(CREATE, CREATE["argv"][0], CREATE["argv"][1], f"--item={XHS_ITEM}:25/30", "--long-term"), "bad_items"),
     (with_argv(CREATE, CREATE["argv"][0], CREATE["argv"][1], f"--item={XHS_ITEM}:25,{XHS_ITEM}:20", "--long-term"),
      "bad_items"),
@@ -119,7 +119,7 @@ def with_argv(raw, *argv, **more):
     (with_argv(DESIGNATED, f"--id={DY_ITEM}", f"--uid={DY_UID},5100000000000003", "--to=20"), "bad_uid"),
     (with_argv(DESIGNATED, f"--id={DY_ITEM}", f"--uid={DY_UID}", "--to=20/30"), "bad_rate"),
     (with_argv(DESIGNATED, f"--id={DY_ITEM}", f"--uid={DY_UID}", "--to=25.5"), "bad_rate"),
-    (with_argv(DESIGNATED, f"--id={DY_ITEM}", f"--uid={DY_UID}", "--to=26"), "over_limit"),
+    (with_argv(DESIGNATED, f"--id={DY_ITEM}", f"--uid={DY_UID}", "--to=31"), "over_limit"),
     ({**CREATE, "argv": "--name=x --long-term"}, "bad_argv"),
     ({**CREATE, "then": [{"read": "xhs.anything"}]}, "bad_then"),
     ({**DESIGNATED, "then": [{"read": "xhs.plan_code"}]}, "bad_then"),
@@ -206,9 +206,12 @@ def test_a_creator_id_nobody_read_or_gave_is_blocked(node, cfg):
 
 
 def test_a_flag_of_25_and_a_body_of_30_is_blocked(node, cfg):
-    node.rules(xhs_rules(rate="30"))
+    node.rules(xhs_rules(rate="31"))                # (over the company's cap: 30 since 2026-12-16)
     out = preview(cfg)
     assert out["verdict"] == "error" and "超过上限" in texts(out)
+    node.rules(xhs_rules(rate="30"))
+    out = preview(cfg)
+    assert out["verdict"] == "error" and "对不上" in texts(out)
     node.rules(xhs_rules(rate="20"))
     out = preview(cfg)
     assert out["verdict"] == "error" and "对不上" in texts(out)

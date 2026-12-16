@@ -98,7 +98,7 @@ def test_unknown_numbers_and_items_that_cannot_run_execute_nothing(env, node):
 
 def test_a_commission_over_the_cap_never_becomes_a_proposal(env, node):
     node.rules([PREVIEW, DONE])
-    out = env.call("propose_platform_action", designated(rate=26))
+    out = env.call("propose_platform_action", designated(rate=31))
     assert out.error and "上限" in out.text and "什么都没做" in out.text
     assert env.rows() == [] and node.calls() == [] and env.proposals.card("s1", env.turn) == ""
 

@@ -94,7 +94,7 @@ def test_each_action_is_normalised_and_typed():
     ({**DESIGNATED, "commission_rate": 20.5}, "bad_rate"),               # whole percents only on 百应
     ({**DESIGNATED, "commission_rate": 0}, "bad_rate"),
     ({**DESIGNATED, "commission_rate": True}, "bad_rate"),
-    ({**DESIGNATED, "commission_rate": 26}, "over_limit"),               # 公司定的上限 25%
+    ({**DESIGNATED, "commission_rate": 31}, "over_limit"),               # 公司定的上限 30%（2026-12-16 起）
     ({**PLAN, "commission_rate": 12.55}, "bad_rate"),
     ({**PLAN, "commission_rate": 81}, "bad_rate"),
     ({**PLAN, "creator_platform_id": "--execute"}, "bad_creator"),
@@ -130,9 +130,9 @@ def test_what_does_not_fit_is_refused(raw, code):
 
 
 def test_the_mac_can_lower_the_commission_cap_but_not_raise_it():
-    assert platforms.check_action({**DESIGNATED, "commission_rate": 25}, limits={"max_commission_rate": 70})
+    assert platforms.check_action({**DESIGNATED, "commission_rate": 30}, limits={"max_commission_rate": 70})
     with pytest.raises(ActionError) as e:
-        platforms.check_action({**DESIGNATED, "commission_rate": 26}, limits={"max_commission_rate": 70})
+        platforms.check_action({**DESIGNATED, "commission_rate": 31}, limits={"max_commission_rate": 70})
     assert e.value.code == "over_limit"
     with pytest.raises(ActionError):
         platforms.check_action(DESIGNATED, limits={"max_commission_rate": 10})
@@ -162,8 +162,10 @@ def test_the_schema_is_the_drafts_optional_field():
     assert SCHEMA["properties"]["platform_action"] is platforms.ACTION_SCHEMA
     assert "platform_action" not in SCHEMA["required"]
     # (微信小店's two, 2026-12-09, only in the schema of a job that may name them: platforms.wx_schema)
-    assert set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"]) == set(platforms.ACTIONS) - set(platforms.WX_ACTIONS)
-    params = {p for spec in platforms.ACTIONS.values() for p in (*spec["required"], *spec["optional"])}
+    assert set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"]) == (set(platforms.ACTIONS) - set(platforms.WX_ACTIONS)
+                                                                     - set(platforms.AGENT_ACTIONS))     # (2026-12-16)
+    params = {p for name, spec in platforms.ACTIONS.items() if name not in platforms.AGENT_ACTIONS
+              for p in (*spec["required"], *spec["optional"])}          # (the assistant's two: not an old bot's)
     assert params | {"action", "note"} == set(platforms.ACTION_SCHEMA["properties"])
 
 
@@ -204,7 +206,7 @@ def test_a_platform_is_usable_only_with_its_cli_and_node(node, tmp_path):
     cfg = platforms.config(node.settings(tb=str(tmp_path / "nowhere"), max_commission_rate=15))
     assert set(cfg["dirs"]) == {"xhs", "dy", "jst"} and "tb" in cfg["missing"] and cfg["enabled"]
     assert cfg["limits"]["max_commission_rate"] == 15
-    assert platforms.config(node.settings(max_commission_rate=30))["limits"]["max_commission_rate"] == 25
+    assert platforms.config(node.settings(max_commission_rate=35))["limits"]["max_commission_rate"] == 30
     assert platforms.config({})["enabled"] is False
     assert platforms.find_node(str(node.path)) == str(node.path)
 
@@ -1247,8 +1249,8 @@ def test_the_bot_holds_a_macs_action_to_the_form_and_the_commission_cap(node):
     action = platforms.check_action({**DESIGNATED, "commission_rate": 25}, limits=cfg["limits"])
     block = {"version": 1, "action": action, "verdict": "ready", "run": {"steps": ["designated"]}}
     assert platforms.check_block(block)["action"]["commission_rate"] == "25"
-    with pytest.raises(ActionError):                    # Mac 改过的 worker 交回 26% 也不收
-        platforms.check_block({**block, "action": {**action, "commission_rate": "26"}})
+    with pytest.raises(ActionError):                    # Mac 改过的 worker 交回 31% 也不收
+        platforms.check_block({**block, "action": {**action, "commission_rate": "31"}})
     assert platforms.check_block({**block, "action": platforms.check_action({**CAMPAIGN, "day_budget": 2000},
                                                                          limits=cfg["limits"]),
                                   "run": {"steps": ["create"], "name": "x_1"}})["verdict"] == "ready"

@@ -58,6 +58,7 @@ WHY = {
     "spec_unreadable": "单子文件读不了", "sample_off": "寄样单没开自动", "return_off": "退样单没开自动", "platform_off": "平台动作没开自动",
     "order_kind": "认不出是哪一种单", "commission_over": "佣金超过自动上限", "commission_unknown": "佣金比例读不出",
     "custom_terms": "带了自定的价格 / 库存 / 折扣", "site_review": "选款网站的提交先给你看", "ships_off": "发货通知没开自动",
+    "campaign": "建好的渠道品还要报大促（立减），先给你看",
 }
 
 
@@ -178,6 +179,9 @@ def _platform_why(eff: dict, it: dict) -> str:
             return "commission_over"
     if any(action.get(k) not in (None, "", []) for k in CUSTOM_TERMS):
         return "custom_terms"
+    run = it.get("run") if isinstance(it.get("run"), dict) else {}
+    if run.get("campaign"):                 # (2026-12-16) the 渠道品 also goes into the boss's 大促: a 立减 on top of the 9 折,
+        return "campaign"                   # and no code knows the 锁价款' floors: his 「执行」, never alone
     return ""
 
 

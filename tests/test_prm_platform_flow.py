@@ -614,12 +614,12 @@ def test_a_new_preview_the_bot_does_not_take_keeps_the_old_one_and_says_why(bot)
     packet = drafted(bot, block(verdict="login"))
     assert bot.prm.decide(packet["id"], "repreview")["ok"]
     job = bot.relay.next_job(0, ("prm",))
-    over = {**block(), "action": {**platforms.check_action(DESIGNATED), "commission_rate": "26"}}
+    over = {**block(), "action": {**platforms.check_action(DESIGNATED), "commission_rate": "31"}}
     bot.relay.finish(job["id"], {"ok": True, "text": json.dumps(over, ensure_ascii=False)})
     bot.relay.tick()
     pf = snap(bot)["pending"][0]["platform"]
     assert pf["verdict"] == "login" and not pf["previewing"] and not pf["can_execute"]
-    assert "没过机器人这边的检查" in pf["problems"][0] and "上限 25%" in pf["problems"][0]
+    assert "没过机器人这边的检查" in pf["problems"][0] and "上限 30%" in pf["problems"][0]
 
 
 def test_a_preview_block_that_is_not_one_is_no_draft(bot):
@@ -754,9 +754,9 @@ def test_parse_draft_reads_the_platform_block():
     assert parse_draft(json.dumps(draft())).platform is None
     unpreviewed = parse_draft(json.dumps({**draft(), "platform_action": DESIGNATED}))
     assert unpreviewed.platform["verdict"] == "unavailable"
-    over = {**block(), "action": {**platforms.check_action(DESIGNATED), "commission_rate": "26"}}
+    over = {**block(), "action": {**platforms.check_action(DESIGNATED), "commission_rate": "31"}}
     refused = parse_draft(json.dumps({**draft(), "platform": over}, ensure_ascii=False))
-    assert refused.platform is None and "上限 25%" in refused.platform_refused and refused.reply_draft
+    assert refused.platform is None and "上限 30%" in refused.platform_refused and refused.reply_draft
     assert parse_draft(json.dumps(draft())).platform_refused == ""
 
 

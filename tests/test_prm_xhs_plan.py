@@ -70,10 +70,16 @@ def texts(block) -> str:
 
 # ── the action ────────────────────────────────────────────────────────────
 
-def test_the_shape_names_only_her_xiaohongshu_number_and_the_rate_is_the_cap():
+def test_the_shape_names_only_her_xiaohongshu_number_and_the_rate_is_the_standard():
     assert platforms.check_action(ASK) == {"action": "xhs.direct_plan", "creator_platform_id": XHS_NO,
                                            "items_from": "samples", "commission_rate": "25"}
     assert platforms.check_action(ASK, limits={"max_commission_rate": 20})["commission_rate"] == "20"   # (a Mac's lower cap)
+    # 2026-12-16: the cap is 30, the standard (the rate when none is named) stays 25; 30 only when written
+    assert platforms.check_action({**ASK, "commission_rate": 30})["commission_rate"] == "30"
+    assert platforms.check_action(ASK, limits={"standard_commission_rate": 28})["commission_rate"] == "28"
+    assert platforms.check_action(ASK, limits={"standard_commission_rate": 40})["commission_rate"] == "30"
+    assert platforms.check_action(ASK, limits={"max_commission_rate": 20, "standard_commission_rate": 28})[
+        "commission_rate"] == "20"
     assert platforms.check_action({**ASK, "commission_rate": 22.5})["commission_rate"] == "22.5"
     assert platforms.plan_from_samples(platforms.check_action(ASK))
     assert not platforms.plan_from_samples({"action": "xhs.direct_plan", "item_id": XHS_ITEM})
@@ -86,7 +92,7 @@ def test_the_shape_names_only_her_xiaohongshu_number_and_the_rate_is_the_cap():
     ({**ASK, "creator_platform_id": XHS_BUYER}, "bad_creator"),                 # a userId: her orders say her 小红书号
     ({**ASK, "creator_platform_id": "她 的号"}, "bad_creator"),
     ({**ASK, "items_from": "sample"}, "bad_items_from"),
-    ({**ASK, "commission_rate": 30}, "over_limit"),
+    ({**ASK, "commission_rate": 31}, "over_limit"),
     ({k: v for k, v in ASK.items() if k != "creator_platform_id"}, "missing_param"),
     ({**ASK, "sku_prices": []}, "extra_param"),
 ])

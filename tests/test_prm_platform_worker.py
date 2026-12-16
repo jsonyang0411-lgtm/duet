@@ -98,7 +98,8 @@ def test_a_platform_action_is_previewed_on_the_mac_before_the_draft_goes_back(wo
     assert "--restricted" in call["args"] and "Bash" in call["args"][call["args"].index("--disallowedTools") + 1]
     schema = json.loads(call["args"][call["args"].index("--json-schema") + 1])
     assert schema["properties"]["platform_action"]["properties"]["action"]["enum"] == [
-        a for a in platforms.ACTIONS if a not in platforms.WX_ACTIONS]      # (微信小店's: only a wx job's, 2026-12-09)
+        a for a in platforms.ACTIONS if a not in platforms.WX_ACTIONS     # (微信小店's: only a wx job's, 2026-12-09)
+        and a not in platforms.AGENT_ACTIONS]                             # (2026-12-16: the WeChat assistant's two)
     [preview] = mac.node.calls()
     assert "--execute" not in preview["argv"] and preview["cwd"] == str(mac.node.dirs["dy"].resolve())
     [packet] = bot.prm.store.packets()

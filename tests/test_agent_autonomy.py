@@ -349,6 +349,10 @@ def test_a_platform_action_within_the_limit_is_done_and_one_over_it_waits(tmp_pa
     assert verdict(env(tmp_path, allow_auto_platform={"enabled": False}), [platform(20)]) == ("L2", False, "platform_off")
     assert verdict(env(tmp_path, allow_auto_platform={"max_commission_rate": 20}), [platform(21)]) == ("L2", False, "commission_over")
     assert verdict(env(tmp_path, allow_auto_platform={"actions": ["wx.exclusive_price"]}), [platform(None, action="wx.exclusive_price")]) == ("L1", True, "ok")
+    into = {**platform(None, action="dy.channel_goods", title_prefix="【测试专属】"),          # (2026-12-16) + the boss's 大促
+            "run": {"steps": ["create", "bind"], "campaign": {"id": "7000000000000000001", "discount": 15}}}
+    assert verdict(s, [into]) == ("L2", False, "campaign") and A.why_text("campaign") != "不在自动范围里"
+    assert verdict(s, [{**into, "run": {"steps": ["create", "bind"]}}]) == ("L1", True, "ok")
 
 
 # ── L2 by the notice, and the three modes ──

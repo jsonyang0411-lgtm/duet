@@ -117,7 +117,7 @@ def test_her_running_plan_with_every_coupon_already_is_no_card_but_words(env, mo
     _canned(env, monkeypatch, PLAN, her_plan(), env.platforms.record("VERIFIED_SUCCESS"))
     out = env.call("propose_platform_action", ASKED)
     assert out.error and "不用出确认卡" in out.text and "「达人合作测试计划」" in out.text and "这次要的 2 款都在里面" in out.text
-    assert "买手后台「定向计划」" in out.text and "工具暂不支持修改已有买手券面额，如需调价请在千帆后台手动修改" in out.text
+    assert "买手后台「定向计划」" in out.text and "就提议 xhs.coupon_replace：先结束旧券再按现在的价建新券" in out.text
     assert env.rows() == [] and "buyer-test-01" not in out.text
 
 

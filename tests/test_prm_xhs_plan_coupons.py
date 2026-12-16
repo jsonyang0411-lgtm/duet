@@ -460,8 +460,9 @@ REAL_ITEMS = {"site": "ark", "notFound": [XHS_ITEM3], "items": [
 
 def test_the_item_answer_names_an_item_by_item_name_and_not_found_gives_no_price():
     got = platforms._item_entries(REAL_ITEMS, [XHS_ITEM, XHS_ITEM2, XHS_ITEM3])
-    assert got[XHS_ITEM] == {"min": 39900, "max": 39900, "buyable": True, "title": "测试羊毛贝雷帽 复古款"}
-    assert got[XHS_ITEM2] == {"min": 32900, "max": 35900, "buyable": False, "title": "测试小众药盒帽"}
+    assert got[XHS_ITEM] == {"min": 39900, "max": 39900, "buyable": True, "title": "测试羊毛贝雷帽 复古款",
+                             "skus": None}                                   # ("s1": not a SKU id of 千帆's)
+    assert got[XHS_ITEM2] == {"min": 32900, "max": 35900, "buyable": False, "title": "测试小众药盒帽", "skus": None}
     assert got[XHS_ITEM3]["min"] is None and got[XHS_ITEM3]["gone"]
     branded = {"items": [{"item": {"item_id": XHS_ITEM, "item_name_with_brand_name": "测试牌 测试渔夫帽", "min_price": 100,
                                    "buyable": True}}]}

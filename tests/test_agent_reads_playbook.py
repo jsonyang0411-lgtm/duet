@@ -23,7 +23,7 @@ CARDS = ["00-核心", "01-寄样", "02-对图", "03-退样", "04-口令和专属
 CORE_MAX, CARD_MAX = 60, 80
 WRITE_TOOLS = {"propose_sample_order", "propose_return_order", "propose_platform_action", "propose_doc_fill", "propose_wechat_send", "propose_deck_fill",
                "propose_scheduled_send"}
-ARGUMENTS = {"auto_ok", "append_return_address", "creator_platform_id", "creator_platform", "cost_shop", "repeat_ok", "same_name_ok", "sku_id", "still_out", "items_from", "item_id"}      # (fields of a spec or a tool)
+ARGUMENTS = {"auto_ok", "append_return_address", "creator_platform_id", "creator_platform", "cost_shop", "repeat_ok", "same_name_ok", "sku_id", "still_out", "items_from", "item_id", "channel_id"}      # (fields of a spec or a tool)
 FILES = {"claude_relay", "plan_rules"}                                                      # (path words of 来源)
 
 
