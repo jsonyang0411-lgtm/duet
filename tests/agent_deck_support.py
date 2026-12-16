@@ -10,8 +10,10 @@ slide_* answer is ``{"data": {…}, "trace_id": …}``; ``manage.query_file_info
 a LOWER-CASE ``type``, ``text`` (ending with ``\\r``), ``bounds`` in points (all 0 for a box inherited from the layout); a table
 shape has NO cells in it: ``slide_get_text`` of the table shape without row / col answers ``cells`` (all of them, with
 ``is_merge_continue``); ``slide_get_text`` has ``text`` and ``length`` (UTF-16, the final ``\\r`` counted);
-``slide_find_text`` has ``matches``; ``slide_get_table_info`` does not exist (calling it is an error).  The WRITE tools were not seen:
-what the fake answers to them is slides.py's assumption (``slides.UNVERIFIED``).
+``slide_find_text`` has ``matches``; ``slide_get_table_info`` does not exist (calling it is an error).  The WRITE tools as the real
+service did them on a practice deck (2026-12-16): ``slide_duplicate_slide`` without ``target_page_index`` puts the copy at the very
+front; a shape given ``styles`` (one dict per UTF-16 unit) answers them as ``runs``, and an insert / delete / cell write in it
+drops them all (the real service mis-places them), ``slide_set_text_property`` sets them again.
 
 Every ``tools/call`` is recorded, and every tool name that was ever called (all instances, every test of a module) goes into
 ``CALL_LOG``: ``allowlist_guard`` (a module-scoped autouse fixture the test modules import) fails the module when a tool outside
@@ -365,17 +367,42 @@ class FakeSlides:
             idx = args.get("page_indexes")
             if not idx or not all(isinstance(i, int) and 0 <= i < len(d["pages"]) for i in idx):
                 raise Failure("bad page_indexes")
-            for i in sorted(idx, reverse=True):
+            target = args.get("target_page_index", -1)
+            if not isinstance(target, int) or not -1 <= target <= len(d["pages"]):
+                raise Failure("bad target_page_index")
+            copies = []
+            for i in idx:
                 new = copy.deepcopy(d["pages"][i])
                 new["slide_id"] = d["pages"][i]["slide_id"] + f"-copy{len(d['pages'])}"
                 if self.renumber:
                     for sh in self._all(new["shapes"]):
                         sh["id"] += "-copy"
-                d["pages"].insert(i + 1, new)
-            return {"new_page_indexes": [i + 1 for i in idx]}
+                copies.append(new)
+            at = 0 if target == -1 else target                  # (the real service: no target = the very front of the deck)
+            d["pages"][at:at] = copies
+            return {}
+        if name == "slide_set_text_property":
+            return self._style_tool(args, self._shape(args))
         if name in ("slide_get_text", "slide_insert_text", "slide_delete_text", "slide_set_cell_text"):
             return self._text_tool(name, args, self._shape(args))
         raise Failure(f"工具 {name} 没有注册")
+
+    def _style_tool(self, args, s):
+        key = (args["row"], args["col"]) if "row" in args else None
+        styles = s.get("cell_styles", {}).get(key) if key else s.get("styles")
+        if styles is None:
+            raise Failure("no styled text here")
+        start, count = args["index"], args["count"]
+        if start < 0 or count < 1 or start + count > len(styles):
+            raise Failure("range out of bounds")
+        props = {k: v for k, v in args.items() if k in slides.STYLE_KEYS}
+        for i in range(start, start + count):
+            styles[i] = {**styles[i], **props}
+        return {}
+
+    @staticmethod
+    def _runs(styles):
+        return [{"start": i, "end": i + 1, **st} for i, st in enumerate(styles)] if styles is not None else []
 
     def _text_tool(self, name, args, s):
         kind = s["type"].lower()
@@ -386,6 +413,8 @@ class FakeSlides:
             if not (0 <= r < len(s["cells"]) and 0 <= c < len(s["cells"][0])):
                 raise Failure("cell out of range")
             s["cells"][r][c] = args["text"] + "\r"
+            if (r, c) in s.get("cell_styles", {}):
+                s["cell_styles"][(r, c)] = [{} for _ in range(utf16(s["cells"][r][c]))]
             return {"ok": True}
         if name == "slide_get_text" and kind == "table" and "row" not in args:        # the whole table, one call
             cells = []
@@ -400,7 +429,8 @@ class FakeSlides:
             if kind != "table" or not (0 <= args["row"] < len(s["cells"]) and 0 <= args["col"] < len(s["cells"][0])):
                 raise Failure("cell out of range")
             text = s["cells"][args["row"]][args["col"]]
-            return {"text": text, "length": utf16(text) + self.length_off, "paragraphs": [], "runs": [], "shape_id": s["id"],
+            return {"text": text, "length": utf16(text) + self.length_off, "paragraphs": [],
+                    "runs": self._runs(s.get("cell_styles", {}).get((args["row"], args["col"]))), "shape_id": s["id"],
                     "page_index": args["page_index"], "version": 1, "cells": [], "hyperlinks": [], "anchor_row": args["row"],
                     "anchor_col": args["col"]}
         if kind != "shape":
@@ -408,7 +438,8 @@ class FakeSlides:
         text = s["text"]
         if name == "slide_get_text":
             return {"text": text, "length": utf16(text) + self.length_off, "paragraphs": [{"start": 0, "end": utf16(text), "json": "{}"}],
-                    "runs": [{"start": 0, "end": utf16(text), "font_size": 18, "bold": False, "color": "#000000"}], "shape_id": s["id"],
+                    "runs": self._runs(s["styles"]) if "styles" in s else
+                    [{"start": 0, "end": utf16(text), "font_size": 18, "bold": False, "color": "#000000"}], "shape_id": s["id"],
                     "page_index": args["page_index"], "version": 1, "cells": [], "hyperlinks": [], "anchor_row": None, "anchor_col": None}
         raw = text.encode("utf-16-le")
         index = args["index"]
@@ -421,6 +452,8 @@ class FakeSlides:
             if index < 0 or count < 1 or index + count > len(raw) // 2 - 1:        # (the final paragraph mark cannot go)
                 raise Failure("range out of bounds")
             s["text"] = (raw[:index * 2] + raw[(index + count) * 2:]).decode("utf-16-le")
+        if "styles" in s:
+            s["styles"] = [{} for _ in range(utf16(s["text"]))]
         return {"ok": True}
 
     # ── what a person does by hand while the agent works ──

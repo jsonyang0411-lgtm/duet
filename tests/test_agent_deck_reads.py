@@ -250,7 +250,7 @@ def test_the_two_allow_lists_are_what_the_report_says_and_do_not_overlap():
                                       "slide_get_group_info", "manage.query_file_info"}
     assert "slide_get_table_info" not in slides.READ_TOOLS + slides.WRITE_TOOLS                  # (the service has no such tool)
     assert set(slides.WRITE_TOOLS) == {"slide_duplicate_slide", "slide_insert_text", "slide_delete_text", "slide_set_cell_text",
-                                       "upload_image", "slide_add_image"}
+                                       "slide_set_text_property", "upload_image", "slide_add_image"}
     assert not set(slides.READ_TOOLS) & set(slides.WRITE_TOOLS)
     for forbidden in ("slide_remove_slide", "slide_remove_shapes", "slide_move_slide", "slide_set_theme", "slide_set_slide_size",
                       "slide_add_comment", "slide_remove_sections", "slide_find_replace_text", "slide_undo_ai_edit"):
@@ -377,3 +377,17 @@ def test_a_text_box_is_a_label_box_a_blank_one_a_brand_one_or_a_note():
     assert slides.box_mark("ACE7CN", True, brands) == ("brand", 0, 0) and slides.box_mark("ACE7CN", False, brands) == ("note", 0, 0)
     assert slides.box_mark("ACE7CN 官方", True, brands) == ("note", 0, 0)
     assert slides.box_mark("请上传官方白底图！", True, brands) == ("note", 0, 0)
+
+
+def test_a_bracket_label_with_no_colon_after_it_is_a_label_line_too():
+    # (the agency template the skill live-handcard fills: 「【品牌名】」 then the value straight after it)
+    for par, label, colon, value in (("【品牌名】", "【品牌名】", "", ""), ("【品牌名】ACE7CN", "【品牌名】", "", "ACE7CN"),
+                                     ("【寄样尺码/颜色】 M 黑色", "【寄样尺码/颜色】", "", "M 黑色"),
+                                     ("【品牌名】：ACE7CN", "【品牌名】", "：", "ACE7CN"), ("直播口令：dbis1", "直播口令", "：", "dbis1")):
+        line = slides.label_line(par)
+        assert line is not None and (line.label, line.colon, line.value) == (label, colon, value), par
+    problems, _ = slides.judge_box("形状 m", "【品牌名】\r【产品名】\r【直播卖点】（面料，设计）\r",
+                                   "【品牌名】ACE7CN\n【产品名】礼帽\n【直播卖点】（面料，设计）", False, False, ["ACE7CN"])
+    assert problems == []
+    problems, _ = slides.judge_box("形状 m", "【品牌名】\r【产品名】\r", "ACE7CN\n【产品名】礼帽", False, False, ["ACE7CN"])
+    assert problems and "标签" in problems[0]

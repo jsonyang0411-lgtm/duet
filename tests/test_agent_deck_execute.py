@@ -14,7 +14,7 @@ from src.agent import slides
 
 DUP = {"duplicate_template": True}
 READ_BACK = ["slide_get_text", "slide_insert_text", "slide_delete_text", "slide_get_text"]
-OFF = "在线幻灯片的写入还没有在练习文档上试过：现在只能读（deck_info / deck_page）；要填先请店主让人在练习文档上试一次"
+OFF = "在线幻灯片的写入没有打开（config.json 的 agent.deck_writes）：现在只能读（deck_info / deck_page）；要填先请店主打开"
 
 
 def svc(text):
@@ -46,7 +46,7 @@ def test_a_template_page_is_duplicated_and_the_copy_is_filled_box_by_box_with_ev
     done = env.approve()
     assert env.state() == "done", done.text
     assert env.fake.writes() == [
-        w("slide_duplicate_slide", page_indexes=[1]),
+        w("slide_duplicate_slide", page_indexes=[1], target_page_index=2),
         w("slide_insert_text", page_index=2, shape_id="t-main", index=0, text=NEW_MAIN),
         w("slide_delete_text", page_index=2, shape_id="t-main", index=utf16(NEW_MAIN), count=utf16(OLD_MAIN)),
         w("slide_insert_text", page_index=2, shape_id="t-price", index=0, text=NEW_PRICE),
@@ -393,14 +393,54 @@ def test_a_service_that_gives_the_page_count_as_text_or_only_as_a_list_is_read(e
     assert out.error and "读不出页数" in out.text
 
 
-# ── writing is off until the write tools have been tried on a practice deck ───────────────────────────────────────
+# ── what the real service did on the practice deck (2026-12-16), and what the code does about it ───────────────────
 
-def test_the_write_tools_are_listed_as_not_yet_verified_against_the_real_service():
-    assert isinstance(slides.UNVERIFIED, tuple) and len(slides.UNVERIFIED) >= 7
-    text = "\n".join(slides.UNVERIFIED)
-    for tool in slides.WRITE_TOOLS:
-        assert tool in text, tool
-    assert "整个框重写" in text and slides.WRITES_OFF == OFF
+def test_the_copy_is_asked_for_right_after_the_template_because_the_service_otherwise_puts_it_at_the_front(env):
+    proposed(env, 2, **DUP)
+    assert env.approve() and env.state() == "done"
+    dup = [a for n, a in env.fake.writes() if n == "slide_duplicate_slide"]
+    assert dup == [{"file_id": FILE, "page_indexes": [1], "target_page_index": 2}]
+    assert env.fake.deck["pages"][0]["slide_id"] != env.fake.deck["pages"][2]["slide_id"]        # (page 1 of the deck is not a copy)
+    assert box(env, 2, "t-main") == NEW_MAIN and box(env, 1, "t-main") == OLD_MAIN
+
+
+def test_the_styles_the_service_drops_when_a_box_is_rewritten_are_put_back_run_by_run(env):
+    label, plain = {"bold": True, "color": "FF0000", "font_size": 14}, {"font_size": 14, "color": "000000"}
+    old = OLD_MAIN + "\r"
+    styles = []
+    for line in old.split("\r")[:-1]:
+        cut = line.index("】") + 1
+        styles += [label] * cut + [plain] * (len(line) - cut) + [{}]
+    for page in env.fake.deck["pages"]:
+        for sh in page["shapes"]:
+            if sh["id"] == "t-main":
+                sh["styles"] = [dict(x) for x in styles]
+    proposed(env, 2, **DUP)
+    done = env.approve()
+    assert env.state() == "done", done.text
+    assert "slide_set_text_property" in env.fake.names() and "样式没能全部还原" not in done.text
+    page = env.fake.deck["pages"][2]
+    got = next(sh for sh in page["shapes"] if sh["id"] == "t-main")
+    text = got["text"]
+    assert text.rstrip("\r") == NEW_MAIN
+    for line_start in [0] + [k + 1 for k, ch in enumerate(text) if ch == "\r"][:-1]:
+        cut = text.index("】", line_start) + 1
+        assert all(got["styles"][k].get("bold") is True and got["styles"][k].get("color") == "FF0000" for k in range(line_start, cut))
+    value = text.index("ACE7CN")                                           # (typed after 「【品牌名】：」, which was plain: plain)
+    assert got["styles"][value].get("bold") in (None, False) and got["styles"][value].get("color") == "000000"
+
+
+def test_a_style_that_does_not_come_back_is_a_note_and_not_a_failure(env):
+    for page in env.fake.deck["pages"]:
+        for sh in page["shapes"]:
+            if sh["id"] == "t-main":
+                sh["styles"] = [{"bold": True} for _ in range(utf16(OLD_MAIN + "\r"))]
+    real_style = env.fake._style_tool
+    env.fake._style_tool = lambda args, s: {}                              # (the service answers, and changes nothing)
+    proposed(env, 2, **DUP)
+    done = env.approve()
+    env.fake._style_tool = real_style
+    assert env.state() == "done" and "样式没能全部还原" in done.text and box(env, 2, "t-main") == NEW_MAIN
 
 
 @pytest.mark.parametrize("value", [None, "off", "", "yes", "ON", True, 1, "on ", ["on"]])

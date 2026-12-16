@@ -17,7 +17,13 @@ nothing of its transport is copied.
 The READ shapes below are what the real service was seen to answer (2026-12-10, on a real deck): ``{"data": {…}, "trace_id": …}``
 (unwrapped here; a flat answer is read the same), shapes with ``id`` and lower-case ``type``, ``bounds`` in points (all 0 = unknown),
 a table's cells in ONE ``slide_get_text`` of the table shape, ``slide_get_table_info`` does not exist.  A missing ``data`` / ``shapes`` /
-``text`` is a failure, never an empty page.  The WRITE tools were NOT seen: ``UNVERIFIED`` lists what is still a guess, and
+``text`` is a failure, never an empty page.  The WRITE tools were tried on a practice deck (2026-12-16): insert / delete count in
+UTF-16 and a ``\r`` starts a paragraph; ``slide_set_cell_text`` replaces the whole cell; ``upload_image`` answers ``image_id``;
+``slide_add_image`` puts the picture where it was told.  Two things the service does NOT do as its own description says, and the
+code works around: ``slide_duplicate_slide`` without ``target_page_index`` puts the copy at the very FRONT of the deck (so the
+target is always given: right after the template; the copy's shape ids are all new, in the same order), and an insert / delete
+in a box or a cell does not move the styles of the text after it (a whole box comes out in one wrong style, a cell loses its
+style): so after the words are right, every run's bold, colour, size… is put back as it was (``restore_styles``).
 ``propose_deck_fill`` refuses unless config.json has ``agent.deck_writes: "on"`` (``writes_on``).  A write that cannot be read back
 stops the whole run (``unknown``: a half-filled page is the operator's to look at; nothing is retried).
 """
@@ -25,6 +31,7 @@ stops the whole run (``unknown``: a half-filled page is the operator's to look a
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
 import io
 import json
@@ -43,8 +50,8 @@ from .settings import ASSIST_FILE, load_module
 
 READ_TOOLS = ("slide_get_info", "slide_get_page_info", "slide_get_text", "slide_find_text", "slide_get_group_info",
               "manage.query_file_info")
-WRITE_TOOLS = ("slide_duplicate_slide", "slide_insert_text", "slide_delete_text", "slide_set_cell_text", "upload_image",
-               "slide_add_image")
+WRITE_TOOLS = ("slide_duplicate_slide", "slide_insert_text", "slide_delete_text", "slide_set_cell_text", "slide_set_text_property",
+               "upload_image", "slide_add_image")
 DEFAULT_BRAND = "ACE7CN"
 MAX_FILLS, MAX_PICTURES, TEXT_MAX = 60, 6, 500
 WINDOW = 60                      # pages ``deck_info`` reads at a time
@@ -53,18 +60,8 @@ PARAGRAPH = "\r"                 # the service's own paragraph mark (``slide_get
 PICTURE_SIDE, PICTURE_BYTES, PICTURE_FILE_MAX = 1280, 900 * 1024, 10 * 1024 * 1024
 PICTURE_TYPES = {"png": "png", "jpg": "jpg"}
 CHANGED = "页面在预览以后变了（有人在改这份文档，或者页被挪了）：什么都没写。"
-WRITES_OFF = "在线幻灯片的写入还没有在练习文档上试过：现在只能读（deck_info / deck_page）；要填先请店主让人在练习文档上试一次"
-# What is still NOT checked against the real service (2026-12-10: the READ tools were; the WRITE tools were not).  Writing is off
-# unless config.json has ``agent.deck_writes: "on"`` (``writes_on``); each item is a line of the practice-deck checklist.
-UNVERIFIED = (
-    "slide_insert_text：index 是 UTF-16 位置、0 位插入；换行发 \\r 是不是新的一段；新字沿用该处原来的字体、字号、颜色",
-    "slide_delete_text：index、count 是 UTF-16；删掉「新字后面的旧字」（不含最后的段落标记）以后，框里的字体、字号、颜色保持不保持",
-    "slide_set_cell_text：整格替换（不是追加）；格里的换行发 \\r 对不对；格子原来的样式保不保持",
-    "slide_duplicate_slide：只给 page_indexes 时副本在原页紧后面；副本里形状的 id 和原页一样还是全换了（代码两种都认，按顺序一一对应）",
-    "upload_image：答复里图片编号的键名（代码依次试 image_id、imageID、imageId、id）",
-    "slide_add_image：用 image_id 加 page_index、x、y、w、h（磅）；新图成为页上多出来的一个 picture；位置和大小是不是照给的",
-    "整个框重写（标签行很多的框）：新全文插在 0 位、旧字删掉以后，每一行原来的样式（标签加粗、值不加粗…）会不会都变成第一行的样式；若会，要改成只在各标签冒号后面插值",
-)
+WRITES_OFF = "在线幻灯片的写入没有打开（config.json 的 agent.deck_writes）：现在只能读（deck_info / deck_page）；要填先请店主打开"
+STYLE_KEYS = ("bold", "italic", "underline", "color", "font_size", "font_name")     # what ``restore_styles`` puts back, run by run
 
 _FILE_ID = re.compile(r"^[A-Za-z0-9_-]{4,80}$")
 _SHAPE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -185,8 +182,9 @@ class SlideConnector:
             raise DeckRefused(f"{tool} 是写操作：只有照确认卡执行的时候能写")
         bad = ""
         if tool == "slide_duplicate_slide":
-            if a.duplicate_of is None or args.get("page_indexes") != [a.duplicate_of] or set(args) - {"page_indexes"}:
-                bad = "只能复制说好的那一张模板页，不指定别的位置"
+            if a.duplicate_of is None or args.get("page_indexes") != [a.duplicate_of] \
+                    or args.get("target_page_index") != a.duplicate_of + 1 or set(args) - {"page_indexes", "target_page_index"}:
+                bad = "只能复制说好的那一张模板页，副本只放在它紧后面"
         elif tool == "upload_image":
             if set(args) != {"file_name", "image_base64"} or not re.match(r"^[A-Za-z0-9_-]{1,40}\.(png|jpg)$", str(args["file_name"])):
                 bad = "上传图片的参数不对"
@@ -217,8 +215,8 @@ def connector(settings, file_id: str) -> SlideConnector:
 
 
 def writes_on(settings) -> bool:
-    """``agent.deck_writes: "on"`` in config.json (read here: settings.py does not carry the key).  Off by default: until the write
-    tools have been tried on a practice deck (``UNVERIFIED``), a deck is only read."""
+    """``agent.deck_writes: "on"`` in config.json (read here: settings.py does not carry the key).  Off by default: a deck is only
+    read until the shop owner turns it on."""
     section = getattr(settings, "config", {}).get("agent")
     return isinstance(section, dict) and section.get("deck_writes") == "on"
 
@@ -302,6 +300,7 @@ SENTENCE_END = "。！？!?.，,；;、…"
 LABEL_MAX = 16
 BRAND_NOT = ("须知", "说明", "介绍", "指南", "要求", "注意", "规范", "故事", "定位", "风格")
 _LABEL = re.compile(r"^(?P<label>[^：:]+?)\s*(?P<colon>[：:])(?P<value>.*)$")
+_BRACKET = re.compile(r"^(?P<label>【[^】\n]*】)\s*(?P<colon>[：:]?)(?P<value>.*)$")
 _INNER = re.compile(r"[^：:\s]{1,16}\s*[：:]")
 
 
@@ -321,8 +320,9 @@ def tidy(text: Any) -> str:
 def label_line(par: str) -> Optional[Line]:
     """The label line a paragraph is, or None: the label is what comes before the first colon (full- or half-width; a half-width one
     between two digits, as in 12:30, is no colon), at most 16 characters (a bracket pair around it not counted), not empty, not ending
-    in a sentence mark.  The value is what follows, trimmed."""
-    m = _LABEL.match(par.strip())
+    in a sentence mark.  A paragraph that starts with 【…】 has that as its label, with or without a colon after it (agencies' templates
+    write both 「【品牌名】：」 and 「【品牌名】」 followed straight by the value).  The value is what follows, trimmed."""
+    m = _BRACKET.match(par.strip()) or _LABEL.match(par.strip())
     if m is None:
         return None
     label, colon = m.group("label").strip(), m.group("colon")
@@ -508,15 +508,7 @@ def read_text(conn: SlideConnector, index: int, shape_id: str, row: Optional[int
 def read_text_len(conn: SlideConnector, index: int, shape_id: str, row: Optional[int] = None, col: Optional[int] = None) -> Tuple[str, Optional[int]]:
     """``(text, length)``: ``length`` is the service's own UTF-16 length of the text, its final paragraph mark counted (None when
     the answer has none)."""
-    args: Dict[str, Any] = {"page_index": index, "shape_id": shape_id}
-    if row is not None:
-        args.update(row=row, col=col)
-    data = conn.read("slide_get_text", **args)
-    value = data.get("text")
-    if not isinstance(value, str):
-        raise DeckConnector("slide_get_text 的答复里没有 text（不当成空框）")
-    length = data.get("length")
-    return value, length if isinstance(length, int) and not isinstance(length, bool) else None
+    return read_styled(conn, index, shape_id, row, col)[:2]
 
 
 def find_brand_pages(conn: SlideConnector, brand: str) -> Optional[Tuple[List[int], bool]]:
@@ -1092,7 +1084,7 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
         if plan.duplicate:
             say("正在复制模板页…")
             state["wrote"] = True
-            conn.write("slide_duplicate_slide", page_indexes=[idx])
+            conn.write("slide_duplicate_slide", page_indexes=[idx], target_page_index=idx + 1)
             if read_info(conn).count != look.info.count + 1:
                 raise Stop("复制以后页数不是多一页（别人也在改？）：多出来的页和它们的位置请你看一眼")
             before, copy = look.page, read_page(conn, idx + 1, [GROUP_CALLS], tables=True)
@@ -1124,29 +1116,127 @@ def run_plan(settings, item: dict, say: Callable[[str], Any]) -> Result:
     except (DeckConnector, DeckRefused) as e:
         return failed(f"{e}") if not state["wrote"] else unknown(f"做到这里出了错（{e}）：这一步写没写进去不知道")
     where = f"第 {state['page']} 页" + ("（复制出来的）" if plan.duplicate else "")
+    styles = [f"样式没能全部还原（字是对的）：{'、'.join(state['styles'])}，请到页面上看一眼。"] if state.get("styles") else []
     return Result("done", [f"已填好 {where}：{len(went)} 处，每一处写完都读回核对过，和确认卡上的一样。", *[f"  {x}" for x in went],
-                           "文字有没有超出框、版面好不好看，程序看不出：请到页面上看一眼。"],
+                           *styles, "文字有没有超出框、版面好不好看，程序看不出：请到页面上看一眼。"],
                   f"已填好{where}，{len(went)} 处都读回核对过", {"went": len(went), "total": len(todo), "page": state["page"]}, "已填好，读回核对通过")
 
 
 def _write_fill(conn: SlideConnector, idx: int, f: Fill, state: dict) -> None:
     cell = (f.cell[0], f.cell[1]) if f.cell else (None, None)
-    raw, length = read_text_len(conn, idx, f.shape, *cell)
-    if tidy(raw) != f.text:
-        if length is not None and length != utf16(raw):          # (the delete below counts in UTF-16: the two counts must agree)
-            raise Stop(f"{f.where} 现在的字，服务说长 {length}，我数是 {utf16(raw)}：对不上，不敢删，没写这一处")
-        service = f.text.replace("\n", PARAGRAPH)
-        state["wrote"] = True
-        if f.cell:
-            conn.write("slide_set_cell_text", page_index=idx, shape_id=f.shape, row=f.cell[0], col=f.cell[1], text=service)
-        else:
-            conn.write("slide_insert_text", page_index=idx, shape_id=f.shape, index=0, text=service)
-            old = body_of(raw)
-            if old:
-                conn.write("slide_delete_text", page_index=idx, shape_id=f.shape, index=utf16(service), count=utf16(old))
-    back = tidy(read_text(conn, idx, f.shape, *cell))
+    raw, length, units = read_styled(conn, idx, f.shape, *cell)
+    if tidy(raw) == f.text:
+        return
+    if length is not None and length != utf16(raw):          # (the delete below counts in UTF-16: the two counts must agree)
+        raise Stop(f"{f.where} 现在的字，服务说长 {length}，我数是 {utf16(raw)}：对不上，不敢删，没写这一处")
+    service = f.text.replace("\n", PARAGRAPH)
+    state["wrote"] = True
+    if f.cell:
+        conn.write("slide_set_cell_text", page_index=idx, shape_id=f.shape, row=f.cell[0], col=f.cell[1], text=service)
+    else:
+        conn.write("slide_insert_text", page_index=idx, shape_id=f.shape, index=0, text=service)
+        old = body_of(raw)
+        if old:
+            conn.write("slide_delete_text", page_index=idx, shape_id=f.shape, index=utf16(service), count=utf16(old))
+    back_raw, _, now = read_styled(conn, idx, f.shape, *cell)
+    back = tidy(back_raw)
     if back != f.text:
         raise Stop(f"{f.where} 写进去以后读回来是「{_show(back, 120)}」，和要写的「{_show(f.text, 120)}」不一样：停下，后面的没写")
+    if units is not None and now is not None and not restore_styles(conn, idx, f, raw, units, back_raw, now):
+        state.setdefault("styles", []).append(f.where)
+
+
+def read_styled(conn: SlideConnector, index: int, shape_id: str, row: Optional[int] = None, col: Optional[int] = None
+                ) -> Tuple[str, Optional[int], Optional[List[dict]]]:
+    """``(text, length, styles)``: ``styles`` has one dict per UTF-16 unit of ``text`` (the ``STYLE_KEYS`` its run sets), from the
+    answer's ``runs``; None when the answer has no usable runs (then nothing is put back)."""
+    args: Dict[str, Any] = {"page_index": index, "shape_id": shape_id}
+    if row is not None:
+        args.update(row=row, col=col)
+    data = conn.read("slide_get_text", **args)
+    text, length = data.get("text"), data.get("length")
+    if not isinstance(text, str):
+        raise DeckConnector("slide_get_text 的答复里没有 text（不当成空框）")
+    length = length if isinstance(length, int) and not isinstance(length, bool) else None
+    runs, size = data.get("runs"), utf16(text)
+    if not isinstance(runs, list) or not runs:
+        return text, length, None
+    units: List[dict] = [{} for _ in range(size)]
+    for run in runs:
+        start, end = (run.get("start"), run.get("end")) if isinstance(run, dict) else (None, None)
+        if not (isinstance(start, int) and isinstance(end, int) and 0 <= start <= end <= size):
+            return text, length, None
+        style = {k: _style_value(k, run.get(k)) for k in STYLE_KEYS if _style_value(k, run.get(k)) is not None}
+        for i in range(start, end):
+            units[i] = style
+    return text, length, units
+
+
+def _style_value(key: str, value: Any) -> Any:
+    if value is None or value == "" or (key == "font_size" and (isinstance(value, bool) or not isinstance(value, (int, float)))):
+        return None
+    if key == "color":
+        return str(value).lstrip("#").upper()
+    if key == "font_size":
+        return float(value)
+    return value
+
+
+def _units(text: str) -> List[int]:
+    raw = text.encode("utf-16-le")
+    return [raw[i] | raw[i + 1] << 8 for i in range(0, len(raw), 2)]
+
+
+def wanted_styles(old: str, old_styles: List[dict], new: str) -> List[dict]:
+    """The style each UTF-16 unit of ``new`` should have: what the same character had in ``old`` (where the two agree), and a new
+    character takes the style of the character before it in its paragraph (as typing after a label does), else the one after it."""
+    a, b, mark = _units(old), _units(new), ord(PARAGRAPH)
+    want: List[dict] = [{} for _ in b]
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            want[j1:j2] = old_styles[i1:i2]
+            continue
+        style: dict = {}
+        if i1 > 0 and a[i1 - 1] != mark:
+            style = old_styles[i1 - 1]
+        elif i1 < len(a) and a[i1] != mark:
+            style = old_styles[i1]
+        want[j1:j2] = [style] * (j2 - j1)
+    return want
+
+
+def _off(want: dict, now: dict) -> dict:
+    """What has to be set so that ``now`` shows ``want``: every key ``want`` has and ``now`` differs in, and bold / italic that
+    ``now`` has on and ``want`` does not."""
+    fix = {k: v for k, v in want.items() if now.get(k) != v}
+    for k in ("bold", "italic"):
+        if k not in want and now.get(k) is True:
+            fix[k] = False
+    return fix
+
+
+def restore_styles(conn: SlideConnector, idx: int, f: Fill, old: str, old_styles: List[dict], new: str, now: List[dict]) -> bool:
+    """Put back the styles the service dropped when the words were written (bold labels, colours, sizes), run by run, and read
+    them back.  True when every character shows the style it should; False is only a note (the words are right)."""
+    want, mark = wanted_styles(old, old_styles, new), ord(PARAGRAPH)
+    chars, cell = _units(new), ({"row": f.cell[0], "col": f.cell[1]} if f.cell else {})
+    fixes = [(_off(want[i], now[i]) if i < len(now) and chars[i] != mark else {}) for i in range(len(chars))]
+    if not any(fixes):
+        return True
+    i = 0
+    while i < len(fixes):
+        if not fixes[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(fixes) and fixes[j] == fixes[i]:
+            j += 1
+        conn.write("slide_set_text_property", page_index=idx, shape_id=f.shape, index=i, count=j - i, **cell, **fixes[i])
+        i = j
+    text, _, after = read_styled(conn, idx, f.shape, *((f.cell[0], f.cell[1]) if f.cell else (None, None)))
+    if text != new or after is None:
+        return False
+    return all(chars[k] == mark or not _off(want[k], after[k]) for k in range(min(len(chars), len(after))))
 
 
 def _write_picture(conn: SlideConnector, idx: int, p: Pic, ready: Any, state: dict) -> None:
