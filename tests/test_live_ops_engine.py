@@ -1495,6 +1495,71 @@ def test_real_qianchuan_dashboard_snapshot_mapping_and_png(tmp_path, fake, clock
     assert snap["problems"] == [] and snap["png_path"] and Path(snap["png_path"]).is_file()
 
 
+def _dashboard_snapshot_with_meta(tmp_path, fake, clock, **meta):
+    """用真实看板夹具补上 meta 字段，经看板路径出一次快照。"""
+    now_ts = clock().timestamp()
+    iso = datetime.fromtimestamp(now_ts - 40, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    payload = _real_qianchuan_dashboard_payload(iso)
+    payload["meta"].update(meta)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    dash = tmp_path / "latest.json"
+    _write_dashboard(dash, payload, mtime=now_ts - 40)
+    engine = make_engine(tmp_path, fake, clock, dashboard_snapshot_path=str(dash))
+    return engine.snapshot(fresh=False, png="auto")
+
+
+def test_dashboard_overall_plan_shows_marketing_roi_and_png(tmp_path, fake, clock):
+    """乘方看板：meta.scene / meta.overallMarketing 带进计划，快报、PNG 和直连千川一样看综合营销 ROI。"""
+    snap = _dashboard_snapshot_with_meta(
+        tmp_path, fake, clock, scene="overall",
+        overallMarketing={"roi": 12.5, "costYuan": 3000.0, "settleAmountYuan": 37500.0})
+    plan = snap["plan"]
+    assert snap["cache_source"] == "dashboard" and fake.calls == []
+    assert (plan["scene"], plan["marketing_roi"], plan["marketing_cost"], plan["marketing_settle_amount"]) == (
+        "overall", 12.5, 3000.0, 37500.0)
+    assert (plan["overall_net_roi"], plan["roi_goal"]) == (7.96, 13.21)       # 净 ROI 和目标照旧
+    assert "综合营销ROI 12.5" in snap["summary_text"]
+    assert snap["problems"] == [] and snap["png_path"] and Path(snap["png_path"]).is_file()
+
+
+def test_dashboard_overall_scene_without_marketing_block_reads_as_blank(tmp_path, fake, clock):
+    """meta.scene 是乘方但没给 overallMarketing（或形状不对）：综合营销三项如实为 None，写「—」，不拿净 ROI 顶。"""
+    for case, extra in enumerate(({}, {"overallMarketing": None}, {"overallMarketing": "bad"},
+                                   {"overallMarketing": {"roi": None, "costYuan": None, "settleAmountYuan": None}})):
+        snap = _dashboard_snapshot_with_meta(tmp_path / f"c{case}", fake, clock, scene="overall", **extra)
+        plan = snap["plan"]
+        assert plan["scene"] == "overall"
+        assert (plan["marketing_roi"], plan["marketing_cost"], plan["marketing_settle_amount"]) == (None, None, None)
+        assert "综合营销ROI —" in snap["summary_text"]
+
+
+def test_dashboard_uni_or_old_format_meta_ignores_marketing_block(tmp_path, fake, clock):
+    """全域 / 旧格式（无 scene）看板：不当乘方，即便带了 overallMarketing 也不出综合营销 ROI，快报不写这一项。"""
+    block = {"roi": 12.5, "costYuan": 3000.0, "settleAmountYuan": 37500.0}
+    for case, extra in enumerate(({"scene": "uni", "overallMarketing": block}, {"scene": "", "overallMarketing": block},
+                                  {"scene": "uni"}, {})):
+        snap = _dashboard_snapshot_with_meta(tmp_path / f"c{case}", fake, clock, **extra)
+        plan = snap["plan"]
+        assert not {"scene", "marketing_roi", "marketing_cost", "marketing_settle_amount"} & set(plan)   # 只有乘方才带这几项
+        assert "综合营销ROI" not in snap["summary_text"]
+        assert plan["overall_net_roi"] == 7.96 and plan["roi_goal"] == 13.21
+
+
+def test_dashboard_overall_plan_survives_engine_format_dashboard_roundtrip(tmp_path, fake, clock):
+    """引擎自己的快照（plan + heat_tasks 同构格式）落到看板路径再读回：乘方 scene 与综合营销三项不丢。"""
+    first = _dashboard_snapshot_with_meta(
+        tmp_path / "a", fake, clock, scene="overall",
+        overallMarketing={"roi": 12.5, "costYuan": 3000.0, "settleAmountYuan": 37500.0})
+    dash = tmp_path / "engine-format.json"
+    now_ts = clock().timestamp()
+    _write_dashboard(dash, {"plan": first["plan"], "heat_tasks": first["heat_tasks"]}, mtime=now_ts - 10)
+    loaded = qc._load_dashboard_snapshot(dash, 150, now_ts=now_ts)
+    assert loaded is not None
+    plan = loaded["plan"]
+    assert (plan["scene"], plan["marketing_roi"], plan["marketing_cost"], plan["marketing_settle_amount"]) == (
+        "overall", 12.5, 3000.0, 37500.0)
+
+
 def test_real_qianchuan_dashboard_freshness_off_status_and_plan_mismatch(tmp_path, fake, clock):
     now_ts = clock().timestamp()
     # 1. mtime 是新的，但 meta.updatedAt 已超龄 -> 必须拦截回退直连千川（绝不看 updatedTime）

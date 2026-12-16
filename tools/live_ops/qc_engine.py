@@ -697,11 +697,16 @@ def _parse_qianchuan_dashboard(raw: dict, mtime: float, max_age_sec: float, now:
             "payOrderGmvYuan": main_row.get("gmv"),
             "netRoi": main_row.get("netRoi"),
         }
+    # 乘方：采集器在 meta.scene 标 "overall"，综合营销三项放 meta.overallMarketing；缺失 / 非 dict 如实为 None，由 norm_row 兜住
+    marketing = meta.get("overallMarketing")
+    if isinstance(marketing, dict):
+        stats["overallMarketing"] = {"overall": marketing}
     plan = norm_row({
         "id": plan_id,
         "name": str(meta.get("planName") or ""),
         "status": status_obj,
         "roi2Goal": meta.get("roi2Goal"),
+        "scene": meta.get("scene"),
         "stats": stats,
     })
 
