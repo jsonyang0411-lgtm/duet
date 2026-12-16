@@ -227,6 +227,23 @@ export const LIVE_ROOM_METRIC_CATALOG = Object.freeze(
 
 export const LIVE_ROOM_CAPTURED_METRICS = Object.freeze(LIVE_ROOM_METRIC_DEFS.map((m) => m.name));
 
+/**
+ * 乘方推直播间「素材 → 直播间画面」（2026-12-15 乘方详情页实抓，A 级）：同一接口与过滤/维度，只换数据集与 14 项指标（顺序照抓包）。
+ * 指标名都在全域画面 42 项或乘方视频额外 4 项里；没有基础口径（basic 各项为 null），也没有整体支付 ROI。
+ */
+export const OVERALL_LIVE_ROOM_DATASET_KEY = 'overall_roi_promotion_matrial_tab_live';
+export const OVERALL_LIVE_ROOM_METRICS = Object.freeze([
+    'stat_cost_for_overall_roi2', 'total_prepay_and_pay_settle_overall_roi2_1h', 'total_cost_per_pay_order_settle_for_overall_roi2_1h', 'total_order_settle_amount_for_roi2_1h',
+    'stat_cost_for_roi2_fork', 'total_order_settle_count_for_roi2_1h', 'total_order_real_settle_amount_for_roi2_1h', 'total_order_settle_amount_rate_for_roi2_1h',
+    'total_refund_order_gmv_for_roi2_1h_rate', 'total_pay_order_gmv_include_coupon_for_roi2_fork', 'total_pay_order_gmv_for_roi2_fork', 'additional_delivery_stat_cost_for_overall_roi2_assist',
+    'additional_delivery_total_prepay_and_pay_settle_overall_roi2_1h_assist', 'additional_delivery_total_cost_per_pay_order_settle_for_overall_roi2_1h_assist',
+]);
+const OVERALL_LIVE_ROOM_METRIC_CATALOG = Object.freeze(
+    Object.fromEntries([...LIVE_ROOM_METRIC_DEFS, ...OVERALL_EXTRA_METRIC_DEFS]
+        .filter((m) => OVERALL_LIVE_ROOM_METRICS.includes(m.name))
+        .map((m) => [m.name, Object.freeze({ ...m, key: camelCase(m.name) })])),
+);
+
 /** 默认请求的核心指标（19 项：整体核心 12 项 + 唯一基础指标 1 项 + 调控/追投核心 6 项，全部在 2026-12-02 抓包 40 项内）。 */
 export const DEFAULT_METRICS = Object.freeze([
     'stat_cost_for_roi2',
@@ -298,7 +315,7 @@ const videoTypeHelp = Object.entries(VIDEO_TYPE_FILTERS).map(([k, v]) => `${k} (
 
 export const help = `dy qianchuan plan-live-videos — list the videos and live-room feed row of one 推直播间 plan (素材 → 视频 + 直播间画面) with overall, basic and assist metrics (read only)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene: dataset overall_roi_promotion_matrial_tab_video_live, no live-room row or basic-cost check)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene: datasets ${OVERALL_DATASET_KEY} / ${OVERALL_LIVE_ROOM_DATASET_KEY}, no basic-cost check)
   --date <date>        single data day, YYYY-MM-DD (default: today, Beijing time; cannot combine with --start / --end)
   --start <date>       data window start, YYYY-MM-DD (default: --end, or today Beijing time)
   --end <date>         data window end, YYYY-MM-DD (default: today, Beijing time; not after today)
@@ -555,8 +572,10 @@ export function parseMetricsBag(bag, askedMetrics, at, what, { strict = true } =
  * 解析直播间画面行（`site_promotion_post_data_live`）的 `metrics` 字典，并与视频行对齐投影 `overall` / `basic` / `assist`。
  * 注意：2026-12-08 抓包 42 项指标不含整体支付 ROI，`overall.payRoi` 恒为 null，绝不编造。
  */
-export function parseLiveRoomMetricsBag(bag, at, what, { strict = true } = {}) {
-    const askedMetrics = LIVE_ROOM_CAPTURED_METRICS.map((name) => LIVE_ROOM_METRIC_CATALOG[name]);
+export function parseLiveRoomMetricsBag(bag, at, what, { strict = true, overall: overallScene = false } = {}) {
+    const askedMetrics = overallScene
+        ? OVERALL_LIVE_ROOM_METRICS.map((name) => OVERALL_LIVE_ROOM_METRIC_CATALOG[name])
+        : LIVE_ROOM_CAPTURED_METRICS.map((name) => LIVE_ROOM_METRIC_CATALOG[name]);
     const { metrics, metricsUnknown, statsMissing } = parseMetricsDictionary(bag, askedMetrics, at, what, { strict });
     const overall = {
         costYuan: cellValue(metrics, 'stat_cost_for_roi2_fork'),
@@ -590,8 +609,9 @@ export function parseLiveRoomMetricsBag(bag, at, what, { strict = true } = {}) {
     return { overall, basic, assist, metrics, metricsUnknown, statsMissing };
 }
 
-/** 构造直播间画面 `POST /ad/api/pmc/v1/uni-promotion/material/list-required` 请求体（键名与键序严格对齐 2026-12-08 抓包 raw[8]）。 */
+/** 构造直播间画面 `POST /ad/api/pmc/v1/uni-promotion/material/list-required` 请求体（键名与键序严格对齐 2026-12-08 抓包 raw[8]；overall 时为 2026-12-15 乘方抓包）。 */
 export function planLiveRoomBody({
+    overall = false,
     planId,
     awemeId,
     smartBidType,
@@ -608,8 +628,8 @@ export function planLiveRoomBody({
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) throw new TypeError(`planLiveRoomBody: limit must be 1..${MAX_PAGE_SIZE}`);
     if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError('planLiveRoomBody: offset must be a non-negative integer');
     return {
-        DataSetKey: LIVE_ROOM_DATASET_KEY,
-        Metrics: [...LIVE_ROOM_CAPTURED_METRICS],
+        DataSetKey: overall ? OVERALL_LIVE_ROOM_DATASET_KEY : LIVE_ROOM_DATASET_KEY,
+        Metrics: overall ? [...OVERALL_LIVE_ROOM_METRICS] : [...LIVE_ROOM_CAPTURED_METRICS],
         Filters: {
             ConditionRelationshipType: 1,
             Conditions: [
@@ -630,7 +650,7 @@ export function planLiveRoomBody({
 }
 
 /** 投影单行直播间画面数据（dimensions + metrics；忽略签名头像 URL `roi2MaterialAnchorIcon`）。 */
-export function planLiveRoomRow(entry, index, what, { strictNumbers = true } = {}) {
+export function planLiveRoomRow(entry, index, what, { strictNumbers = true, overall = false } = {}) {
     const at = `liveRoom row ${index}`;
     if (!isObject(entry)) throw mismatch(what, `${at} is ${kindOf(entry)}, not an object`);
     if (!isObject(entry.dimensions)) throw mismatch(what, `${at}: "dimensions" is ${kindOf(entry.dimensions)}, not an object`);
@@ -639,7 +659,7 @@ export function planLiveRoomRow(entry, index, what, { strictNumbers = true } = {
     const cidDim = dimText(d.roi2304Cid, 'roi2304Cid', at, what);
     const anchorNameDim = dimText(d.roi2MaterialAnchorName, 'roi2MaterialAnchorName', at, what);
     const anchorShowIdDim = dimText(d.roi2MaterialAnchorShowId, 'roi2MaterialAnchorShowId', at, what);
-    const parsedMetrics = parseLiveRoomMetricsBag(entry.metrics, at, what, { strict: strictNumbers });
+    const parsedMetrics = parseLiveRoomMetricsBag(entry.metrics, at, what, { strict: strictNumbers, overall });
     const projected = {
         rowType: 'live-room',
         anchorId: anchorIdDim.value,
@@ -661,7 +681,7 @@ export function planLiveRoomRow(entry, index, what, { strictNumbers = true } = {
 }
 
 /** 解析直播间画面 `material/list-required` 响应。 */
-export function planLiveRoomPage(json, what, { strictNumbers = true } = {}) {
+export function planLiveRoomPage(json, what, { strictNumbers = true, overall = false } = {}) {
     const data = objectField(json, 'data', what);
     const statsData = objectField(data, 'statsData', what);
     let total = null;
@@ -681,7 +701,7 @@ export function planLiveRoomPage(json, what, { strictNumbers = true } = {}) {
     if (rows.length === 0 && total !== null && total > 0) {
         throw mismatch(what, `"data.statsData.rows" is empty although total is ${total}`);
     }
-    const entries = rows.map((row, i) => planLiveRoomRow(row, i, what, { strictNumbers }));
+    const entries = rows.map((row, i) => planLiveRoomRow(row, i, what, { strictNumbers, overall }));
     return { entries, total };
 }
 
@@ -757,15 +777,17 @@ export function reconcileBasicCost({
     };
 }
 
-/** 读取计划的「直播间画面」行（POST material/list-required, DataSetKey: site_promotion_post_data_live）。 */
+/** 读取计划的「直播间画面」行（POST material/list-required, DataSetKey: site_promotion_post_data_live；乘方计划为 overall_roi_promotion_matrial_tab_live）。 */
 export async function readPlanLiveRoom(t, account, state, { start, end, what = `计划 ${state.id} 的直播间画面`, strictNumbers = true }) {
     const site = SITES.qianchuan;
+    const overall = state.adlabScene === 1;
     const req = buildRequest({
         site,
         method: 'POST',
         path: MATERIAL_LIST_PATH,
         query: { reqFrom: CREATIVE_TAB_REQ_FROM, ...accountQuery(account) },
         body: planLiveRoomBody({
+            overall,
             planId: state.id,
             awemeId: state.awemeId,
             smartBidType: state.smartBidType,
@@ -773,7 +795,7 @@ export async function readPlanLiveRoom(t, account, state, { start, end, what = `
             end,
         }),
     });
-    return planLiveRoomPage(await readJson(t, site, req, { what }), what, { strictNumbers });
+    return planLiveRoomPage(await readJson(t, site, req, { what }), what, { strictNumbers, overall });
 }
 
 /** 读取大计划基础消耗（stat_cost_for_roi2_primary，经由 POST ad/list-required 按计划 ID 检索）。 */
@@ -1226,7 +1248,7 @@ export async function run(opts, ctx) {
         const account = await qianchuanContext(t, opts);
         const state = await readLivePlanForVideos(t, account, parsed.planId, { allowOverall: true });
         const notes = [];
-        // 乘方推直播间计划：视频读乘方数据集（实抓的 14 项默认指标、按综合成本排序）；直播间画面行与基础消耗对账是全域数据集的，乘方下不读
+        // 乘方推直播间计划：视频与直播间画面读乘方数据集（实抓的 14 项指标、按综合成本排序）；基础消耗对账依赖全域口径，乘方下不做
         const overall = state.adlabScene === 1;
         if (overall) {
             if (opts.metrics === undefined) {
@@ -1234,7 +1256,7 @@ export async function run(opts, ctx) {
                 parsed.metricNames = [...OVERALL_DEFAULT_METRICS];
             }
             if (opts.sort === undefined) parsed.sortField = parsed.metricNames.includes(OVERALL_DEFAULT_SORT_METRIC) ? OVERALL_DEFAULT_SORT_METRIC : parsed.metricNames[0];
-            notes.push(`plan ${state.id} is a 乘方推直播间 plan: its videos are read from ${OVERALL_DATASET_KEY} (captured 2026-12-15); the live-room row and the basic-cost check are 全域 datasets and are not read (liveRoom null, basicCostCheck skipped); that dataset has no basic caliber, so basic stays null`);
+            notes.push(`plan ${state.id} is a 乘方推直播间 plan: its videos are read from ${OVERALL_DATASET_KEY} and its live-room row from ${OVERALL_LIVE_ROOM_DATASET_KEY} (both captured 2026-12-15); these datasets have no basic caliber, so basic stays null and the basic-cost check is skipped`);
         }
         if (state.deleted) {
             notes.push(`plan ${state.id} reads as deleted (adDeliveryType ${state.adDeliveryType}): querying material/list-required for its anchor_id and smartBidType anyway`);
@@ -1312,7 +1334,7 @@ export async function run(opts, ctx) {
             notes.push(`${rowsWithUnknownMetrics} row(s) had at least one asked metric absent or "-": those cells read null (known false), never zero`);
         }
 
-        const liveRoomAnswer = overall ? { entries: [] } : await readPlanLiveRoom(t, account, state, {
+        const liveRoomAnswer = await readPlanLiveRoom(t, account, state, {
             start: parsed.start,
             end: parsed.end,
             what: `计划 ${parsed.planId} 的直播间画面 ${parsed.start}${parsed.end === parsed.start ? '' : `..${parsed.end}`}`,
@@ -1320,7 +1342,7 @@ export async function run(opts, ctx) {
         });
         const liveRoomEntry = liveRoomAnswer.entries[0] ?? null;
         if (liveRoomAnswer.entries.length > 1) {
-            notes.push(`live-room query (${LIVE_ROOM_DATASET_KEY}) returned ${liveRoomAnswer.entries.length} rows; using the first row as liveRoom`);
+            notes.push(`live-room query (${overall ? OVERALL_LIVE_ROOM_DATASET_KEY : LIVE_ROOM_DATASET_KEY}) returned ${liveRoomAnswer.entries.length} rows; using the first row as liveRoom`);
         }
         const planBasic = overall ? null : await readPlanBasicCost(t, account, state, { start: parsed.start, end: parsed.end });
         const basicCostCheck = overall ? { skipped: 'a 乘方推直播间 plan: its video dataset has no basic caliber and the plan list it would be checked against is another table' } : reconcileBasicCost({
@@ -1361,7 +1383,7 @@ export async function run(opts, ctx) {
                 },
                 orderBy: { field: parsed.sortField, order: parsed.orderKey, type: ORDER_TYPES[parsed.orderKey] },
                 dataSetKey: overall ? OVERALL_DATASET_KEY : DATASET_KEY,
-                liveRoomDataSetKey: overall ? null : LIVE_ROOM_DATASET_KEY,
+                liveRoomDataSetKey: overall ? OVERALL_LIVE_ROOM_DATASET_KEY : LIVE_ROOM_DATASET_KEY,
                 metrics: parsed.askedMetrics.map((m) => ({ name: m.name, key: m.key, label: m.label, unit: m.unit, caliber: m.caliber })),
                 caliberSummary: {
                     overall: {
@@ -1400,7 +1422,7 @@ export async function run(opts, ctx) {
                 evidence: overall ? {
                     grade: 'A',
                     seenOnTheWire: true,
-                    basis: `POST ${MATERIAL_LIST_PATH} 乘方 video dataset (${OVERALL_DATASET_KEY}, 14 metrics, 9 dimensions, reqFrom ${CREATIVE_TAB_REQ_FROM}) captured 2026-12-15 on the 乘方 detail page (素材 → 视频)`,
+                    basis: `POST ${MATERIAL_LIST_PATH} 乘方 video dataset (${OVERALL_DATASET_KEY}, 14 metrics, 9 dimensions, reqFrom ${CREATIVE_TAB_REQ_FROM}) and live-room dataset (${OVERALL_LIVE_ROOM_DATASET_KEY}, ${OVERALL_LIVE_ROOM_METRICS.length} metrics, ${LIVE_ROOM_DIMENSIONS.length} dimensions, roi2_material_type_v3=["4"]) captured 2026-12-15 on the 乘方 detail page (素材 → 视频 / 直播间画面)`,
                 } : {
                     grade: 'A',
                     seenOnTheWire: true,

@@ -36,7 +36,7 @@ function platform(state) {
             const id = url.searchParams.get('adid');
             if (!Object.hasOwn(state.plans, id)) return { status_code: 40004, message: '计划不存在' };
             const out = detailOf(id, state.plans[id]);
-            out.data.adDetailInfo.adlabScene = 0;
+            out.data.adDetailInfo.adlabScene = state.scenes?.[id] ?? 0;
             if (state.bound[id]) out.data.boundUser = [{ id: state.bound[id], name: '测试号' }];
             return out;
         }
@@ -273,4 +273,21 @@ test('a picker whose cursor does not advance is a changed answer: SCHEMA_MISMATC
     assert.match(r.err, /cursor repeats one already sent/);
     assert.deepEqual(state.lists.map((q) => q.cursor), ['', 'STUCK']);
     assert.equal(writes(r).length, 0);
+});
+
+test('乘方推直播间 plan (adlabScene 1): the same body as the 乘方 page\'s own add (captured 2026-12-16, intercepted), evidence A, no INFERRED warning', async () => {
+    const r = await go(ARGS, fresh({ scenes: { [LIVE]: 1 } }));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(writes(r).length, 0, 'a preview sends no write');
+    const res = r.json();
+    assert.equal(item(r).outcome, 'PREVIEW');
+    assert.equal(res.warnings, undefined);
+    assert.doesNotMatch(r.err, /INFERRED/);
+    assert.equal(res.evidence.grade, 'A');
+    assert.match(res.evidence.basis, /2026-12-16.*intercepted/);
+    assert.equal(res.request.path, ADD_PATH);
+    const shown = res.request.body.proceduralCreative.videoMaterial[0];
+    assert.deepEqual(Object.keys(res.request.body), ['aggregateAID', 'proceduralCreative']);
+    assert.deepEqual(Object.keys(shown), ['coverImage', 'videoId', 'awemeItemId', 'itemSource', 'imageMode', 'title', 'productId', 'teaParams']);
+    assert.deepEqual([shown.awemeItemId, shown.itemSource, shown.imageMode, shown.productId], [ITEM, 1, 15, '2']);
 });

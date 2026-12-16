@@ -39,8 +39,6 @@ import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { parseCreateAnswer } from './heat-start.mjs';
 import { planFacts, readHeatPlan } from './heat-tasks-common.mjs';
 
-/** 乘方推直播间计划上的添加视频未实抓：按全域请求体推断（见 run 里的说明）。 */
-export const ADD_OVERALL_INFERRED = 'INFERRED for a 乘方推直播间 plan: adding a video was not captured on a 乘方 plan; the body (aggregateAID + proceduralCreative, no scene field) is the 全域 one — the 乘方 素材 tab is the same Vue plugin, whose delete was captured identical to the 全域 one on 2026-12-15. Capture it once before relying on it';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import { DEFAULT_MAX_PAGES, PICKER_PAGE_SIZE, USAGE_PATH, VIDEOS_PATH, findVideo, readInUse, videosPage, videosQuery } from './plan-live-video-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
@@ -132,9 +130,8 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const state = await readHeatPlan(t, account, planId, { allowOverall: true });
-        // 乘方推直播间计划：添加请求未实抓（推断）——请求体 { aggregateAID, proceduralCreative } 不含场景字段，乘方「素材 → 视频」是全域同一个 Vue 素材插件，同插件的删除三步已实抓、与全域逐字一致
+        // 乘方推直播间计划：2026-12-16 在乘方详情「素材 → 视频 → 添加视频 → 确认添加并开始投放」实抓（拦截未发出），请求体与全域逐键一致，不含场景字段
         const overall = state.adlabScene === 1;
-        if (overall) ctx.note?.(`note: ${ADD_OVERALL_INFERRED}`);
         const blocked = [];
         let found = null;
         let built = null;
@@ -192,10 +189,9 @@ export async function run(opts, ctx) {
                 search: found === null ? null : { pages: found.pages, videosRead: found.read, listEnded: found.exhausted },
                 inPlanBefore: before,
                 ...(after === null ? {} : { readBack: { inPlan: after, ...(reads > 1 ? { reads } : {}) } }),
-                ...(overall ? { warnings: [ADD_OVERALL_INFERRED] } : {}),
                 evidence: parts === null ? null : overall ? {
-                    grade: 'inferred', seenOnTheWire: false, caller: 'the 乘方 detail\'s 素材 → 视频 → 添加视频 picker',
-                    basis: 'not captured on a 乘方 plan; the 全域 add was captured on 2026-12-02 and the 乘方 素材 tab is the same Vue plugin (its delete was captured identical on 2026-12-15)',
+                    grade: 'A', seenOnTheWire: true, caller: 'the 乘方 detail\'s 素材 → 视频 → 添加视频 picker (then 「确认添加并开始投放」)',
+                    basis: 'on 2026-12-16 the 乘方 page\'s own add of one vertical video was captured with the request intercepted before sending: aggregateAID + proceduralCreative, the same keys and values this command builds for that video (signed addresses aside); the platform\'s answer on a 乘方 plan was not seen',
                 } : {
                     grade: 'A', seenOnTheWire: true, caller: 'the 素材 tab\'s 添加视频 picker',
                     basis: 'the page\'s own add of one vertical video to a 推直播间 plan and the picker\'s two reads were captured on 2026-12-02 (docs/VALIDATION.md section 85); which of the row\'s signed cover / video addresses the page takes was not determined — the first is sent',
