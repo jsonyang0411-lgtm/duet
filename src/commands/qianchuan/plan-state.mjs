@@ -132,12 +132,21 @@ const NOTE_IDS = 10;
  * the command's own words with the page-code place). A run without a 乘方 plan says nothing (an empty list): its output is what it was.
  */
 export function sceneNotes(states, entry) {
-    const ids = states.filter(isOverallPlan).map((s) => s.id);
-    if (ids.length === 0) return [];
-    const one = ids.length === 1;
-    const named = ids.length > NOTE_IDS ? `${ids.slice(0, NOTE_IDS).join(', ')} and ${ids.length - NOTE_IDS} more (state lists the scene of every plan)` : ids.join(', ');
-    return [`${one ? 'plan' : 'plans'} ${named} ${one ? 'is a 乘方 plan' : 'are 乘方 plans'} (adlabScene ${ADLAB_SCENE_OVERALL}): ${one ? 'it lives' : 'they live'} in the 商品乘方 plan table (page /uni-prom/overall), `
-        + `not in the four 全域 views of qianchuan uni-campaigns (read ${one ? 'it' : 'them'} with --scene overall); ${entry}`];
+    const overall = states.filter(isOverallPlan);
+    if (overall.length === 0) return [];
+    // 推直播间（marGoal 2）的乘方计划在乘方页的推直播间视图里，由 uni-live-campaigns --scene overall 列出；其余（推商品）照旧
+    const live = overall.filter((s) => s.marGoal === MAR_GOAL_LIVE);
+    const product = overall.filter((s) => s.marGoal !== MAR_GOAL_LIVE);
+    const lines = [];
+    const say = (group, where) => {
+        const ids = group.map((s) => s.id);
+        const one = ids.length === 1;
+        const named = ids.length > NOTE_IDS ? `${ids.slice(0, NOTE_IDS).join(', ')} and ${ids.length - NOTE_IDS} more (state lists the scene of every plan)` : ids.join(', ');
+        lines.push(`${one ? 'plan' : 'plans'} ${named} ${one ? 'is a 乘方 plan' : 'are 乘方 plans'} (adlabScene ${ADLAB_SCENE_OVERALL}): ${one ? 'it lives' : 'they live'} in ${where(one)}; ${entry}`);
+    };
+    if (product.length) say(product, (one) => `the 商品乘方 plan table (page /uni-prom/overall), not in the four 全域 views of qianchuan uni-campaigns (read ${one ? 'it' : 'them'} with --scene overall)`);
+    if (live.length) say(live, (one) => `the 乘方推直播间 plan table (page /overall-prom, 推直播间 view), not in the 全域 views of qianchuan uni-live-campaigns (read ${one ? 'it' : 'them'} with qianchuan uni-live-campaigns --scene overall)`);
+    return lines;
 }
 
 /** Adds the note of sceneNotes to the notes of a run (the run's object is the command's own to add to, as for every other note a command adds). Nothing for a run without a 乘方 plan. */

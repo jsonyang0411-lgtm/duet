@@ -11,6 +11,12 @@
 // - 改出价：POST /ad/ecom/marketing/api/v1/promotion/batch_update_bid（A 级请求与响应，190-heating-bid-2.68.json；value = 元×100000，带 bidLevelMap:{} 与 aavid）
 // - 整体编辑：POST /ad/brand_bid/api/v1/ad/update（A 级请求体，440-heating-edit.json；响应体未在抓包中保留）
 // - 复制：450-heating-copy.json 仅录到响应与随后的 list_ads_required，未录到请求体，暂不做独立命令。
+// - 直推直播间画面（--material live，B 级，seenOnTheWire: false）：2026-12-14 只读获取前端包 app-creation-brand-bidding
+//   （chunk 3481 模块 48290 creative_creative.front2back / back2front、chunk 7285 模块 6670 TT / 37862 customCrowd、模块 99747）。
+//   自定义（非托管）模式下「直推直播间」不是 creativeType 2/3，而是 creativeType: 1（CustomCreativeType）+
+//   customCreativeList: [{ imageMode: 166（AWEME_LIVE_ROOM）, roomMaterial: { anchor: { ID: <抖音号 userId> } } }]，
+//   creativeSetting 仅 { iesCoreUserId, enableComment: true }（省略 hideInAweme），不带 proceduralCreative；
+//   adDetail 以前端 creativeType === 1 且 customCreative 含 imageMode === 166 识别；编辑页禁用切换创意形式。
 
 import fs from 'node:fs';
 import { usageError } from '../../errors.mjs';
@@ -60,6 +66,17 @@ export const BUDGET_MAX_UNITS = 99999999999000;
 export const RECOMMENDED_MIN_BUDGET_YUAN = 300;
 export const MAX_CREATIVES = 10;
 export const DEFAULT_VIDEO_PAGES = 10;
+
+/** 自定义创意枚举（模块 51114 / 13910 H6.CustomCreativeType；直推直播间画面在自定义模式下同样发 1）。 */
+export const CREATIVE_TYPE_CUSTOM = 1;
+/** 直推直播间画面的 imageMode（模块 13910 AK.AWEME_LIVE_ROOM）。 */
+export const IMAGE_MODE_AWEME_LIVE_ROOM = 166;
+/** 素材模式（heating-create --material）：live = 直推直播间画面（无短视频），video = 短视频自定义创意。 */
+export const HEATING_MATERIALS = Object.freeze({
+    live: Object.freeze({ name: 'live', label: '直推直播间画面' }),
+    video: Object.freeze({ name: 'video', label: '短视频' }),
+});
+export const HEATING_LIVE_EVIDENCE_BASIS = '直推直播间画面创意结构来自 2026-12-14 前端包 app-creation-brand-bidding 静态代码（chunk 3481 module 48290 creative.front2back/back2front、chunk 7285 module 6670/37862、module 99747；grade B, seenOnTheWire: false），未经真实写抓包';
 
 export const HEATING_METRICS = Object.freeze([
     'stat_cost',
@@ -160,8 +177,8 @@ export function parseMaxVideoPages(value, label = '--max-video-pages') {
     return Number(text);
 }
 
-/** 读取并解析 JSON 规格文件（用于 heating-create / heating-edit）。 */
-export function readSpecFile(filePath, label = '--spec') {
+/** 读取并解析 JSON 规格文件（用于 heating-create / heating-edit）。给了 allowedKeys 时，根对象出现其它键即用法错误（只列键名）。 */
+export function readSpecFile(filePath, label = '--spec', allowedKeys = null) {
     if (typeof filePath !== 'string' || filePath.trim() === '') throw usageError(`${label} must be a path to a JSON file`);
     let rawText;
     try {
@@ -176,6 +193,12 @@ export function readSpecFile(filePath, label = '--spec') {
         throw usageError(`${label}: file is not valid JSON (${err.message})`);
     }
     if (!isObject(parsed)) throw usageError(`${label}: root JSON value must be an object`);
+    if (Array.isArray(allowedKeys)) {
+        const unknown = Object.keys(parsed).filter((k) => !allowedKeys.includes(k));
+        if (unknown.length > 0) {
+            throw usageError(`${label}: unknown key(s) ${unknown.map((k) => JSON.stringify(k.slice(0, 40))).join(', ')}; allowed: ${allowedKeys.join(', ')}`);
+        }
+    }
     return parsed;
 }
 
@@ -312,6 +335,9 @@ export function heatingRow(ad) {
     const campaignRaw = isObject(ad.campaignInfo) ? ad.campaignInfo : null;
     const op = isObject(ad.operation) ? ad.operation : {};
     const stats = ad.stats ?? null;
+    // 放量投放没有出价：平台行上缺失或为 "0" 的 bid 一律读作 null（与 heating-bid 的 bidSnapshot、parseHeatingDetail 口径一致），不报成 0 元
+    const rawBid = unitsDigits(ad.bid);
+    const noBid = ad.smartBidType === SMART_BID.nobid && (rawBid === null || rawBid === '0');
     return {
         id: ad.id,
         orderId: ad.orderId ?? null,
@@ -320,8 +346,8 @@ export function heatingRow(ad) {
         status: planStatus(ad),
         budget: unitsDigits(ad.budget),
         budgetYuan: unitsToNumber(ad.budget),
-        bid: unitsDigits(ad.bid),
-        bidYuan: unitsToNumber(ad.bid),
+        bid: noBid ? null : rawBid,
+        bidYuan: noBid ? null : unitsToNumber(ad.bid),
         budgetMode: ad.budgetMode ?? null,
         marGoal: ad.marGoal ?? null,
         externalAction: ad.externalAction ?? null,
@@ -449,13 +475,46 @@ export function parseHeatingDetail(json, adId, what) {
     if (info.creativeSetting !== undefined && info.creativeSetting !== null && !isObject(info.creativeSetting)) {
         throw mismatch(what, `adDetailInfo.creativeSetting is ${kindOf(info.creativeSetting)}, not an object`);
     }
-    const boundList = Array.isArray(data.boundUser) ? data.boundUser : [];
-    const boundUserId = boundList[0]?.id !== undefined && boundList[0]?.id !== null
-        ? String(boundList[0].id)
-        : (info.creativeSetting?.iesCoreUserId ? String(info.creativeSetting.iesCoreUserId) : null);
+    // creativeType：整数原样、纯数字文本转数字、缺失为 null（不再默认成 1）；其它类型是 SCHEMA_MISMATCH
+    let creativeType = null;
+    if (Number.isSafeInteger(info.creativeType)) creativeType = info.creativeType;
+    else if (typeof info.creativeType === 'string' && /^\d{1,9}$/.test(info.creativeType)) creativeType = Number(info.creativeType);
+    else if (info.creativeType !== undefined && info.creativeType !== null) {
+        throw mismatch(what, `adDetailInfo.creativeType is ${kindOf(info.creativeType)}, not an integer`);
+    }
     const creativeIDs = Array.isArray(info.creativeIDs) ? info.creativeIDs.map((x) => String(x)) : [];
     const customCreativeArr = Array.isArray(info.customCreative) ? info.customCreative : [];
     const customCreativeListArr = Array.isArray(info.customCreativeList) ? info.customCreativeList : [];
+    for (const [key, arr] of [['customCreative', customCreativeArr], ['customCreativeList', customCreativeListArr]]) {
+        arr.forEach((c, i) => {
+            if (!isObject(c)) throw mismatch(what, `adDetailInfo.${key}[${i}] is ${kindOf(c)}, not an object`);
+        });
+    }
+    // 抖音号的三处来源分别提取：boundUser[0].id、creativeSetting.iesCoreUserId、直推画面创意的 roomMaterial.anchor.ID|id。
+    // 给了但不是合法数字 ID（""、"0"、非数字）的记入 invalid，由写命令拦截；缺失的才回退。
+    const boundList = Array.isArray(data.boundUser) ? data.boundUser : [];
+    const invalidUserIds = [];
+    const userIdOf = (v, label) => {
+        if (v === undefined || v === null) return null;
+        if ((typeof v === 'string' || typeof v === 'number') && DIGIT_ID.test(String(v))) return String(v);
+        invalidUserIds.push(label);
+        return null;
+    };
+    const boundId = userIdOf(boundList[0]?.id, 'boundUser[0].id');
+    const iesId = userIdOf(info.creativeSetting?.iesCoreUserId, 'creativeSetting.iesCoreUserId');
+    const anchorIds = [];
+    for (const c of [...customCreativeArr, ...customCreativeListArr]) {
+        if (!isObject(c.roomMaterial)) continue;
+        const anchor = c.roomMaterial.anchor;
+        const anchorId = userIdOf(isObject(anchor) ? (anchor.ID ?? anchor.id) : undefined, 'roomMaterial.anchor.ID');
+        if (anchorId !== null && !anchorIds.includes(anchorId)) anchorIds.push(anchorId);
+    }
+    const boundUserId = boundId ?? iesId ?? null;
+    // 只有真带了内容才算程序化创意：零值的壳（{ videoMaterials: [], titleMaterials: [] }、{}、[]、0、false、""）不算，
+    // 否则平台给每个计划都回一个空壳时会把全部编辑拦下。仓库里还没有这个字段在真实计划上的抓包。
+    const hasProceduralCreative = carriesContent(info.proceduralCreative);
+    const autoFlags = [info.enableAutoManage, isObject(info.autoManageCmd) ? info.autoManageCmd.enableAutoManage : undefined];
+    const autoManage = autoFlags.includes(true) ? true : (autoFlags.includes(false) ? false : null);
     // adDetail 中 customCreativeList 的 titleMaterial 为对象，customCreative[i].titleMaterial 为 1 元素数组且自带 id；
     // 优先取 customCreativeList 并从 customCreative[i].id / creativeIDs[i] 补全创意 id。
     const sourceCreatives = customCreativeListArr.length > 0 ? customCreativeListArr : customCreativeArr;
@@ -488,10 +547,13 @@ export function parseHeatingDetail(json, adId, what) {
         endTime: unitsDigits(info.endTime),
         weekSchedule,
         audience: isObject(info.audience) ? info.audience : {},
-        creativeType: Number.isSafeInteger(info.creativeType) ? info.creativeType : 1,
+        creativeType,
+        hasProceduralCreative,
+        autoManage,
         creativeSetting: isObject(info.creativeSetting) ? info.creativeSetting : {},
         creatives,
         boundUserId,
+        userIds: { bound: boundId, ies: iesId, anchor: anchorIds[0] ?? null, anchors: anchorIds, invalid: [...new Set(invalidUserIds)] },
         operation: isObject(info.operation) ? info.operation : {},
         status: planStatus(info),
     };
@@ -593,14 +655,54 @@ function toIntOrDefault(v, fallback) {
     return fallback;
 }
 
+const AUDIENCE_READ_ONLY_KEYS = new Set(['retargetingTagsExcludeName', 'retargetingTagsName', 'locationType']);
+const AUDIENCE_INT_KEYS = ['audienceType', 'qcLimitedRegion', 'gender', 'actionInterestType', 'smartInterestAction', 'awemeFanTimeScope', 'ecomGuestType', 'customCrowdEnabled'];
+const AUDIENCE_INT_LIST_KEYS = ['age', 'awemeFanBehaviors', 'ac'];
+const AUDIENCE_ID_LIST_KEYS = ['awemeFanCategories', 'awemeFanAccounts', 'retargetingTags', 'retargetingTagsExclude'];
+const AUDIENCE_TEXT_KEYS = ['district', 'name', 'desc'];
+
+/**
+ * 校验 heating-edit 的 spec.audience 覆写（建 transport 前）：已知键的值必须能规范化成 ad/update 的类型
+ * （枚举为整数或纯数字文本、ID 列表为纯数字文本或安全整数）。规范化不了的是用法错误，不带着错类型去写。未知键不校验（原样带回）。
+ */
+export function validateAudienceOverride(overrides, label = 'spec.audience') {
+    if (!isObject(overrides)) throw usageError(`${label} must be an object`);
+    const isInt = (v) => (typeof v === 'number' && Number.isSafeInteger(v)) || (typeof v === 'string' && /^-?\d{1,15}$/.test(v));
+    const isId = (v) => (typeof v === 'string' && DIGIT_ID.test(v)) || (typeof v === 'number' && Number.isSafeInteger(v) && v > 0);
+    for (const k of AUDIENCE_INT_KEYS) {
+        if (overrides[k] !== undefined && !isInt(overrides[k])) throw usageError(`${label}.${k} must be a whole number`);
+    }
+    for (const k of AUDIENCE_INT_LIST_KEYS) {
+        if (overrides[k] !== undefined && (!Array.isArray(overrides[k]) || !overrides[k].every(isInt))) throw usageError(`${label}.${k} must be a list of whole numbers`);
+    }
+    for (const k of AUDIENCE_ID_LIST_KEYS) {
+        if (overrides[k] !== undefined && (!Array.isArray(overrides[k]) || !overrides[k].every(isId))) {
+            throw usageError(`${label}.${k} must be a list of digit ids (write ids longer than 15 digits as text)`);
+        }
+    }
+    for (const k of AUDIENCE_TEXT_KEYS) {
+        if (overrides[k] !== undefined && typeof overrides[k] !== 'string') throw usageError(`${label}.${k} must be text`);
+    }
+    return overrides;
+}
+
 /**
  * 将 adDetail 中的 audience 规范化为 ad/update（440 抓包）的请求格式：
  * - 枚举数字字段从字符串转数字（adDetail 返回 gender:"2"、smartInterestAction:"1"、awemeFanTimeScope:"1"，而 update 发数字 2/1/1）；
  * - 移除仅详情展示用的只读键（retargetingTagsExcludeName、locationType）；
  * - 其余未知扩展键原样带回，避免误丢平台字段。
+ * overrides（spec.audience）先并入再走同一套规范化：覆写值与详情值得到同样的类型，只读键同样剔除；
+ * 覆写动了 retargetingTags / retargetingTagsExclude 而没显式给 customCrowdEnabled 时，按两个列表是否非空重算。
  */
 export function detailAudienceToUpdate(rawAudience, overrides = null) {
-    const src = isObject(rawAudience) ? rawAudience : {};
+    const src = { ...(isObject(rawAudience) ? rawAudience : {}) };
+    if (isObject(overrides)) {
+        for (const [k, v] of Object.entries(overrides)) {
+            if (v !== undefined) src[k] = v;
+        }
+        const touchesTags = overrides.retargetingTags !== undefined || overrides.retargetingTagsExclude !== undefined;
+        if (touchesTags && overrides.customCrowdEnabled === undefined) delete src.customCrowdEnabled;
+    }
     const audienceType = toIntOrDefault(src.audienceType, 2);
     const smartInterestAction = toIntOrDefault(src.smartInterestAction, 0);
     const out = {
@@ -624,21 +726,15 @@ export function detailAudienceToUpdate(rawAudience, overrides = null) {
         desc: typeof src.desc === 'string' ? src.desc : '',
     };
     // 保留平台可能新增的其他非只读定向字段
-    const DROPPED = new Set(['retargetingTagsExcludeName', 'retargetingTagsName', 'locationType']);
     for (const [k, v] of Object.entries(src)) {
-        if (!Object.hasOwn(out, k) && !DROPPED.has(k)) out[k] = v;
-    }
-    if (isObject(overrides)) {
-        for (const [k, v] of Object.entries(overrides)) {
-            if (v !== undefined) out[k] = v;
-        }
+        if (!Object.hasOwn(out, k) && !AUDIENCE_READ_ONLY_KEYS.has(k)) out[k] = v;
     }
     return out;
 }
 
-/** 根据创建参数 / 规格构造 audience（键序与 60/62 抓包完全一致）。 */
-export function buildCreateAudience(spec = {}) {
-    const hasCustomTargeting = Boolean(
+/** 创建参数 / 规格里是否带了任何自定义定向（决定 audienceType 默认值，也用于与 --audience-type smart 的自洽校验）。 */
+export function hasCustomTargeting(spec = {}) {
+    return Boolean(
         (spec.gender !== undefined && spec.gender !== 0)
         || (Array.isArray(spec.age) && spec.age.length > 0)
         || (Array.isArray(spec.awemeFanAccounts) && spec.awemeFanAccounts.length > 0)
@@ -649,7 +745,11 @@ export function buildCreateAudience(spec = {}) {
         || (Array.isArray(spec.retargetingTagsExclude) && spec.retargetingTagsExclude.length > 0)
         || (spec.qcLimitedRegion !== undefined && spec.qcLimitedRegion !== 0),
     );
-    const audienceType = spec.audienceType ?? (hasCustomTargeting ? AUDIENCE_TYPES.custom : AUDIENCE_TYPES.smart);
+}
+
+/** 根据创建参数 / 规格构造 audience（键序与 60/62 抓包完全一致）。 */
+export function buildCreateAudience(spec = {}) {
+    const audienceType = spec.audienceType ?? (hasCustomTargeting(spec) ? AUDIENCE_TYPES.custom : AUDIENCE_TYPES.smart);
     const retargetingTags = Array.isArray(spec.retargetingTags) ? spec.retargetingTags.map(String) : [];
     const retargetingTagsExclude = Array.isArray(spec.retargetingTagsExclude) ? spec.retargetingTagsExclude.map(String) : [];
     const customCrowdEnabled = spec.customCrowdEnabled ?? (retargetingTags.length > 0 || retargetingTagsExclude.length > 0 ? 1 : 0);
@@ -789,6 +889,52 @@ export function validateSpecCreative(c, idx) {
     }
     if (typeof tm.title !== 'string' || tm.title === '') throw usageError(`spec.creatives[${idx}].titleMaterial.title is required`);
     return c;
+}
+
+/** 一个值是否带着实际内容：非空字符串、非零数字、true、或者里面（递归）有这样的值。零值的壳不算。 */
+function carriesContent(v, depth = 0) {
+    if (depth > 8) return true;
+    if (v === undefined || v === null || v === false || v === '') return false;
+    if (typeof v === 'number') return v !== 0 && !Number.isNaN(v);
+    if (Array.isArray(v)) return v.some((x) => carriesContent(x, depth + 1));
+    if (isObject(v)) return Object.values(v).some((x) => carriesContent(x, depth + 1));
+    return true;
+}
+
+/** 构造「直推直播间画面」的创意条目（对齐 3481 模块 48290：{ imageMode: 166, roomMaterial: { anchor: { ID } } }，不带创意 id / videoMaterial / titleMaterial）。 */
+export function liveRoomCreative(awemeId) {
+    return { imageMode: IMAGE_MODE_AWEME_LIVE_ROOM, roomMaterial: { anchor: { ID: String(awemeId) } } };
+}
+
+/** 一条创意的 roomMaterial 是否带着合法的抖音号 ID（anchor.ID | anchor.id）：零值的 roomMaterial: {} 不算。 */
+export function hasRoomAnchor(c) {
+    const anchor = isObject(c) && isObject(c.roomMaterial) ? c.roomMaterial.anchor : null;
+    const id = isObject(anchor) ? (anchor.ID ?? anchor.id) : null;
+    return (typeof id === 'string' || typeof id === 'number') && DIGIT_ID.test(String(id));
+}
+
+/**
+ * 判断一条创意（adDetail 或请求体）是否为直推直播间画面条目：imageMode 166，或带合法抖音号的 roomMaterial 且没有 videoMaterial。
+ * 短视频创意上零值的 roomMaterial: {} 不是直推画面。
+ */
+export function isLiveRoomCreative(c) {
+    if (!isObject(c)) return false;
+    if (Number(c.imageMode) === IMAGE_MODE_AWEME_LIVE_ROOM) return true;
+    return hasRoomAnchor(c) && !isObject(c.videoMaterial);
+}
+
+/**
+ * 判断计划详情（parseHeatingDetail 返回值或 adDetailInfo 原始对象）是否为「直推直播间画面」计划：
+ * 对齐前端 creative_form.back2front（creativeType === 1 且 customCreative 含 imageMode === 166），
+ * 同时兼容服务端在 customCreativeList 中返回直播间条目的情形。
+ */
+export function isLiveRoomHeatingDetail(detailOrInfo) {
+    if (!isObject(detailOrInfo)) return false;
+    const info = isObject(detailOrInfo.info) ? detailOrInfo.info : detailOrInfo;
+    const creativeType = detailOrInfo.creativeType ?? info.creativeType;
+    if (Number(creativeType) !== CREATIVE_TYPE_CUSTOM) return false;
+    return [info.customCreative, info.customCreativeList, detailOrInfo.creatives]
+        .some((list) => Array.isArray(list) && list.some((c) => isLiveRoomCreative(c)));
 }
 
 /** 从一组创意对象提取 awemeItemId 列表（用于预览与写后读回比对）。 */

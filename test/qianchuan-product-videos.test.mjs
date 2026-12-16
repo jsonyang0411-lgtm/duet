@@ -27,7 +27,7 @@ test('help: read only, the page function, what is not done (in-use check, the sa
     assert.match(productVideos.help.split('\n')[0], /^dy qianchuan product-videos — .+ \(read only\)$/);
     assert.equal(Object.hasOwn(productVideos.options, 'execute'), false);
     assert.match(productVideos.help, /添加自选素材 → 添加视频/);
-    assert.match(productVideos.help, /the save request has not been recorded; no write command exists/);
+    assert.match(productVideos.help, /plan-edit-materials --add-aweme-video/);
 });
 
 test('usage errors come first, nothing is made', async () => {

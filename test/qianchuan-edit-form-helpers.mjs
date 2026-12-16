@@ -222,6 +222,15 @@ export const titleMaterialId = (text) => String(8000000000000000000n + BigInt([.
 export const savedVideoOf = (sent, held = []) => {
     const had = held.find((v) => v.materialId === sent.materialID);
     if (had !== undefined) return JSON.parse(JSON.stringify(had));
+    // 抖音号主页视频（itemSource 1）按 2026-12-14 真实计划详情的形状保存（名字与类型照实，值是编的）：awemeItemId、平台新做的 materialId 与 legoMid、作品标题
+    if (sent.itemSource === 1) {
+        return {
+            awemeItemId: sent.awemeItemId, materialId: String(5000000000000000000n + BigInt(sent.awemeItemId) % 1000000000000n), videoDuration: '28', legoMid: String(7000000000000000000n + BigInt(sent.awemeItemId) % 1000000000000n),
+            videoId: sent.videoId, itemSource: 1,
+            coverImage: { height: String(sent.coverImage.height), width: String(sent.coverImage.width), webUri: sent.coverImage.webUri, webUrl: 'https://example.invalid/private/cover.image?sign=1' },
+            imageMode: sent.imageMode, playResource: { imageMode: '0', uri: '', urlList: [`https://${sent.teaParams?.uri ?? 'example.invalid/v'}`] }, title: sent.title,
+        };
+    }
     return {
         awemeItemId: '0', materialId: planMaterialId(sent.materialID), videoDuration: '20', legoMid: sent.materialID, videoId: sent.videoId, itemSource: 0,
         coverImage: { height: String(sent.coverImage.height), width: String(sent.coverImage.width), webUri: sent.coverImage.webUri, webUrl: sent.coverImage.webUrl },
@@ -256,6 +265,22 @@ export const withLibrary = (handler, state) => (req) => {
     state.libraryReads = (state.libraryReads ?? 0) + 1;
     const rows = state.library ?? [];
     return { status_code: 0, message: 'success', data: { personalVideos: rows.slice((page - 1) * size, page * size), total: String(rows.length), hasMore: page * size < rows.length, isHitWhiteList: false } };
+};
+
+/** 商品挂车视频列表（GET get-items-by-product）的一行，形状照 2026-12-14 真实应答（名字与类型），值是编的。 */
+export const awemeItemRow = (n, over = {}) => ({
+    itemId: String(7719000000000000000n + BigInt(n)), title: `测试主页视频标题${n} #测试`, imageUrl: { uri: `tos-cn-i-dy/aweme${n}`, urlList: [`https://example.invalid/aweme/${n}.jpeg?x-signature=s${n}`] },
+    itemOption: { firstGoodsInner: true }, createTime: '1797226783', authorUid: '9200000000000011', duration: 28.885, width: 1080, height: 1920, videoId: `v0200fg10000aweme${n}abcdefghijklmn`,
+    statistics: { viewCnt: '0', likeCnt: '0', shareCnt: '0', commentCnt: '0' }, reasonCode: '', lowEfficiency: false, firstPublish: true, similarRisk: false, highQuality: false, aigc: false, poorQuality: false,
+    ownerCopy: false, commissionInfo: { commissionStatus: 0, commissionRatio: 13, commissionName: '投放期', commissionValid: true }, isDarkWatermark: false, isExtremelySimilar: false,
+    videoUrl: { urlList: [`https://example.invalid/aweme-play/${n}/?sign=p${n}`] }, auditSuggestions: { ad: [], content: [] }, auditRecords: [],
+    ...over,
+});
+/** 商品挂车视频列表（GET get-items-by-product）over a handler: `state.items` 是行；`state.itemsQueries` 记下每次的查询。 */
+export const withItems = (handler, state) => (req) => {
+    if (req.url.pathname !== '/ad/api/creation/material/get-items-by-product') return handler(req);
+    (state.itemsQueries ??= []).push(Object.fromEntries(req.url.searchParams));
+    return { status_code: 0, message: 'success', data: { videoList: state.items ?? [], cursor: '', hasMore: state.itemsHasMore === true, isHitWhiteList: false } };
 };
 
 /** What a platform that keeps what it is told does with an update body: every setting of the form into the plan, products and creatives from the body. */

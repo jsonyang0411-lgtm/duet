@@ -53,8 +53,9 @@ import { qianchuanContext } from '../../qianchuan-account.mjs';
 import { SITES } from '../../sites.mjs';
 import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
-import { parseWriteResponse, runWritePlan, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
+import { parseWriteResponse, runWritePlan, safeText, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
 import {
+    OVERALL_LIVE_INFERRED,
     BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, BUDGET_MIN_UNITS, DEFAULT_LIVE_TARGET, INTERFERE_SHOW, LIVE_TARGETS, PATHS, SCENE_RAISE, assistShape, boostShape, checkTaskName, createBody,
     createFlagWarning, findBoostRow, liveRowFacts, parseBoostBudget, parseBoostDuration, parseLiveTarget, readBoostState, readDangerWords, readLatestInterfere, readLiveRaiseTasks, readNameExists, secondsBetween, unitsYuan,
 } from './boost-common.mjs';
@@ -97,7 +98,7 @@ plan's spend for a fixed 0.5 hour) — no option of this command sends it.
 Before the write the plan's detail, its row's create flag (assistTaskAggInfo.create: a flag that reads false is WARNED of — on stderr, in "warnings" and in the preview's detail — and does not block:
 that the plan table's control is built from that field was not seen, so the platform decides and will most likely refuse; a row not found in the first five pages of the plan table's lists leaves the flag
 unknown; a 乘方 plan (adlabScene 1) is not looked for in them: its row is in the other table, so its create flag is not read (the run says so) and the platform decides) and the page's two name
-checks (name exists, words flagged) are read; a plan of another kind, a deleted plan, --target on a 推商品 plan and a 推直播间 plan of the 乘方 scene are BLOCKED, so is a budget above the plan's own
+checks (name exists, words flagged) are read; a plan of another kind, a deleted plan, --target on a 推商品 plan are BLOCKED (a 推直播间 plan of the 乘方 scene is read from the 乘方 table and its create body is INFERRED from the 全域 one: see the warning it prints), so is a budget above the plan's own
 daily budget, a name that exists and words the text check flags. A 推直播间 plan is gated as the page's 一键调速 cell gates its 「创建」, from the plan's row read as the plan table builds it
 (get-whitelist, the live view's list-required search, list-optional): BLOCKED when the row is not found, when it reads Raising / Slowing (an older-panel task is running: end it in the page), when its
 assistTaskInfoMap["1"] is absent (the page shows no 「创建」 — typically a 放量 plan: the table asks that module for a 控成本 view only), reads CanNot or does not offer create (the platform's reason),
@@ -142,18 +143,20 @@ export function createdTaskIdOf(data) {
 /**
  * Compare a located task row (from the detail map or from a live plan's 一键调速 list) with the requested values.
  * For a live plan (`target !== null`), `externalAction` MUST be carried and equal `target.externalAction` — an entry without it never confirms the run (`notCarried: ['target']`).
+ * `required` names fields that must be CARRIED for a confirmation (the 一键调速 list's row, whose captured shape carries name, budget and both times): a required field the row does not carry
+ * is named in `notCarried` and the value is not the requested state. Without `required` (the detail's entry, never seen with a task) only the fields the entry carries are compared.
  */
-function compareTask(task, { budgetUnits: units, durationSeconds, name, target = null, source }) {
+function compareTask(task, { budgetUnits: units, durationSeconds, name, target = null, source, required = [] }) {
     const want = `boost:${name}`;
     const compared = [];
     const problems = [];
-    if (task.name !== null) { compared.push('name'); if (task.name !== name) problems.push('its name is not the requested one'); }
-    if (task.budgetUnits !== null) { compared.push('budget'); if (task.budgetUnits !== String(units)) problems.push('its budget is not the requested one'); }
+    const notCarried = [];
+    if (task.name !== null) { compared.push('name'); if (task.name !== name) problems.push('its name is not the requested one'); } else if (required.includes('name')) notCarried.push('name');
+    if (task.budgetUnits !== null) { compared.push('budget'); if (task.budgetUnits !== String(units)) problems.push('its budget is not the requested one'); } else if (required.includes('budget')) notCarried.push('budget');
     if (task.startTime !== null && task.endTime !== null) {
         compared.push('duration');
         if (BigInt(task.endTime) - BigInt(task.startTime) !== BigInt(durationSeconds)) problems.push('its duration is not the requested one');
-    }
-    const notCarried = [];
+    } else if (required.includes('duration')) notCarried.push('duration');
     if (target !== null) {
         if (task.externalAction === undefined) notCarried.push('target');
         else {
@@ -163,10 +166,27 @@ function compareTask(task, { budgetUnits: units, durationSeconds, name, target =
     }
     const more = notCarried.length ? { notCarried } : {};
     if (compared.length === 0) return { value: `(a new task ${task.id} is listed, but its entry carries none of the requested fields to compare)`, source, task: summaryOf(task), compared, problems, ...more };
+    const missingFields = notCarried.filter((f) => f !== 'target');
     const value = problems.length ? `${want} (but ${problems.join(' and ')})`
-        : notCarried.length ? `(a new task ${task.id} is listed with the requested ${compared.join(', ')}, but its entry carries no externalAction: its 起量探索目标 was not readable, so the requested ${target.label} (${target.externalAction}) is not confirmed)`
-            : want;
+        : missingFields.length ? `(a new task ${task.id} is listed with the requested ${compared.join(', ')}, but its row carries no ${missingFields.join(', ')}${notCarried.includes('target') ? ' and no externalAction' : ''}: those are not confirmed)`
+            : notCarried.length ? `(a new task ${task.id} is listed with the requested ${compared.join(', ')}, but its entry carries no externalAction: its 起量探索目标 was not readable, so the requested ${target.label} (${target.externalAction}) is not confirmed)`
+                : want;
     return { value, source, task: summaryOf(task), compared, problems, ...more };
+}
+
+/** The fields the 一键调速 list's row must carry for a live create to be confirmed (its captured shape carries all of them). */
+const LIVE_REQUIRED = Object.freeze(['name', 'budget', 'duration', 'target']);
+
+/**
+ * A row of the 一键调速 list found for the live create, compared: a row that reads ended, deleted or failed (41 调控失败) is NOT the requested state whatever its fields say — the task that
+ * was asked for is not running. (119 「已暂停」, which a new task may read before the plan delivers, is not ended: it is compared as any row.)
+ */
+function compareLiveRow(row, wanted) {
+    const compared = compareTask(row, { ...wanted, source: 'live-raise-list', required: LIVE_REQUIRED });
+    if (!(row.ended || row.deleted || row.failed)) return compared;
+    const how = row.deleted ? 'deleted' : row.failed ? 'failed (调控失败)' : 'ended';
+    const status = `adDeliveryType ${row.deliveryType}${row.deliveryName ? ` ${safeText(row.deliveryName, [row.id]).slice(0, 40)}` : ''}`;
+    return { ...compared, value: `(task ${row.id} is listed but reads ${how}: ${status})`, problems: [...compared.problems, `it reads ${how}`] };
 }
 
 /**
@@ -177,7 +197,7 @@ export function observeLiveStart({ liveBefore, liveAfter, createdId = null, budg
     const tasks = liveAfter?.tasks ?? [];
     if (createdId !== null) {
         const hit = tasks.find((x) => x.id === createdId) ?? null;
-        if (hit !== null) return compareTask(hit, { budgetUnits: units, durationSeconds, name, target, source: 'live-raise-list' });
+        if (hit !== null) return compareLiveRow(hit, { budgetUnits: units, durationSeconds, name, target });
         return { value: `(task ${createdId} answered by the create is not in the plan's 一键调速 list yet)`, source: 'live-raise-list', compared: [], problems: [] };
     }
     const baselineRead = liveBefore !== undefined && liveBefore !== null && liveBefore.unavailable === undefined;
@@ -190,7 +210,7 @@ export function observeLiveStart({ liveBefore, liveAfter, createdId = null, budg
     }
     const beforeIds = new Set((liveBefore.tasks ?? []).map((x) => x.id));
     const fresh = tasks.filter((x) => !beforeIds.has(x.id) && x.name === name);
-    if (fresh.length === 1) return compareTask(fresh[0], { budgetUnits: units, durationSeconds, name, target, source: 'live-raise-list' });
+    if (fresh.length === 1) return compareLiveRow(fresh[0], { budgetUnits: units, durationSeconds, name, target });
     if (fresh.length > 1) return { value: `(${fresh.length} new tasks carry the requested name in the plan's 一键调速 list: ${fresh.map((x) => x.id).join(', ')})`, source: 'live-raise-list', compared: [], problems: [] };
     return { value: '(no new task with the requested name in the plan\'s 一键调速 list)', source: 'live-raise-list', compared: [], problems: [] };
 }
@@ -285,16 +305,15 @@ export async function run(opts, ctx) {
             blocked.push(`--target ${targetGiven} was given, but the plan is ${state.marGoal === MAR_GOAL_PRODUCT ? 'a 推商品 plan' : `not a 推直播间 plan (marGoal ${state.marGoal})`}: the 起量探索目标 is a field of the 推直播间 form only `
                 + '(the 推商品 form has none), so the request asked for cannot be built — run it without --target');
         }
-        if (live && isOverallPlan(state)) {
-            blocked.push(`the plan is a 推直播间 plan of the 乘方 scene (adlabScene ${state.adlabScene}): this command builds the live 一键起量 as the 全域 plan table's 一键调速 modal sends it, and the `
-                + '乘方 tables\' live create was not read (the Vue 乘方 table\'s column builder has a 调控工具 column with a live variant, not traced further; the React one was never read) — not covered: create it in the page');
-        }
+        // 乘方推直播间计划：行在乘方表（readHeatRow 的乘方分支），一键调速列表读乘方数据集；新建请求体按全域构造推断（见 OVERALL_LIVE_INFERRED）
+        const overallLive = live && isOverallPlan(state);
         let planBudget = null;
         if (typeof state.budget === 'string' && /^\d+$/.test(state.budget)) planBudget = budgetUnits(state, `计划 ${id} 的日预算`);
         if (planBudget !== null && BigInt(budget.unitsText) > BigInt(planBudget)) {
             blocked.push(`the 调控预算 ${budget.text} yuan is above the plan's own daily budget ${unitsYuan(planBudget)} yuan (the page: 不得超出全域投放预算，请正确填写)`);
         }
         const warnings = [];
+        if (overallLive) { warnings.push(OVERALL_LIVE_INFERRED); ctx.note?.(`note: ${OVERALL_LIVE_INFERRED}`); }
         const checks = { nameExists: 'skipped', dangerWords: 'skipped', createFlag: 'skipped' };
         let row = null;
         // A 推直播间 plan: the gates the page's 一键调速 cell applies before it offers 「创建」, read from the plan's ROW as the plan table builds it (heat-common.mjs readHeatRow: the account's flags,
@@ -307,7 +326,7 @@ export async function run(opts, ctx) {
             } else {
                 const view = state.smartBidType === SMART_BID.custom ? '控成本投放' : '放量投放';
                 const flags = await readWhitelist(t, account);
-                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags, scene: SCENE_RAISE });
+                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags, scene: SCENE_RAISE, overall: overallLive });
                 if (!row.found) blocked.push(`the plan was not found by the plan table's own search in its live view (${view}): the row whose 一键调速 cell offers 「创建」 cannot be read`);
                 else if (row.optionalError !== null) blocked.push(`the plan table's 调控工具 cell is drawn only from the row list-optional answers, and it did not: ${row.optionalError}`);
                 else {
@@ -382,7 +401,7 @@ export async function run(opts, ctx) {
         if (opts.execute && blocked.length === 0) {
             if (live) {
                 try {
-                    liveBefore = await readLiveRaiseTasks(t, account, id);
+                    liveBefore = await readLiveRaiseTasks(t, account, id, undefined, { overall: overallLive });
                 } catch (err) {
                     if (stopOf(err) !== null) throw err;
                     liveBefore = { unavailable: String(err?.message ?? err).replace(/\d{6,}/g, '<digits>') };
@@ -424,7 +443,7 @@ export async function run(opts, ctx) {
                     ? listing.tasks.some((x) => x.id === createdId)
                     : liveBeforeIds !== null && listing.tasks.some((x) => !liveBeforeIds.has(x.id) && x.name === name));
                 const settled = (listing) => refused || (createdId === null && liveBeforeIds === null) || foundIn(listing);
-                const { result, reads: n } = await readPatiently(() => readLiveRaiseTasks(t, account, id), settled, { pause: ctx.sleep });
+                const { result, reads: n } = await readPatiently(() => readLiveRaiseTasks(t, account, id, undefined, { overall: overallLive }), settled, { pause: ctx.sleep });
                 reads = n;
                 observed = observeLiveStart({ liveBefore, liveAfter: result, createdId, budgetUnits: budget.units, durationSeconds: duration.seconds, name, target });
                 observed.detailShape = null;
@@ -449,11 +468,15 @@ export async function run(opts, ctx) {
         if (live && blocked.length === 0) outcome.notes = [...(outcome.notes ?? []), LIVE_CREATE_NOTE];
         const item = outcome.items[0];
         const wrote = outcome.platformWrites > 0;
-        const taskId = observed?.task?.id ?? null;
+        // The task's id: the one the read-back found, else the one the create answered (data.id) — a list that lags does not lose it; `taskIdSource` says which (an answered id is not a read one).
+        const readId = observed?.task?.id ?? null;
+        const taskId = readId ?? (wrote ? createdId : null);
+        const taskIdSource = readId !== null ? 'read-back' : taskId !== null ? 'create-answer' : null;
         // The way back is named only where a task may exist: never for a create the platform refused (and the read-back confirmed nothing moved) or that was never sent.
         const undo = !wrote || item.outcome === OUTCOME.FAILED ? undefined
             : taskId !== null ? `qianchuan boost-stop --id ${id} --from ${taskId} (结束调控 of this task; a separate command, and it cannot be undone)`
-                : `qianchuan boost-stop --id ${id} (结束调控 of the plan's task once the detail lists it; a separate command, and it cannot be undone)`;
+                : live ? `qianchuan boost-stop --id ${id} (结束调控 of the plan's task once qianchuan boost-tasks lists it; a separate command, and it cannot be undone)`
+                    : `qianchuan boost-stop --id ${id} (结束调控 of the plan's task once the detail lists it; a separate command, and it cannot be undone)`;
         return finishWrite({
             site, command: 'boost-start', execute: opts.execute, run: outcome, ctx,
             extra: {
@@ -475,7 +498,7 @@ export async function run(opts, ctx) {
                         ...(reads > 1 ? { reads } : {}), detailShape: observed.detailShape,
                     },
                 }),
-                ...(taskId === null ? {} : { taskId }),
+                ...(taskId === null ? {} : { taskId, taskIdSource }),
                 evidence: parts === null ? null : {
                     grade: 'B', seenOnTheWire: false,
                     basis: live

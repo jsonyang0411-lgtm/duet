@@ -73,7 +73,7 @@ const bodyFor = ({ videos = [], titles = [], selfSelect = videos.length + titles
 
 test('targetsOf: the plan, the product, and at least one change; ids are digits, a title says something, nothing in both lists', () => {
     assert.deepEqual(targetsOf({ id: PLAN, product: P1, 'add-video': `${V1.materialId},${V2.materialId}`, title: [TITLE] }), {
-        id: PLAN, product: P1, aweme: null, from: null, change: { addVideo: [V1.materialId, V2.materialId], removeVideo: [], title: [TITLE], removeTitle: [] },
+        id: PLAN, product: P1, aweme: null, from: null, change: { addVideo: [V1.materialId, V2.materialId], addAwemeVideo: [], removeVideo: [], title: [TITLE], removeTitle: [] },
     });
     assert.deepEqual(targetsOf({ id: PLAN, product: P1, 'remove-video': `${V1.materialId},v0200fg10000cabcdefg1hijklmnopqrstuv1`, 'remove-title': TITLE, aweme: AWEME }).change.removeVideo, [V1.materialId, 'v0200fg10000cabcdefg1hijklmnopqrstuv1']);
     assert.equal(targetsOf({ id: PLAN, product: P1, title: TITLE }).change.title.length, 1, 'one --title is a text, not a list');

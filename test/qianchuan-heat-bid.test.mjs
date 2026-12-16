@@ -5,7 +5,7 @@ import { QUOTA_FLAG, bidBody, bidOption, bidState } from '../src/commands/qianch
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
     AAVID, BID_PATH, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OTHER_SHOP, OTHER_TASK, OVERALL, PRODUCT, SHOP, T1, T2, T3, T4, WHITELIST_PATH, freshHeat, get, item, makeHeatGo,
-    noSecrets, post, sentTo, task, writesOf,
+    noSecrets, overallHeatConfig, post, sentTo, task, writesOf,
 } from './qianchuan-heat-tasks-helpers.mjs';
 
 // The write `qianchuan heat-bid`: the matrix of test/write-reference.test.mjs against a fake 千川 platform behind the real page transport, and the request FIDELITY check — the body equals,
@@ -235,13 +235,17 @@ test('--from is the bid approved NOW: re-read immediately before the write; a bi
     assert.equal(writesOf(moved).length, 0);
 });
 
-test('the plan must be a 全域 推直播间 plan (NOT_MODELLED otherwise, only its detail read); another login is 79 and nothing else is sent', async () => {
-    for (const id of [PRODUCT, OVERALL]) {
-        const r = await go(['--id', id, '--task', T1, '--to', '33', '--execute'], freshHeat());
-        assert.equal(r.code, 1);
-        assert.match(r.err, /NOT_MODELLED/);
-        assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
-    }
+test('the plan must be a 推直播间 plan (NOT_MODELLED otherwise, only its detail read); a 乘方推直播间 plan reads its tasks with the 乘方 module and previews the body captured on the 乘方 detail page (2026-12-15); another login is 79 and nothing else is sent', async () => {
+    const r = await go(['--id', PRODUCT, '--task', T1, '--to', '33', '--execute'], freshHeat());
+    assert.equal(r.code, 1);
+    assert.match(r.err, /NOT_MODELLED/);
+    assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
+    const ov = await go(['--id', OVERALL, '--task', T1, '--to', '33'], freshHeat({ configMode: overallHeatConfig, tasks: { [OVERALL]: [task({ id: T1 })] } }));
+    assert.equal(ov.code, 0, ov.err);
+    assert.equal(item(ov).outcome, 'PREVIEW');
+    assert.deepEqual(JSON.parse(sentTo(ov, CONFIG_PATH)[0].body), { ModuleId: '7600300037932597298' });
+    assert.equal(Object.hasOwn(JSON.parse(sentTo(ov, LIST_PATH)[0].body), '_origin_ajax_'), false);
+    assert.deepEqual(ov.json().request.body, { updateBidInfos: [{ id: T1, value: 3300000 }] }, 'the body captured on the 乘方 detail page has this shape');
     const other = await go([...ARGS, '--to', '33', ...EXEC], freshHeat({ shop: OTHER_SHOP }));
     assert.equal(other.code, 79);
     assert.deepEqual(other.seen, [IDENTITY]);
@@ -271,4 +275,47 @@ test('P2 / P7 for the bid: a listed row that is not a 素材追投 task as the t
     const lag = await go([...ARGS, '--to', '33', '--execute'], freshHeat({ totalMode: 'over' }));
     assert.equal(item(lag).outcome, 'VERIFIED_SUCCESS', 'a lagging total does not stop a target the listing holds');
     assert.doesNotMatch(JSON.stringify(r.json()), /not this plan's task/);
+});
+
+/** A configuration that no longer lists the 净成交 ROI metric (one of heat-tasks' DEFAULT_METRICS): a write's reads ask for the 消耗 metric alone and must not depend on it. */
+const withoutNetRoi = (conf) => {
+    for (const g of conf.data.ModuleInfo.DataSetInfo.DataSetGroupInfos) g.MetricOrDimension = g.MetricOrDimension.filter((m) => m.Name !== 'total_prepay_and_pay_settle_roi2_1h_assist');
+};
+const listBodiesOf = (r) => sentTo(r, LIST_PATH).map((s) => JSON.parse(s.body));
+/** A plan with more tasks than ten pages of 100 hold, the target the oldest of them (the last row of the whole table). */
+const crowded = (target) => [...Array.from({ length: 1005 }, (_, i) => task({ id: String(1800000000000010000n + BigInt(i)), name: `历史任务${i}` })), target];
+
+// ---- the audit of 2026-12-14 ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+test('the state, the re-read before the write and the read-back are asked for THIS task alone (AssistTaskIDs, one page of 20, the 消耗 metric only): a plan with more than 1000 tasks is one read each', async () => {
+    const state = freshHeat({ tasks: { [LIVE]: crowded(task()) } });
+    const preview = await go([...ARGS, '--to', '33'], state);
+    assert.equal(preview.code, 0, preview.err);
+    assert.equal(item(preview).blocked, false);
+    assert.equal(sentTo(preview, LIST_PATH).length, 1, 'one list read, not ten pages');
+    const r = await go([...ARGS, '--to', '33', '--from', '30', '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    const bodies = listBodiesOf(r);
+    assert.equal(bodies.length, 3, 'the state read, the re-read before the write, the read-back');
+    for (const b of bodies) {
+        assert.deepEqual(b.Params.AdFilter.AssistTaskFilter, { PrimaryAID: LIVE, AssistTaskScene: 2, AssistTaskIDs: [T1] });
+        assert.equal(b.Params.AdFilter.AdStatusFilterType, 30);
+        assert.deepEqual(b.Params.PageParams, { Page: 1, PageSize: 20 });
+        assert.deepEqual(b.Params.Metrics, ['stat_cost_for_roi2_assist']);
+    }
+    assert.deepEqual([r.json().listing.total, r.json().listing.returned, r.json().listing.complete], [1, 1, true]);
+    assert.equal(bidOf(state), '3300000');
+    const other = await go(['--id', LIVE, '--task', OTHER_TASK, '--to', '33', '--execute'], state);
+    assert.match(item(other, OTHER_TASK).detail, /is not in plan <digits>'s 素材追投 task list as read now/);
+    assert.equal(writesOf(other).length, 0);
+});
+
+test('a configuration that does not list the 净成交 ROI metric does not stop the bid change: its reads ask for the 消耗 metric alone', async () => {
+    const preview = await go([...ARGS, '--to', '33'], freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(preview.code, 0, preview.err);
+    assert.equal(item(preview).outcome, 'PREVIEW');
+    const r = await go([...ARGS, '--to', '33', '--execute'], freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
 });

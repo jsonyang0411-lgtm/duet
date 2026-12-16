@@ -361,3 +361,67 @@ test('THE MATRIX — refused with flag false although status_code is 0: FAILED w
     assert.equal(wall.code, 76);
     assert.deepEqual(wall.seen, [...READS, post(OP_PATH)], 'nothing after the wall');
 });
+
+/** A configuration that no longer lists the 净成交 ROI metric (one of heat-tasks' DEFAULT_METRICS): a write's reads ask for the 消耗 metric alone and must not depend on it. */
+const withoutNetRoi = (conf) => {
+    for (const g of conf.data.ModuleInfo.DataSetInfo.DataSetGroupInfos) g.MetricOrDimension = g.MetricOrDimension.filter((m) => m.Name !== 'total_prepay_and_pay_settle_roi2_1h_assist');
+};
+const listBodiesOf = (r) => sentTo(r, LIST_PATH).map((s) => JSON.parse(s.body));
+/** A plan with more tasks than ten pages of 100 hold, the target the oldest of them (the last row of the whole table). */
+const crowded = (target) => [...Array.from({ length: 1005 }, (_, i) => task({ id: String(1800000000000010000n + BigInt(i)), name: `历史任务${i}` })), target];
+
+// ---- the audit of 2026-12-14 ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+test('a task whose switch is UNKNOWN before the write gets no restore entry: its value is in brackets, not a value this command can write back', async () => {
+    const bare = task({ adDeliveryType: 114, assistTaskInfoMap: undefined });
+    assert.deepEqual(switchState({ row: { status: { code: 114, group: 'paused', name: '已暂停', detail: '关联直播间未开播' }, operations: null }, raw: { ad: {} } }),
+        { value: '(unknown; 已暂停 · 关联直播间未开播 (adDeliveryType 114))', basis: 'unknown' });
+    const r = await go([...ON_ARGS, '--execute'], only(bare));
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual([item(r).outcome, item(r).observedValue], ['VERIFIED_SUCCESS', ON]);
+    assert.match(item(r).currentValue, /^\(unknown; .*\)$/);
+    assert.equal(item(r).restore, null, 'no restore entry "--to unknown; …"');
+    assert.deepEqual(r.json().restore, []);
+    assert.match(r.err, /is not told by its row \(unknown; 已暂停 · 关联直播间未开播 \(adDeliveryType 114\)\) — no adOptType/);
+    // a switch that reads on / off before the write still has its way back
+    const known = await go([...OFF_ARGS, '--execute'], freshHeat());
+    assert.deepEqual([item(known).restore.to, known.json().restore.length], [ON, 1]);
+});
+
+test('the state is read for THIS task alone (AssistTaskIDs, one page of 20, the 消耗 metric only) before and after the write: a plan with more than 1000 tasks is one read, the target found', async () => {
+    const state = freshHeat({ tasks: { [LIVE]: crowded(task()) } });
+    const preview = await go(OFF_ARGS, state);
+    assert.equal(preview.code, 0, preview.err);
+    assert.equal(item(preview).outcome, 'PREVIEW');
+    assert.equal(item(preview).blocked, false);
+    assert.equal(sentTo(preview, LIST_PATH).length, 1, 'one list read, not ten pages');
+    const r = await go([...OFF_ARGS, '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    const bodies = listBodiesOf(r);
+    assert.equal(bodies.length, 2, 'the state read and the read-back');
+    for (const b of bodies) {
+        assert.deepEqual(b.Params.AdFilter.AssistTaskFilter, { PrimaryAID: LIVE, AssistTaskScene: 2, AssistTaskIDs: [T1] });
+        assert.equal(b.Params.AdFilter.AdStatusFilterType, 30);
+        assert.deepEqual(b.Params.PageParams, { Page: 1, PageSize: 20 });
+        assert.deepEqual(b.Params.Metrics, ['stat_cost_for_roi2_assist']);
+    }
+    assert.deepEqual([r.json().listing.total, r.json().listing.returned, r.json().listing.complete], [1, 1, true]);
+    // a task the plan does not hold: the narrowed listing is read to its end and says so
+    const other = await go(['--id', LIVE, '--task', OTHER_TASK, '--to', 'off', '--execute'], state);
+    assert.match(item(other, OTHER_TASK).detail, /is not in plan <digits>'s 素材追投 task list as read now/);
+    assert.equal(writesOf(other).length, 0);
+});
+
+test('a configuration that does not list the 净成交 ROI metric does not stop the switch: its reads ask for the 消耗 metric alone; without that one it is SCHEMA_MISMATCH and nothing is sent', async () => {
+    const preview = await go(OFF_ARGS, freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(preview.code, 0, preview.err);
+    assert.equal(item(preview).outcome, 'PREVIEW');
+    const r = await go([...OFF_ARGS, '--execute'], freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    const noCost = await go([...OFF_ARGS, '--execute'], freshHeat({ configMutate: (conf) => { for (const g of conf.data.ModuleInfo.DataSetInfo.DataSetGroupInfos) g.MetricOrDimension = g.MetricOrDimension.filter((m) => m.Name !== 'stat_cost_for_roi2_assist'); } }));
+    assert.equal(noCost.code, 1);
+    assert.match(noCost.err, /SCHEMA_MISMATCH.*stat_cost_for_roi2_assist/);
+    assert.equal(writesOf(noCost).length, 0);
+});

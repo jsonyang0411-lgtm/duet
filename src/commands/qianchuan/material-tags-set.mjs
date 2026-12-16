@@ -123,7 +123,7 @@ import { parseWriteResponse, runWritePlan, sendWrite, writeAttempts } from '../.
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, accountQuery, checkAccountOption, mismatch, qianchuanContext } from './common.mjs';
 import { WRITES } from './material-rename.mjs';
 import { MATERIAL_TYPES, MAX_PAGE_SIZE, absentFromListing, findMaterials, materialFacts, materialTagNames, readBackReport } from './material-state.mjs';
-import { MAR_GOAL_LIVE, MAR_GOAL_PRODUCT, readPlanState } from './plan-state.mjs';
+import { MAR_GOAL_LIVE, MAR_GOAL_PRODUCT, isOverallPlan, readPlanState } from './plan-state.mjs';
 import { audioTypeRefusal } from './audio-library.mjs';
 import { MAX_PAGE_SIZE as TAG_PAGE_SIZE } from './material-tags.mjs';
 import { AGREEMENT_RESTORE_HELP, WRITE_TAIL_HELP, WRITE_TRANSPORT_HELP, buildCall, checkOutOption, maskingNote, postParts, readTagLibrary, shapeOf } from './material-write-common.mjs';
@@ -153,6 +153,20 @@ export const PLAN_LONG_WAIT_NOTE = `the write was answered, but after ${READ_BAC
     + 'the tags from before (the listing may lag, or the platform may not have persisted tags on this plan video). Reading on — reads only, the write is not sent again: at most '
     + `${TAGS_READ_BACK_WAITS_MS.length - READ_BACK_WAITS_MS.length} more reads and ${secondsOf(TAGS_READ_BACK_WAITS_MS) - secondsOf(READ_BACK_WAITS_MS)} s more of waiting, `
     + `${secondsOf(TAGS_READ_BACK_WAITS_MS)} s in all. Stopped now (Ctrl-C), the run ends with no result: read the plan's video list (qianchuan plan-live-videos) before acting, and do not send the write again.`;
+
+/**
+ * How to read a plan's video list again, by the plan's kind: `qianchuan plan-live-videos` reads 全域 · 推直播间 plans ONLY (it refuses every other plan), and no read command of its own exists
+ * for a 推商品 plan's list — this command's preview reads it.
+ */
+const planRereadAdvice = (planId, marGoal) => (marGoal === MAR_GOAL_LIVE
+    ? `read qianchuan plan-live-videos --id ${planId}`
+    : `run this command again for plan ${planId} without --execute (a preview reads the same list: materials[].tagsBefore is what it shows now; qianchuan plan-live-videos reads 推直播间 plans only)`);
+
+/** PLAN_LONG_WAIT_NOTE for a 推商品 plan: the same words, pointing at this command's preview instead of plan-live-videos (which refuses a plan that is not 推直播间). */
+export const PLAN_PRODUCT_LONG_WAIT_NOTE = PLAN_LONG_WAIT_NOTE.replace(
+    'read the plan\'s video list (qianchuan plan-live-videos) before acting',
+    'read the plan\'s video list (this command again without --execute, a preview: materials[].tagsBefore; qianchuan plan-live-videos reads 推直播间 plans only) before acting',
+);
 
 /**
  * The read-back's pause (patientVerify's `pause`), one per run: ctx.sleep where a test gives one, else a real wait (cdp.mjs; a real run has no ctx.sleep). As the first wait past the shared
@@ -235,7 +249,7 @@ generic [INTERRUPTED] line, exit 130, no result. When the read-back goes on past
 many more reads and seconds may follow, and what to do if the run is stopped then (read the material before acting; do not send the write again).
 The one real tag write (2026-10-01) was read back with the 2.5, 4 and 6 s waits and ended ACCEPTED_UNVERIFIED: the listing did not show its tag within those 4 reads (12.5 s in all;
 a raw read minutes after it did). The longer waits came after that run and have not been run against the platform yet.
-Plan video mode (--plan <planId>): reads the plan detail (ad-detail-plus) and the plan's 素材 list (POST ${PLAN_MATERIAL_LIST_PATH}?reqFrom=${CREATIVE_TAB_REQ_FROM}) for 推直播间 (marGoal 2) and 推商品 (marGoal 1) plans, sends video_id + material_id to update-video-info (evidence grade A for 推直播间, 2026-12-07), and performs STRICT post-write read-back against the plan's material list: if update-video-info reports no error but read-back still observes old/empty/mismatched tags on the video row, the target is reported as FAILED (never VERIFIED_SUCCESS, exit 1, restore cleared) because the platform can silently drop tag writes on newly added plan videos. --video-id and --material-id require --plan so read-back always has a verified source.
+Plan video mode (--plan <planId>): reads the plan detail (ad-detail-plus) and the plan's 素材 list (POST ${PLAN_MATERIAL_LIST_PATH}?reqFrom=${CREATIVE_TAB_REQ_FROM}) for 推直播间 (marGoal 2) and 推商品 (marGoal 1) plans, sends video_id + material_id to update-video-info (evidence grade A for 推直播间, 2026-12-07), and performs STRICT post-write read-back against the plan's material list: if update-video-info reports no error but read-back still observes old/empty/mismatched tags on the video row, the target is reported as FAILED (never VERIFIED_SUCCESS, exit 1, restore cleared) because the platform can silently drop tag writes on newly added plan videos. --video-id and --material-id require --plan so read-back always has a verified source. A 乘方 推直播间 plan (adlabScene 1) is blocked: its 素材 tab is another module, never captured. The plan's list is read with the page's one captured filter (投放中: roi2_material_status 1, video type 11): a video in another state is not found here. A restore entry of a plan-mode run is applied with --plan <planId> --agreement <file> (without --plan the video is looked for in the 素材库, where a plan-only video is not).
 The 图文 listing this reads answered on the real account on 2026-10-01 (rows with an images list of webUri entries); an answer of another shape ends the run before any write.
 A row without a tags key reads as "no tags", which this command does not take for the listing's word (an image row without tags was seen to have no tags key and a tagged one to carry tags: [names], 2026-10-01; not
 known for video and atlas rows): --add and --set write the whole list anyway and say so
@@ -322,7 +336,7 @@ export function specOf(opts) {
     if ((rawId === undefined || rawId === '') && videoId === null) {
         if (opts['material-id'] === '') throw usageError('--material-id needs at least one material id (digits)');
         if (planId !== null) {
-            throw usageError('--id / --material-id or --video-id is required (or --agreement)', 'Give the video\'s materialId (legoMid) and/or videoId from the plan\'s 素材 list (qianchuan plan-live-videos).');
+            throw usageError('--id / --material-id or --video-id is required (or --agreement)', 'Give the video\'s materialId (legoMid) and/or videoId from the plan\'s 素材 list (a 推直播间 plan: qianchuan plan-live-videos; a 推商品 plan: the plan page\'s 素材 tab — plan-live-videos reads 推直播间 plans only).');
         }
         throw usageError('--id is required (or --agreement)', 'The material id is the "materialId" of a row of qianchuan materials / material-atlases.');
     }
@@ -476,6 +490,10 @@ export function planStateBlockReason(planState) {
         return `plan ${planState.id} reads as deleted (adDeliveryType ${planState.adDeliveryType}): nothing is sent`;
     }
     if (planState.marGoal === MAR_GOAL_LIVE) {
+        // The same refusal as plan-live-videos (readLivePlanForVideos): the list request below is the 全域 · 推直播间 plan's; a 乘方 plan's tab is another module.
+        if (isOverallPlan(planState)) {
+            return `plan ${planState.id} is a 乘方 plan (adlabScene ${planState.adlabScene}): its 素材 → 视频 tab uses module overallPromLiveMaterialVideo, whose request/answer was never captured; nothing is sent`;
+        }
         if (planState.awemeId === null) {
             return `plan ${planState.id}'s detail names no 抖音号 (boundUser[0].id), which the plan video list requires: nothing is sent`;
         }
@@ -645,25 +663,28 @@ export async function findPlanVideos(t, account, planState, { ids = [], videoId 
     return { rows, missing, matchedByVideoId, complete: !more && repeated === 0, pagesRead, rowsRead, repeated };
 }
 
+/** What the plan list's fixed filter leaves out, said where a video is not found in it (the request is the captured one; other filter values were never captured). */
+export const PLAN_LIST_FILTER_NOTE = "the plan's list is read with the one filter the page was captured sending — 投放中 (roi2_material_status 1), video type 11 — so a video in another state is not found here";
+
 /** 计划模式下找不到视频时的原因构造（与素材库 absentFromListing 对称）。 */
 function absentFromPlanListing(found, planId, label, id) {
     if (found.complete) {
-        return { located: false, previewDetail: `${label} ${id} is not in plan ${planId}'s video list (${found.rowsRead} rows read); nothing is sent for it` };
+        return { located: false, previewDetail: `${label} ${id} is not in plan ${planId}'s video list (${found.rowsRead} rows read; ${PLAN_LIST_FILTER_NOTE}); nothing is sent for it` };
     }
     if (found.repeated > 0) {
         return { blocked: `${label} ${id} was not among the ${found.rowsRead} rows of the ${found.pagesRead} plan listing page(s) read, and that listing repeated ${found.repeated} row(s) (it shifted while it was read), so the pages prove nothing about it: read it again` };
     }
-    return { blocked: `${label} ${id} was not among the ${found.rowsRead} rows of the ${found.pagesRead} plan listing page(s) read (the listing has more: raise --max-pages)` };
+    return { blocked: `${label} ${id} was not among the ${found.rowsRead} rows of the ${found.pagesRead} plan listing page(s) read (the listing has more: raise --max-pages; ${PLAN_LIST_FILTER_NOTE})` };
 }
 
 /** 计划模式下读回列表被截断或重复行时的提示（提示复查计划素材列表，不误导去查素材库 material-detail）。 */
-function planReadBackReport(read, notReturned, { maxPages, planId }) {
+function planReadBackReport(read, notReturned, { maxPages, planId, marGoal }) {
     const base = readBackReport(read, notReturned, { maxPages });
     if (!base.readBack.cut) return base;
     const note = read.repeated > 0
-        ? `the read-back of plan ${planId}'s video list repeated ${read.repeated} row(s) (it shifted while it was read), so it cannot confirm the tags: read qianchuan plan-live-videos --id ${planId} before acting`
+        ? `the read-back of plan ${planId}'s video list repeated ${read.repeated} row(s) (it shifted while it was read), so it cannot confirm the tags: ${planRereadAdvice(planId, marGoal)} before acting`
         : `the read-back of plan ${planId}'s video list was cut at --max-pages (${read.pagesRead} page${read.pagesRead === 1 ? '' : 's'}, ${read.rowsRead} rows) without reaching its end: `
-            + `raise --max-pages or read qianchuan plan-live-videos --id ${planId} before acting`;
+            + `raise --max-pages or ${planRereadAdvice(planId, marGoal)} before acting`;
     return { readBack: base.readBack, note };
 }
 
@@ -858,7 +879,7 @@ export async function run(opts, ctx) {
             }
             return states;
         }, stillBefore, {
-            pause: readBackPause(ctx, isPlanMode ? { note: PLAN_LONG_WAIT_NOTE } : undefined),
+            pause: readBackPause(ctx, isPlanMode ? { note: planState.marGoal === MAR_GOAL_LIVE ? PLAN_LONG_WAIT_NOTE : PLAN_PRODUCT_LONG_WAIT_NOTE } : undefined),
             refused: () => sending.flag.refused,
             waits: TAGS_READ_BACK_WAITS_MS,
         });
@@ -894,7 +915,7 @@ export async function run(opts, ctx) {
         const report = lastReadBack === null
             ? null
             : (isPlanMode
-                ? planReadBackReport(lastReadBack.read, lastReadBack.notReturned, { maxPages, planId: spec.planId })
+                ? planReadBackReport(lastReadBack.read, lastReadBack.notReturned, { maxPages, planId: spec.planId, marGoal: planState.marGoal })
                 : readBackReport(lastReadBack.read, lastReadBack.notReturned, { maxPages }));
         if (report?.note !== undefined) ctx.note?.(`note: ${report.note}`);
         // A batch has one restore entry per material, and the agreement of this command names ONE material: the way back is one run per entry.
@@ -908,7 +929,12 @@ export async function run(opts, ctx) {
             ? `no restore entry is offered for ${unrestorable.join(', ')}: ${unrestorable.length === 1 ? 'its listing row carried' : 'their listing rows carried'} no "tags" key, so what ${unrestorable.length === 1 ? 'the material had' : 'the materials had'} `
                 + `before the write was not read (an entry would be a guess) — if ${unrestorable.length === 1 ? 'it' : 'they'} carried no tags, --clear with --from "<the tags this run wrote>" takes the new ones off`
             : undefined;
-        const restoreNote = [batchNote, assumedNote].filter((n) => n !== undefined).join('; ') || undefined;
+        // A plan-mode restore entry names a video of THE PLAN: applied without --plan, the agreement is looked for in the 素材库 (or is a usage error), so say which plan to give.
+        const planRestoreNote = isPlanMode && outcome.restore.length > 0
+            ? `the restore ${outcome.restore.length === 1 ? 'entry is of a video' : 'entries are of videos'} of plan ${spec.planId}: apply ${outcome.restore.length === 1 ? 'it' : 'each'} with --plan ${spec.planId} --agreement <file> `
+                + '(without --plan the video is looked for in the 素材库, where a plan-only video is not)'
+            : undefined;
+        const restoreNote = [batchNote, planRestoreNote, assumedNote].filter((n) => n !== undefined).join('; ') || undefined;
         return finishWrite({
             site, command: 'material-tags-set', execute: opts.execute, run: outcome, ctx,
             extra: {

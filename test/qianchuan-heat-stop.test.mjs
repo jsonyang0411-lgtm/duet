@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as heatStop from '../src/commands/qianchuan/heat-stop.mjs';
 import { ENDED, NOT_LISTED, batchFinishBody, finishBody, refusedByFlags, stopValue } from '../src/commands/qianchuan/heat-stop.mjs';
+import { refusedIdsByFlags } from '../src/commands/qianchuan/heat-tasks-common.mjs';
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
     AAVID, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OP_PATH, OTHER_SHOP, OTHER_TASK, OVERALL, PRODUCT, SHOP, T1, T2, T3, T4, freshHeat, get, item, liveTasks, makeHeatGo, noSecrets,
-    post, sentTo, task, writesOf,
+    overallHeatConfig, post, sentTo, task, writesOf,
 } from './qianchuan-heat-tasks-helpers.mjs';
 
 // The write `qianchuan heat-stop`: the matrix of test/write-reference.test.mjs against a fake 千川 platform behind the real page transport, and the request FIDELITY check — the body equals,
@@ -217,13 +218,15 @@ test('a row that carries no 结束调控 flag: unknown, said on stderr and in wa
     assert.equal(sentTo(r, OP_PATH).length, 1);
 });
 
-test('the plan must be a 全域 推直播间 plan: a 推商品 or a 乘方 plan is NOT_MODELLED and nothing but its detail is read; an answer of another shape stops the run before any write', async () => {
-    for (const id of [PRODUCT, OVERALL]) {
-        const r = await go(['--id', id, '--task', T1, '--execute'], freshHeat());
-        assert.equal(r.code, 1);
-        assert.match(r.err, /NOT_MODELLED/);
-        assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
-    }
+test('the plan must be a 推直播间 plan: a 推商品 plan is NOT_MODELLED and nothing but its detail is read; a 乘方推直播间 plan reads with the 乘方 module and previews the same finish body; an answer of another shape stops the run before any write', async () => {
+    const r = await go(['--id', PRODUCT, '--task', T1, '--execute'], freshHeat());
+    assert.equal(r.code, 1);
+    assert.match(r.err, /NOT_MODELLED/);
+    assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
+    const ov = await go(['--id', OVERALL, '--task', T1], freshHeat({ configMode: overallHeatConfig, tasks: { [OVERALL]: [task({ id: T1 })] } }));
+    assert.equal(ov.code, 0, ov.err);
+    assert.deepEqual(JSON.parse(sentTo(ov, CONFIG_PATH)[0].body), { ModuleId: '7600300037932597298' });
+    assert.equal(writesOf(ov).length, 0, 'a preview writes nothing');
     const garbled = await go([...ARGS, '--execute'], freshHeat({ listMode: () => ({ status_code: 0, message: 'success', data: { adInfos: {} } }) }));
     assert.equal(garbled.code, 1);
     assert.match(garbled.err, /SCHEMA_MISMATCH/);
@@ -384,4 +387,84 @@ test('P7 — a task not in the list (a create seconds ago, the day window) is ne
     assert.match(item(r, NEW).detail, /is not in plan <digits>'s 素材追投 task list as read now \(every status, the deleted ones included\): another plan's task, or not listed yet; nothing was sent — read qianchuan heat-tasks --id <the plan> --status all-including-deleted again shortly/);
     assert.doesNotMatch(item(r, NEW).detail, /not this plan's task/);
     assert.equal(writesOf(r).length, 0);
+});
+
+/** A configuration that no longer lists the 净成交 ROI metric (one of heat-tasks' DEFAULT_METRICS): a write's reads ask for the 消耗 metric alone and must not depend on it. */
+const withoutNetRoi = (conf) => {
+    for (const g of conf.data.ModuleInfo.DataSetInfo.DataSetGroupInfos) g.MetricOrDimension = g.MetricOrDimension.filter((m) => m.Name !== 'total_prepay_and_pay_settle_roi2_1h_assist');
+};
+const listBodiesOf = (r) => sentTo(r, LIST_PATH).map((s) => JSON.parse(s.body));
+/** A plan with more tasks than ten pages of 100 hold, the target the oldest of them (the last row of the whole table). */
+const crowded = (target) => [...Array.from({ length: 1005 }, (_, i) => task({ id: String(1800000000000010000n + BigInt(i)), name: `历史任务${i}` })), target];
+
+// ---- the audit of 2026-12-14 ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+test('a row that carries its operation flags WITHOUT a finish key is BLOCKED (the tab does not offer 结束调控: a task that never started, a 控成本 task in delivery) — nothing is sent; a batch sends only the others', async () => {
+    const yes = () => ({ visible: true, editable: true, reason: '' });
+    // the shapes of the real rows (docs/VALIDATION.md sections 85 and 86): status 119 with start / statistics / edit / delete, and a task in delivery with statistics / pause / delete
+    const neverStarted = () => task({ adDeliveryType: 119, adOptType: 1, assistTaskInfoMap: { 2: { operation: { start: yes(), statistics: yes(), edit: yes(), delete: yes() } } } });
+    const inDelivery = () => task({ assistTaskInfoMap: { 2: { operation: { statistics: yes(), pause: yes(), delete: yes() } } } });
+    for (const make of [neverStarted, inDelivery]) {
+        for (const extra of [[], ['--execute']]) {
+            const r = await go([...ARGS, ...extra], freshHeat({ tasks: { [LIVE]: [make()] } }));
+            assert.equal(r.code, extra.length ? 1 : 0);
+            assert.equal(item(r).outcome, extra.length ? 'FAILED' : 'PREVIEW');
+            assert.equal(item(r).blocked, true);
+            assert.match(item(r).detail, /the tab does not offer 结束调控 for task 1800000000000000301 \(assistTaskInfoMap\[2\]\.operation carries no "finish" flag\): nothing is sent/);
+            if (make === inDelivery) {
+                assert.match(item(r).detail, /pause it instead: qianchuan heat-switch --id <plan> --task 1800000000000000301 --to off/, 'names the stop the tab does offer');
+                assert.doesNotMatch(item(r).detail, /spends nothing/);
+            } else {
+                assert.match(item(r).detail, /has not started delivering \(adDeliveryType 119.*spends nothing.*delete it in the tab/);
+                assert.doesNotMatch(item(r).detail, /heat-switch/, 'a task that never started is not paused');
+            }
+            assert.equal(writesOf(r).length, 0, 'nothing sent');
+            assert.equal(r.json().task.finishFlag, 'not carried');
+            assert.equal(r.json().warnings, undefined, 'a block, not a warning');
+        }
+    }
+    const state = freshHeat({ tasks: { [LIVE]: [inDelivery(), task({ id: T2, name: '测试追投任务B' })] } });
+    const batch = await go(['--id', LIVE, '--task', `${T1},${T2}`, '--execute'], state);
+    assert.equal(batch.code, 1);
+    assert.deepEqual(batch.json().items.map((it) => [it.targetId, it.outcome]), [[T1, 'FAILED'], [T2, 'VERIFIED_SUCCESS']]);
+    assert.equal(writesOf(batch).length, 1);
+    assert.equal(writesOf(batch)[0].body, `{"OptType":6,"Objects":[{"type":1,"objectID":"${T2}"}]}`, 'only the task the tab offers the finish for');
+    assert.deepEqual([statusOf(state, T1), statusOf(state, T2)], [0, 51]);
+    assert.match(heatStop.help, /a row that carries its operation flags WITHOUT a finish flag is BLOCKED too/);
+});
+
+test('a batch the platform answers per task: a task it refused by name is not waited for — only a task that may still change is', async () => {
+    const partial = await go(['--id', LIVE, '--task', `${T1},${T2}`, '--execute'], freshHeat({ write: 'partial' }));
+    assert.deepEqual(partial.json().items.map((it) => [it.targetId, it.outcome]), [[T1, 'FAILED'], [T2, 'VERIFIED_SUCCESS']]);
+    assert.deepEqual(partial.waits, [], 'T2 read ended at once; T1 was refused by name: nothing to wait for');
+    assert.equal(partial.json().readBack.reads, undefined);
+    assert.equal(sentTo(partial, LIST_PATH).length, 2, 'the state read and ONE read-back');
+    // the task that was not refused still lags: it alone is waited for
+    const lagging = await go(['--id', LIVE, '--task', `${T1},${T2}`, '--execute'], freshHeat({ write: 'partial', lagReads: 1 }));
+    assert.deepEqual(lagging.json().items.map((it) => [it.targetId, it.outcome]), [[T1, 'FAILED'], [T2, 'VERIFIED_SUCCESS']]);
+    assert.deepEqual(lagging.waits, [2500]);
+    assert.equal(lagging.json().readBack.reads, 2);
+    assert.equal(sentTo(lagging, OP_PATH).length, 1, 'the write is never sent again');
+    // nothing refused by name and nothing changed: the full patience, as before
+    const ignored = await go(['--id', LIVE, '--task', `${T1},${T2}`, '--execute'], freshHeat({ write: 'ignored' }));
+    assert.deepEqual(ignored.waits, [2500, 4000, 6000]);
+    assert.deepEqual(ignored.json().items.map((it) => it.outcome), ['ACCEPTED_UNVERIFIED', 'ACCEPTED_UNVERIFIED']);
+    const no = (id) => ({ flag: false, object: { objectId: id }, error: { errorMessage: 'x' } });
+    const yes = (id) => ({ flag: true, object: { objectId: id } });
+    assert.deepEqual([...refusedIdsByFlags({ results: [no(T1), yes(T2)] }, [T1, T2])], [T1]);
+    assert.deepEqual([...refusedIdsByFlags({ results: [no(T1), yes(T1)] }, [T1])], [], 'named both ways: not a refusal by name');
+    assert.deepEqual([...refusedIdsByFlags({ results: [no(OTHER_TASK), { flag: false }] }, [T1])], [], 'another object, or none named');
+    assert.deepEqual([...refusedIdsByFlags({}, [T1])], []);
+    assert.deepEqual([...refusedIdsByFlags(null, [T1])], []);
+});
+
+test('the reads ask for the 消耗 metric alone: a configuration that does not list the 净成交 ROI metric does not stop the stop', async () => {
+    const preview = await go(ARGS, freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(preview.code, 0, preview.err);
+    assert.equal(item(preview).outcome, 'PREVIEW');
+    const r = await go([...ARGS, '--execute'], freshHeat({ configMutate: withoutNetRoi }));
+    assert.equal(r.code, 0, r.err);
+    assert.equal(item(r).outcome, 'VERIFIED_SUCCESS');
+    for (const b of listBodiesOf(r)) assert.deepEqual(b.Params.Metrics, ['stat_cost_for_roi2_assist']);
+    assert.equal(crowded(task()).length, 1006);
 });

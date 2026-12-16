@@ -31,6 +31,7 @@ export const LIVE = '1000000000000000004';
 export const LIVE_NOBID = '1000000000000000006';
 export const WHITELIST_PATH = '/ad/api/v1/account/user/get-whitelist';
 export const OPTIONAL_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-optional';
+export const SUMMARY_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-summary';
 export const TASK = '2000000000000000101';
 export const TASK_2 = '2000000000000000102';
 /** The ChildAdID the fake gives a live task's 起量任务 entry (made up, like every id here). */
@@ -72,7 +73,9 @@ export const historyEntry = (over = {}) => ({ StartTime: '2026-09-20 09:10:11', 
  *   liveRows[id]: the list-optional extras of a live plan's row (`undefined` values are left out; assistTaskInfoMap["1"] only when module 29 is asked); flags: get-whitelist's map;
  *   liveHidden: ids the live search does not find; optionalBroken(body): replaces list-optional's answer when it returns one
  *   liveRaise[planId]: the rows of a live plan's 一键调速 list (raiseRow; the shape captured 2026-12-02), newest first; a finish of one of them sets adDeliveryType 51 「已终止」 and takes
- *   its finish away, as the captured row of an ended task reads (`liveFinish: 'stay'` leaves it running, 'gone' removes the row); `liveRaiseBroken(body)` replaces the answer
+ *   its finish away, as the captured row of an ended task reads (`liveFinish: 'stay'` leaves it running, 'gone' removes the row); `liveRaiseBroken(body)` replaces the answer;
+ *   a finish, a create and an inline edit of a row make the list answer the rows as they were for `lagReads` reads (a list that lags behind the write)
+ *   asyncAnswer: true makes an inline edit (budget / schedule) answer isAsync true; stepTamper(row, path): what else such an edit changes on the row
  */
 /** A row of a live plan's 一键调速 list: the fields the captured answer carries that this tool reads. Running by default (adDeliveryType 0 is a stand-in: no running row was captured). */
 export const raiseRow = (over = {}) => ({
@@ -176,6 +179,22 @@ export function boostPlatform(state) {
                 sessionId: '',
                 pagination: { page, pageSize, totalPage: Math.ceil(rows.length / pageSize), totalNum: String(rows.length) },
             });
+        }
+        if (p === SUMMARY_PATH) {
+            // the 乘方推直播间 table's total (live-overall-common.mjs readOverallLiveTotal): the plans the test marks as 乘方 (`overallLive`)
+            state.summaries = [...(state.summaries ?? []), body];
+            return okBody({ totalNum: String((state.overallLive ?? []).length), totalMetrics: { metrics: {} } });
+        }
+        if (p === LIST_PATH && body.Params?.AdFilter?.AdlabScene === 1 && body.Params?.AdFilter?.MarGoal === 2) {
+            // the 乘方推直播间 table's rows (heat-common.mjs readOverallHeatRow), in the captured shape: no totalNum, a sessionId for list-optional
+            state.overallLists = [...(state.overallLists ?? []), body];
+            const ids = state.overallLive ?? [];
+            state.lastSearch = ids[0] ?? null;
+            const rows = ids.map((id) => liveAd(id, { adlabScene: 1, smartBidType: 0, budget: typeof state.plans[id]?.budget === 'string' ? state.plans[id].budget : '50000000' }));
+            const answer = liveAnswer(rows, { pageSize: body.Params.PageParams.PageSize });
+            answer.data.pagination = { page: body.Params.PageParams.Page, pageSize: body.Params.PageParams.PageSize };
+            answer.data.sessionId = 'session-overall';
+            return answer;
         }
         if (p === LIST_PATH && body.mar_goal === 2) {
             // the live view's own search by plan id (readHeatRow): the plan's row when its kind and bid type are the view's
@@ -293,13 +312,15 @@ export function boostPlatform(state) {
                 const row = state.liveRaise[pid].find((x) => x.id === id);
                 if (p === UPDATE_BUDGET_PATH) row.budget = String(ad.AdBudget);
                 else row.endTime = String(ad.Schedule.EndTime);
+                // `stepTamper(row, path)`: what else the platform changes with the edit (a side effect the read-back must see)
+                state.stepTamper?.(row, p);
             }
             if (stepMode === 'lost') throw lostConnection();
             if (stepMode === 'empty') return raw({ sent: true, status: 200, text: '', contentType: 'application/json', headerNames: [] });
             const res = stepMode === 'resultfail'
                 ? { objId: id, status: 3, error: { errorMessage: '预算不可修改' } }
                 : { objId: stepMode === 'stranger' ? '2000000000000000999' : id, status: 2, extra: {} };
-            return okBody({ isAsync: false, taskId: '0', results: [res] });
+            return okBody({ isAsync: state.asyncAnswer === true, taskId: '0', results: [res] });
         }
         if (p === OP_PATH) {
             const early = preface(body);
@@ -309,9 +330,15 @@ export function boostPlatform(state) {
             const finishFlag = pid === null ? null : state.tasks[pid]?.operation?.finish;
             if (state.enforceGate !== false && finishFlag && (finishFlag.editable === false || finishFlag.visible === false)) return { status_code: 40013, message: '当前任务不支持结束调控' };
             const raised = Object.values(state.liveRaise).flat().find((row) => row.id === ids[0]) ?? null;
+            if (state.write !== 'ignored' && state.write !== 'partial' && raised !== null) {
+                // the list may lag behind the finish as it may behind a create (`lagReads`): the rows as they were are answered that many reads
+                const rpid = Object.keys(state.liveRaise).find((k) => state.liveRaise[k].some((row) => row.id === ids[0]));
+                state.liveRaiseBefore = structuredClone(state.liveRaise[rpid]);
+                state.sinceWrite = 0;
+            }
             if (state.write !== 'ignored' && state.write !== 'partial' && raised !== null && state.liveFinish !== 'stay') {
                 if (state.liveFinish === 'gone') for (const k of Object.keys(state.liveRaise)) state.liveRaise[k] = state.liveRaise[k].filter((row) => row.id !== ids[0]);
-                else { raised.adDeliveryType = 51; raised.adDeliveryName = '已终止'; delete raised.assistTaskInfoMap[1].operation.finish; }
+                else { raised.adDeliveryType = 51; raised.adDeliveryName = '已终止'; if (raised.assistTaskInfoMap?.[1]?.operation) delete raised.assistTaskInfoMap[1].operation.finish; }
             }
             if (state.write !== 'ignored' && state.write !== 'partial' && pid !== null) {
                 if (state.finish === 'gone') delete state.tasks[pid];
@@ -334,10 +361,10 @@ export function boostPlatform(state) {
  * `t.close()`; see qianchuan-watch-helpers.mjs) — and that a usage error made none.
  */
 export function makeBoostGo(module, name) {
-    return async function go(argv, state, { env = {}, context, expectMade = 1 } = {}) {
+    return async function go(argv, state, { env = {}, context, expectMade = 1, now } = {}) {
         const factory = pageFactory(boostPlatform(state), context === undefined ? {} : { context });
         const w = watch(factory);
-        const r = await runCommand(argv, w.wrap(module), name, factory, { env });
+        const r = await runCommand(argv, w.wrap(module), name, factory, { env, now });
         assert.equal(w.unclosed(), 0, `the command closed every transport it made (${argv.join(' ')})`);
         assert.equal(factory.closed, factory.made, `every transport that was made was closed (${argv.join(' ')})`);
         assert.equal(factory.made, expectMade, `transports made (${argv.join(' ')})`);

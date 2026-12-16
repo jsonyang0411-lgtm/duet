@@ -136,3 +136,17 @@ test('stops immediately on wall (76), login expired (77), and identity mismatch 
     assert.equal(rIdBad.code, 79);
     assert.equal(rIdBad.sent.length, 1);
 });
+
+test('A7: a 放量投放 row has no bid: a "0" (or missing) bid reads null, never 0 yuan; a 控成本 bid is unchanged', async () => {
+    const state = freshHeating();
+    state.plans.find((p) => p.id === AD_NOBID).bid = '0';
+    const r = await go(['--status', 'all'], state);
+    assert.equal(r.code, 0, r.err);
+    const rows = r.json().rows;
+    const nobid = rows.find((row) => row.id === AD_NOBID);
+    assert.equal(nobid.bid, null);
+    assert.equal(nobid.bidYuan, null);
+    const custom = rows.find((row) => row.id === AD_CUSTOM);
+    assert.equal(custom.bid, '134000');
+    assert.equal(custom.bidYuan, 1.34);
+});

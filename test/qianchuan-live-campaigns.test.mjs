@@ -343,7 +343,6 @@ const BREAKERS = {
     'totalNum is negative': withData({ pagination: { totalNum: '-1' } }),
     'totalNum is a fraction': withData({ pagination: { totalNum: 1.5 } }),
     'totalNum is null': withData({ pagination: { totalNum: null } }),
-    'more rows than the total': withData({ pagination: { totalNum: '0' } }),
     'adRoomInfoMap missing': (() => { const a = one(); delete a.data.adRoomInfoMap; return a; })(),
     'adRoomInfoMap is a list': withData({ adRoomInfoMap: [] }),
     'adRoomInfoMap is null': withData({ adRoomInfoMap: null }),
@@ -550,13 +549,68 @@ test('paging: a platform that ignores the page number (the same first row again)
     const r = await go(['--bid', 'custom', '--page-size', '10', '--no-availability', ...DAY], again);
     assert.equal(r.code, 1);
     assert.match(r.err, /opens with the same first row as page 1; the page parameter is not being honoured/);
-    // the rows of two pages together exceed the answer's own total: reported as such, not complete (the per-page check is in the contract table above)
-    const over = fakeTransport(platform({ list: (req) => liveAnswer(ids(10).map((id, i) => liveAd(String(BigInt(id) + BigInt(bodyOf(req).page * 100 + i)))), { total: 15, page: bodyOf(req).page, pageSize: 10 }) }));
+    // the rows of two pages together exceed the answer's own total: reported as such, not complete (one page over its total: the test below)
+    // (two full pages, then nothing: with the end confirmed — a full page is not the proven end of a 千川 plan table — a platform that answered full pages for ever would be read to --max-pages)
+    const over = fakeTransport(platform({ list: (req) => liveAnswer(bodyOf(req).page > 2 ? [] : ids(10).map((id, i) => liveAd(String(BigInt(id) + BigInt(bodyOf(req).page * 100 + i)))), { total: 15, page: bodyOf(req).page, pageSize: 10 }) }));
     const o = await go(['--bid', 'custom', '--page-size', '10', '--no-availability', ...DAY], over);
     assert.equal(o.code, 0, o.err);
     const l = o.json().listings[0];
     assert.equal(l.complete, false);
     assert.deepEqual(l.totalExceeded, { reported: 15, returned: 20 });
+    assert.deepEqual(lists(over).map((q) => bodyOf(q).page), [1, 2, 3]);
+});
+
+test('paging: a FULL page that brings the rows to the total is not the proven end (the plan tables\' total lags after a write): one more page is asked — empty: complete; a row on it: kept, and the read is not complete (audit P2-8)', async () => {
+    const all = ids(20);
+    const exact = fakeTransport(platform({ list: (req) => pageAnswer(req, 20, all) }));
+    const r = await go(['--bid', 'custom', '--page-size', '10', '--no-availability', ...DAY], exact);
+    assert.equal(r.code, 0, r.err);
+    const l = r.json().listings[0];
+    assert.deepEqual([l.total, l.returned, l.complete, l.totalExceeded], [20, 20, true, undefined]);
+    assert.deepEqual(lists(exact).map((q) => bodyOf(q).page), [1, 2, 3], 'the third page only confirms the end');
+    // the total lags by one: the 21st plan is on the confirming page, and is not lost
+    const more = ids(21);
+    const lagging = fakeTransport(platform({ list: (req) => pageAnswer(req, 20, more) }));
+    const g = await go(['--bid', 'custom', '--page-size', '10', '--no-availability', ...DAY], lagging);
+    assert.equal(g.code, 0, g.err);
+    const gl = g.json().listings[0];
+    assert.deepEqual(gl.rows.map((x) => x.id), more);
+    assert.equal(gl.complete, false);
+    assert.deepEqual(gl.totalExceeded, { reported: 20, returned: 21 });
+    assert.equal(g.json().complete, false);
+});
+
+test('paging: a total that is a whole number of pages read to exactly --max-pages is NOT complete (the confirming page counts against --max-pages and was not asked); one page more confirms it', async () => {
+    const all = ids(20);
+    const capped = fakeTransport(platform({ list: (req) => pageAnswer(req, 20, all) }));
+    const r = await go(['--bid', 'custom', '--page-size', '10', '--max-pages', '2', '--no-availability', ...DAY], capped);
+    assert.equal(r.code, 0, r.err);
+    const l = r.json().listings[0];
+    assert.deepEqual([l.total, l.returned, l.complete, l.pages], [20, 20, false, 2]);
+    assert.deepEqual(l.rows.map((x) => x.id), all);
+    assert.equal(r.json().complete, false);
+    assert.deepEqual(lists(capped).map((q) => bodyOf(q).page), [1, 2], 'no third request beyond --max-pages');
+    const room = fakeTransport(platform({ list: (req) => pageAnswer(req, 20, all) }));
+    const ok = await go(['--bid', 'custom', '--page-size', '10', '--max-pages', '3', '--no-availability', ...DAY], room);
+    assert.equal(ok.code, 0, ok.err);
+    assert.deepEqual([ok.json().listings[0].complete, ok.json().listings[0].pages], [true, 3]);
+    const h = await go(['--help'], fakeTransport(platform()), { expectMade: 0 });
+    assert.match(h.out.replace(/\s+/g, ' '), /--max-pages 2\) is therefore complete: false/);
+});
+
+test('one page holding more rows than its own total (a total that lags: a new plan is listed, the count is not yet) keeps the rows and says the read is not complete — the listing does not fail', async () => {
+    const fake = fakeTransport(platform({ list: () => liveAnswer([liveAd(ids(1)[0])], { total: 0, page: 1, pageSize: 20 }) }));
+    const r = await go(['--bid', 'custom', '--no-availability', ...DAY], fake);
+    assert.equal(r.code, 0, r.err);
+    const l = r.json().listings[0];
+    assert.deepEqual(l.rows.map((x) => x.id), ids(1));
+    assert.equal(l.complete, false);
+    assert.deepEqual(l.totalExceeded, { reported: 0, returned: 1 });
+    assert.equal(r.json().complete, false);
+    assert.equal(lists(fake).length, 1);
+    // the one-plan readers of the same answer (heat-common, plan-live-videos) keep the refusal: livePage's default
+    assert.throws(() => livePage(liveAnswer([liveAd(ids(1)[0])], { total: 0, page: 1, pageSize: 20 }), 'x', { smartBidType: 0 }), /the page holds 1 rows but the answer's own total is 0/);
+    assert.equal(livePage(liveAnswer([liveAd(ids(1)[0])], { total: 0, page: 1, pageSize: 20 }), 'x', { smartBidType: 0, totalMayLag: true }).rows.length, 1);
 });
 
 test('paging: the same plan on two pages means the listing shifted while it was read: duplicateIds, not complete', async () => {

@@ -155,3 +155,47 @@ test('handles platform refusal, flag:false, ignored write, lost connection, side
     assert.equal(rId.code, 79);
     assert.equal(writesOf(rId).length, 0);
 });
+
+test('P2-7: --from re-reads the switch right before sending: a match writes once, a mismatch is STATE_CONFLICT with zero writes, a bad value is a usage error', async () => {
+    const bad = await go(['--id', AD_CUSTOM, '--to', 'off', '--from', 'paused'], freshHeating(), { expectMade: 0 });
+    assert.equal(bad.code, 2);
+    assert.match(bad.err, /--from must be on or off/);
+    assert.deepEqual(bad.seen, []);
+
+    const conflict = await go(['--id', AD_CUSTOM, '--to', 'off', '--from', 'off', ...EXEC], freshHeating());
+    assert.equal(conflict.code, 1);
+    assert.equal(writesOf(conflict).length, 0);
+    assert.equal(itemOf(conflict).outcome, 'STATE_CONFLICT');
+
+    const okRun = await go(['--id', AD_CUSTOM, '--to', 'off', '--from', 'on', ...EXEC], freshHeating());
+    assert.equal(okRun.code, 0, okRun.err);
+    assert.equal(writesOf(okRun).length, 1);
+    assert.equal(itemOf(okRun).outcome, 'VERIFIED_SUCCESS');
+});
+
+test('P2-7: a 系统暂停 plan (adOptType 4) is BLOCKED in both directions and says why', async () => {
+    for (const to of ['on', 'off']) {
+        const st = freshHeating();
+        st.plans[0].adOptType = 4;
+        st.plans[0].adDeliveryType = 52;
+        const r = await go(['--id', AD_CUSTOM, '--to', to, ...EXEC], st);
+        assert.equal(r.code, 1, to);
+        assert.equal(writesOf(r).length, 0, to);
+        assert.match(itemOf(r).detail, /adOptType 4 is 系统暂停/, to);
+    }
+});
+
+test('P2-7: --from is checked again by a read right before sending: a plan switched off between the preview read and the send is STATE_CONFLICT with zero writes', async () => {
+    const st = freshHeating();
+    // 第一次读（写前）读到开着；第二次读（发送前的重读）之前，平台上它被别人暂停了
+    st.delayReadsLeft = 1;
+    st.pendingMutations.push(() => {
+        const p = st.plans.find((x) => x.id === AD_CUSTOM);
+        p.adOptType = 1; p.adDeliveryType = 5; p.adDeliveryName = '已暂停';
+    });
+    const r = await go(['--id', AD_CUSTOM, '--to', 'off', '--from', 'on', ...EXEC], st);
+    assert.equal(r.code, 1);
+    assert.equal(writesOf(r).length, 0);
+    assert.equal(itemOf(r).outcome, 'STATE_CONFLICT');
+    assert.equal(r.seen.filter((s) => s === post(HEATING_PATHS.list)).length, 2, 'read once to plan, once more right before sending');
+});

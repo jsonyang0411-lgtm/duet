@@ -48,6 +48,10 @@ export function pageStateProbe() {
  * Runs inside the page. Sends one XMLHttpRequest and resolves with what came back; never rejects.
  * With `unsigned`, the request is made with the XMLHttpRequest of a fresh same-origin about:blank iframe,
  * which the page SDK has not rewritten: same cookies, no signature. Used only by sign-check.
+ * An answered request also resolves `logId`: the VALUE of the answer's `x-tt-logid` header, or null when there is none (or it is empty). It is the platform's
+ * trace id of that one request, not an account identifier; 抖店's goods page binds a batch write to the trace id of its latest list answer (fxg sku-list
+ * readJsonWithLogId, fxg stock-set). It is the only header value handed out besides the content type: `headerNames` stays names only. A request that was not
+ * answered (error, timeout, abort, not sent) has no `logId` key.
  */
 export function pageRequest(p) {
     return new Promise((resolve) => {
@@ -98,6 +102,7 @@ export function pageRequest(p) {
         x.onload = () => done({
             sent: true, status: x.status, responseURL: x.responseURL,
             contentType: x.getResponseHeader('content-type'), text: x.responseText,
+            logId: x.getResponseHeader('x-tt-logid') || null,
             // Names only: the caller looks for the platform's verification header, never at a value.
             headerNames: x.getAllResponseHeaders().split(/\r?\n/).map((l) => l.split(':')[0].trim().toLowerCase()).filter(Boolean),
         });

@@ -50,7 +50,7 @@ export const options = {
 
 export const help = `dy qianchuan search-boost-switch — PAUSE or START AGAIN a 搜索抢首屏 task of a 推直播间 plan (暂停调控 / 继续调控) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --task <task id>     the task (digits; ONE per run) — the "id" of a row of qianchuan search-boost-tasks --id <plan>
   --to on|off          the switch the task should end at: off = 暂停调控 (optType ${OPT_PAUSE}), on = 继续调控 (optType ${OPT_ENABLE})
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
@@ -83,7 +83,7 @@ export function searchBoostSwitchState(entry) {
                 : `(系统暂停: adOptType ${OPT_SYSTEM_PAUSED}; ${status})`;
             return { value: label, basis: 'adOptType', systemPaused: true };
         }
-        return { value: `adOptType ${opt}; ${status}`, basis: 'adOptType' };
+        return { value: `(adOptType ${opt}; ${status})`, basis: 'adOptType' };
     }
     if (row.status.code === SYSTEM_PAUSE_CODE) return { value: `(系统暂停: adDeliveryType ${SYSTEM_PAUSE_CODE})`, basis: 'status', systemPaused: true };
     const start = flagOf(row, 'start')?.visible === true;
@@ -91,7 +91,8 @@ export function searchBoostSwitchState(entry) {
     if (start !== pause) return { value: start ? OFF : ON, basis: 'operation flags' };
     if (row.status.code === MANUAL_PAUSE_CODE) return { value: OFF, basis: 'status' };
     if (row.status.group === 'running') return { value: ON, basis: 'status' };
-    return { value: `unknown; ${status}`, basis: 'unknown' };
+    // 括号值：write-plan 不把它当作可恢复的原值（未知原状态不生成 restore）。
+    return { value: `(unknown; ${status})`, basis: 'unknown' };
 }
 
 export const searchBoostSwitchValue = (entry) => searchBoostSwitchState(entry).value;
@@ -133,7 +134,7 @@ export function searchBoostSwitchChecks(entry, listing, taskId, planId, to) {
         return { noChange: false, warnings, blocked };
     }
     if (state.basis === 'unknown') {
-        warnings.push(`whether the task is paused by hand is not told by its row (${state.value}): the write is sent and only the read-back decides`);
+        warnings.push(`whether the task is paused by hand is not told by its row, which reads ${state.value}: the write is sent and only the read-back decides`);
     }
     if (to === ON && row.status.code === WAIT_PRIMARY_CODE) {
         warnings.push('task status is 119 (全域主计划投放后自动开启): when the primary plan is paused / room is offline, the platform refuses manual start until the primary plan is delivering');
@@ -168,7 +169,7 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (reuse) => readSearchBoostTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, ...reuse });
+        const read = (reuse) => readSearchBoostTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, allowOverall: true, ...reuse });
         const listing = await read({});
         const warnings = [];
         const before = findSearchBoostTask(listing, taskId);

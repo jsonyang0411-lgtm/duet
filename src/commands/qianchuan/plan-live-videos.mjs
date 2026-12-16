@@ -144,9 +144,31 @@ const METRIC_DEFS = Object.freeze([
     { name: 'additional_delivery_total_refund_order_gmv_for_roi2_1h_rate_assist', label: '调控/追投退款率', unit: 'percent', caliber: 'assist' },
 ]);
 
+/** 乘方视频数据集额外的 4 项指标（用户实际支付净成交金额与 3 项追投综合营销指标）（不在全域 40 项里；只用于乘方计划，不进 CAPTURED_METRICS）。 */
+const OVERALL_EXTRA_METRIC_DEFS = Object.freeze([
+    { name: 'total_order_real_settle_amount_for_roi2_1h', label: '整体用户实际支付净成交金额', unit: 'yuan', caliber: 'overall' },
+    { name: 'additional_delivery_stat_cost_for_overall_roi2_assist', label: '调控/追投综合成本', unit: 'yuan', caliber: 'assist' },
+    { name: 'additional_delivery_total_prepay_and_pay_settle_overall_roi2_1h_assist', label: '调控/追投综合营销ROI', unit: 'roi', caliber: 'assist' },
+    { name: 'additional_delivery_total_cost_per_pay_order_settle_for_overall_roi2_1h_assist', label: '调控/追投综合净成交成本', unit: 'yuan', caliber: 'assist' },
+]);
+
 export const METRIC_CATALOG = Object.freeze(
-    Object.fromEntries(METRIC_DEFS.map((m) => [m.name, Object.freeze({ ...m, key: camelCase(m.name) })])),
+    Object.fromEntries([...METRIC_DEFS, ...OVERALL_EXTRA_METRIC_DEFS].map((m) => [m.name, Object.freeze({ ...m, key: camelCase(m.name) })])),
 );
+
+/**
+ * 乘方推直播间计划（adlabScene 1）的「素材 → 视频」：2026-12-15 在乘方详情页实抓（证据 ~/.douyin-engineering/evidence-2026-12-15/drv3-mat-video.json，A 级）。
+ * 请求体与全域 planLiveVideosBody 逐键同构（同样 7 个过滤条件、分页、排序、9 个维度、reqFrom），只换数据集与指标：DataSetKey overall_roi_promotion_matrial_tab_video_live，
+ * Metrics 为下列 14 项（顺序照抓包），页面按 stat_cost_for_overall_roi2 倒序。应答同形（statsData.rows / totals / totalCount）。乘方数据集没有基础口径，basic 各项为 null。
+ */
+export const OVERALL_DATASET_KEY = 'overall_roi_promotion_matrial_tab_video_live';
+export const OVERALL_DEFAULT_METRICS = Object.freeze([
+    'stat_cost_for_overall_roi2', 'total_prepay_and_pay_settle_overall_roi2_1h', 'total_cost_per_pay_order_settle_for_overall_roi2_1h', 'total_order_settle_amount_for_roi2_1h',
+    'stat_cost_for_roi2', 'total_order_settle_count_for_roi2_1h', 'total_order_real_settle_amount_for_roi2_1h', 'total_order_settle_amount_rate_for_roi2_1h',
+    'total_refund_order_gmv_for_roi2_1h_rate', 'total_pay_order_gmv_include_coupon_for_roi2', 'total_pay_order_gmv_for_roi2', 'additional_delivery_stat_cost_for_overall_roi2_assist',
+    'additional_delivery_total_prepay_and_pay_settle_overall_roi2_1h_assist', 'additional_delivery_total_cost_per_pay_order_settle_for_overall_roi2_1h_assist',
+]);
+export const OVERALL_DEFAULT_SORT_METRIC = 'stat_cost_for_overall_roi2';
 
 export const CAPTURED_METRICS = Object.freeze(METRIC_DEFS.map((m) => m.name));
 
@@ -276,7 +298,7 @@ const videoTypeHelp = Object.entries(VIDEO_TYPE_FILTERS).map(([k, v]) => `${k} (
 
 export const help = `dy qianchuan plan-live-videos — list the videos and live-room feed row of one 推直播间 plan (素材 → 视频 + 直播间画面) with overall, basic and assist metrics (read only)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 乘方 plans are not covered)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene: dataset overall_roi_promotion_matrial_tab_video_live, no live-room row or basic-cost check)
   --date <date>        single data day, YYYY-MM-DD (default: today, Beijing time; cannot combine with --start / --end)
   --start <date>       data window start, YYYY-MM-DD (default: --end, or today Beijing time)
   --end <date>         data window end, YYYY-MM-DD (default: today, Beijing time; not after today)
@@ -379,11 +401,17 @@ export function parseTagList(rawText, what) {
     });
 }
 
+/** readPlanBasicCost 可以降级的错误码：平台对这一个读的业务应答。别的错误（墙、登录、断连、超时、代码缺陷）都上抛。 */
+const BASIC_COST_SOFT_CODES = new Set(['PLATFORM_ERROR', 'SCHEMA_MISMATCH', 'HTTP_STATUS']);
+
 function dimText(dim, field, at, what) {
     if (!present(dim)) return { value: null, valueStr: null };
     if (!isObject(dim)) throw mismatch(what, `${at}: dimensions.${field} is ${kindOf(dim)}, not an object`);
     if (present(dim.value) && typeof dim.value !== 'string' && typeof dim.value !== 'number') {
         throw mismatch(what, `${at}: dimensions.${field}.value is ${kindOf(dim.value)}, not text or number`);
+    }
+    if (typeof dim.value === 'number' && Number.isInteger(dim.value) && !Number.isSafeInteger(dim.value)) {
+        throw mismatch(what, `${at}: dimensions.${field}.value is a number too large to be read exactly`);
     }
     if (present(dim.valueStr) && typeof dim.valueStr !== 'string') {
         throw mismatch(what, `${at}: dimensions.${field}.valueStr is ${kindOf(dim.valueStr)}, not text`);
@@ -797,22 +825,14 @@ export async function readPlanBasicCost(t, account, state, { start, end }) {
         }
         return { planBasicCostYuan: stats.basic.costYuan, error: null, note: null };
     } catch (err) {
-        // 墙（76）、登出（77）、身份不符（79）或底层传输/断连失败必须立即向上抛出，绝不吞错。
-        if (err instanceof DyError && (
-            err.exitCode === EXIT.RISK
-            || err.exitCode === EXIT.AUTH
-            || err.exitCode === EXIT.IDENTITY
-            || err.code === 'CDP_DISCONNECTED'
-            || err.code === 'NO_BROWSER'
-            || err.code === 'TRANSPORT_ERROR'
-        )) {
-            throw err;
-        }
+        // 只有平台对这一个读的业务应答（业务拒绝、应答变形、HTTP 状态；退出码 1）才降级成 basicCostCheck.error；
+        // 墙（76）、登出（77）、身份不符（79）、断连 / 超时 / 没有应答（CDP_CLOSED、CDP_TIMEOUT、NO_ANSWER 等）以及不是 DyError 的错误一律上抛，绝不吞错。
+        if (!(err instanceof DyError) || err.exitCode !== EXIT.FAILURE || !BASIC_COST_SOFT_CODES.has(err.code)) throw err;
         return {
             planBasicCostYuan: null,
             error: {
-                code: err instanceof DyError ? err.code : 'UNKNOWN_ERROR',
-                message: err instanceof Error ? err.message : String(err),
+                code: err.code,
+                message: err.message,
             },
             note: `failed to read plan basic cost from POST ${LIVE_PLAN_LIST_PATH}`,
         };
@@ -821,6 +841,7 @@ export async function readPlanBasicCost(t, account, state, { start, end }) {
 
 /** 构造 `POST /ad/api/pmc/v1/uni-promotion/material/list-required` 请求体（键序严格对齐 2026-12-02 抓包）。 */
 export function planLiveVideosBody({
+    dataSetKey = DATASET_KEY,
     awemeId,
     smartBidType,
     start,
@@ -846,8 +867,9 @@ export function planLiveVideosBody({
     if (orderType !== ORDER_TYPES.asc && orderType !== ORDER_TYPES.desc) throw new TypeError('planLiveVideosBody: orderType must be 1 or 2');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) throw new TypeError(`planLiveVideosBody: limit must be 1..${MAX_PAGE_SIZE}`);
     if (!Number.isSafeInteger(offset) || offset < 0) throw new TypeError('planLiveVideosBody: offset must be a non-negative integer');
+    if (dataSetKey !== DATASET_KEY && dataSetKey !== OVERALL_DATASET_KEY) throw new TypeError('planLiveVideosBody: dataSetKey is the 全域 or the 乘方 video dataset');
     return {
-        DataSetKey: DATASET_KEY,
+        DataSetKey: dataSetKey,
         Metrics: [...metrics],
         Filters: {
             ConditionRelationshipType: 1,
@@ -1072,13 +1094,13 @@ function parseOptions(opts, nowMs) {
 }
 
 /** 读取并校验目标计划必须为全域推广 · 推直播间计划（非乘方），且携带 anchor_id 与 smartBidType。 */
-export async function readLivePlanForVideos(t, account, planId) {
+export async function readLivePlanForVideos(t, account, planId, { allowOverall = false } = {}) {
     const state = await readPlanState(t, account, planId);
     if (state.marGoal !== MAR_GOAL_LIVE) {
         throw new DyError('NOT_MODELLED', `plan ${state.id} is not a 推直播间 plan (marGoal ${state.marGoal}): its 素材 → 视频 list uses another dataset; nothing was asked for its materials`,
             { hint: 'This command reads the 素材 → 视频 list of a 全域推广 · 推直播间 plan only (qianchuan uni-live-campaigns lists them).' });
     }
-    if (state.adlabScene === 1) {
+    if (state.adlabScene === 1 && !allowOverall) {
         throw new DyError('NOT_MODELLED', `plan ${state.id} is a 乘方 plan (adlabScene 1): its 素材 → 视频 tab uses module overallPromLiveMaterialVideo, whose request/answer was never captured; nothing was asked for its materials`,
             { hint: 'This command reads a 全域推广 · 推直播间 plan (adlabScene 0) only.' });
     }
@@ -1112,6 +1134,7 @@ export async function readPlanLiveVideosPage(t, account, state, {
         path: MATERIAL_LIST_PATH,
         query: { reqFrom: CREATIVE_TAB_REQ_FROM, ...accountQuery(account) },
         body: planLiveVideosBody({
+            dataSetKey: state.adlabScene === 1 ? OVERALL_DATASET_KEY : DATASET_KEY,
             awemeId: state.awemeId,
             smartBidType: state.smartBidType,
             start,
@@ -1201,8 +1224,18 @@ export async function run(opts, ctx) {
     const t = await makeTransport(site, opts, ctx);
     try {
         const account = await qianchuanContext(t, opts);
-        const state = await readLivePlanForVideos(t, account, parsed.planId);
+        const state = await readLivePlanForVideos(t, account, parsed.planId, { allowOverall: true });
         const notes = [];
+        // 乘方推直播间计划：视频读乘方数据集（实抓的 14 项默认指标、按综合成本排序）；直播间画面行与基础消耗对账是全域数据集的，乘方下不读
+        const overall = state.adlabScene === 1;
+        if (overall) {
+            if (opts.metrics === undefined) {
+                parsed.askedMetrics = OVERALL_DEFAULT_METRICS.map((name) => METRIC_CATALOG[name]);
+                parsed.metricNames = [...OVERALL_DEFAULT_METRICS];
+            }
+            if (opts.sort === undefined) parsed.sortField = parsed.metricNames.includes(OVERALL_DEFAULT_SORT_METRIC) ? OVERALL_DEFAULT_SORT_METRIC : parsed.metricNames[0];
+            notes.push(`plan ${state.id} is a 乘方推直播间 plan: its videos are read from ${OVERALL_DATASET_KEY} (captured 2026-12-15); the live-room row and the basic-cost check are 全域 datasets and are not read (liveRoom null, basicCostCheck skipped); that dataset has no basic caliber, so basic stays null`);
+        }
         if (state.deleted) {
             notes.push(`plan ${state.id} reads as deleted (adDeliveryType ${state.adDeliveryType}): querying material/list-required for its anchor_id and smartBidType anyway`);
         }
@@ -1266,7 +1299,8 @@ export async function run(opts, ctx) {
         let rowsWithoutMetrics = 0;
         const videoBasicCosts = [];
         for (const row of list.rows) {
-            const id = opts.raw ? row?.dimensions?.materialId?.value : row?.legoMid;
+            const rawId = row?.dimensions?.materialId?.value;
+            const id = opts.raw ? (rawId === undefined || rawId === null ? undefined : String(rawId)) : row?.legoMid;
             const info = id !== undefined ? metaByLegoMid.get(id) : null;
             if (info?.hasUnknownMetrics) rowsWithUnknownMetrics += 1;
             if (info?.statsMissing) rowsWithoutMetrics += 1;
@@ -1278,7 +1312,7 @@ export async function run(opts, ctx) {
             notes.push(`${rowsWithUnknownMetrics} row(s) had at least one asked metric absent or "-": those cells read null (known false), never zero`);
         }
 
-        const liveRoomAnswer = await readPlanLiveRoom(t, account, state, {
+        const liveRoomAnswer = overall ? { entries: [] } : await readPlanLiveRoom(t, account, state, {
             start: parsed.start,
             end: parsed.end,
             what: `计划 ${parsed.planId} 的直播间画面 ${parsed.start}${parsed.end === parsed.start ? '' : `..${parsed.end}`}`,
@@ -1288,8 +1322,8 @@ export async function run(opts, ctx) {
         if (liveRoomAnswer.entries.length > 1) {
             notes.push(`live-room query (${LIVE_ROOM_DATASET_KEY}) returned ${liveRoomAnswer.entries.length} rows; using the first row as liveRoom`);
         }
-        const planBasic = await readPlanBasicCost(t, account, state, { start: parsed.start, end: parsed.end });
-        const basicCostCheck = reconcileBasicCost({
+        const planBasic = overall ? null : await readPlanBasicCost(t, account, state, { start: parsed.start, end: parsed.end });
+        const basicCostCheck = overall ? { skipped: 'a 乘方推直播间 plan: its video dataset has no basic caliber and the plan list it would be checked against is another table' } : reconcileBasicCost({
             videosTotals: totals,
             videoBasicCosts,
             listComplete: list.complete,
@@ -1326,8 +1360,8 @@ export async function run(opts, ctx) {
                     videoType: { name: parsed.videoTypeKey, code: VIDEO_TYPE_FILTERS[parsed.videoTypeKey].code, label: VIDEO_TYPE_FILTERS[parsed.videoTypeKey].label },
                 },
                 orderBy: { field: parsed.sortField, order: parsed.orderKey, type: ORDER_TYPES[parsed.orderKey] },
-                dataSetKey: DATASET_KEY,
-                liveRoomDataSetKey: LIVE_ROOM_DATASET_KEY,
+                dataSetKey: overall ? OVERALL_DATASET_KEY : DATASET_KEY,
+                liveRoomDataSetKey: overall ? null : LIVE_ROOM_DATASET_KEY,
                 metrics: parsed.askedMetrics.map((m) => ({ name: m.name, key: m.key, label: m.label, unit: m.unit, caliber: m.caliber })),
                 caliberSummary: {
                     overall: {
@@ -1363,7 +1397,11 @@ export async function run(opts, ctx) {
                 liveRoom: liveRoomEntry ? (opts.raw ? liveRoomEntry.raw : liveRoomEntry.projected) : null,
                 basicCostCheck,
                 rows: list.rows,
-                evidence: {
+                evidence: overall ? {
+                    grade: 'A',
+                    seenOnTheWire: true,
+                    basis: `POST ${MATERIAL_LIST_PATH} 乘方 video dataset (${OVERALL_DATASET_KEY}, 14 metrics, 9 dimensions, reqFrom ${CREATIVE_TAB_REQ_FROM}) captured 2026-12-15 on the 乘方 detail page (素材 → 视频)`,
+                } : {
                     grade: 'A',
                     seenOnTheWire: true,
                     basis: `POST ${MATERIAL_LIST_PATH} video dataset (${DATASET_KEY}, 40 metrics, 9 dimensions, reqFrom ${CREATIVE_TAB_REQ_FROM}) captured 2026-12-02 and live-room dataset (${LIVE_ROOM_DATASET_KEY}, 42 metrics, 5 dimensions, roi2_material_type_v3=["4"]) captured 2026-12-08; plan basic cost via POST ${LIVE_PLAN_LIST_PATH} (${LIVE_DATASET_KEY}, stat_cost_for_roi2_primary); non-default status/video-type filter codes from 2026-12-02 uni-pmc bundle (grade B)`,

@@ -5,7 +5,7 @@ import { searchBoostRoiBody } from '../src/commands/qianchuan/search-boost-commo
 import { assertSignedPost } from './qianchuan-plan-helpers.mjs';
 import {
     AAVID, CONFIG_PATH, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, OTHER_SHOP, OTHER_TASK, ROI_PATH, SHOP, T1, T2, T3,
-    freshSearchBoost, get, item, makeSearchBoostGo, noSecrets, post, searchTask, sentTo, writesOf,
+    assertHelpOptionsExist, freshSearchBoost, get, item, makeSearchBoostGo, noSecrets, post, searchTask, sentTo, writesOf,
 } from './qianchuan-search-boost-helpers.mjs';
 
 const go = makeSearchBoostGo(searchBoostEditRoi, 'search-boost-edit-roi');
@@ -22,6 +22,11 @@ test('help contract mentions WRITE preview, guarantee warning and no list-output
     assert.match(searchBoostEditRoi.help, /UpdateRoi2Infos.*DeepExternalAction: 576/);
     assert.match(searchBoostEditRoi.help, /保障资格/);
     assert.match(searchBoostEditRoi.help, /http is refused for this command/);
+    // 单目标命令没有 --agreement：帮助不得指向不存在的选项。
+    assert.equal(Object.hasOwn(searchBoostEditRoi.options, 'agreement'), false);
+    assert.doesNotMatch(searchBoostEditRoi.help, /--agreement/);
+    assert.match(searchBoostEditRoi.help, /Restore: the same command with --task <targetId> --to .+ --from /);
+    assertHelpOptionsExist(searchBoostEditRoi);
 });
 
 test('searchBoostRoiBody matches 470-search-roi-4.8.json key order and types byte-for-byte', () => {

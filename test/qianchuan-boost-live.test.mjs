@@ -152,7 +152,7 @@ test('the help says what is and is not covered for a 推直播间 plan, keeping 
     assert.match(start, /--target <t>\s+推直播间 plans only — the 起量探索目标: buy \(直播间购买, ExternalAction 169; the default, as in the page\) \| popularity \(直播间人气, 492\)/);
     assert.match(start, /推直播间: \{ MarGoal: 2, PrimaryAID, Scene: 1, InterfereType: 1, ExternalAction: 169 \| 492, DeepExternalAction: 0, Budget, Duration, Name \}/);
     assert.match(start, /NOT OFFERED: 一键控量, the slow mode of a live plan's 一键调速 \(another request, set_roi2_budget_slow/);
-    assert.match(start, /a 推直播间 plan of the 乘方 scene are BLOCKED/);
+    assert.match(start, /a 推直播间 plan of the 乘方 scene is read from the 乘方 table and its create body is INFERRED/);
     for (const help of [start, boostStop.help]) {
         assert.match(help, /verified OFFLINE against a fake platform/);
         assert.match(help, /NOT authorized for real execution and never run against the real platform/);
@@ -372,17 +372,21 @@ test('a live plan\'s budget cap is the detail\'s and the row\'s: a detail withou
     assert.match(off.json().warnings.join(' '), /仅在投放中状态下支持开启一键调速/);
 });
 
-test('a 推直播间 plan of the 乘方 scene (adlabScene 1) is BLOCKED: only the 全域 plan table\'s live create was read', async () => {
+test('a 推直播间 plan of the 乘方 scene (adlabScene 1): its row is read from the 乘方 table (list-summary → list-required → list-optional with SessionId, no _origin_ajax_), the create body is the 全域 one, marked INFERRED, and the read-back reads the 乘方 一键调速 dataset', async () => {
     const state = overallScene(freshBoost(), LIVE);
+    state.overallLive = [LIVE];
     const preview = await startGo(ARGS, state);
     assert.equal(preview.code, 0, preview.err);
-    assert.equal(item(preview, LIVE).blocked, true);
-    assert.match(item(preview, LIVE).detail, /a 推直播间 plan of the 乘方 scene \(adlabScene 1\).*not covered: create it in the page/s);
-    assert.deepEqual([preview.json().plan.adlabScene, preview.json().plan.scene], [1, 'overall']);
-    const run = await startGo([...ARGS, '--execute'], overallScene(freshBoost(), LIVE));
-    assert.equal(run.code, 1);
-    assert.equal(item(run, LIVE).notSent, true);
-    assert.equal(sentTo(run, CREATE_PATH).length, 0);
+    assert.equal(item(preview, LIVE).blocked, false, item(preview, LIVE).detail);
+    assert.ok(preview.json().warnings.some((w) => /INFERRED for a 乘方推直播间 plan/.test(w)));
+    assert.equal(state.liveSearches.length, 0, 'the 全域 live search is not asked for a 乘方 plan');
+    assert.equal(state.overallLists[0].Params.AdFilter.AdlabScene, 1);
+    const opt = state.optionalBodies.at(-1);
+    assert.deepEqual(Object.keys(opt), ['SessionId', 'SessionID', 'ListAdsModules']);
+    assert.ok(opt.ListAdsModules.includes(29));
+    const run = await startGo([...ARGS, '--execute'], (() => { const st = overallScene(freshBoost('ok', { detail: 'nomap' }), LIVE); st.overallLive = [LIVE]; return st; })());
+    assert.equal(sentTo(run, CREATE_PATH).length, 1);
+    assert.deepEqual(Object.keys(JSON.parse(sentTo(run, CREATE_PATH)[0].body)), ['MarGoal', 'PrimaryAID', 'Scene', 'InterfereType', 'ExternalAction', 'DeepExternalAction', 'Budget', 'Duration', 'Name']);
 });
 
 test('a live read-back from 一键调速 list is a success only when the target was read back and equals the request; lagging list waits patiently; missing or mismatched target/budget/duration is ACCEPTED_UNVERIFIED', async () => {

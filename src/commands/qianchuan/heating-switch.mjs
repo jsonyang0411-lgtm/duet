@@ -36,6 +36,7 @@ const EXPECT_FIELDS = ['deliveryType'];
 export const options = {
     id: { type: 'string' },
     to: { type: 'string' },
+    from: { type: 'string' },
     ...ACCOUNT_OPTIONS,
     ...WRITE_OPTIONS,
     ...TRANSPORT_OPTIONS,
@@ -47,6 +48,7 @@ export const help = `dy qianchuan heating-switch — turn ON or pause (OFF) a �
 
   --id <id>            the 直播加热 plan id (digits; ONE per run) — the "id" of a row of qianchuan heating-list
   --to on|off          on = 开启 (optType ${OPT_ENABLE}), off = 暂停 (optType ${OPT_PAUSE})
+  --from on|off        (optional) approved current state: re-read right before sending; a plan that reads otherwise stops as STATE_CONFLICT
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${WRITE_TRANSPORT_HELP}  --out <file>         write the JSON result to a file (checked before anything is made)
 
@@ -54,7 +56,8 @@ Platform function: the switch on a 品牌竞价 · 直播加热 plan row. One re
   POST ${HEATING_PATHS.operation} { objects: [{ objectID: <adId>, type: 1 }], optType: ${OPT_ENABLE} | ${OPT_PAUSE}, aavid: <aavid> }
 Before the write (and in preview) the plan is read via POST ${HEATING_PATHS.list} (ad_iDs filter, status all-including-deleted).
 BLOCKED (nothing sent): plan not found, deleted (adDeliveryType ${DELETED_DELIVERY_TYPE}), not a 直播加热 plan (campaignScene 8 / externalAction 492),
-or optStatusOperation.editable is false. A plan already in the requested state is NO_CHANGE_NEEDED.
+optStatusOperation.editable is false, or the switch reads neither on (adOptType 0) nor off (1) — adOptType 4 (系统暂停) included: there is no
+evidence yet of what this endpoint does to a system-paused 直播加热 plan, so neither direction is sent. A plan already in the requested state is NO_CHANGE_NEEDED.
 After the write the plan is read back patiently (2.5 / 4 / 6 s while unchanged; reads only, never retried).
 VERIFIED_SUCCESS requires status_code 0, data.results[].flag true, and the read-back adOptType matching on (0) or off (1).
 
@@ -107,7 +110,10 @@ export function switchChecks(entry, adId, to) {
     const blocked = [];
     const warnings = [];
     if (snap.value !== ON && snap.value !== OFF) {
-        blocked.push(`plan ${adId} switch reads ${snap.value} (neither on=0 nor off=1): nothing is sent`);
+        const systemPaused = row.status.adOptType === 4
+            ? '; adOptType 4 is 系统暂停 (paused by the platform): this command has no evidence of what batch_update_operation does to it, so it is not let through'
+            : '';
+        blocked.push(`plan ${adId} switch reads ${snap.value} (neither on=0 nor off=1${systemPaused}): nothing is sent`);
         return { noChange: false, warnings, blocked };
     }
     if (row.status.switchEditable === false) {
@@ -132,6 +138,8 @@ export async function run(opts, ctx) {
     const [adId] = parseIdList(opts.id, { name: 'id', max: 1 });
     if (opts.to !== ON && opts.to !== OFF) throw usageError('--to is required: on (开启) or off (暂停)');
     const to = opts.to;
+    if (opts.from !== undefined && opts.from !== ON && opts.from !== OFF) throw usageError('--from must be on or off: the approved current state');
+    const from = opts.from ?? null;
     const optType = to === ON ? OPT_ENABLE : OPT_PAUSE;
     const t = await makeWriteTransport(site, opts, ctx);
     try {
@@ -153,6 +161,8 @@ export async function run(opts, ctx) {
                     ? `plan ${adId} is already ${to}`
                     : `will ${to === ON ? 'turn ON (开启)' : 'pause (暂停)'} 直播加热 plan ${adId} (optType ${optType})`,
             }),
+            approvedCurrent: from === null ? undefined : from,
+            conflictCheck: async () => switchSnapshot(await readOne()).value,
             ...(before === null ? {} : { watched: snapBefore }),
         }];
         let parts = null;

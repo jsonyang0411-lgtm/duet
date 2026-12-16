@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as liveAccounts from '../src/commands/compass/live-accounts.mjs';
 import * as liveReview from '../src/commands/compass/live-review.mjs';
-import { BOARDS } from '../src/commands/compass/live-common.mjs';
+import { BOARDS, productsOf, tableOf, trendOf } from '../src/commands/compass/live-common.mjs';
 import { NOW, damaged, fakeTransport, headerOf, query, readMatrix, run } from './compass-analysis-harness.mjs';
 import {
     LATEST_EARLY, RANGE, assertConfigRequest, configFailures, dataCalls, pathsOf, pickerConfig, withPickerFetch,
@@ -645,4 +645,35 @@ test('live-review over HTTP: the configuration is read first through fetch in th
     const w = await runHttpMain(args, { fetch: wall, extra });
     assert.equal(w.code, 76, w.err);
     assert.equal(wall.calls.length, 1, 'a wall on the configuration: nothing is asked after it, nothing is retried');
+});
+
+// -- an OPTIONAL field sent as null reads as "not there", like the other optional fields of the same rows (audit P2-8); a required one, or a wrong type, is still a changed answer --------------
+
+test('live-review rows: optional fields sent as null read as null (room_cover, live_start_time, operation.*, product_img, problem_room_info.start_time / problem_index); a wrong type and a required null are SCHEMA_MISMATCH', () => {
+    const ROOM = '7100000000000000001';
+    const trend = (room) => ({ data: { index_trend: { unit: { watch_cnt: 'number' }, trends: [{ horizontal: '09/28', vertical: 1, point_name: '本场', problem_room_info: { room_id: ROOM, ...room } }] } } });
+    assert.deepEqual(trendOf(trend({ start_time: null, problem_index: null }), 'x', 'watch_cnt').points[0].problemRoom, { roomId: ROOM, startTime: null, problemIndex: null });
+    assert.deepEqual(trendOf(trend({}), 'x', 'watch_cnt').points[0].problemRoom, { roomId: ROOM, startTime: null, problemIndex: null });
+    assert.equal(trendOf(trend({ start_time: 1790086000 }), 'x', 'watch_cnt').points[0].problemRoom.startTime, 1790086000);
+    assert.throws(() => trendOf(trend({ start_time: 'soon' }), 'x', 'watch_cnt'), /SCHEMA_MISMATCH/);
+    assert.throws(() => trendOf(trend({ room_id: null }), 'x', 'watch_cnt'), /SCHEMA_MISMATCH/);
+
+    const table = (row) => ({ data: { data_head: [{ index_name: 'watch_cnt', index_display: '观看人数' }], index_groups: [], index_selected: [], data_result: [{ room_id: ROOM, room_title: '测试直播间一', ...row }] } });
+    const nulls = tableOf(table({ room_cover: null, live_start_time: null, live_duration: null, watch_cnt: null, diagnosis_result: null, operation: { show_detail: null, live_room_id: null, diagnose_flow_decline: null, diagnose_flow_low: null } }), 'x').rows[0];
+    assert.deepEqual(nulls, { roomId: ROOM, title: '测试直播间一', cover: null, startTime: null, duration: null, metrics: { watch_cnt: null }, diagnosis: [], operation: { showDetail: null, liveRoomId: null, diagnoseFlowDecline: null, diagnoseFlowLow: null } });
+    const full = tableOf(table({ room_cover: 'https://example.invalid/r1.png', live_start_time: '2026-09-27 20:00', operation: { show_detail: true, live_room_id: ROOM, diagnose_flow_decline: false, diagnose_flow_low: true } }), 'x').rows[0];
+    assert.deepEqual([full.cover, full.startTime, full.operation], ['https://example.invalid/r1.png', '2026-09-27 20:00', { showDetail: true, liveRoomId: ROOM, diagnoseFlowDecline: false, diagnoseFlowLow: true }]);
+    for (const [name, row] of Object.entries({
+        'room_cover a number': { room_cover: 5 }, 'live_start_time an object': { live_start_time: {} }, 'show_detail text': { operation: { show_detail: 'yes' } },
+        'live_room_id not digits': { operation: { live_room_id: 'x' } }, 'diagnose_flow_decline a number': { operation: { diagnose_flow_decline: 1 } }, 'diagnose_flow_low text': { operation: { diagnose_flow_low: 'no' } },
+        'room_id null (required)': { room_id: null }, 'room_title null (required)': { room_title: null },
+    })) assert.throws(() => tableOf(table(row), 'x'), /SCHEMA_MISMATCH/, name);
+
+    const boards = (row) => ({ data: { pay_amt_board: [{ product_id: '3000000000000000001', product_name: '测试商品甲', ecom_live_cnt: 4, pay_amt: 88800, ...row }], gpm_board: [], new_pay_ucnt_board: [] } });
+    assert.equal(productsOf(boards({ product_img: null }), 'x').boards.pay_amt_board.rows[0].image, null);
+    assert.equal(productsOf(boards({}), 'x').boards.pay_amt_board.rows[0].image, null);
+    assert.equal(productsOf(boards({ product_img: 'https://example.invalid/p1.png' }), 'x').boards.pay_amt_board.rows[0].image, 'https://example.invalid/p1.png');
+    for (const [name, row] of Object.entries({ 'product_img a number': { product_img: 7 }, 'product_name null (required)': { product_name: null }, 'ecom_live_cnt null (required)': { ecom_live_cnt: null }, 'the amount null (required)': { pay_amt: null }, 'product_id null (required)': { product_id: null } })) {
+        assert.throws(() => productsOf(boards(row), 'x'), /SCHEMA_MISMATCH/, name);
+    }
 });

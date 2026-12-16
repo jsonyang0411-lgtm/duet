@@ -37,7 +37,7 @@ const statusLines = Object.entries(STATUS_FILTERS).map(([k, v]) => `${k} (${v.wo
 
 export const help = `dy qianchuan search-boost-tasks — the 搜索抢首屏 tasks of one 推直播间 plan with their numbers of one day (read only)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; a 乘方 plan is not covered)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --date <date>        the day of the numbers, YYYY-MM-DD (default: today, Beijing time). The numbers are that DAY's (00:00:00–23:59:59), not a task's lifetime
   --status <s>         the tab's 投放状态 filter: ${statusLines}
                        (default: not sent — use all-including-deleted to see every task including deleted ones)
@@ -84,7 +84,7 @@ export async function run(opts, ctx) {
         const account = await qianchuanContext(t, opts);
         const listing = await readSearchBoostTasks(t, account, {
             planId: id, day, status, spent, search, metrics, metricsGiven: metrics !== null,
-            raw: Boolean(opts.raw), strictNumbers: true, ...paging,
+            raw: Boolean(opts.raw), strictNumbers: true, allowOverall: true, ...paging,
         });
         for (const note of listing.notes) ctx.note?.(`note: ${note}`);
         const { config } = listing;
@@ -117,7 +117,10 @@ export async function run(opts, ctx) {
                 ...(listing.totalExceeded ? { totalExceeded: listing.totalExceeded } : {}),
                 ...(listing.notes.length ? { notes: listing.notes } : {}),
                 rows: listing.rows,
-                evidence: {
+                evidence: listing.plan.adlabScene === 1 ? {
+                    configuration: { grade: 'A', seenOnTheWire: true, basis: '2026-12-15 read-only capture on the 乘方 detail page of 调控 → 搜索抢首屏 (ModuleId 7661915318016770074)' },
+                    list: { grade: 'A', seenOnTheWire: true, basis: '2026-12-15 read-only capture on the 乘方 detail page: list-required with dataset overall_live_roi2_grab_first_screen_list (AssistTaskScene 3, ListAdsModules [10, 31, 39, 36])' },
+                } : {
                     configuration: { grade: 'A', seenOnTheWire: true, basis: '2026-12-03 read-only capture of 调控 → 搜索抢首屏 (ModuleId 7419092534330130459)' },
                     list: { grade: 'A', seenOnTheWire: true, basis: '2026-12-03 read-only capture of 调控 → 搜索抢首屏 list-required (AssistTaskScene 3, ListAdsModules [10, 31, 39, 36])' },
                 },

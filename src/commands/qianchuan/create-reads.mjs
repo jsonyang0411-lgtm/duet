@@ -379,7 +379,8 @@ export function planFacts(json, id, what) {
         if (!Array.isArray(data.boundUser)) throw schemaMismatch(what, `"boundUser" is ${kind(data.boundUser)}, not a list`);
         awemeUserIds = data.boundUser.map((b, i) => {
             if (!isObject(b)) throw schemaMismatch(what, `boundUser[${i}] is ${kind(b)}, not an object`);
-            return idText(b.userId ?? b.awemeUserInfo?.id, what, `boundUser[${i}].userId`);
+            // `userId` first (what the 推商品 rows read back with); `id` is what the page itself and every other reader of this list read (`get(e, 'boundUser[0].id')`, plan-state.mjs awemeIdOf)
+            return idText(b.userId ?? b.id ?? b.awemeUserInfo?.id, what, `boundUser[${i}].userId`);
         });
     }
     const auto = isObject(info.autoManageCmd) ? info.autoManageCmd : null;

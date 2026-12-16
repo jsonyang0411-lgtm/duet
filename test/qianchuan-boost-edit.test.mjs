@@ -12,8 +12,11 @@ import {
 // The write `qianchuan boost-edit`: inline budget and / or duration edit of a running 一键起量 task in a live plan's 调控 → 一键调速 tab.
 // Request bodies and answers match the 2026-12-03 wire captures (batch_update_budget and batch_update_schedule_type). All ids, names and numbers are made up.
 
-const editGo = makeBoostGo(boostEdit, 'boost-edit');
+const boostGo = makeBoostGo(boostEdit, 'boost-edit');
 const START_TS = '1795000000';
+/** The run's clock: a minute after the tasks' made-up start, so a new EndTime of start + 0.5 h or more is after it (a test that needs another moment gives its own). */
+const NOW = () => (Number(START_TS) + 60) * 1000;
+const editGo = (argv, state, opts = {}) => boostGo(argv, state, { now: NOW, ...opts });
 const END_1_5H = String(1795000000 + 5400);
 const END_2H = String(1795000000 + 7200);
 const END_3H = String(1795000000 + 10800);
@@ -65,8 +68,16 @@ test('pure body builders match the 2026-12-03 wire captures byte-for-byte (key o
     );
     assert.equal(targetEndTime(START_TS, 7200), Number(END_2H));
     assert.equal(targetEndTime(null, 7200), null);
-    assert.equal(budgetValue({ budgetUnits: '40000000' }), '400 yuan');
-    assert.equal(durationValue({ startTime: START_TS, endTime: END_2H }), `2h (end ${END_2H})`);
+    // the values are what --budget / --duration take (so a restore can be given back as it is); what they could not set is in brackets (no restore)
+    assert.equal(budgetValue({ budgetUnits: '40000000' }), '400');
+    assert.equal(budgetValue({ budgetUnits: '12345000' }), '123.45');
+    assert.match(budgetValue({ budgetUnits: '9999000' }), /^\(99\.99 yuan: not a budget --budget can set\)$/);
+    assert.match(budgetValue({ budgetUnits: '12345678' }), /^\(.*not a budget --budget can set\)$/);
+    assert.equal(durationValue({ startTime: START_TS, endTime: END_2H }), '2');
+    assert.equal(durationValue({ startTime: START_TS, endTime: END_1_5H }), '1.5');
+    assert.match(durationValue({ startTime: START_TS, endTime: String(Number(START_TS) + 4000) }), /^\(end \d+, 4000 s after the start: not a duration --duration can set\)$/);
+    assert.match(durationValue({ startTime: START_TS, endTime: String(Number(START_TS) + 90000) }), /not a duration --duration can set/);
+    assert.match(durationValue({ startTime: null, endTime: END_2H }), /no startTime/);
     assert.throws(() => editBudgetBody('bad', 10000000), TypeError);
     assert.throws(() => editBudgetBody(TASK, 0), TypeError);
     assert.throws(() => editScheduleBody(TASK, -1), TypeError);
@@ -137,9 +148,10 @@ test('REQUEST FIDELITY: budget-only sends only batch_update_budget and verifies 
     const res = r.json();
     assert.equal(res.overall, 'VERIFIED');
     assert.equal(res.platformWrites, 1);
-    assert.deepEqual([item(r, TASK).outcome, item(r, TASK).observedValue], ['VERIFIED_SUCCESS', '400 yuan']);
+    assert.deepEqual([item(r, TASK).outcome, item(r, TASK).observedValue], ['VERIFIED_SUCCESS', '400']);
     assert.equal(res.readBack.task.budgetYuan, '400');
-    assert.deepEqual(res.restore, [{ targetId: TASK, to: '300 yuan', from: '400 yuan' }]);
+    assert.equal(res.readBack.after, 'budget');
+    assert.deepEqual(res.restore, [{ targetId: TASK, to: '300', from: '400' }], 'the restore is what --budget takes');
     noSecrets(r);
 });
 
@@ -155,8 +167,9 @@ test('REQUEST FIDELITY: duration-only sends only batch_update_schedule_type (End
     const res = r.json();
     assert.equal(res.overall, 'VERIFIED');
     assert.equal(res.platformWrites, 1);
-    assert.deepEqual([item(r, TASK).outcome, item(r, TASK).observedValue], ['VERIFIED_SUCCESS', `3h (end ${END_3H})`]);
+    assert.deepEqual([item(r, TASK).outcome, item(r, TASK).observedValue], ['VERIFIED_SUCCESS', '3']);
     assert.equal(res.readBack.task.endTime, END_3H);
+    assert.deepEqual(res.restore, [{ targetId: TASK, to: '1.5', from: '3' }], 'the restore is what --duration takes');
     noSecrets(r);
 });
 
@@ -178,7 +191,12 @@ test('REQUEST FIDELITY: budget + duration runs STRICTLY SERIALLY (budget write �
     assert.deepEqual(res.items.map((x) => x.outcome), ['VERIFIED_SUCCESS', 'VERIFIED_SUCCESS']);
     assert.equal(res.readBack.task.budgetYuan, '500');
     assert.equal(res.readBack.task.endTime, END_3H);
-    assert.equal(res.restore.length, 2);
+    assert.equal(res.readBack.after, 'duration');
+    assert.deepEqual(res.restore.map((x) => [x.to, x.from]), [['300', '500'], ['1.5', '3']]);
+    assert.equal(res.steps.budget.readBack.task.budgetYuan, '500');
+    assert.equal(res.steps.budget.readBack.task.endTime, END_1_5H, 'the budget step\'s own read-back, made before the duration write');
+    assert.equal(res.steps.duration.readBack.task.endTime, END_3H);
+    assert.deepEqual([res.steps.budget.isAsync, res.steps.duration.isAsync], [false, false]);
     noSecrets(r);
 });
 
@@ -203,10 +221,9 @@ test('NO_CHANGE_NEEDED when values already match; only the changed step is sent 
 
 // ---- blocks
 
-test('BLOCKS — nothing is sent for wrong plan kind, overall scene, over-cap budget, no running task, multiple running tasks without --task, ended task, disabled editOperation, missing startTime', async () => {
+test('BLOCKS — nothing is sent for wrong plan kind, over-cap budget, no running task, multiple running tasks without --task, ended task, disabled editOperation, missing startTime', async () => {
     const cases = [
         ['product plan', ['--id', A, '--budget', '400'], stateWith(), A, /推商品 plan.*boost-edit is built for a 全域 推直播间 plan/],
-        ['overall live plan', ['--id', LIVE, '--budget', '400'], overallLive(stateWith()), LIVE, /乘方 plan/],
         ['budget above plan budget', ['--id', LIVE, '--budget', '500.01'], stateWith(), LIVE, /above the plan's own daily budget 500 yuan/],
         ['no running task', ['--id', LIVE, '--budget', '400'], stateWith([endedRaiseRow()]), LIVE, /no running 一键起量 task/],
         ['two running tasks without --task', ['--id', LIVE, '--budget', '400'], stateWith([RUNNING(), raiseRow({ id: TASK_2 })]), LIVE, /shows 2 running tasks.*pass --task/],
@@ -229,6 +246,17 @@ test('BLOCKS — nothing is sent for wrong plan kind, overall scene, over-cap bu
     assert.equal(picked.code, 0, picked.err);
     assert.equal(writesOf(picked).length, 1);
     assert.equal(JSON.parse(writesOf(picked)[0].body).AdsData[0].AdId, TASK_2);
+});
+
+test('a 推直播间 plan of the 乘方 scene: the 乘方 一键调速 dataset is read and the 全域 budget body is sent, marked INFERRED', async () => {
+    const state = overallLive(stateWith());
+    const r = await editGo(['--id', LIVE, '--budget', '400', '--execute'], state);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(state.raiseLists[0].Params.SophonxDataSetKey, 'overall_live_roi2_onekeyspeed');
+    assert.equal(writesOf(r).length, 1);
+    assert.deepEqual(Object.keys(JSON.parse(writesOf(r)[0].body)), ['ForceAsync', 'AdsData']);
+    assert.equal(r.json().evidence.grade, 'inferred');
+    assert.ok(r.json().warnings.some((w) => /INFERRED for a 乘方推直播间 plan/.test(w)));
 });
 
 // ---- failure matrix and stop guarantees

@@ -5,7 +5,7 @@
 // configuration in the captured shape); (3)/(4) real runs: none. EVIDENCE: grade A for the column configuration (one real answer, 2026-11-25), grade B for the task list and its numbers (the
 // tab's own code, uni-pmc as served 2026-11-25; never seen on the wire — the account never had a 推直播间 plan). Everything about the requests, the answer and its fields is written in
 // heat-tasks-common.mjs (read its header first). In short:
-//   GET  /ad/api/creation/v1/ad/ad-detail-plus?adid=<plan>               the plan: marGoal 2 and not a 乘方 plan, or NOT_MODELLED (the tab's column module depends on it)
+//   GET  /ad/api/creation/v1/ad/ad-detail-plus?adid=<plan>               the plan: marGoal 2 (else NOT_MODELLED); its scene picks the column module (乘方: 7600300037932597298, captured 2026-12-15)
 //   POST /ad/api/data/v1/common/getUserConfAndDataSet { ModuleId: "7396885770868359178" }   the dataset key and the metric names (the captured form; the page also sends FilterParams)
 //   POST /ad/api/pmc/v1/uni-promotion/ad/list-required { _origin_ajax_: 1, UseNewChain: true, Params: { SophonxDataSetKey, AdFilter: { MarGoal: 2, [SmartBidType], [AdStatusFilterType],
 //        DataTimeRange, AssistTaskFilter: { PrimaryAID, AssistTaskScene: 2 } }, OrderBy, PageParams, Metrics, ListAdsModules: [10, 31, 9, 30, 7, 36, 44], [HavingFilter] }, aavid }   page by page
@@ -32,7 +32,7 @@ const statusLines = Object.entries(STATUS_FILTERS).map(([k, v]) => `${k} (${v.wo
 
 export const help = `dy qianchuan heat-tasks — the 素材追投 tasks of one 推直播间 plan with their numbers of one day (read only)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; a 乘方 plan is not covered)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间, or 千川乘方 · 推直播间 in its overall scene)
   --date <date>        the day of the numbers, YYYY-MM-DD (default: today, Beijing time). The numbers are that DAY's (00:00:00–23:59:59), not a task's lifetime
   --status <s>         the tab's 投放状态 filter: ${statusLines}
                        (default: not sent — whether the tab's default then lists ended tasks is not known; the live list has no 「调控结束」 option: use all-including-deleted to see every task)
@@ -43,7 +43,8 @@ export const help = `dy qianchuan heat-tasks — the 素材追投 tasks of one �
 ${ACCOUNT_HELP}${LIST_HELP}  --no-open            do not open a background tab when no 千川 tab is open
 ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
-Three reads, as the tab makes them: the plan's detail (a 推直播间 plan that is not a 乘方 plan, else NOT_MODELLED: the tab's column module depends on it), the column configuration
+Three reads, as the tab makes them: the plan's detail (a 推直播间 plan, else NOT_MODELLED; its scene picks the column module: 全域 7396885770868359178, 乘方 7600300037932597298 → dataset
+overall_live_combine_heat, whose list request was captured on the 乘方 detail page 2026-12-15 and is the 全域 one with that dataset and without _origin_ajax_ / aavid in the body), the column configuration
 POST /ad/api/data/v1/common/getUserConfAndDataSet { ModuleId: "${MODULE_ID}" } (the captured form; the page itself also sends FilterParams and the module in the query) for the dataset key
 (DataSetInfo.Identifier) and the metric names, then the task list POST /ad/api/pmc/v1/uni-promotion/ad/list-required, nested (UseNewChain), with AdFilter { MarGoal: 2, [SmartBidType],
 [AdStatusFilterType], DataTimeRange, AssistTaskFilter { PrimaryAID, AssistTaskScene: 2 } }, OrderBy create_time newest first, ListAdsModules [${LIST_MODULES.join(', ')}] and [HavingFilter],
@@ -90,7 +91,7 @@ export async function run(opts, ctx) {
     const t = await makeTransport(site, opts, ctx);
     try {
         const account = await qianchuanContext(t, opts);
-        const listing = await readHeatTasks(t, account, { planId: id, day, status, mode, spent, metrics, metricsGiven: metrics !== null, raw: Boolean(opts.raw), strictNumbers: true, ...paging });
+        const listing = await readHeatTasks(t, account, { planId: id, day, status, mode, spent, metrics, metricsGiven: metrics !== null, raw: Boolean(opts.raw), strictNumbers: true, allowOverall: true, ...paging });
         for (const note of listing.notes) ctx.note?.(`note: ${note}`);
         const { config } = listing;
         return {
@@ -110,7 +111,9 @@ export async function run(opts, ctx) {
                 ...(listing.notes.length ? { notes: listing.notes } : {}),
                 rows: listing.rows,
                 ...(listing.returned > 0 ? { rowShape: 'unverified (never seen on the wire)' } : {}),
-                evidence: { configuration: { grade: 'A', seenOnTheWire: true }, list: { grade: 'B', seenOnTheWire: false, basis: 'the 调控 tab\'s own code, uni-pmc as served 2026-11-25' } },
+                evidence: listing.plan.adlabScene === 1
+                    ? { configuration: { grade: 'A', seenOnTheWire: true }, list: { grade: 'A', seenOnTheWire: true, basis: 'the 乘方 detail page /overall-prom/detail (调控 → 素材/人群追投), captured 2026-12-15' } }
+                    : { configuration: { grade: 'A', seenOnTheWire: true }, list: { grade: 'B', seenOnTheWire: false, basis: 'the 调控 tab\'s own code, uni-pmc as served 2026-11-25' } },
             },
         };
     } finally {

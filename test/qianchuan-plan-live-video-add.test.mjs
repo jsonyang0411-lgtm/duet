@@ -45,12 +45,19 @@ function platform(state) {
             state.lists.push(q);
             const i = q.cursor === '' ? 0 : Number(q.cursor);
             const page = state.pages[i] ?? [];
+            if (state.stuckCursor) return ok({ hasMore: true, cursor: 'STUCK', videoList: structuredClone(state.pages[Math.min(state.lists.length - 1, state.pages.length - 1)]) });
             return ok({ hasMore: i + 1 < state.pages.length, cursor: String(i + 1), videoList: structuredClone(page) });
         }
         if (p === USAGE_PATH) {
             const q = Object.fromEntries(url.searchParams);
             state.usages.push(q);
             if (state.usageSilent) return ok({ inUseMaterialMap: {} });
+            // afterWrite: what the usage reads AFTER the write answer, one entry a read — 'silent' (the map lacks the video) or 'old' (the state before the write); then the truth.
+            if (state.bodies.length > 0 && state.afterWrite?.length) {
+                const say = state.afterWrite.shift();
+                return ok({ inUseMaterialMap: say === 'silent' ? {} : Object.fromEntries(q.materialObjectIds.split(',').map((v) => [v, false])) });
+            }
+            if (state.bodies.length === 0 && state.silentBefore) return ok({ inUseMaterialMap: {} });
             return ok({ inUseMaterialMap: Object.fromEntries(q.materialObjectIds.split(',').map((v) => [v, state.inUse.has(v)])) });
         }
         if (p === ADD_PATH) {
@@ -196,4 +203,74 @@ test('THE MATRIX — refused: FAILED, not waited for; ignored: ACCEPTED_UNVERIFI
     assert.equal(writes(lost).length, 1);
     const wall = await go([...ARGS, '--execute'], fresh({ write: 'wall' }));
     assert.equal(wall.code, 76);
+});
+
+test('the help points to plan-live-video-remove for the way back, and names a deleted plan among what blocks', () => {
+    assert.match(videoAdd.help, /plan-live-video-remove --id <plan> --item <itemId>/);
+    assert.doesNotMatch(videoAdd.help, /not built here/);
+    assert.match(videoAdd.help, /a deleted plan/);
+});
+
+test('a deleted plan is BLOCKED before the picker is read: nothing is sent', async () => {
+    for (const extra of [[], ['--execute']]) {
+        const state = fresh({ plans: { [LIVE]: plan({ name: '已删计划', marGoal: 2, smartBidType: 0, adDeliveryType: 4 }) } });
+        const r = await go([...ARGS, ...extra], state);
+        assert.match(item(r).detail, /the plan reads as deleted \(adDeliveryType 4\): nothing is sent/);
+        assert.equal(item(r).outcome, extra.length ? 'FAILED' : 'PREVIEW');
+        assert.deepEqual(r.seen, [get(DETAIL_PATH)], 'only the plan was read');
+        assert.equal(state.lists.length, 0);
+        assert.equal(writes(r).length, 0);
+        assert.equal(r.json().platformWrites, 0);
+    }
+});
+
+test('the printed request names the signed cover / video addresses by placeholders — preview and --execute — while the request SENT carries them', async () => {
+    const SIGNED = /x-signature|x-expires|mime_type|p3-sign|v5-default/;
+    const preview = await go(ARGS, fresh());
+    assert.doesNotMatch(preview.out + preview.err, SIGNED);
+    const shown = preview.json().request.body.proceduralCreative.videoMaterial[0];
+    assert.equal(shown.coverImage.webUrl, videoAdd.COVER_URL_PLACEHOLDER);
+    assert.equal(shown.teaParams.uri, videoAdd.VIDEO_URI_PLACEHOLDER);
+    for (const text of [shown.coverImage.webUrl, shown.teaParams.uri]) assert.match(text, /^<.*>$/);
+    assert.equal(shown.coverImage.webUri, 'tos-cn-i-test/cover01', 'what is not signed is printed as it is');
+
+    const state = fresh();
+    const exec = await go([...ARGS, ...EXEC], state);
+    assert.equal(exec.code, 0, exec.err);
+    assert.doesNotMatch(exec.out + exec.err, SIGNED);
+    assert.equal(exec.json().sentAsDescribed, true);
+    assert.equal(item(exec).outcome, 'VERIFIED_SUCCESS');
+    const sent = state.bodies[0].proceduralCreative.videoMaterial[0];
+    assert.equal(sent.coverImage.webUrl, video(ITEM).imageUrl.urlList[0]);
+    assert.equal(sent.teaParams.uri, video(ITEM).videoUrl.urlList[0].replace(/^https:\/\//, ''));
+});
+
+test('the read-back waits while the usage read does not yet say the plan carries the video — silent or still the old state — reads only, the add sent once', async () => {
+    // the first read after the write lacks the video's key: one wait, then VERIFIED_SUCCESS
+    const once = await go([...ARGS, '--execute'], fresh({ afterWrite: ['silent'] }));
+    assert.equal(item(once).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(once.waits, [2500]);
+    assert.equal(once.json().readBack.reads, 2);
+    assert.equal(writes(once).length, 1);
+    // it never says: every wait is used, ACCEPTED_UNVERIFIED, never sent again
+    const never = await go([...ARGS, '--execute'], fresh({ afterWrite: ['silent', 'silent', 'silent', 'silent'] }));
+    assert.equal(item(never).outcome, 'ACCEPTED_UNVERIFIED');
+    assert.deepEqual(never.waits, [2500, 4000, 6000]);
+    assert.equal(writes(never).length, 1);
+    // unknown before the write, the old state on the first read after it (the listing lags): waited for
+    const lag = await go([...ARGS, '--execute'], fresh({ silentBefore: true, afterWrite: ['old'] }));
+    assert.match(item(lag).currentValue, /^unknown/);
+    assert.equal(item(lag).outcome, 'VERIFIED_SUCCESS');
+    assert.deepEqual(lag.waits, [2500]);
+    assert.equal(writes(lag).length, 1);
+});
+
+test('a picker whose cursor does not advance is a changed answer: SCHEMA_MISMATCH after two reads, nothing sent', async () => {
+    const state = fresh({ stuckCursor: true });
+    const r = await go(['--id', LIVE, '--item', '7700000000000000555', '--execute'], state);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /SCHEMA_MISMATCH/);
+    assert.match(r.err, /cursor repeats one already sent/);
+    assert.deepEqual(state.lists.map((q) => q.cursor), ['', 'STUCK']);
+    assert.equal(writes(r).length, 0);
 });

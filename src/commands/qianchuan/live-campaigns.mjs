@@ -27,6 +27,7 @@ import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { makeTransport } from '../request-options.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, accountQuery, checkAccountOption, mismatch, planStatsCells, qianchuanContext } from './common.mjs';
 import { BID_VIEWS, LIST_PATH, SEARCH_TYPES, STATUS_FILTERS, liveBody, livePage, liveRow, rawLiveRow, readAvailability } from './live-common.mjs';
+import { OVERALL_LIVE_DATASET, OVERALL_MARKETING_METRICS, readOverallLiveListing } from './live-overall-common.mjs';
 
 /**
  * The page sizes the plan table's pager offers (qc/uni-pmc: `pageSizeOptions` [10, 20, 50, 100] of the pager component). The platform answered status_code 3001 "pageSize is invalid" to 5
@@ -76,6 +77,24 @@ function coreStatValue(cell, metricName, what, planId) {
     return Number(trimmed);
 }
 
+const OVERALL_MARKETING_METRIC_NAMES = Object.freeze([
+    ...Object.values(OVERALL_MARKETING_METRICS.overall),
+    ...Object.values(OVERALL_MARKETING_METRICS.basic),
+]);
+
+/**
+ * 乘方推直播间计划另有的「综合营销」口径（live-overall-common.mjs OVERALL_MARKETING_METRICS）：综合营销ROI（计划 ROI 目标对照的数）、综合成本、净成交金额，整体与基础各一份。
+ * 计划在 adStatsMap 中无条目时返回 null。
+ */
+export function overallMarketingStatsOf(entry, what = '乘方推直播间计划', planId = '?') {
+    if (entry === undefined || entry === null) return null;
+    const cells = planStatsCells(entry, OVERALL_MARKETING_METRIC_NAMES, what, planId);
+    const projectCaliber = (mapping) => Object.fromEntries(
+        Object.entries(mapping).map(([field, metricName]) => [field, coreStatValue(cells[metricName], metricName, what, planId)]),
+    );
+    return { overall: projectCaliber(OVERALL_MARKETING_METRICS.overall), basic: projectCaliber(OVERALL_MARKETING_METRICS.basic) };
+}
+
 /**
  * 从 `adStatsMap[id]` 投影单条直播计划的核心统计（整体 + 基础两种口径）。
  * 计划在 `adStatsMap` 中无条目时返回 null（绝不编造全 0）；条目或单元格结构异常时抛 SCHEMA_MISMATCH（不泄露原始数值）。
@@ -94,7 +113,7 @@ export function liveStatsOf(entry, what = '推直播间计划', planId = '?') {
 
 export const options = {
     ...LIST_OPTIONS, ...ACCOUNT_OPTIONS,
-    bid: { type: 'string' }, status: { type: 'string' }, search: { type: 'string' }, 'search-type': { type: 'string' },
+    scene: { type: 'string' }, bid: { type: 'string' }, status: { type: 'string' }, search: { type: 'string' }, 'search-type': { type: 'string' },
     start: { type: 'string' }, end: { type: 'string' }, 'no-availability': { type: 'boolean' },
     ...TRANSPORT_OPTIONS, 'no-open': { type: 'boolean' }, out: { type: 'string' },
 };
@@ -102,9 +121,10 @@ export const options = {
 /** Read by the CLI (list-output.mjs listOutputOf): the lines of --format ndjson carry `listing`, so --fields cannot ask for a field of that name. */
 export const namesListings = true;
 
-export const help = `dy qianchuan uni-live-campaigns — 全域推广 · 推直播间 plans of an advertiser account, per bid view (read only)
+export const help = `dy qianchuan uni-live-campaigns — 推直播间 plans of an advertiser account (全域推广 and/or 千川乘方), per bid view (read only)
 
-  --bid <b>            custom (控成本投放) | nobid (放量投放) | all (default: both)
+  --scene <s>          uni (全域推广 · 推直播间, adlabScene 0 — the default and what this command always read) | overall (千川乘方 · 推直播间, adlabScene 1) | all (both)
+  --bid <b>            custom (控成本投放) | nobid (放量投放) | all (default: both); the 乘方 table is read in its 控成本 view only (see below)
   --status <s>         the table's status filter: ${Object.keys(STATUS_FILTERS).join(' | ')} (default: all — the filter is not sent)
   --search <text>      the table's search box: a plan id (--search-type ad, default: the page's own single-plan lookup sends an id here; whether a plan name matches too is not
                        verified) or a 抖音号 name / id (--search-type aweme)
@@ -136,7 +156,15 @@ not that the account has no live plan anywhere: the overall scene and plans this
 Availability of this command: registered; verified OFFLINE against a fake platform that answers only in shapes the page's code and the captured product rows show. NOT verified
 against the platform: no live list request or answer has been captured (request grade B: the page's code); the live row's fields, adRoomInfoMap and the search / status
 filters are read from that code. HTTP form: not sampled. Sorting: newest first (create_time). list-optional is not asked.
+The end of a listing is confirmed: a FULL page that brings the rows to the platform's total is not taken as the end (the plan table's total lags after a write), so one more page is asked
+and counts against --max-pages. A total that is a whole number of pages read to exactly --max-pages (e.g. 20 plans, --page-size 10, --max-pages 2) is therefore complete: false —
+the confirming page was not asked; give one more page to --max-pages.
 --page-size must be ${LIVE_PAGE_SIZES.join(', ')} (default 20): the sizes the page's pager offers; the platform answered status_code 3001 "pageSize is invalid" to 5 (a real read, 2026-09-30), so another size is not sent.
+Scene overall (千川乘方 · 推直播间, adlabScene 1; EVIDENCE GRADE A: the 乘方 page's own requests captured 2026-12-15): list-summary for the total, then the nested
+list-required with SophonxDataSetKey "${OVERALL_LIVE_DATASET}" (live-overall-common.mjs). Rows have the same projection as the 全域 rows, and every row must read adlabScene 1
+(else SCHEMA_MISMATCH). stats.overall / stats.basic carry the same five fields; a 乘方 row adds stats.overallMarketing { overall, basic } × { roi 综合营销ROI (what roi2Goal is
+compared with), costYuan 综合成本, settleAmountYuan 净成交金额 }. Only the 控成本 view was captured: --bid nobid with --scene overall is a usage error, --bid all reads its 控成本
+view only. --status and --search are not offered with --scene overall / all (that table's filters were not captured).
 With --format ndjson every line carries \`listing\` — the name of the listing its row belongs to (e.g. 推直播间 › 控成本投放) — and the summary's \`listings[i]\` carries the same name. So a field called \`listing\` cannot be asked for with --fields in that format (it is refused before any request).
 `;
 
@@ -166,8 +194,24 @@ function searchOf(opts) {
     return { text: opts.search, type: SEARCH_TYPES[kind], kind };
 }
 
+/** `--scene`: which live tables a run reads, in order. uni (the 全域 table, adlabScene 0) is the default. */
+const SCENE_CHOICES = Object.freeze({ uni: ['uni'], overall: ['overall'], all: ['uni', 'overall'] });
+const SCENE_TEXT = Object.freeze({ uni: 'default (adlabScene 0)', overall: 'overall (adlabScene 1)', 'uni+overall': 'default (adlabScene 0) + overall (adlabScene 1)' });
+
+function scenesOf(opts) {
+    const v = opts.scene ?? 'uni';
+    if (!Object.hasOwn(SCENE_CHOICES, v)) throw usageError(`--scene must be uni, overall or all (got ${JSON.stringify(String(v).slice(0, 40))})`);
+    const scenes = SCENE_CHOICES[v];
+    if (scenes.includes('overall')) {
+        if (opts.bid === 'nobid') throw usageError(`--bid nobid cannot be read with --scene ${v}: only the 控成本 view of the 乘方推直播间 table was captured`, 'Use --bid custom or --bid all, or --scene uni for the 全域 放量 view.');
+        if (opts.status !== undefined || opts.search !== undefined) throw usageError(`--status / --search are not offered with --scene ${v}: the 乘方推直播间 table's filters were not captured`);
+    }
+    return scenes;
+}
+
 export async function run(opts, ctx) {
     const site = SITES.qianchuan;
+    const scenes = scenesOf(opts);
     const bids = bidsOf(opts);
     const status = statusOf(opts);
     const search = searchOf(opts);
@@ -183,12 +227,14 @@ export async function run(opts, ctx) {
         const account = await qianchuanContext(t, opts);
         const availability = opts['no-availability'] ? null : await readAvailability(t, account);
         const listings = [];
-        for (const bid of bids) {
+        for (const bid of scenes.includes('uni') ? bids : []) {
             const view = BID_VIEWS[bid];
             const label = `推直播间 › ${view.label}`;
             const notes = [];
             const list = await readList({
                 name: label, listing: label, ...paging, firstPage: 1,
+                // the plan tables of 千川 are read this way (paging.mjs rule 5: their total lags after a write), as uni-campaigns / overall-campaigns do
+                confirmEnd: true,
                 readPage: async (page, pageSize) => {
                     const what = `${label} page ${page}`;
                     const request = buildRequest({
@@ -196,7 +242,7 @@ export async function run(opts, ctx) {
                         body: liveBody({ aavid: account.aavid, smartBidType: view.smartBidType, start, end, page, pageSize, search: search.text, searchType: search.type, statusFilter: status.code }),
                     });
                     const json = await readJson(t, site, request, { what });
-                    const answer = livePage(json, what, { smartBidType: view.smartBidType });
+                    const answer = livePage(json, what, { smartBidType: view.smartBidType, totalMayLag: true });
                     if (answer.moduleErrors) notes.push({ page, moduleErrors: answer.moduleErrors });
                     if (!opts.raw && (json.data.adStatsMap === undefined || json.data.adStatsMap === null) && answer.rows.length > 0) {
                         notes.push({ page, statsMissing: 'list-required answered no adStatsMap: every plan of this page has stats null' });
@@ -210,7 +256,7 @@ export async function run(opts, ctx) {
                 },
             });
             listings.push({
-                view: view.label, bid,
+                scene: 'uni', view: view.label, bid,
                 request: {
                     mar_goal: 2, smartBidType: view.smartBidType, adlabScene: 0, dataSetKey: 'site_promotion_list',
                     ...(search.text !== undefined ? { search_type: search.type } : {}), ...(status.code !== 0 ? { ad_status_filter_type: status.code } : {}),
@@ -218,9 +264,28 @@ export async function run(opts, ctx) {
                 ...list, ...(notes.length ? { notes } : {}),
             });
         }
+        if (scenes.includes('overall')) {
+            const label = '乘方推直播间 › 控成本投放';
+            const { list, notes } = await readOverallLiveListing({
+                t, site, account, label, start, end, paging, raw: Boolean(opts.raw),
+                project: opts.raw ? rawLiveRow : (row) => {
+                    const rowWhat = `${label} 计划 ${row.ad.id}`;
+                    return {
+                        ...liveRow(row, rowWhat),
+                        stats: row.stats === null ? null : { ...liveStatsOf(row.stats, rowWhat, row.ad.id), overallMarketing: overallMarketingStatsOf(row.stats, rowWhat, row.ad.id) },
+                    };
+                },
+            });
+            if (bids.includes('nobid')) notes.push({ nobid: 'the 乘方推直播间 放量 view was not read: its requests were never captured' });
+            listings.push({
+                scene: 'overall', view: BID_VIEWS.custom.label, bid: 'custom',
+                request: { MarGoal: 2, SmartBidType: 0, AdlabScene: 1, SophonxDataSetKey: OVERALL_LIVE_DATASET },
+                ...list, ...(notes.length ? { notes } : {}),
+            });
+        }
         return {
             result: {
-                site: site.id, command: 'uni-live-campaigns', goal: 'live', scene: 'default (adlabScene 0)', window: { start, end },
+                site: site.id, command: 'uni-live-campaigns', goal: 'live', scene: SCENE_TEXT[scenes.join('+')], scenes, window: { start, end },
                 filters: { status: status.name, search: search.text === undefined ? null : { kind: search.kind } },
                 availability, complete: listings.every((l) => l.complete), listings,
             },

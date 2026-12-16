@@ -209,10 +209,12 @@ export function roomOf(rooms, id, what) {
  * TotalNum module is asked), `adRoomInfoMap` (an object; every captured list answer carried it, empty for a plan with no room). Each row must carry a string-of-digits id, the
  * asked marGoal (2) and smartBidType, integers for the switch and the delivery state, a budget of digits, a name and an `operation` object; the live-only fields
  * (`dailyDeliverySeconds` digits, `hasTommorrowLivePlan` / `isLivePlanAccurateYesterday` booleans, `ecpRoi2Goal` number or decimal text) may be absent and, when present,
- * must be of that type. More rows on a page than the answer's own total is a contradiction (SCHEMA_MISMATCH), never trimmed.
+ * must be of that type. More rows on a page than the answer's own total is a contradiction (SCHEMA_MISMATCH), never trimmed — unless the caller says `totalMayLag: true`:
+ * the plan tables of 千川 were seen with a total that lags after a write (paging.mjs rule 5), so a LISTING hands such a page to readList with the total as sent, which keeps the rows and
+ * reports the read as not complete (`totalExceeded`). The one-plan reads (heat-common, plan-live-videos) do not say it and keep the refusal.
  * @returns {{ rows: {ad: object, room: object, roomRaw: *, stats: *}[], total: number, moduleErrors: object|null }}
  */
-export function livePage(json, what, { smartBidType }) {
+export function livePage(json, what, { smartBidType, totalMayLag = false }) {
     const data = objectField(json, 'data', what);
     const ads = rowsField(data, 'adInfos', what, { id: 'id' });
     const pagination = objectField(data, 'pagination', what);
@@ -220,7 +222,7 @@ export function livePage(json, what, { smartBidType }) {
     const rooms = objectField(data, 'adRoomInfoMap', what);
     const stats = data.adStatsMap;
     if (stats !== undefined && stats !== null && !isObject(stats)) throw mismatch(what, `"adStatsMap" is ${kindOf(stats)}, not an object`);
-    if (ads.length > total) throw mismatch(what, `the page holds ${ads.length} rows but the answer's own total is ${total}`);
+    if (!totalMayLag && ads.length > total) throw mismatch(what, `the page holds ${ads.length} rows but the answer's own total is ${total}`);
     const moduleErrors = isObject(data.moduleErrors) && Object.keys(data.moduleErrors).length ? data.moduleErrors : null;
     const rows = ads.map((ad, i) => {
         const at = `row ${i}`;

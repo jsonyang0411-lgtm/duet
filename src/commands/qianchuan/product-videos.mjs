@@ -38,7 +38,7 @@ ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
 One request: GET ${PATH} (first page, ${PAGE_SIZE} rows). Rows: itemId, videoId, title, createTime, durationSeconds, width, height, statistics, commission and the
 platform's flags (lowEfficiency, similarRisk, poorQuality …). hasMore true → complete: false (the next page's parameters have not been seen).
-Not done here: whether a video is already on the plan, and adding it (the save request has not been recorded; no write command exists).
+Not done here: whether a video is already on the plan, and adding it — that is qianchuan plan-edit-materials --add-aweme-video <itemId> (全域 控成本 plans; a 乘方 pair's save request has not been recorded).
 `;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

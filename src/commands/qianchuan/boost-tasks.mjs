@@ -15,11 +15,12 @@
 //        aavid }
 //    DataTimeRange selects the day of the per-task metrics in data.adStatsMap (default today, Beijing time); data.adInfos itself lists all 一键起量 tasks of the plan ordered by create_time desc
 //    (verified 2026-12-07: tasks from earlier days appear alongside today's task). Paged by Page 1..totalPage (PageSize 10, the page's own captured size) up to --max-pages.
-//    Each row carries id, name, status (adDeliveryType / adDeliveryName / running / ended / deleted; ended codes 51/12/56, deleted 4; note: no running row has been captured yet, so running is
-//    inferred from non-ended non-deleted codes), adOptType, smartBidType, budgetUnits (1/100000 yuan) & budgetYuan, durationSeconds / durationHours (computed from endTime - startTime, because inline
+//    Each row carries id, name, status (adDeliveryType / adDeliveryName / running / ended / deleted / failed; ended codes 51/12/56, deleted 4, failed 41 调控失败; note: no running row has been captured yet, so running is
+//    inferred from non-ended non-deleted non-failed codes), adOptType, smartBidType, budgetUnits (1/100000 yuan) & budgetYuan, durationSeconds / durationHours (computed from endTime - startTime, because inline
 //    duration edits update endTime while dailyDeliverySeconds stays at the initial value), startTime / endTime / createTime / modifyTime (Unix seconds + Beijing text), externalAction /
 //    externalActionName / target (buy 169 | popularity 492), per-day metrics (absent is unknown, never zero), operations (assistTaskInfoMap["1"].operation), editOperation and budgetEditOperation.
-//    A 乘方 live plan (adlabScene 1) is NOT_MODELLED (only 全域 live_roi2_onekeyspeed was captured). 一键控量 (slow) tasks are not in this list.
+//    A 乘方 live plan (adlabScene 1) reads the 乘方 detail page's list (dataset overall_live_roi2_onekeyspeed, captured 2026-12-15: same body, 17 metrics, no _origin_ajax_ / aavid in the body).
+//    一键控量 (slow) tasks are not in this list.
 //
 // 2. 推商品 PLAN (marGoal 1, or other non-live plan) — EVIDENCE GRADE B:
 //    Read from the plan table app's front-end code (bundle store qianchuan, `qc/uni-pmc/static/js/`, read 2026-09-30); NO REQUEST HAS BEEN CAPTURED and no non-empty answer has been seen:
@@ -29,14 +30,14 @@
 //    The HTTP form has not been sampled (note: ad-detail-plus previously answered an empty 200 without the page signature for campaign-detail).
 
 import { positiveInt } from '../../args.mjs';
-import { DyError, usageError } from '../../errors.mjs';
+import { usageError } from '../../errors.mjs';
 import { beijingDate, beijingTime, dateOption, readJson } from '../../read.mjs';
 import { SITES } from '../../sites.mjs';
 import { TRANSPORT_HELP, TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { parseIdList } from '../../write-command.mjs';
 import { makeTransport } from '../request-options.mjs';
 import {
-    LIVE_RAISE_DATASET, LIVE_RAISE_METRIC_META, LIVE_RAISE_PAGE_SIZE, LIVE_TARGETS, PATHS, interfereAnswer, interfereBody, readLatestInterfere, readLiveRaiseTasks, readPost, unitsYuan,
+    LIVE_RAISE_DATASET, LIVE_RAISE_METRIC_META, LIVE_RAISE_PAGE_SIZE, OVERALL_LIVE_RAISE_DATASET, OVERALL_LIVE_RAISE_METRIC_META, LIVE_TARGETS, PATHS, interfereAnswer, interfereBody, readLatestInterfere, readLiveRaiseTasks, readPost, unitsYuan,
 } from './boost-common.mjs';
 import { ACCOUNT_HELP, ACCOUNT_OPTIONS, checkAccountOption, mismatch } from './common.mjs';
 import { ID_HINT } from './plan-common.mjs';
@@ -70,9 +71,9 @@ ${TRANSPORT_HELP}  --out <file>         write the JSON result to a file
 
 First reads the plan's detail (GET /ad/api/creation/v1/ad/ad-detail-plus?adid=<id>) to determine whether the plan is a 推直播间 or 推商品 plan.
 
-1. 推直播间 plan (全域, marGoal 2; 乘方 adlabScene 1 is NOT_MODELLED) — EVIDENCE GRADE A (captured 2026-12-02 / 2026-12-07):
+1. 推直播间 plan (marGoal 2; 全域, and 乘方 adlabScene 1 via dataset overall_live_roi2_onekeyspeed captured 2026-12-15) — EVIDENCE GRADE A (captured 2026-12-02 / 2026-12-07 / 2026-12-15):
    Reads the plan detail's 「调控 → 一键调速」 list: POST ${PATHS.listRequired} (UseNewChain: true, SophonxDataSetKey: "${LIVE_RAISE_DATASET}", AssistTaskScene: 1, ListAdsModules: [10, 31], PageSize: ${LIVE_RAISE_PAGE_SIZE},
-   newest first). Each row: id, name, status { code, name, running, ended, deleted } (ended codes 51 / 12 / 56, deleted 4; no running row was captured yet, so running is inferred from other codes),
+   newest first). Each row: id, name, status { code, name, running, ended, deleted, failed } (ended codes 51 / 12 / 56, deleted 4, failed 41; no running row was captured yet, so running is inferred from other codes),
    adOptType, smartBidType, budgetUnits (1/100000 yuan, digits) and budgetYuan, durationSeconds and durationHours (endTime - startTime), startTime / endTime / createTime / modifyTime (Unix seconds and
    Beijing text), externalAction / externalActionName / target (buy 169 | popularity 492), per-day metrics for --date (absent is unknown, never zero), operations (assistTaskInfoMap["1"].operation),
    editOperation and budgetEditOperation. A 一键控量 task of a live plan is not in this list.
@@ -134,6 +135,7 @@ export function projectLiveRaiseTask(task) {
             running: task.running,
             ended: task.ended,
             deleted: task.deleted,
+            failed: task.failed ?? false,
         },
         adOptType: task.adOptType ?? null,
         smartBidType: task.smartBidType ?? null,
@@ -164,13 +166,8 @@ export function projectLiveRaiseTask(task) {
 }
 
 async function runLiveBoostTasks({ t, site, account, id, plan, planSummary, date, maxPages, raw, now, ctx }) {
-    if (isOverallPlan(plan)) {
-        throw new DyError(
-            'NOT_MODELLED',
-            `plan ${id} is a 推直播间 plan of the 乘方 scene (adlabScene ${plan.adlabScene}): only 全域 推直播间 plans' 一键调速 list (${LIVE_RAISE_DATASET}) was captured; nothing was asked for its task list`,
-            { hint: 'This command reads 一键调速 tasks of 全域推广 · 推直播间 plans (qianchuan uni-live-campaigns lists them).' },
-        );
-    }
+    // 乘方推直播间计划：乘方详情页的一键调速列表（数据集 overall_live_roi2_onekeyspeed，2026-12-15 实抓），同一解析器
+    const overall = isOverallPlan(plan);
     const day = date ?? beijingDate(0, now);
     const rows = [];
     const rawRows = [];
@@ -185,7 +182,7 @@ async function runLiveBoostTasks({ t, site, account, id, plan, planSummary, date
     let readToEnd = false;
 
     for (let page = 1; page <= maxPages; page += 1) {
-        const answer = await readLiveRaiseTasks(t, account, id, day, { page, pageSize: LIVE_RAISE_PAGE_SIZE, strictStats: true });
+        const answer = await readLiveRaiseTasks(t, account, id, day, { page, pageSize: LIVE_RAISE_PAGE_SIZE, strictStats: true, overall });
         pages += 1;
         if (answer.total !== null) total = answer.total;
         if (answer.totalPage !== null) totalPage = answer.totalPage;
@@ -243,8 +240,8 @@ async function runLiveBoostTasks({ t, site, account, id, plan, planSummary, date
             source: 'live-raise-list',
             day,
             window: { start: `${day} 00:00:00`, end: `${day} 23:59:59`, means: 'the metrics are this day\'s (Beijing); the task list returns all 一键起量 tasks of the plan, newest first' },
-            dataSetKey: LIVE_RAISE_DATASET,
-            metrics: LIVE_RAISE_METRIC_META.map((m) => ({ name: m.name, key: m.key, label: m.label, unit: m.unit })),
+            dataSetKey: overall ? OVERALL_LIVE_RAISE_DATASET : LIVE_RAISE_DATASET,
+            metrics: (overall ? OVERALL_LIVE_RAISE_METRIC_META : LIVE_RAISE_METRIC_META).map((m) => ({ name: m.name, key: m.key, label: m.label, unit: m.unit })),
             total,
             totalPages: totalPage,
             returned: rows.length,
@@ -260,7 +257,9 @@ async function runLiveBoostTasks({ t, site, account, id, plan, planSummary, date
             evidence: {
                 grade: 'A',
                 seenOnTheWire: true,
-                basis: `调控 → 一键调速 POST ${PATHS.listRequired} (SophonxDataSetKey ${LIVE_RAISE_DATASET}, AssistTaskScene 1, ListAdsModules [10, 31]; captured 2026-12-02 and 2026-12-07)`,
+                basis: overall
+                    ? `乘方详情页 调控 → 一键调速 POST ${PATHS.listRequired} (SophonxDataSetKey ${OVERALL_LIVE_RAISE_DATASET}, AssistTaskScene 1, ListAdsModules [10, 31]; captured 2026-12-15)`
+                    : `调控 → 一键调速 POST ${PATHS.listRequired} (SophonxDataSetKey ${LIVE_RAISE_DATASET}, AssistTaskScene 1, ListAdsModules [10, 31]; captured 2026-12-02 and 2026-12-07)`,
             },
         },
     };

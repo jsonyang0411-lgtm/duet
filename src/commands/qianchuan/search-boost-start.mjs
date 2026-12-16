@@ -25,9 +25,9 @@ import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, build
 import { isOverallPlan, readPlanState } from './plan-state.mjs';
 import { readPatiently } from './read-back.mjs';
 import {
-    BUDGET_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, EXTERNAL_ACTION_LIVE_PAY, MAR_GOAL_LIVE, PATHS, PURE_ROI_ALLCUT_FLAG, ROI_GUARANTEE_WARNING,
+    BUDGET_MIN_UNITS, DEEP_EXTERNAL_ACTION_NET_ROI, DELETED_CODE, EXTERNAL_ACTION_LIVE_PAY, MAR_GOAL_LIVE, PATHS, PURE_ROI_ALLCUT_FLAG, ROI_GUARANTEE_WARNING,
     SCENE_SEARCH_BOOST, SEARCH_BOOST_AVAILABILITY_HELP, SMART_BID, masked, parseSearchBoostBudget, parseSearchBoostRoi,
-    readGrabFirstScreenLimit, readSearchBoostBudgetLimit, readSearchBoostTasks, searchBoostBudgetLimitProblem, searchBoostCreateBody, searchBoostCreateGate,
+    SEARCH_BOOST_OVERALL_INFERRED, readGrabFirstScreenLimit, readSearchBoostBudgetLimit, readSearchBoostTasks, searchBoostBudgetLimitProblem, searchBoostCreateBody, searchBoostCreateGate,
 } from './search-boost-common.mjs';
 
 export const TASK_LIST_STATUS = 'all-including-deleted';
@@ -90,7 +90,7 @@ export function parseSearchBoostCreateAnswer(data, parseOptions) {
 /** 读取计划下的搜索抢首屏任务列表快照，供创建前后比对。 */
 export async function readPlanSearchBoostTasks(t, account, { planId, plan, config = null, search = null, now = Date.now() }) {
     const listing = await readSearchBoostTasks(t, account, {
-        planId, day: beijingDate(0, now), status: TASK_LIST_STATUS, search, maxPages: TASK_LIST_PAGES, plan, config,
+        planId, day: beijingDate(0, now), status: TASK_LIST_STATUS, search, maxPages: TASK_LIST_PAGES, plan, config, allowOverall: true,
     });
     const tasks = [...listing.byId.values()].map(({ row }) => ({
         id: row.id,
@@ -102,6 +102,7 @@ export async function readPlanSearchBoostTasks(t, account, { planId, plan, confi
         externalAction: row.goal.externalAction,
         deepExternalAction: row.goal.deepExternalAction,
         status: row.status,
+        recognised: row.recognised,
     }));
     return { tasks, complete: listing.complete === true, total: listing.total, returned: listing.returned, config: listing.config };
 }
@@ -166,6 +167,9 @@ export function observeSearchBoostStart({ baseline, after, createdId = null, req
         [task] = fresh;
     }
 
+    if (task.recognised === false) {
+        return { value: `(task ${task.id} is not recognised as a 搜索抢首屏 task)`, task: null, compared: [], problems: [] };
+    }
     const compared = [];
     const problems = [];
     const missing = [];
@@ -177,12 +181,10 @@ export function observeSearchBoostStart({ baseline, after, createdId = null, req
     cmp('name', task.name !== null && task.name !== undefined, () => task.name === request.name, 'its name is not the requested one');
     cmp('budget', task.budgetUnits !== null && task.budgetUnits !== undefined, () => bigEq(task.budgetUnits, request.budgetUnits), 'its budget is not the requested one');
     cmp('roi', task.roiGoalText !== null && task.roiGoalText !== undefined, () => task.roiGoalText === request.roiText, `its ecpRoi2Goal is ${task.roiGoalText}, not ${request.roiText}`);
-    if (task.externalAction !== null && task.externalAction !== undefined) {
-        cmp('externalAction', true, () => task.externalAction === EXTERNAL_ACTION_LIVE_PAY, `its externalAction is ${task.externalAction}, not ${EXTERNAL_ACTION_LIVE_PAY}`);
-    }
-    if (task.deepExternalAction !== null && task.deepExternalAction !== undefined) {
-        cmp('deepExternalAction', true, () => task.deepExternalAction === DEEP_EXTERNAL_ACTION_NET_ROI, `its deepExternalAction is ${task.deepExternalAction}, not ${DEEP_EXTERNAL_ACTION_NET_ROI}`);
-    }
+    // 任务行必带 externalAction / deepExternalAction（search-boost-common.mjs 文件头）：缺失即无法比对，不算校验通过。
+    cmp('externalAction', task.externalAction !== null && task.externalAction !== undefined, () => task.externalAction === EXTERNAL_ACTION_LIVE_PAY, `its externalAction is ${task.externalAction}, not ${EXTERNAL_ACTION_LIVE_PAY}`);
+    cmp('deepExternalAction', task.deepExternalAction !== null && task.deepExternalAction !== undefined, () => task.deepExternalAction === DEEP_EXTERNAL_ACTION_NET_ROI, `its deepExternalAction is ${task.deepExternalAction}, not ${DEEP_EXTERNAL_ACTION_NET_ROI}`);
+    if (task.status?.code === DELETED_CODE) problems.push(`it reads as deleted (已删除, adDeliveryType ${DELETED_CODE})`);
     const value = problems.length ? `${want} (but ${problems.join(' and ')})`
         : missing.length ? `(task ${task.id} is listed, but its row carries no ${missing.join(', ')} to compare)` : want;
     return { value, task, compared, problems, ...(missing.length ? { notCarried: missing } : {}) };
@@ -211,12 +213,13 @@ export function makeSearchBoostStart({ readTasks }) {
             if (state.deleted) blocked.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}); a deleted plan takes no 搜索抢首屏 task`);
             if (state.marGoal !== MAR_GOAL_LIVE) {
                 blocked.push(`the plan is ${state.kind === 'product' ? 'a 推商品 plan' : 'a plan of another kind'} (marGoal ${state.marGoal}); 搜索抢首屏 is built for 全域推广 · 推直播间 plans only`);
-            } else if (isOverallPlan(state)) {
-                blocked.push('the plan is a 乘方 plan (adlabScene 1): its 搜索抢首屏 create flow and list module were not captured');
             } else if (state.smartBidType !== SMART_BID.custom) {
                 blocked.push(`the plan is not a 控成本 plan (smartBidType ${state.smartBidType ?? 'missing'}): 搜索抢首屏 is offered on 控成本 live plans only`);
             }
             const planBudget = typeof state.budget === 'string' && /^\d+$/.test(state.budget) ? budgetUnits(state, `计划 ${id} 的预算`) : null;
+            // 乘方推直播间计划：行在乘方表（readHeatRow 的乘方分支），任务列表读乘方数据集；新建请求按全域构造推断
+            const overallLive = state.marGoal === MAR_GOAL_LIVE && isOverallPlan(state);
+            if (overallLive) warn(SEARCH_BOOST_OVERALL_INFERRED);
 
             // 2. 读取白名单开关与计划行 assistTaskInfoMap["3"] 创建资格
             let flags = null;
@@ -228,7 +231,7 @@ export function makeSearchBoostStart({ readTasks }) {
                 if (pureCut === false) {
                     blocked.push(`account flag ${PURE_ROI_ALLCUT_FLAG} is false: this command sends 净成交ROI (ExternalAction 169, DeepExternalAction 576), which the page sends only when ${PURE_ROI_ALLCUT_FLAG} is on`);
                 }
-                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags, scene: SCENE_SEARCH_BOOST, day: beijingDate(0, (ctx.now ?? Date.now)()) });
+                row = await readHeatRow(t, account, id, { smartBidType: state.smartBidType, flags, scene: SCENE_SEARCH_BOOST, day: beijingDate(0, (ctx.now ?? Date.now)()), overall: overallLive });
                 if (!row.found) {
                     blocked.push('the plan was not found by the plan table\'s own search in its 控成本 live view: the row carrying assistTaskInfoMap["3"] could not be read');
                 } else if (row.optionalError !== null) {
@@ -345,13 +348,15 @@ export function makeSearchBoostStart({ readTasks }) {
                     const foundIn = (list) => (createdId !== null
                         ? list.tasks.some((x) => x.id === createdId)
                         : usableBaseline && list.complete === true && newNamed(taskIdsOf(baseline), list, name).length > 0);
-                    const settled = (list) => refused || foundIn(list) || (createdId === null && (!usableBaseline || list.complete !== true));
-                    const config = baseline?.config ?? null;
+                    // 读回列表不完整（千川 totalNum 写后滞后）不是终止条件：继续耐心读（只读，写不重发）。
+                    const settled = (list) => refused || foundIn(list) || (createdId === null && !usableBaseline);
+                    let config = baseline?.config ?? null;
                     const readOnce = async () => {
                         const list = await readTasks(t, account, { planId: id, plan: state, config, now: (ctx.now ?? Date.now)() });
+                        config = list.config ?? config;
                         // 若服务端已返回新建 ID 且主列表未读全且未包含该 ID，再按 ID 精准搜索一次
                         if (createdId !== null && !list.tasks.some((x) => x.id === createdId) && list.complete !== true) {
-                            const narrowed = await readTasks(t, account, { planId: id, plan: state, config: list.config, search: createdId, now: (ctx.now ?? Date.now)() });
+                            const narrowed = await readTasks(t, account, { planId: id, plan: state, config, search: createdId, now: (ctx.now ?? Date.now)() });
                             if (narrowed.tasks.some((x) => x.id === createdId)) return narrowed;
                         }
                         return list;

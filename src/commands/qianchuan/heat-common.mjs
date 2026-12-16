@@ -47,6 +47,7 @@ import { checkTaskName, parseBoostDuration, readPost, unitsYuan } from './boost-
 import { accountGet, accountQuery, mismatch } from './common.mjs';
 import { BEHAVIORS, TIME_SCOPES } from './dict-fan-targets.mjs';
 import { LIST_PATH, SEARCH_TYPES, liveBody, livePage, roomOf } from './live-common.mjs';
+import { OVERALL_LIVE_OPTIONAL_MODULES, overallLiveBody, overallLivePage, readOverallLiveTotal } from './live-overall-common.mjs';
 import { flagValue } from './overall-table.mjs';
 import { parseYuan } from './plan-budget.mjs';
 
@@ -504,7 +505,8 @@ export function aggregateCidOf(row) {
  * (liveOptionalModules), which holds AssistTaskROI2Raise 29 and AssistTaskMaterialHeat 30 for a 控成本 view and neither for a 放量 one.
  * @returns {Promise<{found: boolean, sessionId: string|null, optionalError: string|null, row: object|null, aweme: object|null, entry: object|null, modules: number[]|null}>}
  */
-export async function readHeatRow(t, account, planId, { smartBidType, flags, day = beijingDate(0), scene = SCENE_HEAT }) {
+export async function readHeatRow(t, account, planId, { smartBidType, flags, day = beijingDate(0), scene = SCENE_HEAT, overall = false }) {
+    if (overall) return readOverallHeatRow(t, account, planId, { day, scene });
     const site = SITES.qianchuan;
     const what = `推直播间计划 ${planId}`;
     const body = { ...liveBody({ aavid: account.aavid, smartBidType, start: day, end: day, page: 1, pageSize: 10, search: planId, searchType: SEARCH_TYPES.ad }), needRequestOptional: true };
@@ -538,6 +540,59 @@ export async function readHeatRow(t, account, planId, { smartBidType, flags, day
     // The table rebuilds `roomInfo` from THIS answer's adRoomInfoMap (the UserInfo handler runs over list-optional's answer, index~163 @43506): no map, no 抖音号.
     const aweme = isObject(rooms) ? roomOf(rooms, planId, owhat).aweme : null;
     return { found: true, sessionId, optionalError: null, row, aweme, entry: heatEntryOf(row.assistTaskInfoMap, owhat, scene), modules };
+}
+
+/** 乘方推直播间表的行最多翻几页去找计划（页大小 10，与页面一致）。 */
+const OVERALL_ROW_PAGES = 10;
+const OVERALL_ROW_PAGE_SIZE = 10;
+
+/**
+ * 乘方推直播间计划（adlabScene 1）的表格行：调控工具列在乘方表（/overall-prom 推直播间视图）里，创建标志、aggregateCid 与抖音号来自该表的 list-optional。
+ * 2026-12-15 实抓（证据 cap-overall-live-list.json）：list-required 带 NeedRequestOptional true 返回 sessionId，随后 list-optional { SessionId, SessionID, ListAdsModules: [22 个模块] }
+ * （不带 _origin_ajax_ 与 aavid），应答行带 assistTaskInfoMap（"1" 一键调速 / "2" 素材追投 / "3" 搜索抢首屏，各自 operation.create）、aggregateCid，adRoomInfoMap 给抖音号。
+ * 乘方表没有搜索（未抓），按 create_time 倒序逐页找这一行；返回值与 readHeatRow 相同。
+ */
+async function readOverallHeatRow(t, account, planId, { day, scene }) {
+    const site = SITES.qianchuan;
+    const what = `乘方推直播间计划 ${planId}`;
+    const none = { sessionId: null, optionalError: null, row: null, aweme: null, entry: null, modules: null };
+    const total = await readOverallLiveTotal(t, site, account, { label: what, start: day, end: day });
+    let hit = null;
+    let sessionId = null;
+    for (let page = 1, seen = 0; page <= OVERALL_ROW_PAGES && seen < total; page += 1) {
+        const json = await readJson(t, site, buildRequest({
+            site, path: PATHS.listRequired, method: 'POST', query: accountQuery(account), body: overallLiveBody({ start: day, end: day, page, pageSize: OVERALL_ROW_PAGE_SIZE }),
+        }), { what: `${what} page ${page}` });
+        const answer = overallLivePage(json, `${what} page ${page}`, { total });
+        const hits = answer.rows.filter((r) => r.ad.id === planId);
+        if (hits.length > 1) throw mismatch(what, `the 乘方 table answered ${hits.length} rows carrying this plan's id`);
+        if (hits.length === 1) { hit = hits[0]; sessionId = json.data.sessionId; break; }
+        seen += answer.rows.length;
+        if (answer.rows.length < OVERALL_ROW_PAGE_SIZE) break;
+    }
+    if (hit === null) return { found: false, ...none };
+    if (typeof sessionId !== 'string' || sessionId === '') return { found: true, ...none, optionalError: 'list-required answered no sessionId, so list-optional (asked with it) could not be asked' };
+    const modules = [...OVERALL_LIVE_OPTIONAL_MODULES];
+    const owhat = `${what} list-optional`;
+    let opt;
+    try {
+        opt = await readJson(t, site, buildRequest({
+            site, path: PATHS.listOptional, method: 'POST', query: accountQuery(account), body: { SessionId: sessionId, SessionID: sessionId, ListAdsModules: modules },
+        }), { what: owhat });
+    } catch (err) {
+        if (err instanceof DyError && err.code === 'PLATFORM_ERROR') return { found: true, ...none, sessionId, modules, optionalError: masked(err.message) };
+        throw err;
+    }
+    const data = objectField(opt, 'data', owhat);
+    const ads = rowsField(data, 'adInfos', owhat, { id: 'id' });
+    const mine = ads.filter((ad) => isObject(ad) && (ad.id === planId || (Number.isSafeInteger(ad.id) && String(ad.id) === planId)));
+    if (mine.length > 1) throw mismatch(owhat, `the answer holds ${mine.length} rows carrying this plan's id`);
+    if (mine.length === 0) return { found: true, ...none, sessionId, modules, optionalError: 'list-optional answered no row for this plan' };
+    const row = mine[0];
+    const rooms = data.adRoomInfoMap;
+    if (rooms !== undefined && rooms !== null && !isObject(rooms)) throw mismatch(owhat, `"adRoomInfoMap" is ${kindOf(rooms)}, not an object`);
+    const aweme = isObject(rooms) ? roomOf(rooms, planId, owhat).aweme : null;
+    return { found: true, sessionId, optionalError: null, row, aweme, entry: heatEntryOf(row.assistTaskInfoMap, owhat, scene), modules, overall: true };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -695,6 +750,8 @@ export function roiSuggestionProblem(roi, s) {
 /**
  * 店铺新客的店铺选择器（ShopSelect，index~8 @22500-23900）：GET new-customer/get-shop-list-by-adv-id { page } → data.ecpShopAuthorications[].ecpShopInfo.shopId，
  * pagination.totalPage；页面没给默认值时只有一家就选它，一家都没有显示「店铺选择不能为空，当前未添加授权店铺」。最多读 10 页。返回店铺 id 列表（店铺名不留）。
+ * `complete` 只在读到了头才为真：读到空页，或读到应答自己说的最后一页（totalPage 是 ≥ 1 的整数或数字文本）。totalPage 缺失 / null / "" / 0 / 别的形状而这一页有店铺时，
+ * 总页数未知（Number(null) 和 Number('') 都是 0，不能当成「只有这一页」）：停在这一页、complete 为假。shopId 必须是 audienceBackModel / createBody 收的 id（不以 0 开头的数字）。
  */
 export async function readGuestShops(t, account) {
     const what = '店铺新客 授权店铺 get-shop-list-by-adv-id';
@@ -707,11 +764,14 @@ export async function readGuestShops(t, account) {
         if (!Array.isArray(list)) throw mismatch(what, `"ecpShopAuthorications" is ${kindOf(list)}, not a list`);
         for (const [i, x] of list.entries()) {
             const id = x?.ecpShopInfo?.shopId;
-            if (typeof id !== 'string' || !/^\d{1,32}$/.test(id)) throw mismatch(what, `ecpShopAuthorications[${i}].ecpShopInfo.shopId is ${kindOf(id)}, not an id`);
+            if (typeof id !== 'string' || !/^[1-9]\d{0,31}$/.test(id)) throw mismatch(what, `ecpShopAuthorications[${i}].ecpShopInfo.shopId is ${kindOf(id)}, not an id`);
             ids.push(id);
         }
-        const total = Number(data.pagination?.totalPage);
-        if (!Number.isSafeInteger(total) || page >= total || list.length === 0) { complete = Number.isSafeInteger(total) || list.length === 0; break; }
+        const sent = data.pagination?.totalPage;
+        const total = typeof sent === 'number' ? (Number.isSafeInteger(sent) && sent >= 1 ? sent : null) : typeof sent === 'string' && /^[1-9]\d{0,8}$/.test(sent) ? Number(sent) : null;
+        if (list.length === 0) { complete = true; break; }
+        if (total === null) break; // the page count is not known: this page is not known to be the last one
+        if (page >= total) { complete = true; break; }
     }
     return { shops: ids, complete };
 }
@@ -719,7 +779,13 @@ export async function readGuestShops(t, account) {
 /** Which shop 店铺新客 targets: the one given (it must be an authorised one), else the only authorised shop. A problem (text) or the id. */
 export function guestShopChoice(given, listing) {
     if (listing.shops.length === 0) return { problem: 'the account has no authorised shop for 店铺新客 (the page: 店铺选择不能为空，当前未添加授权店铺)' };
-    if (given !== null) return listing.shops.includes(given) ? { id: given } : { problem: `--guest-shop ${given} is not one of the account's ${listing.shops.length} authorised shop(s) (get-shop-list-by-adv-id)` };
+    if (given !== null) {
+        if (listing.shops.includes(given)) return { id: given };
+        return {
+            problem: listing.complete ? `--guest-shop ${given} is not one of the account's ${listing.shops.length} authorised shop(s) (get-shop-list-by-adv-id)`
+                : `--guest-shop ${given} is not among the ${listing.shops.length} authorised shop(s) read, and the shop list was not read to its end (get-shop-list-by-adv-id: its page count is unknown or above the pages read): whether it is authorised is not known`,
+        };
+    }
     if (listing.shops.length === 1 && listing.complete) return { id: listing.shops[0] };
     return { problem: `the account has ${listing.shops.length}${listing.complete ? '' : '+'} authorised shops: name the one whose 新客 are targeted with --guest-shop <id>` };
 }

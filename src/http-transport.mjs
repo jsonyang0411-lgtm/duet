@@ -339,6 +339,8 @@ export class HttpTransport {
             result: {
                 sent: true, status: res.status, responseURL, contentType: res.headers.get('content-type'),
                 ...(read.incomplete ? { incomplete: read.incomplete } : { text: read.text }),
+                // The same key the page transport's result has: the value of the answer's x-tt-logid header (the platform's trace id of this request), or null.
+                logId: res.headers.get('x-tt-logid') || null,
                 headerNames: [...res.headers.keys()], redirect, signing: this.#signing(), iframeXhrNative: null,
             },
             headers: res.headers,

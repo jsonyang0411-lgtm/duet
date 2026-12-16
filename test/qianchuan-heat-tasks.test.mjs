@@ -6,7 +6,7 @@ import {
 } from '../src/commands/qianchuan/heat-tasks-common.mjs';
 import {
     AAVID, CAPTURED_NAMES, CONFIG_PATH, DATASET, DETAIL_PATH, IDENTITY, LIST_PATH, LIVE, MODULE, OTHER_SHOP, OTHER_TASK as OTHER, OVERALL, PRODUCT, SHOP, T1, T2, T3, T4, capturedConfig, camelOf,
-    freshHeat, get, heatPlatform, makeHeatGo, noSecrets, post, seenOf, sentTo, task, today,
+    freshHeat, get, heatPlatform, overallHeatConfig, makeHeatGo, materialsOf, noSecrets, post, seenOf, sentTo, task, today,
 } from './qianchuan-heat-tasks-helpers.mjs';
 import { pageFactory } from './qianchuan-write-helpers.mjs';
 import { SITES } from '../src/sites.mjs';
@@ -268,17 +268,38 @@ test('a metric the configuration does not list: --metrics is a usage error, a de
     }
 });
 
-test('a plan that is not a 全域 推直播间 plan is NOT_MODELLED after its detail alone: a 推商品 plan, a 乘方 live plan; a plan the platform does not know is its error', async () => {
-    for (const [id, pattern] of [[PRODUCT, /is not a 推直播间 plan \(marGoal 1\)/], [OVERALL, /is a 乘方 plan \(adlabScene 1\).*7600300037932597298/]]) {
-        const r = await go(['--id', id], freshHeat());
-        assert.equal(r.code, 1, id);
-        assert.match(r.err, /NOT_MODELLED/);
-        assert.match(r.err, pattern);
-        assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
-    }
+test('a plan that is not a 推直播间 plan is NOT_MODELLED after its detail alone; a plan the platform does not know is its error', async () => {
+    const r = await go(['--id', PRODUCT], freshHeat());
+    assert.equal(r.code, 1);
+    assert.match(r.err, /NOT_MODELLED/);
+    assert.match(r.err, /is not a 推直播间 plan \(marGoal 1\)/);
+    assert.deepEqual(r.seen, [get(DETAIL_PATH)]);
     const gone = await go(['--id', '1000000000000000999'], freshHeat());
     assert.equal(gone.code, 1);
     assert.match(gone.err, /计划不存在/);
+});
+
+test('乘方推直播间计划（adlabScene 1）：读乘方列配置模块 7600300037932597298，列表体与全域同构、数据集为 overall_live_combine_heat，且不带 _origin_ajax_ 与 body 内 aavid（实抓 React 详情页形态）', async () => {
+    const r = await go(['--id', OVERALL], freshHeat({ configMode: overallHeatConfig, tasks: { [OVERALL]: [task({ id: T1 })] } }));
+    assert.equal(r.code, 0, r.err);
+    const [conf] = sentTo(r, CONFIG_PATH);
+    assert.deepEqual(JSON.parse(conf.body), { ModuleId: '7600300037932597298' });
+    const [list] = listBodies(r).map((b) => JSON.parse(b));
+    assert.deepEqual(Object.keys(list), ['UseNewChain', 'Params']);
+    assert.equal(list.Params.SophonxDataSetKey, 'overall_live_combine_heat');
+    assert.deepEqual(list.Params.AdFilter.AssistTaskFilter, { PrimaryAID: OVERALL, AssistTaskScene: 2 });
+    assert.equal(Object.hasOwn(list.Params.AdFilter, 'AdlabScene'), false);
+    assert.deepEqual(list.Params.ListAdsModules, [10, 31, 9, 30, 7, 36, 44]);
+    const res = r.json();
+    assert.equal(res.plan.adlabScene, 1);
+    assert.equal(res.config.moduleId, '7600300037932597298');
+    assert.equal(res.returned, 1);
+    assert.equal(res.evidence.list.grade, 'A');
+    // 全域计划的请求逐字不变
+    const uni = await go(ARGS, freshHeat());
+    assert.equal(uni.code, 0, uni.err);
+    assert.deepEqual(JSON.parse(sentTo(uni, CONFIG_PATH)[0].body), { ModuleId: MODULE });
+    assert.deepEqual(Object.keys(JSON.parse(listBodies(uni)[0])), ['_origin_ajax_', 'UseNewChain', 'Params', 'aavid']);
 });
 
 test('paging and completeness: page after page by the answer\'s total (number or text); no total → the short page ends it and a note says so; a total that the rows do not reach is not complete; a repeated row is not complete; --limit and --max-pages', async () => {
@@ -489,4 +510,55 @@ test('another login than the one expected is 79 and nothing but the identity req
     assert.equal(ok.code, 0, ok.err);
     assert.deepEqual(ok.seen, [IDENTITY, get(DETAIL_PATH), post(CONFIG_PATH), post(LIST_PATH)]);
     noSecrets(ok);
+});
+
+// ---- the audit of 2026-12-14 ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+test('a cell that carries neither a valueStr nor a value (an empty object) is UNKNOWN, not known: listed in metricsUnknown; a cell { value: 0, valueStr: "-" } stays known as sent', async () => {
+    const base = freshHeat();
+    const r = await go(ARGS, freshHeat({
+        listMode: (body, page) => ({
+            status_code: 0, message: 'success',
+            data: {
+                adInfos: page,
+                adStatsMap: Object.fromEntries(page.map((tk) => [tk.id, {
+                    metrics: Object.fromEntries(body.Params.Metrics.map((m) => [camelOf(m), tk.id === T1 && m === 'stat_cost_for_roi2_assist' ? {}
+                        : tk.id === T1 && m === 'click_cnt_for_roi2_assist' ? { controlType: 2 } : { value: 0, valueStr: '-' }])),
+                }])),
+                assistTaskMaterialInfoMap: Object.fromEntries(page.map((tk) => [tk.id, materialsOf(base, tk.id)])), pagination: { totalNum: page.length },
+            },
+        }),
+    }));
+    assert.equal(r.code, 0, r.err);
+    const one = r.json().rows.find((x) => x.id === T1);
+    assert.deepEqual(one.metrics.stat_cost_for_roi2_assist, { valueStr: null, value: null, controlType: null, label: '调控消耗', unit: 'Yuan', known: false });
+    assert.deepEqual(one.metrics.click_cnt_for_roi2_assist, { valueStr: null, value: null, controlType: 2, label: '调控点击次数', unit: 'None', known: false }, 'a controlType alone is no number');
+    assert.deepEqual(one.metricsUnknown, ['stat_cost_for_roi2_assist', 'click_cnt_for_roi2_assist']);
+    assert.equal(one.unmatchedMetricKeys, undefined, 'the empty cell\'s key is the asked metric\'s own');
+    assert.deepEqual(one.metrics.show_cnt_for_roi2_assist, { valueStr: '-', value: 0, controlType: null, label: '调控展示次数', unit: 'None', known: true }, 'what the platform sent, as sent');
+    assert.equal(r.json().rows.find((x) => x.id === T2).metricsUnknown, undefined);
+    assert.match(r.json().notes.join(' '), /1 task lacks a cell for some asked metric/);
+});
+
+test('--limit: the counts and the notes are of the rows RETURNED, not of the whole page that was read', async () => {
+    const state = () => freshHeat({ materials: { [T4]: null }, noStats: [T3] });
+    const whole = await go(ARGS, state());
+    assert.deepEqual([whole.json().returned, whole.json().unrecognised, whole.json().tasksWithoutStats], [4, [T4], 1]);
+    const limited = await go([...ARGS, '--limit', '1'], state());
+    assert.equal(limited.code, 0, limited.err);
+    const res = limited.json();
+    assert.deepEqual(res.rows.map((x) => x.id), [T1]);
+    assert.deepEqual([res.returned, res.complete, res.tasksWithoutStats], [1, false, 0]);
+    assert.equal(res.unrecognised, undefined, 'T4 was read but not returned');
+    assert.deepEqual(res.incompleteBecause, ['the listing was not read to its end, or its rows and its total disagree']);
+    assert.doesNotMatch((res.notes ?? []).join(' ') + limited.err, /NOT A 素材追投 TASK|no entry in adStatsMap/);
+    const three = await go([...ARGS, '--limit', '3'], state());
+    assert.deepEqual([three.json().tasksWithoutStats, three.json().unrecognised], [1, undefined], 'T3 is among the three returned, T4 is not');
+    // a write's reader gives no limit: byId holds every row read
+    const t = pageFactory(heatPlatform(state())).make(SITES.qianchuan);
+    try {
+        const listing = await readHeatTasks(t, { aavid: AAVID, gfversion: '1.0.0.1' }, { planId: LIVE, day: DAY, status: 'all-including-deleted', limit: 1 });
+        assert.equal(listing.byId.size, 4);
+        assert.notEqual(findHeatTask(listing, T4), null);
+    } finally { t.close(); }
 });

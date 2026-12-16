@@ -245,7 +245,7 @@ export function formModel(facts, reads) {
         // isUserEdit and hideInAweme as saved; a command may replace them through `withMaterials` (the form's own editing of the materials field)
         multiProductsCreative: Object.fromEntries(facts.creatives.map((c) => {
             if (reads.selfSelect !== true) return [c.productId, {}];
-            const s = savedMaterialsOf(c);
+            const s = savedMaterialsOf(c, { homepage: true });
             return [c.productId, { videos: s.videos, titles: s.titles, isUserEdit: c.isUserEdit, hideInAweme: c.hideInAweme }];
         })),
         selfSelectCarried: reads.selfSelect === true,
@@ -375,9 +375,9 @@ export function supportReasons(facts, reads, { selfSelect = false } = {}) {
     }
     const withMaterials = facts.creatives.filter((c) => [c.videoMaterial, c.imageMaterial, c.titleMaterial].some((l) => Array.isArray(l) && l.length > 0));
     if (carriesSelfSelect) {
-        // plan-edit-materials carries library videos and ordinary titles (plan-materials-body.mjs): the creatives whose saved materials are of another kind are refused, each with what it holds
+        // plan-edit-materials carries library videos, 抖音号主页视频 and ordinary titles (plan-materials-body.mjs): the creatives whose saved materials are of another kind are refused, each with what it holds
         for (const c of facts.creatives) {
-            const held = savedMaterialsOf(c);
+            const held = savedMaterialsOf(c, { homepage: true });
             if (held.unsupported.length) reasons.push(`the creative of product ${c.productId} holds self-selected materials this tool does not carry: ${held.unsupported.join('; ')}`);
         }
     } else if (withMaterials.length) {

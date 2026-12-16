@@ -44,7 +44,14 @@
 // So for a live plan whose detail lists no task this command reads THAT list: the one row that is not ended (adDeliveryType not 51 / 12 / 56, not deleted) is the plan's task; none —
 // nothing to stop (NO_CHANGE_NEEDED, said of the list read today); two or more — BLOCKED. The read-back is the list again: FINISHED only when the task's row then reads an ended code
 // (51 「已终止」 was seen after each of the four stops); a row that is gone is not called finished.
-// Not covered: the older path above, a 一键控量 task, pause / resume / delete of a task, HTTP (a write never goes over it).
+// THE LIST IS READ TO ITS END (boost-common.mjs readAllLiveRaiseTasks: the captured PageSize 10, page by page): "none running" is said only of a list read whole — a list read in part with
+// no running row BLOCKS the plan. A row that reads 41 (调控失败 in the 素材追投 tab's table) is a failed task, not a running one. The row's own finish flag
+// (assistTaskInfoMap["1"].operation.finish) is the page's: a flag that is not visible and editable BLOCKS, and so does a row that carries its operations without a finish key (what an ended row
+// and a real 119 「已暂停」 row read: the page offers no 结束调控 there); a row that carries no operations at all is warned of and sent (what a running row carries was never captured).
+// The read-back of the list is patient (read-back.mjs: 2.5, 4, 6 s while the row still reads as not ended; READS only, the finish is never sent again; a refusal is not waited for), as
+// boost-start and boost-edit read the same list.
+// A 推直播间 plan of the 乘方 scene (adlabScene 1) is BLOCKED, as boost-start and boost-edit block it: only the 全域 plan's 一键调速 list and finish were captured.
+// Not covered: the older path above, a 一键控量 task, pause / resume / delete of a task, a live plan of the 乘方 scene, HTTP (a write never goes over it).
 
 import { usageError } from '../../errors.mjs';
 import { OUTCOME } from '../../outcome.mjs';
@@ -52,15 +59,17 @@ import { qianchuanContext } from '../../qianchuan-account.mjs';
 import { SITES } from '../../sites.mjs';
 import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
-import { runWritePlan, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
+import { runWritePlan, safeText, sendWrite, stopOf, writeAttempts } from '../../write-plan.mjs';
 import {
-    BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, OPT_FINISH, PATHS, assistShape, beijingNowText, boostShape, finishBody, finishFlagWarning, readBoostState, readLatestInterfere, readLiveRaiseTasks, unitsYuan,
-    windowContains,
+    OVERALL_LIVE_INFERRED,
+    BOOST_AVAILABILITY_HELP, BOOST_SCENE_ENTRY, OPT_FINISH, PATHS, assistShape, beijingNowText, boostShape, finishBody, finishFlagWarning, liveListCoverage, readAllLiveRaiseTasks, readBoostState,
+    readLatestInterfere, unitsYuan, windowContains,
 } from './boost-common.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
 import { COMMAND_UNRUN } from './overall-table.mjs';
-import { addSceneNotes } from './plan-state.mjs';
+import { MAR_GOAL_LIVE, addSceneNotes, isOverallPlan } from './plan-state.mjs';
+import { patientVerify, watchRefusal } from './read-back.mjs';
 
 export const NO_TASK = '(no boost task)';
 export const FINISHED = 'finished';
@@ -102,8 +111,12 @@ field — end it in the page. A live plan whose detail lists no task is still ne
 neither read (the list is asked for raise tasks only), so for a live plan "nothing to stop" speaks of 一键起量 only (the result's notes say so).
 A 推直播间 plan — REALLY RUN on 2026-12-02: the plan's detail listed no task while one ran, so for a live plan whose detail lists none this command reads the 调控 tab's 一键调速 list
 (list-required, AssistTaskScene 1; seen on the wire): its one row that is not ended is the task; none is NO_CHANGE_NEEDED; the read-back is that list again, finished = the row reads an
-ended status (51 「已终止」). This outranks what the paragraph above says of live plans.
+ended status (51 「已终止」). This outranks what the paragraph above says of live plans. The list is read to its end (10 rows a page, a few pages at most): a list read only in part with no
+running row is BLOCKED, never "nothing to stop". A row that reads 41 (调控失败) is a failed task, not a running one. The row's own finish flag decides before anything is sent: not visible and
+editable, or no finish among the operations the row carries (an ended row, a paused 119 row) is BLOCKED; a row that carries no operations is warned of and sent. The read-back waits 2.5, 4 and 6 s
+while the row still reads as not ended (reads only; the finish is sent once).
 A 乘方 plan (adlabScene 1) has the same 调控工具 column in its own table: the command runs as for a 全域 plan and says the scene (plan.adlabScene, plan.scene and one note).
+That is a 推商品 plan of the 乘方 scene; a 推直播间 plan of the 乘方 scene reads its 一键调速 list from the 乘方 dataset (captured 2026-12-15); its finish body is INFERRED from the 全域 one (the run warns).
 ${BOOST_AVAILABILITY_HELP}${OUTCOMES_HELP}`;
 
 const summaryOf = (task) => (task === null ? null : { id: task.id, name: task.name, budgetYuan: task.budgetUnits === null ? null : unitsYuan(task.budgetUnits), startTime: task.startTime, endTime: task.endTime, showStatus: task.showStatus });
@@ -128,15 +141,52 @@ export function stopValue(after, taskId, before = null) {
     return 'still listed (its entry does not say whether the finish is still offered)';
 }
 
-/** What the 一键调速 list shows of the task after the write: FINISHED only on an ended code; a row that is gone or still not ended is said as it is. */
-export function liveStopValue(row) {
+export const STILL_NOT_ENDED = 'still listed as not ended';
+
+/**
+ * What the 一键调速 list shows of the task after the write: FINISHED only on an ended code; a row that is gone or still not ended is said as it is. `listing` (the read the row was looked for
+ * in) makes "gone" honest: a row not found in a list read only in part is said to be outside the pages read.
+ */
+export function liveStopValue(row, listing = null) {
+    if (row === null && listing !== null && listing.complete === false) return `not in the pages of the 一键调速 list that were read (${liveListCoverage(listing)}; whether it was finished cannot be told)`;
     if (row === null) return 'not in the 一键调速 list any more (whether it was finished cannot be told)';
     if (row.ended) return FINISHED;
     if (row.deleted) return 'reads as deleted';
-    return `still listed as not ended (adDeliveryType ${row.deliveryType}${row.deliveryName === null ? '' : ` ${row.deliveryName}`})`;
+    if (row.failed) return `reads as failed, not ended (adDeliveryType ${row.deliveryType}${row.deliveryName === null ? '' : ` ${row.deliveryName}`})`;
+    return `${STILL_NOT_ENDED} (adDeliveryType ${row.deliveryType}${row.deliveryName === null ? '' : ` ${row.deliveryName}`})`;
 }
 
 const safeName = (name) => (typeof name === 'string' ? name.slice(0, 40) : '');
+
+/**
+ * What the 一键调速 list's row says of its own 结束调控 (assistTaskInfoMap["1"].operation.finish), before anything is sent: { blocked, warning } (each text or null). The page shows the control only
+ * when the flag is there, visible and editable. A row that carries its operations WITHOUT a finish key offers none (an ended row reads so, and a real 119 「已暂停」 row did: docs/VALIDATION.md) —
+ * blocked. A row that carries no operations at all says nothing (what a running row carries was never captured): a warning, and the platform decides.
+ */
+export function liveFinishCheck(task, planId) {
+    const flag = Object.hasOwn(task.operation, 'finish') ? task.operation.finish : null;
+    const status = `adDeliveryType ${task.deliveryType}${task.deliveryName === null ? '' : ` ${safeText(task.deliveryName, [task.id, planId]).slice(0, 40)}`}`;
+    if (flag !== null) {
+        if (flag.visible === true && flag.editable === true) return { blocked: null, warning: null };
+        const reason = flag.reason === null ? 'no reason given' : `the platform's reason: ${safeText(flag.reason, [task.id, planId]).slice(0, 200)}`;
+        return {
+            blocked: `the 一键调速 list ${flag.visible !== true ? 'does not offer' : 'disables'} 结束调控 for task ${task.id} (operation.finish: visible ${flag.visible}, editable ${flag.editable}; ${reason}; ${status}; `
+                + 'the page offers it only when both are true): nothing is sent — end it in the page if the page offers it',
+            warning: null,
+        };
+    }
+    if (task.operationSeen) {
+        return {
+            blocked: `the row of task ${task.id} in the 一键调速 list carries its operations but no 结束调控 among them (no operation.finish; ${status}): the page does not offer the finish for it, `
+                + 'so nothing is sent. The task is NOT ended by that (a paused task may start again by itself): read it in the page',
+            warning: null,
+        };
+    }
+    return {
+        blocked: null,
+        warning: `the row of task ${task.id} in the 一键调速 list carries no operation flags at all (${status}): whether the page offers 结束调控 for it is unknown; the platform decides`,
+    };
+}
 
 export async function run(opts, ctx) {
     const site = SITES.qianchuan;
@@ -154,18 +204,38 @@ export async function run(opts, ctx) {
         const blocked = [];
         const warnings = [];
         let corroboration = null;
+        // 乘方推直播间计划：一键调速列表读乘方数据集（2026-12-15 实抓）；结束请求按全域构造推断（OVERALL_LIVE_INFERRED）
+        const overallLive = before.state.marGoal === MAR_GOAL_LIVE && isOverallPlan(before.state);
+        if (overallLive) { warnings.push(OVERALL_LIVE_INFERRED); ctx.note?.(`note: ${OVERALL_LIVE_INFERRED}`); }
         // A live plan whose detail lists no task: its task is in the 一键调速 list (header: A 推直播间 PLAN).
         const fromList = task === null && before.state.kind === 'live';
-        const liveRunning = async () => (await readLiveRaiseTasks(t, account, id)).tasks.filter((x) => x.running);
+        const liveRunning = async () => (await readAllLiveRaiseTasks(t, account, id, { overall: overallLive })).tasks.filter((x) => x.running);
         let liveList = null;
+        let failedListed = 0;
         if (fromList) {
-            const listing = await readLiveRaiseTasks(t, account, id);
+            const listing = await readAllLiveRaiseTasks(t, account, id, { overall: overallLive });
             const running = listing.tasks.filter((x) => x.running);
-            liveList = { day: listing.day, listed: listing.tasks.length, running: running.map((x) => x.id) };
-            if (running.length === 1) [task] = running;
-            else if (running.length > 1) blocked.push(`the plan's 一键调速 list shows ${running.length} tasks that are not ended (${running.map((x) => x.id).join(', ')}): the platform allows one, so this tool cannot tell which to end; nothing is sent — end them in the page`);
+            const failed = listing.tasks.filter((x) => x.failed);
+            failedListed = failed.length;
+            liveList = {
+                day: listing.day, listed: listing.tasks.length, running: running.map((x) => x.id), ...(failed.length ? { failed: failed.map((x) => x.id) } : {}),
+                total: listing.total, pages: listing.pages, complete: listing.complete,
+            };
+            if (running.length === 1) {
+                [task] = running;
+                const check = liveFinishCheck(task, id);
+                if (check.blocked !== null) blocked.push(check.blocked);
+                if (check.warning !== null) {
+                    warnings.push(check.warning);
+                    ctx.note?.(`note: ${check.warning}`);
+                }
+            } else if (running.length > 1) blocked.push(`the plan's 一键调速 list shows ${running.length} tasks that are not ended (${running.map((x) => x.id).join(', ')}): the platform allows one, so this tool cannot tell which to end; nothing is sent — end them in the page`);
+            else if (!listing.complete) {
+                blocked.push(`the plan's 一键调速 list was not read to its end (${liveListCoverage(listing)}) and no running task is among the rows read: this tool does not say "no task is running" of a list `
+                    + 'it read in part. Nothing is sent: read the list with qianchuan boost-tasks, or end a running task in the page');
+            }
         }
-        if (task === null && !fromList) {
+        if (task === null && !fromList && !overallLive) {
             // "Nothing to stop" rests on a reading of the detail nobody has seen answer with a task (and the page's own cell reads the task from the plan-table row: boost-common.mjs, point 3), so it is
             // claimed ONLY when the plan's own 起量任务 list corroborates it — the list is empty, or its newest entry's window does not contain the present moment. Everything else BLOCKS the plan
             // (nothing is sent): an entry running now (the two reads disagree), an entry whose times cannot be placed against the present moment (a form that was never seen) and a list that cannot be read.
@@ -203,8 +273,8 @@ export async function run(opts, ctx) {
         const plan = {
             id, current: task === null ? NO_TASK : task.id, desired: FINISHED, noChange,
             ...(blocked.length ? { blocked } : {
-                previewDetail: task === null ? (fromList ? `no running 一键起量 task is in the plan's 一键调速 list (${liveList.listed} listed for ${liveList.day}, none running)` : 'no 一键起量 task is listed on the plan')
-                    : `will end the plan's 一键起量 task ${task.id}${fromList ? ` 「${safeName(task.name)}」, read from the 一键调速 list` : ''} (结束调控)${warnings.length ? ' — WARNING: the platform\'s own finish flag for this task reads false (see warnings); it will most likely refuse' : ''}`,
+                previewDetail: task === null ? (fromList ? `no running 一键起量 task is in the plan's 一键调速 list (${liveList.listed} listed for ${liveList.day}, none running${failedListed ? `; ${failedListed} failed (调控失败, adDeliveryType 41), which is not running` : ''})` : 'no 一键起量 task is listed on the plan')
+                    : `will end the plan's 一键起量 task ${task.id}${fromList ? ` 「${safeName(task.name)}」, read from the 一键调速 list` : ''} (结束调控)${warnings.length ? (fromList ? ' — WARNING: the row does not say whether the page offers the finish (see warnings)' : ' — WARNING: the platform\'s own finish flag for this task reads false (see warnings); it will most likely refuse') : ''}`,
             }),
             approvedCurrent: from ?? undefined,
             conflictCheck: fromList ? async () => { const now = await liveRunning(); return now.length === 1 ? now[0].id : now.length === 0 ? NO_TASK : `${now.length} running tasks`; }
@@ -213,22 +283,32 @@ export async function run(opts, ctx) {
         let answered = null;
         let parts = null;
         let observed = null;
+        let reads = 1;
+        let objectRefused = false;
         const request = () => { parts = planWriteParts(account, PATHS.operation, finishBody(task.id)); return parts; };
+        const { flag: refusal, send } = watchRefusal(async () => {
+            const sent = await sendWrite(t, site, buildPlanWrite(request()));
+            answered = boostShape(sent.envelope);
+            const rows = Array.isArray(sent.data?.results) ? sent.data.results : [];
+            objectRefused = rows.length > 0 && rows.every((r) => r !== null && typeof r === 'object' && r.flag === false);
+            return sent;
+        });
         const outcome = await runWritePlan({
             execute: opts.execute, plans: [plan], idKind: 'adId', endpointName: 'batch_update_operation', attempts: () => writeAttempts(t),
             platformIdOf: () => (task === null ? id : task.id),
             describeRequest: request,
-            send: async () => {
-                const sent = await sendWrite(t, site, buildPlanWrite(request()));
-                answered = boostShape(sent.envelope);
-                return sent;
-            },
+            send,
             parse: parseOperationAnswer,
-            verify: fromList ? async () => {
-                const row = (await readLiveRaiseTasks(t, account, id)).tasks.find((x) => x.id === task.id) ?? null;
-                observed = { value: liveStopValue(row), shape: null, task: row === null ? null : { ...summaryOf(row), deliveryType: row.deliveryType, deliveryName: row.deliveryName } };
+            // The list may lag behind the finish (boost-start and boost-edit wait on the same list): READS only, while the row still reads as not ended; never after a refusal.
+            verify: fromList ? patientVerify(async () => {
+                // only the task's own row is looked for: the paging stops at its page (boost-common.mjs readAllLiveRaiseTasks untilId)
+                const listing = await readAllLiveRaiseTasks(t, account, id, { untilId: task.id, overall: overallLive });
+                const row = listing.tasks.find((x) => x.id === task.id) ?? null;
+                observed = { value: liveStopValue(row, listing), shape: null, task: row === null ? null : { ...summaryOf(row), deliveryType: row.deliveryType, deliveryName: row.deliveryName } };
                 return new Map([[id, observed]]);
-            } : async () => {
+            }, (p, obs) => obs !== undefined && typeof obs.value === 'string' && obs.value.startsWith(STILL_NOT_ENDED), {
+                pause: ctx.sleep, refused: () => refusal.refused || objectRefused, onReads: (n) => { reads = n; },
+            }) : async () => {
                 const after = await readBoostState(t, account, id);
                 observed = { value: stopValue(after, task.id, before), shape: assistShape(after.assist), task: summaryOf(after.assist.raise) };
                 return new Map([[id, observed]]);
@@ -236,7 +316,8 @@ export async function run(opts, ctx) {
             readValue: (o) => o.value,
             restorable: false, maxTargets: 1,
         });
-        addSceneNotes(outcome, [before.state], `${BOOST_SCENE_ENTRY}; ${COMMAND_UNRUN} — this command promises no way back`);
+        // The scene note speaks of the 商品乘方 table (a 推商品 plan's); a live plan of the 乘方 scene is blocked with its own reason instead.
+        if (before.state.kind !== 'live') addSceneNotes(outcome, [before.state], `${BOOST_SCENE_ENTRY}; ${COMMAND_UNRUN} — this command promises no way back`);
         if (before.state.kind === 'live') outcome.notes = [...(outcome.notes ?? []), LIVE_STOP_NOTE];
         const item = outcome.items[0];
         const wrote = outcome.platformWrites > 0;
@@ -249,7 +330,7 @@ export async function run(opts, ctx) {
                 ...(corroboration === null ? {} : { queue: corroboration }),
                 ...(liveList === null ? {} : { liveList }),
                 ...(answered === null ? {} : { answerShape: answered }),
-                ...(observed === null ? {} : { readBack: { detailShape: observed.shape, task: observed.task } }),
+                ...(observed === null ? {} : { readBack: { detailShape: observed.shape, task: observed.task, ...(reads > 1 ? { reads } : {}) } }),
                 evidence: parts === null ? null : fromList ? {
                     grade: 'A', seenOnTheWire: true,
                     basis: 'the page\'s own 结束调控 of a 推直播间 plan\'s 一键起量 task was captured four times on 2026-12-02 with exactly this body and answered flag true; the task and its ended state (adDeliveryType 51) were read from the 一键调速 list (docs/VALIDATION.md section 85)',
@@ -258,7 +339,11 @@ export async function run(opts, ctx) {
                     basis: 'the plan table\'s 「结束调控」 dialog builds exactly this request (uni-pmc index~28 module 117122 @51538 → module 203714 @6040 → batch_update_operation)',
                 },
                 ...(wrote && item.outcome !== OUTCOME.VERIFIED_SUCCESS && item.outcome !== OUTCOME.FAILED
-                    ? { next: 'read the plan\'s detail (qianchuan campaign-detail) before anything else: the task may or may not be finished. Nothing was retried' } : {}),
+                    ? {
+                        next: fromList
+                            ? `read the plan's 一键调速 list (qianchuan boost-tasks --id ${id}) before anything else: the task may or may not be finished. Nothing was retried`
+                            : 'read the plan\'s detail (qianchuan campaign-detail) before anything else: the task may or may not be finished. Nothing was retried',
+                    } : {}),
             },
         });
     } finally {

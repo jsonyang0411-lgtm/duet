@@ -1,10 +1,34 @@
 # 交接：新窗口从这里开始
 
-> **2026-12-15（直播全域 NO_BID 创建与控本/放量开关；真实写 0，未提交、未推送）**：[VALIDATION 第九十一节](VALIDATION.md)。
+> **2026-12-15 深夜（乘方推直播间剩余写命令：实抓 + 推断；业务写 0）**：[VALIDATION 第九十五节](VALIDATION.md)，逐命令状态见 [OVERALL_LIVE_MAP.md 第 3 节](OVERALL_LIVE_MAP.md)。推断项（boost-start/stop/edit、search-boost-start、plan-live-video-add）开播时按地图第 4 节补抓一次。
+
+> **2026-12-15 夜（千川乘方 · 推直播间 adlabScene 1 读写适配；业务写 0）**：[VALIDATION 第九十四节](VALIDATION.md)，对照地图 [OVERALL_LIVE_MAP.md](OVERALL_LIVE_MAP.md)。
+> - 已支持乘方推直播间：`uni-live-campaigns --scene overall|all`（列表 + overall/basic/综合营销口径）、`heat-tasks`、`boost-tasks`、`search-boost-tasks`；写的预览 `heat-switch` / `heat-bid` / `heat-edit` / `heat-stop`、`plan-roi` / `plan-budget` / `plan-switch` 与乘方页实抓（被拦截）的请求体一致。
+> - 仍未建模：`heat-start` / `boost-start`（未开播不开放新建）、`boost-stop` / `boost-edit`（无进行中任务）、search-boost 写、`plan-live-videos` 系列（乘方素材页另一数据集）。下次开播时补抓。
+> - 原有失败（本轮未动，干净 HEAD 同样失败）：`qianchuan-overall-upgrade-differential` 两项基线不符、`w0-tools-mutants` 挂起用例计时一项；`capture-interrupt` 偶发超时。
+
+> **2026-12-15（直播全域 NO_BID 创建与控本/放量开关；真实写 0）**：[VALIDATION 第九十三节](VALIDATION.md)。
 > - `plan-create-uni-live` 新增 `--mode custom|nobid`（默认 `custom` 不变）与 NO_BID 必填 `--daily-hours`；按当前 `/uni-creation/live` 原始 chunk 实现 `smartBidType 7`、文本 `dailyDeliverySeconds`、直播 `get-suggested-estimate` 及五项 `deliveryExtra`、DEA 326/576、30 元预算下限、`hitLiveNobidAllowList`、AIGC false，跳过 CUSTOM-only ROI 建议。判重改为同抖音号 + 同投放方式（`tc` / `noBid`），CUSTOM 与 NO_BID 可并存。
 > - `plan-switch --to on` 对齐直播表格行真实调用链：推商品仍做 `preCheckOperation`，推直播间行走原生确认后直接开关，不再被本地额外预检硬拦；无效素材、平台锁、单发与独立读回保留。真实只读预检 CUSTOM / NO_BID 各一次均返回 Pass + `operationAdInfoMap`，没有切换计划。
 > - 验收：指定三文件 **114/114**，相关暂停/恢复/生命周期/共享读回 **140/140**。指定真实 NO_BID preview 输出 `executed: false`、`overall: "PREVIEW"`、`platformWrites: 0`、无已有 CUSTOM 误拦截；完整 NO_BID 请求体与建议读已核对。**没有真实 `--execute`**。
 > - 原始 chunk、只读预检和最终 preview 在仓库外 `~/.douyin-engineering/evidence-2026-12-15-live-nobid/`。真实创建应答与真实 NO_BID `ad-detail-plus` 的 `smartBidTypeName` / `dailyDeliverySeconds` 仍未捕获；真实写验证留待另行人工授权。
+
+> **2026-12-14 晚（直播全流程审核后的修复，纯离线，业务写 0）**：[VALIDATION 第九十二节](VALIDATION.md)。对照一份外部审核报告逐条核实后修复，命令数不变。
+> - **止损与误报成功**：`heat-edit` 接上副作用监看（名称 / 模式 / 目标、未改的素材、控成本任务的定向被动了判 `CHANGED_WITH_SIDE_EFFECT`）；`boost-stop` 拦乘方推直播间计划、把一键调速列表读全（没读完又没找到在跑任务时 BLOCKED，不再判 `NO_CHANGE_NEEDED`）、查 `finish` 标志；41 记为失败不算在跑。
+> - **读回更严**：`boost-start`、`search-boost-start`、`heating-create` 读回缺字段或素材形态不符不再判 `VERIFIED_SUCCESS`；`heat-edit` / `boost-stop` / `plan-live-video-add` / `-remove` / `aweme-auth-apply` 读回滞后时只读多等几次，写不重发。
+> - **新拦截**：`heating-edit` 拦托管 / 程序化创意 / 抖音号不一致 / 出价被锁；`heat-stop`、`heat-edit` 拦带 `operation` 块却缺对应键的行；`plan-edit-schedule`、`material-tags-set --plan` 拦乘方推直播间计划。
+> - **新选项**：`heating-switch --from on|off`、`aweme-auth-apply --max-pages`。`boost-edit` 的值与 `restore` 改成裸值；`heat-edit` 的 `restore` 恒为空。
+> - **五条 `heat-*` 写命令的读只请求消耗指标**，账户没开净成交 ROI 指标时 `heat-stop` 不再报错。
+> - **没改的**：第九十二节第七至九条——核实不成立的 5 处、要真实平台证据的 8 处（`heating-*` 的 `X-CSRFToken`、直播 ROI 建议读的 3001 等）、留给使用者定的 2 处。报告里的流程改进建议（8063 公共识别、`plan-switch` / `plan-roi` / `plan-budget` 接耐心读回、新增 `heating-detail`）没做。
+> - **验证**：整套 `npm test` 12075 条，11975 通过、1 失败、91 取消，失败与取消在动手前的快照上原样复现。**新拦截都没在真实平台上见过**，下一场直播第一次用 `heat-edit`、`boost-stop`、`heating-edit` 先预览。
+
+> **2026-12-14（全域控成本推商品计划加抖音号主页视频，工具业务写 0，未提交、未推送）**：[VALIDATION 第九十一节](VALIDATION.md)。页面「添加自选素材 → 添加视频」的保存（整表 `POST /ad/api/creation/v1/ad/update`）已在两条真实计划上实抓（A 级），据此给 `qianchuan plan-edit-materials` 加 `--add-aweme-video <作品 ID>`：作品行取自 `get-items-by-product`（同 `product-videos`），已存主页视频原样带回（封面加 `disabled: true`、带 `materialID` 与作品标题），不需要 `--title`；乘方 pair 与 `--card-video` 拒绝。离线 5 条新测试 + 整表编辑相关 404 条全过（含逐字差分守卫）；线上只读预览与实抓逐键一致。待办：工具第一次 `--execute`；乘方加主页视频未录。全量 `npm test` 里 `capture-interrupt` 一组被取消、`transport` 字节对照失败，与本次无关（后者对应工作区里别人未提交的 `src/transport.mjs` 改动）。
+
+> **2026-12-14（品牌竞价 · 直播加热补齐「直推直播间画面」，业务写 0，未提交、未推送）**：为 `qianchuan heating-create` 与 `qianchuan heating-edit` 补齐 `--material live`（只跑直播间画面、不选短视频）。
+> - **真实结构核实（纠正旧猜测）**：通过 CDP 只读获取品牌竞价创建前端包 `app-creation-brand-bidding`（路由 `/brand_bid/creation/feed-live-heating` → chunk `7285` + `3481` 模块 `48290`）。自定义（非托管 `enableAutoManage=false`）模式下选择「直推直播间」（`creativeForm = TT.LiveRoom = 1`）时，前端**并不发 `creativeType: 2` 或 `3`**，而是发 `creativeType: 1`（`CustomCreativeType`）+ `customCreativeList: [{ imageMode: 166（AWEME_LIVE_ROOM）, roomMaterial: { anchor: { ID: <抖音号 userId> } } }]`；`creativeSetting` 仅 `{ iesCoreUserId, enableComment: true }`（**省略 `hideInAweme`**，不带 `proceduralCreative`）。托管模式下的 `creativeType: 2` + `proceduralCreative.roomMaterial` 不属于本次范围。
+> - **`heating-create`**：新增 `--material <live|video>`（及 `spec.material`）。未传时按是否给视频默认 `video`（短视频请求体键序、字段与 A 级证据标注 100% 不变）；`--material live` 支持 `--mode custom` / `nobid` 与 `--include-tags` 等全部自定义定向，跳过 `get-available-video`，与 `--videos` / `spec.videos` / `spec.creatives` / `--hide-in-aweme` / `--enable-comment` / `--max-video-pages` 互斥（`usageError`）。直推画面创意证据标 `grade: "B", seenOnTheWire: false`。
+> - **`heating-edit`**：`parseHeatingDetail` / `isLiveRoomHeatingDetail` 按 `creativeType === 1` 且 `customCreative` / `customCreativeList` 含 `imageMode: 166` 识别直推画面计划；允许仅改 `--budget` / `--bid` / `--spec audience`，按前端重建不带创意 id 的直播间创意块并省略 `hideInAweme`，写后重读 `adDetail` 校验；对直推画面计划传 `--videos` / `--add-videos` / `--remove-videos` / `spec.videos` / `spec.creatives` / `--max-video-pages` 或 `--hide-in-aweme` / `--enable-comment` 一律 BLOCKED（0 写），同时含直播间条目与短视频的混合创意计划也 BLOCKED（防静默删视频）。
+> - **验证**：`test/qianchuan-heating-create.test.mjs` 11 条、`test/qianchuan-heating-edit.test.mjs` 13 条全过（含离线模拟 `--execute` 读回与 0 写拦截）；`DY_CDP_ENDPOINT=http://127.0.0.1:9333` 线上只读预览 `--material live --mode custom --budget 500 --bid 2 --include-tags <人群包ID>`（不加 `--execute`）退出 0、`PREVIEW_ONLY`、`platformWrites: 0`，未发起 `get-available-video`。整套 `npm test` 11973 条：11870 通过、8 跳过、4 失败、91 取消——失败与取消均与本次改动无关（3 条 `page-transport-differential` 因工作区原有未提交的 `src/transport.mjs` `logId` 改动改变了 `pageRequest` 摘要；1 条 `w0-tools-mutants` 因运行器按 spec reporter 的 `✖` 解析而当前管道输出 TAP；91 条 `capture-interrupt` 为既有环境问题）。首次真实 `--execute` 前仍需先预览核对，直推画面的真实写包与 `adDetail` 原文尚未抓包（B 级）。
 
 > **2026-12-07 晚（先读这一段；纯离线补齐 4 项，业务写 0，未线上运行、未提交、未推送）**：[VALIDATION 第九十节](VALIDATION.md)。基于仓库外四份 `--block-writes` 抓包（`rec-resume-system-paused.json`、`rec-auth-apply.json`、`rec-video-tag.json`、`rec-card-video.json`）完成千川 4 项功能补齐，**418 条平台命令（268 读、150 写）：千川 133、罗盘 114、抖店 72、百应 99**，另加 `overview products`：
 > - **开启「系统暂停」计划与追投（`plan-switch` / `heat-switch` / `search-boost-switch`）**：对照 `rec-resume-system-paused.json` `blockedRaw` 实证 `adOptType: 4` / `adDeliveryType: 52`「系统暂停」开启发 `POST /ad/api/pmc/v1/batch_update_operation` `optType: 1`（与普通开启同体）；三命令均放行 `--to on`（`plan-switch` 另支持 `--from system-paused`），在 `currentValue`/状态/预览 `detail`/`notes` 中明确标明原状态为「系统暂停」且不产出恢复回系统暂停的 `restore`，`--to off` 明确拦截。

@@ -27,8 +27,10 @@
 //   - THE PAGE'S OWN WORDS are kept in the reasons below, so that a refusal says what the page would have said.
 //
 // WHAT IS SUPPORTED (everything else is refused before anything is sent, with the reason): library videos (a row of the 视频库 listing: itemId, imageMode, imageUrl, videoUrl, materialId) and ordinary titles
-// without dynamic words; a creative whose saved materials are all of that kind. NOT supported: image or 图文 materials, 抖音号 homepage videos, cross-account / group / 星选 videos, titles of the other types
-// (商品卡 / 抖音号 homepage), dynamic words and wildcards, materials that carry a key this file does not know.
+// without dynamic words; a creative whose saved materials are all of that kind. On the 全域 控成本 推商品 form only (`{ homepage: true }`), also 抖音号主页视频 (itemSource 1): a row of the product's
+// 挂车视频 list (get-items-by-product) being added, and a saved one carried again — the shape of both is the page's own save of 2026-12-14 (grade A, docs/VALIDATION.md 第九十一节). NOT supported: image or
+// 图文 materials, 抖音号 homepage videos on a 乘方 pair, cross-account / group / 星选 videos, titles of the other types (商品卡 / 抖音号 homepage), dynamic words and wildcards, materials that carry a key this
+// file does not know.
 
 import { objectField } from '../../read.mjs';
 import { mismatch } from './common.mjs';
@@ -154,6 +156,36 @@ export function libraryVideoModel(row, { productId } = {}) {
     };
 }
 
+/** 抖音号主页视频的 19 位作品 ID（awemeItemId）：数字文本、非 0。 */
+const awemeItemIdOf = (v) => (typeof v === 'string' && /^[1-9]\d{0,31}$/.test(v) ? v : null);
+
+/**
+ * 商品「挂车视频」列表（GET get-items-by-product，product-videos 读的同一接口）的一行 → 要加进计划的抖音号主页视频模型。
+ * 字段对照 2026-12-14 页面「添加视频」后保存的真实请求（证据等级 A）：coverImage { webUrl: imageUrl.urlList[0], webUri: imageUrl.uri, width, height }、videoId、awemeItemId: itemId、itemSource 1、
+ * imageMode（竖版 15）、title（作品标题，页面不让改）、productId（打开对话框时的商品）、teaParams.uri（videoUrl.urlList[0] 去掉协议）；没有 materialID。
+ * @returns {{ model } | { unsupported }}
+ */
+export function homepageVideoModel(row, { productId } = {}) {
+    if (!isObject(row)) return { unsupported: `a 挂车视频 row that is ${kindOf(row)}, not an object` };
+    const awemeItemId = awemeItemIdOf(row.itemId);
+    if (awemeItemId === null) return { unsupported: `the row's itemId is ${kindOf(row.itemId)}, not a digit id` };
+    if (!isText(row.videoId)) return { unsupported: `the row's videoId is ${kindOf(row.videoId)}, not text` };
+    if (typeof row.title !== 'string') return { unsupported: `the row's title is ${kindOf(row.title)}, not text` };
+    const img = isObject(row.imageUrl) ? row.imageUrl : null;
+    if (img === null || !isText(img.uri) || !Array.isArray(img.urlList) || !isText(img.urlList[0])) return { unsupported: `the row has no cover image (imageUrl.uri is ${kindOf(img?.uri)}, imageUrl.urlList[0] is ${kindOf(img?.urlList?.[0])})` };
+    const width = Number(row.width);
+    const height = Number(row.height);
+    if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0)) return { unsupported: `the row's width / height are ${kindOf(row.width)} / ${kindOf(row.height)}, not sizes` };
+    const play = isObject(row.videoUrl) && Array.isArray(row.videoUrl.urlList) && isText(row.videoUrl.urlList[0]) ? row.videoUrl.urlList[0] : undefined;
+    return {
+        model: {
+            videoId: row.videoId, awemeItemId, itemSource: BUSINESS_TYPE_AWEME_INDEX, materialId: undefined, imageMode: width >= height ? VIDEO_LANDSCAPE : VIDEO_PORTRAIT, playUrl: play,
+            productId: productId === undefined ? undefined : String(productId), lowEfficiency: row.lowEfficiency === true,
+            coverImage: { webUrl: img.urlList[0], webUri: img.uri, width, height }, generateMode: undefined, title: row.title,
+        },
+    };
+}
+
 /**
  * A SAVED video (an element of proceduralCreative.videoMaterial of the plan's detail) as a model (module 14037 `h`, mode 'edit'), or { unsupported } when this tool does not carry it unchanged.
  * Supported: whatever the page itself carries as a plain video through module 89841 `a`. NOT carried — the only kinds module 14037 `h` marks: an 抖音号 homepage video (itemSource 1: it adds awemeItemId,
@@ -164,16 +196,17 @@ export function libraryVideoModel(row, { productId } = {}) {
  * the library's), videoDuration (text), legoMid (the LIBRARY materialId that was sent as materialID), videoId, itemSource 0, coverImage { height, width (texts), webUri, webUrl }, imageMode, playResource
  * { imageMode 0, uri '', urlList [address] } }; a title as { isDynamic false, materialId (a new id), title }.
  */
-export function savedVideoModel(entry) {
+export function savedVideoModel(entry, { homepage = false } = {}) {
     if (!isObject(entry)) return { unsupported: `a video that is ${kindOf(entry)}, not an object` };
     const marks = [];
-    if (entry.itemSource === BUSINESS_TYPE_AWEME_INDEX) marks.push('itemSource 1');
+    const isHomepage = entry.itemSource === BUSINESS_TYPE_AWEME_INDEX;
+    if (isHomepage && !homepage) marks.push('itemSource 1');
     if (entry.starTraffic === STAR_TRAFFIC_COOPERATOR) marks.push('starTraffic 1');
     if (entry.unknownMaterialSource === CROSS_ADV_BOOSTING) marks.push('unknownMaterialSource 6');
     if (set(entry.refAuthorId) && entry.refAuthorId !== '0') marks.push('refAuthorId');
     if (marks.length) {
         const extra = entry.itemSource === BUSINESS_TYPE_AWEME_INDEX
-            ? '; adding 抖音号 homepage videos to a 商品卡 plan is not supported yet (save request not captured); to remove one, use --remove-video (or --card-video --remove-video)'
+            ? '; 抖音号主页视频 are carried on the 全域 控成本 推商品 form only, not on a 乘方 pair; to remove one from a 乘方·商品 plan, use --remove-video (or --card-video --remove-video)'
             : '';
         return { unsupported: `a video that is not a library video (${marks.join(', ')}: an 抖音号 homepage, 星选 or cross-advertiser video${extra})` };
     }
@@ -184,6 +217,19 @@ export function savedVideoModel(entry) {
     const modeOf = () => (Number.isInteger(entry.imageMode) && entry.imageMode > 0 ? entry.imageMode : Number(cover.width) >= Number(cover.height) ? VIDEO_LANDSCAPE : VIDEO_PORTRAIT);
     const id = entry.materialId ?? entry.materialID;
     if (id !== undefined && id !== null && !exactId(id)) return { unsupported: `a video whose materialId is ${kindOf(id)}, which cannot be read exactly (text of digits, or a whole number JSON holds exactly, is needed): it would be sent as another material's id` };
+    if (isHomepage) {
+        // 抖音号主页视频（2026-12-14 页面保存实抓，A 级）：页面原样带回已存的 coverImage 并加 disabled: true，带 awemeItemId、itemSource 1、materialID（计划里的 materialId）和作品标题
+        const awemeItemId = awemeItemIdOf(entry.awemeItemId);
+        if (awemeItemId === null) return { unsupported: `a 抖音号主页视频 (itemSource 1) whose awemeItemId is ${kindOf(entry.awemeItemId)}, not a digit id` };
+        if (typeof entry.title !== 'string') return { unsupported: `a 抖音号主页视频 (itemSource 1) whose title is ${kindOf(entry.title)}, not text` };
+        return {
+            model: {
+                videoId: entry.videoId, awemeItemId, itemSource: BUSINESS_TYPE_AWEME_INDEX, materialId: id === undefined || id === null ? undefined : String(id), imageMode: modeOf(), playUrl: play,
+                coverImage: { ...cover, disabled: true }, legoMid: exactId(entry.legoMid) ? String(entry.legoMid) : undefined,
+                generateMode: Number.isInteger(entry.generateMode) ? entry.generateMode : undefined, title: entry.title,
+            },
+        };
+    }
     return {
         model: {
             videoId: entry.videoId, materialId: id === undefined || id === null ? undefined : String(id), imageMode: modeOf(), playUrl: play, coverImage: cover,
@@ -196,12 +242,15 @@ export function savedVideoModel(entry) {
 }
 
 /**
- * `a` of module 89841 for a video that is not an 抖音号 homepage video: { coverImage, videoId, imageMode, materialID, [generateMode], teaParams: { uri: playUrl without its scheme } } (`cA`
- * drops the undefined keys). `playUrl` is the signed address of the video's file: it goes into the request as the page sends it and into no result, record or log.
+ * `a` of module 89841: { coverImage, videoId, [awemeItemId, itemSource — 抖音号主页视频], imageMode, materialID, [generateMode], [title — 抖音号主页视频], [productId], teaParams: { uri: playUrl without
+ * its scheme } } (`cA` drops the undefined keys; the key order is the page's, checked against its save of 2026-12-14). `playUrl` is the signed address of the video's file: it goes into the request as the
+ * page sends it and into no result, record or log.
  */
 export function videoEntryOf(model) {
+    const homepage = model.itemSource === BUSINESS_TYPE_AWEME_INDEX;
     return compact({
-        coverImage: model.coverImage, videoId: model.videoId, imageMode: model.imageMode, materialID: model.materialId, generateMode: model.generateMode, productId: model.productId || undefined,
+        coverImage: model.coverImage, videoId: model.videoId, awemeItemId: homepage ? model.awemeItemId : undefined, itemSource: homepage ? BUSINESS_TYPE_AWEME_INDEX : undefined,
+        imageMode: model.imageMode, materialID: model.materialId, generateMode: model.generateMode, title: homepage ? model.title : undefined, productId: model.productId || undefined,
         teaParams: { uri: typeof model.playUrl === 'string' ? model.playUrl.replace(/^https?:\/\//, '') : undefined, ...(model.teaParams ?? {}) },
     });
 }
@@ -218,13 +267,13 @@ export function selfSelectedOf({ videos = [], titles = [] }) {
  * The self-selected materials of ONE saved creative (facts.creatives[i]: its videoMaterial, imageMaterial and titleMaterial lists) as models, and why it cannot be carried when it cannot.
  * @returns {{ videos: object[], titles: object[], unsupported: string[] }}
  */
-export function savedMaterialsOf(creative) {
+export function savedMaterialsOf(creative, { homepage = false } = {}) {
     const out = { videos: [], titles: [], unsupported: [] };
     // a kind of material this tool does not know (a promotion card, an atlas …): it would be dropped by the whole-form request, so the creative is refused (the names of the keys, never what they hold)
     if (Array.isArray(creative.proceduralOther) && creative.proceduralOther.length > 0) out.unsupported.push(`material of a kind this tool does not know (${creative.proceduralOther.join(', ')})`);
     if (Array.isArray(creative.imageMaterial) && creative.imageMaterial.length > 0) out.unsupported.push(`${creative.imageMaterial.length} image or 图文 material(s) (this tool carries videos and ordinary titles only)`);
     for (const entry of creative.videoMaterial ?? []) {
-        const r = savedVideoModel(entry);
+        const r = savedVideoModel(entry, { homepage });
         if (r.model) out.videos.push(r.model);
         else out.unsupported.push(r.unsupported);
     }
@@ -243,8 +292,10 @@ export function savedMaterialsOf(creative) {
  */
 export function materialsReasons({ videos, titles }, { limit, lowEfficiencyV2 = false }) {
     const reasons = [];
-    if (videos.length > 0 && titles.length === 0) reasons.push('至少需要包含一个标题 (the form refuses to save a product that has a self-selected video and no ordinary title: add one with --title)');
-    if (titles.length > 0 && videos.length === 0) reasons.push('至少需要包含一个非抖音主页视频或非抖音主页图文 (the form refuses to save a product that has an ordinary title and no video that is not an 抖音号 homepage video: a title goes with a video)');
+    // 两条标题规则只看「非抖音主页视频」：抖音号主页视频用作品自带标题（页面「抖音主页视频 & 抖音主页图文标题不支持更改」），只挂主页视频不要求普通标题
+    const plain = videos.filter((v) => v.itemSource !== BUSINESS_TYPE_AWEME_INDEX);
+    if (plain.length > 0 && titles.length === 0) reasons.push('至少需要包含一个标题 (the form refuses to save a product that has a self-selected video and no ordinary title: add one with --title)');
+    if (titles.length > 0 && plain.length === 0) reasons.push('至少需要包含一个非抖音主页视频或非抖音主页图文 (the form refuses to save a product that has an ordinary title and no video that is not an 抖音号 homepage video: a title goes with a video)');
     const ids = videos.map((v) => v.videoId);
     if (new Set(ids).size !== ids.length) reasons.push('智能创意中包括重复使用的视频素材，请删除相同的素材');
     if (limit !== null && videos.length > limit) reasons.push(`素材个数达到上限${limit}个，请删除多余的素材`);

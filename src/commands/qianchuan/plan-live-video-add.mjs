@@ -25,7 +25,8 @@
 // and what the page sends for a horizontal one is not known — a video that is not taller than wide is BLOCKED. ONE video per run: the page sends a list, but only a list of one was seen.
 //
 // STATE AND READ-BACK: check-ad-material-usage. A video the plan already carries needs nothing (NO_CHANGE_NEEDED); after the write the same read again (patient: 2.5, 4 and 6 s while
-// it still says false); VERIFIED_SUCCESS only when it then says true. Never retried. The way back (removing a material from the plan) is not built here: do it in the page.
+// it still says false); VERIFIED_SUCCESS only when it then says true. Never retried. The way back (removing a material from the plan) is a write command of its own: qianchuan plan-live-video-remove --id <plan> --item <itemId> (a preview, then --execute).
+// The read-back waits while the usage read does not yet say the plan carries the video (it says it does not, or does not say): reads only.
 
 import { usageError } from '../../errors.mjs';
 import { OUTCOME } from '../../outcome.mjs';
@@ -37,6 +38,9 @@ import { runWritePlan, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
 import { parseCreateAnswer } from './heat-start.mjs';
 import { planFacts, readHeatPlan } from './heat-tasks-common.mjs';
+
+/** 乘方推直播间计划上的添加视频未实抓：按全域请求体推断（见 run 里的说明）。 */
+export const ADD_OVERALL_INFERRED = 'INFERRED for a 乘方推直播间 plan: adding a video was not captured on a 乘方 plan; the body (aggregateAID + proceduralCreative, no scene field) is the 全域 one — the 乘方 素材 tab is the same Vue plugin, whose delete was captured identical to the 全域 one on 2026-12-15. Capture it once before relying on it';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, planWriteParts } from './plan-common.mjs';
 import { DEFAULT_MAX_PAGES, PICKER_PAGE_SIZE, USAGE_PATH, VIDEOS_PATH, findVideo, readInUse, videosPage, videosQuery } from './plan-live-video-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
@@ -46,6 +50,8 @@ export const ADD_PATH = '/ad/api/pmc/v1/uni-promotion/material/add-uni-prom-mate
 export const IN_PLAN = 'in the plan';
 export const NOT_IN_PLAN = 'not in the plan';
 export const NOT_FOUND = '(not among the 抖音号\'s videos read)';
+export const COVER_URL_PLACEHOLDER = '<the first https address of the row\'s imageUrl.urlList: a signed URL, never printed>';
+export const VIDEO_URI_PLACEHOLDER = '<the first address of the row\'s videoUrl.urlList without its https://: a signed URL, never printed>';
 
 export const options = {
     id: { type: 'string' }, item: { type: 'string' }, 'max-pages': { type: 'string' },
@@ -54,7 +60,7 @@ export const options = {
 
 export const help = `dy qianchuan plan-live-video-add — put one video of the plan's 抖音号 on a 推直播间 plan as a material (素材 → 视频 → 添加视频) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --item <id>          the video (digits; ONE per run): its 抖音 item id — the number at the end of the video's own address, the picker's "itemId"
   --max-pages <n>      how many pages of ${PICKER_PAGE_SIZE} of the 抖音号's videos (newest first) to read while looking for it (default ${DEFAULT_MAX_PAGES})
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
@@ -66,10 +72,11 @@ qianchuan heat-start can 追投 it. One request per run: POST ${ADD_PATH}
     productId: "2", teaParams: { uri } } ] } }
 built from the picker's own row of the video (GET ${VIDEOS_PATH}, the videos of the plan's 抖音号, newest first). Request and reads were SEEN ON THE WIRE (the page's own, 2026-12-02).
 Before the write (a preview too): the plan's detail, the 抖音号's videos until the one asked for is found, and GET ${USAGE_PATH} (whether the plan already carries it).
-BLOCKED, nothing sent: a plan that is not a 全域 推直播间 plan or whose detail names no 抖音号; a video that is not among the pages read (give --max-pages, or it is not this 抖音号's);
+BLOCKED, nothing sent: a deleted plan; a plan that is not a 全域 推直播间 plan or whose detail names no 抖音号; a video that is not among the pages read (give --max-pages, or it is not this 抖音号's);
 a row without a cover, a video address, a title or sizes; a video that is not taller than wide (only a vertical one was seen: imageMode 15). A video the plan already carries needs
 nothing (NO_CHANGE_NEEDED). The read-back is the usage read again — patient: after 2.5, 4 and 6 seconds while it still says the plan does not carry the video (reads only; the write is
-never sent again). VERIFIED_SUCCESS only when it then says it does. Taking a material off a plan is not built here: do it in the page.
+never sent again). VERIFIED_SUCCESS only when it then says it does. Taking a material off a plan is a write command of its own: qianchuan plan-live-video-remove --id <plan> --item <itemId>
+(a preview, then --execute). The printed request names the row's signed cover / video addresses by placeholders: they are sent, never printed.
 
 Availability (four levels): (1) registered and previewable; (2) the execution path is implemented and verified OFFLINE against a fake platform that answers in the captured shapes;
 (3) real execution authorized: NO; (4) really run and read back by this command: NO. Evidence grade A (the page's own request, answer and reads were captured; which of a row's
@@ -124,12 +131,16 @@ export async function run(opts, ctx) {
     try {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
-        const state = await readHeatPlan(t, account, planId);
+        const state = await readHeatPlan(t, account, planId, { allowOverall: true });
+        // 乘方推直播间计划：添加请求未实抓（推断）——请求体 { aggregateAID, proceduralCreative } 不含场景字段，乘方「素材 → 视频」是全域同一个 Vue 素材插件，同插件的删除三步已实抓、与全域逐字一致
+        const overall = state.adlabScene === 1;
+        if (overall) ctx.note?.(`note: ${ADD_OVERALL_INFERRED}`);
         const blocked = [];
         let found = null;
         let built = null;
         let before = null;
-        if (state.awemeId === null) blocked.push('the plan\'s detail names no 抖音号 (boundUser[0].id): whose videos the picker would list is not known; nothing is sent');
+        if (state.deleted) blocked.push(`the plan reads as deleted (adDeliveryType ${state.adDeliveryType}): nothing is sent`);
+        else if (state.awemeId === null) blocked.push('the plan\'s detail names no 抖音号 (boundUser[0].id): whose videos the picker would list is not known; nothing is sent');
         else {
             found = await findVideo(t, account, state.awemeId, itemId, maxPages);
             if (found.row === null) {
@@ -151,17 +162,23 @@ export async function run(opts, ctx) {
             }),
         }];
         let parts = null;
-        const request = () => { parts = planWriteParts(account, ADD_PATH, body); return parts; };
+        // The printed request: the row's signed cover / video addresses are named by placeholders (docs/WRITE-PLAN.md section 4, point 8) — the request SENT carries the addresses themselves.
+        const shownBody = body === null ? null : addBody(planId, {
+            ...material,
+            coverImage: { ...material.coverImage, webUrl: COVER_URL_PLACEHOLDER },
+            teaParams: { ...material.teaParams, uri: VIDEO_URI_PLACEHOLDER },
+        });
+        const describe = () => { parts = planWriteParts(account, ADD_PATH, shownBody); return parts; };
         let reads = 1;
         let after = null;
         const readBackOnce = async () => { after = await readInUse(t, account, planId, material.videoId); return new Map([[itemId, { value: valueOf(after) }]]); };
-        const { flag: refusal, send } = watchRefusal(async () => sendWrite(t, site, buildPlanWrite(request())));
+        const { flag: refusal, send } = watchRefusal(async () => sendWrite(t, site, buildPlanWrite(planWriteParts(account, ADD_PATH, body))));
         const outcome = await runWritePlan({
             execute: opts.execute, plans, idKind: 'itemId', endpointName: 'add-uni-prom-materials', attempts: () => writeAttempts(t),
-            describeRequest: request,
+            describeRequest: describe,
             send,
             parse: parseCreateAnswer,
-            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && observed.value === p.current, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
+            verify: patientVerify(readBackOnce, (p, observed) => observed !== undefined && observed.value !== IN_PLAN, { pause: ctx.sleep, refused: () => refusal.refused, onReads: (n) => { reads = n; } }),
             readValue: (o) => o.value,
             restorable: false, maxTargets: 1,
         });
@@ -175,7 +192,11 @@ export async function run(opts, ctx) {
                 search: found === null ? null : { pages: found.pages, videosRead: found.read, listEnded: found.exhausted },
                 inPlanBefore: before,
                 ...(after === null ? {} : { readBack: { inPlan: after, ...(reads > 1 ? { reads } : {}) } }),
-                evidence: parts === null ? null : {
+                ...(overall ? { warnings: [ADD_OVERALL_INFERRED] } : {}),
+                evidence: parts === null ? null : overall ? {
+                    grade: 'inferred', seenOnTheWire: false, caller: 'the 乘方 detail\'s 素材 → 视频 → 添加视频 picker',
+                    basis: 'not captured on a 乘方 plan; the 全域 add was captured on 2026-12-02 and the 乘方 素材 tab is the same Vue plugin (its delete was captured identical on 2026-12-15)',
+                } : {
                     grade: 'A', seenOnTheWire: true, caller: 'the 素材 tab\'s 添加视频 picker',
                     basis: 'the page\'s own add of one vertical video to a 推直播间 plan and the picker\'s two reads were captured on 2026-12-02 (docs/VALIDATION.md section 85); which of the row\'s signed cover / video addresses the page takes was not determined — the first is sent',
                 },

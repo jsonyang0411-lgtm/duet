@@ -471,11 +471,12 @@ test('计划类型拦截、墙（76）、登出（77）、身份不符（79）�
     assert.match(rProd.err, /\[NOT_MODELLED\]/);
     assert.deepEqual(rProd.seen, [`GET ${DETAIL_PATH}`]);
 
-    // 乘方直播计划拦截
+    // 乘方直播计划：不再拦截，计划视频改读乘方「素材 → 视频」数据集
     const rOverall = await runCli(['--id', LIVE_OVERALL], fresh());
-    assert.equal(rOverall.code, 1);
-    assert.match(rOverall.err, /\[NOT_MODELLED\]/);
-    assert.deepEqual(rOverall.seen, [`GET ${DETAIL_PATH}`]);
+    assert.doesNotMatch(rOverall.err, /\[NOT_MODELLED\]/);
+    const overallLists = rOverall.factory.sent.filter((s) => s.path.endsWith('/material/list-required')).map((s) => JSON.parse(s.body));
+    assert.ok(overallLists.length >= 1);
+    assert.equal(overallLists[0].DataSetKey, 'overall_roi_promotion_matrial_tab_video_live');
 
     // 缺抖音号拦截
     const rNoUid = await runCli(['--id', LIVE_CUSTOM], fresh({ bound: {} }));
@@ -535,4 +536,59 @@ test('CLI 列表输出契约：--raw、--fields、--format ndjson 与 --out 私�
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+// 短页、满页交错的游标列表：四页的行数由 sizes 给出，hasMore 只有末页为 false。itemId / videoId 都是编的。
+function mixedPages(sizes) {
+    let n = 0;
+    return sizes.map((size) => Array.from({ length: size }, () => {
+        n += 1;
+        const tail = String(n).padStart(3, '0');
+        return availableVideo(`7700000000000001${tail}`, { videoId: `v0200fg10000mixed${tail}`, createTime: String(1796097600 - n) });
+    }));
+}
+
+test('短页与满页交错（hasMore 一直为真）：读到 hasMore 为 false 的那一页才结束，不因上一短页留下的临时总数提前停', async () => {
+    for (const sizes of [[25, 30, 30, 5], [30, 25, 30, 5], [30, 30, 30, 5]]) {
+        const state = fresh({ availablePages: mixedPages(sizes) });
+        const r = await runCli(['--id', LIVE_CUSTOM], state);
+        const sum = sizes.reduce((a, b) => a + b, 0);
+        assert.equal(r.code, 0, r.err);
+        assert.deepEqual(state.sentAvailable.map((q) => q.cursor), ['', '1', '2', '3'], sizes.join('/'));
+        assert.deepEqual([r.json().returned, r.json().total, r.json().complete, r.json().hasMore, r.json().pages], [sum, sum, true, false, 4], sizes.join('/'));
+    }
+    // --max-pages 截断：如实标不完整，total 不编
+    const capped = fresh({ availablePages: mixedPages([25, 30, 30, 5]) });
+    const rCapped = await runCli(['--id', LIVE_CUSTOM, '--max-pages', '2'], capped);
+    assert.equal(rCapped.code, 0, rCapped.err);
+    assert.deepEqual(capped.sentAvailable.map((q) => q.cursor), ['', '1']);
+    assert.deepEqual([rCapped.json().returned, rCapped.json().total, rCapped.json().complete, rCapped.json().hasMore], [55, null, false, true]);
+});
+
+test('游标不前进（平台每页都回同一个 cursor、行不同）：SCHEMA_MISMATCH，只发 2 次，不读到 --max-pages', async () => {
+    let n = 0;
+    const state = fresh({
+        availableOverride: () => {
+            n += 1;
+            return ok({ hasMore: true, cursor: 'STUCK', videoList: [availableVideo(`770000000000000200${n}`, { videoId: `v0200fg10000stuck00${n}` })] });
+        },
+    });
+    const r = await runCli(['--id', LIVE_CUSTOM], state);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /SCHEMA_MISMATCH/);
+    assert.match(r.err, /cursor repeats one already sent/);
+    assert.deepEqual(state.sentAvailable.map((q) => q.cursor), ['', 'STUCK']);
+});
+
+test('createTime 是 13 位毫秒时间戳：按无效处理（不换算），时间为 null 且排在有效行之后', () => {
+    assert.equal(parseCreateTimeSeconds('1796097600000'), null);
+    assert.equal(parseCreateTimeSeconds(1796097600000), null);
+    assert.equal(parseCreateTimeSeconds(1796097600), 1796097600);
+    const row = projectCandidateRow(availableVideo(ITEM_1, { videoId: VID_1, createTime: '1796097600000' }), {
+        planVideos: { byItemId: new Map(), byVideoId: new Map(), complete: true },
+        usageMap: new Map([[VID_1, false]]),
+    });
+    assert.deepEqual([row.createTime, row.publishTime], [null, null]);
+    const sorted = sortVideosNewestFirst([{ itemId: 'ms', createTime: '1796097600000' }, { itemId: 's', createTime: '1796083200' }]);
+    assert.deepEqual(sorted.map((v) => v.itemId), ['s', 'ms']);
 });

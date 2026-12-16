@@ -18,13 +18,15 @@
 // ONE task per run: the tab's batch bar (its own capitalised body) was not read for these two operations — run the command once per task.
 // THE ANSWER: judged as heat-stop judges it — status_code (sendWrite: anything but 0 is the platform's refusal) AND every data.results[].flag (plan-common.mjs parseOperationAnswer); the page's
 // dialog toasts 「操作成功」 whenever no failed item came back, a flaw this command does not copy.
-// STATE — the task list of the plan (readHeatTasks, today, AdStatusFilterType 30): a task the list does not hold, a row that is not a 素材追投 task as the tab knows one, a deleted task and a task
+// STATE — the plan's task list asked for THIS task (readHeatTasks, today, AdStatusFilterType 30, AssistTaskFilter.AssistTaskIDs [task], one page — as heat-stop reads it; a plan with any
+// number of tasks is one read): a task the list does not hold, a row that is not a 素材追投 task as the tab knows one, a deleted task and a task
 // that reads 调控结束 are BLOCKED (an ended task is not started again: create a new one). THE SWITCH is read, in this order, from (a) the row's `adOptType` when it carries a whole number —
 // 0 on, 1 off, 4 「系统暂停」(observed on wire 2026-12-07 with adDeliveryType 52 and operation.start visible/editable: allowed for --to on to resume with optType 1, BLOCKED for --to off because
 // already paused by the system; any other value is the platform's own stop and BLOCKS in both directions); (b) status adDeliveryType 52 「系统暂停」 when adOptType is absent (same rule: allowed
 // for --to on, BLOCKED for --to off); (c) the row's own op flags `assistTaskInfoMap[2].operation`: the tab shows 「继续调控」 on a task that is paused by hand and 「暂停调控」 on one that is not
 // (start visible → off, pause visible → on; both or neither: not told); (d) the status: 已暂停 · 手动暂停 (adDeliveryType 5) is off, 调控中 is on. A task that is 已暂停 for another reason (the
-// room is not live, a budget) and tells nothing by (a)–(c) is UNKNOWN — never guessed: the write is sent and only a read-back that shows the requested value is a success. When the row carries
+// room is not live, a budget) and tells nothing by (a)–(c) is UNKNOWN — never guessed: the write is sent and only a read-back that shows the requested value is a success (its value is
+// written in brackets, "(unknown; …)": not a value this command can write back, so no restore entry is made for it). When the row carries
 // `assistTaskInfoMap[2].operation`, the requested icon (pause for --to off, start for --to on) must be present with visible true AND editable true — else BLOCKED; a row that carries no operation
 // flags at all leaves it unknown (said), the platform decides.
 // THE READ-BACK: the same list again (reads only; patient: after 2.5, 4 and 6 s while the task still reads as before; a refused write is not waited for). VERIFIED_SUCCESS only when the task
@@ -39,7 +41,7 @@ import { TRANSPORT_OPTIONS } from '../../transports.mjs';
 import { WRITE_HELP, WRITE_OPTIONS, finishWrite, identityAdvice, makeWriteTransport, parseIdList } from '../../write-command.mjs';
 import { runWritePlan, safeText, sendWrite, writeAttempts } from '../../write-plan.mjs';
 import { ACCOUNT_OPTIONS, checkAccountOption } from './common.mjs';
-import { DELETED_CODE, OPERATION_PATH, findHeatTask, notListedReason, readHeatTasks, refusedByFlags, unrecognisedReason } from './heat-tasks-common.mjs';
+import { DELETED_CODE, OPERATION_PATH, WRITE_READ_METRICS, findHeatTask, notListedReason, readHeatTasks, refusedByFlags, unrecognisedReason } from './heat-tasks-common.mjs';
 import { ID_HINT, OUTCOMES_HELP, WRITE_ACCOUNT_HELP, WRITE_TRANSPORT_HELP, buildPlanWrite, parseOperationAnswer, planWriteParts } from './plan-common.mjs';
 import { patientVerify, watchRefusal } from './read-back.mjs';
 
@@ -54,9 +56,10 @@ export const MANUAL_PAUSE_CODE = 5;
 /** adOptType 4 (UniPromDisable) & adDeliveryType 52: 已暂停 · 系统暂停 (observed on wire 2026-12-07; resumable via --to on / optType 1). */
 export const OPT_SYSTEM_PAUSED = 4;
 export const SYSTEM_PAUSE_CODE = 52;
-/** The task list the state is read from: every status, the deleted ones included (AdStatusFilterType 30). */
+/** The task list the state is read from: every status, the deleted ones included (AdStatusFilterType 30), narrowed to the target task via AssistTaskFilter.AssistTaskIDs (as heat-stop reads it). */
 const ALL = 'all-including-deleted';
-const LIST_PAGES = 10;
+const TARGET_PAGE_SIZE = 20;
+const LIST_PAGES = 1;
 const WORDS = Object.freeze({ [ON]: '继续调控', [OFF]: '暂停调控' });
 const FLAG_KEY = Object.freeze({ [ON]: 'start', [OFF]: 'pause' });
 
@@ -67,7 +70,7 @@ export const options = {
 
 export const help = `dy qianchuan heat-switch — PAUSE or START AGAIN a 素材追投 task of a 推直播间 plan (暂停调控 / 继续调控) (WRITE: a preview unless --execute)
 
-  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间)
+  --id <id>            the plan (digits; ONE) — the "id" of a row of qianchuan uni-live-campaigns (全域推广 · 推直播间; 千川乘方 · 推直播间 in its overall scene)
   --task <id>          the task (digits; ONE per run) — the "id" of a row of qianchuan heat-tasks --id <plan>
   --to on|off          the switch the task should end at: off = 暂停调控 (optType ${OPT_PAUSE}), on = 继续调控 (optType ${OPT_ENABLE})
 ${WRITE_ACCOUNT_HELP}${WRITE_HELP}  --no-open            do not open a background tab when no 千川 tab is open
@@ -80,7 +83,8 @@ One request per run: POST ${OPERATION_PATH} { objects: [{ objectID: <task id>, t
 OperationType.Pause and OperationType.Enable — the request qianchuan plan-switch sends for a plan). One task per run: the batch bar's body was not read for these two operations.
 The answer: the page's dialog says 「操作成功」 even when the platform refused (status_code not 0); this command judges status_code AND the flag of every entry of data.results — a flag false
 is FAILED with the platform's words.
-Before the write (a preview too) the plan's task list is read (qianchuan heat-tasks' requests, today, every status including deleted). A task it does not hold is BLOCKED, nothing sent; so
+Before the write (a preview too) the plan's task list is asked for this task (qianchuan heat-tasks' requests, today, every status including deleted, narrowed to the task id: one read
+however many tasks the plan has). A task it does not hold is BLOCKED, nothing sent; so
 are a row that is not a 素材追投 task as the tab knows one, a deleted task and a task that reads 调控结束 (an ended task is not started again: create a new one with qianchuan heat-start).
 The switch is read from the row's adOptType when the row carries it (0 on, 1 off, 4 系统暂停 — allowed for --to on with optType 1 and blocked for --to off; another value is the platform's own stop and BLOCKS),
 else from status 系统暂停 (adDeliveryType 52: same rule), else from the row's own icons (it offers 继续调控 when it is paused by hand, 暂停调控 when it is not), else from the status (已暂停 · 手动暂停 is off, 调控中 is on);
@@ -100,7 +104,8 @@ const flagOf = (row, key) => (row.operations !== null && Object.hasOwn(row.opera
 /**
  * The hand switch of a task as this command reads it: { value, basis, systemPaused? }. `value` is 'on' / 'off', or words for anything else (never equal to either);
  * `basis` says what it was read from: 'adOptType', 'operation flags', 'status' or 'unknown'; `systemPaused: true` is set only when the task reads 「系统暂停」
- * (adOptType 4, or adDeliveryType 52 when adOptType is absent). A task the list does not hold is NOT_LISTED.
+ * (adOptType 4, or adDeliveryType 52 when adOptType is absent). A task the list does not hold is NOT_LISTED. A value this command cannot write back (系统暂停, unknown, not listed) is in
+ * brackets: the base makes no restore entry for a bracketed value (write-plan.mjs knownValue).
  */
 export function switchState(entry) {
     if (entry === null) return { value: NOT_LISTED, basis: 'unknown' };
@@ -125,7 +130,7 @@ export function switchState(entry) {
     if (start !== pause) return { value: start ? OFF : ON, basis: 'operation flags' };
     if (row.status.code === MANUAL_PAUSE_CODE) return { value: OFF, basis: 'status' };
     if (row.status.group === 'running') return { value: ON, basis: 'status' };
-    return { value: `unknown; ${status}`, basis: 'unknown' };
+    return { value: `(unknown; ${status})`, basis: 'unknown' };
 }
 
 export const switchValue = (entry) => switchState(entry).value;
@@ -172,7 +177,7 @@ export function switchChecks(entry, listing, taskId, planId, to) {
         return { noChange: false, warnings, blocked };
     }
     if (state.basis === 'unknown') {
-        warnings.push(`whether the task is paused by hand is not told by its row (${state.value}; no adOptType, no 暂停调控 / 继续调控 flag): the write is sent and only the read-back decides`);
+        warnings.push(`whether the task is paused by hand is not told by its row ${state.value} — no adOptType, no 暂停调控 / 继续调控 flag: the write is sent and only the read-back decides`);
     }
     const key = FLAG_KEY[to];
     const flag = flagOf(row, key);
@@ -205,7 +210,7 @@ export async function run(opts, ctx) {
         identityAdvice(opts, ctx, t);
         const account = await qianchuanContext(t, opts);
         const day = beijingDate(0, ctx.now?.() ?? Date.now());
-        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, maxPages: LIST_PAGES, ...reuse });
+        const read = (reuse) => readHeatTasks(t, account, { planId, day, status: ALL, taskIds: [taskId], pageSize: TARGET_PAGE_SIZE, maxPages: LIST_PAGES, metrics: WRITE_READ_METRICS, allowOverall: true, ...reuse });
         const listing = await read({});
         const warnings = [];
         const before = findHeatTask(listing, taskId);

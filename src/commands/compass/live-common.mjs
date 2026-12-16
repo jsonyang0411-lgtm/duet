@@ -185,7 +185,7 @@ export function trendOf(json, what, code) {
         if (p.display_name !== undefined && p.display_name !== null) out.name = text(p, 'display_name', w);
         if (p.problem_room_info !== undefined && p.problem_room_info !== null) {
             const r = needObject(p, 'problem_room_info', w);
-            out.problemRoom = { roomId: digitsId(r.room_id, w, 'problem_room_info.room_id'), startTime: r.start_time === undefined ? null : needInteger(r, 'start_time', w), problemIndex: r.problem_index === undefined ? null : r.problem_index };
+            out.problemRoom = { roomId: digitsId(r.room_id, w, 'problem_room_info.room_id'), startTime: r.start_time === undefined || r.start_time === null ? null : needInteger(r, 'start_time', w), problemIndex: r.problem_index ?? null };
         }
         return out;
     });
@@ -226,13 +226,13 @@ export function tableOf(json, what) {
         if (r.operation !== undefined && r.operation !== null) {
             const o = needObject(r, 'operation', w);
             operation = {
-                showDetail: o.show_detail === undefined ? null : needBoolean(o, 'show_detail', w), liveRoomId: o.live_room_id === undefined ? null : digitsId(o.live_room_id, w, 'operation.live_room_id'),
-                diagnoseFlowDecline: o.diagnose_flow_decline === undefined ? null : needBoolean(o, 'diagnose_flow_decline', w), diagnoseFlowLow: o.diagnose_flow_low === undefined ? null : needBoolean(o, 'diagnose_flow_low', w),
+                showDetail: o.show_detail === undefined || o.show_detail === null ? null : needBoolean(o, 'show_detail', w), liveRoomId: o.live_room_id === undefined || o.live_room_id === null ? null : digitsId(o.live_room_id, w, 'operation.live_room_id'),
+                diagnoseFlowDecline: o.diagnose_flow_decline === undefined || o.diagnose_flow_decline === null ? null : needBoolean(o, 'diagnose_flow_decline', w), diagnoseFlowLow: o.diagnose_flow_low === undefined || o.diagnose_flow_low === null ? null : needBoolean(o, 'diagnose_flow_low', w),
             };
         }
         return {
-            roomId: digitsId(r.room_id, w, 'room_id'), title: text(r, 'room_title', w), cover: r.room_cover === undefined ? null : text(r, 'room_cover', w),
-            startTime: r.live_start_time === undefined ? null : text(r, 'live_start_time', w), duration: r.live_duration === undefined || r.live_duration === null ? null : figureOf(r.live_duration, w, 'live_duration'),
+            roomId: digitsId(r.room_id, w, 'room_id'), title: text(r, 'room_title', w), cover: r.room_cover === undefined || r.room_cover === null ? null : text(r, 'room_cover', w),
+            startTime: r.live_start_time === undefined || r.live_start_time === null ? null : text(r, 'live_start_time', w), duration: r.live_duration === undefined || r.live_duration === null ? null : figureOf(r.live_duration, w, 'live_duration'),
             metrics, diagnosis, operation,
         };
     });
@@ -262,7 +262,7 @@ export function productsOf(json, what) {
             rows: rowsField(data, key, what).map((r, i) => {
                 const w = `${what} ${key}[${i}]`;
                 if (!isObject(r)) throw mismatch(what, `${key}[${i}] is not an object`);
-                return { productId: digitsId(r.product_id, w, 'product_id'), name: text(r, 'product_name', w), image: r.product_img === undefined ? null : text(r, 'product_img', w), liveCount: needInteger(r, 'ecom_live_cnt', w), amount: needNumber(r, b.amount, w) };
+                return { productId: digitsId(r.product_id, w, 'product_id'), name: text(r, 'product_name', w), image: r.product_img === undefined || r.product_img === null ? null : text(r, 'product_img', w), liveCount: needInteger(r, 'ecom_live_cnt', w), amount: needNumber(r, b.amount, w) };
             }),
         };
         const ids = boards[key].rows.map((r) => r.productId);

@@ -2,7 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { main } from '../src/cli.mjs';
-import { COMMAND_SCENARIOS, NEW_WORDS, OLD_WORDS, PAGE_REQUEST_SCENARIOS, SCENARIOS, TRANSPORT_SCENARIOS, asOnMain, recordAll } from './page-transport-differential.mjs';
+import crypto from 'node:crypto';
+import { mediaRequest, pageRequest } from '../src/transport.mjs';
+import {
+    COMMAND_SCENARIOS, LOGID_LINE, NEW_WORDS, OLD_WORDS, PAGE_REQUEST_SCENARIOS, SCENARIOS, TRANSPORT_SCENARIOS, answering, asOnMain, base, okResult, pageRequestAsOnMain, pageRequestScenario, qc,
+    recordAll, transportScenario,
+} from './page-transport-differential.mjs';
 
 // THE DIFFERENTIAL of the media-upload work on the page transport: EVERY EXISTING request stays byte for byte what it was at main a8ed545, before the transport grew `requestMedia`, `supportsBinary`
 // and the page function `mediaRequest`. The digests in test/page-transport-differential.fixture.json were recorded from the source tree of that commit (`git archive a8ed545`; the header of
@@ -78,6 +83,47 @@ test('the one intended difference in what a command prints is pinned: the --type
     assert.ok(!err.includes(OLD_WORDS), 'the old words are gone');
     assert.ok(asOnMain(err).includes(OLD_WORDS), 'and put back for the comparison with main');
     assert.deepEqual(FIXTURE['cmd/materials-bad-type'].requests, []);
+});
+
+// The second intended difference (2026-12, the shared change S1 of fxg stock-set / sku-list): an answered request also resolves `logId`, the value of the answer's x-tt-logid header.
+test('the second intended difference is pinned: pageRequest has ONE more line than at main a8ed545 (logId from x-tt-logid), without it the source is what it was, and mediaRequest reads no such header', () => {
+    const source = pageRequest.toString();
+    assert.equal(source.split(LOGID_LINE).length - 1, 1, 'the line is there once');
+    assert.equal(source.length - pageRequestAsOnMain().length, LOGID_LINE.length);
+    assert.equal(pageRequestAsOnMain().length, FIXTURE.sources.pageRequestLength);
+    assert.equal(crypto.createHash('sha256').update(pageRequestAsOnMain()).digest('base64url'), FIXTURE.sources.pageRequest);
+    assert.ok(!pageRequestAsOnMain().includes('x-tt-logid'), 'the header is read in that line only');
+    assert.ok(!mediaRequest.toString().includes('x-tt-logid'), 'a media request hands out no trace id');
+});
+
+test('pageRequest takes logId from the x-tt-logid header by its NAME: the value when the answer has it, null when it has none or an empty one; headerNames stays names', async () => {
+    const withId = (await pageRequestScenario(base, { logIdHeader: '20261214TEST0001', raw: true })).result;
+    assert.equal(withId.logId, '20261214TEST0001');
+    assert.equal(withId.contentType, 'application/json', 'not the content type, which a stand-in that ignores the name would give');
+    assert.deepEqual(withId.headerNames, ['content-type', 'x-vc-bdturing-parameters', 'x-tt-logid']);
+    assert.ok(!JSON.stringify(withId.headerNames).includes('20261214TEST0001'));
+    const none = (await pageRequestScenario(base, { raw: true })).result;
+    assert.equal(none.logId, null);
+    assert.deepEqual(none.headerNames, ['content-type', 'x-vc-bdturing-parameters']);
+    assert.equal((await pageRequestScenario(base, { logIdHeader: '', raw: true })).result.logId, null, 'an empty header is no id');
+    assert.equal((await pageRequestScenario(base, { unsigned: true, logIdHeader: '20261214TEST0001', raw: true })).result.logId, '20261214TEST0001', 'the unsigned context reads it the same way');
+});
+
+test('a request that was not answered has no logId key: error, timeout, abort, and nothing sent', async () => {
+    for (const options of [{ event: 'error' }, { event: 'timeout' }, { event: 'abort' }, { openThrows: true }, { headerThrows: true }, { sendThrows: true }, { unsigned: true, openThrows: true }]) {
+        const { result } = await pageRequestScenario(base, { ...options, logIdHeader: '20261214TEST0001', raw: true });
+        assert.ok(!('logId' in result), JSON.stringify(options));
+    }
+    assert.ok(!('logId' in (await pageRequestScenario({ ...base, multipart: { parts: null } }, { logIdHeader: '20261214TEST0001', raw: true })).result), 'a multipart body that could not be built');
+});
+
+test('PageTransport.request hands the caller the logId the page resolved, as it is (a value, or null), and writes none of it to the ledger', async () => {
+    const got = await transportScenario({ script: answering((p) => ({ ...okResult(JSON.parse(p.expression.slice(p.expression.indexOf(')(') + 2, -1)).url), logId: '20261214TEST0001' })), act: (t) => t.request(qc('/ad/api/x')) });
+    assert.equal(got.outcome.value.logId, '20261214TEST0001');
+    assert.equal(got.ledger.length, 1);
+    assert.ok(!JSON.stringify(got.ledger).includes('20261214TEST0001') && !JSON.stringify(got.ledger).includes('logId'), 'the ledger has no trace id');
+    const none = await transportScenario({ script: answering((p) => ({ ...okResult(JSON.parse(p.expression.slice(p.expression.indexOf(')(') + 2, -1)).url), logId: null })), act: (t) => t.request(qc('/ad/api/x')) });
+    assert.equal(none.outcome.value.logId, null);
 });
 
 test('the digests are not vacuous: different requests have different digests, and a changed byte changes one', async () => {

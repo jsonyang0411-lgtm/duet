@@ -523,6 +523,21 @@ test('系统暂停 (adOptType 4): --from system-paused compare-and-set, --to off
     assert.equal(item(preRefused).outcome, 'STATE_CONFLICT');
     assert.match(item(preRefused).detail, /商品已下架/);
     assert.deepEqual(writes(preRefused), []);
+    assert.doesNotMatch((preRefused.json().notes ?? []).join(' '), /本次按开启投放/, 'a plan the pre-check refused was not started by this run: the note does not say it was');
+    // a mixed batch: A (系统暂停) is refused by the pre-check, B (manual off) is started — the note names nobody (A was not sent, B was not 系统暂停)
+    const mixedRefused = await go(['--id', `${A},${B}`, '--to', 'on', '--execute'],
+        fresh('ok', { [A]: plan(SYS_PAUSED), [B]: plan({ ...OFF, name: '测试计划B' }) }, { precheck: { [A]: { availableType: 2, optUnavailableReason: '商品已下架' } } }));
+    assert.equal(item(mixedRefused, A).outcome, 'STATE_CONFLICT');
+    assert.equal(item(mixedRefused, B).outcome, 'VERIFIED_SUCCESS');
+    assert.equal(writes(mixedRefused).length, 1);
+    assert.doesNotMatch((mixedRefused.json().notes ?? []).join(' '), /原状态为「系统暂停」/);
+    // --from that the plan is not at: nothing sent, nothing said of a start
+    const staleFrom = await go(['--id', A, '--to', 'on', '--from', 'off', '--execute'], fresh('ok', { [A]: plan(SYS_PAUSED) }));
+    assert.deepEqual(writes(staleFrom), []);
+    assert.doesNotMatch((staleFrom.json().notes ?? []).join(' '), /本次按开启投放/);
+    // a preview still names the plan a run would start
+    const previewNote = await go(['--id', A, '--to', 'on'], fresh('ok', { [A]: plan(SYS_PAUSED) }));
+    assert.match(previewNote.json().notes.join(' '), new RegExp(`计划 ${A} 原状态为「系统暂停」\\(adOptType 4\\)，预览按开启投放`));
 
     // Platform accepts but read-back still shows adOptType 4: ACCEPTED_UNVERIFIED, sent once (no retry)
     const ignored = await go(['--id', A, '--to', 'on', '--execute'], fresh('ignored', { [A]: plan(SYS_PAUSED) }));

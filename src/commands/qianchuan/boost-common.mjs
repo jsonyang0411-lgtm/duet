@@ -360,7 +360,11 @@ export function assistOf(info, what) {
 // DataTimeRange sets the day for the per-task metrics in adStatsMap; adInfos itself returns all tasks of the plan ordered by create_time desc (verified 2026-12-07: tasks started days earlier appear
 // on page 1 alongside today's task). A task ended via 结束调控 reads adDeliveryType 51 「已终止」 and its operation block offers statistics and delete only. What a RUNNING row reads was not captured
 // (every captured list held ended tasks only), so a row is called ended by its code (51 / 12 / 56, the 素材追投 tab's ended codes; 4 is deleted) and running otherwise.
-// Write callers (boost-start / boost-stop / boost-edit) read page 1 (PageSize 10, newest first: the platform allows one running task per plan, among the newest); boost-tasks pages through the list.
+// A row whose code is 41 is FAILED, not running: the 素材追投 tab's status table (heat-tasks-common.mjs STATUS_TABLE, the table the ended codes were taken from) reads 41 as 调控失败 / 审核不通过
+// (docs/VALIDATION.md: 41 OfflineAudit). 119 (已暂停, 全域主计划投放后自动开启) is NOT ended — such a task starts by itself — so it stays "running" here; a real 119 row carried no finish key
+// (boost-stop blocks on that). 100 (Error) has no known meaning on a task row and is left as it was.
+// boost-start reads page 1 (PageSize 10, newest first: its new task is the newest). boost-stop and boost-edit read the list through readAllLiveRaiseTasks (the captured PageSize 10, page by page, a
+// few pages at most) and say when it was not read to its end: "no running task" is never claimed of a list read in part. boost-tasks pages through the list itself.
 
 export const LIVE_RAISE_MODULE_ID = '7493424502594420774';
 export const LIVE_RAISE_DATASET = 'live_roi2_onekeyspeed';
@@ -383,24 +387,56 @@ export const LIVE_RAISE_METRIC_META = Object.freeze([
     Object.freeze({ name: 'total_refund_order_gmv_for_roi2_1h_rate_assist', key: 'totalRefundOrderGmvForRoi21HRateAssist', label: '调控1小时内退款率', unit: 'Percent', unitCode: 10 }),
 ]);
 export const LIVE_RAISE_METRICS = Object.freeze(LIVE_RAISE_METRIC_META.map((m) => m.name));
+
+// 乘方推直播间计划（adlabScene 1）的一键调速：2026-12-15 在 React 乘方详情页 /overall-prom/detail（调控 → 一键调速）实抓请求与应答
+// （证据 ~/.douyin-engineering/evidence-2026-12-15/tabrec-1.json）。列配置 getUserConfAndDataSet { ModuleId: "7664692111421243402", FilterParams } → 数据集 overall_live_roi2_onekeyspeed；
+// 列表请求与全域逐键同构：{ UseNewChain: true, Params: { SophonxDataSetKey: "overall_live_roi2_onekeyspeed", AdFilter: { MarGoal: 2, DataTimeRange, AssistTaskFilter: { PrimaryAID, AssistTaskScene: 1 } },
+// OrderBy, PageParams(10), Metrics[17], ListAdsModules: [10, 31] } }（不带 _origin_ajax_ 与 body 内 aavid）。Metrics 是页面选中的 17 列：全域 14 个 + 3 个综合营销指标，顺序照抓包。
+// 应答与全域同形（pagination.totalNum / totalPage，任务行 assistTaskInfoMap["1"].operation，任务本身 adlabScene 0），同一解析器读。
+export const OVERALL_LIVE_RAISE_MODULE_ID = '7664692111421243402';
+/**
+ * 乘方推直播间计划上的一键调速写操作（新建 / 结束 / 改预算 / 改时长）未实抓：2026-12-15 平台只在计划投放中时开放新建，且当晚没有进行中的任务。依据：乘方列表「调控工具」的新建弹窗对场景 1/2/3
+ * 渲染的是全域同一个 Vue 组件 UniAssistTask（qc-pmc async-main chunk：uY → loadRemote("UniAssistTask")，inVueVmok: true），同一组件的素材追投新建（3 种组合）、追投开关 / 编辑 / 改出价、
+ * 搜索抢首屏开关 / 改 ROI 在乘方计划上实抓的请求体都与全域构造逐字一致，因此按全域请求体推断。开播后用拦截抓一次核对。
+ */
+export const OVERALL_LIVE_INFERRED = 'INFERRED for a 乘方推直播间 plan: this 一键调速 write was not captured on a 乘方 plan (2026-12-15: the platform offers the create only while the plan delivers, and no task was running); the body is the 全域 one, inferred from the same Vue component UniAssistTask whose other writes on this plan were captured identical to the 全域 ones — capture it once before relying on it';
+export const OVERALL_LIVE_RAISE_DATASET = 'overall_live_roi2_onekeyspeed';
+const OVERALL_RAISE_EXTRA_META = Object.freeze([
+    Object.freeze({ name: 'stat_cost_for_overall_roi2_assist', key: 'statCostForOverallRoi2Assist', label: '调控综合成本', unit: 'Yuan', unitCode: 3 }),
+    Object.freeze({ name: 'total_prepay_and_pay_settle_overall_roi2_1h_assist', key: 'totalPrepayAndPaySettleOverallRoi21HAssist', label: '调控综合营销ROI', unit: 'None', unitCode: 0 }),
+    Object.freeze({ name: 'total_cost_per_pay_order_settle_for_overall_roi2_1h_assist', key: 'totalCostPerPayOrderSettleForOverallRoi21HAssist', label: '调控综合订单成本', unit: 'Yuan', unitCode: 3 }),
+]);
+/** 乘方一键调速页面实发的 17 个 Metrics（顺序照抓包）。 */
+export const OVERALL_LIVE_RAISE_METRICS = Object.freeze([
+    'show_cnt_for_roi2_assist', 'click_cnt_for_roi2_assist', 'ctr_for_roi2_assist', 'convert_rate_for_roi2_assist', 'stat_cost_for_roi2_assist', 'total_pay_order_count_for_roi2_assist',
+    'total_pay_order_gmv_include_coupon_for_roi2_assist', 'total_prepay_and_pay_order_roi2_assist', 'total_cost_per_pay_order_for_roi2_assist', 'total_pay_order_gmv_for_roi2_assist',
+    'total_pay_order_coupon_amount_for_roi2_assist', 'stat_cost_for_overall_roi2_assist', 'total_prepay_and_pay_settle_overall_roi2_1h_assist',
+    'total_cost_per_pay_order_settle_for_overall_roi2_1h_assist', 'total_order_settle_amount_for_roi2_1h_assist', 'total_prepay_and_pay_settle_roi2_1h_assist',
+    'total_refund_order_gmv_for_roi2_1h_rate_assist',
+]);
+const metaByName = new Map([...LIVE_RAISE_METRIC_META, ...OVERALL_RAISE_EXTRA_META].map((m) => [m.name, m]));
+/** 乘方一键调速每列的元数据（按页面顺序）。 */
+export const OVERALL_LIVE_RAISE_METRIC_META = Object.freeze(OVERALL_LIVE_RAISE_METRICS.map((n) => metaByName.get(n)));
 export const LIVE_RAISE_ENDED = Object.freeze([51, 12, 56]);
 export const LIVE_RAISE_DELETED = 4;
+/** 调控失败 / 审核不通过 in the 素材追投 tab's status table (heat-tasks-common.mjs STATUS_TABLE): a task that failed is not running. */
+export const LIVE_RAISE_FAILED = 41;
+/** How many pages (of LIVE_RAISE_PAGE_SIZE) readAllLiveRaiseTasks reads at most. */
+export const LIVE_RAISE_MAX_PAGES = 5;
 
 /** The captured list body, keys in the captured order. Defaults to page 1, pageSize 10 (as captured on the page). */
-export function liveRaiseListBody({ aavid, planId, day, page = 1, pageSize = LIVE_RAISE_PAGE_SIZE }) {
+export function liveRaiseListBody({ aavid, planId, day, page = 1, pageSize = LIVE_RAISE_PAGE_SIZE, overall = false }) {
     if (typeof planId !== 'string' || !/^[1-9]\d{0,31}$/.test(planId)) throw new TypeError('liveRaiseListBody: planId must be a plan id as text');
     if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new TypeError('liveRaiseListBody: day must be YYYY-MM-DD');
     if (!Number.isSafeInteger(page) || page < 1) throw new TypeError('liveRaiseListBody: page must be a whole number of 1 or more');
     if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new TypeError('liveRaiseListBody: pageSize must be a whole number from 1 to 100');
-    return {
-        _origin_ajax_: 1, UseNewChain: true,
-        Params: {
-            SophonxDataSetKey: LIVE_RAISE_DATASET,
-            AdFilter: { MarGoal: MAR_GOAL_LIVE, DataTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` }, AssistTaskFilter: { PrimaryAID: planId, AssistTaskScene: SCENE_RAISE } },
-            OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: page, PageSize: pageSize }, Metrics: [...LIVE_RAISE_METRICS], ListAdsModules: [10, 31],
-        },
-        aavid,
+    const params = {
+        SophonxDataSetKey: overall ? OVERALL_LIVE_RAISE_DATASET : LIVE_RAISE_DATASET,
+        AdFilter: { MarGoal: MAR_GOAL_LIVE, DataTimeRange: { StartTime: `${day} 00:00:00`, EndTime: `${day} 23:59:59` }, AssistTaskFilter: { PrimaryAID: planId, AssistTaskScene: SCENE_RAISE } },
+        OrderBy: { Type: 2, Field: 'create_time' }, PageParams: { Page: page, PageSize: pageSize }, Metrics: [...(overall ? OVERALL_LIVE_RAISE_METRICS : LIVE_RAISE_METRICS)], ListAdsModules: [10, 31],
     };
+    // 乘方详情页（React）实抓形态：不带 _origin_ajax_ 与 body 内 aavid
+    return overall ? { UseNewChain: true, Params: params } : { _origin_ajax_: 1, UseNewChain: true, Params: params, aavid };
 }
 
 /** One editable flag of a row's `operation` block (`editOperation` / `budgetEditOperation`): { editable, msg } or null when absent. */
@@ -428,7 +464,7 @@ function optionalInt(row, field, at, what) {
     return v;
 }
 
-function liveRaiseStatsOf(stats, at, what, { strict = false } = {}) {
+function liveRaiseStatsOf(stats, at, what, { strict = false, meta = LIVE_RAISE_METRIC_META } = {}) {
     const sent = stats !== undefined && stats !== null;
     if (sent && !isObject(stats)) throw mismatch(what, `${at}: its adStatsMap entry is not an object`);
     const bag = sent ? stats.metrics : undefined;
@@ -436,7 +472,7 @@ function liveRaiseStatsOf(stats, at, what, { strict = false } = {}) {
     const metrics = {};
     const used = new Set();
     const missing = [];
-    for (const m of LIVE_RAISE_METRIC_META) {
+    for (const m of meta) {
         const has = bag !== undefined && bag !== null && Object.hasOwn(bag, m.key) && bag[m.key] !== undefined && bag[m.key] !== null;
         let cell = null;
         if (has) {
@@ -475,7 +511,7 @@ function liveRaiseStatsOf(stats, at, what, { strict = false } = {}) {
  * Checks `data`, `adInfos` (must be a list), `pagination` (optional; `totalNum` / `totalPage` checked when present), `adStatsMap` (optional; checked when present), and every row.
  * A row whose id equals `planId` is SCHEMA_MISMATCH (the platform did not apply AssistTaskFilter).
  */
-export function liveRaisePage(json, planId, what, { strictStats = false } = {}) {
+export function liveRaisePage(json, planId, what, { strictStats = false, overall = false } = {}) {
     if (!isObject(json?.data)) throw mismatch(what, '"data" is missing or not an object');
     const { data } = json;
     if (!Array.isArray(data.adInfos)) throw mismatch(what, '"data.adInfos" is missing or not a list');
@@ -524,15 +560,18 @@ export function liveRaisePage(json, planId, what, { strictStats = false } = {}) 
         const budgetEditOperation = rowEditFlag(ad.operation, 'budgetEditOperation', at, what);
         const ended = code !== null && LIVE_RAISE_ENDED.includes(code);
         const deleted = code === LIVE_RAISE_DELETED;
+        const failed = code === LIVE_RAISE_FAILED;
         const rawStats = statsMap !== null && Object.hasOwn(statsMap, task.id) ? statsMap[task.id] : undefined;
-        const stats = liveRaiseStatsOf(rawStats, `${at} (task ${task.id})`, what, { strict: strictStats });
+        const stats = liveRaiseStatsOf(rawStats, `${at} (task ${task.id})`, what, { strict: strictStats, meta: overall ? OVERALL_LIVE_RAISE_METRIC_META : LIVE_RAISE_METRIC_META });
         const rawDims = dimsMap !== null && Object.hasOwn(dimsMap, task.id) ? dimsMap[task.id] : undefined;
         rawRows.push({ ad, stats: rawStats ?? null, ...(rawDims === undefined ? {} : { dimensions: rawDims }) });
         return {
             ...task, createTime, modifyTime, dailyDeliverySeconds, adOptType, smartBidType, marGoal,
             externalActionName: typeof ad.externalActionName === 'string' && ad.externalActionName !== '' ? ad.externalActionName : null,
             editOperation, budgetEditOperation, deliveryType: code, deliveryName: typeof ad.adDeliveryName === 'string' ? ad.adDeliveryName : null,
-            ended, deleted, running: code !== null && !ended && !deleted, stats,
+            // operationSeen: the row carried the operations of its task (assistTaskInfoMap["1"].operation) — only then does a missing `finish` key say the page offers no 结束调控
+            operationSeen: isObject(entry) && isObject(entry.operation),
+            ended, deleted, failed, running: code !== null && !ended && !deleted && !failed, stats,
         };
     });
     return { tasks, rawRows, total, totalPage, moduleErrors };
@@ -541,11 +580,62 @@ export function liveRaisePage(json, planId, what, { strictStats = false } = {}) 
 /**
  * One page of a live plan's 一键调速 list (newest first). Defaults to page 1, pageSize 10 (as captured on the page and expected by boost-start / boost-stop / boost-edit).
  */
-export async function readLiveRaiseTasks(t, account, planId, day = beijingDate(0), { page = 1, pageSize = LIVE_RAISE_PAGE_SIZE, strictStats = false } = {}) {
+export async function readLiveRaiseTasks(t, account, planId, day = beijingDate(0), { page = 1, pageSize = LIVE_RAISE_PAGE_SIZE, strictStats = false, overall = false } = {}) {
     const site = SITES.qianchuan;
-    const what = `计划 ${planId} 的一键调速任务列表${page > 1 ? ` page ${page}` : ''}`;
-    const json = await readJson(t, site, readPost(account, PATHS.listRequired, liveRaiseListBody({ aavid: account.aavid, planId, day, page, pageSize })), { what });
-    return { ...liveRaisePage(json, planId, what, { strictStats }), day, page, pageSize };
+    const what = `计划 ${planId} 的${overall ? '乘方' : ''}一键调速任务列表${page > 1 ? ` page ${page}` : ''}`;
+    const body = liveRaiseListBody({ aavid: account.aavid, planId, day, page, pageSize, overall });
+    const json = await readJson(t, site, readPost(account, PATHS.listRequired, body), { what });
+    return { ...liveRaisePage(json, planId, what, { strictStats, overall }), day, page, pageSize };
+}
+
+/**
+ * A live plan's 一键调速 list read page by page (the captured PageSize 10, newest first) to its end, or to `maxPages`. `complete` says the whole list was read: the rows read reach the platform's
+ * totalNum, or (no totalNum) its totalPage was read, or (neither) a page came short or empty. A page that repeats a task already read (the platform did not page), an empty page before the
+ * reported end, and a list longer than `maxPages` pages are NOT complete — a caller must not say "no such task" of a list read in part. A list of one page costs one request, as before.
+ * `untilId` (a read-back looking for ONE task's row): the paging stops after the page that holds that task — the rows further down are not read, so a read-back does not walk the whole history
+ * on every patient re-read. `found` says the row was read; when it was not, the read went on as without `untilId` and `complete` keeps its meaning. A caller that COUNTS rows (the running ones)
+ * must not pass `untilId`.
+ * @returns {Promise<{tasks: object[], day: string, total: number|null, totalPage: number|null, pages: number, complete: boolean, found?: boolean}>}
+ */
+export async function readAllLiveRaiseTasks(t, account, planId, { maxPages = LIVE_RAISE_MAX_PAGES, day = beijingDate(0), untilId = null, overall = false } = {}) {
+    const tasks = [];
+    const seen = new Set();
+    let total = null;
+    let totalPage = null;
+    let pages = 0;
+    let complete = false;
+    for (let page = 1; page <= maxPages; page += 1) {
+        const answer = await readLiveRaiseTasks(t, account, planId, day, { page, overall });
+        pages += 1;
+        if (answer.total !== null) total = answer.total;
+        if (answer.totalPage !== null) totalPage = answer.totalPage;
+        if (answer.tasks.some((x) => seen.has(x.id))) break;
+        for (const x of answer.tasks) { seen.add(x.id); tasks.push(x); }
+        if (untilId !== null && answer.tasks.some((x) => x.id === untilId)) {
+            complete = (total !== null && tasks.length >= total) || (total === null && totalPage !== null && page >= totalPage)
+                || (total === null && totalPage === null && answer.tasks.length < LIVE_RAISE_PAGE_SIZE);
+            break;
+        }
+        if (answer.tasks.length === 0) {
+            complete = !((total !== null && tasks.length < total) || (total === null && totalPage !== null && page < totalPage));
+            break;
+        }
+        if (total !== null) {
+            if (tasks.length >= total) { complete = true; break; }
+            if (totalPage !== null && page >= totalPage) break;
+        } else if (totalPage !== null) {
+            if (page >= totalPage) { complete = true; break; }
+        } else if (answer.tasks.length < LIVE_RAISE_PAGE_SIZE) {
+            complete = true;
+            break;
+        }
+    }
+    return { tasks, day, total, totalPage, pages, complete, ...(untilId === null ? {} : { found: seen.has(untilId) }) };
+}
+
+/** How much of the list a read that is not `complete` covered, for a message: "10 of 23 read (1 page)". */
+export function liveListCoverage(listing) {
+    return `${listing.tasks.length}${listing.total === null ? '' : ` of ${listing.total}`} read (${listing.pages} page${listing.pages === 1 ? '' : 's'})`;
 }
 
 /** The plan's state (plan-state.mjs planStateFrom) and its 一键起量 (assistOf) from ONE read of the detail. */

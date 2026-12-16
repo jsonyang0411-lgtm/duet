@@ -238,7 +238,7 @@ test('推直播间 plan: reads ad-detail-plus then POST list-required (live_roi2
     const [row0, row1] = res.rows;
     assert.equal(row0.id, TASK);
     assert.equal(row0.name, '直播测试起量_运行中');
-    assert.deepEqual(row0.status, { code: 0, name: '调控中', running: true, ended: false, deleted: false });
+    assert.deepEqual(row0.status, { code: 0, name: '调控中', running: true, ended: false, deleted: false, failed: false });
     assert.equal(row0.adOptType, 0);
     assert.equal(row0.smartBidType, 7);
     assert.equal(row0.budgetUnits, '40000000');
@@ -260,7 +260,7 @@ test('推直播间 plan: reads ad-detail-plus then POST list-required (live_roi2
     assert.deepEqual(row0.editOperation, { editable: true, msg: null });
 
     assert.equal(row1.id, TASK_2);
-    assert.deepEqual(row1.status, { code: 51, name: '已终止', running: false, ended: true, deleted: false });
+    assert.deepEqual(row1.status, { code: 51, name: '已终止', running: false, ended: true, deleted: false, failed: false });
     assert.equal(row1.adOptType, 1);
     assert.equal(row1.budgetYuan, '250');
     assert.equal(row1.durationHours, '2');
@@ -401,8 +401,8 @@ test('推直播间 plan edge cases: absent adStatsMap reads unknown (never zero)
     assert.equal(rawRes.json().rows[0].dimensions.dimensions.assistAid.value, TASK);
 });
 
-test('推直播间 plan: 乘方 live plan (adlabScene 1) is NOT_MODELLED before any list request; malformed live answers are SCHEMA_MISMATCH', async () => {
-    const overallState = freshBoost();
+test('推直播间 plan: 乘方 live plan (adlabScene 1) reads the 乘方 detail page\'s 一键调速 list (dataset overall_live_roi2_onekeyspeed, 17 metrics, no _origin_ajax_ / aavid in the body — captured 2026-12-15); malformed live answers are SCHEMA_MISMATCH', async () => {
+    const overallState = freshBoost('ok', { liveRaise: { [LIVE]: [endedRaiseRow()] } });
     overallState.readBroken = (asked) => {
         if (asked !== LIVE) return null;
         const out = detailOf(asked, overallState.plans[asked]);
@@ -410,9 +410,20 @@ test('推直播间 plan: 乘方 live plan (adlabScene 1) is NOT_MODELLED before 
         return out;
     };
     const overall = await go(['--id', LIVE, '--date', LIVE_DAY], overallState);
-    assert.equal(overall.code, 1);
-    assert.match(overall.err, /\[NOT_MODELLED\].*乘方 scene \(adlabScene 1\)/);
-    assert.equal(sentTo(overall, LIST_PATH).length, 0);
+    assert.equal(overall.code, 0, overall.err);
+    const [body] = liveBodies(overall);
+    assert.deepEqual(Object.keys(body), ['UseNewChain', 'Params']);
+    assert.equal(body.Params.SophonxDataSetKey, 'overall_live_roi2_onekeyspeed');
+    assert.deepEqual(body.Params.AdFilter.AssistTaskFilter, { PrimaryAID: LIVE, AssistTaskScene: 1 });
+    assert.deepEqual(body.Params.ListAdsModules, [10, 31]);
+    assert.equal(body.Params.Metrics.length, 17);
+    assert.deepEqual(body.Params.Metrics.slice(11, 14), ['stat_cost_for_overall_roi2_assist', 'total_prepay_and_pay_settle_overall_roi2_1h_assist', 'total_cost_per_pay_order_settle_for_overall_roi2_1h_assist']);
+    const res = overall.json();
+    assert.equal(res.dataSetKey, 'overall_live_roi2_onekeyspeed');
+    assert.equal(res.plan.adlabScene, 1);
+    assert.equal(res.returned, 1);
+    assert.equal(res.metrics.length, 17);
+    assert.match(res.evidence.basis, /乘方详情页/);
     assert.equal(sentTo(overall, LATEST_PATH).length, 0);
 
     const ans = (data) => () => ({ status_code: 0, message: 'success', data });
