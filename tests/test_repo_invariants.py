@@ -252,10 +252,42 @@ def test_sample_site_strict_csp_no_inline_code():
     assert not re.search(r"\son[a-z]+=", pages, re.I), "inline event handler on*= violates CSP"
 
 
+OPS_DIR = AGENT_DIR / "ops"
+# P14: the approval console reads agent.db and files jobs; it never writes the proposals' tables, never calls an executor,
+# a relay or Proposals' internals, and reaches 「执行」/「取消」 only as a whole line through the operator session's ``turn``.
+FORBIDDEN_OPS_SNIPPETS = (
+    ".operator_line(", "kind.execute(", ".kinds[", ".kinds.get(", ".deliver(", ".upload(", "Relay(", ".relay.", "._approve(", "._do_item(",
+    "._run_item(", "._begin(", "._cancel_bundles(", "proposals._set(", "UPDATE items", "INSERT INTO items",
+    "DELETE FROM items", "UPDATE bundles", "INSERT INTO bundles",
+)
+
+
+def test_ops_console_pages_strict_csp_no_inline_code():
+    pages = (OPS_DIR / "pages.py").read_text(encoding="utf-8")
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", pages, re.I), "inline <script> violates CSP"
+    assert not re.search(r"\sstyle=", pages, re.I), "inline style= violates CSP"
+    assert not re.search(r"\son[a-z]+=", pages, re.I), "inline event handler on*= violates CSP"
+    app = (OPS_DIR / "app.py").read_text(encoding="utf-8")
+    csp = re.search(r'CSP = \((.*?)\)\n', app, re.S).group(1)
+    assert "script-src 'self'" in csp and "style-src 'self'" in csp and "unsafe-" not in csp
+
+
+def test_ops_console_never_executes_or_writes_proposals_itself():
+    violations = []
+    for p in sorted(OPS_DIR.glob("*.py")):
+        txt = p.read_text(encoding="utf-8")
+        for tok in FORBIDDEN_OPS_SNIPPETS:
+            if tok in txt:
+                violations.append(f"ops/{p.name} contains forbidden token {tok!r}")
+    assert not violations, "\n".join(violations)
+    door = (OPS_DIR / "door.py").read_text(encoding="utf-8")
+    assert "session.turn(cmd)" in door and "parse_line(cmd) is None" in door
+
+
 def test_no_pii_secrets_or_machine_paths_in_active_code():
     violations = []
     targets = [
-        *[p for p in AGENT_DIR.rglob("*") if p.is_file() and p.suffix in (".py", ".md")],
+        *[p for p in AGENT_DIR.rglob("*") if p.is_file() and p.suffix in (".py", ".md", ".js", ".css")],
         *[p for p in SAMPLE_SITE_DIR.rglob("*") if p.is_file() and p.suffix in (".py", ".js", ".css")],
         ROOT / "CLAUDE.md",
     ]

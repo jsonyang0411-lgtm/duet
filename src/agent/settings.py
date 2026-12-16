@@ -90,6 +90,17 @@
                                   # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
                                   # most ``fast_max_steps`` model requests, ``fast_model`` = "" the same model); files, pictures,
                                   # forms, cards, links, returns and disputes go ``deep`` (as before, with the critic)
+      "ops_console": {"enabled": false, "mode": "wechat_only", "host": "127.0.0.1", "port": 8765, "public_url": "",
+                      "session_hours": 12, "refresh_sec": 5, "remind_minutes": 10, "recent_hours": 6},
+                                  # P14: the private approval console (src/agent/ops/), served by the WeChat door itself.  Off
+                                  # unless ``enabled``; ``host`` is this machine (127.0.0.1) or an address of the home network /
+                                  # Tailscale (never 0.0.0.0, never a public address); ``public_url`` is the address the operator's
+                                  # phone opens (put in the WeChat reminders; "" = http://host:port/ops/).  ``mode``: wechat_only =
+                                  # every card in WeChat as before (the console mirrors them); hybrid = a card is ONE line in WeChat,
+                                  # its pictures and buttons are on the console; console_first = no line per card, one 「【待办 N
+                                  # 条】」 reminder at most every ``remind_minutes``.  「执行 N」「看 N」 in WeChat work in every mode.
+                                  # ``session_hours``: how long a login lasts; ``refresh_sec``: how often the page asks for news;
+                                  # ``recent_hours``: how far back 「最近处理」 goes
     }
 
 ``concurrency.bg_workers`` (P10, 1–4): the looks at parcels and picking-site submissions run on a pool of their own, so they
@@ -122,6 +133,7 @@ Home is the worker's: ``CLAUDE_RELAY_HOME`` or ``~/.claude-relay``.  The agent's
 from __future__ import annotations
 
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -174,10 +186,15 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
                        "render_sec": 120.0, "native": True},
             "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
-                       "deep_words": [], "fast_max_chars": 40}}
+                       "deep_words": [], "fast_max_chars": 40},
+            # P14 (a typed field too): the private approval console
+            "ops_console": {"enabled": False, "mode": "wechat_only", "host": "127.0.0.1", "port": 8765, "public_url": "",
+                            "session_hours": 12, "refresh_sec": 5, "remind_minutes": 10, "recent_hours": 6}}
 SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
 CRITIC_DEFAULTS: Dict[str, Any] = DEFAULTS["critic"]
 ROUTER_DEFAULTS: Dict[str, Any] = DEFAULTS["router"]
+OPS_CONSOLE_DEFAULTS: Dict[str, Any] = DEFAULTS["ops_console"]
+OPS_MODES = ("wechat_only", "hybrid", "console_first")   # P14: agent.ops_console.mode
 CRITIC_RETRIES_MAX = 5
 WORDS_MAX = 60                                       # (router.fast_words / deep_words: at most this many, each 1–20 characters)
 SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
@@ -272,6 +289,7 @@ class Settings:
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
     critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
     router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
+    ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
 
     @property
     def agent_home(self) -> Path:
@@ -627,6 +645,78 @@ def router_of(settings: Any) -> Dict[str, Any]:
     return {k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(written or {})}.items()}
 
 
+def ops_host_ok(host: Any) -> bool:
+    """P14: may the console listen on ``host``?  ``localhost`` or an address literal of this machine (loopback), the home
+    network (10/8, 172.16/12, 192.168/16, IPv6 fc00::/7) or Tailscale (100.64.0.0/10); never 0.0.0.0 / ``::`` (every
+    address at once) and never a public one."""
+    if not isinstance(host, str) or not host or len(host) > 64:
+        return False
+    return host.strip().lower() == "localhost" or ops_address_ok(host)
+
+
+OPS_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                       "100.64.0.0/10", "::1/128", "fc00::/7"))
+
+
+def ops_address_ok(value: Any) -> bool:
+    """P14: is ``value`` an address of this machine, the home network or Tailscale (``OPS_NETWORKS``, nothing wider: not the
+    documentation or link-local ranges Python also calls private)?  An IPv4 address written as IPv6 counts as itself."""
+    try:
+        addr = ipaddress.ip_address(str(value or "").strip())
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in OPS_NETWORKS if net.version == addr.version)
+
+
+def _ops_url_ok(url: Any) -> bool:
+    if url == "":
+        return True
+    if not isinstance(url, str) or len(url) > 200 or re.search(r"[\x00-\x20\x7f]", url):
+        return False
+    parts = urlparse(url)
+    return parts.scheme in ("http", "https") and bool(parts.hostname) and not parts.username and not parts.password \
+        and not parts.query and not parts.fragment
+
+
+def check_ops_console(section: Any) -> None:
+    """``agent.ops_console`` as config.json wrote it (P14); ``SettingsError`` saying what to change."""
+    where = "config.json 的 agent.ops_console"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(OPS_CONSOLE_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    if "enabled" in section and not isinstance(section["enabled"], bool):
+        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    if section.get("mode", "wechat_only") not in OPS_MODES:
+        raise SettingsError(f"{where}.mode 只能是 wechat_only（卡照旧全发微信）、hybrid（微信一行提醒，工作台看图点按钮）"
+                            "或 console_first（只在工作台审批，微信隔一阵提醒一次待办）")
+    if "host" in section and not ops_host_ok(section["host"]):
+        raise SettingsError(f"{where}.host 只能是本机（127.0.0.1）或家里内网 / Tailscale 的地址（10.x、192.168.x、100.x …），"
+                            "不能是 0.0.0.0，也不能是公网地址")
+    _int(section.get("port"), 8765, 1024, 65535, "ops_console.port")
+    if not _ops_url_ok(section.get("public_url", "")):
+        raise SettingsError(f"{where}.public_url 要是 http:// 或 https:// 开头的地址（手机上打开工作台用的，不带账号密码和 ? 后面的东西），"
+                            "或者留空")
+    _int(section.get("session_hours"), 12, 1, 168, "ops_console.session_hours")
+    _int(section.get("refresh_sec"), 5, 2, 120, "ops_console.refresh_sec")
+    _int(section.get("remind_minutes"), 10, 1, 240, "ops_console.remind_minutes")
+    _int(section.get("recent_hours"), 6, 1, 72, "ops_console.recent_hours")
+
+
+def ops_console_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.ops_console``: the defaults with what the settings object holds over them.  A section that does
+    not pass ``check_ops_console`` counts as not written (the safe defaults: the console off)."""
+    written = getattr(settings, "ops_console", None)
+    try:
+        check_ops_console(written if written is not None else {})
+    except SettingsError:
+        written = {}
+    return {**OPS_CONSOLE_DEFAULTS, **(written or {})}
+
+
 def load(config_file: Optional[Path] = None) -> Settings:
     base = home()
     path = Path(config_file) if config_file else base / "config.json"
@@ -736,6 +826,9 @@ def load(config_file: Optional[Path] = None) -> Settings:
     router = section.get("router")
     if router is not None:
         check_router(router)
+    ops = section.get("ops_console")
+    if ops is not None:
+        check_ops_console(ops)
     provider = provider_of(config)
     if (router or {}).get("fast_thinking") == "low" and provider["max_tokens"] <= THINKING_BUDGET_MIN:
         raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{THINKING_BUDGET_MIN}）：router.fast_thinking 写了 low")
@@ -770,6 +863,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                 "critic_max_retries"),
         critic={**CRITIC_DEFAULTS, **(critic or {})},
         router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
+        ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},
         **switches)
 
 

@@ -169,6 +169,15 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 
   `/tr` 最多 261 个字符，所以只写 `.cmd` 的路径；命令、配置和日志在 `tools\report\weekly-report.cmd` 里（`WEBOT_PYTHON` 和 worker 的一样）。它的输出追加到 `%USERPROFILE%\.claude-relay\logs\weekly-report.log`（只有个数和路径，没有名字）。立刻试一次：`schtasks /run /tn "webot weekly report"`。
 
+### 9. 审批工作台（P14，2026-12-16，`agent.ops_console`）
+
+助手（`src.agent.watch`）自己开的一个私有网页：待批的确认卡带大图、勾选批准、驳回并记原因、改话术重新预览、点选对图、选项拍板。批准和取消照样走「执行 N 的 …」「取消 N 的 …」那一道门，和在微信里回完全一样；两边是同一张卡，谁先办算谁的，不会办两次。每一项批准 / 驳回 / 修改（微信里的也算）记进 `agent.db` 的 `feedback_events`，给以后的记忆和信任阶梯用。
+
+- 开：`config.json` 的 `agent` 里加 `"ops_console": {"enabled": true, "host": "<这台电脑的 Tailscale 地址 100.x.x.x>", "port": 8765, "mode": "hybrid"}`，重启助手；窗口里出现「工作台开好了：http://…/ops/」。`host` 只能是本机、家里内网或 Tailscale 的地址（不能 0.0.0.0、不能公网）；从别的地方连进来的请求一律 403。只想在这台电脑上用就不写 `host`（127.0.0.1）。
+- 登录：店主在微信里给助手发「工作台」，回一条地址和一次性登录链接（10 分钟内、只能用一次）；或者在这台电脑上 `python -X utf8 -m src.agent.ops --token` 看口令，在登录页输入。`--new-token` 换口令（所有登录作废，要重启助手）；`--status` 看开没开。口令和签名密钥在 `%USERPROFILE%\.claude-relay\agent\ops_token`、`ops_secret`。
+- `mode`：`wechat_only`（默认，卡照旧全发微信，工作台同步显示）；`hybrid`（每张卡在微信里只有一行，图和按钮在工作台）；`console_first`（微信里不再一张卡一条，最多每 `remind_minutes`（默认 10）分钟一条「【待办 N 张】」）。三种模式下微信里回「执行 N」「看 N」「待办」都照常；工作台没开起来（端口被占）时自动退回 `wechat_only`，卡不会丢。
+- 其余：`public_url`（手机打开的地址，经网关反代时写；不写就是 `http://host:port/ops/`）、`session_hours` 12、`refresh_sec` 5、`recent_hours` 6。
+
 ## 三、在那台电脑上跑一遍的清单
 
 每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。
