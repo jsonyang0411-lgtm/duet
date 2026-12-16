@@ -28,6 +28,9 @@
       "ship_candidate_groups": 2,      # a parcel whose creator has no dossier: this many chats of the most recently active
       "ship_candidate_recent": 50,     # ``ship_candidate_recent`` whose names look like her nickname go to the operator (0 = none)
       "platform_alert_hours": 2,       # a platform whose login is lost is told to the operator once in this many hours
+      "platform_alert_max_hours": 12,  # 2026-12-16: an outage that lasts is told again after 2, 4, 8 … hours, never further
+                                  # apart than this (0 = always ``platform_alert_hours``); never inside the quiet hours: told
+                                  # once when they end if it is still down
       "platform_probe_minutes": 10,    # how often a platform that is down is asked again (read only; 0 = only by what the looks see)
       "read_cache_sec": 45,            # orders / her_orders / returns / products: the same question within these seconds is
                                   # answered from memory (readcache.py; cleared whenever something is carried out; 0 = off)
@@ -138,6 +141,8 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             # P8 (each one a typed field of ``Settings`` below)
             "continue_on_unverified_independent": True, "signed_hello_skip_days": 7, "ship_candidate_groups": 2,
             "ship_candidate_recent": 50, "platform_alert_hours": 2.0, "platform_probe_minutes": 10,
+            # 2026-12-16 (a typed field too)
+            "platform_alert_max_hours": 12.0,
             # P8.5 (typed fields as well; tools/assistant/assist.py reads the three sheet_* ones out of config.json itself)
             "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0,
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
@@ -223,6 +228,7 @@ class Settings:
     ship_candidate_groups: int = 2                     # ships.candidates: how many chats are suggested (0 = off)
     ship_candidate_recent: int = 50                    # … out of this many recently active chats
     platform_alert_hours: float = 2.0                  # health.PlatformHealth: one alert per platform in this window
+    platform_alert_max_hours: float = 12.0             # … that doubles while the outage lasts, up to this (0 = no doubling)
     platform_probe_minutes: int = 10                   # … and how often a platform that is down is asked again (0 = never)
     read_cache_sec: float = 45.0                       # assist_tools.run_cached: the page-walking reads' short memory (0 = off)
     sheet_fast_sec: float = 60.0                       # assist.py sheet: the hat index's time for every 6 rows (0 = no local sheet)
@@ -576,6 +582,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
     alert_hours = section.get("platform_alert_hours")
     if alert_hours is not None and (not _real(alert_hours) or not 0 <= alert_hours <= 48):
         raise SettingsError("config.json 的 agent.platform_alert_hours 要是 0 到 48 的小时数（0 = 每次都提醒）")
+    alert_max = section.get("platform_alert_max_hours")
+    if alert_max is not None and (not _real(alert_max) or not 0 <= alert_max <= 72):
+        raise SettingsError("config.json 的 agent.platform_alert_max_hours 要是 0 到 72 的小时数（0 = 不拉长，一直按 "
+                            "platform_alert_hours 的间隔提醒）")
     seconds = {}
     for key, low, high, unit in (("read_cache_sec", 0, 600, "秒（0 = 不记）"), ("sheet_fast_sec", 0, 900, "秒（0 = 不限时、不出本地简版）"),
                                  ("sheet_fetch_timeout_sec", 1, 30, "秒")):
@@ -629,6 +639,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
         ship_candidate_recent=_int(section.get("ship_candidate_recent"), DEFAULTS["ship_candidate_recent"], 1, 200,
                                    "ship_candidate_recent"),
         platform_alert_hours=float(DEFAULTS["platform_alert_hours"] if alert_hours is None else alert_hours),
+        platform_alert_max_hours=float(DEFAULTS["platform_alert_max_hours"] if alert_max is None else alert_max),
         platform_probe_minutes=_int(section.get("platform_probe_minutes"), DEFAULTS["platform_probe_minutes"], 0, 240,
                                     "platform_probe_minutes"),
         read_cache_sec=seconds["read_cache_sec"], sheet_fast_sec=seconds["sheet_fast_sec"],

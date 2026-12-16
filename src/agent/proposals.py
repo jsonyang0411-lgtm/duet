@@ -172,7 +172,7 @@ def parse_line(text) -> Optional[Tuple[str, int, Optional[List[int]]]]:
 @dataclass
 class Handled:
     text: str          # what the operator reads
-    note: str          # the same facts for the model (no secrets)
+    note: str          # the same facts for the model (no secrets; the 口令 and her link since 2026-12-16: kinds.MODEL_SEES)
     states: tuple = ()  # the final state of every item an approval carried out (「done」「failed」「unknown」 …)
 
 

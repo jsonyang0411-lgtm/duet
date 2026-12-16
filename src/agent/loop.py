@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from . import metrics
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
+from .kinds import unlogged
 from .settings import PLAYBOOK_DIR, concurrency_of
 from .words import CARD_MARK
 
@@ -231,7 +232,7 @@ class Session:
                     raise
             if handled is not None:
                 self.last_handled = handled
-                self.log({"event": "handled", "note": handled.note})        # (never ``text``: it carries 口令 and links)
+                self.log({"event": "handled", "note": unlogged(handled.note)})  # (never ``text``, nor the note's 口令 and links)
                 if handled.note:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
                 return clean_terminal(handled.text)

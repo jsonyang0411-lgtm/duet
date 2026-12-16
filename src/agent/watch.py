@@ -140,14 +140,19 @@ OPEN_MARK = HOW_TO.split("{b}")[1]                  # (the card's last line, whi
 BARE_APPROVAL_WINDOW_SEC = 1800.0                   # bare 1-word approval/cancel only targets one unambiguous fresh card
 HEARTBEAT_SEC = 120.0                               # read-only relay poll while a model turn is running; <= 0 in config disables
 _CARD_COMMANDS = {"待办": "list", "看卡": "list", "待确认": "list",
-                  "清旧卡": "old", "取消旧卡": "old", "清全部卡": "all", "取消全部卡": "all"}
+                  "清旧卡": "old", "取消旧卡": "old", "清全部卡": "all", "取消全部卡": "all",
+                  # (2026-12-16: the ways he says it that went to the model; 「全部取消」「取消全部」 quoting a card are that
+                  #  card's 「取消 N」: ``_QUOTE_CANCEL``, checked first)
+                  "清空确认卡": "all", "清确认卡": "all", "清空待确认": "all", "清空待办": "all", "清空卡": "all",
+                  "清卡": "all", "全部取消": "all", "取消全部": "all"}
 _QUOTE_BUNDLE = re.compile(r"^(?:确认卡\s*#([1-9][0-9]{0,5})|回「执行\s*([1-9][0-9]{0,5})」"   # (P12: the header, the 「（续）」 line
                            r"|(?![0-9]+\. )[^ \n][^\n]*｜「取消\s*([1-9][0-9]{0,5})」)", re.M)  #  of a later part, the how-to
                                                                                      #  line; never an item's own line)
 SUMMARY_KEPT = "助手看{label}时写的总结（确认卡已经发给店主了，这段没有发：他问起再用）："   # P12 compact: not sent after a card
 CONTINUED = "确认卡 #{b}（续）"                      # P12: the second line of every later part of a card cut in parts
 _QUOTE_APPROVE = {"执行", "執行", "建", "发", "确认", "確認", "通过", "批准", "执行吧", "建吧", "发吧"}
-_QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "不做", "跳过", "不用做", "取消吧", "不做吧", "跳过吧", "不用做吧"}
+_QUOTE_CANCEL = {"取消", "不发", "不建", "不用", "不做", "跳过", "不用做", "取消吧", "不做吧", "跳过吧", "不用做吧",
+                 "全部取消", "取消全部"}          # (the last two quoting a card: that card whole; unquoted: every card)
 _CN_ITEM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6",
             "七": "7", "八": "8", "九": "9", "十": "10", "十一": "11", "十二": "12"}
 _ITEM_NUMBER = r"(?:[1-9][0-9]{0,8}|十二|十一|十|[一二三四五六七八九])"     # (P8.6: 「1234」 = the items 1, 2, 3 and 4 written together)
@@ -418,7 +423,8 @@ class Watcher(Marking):
         self._shutdown = False
         # which platform is logged out, told once, and what waits for it (``health.py``; the state is ``watch.json``'s)
         self.health = health_mod.PlatformHealth(self.state["platform_health"], self._state_lock,
-                                                float(getattr(settings, "platform_alert_hours", 2.0)))
+                                                float(getattr(settings, "platform_alert_hours", 2.0)),
+                                                float(getattr(settings, "platform_alert_max_hours", 0.0) or 0.0))
         self.probe: Optional[Callable[[str], Optional[bool]]] = lambda platform: health_mod.probe(self.settings, platform)
         self._held: Dict[str, float] = {}                       # due chats that wait for a place in the hour's allowance: the time (monotonic) they may go
         self._polled = float("-inf")                            # when (monotonic) the feed was last polled (``_between`` does not poll twice in a second)
@@ -595,7 +601,8 @@ class Watcher(Marking):
             self._recent()
         if self.admin_dirty:
             self._kick_operator()
-        self._health_probe()
+        self._health_owed()                                          # (2026-12-16: what the quiet hours held back, told
+        self._health_probe()                                         #  before a probe of the same step may alert again)
         self._run_due()                                              # (P10: the chats first: a parcel never goes before her)
         with self._state_lock:
             self._bg_dirty = False
@@ -1951,10 +1958,36 @@ class Watcher(Marking):
             if look.get("ref") and context.marking.get("by") == "look":
                 hold, label = look, str(look.get("label") or "")
         why = scrub(plain(why))[:health_mod.WHY_MAX]
-        if self.health.note_down(platform, self.clock(), hold=hold, why=why, quiet=quiet):
-            self.tell(health_mod.alert_text(platform, why, label, self.health.window / 3600.0))
+        night, owed = self._alert_quiet(), self.health.owes(platform)
+        if self.health.note_down(platform, self.clock(), hold=hold, why=why, quiet=quiet, night=night):
+            self.tell(self._alert_words(platform, why, label, overnight=owed))  # (owed: the night's, told by a look first)
             self.log(f"{health_mod.PLATFORMS[platform]}掉线了，告诉了店主")
+        elif not owed and self.health.owes(platform):                   # (once, not at every probe of the night)
+            self.log(f"{health_mod.PLATFORMS[platform]}掉线了：静默时段，等结束了还没恢复再告诉店主")
         self._save()
+
+    def _alert_quiet(self) -> bool:
+        """2026-12-16: is it the quiet hours (``autonomy.in_quiet``, the operator's own window and switch), when no platform
+        alert is sent to him (it is owed: ``_health_owed`` gives it once they are over, if the platform is still down)?"""
+        with self._state_lock:
+            return autonomy_mod.in_quiet(self.settings, self.state, self.clock(), "")
+
+    def _alert_words(self, platform: str, why: str, label: str = "", overnight: bool = False) -> str:
+        with self._state_lock:
+            window = scheduler_mod.quiet_window(autonomy_mod.effective(self.settings, self.state)["quiet_hours"])
+        return health_mod.alert_text(platform, why, label, self.health.next_gap(platform) / 3600.0,
+                                     self.health.cap / 3600.0, quiet_hours=window is not None, overnight=overnight)
+
+    def _health_owed(self) -> None:
+        """The quiet hours are over: each platform whose alert they held back and that is still down is told once now."""
+        if self.stopping or not any(self.health.owes(p) for p in self.health.down()) or self._alert_quiet():
+            return                                                   # (every step: the clock is read only when one is owed)
+        owed = self.health.take_owed(self.clock())
+        for platform, why in owed:
+            self.tell(self._alert_words(platform, why, overnight=True))
+            self.log(f"{health_mod.PLATFORMS[platform]}静默时段里掉线、到现在还没恢复：告诉了店主")
+        if owed:
+            self._save()
 
     def _platform_up(self, platform: str) -> None:
         """A platform answers again: the chats that waited for it are queued again (each look is told what it waited for),
@@ -1976,8 +2009,8 @@ class Watcher(Marking):
                     p["again"] = True
                 p["resume"] = platform
                 queued += 1
-        if got["told"] or queued:
-            self.tell(health_mod.recovered_text(platform, queued))
+        if got["told"] or (queued and not self._alert_quiet()):     # (2026-12-16: an outage he never heard of, back in
+            self.tell(health_mod.recovered_text(platform, queued))   #  the quiet hours: its chats go on, nothing is said)
         self.log(f"{health_mod.PLATFORMS[platform]}恢复了，{queued} 个聊天重新排上")
         self._save()
 
@@ -2471,8 +2504,8 @@ class Watcher(Marking):
             kind, text, images = line.get("kind"), line.get("text"), []
             if kind in ("text", "link") and isinstance(text, str) and text.strip():
                 card_action = _parse_card_command(text)
-                if card_action is not None:
-                    return self._manage_cards(card_action)
+                if card_action is not None and resolve_quoted_approval(text, line.get("quote")) is None:
+                    return self._manage_cards(card_action)                    # (quoting a card: 「全部取消」 is that card's)
                 own = parse_autonomy_cmd(text)
                 if own is not None:
                     return self._autonomy_cmd(own)

@@ -40,10 +40,14 @@ def test_the_koulin_and_the_links_of_an_execution_are_not_in_the_trajectory(tmp_
     assert not out.error, out.text
     shown = session.turn("执行 1")
     assert "KOULIN8899" in shown and "SECRETLINK" in shown                     # the operator has them
+    told = json.dumps(session.history, ensure_ascii=False)                     # (2026-12-16: the model reads them too,
+    assert "口令 KOULIN8899" in told and "token=SECRETLINK" in told             #  to fill a form or write her reply;
+    assert "达人合作7-x" not in told and "77001" not in told                    #  the plan's name and id stay his)
     log = log_text(session)
     assert "KOULIN8899" not in log and "SECRETLINK" not in log and "达人合作7-x" not in log
     event = [json.loads(l) for l in log.splitlines() if '"handled"' in l][0]
     assert event["event"] == "handled" and "text" not in event and "款数 3" in event["note"]
+    assert "口令（不记）" in event["note"] and "专属链接（不记）" in event["note"]
 
 
 def test_a_receivers_name_address_and_phone_are_masked_in_every_logged_call(tmp_path, monkeypatch):

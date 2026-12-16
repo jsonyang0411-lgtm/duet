@@ -74,13 +74,34 @@ _PICTURE_WRITE = re.compile(r": (?:图片换成|新增图片) ")
 PICTURES_NAMED = 3                               # compact: the pictures put in, named by file (the rest counted)
 OVERWRITE = "（覆盖了原来的内容）"
 KIND_WORDS = {".xlsx": "表格变更", ".xls": "表格变更", ".pptx": "PPT 变更", ".docx": "文档变更"}
+OVER_SIDE_MAX = 60               # compact: each side of an overwrite (the old, the new) at most this long on the card
+_OVER = re.compile(r"^(?P<cell>[^:：]{1,40}: )「(?P<old>.*?)」 → (?P<new>.*)" + re.escape(OVERWRITE) + r"$")
+
+
+def _side(value: str) -> Tuple[str, bool]:
+    """One side of an overwrite as a compact card shows it: ``(text, cut)``."""
+    return (value, False) if len(value) <= OVER_SIDE_MAX else (value[:OVER_SIDE_MAX] + "…", True)
+
+
+def short_overwrite(write: str) -> str:
+    """2026-12-16: an overwrite on a compact card, each side cut to ``OVER_SIDE_MAX`` characters with 「…」 (the whole of
+    both is in the file that goes with the card, and in the record beside it).  A line of another shape: as it is."""
+    found = _OVER.match(write)
+    if not found:
+        return write
+    old, cut_old = _side(found.group("old"))
+    new = found.group("new")
+    quoted = len(new) >= 2 and new.startswith("「") and new.endswith("」")
+    new, cut_new = _side(new[1:-1] if quoted else new)
+    new = f"「{new}」" if quoted else new
+    return f"{found.group('cell')}「{old}」 → {new}{OVERWRITE}" + ("（全文见附件）" if cut_old or cut_new else "")
 
 
 def compact_lines(record: dict) -> List[str]:
     """P12 (``agent.card_style`` compact): the same record in a few lines.  One line counts it (where it came from, the new
     cells and the rows they are in, the texts changed, the pictures put in, how many old contents were overwritten); then
-    only what needs his eye, one by one: every overwrite (in full) and every warning.  The record beside the file keeps
-    every write; the file itself goes with the card."""
+    only what needs his eye, one by one: every overwrite (each side cut at ``OVER_SIDE_MAX``: ``short_overwrite``) and
+    every warning.  The record beside the file keeps every write; the file itself goes with the card."""
     writes = [str(w) for w in record.get("writes") or []]
     over = [w for w in writes if w.endswith(OVERWRITE)]
     cells = [_CELL.match(w) for w in writes]
@@ -101,7 +122,7 @@ def compact_lines(record: dict) -> List[str]:
     parts.append(f"覆盖 {len(over)} 处" if over else "无覆盖")
     what = KIND_WORDS.get(Path(str(record.get("file") or "")).suffix.lower(), "文件变更")
     lines = [f"{what}：由「{str(record.get('source') or '？')}」填出，" + "、".join(parts) + "（详见附件）"]
-    lines += [f"  覆盖：{w}" for w in over[:SHOWN_WRITES]]
+    lines += [f"  覆盖：{short_overwrite(w)}" for w in over[:SHOWN_WRITES]]
     if len(over) > SHOWN_WRITES:
         lines.append(f"  ……还有 {len(over) - SHOWN_WRITES} 处覆盖：发之前请打开文件看一眼")
     lines += [f"  副本里没有或者变了样：{w}" for w in record.get("warnings") or []]
