@@ -26,13 +26,17 @@ HELP_TEXT = "\n".join([
     "· 状态：待批单、本场已加预算与降 ROI 次数",
     "· 采用率 / 采用率 全部 / 采用率 2026-12-12：参谋建议采用率与按模型对比",
     "· 采纳 A1 [原因] / 不采纳 A1 [原因]：回填口头建议结果",
+    "· 可在口令前写「乘方」或「全域」，同场景多计划再带大计划 ID",
     "· 放量 100 1.5 短檐（或「画面」投直播间画面）：放量追投出待批卡",
+    "· 铺底 100 6 画面（或视频关键词）：按铺底止损线跟踪",
     "· 叠投 100 2,2.5,3 短檐（或「画面」）：一次出多条放量卡（最多 6 条）",
     "· 重建 #15：按原参数出「关停 + 新建」两张卡（支持画面任务）",
-    "· 控本 100 4.5 短檐：控成本净 ROI 追投",
-    "· 起量 200 2：一键起量",
-    "· 关 #15 / 暂停 #15 / 开启 #15",
-    "· 加预算 #24 200 / 改预算 #24 100 / 改ROI 21.5",
+    "· 控本 100 4.5 短檐：乘方看综合营销 ROI，全域看净 ROI。按成交出价用「控本 200 出价 30 短檐」",
+    "· 起量 200 2 / 改起量 300 3 / 改起量预算 300 / 改起量时长 3 / 结束起量",
+    "· 改起量或结束起量可在动作后加起量任务 ID；省略时须只有一条在调控",
+    "· 单独出价 #24 30 / 搜索抢首屏 200 4.5（日预算、ROI）",
+    "· 结束 #15 / 暂停 #15 / 开启 #15 / 改时长 #15 2 / 改ROI #15 4.5",
+    "· 加预算 #24 200 / 改预算 #24 100 / 改出价 #24 30 / 改ROI 21.5",
     "审批：确认 Q1｜确认 Q1-Q3｜确认 Q1 Q3｜拒绝 Q1｜强关 Q1（「同意 Q1」也行；语音与不带单号的「好的」无效）",
 ])
 
@@ -163,6 +167,18 @@ def normalize_command_body(text: str) -> str:
     return " ".join(parts)
 
 
+def command_target(text: str) -> tuple:
+    """群指令、守护门和参谋使用同一份场景前缀。"""
+    body = normalize_command_body(text)
+    match = re.match(r"^(乘方|全域)\s*(?:(\d{6,24})\s+)?", body)
+    if not match:
+        return {}, body
+    target = {"scene": "overall" if match[1] == "乘方" else "uni"}
+    if match[2]:
+        target["plan_id"] = match[2]
+    return target, normalize_command_body(body[match.end():])
+
+
 def parse_approval(text: str) -> Optional[Dict[str, Any]]:
     """整行解析显式审批码；不是审批格式返回 ``None``，是审批格式但编号非法返回带 ``error`` 的字典。
 
@@ -250,7 +266,8 @@ def _register(store: Any, plan: Dict[str, Any], group_id: str = "") -> None:
 
 
 def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], video: str = "",
-                source: str = "fast", videos: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+                source: str = "fast", videos: Optional[List[str]] = None,
+                target: Optional[dict] = None) -> List[Dict[str, Any]]:
     """叠投：同一素材按多个时长各出一张放量追投卡。素材二选一：``video``（单个 ID / 标题关键词 / 「画面」）
     或 ``videos``（视频 ID 列表，每张卡都挂这一整组）。"""
     if not 1 <= len(durations) <= MAX_STACK:
@@ -260,12 +277,16 @@ def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], 
     if bool(video) == bool(ids):
         raise ValueError("素材要传 video（单个视频 ID、标题关键词或「画面」）或 videos（视频 ID 列表）其中一个，不能都传也不能都不传")
     material = {"videos": ids} if ids else _video_param(video)
+    target = target or {}
     plans = []
     for index, duration in enumerate(durations, 1):
         params = {"mode": "nobid", "budget": budget, "duration": duration, "stack": True,
-                  "name_suffix": f"-{index}", **material}
+                  "name_suffix": f"-{index}", **material, **target}
         plan = engine.prepare("heat_start", params, source=source)
-        _register(store, plan)
+        if index == 1:
+            target = {"plan_id": plan["live_plan_id"], "scene": plan["scene"]}
+            if "video_keyword" in material:
+                material = {"videos": plan["videos"], "video_title": video}
         plans.append(plan)
     group_id = f"stack-{plans[0]['plan_id']}"
     for plan in plans:
@@ -275,28 +296,30 @@ def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], 
     return plans
 
 
-def rebuild_plans(engine: Any, store: Any, ref: str, source: str = "fast") -> List[Dict[str, Any]]:
-    spec = engine.inspect_task_for_rebuild(ref)
-    stop = engine.prepare("heat_stop", {"task": spec["task_id"]}, source=source)
-    _register(store, stop)
+def rebuild_plans(engine: Any, store: Any, ref: str, source: str = "fast", target: Optional[dict] = None) -> List[Dict[str, Any]]:
+    spec = engine.inspect_task_for_rebuild(ref, **(target or {}))
+    target = {"plan_id": spec["plan_id"], "scene": spec["scene"]}
+    stop = engine.prepare("heat_stop", {"task": spec["task_id"], **target}, source=source)
     material = spec.get("material") or "video"
-    params: Dict[str, Any] = {"mode": "custom" if spec["mode"] != "nobid" else "nobid",
+    params: Dict[str, Any] = {**target, "mode": "custom" if spec["mode"] != "nobid" else "nobid",
                               "budget": spec["budget_yuan"], "material": material,
                               "video_title": spec.get("video_title") or "",
                               "avoid_name": spec.get("name") or ""}
     if material != "live":
-        params["videos"] = [spec["video_id"]]
+        params["videos"] = spec["video_ids"]
     if spec["mode"] == "nobid":
         params["duration"] = spec["duration_hours"]
+        params["pudi"] = "铺底" in spec["name"]
     elif spec["mode"] == "custom_net_roi":
         params.update(goal="net-roi", roi=spec["target_roi"])
     else:
         params.update(goal="deal", bid=spec["bid_yuan"])
     start = engine.prepare("heat_start", params, source=source)
+    if spec["scene"] == "overall" and (stop["preview_only"] or start["preview_only"]):
+        raise ValueError("乘方重建包含尚未开放执行的试用操作，未登记关停或新建卡")
     group_id = f"rebuild-{stop['plan_id']}"
+    _register(store, stop, group_id=group_id)
     _register(store, start, group_id=group_id)
-    if store is not None:
-        store.register(stop, group_id=group_id, source=source)
     stop["group_id"] = start["group_id"] = group_id
     return [stop, start]
 
@@ -333,7 +356,10 @@ def _stack_card(items: List[Dict[str, Any]]) -> str:
     first = items[0]["card_text"]
     params = _STACK_PARAMS.search(first)
     head = f"叠投 {len(items)} 条"
-    detail = "，".join(x for x in (_stack_target(first), f"每条预算 ¥{params.group(1)}" if params else "") if x)
+    scope = re.search(r"｜((?:乘方|全域)·大计划 \d+)$", first.splitlines()[0])
+    detail = "，".join(x for x in (_stack_target(first), scope[1] if scope else "", f"每条预算 ¥{params.group(1)}" if params else "") if x)
+    if params and scope:
+        detail += f"，合计 ¥{float(params[1]) * len(items):g}"
     lines = [f"{head}：{detail}" if detail else head]
     for item in items:
         card = item["card_text"]
@@ -347,7 +373,8 @@ def _stack_card(items: List[Dict[str, Any]]) -> str:
     consecutive = len(nums) == len(items) and all(b - a == 1 for a, b in zip(nums, nums[1:]))
     ref = f"Q{nums[0]}-Q{nums[-1]}" if consecutive else " ".join(item["plan_id"] for item in items)
     ttl = _CARD_TTL.search(first)
-    lines.append(f"回复「确认 {ref}」全部执行，也可单张确认" + (f"；{ttl.group(1)} 分钟有效" if ttl else ""))
+    if not any("仅预览，试用操作" in item["card_text"] for item in items):
+        lines.append(f"回复「确认 {ref}」全部执行，也可单张确认" + (f"；{ttl.group(1)} 分钟有效" if ttl else ""))
     return "\n".join(lines)
 
 
@@ -399,7 +426,7 @@ def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast"
 
 
 def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[FastResult]:
-    body = normalize_command_body(text)
+    target, body = command_target(text)
     if body in ("", "帮助", "help", "?"):              # body 已 NFKC，全角「？」在这里是半角
         return FastResult(HELP_TEXT)
     if body == "体检":
@@ -412,7 +439,7 @@ def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[F
         lines += [f"· 问题：{p}" for p in report.get("problems") or []]
         return FastResult("\n".join(lines))
     if body in ("查数", "查数 实时"):
-        snap = engine.snapshot(fresh=body.endswith("实时"), png="auto")
+        snap = engine.snapshot(fresh=body.endswith("实时"), png="auto", **target)
         return FastResult(snap["summary_text"], png_path=snap.get("png_path") or "")
     if body == "状态":
         pending = store.pending() if store is not None else []
@@ -436,39 +463,55 @@ def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[F
     if not parts:
         return None
     cmd, args = parts[0], parts[1:]
-    plan: Optional[Dict[str, Any]] = None
-    if cmd == "放量" and len(args) == 3:
-        plan = engine.prepare("heat_start", {"mode": "nobid", "budget": _number(args[0], "预算"),
-                                             "duration": _number(args[1], "时长"), **_video_param(args[2])}, source=source)
+    if cmd in ("放量", "铺底") and len(args) == 3:
+        action = "heat_start"
+        params = {"mode": "nobid", "budget": _number(args[0], "预算"), "duration": _number(args[1], "时长"),
+                  "pudi": cmd == "铺底", **_video_param(args[2])}
     elif cmd == "叠投" and len(args) == 3:
         durations = [_number(x, "时长") for x in re.split(r"[,，、/]+", args[1]) if x.strip()]
-        plans = stack_plans(engine, store, _number(args[0], "预算"), durations, args[2], source=source)
+        plans = stack_plans(engine, store, _number(args[0], "预算"), durations, args[2], source=source, target=target)
         return FastResult(cards_text(plans), plans=plans)
     elif cmd == "重建" and len(args) == 1:
-        plans = rebuild_plans(engine, store, _task(args[0]), source=source)
+        plans = rebuild_plans(engine, store, _task(args[0]), source=source, target=target)
         return FastResult(_cards_text(plans), plans=plans)
-    elif cmd == "控本" and len(args) == 3:
-        plan = engine.prepare("heat_start", {"mode": "custom", "goal": "net-roi", "material": "video",
-                                             "budget": _number(args[0], "预算"), "roi": _number(args[1], "净 ROI"),
-                                             **_video_param(args[2])}, source=source)
-    elif cmd == "起量" and len(args) == 2:
-        plan = engine.prepare("boost_start", {"budget": _number(args[0], "预算"), "duration": _number(args[1], "时长"),
-                                              "name": f"起量-{engine.now().strftime('%H%M')}", "target": "buy"}, source=source)
-    elif cmd in ("关", "关停", "暂停", "开启") and len(args) == 1:
-        if cmd in ("关", "关停"):
-            plan = engine.prepare("heat_stop", {"task": _task(args[0])}, source=source)
-        else:
-            plan = engine.prepare("heat_switch", {"task": _task(args[0]), "to": "off" if cmd == "暂停" else "on"},
-                                  source=source)
-    elif cmd == "加预算" and len(args) == 2:
-        plan = engine.prepare("heat_edit", {"task": _task(args[0]), "add_budget": _number(args[1], "加预算金额")},
-                              source=source)
-    elif cmd == "改预算" and len(args) == 2:
-        plan = engine.prepare("heat_edit", {"task": _task(args[0]), "budget": _number(args[1], "预算")}, source=source)
+    elif cmd == "控本" and (len(args) == 3 or (len(args) == 4 and args[1] == "出价")):
+        action = "heat_start"
+        goal = ({"goal": "deal", "bid": _number(args[2], "成交出价")} if len(args) == 4 else
+                {"goal": "net-roi", "roi": _number(args[1], "目标 ROI")})
+        params = {"mode": "custom", "budget": _number(args[0], "预算"), **goal, **_video_param(args[-1])}
+    elif cmd in ("起量", "一键起量") and len(args) == 2:
+        action = "boost_start"
+        params = {"budget": _number(args[0], "预算"), "duration": _number(args[1], "时长"),
+                  "name": f"起量-{engine.now().strftime('%H%M')}", "target": "buy"}
+    elif cmd in ("改起量", "改起量预算", "改起量时长"):
+        keys = {"改起量": ("budget", "duration"), "改起量预算": ("budget",), "改起量时长": ("duration",)}[cmd]
+        if len(args) not in (len(keys), len(keys) + 1):
+            return None
+        action = "boost_edit"
+        params = {"task": args[0]} if len(args) > len(keys) else {}
+        params.update({k: _number(v, cmd) for k, v in zip(keys, args[-len(keys):])})
+    elif cmd == "结束起量" and len(args) <= 1:
+        action, params = "boost_stop", ({"from": args[0]} if args else {})
+    elif cmd in ("搜索抢首屏", "抢首屏") and len(args) == 2:
+        action = "search_boost_start"
+        params = {"budget": _number(args[0], "日预算"), "roi": _number(args[1], "目标 ROI"),
+                  "name": f"搜索抢首屏-{engine.now().strftime('%H%M')}"}
+    elif cmd in ("单独出价", "改出价") and len(args) == 2:
+        action, params = "heat_bid", {"task": _task(args[0]), "to": _number(args[1], "成交出价")}
+    elif cmd in ("关", "关停", "结束", "暂停", "开启") and len(args) == 1:
+        action = "heat_switch" if cmd in ("暂停", "开启") else "heat_stop"
+        params = {"task": _task(args[0])}
+        if action == "heat_switch":
+            params["to"] = "off" if cmd == "暂停" else "on"
+    elif cmd in ("加预算", "改预算", "改时长", "改ROI") and len(args) == 2:
+        action = "heat_edit"
+        key = {"加预算": "add_budget", "改预算": "budget", "改时长": "duration", "改ROI": "roi"}[cmd]
+        params = {"task": _task(args[0]), key: _number(args[1], cmd)}
     elif cmd == "改ROI" and len(args) == 1:
-        plan = engine.prepare("plan_roi", {"to": _number(args[0], "目标 ROI")}, source=source)
+        action, params = "plan_roi", {"to": _number(args[0], "目标 ROI")}
     else:
         return None
+    plan = engine.prepare(action, {**params, **target}, source=source)
     _register(store, plan)
     return FastResult(plan["card_text"], plans=[plan])
 
@@ -505,7 +548,8 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
         group_id = row.get("group_id") or ""
         if group_id and group_id in stopped_groups:
             store.mark(plan_id, "skipped", {"why": stopped_groups[group_id]})
-            lines.append(f"⏭ {plan_id} 已跳过：同组 {stopped_groups[group_id]} 未关停成功")
+            reason = "未关停成功" if group_id.startswith("rebuild-") else "结果不确定"
+            lines.append(f"⏭ {plan_id} 已跳过：同组 {stopped_groups[group_id]} {reason}")
             continue
         if verb in ("拒绝", "取消"):
             store.mark(plan_id, "rejected" if verb == "拒绝" else "cancelled")
@@ -535,6 +579,11 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
                     stopped_groups[group_id] = plan_id
             elif code == 42:
                 lines.append(_replayed(store, plan_id, extra))
+            elif extra.get("state") == "uncertain":
+                store.mark(plan_id, "uncertain", extra)
+                lines.append(extra.get("receipt") or message)
+                if group_id:
+                    stopped_groups[group_id] = plan_id
             else:
                 store.mark(plan_id, "failed", {"code": code, "error": message})
                 lines.append(f"❌ {plan_id} 未执行成（{code}）：{message}")

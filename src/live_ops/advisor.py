@@ -32,7 +32,7 @@ from src.agent.base import Ctx, READ, LOCAL, WRITE, Registry, Tool, ToolError, T
 from src.agent.llm import Client, ModelError, cut_long
 from src.agent.words import SCRUBBED
 
-from .commands import cards_text, rebuild_plans, stack_plans
+from .commands import cards_text, command_target, rebuild_plans, stack_plans
 from .settings import ROOT, load_qc_engine
 from .store import ADVICE_CATEGORIES
 
@@ -93,7 +93,7 @@ ACTION_ABOUT = {
     "heat_stop": "结束素材追投（关停，不可恢复）",
     "heat_switch": "暂停或重新开启素材追投",
     "heat_edit": "改素材追投（加预算 / 改预算；duration、bid、roi 一次只改一个）",
-    "heat_bid": "素材追投改出价",
+    "heat_bid": "单独修改成交追投出价；同时改预算与出价用 heat_edit",
     "plan_roi": "大计划改 ROI 目标（降 ROI / 拉 ROI）",
     "boost_start": "新建一键起量",
     "boost_edit": "改一键起量",
@@ -107,11 +107,12 @@ _FROM = "当前值，可不传（程序现读）"
 ACTION_PARAMS: Dict[str, Dict[str, str]] = {
     "heat_start": {
         "mode": "nobid 放量（默认）或 custom 控本",
+        "pudi": "铺底传 true，只用于 nobid，素材关键词中不用加铺底",
         "budget": "元；放量是总预算，控本是日预算",
         "duration": "放量时长，小时，0.5 一档（控本不要）",
-        "goal": "控本才要：deal 按成交出价，net-roi 按净成交 ROI",
+        "goal": "控本才要：deal 按成交出价，net-roi 按 ROI 目标（乘方综合营销 ROI、全域净成交 ROI）",
         "bid": "goal=deal 的成交出价，元",
-        "roi": "goal=net-roi 的目标净成交 ROI",
+        "roi": "goal=net-roi 的目标 ROI",
         "material": "video 视频（默认）或 live 直播间画面（这时不传 videos、video_keyword，别把直播间 ID 填进 videos）",
         "videos": "视频 ID 列表",
         "video_keyword": "视频标题里的词（商品昵称），要正好对上 1 条视频；和 videos 二选一",
@@ -125,7 +126,7 @@ ACTION_PARAMS: Dict[str, Dict[str, str]] = {
     "plan_roi": {"to": "新的 ROI 目标", "from": _FROM},
     "boost_start": {"budget": "元", "duration": "小时", "name": "任务名", "target": "buy 成交 或 popularity 人气"},
     "boost_edit": {"task": "起量任务 ID，可不传", "budget": "改成多少元", "duration": "改成几小时"},
-    "boost_stop": {"from": "起量任务 ID"},
+    "boost_stop": {"from": "起量任务 ID，仅一条调控中时可省略"},
     "search_boost_start": {"budget": "元", "roi": "ROI 目标", "name": "任务名"},
     "search_boost_edit_roi": {"task": "任务 ID", "to": "新的 ROI 目标", "from": _FROM},
     "search_boost_switch": {"task": "任务 ID", "to": "off 暂停，on 继续"},
@@ -134,7 +135,7 @@ ACTION_PARAMS: Dict[str, Dict[str, str]] = {
 
 def _prepare_action_about() -> str:
     lines = ["提案：单条投放动作出待批卡，不执行。action 和 params 照下面填（钱是元，时长是小时；"
-             "各动作都可带 plan_id，不带用默认直播大计划）："]
+             "各动作的 params 可带 plan_id 和 scene（overall 乘方、uni 全域），多计划按运营指定，禁止猜选）："]
     for action, keys in ACTION_PARAMS.items():
         lines.append(f"· {action} {ACTION_ABOUT[action]}：" + "；".join(f"{k} {v}" for k, v in keys.items()))
     return "\n".join(lines)
@@ -178,6 +179,8 @@ def _category_for_action(action: str, params: Dict[str, Any]) -> str:
         return "止损"
     if action == "plan_roi":
         return "调ROI"
+    if action == "heat_bid":
+        return "控本"
     if action.startswith("boost_"):
         return "起量"
     if action.startswith("search_boost_"):
@@ -185,7 +188,7 @@ def _category_for_action(action: str, params: Dict[str, Any]) -> str:
     if action == "heat_start":
         if params.get("mode") == "custom":
             return "控本"
-        return "铺底" if "铺底" in str(params.get("video_keyword") or "") else "叠投"
+        return "铺底" if params.get("pudi") or "铺底" in str(params.get("video_keyword") or "") else "叠投"
     return "其他"
 
 
@@ -195,6 +198,7 @@ class Advisor:
         self.settings, self.engine, self.store = settings, engine, store
         self.client = client or Client(settings)
         self.mono, self.wall = mono, wall
+        self._turn_target: Dict[str, str] = {}
         self.registry = self._build_registry()
         self.ctx = Ctx(settings=settings, session="live-ops-advisor", workspace=Path(settings.workspace))
         self.history: List[Dict[str, Any]] = []
@@ -204,8 +208,19 @@ class Advisor:
         self.day = ""
         self._asked_at = 0.0                       # 这一问开始的 mono 时刻（墙钟预算从这里算，含预读）
 
+    def _target(self, args: dict) -> dict:
+        target = dict(self._turn_target)
+        for key in ("scene", "plan_id"):
+            if key in args:
+                if key in target and target[key] != args[key]:
+                    raise ToolError("与本轮指定的大计划或场景不符，请核对")
+                target[key] = args[key]
+        return target
+
     def _build_registry(self) -> Registry:
         reg = Registry()
+        target_fields = {"scene": {"type": "string", "enum": ["overall", "uni"], "description": "overall 乘方，uni 全域"},
+                         "plan_id": {"type": "string", "description": "运营指定的千川大计划 ID"}}
         qc = load_qc_engine()
 
         def engine_call(fn: Callable[[], Any]) -> ToolResult:
@@ -221,7 +236,7 @@ class Advisor:
 
         def _snapshot(ctx: Ctx, args: dict) -> ToolResult:
             fresh = args.get("fresh") is True
-            return engine_call(lambda: self.engine.snapshot(fresh=fresh))
+            return engine_call(lambda: self.engine.snapshot(fresh=fresh, **self._target(args)))
 
         def _trend(ctx: Ctx, args: dict) -> ToolResult:
             limit = min(24, max(2, int(args.get("limit") or 8)))
@@ -230,15 +245,15 @@ class Advisor:
                 try:
                     for line in file.read_text(encoding="utf-8").splitlines()[-limit:]:
                         row = json.loads(line)
-                        rows.append({k: row.get(k) for k in ("plan_id", "action", "state", "budget_delta_yuan", "at")})
+                        rows.append({k: row.get(k) for k in ("plan_id", "live_plan_id", "scene", "action", "state", "budget_delta_yuan", "at")})
                 except (OSError, ValueError):
                     continue
-            current = self.engine.snapshot(fresh=False)
+            current = self.engine.snapshot(fresh=False, **self._turn_target)
             return ToolResult(json.dumps({"current": current.get("summary_text"), "deltas": current.get("deltas"),
                                           "recent_writes": rows[-limit:]}, ensure_ascii=False))
 
         def _videos(ctx: Ctx, args: dict) -> ToolResult:
-            return engine_call(lambda: self.engine.snapshot(fresh=bool(args.get("fresh"))).get("videos") or [])
+            return engine_call(lambda: self.engine.snapshot(fresh=bool(args.get("fresh")), **self._target(args)).get("videos") or [])
 
         def _ledger(ctx: Ctx, args: dict) -> ToolResult:
             return engine_call(self.engine.ledger)
@@ -290,7 +305,7 @@ class Advisor:
                 if videos is not None and not isinstance(videos, list):
                     raise ValueError("videos 要是视频 ID 列表")
                 plans = stack_plans(self.engine, self.store, float(args["budget"]), durations,
-                                    str(args.get("video") or ""), source="ai", videos=videos)
+                                    str(args.get("video") or ""), source="ai", videos=videos, target=self._target(args))
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
                 what = f"视频 {args['video']}" if args.get("video") else f"{len(videos)} 条素材"
                 self._record_proposal(
@@ -301,7 +316,7 @@ class Advisor:
 
         def _rebuild(ctx: Ctx, args: dict) -> ToolResult:
             def run():
-                plans = rebuild_plans(self.engine, self.store, str(args["ref"]), source="ai")
+                plans = rebuild_plans(self.engine, self.store, str(args["ref"]), source="ai", target=self._target(args))
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
                 self._record_proposal(
                     category="重建", group_id=plans[0].get("group_id", ""), plan_ids=[p["plan_id"] for p in plans],
@@ -326,12 +341,12 @@ class Advisor:
 
         reg.add(Tool("live_doctor", "只读：千川体检（Chrome 端口、账号归属、在投大计划数）。", _schema({}), READ, _doctor))
         reg.add(Tool("live_snapshot", "只读：三表直播快照（整体/主计划自身/分组追投/增量）。fresh=true 强制直连千川。",
-                     _schema({"fresh": {"type": "boolean"}}), READ, _snapshot))
+                     _schema({**target_fields, "fresh": {"type": "boolean"}}), READ, _snapshot))
         reg.add(Tool("live_dashboard_trend", "只读：近期快照增量与最近写操作记录趋势。",
                      _schema({"limit": {"type": "integer"}}), READ, _trend))
         reg.add(Tool("live_videos", "只读：大计划视频素材明细（素材 ID、标题、上传时间 upload_time、消耗、展现、CPM、CTR、成交、净 ROI）。"
                      "看板数据没有上传时间，要按新老挑素材时传 fresh=true。",
-                     _schema({"fresh": {"type": "boolean"}}), READ, _videos))
+                     _schema({**target_fields, "fresh": {"type": "boolean"}}), READ, _videos))
         reg.add(Tool("live_ledger", "只读：本场已用新增预算、降 ROI 次数与写操作账本。", _schema({}), READ, _ledger))
         reg.add(Tool("live_read_note", "只读：读工作区 handbook.md 或 sessions/ 下的复盘笔记。",
                      _schema({"name": {"type": "string"}}), LOCAL, _read_note))
@@ -342,11 +357,11 @@ class Advisor:
         reg.add(Tool("live_prepare_stack", "提案：一键叠投多条放量追投（1–6 个时长），只出待批卡，群里合并成一条消息。"
                      "素材二选一：video 传单个视频 ID 或标题关键词，投直播间画面传「画面」；"
                      "多条素材打包用 videos（视频 ID 列表，每张卡都挂这一整组）——先用 live_videos（fresh=true）按标题和 upload_time 挑出 ID。",
-                     _schema({"budget": {"type": "number"}, "durations": {"type": "array", "items": {"type": "number"}},
+                     _schema({**target_fields, "budget": {"type": "number"}, "durations": {"type": "array", "items": {"type": "number"}},
                               "video": {"type": "string"}, "videos": {"type": "array", "items": {"type": "string"}}},
                              ("budget", "durations")), WRITE, _stack))
         reg.add(Tool("live_prepare_rebuild", "提案：按 #编号 或任务 ID 原参数出「关停 + 新建」同组两张待批卡，不执行。",
-                     _schema({"ref": {"type": "string"}}, ("ref",)), WRITE, _rebuild))
+                     _schema({**target_fields, "ref": {"type": "string"}}, ("ref",)), WRITE, _rebuild))
         reg.add(Tool("live_mark_advice", "记账：运营口语反馈某条口头建议采纳/不采纳时回填结果与原因（带 Qxx 卡的建议不可改）。",
                      _schema({"advice_id": {"type": "string"}, "outcome": {"type": "string", "enum": ["adopted", "rejected"]},
                               "note": {"type": "string"}}, ("advice_id", "outcome")), LOCAL, _mark_verbal))
@@ -358,13 +373,14 @@ class Advisor:
             kind="proposal", category=category, summary=summary, group_id=group_id, plan_ids=plan_ids)
 
     def _prepare_one(self, action: str, params: dict) -> dict:
-        plan = self.engine.prepare(action, params, source="ai")
+        plan = self.engine.prepare(action, {**params, **self._target(params)}, source="ai")
         self.store.register(plan, source="ai")
         self._turn_plan_ids.append(plan["plan_id"])
         lines = plan["card_text"].splitlines()
         self._record_proposal(category=_category_for_action(action, params), plan_ids=[plan["plan_id"]],
                               summary="；".join(lines[1:3])[:120] or lines[0])
         return {"plan_id": plan["plan_id"], "action": action, "expires_at": plan["expires_at"],
+                "live_plan_id": plan["live_plan_id"], "scene": plan["scene"], "preview_only": plan["preview_only"],
                 "summary": lines[1:3]}
 
     def _record_verbal(self, category: str, summary: str) -> bool:
@@ -389,7 +405,9 @@ class Advisor:
     def _prefetch(self) -> str:
         """这一问之前读好的快照和账本（文字块）；读不成说为什么，绝不让这一问失败。"""
         try:
-            data = {"live_snapshot": self.engine.snapshot(fresh=False), "live_ledger": self.engine.ledger()}
+            data = {"live_snapshot": self.engine.snapshot(fresh=False, **self._turn_target), "live_ledger": self.engine.ledger()}
+            if self._turn_target.get("scene"):
+                self._turn_target["plan_id"] = data["live_snapshot"]["plan"]["id"]
             body = json.dumps(data, ensure_ascii=False, default=str)
         except Exception as e:                      # (预读只是省一次来回：读不成就让模型自己调工具)
             return PREFETCH_FAILED.format(why=sanitize_error(getattr(e, "message", e), 60))
@@ -470,6 +488,9 @@ class Advisor:
         """
         self._asked_at = self.mono()
         now_line = self._fresh_session()
+        self._turn_target, _ = command_target(text)
+        if text and not self._turn_target and ("乘方" in text) != ("全域" in text):
+            self._turn_target["scene"] = "overall" if "乘方" in text else "uni"
         self._turn_plan_ids = []
         self._turn_verbal_ids = []
         shrunk = compact.compact(self.history, self._turn_starts())

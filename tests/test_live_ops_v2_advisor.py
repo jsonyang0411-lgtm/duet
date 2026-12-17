@@ -224,12 +224,14 @@ def test_prepare_action_params_match_what_the_engine_reads():
         accepted = _engine_keys(engine_cls, f"_{action}")
         documented = set(keys)
         assert documented <= accepted, (action, documented - accepted)
-        assert accepted - _INTERNAL - {"plan_id"} <= documented, (action, accepted - documented)
+        assert accepted - _INTERNAL - {"plan_id", "scene"} <= documented, (action, accepted - documented)
 
 
 def test_prepare_action_tells_the_model_every_key(rig):
     tool = rig.advisor.registry.get("live_prepare_action")
     shown = tool.about + json.dumps(tool.schema, ensure_ascii=False)
+    for key in ("plan_id", "scene", "overall", "uni"):
+        assert re.search(rf"\b{key}\b", tool.about), key
     for action, keys in ACTION_PARAMS.items():
         assert action in shown
         for key in keys:

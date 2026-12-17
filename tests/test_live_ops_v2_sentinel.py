@@ -176,11 +176,11 @@ def test_report_every_15_min_with_png_and_stops_off_air(rig):
 @pytest.mark.parametrize("code", [76, 77, 79])
 def test_urgent_wall_pause_blocks_commit_and_recovers(rig, code):
     rig.fake.tasks = {NOBID: nobid_task(10.0, 1)}
+    plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
     rig.fake.read_code = code
     rig.sentinel.tick()
     pause = json.loads((rig.ws / ".locks" / "write_pause.json").read_text())
     assert pause["code"] == code and rig.sentinel.state["paused_until"] == rig.wall.t + 300
-    plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
     with pytest.raises(Exception) as caught:
         rig.engine.commit(plan["plan_id"], plan["digest"], APPROVER)
     assert caught.value.code == code and rig.fake.executed() == []
@@ -707,3 +707,12 @@ def test_summary_md_labels_marketing_roi_for_uni_roi_plan(rig):
     rig.fake.plan = copy.deepcopy(REAL_PLAN)
     md = rig.sentinel._summary_md({"day": "2026-12-08"}, rig.engine.snapshot(fresh=True), rig.engine.ledger())
     assert "综合营销" not in md and "支付 ROI 11.42｜ROI 目标 19.15" in md
+
+
+def test_overall_pudi_stop_loss_keeps_plan_and_only_proposes(rig):
+    rig.fake.plan.update(adlabScene=1, scene="overall")
+    rig.fake.tasks = {NOBID: nobid_task(31, 0, "铺底-短檐-100-6h")}
+    confirm_over(rig)
+    row, = rig.store.pending()
+    assert row["source"] == "sentinel" and "乘方·大计划 " + PLAN in row["card_text"]
+    assert NOBID in row["card_text"] and not rig.fake.executed()

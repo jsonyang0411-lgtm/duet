@@ -359,7 +359,7 @@ def _yuan(row: dict, name: str) -> Optional[float]:
 
 
 def _overall_inferred(data: Any) -> bool:
-    """预览结果顶层 ``warnings`` 里有命令行的「乘方推直播间请求体是按全域推断的」警告（boost-start / boost-stop / boost-edit / search-boost-start）。"""
+    """预览结果顶层 ``warnings`` 里有命令行的「乘方推直播间请求体是按全域推断的」警告（起量人气目标、搜索抢首屏新建等）。"""
     warnings = data.get("warnings") if isinstance(data, dict) else None
     return isinstance(warnings, list) and any(isinstance(w, str) and w.startswith("INFERRED for a 乘方") for w in warnings)
 
@@ -404,10 +404,14 @@ def norm_row(row: dict) -> dict:
             duration = seconds / 3600.0
     material_kind = _first(first, ("kind",)) or _first(row, ("material", "material_kind"))
     material = "live" if material_kind in ("room", "live") else ("video" if material_kind else "")
+    video_ids = [_first(m, ("id", "materialId", "legoMid", "videoId")) if isinstance(m, dict)
+                 and m.get("kind") not in ("room", "live") and not m.get("invalid") else "" for m in materials]
     return {
+        "video_ids": video_ids if material != "live" else [],
         "id": _first(row, ("id", "task_id", "materialId", "legoMid")),
         "name": _first(row, ("name", "title")),
         "status": status, "status_text": status_text, "ended": ended,
+        "running": row["status"].get("running") if isinstance(row.get("status"), dict) else None,
         "mode": "nobid" if ("nobid" in mode_text or "放量" in mode_text) else
                 "custom" if ("custom" in mode_text or "控成本" in mode_text) else None,
         "goal": "net-roi" if (net_roi_goal or "净" in goal_text or "net" in goal_text) else
@@ -443,6 +447,52 @@ def norm_row(row: dict) -> dict:
     }
 
 
+def _check_live_preview(command: str, args: list, data: dict, main: dict) -> None:
+    """起量预算与时长各有一个预览项，逐项核对；结束起量的 targetId 是计划 ID。"""
+    items = data.get("items")
+    expected = sum(k in args for k in ("--budget", "--duration")) if command == "boost-edit" else 1
+    if (data.get("overall") != "PREVIEW_ONLY" or data.get("executed") is not False
+            or data.get("platformWrites") != 0 or not isinstance(items, list) or not items
+            or not all(isinstance(item, dict) for item in items)):
+        raise usage(f"{command} 预览结果不完整，不出单")
+    target = args[args.index("--task") + 1] if "--task" in args else main["id"]
+    for item in items:
+        if item.get("unlocated"):
+            raise usage(f"{command} 找不到指定对象，不出单")
+        if item.get("blocked"):
+            state = data.get("state")
+            reason = state[0].get("roiLockedBecause") if (command == "plan-roi" and isinstance(state, list)
+                                                         and state and isinstance(state[0], dict)) else None
+            if command in ("boost-start", "search-boost-start") and isinstance(data.get("checks"), dict):
+                flag = data["checks"].get("createFlag")
+                if isinstance(flag, dict):
+                    create = flag.get("create")
+                    reason = (create.get("reason") if isinstance(create, dict) else None) or flag.get("reason")
+                    if isinstance(reason, str):
+                        reason = " ".join(reason.split())[:100]
+            raise usage(f"{command} 预览被拦，{reason or '当前对象不允许此操作'}，不出单")
+        if item.get("outcome") != "PREVIEW" or item.get("blocked") is not False or item.get("unlocated") is not False:
+            raise usage(f"{command} 预览不可执行（{item.get('outcome')}），请重新查数")
+        if str(item.get("targetId")) != target:
+            raise usage(f"{command} 预览的大计划、场景或任务不匹配，请重新查数")
+    parents = data.get("state") if command == "plan-roi" else [data.get("plan")]
+    if (len(items) != expected or not isinstance(parents, list) or len(parents) != 1
+            or not isinstance(parents[0], dict) or str(parents[0].get("id")) != main["id"]
+            or parents[0].get("scene") != main["scene"] or parents[0].get("marGoal", 2) != 2):
+        raise usage(f"{command} 预览的大计划、场景或任务不匹配，请重新查数")
+    if command in ("boost-stop", "boost-edit", "heat-bid"):
+        task = data.get("task")
+        wanted = args[args.index("--from") + 1] if command == "boost-stop" else target
+        if not isinstance(task, dict) or str(task.get("id")) != wanted:
+            raise usage(f"{command} 预览任务不匹配，请重新查数")
+    if command == "boost-edit":
+        steps = data.get("steps")
+        fields = {key for key in ("budget", "duration") if "--" + key in args}
+        if not isinstance(steps, dict) or set(steps) != fields or any(
+                not isinstance(step, dict) or step.get("outcome") != "PREVIEW" for step in steps.values()):
+            raise usage("起量预览的修改项不匹配，请重新查数")
+
+
 def _rows(data: Any) -> list:
     if isinstance(data, list):
         return [r for r in data if isinstance(r, dict)]
@@ -450,7 +500,8 @@ def _rows(data: Any) -> list:
         if isinstance(data.get("rows"), list):
             return [r for r in data["rows"] if isinstance(r, dict)]
         if isinstance(data.get("listings"), list):
-            return [r for part in data["listings"] for r in _rows(part)]
+            return [dict(r, scene=part["scene"]) if part.get("scene") in ("uni", "overall") else r
+                    for part in data["listings"] for r in _rows(part)]
     return []
 
 
@@ -734,8 +785,17 @@ def _parse_qianchuan_dashboard(raw: dict, mtime: float, max_age_sec: float, now:
     boost_raw = chase.get("boost") if isinstance(chase.get("boost"), list) else []
     video_main = raw.get("videoMain") if isinstance(raw.get("videoMain"), list) else []
     video_assist = raw.get("videoAssist") if isinstance(raw.get("videoAssist"), list) else []
+    if plan["scene"] == "overall":
+        # 乘方 videoMain 已是整体口径，不能再叠加追投，也不能充当基础消耗。
+        videos = [norm_row({"materialId": r["materialId"], "title": r.get("title"), "cost": r.get("cost"),
+                            "orders": r.get("ord"), "impressions": r.get("show"), "clicks": r.get("clk"),
+                            "gmv": r.get("gmv"), "net_gmv": r.get("netGmv"), "net_roi": r.get("roi"),
+                            "ctr": r.get("ctr"), "cpm": r.get("cpm")})
+                  for r in video_main if isinstance(r, dict) and r.get("materialId")]
+    else:
+        videos = _merge_dashboard_videos(video_main, video_assist)
     extra = {
-        "videos": _merge_dashboard_videos(video_main, video_assist),
+        "videos": videos,
         "boost_tasks": [_dashboard_task_row(r) for r in boost_raw if isinstance(r, dict) and r.get("id")],
         "search_boost_tasks": [_dashboard_task_row(r) for r in search_raw if isinstance(r, dict) and r.get("id")],
         "heating_plans": [],
@@ -884,6 +944,9 @@ def _mark(check: dict) -> str:
 # 引擎
 
 # 直播大计划列表：全域推广与千川乘方两张表都读（乘方计划只在 --scene overall 里）
+SCENES = {"overall": "乘方", "uni": "全域"}
+OVERALL_ACTIONS = {"plan_roi", "heat_start", "heat_edit", "heat_switch", "heat_stop", "heat_bid",
+                   "boost_start", "boost_edit", "boost_stop", "search_boost_start"}
 PLAN_LIST_ARGS = ["--scene", "all", "--bid", "all"]
 
 TARGET_READS = {
@@ -1006,6 +1069,11 @@ class Engine:
         if result.code != 0:
             raise EngineError(EXIT_USAGE if result.code == EXIT_USAGE else EXIT_ERROR_OR_UNCERTAIN,
                               f"千川读取失败（{command}，退出码 {result.code}）")
+        if isinstance(result.data, dict) and result.data.get("complete") is False:
+            if command == "uni-live-campaigns":
+                raise usage("大计划列表不完整，无法核实场景，请重新查数")
+            if command == "boost-tasks":
+                raise usage("一键起量列表不完整，无法核实任务，请重新查数")
         return [norm_row(r) for r in _rows(result.data)]
 
     def read_target(self, kind: str, plan_id: str, target_id: str) -> dict:
@@ -1017,16 +1085,24 @@ class Engine:
                 return row
         raise usage(f"对象不存在：{kind} {target_id}")
 
-    def main_plan_id(self, given: Any = None) -> str:
-        chosen = str(given or self.limits["account"]["default_live_plan_id"] or "")
+    def live_plan(self, given: Any = None, scene: str = None) -> dict:
+        """场景认大计划。指定场景时不能被另一个场景的默认计划截走。"""
+        if scene is not None and (not isinstance(scene, str) or scene not in SCENES):
+            raise usage("场景应为 overall（乘方）或 uni（全域）")
+        chosen = str(given or (self.limits["account"]["default_live_plan_id"] if not scene else "") or "")
+        if chosen and not re.fullmatch(r"\d{6,24}", chosen):
+            raise usage("plan_id 应为数字")
+        rows = self.read("uni-live-campaigns", PLAN_LIST_ARGS)
         if chosen:
-            if not re.fullmatch(r"\d{6,24}", chosen):
-                raise usage("plan_id 应为数字")
-            return chosen
-        live = [r for r in self.read("uni-live-campaigns", PLAN_LIST_ARGS) if r["status"] == LIVE_STATUS]
+            matches = [r for r in rows if r["id"] == chosen]
+            if len(matches) != 1 or (scene and matches[0]["scene"] != scene):
+                raise usage(f"大计划 {chosen} 不存在、重复或场景已变化，请重新查数")
+            return matches[0]
+        live = [r for r in rows if r["status"] == LIVE_STATUS and (not scene or r["scene"] == scene)]
         if len(live) != 1:
-            raise usage(f"投放中的直播大计划有 {len(live)} 个，请指定 plan_id 或在 limits.json 填 default_live_plan_id")
-        return live[0]["id"]
+            choices = "、".join(f"{SCENES.get(r['scene'], '未知')} {r['id']}" for r in live[:6])
+            raise usage(f"{SCENES.get(scene, '')}在投大计划有 {len(live)} 个。{choices} 请指定场景或大计划 ID")
+        return live[0]
 
     # ---- 账本 ---------------------------------------------------------------------------------------------------
 
@@ -1274,10 +1350,11 @@ class Engine:
                 ids = videos or (p.get("videos") if isinstance(p.get("videos"), list) else [])
                 target = f"素材{str(ids[0])[-4:]}" if ids else "视频"
         if mode == "nobid":
-            prefix = "铺底" if "铺底" in target else ("叠投" if p.get("stack") else "放量")
+            prefix = "铺底" if p.get("pudi") or "铺底" in target else ("叠投" if p.get("stack") else "放量")
             spec = f"{fmt(budget)}-{fmt(duration)}h"
         elif goal == "net-roi":
-            prefix, spec = "控本", f"{fmt(budget)}-净ROI{fmt(roi)}"
+            label = "综合营销ROI" if p["scene"] == "overall" else "净ROI"
+            prefix, spec = "控本", f"{fmt(budget)}-{label}{fmt(roi)}"
         else:
             prefix, spec = "控本", f"{fmt(budget)}-出价{fmt(bid)}"
         base = _clip_task_name(f"{prefix}-{target}-{spec}-{day}")
@@ -1288,9 +1365,13 @@ class Engine:
         return base
 
     def _heat_start(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         mode = self._choice(p, "mode", ("nobid", "custom"), "nobid")
         budget = self._need(p, "budget")
+        if not isinstance(p.get("pudi", False), bool):
+            raise usage("pudi 应为布尔值")
+        if p.get("pudi") and (mode != "nobid" or (p.get("name") and "铺底" not in str(p["name"]))):
+            raise usage("铺底只适用于放量追投，指定名称时请带上铺底")
         args = ["--id", plan, "--mode", mode]
         if mode == "nobid":
             duration = self._need(p, "duration")
@@ -1310,7 +1391,7 @@ class Engine:
             task_name = self._heat_task_name(p, mode=mode, material=material, budget=budget,
                                              duration=duration, videos=videos)
             args += ["--budget", fmt(budget), "--duration", fmt(duration), "--name", task_name]
-            return {"key": "heat_start_nobid", "calls": [["heat-start", args]], "checks": checks, "delta": budget,
+            return {"key": "heat_start_nobid", "videos": videos, "calls": [["heat-start", args]], "checks": checks, "delta": budget,
                     "lines": [target_line, f"参数：放量｜总预算 ¥{fmt(budget)}｜时长 {fmt(duration)}h｜名称 {task_name}"]}
         goal = self._choice(p, "goal", ("deal", "net-roi"))
         material = self._choice(p, "material", ("video", "live"), "video")
@@ -1332,11 +1413,12 @@ class Engine:
             roi = self._need(p, "roi")
             bid = None
             args += ["--roi", fmt(roi)]
-            words = f"净 ROI 目标 {fmt(roi)}"
+            label = "综合营销 ROI" if p["scene"] == "overall" else "净 ROI"
+            words = f"{label} 目标 {fmt(roi)}"
         task_name = self._heat_task_name(p, mode=mode, material=material, budget=budget,
                                          goal=goal, bid=bid, roi=roi, videos=videos)
         args += ["--name", task_name]
-        target_label = "直播间画面" if material == "live" else "视频"
+        target_label = "直播间画面" if material == "live" else "视频 " + ",".join(videos)
         return {"key": "heat_start_custom_deal" if goal == "deal" else "heat_start_custom_net_roi",
                 "calls": [["heat-start", args]], "checks": checks, "delta": budget,
                 "lines": [f"对象：大计划 {plan}（{target_label}）",
@@ -1354,15 +1436,21 @@ class Engine:
         return self._ids(found[0]["id"], "videos")
 
     def _heat_stop(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         given = p.get("task") if isinstance(p.get("task"), list) else [p.get("task")]
         tasks = [self.task_id(t) for t in given]
         if len(tasks) > MAX_STOP_TASKS or len(set(tasks)) != len(tasks):
             raise usage(f"一次最多结束 {MAX_STOP_TASKS} 个任务，且不能重复")
+        if not tasks:
+            raise usage("请选择要结束的任务")
         targets = [["heat_task", plan, t, self.read_target("heat_task", plan, t)] for t in tasks]
+
+        def shown(value):
+            return fmt(value) if value is not None else "—"
+
         return {"key": "heat_stop", "calls": [["heat-stop", ["--id", plan, "--task", t]] for t in tasks],   # 逐条串行
                 "checks": [], "delta": 0.0, "fresh": True, "targets": targets,
-                "lines": [f"对象：{self._label(row)}（已消耗 ¥{fmt(row['cost'] or 0)}｜{fmt(row['orders'] or 0)} 单）"
+                "lines": [f"对象：{self._label(row)}（已消耗 ¥{shown(row['cost'])}｜{shown(row['orders'])} 单）"
                           for _, _, _, row in targets] + ["注意：结束后不可恢复"]}
 
     @staticmethod
@@ -1370,7 +1458,7 @@ class Engine:
         return f"任务 {row['id']}" + (f"（{row['video_label'] or row['name']}）" if row["video_label"] or row["name"] else "")
 
     def _heat_switch(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         task = self.task_id(p.get("task"))
         to = self._choice(p, "to", ("on", "off"))
         row = self.read_target("heat_task", plan, task)
@@ -1380,7 +1468,7 @@ class Engine:
                 "lines": [f"对象：{self._label(row)}", f"参数：{'开启' if to == 'on' else '暂停'}"]}
 
     def _heat_edit(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         task = self.task_id(p.get("task"))
         row = self.read_target("heat_task", plan, task)
         if row["mode"] is None:
@@ -1412,7 +1500,9 @@ class Engine:
             if key in ("bid", "roi"):
                 fresh = fresh or row[key] is None or value < row[key]      # 降出价 / 降 ROI（读不到现值按降算）
             args += [f"--{key}", fmt(value)]
-            words.append(f"{key} → {fmt(value)}")
+            labels = {"duration": "时长（小时）", "bid": "成交出价（元）",
+                      "roi": "综合营销 ROI 目标" if p["scene"] == "overall" else "净 ROI 目标"}
+            words.append(f"{labels[key]} → {fmt(value)}")
         bid = self._need(p, "bid") if "bid" in changes else row["bid"]
         if row["mode"] == "custom" and bid is not None and row["goal"] != "net-roi":
             effective = budget if budget is not None else row["budget"]
@@ -1427,9 +1517,9 @@ class Engine:
         return draft
 
     def _retarget(self, p: dict, kind: str, plan: str, target: str, command: str, id_args: list, field: str,
-                  key: str, what: str) -> dict:
+                  key: str, what: str, row: dict = None) -> dict:
         """改一个数（出价 / ROI）的共用草稿：``--to`` 带 ``--from`` 防漂移，往下改要关前重读。"""
-        row = self.read_target(kind, plan, target)
+        row = row or self.read_target(kind, plan, target)
         to = self._need(p, "to")
         frm = self._need(p, "from") if p.get("from") is not None else row[field]
         if frm is None:
@@ -1441,26 +1531,28 @@ class Engine:
                 "lines": [f"对象：{kind} {target}", f"参数：{what} {fmt(frm)} → {fmt(to)}"]}
 
     def _heat_bid(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         task = self.task_id(p.get("task"))
         draft = self._retarget(p, "heat_task", plan, task, "heat-bid", ["--id", plan, "--task", task], "bid",
-                               "heat_bid", "出价")
+                               "heat_bid", "成交出价（元）")
+        draft["lines"][0] = f"对象：{self._label(draft['row'])}"
         if draft["row"]["budget"] is not None:
             draft["checks"].append(self.check_ratio(draft["row"]["budget"], draft["to"]))
         return draft
 
-    def _plan_roi(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
-        draft = self._retarget(p, "plan", plan, plan, "plan-roi", ["--id", plan], "roi", "plan_roi", "ROI 目标")
+    def _plan_roi(self, p: dict, main: dict) -> dict:
+        plan = p["plan_id"]
+        label = "综合营销 ROI 目标" if main["scene"] == "overall" else "ROI 目标"
+        draft = self._retarget(p, "plan", plan, plan, "plan-roi", ["--id", plan], "roi", "plan_roi", label, main)
         draft["checks"] += self.check_roi(draft["from"], draft["to"])
         draft["counters"] = {"roi_drop": draft["to"] < draft["from"]}
         return draft
 
-    def _boost_start(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+    def _boost_start(self, p: dict, main: dict) -> dict:
+        plan = p["plan_id"]
         budget, duration = self._need(p, "budget"), self._need(p, "duration")
         name, target = self._text(p, "name"), self._choice(p, "target", ("buy", "popularity"))
-        main = self.read_target("plan", plan, plan)
+        label = "直播间购买" if target == "buy" else "直播间人气"
         checks = [self.check_single("single_boost_max_yuan", budget),
                   _check("boost_le_plan_budget", main["budget"] is None or budget <= main["budget"] + EPS,
                          "大计划未设日预算" if main["budget"] is None else
@@ -1468,55 +1560,74 @@ class Engine:
         return {"key": "boost_start", "checks": checks, "delta": budget,
                 "calls": [["boost-start", ["--id", plan, "--budget", fmt(budget), "--duration", fmt(duration),
                                            "--name", name, "--target", target]]],
-                "lines": [f"对象：大计划 {plan}", f"参数：一键起量「{name}」｜¥{fmt(budget)}｜{fmt(duration)}h｜{target}"]}
+                "lines": [f"对象：大计划 {plan}", f"参数：一键起量「{name}」｜¥{fmt(budget)}｜{fmt(duration)}h｜{label}"]}
+
+    def _boost_task(self, plan: str, given: Any) -> dict:
+        rows = self.read("boost-tasks", ["--id", plan])
+        if given is not None:
+            if not re.fullmatch(r"\d{4,24}", str(given)):
+                raise usage("请指定一个一键起量任务 ID")
+            rows = [r for r in rows if r["id"] == str(given)]
+        active = [r for r in rows if r["running"] is True and not r["ended"] and r["id"]]
+        if len(active) != 1:
+            choices = "、".join(r["id"] for r in active[:6])
+            raise usage(f"没有唯一调控中的一键起量任务，请核对任务 ID。{choices}")
+        return active[0]
 
     def _boost_edit(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
-        args, checks, delta, words, targets = ["--id", plan], [], 0.0, [], []
-        current = None
-        if p.get("task") is not None:
-            task = self._ids(p.get("task"), "task")[0]
-            row = self.read_target("boost_task", plan, task)
-            current, targets = row["budget"], [["boost_task", plan, task, row]]
-            args += ["--task", task]
-        if p.get("budget") is None and p.get("duration") is None:
-            raise usage("没有要改的内容")
+        plan = p["plan_id"]
+        row = self._boost_task(plan, p.get("task"))
+        task, current = row["id"], row["budget"]
+        args, checks, delta, words = ["--id", plan, "--task", task], [], 0.0, []
         if p.get("budget") is not None:
             budget = self._need(p, "budget")
-            checks.append(self.check_single("single_boost_max_yuan", budget))
-            delta = budget if current is None else max(0.0, budget - current)
-            args += ["--budget", fmt(budget)]
-            words.append(f"预算 → ¥{fmt(budget)}")
+            if current is None:
+                raise usage("读不到当前起量预算，无法修改")
+            if abs(budget - current) > EPS:
+                checks.append(_check("budget_step_min", abs(budget - current) + EPS >= BUDGET_STEP_MIN,
+                                     f"起量预算变动 ≥ ¥{fmt(BUDGET_STEP_MIN)}"))
+                checks.append(self.check_single("single_boost_max_yuan", budget))
+                delta = max(0.0, budget - current)
+                args += ["--budget", fmt(budget)]
+                words.append(f"预算 ¥{fmt(current)} → ¥{fmt(budget)}")
         if p.get("duration") is not None:
-            args += ["--duration", fmt(self._need(p, "duration"))]
-            words.append(f"时长 → {fmt(self._need(p, 'duration'))}h")
-        return {"key": "boost_edit", "calls": [["boost-edit", args]], "checks": checks, "delta": delta,
-                "targets": targets, "lines": [f"对象：大计划 {plan} 的一键起量", "参数：" + "｜".join(words)]}
+            duration = self._need(p, "duration")
+            if row["duration_hours"] is None or abs(duration - row["duration_hours"]) > EPS:
+                args += ["--duration", fmt(duration)]
+                words.append(f"时长 → {fmt(duration)}h")
+        if not words:
+            raise usage("起量任务没有要改的内容")
+        draft = {"key": "boost_edit", "calls": [["boost-edit", args]], "checks": checks, "delta": delta,
+                 "targets": [["boost_task", plan, task, row]],
+                 "lines": [f"对象：一键起量任务 {task}", "参数：" + "｜".join(words)]}
+        if "--budget" in args:
+            draft["budget_from"] = current
+        return draft
 
     def _boost_stop(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
-        task = self._ids(p.get("from"), "from")[0]
-        row = self.read_target("boost_task", plan, task)
+        plan = p["plan_id"]
+        row = self._boost_task(plan, p.get("from"))
+        task = row["id"]
         return {"key": "boost_stop", "calls": [["boost-stop", ["--id", plan, "--from", task]]], "checks": [],
                 "delta": 0.0, "fresh": True, "targets": [["boost_task", plan, task, row]],
-                "lines": [f"对象：一键起量任务 {task}", "参数：结束"]}
+                "lines": [f"对象：一键起量任务 {task}", "参数：结束", "注意：结束后不可恢复"]}
 
     def _search_boost_start(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         budget, roi, name = self._need(p, "budget"), self._need(p, "roi"), self._text(p, "name")
         return {"key": "search_boost_start", "checks": [self.check_single("single_search_boost_max_yuan", budget)],
                 "delta": budget,
                 "calls": [["search-boost-start", ["--id", plan, "--budget", fmt(budget), "--roi", fmt(roi), "--name", name]]],
-                "lines": [f"对象：大计划 {plan}", f"参数：搜索抢首屏「{name}」｜¥{fmt(budget)}｜ROI {fmt(roi)}"]}
+                "lines": [f"对象：大计划 {plan}", f"参数：搜索抢首屏「{name}」｜日预算 ¥{fmt(budget)}｜ROI {fmt(roi)}"]}
 
     def _search_boost_edit_roi(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         task = self._ids(p.get("task"), "task")[0]
         return self._retarget(p, "search_boost_task", plan, task, "search-boost-edit-roi",
                               ["--id", plan, "--task", task], "roi", "search_boost_edit_roi", "ROI 目标")
 
     def _search_boost_switch(self, p: dict) -> dict:
-        plan = self.main_plan_id(p.get("plan_id"))
+        plan = p["plan_id"]
         task = self._ids(p.get("task"), "task")[0]
         to = self._choice(p, "to", ("on", "off"))
         row = self.read_target("search_boost_task", plan, task)
@@ -1594,7 +1705,20 @@ class Engine:
             raise usage(f"没有 {action!r} 这个动作")
         if not isinstance(params, dict):
             raise usage("--params 应为 JSON 对象")
-        draft = getattr(self, f"_{action}")(params)
+        main = None
+        if not action.startswith("heating_"):
+            main = self.live_plan(params.get("plan_id"), params.get("scene"))
+            if main["scene"] not in SCENES:
+                raise usage("无法核实大计划场景，请检查千川 CLI 版本并重新查数")
+            if main["scene"] == "overall" and action not in OVERALL_ACTIONS:
+                raise usage(f"乘方暂未开放{TITLES[action]}，不出执行卡")
+            params = dict(params, plan_id=main["id"], scene=main["scene"])
+        if action == "plan_roi":
+            draft = self._plan_roi(params, main)
+        elif action == "boost_start":
+            draft = self._boost_start(params, main)
+        else:
+            draft = getattr(self, f"_{action}")(params)
         maturity = self.maturity(draft["key"])
         if maturity == "disabled":
             raise EngineError(EXIT_LIMIT_REJECTED, f"动作 {draft['key']} 已禁用", violations=["action_disabled"])
@@ -1614,11 +1738,14 @@ class Engine:
             overall = result.data.get("overall") if isinstance(result.data, dict) else None
             if result.code in URGENT_EXITS:
                 raise EngineError(result.code, f"千川预览被拦（{EXIT_NAMES[result.code]}）")
-            if result.code == EXIT_USAGE or overall in ("REFUSED", "NO_CHANGE"):
-                # overall 原样带出：NO_CHANGE 多半是对象已经是目标状态（比如任务已结束），哨兵要和「被拒」分开处理
+            if overall == "NO_CHANGE":
+                raise EngineError(EXIT_USAGE, f"{command} 已是目标状态，无需变更", overall=overall)
+            if result.code == EXIT_USAGE or overall == "REFUSED":
                 raise EngineError(EXIT_USAGE, f"千川预览不通过（{command}：{overall or '参数被拒'}）", overall=overall)
             if result.code != 0:
                 raise EngineError(EXIT_ERROR_OR_UNCERTAIN, f"千川预览失败（{command}，退出码 {result.code}）")
+            if action in OVERALL_ACTIONS:
+                _check_live_preview(command, args, result.data if isinstance(result.data, dict) else {}, main)
             inferred = inferred or _overall_inferred(result.data)
             argvs.append([self.node_bin, "bin/dy.mjs", "qianchuan", command, *args])
         if inferred and maturity == "ga":                          # 乘方计划的请求体按全域推断、没实抓：复用 plan maturity 降级，commit 现有逻辑照 beta 拦
@@ -1636,26 +1763,44 @@ class Engine:
             "created_at": now.isoformat(timespec="seconds"), "expires_at": expires.isoformat(timespec="seconds"),
             "expires_ts": expires.timestamp(), "requester": requester, "source": source,
         }
+        if main is not None:
+            plan["live_plan_id"], plan["scene"] = main["id"], main["scene"]
+            plan["account_digest"] = self.account_digest()
+            if action in OVERALL_ACTIONS and action != "heat_stop":
+                plan["parameters"] = draft["lines"][1].removeprefix("参数：")
         if "budget_from" in draft:
             plan["budget_from"] = draft["budget_from"]
         plan_id = self._save_new_plan(plan)
         minutes = max(1, round(self.limits["approval"]["plan_ttl_sec"] / 60))
         shown = [c for c in checks if c["rule"] != "account_bound"]
-        card = [f"【待审批 {plan_id}｜{TITLES[action]}】", *draft["lines"]]
+        card = [f"【待审批 {plan_id}｜{TITLES[action]}】{self._scope(plan)}", *draft["lines"]]
         if shown:
             card.append("风控：" + "｜".join(_mark(c) for c in shown))
         if inferred:
             card.append("⚠️ 乘方计划的这个操作还没实抓验证，按试用处理" + ("" if self.limits["runtime"]["allow_beta_execute"] else "，不会执行"))
-        if maturity == "beta":
-            card.append("⚠️ beta 命令：执行后请到千川页面核对一眼")
-        card.append(f"回复「确认 {plan_id}」执行，回复「拒绝 {plan_id}」取消（{minutes}分钟有效，语音无效）")
+        locked = maturity == "beta" and not self.limits["runtime"]["allow_beta_execute"]
+        if locked:
+            card.append(f"仅预览，试用操作未开放执行。回复「拒绝 {plan_id}」取消（{minutes}分钟有效）")
+        else:
+            if maturity == "beta":
+                card.append("⚠️ beta 命令：执行后请到千川页面核对一眼")
+            card.append(f"回复「确认 {plan_id}」执行，回复「拒绝 {plan_id}」取消（{minutes}分钟有效，语音无效）")
         (self.plans_dir / f"{plan_id}.card.txt").write_text("\n".join(card), encoding="utf-8")   # （参谋出的单：worker 从这里取卡）
         baseline = {"cost": targets[0]["cost"], "orders": targets[0]["orders"]} if targets else {}
-        return {"ok": True, "plan_id": plan_id, "digest": plan["digest"], "action": action, "maturity": maturity,
+        return {"ok": True, "plan_id": plan_id, "digest": plan["digest"], "action": action,
+                "live_plan_id": plan.get("live_plan_id"), "scene": plan.get("scene"), "videos": draft.get("videos"), "maturity": maturity,
                 "requires_page_verify": plan["requires_page_verify"], "requires_fresh_read": fresh,
                 "expires_at": plan["expires_at"], "expires_ts": plan["expires_ts"], "baseline_metrics": baseline, "budget_delta_yuan": delta,
                 "checks": checks, "dy_argv_preview": argvs[0] if len(argvs) == 1 else argvs,
-                "card_text": "\n".join(card)}
+                "preview_only": locked, "card_text": "\n".join(card)}
+
+    def account_digest(self) -> str:
+        account = self.limits["account"]
+        return self.plan_digest({k: account[k] for k in ("expect_aavid", "expect_shop_id")})
+
+    @staticmethod
+    def _scope(plan: dict) -> str:
+        return f"｜{SCENES[plan['scene']]}·大计划 {plan['live_plan_id']}" if plan.get("scene") else ""
 
     @staticmethod
     def plan_digest(plan: dict) -> str:
@@ -1769,6 +1914,11 @@ class Engine:
         if failed:
             raise EngineError(EXIT_LIMIT_REJECTED, "被硬风控拦截：" + "；".join(c["detail"] for c in failed),
                               violations=[c["rule"] for c in failed], checks=checks)
+        if not plan["action"].startswith("heating_"):
+            if (not plan.get("live_plan_id") or plan.get("scene") not in SCENES
+                    or plan.get("account_digest") != self.account_digest()):
+                raise usage("旧卡缺少场景或账号已变化，请重新出单")
+            self.live_plan(plan["live_plan_id"], plan["scene"])
         if "budget_from" in plan:                                              # 改预算：现读一次，基线变了就不按旧值写
             target = plan["targets"][0]
             before = plan["budget_from"]
@@ -1800,8 +1950,12 @@ class Engine:
         base = {"plan_id": plan_id, "digest": digest, "action": plan["action"], "day": self.day(),
                 "budget_delta_yuan": plan["budget_delta_yuan"], "counters": counters, "approved_by": approved_by,
                 "force_close": force_close}
+        if plan.get("scene"):
+            base.update(live_plan_id=plan["live_plan_id"], scene=plan["scene"])
         self._append(self.ledger_path, {**base, "state": "claimed", "at": self.now().isoformat(timespec="seconds")})  # 6
         state, code, results = self._execute(plan)                             # 7
+        if state == "verified_success" and all(r["outcome"] == "NO_CHANGE" for r in results):
+            base.update(budget_delta_yuan=0.0, counters={})
         receipt = self._receipt(plan, state, results)
         row = {**base, "state": state, "exit_code": code, "results": results, "receipt": receipt,
                "at": self.now().isoformat(timespec="seconds")}
@@ -1847,58 +2001,92 @@ class Engine:
                 state, code = "uncertain", EXIT_INTERRUPTED
                 break
             overall = result.data.get("overall") if isinstance(result.data, dict) else None
-            results.append({"command": command, "exit_code": result.code, "outcome": overall})
+            detail = {"command": command, "exit_code": result.code, "outcome": overall}
+            if command in ("heat-start", "boost-start", "search-boost-start") and isinstance(result.data, dict) and result.data.get("taskId"):
+                detail["task_id"] = str(result.data["taskId"])
+            elif command == "boost-stop":
+                detail["task_id"] = args[args.index("--from") + 1]
+            elif "--task" in args:
+                detail["task_id"] = args[args.index("--task") + 1]
+            if command == "boost-edit" and isinstance(result.data, dict):
+                steps = result.data.get("steps")
+                if isinstance(steps, dict):
+                    detail["verified_fields"] = [label for key, label in (("budget", "预算"), ("duration", "时长"))
+                                                 if isinstance(steps.get(key), dict)
+                                                 and steps[key].get("outcome") == "VERIFIED_SUCCESS"]
+            results.append(detail)
             if result.code == 0 and overall in ("VERIFIED", "NO_CHANGE"):
                 continue
             nothing_sent = (result.code in (EXIT_USAGE, EXIT_ACCOUNT_MISMATCH) or overall == "REFUSED"
                             or (isinstance(result.data, dict) and result.data.get("platformWrites") == 0))
+            if detail.get("verified_fields") or (isinstance(result.data, dict) and result.data.get("platformWrites")):
+                nothing_sent = False
             state = "failed" if nothing_sent and len(results) == 1 else "uncertain"
             code = result.code if result.code in (*URGENT_EXITS, EXIT_INTERRUPTED) else EXIT_ERROR_OR_UNCERTAIN
             break
         return state, code, results
 
     def _receipt(self, plan: dict, state: str, results: list) -> str:
-        title, plan_id = TITLES[plan["action"]], plan["plan_id"]
+        title, plan_id = TITLES[plan["action"]] + self._scope(plan), plan["plan_id"]
+        task_ids = [r["task_id"] for r in results if r.get("task_id")]
+        if task_ids:
+            title += "｜任务 " + "、".join(task_ids)
+        if plan.get("parameters"):
+            title += "｜" + plan["parameters"]
         done = sum(1 for r in results if r.get("outcome") in ("VERIFIED", "NO_CHANGE"))
         if state == "verified_success":
             text = f"✅ {plan_id}｜{title} 已执行并核实（{done}/{len(plan['calls'])}）"
+            unchanged = sum(r["outcome"] == "NO_CHANGE" for r in results)
+            if unchanged == done:
+                return f"✅ {plan_id}｜{title} 已是目标状态，无需变更"
+            if unchanged:
+                text += f"（其中 {unchanged} 项无需变更）"
             if plan["requires_page_verify"]:
                 text += "\n⚠️ 本命令属 beta 首次/观察期写命令，请到千川页面核对一眼"
             return text
         if state == "failed":
             return f"❌ {plan_id}｜{title} 未执行（{results[-1].get('outcome') or '平台拒绝'}），没有写入。需要的话重新出单"
+        if results and results[-1].get("verified_fields"):
+            fields = "、".join(results[-1]["verified_fields"])
+            return f"⚠️ {plan_id}｜{title} 仅{fields}已核实，其余结果不确定。不要重发，请先到千川页面核对实际状态"
         return (f"⚠️ {plan_id}｜{title} 结果不确定（已核实 {done}/{len(plan['calls'])}）。"
                 "不要重发，请先到千川页面核对实际状态")
 
     # ---- snapshot / doctor / ledger -----------------------------------------------------------------------------
 
-    def snapshot(self, fresh: bool = False, plan_id: str = None, png: str = None) -> dict:
+    def snapshot(self, fresh: bool = False, plan_id: str = None, png: str = None, scene: str = None) -> dict:
         """三表快照。非 ``--fresh``：① 本地引擎缓存 → ② 新鲜看板 JSON → ③ 直连千川六路只读命令。
 
         硬规则：``--fresh``、``prepare`` 预览基线与 ``commit`` 关前重读永远直连千川，绝不使用看板缓存。
         """
         ttl = self.limits["runtime"]["snapshot_cache_ttl_sec"]
         picture = self._png_target(png) if png else None
-        if not fresh:
+        if not fresh and not scene:
+            expected_plan = plan_id or self.limits["account"]["default_live_plan_id"] or None
             cached = self._read_cache()
             try:
                 if cached is not None and self.now().timestamp() - cached["at"] <= ttl \
-                        and plan_id in (None, cached["data"]["plan"]["id"]):
+                        and expected_plan in (None, cached["data"]["plan"]["id"]):
                     return self._with_png({**cached["data"], "from_cache": True, "cache_source": "engine"}, picture)
             except (KeyError, TypeError):
                 pass
             dash = _load_dashboard_snapshot(self.dashboard_snapshot_path, self.dashboard_max_age_sec,
                                             now_ts=self.now().timestamp())
-            expected_plan = plan_id or self.limits["account"]["default_live_plan_id"] or None
             if dash is not None and expected_plan in (None, dash["plan"]["id"]):
                 data = self._assemble_snapshot(dash["plan"], dash["heat"], dash["extra"], [], from_cache=True,
                                                cache_source="dashboard")
                 return self._with_png(data, picture)
-        plan_id = self.main_plan_id(plan_id)
-        main = self.read_target("plan", plan_id, plan_id)
+        main = self.live_plan(plan_id, scene)
+        plan_id = main["id"]
         heat = self.read("heat-tasks", ["--id", plan_id])
         problems, extra = [], {}
-        for key, command, args in (("videos", "plan-live-videos", ["--id", plan_id]),
+        video_args = ["--id", plan_id]
+        if main["scene"] == "overall":
+            # 乘方默认列缺基础消耗、展示、观看与成交单，使用看板已验证的素材指标。
+            video_args += ["--metrics", "stat_cost_for_roi2,basic_stat_cost_for_roi2_v2,live_show_count_for_roi2_v2,"
+                           "live_watch_count_for_roi2_v2,total_pay_order_count_for_roi2,total_order_settle_amount_for_roi2_1h,"
+                           "total_pay_order_gmv_include_coupon_for_roi2,live_cvr_rate_for_roi2_v2"]
+        for key, command, args in (("videos", "plan-live-videos", video_args),
                                    ("boost_tasks", "boost-tasks", ["--id", plan_id]),
                                    ("search_boost_tasks", "search-boost-tasks", ["--id", plan_id]),
                                    ("heating_plans", "heating-list", [])):
@@ -1947,6 +2135,7 @@ class Engine:
             task = {"short_no": numbers.get(row["id"]), "task_id": row["id"], "mode": row["mode"], "goal": row["goal"],
                     "group": group, "status": row["status_text"] or row["status"], "ended": row["ended"],
                     "video_label": row["video_label"] or row["name"], "video_id": row["video_id"],
+                    "video_ids": row.get("video_ids"),
                     "name": task_name, "material": row.get("material") or "",
                     "budget": row["budget"], "bid": row["bid"], "roi": row["roi"],
                     "duration_hours": _task_duration_hours(row),
@@ -2029,10 +2218,13 @@ class Engine:
             ctr = row.get("ctr")
             if ctr is None and clicks is not None and impressions:
                 ctr = round(clicks / impressions * 100, 2)
+            net_roi = row.get("net_roi")
+            if net_roi is None and cost and row.get("net_gmv") is not None:
+                net_roi = round(row["net_gmv"] / cost, 2)
             return {"material_id": row["id"], "title": row["name"], "upload_time": row.get("upload_time") or "",
                     "cost": cost,
                     "basic_cost": (row.get("basic") or {}).get("cost"), "impressions": impressions,
-                    "cpm": cpm, "ctr": ctr, "orders": row.get("orders"), "net_roi": row.get("net_roi")}
+                    "cpm": cpm, "ctr": ctr, "orders": row.get("orders"), "net_roi": net_roi}
         enriched = [{**row, **metrics(row)} for row in rows]
         enriched.sort(key=lambda r: (r["cost"] is None, -(r["cost"] or 0)))
         return enriched
@@ -2097,23 +2289,27 @@ class Engine:
 
     # ---- task-spec：重建参数只读提取 -----------------------------------------------------------------------------
 
-    def inspect_task_for_rebuild(self, ref: Any, plan_id: Any = None) -> dict:
+    def inspect_task_for_rebuild(self, ref: Any, plan_id: Any = None, scene: str = None) -> dict:
         """按 ``#N`` 或任务 ID 提取重建原追投任务所需的参数；缺必填参数抛退出码 ``2``。全程只读，绝不带 ``--execute``。"""
         task_id = self.task_id(ref)
         with self._lock:
             short_no = self._index()["map"].get(task_id)
-        chosen_plan = self.main_plan_id(plan_id)
+        main = self.live_plan(plan_id, scene)
+        chosen_plan = main["id"]
         rows = self.read("heat-tasks", ["--id", chosen_plan])
         row = next((r for r in rows if r["id"] == task_id), None)
-        if row is None:
+        if row is None and main["scene"] != "overall":
             cached = self._read_cache()
             try:
-                heat_rows = (cached or {}).get("data", {}).get("heat_tasks", [])
+                data = (cached or {}).get("data", {})
+                cached_plan = data.get("plan", {})
+                heat_rows = data.get("heat_tasks", []) if (cached_plan.get("id") == chosen_plan
+                    and cached_plan.get("scene", "uni") == main["scene"]) else []
                 row = next((r for r in heat_rows if r.get("task_id") == task_id), None)
             except (AttributeError, TypeError):
                 row = None
         if row is None:
-            raise usage(f"大计划 {chosen_plan} 的追投列表与最近快照里都没找到任务 {task_id}")
+            raise usage(f"大计划 {chosen_plan} 没找到任务 {task_id}，请重新查数")
         if row["mode"] == "nobid":
             spec_mode = "nobid"
         elif row["mode"] == "custom" and row["goal"] == "net-roi":
@@ -2124,9 +2320,9 @@ class Engine:
             spec_mode = None
         duration = _task_duration_hours(row)
         name = row.get("name") or ""
-        material = "live" if (row.get("material") in ("live", "room") or heat_group_of(row) == "放量·画面"
-                              or (not row.get("video_id") and "画面" in name)) else "video"
-        video_id = "" if material == "live" else (row.get("video_id") or "")
+        material = "live" if row.get("material") in ("live", "room") else "video"
+        video_ids = [] if material == "live" else row.get("video_ids") or []
+        video_id = video_ids[0] if video_ids else ""
         video_title = "直播间画面" if material == "live" else (row.get("video_label") or "")
         if video_id and not video_title:
             try:
@@ -2138,10 +2334,10 @@ class Engine:
         spec = {
             "ok": True, "task_id": task_id, "short_no": short_no,
             "short_id": f"#{short_no}" if short_no is not None else str(task_id),
-            "plan_id": chosen_plan, "name": name,
+            "plan_id": chosen_plan, "scene": main["scene"], "name": name,
             "mode": spec_mode, "material": material, "budget_yuan": row.get("budget"), "duration_hours": duration,
             "target_roi": row.get("roi"), "bid_yuan": row.get("bid"),
-            "video_id": video_id, "video_title": video_title,
+            "video_id": video_id, "video_ids": video_ids, "video_title": video_title,
             "status": row.get("status_text") or row.get("status") or "",
         }
         missing = []
@@ -2149,12 +2345,12 @@ class Engine:
             missing.append("追投模式（认不出放量 / 控成本）")
         if spec["budget_yuan"] is None:
             missing.append("预算 budget_yuan")
-        if material == "video" and not video_id:
+        if material == "video" and (not video_id or not all(video_ids) or len(set(video_ids)) != len(video_ids)):
             missing.append("素材视频 ID video_id")
         if spec_mode == "nobid" and duration is None:
             missing.append("时长 duration_hours（需平台给出 0.5h 步进的起止时间或时长）")
         if spec_mode == "custom_net_roi" and spec["target_roi"] is None:
-            missing.append("目标净 ROI target_roi")
+            missing.append("目标 ROI target_roi")
         if spec_mode == "custom_deal" and spec["bid_yuan"] is None:
             missing.append("成交出价 bid_yuan")
         if missing:

@@ -18,7 +18,8 @@ class _GapEngine:
         card = (f"【待审批 {plan_id}｜新建素材追投】\n对象：大计划 1823456789 → 视频 7400000001\n"
                 f"参数：放量｜总预算 ¥{params['budget']:g}｜时长 {params['duration']:g}h｜名称 叠投-短檐\n"
                 f"回复「确认 {plan_id}」执行，回复「拒绝 {plan_id}」取消（5分钟有效，语音无效）")
-        return {"plan_id": plan_id, "digest": "sha256:x", "action": action, "card_text": card}
+        return {"plan_id": plan_id, "live_plan_id": "1823456789", "scene": "uni", "videos": ["7400000001"],
+                "digest": "sha256:x", "action": action, "card_text": card}
 
 
 def test_multi_card_hint_lists_actual_ids_not_a_range():

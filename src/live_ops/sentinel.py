@@ -208,7 +208,8 @@ class Sentinel:
             if self._cooling(key, ts):
                 continue
             plan, err = self._call(self.engine.prepare, "heat_stop",
-                                   {"task": task_id, "plan_id": snap["plan"]["id"]}, source="sentinel")
+                                   {"task": task_id, "plan_id": snap["plan"]["id"],
+                                    "scene": snap["plan"].get("scene", "uni")}, source="sentinel")
             if err is not None:
                 if err.code in self.qc.URGENT_EXITS:
                     self._trip(err.code, ts)

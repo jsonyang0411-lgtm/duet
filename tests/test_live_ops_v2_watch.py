@@ -24,7 +24,7 @@ from src.agent.words import SCRUBBED
 from src.live_ops import commands, settings as live_settings
 from src.live_ops.advisor import Advisor, TOOL_NAMES, sanitize_error, scrub_model_text
 from src.live_ops.store import LiveStore
-from src.live_ops.watch import ACK_BUSY, ACK_TEXT, LiveWatch, split_text
+from src.live_ops.watch import ACK_BUSY, ACK_TEXT, LiveWatch, handle_fast_command_is_known, split_text
 from test_live_ops_engine import APPROVER, CUSTOM, HOST, LIMITS, NOBID, PLAN, Clock, FakeQc, RealQc, _real_task
 
 GROUP_REF = "a1b2c3d4e5f6"
@@ -1415,3 +1415,140 @@ def test_a_commit_cut_off_mid_way_is_reported_once_after_restart(rig, monkeypatc
     assert restart() == []                                  # 再重启不重复报
     reply = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q1"), APPROVER)
     assert "结果不确定" in reply and "此前已执行过" not in reply
+
+
+def test_overall_fast_commands_and_stack_scope(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    rig.engine.snapshot(fresh=True)
+
+    def fast(text):
+        return commands.handle_fast_command(rig.engine, rig.store, text)
+
+    assert "综合营销 ROI" in fast("投 乘方 改 roi 19.5").text
+    assert "铺底-短檐" in fast("乘方 铺底 100 6 短檐").text
+    assert "铺底-直播间画面" in fast("铺底 100 6 画面").text
+    assert "成交出价 ¥30" in fast("乘方 控本 200 出价 30 画面").text
+    assert "综合营销ROI4.5" in fast("乘方 控本 200 4.5 短檐").text
+    assert "时长" in fast("乘方 改时长 #1 2").text
+    assert "暂停" in fast("乘方 暂停 #1").text
+    assert "结束素材追投" in fast("乘方 结束 #1").text
+    rig.fake.calls.clear()
+    res = fast(f"乘方 {PLAN} 叠投 100 1,2,3 短檐")
+    assert "乘方·大计划 " + PLAN in res.text and "合计 ¥300" in res.text
+    assert sum(c[3] == "plan-live-videos" for c in rig.fake.calls) == 1
+    assert len({tuple(p["videos"]) for p in res.plans}) == 1
+    with pytest.raises(live_settings.load_qc_engine().EngineError):
+        fast("全域 改ROI 19.5")
+    assert not rig.fake.executed()
+
+
+def test_overall_rebuild_preserves_every_material_and_rejects_unknown(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    task = rig.fake.tasks[NOBID]
+    task.update(startTime=1700000000, endTime=1700003600)
+    task["materials"].append({"kind": "video", "materialId": VIDEOS5[0]})
+    cards = commands.rebuild_plans(rig.engine, rig.store, NOBID)
+    assert [c["scene"] for c in cards] == ["overall", "overall"]
+    assert cards[1]["videos"] == [m["materialId"] for m in task["materials"]]
+    task["materials"].append({"kind": "video"})
+    with pytest.raises(live_settings.load_qc_engine().EngineError):
+        commands.rebuild_plans(rig.engine, rig.store, NOBID)
+    assert len(rig.store.pending()) == 2 and not rig.fake.executed()
+
+
+def test_overall_advisor_keeps_scene_for_the_turn_and_resets_it(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    rig.client.replies += [
+        _Reply("", (("live_prepare_action", {"action": "plan_roi", "params": {"to": 19.5, "scene": "uni"}}),)),
+        _Reply("已拦截"),
+        _Reply("", (("live_prepare_stack", {"video": "画面", "budget": 100, "durations": [1, 2]}),)),
+        _Reply("已出卡"),
+    ]
+    rig.watch.advisor.ask("乘方 大计划目标改到19.5")
+    assert not rig.store.pending()
+    reply = rig.watch.advisor.ask("乘方 画面叠投两条")
+    assert "乘方·大计划 " + PLAN in reply and len(rig.store.pending()) == 2
+    assert not rig.fake.executed()
+
+
+@pytest.mark.parametrize("outcome,code,expected,word", [
+    ("UNCERTAIN", 1, "uncertain", "结果不确定"), ("NO_CHANGE", 0, "executed", "无需变更"),
+])
+def test_overall_receipt_and_approval_state_agree(rig, outcome, code, expected, word):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    commands.handle_fast_command(rig.engine, rig.store, "乘方 暂停 " + NOBID)
+    rig.fake.execute_answer = (code, {"overall": outcome, "platformWrites": int(code != 0)})
+    parsed = commands.parse_approval("确认 Q1")
+    reply = commands.execute_approval(rig.engine, rig.store, parsed, APPROVER)
+    assert word in reply and "乘方" in reply and NOBID in reply
+    assert rig.store.get("Q1")["status"] == expected
+    commands.execute_approval(rig.engine, rig.store, parsed, APPROVER)
+    assert len(rig.fake.executed()) == 1
+
+
+def test_overall_stack_scene_drift_cannot_leave_partially_approvable_cards(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+
+    def drift(argv):
+        result = rig.fake(argv)
+        if argv[3] == "heat-start":
+            rig.fake.plan.update(scene="uni", adlabScene=0)
+        return result
+
+    rig.engine.runner = drift
+    with pytest.raises(live_settings.load_qc_engine().EngineError):
+        commands.handle_fast_command(rig.engine, rig.store, "乘方 叠投 100 1,2 画面")
+    assert not rig.store.pending() and not rig.fake.executed()
+
+
+def test_overall_stack_uncertain_stops_remaining_cards(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    commands.handle_fast_command(rig.engine, rig.store, "乘方 叠投 100 1,2,3 画面")
+    rig.fake.execute_answer = (1, {"overall": "UNCERTAIN", "platformWrites": 1})
+    reply = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q1-Q3"), APPROVER)
+    assert "结果不确定" in reply and "未关停成功" not in reply
+    assert [rig.store.get(i)["status"] for i in ("Q1", "Q2", "Q3")] == ["uncertain", "skipped", "skipped"]
+    assert len(rig.fake.executed()) == 1
+
+
+def test_overall_boost_bid_and_search_fast_commands(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    task = dict(rig.fake.tables["boost-tasks"][0], status={"code": 0, "name": "调控中", "running": True})
+    rig.fake.tables["boost-tasks"] = [task]
+    rig.engine.snapshot(fresh=True)
+    for text, action, tail in [
+        ("起量 200 2", "boost_start", ["--target", "buy"]),
+        ("一键起量 200 2", "boost_start", ["--target", "buy"]),
+        ("改起量 300 3", "boost_edit", ["--task", task["id"], "--budget", "300", "--duration", "3"]),
+        ("改起量预算 300", "boost_edit", ["--task", task["id"], "--budget", "300"]),
+        ("改起量时长 " + task["id"] + " 3", "boost_edit", ["--task", task["id"], "--duration", "3"]),
+        ("结束起量", "boost_stop", ["--from", task["id"]]),
+        ("结束起量 " + task["id"], "boost_stop", ["--from", task["id"]]),
+        ("改出价 #2 35", "heat_bid", ["--task", CUSTOM, "--to", "35", "--from", "30"]),
+        ("单独出价 #2 32", "heat_bid", ["--task", CUSTOM, "--to", "32", "--from", "30"]),
+        ("搜索抢首屏 200 4.5", "search_boost_start", ["--budget", "200", "--roi", "4.5"]),
+    ]:
+        msg = "投 乘方 " + text
+        assert handle_fast_command_is_known(msg)
+        result = commands.handle_fast_command(rig.engine, rig.store, msg)
+        assert "乘方·大计划 " + PLAN in result.text
+        card = result.plans[0]
+        assert card["action"] == action
+        argv = card["dy_argv_preview"]
+        index = argv.index(tail[0])
+        assert argv[index:index + len(tail)] == tail
+        assert rig.store.get(card["plan_id"])["status"] == "pending"
+    assert not rig.fake.executed()
+
+
+def test_overall_advisor_can_propose_new_operations_with_the_same_plan(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    rig.client.replies += [
+        _Reply("", (("live_prepare_action", {"action": "heat_bid", "params": {"task": CUSTOM, "to": 35}}),
+                    ("live_prepare_action", {"action": "search_boost_start",
+                                              "params": {"budget": 200, "roi": 4.5, "name": "搜索测试"}}))),
+        _Reply("已出卡"),
+    ]
+    reply = rig.watch.advisor.ask("乘方 单独出价调到35，再建搜索抢首屏")
+    assert reply.count("乘方·大计划 " + PLAN) == 2
+    assert "仅预览" in reply and not rig.fake.executed()

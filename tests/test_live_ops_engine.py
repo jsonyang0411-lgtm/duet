@@ -78,7 +78,7 @@ class FakeQc:
 
     def __init__(self):
         self.calls = []
-        self.plan = {"id": PLAN, "name": "辰星一叶-全域直播", "status": "delivery-ok", "roiGoal": 16.5, "budget": 3000,
+        self.plan = {"id": PLAN, "scene": "uni", "name": "辰星一叶-全域直播", "status": "delivery-ok", "roiGoal": 16.5, "budget": 3000,
                      "metrics": {"stat_cost": 2410.5, "pay_order_count": 112}}
         self.tasks = {NOBID: _task(NOBID, "nobid", 26.4, 0, 100), CUSTOM: _task(CUSTOM, "custom", 80, 3, 200, 30)}
         self.heating = {"id": HEATING, "name": "加热1", "status": "running", "bid": 2.0, "budget": 200,
@@ -104,7 +104,17 @@ class FakeQc:
                 return qc.DyResult(self.read_code, None, "blocked")
             return qc.DyResult(0, {"rows": copy.deepcopy(reads[command])})
         if "--execute" not in argv:
-            return qc.DyResult(0, {"overall": "PREVIEW_ONLY", "executed": False, "platformWrites": 0})
+            parent = {"id": self.plan["id"], "scene": self.plan.get("scene"), "marGoal": 2}
+            target = argv[argv.index("--task") + 1] if "--task" in argv else parent["id"]
+            data = {"overall": "PREVIEW_ONLY", "executed": False, "platformWrites": 0,
+                    **({"state": [parent]} if command == "plan-roi" else {"plan": parent})}
+            if command in ("boost-edit", "heat-bid", "boost-stop"):
+                data["task"] = {"id": argv[argv.index("--from") + 1] if command == "boost-stop" else target}
+            if command == "boost-edit":
+                data["steps"] = {k: {"outcome": "PREVIEW"} for k in ("budget", "duration") if "--" + k in argv}
+            data["items"] = [{"outcome": "PREVIEW", "targetId": target, "blocked": False, "unlocated": False}
+                             for _ in range(len(data.get("steps", {})) or 1)]
+            return qc.DyResult(0, data)
         if self.execute_error:
             raise self.execute_error
         return qc.DyResult(*self.execute_answer)
@@ -805,7 +815,7 @@ def _real_status(type_name, words, switch="on", code=0):
 
 
 REAL_PLAN = {
-    "id": PLAN, "name": "辰星一叶-全域直播", "marGoal": 2, "smartBidType": 0, "adlabScene": 15, "scene": "live",
+    "id": PLAN, "name": "辰星一叶-全域直播", "marGoal": 2, "smartBidType": 0, "adlabScene": 0, "scene": "uni",
     "status": _real_status("DeliveryOk", "投放中"), "budget": 300000000, "budgetYuan": 3000, "budgetMode": 0,
     "roi2Goal": 19.15, "externalAction": "直播间成交", "products": None,
     "stats": {"overall": {"costYuan": 2410.5, "payOrderCount": 112, "payOrderGmvYuan": 27527.91, "payRoi": 11.42,
@@ -1128,7 +1138,7 @@ def test_uni_roi_plan_row_reads_scene_and_marketing_roi():
     # 全域计划：没有乘方口径，行里即便带了 overallMarketing 也不当乘方
     uni = qc.norm_row({**REAL_PLAN, "adlabScene": 0, "scene": "uni"})
     assert (uni["scene"], uni["marketing_roi"], uni["marketing_cost"], uni["marketing_settle_amount"]) == ("uni", None, None, None)
-    assert qc.norm_row(REAL_PLAN)["scene"] is None
+    assert qc.norm_row({**REAL_PLAN, "adlabScene": 15, "scene": "live"})["scene"] is None
     leaked = _uni_roi_plan(adlabScene=0, scene="uni")
     assert qc.norm_row(leaked)["marketing_roi"] is None
     assert qc.norm_row({"id": "1", "adlabScene": 1})["scene"] == "overall"
@@ -2005,6 +2015,8 @@ class OverallQc(RealQc):
     def __init__(self, warnings):
         super().__init__()
         self.warnings = warnings
+        self.tables["boost-tasks"] = [dict(REAL_BOOST, durationHours="1.5",
+                                           status={"code": 0, "name": "调控中", "running": True, "ended": False})]
 
     def __call__(self, argv):
         result = super().__call__(argv)
@@ -2046,3 +2058,274 @@ def test_global_plan_and_unrelated_warnings_keep_their_maturity(tmp_path, clock,
         assert plan["maturity"] == engine.maturity(action) and "实抓验证" not in plan["card_text"]
     boost_start = make_engine(tmp_path / "ga", OverallQc([]), clock).prepare("boost_start", INFERRED_ACTIONS[0][1])
     assert boost_start["maturity"] == "ga" and not boost_start["requires_page_verify"]
+
+
+# ---- 乘方写操作只认大计划，审批时再次核对 ----------------------------------------------------
+
+@pytest.mark.parametrize("action,params,command", [
+    ("plan_roi", {"to": 17.6}, "plan-roi"),
+    ("heat_bid", {"task": CUSTOM, "to": 35}, "heat-bid"),
+    ("boost_start", {"budget": 200, "duration": 2, "name": "起量测试", "target": "buy"}, "boost-start"),
+    ("heat_start", NOBID_START, "heat-start"),
+    ("heat_start", {"mode": "custom", "material": "live", "goal": "deal", "budget": 250, "bid": 40}, "heat-start"),
+    ("heat_edit", {"task": NOBID, "budget": 150, "duration": 2}, "heat-edit"),
+    ("heat_switch", {"task": NOBID, "to": "off"}, "heat-switch"),
+    ("heat_switch", {"task": NOBID, "to": "on"}, "heat-switch"),
+    ("heat_stop", {"task": NOBID}, "heat-stop"),
+])
+def test_overall_live_write_roundtrip(engine, fake, action, params, command):
+    fake.plan = _uni_roi_plan()
+    fake.tasks[NOBID]["adlabScene"] = 0
+    if params.get("to") == "on":
+        fake.tasks[NOBID]["status"] = "paused"
+    card = engine.prepare(action, params)
+    assert card["scene"] == "overall" and card["live_plan_id"] == PLAN
+    assert "乘方·大计划 " + PLAN in card["card_text"]
+    assert fake.executed() == []
+    preview = fake.calls[-1]
+    assert preview[3:6] == [command, "--id", PLAN] and "--scene" not in preview
+    if command in ("heat-start", "boost-start"):
+        fake.execute_answer[1]["taskId"] = "90000123"
+    receipt = approve(engine, card)["receipt"]
+    assert fake.executed() == [[*preview, "--execute"]]
+    assert "乘方·大计划 " + PLAN in receipt
+    if command in ("heat-start", "boost-start"):
+        assert "90000123" in receipt
+    if command == "plan-roi":
+        assert "综合营销 ROI 目标" in receipt and "17.8 → 17.6" in card["card_text"]
+    assert engine.ledger_latest()[card["plan_id"]]["scene"] == "overall"
+    refused(qc.EXIT_ALREADY_COMMITTED, approve, engine, card)
+    assert len(fake.executed()) == 1
+
+
+@pytest.mark.parametrize("change", ["scene", "account", "missing"])
+def test_overall_commit_rejects_binding_changes(engine, fake, change):
+    fake.plan = _uni_roi_plan()
+    card = engine.prepare("heat_start", NOBID_START)
+    if change == "scene":
+        fake.plan.update(scene="uni", adlabScene=0)
+    elif change == "account":
+        engine.limits["account"]["expect_shop_id"] = "12345679"
+    else:
+        fake.plan["id"] = "98765432"
+    refused(qc.EXIT_USAGE, approve, engine, card)
+    assert not fake.executed() and not engine.ledger_rows()
+
+
+@pytest.mark.parametrize("item", [{"blocked": True}, {"unlocated": True}, {"outcome": "STATE_CONFLICT"},
+                                   {"outcome": "NO_CHANGE_NEEDED"}, {"targetId": "99999999"}])
+def test_overall_preview_exit_zero_is_not_permission(engine, fake, item):
+    fake.plan = _uni_roi_plan()
+
+    def preview(argv):
+        result = fake(argv)
+        if argv[3] == "plan-roi":
+            result.data["items"][0].update(item)
+        return result
+
+    engine.runner = preview
+    refused(qc.EXIT_USAGE, engine.prepare, "plan_roi", {"to": 17.6})
+    assert not list(engine.plans_dir.glob("Q*.json")) and not fake.executed()
+
+
+def test_scene_selection_uses_live_list_not_dashboard_or_task(engine, fake):
+    other = _uni_roi_plan(id="99999999")
+    tables = [{"scene": "uni", "rows": [fake.plan]}, {"scene": "overall", "rows": [other]}]
+
+    def listing(argv):
+        if argv[3] == "uni-live-campaigns":
+            return qc.DyResult(0, {"listings": tables})
+        return fake(argv)
+
+    engine.runner = listing
+    assert engine.live_plan()["id"] == PLAN
+    assert engine.live_plan(scene="overall")["id"] == other["id"]
+    engine.limits["account"]["default_live_plan_id"] = ""
+    assert "乘方" in refused(qc.EXIT_USAGE, engine.prepare, "heat_start", NOBID_START).message
+    refused(qc.EXIT_USAGE, engine.live_plan, PLAN, "overall")
+    # 列表找到乘方，但预览回传全域计划，不能登记。
+    refused(qc.EXIT_USAGE, engine.prepare, "heat_start", {**NOBID_START, "scene": "overall"})
+    tables[1]["rows"].append({**other, "id": "99999998"})
+    refused(qc.EXIT_USAGE, engine.live_plan, None, "overall")
+    assert engine.live_plan("99999998", "overall")["id"] == "99999998"
+    assert not fake.executed()
+
+
+def test_overall_confirm_still_stops_on_new_order_and_beta_lock(engine, fake):
+    fake.plan = _uni_roi_plan()
+    stop = engine.prepare("heat_stop", {"task": NOBID})
+    fake.new_order(NOBID)
+    assert refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, stop).extra["abort_reason"] == "new_orders"
+    card = engine.prepare("heat_start", {"mode": "custom", "material": "live",
+                                          "goal": "net-roi", "budget": 200, "roi": 5})
+    assert "综合营销 ROI 目标" in card["card_text"] and "净ROI" not in card["card_text"]
+    assert refused(qc.EXIT_LIMIT_REJECTED, approve, engine, card).extra["violations"] == ["beta_locked"]
+    assert not fake.executed()
+
+
+def test_overall_dashboard_video_is_total_and_preserves_missing_metrics(clock):
+    now = clock().timestamp()
+    payload = _real_qianchuan_dashboard_payload(clock().astimezone(timezone.utc).isoformat())
+    payload["meta"]["scene"] = "overall"
+    payload["videoMain"] = [{"materialId": VIDEO, "cost": 60, "assistCost": 40, "ord": None, "roi": 3.25}]
+    payload["videoAssist"] = [{"materialId": VIDEO, "cost": 40, "ord": 3}]
+    row, = qc._parse_qianchuan_dashboard(payload, now, 120, now)["extra"]["videos"]
+    assert row["cost"] == 60 and row["basic"] is None and row["net_roi"] == 3.25
+    assert row["orders"] is None and row["impressions"] is None and row["clicks"] is None
+
+
+def test_overall_video_metrics_and_no_change_not_charged(engine, fake):
+    fake.plan = _uni_roi_plan()
+    engine.snapshot(fresh=True)
+    call, = [c for c in fake.calls if c[3] == "plan-live-videos"]
+    metrics = call[call.index("--metrics") + 1].split(",")
+    assert {"basic_stat_cost_for_roi2_v2", "live_watch_count_for_roi2_v2", "total_pay_order_count_for_roi2"} <= set(metrics)
+    card = engine.prepare("plan_roi", {"to": 17.6})
+    fake.execute_answer = (0, {"overall": "NO_CHANGE", "platformWrites": 0})
+    assert "无需变更" in approve(engine, card)["receipt"]
+    assert engine.roi_drops_today() == 0
+
+
+def test_overall_custom_edit_follows_existing_approval_setting(engine, fake):
+    fake.plan = _uni_roi_plan()
+    p = {"task": CUSTOM, "budget": 250, "bid": 35}
+    card = engine.prepare("heat_edit", p)
+    assert card["preview_only"] and "仅预览" in card["card_text"] and "回复「确认" not in card["card_text"]
+    refused(qc.EXIT_LIMIT_REJECTED, approve, engine, card)
+    engine.limits["runtime"]["allow_beta_execute"] = True
+    new = engine.prepare("heat_edit", p)
+    assert not new["preview_only"]
+    assert "成交出价" in approve(engine, new)["receipt"]
+    assert len(fake.executed()) == 1 and "250" in fake.executed()[0] and "35" in fake.executed()[0]
+
+
+def test_overall_does_not_open_other_writes_or_let_old_cards_through(engine, fake):
+    fake.plan = _uni_roi_plan()
+    for action, params in [("search_boost_edit_roi", {"task": CUSTOM, "to": 3}),
+                           ("search_boost_switch", {"task": CUSTOM, "to": "off"})]:
+        assert "暂未开放" in refused(qc.EXIT_USAGE, engine.prepare, action, params).message
+    card = engine.prepare("heat_stop", {"task": NOBID})
+    path = engine.plans_dir / (card["plan_id"] + ".json")
+    old = json.loads(path.read_text())
+    for key in ("scene", "live_plan_id", "account_digest"):
+        del old[key]
+    old["digest"] = engine.plan_digest(old)
+    path.write_text(json.dumps(old))
+    assert "旧卡" in refused(qc.EXIT_USAGE, approve, engine, old).message
+    assert not fake.executed()
+
+
+@pytest.fixture
+def overall_boost(tmp_path, clock):
+    fake = OverallQc([])
+    fake.plan = _uni_roi_plan()
+    engine = make_engine(tmp_path, fake, clock)
+    engine.limits["runtime"]["allow_beta_execute"] = True
+    return engine, fake, fake.tables["boost-tasks"][0]
+
+
+def test_boost_combined_edit_pins_task_and_checks_budget(overall_boost):
+    engine, fake, task = overall_boost
+    plan = engine.prepare("boost_edit", {"budget": 210, "duration": 3})
+    assert plan["budget_delta_yuan"] == 10 and task["id"] in plan["card_text"]
+    preview = fake.calls[-1]
+    assert preview[3:12] == ["boost-edit", "--id", PLAN, "--task", task["id"], "--budget", "210", "--duration", "3"]
+    task["budgetYuan"] = 250
+    assert "已经变了" in refused(qc.EXIT_USAGE, approve, engine, plan).message
+    assert not fake.executed()
+
+
+def test_boost_unchanged_fields_and_budget_step(overall_boost):
+    engine, fake, task = overall_boost
+    for value in (191, 209):
+        error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, "boost_edit", {"budget": value, "duration": 2})
+        assert "budget_step_min" in error.extra["violations"]
+    assert not any(c[3] == "boost-edit" for c in fake.calls)
+    assert "--budget" not in engine.prepare("boost_edit", {"budget": 200, "duration": 2})["dy_argv_preview"]
+    assert "--duration" not in engine.prepare("boost_edit", {"budget": 190, "duration": 1.5})["dy_argv_preview"]
+    assert "没有要改" in refused(qc.EXIT_USAGE, engine.prepare, "boost_edit", {"budget": 200, "duration": 1.5}).message
+
+
+def test_boost_stop_requires_one_running_task_and_fresh_orders(overall_boost):
+    engine, fake, task = overall_boost
+    fake.tables["boost-tasks"] += [dict(task, id="91000001"), REAL_BOOST]
+    for action, params in (("boost_edit", {"budget": 250}), ("boost_stop", {}), ("boost_stop", {"from": "12345"})):
+        assert "调控中" in refused(qc.EXIT_USAGE, engine.prepare, action, params).message
+    plan = engine.prepare("boost_stop", {"from": task["id"]})
+    assert plan["dy_argv_preview"][-2:] == ["--from", task["id"]]
+    task["metrics"] = {"total_pay_order_count_for_roi2_assist": {"value": 5}}
+    assert refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan).extra["abort_reason"] == "new_orders"
+    assert not fake.executed()
+
+
+@pytest.mark.parametrize("fault", ["second_blocked", "wrong_target", "wrong_task", "missing", "wrong_step", "wrong_stop"])
+def test_overall_multi_step_preview_must_match_every_target(overall_boost, fault):
+    engine, fake, task = overall_boost
+    def run(argv):
+        result = fake(argv)
+        data = result.data
+        if argv[3] == "boost-stop":
+            data["task"]["id"] = "111111"
+        if argv[3] == "boost-edit":
+            if fault == "second_blocked":
+                data["items"][1]["blocked"] = True
+            if fault == "wrong_target":
+                data["items"][1]["targetId"] = PLAN
+            if fault == "wrong_task":
+                data["task"]["id"] = PLAN
+            if fault == "missing":
+                data["items"].pop()
+            if fault == "wrong_step":
+                del data["steps"]["budget"]
+        return result
+    engine.runner = run
+    action = "boost_stop" if fault == "wrong_stop" else "boost_edit"
+    refused(qc.EXIT_USAGE, engine.prepare, action, {} if action == "boost_stop" else {"duration": 2, "budget": 220})
+    assert not fake.executed()
+
+
+def test_overall_partial_boost_edit_reports_verified_field_and_never_repeats(overall_boost):
+    engine, fake, task = overall_boost
+    plan = engine.prepare("boost_edit", {"budget": 220, "duration": 3})
+    fake.execute_answer = (1, {"overall": "PARTIAL", "platformWrites": 1, "steps": {
+        "budget": {"outcome": "VERIFIED_SUCCESS"}, "duration": {"outcome": "FAILED"}}})
+    failure = refused(qc.EXIT_ERROR_OR_UNCERTAIN, approve, engine, plan)
+    assert failure.extra["state"] == "uncertain" and "仅预算已核实" in failure.extra["receipt"]
+    refused(qc.EXIT_ALREADY_COMMITTED, approve, engine, plan)
+    assert len(fake.executed()) == 1
+
+
+@pytest.mark.parametrize("action,params", INFERRED_ACTIONS[1:])
+def test_boost_and_search_approval_use_config_and_task_id(overall_boost, action, params):
+    engine, fake, task = overall_boost
+    new_search = action == "search_boost_start"
+    if new_search:
+        fake.warnings = [OVERALL_INFERRED_WARNING]
+        fake.execute_answer[1]["taskId"] = "92000001"
+    engine.limits["runtime"]["allow_beta_execute"] = False
+    locked = engine.prepare(action, params)
+    assert locked["preview_only"] and "仅预览" in locked["card_text"]
+    refused(qc.EXIT_LIMIT_REJECTED, approve, engine, locked)
+    engine.limits["runtime"]["allow_beta_execute"] = True
+    card = engine.prepare(action, params)
+    assert ("实抓验证" in card["card_text"]) == new_search
+    receipt = approve(engine, card)["receipt"]
+    assert ("92000001" if new_search else task["id"]) in receipt
+    assert "乘方·大计划 " + PLAN in receipt and len(fake.executed()) == 1
+
+
+def test_overall_existing_search_task_stops_before_card(overall_boost):
+    engine, fake, _ = overall_boost
+    reason = "您已为当前计划创建搜索抢首屏调控"
+
+    def run(argv):
+        result = fake(argv)
+        if argv[3] == "search-boost-start":
+            result.data["items"][0]["blocked"] = True
+            result.data["checks"] = {"createFlag": {"create": {"editable": False, "reason": reason}}}
+        return result
+
+    engine.runner = run
+    error = refused(qc.EXIT_USAGE, engine.prepare, "search_boost_start", {"budget": 200, "roi": 4, "name": "抢首屏"})
+    assert reason in error.message and not fake.executed()
+    assert not list(engine.plans_dir.glob("Q*.json"))

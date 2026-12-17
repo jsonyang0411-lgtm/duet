@@ -567,12 +567,13 @@ def _quote_note(line: dict) -> str:
 
 def handle_fast_command_is_known(text: str) -> bool:
     """不调用引擎、只看口令形状，供 ``NO_CLOCK`` 时拦截快轨口令（与快轨同样的空格容错）。"""
-    from .commands import normalize_command_body
-    body = normalize_command_body(text)
+    from .commands import command_target
+    _, body = command_target(text)
     if body in ("", "帮助", "help", "？", "体检", "查数", "查数 实时", "状态", "采用率"):
         return True
     head = body.split(" ", 1)[0]
-    return head in ("放量", "叠投", "重建", "控本", "起量", "关", "关停", "暂停", "开启",
+    return head in ("放量", "铺底", "结束", "改时长", "改出价", "叠投", "重建", "控本", "起量", "一键起量",
+                    "改起量", "改起量预算", "改起量时长", "结束起量", "单独出价", "搜索抢首屏", "抢首屏", "关", "关停", "暂停", "开启",
                     "加预算", "改预算", "改ROI", "采用率", "采纳", "不采纳")
 
 
