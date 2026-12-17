@@ -300,7 +300,8 @@ def test_match_writes_only_its_folder_in_pictures(tool, pc, index, capsys):
     assert new == {f"图片/{folder.name}", f"图片/{folder.name}/match-0.jpg", f"图片/{folder.name}/cell-0-1.png"}
     assert hashlib.sha256(pc.db.read_bytes()).hexdigest() == before_db
     written = sorted(str(p.relative_to(pc.home)) for p in pc.home.rglob("*") if p.is_file())
-    assert all(w.startswith("assistant") or w in ("config.json", "assistant.json", os.path.join("platform", "cli.lock"))
+    assert all(w.startswith("assistant") or w in ("config.json", "assistant.json", os.path.join("platform", "cli.lock"),
+                                                    os.path.join("platform", "cli-jst.lock"))
                for w in written), written
     made = json.loads((pc.home / "assistant" / "chatpics.json").read_text(encoding="utf-8"))
     assert str(folder.resolve()) in made

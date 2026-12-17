@@ -423,7 +423,8 @@ def test_read_commands_never_write(tool, pc, capsys, monkeypatch):
     assert not (pc.home / "platform" / "ledger").exists()
     assert hashlib.sha256(pc.db.read_bytes()).hexdigest() == before
     written = sorted(str(p.relative_to(pc.home)) for p in pc.home.rglob("*") if p.is_file())
-    assert all(w.startswith("assistant") or w in ("config.json", "assistant.json", os.path.join("platform", "cli.lock"))
+    assert all(w.startswith("assistant") or w in ("config.json", "assistant.json", os.path.join("platform", "cli.lock"),
+                                                    os.path.join("platform", "cli-jst.lock"))
                for w in written), written
     assert sorted(p.relative_to(pc.ws) for p in pc.ws.rglob("*")) == sorted([*ws_before, Path(name)])
     assert opened and set(opened) == {"refused"}, opened

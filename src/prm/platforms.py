@@ -242,7 +242,7 @@ ACTIONS = {
         # Assistant/agent-only: the legacy drafting schema and old workers keep their previous contract.
         "internal": ("cost_shop", "allow_repeat"),
         "link": False,
-        "effect": "在聚水潭建一张寄样单：这位达人、收货地址、快递、同一商品来源店的一个或几个商品和各自的 SKU、数量；"
+        "effect": "在聚水潭建一张寄样单：这位达人、收货地址、快递、同一来源店的商品和 SKU，或整单 ERP 编码、数量；"
                   "归属成本店铺可由助手 / Agent 独立选择，商品来源和成本店铺可以不同，达人平台不变；"
                   "达人不在达人库先加入并认领到这台 Mac 登录的子账号，新地址存到达人名下。建好后在聚水潭寄样管理审核，仓库发货",
         "caveat": "建寄样单这条写命令还没在真实账号上提交过：第一次执行后请到聚水潭寄样管理核对；"
@@ -661,6 +661,10 @@ def check_action(raw, *, catalog: Optional[dict] = None, limits: Optional[dict] 
         out["channel_id"] = _text_id(raw["channel_id"], _DIGITS, "bad_channel", "渠道品 ID（数字）")
         if raw.get("creator_platform_id") not in (None, ""):
             out["creator_platform_id"] = _text_id(raw["creator_platform_id"], _DIGITS, "bad_creator", "达人的抖音 UID（数字）")
+        return _with_note(out, raw)
+    if name == "jst.sample_order" and raw.get("shop") == "erp":
+        out["shop"] = "erp"
+        out.update(_sample_order(raw, "erp", lim, catalog))
         return _with_note(out, raw)
     if platform == "jst":
         if raw.get("shop") not in SAMPLE_SHOPS:
@@ -1293,7 +1297,24 @@ def _sample_order(raw: dict, shop: str, lim: dict, catalog: Optional[dict]) -> d
         entries = [{"item_id": raw.get("item_id"), "skus": raw.get("skus")}]
     cap = min(lim["max_sample_skus"], MAX_ORDER_SKUS)
     items, count = [], 0
+    if shop == "erp" and (not raw.get("cost_shop") or "skus" in raw or "item_id" in raw):
+        raise _err("bad_items", "整单 ERP 选货需要归属成本店铺，不可混入店铺商品")
     for entry in entries:
+        if shop == "erp":
+            if not isinstance(entry, dict) or set(entry) - {"code", "qty"}:
+                raise _err("bad_items", "整单 ERP 选货只接受商家编码和数量")
+            code = entry.get("code")
+            if not isinstance(code, str) or not _LIVE_ITEM_CODE.fullmatch(code.strip().upper()):
+                raise _err("bad_sku", "ERP 商家编码不正确")
+            code = code.strip().upper()
+            if any(i["code"] == code for i in items):
+                raise _err("bad_sku", f"ERP 编码 {code} 写了两次")
+            qty = entry.get("qty", 1)
+            if type(qty) is not int or not 1 <= qty <= min(99, lim["max_sample_qty"]):
+                raise _err("bad_qty", f"ERP 编码 {code} 数量不正确或超过寄样上限")
+            items.append({"code": code, "qty": qty})
+            count += 1
+            continue
         if not isinstance(entry, dict) or set(entry) - {"item_id", "skus", "title"}:
             raise _err("bad_items", "items 的每项写成 {item_id, skus}；助手按聚水潭实时选中的商品可另带 title")
         item_id = _text_id(entry.get("item_id"), _XHS_ID if shop == "xhs" else _DIGITS, "bad_item", "商品 ID")
@@ -1720,6 +1741,8 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
             value = f"{value}%"
         elif key == "skus":
             value = "；".join(f"{s['sku_id']} × {s['qty']}" for s in value)
+        elif key == "items" and action.get("shop") == "erp":
+            value = "；".join(f"{i['code']} × {i['qty']}" for i in value)
         elif key == "items":
             value = "；".join(f"{i['item_id']}：" + "、".join(f"{s['sku_id']} × {s['qty']}" for s in i["skus"])
                              for i in value)
@@ -3834,7 +3857,7 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
         return _wx_shop_block(action, cfg)
     entry = catalog_item(catalog, catalog_platform(action), action.get("item_id") or "") or {}   # (口令: no item)
     block["catalog"] = {"synced_at": (catalog or {}).get("synced_at"), "title": _clip(entry.get("title", ""), 120)}
-    if catalog is None and name not in NO_CATALOG_ACTIONS:
+    if catalog is None and name not in NO_CATALOG_ACTIONS and action.get("shop") != "erp":
         block["verdict"] = "invalid"
         block["problems"].append("这台 Mac 还没有商品目录：先运行 python3 tools/claude_relay/worker.py --sync-products")
         return block
@@ -4093,7 +4116,7 @@ def execute(raw, cfg: dict, *, plan, key: str, ledger, catalog: Optional[dict], 
     try:
         action = check_action(raw, catalog=catalog, limits=cfg.get("limits"))
         approved = check_plan(action, plan)
-        if catalog is None and action["action"] not in NO_CATALOG_ACTIONS:
+        if catalog is None and action["action"] not in NO_CATALOG_ACTIONS and action.get("shop") != "erp":
             raise _err("no_catalog", "这台 Mac 上没有商品目录了，不执行")
     except ActionError as e:
         out["problems"].append(f"没有执行：{e}")
@@ -4292,6 +4315,9 @@ def reserved_problem(action: dict, cfg: dict, catalog, *, ids=(), codes=(), item
         mine = _ids_of([action.get("creator_uid"), action.get("creator_account"), *ids])
         skus = []
         for item in action.get("items") or [{"item_id": action.get("item_id"), "skus": action.get("skus") or []}]:
+            if action.get("shop") == "erp":
+                skus.append((item["code"], ""))
+                continue
             known = _sku_codes(catalog, action.get("shop") or "", item.get("item_id"))
             skus += [(known.get(str(s.get("sku_id")), ""), str(item.get("item_id"))) for s in item.get("skus") or []]
         skus += [(str(c).strip().upper(), "") for c in codes if str(c).strip()]
@@ -4359,7 +4385,7 @@ def _reserved_run(action: dict, approved: dict, cfg: dict, catalog, context: Opt
         items = [i["item_id"] for i in approved.get("items") or []] if system_items(action) else None
         return reserved_problem(action, cfg, catalog, ids=(context or {}).get("douyin_ids") or (), items=items)
     line = reserved_problem(action, cfg, catalog)
-    unknown = any(not _sku_codes(catalog, action["shop"], item["item_id"]).get(sku["sku_id"])
+    unknown = action["shop"] != "erp" and any(not _sku_codes(catalog, action["shop"], item["item_id"]).get(sku["sku_id"])
                   for item in action.get("items") or [] for sku in item["skus"])
     if not line and not unknown:
         return ""
@@ -8442,7 +8468,7 @@ def _jst_spec(action: dict, cfg: dict, catalog: Optional[dict], *, execute: bool
     """The order file of ``jst sample-create``: one goods line per SKU, each product searched by its
     own catalogue title."""
     shop = (cfg.get("jst_shops") or {}).get(action["shop"])
-    if not shop:
+    if not shop and action["shop"] != "erp":
         raise _err("no_shop", f"这台 Mac 没有配聚水潭里{PLATFORMS[action['shop']]}店铺的 ID"
                               f"（config.json 的 platforms.jst_shops.{action['shop']}）")
     allowed = cfg.get("jst_logistics") or []
@@ -8455,6 +8481,9 @@ def _jst_spec(action: dict, cfg: dict, catalog: Optional[dict], *, execute: bool
     items = action.get("items") or [{"item_id": action["item_id"], "skus": action.get("skus") or []}]
     goods = []
     for item in items:
+        if action["shop"] == "erp":
+            goods.append({"platform": "ERP", "sku": item["code"], "qty": item["qty"]})
+            continue
         title = _jst_title(item if item.get("title") else catalog_item(catalog, action["shop"], item["item_id"]))
         if not title:
             raise _err("no_title", f"没有商品 {item['item_id']} 的标题：先用 shop-goods 按编码选中聚水潭实时商品，"
@@ -8526,6 +8555,17 @@ def _jst_facts(data: dict, rec: dict) -> None:
     for g in data.get("goods") or []:
         if not isinstance(g, dict):
             continue
+        if g.get("platform") == "ERP":
+            for k in g.get("skus") or []:
+                if not isinstance(k, dict):
+                    continue
+                stock, qty = k.get("availableStock"), k.get("qty")
+                known = type(stock) in (int, float) and type(qty) is int
+                warn = "" if known and stock >= qty else "（库存风险，请人工确认）"
+                attrs = k.get("properties") or " ".join(str(k.get(x) or "") for x in ("colour", "spec"))
+                rec["facts"].append(_fact("仓库商品", f"{k.get('itemCode')} {g.get('title') or ''} {attrs} × {qty}，"
+                                          f"可用库存 {stock if known else '未知'}{warn}"))
+            continue
         skus = "；".join(f"{k.get('itemCode')} {k.get('properties') or ''} × {k.get('qty')}"
                         f"（售价 {k.get('price')}，平台库存 {k.get('platformStock')}）"
                         for k in g.get("skus") or [] if isinstance(k, dict))
@@ -8548,6 +8588,28 @@ def _jst_facts(data: dict, rec: dict) -> None:
         rec["facts"].append(_fact("寄样单号", f"{data['orderNo']}（{data.get('status') or ''}）"))
     if data.get("note"):
         rec["facts"].append(_fact("说明", data["note"]))
+
+
+def _erp_matches(spec, data):
+    """Require the resolved warehouse selection, not just a successful CLI exit."""
+    try:
+        goods = data["goods"]
+        if not goods or any(g["platform"] != "ERP" or g["productType"] != "ERP_SPU" or not g["skus"] for g in goods):
+            return False
+        creator = spec["daren"]
+        found = data["daren"]
+        if "uid" in creator:
+            same = str(found.get("platformUid") or found.get("referrerId") or "") == creator["uid"]
+        else:
+            same = str(found.get("platformNo") or "") == creator["account"]
+        got = sorted((k["itemCode"], k["qty"]) for g in goods for k in g["skus"])
+        return (same and all(type(q) is int for _, q in got)
+                and got == sorted((g["sku"], g["qty"]) for g in spec["goods"])
+                and str(data["costShop"]["shopId"]) == str(spec["costShop"])
+                and data["logistics"]["code"] == spec["logistics"]
+                and data["daren"]["platform"] == spec["daren"]["platform"])
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def _preview_jst(action: dict, cfg: dict, run_one, block: dict, context: dict) -> None:
@@ -8587,6 +8649,9 @@ def _preview_jst(action: dict, cfg: dict, run_one, block: dict, context: dict) -
     else:
         rec["problems"].append(_exit_problem(run) if run.exit_code else "预览没有给出结果")
         rec["verdict"] = "error"
+    if action["shop"] == "erp" and rec["verdict"] == "ready" and not _erp_matches(spec, data):
+        rec["verdict"] = "blocked"
+        rec["problems"].append("ERP 预览未核对上整单编码、数量、达人平台、快递或成本店，请检查聚水潭命令行和预览")
     # 独享款 (``platforms.reserved``): a SKU of a style kept for another creator, by the catalogue's code or 聚水潭's, she
     # being who the action names or who 聚水潭 found
     ids, codes = _jst_found(data)
@@ -8661,6 +8726,10 @@ def _execute_jst(action: dict, cfg: dict, plan: dict, run_one, record: dict, cat
     rec = _step("create", JST_STEPS["create"], run, True)
     record["steps"].append(rec)
     rec["outcome"] = _jst_outcome(run, data, rec)
+    mismatch = action["shop"] == "erp" and rec["outcome"] == VERIFIED and not _erp_matches(spec, data)
+    if mismatch:
+        rec["outcome"] = "ACCEPTED_UNVERIFIED"
+        record["problems"].append("ERP 建单回执与审批内容不一致，停止审核，请核对原单，不要重建")
     if isinstance(data, dict):
         _jst_facts(data, rec)
         if _ORDER_NO.match(str(data.get("orderNo") or "")):
@@ -8678,7 +8747,7 @@ def _execute_jst(action: dict, cfg: dict, plan: dict, run_one, record: dict, cat
     if rec["outcome"] != VERIFIED:
         # what the operator must check in 聚水潭 goes with the red mark (the order may exist)
         number = record["created"].get("sample_order_no")
-        note = data.get("note") if isinstance(data, dict) else ""
+        note = data.get("note") if isinstance(data, dict) and not mismatch else ""
         line = "；".join(t for t in (f"聚水潭寄样单 {number}" if number else "", _clip(note or "", 300)) if t)
         if line:
             record["problems"].append(line)

@@ -377,3 +377,14 @@ def test_no_tool_and_no_other_line_ever_runs_a_write(env, fake):
     assert fake.writes() == []
     env.reopen()
     assert fake.writes() == [] and all(r["state"] == "proposed" for r in env.rows())
+
+
+def test_erp_order_is_online_and_never_mixes_sources(env, fake):
+    args = {**SAMPLE, "shop": "erp", "cost_shop": "xhs", "hats": [{"code": "A7261118006B-M"}]}
+    out = env.call("propose_sample_order", args)
+    assert not out.error, out.text
+    _, path = spec_of(env)
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    assert spec["creator_platform"] == "dy" and spec["shop"] == "erp" and spec["cost_shop"] == "xhs"
+    assert env.call("propose_sample_order", {**args, "hats": [{"code": "A7261118006B-M", "sku_id": "123"}]}).error
+    assert fake.writes() == []

@@ -206,7 +206,7 @@ def _platform_why(eff: dict, it: dict) -> str:
 
 
 # Unrecognised actions have no unit, even when the configurable filters are empty.
-_RED = re.compile(r"保价|保底|坑位|借样|加寄|重寄|补寄|待定|待确认|TBD|低于底线|破价|返现|"
+_RED = re.compile(r"库存风险|图库尚未更新|保价|保底|坑位|借样|加寄|重寄|补寄|待定|待确认|TBD|低于底线|破价|返现|"
                   r"[0-8零一二三四五六七八](?:[.点]?[0-9一二三四五六七八九]+)?折|"
                   r"佣金(?:率)?(?:给到|给|是|为|[:：])?(?:2[6-9]|[3-9]\d|二十[六七八九]|三十)|"
                   r"(?:25\.\d*[1-9]\d*|2[6-9]|[3-9]\d|100)(?:\.\d+)?(?:%|个?点)|百分之(?:二十[六七八九]|三十)", re.I)

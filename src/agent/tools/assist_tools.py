@@ -321,6 +321,21 @@ def _seen_parts(ctx: Ctx, argv: list) -> tuple:
     return parts, pictures
 
 
+def _index_version(settings):
+    """Never reuse an old ranking after a catalogue change or publication. Keep owner confirmations."""
+    section = (getattr(settings, "config", {}) or {}).get("draft_context") or {}
+    path = section.get("hat_index") if isinstance(section, dict) else None
+    root = Path(str(path or "~/.claude-relay/platform/hat-index")).expanduser()
+    stamps = []
+    for name in ("styles.json", "skus.json", "entries.json", ".webot-index/current"):
+        try:
+            stat = (root / name).stat()
+            stamps.append((name, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            continue
+    return str((root, stamps)) if stamps else ""
+
+
 def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     """P12: a sheet tool in a look at a chat: pictures the operator already confirmed are said (all of them confirmed:
     no sheet at all); the same call in the same chat within ``agent.sheet_repeat_hours`` gets that call's answer again,
@@ -334,14 +349,15 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
                                    code=done[sha]["code"]) for given, sha in pictures if sha in done]
     if pictures and all(sha in done for _, sha in pictures):
         return ToolResult(ALL_CONFIRMED + "\n".join(dict.fromkeys(notes)))
-    key = sheetseen.key_of(ctx.focus, spec.name, parts)
+    version = _index_version(ctx.settings)
+    key = sheetseen.key_of(ctx.focus, spec.name, parts + ([version] if version else []))
     kept = sheetseen.lookup(ctx.settings, key)
     head = "\n".join(dict.fromkeys(notes)) + ("\n" if notes else "")
     if kept is not None:
         when = time.strftime("%m-%d %H:%M", time.localtime(kept["at"]))
         return ToolResult(head + REPEAT_NOTE.format(when=when, tool=spec.name) + kept["text"], untrusted=spec.untrusted)
     result = run_command(ctx, argv, spec, args)
-    if not result.error and result.images:
+    if not result.error and result.images and "图库尚未更新" not in result.text:
         sheetseen.store(ctx.settings, key, result.text)
     if head:
         result.text = head + result.text

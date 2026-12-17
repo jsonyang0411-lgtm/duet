@@ -63,6 +63,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import concurrent.futures
 import hashlib
 import html
@@ -115,6 +116,7 @@ def _load(name: str, path: Path):
     return module
 
 
+hat_refresh = _load("webot_assistant_hat_refresh", Path(__file__).with_name("hat_refresh.py"))
 worker = _load("webot_assistant_worker", WORKER_FILE)
 platforms = worker.platforms              # src/prm/platforms.py, as the worker loaded it (None: not there)
 draft_context = worker.draft_context      # tools/claude_relay/draft_context.py
@@ -451,12 +453,24 @@ def reads_left(env: dict) -> None:
 
 # ── the platform CLI lock and 聚水潭 reads ───────────────────────────────────────────────────────────────────────
 
+@contextlib.contextmanager
 def cli_lock(env: dict, wait: Optional[float] = None):
     """The worker's one-command-at-a-time lock (cli.lock under ~/.claude-relay/platform), waited for up to ``wait``
     (``lock_wait_sec``); one line when it is busy."""
     wait = number(env["mine"], "lock_wait_sec", LOCK_WAIT_SEC, 1, 300) if wait is None else wait
-    return platforms.CliLock(platforms.cli_lock_path(home(), "jst"), wait=wait,
-                             on_wait=lambda: say(f"（机器人那边有平台命令在跑，等它跑完，最多 {int(wait)} 秒…）"))
+    # The agent uses the JST family. The older worker can still build the same order under cli.lock.
+    deadline = time.monotonic() + wait
+    announced = False
+
+    def waiting():
+        nonlocal announced
+        if not announced:
+            say(f"（机器人那边有平台命令在跑，等它跑完，最多 {int(wait)} 秒…）")
+            announced = True
+
+    with platforms.CliLock(platforms.cli_lock_path(home(), "jst"), wait=wait, on_wait=waiting):
+        with platforms.CliLock(platforms.cli_lock_path(home()), wait=max(0, deadline - time.monotonic()), on_wait=waiting):
+            yield
 
 
 BUSY = "平台命令锁一直被占着（机器人在用聚水潭 / 抖音 / 小红书）：过几分钟再试"
@@ -1333,7 +1347,7 @@ def cmd_return_match(env: dict, args) -> int:
             continue
         raw = [h for h in answer.get("hats") or [] if isinstance(h, dict)]
         kept = draft_context.trimmed(raw, MATCH_TOP)
-        p.update(verdict=draft_context.verdict(kept, opts),
+        p.update(verdict=opts.get("index_warning") or draft_context.verdict(kept, opts),
                  best={"family": kept[0]["family"], "name": kept[0]["name"], "score": kept[0]["score"]} if kept else {},
                  candidates=order_candidates(raw, entries, raw[0].get("score") if raw else None))
         cells = draft_context.trimmed_cells(answer.get("cells"), MATCH_TOP, out)
@@ -1417,9 +1431,8 @@ def cmd_find(env: dict, args) -> int:
         say(*card_offer(env, text))
     reads_left(env)
     searches = platforms.find_searches([{"platform": p, "query": text, "by": by} for p in platforms_wanted])
-    lock = cli_lock(env)
     try:
-        result = platforms.daren_find(env["cfg"], searches, hold=lambda: lock)
+        result = platforms.daren_find(env["cfg"], searches, hold=lambda: cli_lock(env))
     except OSError as e:                                  # (no file lock on this system)
         raise Refused(f"拿不到平台命令锁（{e}）：不跑平台命令") from None
     for search in result["searches"]:
@@ -2772,6 +2785,8 @@ def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.
     cfg = env["cfg"]
     tool_env = {**draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None), **HAT_ENV,
                 **({"HAT_NO_JST": "1"} if trial else {})}
+    if not trial:
+        argv[:2] = hat_refresh.command(opts, tool_env, (env["settings"].get("agent") or {}).get("hat_auto_refresh", True) is True)
     timeout = float(opts["sheet_timeout_sec"])
     if budget and budget > 0:
         timeout = min(timeout, float(budget))
@@ -3647,6 +3662,7 @@ def run_match(env: dict, opts: dict, pictures: list, out: Path, top: int = MATCH
             "--top", str(top), "--no-stock", "--json", "--out", str(out)]
     cfg = env["cfg"]
     tool_env = {**draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None), **HAT_ENV}
+    argv[:2] = hat_refresh.command(opts, tool_env, (env["settings"].get("agent") or {}).get("hat_auto_refresh", True) is True)
     timeout = min(float(MATCH_TIMEOUT_MAX),
                   float(opts["match_timeout_sec"]) * math.ceil(len(pictures) / MATCH_PER_TIMEOUT))
     try:                                         # (run_hat: what it printed as bytes, ``HAT_ENV``: as sheet's)
@@ -3692,13 +3708,13 @@ def match_cell(work: Path, cell: dict, opts: dict) -> dict:
     hats = cell.get("hats") or []
     same = cell.get("same")
     out = {"n": cell.get("n"), "crop": shown_path(work, cell.get("crop")), "same": None}
-    if same:
+    if same and not opts.get("index_warning"):
         hat = next((h for h in hats if h.get("family") == same["family"]), None)
         name = (hat or {}).get("name") or (draft_context.index_families(opts).get(same["family"]) or {}).get("name")
         out.update(same={"family": same["family"], "name": name or ""}, verdict=f"有把握（{MATCH_SAME}）",
                    candidates=match_candidates([hat], opts) if hat is not None else [])
     else:
-        out.update(verdict=draft_context.cell_verdict(cell, opts), candidates=match_candidates(hats, opts))
+        out.update(verdict=opts.get("index_warning") or draft_context.cell_verdict(cell, opts), candidates=match_candidates(hats, opts))
     return out
 
 
@@ -3735,7 +3751,7 @@ def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict
             continue
         hats = draft_context.trimmed(answer.get("hats"), MATCH_TOP)
         cands = match_candidates(hats, opts)
-        entry.update(verdict=draft_context.verdict(hats, opts),
+        entry.update(verdict=opts.get("index_warning") or draft_context.verdict(hats, opts),
                      candidates=sent_first(answer.get("hats"), cands, set(sent)) if sent else cands,
                      sheet=shown_path(work, draft_context._crop_of(answer.get("sheet"), out)))
         cells = draft_context.trimmed_cells(answer.get("cells"), MATCH_TOP, out)
@@ -3956,6 +3972,10 @@ def spec_kind(spec: dict) -> str:
     raise Refused("单子要么是寄样单（有 hats），要么写明 action（模板：template sample / return / commission / link / koulin）")
 
 
+class MissingShopCode(Refused):
+    """Only an uncovered code can select the alternate source."""
+
+
 def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
     """``(items, rows)``: the spec's hats (a code, or ``{"code", "sku_id", "qty", "photo"}``) as the action's ``items``
     (each code found in this shop's catalogue: exactly one SKU, or the one ``sku_id`` names), and one row a hat
@@ -3976,6 +3996,12 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
         if code in seen:
             raise Refused(f"编码 {code} 写了两次：一顶寄几件写 qty")
         seen.add(code)
+        if shop == "erp":
+            if set(hat) - {"code", "photo", "qty"}:
+                raise Refused("整单 ERP 选货只写 code、photo、qty，不能混入店铺商品或 SKU ID")
+            rows.append({"code": code, "qty": hat.get("qty", 1), "photo": str(hat.get("photo") or "").strip(),
+                         "sku_name": "", "title": "仓库商品"})
+            continue
         live = hat.get("item_id") not in (None, "") or hat.get("title") not in (None, "")
         if live:
             if any(str(hat.get(k) or "").strip() == "" for k in ("item_id", "title", "sku_id")):
@@ -3990,7 +4016,7 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
         if hat.get("sku_id") not in (None, ""):
             places = [(i, s) for i, s in places if str(s.get("id")) == str(hat["sku_id"]).strip()]
         if not places:
-            raise Refused(f"编码 {code} 不在{SHOP_NAMES[shop]}的商品目录里：先 products {code} 看看是哪家店的、写对了没有")
+            raise MissingShopCode(f"编码 {code} 不在{SHOP_NAMES[shop]}的商品目录里：先 products {code} 看看是哪家店的、写对了没有")
         if len(places) > 1:
             raise Refused(f"编码 {code} 在{SHOP_NAMES[shop]}有 {len(places)} 个 SKU（"
                           + "；".join(f"SKU {s.get('id')}「{s.get('name') or ''}」商品 {i.get('id')}" for i, s in places)
@@ -4000,6 +4026,8 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
         rows.append({"code": code, "item_id": str(item.get("id")), "sku_id": str(sku.get("id")),
                      "sku_name": str(sku.get("name") or ""), "title": str(item.get("title") or ""),
                      "qty": qty, "photo": str(hat.get("photo") or "").strip(), "live": False})
+    if shop == "erp":
+        return [{"code": r["code"], "qty": r["qty"]} for r in rows], rows
     items: list = []
     for row in rows:
         same = next((i for i in items if i["item_id"] == row["item_id"]), None)
@@ -4058,7 +4086,10 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
     hats = spec.get("hats")
     live_only = isinstance(hats, list) and bool(hats) and all(isinstance(h, dict) and h.get("item_id") and h.get("title")
                                                                for h in hats)
-    if catalog is None and not live_only:
+    by_code = isinstance(hats, list) and bool(hats) and all(
+        isinstance(h, str) or isinstance(h, dict) and not set(h) - {"code", "qty", "photo"} for h in hats)
+    fallback = not str(spec.get("shop") or "").strip() and by_code
+    if catalog is None and not live_only and not fallback and str(spec.get("shop")).lower() != "erp":
         raise Refused("这台电脑没有商品目录（kb/products.json）：先同步商品目录；或者先用 shop-goods 按编码选中实时店铺商品，"
                       "每顶带 item_id、title、sku_id")
     if catalog is None:
@@ -4068,20 +4099,28 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
         raise Refused("creator_platform 写她在哪个平台带货：dy（抖音）或 xhs（小红书）。不知道就先看她的资料卡"
                       "（card <她的名字>），资料卡上也没有再问她，不建线下单")
     shop = str(spec.get("shop") or platform).strip().lower()
-    if shop not in ("dy", "xhs", "tb"):
-        raise Refused("shop 是商品来源店铺：dy（抖店）、xhs（小红书店）或 tb（淘宝店）；达人平台不随它改变")
+    if shop not in ("dy", "xhs", "tb", "erp"):
+        raise Refused("shop 写 dy、xhs、tb 或 erp（整单商家编码）；达人平台不随它改变")
     given = [k for k in ("creator_account", "creator_uid") if str(spec.get(k) or "").strip()]
     if len(given) != 1:
         raise Refused("她的号写一个：creator_account（抖音号 / 小红书号）或 creator_uid（UID）。没有就先看她的资料卡"
                       "（card <她的名字>：「可以直接用」「你确认过」「聚水潭查到」的号店主认了就能写），资料卡上也没有再问她要，"
                       "不建线下单")
     receiver = chat_numbers(spec, receiver_of(spec.get("receiver")))
-    items, rows = hats_to_items(catalog, shop, spec.get("hats"))
+    try:
+        items, rows = hats_to_items(catalog, shop, hats)
+    except MissingShopCode:
+        if not fallback:
+            raise
+        shop = "erp"
+        items, rows = hats_to_items(catalog, shop, hats)
     action = {"action": SAMPLE, "shop": shop, "creator_platform": platform, "items": items,
               given[0]: str(spec[given[0]]).strip(), "receiver": receiver,
               "note": "运营在助手里建的（Windows 上的 Claude Code）"}
     if str(spec.get("logistics") or "").strip():
         action["logistics"] = str(spec["logistics"]).strip().upper()
+    if shop == "erp":
+        action["cost_shop"] = platform
     if str(spec.get("cost_shop") or "").strip():
         action["cost_shop"] = str(spec["cost_shop"]).strip().lower()
     if spec.get("allow_repeat") not in (None, False):
@@ -5243,7 +5282,8 @@ def load_record(fp: str) -> Optional[dict]:
 def what_lines(kind: str, action: dict, rows: list, catalog: Optional[dict], cfg: dict) -> list:
     """What the order makes, in the console's words (platforms.describe), the receiver masked as 聚水潭's preview."""
     if kind == SAMPLE:
-        lines = [f"要建的寄样单（{SHOP_NAMES[action['shop']]}的商品）：",
+        source = "ERP 仓库整单按商家编码选货" if action["shop"] == "erp" else SHOP_NAMES[action["shop"]] + "的商品"
+        lines = [f"要建的寄样单（{source}）：",
                  f"  达人：{PLATFORM_NAMES[action['creator_platform']]}"
                  + (f"号 {tail(action['creator_account'])}" if action.get("creator_account")
                     else f" UID {tail(action['creator_uid'])}"),
@@ -5261,6 +5301,13 @@ def what_lines(kind: str, action: dict, rows: list, catalog: Optional[dict], cfg
     entry = platforms.catalog_item(catalog, platforms.catalog_platform(action), action.get("item_id") or "") \
         if catalog is not None and action.get("item_id") else None
     return [f"要做的：{label(kind)}"] + [f"  {d['label']}：{d['value']}" for d in platforms.describe(action, entry)]
+
+
+def sample_digest(action, cfg):
+    if action.get("shop") == "erp":
+        return digest([action, cfg.get("jst_shops", {}).get(action["cost_shop"]),
+                       action.get("logistics") or (cfg.get("jst_logistics") or [None])[0]])
+    return digest(action)
 
 
 def cmd_preview(env: dict, args, again: bool = False) -> int:
@@ -5315,7 +5362,7 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
                       "（补寄、多寄），才用 preview-again 预览")
     can_make = kind in WRITABLE and ready and not blocks and not why and not (kind == SAMPLE and jst_why)
     mode = "again" if again else "create"
-    record = {"v": 2, "fp": "", "full": "", "at": now, "kind": kind, "mode": mode, "spec_hash": digest(action),
+    record = {"v": 2, "fp": "", "full": "", "at": now, "kind": kind, "mode": mode, "spec_hash": sample_digest(action, cfg),
               "run": block.get("run") or {}, "verdict": block.get("verdict"), "ids": [id_hash(i) for i in every],
               "also_ids": also, "again": again_tokens if again else [], "can_make": can_make}
     full = digest({"spec_hash": record["spec_hash"], "run": record["run"], "verdict": record["verdict"], "mode": mode,
@@ -5461,7 +5508,7 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
     minutes = number(env["mine"], "preview_minutes", PREVIEW_MINUTES, 5, 240)
     if now - float(record.get("at") or 0) > minutes * 60:
         raise Refused(f"这份预览是 {when(record.get('at'))} 的，超过 {int(minutes)} 分钟了：重新预览再给人看")
-    if record.get("kind") != kind or record.get("spec_hash") != digest(action):
+    if record.get("kind") != kind or record.get("spec_hash") != sample_digest(action, env["cfg"]):
         raise Refused("单子在预览以后改过了（或者不是预览的那一份）：重新预览再给人看")
     if not record.get("can_make") or record.get("verdict") != "ready":
         raise Refused("预览的时候就不能建：先处理预览说的问题，再预览一次")
@@ -5521,6 +5568,9 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
     outcome = record_out.get("outcome") or "UNKNOWN"
     # an order number back is an order made, whatever came after it (the audit refused: PARTIAL / FAILED)
     partial = outcome not in DONE and outcome != "ALREADY_RUN" and bool(made or created.get("return_order_no"))
+    if partial and action.get("shop") == "erp" and not any(
+            step.get("name") == "create" and step.get("outcome") == platforms.VERIFIED for step in record_out.get("steps") or []):
+        partial = False  # An unverified create must never prompt the owner to audit.
     written = "made" if partial or outcome in DONE else platforms.written_state(record_out)
     written = {"verified": "made"}.get(written, written)
     remember({"at": time.time(), "fp": fp, "key": key, "kind": kind, "ids": [id_hash(i) for i in ids], "again": again,

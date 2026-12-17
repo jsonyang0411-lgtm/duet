@@ -266,6 +266,27 @@ worker 按合作单编号写案卷 `deals\<合作单编号>.md`。新的 `webot.
 
 离线自测可运行 `python -m pytest tests/test_agent_p16_trust.py -q`。验收先在店主私聊查看信任状态，不用真实单据测试升权。回退旧版本前关闭托管，核对未发的定时和静默顺延消息，备份数据库并移除自行添加的 `agent.trust` 配置。旧版本无法执行 P16 限制。
 
+### 13. 线上达人按商家编码寄样与识图索引（P15.2，接在 P16 之后）
+
+**先核对机器**。用实际运行目录和分支核对助手提交、聚水潭 CLI 版本及本机配置。聚水潭以支持线上达人、独立成本店和整单 ERP 商品的 `0217241` 为测试基线。保留现有平台目录、子账号、成本店映射、快递、P16 信任账本和所有待审批项。验收不提交订单、不审核、不发微信。
+
+1. 在助手仓库用助手的 Python 运行 `python -m pytest tests/test_agent_p152.py tests/test_agent_writes_orders.py -q`。测试用临时目录和模拟平台。确认小红书线上达人、独立成本店、中通、三件 ERP 商品同单，预览不写入，零库存提示，重复执行和回执不一致均会被拦截。明确选店、借样和 `preview-again` 保持原流程。
+2. 从本机 `config.json` 的 `draft_context.hat_index` 和 `hat_python` 确认目录和解释器。下方 PowerShell 使用默认路径，自定义安装需替换。先检查本机 `styles.json`、`skus.json` 收录情况，不能根据 Mac 推定 Windows 已同步。图库必须是有 `hatlib.py`、`hat_match.py` 和四份索引文件的 v1 包。目录若缺目标款，先同步完整的本地款式和 SKU 资料。刷新不会登录聚水潭，也不会自动采集尚未同步的款式。
+3. 用图库专用 Python 检查和离线刷新。首次检查没有已发布版本时 `fresh=false`，命令返回非零属预期。运行刷新后再检查。CPU 运行需要时间，`busy` 表示已有任务在做，无需另开进程。只用本地图片时带 `--offline`。缺图时先补缓存，或在允许读取商品 CDN 的环境下去掉此参数。模型须已缓存。
+
+```powershell
+$indexDir = Join-Path $HOME '.claude-relay\platform\hat-index'
+$hatPython = Join-Path $HOME '.local\share\hat-index\venv\Scripts\python.exe'
+$refresh = Join-Path (Get-Location) 'tools\assistant\hat_refresh.py'
+& $hatPython $refresh --index $indexDir --status --check-code A7261118006B-M
+& $hatPython $refresh --index $indexDir --offline
+& $hatPython $refresh --index $indexDir --status --check-code A7261118006B-M
+```
+
+4. 末次应显示 `fresh=true`，且 `styles` 含 `ACE7CN202611180006`。再次刷新应返回 `current`。核对的是助手实际读取的版本，原始 `entries.json` 的日期不会改变。首次对图或目录变动后，助手会在后台检查更新，期间旧结果只作候选。模型、图片或磁盘出错时查看图库内 `.webot-index\refresh.log`，保留原目录和当前版本，修复后重试。需要暂停自动构建时将 `agent.hat_auto_refresh` 设为 `false`，重启助手。不要手工拼接不同版本的索引文件。
+5. 在测试工作目录用本地已知图片执行 `python tools/assistant/assist.py match 图片/绿色M.jpg` 和 `python tools/assistant/assist.py sheet 图片/绿色M.jpg=A7261118006B-M 图片/绿色M.jpg=A7261010017C-F`（脚本路径按实际仓库替换）。核对左侧原图、中间模特图、右侧该色单品图。绿色灰边蓝心钩花款应可检索，错误候选不应打勾。再用最初漏认的原图独立复核，低置信度或缺图要看见「要再看」，不要凭图猜尺码。
+6. 回报两个仓库的版本、测试结果、图库类型、目标款是否已同步、刷新前后条数、命中及拦截结果和耗时。不要附账号、收件信息或聊天原文。线上真实预览和首次建单另按当次授权验收。
+
 ## 三、在那台电脑上跑一遍的清单
 
 每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。

@@ -195,8 +195,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         _known(ctx, creator)
         spec.update(creator_platform=platform, **{given[0]: creator})
         if args.get("shop") not in (None, ""):
-            if args["shop"] not in ("dy", "xhs", "tb"):
-                raise ToolError("shop 是商品来源店铺，只能是 dy、xhs 或 tb；达人平台不随它改变。")
+            if args["shop"] not in ("dy", "xhs", "tb", "erp"):
+                raise ToolError("shop 只能是 dy、xhs、tb 或 erp（整单商家编码）；达人平台不随它改变。")
             spec["shop"] = args["shop"]
         if args.get("cost_shop") not in (None, ""):
             if args["cost_shop"] not in ("dy", "xhs", "tb"):
@@ -206,6 +206,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
             spec["allow_repeat"] = True
         action = "jst.sample_order"
     spec["hats"] = _hats(ctx, args.get("hats"))
+    if spec.get("shop") == "erp" and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
+        raise ToolError("整单 ERP 选货只写 code、photo、qty，不能混入店铺商品。")
     if loan is not None and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
         raise ToolError("借样单的 hats 不收 sku_id / item_id / title（只有 code、photo、qty）。")
     spec["receiver"] = _receiver(args.get("receiver"))
@@ -400,8 +402,8 @@ SAMPLE_SCHEMA = {
         "creator_platform": _str("她带货的平台：dy 抖音 / xhs 小红书（借样单不写）", enum=["dy", "xhs"]),
         "creator_account": _str("她的抖音号 / 小红书号（不是昵称）；和 creator_uid 二选一"),
         "creator_uid": _str("她的 UID；和 creator_account 二选一"),
-        "shop": _str("商品来源店铺：dy 抖店 / xhs 小红书店 / tb 淘宝店；不写就是她的平台。达人平台不随它改变", enum=["dy", "xhs", "tb"]),
-        "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写则沿用来源店铺", enum=["dy", "xhs", "tb"]),
+        "shop": _str("商品来源 dy / xhs / tb 或 erp 整单商家编码。不写先用达人平台店，缺款时纯编码整单转 ERP 预览", enum=["dy", "xhs", "tb", "erp"]),
+        "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写沿用来源店，ERP 默认达人平台店", enum=["dy", "xhs", "tb"]),
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
         "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
         "again": {"type": "boolean", "description": "她 7 天内已经有寄样单、店主明说再寄一张（补寄、多寄）才写 true"},
