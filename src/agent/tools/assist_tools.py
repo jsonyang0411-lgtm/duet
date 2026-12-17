@@ -333,7 +333,7 @@ def _index_version(settings):
             stamps.append((name, stat.st_mtime_ns, stat.st_size))
         except OSError:
             continue
-    return str((root, stamps)) if stamps else ""
+    return str(("sku-photo-v1", root, stamps)) if stamps else ""
 
 
 def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
@@ -643,7 +643,7 @@ def specs() -> List[Spec]:
              "link 照抄她发的链接或整段分享文字。展开不了才请店主点开看；她要哪个颜色仍按图认。",
              {"link": S}, ["link"], _resolve_link, as_json=True),
         Spec("hat_match", "看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，和图库有没有把握。pictures 最多 12 张（工作目录里的图）。"
-             "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。"
+             "原图与单品图高度一致时优先核对该编码，共图不能推断尺码。只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。"
              "老达人发图（绑定、建链接、做手卡）多半是她收到的寄样：creator 写她的号或完整昵称（读她近 60 天寄出的单，慢），"
              "或 priority_codes 写她寄样单里的编码：命中的排前面、标 [已寄样]。",
              {"pictures": {"type": "array", "items": S}, "creator": S, "priority_codes": {"type": "array", "items": S}},

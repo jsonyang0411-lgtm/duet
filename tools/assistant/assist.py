@@ -3754,6 +3754,10 @@ def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict
         entry.update(verdict=opts.get("index_warning") or draft_context.verdict(hats, opts),
                      candidates=sent_first(answer.get("hats"), cands, set(sent)) if sent else cands,
                      sheet=shown_path(work, draft_context._crop_of(answer.get("sheet"), out)))
+        if answer.get("sku_evidence"):
+            entry["verdict"] = "需复核（" + str(answer["sku_evidence"])[:180] + "）"
+            if opts.get("index_warning"):
+                entry["verdict"] += "；" + opts["index_warning"]
         cells = draft_context.trimmed_cells(answer.get("cells"), MATCH_TOP, out)
         if cells:
             entry["cells"] = [match_cell(work, cell, opts) for cell in cells]
@@ -3782,7 +3786,8 @@ def candidate_lines(cands: list, indent: str) -> list:
         score = f"{c['score']:.3f}" if isinstance(c.get("score"), (int, float)) else "?"
         near = {"tie": "（和第 1 款分数一样）", "near": "（和第 1 款分数差不多）"}.get(c["near"], "")
         tag = f" {SENT_TAG}（她寄样单里有，图库排第 {c['rank']}）" if c.get("sent") else ""
-        lines.append(f"{indent}{c['rank']}. 款 {c['family'] or '?'}「{c['name']}」 分数 {score}{near}{tag}")
+        metric = f" 分数 {score}" if score != "?" else ""
+        lines.append(f"{indent}{c['rank']}. 款 {c['family'] or '?'}「{c['name']}」{metric}{near}{tag}")
         if c["colours"]:
             lines.append(f"{indent}   颜色（最像她图上的在前）：" + "；".join(colour_words(x) for x in c["colours"]))
     return lines
@@ -3809,7 +3814,8 @@ def match_lines(result: dict) -> list:
             whole = "；".join(f"{c['rank']}. 款 {c['family']}「{c['name']}」" for c in p["candidates"])
             lines.append(f"  整张截图当一张图认（不准，只作参考）：{whole or '图库里没有像的帽子'}")
         else:
-            lines.append(f"{head}：{verdict_words(p['verdict'])}")
+            verdict = p["verdict"]
+            lines.append(f"{head}：{verdict if verdict.startswith('需复核（') else verdict_words(verdict)}")
             lines += candidate_lines(p["candidates"], "  ")
         if p.get("sheet"):
             lines.append(f"  候选并排图：{p['sheet']}（她的图和最像的几款放在一起，可以打开看）")
@@ -3840,6 +3846,7 @@ def cmd_match(env: dict, args) -> int:
     sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
                        else (set(), ""))
     out = match_folder(work)
+    opts["sku_lookup"] = True  # keep return-match on its full sent-order ranking
     photos, problem = run_match(env, opts, pictures, out, top=RETURN_TOP if sent else MATCH_TOP)
     if problem:
         try:

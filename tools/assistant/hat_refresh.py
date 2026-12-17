@@ -227,9 +227,14 @@ def command(opts, env, auto=True):
     root, python = opts["hat_index"].resolve(), str(opts["hat_python"])
     normal = [python, str(opts["hat_index"] / "hat_match.py")]
     try:
-        if not supported(root):
-            return normal
-        active, fresh = current(root)
+        if supported(root):
+            active, fresh = current(root)
+        else:
+            # Multi-encoder kits can share the photo check, never the v1 writer.
+            source = (root / "hat_match.py").read_text(encoding="utf-8")
+            if not all("def " + fn + "(" in source for fn in ("second_index", "cmd_match_json", "entry_scores")):
+                return normal
+            active, fresh = root, True
     except (OSError, ValueError):
         return normal
     opts.pop("index_warning", None)
@@ -251,7 +256,7 @@ def command(opts, env, auto=True):
                 pass  # no write access: the existing index remains usable for manual review
     limits = {k: opts[k] for k in ("photo_min_score", "photo_min_margin", "colour_max_de", "colour_min_gap")}
     return [python, "-B", str(Path(__file__).with_name("hat_runtime.py")), str(root), str(active),
-            json.dumps(dict(limits, stale=not fresh))]
+            json.dumps(dict(limits, stale=not fresh, sku_lookup=opts.get("sku_lookup", False)))]
 
 
 def main():
