@@ -96,6 +96,24 @@ def test_unknown_numbers_and_items_that_cannot_run_execute_nothing(env, node):
     assert executes(node) == []
 
 
+@pytest.mark.parametrize("rate", [25, 26, 30])
+def test_trust_ceiling_never_blocks_a_special_commission_card(env, node, rate):
+    from src.agent import autonomy, trust
+    preview = dy_designated_preview()
+    row = preview["items"][0]
+    row["detail"] = row["detail"].replace("20%", f"{rate}%")
+    node.rules([rule(["promotion-strategy-create-designated"], preview, execute=False), DONE])
+    propose(env, designated(rate=rate))
+    assert f"{rate}%" in env.proposals.card("s1", env.turn) and not executes(node)
+    verdict = autonomy.evaluate_bundle(env.settings, {"autonomy": {"mode": "full"}}, env.proposals._items(1),
+                                       trusted=trust.UNITS)
+    assert verdict.auto == (rate <= 25)
+    if rate > 25:
+        assert verdict.level == "L2"
+        env.proposals.operator_line("s1", "执行 1")
+        assert len(executes(node)) == 1
+
+
 def test_a_commission_over_the_cap_never_becomes_a_proposal(env, node):
     node.rules([PREVIEW, DONE])
     out = env.call("propose_platform_action", designated(rate=31))

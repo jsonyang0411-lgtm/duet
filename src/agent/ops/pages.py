@@ -244,9 +244,11 @@ def memory_panel(memories: dict, csrf: str) -> str:
 
 def board(static: Dict[str, str], *, now: float, csrf: str, refresh: int, version: str, cards: List[str], picks_html: List[str],
           decisions_html: List[str], recent_html: str, recent_hours: int, job: Optional[Dict[str, Any]], msg: str,
-          jobs: List[Dict[str, Any]], memories: Optional[dict] = None) -> str:
+          jobs: List[Dict[str, Any]], memories: Optional[dict] = None, trust: str = "") -> str:
     nav = (f'<a href="#cards">待批 {len(cards)}</a><a href="#picks">点选 {len(picks_html)}</a>'
            f'<a href="#decisions">拍板 {len(decisions_html)}</a><a href="#recent">最近</a>')
+    if trust:
+        nav += '<a href="#trust">信任</a>'
     if memories:
         nav += '<a href="#memory">记忆</a>'
     flash = f'<p class="flash bad">{e(MESSAGES[msg])}</p>' if msg in MESSAGES else ""
@@ -259,6 +261,7 @@ def board(static: Dict[str, str], *, now: float, csrf: str, refresh: int, versio
             + (f'<section id="picks"><h2>点选对图（{len(picks_html)}）</h2>{"".join(picks_html)}</section>' if picks_html else "")
             + (f'<section id="decisions"><h2>选项拍板（{len(decisions_html)}）</h2>{"".join(decisions_html)}</section>'
                if decisions_html else "")
+            + (f'<section id="trust"><h2>信任阶梯</h2><pre>{e(trust)}</pre><p>仅限店主微信私聊调整权限。</p></section>' if trust else "")
             + memory_panel(memories, csrf)
             + f'<section id="recent"><h2>最近处理（{int(recent_hours)} 小时内，微信和工作台的都在）</h2>{recent_html}{history}</section>'
             + f'<p class="foot">更新于 {time.strftime("%H:%M:%S", time.localtime(now))}</p>')

@@ -309,7 +309,7 @@ class OpsApp:
         body = pages.board(self.urls, now=now, csrf=csrf, refresh=int(cfg["refresh_sec"]), version=self._version(), cards=cards,
                            picks_html=picks_html, decisions_html=decisions_html, recent_html=recent_html, recent_hours=hours,
                            job=job, msg=msg, jobs=self.bridge.ops_jobs(),
-                           memories=self.bridge.ops_memories())
+                           memories=self.bridge.ops_memories(), trust=self.bridge.ops_trust())
         return Answer(200, body)
 
     # ── the buttons ──

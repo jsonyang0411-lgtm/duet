@@ -65,6 +65,9 @@ class Reflector:
         if is_correction(text):
             self._put(("私聊纠偏", self.clock(), text))
 
+    def trip(self, unit, item, reason):
+        self._put(("信任熔断", self.clock(), (unit, item, reason)))
+
     def hand(self, ref, at, voided):
         if voided:
             self._put(("亲手回复", at, (ref, [(b, n) for b, n, _ in voided])))
@@ -110,6 +113,12 @@ class Reflector:
             self.log("复盘候选无效、已过期或未通过隐私校验，未入库")
 
     def _manual(self, source, at, entry):
+        if source == "信任熔断":
+            unit, item_id, reason = entry
+            item = self.ops.item(item_id) or {}
+            self._reflect(source, at, action=unit, before=_words(item), reason=reason,
+                          tag=item.get("state", ""), after=item.get("result", ""))
+            return
         if source == "私聊纠偏":
             self._reflect(source, at, reason=entry)
             return

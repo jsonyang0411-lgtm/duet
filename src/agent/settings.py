@@ -90,6 +90,9 @@
                                   # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
                                   # most ``fast_max_steps`` model requests, ``fast_model`` = "" the same model); files, pictures,
                                   # forms, cards, links, returns and disputes go ``deep`` (as before, with the critic)
+      "trust": {"window": 20, "min_samples": 15, "approval_pct": 95, "clean_run": 10,
+                "max_error_pct": 15, "consecutive": 2},
+                                  # P16: stricter thresholds only. Only WeChat can accept an application.
       "memory": {"enabled": true, "max_items": 8, "max_chars": 1200, "digest_at": "18:00",
                  "daily_limit": 5, "reason_minutes": 5, "poll_sec": 60},
                                   # P15: only reviewed rules enter looks. Local time, deferred during quiet hours.
@@ -191,6 +194,8 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
                        "render_sec": 120.0, "native": True},
             "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
+            "trust": {"window": 20, "min_samples": 15, "approval_pct": 95, "clean_run": 10,
+                      "max_error_pct": 15, "consecutive": 2},
             "memory": {"enabled": True, "max_items": 8, "max_chars": 1200, "digest_at": "18:00",
                        "daily_limit": 5, "reason_minutes": 5, "poll_sec": 60},
             # P14 (a typed field too): the private approval console
@@ -298,6 +303,7 @@ class Settings:
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
     critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
     router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
+    trust: Dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["trust"]))
     memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
     ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
 
@@ -690,6 +696,21 @@ def _ops_url_ok(url: Any) -> bool:
         and not parts.query and not parts.fragment
 
 
+def trust_config(section: Any) -> Dict[str, int]:
+    """Trust thresholds may be tightened. Config never names a graduated unit."""
+    if not isinstance(section, dict) or set(section) - set(DEFAULTS["trust"]):
+        raise SettingsError("config.json 的 agent.trust 要是一个对象，且只能包含已知配置项")
+    cfg = {}
+    for name, low, high in (("window", 15, 100), ("min_samples", 15, 100), ("approval_pct", 95, 100),
+                            ("clean_run", 10, 100), ("max_error_pct", 0, 15), ("consecutive", 1, 2)):
+        cfg[name] = _int(section.get(name), DEFAULTS["trust"][name], low, high, "trust." + name)
+    if cfg["clean_run"] > cfg["min_samples"]:
+        raise SettingsError("config.json 的 agent.trust.clean_run 不得大于 min_samples")
+    if cfg["window"] < cfg["min_samples"]:
+        raise SettingsError("config.json 的 agent.trust.window 不得小于 min_samples")
+    return cfg
+
+
 def memory_config(section: Any) -> Dict[str, Any]:
     where = "config.json 的 agent.memory"
     if not isinstance(section, dict) or set(section) - set(DEFAULTS["memory"]):
@@ -891,6 +912,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                 "critic_max_retries"),
         critic={**CRITIC_DEFAULTS, **(critic or {})},
         router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
+        trust=trust_config(section.get("trust", {})),
         memory=memory_config(section.get("memory", {})),
         ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},
         **switches)

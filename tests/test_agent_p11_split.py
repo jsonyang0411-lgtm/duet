@@ -25,7 +25,7 @@ def full(**own):
 
 
 def split(settings, items, state=None, **more):
-    return [it["n"] for it in A.split_l0(settings, state if state is not None else full(), items, **{"decisions": 1, **more})]
+    return [it["n"] for it in A.split_l0(settings, state if state is not None else full(), items, trusted={"send.routine_ack"}, **{"decisions": 1, **more})]
 
 
 def numbered(*items):

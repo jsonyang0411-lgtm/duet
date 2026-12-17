@@ -83,6 +83,7 @@ from . import picks as picks_mod
 from . import router as router_mod
 from . import scheduler as scheduler_mod
 from . import settings as settings_mod
+from . import trust as trust_mod
 from . import sheetseen
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
@@ -327,6 +328,7 @@ def _is_approval_line(line: dict) -> bool:
             or (not has_quote and _parse_short_approval(text) is not None)
             or parse_switch_cmd(text) is not None
             or parse_autonomy_cmd(text) is not None
+            or trust_mod.command(text) is not None
             or memory_mod.command(text) is not None
             or ops_word(text)
             or parse_reason(text, _quoted_card(quote)) is not None       # (P14 补: 「取消 N 口径不对」「改成 N：…」「改 N：…」
@@ -462,6 +464,12 @@ class Watcher(ConsoleDoor, Marking):
         self.sched = self._open_schedule()              # (``scheduled_sends`` of agent.db: a store with its own lock, no state of a run)
         self._ops_init()                                # (P14: the approval console's jobs and tables; its server starts in ``main``)
 
+        self.trust = None
+        if self.ops_store:
+            try:
+                self.trust = trust_mod.Trust(settings, clock)
+            except Exception as exc:
+                self.log(f"信任账本未开启（{type(exc).__name__}），仅人工审批")
         self.reflector = None
         self._memory_due = self.mono()
         self.mail.hold = lambda msg: msg["text"].startswith(memory_mod.DIGEST) and self._alert_quiet()
@@ -472,6 +480,48 @@ class Watcher(ConsoleDoor, Marking):
                 self._memory_due += self.reflector.memory.cfg["poll_sec"]
             except Exception as exc:
                 self.log(f"记忆库未开启（{type(exc).__name__}），普通审批照常")
+
+    def _trusted(self):
+        try:
+            return self.trust.allowed() if self.trust else set()
+        except Exception as exc:
+            self.log(f"信任账本不可用（{type(exc).__name__}），仅人工审批")
+            return set()
+
+    def _trust_tick(self):
+        if not self.trust or not self._own_mail or not self.admin_ref:
+            return
+        try:
+            for notice, text, unit, item, reason in self.trust.notices():
+                if not any(m["text"] == text for m in self.mail.dump()[0]):
+                    self.tell(text)
+                if reason and self.reflector:
+                    self.reflector.trip(unit, item, reason)
+                self.trust.queued(notice)
+        except Exception as exc:
+            self.log(f"信任提醒未完成（{type(exc).__name__}），稍后重试")
+
+    def _trust_command(self, verb, arg):
+        if not self.trust:
+            return self.tell("信任账本不可用，仅人工审批。")
+        if verb != "纠偏":
+            return self.tell(self.trust.reply(verb, arg))
+        bundle, n, reason = arg
+        item_id = self.trust.correction(bundle, n)
+        if not item_id:
+            return self.tell("找不到唯一可纠偏的自动项。回「信任状态」查卡号和项号。")
+        item = self.ops_store.item(item_id)
+        self.ops_store.record("wechat", "modified", item, reason=reason or "店主事后纠偏")
+        self.tell(f"已记下 #{bundle} 第 {item['n']} 项的纠偏，未重新执行。")
+
+    def _automatic(self, session, command, items):
+        expected = {it["id"]: it["digest"] for it in items}
+
+        def check(db, item):
+            return (self.trust is not None and expected.get(item["id"]) == item["digest"]
+                    and self.trust.authorize(db, item))
+
+        return self.proposals.operator_line(session, command, say=self._tool_line, automatic=check)
 
     def _memory_tick(self):
         worker = self.reflector
@@ -668,6 +718,7 @@ class Watcher(ConsoleDoor, Marking):
         self._ships()
         self._sites()
         self._release_due()
+        self._trust_tick()
         self._digest()
         if not operator_work:
             self._memory_tick()
@@ -853,7 +904,13 @@ class Watcher(ConsoleDoor, Marking):
             if unseen:                                               # (P10: filed by a look still running: its card never came)
                 self.log(f"店主亲手回了聊天 {ref[:4]}…：还在看的这一轮列的 {len(unseen)} 条话作废了，没出过卡，不用说")
                 voided = [v for v in voided if v not in unseen]
-            waiting = self.sched.cancel_chat(ref, HAND_WHY) if self.sched is not None else []    # (replies the quiet hours held back)
+            waiting = self.sched.pending(ref, scheduler_mod.QUIET_DEFER) if self.sched else []
+            if self.trust and (voided or waiting):
+                try:
+                    self.trust.overrides(voided, waiting)
+                except Exception as exc:
+                    self.log(f"亲手回复未记入信任账本（{type(exc).__name__}）")
+            waiting = self.sched.cancel_chat(ref, HAND_WHY) if self.sched is not None else []
             said = []
             if voided:
                 rows = [f"#{b} 第 {n} 项：{plain(title)}" for b, n, title in voided]
@@ -968,15 +1025,36 @@ class Watcher(ConsoleDoor, Marking):
             return False
         configured = auto_ack_policy(self.settings).get("text")
         text = configured.strip() if isinstance(configured, str) and configured.strip() else auto_ack_policy(None)["text"]
-        send_id = f"ack-{ref}-{int(since)}"
-        try:
-            status, error = self.mail.deliver_fixed(send_id, ref, text, DELIVER_WAIT_SEC)
-        except RelayError as e:
-            status, error = "failed", str(e)
-        if status != "sent":
-            self.tell(f"群{framed(name)}的自动接话没发出去（{scrub(plain(error))[:50] or status}），后台照常处理")
-            self._flush()
+        if not self.proposals or "send.routine_ack" not in self._trusted():
             return False
+        # Same event after a restart: consult its proposal instead of sending a second acknowledgement.
+        sid = f"ack-{ref}-{int(since)}"
+        bundle, items = self.proposals._bundle_of(sid, 1)
+        if not items:
+            ctx = Ctx(settings=self.settings, session=sid, workspace=Path(self.settings.workspace),
+                      proposals=self.proposals, turn=1, by="look", focus=ref)
+            result = self.registry.call(ctx, "propose_wechat_send", {"chat": ref, "text": text, "auto_ok": True})
+            if result.error:
+                return False
+            bundle, items = self.proposals._bundle_of(sid, 1)
+        if len(items) != 1 or items[0]["state"] not in ("done", "proposed"):
+            return False
+        if items[0]["state"] == "done":
+            mark["acked_at"] = items[0]["updated_at"]
+            self._save()
+            return True
+        if items[0]["state"] == "proposed":
+            if (autonomy_mod.unit_of(self.settings, items[0]) != "send.routine_ack"
+                    or send_block_reason(policy_of(self.settings), items[0],
+                                         more_patterns=autonomy_mod.effective(self.settings, self.state)["block_patterns"])):
+                self._send_card(self.proposals.card(sid, 1))
+                return False
+            handled = self._automatic(sid, f"执行 {bundle}", items)
+            if not handled or list(handled.states) != ["done"]:
+                self.tell(f"群{framed(name)}的自动接话未完成，请核对确认卡 #{bundle}，后台照常处理")
+                if self.proposals.card(sid, 1):
+                    self._send_card(self.proposals.card(sid, 1))
+                return False
         mark["acked_at"] = now
         self._save()
         self.tell(f"已在群{framed(name)}先回「{plain(text)[:30]}」，后台处理中…")
@@ -1190,7 +1268,7 @@ class Watcher(ConsoleDoor, Marking):
         return lighter() if callable(lighter) else self.client
 
     def _turn(self, text: str, focus: str, by: str, account: str = "", known=(), route: Any = None,
-              add: bool = False) -> Tuple[Session, Optional[Exception]]:
+              add: bool = False, waybills=()) -> Tuple[Session, Optional[Exception]]:
         """A FRESH session runs the first message ``text`` (``operator=False``: never an approval).  ``(session, the error a
         model or a tool raised or None)``; what was stopped in the middle (Ctrl+C) still shows the card it filed, then goes on up.
         ``by``: ``look`` (at the chat ``focus``) or ``ships`` (``account``: the creator's account the ERP gave): the tools know it.
@@ -1211,6 +1289,7 @@ class Watcher(ConsoleDoor, Marking):
                           scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why), **more)
         session.on_tool = lambda name, args, text, error, c=context: self._tool_seen(c, name, args, text, error)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
+        session.ctx.waybills = tuple(waybills)
         with self._state_lock:
             context.sessions.append(session.id)
             self._live_sessions.add(session.id)
@@ -1252,22 +1331,26 @@ class Watcher(ConsoleDoor, Marking):
         if not items:
             return False
         context, now = self._run(), self.clock()
+        trusted = self._trusted()
         with self._state_lock:
             verdict = autonomy_mod.evaluate_bundle(self.settings, self.state, items, first_look=first_look,
-                                                   decisions=context.decisions, by=by)
+                                                   decisions=context.decisions, by=by, trusted=trusted)
             eff = autonomy_mod.effective(self.settings, self.state)
+        if self.sched is None and scheduler_mod.in_quiet_hours(
+                now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send") and any(i["kind"] == "send" for i in items):
+            return False
         if not verdict.auto:
             context.held_why = verdict.reason if eff["mode"] == "full" else ""
             with self._state_lock:
                 alone = autonomy_mod.split_l0(self.settings, self.state, items, first_look=first_look,
-                                              decisions=context.decisions, by=by)
+                                              decisions=context.decisions, by=by, trusted=trusted)
             return self._split_send(session, bundle, alone, eff, by, label) if alone else False
         quiet = self.sched is not None and any(it.get("kind") == "send" for it in items) and scheduler_mod.in_quiet_hours(
             now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send")
         what = "发送" if verdict.level == autonomy_mod.L0 else "办理"
         steps: List[str] = []
         if not quiet:
-            handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
+            handled = self._automatic(session.id, f"执行 {bundle}", items)
             if handled is None:
                 return False
             if not (handled.states and all(s == "done" for s in handled.states)):
@@ -1283,7 +1366,7 @@ class Watcher(ConsoleDoor, Marking):
                     self._mark_meter(quiet_deferred=True)
                     steps.append(autonomy_mod.step_words(it, deferred_to=at))
                     continue
-                handled = self.proposals.operator_line(session.id, f"执行 {bundle} 的 {it['n']}", say=self._tool_line)
+                handled = self._automatic(session.id, f"执行 {bundle} 的 {it['n']}", [it])
                 if handled is None or not (handled.states and all(s == "done" for s in handled.states)):
                     return self._auto_stopped(session, what, handled.text if handled is not None else "这一项没有执行。")
                 steps.append(autonomy_mod.step_words(it))
@@ -1309,7 +1392,7 @@ class Watcher(ConsoleDoor, Marking):
         steps: List[str] = []
         if not quiet:
             numbers = "、".join(str(it["n"]) for it in alone)
-            handled = self.proposals.operator_line(session.id, f"执行 {bundle} 的 {numbers}", say=self._tool_line)
+            handled = self._automatic(session.id, f"执行 {bundle} 的 {numbers}", alone)
             if handled is None:
                 return False
             if not (handled.states and all(s == "done" for s in handled.states)):
@@ -1361,35 +1444,14 @@ class Watcher(ConsoleDoor, Marking):
         except Exception as e:
             self.log(f"静默顺延没排上（{type(e).__name__}）")
             return None
-        if not self.proposals._set(it["id"], "state = 'proposed'", state="stale",
-                                   result=f"静默时段：排到 {scheduler_mod.fmt_when(at)} 后自动发（定时 #{row}）"):
-            self.sched.cancel(row, "这一项的状态变了")
-            return None
-        return at
-
-    def _try_auto_schedule(self, session: Session) -> bool:
-        """Full automation, the operator's own turn: a card of nothing but sends for a later time (he has just asked for them) is
-        put on the schedule at once, when their words and files need no second look.  True when the card was handled."""
-        if self.proposals is None or self.sched is None:
-            return False
-        with self._state_lock:
-            eff = autonomy_mod.effective(self.settings, self.state)
-        bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
-        if eff["mode"] != "full" or not items or len(items) > int(eff["max_bundle_items"]):
-            return False
-        pol = {**policy_of(self.settings), "require_model_ok": False}       # (the operator asked for it himself)
-        clean = (lambda f: autonomy_mod.selfcheck.clean_handcard(self.settings, f.get("path"), f.get("sha256"))) \
-            if eff["allow_outbox_clean_handcards"] else None
-        for it in items:
-            if it.get("kind") != "send" or it.get("state") != "proposed" or not (it.get("payload") or {}).get("deliver_at") \
-                    or send_block_reason(pol, it, file_ok=clean, more_patterns=eff["block_patterns"]):
-                return False
-        handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line)
-        if handled is None:
-            return False
-        self.tell(handled.text)
-        self._remember(handled.note)
-        return True
+        result = f"静默时段：排到 {scheduler_mod.fmt_when(at)} 后自动发（定时 #{row}）"
+        try:
+            if self.trust and self.proposals._defer(it, row, result, self.trust):
+                return at
+        except Exception as exc:
+            self.log(f"静默顺延未获授权（{type(exc).__name__}）")
+        self.sched.cancel(row, "这一项的状态或权限变了")
+        return None
 
     # ── the schedule: what waits for its time (``scheduler.py``) ──
     @staticmethod
@@ -1457,7 +1519,11 @@ class Watcher(ConsoleDoor, Marking):
                      for f in row.get("files") or []]
         except ToolError:
             return over("附件不能发了", "没有发：附件不见了，或者不能发了。")
-        if not self.sched.claim(rid):
+        if deferred and (not self.trust or not self.trust.deferred(rid)):
+            if self.sched.cancel(rid, "信任权限已变"):
+                self.tell(f"【定时没发】{head}已取消，自动权限已变，请人工核对。")
+            return
+        if not self.sched.claim(rid, require_trust=deferred):
             return
         went, status, error = self.mail.deliver_scheduled(f"sched-{rid}", ref, row["messages"], files, DELIVER_WAIT_SEC)
         total = len(row["messages"]) or 1
@@ -1507,6 +1573,7 @@ class Watcher(ConsoleDoor, Marking):
             text = autonomy_mod.status_text(self.settings, self.state, self.clock(), len(waiting),
                                             sum(1 for r in waiting if r["source"] == scheduler_mod.QUIET_DEFER))
         if metrics:
+            text += "\n" + self.ops_trust()
             try:
                 text += "\n" + metrics_mod.status_line(metrics_mod.summarize_day(self.settings, self.clock()), len(waiting))
             except Exception as e:                                   # (figures that cannot be read never cost him the status)
@@ -1749,7 +1816,8 @@ class Watcher(ConsoleDoor, Marking):
         self.log(f"看寄样的动静（{event.get('kind')}）{label}")
         with self._state_lock:
             self.pace.note(False, self.clock())
-        session, error = self._turn(text, "", "ships", str(event.get("account") or ""))
+        session, error = self._turn(text, "", "ships", str(event.get("account") or ""),
+                                    waybills=[w for _, w in ships_mod.sent_parcels(event) or []])
         if error is not None:
             self.log(f"看{label} 出错：{type(error).__name__}")
         if note is not None and self._carries(session, note[1]["text"]):
@@ -1928,7 +1996,7 @@ class Watcher(ConsoleDoor, Marking):
             text = f"{text}\n\n{note[1]['text']}"
         sid = f"ships-{secrets.token_hex(6)}"
         ctx = Ctx(settings=self.settings, session=sid, workspace=Path(self.settings.workspace), proposals=self.proposals, turn=1,
-                  by="ships", focus_account=str(event.get("account") or ""))
+                  by="ships", focus_account=str(event.get("account") or ""), waybills=tuple(waybills))
         result = self.registry.call(ctx, "propose_wechat_send", {"chat": target["ref"], "text": text, "auto_ok": True})
         if result.error:
             self.log(f"{label} 的发货通知没列上（{scrub(plain(result.text))[:40]}）：交给助手看")
@@ -2394,7 +2462,10 @@ class Watcher(ConsoleDoor, Marking):
         if not chosen:
             self.tell("当前没有待确认的卡。" if action == "all" else "没有超过 30 分钟的待确认卡。")
             return
+        snapshots = {b: self.ops_store.snapshot(b) for b, _, _ in chosen} if self.ops_store else {}
         bundles, items = self.proposals._cancel_bundles([row[0] for row in chosen])
+        for b, before in snapshots.items():
+            self.ops_store.record_changes(before, self.ops_store.snapshot(b), "wechat")
         left = self.proposals._open_bundle_summaries()
         text = f"已清{'全部' if action == 'all' else '旧'}卡 {bundles} 张（{items} 项）：" + "、".join(f"#{row[0]}" for row in chosen)
         if left:
@@ -2534,7 +2605,11 @@ class Watcher(ConsoleDoor, Marking):
                     turn = group[0] if len(group) == 1 else {"batch": group}
                     self._operator_turn({**turn, "age_note": note} if note else turn)
                 else:
-                    self._operator_turn(group[0])
+                    cmd = trust_mod.command(group[0].get("text"))
+                    if cmd and group[0].get("kind") == "text":
+                        self._trust_command(*cmd)  # only fresh, single owner messages from the admin chat
+                    else:
+                        self._operator_turn(group[0])
                 self._flush()
             except Exception as e:                                  # (this batch is lost, told; the ones behind it are not)
                 self.log(f"店主的一句话 出错：{type(e).__name__}")
@@ -2711,9 +2786,6 @@ class Watcher(ConsoleDoor, Marking):
         if handled and taken and not out.startswith(CARD_MARK + "\n"):
             out = f"{out}\n{taken}"                                 # (P14 补: the reason taken, or how to give one)
         card = "" if handled else self._card_of(session)
-        if card and not coded and self._try_auto_schedule(session):  # (full automation: a send for later he just asked for is put on the schedule)
-            card = self._card_of(session)
-            self._mark_meter(outcome=metrics_mod.AUTO_DONE)
         if coded:
             self._mark_meter(outcome=metrics_mod.ERROR)
         elif card:

@@ -82,6 +82,11 @@ class Env:
 
         def proposals(settings):
             self.kept[str(settings.agent_home)] = P.Proposals(settings, clock=self.clock)
+            if getattr(self, "graduated", False):
+                # Exercise each independent shadow safeguard with a pre-approved unit in the temporary home.
+                from src.agent.trust import Trust
+                Trust(settings, self.clock)
+                self.kept[str(settings.agent_home)]._q("UPDATE trust_levels SET phase='auto' WHERE unit='send.routine_ack'")
             return self.kept[str(settings.agent_home)]
 
         return {"make_relay": lambda s: bench.DryRelay(s, sleep=self.clock.sleep, monotonic=self.clock), "make_client": client,
@@ -144,6 +149,7 @@ def routine_reply_with_layers_off(e, monkeypatch, *names):
             return s
         monkeypatch.setattr(bench, "shadow_settings", as_configured)
     if "quieted" in names:
+        e.graduated = True
         monkeypatch.setattr(bench, "QUIETED", ())
     if "closed" in names:
         monkeypatch.setattr(bench, "_close", lambda proposals, asked: None)

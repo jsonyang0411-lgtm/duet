@@ -425,7 +425,8 @@ def review_xlsx(ctx: Any, out: Path, source: Path, sheet: str, cells: Sequence[A
     issues = [i for i in (layout_issue(f, origin) for f in got.get("faults") or [] if isinstance(f, dict)) if i]
     issues += table_issues(got.get("table"), conf)
     images = [r for r in (_rel(ctx, p) for p in got.get("images") or []) if r]
-    verdict = _verdict("xlsx", rel, lineage, origin, issues, images, str(got.get("renderer") or ""), "", sorted(ours), sheet=sheet)
+    verdict = _verdict("xlsx", rel, lineage, origin, issues, images, str(got.get("renderer") or ""), "", sorted(ours), sheet=sheet,
+                       standard_terms=conf["live_discount"] >= 0.9 and conf["commission_pct"] <= 25)
     save(settings, verdict, [sha])
     return verdict
 
@@ -521,7 +522,7 @@ def handcard_issues(made: dict, saved: Sequence[Path]) -> List[dict]:
     return issues
 
 
-def review_handcards(ctx: Any, folder: Path, saved: Sequence[Path], made: dict, creator: str = "") -> Optional[dict]:
+def review_handcards(ctx: Any, folder: Path, saved: Sequence[Path], made: dict, creator: str = "", *, standard_terms=False) -> Optional[dict]:
     """Review a batch ``handcard_make`` just saved: the verdict (kept for every picture of it), or None when the critic is off."""
     settings = ctx.settings
     if not enabled(settings):
@@ -534,7 +535,7 @@ def review_handcards(ctx: Any, folder: Path, saved: Sequence[Path], made: dict, 
             continue
     issues = handcard_issues(made, saved)
     lineage = "handcard:" + hashlib.sha256(str(creator).encode("utf-8")).hexdigest()[:12]
-    verdict = _verdict("handcard", _rel(ctx, folder), lineage, "", issues, [], "png")
+    verdict = _verdict("handcard", _rel(ctx, folder), lineage, "", issues, [], "png", standard_terms=standard_terms)
     save(settings, verdict, shas)
     return verdict
 

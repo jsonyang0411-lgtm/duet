@@ -121,6 +121,10 @@ def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
         raise ToolError(P.refusal(pv), untrusted=True)          # (the refusal may quote a chat's name)
     payload = {**payload, **pv.payload}
     seen = critic.gate(ctx, payload.get("files") or [], to_creator=True)      # (P13: refuses a fixable file for rework)
+    if ctx.by == "ships":
+        words = " ".join(payload["messages"])
+        numbers = re.findall(r"[A-Za-z0-9-]*[0-9]{5,}[A-Za-z0-9-]*", words)
+        payload["verified_waybill"] = bool(ctx.waybills and sorted(numbers) == sorted(ctx.waybills))
     warn_other = bool(ctx.focus and ctx.focus != ref)
     warn_not_hers = bool(ctx.by in ("ships", "sites") and not _hers(settings, ref, ctx.focus_account))
     if warn_other or warn_not_hers or seen.flagged:

@@ -510,7 +510,7 @@ class Proposals:
 
     # -- the operator's word --------------------------------------------------------------------------------------
 
-    def operator_line(self, session: str, text, say: Callable[[str], Any] = print) -> Optional[Handled]:
+    def operator_line(self, session: str, text, say: Callable[[str], Any] = print, *, automatic=None) -> Optional[Handled]:
         """None: not an approval command (the text goes to the model).  Else it was handled HERE, by code."""
         cmd = parse_line(text)
         if cmd is None:
@@ -526,7 +526,7 @@ class Proposals:
             return Handled(f"{CARD_MARK}\n{self._render(number)}", f"{said}，看了确认卡，什么都没执行。")        # (the card as code lists it: marked as such)
         if verb in ("取消", "已处理"):
             return self._cancel(number, every, items, said) if verb == "取消" else self._release(number, every, items[0], said)
-        return self._approve(number, every, items, said, say)
+        return self._approve(number, every, items, said, say, automatic)
 
     def _pick(self, number, every, wanted, said, compact: bool = True):
         """The items of card ``number`` the line named (all of them when it named none), or the refusal.  ``compact``: 「1234」
@@ -594,7 +594,7 @@ class Proposals:
                     f"确实没有，就回「已处理 {o['bundle']} 的 {o['n']}」再回「执行」；已经有了，就回「取消 {item['bundle']} 的 {item['n']}」。")
         return ""
 
-    def _approve(self, number, every, wanted, said, say) -> Handled:
+    def _approve(self, number, every, wanted, said, say, automatic=None) -> Handled:
         chosen, bad = self._pick(number, every, wanted, said)
         if bad:
             return bad
@@ -632,12 +632,12 @@ class Proposals:
                 if behind is not None:
                     waits.append((row, behind))
                     continue
-                step = self._do_item(row, say)
+                step = self._do_item(row, say, automatic)
                 steps.append(step)
                 if step.ok:
                     continue
                 after = self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0])
-                if not self._goes_on_after(after, step):
+                if automatic is not None or not self._goes_on_after(after, step):
                     break
                 unsure.append(after)
         except KeyboardInterrupt as e:
@@ -712,7 +712,20 @@ class Proposals:
             note.append(f"待核对的是第 {'、'.join(str(it['n']) for it in unsure)} 项：等运营到平台核对，不要再提同样的事。")
         return Handled("\n".join(text), " ".join(note), tuple(s.state for s in steps))
 
-    def _begin(self, item: dict, key: str) -> Tuple[bool, str]:
+    def _defer(self, item, schedule, result, trust):
+        """Bind the queued reply to this exact preview and close it to manual execution atomically."""
+        with self._mutex, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if not trust.authorize(self._db, item, schedule):
+                return False
+            changed = self._db.execute("UPDATE items SET state='stale',result=?,updated_at=? "
+                                       "WHERE id=? AND state='proposed' AND digest=?",
+                                       (result, self._now(), item["id"], item["digest"])).rowcount
+            if not changed:
+                self._db.rollback()
+            return bool(changed)
+
+    def _begin(self, item: dict, key: str, automatic=None) -> Tuple[bool, str]:
         """Right before the executor (the platform's CLI lock held): the check for the same target once more and
         ``executing`` + the key committed, in ONE transaction.  ``(True, "")`` begun; ``(False, why)`` blocked by another
         item since the first look (the item stays as it was); ``(False, "")`` the item's state is not ours any more."""
@@ -720,6 +733,9 @@ class Proposals:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 why = self._blocked(item)
+                if not why and automatic is not None and not automatic(self._db, item):
+                    self._db.execute("COMMIT")  # keep any trust demotion, leave the proposal open
+                    return False, "自动权限或预览已变，等店主确认"
                 changed = 0 if why else self._db.execute(
                     "UPDATE items SET state = 'executing', key = ?, updated_at = ? WHERE id = ? AND state = 'approved'",
                     (key, self._now(), item["id"])).rowcount
@@ -737,7 +753,7 @@ class Proposals:
         return [o for o in (self._item(r) for r in self._q("SELECT * FROM items WHERE id != ?", item["id"]))
                 if mine & set(o["targets"])] if mine else []
 
-    def _do_item(self, item: dict, say) -> Step:
+    def _do_item(self, item: dict, say, automatic=None) -> Step:
         """One approved item, start to end.  Whatever goes wrong before the executor is called leaves the item as
         it was (``proposed``), or ``stale`` when it can never run; after that nothing is run again."""
         iid, n, title = item["id"], item["n"], item["title"]
@@ -745,12 +761,12 @@ class Proposals:
         if kind is None or not self._set(iid, "state = 'proposed'", state="approved"):
             return Step(n, title, False, ["没有执行：这一项的状态变了，或者我不认识它的种类。"], "没有执行：状态变了")
         try:
-            return self._run_item(kind, item, say)
+            return self._run_item(kind, item, say, automatic)
         except BaseException:
             self._set(iid, "state = 'approved'", state="proposed")       # (an item already executing is not touched)
             raise
 
-    def _run_item(self, kind: Kind, item: dict, say) -> Step:
+    def _run_item(self, kind: Kind, item: dict, say, automatic=None) -> Step:
         iid, n, title = item["id"], item["n"], item["title"]
 
         def stop(said, note, state="proposed", **columns) -> Step:
@@ -798,9 +814,9 @@ class Proposals:
                 return stop([f"没有执行：{held_back}"], "没有执行：老机器人的台账里有同样的事结果不确定，要先在它那边处理")
             item["related"] = self._related(item)
             key = kind.make_key(item)
-            begun, why = self._begin(item, key)          # committed: the same-target check again, then the key, then the call
+            begun, why = self._begin(item, key, automatic)          # committed: the same-target check again, then the key, then the call
             if why:
-                return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
+                return stop([f"没有执行：{why}"], "没有执行：" + why)
             if not begun:
                 return Step(n, title, False, ["没有执行：这一项的状态变了。"], "没有执行：状态变了")
             say(f"正在做第 {n} 项：{title} …")

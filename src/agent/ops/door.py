@@ -196,6 +196,14 @@ class ConsoleDoor:
         if self.proposals is not None:
             self.proposals.waiting(1)                     # (old pure-send cards expire first, as for 「待办」)
 
+    def ops_trust(self) -> str:
+        try:
+            if self.trust:
+                return self.trust.status()
+        except Exception as exc:
+            self.log(f"信任账本不可用（{type(exc).__name__}）")
+        return "信任账本不可用，自动执行暂停。"
+
     def ops_memories(self) -> dict:
         if not self.reflector:
             return {}
@@ -214,6 +222,7 @@ class ConsoleDoor:
         with self._state_lock:
             raw = json.dumps([[e["id"], e["at"]] for e in self.ops_picks()] + [[d["at"]] for d in self.ops_decisions()]
                              + [[r["id"], r["state"]] for r in self._ops_jobs.values()] + sorted(self._live_sessions))
+        raw += self.ops_trust()
         raw += json.dumps({k: [r["id"] for r in rows] for k, rows in self.ops_memories().items()})
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 

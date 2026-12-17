@@ -258,7 +258,11 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
     if not saved:
         raise ToolError("渲染程序没有给出手卡的图：请店主看一下它的设置。")
     # (what the automation goes by, never an attachment: cards made in another 口径 than the one asked for are the operator's to see first)
-    verdict = critic.review_handcards(ctx, folder, saved, made, creator)      # (P13: the gate of a send reads it)
+    house = report["config"].get("globals") or {}
+    rate = re.fullmatch(r"(\d{1,2}(?:\.\d+)?)\s*[%％]", str(house.get("commission", "")).strip())
+    standard = bool(rate and 0 < float(rate[1]) <= 25 and float(house.get("discount", 0.9)) >= 0.9
+                    and not made.get("promo_until"))
+    verdict = critic.review_handcards(ctx, folder, saved, made, creator, standard_terms=standard)
     selfcheck.record_handcards(settings, folder, saved,
                                clean=not hc.flagged(made) and not fallback and not (verdict and verdict["issues"]))
     lines = [f"做好了 {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",

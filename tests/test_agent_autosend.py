@@ -6,7 +6,8 @@ import pytest
 
 from agent_wechat_support import GROUP, HER, PNG
 from test_agent_loop import rep
-from test_agent_watch import C, Door, OK_TEXT
+from test_agent_watch import C, Door
+from test_agent_autonomy import OK_TEXT
 
 from src.agent import settings as agent_settings
 from src.agent.autosend import auto_ack_policy, can_auto_send, parse_switch_cmd, policy_of, should_auto_ack
@@ -15,6 +16,7 @@ from src.agent.autosend import auto_ack_policy, can_auto_send, parse_switch_cmd,
 @pytest.fixture
 def d(tmp_path, monkeypatch):
     door = Door(tmp_path, monkeypatch)
+    door.graduate("send.routine_ack", "send.standard_qa")
     yield door
     door.stop()
 
@@ -191,9 +193,9 @@ def test_auto_ack_switch_sends_before_heavy_group_look_and_observes_cooldown_and
 
     mark = d.w.state["marks"][GROUP]
     mark["acked_at"] = 0                                             # simulate a stop after sending but before saving the mark
-    sends_before = sum(key.startswith("ack-") for key in d.relay.sends)
+    sends_before = len(d.relay.sends)
     assert d.w._maybe_auto_ack(GROUP, "group", "小美合作测试群", at, mark, False, False, False)
-    assert sum(key.startswith("ack-") for key in d.relay.sends) == sends_before  # same id: no second group message
+    assert len(d.relay.sends) == sends_before  # same id: no second group message
     assert d.relay.sends_to(GROUP).count("好的老师，收到，这边马上帮您核对处理，稍等一下～") == 1
 
     d.restart()                                                     # acked_at survives watch.json and clean_mark

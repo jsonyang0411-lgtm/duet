@@ -74,6 +74,16 @@ class Door:
         self.w.start()
         return self.w
 
+    def graduate(self, *units):
+        """A fixture for tests of the switches, receipts and scheduler AFTER owner approval."""
+        from src.agent.trust import OK
+        ledger = self.w.trust
+        for index, unit in enumerate(units):
+            with ledger.transaction() as db:
+                for i in range(15):
+                    ledger._record(db, 100000 + index * 100 + i, unit, OK)
+            assert "已转正" in ledger.reply("同意转正", unit)
+
     def restart(self):
         return self.begin()
 
