@@ -109,6 +109,36 @@ def test_these_lines_are_commands_that_run_alone():
     assert not watch_mod._is_approval_line({"text": "改一下表格"})
 
 
+@pytest.mark.parametrize("truncated", [False, True], ids=["whole", "cut-in-item"])
+@pytest.mark.parametrize("reply", ["执行", "取消", "执行1", "取消 口径不对", "改：客气一点", "改成：新的话"])
+def test_flat_wechat_quote_routes_the_reply_to_the_card(d, reply, truncated):
+    d.propose(HER, text="原来的话测试")
+    if reply == "执行1":
+        d.propose(OTHER, text="第二项测试")
+    quote = " ".join((C + d.proposals.card("x1", 1)).split())
+    if truncated:
+        quote = quote[:quote.index("原来的话") + 2]
+    assert watch_mod._is_approval_line({"text": reply, "quote": quote})
+    if reply == "改：客气一点":
+        d.client.replies += [rep("好")]
+    d.operator_says(reply, quote=quote)
+    if reply.startswith("执行"):
+        assert d.relay.sends_to(HER) == ["原来的话测试"]
+        if reply == "执行1":
+            assert d.item(5001, 2)["state"] == "proposed" and not d.relay.sends_to(OTHER)
+    else:
+        assert d.item(5001)["state"] == "cancelled" and not d.relay.sends_to(HER)
+        if reply == "取消 口径不对":
+            assert rows(d)[0]["tag"] == "口径不对"
+        elif reply == "改成：新的话":
+            assert d.item(5002)["payload"]["messages"] == ["新的话"]
+        elif reply == "改：客气一点":
+            asked = d.client.calls[0]["messages"][-1]["content"][0]["text"]
+            assert "确认卡 #5001 第 1 项取消了" in asked and "他要改的：客气一点" in asked
+            return
+    assert not d.client.calls
+
+
 # ── 「取消 N 原因」 ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_a_cancel_with_a_reason_cancels_keeps_the_reason_and_tells_the_session(d):

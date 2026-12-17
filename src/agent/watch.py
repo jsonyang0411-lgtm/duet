@@ -148,9 +148,11 @@ _CARD_COMMANDS = {"待办": "list", "看卡": "list", "待确认": "list",
                   #  card's 「取消 N」: ``_QUOTE_CANCEL``, checked first)
                   "清空确认卡": "all", "清确认卡": "all", "清空待确认": "all", "清空待办": "all", "清空卡": "all",
                   "清卡": "all", "全部取消": "all", "取消全部": "all"}
-_QUOTE_BUNDLE = re.compile(r"^(?:确认卡\s*#([1-9][0-9]{0,5})|回「执行\s*([1-9][0-9]{0,5})」"   # (P12: the header, the 「（续）」 line
-                           r"|(?![0-9]+\. )[^ \n][^\n]*｜「取消\s*([1-9][0-9]{0,5})」)", re.M)  #  of a later part, the how-to
-                                                                                     #  line; never an item's own line)
+_QUOTE_BUNDLE = re.compile(r"确认卡\s*#([1-9][0-9]{0,5})(?=（|\s|…|\.\.\.|\Z)")
+_QUOTE_FOOTER = re.compile(
+    r"(?<!\S)回「执行 ([1-9][0-9]{0,5})」全部执行｜「执行 \1 的 (?:[1-9][0-9]{0,2}(?:、[1-9][0-9]{0,2})*|…)」"
+    r"只执行这几项｜「取消 \1」不做\Z")
+_QUOTE_SPLIT_FOOTER = re.compile(r"只执行这几项｜「取消 ([1-9][0-9]{0,5})」不做")
 SUMMARY_KEPT = "助手看{label}时写的总结（确认卡已经发给店主了，这段没有发：他问起再用）："   # P12 compact: not sent after a card
 CONTINUED = "确认卡 #{b}（续）"                      # P12: the second line of every later part of a card cut in parts
 _QUOTE_APPROVE = {"执行", "執行", "建", "发", "确认", "確認", "通过", "批准", "执行吧", "建吧", "发吧"}
@@ -214,23 +216,31 @@ def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
     into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
     or unquoted short words).  This runs BEFORE a bare command is parsed, so 「执行1」 here is item 1 of the quoted card, and
     (P8.6) 「执行1234」 its items 1 to 4 and 「发1-4」 the same (``执行 N 的 1234`` / ``执行 N 的 1-4``)."""
-    if not isinstance(quote, str) or not quote.lstrip().startswith(CARD_MARK):
-        return None
-    found = _QUOTE_BUNDLE.search(quote)
-    parsed = _parse_short_approval(text) if found else None
+    bundle = _quoted_card(quote)
+    parsed = _parse_short_approval(text) if bundle is not None else None
     if parsed is None:
         return None
     verb, items = parsed
-    bundle = next(g for g in found.groups() if g)        # (P12: any part of a card cut in parts names its number)
     return f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"
 
 
 def _quoted_card(quote: Any) -> Optional[int]:
     """The number of the code-sent confirmation card a line quotes (any part of it), else None."""
-    if not isinstance(quote, str) or not quote.lstrip().startswith(CARD_MARK):
+    marked = quote.lstrip() if isinstance(quote, str) else ""
+    if not marked.startswith(CARD_MARK):
         return None
-    found = _QUOTE_BUNDLE.search(quote)
-    return int(next(g for g in found.groups() if g)) if found else None
+    # WeChat can flatten newlines to spaces and cut the quote mid-item. Only the header right after the mark
+    # (including a continuation header) names the card; never search item text for another header.
+    body = marked[len(CARD_MARK):].strip()
+    found = _QUOTE_BUNDLE.match(body)
+    if not found:
+        # Before continuation headers, the last part ended in HOW_TO. Require all three numbers to agree.
+        # A split-off suffix is only identifiable when it occupies the entire last line.
+        _, newline, last = body.rpartition("\n")
+        found = _QUOTE_FOOTER.fullmatch(last) if newline else _QUOTE_FOOTER.search(last)
+        if not found:
+            found = _QUOTE_SPLIT_FOOTER.fullmatch(last)
+    return int(found.group(1)) if found else None
 
 
 def _parse_card_command(text: Any) -> Optional[str]:

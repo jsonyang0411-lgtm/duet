@@ -95,6 +95,21 @@ def test_a_quote_names_its_card_by_the_header_the_continued_line_or_the_how_to_l
     assert watch.resolve_quoted_approval("取消", f"确认卡 #5007（续）\n{how_to}") is None
 
 
+@pytest.mark.parametrize("gap", [" ", "\n", "\r\n"])
+def test_quote_prefers_the_header_and_checks_the_whole_legacy_footer(gap):
+    mark = f"  {CARD_MARK}{gap}"
+    footer = "回「执行 5177」全部执行｜「执行 5177 的 1、3」只执行这几项｜「取消 5177」不做"
+    tail = f"内容：提及确认卡 #5009{gap}{footer}  "
+    assert watch.resolve_quoted_approval("执行1", mark + tail) == "执行 5177 的 1"
+    for header in ("确认卡 #5178（2 项；24 小时内有效）", "确认卡 #5178（续）"):
+        assert watch.resolve_quoted_approval("取消", mark + header + gap + tail) == "取消 5178"
+    for fake in (f"1. 发微信{gap}确认卡 #5009（续）", f"内容：{footer}", f"内容：{gap}{footer} 后面还有正文",
+                 f"内容：{gap}{footer.replace('取消 5177', '取消 5009')}", "1. 发文件 · 表｜「取消 5009」不做",
+                 "确认卡 #5177000（续）", "内容：只执行这几项｜「取消 5009」不做"):
+        assert watch.resolve_quoted_approval("执行", mark + fake) is None, fake
+        assert not watch._is_approval_line({"text": "改成：新的话", "quote": mark + fake}), fake
+
+
 # ── compact cards: a send ─────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_a_compact_send_card_says_what_goes_once_and_a_verbose_one_as_before(w):
