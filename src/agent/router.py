@@ -38,7 +38,7 @@ DEEP_TOOLS = frozenset({
     "chat_file", "xlsx_read", "xlsx_fill", "pptx_read", "pptx_fill", "pptx_preview", "handcard_make", "view_image",
     "compare_sheet", "return_match", "hat_match", "picture_cut", "her_orders",
     "deck_info", "deck_page", "propose_deck_fill", "doc_info", "doc_read", "doc_check_empty", "propose_doc_fill",
-    "propose_sample_order", "propose_return_order", "propose_platform_action", "propose_scheduled_send"})
+    "stock_scan", "propose_stock", "propose_sample_order", "propose_return_order", "propose_platform_action", "propose_scheduled_send"})
 
 DEEP_WORDS = ("手卡", "表格", "填表", "提报", "报名", "清单", "PPT", "ppt", "链接", "口令", "专属", "寄样", "样品", "补寄", "齐色",
               "退样", "退货", "退款", "寄回", "比价", "便宜", "差价", "投诉", "保价", "坑位", "排期", "选款", "合同", "发票",

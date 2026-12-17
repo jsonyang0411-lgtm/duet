@@ -47,6 +47,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_M
                     ORDER_PREVIEW_SEC, PLATFORM_ACTIONS, PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind,
                     DocKind, Kind, Outcome, OrderKind, PlatformKind, Preview, digest_of, plain, preview_now, refusal, safe,
                     state_name, tail)
+from .inventory import StockKind
 from .sendkind import SendKind
 from .settings import compact_cards, own_phones
 from .words import CARD_MARK
@@ -224,7 +225,7 @@ class Proposals:
         self.settings = settings
         self._now = clock
         self.kinds = kinds if kinds is not None else {k.name: k for k in (
-            PlatformKind(settings), OrderKind(settings), DocKind(settings), SendKind(settings), DeckKind(settings))}
+            PlatformKind(settings), StockKind(settings), OrderKind(settings), DocKind(settings), SendKind(settings), DeckKind(settings))}
         self._mutex = threading.RLock()
         path = Path(settings.db_file)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -771,7 +772,7 @@ class Proposals:
             if bad:
                 return stop([f"没有执行：{bad}，这一项作废了，要重新提议。"], f"没有执行：{wrap_untrusted(bad)}作废了", "stale", result=bad)
             if self._now() - item["previewed_at"] > kind.max_age() or kind.recheck_always:
-                say(f"第 {n} 项的预览放久了，先重新预览一次…")
+                say(f"第 {n} 项正在复核库存…" if kind.name == "stock" else f"第 {n} 项的预览放久了，先重新预览一次…")
                 try:
                     pv = kind.preview(item["payload"], held)
                 except Exception as e:
