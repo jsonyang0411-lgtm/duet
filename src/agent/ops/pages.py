@@ -13,6 +13,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from ..kinds import STATE_NAMES
+from ..memory import describe
 from ..picks import KIND_WORDS, decision_rows, letters_of
 from .store import TAGS
 
@@ -218,11 +219,36 @@ def job_banner(job: Optional[Dict[str, Any]]) -> str:
     return f'<div class="{cls}"><b>{e(job.get("what"))}</b><pre>{e(job.get("text"))}</pre></div>'
 
 
+def memory_panel(memories: dict, csrf: str) -> str:
+    if not memories:
+        return ""
+    out = ['<section id="memory"><h2>记忆</h2><p class="hint">新经验由助手提炼，确认后才生效。微信与此处同步。</p>']
+    for state, title, verbs in (("pending_review", "待确认", ("记住", "忘掉")), ("active", "生效中", ("停用",))):
+        rows = memories[state]
+        out.append(f'<h3>{title}（{len(rows)}）</h3>')
+        for i in range(0, len(rows), 20):
+            batch = rows[i:i + 20]
+            start = f'<form method="post" action="/ops/memory"><input type="hidden" name="csrf" value="{e(csrf)}">'
+            out.append(start)
+            for row in batch:
+                out.append(f'<label class="item"><input type="checkbox" name="mid" value="{row["id"]}">'
+                           f'{e(describe(row, True))}</label>')
+            for verb in verbs:
+                out.append(f'<button name="verb" value="{verb}">{verb}勾选项</button>')
+            out.append('</form>')
+            if state == "pending_review" and len(batch) > 1:
+                out.append(start + "".join(f'<input type="hidden" name="mid" value="{r["id"]}">' for r in batch)
+                           + f'<button name="verb" value="记住">全记住（本组 {len(batch)} 条）</button></form>')
+    return "".join(out) + "</section>"
+
+
 def board(static: Dict[str, str], *, now: float, csrf: str, refresh: int, version: str, cards: List[str], picks_html: List[str],
           decisions_html: List[str], recent_html: str, recent_hours: int, job: Optional[Dict[str, Any]], msg: str,
-          jobs: List[Dict[str, Any]]) -> str:
+          jobs: List[Dict[str, Any]], memories: Optional[dict] = None) -> str:
     nav = (f'<a href="#cards">待批 {len(cards)}</a><a href="#picks">点选 {len(picks_html)}</a>'
            f'<a href="#decisions">拍板 {len(decisions_html)}</a><a href="#recent">最近</a>')
+    if memories:
+        nav += '<a href="#memory">记忆</a>'
     flash = f'<p class="flash bad">{e(MESSAGES[msg])}</p>' if msg in MESSAGES else ""
     done_jobs = [j for j in jobs if j.get("state") in ("done", "failed") and (not job or j.get("id") != job.get("id"))][:3]
     history = "".join(f'<details class="job-old"><summary>{e(j.get("what"))}</summary><pre>{e(j.get("text"))}</pre></details>'
@@ -233,6 +259,7 @@ def board(static: Dict[str, str], *, now: float, csrf: str, refresh: int, versio
             + (f'<section id="picks"><h2>点选对图（{len(picks_html)}）</h2>{"".join(picks_html)}</section>' if picks_html else "")
             + (f'<section id="decisions"><h2>选项拍板（{len(decisions_html)}）</h2>{"".join(decisions_html)}</section>'
                if decisions_html else "")
+            + memory_panel(memories, csrf)
             + f'<section id="recent"><h2>最近处理（{int(recent_hours)} 小时内，微信和工作台的都在）</h2>{recent_html}{history}</section>'
             + f'<p class="foot">更新于 {time.strftime("%H:%M:%S", time.localtime(now))}</p>')
     pending = bool(job and job.get("state") in ("queued", "running"))

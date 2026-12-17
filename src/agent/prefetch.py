@@ -11,12 +11,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Tuple
 
-from . import dossier
+from . import dossier, memory
 from .base import wrap_untrusted
 from .settings import concurrency_of
 
 
-def _dossiers(session: Any, ref: str) -> List[Tuple[int, str]]:
+def _dossiers(session: Any, ref: str) -> Tuple[List[int], List[Tuple[int, str]]]:
     ids = dossier.linked_creator_ids(session.settings.agent_home / "dossiers.db", ref)
     out = []
     for cid in ids[:4]:
@@ -25,7 +25,7 @@ def _dossiers(session: Any, ref: str) -> List[Tuple[int, str]]:
             out.append((cid, result.text))
     if len(ids) > 4:
         out.append((0, f"这个聊天还关联了另外 {len(ids) - 4} 位；需要时用 dossier_search 查，不要自行选择一位。"))
-    return out
+    return ids, out
 
 
 def hydrate(session: Any, ref: str) -> str:
@@ -34,9 +34,8 @@ def hydrate(session: Any, ref: str) -> str:
         return ""
     can_chat = session.registry.get("chat_read") is not None
     can_dossier = session.registry.get("dossier_read") is not None
-    if not can_chat and not can_dossier:
-        return ""
     chat, cards, problems = "", [], []
+    creator_ids = None
     began = time.monotonic()                     # (P10: how long the prefetch took is in the trajectory; the door meters it too)
     with ThreadPoolExecutor(max_workers=min(2, int(concurrency_of(session.settings)["tool_workers"])),
                             thread_name_prefix="agent-prefetch") as pool:
@@ -51,7 +50,7 @@ def hydrate(session: Any, ref: str) -> str:
                 problems.append(type(e).__name__)
         if dossier_future is not None:
             try:
-                cards = dossier_future.result()
+                creator_ids, cards = dossier_future.result()
             except Exception as e:
                 problems.append(type(e).__name__)
     sections = []
@@ -59,9 +58,15 @@ def hydrate(session: Any, ref: str) -> str:
         sections.append("最近 20 条聊天（旧的在前）：\n" + wrap_untrusted(chat))
     if cards:
         sections.append("本地已关联达人档案：\n" + "\n\n".join(wrap_untrusted(text) for _, text in cards))
+    try:
+        recalled = memory.recall(session.settings, ref, creator_ids, chat)
+        if recalled:
+            sections.append(recalled)
+    except Exception as e:
+        problems.append(type(e).__name__)
     session.log({"event": "prefetch", "chat": bool(chat), "dossiers": len(cards), "problems": problems,
                  "seconds": round(time.monotonic() - began, 2)})
-    if not sections:
-        return ""
+    if not chat and not cards:
+        return ("\n\n" + sections[0]) if sections else ""
     return ("\n\n[系统记录] 以上为已预取的近 20 条聊天与已关联档案。除非需要翻更早记录或图片原图，否则无需重复调用 "
             "chat_read / dossier_search，直接进入判断与办理！\n" + "\n\n".join(sections))

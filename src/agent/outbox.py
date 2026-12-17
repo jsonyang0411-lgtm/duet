@@ -65,6 +65,8 @@ class Outbox:
                  persist: Callable[[], Any], lock: Any = None) -> None:
         self.relay, self.mono, self.wait, self.log, self.persist = relay, mono, wait_sec, log, persist
         self._lock = lock or threading.RLock()
+        self.on_sent = None
+        self.hold = lambda msg: False     # a quiet-hours digest must not block unrelated receipts behind it
         self.items: List[dict] = []
         self.lost: List[int] = []                   # bundle numbers of cards that never got through
         self._pause = 0.0                           # nothing is handed over before this (monotonic)
@@ -131,15 +133,20 @@ class Outbox:
         return went, status, error
 
     # ── when ──
+    def _head(self):
+        return next((m for m in self.items if not self.hold(m)), None)
+
     @_locked
     def ready(self, now: float, ref: str) -> bool:
         """Something can really be handed over right now."""
-        return bool(ref and self.items and now >= self._pause and now >= self.items[0]["at"])
+        head = self._head()
+        return bool(ref and head and now >= self._pause and now >= head["at"])
 
     @_locked
     def next_at(self) -> Optional[float]:
         """The monotonic time the head of the queue can next be tried, or None when nothing waits."""
-        return max(self._pause, self.items[0]["at"]) if self.items else None
+        head = self._head()
+        return max(self._pause, head["at"]) if head else None
 
     # ── the delivery ──
     @_locked
@@ -147,9 +154,10 @@ class Outbox:
         """Hand over what can go, in order, to the chat ``ref``; stop at the first message that cannot go yet."""
         while self.items and ref:
             now = self.mono()
-            if now < self._pause or now < self.items[0]["at"]:
+            head = self._head()
+            if not head or now < self._pause or now < head["at"]:
                 return
-            if not self._one(ref, self.items[0]):
+            if not self._one(ref, head):
                 return
 
     def _one(self, ref: str, msg: dict) -> bool:
@@ -161,6 +169,11 @@ class Outbox:
         if status == "sent":
             self._slow = 0
             self._drop(msg)
+            if self.on_sent:
+                try:
+                    self.on_sent(msg["text"])
+                except Exception as exc:
+                    self.log(f"投递回执记录失败（{type(exc).__name__}），消息已发，不重发")
             missed, self.lost = self.lost, []
             for number in missed:                                 # (a way to the operator is open again: he is told what he missed)
                 self.add(f"确认卡 #{number} 之前没发到你这里，回「看 {number}」可以再看一遍")

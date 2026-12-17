@@ -221,6 +221,15 @@ class OpsStore:
                 self._db.execute("UPDATE feedback_events SET tag = ?, reason = ? WHERE id = ?", (tag, _clip(reason, REASON_MAX), row_id))
         return ids
 
+    def reflection_batch(self, after: int) -> list:
+        """New P14 signals, oldest first. Do not copy the feedback text to the reflection queue."""
+        return self._rows("SELECT id, at, verdict, tag, reason FROM feedback_events "
+                          "WHERE id>? AND verdict IN ('rejected','modified') ORDER BY id LIMIT 100", after)
+
+    def reflection_event(self, event: int) -> dict:
+        rows = self._rows("SELECT * FROM feedback_events WHERE id = ?", event)
+        return dict(rows[0]) if rows else {}
+
     def feedback(self, limit: int = 50) -> List[Dict[str, Any]]:
         """The newest feedback rows, newest first."""
         return [dict(r) for r in self._rows("SELECT * FROM feedback_events ORDER BY id DESC LIMIT ?", int(limit))]

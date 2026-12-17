@@ -70,3 +70,14 @@ fieldset.row legend { font-weight: bold; padding: 0 4px; }
 .login { background: #fff; border-radius: 12px; padding: 18px; max-width: 420px; }
 .login button { width: 100%; margin-top: 8px; }
 .foot { color: #c9cdd4; font-size: 12px; text-align: center; }
+
+/* P15: keep the rule, scope and evidence together on narrow screens. */
+header nav { flex-wrap: wrap; row-gap: 4px; }
+header nav a { white-space: nowrap; }
+#memory { scroll-margin-top: 108px; }
+#memory h3 { margin: 16px 0 8px; }
+#memory form { background: #fff; border-radius: 12px; margin-bottom: 8px; padding: 0 12px 10px; }
+#memory label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; white-space: pre-line; overflow-wrap: anywhere; }
+#memory input[type="checkbox"] { width: 22px; height: 22px; flex: none; margin: 1px 0; }
+#memory button { margin: 8px 8px 0 0; }
+#memory button[value="记住"] { color: #165dff; border-color: #165dff; }

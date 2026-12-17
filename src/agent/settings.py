@@ -90,6 +90,9 @@
                                   # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
                                   # most ``fast_max_steps`` model requests, ``fast_model`` = "" the same model); files, pictures,
                                   # forms, cards, links, returns and disputes go ``deep`` (as before, with the critic)
+      "memory": {"enabled": true, "max_items": 8, "max_chars": 1200, "digest_at": "18:00",
+                 "daily_limit": 5, "reason_minutes": 5, "poll_sec": 60},
+                                  # P15: only reviewed rules enter looks. Local time, deferred during quiet hours.
       "ops_console": {"enabled": false, "mode": "wechat_only", "host": "127.0.0.1", "port": 8765, "public_url": "",
                       "session_hours": 12, "refresh_sec": 5, "remind_minutes": 10, "recent_hours": 6},
                                   # P14: the private approval console (src/agent/ops/), served by the WeChat door itself.  Off
@@ -187,6 +190,8 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
                        "render_sec": 120.0, "native": True},
             "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
+            "memory": {"enabled": True, "max_items": 8, "max_chars": 1200, "digest_at": "18:00",
+                       "daily_limit": 5, "reason_minutes": 5, "poll_sec": 60},
             # P14 (a typed field too): the private approval console
             "ops_console": {"enabled": False, "mode": "wechat_only", "host": "127.0.0.1", "port": 8765, "public_url": "",
                             "session_hours": 12, "refresh_sec": 5, "remind_minutes": 10, "recent_hours": 6}}
@@ -289,6 +294,7 @@ class Settings:
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
     critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
     router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
+    memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
     ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
 
     @property
@@ -680,6 +686,21 @@ def _ops_url_ok(url: Any) -> bool:
         and not parts.query and not parts.fragment
 
 
+def memory_config(section: Any) -> Dict[str, Any]:
+    where = "config.json 的 agent.memory"
+    if not isinstance(section, dict) or set(section) - set(DEFAULTS["memory"]):
+        raise SettingsError(f"{where} 要是一个对象，且只能包含已知配置项")
+    cfg = {**DEFAULTS["memory"], **section}
+    if not isinstance(cfg["enabled"], bool):
+        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    if not isinstance(cfg["digest_at"], str) or not _HHMM.fullmatch(cfg["digest_at"]):
+        raise SettingsError(f"{where}.digest_at 要写成 HH:MM")
+    for name, low, high in (("max_items", 1, 8), ("max_chars", 1, 1200), ("daily_limit", 1, 5),
+                            ("reason_minutes", 5, 10), ("poll_sec", 5, 600)):
+        cfg[name] = _int(cfg[name], DEFAULTS["memory"][name], low, high, "memory." + name)
+    return cfg
+
+
 def check_ops_console(section: Any) -> None:
     """``agent.ops_console`` as config.json wrote it (P14); ``SettingsError`` saying what to change."""
     where = "config.json 的 agent.ops_console"
@@ -863,6 +884,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                 "critic_max_retries"),
         critic={**CRITIC_DEFAULTS, **(critic or {})},
         router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
+        memory=memory_config(section.get("memory", {})),
         ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},
         **switches)
 

@@ -196,10 +196,25 @@ class ConsoleDoor:
         if self.proposals is not None:
             self.proposals.waiting(1)                     # (old pure-send cards expire first, as for 「待办」)
 
+    def ops_memories(self) -> dict:
+        if not self.reflector:
+            return {}
+        try:
+            return {state: self.reflector.memory.rows(state) for state in ("pending_review", "active")}
+        except Exception as exc:
+            self.log(f"工作台读记忆失败（{type(exc).__name__}）")
+            return {}
+
+    def ops_memory_review(self, verb: str, ids: List[int]) -> bool:
+        if not self.reflector or self.stopping or verb not in ("记住", "忘掉", "停用") or not ids:
+            return False
+        return self.reflector.memory.review(verb, ids) == ids
+
     def ops_version(self) -> str:
         with self._state_lock:
             raw = json.dumps([[e["id"], e["at"]] for e in self.ops_picks()] + [[d["at"]] for d in self.ops_decisions()]
                              + [[r["id"], r["state"]] for r in self._ops_jobs.values()] + sorted(self._live_sessions))
+        raw += json.dumps({k: [r["id"] for r in rows] for k, rows in self.ops_memories().items()})
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
     @staticmethod

@@ -5,6 +5,7 @@ Routes (everything under ``/ops/``):
     GET  /ops/                      the board: cards waiting, sheets to pick on, decisions, what was settled lately
     GET  /ops/login[?once=CODE]     log in with the token, or with a one-time link from WeChat (a button: a link preview
     POST /ops/login                 never spends it)
+    POST /ops/memory                review explicit memory IDs only (no proposal or platform action)
     POST /ops/logout
     POST /ops/act                   approve / reject the ticked items of a card       → job
     POST /ops/modify                change one waiting item and preview it again      → job
@@ -137,7 +138,7 @@ class OpsApp:
             if not self.auth.csrf_ok(sid, self._one(form, "csrf")):
                 return self._redirect("/ops/?msg=csrf")
             route = {"logout": self._logout, "act": self._act, "modify": self._modify, "picks": self._picks,
-                     "decide": self._decide}.get(sub)
+                     "decide": self._decide, "memory": self._memory}.get(sub)
             return route(environ, form) if route is not None else self._not_found()
         if method not in ("GET", "HEAD"):
             return Answer(405, "不支持", "text/plain; charset=utf-8", [("Allow", "GET, HEAD, POST")])
@@ -307,10 +308,20 @@ class OpsApp:
         msg = (query.get("msg") or [""])[0]
         body = pages.board(self.urls, now=now, csrf=csrf, refresh=int(cfg["refresh_sec"]), version=self._version(), cards=cards,
                            picks_html=picks_html, decisions_html=decisions_html, recent_html=recent_html, recent_hours=hours,
-                           job=job, msg=msg, jobs=self.bridge.ops_jobs())
+                           job=job, msg=msg, jobs=self.bridge.ops_jobs(),
+                           memories=self.bridge.ops_memories())
         return Answer(200, body)
 
     # ── the buttons ──
+    def _memory(self, environ: dict, form: dict) -> Answer:
+        verb = self._one(form, "verb")
+        ids = form.get("mid", [])
+        if not ids or len(ids) > 50 or not all(re.fullmatch("[1-9][0-9]{0,8}", n) for n in ids):
+            return self._redirect("/ops/?msg=none#memory")
+        if not self.bridge.ops_memory_review(verb, sorted(set(map(int, ids)))):
+            return self._redirect("/ops/?msg=bad#memory")
+        return self._redirect("/ops/#memory")
+
     def _act(self, environ: Dict[str, Any], form: Dict[str, List[str]]) -> Answer:
         op = self._one(form, "op")
         bundle = self._one(form, "bundle")

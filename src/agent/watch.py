@@ -78,6 +78,7 @@ from . import autonomy as autonomy_mod
 from . import dossier as dossier_mod
 from . import health as health_mod
 from . import metrics as metrics_mod
+from . import memory as memory_mod
 from . import picks as picks_mod
 from . import router as router_mod
 from . import scheduler as scheduler_mod
@@ -103,6 +104,7 @@ from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
 from .proposals import _FULL, compact_digits, parse_line
+from .reflector import Reflector
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
 from .sendkind import assets_of, attach_path, sheets_of
 from .settings import compact_cards
@@ -325,6 +327,7 @@ def _is_approval_line(line: dict) -> bool:
             or (not has_quote and _parse_short_approval(text) is not None)
             or parse_switch_cmd(text) is not None
             or parse_autonomy_cmd(text) is not None
+            or memory_mod.command(text) is not None
             or ops_word(text)
             or parse_reason(text, _quoted_card(quote)) is not None       # (P14 补: 「取消 N 口径不对」「改成 N：…」「改 N：…」
             or parse_change(text, _quoted_card(quote)) is not None)      #  cancel a card's items: alone, and never when late)
@@ -458,6 +461,33 @@ class Watcher(ConsoleDoor, Marking):
         self._names: Dict[str, str] = {}                # (memory only: a chat's last known name, for a message that cannot read it)
         self.sched = self._open_schedule()              # (``scheduled_sends`` of agent.db: a store with its own lock, no state of a run)
         self._ops_init()                                # (P14: the approval console's jobs and tables; its server starts in ``main``)
+
+        self.reflector = None
+        self._memory_due = self.mono()
+        self.mail.hold = lambda msg: msg["text"].startswith(memory_mod.DIGEST) and self._alert_quiet()
+        if self._own_mail and save and settings_mod.memory_config(getattr(settings, "memory", {}))["enabled"]:
+            try:
+                self.reflector = Reflector(settings, self.ops_store, relay, self._background_client, self.log, clock)
+                self.mail.on_sent = self.reflector.memory.delivered
+                self._memory_due += self.reflector.memory.cfg["poll_sec"]
+            except Exception as exc:
+                self.log(f"记忆库未开启（{type(exc).__name__}），普通审批照常")
+
+    def _memory_tick(self):
+        worker = self.reflector
+        if not worker or self.stopping or self.mono() < self._memory_due:
+            return
+        self._memory_due = self.mono() + worker.memory.cfg["poll_sec"]
+        try:
+            if not self._in_flight and not self.admin_dirty and self._operator_future is None:
+                worker.schedule()
+            if not self.admin_ref or any(m["text"].startswith(memory_mod.DIGEST) for m in self.mail.dump()[0]):
+                return
+            digest = worker.memory.digest(self._alert_quiet())
+            if digest:
+                self.tell(digest)
+        except Exception as exc:
+            self.log(f"记忆汇总暂不可用（{type(exc).__name__}）")
 
     def _open_schedule(self) -> Any:
         if getattr(self.settings, "db_file", None) is None:
@@ -624,6 +654,9 @@ class Watcher(ConsoleDoor, Marking):
         self._save()
         if self.state["recent"]:
             self._recent()
+        # A synchronous operator turn clears admin_dirty before the end of this step. Reserve the
+        # whole turn for the operator, including code-only approvals that must not start a model call.
+        operator_work = self.admin_dirty or self._operator_future is not None or bool(self._ops_queue)
         if self.admin_dirty:
             self._kick_operator()
         self._ops_drain()                                            # (P14: the console's buttons, when there is no operator worker)
@@ -636,6 +669,8 @@ class Watcher(ConsoleDoor, Marking):
         self._sites()
         self._release_due()
         self._digest()
+        if not operator_work:
+            self._memory_tick()
         self.ops_remind()                                            # (P14 console_first: one line for the new cards, now and then)
         self._tell_ignored()
         self._tell_links()
@@ -742,6 +777,8 @@ class Watcher(ConsoleDoor, Marking):
         self._shutdown = True
         self.stopping = True
         self.ops_stop()
+        if self.reflector:
+            self.reflector.close(wait=wait)
         for executor in (self._operator_executor, self._chat_executor, self._bg_executor, self._poll_executor):
             if executor is not None:
                 executor.shutdown(wait=wait)
@@ -810,6 +847,8 @@ class Watcher(ConsoleDoor, Marking):
             mark = self.state["marks"].setdefault(ref, {})
             mark["spoke_at"] = max(float(mark.get("spoke_at") or 0), float(at))
             voided = self.proposals.stale_sends(ref, HAND_WHY) if self.proposals is not None else []
+            if self.reflector and self.ops_store:
+                self.reflector.hand(ref, at, voided)
             unseen = self._unshown(voided)
             if unseen:                                               # (P10: filed by a look still running: its card never came)
                 self.log(f"店主亲手回了聊天 {ref[:4]}…：还在看的这一轮列的 {len(unseen)} 条话作废了，没出过卡，不用说")
@@ -2565,6 +2604,10 @@ class Watcher(ConsoleDoor, Marking):
     def _operator_turn_in_context(self, line: dict) -> None:
         note = str(line.get("age_note") or "")                       # (``_operator_lines``: his words are older than they look)
         feedback = ("", "")                                          # (P14 补: the reason of his 「取消 N 口径不对」)
+        if self.reflector and not note:
+            for part in line.get("batch") or [line]:
+                if part.get("kind") == "text":
+                    self.reflector.correction(part.get("text"))
         if isinstance(line.get("batch"), list):
             said, images = self._coalesced_input(line["batch"])
             if not said:
@@ -2573,6 +2616,11 @@ class Watcher(ConsoleDoor, Marking):
             kind, text, images = line.get("kind"), line.get("text"), []
             if kind in ("text", "link") and isinstance(text, str) and text.strip():
                 quoted = _quoted_card(line.get("quote"))
+                memory_cmd = memory_mod.command(text)
+                if memory_cmd:
+                    if not self.reflector:
+                        return self.tell("记忆库未开启，未变更。")
+                    return self.tell(self.reflector.memory.reply(*memory_cmd))
                 if ops_word(text):                                   # (P14: the console's address and a one-time login link)
                     return self.tell(self.ops_link())
                 card_action = _parse_card_command(text)
