@@ -47,7 +47,7 @@ def loan_view(**extra) -> dict:
                      "nickName": STUDIO, "inLibrary": False, "belongs": "none", "followers": []},
            "receiver": {"source": "新增到达人名下", "name": "测*", "phone": "（预览里没有电话，提交时给）",
                         "region": "广东省 佛山市 南海区", "address": "测试大道 8…（16 字）"},
-           "logistics": {"code": "SF", "name": "顺丰特快（测试）"},
+           "logistics": {"code": "SF", "name": "顺丰配送（测试）"},
            "goods": [{"platform": "ERP", "productType": "ERP_SPU", "shopId": None, "shopName": None,
                       "productId": "A72699010", "title": "测试药盒帽",
                       "skus": [{"itemCode": CODE_A, "properties": "驼色;均码", "qty": 1, "availableStock": 0},
@@ -116,9 +116,9 @@ def test_a_loan_is_previewed_by_its_own_path(tool, pc, capsys):
     assert "allowSameName" not in order["daren"] and "allowRepeat" not in order
     for words in (f"借给：「{STUDIO}」", "谁要借的：老板（私聊 12-04）", "借去做什么：测试剧组拍摄造型", f"哪天前寄回：{BACK_BY}",
                   f"1. {CODE_A}", f"2. {CODE_B}", "139****1111", "快递：SF（单子里写的）", "不审核", "待审核",
-                  "顺丰特快（测试）", f"还没有「{STUDIO}」：执行时新建", "对图单：", "没有图对过的编码：" + CODE_B):
+                  "顺丰配送（测试）", f"还没有「{STUDIO}」：执行时新建", "对图单：", "没有图对过的编码：" + CODE_B):
         assert words in out, words
-    assert "库存" not in out and "availableStock" not in out and PHONE not in out and STREET not in out
+    assert "库存风险" in out and "availableStock" not in out and PHONE not in out and STREET not in out
     fp = fingerprint(out)
     line = [l for l in out.splitlines() if "--yes-i-read-this" in l][0]
     assert line.strip().startswith("python -X utf8 ") and f"create 借样.json --loan --yes-i-read-this {fp}" in line
@@ -216,7 +216,7 @@ def test_create_makes_the_loan_once_and_never_audits_it(tool, pc, capsys):
     assert not [c for c in pc.node.calls() if "sample-audit" in c["argv"]]
     for words in (f"借样单号：{LOAN_ORDER}", "读回：聚水潭现在写着「待审核", "没有审核", "审核通过", "编辑", "转为待审核",
                   "借样登记", f"借样 {LOAN_ORDER} · 借给「{STUDIO}」 · 2 件（{CODE_A}×1、{CODE_B}×1）",
-                  "快递 顺丰特快（测试）（SF）", f"{BACK_BY} 前寄回", "退样管理」页面手建", "--still-out"):
+                  "快递 顺丰配送（测试）（SF）", f"{BACK_BY} 前寄回", "退样管理」页面手建", "--still-out"):
         assert words in out, words
     assert PHONE not in out and STREET not in out
     ledger = pc.home / "platform" / "ledger"
@@ -246,6 +246,7 @@ def test_create_loan_takes_only_a_loan_fingerprint_of_this_order(tool, pc, capsy
     name = write_loan(pc)
     code, out = run(tool, capsys, "create", name, "--loan", "--yes-i-read-this", other)
     assert code == 1 and "不是借样单的预览" in out
+    pc.node.rules(loan_rules())
     fp = fingerprint(run(tool, capsys, "preview", name, "--loan")[1])
     write_loan(pc, logistics="ZTO")
     code, out = run(tool, capsys, "create", name, "--loan", "--yes-i-read-this", fp)

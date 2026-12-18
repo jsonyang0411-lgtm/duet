@@ -175,7 +175,7 @@ class Relay:
         raise RelayError(_said(status, body), status, body)
 
     def events(self, after: int, wait: float = 0.0, limit: int = 100) -> dict:
-        query = {"after": int(after), "wait": f"{max(0.0, min(25.0, float(wait))):g}", "limit": limit}
+        query = {"source": 1, "after": int(after), "wait": f"{max(0.0, min(25.0, float(wait))):g}", "limit": limit}
         return self._json("GET", "/relay/events?" + urllib.parse.urlencode(query), timeout=float(wait) + 15.0)
 
     # ── the send door ──

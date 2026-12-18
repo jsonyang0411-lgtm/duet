@@ -46,10 +46,10 @@
       "return_address": "",            # P8.6: the shop's official return address as it is typed to a creator (this machine only);
                                   # propose_wechat_send(append_return_address=true) puts it after the reply.  A mobile number
                                   # written in it counts as one of ``own_public_phones``
-      "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
+      "sample_logistics": {"dy_vip": "SF", "dy": "SF.DIANSHNAG", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                            "dy_vip_tags": ["核心达人", …], "dy_vip_accounts": []},
                                   # P8.6: the courier of a sample order nobody named one for (courier.py): 抖音 core creators
-                                  # (``dy_vip``; "" = the same as ``dy``), other 抖音 creators, 小红书 creators, anything else.
+                                  # (``dy_vip``; "" requires confirmation), other 抖音 creators, 小红书 creators, anything else.
                                   # A creator is ``dy_vip`` when her account / name is in ``dy_vip_accounts``, a note of her dossier
                                   # has one of ``dy_vip_tags``, or (``dy_vip_min_sales`` > 0) this session's site_tier_check read
                                   # sales of at least that.  A code that ``platforms.jst_logistics`` does not list is never chosen
@@ -84,8 +84,8 @@
                  "render_sec": 120, "native": true},
                                   # P13: what the critic checks: a picture smaller than ``min_picture_px`` on its short side, a
                                   # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
-                                  # ``commission_pct`` %, a 现货 under ``min_stock`` / repeated / a round ten (0 = no stock
-                                  # check); ``native``: LibreOffice renders the review pictures when it is installed
+                                  # ``commission_pct`` %, zero and unknown quantities (``min_stock`` is legacy only)
+                                  # ``native``: LibreOffice renders the review pictures when it is installed
       "router": {"enabled": true, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                  "deep_words": [], "fast_max_chars": 40},
                                   # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
@@ -182,7 +182,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0,
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
             "own_public_phones": [], "return_address": "", "rate_requeue_sec": [60.0, 120.0], "rate_requeue_max": 10,
-            "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
+            "sample_logistics": {"dy_vip": "SF", "dy": "SF.DIANSHNAG", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                  "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
             # P10 (typed fields too)
             "hat_auto_refresh": True, "hat_sync_minutes": 720, "hat_sync_gap_sec": 4, "ships_fast_path": True, "suppress_stale_on_again": True,
@@ -570,7 +570,7 @@ def check_sample_logistics(section: Any, platforms_section: Any = None) -> None:
         if code == "" and tier == "dy_vip":
             continue
         if not isinstance(code, str) or not _COURIER.match(code):
-            raise SettingsError(f"{where}.{tier} 要写聚水潭的快递代码（比如 SF、ZTO）" + ("，或者留空（跟 dy 一样）" if tier == "dy_vip" else ""))
+            raise SettingsError(f"{where}.{tier} 要写聚水潭的快递代码（比如 SF、ZTO）" + ("，或者留空（先核对服务）" if tier == "dy_vip" else ""))
         if allowed and code.upper() not in allowed:
             raise SettingsError(f"{where}.{tier} 写的 {code} 不在 platforms.jst_logistics 里（{'、'.join(sorted(allowed))}）：两边要对得上")
     sales = section.get("dy_vip_min_sales")

@@ -94,7 +94,7 @@ def pc(tool, tmp_path, monkeypatch):
     (ws / ".prm_db").write_text(store.db_identity()["id"] + "\n", encoding="utf-8")
     store.close()
     config = {"relay_url": "http://127.0.0.1:9", "token": TOKEN, "prm_workspace": str(ws),
-              **node.settings(jst_expect_uid=JST_UID, jst_shops={"dy": JST_SHOP_DY}, jst_logistics=["ZTO", "SF"]),
+              **node.settings(jst_expect_uid=JST_UID, jst_shops={"dy": JST_SHOP_DY}, jst_logistics=["ZTO", "SF", "SF.DIANSHNAG"]),
               "draft_context": {"hat_index": str(index), "hat_python": sys.executable}}
     (home / "config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     (home / "assistant.json").write_text(json.dumps({"bot_db": str(db), "lock_wait_sec": 1, "create_lock_wait_sec": 1}),
@@ -109,7 +109,7 @@ def base_rules(*mine_rows, made=MADE, company=None) -> list:
     list (``mine_rows``), the company's newest orders (``company``: every sub-account's, `samples` without --mine;
     another creator's order by default, so the list is not empty)."""
     company = [her_row("YP2611300000901", "INIT", account=SOMEONE)] if company is None else company
-    return [rule(["sample-create"], jst_preview(), execute=False),
+    return [rule(["sample-create"], jst_preview(logistics={"code": "SF.DIANSHNAG", "name": "顺丰速运电商"}), execute=False),
             rule(["sample-create"], jst_done(order=made), execute=True),
             rule(["sample-audit"], {"outcome": "VERIFIED_SUCCESS", "orderNo": made, "status": "WAITING_SEND",
                                     "note": "审核通过"}, execute=True),
@@ -173,6 +173,7 @@ def test_template_needs_no_computer(tool, capsys, tmp_path, monkeypatch):
     monkeypatch.setattr(tool.worker, "HOME_DIR", tmp_path / "nowhere")
     code, out = run(tool, capsys, "template", "sample")
     data = json.loads(out)
+    assert "logistics" not in data  # only a deliberate choice overrides the service for this order
     assert code == 0 and data["hats"][1] == "A7260000000B-F" and data["receiver"]["phone"] == "11 位手机号"
     for kind in ("return", "commission", "link", "koulin"):
         assert json.loads(run(tool, capsys, "template", kind)[1])["action"]
@@ -185,7 +186,7 @@ def test_doctor_says_what_works_and_never_the_config(tool, pc, capsys):
     code, out = run(tool, capsys, "doctor", "--offline")
     assert code == 0, out
     assert "config.json：在" in out and "内容不显示" in out and TOKEN not in out
-    assert "聚水潭命令行：在" in out and "子账号核对：设了" in out and "ZTO、SF（第一个是默认）" in out
+    assert "聚水潭命令行：在" in out and "子账号核对：设了" in out and "ZTO、SF、SF.DIANSHNAG（请核对本单服务）" in out
     assert "商品目录：" in out and "帽子图库（对图单 sheet、看图认款 match）：能用" in out and "切图（cut）：能用" in out
     assert "机器人的数据库：能读（只读打开；合作单 1 张，在等批准的寄样单草稿 0 份）" in out
     assert "结论：能查单、查商品、预览。" in out
@@ -336,7 +337,7 @@ def test_shop_goods_cross_platform_read_and_live_cross_shop_preview(tool, pc, ca
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config["platforms"]["jst_shops"]["tb"] = source
     config_path.write_text(json.dumps(config), encoding="utf-8")
-    answer = jst_preview(
+    answer = jst_preview(logistics={"code": "SF.DIANSHNAG", "name": "顺丰速运电商"},
         goods=[{"platform": "TB", "shopId": source, "shopName": "测试淘宝店", "productId": item,
                 "title": "测试淘宝实时商品", "skus": [{"itemCode": CODE_A, "shopSkuId": sku, "properties": "黑色",
                                                        "qty": 1, "price": 100}]}],
@@ -457,7 +458,7 @@ def test_preview_is_the_bots_preview_with_a_sheet_and_a_fingerprint(tool, pc, ca
     assert create[0]["spec"]["daren"] == {"platform": "DY", "account": ACCOUNT}
     assert [g["sku"] for g in create[0]["spec"]["goods"]] == [DY_SKU2, DY_SKU2B]
     assert "帽子 2 顶" in out and CODE_A in out and f"测* 139****1111 广东省 佛山市 南海区 {STREET[:6]}…（{len(STREET)} 字）" in out
-    assert "快递：ZTO" in out and "建好以后接着审核通过" in out and "预览通过，可以批准执行" in out
+    assert "快递：SF.DIANSHNAG" in out and "建好以后接着审核通过" in out and "预览通过，可以批准执行" in out
     assert "对图单：" in out and f"没有她的图对过的编码：{CODE_B}" in out
     fp = fingerprint(out)
     assert f"assist.py create {name} --yes-i-read-this {fp}" in out

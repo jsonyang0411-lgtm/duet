@@ -322,7 +322,7 @@ def test_the_operator_sees_the_schedule_and_takes_a_row_back(d):
     assert d.relay.sends_to(GROUP) == [] and len(d.client.calls) == calls      # (taken back: never sent; the commands are code's)
 
 
-def test_a_hand_reply_in_that_chat_leaves_what_the_operator_scheduled_himself(d):
+def test_a_hand_reply_pauses_even_an_operator_scheduled_send_at_delivery(d):
     ask(d, chat=HER, text=OK_TEXT)
     d.operator_says("执行 5001")
     told = len(d.told())
@@ -331,7 +331,7 @@ def test_a_hand_reply_in_that_chat_leaves_what_the_operator_scheduled_himself(d)
     assert rows(d)[0]["state"] == S.PENDING and len(d.told()) == told          # (his own appointment: not ours to drop)
     d.clock.t = local(16, 14, 31)
     d.step()
-    assert d.relay.sends_to(HER) == [OK_TEXT] and d.told()[-1] == f"【定时已发】私聊「小美测试」（定时 #1）：\n{OK_TEXT}"
+    assert not d.relay.sends_to(HER) and rows(d)[0]["state"] == S.FAILED and "重新预览" in d.told()[-1]
 
 
 def test_a_scheduled_send_at_night_goes_at_its_time_the_quiet_hours_hold_only_what_code_sends_by_itself(d):

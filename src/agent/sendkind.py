@@ -347,7 +347,9 @@ class SendKind(Kind):
         office = [f for f in files if changes.office_type(f["path"])]
         for f in office:
             if f["path"].replace("\\", "/").startswith("assets/"):
-                continue                                            # official shop assets need no fill-tool provenance
+                if Path(f["path"]).suffix.lower() == ".pdf":
+                    out.append("店铺 PDF 不是填表工具做出来的，内容请在发送前打开核对。")
+                continue
             name = Path(f["path"]).name
             try:
                 real = self._file(f["path"])

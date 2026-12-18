@@ -450,16 +450,16 @@ def test_the_first_start_takes_the_end_of_the_feed_and_the_operators_old_lines(t
         d.stop()
 
 
-def test_a_cursor_from_another_database_takes_the_end_and_looks_at_the_recent_chats(d):
+def test_a_cursor_from_another_database_rescans_read_only(d):
     d.w.state["cursor"] = 50
     d.relay.last = 3
     d.relay.chats[HER]["last_at"] = int(T0)
     d.relay.chats[OTHER]["last_at"] = d.relay.chats[GROUP]["last_at"] = int(T0) - 86400
     d.client.replies += [rep("不用做什么")]
     d.step()
-    assert d.w.state["cursor"] == 3 and list(d.w.state["pending"]) == [HER]
+    assert d.w.state["cursor"] == 0 and list(d.w.state["pending"]) == [HER]
     d.step(25)
-    assert len(d.client.calls) == 1
+    assert d.w.state["recovery"] and not d.client.calls
 
 
 def test_events_that_were_pruned_are_a_reason_to_look_at_the_recent_chats_too(d):
@@ -632,7 +632,8 @@ def test_main_looks_at_one_named_chat_saving_its_marks_only_with_the_lock_and_ke
     config = str(d.tmp / "config.json")
     client = ScriptClient(rep("", ("notify_operator", {"text": "请看"})), rep("好"))
     monkeypatch.setattr(watch, "Client", lambda settings: client)
-    (d.settings.agent_home / "watch.json").unlink()                    # (the fixture's own watcher had saved its state)
+    (d.settings.agent_home / "watch.json").unlink()
+    d.proposals._q("DELETE FROM input_versions WHERE source='watch'")  # simulate a never-started instance
     assert watch.main(["--config", config, "--chat", "小美测试", "--force"]) == 0                  # (--force: nobody is kept out, and nothing is saved)
     assert d.told() == [M + "关于「小美测试」：请看"] and not (d.settings.agent_home / "watch.json").exists()
     client.replies += [rep("", ("notify_operator", {"text": "再请看"})), rep("好")]

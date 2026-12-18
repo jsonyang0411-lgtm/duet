@@ -25,7 +25,7 @@ def warehouse(pc):
               "skus": [{"itemCode": code, "qty": 1, "availableStock": n, "properties": "绿色 M"}]}
              for n, code in enumerate(ERP_CODES)]
     view = dict(goods=goods, totalCount=3, costShop={"shopId": "23456", "platform": "XHS"},
-                logistics={"code": "ZTO"}, daren={**jst_preview()["daren"], "platform": "XHS"})
+                logistics={"code": "ZTO", "name": "中通快递"}, daren={**jst_preview()["daren"], "platform": "XHS"})
     rules = base_rules()
     rules[0] = rule(["sample-create"], jst_preview(**view), execute=False)
     rules[1] = rule(["sample-create"], {**jst_done(order=MADE), **view}, execute=True)

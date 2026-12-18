@@ -155,23 +155,22 @@ def test_a_wrong_commission_price_discount_or_stock_is_named_by_its_cell():
             "3": {"C": "99", "D": "95", "E": "0.2", "G": "18"},
             "4": {"C": "100", "D": "120", "G": "18"}}
     got = {(i["code"], i["where"]): i for i in critic.table_issues(table(columns, rows), CONF)}
-    assert got[("commission", "E2")]["fixable"] and "30%" in got[("commission", "E2")]["say"] and "给不到" in got[("commission", "E2")]["say"]
+    assert not got[("commission", "E2")]["fixable"] and "30%" in got[("commission", "E2")]["say"] and "特批待核" in got[("commission", "E2")]["say"]
     assert ("commission", "E3") in got and "20%" in got[("commission", "E3")]["say"]
     low = got[("price_low", "D2")]
     assert low["fixable"] is False and "179" in low["say"]                         # (9 折以下: the operator's to approve)
     assert got[("price", "D3")]["fixable"] and "89" in got[("price", "D3")]["fix"]   # (between 9 折 and 日常价: floor it)
     assert "还高" in got[("price", "D4")]["say"]
     assert ("discount", "F2") in got and "0.7538" in got[("discount", "F2")]["say"]
-    assert ("stock", "G2") in got and "少于 15" in got[("stock", "G2")]["say"]
-    assert ("stock", "G3、G4") in got and "一样" in got[("stock", "G3、G4")]["say"]
-    assert not any(where.startswith("H") for _, where in got)                     # (「充足」 is no number)
+    assert not any(code == "stock" and where.startswith("G") for code, where in got)
+    assert "未知" in got[("stock", "H2")]["say"]
 
 
-def test_round_tens_count_only_for_a_skus_stock_and_the_stock_check_can_be_off():
+def test_verified_tens_and_repeated_quantities_are_valid():
     columns = {"G": "现货", "H": "现货总数"}
     rows = {"2": {"G": "20", "H": "50"}, "3": {"G": "17", "H": "60"}}
     got = critic.table_issues(table(columns, rows), CONF)
-    assert [(i["where"], i["code"]) for i in got] == [("G2", "stock")] and "整十" in got[0]["say"]
+    assert got == []
     assert critic.table_issues(table(columns, rows), {**CONF, "min_stock": 0}) == []
 
 

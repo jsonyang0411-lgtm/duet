@@ -10,8 +10,7 @@ PNG.  This module imports no library and parses no file.  What it finds, ``{"cod
   截断, 没换行, 图片过小, 写在隐藏行列, 模板示例字, 字装不下, 空白模板页, 没填的复制页, 没删的模板页; a hand card's words cut short;
 * 红字待定: a cell / shape still saying 待定 / 待确认 / TBD, a hand card's red 待定 (the operator's to settle: never reworked);
 * 口径 (the 填表 card's standard answers, ``agent.critic``): 佣金 = ``commission_pct`` %; 直播价 = 日常价 × ``live_discount``
-  floored (a LOWER one is the operator's to approve: flagged, never reworked); 直播折扣 = 直播价 ÷ 日常价; 现货 at least
-  ``min_stock``, every SKU a different number, no round tens.
+  floored (a LOWER one is the operator's to approve: flagged, never reworked); 直播折扣 = 直播价 ÷ 日常价; zero and unknown quantities need verification.
 
 The verdict is kept in ``<agent home>/selfcheck/critic/<sha256>.json``, keyed by the bytes it judged (as ``selfcheck.py``: a
 file changed afterwards is not vouched for); the review pictures lie in ``<work folder>/对图单/审阅图/<copy>/`` (``sendkind``
@@ -257,7 +256,7 @@ def _role(header: str) -> str:
 
 
 def _number(text: Any) -> Optional[Tuple[float, bool]]:
-    found = _NUM.match(str(text or "").replace(",", "").replace("，", "").strip())
+    found = _NUM.match(str("" if text is None else text).replace(",", "").replace("，", "").strip())
     if not found:
         return None
     return float(found.group(1)), found.group(2) == "%"
@@ -287,11 +286,20 @@ def price_issues(where: str, daily: float, live: float, conf: dict) -> List[dict
 def commission_issue(where: str, value: float, percent: bool, conf: dict) -> Optional[dict]:
     want = float(conf.get("commission_pct", 25))
     got = _pct(value, percent)
-    if abs(got - want) <= 0.01:
+    if got <= 30 and abs(got - want) <= 0.01:
         return None
-    more = "（对方要更高：给不到）" if got > want else ""
-    return _issue("commission", where, f"佣金写了 {got:g}%，店里的口径是 {want:g}%{more}",
-                  f"盖成 {want / 100:g}（数字格加 number）或「{want:g}%」（文字格），要加 overwrite: true")
+    detail = "超过佣金硬上限，不可交付" if got > 30 else ("本单特批待核" if got > want else "请核对本单约定")
+    return _issue("commission_limit" if got > 30 else "commission", where, f"佣金写了 {got:g}%，标准 {want:g}%，{detail}",
+                  "核对当期链接和本单确认，不自动改写", fixable=False)
+
+
+_TERMS = re.compile(r"锁价|独享款?|最低价|退差|保价|活动叠加|叠券|预售批次|备货承诺")
+
+
+def terms_issue(where, text):
+    if _TERMS.search(text):
+        return _issue("terms", where, "活动、价格或履约承诺待核实",
+                      "查当期链接、叠加条件、锁价与独享款限制，最低价及退差条款须本单确认", False)
 
 
 def table_issues(table: Any, conf: dict) -> List[dict]:
@@ -304,8 +312,6 @@ def table_issues(table: Any, conf: dict) -> List[dict]:
         if role:
             roles.setdefault(role, []).append(str(letter))
     issues: List[dict] = []
-    stock: List[Tuple[str, float]] = []
-    minimum = int(conf.get("min_stock", 15) or 0)
     for row, values in sorted(table["rows"].items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 0):
         if not isinstance(values, dict):
             continue
@@ -333,29 +339,19 @@ def table_issues(table: Any, conf: dict) -> List[dict]:
                     issues.append(_issue("discount", at_rate, f"直播折扣写了 {rate[0]:g}{'%' if rate[1] else ''}，"
                                          f"直播价 ÷ 日常价是 {live[0] / daily[0]:.4f}",
                                          f"写 {live[0] / daily[0]:.4f}（数字格，格式 0.00%）"))
-        if minimum:
-            for role in ("stock", "total_stock"):
-                for letter in roles.get(role, []):
-                    got = _number(values.get(letter))
-                    if got is None or got[1]:
-                        continue
-                    where = f"{letter}{row}"
-                    if got[0] < minimum:
-                        issues.append(_issue("stock", where, f"现货写了 {got[0]:g}，少于 {minimum}",
-                                             f"每个 SKU 写 {minimum} 以上、各不相同、不是整十的数（比如 16、18、21）"))
-                    elif role == "stock":
-                        stock.append((where, got[0]))
-    if minimum:
-        tens = [(w, v) for w, v in stock if v > 0 and v % 10 == 0]
-        for where, value in tens:
-            issues.append(_issue("stock", where, f"现货写了整十的 {value:g}", "换成不是整十的数（比如 16、18、21、17、23）"))
-        counts: Dict[float, List[str]] = {}
-        for where, value in stock:
-            counts.setdefault(value, []).append(where)
-        for value, places in counts.items():
-            if len(places) > 1:
-                issues.append(_issue("stock", "、".join(places[:6]), f"现货一样，都是 {value:g}（每个 SKU 要各不相同）",
-                                     "每格换一个不同的数（15 以上、不是整十）"))
+        for role in ("stock", "total_stock"):
+            for letter in roles.get(role, []):
+                if letter not in values:
+                    continue
+                got = _number(values[letter])
+                if got is None or got[1] or got[0] <= 0:
+                    risk = "未知" if got is None or got[1] else f"{got[0]:g}"
+                    issues.append(_issue("stock", f"{letter}{row}", f"库存风险：{risk}",
+                                         "仓库可用、渠道可售和预售批次分别核实，保留原数，未知不代填", False))
+        for letter, value in values.items():
+            issue = terms_issue(f"{letter}{row}", str(table["columns"].get(letter, "")) + str(value))
+            if issue:
+                issues.append(issue)
     return issues
 
 
@@ -370,6 +366,9 @@ def words_issues(words: Any, conf: dict) -> List[dict]:
     for page, text in sorted(words.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 0):
         text = str(text or "")
         where = f"第 {page} 页"
+        issue = terms_issue(where, text)
+        if issue:
+            issues.append(issue)
         found = re.search(r"佣金" + _WORD_NUMBER + r"\s*%", text)
         if found:
             issue = commission_issue(where, float(found.group(1)), True, conf)
@@ -508,6 +507,9 @@ def handcard_issues(made: dict, saved: Sequence[Path]) -> List[dict]:
                              "把这句写短（品牌句 30 字、适用人群 24 字、卖点 head 14 字 / rest 26 字以内）再 handcard_make 一次"))
     for n, item in enumerate(made.get("items") or [], 1):
         todo = [str(t) for t in (item.get("todo") or []) if str(t).strip()] if isinstance(item, dict) else []
+        issue = terms_issue(f"第 {n} 款", str(item))
+        if issue:
+            issues.append(issue)
         if todo:
             issues.append(_issue("pending", f"第 {n} 款", f"还有红字待定：{'、'.join(todo[:8])}",
                                  "程序查不到的口径：问店主，不要自己编", fixable=False))
@@ -629,6 +631,8 @@ def gate(ctx: Any, files: Sequence[dict], to_creator: bool = True) -> Gate:
                 found.append({**verdict, "file": rel if verdict.get("kind") != "handcard" else verdict.get("file") or rel})
     if not found:
         return Gate()
+    if to_creator and any(i.get("code") == "commission_limit" for v in found for i in v["issues"]):
+        raise ToolError("佣金超过 30% 硬上限，请核对本单并更正，不能发给达人。")
     retries = critic_retries(settings)
     tally = getattr(ctx, "critic", None)
     if not isinstance(tally, dict):

@@ -198,6 +198,7 @@ def test_a_line_typed_during_a_look_is_handled_before_the_next_look_not_after_al
 
     d.client.chat = slow_chat
     d.client.replies += [rep("不用做什么")] * 3
+    d.relay.say(HER, "早安")  # a verified greeting leaves the old requirement intact
     for ref in (GROUP, OTHER, HER):
         d.relay.event(ref, "other", at=T0)
     d.step()

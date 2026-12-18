@@ -202,6 +202,7 @@ class PlatformKind(Kind):
     """The five allow-listed platform actions: ``platforms.preview`` / ``execute`` under the worker's CliLock."""
 
     name = "platform"
+    recheck_always = True
 
     def _env(self):
         worker = load_module("webot_agent_worker", WORKER_FILE)
@@ -676,6 +677,7 @@ class OrderKind(_AssistKind):
     """A sample order, a return order, a loan: ``assist.py preview`` then ``create --yes-i-read-this <fingerprint>``."""
 
     name = "order"
+    recheck_always = True
     started = re.compile(r"^开始建", re.M)
     not_written = re.compile(r"^(?:平台|聚水潭)没有建（什么都没写）", re.M)
     refuses = (1,)
@@ -741,7 +743,7 @@ class OrderKind(_AssistKind):
                     section = ""
                     out.append(line)
                 continue
-            if section == "jst" and s.startswith(("收货：", "快递：", "商品：")):
+            if section == "jst" and s.startswith(("收货：", "快递：", "商品：")) and "库存风险" not in s:
                 continue
             # Strip trailing duplicate 「full title」 appended after 「× N」 on hat lines
             line = re.sub(r"(\s+×\s+[0-9]+)\s+「[^」]{4,}」\s*$", r"\1", line)

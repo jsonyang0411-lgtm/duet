@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import metrics, readonly
+from . import metrics, readonly, requirements
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .kinds import unlogged
 from .settings import PLAYBOOK_DIR, concurrency_of
@@ -394,7 +394,16 @@ class Session:
             res = ToolResult(f"给「{name}」的参数不是合法的 JSON，没有执行。请重新给出完整、合法的 JSON 参数。", error=True)
         else:
             try:
+                reading = (requirements.reading(self.proposals, self.ctx, args.get("target"))
+                           if name == "chat_read" and isinstance(args, dict) else None)
                 res = self.registry.call(self.ctx, name, args)
+                if name == "chat_read" and not res.error and getattr(self.proposals, "_relay", None):
+                    # Only the CLI header may identify a name lookup, never a quoted message.
+                    head = re.search(r"，ref ([0-9a-f]{12})）", "\n".join(res.text.splitlines()[:2]))
+                    if reading and (not head or head[1] == reading[0]):
+                        self.ctx.input_versions.setdefault(*reading)
+                    elif head:
+                        self.ctx.input_versions[head[1]] = [0, None]
             except Exception as e:   # (Registry.call never raises; a stand-in might)
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)

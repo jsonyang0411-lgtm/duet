@@ -430,7 +430,9 @@ def test_a_restart_keeps_the_feed_and_the_ids_go_on(make, tmp_path):
     f.say(HER, HER_NAME, at=base)
     f.say(OTHER, OTHER_NAME, at=base + 50)
     before = f.get()[1]
+    source = f.get(source=1)[1]["source_id"]
     f.restart()
+    assert len(source) == 32 and f.get(source=1)[1]["source_id"] == source
     assert f.opened is True
     assert f.get()[1] == before
     assert f.say(HER, HER_NAME, at=base + 100) == 3                                   # (the next id, not 1)
@@ -442,6 +444,7 @@ def test_a_restart_keeps_the_feed_and_the_ids_go_on(make, tmp_path):
     f.stop()
     (tmp_path / "data" / "agent_events.db").unlink()
     f.start()
+    assert source != f.get(after=4, source=1)[1]["source_id"]
     assert f.get(after=4)[1] == {"events": [], "last": 0, "reset": True, "now": f.clock.now}
 
 

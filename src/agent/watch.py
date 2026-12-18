@@ -105,6 +105,7 @@ from .ops.wechat import parse_change, parse_reason
 from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
+from . import requirements as req
 from .proposals import _FULL, compact_digits, parse_line
 from .reflector import Reflector
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
@@ -216,16 +217,35 @@ def _short_items(text: str) -> str:
 
 
 def resolve_quoted_approval(text: Any, quote: Any) -> Optional[str]:
-    """Turn a short approval/cancel reply that quotes a real code-sent confirmation card (``CARD_MARK`` + ``确认卡 #N``)
-    into the canonical ``执行 N`` / ``执行 N 的 1、3`` / ``取消 N`` line; None for anything else (never matches model text
-    or unquoted short words).  This runs BEFORE a bare command is parsed, so 「执行1」 here is item 1 of the quoted card, and
-    (P8.6) 「执行1234」 its items 1 to 4 and 「发1-4」 the same (``执行 N 的 1234`` / ``执行 N 的 1-4``)."""
+    """A bare four-digit number is a card, never packed item numbers."""
     bundle = _quoted_card(quote)
-    parsed = _parse_short_approval(text) if bundle is not None else None
+    if not bundle or not isinstance(text, str):
+        return None
+    line = text.translate(_FULL).strip().rstrip("。！!～~").strip()
+    cmd = parse_line(line)
+    if cmd and (cmd[1] == bundle or "#" in line or "的" in line or "全部" in line):
+        return line if cmd[1] == bundle else None
+    m = re.fullmatch(r"(?:执行|執行|建|发|确认|確認|取消|不发|不建|不做|跳过)\s*#?\s*(\d+)", line)
+    if m:
+        number = int(m[1])
+        verb = "取消" if line.startswith(("取消", "不", "跳过")) else "执行"
+        if number == bundle:
+            return f"{verb} {bundle}"
+        if len(m[1]) >= 4 or "#" in line:
+            return None
+        return f"{verb} {bundle} 的 {number}"
+    parsed = _parse_short_approval(line)
     if parsed is None:
         return None
     verb, items = parsed
+    if items and re.fullmatch(r"\d{4,}", items):
+        return None
+    if items and re.fullmatch(r"\d{2,3}", items) and ("第" in line or line.endswith(("项", "条"))):
+        items += "-" + items
     return f"{verb} {bundle} 的 {items}" if items else f"{verb} {bundle}"
+
+
+_QUOTED_ACTION = re.compile(r"^(?:只\s*)?(?:全部执行|执行|執行|建|发|确认|確認|取消|不发|不建|不做|跳过|改成?|已处理)\s*#?\s*(\d+)")
 
 
 def _quoted_card(quote: Any) -> Optional[int]:
@@ -322,6 +342,7 @@ def _is_approval_line(line: dict) -> bool:
     if line.get("kind") == "voice":                                  # (a voice message is never a command, whatever its words)
         return False
     return (parse_line(text) is not None
+            or (_quoted_card(quote) and isinstance(text, str) and bool(_QUOTED_ACTION.match(text.translate(_FULL).strip())))
             or _parse_link_cmd(text) is not None
             or _parse_ignore_cmd(text) is not None
             or _parse_card_command(text) is not None
@@ -417,7 +438,12 @@ class Watcher(ConsoleDoor, Marking):
         self._run_local = threading.local()
         self._default_run = RunContext()
         self._op_lock = threading.RLock()
+        self._receiving = False
         self.state = self._load()
+        if proposals is not None:
+            proposals._relay = relay
+            proposals._owner_unread = self._owner_unread
+            proposals._paused = lambda: bool(self.state.get("recovery") or self._save_misses or self._receiving)
         self.mail = Outbox(relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save, lock=self._state_lock)
         if save and self._own_mail:                                  # (a look by hand has no mail of its own: the real watcher's is its own)
             self.mail.load(self.state["outbox"], self.state["lost"])
@@ -527,11 +553,18 @@ class Watcher(ConsoleDoor, Marking):
         self.ops_store.record("wechat", "modified", item, reason=reason or "店主事后纠偏")
         self.tell(f"已记下 #{bundle} 第 {item['n']} 项的纠偏，未重新执行。")
 
-    def _automatic(self, session, command, items):
+    def _automatic(self, session, command, items, *, ack=False):
         expected = {it["id"]: it["digest"] for it in items}
+        policy = autonomy_mod.effective(self.settings, self.state)
+        switches = dict(self.state["auto"])
+        enabled = switches.get("ack") if ack else autonomy_mod.still_on(self.settings, self.state)
+        if not enabled or policy["mode"] == "manual" or (policy["mode"] != "full" and any(it["kind"] != "send" for it in items)):
+            return None
 
         def check(db, item):
-            return (self.trust is not None and expected.get(item["id"]) == item["digest"]
+            current = autonomy_mod.effective(self.settings, self.state)
+            return (current == policy and self.state.get("auto") == switches
+                    and self.trust is not None and expected.get(item["id"]) == item["digest"]
                     and self.trust.authorize(db, item))
 
         return self.proposals.operator_line(session, command, say=self._tool_line, automatic=check)
@@ -630,18 +663,30 @@ class Watcher(ConsoleDoor, Marking):
     def _load(self) -> dict:
         try:
             text = self.path.read_text(encoding="utf-8")
-        except OSError:
+        except FileNotFoundError:
+            if self.proposals is not None and self.proposals._q("SELECT 1 FROM input_versions WHERE source='watch'"):
+                return dict(_fresh_state(), recovery="状态文件丢失", cursor=0, recent=True)
             return _fresh_state()
+        except OSError:
+            raise
+        except UnicodeError:
+            text = ""
         try:
-            state = checked_state(json.loads(text))
+            data = json.loads(text)
+            if not isinstance(data, dict) or "cursor" not in data:
+                raise ValueError("cursor")
+            if data["cursor"] is None and (data.get("source_id") or self.proposals is not None and
+                                           self.proposals._q("SELECT 1 FROM input_versions WHERE source='watch'")):
+                raise ValueError("cursor")
+            state = checked_state(data)
         except ValueError as e:
-            self.log(f"watch.json 读不懂（{str(e)[:30]}）：旧的留作 watch.json.bad，从头开始")
+            self.log(f"watch.json 读不懂（{str(e)[:30]}）：旧的留作 watch.json.bad，只读补扫")
             if self._save_on:
                 try:
                     os.replace(str(self.path), str(self.path.with_name(self.path.name + ".bad")))
                 except OSError:
                     pass
-            return _fresh_state()
+            return dict(_fresh_state(), recovery="状态损坏", cursor=0, recent=True)
         now = self.mono()
         for p in state["pending"].values():             # (the times of a waiting chat are monotonic: it is looked at soon)
             p["first"], p["due"] = now, now + min(self._settle_sec(p["kind"]), RESTART_SETTLE_SEC)
@@ -661,6 +706,8 @@ class Watcher(ConsoleDoor, Marking):
                 fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump(out, f, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
                 for left in range(SAVE_TRIES - 1, -1, -1):
                     try:
                         os.replace(str(tmp), str(self.path))
@@ -693,9 +740,18 @@ class Watcher(ConsoleDoor, Marking):
             raise RelayError(problems[0])
         self._health_at = self.mono()
         if self.state["cursor"] is None:                           # (the old history is not replayed)
-            self.state["cursor"] = int(self.relay.events(0, 0, 1).get("last") or 0)
+            initial = self.relay.events(0, 0, 1)
+            self.state["source_id"] = initial.get("source_id") or ""
+            self.state["cursor"] = int(initial.get("last") or 0)
+            if not self.state["source_id"]:
+                self._recover_feed("旧网关没有来源标识")
+        if self.proposals is not None and self._save_on and self._own_mail:
+            self.proposals._q("INSERT OR IGNORE INTO input_versions(source,version) VALUES('watch',1)")
         if self.state["admin"].get("ref") != self.admin_ref:        # (the operator's old lines are not replayed either)
-            self.state["admin"] = {"ref": self.admin_ref, "seen": [str(ln.get("id")) for ln in self._admin_lines()]}
+            lines = self._admin_lines()
+            if self.state["recovery"]:
+                self.state["recovery_seen"].extend([str(ln.get("id")), True] for ln in lines if _is_approval_line(ln))
+            self.state["admin"] = {"ref": self.admin_ref, "seen": [str(ln.get("id")) for ln in lines]}
         else:
             self.admin_dirty = True                                # (lines typed while this was not running are read now, and judged by the feed's word on them)
         if self.sched is not None and self._save_on and self._own_mail:
@@ -708,15 +764,16 @@ class Watcher(ConsoleDoor, Marking):
     def step(self, wait: Optional[float] = None) -> None:
         """One round: the long poll, what it brought, the operator's lines, the chats that are due, the operator's mail.  A mail
         that cannot be delivered waits (``Outbox``); it does not end the round."""
-        self._flush()
         self._admin_check()
         asked = self._wait() if wait is None else wait
         body = self.relay.events(self.state["cursor"], asked, EVENTS_LIMIT)
         self._polled = self.mono()
-        self._take(body)
-        self._save()
-        if self.state["recent"]:
-            self._recent()
+        self._receive(body)
+        if self.state["recovery"] or self._save_misses:
+            if self.admin_dirty and not self._save_misses:
+                self._quarantine()
+            return
+        self._flush()
         # A synchronous operator turn clears admin_dirty before the end of this step. Reserve the
         # whole turn for the operator, including code-only approvals that must not start a model call.
         operator_work = self.admin_dirty or self._operator_future is not None or bool(self._ops_queue)
@@ -747,11 +804,14 @@ class Watcher(ConsoleDoor, Marking):
         self._save()
 
     def _flush(self) -> None:
-        self.mail.flush(self.admin_ref)
+        if not self.state.get("recovery"):
+            self.mail.flush(self.admin_ref)
 
     def _wait(self) -> float:
         """The long poll's wait: the normal one, shortened for what is due; none when the mail can really go now (an operator
         chat is known and nothing says "not before") or the operator's lines wait to be read."""
+        if self.state["recovery"]:
+            return POLL_WAIT_SEC
         now = self.mono()
         with self._state_lock:
             flying, operator_busy = set(self._in_flight), self._operator_future is not None
@@ -784,8 +844,9 @@ class Watcher(ConsoleDoor, Marking):
             self.log(f"看之前问事件没问成（{e.status or '连不上'}）：下一轮再说")
             return
         self._polled = self.mono()
-        self._take(body)
-        self._save()
+        self._receive(body)
+        if self.state["recovery"] or self._save_misses:
+            return
         if self.admin_dirty:
             self._kick_operator()
 
@@ -856,17 +917,111 @@ class Watcher(ConsoleDoor, Marking):
                 executor.shutdown(wait=wait)
         self._save()
 
+    def _recover_feed(self, reason):
+        state = self.state
+        if not state["recovery"]:
+            state["recovery"] = reason
+            self.log(f"只读待核对：{reason}，旧审批不会执行")
+        if not state["rescan_from"]:
+            state["rescan_from"] = state["last_ok"] or state["alive_at"] or self.clock() - 3600
+        state["recent"] = True
+
+    def _quarantine(self):
+        # Record references only. No model, permission changes, console jobs or business writes.
+        seen = self.state["admin"]["seen"]
+        for line in self._admin_lines():
+            key = str(line.get("id"))
+            if key not in seen and line.get("who") != "me":
+                self.state["recovery_seen"].append([key, bool(_is_approval_line(line))])
+                seen.append(key)
+        self.admin_dirty = False
+        self._save()
+
+    def _receive(self, body):
+        self._receiving = True
+        try:
+            self._drain_pages(body)
+        finally:
+            self._receiving = False
+
+    def _drain_pages(self, body):
+        # The cursor and its pending work share one atomic snapshot. Never request a later page before saving.
+        while True:
+            before = self.state["cursor"]
+            self._take(body)
+            self._save()
+            if self._save_misses:
+                return
+            cursor = self.state["cursor"]
+            if self.proposals is not None and self._save_on:
+                self.proposals._q("DELETE FROM inbox WHERE source=? AND event_id<=?", self.state["source_id"], cursor)
+            if cursor >= int(body.get("last") or 0) or cursor == before:
+                break
+            body = self.relay.events(cursor, 0, EVENTS_LIMIT)
+        if self.state["recent"]:
+            self._recent()
+        if (self.state["source_id"] and not body.get("reset") and self.state["cursor"] >= int(body.get("last") or 0)
+                and self.state["source_id"] == body.get("source_id")):
+            self.state["last_ok"] = self.clock()
+        self._save()
+
     def _take(self, body: dict) -> None:
         with self._state_lock:
-            events = [e for e in body.get("events") or [] if isinstance(e, dict)]
+            state = self.state
+            source = body.get("source_id")
+            if not isinstance(source, str) or not re.fullmatch("[0-9a-f]{32}", source):
+                self._recover_feed("旧网关没有来源标识")
+                state["source_id"] = ""
+                return
+            if state["source_id"] != source or body.get("reset"):
+                self._recover_feed("来源更换或旧游标无来源")
+                state.update(cursor=0, source_id=source, received=0)
+                if body.get("reset") or not body.get("events"):
+                    return
+                # This page was requested with the old cursor, start at zero instead.
+                if body["events"][0].get("id") != 1:
+                    return
+            events = body.get("events") or []
+            if not all(isinstance(e, dict) and _int(e.get("id")) and e["id"] > 0 for e in events):
+                self._recover_feed("事件页损坏")
+                return
+            events = sorted((e for e in events if e["id"] > state["cursor"]), key=lambda e: e["id"])
+            # Journal before any event handler can trigger a save, so pruning during a crash loses no accepted page.
+            if self.proposals is not None and self._save_on:
+                book = self.proposals
+                keys = ("id", "ref", "who", "at", "kind", "n", "created", "late")
+                with book._mutex, book._db:
+                    book._db.execute("BEGIN IMMEDIATE")
+                    book._db.executemany("INSERT OR IGNORE INTO inbox VALUES(?,?,?)",
+                                         [(source, e["id"], json.dumps({k: e[k] for k in keys if k in e})) for e in events])
+                    saved = book._db.execute("SELECT event FROM inbox WHERE source=? AND event_id>? ORDER BY event_id",
+                                             (source, state["cursor"])).fetchall()
+                    events = [json.loads(row[0]) for row in saved]
             self.ages.note(body, events, self.admin_ref)
-            for e in events:
-                self._event(e)
-            ids = [e["id"] for e in events if _int(e.get("id"))]
-            if body.get("reset") or body.get("dropped"):             # (another database, or events pruned: take the end, look at the recent chats)
-                self.state["cursor"], self.state["recent"] = int(body.get("last") or 0), True
-            elif ids:
-                self.state["cursor"] = max(self.state["cursor"], max(ids))
+            first = int(body.get("first") or 0)
+            if body.get("dropped"):
+                self._recover_feed("历史裁剪")
+            for event in events:
+                eid = event["id"]
+                if eid <= state["cursor"]:
+                    continue
+                if eid > state["cursor"] + 1:
+                    self._gap(eid - 1, first)
+                self._event(event)
+                state["received"] += 1
+                state["cursor"] = eid
+            if not events and int(body.get("last") or 0) > state["cursor"]:
+                self._gap(int(body["last"]), first)
+                if first > int(body["last"]):
+                    state["cursor"] = int(body["last"])
+
+    def _gap(self, end, first):
+        start = self.state["cursor"] + 1
+        self._recover_feed("事件序号不连续")
+        for lo, hi, kind in ((start, min(first-1, end), "pruned"), (max(start, first), end, "unverified")):
+            if lo <= hi and [lo, hi, kind] not in self.state["gaps"]:
+                self.state["gaps"].append([lo, hi, kind])
+                self.log(f"事件 {lo}–{hi} " + ("已裁剪" if kind == "pruned" else "跳号待查，未判为漏办"))
 
     def _event(self, e: dict) -> None:
         ref, who, at = str(e.get("ref") or ""), e.get("who"), e.get("at") if _num(e.get("at")) else self.clock()
@@ -878,7 +1033,7 @@ class Watcher(ConsoleDoor, Marking):
                 self.admin_dirty = True
         elif who in ("other", "system"):
             self._schedule(ref, "group" if e.get("kind") == "group" else "private", at, int(e.get("n") or 1) if _int(e.get("n")) else 1)
-        elif who == "me":                                           # (whatever the chat's scope: a hand reply voids what was proposed for it)
+        elif who == "me" and not self.state["recovery"]:          # (whatever the chat's scope: a hand reply voids what was proposed for it)
             self._hand(ref, at)
 
     def _settle_sec(self, kind: str) -> float:
@@ -890,6 +1045,9 @@ class Watcher(ConsoleDoor, Marking):
         return SETTLE_SEC[kind]
 
     def _schedule(self, ref: str, kind: str, at: float, count: int = 1) -> None:
+        if self.proposals is not None:
+            with self.proposals._mutex:
+                req.observe(self.proposals._db, ref)
         with self._state_lock:
             scope = self.scopes.of(ref, self.clock())
             if scope == IGNORE:                                      # (left alone: counted for the line the operator gets once a day)
@@ -915,6 +1073,9 @@ class Watcher(ConsoleDoor, Marking):
         """A line of this account's own: the operator answered that chat by hand.  Its proposed sends are void (whatever the chat's
         scope: a chat marked ``ignore`` after something was proposed for it too); the chat is not looked at for this alone (the next
         look is told that we spoke)."""
+        if self.proposals is not None:
+            with self.proposals._mutex:
+                req.observe(self.proposals._db, ref)
         with self._state_lock:
             mark = self.state["marks"].setdefault(ref, {})
             mark["spoke_at"] = max(float(mark.get("spoke_at") or 0), float(at))
@@ -956,12 +1117,18 @@ class Watcher(ConsoleDoor, Marking):
 
     def _recent(self) -> None:
         """After a ``reset`` / ``dropped`` feed: every chat with activity since this watcher was last alive may be unseen."""
-        since = float(self.state.get("alive_at") or 0) or self.clock() - 3600
-        for chat in self.relay.chats("", RECENT_CHATS):
+        since = self.state["rescan_from"] or self.state["alive_at"] or self.clock() - 3600
+        chats = self.relay.chats("", RECENT_CHATS)
+        oldest = min((float(c.get("last_at") or 0) for c in chats), default=self.clock())
+        if oldest > since and (len(chats) >= RECENT_CHATS or not chats):
+            self.state["unchecked"].append([since, oldest])
+            self.log(f"近期会话未覆盖 {int(since)}–{int(oldest)}，请人工核对")
+        for chat in chats:
             ref = str(chat.get("ref") or "")
-            if REF.match(ref) and ref != self.admin_ref and float(chat.get("last_at") or 0) >= since - 60:
+            if REF.match(ref) and ref not in self.state["pending"] and ref != self.admin_ref and float(chat.get("last_at") or 0) >= since - 60:
                 self._schedule(ref, "group" if chat.get("kind") == "group" else "private", float(chat.get("last_at") or since))
         self.state["recent"] = False
+        self.state["rescan_from"] = 0
 
     def _admin_check(self) -> None:
         """The operator's chat is asked again now and then: ADMIN_WXID may change."""
@@ -1070,7 +1237,7 @@ class Watcher(ConsoleDoor, Marking):
                                          more_patterns=autonomy_mod.effective(self.settings, self.state)["block_patterns"])):
                 self._send_card(self.proposals.card(sid, 1))
                 return False
-            handled = self._automatic(sid, f"执行 {bundle}", items)
+            handled = self._automatic(sid, f"执行 {bundle}", items, ack=True)
             if not handled or list(handled.states) != ["done"]:
                 self.tell(f"群{framed(name)}的自动接话未完成，请核对确认卡 #{bundle}，后台照常处理")
                 if self.proposals.card(sid, 1):
@@ -1313,6 +1480,15 @@ class Watcher(ConsoleDoor, Marking):
         session.on_tool = lambda name, args, text, error, c=context: self._tool_seen(c, name, args, text, error)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
         session.ctx.waybills = tuple(waybills)
+        if self.proposals is not None:
+            with self.proposals._mutex:
+                session.ctx.input_versions = {"owner": [req.version(self.proposals._db, "owner"), None]}
+            if focus:
+                session.ctx.input_versions[focus] = req.capture(self.proposals, focus)
+            if account:
+                site = "site:" + req.fingerprint(account)
+                with self.proposals._mutex:
+                    session.ctx.input_versions[site] = [req.version(self.proposals._db, site), None]
         if by == "look" and self.hats:
             session.ctx.hat_retry = self.hats.retry
         with self._state_lock:
@@ -1353,8 +1529,12 @@ class Watcher(ConsoleDoor, Marking):
         if self.proposals is None:
             return False
         bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
-        if not items:
+        if not items or self.proposals._paused():
             return False
+        for item in items:
+            if item["state"] == "proposed" and req.check(self.proposals, item):
+                self._run().held_why = req.UNREAD
+                return False
         context, now = self._run(), self.clock()
         trusted = self._trusted()
         with self._state_lock:
@@ -1485,7 +1665,7 @@ class Watcher(ConsoleDoor, Marking):
 
     def _release_due(self) -> None:
         """The poller hands over the scheduled messages whose time has come (a few a round).  Only the real watcher does."""
-        if self.sched is None or self.stopping or not (self._save_on and self._own_mail):
+        if self.state["recovery"] or self.sched is None or self.stopping or not (self._save_on and self._own_mail):
             return
         try:
             rows = self.sched.due(self.clock(), SCHEDULE_PER_STEP)
@@ -1508,7 +1688,8 @@ class Watcher(ConsoleDoor, Marking):
         deferred = row["source"] == scheduler_mod.QUIET_DEFER
         with self._state_lock:
             eff = autonomy_mod.effective(self.settings, self.state)
-            on = autonomy_mod.still_on(self.settings, self.state)
+            channel = "group" if row["chat_kind"] == "group" else "private"
+            on = eff["mode"] == "full" or (eff["mode"] == "semi" and self.state["auto"].get(channel))
             spoke = float((self.state["marks"].get(ref) or {}).get("spoke_at") or 0)
         head = f"给{label}的定时 #{rid}" + ("（静默顺延的回复）" if deferred else "")
 
@@ -1548,8 +1729,25 @@ class Watcher(ConsoleDoor, Marking):
             if self.sched.cancel(rid, "信任权限已变"):
                 self.tell(f"【定时没发】{head}已取消，自动权限已变，请人工核对。")
             return
-        if not self.sched.claim(rid, require_trust=deferred):
-            return
+        versions = {}
+        if row.get("bundle") and self.proposals:
+            bound = [it for it in self.proposals._items(row["bundle"]) if it["kind"] == "send"
+                     and it["payload"].get("ref") == ref]
+            if not bound or self.proposals._paused():
+                return over(req.UNREAD, "需求版本待核对，请重新预览。")
+            for item in bound:
+                problem = req.check(self.proposals, item)
+                if problem:
+                    return over(problem, problem)
+                versions.update(item["checked"])
+        with self._state_lock:
+            if self.state["recovery"] or self._save_misses or self._receiving:
+                return
+            if deferred and (eff != autonomy_mod.effective(self.settings, self.state)
+                             or eff["mode"] == "semi" and not self.state["auto"].get(channel)):
+                return
+            if not self.sched.claim(rid, require_trust=deferred, versions=versions):
+                return
         went, status, error = self.mail.deliver_scheduled(f"sched-{rid}", ref, row["messages"], files, DELIVER_WAIT_SEC)
         total = len(row["messages"]) or 1
         if status == AWAY:
@@ -2284,6 +2482,11 @@ class Watcher(ConsoleDoor, Marking):
                     clean = {k: sub.get(k) for k in ("id", "account", "platform", "kind")}
                     clean["codes"] = [it.get("sku") for it in sub.get("items", []) if isinstance(it, dict)]
                     self.pipeline.events.put(("site", clean))
+            if self.proposals is not None:
+                with self.proposals._mutex:
+                    for account in {sub.get("account") for sub in events if sub.get("account")}:
+                        batch = [sub for sub in events if sub.get("account") == account]
+                        req.observe(self.proposals._db, "site:" + req.fingerprint(account), req.fingerprint(batch))
             self._sites_pending = list(events)
             self._bg_dirty = self._bg_dirty or bool(events)
         if problem and problem.startswith("拉取失败"):                # (the site cannot be reached: the health line, once)
@@ -2506,7 +2709,7 @@ class Watcher(ConsoleDoor, Marking):
             self.tell("当前没有待确认的卡。" if action == "all" else "没有超过 30 分钟的待确认卡。")
             return
         snapshots = {b: self.ops_store.snapshot(b) for b, _, _ in chosen} if self.ops_store else {}
-        bundles, items = self.proposals._cancel_bundles([row[0] for row in chosen])
+        bundles, items = self.proposals._cancel_bundles([row[0] for row in chosen], snapshots or None)
         for b, before in snapshots.items():
             self.ops_store.record_changes(before, self.ops_store.snapshot(b), "wechat")
         left = self.proposals._open_bundle_summaries()
@@ -2572,6 +2775,16 @@ class Watcher(ConsoleDoor, Marking):
             for note in notes:
                 self._operator().history.append({"role": "user", "content": [{"type": "text", "text": f"{NOTE}{time.strftime('%H:%M')} {note}"}]})
 
+    def _owner_unread(self):
+        if not self.admin_dirty:
+            return False
+        try:
+            seen = self.state["admin"]["seen"]
+            return any(str(line.get("id")) not in seen and line.get("who") not in ("me", None, "")
+                       and not req.greeting(line) and not _is_approval_line(line) for line in self._admin_lines())
+        except RelayError:
+            return True
+
     def _admin_lines(self) -> List[dict]:
         return [ln for ln in self.relay.chat(self.admin_ref, ADMIN_LINES).get("lines") or [] if isinstance(ln, dict)]
 
@@ -2595,6 +2808,7 @@ class Watcher(ConsoleDoor, Marking):
         late = [ln for ln in fresh if verdict in (OLD, LATE, NO_CLOCK) and _is_approval_line(ln)]
         note = self._age_note(verdict)
         for ln in late:
+            self.state["recovery_seen"].append([str(ln.get("id")), True])
             seen.append(str(ln.get("id")))
         del seen[:-SEEN_KEPT]
         if late:
@@ -2744,6 +2958,9 @@ class Watcher(ConsoleDoor, Marking):
     def _operator_turn_in_context(self, line: dict) -> None:
         note = str(line.get("age_note") or "")                       # (``_operator_lines``: his words are older than they look)
         feedback = ("", "")                                          # (P14 补: the reason of his 「取消 N 口径不对」)
+        if self.proposals and not note and not _is_approval_line(line) and not req.greeting(line):
+            with self.proposals._mutex:
+                req.observe(self.proposals._db, "owner")
         if self.reflector and not note:
             for part in line.get("batch") or [line]:
                 if part.get("kind") == "text":
@@ -2756,6 +2973,24 @@ class Watcher(ConsoleDoor, Marking):
             kind, text, images = line.get("kind"), line.get("text"), []
             if kind in ("text", "link") and isinstance(text, str) and text.strip():
                 quoted = _quoted_card(line.get("quote"))
+                if quoted:
+                    line_text = text.translate(_FULL).strip()
+                    match = _QUOTED_ACTION.match(line_text)
+                    if match:
+                        number = int(match[1])
+                        if number != quoted and (len(match[1]) >= 4 or "#" in match[0] or
+                                                  re.match(r"\s*(的|全部|所有)", line_text[match.end():])):
+                            return self.tell(f"引用 #{quoted} 与卡号不一致，什么都没动。请核对后再回。")
+                        if len(match[1]) <= 3 and "#" not in match[0] and any(
+                                b == number for b, _ in self.proposals._open_bundles()):
+                            return self.tell(f"也有待办卡 #{number}，什么都没动。要选本卡的项请写「执行第 {number} 项」。")
+                    stamp = re.search(r"；版本 ([0-9a-f]{12})", line["quote"])
+                    count = re.search(r"确认卡\s*#\d+（(\d+)\s*项", line["quote"])
+                    current = self.proposals._items(quoted)
+                    changed = any(it["state"] != "proposed" or it["previewed_at"] != it["created_at"] for it in current)
+                    if ((stamp and stamp[1] != req.stamp(current)) or (count and int(count[1]) != len(current))
+                            or (not stamp and changed and (match or _parse_short_approval(line_text)))):
+                        return self.tell(f"#{quoted} 预览或范围已变，未操作。请回「看 {quoted}」重新确认。")
                 deal_cmd = pipeline.command(text)
                 if deal_cmd:
                     if not self.pipeline or note or kind != "text":
@@ -2790,6 +3025,9 @@ class Watcher(ConsoleDoor, Marking):
                 said = None if link is not None else resolve_quoted_approval(text, line.get("quote"))
                 why = parse_reason(text, quoted) if link is None and said is None else None   # (P14 补: what the console's
                 change = parse_change(text, quoted) if link is None and said is None and why is None else None   # buttons do)
+                if quoted and ((why and why.bundle != quoted) or (change and change.bundle != quoted)
+                               or (match and not (said or why or change))):
+                    return self.tell("引用和指令有歧义，未操作。请写明卡号及项号。")
                 if link is not None:                                 # (「连第1个」: his answer to a parcel's candidate chats)
                     said = self._link_candidate(*link)
                     if said is None:
@@ -2835,6 +3073,9 @@ class Watcher(ConsoleDoor, Marking):
             with self._op_lock, self._keepalive():
                 settled = self.ops_wechat_before(said) if not images else settled   # (P14: what his 「执行」/「取消」 settles is a feedback row)
                 try:
+                    if self.proposals is not None:
+                        with self.proposals._mutex:
+                            session.ctx.input_versions = {"owner": [req.version(self.proposals._db, "owner"), None]}
                     out = session.turn(said, images)
                 finally:                                            # (numbers only, taken under the lock: the next turn starts them again)
                     if context.meter is not None and session.last_handled is None:
@@ -3045,6 +3286,9 @@ class Watcher(ConsoleDoor, Marking):
     def run_now(self, ref: str) -> bool:
         """``--chat``: look at one chat now (nothing of this is saved: the real watcher's state is its own).  False when the
         operator's mail did not all go."""
+        if self.state["recovery"] or self._save_misses:
+            self.log("收件状态待核对，暂停手动处理")
+            return False
         self.run(ref, {"since": self.clock(), "n": 0, "manual": True})
         self._flush()
         return not self.mail.items

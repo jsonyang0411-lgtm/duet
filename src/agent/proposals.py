@@ -43,6 +43,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import readcache
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
+from . import requirements as req
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_MODULE, NOT_SET_UP,  # noqa: F401
                     ORDER_PREVIEW_SEC, PLATFORM_ACTIONS, PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind,
                     DocKind, Kind, Outcome, OrderKind, PlatformKind, Preview, digest_of, plain, preview_now, refusal, safe,
@@ -241,9 +242,22 @@ class Proposals:
         self._db.execute("PRAGMA busy_timeout = 30000")
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
-        self._db.executescript(SCHEMA)
+        self._db.executescript(SCHEMA + req.SCHEMA)
+        self._relay = None
+        self._paused = self._recovery_pending
         self._seed_bundle_numbers()
         self._recover()
+
+    def _recovery_pending(self):
+        # A terminal on the same DB must also honour a watcher's recovery hold.
+        try:
+            path = Path(self.settings.agent_home) / "watch.json"
+            data = json.loads(path.read_text("utf-8"))
+            return bool(data.get("recovery") or data.get("cursor") is None or not data.get("source_id"))
+        except FileNotFoundError:
+            return bool(self._q("SELECT 1 FROM input_versions WHERE source='watch'"))
+        except (OSError, ValueError, AttributeError):
+            return True
 
     def _seed_bundle_numbers(self) -> None:
         """New bundles are numbered from ``FIRST_BUNDLE`` on (the AUTOINCREMENT counter starts one below it)."""
@@ -328,6 +342,10 @@ class Proposals:
         if Path(ctx.workspace).resolve() != Path(self.settings.workspace).resolve():
             raise ToolError("这次的工作目录不是设置里的那一个：不提议。")
         self._guard_single_xhs(ctx, kind, payload)
+        evidence = dict(getattr(ctx, "input_versions", {}))
+        ref = payload.get("ref")
+        if self._relay and ref and ref not in evidence:
+            evidence[ref] = req.capture(self, ref)
         k = self.kinds[kind]
         ids = k.ids(payload)
         keep = own_phones(self.settings) if kind == "send" else ()     # (P8.6: the shop's own public numbers stay whole on a send's card)
@@ -352,13 +370,14 @@ class Proposals:
                     raise ToolError(f"这一轮已经列了 {MAX_ITEMS} 项确认卡，不能再多：先让店主处理（执行 / 取消）这些，下一轮再提议。")
                 revised = (self._revised_sends(payload.get("ref"), bundle, now)
                            if kind == "send" and getattr(ctx, "by", "") == "operator" and not payload.get("deliver_at") else [])
-                self._db.execute(
+                inserted = self._db.execute(
                     "INSERT INTO items (bundle, n, kind, title, lines, payload, run, images, digest, targets, state,"
                     " previewed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)",
                     (bundle, n, kind, safe(title, ids), json.dumps(shown, ensure_ascii=False),
                      json.dumps(payload, ensure_ascii=False), json.dumps(run, ensure_ascii=False),
                      json.dumps([str(i) for i in images]), digest_of(payload, run, shown),
                      json.dumps(k.targets(payload, run)), now, now, now))
+                self._db.execute("INSERT INTO item_inputs VALUES(?,?)", (inserted.lastrowid, json.dumps(evidence)))
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
@@ -468,16 +487,25 @@ class Proposals:
             grouped[it["bundle"]] = (max(at, float(it["created_at"])), titles + [str(it["title"])])
         return [(bundle, at, titles) for bundle, (at, titles) in grouped.items()]
 
-    def _cancel_bundles(self, bundle_ids) -> Tuple[int, int]:
+    def _cancel_bundles(self, bundle_ids, snapshots=None) -> Tuple[int, int]:
         """Cancel every proposed/stale item of the named bundles; ``(bundles changed, items changed)``."""
         bundles, items = 0, 0
-        for bundle in sorted({int(b) for b in bundle_ids}):
-            changed = 0
-            for it in self._items(bundle):
-                if self._set(it["id"], "state IN ('proposed', 'stale')", state="cancelled"):
-                    changed += 1
-            bundles += bool(changed)
-            items += changed
+        with self._mutex, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if self._paused():
+                return 0, 0
+            for bundle in sorted({int(b) for b in bundle_ids}):
+                current = self._items(bundle)
+                if snapshots is not None and req.stamp(current) != req.stamp(list(snapshots[bundle].values())):
+                    self._db.rollback()
+                    return 0, 0
+                chosen = [i for i in current if i["state"] in ("proposed", "stale")]
+                self._q("INSERT INTO approval_log VALUES(?,?,?,?,?)", bundle,
+                        json.dumps([dict(n=i["n"], digest=i["digest"]) for i in chosen]), "owner", self._now(), "批量取消")
+                for it in chosen:
+                    self._set(it["id"], state="cancelled")
+                bundles += bool(chosen)
+                items += len(chosen)
         return bundles, items
 
     def _render(self, bundle: int) -> str:
@@ -487,7 +515,8 @@ class Proposals:
         or look like the card's last line."""
         items = self._items(bundle)
         words = HEADER_SHORT if compact_cards(self.settings) else HEADER_WORDS
-        out = [f"确认卡 #{bundle}（{len(items)} 项；{words}）"]
+        version = f"；版本 {req.stamp(items)}" if self._relay else ""
+        out = [f"确认卡 #{bundle}（{len(items)} 项；{words}{version}）"]
         seen_notes = set()
         for it in items:
             out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
@@ -524,8 +553,27 @@ class Proposals:
         every = self._items(number)
         if verb == "看":
             return Handled(f"{CARD_MARK}\n{self._render(number)}", f"{said}，看了确认卡，什么都没执行。")        # (the card as code lists it: marked as such)
-        if verb in ("取消", "已处理"):
-            return self._cancel(number, every, items, said) if verb == "取消" else self._release(number, every, items[0], said)
+        if self._paused():
+            return Handled("收件状态待核对，暂停操作。", "暂停操作")
+        chosen, bad = self._pick(number, every, items, said, compact=verb != "已处理")
+        if bad:
+            return bad
+        scope = []
+        for it in chosen:
+            evidence = self._q("SELECT evidence FROM item_inputs WHERE item=?", it["id"])
+            scope.append(dict(n=it["n"], digest=it["digest"], state=it["state"],
+                              inputs=json.loads(evidence[0][0]) if evidence else None,
+                              targets=req.fingerprint(it["targets"])))
+        self._q("INSERT INTO approval_log VALUES(?,?,?,?,?)", number, json.dumps(scope),
+                "auto" if automatic else "owner", self._now(), verb)
+        if verb == "取消":
+            with self._mutex, self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                if req.stamp(self._items(number)) != req.stamp(every):
+                    return Handled("范围或版本已变，未取消。", "未取消")
+                return self._cancel(number, every, items, said)
+        if verb == "已处理":
+            return self._release(number, every, items[0], said)
         return self._approve(number, every, items, said, say, automatic)
 
     def _pick(self, number, every, wanted, said, compact: bool = True):
@@ -628,6 +676,9 @@ class Proposals:
             for it in todo:
                 current = it
                 row = self._item(self._q("SELECT * FROM items WHERE id = ?", it["id"])[0])
+                if row["digest"] != it["digest"] or row["state"] != it["state"]:
+                    steps.append(Step(it["n"], it["title"], False, ["预览或状态已变，请重新确认。"], "预览或状态已变"))
+                    break
                 behind = self._waits_for(row, unsure) if unsure else None
                 if behind is not None:
                     waits.append((row, behind))
@@ -714,9 +765,11 @@ class Proposals:
 
     def _defer(self, item, schedule, result, trust):
         """Bind the queued reply to this exact preview and close it to manual execution atomically."""
+        if req.check(self, item):
+            return False
         with self._mutex, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if not trust.authorize(self._db, item, schedule):
+            if self._paused() or not req.locked(self._db, item) or not trust.authorize(self._db, item, schedule):
                 return False
             changed = self._db.execute("UPDATE items SET state='stale',result=?,updated_at=? "
                                        "WHERE id=? AND state='proposed' AND digest=?",
@@ -733,12 +786,19 @@ class Proposals:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 why = self._blocked(item)
+                if self._paused() or not req.locked(self._db, item):
+                    why = req.UNREAD
                 if not why and automatic is not None and not automatic(self._db, item):
                     self._db.execute("COMMIT")  # keep any trust demotion, leave the proposal open
                     return False, "自动权限或预览已变，等店主确认"
                 changed = 0 if why else self._db.execute(
-                    "UPDATE items SET state = 'executing', key = ?, updated_at = ? WHERE id = ? AND state = 'approved'",
-                    (key, self._now(), item["id"])).rowcount
+                    "UPDATE items SET state = 'executing', key = ?, updated_at = ? WHERE id = ? AND state = 'approved' AND digest=? AND key=''",
+                    (key, self._now(), item["id"], item["digest"])).rowcount
+                if changed:
+                    deps = [(r["n"], r["state"], req.fingerprint(r["record"])) for r in self._db.execute(
+                        "SELECT n,state,record FROM items WHERE bundle=? AND n<? ORDER BY n", (item["bundle"], item["n"]))]
+                    self._db.execute("INSERT INTO claim_inputs VALUES(?,?,?,?)",
+                                     (item["id"], item["digest"], json.dumps(item["checked"]), json.dumps(deps)))
                 self._db.execute("COMMIT" if changed == 1 else "ROLLBACK")
             except BaseException:
                 try:
@@ -758,7 +818,9 @@ class Proposals:
         it was (``proposed``), or ``stale`` when it can never run; after that nothing is run again."""
         iid, n, title = item["id"], item["n"], item["title"]
         kind = self.kinds.get(item["kind"])
-        if kind is None or not self._set(iid, "state = 'proposed'", state="approved"):
+        if kind is None or self._q("UPDATE items SET state='approved',updated_at=? "
+                                   "WHERE id=? AND state='proposed' AND digest=? AND key=''",
+                                   self._now(), iid, item["digest"])[0] != 1:
             return Step(n, title, False, ["没有执行：这一项的状态变了，或者我不认识它的种类。"], "没有执行：状态变了")
         try:
             return self._run_item(kind, item, say, automatic)
@@ -784,6 +846,10 @@ class Proposals:
                 held = kind.enter(stack, EXECUTE_WAIT_SEC, item["payload"])
             except (Busy, ToolError) as e:
                 return stop([f"没有执行：{e}"], "没有执行：平台命令锁没拿到或者平台模块不能用")
+            if item["kind"] == "platform":
+                blocked = kind.guard(item)
+                if blocked:
+                    return stop([f"没有执行：{blocked}"], "老机器人的台账待核对，未执行")
             bad = kind.verify(item["payload"])
             if not bad and item["kind"] == "send" and item["payload"].get("pipeline"):
                 from .pipeline import guard
@@ -806,7 +872,9 @@ class Proposals:
                 payload = {**item["payload"], **pv.payload}
                 new = digest_of(payload, pv.run, pv.lines)
                 if new != item["digest"]:
-                    return stop(["没有执行：预览变了（下面是新的），要执行请再回一次。", *pv.lines],
+                    prior = [line for line in item["lines"] if line not in pv.lines]
+                    changes = ["原：" + line for line in prior[:5]]
+                    return stop(["没有执行：预览变了（下面是新的），要执行请再回一次。", *changes, *pv.lines],
                                 "没有执行：预览变了，新的预览已经给运营看了，等他再回「执行」", lines=pv.lines, run=pv.run,
                                 payload=payload, digest=new, previewed_at=self._now(),
                                 targets=kind.targets(payload, pv.run))
@@ -815,6 +883,9 @@ class Proposals:
             held_back = kind.guard(item)                  # (what the platform's own ledger says, now that its lock is ours)
             if held_back:
                 return stop([f"没有执行：{held_back}"], "没有执行：老机器人的台账里有同样的事结果不确定，要先在它那边处理")
+            why = req.check(self, item)
+            if why:
+                return stop(["没有执行：" + why], why, "proposed" if why == req.UNREAD else "stale", result=why)
             item["related"] = self._related(item)
             key = kind.make_key(item)
             begun, why = self._begin(item, key, automatic)          # committed: the same-target check again, then the key, then the call
@@ -835,6 +906,10 @@ class Proposals:
                             "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对", "unknown")
             finally:
                 readcache.clear()                # an executor was called: what the look-ups read before it is stale now
+        if out.state == "done" and req.check(self, item):
+            note = "已提交，正在核实。需求或读取状态有变，请只读核对影响，变更另出预览。"
+            self._set(iid, "state = 'executing'", state="unknown", result=note, record=out.record)
+            return Step(n, title, False, [note], note, "unknown")
         self._set(iid, "state IN ('executing', 'unknown')", state=out.state, result=out.result, record=out.record)
         if out.state == "done" and item["kind"] == "send" and not (item.get("payload") or {}).get("deliver_at"):
             ref = str((item.get("payload") or {}).get("ref") or "")

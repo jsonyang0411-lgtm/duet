@@ -119,7 +119,7 @@ def _picture_path(ctx: Ctx, value: Any, what: str) -> Path:
         if any(part in NOT_FOR_OTHERS for part in shown.split("/")):
             raise ToolError(f"{what}：{shown} 在单子 / 对图单 / 填表的文件夹里（有收件人的地址、表格的内容，或者是给店主看的）：不能放进要发出去的文件里。")
     if not path.is_file() or path.suffix.lower() not in PICTURE_EXTS:
-        raise ToolError(f"{what}：{shown} 不是工作目录或 assets/ 素材里的图片文件（只认 {'、'.join(PICTURE_EXTS)}）。")
+        raise ToolError(f"{what}：{shown} 不是工作目录里的图片文件，也不是 assets/ 里的有效素材（只认 {'、'.join(PICTURE_EXTS)}）。")
     if path.stat().st_size > FILE_MAX_BYTES:
         raise ToolError(f"{what}：这张图超过 20 MB。")
     return path

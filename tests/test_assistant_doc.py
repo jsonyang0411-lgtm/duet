@@ -734,14 +734,16 @@ def test_the_settings_allow_doc_reads_and_ask_for_the_write(tool_name):
 
 def test_the_kit_tells_how_doc_works():
     """CLAUDE.md names the doc commands and the rule (the owner's word and a look at the page); 填表.md has the new
-    rules (stock 15+ and uneven, 半价 / 加抽 for strong creators, the whole form again, the reserved style held back,
+    rules (verified stock by source, 半价 / 加抽 for strong creators, the whole form again, the reserved style held back,
     writing through doc fill only); 安装.md the token step."""
     claude = (KIT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "doc fill" in claude and "--page-checked" in claude and "金山文档写不了" in claude
     rules = (KIT / "rules" / "填表.md").read_text(encoding="utf-8")
-    for words in ("15", "各不相同", "每款 1 个半价，满 50 加抽", "汇总", "A7261008015", "doc fill", "每色 10"):
+    for words in ("仓库可用、渠道可售分列", "0 标风险", "未知列待定", "查当期链接批次", "退差须本单确认",
+                  "每款 1 个半价，满 50 加抽", "汇总", "A7261008015", "doc fill"):
         assert words in rules, words
-    assert "每个颜色 10" not in rules
+    for words in ("每个颜色 10", "每色 10", "15 以上、各不相同", "不要整十", "15 天，不限量"):
+        assert words not in rules
     setup = (KIT / "安装.md").read_text(encoding="utf-8")
     assert "tencent-docs.token" in setup and "doc info" in setup
 

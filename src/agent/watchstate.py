@@ -34,7 +34,8 @@ def _num(v: Any) -> bool:
 
 
 def _fresh_state() -> dict:
-    return {"cursor": None, "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False,
+    return {"cursor": None, "source_id": "", "recovery": "", "gaps": [], "rescan_from": 0,
+            "received": 0, "unchecked": [], "last_ok": 0, "recovery_seen": [], "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False,
             "outbox": [], "lost": [], "looks": [], "firsts": [], "ignored": [], "ignored_at": 0.0, "ships_pending": [], "drops": {},
             "drops_day": "", "auto": {"private": False, "group": False, "ack": False}, "autonomy": _fresh_autonomy(),
             "platform_health": health.fresh(), "ship_candidates": [],
@@ -112,7 +113,10 @@ def checked_state(data: Any) -> dict:
     if not isinstance(data, dict):
         raise ValueError("not an object")
     rules = {
-        "cursor": lambda v: v is None or _int(v),
+        "cursor": lambda v: v is None or (_int(v) and v >= 0),
+        "source_id": lambda v: isinstance(v, str), "recovery": lambda v: isinstance(v, str),
+        "gaps": lambda v: isinstance(v, list), "rescan_from": _num, "received": _int,
+        "unchecked": lambda v: isinstance(v, list), "last_ok": _num, "recovery_seen": lambda v: isinstance(v, list),
         "pending": lambda v: isinstance(v, dict) and all(
             isinstance(r, str) and isinstance(p, dict) and p.get("kind") in SETTLE_SEC and _num(p.get("since")) and _int(p.get("n"))
             and _int(p.get("tries", 0)) for r, p in v.items()),

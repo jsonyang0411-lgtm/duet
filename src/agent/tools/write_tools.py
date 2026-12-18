@@ -108,15 +108,20 @@ def _write(ctx: Ctx, folder: str, value: dict) -> Tuple[str, str]:
 
 
 def _file_proposal(ctx: Ctx, kind: P.Kind, rel: str, payload: dict) -> ToolResult:
-    """Preview, then file; the order / plan file goes again when there is no proposal (it holds her address)."""
+    """Keep an unverified courier draft locally. Remove other rejected order files."""
+    keep = False
     try:
         pv = P.preview_now(kind, payload)
         if not pv.ok:
-            raise ToolError(P.refusal(pv), untrusted=True)           # (the refusal quotes a sheet, a platform, a command)
+            reason = P.refusal(pv)
+            keep = "快递代码或服务名称未核实" in reason and payload.get("action") in ("jst.sample_order", "jst.loan_order")
+            raise ToolError(reason + (f"（草稿 {rel}）" if keep else ""), untrusted=True)
         payload = {**payload, **pv.payload}
         return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run,
                                                 images=pv.images))
     except BaseException:
+        if keep:
+            raise
         try:
             (Path(ctx.workspace) / rel).unlink()
         except OSError:
@@ -219,6 +224,12 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         if code:
             spec["logistics"] = code
     rel, sha = _write(ctx, "寄样单", spec)
+    service = spec.get("logistics", "ZTO" if loan is not None else "")
+    allowed = courier.allowed_codes(settings)
+    configured = (getattr(settings, "config", {}) or {}).get("platforms") or {}
+    if not service or ("jst_logistics" in configured and service not in allowed):
+        why = note or f"缺少 {service}（{courier.SERVICES.get(service, '指定快递')}）"
+        raise ToolError(f"{why}。草稿保留在 {rel}，未生成执行卡。")
     payload = {"spec": rel, "spec_sha256": sha, "command": "create-again" if again else "create", "loan": loan is not None,
                "action": action, "creator": creator}
     if note:
@@ -405,7 +416,7 @@ SAMPLE_SCHEMA = {
         "shop": _str("商品来源 dy / xhs / tb 或 erp 整单商家编码。不写先用达人平台店，缺款时纯编码整单转 ERP 预览", enum=["dy", "xhs", "tb", "erp"]),
         "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写沿用来源店，ERP 默认达人平台店", enum=["dy", "xhs", "tb"]),
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
-        "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
+        "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运电商、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
         "again": {"type": "boolean", "description": "她 7 天内已经有寄样单、店主明说再寄一张（补寄、多寄）才写 true"},
         "allow_repeat": {"type": "boolean", "description": "她确实寄过其中的同款（补寄别的颜色、店主明说重寄）才写 true："
                                                           "聚水潭照建不拦；卡上会标出来，一定等店主回执行"},
