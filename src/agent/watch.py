@@ -85,7 +85,7 @@ from . import router as router_mod
 from . import scheduler as scheduler_mod
 from . import settings as settings_mod
 from . import trust as trust_mod
-from . import sheetseen
+from . import sheetseen, watch_instance
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
@@ -459,6 +459,7 @@ class Watcher(ConsoleDoor, Marking):
                                                 float(getattr(settings, "platform_alert_max_hours", 0.0) or 0.0))
         self.probe: Optional[Callable[[str], Optional[bool]]] = lambda platform: health_mod.probe(self.settings, platform)
         self._held: Dict[str, float] = {}                       # due chats that wait for a place in the hour's allowance: the time (monotonic) they may go
+        self.upgrade_stop = None
         self._polled = float("-inf")                            # when (monotonic) the feed was last polled (``_between`` does not poll twice in a second)
         self._op: Optional[Session] = None
         self._pending_notes: List[str] = []
@@ -3056,6 +3057,10 @@ class Watcher(ConsoleDoor, Marking):
             self.log(f"图库同步未开启（{type(exc).__name__}）")
         try:
             while not self.stopping:
+                if self.upgrade_stop is not None and self.upgrade_stop.is_file():
+                    self.log("收到本机升级请求，等待当前任务完成后停止")
+                    self.stopping = True
+                    break
                 self.step_safely()
         finally:
             self.shutdown(wait=True)
@@ -3150,7 +3155,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         watcher.install_signals()
         watcher.ops_start()                                          # (P14: only when agent.ops_console.enabled; a taken port costs only the console)
         print("开始看微信了。Ctrl+C 停（做完手上这一件再停）。", file=sys.stderr)
-        watcher.serve()
+        with watch_instance.running(settings) as stop:
+            watcher.upgrade_stop = stop
+            watcher.serve()
         return 0
     except RelayError as e:
         print(str(e), file=sys.stderr)
