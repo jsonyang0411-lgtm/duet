@@ -1389,7 +1389,9 @@ def test_a_confirm_is_persisted_before_it_runs(rig, monkeypatch):
     real_commit = rig.engine.commit
 
     def commit(*args, **kwargs):
-        state = json.loads(rig.store.state_path.read_text(encoding="utf-8"))
+        # 回执线程也会原子替换状态文件，Windows 下须与落盘共用同一把锁。
+        with rig.watch._state_lock:
+            state = json.loads(rig.store.state_path.read_text(encoding="utf-8"))
         assert state["inflight"]["ids"] == ["Q1"]
         seen_at_commit.append([t for _, t, _ in rig.relay.sent] + [m["text"] for m in state["outbox"]])
         return real_commit(*args, **kwargs)
