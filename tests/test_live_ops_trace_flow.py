@@ -170,3 +170,36 @@ def test_prefetch_reserves_room_for_videos_and_selected_tasks():
         else:
             assert data["heat_tasks"][0]["short_no"] == 99
     assert tasks[0]["short_no"] == 0
+
+
+@pytest.mark.parametrize("same_poll", [True, False])
+def test_stack_receipt_does_not_split_delayed_image(rig, monkeypatch, same_poll):
+    """微信先返回文字，发送回执阻塞 3.11 秒，随后才拿到同一人的高清图。"""
+    original = rig.relay.deliver
+
+    def deliver(send_id, ref, text, *args, **kwargs):
+        if text == ACK_TEXT:
+            rig.wall.t += 3.11
+        return original(send_id, ref, text, *args, **kwargs)
+
+    monkeypatch.setattr(rig.relay, "deliver", deliver)
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    text = "2条放量，150-1.5 200-2小时"
+    assert spoken(text)[0] == [(150, 1.5), (200, 2)]
+    assert spoken("3条放量，150-1.5 200-2小时")[1]
+    rig.client.replies += [_Reply("", [("live_prepare_stack", {
+        "budget": [150, 200], "durations": [1.5, 2], "video": "短檐"})]), _Reply("已核对")]
+    say(rig, text, "text", extra={"sender": "甲"})
+    if not same_poll:
+        rig.watch.step(0)
+        assert rig.watch._burst and not rig.client.calls
+    say(rig, "[图片]", "pic", kind="image", extra={"sender": "甲"})
+    rig.watch.step(0)
+    finish(rig)
+    assert wait_for(lambda: len(rig.client.calls) == 2)
+    blocks = rig.client.calls[0]["messages"][0]["content"]
+    assert blocks[0]["text"] == text and sum(b["type"] == "image" for b in blocks) == 1
+    assert not rig.watch.state["held_images"]
+    assert all("接着发一句" not in t for _, t, _ in rig.relay.sent)
+    assert len(rig.store.pending()) == 2 and not rig.fake.executed()
+    assert not any(c[3] == "heat-tasks" for c in rig.fake.calls)

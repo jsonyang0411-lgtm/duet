@@ -158,7 +158,7 @@ Windows 生产机（单一微信主控节点）
 | **重建（新增）** | `重建 #15` | 读 `#15` 原参数，依次 `prepare` 生成 `Q1`（关停原任务）+ `Q2`（按原档位新建），合成 1 条消息提示回 `确认 Q1-Q2` 顺序执行 |
 | **控本（新增）** | `控本 100 4.5 短檐` | 控成本净 ROI 追投 `prepare`（预算 + 目标净 ROI + 视频 ID/关键词） |
 | **起量（新增）** | `起量 200 2` | 一键起量 `boost_start` `prepare`（预算 + 时长 h） |
-| 关停 / 暂停 / 开启 | `关 #15` / `暂停 #15` / `开启 #15` | 对应 `heat_stop` / `heat_switch` `prepare` |
+| 关停 / 暂停 / 开启 | `关 #15` / `暂停 #15` / `开启 #15` | 结束用 `heat_stop`，暂停和开启用 `heat_switch`。任务未提供结束操作时不出卡，预览明确可暂停才提示暂停口令，需单独申请审批。 |
 | 加/改预算 | `加预算 #24 200` / `改预算 #24 100` | 对应 `heat_edit` `prepare` |
 | 改大计划 ROI | `改ROI 21.5` | 对应 `plan_roi` `prepare` |
 
@@ -176,7 +176,7 @@ Windows 生产机（单一微信主控节点）
 
 完全复用 `src.agent.llm.Client` 与 `src.agent.base.Registry`（不依赖 Claude Code CLI）：
 - **会话与上下文**：按天/场次维护会话历史（闲置 4 小时或新场自动刷新），系统提示词加载 `src/live_ops/playbook.md`（含「叠投 / 铺底 / 控本 / 重建」术语词典、任务命名规范、手机微信排版铁律：**禁用 Markdown 表格、标题和加粗，改用 `① ② ③` 与 `·`**）+ `<workspace>/handbook.md`（若存在）。
-- **多模态微信传图**：直播专属群发来的图片经 `Relay.image` 落盘到 `<workspace>/inbox/<日期>/`，合并同一静默防抖窗口（如 4 秒）内连发的多张截图与文字，一并作为多模态消息交给 `llm.Client`（支持「先甩 2 张图 + 下一条文字」10 分钟内暂存带走，与旧版体验一致）。
+- **多模态微信传图**：直播专属群发来的图片经 `Relay.image` 落盘到 `<workspace>/inbox/<日期>/`，同一人连发「2条放量，150-1.5 200-2小时」和截图时，优先合并同批图文再发回执。后续 3 秒合并窗口扣除发送回执的阻塞时间，整组最多等待 9 秒。按可区分的标题片段核对计划内唯一视频，再交给叠投工具出待批卡（支持「先甩 2 张图 + 下一条文字」10 分钟内暂存带走，与旧版体验一致）。
 - **工具白名单（仅 9 个工具，物理无写执行权）**：
   - 只读（`READ`/`LOCAL`）：`live_doctor`、`live_snapshot`、`live_dashboard_trend`（读看板/历史快照趋势）、`live_videos`、`live_ledger`、`live_read_note`（限读 `<workspace>/handbook.md` 与 `sessions/*.md`）、`live_write_note`（限写 `<workspace>/sessions/*.md` 复盘/计划笔记）。
   - 提案（`WRITE`，只调 `prepare`，永不调 `commit`）：`live_prepare_action`（单条动作）、`live_prepare_stack`（一键叠投多条）、`live_prepare_rebuild`（一键重建两步）。每次成功提案自动登记进 `live_ops.db`，最终回复末尾由**代码**拼接真实待批卡（模型无法伪造 `Qxx`）。

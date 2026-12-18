@@ -491,6 +491,22 @@ def _check_live_preview(command: str, args: list, data: dict, main: dict) -> Non
             state = data.get("state")
             reason = state[0].get("roiLockedBecause") if (command == "plan-roi" and isinstance(state, list)
                                                          and state and isinstance(state[0], dict)) else None
+            if command == "heat-stop" and isinstance(data.get("task"), dict):
+                task = data["task"]
+                flag = task.get("finishFlag")
+                detail = str(item.get("detail") or "")
+                if str(task.get("id")) == str(item.get("targetId")) == target:
+                    if flag == "not carried" and 'no "finish" flag' in detail:
+                        reason = "千川未给该追投提供「结束调控」"
+                        status = task.get("status")
+                        if isinstance(status, dict) and status.get("group") == "paused":
+                            reason += "，当前已暂停，无需重复暂停"
+                        elif f"heat-switch --id <plan> --task {target} --to off" in detail:
+                            reason += f"。若要停止消耗，可另发「暂停 {target}」申请可恢复的暂停"
+                    elif isinstance(flag, dict) and (flag.get("visible") is False or flag.get("editable") is False):
+                        reason = "千川未开放该追投的「结束调控」"
+                        if isinstance(flag.get("reason"), str) and flag["reason"].strip():
+                            reason += "，" + " ".join(flag["reason"].split())[:80]
             if command in ("boost-start", "search-boost-start") and isinstance(data.get("checks"), dict):
                 flag = data["checks"].get("createFlag")
                 if isinstance(flag, dict):
