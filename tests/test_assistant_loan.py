@@ -22,6 +22,8 @@ from test_assistant_tool import (PHONE, RECEIVER, STREET, TOOL_CMD, _decision, _
                                  pc, run, tool, write_spec)
 from test_prm_draft_context_worker import CODE_A, CODE_B
 
+from portable_fs import FILE_MODE
+
 STUDIO = "测试造型工作室"                     # made up
 LOAN_ORDER = "YP2612040000777"               # the order the fake CLI makes
 BACK_BY = time.strftime("%Y-%m-%d", time.localtime(time.time() + 20 * 86400))
@@ -108,7 +110,7 @@ def test_a_loan_is_previewed_by_its_own_path(tool, pc, capsys):
     assert code == 0, out
     (call,) = creates(pc)
     assert "--execute" not in call["argv"] and f"--expect-uid={JST_UID}" in call["argv"]
-    assert call["spec_mode"] == "0o600" and temp_orders() == before
+    assert call["spec_mode"] == oct(FILE_MODE) and temp_orders() == before
     order = call["spec"]
     assert order["daren"] == {"platform": "OFFLINE", "name": STUDIO} and order["logistics"] == "SF"
     assert order["goods"] == [{"platform": "ERP", "sku": CODE_A, "qty": 1}, {"platform": "ERP", "sku": CODE_B, "qty": 1}]
@@ -212,7 +214,7 @@ def test_create_makes_the_loan_once_and_never_audits_it(tool, pc, capsys):
     code, out = run(tool, capsys, "create", name, "--loan", "--yes-i-read-this", fp)
     assert code == 0, out
     (write,) = [c for c in creates(pc) if "--execute" in c["argv"]]
-    assert write["spec"]["receiver"]["phone"] == PHONE and write["spec_mode"] == "0o600" and temp_orders() == before
+    assert write["spec"]["receiver"]["phone"] == PHONE and write["spec_mode"] == oct(FILE_MODE) and temp_orders() == before
     assert not [c for c in pc.node.calls() if "sample-audit" in c["argv"]]
     for words in (f"借样单号：{LOAN_ORDER}", "读回：聚水潭现在写着「待审核", "没有审核", "审核通过", "编辑", "转为待审核",
                   "借样登记", f"借样 {LOAN_ORDER} · 借给「{STUDIO}」 · 2 件（{CODE_A}×1、{CODE_B}×1）",

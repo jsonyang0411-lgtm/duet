@@ -22,6 +22,8 @@ from src.agent import office  # noqa: E402
 from agent_office_support import (SHAPE_XML, SPARKLINE_XML, changed_cells, first_drawing, inject, make_form, package_parts,  # noqa: E402
                                   patch_xml, png_file, same_but_cells, sha, snapshot, write_parts)
 
+from portable_fs import FILE_MODE
+
 SHEET = "上播表"
 
 
@@ -135,7 +137,7 @@ def test_the_original_is_untouched_and_the_copy_shows_exactly_the_writes_and_not
                                {"cell": "C6", "value": "测试贝雷帽 羊毛"}])
     assert sha(form) == before_bytes                                             # (the original, byte for byte)
     assert done["path"].parent == outbox and done["path"].name == "给机构.xlsx" and done["written"] == 5
-    assert oct(done["path"].stat().st_mode & 0o777) == "0o600"
+    assert done["path"].stat().st_mode & 0o777 == FILE_MODE
     assert done["lines"] == ["A6: (空) → 「ACE7CN」", "B6: (空) → 「A7260101001」", "D6: (空) → 299", "E6: (空) → 「是」",
                              "C6: (空) → 「测试贝雷帽 羊毛」"] and done["refused"] == []
     after = snapshot(done["path"])

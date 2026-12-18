@@ -24,6 +24,8 @@ from src.agent.sendkind import file_entry, sheets_of
 from test_agent_reads import make_settings
 from test_prm_handcards import FAKE_CARDS, GLOBALS, ITEM, ITEM2, ITEM3, ITEM4, ITEM5, catalog, grid_image, hat_skus, single_image  # noqa: F401
 
+from portable_fs import FILE_MODE
+
 ROOT = Path(__file__).resolve().parents[1]
 DAY = time.strftime("%Y%m%d")
 
@@ -87,7 +89,7 @@ def test_the_cards_come_from_the_renderer_and_the_catalogue_and_come_back_as_pic
     folder = world.outbox / f"手卡-{DAY}-1"
     assert sorted(p.name for p in folder.iterdir()) == ["手卡_01_测试巴拿马帽.png", "手卡_02_无檐小礼帽.png"]
     assert got.images == [folder / "手卡_01_测试巴拿马帽.png", folder / "手卡_02_无檐小礼帽.png"]
-    assert all(Image.open(p).size == (1600, 1200) for p in got.images) and oct(got.images[0].stat().st_mode & 0o777) == "0o600"
+    assert all(Image.open(p).size == (1600, 1200) for p in got.images) and got.images[0].stat().st_mode & 0o777 == FILE_MODE
     for words in ("做好了 2 张手卡，放在 outbox/手卡-%s-1/" % DAY, "前 2 张附在这条回答里给你看", "还没有发给任何人", "propose_wechat_send",
                   "渲染程序的说明：", "做了 2 张手卡（小美专属，抖音）：第 1 款 测试巴拿马帽 315 → 直播 283；第 2 款 无檐小礼帽 269 → 直播 242",
                   "价格按", "同步的商品目录", "库存：卡上一律写「充足」", "沿用了老板模板（测试）的口径：佣金 25%"):
@@ -249,7 +251,11 @@ def test_the_words_about_the_hat_itself_are_not_refused(world, fine):
     assert not got.error, (fine, got.text)
 
 
-def test_python_3_9_loads_the_renderer_by_its_path_and_checks_a_request(tmp_path):
+def test_system_python_loads_the_renderer_by_its_path_and_checks_a_request(tmp_path):
+    # macOS exercises the 3.9 floor. Windows uses the interpreter under test.
+    python = sys.executable if os.name == "nt" else "/usr/bin/python3"
+    if not os.path.isfile(python):
+        pytest.skip("no system python")
     home = tmp_path / "home39"
     home.mkdir()
     (home / "config.json").write_text("{}", encoding="utf-8")
@@ -262,10 +268,8 @@ def test_python_3_9_loads_the_renderer_by_its_path_and_checks_a_request(tmp_path
             "                           'sells': [{'head': 'h', 'rest': 'r'}], 'colors': ['黑'], 'photo_cell': '左上'}], '小美')\n"
             "report = hc.config_report(settings.home() / hc.CONFIG_FILE)\n"
             "print(json.dumps({'request': request, 'state': report['state']}, ensure_ascii=False))\n" % str(ROOT))
-    done = subprocess.run(["/usr/bin/python3", "-X", "utf8", "-c", code], capture_output=True, text=True, cwd=str(tmp_path),
+    done = subprocess.run([python, "-X", "utf8", "-c", code], capture_output=True, text=True, cwd=str(tmp_path),
                           env={**os.environ, "CLAUDE_RELAY_HOME": str(home)}, timeout=120)
-    if "No such file" in done.stderr and not os.path.exists("/usr/bin/python3"):
-        pytest.skip("no system python")
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout.splitlines()[-1])
     assert out["state"] == "missing" and out["request"]["call"] == "小美" and out["request"]["products"][0]["photo_cell"] == "左上"

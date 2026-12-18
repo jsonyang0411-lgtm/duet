@@ -22,6 +22,8 @@ from src.agent.words import CARD_MARK, MODEL_MARK
 from agent_wechat_support import ADMIN, GROUP, HER, OTHER, PNG, FakeRelay, make_env
 from test_agent_loop import ScriptClient, rep
 
+from portable_fs import FILE_MODE
+
 OK_TEXT = "好的老师，样品已安排"
 T0 = 1_800_000_000
 M = MODEL_MARK + "\n"                      # (the first line of every message with words a model wrote)
@@ -423,7 +425,7 @@ def test_a_picture_from_the_operator_is_fetched_into_the_work_folder_and_handed_
     blocks = d.client.calls[0]["messages"][0]["content"]
     image = [b for b in blocks if b["type"] == "image"][0]["path"]
     assert Path(image).parent == d.settings.workspace / "图片" and Path(image).read_bytes() == PNG
-    assert stat.S_IMODE(os.stat(image).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(image).st_mode) == FILE_MODE
     assert "只拿到缩略图" in blocks[0]["text"] and d.told() == [M + "看到了"]
     d.relay.say(ADMIN, "[语音]", who="店主", kind="voice")
     d.relay.event(ADMIN, "other")
@@ -483,7 +485,7 @@ def test_the_cursor_and_the_waiting_chats_survive_a_restart_and_nothing_is_handl
     d.client.replies += [rep("不用做什么")]
     w2 = d.restart()
     assert w2.state["cursor"] == 3 and list(w2.state["pending"]) == [GROUP]
-    assert stat.S_IMODE(os.stat(d.settings.agent_home / "watch.json").st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(d.settings.agent_home / "watch.json").st_mode) == FILE_MODE
     d.step(30)                                                       # the group is looked at once, the operator's line is not run again
     assert len(d.client.calls) == 4 and d.relay.sends_to(HER) == [OK_TEXT]
     d.step(60)

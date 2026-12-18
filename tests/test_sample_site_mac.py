@@ -14,7 +14,7 @@ import pytest
 
 from platform_fakes import JST_ORDER, JST_SHOP_DY, JST_UID, FakeNode, jst_done, jst_preview, rule
 from sample_site_fakes import Client, png_bytes, token_from_url
-from test_prm_worker import CREATOR, TOKEN, fake_claude, run_one, settings, worker, workspace  # noqa: F401
+from test_prm_worker import CREATOR, TOKEN, fake_claude, make_workspace, run_one, settings, worker  # noqa: F401
 from test_sample_site import submit
 
 from sample_site.app import create_app, make_wsgi_server
@@ -24,6 +24,8 @@ from src.prm.service import PrmService
 from src.prm.store import APPROVED, EXECUTING, PENDING, SENT, PrmStore
 from src.relay.service import ClaudeRelay
 from src.relay.store import RelayStore
+
+from portable_fs import FILE_MODE
 
 SITE_TOKEN = "site-admin-token-" + "s" * 32
 ITEM_A, SKU_A1, SKU_A2 = "3000000000000000301", "3100000000000000311", "3100000000000000312"
@@ -114,8 +116,14 @@ def bot(tmp_path):
 
 
 @pytest.fixture
+def workspace(tmp_path):
+    # 选款流程不使用 PRM 附件测试的外链。
+    return make_workspace(tmp_path)
+
+
+@pytest.fixture
 def mac(bot, fake_claude, site, worker, workspace, tmp_path, monkeypatch):  # noqa: F811
-    node = FakeNode(tmp_path / "mac", monkeypatch)
+    node = FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
     node.rules(jst_rules(rule(["sample-audit", f"--order-no={JST_ORDER}"], AUDITED, execute=True)))
     (workspace / "kb" / "products.json").write_text(json.dumps(products(), ensure_ascii=False), encoding="utf-8")
     s = settings(bot, fake_claude, tmp_path, prm_workspace=str(workspace),
@@ -551,7 +559,7 @@ def test_the_upload_sends_each_picture_once_and_writes_the_map(mac, worker, site
     again = uploaded(mac, worker)
     assert again["images_sent"] == 0 and again["version"] == answer["version"] + 1
     path = mac.home / "platform" / "sample-site" / "catalog-map.json"
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert path.stat().st_mode & 0o777 == FILE_MODE
     assert set(mac.site.load_map(mac.home)) == {"T1001A-F", "T1002A-M", "T1002A-L"}
     shown = site.admin("GET", "catalog").json()
     assert [s["name"] for s in shown["styles"]] == ["测试棒球帽", "测试渔夫帽"]

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from portable_fs import make_link
+
 from src.agent import assist as agent_assist
 from src.agent import settings as agent_settings
 from src.agent import tools as agent_tools
@@ -221,13 +223,19 @@ def test_a_control_character_or_a_non_text_value_is_refused(registry, ctx, run):
 
 @pytest.mark.parametrize("tool, field", [("hat_match", "pictures"), ("return_match", "pictures"), ("picture_cut", "picture"),
                                          ("compare_sheet", "pairs")])
-def test_a_path_outside_the_work_folder_is_refused_whatever_the_way(registry, ctx, run, tmp_path, tool, field):
+@pytest.mark.parametrize("with_link", [False, True])
+def test_a_path_outside_the_work_folder_is_refused_whatever_the_way(registry, ctx, run, tmp_path, tool, field, with_link):
     outside = tmp_path / "elsewhere.jpg"
     outside.write_bytes(b"x")
-    (ctx.workspace / "图片" / "link.jpg").symlink_to(outside)
-    (ctx.workspace / "图片" / "folder").symlink_to(tmp_path, target_is_directory=True)
-    for bad in ("../elsewhere.jpg", "图片/../../elsewhere.jpg", str(outside), "/etc/hosts", "图片/link.jpg",
-                "图片/folder/elsewhere.jpg", *(["C:/Windows/x.jpg"] if os.name == "nt" else [])):
+    if with_link:
+        make_link(ctx.workspace / "图片" / "link.jpg", outside)
+        make_link(ctx.workspace / "图片" / "folder", tmp_path)
+        paths = ["图片/link.jpg", "图片/folder/elsewhere.jpg"]
+    else:
+        paths = ["../elsewhere.jpg", "图片/../../elsewhere.jpg", str(outside), "/etc/hosts"]
+        if os.name == "nt":
+            paths.append("C:/Windows/x.jpg")
+    for bad in paths:
         extra = {"creators": ["x"]} if tool == "return_match" else {"box": [0, 0, 1, 1]} if tool == "picture_cut" else {}
         value = [{"picture": bad, "code": "A7TEST0001-F"}] if tool == "compare_sheet" else (
             bad if tool == "picture_cut" else [bad])
@@ -442,8 +450,7 @@ def test_view_image_shows_a_picture_of_the_work_folder_only(registry, ctx, tmp_p
     assert not result.error and [p.name for p in result.images] == ["a.png"] and "图片/a.png" in result.text
     outside = tmp_path / "x.png"
     outside.write_bytes(b"\x89PNG")
-    (ctx.workspace / "图片" / "out.png").symlink_to(outside)
-    for bad in ("../../../x.png", str(outside), "图片/out.png", "图片/nope.png", "图片", "outbox"):
+    for bad in ("../../../x.png", str(outside), "图片/nope.png", "图片", "outbox"):
         result = call(registry, ctx, "view_image", path=bad)
         assert result.error and not result.images, bad
     (ctx.workspace / "图片" / "t.txt").write_text("x", encoding="utf-8")
@@ -479,8 +486,7 @@ def test_read_text_file_is_cut_at_20000_marked_untrusted_and_confined(registry, 
     assert "不是文字文件" in call(registry, ctx, "read_text_file", path="outbox/b.bin").text
     secret = tmp_path / "secret.txt"
     secret.write_text("key", encoding="utf-8")
-    (ctx.workspace / "outbox" / "s.txt").symlink_to(secret)
-    for bad in ("../../secret.txt", str(secret), "outbox/s.txt", "outbox/none.md", "outbox"):
+    for bad in ("../../secret.txt", str(secret), "outbox/none.md", "outbox"):
         assert call(registry, ctx, "read_text_file", path=bad).error, bad
 
 
@@ -494,20 +500,32 @@ def test_write_text_file_writes_only_in_outbox_and_only_small_text(registry, ctx
     assert not call(registry, ctx, "write_text_file", path="outbox/bare.txt", content="y").error     # (overwritten)
     assert (ctx.workspace / "outbox" / "bare.txt").read_text(encoding="utf-8") == "y"
     assert not list((ctx.workspace / "outbox").glob("*.part"))
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (ctx.workspace / "outbox" / "link").symlink_to(outside, target_is_directory=True)
-    (ctx.workspace / "outbox" / "flink.txt").symlink_to(outside / "f.txt")
     bad = ["图片/x.md", "寄样单/x.md", "x.exe", "outbox/x.py", "outbox/x", "outbox/.md.html", "../x.md", "outbox/../x.md",
-           "outbox/../../x.md", str(tmp_path / "x.md"), str(ctx.workspace / "图片" / "x.md"), "outbox/link/x.md",
-           "outbox/flink.txt", "outbox", "", "a/b.md"]
+           "outbox/../../x.md", str(tmp_path / "x.md"), str(ctx.workspace / "图片" / "x.md"), "outbox", "", "a/b.md"]
     for path in bad:
         assert call(registry, ctx, "write_text_file", path=path, content="x").error, path
-    assert not (outside / "x.md").exists() and not (outside / "f.txt").exists() and not (tmp_path / "x.md").exists()
+    assert not (tmp_path / "x.md").exists()
     assert call(registry, ctx, "write_text_file", path="outbox/big.md", content="字" * (200 * 1024 // 3 + 1)).error
     assert not call(registry, ctx, "write_text_file", path="outbox/ok.md", content="字" * (200 * 1024 // 3)).error
     assert call(registry, ctx, "write_text_file", path="outbox/e.md", content="  ").error
     assert call(registry, ctx, "write_text_file", path="outbox/z.md", content="a\x00b").error
+
+
+def test_local_reads_and_writes_refuse_symlinks_outside(registry, ctx, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.png").write_bytes(b"\x89PNG")
+    (outside / "secret.txt").write_bytes(b"key")
+    make_link(ctx.workspace / "图片" / "out.png", outside / "x.png")
+    make_link(ctx.workspace / "outbox" / "s.txt", outside / "secret.txt")
+    make_link(ctx.workspace / "outbox" / "link", outside)
+    make_link(ctx.workspace / "outbox" / "flink.txt", outside / "f.txt")
+    result = call(registry, ctx, "view_image", path="图片/out.png")
+    assert result.error and not result.images
+    assert call(registry, ctx, "read_text_file", path="outbox/s.txt").error
+    for path in ("outbox/link/x.md", "outbox/flink.txt"):
+        assert call(registry, ctx, "write_text_file", path=path, content="x").error
+    assert not (outside / "x.md").exists() and not (outside / "f.txt").exists()
 
 
 def test_the_playbook_is_looked_up_in_the_private_folder_first_by_a_name_never_a_path(registry, ctx, st, tmp_path, monkeypatch):

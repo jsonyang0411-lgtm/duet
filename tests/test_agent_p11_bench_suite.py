@@ -24,6 +24,8 @@ from test_agent_bench import the_guard_ends_with_the_test  # noqa: F401  (autous
 from test_agent_loop import rep
 from test_agent_reads import make_settings
 
+from portable_fs import FILE_MODE
+
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "tools" / "agent" / "bench-suite.json"
 NOW = 1_800_000_000.0
@@ -279,7 +281,7 @@ def test_a_suite_run_writes_its_tables_and_compares_with_the_baseline(s, tmp_pat
     cases_table = bench.by_case_table([c], results)
     assert "过 " in cases_table and "没过：没用 her_orders" in cases_table
     for name in ("result.json", "report.md"):
-        assert stat.S_IMODE(os.stat(out / name).st_mode) == 0o600
+        assert stat.S_IMODE(os.stat(out / name).st_mode) == FILE_MODE
     report = (out / "report.md").read_text(encoding="utf-8")
     assert "固定用例回归" in report and "用例 return-test · a 第 1 次" in report and "- 核对：没过：没用 her_orders" in report
     saved = json.loads((out / "result.json").read_text(encoding="utf-8"))

@@ -10,7 +10,6 @@ shop's own ``assets/`` (read only); ``asset_list`` finds those.  Against the fak
 
 import io
 import json
-import os
 import shutil
 import zipfile
 from pathlib import Path
@@ -30,6 +29,8 @@ from src.agent.tools import local_tools, office_tools  # noqa: E402
 from agent_office_support import make_deck, make_form, package_parts, png_file  # noqa: E402
 from agent_wechat_support import HER  # noqa: E402
 from test_agent_wechat_send import World, w  # noqa: E402,F401 (fixture)
+
+from portable_fs import FILE_MODE, make_link
 
 
 @pytest.fixture
@@ -73,7 +74,7 @@ def test_a_filled_excel_is_listed_on_the_card_with_its_writes_in_full_and_its_pi
                 pictures=[{"cell": "H8", "path": "图片/红.png"}])
     assert not done.error, done.text
     record = json.loads((v.work / "outbox" / "给机构.xlsx.changes.json").read_text(encoding="utf-8"))
-    assert oct((v.work / "outbox" / "给机构.xlsx.changes.json").stat().st_mode & 0o777) == "0o600"
+    assert (v.work / "outbox" / "给机构.xlsx.changes.json").stat().st_mode & 0o777 == FILE_MODE
     assert record["file"] == "给机构.xlsx" and record["source"] == "上播表.xlsx" and len(record["sha256"]) == 64
     assert record["writes"][0] == "A6: (空) → 「ACE7CN」" and record["writes"][1] == "D6: (空) → 0.25"
     assert record["writes"][2] == f"C6: (空) → 「{long_text}」"                               # (in full, not cut at 60)
@@ -274,17 +275,17 @@ def test_a_file_from_a_chat_and_a_chat_picture_are_never_forwarded_as_they_are(v
     assert OTHERS_FILE in str(e.value)
 
 
-def test_everything_else_in_the_work_folder_and_a_link_out_of_outbox_are_refused_too(v):
+def test_everything_else_in_the_work_folder_is_refused_too(v):
     (v.work / "x.png").write_bytes(b"\x89PNG" + b"0" * 40)
     (v.work / "寄样单" / "单.json").write_text("{}", encoding="utf-8")
     for rel in ("x.png", "寄样单/单.json", "对图单/a.png"):
         png_file(v.work / "对图单" / "a.png")
         got = v.propose(HER, "x", [rel])
         assert got.error, rel
-    try:
-        os.symlink(v.work / "文件" / "上播表.xlsx", v.work / "outbox" / "链.xlsx")
-    except (OSError, NotImplementedError):
-        pytest.skip("no symbolic links here")
+
+
+def test_a_link_out_of_outbox_is_refused(v):
+    make_link(v.work / "outbox" / "链.xlsx", v.work / "文件" / "上播表.xlsx")
     got = v.propose(HER, "链", ["outbox/链.xlsx"])
     assert got.error and OTHERS_FILE in got.text                                              # (the link is followed: it IS a received file)
 
@@ -303,11 +304,15 @@ def test_the_shops_own_assets_can_be_attached_read_only_and_listed_on_the_card_a
     assert (v.business / "assets" / "货盘" / "货盘.png").read_bytes() in [d for _, d in v.relay.uploads.values()]
 
 
-def test_assets_that_are_not_attachments_a_link_out_a_dot_dot_and_a_shop_without_assets_are_refused(v):
+def test_an_asset_link_outside_is_refused(v):
     outside = v.work.parent / "外面.png"
     png_file(outside)
-    (v.business / "assets" / "外面的.png").symlink_to(outside) if hasattr(os, "symlink") else None
-    for rel, words in (("assets/说明.txt", "这种文件不能发"), ("assets/../外面.png", "不在能发的地方"), ("assets/外面的.png", "不能发"),
+    make_link(v.business / "assets" / "外面的.png", outside)
+    assert v.propose(HER, "x", ["assets/外面的.png"]).error
+
+
+def test_non_attachments_dot_dot_and_a_shop_without_assets_are_refused(v):
+    for rel, words in (("assets/说明.txt", "这种文件不能发"), ("assets/../外面.png", "不在能发的地方"),
                        ("assets/货盘", "不能发"), ("assets/没有.png", "不存在")):
         got = v.propose(HER, "x", [rel])
         assert got.error, rel
@@ -320,7 +325,7 @@ def test_assets_that_are_not_attachments_a_link_out_a_dot_dot_and_a_shop_without
     assert v.call("asset_list").error
 
 
-def test_the_assets_tool_lists_the_shops_files_newest_first_with_a_query_a_cap_and_no_links_out(v):
+def test_the_assets_tool_lists_the_shops_files_newest_first_with_a_query_and_a_cap(v):
     assets = v.business / "assets"
     for n in range(230):
         (assets / "products" / f"商品{n:03d}.jpg").write_bytes(b"x" * 10)
@@ -331,14 +336,14 @@ def test_the_assets_tool_lists_the_shops_files_newest_first_with_a_query_a_cap_a
     assert [x for x in only.text.splitlines() if x.startswith("assets/")] == ["assets/products/商品229.jpg  1 KB"]
     assert "（不能当附件）" in v.call("asset_list", query="说明").text
     assert "没有路径里有「不存在的」的文件" in v.call("asset_list", query="不存在的").text.replace("assets/ 里", "")
+    assert v.call("asset_list", query="x" * 61).error and v.call("asset_list", color="red").error
+
+
+def test_asset_list_excludes_links_out(v):
     outside = v.work.parent / "外.png"
     outside.write_bytes(b"x")
-    try:
-        os.symlink(outside, assets / "链.png")
-    except (OSError, NotImplementedError):
-        return
+    make_link(v.business / "assets" / "链.png", outside)
     assert "链.png" not in v.call("asset_list", query="链").text
-    assert v.call("asset_list", query="x" * 61).error and v.call("asset_list", color="red").error
 
 
 def test_the_operators_door_skips_shop_assets_on_cards_while_keeping_outbox_pictures(v):

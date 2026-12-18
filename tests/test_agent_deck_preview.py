@@ -2,10 +2,11 @@
 service is ever called here.  The decks are the real layout: boxes full of ``<label>：<value>`` lines."""
 
 import json
-import os
 import sys
 
 import pytest
+
+from portable_fs import make_link
 
 from agent_deck_support import (FILE, LINK, MAIN, PRICE, SEND, FakeSlides, allowlist_guard, env, our_fills, other_page, png, shape,  # noqa: F401,E501
                                 table, template_page)
@@ -298,13 +299,17 @@ def test_a_picture_outside_the_work_folder_or_of_another_type_is_refused(env, tm
     pic = lambda path: [{"shape": "t-pic", "path": path, "overwrite": True}]   # noqa: E731
     for path in (str(outside), "../../elsewhere.png", "图片/不存在.png", "/etc/hosts", ""):
         refused(env.fill(2, our_fills(), pictures=pic(path), **DUP), "工作目录")
-    link = env.settings.workspace / "图片" / "link.png"
-    os.symlink(str(outside), str(link))
-    refused(env.fill(2, our_fills(), pictures=pic("图片/link.png"), **DUP), "工作目录")      # (a link out is out)
     (env.settings.workspace / "图片" / "not.png").write_bytes(b"GIF89a" + b"\x00" * 20)
     refused(env.fill(2, our_fills(), pictures=pic("图片/not.png"), **DUP), "只收 png 或 jpg")
     (env.settings.workspace / "图片" / "empty.png").write_bytes(b"")
     refused(env.fill(2, our_fills(), pictures=pic("图片/empty.png"), **DUP), "png 或 jpg")
+    assert env.rows() == [] and env.fake.calls == []
+
+
+def test_a_picture_link_outside_the_work_folder_is_refused(env, tmp_path):
+    make_link(env.settings.workspace / "图片" / "link.png", png(tmp_path / "elsewhere.png"))
+    pictures = [{"shape": "t-pic", "path": "图片/link.png", "overwrite": True}]
+    refused(env.fill(2, our_fills(), pictures=pictures, **DUP), "工作目录")
     assert env.rows() == [] and env.fake.calls == []
 
 

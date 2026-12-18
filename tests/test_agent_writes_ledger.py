@@ -17,7 +17,7 @@ DONE = rule(["promotion-strategy-create-designated"], dy_designated_done(), exec
 
 @pytest.fixture
 def node(tmp_path, monkeypatch):
-    node = FakeNode(tmp_path / "mac", monkeypatch)
+    node = FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
     node.rules([PREVIEW, DONE])
     return node
 

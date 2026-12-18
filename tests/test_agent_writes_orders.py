@@ -14,6 +14,8 @@ from src.agent.base import ToolError
 
 from agent_writes_support import Env
 
+from portable_fs import FILE_MODE
+
 FP = "abcdef012345"
 FP2 = "0123456789ab"
 LINK = "https://docs.qq.com/sheet/DUXhhQWJjZGVm?tab=BB08J2"
@@ -100,7 +102,7 @@ def test_a_sample_order_is_previewed_filed_and_created_with_the_fingerprint(env,
     payload, path = spec_of(env)
     assert re.fullmatch(r"寄样单/agent-\d{8}-\d{6}-[0-9a-f]{6}\.json", payload["spec"])
     assert fake.argvs() == [["preview", payload["spec"]]] and fake.writes() == []
-    assert (path.stat().st_mode & 0o777) == 0o600 and json.loads(path.read_text(encoding="utf-8"))["hats"] == [
+    assert (path.stat().st_mode & 0o777) == FILE_MODE and json.loads(path.read_text(encoding="utf-8"))["hats"] == [
         {"code": "A7260000000A-F"}, {"code": "A7260000000B-F"}]
     assert payload["fingerprint"] == FP and payload["command"] == "create" and payload["action"] == "jst.sample_order"
     card = env.proposals.card("s1", env.turn)
@@ -127,7 +129,7 @@ def test_cross_shop_selection_and_cost_shop_are_written_into_the_private_spec(en
     spec = json.loads(path.read_text(encoding="utf-8"))
     assert spec["creator_platform"] == "dy" and spec["shop"] == "tb" and spec["cost_shop"] == "dy"
     assert spec["hats"] == args["hats"] and fake.writes() == []
-    assert (path.stat().st_mode & 0o777) == 0o600
+    assert (path.stat().st_mode & 0o777) == FILE_MODE
     for bad in ({**LOAN, "cost_shop": "dy"}, {**LOAN, "hats": args["hats"]},
                 {**SAMPLE, "hats": [{"code": "A7260000000A-F", "item_id": "9000123456789"}]}):
         assert env.call("propose_sample_order", bad).error

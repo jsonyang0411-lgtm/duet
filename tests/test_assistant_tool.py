@@ -27,6 +27,8 @@ from test_prm_draft_context_worker import CODE_A, CODE_B, CODE_C, FAKE_HAT, code
 
 from src.prm.store import PrmStore
 
+from portable_fs import FILE_MODE
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "assistant" / "assist.py"
 KIT = ROOT / "tools" / "assistant" / "workfolder"
@@ -454,7 +456,7 @@ def test_preview_is_the_bots_preview_with_a_sheet_and_a_fingerprint(tool, pc, ca
     assert code == 0, out
     create = [c for c in pc.node.calls() if "sample-create" in c["argv"]]
     assert len(create) == 1 and "--execute" not in create[0]["argv"]
-    assert create[0]["spec"]["receiver"]["phone"] is None and create[0]["spec_mode"] == "0o600"
+    assert create[0]["spec"]["receiver"]["phone"] is None and create[0]["spec_mode"] == oct(FILE_MODE)
     assert create[0]["spec"]["daren"] == {"platform": "DY", "account": ACCOUNT}
     assert [g["sku"] for g in create[0]["spec"]["goods"]] == [DY_SKU2, DY_SKU2B]
     assert "帽子 2 顶" in out and CODE_A in out and f"测* 139****1111 广东省 佛山市 南海区 {STREET[:6]}…（{len(STREET)} 字）" in out
@@ -464,7 +466,7 @@ def test_preview_is_the_bots_preview_with_a_sheet_and_a_fingerprint(tool, pc, ca
     assert f"assist.py create {name} --yes-i-read-this {fp}" in out
     record = json.loads((pc.home / "assistant" / "previews" / f"{fp}.json").read_text(encoding="utf-8"))
     assert record["can_make"] and record["run"] == {"steps": ["create", "audit"]}
-    assert oct((pc.home / "assistant" / "previews" / f"{fp}.json").stat().st_mode & 0o777) == "0o600"
+    assert (pc.home / "assistant" / "previews" / f"{fp}.json").stat().st_mode & 0o777 == FILE_MODE
     assert PHONE not in json.dumps(record) and STREET not in json.dumps(record)
     no_secret(out)
 
@@ -1004,17 +1006,19 @@ def test_the_lock_held_by_the_worker_is_waited_for_then_refused(tool, pc, capsys
 # ── Windows (simulated, as tests/test_worker_windows.py) ───────────────────────────────────────────────────────────
 
 def test_on_windows_the_lock_is_the_workers_msvcrt_lock(tool, pc, capsys, monkeypatch):
-    """With oscompat as on Windows (msvcrt's byte lock, no fcntl) the tool takes the same cli.lock the worker does, and
-    a second holder keeps it out.  Cannot prove: Windows' own msvcrt.locking (windows-worker.md checks it)."""
-    from test_worker_windows import FakeMsvcrt
+    """Windows uses the native byte lock. POSIX emulates it using flock."""
     oscompat = tool.platforms.oscompat
-    fake = FakeMsvcrt()
-    monkeypatch.setattr(oscompat, "fcntl", None)
-    monkeypatch.setattr(oscompat, "msvcrt", fake)
-    monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
-    monkeypatch.setattr(oscompat, "new_group", lambda: {"start_new_session": True})   # (the fake CLI runs on this Mac)
+    if os.name != "nt":
+        from test_worker_windows import FakeMsvcrt
+        monkeypatch.setattr(oscompat, "fcntl", None)
+        monkeypatch.setattr(oscompat, "msvcrt", FakeMsvcrt())
+        monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
+        monkeypatch.setattr(oscompat, "new_group", lambda: {"start_new_session": True})
+    from unittest.mock import patch
     pc.node.rules([rule(["samples", "--mine"], jst_mine())])
-    assert run(tool, capsys, "orders")[0] == 0 and fake.calls
+    with patch.object(oscompat.msvcrt, "locking", wraps=oscompat.msvcrt.locking) as locking:
+        assert run(tool, capsys, "orders")[0] == 0
+        assert any(args[1:] == (oscompat.msvcrt.LK_NBLCK, 1) for args, _ in locking.call_args_list)
     with tool.worker._cli_lock():
         code, out = run(tool, capsys, "orders")
     assert code == 1 and "平台命令锁一直被占着" in out

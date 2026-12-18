@@ -19,6 +19,8 @@ from src.agent.wechat import Relay, RelayError
 
 from agent_wechat_support import HER, TOKEN, FakeRelay, make_env
 
+from portable_fs import DIR_MODE, FILE_MODE, make_link
+
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 DATA = b"PK\x03\x04" + b"invented bytes of an agency form" * 40
@@ -92,7 +94,7 @@ def test_a_file_lands_under_the_chat_and_the_day_private_with_its_path_size_and_
     got = world.call(chat=HER, id="m1")
     assert not got.error and got.untrusted and got.images == []
     path = world.folder / "文件-1.xlsx"                                            # (our name: the sender's goes only into the fenced answer)
-    assert path.read_bytes() == DATA and oct(path.stat().st_mode & 0o777) == "0o600" and oct(world.folder.stat().st_mode & 0o777) == "0o700"
+    assert path.read_bytes() == DATA and path.stat().st_mode & 0o777 == FILE_MODE and world.folder.stat().st_mode & 0o777 == DIR_MODE
     assert f"取到了：文件/{HER}-{time.strftime('%Y%m%d')}/文件-1.xlsx（1 KB，.xlsx）" in got.text
     assert "发的人给它起的名字是「测试机构 上播表.xlsx」" in got.text and "用 xlsx_read 看它里面有什么" in got.text
     ppt = world.relay.files.setdefault((HER, "m2"), (DATA, "手卡.pptx", PPTX))
@@ -200,7 +202,7 @@ def test_the_arguments_are_checked_before_the_bot_is_asked(world, args, words):
 def test_a_work_folder_whose_file_folder_leads_outside_is_refused(world):
     outside = world.tmp / "外面"
     outside.mkdir()
-    (world.settings.workspace / "文件").symlink_to(outside, target_is_directory=True)
+    make_link(world.settings.workspace / "文件", outside)
     world.relay.files[(HER, "m1")] = (DATA, "表.xlsx", XLSX)
     got = world.call(chat=HER, id="m1")
     assert got.error and "不在工作目录里" in got.text and list(outside.iterdir()) == []

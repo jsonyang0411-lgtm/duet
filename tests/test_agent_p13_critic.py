@@ -21,6 +21,8 @@ from src.agent.tools import wechat_tools
 from agent_wechat_support import HER
 from test_agent_wechat_send import World, w  # noqa: F401 (fixture)
 
+from portable_fs import FILE_MODE
+
 CONF = dict(S.CRITIC_DEFAULTS)
 
 
@@ -219,7 +221,7 @@ def test_a_verdict_is_kept_by_the_bytes_privately_and_a_broken_or_foreign_record
     ctx = env(tmp_path)
     entry = kept(ctx, issues=[issue()])
     record = Path(ctx.settings.agent_home) / "selfcheck" / "critic" / f"{entry['sha256']}.json"
-    assert oct(record.stat().st_mode & 0o777) == "0o600"
+    assert record.stat().st_mode & 0o777 == FILE_MODE
     assert critic.verdict_of(ctx.settings, entry["sha256"])["issues"][0]["code"] == "cramped"
     record.write_text("{broken", encoding="utf-8")
     assert critic.verdict_of(ctx.settings, entry["sha256"]) is None

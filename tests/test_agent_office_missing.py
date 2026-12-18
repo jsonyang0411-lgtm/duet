@@ -20,6 +20,8 @@ from src.agent.base import Ctx
 
 from test_agent_reads import make_settings
 
+from portable_fs import FILE_MODE
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = 'python -m pip install openpyxl python-pptx pillow defusedxml "lxml>=5"'
 NAMES = ("chat_file", "xlsx_read", "xlsx_fill", "pptx_read", "pptx_fill", "handcard_make")
@@ -220,7 +222,7 @@ def test_a_reserved_name_is_never_taken_over_and_the_file_is_private(tmp_path):
     second = office.reserve(tmp_path / "o", "给机构", ".xlsx")
     third = office.reserve(tmp_path / "o", "给机构", ".xlsx")
     assert [p.name for p in (first, second, third)] == ["给机构.xlsx", "给机构-2.xlsx", "给机构-3.xlsx"]
-    assert first.read_bytes() == b"mine" and second.read_bytes() == b"" and oct(second.stat().st_mode & 0o777) == "0o600"
+    assert first.read_bytes() == b"mine" and second.read_bytes() == b"" and second.stat().st_mode & 0o777 == FILE_MODE
 
 
 def test_a_package_that_is_not_one_is_refused_in_a_sentence(tmp_path):

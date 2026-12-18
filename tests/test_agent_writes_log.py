@@ -25,7 +25,7 @@ def log_text(session):
 
 
 def test_the_koulin_and_the_links_of_an_execution_are_not_in_the_trajectory(tmp_path, monkeypatch):
-    node = FakeNode(tmp_path / "mac", monkeypatch)
+    node = FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
     env = Env(tmp_path, monkeypatch, node.settings()["platforms"])
     plan = {"action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01", "items_from": "samples", "commission_rate": "25"}
     rec = env.platforms.record("VERIFIED_SUCCESS")

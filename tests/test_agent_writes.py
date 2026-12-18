@@ -20,6 +20,8 @@ from src.agent.base import KINDS, WRITE, ToolError
 from agent_writes_support import Env, designated
 from platform_fakes import DY_ITEM, DY_ITEM2, FakeNode, dy_designated_done, dy_designated_preview, rule
 
+from portable_fs import FILE_MODE
+
 ROOT = Path(__file__).resolve().parents[1]
 
 ACCEPTED = [
@@ -125,7 +127,7 @@ def test_a_turn_is_one_bundle_numbers_are_global_and_the_db_is_private(store):
     assert [(r["bundle"], r["n"]) for r in store.rows()] == [(1, 1), (1, 2), (2, 1)]
     assert store.proposals.card("s1", ctx.turn).splitlines()[0].startswith("确认卡 #1（2 项")
     assert store.proposals.card("s1", 99) == "" and store.proposals.card("nobody", 1) == ""
-    assert (store.settings.db_file.stat().st_mode & 0o777) == 0o600
+    assert (store.settings.db_file.stat().st_mode & 0o777) == FILE_MODE
     assert any(e.get("event") == "proposal" for e in store.events)
 
 
@@ -340,7 +342,7 @@ def test_without_proposals_a_tool_refuses_plainly(tmp_path, monkeypatch):
 
 
 def test_no_tool_called_with_any_arguments_reaches_an_executor(tmp_path, monkeypatch):
-    node = FakeNode(tmp_path / "mac", monkeypatch)
+    node = FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
     env = Env(tmp_path, monkeypatch, node.settings()["platforms"])
     node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview(), execute=False),
                 rule(["promotion-strategy-create-designated"], dy_designated_done(), execute=True)])

@@ -159,7 +159,7 @@ def test_a_loan_names_a_studio_and_needs_no_creator_id(env, monkeypatch):
 def test_a_platform_proposal_for_an_id_a_platform_read_showed_is_taken(tmp_path, monkeypatch):
     """The read tools' own way of filling ctx.known is what the write tools check (platform_read, find_creator …)."""
     from platform_fakes import FakeNode, dy_designated_done, dy_designated_preview, rule
-    node = FakeNode(tmp_path / "mac", monkeypatch)
+    node = FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
     env = Env(tmp_path, monkeypatch, node.settings()["platforms"])
     node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview(), execute=False),
                 rule(["promotion-strategy-create-designated"], dy_designated_done(), execute=True)])

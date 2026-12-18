@@ -72,14 +72,19 @@ def fake_claude(tmp_path, monkeypatch):
         json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else [])
 
 
-@pytest.fixture
-def workspace(tmp_path):
+def make_workspace(tmp_path):
     ws = tmp_path / "biz"
     for sub in ("kb", "assets"):
         (ws / sub).mkdir(parents=True)
     (ws / "kb" / "合作政策.md").write_text("佣金 20%", encoding="utf-8")
     (ws / "assets" / "brief.txt").write_text("brief v1", encoding="utf-8")
     (tmp_path / "outside.txt").write_text("DECOY", encoding="utf-8")
+    return ws
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    ws = make_workspace(tmp_path)
     (ws / "assets" / "link.txt").symlink_to(tmp_path / "outside.txt")
     return ws
 

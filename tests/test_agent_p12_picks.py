@@ -31,6 +31,8 @@ from src.agent import tools as agent_tools
 from src.agent.base import Ctx
 from src.agent.tools import assist_tools
 
+from portable_fs import FILE_MODE
+
 H = 3600.0
 NOW = 1_800_000_000.0
 SHA1, SHA2 = "a" * 64, "b" * 64
@@ -353,7 +355,7 @@ def test_the_same_pictures_in_the_same_chat_get_the_earlier_answer_and_no_second
     assert again.images == [] and len(run.calls) == 1 and not again.error
     assert "已经对同样的图跑过一次 compare_sheet" in again.text and "第 1 行 A7TEST0001-F：√" in again.text
     path = st.home / "agent" / sheetseen.FILE
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600 and "A7TEST0001" in path.read_text(encoding="utf-8")
+    assert stat.S_IMODE(os.stat(path).st_mode) == FILE_MODE and "A7TEST0001" in path.read_text(encoding="utf-8")
     compare(registry, at_chat(st, ref="f3" * 6), PIC)                          # (another chat: its own sheet)
     registry.call(at_chat(st), "hat_match", {"pictures": [PIC]})               # (another tool: its own answer)
     assert len(run.calls) == 3
