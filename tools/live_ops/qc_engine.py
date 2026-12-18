@@ -375,6 +375,22 @@ def _overall_inferred(data: Any) -> bool:
     return isinstance(warnings, list) and any(isinstance(w, str) and w.startswith("INFERRED for a 乘方") for w in warnings)
 
 
+def _active_materials(materials: Any) -> list:
+    """换素材的基线只认有效视频的 materialId，缺行或类型不明就不出单。"""
+    if not isinstance(materials, list) or not materials:
+        return []
+    ids = []
+    for item in materials:
+        if not isinstance(item, dict) or item.get("kind") != "video" or not isinstance(item.get("invalid"), bool):
+            return []
+        if not item["invalid"]:
+            video = str(item.get("materialId", ""))
+            if not re.fullmatch(r"[1-9][0-9]{3,23}", video):
+                return []
+            ids.append(video)
+    return sorted(ids)
+
+
 def norm_row(row: dict) -> dict:
     """千川读命令的一行 → 引擎只认的那几个字段（读不到的是 None，绝不猜）。"""
     mode_text = _word(row.get("mode")).casefold()
@@ -419,6 +435,7 @@ def norm_row(row: dict) -> dict:
                  and m.get("kind") not in ("room", "live") and not m.get("invalid") else "" for m in materials]
     return {
         "video_ids": video_ids if material != "live" else [],
+        "active_materials": _active_materials(materials),
         "id": _first(row, ("id", "task_id", "materialId", "legoMid")),
         "name": _first(row, ("name", "title")),
         "status": status, "status_text": status_text, "ended": ended,
@@ -491,11 +508,18 @@ def _check_live_preview(command: str, args: list, data: dict, main: dict) -> Non
             or not isinstance(parents[0], dict) or str(parents[0].get("id")) != main["id"]
             or parents[0].get("scene") != main["scene"] or parents[0].get("marGoal", 2) != 2):
         raise usage(f"{command} 预览的大计划、场景或任务不匹配，请重新查数")
-    if command in ("boost-stop", "boost-edit", "heat-bid"):
+    if command in ("boost-stop", "boost-pause", "boost-edit", "heat-bid", "heat-edit"):
         task = data.get("task")
-        wanted = args[args.index("--from") + 1] if command == "boost-stop" else target
+        wanted = args[args.index("--from") + 1] if command in ("boost-stop", "boost-pause") else target
         if not isinstance(task, dict) or str(task.get("id")) != wanted:
             raise usage(f"{command} 预览任务不匹配，请重新查数")
+    if command == "boost-pause" and (data.get("optType") != 2 or data.get("to") != "paused"
+                                      or task.get("deliveryType") != 0):
+        raise usage("暂停起量的操作或状态不匹配，请重新查数")
+    if command == "heat-edit" and "--videos" in args:
+        to = data.get("to")
+        if not isinstance(to, dict) or to.get("videos") != args[args.index("--videos") + 1].split(","):
+            raise usage("追投预览的目标素材不匹配，请重新查数")
     if command == "boost-edit":
         steps = data.get("steps")
         fields = {key for key in ("budget", "duration") if "--" + key in args}
@@ -957,7 +981,7 @@ def _mark(check: dict) -> str:
 # 直播大计划列表：全域推广与千川乘方两张表都读（乘方计划只在 --scene overall 里）
 SCENES = {"overall": "乘方", "uni": "全域"}
 OVERALL_ACTIONS = {"plan_roi", "heat_start", "heat_edit", "heat_switch", "heat_stop", "heat_bid",
-                   "boost_start", "boost_edit", "boost_stop", "search_boost_start"}
+                   "boost_start", "boost_edit", "boost_pause", "boost_stop", "search_boost_start"}
 PLAN_LIST_ARGS = ["--scene", "all", "--bid", "all"]
 
 TARGET_READS = {
@@ -970,7 +994,7 @@ TARGET_READS = {
 TITLES = {
     "heat_start": "新建素材追投", "heat_stop": "结束素材追投", "heat_switch": "追投开关", "heat_edit": "修改素材追投",
     "heat_bid": "追投改出价", "plan_roi": "大计划改 ROI", "boost_start": "新建一键起量", "boost_edit": "修改一键起量",
-    "boost_stop": "结束一键起量", "search_boost_start": "新建搜索抢首屏", "search_boost_edit_roi": "搜索抢首屏改 ROI",
+    "boost_pause": "暂停一键起量", "boost_stop": "结束一键起量", "search_boost_start": "新建搜索抢首屏", "search_boost_edit_roi": "搜索抢首屏改 ROI",
     "search_boost_switch": "搜索抢首屏开关", "heating_create": "新建直播加热", "heating_switch": "直播加热开关",
     "heating_bid": "直播加热改出价", "heating_edit": "修改直播加热",
 }
@@ -1505,7 +1529,8 @@ class Engine:
             budget = row["budget"] + self._need(p, "add_budget")
         elif p.get("budget") is not None:
             budget = self._need(p, "budget")
-        if budget is None and not changes:
+        replace = p.get("videos") is not None or p.get("video_keyword") is not None
+        if budget is None and not changes and not replace:
             raise usage("没有要改的内容")
         args, checks, words, delta, fresh = ["--id", plan, "--task", task], [], [], 0.0, False
         if budget is not None:
@@ -1530,10 +1555,30 @@ class Engine:
             effective = budget if budget is not None else row["budget"]
             if effective is not None:
                 checks.append(self.check_ratio(effective, bid))
+        if replace:
+            before = row["active_materials"]
+            if not before:
+                raise usage("需要能读到有效视频素材的追投任务，画面任务不支持换视频")
+            if p.get("video_keyword") is not None and p.get("videos") is not None:
+                raise usage("请只传完整视频 ID 列表或单个标题关键词")
+            if p.get("videos") is not None:
+                supplied = p["videos"]
+                if not isinstance(supplied, list) or any(not re.fullmatch(r"[1-9][0-9]{3,23}", str(x)) for x in supplied):
+                    raise usage("请给出修改后要保留的完整视频 ID 列表")
+            videos = self._videos(plan, p)
+            if len(videos) > 20 or len(set(videos)) != len(videos):
+                raise usage("每条追投最多 20 个不同的视频 ID")
+            if sorted(videos) == before:
+                raise usage("有效素材没有变化，无需替换")
+            args += ["--videos", ",".join(videos)]
+            words.append("替换全部视频 " + ",".join(before) + " → " + ",".join(videos))
+            fresh = True
         draft = {"key": "heat_edit_nobid" if row["mode"] == "nobid" else "heat_edit_custom",
                  "calls": [["heat-edit", args]], "checks": checks, "delta": delta, "fresh": fresh,
                  "targets": [["heat_task", plan, task, row]],
                  "lines": [f"对象：{self._label(row)}", "参数：" + "｜".join(words)]}
+        if replace:
+            draft.update(videos=videos, videos_from=before)
         if budget is not None:
             draft["budget_from"] = row["budget"]          # 预算按出单时的现值落成绝对值：commit 前要核对没变过
         return draft
@@ -1625,6 +1670,16 @@ class Engine:
         if "--budget" in args:
             draft["budget_from"] = current
         return draft
+
+    def _boost_pause(self, p: dict) -> dict:
+        if p["scene"] != "overall":
+            raise usage("暂停起量仅支持乘方直播计划")
+        plan = p["plan_id"]
+        row = self._boost_task(plan, p.get("from"))
+        task = row["id"]
+        return {"key": "boost_pause", "calls": [["boost-pause", ["--id", plan, "--from", task]]], "checks": [],
+                "delta": 0.0, "fresh": True, "targets": [["boost_task", plan, task, row]],
+                "lines": [f"对象：一键起量任务 {task}", "参数：暂停起量"]}
 
     def _boost_stop(self, p: dict) -> dict:
         plan = p["plan_id"]
@@ -1768,6 +1823,8 @@ class Engine:
                 raise EngineError(EXIT_ERROR_OR_UNCERTAIN, f"千川预览失败（{command}，退出码 {result.code}）")
             if action in OVERALL_ACTIONS:
                 _check_live_preview(command, args, result.data if isinstance(result.data, dict) else {}, main)
+            if "videos_from" in draft and _active_materials(result.data["task"].get("materials")) != draft["videos_from"]:
+                raise usage("追投预览时原素材已变化，请重新查数")
             inferred = inferred or _overall_inferred(result.data)
             argvs.append([self.node_bin, "bin/dy.mjs", "qianchuan", command, *args])
         if inferred and maturity == "ga":                          # 乘方计划的请求体按全域推断、没实抓：复用 plan maturity 降级，commit 现有逻辑照 beta 拦
@@ -1790,6 +1847,8 @@ class Engine:
             plan["account_digest"] = self.account_digest()
             if action in OVERALL_ACTIONS and action != "heat_stop":
                 plan["parameters"] = draft["lines"][1].removeprefix("参数：")
+        if "videos_from" in draft:
+            plan["videos_from"] = draft["videos_from"]
         if "budget_from" in draft:
             plan["budget_from"] = draft["budget_from"]
         plan_id = self._save_new_plan(plan)
@@ -1942,10 +2001,14 @@ class Engine:
                     or plan.get("account_digest") != self.account_digest()):
                 raise usage("旧卡缺少场景或账号已变化，请重新出单")
             self.live_plan(plan["live_plan_id"], plan["scene"])
-        if "budget_from" in plan:                                              # 改预算：现读一次，基线变了就不按旧值写
+        if "videos_from" in plan or "budget_from" in plan:
             target = plan["targets"][0]
+            current = self.read_target(target["kind"], target["plan_id"], target["id"])
+            if "videos_from" in plan and current["active_materials"] != plan["videos_from"]:
+                raise usage(f"{plan_id} 原素材已变化或无法核实，没有执行，请重新出单")
+        if "budget_from" in plan:
             before = plan["budget_from"]
-            now = self.read_target(target["kind"], target["plan_id"], target["id"])["budget"]
+            now = current["budget"]
             if (before is None) != (now is None) or (before is not None and abs(now - before) > EPS):
                 shown = lambda v: "?" if v is None else f"¥{fmt(v)}"            # noqa: E731
                 raise usage(f"{plan_id} 出单时预算 {shown(before)}，现在是 {shown(now)}，已经变了，没有执行；请重新出单")
@@ -2029,7 +2092,7 @@ class Engine:
             detail = {"command": command, "exit_code": result.code, "outcome": overall}
             if command in ("heat-start", "boost-start", "search-boost-start") and isinstance(result.data, dict) and result.data.get("taskId"):
                 detail["task_id"] = str(result.data["taskId"])
-            elif command == "boost-stop":
+            elif command in ("boost-stop", "boost-pause"):
                 detail["task_id"] = args[args.index("--from") + 1]
             elif "--task" in args:
                 detail["task_id"] = args[args.index("--task") + 1]
