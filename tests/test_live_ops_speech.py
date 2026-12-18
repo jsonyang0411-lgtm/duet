@@ -441,3 +441,55 @@ def test_same_addition_with_explicit_defaults_or_renamed_is_one_proposal(rig):
     assert len(rig.store.pending()) == 1
     assert len([c for c in rig.fake.calls if c[3] == "heat-start"]) == 1
     assert not rig.fake.executed()
+
+
+@pytest.mark.parametrize("claim", [
+    "收到，我按截图查到的三条叠投追投已出关停待批单，三条都是结束追投。",
+    "已生成两张待审批卡。", "关停卡已出，请核对。", "已经出卡了。", "已提交结束追投的待批单。",
+    "已生成确认卡。", "关停卡出好了，请核对。"
+])
+def test_spoken_receipt_without_tool_or_card_is_corrected_even_with_old_cards(rig, claim):
+    fast(rig, "关 " + NOBID)
+    rig.client.replies = [_Reply(claim)]
+    answer = rig.advisor.ask("全都关掉这几条计划")
+    assert "没有生成待审批卡" in answer and "未执行" in answer and "Q1" not in answer
+    assert claim not in answer and claim not in str(rig.advisor.history[-1])
+    assert len(rig.client.calls) == 1 and len(rig.store.pending()) == 1 and not rig.fake.executed()
+
+
+def test_registered_targets_decide_stop_receipt_not_the_models_summary(rig):
+    rig.client.replies = [_Reply("", [action("heat_stop", task=[NOBID, CUSTOM]),
+                                    action("heat_stop", task=CUSTOM)]), _Reply("关停卡已出，共 3 个任务。")]
+    answer = rig.advisor.ask("全都关掉这几条计划")
+    assert "1 张关停待审批卡，共 2 个任务，尚未执行" in answer
+    assert "3 个任务" not in answer and "【待审批 Q1" in answer
+    assert len(rig.store.pending()) == 1 and not rig.fake.executed()
+
+
+def test_cancelled_card_cannot_be_returned_as_pending(rig, monkeypatch):
+    register = rig.store.register
+
+    def register_then_cancel(*args, **kwargs):
+        register(*args, **kwargs)
+        rig.store.mark("Q1", "cancelled")
+
+    monkeypatch.setattr(rig.store, "register", register_then_cancel)
+    rig.client.replies = [_Reply("", [action("heat_stop", task=NOBID)]), _Reply("关停卡已出。")]
+    answer = rig.advisor.ask("这条关了")
+    assert "已处理" in answer and "卡已出" not in answer and "【待审批" not in answer
+    assert rig.store.get("Q1")["status"] == "cancelled" and not rig.fake.executed()
+
+
+def test_missing_approval_row_never_produces_a_success_receipt(rig, monkeypatch):
+    monkeypatch.setattr(rig.store, "register", lambda *a, **kw: None)
+    rig.client.replies = [_Reply("", [action("heat_stop", task=NOBID)]), _Reply("关停卡已出。")]
+    answer = rig.advisor.ask("这条关了")
+    assert "未登记" in answer and "卡已出" not in answer and "【待审批" not in answer
+    assert not rig.store.pending() and not rig.fake.executed()
+
+
+@pytest.mark.parametrize("text", ["本次只读分析，没有出单。", "未生成确认卡。", "暂时没有出卡，缺少素材。", "这条已出单，成交两笔。"])
+def test_readonly_and_conversion_wording_remains_intact(rig, text):
+    rig.client.replies = [_Reply(text)]
+    assert rig.advisor.ask("帮我看看数据") == text
+    assert not rig.store.pending() and not rig.fake.executed()
