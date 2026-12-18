@@ -82,7 +82,10 @@ def test_old_limit_still_applies_then_no_automatic_retry(rig):
     line = "然后再给300-4小时，400-6小时"
     assert "超出 100 元" in ask(rig, line, stack([300, 400], [4, 6]))
     rig.engine.limits["budgets"].update(single_nobid_max_yuan=1000, session_added_budget_cap_yuan=10000)
-    ask(rig, "1 我们额度更新了 你先尝试下", stack([300, 400], [4, 6]))
+    before = len(rig.client.calls)
+    reply = rig.advisor.ask("1 我们额度更新了 你先尝试下")
+    assert "单条上限 ¥1000" in reply and "未重试、未出卡、未执行" in reply
+    assert len(rig.client.calls) == before
     assert not rig.store.pending()
     assert "合计 ¥700" in ask(rig, line, stack([300, 400], [4, 6]))
     assert not rig.fake.executed()
@@ -492,4 +495,39 @@ def test_missing_approval_row_never_produces_a_success_receipt(rig, monkeypatch)
 def test_readonly_and_conversion_wording_remains_intact(rig, text):
     rig.client.replies = [_Reply(text)]
     assert rig.advisor.ask("帮我看看数据") == text
+    assert not rig.store.pending() and not rig.fake.executed()
+
+
+@pytest.mark.parametrize("ids", [["Q89"], ["Q77", "Q89"]])
+def test_uncertain_status_comes_from_ledger_without_model_guessing(rig, ids):
+    for pid in ids:
+        rig.engine._append(rig.engine.ledger_path, {"plan_id": pid, "action": "heat_start", "state": "uncertain",
+                           "at": rig.clock().isoformat(), "budget_delta_yuan": 150, "counters": {}})
+    before = rig.engine.ledger_rows()
+    rig.client.replies = [_Reply("倾向判定没有建成。")]
+    reply = rig.advisor.ask(" 和 ".join(ids) + " 是不是没建成？别补投，先分析。")
+    assert all(pid in reply for pid in ids) and "仍待复核" in reply
+    assert "倾向判定" not in reply and not rig.client.calls
+    assert rig.engine.ledger_rows() == before and not rig.store.pending() and not rig.fake.executed()
+
+
+def test_absent_record_does_not_prove_creation_failed(rig):
+    reply = rig.advisor.ask("刚才那条 Ｑ８９ 到底投上了没有？先别投，帮我看看。")
+    assert "Q89 没有本地记录" in reply and "不能判断是否创建成功" in reply
+    assert not rig.client.calls and not rig.store.pending() and not rig.fake.executed()
+
+
+def test_budget_read_failure_never_reports_an_order_attempt(rig, monkeypatch):
+    def broken():
+        raise OSError("账本读不到")
+
+    monkeypatch.setattr(rig.engine, "ledger", broken)
+    reply = rig.advisor.ask("我们额度更新了，你先尝试下")
+    assert "未能核对" in reply and "未出卡、未执行" in reply
+    assert not rig.client.calls and not rig.store.pending() and not rig.fake.executed()
+
+
+def test_ordinary_budget_consultation_is_not_an_update(rig):
+    rig.client.replies = [_Reply("建议先看转化。")]
+    assert rig.advisor.ask("提高额度上限合适吗？") == "建议先看转化。"
     assert not rig.store.pending() and not rig.fake.executed()

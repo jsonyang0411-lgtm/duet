@@ -34,7 +34,7 @@ from src.agent.words import SCRUBBED
 
 from . import trace
 from .context import prefetch_body, spoken, material_clue, rebuild_changes
-from .commands import (RequestError, add_forecast, cards_text, command_target, preview_error,
+from .commands import (RequestError, add_forecast, budget_text, cards_text, command_target, preview_error,
                        rebuild_plans, request_kind, requested_edit, stack_plans)
 from .settings import ROOT
 from .store import ADVICE_CATEGORIES
@@ -682,6 +682,37 @@ class Advisor:
                 finally:
                     self._tasks = None
 
+    def _readonly_receipt(self, body):
+        """额度更新和待复核订单的事实由配置、账本给出，不把查无当成未创建。"""
+        if self._kind not in ("limits", "analysis", "consult"):
+            return ""
+        ids = list(dict.fromkeys("Q" + n for n in re.findall(r"[Qq]\s*([0-9]+)", body)))
+        check = ids and re.search(r"投上|投没投|建成|建没建|没建|创建|成功|投了没|投出去", body)
+        update = self._kind == "limits" and re.search(
+            r"更新了|已(?:经)?(?:改|调|提|升|放开)|改好了|调好了|(?:提高|放开|提升|调整|增加)了|先尝试|再试", body)
+        if not check and not update:
+            return ""
+        try:
+            if check:
+                latest = self.engine.ledger_latest()
+                notes = []
+                for pid in ids:
+                    entry = latest.get(pid)
+                    if entry and entry.get("state") in ("claimed", "uncertain"):
+                        notes.append(f"{pid} 仍待复核")
+                    elif not entry and not self.store.get(pid):
+                        notes.append(f"{pid} 没有本地记录")
+                if notes:
+                    return ("，".join(notes) + "。仅凭当前快照不能判断是否创建成功。"
+                            "本轮未出卡、未补投。\n" + budget_text(self.engine, self.store))
+            if update:
+                single = self.engine.limits["budgets"]["single_nobid_max_yuan"]
+                return (f"当前放量单条上限 ¥{single:g}。本轮只核对额度，未重试、未出卡、未执行。\n"
+                        + budget_text(self.engine, self.store) + "\n需要出卡时，请明确素材、预算和时长。")
+        except (OSError, ValueError, KeyError, TypeError):
+            return "本轮未能核对配置或账本，未出卡、未执行。请发「状态」核对。"
+        return ""
+
     def _current_cards(self):
         """只回显本轮已登记且仍在有效期内的待批卡，排除历史卡和并发的哨兵卡。"""
         if not self._turn_plan_ids:
@@ -743,6 +774,10 @@ class Advisor:
             except Exception as exc:
                 trace.event("selection", ok=False, **trace.failure(exc))
                 return preview_error(exc)
+        receipt = self._readonly_receipt(body)
+        if receipt:
+            stats.update(cards=0)
+            return receipt
         shrunk = compact.compact(self.history, self._turn_starts())
         if any(shrunk.values()):
             LOG.info("参谋历史压缩：图 %d 张、结果 %d 条、%d 字", shrunk["pictures"], shrunk["results"], shrunk["chars"])
