@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.agent import hat_sync as sync, sheetseen, watch
+from src.agent import hat_sync as sync, settings as agent_settings, sheetseen, watch
 from src.agent.tools import assist_tools
 from tools.assistant import hat_build_v2 as builder, hat_refresh as store, hat_runtime
 from tools.claude_relay import draft_context
@@ -134,7 +134,7 @@ def test_reader_pins_both_models_without_moving_weights(tmp_path):
 
 
 def service(tmp_path):
-    settings = SimpleNamespace(workspace=tmp_path, hat_auto_refresh=True, hat_sync_minutes=120, hat_sync_gap_sec=3)
+    settings = SimpleNamespace(workspace=tmp_path, hat_auto_refresh=True, hat_sync_minutes=agent_settings.Settings.hat_sync_minutes, hat_sync_gap_sec=3)
     return sync.Service(settings, tmp_path, "python", lambda: False)
 
 
@@ -155,6 +155,26 @@ def test_low_confidence_retry_is_one_shot_deduplicated_and_bounded(tmp_path, mon
     worker.pending = [(0, [(p.name, sheetseen.file_sha(p))], ())]
     worker.replay()
     assert len(calls) == 1 and "未完成" in worker.replies[-1][0]
+
+
+def test_default_sync_waits_twelve_hours_but_manual_and_night_checks_still_run(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    section = {"provider": {"key_file": "offline.txt"}}
+    store.atomic(config, {"agent": section})
+    settings = agent_settings.load(config)
+    interval = sync.Service(settings, tmp_path, "python", lambda: False).interval
+    assert interval == 12 * 3600
+    monkeypatch.setattr(sync, "night", lambda now: False)
+    now = time.time()
+    state = {"success": now}
+    assert not sync.due(state, now + 2 * 3600, interval, set())
+    assert not sync.due(state, now + interval - 1, interval, set())
+    assert sync.due(state, now + interval, interval, set()) == "quick"
+    assert sync.due(state, now + 60, interval, {"quick"}) == "quick"
+    monkeypatch.setattr(sync, "night", lambda now: True)
+    assert sync.due(state, now + 60, interval, set()) == "full"
+    store.atomic(config, {"agent": dict(section, hat_sync_minutes=120)})
+    assert agent_settings.load(config).hat_sync_minutes == 120
 
 
 def test_schedule_age_and_login_backoff(tmp_path, monkeypatch):
