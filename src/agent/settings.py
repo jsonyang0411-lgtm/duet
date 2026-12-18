@@ -61,7 +61,7 @@
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
       "ship_note_days": 14,            # P11: words the operator wants sent with her next waybill (dossier_update on_ship_note)
                                   # wait this many days (1–60), then they are dropped unused
-      "hat_auto_refresh": true,        # P15.2: refresh the v1 image index when its local catalogue changes
+      "hat_auto_refresh": true,        # P15.2 v1 local refresh / P16.1 v2 background catalogue sync
       "ships_fast_path": true,         # P10: a parcel's news that code can settle alone takes no model turn: nobody to tell it to
                                   # (no dossier / no linked chat: code tells the operator once in 7 days, with the candidate chats
                                   # and 「忽略 尾号」), and a standard 「sent」 for her one linked chat (code checks the chat for the
@@ -184,7 +184,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                  "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
             # P10 (typed fields too)
-            "hat_auto_refresh": True, "ships_fast_path": True, "suppress_stale_on_again": True,
+            "hat_auto_refresh": True, "hat_sync_minutes": 120, "hat_sync_gap_sec": 4, "ships_fast_path": True, "suppress_stale_on_again": True,
             # P11 (a typed field too)
             "ship_note_days": 14,
             # P12 (typed fields too)
@@ -296,6 +296,8 @@ class Settings:
     rate_requeue_max: int = 10                         # … and how often in a row (0 = never)
     sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
     hat_auto_refresh: bool = True
+    hat_sync_minutes: int = 120
+    hat_sync_gap_sec: int = 4
     ships_fast_path: bool = True                       # watch._ships_fast: a parcel's news code settles alone takes no model turn
     suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
     ship_note_days: int = 14                           # dossier_update(on_ship_note): how long the words wait for her next waybill
@@ -917,6 +919,8 @@ def load(config_file: Optional[Path] = None) -> Settings:
         trust=trust_config(section.get("trust", {})),
         memory=memory_config(section.get("memory", {})),
         ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},
+        hat_sync_minutes=_int(section.get("hat_sync_minutes"), 120, 30, 720, "hat_sync_minutes"),
+        hat_sync_gap_sec=_int(section.get("hat_sync_gap_sec"), 4, 3, 30, "hat_sync_gap_sec"),
         **switches)
 
 

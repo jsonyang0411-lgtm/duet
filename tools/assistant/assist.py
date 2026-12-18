@@ -3666,7 +3666,10 @@ def run_match(env: dict, opts: dict, pictures: list, out: Path, top: int = MATCH
     timeout = min(float(MATCH_TIMEOUT_MAX),
                   float(opts["match_timeout_sec"]) * math.ceil(len(pictures) / MATCH_PER_TIMEOUT))
     try:                                         # (run_hat: what it printed as bytes, ``HAT_ENV``: as sheet's)
-        run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
+        if opts.get("v2_generation"):
+            run = run_hat(argv, opts["hat_index"], timeout=timeout, env=dict(tool_env, HAT_NO_JST="1"))
+        else:
+            run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
     except Refused as e:
         return None, str(e)
     if run.stopped == "timeout":
@@ -3754,6 +3757,12 @@ def match_result(work: Path, out: Path, pictures: list, photos: list, opts: dict
         entry.update(verdict=opts.get("index_warning") or draft_context.verdict(hats, opts),
                      candidates=sent_first(answer.get("hats"), cands, set(sent)) if sent else cands,
                      sheet=shown_path(work, draft_context._crop_of(answer.get("sheet"), out)))
+        if opts.get("v2_generation") and hats:
+            best = (hats[0].get("colours") or [{}])[0]
+            if best.get("style") in opts.get("review_styles", ()) or hats[0].get("family") in opts.get("review_styles", ()):
+                entry["verdict"] = "没把握（目录缺图或已下架，请人工复核）"
+            elif len(best.get("codes") or []) != 1:
+                entry["verdict"] = opts.get("index_warning") or "需复核（缺少唯一编码，请确认尺码）"
         if answer.get("sku_evidence"):
             entry["verdict"] = "需复核（" + str(answer["sku_evidence"])[:180] + "）"
             if opts.get("index_warning"):

@@ -77,6 +77,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import autonomy as autonomy_mod
 from . import dossier as dossier_mod
 from . import health as health_mod
+from . import hat_sync
 from . import metrics as metrics_mod
 from . import memory as memory_mod
 from . import picks as picks_mod
@@ -329,6 +330,7 @@ def _is_approval_line(line: dict) -> bool:
             or parse_switch_cmd(text) is not None
             or parse_autonomy_cmd(text) is not None
             or trust_mod.command(text) is not None
+            or hat_sync.command(text) is not None
             or memory_mod.command(text) is not None
             or ops_word(text)
             or parse_reason(text, _quoted_card(quote)) is not None       # (P14 补: 「取消 N 口径不对」「改成 N：…」「改 N：…」
@@ -470,6 +472,7 @@ class Watcher(ConsoleDoor, Marking):
                 self.trust = trust_mod.Trust(settings, clock)
             except Exception as exc:
                 self.log(f"信任账本未开启（{type(exc).__name__}），仅人工审批")
+        self.hats = None
         self.reflector = None
         self._memory_due = self.mono()
         self.mail.hold = lambda msg: msg["text"].startswith(memory_mod.DIGEST) and self._alert_quiet()
@@ -719,6 +722,8 @@ class Watcher(ConsoleDoor, Marking):
         self._sites()
         self._release_due()
         self._trust_tick()
+        if self.hats and not self.stopping:
+            self.hats.tick(self.tell, not self.admin_ref or self._alert_quiet())
         self._digest()
         if not operator_work:
             self._memory_tick()
@@ -828,6 +833,8 @@ class Watcher(ConsoleDoor, Marking):
         self._shutdown = True
         self.stopping = True
         self.ops_stop()
+        if self.hats:
+            self.hats.close(wait)
         if self.reflector:
             self.reflector.close(wait=wait)
         for executor in (self._operator_executor, self._chat_executor, self._bg_executor, self._poll_executor):
@@ -1290,6 +1297,8 @@ class Watcher(ConsoleDoor, Marking):
         session.on_tool = lambda name, args, text, error, c=context: self._tool_seen(c, name, args, text, error)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
         session.ctx.waybills = tuple(waybills)
+        if by == "look" and self.hats:
+            session.ctx.hat_retry = self.hats.retry
         with self._state_lock:
             context.sessions.append(session.id)
             self._live_sessions.add(session.id)
@@ -2505,6 +2514,8 @@ class Watcher(ConsoleDoor, Marking):
                 self._op = Session(self.settings, self.registry, self.client, self.proposals, say=self._tool_line, notify=self._queue_notice,
                                    scope=self._queue_mark)
                 self._op.ctx.by = "operator"
+                if self.hats:
+                    self._op.ctx.hat_retry = self.hats.retry
                 self._op.on_tool = lambda name, args, text, error: self._tool_seen(None, name, args, text, error)
             self._op_at = now
             return self._op
@@ -2606,7 +2617,10 @@ class Watcher(ConsoleDoor, Marking):
                     self._operator_turn({**turn, "age_note": note} if note else turn)
                 else:
                     cmd = trust_mod.command(group[0].get("text"))
-                    if cmd and group[0].get("kind") == "text":
+                    action = hat_sync.command(group[0].get("text"))
+                    if action and group[0].get("kind") == "text":
+                        self._hat_command(action, group[0])
+                    elif cmd and group[0].get("kind") == "text":
                         self._trust_command(*cmd)  # only fresh, single owner messages from the admin chat
                     else:
                         self._operator_turn(group[0])
@@ -2620,6 +2634,23 @@ class Watcher(ConsoleDoor, Marking):
         with self._state_lock:
             self.admin_dirty = bool(deferred) or self._admin_generation != generation
         self.ages.clear()
+
+    def _hat_command(self, action, line):
+        if action == "again":
+            previous = []
+            for item in self._admin_lines():
+                if item.get("id") == line.get("id"):
+                    break
+                if item.get("kind") == "image" and item.get("who") not in ("me", "", None):
+                    previous.append(item)
+            else:
+                previous.clear()
+            if not previous:
+                return self.tell("请在这里重发原图，再说「重新识别」。")
+            path, _, version = self._fetch(previous[-1])
+            msg, sheets = hat_sync.recognise(self.settings, [str(path)])
+            return self.tell(("只拿到缩略图，请核对原图。\n" if version == "thumbnail" else "") + msg, sheets)
+        self.tell(self.hats.reply(action) if self.hats else "没有找到可同步的双模型图库，请核对安装目录。")
 
     def _media_input(self, line: dict, alone: bool = False) -> Tuple[str, List[Path]]:
         """One operator picture/file as a model-ready note and (for a picture) its image block.  ``alone``: he sent no word
@@ -2977,6 +3008,10 @@ class Watcher(ConsoleDoor, Marking):
 
     # ── the loop ──
     def serve(self) -> None:
+        try:
+            self.hats = hat_sync.create(self.settings, lambda: bool(self._in_flight or self.admin_dirty or self._operator_future))
+        except Exception as exc:
+            self.log(f"图库同步未开启（{type(exc).__name__}）")
         try:
             while not self.stopping:
                 self.step_safely()

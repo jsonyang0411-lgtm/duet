@@ -294,6 +294,56 @@ $refresh = Join-Path (Get-Location) 'tools\assistant\hat_refresh.py'
 3. 在测试工作目录里用现有的本地样图执行 `match` 和 `sheet`，不要发微信或建单。取商品照、同一张加白边的图片和普通截图放在同一批。商品照应出现单品图候选，截图保留原生识图结果，顺序与输入相同。再对一张图分别配正确款、相似错款和错误颜色，错项必须提示复核。用多码共图样例确认不会自动定尺码。
 4. 如果只有相似款，核对安装目录、单品图文件及本地款色目录日期，确认没有把旧版助手或旧的会话缓存当成本次结果。验收记录只写版本、命中数量、误判和耗时。
 
+### 15. 双模型图库自动同步新品（P16.1）
+
+适用于 12 月 9 日 v2 发行包。识图使用本机安装的图库 Python、CLIP ViT-B-32、DINOv2-small、CLIPSeg 和图片。无需 Mac、定时任务、开发目录、构建缓存或重新打包。v1 继续按第 13 节工作。
+
+**运行与配置**
+
+- 仅常驻的 `python -X utf8 -m src.agent.watch` 启动后台任务。`--check`、单次 `--chat`、`assist.py match` 和离线自测不会启动采集。保留原有 `draft_context.hat_index`、`draft_context.hat_python`、账号、登录和其他配置。默认目录是当前用户的 `.claude-relay\platform\hat-index`，解释器路径由助手按 Windows 规则解析。
+- 依赖 `platforms.jst` 指向的完整聚水潭 CLI（参考 `0217241`，含 `bin/jst.mjs` 与 `src/cli.mjs`）、Node、可用登录和正确的 `platforms.jst_expect_uid`。缺少指定账号时停止同步。不要在报告里贴账号或配置全文。只读适配器使用该 CLI 的 `main` 和原命令，保留同一响应中的图片字段，跳过库存请求。每次查询独立取得聚水潭锁和旧版公共锁，忙时让路。单次超时 25 秒。
+- 保留默认值即可运行。可在现有 `agent` 内设置 `hat_auto_refresh`（默认 `true`，关闭后重启即可暂停同步及补查）、`hat_sync_minutes`（默认 120，范围 30–720）、`hat_sync_gap_sec`（默认 4，范围 3–30）。切勿覆盖整个配置。工作时间每轮翻完启用商品目录，每页 100 款，检查新增、资料变化、近期和优先补查的款式。每天本机时间 01:00–06:00 空闲时逐款查颜色、尺码、编码和图片，分页查抖音、小红书、淘宝在售商品。全量检查可跨轮次续跑。按精确商家编码关联店铺封面，保留发行包里的其他商品图。聚水潭店铺列表只提供一个代表编码，不能用它确定颜色和尺码。
+- 链接变化随目录更新处理。网址未变而文件被替换时，夜间轮流复查最多 256 个网址，低置信补查也优先复核候选图。此类换图可能跨多个夜间窗口才发现。商品图只从允许的 CDN 读取，微信原图留在本机。单独更新 `products.json` 不会替代图片索引构建。
+- 新内容只写入图库内的 `.webot-v2`。原包的 `entries.json` 等文件不变。`current` 记录已验收的代目录名，图片和特征缓存跨代复用。读者启动时固定一代。后台成功静默，异常去重，安静时段后再提醒。旧索引可查候选，超过三轮且至少 6 小时未成功、超过 48 小时未全量核对、同步出错或目录缺图时需人工复核。微信信任、审批与建单规则不变。
+
+**离线验收**
+
+在助手仓库根目录用常驻助手的 Python 运行以下 PowerShell。先确认临时盘有至少 2 GiB 空间。若使用自定义配置路径，请将下面的配置读取路径换成常驻助手实际使用的文件。
+
+```powershell
+$py = (Get-Command python).Source
+& $py -X utf8 -B -m pytest -q -rs tests/test_agent_p161.py tests/test_agent_hat_photos.py tests/test_agent_p152.py
+if ($LASTEXITCODE) { throw '助手离线自测失败' }
+$paths = @'
+import json, os
+from pathlib import Path
+from tools.claude_relay import draft_context
+home = Path(os.environ.get("CLAUDE_RELAY_HOME") or Path.home()/".claude-relay")
+opts = draft_context.options(json.loads((home/"config.json").read_text(encoding="utf-8-sig")))
+print(json.dumps([str(opts["hat_index"].resolve()), str(opts["hat_python"])]))
+'@ | & $py -X utf8 -B -
+if ($LASTEXITCODE) { throw '无法读取图库配置' }
+$indexDir,$hatPython = ($paths | ConvertFrom-Json)
+& $hatPython -X utf8 -B tools/assistant/hat_v2_check.py --index $indexDir
+if ($LASTEXITCODE) { throw '发行包离线自测失败，保留现用库' }
+```
+
+确认专项通过且没有跳过。脚本把发行包的运行文件、图片和权重复制到临时目录，模拟白帽换图和新增尺码。12 月 9 日原包应显示 `reused 20903 new features 2 repeat 0`，末行 `OK`，自检图分数应在 2.1802 上下 0.02 内。脚本不加载真实聊天、不调用聚水潭、不上传图片，不会更改当前代或在用图库。它只验证原包与增量构建能力。
+
+**常驻后的核对**
+
+1. 经授权更新并按原方式启动唯一的助手后，先核对 `python -X utf8 -m src.agent.watch --check`、常驻进程和轮询。首次查询可能仍在逐页读取。店主私聊说「图库状态」「帮我同步一下新品」「最近新品有哪些」「检查漏款」。最后一句会发起一次全量检查，耗时可能数小时，允许白天空闲时执行。看状态中的进度、上次成功时间、全量时间、款数、编码覆盖、缺图及异常。不要通过修改业务记录制造新品。
+2. 选一款真实新款和一款老款新色，对照聚水潭核对款号、色、码及分色图。可在上面的 PowerShell 会话只读查看正在使用的代和指定编码，替换示例编码即可。
+   ```powershell
+   & $py -X utf8 -B -c "from tools.assistant import hat_refresh as h; import sys; p=h.Path(sys.argv[1]); a=h.active_v2(p); print(a.name,h.fresh_v2(p,a),[(r['style'],r['colour'],r['codes']) for r in h.read(a/'entries.json') if r['kind']=='sku' and sys.argv[2] in r['codes']])" $indexDir A7261119008A-F
+   ```
+3. 有实际图片且允许进行微信验收时，核对原图、模特图、分色单品图三栏和错款提示。店主私聊「重新识别」使用本条消息之前最近一张店主图片。低置信或漏款自动排队一次，按图片内容去重 30 分钟，15 分钟内尝试重识别，超时或原图变动时保留人工复核。补查不会批准卡片或回复达人。验收记录只写版本、样本数量、时间、覆盖及异常，不记客户资料。
+
+**故障与恢复**
+
+- 查询空响应、编码冲突、旧图消失、图片下载或向量校验失败时检查「图库状态」。先核实 CLI、登录账号、网络、权重与剩余磁盘。一般错误从 5 分钟起退避，限流、验证码、登录失效或账号不符至少等 2 小时。不要连续手动重试。重启后自动恢复，未完成的全量明细存于 `checkpoint.db`，已算过的特征可复用。无新代时继续使用原包。
+- 若新代有问题，核实没有执行中的操作，正常停止助手并等待后台结束。保留原包、旧备份和整个 `.webot-v2`，将该子目录改名留存即可回到原包。必要时先关闭 `hat_auto_refresh` 再按原方式重启，确认原图可查且提示人工复核。排障后再恢复同步。不要拼接不同代的文件，也不要删除原有图库或业务配置。
+
 ## 三、在那台电脑上跑一遍的清单
 
 每一项：做什么 → 应该看到什么。有一项不对，就先别让它接真的达人，把那几行日志（不含达人名字）发回来。

@@ -91,7 +91,7 @@ def sheet(m, opts, pairs, out, entries, hits):
         found = hits.get(photo, [])
         if found and (len(found) != 1 or found[0]["codes"] != [code]):
             return hat_photos.evidence(found, code)
-        if opts.get("stale"):
+        if opts.get("stale") or code in opts.get("review_codes", ()):
             return ("单品图高度一致，" if found else "") + "图库尚未更新，请人工复核"
         if photo not in rankings:
             if model is None:
@@ -143,6 +143,32 @@ def match(m, photos, top, out, entries, hits):
     return dict(version=1, stock=False, top=top, photos=answers)
 
 
+def pin(m, root, generation):
+    # Only data moves. DINO weights, model config and relative image paths
+    # still belong to the installed release. This process serves one request.
+    if generation == root:
+        m.H.DIR = root
+        return
+    if not hasattr(m, "second_index"):
+        m.H.DIR = generation
+        return
+    local_path = m.H.local_path
+    m.H.local_path = lambda p: local_path(str(root / p)) if p else p
+
+    def reader(fn):
+        def load(*args):
+            m.H.DIR = generation
+            try:
+                return fn(*args)
+            finally:
+                m.H.DIR = root
+        return load
+
+    for name in ("load_index", "load_colours", "second_index"):
+        setattr(m, name, reader(getattr(m, name)))
+    m.H.load_catalogue = reader(m.H.load_catalogue)
+
+
 def main():
     import hat_photos
     import hat_refresh
@@ -152,14 +178,20 @@ def main():
     import hat_match as m
     sys.argv = [m.__file__, *sys.argv[4:]]
     if sys.argv[1] != "sheet" and not opts.get("sku_lookup"):
-        m.H.DIR = Path(generation)
+        pin(m, Path(root), Path(generation))
         return m.main()
     try:
-        catalogue = list(hat_refresh.catalogue(*m.H.load_catalogue()))
+        catalogue = [] if hasattr(m, "second_index") and root != generation else list(hat_refresh.catalogue(*m.H.load_catalogue()))
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         catalogue = []
+    pin(m, Path(root), Path(generation))
     entries = hat_photos.references(Path(root), Path(generation), catalogue)
-    m.H.DIR = Path(generation)
+    if hasattr(m, "second_index") and sys.argv[1] == "sheet":
+        state = hat_refresh.status(Path(root))
+        if state.get("generation") != Path(generation).name:
+            opts["stale"] = True
+        flagged = set(state.get("review", []))
+        opts["review_codes"] = {code for r in entries if r.get("style") in flagged for code in r.get("codes", ())}
     out = sys.argv[sys.argv.index("--out") + 1]
     if sys.argv[1] == "sheet":
         pairs = [s.rsplit("=", 1) for s in sys.argv[2:sys.argv.index("--json")]]

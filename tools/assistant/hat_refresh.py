@@ -222,10 +222,56 @@ def refresh(root, h, *, offline=False, cache=None):
         db.close()
 
 
+V2 = ".webot-v2"
+V2_FILES = PARTS + ("vectors-dinos.npy",) + SOURCES
+V2_BASE = V2_FILES + ("hatlib.py", "hat_match.py", "config.json")
+
+
+def atomic(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+        tmp = Path(stream.name)
+        json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def status(root):
+    try:
+        state = read(root / V2 / "state.json")
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def active_v2(root):
+    folder = root / V2
+    if not (folder / "current").exists():
+        return root
+    name = read(folder / "current")
+    if isinstance(name, str) and re.fullmatch(r"gen-[a-z0-9_]{8}", name):
+        dest = folder / name
+        meta = read(dest / "manifest.json")
+        if meta["base"] == stamp(root, V2_BASE) and meta["files"] == stamp(dest, V2_FILES):
+            return dest
+    raise ValueError("双模型图库版本不一致")
+
+
+def fresh_v2(root, active):
+    state = status(root)
+    return (state.get("generation") == active.name and not state.get("error")
+            and time.time() - state.get("success", 0) < state.get("ttl", 21600)
+            and time.time() - state.get("full", state.get("first", 0)) < 48 * 3600)
+
+
 def command(opts, env, auto=True):
     """Choose once for both ranking and display. A background build never holds the CLI lock."""
     root, python = opts["hat_index"].resolve(), str(opts["hat_python"])
     normal = [python, str(opts["hat_index"] / "hat_match.py")]
+    opts.pop("v2_generation", None)
+    opts.pop("review_styles", None)
+    v2 = False
     try:
         if supported(root):
             active, fresh = current(root)
@@ -234,13 +280,23 @@ def command(opts, env, auto=True):
             source = (root / "hat_match.py").read_text(encoding="utf-8")
             if not all("def " + fn + "(" in source for fn in ("second_index", "cmd_match_json", "entry_scores")):
                 return normal
-            active, fresh = root, True
+            v2 = True
+            try:
+                active = active_v2(root)
+                fresh = fresh_v2(root, active)
+                opts["review_styles"] = status(root).get("review", []) if fresh else []
+                rule = read(root / "config.json")["sure"]
+                for option, key in (("photo_min_score", "score"), ("photo_min_margin", "lead")):
+                    opts[option] = max(opts[option], float(rule[key]))
+            except (OSError, KeyError, TypeError, ValueError):
+                active, fresh = root, False
+            opts["v2_generation"] = active.name
     except (OSError, ValueError):
         return normal
     opts.pop("index_warning", None)
     if not fresh:
         opts["index_warning"] = "没把握（图库尚未更新，旧索引只供参考）"
-        if auto:
+        if auto and not v2:
             try:
                 folder = root / STORE
                 folder.mkdir(mode=0o700, exist_ok=True)

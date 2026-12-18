@@ -327,12 +327,19 @@ def _index_version(settings):
     path = section.get("hat_index") if isinstance(section, dict) else None
     root = Path(str(path or "~/.claude-relay/platform/hat-index")).expanduser()
     stamps = []
-    for name in ("styles.json", "skus.json", "entries.json", ".webot-index/current"):
+    for name in ("styles.json", "skus.json", "entries.json", ".webot-index/current", ".webot-v2/current", ".webot-v2/state.json"):
         try:
             stat = (root / name).stat()
             stamps.append((name, stat.st_mtime_ns, stat.st_size))
         except OSError:
             continue
+    if (root / "vectors-dinos.npy").is_file():
+        from tools.assistant import hat_refresh
+        try:
+            active = hat_refresh.active_v2(root)
+            stamps.append(("v2", active.name, hat_refresh.fresh_v2(root, active)))
+        except (OSError, ValueError, KeyError, TypeError):
+            stamps.append(("v2", "invalid"))
     return str(("sku-photo-v1", root, stamps)) if stamps else ""
 
 
@@ -341,8 +348,21 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     no sheet at all); the same call in the same chat within ``agent.sheet_repeat_hours`` gets that call's answer again,
     with no picture (the door sends the operator no second sheet); else it runs, and a good answer with a sheet is kept."""
     argv = spec.build(ctx, args)
+    def lookup():
+        result = run_command(ctx, argv, spec, args)
+        if (getattr(ctx, "hat_retry", None) and spec.name in ("hat_match", "compare_sheet")
+                and re.search("没把握|要再看|图库尚未更新|缺少单品图|未找到编码", result.text)):
+            _, batch = _seen_parts(ctx, argv)
+            # Hints are intersected with the actual ERP catalogue. Never pass
+            # untrusted text or a filename as a query to the CLI.
+            hints = [p.rsplit("=", 1)[1] for p in argv if "=" in p and _CODE.fullmatch(p.rsplit("=", 1)[1])]
+            hints.extend(re.findall(r"款 ([0-9A-Za-z_-]{3,64})「", result.text))
+            if ctx.hat_retry(batch, hints):
+                result.text += "\n图库已排队补查，15 分钟内尝试重新识别一次。当前候选请人工复核。"
+        return result
+
     if not ctx.focus or sheetseen.window_sec(ctx.settings) <= 0:
-        return run_command(ctx, argv, spec, args)
+        return lookup()
     parts, pictures = _seen_parts(ctx, argv)
     done = sheetseen.confirmed(ctx.settings, [sha for _, sha in pictures])
     notes = [CONFIRMED_NOTE.format(when=time.strftime("%m-%d %H:%M", time.localtime(done[sha]["at"])), picture=given,
@@ -356,8 +376,8 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     if kept is not None:
         when = time.strftime("%m-%d %H:%M", time.localtime(kept["at"]))
         return ToolResult(head + REPEAT_NOTE.format(when=when, tool=spec.name) + kept["text"], untrusted=spec.untrusted)
-    result = run_command(ctx, argv, spec, args)
-    if not result.error and result.images and "图库尚未更新" not in result.text:
+    result = lookup()
+    if not result.error and result.images and not re.search("图库尚未更新|已排队补查", result.text):
         sheetseen.store(ctx.settings, key, result.text)
     if head:
         result.text = head + result.text
