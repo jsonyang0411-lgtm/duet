@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 
-from .. import changes, critic, office, office_run
+from .. import changes, critic, office, office_run, readonly
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..phones import mask_phones, phone_in
 from ..sendkind import NOT_FOR_OTHERS, assets_of, attach_path, texts_of
@@ -222,6 +222,8 @@ def _chat_file(ctx: Ctx, args: dict) -> ToolResult:
     except OSError:
         pass
     path, new = _store(folder, ext, data)
+    if not ctx.focus or ctx.focus == ref:
+        readonly.remember_table(ctx, path, data)
     suffix = path.suffix.lower()
     kind = by_type or suffix or "未知类型"
     return ToolResult(mask_phones(f"{'取到了' if new else '这个文件之前取过了'}：{relative(ctx, path)}（{max(1, len(data) // 1024)} KB，{kind}）。"

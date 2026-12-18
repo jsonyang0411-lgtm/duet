@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import metrics
+from . import metrics, readonly
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .kinds import unlogged
 from .settings import PLAYBOOK_DIR, concurrency_of
@@ -84,6 +84,10 @@ def fence_card(card: str) -> str:
 
 _PHONE = re.compile(r"(?<![0-9])(1[3-9][0-9])[0-9]{4}([0-9]{4})(?![0-9])")
 _PLACEHOLDER = re.compile(r"^〈手机[0-9]+〉$")
+
+
+def _call_args(name, args):
+    return {} if name in ("readonly_sandbox", "readonly_browser") else log_args(args)
 
 
 def log_args(args: Any) -> Any:
@@ -221,6 +225,8 @@ class Session:
         NOT the operator's word (the WeChat door's note of new lines in a chat): it is never read as an approval, whatever it
         says; it goes to the model as it is."""
         self.ctx.turn += 1
+        self.ctx.read_links.clear()
+        readonly.remember_links(self.ctx, text)
         self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})
         self.last_handled, self.model_text, self.capped = None, "", False
         self.stats = metrics.blank()
@@ -287,7 +293,7 @@ class Session:
             self.history.append(reply.message)
             metrics.add_usage(self.stats, reply.usage)
             self.log({"event": "model", "step": step, "text": reply.text,
-                      "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
+                      "tool_calls": [{**c, "args": _call_args(c.get("name"), c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2)})
             if not reply.tool_calls:
                 self.model_text = reply.text
@@ -392,8 +398,11 @@ class Session:
             except Exception as e:   # (Registry.call never raises; a stand-in might)
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
+        if name == "chat_read" and not res.error and (not self.ctx.focus or args.get("target") == self.ctx.focus):
+            readonly.remember_links(self.ctx, res.text)
         block = self._result(call["id"], res)
-        self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
+        self.log({"event": "tool", "name": name, "args": _call_args(name, args), "error": block["error"],
+                  "text": "" if name in ("readonly_sandbox", "readonly_browser") else block["text"],
                   "images": block["images"], "seconds": round(time.time() - started, 2)})
         hook = self.on_tool
         if hook is not None and not refuse:

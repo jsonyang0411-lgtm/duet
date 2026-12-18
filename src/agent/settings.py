@@ -5,6 +5,7 @@
                    "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                    "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": "",
                    "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30, "stream": true, "stream_idle_sec": 60},
+      "readonly_browser": {"allowed_domains": []},  # P18: exact public hostnames, empty disables web reads
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
@@ -195,6 +196,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
                        "render_sec": 120.0, "native": True},
             "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
+            "readonly_browser": {"allowed_domains": []},
             "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
                          "cooldown_hours": 24, "daily_limit": 10, "try_followup_hours": 48,
                          "try_until_hours": 72, "return_remind_days": 14, "review_hours": 48,
@@ -312,6 +314,7 @@ class Settings:
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
     critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
     router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
+    readonly_browser: Dict[str, list] = field(default_factory=lambda: {"allowed_domains": []})
     pipeline: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["pipeline"]))
     trust: Dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["trust"]))
     memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
@@ -721,6 +724,22 @@ def trust_config(section: Any) -> Dict[str, int]:
     return cfg
 
 
+def browser_config(section: Any) -> Dict[str, list]:
+    if not isinstance(section, dict) or set(section) - {"allowed_domains"}:
+        raise SettingsError("agent.readonly_browser 只能设置 allowed_domains")
+    hosts = section.get("allowed_domains", [])
+    if not isinstance(hosts, list) or len(hosts) > 64:
+        raise SettingsError("agent.readonly_browser.allowed_domains 要是最多 64 个完整域名的列表")
+    result = []
+    for host in hosts:
+        if not isinstance(host, str) or len(host) > 253 or not re.fullmatch(
+                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host, re.I | re.ASCII
+        ) or host.lower().endswith((".localhost", ".local", ".internal", ".lan", ".home", ".arpa")):
+            raise SettingsError("agent.readonly_browser.allowed_domains 只接受完整公网域名，不填网址、通配符或 IP")
+        result.append(host.lower())
+    return {"allowed_domains": list(dict.fromkeys(result))}
+
+
 def pipeline_config(section: Any) -> Dict[str, Any]:
     base = DEFAULTS["pipeline"]
     if not isinstance(section, dict) or set(section) - set(base):
@@ -948,6 +967,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                 "critic_max_retries"),
         critic={**CRITIC_DEFAULTS, **(critic or {})},
         router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
+        readonly_browser=browser_config(section.get("readonly_browser", {})),
         pipeline=pipeline_config(section.get("pipeline", {})),
         trust=trust_config(section.get("trust", {})),
         memory=memory_config(section.get("memory", {})),

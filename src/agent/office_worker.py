@@ -31,9 +31,55 @@ def _cut(text: str) -> str:
     return text if len(text) <= OUT_CHARS else text[:OUT_CHARS] + "\n…（太长，后面的截掉了）"
 
 
+def _readonly_rows(request):
+    """Parse a verified snapshot in the Office child. Never pass paths or unselected columns to the calculator."""
+    import csv
+    import hashlib
+    import io
+
+    path = Path(request["path"])
+    with path.open("rb") as f:
+        data = f.read(4 * 1024 * 1024 + 1)
+    if hashlib.sha256(data).hexdigest() != request["digest"]:
+        raise office.OfficeError("文件已变化，请重新取表。")
+    sheet, columns = request["sheet"], request["columns"]
+    if path.suffix.lower() == ".csv" and not sheet:
+        rows = csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
+    elif path.suffix.lower() == ".xlsx":
+        office.check_package(path, ".xlsx", snapshot=io.BytesIO(data))
+        book = office.need("openpyxl").load_workbook(io.BytesIO(data), read_only=True, keep_links=False)
+        if (not sheet and len(book.worksheets) != 1) or (sheet and sheet not in book.sheetnames):
+            raise office.OfficeError("请指定要核对的工作表名。")
+        ws = book[sheet] if sheet else book.worksheets[0]
+        if ws.sheet_state != "visible":
+            raise office.OfficeError("不读隐藏的工作表。")
+        ws.reset_dimensions()
+        rows = ws.iter_rows(values_only=True)
+    else:
+        raise office.OfficeError("只读 UTF-8 CSV（不填表名）或 XLSX。")
+    header = [str(x).strip() for x in next(rows, ())]
+    if any(header.count(k) != 1 for k in columns):
+        raise office.OfficeError("第一行中缺少指定列或有重名列，请核对表头。")
+    fields = [(k, header.index(k)) for k in columns]
+    result = []
+    for i, row in enumerate(rows):
+        if i >= 2000:
+            raise office.OfficeError("超过 2000 行，请拆分核对。")
+        if not any(x is not None and x != "" for x in row):
+            continue
+        if any(j >= len(row) or row[j] is None or len(str(row[j])) > 64 for _, j in fields):
+            raise office.OfficeError("指定列有缺失或过长的单元格，请核对。")
+        result.append({k: str(row[j]) for k, j in fields})
+    if not result:
+        raise office.OfficeError("表里没有数据行。")
+    return {"rows": result}
+
+
 def handle(request: Dict[str, Any]) -> Dict[str, Any]:
     """The work of one request, as a JSON-able result; ``OfficeError`` / ``OfficeMissing`` for a plain refusal."""
     op = request.get("op")
+    if op == "readonly_rows":
+        return _readonly_rows(request)
     if op == "xlsx_text":
         return {"text": _cut(office.xlsx_text(Path(request["path"]), request.get("sheet") or "", request.get("rows") or "",
                                               int(request.get("max_cells") or office.MAX_CELLS)))}

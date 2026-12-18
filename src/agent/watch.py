@@ -2951,6 +2951,9 @@ class Watcher(ConsoleDoor, Marking):
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+        if version == "file" and path.suffix.lower() in (".xlsx", ".csv"):
+            from .readonly import remember_table
+            remember_table(self._operator().ctx, path, data)
         return path, ctype, version
 
     # ── to the operator ──

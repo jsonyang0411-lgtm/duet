@@ -35,6 +35,7 @@ ESCALATE_TEXT = "这件事要换成完整处理：停下，不要再调用工具
 ESCALATE_WHY = "快速处理转为完整处理，这一轮作废，重新看"
 
 DEEP_TOOLS = frozenset({
+    "readonly_browser", "readonly_sandbox",
     "chat_file", "xlsx_read", "xlsx_fill", "pptx_read", "pptx_fill", "pptx_preview", "handcard_make", "view_image",
     "compare_sheet", "return_match", "hat_match", "picture_cut", "her_orders",
     "deck_info", "deck_page", "propose_deck_fill", "doc_info", "doc_read", "doc_check_empty", "propose_doc_fill",
