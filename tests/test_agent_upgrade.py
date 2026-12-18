@@ -247,3 +247,36 @@ def test_isolated_offline_exercise():
         pytest.skip("requires working isolated Chromium")
     result = u.run(["tools/agent/upgrade.py", "--self-test"])
     assert result.returncode == 0 and "离线自检通过" in result.stdout.decode("utf-8")
+
+
+def test_preflight_blocks_legacy_gateway_and_unsafe_cursors_before_any_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(tmp_path))
+    monkeypatch.delenv("RELAY_URL", raising=False)
+    monkeypatch.delenv("RELAY_TOKEN", raising=False)
+    relay = FakeRelay().start()
+    try:
+        st, _ = make_env(tmp_path, relay)
+        data = json.loads(st.config_file.read_text())
+        data["agent"] = {"provider": st.provider}
+        original = json.dumps(data).encode()
+        st.config_file.write_bytes(original)
+        path = st.agent_home / "watch.json"
+        for module, name in ((u, "install"), (u, "activate"), (control, "stop")):
+            monkeypatch.setattr(module, name, Mock(side_effect=AssertionError("must stop at preflight")))
+        good = relay.source_id
+        for source, state in (("", {"cursor": 2}), (good, {"cursor": 2}),
+                              (good, {"cursor": 2, "source_id": "b" * 32}),
+                              (good, {"cursor": 2, "source_id": good, "recovery": "历史裁剪"}),
+                              (good, None)):
+            relay.source_id = source
+            saved = json.dumps(state).encode() if state else b"{"
+            path.write_bytes(saved)
+            with pytest.raises(u.UpgradeError, match="check"):
+                u.upgrade(st.config_file)
+            assert st.config_file.read_bytes() == original and path.read_bytes() == saved
+            assert not list(st.config_file.parent.glob("*.candidate"))
+        path.write_text(json.dumps({"cursor": 2, "source_id": good}), encoding="utf-8")
+        u.verify(st.config_file)
+        assert relay.log == [("GET", "/relay/health")] * 6
+    finally:
+        relay.stop()

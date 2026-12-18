@@ -169,7 +169,10 @@ class FakeRelay:
             return (query.get(key) or [default])[0]
 
         if method == "GET" and path == "/relay/health":
-            return 200, {"ok": True, "features": list(self.features), "agent": {"admin_ref": self.admin_ref, "last_poll_at": 1.0}}, None, ()
+            agent = {"admin_ref": self.admin_ref, "last_poll_at": 1.0}
+            if one("source") == "1" and self.source_id:
+                agent["source_id"] = self.source_id
+            return 200, {"ok": True, "features": list(self.features), "agent": agent}, None, ()
         if method == "GET" and path == "/relay/chats":
             q = one("q")
             found = [c for c in self.chats.values() if q in c["name"]][: int(one("limit", "20"))]

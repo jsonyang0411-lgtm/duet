@@ -379,10 +379,38 @@ REF = re.compile(r"^[0-9a-f]{12}$")
 PICTURE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}
 
 
-def check(relay: Relay) -> Tuple[List[str], List[str], str]:
+def _source_problem(source, path: Path) -> str:
+    """Read-only upgrade check. Never poll events, bind a legacy cursor or repair state here."""
+    if not isinstance(source, str) or not re.fullmatch("[0-9a-f]{32}", source):
+        return "网关未提供有效事件来源标识，暂停升级。请先核实支持 P19 的网关。"
+    try:
+        state = checked_state(json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        # A new installation has no checkpoint. A previous poller may have lost its file.
+        import sqlite3
+        db_path = path.with_name("agent.db")
+        if db_path.is_file():
+            try:
+                with contextlib.closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='input_versions'").fetchone()
+                            and db.execute("SELECT 1 FROM input_versions WHERE source='watch'").fetchone()):
+                        return "已启用实例缺失收件状态，暂停升级。请先隔离核账。"
+            except sqlite3.Error:
+                return "无法核实收件记录，暂停升级。"
+        return ""
+    except (OSError, ValueError):
+        return "收件状态无法核实，暂停升级。请先隔离核账。"
+    if state["recovery"] or state["recent"]:
+        return "收件状态仍待核对，暂停升级。请先完成只读补扫和核账。"
+    if state["cursor"] is None or state["source_id"] != source:
+        return "旧游标缺少来源或来源不一致，暂停升级。请先快照、只读补扫和核账。"
+    return ""
+
+
+def check(relay: Relay, *, preflight: Optional[Path] = None) -> Tuple[List[str], List[str], str]:
     """``(lines to print, problems, admin_ref)``: is the bot there, with the three features and the operator's chat."""
     try:
-        health = relay.health()
+        health = relay.health(source=True) if preflight is not None else relay.health()
     except RelayError as e:
         return [f"机器人：连不上（{e}）"], [str(e)], ""
     lines, problems, features = ["机器人：连得上"], [], health.get("features") or []
@@ -395,6 +423,12 @@ def check(relay: Relay) -> Tuple[List[str], List[str], str]:
     lines.append("店主的聊天：" + ("找得到" if admin else "找不到"))
     if not admin:
         problems.append("机器人说不出店主的聊天是哪一个（它的 ADMIN_WXID 没写，或者「读聊天」的设置不让读它）：我不知道把话发给谁、也不知道哪一句是店主说的")
+    if preflight is not None:
+        problem = _source_problem(agent.get("source_id"), preflight)
+        if problem:
+            problems.append(problem)
+        else:
+            lines.append("网关事件来源核对通过")
     poll = agent.get("last_poll_at")
     if isinstance(poll, (int, float)) and not isinstance(poll, bool) and poll > 0:
         lines.append(f"它上一次被问事件：{max(0, int(time.time() - poll))} 秒前")
@@ -3372,7 +3406,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as e:
         print(f"装不起来：{type(e).__name__}: {e}", file=sys.stderr)
         return 1
-    lines, problems, _ = check(relay)
+    lines, problems, _ = check(relay, preflight=settings.agent_home / "watch.json" if args.check else None)
     if args.check:
         print("\n".join(lines + [f"问题：{p}" for p in problems]))
         return 1 if problems else 0

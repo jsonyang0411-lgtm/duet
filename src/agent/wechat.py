@@ -119,8 +119,8 @@ class Relay:
         raise RelayError(_said(status, parsed), status, parsed)
 
     # ── reads ──
-    def health(self) -> dict:
-        return self._json("GET", "/relay/health")
+    def health(self, *, source: bool = False) -> dict:
+        return self._json("GET", "/relay/health" + ("?source=1" if source else ""))
 
     def chats(self, q: str = "", limit: int = 20) -> List[dict]:
         found = self._json("GET", "/relay/chats?" + urllib.parse.urlencode({"q": q, "limit": limit})).get("chats")

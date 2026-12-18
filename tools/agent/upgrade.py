@@ -97,8 +97,10 @@ def require(args, error, timeout=90):
 def verify(path):
     st = settings.load(path)
     for module in ("src.agent", "src.agent.watch"):
-        output = require(["-m", module, "--config", str(path), "--check"],
-                         f"{module} --check 未通过，请检查本机配置和机器人连接。")
+        error = f"{module} --check 未通过，请检查本机配置和机器人连接。"
+        if module == "src.agent.watch":
+            error += "请单独运行此检查核对 P19 网关来源和旧游标，勿手改收件状态。"
+        output = require(["-m", module, "--config", str(path), "--check"], error)
         if module == "src.agent" and any(name not in output for name in ("readonly_browser", "readonly_sandbox")):
             raise UpgradeError("未加载两个 P18 工具，请检查是否拉取完整。")
     return st

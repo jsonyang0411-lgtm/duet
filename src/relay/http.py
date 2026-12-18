@@ -208,6 +208,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
             feed = getattr(self.relay, "agent_events", None)
             if isinstance(feed, agent_events.AgentEvents):      # (AGENT_MODE: which chat is the operator's: a ref, never a wxid)
                 answer["agent"] = {"admin_ref": feed.admin_ref(), "last_poll_at": feed.last_poll_at}
+                if parse_qs(url.query).get("source") == ["1"]:
+                    answer["agent"]["source_id"] = feed.source_id
             self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)
@@ -394,6 +396,18 @@ class _RelayHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         url = urlsplit(self.path)
+        if url.path == agent_events.PATH:
+            # GET only. Closing with unread POST bytes can reset a Windows socket before the 404 arrives.
+            self.close_connection = True
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if 0 < size <= MAX_BODY_BYTES:
+                    self.connection.settimeout(1)
+                    self.rfile.read(size)
+            except (ValueError, OSError):
+                pass
+            self._json(404, {"error": "not found"})
+            return
         if url.path == "/relay/notify":
             notify = getattr(self.relay, "notify", None)
             if notify is None:

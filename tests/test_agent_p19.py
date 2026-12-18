@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -18,6 +18,18 @@ from test_agent_p17 import ACCOUNT, FakeReads, NOW, ship
 from test_agent_watch import Door
 from src.agent import courier, critic, memory, proposals, settings, watch
 from src.agent.words import CARD_MARK
+
+
+def close_watcher(w):
+    # shutdown waits for the workers and closes the pipeline. The other three
+    # connections are owned by this test instance, including on each restart.
+    with ExitStack() as handles:
+        handles.callback(w.proposals._db.close)
+        if w.sched is not None:
+            handles.callback(w.sched._db.close)
+        if w.ops_store is not None:
+            handles.callback(w.ops_store.close)
+        w.shutdown(wait=True)
 
 
 @contextmanager
@@ -41,9 +53,11 @@ def fake_door(factory=Door, *, pipeline=False):
                 store.link_chat(cid, HER, "测试达人")
             yield door, mp
         finally:
-            if door.w:
-                door.w.shutdown()
-            door.stop()
+            try:
+                if door.w:
+                    close_watcher(door.w)
+            finally:
+                door.stop()
 
 
 def test_01_quote():
@@ -293,7 +307,7 @@ def test_console_and_wechat_simultaneous_approval(tmp_path, monkeypatch):
         assert c.d.relay.sends_to(HER) == ["只发一次"]
         assert len(c.w.ops_store.feedback()) == 1
     finally:
-        c.w.shutdown()
+        close_watcher(c.w)
         c.stop()
 
 
@@ -301,7 +315,7 @@ def test_console_and_wechat_simultaneous_approval(tmp_path, monkeypatch):
 def test_after_restart_requirements_checked(change):
     with fake_door() as (d, mp):
         d.propose(text="寄红色")
-        d.w.shutdown()
+        close_watcher(d.w)
         d.restart()
         if change == "未知":
             mp.setattr(watch.req, "chat", lambda *a: None)
@@ -340,7 +354,7 @@ def test_gap_recovery_restart_and_quarantine():
         d.operator_says("执行 5001")
         assert d.w.state["gaps"] == [[2, 3, "unverified"]]
         assert d.w.state["recovery_seen"][-1][1] and not d.relay.sends_to(HER)
-        d.w.shutdown()
+        close_watcher(d.w)
         d.restart()
         d.step()
         assert d.w.state["received"] == 2 and not d.relay.sends_to(HER)
@@ -365,7 +379,7 @@ def test_replaced_source_restarts_even_with_higher_ids():
 
 def test_legacy_gateway_and_corruption_do_not_boot_as_new():
     with fake_door() as (d, _):
-        d.w.shutdown()
+        close_watcher(d.w)
         d.w.path.write_text("{", encoding="utf-8")
         d.restart()
         assert d.w.state["recovery"] == "状态损坏"
@@ -389,7 +403,7 @@ def test_received_page_survives_crash_before_json(monkeypatch):
         d.relay.events.clear()
         d.relay.first = 2
         d.relay.flags["dropped"] = True
-        d.w.shutdown()
+        close_watcher(d.w)
         d.restart()
         d.step()
         assert d.w.state["received"] == 1 and HER in d.w.state["pending"]
@@ -433,7 +447,7 @@ def test_offline_reconciliation_stales_old_approvals_and_never_restores_auto():
         d.propose(text="旧版消息")
         d.relay.last += 2
         d.operator_says("执行 5001")
-        d.w.shutdown()
+        close_watcher(d.w)
         home = Path(d.settings.agent_home).parent
         before = review(home)
         assert before["approvals"] and before["review"] == [[5001, 1, "proposed"]]
@@ -455,8 +469,10 @@ def test_loss_of_state_and_unverified_gap_between_pages():
         d.relay.event(HER)
         d.step()
         assert d.w.state["received"] == 201 and [201, 203, "unverified"] in d.w.state["gaps"]
-        d.w.shutdown()
+        close_watcher(d.w)
         d.w.path.unlink()
+        assert "缺失" in watch._source_problem(d.relay.source_id, d.w.path)
+        assert not d.w.path.exists()
         d.restart()
         assert d.w.state["recovery"] == "状态文件丢失"
         d.step()
@@ -524,3 +540,17 @@ def test_commission_hard_limit_and_unverified_terms(tmp_path):
     assert critic.save(settings_, verdict, ["a"*64])
     with pytest.raises(ToolError, match="硬上限"):
         critic.gate(ctx, [{"path": "outbox/demo.pptx", "sha256": "a"*64}])
+
+
+def test_fixture_releases_all_sqlite_handles_before_windows_cleanup():
+    import sqlite3
+
+    with fake_door(pipeline=True) as (door, _):
+        w = door.w
+        held = [w.proposals._db, w.sched._db, w.ops_store._db, w.pipeline.db]
+        for db in held:
+            db.execute("SELECT 1")
+    # On POSIX an open database can be unlinked. Keep strong references and check the handles directly.
+    for db in held:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.execute("SELECT 1")
