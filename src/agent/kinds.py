@@ -22,10 +22,10 @@ from typing import Any, Callable, Dict, List
 
 from . import assist as _assist
 from .base import ToolError, wrap_untrusted
-from .settings import ASSIST_FILE, WORKER_FILE, load_module
+from .settings import ASSIST_FILE, WORKER_FILE, compact_cards, load_module
 
-PLATFORM_ACTIONS = ("dy.designated_commission", "dy.channel_goods", "xhs.direct_plan", "wx.designated_commission",
-                    "wx.exclusive_price")
+PLATFORM_ACTIONS = ("dy.designated_commission", "dy.channel_goods", "dy.campaign_apply", "xhs.direct_plan",
+                    "xhs.coupon_replace", "wx.designated_commission", "wx.exclusive_price")
 PREVIEW_WAIT_SEC = 120.0            # the CLI lock, for a preview
 EXECUTE_WAIT_SEC = 600.0            # ... and for an execution
 ORDER_PREVIEW_SEC = 600.0           # assist.py reads 聚水潭 page by page: a preview may be slow
@@ -45,18 +45,30 @@ DOC_PAGE_LINE = "执行前请在页面上看一眼要写的这几行：回「执
 CREATED_WORDS = {"invite_code": "口令", "link": "专属链接", "wx_links": "带货链接", "channel_id": "渠道品 ID",
                  "group_id": "计划 ID", "plan_name": "计划名", "item_count": "款数", "live_price": "直播价（元）",
                  "strategy_ids": "策略号", "item_id": "渠道商品 ID", "campaign_id": "计划号", "return_status": "状态",
-                 "sample_order_no": "寄样单号", "return_order_no": "退样单号"}
+                 "sample_order_no": "寄样单号", "return_order_no": "退样单号", "campaign_apply": "大促报名"}
 NOT_SET_UP = ("这只说明这台电脑没配好这个平台的工具，不是这件事做不了：别跟达人说「做不了」「这边不支持」，也别提议这样回她；"
               "用 notify_operator 请店主在平台后台手动办，跟她只说「我这边确认一下，稍后回复您」")   # (P11: never a refusal to her)
 NO_MODULE = "这台电脑的 worker 没有平台模块（src/prm/platforms.py）：不碰平台。"
 ASK_WX_ID = ("她给的 sph 开头的是视频号主页 ID，不是带货 ID：请她（或群里）补发视频号的「带货 ID」（wx 开头、后面 16 位），"
              "别说视频号做不了")
+# (2026-12-16) a 口令 of xhs.direct_plan that would write nothing is no card: these words instead (``_idle_plan``)
+IDLE_PLAN = ("不用出确认卡：她已经有在跑的定向计划「{name}」，这次要的 {n} 款都在里面，每款都已经有买手专属券；"
+             "执行也不会新建计划、加款或建券，只会再读一遍。这个计划已经有口令：要口令就请她在买手后台「定向计划」那一栏"
+             "直接搜（店主也可以在千帆后台查）。券的面额不对（比如该按单品直降的活动价算）就提议 xhs.coupon_replace："
+             "先结束旧券再按现在的价建新券")
+TITLE_SHORT = 10                # compact platform cards: a product's full title said again is cut to this many characters
+_TITLED = re.compile(r"^(?P<head>(?:[^→]{0,80}→ )?)(?P<title>[^（]{12,}?)（ID 尾号 (?P<tail>[0-9A-Za-z]{4})")
 LEDGER_DAYS = 14                # how far back the old bot's ledger entries are looked at
 LEDGER_QUIET_SEC = 600.0        # a 「started」 entry younger than this may be a run still on its way
 NOT_WRITTEN_CODES = ("FAILED", "NOT_RUN", "STATE_CONFLICT")    # the outcomes of platforms.py that wrote nothing
-MODEL_SEES = ("channel_id", "item_count", "live_price", "sample_order_no", "return_order_no", "return_status")
-# (the 口令, the links and the plan's name are for the operator and the creator only: the drafting model of the bot
-#  never reads them back either: they reach her through the reply's {口令} / {链接} placeholders, bot-side)
+MODEL_SEES = ("channel_id", "item_count", "live_price", "sample_order_no", "return_order_no", "return_status",
+              "invite_code", "link", "campaign_apply")
+# (2026-12-16: the 口令 and her 专属链接 are promotion codes / links made to be handed out, nothing private: the model reads
+#  them once the operator's 「执行」 made them, to fill a form or write her reply without him pasting them back.  The plan's
+#  name and id, the strategy numbers and the 带货链接 list stay his; the stored record keeps no 口令 either way.)
+MODEL_VALUE_MAX = 300           # one made value as the model reads it (a link is one line, a 口令 a short word)
+UNLOGGED = ("invite_code", "link")      # … and what of them the trajectory log never keeps (review F12: ``unlogged``)
+_UNLOGGED = re.compile("(" + "|".join(re.escape(CREATED_WORDS[k]) for k in UNLOGGED) + r") [^\s；）]+")
 
 _PHONE = re.compile(r"(?<![0-9])(1[3-9][0-9])[0-9]{4}([0-9]{4})(?![0-9])")
 _NEWLINE = re.compile(r"\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
@@ -312,8 +324,10 @@ class PlatformKind(Kind):
         platforms = self._env()[1]
         a = payload["action"]
         item = a.get("item_id")
-        return " · ".join([platforms.label(a["action"]), f"达人 {tail(a.get('creator_platform_id'))}"]
-                          + ([f"商品 {tail(item)}"] if item else []))
+        return " · ".join([platforms.label(a["action"])]
+                          + ([f"达人 {tail(a.get('creator_platform_id'))}"] if a.get("creator_platform_id") else [])
+                          + ([f"商品 {tail(item)}"] if item else [])
+                          + ([f"渠道品 {tail(a['channel_id'])}"] if a.get("channel_id") else []))
 
     def targets(self, payload, run):
         a = payload["action"]
@@ -322,6 +336,13 @@ class PlatformKind(Kind):
             if not set((run or {}).get("steps") or ()) & {"create", "add", "coupons"}:
                 return []                       # her 口令 only read back: nothing is opened
             return [f"platform|{a['action']}||{creator}"]
+        if a["action"] == "dy.campaign_apply":     # (2026-12-16) a 渠道品 into one 大促: once
+            camp = ((run or {}).get("campaign") or {}).get("id") or ""
+            return [f"platform|{a['action']}|{a.get('channel_id')}|{camp}"]
+        if a["action"] == "xhs.coupon_replace":    # (2026-12-16) each new coupon by its amounts: a later 换券 to other
+            make = ((run or {}).get("coupons") or {}).get("make") or []    # amounts (the activity over) is not 「做过了」
+            return [f"platform|{a['action']}|{e.get('item_id')}:{e.get('price')}-{e.get('discount')}|{creator}"
+                    for e in make if isinstance(e, dict)] or [f"platform|{a['action']}||{creator}"]
         items = [a.get("item_id")] + list(a.get("extra_item_ids") or [])
         return [f"platform|{a['action']}|{i}|{creator}" for i in items if i]
 
@@ -332,12 +353,29 @@ class PlatformKind(Kind):
         value = re.sub(r"[（(][A-Za-z][A-Za-z0-9_. -]*[）)]", "", value)
         return value[:limit].rstrip("；，。 ") + ("…" if len(value) > limit else "")
 
-    def _compact_platform_rows(self, action: dict, rows, effect: str, caveat: str) -> List[str]:
-        """Merge repeated preview facts by label, keeping every changing commission/price/SKU value."""
+    @staticmethod
+    def _said_title(value: str, seen: Dict[str, str]) -> str:
+        """A fact that names a product by its full title and its id's last 4 (「…（ID 尾号 1234」): the first time as it is,
+        every later time (the same title, the same id: a 口令's 券 N after its 商品 N) cut to ``TITLE_SHORT`` characters."""
+        found = _TITLED.match(value)
+        if not found:
+            return value
+        tail_, title = found.group("tail"), found.group("title")
+        if tail_ not in seen:
+            seen[tail_] = title                         # (the first time: whole)
+            return value
+        if seen[tail_] != title or len(title) <= TITLE_SHORT + 1:
+            return value
+        return value[:found.start("title")] + title[:TITLE_SHORT] + "…" + value[found.end("title"):]
+
+    def _compact_platform_rows(self, action: dict, rows, effect: str, caveat: str, short_titles: bool = False) -> List[str]:
+        """Merge repeated preview facts by label, keeping every changing commission/price/SKU value.  ``short_titles``
+        (compact cards, 2026-12-16): a product's full title said again is cut (``_said_title``)."""
         channel = action.get("action") == "dy.channel_goods"
         grouped: Dict[str, List[str]] = {}
         sku_rows: Dict[str, str] = {}
         channel_term = ""
+        titles: Dict[str, str] = {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -345,6 +383,8 @@ class PlatformKind(Kind):
             value = " ".join(str(row.get("value") or "").split()).replace("！", "。")
             if not label or not value or label in ("商品 ID", "达人平台账号", "做了会怎样", "提醒"):
                 continue
+            if short_titles:
+                value = self._said_title(value, titles)
             if value in (effect, caveat):
                 continue
             if channel and label.startswith("SKU "):
@@ -431,6 +471,9 @@ class PlatformKind(Kind):
                 room = 1500 - sum(len(h) + 1 for h in hints)
                 said = ["；".join(said)[:max(room, 200)], *hints]
             return Preview(False, problems=said)
+        idle = _idle_plan(action, block.get("run"))
+        if idle:                                        # (2026-12-16: a card whose 「执行」 would write nothing is not made)
+            return Preview(False, problems=[safe(idle, ids)])
         old = self._ledger_block(action)
         if old:
             return Preview(False, problems=[old])
@@ -449,8 +492,10 @@ class PlatformKind(Kind):
         nick = _nickname(facts)
         if nick:                                    # the id's last 4 characters alone do not say whom this is for
             lines.append(f"  达人：{tail(action.get('creator_platform_id'))}（昵称：{nick}）")
-        lines += self._compact_platform_rows(action, rows, effect, caveat)
-        lines.append("做了会怎样：" + self._compact_declaration(effect))
+        compact = compact_cards(self.s)             # (2026-12-16: compact cards say a product's full title once and
+        lines += self._compact_platform_rows(action, rows, effect, caveat, short_titles=compact)   # no 「做了会怎样」)
+        if not compact:
+            lines.append("做了会怎样：" + self._compact_declaration(effect))
         if caveat:
             lines.append("提醒：" + self._compact_declaration(caveat))
         return Preview(True, [safe(line, ids).replace("！", "。")[:400] for line in lines[:400]], block.get("run") or {},
@@ -486,7 +531,7 @@ class PlatformKind(Kind):
         shown = platforms.without_code({"created": created})["created"]
         kept = {"outcome": outcome, "written": written, "problems": mine, "created": shown}
         said = _created_lines(created, ids)
-        known = "；".join(f"{CREATED_WORDS[k]} {created[k]}" for k in MODEL_SEES if k in created)
+        known = "；".join(f"{CREATED_WORDS[k]} {_model_value(k, created[k], ids)}" for k in MODEL_SEES if k in created)
         hidden = "、".join(CREATED_WORDS[k] for k in created if k in CREATED_WORDS and k not in MODEL_SEES)
         tell = (f"（{known}）" if known else "") + (f"；{hidden}已经给运营看了，不在这里" if hidden else "")
         if written == "verified":
@@ -512,6 +557,38 @@ def _nickname(facts) -> str:
         if label == "买手" and value:                    # 「<昵称>（粉丝 …，笔记 …），userId …：请核对…」
             return re.split(r"[（(]", value, maxsplit=1)[0].strip()[:30]
     return ""
+
+
+def _model_value(key: str, value: Any, ids) -> str:
+    """A made value as the model reads it in the execution's note: one line, the creator's id by its last 4, at most
+    ``MODEL_VALUE_MAX`` long (the 口令 whole: it is a code, never an id to shorten)."""
+    value = "、".join(map(str, value)) if isinstance(value, list) else str(value)
+    return (plain(value) if key == "invite_code" else safe(value, ids))[:MODEL_VALUE_MAX]
+
+
+def unlogged(note: Any) -> str:
+    """An approval's note as the trajectory log (``loop.Session.log``: steps.jsonl) keeps it: the 口令 and the link the
+    model read (2026-12-16, ``MODEL_SEES``) out.  The log has kept no 口令 or link of an execution since review F12; a 口令
+    is letters and digits only (``platforms.check_record``), a link has no space."""
+    return _UNLOGGED.sub(r"\1（不记）", str(note or ""))
+
+
+def _idle_plan(action: Any, run: Any) -> str:
+    """2026-12-16 (seen on the shop's computer): the words instead of a card for a 口令 of xhs.direct_plan whose 「执行」
+    would write nothing.  Her running plan already holds every product asked for (``platforms``: run ``("code",
+    "coupons")``, only its 口令 read back) and every product of it already has its coupon (``coupons``: nothing to make,
+    nothing skipped).  "" for anything else: a plan that is made or added to, a coupon to make, a product that will lack
+    one (its card says why), and a plan that only reads its 口令 on a computer without the coupons (that read is what such
+    a card is for)."""
+    if not isinstance(action, dict) or action.get("action") != "xhs.direct_plan" or not isinstance(run, dict):
+        return ""
+    coupons = run.get("coupons")
+    if list(run.get("steps") or ()) != ["code", "coupons"] or not isinstance(coupons, dict):
+        return ""
+    if coupons.get("make") or coupons.get("skip") or not coupons.get("have"):
+        return ""
+    name = plain(str(run.get("name") or ""))[:40] or "（没有名字）"
+    return IDLE_PLAN.format(name=name, n=len(run.get("items") or []) or len(coupons["have"]))
 
 
 def _created_lines(created: dict, ids) -> List[str]:

@@ -25,14 +25,14 @@ import pytest
 from agent_wechat_support import GROUP, HER, PNG
 from test_agent_loop import rep
 from test_agent_ships import ACCOUNT, Script, printed
-from test_agent_watch import C, Door, M, OK_TEXT
+from test_agent_watch import C, Door, M
 from test_agent_watch_ships import NO1, out, waiting
 
 from src.agent import autonomy as A
 from src.agent import autosend
 from src.agent import proposals as P
 from src.agent import scheduler as S
-from src.agent import selfcheck
+from src.agent import selfcheck, critic, trust
 from src.agent import settings as agent_settings
 from src.agent import ships as ships_mod
 from src.agent import watch
@@ -43,6 +43,7 @@ from src.agent.kinds import Kind, Outcome, Preview
 
 ROOT = Path(__file__).resolve().parent.parent
 PLAYBOOK = ROOT / "src" / "agent" / "playbook"
+OK_TEXT = "好的老师，收到"
 MATCHED = "对图单：全部 2 顶对得上"
 
 
@@ -90,7 +91,7 @@ def platform(rate=20, action="dy.designated_commission", lines=("佣金 20%",), 
 
 
 def verdict(settings, items, state=None, **more):
-    return tuple(A.evaluate_bundle(settings, state if state is not None else full(), items, **more))
+    return tuple(A.evaluate_bundle(settings, state if state is not None else full(), items, trusted=trust.UNITS, **more))
 
 
 # ── agent.autonomy ──
@@ -260,6 +261,8 @@ def test_a_handcard_goes_by_itself_only_when_the_renderer_found_nothing_wrong_an
     assert verdict(s, [send("老师，手卡整理好啦", files=files)]) == ("L2", False, "non_asset_file")       # (nobody vouched for them yet)
 
     assert selfcheck.record_handcards(s, folder, [one, two], clean=True)
+    assert not verdict(s, [send(files=files)])[1]  # P16 requires both the renderer and visual critic
+    assert critic.save(s, {"v": 1, "kind": "handcard", "issues": [], "renderer": "png", "standard_terms": True}, list(sha.values()))
     assert not list(folder.glob("*.json")) and (Path(s.agent_home) / "selfcheck" / "手卡-20270116-1.json").exists()   # (never in ``outbox/``)
     assert verdict(s, [send("老师，手卡整理好啦", files=files)]) == ("L0", True, "ok")
     assert verdict(env(tmp_path, allow_outbox_clean_handcards=False), [send(files=files)]) == ("L2", False, "non_asset_file")
@@ -279,9 +282,9 @@ def test_a_handcard_goes_by_itself_only_when_the_renderer_found_nothing_wrong_an
 def test_a_standard_sample_order_with_its_reply_is_done_in_order(tmp_path):
     s = env(tmp_path)
     assert verdict(s, [order(s), send()]) == ("L1", True, "ok") and verdict(s, [order(s)]) == ("L1", True, "ok")
-    assert verdict(s, [order(s, hats=5)]) == ("L1", True, "ok") and verdict(s, [order(s, logistics="zto")]) == ("L1", True, "ok")
+    assert verdict(s, [order(s, hats=5, lines=["对图单：全部 5 顶对得上"])]) == ("L1", True, "ok") and verdict(s, [order(s, logistics="zto")]) == ("L1", True, "ok")
     assert verdict(s, [order(s, action="jst.return_order", lines=["退样单：1 件"])]) == ("L1", True, "ok")
-    assert verdict(s, [order(s, lines=["帽子 2 顶"])], by="sites") == ("L1", True, "ok")               # (named by code on the picking site: no picture to match)
+    assert verdict(s, [order(s, lines=["帽子 2 顶"])], by="sites") == ("L2", False, "sheet_unmatched")  # P16 requires a matched sheet
 
 
 def test_an_order_with_allow_repeat_always_waits_for_his_word_even_in_full_mode(tmp_path):
@@ -326,17 +329,17 @@ def test_an_order_that_is_not_standard_waits_for_the_operator(tmp_path):
     assert verdict(env(tmp_path, auto_kinds=["send"]), [order(s), send()]) == ("L2", False, "kind:order")
     wide = env(tmp_path, allow_auto_sample_order={"allow_repeat_within_7d": True, "allow_loan": True, "max_items_per_order": 10,
                                                   "allowed_express": ["ZTO", "SF"], "require_all_matched": False})
-    assert verdict(wide, [order(s, command="create-again", hats=8, logistics="SF", lines=["帽子 8 顶"])]) == ("L1", True, "ok")
-    assert verdict(wide, [order(s, loan=True)]) == ("L1", True, "ok")                                   # (all configurable: no code change)
+    assert verdict(wide, [order(s, command="create-again", hats=8, logistics="SF", lines=["帽子 8 顶"])]) == ("L2", False, "repeat_7d")
+    assert verdict(wide, [order(s, loan=True)]) == ("L2", False, "loan")
 
 
 def test_a_platform_action_within_the_limit_is_done_and_one_over_it_waits(tmp_path):
     s = env(tmp_path)
-    assert verdict(s, [platform(20), send("老师，专属佣金开好啦")]) == ("L1", True, "ok") and verdict(s, [platform(25)]) == ("L1", True, "ok")
+    assert verdict(s, [platform(20), send("老师，收到啦")]) == ("L1", True, "ok") and verdict(s, [platform(25)]) == ("L1", True, "ok")
     assert verdict(s, [platform(None, action="dy.channel_goods", title_prefix="【测试专属】")]) == ("L1", True, "ok")
     assert verdict(s, [platform(25, action="xhs.direct_plan", items_from="samples")]) == ("L1", True, "ok")
     assert verdict(s, [platform(26)]) == ("L2", False, "commission_over") and verdict(s, [platform(25.5)]) == ("L2", False, "commission_over")
-    assert verdict(s, [platform("25")]) == ("L2", False, "commission_unknown") and verdict(s, [platform(True)]) == ("L2", False, "commission_unknown")
+    assert verdict(s, [platform("25")]) == ("L1", True, "ok") and verdict(s, [platform(True)]) == ("L2", False, "commission_unknown")
     assert verdict(s, [platform(float("nan"))]) == ("L2", False, "commission_unknown")
     assert verdict(s, [platform(20, action="wx.exclusive_price")]) == ("L2", False, "action:wx.exclusive_price")
     assert verdict(s, [platform(None, action="dy.channel_goods", price=199)]) == ("L2", False, "custom_terms")
@@ -348,7 +351,11 @@ def test_a_platform_action_within_the_limit_is_done_and_one_over_it_waits(tmp_pa
     assert verdict(s, [bad])[1] is False
     assert verdict(env(tmp_path, allow_auto_platform={"enabled": False}), [platform(20)]) == ("L2", False, "platform_off")
     assert verdict(env(tmp_path, allow_auto_platform={"max_commission_rate": 20}), [platform(21)]) == ("L2", False, "commission_over")
-    assert verdict(env(tmp_path, allow_auto_platform={"actions": ["wx.exclusive_price"]}), [platform(None, action="wx.exclusive_price")]) == ("L1", True, "ok")
+    assert verdict(env(tmp_path, allow_auto_platform={"actions": ["wx.exclusive_price"]}), [platform(None, action="wx.exclusive_price")]) == ("L2", False, "nonstandard")
+    into = {**platform(None, action="dy.channel_goods", title_prefix="【测试专属】"),          # (2026-12-16) + the boss's 大促
+            "run": {"steps": ["create", "bind"], "campaign": {"id": "7000000000000000001", "discount": 15}}}
+    assert verdict(s, [into]) == ("L2", False, "campaign") and A.why_text("campaign") != "不在自动范围里"
+    assert verdict(s, [{**into, "run": {"steps": ["create", "bind"]}}]) == ("L1", True, "ok")
 
 
 # ── L2 by the notice, and the three modes ──
@@ -369,11 +376,11 @@ def test_manual_does_nothing_by_itself_and_semi_is_the_door_of_before(tmp_path):
                         ([send()], {"by": "sites"}), ([send(deliver_at=NIGHT)], {})):
         ok, why = autosend.can_auto_send(s, semi["auto"], items, first_look=more.get("first_look", False),
                                          has_notices=more.get("decisions", 0) > 0, by=more.get("by", "look"))
-        got = A.evaluate_bundle(s, semi, items, **more)
+        got = A.evaluate_bundle(s, semi, items, trusted=trust.UNITS, **more)
         assert (got.auto, got.reason) == (ok, why), (items, more)     # (word for word what ``can_auto_send`` says)
     assert verdict(s, [send()], semi) == ("L0", True, "ok") and verdict(s, [send(kind="group")], semi) == ("L2", False, "switch_off:group")
     assert verdict(s, [order(s), send()], semi) == ("L2", False, "too_many_items")                     # (semi never writes an order by itself)
-    assert verdict(s, [send("老师，可以改价")], semi) == ("L0", True, "ok")                             # (the stricter words are full's)
+    assert verdict(s, [send("老师，可以改价")], semi) == ("L2", False, "nonstandard")
     assert verdict(s, [send()], {}) == ("L2", False, "switch_off:private")                             # (nothing said anywhere: semi, switches off)
 
 
@@ -466,6 +473,7 @@ class AutoDoor(Door):
         monkeypatch.setattr(S, "wall", self.clock)
         self.kw = kw
         self.begin()
+        self.graduate("send.routine_ack", "send.standard_qa", "send.waybill", "order.sample_std", "platform.dy_link_std")
 
     def watcher(self, **kw):
         w = super().watcher(**{**self.kw, **kw})
@@ -652,9 +660,9 @@ def test_full_builds_a_standard_order_then_tells_her_in_the_cards_order(d):
 
     told = len(d.told())
     d.client.replies += [rep("", ("propose_platform_action", {"rate": 25})),
-                         rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，专属佣金开好啦", "auto_ok": True})), rep("开好了")]
+                         rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，收到啦", "auto_ok": True})), rep("开好了")]
     d.now_look()
-    assert len(d.platform.ran) == 1 and d.relay.sends_to(HER)[-1] == "老师，专属佣金开好啦"
+    assert len(d.platform.ran) == 1 and d.relay.sends_to(HER)[-1] == "老师，收到啦"
     assert d.told()[told:] == ["【已自动办】私聊「小美测试」：已建定向佣金 + 已回私聊"] and d.auto()["stats"]["done"] == 2
 
 
@@ -811,16 +819,16 @@ def test_a_reply_by_hand_takes_the_waiting_reply_back(d):
 def test_a_newer_reply_for_the_same_chat_replaces_the_one_that_waits(d):
     d.operator_says("托管模式 全自动")
     d.at(NIGHT)
-    reply(d, text="好的老师，明早给您安排")
+    reply(d, text="好的老师，我看一下")
     d.now_look()
     d.step(600)
-    reply(d, text="好的老师，两款都明早安排")
+    reply(d, text="好的老师，我先核对一下")
     d.now_look()
     first, second = d.schedule()
     assert (first["state"], first["reason"]) == (S.CANCELLED, watch.NEWER_WHY) and second["state"] == S.PENDING
     d.at(second["deliver_at"] + 1)
     d.step()
-    assert d.relay.sends_to(HER) == ["好的老师，两款都明早安排"]
+    assert d.relay.sends_to(HER) == ["好的老师，我先核对一下"]
 
 
 def test_switching_the_quiet_hours_off_lets_the_waiting_replies_go_and_manual_drops_them(d):
@@ -838,7 +846,7 @@ def test_switching_the_quiet_hours_off_lets_the_waiting_replies_go_and_manual_dr
     assert d.relay.sends_to(HER) == [OK_TEXT]
 
     d.operator_says("开启静默")
-    reply(d, text="好的老师，明天见")
+    reply(d, text="好的老师，辛苦啦")
     d.now_look()
     assert len(d.schedule(state=S.PENDING)) == 1
     d.operator_says("托管模式 关")
@@ -944,11 +952,11 @@ def test_compact_says_nothing_for_a_success_and_sums_it_up_later(d):
     told = len(d.told())
     reply(d)
     d.now_look()
-    d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，样品安排好啦", "auto_ok": True})),
+    d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，明白啦", "auto_ok": True})),
                          rep("", ("notify_operator", {"text": "顺手看了一下：她的地址和上次一样", "level": "info"})), rep("都办好了")]
     d.step(300)
     d.now_look()
-    assert d.relay.sends_to(HER) == [OK_TEXT, "老师，样品安排好啦"] and len(d.order.ran) == 1
+    assert d.relay.sends_to(HER) == [OK_TEXT, "老师，明白啦"] and len(d.order.ran) == 1
     assert d.told()[told:] == []                                                           # (two closures and a plain report: not a word)
     assert [e["text"] for e in d.auto()["ledger"]] == [
         "【已自动办】私聊「小美测试」：已回私聊", "【已自动办】私聊「小美测试」：已建寄样单 + 已回私聊",

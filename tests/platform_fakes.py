@@ -18,6 +18,8 @@ from pathlib import Path
 XHS_ITEM = "64f1a2b3c4d5e6f7a8b9c0d1"
 XHS_SKU = "64f1a2b3c4d5e6f7a8b9c0d2"
 XHS_BUYER = "5e9a8b7c6d5e4f3a2b1c0d9e"
+XHS_ACTIVITY = "6b00000000000000000000a0"          # a 千帆 activity and its 单品直降 sub-activity (invented)
+XHS_SUB_ACTIVITY = "6b00000000000000000000a1"
 DY_ITEM = "3000000000000000101"
 DY_SKU = "3100000000000000201"
 DY_ITEM2, DY_SKU2, DY_SKU2B = "3000000000000000102", "3100000000000000202", "3100000000000000203"
@@ -80,25 +82,39 @@ FAKE_NODE = textwrap.dedent("""\
 class FakeNode:
     """A fake ``node`` and the three CLI folders it answers for."""
 
-    def __init__(self, root: Path, monkeypatch):
+    def __init__(self, root: Path, monkeypatch, *, python_cli=False):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.path = self.root / "node"
-        self.path.write_text(f"#!{sys.executable}\n" + FAKE_NODE, encoding="utf-8")
-        self.path.chmod(0o755)
+        # Windows cannot execute a shebang script as node. Run each fake CLI
+        # through Python, restoring node's argv and UTF-8 pipe encoding.
+        if python_cli:
+            self.path = Path(sys.executable)
+        else:
+            self.path = self.root / "node"
+            self.path.write_text(f"#!{sys.executable}\n" + FAKE_NODE, encoding="utf-8")
+            self.path.chmod(0o755)
+
+        def write_cli(folder, cli):
+            body = "// fake\n"
+            if python_cli:
+                body = ("import sys\nsys.stdout.reconfigure(encoding='utf-8')\n"
+                        "sys.stderr.reconfigure(encoding='utf-8')\n"
+                        f"sys.argv[:1] = ['node', {cli!r}]\n" + FAKE_NODE)
+            (folder / cli).write_text(body, encoding="utf-8")
+
         self.dirs = {}
         for platform, cli in (("xhs", "bin/xhs.mjs"), ("dy", "bin/dy.mjs"), ("tb", "bin/oc.mjs"), ("jst", "bin/jst.mjs")):
             folder = self.root / f"{platform}-engineering"
             (folder / "bin").mkdir(parents=True)
-            (folder / cli).write_text("// fake\n", encoding="utf-8")
+            write_cli(folder, cli)
             self.dirs[platform] = folder
         (self.dirs["xhs"] / "tools").mkdir()
-        (self.dirs["xhs"] / "tools/dry-execute.mjs").write_text("// fake\n", encoding="utf-8")
+        write_cli(self.dirs["xhs"], "tools/dry-execute.mjs")
         # 微信小店 (weixinshop, 2026-12-07): its folder is there, but only a test that names it configures it
         # (``settings(wx=str(node.wx))``): the other tests' --sync-products stay as they were
         self.wx = self.root / "wx-engineering"
         (self.wx / "bin").mkdir(parents=True)
-        (self.wx / "bin/wx.mjs").write_text("// fake\n", encoding="utf-8")
+        write_cli(self.wx, "bin/wx.mjs")
         self.log = self.root / "node-calls.jsonl"
         self.rules_file = self.root / "node-rules.json"
         self.rules([])
@@ -547,17 +563,43 @@ def plan_row_id(n: int) -> str:
 # The key names and shapes as real answers of 2026-11-25 had them (the coordinator ran them on the operator's machine);
 # every name, number and id is invented.
 
-def xhs_item_prices(*items, not_found=()) -> dict:
+def xhs_sku_of(item: str, n: int = 0) -> str:
+    """The id of an item's ``n``-th SKU in these fakes (24 letters and digits, like 千帆's)."""
+    return f"5c{n:02d}" + item[4:]
+
+
+def xhs_item_prices(*items, not_found=(), skus=None) -> dict:
     """What ``xhs item --item-id=a,b --raw`` prints: ``items`` are ``(item id, min 分, max 分, buyable[, item_name])``;
     inside ``item`` the id is ``item_id`` and the title ``item_name`` (no ``id`` / ``name`` / ``title``); ids it did not
-    find in ``notFound``."""
+    find in ``notFound``.  Each item's SKUs (raw: ``skuId``, ``buyable``, ``basePriceInfo.price`` in 分): one at its min
+    price, unless ``skus`` ({item id: [(price 分, buyable)]}) says them."""
     rows = []
     for i, low, high, buyable, *name in items:
         title = name[0] if name else "测试帽子"
+        own = (skus or {}).get(i) or [(low, True)]
         rows.append({"item": {"item_id": i, "item_name": title, "item_name_with_brand_name": f"测试品牌 {title}",
                               "min_price": low, "max_price": high, "buyable": buyable},
-                     "skus": [{"sku_id": "sku" + i[-6:], "price": low}]})
+                     "skus": [{"skuId": xhs_sku_of(i, n), "itemId": i, "buyable": ok, "basePriceInfo": {"price": price}}
+                              for n, (price, ok) in enumerate(own)]})
     return {"site": "ark", "notFound": list(not_found), "items": rows}
+
+
+def xhs_signup_answer(item: str, *rows, total=None, ok=True) -> dict:
+    """What ``xhs probe --path=/api/edith/campaign/search-signup-target … --execute`` prints (``api``'s report): this
+    item's enrolled rows in the sub-activity, each ``(sku n, status, activity price 元)`` (2: 待审核, 3: 活动中, 6: 撤销报名
+    …); ``total`` the platform's count (the rows', unless given).  An empty answer is ``{"total": 0}`` with no list."""
+    targets = [{"id": f"6b1a{n:04d}" + item[8:], "activity_price": price, "activity_price_tax": {"post_tax": price},
+                "status": status, "pending_cancel": False, "target_type": 1, "target_id": xhs_sku_of(item, sku),
+                "sku_target_info": json.dumps({"item_id": item, "sku_id": xhs_sku_of(item, sku), "goods_price": 570.0,
+                                               "activity_validate_price": price, "buyable": True}),
+                "sub_activity_info": json.dumps({"activity_id": XHS_ACTIVITY})}
+               for n, (sku, status, price) in enumerate(rows)]
+    data = {"total": len(rows) if total is None else total, **({"targets": targets} if rows else {})}
+    return {"executed": True, "site": "ark", "method": "POST",
+            "url": "https://ark.xiaohongshu.com/api/edith/campaign/search-signup-target", "httpStatus": 200,
+            "envelope": {"code": 0, "success": ok, "message": "ok", "ok": ok, "innerOk": None, "login": False,
+                         "riskControl": False},
+            "response": {"success": ok, "msg": "ok", "data": data}, "transport": "page"}
 
 
 def xhs_api_answer(*, http=200, code=0, success=True, msg="ok", ok=None, risk=False, login=False, executed=True) -> dict:

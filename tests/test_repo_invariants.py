@@ -187,6 +187,26 @@ def test_agent_stdlib_only_no_unconditional_third_party_imports():
     assert not violations, "\n".join(violations)
 
 
+def test_office_review_renderer_runs_only_in_the_office_child():
+    """P13: ``office_review.py`` (the visual critic's renderer) is imported by ``office_worker.py`` alone, and only inside the
+    request handler: the libraries it reaches never load in the agent's own process."""
+    violations = []
+    for p in _agent_py_files():
+        tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.ImportFrom) and node.level >= 1:
+                names = [a.name for a in node.names] + ([node.module] if node.module else [])
+            elif isinstance(node, ast.Import):
+                names = [a.name.split(".")[-1] for a in node.names]
+            if "office_review" in names and p.name != "office_worker.py":
+                violations.append(f"{p.relative_to(ROOT)}:{node.lineno} imports office_review")
+    worker = ast.parse((AGENT_DIR / "office_worker.py").read_text(encoding="utf-8"))
+    top = [n for n in worker.body if isinstance(n, ast.ImportFrom) and any(a.name == "office_review" for a in n.names)]
+    assert not top, "office_worker.py must import office_review inside the handler only"
+    assert not violations, "\n".join(violations)
+
+
 def test_agent_python39_syntax_floor():
     violations = []
     for p in _agent_py_files():
@@ -232,10 +252,42 @@ def test_sample_site_strict_csp_no_inline_code():
     assert not re.search(r"\son[a-z]+=", pages, re.I), "inline event handler on*= violates CSP"
 
 
+OPS_DIR = AGENT_DIR / "ops"
+# P14: the approval console reads agent.db and files jobs; it never writes the proposals' tables, never calls an executor,
+# a relay or Proposals' internals, and reaches 「执行」/「取消」 only as a whole line through the operator session's ``turn``.
+FORBIDDEN_OPS_SNIPPETS = (
+    ".operator_line(", "kind.execute(", ".kinds[", ".kinds.get(", ".deliver(", ".upload(", "Relay(", ".relay.", "._approve(", "._do_item(",
+    "._run_item(", "._begin(", "._cancel_bundles(", "proposals._set(", "UPDATE items", "INSERT INTO items",
+    "DELETE FROM items", "UPDATE bundles", "INSERT INTO bundles",
+)
+
+
+def test_ops_console_pages_strict_csp_no_inline_code():
+    pages = (OPS_DIR / "pages.py").read_text(encoding="utf-8")
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", pages, re.I), "inline <script> violates CSP"
+    assert not re.search(r"\sstyle=", pages, re.I), "inline style= violates CSP"
+    assert not re.search(r"\son[a-z]+=", pages, re.I), "inline event handler on*= violates CSP"
+    app = (OPS_DIR / "app.py").read_text(encoding="utf-8")
+    csp = re.search(r'CSP = \((.*?)\)\n', app, re.S).group(1)
+    assert "script-src 'self'" in csp and "style-src 'self'" in csp and "unsafe-" not in csp
+
+
+def test_ops_console_never_executes_or_writes_proposals_itself():
+    violations = []
+    for p in sorted(OPS_DIR.glob("*.py")):
+        txt = p.read_text(encoding="utf-8")
+        for tok in FORBIDDEN_OPS_SNIPPETS:
+            if tok in txt:
+                violations.append(f"ops/{p.name} contains forbidden token {tok!r}")
+    assert not violations, "\n".join(violations)
+    door = (OPS_DIR / "door.py").read_text(encoding="utf-8")
+    assert "session.turn(cmd)" in door and "parse_line(cmd) is None" in door
+
+
 def test_no_pii_secrets_or_machine_paths_in_active_code():
     violations = []
     targets = [
-        *[p for p in AGENT_DIR.rglob("*") if p.is_file() and p.suffix in (".py", ".md")],
+        *[p for p in AGENT_DIR.rglob("*") if p.is_file() and p.suffix in (".py", ".md", ".js", ".css")],
         *[p for p in SAMPLE_SITE_DIR.rglob("*") if p.is_file() and p.suffix in (".py", ".js", ".css")],
         ROOT / "CLAUDE.md",
     ]

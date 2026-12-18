@@ -17,11 +17,14 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import compact, metrics
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
+from .kinds import unlogged
+from .llm import observe_progress
 from .settings import PLAYBOOK_DIR, concurrency_of
 from .words import CARD_MARK
 
@@ -127,8 +130,9 @@ def _text(text: str) -> Dict[str, Any]:
 
 class Session:
     def __init__(self, settings: Any, registry: Any, client: Any, proposals: Any = None, say=print,
-                 session_id: Optional[str] = None, notify: Any = None, scope: Any = None) -> None:
+                 session_id: Optional[str] = None, notify: Any = None, scope: Any = None, max_steps: Optional[int] = None) -> None:
         self.settings, self.registry, self.client, self.proposals = settings, registry, client, proposals
+        self.max_steps = max_steps              # (P13: a fast look's own cap, ``agent.router.fast_max_steps``; None: ``settings.max_steps``)
         self._tool_lock = threading.RLock()
         self._tool_workers = int(concurrency_of(settings)["tool_workers"])
         self._out = say
@@ -145,6 +149,7 @@ class Session:
         self.on_tool: Any = None               # (tool name, args, answer text, error) after every tool call: the WeChat door reads
                                                # what the answers say about the platforms' logins (``health.py``); may be called
                                                # from a tool worker thread, and whatever it raises is dropped
+        self.active_calls: Optional[dict] = None
         self.steps_file = Path(settings.runs_dir) / self.id / "steps.jsonl"
         self.ctx = Ctx(settings=settings, session=self.id, workspace=Path(settings.workspace), proposals=proposals, log=self.log,
                        notify=self._notify, scope=self._scope)
@@ -197,9 +202,30 @@ class Session:
             except OSError:
                 continue
 
+    @contextmanager
+    def _activity(self, stage: str, **fields):
+        """并行工具逐个计时。心跳只带调用标识，完整记录仍由原来的会话日志保存。"""
+        if self.active_calls is None:
+            yield {}
+            return
+        span = secrets.token_hex(8)
+        stamp = {"span": span, "start": round(time.time() * 1000)}
+        row = dict(stamp, session=self.id, turn=self.ctx.turn, stage=stage, **fields)
+        self.active_calls[span] = row
+        try:
+            if stage == "model":
+                with observe_progress(lambda phase: row.update(phase=phase, progress=round(time.time() * 1000))):
+                    yield stamp
+            else:
+                yield stamp
+        finally:
+            self.active_calls.pop(span, None)
+
     def log(self, event: Dict[str, Any]) -> None:
         """One line into steps.jsonl (0600).  Never raises: a full disk must not end the session."""
         line = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "turn": self.ctx.turn, **event}
+        if self.active_calls is not None:
+            line.update(at_ms=round(time.time() * 1000), source=self.ctx.by)
         try:
             with self._tool_lock:
                 fd = os.open(str(self.steps_file), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -226,14 +252,15 @@ class Session:
         self.stats = metrics.blank()
         if operator and self.proposals is not None:
             try:
-                handled = self.proposals.operator_line(self.id, text, say=self.say)
+                with self._activity("handled") as stamp:
+                    handled = self.proposals.operator_line(self.id, text, say=self.say)
             except KeyboardInterrupt as e:       # Ctrl+C in the middle of an execution: what happened to the item is the answer
                 handled = getattr(e, "handled", None)
                 if handled is None:
                     raise
             if handled is not None:
                 self.last_handled = handled
-                self.log({"event": "handled", "note": handled.note})        # (never ``text``: it carries 口令 and links)
+                self.log({"event": "handled", "note": unlogged(handled.note), **stamp})  # (never ``text``, nor the note's 口令 and links)
                 if handled.note:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
                 return clean_terminal(handled.text)
@@ -302,7 +329,7 @@ class Session:
         return card
 
     def _converse(self) -> str:
-        max_steps = self.settings.max_steps
+        max_steps = int(self.max_steps or self.settings.max_steps)
         tools = self.registry.tools()
         for step in range(1, max_steps + 1):
             last = step == max_steps   # the last request may not call tools: it says where things stand
@@ -313,7 +340,8 @@ class Session:
             self._trim()
             started = time.time()
             try:
-                reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
+                with self._activity("model", step=step) as stamp:
+                    reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
             finally:
                 if getattr(self, "_spent", None):
                     self._spent["steps"] += 1
@@ -321,7 +349,7 @@ class Session:
             self.history.append(reply.message)
             timing = getattr(reply, "timing", None) or {}
             metrics.add_usage(self.stats, reply.usage)
-            self.log({"event": "model", "step": step, "text": reply.text,
+            self.log({"event": "model", "step": step, "text": reply.text, **stamp,
                       "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2),
                       **({"timing": timing} if timing else {})})
@@ -418,13 +446,15 @@ class Session:
         name, args, started = call["name"], call["args"], time.time()
         if announce:
             self.say(f"  · {str(name)[:60]}")
+        stamp = {}
         if refuse:
             res = ToolResult("这一轮的次数用完了，这个工具没有执行。", error=True)
         elif isinstance(args, dict) and set(args) == {"_raw"}:
             res = ToolResult(f"给「{name}」的参数不是合法的 JSON，没有执行。请重新给出完整、合法的 JSON 参数。", error=True)
         else:
             try:
-                res = self.registry.call(self.ctx, name, args)
+                with self._activity("tool", name=str(name)[:64]) as stamp:
+                    res = self.registry.call(self.ctx, name, args)
             except Exception as e:   # (Registry.call never raises; a stand-in might)
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
@@ -433,7 +463,7 @@ class Session:
         if getattr(self, "_spent", None):
             self._spent["tools"] += seconds
         self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
-                  "images": block["images"], "seconds": round(seconds, 2)})
+                  "images": block["images"], "seconds": round(seconds, 2), **stamp})
         hook = self.on_tool
         if hook is not None and not refuse:
             try:

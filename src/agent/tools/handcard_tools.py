@@ -28,7 +28,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
-from .. import selfcheck
+from .. import critic, selfcheck
 from .. import settings as agent_settings
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..phones import phone_in
@@ -258,7 +258,13 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
     if not saved:
         raise ToolError("渲染程序没有给出手卡的图：请店主看一下它的设置。")
     # (what the automation goes by, never an attachment: cards made in another 口径 than the one asked for are the operator's to see first)
-    selfcheck.record_handcards(settings, folder, saved, clean=not hc.flagged(made) and not fallback)
+    house = report["config"].get("globals") or {}
+    rate = re.fullmatch(r"(\d{1,2}(?:\.\d+)?)\s*[%％]", str(house.get("commission", "")).strip())
+    standard = bool(rate and 0 < float(rate[1]) <= 25 and float(house.get("discount", 0.9)) >= 0.9
+                    and not made.get("promo_until"))
+    verdict = critic.review_handcards(ctx, folder, saved, made, creator, standard_terms=standard)
+    selfcheck.record_handcards(settings, folder, saved, items=made.get("items") or [],
+                               clean=not hc.flagged(made) and not fallback and not (verdict and verdict["issues"]))
     lines = [f"做好了 {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",
              f"前 {min(SEEN_MAX, len(saved))} 张附在这条回答里给你看" + ("，其余的用 view_image 按路径看。" if len(saved) > SEEN_MAX else "。")
              + "每张都看一遍：卡上红字「待定」的、被截短的，发之前先跟店主说清楚。还没有发给任何人：要发用 propose_wechat_send，files 写这些图的路径。"]
@@ -271,6 +277,7 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
         lines.append("这一批有待定或截短的地方（下面的说明里列了）：不要原样发出去。")
     if made.get("note"):
         lines += ["渲染程序的说明：", made["note"]]
+    lines += critic.answer_lines(settings, verdict)
     return ToolResult("\n".join(lines), images=saved[:SEEN_MAX])
 
 

@@ -110,7 +110,8 @@ def test_both_actions_are_normalised_and_typed():
                                              "creator_platform_id": WX_CREATOR}
     assert platforms.check_action(platforms.check_action(COMMISSION)) == platforms.check_action(COMMISSION)
     assert not set(platforms.WX_ACTIONS) & set(platforms.ACTION_SCHEMA["properties"]["action"]["enum"])
-    assert set(platforms.wx_schema(platforms.ACTION_SCHEMA)["properties"]["action"]["enum"]) == set(platforms.ACTIONS)
+    assert set(platforms.wx_schema(platforms.ACTION_SCHEMA)["properties"]["action"]["enum"]) == (set(platforms.ACTIONS)
+                                                                                       - set(platforms.AGENT_ACTIONS))
     assert platforms.ACTIONS["wx.designated_commission"]["platform"] == "wx"
     assert not platforms.ACTIONS["wx.exclusive_price"]["link"] and not platforms.ACTIONS["wx.designated_commission"]["link"]
 
@@ -121,7 +122,7 @@ def test_both_actions_are_normalised_and_typed():
     ({"creator_platform_id": "wx000000000000000"}, "bad_creator"),        # 17 characters
     ({"creator_platform_id": "wx000000000000000g"}, "bad_creator"),       # not hex
     ({"creator_platform_id": 12}, "bad_creator"),
-    ({"commission_rate": 30}, "over_limit"),                              # the company's cap: 25
+    ({"commission_rate": 31}, "over_limit"),                              # the company's cap: 30
     ({"commission_rate": 0}, "bad_rate"),
     ({"commission_rate": 12.5}, "bad_rate"),
     ({"extra_item_ids": [WX_ITEM]}, "bad_item"),                          # twice

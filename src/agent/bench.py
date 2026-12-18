@@ -96,7 +96,7 @@ CANDIDATES_MAX = 6
 SEEDED = ("dossiers.db", "watch.json", "playbook")   # what a run's home is given of the real one (never ``agent.db``)
 PRICE_KEYS = ("in", "out", "cache_read", "cache_write")
 NO_SEND = "影子运行：这个进程不往微信发任何东西。"
-QUIETED = ("_try_auto_send", "_try_auto_schedule", "_maybe_auto_ack")   # the door's own doing: answered "no" in a shadow look
+QUIETED = ("_try_auto_send", "_maybe_auto_ack")   # the door's own doing: answered "no" in a shadow look
 TEXT_MAX = 6000                                      # characters of one produced text kept in the report
 MOMENTS_MAX = 30
 SCAN_CHATS = 30                                      # recently active chats asked for the moments
@@ -252,7 +252,8 @@ class TimedClient:
         return TimedClient(lighter(), self.calls, self._mono) if callable(lighter) else self
 
     def variant(self, *args: Any, **kwargs: Any) -> "TimedClient":
-        return TimedClient(self._inner.variant(*args, **kwargs), self.calls, self._mono)
+        other = getattr(self._inner, "variant", None)    # (a fast look's: a client without variants is used as it is)
+        return TimedClient(other(*args, **kwargs), self.calls, self._mono) if callable(other) else self
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

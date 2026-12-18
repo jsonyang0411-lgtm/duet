@@ -115,7 +115,7 @@ def test_the_shape_names_her_xiaohongshu_number_and_the_styles_and_the_rate_is_t
     ({**ASK, "styles": [7]}, "bad_styles"),
     ({**ASK, "item_id": XHS_ITEM}, "bad_items"),
     ({**ASK, "creator_platform_id": XHS_BUYER}, "bad_creator"),                 # (a userId: her 小红书号 finds her buyer)
-    ({**ASK, "commission_rate": 30}, "over_limit"),
+    ({**ASK, "commission_rate": 31}, "over_limit"),
     ({**ASK, "items_from": "samples"}, "bad_styles"),                           # (the 口令 shape names no style)
     ({"action": "xhs.direct_plan", "item_id": XHS_ITEM, "creator_platform_id": XHS_NO, "commission_rate": 25,
       "styles": [STYLE1]}, "bad_styles"),                                       # (nor the one-product shape)

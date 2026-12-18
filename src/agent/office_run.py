@@ -29,6 +29,7 @@ from .filelock import oscompat
 from .settings import ROOT
 
 READ_SEC, FILL_SEC = 30.0, 60.0
+REVIEW_SEC = 120.0                        # (the visual critic's review: LibreOffice's start is slow; ``agent.critic.render_sec``)
 MAX_REPLY = 16 * 1024 * 1024
 _KEEP_ENV = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
              "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "LC_CTYPE")
@@ -96,11 +97,15 @@ def pptx_text(path: Path, slides: Any = "") -> str:
     return call({"op": "pptx_text", "path": str(path), "slides": slides}, READ_SEC)["text"]
 
 
-def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pictures: Sequence[dict] = ()) -> dict:
+def fill_xlsx(src: Path, folder: Path, out_name: str, sheet: str, cells: Any, pictures: Sequence[dict] = (),
+              layout: Any = None) -> dict:
     """``office.fill_xlsx`` in the child (the same answer; ``path`` a ``Path`` or None)."""
     office.check_package(Path(src), ".xlsx")
-    done = call({"op": "fill_xlsx", "src": str(src), "folder": str(folder), "out_name": out_name, "sheet": sheet, "cells": cells,
-                 "pictures": [{"cell": p.get("cell"), "path": str(p["path"])} for p in pictures or ()]}, FILL_SEC)
+    request = {"op": "fill_xlsx", "src": str(src), "folder": str(folder), "out_name": out_name, "sheet": sheet, "cells": cells,
+               "pictures": [{"cell": p.get("cell"), "path": str(p["path"])} for p in pictures or ()]}
+    if layout is not None:
+        request["layout"] = layout
+    done = call(request, FILL_SEC)
     return {**done, "path": Path(done["path"]) if done.get("path") else None}
 
 
@@ -118,3 +123,21 @@ def preview_pptx(src: Path, folder: Path) -> dict:
     """``office_pptx.preview_pptx`` in the child (paths and warnings, never the deck changed)."""
     office.check_package(Path(src), ".pptx")
     return call({"op": "preview_pptx", "src": str(src), "folder": str(folder)}, FILL_SEC)
+
+
+def review_xlsx(src: Path, folder: Path, sheet: str = "", cells: Sequence[str] = (), min_picture_px: int = 40,
+                native: bool = True, timeout: float = REVIEW_SEC) -> dict:
+    """``office_review.review_xlsx`` in the child: the review pictures of a filled copy (written in ``folder``) and its faults."""
+    office.check_package(Path(src), ".xlsx")
+    render = max(10.0, float(timeout) - 15.0)
+    return call({"op": "review_xlsx", "src": str(src), "folder": str(folder), "sheet": sheet, "cells": list(cells or ()),
+                 "min_picture_px": int(min_picture_px), "native": bool(native), "timeout": render}, float(timeout))
+
+
+def review_pptx(src: Path, folder: Path, filled: Sequence[str] = (), copies: Sequence[int] = (), template: int = 0,
+                min_picture_px: int = 40, native: bool = True, timeout: float = REVIEW_SEC) -> dict:
+    """``office_review.review_pptx`` in the child: the pages of a filled deck as pictures (in ``folder``) and its faults."""
+    office.check_package(Path(src), ".pptx")
+    return call({"op": "review_pptx", "src": str(src), "folder": str(folder), "filled": list(filled or ()),
+                 "copies": [int(n) for n in copies or ()], "template": int(template or 0),
+                 "min_picture_px": int(min_picture_px), "native": bool(native)}, float(timeout))

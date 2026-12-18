@@ -96,9 +96,27 @@ def test_unknown_numbers_and_items_that_cannot_run_execute_nothing(env, node):
     assert executes(node) == []
 
 
+@pytest.mark.parametrize("rate", [25, 26, 30])
+def test_trust_ceiling_never_blocks_a_special_commission_card(env, node, rate):
+    from src.agent import autonomy, trust
+    preview = dy_designated_preview()
+    row = preview["items"][0]
+    row["detail"] = row["detail"].replace("20%", f"{rate}%")
+    node.rules([rule(["promotion-strategy-create-designated"], preview, execute=False), DONE])
+    propose(env, designated(rate=rate))
+    assert f"{rate}%" in env.proposals.card("s1", env.turn) and not executes(node)
+    verdict = autonomy.evaluate_bundle(env.settings, {"autonomy": {"mode": "full"}}, env.proposals._items(1),
+                                       trusted=trust.UNITS)
+    assert verdict.auto == (rate <= 25)
+    if rate > 25:
+        assert verdict.level == "L2"
+        env.proposals.operator_line("s1", "执行 1")
+        assert len(executes(node)) == 1
+
+
 def test_a_commission_over_the_cap_never_becomes_a_proposal(env, node):
     node.rules([PREVIEW, DONE])
-    out = env.call("propose_platform_action", designated(rate=26))
+    out = env.call("propose_platform_action", designated(rate=31))
     assert out.error and "上限" in out.text and "什么都没做" in out.text
     assert env.rows() == [] and node.calls() == [] and env.proposals.card("s1", env.turn) == ""
 
@@ -370,7 +388,10 @@ def test_a_wx_execution_gets_the_held_lock_for_its_read_back(env, monkeypatch):
     assert "wx0123456789abcdef" not in done.text + done.note + card and "…cdef" in card
 
 
-def test_the_koulin_goes_to_the_operator_and_never_to_the_model(env, monkeypatch):
+def test_the_koulin_goes_to_the_operator_and_to_the_model_but_is_never_stored(env, monkeypatch):
+    """2026-12-16: the 口令 is a promotion code made to be handed out: the model reads it after the 「执行」 (to fill a form,
+    to write her reply) instead of the operator pasting it back; the plan's name and id stay his, and the stored record
+    still keeps no 口令."""
     plan = {"action": "xhs.direct_plan", "creator_platform_id": "xhs_creator_01", "items_from": "samples",
             "commission_rate": "25"}
     rec = env.platforms.record("VERIFIED_SUCCESS")
@@ -382,8 +403,9 @@ def test_the_koulin_goes_to_the_operator_and_never_to_the_model(env, monkeypatch
     assert not out.error, out.text
     done = env.proposals.operator_line("s1", "执行 1")
     assert "口令：KOULIN8899" in done.text and "款数：3" in done.text
-    assert "KOULIN8899" not in done.note and "达人合作7-x" not in done.note and "款数 3" in done.note
-    assert "口令" in done.note and "不在这里" in done.note
+    assert "口令 KOULIN8899" in done.note and "款数 3" in done.note
+    assert "达人合作7-x" not in done.note and "77001" not in done.note
+    assert "计划 ID、计划名已经给运营看了" in done.note and "不在这里" in done.note
     dump = json.dumps(env.rows(), ensure_ascii=False)
     assert "KOULIN8899" not in dump and "口令不记" in dump               # kept as the ledger keeps it
     assert "KOULIN8899" not in "".join(map(str, env.events))

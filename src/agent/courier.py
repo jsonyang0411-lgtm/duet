@@ -64,6 +64,9 @@ def _dossier(settings: Any, creator: str) -> Tuple[List[str], List[str]]:
 def vip_reason(settings: Any, creator: str, sales: Optional[float] = None) -> str:
     """Why this 抖音 creator is a core one ("" when she is not): the words for the card."""
     cfg = sample_logistics_of(settings)
+    from .pipeline import flagged
+    if flagged(settings, creator, "vip"):
+        return "店主在达人跟进中确认核心"
     listed = {_fold(x) for x in cfg["dy_vip_accounts"] if _fold(x)}
     tags = [str(t).strip() for t in cfg["dy_vip_tags"] if str(t).strip()]
     names, notes = _dossier(settings, creator) if (listed or tags) else ([], [])

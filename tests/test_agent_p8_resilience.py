@@ -842,10 +842,25 @@ def test_the_alert_and_the_recovery_are_code_words():
 DOWN_TEXT = "抖店登录失效了（退出码 77）：请在调试 Chrome 里重新登录"
 
 
+def _hhmm(minute):
+    return f"{(minute // 60) % 24:02d}:{minute % 60:02d}"
+
+
+def quiet_hours(door, start_min, end_min):
+    """The quiet hours (on by default, 23:00–08:00 of this computer's clock) from ``start_min`` to ``end_min`` minutes
+    after T0, whatever the time zone: the platform alerts keep them (2026-12-16).  The tests of the alert window put them
+    far from the hours they run through: ``quiet_hours(door, 12 * 60, 20 * 60)``."""
+    at = time.localtime(T0).tm_hour * 60 + time.localtime(T0).tm_min
+    door.settings.config.setdefault("agent", {}).setdefault("autonomy", {})["quiet_hours"] = {
+        "start": _hhmm(at + start_min), "end": _hhmm(at + end_min)}
+
+
 @pytest.fixture
 def hd(tmp_path, monkeypatch):
-    """The door of tests/test_agent_watch.py with a 抖店 read whose login the test takes away and gives back."""
+    """The door of tests/test_agent_watch.py with a 抖店 read whose login the test takes away and gives back (in the day:
+    the quiet hours are put far from T0)."""
     door = Door(tmp_path, monkeypatch, begin=False)
+    quiet_hours(door, 12 * 60, 20 * 60)
     door.dy_up, door.asked = [False], []
     door.registry.add(Tool("platform_read", "读平台", {"type": "object", "properties": {}}, READ,
                            lambda ctx, a: ToolResult("商品 2 款") if door.dy_up[0] else ToolResult(DOWN_TEXT, error=True)))
@@ -922,6 +937,7 @@ def test_an_outage_that_lasts_is_told_again_only_after_two_hours(hd):
 
 def test_the_window_and_the_probe_are_settings(tmp_path, monkeypatch):
     door = Door(tmp_path, monkeypatch, begin=False)
+    quiet_hours(door, 12 * 60, 20 * 60)
     try:
         door.settings.platform_alert_hours, door.settings.platform_probe_minutes = 0.5, 0
         door.registry.add(Tool("platform_read", "读平台", {"type": "object", "properties": {}}, READ,
@@ -970,6 +986,7 @@ def test_the_operators_own_question_that_meets_the_outage_is_answered_not_alerte
 
 
 def test_a_lost_erp_login_is_one_alert_for_every_poll_and_its_return_is_said(sd):
+    quiet_hours(sd, 12 * 60, 20 * 60)
     sd.script.put((77, "", "聚水潭登录过期了，请重新登录"))
     sd.step(MINUTES)
     assert len(sd.told()) == 1 and sd.told()[0].startswith("【平台掉线】聚水潭登录掉了") and sd.w.health.is_down("jst")

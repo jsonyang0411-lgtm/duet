@@ -805,7 +805,8 @@ LINK_ACTIONS = ("dy.designated_commission", "dy.channel_goods")
 ACTION_WORDS = {"jst.sample_order": "寄样单", "xhs.direct_plan": "小红书口令", "jst.return_order": "退样单",
                 "dy.designated_commission": "专属佣金", "dy.channel_goods": "专属链接", "xhs.channel_item": "小红书渠道商品",
                 "dy.creator_invite": "邀约卡片", "tb.campaign": "淘宝推广计划",
-                "wx.designated_commission": "微信小店专属佣金", "wx.exclusive_price": "微信小店专属价"}
+                "wx.designated_commission": "微信小店专属佣金", "wx.exclusive_price": "微信小店专属价",
+                "dy.campaign_apply": "大促报名", "xhs.coupon_replace": "小红书换券"}
 ASSET_WORDS = {"huopan": "货盘", "handcards": "直播手卡", "site_link": "选款链接"}
 HUOPAN_MARK = "货盘"                    # a file of the 货盘 has it in its path (the bot's plan.py ``_assets`` alike)
 # the things a draft could start, in the block's order (「大脑没让办的事」)

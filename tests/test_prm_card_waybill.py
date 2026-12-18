@@ -485,7 +485,7 @@ def test_on_a_waybill_in_the_cards_xml_is_its_line_and_the_fallback_address_is_g
     (card_xml(app="", extra=f'<weappinfo2 no="{WAYBILL2}"/>'), f"[小程序] {TITLE}"),                    # (an attribute)
     (card_xml(title="查快递", kind="5", app="", url=f"https://m.kuaidi100.com/result.jsp?nu={WAYBILL}"),
      f"[链接] 查快递 https://m.kuaidi100.com/result.jsp?nu={WAYBILL}"),                                 # (a link's address)
-])
+], ids=["标题", "描述", "页面路径", "属性", "链接"])
 def test_on_the_number_in_its_title_description_page_path_or_address_is_its_line(clock, tmp_path, made, xml, head):
     backend = Cards()
     b = bot(clock, tmp_path, made, ocr=Ocr(CARD_WORDS), backend=backend)

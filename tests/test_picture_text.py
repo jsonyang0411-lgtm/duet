@@ -94,7 +94,7 @@ def test_a_pictures_words_are_one_line_joined_squeezed_and_cut_at_300(tmp_path):
     ("字" * 290 + "微信abcdefghij", "字" * 290 + "微信…"),            # nor of a 微信号
     ("字" * 296 + "，订单已签收", "字" * 296 + "，订单…"),               # words are cut where they are
     ("a" * 400, "a" * 299 + "…"),                                     # (a run no number could be)
-])
+], ids=["分隔手机号", "连续手机号", "证件", "微信号", "普通文字", "长英文"])
 def test_a_cut_never_falls_inside_a_number_a_wechat_id_or_a_placeholder(words, cut):
     assert P.cut(words, P.TEXT_CHARS) == cut and len(cut) <= P.TEXT_CHARS
     assert P.cut("短的", 300) == "短的"

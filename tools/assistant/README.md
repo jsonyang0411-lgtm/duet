@@ -41,18 +41,41 @@ python -X utf8 tools/assistant/assist.py <命令> …
 
 - `tools/claude_relay/worker.py`（按路径加载，和 worker 自己加载邻居一样）：`HOME_DIR`、`DEFAULTS`、`platform_ledger()`、`save_platform_log`、`invite_context`、`read_prm_db_marker`、`_cli_lock`，还有它加载好的 `platforms`（`src/prm/platforms.py`）和 `draft_context`。
 - 平台命令行在哪、node：`platforms.config(settings)`（worker 的 `config.json` 的 `platforms`）。
-- 一次一个平台命令：`platforms.CliLock(~/.claude-relay/platform/cli.lock)`，和 worker、邀约工具同一把锁；等不到就说「平台命令锁一直被占着」。
+- 助手使用 `platform/cli-jst.lock` 与 Agent 的聚水潭命令互斥，同时兼容旧 worker 的 `platform/cli.lock`。两把锁共用原等待时间，拿不到就停止。
 - 预览：`platforms.preview`（寄样单带 `context["audit"]`：批准是「建好接着审核」）；电话在预览里是〈手机1〉（「预览不带电话」）。
 - 执行：`platforms.execute`，`ledger=worker.platform_ledger()`：同一个执行台账；批准号由这张单本身算（检查过的动作的哈希：她、帽子、收件、快递；`create-again` 再加上预览时她已有的那几张单），同一张单不管预览几次只建一次。上一次确定什么都没写（`written_state` 是 not_done，或者 `settle … not-made`）才用下一个批准号再试。
 - 结果怎么读：`platforms.written_state`（和机器人的 `service.written_state` 是同一个函数：ALREADY_RUN 也算不确定）。
 - 寄样单的说法：`draft_context.order_entry` / `_order_lines` / `STATUS_WORDS` / `WINDOW`；对图单：`draft_context.options` / `tool_problem` / `_tool_env`；看图认款（`match`）：`draft_context.trimmed` / `trimmed_cells` / `_crop_of` / `verdict` / `cell_verdict` / `index_families`（import 来用，不抄一份：门槛和机器人的 worker 一样跟着 `config.json` 走）。
 - 读聊天：`tools/claude_relay/peek.py`（按路径加载）的 `load_settings`（worker 的 `config.json` 的 `relay_url`、`token` / `token_file`）、`Bot`（`check`：`/relay/health` 要有 `chat_peek:1`；`json`；429 等一会儿再问）、`picture` / `record_picture` / `record_rows`；号码的打法是机器人交给自己起草模型的那一套：`src/prm/pii.py` 的 `mask`（〈手机1〉）和 `src/prm/contact.py` 的 `mask_contacts`（按路径加载，放在一个自己的包 `webot_assistant_prm` 里）。机器人说不（开关关着或旧版、名单外、同名、没有这个聊天、连不上、token 不对）各一句话，从不叫人改机器人的 `.env`。
 
+## 线上达人整单按 ERP 编码寄样（P15.2）
+
+保留原有 `creator_platform`、`creator_account` 或 `creator_uid`、`receiver` 和快递规则。下面是寄样模板中与选货有关的字段示例，收件和账号字段按当次核实结果填入。
+
+```json
+{
+  "creator_platform": "xhs",
+  "shop": "erp",
+  "cost_shop": "xhs",
+  "logistics": "ZTO",
+  "hats": [
+    {"code": "A72509032H", "qty": 1, "photo": "图片/1.jpg"},
+    {"code": "A7260727003A-F", "qty": 1, "photo": "图片/2.jpg"},
+    {"code": "A7261118006B-M", "qty": 1, "photo": "图片/3.jpg"}
+  ]
+}
+```
+
+- `shop=erp` 只接受商家编码、数量和可选原图。所有商品都交给聚水潭按 ERP 货品核验。成本店从 `platforms.jst_shops` 单独取 ID，省略 `cost_shop` 时取达人平台店，缺少对应 ID 就停止。
+- 省略 `shop` 且全单仅按编码选货，先查达人平台的本地目录。遇到缺款，整单改走 ERP 只读预览。明确指定来源店或带有店铺商品信息时保留原选择。多 SKU 歧义、店铺实时选择不完整、登录故障、预览被拒均不会触发换货源。不要混用、拆单或改成借样。
+- 预览核对线上身份、快递、归属成本店、每个编码和数量。可用库存不足或未知仍保留在预览中，标注库存风险并等待人工处理。图不全、图库过旧、分数接近、颜色证据不足均不能自动放行。沿用 7 天查重、独享款、重寄、审批和单次执行规则。成本店实际 ID 或默认快递变化后旧指纹失效。回执不一致时先查原单，停止审核和重试。
+- 支持聚水潭 CLI `0217241` 的 `sample-create` 协议。线上寄样走原有申请、审核与读回流程。看到待发货时不能报成已发货。
+
 ## 跨平台店铺商品和独立成本店铺（2026-12-11）
 
 - 旧单子仍完全可用：`hats` 只写编码时按本地目录找，根字段 `shop` 不写就随达人平台；不写 `cost_shop` 时成本店铺沿用商品来源店铺。
 - 抖店目录 / 链接没有这款时，先 `shop-goods <编码> --by item-code --platform all`，选中一款再查 SKU。实时选择的每一顶写 `{"code", "item_id", "title", "sku_id", "photo"?}`，三项商品信息必须一起给，根字段 `shop` 是来源平台（助手建单收 dy / xhs / tb）；预览仍由聚水潭核验商品和 SKU，不凭标题猜。
-- 独立成本店铺写根字段 `"cost_shop": "dy"`（或 xhs / tb），实际 ID 从 `config.json` 的 `platforms.jst_shops` 取。预览分别列「商品来源」和「归属成本店铺」；例如来源 tb、成本 dy、达人仍是 dy。平台 + ID / UID、对图、查重、单人单店、指纹、只预览、执行一次并读回这些约束都不变。
+- 独立成本店铺写根字段 `"cost_shop": "dy"`（或 xhs / tb），实际 ID 从 `config.json` 的 `platforms.jst_shops` 取。预览分别列「商品来源」和「归属成本店铺」；例如来源 tb、成本 dy、达人仍是 dy。按店选货时仍须全单同一来源店，保留对图、查重、指纹和单次执行读回。
 - 旧起草模型的 `ACTION_SCHEMA` 没有 `cost_shop`，实时商品的 `title` 也只由助手 / Agent 的显式选择产生；这条能力不改变旧 worker 的模型协议。
 
 ## 借样单（`preview --loan` / `create --loan`，2026-12-04）
@@ -84,6 +107,30 @@ python -X utf8 tools/assistant/assist.py <命令> …
 （`HER_DAYS_MAX` 天、`HER_PAGES` 页，按她的号），再用这些单预览一次（只在这一次预览里把 `platforms._mine_rows` 换成这些单）：机器人的预览别的一样不变
 （线下达人照旧拒绝、我们寄给她的运单号照旧拒绝），给出的执行计划（她的平台、昵称、号码）照常交给 `platforms.execute`。预览里多一行说读了几页、找到几张；
 全公司的单里也没有：照旧不能建，并说读到了哪儿。退样单的号写成了名字（线下单、借样）：「单子不对」后面说这里建不了、去页面手建。
+
+## 双模型图库同步（P16.1）
+
+安装 v2 发行包后，常驻微信助手默认每 12 小时逐页检查聚水潭新品，夜间逐款核对并按商家编码补店铺封面。只在本机增量构建 CLIP、DINOv2 和颜色索引，统一从 `.webot-v2/current` 选择已校验的版本。原包不改，未核实的结果保留人工复核。单独运行 `assist.py` 只读当前代。店主私聊可说「同步新品」「检查漏款」「最近新品」「重新识别」「图库状态」。低置信补认不改变已确认编码或单据。
+
+- 配置及 Windows 验收、回退见 [Windows 手册第 15 节](../../windows-worker.md)。用图库 Python 跑 `hat_v2_check.py --index 图库目录` 在临时副本做离线自测。不要对 v2 运行 v1 的构建命令。
+- 下列 v1 说明仅适用于单模型版本。
+
+## 单模型识图索引自动刷新（P15.2）
+
+`assist.py` 在 `match`、`return-match`、`sheet` 和寄样预览对图前检查配置的 v1 帽子图库。首次运行、`styles.json` 或 `skus.json` 有变化时，使用 `draft_context.hat_python` 启动后台增量更新。它消费本地目录，不抓取 ERP。模型只读现有缓存，图片优先用本地缓存和相邻 `hat-index-next/images` 的同 URL 图片，缺失时可从受支持的商品图片 CDN 下载。原图不会传给图库服务。多模型版 `hat-index-next` 单独配置为运行目录时，使用自身的向量和模型，跳过 v1 自动刷新。
+
+- 新版结果放在图库的 `.webot-index`，通过 `current` 切换。原始四份索引保持不变。建索引中仍能看原有候选，失败可查 `.webot-index/refresh.log`。失败后按 `draft_context.breaker_min` 限制自动重试频率，也可以按 Windows 手册第 13 节手动检查或重新运行。
+- `agent.hat_auto_refresh=false` 可关闭后台任务，已发布版本仍可用。图库发生变化时不会复用此前的候选，保留店主主动确认过的编码。v1 的三栏对图必须有该款的模特图和该色单品图，并通过款式得分、分差及颜色检验。尺码以聊天或店主明确要求为准。
+- `doctor` 的旧图库试跑只验证工具可调用。当前索引的版本、向量和目标编码须用 `hat_refresh.py --status --check-code` 核验。
+
+## 先核对单品图，再看相似款
+
+`match` 在图库专用进程中逐张比较原图和本地 SKU 照片。按比例补白边后检查整张图的颜色、轮廓和局部差异，可识别部分被压缩、缩放或补白的商品照。候选图依次是原图、模特图和该色单品图。相似度检索仍负责没有同图候选的照片和截图。退样检索继续保留完整的历史订单候选。
+
+- 只按 SKU 图片关联编码。整款主图、商品页拼图不能证明颜色或尺码。多码共图时需按聊天要求或店主确认选码。图像高度一致也只是候选，仍需对图确认。
+- `sheet` 和寄样预览对图重新核对候选。选错时显示原图更接近的编码。缺图、共享照片、旧索引或与模型冲突时提示人工复核。保留原有审批与执行检查。
+- 本地款色目录已收录但向量尚未更新时，可按商品图 URL 的散列名从本图库或相邻 `hat-index-next/images` 读取缓存。此步骤不联网，不复制其他图库的向量，也不保存客户照片的特征。没有 SKU 或照片时先同步资料。
+- 指标适用于同一商品照片的不同导出版本。大幅裁剪、拼图、有遮挡或不同角度的实拍需单独判断，不能据未命中认定无货。
 
 ## 帽子图库的输出怎么读（`sheet`、`match`、`return-match`、预览的对图单，2026-12-04）
 

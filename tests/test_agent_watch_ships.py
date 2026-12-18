@@ -287,6 +287,7 @@ def test_verified_waybill_into_dossier_linked_group_auto_sends_when_private_auto
     d.operator_says("开私信自动")
     d.relay.went.clear()
 
+    d.graduate("send.waybill")
     # 1. Verified waybill into dossier-linked GROUP with auto_ok=True -> auto-sends to GROUP with 2-line receipt!
     d.client.replies += [
         rep("", ("propose_wechat_send", {"chat": GROUP, "text": "老师，样品已发出～\n中通 ZT0000000011", "auto_ok": True})),

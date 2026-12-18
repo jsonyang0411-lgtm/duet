@@ -28,6 +28,9 @@
       "ship_candidate_groups": 2,      # a parcel whose creator has no dossier: this many chats of the most recently active
       "ship_candidate_recent": 50,     # ``ship_candidate_recent`` whose names look like her nickname go to the operator (0 = none)
       "platform_alert_hours": 2,       # a platform whose login is lost is told to the operator once in this many hours
+      "platform_alert_max_hours": 12,  # 2026-12-16: an outage that lasts is told again after 2, 4, 8 … hours, never further
+                                  # apart than this (0 = always ``platform_alert_hours``); never inside the quiet hours: told
+                                  # once when they end if it is still down
       "platform_probe_minutes": 10,    # how often a platform that is down is asked again (read only; 0 = only by what the looks see)
       "read_cache_sec": 45,            # orders / her_orders / returns / products: the same question within these seconds is
                                   # answered from memory (readcache.py; cleared whenever something is carried out; 0 = off)
@@ -58,6 +61,7 @@
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
       "ship_note_days": 14,            # P11: words the operator wants sent with her next waybill (dossier_update on_ship_note)
                                   # wait this many days (1–60), then they are dropped unused
+      "hat_auto_refresh": true,        # P15.2 v1 local refresh / P16.1 v2 background catalogue sync
       "ships_fast_path": true,         # P10: a parcel's news that code can settle alone takes no model turn: nobody to tell it to
                                   # (no dossier / no linked chat: code tells the operator once in 7 days, with the candidate chats
                                   # and 「忽略 尾号」), and a standard 「sent」 for her one linked chat (code checks the chat for the
@@ -73,6 +77,37 @@
                                   # this long (1–72) with 「退样 1A 2C」「认款 1A」「全对」「按推荐」「1B 2A」 (picks.py)
       "sheet_repeat_hours": 24,        # P12: the same pictures in the same chat within this long (0–168; 0 = off) get the
                                   # comparison sheet's answer again, without a new sheet sent to the operator (sheetseen.py)
+      "critic_max_retries": 2,         # P13: a file the visual critic (critic.py) finds wrong is handed back for rework at most
+                                  # this often (0–5); then it goes to the operator with its review pictures and the faults listed
+      "critic": {"enabled": true, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25, "min_stock": 15,
+                 "render_sec": 120, "native": true},
+                                  # P13: what the critic checks: a picture smaller than ``min_picture_px`` on its short side, a
+                                  # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
+                                  # ``commission_pct`` %, a 现货 under ``min_stock`` / repeated / a round ten (0 = no stock
+                                  # check); ``native``: LibreOffice renders the review pictures when it is installed
+      "router": {"enabled": true, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+                 "deep_words": [], "fast_max_chars": 40},
+                                  # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
+                                  # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
+                                  # most ``fast_max_steps`` model requests, ``fast_model`` = "" the same model); files, pictures,
+                                  # forms, cards, links, returns and disputes go ``deep`` (as before, with the critic)
+      "trust": {"window": 20, "min_samples": 15, "approval_pct": 95, "clean_run": 10,
+                "max_error_pct": 15, "consecutive": 2},
+                                  # P16: stricter thresholds only. Only WeChat can accept an application.
+      "memory": {"enabled": true, "max_items": 8, "max_chars": 1200, "digest_at": "18:00",
+                 "daily_limit": 5, "reason_minutes": 5, "poll_sec": 60},
+                                  # P15: only reviewed rules enter looks. Local time, deferred during quiet hours.
+      "ops_console": {"enabled": false, "mode": "wechat_only", "host": "127.0.0.1", "port": 8765, "public_url": "",
+                      "session_hours": 12, "refresh_sec": 5, "remind_minutes": 10, "recent_hours": 6},
+                                  # P14: the private approval console (src/agent/ops/), served by the WeChat door itself.  Off
+                                  # unless ``enabled``; ``host`` is this machine (127.0.0.1) or an address of the home network /
+                                  # Tailscale (never 0.0.0.0, never a public address); ``public_url`` is the address the operator's
+                                  # phone opens (put in the WeChat reminders; "" = http://host:port/ops/).  ``mode``: wechat_only =
+                                  # every card in WeChat as before (the console mirrors them); hybrid = a card is ONE line in WeChat,
+                                  # its pictures and buttons are on the console; console_first = no line per card, one 「【待办 N
+                                  # 条】」 reminder at most every ``remind_minutes``.  「执行 N」「看 N」 in WeChat work in every mode.
+                                  # ``session_hours``: how long a login lasts; ``refresh_sec``: how often the page asks for news;
+                                  # ``recent_hours``: how far back 「最近处理」 goes
     }
 
 ``concurrency.bg_workers`` (P10, 1–4): the looks at parcels and picking-site submissions run on a pool of their own, so they
@@ -105,6 +140,7 @@ Home is the worker's: ``CLAUDE_RELAY_HOME`` or ``~/.claude-relay``.  The agent's
 from __future__ import annotations
 
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -133,11 +169,14 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
                     "stream": True, "stream_idle_sec": 60}
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
-DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
+DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
+            "max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
             # P8 (each one a typed field of ``Settings`` below)
             "continue_on_unverified_independent": True, "signed_hello_skip_days": 7, "ship_candidate_groups": 2,
             "ship_candidate_recent": 50, "platform_alert_hours": 2.0, "platform_probe_minutes": 10,
+            # 2026-12-16 (a typed field too)
+            "platform_alert_max_hours": 12.0,
             # P8.5 (typed fields as well; tools/assistant/assist.py reads the three sheet_* ones out of config.json itself)
             "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0,
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
@@ -145,12 +184,36 @@ DEFAULTS = {"max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days"
             "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                  "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
             # P10 (typed fields too)
-            "ships_fast_path": True, "suppress_stale_on_again": True,
+            "hat_auto_refresh": True, "hat_sync_minutes": 720, "hat_sync_gap_sec": 4, "ships_fast_path": True, "suppress_stale_on_again": True,
             # P11 (a typed field too)
             "ship_note_days": 14,
             # P12 (typed fields too)
-            "card_style": "compact", "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0}
+            "card_style": "compact", "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
+            # P13 (typed fields too): the visual critic and the fast / deep tracks
+            "critic_max_retries": 2,
+            "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
+                       "render_sec": 120.0, "native": True},
+            "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+                       "deep_words": [], "fast_max_chars": 40},
+            "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
+                         "cooldown_hours": 24, "daily_limit": 10, "try_followup_hours": 48,
+                         "try_until_hours": 72, "return_remind_days": 14, "review_hours": 48,
+                         "risk_count": 2, "min_stock": 1, "list_hours": 24,
+                         "morning": True, "morning_at": "09:00", "evening": True, "evening_at": "21:00"},
+            "trust": {"window": 20, "min_samples": 15, "approval_pct": 95, "clean_run": 10,
+                      "max_error_pct": 15, "consecutive": 2},
+            "memory": {"enabled": True, "max_items": 8, "max_chars": 1200, "digest_at": "18:00",
+                       "daily_limit": 5, "reason_minutes": 5, "poll_sec": 60},
+            # P14 (a typed field too): the private approval console
+            "ops_console": {"enabled": False, "mode": "wechat_only", "host": "127.0.0.1", "port": 8765, "public_url": "",
+                            "session_hours": 12, "refresh_sec": 5, "remind_minutes": 10, "recent_hours": 6}}
 SAMPLE_LOGISTICS_DEFAULTS: Dict[str, Any] = DEFAULTS["sample_logistics"]
+CRITIC_DEFAULTS: Dict[str, Any] = DEFAULTS["critic"]
+ROUTER_DEFAULTS: Dict[str, Any] = DEFAULTS["router"]
+OPS_CONSOLE_DEFAULTS: Dict[str, Any] = DEFAULTS["ops_console"]
+OPS_MODES = ("wechat_only", "hybrid", "console_first")   # P14: agent.ops_console.mode
+CRITIC_RETRIES_MAX = 5
+WORDS_MAX = 60                                       # (router.fast_words / deep_words: at most this many, each 1–20 characters)
 SAMPLE_TIERS = ("dy_vip", "dy", "xhs", "default")    # the couriers of ``agent.sample_logistics`` (``dy_vip`` may be "")
 RETURN_ADDRESS_MAX = 400
 _COURIER = re.compile(r"^[A-Za-z0-9_.\-]{1,30}$")   # a courier code of 聚水潭 (SF, ZTO …), as ``platforms.jst_logistics`` writes them
@@ -218,11 +281,15 @@ class Settings:
     preview_minutes: int
     keep_days: int
     workspace: Path
+    stock_max_delta: int = 500
+    stock_max_rows: int = 50
+    stock_read_seconds: int = 900
     continue_on_unverified_independent: bool = True    # proposals._approve: independent items go on past an unverified one
     signed_hello_skip_days: int = 7                    # ships.signed_skip: how far back her chat is read (0 = off)
     ship_candidate_groups: int = 2                     # ships.candidates: how many chats are suggested (0 = off)
     ship_candidate_recent: int = 50                    # … out of this many recently active chats
     platform_alert_hours: float = 2.0                  # health.PlatformHealth: one alert per platform in this window
+    platform_alert_max_hours: float = 12.0             # … that doubles while the outage lasts, up to this (0 = no doubling)
     platform_probe_minutes: int = 10                   # … and how often a platform that is down is asked again (0 = never)
     read_cache_sec: float = 45.0                       # assist_tools.run_cached: the page-walking reads' short memory (0 = off)
     sheet_fast_sec: float = 60.0                       # assist.py sheet: the hat index's time for every 6 rows (0 = no local sheet)
@@ -233,12 +300,22 @@ class Settings:
     rate_requeue_sec: Tuple[float, float] = (60.0, 120.0)   # watch._requeue_rate: the window a rate-limited look waits in
     rate_requeue_max: int = 10                         # … and how often in a row (0 = never)
     sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
+    hat_auto_refresh: bool = True
+    hat_sync_minutes: int = DEFAULTS["hat_sync_minutes"]
+    hat_sync_gap_sec: int = 4
     ships_fast_path: bool = True                       # watch._ships_fast: a parcel's news code settles alone takes no model turn
     suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
     ship_note_days: int = 14                           # dossier_update(on_ship_note): how long the words wait for her next waybill
     card_style: str = "compact"                        # P12: compact = cards without what they say twice; verbose = as before
     quick_answer_hours: float = 24.0                   # picks.py: how long a sheet's map / a decision card can be answered
     sheet_repeat_hours: float = 24.0                   # sheetseen.py: the same pictures in one chat get no new sheet (0 = off)
+    critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
+    critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
+    router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
+    pipeline: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["pipeline"]))
+    trust: Dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["trust"]))
+    memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
+    ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
 
     @property
     def agent_home(self) -> Path:
@@ -516,6 +593,212 @@ def sample_logistics_of(settings: Any) -> Dict[str, Any]:
     return out
 
 
+def check_critic(section: Any) -> None:
+    """``agent.critic`` as config.json wrote it (P13); ``SettingsError`` saying what to change."""
+    where = "config.json 的 agent.critic"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(CRITIC_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    for key in ("enabled", "native"):
+        if key in section and not isinstance(section[key], bool):
+            raise SettingsError(f"{where}.{key} 要是 true 或 false")
+    _int(section.get("min_picture_px"), 40, 8, 400, "critic.min_picture_px")
+    _int(section.get("min_stock"), 15, 0, 100000, "critic.min_stock")
+    for key, low, high, words in (("live_discount", 0.5, 1.0, "0.5 到 1 的小数（直播价至少是日常价的几成：0.9 = 9 折）"),
+                                  ("commission_pct", 0, 100, "0 到 100 的数字（店里的佣金口径，百分比：25 = 25%）"),
+                                  ("render_sec", 20, 600, "20 到 600 的秒数（出一张审阅图最多等多久）")):
+        value = section.get(key)
+        if value is not None and (not _real(value) or not low <= value <= high):
+            raise SettingsError(f"{where}.{key} 要是 {words}")
+
+
+def critic_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.critic``: the defaults with what the settings object holds over them.  A section that does not
+    pass ``check_critic`` counts as not written (the safe defaults: the critic on)."""
+    written = getattr(settings, "critic", None)
+    try:
+        check_critic(written if written is not None else {})
+    except SettingsError:
+        written = {}
+    return {**CRITIC_DEFAULTS, **(written or {})}
+
+
+def critic_retries(settings: Any) -> int:
+    """``agent.critic_max_retries`` of a settings object (the default for one without it, or with a value out of range)."""
+    value = getattr(settings, "critic_max_retries", DEFAULTS["critic_max_retries"])
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= CRITIC_RETRIES_MAX:
+        return int(DEFAULTS["critic_max_retries"])
+    return value
+
+
+def _words(value: Any) -> bool:
+    return (isinstance(value, list) and len(value) <= WORDS_MAX
+            and all(isinstance(x, str) and 1 <= len(x.strip()) <= 20 for x in value))
+
+
+def check_router(section: Any) -> None:
+    """``agent.router`` as config.json wrote it (P13); ``SettingsError`` saying what to change."""
+    where = "config.json 的 agent.router"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(ROUTER_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    if "enabled" in section and not isinstance(section["enabled"], bool):
+        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    if section.get("fast_thinking", "off") not in THINKING_LEVELS:
+        raise SettingsError(f"{where}.fast_thinking 只能是 off（不想，最快）、low（少想一点）或 default（跟平时一样）")
+    _int(section.get("fast_max_steps"), 4, 2, 20, "router.fast_max_steps")
+    _int(section.get("fast_max_chars"), 40, 4, 200, "router.fast_max_chars")
+    model = section.get("fast_model", "")
+    if not isinstance(model, str) or len(model) > 80 or re.search(r"[\x00-\x1f\x7f\s]", model):
+        raise SettingsError(f"{where}.fast_model 要是模型的名字（跟 provider 同一家，不带空格），或者留空（跟 provider.model 一样）")
+    for key in ("fast_words", "deep_words"):
+        if key in section and not _words(section[key]):
+            raise SettingsError(f"{where}.{key} 要是字的列表（最多 {WORDS_MAX} 个，每个 1 到 20 个字）")
+
+
+def router_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.router``: the defaults with what the settings object holds over them (lists copied).  A section
+    that does not pass ``check_router`` counts as not written."""
+    written = getattr(settings, "router", None)
+    try:
+        check_router(written if written is not None else {})
+    except SettingsError:
+        written = {}
+    return {k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(written or {})}.items()}
+
+
+def ops_host_ok(host: Any) -> bool:
+    """P14: may the console listen on ``host``?  ``localhost`` or an address literal of this machine (loopback), the home
+    network (10/8, 172.16/12, 192.168/16, IPv6 fc00::/7) or Tailscale (100.64.0.0/10); never 0.0.0.0 / ``::`` (every
+    address at once) and never a public one."""
+    if not isinstance(host, str) or not host or len(host) > 64:
+        return False
+    return host.strip().lower() == "localhost" or ops_address_ok(host)
+
+
+OPS_NETWORKS = tuple(ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                       "100.64.0.0/10", "::1/128", "fc00::/7"))
+
+
+def ops_address_ok(value: Any) -> bool:
+    """P14: is ``value`` an address of this machine, the home network or Tailscale (``OPS_NETWORKS``, nothing wider: not the
+    documentation or link-local ranges Python also calls private)?  An IPv4 address written as IPv6 counts as itself."""
+    try:
+        addr = ipaddress.ip_address(str(value or "").strip())
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in OPS_NETWORKS if net.version == addr.version)
+
+
+def _ops_url_ok(url: Any) -> bool:
+    if url == "":
+        return True
+    if not isinstance(url, str) or len(url) > 200 or re.search(r"[\x00-\x20\x7f]", url):
+        return False
+    parts = urlparse(url)
+    return parts.scheme in ("http", "https") and bool(parts.hostname) and not parts.username and not parts.password \
+        and not parts.query and not parts.fragment
+
+
+def trust_config(section: Any) -> Dict[str, int]:
+    """Trust thresholds may be tightened. Config never names a graduated unit."""
+    if not isinstance(section, dict) or set(section) - set(DEFAULTS["trust"]):
+        raise SettingsError("config.json 的 agent.trust 要是一个对象，且只能包含已知配置项")
+    cfg = {}
+    for name, low, high in (("window", 15, 100), ("min_samples", 15, 100), ("approval_pct", 95, 100),
+                            ("clean_run", 10, 100), ("max_error_pct", 0, 15), ("consecutive", 1, 2)):
+        cfg[name] = _int(section.get(name), DEFAULTS["trust"][name], low, high, "trust." + name)
+    if cfg["clean_run"] > cfg["min_samples"]:
+        raise SettingsError("config.json 的 agent.trust.clean_run 不得大于 min_samples")
+    if cfg["window"] < cfg["min_samples"]:
+        raise SettingsError("config.json 的 agent.trust.window 不得小于 min_samples")
+    return cfg
+
+
+def pipeline_config(section: Any) -> Dict[str, Any]:
+    base = DEFAULTS["pipeline"]
+    if not isinstance(section, dict) or set(section) - set(base):
+        raise SettingsError("config.json 的 agent.pipeline 只能包含已知配置项")
+    cfg = {**base, **section}
+    for name in ("enabled", "morning", "evening"):
+        if not isinstance(cfg[name], bool):
+            raise SettingsError(f"agent.pipeline.{name} 要是 true 或 false")
+    for name in ("morning_at", "evening_at"):
+        if not isinstance(cfg[name], str) or not _HHMM.fullmatch(cfg[name]):
+            raise SettingsError(f"agent.pipeline.{name} 要写成 HH:MM")
+        cfg[name] = cfg[name].zfill(5)
+    if cfg["morning_at"] >= cfg["evening_at"]:
+        raise SettingsError("agent.pipeline 早报时间要早于晚报")
+    for key, low, high in (("poll_sec", 10, 600), ("batch_size", 1, 20), ("check_hours", 1, 12),
+                           ("cooldown_hours", 1, 168), ("daily_limit", 1, 100), ("try_followup_hours", 1, 168),
+                           ("try_until_hours", 2, 336), ("return_remind_days", 1, 365), ("review_hours", 1, 168),
+                           ("risk_count", 2, 20), ("min_stock", 1, 10000), ("list_hours", 1, 72)):
+        if cfg[key] is None:
+            raise SettingsError(f"agent.pipeline.{key} 不能为空")
+        _int(cfg[key], base[key], low, high, "pipeline." + key)
+    if cfg["try_followup_hours"] >= cfg["try_until_hours"] or cfg["try_until_hours"] >= cfg["return_remind_days"] * 24:
+        raise SettingsError("agent.pipeline 请按试戴开始、试戴截止、催退的先后设置时间")
+    return cfg
+
+
+def memory_config(section: Any) -> Dict[str, Any]:
+    where = "config.json 的 agent.memory"
+    if not isinstance(section, dict) or set(section) - set(DEFAULTS["memory"]):
+        raise SettingsError(f"{where} 要是一个对象，且只能包含已知配置项")
+    cfg = {**DEFAULTS["memory"], **section}
+    if not isinstance(cfg["enabled"], bool):
+        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    if not isinstance(cfg["digest_at"], str) or not _HHMM.fullmatch(cfg["digest_at"]):
+        raise SettingsError(f"{where}.digest_at 要写成 HH:MM")
+    for name, low, high in (("max_items", 1, 8), ("max_chars", 1, 1200), ("daily_limit", 1, 5),
+                            ("reason_minutes", 5, 10), ("poll_sec", 5, 600)):
+        cfg[name] = _int(cfg[name], DEFAULTS["memory"][name], low, high, "memory." + name)
+    return cfg
+
+
+def check_ops_console(section: Any) -> None:
+    """``agent.ops_console`` as config.json wrote it (P14); ``SettingsError`` saying what to change."""
+    where = "config.json 的 agent.ops_console"
+    if not isinstance(section, dict):
+        raise SettingsError(f"{where} 要是一个对象")
+    unknown = sorted(set(section) - set(OPS_CONSOLE_DEFAULTS))
+    if unknown:
+        raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
+    if "enabled" in section and not isinstance(section["enabled"], bool):
+        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    if section.get("mode", "wechat_only") not in OPS_MODES:
+        raise SettingsError(f"{where}.mode 只能是 wechat_only（卡照旧全发微信）、hybrid（微信一行提醒，工作台看图点按钮）"
+                            "或 console_first（只在工作台审批，微信隔一阵提醒一次待办）")
+    if "host" in section and not ops_host_ok(section["host"]):
+        raise SettingsError(f"{where}.host 只能是本机（127.0.0.1）或家里内网 / Tailscale 的地址（10.x、192.168.x、100.x …），"
+                            "不能是 0.0.0.0，也不能是公网地址")
+    _int(section.get("port"), 8765, 1024, 65535, "ops_console.port")
+    if not _ops_url_ok(section.get("public_url", "")):
+        raise SettingsError(f"{where}.public_url 要是 http:// 或 https:// 开头的地址（手机上打开工作台用的，不带账号密码和 ? 后面的东西），"
+                            "或者留空")
+    _int(section.get("session_hours"), 12, 1, 168, "ops_console.session_hours")
+    _int(section.get("refresh_sec"), 5, 2, 120, "ops_console.refresh_sec")
+    _int(section.get("remind_minutes"), 10, 1, 240, "ops_console.remind_minutes")
+    _int(section.get("recent_hours"), 6, 1, 72, "ops_console.recent_hours")
+
+
+def ops_console_of(settings: Any) -> Dict[str, Any]:
+    """The effective ``agent.ops_console``: the defaults with what the settings object holds over them.  A section that does
+    not pass ``check_ops_console`` counts as not written (the safe defaults: the console off)."""
+    written = getattr(settings, "ops_console", None)
+    try:
+        check_ops_console(written if written is not None else {})
+    except SettingsError:
+        written = {}
+    return {**OPS_CONSOLE_DEFAULTS, **(written or {})}
+
+
 def load(config_file: Optional[Path] = None) -> Settings:
     base = home()
     path = Path(config_file) if config_file else base / "config.json"
@@ -576,6 +859,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
     alert_hours = section.get("platform_alert_hours")
     if alert_hours is not None and (not _real(alert_hours) or not 0 <= alert_hours <= 48):
         raise SettingsError("config.json 的 agent.platform_alert_hours 要是 0 到 48 的小时数（0 = 每次都提醒）")
+    alert_max = section.get("platform_alert_max_hours")
+    if alert_max is not None and (not _real(alert_max) or not 0 <= alert_max <= 72):
+        raise SettingsError("config.json 的 agent.platform_alert_max_hours 要是 0 到 72 的小时数（0 = 不拉长，一直按 "
+                            "platform_alert_hours 的间隔提醒）")
     seconds = {}
     for key, low, high, unit in (("read_cache_sec", 0, 600, "秒（0 = 不记）"), ("sheet_fast_sec", 0, 900, "秒（0 = 不限时、不出本地简版）"),
                                  ("sheet_fetch_timeout_sec", 1, 30, "秒")):
@@ -610,13 +897,28 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if style is not None and style not in CARD_STYLES:
         raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列）")
     switches = {}
-    for key in ("ships_fast_path", "suppress_stale_on_again"):
+    for key in ("ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
         value = section.get(key)
         if value is not None and not isinstance(value, bool):
             raise SettingsError(f"config.json 的 agent.{key} 要是 true 或 false")
         switches[key] = DEFAULTS[key] if value is None else value
+    critic = section.get("critic")
+    if critic is not None:
+        check_critic(critic)
+    router = section.get("router")
+    if router is not None:
+        check_router(router)
+    ops = section.get("ops_console")
+    if ops is not None:
+        check_ops_console(ops)
+    provider = provider_of(config)
+    if (router or {}).get("fast_thinking") == "low" and provider["max_tokens"] <= THINKING_BUDGET_MIN:
+        raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{THINKING_BUDGET_MIN}）：router.fast_thinking 写了 low")
     return Settings(
-        home=base, config=config, config_file=path, provider=provider_of(config),
+        home=base, config=config, config_file=path, provider=provider,
+        stock_max_delta=_int(section.get("stock_max_delta"), DEFAULTS["stock_max_delta"], 1, 10000000, "stock_max_delta"),
+        stock_max_rows=_int(section.get("stock_max_rows"), DEFAULTS["stock_max_rows"], 1, 100, "stock_max_rows"),
+        stock_read_seconds=_int(section.get("stock_read_seconds"), DEFAULTS["stock_read_seconds"], 30, 3600, "stock_read_seconds"),
         max_steps=_int(section.get("max_steps"), DEFAULTS["max_steps"], 1, 200, "max_steps"),
         preview_minutes=_int(section.get("preview_minutes"), DEFAULTS["preview_minutes"], 1, 240, "preview_minutes"),
         keep_days=_int(section.get("keep_days"), DEFAULTS["keep_days"], 1, 365, "keep_days"),
@@ -629,6 +931,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
         ship_candidate_recent=_int(section.get("ship_candidate_recent"), DEFAULTS["ship_candidate_recent"], 1, 200,
                                    "ship_candidate_recent"),
         platform_alert_hours=float(DEFAULTS["platform_alert_hours"] if alert_hours is None else alert_hours),
+        platform_alert_max_hours=float(DEFAULTS["platform_alert_max_hours"] if alert_max is None else alert_max),
         platform_probe_minutes=_int(section.get("platform_probe_minutes"), DEFAULTS["platform_probe_minutes"], 0, 240,
                                     "platform_probe_minutes"),
         read_cache_sec=seconds["read_cache_sec"], sheet_fast_sec=seconds["sheet_fast_sec"],
@@ -641,6 +944,16 @@ def load(config_file: Optional[Path] = None) -> Settings:
         ship_note_days=_int(section.get("ship_note_days"), DEFAULTS["ship_note_days"], 1, 60, "ship_note_days"),
         card_style=DEFAULTS["card_style"] if style is None else style,
         quick_answer_hours=hours["quick_answer_hours"], sheet_repeat_hours=hours["sheet_repeat_hours"],
+        critic_max_retries=_int(section.get("critic_max_retries"), DEFAULTS["critic_max_retries"], 0, CRITIC_RETRIES_MAX,
+                                "critic_max_retries"),
+        critic={**CRITIC_DEFAULTS, **(critic or {})},
+        router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
+        pipeline=pipeline_config(section.get("pipeline", {})),
+        trust=trust_config(section.get("trust", {})),
+        memory=memory_config(section.get("memory", {})),
+        ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},
+        hat_sync_minutes=_int(section.get("hat_sync_minutes"), DEFAULTS["hat_sync_minutes"], 30, 720, "hat_sync_minutes"),
+        hat_sync_gap_sec=_int(section.get("hat_sync_gap_sec"), 4, 3, 30, "hat_sync_gap_sec"),
         **switches)
 
 

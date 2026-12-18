@@ -93,14 +93,16 @@ def test_a_filled_excel_is_listed_on_the_card_with_its_writes_in_full_and_its_pi
 
 
 def test_a_filled_deck_is_listed_too_with_its_texts_in_full_and_its_picture(v):
+    v.settings.critic_max_retries = 0           # (P13: 300 characters overflow the box: the critic's verdict goes along flagged at once)
     long_text = "卖点" * 150
     got = v.call("pptx_fill", path="文件/手卡.pptx", out_name="手卡成品", fills=[
         {"shape": "s2#2", "text": long_text}, {"shape": "s2#5", "cell": "r2c3", "text": "黑色"}, {"shape": "s2#6", "picture": "图片/红.png"}])
     assert not got.error, got.text
-    v.propose(HER, "手卡好了", ["outbox/手卡成品.pptx"])
+    assert not v.propose(HER, "手卡好了", ["outbox/手卡成品.pptx"]).error
     text = card(v)
     assert "这份文件是从「手卡.pptx」填出来的，改了 3 处：" in text and long_text in text and "r2c3: (空) → 「黑色」" in text
     assert "图片换成 红.png" in text and "图：图片/红.png" in text
+    assert "⚠ 视觉自检" in text and "s2#2 字装不下" in text and v.item()["payload"]["auto_ok"] is False
 
 
 def test_only_the_first_30_writes_are_listed_in_full_and_the_rest_counted_and_the_file_to_be_opened(v):

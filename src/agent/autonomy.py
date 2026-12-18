@@ -4,15 +4,15 @@
 ``autonomy``: 「托管模式 全自动 / 半自动 / 关」「开启静默」「静默 23:00-08:00」…) say how far it goes:
 
 * ``manual``: nothing runs by itself; every proposal is a card that waits for 「执行 N」.
-* ``semi`` (the default; what the door did before): ``autosend.can_auto_send`` decides, word for word as before: one routine
-  reply, with the private / group switch on.
+* Semi requires the usual private/group switch and a graduated reply unit.
+* Even in full mode every item must have graduated separately (trust.py).
 * ``full``: ``evaluate_bundle`` sorts a look's bundle into
 
   - **L0**: only replies, each of them routine (the model marked it, no chat warning, no blocked word, files only from the
-    shop's ``assets/`` or cards ``handcard_make`` rendered without a red 「待定」 or a cut line): sent.
-  - **L1**: also a standard write: a sample order (not a second one within 7 days, not a loan, at most N hats, an allowed
+    shop's assets or clean reviewed handcards and spreadsheets): sent.
+  - **L1**: also a standard write: a sample order (not a second one within 7 days, not a loan, at most five hats, an allowed
     courier (``allowed_express``, and the ones ``agent.sample_logistics`` chooses by itself unless that list was written
-    in config.json), every picture matched (a submission of the picking site needs none), nothing on the card that asks for a second
+    in config.json), every picture matched (including submissions from the picking site), nothing on the card that asks for a second
     look), a return order, a platform action of the allowed list at no more than the allowed commission.  The door carries the
     items out in the card's order and stops at the first that is not ``done`` (the reply that would have announced it is NOT
     sent; the operator gets what happened and the rest of the card).
@@ -29,13 +29,15 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from . import courier, scheduler, selfcheck
+from . import courier, critic, scheduler, selfcheck
 from .autosend import can_auto_send, policy_of, send_block_reason, status_line
 from .proposals import _FULL
-from .settings import AUTONOMY_MODES, RECEIPT_MODES, autonomy_of, autonomy_written
+from .settings import AUTONOMY_MODES, RECEIPT_MODES, autonomy_of, autonomy_written, return_address_of
 from .words import framed
 
 L0, L1, L2 = "L0", "L1", "L2"
@@ -49,6 +51,7 @@ ACTION_WORDS = {"dy.designated_commission": "已建定向佣金", "dy.channel_go
 ORDER_WORDS = {"jst.sample_order": "已建寄样单", "jst.return_order": "已建退样单", "jst.loan_order": "已建借样单"}
 CUSTOM_TERMS = ("price", "sku_price", "stock_per_sku", "coupon_discount")     # a platform action with terms of its own: his to read
 WHY = {
+    "untrusted": "这类动作尚未转正，等你确认", "nonstandard": "不属于可转正的标准动作",
     "empty": "卡上没有东西", "manual": "托管模式关着", "need_decision": "这一轮有要你拍板的提醒", "has_notices": "这一轮有给你的提醒",
     "too_many_items": "一张卡上的项太多", "not_proposed": "卡上有一项已经不在等了", "first_look": "第一次看的聊天",
     "scheduled": "定时发送要你确认一次", "model_not_auto_ok": "助手没把这条回复标成常规回复", "chat_warning": "卡上有聊天对不上的提醒",
@@ -56,8 +59,10 @@ WHY = {
     "allow_repeat": "包含她曾寄过的商品（已启用 allowRepeat）",
     "too_many_hats": "顶数超过自动上限", "express": "快递不在自动白名单里", "sheet_unmatched": "对图单没有全部对上",
     "spec_unreadable": "单子文件读不了", "sample_off": "寄样单没开自动", "return_off": "退样单没开自动", "platform_off": "平台动作没开自动",
+    "sample_risk": "达人连续持样未播或无法核实风险，须人工审批",
     "order_kind": "认不出是哪一种单", "commission_over": "佣金超过自动上限", "commission_unknown": "佣金比例读不出",
     "custom_terms": "带了自定的价格 / 库存 / 折扣", "site_review": "选款网站的提交先给你看", "ships_off": "发货通知没开自动",
+    "campaign": "建好的渠道品还要报大促（立减），先给你看",
 }
 
 
@@ -122,33 +127,46 @@ def _send_why(settings: Any, eff: dict, pol: dict, it: dict, first_look: bool, b
         return "first_look"
     if by == "ships" and not pol.get("allow_ships_auto", True):
         return "ships_off"
-    clean = (lambda f: selfcheck.clean_handcard(settings, f.get("path"), f.get("sha256"))) if eff["allow_outbox_clean_handcards"] else None
+
+    def clean(f):
+        kind = _reviewed(settings, f)
+        return kind == "xlsx" or (kind == "handcard" and eff["allow_outbox_clean_handcards"])
+
     return send_block_reason(pol, it, file_ok=clean, more_patterns=eff["block_patterns"])
 
 
-def _order_why(settings: Any, eff: dict, it: dict, by: str) -> str:
+def _order_why(settings: Any, eff: dict, it: dict) -> str:
     payload = it.get("payload") or {}
     action, sample = payload.get("action"), eff["allow_auto_sample_order"]
     if action == "jst.return_order":
+        if payload.get("command") != "create" or payload.get("allow_repeat"):
+            return "order_kind"
         return "" if eff["allow_auto_return_order"] and not payload.get("loan") else "return_off"
     if payload.get("loan") or action == "jst.loan_order":
-        if not sample["allow_loan"]:
-            return "loan"
+        return "loan"
     elif action != "jst.sample_order":
         return "order_kind"
     if not sample["enabled"]:
         return "sample_off"
-    if payload.get("command") != "create" and not sample["allow_repeat_within_7d"]:
+    if payload.get("command") != "create":
         return "repeat_7d"
     try:
         spec = json.loads((Path(settings.workspace) / str(payload.get("spec") or "")).read_text(encoding="utf-8"))
         hats = spec["hats"]
-        count = sum(int(h.get("qty") or 1) for h in hats)
+        counts = [h.get("qty", 1) for h in hats]
+        if any(type(n) is not int or n <= 0 for n in counts):
+            return "spec_unreadable"
+        count = sum(counts)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return "spec_unreadable"
+    from .pipeline import flagged
+    if flagged(settings, spec.get("creator_account") or spec.get("creator_uid") or payload.get("creator"), "risk"):
+        return "sample_risk"
+    if spec.get("loan") or spec.get("action") == "jst.loan_order":
+        return "loan"
     if payload.get("allow_repeat") or spec.get("allow_repeat"):
         return "allow_repeat"                              # (P11: a product she was sent before: always his 「执行」, never alone)
-    if not hats or count > int(sample["max_items_per_order"]):
+    if not hats or count > min(5, int(sample["max_items_per_order"])):
         return "too_many_hats"
     express = {str(x).upper() for x in sample["allowed_express"]}
     if "allowed_express" not in (autonomy_written(settings).get("allow_auto_sample_order") or {}):
@@ -156,9 +174,8 @@ def _order_why(settings: Any, eff: dict, it: dict, by: str) -> str:
                                                            # standard too, unless config.json wrote its own narrower list)
     if str(spec.get("logistics") or "ZTO").upper() not in express:
         return "express"
-    if sample["require_all_matched"] and by != "sites" and not payload.get("loan") \
-            and not any(str(line).strip().startswith("对图单：全部") for line in it.get("lines") or []):
-        return "sheet_unmatched"                           # (a submission of the picking site names its hats by code: no picture to match)
+    if not any(str(line).strip() == f"对图单：全部 {len(hats)} 顶对得上" for line in it.get("lines") or []):
+        return "sheet_unmatched"
     return ""
 
 
@@ -171,17 +188,107 @@ def _platform_why(eff: dict, it: dict) -> str:
     if action.get("action") not in cfg["actions"]:
         return f"action:{action.get('action')}"
     rate = action.get("commission_rate")
-    if rate is not None:
-        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate != rate:
+    # PlatformKind normalises a validated rate to text. Compare exactly, including fractional specials.
+    run = it.get("run") if isinstance(it.get("run"), dict) else {}
+    rates = [rate] if rate is not None or action.get("action") in ("dy.designated_commission", "xhs.direct_plan") else []
+    for key in ("items", "add"):
+        for entry in run.get(key) or []:
+            if isinstance(entry, dict) and "rate" in entry:
+                rates.append(entry["rate"])
+    for value in rates:
+        if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]+)?", str(value)) or Decimal(str(value)) <= 0:
             return "commission_unknown"
-        if rate > float(cfg["max_commission_rate"]):
+        if Decimal(str(value)) > min(25, Decimal(str(cfg["max_commission_rate"]))):
             return "commission_over"
-    if any(action.get(k) not in (None, "", []) for k in CUSTOM_TERMS):
+    coupons = run.get("coupons") or {}
+    if (not isinstance(coupons, dict) or str(coupons.get("ratio", "9")) != "9" or action.get("exclusive") is False
+            or any(action.get(k) not in (None, "", []) for k in CUSTOM_TERMS + ("sku_prices", "discount"))):
         return "custom_terms"
+    if run.get("campaign"):                 # (2026-12-16) the 渠道品 also goes into the boss's 大促: a 立减 on top of the 9 折,
+        return "campaign"                   # and no code knows the 锁价款' floors: his 「执行」, never alone
+    return ""
+
+
+# Unrecognised actions have no unit, even when the configurable filters are empty.
+_RED = re.compile(r"库存风险|图库尚未更新|保价|保底|坑位|借样|加寄|重寄|补寄|待定|待确认|TBD|低于底线|破价|返现|"
+                  r"[0-8零一二三四五六七八](?:[.点]?[0-9一二三四五六七八九]+)?折|"
+                  r"佣金(?:率)?(?:给到|给|是|为|[:：])?(?:2[6-9]|[3-9]\d|二十[六七八九]|三十)|"
+                  r"(?:25\.\d*[1-9]\d*|2[6-9]|[3-9]\d|100)(?:\.\d+)?(?:%|个?点)|百分之(?:二十[六七八九]|三十)", re.I)
+_QA = re.compile(r"尺码|尺寸|头围|帽围|帽深|帽檐|均码|面料|材质|纯棉|羊毛|货盘|退样地址|退回地址|寄回地址")
+_ACK = re.compile(r"(?:老师|亲|您好|你好|好的?|收到[了啦]?|谢谢|辛苦了?|不客气|没问题|明白|稍等|等我|一下|"
+                  r"我|您|先|这边|马上|帮|再|核对|处理|确认|问|查|看|回复|稍后|尽快|哈|哦|啦|呀|嗯|哒|ok|[，,。.!！～~、])+", re.I)
+
+
+def _reviewed(settings, file):
+    path, sha = str(file.get("path") or "").replace("\\", "/"), file.get("sha256")
+    verdict = critic.verdict_of(settings, sha)
+    if not verdict or verdict.get("sha256") != sha or verdict["issues"] or verdict.get("note") or not verdict.get("renderer"):
+        return ""
+    if verdict.get("standard_terms") is not True:
+        return ""
+    if verdict.get("kind") == "handcard" and selfcheck.clean_handcard(settings, path, sha):
+        return "handcard"
+    if (verdict.get("kind") == "xlsx" and path.startswith("outbox/") and path.lower().endswith(".xlsx")
+            and verdict.get("images")):
+        return "xlsx"
+    return ""
+
+
+def unit_of(settings, it):
+    """Only code-side evidence, never an action label supplied by the model."""
+    kind, p = it.get("kind"), it.get("payload") or {}
+    lines = "".join(str(x) for x in it.get("lines") or [])
+    words = "".join(str(m) for m in p.get("messages") or [])
+    if _RED.search("".join(unicodedata.normalize("NFKC", words + lines).split())):
+        return ""
+    if kind == "send":
+        if p.get("deliver_at") or p.get("auto_ok") is not True or "⚠" in lines:
+            return ""
+        files = p.get("files") or []
+        if any(not isinstance(f, dict) for f in files):
+            return ""
+        if "verified_waybill" in p:
+            return "send.waybill" if p["verified_waybill"] is True and not files else ""
+        if re.search(r"单号|运单|快递|发货|已发出", words):
+            return ""
+        if files:
+            if all(str(f.get("path")).replace("\\", "/").startswith("assets/") and
+                   "货盘" in (words + str(f["path"])) for f in files):
+                return "send.standard_qa"
+            reviews = {_reviewed(settings, f) for f in files}
+            return ("send.clean_handcard" if reviews == {"handcard"} else
+                    "office.sheet_clean" if reviews == {"xlsx"} else "")
+        address = return_address_of(settings)
+        if address and "".join(address.split()) in "".join(words.split()):
+            return "send.standard_qa"
+        if re.search(r"(?:退样|寄回|退回)地址", words) and address:
+            return ""
+        if _QA.search(words):
+            return "send.standard_qa"
+        return "send.routine_ack" if _ACK.fullmatch("".join(words.split())) else ""
+    eff = effective(settings, {})
+    if _held_word(it, eff["hold_words"]):
+        return ""
+    if kind == "order" and not p.get("allow_repeat") and not _order_why(settings, eff, it):
+        return "order.return_std" if p.get("action") == "jst.return_order" else "order.sample_std"
+    if kind == "platform" and not _platform_why(eff, it):
+        return {"dy.designated_commission": "platform.dy_link_std", "dy.channel_goods": "platform.dy_link_std",
+                "xhs.direct_plan": "platform.xhs_plan_std"}.get(p["action"]["action"], "")
     return ""
 
 
 def evaluate_bundle(settings: Any, state: Any, items: List[dict], *, first_look: bool = False, decisions: int = 0,
+                    by: str = "look", trusted=()) -> Verdict:
+    verdict = _policy(settings, state, items, first_look=first_look, decisions=decisions, by=by)
+    if verdict.auto:
+        for item in items:
+            unit = unit_of(settings, item)
+            if not unit or unit not in trusted:
+                return Verdict(L2, False, "untrusted" if unit else "nonstandard")
+    return verdict
+
+
+def _policy(settings: Any, state: Any, items: List[dict], *, first_look: bool = False, decisions: int = 0,
                     by: str = "look") -> Verdict:
     """The level of one look's bundle and whether code carries it out.  ``decisions``: how many ``need_decision`` notices the
     look sent the operator (an ``info`` notice is not counted: it holds nothing back); ``by``: ``look`` / ``ships`` / ``sites``."""
@@ -194,6 +301,8 @@ def evaluate_bundle(settings: Any, state: Any, items: List[dict], *, first_look:
     switches = (state.get("auto") if isinstance(state, dict) else None) or {}
     if eff["mode"] == "semi":
         ok, why = can_auto_send(settings, switches, items, first_look=first_look, has_notices=decisions > 0, by=by)
+        if ok and level != L0:
+            return Verdict(L2, False, "nonstandard")
         return Verdict(level if ok else L2, ok, why)
     if decisions > 0:
         return Verdict(L2, False, "need_decision")
@@ -211,7 +320,7 @@ def evaluate_bundle(settings: Any, state: Any, items: List[dict], *, first_look:
         elif first_look:
             why = "first_look"                              # (a chat nobody looked at before: nothing is written for it unasked)
         else:
-            why = (_order_why(settings, eff, it, by) if kind == "order" else _platform_why(eff, it)) or _held_word(it, hold)
+            why = (_order_why(settings, eff, it) if kind == "order" else _platform_why(eff, it)) or _held_word(it, hold)
         if why:
             return Verdict(L2, False, why)
     return Verdict(level, True, "ok")
@@ -224,7 +333,7 @@ SPLIT_HELD = re.compile(r"已建|建好|建了|已安排|安排好|安排了|已
 
 
 def split_l0(settings: Any, state: Any, items: List[dict], *, first_look: bool = False, decisions: int = 0,
-             by: str = "look") -> List[dict]:
+             by: str = "look", trusted=()) -> List[dict]:
     """P11 (``agent.autonomy.allow_l0_with_decision_notice``): the sends of a bundle that ``evaluate_bundle`` held back ONLY
     because the look also asked the operator to decide something, and that may go by themselves all the same: a plain reply
     the model marked routine (``auto_ok``), that ``_send_why`` (``full``) or ``can_auto_send`` with the chat's switch
@@ -255,7 +364,7 @@ def split_l0(settings: Any, state: Any, items: List[dict], *, first_look: bool =
         else:
             ok, why = can_auto_send(settings, switches, [it], first_look=first_look, has_notices=False, by=by)
             why = "" if ok else (why or "no")
-        if not why:
+        if not why and unit_of(settings, it) in trusted:
             out.append(it)
     most = int(eff["max_bundle_items"]) if eff["mode"] == "full" else int(pol.get("max_items", 1))
     return out if len(out) <= most else []
@@ -369,8 +478,8 @@ def status_text(settings: Any, state: dict, now: float, waiting: int = 0, deferr
     eff, own = effective(settings, state), _own(state)
     stats = own.get("stats") if isinstance(own.get("stats"), dict) else {}
     today = stats if stats.get("day") == _day(now) else {}
-    mode = {"manual": "关（每张卡都等你回「执行」）", "semi": "半自动（只自动发常规回复和接话）",
-            "full": "全自动（常规回复、标准建单和平台动作自动办，拿不准的才发确认卡）"}[eff["mode"]]
+    mode = {"manual": "关（每张卡都等你回「执行」）", "semi": "半自动（只自动发已转正且开关允许的常规回复和接话）",
+            "full": "全自动（仅自动办已转正的标准动作，其余发确认卡）"}[eff["mode"]]
     receipt = "精简（成功的不逐条说，每 %d 分钟汇总一次）" % int(eff["digest_minutes"]) if eff["receipt_mode"] == "compact" else "实时（每办一件说一行）"
     return "\n".join([
         f"当前：{status_line(state.get('auto') or {})}",

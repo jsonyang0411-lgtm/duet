@@ -105,7 +105,7 @@ def test_a_refused_platform_preview_comes_back_as_an_untrusted_error(tmp_path, m
     node = FakeNode(tmp_path / "mac", monkeypatch)
     env = Env(tmp_path, monkeypatch, node.settings()["platforms"])
     node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview(), execute=False)])
-    out = env.call("propose_platform_action", designated(rate=30))                       # over the 25 % cap: refused
+    out = env.call("propose_platform_action", designated(rate=31))                       # over the 30 % cap: refused
     assert out.error and out.untrusted
 
 

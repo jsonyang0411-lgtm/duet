@@ -91,7 +91,7 @@ def test_the_text_is_split_at_blank_lines_into_at_most_two_messages(w):
 
 @pytest.mark.parametrize("text, why", [
     ("好的\x07老师", "控制字符"), ("老师，口令是 {口令}", "占位符"), ("您的号码〈手机1〉", "〈手机N〉"), ("证件〈证件2〉", "〈手机N〉"),
-    ("字" * 1501, "最多 1500"), ("电话 13812345678 打给我", "手机号"), ("电话 138 1234-5678", "手机号"), ("   ", "没有要发的内容")])
+    pytest.param("字" * 1501, "最多 1500", id="发送文字超长"), ("电话 13812345678 打给我", "手机号"), ("电话 138 1234-5678", "手机号"), ("   ", "没有要发的内容")])
 def test_words_that_cannot_be_typed_as_they_are_are_refused(w, text, why):
     res = w.propose(HER, text)
     assert res.error and why in res.text and w.proposals.card("s1", 1) == ""

@@ -321,27 +321,63 @@ def _seen_parts(ctx: Ctx, argv: list) -> tuple:
     return parts, pictures
 
 
+def _index_version(settings):
+    """Never reuse an old ranking after a catalogue change or publication. Keep owner confirmations."""
+    section = (getattr(settings, "config", {}) or {}).get("draft_context") or {}
+    path = section.get("hat_index") if isinstance(section, dict) else None
+    root = Path(str(path or "~/.claude-relay/platform/hat-index")).expanduser()
+    stamps = []
+    for name in ("styles.json", "skus.json", "entries.json", ".webot-index/current", ".webot-v2/current", ".webot-v2/state.json"):
+        try:
+            stat = (root / name).stat()
+            stamps.append((name, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            continue
+    if (root / "vectors-dinos.npy").is_file():
+        from tools.assistant import hat_refresh
+        try:
+            active = hat_refresh.active_v2(root)
+            stamps.append(("v2", active.name, hat_refresh.fresh_v2(root, active)))
+        except (OSError, ValueError, KeyError, TypeError):
+            stamps.append(("v2", "invalid"))
+    return str(("sku-photo-v1", root, stamps)) if stamps else ""
+
+
 def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     """P12: a sheet tool in a look at a chat: pictures the operator already confirmed are said (all of them confirmed:
     no sheet at all); the same call in the same chat within ``agent.sheet_repeat_hours`` gets that call's answer again,
     with no picture (the door sends the operator no second sheet); else it runs, and a good answer with a sheet is kept."""
     argv = spec.build(ctx, args)
+    def lookup():
+        result = run_command(ctx, argv, spec, args)
+        if (getattr(ctx, "hat_retry", None) and spec.name in ("hat_match", "compare_sheet")
+                and re.search("没把握|要再看|图库尚未更新|缺少单品图|未找到编码", result.text)):
+            _, batch = _seen_parts(ctx, argv)
+            # Hints are intersected with the actual ERP catalogue. Never pass
+            # untrusted text or a filename as a query to the CLI.
+            hints = [p.rsplit("=", 1)[1] for p in argv if "=" in p and _CODE.fullmatch(p.rsplit("=", 1)[1])]
+            hints.extend(re.findall(r"款 ([0-9A-Za-z_-]{3,64})「", result.text))
+            if ctx.hat_retry(batch, hints):
+                result.text += "\n图库已排队补查，15 分钟内尝试重新识别一次。当前候选请人工复核。"
+        return result
+
     if not ctx.focus or sheetseen.window_sec(ctx.settings) <= 0:
-        return run_command(ctx, argv, spec, args)
+        return lookup()
     parts, pictures = _seen_parts(ctx, argv)
     done = sheetseen.confirmed(ctx.settings, [sha for _, sha in pictures])
     notes = [CONFIRMED_NOTE.format(when=time.strftime("%m-%d %H:%M", time.localtime(done[sha]["at"])), picture=given,
                                    code=done[sha]["code"]) for given, sha in pictures if sha in done]
     if pictures and all(sha in done for _, sha in pictures):
         return ToolResult(ALL_CONFIRMED + "\n".join(dict.fromkeys(notes)))
-    key = sheetseen.key_of(ctx.focus, spec.name, parts)
+    version = _index_version(ctx.settings)
+    key = sheetseen.key_of(ctx.focus, spec.name, parts + ([version] if version else []))
     kept = sheetseen.lookup(ctx.settings, key)
     head = "\n".join(dict.fromkeys(notes)) + ("\n" if notes else "")
     if kept is not None:
         when = time.strftime("%m-%d %H:%M", time.localtime(kept["at"]))
         return ToolResult(head + REPEAT_NOTE.format(when=when, tool=spec.name) + kept["text"], untrusted=spec.untrusted)
-    result = run_command(ctx, argv, spec, args)
-    if not result.error and result.images:
+    result = lookup()
+    if not result.error and result.images and not re.search("图库尚未更新|已排队补查", result.text):
         sheetseen.store(ctx.settings, key, result.text)
     if head:
         result.text = head + result.text
@@ -627,7 +663,7 @@ def specs() -> List[Spec]:
              "link 照抄她发的链接或整段分享文字。展开不了才请店主点开看；她要哪个颜色仍按图认。",
              {"link": S}, ["link"], _resolve_link, as_json=True),
         Spec("hat_match", "看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，和图库有没有把握。pictures 最多 12 张（工作目录里的图）。"
-             "只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。"
+             "原图与单品图高度一致时优先核对该编码，共图不能推断尺码。只是候选：每一顶还要 compare_sheet 出对图单、店主看过说「对」。商品页、四宫格的截图图库会自己找里面的小图一格一格认。"
              "老达人发图（绑定、建链接、做手卡）多半是她收到的寄样：creator 写她的号或完整昵称（读她近 60 天寄出的单，慢），"
              "或 priority_codes 写她寄样单里的编码：命中的排前面、标 [已寄样]。",
              {"pictures": {"type": "array", "items": S}, "creator": S, "priority_codes": {"type": "array", "items": S}},

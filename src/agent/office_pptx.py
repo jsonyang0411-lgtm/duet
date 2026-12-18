@@ -350,8 +350,10 @@ def _picture_box(value: Any, label: str) -> Optional[Tuple[int, int, int, int]]:
 
 def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: Any, delete_slides: Any = None) -> dict:
     """Apply a plan to a COPY of ``src`` saved as a new file in ``folder``: ``{"path", "lines", "card", "inserted", "copied",
-    "slides"}`` (``card``: the changes with every new text in full; ``inserted``: the pictures put in, shape and source path;
-    each is made anew from its pixels: ``office.fresh_picture``).
+    "slides", "filled", "copies", "template"}`` (``card``: the changes with every new text in full; ``inserted``: the pictures
+    put in, shape and source path; each is made anew from its pixels: ``office.fresh_picture``; ``filled``: the handles written,
+    ``copies`` / ``template``: the pages of the copies made and of the slide they copy, counted in the saved deck, 0 / [] when
+    none: what the visual critic of P13 reads).
 
     ``copy_slide`` = ``{"slide": 4, "times": 3}`` or None: slide 4 is duplicated 3 times, the copies standing right after it (the
     handles of ``fills`` count the slides of the deck AFTER that).  ``fills`` = ``[{"shape": "s5#2", "text": "…"}]``
@@ -375,6 +377,8 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
     need("pptx", "PIL")
     prs = _load_pptx(src)
     copied = ""
+    copy_pages: List[int] = []
+    template_page = 0
     if copy_slide:
         at, times = copy_slide["slide"], copy_slide["times"]
         if at > len(prs.slides):
@@ -389,6 +393,7 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
             ids.insert(at - 1 + k, made)
         copied = (f"复制了第 {at} 页 {times} 份：新的是第 {'、'.join(str(at + k) for k in range(1, times + 1))} 页"
                   f"（原来第 {at + 1} 页起的往后顺延 {times} 页）")
+        copy_pages, template_page = [at + k for k in range(1, times + 1)], at
     if delete_slides is not None:
         if not isinstance(delete_slides, (list, tuple)) or any(
                 isinstance(n, bool) or not isinstance(n, int) for n in delete_slides):
@@ -406,6 +411,12 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
             prs.part.drop_rel(rid)
         for slide in prs.slides:
             _strip_slide_tags(slide)
+        gone = set(pages)
+
+        def moved(page: int) -> int:
+            return 0 if page in gone else page - sum(1 for g in gone if g < page)
+        copy_pages = [moved(n) for n in copy_pages if moved(n)]
+        template_page = moved(template_page) if template_page else 0
     work: List[Tuple[Any, Any, Any, dict, str]] = []
     problems: List[str] = []
     fresh: Dict[str, bytes] = {}
@@ -545,7 +556,9 @@ def fill_pptx(src: Path, folder: Path, out_name: str, copy_slide: Any, fills: An
         os.chmod(str(out), 0o600)
     except OSError:
         pass
-    return {"path": out, "lines": lines, "card": card, "inserted": inserted, "copied": copied, "slides": len(prs.slides)}
+    filled = sorted({str(entry["shape"]).strip().lower() for _, _, _, entry, _ in work if entry.get("shape")})
+    return {"path": out, "lines": lines, "card": card, "inserted": inserted, "copied": copied, "slides": len(prs.slides),
+            "filled": filled, "copies": copy_pages, "template": template_page}
 
 
 def _used_elsewhere(slide: Any, rid: str, old: Any) -> bool:

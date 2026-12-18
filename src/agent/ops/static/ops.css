@@ -1,0 +1,83 @@
+/* The approval console (P14): phone first, one column, big buttons. */
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f4f5f7; color: #1d2129; }
+header { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 14px;
+         background: #1d2129; color: #fff; }
+header nav { display: flex; gap: 12px; flex: 1; }
+header nav a { color: #cfd6e4; text-decoration: none; font-size: 15px; }
+header .logout button { background: transparent; color: #cfd6e4; border: 1px solid #4e5969; border-radius: 6px; padding: 2px 10px; }
+main { max-width: 860px; margin: 0 auto; padding: 12px; }
+h1 { font-size: 22px; }
+h2 { font-size: 18px; margin: 22px 4px 10px; }
+h3 { font-size: 17px; margin: 0 0 8px; }
+h3 small { color: #86909c; font-weight: normal; font-size: 13px; margin-left: 6px; }
+.card { background: #fff; border-radius: 12px; padding: 14px; margin: 0 0 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.card.urgent { border-left: 4px solid #f53f3f; }
+.badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; margin-left: 8px; vertical-align: middle; }
+.badge.hot { background: #ffece8; color: #cb2634; }
+.soon { color: #cb2634; }
+.item { border-top: 1px solid #eef0f3; padding: 10px 0; }
+.item:first-of-type { border-top: 0; }
+.item.settled { opacity: .7; }
+.pick { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.pick input { width: 22px; height: 22px; margin-top: 2px; flex: none; }
+.lines { margin: 6px 0 0 32px; padding: 0; list-style: none; color: #4e5969; font-size: 14px; white-space: pre-wrap; word-break: break-all; }
+.lines li { margin: 2px 0; }
+.pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 8px 0 0 32px; }
+.pics img { width: 100%; border-radius: 8px; border: 1px solid #e5e6eb; background: #fafafa; }
+.card-files { margin-left: 0; }
+img.sheet { width: 100%; border-radius: 8px; border: 1px solid #e5e6eb; }
+.result { margin: 6px 0 0 32px; font-size: 14px; color: #4e5969; }
+.state { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #f2f3f5; color: #4e5969; margin-right: 6px; }
+.s-done { background: #e8ffea; color: #00843d; }
+.s-failed, .s-unknown { background: #ffece8; color: #cb2634; }
+.s-cancelled, .s-stale { background: #f2f3f5; color: #86909c; }
+.s-executing, .s-approved { background: #e8f3ff; color: #165dff; }
+button { font: inherit; border-radius: 8px; border: 1px solid #c9cdd4; background: #fff; padding: 10px 16px; min-height: 44px; cursor: pointer; }
+button.primary { background: #165dff; border-color: #165dff; color: #fff; }
+button.danger { background: #f53f3f; border-color: #f53f3f; color: #fff; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; margin-top: 10px; }
+.actions > button { flex: 1 1 200px; }
+details { margin-top: 8px; }
+details > summary { cursor: pointer; color: #165dff; padding: 6px 0; }
+.reject { flex: 1 1 100%; }
+.tags { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.tag { border: 1px solid #c9cdd4; border-radius: 16px; padding: 4px 12px; }
+input[type=text], input[type=password], textarea { width: 100%; font: inherit; padding: 10px; border: 1px solid #c9cdd4; border-radius: 8px; margin: 6px 0; }
+.tweak form { display: flex; flex-direction: column; gap: 6px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+fieldset.row { border: 1px solid #eef0f3; border-radius: 10px; margin: 10px 0; padding: 8px 10px; }
+fieldset.row legend { font-weight: bold; padding: 0 4px; }
+.opt { display: flex; gap: 8px; align-items: center; padding: 8px 4px; border-bottom: 1px dashed #eef0f3; }
+.opt:last-child { border-bottom: 0; }
+.opt input { width: 20px; height: 20px; flex: none; }
+.opt.skip { color: #86909c; }
+.who { color: #86909c; font-size: 13px; margin: 0; }
+.said { white-space: pre-wrap; background: #f7f8fa; border-radius: 8px; padding: 8px 10px; }
+.hint { color: #86909c; font-size: 13px; margin: 6px 0 0; }
+.empty { color: #86909c; padding: 10px 4px; }
+.flash { padding: 10px 12px; border-radius: 8px; }
+.flash.bad { background: #ffece8; color: #cb2634; }
+.job { padding: 12px; border-radius: 10px; margin-bottom: 14px; }
+.job pre, .job-old pre { white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; font: 14px/1.5 inherit; }
+.job.running { background: #e8f3ff; color: #165dff; }
+.job.done { background: #e8ffea; }
+.job.failed { background: #ffece8; }
+.recent { list-style: none; padding: 0; margin: 0; }
+.recent li { background: #fff; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; font-size: 14px; }
+.bar { position: sticky; top: 52px; z-index: 1; background: #fff7e8; color: #d25f00; text-align: center; padding: 8px; }
+.bar[hidden] { display: none; }
+.login { background: #fff; border-radius: 12px; padding: 18px; max-width: 420px; }
+.login button { width: 100%; margin-top: 8px; }
+.foot { color: #c9cdd4; font-size: 12px; text-align: center; }
+
+/* P15: keep the rule, scope and evidence together on narrow screens. */
+header nav { flex-wrap: wrap; row-gap: 4px; }
+header nav a { white-space: nowrap; }
+#memory { scroll-margin-top: 108px; }
+#memory h3 { margin: 16px 0 8px; }
+#memory form { background: #fff; border-radius: 12px; margin-bottom: 8px; padding: 0 12px 10px; }
+#memory label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; white-space: pre-line; overflow-wrap: anywhere; }
+#memory input[type="checkbox"] { width: 22px; height: 22px; flex: none; margin: 1px 0; }
+#memory button { margin: 8px 8px 0 0; }
+#memory button[value="记住"] { color: #165dff; border-color: #165dff; }

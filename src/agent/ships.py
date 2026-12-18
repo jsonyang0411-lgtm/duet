@@ -217,7 +217,9 @@ def _order(row: Any) -> Optional[dict]:
             total_hats, sent_hats = sum(c for c, _ in counts), sum(s for _, s in counts)
             remaining_hats = max(0, total_hats - sent_hats)
     # (the command prints at most five waybills of an order: an order of seven parcels has the count of them in ``packages``)
-    return {"no": str(row["order_no"]).strip(), "status": status, "ships": ships, "total": max(len(ships) + unshipped, packages),
+    codes = [i.get("code") for i in (items if isinstance(items, list) else []) if isinstance(i, dict) and isinstance(i.get("code"), str)]
+    return {"codes": codes, "signed_at": row.get("signed_at") if _num(row.get("signed_at")) else 0,
+            "no": str(row["order_no"]).strip(), "status": status, "ships": ships, "total": max(len(ships) + unshipped, packages),
             "applied": row["applied_at"] if _num(row.get("applied_at")) else 0, "account": account if _ACCOUNT.match(account) else "",
             "platform": str(daren.get("platform") or "").strip().upper(), "nickname": _words(daren.get("nickname"), 40),
             "total_hats": total_hats, "sent_hats": sent_hats, "remaining_hats": remaining_hats}
@@ -280,6 +282,7 @@ class Ships:
         self.settings, self.run, self.clock = settings, run, clock
         self.path = Path(settings.agent_home) / STATE_FILE
         self.last_problem = ""                      # why the last poll gave nothing ("" after a good one)
+        self.latest = []  # sanitized ERP snapshot for the local deal tracker, never saved in watch.json
         self._tried = 0.0                           # when a poll was last tried (a failed one too: the ERP is not hammered)
         self._full = True                           # False once assist.py has said it does not know FULL
         self.state = self._load()
@@ -350,6 +353,7 @@ class Ships:
         """The events of what changed since the last poll, oldest order first; ``[]`` (state untouched, ``last_problem``
         says why) when the read or the save failed.  Never raises."""
         self.last_problem = ""
+        self.latest = []
         now = self._tried = self.clock()
         try:
             orders = self._read()
@@ -369,6 +373,7 @@ class Ships:
             self.last_problem = f"存不了寄样的状态（{type(e).__name__}），这一轮什么都不报"
             return []
         self.state = state
+        self.latest = orders
         return events
 
 

@@ -160,7 +160,10 @@ def _tier(ctx: Ctx, args: dict) -> ToolResult:
     coop, coop_words = _coop(platform, account)
     sales_words = f"{label}区间下限 {sales:g}" if sales is not None else f"{label}没有可用数据"
     extra = ""
-    if coop is not None and coop >= coop_a:
+    from ..pipeline import flagged
+    if flagged(ctx.settings, account, "vip"):
+        band_name, why = "high", "店主在达人跟进中确认核心"
+    elif coop is not None and coop >= coop_a:
         band_name, why = "high", f"在我们店的成交到了 A 档线（{coop_a:g} 元）"
     elif coop is not None and coop >= coop_b:
         band_name, why = "mid", f"在我们店的成交到了 B 档线（{coop_b:g} 元）、没到 A 档线（{coop_a:g} 元）"

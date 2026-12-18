@@ -74,6 +74,16 @@ class Door:
         self.w.start()
         return self.w
 
+    def graduate(self, *units):
+        """A fixture for tests of the switches, receipts and scheduler AFTER owner approval."""
+        from src.agent.trust import OK
+        ledger = self.w.trust
+        for index, unit in enumerate(units):
+            with ledger.transaction() as db:
+                for i in range(15):
+                    ledger._record(db, 100000 + index * 100 + i, unit, OK)
+            assert "已转正" in ledger.reply("同意转正", unit)
+
     def restart(self):
         return self.begin()
 
@@ -662,3 +672,34 @@ def test_a_fresh_look_is_told_what_already_waits_on_cards():
     assert watch.STANDING_RULES in told and len(told.split("\n")) <= 25 + 3
     from src.agent.proposals import parse_line
     assert parse_line(told) is None
+
+
+def test_watch_exposes_only_current_calls_and_links_them_to_their_finished_steps(d, monkeypatch):
+    observed = []
+    chat = d.client.chat
+
+    def current():
+        d.w._save()
+        return json.loads(d.w.path.read_text(encoding="utf-8"))["active_calls"]
+
+    def model(*args, **kwargs):
+        observed.extend(current())
+        return chat(*args, **kwargs)
+
+    def lookup(ctx, args):
+        observed.extend(current())
+        return ToolResult("测试返回值")
+
+    d.registry.add(Tool("lookup", "查询", {"type": "object", "properties": {}}, READ, lookup))
+    monkeypatch.setattr(d.client, "chat", model)
+    d.client.replies += [rep("", ("lookup", {"q": "测试参数"})), rep("查好了")]
+    d.operator_says("测试问题")
+    assert [r["stage"] for r in observed] == ["model", "tool", "model"]
+    assert observed[1]["name"] == "lookup" and "测试" not in json.dumps(observed, ensure_ascii=False)
+    rows = [json.loads(s) for s in d.w._op.steps_file.read_text(encoding="utf-8").splitlines()]
+    assert [r["span"] for r in rows if "span" in r] == [r["span"] for r in observed]
+    assert all(r["at_ms"] >= r.get("start", 0) and r["source"] == "operator" for r in rows)
+    assert current() == []
+    d.client.replies.append(RuntimeError("模拟中断"))
+    d.operator_says("中断")
+    assert len(observed) == 4 and current() == []

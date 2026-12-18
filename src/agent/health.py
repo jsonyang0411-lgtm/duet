@@ -6,8 +6,10 @@ once he had logged in again.  ``PlatformHealth`` is the one state machine for th
 ``platform_health``, every method under one re-entrant lock: the looks run in worker threads):
 
 * ``note_down``: a platform was seen down.  True only when the operator has to be told NOW: once per platform inside
-  ``agent.platform_alert_hours`` (2 hours; 0 = every time).  The chat that was being looked at is put on the platform's
-  ``held`` list (what could not be finished because of it).
+  ``agent.platform_alert_hours`` (2 hours; 0 = every time), a window that doubles with every alert of the same outage up to
+  ``agent.platform_alert_max_hours`` (12; 2026-12-16), and never inside the quiet hours: an alert due then is owed and
+  given once they are over (``take_owed``) if the platform is still down.  The chat that was being looked at is put on
+  the platform's ``held`` list (what could not be finished because of it).
 * ``note_up``: the platform reads again.  The held chats are handed back (once), for the door to queue again.
 * ``probe_due`` / ``note_probe``: while a platform is down it is asked again every ``agent.platform_probe_minutes`` (a read
   that changes nothing: ``probe``).
@@ -21,12 +23,13 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 PLATFORMS = {"dy": "抖音（抖店 / 百应）", "xhs": "小红书（千帆）", "jst": "聚水潭", "site": "选款网站"}
 HELD_MAX = 50                                       # chats kept waiting for one platform (the oldest go first)
 WHY_MAX = 80
 CLOCK_SLACK_SEC = 300.0                             # two threads' readings of the clock may be this far out of order
+ALERTS_KEPT = 99                                    # the alerts of one outage counted (for its doubling windows)
 LOGIN = re.compile(r"登录失效|登录已失效|登录过期|登录已过期|没登录|没有登录|未登录|请重新登录|退出码 77|"
                    r"NOT_LOGGED_IN|SESSION_EXPIRED|AUTH_REQUIRED")
 WALL = re.compile(r"退出码 76|验证码|限流")
@@ -112,6 +115,11 @@ def clean(value: Any) -> dict:
                          "probed_at": float(entry["probed_at"]) if _num(entry.get("probed_at")) else 0.0,
                          "told": entry.get("told") is True,
                          "why": str(entry.get("why") or "")[:WHY_MAX], "held": held[-HELD_MAX:]}
+        alerts = entry.get("alerts")                 # (2026-12-16, only while there is something to keep)
+        if isinstance(alerts, int) and not isinstance(alerts, bool) and 0 < alerts <= ALERTS_KEPT:
+            out[platform]["alerts"] = alerts
+        if entry.get("owed") is True:
+            out[platform]["owed"] = True
     return out
 
 
@@ -119,10 +127,26 @@ class PlatformHealth:
     """The state machine over ``state`` (a dict the caller saves: ``watch.json``'s ``platform_health``).  Thread-safe: every
     method takes ``lock`` (the door's own re-entrant state lock, so a save sees one consistent picture)."""
 
-    def __init__(self, state: dict, lock: Any = None, hours: float = 2.0) -> None:
+    def __init__(self, state: dict, lock: Any = None, hours: float = 2.0, max_hours: Optional[float] = None) -> None:
         self.state = state
         self._lock = lock if lock is not None else threading.RLock()
         self.window = max(0.0, float(hours)) * 3600.0
+        # (2026-12-16) the window doubles with every alert of one outage, up to ``cap`` (None / 0 / below the window: no
+        # doubling, every window the same as before)
+        self.cap = max(self.window, float(max_hours or 0.0) * 3600.0)
+
+    def _gap(self, entry: dict) -> float:
+        """How long after its last alert an outage that lasts is told again: the window after the first alert, twice that
+        after the second, … never more than ``cap`` (0: every time)."""
+        if self.window <= 0:
+            return 0.0
+        n = int(entry.get("alerts") or 1)
+        return min(self.window * 2 ** min(max(n, 1) - 1, 16), self.cap)
+
+    def next_gap(self, platform: str) -> float:
+        """The seconds before this platform's outage is told again (what its last alert says)."""
+        with self._lock:
+            return self._gap(self.state.get(platform) or {})
 
     def _entry(self, platform: str) -> dict:
         if platform not in PLATFORMS:
@@ -143,16 +167,27 @@ class PlatformHealth:
             return [dict(h) for h in (self.state.get(platform) or {}).get("held") or []]
 
     def alerted(self, platform: str, now: float) -> bool:
-        """Was this platform's outage told to the operator inside the window (so nobody has to tell him again)?"""
+        """Was this platform's outage told to the operator inside its window, or is its alert owed for when the quiet hours
+        end (so nobody has to tell him again now)?"""
         with self._lock:
             entry = self.state.get(platform) or {}
+            if self.owes(platform):
+                return True
             at = float(entry.get("alerted_at") or 0.0)
-            return bool(at) and self.window > 0 and 0 <= now - at < self.window
+            return bool(at) and self.window > 0 and 0 <= now - at < self._gap(entry)
 
-    def note_down(self, platform: str, now: float, hold: Optional[dict] = None, why: str = "", quiet: bool = False) -> bool:
+    def owes(self, platform: str) -> bool:
+        """Is an alert of this platform owed for when the quiet hours end (it is still down)?"""
+        with self._lock:
+            entry = self.state.get(platform) or {}
+            return bool(entry.get("owed") and entry.get("down"))
+
+    def note_down(self, platform: str, now: float, hold: Optional[dict] = None, why: str = "", quiet: bool = False,
+                  night: bool = False) -> bool:
         """``platform`` was seen down at ``now``.  ``hold``: the chat that could not be finished because of it
         (``{"ref", "kind", "since", "n"}``), kept once.  True: tell the operator now (never inside the window of the last
-        alert; ``quiet``: the caller tells him some other way, the alert still counts as given)."""
+        alert, ``_gap``; ``quiet``: the caller tells him some other way, the alert still counts as given).  ``night`` (the
+        quiet hours, 2026-12-16): an alert that is due is not given but owed (``take_owed`` once they end)."""
         with self._lock:
             entry = self._entry(platform)
             if not entry["down"]:
@@ -166,11 +201,34 @@ class PlatformHealth:
             last = float(entry.get("alerted_at") or 0.0)
             # (``now`` is read before the lock is had: a look that read its clock a moment earlier than the one that
             # alerted is not a clock set back — only a real jump backwards starts the window again)
-            due = not last or self.window <= 0 or now - last >= self.window or now < last - CLOCK_SLACK_SEC
+            due = not last or self.window <= 0 or now - last >= self._gap(entry) or now < last - CLOCK_SLACK_SEC
+            if due and night and not quiet:
+                entry["owed"] = True                   # (told once the quiet hours are over, if it is still down)
+                return False
             if due:
-                entry["alerted_at"] = float(now)
-                entry["told"] = True
+                self._given(entry, now)
             return due and not quiet
+
+    def _given(self, entry: dict, now: float) -> None:
+        entry["alerted_at"] = float(now)
+        entry["told"] = True
+        entry["alerts"] = min(int(entry.get("alerts") or 0) + 1, ALERTS_KEPT)
+        entry.pop("owed", None)
+
+    def take_owed(self, now: float) -> List[Tuple[str, str]]:
+        """The alerts owed since the quiet hours (``note_down`` with ``night``), for the caller to give now that they are over:
+        ``[(platform, why)]`` of the platforms still down, each counted as told at ``now``."""
+        out = []
+        with self._lock:
+            for platform in PLATFORMS:
+                entry = self.state.get(platform)
+                if entry and entry.get("owed"):
+                    if entry.get("down"):
+                        self._given(entry, now)
+                        out.append((platform, str(entry.get("why") or "")))
+                    else:
+                        entry.pop("owed", None)
+        return out
 
     def note_up(self, platform: str, now: float) -> Optional[dict]:
         """``platform`` answers again.  None when it was not down; else ``{"held": the chats that waited for it (handed
@@ -182,6 +240,8 @@ class PlatformHealth:
             out = {"held": [dict(h) for h in entry.get("held") or []], "since": float(entry.get("since") or 0.0),
                    "told": bool(entry.get("told"))}
             entry.update(down=False, held=[], why="", told=False, probed_at=0.0)
+            entry.pop("alerts", None)                   # (the next outage starts its windows again, and owes nothing)
+            entry.pop("owed", None)
             return out
 
     def probe_due(self, platform: str, now: float, minutes: float) -> bool:
@@ -203,18 +263,26 @@ class PlatformHealth:
         return "；".join(parts)
 
 
-def alert_text(platform: str, why: str = "", label: str = "", hours: float = 2.0) -> str:
-    """The one line the operator gets when a platform went down (code's words)."""
+def alert_text(platform: str, why: str = "", label: str = "", hours: float = 2.0, cap: float = 0.0,
+               quiet_hours: bool = False, overnight: bool = False) -> str:
+    """The one line the operator gets when a platform went down (code's words).  ``hours``: until it is told again;
+    ``cap`` (2026-12-16): the longest window while it lasts; ``quiet_hours``: nothing is said inside them; ``overnight``:
+    the alert owed since the quiet hours (it went down in them and is still down)."""
     name = PLATFORMS.get(platform, platform)
-    seen = f"（看{label}时发现的）" if label else ""
+    seen = "（静默时段里掉的，到现在还没恢复）" if overnight else f"（看{label}时发现的）" if label else ""
     lost = bool(LOGIN.search(why))                     # (what it said decides: a lost login, or no answer at all)
     unreachable = not lost and (platform == "site" or bool(_UNREACHABLE.search(why)))
     how = "连不上了" if unreachable else "登录掉了"
     fix = ("请看一下网站和网络；" if platform == "site" else "请看一下网络和调试 Chrome；" if unreachable
            else "请在调试 Chrome 里重新登录；")
     tail = f"{hours:g} 小时内不再重复提醒" if hours > 0 else "每次遇到都会提醒"
+    more = ""
+    if hours > 0 and cap > hours:
+        more += f"一直没恢复的话，提醒间隔逐次拉长，最长 {cap:g} 小时。"
+    if quiet_hours:
+        more += "夜里静默时段不提醒，静默结束时还没恢复再提醒一次。"
     return (f"【平台掉线】{name}{how}{seen}" + (f"：{why}" if why else "") + "。" + fix
-            + f"恢复以后，因为它没办完的聊天我会自己接着办。同一个平台 {tail}。")
+            + f"恢复以后，因为它没办完的聊天我会自己接着办。同一个平台 {tail}。" + more)
 
 
 def recovered_text(platform: str, held: int) -> str:

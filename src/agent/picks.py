@@ -54,6 +54,9 @@ _FOLLOW = re.compile(r"^(?:按推荐|照推荐|就按推荐|按推荐办|按推�
 _ONE = re.compile(r"([1-9][0-9]?)[ ]*([A-Za-z]{1,2})")
 _LETTER = re.compile(r"^[A-Z]{1,2}$")
 _OPTION = re.compile(r"(?:^|[\s｜|：:])([A-Z])[.．、]")
+_SEGMENT = re.compile(r"^\s*(?:[0-9]{1,2}[.．、]\s*)?([A-Z])[.．、]\s*(.*)$")
+_BEST = re.compile(r"[\[［【(（]\s*推荐\s*[\]］】)）]")
+SHEET_PATH_MAX = 400
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -206,9 +209,14 @@ def _at(value: Any) -> Optional[float]:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value else None
 
 
+def _sheet(value: Any) -> str:
+    """(P14) the sheet's own file, kept beside its map so the approval console can show it ("" when not known)."""
+    return value if isinstance(value, str) and 0 < len(value) <= SHEET_PATH_MAX and "\x00" not in value else ""
+
+
 def clean_picks(value: Any) -> List[Dict[str, Any]]:
-    """``pending_picks`` of a saved ``watch.json``: each ``{id, kind, chat_ref, creator, map, at}`` that is right, the
-    newest ``PICKS_KEPT``."""
+    """``pending_picks`` of a saved ``watch.json``: each ``{id, kind, chat_ref, creator, map, at, sheet}`` that is right,
+    the newest ``PICKS_KEPT``."""
     out = []
     for e in value if isinstance(value, list) else []:
         if not isinstance(e, dict) or not isinstance(e.get("id"), str) or _at(e.get("at")) is None:
@@ -217,19 +225,26 @@ def clean_picks(value: Any) -> List[Dict[str, Any]]:
         if m is None:
             continue
         out.append({"id": _text(e["id"], 16), "kind": m["kind"], "chat_ref": _text(e.get("chat_ref"), 64),
-                    "creator": m["creator"], "map": m, "at": _at(e["at"])})
+                    "creator": m["creator"], "map": m, "at": _at(e["at"]), "sheet": _sheet(e.get("sheet"))})
     return out[-PICKS_KEPT:]
 
 
-def remember(state: dict, m: Dict[str, Any], *, chat_ref: str = "", now: Optional[float] = None) -> str:
-    """Keep a sent sheet's map (``state["pending_picks"]``): its id.  The same map sent again moves to the end."""
+def remember(state: dict, m: Dict[str, Any], *, chat_ref: str = "", now: Optional[float] = None, sheet: str = "") -> str:
+    """Keep a sent sheet's map (``state["pending_picks"]``): its id.  The same map sent again moves to the end.  ``sheet``
+    (P14): the sheet's file, for the approval console's picture."""
     now = time.time() if now is None else float(now)
     pid = hashlib.sha256(json.dumps(m, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
     kept = [e for e in clean_picks(state.get("pending_picks")) if e["id"] != pid]
     kept.append({"id": pid, "kind": m["kind"], "chat_ref": _text(chat_ref, 64), "creator": m["creator"], "map": m,
-                 "at": now})
+                 "at": now, "sheet": _sheet(str(sheet) if sheet else "")})
     state["pending_picks"] = kept[-PICKS_KEPT:]
     return pid
+
+
+def live(state: dict, window: float, now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """(P14) every kept sheet that can still be answered, newest first."""
+    now = time.time() if now is None else float(now)
+    return [e for e in reversed(clean_picks(state.get("pending_picks"))) if 0 <= now - e["at"] <= window]
 
 
 def newest(state: dict, kind: Optional[str], window: float, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
@@ -265,11 +280,18 @@ def chosen_of(m: Dict[str, Any], picks: Any) -> Tuple[List[Tuple[str, str]], str
 
 
 def expand(state: dict, parsed: Tuple[Optional[str], Any], words: str, *, window: float,
-           now: Optional[float] = None) -> Tuple[str, str, Optional[Dict[str, Any]]]:
-    """``(what the model reads, "", entry)`` for his answer against the newest map of its kind, or ``("", what he is
-    told, None)`` when there is none or the answer names what the sheet does not have.  ``words``: his own line."""
+           now: Optional[float] = None, entry_id: str = "") -> Tuple[str, str, Optional[Dict[str, Any]]]:
+    """``(what the model reads, "", entry)`` for his answer against the newest map of its kind (``entry_id``, P14: against
+    that one sheet, which the console showed him), or ``("", what he is told, None)`` when there is none or the answer names
+    what the sheet does not have.  ``words``: his own line."""
     kind, picks = parsed
-    entry = newest(state, kind, window, now)
+    if entry_id:
+        entry = next((e for e in live(state, window, now) if e["id"] == entry_id), None)
+        if entry is None:
+            return "", (f"那张单已经超过 {int(window // 3600)} 小时（或者换成了新的一张）：这次没有照办，请看最新的那张再点。"), None
+        kind = entry["kind"]
+    else:
+        entry = newest(state, kind, window, now)
     if entry is None:
         what = KIND_WORDS.get(kind or "", "对图单或退样图鉴")
         return "", (f"最近 {int(window // 3600)} 小时没有发过能这样回的{what}：这句没有照办。"
@@ -331,13 +353,45 @@ def options_of(text: str) -> List[set]:
     return [set(_OPTION.findall(line)) for line in rows]
 
 
-def anchor(state: dict, answer: Any, words: str, *, window: float, now: Optional[float] = None) -> Tuple[str, str]:
+def live_decisions(state: dict, window: float, now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """(P14) the decision cards not answered yet and still answerable, newest first."""
+    now = time.time() if now is None else float(now)
+    return [e for e in reversed(clean_decisions(state.get("decisions"))) if not e["done"] and 0 <= now - e["at"] <= window]
+
+
+def decision_rows(text: str) -> List[Dict[str, Any]]:
+    """(P14) the points of a decision card as buttons: ``[{"n": 1, "options": [{"letter", "text", "best"}]}]``, one per
+    line after the first that offers lettered options (「1. A.[推荐] … ｜ B. …」)."""
+    rows = []
+    for line in str(text or "").splitlines()[1:]:
+        if not _OPTION.search(line):
+            continue
+        options = []
+        for part in re.split(r"[｜|]", line):
+            found = _SEGMENT.match(part)
+            if found is None:
+                continue
+            words = found.group(2).strip()
+            best = bool(_BEST.search(words))
+            options.append({"letter": found.group(1), "text": _BEST.sub("", words).strip() or words, "best": best})
+        if options:
+            rows.append({"n": len(rows) + 1, "options": options})
+    return rows
+
+
+def anchor(state: dict, answer: Any, words: str, *, window: float, now: Optional[float] = None,
+           at: Optional[float] = None) -> Tuple[str, str]:
     """``(what the model reads, "")`` when exactly one decision card waits (his line goes with it, and the card is marked
     answered); ``("", what he is told)`` when his 「1B 2A」 names an option that card does not have; ``("", "")`` when no
-    card or several wait (his words then go on as they are)."""
+    card or several wait (his words then go on as they are).  ``at`` (P14): the one card the console showed him (its time),
+    whatever else waits; ``("", what he is told)`` when that one was answered meanwhile or is too old."""
     now = time.time() if now is None else float(now)
     kept = clean_decisions(state.get("decisions"))
     live = [e for e in kept if not e["done"] and 0 <= now - e["at"] <= window]
+    if at is not None:
+        live = [e for e in live if abs(e["at"] - float(at)) < 1e-6]
+        if not live:
+            return "", "那张决策卡已经回过了，或者放太久了：这次没有照办。"
     if len(live) != 1:
         return "", ""
     card = live[0]

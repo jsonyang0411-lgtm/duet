@@ -182,7 +182,7 @@ BLOCKS = [
 ]
 
 
-@pytest.mark.parametrize("actions, tasks, cards, expected", BLOCKS)
+@pytest.mark.parametrize("actions, tasks, cards, expected", BLOCKS, ids=[f"组合{i}" for i in range(len(BLOCKS))])
 def test_the_block_of_each_tool_and_combination_word_for_word(worker, actions, tasks, cards, expected):  # noqa: F811
     assert block_of(worker, plan(*actions), tasks=tasks, cards=cards) == expected
 

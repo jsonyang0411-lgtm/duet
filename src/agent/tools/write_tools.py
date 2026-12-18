@@ -38,7 +38,9 @@ LOAN_KEYS = ("studio", "asked_by", "for", "return_by")
 PLATFORM_FIELDS = {
     "dy.designated_commission": ("item_id", "creator_platform_id", "commission_rate"),
     "dy.channel_goods": ("item_id", "creator_platform_id", "title_prefix", "sku_ids"),
+    "dy.campaign_apply": ("channel_id", "creator_platform_id"),
     "xhs.direct_plan": ("creator_platform_id", "items_from", "item_id", "commission_rate", "styles"),
+    "xhs.coupon_replace": ("creator_platform_id", "item_id"),
     "wx.designated_commission": ("item_id", "creator_platform_id", "commission_rate", "extra_item_ids"),
     "wx.exclusive_price": ("item_id", "creator_platform_id", "extra_item_ids"),
 }
@@ -193,8 +195,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         _known(ctx, creator)
         spec.update(creator_platform=platform, **{given[0]: creator})
         if args.get("shop") not in (None, ""):
-            if args["shop"] not in ("dy", "xhs", "tb"):
-                raise ToolError("shop 是商品来源店铺，只能是 dy、xhs 或 tb；达人平台不随它改变。")
+            if args["shop"] not in ("dy", "xhs", "tb", "erp"):
+                raise ToolError("shop 只能是 dy、xhs、tb 或 erp（整单商家编码）；达人平台不随它改变。")
             spec["shop"] = args["shop"]
         if args.get("cost_shop") not in (None, ""):
             if args["cost_shop"] not in ("dy", "xhs", "tb"):
@@ -204,6 +206,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
             spec["allow_repeat"] = True
         action = "jst.sample_order"
     spec["hats"] = _hats(ctx, args.get("hats"))
+    if spec.get("shop") == "erp" and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
+        raise ToolError("整单 ERP 选货只写 code、photo、qty，不能混入店铺商品。")
     if loan is not None and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
         raise ToolError("借样单的 hats 不收 sku_id / item_id / title（只有 code、photo、qty）。")
     spec["receiver"] = _receiver(args.get("receiver"))
@@ -398,8 +402,8 @@ SAMPLE_SCHEMA = {
         "creator_platform": _str("她带货的平台：dy 抖音 / xhs 小红书（借样单不写）", enum=["dy", "xhs"]),
         "creator_account": _str("她的抖音号 / 小红书号（不是昵称）；和 creator_uid 二选一"),
         "creator_uid": _str("她的 UID；和 creator_account 二选一"),
-        "shop": _str("商品来源店铺：dy 抖店 / xhs 小红书店 / tb 淘宝店；不写就是她的平台。达人平台不随它改变", enum=["dy", "xhs", "tb"]),
-        "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写则沿用来源店铺", enum=["dy", "xhs", "tb"]),
+        "shop": _str("商品来源 dy / xhs / tb 或 erp 整单商家编码。不写先用达人平台店，缺款时纯编码整单转 ERP 预览", enum=["dy", "xhs", "tb", "erp"]),
+        "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写沿用来源店，ERP 默认达人平台店", enum=["dy", "xhs", "tb"]),
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
         "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
         "again": {"type": "boolean", "description": "她 7 天内已经有寄样单、店主明说再寄一张（补寄、多寄）才写 true"},
@@ -423,9 +427,10 @@ PLATFORM_SCHEMA = {
         "action": _str("要做的动作", enum=list(P.PLATFORM_ACTIONS)),
         "item_id": _str("商品 ID（抖店：数字；小红书 24 位；微信小店：商品目录里的）"),
         "creator_platform_id": _str("达人的号：dy.* 写她的抖音 UID（数字）；xhs 写小红书号 / userId；wx.* 写她的视频号带货 ID（wx 加 16 位）"),
-        "commission_rate": {"type": "number", "minimum": 1, "maximum": 25, "description": "佣金率 %，最高 25；抖音是整数"},
+        "commission_rate": {"type": "number", "minimum": 1, "maximum": 30, "description": "佣金率 %：标准 25；25 以上（最高 30）店主明说了才写；抖音是整数"},
         "extra_item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "wx.* 同时开的其他商品"},
         "title_prefix": _str("dy.channel_goods 的标题前缀，像「【某某专属】」"),
+        "channel_id": _str("dy.campaign_apply：要报大促的渠道品 ID（数字，建渠道品的结果里有）"),
         "sku_ids": {"type": "array", "items": {"type": "string"}, "description": "dy.channel_goods 只做这几个颜色（SKU）；不写就是全部"},
         "items_from": _str("xhs.direct_plan：samples 按寄样单挑款；named 点 1–6 款合并", enum=["samples", "named"]),
         "styles": {"type": "array", "items": {"type": "string"}, "maxItems": 6,
@@ -459,12 +464,14 @@ def register(registry: Registry, settings) -> None:
          "只是预览：什么都没有建，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经建了。"),
         ("propose_platform_action", _platform, PLATFORM_SCHEMA,
          "为店主列一个平台动作的确认卡：dy.designated_commission 抖音专属佣金（item_id、creator_platform_id、commission_rate）；"
-         "dy.channel_goods 抖音专属链接（item_id、creator_platform_id、title_prefix，可加 sku_ids）；"
+         "dy.channel_goods 抖音专属链接（item_id、creator_platform_id、title_prefix，可加 sku_ids；这台电脑设了大促时，建好绑好后同一张卡接着报名）；"
+         "dy.campaign_apply 把已有的渠道品补报进这台电脑设的大促（channel_id、creator_platform_id）；"
          "xhs.direct_plan 小红书定向计划 / 口令（creator_platform_id 加 items_from=samples，或 named + styles（款式编码或小红书 24 位商品 ID）合并 1–6 款，或单款 item_id）；"
+         "xhs.coupon_replace 小红书换券：按现在的价（单品直降期间按活动价）重算她计划里的买手专属券，不对的先结束旧券再建新券（creator_platform_id 写小红书号，可加 item_id 只换一款）；"
 
          "wx.designated_commission 微信小店专属佣金（item_id、creator_platform_id、commission_rate，可加 extra_item_ids）；"
          "wx.exclusive_price 微信小店专属价（item_id、creator_platform_id，可加 extra_item_ids）。"
-         "预览会查：店铺和账号、独享款、佣金上限 25%、价格底线、平台登录和风控。预览通过才列进卡里。"
+         "预览会查：店铺和账号、独享款、佣金（标准 25%，上限 30%）、价格底线、平台登录和风控。预览通过才列进卡里。"
          "只是预览：平台上什么都没有动，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经做了。"),
         ("propose_doc_fill", _doc, DOC_SCHEMA,
          "为店主列一次填机构腾讯文档在线表格的确认卡：你给 plan，先演练（什么都不写），列出每一格写什么、现在是什么。"
