@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
+from . import trace
 from .settings import LiveSettings, load_qc_engine
 from .store import LiveStore
 
@@ -105,7 +106,8 @@ class Sentinel:
 
     def _call(self, fn: Callable, *args: Any, **kwargs: Any) -> tuple:
         try:
-            return fn(*args, **kwargs), None
+            with trace.span("background_tool", name=fn.__name__):
+                return fn(*args, **kwargs), None
         except self.qc.EngineError as e:
             return None, e
 
@@ -429,7 +431,8 @@ class Sentinel:
     def run(self) -> None:
         while not self.stopping:
             try:
-                self.tick()
+                with trace.bind(self.settings.workspace), trace.span("sentinel"):
+                    self.tick()
             except Exception as e:
                 self.log(f"tick 出错（{type(e).__name__}: {e}）")
             interval = (float(self.qc.sentinel_setting(self.engine.limits, "poll_interval_sec"))

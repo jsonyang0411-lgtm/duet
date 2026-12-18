@@ -33,6 +33,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+try:
+    from src.live_ops.trace import span
+except ModuleNotFoundError as exc:
+    if exc.name != "src":
+        raise
+    # 单独执行 tools/live_ops/qc_engine.py 时仓库根目录不在模块路径上。
+    from contextlib import nullcontext
+
+    def span(stage, **fields):
+        return nullcontext(fields)
+
 EXIT_OK = 0
 EXIT_ERROR_OR_UNCERTAIN = 1
 EXIT_USAGE = 2
@@ -1044,6 +1055,13 @@ class Engine:
         if not self.writer_host_ok():
             raise EngineError(EXIT_LIMIT_REJECTED, "本机不是写主机，只能查数", violations=["writer_host"])
 
+    def _run_cli(self, argv: list, command: str, execute: bool = False) -> DyResult:
+        with span("cli", name=command, execute=execute) as event:
+            result = self.runner(argv)
+            event["exit_code"] = result.code
+            event["ok"] = result.code == EXIT_OK
+            return result
+
     def qc(self, command: str, args: list, execute: bool = False) -> DyResult:
         """一条千川命令：账号身份四个参数每次都带；``execute`` 只有 ``_execute`` 传 True。"""
         account = self.limits["account"]
@@ -1052,7 +1070,7 @@ class Engine:
         if execute:
             argv.append("--execute")
         self.log(f"dy {command} execute={execute}")
-        result = self.runner(argv)
+        result = self._run_cli(argv, command, execute)
         self.log(f"dy {command} -> {result.code}")
         return result
 
@@ -1085,13 +1103,17 @@ class Engine:
                 return row
         raise usage(f"对象不存在：{kind} {target_id}")
 
-    def live_plan(self, given: Any = None, scene: str = None) -> dict:
-        """场景认大计划。指定场景时不能被另一个场景的默认计划截走。"""
+    def _chosen_plan_id(self, given: Any, scene: str) -> str:
         if scene is not None and (not isinstance(scene, str) or scene not in SCENES):
             raise usage("场景应为 overall（乘方）或 uni（全域）")
         chosen = str(given or (self.limits["account"]["default_live_plan_id"] if not scene else "") or "")
         if chosen and not re.fullmatch(r"\d{6,24}", chosen):
             raise usage("plan_id 应为数字")
+        return chosen
+
+    def live_plan(self, given: Any = None, scene: str = None) -> dict:
+        """场景认大计划。指定场景时不能被另一个场景的默认计划截走。"""
+        chosen = self._chosen_plan_id(given, scene)
         rows = self.read("uni-live-campaigns", PLAN_LIST_ARGS)
         if chosen:
             matches = [r for r in rows if r["id"] == chosen]
@@ -1855,11 +1877,12 @@ class Engine:
         oscompat = _load_oscompat()
         handle = oscompat.open_lock(self.lock_path)
         try:
-            deadline = self.clock() + self.lock_timeout
-            while not oscompat.try_lock(handle):
-                if self.clock() >= deadline:
-                    raise EngineError(EXIT_LOCK_TIMEOUT, "有另一条写操作在途，请稍后重试")
-                self.sleep(0.2)
+            with span("write_lock", plan_id=plan_id):
+                deadline = self.clock() + self.lock_timeout
+                while not oscompat.try_lock(handle):
+                    if self.clock() >= deadline:
+                        raise EngineError(EXIT_LOCK_TIMEOUT, "有另一条写操作在途，请稍后重试")
+                    self.sleep(0.2)
             try:
                 return self._commit_locked(plan, approved_by, force_close)
             finally:
@@ -1953,7 +1976,9 @@ class Engine:
         if plan.get("scene"):
             base.update(live_plan_id=plan["live_plan_id"], scene=plan["scene"])
         self._append(self.ledger_path, {**base, "state": "claimed", "at": self.now().isoformat(timespec="seconds")})  # 6
-        state, code, results = self._execute(plan)                             # 7
+        with span("execute", plan_id=plan_id) as event:
+            state, code, results = self._execute(plan)
+            event.update(status=state, exit_code=code, ok=state == "verified_success")
         if state == "verified_success" and all(r["outcome"] == "NO_CHANGE" for r in results):
             base.update(budget_delta_yuan=0.0, counters={})
         receipt = self._receipt(plan, state, results)
@@ -2054,39 +2079,81 @@ class Engine:
 
     # ---- snapshot / doctor / ledger -----------------------------------------------------------------------------
 
-    def snapshot(self, fresh: bool = False, plan_id: str = None, png: str = None, scene: str = None) -> dict:
-        """三表快照。非 ``--fresh``：① 本地引擎缓存 → ② 新鲜看板 JSON → ③ 直连千川六路只读命令。
+    def _snapshot_source(self, fresh: bool, plan_id: str, scene: str) -> tuple:
+        """快照和素材共用计划选择。只指定场景时，先查在投计划是否唯一，不能凭一份缓存代选。"""
+        if fresh:
+            return "live", self.live_plan(plan_id, scene)
+        expected = self._chosen_plan_id(plan_id, scene)
+        main = self.live_plan(scene=scene) if scene and not expected else None
+        if main:
+            expected = main["id"]
 
-        硬规则：``--fresh``、``prepare`` 预览基线与 ``commit`` 关前重读永远直连千川，绝不使用看板缓存。
-        """
+        def matches(plan, cached_scene=None):
+            return (bool(plan.get("id")) and (not expected or expected == plan["id"])
+                    and (not scene or scene == plan.get("scene", cached_scene))
+                    and (not main or plan.get("status") == main["status"]))
+
+        cached = self._read_cache()
+        now = self.now().timestamp()
         ttl = self.limits["runtime"]["snapshot_cache_ttl_sec"]
-        picture = self._png_target(png) if png else None
-        if not fresh and not scene:
-            expected_plan = plan_id or self.limits["account"]["default_live_plan_id"] or None
-            cached = self._read_cache()
-            try:
-                if cached is not None and self.now().timestamp() - cached["at"] <= ttl \
-                        and expected_plan in (None, cached["data"]["plan"]["id"]):
-                    return self._with_png({**cached["data"], "from_cache": True, "cache_source": "engine"}, picture)
-            except (KeyError, TypeError):
-                pass
-            dash = _load_dashboard_snapshot(self.dashboard_snapshot_path, self.dashboard_max_age_sec,
-                                            now_ts=self.now().timestamp())
-            if dash is not None and expected_plan in (None, dash["plan"]["id"]):
-                data = self._assemble_snapshot(dash["plan"], dash["heat"], dash["extra"], [], from_cache=True,
-                                               cache_source="dashboard")
-                return self._with_png(data, picture)
-        main = self.live_plan(plan_id, scene)
-        plan_id = main["id"]
-        heat = self.read("heat-tasks", ["--id", plan_id])
-        problems, extra = [], {}
-        video_args = ["--id", plan_id]
+        try:
+            if cached is not None and 0 <= now - cached["at"] <= ttl and matches(cached["data"]["plan"], cached.get("scene")):
+                return "engine", cached["data"]
+        except (KeyError, TypeError, AttributeError):
+            pass
+        dash = _load_dashboard_snapshot(self.dashboard_snapshot_path, self.dashboard_max_age_sec, now_ts=now)
+        if dash is not None and matches(dash["plan"]):
+            return "dashboard", dash
+        return "live", main or self.live_plan(plan_id, scene)
+
+    @staticmethod
+    def _video_args(main: dict) -> list:
+        video_args = ["--id", main["id"]]
         if main["scene"] == "overall":
             # 乘方默认列缺基础消耗、展示、观看与成交单，使用看板已验证的素材指标。
             video_args += ["--metrics", "stat_cost_for_roi2,basic_stat_cost_for_roi2_v2,live_show_count_for_roi2_v2,"
                            "live_watch_count_for_roi2_v2,total_pay_order_count_for_roi2,total_order_settle_amount_for_roi2_1h,"
                            "total_pay_order_gmv_include_coupon_for_roi2,live_cvr_rate_for_roi2_v2"]
-        for key, command, args in (("videos", "plan-live-videos", video_args),
+        return video_args
+
+    def videos(self, fresh: bool = False, plan_id: str = None, scene: str = None) -> list:
+        """素材专查。只读现成快照或素材表，不改整场快照、任务编号和下次增量的基线。"""
+        return self.video_snapshot(fresh, plan_id, scene)["videos"]
+
+    def video_snapshot(self, fresh: bool = False, plan_id: str = None, scene: str = None) -> dict:
+        """参谋只需按图挑素材时，带回同一份数据对应的大计划，供出卡再次核对。"""
+        source, data = self._snapshot_source(fresh, plan_id, scene)
+        if source == "engine":
+            if isinstance(data.get("videos"), list) and not any("plan-live-videos" in p for p in data.get("problems", [])):
+                return {"plan": data["plan"], "videos": data["videos"], "snapshot_at": data.get("snapshot_at"),
+                        "from_cache": True, "cache_source": source}
+            source, data = "live", self.live_plan(plan_id, scene)
+        if source == "dashboard":
+            main, rows = data["plan"], data["extra"]["videos"]
+        else:
+            main = data
+            rows = self.read("plan-live-videos", self._video_args(main))
+        return {"plan": {k: main.get(k) for k in ("id", "scene", "status", "name")},
+                "videos": self._videos_view(rows), "from_cache": source == "dashboard", "cache_source": source}
+
+    def snapshot(self, fresh: bool = False, plan_id: str = None, png: str = None, scene: str = None) -> dict:
+        """三表快照。非 ``--fresh``：① 本地引擎缓存 → ② 新鲜看板 JSON → ③ 直连千川六路只读命令。
+
+        硬规则：``--fresh``、``prepare`` 预览基线与 ``commit`` 关前重读永远直连千川，绝不使用看板缓存。
+        """
+        picture = self._png_target(png) if png else None
+        source, data = self._snapshot_source(fresh, plan_id, scene)
+        if source == "engine":
+            return self._with_png({**data, "from_cache": True, "cache_source": source}, picture)
+        if source == "dashboard":
+            snap = self._assemble_snapshot(data["plan"], data["heat"], data["extra"], [], from_cache=True,
+                                            cache_source=source)
+            return self._with_png(snap, picture)
+        main = data
+        plan_id = main["id"]
+        heat = self.read("heat-tasks", ["--id", plan_id])
+        problems, extra = [], {}
+        for key, command, args in (("videos", "plan-live-videos", self._video_args(main)),
                                    ("boost_tasks", "boost-tasks", ["--id", plan_id]),
                                    ("search_boost_tasks", "search-boost-tasks", ["--id", plan_id]),
                                    ("heating_plans", "heating-list", [])):
@@ -2185,7 +2252,8 @@ class Engine:
         if cache_source:
             data["cache_source"] = cache_source
         with self._lock:
-            _write_json_atomic(self.cache_path, {"at": now.timestamp(), "data": data})
+            # 全域快照正文不带 scene，缓存命中时仍需核对真实场景。
+            _write_json_atomic(self.cache_path, {"at": now.timestamp(), "scene": main.get("scene"), "data": data})
         return data
 
     @staticmethod
@@ -2388,7 +2456,7 @@ class Engine:
                   "problems": problems}
         if not report["writer_host_ok"]:
             problems.append("本机不是写主机（只能查数，不能出单 / 执行）")
-        tabs = self.runner([self.node_bin, "bin/dy.mjs", "doctor", "--site", "qianchuan"])
+        tabs = self._run_cli([self.node_bin, "bin/dy.mjs", "doctor", "--site", "qianchuan"], "doctor")
         sites = tabs.data.get("sites") if isinstance(tabs.data, dict) else None
         if tabs.code == 0 and isinstance(sites, list) and sites and isinstance(sites[0], dict):
             report["tab_status"] = str(sites[0].get("tab") or "unknown")

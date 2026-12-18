@@ -1,7 +1,7 @@
 # LiveOps v2（直播 2）Windows 拎包上线清单
 
 > 适用基线：分支 `feat/live-ops-v2`（含 `tools/live_ops/qc_engine.py` v2、`src/live_ops/` 独立守护门、主动哨兵与全平台只读体检）。
-> 红线：与达人 `src.agent.watch` 分进程、分群、分锁运行；对同事现有代码 0 行改动；模型只读 + `prepare` 提案，绝不持有 `commit` 或 Bash。
+> 红线：与达人 `src.agent.watch` 分进程、分群、分锁运行；共用模型客户端的分段计时；模型只读 + `prepare` 提案，绝不持有 `commit` 或 Bash。
 
 ---
 
@@ -33,9 +33,9 @@
      }
    }
    ```
-   - `provider: null` 时直接复用 `agent.provider`；如需直播专用模型（Claude / Kimi / DeepSeek），按 `agent.provider` 相同结构填写。默认流式输出（`"stream": true`）：日志里每一步的 `timing` 有首字时间 `first_token`、开始回答 `first_answer` 和生成时长 `generate`；某家模型流式出问题时写 `"stream": false` 退回一次答完。
+   - `provider: null` 时直接复用 `agent.provider`；如需直播专用模型（Claude / Kimi / DeepSeek），按 `agent.provider` 相同结构填写。默认流式输出。首包、首次正文和首次工具调用按实际收到事件的时间计。关闭流式或整包返回时只记录请求总耗时及重试等待。
    - 选模型（2026-12-14 在参谋真链路上 A/B，各 2 遍）：`deepseek-flash`（开思考）一问 5～11 秒，Kimi `k3.1-pro` 20～82 秒、`k3.1-pro-highspeed` 30～63 秒，结论一样；直播参谋建议 `{"protocol": "openai", "base_url": "https://api.deepseek.com", "model": "deepseek-flash"}`，`key_file` 不写就用 `prm_provider` 的。不要关思考（`thinking: off` 快一半，但会算错账）；Kimi 的 K3.1 不认关思考的写法。
-   - 参谋收到问题马上在群里回「收到，参谋在看数，稍等～」（前面还有问题在答时回「收到，前面还有问题在答…」）；每一问之前程序先读好快照和账本放进去（日志「参谋预读快照和账本 N s」），口头建议从回复末尾的「〔记账｜类别〕」行摘进台账，一问通常只和模型来回 1～2 次。
+   - 参谋收到问题马上在群里回「收到，参谋在看数，稍等～」（前面还有问题在答时回「收到，前面还有问题在答…」）；多档口语叠投只预读大计划、素材与账本，普通问题预读快照和账本（日志「参谋预读快照和账本 N s」），口头建议从回复末尾的「〔记账｜类别〕」行摘进台账，一问通常只和模型来回 1～2 次。
    - `advisor_budget_sec`（可选，默认 `120`，范围 `30–1800`）：参谋答一问的总时间预算，超了先把已有分析发出并说明没查完。
    - 若 Windows 上 `node` 不在 PATH，在 `platforms.node_bin` 填 `node.exe` 全路径；若配置了 `C:/eng/qianchuan-dashboard` 的 2 分钟快照 JSON，把路径填进 `dashboard_snapshot_path`（`prepare` / `commit` 关前重读与 `--fresh` 仍强制直连千川）。
 
@@ -63,6 +63,24 @@
    - 工作区状态文件：`live_ops.db`（审批单）、`live_watch.json` / `sentinel_state.json` / `health_state.json`（0600）、`.locks\write_pause.json`（风控暂停标记）。
 
 ## 三、日常使用与维护备忘
+
+### 消息与审批
+
+- 在直播专群先发图，再发 `150-1.5 200-2 250-2.5` 和 `补3条`。这类数字或指代短句会等同一发言人补充，静默 3 秒、共 6 条或满 9 秒就交给参谋。群消息优先按发送者标识区分，中继只返回昵称时按昵称区分，请避免群成员重名。
+- 也可直接发 `乘方 叠投 150-1.5 200-2 250-2.5 帽子选这顶`。按顺序生成 3 张卡，合计 600 元。标题必须唯一，重名时改用视频 ID。完整口令和确认不等拼句。审批只对本批收到时已存在、摘要相符且仍待批的卡有效。
+
+### 离线查耗时
+
+在 Windows 仓库目录运行以下命令。第一条按北京时间自然日汇总，第二条按审批号展开，第三条可查没有出卡的慢回复。省略 `--day` 默认查今天。可传 `--workspace` 指定工作区。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m src.live_ops.review --day 2026-12-18
+.\.venv\Scripts\python.exe -X utf8 -m src.live_ops.review --id Q123
+.\.venv\Scripts\python.exe -X utf8 -m src.live_ops.review --id '替换为链路号'
+```
+
+追踪写入工作区 `logs\live_trace.jsonl`，每份 20 MiB，保留 3 份轮转备份。只记阶段、内部编号、用量、时间和结果，不写消息正文、截图、工具参数或推理内容。模型、工具与子命令区间会重叠，不能把各项直接相加。`reasoning_ms` 只统计连续推理片段可观测的间隔，缺失表示测不到。`first_chunk_ms` 包括心跳，`first_text_ms` 表示首次收到正文。等审批从发卡成功计到收到审批消息，故障或记录缺失时不推算。
+
 
 - **计划选择**  可在查数或投放口令前加 `乘方` 或 `全域`。同场景多条在投时写 `乘方 <大计划 ID> 改ROI 17.6`。省略前缀时沿用配置的默认计划，未配置时要求唯一在投。单卡和叠投合卡显示场景与计划 ID。升级前缺少绑定的待批卡需要重出。
 - **乘方**  支持大计划改 ROI 和追投的新建、修改、启停及结束。控本 ROI 指综合营销 ROI，按成交出价用 `控本 200 出价 30 画面`。试用权限仍由既有配置限制。一键起量默认购买目标，修改和结束只在唯一一条调控中时可省略任务 ID。起量预算每次至少调整 10 元，合改时先改预算再改时长。单独出价用 `heat-bid`，合改预算与出价用 `heat-edit`。乘方搜索仅接入新建。人气起量与搜索新建仍按 CLI 推断警告降为试用。

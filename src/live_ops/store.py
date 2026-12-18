@@ -19,6 +19,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from src.agent.outbox import Outbox
 
+from . import trace
+
 BEIJING = timezone(timedelta(hours=8))
 
 SEEN_KEPT = 300
@@ -115,7 +117,8 @@ def checked_state(data: Any) -> dict:
             and not isinstance(x.get("at"), bool) and isinstance(x.get("line_id", ""), str) for x in held):
         raise ValueError("held_images")
     state["held_images"] = [{"path": x["path"], "at": float(x["at"]),
-                             "thumbnail": bool(x.get("thumbnail")), "line_id": x.get("line_id", "")} for x in held]
+                             "thumbnail": bool(x.get("thumbnail")), "line_id": x.get("line_id", ""),
+                             **{k: x[k] for k in ("owner", "trace_id") if isinstance(x.get(k), str)}} for x in held]
     return state
 
 
@@ -152,6 +155,9 @@ class LiveStore:
                     (plan["plan_id"], plan["digest"], plan["action"], group_id, source,
                      created_at, float(plan["expires_ts"]), plan["card_text"]))
 
+        trace.event("card", plan_id=plan["plan_id"], action=plan["action"], source=source,
+                    group=group_id, preview_only=bool(plan.get("preview_only")))
+
     def get(self, plan_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             if self._closed:
@@ -167,6 +173,8 @@ class LiveStore:
             with self._db:
                 self._db.execute("UPDATE approvals SET status = ?, result_json = ? WHERE plan_id = ?",
                                  (status, text, plan_id))
+
+        trace.event("result", plan_id=plan_id, status=status, ok=status not in ("failed", "uncertain", "skipped"))
 
     def pending(self, now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
         now = self.now() if now_ts is None else now_ts

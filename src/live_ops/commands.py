@@ -7,13 +7,16 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from decimal import Decimal
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from src.agent.base import clean_terminal
 
+from . import trace
 from .store import normalize_advice_id
 
 MAX_STACK = 6
@@ -30,6 +33,7 @@ HELP_TEXT = "\n".join([
     "· 放量 100 1.5 短檐（或「画面」投直播间画面）：放量追投出待批卡",
     "· 铺底 100 6 画面（或视频关键词）：按铺底止损线跟踪",
     "· 叠投 100 2,2.5,3 短檐（或「画面」）：一次出多条放量卡（最多 6 条）",
+    "· 叠投 150-1.5 200-2 250-2.5 短檐：每条分别写「预算（元）-时长（小时）」",
     "· 重建 #15：按原参数出「关停 + 新建」两张卡（支持画面任务）",
     "· 控本 100 4.5 短檐：乘方看综合营销 ROI，全域看净 ROI。按成交出价用「控本 200 出价 30 短檐」",
     "· 起量 200 2 / 改起量 300 3 / 改起量预算 300 / 改起量时长 3 / 结束起量",
@@ -265,22 +269,79 @@ def _register(store: Any, plan: Dict[str, Any], group_id: str = "") -> None:
         store.register(plan, group_id=group_id, source=plan.get("source") or "fast")
 
 
-def stack_plans(engine: Any, store: Any, budget: float, durations: List[float], video: str = "",
+_STACK_PAIR = re.compile(r"(\d+(?:\.\d+)?)元?[-—–](\d+(?:\.\d+)?)(?:小时|[hH])?")
+_STACK_COUNT = re.compile(r"再?补\s*([1-6一二两三四五六])\s*条(?:放量)?")
+_CHINESE_COUNT = str.maketrans("一二两三四五六", "1223456")
+
+
+def _pair_values(text: str) -> List[Tuple[float, float]]:
+    """只认完整的多组「元-小时」，不可把日期、修正说明中的部分数字拼成预算。"""
+    text = re.sub(r"\s*[-—–]\s*", "-", text.strip())
+    parts = re.split(r"\s*[,、;/]\s*|\s+", text)
+    if len(parts) < 2:
+        return []
+    pairs = []
+    for part in parts:
+        match = _STACK_PAIR.fullmatch(part)
+        if not match:
+            return []
+        pairs.append((float(match[1]), float(match[2])))
+    return pairs
+
+
+def _check_stack_values(pairs: List[Tuple[float, float]]) -> None:
+    if not 1 <= len(pairs) <= MAX_STACK:
+        raise ValueError(f"叠投一次 1–{MAX_STACK} 条，这次有 {len(pairs)} 条")
+    for i, (amount, hours) in enumerate(pairs, 1):
+        if (type(amount) not in (int, float) or not 100 <= amount < math.inf
+                or round(amount, 2) != amount):
+            raise ValueError(f"叠投第 {i} 条预算至少 100 元，最多两位小数")
+        if type(hours) not in (int, float) or not 0.5 <= hours <= 24 or hours % 0.5:
+            raise ValueError(f"叠投第 {i} 条时长应为 0.5–24 小时，按 0.5 小时步进")
+
+
+def parse_stack_pairs(text: str) -> List[Tuple[float, float]]:
+    """给参谋提取整句的叠投参数。明确的条数必须与档位数一致，未指定的素材由参谋核实。"""
+    _, body = command_target(text)
+    body = body.removeprefix("叠投").strip(" ,、。")
+    count = _STACK_COUNT.search(body)
+    if count:
+        if count.start() and count.end() < len(body):
+            return []
+        body = (body[:count.start()] + body[count.end():]).strip(" ,、。")
+    pairs = _pair_values(body)
+    if count and int(count[1].translate(_CHINESE_COUNT)) != len(pairs):
+        return []
+    try:
+        _check_stack_values(pairs)
+    except ValueError:
+        return []
+    return pairs
+
+
+def stack_plans(engine: Any, store: Any, budget: Union[float, List[float]], durations: List[float], video: str = "",
                 source: str = "fast", videos: Optional[List[str]] = None,
                 target: Optional[dict] = None) -> List[Dict[str, Any]]:
-    """叠投：同一素材按多个时长各出一张放量追投卡。素材二选一：``video``（单个 ID / 标题关键词 / 「画面」）
-    或 ``videos``（视频 ID 列表，每张卡都挂这一整组）。"""
-    if not 1 <= len(durations) <= MAX_STACK:
-        raise ValueError(f"叠投一次 1–{MAX_STACK} 条，这次有 {len(durations)} 条")
+    """同一素材按多档时长出一组卡。单个预算应用于每条，预算列表与时长一一对应。"""
+    budgets = budget if isinstance(budget, list) else [budget] * len(durations)
+    if len(budgets) != len(durations):
+        raise ValueError("叠投的预算和时长数量必须一致")
+    pairs = list(zip(budgets, durations))
+    _check_stack_values(pairs)
     video = str(video or "").strip()
     ids = [str(v).strip() for v in videos or [] if str(v).strip()]
     if bool(video) == bool(ids):
         raise ValueError("素材要传 video（单个视频 ID、标题关键词或「画面」）或 videos（视频 ID 列表）其中一个，不能都传也不能都不传")
+    # 待批卡不占用已执行预算，逐张预览看不到同组其他卡。登记前先核整组，确认时引擎仍逐张复核。
+    if store is not None:
+        for check in (engine.check_single("single_nobid_max_yuan", max(budgets)), engine.check_session(sum(budgets))):
+            if not check["passed"]:
+                raise ValueError("叠投超出预算限制，未出卡：" + check["detail"])
     material = {"videos": ids} if ids else _video_param(video)
     target = target or {}
     plans = []
-    for index, duration in enumerate(durations, 1):
-        params = {"mode": "nobid", "budget": budget, "duration": duration, "stack": True,
+    for index, (amount, duration) in enumerate(pairs, 1):
+        params = {"mode": "nobid", "budget": amount, "duration": duration, "stack": True,
                   "name_suffix": f"-{index}", **material, **target}
         plan = engine.prepare("heat_start", params, source=source)
         if index == 1:
@@ -334,7 +395,7 @@ def _cards_text(plans: List[Dict[str, Any]], tail: str = "") -> str:
     return "\n\n".join(parts)
 
 
-_STACK_PARAMS = re.compile(r"总预算 ¥([\d.]+)｜时长 ([\d.]+)h｜名称 (.+)")
+_STACK_PARAMS = re.compile(r"总预算 ¥(\d+(?:\.\d+)?)｜时长 (\d+(?:\.\d+)?)h｜名称 (.+)")
 _STACK_TARGET = re.compile(r"→ 视频 (\S+)|（(直播间画面)）")
 _CARD_TTL = re.compile(r"（(\d+)分钟有效")
 _CARD_BOILERPLATE = ("【待审批", "对象：", "参数：", "回复「")
@@ -354,16 +415,19 @@ def _stack_card(items: List[Dict[str, Any]]) -> str:
     """同一叠投组的多张待批卡合成一条：概述一行、每张一行、末尾一句合批提示；
     卡里的警告 / 风控未过等行跟在各自那一行下面，不丢。"""
     first = items[0]["card_text"]
-    params = _STACK_PARAMS.search(first)
+    params = [_STACK_PARAMS.search(item["card_text"]) for item in items]
     head = f"叠投 {len(items)} 条"
     scope = re.search(r"｜((?:乘方|全域)·大计划 \d+)$", first.splitlines()[0])
-    detail = "，".join(x for x in (_stack_target(first), scope[1] if scope else "", f"每条预算 ¥{params.group(1)}" if params else "") if x)
-    if params and scope:
-        detail += f"，合计 ¥{float(params[1]) * len(items):g}"
+    details = [_stack_target(first), scope[1] if scope else ""]
+    if all(params):
+        amounts = [Decimal(p[1]) for p in params]
+        if len(set(amounts)) == 1:
+            details.append(f"每条预算 ¥{amounts[0]}")
+        details.append(f"合计 ¥{sum(amounts)}")
+    detail = "，".join(x for x in details if x)
     lines = [f"{head}：{detail}" if detail else head]
-    for item in items:
+    for item, found in zip(items, params):
         card = item["card_text"]
-        found = _STACK_PARAMS.search(card)
         row = [item["plan_id"]] + ([f"时长 {found.group(2)}h", f"预算 ¥{found.group(1)}", found.group(3)] if found else [])
         lines.append("｜".join(row))
         lines += [line for line in card.splitlines()
@@ -467,9 +531,19 @@ def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[F
         action = "heat_start"
         params = {"mode": "nobid", "budget": _number(args[0], "预算"), "duration": _number(args[1], "时长"),
                   "pudi": cmd == "铺底", **_video_param(args[2])}
-    elif cmd == "叠投" and len(args) == 3:
-        durations = [_number(x, "时长") for x in re.split(r"[,，、/]+", args[1]) if x.strip()]
-        plans = stack_plans(engine, store, _number(args[0], "预算"), durations, args[2], source=source, target=target)
+    elif cmd == "叠投" and len(args) >= 2:
+        pairs = _pair_values(" ".join(args[:-1]))
+        if pairs:
+            if _STACK_PAIR.match(args[-1]) or _STACK_COUNT.fullmatch(args[-1]) or re.fullmatch(r"\d{1,3}", args[-1]):
+                return None                       # 末尾还是档位或条数，缺少明确素材
+            budget = [amount for amount, _ in pairs]
+            durations = [hours for _, hours in pairs]
+        elif len(args) == 3:
+            budget = _number(args[0], "预算")
+            durations = [_number(x, "时长") for x in re.split(r"[,，、/]+", args[1]) if x.strip()]
+        else:
+            return None
+        plans = stack_plans(engine, store, budget, durations, args[-1], source=source, target=target)
         return FastResult(cards_text(plans), plans=plans)
     elif cmd == "重建" and len(args) == 1:
         plans = rebuild_plans(engine, store, _task(args[0]), source=source, target=target)
@@ -535,7 +609,12 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
     lines: List[str] = []
     stopped_groups: Dict[str, str] = {}
     for plan_id in parsed["plan_ids"]:
+        trace.event("decision", plan_id=plan_id, verb=verb)
         row = store.get(plan_id) if store is not None else None
+        if row and row["status"] == "pending" and "known" in parsed and parsed["known"].get(plan_id) != row["digest"]:
+            trace.event("blocked", plan_id=plan_id, reason="not_seen", ok=False)
+            lines.append(f"· {plan_id} 收到指令时尚未登记或已变更，请核对最新卡片后重新发送")
+            continue
         if row is None:
             lines.append(f"· {plan_id} 不存在或没登记在直播待批库里")
             continue
@@ -568,7 +647,9 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
                                  f"原任务未关停成功，不允许误建（如需重建请重新发「重建」口令）")
                 continue
         try:
-            done = engine.commit(plan_id, row["digest"], approver_id, force_close=bool(parsed.get("force_close")))
+            with trace.span("commit", plan_id=plan_id) as event:
+                done = engine.commit(plan_id, row["digest"], approver_id, force_close=bool(parsed.get("force_close")))
+                event["status"] = done.get("state", "")
         except Exception as e:
             code = getattr(e, "code", 1)
             extra = getattr(e, "extra", {}) or {}

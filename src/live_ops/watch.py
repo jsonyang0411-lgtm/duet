@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import queue
@@ -16,6 +17,7 @@ import signal
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
@@ -26,7 +28,9 @@ from src.agent.filelock import TryLock
 from src.agent.outbox import Outbox
 from src.agent.wechat import Relay, RelayError
 
+from . import trace
 from .advisor import Advisor
+from .context import fragment, THUMBNAIL_NOTE
 from .commands import execute_approval, handle_fast_command, parse_approval
 from .health_watch import HealthWatch
 from .sentinel import Sentinel
@@ -43,19 +47,63 @@ DELIVER_WAIT_SEC = 30.0          # 一条消息最多等机器人这么久（发
 IMAGE_RETRY_GAP_SEC = 1.5
 IMAGE_MAX_RETRIES = 4
 TEXT_IMAGE_MERGE_SEC = 120.0
+BURST_SEC = 3.0
+BURST_MAX_SEC = 9.0
 IMAGE_CLUE_WORDS = ("图", "照片", "表格", "这张", "上面", "下面")
 ACK_TEXT = "收到，参谋在看数，稍等～"
 ACK_BUSY = "收到，前面还有问题在答，答完接着看这个。"
 HD_IMAGE_HINT = "高清截图已收到（10 分钟内有效）：接着发一句文字说明，参谋会结合图片一起分析。"
 THUMBNAIL_IMAGE_HINT = ("截图已收到，但目前只拿到缩略图（表格小字可能模糊）：请在电脑微信点一下这张图加载原图，"
                         "再发一句文字说明即可自动取高清图分析。")
-THUMBNAIL_NOTE = "（只拿到缩略图：看不清的地方不要猜，告诉运营）"     # 写给参谋的
 COMMIT_VERBS = ("确认", "执行", "强关")
 CARD_HEAD = re.compile(r"【待审批 Q(\d+)｜")
 
 
+@dataclass
+class Question:
+    text: str
+    images: List[str]
+    owner: str
+    trace_id: str
+    started: float
+    due: float
+    queued: float = 0
+    count: int = 1
+
+
 class LiveOutbox(Outbox):
     LOST_CARD = "待批卡 Q{n} 刚才没发出去：发「状态」能看到待批单"
+
+    def __init__(self, *args, workspace, **kwargs):
+        self.workspace = workspace
+        super().__init__(*args, **kwargs)
+
+    def add(self, text, files=(), card=0):
+        with self._lock:
+            super().add(text, files, card)
+            if self.items and trace.current_id():
+                self.items[-1]["trace_id"] = trace.current_id()
+                self.items[-1]["ack"] = text in (ACK_TEXT, ACK_BUSY) or text.startswith("收到，正在执行")
+
+    def dump(self):
+        items, lost = super().dump()
+        for saved, item in zip(items, self.items):
+            if item.get("trace_id"):
+                saved.update(trace_id=item["trace_id"], ack=item.get("ack", False))
+        return items, lost
+
+    def load(self, items, lost):
+        super().load(items, lost)
+        for item, saved in zip(self.items, items):
+            if re.fullmatch("[0-9a-f]{16}", str(saved.get("trace_id", ""))):
+                item.update(trace_id=saved["trace_id"], ack=bool(saved.get("ack")))
+
+    def _hand_over(self, ref, msg):
+        with trace.bind(self.workspace, msg.get("trace_id")), trace.span(
+                "send", ack=msg.get("ack", False), attempt=msg["tries"] + 1) as stats:
+            status, error = super()._hand_over(ref, msg)
+            stats.update(ok=status == "sent", status=status)
+            return status, error
 
 
 def split_text(text: str, limit: int = MAX_TEXT) -> List[str]:
@@ -150,10 +198,10 @@ class LiveWatch:
         self.state = store.load_state()
         outbox_lock = threading.RLock()              # 两个发件箱共用一把锁：_save 要同时取两边快照
         self.outbox = ThreadSafeOutbox(LiveOutbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
-                                              lock=outbox_lock), outbox_lock)
+                                              workspace=settings.workspace, lock=outbox_lock), outbox_lock)
         self.outbox.load(self.state["outbox"], self.state["lost"])
         self.admin_outbox = ThreadSafeOutbox(LiveOutbox(self.relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save,
-                                                    lock=outbox_lock), outbox_lock)
+                                                    workspace=settings.workspace, lock=outbox_lock), outbox_lock)
         self.admin_outbox.load(self.state.get("admin_outbox", []), [])
         self._admin_ref_cache = ""
         self.ages = Ages(self.mono, self.clock)
@@ -165,7 +213,9 @@ class LiveWatch:
         self._state_lock = threading.RLock()
         self._outbox_saved_ver = -1
         self._admin_saved_ver = -1
-        self._tasks: "queue.Queue[Tuple[str, List[str]]]" = queue.Queue(maxsize=8)
+        self._tasks: "queue.Queue[Question]" = queue.Queue(maxsize=8)
+        self._burst: Optional[Question] = None
+        self._last_owner = ""
         self._last_text_request: Optional[Tuple[str, float]] = None   # 仅内存：最近一次发往参谋的纯文字请求（120s 内补图自动合并）
         self._advisor_thread: Optional[threading.Thread] = None
         self._asking = False                     # 参谋线程正在答一个问题（入队时据此选回哪句「收到」）
@@ -237,6 +287,8 @@ class LiveWatch:
             self._reread = True                      # 游标已推进：读群抛错时留给下一轮补读
             self._read_live_lines()
             self._reread = False
+        if self._burst and self.mono() >= self._burst.due:
+            self._finish_burst()
         self._flush()
         self._save()
 
@@ -271,7 +323,8 @@ class LiveWatch:
         if self.outbox.ready(now, self.live_chat_ref):
             return 0.0
         nxt = self.outbox.next_at()
-        return max(0.0, min(5.0, nxt - now)) if nxt is not None else 5.0
+        wait = max(0.0, min(5.0, nxt - now)) if nxt is not None else 5.0
+        return min(wait, max(0.0, self._burst.due - now)) if self._burst else wait
 
     def _read_live_lines(self) -> None:
         lines = [ln for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])
@@ -280,28 +333,40 @@ class LiveWatch:
         fresh = [ln for ln in lines if str(ln.get("id")) not in seen
                  and ln.get("who") not in ("me", "", None, "agent") and ln.get("kind") != "system"]
         verdict = self.ages.verdict() if fresh else FRESH
+        self.ages.clear()
         if verdict in (OLD, LATE):
             for ln in fresh:
                 seen.append(str(ln["id"]))
-            self.ages.clear()
             self._save()
             if fresh:
-                self.tell("刚收到的消息过老或是微信延迟同步，未执行任何口令/审批；请重新发一次。")
+                with trace.bind(self.settings.workspace):
+                    trace.event("blocked", reason=verdict, count=len(fresh), ok=False)
+                    self.tell("刚收到的消息过老或是微信延迟同步，未执行任何口令/审批；请重新发一次。")
             return
+        # 先固定整批确认看得到的单号与摘要，不能确认同批口令或并发参谋稍后才产生的卡。
+        known = None
+        if any(parse_approval(str(ln.get("text") or "")) is not None for ln in fresh):
+            known = {r["plan_id"]: r["digest"] for r in self.store.pending()}
         for ln in fresh:
             seen.append(str(ln["id"]))
             del seen[:-300]
             self._save()                                     # 先记已见再执行，绝不重复出单/执行
-            if verdict == NO_CLOCK and self._is_command_or_approval(str(ln.get("text") or "")):
-                self.tell("机器人版本较旧，无法判断这条消息的时效，审批与快轨口令未执行；请升级机器人或重发。")
-                continue
-            try:
-                self._handle_line(ln)
-                self._flush()
-            except Exception as e:
-                self.log(f"处理直播群消息出错：{type(e).__name__}")
-                self.tell(f"这一条没处理成（{type(e).__name__}），请再发一次")
-        self.ages.clear()
+            key = hashlib.sha256(str(ln["id"]).encode()).hexdigest()[:16]
+            with trace.bind(self.settings.workspace), trace.span("message", message_id=key):
+                self._dispatch(ln, verdict, known)
+
+    def _dispatch(self, ln, verdict, known):
+        if verdict == NO_CLOCK and self._is_command_or_approval(str(ln.get("text") or "")):
+            trace.event("blocked", reason="clock", ok=False)
+            self.tell("机器人版本较旧，无法判断这条消息的时效，审批与快轨口令未执行；请升级机器人或重发。")
+            return
+        try:
+            self._handle_line(ln, known)
+            self._flush()
+        except Exception as e:
+            trace.event("failed", error=type(e).__name__, ok=False)
+            self.log(f"处理直播群消息出错：{type(e).__name__}")
+            self.tell(f"这一条没处理成（{type(e).__name__}），请再发一次")
 
     @staticmethod
     def _is_command_or_approval(text: str) -> bool:
@@ -318,10 +383,17 @@ class LiveWatch:
         return bool(admin_wxid and line.get("sender") == admin_wxid)
 
     # ---- 单条消息分发 ----
-    def _handle_line(self, line: dict) -> None:
+    def _handle_line(self, line: dict, known=None) -> None:
         kind = str(line.get("kind") or "")
         text = str(line.get("text") or "").strip()
+        owner = hashlib.sha256(str(line.get("sender") or line.get("who") or "").encode()).hexdigest()[:16]
+        if self._burst and (self._burst.owner != owner or self.mono() >= self._burst.due):
+            self._finish_burst()
+        if self._last_owner != owner:
+            self._last_text_request = None
+            self._last_owner = owner
         if kind == "voice":
+            trace.event("blocked", reason="voice", ok=False)
             self.tell("语音不能用于审批或快轨口令，请打字发送（如「确认 Q1」）。")
             return
         if kind == "image":
@@ -332,21 +404,27 @@ class LiveWatch:
         if kind == "image" or line.get("has_image"):
             line_id = str(line.get("id"))
             try:
-                path, thumbnail = self._fetch_image(line_id)
-                self._hold_image(path, thumbnail, line_id=line_id)
+                with trace.span("image") as stats:
+                    path, thumbnail = self._fetch_image(line_id)
+                    stats["thumbnail"] = thumbnail
+                self._hold_image(path, thumbnail, line_id=line_id, owner=owner)
                 images = [str(path)]
             except RelayError as e:
                 self.tell(f"截图没取到：{e}")
                 return
             if not text:
+                if self._burst:
+                    held, thumb = self._take_held_images(owner)
+                    self._append_burst(THUMBNAIL_NOTE if thumb else "", held)
+                    return
                 if thumbnail:
                     self.tell(THUMBNAIL_IMAGE_HINT)
                 else:
                     last_text = self._pop_recent_image_text()
                     if last_text is not None:
-                        held, thumb = self._take_held_images()
+                        held, thumb = self._take_held_images(owner)
                         self._enqueue_advisor(f"{last_text}（已补充截图）" + (THUMBNAIL_NOTE if thumb else ""),
-                                              list(dict.fromkeys([str(path), *held])))
+                                              list(dict.fromkeys([str(path), *held])), owner)
                     else:
                         self.tell(HD_IMAGE_HINT)
                 return
@@ -357,51 +435,98 @@ class LiveWatch:
         parsed = parse_approval(text)
         if parsed is not None:
             if not self._is_approver(line):
+                trace.event("blocked", reason="approver", ok=False)
                 self.tell("当前开启了仅管理员可审批（require_admin_flag）：只有管理员能发确认/强关。")
                 return
             if "error" in parsed:
+                trace.event("blocked", reason="invalid_approval", ok=False)
                 self.tell(parsed["error"])
             else:
-                self._say_running(parsed)
-                self.tell(execute_approval(self.engine, self.store, parsed, self._approver_id()))
+                parsed["known"] = known if known is not None else {
+                    r["plan_id"]: r["digest"] for r in self.store.pending()}
+                with trace.span("approval", count=len(parsed["plan_ids"])):
+                    self._say_running(parsed)
+                    self.tell(execute_approval(self.engine, self.store, parsed, self._approver_id()))
             return
         try:
-            fast = handle_fast_command(self.engine, self.store, text)
+            with trace.span("route") as route:
+                fast = handle_fast_command(self.engine, self.store, text)
+                route.update(fast=fast is not None, cards=len(fast.plans) if fast else 0)
         except Exception as e:
             code = getattr(e, "code", None)
             msg = str(getattr(e, "message", e))
             self.tell(f"口令没执行成" + (f"（退出码 {code}）" if code else "") + f"：{msg[:160]}")
             return
         if fast is not None:
+            if (fast.plans and self._burst and self._burst.owner == owner
+                    and all(p.get("action") == "heat_start" for p in fast.plans)):
+                trace.event("superseded", related=self._burst.trace_id)
+                self._burst = None
             self.tell(fast.text, files=[fast.png_path] if fast.png_path else ())
             return
 
-        held, thumb = self._take_held_images()
+        held, thumb = self._take_held_images(owner)
         all_images = list(dict.fromkeys([*images, *held]))
         ask = text + _quote_note(line)               # 引用只给参谋看，绝不参与上面的审批与快轨解析
         if all_images:
             self._last_text_request = None
         else:
             self._last_text_request = (ask, self.clock())
-        self._enqueue_advisor(ask + (THUMBNAIL_NOTE if thumb else ""), all_images)
+        ask += THUMBNAIL_NOTE if thumb else ""
+        if self._burst and (line.get("quote") or kind not in ("", "text")):
+            self._finish_burst()
+        if self._burst:
+            self._append_burst(ask, all_images)
+        else:
+            self._enqueue_advisor(ask, all_images, owner)
 
     def _say_running(self, parsed: dict) -> None:
         """真要去千川写的审批先回一句再执行（关前重读 + 写入要一会儿），回执出来前运营知道在办。"""
         if parsed["verb"] not in COMMIT_VERBS:
             return
-        ids = [pid for pid in parsed["plan_ids"] if (self.store.get(pid) or {}).get("status") == "pending"]
+        ids = [pid for pid in parsed["plan_ids"]
+               if pid in parsed["known"] and (self.store.get(pid) or {}).get("status") == "pending"]
         if ids:
             self.tell(f"收到，正在执行 {'、'.join(ids)}，稍等～")
             self._flush()
 
-    def _enqueue_advisor(self, text: str, images: List[str]) -> bool:
+    def _enqueue_advisor(self, text: str, images: List[str], owner: str) -> None:
         busy = self._asking or not self._tasks.empty()
+        now = self.mono()
+        job = Question(text, images, owner, trace.current_id(), now, now + BURST_SEC)
+        if fragment(text):
+            self._burst = job
+            self._last_text_request = None
+        elif not self._queue_question(job):
+            return
+        self.tell(ACK_BUSY if busy else ACK_TEXT)
+
+    def _append_burst(self, text, images):
+        job = self._burst
+        trace.event("join", related=job.trace_id)
+        job.text += ("\n" + text) if text else ""
+        job.images = list(dict.fromkeys([*job.images, *images]))
+        job.count += 1
+        job.due = min(job.started + BURST_MAX_SEC, self.mono() + BURST_SEC)
+        self._last_text_request = None
+        if job.count >= 6:
+            self._finish_burst()
+
+    def _finish_burst(self):
+        job, self._burst = self._burst, None
+        if job:
+            with trace.bind(self.settings.workspace, job.trace_id):
+                trace.event("merge", count=job.count, ms=round((self.mono() - job.started) * 1000))
+                self._queue_question(job)
+
+    def _queue_question(self, job):
+        job.queued = self.mono()
         try:
-            self._tasks.put_nowait((text, images))
+            self._tasks.put_nowait(job)
         except queue.Full:
+            trace.event("blocked", reason="queue_full", ok=False)
             self.tell("参谋正在忙，前面还有问题没答完；急事请用快轨口令（查数 / 状态 / 确认 Qxx）。")
             return False
-        self.tell(ACK_BUSY if busy else ACK_TEXT)   # (参谋要想一会儿：先回一句，不让人干等)
         return True
 
     def _pop_recent_image_text(self) -> Optional[str]:
@@ -455,57 +580,71 @@ class LiveWatch:
         raise RelayError("电脑微信尚未下载这张图片：请在电脑微信里点开「直播投放专群」加载这张图片后，再重发一次",
                          status=404)
 
-    def _hold_image(self, path: Path, thumbnail: bool, line_id: str = "") -> None:
+    def _hold_image(self, path: Path, thumbnail: bool, line_id: str = "", owner: str = "") -> None:
         now = self.clock()
         held = [x for x in self.state["held_images"] if now - x["at"] <= 600]
-        held.append({"path": str(path), "at": now, "thumbnail": thumbnail, "line_id": str(line_id or "")})
+        held.append({"path": str(path), "at": now, "thumbnail": thumbnail, "line_id": str(line_id or ""),
+                     "owner": owner, "trace_id": trace.current_id()})
         self.state["held_images"] = held[-6:]
         self._save()
 
-    def _take_held_images(self) -> Tuple[List[str], bool]:
+    def _take_held_images(self, owner="") -> Tuple[List[str], bool]:
         """带走 10 分钟内的暂存图：``(路径, 其中是否还有缩略图)``。"""
         now = self.clock()
         paths: List[str] = []
         thumb = False
+        keep = []
         for item in self.state["held_images"]:
             if now - item["at"] > 600 or not Path(item["path"]).is_file():
                 continue
+            if item.get("owner") and item["owner"] != owner:
+                keep.append(item)
+                continue
+            if item.get("trace_id") and item["trace_id"] != trace.current_id():
+                trace.event("attachment", related=item["trace_id"])
             path, still = item["path"], bool(item.get("thumbnail"))
             if still and item.get("line_id"):
                 try:                                    # 发文字带走前单次探测原图是否已下载，不循环等待
-                    data, ctype, version = self.relay.image(self.live_chat_ref, item["line_id"])
+                    with trace.span("image_refresh"):
+                        data, ctype, version = self.relay.image(self.live_chat_ref, item["line_id"])
                     if version != "thumbnail":
                         path, still = str(self._save_inbox_image(data, ctype)), False
                 except RelayError:
                     pass
             paths.append(path)
             thumb = thumb or still
-        self.state["held_images"] = []
+        self.state["held_images"] = keep
         self._save()
         return paths, thumb
 
     # ---- 慢轨参谋线程 ----
     def _advisor_loop(self) -> None:
+        previous_owner = ""
         while not self.stopping:
             try:
-                text, images = self._tasks.get(timeout=0.2)
+                job = self._tasks.get(timeout=0.2)
             except queue.Empty:
                 continue
-            try:
-                self._asking = True
+            if previous_owner != job.owner:
+                self.advisor.history.clear()
+                previous_owner = job.owner
+            with trace.bind(self.settings.workspace, job.trace_id):
+                trace.event("queue", ms=round((self.mono() - job.queued) * 1000))
                 try:
-                    reply = self.advisor.ask(text, images)
+                    self._asking = True
+                    try:
+                        reply = self.advisor.ask(job.text, job.images)
+                    except Exception as e:
+                        reply = f"参谋出错了（{type(e).__name__}）"
+                    finally:
+                        self._asking = False
+                    if self.stopping:
+                        break
+                    self.tell(reply)
+                    self._flush()
                 except Exception as e:
-                    reply = f"参谋出错了（{type(e).__name__}）"
-                finally:
-                    self._asking = False
-                if self.stopping:                   # 退出等待期间慢调用才返回：不再写状态、不再往群里发
-                    break
-                # Advisor.ask 已在拼接真实待批卡之前清洗过模型文本；这里不能再整体 scrub，否则会把真卡也抹掉
-                self.tell(reply)
-                self._flush()
-            except Exception as e:                  # 发回复或落盘出错：记一笔接着答下一题，线程不能死
-                self.log(f"参谋回复没发成（{type(e).__name__}）")
+                    trace.event("failed", error=type(e).__name__, ok=False)
+                    self.log(f"参谋回复没发成（{type(e).__name__}）")
 
     # ---- 外发与主循环 ----
     def tell(self, text: str, files: Any = ()) -> None:

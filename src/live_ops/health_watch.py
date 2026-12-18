@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 from src.prm import platforms
 
 from . import settings as live_settings
+from . import trace
 from .settings import LiveSettings, load_qc_engine
 
 QUIET_START = 23 * 60          # 23:00（含）
@@ -72,7 +73,9 @@ class HealthWatch:
         """``{source: None | 异常原因}``；平台命令行锁忙时不含 dy/xhs/jst 键（本轮跳过，不改变原状态）。"""
         found: Dict[str, Optional[str]] = {}
         try:
-            report, code = self.engine.doctor()
+            with trace.span("background_tool", name="live_doctor") as event:
+                report, code = self.engine.doctor()
+                event.update(exit_code=code, ok=code == self.qc.EXIT_OK)
             ok = code == self.qc.EXIT_OK and report.get("tab_status") == "on-site" and report.get("account_verified")
             found["qianchuan"] = None if ok else "；".join(report.get("problems") or [f"退出码 {code}"])
         except Exception as e:
@@ -86,7 +89,8 @@ class HealthWatch:
                 for name in names:
                     held.enter_context(platforms.CliLock(platforms.cli_lock_path(self.settings.home, name), wait=self.lock_wait_sec))
                 if names:
-                    result = platforms.login_check(cfg, sleep=self._sleep)
+                    with trace.span("background_tool", name="login_check"):
+                        result = platforms.login_check(cfg, sleep=self._sleep)
                     for name in ("dy", "xhs"):
                         if name in result["platforms"]:
                             stop = result["platforms"][name]["stopped"]
@@ -98,7 +102,8 @@ class HealthWatch:
         try:
             if "jst" in cfg["dirs"]:
                 with platforms.CliLock(platforms.cli_lock_path(self.settings.home, "jst"), wait=self.lock_wait_sec):
-                    run = platforms.run_cli(platforms.samples_mine_argv(cfg) + ["--page-size=1"], cfg["dirs"]["jst"],
+                    with trace.span("background_tool", name="samples_mine"):
+                        run = platforms.run_cli(platforms.samples_mine_argv(cfg) + ["--page-size=1"], cfg["dirs"]["jst"],
                                             timeout=60.0, env=platforms.cli_env(cfg), interruptible=True)
                     data = platforms.parse_json(run.stdout)
                     if run.exit_code == 0 and not run.error and not run.stopped and isinstance(data, dict) and isinstance(data.get("rows"), list):
@@ -156,7 +161,8 @@ class HealthWatch:
             return
         while not self.stopping:
             try:
-                self.tick()
+                with trace.bind(self.settings.workspace), trace.span("health"):
+                    self.tick()
             except Exception as e:
                 self.log(f"tick 出错（{type(e).__name__}: {e}）")
             deadline = time.monotonic() + minutes * 60.0

@@ -73,6 +73,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -118,6 +119,7 @@ class ModelError(Exception):
     def __init__(self, kind: str, text: str, detail: str = "", status: int = 0, retry_after: float = 0.0) -> None:
         super().__init__(text)
         self.kind, self.text, self.detail, self.status, self.retry_after = kind, text, detail, status, retry_after
+        self.timing: Dict[str, int] = {}
 
 
 @dataclass
@@ -127,6 +129,44 @@ class Reply:
     message: Dict[str, Any] = field(default_factory=dict)            # the assistant message to append (neutral format)
     usage: Dict[str, int] = field(default_factory=lambda: {"in": 0, "out": 0})
     stop: str = "end"                                                 # "end" | "tools" | "length"
+    timing: Dict[str, int] = field(default_factory=dict, compare=False)
+
+
+class _ChatTiming:
+    """从 chat 入口计毫秒。等待按实际耗时累计，流式时间点只保留最后一次 HTTP 尝试。
+
+    同一次读取内的事件共用到达时间。推理耗时只累计连续两次推理增量之间的间隔，
+    不含首包前的等待，也不推算服务端内部耗时。计时字典只存数值。
+    """
+
+    def __init__(self) -> None:
+        self.start = time.monotonic()
+        self.attempts = self.gate_wait_ms = self.retry_wait_ms = 0
+        self.stream: Dict[str, int] = {}
+        self.last_reasoning: Optional[int] = None
+        self.chunk_ms = 0
+
+    def elapsed(self) -> int:
+        return round((time.monotonic() - self.start) * 1000)
+
+    def attempt(self, sent: float) -> None:
+        self.attempts += 1
+        self.stream = {"attempt_start_ms": round((sent - self.start) * 1000)}
+        self.last_reasoning = None
+
+    def mark(self, kind: str) -> None:
+        self.stream.setdefault(f"first_{kind}_ms", self.chunk_ms)
+        if kind == "reasoning" and self.last_reasoning is not None and self.chunk_ms > self.last_reasoning:
+            self.stream["reasoning_ms"] = self.stream.get("reasoning_ms", 0) + self.chunk_ms - self.last_reasoning
+        self.last_reasoning = self.chunk_ms if kind == "reasoning" else None
+
+    def result(self) -> Dict[str, int]:
+        return {**self.stream, "attempts": self.attempts, "gate_wait_ms": self.gate_wait_ms,
+                "retry_wait_ms": self.retry_wait_ms, "total_ms": self.elapsed()}
+
+
+# 同一个客户端及其不同思考档位会被多个线程共用，计时只属于当前一次调用。
+_CHAT_TIMING: ContextVar[Optional[_ChatTiming]] = ContextVar("chat_timing", default=None)
 
 
 # ── pictures ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -526,7 +566,7 @@ class OpenAIStream:
         self.calls: Dict[int, Dict[str, Any]] = {}
         self.done = False
 
-    def take(self, chunk: Dict[str, Any]) -> None:
+    def take(self, chunk: Dict[str, Any], timing: Optional[_ChatTiming] = None) -> None:
         if chunk.get("error"):
             raise _stream_error(chunk["error"])
         if isinstance(chunk.get("usage"), dict):
@@ -538,11 +578,17 @@ class OpenAIStream:
         delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
         if isinstance(delta.get("content"), str):
             self.text.append(delta["content"])
+            if timing and delta["content"]:
+                timing.mark("text")
         if isinstance(delta.get("reasoning_content"), str):
             self.reasoning.append(delta["reasoning_content"])
+            if timing and delta["reasoning_content"]:
+                timing.mark("reasoning")
         for n, piece in enumerate(delta.get("tool_calls") or []):
             if not isinstance(piece, dict):
                 continue
+            if timing and piece:
+                timing.mark("tool")
             at = piece["index"] if isinstance(piece.get("index"), int) else n
             call = self.calls.setdefault(at, {"id": "", "name": "", "arguments": ""})
             fn = piece.get("function") if isinstance(piece.get("function"), dict) else {}
@@ -584,7 +630,7 @@ class AnthropicStream:
         self.stop_reason: Any = None
         self.done = False
 
-    def take(self, event: Dict[str, Any]) -> None:
+    def take(self, event: Dict[str, Any], timing: Optional[_ChatTiming] = None) -> None:
         kind = event.get("type")
         if kind == "error":
             raise _stream_error(event.get("error"))
@@ -596,6 +642,12 @@ class AnthropicStream:
             at, block = event.get("index"), event.get("content_block")
             if isinstance(at, int) and isinstance(block, dict):
                 self.blocks[at] = _copy_block(block)
+                if timing and block.get("type") == "tool_use":
+                    timing.mark("tool")
+                elif timing and block.get("type") == "text" and block.get("text"):
+                    timing.mark("text")
+                elif timing and block.get("type") == "thinking" and block.get("thinking"):
+                    timing.mark("reasoning")
         elif kind == "content_block_delta":
             at, delta = event.get("index"), event.get("delta")
             block = self.blocks.get(at) if isinstance(at, int) else None
@@ -605,11 +657,15 @@ class AnthropicStream:
             for name, field_name in (("text_delta", "text"), ("thinking_delta", "thinking"), ("signature_delta", "signature")):
                 if what == name and isinstance(delta.get(field_name), str):
                     block[field_name] = str(block.get(field_name) or "") + delta[field_name]
+                    if timing and delta[field_name] and field_name in ("text", "thinking"):
+                        timing.mark("text" if field_name == "text" else "reasoning")
             if what == "input_json_delta" and isinstance(delta.get("partial_json"), str):
                 self.partial.setdefault(at, []).append(delta["partial_json"])
         elif kind == "content_block_stop":
             if isinstance(event.get("index"), int):
                 self._finish(event["index"])
+                if timing:
+                    timing.last_reasoning = None
         elif kind == "message_delta":
             delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
             if delta.get("stop_reason"):
@@ -701,15 +757,22 @@ class Client:
         ``rate_backoff_sec`` (2 s, 6 s, 15 s; the server's Retry-After when it is longer, ``rate_backoff_cap_sec`` at most),
         and the wait is noted on the gate every thread of this client shares: a request that starts meanwhile waits it out
         first instead of collecting a refusal of its own."""
+        timing = _ChatTiming()
         waits, cap = self._rate_backoff()
         ahead = self._gate.pause()
         if ahead > 0:
+            before = timing.elapsed()
             self._sleep(ahead)
+            timing.gate_wait_ms = timing.elapsed() - before
         rate_tries = other_tries = 0
         while True:
+            token = _CHAT_TIMING.set(timing)
             try:
-                return self._request(system, messages, tools, tool_choice)
+                reply = self._request(system, messages, tools, tool_choice)
+                reply.timing = timing.result()
+                return reply
             except ModelError as e:
+                e.timing = timing.result()
                 if e.kind == "rate":
                     if rate_tries >= len(waits):
                         raise
@@ -720,7 +783,11 @@ class Client:
                     other_tries, pause = 1, min(max(e.retry_after, RETRY_PAUSE), 10.0)
                 else:
                     raise
+                before = timing.elapsed()
                 self._sleep(pause)
+                timing.retry_wait_ms += timing.elapsed() - before
+            finally:
+                _CHAT_TIMING.reset(token)
 
     def _rate_backoff(self) -> Tuple[Tuple[float, ...], float]:
         """``(the waits after a rate limit, the longest one a Retry-After may ask for)``: the provider's, else the built-in ones."""
@@ -824,6 +891,8 @@ class Client:
             pieces = iter((raw,))
             read = lambda: next(pieces, b"")           # noqa: E731
         parser, built = SSEParser(), (AnthropicStream() if anthropic else OpenAIStream())
+        # 已整包读入的伪流式响应没有分段到达时间。
+        timing = _CHAT_TIMING.get() if raw is None else None
         total = 0
 
         def take(events: List[Tuple[str, str]], last: bool) -> None:
@@ -843,13 +912,16 @@ class Client:
                     raise ModelError("bad_answer", "模型的流式答复读不懂。")
                 if anthropic and name == "error" and "type" not in event:
                     event = {"type": "error", "error": event.get("error", event)}
-                built.take(event)
+                built.take(event, timing)
 
         try:
             while not built.done:
                 chunk = read()
                 if not chunk:
                     break
+                if timing:
+                    timing.chunk_ms = timing.elapsed()
+                    timing.stream.setdefault("first_chunk_ms", timing.chunk_ms)
                 total += len(chunk)
                 if total > ANSWER_MAX:
                     raise ModelError("bad_answer", "模型的答复太长，没有读完。")
@@ -876,6 +948,9 @@ class Client:
         opener = urllib.request.build_opener() if self.provider.get("proxy") == "env" \
             else urllib.request.build_opener(urllib.request.ProxyHandler({}))
         sent = time.monotonic()
+        timing = _CHAT_TIMING.get()
+        if timing:
+            timing.attempt(sent)
         try:
             with opener.open(request, timeout=timeout) as answer:
                 content_type = answer.headers.get_content_type() if answer.headers is not None else ""

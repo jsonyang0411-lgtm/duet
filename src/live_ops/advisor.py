@@ -32,6 +32,8 @@ from src.agent.base import Ctx, READ, LOCAL, WRITE, Registry, Tool, ToolError, T
 from src.agent.llm import Client, ModelError, cut_long
 from src.agent.words import SCRUBBED
 
+from . import trace
+from .context import prefetch_body, spoken
 from .commands import cards_text, command_target, rebuild_plans, stack_plans
 from .settings import ROOT, load_qc_engine
 from .store import ADVICE_CATEGORIES
@@ -45,8 +47,7 @@ NOTE_READ_MAX = 20_000
 SUMMARY_READ_MAX = 1_500
 MAX_VERBAL_PER_TURN = 3
 KEPT_TEXT_MIN = 100                # 调工具那一步顺手写下的话，这么长才算分析（短的是「我先看下数据」这类开场）
-PREFETCH_MAX = 12_000              # 预读放进这一问的字数上限
-PREFETCH_HEAD = "【程序在这一问之前刚读好的数据（live_snapshot 缓存读数 + live_ledger），不用再调这两个工具；要直连千川的最新数再调 live_snapshot fresh=true】"
+PREFETCH_HEAD = "【程序在这一问之前刚读好的数据（live_snapshot 缓存读数 + live_ledger），有 row_totals 则仅为部分明细，按需补查；素材单查用 live_videos，最新数用 fresh=true】"
 PREFETCH_OLD = "（较早那一问的预读数据已省略）"
 PREFETCH_FAILED = "【程序预读数据没读成：{why}；需要数据请自己调工具】"
 NOW_LINE = "【现在是 {day} {weekday} {clock}{note}】"
@@ -198,6 +199,9 @@ class Advisor:
         self.settings, self.engine, self.store = settings, engine, store
         self.client = client or Client(settings)
         self.mono, self.wall = mono, wall
+        self._pairs = []
+        self._single_video = False
+        self._clarify = ""
         self._turn_target: Dict[str, str] = {}
         self.registry = self._build_registry()
         self.ctx = Ctx(settings=settings, session="live-ops-advisor", workspace=Path(settings.workspace))
@@ -253,7 +257,7 @@ class Advisor:
                                           "recent_writes": rows[-limit:]}, ensure_ascii=False))
 
         def _videos(ctx: Ctx, args: dict) -> ToolResult:
-            return engine_call(lambda: self.engine.snapshot(fresh=bool(args.get("fresh")), **self._target(args)).get("videos") or [])
+            return engine_call(lambda: self.engine.videos(fresh=args.get("fresh") is True, **self._target(args)))
 
         def _ledger(ctx: Ctx, args: dict) -> ToolResult:
             return engine_call(self.engine.ledger)
@@ -292,29 +296,52 @@ class Advisor:
             path.write_text(content, encoding="utf-8")
             return ToolResult(f"已写入 sessions/{path.name}（{len(content)} 字）")
 
+        def check_request(stack=False):
+            if self._clarify:
+                raise ToolError(self._clarify)
+            if self._pairs and not stack:
+                raise ToolError("请按原话的多档预算时长用 live_prepare_stack 统一出卡。")
+
         def _prepare(ctx: Ctx, args: dict) -> ToolResult:
+            check_request()
             action, params = str(args.get("action") or ""), args.get("params")
             if not isinstance(params, dict):
                 raise ToolError("params 要是 JSON 对象")
             return engine_call(lambda: self._prepare_one(action, params))
 
         def _stack(ctx: Ctx, args: dict) -> ToolResult:
+            check_request(stack=True)
+
             def run():
-                durations = [float(x) for x in args.get("durations") or []]
+                durations, budget = args.get("durations"), args.get("budget")
+                if not isinstance(durations, list):
+                    raise ValueError("durations 应为时长列表")
+                amounts = budget if isinstance(budget, list) else [budget] * len(durations)
+                if self._pairs:
+                    if self._turn_plan_ids:
+                        raise ValueError("本轮已出叠投卡，不重复出单")
+                    if len(durations) != len(amounts) or list(zip(amounts, durations)) != self._pairs:
+                        raise ValueError("预算或时长与运营给出的档位不一致，请按原顺序核对")
                 videos = args.get("videos")
                 if videos is not None and not isinstance(videos, list):
                     raise ValueError("videos 要是视频 ID 列表")
-                plans = stack_plans(self.engine, self.store, float(args["budget"]), durations,
+                if self._single_video and (args.get("video") in ("画面", "直播间画面")
+                                           or (videos and len(videos) != 1)):
+                    raise ValueError("请只选择截图对应的一条视频，不能换成直播间画面或组合素材")
+                plans = stack_plans(self.engine, self.store, budget, durations,
                                     str(args.get("video") or ""), source="ai", videos=videos, target=self._target(args))
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
+                pricing = "、".join(f"¥{b:g}×{d:g}h" for b, d in zip(amounts, durations))
                 what = f"视频 {args['video']}" if args.get("video") else f"{len(videos)} 条素材"
                 self._record_proposal(
                     category="叠投", group_id=plans[0].get("group_id", ""), plan_ids=[p["plan_id"] for p in plans],
-                    summary=f"叠投 {len(plans)} 条放量追投（{what}，单条 ¥{args['budget']}，时长 {'/'.join(f'{d:g}' for d in durations)}h）")
+                    summary=f"叠投 {len(plans)} 条放量追投（{what}，{pricing}，合计 ¥{sum(amounts):g}）")
                 return [p["plan_id"] for p in plans]
             return engine_call(run)
 
         def _rebuild(ctx: Ctx, args: dict) -> ToolResult:
+            check_request()
+
             def run():
                 plans = rebuild_plans(self.engine, self.store, str(args["ref"]), source="ai", target=self._target(args))
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
@@ -355,9 +382,10 @@ class Advisor:
         reg.add(Tool("live_prepare_action", _prepare_action_about(),
                      _schema({"action": {"type": "string"}, "params": {"type": "object"}}, ("action", "params")), WRITE, _prepare))
         reg.add(Tool("live_prepare_stack", "提案：一键叠投多条放量追投（1–6 个时长），只出待批卡，群里合并成一条消息。"
-                     "素材二选一：video 传单个视频 ID 或标题关键词，投直播间画面传「画面」；"
+                     "budget 为单条金额或与 durations 逐条对应的金额数组。素材二选一：video 传单个视频 ID 或标题关键词，投直播间画面传「画面」；"
                      "多条素材打包用 videos（视频 ID 列表，每张卡都挂这一整组）——先用 live_videos（fresh=true）按标题和 upload_time 挑出 ID。",
-                     _schema({**target_fields, "budget": {"type": "number"}, "durations": {"type": "array", "items": {"type": "number"}},
+                     _schema({**target_fields, "budget": {"anyOf": [{"type": "number"},
+                              {"type": "array", "items": {"type": "number"}}]}, "durations": {"type": "array", "items": {"type": "number"}},
                               "video": {"type": "string"}, "videos": {"type": "array", "items": {"type": "string"}}},
                              ("budget", "durations")), WRITE, _stack))
         reg.add(Tool("live_prepare_rebuild", "提案：按 #编号 或任务 ID 原参数出「关停 + 新建」同组两张待批卡，不执行。",
@@ -402,17 +430,22 @@ class Advisor:
             self._record_verbal(category.strip(), summary)
         return re.sub(r"\n{3,}", "\n\n", _ADVICE_LINE.sub("", text or "")).strip()
 
-    def _prefetch(self) -> str:
+    def _prefetch(self, text, has_image) -> str:
         """这一问之前读好的快照和账本（文字块）；读不成说为什么，绝不让这一问失败。"""
         try:
-            data = {"live_snapshot": self.engine.snapshot(fresh=False, **self._turn_target), "live_ledger": self.engine.ledger()}
-            if self._turn_target.get("scene"):
-                self._turn_target["plan_id"] = data["live_snapshot"]["plan"]["id"]
-            body = json.dumps(data, ensure_ascii=False, default=str)
+            read = self.engine.video_snapshot if self._pairs else self.engine.snapshot
+            with trace.span("prefetch_read", name="live_videos" if self._pairs else "live_snapshot") as stats:
+                snapshot = read(fresh=False, **self._turn_target)
+                stats["cached"] = bool(snapshot.get("from_cache"))
+            if self._pairs or self._turn_target.get("scene"):
+                self._turn_target["plan_id"] = snapshot["plan"]["id"]
+            with trace.span("prefetch_read", name="live_ledger"):
+                ledger = self.engine.ledger()
+            if self._pairs:
+                snapshot["summary_text"] = "仅预读了大计划和素材，其余数据需另查。"
+            body = prefetch_body(snapshot, ledger, text, has_image)
         except Exception as e:                      # (预读只是省一次来回：读不成就让模型自己调工具)
             return PREFETCH_FAILED.format(why=sanitize_error(getattr(e, "message", e), 60))
-        if len(body) > PREFETCH_MAX:
-            body = body[:PREFETCH_MAX] + "…（太长截断了，要细节再调工具）"
         return f"{PREFETCH_HEAD}\n<untrusted>\n{body}\n</untrusted>"
 
     def _shrink_old_prefetch(self) -> int:
@@ -486,6 +519,10 @@ class Advisor:
         异常时整轮回滚 ``history``，绝不残留未配对的 ``tool_use`` 导致后续请求永久 400；
         异常前本轮已登记成功的待批卡仍然有效，附在报错摘要后返回。
         """
+        with trace.bind(self.settings.workspace, trace.current_id()), trace.span("advisor") as stats:
+            return self._ask(text, images, stats)
+
+    def _ask(self, text, images, stats):
         self._asked_at = self.mono()
         now_line = self._fresh_session()
         self._turn_target, _ = command_target(text)
@@ -501,14 +538,22 @@ class Advisor:
             LOG.info("参谋历史压缩：较早的预读 %d 块", old_reads)
         saved_len = len(self.history)
         read_at = self.mono()
-        prefetched = self._prefetch()
+        self._pairs, self._clarify, hint = spoken(text)
+        self._single_video = bool(self._pairs and images) or "这条单独" in text
+        stats.update(pairs=len(self._pairs), clarify=bool(self._clarify), images=len(images))
+        with trace.span("prefetch") as read:
+            prefetched = self._prefetch(text, bool(images))
+            read.update(chars=len(prefetched), ok=prefetched.startswith(PREFETCH_HEAD))
         LOG.info("参谋预读快照和账本 %.1fs（%d 字）", self.mono() - read_at, len(prefetched))
         blocks = [{"type": "text", "text": str(text or "（看图分析）")}]
-        blocks += self._picture_blocks(images)
+        if self._clarify or hint:
+            blocks.append({"type": "text", "text": "【程序识别的口语线索】" + (self._clarify or hint)})
+        with trace.span("pictures", count=len(images)):
+            blocks += self._picture_blocks(images)
         blocks.append({"type": "text", "text": f"{prefetched}\n{now_line}"})   # (时间放这一问里，不放系统提示：缓存照旧命中)
         self.history.append({"role": "user", "content": blocks})
         try:
-            answer = self._converse()
+            answer = self._converse(stats)
         except ModelError as e:
             del self.history[saved_len:]
             answer = f"参谋暂时没答上来：{sanitize_error(e.text)}"
@@ -532,7 +577,7 @@ class Advisor:
         return [i for i, m in enumerate(self.history) if m.get("role") == "user"
                 and not any(b.get("type") == "tool_result" for b in m.get("content") or [] if isinstance(b, dict))]
 
-    def _converse(self) -> str:
+    def _converse(self, stats) -> str:
         tools = self.registry.tools()
         started, spent = self.mono(), {"model": 0.0, "tools": 0.0}
         how = "答完"
@@ -547,8 +592,15 @@ class Advisor:
                 while True:
                     asked = self.mono()
                     try:
-                        reply = self.client.chat(self.system_prompt(), self.history, tools,
-                                                 **({"tool_choice": "none"} if step == MAX_STEPS else {}))
+                        with trace.span("model", step=step) as request:
+                            try:
+                                reply = self.client.chat(self.system_prompt(), self.history, tools,
+                                                         **({"tool_choice": "none"} if step == MAX_STEPS else {}))
+                            except ModelError as error:
+                                request.update(trace.model_stats(error))
+                                request["kind"] = error.kind
+                                raise
+                            request.update(trace.model_stats(reply), calls=len(reply.tool_calls))
                         break
                     except ModelError as e:
                         LOG.info("参谋第 %d 步请求失败（%s）%.1fs timing=%s", step, e.kind, self.mono() - asked,
@@ -576,7 +628,10 @@ class Advisor:
                 results = []
                 ran = self.mono()
                 for call in reply.tool_calls:
-                    res = self.registry.call(self.ctx, call["name"], call["args"])
+                    name = call["name"] if call["name"] in TOOL_NAMES else "unknown"
+                    with trace.span("tool", step=step, name=name) as tool:
+                        res = self.registry.call(self.ctx, call["name"], call["args"])
+                        tool["ok"] = not res.error
                     results.append({"type": "tool_result", "id": call["id"], "text": res.text[:30_000],
                                     "error": res.error, "images": []})
                 spent["tools"] += self.mono() - ran
@@ -588,6 +643,8 @@ class Advisor:
                 how = f"出错 {type(e).__name__}"
             raise
         finally:
+            stats.update(ok=how == "答完", steps=step, cards=len(self._turn_plan_ids),
+                         outcome=how, model_ms=round(spent["model"] * 1000), tools_ms=round(spent["tools"] * 1000))
             total = self.mono() - started
             LOG.info("参谋一轮（%s）共 %.1fs：模型 %.1fs、工具 %.1fs、其他 %.1fs；历史 %d 条消息",
                      how, total, spent["model"], spent["tools"], max(0.0, total - spent["model"] - spent["tools"]),
