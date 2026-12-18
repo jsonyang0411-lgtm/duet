@@ -2568,4 +2568,6 @@ def main(argv: list = None) -> int:
 
 
 if __name__ == "__main__":
+    # Windows 管道默认可能使用系统代码页，独立命令也必须输出 UTF-8 JSON。
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())
