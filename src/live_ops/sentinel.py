@@ -105,11 +105,15 @@ class Sentinel:
         self.notify("✅ 千川恢复正常，哨兵继续巡检，写操作已放开。", [])
 
     def _call(self, fn: Callable, *args: Any, **kwargs: Any) -> tuple:
-        try:
-            with trace.span("background_tool", name=fn.__name__):
+        with trace.span("background_tool", name=fn.__name__) as stats:
+            try:
                 return fn(*args, **kwargs), None
-        except self.qc.EngineError as e:
-            return None, e
+            except self.qc.EngineError as e:
+                if fn.__name__ == "snapshot" and e.code == self.qc.EXIT_USAGE and "在投大计划有 0 个" in e.message:
+                    stats.update(status="idle")
+                else:
+                    stats.update(ok=False, error=type(e).__name__, exit_code=e.code)
+                return None, e
 
     # ---- 一轮巡检 ----
     def tick(self) -> None:

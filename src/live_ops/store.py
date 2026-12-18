@@ -156,7 +156,7 @@ class LiveStore:
                      created_at, float(plan["expires_ts"]), plan["card_text"]))
 
         trace.event("card", plan_id=plan["plan_id"], action=plan["action"], source=source,
-                    group=group_id, preview_only=bool(plan.get("preview_only")))
+                    group=group_id, expires=round(plan["expires_ts"] * 1000), preview_only=bool(plan.get("preview_only")))
 
     def get(self, plan_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:

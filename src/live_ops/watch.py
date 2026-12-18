@@ -214,6 +214,7 @@ class LiveWatch:
         self._outbox_saved_ver = -1
         self._admin_saved_ver = -1
         self._tasks: "queue.Queue[Question]" = queue.Queue(maxsize=8)
+        self.last_poll = round(time.time() * 1000)
         self._burst: Optional[Question] = None
         self._last_owner = ""
         self._last_text_request: Optional[Tuple[str, float]] = None   # 仅内存：最近一次发往参谋的纯文字请求（120s 内补图自动合并）
@@ -662,6 +663,7 @@ class LiveWatch:
         while not self.stopping:
             try:
                 self.step(self._wait())
+                self.last_poll = round(time.time() * 1000)
                 self.backoff = 0.0
             except RelayError as e:
                 self.backoff = min(60.0, max(2.0, self.backoff * 2))
@@ -766,7 +768,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     store = LiveStore(settings.workspace)
     watch = LiveWatch(settings, engine, store)
     try:
+        from . import monitor
+        trace.version = monitor.revision()
         watch.start()
+        threading.Thread(target=monitor.run, args=(watch, trace.version), name="live-ops-monitor", daemon=True).start()
         watch.install_signals()
         watch.serve()
     except RelayError as e:
