@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from src.agent import compact
 from src.agent.base import Ctx, READ, LOCAL, WRITE, Registry, Tool, ToolError, ToolResult
-from src.agent.llm import Client, ModelError, cut_long
+from src.agent.llm import Client, ModelError, cut_long, observe_progress
 from src.agent.words import SCRUBBED
 
 from . import trace
@@ -592,7 +592,7 @@ class Advisor:
                 while True:
                     asked = self.mono()
                     try:
-                        with trace.span("model", step=step) as request:
+                        with trace.span("model", step=step) as request, observe_progress(trace.progress):
                             try:
                                 reply = self.client.chat(self.system_prompt(), self.history, tools,
                                                          **({"tool_choice": "none"} if step == MAX_STEPS else {}))

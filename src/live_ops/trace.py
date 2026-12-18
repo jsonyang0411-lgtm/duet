@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -14,6 +15,25 @@ from src.decision_trace import JsonlSink
 _ACTIVE = ContextVar("live_trace", default=None)
 _ZONE = timezone(timedelta(hours=8))
 LOG_NAME = "live_trace.jsonl"
+
+# 短时间持锁复制各线程的在途阶段。只公开已知标签，不复制调用参数。
+version = ""
+_running = {}
+_lock = threading.Lock()
+
+
+def running(workspace):
+    with _lock:
+        return [row.copy() for ws, row in _running.values() if ws == Path(workspace)]
+
+
+def progress(phase):
+    active = _ACTIVE.get()
+    if active:
+        with _lock:
+            item = _running.get(active[2])
+            if item:
+                item[1].update(phase=phase, progress=round(time.time() * 1000))
 
 
 @lru_cache(maxsize=8)
@@ -52,18 +72,26 @@ def span(stage, **fields):
     node = secrets.token_hex(5)
     token = _ACTIVE.set((workspace, trace_id, node))
     at = datetime.now(_ZONE).isoformat(timespec="milliseconds")
+    row = {k: fields[k] for k in ("name", "plan_id", "execute", "step", "ack", "count") if k in fields}
+    with _lock:
+        _running[node] = workspace, dict(row, trace_id=trace_id, span=node, parent=parent, stage=stage,
+                                         start=round(time.time() * 1000))
     start = time.perf_counter()
     try:
         yield fields
     except BaseException as exc:
         fields.update(ok=False, error=type(exc).__name__)
+        if isinstance(getattr(exc, "code", None), int):
+            fields["exit_code"] = exc.code
         raise
     finally:
         elapsed = round((time.perf_counter() - start) * 1000)
+        with _lock:
+            _running.pop(node, None)
         _ACTIVE.reset(token)
         try:
             _sink(workspace).write({"trace_id": trace_id, "span": node, "parent": parent,
-                                    "at": at, "stage": stage, "ms": elapsed, "ok": True, **fields})
+                                    "at": at, "stage": stage, "version": version, "ms": elapsed, "ok": True, **fields})
         except Exception:
             pass  # 追踪异常不能影响出卡、写入或发回执
 

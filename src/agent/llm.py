@@ -74,6 +74,7 @@ import time
 import urllib.error
 import urllib.request
 from contextvars import ContextVar
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -132,6 +133,19 @@ class Reply:
     timing: Dict[str, int] = field(default_factory=dict, compare=False)
 
 
+_PROGRESS = ContextVar("chat_progress", default=None)
+
+
+@contextmanager
+def observe_progress(callback):
+    """仅通知当前调用的阶段，流式片段内容留在客户端内。"""
+    token = _PROGRESS.set(callback)
+    try:
+        yield
+    finally:
+        _PROGRESS.reset(token)
+
+
 class _ChatTiming:
     """从 chat 入口计毫秒。等待按实际耗时累计，流式时间点只保留最后一次 HTTP 尝试。
 
@@ -155,6 +169,9 @@ class _ChatTiming:
         self.last_reasoning = None
 
     def mark(self, kind: str) -> None:
+        observer = _PROGRESS.get()
+        if observer:
+            observer(kind)
         self.stream.setdefault(f"first_{kind}_ms", self.chunk_ms)
         if kind == "reasoning" and self.last_reasoning is not None and self.chunk_ms > self.last_reasoning:
             self.stream["reasoning_ms"] = self.stream.get("reasoning_ms", 0) + self.chunk_ms - self.last_reasoning
