@@ -8,6 +8,7 @@ import math
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from statistics import median
 
 from .trace import LOG_NAME, _ZONE
 
@@ -71,7 +72,18 @@ def intervals(rows):
             continue
         received, sent = inputs.get(r["trace_id"]), delivered.get(cards.get(r["plan_id"]))
         if sent and received and received >= sent:
+            cards.pop(r["plan_id"])
             yield "等审批", r["plan_id"], round((received - sent).total_seconds() * 1000)
+
+
+def abnormal(row):
+    if row.get("ok") is not False:
+        return False
+    if row["stage"] == "blocked" and row.get("reason") in ("invalid_approval","wrong_id","not_seen","expired"):
+        return False
+    if row.get("category") in ("budget","risk","input","target") and not row.get("write_started"):
+        return row["stage"] in ("cli", "execute", "review")
+    return True
 
 
 def report(rows, detail=False):
@@ -82,6 +94,7 @@ def report(rows, detail=False):
     samples = defaultdict(list)
     outcomes = defaultdict(int)
     errors = defaultdict(int)
+    failed = {r["trace_id"] for r in rows if abnormal(r)}
     for r in rows:
         label = r["stage"] + (" " + r["name"] if r.get("name") else "")
         if r["stage"] == "cli":
@@ -89,10 +102,13 @@ def report(rows, detail=False):
         if detail:
             extra = " ".join(f"{k}={v}" for k, v in r.items() if k not in {
                 "at", "start", "end", "trace_id", "span", "parent", "stage", "name", "execute", "ms", "ok"})
-            lines.append(f"{r['at']} {r['trace_id']} {label} {r['ms']}ms {'正常' if r['ok'] else '异常'} {extra}".rstrip())
+            status = "正常" if r["ok"] else "异常" if abnormal(r) else "拦截"
+            lines.append(f"{r['at']} {r['trace_id']} {label} {r['ms']}ms {status} {extra}".rstrip())
         if r["stage"] not in ("card", "result", "decision", "attachment", "join", "superseded"):
+            if abnormal(r):
+                label += "（异常）"
+                errors[label] += 1
             samples[label].append(r["ms"])
-            errors[label] += int(not r["ok"])
         elif r["stage"] == "result":
             outcomes[r["status"]] += 1
         if r["stage"] == "model":
@@ -103,7 +119,8 @@ def report(rows, detail=False):
     for label, key, ms in intervals(rows):
         if detail:
             lines.append(f"{label} {key} {ms}ms")
-        samples[label].append(ms)
+        group = "异常" if key in failed else "正常"
+        samples[label if label == "等审批" else f"{label}（{group}）"].append(ms)
         if label == "消息至回复":
             slow.append((ms, key))
     if not detail:
@@ -113,7 +130,7 @@ def report(rows, detail=False):
         for label, values in sorted(samples.items()):
             values.sort()
             n = len(values)
-            lines.append(f"{label}｜{n}｜{errors[label]}｜{sum(values)/n:.1f}｜{values[(n-1)//2]}｜{values[math.ceil(n*.95)-1]}｜{values[-1]}")
+            lines.append(f"{label}｜{n}｜{errors[label]}｜{sum(values)/n:.1f}｜{median(values):g}｜{values[math.ceil(n*.95)-1]}｜{values[-1]}")
         lines.extend(f"慢回复 {key} {ms}ms" for ms, key in sorted(slow, reverse=True)[:5])
     return "\n".join(lines)
 

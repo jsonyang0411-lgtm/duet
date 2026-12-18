@@ -283,7 +283,7 @@ def test_advisor_stack_with_videos_sends_one_merged_message(rig):
     merged = reply.split("\n\n", 1)[1]
     lines = merged.splitlines()
     assert lines[0].startswith("叠投 3 条") and "¥150" in lines[0] and VIDEOS5[0] in lines[0]
-    assert re.fullmatch(r"Q1｜时长 14h｜预算 ¥150｜叠投-素材0001-150-14h-\d{4}-1", lines[1])
+    assert re.fullmatch(r"Q1｜时长 14h｜预算 ¥150｜叠投-素材0001-150-14h-\d{4}-[0-9a-f]{12}-1", lines[1])
     assert lines[2].startswith("Q2｜时长 16h｜") and lines[3].startswith("Q3｜时长 18h｜")
     assert lines[-1] == "回复「确认 Q1-Q3」全部执行，也可单张确认；5 分钟有效" and len(lines) == 5
     assert commands.parse_approval("确认 Q1-Q3")["plan_ids"] == ["Q1", "Q2", "Q3"]
@@ -337,7 +337,8 @@ def test_rebuild_batch_confirm_aborts_on_41_then_force_close(rig):
     assert "✅ ✅" not in reply2 and "✅✅" not in reply2 and reply2.count("✅") == 1   # 回执自己带 ✅，外层不再加
 
 
-def test_rebuild_custom_net_roi_parameters(rig):
+def test_rebuild_custom_net_roi_parameters(rig, monkeypatch):
+    monkeypatch.setitem(rig.engine.limits["runtime"], "allow_beta_execute", True)
     rig.engine.snapshot(fresh=True)
     rig.fake.tasks[CUSTOM]["goal"] = {"externalAction": 169, "deepExternalAction": 576, "code": 576, "name": "净成交ROI"}
     rig.fake.tasks[CUSTOM]["ecpRoi2Goal"] = 4.8
@@ -600,7 +601,7 @@ def test_rebuild_cross_round_interlock(rig):
 
     # 1. Q1 仍 pending：单独确认 Q2 被拦截，Q2 保留 pending，零 --execute
     res = commands.handle_fast_command(rig.engine, rig.store, "重建 #1")
-    assert rig.store.group_heat_stop(res.plans[0]["group_id"])["plan_id"] == "Q1"
+    assert rig.store.group_items(res.plans[0]["group_id"])[0]["plan_id"] == "Q1"
     reply = commands.execute_approval(rig.engine, rig.store, commands.parse_approval("确认 Q2"), APPROVER)
     assert "暂不执行" in reply and "确认 Q1" in reply
     assert rig.store.get("Q2")["status"] == "pending" and rig.fake.executed() == []
@@ -1060,11 +1061,11 @@ def test_stack_and_rebuild_names_unique_and_avoid_original(rig):
     names = [p["dy_argv_preview"][p["dy_argv_preview"].index("--name") + 1] for p in plans]
     assert len(set(names)) == 2 and all("叠投-" in n and "1208" in n for n in names)
 
-    # 原任务名与自动命名完全相同时，重建自动追加 -r1 避免平台重名拦截
+    # 原任务名与自动命名完全相同时，重建在日期后保留独立标识
     rig.fake.tasks[NOBID]["name"] = "放量-短檐爵士帽秋冬-100-1h-1208"
     res = commands.rebuild_plans(rig.engine, rig.store, "#1")
     new_name = res[1]["dy_argv_preview"][res[1]["dy_argv_preview"].index("--name") + 1]
-    assert new_name == "放量-短檐爵士帽秋冬-100-1h-1208-r1"
+    assert re.fullmatch(r"放量-短檐爵士帽秋冬-100-1h-1208-[0-9a-f]{12}", new_name)
 
 
 def test_concurrent_tell_and_flush_persist_never_deadlocks(rig):
@@ -1356,20 +1357,23 @@ def test_a_lost_pending_card_is_reported(rig, monkeypatch):
     assert any("Q7" in t and "没发出去" in t for t in went[1:]), went
 
 
-def test_a_confirm_is_acknowledged_before_it_runs(rig, monkeypatch):
+def test_a_confirm_is_persisted_before_it_runs(rig, monkeypatch):
     plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
     rig.store.register(plan)
     seen_at_commit = []
     real_commit = rig.engine.commit
 
     def commit(*args, **kwargs):
-        seen_at_commit.append([t for _, t, _ in rig.relay.sent])
+        state = json.loads(rig.store.state_path.read_text(encoding="utf-8"))
+        assert state["inflight"]["ids"] == ["Q1"]
+        seen_at_commit.append([t for _, t, _ in rig.relay.sent] + [m["text"] for m in state["outbox"]])
         return real_commit(*args, **kwargs)
 
     monkeypatch.setattr(rig.engine, "commit", commit)
     say(rig, "确认 Q1", line_id="ak1")
     rig.watch.step(0.0)
-    assert seen_at_commit == [["收到，正在执行 Q1，稍等～"]]
+    assert seen_at_commit and all(t.startswith("收到微信确认 Q1") for t in seen_at_commit[0])
+    assert rig.relay.sent[0][1].startswith("收到微信确认 Q1")
     assert "已执行并核实" in rig.relay.sent[-1][1]
 
 

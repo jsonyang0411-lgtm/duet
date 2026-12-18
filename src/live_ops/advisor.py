@@ -33,9 +33,10 @@ from src.agent.llm import Client, ModelError, cut_long, observe_progress
 from src.agent.words import SCRUBBED
 
 from . import trace
-from .context import prefetch_body, spoken
-from .commands import cards_text, command_target, rebuild_plans, stack_plans
-from .settings import ROOT, load_qc_engine
+from .context import prefetch_body, spoken, material_clue, rebuild_changes
+from .commands import (RequestError, add_forecast, cards_text, command_target, preview_error,
+                       rebuild_plans, request_kind, requested_edit, stack_plans)
+from .settings import ROOT
 from .store import ADVICE_CATEGORIES
 
 LOG = logging.getLogger("src.live_ops.advisor")
@@ -203,6 +204,14 @@ class Advisor:
         self.settings, self.engine, self.store = settings, engine, store
         self.client = client or Client(settings)
         self.mono, self.wall = mono, wall
+        self.selection = None
+        self._material = []
+        self._failures = {}
+        self._seen_proposals = {}
+        self._tasks = None
+        self._kind = "general"
+        self._request = ""
+        self._bids = None
         self._pairs = []
         self._single_video = False
         self._clarify = ""
@@ -229,15 +238,27 @@ class Advisor:
         reg = Registry()
         target_fields = {"scene": {"type": "string", "enum": ["overall", "uni"], "description": "overall 乘方，uni 全域"},
                          "plan_id": {"type": "string", "description": "运营指定的千川大计划 ID"}}
-        qc = load_qc_engine()
 
-        def engine_call(fn: Callable[[], Any]) -> ToolResult:
+        def engine_call(fn: Callable[[], Any], proposal="", label="") -> ToolResult:
             try:
-                return ToolResult(json.dumps(fn(), ensure_ascii=False, default=str))
-            except qc.EngineError as e:
-                raise ToolError(f"{e.message}（退出码 {e.code}）")
-            except ValueError as e:
-                raise ToolError(str(e))
+                answer = fn()
+                if proposal:
+                    self._failures.pop(proposal, None)
+                    if self._kind in ("heat_edit", "heat_bid", "heat_start", "heat_stop", "plan_roi"):
+                        self._failures.pop(self._kind, None)
+                return ToolResult(json.dumps(answer, ensure_ascii=False, default=str))
+            except Exception as exc:
+                info = trace.failure(exc)
+                if proposal:
+                    message = preview_error(exc)
+                    options = getattr(exc, "extra", {}).get("candidates", [])
+                    if self._pairs and len(options) > 1:
+                        self.selection = (self.mono(), self._turn_target.copy(), self._pairs.copy(), options)
+                        message += "\n" + "、".join(f"{i}. {v}" for i, v in enumerate(options, 1)) + "。请回复「选第 1 个」等序号。"
+                    self._failures[proposal] = label + message
+                    self._issue = info
+                    raise ToolError(message) from None
+                raise ToolError(info["summary"]) from None
 
         def _doctor(ctx: Ctx, args: dict) -> ToolResult:
             return engine_call(lambda: self.engine.doctor()[0])
@@ -264,7 +285,7 @@ class Advisor:
             return engine_call(lambda: self.engine.videos(fresh=args.get("fresh") is True, **self._target(args)))
 
         def _ledger(ctx: Ctx, args: dict) -> ToolResult:
-            return engine_call(self.engine.ledger)
+            return engine_call(self._ledger)
 
         def _note_path(raw: str, write: bool) -> Path:
             root = Path(self.settings.workspace).resolve()
@@ -300,60 +321,113 @@ class Advisor:
             path.write_text(content, encoding="utf-8")
             return ToolResult(f"已写入 sessions/{path.name}（{len(content)} 字）")
 
-        def check_request(stack=False):
+        def check_request(action, *, stack=False):
+            if self.selection:
+                raise ToolError("素材未选定，先等待运营选择。")
             if self._clarify:
+                if not self._turn_plan_ids:
+                    self._failures["clarify"] = self._clarify
                 raise ToolError(self._clarify)
+            if self._kind == "rebuild" and action != "rebuild":
+                if self._turn_plan_ids:
+                    raise ToolError("已有重建卡，不能另行拆卡。")
+                self._failures.setdefault("rebuild", "重建须先核对全部旧任务，不能拆开出卡。请核实原任务编号。")
+                raise ToolError("必须用 live_prepare_rebuild 一次传入全部原任务编号及明确变更的参数，禁止拆卡。")
+            if self._kind in ("heat_edit", "heat_bid", "heat_start", "heat_stop", "plan_roi") and action != self._kind:
+                if not self._turn_plan_ids:
+                    self._failures[self._kind] = "操作与原话不一致，请核对要处理的任务。"
+                raise ToolError("操作与原话不一致，不出卡。")
+            if self._bids is not None and (stack or action != "heat_start"):
+                raise ToolError("请按原话分别出控本成交出价卡。")
             if self._pairs and not stack:
                 raise ToolError("请按原话的多档预算时长用 live_prepare_stack 统一出卡。")
 
         def _prepare(ctx: Ctx, args: dict) -> ToolResult:
-            check_request()
             action, params = str(args.get("action") or ""), args.get("params")
+            check_request(action)
             if not isinstance(params, dict):
                 raise ToolError("params 要是 JSON 对象")
-            return engine_call(lambda: self._prepare_one(action, params))
+            key, label = action or "unknown", ""
+            if action == "heat_start" and all(type(params.get(k)) in (float, int) for k in ("budget", "duration")):
+                key = (action, params["budget"], params["duration"], str(params.get("videos") or params.get("video_keyword") or ""))
+                label = f"新建 {params['budget']:g} 元×{params['duration']:g}h 受阻。"
+            return engine_call(lambda: self._prepare_one(action, params), key, label)
 
         def _stack(ctx: Ctx, args: dict) -> ToolResult:
-            check_request(stack=True)
+            check_request("heat_start", stack=True)
 
             def run():
                 durations, budget = args.get("durations"), args.get("budget")
                 if not isinstance(durations, list):
-                    raise ValueError("durations 应为时长列表")
+                    raise RequestError("durations 应为时长列表")
                 amounts = budget if isinstance(budget, list) else [budget] * len(durations)
                 if self._pairs:
                     if self._turn_plan_ids:
-                        raise ValueError("本轮已出叠投卡，不重复出单")
+                        raise RequestError("本轮已出叠投卡，不重复出单")
                     if len(durations) != len(amounts) or list(zip(amounts, durations)) != self._pairs:
-                        raise ValueError("预算或时长与运营给出的档位不一致，请按原顺序核对")
+                        raise RequestError("预算或时长与运营给出的档位不一致，请按原顺序核对")
                 videos = args.get("videos")
                 if videos is not None and not isinstance(videos, list):
-                    raise ValueError("videos 要是视频 ID 列表")
+                    raise RequestError("videos 要是视频 ID 列表")
                 if self._single_video and (args.get("video") in ("画面", "直播间画面")
                                            or (videos and len(videos) != 1)):
-                    raise ValueError("请只选择截图对应的一条视频，不能换成直播间画面或组合素材")
+                    raise RequestError("请只选择截图对应的一条视频，不能换成直播间画面或组合素材")
+                chosen = list(videos or [str(args.get("video") or "")])
+                if self._material and chosen != self._material:
+                    raise RequestError("素材与原指令不一致，请按原素材核对", "target")
+                if self._single_video and len(chosen) == 1 and str(chosen[0]).isdigit():
+                    if sum(v["material_id"] == str(chosen[0]) for v in self._materials) != 1:
+                        raise RequestError("当前计划中未能唯一核对截图素材，请确认标题或素材 ID", "target")
+                signature = ("stack", json.dumps([self._target(args), chosen, amounts, durations], sort_keys=True))
+                if self._tasks is not None and signature in self._seen_proposals:
+                    return self._seen_proposals[signature]
                 plans = stack_plans(self.engine, self.store, budget, durations,
                                     str(args.get("video") or ""), source="ai", videos=videos, target=self._target(args))
                 self._turn_plan_ids.extend(p["plan_id"] for p in plans)
+                if plans[-1].get("missing"):
+                    self._clarify = "已有卡片不重复出单，只补缺失档位。"
+                    amounts = amounts[:len(plans)]
                 pricing = "、".join(f"¥{b:g}×{d:g}h" for b, d in zip(amounts, durations))
                 what = f"视频 {args['video']}" if args.get("video") else f"{len(videos)} 条素材"
                 self._record_proposal(
                     category="叠投", group_id=plans[0].get("group_id", ""), plan_ids=[p["plan_id"] for p in plans],
                     summary=f"叠投 {len(plans)} 条放量追投（{what}，{pricing}，合计 ¥{sum(amounts):g}）")
-                return [p["plan_id"] for p in plans]
-            return engine_call(run)
+                self._seen_proposals[signature] = [p["plan_id"] for p in plans]
+                return self._seen_proposals[signature]
+            return engine_call(run, "stack")
 
         def _rebuild(ctx: Ctx, args: dict) -> ToolResult:
-            check_request()
+            check_request("rebuild")
+            if self._tasks is not None:
+                if self._turn_plan_ids:
+                    raise ToolError("本轮已有卡片，不能把重建拆到不同组。")
+                self._kind = "rebuild"  # 即使本次核对失败，也不能回退到单独关停或新建。
 
             def run():
-                plans = rebuild_plans(self.engine, self.store, str(args["ref"]), source="ai", target=self._target(args))
-                self._turn_plan_ids.extend(p["plan_id"] for p in plans)
+                refs = args.get("ref")
+                target, keys = self._task_keys(refs, args)
+                ids = [key[-1] for key in keys]
+                _, body = command_target(self._request)
+                count = re.search(r"(?<![第\d])(\d+|[一二两三四五六七八九十])\s*条", body)
+                if count and count[1].translate(str.maketrans("一二两三四五六", "1223456")) != str(len(ids)):
+                    raise RequestError("重建数量不符，请一次传入全部旧任务编号")
+                explicit = {self.engine.task_id(t) for t in re.findall(r"#\d+", body)}
+                for group in re.findall(r"(?:任务(?:编号|ID)?|重建|关停?|结束)\s*((?:#?\d+[,、 ]+)*#?\d+)", body, re.I):
+                    explicit.update(re.findall(r"(?<![#\d])\d{4,24}(?!\d)", group))
+                if explicit and set(ids) != explicit:
+                    raise RequestError("原任务编号和重建列表不一致，请核对")
+                changes = {k: args[k] for k in ("duration", "budget", "bid", "roi") if k in args}
+                if self._request:
+                    changes = rebuild_changes(self._request, changes)
+                plans = rebuild_plans(self.engine, self.store, ids, source="ai", target=target, changes=changes)
+                ids = [p["plan_id"] for p in plans]
+                self._turn_plan_ids.extend(ids)
+                self._remember_tasks(keys, "rebuild", ids[0])
                 self._record_proposal(
-                    category="重建", group_id=plans[0].get("group_id", ""), plan_ids=[p["plan_id"] for p in plans],
-                    summary=f"重建任务 {args['ref']}：先关停 {plans[0]['plan_id']}，再按原参数新建 {plans[1]['plan_id']}")
-                return {"stop": plans[0]["plan_id"], "start": plans[1]["plan_id"], "group_id": plans[0]["group_id"]}
-            return engine_call(run)
+                    category="重建", group_id=plans[0]["group_id"], plan_ids=ids,
+                    summary=f"重建 {len(keys)} 条任务，先关停 {ids[0]}，核实后再新建 {'、'.join(ids[1:])}")
+                return {"stop": ids[0], "starts": ids[1:], "group_id": plans[0]["group_id"]}
+            return engine_call(run, "rebuild")
 
         def _mark_verbal(ctx: Ctx, args: dict) -> ToolResult:
             row = self.store.get_advice(str(args.get("advice_id") or ""))
@@ -392,8 +466,12 @@ class Advisor:
                               {"type": "array", "items": {"type": "number"}}]}, "durations": {"type": "array", "items": {"type": "number"}},
                               "video": {"type": "string"}, "videos": {"type": "array", "items": {"type": "string"}}},
                              ("budget", "durations")), WRITE, _stack))
-        reg.add(Tool("live_prepare_rebuild", "提案：按 #编号 或任务 ID 原参数出「关停 + 新建」同组两张待批卡，不执行。",
-                     _schema({**target_fields, "ref": {"type": "string"}}, ("ref",)), WRITE, _rebuild))
+        reg.add(Tool("live_prepare_rebuild", "先关再建的唯一入口。ref 传单个或全部原任务编号，一组只调用一次。"
+                     "仅传原话明确要统一改的时长 duration、预算 budget、出价 bid 或 roi，其余原样保留。",
+                     _schema({**target_fields, "ref": {"anyOf": [{"type": "string"},
+                              {"type": "array", "items": {"type": "string"}}]},
+                              **{k: {"type": "number"} for k in ("duration", "budget", "bid", "roi")}},
+                             ("ref",)), WRITE, _rebuild))
         reg.add(Tool("live_mark_advice", "记账：运营口语反馈某条口头建议采纳/不采纳时回填结果与原因（带 Qxx 卡的建议不可改）。",
                      _schema({"advice_id": {"type": "string"}, "outcome": {"type": "string", "enum": ["adopted", "rejected"]},
                               "note": {"type": "string"}}, ("advice_id", "outcome")), LOCAL, _mark_verbal))
@@ -404,16 +482,70 @@ class Advisor:
             day=self.engine.day(), model=str(self.settings.provider.get("model") or ""),
             kind="proposal", category=category, summary=summary, group_id=group_id, plan_ids=plan_ids)
 
+    def _task_keys(self, refs, params):
+        requested = self._target(params)
+        main = self.engine.live_plan(requested.get("plan_id"), requested.get("scene"))
+        target = {"plan_id": main["id"], "scene": main["scene"]}
+        ids = dict.fromkeys(self.engine.task_id(t) for t in (refs if isinstance(refs, list) else [refs]))
+        if not ids:
+            raise RequestError("请指定原任务编号")
+        return target, [(main["scene"], main["id"], tid) for tid in ids]
+
+    def _remember_tasks(self, keys, action, pid):
+        if self._tasks is not None:
+            for key in keys:
+                self._tasks[key] = (action, pid)
+
     def _prepare_one(self, action: str, params: dict) -> dict:
-        plan = self.engine.prepare(action, {**params, **self._target(params)}, source="ai")
+        request = {**params, **self._target(params)}
+        keys = []
+        if self._tasks is not None and action in ("heat_stop", "heat_switch", "heat_edit", "heat_bid"):
+            target, keys = self._task_keys(params.get("task"), params)
+            prior = [self._tasks[k] for k in keys if k in self._tasks]
+            if prior and (action != "heat_stop" or any(a not in ("heat_stop", "rebuild") for a, _ in prior)):
+                raise RequestError("本轮已处理该追投，请核对已有卡片，不重复出卡")
+            keys = [k for k in keys if k not in self._tasks]
+            if not keys:
+                return {"已有卡片": list(dict.fromkeys(pid for _, pid in prior))}
+            if len(keys) > 1 and action != "heat_stop":
+                raise RequestError("一次只能修改一个追投任务")
+            request.update(target, task=[k[-1] for k in keys] if action == "heat_stop" else keys[0][-1])
+        if self._kind == "heat_edit":
+            label = requested_edit(self._request)
+            fields = {"预算": {"budget", "add_budget"}, "时长": {"duration"}, "素材": {"videos", "video_keyword"}}
+            changes = set(params) - {"task", "scene", "plan_id"}
+            if len(changes) != 1 or not changes <= fields.get(label, set()):
+                raise RequestError(f"本轮只允许修改{label}")
+        if self._bids is not None and (params.get("mode") != "custom" or params.get("goal") != "deal"
+                           or params.get("bid") not in self._bids):
+            raise RequestError("请核对控本的每条成交出价，不能修改或增加档位")
+        signature = dict(request)
+        if action == "heat_start":
+            signature.pop("name", None)
+            signature.setdefault("mode", "nobid")
+            signature.setdefault("material", "video")
+            if self._tasks is not None:
+                main = self.engine.live_plan(request.get("plan_id"), request.get("scene"))
+                signature.update(plan_id=main["id"], scene=main["scene"])
+            if isinstance(signature.get("videos"), list):
+                signature["videos"] = sorted(str(v) for v in signature["videos"])
+        key = json.dumps([action, signature], sort_keys=True, ensure_ascii=False)
+        if key in self._seen_proposals:
+            return self._seen_proposals[key]
+        plan = self.engine.prepare(action, request, source="ai")
+        add_forecast(self.engine, self.store, [plan])
         self.store.register(plan, source="ai")
+        self._remember_tasks(keys, action, plan["plan_id"])
+        if self._bids:
+            self._bids.remove(params["bid"])
         self._turn_plan_ids.append(plan["plan_id"])
         lines = plan["card_text"].splitlines()
         self._record_proposal(category=_category_for_action(action, params), plan_ids=[plan["plan_id"]],
                               summary="；".join(lines[1:3])[:120] or lines[0])
-        return {"plan_id": plan["plan_id"], "action": action, "expires_at": plan["expires_at"],
+        self._seen_proposals[key] = {"plan_id": plan["plan_id"], "action": action, "expires_at": plan["expires_at"],
                 "live_plan_id": plan["live_plan_id"], "scene": plan["scene"], "preview_only": plan["preview_only"],
                 "summary": lines[1:3]}
+        return self._seen_proposals[key]
 
     def _record_verbal(self, category: str, summary: str) -> bool:
         """一条口头建议记进台账（同一轮最多 ``MAX_VERBAL_PER_TURN`` 条）；记下返回 True。"""
@@ -434,22 +566,34 @@ class Advisor:
             self._record_verbal(category.strip(), summary)
         return re.sub(r"\n{3,}", "\n\n", _ADVICE_LINE.sub("", text or "")).strip()
 
+    def _ledger(self):
+        ledger = self.engine.ledger()
+        ledger["pending_yuan"] = self.store.forecast(ledger)
+        ledger["available_yuan"] = round(ledger["session_added_budget_cap_yuan"] - ledger["session_added_budget_yuan"], 2)
+        if ledger["pending_yuan"] is not None:
+            ledger["projected_yuan"] = round(ledger["available_yuan"] - ledger["pending_yuan"], 2)
+        return ledger
+
     def _prefetch(self, text, has_image) -> str:
         """这一问之前读好的快照和账本（文字块）；读不成说为什么，绝不让这一问失败。"""
         try:
             read = self.engine.video_snapshot if self._pairs else self.engine.snapshot
             with trace.span("prefetch_read", name="live_videos" if self._pairs else "live_snapshot") as stats:
-                snapshot = read(fresh=False, **self._turn_target)
+                snapshot = read(fresh=bool(self._pairs and (has_image or material_clue(text))), **self._turn_target)
                 stats["cached"] = bool(snapshot.get("from_cache"))
             if self._pairs or self._turn_target.get("scene"):
                 self._turn_target["plan_id"] = snapshot["plan"]["id"]
+                if self._pairs and snapshot["plan"].get("scene"):
+                    self._turn_target["scene"] = snapshot["plan"]["scene"]
             with trace.span("prefetch_read", name="live_ledger"):
-                ledger = self.engine.ledger()
+                ledger = self._ledger()
+            self._materials = snapshot.get("videos", [])
             if self._pairs:
                 snapshot["summary_text"] = "仅预读了大计划和素材，其余数据需另查。"
             body = prefetch_body(snapshot, ledger, text, has_image)
         except Exception as e:                      # (预读只是省一次来回：读不成就让模型自己调工具)
-            return PREFETCH_FAILED.format(why=sanitize_error(getattr(e, "message", e), 60))
+            why = "千川连不上，请核对连接" if "千川连不上" in str(e) else trace.failure(e)["summary"]
+            return PREFETCH_FAILED.format(why=why)
         return f"{PREFETCH_HEAD}\n<untrusted>\n{body}\n</untrusted>"
 
     def _shrink_old_prefetch(self) -> int:
@@ -491,8 +635,9 @@ class Advisor:
         now = self.wall()
         local = time.localtime(now)
         today = time.strftime("%Y-%m-%d", local)
-        if self.history and now - self.last_active > IDLE_RESET_SEC:
+        if now - self.last_active > IDLE_RESET_SEC:
             self.history = []
+            self.selection = None
         crossed = bool(self.history) and today != self.day
         self.last_active = now
         self.day = today
@@ -524,16 +669,66 @@ class Advisor:
         异常前本轮已登记成功的待批卡仍然有效，附在报错摘要后返回。
         """
         with trace.bind(self.settings.workspace, trace.current_id()), trace.span("advisor") as stats:
-            return self._ask(text, images, stats)
+            with self.engine.preview_turn():
+                self._tasks = {}
+                try:
+                    return self._ask(text, images, stats)
+                finally:
+                    self._tasks = None
+
+    def _selected_stack(self, video, stats):
+        """原话或明确选择已定位唯一素材，直接按原顺序出待审批卡。"""
+        args = {"budget": [b for b, _ in self._pairs], "durations": [d for _, d in self._pairs], "video": video}
+        with trace.span("tool", name="live_prepare_stack") as tool:
+            self._issue = None
+            result = self.registry.call(self.ctx, "live_prepare_stack", args)
+            if self._issue:
+                tool.update(self._issue)
+            tool["ok"] = not result.error
+        stats["cards"] = len(self._turn_plan_ids)
+        if result.error:
+            return self._failures.get("stack", "本次未出卡，请核对素材与档位。")
+        return cards_text([self.store.get(pid) for pid in self._turn_plan_ids])
 
     def _ask(self, text, images, stats):
         self._asked_at = self.mono()
         now_line = self._fresh_session()
-        self._turn_target, _ = command_target(text)
-        if text and not self._turn_target and ("乘方" in text) != ("全域" in text):
-            self._turn_target["scene"] = "overall" if "乘方" in text else "uni"
+        # 引用仅供模型定位，不参与动作、场景、金额和审批判断。
+        request = re.sub(r"（引用(?:：|了一张图|了一条消息).*）$", "", text, flags=re.M).strip()
+        request = request.removesuffix("（已补充截图）")
+        self._request = request
+        self._kind = request_kind(request)
+        self._bids = None
+        self._turn_target, body = command_target(request)
+        if request and not self._turn_target and ("乘方" in request) != ("全域" in request):
+            self._turn_target["scene"] = "overall" if "乘方" in request else "uni"
+        self._failures = {}
+        self._seen_proposals = {}
+        self._material = []
+        self._materials = []
         self._turn_plan_ids = []
         self._turn_verbal_ids = []
+        self._single_video = False
+        self._clarify = ""
+        selection, self.selection = self.selection, None
+        choice = re.fullmatch(r"选(?:择)?\s*第?\s*([0-9一二两三四五六])\s*(?:个|条)?[。]?", text.strip())
+        if choice and not images:
+            index = int(choice[1].translate(str.maketrans("一二两三四五六", "1223456"))) - 1
+            if not selection or self.mono()-selection[0] > 600:
+                return "没有有效的候选列表，请确认要使用的素材。"
+            _, target, pairs, options = selection
+            if not 0 <= index < len(options):
+                self.selection = selection
+                return f"请从第 1 到第 {len(options)} 个素材中选择。"
+            video = options[index]
+            try:
+                if sum(v["material_id"] == video for v in self.engine.videos(fresh=True, **target)) != 1:
+                    return "所选素材已变化，请重新确认素材。"
+                self._turn_target, self._pairs = target, pairs
+                return self._selected_stack(video, stats)
+            except Exception as exc:
+                trace.event("selection", ok=False, **trace.failure(exc))
+                return preview_error(exc)
         shrunk = compact.compact(self.history, self._turn_starts())
         if any(shrunk.values()):
             LOG.info("参谋历史压缩：图 %d 张、结果 %d 条、%d 字", shrunk["pictures"], shrunk["results"], shrunk["chars"])
@@ -542,15 +737,42 @@ class Advisor:
             LOG.info("参谋历史压缩：较早的预读 %d 块", old_reads)
         saved_len = len(self.history)
         read_at = self.mono()
-        self._pairs, self._clarify, hint = spoken(text)
-        self._single_video = bool(self._pairs and images) or "这条单独" in text
+        self._pairs, self._clarify, hint = spoken(request)
+        if not self._clarify and re.search(r"(?:给多|多给)\s*[2二两]\s*条.*出价", body):
+            self._bids = [float(v) for v in re.findall(r"(?:一|1)条\s*(?:出价)?\s*(\d+(?:\.\d+)?)", body)]
+            if len(self._bids) != 2:
+                self._clarify = "请分别确认两条控本追投的出价。"
+            else:
+                hint = "按原素材新增两条控本成交追投，分别出价 " + "、".join(f"{v:g}" for v in self._bids) + " 元。"
+        self._single_video = bool(self._pairs and (images or re.search(r"这条|这个素材", body))) or "这条单独" in request
         stats.update(pairs=len(self._pairs), clarify=bool(self._clarify), images=len(images))
         with trace.span("prefetch") as read:
             prefetched = self._prefetch(text, bool(images))
             read.update(chars=len(prefetched), ok=prefetched.startswith(PREFETCH_HEAD))
+        if self._pairs and "画面" in body and not material_clue(request):
+            self._single_video = False
+            return self._selected_stack("画面", stats)
+        if self._pairs and material_clue(request):
+            if not prefetched.startswith(PREFETCH_HEAD):
+                return "当前计划素材查询未完成，请先重新查数，未出卡。"
+            suffix, value = material_clue(request)[0]
+            options = [v["material_id"] for v in self._materials if v.get("material_id")
+                       and (v["material_id"].endswith(value) if suffix else v["material_id"] == value)]
+            if len(options) == 1:
+                self._material = options
+                if not images:
+                    return self._selected_stack(options[0], stats)
+                hint += f"只允许使用素材 ID {options[0]}。"
+            elif len(options) > 1:
+                self.selection = (self.mono(), self._turn_target.copy(), self._pairs.copy(), options[:6])
+                return "请只确认素材序号：" + "、".join(f"{i}. {v}" for i,v in enumerate(options[:6], 1))
+            else:
+                return "当前计划中未匹配到该素材，请核对素材 ID。"
         LOG.info("参谋预读快照和账本 %.1fs（%d 字）", self.mono() - read_at, len(prefetched))
         blocks = [{"type": "text", "text": str(text or "（看图分析）")}]
-        if self._clarify or hint:
+        if self._kind in ("analysis", "consult", "limits") and self._clarify:
+            now_line += "\n" + self._clarify
+        elif self._clarify or hint:
             blocks.append({"type": "text", "text": "【程序识别的口语线索】" + (self._clarify or hint)})
         with trace.span("pictures", count=len(images)):
             blocks += self._picture_blocks(images)
@@ -560,11 +782,20 @@ class Advisor:
             answer = self._converse(stats)
         except ModelError as e:
             del self.history[saved_len:]
-            answer = f"参谋暂时没答上来：{sanitize_error(e.text)}"
+            detail = "模型请求失败，请稍后再试。"
+            if e.kind == "bad_answer":
+                detail = "模型的答复被截断。" if "被截断" in e.text else "模型的答复是空的。"
+            answer = "参谋暂时没答上来：" + detail
         except Exception as e:
             del self.history[saved_len:]
-            answer = f"参谋出错了（{type(e).__name__}）：{sanitize_error(e)}"
+            answer = "参谋出错了，具体原因未知，请核对已有卡片。"
         rows = [row for row in (self.store.get(plan_id) for plan_id in self._turn_plan_ids) if row is not None]
+        if self._bids and not self._clarify:
+            self._failures["bids"] = "尚未出卡的成交出价为 " + "、".join(f"{v:g} 元" for v in self._bids) + "。"
+        if self._failures:
+            answer = "\n".join(dict.fromkeys(self._failures.values()))
+            if rows:
+                answer += "\n已有 " + "、".join(r["plan_id"] for r in rows) + "，只需重新申请缺失项。"
         parts = [part for part in (answer, cards_text(rows)) if part]
         if self._turn_verbal_ids:
             first_id = self._turn_verbal_ids[0]
@@ -583,6 +814,11 @@ class Advisor:
 
     def _converse(self, stats) -> str:
         tools = self.registry.tools()
+        if self._clarify:
+            tools = [t for t in tools if t.kind != WRITE]
+        elif self._kind == "rebuild" or self._pairs:
+            proposal = "live_prepare_rebuild" if self._kind == "rebuild" else "live_prepare_stack"
+            tools = [t for t in tools if t.kind != WRITE or t.name == proposal]
         started, spent = self.mono(), {"model": 0.0, "tools": 0.0}
         how = "答完"
         kept: List[str] = []                        # 调工具那一步顺手写下的分析（见模块说明）
@@ -634,7 +870,12 @@ class Advisor:
                 for call in reply.tool_calls:
                     name = call["name"] if call["name"] in TOOL_NAMES else "unknown"
                     with trace.span("tool", step=step, name=name) as tool:
+                        self._issue = None
                         res = self.registry.call(self.ctx, call["name"], call["args"])
+                        if self._issue:
+                            tool.update(self._issue)
+                        elif res.error and name.startswith("live_prepare_"):
+                            tool.update(category="input", write_started=False)
                         tool["ok"] = not res.error
                     results.append({"type": "tool_result", "id": call["id"], "text": res.text[:30_000],
                                     "error": res.error, "images": []})

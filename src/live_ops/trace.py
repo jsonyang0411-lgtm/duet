@@ -81,8 +81,7 @@ def span(stage, **fields):
         yield fields
     except BaseException as exc:
         fields.update(ok=False, error=type(exc).__name__)
-        if isinstance(getattr(exc, "code", None), int):
-            fields["exit_code"] = exc.code
+        fields.update(failure(exc))
         raise
     finally:
         elapsed = round((time.perf_counter() - start) * 1000)
@@ -94,6 +93,22 @@ def span(stage, **fields):
                                     "at": at, "stage": stage, "version": version, "ms": elapsed, "ok": True, **fields})
         except Exception:
             pass  # 追踪异常不能影响出卡、写入或发回执
+
+
+def failure(exc):
+    """失败分类只采用程序生成的摘要，不记录原始异常或工具参数。"""
+    extra = getattr(exc, "extra", {})
+    fields = {k: extra[k] for k in ("category", "phase", "summary", "write_started", "cli_code", "tier", "abort_reason")
+              if k in extra}
+    if str(extra.get("target_id", "")).isdigit():
+        fields["target_id"] = str(extra["target_id"])
+    if isinstance(getattr(exc, "code", None), int):
+        fields["exit_code"] = exc.code
+    if fields.get("abort_reason") in ("read_failed", "read_too_slow"):
+        fields["category"] = "command"
+    fields.setdefault("category", "command" if isinstance(exc, OSError) else "unknown")
+    fields.setdefault("summary", "具体原因未知，请核对参数与连接")
+    return fields
 
 
 def event(stage, **fields):

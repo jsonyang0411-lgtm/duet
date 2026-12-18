@@ -112,7 +112,7 @@ class Sentinel:
                 if fn.__name__ == "snapshot" and e.code == self.qc.EXIT_USAGE and "在投大计划有 0 个" in e.message:
                     stats.update(status="idle")
                 else:
-                    stats.update(ok=False, error=type(e).__name__, exit_code=e.code)
+                    stats.update(ok=False, error=type(e).__name__, **trace.failure(e))
                 return None, e
 
     # ---- 一轮巡检 ----
@@ -225,7 +225,7 @@ class Sentinel:
                         return
                     continue
                 self._alert(f"{key}:err", f"🚨 #{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单，"
-                                          f"但关停单没出成：{err.message}。请到千川页面手动处理。", ts)
+                                          f"但关停单没出成：{trace.failure(err)['summary']}。仅预览，未写入。", ts)
                 continue
             orders = (plan.get("baseline_metrics") or {}).get("orders")
             if orders != 0:
@@ -354,8 +354,8 @@ class Sentinel:
                if plan.get("scene") == "overall" else f"ROI 目标 {fmt(plan.get('roi_goal'))}"),
             f"- 主计划自身：消耗 ¥{fmt(basic.get('basic_cost'))}｜成交 {fmt(basic.get('basic_orders'))} 单｜"
             f"净 ROI {fmt(basic.get('basic_net_roi'))}",
-            f"- 当日新增预算：¥{fmt(ledger.get('session_added_budget_yuan'))} / "
-            f"¥{fmt(ledger.get('session_added_budget_cap_yuan'))}｜降 ROI {ledger.get('roi_drops_today')} 次",
+            f"- 本场新增预算已核实 ¥{fmt(ledger.get('verified_yuan'))}｜待复核占用 ¥{fmt(ledger.get('uncertain_yuan'))}｜"
+            f"上限 ¥{fmt(ledger.get('session_added_budget_cap_yuan'))}｜降 ROI {ledger.get('roi_drops_today')} 次",
             f"- 终版快照：{snap['snapshot_at']}", "",
             "## 分组追投", "",
         ]

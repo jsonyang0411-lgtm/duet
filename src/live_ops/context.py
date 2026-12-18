@@ -5,39 +5,116 @@ import json
 import re
 import unicodedata
 
-from .commands import command_target, parse_stack_pairs
+from .commands import RequestError, command_target, parse_stack_pairs, request_kind
 
 THUMBNAIL_NOTE = "（只拿到缩略图：看不清的地方不要猜，告诉运营）"
 
 PREFETCH_MAX = 12_000
 _DURATION_LIST = re.compile(r"(\d+(?:\.\d+)?(?:\s*[,、/]\s*\d+(?:\.\d+)?)+)\s*[,、]?\s*(?:小时|时长)")
 _FRAGMENTS = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?\s*(?:元?[-—–,、/]|小时|[hH])|"
-                        r"(?:这条|这个|这张|这几条|这组|刚才那条)(?:单独|另外|补|再|$)|"
+                        r"(?:这条|这个|这张|这几条|这组|刚才那条)(?:素材|视频)?(?:单独|另外|补|再|[,、: ]|$)|"
+                        r"(?:然后再给|再给|给多|多给|再加)|"
                         r"(?:补|再补|加|叠)\s*[0-9一二两三四五六]+\s*条|[0-9一二两三四五六]+条放量)")
 
 
 def fragment(text: str) -> bool:
     """只为容易拆成几条的短句等待补充，普通提问直接进参谋。"""
     _, body = command_target(text)
-    return bool(_FRAGMENTS.match(body.removeprefix("叠投").strip()))
+    body = body.removeprefix("叠投").strip()
+    return bool(_FRAGMENTS.match(body) or _MATERIAL.fullmatch(body) or _FRAGMENTS.match(_MATERIAL.sub("", body).strip(" ,、。")))
+
+
+_MATERIAL = re.compile(r"(?:素材|视频)(?:\s*(?:ID|编号))?\s*(尾号)?\s*([0-9]{4,24})(?![0-9]|\s*元?\s*[-—–]\s*\d|\s*元\s*跑)", re.I)
+_CORRECTION = re.compile(r"第\s*([1-6一二两三四五六])\s*(?:条|档)\s*(?:改为|改成|改到|更正为|改)\s*"
+                         r"(\d+(?:\.\d+)?)元?\s*[-—–]\s*(\d+(?:\.\d+)?)(?:小时|[hH])?")
+
+def material_clue(text):
+    return [(bool(m[1]), m[2]) for m in _MATERIAL.finditer(text)]
+
+
+def corrected(text):
+    """只接受明确的档位编号和成对更正，不能将修改金额当成新增一条。"""
+    lines = [line.strip(" ,。") for line in text.splitlines()]
+    changes = []
+    while lines and (match := _CORRECTION.fullmatch(lines[-1])):
+        changes.append(match)
+        lines.pop()
+    pairs = parse_stack_pairs(" ".join(lines))
+    for match in reversed(changes):
+        index = int(match[1].translate(str.maketrans("一二两三四五六", "1223456"))) - 1
+        if index >= len(pairs):
+            return []
+        pairs[index] = float(match[2]), float(match[3])
+    if changes:
+        return parse_stack_pairs(" ".join(f"{b:g}-{d:g}" for b,d in pairs))
+    return pairs
+
+
+def rebuild_changes(text, proposed):
+    """只采纳这句话明确给出的统一改动。原任务的名称里也有数字，不能拿来填改动。"""
+    _, body = command_target(text)
+    changes = {}
+    for key, label, pattern in (
+        ("duration", "时长", r"(?<![\d.-])(\d+(?:\.\d+)?)\s*(?:小时|[hH]\b)"),
+        ("budget", "预算", r"预算\s*(?:改成|改为|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
+        ("bid", "出价", r"出价\s*(?:改成|改为|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
+        ("roi", "ROI", r"ROI\s*(?:改成|改为|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
+    ):
+        values = {float(x) for x in re.findall(pattern, body, re.I)}
+        if len(values) > 1 or (key in proposed and values and proposed[key] not in values):
+            raise RequestError(f"请核对重建任务各自的{label}，不能混用档位")
+        if values:
+            changes[key] = values.pop()
+        elif key == "budget" and re.search(r"\d\s*元", body) and not re.search(r"出价|ROI", body, re.I):
+            yuan = re.findall(r"(\d+(?:\.\d+)?)\s*元", body)
+            if len(yuan) != 1 or proposed.get("budget", float(yuan[0])) != float(yuan[0]):
+                raise RequestError("请确认重建后的预算")
+            changes[key] = float(yuan[0])
+        elif key in proposed:
+            raise RequestError(f"未找到明确的新{label}，请核对原任务和改动值")
+    if re.search(r"降价|降出价|调低出价|提高出价|改出价", body) and "bid" not in changes:
+        raise RequestError("请确认重建后的成交出价")
+    return changes
 
 
 def spoken(text: str):
     """返回预算时长对、必须先追问的原因、给参谋的提示。"""
     text = unicodedata.normalize("NFKC", text.replace(THUMBNAIL_NOTE, "")).strip()
-    if re.search(r"先不(?:要)?(?:投|出卡|开|建)|不要(?:投|出卡|出单)|只读|算了|先等等", text):
-        return [], "只分析，不出卡。", ""
-    bare = " ".join(line.strip() for line in text.splitlines()
-                    if line.strip(" ,。") not in ("这条单独操作一下", "这条单独操作", "看看能不能把它打起来"))
-    if not bare:
+    kind = request_kind(text)
+    if kind == "limits":
+        return [], "额度说明只用于核对，不会自动补投。", ""
+    if kind in ("analysis", "consult"):
+        reason = "只分析，不出卡。" if kind == "analysis" else "仅回答咨询，不出卡。"
+        if "时长" in text and (matches := _DURATION_LIST.findall(text)):
+            reason += "原话最后一组时长为 " + re.sub(r"\s*[,、/]\s*", "、", matches[-1]) + " 小时。"
+        return [], reason, ""
+    if len(set(material_clue(text))) > 1 and len(re.findall(r"\d+元?\s*[-—–]\s*\d", text)) >= 2:
+        return [], "请只确认每档对应哪条素材。", ""
+    bare = "\n".join(line.strip() for line in text.splitlines()
+                    if line.strip(" ,。") not in ("这条单独操作一下", "这条单独操作"))
+    if not bare or re.fullmatch(r"(?:(?:这条|这个)(?:素材|视频)?|(?:然后)?再给|给多|多给)[,。 ]*", bare):
         return [], "请先确认这条素材要做的操作和参数。", ""
-    pairs = parse_stack_pairs(bare)
+    if kind == "rebuild":
+        return [], "", "必须先核对所有原任务，使用 live_prepare_rebuild 一次提交全部编号，不能拆成独立卡。"
+    if re.search(r"出(?:审批|待批)?卡", bare):
+        bare = re.sub(r"[, \n]*(?:但|先|但先)?(?:别|不要|不)执行[。!]*$", "", bare)
+    bare = re.sub(r"^(?:只|先|请|帮我|给我)?出(?:审批|待批)?卡[, :\n]*", "", bare)
+    bare = re.sub(r"[, \n]*(?:只|先|请|帮我|给我)?出(?:审批|待批)?卡[。!]*$", "", bare)
+    bare = _MATERIAL.sub("", bare).strip(" ,、。")
+    pairs = corrected(bare)
     if pairs:
         amounts = "、".join(f"{b:g}元×{d:g}小时" for b, d in pairs)
+        if "画面" in bare:
+            return pairs, "", f"直播间画面放量 {amounts}，按原顺序出卡。"
         return pairs, "", f"识别出同一素材的放量叠投档位 {amounts}，合计 {sum(b for b, _ in pairs):g} 元。" \
             "按原顺序用 live_prepare_stack 一次提案。先从标题核实唯一素材，无法唯一定位就追问。"
-    if len(re.findall(r"\d{2,}(?:\.\d+)?元?\s*[-—–]\s*\d", bare)) >= 2:
-        return [], "预算、时长或条数没有对齐，请核实每档金额、时长和条数。", ""
+    if (len(re.findall(r"\d{2,}(?:\.\d+)?\s*元?\s*[-—–]\s*\d|元\s*跑\s*\d", bare)) >= 2
+            or ("画面" in bare and "分别" in bare and "预算" in bare)):
+        if re.search(r"[0-9一二两三四五六]+\s*条", bare):
+            return [], "条数与已给档位不一致，请只确认条数或补齐缺少的档位。", ""
+        return [], "请核对没有明确配对的预算和时长。", ""
+    if re.fullmatch(r"(?:(?:这条|这个)(?:素材|视频)?[, ]*)?(?:(?:然后)?再给|给多|多给|再补)\s*[0-9一二两三四五六]+\s*条(?:放量)?", bare):
+        return [], "请补充这几条的预算和时长，或指定要沿用的原任务。", ""
     if (("小预算" in text and not re.search(r"\d+\s*元|预算\s*\d+", text))
             or ("短时长" in text and not re.search(r"\d+\s*(小时|[hH])|时长\s*\d+", text))):
         return [], "请追问每条的具体预算和总时长，不能用历史金额代填。", ""

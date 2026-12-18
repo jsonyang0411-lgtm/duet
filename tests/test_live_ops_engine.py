@@ -102,7 +102,10 @@ class FakeQc:
                 self.on_read(command)
             if self.read_code:
                 return qc.DyResult(self.read_code, None, "blocked")
-            return qc.DyResult(0, {"rows": copy.deepcopy(reads[command])})
+            return qc.DyResult(0, {"rows": copy.deepcopy(reads[command]), "complete": True,
+                                  **({"planId": self.plan["id"], "plan": self.plan,
+                                      "filters": {"status": {"code": 30}} if "--status" in argv else {},
+                                      "day": argv[argv.index("--date")+1] if "--date" in argv else ""} if command == "heat-tasks" else {})})
         if "--execute" not in argv:
             parent = {"id": self.plan["id"], "scene": self.plan.get("scene"), "marGoal": 2}
             target = argv[argv.index("--task") + 1] if "--task" in argv else parent["id"]
@@ -123,7 +126,11 @@ class FakeQc:
             return qc.DyResult(0, data)
         if self.execute_error:
             raise self.execute_error
-        return qc.DyResult(*self.execute_answer)
+        code, data = self.execute_answer
+        if command == "heat-stop" and data and data.get("overall") == "VERIFIED" and "readBack" not in data:
+            tid = argv[argv.index("--task") + 1]
+            data = {**data, "plan": self.plan, "readBack": {"task": {"id": tid, "status": {"group": "ended"}}}}
+        return qc.DyResult(code, data)
 
     def executed(self):
         return [c for c in self.calls if "--execute" in c]
@@ -577,7 +584,7 @@ def test_crash_after_claim_never_resends_42(engine, fake):
     ((1, {"overall": "REFUSED", "platformWrites": 0}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
     ((1, {"overall": "FAILED", "platformWrites": 0}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
     ((1, {"overall": "FAILED", "platformWrites": 1}), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
-    ((79, None), "failed", qc.EXIT_ACCOUNT_MISMATCH, 0),
+    ((79, None), "uncertain", qc.EXIT_ACCOUNT_MISMATCH, 100),
     ((76, None), "uncertain", qc.EXIT_RISK_WALL, 100),
     ((130, None), "uncertain", qc.EXIT_INTERRUPTED, 100),
 ])
@@ -594,7 +601,7 @@ def test_non_verified_results_are_never_retried(engine, fake, answer, state, cod
 
 def test_stop_many_runs_one_by_one_and_stops_at_first_problem(engine, fake):
     plan = engine.prepare("heat_stop", {"task": [NOBID, CUSTOM]})
-    answers = iter([(0, {"overall": "VERIFIED"}), (1, {"overall": "REFUSED", "platformWrites": 0})])
+    answers = iter([fake.execute_answer, (1, {"overall": "REFUSED", "platformWrites": 0})])
     original = fake.__call__
 
     def scripted(argv):
@@ -879,7 +886,7 @@ class RealQc(FakeQc):
     def __call__(self, argv):
         if argv[2] != "doctor" and argv[3] in self.tables and not self.read_code:
             self.calls.append(list(argv))
-            return qc.DyResult(0, {"rows": copy.deepcopy(self.tables[argv[3]])})
+            return qc.DyResult(0, {"rows": copy.deepcopy(self.tables[argv[3]]), "complete": True})
         return super().__call__(argv)
 
 

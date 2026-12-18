@@ -203,3 +203,36 @@ def test_stack_receipt_does_not_split_delayed_image(rig, monkeypatch, same_poll)
     assert all("接着发一句" not in t for _, t, _ in rig.relay.sent)
     assert len(rig.store.pending()) == 2 and not rig.fake.executed()
     assert not any(c[3] == "heat-tasks" for c in rig.fake.calls)
+
+
+@pytest.mark.parametrize("text,amounts,hours", [
+    ("这条，100-1.5 150-2小时", [100, 150], [1.5, 2]),
+    ("这条素材，150-1.5,200-2,250-2.5", [150, 200, 250], [1.5, 2, 2.5]),
+    ("然后再给300-4小时，400-6小时", [300, 400], [4, 6]),
+])
+def test_live_chat_picture_then_spoken_tiers(rig, text, amounts, hours, monkeypatch):
+    monkeypatch.setitem(rig.engine.limits["budgets"], "single_nobid_max_yuan", 1000)
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    rig.client.replies += [_Reply("", [("live_prepare_stack", {
+        "budget": amounts, "durations": hours, "video": "短檐"})]), _Reply("已核对")]
+    send(rig, "[图片]", kind="image")
+    send(rig, text)
+    finish(rig)
+    assert wait_for(lambda: any(f"合计 ¥{sum(amounts)}" in t for _, t, _ in rig.relay.sent))
+    blocks = rig.client.calls[0]["messages"][0]["content"]
+    assert blocks[0]["text"] == text and sum(b["type"] == "image" for b in blocks) == 1
+    assert len(rig.store.pending()) == len(amounts) and not rig.fake.executed()
+    for line in ("确认 Q1？", "执行", "好的", "同意这两条", "确认 Q1 先不投"):
+        send(rig, line)
+    assert not rig.fake.executed()
+    send(rig, "确认 Q1")
+    assert len(rig.fake.executed()) == 1
+
+
+def test_spoken_tiers_with_followup_negation_cannot_create_cards(rig):
+    rig.client.replies += [_Reply("", [STACK]), _Reply("只分析")]
+    send(rig, "这条素材，150-1.5,200-2,250-2.5")
+    send(rig, "先别投，只看看效果")
+    finish(rig)
+    assert wait_for(lambda: len(rig.client.calls) == 2)
+    assert not rig.store.pending() and not rig.fake.executed()
