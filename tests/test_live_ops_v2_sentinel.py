@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import stat
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +20,7 @@ from src.live_ops.sentinel import Sentinel
 from src.live_ops.store import LiveStore
 from src.live_ops.watch import LiveWatch
 from test_live_ops_engine import APPROVER, CUSTOM, HOST, LIMITS, NOBID, PLAN, Clock, RealQc, _real_task
-from test_live_ops_v2_watch import GROUP_REF, FakeClient, FakeRelay
+from test_live_ops_v2_watch import GROUP_REF, FakeClient, FakeRelay, private_file
 
 
 class Rig:
@@ -204,7 +203,7 @@ def test_normal_read_failure_alerts_only_after_two_rounds(rig):
     assert len(rig.sent) == 1 and "连续 2 轮读不到" in rig.sent[0][0]
 
 
-def test_offline_archive_after_15_minutes_once(rig):
+def test_offline_archive_after_15_minutes_once(rig, private_file):
     rig.fake.tasks = {NOBID: nobid_task(10.0, 2)}
     rig.sentinel.tick()
     rig.sent.clear()
@@ -221,8 +220,9 @@ def test_offline_archive_after_15_minutes_once(rig):
     advance(rig, 1200)
     rig.sentinel.tick()
     assert len(rig.sent) == 1 and rig.sentinel.state["session"] is None
-    mode = stat.S_IMODE((rig.ws / "sentinel_state.json").stat().st_mode)
-    assert mode & 0o077 == 0
+    path = rig.ws / "sentinel_state.json"
+    private_file(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["session"] is None
 
 
 # ---- 全平台只读掉线体检 -----------------------------------------------------------------------------------------------
