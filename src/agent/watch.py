@@ -438,6 +438,7 @@ def check(relay: Relay, *, preflight: Optional[Path] = None) -> Tuple[List[str],
 @dataclass
 class RunContext:
     """Mutable per-run state.  A worker's notices and marks never live on the shared Watcher itself."""
+    hat_scope: str = ""
     notices: List[Tuple[str, List[str]]] = field(default_factory=list)
     marks_q: List[Tuple[str, str, str]] = field(default_factory=list)
     marking: Dict[str, str] = field(default_factory=dict)
@@ -544,7 +545,8 @@ class Watcher(ConsoleDoor, Marking):
                 self.pipeline = Worker(self)
             except Exception as exc:
                 self.log(f"达人跟进未开启（{type(exc).__name__}）")
-        self.mail.hold = lambda msg: (msg["text"].startswith(memory_mod.DIGEST) or
+        self.mail.refresh_review = self._refresh_review
+        self.mail.hold = lambda msg: ("review" in msg or msg["text"].startswith(memory_mod.DIGEST) or
                                       briefing.PREFIX in msg["text"]) and self._alert_quiet()
         if self._own_mail and save and settings_mod.memory_config(getattr(settings, "memory", {}))["enabled"]:
             try:
@@ -824,7 +826,7 @@ class Watcher(ConsoleDoor, Marking):
         self._release_due()
         self._trust_tick()
         if self.hats and not self.stopping:
-            self.hats.tick(self.tell, not self.admin_ref or self._alert_quiet())
+            self.hats.tick(self.tell, not self.admin_ref or self._alert_quiet(), self._queue_review)
         self._digest()
         if not operator_work:
             self._memory_tick()
@@ -836,6 +838,25 @@ class Watcher(ConsoleDoor, Marking):
         self._daily_ignored()
         self._flush()
         self._save()
+
+    def _queue_review(self, rows):
+        self.mail.add(*hat_sync.notice(rows), review=rows)
+
+    def _refresh_review(self, msg):
+        try:
+            rows = hat_sync.review(self.settings, msg["review"])
+            if not rows:
+                return False
+            text, files = hat_sync.notice(rows)
+            if files != msg["files"] or text != msg["text"]:
+                if msg["submitted"] or any(f not in msg["files"] for f in files):
+                    return False
+                # Until delivery, retain only upload ids for the remaining pictures, in order.
+                uploads = [u for f, u in zip(msg["files"], msg["uploads"]) if f in files]
+                msg.update(text=text, files=files, review=rows, uploads=uploads)
+            return True
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            return False
 
     def _flush(self) -> None:
         if not self.state.get("recovery"):
@@ -1525,6 +1546,7 @@ class Watcher(ConsoleDoor, Marking):
                     session.ctx.input_versions[site] = [req.version(self.proposals._db, site), None]
         if by == "look" and self.hats:
             session.ctx.hat_retry = self.hats.retry
+            context.hat_scope = session.ctx.hat_scope = sheetseen.task(context.look)
         with self._state_lock:
             context.sessions.append(session.id)
             self._live_sessions.add(session.id)
@@ -3110,6 +3132,9 @@ class Watcher(ConsoleDoor, Marking):
                     if self.proposals is not None:
                         with self.proposals._mutex:
                             session.ctx.input_versions = {"owner": [req.version(self.proposals._db, "owner"), None]}
+                    if self.hats:
+                        context.hat_scope = session.ctx.hat_scope = sheetseen.key_of(
+                            session.id, "operator", [str(session.ctx.turn + 1)])
                     out = session.turn(said, images)
                 finally:                                            # (numbers only, taken under the lock: the next turn starts them again)
                     if context.meter is not None and session.last_handled is None:
@@ -3180,15 +3205,22 @@ class Watcher(ConsoleDoor, Marking):
             with self._state_lock:
                 if parsed[0] is None and picks_mod.newest(self.state, None, window, self.clock()) is None:
                     return "", ""
+                live = [e for e in picks_mod.live(self.state, window, self.clock())
+                        if parsed[0] is None or e["kind"] == parsed[0]]
+                if parsed[1] == "all" and len(live) > 1:
+                    return "", "有多张对图单或退样图鉴可回复，未确认任何图。请在工作台选定那张，或说明是哪张图、哪个编码。"
                 said, reply, entry = picks_mod.expand(self.state, parsed, text, window=window, now=self.clock())
-            if entry is not None:
-                sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock())
+                if entry is not None:
+                    sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock(),
+                                      scope=picks_mod.scope(entry))
             return said, reply
         answer = picks_mod.parse_decision(text)
         if answer is None:
             return "", ""
         with self._state_lock:
-            said, reply = picks_mod.anchor(self.state, answer, text, window=window, now=self.clock())
+            if answer == "follow" and len(picks_mod.live_decisions(self.state, window, self.clock())) > 1:
+                return "", "有多张待拍板的卡，未选方案。请指定要回复的那张卡。"
+            said, reply = picks_mod.anchor(self.state, answer, text, window=window, now=self.clock(), settings=self.settings)
         if said:
             self._save()
         return said, reply
@@ -3202,7 +3234,8 @@ class Watcher(ConsoleDoor, Marking):
         ref = str((self._run().look or {}).get("ref") or "")
         with self._state_lock:
             for f, m in maps:
-                picks_mod.remember(self.state, m, chat_ref=ref, now=self.clock(), sheet=str(f))
+                picks_mod.remember(self.state, m, chat_ref=ref, now=self.clock(), sheet=str(f),
+                                   task=self._run().hat_scope or sheetseen.task(self._run().look))
 
     def _fetch(self, line: dict) -> Tuple[Path, str, str]:
         if line.get("kind") == "file" and not line.get("has_image"):
@@ -3253,12 +3286,21 @@ class Watcher(ConsoleDoor, Marking):
                     self.tell_model(remains, head=head)
                 self.tell("当前待确认的卡（新到旧）：\n" + "\n".join(self._card_summary_lines(summaries)), files)
                 return
+        mixed = "全对" in words and "按推荐" in words
+        if picks_mod.is_decision(words) or mixed:
+            # Bind only to the sample sheet actually attached to this decision, never the last unrelated sheet.
+            maps = [m for m in (picks_mod.read_sidecar(f) for f in files or ()) if m and m["kind"] == "sample"]
+            shas = list(maps[0]["shas"].values()) if len(maps) == 1 else []
+            if picks_mod.is_decision(words) or shas:
+                with self._state_lock:
+                    picks_mod.remember_decision(self.state, words, now=self.clock(),
+                                               scope=self._run().hat_scope or sheetseen.task(self._run().look),
+                                               shas=shas)
+            if shas or "全对" in words:
+                words += "\n「按推荐」只选方案。「全对」只认对图单首选编码。两者都不批准执行。"
         parts = parts_of(words, PART_CHARS - len(MODEL_MARK) - len(head) - 2)
         if not parts and not files:
             return
-        if picks_mod.is_decision(words):                             # (P12: his 「按推荐」 / 「1B 2A」 goes with this card)
-            with self._state_lock:
-                picks_mod.remember_decision(self.state, words, now=self.clock())
         self._post([f"{MODEL_MARK}\n{head if i == 0 else ''}{part}" for i, part in enumerate(parts or [""])], files)
 
     def _send_card(self, card: str, files: Any = (), full: bool = False) -> None:

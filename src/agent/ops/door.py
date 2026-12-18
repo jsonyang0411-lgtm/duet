@@ -440,7 +440,7 @@ class ConsoleDoor:
             said, reply, entry = picks_mod.expand(self.state, parsed, words, window=window, now=self.clock(), entry_id=pid)
         if reply:
             return reply
-        sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock())
+        sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock(), scope=picks_mod.scope(entry))
         with self._state_lock:
             self._ops_picked.add(pid)
         self._operator_turn({"kind": "text", "text": f"{MARK}店主在工作台上点了配对：\n{said}"})
@@ -453,7 +453,7 @@ class ConsoleDoor:
         words = "按推荐" if answer == "follow" else " ".join(f"{n}{letter}" for n, letter in answer)
         window = picks_mod.answer_sec(self.settings)
         with self._state_lock:
-            said, reply = picks_mod.anchor(self.state, answer, words, window=window, now=self.clock(), at=float(job["at"]))
+            said, reply = picks_mod.anchor(self.state, answer, words, window=window, now=self.clock(), at=float(job["at"]), settings=self.settings)
         if reply or not said:
             return reply or "那张决策卡找不到了：这次没有照办。"
         self._save()

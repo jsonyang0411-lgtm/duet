@@ -66,6 +66,7 @@ class Outbox:
         self.relay, self.mono, self.wait, self.log, self.persist = relay, mono, wait_sec, log, persist
         self._lock = lock or threading.RLock()
         self.on_sent = None
+        self.refresh_review = None
         self.hold = lambda msg: False     # a quiet-hours digest must not block unrelated receipts behind it
         self.items: List[dict] = []
         self.lost: List[int] = []                   # bundle numbers of cards that never got through
@@ -84,19 +85,23 @@ class Outbox:
 
     @_locked
     def dump(self) -> tuple:
-        return [{k: m[k] for k in KEPT} for m in self.items], list(self.lost)
+        return [{k: m[k] for k in (*KEPT, "review", "submitted") if k in m} for m in self.items], list(self.lost)
 
     @_locked
     def load(self, items: List[dict], lost: List[int]) -> None:
         self.items = [{"id": m["id"], "text": m["text"], "files": list(m.get("files", [])), "uploads": list(m.get("uploads", [])),
-                       "card": int(m.get("card", 0)), "tries": int(m.get("tries", 0)), "at": 0.0} for m in items]
+                       "card": int(m.get("card", 0)), "tries": int(m.get("tries", 0)), "at": 0.0,
+                       **({"review": m["review"], "submitted": m.get("submitted", True)}
+                          if "review" in m else {})} for m in items]
         self.lost = [int(n) for n in lost]
 
     # ── what goes in ──
     @_locked
-    def add(self, text: str, files: Any = (), card: int = 0) -> None:
+    def add(self, text: str, files: Any = (), card: int = 0, *, review=None) -> None:
         self.items.append({"id": new_id(), "text": text, "files": [str(f) for f in files], "uploads": [], "card": int(card),
                            "tries": 0, "at": 0.0})
+        if review:
+            self.items[-1].update(review=review, submitted=False)
         while len(self.items) > MAX_MESSAGES:                       # (the oldest that is not a card goes first)
             plain = [m for m in self.items if not m["card"]]
             gone = plain[0] if plain else self.items[0]
@@ -157,6 +162,12 @@ class Outbox:
             head = self._head()
             if not head or now < self._pause or now < head["at"]:
                 return
+            if "review" in head and not head["card"]:
+                # A retry may have sat here through quiet hours or a restart.
+                # Never change an already handed-off send ID to another payload.
+                if not self.refresh_review or not self.refresh_review(head):
+                    self._drop(head)
+                    continue
             if not self._one(ref, head):
                 return
 
@@ -166,6 +177,9 @@ class Outbox:
             status, _ = self._hand_over(ref, msg)
         except RelayError as e:
             return self._refused(msg, e)
+        if status == "superseded" and "review" in msg:
+            self._drop(msg)
+            return True
         if status == "sent":
             self._slow = 0
             self._drop(msg)
@@ -193,6 +207,11 @@ class Outbox:
     def _hand_over(self, ref: str, msg: dict):
         while len(msg["uploads"]) < len(msg["files"]):            # (once made, an upload id stays with the message)
             msg["uploads"].append(self.relay.upload(msg["files"][len(msg["uploads"])]))
+            self.persist()
+            if "review" in msg and not self.refresh_review(msg):
+                return "superseded", ""
+        if "review" in msg and not msg["submitted"]:
+            msg["submitted"] = True
             self.persist()
         return self.relay.deliver(msg["id"], ref, msg["text"], [], self.wait(), uploads=msg["uploads"])
 

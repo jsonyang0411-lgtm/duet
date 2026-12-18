@@ -301,13 +301,21 @@ CONFIRMED_NOTE = "（店主 {when} 已经认过：{picture} 是 {code}。照他�
 ALL_CONFIRMED = "这几张图店主都已经认过编码了，没有再出对图单：\n"
 
 
+def _picture_end(argv):
+    return next((i for i, arg in enumerate(argv) if str(arg).startswith("--")), len(argv))
+
+
 def _seen_parts(ctx: Ctx, argv: list) -> tuple:
     """``(parts, pictures)``: the argv with every file of the work folder as its sha256 (``path=CODE`` keeps its code),
     and ``[(path as given, sha256)]`` of those files."""
     root = Path(ctx.workspace).resolve()
     parts, pictures = [], []
-    for item in argv:
-        given, sep, code = str(item).rpartition("=") if "=" in str(item) else (str(item), "", "")
+    end = _picture_end(argv)
+    for i, item in enumerate(argv):
+        if i == 0 or i >= end:
+            parts.append(str(item))
+            continue
+        given, sep, code = str(item).rpartition("=") if argv[0] == "sheet" else (str(item), "", "")
         try:
             real = (root / given).resolve()
             if root in real.parents and real.is_file():
@@ -343,11 +351,31 @@ def _index_version(settings):
     return str(("sku-photo-v1", root, stamps)) if stamps else ""
 
 
+def _ranking(argv, batch, text):
+    """Compare the first colour's complete code set, not scores, filenames or rank numbers."""
+    baseline = {}
+    for arg in argv[1:_picture_end(argv)] if argv[0] == "sheet" else ():
+        name, sep, code = arg.rpartition("=")
+        if sep and _CODE.fullmatch(code):
+            for path, sha in batch:
+                if path == name:
+                    baseline.setdefault(sha, [code.upper()])
+    parts = re.split(r"(?m)^第 (\d+) 张 ", text)[1:]
+    for number, section in zip(parts[::2], parts[1::2]):
+        rank = re.search(r"颜色（最像她图上的在前）：([^；\n（]+)", section)
+        if rank and 1 <= int(number) <= len(batch):
+            codes = rank[1].split()[-1].split("/") if rank[1].strip() else []
+            baseline[batch[int(number)-1][1]] = [c.upper() for c in codes if _CODE.fullmatch(c)]
+    return baseline
+
+
 def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     """P12: a sheet tool in a look at a chat: pictures the operator already confirmed are said (all of them confirmed:
     no sheet at all); the same call in the same chat within ``agent.sheet_repeat_hours`` gets that call's answer again,
     with no picture (the door sends the operator no second sheet); else it runs, and a good answer with a sheet is kept."""
     argv = spec.build(ctx, args)
+    scope = ("return:" if spec.name == "return_match" else "") + (getattr(ctx, "hat_scope", "") or ctx.focus or "")
+
     def lookup():
         result = run_command(ctx, argv, spec, args)
         if (getattr(ctx, "hat_retry", None) and spec.name in ("hat_match", "compare_sheet")
@@ -357,18 +385,30 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
             # untrusted text or a filename as a query to the CLI.
             hints = [p.rsplit("=", 1)[1] for p in argv if "=" in p and _CODE.fullmatch(p.rsplit("=", 1)[1])]
             hints.extend(re.findall(r"款 ([0-9A-Za-z_-]{3,64})「", result.text))
-            if ctx.hat_retry(batch, hints):
-                result.text += "\n图库已排队补查，15 分钟内尝试重新识别一次。当前候选请人工复核。"
+            if ctx.hat_retry(batch, hints, scope=scope, baseline=_ranking(argv, batch, result.text)):
+                result.text += "\n图库已排队补查，15 分钟内尝试重新识别一次，仅候选变化时提醒。当前候选请人工复核。"
         return result
 
     if not ctx.focus or sheetseen.window_sec(ctx.settings) <= 0:
         return lookup()
     parts, pictures = _seen_parts(ctx, argv)
-    done = sheetseen.confirmed(ctx.settings, [sha for _, sha in pictures])
+    done = sheetseen.confirmed(ctx.settings, [sha for _, sha in pictures], scope=scope)
     notes = [CONFIRMED_NOTE.format(when=time.strftime("%m-%d %H:%M", time.localtime(done[sha]["at"])), picture=given,
                                    code=done[sha]["code"]) for given, sha in pictures if sha in done]
     if pictures and all(sha in done for _, sha in pictures):
         return ToolResult(ALL_CONFIRMED + "\n".join(dict.fromkeys(notes)))
+    if pictures and spec.name in ("hat_match", "compare_sheet", "return_match"):
+        waiting = sheetseen.outstanding(ctx.settings, scope, [sha for _, sha in pictures])
+        handled = {sha for _, sha in pictures if sha not in waiting and sha not in done}
+        if handled:
+            notes.append("本任务已有处理结果的图不再重复出图。「按推荐」只选方案，没有确认图片、规格或批准执行。")
+        if not waiting:
+            return ToolResult("\n".join(dict.fromkeys(notes)))
+        excluded = {p for p, sha in pictures if sha not in waiting}
+        end = _picture_end(argv)
+        argv = [a for i, a in enumerate(argv) if i == 0 or i >= end or
+                (a.rpartition("=")[0] if spec.name == "compare_sheet" else a) not in excluded]
+        parts, pictures = _seen_parts(ctx, argv)
     version = _index_version(ctx.settings)
     key = sheetseen.key_of(ctx.focus, spec.name, parts + ([version] if version else []))
     kept = sheetseen.lookup(ctx.settings, key)
@@ -377,7 +417,7 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
         when = time.strftime("%m-%d %H:%M", time.localtime(kept["at"]))
         return ToolResult(head + REPEAT_NOTE.format(when=when, tool=spec.name) + kept["text"], untrusted=spec.untrusted)
     result = lookup()
-    if not result.error and result.images and not re.search("图库尚未更新|已排队补查", result.text):
+    if not result.error and result.images and "图库尚未更新" not in result.text:
         sheetseen.store(ctx.settings, key, result.text)
     if head:
         result.text = head + result.text

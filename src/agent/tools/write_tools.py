@@ -290,7 +290,7 @@ def _file_proposal_platform(settings, ctx: Ctx, raw: dict) -> ToolResult:
         raise
     if not pv.ok:
         raise ToolError(P.refusal(pv), untrusted=True)
-    payload = {"action": pv.payload["action"]}
+    payload = dict(pv.payload)
     return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
 
 
@@ -478,7 +478,7 @@ def register(registry: Registry, settings) -> None:
          "dy.channel_goods 抖音专属链接（item_id、creator_platform_id、title_prefix，可加 sku_ids；这台电脑设了大促时，建好绑好后同一张卡接着报名）；"
          "dy.campaign_apply 把已有的渠道品补报进这台电脑设的大促（channel_id、creator_platform_id）；"
          "xhs.direct_plan 小红书定向计划 / 口令（creator_platform_id 加 items_from=samples，或 named + styles（款式编码或小红书 24 位商品 ID）合并 1–6 款，或单款 item_id）；"
-         "xhs.coupon_replace 小红书换券：按现在的价（单品直降期间按活动价）重算她计划里的买手专属券，不对的先结束旧券再建新券（creator_platform_id 写小红书号，可加 item_id 只换一款）；"
+         "小红书定向与换券先核同达人三平台到手价，缺报整款直降须单独请店主批准，生效复查再提。xhs.coupon_replace 小红书换券：按现在的价（单品直降期间按活动价）重算她计划里的买手专属券，不对的先结束旧券再建新券（creator_platform_id 写小红书号，可加 item_id 只换一款）；"
 
          "wx.designated_commission 微信小店专属佣金（item_id、creator_platform_id、commission_rate，可加 extra_item_ids）；"
          "wx.exclusive_price 微信小店专属价（item_id、creator_platform_id，可加 extra_item_ids）。"

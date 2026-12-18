@@ -355,9 +355,18 @@ def test_a_lock_that_cannot_be_had_leaves_the_item_waiting(env, node):
     assert "锁" in out.text and env.state() == "proposed" and executes(node) == []
 
 
+def canned_prices(monkeypatch):
+    # These canned plans intentionally have no SKU data. Exercise actual
+    # price reads, stale approvals and refusals in test_agent_p19_prices.
+    from src.agent import pricecheck
+    monkeypatch.setattr(pricecheck, "audit", lambda *a: ([], [], {}))
+
+
 def _canned(env, monkeypatch, action, run, record):
     """A ready preview and a finished execution of the platform module, spied on (what the context holds)."""
     seen = {}
+    if action["action"].startswith("xhs."):
+        canned_prices(monkeypatch)
     monkeypatch.setattr(env.platforms, "preview", lambda raw, cfg, **k: {
         "verdict": "ready", "action": action, "problems": [], "facts": [], "steps": [], "run": run})
 
@@ -412,6 +421,7 @@ def test_the_koulin_goes_to_the_operator_and_to_the_model_but_is_never_stored(en
 
 
 def test_named_xhs_plan_opens_styles_and_coupon_context(env, monkeypatch):
+    canned_prices(monkeypatch)
     env.settings.config["platforms"] = {**(env.settings.config.get("platforms") or {}), "xhs_plan_coupons": True}
     seen = {}
 
@@ -437,6 +447,7 @@ def test_named_xhs_plan_opens_styles_and_coupon_context(env, monkeypatch):
 
 
 def test_second_single_xhs_plan_in_one_turn_is_sent_back_to_named(env, monkeypatch):
+    canned_prices(monkeypatch)
     monkeypatch.setattr(env.platforms, "preview", lambda raw, cfg, **kwargs: {
         "verdict": "ready", "action": raw, "facts": [], "steps": [], "run": {"steps": ["create", "code"]}})
     ctx = env.ctx()
@@ -482,6 +493,7 @@ def test_an_item_cannot_be_approved_by_another_route(env, node):
 
 
 def test_the_preview_context_is_the_workers_minus_its_job_keys(tmp_path, monkeypatch, node):
+    canned_prices(monkeypatch)
     cfg = node.settings()["platforms"]
     cfg["xhs_plan_coupons"] = True
     env = Env(tmp_path, monkeypatch, cfg)
