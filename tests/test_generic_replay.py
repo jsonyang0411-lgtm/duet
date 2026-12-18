@@ -149,7 +149,7 @@ class World:
             "prm_workspace": str(self.ws), "prm_timeout_min": 2, "permission_mode": "auto",
             "prm_provider": {"enabled": True, "base_url": "https://api.deepseek.com/anthropic", "key_file": str(key),
                              "config_dir": str(tmp_path / "claude-deepseek")},
-            **self.node.settings()}, ensure_ascii=False), encoding="utf-8")
+            **self.node.settings(max_commission_rate=25)}, ensure_ascii=False), encoding="utf-8")
 
     def drafts(self, mapping: dict) -> None:
         self.drafts_file.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
