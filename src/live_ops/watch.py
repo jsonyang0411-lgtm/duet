@@ -289,7 +289,12 @@ class LiveWatch:
             self._reread = False
         if self._burst and self.mono() >= self._burst.due:
             self._finish_burst()
+        sending = self.mono()
         self._flush()
+        # 下一轮才到的图片也能合并。扣除微信回执阻塞时间，仍受整组最长时限约束。
+        if self._burst:
+            job = self._burst
+            job.due = min(job.started + BURST_MAX_SEC, job.due + (self.mono() - sending))
         self._save()
 
     def _flush(self) -> None:
@@ -362,7 +367,9 @@ class LiveWatch:
             return
         try:
             self._handle_line(ln, known)
-            self._flush()
+            # 连发期间先收齐本轮已取到的图文。同步发“收到”可能耗尽整个合并窗口。
+            if not self._burst:
+                self._flush()
         except Exception as e:
             trace.event("failed", error=type(e).__name__, ok=False)
             self.log(f"处理直播群消息出错：{type(e).__name__}")

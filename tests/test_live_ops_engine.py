@@ -2390,3 +2390,29 @@ def test_pause_and_replace_mismatched_previews_never_make_cards(overall_boost, f
     else:
         refused(qc.EXIT_USAGE, engine.prepare, "heat_edit", {"task": NOBID, "videos": ["87654321"]})
     assert not fake.executed()
+
+
+@pytest.mark.parametrize("group,pause,expected", [
+    ("running", True, f"暂停 {CUSTOM}"),
+    ("paused", False, "当前已暂停"),
+    ("running", False, "未给该追投提供"),
+])
+def test_heat_stop_missing_finish_explains_available_action_without_fallback(engine, fake, group, pause, expected):
+    fake.plan = _uni_roi_plan()
+
+    def preview(argv):
+        result = fake(argv)
+        if argv[3] == "heat-stop":
+            result.data["task"] = {"id": CUSTOM, "status": {"group": group}, "finishFlag": "not carried"}
+            detail = 'blocked (assistTaskInfoMap[2].operation carries no "finish" flag)'
+            if pause:
+                detail += f"; to stop its spending pause it instead: qianchuan heat-switch --id <plan> --task {CUSTOM} --to off"
+            result.data["items"][0].update(blocked=True, detail=detail)
+        return result
+
+    engine.runner = preview
+    error = refused(qc.EXIT_USAGE, engine.prepare, "heat_stop", {"task": CUSTOM})
+    assert expected in error.message and "结束调控" in error.message
+    assert ("可另发" in error.message) is pause
+    assert not any(argv[3] == "heat-switch" for argv in fake.calls)
+    assert not list(engine.plans_dir.glob("Q*.json")) and not fake.executed()

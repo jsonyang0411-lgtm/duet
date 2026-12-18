@@ -271,7 +271,7 @@ def _register(store: Any, plan: Dict[str, Any], group_id: str = "") -> None:
 
 
 _STACK_PAIR = re.compile(r"(\d+(?:\.\d+)?)元?[-—–](\d+(?:\.\d+)?)(?:小时|[hH])?")
-_STACK_COUNT = re.compile(r"再?补\s*([1-6一二两三四五六])\s*条(?:放量)?")
+_STACK_COUNT = re.compile(r"(?<!\d)(?:再?补\s*)?([1-6一二两三四五六])\s*条(?:放量)?")
 _CHINESE_COUNT = str.maketrans("一二两三四五六", "1223456")
 
 
