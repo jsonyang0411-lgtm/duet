@@ -76,7 +76,7 @@ def pc(tool, tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(tool.worker, "HOME_DIR", home)
-    node = FakeNode(tmp_path / "mac", monkeypatch)
+    node = FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
     ws = tmp_path / "biz"
     (ws / "kb").mkdir(parents=True)
     (ws / "kb" / "products.json").write_text(json.dumps(coded_catalog(), ensure_ascii=False), encoding="utf-8")

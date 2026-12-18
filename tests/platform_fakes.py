@@ -82,25 +82,39 @@ FAKE_NODE = textwrap.dedent("""\
 class FakeNode:
     """A fake ``node`` and the three CLI folders it answers for."""
 
-    def __init__(self, root: Path, monkeypatch):
+    def __init__(self, root: Path, monkeypatch, *, python_cli=False):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.path = self.root / "node"
-        self.path.write_text(f"#!{sys.executable}\n" + FAKE_NODE, encoding="utf-8")
-        self.path.chmod(0o755)
+        # Windows cannot execute a shebang script as node. Run each fake CLI
+        # through Python, restoring node's argv and UTF-8 pipe encoding.
+        if python_cli:
+            self.path = Path(sys.executable)
+        else:
+            self.path = self.root / "node"
+            self.path.write_text(f"#!{sys.executable}\n" + FAKE_NODE, encoding="utf-8")
+            self.path.chmod(0o755)
+
+        def write_cli(folder, cli):
+            body = "// fake\n"
+            if python_cli:
+                body = ("import sys\nsys.stdout.reconfigure(encoding='utf-8')\n"
+                        "sys.stderr.reconfigure(encoding='utf-8')\n"
+                        f"sys.argv[:1] = ['node', {cli!r}]\n" + FAKE_NODE)
+            (folder / cli).write_text(body, encoding="utf-8")
+
         self.dirs = {}
         for platform, cli in (("xhs", "bin/xhs.mjs"), ("dy", "bin/dy.mjs"), ("tb", "bin/oc.mjs"), ("jst", "bin/jst.mjs")):
             folder = self.root / f"{platform}-engineering"
             (folder / "bin").mkdir(parents=True)
-            (folder / cli).write_text("// fake\n", encoding="utf-8")
+            write_cli(folder, cli)
             self.dirs[platform] = folder
         (self.dirs["xhs"] / "tools").mkdir()
-        (self.dirs["xhs"] / "tools/dry-execute.mjs").write_text("// fake\n", encoding="utf-8")
+        write_cli(self.dirs["xhs"], "tools/dry-execute.mjs")
         # 微信小店 (weixinshop, 2026-12-07): its folder is there, but only a test that names it configures it
         # (``settings(wx=str(node.wx))``): the other tests' --sync-products stay as they were
         self.wx = self.root / "wx-engineering"
         (self.wx / "bin").mkdir(parents=True)
-        (self.wx / "bin/wx.mjs").write_text("// fake\n", encoding="utf-8")
+        write_cli(self.wx, "bin/wx.mjs")
         self.log = self.root / "node-calls.jsonl"
         self.rules_file = self.root / "node-rules.json"
         self.rules([])
