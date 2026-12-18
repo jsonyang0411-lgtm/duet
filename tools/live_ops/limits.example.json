@@ -62,6 +62,7 @@
     "plan_roi": "ga",
     "boost_start": "ga",
     "boost_edit": "beta",
+    "boost_pause": "beta",
     "boost_stop": "beta",
     "search_boost_start": "beta",
     "search_boost_edit_roi": "beta",

@@ -1522,6 +1522,8 @@ def test_overall_boost_bid_and_search_fast_commands(rig):
         ("改起量 300 3", "boost_edit", ["--task", task["id"], "--budget", "300", "--duration", "3"]),
         ("改起量预算 300", "boost_edit", ["--task", task["id"], "--budget", "300"]),
         ("改起量时长 " + task["id"] + " 3", "boost_edit", ["--task", task["id"], "--duration", "3"]),
+        ("暂停起量", "boost_pause", ["--from", task["id"]]),
+        ("暂停一键起量 " + task["id"], "boost_pause", ["--from", task["id"]]),
         ("结束起量", "boost_stop", ["--from", task["id"]]),
         ("结束起量 " + task["id"], "boost_stop", ["--from", task["id"]]),
         ("改出价 #2 35", "heat_bid", ["--task", CUSTOM, "--to", "35", "--from", "30"]),
@@ -1552,3 +1554,15 @@ def test_overall_advisor_can_propose_new_operations_with_the_same_plan(rig):
     reply = rig.watch.advisor.ask("乘方 单独出价调到35，再建搜索抢首屏")
     assert reply.count("乘方·大计划 " + PLAN) == 2
     assert "仅预览" in reply and not rig.fake.executed()
+
+
+def test_replace_materials_requires_approval_and_lists_all_videos(rig):
+    rig.fake.plan.update(scene="overall", adlabScene=1)
+    rig.engine.snapshot(fresh=True)
+    text = "投 乘方 改素材 #1 87654321,98765432"
+    assert handle_fast_command_is_known(text)
+    card = commands.handle_fast_command(rig.engine, rig.store, text).plans[0]
+    assert card["action"] == "heat_edit"
+    assert "→ 87654321,98765432" in card["card_text"]
+    assert rig.store.get(card["plan_id"])["status"] == "pending"
+    assert not rig.fake.executed()

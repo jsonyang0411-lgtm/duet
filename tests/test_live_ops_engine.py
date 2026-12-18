@@ -54,7 +54,7 @@ LIMITS = {
     "action_maturity": {
         "heat_start_nobid": "ga", "heat_start_custom_deal": "ga", "heat_start_custom_net_roi": "beta",
         "heat_stop": "ga", "heat_switch": "ga", "heat_edit_nobid": "ga", "heat_edit_custom": "beta", "heat_bid": "ga",
-        "plan_roi": "ga", "boost_start": "ga", "boost_edit": "beta", "boost_stop": "beta",
+        "plan_roi": "ga", "boost_start": "ga", "boost_edit": "beta", "boost_pause": "beta", "boost_stop": "beta",
         "search_boost_start": "beta", "search_boost_edit_roi": "beta", "search_boost_switch": "beta",
         "heating_create": "beta", "heating_switch": "beta", "heating_bid": "beta", "heating_edit": "beta"},
 }
@@ -110,6 +110,12 @@ class FakeQc:
                     **({"state": [parent]} if command == "plan-roi" else {"plan": parent})}
             if command in ("boost-edit", "heat-bid", "boost-stop"):
                 data["task"] = {"id": argv[argv.index("--from") + 1] if command == "boost-stop" else target}
+            if command == "boost-pause":
+                data.update(task={"id": argv[argv.index("--from") + 1], "deliveryType": 0}, optType=2, to="paused")
+            if command == "heat-edit":
+                data["task"] = copy.deepcopy(self.tasks.get(target, {"id": target}))
+                if "--videos" in argv:
+                    data["to"] = {"videos": argv[argv.index("--videos") + 1].split(",")}
             if command == "boost-edit":
                 data["steps"] = {k: {"outcome": "PREVIEW"} for k in ("budget", "duration") if "--" + k in argv}
             data["items"] = [{"outcome": "PREVIEW", "targetId": target, "blocked": False, "unlocated": False}
@@ -2329,3 +2335,58 @@ def test_overall_existing_search_task_stops_before_card(overall_boost):
     error = refused(qc.EXIT_USAGE, engine.prepare, "search_boost_start", {"budget": 200, "roi": 4, "name": "抢首屏"})
     assert reason in error.message and not fake.executed()
     assert not list(engine.plans_dir.glob("Q*.json"))
+
+
+def test_pause_boost_card_and_receipt(overall_boost):
+    engine, fake, task = overall_boost
+    plan = engine.prepare("boost_pause", {})
+    assert task["id"] in plan["card_text"] and "暂停起量" in plan["card_text"]
+    assert not fake.executed()
+    result = approve(engine, plan)
+    assert "暂停一键起量" in result["receipt"] and task["id"] in result["receipt"]
+    assert len(fake.executed()) == 1 and fake.executed()[0][3] == "boost-pause"
+
+
+def test_replace_video_card_and_receipt(overall_boost):
+    engine, fake, _ = overall_boost
+    fake.tasks[NOBID]["materials"].append({"kind": "video", "materialId": "99991234", "invalid": True})
+    plan = engine.prepare("heat_edit", {"task": NOBID, "videos": ["87654321", "98765432"]})
+    change = f"{VIDEO} → 87654321,98765432"
+    assert change in plan["card_text"] and "99991234" not in plan["card_text"]
+    assert not fake.executed()
+    result = approve(engine, plan)
+    assert change in result["receipt"] and "87654321,98765432" in fake.executed()[0]
+
+
+def test_replace_video_rechecks_original_list(overall_boost):
+    engine, fake, _ = overall_boost
+    plan = engine.prepare("heat_edit", {"task": NOBID, "videos": ["87654321"]})
+    fake.tasks[NOBID]["materials"][0]["invalid"] = True
+    assert "素材" in refused(qc.EXIT_USAGE, approve, engine, plan).message
+    assert not fake.executed()
+
+
+@pytest.mark.parametrize("fault", ["ended", "wrong_operation", "wrong_video", "wrong_baseline"])
+def test_pause_and_replace_mismatched_previews_never_make_cards(overall_boost, fault):
+    engine, fake, _ = overall_boost
+
+    def run(argv):
+        result = fake(argv)
+        if argv[3] == "boost-pause":
+            if fault == "ended":
+                result.data["task"]["deliveryType"] = 51
+            else:
+                result.data["optType"] = 6
+        if argv[3] == "heat-edit":
+            if fault == "wrong_video":
+                result.data["to"]["videos"] = [VIDEO]
+            else:
+                result.data["task"]["materials"][0]["invalid"] = True
+        return result
+
+    engine.runner = run
+    if fault in ("ended", "wrong_operation"):
+        refused(qc.EXIT_USAGE, engine.prepare, "boost_pause", {})
+    else:
+        refused(qc.EXIT_USAGE, engine.prepare, "heat_edit", {"task": NOBID, "videos": ["87654321"]})
+    assert not fake.executed()

@@ -36,10 +36,11 @@ HELP_TEXT = "\n".join([
     "· 叠投 150-1.5 200-2 250-2.5 短檐：每条分别写「预算（元）-时长（小时）」",
     "· 重建 #15：按原参数出「关停 + 新建」两张卡（支持画面任务）",
     "· 控本 100 4.5 短檐：乘方看综合营销 ROI，全域看净 ROI。按成交出价用「控本 200 出价 30 短檐」",
-    "· 起量 200 2 / 改起量 300 3 / 改起量预算 300 / 改起量时长 3 / 结束起量",
-    "· 改起量或结束起量可在动作后加起量任务 ID；省略时须只有一条在调控",
+    "· 起量 200 2 / 改起量 300 3 / 改起量预算 300 / 改起量时长 3 / 暂停起量 / 结束起量",
+    "· 改起量、暂停起量或结束起量可在动作后加起量任务 ID；省略时须只有一条在调控",
     "· 单独出价 #24 30 / 搜索抢首屏 200 4.5（日预算、ROI）",
     "· 结束 #15 / 暂停 #15 / 开启 #15 / 改时长 #15 2 / 改ROI #15 4.5",
+    "· 改素材 #24 视频ID1,视频ID2（完整替换） / 改素材 #24 唯一标题关键词",
     "· 加预算 #24 200 / 改预算 #24 100 / 改出价 #24 30 / 改ROI 21.5",
     "审批：确认 Q1｜确认 Q1-Q3｜确认 Q1 Q3｜拒绝 Q1｜强关 Q1（「同意 Q1」也行；语音与不带单号的「好的」无效）",
 ])
@@ -564,6 +565,8 @@ def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[F
         action = "boost_edit"
         params = {"task": args[0]} if len(args) > len(keys) else {}
         params.update({k: _number(v, cmd) for k, v in zip(keys, args[-len(keys):])})
+    elif cmd in ("暂停起量", "暂停一键起量", "一键起量暂停", "起量暂停") and len(args) <= 1:
+        action, params = "boost_pause", ({"from": args[0]} if args else {})
     elif cmd == "结束起量" and len(args) <= 1:
         action, params = "boost_stop", ({"from": args[0]} if args else {})
     elif cmd in ("搜索抢首屏", "抢首屏") and len(args) == 2:
@@ -577,6 +580,15 @@ def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[F
         params = {"task": _task(args[0])}
         if action == "heat_switch":
             params["to"] = "off" if cmd == "暂停" else "on"
+    elif cmd in ("改素材", "修改素材", "换素材") and len(args) >= 2:
+        action, params = "heat_edit", {"task": _task(args[0])}
+        value = " ".join(args[1:])
+        if re.fullmatch(r"[0-9,、 ]+", value):
+            params["videos"] = re.split(r" *, *| *、 *| +", value)
+        elif len(args) == 2 and not re.search(r"[,、]", value) and value not in ("画面", "直播间画面"):
+            params["video_keyword"] = value
+        else:
+            raise ValueError("请给出全部保留的视频 ID，或一个能唯一匹配的标题关键词")
     elif cmd in ("加预算", "改预算", "改时长", "改ROI") and len(args) == 2:
         action = "heat_edit"
         key = {"加预算": "add_budget", "改预算": "budget", "改时长": "duration", "改ROI": "roi"}[cmd]
