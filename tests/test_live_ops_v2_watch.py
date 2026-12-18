@@ -149,6 +149,29 @@ def rig(tmp_path, monkeypatch):
     store.close()
 
 
+@pytest.fixture
+def private_file(monkeypatch):
+    """Windows 的 st_mode 不表达 POSIX 权限，所有平台都核对实际创建文件时请求的模式。"""
+    created = {}
+    original = os.open
+
+    def record(path, flags, mode=0o777, **kwargs):
+        fd = original(path, flags, mode, **kwargs)
+        if flags & os.O_CREAT:
+            created.setdefault(Path(path), set()).add(mode)
+        return fd
+
+    monkeypatch.setattr(os, "open", record)
+
+    def verify(path):
+        source = path.with_name(path.name + ".tmp") if path.suffix == ".json" else path
+        assert path.is_file() and created.get(source) == {0o600}
+        if os.name != "nt":
+            assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+
+    return verify
+
+
 def say(rig, text, line_id="m1", kind="text", who="other", extra=None, at=None, created=None):
     line = {"id": line_id, "who": who, "kind": kind, "text": text,
             "at": int(at if at is not None else rig.wall()), "has_image": kind == "image"}
@@ -454,7 +477,7 @@ def test_fast_track_never_blocked_by_slow_advisor(rig):
     assert wait_for(lambda: any("参谋慢答完成" in t for _, t, _ in rig.relay.sent))
 
 
-def test_advisor_whitelist_multimodal_and_unforgeable_card(rig):
+def test_advisor_whitelist_multimodal_and_unforgeable_card(rig, private_file):
     advisor = rig.watch.advisor
     assert set(advisor.registry.names()) == set(TOOL_NAMES)
     assert not any("commit" in n or "bash" in n for n in advisor.registry.names())
@@ -466,7 +489,8 @@ def test_advisor_whitelist_multimodal_and_unforgeable_card(rig):
     say(rig, "[图片]", line_id="img1", kind="image")
     rig.watch.step(0.0)
     inbox_files = list((rig.settings.workspace / "inbox").rglob("*.png"))
-    assert len(inbox_files) == 1 and (stat.S_IMODE(inbox_files[0].stat().st_mode) & 0o077) == 0
+    assert len(inbox_files) == 1 and inbox_files[0].read_bytes() == rig.relay.image_bytes
+    private_file(inbox_files[0])
     say(rig, "按这个素材出一条放量", line_id="txt1")
     rig.watch.step(0.0)
     assert wait_for(lambda: any("新建素材追投" in t for _, t, _ in rig.relay.sent))
@@ -527,7 +551,7 @@ def test_stale_late_and_other_chat_events_never_execute(rig):
     assert rig.fake.executed() == [] and any("过老或是微信延迟同步" in t for _, t, _ in rig.relay.sent)
 
 
-def test_outbox_splits_over_1500_chars_and_state_0600(rig):
+def test_outbox_splits_over_1500_chars_and_state_0600(rig, private_file):
     long_text = "\n".join(f"第 {i:02d} 行 " + "字" * 120 for i in range(30))
     parts = split_text(long_text)
     assert len(parts) >= 3 and all(len(p) <= 1500 for p in parts) and "".join(parts) == long_text
@@ -536,8 +560,9 @@ def test_outbox_splits_over_1500_chars_and_state_0600(rig):
     texts = [t for _, t, _ in rig.relay.sent]
     assert len(texts) >= 3 and all(len(t) <= 1500 for t in texts)
     assert "".join(texts) == long_text
-    mode = stat.S_IMODE((rig.settings.workspace / "live_watch.json").stat().st_mode)
-    assert mode & 0o077 == 0
+    path = rig.settings.workspace / "live_watch.json"
+    private_file(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["outbox"] == []
 
 
 # ---- M2 审查修复回归测试 ---------------------------------------------------------------------------------------------
