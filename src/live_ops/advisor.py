@@ -76,6 +76,12 @@ _FAKE_CARD = re.compile(
 # 审批口令「动词 + Q 单号」：动词与 commands._APPROVAL_HEAD 一致（另加繁体），中间可隔分隔标点；
 # 在 NFKC、去掉空白后的文字上找（全角 Ｑ、「：」「，」都已归一）。只认带 Q 单号的，带金额的普通建议不碰
 _APPROVAL_CMD = re.compile(r"(?:确认|確認|执行|執行|拒绝|拒絕|取消|强关|強關|同意|批准|通过|通過)[:,、]*[Qq]\d+")
+# 没有单号的口头出卡声明也要核对。保留「没出卡」和投放效果中的「已出单」。
+_CARD_CLAIM = re.compile(
+    r"(?:已经|已)(?:为你|帮你|给你|按要求)?(?:出|生成|创建|提交|开出|发出|准备好)[^。！？!?]{0,28}?(?:待批单|审批单|卡片|待批卡|审批卡|确认卡|关停卡|出卡|张卡)"
+    r"|已(?:经)?(?:出|生成|创建|提交)(?:了)?卡|(?:关停|审批|待批|确认)?卡(?:片)?(?:已)?(?:出好了|生成好了|已出好)"
+    r"|(?:待批单|审批单|关停卡|审批卡|确认卡|待批卡|卡片)已(?:经)?(?:出|生成|创建|提交|发出)"
+)
 _SECRET = re.compile(r"(?:sk-[A-Za-z0-9_-]{6,}|Bearer\s+\S+|token[=:]\S+)", re.I)
 
 RULES = """
@@ -676,6 +682,13 @@ class Advisor:
                 finally:
                     self._tasks = None
 
+    def _current_cards(self):
+        """只回显本轮已登记且仍在有效期内的待批卡，排除历史卡和并发的哨兵卡。"""
+        if not self._turn_plan_ids:
+            return []
+        pending = {row["plan_id"]: row for row in self.store.pending()}
+        return [pending[pid] for pid in self._turn_plan_ids if pid in pending]
+
     def _selected_stack(self, video, stats):
         """原话或明确选择已定位唯一素材，直接按原顺序出待审批卡。"""
         args = {"budget": [b for b, _ in self._pairs], "durations": [d for _, d in self._pairs], "video": video}
@@ -685,10 +698,11 @@ class Advisor:
             if self._issue:
                 tool.update(self._issue)
             tool["ok"] = not result.error
-        stats["cards"] = len(self._turn_plan_ids)
         if result.error:
             return self._failures.get("stack", "本次未出卡，请核对素材与档位。")
-        return cards_text([self.store.get(pid) for pid in self._turn_plan_ids])
+        rows = self._current_cards()
+        stats["cards"] = len(rows)
+        return cards_text(rows) or "本轮没有有效待审批卡，请发「状态」核对。"
 
     def _ask(self, text, images, stats):
         self._asked_at = self.mono()
@@ -738,6 +752,8 @@ class Advisor:
         saved_len = len(self.history)
         read_at = self.mono()
         self._pairs, self._clarify, hint = spoken(request)
+        if self._kind == "heat_stop" and not self._clarify:
+            hint = "核对所有截图里的任务，按真实任务去重后用 live_prepare_action，action=heat_stop，params.task 传全部编号列表。未调用工具不能声称出卡。"
         if not self._clarify and re.search(r"(?:给多|多给)\s*[2二两]\s*条.*出价", body):
             self._bids = [float(v) for v in re.findall(r"(?:一|1)条\s*(?:出价)?\s*(\d+(?:\.\d+)?)", body)]
             if len(self._bids) != 2:
@@ -789,7 +805,27 @@ class Advisor:
         except Exception as e:
             del self.history[saved_len:]
             answer = "参谋出错了，具体原因未知，请核对已有卡片。"
-        rows = [row for row in (self.store.get(plan_id) for plan_id in self._turn_plan_ids) if row is not None]
+        rows = self._current_cards()
+        stats["cards"] = len(rows)
+        correction = ""
+        if len(rows) != len(self._turn_plan_ids):
+            correction = "本轮有卡片未登记、已处理或已过期，请发「状态」核对。"
+        elif not rows and _CARD_CLAIM.search(_bare(answer)):
+            correction = "本轮没有生成待审批卡，未执行投放操作。"
+            if self._kind == "heat_stop":
+                correction += "请核对要关停的任务编号后再出卡。"
+            trace.event("unverified_card", ok=False)
+        elif rows and self._kind == "heat_stop":
+            ids = {r["plan_id"] for r in rows}
+            count = sum(action == "heat_stop" and pid in ids for action, pid in self._tasks.values())
+            correction = f"已生成 {len(rows)} 张关停待审批卡，共 {count} 个任务，尚未执行。"
+        if correction:
+            answer = correction
+            # 只替换本轮最后的普通回复，保留配对的工具调用和结果。
+            if len(self.history) > saved_len and self.history[-1]["role"] == "assistant":
+                blocks = self.history[-1]["content"]
+                if all(b.get("type") == "text" for b in blocks):
+                    self.history[-1]["content"] = [{"type": "text", "text": correction}]
         if self._bids and not self._clarify:
             self._failures["bids"] = "尚未出卡的成交出价为 " + "、".join(f"{v:g} 元" for v in self._bids) + "。"
         if self._failures:
@@ -816,8 +852,8 @@ class Advisor:
         tools = self.registry.tools()
         if self._clarify:
             tools = [t for t in tools if t.kind != WRITE]
-        elif self._kind == "rebuild" or self._pairs:
-            proposal = "live_prepare_rebuild" if self._kind == "rebuild" else "live_prepare_stack"
+        elif self._kind in ("rebuild", "heat_stop") or self._pairs:
+            proposal = {"rebuild": "live_prepare_rebuild", "heat_stop": "live_prepare_action"}.get(self._kind, "live_prepare_stack")
             tools = [t for t in tools if t.kind != WRITE or t.name == proposal]
         started, spent = self.mono(), {"model": 0.0, "tools": 0.0}
         how = "答完"
