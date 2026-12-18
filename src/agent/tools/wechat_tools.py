@@ -115,6 +115,8 @@ def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
 
 def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
     ref = payload["ref"]
+    if ctx.by == "pipeline":
+        payload.update(pipeline=ctx.pipeline, auto_ok=False)
     kind = SendKind(settings)
     pv = P.preview_now(kind, payload)
     if not pv.ok:

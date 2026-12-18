@@ -95,6 +95,7 @@ class Ctx:
     sales: Dict[str, float] = field(default_factory=dict)     # "dy:<account>" -> the sales figure ``site_tier_check`` read in this session (courier.py: ``dy_vip_min_sales``)
     waybills: tuple = ()  # ERP-verified parcels of this look only, never a tool argument
     hat_retry: Any = None  # watch only, queue a read-only photo recheck
+    pipeline: dict = field(default_factory=dict)  # trusted watch metadata; never a tool argument
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
 

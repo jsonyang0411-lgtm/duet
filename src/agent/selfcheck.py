@@ -24,7 +24,7 @@ def _home(settings: Any) -> Path:
     return Path(settings.agent_home) / "selfcheck"
 
 
-def record_handcards(settings: Any, folder: Path, pictures: Iterable[Path], clean: bool) -> bool:
+def record_handcards(settings: Any, folder: Path, pictures: Iterable[Path], clean: bool, items=()) -> bool:
     """Write the record of one batch of cards (``folder``: its ``outbox/手卡-…`` folder).  False when it could not be written
     (the cards are then simply not vouched for: they wait for the operator like any other file)."""
     try:
@@ -35,22 +35,38 @@ def record_handcards(settings: Any, folder: Path, pictures: Iterable[Path], clea
         tmp = target.with_name(target.name + ".tmp")
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"clean": bool(clean), "files": files}, f, ensure_ascii=False)
+            ids = [str(i.get("item_id") or "") for i in items if isinstance(i, dict)]
+            products = dict(zip(files, ids)) if len(files) == len(ids) else {}
+            json.dump({"clean": bool(clean), "files": files, "products": products}, f, ensure_ascii=False)
         os.replace(str(tmp), str(target))
         return True
     except (OSError, AttributeError, TypeError):
         return False
 
 
-def clean_handcard(settings: Any, rel: Any, sha256: Any) -> bool:
-    """Is ``rel`` (``outbox/手卡-<day>-<n>/<name>.png``) a card of a batch the renderer found nothing wrong with, unchanged?"""
-    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
-    if len(parts) != 3 or parts[0] != "outbox" or not HANDCARD_FOLDER.match(parts[1]) or not parts[2].lower().endswith(_PICTURES):
-        return False
+def _picture(settings, rel, sha256):
+    parts = str(rel or "").replace("\\", "/").split("/")
+    if len(parts) != 3 or parts[0] != "outbox" or not HANDCARD_FOLDER.fullmatch(parts[1]) or not parts[2].lower().endswith(_PICTURES):
+        return None
     try:
         record = json.loads((_home(settings) / f"{parts[1]}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, AttributeError, TypeError):
-        return False
+        return None
     files = record.get("files") if isinstance(record, dict) else None
-    return (record.get("clean") is True and isinstance(files, dict) and isinstance(sha256, str) and bool(sha256)
-            and files.get(parts[2]) == sha256)
+    if (isinstance(files, dict) and record.get("clean") is True and isinstance(sha256, str)
+            and sha256 and files.get(parts[2]) == sha256):
+        return record
+    return None
+
+
+def clean_handcard(settings: Any, rel: Any, sha256: Any) -> bool:
+    """Is this a card of a clean batch with its original bytes?"""
+    return _picture(settings, rel, sha256) is not None
+
+
+def handcard_item(settings, file):
+    """Match an actually delivered picture by its original hash, never by its name alone."""
+    path = str(file.get("path") or "").replace("\\", "/")
+    record = _picture(settings, path, file.get("sha256"))
+    products = record.get("products") if record else None
+    return products.get(path.split("/")[-1], "") if isinstance(products, dict) else ""

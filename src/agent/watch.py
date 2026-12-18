@@ -77,7 +77,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import autonomy as autonomy_mod
 from . import dossier as dossier_mod
 from . import health as health_mod
-from . import hat_sync
+from . import briefing, hat_sync, pipeline
 from . import metrics as metrics_mod
 from . import memory as memory_mod
 from . import picks as picks_mod
@@ -330,6 +330,7 @@ def _is_approval_line(line: dict) -> bool:
             or parse_switch_cmd(text) is not None
             or parse_autonomy_cmd(text) is not None
             or trust_mod.command(text) is not None
+            or pipeline.command(text) is not None
             or hat_sync.command(text) is not None
             or memory_mod.command(text) is not None
             or ops_word(text)
@@ -475,7 +476,15 @@ class Watcher(ConsoleDoor, Marking):
         self.hats = None
         self.reflector = None
         self._memory_due = self.mono()
-        self.mail.hold = lambda msg: msg["text"].startswith(memory_mod.DIGEST) and self._alert_quiet()
+        self.pipeline = None
+        if self._own_mail and save and getattr(settings, "pipeline", {}).get("enabled"):
+            try:
+                from .pipeline_worker import Worker
+                self.pipeline = Worker(self)
+            except Exception as exc:
+                self.log(f"达人跟进未开启（{type(exc).__name__}）")
+        self.mail.hold = lambda msg: (msg["text"].startswith(memory_mod.DIGEST) or
+                                      briefing.PREFIX in msg["text"]) and self._alert_quiet()
         if self._own_mail and save and settings_mod.memory_config(getattr(settings, "memory", {}))["enabled"]:
             try:
                 self.reflector = Reflector(settings, self.ops_store, relay, self._background_client, self.log, clock)
@@ -727,6 +736,8 @@ class Watcher(ConsoleDoor, Marking):
         self._digest()
         if not operator_work:
             self._memory_tick()
+            if self.pipeline:
+                self.pipeline.tick()
         self.ops_remind()                                            # (P14 console_first: one line for the new cards, now and then)
         self._tell_ignored()
         self._tell_links()
@@ -833,6 +844,8 @@ class Watcher(ConsoleDoor, Marking):
         self._shutdown = True
         self.stopping = True
         self.ops_stop()
+        if self.pipeline:
+            self.pipeline.close(wait)
         if self.hats:
             self.hats.close(wait)
         if self.reflector:
@@ -1127,6 +1140,8 @@ class Watcher(ConsoleDoor, Marking):
                 self.pace.note(first, self.clock())
         route = self._route(ref, since, first, manual, bool(resume))
         session, error = self._turn(text, ref, "look", route=route)
+        if self.pipeline:
+            self.pipeline.events.put(("chat", ref))
         why = router_mod.escalation(session) if route.track == router_mod.FAST and error is None else ""
         if why:                                                     # (P13: the fast track gave up: nothing of it shown, run deep)
             voided = self._void_session(session, router_mod.ESCALATE_WHY)
@@ -1738,6 +1753,19 @@ class Watcher(ConsoleDoor, Marking):
         """What one poll of the ERP brought: the events go on ``ships_pending`` (saved before any look starts); a problem is
         told once (a lost login: the platform's one alert)."""
         with self._state_lock:
+            if self.pipeline:
+                signed = {e.get("order_no") for e in polled if e.get("kind") == "signed"}
+                snapshot = getattr(self.ships, "latest", ())
+                seen = {o["no"] for o in snapshot}
+                for event in polled:
+                    if (event.get("order_no") not in seen and event.get("kind") in ("sent", "signed")
+                            and not self._ship_ignored(event)):
+                        self.pipeline.events.put(("ship", dict(no=event.get("order_no"), account=event.get("account"),
+                            platform=event.get("platform") or "", status=event["kind"].upper(), fresh=True)))
+                for order in snapshot:
+                    if not self._ship_ignored({"order_no": order["no"], "nickname": order["nickname"]}):
+                        self.pipeline.events.put(("ship", {k: order.get(k) for k in
+                            ("no", "status", "platform", "account", "signed_at", "codes")} | {"fresh": order["no"] in signed}))
             waiting = self.state["ships_pending"]
             waiting.extend(polled)
             del waiting[:-SHIPS_KEPT]
@@ -2250,6 +2278,11 @@ class Watcher(ConsoleDoor, Marking):
     def _sites_polled(self, events: list, problem: str) -> None:
         """What one poll of the site brought (it keeps every submission until our look acks it: the latest poll is all of it)."""
         with self._state_lock:
+            if self.pipeline:
+                for sub in events:
+                    clean = {k: sub.get(k) for k in ("id", "account", "platform", "kind")}
+                    clean["codes"] = [it.get("sku") for it in sub.get("items", []) if isinstance(it, dict)]
+                    self.pipeline.events.put(("site", clean))
             self._sites_pending = list(events)
             self._bg_dirty = self._bg_dirty or bool(events)
         if problem and problem.startswith("拉取失败"):                # (the site cannot be reached: the health line, once)
@@ -2722,6 +2755,12 @@ class Watcher(ConsoleDoor, Marking):
             kind, text, images = line.get("kind"), line.get("text"), []
             if kind in ("text", "link") and isinstance(text, str) and text.strip():
                 quoted = _quoted_card(line.get("quote"))
+                deal_cmd = pipeline.command(text)
+                if deal_cmd:
+                    if not self.pipeline or note or kind != "text":
+                        return self.tell("达人跟进未开启或指令已过期，未操作。")
+                    self.pipeline.events.put(("command", deal_cmd))
+                    return
                 memory_cmd = memory_mod.command(text)
                 if memory_cmd:
                     if not self.reflector:

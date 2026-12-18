@@ -263,7 +263,7 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
     standard = bool(rate and 0 < float(rate[1]) <= 25 and float(house.get("discount", 0.9)) >= 0.9
                     and not made.get("promo_until"))
     verdict = critic.review_handcards(ctx, folder, saved, made, creator, standard_terms=standard)
-    selfcheck.record_handcards(settings, folder, saved,
+    selfcheck.record_handcards(settings, folder, saved, items=made.get("items") or [],
                                clean=not hc.flagged(made) and not fallback and not (verdict and verdict["issues"]))
     lines = [f"做好了 {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",
              f"前 {min(SEEN_MAX, len(saved))} 张附在这条回答里给你看" + ("，其余的用 view_image 按路径看。" if len(saved) > SEEN_MAX else "。")

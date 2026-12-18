@@ -59,6 +59,7 @@ WHY = {
     "allow_repeat": "包含她曾寄过的商品（已启用 allowRepeat）",
     "too_many_hats": "顶数超过自动上限", "express": "快递不在自动白名单里", "sheet_unmatched": "对图单没有全部对上",
     "spec_unreadable": "单子文件读不了", "sample_off": "寄样单没开自动", "return_off": "退样单没开自动", "platform_off": "平台动作没开自动",
+    "sample_risk": "达人连续持样未播或无法核实风险，须人工审批",
     "order_kind": "认不出是哪一种单", "commission_over": "佣金超过自动上限", "commission_unknown": "佣金比例读不出",
     "custom_terms": "带了自定的价格 / 库存 / 折扣", "site_review": "选款网站的提交先给你看", "ships_off": "发货通知没开自动",
     "campaign": "建好的渠道品还要报大促（立减），先给你看",
@@ -158,6 +159,9 @@ def _order_why(settings: Any, eff: dict, it: dict) -> str:
         count = sum(counts)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return "spec_unreadable"
+    from .pipeline import flagged
+    if flagged(settings, spec.get("creator_account") or spec.get("creator_uid") or payload.get("creator"), "risk"):
+        return "sample_risk"
     if spec.get("loan") or spec.get("action") == "jst.loan_order":
         return "loan"
     if payload.get("allow_repeat") or spec.get("allow_repeat"):

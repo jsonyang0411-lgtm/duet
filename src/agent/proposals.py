@@ -785,6 +785,9 @@ class Proposals:
             except (Busy, ToolError) as e:
                 return stop([f"没有执行：{e}"], "没有执行：平台命令锁没拿到或者平台模块不能用")
             bad = kind.verify(item["payload"])
+            if not bad and item["kind"] == "send" and item["payload"].get("pipeline"):
+                from .pipeline import guard
+                bad = guard(self.settings, item["payload"], kind.relay(), self._now())
             if bad:
                 return stop([f"没有执行：{bad}，这一项作废了，要重新提议。"], f"没有执行：{wrap_untrusted(bad)}作废了", "stale", result=bad)
             if self._now() - item["previewed_at"] > kind.max_age() or kind.recheck_always:

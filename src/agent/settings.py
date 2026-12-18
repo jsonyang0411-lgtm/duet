@@ -195,6 +195,11 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
                        "render_sec": 120.0, "native": True},
             "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
+            "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
+                         "cooldown_hours": 24, "daily_limit": 10, "try_followup_hours": 48,
+                         "try_until_hours": 72, "return_remind_days": 14, "review_hours": 48,
+                         "risk_count": 2, "min_stock": 1, "list_hours": 24,
+                         "morning": True, "morning_at": "09:00", "evening": True, "evening_at": "21:00"},
             "trust": {"window": 20, "min_samples": 15, "approval_pct": 95, "clean_run": 10,
                       "max_error_pct": 15, "consecutive": 2},
             "memory": {"enabled": True, "max_items": 8, "max_chars": 1200, "digest_at": "18:00",
@@ -307,6 +312,7 @@ class Settings:
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
     critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
     router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
+    pipeline: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["pipeline"]))
     trust: Dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["trust"]))
     memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
     ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
@@ -715,6 +721,32 @@ def trust_config(section: Any) -> Dict[str, int]:
     return cfg
 
 
+def pipeline_config(section: Any) -> Dict[str, Any]:
+    base = DEFAULTS["pipeline"]
+    if not isinstance(section, dict) or set(section) - set(base):
+        raise SettingsError("config.json 的 agent.pipeline 只能包含已知配置项")
+    cfg = {**base, **section}
+    for name in ("enabled", "morning", "evening"):
+        if not isinstance(cfg[name], bool):
+            raise SettingsError(f"agent.pipeline.{name} 要是 true 或 false")
+    for name in ("morning_at", "evening_at"):
+        if not isinstance(cfg[name], str) or not _HHMM.fullmatch(cfg[name]):
+            raise SettingsError(f"agent.pipeline.{name} 要写成 HH:MM")
+        cfg[name] = cfg[name].zfill(5)
+    if cfg["morning_at"] >= cfg["evening_at"]:
+        raise SettingsError("agent.pipeline 早报时间要早于晚报")
+    for key, low, high in (("poll_sec", 10, 600), ("batch_size", 1, 20), ("check_hours", 1, 12),
+                           ("cooldown_hours", 1, 168), ("daily_limit", 1, 100), ("try_followup_hours", 1, 168),
+                           ("try_until_hours", 2, 336), ("return_remind_days", 1, 365), ("review_hours", 1, 168),
+                           ("risk_count", 2, 20), ("min_stock", 1, 10000), ("list_hours", 1, 72)):
+        if cfg[key] is None:
+            raise SettingsError(f"agent.pipeline.{key} 不能为空")
+        _int(cfg[key], base[key], low, high, "pipeline." + key)
+    if cfg["try_followup_hours"] >= cfg["try_until_hours"] or cfg["try_until_hours"] >= cfg["return_remind_days"] * 24:
+        raise SettingsError("agent.pipeline 请按试戴开始、试戴截止、催退的先后设置时间")
+    return cfg
+
+
 def memory_config(section: Any) -> Dict[str, Any]:
     where = "config.json 的 agent.memory"
     if not isinstance(section, dict) or set(section) - set(DEFAULTS["memory"]):
@@ -916,6 +948,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                 "critic_max_retries"),
         critic={**CRITIC_DEFAULTS, **(critic or {})},
         router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
+        pipeline=pipeline_config(section.get("pipeline", {})),
         trust=trust_config(section.get("trust", {})),
         memory=memory_config(section.get("memory", {})),
         ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},

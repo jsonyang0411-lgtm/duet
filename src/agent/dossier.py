@@ -771,6 +771,12 @@ class Dossiers:
             self.db.execute("DELETE FROM links WHERE creator_id = ?", (b["id"],))
             self.db.execute("UPDATE OR IGNORE history SET creator_id = ? WHERE creator_id = ?", (a["id"], b["id"]))
             self.db.execute("DELETE FROM history WHERE creator_id = ?", (b["id"],))
+            if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='deal_labels'").fetchone():
+                # Carry forward the stricter review policy. Never grant VIP merely because profiles merged.
+                self.db.execute("UPDATE deals SET creator_id=?,updated_at=? WHERE creator_id=?", (a["id"], self.clock(), b["id"]))
+                self.db.execute("INSERT INTO deal_labels(creator,risk) SELECT ?,risk FROM deal_labels WHERE creator=? "
+                                "ON CONFLICT(creator) DO UPDATE SET risk=max(risk,excluded.risk)", (a["id"], b["id"]))
+                self.db.execute("DELETE FROM deal_labels WHERE creator=?", (b["id"],))
             self.db.execute("UPDATE imported SET creator_id = ? WHERE creator_id = ?", (a["id"], b["id"]))
             self.db.execute("INSERT OR IGNORE INTO ship_notes SELECT ?, text, created_at, expires_at, used_at FROM ship_notes "
                             "WHERE creator_id = ?", (a["id"], b["id"]))
