@@ -100,7 +100,9 @@ def test_a_card_in_the_outbox_goes_out_after_a_restart_and_is_gone_from_the_file
     d.step(25)                                        # the look runs; the bot is away when its card should go
     assert d.w.outbox and d.w.state["pending"] == {} and d.told() == []
     on_disk = saved(d)
-    assert [m["text"].startswith(C) for m in on_disk["outbox"]] == [True, False] and stat.S_IMODE(os.stat(d.settings.agent_home / "watch.json").st_mode) == 0o600
+    assert [m["text"].startswith(C) for m in on_disk["outbox"]] == [True, False]
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(d.settings.agent_home / "watch.json").st_mode) == 0o600
     w2 = d.restart()                                  # the process ends here (Ctrl+C twice, a crash, a reboot)
     assert [m["text"][:6] for m in w2.outbox] == [m["text"][:6] for m in on_disk["outbox"]]
     d.step(60)

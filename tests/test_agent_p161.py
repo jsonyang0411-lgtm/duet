@@ -151,7 +151,7 @@ def test_low_confidence_retry_is_one_shot_deduplicated_and_bounded(tmp_path, mon
     monkeypatch.setattr(sync, "recognise", lambda s, paths, timeout: (calls.append((paths, timeout)) or ("复核", [])))
     worker.replay()
     worker.replay()
-    assert calls == [([str(p)], 180)] and worker.replies == [("复核", [])]
+    assert calls == [([str(p.resolve())], 180)] and worker.replies == [("复核", [])]
     worker.pending = [(0, [(p.name, sheetseen.file_sha(p))], ())]
     worker.replay()
     assert len(calls) == 1 and "未完成" in worker.replies[-1][0]
