@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 import importlib.util
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -93,11 +97,66 @@ class EngineError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+        if code in (EXIT_LIMIT_REJECTED, EXIT_FRESH_READ_ABORTED):
+            extra.setdefault("category", "budget" if any("budget" in v for v in extra.get("violations", [])) else "risk")
+            extra.setdefault("summary", message if extra.get("checks") else "风控已拦截，请核对执行权限和最新状态")
         self.extra = extra
 
 
-def usage(message: str) -> EngineError:
-    return EngineError(EXIT_USAGE, message)
+def usage(message: str, category="input", **extra) -> EngineError:
+    return EngineError(EXIT_USAGE, message, category=category, summary=message, **extra)
+
+
+def _refusal_code(data):
+    # CLI 的 REFUSED 代表状态冲突。仅认可平台明确拒绝且 CLI 复读未发生变更的单目标结果。
+    items = data.get("items")
+    if (data.get("overall") != "FAILED" or type(data.get("platformWrites")) is not int or data["platformWrites"] != 1
+            or not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
+            or items[0].get("outcome") != "FAILED" or items[0].get("notSent") or data.get("anomalies")):
+        return None
+    detail = str(items[0].get("detail", ""))
+    match = re.match(r"the platform refused this write and said why: status_code ([1-9][0-9]{0,8})\b", detail)
+    if match and detail.endswith("A later read confirms the value did not change."):
+        return int(match[1])
+
+
+def cli_failure(result, phase, command=""):
+    """只提取约定的机器字段。stderr、平台原文、未知返回值都不进群。"""
+    data = result.data if isinstance(result.data, dict) else {}
+    if result.code in URGENT_EXITS:
+        reason = {76: "遇到平台风控，请先完成验证", 77: "登录过期，请重新登录", 79: "账号不匹配，请核对店铺"}[result.code]
+        category = "risk"
+    elif _refusal_code(data):
+        category, reason = "refused", f"平台明确拒绝（业务码 {_refusal_code(data)}），请核对权限和参数"
+    elif data.get("overall") == "REFUSED":
+        category, reason = "risk", "当前状态与预览不一致，请重新查数和预览"
+    elif data.get("overall") == "FAILED" and data.get("platformWrites") == 0:
+        category, reason = "command", "命令未发出，请核对连接和操作条件"
+    elif result.stderr == "timeout" or isinstance(result.stderr, str) and result.stderr.startswith(("OSError:", "FileNotFoundError:")):
+        category, reason = "command", "命令超时或无法启动，请检查网络和千川连接"
+    elif not data:
+        category, reason = "parse", "没有结构化回包，原因未知，请核对千川连接"
+    elif result.code == EXIT_USAGE:
+        category, reason = "input", "命令参数未通过校验，请核对参数"
+    else:
+        category, reason = "command", "命令异常，具体原因未知，请检查网络和千川连接"
+    code = result.code if result.code in (*URGENT_EXITS, EXIT_USAGE) else EXIT_ERROR_OR_UNCERTAIN
+    return EngineError(code, (command + "：" if command else "") + reason, category=category, summary=reason,
+                       phase=phase, cli_code=result.code)
+
+
+def _command_params(plan):
+    args = plan["calls"][0][1]
+    return dict(zip(args[::2], args[1::2]))
+
+
+_BUDGET_KEYS = {
+    "heat_start_nobid": "single_nobid_max_yuan", "heat_edit_nobid": "single_nobid_max_yuan",
+    "heat_start_custom_deal": "single_custom_daily_max_yuan", "heat_start_custom_net_roi": "single_custom_daily_max_yuan",
+    "heat_edit_custom": "single_custom_daily_max_yuan", "boost_start": "single_boost_max_yuan",
+    "boost_edit": "single_boost_max_yuan", "search_boost_start": "single_search_boost_max_yuan",
+    "heating_create": "single_heating_max_yuan", "heating_edit": "single_heating_max_yuan",
+}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -273,6 +332,43 @@ def node_runner(dy_dir: str, cdp_endpoint: str, timeout: float = 120.0, node_bin
         except ValueError:
             data = None
         return DyResult(done.returncode, data, done.stderr.decode("utf-8", "replace")[-2000:])
+    def preview_stack(tiers, account):
+        payload = {"tiers": tiers, "aavid": account["expect_aavid"], "shop": account["expect_shop_id"]}
+        try:
+            done = subprocess.run([binary, "bin/heat-previews.mjs"], cwd=dy_dir,
+                                  env=dict(os.environ, DY_CDP_ENDPOINT=cdp_endpoint),
+                                  input=json.dumps(payload).encode(), capture_output=True,
+                                  timeout=45 + timeout * ((len(tiers) + 1) // 2))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise cli_failure(DyResult(EXIT_ERROR_OR_UNCERTAIN, None, "timeout"), "preview") from exc
+        if done.returncode:
+            raise cli_failure(DyResult(done.returncode), "preview")
+        try:
+            answer = json.loads(done.stdout)
+            if answer == {"serial": True}:
+                return None
+            rows = answer["results"]
+            if not isinstance(rows, list) or not 1 <= len(rows) <= len(tiers):
+                raise ValueError()
+            for args, row in zip(tiers, rows):
+                if type(row["code"]) is not int or not isinstance(row["stderr"], str):
+                    raise ValueError()
+                data = row["data"]
+                if row["code"] == 0 and isinstance(data, dict) and data.get("overall") == "PREVIEW_ONLY":
+                    # 不可投的预览没有请求体，交给原有逐项检查说明原因。
+                    if any(item.get("blocked") or item.get("unlocated") for item in data["items"]):
+                        continue
+                    params = dict(zip(args[::2], args[1::2]))
+                    body = data["request"]["body"]
+                    if (body["Budget"] != round(float(params["--budget"]) * 100000)
+                            or body["Duration"] != round(float(params["--duration"]) * 3600)):
+                        raise ValueError()
+            return [DyResult(row["code"], row["data"], row["stderr"]) for row in rows]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise usage("双页面预览返回异常，请重新核对", "parse") from exc
+
+    if (Path(dy_dir) / "bin" / "heat-previews.mjs").is_file():
+        run.preview_stack = preview_stack
     return run
 
 
@@ -313,7 +409,7 @@ def _number(value: Any) -> Optional[float]:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        return float(value) if math.isfinite(value) else None
     if isinstance(value, str) and re.fullmatch(r"-?\d+(\.\d+)?", value.strip()):
         return float(value.strip())
     return None
@@ -464,6 +560,7 @@ def norm_row(row: dict) -> dict:
         "marketing_settle_amount": _number(marketing_overall.get("settleAmountYuan")),
         "material": material,
         "duration_hours": duration,
+        "created_ts": _number(row.get("createTime")),
         "start_time": _number(row.get("startTime")),
         "end_time": _number(row.get("endTime")),
         "end_time_text": _first(row, ("endTimeText", "end_time_text")),
@@ -482,11 +579,11 @@ def _check_live_preview(command: str, args: list, data: dict, main: dict) -> Non
     if (data.get("overall") != "PREVIEW_ONLY" or data.get("executed") is not False
             or data.get("platformWrites") != 0 or not isinstance(items, list) or not items
             or not all(isinstance(item, dict) for item in items)):
-        raise usage(f"{command} 预览结果不完整，不出单")
+        raise usage(f"{command} 预览结果不完整，不出单", "parse")
     target = args[args.index("--task") + 1] if "--task" in args else main["id"]
     for item in items:
         if item.get("unlocated"):
-            raise usage(f"{command} 找不到指定对象，不出单")
+            raise usage(f"{command} 找不到指定对象，请核对任务编号", "target")
         if item.get("blocked"):
             state = data.get("state")
             reason = state[0].get("roiLockedBecause") if (command == "plan-roi" and isinstance(state, list)
@@ -514,34 +611,43 @@ def _check_live_preview(command: str, args: list, data: dict, main: dict) -> Non
                     reason = (create.get("reason") if isinstance(create, dict) else None) or flag.get("reason")
                     if isinstance(reason, str):
                         reason = " ".join(reason.split())[:100]
-            raise usage(f"{command} 预览被拦，{reason or '当前对象不允许此操作'}，不出单")
+            summary = "千川未开放该操作，请核对任务状态和权限"
+            if (command == "heat-start" and isinstance(data.get("checks"), dict)
+                    and data["checks"].get("nameExists") is True):
+                summary = reason = "千川已有同名任务，请核对原任务后更换名称"
+            elif command == "heat-stop" and reason:
+                summary = reason.split("，", 1)[0] if isinstance(flag, dict) else reason
+            elif command == "plan-roi" and reason:
+                summary = "当前计划的 ROI 已锁定，请核对可修改时间"
+            raise EngineError(EXIT_USAGE, f"{command} 预览被拦，{reason or '当前对象不允许此操作'}，不出单",
+                              category="refused", summary=summary, target_id=target)
         if item.get("outcome") != "PREVIEW" or item.get("blocked") is not False or item.get("unlocated") is not False:
-            raise usage(f"{command} 预览不可执行（{item.get('outcome')}），请重新查数")
+            raise usage(f"{command} 预览不可执行，请重新查数", "parse")
         if str(item.get("targetId")) != target:
-            raise usage(f"{command} 预览的大计划、场景或任务不匹配，请重新查数")
+            raise usage(f"{command} 预览的大计划、场景或任务不匹配，请重新查数", "target")
     parents = data.get("state") if command == "plan-roi" else [data.get("plan")]
     if (len(items) != expected or not isinstance(parents, list) or len(parents) != 1
             or not isinstance(parents[0], dict) or str(parents[0].get("id")) != main["id"]
             or parents[0].get("scene") != main["scene"] or parents[0].get("marGoal", 2) != 2):
-        raise usage(f"{command} 预览的大计划、场景或任务不匹配，请重新查数")
+        raise usage(f"{command} 预览的大计划、场景或任务不匹配，请重新查数", "target")
     if command in ("boost-stop", "boost-pause", "boost-edit", "heat-bid", "heat-edit"):
         task = data.get("task")
         wanted = args[args.index("--from") + 1] if command in ("boost-stop", "boost-pause") else target
         if not isinstance(task, dict) or str(task.get("id")) != wanted:
-            raise usage(f"{command} 预览任务不匹配，请重新查数")
+            raise usage(f"{command} 预览任务不匹配，请重新查数", "target")
     if command == "boost-pause" and (data.get("optType") != 2 or data.get("to") != "paused"
                                       or task.get("deliveryType") != 0):
-        raise usage("暂停起量的操作或状态不匹配，请重新查数")
+        raise usage("暂停起量的操作或状态不匹配，请重新查数", "target")
     if command == "heat-edit" and "--videos" in args:
         to = data.get("to")
         if not isinstance(to, dict) or to.get("videos") != args[args.index("--videos") + 1].split(","):
-            raise usage("追投预览的目标素材不匹配，请重新查数")
+            raise usage("追投预览的目标素材不匹配，请重新查数", "target")
     if command == "boost-edit":
         steps = data.get("steps")
         fields = {key for key in ("budget", "duration") if "--" + key in args}
         if not isinstance(steps, dict) or set(steps) != fields or any(
                 not isinstance(step, dict) or step.get("outcome") != "PREVIEW" for step in steps.values()):
-            raise usage("起量预览的修改项不匹配，请重新查数")
+            raise usage("起量预览的修改项不匹配，请重新查数", "target")
 
 
 def _rows(data: Any) -> list:
@@ -1025,6 +1131,7 @@ class Engine:
         self.workspace = Path(workspace)
         self.limits = limits
         self.runner = runner
+        self._turn = ContextVar("preview_reads", default=None)
         self._lock = threading.RLock()           # 守护门主线程 / 参谋线程 / 哨兵线程共享：串行化短编号索引与快照缓存读写
         self.node_bin = str(node_bin or os.environ.get("LIVE_OPS_NODE_BIN") or "node").strip() or "node"
         self.now = now or (lambda: datetime.now(BEIJING))
@@ -1097,7 +1204,11 @@ class Engine:
 
     def _run_cli(self, argv: list, command: str, execute: bool = False) -> DyResult:
         with span("cli", name=command, execute=execute) as event:
-            result = self.runner(argv)
+            try:
+                result = self.runner(argv)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise EngineError(EXIT_ERROR_OR_UNCERTAIN, "命令运行异常", category="command",
+                                  summary="网络或命令异常，请检查连接", write_started=execute) from exc
             event["exit_code"] = result.code
             event["ok"] = result.code == EXIT_OK
             return result
@@ -1114,7 +1225,20 @@ class Engine:
         self.log(f"dy {command} -> {result.code}")
         return result
 
-    def read(self, command: str, args: list) -> list:
+    @contextmanager
+    def preview_turn(self):
+        """只在同一轮预览内共享完整的大计划表。执行、复核及后台巡检各自重新读取。"""
+        token = self._turn.set({})
+        try:
+            yield
+        finally:
+            self._turn.reset(token)
+
+    def read(self, command: str, args: list, *, scene=None, complete=False) -> list:
+        cache = self._turn.get() if command == "uni-live-campaigns" else None
+        key = (self.account_digest(), scene, command, tuple(args))
+        if cache is not None and key in cache:
+            return cache[key]
         result = self.qc(command, args)
         if result.code == EXIT_USAGE and "--scene" in args and "unknown option --scene" in (result.stderr or ""):
             # 旧版 Douyin-engineering（2026-12-16 生产 PC 上的 563ce2e）没有 --scene：只读全域推广那张表，
@@ -1122,17 +1246,50 @@ class Engine:
             self.log(f"dy {command}: 命令行不认 --scene，这次只读全域推广的表（千川乘方的计划读不到：请更新 Douyin-engineering）")
             i = args.index("--scene")
             result = self.qc(command, args[:i] + args[i + 2:])
-        if result.code in URGENT_EXITS:
-            raise EngineError(result.code, f"千川读取被拦（{EXIT_NAMES[result.code]}）：{command}")
         if result.code != 0:
-            raise EngineError(EXIT_USAGE if result.code == EXIT_USAGE else EXIT_ERROR_OR_UNCERTAIN,
-                              f"千川读取失败（{command}，退出码 {result.code}）")
-        if isinstance(result.data, dict) and result.data.get("complete") is False:
-            if command == "uni-live-campaigns":
-                raise usage("大计划列表不完整，无法核实场景，请重新查数")
-            if command == "boost-tasks":
-                raise usage("一键起量列表不完整，无法核实任务，请重新查数")
-        return [norm_row(r) for r in _rows(result.data)]
+            raise cli_failure(result, "read", command)
+        data = result.data
+        if not isinstance(data, (list, dict)) or (isinstance(data, dict) and
+                not any(isinstance(data.get(k), list) for k in ("rows", "listings"))):
+            raise usage(f"{command} 查询没有结构化列表，原因未知，请重新查数", "parse")
+        rows = self._listing(data, command, args, complete)
+        if cache is not None and isinstance(data, dict) and data.get("complete") is True:
+            cache[key] = rows
+
+        return rows
+
+    @staticmethod
+    def _listing(data, command, args, complete):
+        meta = data if isinstance(data, dict) else {}
+        raw = _rows(data)
+        full = (meta.get("complete") is True and meta.get("readToEnd") is not False
+                and not meta.get("duplicateIds") and not meta.get("totalExceeded")
+                and all(meta.get(k) in (None, len(raw)) for k in ("returned", "total"))
+                and (not isinstance(meta.get("rows"), list) or len(meta["rows"]) == len(raw))
+                and all(isinstance(p, dict) and p.get("complete") is True and isinstance(p.get("rows"), list)
+                        and p.get("readToEnd") is not False and not p.get("duplicateIds")
+                        and len(p["rows"]) == len(_rows(p)) for p in meta.get("listings", [])))
+        if command in ("heat-tasks", "plan-live-videos") and "--id" in args and meta.get("planId") not in (None, args[args.index("--id") + 1]):
+            raise usage("任务列表的大计划不匹配，请重新查数", "target")
+        if (complete and not full) or (command in ("uni-live-campaigns", "boost-tasks") and
+                                      (meta.get("complete") is False or meta.get("complete") is True and not full)):
+            title = {"uni-live-campaigns": "大计划", "boost-tasks": "一键起量",
+                     "plan-live-videos": "素材"}.get(command, "追投任务")
+            raise usage(f"{title}列表不完整，请重新查数", "parse")
+        return [norm_row(r) for r in raw]
+
+    def _heat_targets(self, plan, ids):
+        rows = self.read("heat-tasks", ["--id", plan], complete=True)
+        selected = {}
+        for row in rows:
+            if row["id"] in ids:
+                if row["id"] in selected:
+                    raise usage("追投任务重复，无法核对，请重新查数", "target")
+                selected[row["id"]] = row
+        for target in ids:
+            if target not in selected:
+                raise usage(f"对象不存在：heat_task {target}，请重新查数", "target", target_id=target)
+        return selected
 
     def read_target(self, kind: str, plan_id: str, target_id: str) -> dict:
         """单个对象的现状（基线和关前重读都走这里）。"""
@@ -1154,16 +1311,21 @@ class Engine:
     def live_plan(self, given: Any = None, scene: str = None) -> dict:
         """场景认大计划。指定场景时不能被另一个场景的默认计划截走。"""
         chosen = self._chosen_plan_id(given, scene)
-        rows = self.read("uni-live-campaigns", PLAN_LIST_ARGS)
+        rows = self.read("uni-live-campaigns", PLAN_LIST_ARGS, scene=scene)
+        cache = self._turn.get()
+        if scene is None and cache and rows is cache.get((self.account_digest(), None, "uni-live-campaigns", tuple(PLAN_LIST_ARGS))):
+            selected = [r for r in rows if (r["id"] == chosen if chosen else r["status"] == LIVE_STATUS)]
+            if len(selected) == 1 and selected[0]["scene"] in SCENES:
+                cache[self.account_digest(), selected[0]["scene"], "uni-live-campaigns", tuple(PLAN_LIST_ARGS)] = rows
         if chosen:
             matches = [r for r in rows if r["id"] == chosen]
             if len(matches) != 1 or (scene and matches[0]["scene"] != scene):
-                raise usage(f"大计划 {chosen} 不存在、重复或场景已变化，请重新查数")
+                raise usage(f"大计划 {chosen} 不存在、重复或场景已变化，请重新查数", "target")
             return matches[0]
         live = [r for r in rows if r["status"] == LIVE_STATUS and (not scene or r["scene"] == scene)]
         if len(live) != 1:
             choices = "、".join(f"{SCENES.get(r['scene'], '未知')} {r['id']}" for r in live[:6])
-            raise usage(f"{SCENES.get(scene, '')}在投大计划有 {len(live)} 个。{choices} 请指定场景或大计划 ID")
+            raise usage(f"{SCENES.get(scene, '')}在投大计划有 {len(live)} 个。{choices} 请指定场景或大计划 ID", "target")
         return live[0]
 
     # ---- 账本 ---------------------------------------------------------------------------------------------------
@@ -1308,7 +1470,7 @@ class Engine:
                 raise usage(f"{text} 是上一场的编号，现在不一定是同一个任务，先「查数」")
             raise usage(f"今天没有 {text} 这个编号，先「查数」")
         if not re.fullmatch(r"\d{4,24}", text):
-            raise usage(f"任务 ID 应为数字或 #编号：{text[:30]!r}")
+            raise usage("任务 ID 应为数字或 #编号")
         return text
 
     # ---- 风控检查（3.3 第 2、3 道） ------------------------------------------------------------------------------
@@ -1318,12 +1480,18 @@ class Engine:
 
     def check_single(self, limit_key: str, budget: float) -> dict:
         cap = self.limits["budgets"][limit_key]
-        return _check("single_budget_cap", budget <= cap + EPS, f"单条 ¥{fmt(budget)} ≤ ¥{fmt(cap)}")
+        passed = budget <= cap + EPS
+        detail = (f"单条 ¥{fmt(budget)} ≤ ¥{fmt(cap)}" if passed else
+                  f"{fmt(budget)} 元，超过单条上限 {fmt(cap)} 元，超出 {fmt(budget-cap)} 元")
+        return _check("single_budget_cap", passed, detail)
 
     def check_session(self, delta: float) -> dict:
         cap = self.limits["budgets"]["session_added_budget_cap_yuan"]
         total = self.session_added() + delta
-        return _check("session_budget_cap", total <= cap + EPS, f"本场累计 ¥{fmt(total)} / ¥{fmt(cap)}")
+        detail = f"本场累计 ¥{fmt(total)} / ¥{fmt(cap)}"
+        if total > cap + EPS:
+            detail += f"，超出 {fmt(total-cap)} 元"
+        return _check("session_budget_cap", total <= cap + EPS, detail)
 
     def check_ratio(self, budget: float, bid: float) -> dict:
         ratio = self.limits["budgets"]["min_custom_budget_to_bid_ratio"]
@@ -1419,12 +1587,12 @@ class Engine:
             prefix, spec = "控本", f"{fmt(budget)}-{label}{fmt(roi)}"
         else:
             prefix, spec = "控本", f"{fmt(budget)}-出价{fmt(bid)}"
-        base = _clip_task_name(f"{prefix}-{target}-{spec}-{day}")
-        if base == avoid:
-            base = _clip_task_name(f"{base}-r1")
-        if suffix:
-            base = _clip_task_name(f"{base}{suffix}")
-        return base
+        # 同日同素材同档位也可能是不同的追投。预览前定名，截短时始终保留标识和档位。
+        tail = f"-{day}-{secrets.token_hex(6)}{suffix}"
+        base = _clip_task_name(f"{prefix}-{target}-{spec}", 100 - len(tail), 60 - len(tail))
+        if base + tail == avoid:
+            raise usage("新任务与原任务重名，请重新预览", "risk")
+        return base + tail
 
     def _heat_start(self, p: dict) -> dict:
         plan = p["plan_id"]
@@ -1492,9 +1660,10 @@ class Engine:
         if not keyword:
             return self._ids(p.get("videos"), "videos")
         keyword = self._text(p, "video_keyword")
-        found = [r for r in self.read("plan-live-videos", ["--id", plan]) if keyword in r["name"] and r["id"]]
+        found = [r for r in self.read("plan-live-videos", ["--id", plan], complete=True) if keyword in r["name"] and r["id"]]
         if len(found) != 1:
-            raise usage(f"标题带「{keyword}」的视频有 {len(found)} 条，要正好 1 条：换个说法或直接给视频 ID")
+            raise usage(f"匹配到 {len(found)} 条素材，请提供唯一标题或视频 ID", "target", target_id=plan,
+                        candidates=[r["id"] for r in found if re.fullmatch(r"\d{4,24}", r["id"])][:6])
         return self._ids(found[0]["id"], "videos")
 
     def _heat_stop(self, p: dict) -> dict:
@@ -1505,7 +1674,8 @@ class Engine:
             raise usage(f"一次最多结束 {MAX_STOP_TASKS} 个任务，且不能重复")
         if not tasks:
             raise usage("请选择要结束的任务")
-        targets = [["heat_task", plan, t, self.read_target("heat_task", plan, t)] for t in tasks]
+        rows = self._heat_targets(plan, tasks)
+        targets = [["heat_task", plan, t, rows[t]] for t in tasks]
 
         def shown(value):
             return fmt(value) if value is not None else "—"
@@ -1792,15 +1962,71 @@ class Engine:
 
     # ---- prepare ------------------------------------------------------------------------------------------------
 
-    def prepare(self, action: str, params: dict, requester: str = "", source: str = "fast") -> dict:
+    def prepare(self, action: str, params: dict, requester: str = "", source: str = "fast",
+                *, requires_stop=None) -> dict:
+        with span("prepare", action=action if action in TITLES else "unknown", write_started=False) as step:
+            try:
+                return self._prepare(action, params, requester, source, step, requires_stop=requires_stop)
+            except EngineError as exc:
+                exc.extra.setdefault("phase", step.get("phase", "validate"))
+                exc.extra.setdefault("write_started", False)
+                raise
+
+    def _prepare(self, action, params, requester, source, step, replaces="", requires_stop=None):
+        prepared = self._build_draft(action, params, step, replaces=replaces)
+        return self._finish_prepare(action, requester, source, step, replaces, *prepared, requires_stop=requires_stop)
+
+    def prepare_stack(self, pairs, material, target, source):
+        """同组只选一次计划和素材。先校验全部档位，再预览，最后按输入顺序发号。"""
+        with span("prepare", action="heat_start", write_started=False) as step:
+            main = None
+            drafts = []
+            for index, (amount, duration) in enumerate(pairs, 1):
+                params = {**material, **target, "mode": "nobid", "budget": amount, "duration": duration,
+                          "stack": True, "name_suffix": f"-{index}"}
+                prepared = self._build_draft("heat_start", params, step, main)
+                main, draft = prepared[:2]
+                if "video_keyword" in material:
+                    material = {"videos": draft["videos"], "video_title": material["video_keyword"]}
+                drafts.append(prepared)
+            tiers = [draft["calls"][0][1] for _, draft, *_ in drafts]
+            step["phase"] = "preview"
+            # 同工作区只允许一组双页预览。正式投放仍独立走原有写锁。
+            oscompat = _load_oscompat()
+            with oscompat.open_lock(self.lock_path.with_name("qc_preview.lock")) as handle:
+                if not oscompat.try_lock(handle):
+                    raise usage("已有一组叠投在预览，请稍后再试", "risk")
+                try:
+                    with span("cli", name="heat-start", execute=False) as event:
+                        results = self.runner.preview_stack(tiers, self.limits["account"])
+                        event["ok"] = results is not None and all(r.code == 0 for r in results)
+                finally:
+                    oscompat.unlock(handle)
+            if results is None:
+                self.log("独立页面未就绪，本组改用串行预览")
+            else:
+                for result in results:
+                    if result.code in URGENT_EXITS:
+                        raise cli_failure(result, "preview")
+        for index, prepared in enumerate(drafts):
+            with span("prepare", action="heat_start", write_started=False) as step:
+                if results is not None and index >= len(results):
+                    raise usage("叠投预览缺少档位，停止出卡", "parse")
+                plan = self._finish_prepare("heat_start", "", source, step, "", *prepared,
+                                            preview=results[index] if results is not None else None)
+            yield plan
+
+    def _build_draft(self, action, params, step, main=None, replaces=""):
         self.require_writer_host()
         if action not in TITLES:
-            raise usage(f"没有 {action!r} 这个动作")
+            raise usage("不支持该投放动作，请核对口令")
         if not isinstance(params, dict):
             raise usage("--params 应为 JSON 对象")
-        main = None
         if not action.startswith("heating_"):
-            main = self.live_plan(params.get("plan_id"), params.get("scene"))
+            step["phase"] = "match"
+            if main is None:
+                main = self.live_plan(params.get("plan_id"), params.get("scene"))
+            step["target_id"] = main["id"]
             if main["scene"] not in SCENES:
                 raise usage("无法核实大计划场景，请检查千川 CLI 版本并重新查数")
             if main["scene"] == "overall" and action not in OVERALL_ACTIONS:
@@ -1812,6 +2038,7 @@ class Engine:
             draft = self._boost_start(params, main)
         else:
             draft = getattr(self, f"_{action}")(params)
+        step["phase"] = "check"
         maturity = self.maturity(draft["key"])
         if maturity == "disabled":
             raise EngineError(EXIT_LIMIT_REJECTED, f"动作 {draft['key']} 已禁用", violations=["action_disabled"])
@@ -1825,20 +2052,27 @@ class Engine:
         if failed:
             raise EngineError(EXIT_LIMIT_REJECTED, "被硬风控拦截：" + "；".join(c["detail"] for c in failed),
                               violations=[c["rule"] for c in failed], checks=checks)
+        if action == "heat_start":
+            self._check_duplicate({"calls": draft["calls"], "live_plan_id": main["id"], "replaces": replaces})
+        return main, draft, maturity, delta, checks
+
+    def _finish_prepare(self, action, requester, source, step, replaces, main, draft, maturity, delta, checks, preview=None, requires_stop=None):
+        step["phase"] = "preview"
         argvs, inferred = [], False
         for command, args in draft["calls"]:                       # 预览：不带 --execute，什么都不写
-            result = self.qc(command, args)
+            if "--task" in args:
+                step["target_id"] = args[args.index("--task")+1]
+            result = preview if preview is not None else self.qc(command, args)
             overall = result.data.get("overall") if isinstance(result.data, dict) else None
-            if result.code in URGENT_EXITS:
-                raise EngineError(result.code, f"千川预览被拦（{EXIT_NAMES[result.code]}）")
             if overall == "NO_CHANGE":
-                raise EngineError(EXIT_USAGE, f"{command} 已是目标状态，无需变更", overall=overall)
-            if result.code == EXIT_USAGE or overall == "REFUSED":
-                raise EngineError(EXIT_USAGE, f"千川预览不通过（{command}：{overall or '参数被拒'}）", overall=overall)
-            if result.code != 0:
-                raise EngineError(EXIT_ERROR_OR_UNCERTAIN, f"千川预览失败（{command}，退出码 {result.code}）")
-            if action in OVERALL_ACTIONS:
-                _check_live_preview(command, args, result.data if isinstance(result.data, dict) else {}, main)
+                raise EngineError(EXIT_USAGE, f"{command} 已是目标状态，无需变更", overall=overall,
+                                  category="input", summary="已是目标状态，无需变更")
+            if overall == "PREVIEW_ONLY" and action in OVERALL_ACTIONS and isinstance(result.data, dict):
+                _check_live_preview(command, args, result.data, main)
+            if result.code != 0 or overall == "REFUSED" or not isinstance(result.data, dict):
+                raise cli_failure(result, "preview")
+            if overall != "PREVIEW_ONLY":
+                raise usage("预览结果不完整，原因未知，请重新预览", "parse")
             if "videos_from" in draft and _active_materials(result.data["task"].get("materials")) != draft["videos_from"]:
                 raise usage("追投预览时原素材已变化，请重新查数")
             inferred = inferred or _overall_inferred(result.data)
@@ -1867,10 +2101,19 @@ class Engine:
             plan["videos_from"] = draft["videos_from"]
         if "budget_from" in draft:
             plan["budget_from"] = draft["budget_from"]
+        if requires_stop:
+            plan["requires_stop"] = requires_stop
+        if replaces:
+            plan["replaces"] = replaces
         plan_id = self._save_new_plan(plan)
+        step["plan_id"] = plan_id
         minutes = max(1, round(self.limits["approval"]["plan_ttl_sec"] / 60))
         shown = [c for c in checks if c["rule"] != "account_bound"]
         card = [f"【待审批 {plan_id}｜{TITLES[action]}】{self._scope(plan)}", *draft["lines"]]
+        if requires_stop:
+            card.append(f"须先核实 {requires_stop['plan_id']} 中的全部旧任务已关停，才能新建。")
+        if replaces:
+            card.append(f"关联旧单 {replaces}，须在微信重新确认")
         if shown:
             card.append("风控：" + "｜".join(_mark(c) for c in shown))
         if inferred:
@@ -1922,7 +2165,8 @@ class Engine:
 
     # ---- commit -------------------------------------------------------------------------------------------------
 
-    def commit(self, plan_id: str, digest: str, approved_by: str, force_close: bool = False) -> dict:
+    def commit(self, plan_id: str, digest: str, approved_by: str, force_close: bool = False, *,
+               handled_tasks=None) -> dict:
         if not re.fullmatch(r"Q\d+", plan_id or ""):
             raise usage("--plan-id 应为 Q 加数字")
         self._replay_guard(plan_id, digest)
@@ -1948,7 +2192,20 @@ class Engine:
                               violations=["action_disabled" if maturity == "disabled" else "beta_locked"])
         if force_close and not (plan["requires_fresh_read"] and self._fresh_aborted(plan_id)):
             raise usage("强关只用于刚被关前重读拦截的单")
+        # 旧卡也可能重叠。整卡审批不能擅自改写部分目标，同批出现交叉时整张后卡停下。
+        if handled_tasks is not None:
+            keys = [(plan["account_digest"], plan["scene"], t["plan_id"], t["id"])
+                    for t in plan["targets"] if t["kind"] == "heat_task"]
+            for key in keys:
+                if key in handled_tasks:
+                    raise usage(f"与本轮 {handled_tasks[key]} 的追投目标重复，本卡未执行，请核对剩余目标", "risk")
+            handled_tasks.update(dict.fromkeys(keys, plan_id))
         # 3. 串行写锁
+        with self._write_lock(plan_id), self.preview_turn():
+            return self._commit_locked(plan, approved_by, force_close)
+
+    @contextmanager
+    def _write_lock(self, plan_id):
         oscompat = _load_oscompat()
         handle = oscompat.open_lock(self.lock_path)
         try:
@@ -1959,11 +2216,214 @@ class Engine:
                         raise EngineError(EXIT_LOCK_TIMEOUT, "有另一条写操作在途，请稍后重试")
                     self.sleep(0.2)
             try:
-                return self._commit_locked(plan, approved_by, force_close)
+                yield
             finally:
                 oscompat.unlock(handle)
         finally:
             handle.close()
+
+    def _all_heat(self, plan, date):
+        pid = plan["live_plan_id"]
+        args = ["--id", pid, "--status", "all-including-deleted", "--date", date, "--page-size", "100"]
+        result = self.qc("heat-tasks", args)
+        if result.code or not isinstance(result.data, dict):
+            raise cli_failure(result, "read")
+        data = result.data
+        parent = data.get("plan")
+        filters = data.get("filters")
+        status = filters.get("status") if isinstance(filters, dict) else None
+        if (not isinstance(parent, dict) or not isinstance(status, dict) or data.get("planId") != pid or parent.get("id") != pid or parent.get("scene") != plan["scene"]
+                or data.get("day") != date or status.get("code") != 30 or not isinstance(data.get("rows"), list)):
+            raise usage("未核实计划、场景、日期或含删除的查询范围", "target")
+        rows = self._listing(data, "heat-tasks", args, True)
+        if len({r["id"] for r in rows}) != len(data["rows"]) or any(
+                not re.fullmatch(r"[0-9]{1,32}", r["id"]) for r in rows):
+            raise usage("任务列表缺少唯一编号", "parse")
+        return rows
+
+    def _original(self, entry):
+        pid = entry["plan_id"]
+        if not re.fullmatch(r"Q[0-9]+", pid):
+            raise usage("审批单号不正确")
+        plan = json.loads((self.plans_dir / f"{pid}.json").read_text(encoding="utf-8"))
+        if (plan.get("plan_id") != pid or plan.get("action") != "heat_start"
+                or plan.get("account_digest") != self.account_digest()
+                or plan.get("digest") != entry["digest"] or self.plan_digest(plan) != entry["digest"]):
+            raise usage("原单指纹或账号不一致，无法核实", "target")
+        return plan
+
+    def _check_rebuild(self, plan):
+        """在写锁内以关停单指纹和逐项回执为准，单独确认、重启或重新审批也不能绕过。"""
+        required = plan.get("requires_stop")
+        if not required:
+            return
+        pid = required["plan_id"]
+        stop = self.ledger_latest().get(pid, {})
+        results = stop.get("results") or []
+        if (stop.get("state") != "verified_success" or stop.get("action") != "heat_stop"
+                or stop.get("digest") != required["digest"]
+                or stop.get("live_plan_id") != plan["live_plan_id"] or stop.get("scene") != plan["scene"]
+                or not results or [r.get("task_id") for r in results] != required["tasks"]
+                or any(r.get("command") != "heat-stop" or r.get("outcome") != "VERIFIED"
+                       or not r.get("ended_verified") for r in results)):
+            raise usage(f"未核实 {pid} 全部关停成功，禁止重建", "risk")
+
+    def _check_duplicate(self, plan):
+        """未知结果不因改名或重新发一遍建单指令绕过。不同档位不互相拦截。"""
+        def signature(p):
+            args = _command_params(p)
+            args.pop("--name", None)
+            if "--videos" in args:
+                args["--videos"] = sorted(args["--videos"].split(","))
+            return args
+        latest = self.ledger_latest()
+        replaced = {row["replaces"] for row in latest.values() if row.get("replaces")}
+        for pid, entry in latest.items():
+            if entry["action"] != "heat_start" or entry.get("live_plan_id") != plan["live_plan_id"]:
+                continue
+            if entry["state"] in ("claimed", "uncertain"):
+                if signature(plan) == signature(self._original(entry)):
+                    raise usage(f"同档 {pid} 结果待复核，请先发「复核 {pid}」", "risk")
+            elif (entry["state"] == "failed" and entry.get("reviewed_from") in ("claimed", "uncertain")
+                  and entry.get("day") == self.day() and pid not in replaced and pid != plan.get("replaces")
+                  and self._not_created(entry) and signature(plan) == signature(self._original(entry))):
+                raise usage(f"同档 {pid} 已确认未创建，请发「重新审批 {pid}」关联原单并核对迟到结果", "risk")
+
+    @staticmethod
+    def _not_created(entry):
+        results = entry.get("results") or []
+        if len(results) != 1:
+            return False
+        r = results[0]
+        if r.get("command") != "heat-start" or r.get("created_id") or r.get("task_id") or r.get("conflict"):
+            return False
+        if type(r.get("platform_writes")) is not int:
+            return False
+        if r["platform_writes"] == 0:
+            return r.get("outcome") in ("REFUSED", "FAILED", None)
+        return r["platform_writes"] == 1 and r.get("outcome") == "FAILED" and bool(r.get("refusal_code"))
+
+    @staticmethod
+    def _match_creation(plan, entry, rows, now):
+        args = _command_params(plan)
+        started = _parse_iso_ts(entry.get("claimed_at"))
+        before = entry.get("before_ids")
+        if not started or not isinstance(before, list):
+            return None, "缺少写前基线或发起时间"
+        known = set(before)
+        detail = (entry.get("results") or [{}])[0]
+        if detail.get("created_id") and detail.get("task_id") and detail["created_id"] != detail["task_id"]:
+            return None, "创建回包与复读得到的任务编号不一致"
+        wanted = detail.get("created_id") or detail.get("task_id")
+        candidates = [r for r in rows if r["id"] not in known and
+                      (r["id"] == wanted if wanted else r["name"] == args["--name"])]
+        if not candidates:
+            return None, None  # 列表完整但没有候选，不单独作为未创建的证据
+        if len(candidates) != 1:
+            return None, "有多条同名新任务"
+        row = candidates[0]
+        ended = _parse_iso_ts(entry.get("at")) or started
+        if (row["created_ts"] is None or not started <= row["created_ts"] <= min(now, ended + 120)
+                or row["name"] != args["--name"] or row["mode"] != args["--mode"]
+                or row["material"] != args["--material"] or row["budget"] != float(args["--budget"])
+                or sorted(row["video_ids"]) != sorted(args.get("--videos", "").split(",") if "--videos" in args else [])):
+            return None, "名称、素材、预算或创建时间未对齐"
+        if args["--mode"] == "nobid":
+            if _task_duration_hours(row) != float(args["--duration"]):
+                return None, "时长未对齐"
+        elif row["goal"] != args["--goal"] or any(row[k] != float(args["--"+k]) for k in ("bid", "roi") if "--"+k in args):
+            return None, "控本目标或出价未对齐"
+        return row["id"], ""
+
+    def _resolve(self, entry, state, task_id=""):
+        """补偿行沿用原始业务时间和金额，按 Q 取最后一行，只计算一次。"""
+        at = self.now().isoformat(timespec="seconds")
+        pid = entry["plan_id"]
+        receipt = (f"✅ {pid} 已核实创建，千川任务 {task_id}，未重复写入" if task_id else
+                   f"{pid} 已确认未创建，该笔预算不再占用。需要时发「重新审批 {pid}」申请新卡")
+        if state == "failed" and entry.get("results"):
+            receipt += "。" + entry["results"][0].get("summary", "已核实无写入")
+        row = dict(entry, state=state, reviewed_from=entry["state"], reviewed_at=at,
+                   verified_task_id=task_id, receipt=receipt)
+        self._append(self.ledger_path, row)
+        self._append(self.sessions_dir / f"{self.day()}.jsonl", row)
+        return row
+
+    def review_creation(self, pid):
+        with self._write_lock(pid), span("review", plan_id=pid, write_started=False) as stats:
+            entry = self.ledger_latest().get(pid)
+            if not entry or entry["action"] != "heat_start":
+                raise usage("该编号没有新建追投执行记录，请核对原审批单")
+            plan = self._original(entry)
+            if entry["state"] == "verified_success" or entry.get("reviewed_at"):
+                return entry
+            if self._not_created(entry) and entry["results"][0]["platform_writes"] == 0:
+                stats.update(status="not_created")
+                return self._resolve(entry, "failed")
+            at = self.now()
+            date = (entry.get("claimed_at") or entry["at"])[:10]
+            scope = f"{date} 大计划 {plan['live_plan_id']} 全部追投（含删除）"
+            try:
+                rows = self._all_heat(plan, date)
+                scope += f"共 {len(rows)} 条"
+                task_id, why = self._match_creation(plan, entry, rows, at.timestamp())
+                if task_id:
+                    stats.update(status="verified_success", target_id=task_id)
+                    return self._resolve(entry, "verified_success", task_id)
+                if why is None and self._not_created(entry):
+                    stats.update(status="not_created")
+                    return self._resolve(entry, "failed")
+            except EngineError as exc:
+                stats.update(ok=False, category=exc.extra.get("category", "unknown"), exit_code=exc.code)
+                why = exc.extra.get("summary", "列表未读全")
+            why = why or "暂未查到新增任务"
+            stats.update(status="uncertain", summary=why)
+            cause = (entry.get("results") or [{}])[0].get("summary", "执行中断，原因未知")
+            receipt = (f"⚠️ {pid} 结果不确定，待复核。{cause}。{at:%H:%M:%S} 查 {scope}，{why}。"
+                       f"保留预算占用，请核对千川任务号和创建时间，可再发「复核 {pid}」。不会自动补投")
+            return dict(entry, state="uncertain", receipt=receipt)
+
+    def reapprove(self, pid, store):
+        """只生成关联预览，不能把旧确认传给新单。"""
+        with self._write_lock(pid), self.preview_turn():
+            entry = self.ledger_latest().get(pid)
+            if not entry or entry["state"] != "failed" or not self._not_created(entry):
+                raise usage(f"{pid} 缺少未创建的明确证据，不能重新审批，请先复核", "risk")
+            plan = self._original(entry)
+            if not entry.get("reviewed_at") or not isinstance(entry.get("before_ids"), list) or not entry.get("claimed_at"):
+                raise usage(f"{pid} 未完成复核或缺少写前记录，不能重新审批", "risk")
+            group = f"retry-{pid}"
+            prior = store.group_items(group)
+            if prior and (prior[-1]["status"] != "pending" or prior[-1]["expires_ts"] >= self.now().timestamp()):
+                return prior[-1]
+            args = _command_params(plan)
+            params = {k[2:]: v for k, v in args.items() if k not in ("--id", "--videos")}
+            params.update(plan_id=plan["live_plan_id"], scene=plan["scene"])
+            if "--videos" in args:
+                params["videos"] = args["--videos"].split(",")
+            with span("prepare", action="heat_start", related=pid, write_started=False) as step:
+                new = self._prepare("heat_start", params, "", "fast", step, replaces=pid,
+                                    requires_stop=plan.get("requires_stop"))
+            store.register(new, group_id=group)
+            return store.get(new["plan_id"])
+
+    def _late_check(self, plan, rows):
+        pid = plan["replaces"]
+        entry = self.ledger_latest().get(pid)
+        if not entry or entry["state"] != "failed" or not self._not_created(entry):
+            raise usage(f"{pid} 的结果已经变化，禁止补投", "risk")
+        old = self._original(entry)
+        if _command_params(old) != _command_params(plan) or not isinstance(entry.get("before_ids"), list):
+            raise usage("原任务参数或写前基线无法核实，未执行", "risk")
+        date = entry["claimed_at"][:10]
+        if date != self.now().date().isoformat():
+            rows = self._all_heat(old, date)
+        task_id, why = self._match_creation(old, entry, rows, self.now().timestamp())
+        if task_id:
+            self._resolve(entry, "verified_success", task_id)
+            raise usage(f"{pid} 已核实创建，任务 {task_id}，新卡未执行", "risk", resolved=pid)
+        if why is not None:
+            raise usage(f"{pid} {why}，禁止重复投放", "risk")
 
     def require_not_paused(self) -> None:
         """哨兵（sentinel.py）撞上验证码 / 掉登录 / 账号不对时写下的暂停标记还没到期：不执行。读不懂的标记也按暂停算。"""
@@ -1997,7 +2457,14 @@ class Engine:
     def _commit_locked(self, plan: dict, approved_by: str, force_close: bool) -> dict:
         plan_id, digest = plan["plan_id"], plan["digest"]
         self._replay_guard(plan_id, digest)                                    # 4. 持锁后再查一次账本
+        self._check_rebuild(plan)
         checks = []                                                            # 出单后别的单可能已执行：计数类重算
+        if self.now().timestamp() > plan["expires_ts"]:
+            raise usage(f"{plan_id} 已过期，请重新出单")
+        key = _BUDGET_KEYS.get(plan["maturity_key"])
+        params = _command_params(plan)
+        if key and "--budget" in params:
+            checks.append(self.check_single(key, float(params["--budget"])))
         if plan["budget_delta_yuan"] > 0:
             checks.append(self.check_session(plan["budget_delta_yuan"]))
         counters = plan["counters"]
@@ -2054,10 +2521,27 @@ class Engine:
                 "force_close": force_close}
         if plan.get("scene"):
             base.update(live_plan_id=plan["live_plan_id"], scene=plan["scene"])
+        if plan["action"] == "heat_start":
+            self._check_duplicate(plan)
+            if plan.get("replaces"):
+                base["replaces"] = plan["replaces"]
+            with span("baseline", plan_id=plan_id):
+                rows = self._all_heat(plan, self.now().date().isoformat())
+                base["before_ids"] = [r["id"] for r in rows]
+                if plan.get("replaces"):
+                    self._late_check(plan, rows)
+                if any(row["name"] == params["--name"] for row in rows):
+                    raise usage("写入前发现同名任务，已停止新建，请核对原任务", "risk")
+            if self.now().timestamp() > plan["expires_ts"]:
+                raise usage(f"{plan_id} 已过期，请重新出单")
+            self.require_not_paused()
+        base["claimed_at"] = self.now().isoformat(timespec="seconds")
         self._append(self.ledger_path, {**base, "state": "claimed", "at": self.now().isoformat(timespec="seconds")})  # 6
         with span("execute", plan_id=plan_id) as event:
             state, code, results = self._execute(plan)
-            event.update(status=state, exit_code=code, ok=state == "verified_success")
+            event.update(status=state, exit_code=code, ok=state == "verified_success",
+                         write_started=True, category=results[-1].get("category", ""),
+                         target_id=results[-1].get("task_id", ""))
         if state == "verified_success" and all(r["outcome"] == "NO_CHANGE" for r in results):
             base.update(budget_delta_yuan=0.0, counters={})
         receipt = self._receipt(plan, state, results)
@@ -2066,19 +2550,32 @@ class Engine:
         self._append(self.ledger_path, row)                                    # 8
         self._append(self.sessions_dir / f"{self.day()}.jsonl", row)
         if code != EXIT_OK:
-            raise EngineError(code, receipt, plan_id=plan_id, state=state, results=results, receipt=receipt)
+            raise EngineError(code, receipt, plan_id=plan_id, state=state, results=results, receipt=receipt,
+                              category=results[-1].get("category", "unknown"), write_started=True,
+                              summary=results[-1].get("summary", "执行中断，请先核对千川"))
         return {"ok": True, "plan_id": plan_id, "state": state, "results": results, "receipt": receipt,
                 "requires_page_verify": plan["requires_page_verify"]}
 
     def _fresh_check(self, plan: dict) -> Optional[dict]:
-        """每个目标现读一次（永远直连千川），返回第一个命中的结构化拦截原因；全部通过返回 ``None``。
+        """同一计划的追投任务只取一次完整列表（永远直连千川），返回第一个命中的结构化拦截原因；全部通过返回 ``None``。
 
         优先级：新出单（``new_orders``）> 状态变化（``status_changed``）> 读不到成交数（``read_failed``）。
         重读耗时由调用方用同一把 ``clock`` 计时，单独归 ``read_too_slow``，绝不混进新出单。
         """
         unreadable = None
+        groups = {}
         for target in plan["targets"]:
-            row = self.read_target(target["kind"], target["plan_id"], target["id"])
+            if target["kind"] == "heat_task":
+                groups.setdefault(target["plan_id"], []).append(target["id"])
+        try:
+            heat = {pid: self._heat_targets(pid, ids) for pid, ids in groups.items()}
+        except EngineError as exc:
+            if exc.code in URGENT_EXITS:
+                raise
+            return {"abort_reason": "read_failed", "detail": exc.extra.get("summary", "无法核实任务列表")}
+        for target in plan["targets"]:
+            row = (heat[target["plan_id"]][target["id"]] if target["kind"] == "heat_task"
+                   else self.read_target(target["kind"], target["plan_id"], target["id"]))
             before, now = target["orders"], row["orders"]
             if before is None or now is None:
                 if unreadable is None:
@@ -2088,7 +2585,7 @@ class Engine:
                 return {"abort_reason": "new_orders", "target_id": target["id"],
                         "baseline_orders": before, "current_orders": now,
                         "detail": f"{target['id']} 成交 {fmt(before)} → {fmt(now)} 单"}
-            elif row["status"] != target["status"]:
+            elif not row["status"] or row["status"] != target["status"]:
                 return {"abort_reason": "status_changed", "target_id": target["id"],
                         "current_status": row["status"] or "未知",
                         "detail": f"{target['id']} 状态已变为 {row['status_text'] or row['status'] or '未知'}"}
@@ -2105,13 +2602,35 @@ class Engine:
                 state, code = "uncertain", EXIT_INTERRUPTED
                 break
             overall = result.data.get("overall") if isinstance(result.data, dict) else None
+            if overall not in (None, "VERIFIED", "NO_CHANGE", "FAILED", "REFUSED", "PARTIAL", "UNCERTAIN", "ACCEPTED_UNVERIFIED"):
+                overall = "UNKNOWN"
             detail = {"command": command, "exit_code": result.code, "outcome": overall}
-            if command in ("heat-start", "boost-start", "search-boost-start") and isinstance(result.data, dict) and result.data.get("taskId"):
+            data = result.data if isinstance(result.data, dict) else {}
+            if type(data.get("platformWrites")) is int:
+                detail["platform_writes"] = data["platformWrites"]
+            readback = data.get("readBack")
+            if isinstance(readback, dict) and re.fullmatch(r"[0-9]{1,32}", str(readback.get("createdId"))):
+                detail["created_id"] = str(readback["createdId"])
+            if command in ("heat-start", "boost-start", "search-boost-start") and re.fullmatch(r"[0-9]{1,32}", str(data.get("taskId"))):
                 detail["task_id"] = str(result.data["taskId"])
             elif command in ("boost-stop", "boost-pause"):
                 detail["task_id"] = args[args.index("--from") + 1]
             elif "--task" in args:
                 detail["task_id"] = args[args.index("--task") + 1]
+            if command == "heat-stop" and overall == "VERIFIED":
+                task = readback.get("task") if isinstance(readback, dict) else None
+                parent = data.get("plan")
+                detail["ended_verified"] = (
+                    isinstance(task, dict) and str(task.get("id")) == detail["task_id"]
+                    and isinstance(task.get("status"), dict) and task["status"].get("group") == "ended"
+                    and isinstance(parent, dict) and str(parent.get("id")) == plan["live_plan_id"]
+                    and parent.get("scene") == plan["scene"] and not data.get("anomalies")
+                    and data.get("executed") is True and detail.get("platform_writes") == 1)
+                if result.code == 0 and not detail["ended_verified"]:
+                    detail.update(outcome="UNCERTAIN", summary="关停回读未能核实目标与结束状态")
+                    results.append(detail)
+                    state, code = "uncertain", EXIT_ERROR_OR_UNCERTAIN
+                    break
             if command == "boost-edit" and isinstance(result.data, dict):
                 steps = result.data.get("steps")
                 if isinstance(steps, dict):
@@ -2120,10 +2639,34 @@ class Engine:
                                                  and steps[key].get("outcome") == "VERIFIED_SUCCESS"]
             results.append(detail)
             if result.code == 0 and overall in ("VERIFIED", "NO_CHANGE"):
-                continue
-            nothing_sent = (result.code in (EXIT_USAGE, EXIT_ACCOUNT_MISMATCH) or overall == "REFUSED"
-                            or (isinstance(result.data, dict) and result.data.get("platformWrites") == 0))
-            if detail.get("verified_fields") or (isinstance(result.data, dict) and result.data.get("platformWrites")):
+                if command != "heat-start" or overall == "NO_CHANGE" or (
+                        detail.get("platform_writes") != 0 and not data.get("anomalies")
+                        and (not detail.get("created_id") or not detail.get("task_id")
+                             or detail["created_id"] == detail["task_id"])):
+                    continue
+            if command == "heat-start":
+                items = data.get("items", [])
+                parent = data.get("plan", {})
+                refusal = _refusal_code(data)
+                if (refusal and str(items[0].get("targetId")) == plan["live_plan_id"]
+                        and isinstance(parent, dict) and parent.get("id") == plan["live_plan_id"]
+                        and parent.get("scene") == plan["scene"]):
+                    detail["refusal_code"] = refusal
+                stop, summary = data.get("stop") or {}, data.get("summary") or {}
+                if detail.get("platform_writes") == 0 and (
+                        data.get("anomalies") or not isinstance(stop, dict) or stop.get("writeSent")
+                        or not isinstance(summary, dict) or summary.get("wroteToPlatform")
+                        or not isinstance(parent, dict) or parent.get("id", plan["live_plan_id"]) != plan["live_plan_id"]
+                        or parent.get("scene", plan["scene"]) != plan["scene"] or not isinstance(items, list)
+                        or any(not isinstance(it, dict) or it.get("outcome") not in ("FAILED", "STATE_CONFLICT")
+                               or str(it.get("targetId", plan["live_plan_id"])) != plan["live_plan_id"] for it in items)):
+                    detail["conflict"] = True
+            issue = cli_failure(result, "execute")
+            detail.update(category=issue.extra["category"], summary=issue.extra["summary"])
+            nothing_sent = (detail.get("platform_writes") == 0 and not detail.get("verified_fields")
+                            and not detail.get("created_id") and overall in ("REFUSED", "FAILED")
+                            and not (command.endswith("-start") and detail.get("task_id")))
+            if detail.get("conflict"):
                 nothing_sent = False
             state = "failed" if nothing_sent and len(results) == 1 else "uncertain"
             code = result.code if result.code in (*URGENT_EXITS, EXIT_INTERRUPTED) else EXIT_ERROR_OR_UNCERTAIN
@@ -2149,12 +2692,12 @@ class Engine:
                 text += "\n⚠️ 本命令属 beta 首次/观察期写命令，请到千川页面核对一眼"
             return text
         if state == "failed":
-            return f"❌ {plan_id}｜{title} 未执行（{results[-1].get('outcome') or '平台拒绝'}），没有写入。需要的话重新出单"
+            return f"❌ {plan_id}｜{title} 明确失败，没有写入。{results[-1]['summary']}"
         if results and results[-1].get("verified_fields"):
             fields = "、".join(results[-1]["verified_fields"])
             return f"⚠️ {plan_id}｜{title} 仅{fields}已核实，其余结果不确定。不要重发，请先到千川页面核对实际状态"
         return (f"⚠️ {plan_id}｜{title} 结果不确定（已核实 {done}/{len(plan['calls'])}）。"
-                "不要重发，请先到千川页面核对实际状态")
+                f"{results[-1].get('summary', '执行中断')}。不要重发，请先到千川页面核对实际状态")
 
     # ---- snapshot / doctor / ledger -----------------------------------------------------------------------------
 
@@ -2211,7 +2754,7 @@ class Engine:
             main, rows = data["plan"], data["extra"]["videos"]
         else:
             main = data
-            rows = self.read("plan-live-videos", self._video_args(main))
+            rows = self.read("plan-live-videos", self._video_args(main), complete=True)
         return {"plan": {k: main.get(k) for k in ("id", "scene", "status", "name")},
                 "videos": self._videos_view(rows), "from_cache": source == "dashboard", "cache_source": source}
 
@@ -2436,11 +2979,15 @@ class Engine:
 
     # ---- task-spec：重建参数只读提取 -----------------------------------------------------------------------------
 
+    def rebuild_specs(self, ids, plan_id=None, scene=None):
+        """关联出卡只使用同一次完整查询中的原任务，不拿缓存补齐缺失素材。"""
+        main = self.live_plan(plan_id, scene)
+        rows = self._heat_targets(main["id"], ids)
+        return [self._rebuild_spec(main, tid, rows[tid]) for tid in ids]
+
     def inspect_task_for_rebuild(self, ref: Any, plan_id: Any = None, scene: str = None) -> dict:
         """按 ``#N`` 或任务 ID 提取重建原追投任务所需的参数；缺必填参数抛退出码 ``2``。全程只读，绝不带 ``--execute``。"""
         task_id = self.task_id(ref)
-        with self._lock:
-            short_no = self._index()["map"].get(task_id)
         main = self.live_plan(plan_id, scene)
         chosen_plan = main["id"]
         rows = self.read("heat-tasks", ["--id", chosen_plan])
@@ -2457,6 +3004,12 @@ class Engine:
                 row = None
         if row is None:
             raise usage(f"大计划 {chosen_plan} 没找到任务 {task_id}，请重新查数")
+        return self._rebuild_spec(main, task_id, row)
+
+    def _rebuild_spec(self, main, task_id, row):
+        chosen_plan = main["id"]
+        with self._lock:
+            short_no = self._index()["map"].get(task_id)
         if row["mode"] == "nobid":
             spec_mode = "nobid"
         elif row["mode"] == "custom" and row["goal"] == "net-roi":
@@ -2556,7 +3109,10 @@ class Engine:
     def ledger(self) -> dict:
         rows = [{k: r.get(k) for k in ("plan_id", "action", "state", "budget_delta_yuan", "at", "receipt")}
                 for r in self.counted_today()]
-        return {"ok": True, "day": self.day(), "session_added_budget_yuan": round(self.session_added(), 2),
+        used = sum(r["budget_delta_yuan"] or 0 for r in rows)
+        confirmed = sum(r["budget_delta_yuan"] or 0 for r in rows if r["state"] == "verified_success")
+        return {"ok": True, "day": self.day(), "session_added_budget_yuan": round(used, 2),
+                "verified_yuan": round(confirmed, 2), "uncertain_yuan": round(used-confirmed, 2),
                 "session_added_budget_cap_yuan": self.limits["budgets"]["session_added_budget_cap_yuan"],
                 "roi_drops_today": self.roi_drops_today(), "rows": rows}
 

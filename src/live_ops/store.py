@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at TEXT NOT NULL,
     expires_ts REAL NOT NULL,
     card_text TEXT NOT NULL,
+    budget_delta REAL,
     result_json TEXT
 );
 CREATE INDEX IF NOT EXISTS approvals_group ON approvals(group_id);
@@ -119,6 +120,13 @@ def checked_state(data: Any) -> dict:
     state["held_images"] = [{"path": x["path"], "at": float(x["at"]),
                              "thumbnail": bool(x.get("thumbnail")), "line_id": x.get("line_id", ""),
                              **{k: x[k] for k in ("owner", "trace_id") if isinstance(x.get(k), str)}} for x in held]
+    if "inflight" in data:
+        item = data["inflight"]
+        if (not isinstance(item, dict) or not isinstance(item.get("ids"), list)
+                or not all(isinstance(pid, str) and re.fullmatch("Q[0-9]+", pid) for pid in item["ids"])
+                or not re.fullmatch("[0-9a-f]{16}", item.get("trace_id", ""))):
+            raise ValueError("inflight")
+        state["inflight"] = item
     return state
 
 
@@ -135,6 +143,8 @@ class LiveStore:
         with self._lock, self._db:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.executescript(_SCHEMA)
+            if "budget_delta" not in {r[1] for r in self._db.execute("PRAGMA table_info(approvals)")}:
+                self._db.execute("ALTER TABLE approvals ADD COLUMN budget_delta REAL")
 
     def close(self) -> None:
         with self._lock:
@@ -150,10 +160,10 @@ class LiveStore:
                 return
             with self._db:
                 self._db.execute(
-                    "INSERT OR REPLACE INTO approvals (plan_id, digest, action, group_id, source, status, created_at, expires_ts, card_text)"
-                    " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+                    "INSERT OR REPLACE INTO approvals (plan_id, digest, action, group_id, source, status, created_at, expires_ts, card_text, budget_delta)"
+                    " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
                     (plan["plan_id"], plan["digest"], plan["action"], group_id, source,
-                     created_at, float(plan["expires_ts"]), plan["card_text"]))
+                     created_at, float(plan["expires_ts"]), plan["card_text"], plan.get("budget_delta_yuan")))
 
         trace.event("card", plan_id=plan["plan_id"], action=plan["action"], source=source,
                     group=group_id, expires=round(plan["expires_ts"] * 1000), preview_only=bool(plan.get("preview_only")))
@@ -174,7 +184,9 @@ class LiveStore:
                 self._db.execute("UPDATE approvals SET status = ?, result_json = ? WHERE plan_id = ?",
                                  (status, text, plan_id))
 
-        trace.event("result", plan_id=plan_id, status=status, ok=status not in ("failed", "uncertain", "skipped"))
+        category = result.get("category", "") if isinstance(result, dict) else ""
+        trace.event("result", plan_id=plan_id, status=status, category=category,
+                    ok=status not in ("failed", "uncertain", "skipped"))
 
     def pending(self, now_ts: Optional[float] = None) -> List[Dict[str, Any]]:
         now = self.now() if now_ts is None else now_ts
@@ -186,6 +198,24 @@ class LiveStore:
                 (now,)).fetchall()]
         return rows
 
+    def forecast(self, ledger, cards=()):
+        # 老卡缺少金额列时只认原始计划文件，已经入账的单即使审批库还没同步也不重复计入。
+        pending = {r["plan_id"]: r for r in self.pending()}
+        pending.update({r["plan_id"]: r for r in cards})
+        counted = {r["plan_id"] for r in ledger["rows"]}
+        total = 0.0
+        for pid, row in pending.items():
+            if pid in counted or row.get("preview_only") or "仅预览，试用操作" in row["card_text"]:
+                continue
+            amount = row.get("budget_delta_yuan", row.get("budget_delta"))
+            if amount is None:
+                try:
+                    amount = json.loads((self.workspace / "plans" / f"{pid}.json").read_text("utf-8"))["budget_delta_yuan"]
+                except (OSError, ValueError, KeyError):
+                    return None
+            total += amount
+        return round(total, 2)
+
     def group_items(self, group_id: str) -> List[Dict[str, Any]]:
         with self._lock:
             if self._closed:
@@ -193,18 +223,6 @@ class LiveStore:
             return [dict(r) for r in self._db.execute(
                 "SELECT * FROM approvals WHERE group_id = ? ORDER BY CAST(SUBSTR(plan_id, 2) AS INTEGER)",
                 (group_id,)).fetchall()]
-
-    def group_heat_stop(self, group_id: str) -> Optional[Dict[str, Any]]:
-        """只读查询同组（如 ``rebuild-Q1``）的关停单 ``heat_stop``，供跨轮单独确认新建卡前联锁核对。"""
-        if not group_id:
-            return None
-        with self._lock:
-            if self._closed:
-                return None
-            row = self._db.execute(
-                "SELECT * FROM approvals WHERE group_id = ? AND action = 'heat_stop' ORDER BY CAST(SUBSTR(plan_id, 2) AS INTEGER) LIMIT 1",
-                (group_id,)).fetchone()
-            return dict(row) if row else None
 
     def recent(self, limit: int = 10) -> List[Dict[str, Any]]:
         with self._lock:

@@ -31,7 +31,7 @@ from src.agent.wechat import Relay, RelayError
 from . import trace
 from .advisor import Advisor
 from .context import fragment, THUMBNAIL_NOTE
-from .commands import execute_approval, handle_fast_command, parse_approval
+from .commands import command_target, execute_approval, handle_fast_command, parse_approval, preview_error, review_receipt, valid_cards
 from .health_watch import HealthWatch
 from .sentinel import Sentinel
 from .settings import LiveSettings, load_qc_engine, resolve_chat_ref
@@ -83,7 +83,8 @@ class LiveOutbox(Outbox):
             super().add(text, files, card)
             if self.items and trace.current_id():
                 self.items[-1]["trace_id"] = trace.current_id()
-                self.items[-1]["ack"] = text in (ACK_TEXT, ACK_BUSY) or text.startswith("收到，正在执行")
+                self.items[-1]["ack"] = text in (ACK_TEXT, ACK_BUSY) or text.startswith("收到微信确认")
+                self.persist()
 
     def dump(self):
         items, lost = super().dump()
@@ -259,15 +260,39 @@ class LiveWatch:
                 thread.start()
 
     def _report_interrupted(self) -> None:
-        """上次 commit 记了 claimed 就停了（账本里没有结果行）：在群里报一次让运营去千川核对；
-        报过的单在待批库标 ``uncertain``，再重启不重复报，再发「确认」也不会重做。"""
-        cut = [plan_id for plan_id, row in self.engine.ledger_latest().items()
-               if row.get("state") == "claimed" and (self.store.get(plan_id) or {}).get("status") == "pending"]
-        if not cut:
+        """重启只做对账和回执恢复。即使写入前中断，也不能自动重放审批。"""
+        active = self.state.pop("inflight", {})
+        current = self.engine.ledger_latest()
+        ids = set(active.get("ids", []))
+        for pid, entry in current.items():
+            row = self.store.get(pid)
+            if not row:
+                continue
+            if row["status"] == "pending" or (row["status"] == "uncertain" and (
+                    entry["state"] == "verified_success" or
+                    entry["action"] == "heat_start" and "before_ids" in entry)):
+                ids.add(pid)
+        if not ids:
             return
-        self.tell(f"⚠️ 上次 {'、'.join(cut)} 执行到一半程序就停了，结果不确定：请先到千川页面核对，别重复下单")
-        for plan_id in cut:
-            self.store.mark(plan_id, "uncertain", {"why": "执行中断"})
+        with trace.bind(self.settings.workspace, active.get("trace_id", "")):
+            lines = []
+            for pid in sorted(ids, key=lambda p: int(p[1:])):
+                entry = current.get(pid)
+                trace.event("recover", plan_id=pid)
+                if not entry:
+                    lines.append(f"{pid} 上次确认处理已中断，未见写入记录。请核对有效卡后重新确认")
+                elif entry["action"] == "heat_start" and entry["state"] != "verified_success":
+                    previous = self.store.get(pid)["status"]
+                    message = review_receipt(self.engine, self.store, pid)
+                    if (previous != "uncertain" or self.store.get(pid)["status"] != previous
+                            or pid in active.get("ids", [])):
+                        lines.append(message)
+                else:
+                    status = {"verified_success": "executed", "failed": "failed"}.get(entry["state"], "uncertain")
+                    self.store.mark(pid, status, entry)
+                    lines.append(entry.get("receipt") or f"{pid} 执行中断，结果不确定，请核对千川")
+            if lines:
+                self.tell("\n".join(lines))
 
     # ---- 一轮轮询（主线程） ----
     def step(self, wait: float = 0.5) -> None:
@@ -356,7 +381,10 @@ class LiveWatch:
         for ln in fresh:
             seen.append(str(ln["id"]))
             del seen[:-300]
-            self._save()                                     # 先记已见再执行，绝不重复出单/执行
+            # 有效确认与回执一同持久化，避免只记已见却丢了审批。其他消息仍先落盘。
+            approval = parse_approval(str(ln.get("text") or ""))
+            if not approval or approval.get("verb") not in COMMIT_VERBS or "error" in approval:
+                self._save()
             key = hashlib.sha256(str(ln["id"]).encode()).hexdigest()[:16]
             with trace.bind(self.settings.workspace), trace.span("message", message_id=key):
                 self._dispatch(ln, verdict, known)
@@ -374,7 +402,10 @@ class LiveWatch:
         except Exception as e:
             trace.event("failed", error=type(e).__name__, ok=False)
             self.log(f"处理直播群消息出错：{type(e).__name__}")
-            self.tell(f"这一条没处理成（{type(e).__name__}），请再发一次")
+            if parse_approval(str(ln.get("text") or "")) is not None:
+                self.tell("审批回执未完成，请先核对账本和千川任务，不要重复投放。")
+            else:
+                self.tell("这条消息处理未完成，请先核对已有卡片。")
 
     @staticmethod
     def _is_command_or_approval(text: str) -> bool:
@@ -448,22 +479,30 @@ class LiveWatch:
                 return
             if "error" in parsed:
                 trace.event("blocked", reason="invalid_approval", ok=False)
-                self.tell(parsed["error"])
+                self.tell(parsed["error"]+"。"+valid_cards(self.store))
             else:
                 parsed["known"] = known if known is not None else {
                     r["plan_id"]: r["digest"] for r in self.store.pending()}
                 with trace.span("approval", count=len(parsed["plan_ids"])):
                     self._say_running(parsed)
-                    self.tell(execute_approval(self.engine, self.store, parsed, self._approver_id()))
+                    reply = execute_approval(self.engine, self.store, parsed, self._approver_id())
+                    with self.outbox._lock:
+                        self.state.pop("inflight", None)
+                        self.tell(reply)
+            return
+        if command_target(text)[1].startswith("重新审批") and not self._is_approver(line):
+            trace.event("blocked", reason="approver", ok=False)
+            self.tell("只有审批人能申请重新审批。")
             return
         try:
             with trace.span("route") as route:
                 fast = handle_fast_command(self.engine, self.store, text)
                 route.update(fast=fast is not None, cards=len(fast.plans) if fast else 0)
         except Exception as e:
-            code = getattr(e, "code", None)
-            msg = str(getattr(e, "message", e))
-            self.tell(f"口令没执行成" + (f"（退出码 {code}）" if code else "") + f"：{msg[:160]}")
+            if command_target(text)[1].startswith(("复核", "重新审批")):
+                self.tell(trace.failure(e)["summary"]+"。本次未发起投放。")
+            else:
+                self.tell("口令没执行成，" + preview_error(e))
             return
         if fast is not None:
             if (fast.plans and self._burst and self._burst.owner == owner
@@ -489,14 +528,24 @@ class LiveWatch:
             self._enqueue_advisor(ask, all_images, owner)
 
     def _say_running(self, parsed: dict) -> None:
-        """真要去千川写的审批先回一句再执行（关前重读 + 写入要一会儿），回执出来前运营知道在办。"""
+        """先把确认范围和有序回执落盘。投递线程只处理消息，永不执行投放。"""
         if parsed["verb"] not in COMMIT_VERBS:
             return
-        ids = [pid for pid in parsed["plan_ids"]
-               if pid in parsed["known"] and (self.store.get(pid) or {}).get("status") == "pending"]
-        if ids:
-            self.tell(f"收到，正在执行 {'、'.join(ids)}，稍等～")
-            self._flush()
+        ids = [pid for pid in parsed["plan_ids"] if pid in parsed["known"]
+               and (self.store.get(pid) or {}).get("digest") == parsed["known"][pid]]
+        if not ids:
+            return
+        all_ids = "、".join(parsed["plan_ids"])
+        with self.outbox._lock:
+            self.state["inflight"] = {"ids": ids, "trace_id": trace.current_id()}
+            self.tell(f"收到微信确认 {all_ids}，正在执行前核验 {'、'.join(ids)}。")
+        threading.Thread(target=self._send_confirmation, name="live-ops-ack", daemon=True).start()
+
+    def _send_confirmation(self):
+        try:
+            self.outbox.flush(self.live_chat_ref)
+        except Exception as exc:
+            self.log(f"确认回执投递中断，保留队列（{type(exc).__name__}）")
 
     def _enqueue_advisor(self, text: str, images: List[str], owner: str) -> None:
         busy = self._asking or not self._tasks.empty()
@@ -635,6 +684,7 @@ class LiveWatch:
                 continue
             if previous_owner != job.owner:
                 self.advisor.history.clear()
+                self.advisor.selection = None
                 previous_owner = job.owner
             with trace.bind(self.settings.workspace, job.trace_id):
                 trace.event("queue", ms=round((self.mono() - job.queued) * 1000))
@@ -715,7 +765,6 @@ def _quote_note(line: dict) -> str:
 
 def handle_fast_command_is_known(text: str) -> bool:
     """不调用引擎、只看口令形状，供 ``NO_CLOCK`` 时拦截快轨口令（与快轨同样的空格容错）。"""
-    from .commands import command_target
     _, body = command_target(text)
     if body in ("", "帮助", "help", "？", "体检", "查数", "查数 实时", "状态", "采用率"):
         return True
@@ -723,7 +772,7 @@ def handle_fast_command_is_known(text: str) -> bool:
     return head in ("放量", "铺底", "结束", "改时长", "改出价", "叠投", "重建", "控本", "起量", "一键起量",
                     "改起量", "改起量预算", "改起量时长", "暂停起量", "暂停一键起量", "一键起量暂停", "起量暂停",
                     "改素材", "修改素材", "换素材", "结束起量", "单独出价", "搜索抢首屏", "抢首屏", "关", "关停", "暂停", "开启",
-                    "加预算", "改预算", "改ROI", "采用率", "采纳", "不采纳")
+                    "加预算", "改预算", "改ROI", "采用率", "采纳", "不采纳") or bool(re.match(r"^(复核|重新审批)", body))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
