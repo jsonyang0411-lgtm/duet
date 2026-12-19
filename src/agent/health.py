@@ -264,7 +264,7 @@ class PlatformHealth:
 
 
 def alert_text(platform: str, why: str = "", label: str = "", hours: float = 2.0, cap: float = 0.0,
-               quiet_hours: bool = False, overnight: bool = False) -> str:
+               quiet_hours: bool = False, overnight: bool = False, clean: bool = False) -> str:
     """The one line the operator gets when a platform went down (code's words).  ``hours``: until it is told again;
     ``cap`` (2026-12-16): the longest window while it lasts; ``quiet_hours``: nothing is said inside them; ``overnight``:
     the alert owed since the quiet hours (it went down in them and is still down)."""
@@ -272,6 +272,9 @@ def alert_text(platform: str, why: str = "", label: str = "", hours: float = 2.0
     seen = "（静默时段里掉的，到现在还没恢复）" if overnight else f"（看{label}时发现的）" if label else ""
     lost = bool(LOGIN.search(why))                     # (what it said decides: a lost login, or no answer at all)
     unreachable = not lost and (platform == "site" or bool(_UNREACHABLE.search(why)))
+    if clean:
+        hint = "请检查网站和网络" if platform == "site" else "请重新登录" if lost else "请检查调试 Chrome 和网络"
+        return f"⚠️ {name}掉线（{hint}），恢复后会自动续办"
     how = "连不上了" if unreachable else "登录掉了"
     fix = ("请看一下网站和网络；" if platform == "site" else "请看一下网络和调试 Chrome；" if unreachable
            else "请在调试 Chrome 里重新登录；")

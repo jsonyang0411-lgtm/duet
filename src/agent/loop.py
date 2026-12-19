@@ -9,6 +9,7 @@ them for the protocols that want strict alternation.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -20,11 +21,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import metrics, readonly, requirements
+from . import live_status, metrics, readonly, requirements
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .kinds import unlogged
 from .settings import PLAYBOOK_DIR, concurrency_of
-from .words import CARD_MARK
+from .words import CARD_MARK, CLEAN_HEADER
 
 CONTEXT_CHARS = 240_000        # history size (characters) above which the oldest results are dropped
 IMAGE_CHARS = 4_000            # what a picture counts for in that size
@@ -68,7 +69,8 @@ def fence_card(card: str) -> str:
     for i, line in enumerate(str(card).splitlines()):
         item = re.match(r"(\d+)\. (.*)$", line)
         if i == 0:
-            out.append(line)
+            # The clean header includes somebody else's chat name.
+            out.append(wrap_untrusted(line) if CLEAN_HEADER.match(line) else line)
         elif item:
             flush()
             out.append(f"第 {item.group(1)} 项：")
@@ -264,7 +266,8 @@ class Session:
         if card:
             self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
                                                                     + fence_card(card))]})
-            answer = f"{answer}\n\n{CARD_MARK}\n{card}"      # (the card CODE listed, behind the same marker line the delivered cards have)
+            marked = card if CLEAN_HEADER.match(card) else f"{CARD_MARK}\n{card}"
+            answer = f"{answer}\n\n{marked}"      # (the card CODE listed, behind the same marker line the delivered cards have)
         return clean_terminal(answer)
 
     def _card(self) -> str:
@@ -291,7 +294,9 @@ class Session:
                     NOTE + "这一轮能用的次数用完了。现在不要再用工具：用已经查到的，告诉运营现在做到哪了、查到了什么、还差什么。")]})
             self._trim()
             started = time.time()
-            reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
+            with live_status.span("llm", step=step, total=max_steps) as trace:
+                reply = self.client.chat(self.system(), self.history, tools, **({"tool_choice": "none"} if last else {}))
+                trace["usage"] = reply.usage
             self.history.append(reply.message)
             metrics.add_usage(self.stats, reply.usage)
             self.log({"event": "model", "step": step, "text": reply.text,
@@ -355,7 +360,7 @@ class Session:
                 futures, interrupted = {}, None
                 try:
                     for k in range(i, j):
-                        futures[k] = pool.submit(self._call, calls[k], refuse, False)
+                        futures[k] = pool.submit(contextvars.copy_context().run, self._call, calls[k], refuse, False)
                     for k, future in futures.items():
                         try:
                             results[k] = future.result()
@@ -387,6 +392,12 @@ class Session:
         self.history.append({"role": "user", "content": results})
 
     def _call(self, call: Dict[str, Any], refuse: bool, announce: bool = True) -> Dict[str, Any]:
+        with live_status.span("tool", tool=call["name"]) as trace:
+            block = self._invoke(call, refuse, announce)
+            trace["error"] = block["error"]
+            return block
+
+    def _invoke(self, call, refuse, announce):
         name, args, started = call["name"], call["args"], time.time()
         if announce:
             self.say(f"  · {str(name)[:60]}")

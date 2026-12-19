@@ -611,6 +611,14 @@ class PlatformKind(Kind):
                        f"结果不确定（{words}）{tell}：不要再提同样的事，等运营核对", kept, f"结果不确定（{words}）")
 
 
+def platform_detail(payload: dict) -> List[str]:
+    """Extra identifiers for 看 N only. Style changes cannot alter a preview digest."""
+    action = payload.get("action")
+    if not isinstance(action, dict) or not action.get("item_id"):
+        return []
+    return ["商品 ID：" + safe(action["item_id"])]
+
+
 def _nickname(facts) -> str:
     """The creator's nickname when the preview's facts carry one (the platform's word, not ours: shown, never believed)."""
     for f in facts:

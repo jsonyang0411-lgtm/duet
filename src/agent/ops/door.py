@@ -46,7 +46,8 @@ from .. import requirements, sheetseen
 from ..base import Ctx, wrap_untrusted
 from ..kinds import plain, state_name
 from ..proposals import parse_line, read_items
-from ..words import CARD_MARK
+from .. import live_status
+from ..words import CARD_MARK, CLEAN_HEADER
 from .auth import Auth
 from .store import OpsStore
 from .wechat import Change
@@ -307,7 +308,8 @@ class ConsoleDoor:
         session = self._operator()
         with self._op_lock, self._keepalive():           # (the snapshots inside the lock: only what this command settled)
             before = self.ops_store.snapshot(bundle) if self.ops_store is not None else {}
-            out = session.turn(cmd)
+            with live_status.tracking(getattr(self, "live", None), "operator", None):
+                out = session.turn(cmd)
             after = self.ops_store.snapshot(bundle) if self.ops_store is not None else {}
         if session.last_handled is None:                  # (cannot happen: parse_line said it is a command)
             raise RuntimeError("the command went to the model")
@@ -573,6 +575,10 @@ class ConsoleDoor:
         if mode == "console_first":
             with self._state_lock:
                 self._ops_due.add(int(bundle))
+            return True
+        if CLEAN_HEADER.match(card):
+            # Keep the exact approval scope and risks, including continuation headers.
+            self._send_card(card.replace("\n\n回「执行」", f"\n\n工作台：{self.ops_url()}\n回「执行」"), full=True)
             return True
         titles = re.findall(r"^\d+\. (.+)$", card, re.M)
         brief = "；".join(t[:30] for t in titles[:BRIEF_TITLES]) + (f" 等 {len(titles)} 项" if len(titles) > BRIEF_TITLES else "")

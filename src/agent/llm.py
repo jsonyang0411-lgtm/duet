@@ -74,6 +74,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
+from . import live_status
+
 ANSWER_MAX = 8 << 20            # bytes of an answer read at most
 IMAGE_SIDE = 1568               # longest side sent, px
 IMAGE_MAX_BYTES = 5 << 20       # a picture sent as it is must not be bigger
@@ -706,8 +708,10 @@ class Client:
             headers = {"x-api-key": key, "anthropic-version": "2023-06-01"} if anthropic \
                 else {"Authorization": "Bearer " + key}
             try:
+                live_status.begin_request()
                 data = self._post(base + ("/v1/messages" if anthropic else "/chat/completions"), headers, body, key)
             except ModelError as e:
+                live_status.failed_request()
                 if e.status != 400:
                     raise
                 named = self._stream_named(body, e.detail)
@@ -789,6 +793,7 @@ class Client:
                     raise ModelError("bad_answer", "模型的流式答复读不懂。")
                 if anthropic and name == "error" and "type" not in event:
                     event = {"type": "error", "error": event.get("error", event)}
+                live_status.stream_event(event, anthropic)
                 built.take(event)
 
         try:

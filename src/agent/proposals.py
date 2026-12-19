@@ -47,10 +47,11 @@ from . import requirements as req
 from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_MODULE, NOT_SET_UP,  # noqa: F401
                     ORDER_PREVIEW_SEC, PLATFORM_ACTIONS, PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind,
                     DocKind, Kind, Outcome, OrderKind, PlatformKind, Preview, digest_of, plain, preview_now, refusal, safe,
-                    state_name, tail)
+                    platform_detail, state_name, tail)
 from .inventory import StockKind
 from .sendkind import SendKind
-from .settings import compact_cards, own_phones
+from . import clean_cards as clean, live_status
+from .settings import clean_cards, compact_cards, own_phones
 from .words import CARD_MARK
 
 
@@ -344,6 +345,7 @@ class Proposals:
             raise ToolError(f"不认识的提议种类：{kind}")
         if Path(ctx.workspace).resolve() != Path(self.settings.workspace).resolve():
             raise ToolError("这次的工作目录不是设置里的那一个：不提议。")
+        live_status.stage("proposing")
         self._guard_single_xhs(ctx, kind, payload)
         evidence = dict(getattr(ctx, "input_versions", {}))
         ref = payload.get("ref")
@@ -399,6 +401,7 @@ class Proposals:
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
+        live_status.stage("proposing", card=bundle)
         try:
             ctx.log({"event": "proposal", "bundle": bundle, "n": n, "kind": kind, "title": safe(title, ids)})
         except Exception:                                      # (a log that cannot be written never undoes a filed proposal)
@@ -525,19 +528,26 @@ class Proposals:
                 items += len(chosen)
         return bundles, items
 
-    def _render(self, bundle: int) -> str:
+    def _render(self, bundle: int, full: bool = False) -> str:
         """The card.  Its layout is a contract (``loop.fence_card`` reads it): the header, then each item as a line that
         starts in column 0 (``N. title``) with every other line of it indented, then the how-to line.  Every value goes
         through ``plain`` (a newline or control character in it shows as 「⏎」), so no value can start a line of its own
         or look like the card's last line."""
         items = self._items(bundle)
-        words = HEADER_SHORT if compact_cards(self.settings) else HEADER_WORDS
+        short = clean_cards(self.settings) and not full
+        words = HEADER_SHORT if compact_cards(self.settings) and not full else HEADER_WORDS
         version = f"；版本 {req.stamp(items)}" if self._relay else ""
         out = [f"确认卡 #{bundle}（{len(items)} 项；{words}{version}）"]
+        if short:
+            subject = clean.subject_of(items)
+            out = [clean.header(bundle, items, subject)]
         seen_notes = set()
         for it in items:
-            out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
+            if not short:
+                out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
             lines = []
+            if full and it["kind"] == "platform":
+                lines += platform_detail(it["payload"])
             if it["payload"].get("replaces_samples"):
                 lines.append(sample_orders.replacement_notice(it))
             if it["kind"] == "send" and it["state"] == "proposed":
@@ -551,13 +561,20 @@ class Proposals:
                         continue
                     seen_notes.add(stripped)
                 lines.append(line)
-            out += [f"   {plain(x)}" for x in lines] + [f"   图：{plain(p)}" for p in it["images"]]
+            if short:
+                out.extend(["", *clean.item_lines(it, lines, subject)])
+            else:
+                out += [f"   {plain(x)}" for x in lines]
+                out += [f"   图：{plain(p)}" for p in it["images"]]
             if it["result"] and it["state"] not in ("proposed", "approved"):
                 out.append(f"   结果：{plain(it['result'])}")
             if it["kind"] == "doc" and DOC_PAGE_LINE not in it["lines"]:
                 out.append(f"   {DOC_PAGE_LINE}")
         if any(it["state"] == "proposed" for it in items):
-            out.append(HOW_TO.format(b=bundle))
+            if short:
+                out.extend(["", clean.footer(bundle)])
+            else:
+                out.append(HOW_TO.format(b=bundle))
         return "\n".join(out)
 
     # -- the operator's word --------------------------------------------------------------------------------------
@@ -575,7 +592,7 @@ class Proposals:
             return Handled(f"没有 #{number} 这张确认卡，什么都没动。", f"{said}，没有这张确认卡，什么都没执行。")
         every = self._items(number)
         if verb == "看":
-            return Handled(f"{CARD_MARK}\n{self._render(number)}", f"{said}，看了确认卡，什么都没执行。")        # (the card as code lists it: marked as such)
+            return Handled(f"{CARD_MARK}\n{self._render(number, full=clean_cards(self.settings))}", f"{said}，看了确认卡，什么都没执行。")        # (the card as code lists it: marked as such)
         if self._paused():
             return Handled("收件状态待核对，暂停操作。", "暂停操作")
         chosen, bad = self._pick(number, every, items, said, compact=verb != "已处理")
@@ -731,7 +748,7 @@ class Proposals:
             raise Interrupted(self._summary(number, said, steps + [self._interrupted(current)], todo, skipped, waits)) from e
         finally:
             lock.release()
-        return self._summary(number, said, steps, todo, skipped, waits, unsure)
+        return self._summary(number, said, steps, todo, skipped, waits, unsure, partial=bool(wanted))
 
     def _goes_on_after(self, item: dict, step: Step) -> bool:
         """After this step the rest of the card is still looked at (``agent.continue_on_unverified_independent``, on by
@@ -768,7 +785,7 @@ class Proposals:
         return Step(row["n"], row["title"], False, ["你按了 Ctrl+C，这一项还没有开始做（还是待执行）。"], "被中断了，这一项没有做", row["state"])
 
     def _summary(self, number: int, said: str, steps: List[Step], todo: List[dict], skipped: List[dict],
-                 waits: Sequence[Tuple[dict, dict]] = (), unsure: Sequence[dict] = ()) -> Handled:
+                 waits: Sequence[Tuple[dict, dict]] = (), unsure: Sequence[dict] = (), partial=False) -> Handled:
         """What one approval did, for the operator and for the model.  ``waits``: the items not started because they build
         on an unverified one (``_approve``); ``unsure``: those unverified items, listed once more at the end with what to
         do about them."""
@@ -797,6 +814,9 @@ class Proposals:
                 then = f"，再回「执行 {number} 的 {'、'.join(map(str, after))}」接着做" if after else ""
                 text.append(f"  第 {it['n']} 项 {plain(it['title'])}：到平台后台看一眼，有了就回「已处理 {number} 的 {it['n']}」{then}。")
             note.append(f"待核对的是第 {'、'.join(str(it['n']) for it in unsure)} 项：等运营到平台核对，不要再提同样的事。")
+        # A changed preview needs to be shown in full before another approval.
+        if clean_cards(self.settings) and not any("预览变了" in s.lines[0] for s in steps):
+            text = [clean.receipt(number, steps, todo, skipped, waits, left, unsure, partial)]
         return Handled("\n".join(text), " ".join(note), tuple(s.state for s in steps))
 
     def _defer(self, item, schedule, result, trust):
@@ -865,7 +885,10 @@ class Proposals:
                                    self._now(), iid, item["digest"])[0] != 1:
             return Step(n, title, False, ["没有执行：这一项的状态变了，或者我不认识它的种类。"], "没有执行：状态变了")
         try:
-            return self._run_item(kind, item, say, automatic)
+            with live_status.span("execution", bundle=item["bundle"]) as trace:
+                result = self._run_item(kind, item, say, automatic)
+                trace["error"] = not result.ok
+                return result
         except BaseException:
             self._set(iid, "state = 'approved'", state="proposed")       # (an item already executing is not touched)
             raise

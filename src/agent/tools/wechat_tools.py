@@ -23,7 +23,7 @@ from ..dossier import chat_belongs_to_account, is_linked
 from ..sendkind import (MAX_CHARS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGES, SendKind, assets_of, clean_text, file_entry, sheets_of,
                         split_messages)
 from ..settings import own_phones, return_address_of
-from ..words import looks_like_card
+from ..words import internal_file, looks_like_card, public_courier, without_paths
 from . import write_tools as W
 from .local_tools import IMAGE_EXTS
 
@@ -86,6 +86,7 @@ def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
     if append is not None and not isinstance(append, bool):
         raise ToolError("append_return_address 只能是 true 或 false。")
     messages = split_messages(clean_text(args.get("text") if args.get("text") is not None else "", own_phones(settings)))
+    messages = [public_courier(m) for m in messages]
     files = _files(ctx, args.get("files"))
     if append:
         messages = _with_return_address(settings, messages)
@@ -103,6 +104,7 @@ def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
     if not _REF.match(ref):
         raise ToolError("chat 写聊天的 ref（chat_list 给的那 12 位，或者这一轮开头给你的）。")
     messages = split_messages(clean_text(args.get("text") if args.get("text") is not None else "", own_phones(settings)))
+    messages = [public_courier(m) for m in messages]
     files = _files(ctx, args.get("files"))
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
@@ -157,6 +159,8 @@ def _notify_files(ctx: Ctx, value: Any) -> List[str]:
     assets = assets_of(ctx.settings)
     out: List[str] = []
     for v in dict.fromkeys(value):
+        if internal_file(v):
+            raise ToolError("短清单请直接发精炼文字，多款表请生成 .xlsx 或图片，不能发 .md、.txt 或 .json。")
         cand = Path(v.strip())
         if cand.is_absolute():
             try:
@@ -173,6 +177,8 @@ def _notify_files(ctx: Ctx, value: Any) -> List[str]:
                 out.append(str(real))
                 continue
         entry = file_entry(work_root, W._inside(ctx, v), None, False, assets)
+        if internal_file(entry["path"]):
+            raise ToolError("请直接发精炼文字，或生成 .xlsx 或图片。")
         out.append(str(work_root / entry["path"]))
     return out
 
@@ -194,7 +200,7 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
     files = _notify_files(ctx, args.get("files"))
     seen = critic.gate(ctx, critic.files_of(ctx, files), to_creator=False)      # (P13: the operator gets reviewed files too)
-    text = text.strip() + ("\n" + "\n".join(seen.lines) if seen.lines else "")
+    text = without_paths(text.strip()) + ("\n" + "\n".join(seen.lines) if seen.lines else "")
     files = list(dict.fromkeys(files + [str(Path(ctx.workspace).resolve() / r) for r in seen.images]))[:MAX_FILES]
     if level == "info" and not seen.flagged:
         ctx.notify(text, files, "info")          # (a plain report: it holds no automatic work back)

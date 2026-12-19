@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from . import assist
+from .words import public_courier
 from .base import wrap_untrusted
 
 STATE_FILE = "ships.json"
@@ -443,7 +444,7 @@ def format_sent_message(event: dict, private: bool = False) -> str:
     parcels = sent_parcels(event)
     if not parcels:
         return ""
-    pairs = [f"{c} {w}" for c, w in parcels]
+    pairs = [f"{public_courier({'SF': '顺丰', 'ZTO': '中通'}.get(c, c))} {w}" for c, w in parcels]
     left, total = event.get("left"), event.get("total")
     total_hats, sent_hats, remaining = event.get("total_hats"), event.get("sent_hats"), event.get("remaining_hats")
     counted = all(_num(v) for v in (total_hats, sent_hats, remaining)) and remaining > 0

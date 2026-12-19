@@ -73,7 +73,8 @@
       "card_style": "compact",         # P12: compact = a card says what is decided and nothing twice (a send's boilerplate, a
                                   # filled file's every new cell: counted, only what it overwrites and its warnings one by one;
                                   # the 图 lines of what goes with the card), and a look's summary after a card is not sent;
-                                  # verbose = every line as before (the full record stays beside the file either way)
+                                  # verbose = every line as before; clean = shorter WeChat cards, 看 N shows details
+      "live_slow_sec": 30,             # desktop: a completed turn over this duration is marked slow
       "quick_answer_hours": 24,        # P12: a return 图鉴 / comparison sheet / decision card sent to the operator can be answered
                                   # this long (1–72) with 「退样 1A 2C」「认款 1A」「全对」「按推荐」「1B 2A」 (picks.py)
       "sheet_repeat_hours": 24,        # P12: the same pictures in the same chat within this long (0–168; 0 = off) get the
@@ -189,7 +190,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             # P11 (a typed field too)
             "ship_note_days": 14,
             # P12 (typed fields too)
-            "card_style": "compact", "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
+            "card_style": "compact", "live_slow_sec": 30.0, "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
             # P13 (typed fields too): the visual critic and the fast / deep tracks
             "critic_max_retries": 2,
             "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
@@ -223,7 +224,7 @@ CONCURRENCY_DEFAULTS = {"chat_workers": 3, "tool_workers": 4, "enable_async_oper
 BG_WORKERS_MAX = 4                                   # (P10: the parcels' and submissions' own pool: 1–4)
 AUTONOMY_MODES = ("manual", "semi", "full")
 RECEIPT_MODES = ("realtime", "compact")
-CARD_STYLES = ("compact", "verbose")                  # P12: agent.card_style
+CARD_STYLES = ("compact", "verbose", "clean")                  # P12: agent.card_style
 QUIET_KINDS = ("auto_send", "auto_ack", "ships")
 AUTONOMY_DEFAULTS: Dict[str, Any] = {
     "mode": "semi",                                     # manual | semi | full (the operator's 「托管模式 …」 overrides it in watch.json)
@@ -309,6 +310,7 @@ class Settings:
     suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
     ship_note_days: int = 14                           # dossier_update(on_ship_note): how long the words wait for her next waybill
     card_style: str = "compact"                        # P12: compact = cards without what they say twice; verbose = as before
+    live_slow_sec: float = 30.0
     quick_answer_hours: float = 24.0                   # picks.py: how long a sheet's map / a decision card can be answered
     sheet_repeat_hours: float = 24.0                   # sheetseen.py: the same pictures in one chat get no new sheet (0 = off)
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
@@ -912,9 +914,12 @@ def load(config_file: Optional[Path] = None) -> Settings:
         if value is not None and (not _real(value) or not low <= value <= high):
             raise SettingsError(f"config.json 的 agent.{key} 要是 {low} 到 {high} 的小时数")
         hours[key] = float(DEFAULTS[key] if value is None else value)
+    slow = section.get("live_slow_sec", DEFAULTS["live_slow_sec"])
+    if not _real(slow) or not 0 < slow <= 86400:
+        raise SettingsError("agent.live_slow_sec 请填大于零且不超过一天的秒数")
     style = section.get("card_style")
     if style is not None and style not in CARD_STYLES:
-        raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列）")
+        raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列；clean：微信极简）")
     switches = {}
     for key in ("ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
         value = section.get(key)
@@ -961,6 +966,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
         rate_requeue_max=_int(section.get("rate_requeue_max"), DEFAULTS["rate_requeue_max"], 0, 100, "rate_requeue_max"),
         sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()},
         ship_note_days=_int(section.get("ship_note_days"), DEFAULTS["ship_note_days"], 1, 60, "ship_note_days"),
+        live_slow_sec=float(slow),
         card_style=DEFAULTS["card_style"] if style is None else style,
         quick_answer_hours=hours["quick_answer_hours"], sheet_repeat_hours=hours["sheet_repeat_hours"],
         critic_max_retries=_int(section.get("critic_max_retries"), DEFAULTS["critic_max_retries"], 0, CRITIC_RETRIES_MAX,
@@ -975,6 +981,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
         hat_sync_minutes=_int(section.get("hat_sync_minutes"), DEFAULTS["hat_sync_minutes"], 30, 720, "hat_sync_minutes"),
         hat_sync_gap_sec=_int(section.get("hat_sync_gap_sec"), 4, 3, 30, "hat_sync_gap_sec"),
         **switches)
+
+
+def clean_cards(settings: Any) -> bool:
+    return getattr(settings, "card_style", None) == "clean"
 
 
 def compact_cards(settings: Any) -> bool:
