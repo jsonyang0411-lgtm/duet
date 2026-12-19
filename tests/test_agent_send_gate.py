@@ -7,6 +7,7 @@ thread is not started.  The PRM side (what a send does to a creator's deal) is t
 name, wxid and word is made up.
 """
 
+from io import BytesIO
 import json
 import logging
 import os
@@ -22,7 +23,7 @@ import pytest
 from src.config import BotConfig
 from src.relay import agent_send as door
 from src.relay import peek
-from src.relay.http import serve
+from src.relay.http import MAX_BODY_BYTES, _RelayHandler, serve
 from src.relay.service import ClaudeRelay
 from src.relay.store import RelayStore
 from src.wechat import media, wcdb_backend
@@ -218,6 +219,28 @@ def test_where_the_settings_stop_it_the_door_stays_shut(make, over, caplog):
     assert "agent_send:1" not in d.call("/relay/health")[1]["features"]
     assert d.post("a1", d.ref(), text="你好") == (404, {"error": "not found"})
     assert "AGENT_SEND is on, but the door stays shut" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/relay/send", "/relay/send/uploads?name=a.png", "/relay/events", "/relay/notify", "/relay/nothing"])
+def test_closed_post_consumes_the_short_body_before_the_404(path):
+    # A POSIX socket can deliver the error even if bytes remain unread, so check ordering directly.
+    handler = object.__new__(_RelayHandler)
+    handler.close_connection = False
+    handler.path, handler.token = path, TOKEN.encode()
+    handler.relay = SimpleNamespace(agent_send=None)
+    handler.headers = {"Authorization": "Bearer " + TOKEN, "Content-Length": str(len(PNG))}
+    handler.rfile = BytesIO(PNG)
+    deadlines, replies = [], []
+    handler.connection = SimpleNamespace(settimeout=deadlines.append)
+    handler._json = lambda status, result: replies.append((status, result, handler.rfile.tell()))
+    handler.do_POST()
+    assert replies == [(404, {"error": "not found"}, len(PNG))]
+    assert handler.close_connection and deadlines and 0 < deadlines[0] <= 1
+    for size in ("-1", "?", str(MAX_BODY_BYTES + 1)):
+        handler.headers["Content-Length"] = size
+        handler.rfile.seek(0)
+        handler.do_POST()
+        assert replies[-1] == (404, {"error": "not found"}, 0)
 
 
 def test_a_backend_that_cannot_read_chats_or_send_keeps_it_shut(tmp_path):

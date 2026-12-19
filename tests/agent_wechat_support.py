@@ -172,6 +172,7 @@ class FakeRelay:
             agent = {"admin_ref": self.admin_ref, "last_poll_at": 1.0}
             if one("source") == "1" and self.source_id:
                 agent["source_id"] = self.source_id
+                agent["source_probe"] = getattr(self, "source_probe", True)
             return 200, {"ok": True, "features": list(self.features), "agent": agent}, None, ()
         if method == "GET" and path == "/relay/chats":
             q = one("q")
@@ -200,6 +201,8 @@ class FakeRelay:
             data, name, ctype = got
             return 200, None, data, [("Content-Type", ctype), ("X-Relay-File-Name", urllib.parse.quote(name))]
         if method == "GET" and path == "/relay/events":
+            if one("probe") == "1":
+                return 200, {"probe": True, "source_id": getattr(self, "event_source", self.source_id)}, None, ()
             after = int(one("after", "0"))
             now = {"now": self.bot_now()} if self.serves_clock else {}
             if self.source_id:

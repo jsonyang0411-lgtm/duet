@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import readcache
+from . import readcache, sample_orders, shared_channel
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
 from . import requirements as req
@@ -242,7 +242,7 @@ class Proposals:
         self._db.execute("PRAGMA busy_timeout = 30000")
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
-        self._db.executescript(SCHEMA + req.SCHEMA)
+        self._db.executescript(SCHEMA + req.SCHEMA + sample_orders.SCHEMA)
         self._relay = None
         self._paused = self._recovery_pending
         self._seed_bundle_numbers()
@@ -293,6 +293,9 @@ class Proposals:
             self._q("UPDATE items SET state = 'unknown', updated_at = ?, result = ? WHERE state = 'executing'",
                     self._now(), "程序在做这一项的时候停了：不知道平台上做了没有，请到平台后台核对")
             self._q("UPDATE items SET state = 'proposed' WHERE state = 'approved'")
+            with self._mutex, self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                sample_orders.recover(self, self._now() - MAX_AGE_SEC, self._now(), REVISED_WHY)
         finally:
             lock.release()
 
@@ -360,6 +363,11 @@ class Proposals:
                     if type(k).duplicate is not Kind.duplicate else [], now)
                 if again:
                     raise ToolError(again)
+                sample = kind == "order" and payload.get("action") == sample_orders.SAMPLE
+                if sample:
+                    replace = sample_orders.filing(self, ctx, payload, evidence, now - MAX_AGE_SEC)
+                    if replace:
+                        payload = dict(payload, replaces_samples=[sample_orders.label(r) for r in replace])
                 found = self._db.execute("SELECT id FROM bundles WHERE session = ? AND turn = ?",
                                          (ctx.session, int(ctx.turn))).fetchone()
                 bundle = found[0] if found else self._db.execute(
@@ -378,7 +386,16 @@ class Proposals:
                      json.dumps([str(i) for i in images]), digest_of(payload, run, shown),
                      json.dumps(k.targets(payload, run)), now, now, now))
                 self._db.execute("INSERT INTO item_inputs VALUES(?,?)", (inserted.lastrowid, json.dumps(evidence)))
+                notice = ""
+                if sample:
+                    sample_orders.filed(self, ctx, inserted.lastrowid, bundle, n, replace, now)
+                elif kind == "send":
+                    sample_orders.bind_reply(self, ctx, inserted.lastrowid, payload, revised)
+                    notice = sample_orders.note(sample_orders.dependencies(self, self._items(bundle)[-1]))
                 self._db.execute("COMMIT")
+            except sample_orders.Reused:
+                self._db.execute("COMMIT")
+                raise
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
@@ -391,7 +408,7 @@ class Proposals:
         replaced = (f"同一个聊天里还没发的旧话（{len(revised)} 项）已作废：{REVISED_WHY}。" if revised else "")
         return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，但现在什么都没有做：要等店主回"
                 f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了；"
-                f"程序会自动把完整卡片发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。{replaced}")
+                f"程序会自动把完整卡片发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。{replaced}{notice}")
 
     def _revised_sends(self, ref: Any, bundle: int, now: float) -> List[Tuple[int, int]]:
         """(Inside ``propose``'s transaction: the connection's own statements, never ``_set``.)  The operator's own session
@@ -521,6 +538,12 @@ class Proposals:
         for it in items:
             out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
             lines = []
+            if it["payload"].get("replaces_samples"):
+                lines.append(sample_orders.replacement_notice(it))
+            if it["kind"] == "send" and it["state"] == "proposed":
+                notice = sample_orders.note(sample_orders.dependencies(self, it))
+                if notice:
+                    lines.append(notice)
             for line in it["lines"]:
                 stripped = line.strip()
                 if stripped.startswith(("做了会怎样：", "提醒：")):
@@ -625,15 +648,28 @@ class Proposals:
         return Handled(tell, f"{said}，他核对过 #{number} 第 {n} 项，同样的事可以再提议了。")
 
     def _blocked(self, item: dict) -> str:
+        why = sample_orders.blocked(self, item, MAX_AGE_SEC)
+        if why:
+            return why
         mine = set(item["targets"])
         if not mine:
             return ""
         for o in (self._item(r) for r in self._q(
                 "SELECT * FROM items WHERE id != ? AND released = 0 AND state IN ('unknown', 'executing', 'done')", item["id"])):
-            if not mine & set(o["targets"]) or (o["state"] == "done" and o["kind"] != "platform"):
+            prior = set(o["targets"])
+            old = o["payload"].get("action")
+            if (isinstance(old, dict) and old.get("action") == shared_channel.ACTION and o["run"]["campaign"]):
+                channel = ((o["record"] or {}).get("created") or {}).get("channel_id")
+                if channel:
+                    prior.add(f"platform|dy.campaign_apply|{channel}|{o['run']['campaign']['id']}")
+            if not mine & prior or (o["state"] == "done" and o["kind"] != "platform"):
                 continue
             ref = f"#{o['bundle']} 第 {o['n']} 项"
             if o["state"] == "done":
+                a = item["payload"].get("action")
+                if (isinstance(a, dict) and a.get("action") == shared_channel.ACTION
+                        and not prior.intersection(shared_channel.targets(a, item["run"], writes_only=True))):
+                    continue
                 return (f"同一件事已经做过了（{ref}，读回核验过），不做第二次。平台上其实已经没有了、要重做的话，"
                         f"先回「已处理 {o['bundle']} 的 {o['n']}」。")
             if o["state"] == "executing":
@@ -765,11 +801,13 @@ class Proposals:
 
     def _defer(self, item, schedule, result, trust):
         """Bind the queued reply to this exact preview and close it to manual execution atomically."""
-        if req.check(self, item):
+        from .autonomy import owner_only
+        if owner_only(item, self.settings) or req.check(self, item):
             return False
         with self._mutex, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if self._paused() or not req.locked(self._db, item) or not trust.authorize(self._db, item, schedule):
+            if (self._paused() or not req.locked(self._db, item) or self._blocked(item)
+                    or not trust.authorize(self._db, item, schedule)):
                 return False
             changed = self._db.execute("UPDATE items SET state='stale',result=?,updated_at=? "
                                        "WHERE id=? AND state='proposed' AND digest=?",
@@ -788,6 +826,10 @@ class Proposals:
                 why = self._blocked(item)
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
+                if automatic is not None:
+                    from .autonomy import owner_only, WHY
+                    if owner_only(item, self.settings):
+                        why = WHY["owner_only"]
                 if not why and automatic is not None and not automatic(self._db, item):
                     self._db.execute("COMMIT")  # keep any trust demotion, leave the proposal open
                     return False, "自动权限或预览已变，等店主确认"

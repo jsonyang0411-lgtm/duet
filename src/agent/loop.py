@@ -251,6 +251,8 @@ class Session:
         NOT the operator's word (the WeChat door's note of new lines in a chat): it is never read as an approval, whatever it
         says; it goes to the model as it is."""
         self.ctx.turn += 1
+        self.ctx.shared_uids.clear()
+        self.ctx.shared_request = text if operator and self.ctx.by in ("", "operator") else ""
         self.ctx.read_links.clear()
         readonly.remember_links(self.ctx, text)
         self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})

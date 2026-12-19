@@ -42,7 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .. import picks as picks_mod
 from .. import settings as settings_mod
-from .. import sheetseen
+from .. import requirements, sheetseen
 from ..base import Ctx, wrap_untrusted
 from ..kinds import plain, state_name
 from ..proposals import parse_line, read_items
@@ -370,7 +370,7 @@ class ConsoleDoor:
             return "这台电脑上的助手没有发微信的工具：改不了，请直接跟助手说。"
         sid = f"{source}-{secrets.token_hex(6)}"
         ctx = Ctx(settings=self.settings, session=sid, workspace=Path(self.settings.workspace), proposals=self.proposals,
-                  turn=1, by=source)
+                  turn=1, by=source, revises_send=(bundle, n))
         args: Dict[str, Any] = {"chat": payload.get("ref"), "text": new}
         files = [f["path"] for f in payload.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)]
         if files:
@@ -530,7 +530,14 @@ class ConsoleDoor:
         if not ns:
             return f"#{bundle} 上没有还在等批的项了：要改请直接跟助手说。", ""
         if not change.text:
-            return self._ops_redo_items(bundle, ns, change.words, "wechat")
+            if not change.items and requirements.reword_only(change.words):
+                ns = [n for n in ns if snap[n]["kind"] == "send" and not snap[n]["payload"].get("deliver_at")]
+                if len(ns) != 1:
+                    return f"#{bundle} 找不到唯一的待发回复，未改动，请写明要改的回复项号。", ""
+            result = self._ops_redo_items(bundle, ns, change.words, "wechat")
+            if result[1] and len(ns) == 1 and snap[ns[0]]["kind"] == "send":
+                self._run().revises_send = (bundle, ns[0])
+            return result
         if len(ns) > 1:
             sends = [n for n in ns if snap[n]["kind"] == "send" and not (snap[n].get("payload") or {}).get("deliver_at")]
             if change.items or len(sends) != 1:
@@ -571,7 +578,9 @@ class ConsoleDoor:
         brief = "；".join(t[:30] for t in titles[:BRIEF_TITLES]) + (f" 等 {len(titles)} 项" if len(titles) > BRIEF_TITLES else "")
         version = re.search(r"；版本 [0-9a-f]{12}", card.splitlines()[0])
         stamp = version[0] if version else ""
-        self._post([f"{CARD_MARK}\n确认卡 #{bundle}（{len(titles)} 项）：{brief}{stamp}\n到工作台看图批：{self.ops_url()}\n"
+        notices = [s.strip() for s in card.splitlines() if s.startswith(("   寄样仍在 #", "   关联寄样 #", "   原寄样 #"))]
+        detail = "".join("\n" + line for line in dict.fromkeys(notices))
+        self._post([f"{CARD_MARK}\n确认卡 #{bundle}（{len(titles)} 项）：{brief}{stamp}{detail}\n到工作台看图批：{self.ops_url()}\n"
                     f"也可以直接回「执行 {bundle}」，回「看 {bundle}」看全卡"], [], int(bundle))
         return True
 

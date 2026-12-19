@@ -196,20 +196,21 @@ def test_concurrent_anomalies_and_window_trip(d):
     assert len(d.w.trust.notices()) == 1 and "超过 15%" in d.w.trust.notices()[0][1]
 
 
-def test_real_auto_failures_stop_at_l2_and_manual_still_works(tmp_path, monkeypatch):
+def test_legacy_graduation_cannot_bypass_l2_and_manual_still_works(tmp_path, monkeypatch):
     d = AutoDoor(tmp_path, monkeypatch)
     try:
         d.operator_says("托管模式 全自动")
-        d.order.fail = True
+        with d.w.trust.transaction() as db:
+            db.execute("UPDATE trust_levels SET phase='auto' WHERE unit=?", (SAMPLE,))
+        d.restart()
+        assert SAMPLE not in d.w.trust.allowed()
+        assert "不能转正" in d.w.trust.reply("同意转正", SAMPLE)
         for i in range(3):
             d.client.replies += [rep("", ("propose_sample_order", {"name": f"test{i}"})), rep("已列好")]
             d.now_look()
-        assert len(d.order.ran) == 2 and d.item(5003)["state"] == "proposed"
-        assert rows(d, SAMPLE)[0]["outcome"] == T.FAILED
-        assert sum("【自动熔断】" in text for text in d.told()) == 1
-        d.order.fail = False
+        assert not d.order.ran and all(d.item(n)["state"] == "proposed" for n in (5001, 5002, 5003))
         d.operator_says("执行 5003")
-        assert d.item(5003)["state"] == "done" and len(d.order.ran) == 3
+        assert d.item(5003)["state"] == "done" and len(d.order.ran) == 1
     finally:
         d.w.shutdown()
         d.stop()
@@ -252,11 +253,11 @@ def test_unit_boundaries_and_no_risky_order_or_platform_override(tmp_path):
     s = env(tmp_path, allow_auto_platform={"max_commission_rate": 100},
             allow_auto_sample_order={"allow_loan": True, "require_all_matched": False, "allow_repeat_within_7d": True,
                                      "max_items_per_order": 50})
-    for it, unit in [(send(), ACK), (send("这款是纯棉材质"), QA), (send("快递单号出来了", verified_waybill=True), "send.waybill"),
+    for it, unit in [(send(), ACK), (send("这款是纯棉材质"), QA), (send("老师，头围56-58厘米"), QA), (send("快递单号出来了", verified_waybill=True), "send.waybill"),
                      (order(s), SAMPLE), (order(s, action="jst.return_order"), "order.return_std"),
                      (platform("25", "xhs.direct_plan"), "platform.xhs_plan_std"), (platform("25"), "platform.dy_link_std"),
                      (platform(None, "dy.channel_goods"), "platform.dy_link_std")]:
-        assert A.unit_of(s, it) == unit
+        assert A.unit_of(s, it) == ("" if unit in T.MANUAL else unit)
     assert not A.evaluate_bundle(s, full(), [send(), platform()], trusted={ACK}).auto
     for it in [send("快递单号出来了"), send("未知承诺"), send("货盘", verified_waybill=False), order(s, loan=True),
                order(s, command="create-again"), order(s, hats=6, name="large"), order(s, lines=[]), order(s, hats=3, name="partial"),
@@ -279,3 +280,14 @@ def test_visual_approval_requires_exact_bytes_standard_terms_and_no_issues(tmp_p
     assert A.evaluate_bundle(s, full(), [it], trusted={"office.sheet_clean"}).auto
     it["payload"]["files"][0]["sha256"] = "b" * 64
     assert not A.evaluate_bundle(s, full(), [it], trusted=T.UNITS).auto
+
+
+@pytest.mark.parametrize("words", ["纯棉有货，够卖", "均码到手 99", "纯棉还有2顶", "头围没问题，佣金20%", "材质羊毛，售价一百元",
+                                   "这款均码，直播间给你358", "纯棉，仓里有五十", "纯棉，供货充足"])
+def test_a_qa_label_cannot_authorize_inventory_or_price_promises(tmp_path, words):
+    settings = env(tmp_path, hold_words=[])
+    item = send(words)
+    assert A.owner_only(item, settings)
+    assert not A.unit_of(settings, item)
+    assert not A.evaluate_bundle(settings, full(), [item], trusted=T.UNITS).auto
+    assert not A.split_l0(settings, full(), [item], decisions=1, trusted=T.UNITS)

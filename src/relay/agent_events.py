@@ -510,6 +510,9 @@ class AgentEvents:
     def answer(self, query: dict, client: str = "") -> tuple[int, dict]:
         """``(status, body)`` of a GET /relay/events (see the module's text); long-polls up to ``wait`` seconds."""
         identity = {"source_id": self.source_id} if query.get("source") == ["1"] else {}
+        if query.get("probe") == ["1"] and identity:
+            # An authenticated capability check must not reset silence detection or consume a page.
+            return (503, {"error": "stopping"}) if self.closed else (200, {**identity, "probe": True})
         after = _number(query, "after", 0, 0, 2 ** 62)
         wait = _number(query, "wait", 0.0, 0.0, WAIT_MAX, float)
         limit = _number(query, "limit", LIMIT_DEFAULT, 1, LIMIT_MAX)

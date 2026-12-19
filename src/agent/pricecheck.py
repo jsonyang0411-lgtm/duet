@@ -156,14 +156,19 @@ def _dy(api, cfg, run, uid, item, now, layers, campaigns):
     return bound["skus"], end, channel, pct, record
 
 
+def channel_net(raw, pct):
+    """Channel price in fen, instant discount rounded up to a whole yuan."""
+    cut = int((Decimal(raw) * pct / 10000).to_integral_value(rounding=ROUND_CEILING)) * 100 if pct else 0
+    return _fen(raw - cut)
+
+
 def _dy_price(channel, sku, code):
     skus, end, ident, pct, record = channel
     entry = _one([k for k in skus if k.get("id") == sku], "该达人对应规格的抖音渠道价")
     if entry.get("code") and entry["code"].strip().upper() != code:
         raise Unclear("抖音渠道规格商家编码与目录不符")
     raw = _fen(entry.get("priceFen"))
-    cut = int((Decimal(raw) * pct / 10000).to_integral_value(rounding=ROUND_CEILING)) * 100 if pct else 0
-    return _fen(raw - cut), end, (ident, raw, str(pct), record)
+    return channel_net(raw, pct), end, (ident, raw, str(pct), record)
 
 
 def _wx(api, cfg, run, appid):

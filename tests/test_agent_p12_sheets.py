@@ -11,7 +11,7 @@ and tests/test_assistant_returns.py; every name and code is invented.
 """
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -84,15 +84,16 @@ def test_a_pictures_first_choice_is_its_best_ranked_hat_of_hers_by_code_before_s
     assert tool.atlas_best(result, letters) == {"1": "A", "2": "C"}
 
 
-def test_the_atlas_lines_name_every_page_the_letters_and_the_green_frames_as_the_agent_finds_them(tool):
+@pytest.mark.parametrize("root", [PurePosixPath("/x"), PureWindowsPath("C:/x")], ids=["posix", "windows"])
+def test_the_atlas_lines_name_every_page_the_letters_and_the_green_frames_as_the_agent_finds_them(tool, root):
     mapping = {"letters": {"A": {"code": "A7TEST0001-F", "colour": "米白"}, "B": {"code": "A7TEST0002-F"}},
                "best": {"2": "B", "1": "A"}}
-    pages = [Path("/x/atlas-1.jpg"), Path("/x/atlas-2.jpg")]
+    pages = [root / "atlas-1.jpg", root / "atlas-2.jpg"]
     lines = tool.atlas_lines(pages, mapping, "")
     assert lines[0].startswith(f"退样图鉴：{pages[0]}（第 1/2 页；只给店主看")
     assert lines[1].startswith(f"退样图鉴：{pages[1]}（第 2/2 页；") and "「退样 1A 2C」" in lines[1]
     assert lines[2:] == ["  图鉴上的字母：A A7TEST0001-F 米白；B A7TEST0002-F", "  绿框（图库的首选）：第 1 张 → A；第 2 张 → B"]
-    assert [m[1] for m in assist_tools._SHEET.findall("\n".join(lines))] == [str(page) for page in pages]
+    assert [m[1] for m in assist_tools._SHEET.findall("\n".join(lines))] == [str(p) for p in pages]
     assert tool.atlas_lines([], {}, "她的单里没有带编码的帽子") == ["退样图鉴：没做（她的单里没有带编码的帽子）"]
     assert tool.atlas_lines([], {}, "") == []
 

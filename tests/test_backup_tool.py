@@ -229,6 +229,18 @@ EXPECTED = sorted([
 
 # ── what goes in ────────────────────────────────────────────────────────────
 
+def test_tool_commit_in_an_export_and_a_checkout(tmp_path):
+    # Exercise both layouts even when the suite itself came from git archive.
+    assert tool.tool_commit(tmp_path) == ""
+    git = tmp_path / ".git"
+    sha = "0123456789abcdef" * 2 + "01234567"
+    write(git / "HEAD", "ref: refs/heads/main\n")
+    write(git / "refs/heads/main", sha + "\n")
+    assert tool.tool_commit(tmp_path) == sha[:12]
+    write(git / "HEAD", sha + "\n")
+    assert tool.tool_commit(tmp_path) == sha[:12]
+
+
 def test_a_backup_holds_every_part_with_chinese_names_and_its_manifest_counts(world):
     assert world.run() == 0
     assert world.zips() == ["webot-backup-20261120-043000.zip"]
@@ -245,7 +257,10 @@ def test_a_backup_holds_every_part_with_chinese_names_and_its_manifest_counts(wo
     assert m["complete"] is True and m["problems"] == [] and m["zip"] == "webot-backup-20261120-043000.zip"
     assert m["created"] == "2026-11-20T04:30:00+08:00"
     assert m["host"] == socket.gethostname()
-    assert re.fullmatch(r"[0-9a-f]{12}", m["commit"])     # (this worktree's commit)
+    if (ROOT / ".git").exists():  # checkout or linked worktree
+        assert re.fullmatch(r"[0-9a-f]{12}", m["commit"])
+    else:  # an exported source tree has no local HEAD
+        assert m["commit"] == ""
     assert m["sources"] == {"bot_dir": str(world.bot), "workspace": str(world.ws), "relay_home": str(world.relay),
                             "config": str(world.base / "backup.json")}
     parts = {p["id"]: p for p in m["parts"]}

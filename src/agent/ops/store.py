@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .. import sample_orders
 from ..phones import mask_phones
 
 MAX_AGE_SEC = 24 * 3600.0          # (proposals.MAX_AGE_SEC: a proposal older than this can no longer be approved)
@@ -121,7 +122,17 @@ class OpsStore:
 
     def bundle(self, bundle: int) -> List[Dict[str, Any]]:
         cols = ", ".join(ITEM_COLUMNS)
-        return [_item(r) for r in self._rows(f"SELECT {cols} FROM items WHERE bundle = ? ORDER BY n", int(bundle))]
+        items = [_item(r) for r in self._rows(f"SELECT {cols} FROM items WHERE bundle = ? ORDER BY n", int(bundle))]
+        for item in items:
+            if item["payload"].get("replaces_samples"):
+                item["lines"].insert(0, sample_orders.replacement_notice(item))
+            if item["kind"] == "send" and item["state"] == "proposed":
+                rows = self._rows("SELECT i.bundle,i.n,i.state FROM sample_replies s JOIN items i ON i.id=s.ordering "
+                                  "WHERE s.reply=? ORDER BY i.id", item["id"])
+                notice = sample_orders.note(rows)
+                if notice:
+                    item["lines"].insert(0, notice)
+        return items
 
     def item(self, item_id: int) -> Optional[Dict[str, Any]]:
         cols = ", ".join(ITEM_COLUMNS)

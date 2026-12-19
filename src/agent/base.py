@@ -100,6 +100,9 @@ class Ctx:
     read_links: set = field(default_factory=set)  # links seen in this turn, never from a page
     read_tables: Dict[str, bytes] = field(default_factory=dict)  # delivered tables and their hashes
     input_versions: dict = field(default_factory=dict)  # trusted input references for this turn
+    revises_send: tuple = ()  # original (bundle, n) from the operator's explicit edit, never from model args
+    shared_uids: set = field(default_factory=set)  # current, exact dossier reads only
+    shared_request: str = ""  # this operator turn only, never a tool argument
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
 

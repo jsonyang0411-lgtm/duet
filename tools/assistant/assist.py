@@ -541,8 +541,13 @@ def company_rows(env: dict, now: float, sleep: Callable[[float], None] = time.sl
             data = jst_read(env, words)
             if not data.get("rows"):
                 raise Refused("聚水潭给的寄样单列表是空的（多半是调得太快了）：看不出她最近有没有单，过一分钟再试")
-        page_rows = [r for r in data["rows"] if isinstance(r, dict)]
+        page_rows = data.get("rows")
+        if (not isinstance(page_rows, list) or not page_rows or not all(isinstance(r, dict) for r in page_rows)
+                or not isinstance(data.get("hasNext"), bool)):
+            raise Refused("聚水潭公司寄样单分页不完整，请先核对")
         rows += page_rows
+        if (not data["hasNext"] and isinstance(data.get("total"), int) and data["total"] > len(rows)):
+            raise Refused("聚水潭寄样单总数与分页不符，请先核对")
         times = [platforms.jst_time(r.get("applyTime")) for r in page_rows]
         times = [t for t in times if t is not None]
         if not data.get("hasNext") or (times and min(times) < now - RECENT_DAYS * 86400):
@@ -5207,24 +5212,54 @@ def tool_checks(kind: str, ids: list, now: float) -> tuple:
     return blocks, recent
 
 
-def jst_recent(rows: list, platform: str, ids, now: float) -> list:
-    """Orders for her (on her ``platform``, her account one of ``ids``; never by nickname) applied within RECENT_DAYS and
-    not cancelled, among the company's newest orders (``company_rows``: every sub-account's), ``{"token", "line"}``."""
-    platform = str(platform or "").upper()
+def jst_recent(company, action, ids, now, rows, cfg, *, exclude=""):
+    """Fresh company-wide list, including other subaccounts' pending orders. Compare merchant codes, not titles."""
+    platform = action["creator_platform"].upper()
+    shop = action["cost_shop"] if action["shop"] == "erp" else action["shop"]
+    shop_id = str((cfg.get("jst_shops") or {}).get(shop) or "")
+    wanted = {r["code"].upper() for r in rows}
     ids = {str(i).casefold() for i in ids}
+    if not shop_id or not wanted or not ids:
+        raise Refused("无法核对店铺、达人或款色码，先查原单")
     out = []
-    for row in rows:
+    for row in company:
         info = platforms.mine_sample_info(row)
-        if info is None or info.get("status") == "DELETED":
-            continue
-        daren = info.get("daren") or {}
-        if daren.get("platform") != platform or str(daren.get("platform_no") or "").casefold() not in ids:
+        if not info:
+            raise Refused("聚水潭列表缺少有效单号，无法排除重复")
+        if info["order_no"] == exclude or info.get("status") == "DELETED":
             continue
         applied = info.get("applied_at")
-        if applied is not None and now - applied <= RECENT_DAYS * 86400:
-            out.append({"token": info["order_no"], "line": f"聚水潭里 {when(applied)} 有一张给她的寄样单 {info['order_no']}"
-                        f"（{draft_context.STATUS_WORDS.get(info.get('status'), info.get('status') or '状态不明')}）"})
+        if applied is not None and now - applied > RECENT_DAYS * 86400:
+            continue
+        daren = info.get("daren") or {}
+        if daren.get("platform") and daren["platform"] != platform:
+            continue
+        account = daren.get("platform_no")
+        if not account or not daren.get("platform"):
+            raise Refused("聚水潭列表缺少平台或达人账号，无法排除重复")
+        if account.casefold() not in ids:
+            continue
+        store = row.get("shop")
+        if not isinstance(store, dict) or not store.get("shopId") or applied is None:
+            raise Refused("近期同达人订单缺店铺或时间，先核对原单")
+        if str(store["shopId"]) != shop_id:
+            continue
+        items = platforms.sample_items(row)
+        if not items or any(not i["code"] for i in items):
+            raise Refused("近期同店同达人订单款色码或数量不全，先核对原单")
+        goods = sorted((i["code"].upper(), i["count"]) for i in items)
+        overlap = wanted.intersection(code for code, qty in goods)
+        if overlap:
+            status = draft_context.STATUS_WORDS.get(info.get("status"), info.get("status") or "状态不明")
+            out.append({"token": info["order_no"], "contents": digest([shop_id, goods]),
+                        "line": f"聚水潭里 {when(applied)} 同店寄样单 {info['order_no']}（{status}），"
+                                f"重合款色码 {'、'.join(sorted(overlap))}"})
     return out
+
+
+def company_matches(env, action, ids, rows, exclude=""):
+    now = time.time()
+    return jst_recent(company_rows(env, now), action, ids, now, rows, env["cfg"], exclude=exclude)
 
 
 def merge_recent(*groups) -> list:
@@ -5319,6 +5354,21 @@ def what_lines(kind: str, action: dict, rows: list, catalog: Optional[dict], cfg
     return [f"要做的：{label(kind)}"] + [f"  {d['label']}：{d['value']}" for d in platforms.describe(action, entry)]
 
 
+def sample_identity(action, again, cfg):
+    """Resolved order, independent of preview time, row order, display titles and photo paths."""
+    goods = []
+    for item in action["items"]:
+        if "skus" in item:
+            goods.extend((item["item_id"], sku["sku_id"], sku.get("code") or sku["sku_id"], sku["qty"]) for sku in item["skus"])
+        else:
+            goods.append(("erp", item["code"], item["qty"]))
+    who = [action["creator_platform"], action.get("creator_uid"), (action.get("creator_account") or "").lower()]
+    shops = cfg.get("jst_shops") or {}
+    delivery = [action["receiver"], action["shop"], shops.get(action["shop"]), action.get("cost_shop"),
+                shops.get(action.get("cost_shop")), action["logistics"]]
+    return {"order": digest([who, delivery, sorted(goods)]), "after": digest(sorted(again))}
+
+
 def sample_digest(action, cfg):
     if action.get("shop") == "erp":
         return digest([action, cfg.get("jst_shops", {}).get(action["cost_shop"]), action["logistics"]])
@@ -5332,7 +5382,12 @@ def service_problem(code, cfg, reported):
     name = SERVICE_NAMES.get(code, "")
     if code not in {c.upper() for c in cfg.get("jst_logistics", [])}:
         return f"缺少指定快递 {code} {name}，请核对本机服务，不能替换"
-    if not reported or reported[0] != code or not reported[1] or reported[1] == "None" or name not in reported[1]:
+    label = reported[1] if reported and len(reported) == 2 and reported[0] == code else None
+    # 聚水潭的电商服务有两种显示名。仅对这个代码认这两个全名，不模糊匹配其他顺丰服务。
+    matches = isinstance(label, str) and label.strip() not in ("", "None")
+    if matches:
+        matches = label.strip() in (name, "顺丰速运_电商") if code == "SF.DIANSHNAG" else name in label
+    if not matches:
         return f"快递代码或服务名称未核实，要求 {code} {name}，保留草稿待核对"
     return ""
 
@@ -5379,8 +5434,7 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     recent_jst, jst_why = [], ""
     if kind == SAMPLE and ready:
         try:                                              # (its own short hold: never the preview's and this together)
-            company = locked(env, lambda: company_rows(env, now))
-            recent_jst = jst_recent(company, action["creator_platform"], every, now)
+            recent_jst = locked(env, lambda: company_matches(env, action, every, rows))
         except Refused as e:
             jst_why = str(e)
     sheet = make_sheet(env, pairs) if pairs else (None, [], "")
@@ -5409,8 +5463,12 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     record = {"v": 2, "fp": "", "full": "", "at": now, "kind": kind, "mode": mode, "spec_hash": sample_digest(action, cfg),
               "run": block.get("run") or {}, "verdict": block.get("verdict"), "ids": [id_hash(i) for i in every],
               "also_ids": also, "again": again_tokens if again else [], "can_make": can_make}
+    if kind == SAMPLE:
+        record["overlaps"] = {r["token"]: r["contents"] for r in recent_jst}
+        record["sample_identity"] = sample_identity(action, record["again"], cfg)
+        record["sample_identity"]["after"] = digest([record["again"], record["overlaps"]])
     full = digest({"spec_hash": record["spec_hash"], "run": record["run"], "verdict": record["verdict"], "mode": mode,
-                   "again": record["again"], "previewed_at": block.get("previewed_at"), "at": now})
+                   "again": record["again"], "identity": record.get("sample_identity"), "previewed_at": block.get("previewed_at"), "at": now})
     record["fp"], record["full"] = full[:12], full
     if kind in WRITABLE:
         save_record(record)
@@ -5556,6 +5614,9 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
         raise Refused("单子在预览以后改过了（或者不是预览的那一份）：重新预览再给人看")
     if not record.get("can_make") or record.get("verdict") != "ready":
         raise Refused("预览的时候就不能建：先处理预览说的问题，再预览一次")
+    if kind == SAMPLE and (not isinstance(record.get("overlaps"), dict)
+                           or record.get("sample_identity", {}).get("order") != sample_identity(action, [], env["cfg"])["order"]):
+        raise Refused("店铺或寄样内容已变化，或预览缺少店铺依据，请重新预览")
     ids = sorted({*creator_ids(action), *(str(i) for i in record.get("also_ids") or [])})
     allowed = set(record.get("again") or [])
     say(*what_lines(kind, action, rows, env["catalog"], env["cfg"]))
@@ -5572,8 +5633,10 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
         if blocks:
             raise Refused("不建：" + "；".join(blocks))
         if kind == SAMPLE:                               # 聚水潭's own word: every sub-account's newest orders
-            recent = merge_recent(recent, trecent, jst_recent(company_rows(env, now), action["creator_platform"], ids,
-                                                              now))
+            matches = company_matches(env, action, ids, rows)
+            recent = merge_recent(recent, trecent, matches)
+            if {r["token"]: r["contents"] for r in matches if r["token"] in allowed} != record["overlaps"]:
+                raise Refused("原寄样单的款色或数量已变，请核实后重新 preview-again")
             new = [item for item in recent if item["token"] not in allowed]
             if new and not again:
                 raise Refused(f"不建：{RECENT_DAYS} 天内她已经有寄样单（" + "；".join(i["line"] for i in new) + "）。"
@@ -5605,6 +5668,19 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
             out["after"] = locked(env, lambda: platforms.sample_statuses(env["cfg"], [made], gap=GAP_SEC), wait=wait)
         except Exception as e:
             out["after"] = {"stopped": {"message": type(e).__name__}}
+    conflict = ""
+    if made:
+        try:
+            time.sleep(GAP_SEC)
+            after = locked(env, lambda: company_matches(env, action, ids, rows, made), wait=wait)
+            collisions = [r["token"] for r in after if r["token"] not in allowed
+                          or r["contents"] != record["overlaps"].get(r["token"])]
+            if set(record["overlaps"]) - {r["token"] for r in after}:
+                conflict = "提交后未查到预览中的原寄样单，请核对原单和新单"
+            if collisions:
+                conflict = "提交后发现同店同达人重合款色订单 " + "、".join(collisions) + "，请核对两边单据"
+        except Exception:
+            conflict = "提交后未能完整复查公司寄样单，请在后台核对"
     try:
         worker.save_platform_log({"id": f"assistant-{fp}"}, record_out)
     except Exception:                                    # (the write is done: its log changes nothing)
@@ -5618,8 +5694,11 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
     written = "made" if partial or outcome in DONE else platforms.written_state(record_out)
     written = {"verified": "made"}.get(written, written)
     remember({"at": time.time(), "fp": fp, "key": key, "kind": kind, "ids": [id_hash(i) for i in ids], "again": again,
-              "outcome": outcome, "written": written, "order_no": made or created.get("return_order_no") or ""})
+              "outcome": outcome, "written": "unknown" if conflict else written, "order_no": made or created.get("return_order_no") or ""})
     _STATE["started"] = None
+    if conflict:
+        say("", f"结果待核对：{conflict}。寄样单号：{made}。不要再建、自动撤单或重试。核实后再 settle {key[:8]}。")
+        return 1
     say("", f"结果：{platforms.outcome_text(outcome)}（{outcome}）")
     for step in record_out.get("steps") or []:
         say(f"  {step.get('label')}：{platforms.outcome_text(step.get('outcome') or '') or '—'}")

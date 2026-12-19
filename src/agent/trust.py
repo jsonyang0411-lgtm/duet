@@ -23,6 +23,7 @@ UNITS = {
     "platform.xhs_plan_std": "小红书计划与券", "platform.dy_link_std": "抖店佣金与渠道品",
     "office.sheet_clean": "自检表格",
 }
+MANUAL = frozenset(u for u in UNITS if u.startswith(("order.", "platform.")))
 OK, MODIFIED, REJECTED, FAILED = "approved_as_is", "modified", "rejected", "exec_failed"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trust_levels (
@@ -117,9 +118,10 @@ class Trust:
             if previous["outcome"] != OK or outcome not in (MODIFIED, REJECTED):
                 return
             unit, automatic = previous["unit"], previous["automatic"]
-            db.execute("DELETE FROM trust_samples WHERE item=?", (item,))
-        if unit not in UNITS:
+        if unit not in UNITS or unit in MANUAL:
             return
+        if previous:
+            db.execute("DELETE FROM trust_samples WHERE item=?", (item,))
         db.execute("INSERT INTO trust_samples(item,unit,outcome,automatic,at) VALUES(?,?,?,?,?)",
                    (item, unit, outcome, int(automatic), self.clock()))
         level = db.execute("SELECT * FROM trust_levels WHERE unit=?", (unit,)).fetchone()
@@ -174,13 +176,13 @@ class Trust:
 
     def allowed(self):
         with self.transaction() as db:
-            return {r[0] for r in db.execute("SELECT unit FROM trust_levels WHERE phase='auto'") if r[0] in UNITS}
+            return {r[0] for r in db.execute("SELECT unit FROM trust_levels WHERE phase='auto'") if r[0] in UNITS and r[0] not in MANUAL}
 
     def authorize(self, db, item, schedule=None):
         """Called inside the same transaction that claims execution. A revoked permission wins."""
         self._sync(db)
         unit = autonomy.unit_of(self.settings, item)
-        if unit not in UNITS or not db.execute("SELECT 1 FROM trust_levels WHERE unit=? AND phase='auto'", (unit,)).fetchone():
+        if unit not in UNITS or unit in MANUAL or not db.execute("SELECT 1 FROM trust_levels WHERE unit=? AND phase='auto'", (unit,)).fetchone():
             return False
         db.execute("INSERT INTO trust_attempts(item,unit,schedule) VALUES(?,?,?)", (item["id"], unit, schedule))
         return True
@@ -213,6 +215,8 @@ class Trust:
             if verb == "降级":
                 self._reset(db, unit)
                 return f"{unit} 已降级为 L2 人工审批。"
+            if unit in MANUAL:
+                return f"{unit} 固定为 L2，须逐次人工审批，不能转正。"
             if level["phase"] != "pending" or verb not in ("同意转正", "拒绝转正"):
                 return f"{unit} 没有待确认的转正申请，权限未变。"
             if verb == "拒绝转正":
@@ -230,7 +234,7 @@ class Trust:
         with self.transaction() as db:
             levels = dict(db.execute("SELECT unit,phase FROM trust_levels"))
             for unit, label in UNITS.items():
-                phase = levels[unit]
+                phase = "manual" if unit in MANUAL else levels[unit]
                 level = ("L0" if unit.startswith(("send.", "office.")) else "L1") + "自动" if phase == "auto" else (
                     "L2待转正" if phase == "pending" else "L2人工")
                 lines.append(f"{label} {unit}｜{level} {_rate(self._rows(db, unit))}")
@@ -252,6 +256,8 @@ class Trust:
             out = []
             for row in db.execute("SELECT * FROM trust_notices ORDER BY id"):
                 unit, reason = row["unit"], row["reason"]
+                if unit in MANUAL and not reason:
+                    continue
                 if reason:
                     text = f"【自动熔断】{UNITS[unit]} {unit} 已降级为 L2 人工审批。{reason}。"
                 else:

@@ -408,7 +408,7 @@ def _source_problem(source, path: Path) -> str:
     return ""
 
 
-def check(relay: Relay, *, preflight: Optional[Path] = None) -> Tuple[List[str], List[str], str]:
+def check(relay: Relay, *, preflight: Optional[Path] = None, probe=False, reconcile=False) -> Tuple[List[str], List[str], str]:
     """``(lines to print, problems, admin_ref)``: is the bot there, with the three features and the operator's chat."""
     try:
         health = relay.health(source=True) if preflight is not None else relay.health()
@@ -426,6 +426,17 @@ def check(relay: Relay, *, preflight: Optional[Path] = None) -> Tuple[List[str],
         problems.append("机器人说不出店主的聊天是哪一个（它的 ADMIN_WXID 没写，或者「读聊天」的设置不让读它）：我不知道把话发给谁、也不知道哪一句是店主说的")
     if preflight is not None:
         problem = _source_problem(agent.get("source_id"), preflight)
+        if reconcile:
+            try:
+                old = checked_state(json.loads(preflight.read_text(encoding="utf-8")))
+                problem = "" if old["cursor"] is not None else "旧游标缺失，停止补扫，请核对原状态。"
+            except (OSError, ValueError):
+                problem = "补扫需保留原收件状态，文件缺失或损坏请先核账。"
+        if probe and not problem:
+            try:
+                relay.probe_source(agent)
+            except RelayError as exc:
+                problem = str(exc)
         if problem:
             problems.append(problem)
         else:
@@ -440,6 +451,7 @@ def check(relay: Relay, *, preflight: Optional[Path] = None) -> Tuple[List[str],
 class RunContext:
     """Mutable per-run state.  A worker's notices and marks never live on the shared Watcher itself."""
     hat_scope: str = ""
+    revises_send: tuple = ()
     notices: List[Tuple[str, List[str]]] = field(default_factory=list)
     marks_q: List[Tuple[str, str, str]] = field(default_factory=list)
     marking: Dict[str, str] = field(default_factory=dict)
@@ -3023,7 +3035,7 @@ class Watcher(ConsoleDoor, Marking):
         feedback = ("", "")                                          # (P14 补: the reason of his 「取消 N 口径不对」)
         if self.proposals and not note and not _is_approval_line(line) and not req.greeting(line):
             with self.proposals._mutex:
-                req.observe(self.proposals._db, "owner")
+                req.observe_owner(self.proposals._db, line)
         if self.reflector and not note:
             for part in line.get("batch") or [line]:
                 if part.get("kind") == "text":
@@ -3142,8 +3154,10 @@ class Watcher(ConsoleDoor, Marking):
                     if self.hats:
                         context.hat_scope = session.ctx.hat_scope = sheetseen.key_of(
                             session.id, "operator", [str(session.ctx.turn + 1)])
+                    session.ctx.revises_send = context.revises_send
                     out = session.turn(said, images)
-                finally:                                            # (numbers only, taken under the lock: the next turn starts them again)
+                finally:
+                    session.ctx.revises_send = ()
                     if context.meter is not None and session.last_handled is None:
                         context.meter.took(session.stats)
                     taken = self.ops_wechat_after(settled, session.last_handled is not None, said, *feedback)
@@ -3442,9 +3456,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -X utf8 -m src.agent.watch", description="店里的助手（微信这一扇门）")
     ap.add_argument("--config", help="config.json 的路径（默认 <home>/config.json）")
     ap.add_argument("--check", action="store_true", help="只看机器人那边的事件、发送、读聊天开了没有，不开始看")
+    ap.add_argument("--preflight", action="store_true", help="额外验证两个接口的来源，不进行事件轮询")
+    ap.add_argument("--reconcile-only", action="store_true", help="仅供获准迁移时隔离补扫，保持暂停，不执行旧批准")
     ap.add_argument("--chat", metavar="NAME_OR_REF", help="现在就看这一个聊天（一次），不等事件；另一个窗口在看微信时不行")
     ap.add_argument("--force", action="store_true", help="和 --chat 一起：另一个窗口在看微信也照看（它停着、或者你清楚自己在做什么时才用）")
     args = ap.parse_args(argv)
+    if args.reconcile_only and (args.chat or args.check or args.preflight):
+        ap.error("--reconcile-only 不能与其他模式一起使用")
     if args.force and not args.chat:
         ap.error("--force 只和 --chat 一起用")
     try:
@@ -3456,8 +3474,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as e:
         print(f"装不起来：{type(e).__name__}: {e}", file=sys.stderr)
         return 1
-    lines, problems, _ = check(relay, preflight=settings.agent_home / "watch.json" if args.check else None)
-    if args.check:
+    lines, problems, admin = check(relay, preflight=settings.agent_home / "watch.json",
+                                   probe=not args.check or args.preflight, reconcile=args.reconcile_only)
+    if args.check or args.preflight:
         print("\n".join(lines + [f"问题：{p}" for p in problems]))
         return 1 if problems else 0
     if problems:
@@ -3468,12 +3487,38 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("另一个窗口已经在看微信了（同一个 agent 目录只能有一个）。" + ("要照看这一个聊天，先停掉它，或者加 --force。" if args.chat else ""),
               file=sys.stderr)
         return 1
-    module = _proposals_module()
+    execution = TryLock(Path(settings.agent_home) / "execute.lock")
     try:
+        if args.reconcile_only and not execution.acquire():
+            raise RelayError("仍有执行实例，请停写后再补扫。")
+        module = _proposals_module()
         watcher = Watcher(settings, relay, registry, Client(settings), module.Proposals(settings) if module else None,
-                          save=not (args.chat and args.force), keep_mail=bool(args.chat),         # (a look by hand with the lock saves its marks; --force saves nothing)
-                          ships=None if args.chat else ships_mod.Ships(settings),
-                          sitesubs=None if args.chat else sites_mod.SiteSubmissions(settings))
+                          save=not (args.chat and args.force), keep_mail=bool(args.chat or args.reconcile_only),         # (a look by hand with the lock saves its marks; --force saves nothing)
+                          ships=None if args.chat or args.reconcile_only else ships_mod.Ships(settings),
+                          sitesubs=None if args.chat or args.reconcile_only else sites_mod.SiteSubmissions(settings))
+        if args.reconcile_only:
+            try:
+                watcher.admin_ref = admin
+                watcher._recover_feed("迁移补扫，待核账")
+                watcher.state["last_ok"] = 0
+                watcher._save()
+                if watcher._save_misses or watcher.proposals is None:
+                    raise RelayError("不能保存暂停状态，停止补扫")
+                watcher._quarantine()
+                watcher._receive(relay.events(watcher.state["cursor"] or 0, 0, EVENTS_LIMIT))
+                if not watcher.state["last_ok"] or watcher._save_misses:
+                    raise RelayError("补扫未完，请保持暂停，重新核对来源及游标后再补扫")
+                print("本轮只读补扫已结束，仍暂停，请停实例核账。")
+                return 0
+            finally:
+                with contextlib.ExitStack() as handles:
+                    if watcher.proposals is not None:
+                        handles.callback(watcher.proposals._db.close)
+                    if watcher.sched is not None:
+                        handles.callback(watcher.sched._db.close)
+                    if watcher.ops_store is not None:
+                        handles.callback(watcher.ops_store.close)
+                    watcher.shutdown()
         watcher.start()
         if args.chat:
             if not watcher.run_now(find_chat(relay, args.chat)):
@@ -3491,6 +3536,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(str(e), file=sys.stderr)
         return 1
     finally:
+        execution.release()
         lock.release()
 
 

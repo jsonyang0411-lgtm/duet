@@ -6,6 +6,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import time
 from contextlib import closing, ExitStack
 from pathlib import Path
 
@@ -27,26 +28,45 @@ def digest(path):
     return h.hexdigest()
 
 
-def inventory(root):
+def inventory(root, *, skip_manifest=False):
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("缺少目录或路径异常")
     result = {}
     for path in root.rglob("*"):
         if path.is_symlink():
             raise ValueError("快照不能包含链接")
-        if path.is_file() and path != root / "manifest.json":
+        if path.is_file() and not (skip_manifest and path == root / "manifest.json"):
             result[path.relative_to(root).as_posix()] = digest(path)
     return result
 
 
-def verify(root):
+GATEWAY = ("relay.db", "agent_events.db", "agent_send.db")
+
+
+def verify(root, *, full=False):
     if not (root / "platform/ledger").is_dir() or (root / "manifest.json").is_symlink():
         raise ValueError("缺少执行账或清单异常")
     files = json.loads((root / "manifest.json").read_text("utf-8"))
-    if inventory(root) != files or not all("agent/" + name in files for name in (*DATABASES, *STATE)):
+    if inventory(root, skip_manifest=True) != files or not all("agent/" + name in files for name in (*DATABASES, *STATE)):
         raise ValueError("快照不完整或校验不符")
     for name in STATE:
         json.loads((root / "agent" / name).read_text("utf-8"))
-    for name in DATABASES:
-        with readonly(root / "agent" / name) as db:
+    databases = [root / "agent" / name for name in DATABASES]
+    if full or "machine/point.json" in files:
+        required = {"gateway/" + name for name in GATEWAY} | {"machine/config.json", "machine/point.json"}
+        if not required.issubset(files):
+            raise ValueError("缺少网关、配置或停写记录")
+        for name in ("point.json", "config.json"):
+            if not isinstance(json.loads((root / "machine" / name).read_text("utf-8-sig")), dict):
+                raise ValueError("本机配置或停写记录格式错误")
+        databases.extend(root / "gateway" / name for name in GATEWAY)
+        if not (root / "gateway/agent_send_uploads").is_dir():
+            raise ValueError("缺少网关上传目录")
+        for name, table in zip(GATEWAY, ("relay_jobs", "agent_events", "agent_sends")):
+            with readonly(root / "gateway" / name) as db:
+                db.execute(f"SELECT 1 FROM {table} LIMIT 1")
+    for path in databases:
+        with readonly(path) as db:
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise ValueError("数据库校验失败")
     with readonly(root / "agent/agent.db") as db:
@@ -72,13 +92,16 @@ def attachments(db):
             yield from json.loads(files)
 
 
-def snapshot(home, target, workspace=None, assets=None, sheets=None):
+def snapshot(home, target, workspace=None, assets=None, sheets=None, *, relay_db=None, local_settings=None):
     agent = home / "agent"
     workspace = workspace or agent / "workspace"
     ledger = home / "platform/ledger"
     if not agent.is_dir() or not ledger.is_dir():
         raise ValueError("缺少助手目录或执行账")
-    if home.resolve() in target.resolve().parents:
+    if local_settings and not relay_db:
+        raise ValueError("附加设置仅随全库快照保存")
+    roots = [p for p in (home, workspace, assets, sheets, local_settings, relay_db.parent if relay_db else None) if p]
+    if any(p.resolve() in target.resolve().parents for p in roots):
         raise ValueError("快照必须独立保存")
     with ExitStack() as stack:
         for name in ("watch.lock", "execute.lock"):
@@ -86,11 +109,41 @@ def snapshot(home, target, workspace=None, assets=None, sheets=None):
             if not lock.acquire():
                 raise RuntimeError("仍有写入实例")
             stack.callback(lock.release)
-        target.mkdir(mode=0o700)
         dest = target / "agent"
+        sources = [(agent / name, dest / name) for name in DATABASES]
+        if relay_db:
+            sources.append((relay_db, target / "gateway/relay.db"))
+            sources.extend((relay_db.with_name(name), target / "gateway" / name) for name in GATEWAY[1:])
+            if len({p.resolve() for p, _ in sources}) != len(sources):
+                raise ValueError("网关主库和事件库必须独立")
+        # Reserve all SQLite writers before reading any database. Backup from separate read-only handles.
+        for path, _ in sources:
+            if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+                raise ValueError("缺少数据库或路径异常")
+            guard = stack.enter_context(closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)))
+            guard.execute("BEGIN IMMEDIATE")
+        target.mkdir(mode=0o700)
         dest.mkdir()
-        for name in DATABASES:
-            with readonly(agent / name) as source, closing(sqlite3.connect(dest / name)) as out:
+        frozen = {agent / name: digest(agent / name) for name in STATE}
+        original_ledger = inventory(ledger)
+        if relay_db:
+            machine = target / "machine"
+            machine.mkdir()
+            (target / "gateway").mkdir()
+            uploads = relay_db.with_name("agent_send_uploads")
+            original_uploads = inventory(uploads)
+            shutil.copytree(uploads, target / "gateway/agent_send_uploads", symlinks=True)
+            config = home / "config.json"
+            if config.is_symlink() or not config.is_file():
+                raise ValueError("缺少本机配置")
+            frozen[config] = digest(config)
+            shutil.copyfile(config, machine / "config.json")
+            (machine / "point.json").write_text(json.dumps({"stopped_at": time.time(), "databases": len(sources)}), "utf-8")
+            if local_settings:
+                original_settings = inventory(local_settings)
+                shutil.copytree(local_settings, machine / "settings", symlinks=True)
+        for path, copy in sources:
+            with readonly(path) as source, closing(sqlite3.connect(copy)) as out:
                 source.backup(out)
                 out.execute("PRAGMA journal_mode=DELETE")
         for name in STATE:
@@ -114,17 +167,29 @@ def snapshot(home, target, workspace=None, assets=None, sheets=None):
                 shutil.copyfile(source, copy)
                 if entry.get("sha256") and digest(copy) != entry["sha256"]:
                     raise ValueError("附件与预览不一致")
-        (target / "manifest.json").write_text(json.dumps(inventory(target), sort_keys=True), "utf-8")
-        return verify(target)
+        for path, sha in frozen.items():
+            copy = dest / path.name if path.parent == agent else target / "machine" / path.name
+            if digest(path) != sha or digest(copy) != sha:
+                raise ValueError("停写期间配置或状态发生变化")
+        if original_ledger != inventory(ledger) or inventory(target / "platform/ledger") != original_ledger:
+            raise ValueError("停写期间执行账发生变化")
+        if relay_db and (original_uploads != inventory(uploads)
+                         or inventory(target / "gateway/agent_send_uploads") != original_uploads):
+            raise ValueError("停写期间网关上传目录发生变化")
+        if local_settings and (original_settings != inventory(local_settings)
+                               or inventory(machine / "settings") != original_settings):
+            raise ValueError("停写期间附加设置发生变化")
+        (target / "manifest.json").write_text(json.dumps(inventory(target, skip_manifest=True), sort_keys=True), "utf-8")
+        return verify(target, full=bool(relay_db))
 
 
-def restore(source, target):
-    verify(source)
+def restore(source, target, *, full=False):
+    verify(source, full=full)
     if source.resolve() in target.resolve().parents:
         raise ValueError("请使用独立目录")
     target.mkdir(mode=0o700)
     shutil.copytree(source, target, dirs_exist_ok=True, symlinks=True)
-    return verify(target)
+    return verify(target, full=full)
 
 
 if __name__ == "__main__":
@@ -135,6 +200,14 @@ if __name__ == "__main__":
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--sheets", type=Path)
+    parser.add_argument("--relay-db", type=Path, help="停写后的网关主库，事件库位于同目录")
+    parser.add_argument("--local-settings", type=Path, help="经核对的附加设置目录，不含活库和登录凭证")
+    parser.add_argument("--full", action="store_true", help="要求同时包含网关主库、事件库、发送库、上传目录和本机配置")
     args = parser.parse_args()
-    print(snapshot(args.source, args.target, args.workspace, args.assets, args.sheets) if args.action == "snapshot"
-          else restore(args.source, args.target))
+    if args.action == "snapshot":
+        if args.full and not args.relay_db:
+            parser.error("全库快照需要 --relay-db")
+        print(snapshot(args.source, args.target, args.workspace, args.assets, args.sheets,
+                       relay_db=args.relay_db, local_settings=args.local_settings))
+    else:
+        print(restore(args.source, args.target, full=args.full or bool(args.relay_db)))

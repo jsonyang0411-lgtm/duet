@@ -86,6 +86,9 @@ class Tools:
             text = f"（按「{str(a['creator'])[:30]}」找到的，只是名字像（{hit['why']}），确认是她再用）\n" + text
         for fact in self.store.accounts(cid):
             ctx.known.add(fact["value"])
+            if (ctx.shared_request and hit and hit["score"] >= 70 and fact["kind"] == "dy_uid"
+                    and fact["state"] in ("checked", "confirmed")):
+                ctx.shared_uids.add(fact["value"])
         return ToolResult(self.store.hide(text), untrusted=True)
 
     def update(self, ctx: Ctx, a: dict) -> ToolResult:

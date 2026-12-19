@@ -279,11 +279,11 @@ def test_a_handcard_goes_by_itself_only_when_the_renderer_found_nothing_wrong_an
 
 # ── L1: a standard order, a platform action ──
 
-def test_a_standard_sample_order_with_its_reply_is_done_in_order(tmp_path):
+def test_a_standard_sample_order_and_reply_need_the_owner(tmp_path):
     s = env(tmp_path)
-    assert verdict(s, [order(s), send()]) == ("L1", True, "ok") and verdict(s, [order(s)]) == ("L1", True, "ok")
-    assert verdict(s, [order(s, hats=5, lines=["对图单：全部 5 顶对得上"])]) == ("L1", True, "ok") and verdict(s, [order(s, logistics="zto")]) == ("L1", True, "ok")
-    assert verdict(s, [order(s, action="jst.return_order", lines=["退样单：1 件"])]) == ("L1", True, "ok")
+    assert verdict(s, [order(s), send()]) == ("L2", False, "owner_only") and verdict(s, [order(s)]) == ("L2", False, "owner_only")
+    assert verdict(s, [order(s, hats=5, lines=["对图单：全部 5 顶对得上"])]) == ("L2", False, "owner_only") and verdict(s, [order(s, logistics="zto")]) == ("L2", False, "owner_only")
+    assert verdict(s, [order(s, action="jst.return_order", lines=["退样单：1 件"])]) == ("L2", False, "owner_only")
     assert verdict(s, [order(s, lines=["帽子 2 顶"])], by="sites") == ("L2", False, "sheet_unmatched")  # P16 requires a matched sheet
 
 
@@ -297,7 +297,7 @@ def test_an_order_with_allow_repeat_always_waits_for_his_word_even_in_full_mode(
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "allow_repeat": True}), encoding="utf-8")
     assert verdict(s, [in_spec]) == ("L2", False, "allow_repeat")
     assert A.why_text("allow_repeat") == "包含她曾寄过的商品（已启用 allowRepeat）"
-    assert verdict(s, [order(s, name="spec3")]) == ("L1", True, "ok")
+    assert verdict(s, [order(s, name="spec3")]) == ("L2", False, "owner_only")
 
 
 def test_an_order_that_is_not_standard_waits_for_the_operator(tmp_path):
@@ -333,13 +333,13 @@ def test_an_order_that_is_not_standard_waits_for_the_operator(tmp_path):
     assert verdict(wide, [order(s, loan=True)]) == ("L2", False, "loan")
 
 
-def test_a_platform_action_within_the_limit_is_done_and_one_over_it_waits(tmp_path):
+def test_platform_writes_require_owner_even_within_the_limit(tmp_path):
     s = env(tmp_path)
-    assert verdict(s, [platform(20), send("老师，收到啦")]) == ("L1", True, "ok") and verdict(s, [platform(25)]) == ("L1", True, "ok")
-    assert verdict(s, [platform(None, action="dy.channel_goods", title_prefix="【测试专属】")]) == ("L1", True, "ok")
-    assert verdict(s, [platform(25, action="xhs.direct_plan", items_from="samples")]) == ("L1", True, "ok")
+    assert verdict(s, [platform(20), send("老师，收到啦")]) == ("L2", False, "owner_only") and verdict(s, [platform(25)]) == ("L2", False, "owner_only")
+    assert verdict(s, [platform(None, action="dy.channel_goods", title_prefix="【测试专属】")]) == ("L2", False, "owner_only")
+    assert verdict(s, [platform(25, action="xhs.direct_plan", items_from="samples")]) == ("L2", False, "owner_only")
     assert verdict(s, [platform(26)]) == ("L2", False, "commission_over") and verdict(s, [platform(25.5)]) == ("L2", False, "commission_over")
-    assert verdict(s, [platform("25")]) == ("L1", True, "ok") and verdict(s, [platform(True)]) == ("L2", False, "commission_unknown")
+    assert verdict(s, [platform("25")]) == ("L2", False, "owner_only") and verdict(s, [platform(True)]) == ("L2", False, "commission_unknown")
     assert verdict(s, [platform(float("nan"))]) == ("L2", False, "commission_unknown")
     assert verdict(s, [platform(20, action="wx.exclusive_price")]) == ("L2", False, "action:wx.exclusive_price")
     assert verdict(s, [platform(None, action="dy.channel_goods", price=199)]) == ("L2", False, "custom_terms")
@@ -351,18 +351,18 @@ def test_a_platform_action_within_the_limit_is_done_and_one_over_it_waits(tmp_pa
     assert verdict(s, [bad])[1] is False
     assert verdict(env(tmp_path, allow_auto_platform={"enabled": False}), [platform(20)]) == ("L2", False, "platform_off")
     assert verdict(env(tmp_path, allow_auto_platform={"max_commission_rate": 20}), [platform(21)]) == ("L2", False, "commission_over")
-    assert verdict(env(tmp_path, allow_auto_platform={"actions": ["wx.exclusive_price"]}), [platform(None, action="wx.exclusive_price")]) == ("L2", False, "nonstandard")
+    assert verdict(env(tmp_path, allow_auto_platform={"actions": ["wx.exclusive_price"]}), [platform(None, action="wx.exclusive_price")]) == ("L2", False, "owner_only")
     into = {**platform(None, action="dy.channel_goods", title_prefix="【测试专属】"),          # (2026-12-16) + the boss's 大促
             "run": {"steps": ["create", "bind"], "campaign": {"id": "7000000000000000001", "discount": 15}}}
     assert verdict(s, [into]) == ("L2", False, "campaign") and A.why_text("campaign") != "不在自动范围里"
-    assert verdict(s, [{**into, "run": {"steps": ["create", "bind"]}}]) == ("L1", True, "ok")
+    assert verdict(s, [{**into, "run": {"steps": ["create", "bind"]}}]) == ("L2", False, "owner_only")
 
 
 # ── L2 by the notice, and the three modes ──
 
-def test_only_a_notice_that_needs_a_decision_holds_the_bundle_back(tmp_path):
+def test_a_decision_notice_still_has_priority(tmp_path):
     s = env(tmp_path)
-    assert verdict(s, [order(s), send()], decisions=0) == ("L1", True, "ok")
+    assert verdict(s, [order(s), send()], decisions=0) == ("L2", False, "owner_only")
     assert verdict(s, [order(s), send()], decisions=1) == ("L2", False, "need_decision") and verdict(s, [send()], decisions=2)[2] == "need_decision"
 
 
@@ -380,7 +380,7 @@ def test_manual_does_nothing_by_itself_and_semi_is_the_door_of_before(tmp_path):
         assert (got.auto, got.reason) == (ok, why), (items, more)     # (word for word what ``can_auto_send`` says)
     assert verdict(s, [send()], semi) == ("L0", True, "ok") and verdict(s, [send(kind="group")], semi) == ("L2", False, "switch_off:group")
     assert verdict(s, [order(s), send()], semi) == ("L2", False, "too_many_items")                     # (semi never writes an order by itself)
-    assert verdict(s, [send("老师，可以改价")], semi) == ("L2", False, "nonstandard")
+    assert verdict(s, [send("老师，可以改价")], semi) == ("L2", False, "owner_only")
     assert verdict(s, [send()], {}) == ("L2", False, "switch_off:private")                             # (nothing said anywhere: semi, switches off)
 
 
@@ -473,7 +473,7 @@ class AutoDoor(Door):
         monkeypatch.setattr(S, "wall", self.clock)
         self.kw = kw
         self.begin()
-        self.graduate("send.routine_ack", "send.standard_qa", "send.waybill", "order.sample_std", "platform.dy_link_std")
+        self.graduate("send.routine_ack", "send.standard_qa", "send.waybill")
 
     def watcher(self, **kw):
         w = super().watcher(**{**self.kw, **kw})
@@ -647,23 +647,28 @@ def test_the_count_of_decisions_is_the_run_s_own_and_never_the_watcher_s(d):
     assert fresh.levels == [] and fresh.levels is not one.levels and fresh.decisions == 0
 
 
-def test_full_builds_a_standard_order_then_tells_her_in_the_cards_order(d):
+def test_full_requires_approval_before_order_or_commission_and_reply(d):
     d.operator_says("托管模式 全自动")
     d.operator_says("回执实时")
     told = len(d.told())
     d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT, "auto_ok": True})),
                          rep("建好并告诉她了")]
     d.now_look()
+    assert not d.order.ran and not d.relay.sends_to(HER)
+    assert d.told()[told].startswith(C + "确认卡 #5001")
+    d.operator_says("执行 5001")
     assert len(d.order.ran) == 1 and d.relay.sends_to(HER) == [OK_TEXT]
     assert [d.item(n=1)["state"], d.item(n=2)["state"]] == ["done", "done"] and d.item(n=1)["kind"] == "order"
-    assert d.told()[told:] == ["【已自动办】私聊「小美测试」：已建寄样单 + 已回私聊"]
+    assert d.auto()["stats"]["done"] == 0
 
     told = len(d.told())
     d.client.replies += [rep("", ("propose_platform_action", {"rate": 25})),
                          rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，收到啦", "auto_ok": True})), rep("开好了")]
     d.now_look()
+    assert not d.platform.ran and d.told()[told].startswith(C + "确认卡 #5002")
+    d.operator_says("执行 5002")
     assert len(d.platform.ran) == 1 and d.relay.sends_to(HER)[-1] == "老师，收到啦"
-    assert d.told()[told:] == ["【已自动办】私聊「小美测试」：已建定向佣金 + 已回私聊"] and d.auto()["stats"]["done"] == 2
+    assert d.auto()["stats"]["done"] == 0
 
 
 def test_a_step_that_is_not_done_stops_the_reply_after_it_and_goes_to_the_operator(d):
@@ -673,11 +678,11 @@ def test_a_step_that_is_not_done_stops_the_reply_after_it_and_goes_to_the_operat
     d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT, "auto_ok": True})),
                          rep("建好并告诉她了")]
     d.now_look()
-    said = d.told()[told:]
-    assert len(d.order.ran) == 1 and d.relay.sends_to(HER) == []                          # (she is NOT told that her sample is on its way)
-    assert said[0].startswith("自动办理未完成：\n") and "没做成：测试平台说现在不行" in said[0]
+    assert not d.order.ran and d.told()[told].startswith(C + "确认卡 #5001")
+    d.operator_says("执行 5001")
+    assert len(d.order.ran) == 1 and not d.relay.sends_to(HER)
     assert d.item(n=1)["state"] == "failed" and d.item(n=2)["state"] == "proposed"
-    assert said[1].startswith(C + "确认卡 #5001") and OK_TEXT in said[1]                   # (what is left of the card is his)
+    assert "测试平台说现在不行" in d.told()[-1]
     assert d.auto()["stats"]["done"] == 0 and d.auto()["ledger"] == []                    # (never only in a digest)
 
 
@@ -769,7 +774,7 @@ def test_the_block_holds_in_semi_too_and_for_a_group(d):
     assert d.relay.sends_to(GROUP) == ["收到老师，稍等～"]
 
 
-def test_at_night_the_order_is_still_built_and_only_the_message_waits(d):
+def test_at_night_neither_order_nor_its_message_can_go_automatically(d):
     d.operator_says("托管模式 全自动")
     d.operator_says("回执实时")
     d.at(NIGHT)
@@ -777,12 +782,11 @@ def test_at_night_the_order_is_still_built_and_only_the_message_waits(d):
     d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT, "auto_ok": True})),
                          rep("建好了")]
     d.now_look()
-    row, = d.schedule()
-    assert len(d.order.ran) == 1 and d.item(n=1)["state"] == "done" and d.relay.sends_to(HER) == []
-    assert d.told()[told:] == [f"【已自动办】私聊「小美测试」：已建寄样单 + 回复排到 {S.fmt_when(row['deliver_at'])} 后发（静默时段）"]
-    d.at(row["deliver_at"] + 1)
+    assert not d.schedule() and not d.order.ran and not d.relay.sends_to(HER)
+    assert d.told()[told].startswith(C + "确认卡 #5001")
+    d.at(MORNING + 400)
     d.step()
-    assert d.relay.sends_to(HER) == [OK_TEXT] and len(d.order.ran) == 1
+    assert not d.relay.sends_to(HER) and not d.order.ran
 
 
 def test_at_night_an_order_that_fails_schedules_no_reply(d):
@@ -793,7 +797,9 @@ def test_at_night_an_order_that_fails_schedules_no_reply(d):
     d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT, "auto_ok": True})),
                          rep("建好了")]
     d.now_look()
-    assert d.schedule() == [] and d.item(n=2)["state"] == "proposed" and d.told()[told].startswith("自动办理未完成：")
+    assert not d.order.ran and d.told()[told].startswith(C + "确认卡 #5001")
+    d.operator_says("执行 5001")
+    assert d.schedule() == [] and d.item(n=2)["state"] == "proposed" and d.item()["state"] == "failed"
     d.at(MORNING + 400)
     d.step()
     assert d.relay.sends_to(HER) == []
@@ -952,14 +958,14 @@ def test_compact_says_nothing_for_a_success_and_sums_it_up_later(d):
     told = len(d.told())
     reply(d)
     d.now_look()
-    d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，明白啦", "auto_ok": True})),
+    d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，明白啦", "auto_ok": True})),
                          rep("", ("notify_operator", {"text": "顺手看了一下：她的地址和上次一样", "level": "info"})), rep("都办好了")]
     d.step(300)
     d.now_look()
-    assert d.relay.sends_to(HER) == [OK_TEXT, "老师，明白啦"] and len(d.order.ran) == 1
+    assert d.relay.sends_to(HER) == [OK_TEXT, "老师，明白啦"] and not d.order.ran
     assert d.told()[told:] == []                                                           # (two closures and a plain report: not a word)
     assert [e["text"] for e in d.auto()["ledger"]] == [
-        "【已自动办】私聊「小美测试」：已回私聊", "【已自动办】私聊「小美测试」：已建寄样单 + 已回私聊",
+        "【已自动办】私聊「小美测试」：已回私聊", "【已自动办】私聊「小美测试」：已回私聊",
         d.auto()["ledger"][2]["text"]] and "助手说：顺手看了一下：她的地址和上次一样" in d.auto()["ledger"][2]["text"]
     d.restart()
     assert len(d.auto()["ledger"]) == 3                                                    # (kept in ``watch.json``)
@@ -972,7 +978,7 @@ def test_compact_says_nothing_for_a_success_and_sums_it_up_later(d):
     digest, = d.told()[told:]
     lines = digest.splitlines()
     assert lines[0].startswith("【自动汇总】01-16 10:00 到 12:01 自动办了 3 件（都成功，不用你动）：") and len(lines) == 4
-    assert "私聊「小美测试」：已建寄样单 + 已回私聊" in lines[2] and d.auto()["ledger"] == []
+    assert "私聊「小美测试」：已回私聊" in lines[2] and d.auto()["ledger"] == []
     d.step(7200)
     assert len(d.told()) == told + 1                                                       # (an empty ledger is no digest)
 
@@ -984,7 +990,7 @@ def test_compact_still_tells_at_once_what_needs_him(d):
     d.client.replies += [rep("", ("propose_sample_order", {})), rep("", ("propose_wechat_send", {"chat": HER, "text": OK_TEXT, "auto_ok": True})),
                          rep("建好了")]
     d.now_look()
-    assert d.told()[told].startswith("自动办理未完成：") and d.told()[told + 1].startswith(C)       # (a failure: now, not in two hours)
+    assert not d.order.ran and d.told()[told].startswith(C)       # (a failure: now, not in two hours)
     told = len(d.told())
     d.client.replies += [rep("", ("notify_operator", {"text": "她要线下借两顶，你看行不行"})), rep("问店主了")]
     d.step(300)

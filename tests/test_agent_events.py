@@ -514,4 +514,7 @@ def test_health_can_verify_event_source_without_polling(f):
     assert status == 200 and body["agent"]["source_id"] == f.events.source_id
     assert body["agent"]["last_poll_at"] is None and "events" not in body
     assert "source_id" not in f.call("/relay/health")[1]["agent"]
+    assert body["agent"]["source_probe"] is True
+    assert f.get(source=1, probe=1, after=-1) == (200, {"probe": True, "source_id": f.events.source_id})
+    assert f.events.last_poll_at is None
     assert f.get(source=1)[1]["source_id"] == body["agent"]["source_id"]
