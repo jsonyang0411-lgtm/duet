@@ -121,6 +121,13 @@ jobs:
           $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
           python -m pytest -q -rs --tb=short tests/test_web_desktop.py tests/test_web_desktop_ui.py tests/test_desktop_acceptance.py tests/test_agent_events.py tests/test_agent_upgrade.py
 
+      - name: Check rejected uploads and owner delegation on Windows
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: |
+          $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
+          python -m pytest -q -rs --tb=short tests/test_agent_send_gate.py tests/test_agent_send_gate_fixes.py tests/test_agent_delegation.py tests/test_agent_p17.py
+
       - name: Save acceptance files
         if: inputs.mode == 'acceptance'
         uses: actions/upload-artifact@v4

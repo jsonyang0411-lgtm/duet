@@ -83,6 +83,7 @@ import re
 import shutil
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -152,6 +153,8 @@ class _RelayHandler(BaseHTTPRequestHandler):
             return True
         logger.warning("CLAUDE_RELAY: refused %s %s from %s (bad token)",
                        self.command, urlsplit(self.path).path, self.client_address[0])
+        if self.command == "POST" and urlsplit(self.path).path == agent_send.UPLOAD_PATH:
+            self._discard_short_post()
         self._json(401, {"error": "unauthorized"})
         return False
 
@@ -350,8 +353,15 @@ class _RelayHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(agent_send.UPLOAD_IDLE_SEC)
         except OSError:
             pass
+        started = False
+
+        def read(size):
+            nonlocal started
+            started = True
+            return self.rfile.read(size)
+
         try:
-            status, answer = self.relay.agent_send.upload(name, self.rfile.read, length, self.client_address[0])
+            status, answer = self.relay.agent_send.upload(name, read, length, self.client_address[0])
         except socket.timeout:
             logger.warning("AGENT_SEND: an upload sent no data for %d s; dropped", agent_send.UPLOAD_IDLE_SEC)
             status, answer = 408, {"error": "timeout", "why": f"{agent_send.UPLOAD_IDLE_SEC} 秒没有收到数据，这次上传作废了"}
@@ -363,7 +373,9 @@ class _RelayHandler(BaseHTTPRequestHandler):
         except OSError:
             pass
         if status != 200:
-            self.close_connection = True               # (the body may not have been read)
+            self.close_connection = True
+            if not started:  # preflight refusal only; never retry a timed-out or incomplete stream
+                self._discard_short_post()
         self._json(status, answer)
 
     def _outfile(self, job_id: int, query: str, operator: bool = False) -> None:
@@ -391,20 +403,36 @@ class _RelayHandler(BaseHTTPRequestHandler):
         else:
             self._json(200, answer)
 
-    def _post_not_found(self):
-        """An authenticated POST to an absent endpoint. Drain only a bounded body before closing.
-
-        Closing with unread request bytes can reset a Windows socket before the client receives the 404.
-        No JSON decoding, attachment processing or dispatch is needed here.
-        """
+    def _discard_short_post(self):
+        """Unread bytes at close can reset a Windows socket before the error reaches the client."""
         self.close_connection = True
+        if "Transfer-Encoding" in self.headers:
+            return
+        if hasattr(self.headers, "get_all") and len(self.headers.get_all("Content-Length", [])) != 1:
+            return
         try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if 0 < size <= MAX_BODY_BYTES:
-                self.connection.settimeout(1)
-                self.rfile.read(size)
+            raw = self.headers.get("Content-Length", "").strip()
+            if not raw.isascii() or not raw.isdecimal():
+                return
+            left = int(raw)
+            if not 0 < left <= MAX_BODY_BYTES:
+                return
+            # read1 makes at most one raw read. A trickle cannot restart the one-second budget.
+            end = time.monotonic() + 1
+            while left:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
         except (ValueError, OSError):
             pass
+
+    def _post_not_found(self):
+        self._discard_short_post()
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
