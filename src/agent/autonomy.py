@@ -59,6 +59,7 @@ WHY = {
     "allow_repeat": "包含她曾寄过的商品（已启用 allowRepeat）",
     "too_many_hats": "顶数超过自动上限", "express": "快递不在自动白名单里", "sheet_unmatched": "对图单没有全部对上",
     "spec_unreadable": "单子文件读不了", "sample_off": "寄样单没开自动", "return_off": "退样单没开自动", "platform_off": "平台动作没开自动",
+    "sample_revision": "寄样已重新预览，请确认新单",
     "sample_risk": "达人连续持样未播或无法核实风险，须人工审批",
     "order_kind": "认不出是哪一种单", "commission_over": "佣金超过自动上限", "commission_unknown": "佣金比例读不出",
     "price_check": "三平台到手价和优惠期限须店主核对",
@@ -147,6 +148,8 @@ def _order_why(settings: Any, eff: dict, it: dict) -> str:
         return "loan"
     elif action != "jst.sample_order":
         return "order_kind"
+    if payload.get("replaces_samples"):
+        return "sample_revision"
     if not sample["enabled"]:
         return "sample_off"
     if payload.get("command") != "create":

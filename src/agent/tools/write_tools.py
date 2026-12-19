@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import courier
+from .. import courier, sample_orders
 from .. import proposals as P
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 
@@ -232,6 +232,8 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError(f"{why}。草稿保留在 {rel}，未生成执行卡。")
     payload = {"spec": rel, "spec_sha256": sha, "command": "create-again" if again else "create", "loan": loan is not None,
                "action": action, "creator": creator}
+    if action == sample_orders.SAMPLE:
+        payload["sample_spec"] = sample_orders.describe(spec)
     if note:
         payload["courier_note"] = note                      # (shown on the card under the courier: why this one)
     if repeat:

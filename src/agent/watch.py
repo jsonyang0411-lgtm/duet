@@ -439,6 +439,7 @@ def check(relay: Relay, *, preflight: Optional[Path] = None) -> Tuple[List[str],
 class RunContext:
     """Mutable per-run state.  A worker's notices and marks never live on the shared Watcher itself."""
     hat_scope: str = ""
+    revises_send: tuple = ()
     notices: List[Tuple[str, List[str]]] = field(default_factory=list)
     marks_q: List[Tuple[str, str, str]] = field(default_factory=list)
     marking: Dict[str, str] = field(default_factory=dict)
@@ -3016,7 +3017,7 @@ class Watcher(ConsoleDoor, Marking):
         feedback = ("", "")                                          # (P14 补: the reason of his 「取消 N 口径不对」)
         if self.proposals and not note and not _is_approval_line(line) and not req.greeting(line):
             with self.proposals._mutex:
-                req.observe(self.proposals._db, "owner")
+                req.observe_owner(self.proposals._db, line)
         if self.reflector and not note:
             for part in line.get("batch") or [line]:
                 if part.get("kind") == "text":
@@ -3135,8 +3136,10 @@ class Watcher(ConsoleDoor, Marking):
                     if self.hats:
                         context.hat_scope = session.ctx.hat_scope = sheetseen.key_of(
                             session.id, "operator", [str(session.ctx.turn + 1)])
+                    session.ctx.revises_send = context.revises_send
                     out = session.turn(said, images)
-                finally:                                            # (numbers only, taken under the lock: the next turn starts them again)
+                finally:
+                    session.ctx.revises_send = ()
                     if context.meter is not None and session.last_handled is None:
                         context.meter.took(session.stats)
                     taken = self.ops_wechat_after(settled, session.last_handled is not None, said, *feedback)

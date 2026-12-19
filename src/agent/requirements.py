@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS inbox(source TEXT, event_id INTEGER, event TEXT NOT N
 CREATE TABLE IF NOT EXISTS input_versions(source TEXT PRIMARY KEY, version INTEGER NOT NULL, marker TEXT);
 CREATE TABLE IF NOT EXISTS item_inputs(item INTEGER PRIMARY KEY, evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS claim_inputs(item INTEGER PRIMARY KEY, digest TEXT, versions TEXT, dependencies TEXT);
+CREATE TABLE IF NOT EXISTS wording_only(version INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS approval_log(bundle INTEGER, scope TEXT, actor TEXT, approved_at REAL, verb TEXT);
 """
 CHANGED = "需求已变，请重新预览"
@@ -35,6 +36,33 @@ def observe(db, source, marker=None):
 def version(db, source):
     row = db.execute("SELECT version FROM input_versions WHERE source=?", (source,)).fetchone()
     return row[0] if row else 0
+
+
+_PHOTOS_OK = r"(?:图片|照片|对图单?|认款|图)?(?:全对|都对|全部正确|确认无误)"
+_WORDS = r"(?:群里?的?)?(?:回复|话术|回话)"
+_EDIT = r"(?:重拟|重写|重新拟|重新写|改|修改)(?:一下)?"
+_REWORD = rf"(?:只|仅)?(?:把)?(?:{_EDIT}{_WORDS}|{_WORDS}{_EDIT})"
+_WORDING = re.compile(rf"(?:{_PHOTOS_OK}(?:[,，。 ]*{_REWORD})?|{_REWORD})[。！!]*")
+
+
+def reword_only(words):
+    return bool(re.fullmatch(rf"(?:{_PHOTOS_OK}[,，。 ]*)?{_REWORD}[。！!]*", words.strip()))
+
+
+def observe_owner(db, line):
+    # Preserve the owner fence for everything else, including unparsed edits and mixed batches.
+    parts = line.get("batch") or [line]
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        observe(db, "owner")
+        if all(p.get("kind") == "text" and not p.get("has_image") and not p.get("files")
+               and _WORDING.fullmatch(str(p.get("text", "")).strip()) for p in parts):
+            db.execute("INSERT INTO wording_only VALUES(?)", (version(db, "owner"),))
+
+
+def only_wording(db, old, now):
+    return now >= old and db.execute("SELECT count(*) FROM wording_only WHERE version>? AND version<=?",
+                                     (old, now)).fetchone()[0] == now - old
 
 
 def greeting(line):
@@ -78,6 +106,10 @@ def check(book, item):
             now = version(book._db, source)
         item["checked"][source] = now
         if source.startswith("site:") or source == "owner":
+            if now != old and source == "owner" and item.get("payload", {}).get("action") == "jst.sample_order":
+                with book._mutex:
+                    if only_wording(book._db, old, now):
+                        continue
             if now != old:
                 label = "店主指令" if source == "owner" else "选款"
                 return f"{CHANGED}（{label}版本 {old} → {now}）"

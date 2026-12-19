@@ -811,7 +811,19 @@ class OrderKind(_AssistKind):
         if rc != 0 or not found:
             return Preview(False, problems=model[-40:] or [f"预览没有给出结果（退出码 {rc}）"])
         images = list(dict.fromkeys(p.strip() for p in _PREVIEW_SHEET.findall(out or "") if p.strip()))
-        return Preview(True, card, None, payload={"fingerprint": found}, images=images)
+        extra = {"fingerprint": found}
+        if payload["action"] == "jst.sample_order":
+            path = Path(self.s.home) / "assistant" / "previews" / (found + ".json")
+            try:
+                record = json.loads(path.read_text("utf-8"))
+                identity = record["sample_identity"]
+                if (record["fp"] != found or not all(re.fullmatch("[0-9a-f]{64}", identity[k]) for k in ("order", "after"))):
+                    raise ValueError
+                extra["sample_identity"] = {k: identity[k] for k in ("order", "after")}
+            except (OSError, ValueError, TypeError, KeyError):
+                if "sample_identity" in payload:
+                    return Preview(False, problems=["未能核对寄样预览记录，请重新预览"])
+        return Preview(True, card, None, payload=extra, images=images)
 
     def execute(self, item, key, say, held):
         p = item["payload"]

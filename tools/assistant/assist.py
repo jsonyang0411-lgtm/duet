@@ -5319,6 +5319,21 @@ def what_lines(kind: str, action: dict, rows: list, catalog: Optional[dict], cfg
     return [f"要做的：{label(kind)}"] + [f"  {d['label']}：{d['value']}" for d in platforms.describe(action, entry)]
 
 
+def sample_identity(action, again, cfg):
+    """Resolved order, independent of preview time, row order, display titles and photo paths."""
+    goods = []
+    for item in action["items"]:
+        if "skus" in item:
+            goods.extend((item["item_id"], sku["sku_id"], sku.get("code") or sku["sku_id"], sku["qty"]) for sku in item["skus"])
+        else:
+            goods.append(("erp", item["code"], item["qty"]))
+    who = [action["creator_platform"], action.get("creator_uid"), (action.get("creator_account") or "").lower()]
+    shops = cfg.get("jst_shops") or {}
+    delivery = [action["receiver"], action["shop"], shops.get(action["shop"]), action.get("cost_shop"),
+                shops.get(action.get("cost_shop")), action["logistics"]]
+    return {"order": digest([who, delivery, sorted(goods)]), "after": digest(sorted(again))}
+
+
 def sample_digest(action, cfg):
     if action.get("shop") == "erp":
         return digest([action, cfg.get("jst_shops", {}).get(action["cost_shop"]), action["logistics"]])
@@ -5409,6 +5424,8 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     record = {"v": 2, "fp": "", "full": "", "at": now, "kind": kind, "mode": mode, "spec_hash": sample_digest(action, cfg),
               "run": block.get("run") or {}, "verdict": block.get("verdict"), "ids": [id_hash(i) for i in every],
               "also_ids": also, "again": again_tokens if again else [], "can_make": can_make}
+    if kind == SAMPLE:
+        record["sample_identity"] = sample_identity(action, record["again"], cfg)
     full = digest({"spec_hash": record["spec_hash"], "run": record["run"], "verdict": record["verdict"], "mode": mode,
                    "again": record["again"], "previewed_at": block.get("previewed_at"), "at": now})
     record["fp"], record["full"] = full[:12], full

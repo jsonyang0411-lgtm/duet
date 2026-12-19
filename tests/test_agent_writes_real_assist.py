@@ -34,6 +34,13 @@ def test_a_sample_order_through_the_real_assist_py(pc, monkeypatch):
     assert "收件：测* 139****1111 广东省 佛山市 南海区 测试大道 8…（17 字）" in card      # assist.py's own masked line, as it prints it
     assert "收件地区（单子文件里的省、市）：广东省佛山市" in card
     assert "--yes-i-read-this" not in card and "指纹：" not in card and "回「执行 5001」全部执行" in card
+    original = proposals._items(5001)[0]["payload"]
+    assert len(original["sample_identity"]["order"]) == 64
+    ctx.turn += 1
+    other = registry.call(ctx, "propose_sample_order", dict(args, hats=[CODE_B, CODE_A]))
+    assert "#5001 第 1 项" in other.text
+    assert not proposals.card("real", ctx.turn)
+    assert proposals._items(5001)[0]["payload"] == original
     done = proposals.operator_line("real", "执行 5001", say=lambda line: None)
     assert "已做好" in done.text and MADE in done.text and MADE in done.note, done.text
     assert [a for a in (c["argv"] for c in pc.node.calls() if "--execute" in c["argv"]) if "sample-create" in a]
