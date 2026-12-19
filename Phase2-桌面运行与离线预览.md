@@ -33,7 +33,7 @@ cd ..
 
 桌面界面只访问同源的本机服务。启动前先核对 `watch.instance` 和 `watch.lock`。其他窗口持锁时只读展示，不接管或终止它。等待旧窗口安全退出并释放锁后可点「启动助手」。
 
-管家只向本机回环地址请求 `/relay/health?source=1`。连接未建立时尝试启动网关，来源变化、能力缺失或凭据异常时停止启动。实际助手仍自行核验事件接口和来源，保留原恢复及写入保护。Windows 子进程使用无控制台窗口标志，以仓库为工作目录运行 `python -X utf8 -m src.agent.watch`。
+联合打包版先核对本地收件游标和恢复状态，再通过本机回环地址请求 `/relay/health?source=1`。只有健康接口明确支持只读探测，才请求 `/relay/events?source=1&probe=1&after=-1`。两个来源必须一致，事件接口不能返回事件。只有初次连接被拒绝时才尝试启动网关，超时、来源变化、能力缺失或凭据异常时停止启动。实际助手仍自行核验事件接口和来源，保留原恢复及写入保护。Windows 子进程使用无控制台窗口标志，以仓库为工作目录运行 `python -X utf8 -m src.agent.watch`。
 
 - 连续异常从 5、15、30 秒退避，两分钟内累计三次失败即暂停自动重试。处理原因后可手动启动。
 - 关闭桌面先按本次进程身份请求助手停止，等待它退出和释放锁，最后才停网关。八秒内未结束则保留窗口等待收尾，不强杀。心跳超过 15 秒仅标失联，不据此强启第二份助手。
@@ -52,3 +52,18 @@ cd ..
 浏览器专项需要已构建的页面、本机 Playwright 和 Chromium。它覆盖模拟首次安装、四页交互、真实本机 Web 服务与临时假助手的启动、心跳和停机。历史 `test_functional.py`、`test_influencer_console.py` 及旧版 macOS 面板源码断言仍引用已移除的页面，未作为新版验收依据。
 
 Windows 真机仍需核对无黑框、目录选择、旧窗口共存、启动与退出顺序、外部资源加载、P19.2 健康和事件来源一致性、个人配置保护及回退。分机验收前不替换常驻程序。
+
+## Windows 候选包离线核对
+
+在独立验收分支手动触发 `build-windows-release.yml`，选择默认的 `acceptance`。构建作业仅有仓库读取权限，按分支提交生成私有临时产物。`publish` 会执行安装包制作和 Release 写入，隔离验收禁止选择。原生依赖只从已核对摘要的上游 v1.0.0 归档中提取，不运行旧版程序。
+
+核对产物的 `manifest.json` 内完整提交号、EXE 的 SHA-256 和构建自测报告。仅在无配置的隔离目录中执行以下 PowerShell，报告文件须为新文件。不要双击 EXE。
+
+```powershell
+$p = Start-Process -FilePath (Resolve-Path .\webot.exe) -WorkingDirectory $PWD.Path -ArgumentList '--offline-selftest','local-report.json' -PassThru
+if (!$p.WaitForExit(90000)) { throw '离线自测超时' }
+if ($p.ExitCode -ne 0) { throw "自测退出码 $($p.ExitCode)" }
+Get-Content -Raw .\local-report.json
+```
+
+`ok`、`frozen`、`dual_probe`、`stable`、`independent` 都应为真，`polled` 为假，`native_files` 为 6，`ui` 为 `webot-desktop-2`。该入口只检查内置文件和两份临时事件库，用随机回环端口重建 HTTP 服务，不加载微信客户端、不启动常驻。源码另按 [P19 模拟验收清单](P19-离线验收与恢复.md#Windows-模拟验收清单) 和桌面专项复测。真实微信连接、生产快照、切换和回退需单独安排。

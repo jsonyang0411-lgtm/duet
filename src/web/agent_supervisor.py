@@ -9,10 +9,12 @@ import logging.handlers
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -108,21 +110,64 @@ def gateway(config, repo):
         token = (repo / Path(config["token_file"]).expanduser()).read_text("utf-8").strip()
     if url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost") or url.username or url.path.strip("/") or not token:
         raise Problem("请检查助手的本机网关地址和连接凭据")
-    conn = http.client.HTTPConnection("127.0.0.1", url.port or 80, timeout=1)
+
+    def fetch(path):
+        conn = http.client.HTTPConnection("127.0.0.1", url.port or 80, timeout=1)
+        try:
+            conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise Problem("微信网关拒绝连接，请核对连接凭据、端口和网关版本")
+            raw = response.read(65537)
+            if len(raw) > 65536:
+                raise Problem("微信网关返回内容过大")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise Problem("微信网关返回格式异常")
+            return data
+        finally:
+            conn.close()
+
+    data = fetch("/relay/health?source=1")
+    agent = data.get("agent") or {}
+    source = agent.get("source_id")
+    features = {"chat_peek:1", "agent_send:1", "agent_events:1"}.issubset(data.get("features") or [])
+    if (data.get("ok") is not True or not features or not agent.get("admin_ref")
+            or agent.get("source_probe") is not True or not isinstance(source, str)
+            or not re.fullmatch("[0-9a-f]{32}", source)):
+        raise Problem("微信网关缺少来源校验、店主会话或收发能力，请核对网关版本及开关")
+    # Only a gateway advertising this read-only protocol may be probed. Never poll.
     try:
-        conn.request("GET", "/relay/health?source=1", headers={"Authorization": "Bearer " + token})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise Problem("微信网关拒绝连接，请核对连接凭据和端口")
-        data = json.loads(response.read(65536))
-        agent = data.get("agent") or {}
-        probe = agent.get("source_probe") is True and bool(re.fullmatch("[0-9a-f]{32}", str(agent.get("source_id"))))
-        features = {"chat_peek:1", "agent_send:1", "agent_events:1"}.issubset(data.get("features") or [])
-        if not data.get("ok") or not probe or not features:
-            raise Problem("微信网关缺少来源校验或收发能力，请核对网关版本及开关")
-        return agent["source_id"]
-    finally:
-        conn.close()
+        event = fetch("/relay/events?source=1&probe=1&after=-1")
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise Problem("事件来源探测失败，请检查微信网关") from exc
+    if event.get("probe") is not True or "events" in event or event.get("source_id") != source:
+        raise Problem("微信网关的事件与健康接口来源不一致或无效")
+    return source
+
+
+def checkpoint(home):
+    """Reject stale state before attempting to start either process. Watch still validates the full schema."""
+    path = home / "watch.json"
+    if path.exists():
+        state = read(path, 32_000_000, strict=True)
+        cursor, source = state.get("cursor"), state.get("source_id")
+        if (type(cursor) is not int or cursor < 0 or not isinstance(source, str)
+                or not re.fullmatch("[0-9a-f]{32}", source)):
+            raise Problem("收件游标或网关来源无效，请先核对迁移与恢复状态")
+        if state.get("recovery", "") != "" or state.get("recent", False) is not False:
+            raise Problem("收件状态待核对，请先完成只读补扫和核账")
+        return source
+    db = home / "agent.db"
+    if db.exists():
+        try:
+            with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", timeout=.25, uri=True)) as conn:
+                if (conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_versions'").fetchone()
+                        and conn.execute("SELECT 1 FROM input_versions WHERE source='watch' LIMIT 1").fetchone()):
+                    raise Problem("已启用的助手缺少收件状态，请先隔离核账")
+        except sqlite3.Error as exc:
+            raise Problem("无法核实收件记录，请先隔离核账") from exc
+    return None
 
 
 def diagnostic(line):
@@ -275,17 +320,17 @@ class Supervisor:
         self.last_probe = self.clock()
         self.unreachable = False
         try:
+            prior = checkpoint(self.agent_home)
             source = self.probe(read(self.config_file, strict=True), Path(self.repo))
-            prior = read(self.agent_home / "watch.json", 32_000_000).get("source_id")
             if prior and source != prior:
                 raise Problem("微信网关来源已变化，请先核对迁移与恢复状态")
             self.link = dict(ok=True, compatible=True, reason="来源校验通过")
         except Problem as e:
             self.link = dict(ok=False, compatible=False, reason=str(e))
-        except (ConnectionRefusedError, TimeoutError):
+        except ConnectionRefusedError:
             self.unreachable = True
             self.link = dict(ok=False, compatible=False, reason="网关未连接，请检查微信登录和本机端口")
-        except (ValueError, TypeError, AttributeError, OSError, http.client.HTTPException):
+        except (ValueError, TypeError, AttributeError, RecursionError, OSError, http.client.HTTPException):
             self.link = dict(ok=False, compatible=False, reason="网关未连接，请检查微信登录和本机端口")
         return self.link["ok"]
 

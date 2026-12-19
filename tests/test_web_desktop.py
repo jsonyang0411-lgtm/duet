@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -31,6 +32,9 @@ lock = oscompat.open_lock(settings.agent_home/"watch.lock")
 assert oscompat.try_lock(lock)
 assert os.environ["WEBOT_WATCH_LAUNCH"] == "desktop_supervisor"
 assert sys.flags.utf8_mode
+if os.name == "nt":
+    import ctypes
+    assert not ctypes.windll.kernel32.GetConsoleWindow()
 print("私聊原文 电话 13800138000 sk-test",flush=True)
 with watch_instance.running(settings) as flag:
     (home/"started").write_text(os.environ.get("WEBOT_CARD_STYLE",""), encoding="utf8")
@@ -163,27 +167,121 @@ def test_gateway_order_and_source_mismatch(manager, monkeypatch):
     tick[0] += 2
     s.tick()
     assert steps[-2:] == ["probe", "watch"]
-    (s.agent_home / "watch.json").write_text(json.dumps(dict(source_id="c"*32)))
+    (s.agent_home / "watch.json").write_text(json.dumps(dict(cursor=1, source_id="c"*32)))
     assert not s.check_link() and "来源" in s.link["reason"]
 
 
-def test_health_probe_no_redirect_or_proxy(manager):
+@pytest.mark.parametrize("case", ["ok", "legacy", "no_admin", "mismatch", "poll", "missing", "redirect"])
+def test_health_probe_no_redirect_or_proxy(manager, case):
+    paths = []
+
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
-            assert self.path == "/relay/health?source=1" and self.headers["Authorization"] == "Bearer dummy"
-            body = dict(ok=True, agent=dict(source_probe=True, source_id=SOURCE),
-                        features=["agent_events:1", "agent_send:1", "chat_peek:1"])
-            self.send_response(200)
+            paths.append(self.path)
+            assert self.headers["Authorization"] == "Bearer dummy"
+            if len(paths) == 1:
+                body = dict(ok=True, agent=dict(source_probe=case != "legacy", source_id=SOURCE,
+                                                admin_ref="" if case == "no_admin" else "fake"),
+                            features=["agent_events:1", "agent_send:1", "chat_peek:1"])
+            else:
+                body = dict(probe=True, source_id="b"*32 if case == "mismatch" else SOURCE)
+                if case == "poll":
+                    body.update(events=[])
+            self.send_response({"missing": 404, "redirect": 302}.get(case, 200) if len(paths) == 2 else 200)
             self.end_headers()
             self.wfile.write(json.dumps(body).encode())
+
     with ThreadingHTTPServer(("127.0.0.1", 0), Health) as httpd:
-        thread = threading.Thread(target=httpd.handle_request, daemon=True)
+        thread = threading.Thread(target=lambda: httpd.serve_forever(.01), daemon=True)
         thread.start()
         cfg = dict(relay_url=f"http://127.0.0.1:{httpd.server_port}", token="dummy")
-        assert sup.gateway(cfg,manager.root) == SOURCE
-        thread.join(2)
+        try:
+            if case == "ok":
+                assert sup.gateway(cfg, manager.root) == SOURCE
+            else:
+                with pytest.raises(sup.Problem):
+                    sup.gateway(cfg, manager.root)
+        finally:
+            httpd.shutdown()
+            thread.join(2)
+    expected = ["/relay/health?source=1"]
+    if case not in ("legacy", "no_admin"):
+        expected.append("/relay/events?source=1&probe=1&after=-1")
+    assert paths == expected
     with pytest.raises(sup.Problem):
-        sup.gateway(dict(relay_url="https://example.invalid", token="dummy"),manager.root)
+        sup.gateway(dict(relay_url="https://example.invalid", token="dummy"), manager.root)
+
+
+@pytest.mark.parametrize("state", [None, {}, dict(cursor=0), dict(cursor=True, source_id=SOURCE),
+                                   dict(cursor=2, source_id=SOURCE, recovery="pending"),
+                                   dict(cursor=0, source_id=SOURCE, recent=True)])
+def test_incomplete_checkpoint_blocks_start_unchanged(manager, state):
+    path = manager.agent_home / "watch.json"
+    path.write_bytes(json.dumps(state).encode() if state is not None else b"{")
+    before = path.read_bytes()
+    assert not manager.check_link() and not manager.unreachable
+    assert before == path.read_bytes()
+    path.write_bytes(json.dumps(dict(cursor=0, source_id=SOURCE)).encode())
+    assert manager.check_link()
+
+
+def test_lost_checkpoint_prevents_both_launches(manager):
+    path = manager.agent_home / "agent.db"
+    db = sqlite3.connect(path)
+    try:
+        db.execute("CREATE TABLE input_versions(source)")
+        db.execute("INSERT INTO input_versions VALUES ('watch')")
+        db.commit()
+    finally:
+        db.close()
+    before = path.read_bytes()
+    manager.probe = lambda *_: pytest.fail("checkpoint must be checked before contacting gateway")
+    manager.wanted = True
+    manager.tick()
+    assert not manager.wanted and manager.state == "failed"
+    assert path.read_bytes() == before and not (manager.agent_home / "watch.json").exists()
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError, TimeoutError])
+def test_event_interface_unavailable_after_health(manager, monkeypatch, error):
+    class Connection:
+        def request(self, method, path, headers):
+            if path.startswith("/relay/events"):
+                raise error()
+
+        def getresponse(self):
+            data = dict(ok=True, agent=dict(source_probe=True, source_id=SOURCE, admin_ref="fake"),
+                        features=["agent_events:1", "agent_send:1", "chat_peek:1"])
+            return SimpleNamespace(status=200, read=lambda _: json.dumps(data).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sup.http.client, "HTTPConnection", lambda *a, **kw: Connection())
+    with pytest.raises(sup.Problem, match="事件来源"):
+        sup.gateway(dict(relay_url="http://127.0.0.1:1234", token="dummy"), manager.root)
+
+
+def test_timeout_does_not_start_second_gateway(manager):
+    def timeout(*_):
+        raise TimeoutError()
+    manager.probe = timeout
+    manager.start_gateway = lambda: pytest.fail("timeout does not mean the port is free")
+    manager.wanted = True
+    manager.tick()
+    assert not manager.wanted and manager.state == "failed"
+
+
+def test_offline_executable_entry(tmp_path):
+    command = [sys.executable, str(Path(sup.__file__).resolve().parents[2] / "desktop.py"), "--offline-selftest"]
+    report = tmp_path / "result.json"
+    env = dict(os.environ, RELAY_URL="https://example.invalid", RELAY_TOKEN="not-used")
+    subprocess.run(command + [str(report)], cwd=tmp_path, timeout=30, env=env, check=True)
+    assert json.loads(report.read_text()) == dict(ok=True, frozen=False, dual_probe=True,
+                                                  polled=False, stable=True, independent=True)
+    for args in ([], [str(report)], [str(tmp_path / "file.env")]):
+        assert subprocess.run(command + args, cwd=tmp_path, timeout=10).returncode == 2
+    assert list(tmp_path.iterdir()) == [report]
 
 
 def test_ui_marker_and_fallback(tmp_path):
@@ -313,7 +411,7 @@ def test_incompatible_gateway_does_not_launch_again(manager, monkeypatch):
     s = manager
     s.wanted = True
     s.probe = lambda *_: "c"*32
-    (s.agent_home/"watch.json").write_text(json.dumps(dict(source_id=SOURCE)))
+    (s.agent_home/"watch.json").write_text(json.dumps(dict(cursor=1, source_id=SOURCE)))
     s.start_gateway = lambda: pytest.fail("must not launch over another gateway")
     monkeypatch.setattr(s, "spawn", lambda: pytest.fail("unexpected child"))
     s.tick()
