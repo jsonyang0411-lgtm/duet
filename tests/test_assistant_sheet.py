@@ -133,7 +133,9 @@ def test_a_gbk_answer_with_chinese_and_spaces_in_its_paths_is_read(tool, pc, hat
     hat.answers(encoding="gbk")
     code, out = sheet(tool, capsys, f"图片/她的 图/第1张.jpg={CODE_A}")
     assert code == 0 and str(target) in out and "第 1 行" in out and "√" in out, out
-    assert hat.calls()[0]["args"][1].endswith(f"她的 图/第1张.jpg={CODE_A}")
+    photo, sep, sku = hat.calls()[0]["args"][1].rpartition("=")
+    assert sep == "=" and sku == CODE_A
+    assert Path(photo) == (pc.ws / "图片" / "她的 图" / "第1张.jpg").resolve()
 
 
 @pytest.mark.parametrize("before, after", [
