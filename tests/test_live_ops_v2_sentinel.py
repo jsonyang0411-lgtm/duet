@@ -781,7 +781,7 @@ def test_recap_cached_dashboard_no_examples_or_repeated_samples(rig, tmp_path):
                "opsLog": [{"action": "虚构动作"}],
                "recap": {"main": {"主计划": plan, "complete": True},
                          "tasks": {"rows": [row], "complete": True, "planId": PLAN}}}
-    path.write_text(json.dumps(payload, ensure_ascii=False))
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.utime(path, (at.timestamp(), at.timestamp()))
     rig.sentinel.tick()
     advance(rig, 31)
