@@ -49,6 +49,7 @@ class Ages:
     def clear(self) -> None:
         """The noted events were used (the lines they stand for were read)."""
         with self._lock:
+            self.private_at = None
             self.noted = False                   # an event of the operator's chat was fetched since
             self.unknown = False                 # ... one of them cannot say how old it is
             self.late = False                    # ... one of them is ``late``: WeChat gave it to the bot long after it was typed
@@ -62,6 +63,7 @@ class Ages:
                 if not (admin_ref and isinstance(e, dict) and e.get("ref") == admin_ref and e.get("who") == "other"):
                     continue
                 self.noted = True
+                self.private_at = e.get("at") if e.get("kind") == "private" else None
                 self.late = self.late or e.get("late") is True
                 created = e.get("created")
                 if not (_num(now) and _num(created)) or now - created < -FUTURE_SLOP_SEC:
@@ -77,6 +79,14 @@ class Ages:
             if self._by_mono == float("-inf"):
                 return None
             return max(self._by_mono + self.mono(), self._by_wall + self.wall())
+
+    def fresh_private(self, at, since):
+        """An older unread switch cannot borrow a subsequent event or survive a restart."""
+        with self._lock:
+            elapsed = self.mono() - since
+            age = self.age()
+            return (self.verdict() == FRESH and age is not None and age <= elapsed
+                    and _num(at) and at > 0 and at == self.private_at)
 
     def verdict(self) -> str:
         """``FRESH`` (carry it out), ``NO_CLOCK`` (talk is answered, an approval is not), ``OLD`` or ``LATE`` (nothing is carried out)."""

@@ -228,7 +228,7 @@ class Supervisor:
         self.closing = threading.Event()
         self.child = self.monitor = None
         self.lease_dir = None
-        self.lease = None
+        self.lease = self.owner_request = None
         self.granted = self.bound = ""
         self.renew_at = 0.
         self.wanted = self.stopping = self.booting = False
@@ -377,6 +377,27 @@ class Supervisor:
     def delegated(self):
         return bool(self.granted and watch_instance.read_grant(self.lease, self.bound) == self.granted)
 
+    def _wechat_grant(self):
+        """Under the supervisor lock. Consume a single request even on refusal."""
+        path = self.owner_request
+        if not path or not path.exists():
+            return
+        try:
+            target = self.delegation_target()
+            token = watch_instance.read_grant(path, target)
+            if (not token or self.granted or self.closing.is_set() or not self.check_link()
+                    or not self._healthy_for_grant() or self.delegation_target() != target
+                    or watch_instance.read_grant(path, target) != token):
+                return
+            os.replace(path, self.lease)
+            self.bound, self.granted = target, token
+            self.renew_at = 0
+            self.note("店主已通过微信开启本次运行的全权托管")
+        except OSError:
+            self.note("微信托管授权未完成，请核对助手状态")
+        finally:
+            path.unlink(missing_ok=True)
+
     def withdraw(self):
         if self.granted:
             try:
@@ -393,12 +414,14 @@ class Supervisor:
         now = time.monotonic()
         temp = self.lease.with_suffix(".tmp")
         temp.write_text(json.dumps(dict(instance=self.bound, token=self.granted,
-                                        until=now + watch_instance.LIFETIME)), encoding="utf-8")
+                                        until=watch_instance.lease_clock() + watch_instance.LIFETIME)), encoding="utf-8")
         os.replace(temp, self.lease)
         self.renew_at = now + 2
 
     def set_delegation(self, target=""):
         with self.lock:
+            if self.owner_request:
+                self.owner_request.unlink(missing_ok=True)
             self.withdraw()
             if target:
                 if target != self.delegation_target() or not self.check_link() or not self._healthy_for_grant():
@@ -419,6 +442,8 @@ class Supervisor:
         self.lease_dir = tempfile.TemporaryDirectory(prefix="webot-owner-")
         self.lease = Path(self.lease_dir.name) / "lease.json"
         env[watch_instance.LEASE] = str(self.lease)
+        env[watch_instance.REQUEST] = secrets.token_hex(16)
+        self.owner_request = self.lease.with_name(env[watch_instance.REQUEST] + ".request")
         for key in ("WEBOT_CARD_STYLE", "WEBOT_QUIET_HOURS", "PYTHONHOME", "PYTHONPATH"):
             env.pop(key, None)
         if self.saved.get("card_style"):
@@ -469,6 +494,7 @@ class Supervisor:
                                 self.withdraw()
                         except OSError:
                             self.withdraw()
+                self._wechat_grant()
                 return
             if self.busy():
                 self.wanted = False

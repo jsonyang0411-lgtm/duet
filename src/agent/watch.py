@@ -353,7 +353,7 @@ def _is_approval_line(line: dict) -> bool:
             or _parse_card_command(text) is not None
             or resolve_quoted_approval(text, quote) is not None
             or (not has_quote and _parse_short_approval(text) is not None)
-            or (isinstance(text, str) and text.strip() in ("开启全权托管", "关闭全权托管"))
+            or (isinstance(text, str) and text.strip() in ("开启全权托管", "关闭全权托管", "全权托管状态"))
             or parse_switch_cmd(text) is not None
             or parse_autonomy_cmd(text) is not None
             or trust_mod.command(text) is not None
@@ -800,6 +800,7 @@ class Watcher(ConsoleDoor, Marking):
     # ── start ──
     def start(self) -> None:
         """The bot's facts (``check``), the operator's chat, and where the feed starts: at its end, the first time."""
+        self._listening_since = self.mono()
         _, problems, self.admin_ref = check(self.relay)
         if problems:
             raise RelayError(problems[0])
@@ -1007,6 +1008,7 @@ class Watcher(ConsoleDoor, Marking):
         state = self.state
         if not state["recovery"]:
             state["recovery"] = reason
+            watch_instance.revoke()
             self.log(f"只读待核对：{reason}，旧审批不会执行")
         if not state["rescan_from"]:
             state["rescan_from"] = state["last_ok"] or state["alive_at"] or self.clock() - 3600
@@ -1230,6 +1232,7 @@ class Watcher(ConsoleDoor, Marking):
         agent = self.relay.health().get("agent")
         ref = str((agent or {}).get("admin_ref") or "") if isinstance(agent, dict) else ""
         if ref != self.admin_ref:
+            watch_instance.revoke()
             self.log("店主的聊天换了" if ref else "机器人现在说不出店主的聊天")
             self.admin_ref = ref
             if ref:
@@ -3004,7 +3007,9 @@ class Watcher(ConsoleDoor, Marking):
                 else:
                     cmd = trust_mod.command(group[0].get("text"))
                     action = hat_sync.command(group[0].get("text"))
-                    if action and group[0].get("kind") == "text":
+                    if str(ln.get("text") or "").strip() == "开启全权托管":
+                        self._wechat_delegation(ln)
+                    elif action and group[0].get("kind") == "text":
                         self._hat_command(action, group[0])
                     elif cmd and group[0].get("kind") == "text":
                         self._trust_command(*cmd)  # only fresh, single owner messages from the admin chat
@@ -3019,7 +3024,43 @@ class Watcher(ConsoleDoor, Marking):
                 break
         with self._state_lock:
             self.admin_dirty = bool(deferred) or self._admin_generation != generation
-        self.ages.clear()
+            # The poller may already have received a revoke while we waited for
+            # the desktop. Do not erase that event's clock and drop it as old.
+            if self._admin_generation == generation:
+                self.ages.clear()
+
+    def _wechat_delegation(self, line):
+        """Only the fresh owner inbox can reach this branch, never Session.turn or the console."""
+        if (line.get("kind") != "text" or "quote" in line or "record" in line or line.get("has_image")
+                or not line.get("id") or not self.ages.fresh_private(line.get("at"), self._listening_since)):
+            return self.tell("未变更。请在店主微信私聊里单独发送纯文字「开启全权托管」，不要引用。")
+        unavailable = "未确认开启。请检查是否由配套新版桌面启动、网关和助手是否正常，回「全权托管状态」核对。"
+        try:
+            ref = self.admin_ref
+            health = self.relay.health(source=True)
+            agent = health.get("agent") or {}
+            if (not ref or health.get("ok") is not True or agent.get("admin_ref") != ref
+                    or agent.get("source_id") != self.state["source_id"]):
+                return self.tell(unavailable)
+            self.relay.probe_source(agent)
+            # A subsequent owner instruction (especially a stop) supersedes this one.
+            page = self.relay.chat(ref, ADMIN_LINES)
+            chat = page.get("chat") or {}
+            incoming = [x for x in page.get("lines") or [] if x.get("who") not in ("me", "", None)]
+            if (chat.get("kind") != "private" or chat.get("ref") != ref or not incoming or incoming[-1] != line
+                    or self.admin_ref != ref or self.state["admin"]["ref"] != ref or self.stopping
+                    or self.state["recovery"] or self._save_misses or not self._save_on or not self._own_mail
+                    or not self.ages.fresh_private(line["at"], self._listening_since)):
+                return self.tell(unavailable)
+            if not watch_instance.grant() and not watch_instance.request_grant():
+                return self.tell(unavailable)
+            if self.admin_ref != ref or self.stopping or self.state["recovery"] or self._save_misses:
+                watch_instance.revoke()
+                return self.tell(unavailable)
+        except (RelayError, OSError):
+            return self.tell(unavailable)
+        self.tell("已开启全权托管。本次运行内，监听范围内的新回复、接案、报价、建单和平台操作可自动办理。"
+                  "旧卡不变，重启失效。回「关闭全权托管」收回。")
 
     def _hat_command(self, action, line):
         if action == "again":
@@ -3152,8 +3193,9 @@ class Watcher(ConsoleDoor, Marking):
                 if text.strip() == "关闭全权托管":
                     watch_instance.revoke()
                     return self.tell("全权托管已关闭，恢复原审批设置。")
-                if text.strip() == "开启全权托管":
-                    return self.tell("请在本机桌面窗口开启全权托管。")
+                if text.strip() == "全权托管状态":
+                    return self.tell("全权托管中，回「关闭全权托管」收回。" if watch_instance.grant()
+                                     else "全权托管已关闭。回「自动状态」查看原审批设置。")
                 own = parse_autonomy_cmd(text)
                 if own is not None:
                     if own[0] == "mode":

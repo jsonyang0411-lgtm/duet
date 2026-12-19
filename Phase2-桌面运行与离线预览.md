@@ -31,7 +31,17 @@ cd ..
 
 ## 全权托管
 
-默认关闭。左栏紫色皇冠开关在四页都能使用。只有由当前桌面启动、版本匹配且心跳和网关正常的助手可以开启。点击后阅读系统确认框，确认一次后变为绿色「接管中」。普通浏览器、微信消息、模型和工作台都不能开启。离线演示的按钮只改变页面显示。
+默认关闭。由配套新版桌面启动助手、心跳和网关正常后，店主可以从微信或桌面开启。两个入口共用同一次授权，任一端都能收回。
+
+| 店主微信私聊单独发一条纯文字 | 效果 |
+| --- | --- |
+| `开启全权托管` | 这句话就是本次授权，无需再点桌面确认。收到「已开启全权托管」后，桌面开关显示绿色「接管中」。 |
+| `全权托管状态` | 查询当前授权。没有收到开启回执时先查状态。 |
+| `关闭全权托管` | 收回授权，恢复此前的审批设置。 |
+
+请等助手开始监听后再发。只有网关识别的店主私聊里最新的直接文字能开启。群消息、他人私聊、引用、聊天记录、语音转写、迟到或时间无法核实的指令均不能开启。若另一个窗口或旧版桌面在运行，请先核对运行版本与启动方式。普通的「开启全自动」仍只按原信任等级办理。
+
+桌面操作时，在任意一页点击左栏紫色皇冠开关，在系统确认框确认一次。浏览器、模型和工作台都不能授予权限。离线演示的按钮只改变页面显示。
 
 - **开启后**，助手对监听范围内的私聊和群聊使用完整工具集，先查近期消息、档案和业务数据。遇到缺失信息，可直接向当前对话的对方追问。合作接案、报价与佣金承诺、寄样建单、平台操作、已有权限内的库存调整、文档和手卡等新提议都可以自动审批。开启达人跟进时，新到期的试戴和新核实的逾期催退也可自动提醒。此模式可以产生真实费用、合同承诺和对外消息。
 - **保留的边界**包括原有监听和忽略范围、人工已回复保护、账号和工具权限、静默时段、防重复、需求版本与预览复核。旧待批卡、历史催退清单不会因开启而批量执行。工具失败、身份不明、需求变动或执行结果不确定时停止相应操作，可能留下异常通知或待核对卡片。
@@ -56,7 +66,7 @@ cd ..
 ```sh
 ../webot-invite/.venv/bin/python tools/run_checks.py --lint
 ../webot-invite/.venv/bin/python tools/run_checks.py
-../webot-invite/.venv/bin/python -m pytest -q tests/test_web_api.py tests/test_web_advanced.py tests/test_web_desktop.py tests/test_web_desktop_ui.py tests/test_agent_desktop_preferences.py
+../webot-invite/.venv/bin/python -m pytest -q tests/test_web_api.py tests/test_web_advanced.py tests/test_web_desktop.py tests/test_web_desktop_ui.py tests/test_agent_desktop_preferences.py tests/test_agent_delegation.py
 ```
 
 浏览器专项需要已构建的页面、本机 Playwright 和 Chromium。它覆盖模拟首次安装、四页交互、真实本机 Web 服务与临时假助手的启动、心跳和停机。历史 `test_functional.py`、`test_influencer_console.py` 及旧版 macOS 面板源码断言仍引用已移除的页面，未作为新版验收依据。

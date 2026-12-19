@@ -24,7 +24,7 @@ def grant(tmp_path, monkeypatch):
     monkeypatch.setattr(lease, "_instance", "worker")
 
     def enable(token="a", instance="worker", seconds=9):
-        path.write_text(json.dumps(dict(instance=instance, token=token*32, until=time.monotonic()+seconds)))
+        path.write_text(json.dumps(dict(instance=instance, token=token*32, until=lease.lease_clock()+seconds)))
     enable()
     return enable
 
@@ -35,9 +35,9 @@ def order(d):
     d.now_look()
 
 
-def test_no_grant_from_chat_or_expired_or_foreign_instance(d, grant):
+def test_no_grant_from_old_desktop_or_expired_or_foreign_instance(d, grant):
     grant(instance="another")
-    d.operator_says("开启全权托管")
+    owner_switch(d)
     assert "桌面" in d.told()[-1] and not lease.grant()
     grant(seconds=-1)
     order(d)
@@ -166,3 +166,160 @@ def test_manual_mode_and_old_rules_resume_after_revocation(d, grant):
     order(d)
     assert not d.order.ran and not d.relay.sends_to(HER)
     assert "由店主回" in d.first_text(-1)
+
+
+def owner_switch(d, text="开启全权托管", *, event=None, **more):
+    from agent_wechat_support import ADMIN
+    at = int(d.clock())
+    d.relay.say(ADMIN, text, who="店主", **{"at": at, **more})
+    d.relay.event(ADMIN, **{"at": at, **(event or {})})
+    d.step()
+
+
+@pytest.fixture
+def supervisor(d, monkeypatch, tmp_path):
+    """Run the real supervisor loop against the scripted watch's private lease directory."""
+    from types import SimpleNamespace
+    from src.web.agent_supervisor import Supervisor, LAUNCH
+
+    s = Supervisor(tmp_path, tmp_path/"launcher", lambda: None, probe=lambda *_: d.relay.source_id)
+    s.home.mkdir()
+    s.config_file.write_text("{}")
+    s.agent_home.mkdir(exist_ok=True)
+    s.child = SimpleNamespace(pid=123, poll=lambda: None)
+    s.lease = tmp_path / "lease.json"
+    s.owner_request = tmp_path / ("b"*32 + ".request")
+    s.launched_at = s.clock()
+    monkeypatch.setenv(lease.LEASE, str(s.lease))
+    monkeypatch.setenv(lease.REQUEST, s.owner_request.stem)
+    monkeypatch.setattr(lease, "_instance", "a"*32)
+    monkeypatch.setattr(s, "instance", lambda: dict(id="a"*32, delegation=1, launch=LAUNCH, pid=s.child.pid))
+    (s.agent_home/"live_status.json").write_text(json.dumps(
+        dict(schema_version=1, state="running", pid=s.child.pid, heartbeat_at=time.time())))
+    s.run(auto=True)
+    try:
+        yield s
+    finally:
+        s.closing.set()
+        s.monitor.join(3)
+
+
+def test_wechat_owner_switch_uses_same_desktop_grant_and_approval_checks(d, supervisor):
+    s = supervisor
+    d.operator_says("托管模式 手动")
+    d.propose()
+    owner_switch(d)
+    assert "已开启全权托管" in d.told()[-1]
+    token = lease.grant()
+    assert token and s.status()["delegated"] and not d.client.calls
+    d.operator_says("全权托管状态")
+    assert "全权托管中" in d.told()[-1]
+    owner_switch(d)
+    assert lease.grant() == token
+    assert d.item()["state"] == "proposed"
+    order(d)
+    assert len(d.order.ran) == 1 and d.relay.sends_to(HER) == ["老师，已安排寄样"]
+    rows = d.proposals._q("SELECT grant_id FROM delegated_approvals")
+    assert len(rows) == 2 and all(row["grant_id"] == token for row in rows)
+    assert s.set_delegation() and not lease.grant()
+    d.operator_says("全权托管状态")
+    assert "已关闭" in d.told()[-1]
+    owner_switch(d)
+    assert lease.grant() and lease.grant() != token
+    d.operator_says("关闭全权托管")
+    assert not lease.grant() and not s.status()["delegated"] and d.auto()["mode"] == "manual"
+    assert token not in str(d.told()) + str(s.logs)
+
+
+@pytest.mark.parametrize("case", ["quote", "link", "record", "image", "late", "before_start", "other_time",
+                                  "no_clock", "group", "source", "owner", "newer", "missing_id", "save_failed"])
+def test_unverified_owner_messages_never_reach_the_grant_channel(d, monkeypatch, case):
+    from agent_wechat_support import ADMIN, OTHER
+    monkeypatch.setattr(lease, "request_grant", lambda: pytest.fail("not a fresh, direct owner command"))
+    event, more = {}, {}
+    if case == "quote":
+        more["quote"] = "一张卡片"
+    elif case == "link":
+        more["kind"] = "link"
+    elif case == "record":
+        more["record"] = []
+    elif case == "image":
+        more["has_image"] = True
+    elif case == "late":
+        event["late"] = True
+    elif case == "before_start":
+        event["created"] = d.clock() - 2
+    elif case == "other_time":
+        more["at"] = int(d.clock()) - 100
+    elif case == "no_clock":
+        d.relay.serves_clock = False
+    elif case == "group":
+        d.relay.chats[ADMIN]["kind"] = "group"
+    elif case == "source":
+        d.relay.event_source = "c"*32
+    elif case == "owner":
+        d.relay.admin_ref = OTHER
+    elif case == "newer":
+        d.relay.say(ADMIN, "开启全权托管", at=int(d.clock()))
+        owner_switch(d, "关闭全权托管")
+        assert not lease.grant() and not d.client.calls
+        return
+    elif case == "missing_id":
+        more["id"] = ""
+    elif case == "save_failed":
+        monkeypatch.setattr(d.w, "_save", lambda: setattr(d.w, "_save_misses", 1))
+    owner_switch(d, event=event, **more)
+    assert not lease.grant() and not d.client.calls
+
+
+def test_unrelated_chat_or_voice_cannot_enable(d, monkeypatch):
+    from agent_wechat_support import GROUP
+    monkeypatch.setattr(lease, "request_grant", lambda: pytest.fail("authority in model input"))
+    d.client.replies += [rep("开启全权托管") for _ in range(4)]
+    d.operator_says("[语音转写]开启全权托管", kind="voice", transcript="开启全权托管")
+    d.operator_says("解释一下开启全权托管")
+    for chat in (HER, GROUP):
+        d.relay.say(chat, "开启全权托管")
+        d.now_look(chat)
+    assert not lease.grant() and len(d.client.calls) == 4
+
+
+def test_wechat_request_expires_without_a_running_desktop(tmp_path, monkeypatch):
+    monkeypatch.setenv(lease.LEASE, str(tmp_path / "lease.json"))
+    monkeypatch.setenv(lease.REQUEST, "a"*32)
+    monkeypatch.setattr(lease, "_instance", "worker")
+    monkeypatch.setattr(lease, "LIFETIME", .05)
+    assert not lease.request_grant() and not lease.grant()
+    assert not list(tmp_path.iterdir())
+
+
+def test_owner_change_and_feed_recovery_withdraw_existing_authority(d, grant):
+    from agent_wechat_support import OTHER
+    d.relay.admin_ref = OTHER
+    d.w._health_at = float("-inf")
+    d.w._admin_check()
+    assert not lease.grant()
+    grant("b")
+    d.w._recover_feed("测试")
+    assert not lease.grant()
+
+
+def test_close_received_during_desktop_handshake_is_not_lost(d, grant, monkeypatch):
+    from agent_wechat_support import ADMIN
+    lease.revoke()
+
+    def while_waiting():
+        # The polling thread receives the next owner event before the command worker returns.
+        d.clock.advance(1)
+        at = int(d.clock())
+        d.relay.say(ADMIN, "关闭全权托管", who="店主", at=at)
+        d.relay.event(ADMIN, at=at)
+        d.w._receive(d.w.relay.events(d.w.state["cursor"], 0.0, 100))
+        grant("b")
+        return True
+
+    monkeypatch.setattr(lease, "request_grant", while_waiting)
+    owner_switch(d)
+    assert d.w.admin_dirty
+    d.step()
+    assert not lease.grant() and "已关闭" in d.told()[-1]

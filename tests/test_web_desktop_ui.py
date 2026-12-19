@@ -159,3 +159,25 @@ def test_live_page_only_grants_through_desktop_bridge(manager, monkeypatch):
         switch.click()
         page.get_by_text("一键开启 · 自主办理").wait_for()
         assert not manager.granted
+
+
+def test_sidebar_follows_owner_request_without_native_click(manager, monkeypatch):
+    from src import config
+    from test_web_desktop import wait
+    monkeypatch.setattr(config, "is_onboarding_done", lambda: True)
+    monkeypatch.setattr(server, "_agent", manager)
+    monkeypatch.setattr(server, "UI_DIR", DIST)
+    with browser_on(ThreadingHTTPServer(("127.0.0.1", 0), server._UIHandler)) as page:
+        manager.start()
+        wait(lambda: manager.state == "running")
+        (manager.agent_home/"live_status.json").write_text(json.dumps(dict(
+            schema_version=1, state="running", pid=manager.child.pid, heartbeat_at=time.time())))
+        page.get_by_text("正在监听微信消息").wait_for()
+        switch = page.get_by_role("switch", name="全权托管")
+        assert switch.get_attribute("aria-checked") == "false"
+        (manager.home/"owner-switch").touch()
+        page.get_by_text("接管中 · 点击收回").wait_for()
+        assert switch.get_attribute("aria-checked") == "true" and manager.delegated()
+        (manager.home/"owner-off").touch()
+        page.get_by_text("一键开启 · 自主办理").wait_for()
+        assert switch.get_attribute("aria-checked") == "false" and not manager.delegated()

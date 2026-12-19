@@ -33,8 +33,17 @@ def current(settings, root=None):
 # Each supervised process has its own private temporary directory. A dead desktop
 # cannot renew, and a restarted worker cannot inherit another instance's grant.
 LEASE = "WEBOT_OWNER_LEASE"
+REQUEST = "WEBOT_OWNER_REQUEST"
 LIFETIME = 10
 _instance = ""
+
+
+def lease_clock():
+    # macOS Python 3.9's monotonic() starts near zero in each process. Read
+    # the same uptime as the newer desktop, independent of the wall clock.
+    if hasattr(time, "CLOCK_UPTIME_RAW"):
+        return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    return time.monotonic()
 
 
 def read_grant(path, instance):
@@ -44,7 +53,7 @@ def read_grant(path, instance):
         data = json.loads(path.read_text(encoding="utf-8"))
         token = data["token"]
         if (data["instance"] == instance and re.fullmatch("[a-f0-9]{32}", token)
-                and 0 < data["until"] - time.monotonic() <= LIFETIME
+                and 0 < data["until"] - lease_clock() <= LIFETIME
                 and not (path.parent / token).exists()):
             return token
     except (OSError, TypeError, ValueError, RecursionError, KeyError):
@@ -57,7 +66,41 @@ def grant():
     return read_grant(Path(path), _instance) if path and _instance else ""
 
 
+def _request_path():
+    name = os.environ.get(REQUEST, "")
+    if _instance and os.environ.get(LEASE) and re.fullmatch("[a-f0-9]{32}", name):
+        return Path(os.environ[LEASE]).with_name(name + ".request")
+    return None
+
+
+def request_grant():
+    """Only a running supervised watcher can ask. The supervisor alone publishes the lease.
+
+    Moving the request and cancelling it compete for the same file. A slow probe
+    cannot turn a timed-out request into a grant later.
+    """
+    path = _request_path()
+    if path is None:
+        return False
+    token = secrets.token_hex(16)
+    temp = path.with_suffix("." + token)
+    until = lease_clock() + LIFETIME
+    try:
+        with temp.open("x", encoding="utf-8") as f:
+            json.dump(dict(instance=_instance, token=token, until=until), f)
+        os.replace(temp, path)
+        while path.exists() and lease_clock() < until:
+            time.sleep(.05)
+    finally:
+        temp.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
+    return grant() == token
+
+
 def revoke():
+    pending = _request_path()
+    if pending:
+        pending.unlink(missing_ok=True)
     token = grant()
     if token:
         (Path(os.environ[LEASE]).parent / token).touch()

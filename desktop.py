@@ -84,7 +84,7 @@ def start_bot():
 def desktop_window(webview, title, url, *, picker_dir="", supervisor=None):
     class Picker:
         def set_delegation(self, enabled):
-            # Only an explicit click in the native dialog can grant authority.
+            # This bridge requires an explicit click in the native dialog.
             # Neither a browser request nor a message to the model can do so.
             if supervisor is None or type(enabled) is not bool:
                 return False

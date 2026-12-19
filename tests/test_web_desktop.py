@@ -40,6 +40,13 @@ with watch_instance.running(settings) as flag:
     (home/"started").write_text(os.environ.get("WEBOT_CARD_STYLE",""), encoding="utf8")
     until=time.monotonic()+12
     while not flag.exists() and time.monotonic()<until:
+        if (home/"owner-off").exists():
+            (home/"owner-off").unlink()
+            watch_instance.revoke()
+        if (home/"owner-switch").exists():
+            (home/"owner-switch").unlink()
+            result = watch_instance.request_grant()
+            (home/("accepted" if result else "denied")).touch()
         if watch_instance.grant():
             (home/"delegated").touch()
         time.sleep(.01)
@@ -530,7 +537,7 @@ def test_lease_cannot_resurrect(manager, why):
             path.unlink()
         elif why == "expired":
             data = json.loads(s.lease.read_text())
-            s.lease.write_text(json.dumps(dict(data, until=time.monotonic() - 1)))
+            s.lease.write_text(json.dumps(dict(data, until=watch_instance.lease_clock() - 1)))
         elif why == "revoked":
             (s.lease.parent / s.granted).touch()
         else:
@@ -538,3 +545,53 @@ def test_lease_cannot_resurrect(manager, why):
             s.last_probe = s.clock()
         s.tick()
         assert not s.granted and not s.lease.exists()
+
+
+@pytest.mark.parametrize("python", [os.path.abspath(sys.executable)] + (
+    ["/usr/bin/python3"] if sys.platform == "darwin" and Path("/usr/bin/python3").is_file() else []))
+def test_wechat_request_crosses_the_real_child_boundary(manager, python):
+    s = manager
+    s.save(dict(agent_python=python))
+    s.start()
+    wait(lambda: s.state == "running")
+    (s.home/"owner-switch").touch()
+    wait(lambda: (s.home/"denied").exists())  # no heartbeat
+    assert not s.delegated() and not s.owner_request.exists()
+    (s.agent_home/"live_status.json").write_text(json.dumps(
+        dict(schema_version=1, state="running", pid=s.child.pid, heartbeat_at=time.time())))
+    (s.home/"owner-switch").touch()
+    wait(lambda: (s.home/"accepted").exists())
+    assert s.status()["delegated"] and not s.owner_request.exists()
+    assert s.set_delegation() and not s.delegated()
+    assert s.stop()
+
+
+@pytest.mark.parametrize("why", ["expired", "other", "malformed", "stop", "source", "cancel", "late"])
+def test_desktop_discards_invalid_wechat_request(manager, why, monkeypatch):
+    s = manager
+    s.start()
+    wait(lambda: s.state == "running")
+    with s.lock:
+        path = s.owner_request
+        (s.agent_home/"live_status.json").write_text(json.dumps(
+            dict(schema_version=1, state="running", pid=s.child.pid, heartbeat_at=time.time())))
+        req = dict(instance=s.delegation_target(), token="c"*32, until=watch_instance.lease_clock()+9)
+        if why == "expired":
+            req["until"] = watch_instance.lease_clock()-1
+        elif why == "other":
+            req["instance"] = "b"*32
+        elif why == "stop":
+            s.stopping = True
+        elif why == "source":
+            monkeypatch.setattr(s, "check_link", lambda: False)
+        elif why == "late":
+            def slow_check():
+                path.unlink()  # the child cancelled during the supervisor probe
+                return True
+            monkeypatch.setattr(s, "check_link", slow_check)
+        path.write_text("{" if why == "malformed" else json.dumps(req))
+        if why == "cancel":
+            assert s.set_delegation()
+        s._wechat_grant()
+        assert not s.granted and not path.exists() and not s.lease.exists()
+        s.stopping = False
