@@ -1017,18 +1017,25 @@ def test_system_prompt_injects_latest_summary_with_1500_char_cap(rig):
     (sessions / "2026-12-08-summary.md").write_text("复" * (SUMMARY_READ_MAX + 200), encoding="utf-8")
     (sessions / "2026-12-08-advisor.md").write_text("参谋随手笔记不应注入", encoding="utf-8")
 
-    prompt = rig.watch.advisor.system_prompt()
+    advisor = rig.watch.advisor
+    assert "暂无同达人同场景" in advisor.system_prompt()
+    # 无身份的旧摘要不能自动注入，即使它的文件名最新。
+    advisor._recap_scope = {"anchor_id": "a", "scene": "uni", "account": rig.engine.account_digest()}
+    for i, (anchor, scene, text) in enumerate([("a", "uni", "前一场复盘"), ("a", "uni", "复" * (SUMMARY_READ_MAX + 200)),
+                                               ("b", "uni", "其他达人"), ("a", "overall", "另一场景")]):
+        folder = sessions / "recaps" / str(i) / "versions"
+        folder.mkdir(parents=True)
+        at = f"2026-12-08T1{i}:00:00.000000"
+        data = {"closed": at, "first": at, "anchor": anchor, "scene": scene, "account": rig.engine.account_digest(),
+                "file": "2026-12-08-summary.md", "summary": text}
+        (folder / f"2026-12-08T1{i}0000000000.json").write_text(json.dumps(data))
+    prompt = advisor.system_prompt()
     assert "# 团队手册\n短檐在晚间场次转化更稳。" in prompt
-    assert "2026-12-08-summary.md" in prompt and "前一场复盘" not in prompt and "随手笔记" not in prompt
-    assert ("复" * SUMMARY_READ_MAX) in prompt and ("复" * (SUMMARY_READ_MAX + 1)) not in prompt
+    assert all(t not in prompt for t in ("前一场复盘", "随手笔记", "其他达人", "另一场景"))
     block = prompt.split("# 最近一场复盘参考（2026-12-08-summary.md，只读参考）\n", 1)[1]
-    assert len(block) == SUMMARY_READ_MAX
-
-    # 最新复盘为空白时跳过注入；文件名排序最新的若是目录（读取 OSError）也平稳跳过
-    (sessions / "2026-12-09-summary.md").write_text("   \n", encoding="utf-8")
-    assert "复盘参考" not in rig.watch.advisor.system_prompt()
-    (sessions / "2026-12-10-summary.md").mkdir()
-    assert "复盘参考" not in rig.watch.advisor.system_prompt()
+    assert block == "复" * SUMMARY_READ_MAX
+    advisor._recap_scope["anchor_id"] = "未知"
+    assert "复盘参考" not in advisor.system_prompt()
 
 
 # ---- 放量·直播间画面（material="live"）快轨、叠投、重建与 AI 提案 ------------------------------------------------------------
@@ -1597,3 +1604,29 @@ def test_replace_materials_requires_approval_and_lists_all_videos(rig):
     assert "→ 87654321,98765432" in card["card_text"]
     assert rig.store.get(card["plan_id"])["status"] == "pending"
     assert not rig.fake.executed()
+
+
+def test_recap_history_tool_is_scoped_and_read_only(rig):
+    from src.live_ops.recap_archive import archive
+    from src.live_ops.recap_data import sample, stamp
+    from src.agent.base import ToolError
+
+    advisor = rig.watch.advisor
+    rig.fake.plan["aweme"] = {"id": "a"}
+    advisor._prefetch("历史", False)
+    at = stamp(rig.clock())
+    session = {"key": "show1", "anchor": "a", "scene": "uni", "account": rig.engine.account_digest(),
+               "plan_id": PLAN, "day": rig.engine.day(), "first": at}
+    frames = [sample("main", {"主计划": rig.fake.plan, "complete": True}, at, "主计划"),
+              sample("videos", {"rows": [{"materialId": "90001", "title": "新短檐"}]}, at, "素材")]
+    archive(rig.settings.workspace, session, frames, at)
+    trend = advisor.registry.get("live_dashboard_trend")
+    calls = len(rig.fake.calls)
+    answer = trend.run(advisor.ctx, {"query": "短檐"})
+    assert json.loads(answer.text)[0]["videos"][0]["id"] == "90001"
+    assert "缺档日" in trend.run(advisor.ctx, {"week_start": rig.engine.day()}).text
+    assert len(rig.fake.calls) == calls and not rig.store.pending()
+    advisor._recap_scope["anchor_id"] = "b"
+    assert "暂无" in trend.run(advisor.ctx, {"material_id": "90001"}).text
+    with pytest.raises(ToolError):
+        advisor.registry.get("live_read_note").run(advisor.ctx, {"name": rig.engine.day()+"-summary.md"})

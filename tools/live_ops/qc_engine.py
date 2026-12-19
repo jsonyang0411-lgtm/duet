@@ -525,6 +525,8 @@ def norm_row(row: dict) -> dict:
         seconds = _number(row.get("durationSeconds"))
         if seconds is not None:
             duration = seconds / 3600.0
+    aweme = row.get("aweme") if isinstance(row.get("aweme"), dict) else {}
+    room = row.get("room") if isinstance(row.get("room"), dict) else {}
     material_kind = _first(first, ("kind",)) or _first(row, ("material", "material_kind"))
     material = "live" if material_kind in ("room", "live") else ("video" if material_kind else "")
     video_ids = [_first(m, ("id", "materialId", "legoMid", "videoId")) if isinstance(m, dict)
@@ -532,6 +534,11 @@ def norm_row(row: dict) -> dict:
     return {
         "video_ids": video_ids if material != "live" else [],
         "active_materials": _active_materials(materials),
+        "material_ids": [str(m.get("materialId") or "") for m in materials
+                         if isinstance(m, dict) and m.get("kind") == "video"],
+        "anchor_id": _first(aweme, ("id",)),
+        "room_id": _first(room, ("id",)),
+        "room_status": _first(room, ("statusName",)),
         "id": _first(row, ("id", "task_id", "materialId", "legoMid")),
         "name": _first(row, ("name", "title")),
         "status": status, "status_text": status_text, "ended": ended,
@@ -767,6 +774,8 @@ def _dashboard_task_row(item: dict, *, mode: Optional[str] = None, material: str
         "mode": mode,
         "goal": "net-roi" if (mode == "custom" and roi_goal is not None) else None,
         "material": material,
+        "materials": [{"kind": "video", "materialId": mid} for mid in item.get("materialIds") or []],
+        "createTime": item.get("createTime"),
         "budgetYuan": item.get("budget"),
         "roi2Goal": roi_goal,
         "cost": cost,
@@ -782,7 +791,10 @@ def _dashboard_task_row(item: dict, *, mode: Optional[str] = None, material: str
         "durationHours": _hhmm_duration(start_text, end_text),
         "endTimeText": "" if same_zero else (str(end_text).strip() if end_text else ""),
     }
-    return norm_row(mapped)
+    row = norm_row(mapped)
+    if item.get("netGmv") is None and item.get("net_gmv") is None and net_gmv is not None:
+        row["net_estimated"] = True
+    return row
 
 
 def _merge_dashboard_videos(video_main: list, video_assist: list) -> list:
@@ -915,6 +927,8 @@ def _parse_qianchuan_dashboard(raw: dict, mtime: float, max_age_sec: float, now:
         "status": status_obj,
         "roi2Goal": meta.get("roi2Goal"),
         "scene": meta.get("scene"),
+        "aweme": {"id": meta.get("awemeId")},
+        "room": {"id": meta.get("roomId"), "statusName": meta.get("roomStatus")},
         "stats": stats,
     })
 
@@ -957,7 +971,8 @@ def _parse_qianchuan_dashboard(raw: dict, mtime: float, max_age_sec: float, now:
         "search_boost_tasks": [_dashboard_task_row(r) for r in search_raw if isinstance(r, dict) and r.get("id")],
         "heating_plans": [],
     }
-    return {"plan": plan, "heat": heat, "extra": extra, "dashboard_mtime": mtime}
+    return {"plan": plan, "heat": heat, "extra": extra, "dashboard_mtime": mtime,
+            "observed_at": updated_raw, "recap": raw.get("recap")}
 
 
 def _load_dashboard_snapshot(path, max_age_sec: float = DEFAULT_DASHBOARD_MAX_AGE_SEC, *,
@@ -1132,6 +1147,7 @@ class Engine:
         self.limits = limits
         self.runner = runner
         self._turn = ContextVar("preview_reads", default=None)
+        self.recap_sink = None
         self._lock = threading.RLock()           # 守护门主线程 / 参谋线程 / 哨兵线程共享：串行化短编号索引与快照缓存读写
         self.node_bin = str(node_bin or os.environ.get("LIVE_OPS_NODE_BIN") or "node").strip() or "node"
         self.now = now or (lambda: datetime.now(BEIJING))
@@ -1234,6 +1250,15 @@ class Engine:
         finally:
             self._turn.reset(token)
 
+    def _observe(self, command, data, args):
+        if self.recap_sink is None or not isinstance(data, dict):
+            return
+        try:
+            self.recap_sink(command, data, args, self.now())
+        except Exception as exc:
+            # 只读旁路故障不能改变关停检查或使已经执行的写入丢失回执。
+            self.log(f"复盘采样失败 {command} {type(exc).__name__}")
+
     def read(self, command: str, args: list, *, scene=None, complete=False) -> list:
         cache = self._turn.get() if command == "uni-live-campaigns" else None
         key = (self.account_digest(), scene, command, tuple(args))
@@ -1253,6 +1278,8 @@ class Engine:
                 not any(isinstance(data.get(k), list) for k in ("rows", "listings"))):
             raise usage(f"{command} 查询没有结构化列表，原因未知，请重新查数", "parse")
         rows = self._listing(data, command, args, complete)
+        if self.recap_sink is not None:
+            self._observe(command, {**data, "rows": _rows(data)} if isinstance(data, dict) else {}, args)
         if cache is not None and isinstance(data, dict) and data.get("complete") is True:
             cache[key] = rows
 
@@ -2236,6 +2263,7 @@ class Engine:
                 or data.get("day") != date or status.get("code") != 30 or not isinstance(data.get("rows"), list)):
             raise usage("未核实计划、场景、日期或含删除的查询范围", "target")
         rows = self._listing(data, "heat-tasks", args, True)
+        self._observe("heat-tasks", data, args)
         if len({r["id"] for r in rows}) != len(data["rows"]) or any(
                 not re.fullmatch(r"[0-9]{1,32}", r["id"]) for r in rows):
             raise usage("任务列表缺少唯一编号", "parse")
@@ -2609,6 +2637,9 @@ class Engine:
             if type(data.get("platformWrites")) is int:
                 detail["platform_writes"] = data["platformWrites"]
             readback = data.get("readBack")
+            if isinstance(readback, dict) and isinstance(readback.get("task"), dict):
+                self._observe("readback", {"task": readback["task"], "planId": plan.get("live_plan_id"),
+                                           "command": command}, args)
             if isinstance(readback, dict) and re.fullmatch(r"[0-9]{1,32}", str(readback.get("createdId"))):
                 detail["created_id"] = str(readback["createdId"])
             if command in ("heat-start", "boost-start", "search-boost-start") and re.fullmatch(r"[0-9]{1,32}", str(data.get("taskId"))):
@@ -2725,6 +2756,7 @@ class Engine:
             pass
         dash = _load_dashboard_snapshot(self.dashboard_snapshot_path, self.dashboard_max_age_sec, now_ts=now)
         if dash is not None and matches(dash["plan"]):
+            self._observe("dashboard", dash, [])
             return "dashboard", dash
         return "live", main or self.live_plan(plan_id, scene)
 
@@ -2742,12 +2774,16 @@ class Engine:
         """素材专查。只读现成快照或素材表，不改整场快照、任务编号和下次增量的基线。"""
         return self.video_snapshot(fresh, plan_id, scene)["videos"]
 
+    @staticmethod
+    def _snapshot_scope(main):
+        return {k: main.get(k) for k in ("scene", "anchor_id", "room_id", "room_status")}
+
     def video_snapshot(self, fresh: bool = False, plan_id: str = None, scene: str = None) -> dict:
         """参谋只需按图挑素材时，带回同一份数据对应的大计划，供出卡再次核对。"""
         source, data = self._snapshot_source(fresh, plan_id, scene)
         if source == "engine":
             if isinstance(data.get("videos"), list) and not any("plan-live-videos" in p for p in data.get("problems", [])):
-                return {"plan": data["plan"], "videos": data["videos"], "snapshot_at": data.get("snapshot_at"),
+                return {"plan": data["plan"], "scope": data.get("scope"), "videos": data["videos"], "snapshot_at": data.get("snapshot_at"),
                         "from_cache": True, "cache_source": source}
             source, data = "live", self.live_plan(plan_id, scene)
         if source == "dashboard":
@@ -2755,16 +2791,17 @@ class Engine:
         else:
             main = data
             rows = self.read("plan-live-videos", self._video_args(main), complete=True)
-        return {"plan": {k: main.get(k) for k in ("id", "scene", "status", "name")},
+        return {"plan": {k: main.get(k) for k in ("id", "scene", "status", "name")}, "scope": self._snapshot_scope(main),
                 "videos": self._videos_view(rows), "from_cache": source == "dashboard", "cache_source": source}
 
-    def snapshot(self, fresh: bool = False, plan_id: str = None, png: str = None, scene: str = None) -> dict:
+    def snapshot(self, fresh: bool = False, plan_id: str = None, png: str = None, scene: str = None, *,
+                 closing: bool = False) -> dict:
         """三表快照。非 ``--fresh``：① 本地引擎缓存 → ② 新鲜看板 JSON → ③ 直连千川六路只读命令。
 
         硬规则：``--fresh``、``prepare`` 预览基线与 ``commit`` 关前重读永远直连千川，绝不使用看板缓存。
         """
         picture = self._png_target(png) if png else None
-        source, data = self._snapshot_source(fresh, plan_id, scene)
+        source, data = self._snapshot_source(fresh or closing, plan_id, scene)
         if source == "engine":
             return self._with_png({**data, "from_cache": True, "cache_source": source}, picture)
         if source == "dashboard":
@@ -2773,19 +2810,32 @@ class Engine:
             return self._with_png(snap, picture)
         main = data
         plan_id = main["id"]
-        heat = self.read("heat-tasks", ["--id", plan_id])
+        # 只在下播时整批补齐状态，不改变巡检、出卡及关停检查的查询。
+        all_states = ["--status", "all-including-deleted"] if closing else []
+        heat = self.read("heat-tasks", ["--id", plan_id, *all_states])
+        videos = self._video_args(main)
+        if closing:
+            videos += ["--video-type", "all"]
+            if "--metrics" in videos:
+                videos[videos.index("--metrics")+1] += ",total_order_settle_count_for_roi2_1h,total_refund_order_gmv_for_roi2_1h_rate"
         problems, extra = [], {}
-        for key, command, args in (("videos", "plan-live-videos", self._video_args(main)),
-                                   ("boost_tasks", "boost-tasks", ["--id", plan_id]),
-                                   ("search_boost_tasks", "search-boost-tasks", ["--id", plan_id]),
-                                   ("heating_plans", "heating-list", [])):
+        queries = [("videos", "plan-live-videos", videos),
+                   ("boost_tasks", "boost-tasks", ["--id", plan_id]),
+                   ("search_boost_tasks", "search-boost-tasks", ["--id", plan_id, *all_states]),
+                   ("heating_plans", "heating-list", all_states)]
+        if closing:
+            queries.extend((None, "plan-live-videos", [*videos, "--status", state]) for state in ("disabled", "deleted"))
+        for key, command, args in queries:
             try:
-                extra[key] = self.read(command, args)
+                rows = self.read(command, args)
             except EngineError as e:
                 if e.code in URGENT_EXITS:
                     raise
-                extra[key] = []
+                rows = []
                 problems.append(e.message)
+                self._observe(command, {"complete": False, "rows": []}, args)
+            if key:
+                extra[key] = rows
         data = self._assemble_snapshot(main, heat, extra, problems, from_cache=False, cache_source=None)
         return self._with_png(data, picture)
 
@@ -2824,7 +2874,9 @@ class Engine:
             task = {"short_no": numbers.get(row["id"]), "task_id": row["id"], "mode": row["mode"], "goal": row["goal"],
                     "group": group, "status": row["status_text"] or row["status"], "ended": row["ended"],
                     "video_label": row["video_label"] or row["name"], "video_id": row["video_id"],
-                    "video_ids": row.get("video_ids"),
+                    "video_ids": row.get("video_ids"), "material_ids": row.get("material_ids"),
+                    "gmv": row.get("gmv"), "created_ts": row.get("created_ts"),
+                    "net_estimated": bool(row.get("net_estimated")),
                     "name": task_name, "material": row.get("material") or "",
                     "budget": row["budget"], "bid": row["bid"], "roi": row["roi"],
                     "duration_hours": _task_duration_hours(row),
@@ -2855,6 +2907,7 @@ class Engine:
         shown = lambda value: "—" if value is None else fmt(value)                                  # noqa: E731
         data = {
             "ok": True, "snapshot_at": now.isoformat(timespec="seconds"), "from_cache": from_cache,
+            "scope": self._snapshot_scope(main),
             "plan": {"id": main["id"], "name": main["name"], "status": main["status"],
                      "status_text": main["status_text"], "roi_goal": main["roi"],
                      "budget": main["budget"], "overall_cost": main["cost"], "overall_orders": main["orders"],

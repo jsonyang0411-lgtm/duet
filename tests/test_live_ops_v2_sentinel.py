@@ -716,3 +716,77 @@ def test_overall_pudi_stop_loss_keeps_plan_and_only_proposes(rig):
     row, = rig.store.pending()
     assert row["source"] == "sentinel" and "乘方·大计划 " + PLAN in row["card_text"]
     assert NOBID in row["card_text"] and not rig.fake.executed()
+
+
+def test_recap_a08_restart_pause_two_shows_and_repeated_cache(rig):
+    from src.live_ops.recap_archive import read_samples, session_dir, versions
+
+    rig.fake.plan.update(aweme={"id": "a", "name": "测试达人"}, room={"id": "111", "statusName": "Living"})
+    rig.fake.tasks = {NOBID: nobid_task(6, 1)}
+    rig.sentinel.tick()
+    session = rig.sentinel.state["session"]
+    directory = session_dir(rig.ws, session)
+    assert len(list(read_samples(directory))) == 6
+    rig.engine.snapshot()
+    rig.engine.snapshot()
+    assert len(list(read_samples(directory))) == 6
+    rig.fake.plan["room"] = {"id": "0", "statusName": "Unknown"}
+    rig.fake.plan["status"] = {"deliveryTypeName": "Disable", "delivery": "已暂停"}
+    advance(rig, 950)
+    rig.sentinel.tick()
+    assert session["off_since"] is None
+    rig.fake.plan["status"] = {"deliveryTypeName": "LiveRoomOff", "delivery": "未开播"}
+    rig.sentinel.tick()
+    sent = Sentinel(rig.settings, rig.engine, rig.store, rig.notify, clock=rig.wall)
+    assert sent.state["session"]["room"] == "111"
+    advance(rig, 60)
+    rig.fake.plan["status"] = {"deliveryTypeName": "DeliveryOk"}
+    sent.tick()
+    assert sent.state["session"]["off_since"] is None and sent.state["session"]["key"] == session["key"]
+    for room in ("111", "222"):
+        if room == "222":
+            advance(rig, 60)
+            rig.fake.plan["room"] = {"id": room, "statusName": "Living"}
+            rig.fake.plan["status"] = {"deliveryTypeName": "DeliveryOk"}
+            sent.tick()
+            rig.fake.plan["stats"]["overall"]["costYuan"] += 27
+        rig.fake.plan["room"] = {"id": "0", "statusName": "Unknown"}
+        rig.fake.plan["status"] = {"deliveryTypeName": "LiveRoomOff"}
+        advance(rig, 30)
+        sent.tick()
+        advance(rig, 901)
+        sent.tick()
+        assert not sent.state["session"]
+    reports = list(versions(rig.ws))
+    assert [s["room"] for s in reports] == ["111", "222"]
+    assert reports[1]["totals"]["cost"] == 27
+    assert len(list((rig.ws / "sessions").glob("*-summary.md"))) == 2
+    assert not list((rig.ws / "sessions").glob("*.jsonl"))
+    assert not rig.fake.executed() and not rig.store.pending()
+    assert sum("下播复盘" in t for t, _ in rig.sent) == 2
+
+
+def test_recap_cached_dashboard_no_examples_or_repeated_samples(rig, tmp_path):
+    from src.live_ops.recap_archive import read_samples, session_dir
+    from src.live_ops.recap_data import stamp
+
+    rig.sentinel.state["doctor_day"] = rig.engine.day()
+    path = tmp_path / "local.json"
+    rig.engine.dashboard_snapshot_path = rig.settings.dashboard_snapshot_path = str(path)
+    at = rig.clock() - timedelta(seconds=2)
+    row = nobid_task(10, 1)
+    plan = {**rig.fake.plan, "aweme": {"id": "a"}, "room": {"id": "001"}}
+    payload = {"meta": {"updatedAt": at.isoformat(), "day": rig.engine.day(), "scene": "uni", "planId": PLAN,
+                        "roomId": "001", "awemeId": "a", "deliveryStatus": "投放中"}, "chase": {},
+               "opsLog": [{"action": "虚构动作"}],
+               "recap": {"main": {"主计划": plan, "complete": True},
+                         "tasks": {"rows": [row], "complete": True, "planId": PLAN}}}
+    path.write_text(json.dumps(payload, ensure_ascii=False))
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    rig.sentinel.tick()
+    advance(rig, 31)
+    rig.sentinel.tick()
+    reads = list(read_samples(session_dir(rig.ws, rig.sentinel.state["session"])))
+    assert not rig.fake.calls and len(reads) == 2
+    assert all(r["at"] == stamp(at) for r in reads)
+    assert "虚构动作" not in json.dumps(reads, ensure_ascii=False)

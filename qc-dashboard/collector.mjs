@@ -108,7 +108,7 @@ function runDy(args, { timeout = 30000 } = {}) {
           return reject({ code, message: stderr || err.message });
         }
         try {
-          resolve(parseJsonLoose(stdout));
+          resolve({ ...parseJsonLoose(stdout), readAt: new Date().toISOString() });
         } catch (e) {
           reject({ code: -1, message: `JSON parse failed: ${e.message}` });
         }
@@ -249,7 +249,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
   // first row can be a paused one while another plan is the live one (seen 2026-12-14).
   const rows = allPlanRows(uni);
   const mainRow = (planId && rows.find((r) => String(r.id) === String(planId)))
-    || uni?.listings?.[0]?.rows?.[0]
+    || rows[0]
     || {};
   const overall = mainRow.stats?.overall || {};
   const basic = mainRow.stats?.basic || {};
@@ -324,6 +324,10 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
     const item = {
       id: r.id,
       shortNo: numbers.get(String(r.id)) ?? null,
+      materialIds: mats.map(m => String(m.materialId)),
+      createTime: r.createTime,
+      netGmv: m.total_order_settle_amount_for_roi2_1h_assist?.estimated ? null
+        : metricNumber(m.total_order_settle_amount_for_roi2_1h_assist),
       videoTitles: mats.map(m => chaseTitle(String(m.materialId))),
       bidYuan: metricNumber(r.bidYuan),
       category: cat,
@@ -450,6 +454,10 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
     ? (boostGmv > 0 ? r2(boostRefundRows.reduce((s, x) => s + x.gmv * x.refundRate, 0) / boostGmv) : 0)
     : null;
 
+  const videoScope = r => ({
+    productId: r.productId ? String(r.productId) : null,
+    refundWindow: Object.keys(r.metrics || {}).some(key => key.includes('_1h')) ? '1h' : null,
+  });
   // 短视频明细：拆解「主计划」与「追投」
   const videoMain = [];
   const videoAssist = [];
@@ -457,7 +465,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
 
   for (const r of isOverallScene ? [] : videos?.rows || []) {
     const m = r.metrics || {};
-    const mid = String(r.materialId || r.id || '');
+    const mid = String(r.materialId || '');
     const title = videoTitle(r);
     const bc = r2(m.basic_stat_cost_for_roi2_v2?.value);
     const ac = r2(m.additional_delivery_stat_cost_for_roi2_assist?.value);
@@ -491,7 +499,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
       vBasicGmvSum = r2(vBasicGmvSum + bGmv);
       vBasicNetSum = r2(vBasicNetSum + bNet);
       videoMain.push({
-        materialId: mid,
+        ...videoScope(r), materialId: mid,
         title,
         cost: bc,
         show: mainShowUse,
@@ -513,7 +521,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
       const aOrdUse = aOrd > 0 ? aOrd : (hAssist.ord || 0);
       const aNetUse = aNet > 0 ? aNet : (hAssist.netGmv || 0);
       videoAssist.push({
-        materialId: mid,
+        ...videoScope(r), materialId: mid,
         title,
         cost: aCostUse,
         show: aShowUse,
@@ -542,7 +550,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
       const netGmv = r2(o.netOrderAmountYuan);
 
       videoMain.push({
-        materialId: String(r.materialId || ''),
+        ...videoScope(r), materialId: String(r.materialId || ''),
         title: videoTitle(r),
         cost,
         assistCost: r.assist?.costYuan ?? null,
@@ -560,7 +568,8 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
     }
   }
 
-  const sameDayVideos = prevLive?.meta?.day === day;
+  const sameDayVideos = prevLive?.meta?.day === day && prevLive.meta.planId === (planId || mainRow.id)
+    && prevLive.meta.scene === (mainRow.scene || '') && prevLive.meta.awemeId === String(mainRow.aweme?.id || '');
   const reportMain = mergePreviousVideoRows(videoMain, sameDayVideos ? prevLive?.videoMain : [], videos?.complete === true);
   const reportAssist = mergePreviousVideoRows(videoAssist, sameDayVideos ? prevLive?.videoAssist : [], videos?.complete === true);
   reportMain.sort((a, b) => b.cost - a.cost);
@@ -810,6 +819,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
       scene: mainRow.scene || '',
       overallMarketing: overallMarketingOf(mainRow),
       anchorName: mainRow.aweme?.name || '辰星一叶',
+      roomId: String(mainRow.room?.id || ''),
       awemeId: mainRow.aweme?.id ? String(mainRow.aweme.id) : '',
       deliveryStatus: mainRow.status?.delivery || '未知',
       roomStatus: mainRow.room?.statusName || 'Unknown',
@@ -863,8 +873,8 @@ const overallVideoMetrics = [
   'additional_delivery_stat_cost_for_roi2_assist', 'additional_delivery_total_pay_order_count_for_roi2_assist',
   'additional_delivery_total_pay_order_gmv_include_coupon_for_roi2_assist',
   'basic_stat_cost_for_roi2_v2', 'stat_cost_for_roi2', 'live_show_count_for_roi2_v2', 'live_watch_count_for_roi2_v2',
-  'total_pay_order_count_for_roi2', 'total_order_settle_amount_for_roi2_1h',
-  'total_pay_order_gmv_include_coupon_for_roi2', 'live_cvr_rate_for_roi2_v2',
+  'total_pay_order_count_for_roi2', 'total_order_settle_amount_for_roi2_1h', 'total_order_settle_count_for_roi2_1h',
+  'total_refund_order_gmv_for_roi2_1h_rate', 'total_pay_order_gmv_include_coupon_for_roi2', 'live_cvr_rate_for_roi2_v2',
 ].join(',');
 
 async function readAllPlanVideos(planId, scene) {
@@ -875,7 +885,7 @@ async function readAllPlanVideos(planId, scene) {
       ...(scene === 'overall' ? ['--metrics', overallVideoMetrics] : []),
     ]));
   }
-  return mergeVideoAnswers(answers);
+  return { ...mergeVideoAnswers(answers), all_status: true, readAt: new Date().toISOString() };
 }
 
 // 千川偶尔整页漏回素材。仅补查涉及当日任务的首屏，保留原查询的指标和全部历史任务。
@@ -890,6 +900,33 @@ async function readHeatTasks(planId, day) {
     for (const r of missing) r.materials = byId.get(r.id) || [];
   }
   return heat;
+}
+
+// 复盘只读平台原值，不使用展示层的补零、估算、旧视频行或操作示例。只保留在本地采集文件。
+function recapInputs(raw, planId) {
+  const pick = (row, fields) => Object.fromEntries(fields.map(k => [k, row[k]]));
+  const plan = allPlanRows(raw.uni).find(r => String(r.id) === String(planId));
+  if (!plan) return null;
+  const output = {
+    main: { 主计划: pick(plan, ['id', 'scene', 'aweme', 'room', 'stats', 'status', 'roi2Goal']),
+      readAt: raw.uni.readAt, window: raw.uni.window, complete: raw.uni.complete === true },
+  };
+  for (const [kind, data] of Object.entries({ tasks: raw.heat, boost: raw.boost, search: raw.search,
+    videos: raw.videos, heating: raw.heating })) {
+    const rows = (data.rows || []).map(row => {
+      const fields = kind === 'videos' ? ['materialId', 'videoId', 'title', 'productId', 'overall']
+        : ['id', 'name', 'status', 'mode', 'goal', 'materials', 'createTimeText', 'createTime',
+          'startTimeText', 'endTimeText', 'budgetYuan', 'bidYuan', 'ecpRoi2Goal', 'anchor'];
+      const metrics = Object.fromEntries(Object.entries(row.metrics || {}).filter(([key]) =>
+        /^(stat_cost|total_pay_order_count|total_pay_order_gmv_include_coupon|total_order_settle_amount|total_order_settle_count|total_prepay_and_pay_settle_roi2)|^(cost|show|effectiveViewCount)$/.test(key))
+        .map(([key, value]) => [key, value?.known === false || value?.estimated ? null : metricNumber(value)]));
+      return { ...pick(row, fields), metrics };
+    });
+    output[kind] = { ...pick(data, ['readAt', 'complete', 'day', 'date', 'planId', 'window', 'filters', 'all_status',
+        'statsMapMissing', 'readToEnd', 'duplicateIds', 'totalExceeded', 'total', 'returned']),
+      rows, liveRoom: data.liveRoom && { overall: data.liveRoom.overall } };
+  }
+  return output;
 }
 
 async function runOnce(fromDir) {
@@ -932,7 +969,7 @@ async function runOnce(fromDir) {
     ? taskNumbers(file => readJsonFile(path.join('C:/live-ops-workspace', file)), new Date())
     : new Map();
   const snap = buildSnapshot({ ...raw, planId, numbers }, prevLive);
-  fs.writeFileSync(LIVE_PATH, JSON.stringify(snap, null, 2));
+  fs.writeFileSync(LIVE_PATH, JSON.stringify({ ...snap, recap: recapInputs(raw, planId) }));
   fs.writeFileSync(path.join(DAILY_DIR, `${snap.meta.day}.json`), JSON.stringify(snap, null, 2));
   console.log(`[${snap.meta.updatedTime}] 快照已更新: ${snap.meta.day} | 整体 ${snap.overviewRows[0].cost} | 大计划 ${snap.overviewRows[1].cost} (${snap.overviewRows[1].share}%)`);
 

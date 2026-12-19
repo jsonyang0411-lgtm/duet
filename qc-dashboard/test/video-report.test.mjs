@@ -71,3 +71,10 @@ test('offline collector keeps zero-cost videos and does not erase them after a s
   assert.equal(second.videoMain.length, 1, 'an empty degraded read must not erase the daily report');
   assert.equal(second.videoMain[0].materialId, 'zero-video');
 });
+
+test('同名素材缺完整编号时保留原行，不按标题或账号内短号合并', () => {
+  const rows = [{ title: '同名', id: '1' }, { title: '同名', id: '1' },
+    { materialId: '111', title: '同名' }, { materialId: '222', title: '同名' }];
+  assert.equal(mergeVideoAnswers([{ rows, complete: true }]).rows.length, 4);
+  assert.equal(mergePreviousVideoRows(rows, [], false).length, 4);
+});

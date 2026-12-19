@@ -3,7 +3,7 @@ export function mergeVideoAnswers(answers) {
   const rowsById = new Map();
   for (const answer of valid) {
     for (const row of answer.rows) {
-      const key = String(row.materialId || row.id || row.title || '');
+      const key = row.materialId ? String(row.materialId) : Symbol();
       if (key && !rowsById.has(key)) rowsById.set(key, row);
     }
   }
@@ -23,7 +23,7 @@ export function mergePreviousVideoRows(current, previous, complete) {
   if (complete) return now;
   const rowsById = new Map();
   for (const row of [...(Array.isArray(previous) ? previous : []), ...now]) {
-    const key = String(row.materialId || row.id || row.title || '');
+    const key = row.materialId ? String(row.materialId) : Symbol();
     if (key) rowsById.set(key, row);
   }
   return [...rowsById.values()];

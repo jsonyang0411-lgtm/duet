@@ -118,11 +118,15 @@ function aggregateVideos(days) {
   const mainMap = new Map();
   const assistMap = new Map();
 
-  const mergeList = (targetMap, list) => {
+  const mergeList = (targetMap, list, meta) => {
     for (const item of list || []) {
-      const key = item.materialId || item.title;
+      const key = item.materialId && meta?.awemeId && meta.scene
+        ? JSON.stringify([meta.awemeId, meta.scene, item.productId, item.refundWindow, item.materialId])
+        : Symbol();
       const cur = targetMap.get(key) || {
-        materialId: item.materialId || key,
+        materialId: item.materialId || '',
+        awemeId: meta?.awemeId, scene: meta?.scene,
+        productId: item.productId, refundWindow: item.refundWindow,
         title: item.title,
         cost: 0,
         show: 0,
@@ -144,8 +148,8 @@ function aggregateVideos(days) {
   for (const d of days) {
     const snap = readJson(path.join(DAILY_DIR, `${d}.json`));
     if (!snap) continue;
-    mergeList(mainMap, snap.videoMain);
-    mergeList(assistMap, snap.videoAssist);
+    mergeList(mainMap, snap.videoMain, snap.meta);
+    mergeList(assistMap, snap.videoAssist, snap.meta);
   }
 
   const finalize = (m) =>
@@ -302,6 +306,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/live') {
       const data = readJson(LIVE_PATH);
+      if (data) delete data.recap;
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(data || { error: '暂无数据，请先运行 collector.mjs' }));
       return;

@@ -33,6 +33,7 @@ from src.agent.llm import Client, ModelError, cut_long, observe_progress
 from src.agent.words import SCRUBBED
 
 from . import trace
+from .recap_history import history, matching, weekly
 from .context import prefetch_body, spoken, material_clue, rebuild_changes
 from .commands import (RequestError, add_forecast, cards_text, command_target, preview_error,
                        rebuild_plans, request_kind, requested_edit, stack_plans)
@@ -222,6 +223,7 @@ class Advisor:
         self._single_video = False
         self._clarify = ""
         self._turn_target: Dict[str, str] = {}
+        self._recap_scope = {}
         self.registry = self._build_registry()
         self.ctx = Ctx(settings=settings, session="live-ops-advisor", workspace=Path(settings.workspace))
         self.history: List[Dict[str, Any]] = []
@@ -275,6 +277,17 @@ class Advisor:
 
         def _trend(ctx: Ctx, args: dict) -> ToolResult:
             limit = min(24, max(2, int(args.get("limit") or 8)))
+            if any(args.get(k) for k in ("history", "material_id", "task_id", "query", "week_start")):
+                sessions = matching(self.settings.workspace, self._recap_scope, self.engine.now())
+                if not sessions:
+                    return ToolResult("暂无同达人同场景的可比历史。")
+                if args.get("week_start"):
+                    try:
+                        return ToolResult(weekly(sessions, args["week_start"]))
+                    except ValueError:
+                        raise ToolError("周报起始日请使用 YYYY-MM-DD")
+                rows = history(sessions, limit=limit, **{k: args.get(k, "") for k in ("material_id", "task_id", "query")})
+                return ToolResult(json.dumps(rows, ensure_ascii=False), untrusted=True)
             rows = []
             for file in sorted((Path(self.settings.workspace) / "sessions").glob("*.jsonl"))[-3:]:
                 try:
@@ -300,6 +313,12 @@ class Advisor:
                 if write:
                     raise ToolError("handbook.md 由运营维护，参谋只能写 sessions/ 下的复盘笔记")
                 return root / "handbook.md"
+            if name.endswith("-summary.md"):
+                if write:
+                    raise ToolError("自动复盘只读，请另存运营笔记")
+                allowed = matching(self.settings.workspace, self._recap_scope, self.engine.now())
+                if not any(item["file"] == name for item in allowed):
+                    raise ToolError("暂无同达人同场景的可比历史")
             if "/" in name or "\\" in name or not name.endswith(".md") or name.startswith("."):
                 raise ToolError("笔记只限 handbook.md 或 sessions/ 下的 .md 文件名")
             folder = (root / "sessions").resolve()
@@ -453,8 +472,10 @@ class Advisor:
         reg.add(Tool("live_doctor", "只读：千川体检（Chrome 端口、账号归属、在投大计划数）。", _schema({}), READ, _doctor))
         reg.add(Tool("live_snapshot", "只读：三表直播快照（整体/主计划自身/分组追投/增量）。fresh=true 强制直连千川。",
                      _schema({**target_fields, "fresh": {"type": "boolean"}}), READ, _snapshot))
-        reg.add(Tool("live_dashboard_trend", "只读：近期快照增量与最近写操作记录趋势。",
-                     _schema({"limit": {"type": "integer"}}), READ, _trend))
+        reg.add(Tool("live_dashboard_trend", "只读：近期增量。查历史传 history=true，可按完整 material_id、task_id 或标题关键词 query 筛选。"
+                     "week_start 为周报起始业务日。只返回同达人同场景记录，回答附场次、读数时间和任务编号。",
+                     _schema({"limit": {"type": "integer"}, "history": {"type": "boolean"},
+                              **{k: {"type": "string"} for k in ("material_id", "task_id", "query", "week_start")}}), READ, _trend))
         reg.add(Tool("live_videos", "只读：大计划视频素材明细（素材 ID、标题、上传时间 upload_time、消耗、展现、CPM、CTR、成交、净 ROI）。"
                      "看板数据没有上传时间，要按新老挑素材时传 fresh=true。",
                      _schema({**target_fields, "fresh": {"type": "boolean"}}), READ, _videos))
@@ -582,11 +603,13 @@ class Advisor:
 
     def _prefetch(self, text, has_image) -> str:
         """这一问之前读好的快照和账本（文字块）；读不成说为什么，绝不让这一问失败。"""
+        self._recap_scope = {}
         try:
             read = self.engine.video_snapshot if self._pairs else self.engine.snapshot
             with trace.span("prefetch_read", name="live_videos" if self._pairs else "live_snapshot") as stats:
                 snapshot = read(fresh=bool(self._pairs and (has_image or material_clue(text))), **self._turn_target)
                 stats["cached"] = bool(snapshot.get("from_cache"))
+                self._recap_scope = {**(snapshot.get("scope") or {}), "account": self.engine.account_digest()}
             if self._pairs or self._turn_target.get("scene"):
                 self._turn_target["plan_id"] = snapshot["plan"]["id"]
                 if self._pairs and snapshot["plan"].get("scene"):
@@ -625,14 +648,16 @@ class Advisor:
         except OSError:
             pass
         try:
-            summaries = sorted((Path(self.settings.workspace) / "sessions").glob("*-summary.md"))
+            summaries = matching(self.settings.workspace, self._recap_scope, self.engine.now())
             if summaries:
-                latest = summaries[-1]
-                summary = latest.read_text(encoding="utf-8").strip()[:SUMMARY_READ_MAX]
+                latest = summaries[0]
+                summary = latest["summary"].strip()[:SUMMARY_READ_MAX]
                 if summary:
-                    parts.append(f"# 最近一场复盘参考（{latest.name}，只读参考）\n{summary}")
-        except OSError:
-            pass
+                    parts.append(f"# 最近一场复盘参考（{latest['file']}，只读参考）\n{summary}")
+            else:
+                parts.append("暂无同达人同场景的可比历史。当场安排优先。")
+        except (OSError, ValueError, KeyError):
+            parts.append("历史复盘读取不完整，不引用历史结论。")
         return "\n\n".join(parts)
 
     def _fresh_session(self) -> str:

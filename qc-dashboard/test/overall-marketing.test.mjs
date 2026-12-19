@@ -192,3 +192,24 @@ test('追投按完整素材编号关联前八字，包内顺序、实时出价�
   assert.deepEqual(b.videoTitles, ['老钱风秋冬百搭的']);
   assert.deepEqual(c.videoTitles, []);
 });
+
+test('复盘只保存原值和完整挂载顺序，缺净额不按净 ROI 倒推', (t) => {
+  const ids = ['7716399493159616546', '7714960803032547355'];
+  const task = { id: '10001', name: '双素材', mode: { code: 7 }, status: { group: 'running' },
+    materials: ids.map(materialId => ({ kind: 'video', materialId })),
+    metrics: { stat_cost_for_roi2_assist: { value: 123.83 },
+      total_prepay_and_pay_settle_roi2_1h_assist: { value: 3.2 },
+      total_order_settle_amount_for_roi2_1h_assist: { estimated: true, value: 396.26 },
+      total_pay_order_count_for_roi2_assist: { known: false, value: 0 } } };
+  const snapshot = collectSnapshot(t, { scene: 'overall', rows: [{ ...planRow(coreStats),
+    room: { id: '987654', statusName: 'Living' } }] }, [], {}, false, [task]);
+  assert.equal(snapshot.meta.roomId, '987654');
+  assert.deepEqual(snapshot.chase.dieTou.running[0].materialIds, ids);
+  assert.equal(snapshot.chase.dieTou.running[0].netGmv, null);
+  const saved = snapshot.recap.tasks.rows[0];
+  assert.equal(saved.metrics.stat_cost_for_roi2_assist, 123.83);
+  assert.equal(saved.metrics.total_pay_order_count_for_roi2_assist, null);
+  assert.equal(saved.metrics.total_order_settle_amount_for_roi2_1h_assist, null);
+  assert.equal(snapshot.recap.videos.complete, false);
+  assert.ok(!('opsLog' in snapshot.recap));
+});

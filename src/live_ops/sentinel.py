@@ -8,7 +8,7 @@
 - 控本低预算：仅扫 ``is_running_task``（跳过已暂停与已结束），剩余预算 < 20% 提醒，带冷却。
 - 战报：大计划 ``delivery-ok`` 时每 ``report_interval_min`` 分钟推 1 条「摘要 + 三表 PNG 长图」。
 - 风控熔断：76 / 77 / 79 立即写 ``.locks/write_pause.json`` 阻断 ``commit``，5 分钟后复查，恢复即撤标记并通知。
-- 下播归档：转 ``live-room-off`` 满 15 分钟写 ``sessions/<日期>-summary.md`` 并推终版战报，同场不重复归档。
+- 下播归档：转 ``live-room-off`` 满 15 分钟按场次写复盘并推终版战报，同场不重复归档。
 """
 
 from __future__ import annotations
@@ -21,6 +21,9 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 from . import trace
+from .recap_actions import facts
+from .recap_archive import Recorder, archive, open_session, read_samples, session_dir
+from .recap_data import stamp
 from .settings import LiveSettings, load_qc_engine
 from .store import LiveStore
 
@@ -52,6 +55,7 @@ class Sentinel:
         self.pause_path = self.settings.workspace / ".locks" / "write_pause.json"
         self.stopping = False
         self.state = self._load()
+        self.recorder = Recorder(engine, self.state)
 
     # ---- 状态 ----
     def _fresh(self) -> dict:
@@ -64,7 +68,10 @@ class Sentinel:
             saved = json.loads(self.state_path.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
                 for key in state:
-                    if key in saved and isinstance(saved[key], type(state[key])):
+                    if key == "session" and isinstance(saved.get(key), dict):
+                        if {"day", "plan_id", "off_since", "last_report_at"} <= saved[key].keys():
+                            state[key] = saved[key]
+                    elif key in saved and isinstance(saved[key], type(state[key])):
                         state[key] = saved[key]
         except (OSError, ValueError):
             pass
@@ -155,8 +162,10 @@ class Sentinel:
         known_plan = (self.state["session"] or {}).get("plan_id")
         if known_plan:
             kwargs["plan_id"] = str(known_plan)
+        self.recorder.begin()
         snap, err = self._call(self.engine.snapshot, **kwargs)
         if err is not None:
+            self.recorder.finish(None)
             if err.code in self.qc.URGENT_EXITS:
                 self._trip(err.code, ts)
                 return
@@ -172,17 +181,39 @@ class Sentinel:
             self._recover()
         self.state["fail_streak"] = 0
         plan = snap["plan"]
-        if plan["status"] == self.qc.LIVE_STATUS:
-            if not self.state["session"]:
-                self.state["session"] = {"day": self.engine.day(), "plan_id": plan["id"],
-                                         "last_report_at": None, "off_since": None}
-            self.state["session"]["off_since"] = None
+        session = self.state["session"]
+        scope = snap.get("scope") or {}
+        room = scope.get("room_id")
+        live = plan["status"] == self.qc.LIVE_STATUS
+        if session and "key" not in session:
+            session.update({**open_session(self.engine, snap), **session})
+        if live and session and room and room != "0" and session.get("room") and room != session["room"]:
+            # 房间已经变化，不把新场读数写进旧场，也不拿新场战报通知旧场。
+            self._save_report(session, None)
+            self.state["nobid_watch"] = {}
+            self.state["session"] = session = None
+        if live and not session:
+            self.state["session"] = session = open_session(self.engine, snap)
+        if session:
+            if room and room != "0":
+                session["room"] = room
+            for field, key in (("anchor", "anchor_id"), ("scene", "scene")):
+                if scope.get(key) and not session.get(field):
+                    session[field] = scope[key]
+        try:
+            self.recorder.finish(session)
+        except OSError as exc:
+            self.log(f"复盘采样失败 {type(exc).__name__}")
+        if live:
+            session["off_since"] = None
             self._stop_loss(snap, ts)
             if self.state["paused_code"]:
                 return
             self._low_budget(snap, ts)
             self._report(snap, ts)
-        elif plan["status"] == self.qc.OFF_STATUS and self.state["session"]:
+        elif session and (plan["status"] == self.qc.OFF_STATUS
+                          or str(scope.get("room_status")).lower() in ("off", "finished", "ended", "closed")
+                          or session["off_since"] is not None and scope.get("room_status") != "Living"):
             session = self.state["session"]
             if session["off_since"] is None:
                 session["off_since"] = ts
@@ -327,17 +358,34 @@ class Sentinel:
         session["last_report_at"] = ts
 
     def _archive(self, session: dict, ts: float) -> None:
-        snap, err = self._call(self.engine.snapshot, fresh=True, plan_id=session["plan_id"], png="auto")
+        snap, err = self._call(self.engine.snapshot, fresh=True, plan_id=session["plan_id"], png="auto", closing=True)
         if err is not None:
             return
-        ledger = self.engine.ledger()
-        path = self.settings.workspace / "sessions" / f"{session['day']}-summary.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self._summary_md(session, snap, ledger), encoding="utf-8")
-        files = [snap["png_path"]] if snap.get("png_path") else []
-        self.notify("📋 下播复盘｜" + snap["summary_text"], files)
+        saved = self._save_report(session, snap)
         self.state["session"] = None
         self.state["nobid_watch"] = {}
+        self._save()
+        if not saved:
+            return
+        files = [snap["png_path"]] if snap.get("png_path") else []
+        self.notify("📋 下播复盘｜" + snap["summary_text"], files)
+
+    def _save_report(self, session, snap):
+        directory = session_dir(self.settings.workspace, session)
+        if any((directory / "versions").glob("*.json")):
+            return False
+        closed = stamp(self.engine.now())
+        appendix = self._summary_md(session, snap, self.engine.ledger()) if snap else ""
+        try:
+            frames = list(read_samples(directory, closed))
+            actions, advice = facts(self.engine, self.store, session, closed)
+            archive(self.settings.workspace, session, frames, closed, actions=actions, advice=advice, appendix=appendix)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            self.log(f"自动复盘数据不完整 {type(exc).__name__}")
+            path = self.settings.workspace / "sessions" / f"{session['key']}-summary.md"
+            if not path.exists():
+                path.write_text("投放复盘缺数据，请核对本场原始采样。\n" + appendix, encoding="utf-8")
+        return True
 
     def _summary_md(self, session: dict, snap: dict, ledger: dict) -> str:
         fmt = lambda v: "—" if v is None else self.qc.fmt(v) if isinstance(v, (int, float)) else str(v)  # noqa: E731
@@ -345,7 +393,7 @@ class Sentinel:
         basic = plan.get("basic") or {}
         deltas = snap.get("deltas") or {}
         lines = [
-            f"# {session['day']} 直播投放复盘", "",
+            f"## {session['day']} 直播投放复盘附录（平台日快照，账本与采用率按业务日汇总）", "",
             f"- 大计划：{plan.get('name') or ''}（{plan['id']}），收场状态 {plan.get('status_text') or plan['status']}",
             f"- 整体：消耗 ¥{fmt(plan.get('overall_cost'))}（较上轮 {fmt(deltas.get('overall_cost_delta'))}）｜"
             f"成交 {fmt(plan.get('overall_orders'))} 单｜净 ROI {fmt(plan.get('overall_net_roi'))}｜"
@@ -354,7 +402,7 @@ class Sentinel:
                if plan.get("scene") == "overall" else f"ROI 目标 {fmt(plan.get('roi_goal'))}"),
             f"- 主计划自身：消耗 ¥{fmt(basic.get('basic_cost'))}｜成交 {fmt(basic.get('basic_orders'))} 单｜"
             f"净 ROI {fmt(basic.get('basic_net_roi'))}",
-            f"- 本场新增预算已核实 ¥{fmt(ledger.get('verified_yuan'))}｜待复核占用 ¥{fmt(ledger.get('uncertain_yuan'))}｜"
+            f"- 业务日新增预算已核实 ¥{fmt(ledger.get('verified_yuan'))}｜待复核占用 ¥{fmt(ledger.get('uncertain_yuan'))}｜"
             f"上限 ¥{fmt(ledger.get('session_added_budget_cap_yuan'))}｜降 ROI {ledger.get('roi_drops_today')} 次",
             f"- 终版快照：{snap['snapshot_at']}", "",
             "## 分组追投", "",
