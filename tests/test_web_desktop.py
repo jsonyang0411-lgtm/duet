@@ -1,0 +1,369 @@
+"""Desktop integration with disposable homes, a real fake child and loopback fixtures only."""
+import base64
+import concurrent.futures
+import http.client
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.web import agent_supervisor as sup, agent_views as views, server
+from src.agent import watch_instance
+
+SOURCE = "a" * 32
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+FAKE = """
+import os, sys, time, json
+from types import SimpleNamespace
+from pathlib import Path
+from . import watch_instance, oscompat
+home = Path(os.environ["CLAUDE_RELAY_HOME"])
+settings = SimpleNamespace(config_file=home/"config.json", agent_home=home/"agent")
+lock = oscompat.open_lock(settings.agent_home/"watch.lock")
+assert oscompat.try_lock(lock)
+assert os.environ["WEBOT_WATCH_LAUNCH"] == "desktop_supervisor"
+assert sys.flags.utf8_mode
+print("私聊原文 电话 13800138000 sk-test",flush=True)
+with watch_instance.running(settings) as flag:
+    (home/"started").write_text(os.environ.get("WEBOT_CARD_STYLE",""), encoding="utf8")
+    until=time.monotonic()+12
+    while not flag.exists() and time.monotonic()<until:
+        time.sleep(.01)
+    if flag.exists():
+        (home/"ended").touch()
+lock.close()
+"""
+
+
+@pytest.fixture
+def manager(tmp_path, monkeypatch):
+    for key in ("RELAY_TOKEN", "RELAY_URL", "WEBOT_BACKUP_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    repo, home = tmp_path/"repo", tmp_path/"relay"
+    runtime = repo / "src/agent"
+    runtime.mkdir(parents=True)
+    for folder in (runtime, runtime.parent):
+        (folder/"__init__.py").touch()
+    shutil.copy(watch_instance.__file__, runtime)
+    shutil.copy(sup.oscompat.__file__, runtime)
+    (runtime/"watch.py").write_text(FAKE, encoding="utf8")
+    (home/"agent").mkdir(parents=True)
+    (home/"config.json").write_text('{"agent":{"card_style":"verbose"},"token":"dummy-secret-value"}')
+    s = sup.Supervisor(repo, home, lambda: None, probe=lambda *_: SOURCE)
+    s.save(dict(agent_python=os.path.abspath(sys.executable), card_style="clean"))
+    yield s
+    if s.child:
+        s.stop(timeout=3)
+    s.closing.set()
+    if s.monitor:
+        s.monitor.join(2)
+
+
+def wait(check):
+    until = time.monotonic()+5
+    while time.monotonic() < until:
+        if check():
+            return
+        time.sleep(.02)
+    pytest.fail("condition not met")
+
+
+def test_launch_once_and_cooperative_stop(manager):
+    s = manager
+    before = s.config_file.read_bytes()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda i: s.start(), range(8)))
+    wait(lambda: s.state == "running")
+    assert s.busy() and s.child.pid == s.instance()["pid"]
+    assert (s.home/"started").read_text() == "clean"
+    wait(lambda: s.console)
+    assert "13800138000" not in str(s.console)
+    with pytest.raises(sup.Problem):
+        s.save(dict(agent_python=os.path.abspath(sys.executable)))
+    assert s.stop()
+    assert not s.busy() and (s.home/"ended").is_file()
+    assert not s.instance() and not list(s.agent_home.glob("watch.stop-*"))
+    assert s.config_file.read_bytes() == before
+    assert "私聊原文" not in (s.agent_home/"watch-console.log").read_text("utf-8")
+
+
+def test_external_lock_and_matching_instance_are_protected(manager):
+    s = manager
+    handle = sup.oscompat.open_lock(s.agent_home/"watch.lock")
+    try:
+        assert sup.oscompat.try_lock(handle)
+        s.start()
+        assert s.state == "external_running" and not s.child
+        with pytest.raises(sup.Problem):
+            s.stop()
+    finally:
+        handle.close()
+    record = dict(owner=watch_instance._owner(s,s.repo), pid=os.getpid(), id="a"*32, launch="cmd")
+    (s.agent_home/"watch.instance").write_text(json.dumps(record))
+    s.start()
+    assert s.state == "external_running"
+    assert s.stop(closing=True)
+    assert not watch_instance.request_file(s,record).exists()
+
+
+def test_crash_backoff_and_breaker(manager, monkeypatch):
+    s = manager
+    tick = [1.]
+    s.clock = lambda: tick[0]
+    launches = []
+    def spawn():
+        launches.append(tick[0])
+        s.child = SimpleNamespace(poll=lambda: 1)
+    monkeypatch.setattr(s, "spawn", spawn)
+    s.wanted = True
+    for now in (1, 2, 6, 7, 8, 22, 23, 24, 200):
+        tick[0] = now
+        s.tick()
+    assert launches == [1, 7, 23]
+    assert not s.wanted and s.state == "failed" and "三次" in s.error
+
+
+def test_restart_never_kills_or_signals_wrong_owner(manager):
+    s = manager
+    s.child = SimpleNamespace(pid=4321, poll=lambda: None)
+    s.instance = lambda: dict(pid=1234, id="b"*32, launch=sup.LAUNCH)
+    try:
+        assert not s.stop(.05)
+        assert not list(s.agent_home.glob("watch.stop-*"))
+        with pytest.raises(sup.Problem):
+            s.start()
+    finally:
+        s.child = None
+
+
+def test_gateway_order_and_source_mismatch(manager, monkeypatch):
+    s = manager
+    steps = []
+    tick = [0.]
+    s.clock = lambda: tick[0]
+    s.wanted = True
+    def probe(*args):
+        steps.append("probe")
+        if len(steps) == 1:
+            raise ConnectionRefusedError()
+        return SOURCE
+    s.probe = probe
+    s.start_gateway = lambda: steps.append("gateway")
+    monkeypatch.setattr(s, "spawn", lambda: steps.append("watch"))
+    s.tick()
+    assert steps == ["probe", "gateway"]
+    tick[0] += 2
+    s.tick()
+    assert steps[-2:] == ["probe", "watch"]
+    (s.agent_home / "watch.json").write_text(json.dumps(dict(source_id="c"*32)))
+    assert not s.check_link() and "来源" in s.link["reason"]
+
+
+def test_health_probe_no_redirect_or_proxy(manager):
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/relay/health?source=1" and self.headers["Authorization"] == "Bearer dummy"
+            body = dict(ok=True, agent=dict(source_probe=True, source_id=SOURCE),
+                        features=["agent_events:1", "agent_send:1", "chat_peek:1"])
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+    with ThreadingHTTPServer(("127.0.0.1", 0), Health) as httpd:
+        thread = threading.Thread(target=httpd.handle_request, daemon=True)
+        thread.start()
+        cfg = dict(relay_url=f"http://127.0.0.1:{httpd.server_port}", token="dummy")
+        assert sup.gateway(cfg,manager.root) == SOURCE
+        thread.join(2)
+    with pytest.raises(sup.Problem):
+        sup.gateway(dict(relay_url="https://example.invalid", token="dummy"),manager.root)
+
+
+def test_ui_marker_and_fallback(tmp_path):
+    repo, exe, bundle = (tmp_path/p for p in ("repo","exe","internal"))
+    for root in (repo,exe):
+        d = root/"ui/dist"
+        d.mkdir(parents=True)
+        (d/"index.html").touch()
+        (d/"desktop.version").write_text(sup.UI_VERSION)
+    assert sup.ui_dir(exe,repo,bundle) == repo/"ui/dist"
+    (repo/"ui/dist/desktop.version").write_text("old")
+    assert sup.ui_dir(exe,repo,bundle) == exe/"ui/dist"
+    (exe/"ui/dist/index.html").unlink()
+    assert sup.ui_dir(exe,repo,bundle) == bundle/"ui/dist"
+
+
+@pytest.fixture
+def api(manager, monkeypatch):
+    monkeypatch.setattr(server, "_agent", manager)
+    with ThreadingHTTPServer(("127.0.0.1", 0), server._UIHandler) as httpd:
+        thread = threading.Thread(target=lambda: httpd.serve_forever(.02), daemon=True)
+        thread.start()
+        def call(path, body=None, **headers):
+            c = http.client.HTTPConnection("127.0.0.1",httpd.server_port,timeout=5)
+            try:
+                c.request("GET" if body is None else "POST", "/api/agent/"+path,
+                          body=None if body is None else json.dumps(body),headers={"Content-Type":"application/json",**headers})
+                r = c.getresponse()
+                data = r.read()
+                return r.status, json.loads(data) if "application/json" in r.headers["Content-Type"] else data
+            finally:
+                c.close()
+        yield call
+        httpd.shutdown()
+        thread.join(2)
+
+
+def test_safe_methods_and_settings(manager, api):
+    before = manager.config_file.read_bytes()
+    assert api("live",Origin="http://127.0.0.1:8080")[0] == 403
+    assert api("live",Host="foreign.invalid")[0] == 403
+    assert api("start")[0] == 405
+    assert api("cards",{})[0] == 405
+    assert api("approve",{})[0] == 405
+    for obj in (dict(mode="full"),dict(auto_start_agent=1),dict(agent_python="/bin/sh"),
+                dict(quiet_hours={"enabled":True,"start":"01:00","end":"01:00"})):
+        assert api("settings",obj)[0] == 409
+    assert api("settings",dict(auto_start_agent=False))[1]["card_style"] == "clean"
+    assert not api("settings")[1]["auto_start_agent"]
+    assert "dummy-secret-value" not in str(api("settings"))
+    assert api("upgrade/check",{})[1]["compatible"]
+    assert before == manager.config_file.read_bytes()
+    assert not (manager.agent_home/"agent.db").exists()
+
+
+def test_api_start_restart_stop(api, manager):
+    assert api("start",{})[0] == 200
+    wait(lambda: manager.state == "running")
+    first = manager.instance()["id"]
+    assert api("restart",{})[0] == 200
+    wait(lambda: manager.state == "running")
+    assert manager.instance()["id"] != first
+    assert api("stop",{})[0] == 200 and not manager.busy()
+
+
+def test_cards_images_and_pipeline(manager, api):
+    home = manager.agent_home
+    d = home/"workspace/outbox"
+    d.mkdir(parents=True)
+    (d/"hat.png").write_bytes(PNG)
+    (d/"bad.png").write_bytes(b"<script>")
+    (home/"private.png").write_bytes(PNG)
+    files = ["outbox/hat.png","outbox/../private.png", str(home/"private.png"), "outbox/bad.png"]
+    try:
+        (d/"link.png").symlink_to(home/"private.png")
+        files.append("outbox/link.png")
+    except OSError:
+        pass
+    path = home/"agent.db"
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE items(bundle,n,kind,title,lines,images,payload,state,result,created_at,updated_at)")
+        for n, state, ago in [(5,"proposed",0),(6,"done",0),(7,"proposed",90000)]:
+            c.execute("INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,?)",(n,1,"order","预览寄样","[]",json.dumps(files),
+                      '{"secret":"notvisible"}',state,"",time.time()-ago,time.time()))
+    c.close()
+    with sqlite3.connect(home/"dossiers.db") as c:
+        c.executescript("CREATE TABLE creators(id,name,merged_into);INSERT INTO creators VALUES(1,'测试',NULL);"
+                        "CREATE TABLE deals(id,creator_id,stage,live_date,issues,next_action_at,updated_at,signed_at,live_at);")
+        c.execute("INSERT INTO deals VALUES(1,1,'scheduled',?,'待核价',0,0,0,0)",(time.strftime("%Y-%m-%d"),))
+    c.close()
+    before = path.read_bytes()
+    with views.db(path) as ro, pytest.raises(sqlite3.OperationalError):
+        ro.execute("DELETE FROM items")
+    listing = api("cards")[1]
+    assert len(listing["waiting"]) == 1 and len(listing["recent"]) == 2
+    assert listing["operations"]["risks"][0]["issue"] == "待核价"
+    detail = api("cards/5")[1]
+    assert len(detail["images"]) == 2 and "notvisible" not in str(detail)
+    assert api("asset?card=5&idx=0") == (200, PNG)
+    for query in ("card=5&idx=1","card=5&idx=2","card=5&idx=-1","card=5&idx=../private.png","card=5&idx=0&path=x",
+                  "card=5&idx=0&idx=0","card=9&idx=0"):
+        assert api("asset?"+query)[0] == 404
+    assert path.read_bytes() == before
+
+
+def test_lost_heartbeat_and_trace_filter(manager,api):
+    manager.state="external_running"
+    data = dict(schema_version=1,state="running",day=time.strftime("%Y-%m-%d"), heartbeat_at=time.time()-16,
+                recent=[dict(id="job-1",chat_name="测试群",summary="测试",at=time.time(),card_id=5001,status="slow",
+                             secret="private",spans=[dict(tool="hat_match",label="按图认款",args="private",duration_ms=3)])],
+                active_jobs=[dict(chat_name="13800138000",text="private")])
+    path = manager.agent_home/"live_status.json"
+    path.write_text(json.dumps(data))
+    assert not api("live")[1]["fresh"]
+    data.update(heartbeat_at=time.time())
+    path.write_text(json.dumps(data))
+    status = api("live")[1]
+    assert status["fresh"] and "13800138000" not in str(status) and "private" not in str(status)
+    assert not api("traces?status=error")[1]["records"]
+    for word in ("%235001","hat_match","%E6%B5%8B%E8%AF%95"):
+        result = api("traces?q="+word+"&status=slow")[1]
+        assert len(result["records"]) == 1 and "private" not in str(result)
+    assert api("logs?console=1")[0] == 200
+
+
+def test_incompatible_gateway_does_not_launch_again(manager, monkeypatch):
+    s = manager
+    s.wanted = True
+    s.probe = lambda *_: "c"*32
+    (s.agent_home/"watch.json").write_text(json.dumps(dict(source_id=SOURCE)))
+    s.start_gateway = lambda: pytest.fail("must not launch over another gateway")
+    monkeypatch.setattr(s, "spawn", lambda: pytest.fail("unexpected child"))
+    s.tick()
+    assert not s.wanted and s.state == "failed" and "来源" in s.error
+
+
+def test_windows_no_console_launch_contract(manager, monkeypatch):
+    import io
+    s = manager
+    called = {}
+    def run(args, **kwargs):
+        called.update(args=args, **kwargs)
+        return SimpleNamespace(stdout=io.StringIO("ModuleNotFoundError: hidden-name"))
+    monkeypatch.setattr(sup, "FLAGS", 0x08000000)
+    monkeypatch.setattr(sup.subprocess, "Popen", run)
+    s.spawn()
+    s.child = None
+    wait(lambda: s.console)
+    assert called["args"] == [s.python, "-X", "utf8", "-m", "src.agent.watch"]
+    assert called["creationflags"] == 0x08000000 and called["cwd"] == s.repo
+    assert called["env"]["PYTHONUTF8"] == "1" and called["env"]["WEBOT_CARD_STYLE"] == "clean"
+    assert "缺少运行依赖" in s.console[-1] and "hidden-name" not in s.console[-1]
+
+
+def test_desktop_close_waits_before_gateway(manager,monkeypatch):
+    order=[]
+    monkeypatch.setattr(server,"_agent",manager)
+    monkeypatch.setattr(server,"signal_shutdown",lambda:order.append("shutdown"))
+    monkeypatch.setattr(server._bot_control,"is_running",lambda:True)
+    monkeypatch.setattr(server,"_stop_bot",lambda:order.append("gateway"))
+    monkeypatch.setattr(manager,"stop",lambda closing:False)
+    assert not server.close_desktop() and not order
+    monkeypatch.setattr(manager,"stop",lambda closing:order.append("child") or closing)
+    assert server.close_desktop() and order == ["child","shutdown","gateway"]
+
+
+def test_read_only_check_and_saved_config_conflict(manager,api):
+    manager.config_file.write_text('{"token":"never-echo-this-secret","agent":{}}')
+    manager.launcher.write_text('{"other":"preserve"}')
+    response=api("upgrade/check",{})[1]
+    assert response["changed"] and response["config_changed"] and "never-echo" not in str(response)
+    assert api("settings",{"card_style":"compact"})[0]==409
+    assert json.loads(manager.launcher.read_text())=={"other":"preserve"}
+
+
+def test_log_projection_and_bound(manager,api):
+    import io
+    s=manager
+    s.output(SimpleNamespace(stdout=io.StringIO("private-content\n"*510+"收件状态待核对，暂停手动处理\n")))
+    assert len(s.console)==500
+    assert not api("logs")[1]["console"]
+    lines = api("logs?console=1")[1]["console"]
+    assert len(lines)==200 and "private-content" not in str(lines) and "暂停手动处理" in lines[-1]

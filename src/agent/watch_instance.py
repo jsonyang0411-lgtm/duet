@@ -9,21 +9,22 @@ import secrets
 from contextlib import contextmanager
 from pathlib import Path
 
-from .settings import ROOT
+# Shared with the frozen launcher. Import no agent runtime into the desktop.
+ROOT = Path(__file__).resolve().parents[2]
 
 
-def _owner(settings):
-    paths = (ROOT, Path(settings.config_file).resolve())
+def _owner(settings, root=None):
+    paths = (Path(root).resolve() if root else ROOT, Path(settings.config_file).resolve())
     return hashlib.sha256(repr([os.path.normcase(str(p)) for p in paths]).encode()).hexdigest()
 
 
-def current(settings):
+def current(settings, root=None):
     try:
         record = json.loads((settings.agent_home / "watch.instance").read_text(encoding="utf-8"))
-        if (record["owner"] == _owner(settings) and type(record["pid"]) is int
+        if (record["owner"] == _owner(settings, root) and type(record["pid"]) is int
                 and re.fullmatch("[0-9a-f]{32}", record["id"])):
             return record
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         pass
     return None
 

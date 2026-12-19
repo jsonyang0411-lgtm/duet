@@ -820,6 +820,26 @@ def ops_console_of(settings: Any) -> Dict[str, Any]:
     return {**OPS_CONSOLE_DEFAULTS, **(written or {})}
 
 
+def _desktop_preferences(section):
+    """Process-only display and quiet hours. Never accept permissions from the launcher."""
+    if os.environ.get("WEBOT_WATCH_LAUNCH") != "desktop_supervisor":
+        return
+    style = os.environ.get("WEBOT_CARD_STYLE")
+    if style in CARD_STYLES:
+        section["card_style"] = style
+    quiet = os.environ.get("WEBOT_QUIET_HOURS")
+    if quiet:
+        try:
+            hours = json.loads(quiet)
+            if not isinstance(hours, dict) or set(hours) != {"enabled", "start", "end"}:
+                raise ValueError()
+            check_autonomy({"quiet_hours": hours})
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise SettingsError("桌面静默时段无效") from exc
+        cfg = section["autonomy"] = dict(section.get("autonomy") or {})
+        cfg["quiet_hours"] = {**(cfg.get("quiet_hours") or {}), **hours}
+
+
 def load(config_file: Optional[Path] = None) -> Settings:
     base = home()
     path = Path(config_file) if config_file else base / "config.json"
@@ -860,6 +880,9 @@ def load(config_file: Optional[Path] = None) -> Settings:
             raise SettingsError("config.json 的 agent.concurrency.enable_async_operator 要是 true 或 false")
     if section.get("autonomy") is not None:
         check_autonomy(section["autonomy"])
+    if config_file is None and os.environ.get("WEBOT_WATCH_LAUNCH") == "desktop_supervisor":
+        _desktop_preferences(section)
+        config["agent"] = section
     _int(section.get("site_poll_minutes"), 0, 0, 240, "site_poll_minutes")
     heartbeat = section.get("heartbeat_sec")
     if heartbeat is not None and (isinstance(heartbeat, bool) or not isinstance(heartbeat, (int, float))

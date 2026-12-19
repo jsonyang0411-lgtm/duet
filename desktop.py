@@ -97,11 +97,10 @@ def main():
     onboarding_needed = not is_onboarding_done()
 
     # Always start web server (needed for both onboarding and dashboard)
-    from src.web.server import start_web_server
+    from src.web.server import start_web_server, start_desktop_agent, close_desktop, _bound
     web_thread = start_web_server()
 
-    # Bot starts STOPPED — user must click "启动机器人" in the UI.
-    # This prevents auto-startup races with WeChat login / key availability.
+    # Never attach to an unrelated process that already owns 7327.
 
     # Wait for web server to be HTTP-ready (not just TCP socket bound).
     # A raw TCP check only confirms the port is bound, but the HTTP handler
@@ -109,7 +108,7 @@ def main():
     # when the webview loads too early.  We poll /api/status instead.
     import urllib.request as _urllib_request
     ready = False
-    for i in range(60):
+    for i in range(60 if web_thread and _bound.wait(4) else 0):
         try:
             req = _urllib_request.urlopen(
                 "http://127.0.0.1:7327/api/status", timeout=2
@@ -135,7 +134,21 @@ def main():
             pass
         return
 
-    title = "webot — 初始设置" if onboarding_needed else "webot — Dashboard"
+    start_desktop_agent(not onboarding_needed)
+    title = "WeBot · 微信助手"
+
+    def closing():
+        try:
+            return close_desktop()
+        except Exception:
+            _write_crash_log("助手尚未安全退出，请稍后重试")
+            return False
+
+    class Picker:
+        def choose_repository(self):
+            result = window.create_file_dialog(webview.FOLDER_DIALOG)
+            return result[0] if result else ""
+
 
     # Try native WebView2, fall back to browser
     try:
@@ -143,10 +156,12 @@ def main():
         window = webview.create_window(
             title=title,
             url="http://127.0.0.1:7327",
-            width=1200,
+            js_api=Picker(),
+            width=1280,
             height=800,
             min_size=(900, 600),
         )
+        window.events.closing += closing
         webview.start(gui="edgechromium")
     except Exception as e:
         logger_available = False
@@ -163,7 +178,8 @@ def main():
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
-            pass
+            while not closing():
+                time.sleep(1)
 
 
 if __name__ == "__main__":
