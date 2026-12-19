@@ -99,6 +99,15 @@ def temp_orders() -> set:
 
 # ── preview --loan ─────────────────────────────────────────────────────────────────────────────────────────────────
 
+def test_loan_preview_accepts_jst_sf_ecommerce_label_only_for_requested_service(tool, pc, capsys):
+    service = {"code": "SF.DIANSHNAG", "name": "顺丰速运_电商"}
+    pc.node.rules(loan_rules(preview=loan_preview_answer(logistics=service)))
+    code, out = run(tool, capsys, "preview", write_loan(pc, logistics=service["code"]), "--loan")
+    assert code == 0 and "指纹：" in out, out
+    call, = creates(pc)
+    assert call["spec"]["logistics"] == service["code"] and "--execute" not in call["argv"]
+
+
 def test_a_loan_is_previewed_by_its_own_path(tool, pc, capsys):
     """preview --loan: one `sample-create` without --execute, its order file 0600 and gone afterwards, the 线下 creator
     by the studio's name, the warehouse's goods by code, the courier as written, NO phone in the preview; the sheet of

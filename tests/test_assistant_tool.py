@@ -475,6 +475,17 @@ def test_preview_is_the_bots_preview_with_a_sheet_and_a_fingerprint(tool, pc, ca
     no_secret(out)
 
 
+def test_sample_preview_accepts_jst_sf_ecommerce_label_without_switching_service(tool, pc, capsys):
+    service = {"code": "SF.DIANSHNAG", "name": "顺丰速运_电商"}
+    rules = base_rules()
+    rules[0] = rule(["sample-create"], jst_preview(logistics=service), execute=False)
+    pc.node.rules(rules)
+    code, out = run(tool, capsys, "preview", write_spec(pc))
+    assert code == 0 and "预览通过，可以批准执行" in out, out
+    create, = [c for c in pc.node.calls() if "sample-create" in c["argv"]]
+    assert create["spec"]["logistics"] == service["code"] and not executes(pc)
+
+
 def test_preview_refuses_what_is_not_an_order(tool, pc, capsys):
     """A hat by a code not in the shop's catalogue, a code twice, no platform account (never an offline order), extra
     keys: refused before anything runs."""

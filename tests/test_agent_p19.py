@@ -546,6 +546,14 @@ def test_code_and_service_name_must_agree():
     assert service_problem("SF", cfg, ("SF", "顺丰速运电商"))
     assert service_problem("SF", cfg, ("ZTO", "顺丰配送"))
     assert not service_problem("SF.DIANSHNAG", cfg, ("SF.DIANSHNAG", "顺丰速运电商"))
+    code = "SF.DIANSHNAG"
+    reported = (code, "顺丰速运_电商")
+    assert not service_problem(code, cfg, reported)
+    assert service_problem(code, {"jst_logistics": ["SF", "ZTO"]}, reported)
+    assert service_problem("SF", cfg, ("SF", reported[1]))
+    assert service_problem(code, cfg, ("SF", reported[1]))
+    for other in ("顺丰配送", "顺丰速运_电商特快", "顺丰速运电商退货", "顺丰速运", "", None):
+        assert service_problem(code, cfg, (code, other))
 
 
 def test_unread_owner_change_stops_claim():

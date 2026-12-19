@@ -5382,7 +5382,12 @@ def service_problem(code, cfg, reported):
     name = SERVICE_NAMES.get(code, "")
     if code not in {c.upper() for c in cfg.get("jst_logistics", [])}:
         return f"缺少指定快递 {code} {name}，请核对本机服务，不能替换"
-    if not reported or reported[0] != code or not reported[1] or reported[1] == "None" or name not in reported[1]:
+    label = reported[1] if reported and len(reported) == 2 and reported[0] == code else None
+    # 聚水潭的电商服务有两种显示名。仅对这个代码认这两个全名，不模糊匹配其他顺丰服务。
+    matches = isinstance(label, str) and label.strip() not in ("", "None")
+    if matches:
+        matches = label.strip() in (name, "顺丰速运_电商") if code == "SF.DIANSHNAG" else name in label
+    if not matches:
         return f"快递代码或服务名称未核实，要求 {code} {name}，保留草稿待核对"
     return ""
 
