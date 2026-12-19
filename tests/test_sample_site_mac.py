@@ -226,6 +226,7 @@ def test_on_the_windows_pc_the_tool_reads_the_files_notepad_saved_and_names_that
     said = capsys.readouterr().err
     assert "读不了设置" not in said and "没做成" in said
     # the words: a Mac as before, 「这台电脑」 on Windows (the seam draft_context.py uses)
+    monkeypatch.setitem(sys.modules, "webot_oscompat", SimpleNamespace(IS_WINDOWS=False))
     with pytest.raises(site_.SiteError, match="这台 Mac 还没配选款网站"):
         site_.settings_of({})
     monkeypatch.setitem(sys.modules, "webot_oscompat", SimpleNamespace(IS_WINDOWS=True))

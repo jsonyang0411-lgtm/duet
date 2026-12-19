@@ -283,12 +283,28 @@ def test_several_colours_at_once(browser, site):
         ctx.close()
 
 
-def _shown(page, gallery):
-    """Wait for the gallery to stop on a picture; its index."""
-    page.wait_for_function("g => Math.abs(g.scrollLeft - Math.round(g.scrollLeft / g.clientWidth) * g.clientWidth) < 2",
-                           arg=gallery.element_handle())
-    page.wait_for_timeout(150)                     # (the dots follow when the scroll stops)
-    return gallery.evaluate("g => Math.round(g.scrollLeft / g.clientWidth)")
+def _expect_shown(page, gallery, expected):
+    """The old picture is also exactly aligned before Chromium starts the scroll."""
+    page.wait_for_function(
+        "([g, i]) => g.clientWidth > 0 && Math.abs(g.scrollLeft - i * g.clientWidth) < 2",
+        arg=[gallery.element_handle(), expected], timeout=5000)
+    page.wait_for_timeout(150)  # allow the 80 ms scroll handler to update dots, then verify it stayed there
+    assert gallery.evaluate("g => Math.round(g.scrollLeft / g.clientWidth)") == expected
+
+
+def _swipe_left(ctx, page, gallery):
+    """Send a finger drag across the actual gallery, without relying on host scroll gesture synthesis."""
+    gallery.scroll_into_view_if_needed()
+    box = gallery.bounding_box()
+    cdp = ctx.new_cdp_session(page)
+    try:
+        for step in range(11):
+            point = {"x": box["x"] + box["width"] * (0.88 - step * 0.076), "y": box["y"] + box["height"] / 2}
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove" if step else "touchStart", "touchPoints": [point]})
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    finally:
+        cdp.detach()
 
 
 def test_the_pictures_switch_by_a_tap_a_key_or_a_swipe_and_the_strip_says_which(browser, site):
@@ -319,39 +335,41 @@ def test_the_pictures_switch_by_a_tap_a_key_or_a_swipe_and_the_strip_says_which(
         assert first.locator("[data-photo]").count() == 2 and first.locator("[data-photo]").first.is_hidden()  # a phone swipes
 
         gallery.click()                                    # a tap: the next one
-        assert _shown(page, gallery) == 1 and dots.nth(1).get_attribute("aria-current") == "true"
+        _expect_shown(page, gallery, 1)
+        assert dots.nth(1).get_attribute("aria-current") == "true"
         gallery.click()                                    # after the last: the first again
-        assert _shown(page, gallery) == 0 and dots.nth(0).get_attribute("aria-current") == "true"
+        _expect_shown(page, gallery, 0)
+        assert dots.nth(0).get_attribute("aria-current") == "true"
         gallery.focus()
         page.keyboard.press("Enter")
-        assert _shown(page, gallery) == 1
+        _expect_shown(page, gallery, 1)
         page.keyboard.press("ArrowLeft")
-        assert _shown(page, gallery) == 0
+        _expect_shown(page, gallery, 0)
         page.keyboard.press("ArrowRight")
-        assert _shown(page, gallery) == 1
+        _expect_shown(page, gallery, 1)
         page.keyboard.press("ArrowRight")
-        assert _shown(page, gallery) == 0
+        _expect_shown(page, gallery, 0)
 
         # a swipe moves one picture and is not also taken for a tap (that would move it once more)
-        box = gallery.bounding_box()
-        cdp = ctx.new_cdp_session(page)
-        cdp.send("Input.synthesizeScrollGesture", {"x": box["x"] + box["width"] * 0.8, "y": box["y"] + box["height"] / 2,
-                                                   "xDistance": -box["width"] * 0.7, "yDistance": 0,
-                                                   "gestureSourceType": "touch", "speed": 800})
-        assert _shown(page, gallery) == 1 and dots.nth(1).get_attribute("aria-current") == "true"
+        _swipe_left(ctx, page, gallery)
+        _expect_shown(page, gallery, 1)
+        assert dots.nth(1).get_attribute("aria-current") == "true"
         page.wait_for_timeout(300)
-        assert _shown(page, gallery) == 1
+        _expect_shown(page, gallery, 1)
 
         # more than 8 pictures: a counter, digits only, no dots
         counter = second.locator("[data-counter]")
         assert counter.inner_text() == "1/10" and second.locator("[data-dots] button").count() == 0
         many = second.locator("[data-gallery]")
         many.click()
-        assert _shown(page, many) == 1 and counter.inner_text() == "2/10"
+        _expect_shown(page, many, 1)
+        assert counter.inner_text() == "2/10"
         second.locator("[data-colours] .chip").nth(1).click()        # a colour shows its own picture
-        assert _shown(page, many) == 1 and counter.inner_text() == "2/10"
+        _expect_shown(page, many, 1)
+        assert counter.inner_text() == "2/10"
         second.locator("[data-colours] .chip").nth(0).click()
-        assert _shown(page, many) == 0 and counter.inner_text() == "1/10"
+        _expect_shown(page, many, 0)
+        assert counter.inner_text() == "1/10"
 
         # the strip is under every picture, as tall on a card with one picture: the names line up
         gaps = []
@@ -389,15 +407,17 @@ def test_with_a_mouse_the_pictures_have_a_previous_and_a_next_button(browser, si
         assert third.locator("[data-photo]").count() == 0                                # one picture: no buttons
 
         nxt.click()                                        # one on (were it also a click on the picture: two)
-        assert _shown(page, gallery) == 1 and dots.nth(1).get_attribute("aria-current") == "true"
+        _expect_shown(page, gallery, 1)
+        assert dots.nth(1).get_attribute("aria-current") == "true"
         nxt.click()                                        # after the last: the first
-        assert _shown(page, gallery) == 0 and dots.nth(0).get_attribute("aria-current") == "true"
+        _expect_shown(page, gallery, 0)
+        assert dots.nth(0).get_attribute("aria-current") == "true"
         prev.click()                                       # before the first: the last
-        assert _shown(page, gallery) == 1
+        _expect_shown(page, gallery, 1)
         prev.click()
-        assert _shown(page, gallery) == 0
+        _expect_shown(page, gallery, 0)
         gallery.click()                                    # the picture itself still shows the next one
-        assert _shown(page, gallery) == 1
+        _expect_shown(page, gallery, 1)
         assert first.locator("[data-pick]").get_attribute("aria-pressed") == "false"     # nothing was picked by it
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         assert problems == []

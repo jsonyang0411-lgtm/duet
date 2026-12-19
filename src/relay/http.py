@@ -390,35 +390,39 @@ class _RelayHandler(BaseHTTPRequestHandler):
         else:
             self._json(200, answer)
 
+    def _post_not_found(self):
+        """An authenticated POST to an absent endpoint. Drain only a bounded body before closing.
+
+        Closing with unread request bytes can reset a Windows socket before the client receives the 404.
+        No JSON decoding, attachment processing or dispatch is needed here.
+        """
+        self.close_connection = True
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if 0 < size <= MAX_BODY_BYTES:
+                self.connection.settimeout(1)
+                self.rfile.read(size)
+        except (ValueError, OSError):
+            pass
+        self._json(404, {"error": "not found"})
+
     def do_POST(self):
         if self._edge("POST"):
             return
         if not self._authorized():
             return
         url = urlsplit(self.path)
-        if url.path == agent_events.PATH:
-            # GET only. Closing with unread POST bytes can reset a Windows socket before the 404 arrives.
-            self.close_connection = True
-            try:
-                size = int(self.headers.get("Content-Length", "0"))
-                if 0 < size <= MAX_BODY_BYTES:
-                    self.connection.settimeout(1)
-                    self.rfile.read(size)
-            except (ValueError, OSError):
-                pass
-            self._json(404, {"error": "not found"})
-            return
         if url.path == "/relay/notify":
             notify = getattr(self.relay, "notify", None)
             if notify is None:
-                self._json(404, {"error": "not found"})
+                self._post_not_found()
                 return
             status, answer = notify(self._body(), self.client_address[0])
             self._json(status, answer)
             return
         if url.path in (agent_send.SEND_PATH, agent_send.UPLOAD_PATH):
             if getattr(self.relay, "agent_send", None) is None:      # (AGENT_SEND off: as an unknown path)
-                self._json(404, {"error": "not found"})
+                self._post_not_found()
             elif url.path == agent_send.UPLOAD_PATH:
                 self._agent_upload(url.query)
             else:
@@ -435,7 +439,7 @@ class _RelayHandler(BaseHTTPRequestHandler):
             return
         m = _JOB_PATH.match(url.path)
         if not m:
-            self._json(404, {"error": "not found"})
+            self._post_not_found()
             return
         job_id, action = int(m.group(1)), m.group(2)
         body = self._body()

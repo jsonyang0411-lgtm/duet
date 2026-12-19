@@ -56,7 +56,7 @@ def test_a_cancel_with_its_reason_is_read_as_the_command_and_the_reason(text, cm
 
 
 @pytest.mark.parametrize("text", ["取消 5012", "取消 5012 3", "取消 5012\n口径不对", "不发了，她买了", "取消吧", "执行 5012 好的",
-                                  "取消 5012 " + "很" * 200])
+                                  pytest.param("取消 5012 " + "很" * 200, id="reason-too-long")])
 def test_what_is_not_a_cancel_with_a_reason_is_left_alone(text):
     assert parse_reason(text) is None
 
@@ -88,7 +88,7 @@ def test_a_change_names_the_card_and_says_the_new_words_or_what_to_change(text, 
 
 
 @pytest.mark.parametrize("text, quoted", [("改一下表格", None), ("改 5012 快递", None), ("改 5012：", None), ("改成：新的话", None),
-                                          ("改成 5012：" + "字" * 2001, None)])
+                                          pytest.param("改成 5012：" + "字" * 2001, None, id="change-too-long")])
 def test_a_change_without_a_card_or_a_colon_is_ordinary_words(text, quoted):
     assert parse_change(text, quoted) is None
 

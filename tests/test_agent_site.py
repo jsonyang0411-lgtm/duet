@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent_wechat_support import HER
+from portable_fs import FILE_MODE
 from sample_site.app import create_app, make_wsgi_server
 from sample_site.config import Config
 from sample_site.security import token_hash
@@ -284,13 +285,14 @@ def test_watch_pull_two_proposals_ack_and_redacted_state(site, tmp_path, monkeyp
         first = door.first_text()
         assert all(word not in first for word in ("执行", "批准", "确认"))
         assert "<untrusted>" in first and "〈手机1〉" in first and "13900000000" not in first
-        state_text = (door.settings.agent_home / "site_subs.json").read_text()
+        state_path = door.settings.agent_home / "site_subs.json"
+        state_text = state_path.read_text(encoding="utf-8")
         assert "13900000000" not in state_text and "虚构收货地址" not in state_text and "虚构昵称" not in state_text
         assert json.loads(state_text)["submissions"]["1"]["status"] == "acked"
         pulled = site.app.store.recent_submissions("main")[0]
         assert pulled["state"] == "acked" and not pulled["receiver"].get("address")
         assert not pulled["receiver"].get("phone", "").isdigit() or len(pulled["receiver"]["phone"]) <= 4
-        assert (door.settings.agent_home / "site_subs.json").stat().st_mode & 0o777 == 0o600
+        assert state_path.is_file() and state_path.stat().st_mode & 0o777 == FILE_MODE
         door.client.replies += [rep("不用做什么")]
         door.step(60)
         assert len(door.client.calls) == 2  # acked work never wakes another look
