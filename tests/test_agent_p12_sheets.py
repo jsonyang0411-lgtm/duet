@@ -87,11 +87,12 @@ def test_a_pictures_first_choice_is_its_best_ranked_hat_of_hers_by_code_before_s
 def test_the_atlas_lines_name_every_page_the_letters_and_the_green_frames_as_the_agent_finds_them(tool):
     mapping = {"letters": {"A": {"code": "A7TEST0001-F", "colour": "米白"}, "B": {"code": "A7TEST0002-F"}},
                "best": {"2": "B", "1": "A"}}
-    lines = tool.atlas_lines([Path("/x/atlas-1.jpg"), Path("/x/atlas-2.jpg")], mapping, "")
-    assert lines[0].startswith("退样图鉴：/x/atlas-1.jpg（第 1/2 页；只给店主看")
-    assert lines[1].startswith("退样图鉴：/x/atlas-2.jpg（第 2/2 页；") and "「退样 1A 2C」" in lines[1]
+    pages = [Path("/x/atlas-1.jpg"), Path("/x/atlas-2.jpg")]
+    lines = tool.atlas_lines(pages, mapping, "")
+    assert lines[0].startswith(f"退样图鉴：{pages[0]}（第 1/2 页；只给店主看")
+    assert lines[1].startswith(f"退样图鉴：{pages[1]}（第 2/2 页；") and "「退样 1A 2C」" in lines[1]
     assert lines[2:] == ["  图鉴上的字母：A A7TEST0001-F 米白；B A7TEST0002-F", "  绿框（图库的首选）：第 1 张 → A；第 2 张 → B"]
-    assert [m[1] for m in assist_tools._SHEET.findall("\n".join(lines))] == ["/x/atlas-1.jpg", "/x/atlas-2.jpg"]
+    assert [m[1] for m in assist_tools._SHEET.findall("\n".join(lines))] == [str(page) for page in pages]
     assert tool.atlas_lines([], {}, "她的单里没有带编码的帽子") == ["退样图鉴：没做（她的单里没有带编码的帽子）"]
     assert tool.atlas_lines([], {}, "") == []
 

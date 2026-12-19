@@ -169,7 +169,9 @@ class Door:
 
 
 @pytest.fixture
-def make(tmp_path):
+def make(tmp_path_factory):
+    # 为长附件名保留路径空间，避免 Windows 把测试函数名也计入路径上限。
+    tmp_path = tmp_path_factory.mktemp("send").resolve()
     made = []
 
     def build(**kw):

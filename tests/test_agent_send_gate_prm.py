@@ -15,6 +15,7 @@ import json
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -104,7 +105,7 @@ class World:
         return self._answer(chat, row(chat, text), ("text", chat, text))
 
     def send_file(self, chat, path):
-        name = path.rsplit("/", 1)[-1]
+        name = Path(path).name
         kind = "image" if name.lower().endswith((".png", ".jpg", ".jpeg")) else "file"
         return self._answer(chat, row(chat, "", kind, name), ("file", chat, name))
 

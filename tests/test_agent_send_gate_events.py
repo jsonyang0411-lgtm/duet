@@ -8,6 +8,8 @@ fake clock.  Every name, wxid and word is made up.
 """
 
 import itertools
+from pathlib import Path
+
 import pytest
 
 from test_agent_send_gate import GROUP, GROUP_NAME, HER, HER_NAME, TOKEN, Door, config, listen
@@ -52,7 +54,7 @@ class FeedDoor(Door):
         """A line of this account's own in ``chat`` as the backend hands it to the feed (a text, a picture or a file)."""
         n = next(self.rows)
         if file is not None:
-            name = str(file).rsplit("/", 1)[-1]
+            name = Path(file).name
             kind = 3 if name.lower().endswith((".png", ".jpg", ".jpeg")) else 49
             msg = {"msg_type": msg_type or kind, "content": "[图片]" if kind == 3 else "[文件]",
                    **({"file_name": name} if kind == 49 else {})}
