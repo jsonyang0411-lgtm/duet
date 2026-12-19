@@ -73,6 +73,10 @@ def tool(monkeypatch):
 
 @pytest.fixture
 def pc(tool, tmp_path, monkeypatch):
+    return make_pc(tool, tmp_path, monkeypatch)
+
+
+def make_pc(tool, tmp_path, monkeypatch):
     """A computer set up as the PC is: the worker's config.json (a token in it), the business folder with the catalogue,
     the hat index, the bot's database (one creator with her 抖音号 linked), assistant.json."""
     home = tmp_path / "home"
@@ -637,6 +641,7 @@ def test_create_again_is_its_own_command_for_her_second_order(tool, pc, capsys):
     create-again fingerprint (create refuses it, create-again refuses a create one); her order's status moving on is no
     reason to refuse (review #11: order numbers, not lines), a new order of hers after the preview is."""
     hers = her_row("YP2612010000777", "INIT", applied=time.time() - 86400)
+    hers["items"][0]["itemCode"] = CODE_A
     name = write_spec(pc)
     fp_create = fingerprint(run(tool, capsys, "preview", name)[1])      # (聚水潭 had none of hers yet)
     code, out = run(tool, capsys, "preview-again", name)
@@ -652,9 +657,12 @@ def test_create_again_is_its_own_command_for_her_second_order(tool, pc, capsys):
     assert "preview 给的" in run(tool, capsys, "create-again", name, "--yes-i-read-this", fp_create)[1]
     code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp_create)
     assert code == 1 and "用 preview-again 预览、create-again 建" in out
-    pc.node.rules(base_rules(company=[{**hers, "status": "WAITING_SEND"}, her_row("YP2612010000778", "INIT")]))
+    pc.node.rules(base_rules(company=[{**hers, "status": "WAITING_SEND"}, dict(hers, orderNo="YP2612010000778")]))
     code, out = run(tool, capsys, "create-again", name, "--yes-i-read-this", fp)
     assert code == 1 and "预览以后她又多了寄样单" in out and "YP2612010000778" in out and executes(pc) == []
+    pc.node.rules(base_rules(company=[dict(hers, items=[dict(hers["items"][0], itemCode=CODE_B)])]))
+    code, out = run(tool, capsys, "create-again", name, "--yes-i-read-this", fp)
+    assert code == 1 and "重新 preview-again" in out and not executes(pc)
     pc.node.rules(base_rules(company=[{**hers, "status": "WAITING_SEND"}]))
     code, out = run(tool, capsys, "create-again", name, "--yes-i-read-this", fp)
     assert code == 0, out
@@ -744,7 +752,9 @@ def test_create_refuses_a_recent_order_in_jushuitan_and_a_hand_made_one(tool, pc
     old = her_row("YP2610010000001", "SIGNED", applied=time.time() - 30 * 86400)
     pc.node.rules(base_rules(company=[her_row("YP2611300000901", "INIT", account=SOMEONE), old]))
     fp = fingerprint(run(tool, capsys, "preview", name)[1])
-    pc.node.rules(base_rules(company=[her_row("YP2612010000777", "INIT"), old]))
+    pending = her_row("YP2612010000777", "INIT")
+    pending["items"][0]["itemCode"] = CODE_B
+    pc.node.rules(base_rules(company=[pending, old]))
     code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
     assert code == 1 and "YP2612010000777" in out and executes(pc) == []
     company = [c for c in pc.node.calls() if "samples" in c["argv"] and "--page=1" in c["argv"]]
@@ -2189,3 +2199,74 @@ def test_card_names_a_group_by_the_bots_name_else_the_name_the_fact_was_noted_wi
     facts = json.loads(run(tool, capsys, "card", "测试小美", "--json")[1])["facts"]
     assert [(f["chat_name"], f["where"]) for f in facts] == [
         ("测试小美旧群名", "群「测试小美合作群」"), ("测试小美&ACE7CN 三方群", "群「测试小美&ACE7CN 三方群」"), ("", "群里")]
+
+
+@pytest.mark.parametrize("case", ["timeout_before", "timeout_after", "collision"])
+def test_shared_shop_two_writers_never_retry_an_uncertain_submission(tool, pc, capsys, monkeypatch, case):
+    name = write_spec(pc)
+    fp = fingerprint(run(tool, capsys, "preview", name)[1])
+    other = her_row("YP2612010000777", "INIT")
+    other["items"][0]["itemCode"] = CODE_B
+    calls = []
+
+    def company(env, now):
+        calls.append(now)
+        if case == "timeout_before" or (case == "timeout_after" and len(calls) > 1):
+            raise tool.Refused("模拟查询超时")
+        return [other] if len(calls) > 1 else [her_row("YP2612010000778", account=SOMEONE)]
+
+    monkeypatch.setattr(tool, "company_rows", company)
+    args = ("create", name, "--yes-i-read-this", fp)
+    code, out = run(tool, capsys, *args)
+    assert code == 1, out
+    if case == "timeout_before":
+        assert "模拟查询超时" in out and not creates(pc)
+        return
+    assert len(calls) == 2 and "结果待核对" in out and MADE in out
+    assert any(e["state"] == "unknown" for e in tool.outcomes_by_key().values())
+    assert run(tool, capsys, *args)[0] == 1
+    assert len(creates(pc)) == 1
+
+
+def test_company_matches_require_the_shop_and_at_least_one_common_sku(tool):
+    row = her_row("YP2612010000777", "INIT")
+
+    def matches():
+        return tool.jst_recent([row], {"creator_platform": "dy", "shop": "dy"}, [ACCOUNT],
+                               time.time(), [{"code": CODE_A}], {"jst_shops": {"dy": JST_SHOP_DY}})
+
+    row["items"][0]["itemCode"] = CODE_A
+    assert matches()[0]["token"] == "YP2612010000777"
+    row["items"][0]["itemCode"] = CODE_B
+    assert not matches()
+    row["items"][0]["itemCode"] = CODE_A
+    row["shop"]["shopId"] = "different"
+    assert not matches()
+    del row["shop"]
+    with pytest.raises(tool.Refused):
+        matches()
+
+
+def test_two_independent_pcs_one_company_pending_order_stops_the_second_approval(tool, pc, capsys, monkeypatch):
+    other_root = pc.tmp / "other"
+    other_root.mkdir()
+    second = make_pc(tool, other_root, monkeypatch)
+    assert pc.db != second.db
+    # Independent PRM databases, working folders, approvals and ledgers. Only the fake company API is shared.
+    def invoke(machine, *args):
+        monkeypatch.setattr(tool.worker, "HOME_DIR", machine.home)
+        monkeypatch.chdir(machine.ws)
+        return run(tool, capsys, *args)
+
+    name = write_spec(pc)
+    write_spec(second)
+    first_fp = fingerprint(invoke(pc, "preview", name)[1])
+    second_fp = fingerprint(invoke(second, "preview", name)[1])
+    status, out = invoke(pc, "create", name, "--yes-i-read-this", first_fp)
+    assert status == 0 and MADE in out, out
+    pending = her_row(MADE, "INIT")
+    pending["items"][0]["itemCode"] = CODE_A
+    second.node.rules(base_rules(company=[pending]))
+    status, out = invoke(second, "create", name, "--yes-i-read-this", second_fp)
+    assert status == 1 and MADE in out and CODE_A in out, out
+    assert len(creates(second)) == 1 and not tool.outcomes_by_key()

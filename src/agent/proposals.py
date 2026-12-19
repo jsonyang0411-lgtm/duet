@@ -791,7 +791,8 @@ class Proposals:
 
     def _defer(self, item, schedule, result, trust):
         """Bind the queued reply to this exact preview and close it to manual execution atomically."""
-        if req.check(self, item):
+        from .autonomy import owner_only
+        if owner_only(item, self.settings) or req.check(self, item):
             return False
         with self._mutex, self._db:
             self._db.execute("BEGIN IMMEDIATE")
@@ -815,8 +816,10 @@ class Proposals:
                 why = self._blocked(item)
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
-                if automatic is not None and item["payload"].get("replaces_samples"):
-                    why = "寄样已重新预览，请店主确认新单"
+                if automatic is not None:
+                    from .autonomy import owner_only, WHY
+                    if owner_only(item, self.settings):
+                        why = WHY["owner_only"]
                 if not why and automatic is not None and not automatic(self._db, item):
                     self._db.execute("COMMIT")  # keep any trust demotion, leave the proposal open
                     return False, "自动权限或预览已变，等店主确认"

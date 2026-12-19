@@ -234,13 +234,14 @@ def test_risk_overrides_graduated_unit(d):
     it = order(d.settings)
     it["payload"]["creator"] = ACCOUNT
     opts = dict(trusted={"order.sample_std"})
-    assert autonomy.evaluate_bundle(d.settings, full(), [it], **opts).auto
+    assert autonomy.evaluate_bundle(d.settings, full(), [it], **opts).reason == "owner_only"
     after(d, 15*24)
     verdict = autonomy.evaluate_bundle(d.settings, full(), [it], **opts)
     assert verdict.reason == "sample_risk" and verdict.level == "L2"
     assert not autonomy.unit_of(d.settings, it)
     d.p.reply("解除风险", (1, ""))
-    assert autonomy.unit_of(d.settings, it) == "order.sample_std"
+    assert not autonomy.unit_of(d.settings, it)
+    assert autonomy.evaluate_bundle(d.settings, full(), [it], **opts).reason == "owner_only"
 
 
 def test_review_and_tier_needs_owner(d):

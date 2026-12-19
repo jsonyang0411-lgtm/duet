@@ -25,7 +25,11 @@ def report(db, raw):
     rights = db.execute("SELECT unit,phase,reset_at FROM trust_levels ORDER BY unit").fetchall()
     pending = db.execute("SELECT count(*) FROM inbox").fetchone()[0]
     token = hashlib.sha256(raw + json.dumps([items, schedules, rights, pending]).encode()).hexdigest()
-    return dict(reason=state["recovery"], cursor=state["cursor"], gaps=state["gaps"], unchecked=state["unchecked"],
+    return dict(source_known=bool(re.fullmatch("[0-9a-f]{32}", state["source_id"])),
+                would_invalidate=sum(r[3] in ("proposed", "approved") for r in items),
+                would_cancel=sum(r[1] == "pending" for r in schedules),
+                would_reset=sum(r[1] != "manual" for r in rights),
+                reason=state["recovery"], cursor=state["cursor"], gaps=state["gaps"], unchecked=state["unchecked"],
                 received=state["received"], inbox=pending, chats=len(state["pending"]),
                 approvals=[key for key, approval in state["recovery_seen"] if approval],
                 items=dict(Counter(row[3] for row in items)), schedules=dict(Counter(row[1] for row in schedules)),

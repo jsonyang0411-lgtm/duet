@@ -10,12 +10,7 @@
 
   - **L0**: only replies, each of them routine (the model marked it, no chat warning, no blocked word, files only from the
     shop's assets or clean reviewed handcards and spreadsheets): sent.
-  - **L1**: also a standard write: a sample order (not a second one within 7 days, not a loan, at most five hats, an allowed
-    courier (``allowed_express``, and the ones ``agent.sample_logistics`` chooses by itself unless that list was written
-    in config.json), every picture matched (including submissions from the picking site), nothing on the card that asks for a second
-    look), a return order, a platform action of the allowed list at no more than the allowed commission.  The door carries the
-    items out in the card's order and stops at the first that is not ``done`` (the reply that would have announced it is NOT
-    sent; the operator gets what happened and the rest of the card).
+  - **L1**: historical classification only. Orders, platform writes, stock and price commitments always need the owner.
   - **L2**: anything else: a ``need_decision`` notice in the look, a blocked word, a loan, a repeat order, a commission over
     the limit, a preview that is not plain.  The card waits for the operator, with one line saying why.
 
@@ -51,6 +46,7 @@ ACTION_WORDS = {"dy.designated_commission": "已建定向佣金", "dy.channel_go
 ORDER_WORDS = {"jst.sample_order": "已建寄样单", "jst.return_order": "已建退样单", "jst.loan_order": "已建借样单"}
 CUSTOM_TERMS = ("price", "sku_price", "stock_per_sku", "coupon_discount")     # a platform action with terms of its own: his to read
 WHY = {
+    "owner_only": "建单、平台写入及库存和价格承诺须逐次人工审批",
     "untrusted": "这类动作尚未转正，等你确认", "nonstandard": "不属于可转正的标准动作",
     "empty": "卡上没有东西", "manual": "托管模式关着", "need_decision": "这一轮有要你拍板的提醒", "has_notices": "这一轮有给你的提醒",
     "too_many_items": "一张卡上的项太多", "not_proposed": "卡上有一项已经不在等了", "first_look": "第一次看的聊天",
@@ -240,8 +236,38 @@ def _reviewed(settings, file):
     return ""
 
 
+_COMMITMENT = re.compile(r"库存|有货|缺货|现货|断货|没货|断码|可发|能发货|供货|可拍|可以拍|备足|补货|备货|锁货|留货|可售|调货|调库|售罄|余量|还剩|够卖|卖完|"
+                         r"价格|特价|卖价|售价|标价|卖到|价钱|到手|单价|底价|原价|改价|降价|保价|定价|报价|价差|差价|折扣|优惠|满减|"
+                         r"佣金|返点|返现|渠道品|券|折后|(?:卖|还有|只要|能发|仅需)[0-9一二三四五六七八九十百千万两]|[¥￥%]|[0-9一二三四五六七八九十百千万两]+(?:元|块|折|顶|件|个点)")
+
+
+# A mention of a fabric or size alone cannot authorize additional free-form promises.
+# Strip recognized measurements as a whole, never arbitrary numbers or currency.
+_QA_PART = re.compile(r"(?:头围|帽围|帽深|帽檐|尺寸|尺码)(?:约|是|为|适合|:)?\d{1,2}(?:\.\d)?"
+                      r"(?:(?:到|至|[-~–])\d{1,2}(?:\.\d)?)?(?:厘米|cm)?|"
+                      r"老师|您好|你好|亲|这款|这个|帽子|这顶|适合|适用|可调节|左右|建议|正常|标准|"
+                      r"尺码|尺寸|头围|帽围|帽深|帽檐|均码|面料|材质|纯棉|全棉|羊毛|羊绒|亚麻|棉麻|聚酯纤维|"
+                      r"退样地址|退回地址|寄回地址|在下面|如下|的话|麻烦|寄回|发顺丰|顺丰|到付|运费|标快|我们这边出|"
+                      r"当季|官方|货盘|先发|发给|发您|给您|看看|请查收|参考|[您是为的呢哈啦呀哦,。.!~、:]", re.I)
+
+
+def owner_only(it, settings=None):
+    if it.get("kind") != "send":
+        return True
+    words = "".join(str(m) for m in (it.get("payload") or {}).get("messages") or [])
+    normalized = "".join(unicodedata.normalize("NFKC", words).split())
+    if _COMMITMENT.search(normalized):
+        return True
+    address = "".join(unicodedata.normalize("NFKC", return_address_of(settings)).split())
+    if address and address in normalized:
+        return bool(_QA_PART.sub("", normalized.replace(address, "")))
+    return bool(_QA.search(normalized) and _QA_PART.sub("", normalized))
+
+
 def unit_of(settings, it):
     """Only code-side evidence, never an action label supplied by the model."""
+    if owner_only(it, settings):
+        return ""
     kind, p = it.get("kind"), it.get("payload") or {}
     lines = "".join(str(x) for x in it.get("lines") or [])
     words = "".join(str(m) for m in p.get("messages") or [])
@@ -272,14 +298,6 @@ def unit_of(settings, it):
         if _QA.search(words):
             return "send.standard_qa"
         return "send.routine_ack" if _ACK.fullmatch("".join(words.split())) else ""
-    eff = effective(settings, {})
-    if _held_word(it, eff["hold_words"]):
-        return ""
-    if kind == "order" and not p.get("allow_repeat") and not _order_why(settings, eff, it):
-        return "order.return_std" if p.get("action") == "jst.return_order" else "order.sample_std"
-    if kind == "platform" and not _platform_why(eff, it):
-        return {"dy.designated_commission": "platform.dy_link_std", "dy.channel_goods": "platform.dy_link_std",
-                "xhs.direct_plan": "platform.xhs_plan_std"}.get(p["action"]["action"], "")
     return ""
 
 
@@ -288,6 +306,8 @@ def evaluate_bundle(settings: Any, state: Any, items: List[dict], *, first_look:
     verdict = _policy(settings, state, items, first_look=first_look, decisions=decisions, by=by)
     if verdict.auto:
         for item in items:
+            if owner_only(item, settings):
+                return Verdict(L2, False, "owner_only")
             unit = unit_of(settings, item)
             if not unit or unit not in trusted:
                 return Verdict(L2, False, "untrusted" if unit else "nonstandard")
@@ -334,7 +354,7 @@ def _policy(settings: Any, state: Any, items: List[dict], *, first_look: bool = 
 
 # P11, the safety floor of a split (config cannot loosen it): a reply that speaks of what is being decided or built is never
 # sent ahead of the operator's word: an order or a link "made / arranged / sent", a price, a commission, a 保价, a swap.
-SPLIT_HELD = re.compile(r"已建|建好|建了|已安排|安排好|安排了|已寄|寄出|已发出|发出了|单号|运单号|链接|口令|佣金|价格|价钱|降价|改价|"
+SPLIT_HELD = re.compile(r"已建|建好|建了|已安排|安排好|安排了|已寄|寄出|已发出|发出了|单号|运单号|链接|口令|佣金|价格|特价|卖价|售价|标价|卖到|价钱|降价|改价|"
                         r"保价|换款|优惠|折扣|打折|[0-9]折")
 
 

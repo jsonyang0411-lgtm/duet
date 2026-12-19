@@ -210,6 +210,7 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 answer["agent"] = {"admin_ref": feed.admin_ref(), "last_poll_at": feed.last_poll_at}
                 if parse_qs(url.query).get("source") == ["1"]:
                     answer["agent"]["source_id"] = feed.source_id
+                    answer["agent"]["source_probe"] = True
             self._json(200, answer)
         elif _MESSAGES_PATH.match(url.path):
             query = parse_qs(url.query)

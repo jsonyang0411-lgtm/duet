@@ -77,7 +77,7 @@ def test_stock_and_uncertain_photos_hold_even_graduated_orders(tmp_path):
     settings = env(tmp_path, hold_words=[])
     sample = order(settings)
     trusted = {"order.sample_std"}
-    assert autonomy.evaluate_bundle(settings, full(), [sample], trusted=trusted).auto
+    assert not autonomy.evaluate_bundle(settings, full(), [sample], trusted=trusted).auto
     for warning in ("可用库存 0（库存风险，请人工确认）", "图库尚未更新"):
         held = dict(sample, lines=sample["lines"] + [warning])
         assert not autonomy.evaluate_bundle(settings, full(), [held], trusted=trusted).auto

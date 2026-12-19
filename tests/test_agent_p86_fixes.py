@@ -255,6 +255,8 @@ def test_the_judgement_counts_a_return_address_as_a_routine_reply_and_a_stranger
     item = {"kind": "send", "state": "proposed", "n": 1, "lines": [],
             "payload": {"ref": GROUP, "name": "小美合作测试群", "chat_kind": "group", "messages": ["老师，寄回地址在下面～", ADDRESS], "files": [],
                         "auto_ok": True}}
+    assert not verdict(s, [item])[1]  # No configured address to verify against.
+    s.return_address = ADDRESS
     assert verdict(s, [item]) == ("L0", True, "ok")
     with pytest.raises(ToolError):
         sendkind.clean_text(f"老师，联系 {STRANGER}", agent_settings.own_phones(types.SimpleNamespace(return_address=ADDRESS)))
@@ -856,19 +858,19 @@ def test_the_tool_and_the_card_tell_the_model_the_new_rule(env):
     assert all(len(c.read_text(encoding="utf-8").splitlines()) <= 80 for c in cards)
 
 
-def test_the_automation_counts_the_configured_defaults_as_standard_couriers(tmp_path):
+def test_standard_couriers_still_need_owner_approval_and_unknown_services_are_flagged(tmp_path):
     s = auto_env(tmp_path)
-    assert verdict(s, [order(s, logistics="SF")]) == ("L1", True, "ok")             # (抖音's default: no longer held as 「express」)
-    assert verdict(s, [order(s, logistics="ZTO")]) == ("L1", True, "ok") and verdict(s, [order(s)]) == ("L1", True, "ok")
+    assert verdict(s, [order(s, logistics="SF")]) == ("L2", False, "owner_only")             # (抖音's default: no longer held as 「express」)
+    assert verdict(s, [order(s, logistics="ZTO")]) == ("L2", False, "owner_only") and verdict(s, [order(s)]) == ("L2", False, "owner_only")
     assert verdict(s, [order(s, logistics=VIP_CODE)]) == ("L2", False, "express")
     s.sample_logistics = {"dy_vip": VIP_CODE}
-    assert verdict(s, [order(s, logistics=VIP_CODE)]) == ("L1", True, "ok") and verdict(s, [order(s, logistics="sf")]) == ("L2", False, "express")
+    assert verdict(s, [order(s, logistics=VIP_CODE)]) == ("L2", False, "owner_only") and verdict(s, [order(s, logistics="sf")]) == ("L2", False, "express")
     assert verdict(s, [order(s, logistics="YTO-TEST")]) == ("L2", False, "express")
     narrow = auto_env(tmp_path, allow_auto_sample_order={"allowed_express": ["ZTO"]})     # (config.json wrote its own list: that is the list)
     narrow.sample_logistics = {"dy_vip": VIP_CODE}
     assert verdict(narrow, [order(narrow, logistics="SF")]) == ("L2", False, "express")
     assert verdict(narrow, [order(narrow, logistics=VIP_CODE)]) == ("L2", False, "express")
-    assert verdict(narrow, [order(narrow, logistics="ZTO")]) == ("L1", True, "ok")
+    assert verdict(narrow, [order(narrow, logistics="ZTO")]) == ("L2", False, "owner_only")
     assert A.why_text("express") == "快递不在自动白名单里" and MATCHED
 
 

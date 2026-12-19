@@ -122,6 +122,15 @@ class Relay:
     def health(self, *, source: bool = False) -> dict:
         return self._json("GET", "/relay/health" + ("?source=1" if source else ""))
 
+    def probe_source(self, agent):
+        # Never issue a poll to a legacy gateway. Older parsers reject negative cursors before touching last_poll_at.
+        if agent.get("source_probe") is not True:
+            raise RelayError("网关缺少只读事件来源核对，请保留原版本并核对网关构建。")
+        data = self._json("GET", "/relay/events?source=1&probe=1&after=-1")
+        if (data.get("probe") is not True or "events" in data or data.get("source_id") != agent.get("source_id")
+                or not re.fullmatch("[a-f0-9]{32}", str(data.get("source_id") or ""))):
+            raise RelayError("事件与健康接口的来源不一致或无效，请保留原版本。")
+
     def chats(self, q: str = "", limit: int = 20) -> List[dict]:
         found = self._json("GET", "/relay/chats?" + urllib.parse.urlencode({"q": q, "limit": limit})).get("chats")
         return [c for c in found if isinstance(c, dict)] if isinstance(found, list) else []

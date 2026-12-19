@@ -241,6 +241,42 @@ def test_snapshot_rehearsal(tmp_path):
     assert (check / "agent/assets/demo.pdf").read_bytes() == b"official"
     assert digest(check / "agent/workspace/order.json") == digest(spec)
     assert (check / "platform/ledger/test.json").read_bytes() == b"{}"
+    # A release rehearsal also requires the gateway databases, uploads and this machine's configuration.
+    gateway = tmp_path / "relay"
+    gateway.mkdir()
+    uploads = gateway / "agent_send_uploads"
+    uploads.mkdir()
+    (uploads / "demo").write_bytes(b"upload")
+    for name in ("primary.db", "agent_events.db", "agent_send.db"):
+        with closing(sqlite3.connect(gateway / name)) as db, db:
+            db.execute("CREATE TABLE agent_sends(id)")
+            db.execute("CREATE TABLE relay_jobs(id)")
+            db.execute("CREATE TABLE agent_events(id)")
+            db.execute("INSERT INTO agent_events VALUES(7)")
+    (home / "config.json").write_text('{"machine":"demo"}')
+    settings_dir = tmp_path / "local"
+    settings_dir.mkdir()
+    (settings_dir / "prefs.json").write_text("{}")
+    full = tmp_path / "full"
+    args = dict(assets=asset.parent, sheets=picture.parent, relay_db=gateway / "primary.db", local_settings=settings_dir)
+    with closing(sqlite3.connect(gateway / "agent_events.db")) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError):
+            snapshot(home, full, **args)
+    snapshot(home, full, **args)
+    restored = tmp_path / "restored"
+    restore(full, restored, full=True)
+    assert (restored / "machine/config.json").read_bytes() == (home / "config.json").read_bytes()
+    assert (restored / "machine/settings/prefs.json").read_text() == "{}"
+    assert (restored / "gateway/agent_send_uploads/demo").read_bytes() == b"upload"
+    for name in ("relay.db", "agent_events.db", "agent_send.db"):
+        with readonly(restored / "gateway" / name) as gateway_db:
+            assert gateway_db.execute("SELECT id FROM agent_events").fetchone() == (7,)
+    with pytest.raises(ValueError):
+        restore(snap, tmp_path / "missing", full=True)
+    (full / "machine/config.json").write_text("{}")
+    with pytest.raises(ValueError):
+        restore(full, tmp_path / "changed", full=True)
     spec.write_bytes(b"changed")
     with pytest.raises(ValueError, match="附件与预览不一致"):
         snapshot(home, tmp_path / "stale", assets=asset.parent, sheets=picture.parent)
@@ -340,6 +376,8 @@ def test_change_after_platform_call_is_not_rollback_or_retry():
         mp.setattr(d.platform, "execute", changed)
         d.client.replies += [rep("", ("propose_platform_action", {"rate": 20})), rep("列好")]
         d.now_look()
+        assert d.item()["state"] == "proposed" and not d.platform.ran
+        d.operator_says("执行 5001")
         assert d.item()["state"] == "unknown" and "已提交，正在核实" in d.item()["result"]
         d.operator_says("执行 5001")
         assert len(d.platform.ran) == 1
@@ -450,6 +488,7 @@ def test_offline_reconciliation_stales_old_approvals_and_never_restores_auto():
         close_watcher(d.w)
         home = Path(d.settings.agent_home).parent
         before = review(home)
+        assert before["source_known"] and before["would_invalidate"] == 1 and before["would_cancel"] == 0
         assert before["approvals"] and before["review"] == [[5001, 1, "proposed"]]
         with pytest.raises(ValueError, match="重新核对"):
             review(home, "0" * 64)

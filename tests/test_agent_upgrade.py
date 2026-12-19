@@ -25,36 +25,27 @@ def config(tmp_path, monkeypatch):
     return path
 
 
-def test_merge_is_additive_idempotent_and_preserves_bom(config):
-    raw = codecs.BOM_UTF8 + config.read_bytes()
-    result = u.merge(raw)
-    assert result.startswith(codecs.BOM_UTF8)
-    new, old = json.loads(result), json.loads(raw)
-    hosts = new["agent"]["readonly_browser"].pop("allowed_domains")
-    assert hosts == ["demo.feishu.cn", "DOCS.QQ.COM", *u.DOMAINS[1:]]
-    old["agent"]["readonly_browser"].pop("allowed_domains")
-    assert new == old
-    assert u.merge(result) == result
-    assert json.loads(u.merge(b"{}"))["agent"]["readonly_browser"]["allowed_domains"] == list(u.DOMAINS)
+def test_validate_accepts_bom_and_absent_allowlist_without_adding_domains(config):
+    assert u.validate(codecs.BOM_UTF8 + config.read_bytes()) is None
+    assert u.validate(b"{}") is None
 
 
 @pytest.mark.parametrize("bad", [b"null", b'{"agent":1}', b'{"agent":{},"agent":{}}',
                                  b'{"agent":{"readonly_browser":{"allowed_domains":["*"]}}}', b"["])
 def test_bad_config_refused(bad):
     with pytest.raises(u.UpgradeError):
-        u.merge(bad)
+        u.validate(bad)
 
 
 def test_config_change_is_not_clobbered(config):
     raw = config.read_bytes()
-    candidate = u.private_copy(config, u.merge(raw), ".candidate")
     config.write_bytes(b"{}")
-    with pytest.raises(u.UpgradeError, match="其他程序"):
-        u.replace(config, raw, candidate)
+    with pytest.raises(u.UpgradeError, match="变化"):
+        u.unchanged(config, raw)
     assert config.read_bytes() == b"{}"
 
 
-def test_real_dual_check_uses_only_fake_health(tmp_path, monkeypatch):
+def test_real_dual_check_uses_non_polling_probe(tmp_path, monkeypatch):
     relay = FakeRelay().start()
     try:
         monkeypatch.setenv("CLAUDE_RELAY_HOME", str(tmp_path))
@@ -63,9 +54,9 @@ def test_real_dual_check_uses_only_fake_health(tmp_path, monkeypatch):
         st, _ = make_env(tmp_path, relay)
         data = json.loads(st.config_file.read_text())
         data["agent"] = {"provider": st.provider}
-        candidate = u.private_copy(st.config_file, u.merge(json.dumps(data).encode()), ".candidate")
-        assert u.verify(candidate).readonly_browser["allowed_domains"] == list(u.DOMAINS)
-        assert relay.log == [("GET", "/relay/health")]
+        st.config_file.write_bytes(json.dumps(data).encode())
+        assert not u.verify(st.config_file).readonly_browser["allowed_domains"]
+        assert relay.log == [("GET", "/relay/health"), ("GET", "/relay/events")]
     finally:
         relay.stop()
 
@@ -101,15 +92,13 @@ def test_upgrade_with_or_without_old_watcher(config, harness, running):
     harness.active = running
     original = config.read_bytes()
     u.upgrade(config)
-    assert harness.checks[0].suffix == ".candidate" and harness.checks[1] == config
-    assert harness.active and harness.starts == [u.merge(original)]
+    assert harness.checks == [config, config]
+    assert harness.active and harness.starts == [original]
     assert harness.stops == ([None] if running else [])
     assert harness.seen == ["deps", "offline", "ready"]
     assert not list(config.parent.glob("*.candidate"))
-    backup, = config.parent.glob("*.bak-*")
-    assert backup.read_bytes() == original
     u.upgrade(config)
-    assert list(config.parent.glob("*.bak-*")) == [backup]
+    assert not list(config.parent.glob("*.bak-*")) and config.read_bytes() == original
 
 
 @pytest.mark.parametrize("step", ["install", "verify", "self_test"])
@@ -122,14 +111,14 @@ def test_fail_before_stop_keeps_service_and_config(config, harness, monkeypatch,
     assert not list(config.parent.glob("*.candidate"))
 
 
-def test_failed_handoff_restores_config_and_original_service(config, harness, monkeypatch):
+def test_failed_handoff_never_relaunches_the_failed_candidate_as_the_old_service(config, harness, monkeypatch):
     before = config.read_bytes()
     monkeypatch.setattr(u, "observe", Mock(side_effect=[u.UpgradeError("poll"), None]))
     with pytest.raises(u.UpgradeError, match="poll"):
         u.upgrade(config)
     assert config.read_bytes() == before
-    assert harness.starts == [u.merge(before), before] and harness.stops == [None, "test-launch"]
-    assert harness.active and not list(config.parent.glob("*.restore"))
+    assert harness.starts == [before] and harness.stops == [None, "test-launch"]
+    assert not harness.active and not list(config.parent.glob("*.restore"))
 
 
 def test_preflight_detects_concurrent_editor(config, harness, monkeypatch):
@@ -271,12 +260,81 @@ def test_preflight_blocks_legacy_gateway_and_unsafe_cursors_before_any_switch(tm
             relay.source_id = source
             saved = json.dumps(state).encode() if state else b"{"
             path.write_bytes(saved)
-            with pytest.raises(u.UpgradeError, match="check"):
+            with pytest.raises(u.UpgradeError, match="preflight"):
                 u.upgrade(st.config_file)
             assert st.config_file.read_bytes() == original and path.read_bytes() == saved
             assert not list(st.config_file.parent.glob("*.candidate"))
         path.write_text(json.dumps({"cursor": 2, "source_id": good}), encoding="utf-8")
         u.verify(st.config_file)
-        assert relay.log == [("GET", "/relay/health")] * 6
+        assert relay.log == [("GET", "/relay/health")] * 6 + [("GET", "/relay/events")]
+    finally:
+        relay.stop()
+
+
+@pytest.mark.parametrize("shop,courier,domains", [("alpha", "ZTO", ["docs.qq.com"]), ("beta", "SF", ["store.weixin.qq.com"])])
+def test_two_machines_keep_their_own_config_and_permissions(config, harness, shop, courier, domains, monkeypatch):
+    raw = codecs.BOM_UTF8 + json.dumps({"account": shop, "shop": shop, "courier": courier,
+                                       "agent": {"readonly_browser": {"allowed_domains": domains}}}).encode()
+    config.write_bytes(raw)
+    for _ in range(2):
+        u.upgrade(config)
+        assert config.read_bytes() == raw and settings.load(config).readonly_browser["allowed_domains"] == domains
+    monkeypatch.setattr(u, "verify", Mock(side_effect=u.UpgradeError("stop")))
+    with pytest.raises(u.UpgradeError):
+        u.upgrade(config)
+    assert config.read_bytes() == raw and harness.starts == [raw, raw] and len(harness.stops) == 2
+
+
+def test_direct_launch_and_upgrade_stop_before_switch_on_incompatible_event_interface(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(tmp_path))
+    for key in ("RELAY_URL", "RELAY_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    relay = FakeRelay().start()
+    try:
+        st, _ = make_env(tmp_path, relay)
+        data = json.loads(st.config_file.read_text())
+        data["agent"] = {"provider": st.provider}
+        original = json.dumps(data).encode()
+        st.config_file.write_bytes(original)
+        for module, name in ((u, "install"), (control, "stop"), (watch, "Watcher")):
+            monkeypatch.setattr(module, name, Mock(side_effect=AssertionError("unexpected activation")))
+        for advertised, event_source in [(False, relay.source_id), (True, ""), (True, "b" * 32)]:
+            relay.source_probe, relay.event_source = advertised, event_source
+            assert watch.main(["--config", str(st.config_file)]) == 1
+            with pytest.raises(u.UpgradeError):
+                u.upgrade(st.config_file)
+            assert st.config_file.read_bytes() == original
+            if not advertised:
+                assert all(path != "/relay/events" for _, path in relay.log)
+    finally:
+        relay.stop()
+
+
+def test_legacy_checkpoint_can_only_enter_deliberate_reconciliation(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_RELAY_HOME", str(tmp_path))
+    for k in ("RELAY_URL", "RELAY_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    relay = FakeRelay().start()
+    try:
+        st, _ = make_env(tmp_path, relay)
+        data = json.loads(st.config_file.read_text())
+        data["agent"] = {"provider": st.provider}
+        st.config_file.write_bytes(json.dumps(data).encode())
+        path = st.agent_home / "watch.json"
+        old = b'{"cursor":0}'
+        path.write_bytes(old)
+        args = ["--config", str(st.config_file)]
+        assert watch.main(args) == 1 and path.read_bytes() == old
+        busy = TryLock(st.agent_home / "execute.lock")
+        assert busy.acquire()
+        try:
+            assert watch.main(args + ["--reconcile-only"]) == 1 and path.read_bytes() == old
+        finally:
+            busy.release()
+        assert watch.main(args + ["--reconcile-only"]) == 0
+        saved = json.loads(path.read_bytes())
+        assert saved["recovery"] and saved["source_id"] == relay.source_id
+        assert watch.main(args) == 1
+        assert all(method == "GET" for method, _ in relay.log)
     finally:
         relay.stop()

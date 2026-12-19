@@ -1,10 +1,8 @@
 """Post-pull Windows upgrade. No git operations, no installer prompts, no real business calls in the self-test."""
 from __future__ import annotations
 
-import codecs
 import contextlib
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -46,37 +44,21 @@ def unique(items):
     return obj
 
 
-def merge(raw):
-    """A no-op preserves the entire file byte for byte, including BOM and whitespace."""
+def validate(raw):
+    """Validate without generating or writing any configuration."""
     try:
         data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
-        agent = data.setdefault("agent", {})
-        browser = agent.setdefault("readonly_browser", {})
+        browser = data.get("agent", {}).get("readonly_browser", {})
         hosts = settings.browser_config(browser)["allowed_domains"]
     except (AttributeError, ValueError, settings.SettingsError):
         raise UpgradeError("配置或网页白名单格式异常，请检查 config.json。") from None
-    missing = [name for name in DOMAINS if name not in hosts]
-    if not missing:
-        return raw
-    browser.setdefault("allowed_domains", []).extend(missing)
-    settings.browser_config(browser)
-    bom = codecs.BOM_UTF8 if raw.startswith(codecs.BOM_UTF8) else b""
-    return bom + (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    if not set(DOMAINS).issubset(hosts):
+        report("部分网页未授权，保留本机原有白名单，相关读取仍受限。")
 
 
-def private_copy(path, content, suffix):
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=suffix)
-    with os.fdopen(fd, "wb") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    return Path(name)
-
-
-def replace(path, before, candidate):
-    if path.is_symlink() or path.read_bytes() != before:
-        raise UpgradeError("检测到配置被其他程序改动，已停止覆盖。")
-    os.replace(candidate, path)
+def unchanged(path, original):
+    if path.is_symlink() or path.read_bytes() != original:
+        raise UpgradeError("本机配置已变化，停止切换，不覆盖配置。")
 
 
 def run(args, timeout=90):
@@ -97,10 +79,11 @@ def require(args, error, timeout=90):
 def verify(path):
     st = settings.load(path)
     for module in ("src.agent", "src.agent.watch"):
-        error = f"{module} --check 未通过，请检查本机配置和机器人连接。"
+        flag = "--preflight" if module == "src.agent.watch" else "--check"
+        error = f"{module} {flag} 未通过，请检查本机配置和机器人连接。"
         if module == "src.agent.watch":
-            error += "请单独运行此检查核对 P19 网关来源和旧游标，勿手改收件状态。"
-        output = require(["-m", module, "--config", str(path), "--check"], error)
+            error += "请单独运行此检查核对 P19 网关双接口和旧游标，勿手改收件状态。"
+        output = require(["-m", module, "--config", str(path), flag], error + " 请继续使用原目录和原依赖。")
         if module == "src.agent" and any(name not in output for name in ("readonly_browser", "readonly_sandbox")):
             raise UpgradeError("未加载两个 P18 工具，请检查是否拉取完整。")
     return st
@@ -206,68 +189,37 @@ def observe(st, window, launch, previous):
     report("常驻验收通过。单实例稳定，机器人轮询已更新。")
 
 
-def activate(path, original, updated, candidate, st, guard):
-    was_running = busy(st)
-    if was_running:
+def activate(path, original, st, guard):
+    unchanged(path, original)
+    if busy(st):
         watch.stop(st, lambda: busy(st))
-    changed = False
     window = None
     try:
         if busy(st):
             raise UpgradeError("已有其他窗口启动，未继续切换。")
-        if candidate.read_bytes() != updated or candidate.is_symlink():
-            raise UpgradeError("候选配置已变化，停止切换。")
-        if updated != original:
-            replace(path, original, candidate)
-            changed = True
-        if path.read_bytes() != updated:
-            raise UpgradeError("配置已变化，不能确认生效范围。")
-        active = verify(path)
-        if not set(DOMAINS).issubset(active.readonly_browser["allowed_domains"]):
-            raise UpgradeError("白名单读回不完整。")
-        previous = poll(active)
+        unchanged(path, original)
+        previous = poll(st)
         window, launch = watch.start(guard)
-        observe(active, window, launch, previous)
+        observe(st, window, launch, previous)
+        unchanged(path, original)
     except (Exception, KeyboardInterrupt):
         if window is not None and window.poll() is None:
             watch.stop(st, lambda: busy(st), expected=launch)
-        if changed:
-            restore = private_copy(path, original, ".restore")
-            try:
-                replace(path, updated, restore)
-                report("已恢复升级前的配置。")
-            finally:
-                restore.unlink(missing_ok=True)
-        if was_running and not busy(st) and path.read_bytes() == original:
-            report("正在用原配置恢复助手。")
-            previous = poll(st)
-            window, launch = watch.start(guard)
-            observe(st, window, launch, previous)
+        report("未放行。请保存新增记录，核对原目录、网关、数据和独立依赖兼容后再恢复原版。")
         raise
 
 
 def upgrade(path):
     original = path.read_bytes()
-    updated = merge(original)
-    st = settings.load(path)
-    candidate = private_copy(path, updated, ".candidate")
-    try:
-        report("正在核对候选配置、本机工具与机器人连接。")
-        verify(candidate)
-        install()
-        self_test()
-        if path.read_bytes() != original or candidate.read_bytes() != updated:
-            raise UpgradeError("预检期间配置已变化，请重新启动升级。")
-        if original != updated:
-            backup = private_copy(path, original, time.strftime(".bak-%Y%m%d-%H%M%S"))
-            report("配置备份已保存在原目录，文件名 " + backup.name)
-        else:
-            report("白名单已齐全，不重写配置。")
-        report("正在切换微信助手，不要关闭新打开的常驻窗口。")
-        with tempfile.TemporaryDirectory(prefix="webot-switch-") as guard:
-            activate(path, original, updated, candidate, st, guard)
-    finally:
-        candidate.unlink(missing_ok=True)
+    validate(original)
+    verify(path)
+    unchanged(path, original)
+    install()
+    self_test()
+    unchanged(path, original)
+    st = verify(path)
+    with tempfile.TemporaryDirectory(prefix="webot-switch-") as guard:
+        activate(path, original, st, guard)
 
 
 def main():
@@ -290,7 +242,7 @@ def main():
             upgrade(path)
         finally:
             lock.release()
-        report("升级完成。五个网页域名及对账工具已启用。请保留微信助手窗口。")
+        report("升级完成，保留本机配置与原有访问权限。请保留微信助手窗口。")
         return 0
     except UpgradeError as exc:
         report(str(exc))
