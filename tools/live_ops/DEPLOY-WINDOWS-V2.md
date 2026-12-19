@@ -88,3 +88,23 @@
 - **审批**：只认整行 `确认 Q1` / `确认 Q1-Q3` / `确认 Q1 Q3` / `拒绝 Q1` / `取消 Q1` / `强关 Q1`；语音、`好的`、`行`、裸 `执行` 一律不执行。
 - **止损观察期**：放量首次过线（叠投默认 ¥25、铺底默认 ¥30）且 0 单先观察 `nobid_confirm_sec`（默认 300 秒），仍 0 单才出关停待批卡；期间出单自动清零。同一任务已经有关停单（参谋、快轨、哨兵谁出的都算）：还在等批、或者 10 分钟内刚执行过，哨兵不再出第二张、也不告警；执行过 10 分钟后现读仍在投，只提醒「请到千川核对」，绝不再出单。关停预览说「无需变更」时先现读一次：已结束就不吭声，仍在投才提醒核对。
 - **商品目录与看板同步**：若使用选款网站 / 直播手卡或 `qianchuan-dashboard`，保持原有商品目录同步计划任务不变；LiveOps 只读复用看板快照，不改动同步任务。
+
+### 下播合并 GPT、机器人和后台操作
+
+Mac 和 Windows 都使用包含 `src/live-actions.mjs` 的千川 CLI。Windows 更新 LiveOps 和采集器，SSH 登录用户需与运行 LiveOps 的用户一致。先确认该用户在 `C:\webot` 能用 `.venv\Scripts\python.exe -m tools.live_ops.sync_actions --help`，再在 Mac 上为已有的 Windows SSH 目标加载同步任务。Mac 端使用可供后台任务访问的仓库目录和 Python 环境，在仓库根目录操作。
+
+```sh
+job="$HOME/Library/LaunchAgents/local.liveops.actions.plist"
+python3 -m tools.live_ops.sync_actions --target "$LIVEOPS_SSH_TARGET" --plist > "$job" &&
+  plutil -lint "$job" && launchctl bootstrap "gui/$(id -u)" "$job"
+```
+
+CLI 对主计划 ROI、预算、开关、直播素材增删、追投、起量、搜索抢首屏和直播加热的执行命令，异步写入用户目录 `.dy/live-ops/北京时间日期/`。Codex 环境中的调用标为 GPT，其他直调保留 CLI 来源。机器人按 Q 单记录。发单无需额外参数，同一次工具调用按标识分组。跨调用同批追加可指定相同的 `DY_LIVE_OPS_BATCH`，可用 `DY_LIVE_OPS_REASON` 传简短中文目的。未提供的目的不推测。
+
+Mac 每 30 秒检查未确认的记录，断线后保留到后续调度。失败查看 `~/Library/Logs/LiveOps同步.log`。核对同一编号在两端各有开始和回执文件，Windows 的接收记录带有 `received`。不将操作日志上传共享看板。仅开始、回执异常和部分成功需要逐目标核对。
+
+下播后按原有 15 分钟规则归档，额外只读一次主计划 ROI 修改日志。仅有快照时保留变动区间。操作人确认和迟到回执通过 Windows 离线复核另存版本，原报告保留。确认本人操作时在以下命令末尾追加 `--manual OBS编号`，可重复指定。
+
+```cmd
+.venv\Scripts\python.exe -m tools.live_ops.replay C:\live-ops-workspace --session 场次编号 --review --at 北京时间
+```

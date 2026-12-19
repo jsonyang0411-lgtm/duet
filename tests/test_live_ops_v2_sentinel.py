@@ -211,6 +211,7 @@ def test_offline_archive_after_15_minutes_once(rig, private_file):
     rig.sentinel.tick()
     advance(rig, 899)
     rig.sentinel.tick()
+    assert not any("plan-roi-log" in call for call in rig.fake.calls)
     assert not (rig.ws / "sessions" / "2026-12-08-summary.md").exists()
     advance(rig, 2)
     rig.sentinel.tick()
@@ -220,6 +221,8 @@ def test_offline_archive_after_15_minutes_once(rig, private_file):
     advance(rig, 1200)
     rig.sentinel.tick()
     assert len(rig.sent) == 1 and rig.sentinel.state["session"] is None
+    log_call, = [call for call in rig.fake.calls if "plan-roi-log" in call]
+    assert "--execute" not in log_call and log_call[log_call.index("--id") + 1] == PLAN
     path = rig.ws / "sentinel_state.json"
     private_file(path)
     assert json.loads(path.read_text(encoding="utf-8"))["session"] is None

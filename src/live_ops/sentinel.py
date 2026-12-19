@@ -360,7 +360,16 @@ class Sentinel:
     def _archive(self, session: dict, ts: float) -> None:
         snap, err = self._call(self.engine.snapshot, fresh=True, plan_id=session["plan_id"], png="auto", closing=True)
         if err is not None:
+            if err.code in self.qc.URGENT_EXITS:
+                self._trip(err.code, ts)
             return
+        # ROI 日志没有操作人。只在下播补读一次，失败也保留已取得的收盘快照。
+        args = ["--id", session["plan_id"]]
+        _, err = self._call(self.engine.read, "plan-roi-log", args)
+        if err is not None:
+            if err.code in self.qc.URGENT_EXITS:
+                self._trip(err.code, ts)
+            self.engine._observe("plan-roi-log", {"rows": []}, args)
         saved = self._save_report(session, snap)
         self.state["session"] = None
         self.state["nobid_watch"] = {}
@@ -402,7 +411,7 @@ class Sentinel:
                if plan.get("scene") == "overall" else f"ROI 目标 {fmt(plan.get('roi_goal'))}"),
             f"- 主计划自身：消耗 ¥{fmt(basic.get('basic_cost'))}｜成交 {fmt(basic.get('basic_orders'))} 单｜"
             f"净 ROI {fmt(basic.get('basic_net_roi'))}",
-            f"- 业务日新增预算已核实 ¥{fmt(ledger.get('verified_yuan'))}｜待复核占用 ¥{fmt(ledger.get('uncertain_yuan'))}｜"
+            f"- 机器人账本业务日新增预算已核实 ¥{fmt(ledger.get('verified_yuan'))}｜待复核占用 ¥{fmt(ledger.get('uncertain_yuan'))}｜"
             f"上限 ¥{fmt(ledger.get('session_added_budget_cap_yuan'))}｜降 ROI {ledger.get('roi_drops_today')} 次",
             f"- 终版快照：{snap['snapshot_at']}", "",
             "## 分组追投", "",
@@ -419,7 +428,7 @@ class Sentinel:
                          f"{'放量' if task.get('mode') == 'nobid' else '控本'} | {fmt(task.get('budget'))} | "
                          f"{fmt(task.get('cost'))} | {fmt(task.get('orders'))} | {fmt(task.get('net_roi'))} | "
                          f"{task.get('status') or '—'} |")
-        lines += ["", "## 写操作", "", "| 单号 | 动作 | 结果 | 新增预算 | 时间 |", "|---|---|---|---|---|"]
+        lines += ["", "## 机器人写操作", "", "| 单号 | 动作 | 结果 | 新增预算 | 时间 |", "|---|---|---|---|---|"]
         for row in ledger.get("rows") or []:
             lines.append(f"| {row.get('plan_id')} | {row.get('action')} | {row.get('state')} | "
                          f"{fmt(row.get('budget_delta_yuan'))} | {row.get('at')} |")

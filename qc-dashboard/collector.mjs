@@ -908,7 +908,7 @@ function recapInputs(raw, planId) {
   const plan = allPlanRows(raw.uni).find(r => String(r.id) === String(planId));
   if (!plan) return null;
   const output = {
-    main: { 主计划: pick(plan, ['id', 'scene', 'aweme', 'room', 'stats', 'status', 'roi2Goal']),
+    main: { 主计划: pick(plan, ['id', 'scene', 'aweme', 'room', 'stats', 'status', 'roi2Goal', 'budgetYuan']),
       readAt: raw.uni.readAt, window: raw.uni.window, complete: raw.uni.complete === true },
   };
   for (const [kind, data] of Object.entries({ tasks: raw.heat, boost: raw.boost, search: raw.search,

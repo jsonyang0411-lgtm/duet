@@ -11,6 +11,8 @@ from pathlib import Path
 
 from .recap import MEASURES, analyze, difference, ratio, total
 from .recap_data import SOURCES, sample, stamp
+from .recap_journal import advertiser_key
+from .recap_observed import unified_actions
 from .recap_report import render, fmt, count
 
 
@@ -41,6 +43,7 @@ def open_session(engine, snap):
     key = f"{engine.day()}-{_key(pid)}-{_key(room if room != '0' and room else start)}"
     return {"day": engine.day(), "plan_id": pid, "account": engine.account_digest(), "key": key,
             "anchor": scope.get("anchor_id"), "scene": scope.get("scene"), "first": start,
+            "advertiser_key": advertiser_key(engine.limits["account"]["expect_aavid"]),
             "room": room if room != "0" else "", "last_report_at": None, "off_since": None}
 
 
@@ -101,6 +104,16 @@ class Recorder:
             for kind, raw in (data.get("recap") or {}).items():
                 if kind in SOURCES.values():
                     record(kind, raw, "看板/" + kind, raw.get("readAt") or data["observed_at"])
+        elif command == "plan-roi-log" and session and "--id" in args:
+            plan = args[args.index("--id") + 1]
+            complete = (data.get("planId") == plan and data.get("listKey") == "present"
+                        and data.get("returned", len(data["rows"])) == len(data["rows"])
+                        and all(r.get("modifyTs") for r in data["rows"]))
+            rows = [{"at": stamp(r["modifyTs"]), "before": r.get("beforeRoi2Goal")}
+                    for r in data["rows"] if complete and r.get("modifyTs")]
+            self.write(session, {"kind": "roi_log", "at": stamp(now), "seen_at": stamp(now), "plan": plan,
+                                 "day": stamp(now)[:10], "complete": complete, "source": command,
+                                 "rows": sorted(rows, key=lambda r: r["at"])})
         elif command == "readback":
             prefix = data["command"].split("-")[0]
             kind = {"heat": "tasks", "search": "search", "boost": "boost", "heating": "heating"}.get(prefix)
@@ -193,7 +206,8 @@ def versions(root, cutoff=None):
 def build_reports(frames, session, previous, verified):
     by_day = defaultdict(list)
     for f in frames:
-        by_day[f["day"]].append(f)
+        if f["kind"] != "roi_log":
+            by_day[f["day"]].append(f)
     reports = []
     for day, part in sorted(by_day.items()):
         repeat = any(r["account"] == session["account"] and r["plan_id"] == session["plan_id"]
@@ -207,7 +221,20 @@ def build_reports(frames, session, previous, verified):
     return reports
 
 
-def archive(root, session, frames, closed, *, actions=(), advice=(), appendix=""):
+def report_actions(reports):
+    return [a for r in reports for a in r.get("actions", [])]
+
+
+def assign_actions(reports, actions):
+    """按发起日期列入对应日。跨零点的同一动作在场次中只出现一次。"""
+    days = {r["day"]: r for r in reports}
+    for r in reports:
+        r["actions"] = []
+    for a in actions:
+        days.get(a["at"][:10], reports[-1])["actions"].append(a)
+
+
+def archive(root, session, frames, closed, *, actions=(), advice=(), appendix="", manual=()):
     """版本只追加。报告用同一批已落盘读数，复核不会改写原报告或发通知。"""
     from .recap_actions import evaluate, verified_creations
     closed = stamp(closed)
@@ -222,6 +249,8 @@ def archive(root, session, frames, closed, *, actions=(), advice=(), appendix=""
     for field, target in (("plan", "plan_id"), ("account", "account"), ("room", "room"), ("anchor", "anchor"), ("scene", "scene")):
         if session.get(target) and any(f.get(field) and f[field] != session[target] for f in frames):
             raise ValueError(f"复盘范围不一致 {field}")
+    prior = report_actions(old["reports"]) if old else []
+    actions, gaps = unified_actions(frames, session, closed, actions, prior, manual)
     reports = build_reports(frames, session, previous, verified_creations(actions))
     if not reports:
         raise ValueError("本场没有真实平台读数")
@@ -237,9 +266,13 @@ def archive(root, session, frames, closed, *, actions=(), advice=(), appendix=""
     if old:
         lines.append(f"复核时间 {closed}，上一版本 {old['file']}。消耗变化 {fmt(revision['cost'])} 元、"
                      f"支付变化 {count(revision['orders'])} 单、GMV 变化 {fmt(revision['gmv'])} 元。")
+    if gaps:
+        lines.append(f"有 {gaps} 份 CLI 记录无法解析，操作明细可能不全。")
+    if any(f["kind"] == "roi_log" and not f["complete"] for f in frames):
+        lines.append("未取得平台 ROI 修改日志，仅依据执行凭据和采样核对。")
+    assign_actions(reports, actions)
     for r in reports:
         r["room"] = session.get("room") or r["room"]
-        r["actions"] = actions
         lines.append(render(r))
     lines.extend([feedback, appendix])
     text = "\n\n".join(lines)

@@ -52,8 +52,9 @@ def history(sessions, *, material_id="", task_id="", query="", limit=8):
                 children = [c for c in a["children"] if (c["id"] == task_id if task_id else
                             c["id"] in relevant or not (material_id or query))]
                 if children:
-                    actions.append({**{k: a[k] for k in ("q", "action", "at", "known", "params", "state")},
-                                    "children": [{k: c.get(k) for k in ("id", "evaluation", "delta", "periods")}
+                    actions.append({**{k: a.get(k) for k in ("q", "source", "action", "at", "known", "params",
+                                                            "state", "since", "evidence", "reason")},
+                                    "children": [{k: c.get(k) for k in ("id", "field", "outcome", "evaluation", "delta", "periods")}
                                                  for c in children]})
             if task_id:
                 videos = [v for v in videos if any(v["id"] in g["materials"] for g in groups)]

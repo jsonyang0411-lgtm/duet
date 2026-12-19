@@ -8,7 +8,8 @@ from datetime import datetime
 
 from .recap import interval, point, ratio
 from .recap_data import stamp
-from .recap_report import count, fmt
+from .recap_report import count, fmt, cell
+from .recap_observed import SOURCES
 
 
 def fold_actions(ledger, session, cutoff, plans, approvals):
@@ -60,7 +61,7 @@ def fold_actions(ledger, session, cutoff, plans, approvals):
             children.append({"id": str(tid or ""), "outcome": outcome or ("未执行" if i else row["state"])})
         calls = plan.get("calls") or []
         args = calls[0][1] if calls else []
-        params = {k: v for k, v in zip(args, args[1:]) if k in ("--from", "--to", "--budget", "--duration", "--bid", "--roi")}
+        params = {k: v for k, v in zip(args, args[1:]) if k in ("--from", "--to", "--budget", "--duration", "--bid", "--roi", "--videos", "--add-videos", "--remove-videos")}
         result.append({"q": q, "action": row["action"], "at": stamp(row.get("claimed_at") or row["at"]),
                        "known": versions[-1][0], "state": row["state"], "children": children, "params": params,
                        "events": [{"at": time, "state": e["state"]} for time, e in versions],
@@ -117,10 +118,10 @@ def _series(frames, ids):
         if f["kind"] == "main":
             for key in ("basic", "overall"):
                 p = point(f, f[key])
-                p.update(target=f["target"], marketing_roi=f["marketing"].get("roi"),
+                p.update(target=f["target"], budget=f.get("budget"), marketing_roi=f["marketing"].get("roi"),
                          share=ratio(f["basic"].get("cost"), f["overall"].get("cost")))
                 data[key, f["plan"]].append(p)
-        elif f["kind"] != "videos":
+        elif f["kind"] not in ("videos", "roi_log"):
             for row in f["rows"]:
                 if row["id"] not in ids:
                     continue
@@ -132,21 +133,41 @@ def _series(frames, ids):
 
 def evaluate(actions, advice, frames):
     obs = _series(frames, {c["id"] for a in actions for c in a["children"]})
-    lines = ["## 操作前后与建议结果", "", "时间为北京实际采样时刻。同期动作、回传或缺少对照时，不单独归因。"]
+    lines = ["## 操作前后与建议结果", "",
+             "时间为北京时间。直接调用按命令发起时刻记录。平台变化可能来自手动操作或系统调控，"
+             "仅有快照时列出变化区间。同期动作、回传或缺少对照时，不单独归因。"]
     for a in actions:
         family = a["action"].split("_")[0]
         kind = {"plan": "basic", "heat": "tasks", "search": "search", "heating": "heating", "boost": "boost"}[family]
-        lines += ["", f"### {a['q']} · {a['action']} · {a['state']}", "",
-                  f"执行 {a['at']}，结果可见 {a['known']}。审批组 {a['group']}。"
-                  + " ".join(k[2:] + "=" + str(v) for k, v in a["params"].items())]
+        source = a.get("source", "robot")
+        observed = "evidence" in a
+        label = SOURCES[source]
+        lines += ["", f"### {label} · {a['action']} · {a['state']} · {a['q']}", ""]
+        if observed:
+            when = f"{a['since']} 至 {a['at']}" if a.get("since") else a["at"]
+            lines.append(f"变化时间 {when}。依据 {cell(a['evidence'])}，可见于 {a['known']}。")
+        else:
+            prefix = "审批组" if source == "robot" else "调用分组"
+            group = f"{prefix} {a['group']}。" if a["group"] else ""
+            lines.append(f"发起 {a['at']}，记录可见 {a['known']}。{group}")
+            if a.get("returned"):
+                writes = a["writes"] if a["writes"] is not None else "未知"
+                lines.append(f"CLI 返回 {a['returned']}，结果 {a['overall']}，平台写请求 {writes} 次。")
+            if a.get("reason"):
+                lines.append("操作目的 · " + cell(a["reason"]))
+        if a["params"]:
+            lines.append("，".join(k.removeprefix("--") + "=" + cell(str(v)) for k, v in a["params"].items()))
         if a["action"] == "heat_bid":
             lines.append("按下方读数核对起量时刻。缺商品价格或主计划暂停联动记录时，无法单独判断出价贡献。")
         if a["stop"]:
             lines.append(f"依赖关停 {a['stop']}，旧任务 {'、'.join(a['old_ids'])}，分别核对。")
         for c in a["children"]:
             tid = c["id"]
-            lines.append(f"- {tid or '缺任务编号'} · {c['outcome']}")
-            if c["outcome"] != "VERIFIED" or not tid:
+            step = {"budget": " · 预算", "duration": " · 时长"}.get(c.get("field"), "")
+            lines.append(f"- {tid or '缺任务编号'}{step} · {c['outcome']}")
+            if c.get("before") is not None or c.get("after") is not None:
+                lines.append(f"  - 原值 {c.get('before', '—')}，回读 {c.get('after', '—')}")
+            if c["outcome"] not in ("VERIFIED", "OBSERVED") or not tid:
                 c["evaluation"] = {"NO_CHANGE": "未变化", "FAILED": "失败", "未执行": "未执行",
                                    "VERIFIED": "缺目标编号"}.get(c["outcome"], "待复核")
                 lines.append("  - " + c["evaluation"])
@@ -155,6 +176,8 @@ def evaluate(actions, advice, frames):
             for scope in ([kind, "overall"] if kind == "basic" else [kind]):
                 series = obs[scope, tid]
                 pts = _points(series, a["at"])
+                if observed and a.get("since"):
+                    pts["操作前"] = next((p for p in series if p["at"] == a["since"]), None)
                 c.setdefault("points", {})[scope] = pts
                 if a["action"] == "heat_bid":
                     start = next((p for p in series if p["at"] >= a["at"] and pts["操作前"] and
@@ -190,8 +213,12 @@ def evaluate(actions, advice, frames):
                     if name not in ("操作前", "即时变化") and delta["views" if scope == "heating" else "orders"] is not None:
                         c["evaluation"] = "可观察"
                         c.setdefault("delta", {})[scope] = delta
-                    others = [b["q"] for b in actions if b["q"] != a["q"] and start["at"] <= b["at"] <= end["at"]]
+                    others = [b["q"] for b in actions if b["q"] != a["q"] and b["state"] not in ("failed", "no_change")
+                              and start["at"] <= b["at"] <= end["at"]]
                     delta["other_actions"] = others
+                    concurrent = "、".join(others[:3]) or "未记录"
+                    if len(others) > 3:
+                        concurrent += f" 等 {len(others)} 条"
                     specific = (f"展示 {count(delta['shows'])}，有效看播 {count(delta['views'])}，"
                                 f"看播成本 {fmt(delta['view_cost'])} 元，人群及成交贡献待核对" if scope == "heating" else
                                 f"{count(delta['orders'])} 单，每分钟 {fmt(delta['orders_per_min'])} 单，"
@@ -199,7 +226,7 @@ def evaluate(actions, advice, frames):
                                 f"支付单成本 {fmt(delta['cpa'])} 元，净单成本 {fmt(delta['net_cpa'])} 元")
                     lines.append(f"  - {name} · {delta['seconds']:.1f} 秒内增量 {fmt(delta['cost'])} 元，"
                                  f"每分钟 {fmt(delta['cost_per_min'])} 元，{specific}。"
-                                 f"同期其他账本动作 {'、'.join(others) or '未记录'}。")
+                                 f"同期其他动作 {concurrent}。")
     if advice:
         lines += ["", "| 建议 | 运营反馈 | 执行结果 | 可观察结果 | 评价限制 |", "|---|---|---|---|---|"]
         by_id = {a["q"]: a for a in actions}

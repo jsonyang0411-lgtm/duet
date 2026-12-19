@@ -319,6 +319,8 @@ def node_runner(dy_dir: str, cdp_endpoint: str, timeout: float = 120.0, node_bin
 
     def run(argv: list) -> DyResult:
         env = dict(os.environ, DY_CDP_ENDPOINT=cdp_endpoint)
+        if "--execute" in argv:
+            env["DY_LIVE_OPS_ORIGIN"] = "robot"
         cmd = [binary, *argv[1:]] if argv and argv[0] == "node" else list(argv)
         try:
             done = subprocess.run(cmd, cwd=dy_dir, env=env, capture_output=True, timeout=timeout)

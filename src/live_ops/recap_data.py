@@ -74,9 +74,12 @@ def _row(kind, row):
     created = row.get("createTimeText") or row.get("createTime")
     item = {"id": _id(row.get("id")), "name": row.get("name") or "",
             "status": status.get("name") or status.get("delivery") or status.get("group"),
+            "status_detail": status.get("detail"), "status_group": status.get("group"),
             "switch": status.get("switch"), "ended": status.get("group") == "ended" or status.get("ended") is True,
             "created": stamp(created) if created else "", "budget": number(row.get("budgetYuan")),
             "bid": number(row.get("bidYuan")), "target": number(row.get("ecpRoi2Goal"))}
+    if kind in ("tasks", "boost", "search"):
+        item.update(start=row.get("startTimeText"), end=row.get("endTimeText"))
     if kind == "heating":
         anchor = row.get("anchor") or {}
         return dict(item, anchor=_id(anchor.get("id")), anchor_key=_id(anchor.get("uniqueId")),
@@ -97,8 +100,7 @@ def _row(kind, row):
                     material_known=room or (video and all(ids)),
                     channel="控成本追投" if custom else "画面放量" if nobid and room else
                     "视频放量" if nobid and video else "未归类",
-                    goal=(row.get("goal") or {}).get("deepExternalAction"),
-                    start=row.get("startTimeText"), end=row.get("endTimeText"))
+                    goal=(row.get("goal") or {}).get("deepExternalAction"))
     return item
 
 
@@ -129,7 +131,8 @@ def sample(kind, data, at, source, *, full=None):
         if scope["scene"] != "overall":
             marketing = {}
         frame.update(scope, overall=stats(raw.get("overall")), basic=stats(raw.get("basic")),
-                     target=number(main.get("roi2Goal")), status=status.get("delivery"), switch=status.get("switch"),
+                     target=number(main.get("roi2Goal")), budget=number(main.get("budgetYuan")),
+                     status=status.get("delivery"), switch=status.get("switch"),
                      marketing={k: number(marketing.get(k)) for k in ("roi", "costYuan", "settleAmountYuan")})
         return frame
     if not isinstance(rows, list):

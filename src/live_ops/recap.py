@@ -239,7 +239,7 @@ def groups(tasks, frames, verified, history):
         for r in rows:
             item = verified.get(r["id"])
             evidence = observed.get(r["id"])
-            batch = item["group"] if item else evidence[0] if evidence else ""
+            batch = (item or {}).get("group") or (evidence[0] if evidence else "")
             batches[batch].append(r)
             if evidence:
                 r["batch_evidence"] = evidence[1:]

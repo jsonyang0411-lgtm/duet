@@ -1,6 +1,10 @@
 """把同一截止时刻的计算结果转成运营摘要、核对表和可追溯明细。"""
 from __future__ import annotations
 
+from collections import Counter
+
+from .recap_observed import SOURCES
+
 
 def fmt(n):
     return "—" if n is None else f"{n:,.2f}"
@@ -76,7 +80,16 @@ def _summary(r):
     else:
         lines += ["下场待核对同素材追加前的消耗、成交与回传。当前没有已核实的可比后续批次。", ""]
     if r.get("actions"):
-        lines += [f"操作核对共 {len(r['actions'])} 张单，见下方执行结果。同期动作和延迟回传会影响比较。", ""]
+        labels = [f"{label} {n} 条" for key, label in SOURCES.items()
+                  if (n := sum(a.get("source", "robot") == key for a in r["actions"]))]
+        lines += ["操作核对 · " + "，".join(labels) + "。", ""]
+        counts = Counter(c["outcome"] for a in r["actions"] if "evidence" not in a for c in a["children"])
+        if counts:
+            pending = sum(counts.values()) - sum(counts[x] for x in ("VERIFIED", "NO_CHANGE", "FAILED", "未执行"))
+            lines += [f"逐目标核对 · 已核实 {counts['VERIFIED']}，无需变更 {counts['NO_CHANGE']}，"
+                      f"失败 {counts['FAILED']}，未执行 {counts['未执行']}，待核实 {pending}。", ""]
+        if any(a["source"] in ("observed", "external") for a in r["actions"]):
+            lines += ["缺少执行凭据的变化仅作线索，可能与未核实的指令重合。", ""]
     return lines
 
 

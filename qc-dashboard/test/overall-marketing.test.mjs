@@ -202,8 +202,9 @@ test('复盘只保存原值和完整挂载顺序，缺净额不按净 ROI 倒推
       total_order_settle_amount_for_roi2_1h_assist: { estimated: true, value: 396.26 },
       total_pay_order_count_for_roi2_assist: { known: false, value: 0 } } };
   const snapshot = collectSnapshot(t, { scene: 'overall', rows: [{ ...planRow(coreStats),
-    room: { id: '987654', statusName: 'Living' } }] }, [], {}, false, [task]);
+    budgetYuan: 1200, room: { id: '987654', statusName: 'Living' } }] }, [], {}, false, [task]);
   assert.equal(snapshot.meta.roomId, '987654');
+  assert.equal(snapshot.recap.main.主计划.budgetYuan, 1200);
   assert.deepEqual(snapshot.chase.dieTou.running[0].materialIds, ids);
   assert.equal(snapshot.chase.dieTou.running[0].netGmv, null);
   const saved = snapshot.recap.tasks.rows[0];
