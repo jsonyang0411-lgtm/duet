@@ -40,6 +40,8 @@ with watch_instance.running(settings) as flag:
     (home/"started").write_text(os.environ.get("WEBOT_CARD_STYLE",""), encoding="utf8")
     until=time.monotonic()+12
     while not flag.exists() and time.monotonic()<until:
+        if watch_instance.grant():
+            (home/"delegated").touch()
         time.sleep(.01)
     if flag.exists():
         (home/"ended").touch()
@@ -326,6 +328,8 @@ def test_safe_methods_and_settings(manager, api):
     assert api("start")[0] == 405
     assert api("cards",{})[0] == 405
     assert api("approve",{})[0] == 405
+    assert api("delegation",{"enabled": True})[0] == 405
+    assert api("settings",{"delegated": True})[0] == 409
     for obj in (dict(mode="full"),dict(auto_start_agent=1),dict(agent_python="/bin/sh"),
                 dict(quiet_hours={"enabled":True,"start":"01:00","end":"01:00"})):
         assert api("settings",obj)[0] == 409
@@ -465,3 +469,72 @@ def test_log_projection_and_bound(manager,api):
     assert not api("logs")[1]["console"]
     lines = api("logs?console=1")[1]["console"]
     assert len(lines)==200 and "private-content" not in str(lines) and "暂停手动处理" in lines[-1]
+
+
+def test_native_grant_lifecycle(manager):
+    from desktop import desktop_window
+
+    s = manager
+    old = s.config_file.read_bytes(), s.launcher.read_bytes()
+    s.start()
+    wait(lambda: s.state == "running")
+    instance = s.delegation_target()
+    assert instance and not s.delegated()
+    options = {}
+    answers = []
+    origin = "http://127.0.0.1:7327"
+    window = SimpleNamespace(get_current_url=lambda: origin + "/",
+                             create_confirmation_dialog=lambda *args: answers.pop(0))
+
+    def create(**kwargs):
+        options.update(kwargs)
+        return window
+
+    desktop_window(SimpleNamespace(create_window=create), "fixture", origin, supervisor=s)
+    control = options["js_api"].set_delegation
+    assert not control("yes")
+    answers.extend([True, False, True, True])
+    assert not control(True)  # no heartbeat
+    path = s.agent_home / "live_status.json"
+    path.write_text(json.dumps(dict(schema_version=1, state="running", pid=s.child.pid, heartbeat_at=time.time())))
+    assert not control(True) and not s.delegated()
+    assert control(True)
+    wait(lambda: (s.home/"delegated").exists())
+    assert s.status()["delegated"]
+    assert s.granted not in str(views.live(s))
+    first = s.granted
+    assert control(False) and not s.delegated() and not s.lease.exists()
+    assert control(True) and s.granted != first
+    assert not answers and s.stop()
+    assert not s.status()["delegated"] and not s.lease.exists()
+    s.start()
+    wait(lambda: s.state == "running")
+    assert not s.set_delegation(instance) and not s.granted
+    assert old == (s.config_file.read_bytes(), s.launcher.read_bytes())
+
+
+@pytest.mark.parametrize("why", ["stale", "expired", "revoked", "source"])
+def test_lease_cannot_resurrect(manager, why):
+    s = manager
+    s.start()
+    wait(lambda: s.state == "running")
+    with s.lock:
+        path = s.agent_home / "live_status.json"
+        path.write_text(json.dumps(dict(schema_version=1, state="running", pid=s.child.pid, heartbeat_at=time.time())))
+        assert s.set_delegation(s.delegation_target())
+        s.renew_at = 0
+        s.tick()
+        assert s.renew_at > 0 and s.delegated()
+        s.renew_at = 0
+        if why == "stale":
+            path.unlink()
+        elif why == "expired":
+            data = json.loads(s.lease.read_text())
+            s.lease.write_text(json.dumps(dict(data, until=time.monotonic() - 1)))
+        elif why == "revoked":
+            (s.lease.parent / s.granted).touch()
+        else:
+            s.link["ok"] = False
+            s.last_probe = s.clock()
+        s.tick()
+        assert not s.granted and not s.lease.exists()

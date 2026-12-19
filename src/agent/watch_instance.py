@@ -1,4 +1,4 @@
-"""Local graceful handoff for the watcher holding watch.lock. No approval or business commands."""
+"""Process identity, graceful stop and short-lived owner authorization. No business commands."""
 from __future__ import annotations
 
 import hashlib
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -29,6 +30,39 @@ def current(settings, root=None):
     return None
 
 
+# Each supervised process has its own private temporary directory. A dead desktop
+# cannot renew, and a restarted worker cannot inherit another instance's grant.
+LEASE = "WEBOT_OWNER_LEASE"
+LIFETIME = 10
+_instance = ""
+
+
+def read_grant(path, instance):
+    if not instance:
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        token = data["token"]
+        if (data["instance"] == instance and re.fullmatch("[a-f0-9]{32}", token)
+                and 0 < data["until"] - time.monotonic() <= LIFETIME
+                and not (path.parent / token).exists()):
+            return token
+    except (OSError, TypeError, ValueError, RecursionError, KeyError):
+        pass
+    return ""
+
+
+def grant():
+    path = os.environ.get(LEASE)
+    return read_grant(Path(path), _instance) if path and _instance else ""
+
+
+def revoke():
+    token = grant()
+    if token:
+        (Path(os.environ[LEASE]).parent / token).touch()
+
+
 def request_file(settings, record):
     return settings.agent_home / ("watch.stop-" + record["id"])
 
@@ -36,8 +70,11 @@ def request_file(settings, record):
 @contextmanager
 def running(settings):
     """Only the normal watch entry point publishes, after setup and before the first poll."""
+    global _instance
     record = {"owner": _owner(settings), "id": secrets.token_hex(16), "pid": os.getpid(),
               "launch": os.environ.get("WEBOT_WATCH_LAUNCH", "")}
+    if record["launch"] == "desktop_supervisor" and os.environ.get(LEASE):
+        record["delegation"] = 1
     path = settings.agent_home / "watch.instance"
     stop = request_file(settings, record)
     temp = path.with_suffix("." + record["id"])
@@ -50,8 +87,10 @@ def running(settings):
         yield None
         return
     try:
+        _instance = record["id"] if record.get("delegation") else ""
         yield stop
     finally:
+        _instance = ""
         for item in (path, stop):
             try:
                 item.unlink(missing_ok=True)

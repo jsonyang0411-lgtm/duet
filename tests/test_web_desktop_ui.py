@@ -107,3 +107,55 @@ def test_webview_acceptance_navigation_on_fixture_only():
     with browser_on(preview()) as page:
         exercise(page.evaluate)
         assert page.locator("main h1").inner_text() == "实时运行"
+
+
+def test_delegation_demo_switch_stays_visible_and_resets():
+    with browser_on(preview()) as page:
+        page.set_viewport_size(dict(width=900, height=600))
+        switch = page.get_by_role("switch", name="全权托管")
+        page.get_by_text("离线演示", exact=True).wait_for()
+        assert switch.get_attribute("aria-checked") == "false"
+        switch.click()
+        page.get_by_role("button", name="取消", exact=True).click()
+        assert switch.get_attribute("aria-checked") == "false"
+        switch.click()
+        page.get_by_role("button", name="开启全权托管").click()
+        for title in ("确认与跟进", "平台体检", "本机设置", "实时运行"):
+            page.get_by_role("button", name=title).click()
+            assert switch.get_attribute("aria-checked") == "true"
+            assert switch.evaluate("e=>e.getBoundingClientRect().bottom < innerHeight && e.scrollWidth<=e.clientWidth")
+        switch.click()
+        assert switch.get_attribute("aria-checked") == "false"
+        switch.click()
+        page.get_by_role("button", name="开启全权托管").click()
+        page.get_by_role("button", name="停止助手").click()
+        page.get_by_role("button", name="确认停止").click()
+        page.get_by_role("button", name="启动助手").wait_for()
+        assert switch.get_attribute("aria-checked") == "false"
+
+
+def test_live_page_only_grants_through_desktop_bridge(manager, monkeypatch):
+    from src import config
+    monkeypatch.setattr(config, "is_onboarding_done", lambda: True)
+    monkeypatch.setattr(server, "_agent", manager)
+    monkeypatch.setattr(server, "UI_DIR", DIST)
+    manager.start()
+    from test_web_desktop import wait
+    wait(lambda: manager.state == "running")
+    (manager.agent_home/"live_status.json").write_text(json.dumps(dict(
+        schema_version=1, state="running", pid=manager.child.pid, heartbeat_at=time.time())))
+    with browser_on(ThreadingHTTPServer(("127.0.0.1", 0), server._UIHandler)) as page:
+        page.get_by_text("正在监听微信消息").wait_for()
+        switch = page.get_by_role("switch", name="全权托管")
+        switch.click()
+        page.get_by_text("请在 WeBot 桌面窗口操作全权托管。").wait_for()
+        assert not manager.granted
+        page.expose_function("simulateNative", lambda enable: manager.set_delegation(
+            manager.delegation_target() if enable else ""))
+        page.evaluate("window.pywebview = {api:{set_delegation:window.simulateNative}}")
+        switch.click()
+        page.get_by_text("接管中 · 点击收回").wait_for()
+        assert manager.delegated()
+        switch.click()
+        page.get_by_text("一键开启 · 自主办理").wait_for()
+        assert not manager.granted

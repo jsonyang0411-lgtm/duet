@@ -427,6 +427,7 @@ class SendKind(Kind):
             return Outcome("failed", ["没有排上：定的时间已经过了，什么都没发。"], "没排上：定的时间已经过了", {}, "定的时间已经过了")
         where = f"群{framed(p.get('name') or '')}" if p.get("chat_kind") == "group" else f"{framed(p.get('name') or '')}的私聊"
         row = self.schedule().add(scheduler.OPERATOR_SCHEDULE, p["ref"], str(p.get("name") or ""), msgs, files, at,
+                                  delegation=item.get("delegation", ""),
                                   bundle=int(item.get("bundle") or 0), chat_kind=str(p.get("chat_kind") or "private"))
         when = scheduler.fmt_when(at)
         return Outcome("done", [f"已排好定时 #{row}：{when} 自动发到{where}（现在还没发）。到点以前要撤回就回「取消定时 {row}」。"],

@@ -63,7 +63,7 @@ function GatewaySettings(){
   </>
 }
 
-export function Settings({data,openLogs}){
+export function Settings({data,openLogs,delegated}){
   const [base,error]=useData(endpoint+'settings')
   const [changes,set]=useState({})
   const [text,tell]=useState('')
@@ -90,7 +90,7 @@ export function Settings({data,openLogs}){
   }
   if(!base)return <Empty>{error || '正在读取设置…'}</Empty>
   return <div className="stack settings">
-    <section className="card pad"><div className="flex"><h2>助手偏好</h2><small>当前托管模式　{{manual:'手动',semi:'半自动',full:'全自动'}[data.mode.autonomy]||'暂无记录'}</small></div>
+    <section className="card pad"><div className="flex"><h2>助手偏好</h2><small>当前托管模式　{delegated?'全权托管':{manual:'手动',semi:'半自动',full:'全自动'}[data.mode.autonomy]||'暂无记录'}</small></div>
       <Option name="微信卡片样式"><Seg value={cfg.card_style} onChange={x=>update('card_style',x)}
         options={[{value:'clean',label:'极简'},{value:'compact',label:'紧凑'},{value:'verbose',label:'完整'}]}/></Option>
       <Option name="打开桌面端时启动助手" hint="微信网关就绪后自动启动，其他窗口已运行时只查看状态">

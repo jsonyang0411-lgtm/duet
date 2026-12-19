@@ -21,6 +21,14 @@ def exercise(evaluate, timeout=12):
             time.sleep(.1)
 
     wait("document.querySelector('aside .local')?.innerText.includes('离线演示') === true")
+    control = "document.querySelector('aside [aria-label=全权托管]')"
+    wait(control + "?.getAttribute('aria-checked') === 'false'")
+    evaluate(control + ".click()")
+    wait("document.querySelector('dialog[open]')?.innerText.includes('仅模拟开关') === true")
+    evaluate("document.querySelector('dialog[open] footer .primary').click()")
+    wait(control + ".getAttribute('aria-checked') === 'true'")
+    evaluate(control + ".click()")
+    wait(control + ".getAttribute('aria-checked') === 'false'")
     for i, (title, text) in enumerate(PAGES):
         evaluate(f"document.querySelectorAll('aside nav button')[{i}].click()")
         wait(f"document.querySelector('main h1')?.innerText === {json.dumps(title)}"

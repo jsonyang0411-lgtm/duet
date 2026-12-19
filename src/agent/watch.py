@@ -86,6 +86,7 @@ from . import scheduler as scheduler_mod
 from . import settings as settings_mod
 from . import trust as trust_mod
 from . import sheetseen, watch_instance
+from .delegation import OwnerApproval
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
@@ -352,6 +353,7 @@ def _is_approval_line(line: dict) -> bool:
             or _parse_card_command(text) is not None
             or resolve_quoted_approval(text, quote) is not None
             or (not has_quote and _parse_short_approval(text) is not None)
+            or (isinstance(text, str) and text.strip() in ("开启全权托管", "关闭全权托管"))
             or parse_switch_cmd(text) is not None
             or parse_autonomy_cmd(text) is not None
             or trust_mod.command(text) is not None
@@ -453,6 +455,7 @@ def check(relay: Relay, *, preflight: Optional[Path] = None, probe=False, reconc
 @dataclass
 class RunContext:
     """Mutable per-run state.  A worker's notices and marks never live on the shared Watcher itself."""
+    delegation: str = ""
     hat_scope: str = ""
     revises_send: tuple = ()
     notices: List[Tuple[str, List[str]]] = field(default_factory=list)
@@ -607,6 +610,10 @@ class Watcher(ConsoleDoor, Marking):
         self.tell(f"已记下 #{bundle} 第 {item['n']} 项的纠偏，未重新执行。")
 
     def _automatic(self, session, command, items, *, ack=False):
+        token = self._run().delegation
+        if token and not ack:
+            return self.proposals.operator_line(session, command, say=self._tool_line,
+                                                automatic=OwnerApproval(token, items))
         expected = {it["id"]: it["digest"] for it in items}
         policy = autonomy_mod.effective(self.settings, self.state)
         switches = dict(self.state["auto"])
@@ -651,8 +658,11 @@ class Watcher(ConsoleDoor, Marking):
         return getattr(self._run_local, "current", None) or self._default_run
 
     @contextlib.contextmanager
-    def _using_run(self, context: RunContext):
+    def _using_run(self, context: Optional[RunContext] = None):
+        if context is None:
+            context = RunContext()
         previous = getattr(self._run_local, "current", None)
+        context.delegation = watch_instance.grant()
         self._run_local.current = context
         try:
             yield context
@@ -1122,12 +1132,16 @@ class Watcher(ConsoleDoor, Marking):
             return max(1.0, min(300.0, float(custom[kind])))
         return SETTLE_SEC[kind]
 
+    def _scope_for_event(self, ref):
+        scope = self.scopes.of(ref, self.clock())
+        return FIRST if scope == WAIT and watch_instance.grant() else scope
+
     def _schedule(self, ref: str, kind: str, at: float, count: int = 1) -> None:
         if self.proposals is not None:
             with self.proposals._mutex:
                 req.observe(self.proposals._db, ref)
         with self._state_lock:
-            scope = self.scopes.of(ref, self.clock())
+            scope = self._scope_for_event(ref)
             if scope == IGNORE:                                      # (left alone: counted for the line the operator gets once a day)
                 self.scopes.dropped(ref, count, self.clock())
                 return
@@ -1235,14 +1249,14 @@ class Watcher(ConsoleDoor, Marking):
         pending, held, full, firsts = self.state["pending"], {}, 0, 0
 
         def order(ref: str):
-            return (pending[ref]["kind"] == "group" and self.scopes.of(ref, self.clock()) == FIRST, pending[ref]["due"])
+            return (pending[ref]["kind"] == "group" and self._scope_for_event(ref) == FIRST, pending[ref]["due"])
 
         for ref in sorted(pending, key=order):
             if self.stopping:
                 break
             if ref not in pending or pending[ref]["due"] > self.mono() or ref in self._in_flight:
                 continue
-            scope = self.scopes.of(ref, self.clock())
+            scope = self._scope_for_event(ref)
             if scope in (IGNORE, WAIT):
                 del pending[ref]
                 continue
@@ -1254,7 +1268,7 @@ class Watcher(ConsoleDoor, Marking):
                 firsts += which == FIRSTS and not retry
                 continue
             self._between()
-            scope = self.scopes.of(ref, self.clock()) if ref in pending else IGNORE
+            scope = self._scope_for_event(ref) if ref in pending else IGNORE
             if scope in (IGNORE, WAIT):
                 pending.pop(ref, None)
                 continue
@@ -1374,7 +1388,8 @@ class Watcher(ConsoleDoor, Marking):
         spoke = spoke_before >= since and not manual
         acked = self._maybe_auto_ack(ref, kind, name, since, mark, first, manual, spoke)
         text = first_message(name, kind, ref, since, int(p.get("n") or 1), spoke, manual,
-                             waiting=self.proposals.waiting() if self.proposals else (), first=first, acked=acked)
+                             waiting=self.proposals.waiting() if self.proposals else (), first=first, acked=acked,
+                             delegated=bool(self._run().delegation))
         with self._state_lock:
             resume = str(p.pop("resume", "") or "")
         if resume in health_mod.PLATFORMS:                            # (queued again by ``_platform_up``: what it waited for is back)
@@ -1508,6 +1523,9 @@ class Watcher(ConsoleDoor, Marking):
     def _route(self, ref: str, since: float, first: bool, manual: bool, resume: bool) -> "router_mod.Route":
         """P13: the track of this look (``router.classify``), from the chat's newest lines; noted on the meter (a code word: no
         word of the chat) and in the log.  The router off, or the chat unreadable here: the deep track, as before."""
+        if self._run().delegation:
+            self._mark_meter(route=router_mod.DEEP)
+            return router_mod.Route(router_mod.DEEP, "delegated")
         if not settings_mod.router_of(self.settings).get("enabled", True):
             return router_mod.Route(router_mod.DEEP, "off")
         lines: List[Any] = []
@@ -1558,6 +1576,7 @@ class Watcher(ConsoleDoor, Marking):
                           notify=lambda text, files, level="need_decision", c=context: self._queue_notice_for(c, text, files, level),
                           scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why), **more)
         session.on_tool = lambda name, args, text, error, c=context: self._tool_seen(c, name, args, text, error)
+        session.ctx.delegated = bool(context.delegation)
         session.ctx.focus, session.ctx.by, session.ctx.focus_account = focus, by, account
         session.ctx.waybills = tuple(waybills)
         if self.proposals is not None:
@@ -1617,11 +1636,21 @@ class Watcher(ConsoleDoor, Marking):
                 self._run().held_why = req.UNREAD
                 return False
         context, now = self._run(), self.clock()
-        trusted = self._trusted()
+        trusted = () if context.delegation else self._trusted()
         with self._state_lock:
-            verdict = autonomy_mod.evaluate_bundle(self.settings, self.state, items, first_look=first_look,
-                                                   decisions=context.decisions, by=by, trusted=trusted)
             eff = autonomy_mod.effective(self.settings, self.state)
+            if not context.delegation:
+                verdict = autonomy_mod.evaluate_bundle(self.settings, self.state, items, first_look=first_look,
+                                                       decisions=context.decisions, by=by, trusted=trusted)
+        if context.delegation:
+            if (self.stopping or context.delegation != watch_instance.grant() or getattr(session, "capped", False)
+                    or any(i["state"] != "proposed" or i["kind"] not in self.proposals.kinds for i in items)):
+                return False
+            if by == "look" and any(i["kind"] == "send" and i["payload"].get("ref") != context.look.get("ref")
+                                    for i in items):
+                return False
+            verdict = autonomy_mod.Verdict("delegated", True, "delegated")
+            eff = dict(eff, mode="full", receipt_mode="realtime" if by == "operator" else "compact")
         if self.sched is None and scheduler_mod.in_quiet_hours(
                 now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send") and any(i["kind"] == "send" for i in items):
             return False
@@ -1645,7 +1674,7 @@ class Watcher(ConsoleDoor, Marking):
         else:
             release = scheduler_mod.release_at(now, eff["quiet_hours"])
             for it in items:
-                if it.get("kind") == "send":
+                if it.get("kind") == "send" and not it["payload"].get("deliver_at"):
                     at = self._defer(it, bundle, release + len(steps))        # (the order of the card is the order they go in)
                     if at is None:
                         return self._auto_stopped(session, what, "静默时段里要顺延的一条回复没排上：这张卡请你看一下。")
@@ -1722,17 +1751,21 @@ class Watcher(ConsoleDoor, Marking):
         p = it.get("payload") or {}
         ref = str(p.get("ref") or "")
         try:
+            token = self._run().delegation
+            if token and token != watch_instance.grant():
+                return None
             for old in self.sched.pending(ref, scheduler_mod.QUIET_DEFER):
                 if int(old.get("bundle") or 0) != int(bundle):
                     self.sched.cancel(old["id"], NEWER_WHY)
             row = self.sched.add(scheduler_mod.QUIET_DEFER, ref, str(p.get("name") or ""), p.get("messages") or [""], p.get("files") or [],
-                                 at, bundle=bundle, chat_kind=str(p.get("chat_kind") or "private"))
+                                 at, bundle=bundle, delegation=token, chat_kind=str(p.get("chat_kind") or "private"))
         except Exception as e:
             self.log(f"静默顺延没排上（{type(e).__name__}）")
             return None
         result = f"静默时段：排到 {scheduler_mod.fmt_when(at)} 后自动发（定时 #{row}）"
         try:
-            if self.trust and self.proposals._defer(it, row, result, self.trust):
+            approval = OwnerApproval(token, [it]) if token else self.trust
+            if approval and self.proposals._defer(it, row, result, approval):
                 return at
         except Exception as exc:
             self.log(f"静默顺延未获授权（{type(exc).__name__}）")
@@ -1768,6 +1801,10 @@ class Watcher(ConsoleDoor, Marking):
     def _release(self, row: dict) -> None:
         rid, ref, label, now = row["id"], row["chat_ref"], self._row_label(row), self.clock()
         live_status.stage("reading", name=row.get("chat_name"), kind=row.get("chat_kind"))
+        token = self.sched._grant_for(rid)
+        if token and token != watch_instance.grant():
+            self.sched.cancel(rid, "本次全权托管已结束")
+            return
         deferred = row["source"] == scheduler_mod.QUIET_DEFER
         with self._state_lock:
             eff = autonomy_mod.effective(self.settings, self.state)
@@ -1781,7 +1818,7 @@ class Watcher(ConsoleDoor, Marking):
                 self.tell(f"【定时没发】{head}{tell}")
 
         if deferred:
-            if not on:
+            if not on and not token:
                 if self.sched.cancel(rid, "自动已经关了") is not None:
                     self.tell(f"【定时没发】{head}没有发：自动已经关了。要回她请你自己回。")
                 return
@@ -1808,7 +1845,7 @@ class Watcher(ConsoleDoor, Marking):
                      for f in row.get("files") or []]
         except ToolError:
             return over("附件不能发了", "没有发：附件不见了，或者不能发了。")
-        if deferred and (not self.trust or not self.trust.deferred(rid)):
+        if deferred and not token and (not self.trust or not self.trust.deferred(rid)):
             if self.sched.cancel(rid, "信任权限已变"):
                 self.tell(f"【定时没发】{head}已取消，自动权限已变，请人工核对。")
             return
@@ -1826,10 +1863,10 @@ class Watcher(ConsoleDoor, Marking):
         with self._state_lock:
             if self.state["recovery"] or self._save_misses or self._receiving:
                 return
-            if deferred and (eff != autonomy_mod.effective(self.settings, self.state)
+            if deferred and not token and (eff != autonomy_mod.effective(self.settings, self.state)
                              or eff["mode"] == "semi" and not self.state["auto"].get(channel)):
                 return
-            if not self.sched.claim(rid, require_trust=deferred, versions=versions):
+            if not self.sched.claim(rid, require_trust=deferred and not token, versions=versions):
                 return
         total = len(row["messages"]) or 1
         with live_status.span("execution", bundle=row.get("bundle")) as trace:
@@ -1880,6 +1917,8 @@ class Watcher(ConsoleDoor, Marking):
         with self._state_lock:
             text = autonomy_mod.status_text(self.settings, self.state, self.clock(), len(waiting),
                                             sum(1 for r in waiting if r["source"] == scheduler_mod.QUIET_DEFER))
+        if watch_instance.grant():
+            text = "全权托管中 · 回「关闭全权托管」立即收回。以下为原设置。\n" + text
         if metrics:
             text += "\n" + self.ops_trust()
             try:
@@ -3110,13 +3149,21 @@ class Watcher(ConsoleDoor, Marking):
                 card_action = _parse_card_command(text)
                 if card_action is not None and resolve_quoted_approval(text, line.get("quote")) is None:
                     return self._manage_cards(card_action)                    # (quoting a card: 「全部取消」 is that card's)
+                if text.strip() == "关闭全权托管":
+                    watch_instance.revoke()
+                    return self.tell("全权托管已关闭，恢复原审批设置。")
+                if text.strip() == "开启全权托管":
+                    return self.tell("请在本机桌面窗口开启全权托管。")
                 own = parse_autonomy_cmd(text)
                 if own is not None:
+                    if own[0] == "mode":
+                        watch_instance.revoke()
                     return self._autonomy_cmd(own)
                 sw = parse_switch_cmd(text)
                 if sw is not None:
                     action, updates = sw
                     if action == "set" and updates:
+                        watch_instance.revoke()
                         self.state["auto"].update(updates)
                         self._save()
                         return self.tell(f"已更新。当前：{status_line(self.state['auto'])}")
@@ -3183,6 +3230,7 @@ class Watcher(ConsoleDoor, Marking):
                         context.hat_scope = session.ctx.hat_scope = sheetseen.key_of(
                             session.id, "operator", [str(session.ctx.turn + 1)])
                     session.ctx.revises_send = context.revises_send
+                    session.ctx.delegated = bool(context.delegation)
                     out = session.turn(said, images)
                 finally:
                     session.ctx.revises_send = ()
@@ -3206,6 +3254,10 @@ class Watcher(ConsoleDoor, Marking):
         if handled and taken and not out.startswith(CARD_MARK + "\n"):
             out = f"{out}\n{taken}"                                 # (P14 补: the reason taken, or how to give one)
         card = "" if handled else self._card_of(session)
+        delegated_receipt = False
+        if card and context.delegation and not coded:
+            delegated_receipt = self._try_auto_send(session, False, by="operator", label="店主交办")
+            card = self._card_of(session)
         if coded:
             self._mark_meter(outcome=metrics_mod.ERROR)
         elif card:
@@ -3221,7 +3273,11 @@ class Watcher(ConsoleDoor, Marking):
         sheets = [] if (card or handled or coded) else [p for p in self._sheet_files(session, before) if p not in notice_files]
         merged_files = list(dict.fromkeys(notice_file_list + sheets))
         delivered_notices = False
-        if handled and out.startswith(CARD_MARK + "\n"):               # (「看 N」: the card as code lists it: marked, and cut in parts like every card)
+        if delegated_receipt:
+            # Code already sent the outcome. Keep requested attachments and notices.
+            if sheets:
+                self.tell("本次交办的附件", sheets)
+        elif handled and out.startswith(CARD_MARK + "\n"):               # (「看 N」: the card as code lists it: marked, and cut in parts like every card)
             self._send_card(clean_terminal(out[len(CARD_MARK) + 1:]), full=True)
         elif handled or coded:
             self.tell(without_paths(out) if clean_cards(self.settings) else out)

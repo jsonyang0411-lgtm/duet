@@ -8,6 +8,7 @@ import logging
 import logging.handlers
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -26,7 +27,7 @@ FIELDS = {"agent_repo_dir", "agent_python", "auto_start_agent", "card_style", "q
 STYLES = ("compact", "clean", "verbose")
 QUIET = dict(enabled=True, start="23:00", end="08:00")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-UI_VERSION = "webot-desktop-2"
+UI_VERSION = "webot-desktop-3"
 
 
 class Problem(Exception):
@@ -226,6 +227,10 @@ class Supervisor:
         self.controls = threading.RLock()
         self.closing = threading.Event()
         self.child = self.monitor = None
+        self.lease_dir = None
+        self.lease = None
+        self.granted = self.bound = ""
+        self.renew_at = 0.
         self.wanted = self.stopping = self.booting = False
         self.state, self.error = "stopped", ""
         self.link = dict(ok=False, reason="尚未连接", compatible=False)
@@ -352,9 +357,68 @@ class Supervisor:
             self.error += f"，{delay} 秒后重试"
         self.note(self.error)
 
+    def delegation_target(self):
+        if (self.lease and self.child and self.state == "running" and not self.stopping
+                and self.link["ok"] and self.child.poll() is None):
+            record = self.instance()
+            if (record and record.get("delegation") == 1 and record.get("launch") == LAUNCH
+                    and record["pid"] == self.child.pid):
+                return record["id"]
+        return ""
+
+    def _healthy_for_grant(self):
+        from .agent_views import heartbeat
+        data = heartbeat(self)
+        stamp = data.get("heartbeat_at")
+        return (self.child and data.get("pid") == self.child.pid and data.get("state") == "running"
+                and data.get("stage") != "degraded" and isinstance(stamp, (int, float))
+                and -2 <= time.time() - stamp <= 15)
+
+    def delegated(self):
+        return bool(self.granted and watch_instance.read_grant(self.lease, self.bound) == self.granted)
+
+    def withdraw(self):
+        if self.granted:
+            try:
+                self.lease.unlink(missing_ok=True)
+            except OSError:
+                # Windows can temporarily deny deletion while the worker is reading.
+                # Revocation takes precedence over a concurrent renewal.
+                (self.lease.parent / self.granted).touch()
+            finally:
+                self.granted = self.bound = ""
+            self.note("全权托管已收回")
+
+    def renew(self):
+        now = time.monotonic()
+        temp = self.lease.with_suffix(".tmp")
+        temp.write_text(json.dumps(dict(instance=self.bound, token=self.granted,
+                                        until=now + watch_instance.LIFETIME)), encoding="utf-8")
+        os.replace(temp, self.lease)
+        self.renew_at = now + 2
+
+    def set_delegation(self, target=""):
+        with self.lock:
+            self.withdraw()
+            if target:
+                if target != self.delegation_target() or not self.check_link() or not self._healthy_for_grant():
+                    return False
+                self.bound, self.granted = target, secrets.token_hex(16)
+                try:
+                    self.renew()
+                except OSError:
+                    self.withdraw()
+                    raise
+                self.note("店主已开启本次运行的全权托管")
+            return True
+
     def spawn(self):
         env = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1", WEBOT_WATCH_LAUNCH=LAUNCH,
                    CLAUDE_RELAY_HOME=str(self.home))
+        self.withdraw()
+        self.lease_dir = tempfile.TemporaryDirectory(prefix="webot-owner-")
+        self.lease = Path(self.lease_dir.name) / "lease.json"
+        env[watch_instance.LEASE] = str(self.lease)
         for key in ("WEBOT_CARD_STYLE", "WEBOT_QUIET_HOURS", "PYTHONHOME", "PYTHONPATH"):
             env.pop(key, None)
         if self.saved.get("card_style"):
@@ -375,6 +439,7 @@ class Supervisor:
         with self.lock:
             now = self.clock()
             if self.child and self.child.poll() is not None:
+                self.withdraw()
                 self.child = None
                 self.stopping = False
                 if self.wanted and not self.busy():
@@ -393,6 +458,17 @@ class Supervisor:
                         self.attempt = 0
                 if now - self.last_probe >= 5:
                     self.check_link()
+                if self.granted:
+                    if self.bound != self.delegation_target() or not self.delegated():
+                        self.withdraw()
+                    elif time.monotonic() >= self.renew_at:
+                        try:
+                            if self._healthy_for_grant():
+                                self.renew()
+                            else:
+                                self.withdraw()
+                        except OSError:
+                            self.withdraw()
                 return
             if self.busy():
                 self.wanted = False
@@ -486,6 +562,7 @@ class Supervisor:
 
     def _stop_until(self, deadline, closing):
         with self.lock:
+            self.withdraw()
             self.wanted, self.booting = False, False
             child = self.child
             if not child:
@@ -516,4 +593,5 @@ class Supervisor:
     def status(self):
         with self.lock:
             return dict(state=self.state, message=self.error, gateway=dict(self.link),
+                        delegated=self.delegated(), can_delegate=bool(self.delegation_target()),
                         retry_in=max(0, round(self.next_try-self.clock())) if self.state == "backoff" else 0)

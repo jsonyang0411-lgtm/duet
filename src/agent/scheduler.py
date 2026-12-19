@@ -34,6 +34,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 QUIET_DEFER, OPERATOR_SCHEDULE = "quiet_defer", "operator_schedule"
 SOURCES = (QUIET_DEFER, OPERATOR_SCHEDULE)
 PENDING, SENDING, SENT, CANCELLED, FAILED = "pending", "sending", "sent", "cancelled", "failed"
+# Older watchers must never pick up a grant-bound message after a rollback.
+_DELEGATED = "delegated"
 MIN_AHEAD_SEC = 60.0                    # a scheduled send is at least this far ahead ...
 MAX_AHEAD_SEC = 7 * 86400.0             # ... and at most this far
 DEFAULT_QUIET: Dict[str, Any] = {"enabled": True, "start": "23:00", "end": "08:00", "jitter_sec": [60, 300],
@@ -43,6 +45,7 @@ JITTER_MAX_SEC = 3600.0
 STOPPED_WHY = "程序在发这一条的时候停了：不知道发出去没有，请到微信里看一眼"
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS delegated_schedules (schedule INTEGER PRIMARY KEY, grant_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS scheduled_sends (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,
   bundle INTEGER DEFAULT 0, chat_ref TEXT NOT NULL, chat_name TEXT NOT NULL DEFAULT '', chat_kind TEXT NOT NULL DEFAULT 'private',
   messages TEXT NOT NULL, files TEXT NOT NULL, deliver_at REAL NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
@@ -187,6 +190,8 @@ class Scheduler:
     @staticmethod
     def _row(row: Any) -> dict:
         d = dict(row)
+        if d["state"] == _DELEGATED:
+            d["state"] = PENDING
         for column in ("messages", "files"):
             try:
                 d[column] = json.loads(d[column])
@@ -196,19 +201,26 @@ class Scheduler:
 
     # ── what goes in ──
     def add(self, source: str, chat_ref: str, chat_name: str, messages: List[str], files: List[dict], deliver_at: float,
-            bundle: int = 0, chat_kind: str = "private") -> int:
+            bundle: int = 0, chat_kind: str = "private", *, delegation: str = "") -> int:
         if source not in SOURCES:
             raise ValueError(f"unknown source: {source!r}")
         now = self.now()
-        with self._lock:
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
             cur = self._db.execute(
                 "INSERT INTO scheduled_sends (source, bundle, chat_ref, chat_name, chat_kind, messages, files, deliver_at, state,"
                 " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (source, int(bundle or 0), str(chat_ref), str(chat_name or ""), "group" if chat_kind == "group" else "private",
                  json.dumps([str(m) for m in messages], ensure_ascii=False),
                  json.dumps([{k: f.get(k) for k in ("path", "sha256", "size")} for f in files or [] if isinstance(f, dict)],
-                            ensure_ascii=False), float(deliver_at), PENDING, now, now))
+                            ensure_ascii=False), float(deliver_at), _DELEGATED if delegation else PENDING, now, now))
+            if delegation:
+                self._db.execute("INSERT INTO delegated_schedules VALUES(?,?)", (cur.lastrowid, delegation))
             return int(cur.lastrowid)
+
+    def _grant_for(self, row_id):
+        rows = self._q("SELECT grant_id FROM delegated_schedules WHERE schedule=?", row_id)
+        return rows[0][0] if rows else ""
 
     # ── what is read ──
     def get(self, row_id: int) -> Optional[dict]:
@@ -217,7 +229,7 @@ class Scheduler:
 
     def pending(self, chat_ref: Optional[str] = None, source: Optional[str] = None) -> List[dict]:
         """What still waits, soonest first."""
-        sql, args = "SELECT * FROM scheduled_sends WHERE state = ?", [PENDING]
+        sql, args = "SELECT * FROM scheduled_sends WHERE state IN (?,?)", [PENDING, _DELEGATED]
         for column, value in (("chat_ref", chat_ref), ("source", source)):
             if value is not None:
                 sql += f" AND {column} = ?"
@@ -226,15 +238,18 @@ class Scheduler:
 
     def due(self, now: Optional[float] = None, limit: int = 20) -> List[dict]:
         at = self.now() if now is None else float(now)
-        return [self._row(r) for r in self._q("SELECT * FROM scheduled_sends WHERE state = ? AND deliver_at <= ?"
-                                              " ORDER BY deliver_at, id LIMIT ?", PENDING, at, int(limit))]
+        return [self._row(r) for r in self._q("SELECT * FROM scheduled_sends WHERE state IN (?,?) AND deliver_at <= ?"
+                                              " ORDER BY deliver_at, id LIMIT ?", PENDING, _DELEGATED, at, int(limit))]
 
     def next_at(self) -> Optional[float]:
-        rows = self._q("SELECT MIN(deliver_at) FROM scheduled_sends WHERE state = ?", PENDING)
+        rows = self._q("SELECT MIN(deliver_at) FROM scheduled_sends WHERE state IN (?,?)", PENDING, _DELEGATED)
         return float(rows[0][0]) if rows and rows[0][0] is not None else None
 
     # ── what changes a row (each a compare-and-set on its state) ──
     def _move(self, row_id: int, was: str, state: str, reason: Optional[str] = None, deliver_at: Optional[float] = None) -> bool:
+        if PENDING in (was, state) and self._grant_for(row_id):
+            was = _DELEGATED if was == PENDING else was
+            state = _DELEGATED if state == PENDING else state
         sets, args = ["state = ?", "updated_at = ?"], [state, self.now()]
         if reason is not None:
             sets.append("reason = ?")
@@ -246,18 +261,20 @@ class Scheduler:
 
     def claim(self, row_id: int, *, require_trust: bool = False, versions=None) -> bool:
         """``pending`` -> ``sending``, committed BEFORE the bot is given the message: a row is handed over by one caller only."""
-        if versions:
-            from .requirements import version
-            with self._lock, self._db:
-                self._db.execute("BEGIN IMMEDIATE")
-                if any(version(self._db, src) != rev for src, rev in versions.items()):
-                    return False
-                return self.claim(row_id, require_trust=require_trust)
-        if require_trust:
-            return self._q("UPDATE scheduled_sends SET state=?,updated_at=? WHERE id=? AND state=? AND EXISTS "
-                           "(SELECT 1 FROM trust_attempts a JOIN trust_levels l ON l.unit=a.unit "
-                           "WHERE a.schedule=? AND l.phase='auto')", SENDING, self.now(), row_id, PENDING, row_id)[0] == 1
-        return self._move(row_id, PENDING, SENDING)
+        from .requirements import version
+        from .watch_instance import grant
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if any(version(self._db, src) != rev for src, rev in (versions or {}).items()):
+                return False
+            token = self._grant_for(row_id)
+            if token and token != grant():
+                return False
+            if require_trust:
+                return self._q("UPDATE scheduled_sends SET state=?,updated_at=? WHERE id=? AND state=? AND EXISTS "
+                               "(SELECT 1 FROM trust_attempts a JOIN trust_levels l ON l.unit=a.unit "
+                               "WHERE a.schedule=? AND l.phase='auto')", SENDING, self.now(), row_id, PENDING, row_id)[0] == 1
+            return self._move(row_id, PENDING, SENDING)
 
     def settle(self, row_id: int, state: str, reason: str = "") -> bool:
         """``sending`` -> ``sent`` / ``failed``."""

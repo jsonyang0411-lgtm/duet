@@ -30,8 +30,13 @@ FIRST_LOOK = """【第一次看这个聊天】程序以前没有看过这个聊�
 · 拿不准：什么都不要标，也不要提议；最后的小结里写明「拿不准」和为什么。"""
 
 
+DELEGATED_RULES = """先用 chat_read 核对当前聊天，再用 dossier_search、dossier_read 核对达人和账号，按需查 playbook_read 和相应业务工具。
+合作接案、寄样、手卡、表格、报价及平台操作都要查证后自行决定。信息不足时向当前聊天的对方问清必要信息。
+用提议工具提交办理步骤和给对方的回复，程序负责审批。最后简述判断和依据，不把决策交回店主。"""
+
+
 def first_message(name: str, kind: str, ref: str, since: float, count: int, spoke: bool, manual: bool = False,
-                  waiting=(), first: bool = False, acked: bool = False) -> str:
+                  waiting=(), first: bool = False, acked: bool = False, delegated: bool = False) -> str:
     """The first message of a look at a chat: written by code, several lines, never the operator's word.  ``waiting``:
     what already sits on cards for the operator (a fresh look has no memory of the looks before it).  ``first``: a chat nobody
     has looked at before: the message starts with ``FIRST_LOOK``."""
@@ -47,7 +52,7 @@ def first_message(name: str, kind: str, ref: str, since: float, count: int, spok
         ("店主手动叫你看一眼这个聊天（不一定有新消息）。" if manual else f"从 {when} 起有新消息（{count} 次动静）。")
         + ("这之后我们（店里）也在这个聊天里说过话：先读清楚说了什么，别重复回。" if spoke else ""),
         *(["程序这一轮已经在群里先回过一句「稍等」：别再提议同类接话，直接做后面的事。"] if acked else []),
-        *held, STANDING_RULES])
+        *held, DELEGATED_RULES if delegated else STANDING_RULES])
 
 
 def parts_of(text: str, limit: int = PART_CHARS) -> List[str]:

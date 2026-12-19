@@ -48,6 +48,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_M
                     ORDER_PREVIEW_SEC, PLATFORM_ACTIONS, PREVIEW_WAIT_SEC, STATE_WORDS, WRITE_TIMEOUT_SEC, Busy, DeckKind,
                     DocKind, Kind, Outcome, OrderKind, PlatformKind, Preview, digest_of, plain, preview_now, refusal, safe,
                     platform_detail, state_name, tail)
+from .delegation import OwnerApproval
 from .inventory import StockKind
 from .sendkind import SendKind
 from . import clean_cards as clean, live_status
@@ -192,6 +193,8 @@ class Interrupted(KeyboardInterrupt):
 # ── the store ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS delegated_approvals (item INTEGER PRIMARY KEY, digest TEXT NOT NULL,
+  grant_id TEXT NOT NULL, approved_at REAL NOT NULL, schedule INTEGER);
 CREATE TABLE IF NOT EXISTS bundles (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL,
   turn INTEGER NOT NULL, created_at REAL NOT NULL, UNIQUE (session, turn));
 CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, bundle INTEGER NOT NULL, n INTEGER NOT NULL,
@@ -605,7 +608,7 @@ class Proposals:
                               inputs=json.loads(evidence[0][0]) if evidence else None,
                               targets=req.fingerprint(it["targets"])))
         self._q("INSERT INTO approval_log VALUES(?,?,?,?,?)", number, json.dumps(scope),
-                "auto" if automatic else "owner", self._now(), verb)
+                ("delegated" if type(automatic) is OwnerApproval else "auto" if automatic else "owner"), self._now(), verb)
         if verb == "取消":
             with self._mutex, self._db:
                 self._db.execute("BEGIN IMMEDIATE")
@@ -822,7 +825,7 @@ class Proposals:
     def _defer(self, item, schedule, result, trust):
         """Bind the queued reply to this exact preview and close it to manual execution atomically."""
         from .autonomy import owner_only
-        if owner_only(item, self.settings) or req.check(self, item):
+        if (type(trust) is not OwnerApproval and owner_only(item, self.settings)) or req.check(self, item):
             return False
         with self._mutex, self._db:
             self._db.execute("BEGIN IMMEDIATE")
@@ -846,7 +849,7 @@ class Proposals:
                 why = self._blocked(item)
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
-                if automatic is not None:
+                if automatic is not None and type(automatic) is not OwnerApproval:
                     from .autonomy import owner_only, WHY
                     if owner_only(item, self.settings):
                         why = WHY["owner_only"]

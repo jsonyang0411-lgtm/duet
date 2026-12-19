@@ -81,8 +81,25 @@ def start_bot():
         _bot_exited()
 
 
-def desktop_window(webview, title, url, *, picker_dir=""):
+def desktop_window(webview, title, url, *, picker_dir="", supervisor=None):
     class Picker:
+        def set_delegation(self, enabled):
+            # Only an explicit click in the native dialog can grant authority.
+            # Neither a browser request nor a message to the model can do so.
+            if supervisor is None or type(enabled) is not bool:
+                return False
+            if not enabled:
+                return supervisor.set_delegation()
+            with supervisor.lock:
+                target = supervisor.delegation_target()
+            if not target or (window.get_current_url() or "").rstrip("/") != url.rstrip("/"):
+                return False
+            if not window.create_confirmation_dialog(
+                    "开启全权托管？", "本次运行内，助手将自主查证、回复、接案、承诺价格、建单及写入平台，无需逐项确认。"
+                    "已执行的操作无法撤回。仅处理监听范围内的新提议，停止或重启后失效。"):
+                return False
+            return supervisor.set_delegation(target)
+
         def choose_repository(self):
             result = window.create_file_dialog(webview.FOLDER_DIALOG, directory=picker_dir)
             return result[0] if result else ""
@@ -108,7 +125,7 @@ def main():
     onboarding_needed = not is_onboarding_done()
 
     # Always start web server (needed for both onboarding and dashboard)
-    from src.web.server import start_web_server, start_desktop_agent, close_desktop, _bound
+    from src.web.server import start_web_server, start_desktop_agent, close_desktop, _bound, _agent
     web_thread = start_web_server()
 
     # Never attach to an unrelated process that already owns 7327.
@@ -158,7 +175,7 @@ def main():
     # Try native WebView2, fall back to browser
     try:
         import webview
-        window = desktop_window(webview, title, "http://127.0.0.1:7327")
+        window = desktop_window(webview, title, "http://127.0.0.1:7327", supervisor=_agent)
         window.events.closing += closing
         webview.start(gui="edgechromium")
     except Exception as e:

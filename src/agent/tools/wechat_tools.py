@@ -131,6 +131,8 @@ def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
         payload["verified_waybill"] = bool(ctx.waybills and sorted(numbers) == sorted(ctx.waybills))
     warn_other = bool(ctx.focus and ctx.focus != ref)
     warn_not_hers = bool(ctx.by in ("ships", "sites") and not _hers(settings, ref, ctx.focus_account))
+    if ctx.delegated and (warn_other or warn_not_hers or seen.flagged):
+        raise ToolError("请先核实收件聊天、达人归属和附件质量，修正后再提议。")
     if warn_other or warn_not_hers or seen.flagged:
         payload["auto_ok"] = False
     lines = ([OTHER_CHAT] if warn_other else []) + ([NOT_HERS] if warn_not_hers else []) + pv.lines + seen.lines
@@ -186,6 +188,8 @@ def _notify_files(ctx: Ctx, value: Any) -> List[str]:
 def _notify(ctx: Ctx, args: dict) -> ToolResult:
     W._only(args, ("text", "files", "level"))
     level = args.get("level") if args.get("level") not in (None, "") else "need_decision"
+    if ctx.delegated and level == "need_decision" and not args.get("files"):
+        raise ToolError("全权托管中，未打扰店主。先用工具核实再决定，缺必要信息向对方追问。异常告警可用 info。")
     if level not in NOTIFY_LEVELS:
         raise ToolError("level 只能写 info（只是告诉他一声进展）或 need_decision（要他拍板；不写就是这个）。")
     text = args.get("text")
