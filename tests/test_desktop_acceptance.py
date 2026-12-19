@@ -1,0 +1,100 @@
+"""Offline acceptance entry points. No task registration or native desktop during pytest."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.web.desktop_window_test import exercise
+from tools import desktop_restart as restart
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("mode", ["--offline-window", "--offline-window-test"])
+def test_source_refuses_native_window_and_never_falls_through(mode, tmp_path):
+    path = tmp_path / "window.json"
+    args = [sys.executable, str(ROOT / "desktop.py"), mode]
+    assert subprocess.run(args, cwd=tmp_path, timeout=10).returncode == 2
+    assert subprocess.run(args + [str(path)], cwd=tmp_path, timeout=10).returncode == 1
+    first = path.read_bytes()
+    assert json.loads(first) == dict(ok=False, frozen=False, error="RuntimeError")
+    assert subprocess.run(args + [str(path)], cwd=tmp_path, timeout=10).returncode == 2
+    assert path.read_bytes() == first and list(tmp_path.iterdir()) == [path]
+
+
+def test_automation_fails_closed_outside_demo():
+    calls = []
+    with pytest.raises(TimeoutError):
+        exercise(lambda js: calls.append(js), timeout=0)
+    assert len(calls) == 1 and "离线演示" in calls[0] and "click" not in calls[0]
+
+
+def test_manual_and_supervisor_restart_with_stale_environment(tmp_path):
+    env = dict(os.environ, CLAUDE_RELAY_HOME=str(tmp_path), RELAY_URL="https://example.invalid",
+               RELAY_TOKEN="bad", WEBOT_WATCH_LAUNCH="desktop_supervisor", WEBOT_CARD_STYLE="verbose")
+    original = tmp_path / "config.json"
+    original.write_bytes(b"do not open")
+    outcome = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(restart.SCRIPT), "--manual-auto"],
+                             cwd=tmp_path, env=env, capture_output=True, timeout=140, check=True)
+    assert b"manual A=2 B=2 OK" in outcome.stdout and b"auto A=2 B=2 OK" in outcome.stdout
+    assert b"polls=0" in outcome.stdout and b"scheduled" not in outcome.stdout
+    assert list(tmp_path.iterdir()) == [original] and original.read_bytes() == b"do not open"
+
+
+@pytest.mark.parametrize("fail", ["", "register", "run", "exit"])
+def test_scheduled_task_is_create_only_scoped_and_removed(fail, tmp_path):
+    log = []
+    checks = tmp_path / "checks"
+    checks.touch()
+    p = SimpleNamespace(home=tmp_path, runs=[], repo=tmp_path, raw=b"", state=b"", launcher=b"",
+                        feed=SimpleNamespace(last_poll_at=None))
+    for name in ["config.json", "agent/watch.json", "data/launcher.json"]:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).touch()
+
+    class Folder:
+        def RegisterTaskDefinition(self, name, definition, flags, user, password, logon):
+            assert name.startswith("WeBot-Offline-")
+            assert (flags, user, password, logon) == (2, "current", None, 3)
+            log.append(name)
+            if fail == "register":
+                raise RuntimeError()
+            return SimpleNamespace(Run=self.run, State=3, LastTaskResult=int(fail == "exit"))
+
+        def run(self, args):
+            if fail == "run":
+                raise RuntimeError()
+            with checks.open("a") as fp:
+                fp.write("scheduled\n")
+
+        def DeleteTask(self, name, flags):
+            assert flags == 0
+            log.append(name)
+
+    if fail:
+        with pytest.raises(RuntimeError):
+            restart.run_task_pair(Folder(), object(), "current", p)
+    else:
+        restart.run_task_pair(Folder(), object(), "current", p)
+        assert p.runs == ["scheduled", "scheduled"]
+    assert len(log) == (1 if fail == "register" else 2) and len(set(log)) == 1
+
+
+def test_native_picker_begins_in_fixture_without_saving(tmp_path):
+    from desktop import desktop_window
+    options = {}
+    def create(**kwargs):
+        options.update(kwargs)
+        def choose(kind, directory):
+            assert kind == 2 and directory == str(tmp_path)
+            return [directory]
+        return SimpleNamespace(create_file_dialog=choose)
+    fake = SimpleNamespace(create_window=create, FOLDER_DIALOG=2)
+    desktop_window(fake, "fixture", "http://127.0.0.1:1/", picker_dir=str(tmp_path))
+    assert options["min_size"] == (900, 600)
+    assert options["js_api"].choose_repository() == str(tmp_path)
+    assert list(tmp_path.iterdir()) == []

@@ -100,3 +100,10 @@ def test_four_pages_readonly_picture_and_first_run():
         page.set_viewport_size(dict(width=900, height=600))
         page.get_by_text("缪缪合作群").first.wait_for()
         assert page.evaluate("document.body.scrollWidth<=innerWidth")
+
+
+def test_webview_acceptance_navigation_on_fixture_only():
+    from src.web.desktop_window_test import exercise
+    with browser_on(preview()) as page:
+        exercise(page.evaluate)
+        assert page.locator("main h1").inner_text() == "实时运行"

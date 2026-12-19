@@ -28,7 +28,7 @@ def audit(path, revision):
     archive = CArchiveReader(str(path))
     modules = archive.open_embedded_archive("PYZ.pyz").toc
     required = {"src.web.agent_supervisor", "src.web.server", "src.web.desktop_selftest",
-                "src.web.agent_api", "src.web.agent_views",
+                "src.web.agent_api", "src.web.agent_views", "src.web.desktop_window_test", "tools.desktop_preview",
                 "src.relay.http", "src.relay.agent_events", "src.agent.watch_instance"}
     unexpected = {m for m in modules if m.startswith("src.agent.")} - {"src.agent.watch_instance"}
     if required.difference(modules) or unexpected:

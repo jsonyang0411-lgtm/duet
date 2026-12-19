@@ -81,6 +81,17 @@ def start_bot():
         _bot_exited()
 
 
+def desktop_window(webview, title, url, *, picker_dir=""):
+    class Picker:
+        def choose_repository(self):
+            result = window.create_file_dialog(webview.FOLDER_DIALOG, directory=picker_dir)
+            return result[0] if result else ""
+
+    window = webview.create_window(title=title, url=url, width=1280, height=800,
+                                   min_size=(900, 600), js_api=Picker())
+    return window
+
+
 def main():
     # ── Set CWD to app home directory ──────────────────────────────
     # Regardless of how the app is launched (double-click EXE / CLI /
@@ -144,23 +155,10 @@ def main():
             _write_crash_log("助手尚未安全退出，请稍后重试")
             return False
 
-    class Picker:
-        def choose_repository(self):
-            result = window.create_file_dialog(webview.FOLDER_DIALOG)
-            return result[0] if result else ""
-
-
     # Try native WebView2, fall back to browser
     try:
         import webview
-        window = webview.create_window(
-            title=title,
-            url="http://127.0.0.1:7327",
-            js_api=Picker(),
-            width=1280,
-            height=800,
-            min_size=(900, 600),
-        )
+        window = desktop_window(webview, title, "http://127.0.0.1:7327")
         window.events.closing += closing
         webview.start(gui="edgechromium")
     except Exception as e:
@@ -184,8 +182,14 @@ def main():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        if len(sys.argv) != 3 or sys.argv[1] != "--offline-selftest":
+        if len(sys.argv) != 3:
             sys.exit(2)
-        from src.web.desktop_selftest import run
-        sys.exit(run(Path(sys.argv[2])))
+        mode, report = sys.argv[1], Path(sys.argv[2])
+        if mode == "--offline-selftest":
+            from src.web.desktop_selftest import run
+            sys.exit(run(report))
+        if mode in ("--offline-window", "--offline-window-test"):
+            from src.web.desktop_window_test import run_window
+            sys.exit(run_window(report, desktop_window, auto_close=mode == "--offline-window-test"))
+        sys.exit(2)
     main()

@@ -33,7 +33,7 @@ def _probe(folder, name, token):
             return source
 
 
-def _verify(folder, result):
+def isolate(folder):
     # These overrides must precede all application imports, including config discovery.
     empty = folder / ".env"
     empty.touch()
@@ -41,6 +41,10 @@ def _verify(folder, result):
                       WEBOT_APP_HOME=str(folder), CLAUDE_RELAY_HOME=str(folder))
     for key in ("RELAY_TOKEN", "RELAY_URL"):
         os.environ.pop(key, None)
+
+
+def _verify(folder, result):
+    isolate(folder)
     from src.web.agent_supervisor import UI_VERSION
 
     if result["frozen"]:
@@ -62,7 +66,7 @@ def _verify(folder, result):
     result.update(dual_probe=True, polled=False, stable=True, independent=True)
 
 
-def run(report):
+def run(report, verify=_verify):
     """Process-only entry point. Refuse existing reports and redact exception details."""
     if report.suffix.lower() != ".json":
         return 2
@@ -74,7 +78,7 @@ def run(report):
         result = dict(ok=False, frozen=bool(getattr(sys, "frozen", False)))
         try:
             with tempfile.TemporaryDirectory(prefix="webot-test-") as tmp:
-                _verify(Path(tmp), result)
+                verify(Path(tmp), result)
             result["ok"] = True
         except Exception as exc:
             result["error"] = type(exc).__name__

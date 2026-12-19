@@ -94,6 +94,23 @@ jobs:
           }
           Get-Content dist/manifest.json,dist/desktop-selftest.json
 
+      - name: Render the isolated Windows WebView2 window
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path dist/webot.exe) -WorkingDirectory (Resolve-Path dist) -ArgumentList '--offline-window-test','window-test.json' -PassThru
+          if (!$p.WaitForExit(120000)) { throw 'WebView2 timeout' }
+          $report = Get-Content -Raw dist/window-test.json | ConvertFrom-Json
+          $report
+          if ($p.ExitCode -ne 0 -or !$report.ok -or !$report.frozen -or !$report.offline -or !$report.closed -or !$report.no_console -or $report.renderer -ne 'edgechromium' -or $report.pages -ne 4 -or !(Test-Path dist/window-test.png)) {
+            throw 'Unexpected WebView2 result'
+          }
+
+      - name: Check manual, desktop and on-demand scheduled launches with fake profiles
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: python -I -B -X utf8 tools/desktop_restart.py --scheduled
+
       - name: Check gateway, process ownership and desktop pages offline
         shell: pwsh
         run: |
@@ -102,7 +119,7 @@ jobs:
           python -m playwright install --only-shell chromium
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
-          python -m pytest -q -rs --tb=short tests/test_web_desktop.py tests/test_web_desktop_ui.py tests/test_agent_events.py tests/test_agent_upgrade.py
+          python -m pytest -q -rs --tb=short tests/test_web_desktop.py tests/test_web_desktop_ui.py tests/test_desktop_acceptance.py tests/test_agent_events.py tests/test_agent_upgrade.py
 
       - name: Save acceptance files
         if: inputs.mode == 'acceptance'
@@ -115,6 +132,8 @@ jobs:
             dist/webot.exe
             dist/manifest.json
             dist/desktop-selftest.json
+            dist/window-test.json
+            dist/window-test.png
 
       - name: Build installer
         if: inputs.mode == 'publish'
