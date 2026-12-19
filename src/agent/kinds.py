@@ -20,11 +20,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from . import assist as _assist, pricecheck
+from . import assist as _assist, pricecheck, shared_channel
 from .base import ToolError, wrap_untrusted
 from .settings import ASSIST_FILE, WORKER_FILE, compact_cards, load_module
 
-PLATFORM_ACTIONS = ("dy.designated_commission", "dy.channel_goods", "dy.campaign_apply", "xhs.direct_plan",
+PLATFORM_ACTIONS = (shared_channel.ACTION, "dy.designated_commission", "dy.channel_goods", "dy.campaign_apply", "xhs.direct_plan",
                     "xhs.coupon_replace", "wx.designated_commission", "wx.exclusive_price")
 PREVIEW_WAIT_SEC = 120.0            # the CLI lock, for a preview
 EXECUTE_WAIT_SEC = 600.0            # ... and for an execution
@@ -219,7 +219,8 @@ class PlatformKind(Kind):
     def enter(self, stack, wait, payload=None):
         platforms = self._env()[1]
         action = (payload or {}).get("action") or {}
-        names = set(platforms.action_cli_names(action))
+        names = ({"dy", "wx"} if action.get("action") == shared_channel.ACTION
+                 else set(platforms.action_cli_names(action)))
         if action.get("action") in pricecheck.ACTIONS:
             names.update(("dy", "wx", "xhs"))
         held = []
@@ -240,6 +241,16 @@ class PlatformKind(Kind):
         except (OSError, ToolError):
             return ""
 
+    def duplicate(self, payload, others, now):
+        a = payload["action"]
+        if a["action"] == shared_channel.ACTION:
+            for item in others:
+                old = item["payload"]["action"]
+                if (old.get("action") == shared_channel.ACTION and old.get("item_id") == a["item_id"]
+                        and set(old["uids"]) & set(a["uids"]) and item["state"] != "done"):
+                    return f"同商品共链已有 #{item['bundle']} 第 {item['n']} 项，先核对原卡。"
+        return ""
+
     def _ledger_block(self, action: dict) -> str:
         """The worker's ledger (``platforms.claim`` / ``settle``: one file per approval key) holds what the OLD bot's
         approvals did, and it is where an old approval that ended uncertain shows: an entry of the last 14 days for the
@@ -248,6 +259,12 @@ class PlatformKind(Kind):
         The agent's own approvals (their ``packet_id`` starts with 「agent-」) are covered by the agent's own block."""
         worker, platforms = self._env()[:2]
         ledger, now = Path(worker.platform_ledger()), time.time()
+        if action.get("action") == shared_channel.ACTION:
+            for sub in shared_channel.subactions(action):
+                problem = self._ledger_block(sub)
+                if problem:
+                    return problem
+            return ""
         mine = (action.get("action"), str(action.get("item_id") or ""), str(action.get("creator_platform_id") or "").strip().lower())
         try:
             files = [f for f in ledger.glob("*.json") if now - f.stat().st_mtime <= LEDGER_DAYS * 86400]
@@ -284,6 +301,8 @@ class PlatformKind(Kind):
 
     def ids(self, payload):
         a = payload.get("action") or {}
+        if a.get("action") == shared_channel.ACTION:
+            return a["uids"] + a["wx_ids"]
         return [a.get("creator_platform_id") or ""]
 
     @staticmethod
@@ -328,12 +347,17 @@ class PlatformKind(Kind):
         platforms = self._env()[1]
         a = payload["action"]
         item = a.get("item_id")
+        if a["action"] == shared_channel.ACTION:
+            return f"同达人 {len(a['uids'])} 号共链 · 商品 {tail(item)} · 逐次人审"
         return " · ".join([platforms.label(a["action"])]
                           + ([f"达人 {tail(a.get('creator_platform_id'))}"] if a.get("creator_platform_id") else [])
                           + ([f"商品 {tail(item)}"] if item else [])
                           + ([f"渠道品 {tail(a['channel_id'])}"] if a.get("channel_id") else []))
 
     def targets(self, payload, run):
+        a = payload["action"]
+        if a["action"] == shared_channel.ACTION:
+            return shared_channel.targets(a, run)
         targets = self._platform_targets(payload, run)
         # A direct plan and a replacement can create the same coupon, even
         # if one was requested by account name and one by platform ID.
@@ -469,6 +493,19 @@ class PlatformKind(Kind):
     def preview(self, payload, held=None):
         worker, platforms, config, cfg, catalog = self._env()
         raw = payload["action"]
+        if raw.get("action") == shared_channel.ACTION:
+            try:
+                old = self._ledger_block(raw)
+                if old:
+                    return Preview(False, problems=[old])
+                plan, lines = shared_channel.preview(self.s, platforms, cfg, catalog, raw)
+                return Preview(True, [safe(x, self.ids(payload)) for x in lines], plan, payload={"action": raw})
+            except shared_channel.Stop as exc:
+                return Preview(False, problems=[str(exc)])
+            except platforms.ActionError as exc:
+                return Preview(False, problems=[safe(str(exc), self.ids(payload))])
+            except Exception as exc:
+                return Preview(False, problems=[f"共链证据不完整（{type(exc).__name__}），请核对店铺、账号和 CLI 版本。"])
         context = dict(worker.invite_context(config, None))
         if (cfg.get("xhs_plan_coupons") and "xhs" in cfg.get("dirs", {}) and isinstance(raw, dict)
                 and raw.get("action") == "xhs.direct_plan" and raw.get("items_from") in ("samples", "named")):
@@ -530,6 +567,8 @@ class PlatformKind(Kind):
     def execute(self, item, key, say, held):
         worker, platforms, config, cfg, catalog = self._env()
         action = item["payload"]["action"]
+        if action["action"] == shared_channel.ACTION:
+            return Outcome(*shared_channel.apply(self.s, platforms, cfg, worker.platform_ledger(), item, key))
         context = {"packet_id": f"agent-{item['bundle']}-{item['n']}", **worker.invite_context(config, None)}
         if hasattr(platforms, "CLI_HOLD"):
             context[platforms.CLI_HOLD] = held          # a wx read-back lets the lock go while it waits

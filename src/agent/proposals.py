@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import readcache, sample_orders
+from . import readcache, sample_orders, shared_channel
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
 from . import requirements as req
@@ -656,10 +656,20 @@ class Proposals:
             return ""
         for o in (self._item(r) for r in self._q(
                 "SELECT * FROM items WHERE id != ? AND released = 0 AND state IN ('unknown', 'executing', 'done')", item["id"])):
-            if not mine & set(o["targets"]) or (o["state"] == "done" and o["kind"] != "platform"):
+            prior = set(o["targets"])
+            old = o["payload"].get("action")
+            if (isinstance(old, dict) and old.get("action") == shared_channel.ACTION and o["run"]["campaign"]):
+                channel = ((o["record"] or {}).get("created") or {}).get("channel_id")
+                if channel:
+                    prior.add(f"platform|dy.campaign_apply|{channel}|{o['run']['campaign']['id']}")
+            if not mine & prior or (o["state"] == "done" and o["kind"] != "platform"):
                 continue
             ref = f"#{o['bundle']} 第 {o['n']} 项"
             if o["state"] == "done":
+                a = item["payload"].get("action")
+                if (isinstance(a, dict) and a.get("action") == shared_channel.ACTION
+                        and not prior.intersection(shared_channel.targets(a, item["run"], writes_only=True))):
+                    continue
                 return (f"同一件事已经做过了（{ref}，读回核验过），不做第二次。平台上其实已经没有了、要重做的话，"
                         f"先回「已处理 {o['bundle']} 的 {o['n']}」。")
             if o["state"] == "executing":

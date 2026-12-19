@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import courier, sample_orders
+from .. import courier, sample_orders, shared_channel
 from .. import proposals as P
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 
@@ -36,6 +36,8 @@ URL_MAX = 500
 RECEIVER_KEYS = ("name", "phone", "province", "city", "district", "address")
 LOAN_KEYS = ("studio", "asked_by", "for", "return_by")
 PLATFORM_FIELDS = {
+    shared_channel.ACTION: ("item_id", "creator_platform_id", "additional_uids", "title_prefix", "sku_ids",
+                            "commission_rate", "channel_price", "wx_creator_ids", "wx_item_id"),
     "dy.designated_commission": ("item_id", "creator_platform_id", "commission_rate"),
     "dy.channel_goods": ("item_id", "creator_platform_id", "title_prefix", "sku_ids"),
     "dy.campaign_apply": ("channel_id", "creator_platform_id"),
@@ -269,6 +271,13 @@ def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
     if name not in P.PLATFORM_ACTIONS:
         raise ToolError("action 只能是：" + "、".join(P.PLATFORM_ACTIONS))
     _only(args, ("action", *PLATFORM_FIELDS[name]))
+    if name == shared_channel.ACTION:
+        raw = shared_channel.request(ctx, args)
+        for ident in [*raw["uids"], *raw["wx_ids"]]:
+            _known(ctx, ident)
+        return _file_proposal_platform(settings, ctx, raw)
+    if name.startswith(("dy.", "wx.")) and shared_channel.requested(ctx.shared_request):
+        raise ToolError("店主要共链，请核齐大小号后一张卡提议 dy.shared_channel，不拆成单号办理。")
     if args.get("items_from") not in (None, "samples", "named"):
         raise ToolError("items_from 只能是 samples（按寄样单挑款）或 named（点名 1–6 款合并）。")
     if args.get("items_from") == "named":
@@ -440,6 +449,10 @@ PLATFORM_SCHEMA = {
         "action": _str("要做的动作", enum=list(P.PLATFORM_ACTIONS)),
         "item_id": _str("商品 ID（抖店：数字；小红书 24 位；微信小店：商品目录里的）"),
         "creator_platform_id": _str("达人的号：dy.* 写她的抖音 UID（数字）；xhs 写小红书号 / userId；wx.* 写她的视频号带货 ID（wx 加 16 位）"),
+        "additional_uids": {"type": "array", "items": {"type": "string"}, "description": "dy.shared_channel 其他抖音 UID。主号和小号都可照本轮 dossier_read 写 …加末四位"},
+        "wx_creator_ids": {"type": "array", "items": {"type": "string"}, "description": "共链要求视频号对齐时，已核实的每个带货 ID"},
+        "wx_item_id": _str("共链对齐的微信小店商品 ID"),
+        "channel_price": {"type": "number", "description": "仅限本轮店主明示的抖音渠道价，否则省略"},
         "commission_rate": {"type": "number", "minimum": 1, "maximum": 30, "description": "佣金率 %：标准 25；25 以上（最高 30）店主明说了才写；抖音是整数"},
         "extra_item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "wx.* 同时开的其他商品"},
         "title_prefix": _str("dy.channel_goods 的标题前缀，像「【某某专属】」"),
@@ -477,6 +490,8 @@ def register(registry: Registry, settings) -> None:
          "只是预览：什么都没有建，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经建了。"),
         ("propose_platform_action", _platform, PLATFORM_SCHEMA,
          "为店主列一个平台动作的确认卡：dy.designated_commission 抖音专属佣金（item_id、creator_platform_id、commission_rate）；"
+         "dy.shared_channel 仅店主明确同达人大小号共链，主号 creator_platform_id 加 additional_uids、item_id、title_prefix、commission_rate，"
+         "共享主库存，按店主要求报名和对齐 wx_item_id、wx_creator_ids；"
          "dy.channel_goods 抖音专属链接（item_id、creator_platform_id、title_prefix，可加 sku_ids；这台电脑设了大促时，建好绑好后同一张卡接着报名）；"
          "dy.campaign_apply 把已有的渠道品补报进这台电脑设的大促（channel_id、creator_platform_id）；"
          "xhs.direct_plan 小红书定向计划 / 口令（creator_platform_id 加 items_from=samples，或 named + styles（款式编码或小红书 24 位商品 ID）合并 1–6 款，或单款 item_id）；"
