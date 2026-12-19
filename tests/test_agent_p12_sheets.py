@@ -22,6 +22,8 @@ from test_prm_draft_context_worker import CODE_A, CODE_B, CODE_C, STYLE_1, hat
 from src.agent import picks
 from src.agent.tools import assist_tools
 
+from portable_fs import FILE_MODE
+
 STYLE_X, CODE_X = "ACE7CN202699010099", "A7269901099A-F"      # (a style in none of her orders: tests/test_assistant_returns.py)
 
 
@@ -208,7 +210,7 @@ def test_the_return_atlas_draws_the_shipped_hats_in_pages_of_24_with_the_map_the
     for page in pages:
         kept = picks.read_sidecar(page)
         assert kept is not None and kept["kind"] == "return" and kept["best"] == {"1": "AB"} and len(kept["letters"]) == 30
-        assert oct(picks.sidecar_of(page).stat().st_mode & 0o777) == "0o600"
+        assert picks.sidecar_of(page).stat().st_mode & 0o777 == FILE_MODE
     none_out = [{"order_no": "DEMO", "status": "SIGNED", "items": [{"code": "", "n": 1}]}, entries[1], entries[2]]
     assert tool.return_atlas(env_of(tmp_path), result, none_out) == ([], {}, "她已寄出的单里没有带编码的帽子")
 

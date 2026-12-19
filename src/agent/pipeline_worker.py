@@ -1,6 +1,7 @@
 """Dedicated serial worker. Watch callbacks enqueue only sanitized evidence, never call a platform."""
 from __future__ import annotations
 
+import hashlib
 import json
 import queue
 import re
@@ -99,7 +100,8 @@ class Worker:
     def report(self, period):
         with self.watch._state_lock:
             stats = dict(self.watch.state.get("autonomy", {}).get("stats", {}))
-        return briefing.render(self.deals, period, stats)
+        waiting = len(self.watch.proposals._open_bundles()) if self.watch.proposals else None
+        return briefing.render(self.deals, period, stats, waiting)
 
     def reports(self):
         now = self.clock()
@@ -166,6 +168,7 @@ class Worker:
         if not self.paused():
             if returns_ok:
                 self.tickets()
+            self.flush_alerts()
             self.reports()
 
     def retry(self, row):
@@ -180,19 +183,37 @@ class Worker:
         issues = ["排期已过，请核实下播或改期"] if past else self.reads.check(row, uid.get("value"))
         issues = [mask_phones(issue) for issue in issues]
         detail = "；".join(issues)
-        key = f"pre:{row['id']}:{row['live_date']}:{day(now)}"
         with self.db:
             self.deals.update(row, stage="scheduled" if issues else "pre_live_ready", checked_at=now, issues=detail)
-            alert = issues and self.notice(key, "check", row["creator_id"])
-            if alert:
-                self.deals.update(row, last_proactive_at=now)
-        if alert:
+            products = sorted(json.loads(row["selected_codes"]))
+            for issue in issues:
+                severity = "urgent" if re.search(r"已下架|无在售|库存不足|可售 0", issue) else "review"
+                problem = re.sub(r"可售 [0-9]+", "可售待核", issue)
+                identity = [row["id"], row["live_date"], products, problem, severity]
+                key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+                self.db.execute("INSERT OR IGNORE INTO deal_alerts(key,deal,scene,issue,severity,created) VALUES(?,?,?,?,?,?)",
+                                (key, row["id"], row["live_date"], issue, severity, now))
+        self.flush_alerts()
+
+    def flush_alerts(self):
+        if self.paused():
+            return
+        pending = self.db.execute("SELECT DISTINCT deal FROM deal_alerts WHERE delivered=0").fetchall()
+        for ident, in pending:
+            row = self.deals.get(ident)
+            if not row or row["stage"] not in ("scheduled", "pre_live_ready"):
+                continue
+            alerts = self.db.execute("SELECT key,issue FROM deal_alerts WHERE deal=? AND scene=? AND delivered=0",
+                                     (ident, row["live_date"])).fetchall()
+            if not alerts or self.paused():
+                continue
             products = json.loads(row["selected_codes"])
-            scope = ("本场编码 " + "、".join(products[:5]) + (" 等" if len(products) > 5 else "") + "\n") if products else ""
+            scope = ("选款编码 " + "、".join(products[:5]) + (" 等" if len(products) > 5 else "") + "\n") if products else ""
             self.watch.tell(briefing.PREFIX + f"播前修复草稿｜{label(row)} {row['live_date']}\n" + mask_phones(scope) +
-                            "\n".join(f"{i}. {item}" for i, item in enumerate(issues[:5], 1)) +
-                            (f"\n另有 {len(issues)-5} 项" if len(issues) > 5 else "") +
+                            "\n".join(f"{i}. {issue}" for i, (_, issue) in enumerate(alerts, 1)) +
                             "\n仅巡检，未改库存或计划。")
+            with self.db:
+                self.db.executemany("UPDATE deal_alerts SET delivered=? WHERE key=?", [(self.clock(), a[0]) for a in alerts])
 
     def review(self, row):
         sales = self.reads.sales(row)
@@ -242,7 +263,7 @@ class Worker:
                 self.deals.update(row, tried=1)
 
     def tickets(self, manual=False):
-        rows = self.deals.rows("stage='trying' AND overdue=1 AND reminded=0 AND live_date='' "
+        rows = self.deals.rows("stage='trying' AND overdue=1 AND return_pending=0 AND reminded=0 AND live_date='' "
                                "AND sales_at>=? ORDER BY signed_at", self.clock()-self.cfg["check_hours"]*HOUR)
         lines = []
         with self.db:
@@ -345,7 +366,7 @@ class Worker:
             for row in rows:
                 due = datetime.fromtimestamp(row["next_action_at"]).strftime("%m-%d %H:%M") if row["next_action_at"] else ""
                 parts = [label(row), STAGES[row["stage"]], row["live_date"], row["tag"], row["owner_notes"],
-                         row["issues"], f"下次检查 {due}" if due else ""]
+                         row["issues"], briefing.samples(row), f"下次检查 {due}" if due else ""]
                 lines.append(" · ".join(filter(None, parts)))
             return tell("合作跟进\n" + ("\n".join(lines) or "暂无活跃合作"))
         if verb == "催退清单":
@@ -381,7 +402,10 @@ class Worker:
                 net, cost = map(float, value.split())
                 if cost <= 0:
                     return tell("投入必须大于零。")
-                self.deals.update(row, scene_net=net, cost=cost)
+                if (row["scene_net"], row["cost"]) != (net, cost):
+                    self.db.execute("INSERT INTO scene_revisions VALUES(?,?,?,?,?)",
+                                    (ident, row["live_at"], self.clock(), net, cost))
+                    self.deals.update(row, scene_net=net, cost=cost)
             elif value:
                 return tell("指令有多余内容，未变更。")
             elif verb == "取消排期" and row["stage"] in ("scheduled", "pre_live_ready"):

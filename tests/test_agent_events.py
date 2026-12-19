@@ -8,13 +8,16 @@ made up.
 
 import json
 import logging
+import os
 import sqlite3
 import stat
 import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -430,7 +433,9 @@ def test_a_restart_keeps_the_feed_and_the_ids_go_on(make, tmp_path):
     f.say(HER, HER_NAME, at=base)
     f.say(OTHER, OTHER_NAME, at=base + 50)
     before = f.get()[1]
+    source = f.get(source=1)[1]["source_id"]
     f.restart()
+    assert len(source) == 32 and f.get(source=1)[1]["source_id"] == source
     assert f.opened is True
     assert f.get()[1] == before
     assert f.say(HER, HER_NAME, at=base + 100) == 3                                   # (the next id, not 1)
@@ -442,18 +447,29 @@ def test_a_restart_keeps_the_feed_and_the_ids_go_on(make, tmp_path):
     f.stop()
     (tmp_path / "data" / "agent_events.db").unlink()
     f.start()
+    assert source != f.get(after=4, source=1)[1]["source_id"]
     assert f.get(after=4)[1] == {"events": [], "last": 0, "reset": True, "now": f.clock.now}
 
 
-def test_the_database_is_its_own_file_0600_with_refs_and_no_name_or_wxid(f, tmp_path):
+def test_the_database_is_its_own_file_0600_with_refs_and_no_name_or_wxid(make, tmp_path):
+    path = tmp_path / "data" / "agent_events.db"
+    with patch.object(feed_module.os, "chmod", wraps=os.chmod) as chmod:
+        f = make()
+    assert any(os.path.normcase(os.fspath(arg)) == os.path.normcase(str(path.resolve())) and mode == 0o600 for (arg, mode), _ in chmod.call_args_list)
     f.say(HER, HER_NAME, at=1_760_000_000)
     f.say(GROUP, GROUP_NAME, at=1_760_000_001)
-    path = tmp_path / "data" / "agent_events.db"
-    assert path.exists() and stat.S_IMODE(path.stat().st_mode) == 0o600
+    info = path.stat()
+    assert stat.S_ISREG(info.st_mode)
+    if os.name == "nt":
+        # Windows chmod only controls the read-only attribute. This does not attest the NTFS ACL.
+        assert not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    else:
+        assert stat.S_IMODE(info.st_mode) == 0o600
     raw = path.read_bytes()
     for word in (HER, HER_NAME, GROUP, GROUP_NAME, ADMIN):
         assert word.encode() not in raw
-    rows = sqlite3.connect(path).execute("SELECT ref, kind, who, at, n FROM agent_events ORDER BY id").fetchall()
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute("SELECT ref, kind, who, at, n FROM agent_events ORDER BY id").fetchall()
     assert rows == [(f.ref(HER), "private", "other", 1_760_000_000, 1), (f.ref(GROUP), "group", "other", 1_760_000_001, 1)]
 
 
@@ -490,3 +506,12 @@ def test_the_own_lines_hook_never_raises_and_a_chat_that_is_not_allowed_is_nothi
     caplog.set_level(logging.WARNING)
     assert f.events.own_line({**line, "chat_id": HER, "group_name": HER_NAME}) is None
     assert "an own line could not be put in the feed" in caplog.text and HER not in caplog.text
+
+
+def test_health_can_verify_event_source_without_polling(f):
+    f.say(HER, HER_NAME)
+    status, body = f.call("/relay/health?source=1")
+    assert status == 200 and body["agent"]["source_id"] == f.events.source_id
+    assert body["agent"]["last_poll_at"] is None and "events" not in body
+    assert "source_id" not in f.call("/relay/health")[1]["agent"]
+    assert f.get(source=1)[1]["source_id"] == body["agent"]["source_id"]

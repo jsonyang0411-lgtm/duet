@@ -22,6 +22,8 @@ from src.agent.words import CARD_MARK, MODEL_MARK
 from agent_wechat_support import ADMIN, GROUP, HER, OTHER, PNG, FakeRelay, make_env
 from test_agent_loop import ScriptClient, rep
 
+from portable_fs import FILE_MODE
+
 OK_TEXT = "好的老师，样品已安排"
 T0 = 1_800_000_000
 M = MODEL_MARK + "\n"                      # (the first line of every message with words a model wrote)
@@ -423,8 +425,7 @@ def test_a_picture_from_the_operator_is_fetched_into_the_work_folder_and_handed_
     blocks = d.client.calls[0]["messages"][0]["content"]
     image = [b for b in blocks if b["type"] == "image"][0]["path"]
     assert Path(image).parent == d.settings.workspace / "图片" and Path(image).read_bytes() == PNG
-    if os.name != "nt":
-        assert stat.S_IMODE(os.stat(image).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(image).st_mode) == FILE_MODE
     assert "只拿到缩略图" in blocks[0]["text"] and d.told() == [M + "看到了"]
     d.relay.say(ADMIN, "[语音]", who="店主", kind="voice")
     d.relay.event(ADMIN, "other")
@@ -451,16 +452,16 @@ def test_the_first_start_takes_the_end_of_the_feed_and_the_operators_old_lines(t
         d.stop()
 
 
-def test_a_cursor_from_another_database_takes_the_end_and_looks_at_the_recent_chats(d):
+def test_a_cursor_from_another_database_rescans_read_only(d):
     d.w.state["cursor"] = 50
     d.relay.last = 3
     d.relay.chats[HER]["last_at"] = int(T0)
     d.relay.chats[OTHER]["last_at"] = d.relay.chats[GROUP]["last_at"] = int(T0) - 86400
     d.client.replies += [rep("不用做什么")]
     d.step()
-    assert d.w.state["cursor"] == 3 and list(d.w.state["pending"]) == [HER]
+    assert d.w.state["cursor"] == 0 and list(d.w.state["pending"]) == [HER]
     d.step(25)
-    assert len(d.client.calls) == 1
+    assert d.w.state["recovery"] and not d.client.calls
 
 
 def test_events_that_were_pruned_are_a_reason_to_look_at_the_recent_chats_too(d):
@@ -484,8 +485,7 @@ def test_the_cursor_and_the_waiting_chats_survive_a_restart_and_nothing_is_handl
     d.client.replies += [rep("不用做什么")]
     w2 = d.restart()
     assert w2.state["cursor"] == 3 and list(w2.state["pending"]) == [GROUP]
-    if os.name != "nt":
-        assert stat.S_IMODE(os.stat(d.settings.agent_home / "watch.json").st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(d.settings.agent_home / "watch.json").st_mode) == FILE_MODE
     d.step(30)                                                       # the group is looked at once, the operator's line is not run again
     assert len(d.client.calls) == 4 and d.relay.sends_to(HER) == [OK_TEXT]
     d.step(60)
@@ -634,7 +634,8 @@ def test_main_looks_at_one_named_chat_saving_its_marks_only_with_the_lock_and_ke
     config = str(d.tmp / "config.json")
     client = ScriptClient(rep("", ("notify_operator", {"text": "请看"})), rep("好"))
     monkeypatch.setattr(watch, "Client", lambda settings: client)
-    (d.settings.agent_home / "watch.json").unlink()                    # (the fixture's own watcher had saved its state)
+    (d.settings.agent_home / "watch.json").unlink()
+    d.proposals._q("DELETE FROM input_versions WHERE source='watch'")  # simulate a never-started instance
     assert watch.main(["--config", config, "--chat", "小美测试", "--force"]) == 0                  # (--force: nobody is kept out, and nothing is saved)
     assert d.told() == [M + "关于「小美测试」：请看"] and not (d.settings.agent_home / "watch.json").exists()
     client.replies += [rep("", ("notify_operator", {"text": "再请看"})), rep("好")]

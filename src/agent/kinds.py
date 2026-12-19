@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from . import assist as _assist
+from . import assist as _assist, pricecheck
 from .base import ToolError, wrap_untrusted
 from .settings import ASSIST_FILE, WORKER_FILE, compact_cards, load_module
 
@@ -202,6 +202,7 @@ class PlatformKind(Kind):
     """The five allow-listed platform actions: ``platforms.preview`` / ``execute`` under the worker's CliLock."""
 
     name = "platform"
+    recheck_always = True
 
     def _env(self):
         worker = load_module("webot_agent_worker", WORKER_FILE)
@@ -217,7 +218,10 @@ class PlatformKind(Kind):
 
     def enter(self, stack, wait, payload=None):
         platforms = self._env()[1]
-        names = platforms.action_cli_names((payload or {}).get("action") or {})
+        action = (payload or {}).get("action") or {}
+        names = set(platforms.action_cli_names(action))
+        if action.get("action") in pricecheck.ACTIONS:
+            names.update(("dy", "wx", "xhs"))
         held = []
         try:
             for name in sorted(names):                  # one global order for the rare multi-platform preview
@@ -330,6 +334,16 @@ class PlatformKind(Kind):
                           + ([f"渠道品 {tail(a['channel_id'])}"] if a.get("channel_id") else []))
 
     def targets(self, payload, run):
+        targets = self._platform_targets(payload, run)
+        # A direct plan and a replacement can create the same coupon, even
+        # if one was requested by account name and one by platform ID.
+        if payload.get("price_check"):
+            buyer = (run or {}).get("buyer_id") or payload["action"]["creator_platform_id"]
+            for row in ((run or {}).get("coupons") or {}).get("make", []):
+                targets.append(f"platform|xhs.coupon|{row['item_id']}:{row['price']}-{row['discount']}|{buyer}")
+        return targets
+
+    def _platform_targets(self, payload, run):
         a = payload["action"]
         creator = str(a.get("creator_platform_id") or "").strip().lower()
         if a["action"] == "xhs.direct_plan" and a.get("items_from"):
@@ -474,6 +488,18 @@ class PlatformKind(Kind):
         idle = _idle_plan(action, block.get("run"))
         if idle:                                        # (2026-12-16: a card whose 「执行」 would write nothing is not made)
             return Preview(False, problems=[safe(idle, ids)])
+        checks, extra = [], {}
+        if action["action"] in pricecheck.ACTIONS:
+            try:
+                checks, problems, extra = pricecheck.audit(self.s, platforms, cfg, catalog, action, block.get("run") or {})
+            except pricecheck.Unclear as exc:
+                problems = [str(exc)]
+            except Exception as exc:
+                problems = [f"取不到完整核价数据（{type(exc).__name__}），请核实平台登录、账号及商品目录"]
+            if problems:
+                return Preview(False, problems=["三平台核价未通过，暂停建定向和配券。"
+                                                "整款补报影响所有达人，须店主单独审批并复核生效后再预览。"
+                                                + "；".join(safe(p, ids) for p in problems + checks)])
         old = self._ledger_block(action)
         if old:
             return Preview(False, problems=[old])
@@ -488,7 +514,7 @@ class PlatformKind(Kind):
         elif action["action"] == "dy.channel_goods":
             effect = "复查后按 9 折建渠道品（长期有效）并绑定她；两步核验才发链接"
         rows = list(platforms.describe(action, entry)) + facts
-        lines = [f"要做的：{platforms.label(action['action'])}"]
+        lines = [f"要做的：{platforms.label(action['action'])}", *checks]
         nick = _nickname(facts)
         if nick:                                    # the id's last 4 characters alone do not say whom this is for
             lines.append(f"  达人：{tail(action.get('creator_platform_id'))}（昵称：{nick}）")
@@ -499,7 +525,7 @@ class PlatformKind(Kind):
         if caveat:
             lines.append("提醒：" + self._compact_declaration(caveat))
         return Preview(True, [safe(line, ids).replace("！", "。")[:400] for line in lines[:400]], block.get("run") or {},
-                       payload={"action": action})
+                       payload={"action": action, **extra})
 
     def execute(self, item, key, say, held):
         worker, platforms, config, cfg, catalog = self._env()
@@ -676,6 +702,7 @@ class OrderKind(_AssistKind):
     """A sample order, a return order, a loan: ``assist.py preview`` then ``create --yes-i-read-this <fingerprint>``."""
 
     name = "order"
+    recheck_always = True
     started = re.compile(r"^开始建", re.M)
     not_written = re.compile(r"^(?:平台|聚水潭)没有建（什么都没写）", re.M)
     refuses = (1,)
@@ -741,7 +768,7 @@ class OrderKind(_AssistKind):
                     section = ""
                     out.append(line)
                 continue
-            if section == "jst" and s.startswith(("收货：", "快递：", "商品：")):
+            if section == "jst" and s.startswith(("收货：", "快递：", "商品：")) and "库存风险" not in s:
                 continue
             # Strip trailing duplicate 「full title」 appended after 「× N」 on hat lines
             line = re.sub(r"(\s+×\s+[0-9]+)\s+「[^」]{4,}」\s*$", r"\1", line)

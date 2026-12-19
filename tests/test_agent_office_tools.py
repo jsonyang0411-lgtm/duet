@@ -10,6 +10,8 @@ import os
 
 import pytest
 
+from portable_fs import make_link
+
 pytest.importorskip("openpyxl")
 pytest.importorskip("pptx")
 pytest.importorskip("PIL")
@@ -171,20 +173,24 @@ def outside(world):
     make_form(folder / "别人的.xlsx")
     make_deck(folder / "别人的.pptx")
     png_file(folder / "别人的.png", 30, 30)
-    (world.ws / "文件" / "链接.xlsx").symlink_to(folder / "别人的.xlsx")
-    (world.ws / "文件" / "链接.pptx").symlink_to(folder / "别人的.pptx")
-    (world.ws / "图片" / "链接.png").symlink_to(folder / "别人的.png")
-    (world.ws / "文件" / "外面").symlink_to(folder, target_is_directory=True)
     world.outside_files = sorted(p.name for p in folder.iterdir())                 # (what must still be all that is there)
     return folder
 
 
-def escapes(outside):
-    return ["../外面/别人的.xlsx", "文件/../../外面/别人的.xlsx", str(outside / "别人的.xlsx"), "文件/链接.xlsx", "文件/外面/别人的.xlsx", "/etc/hosts", "~/x.xlsx"]
-
-
 def test_every_path_argument_of_every_tool_refuses_a_way_out_of_the_work_folder(world, outside):
-    for bad in escapes(outside):
+    check_escapes(world, outside, ["../外面/别人的.xlsx", "文件/../../外面/别人的.xlsx",
+                                   str(outside / "别人的.xlsx"), "/etc/hosts", "~/x.xlsx"])
+
+
+def test_every_tool_refuses_links_outside_the_work_folder(world, outside):
+    for ext in ("xlsx", "pptx", "png"):
+        make_link(world.ws / "文件" / f"链接.{ext}", outside / f"别人的.{ext}")
+    make_link(world.ws / "文件" / "外面", outside)
+    check_escapes(world, outside, ["文件/链接.xlsx", "文件/外面/别人的.xlsx"])
+
+
+def check_escapes(world, outside, paths):
+    for bad in paths:
         sheet = bad
         deck = bad.replace(".xlsx", ".pptx")
         picture = bad.replace(".xlsx", ".png")
@@ -204,17 +210,18 @@ def test_every_path_argument_of_every_tool_refuses_a_way_out_of_the_work_folder(
 
 
 def test_a_symlink_to_a_file_inside_the_work_folder_is_fine(world):
-    (world.ws / "文件" / "同一个.xlsx").symlink_to(world.ws / "文件" / "上播表.xlsx")
+    make_link(world.ws / "文件" / "同一个.xlsx", world.ws / "文件" / "上播表.xlsx")
     assert not world.call("xlsx_read", path="文件/同一个.xlsx").error
 
 
-def test_the_name_of_the_copy_cannot_leave_outbox_and_outbox_itself_cannot_be_a_way_out(world, outside):
+def test_the_name_of_the_copy_cannot_leave_outbox(world, outside):
     got = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="../../../外面/逃", cells=[{"cell": "A6", "value": "x"}])
     assert not got.error and "文件在 outbox/逃.xlsx" in got.text and not (outside / "逃.xlsx").exists()
-    for child in (world.ws / "outbox").iterdir():
-        child.unlink()
-    os.rmdir(str(world.ws / "outbox"))
-    (world.ws / "outbox").symlink_to(outside, target_is_directory=True)
+
+
+def test_outbox_itself_cannot_be_a_way_out(world, outside):
+    (world.ws / "outbox").rmdir()
+    make_link(world.ws / "outbox", outside)
     refused = world.call("xlsx_fill", path="文件/上播表.xlsx", sheet="上播表", out_name="x", cells=[{"cell": "A6", "value": "x"}])
     assert refused.error and "不在工作目录里" in refused.text
     assert sorted(p.name for p in outside.iterdir()) == world.outside_files

@@ -248,6 +248,9 @@ class AgentEvents:
         with self._cond:
             self._conn.executescript(_SCHEMA)
             self._migrate()
+            self._conn.execute("CREATE TABLE IF NOT EXISTS agent_source(id INTEGER PRIMARY KEY, uid TEXT NOT NULL)")
+            self._conn.execute("INSERT OR IGNORE INTO agent_source VALUES(1,lower(hex(randomblob(16))))")
+            self.source_id = self._conn.execute("SELECT uid FROM agent_source WHERE id=1").fetchone()[0]
             self._conn.commit()
             self._housekeeping(force=True)
             row = self._conn.execute("SELECT id, gap, created FROM agent_events WHERE trusted = 0 AND gap IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
@@ -506,6 +509,7 @@ class AgentEvents:
 
     def answer(self, query: dict, client: str = "") -> tuple[int, dict]:
         """``(status, body)`` of a GET /relay/events (see the module's text); long-polls up to ``wait`` seconds."""
+        identity = {"source_id": self.source_id} if query.get("source") == ["1"] else {}
         after = _number(query, "after", 0, 0, 2 ** 62)
         wait = _number(query, "wait", 0.0, 0.0, WAIT_MAX, float)
         limit = _number(query, "limit", LIMIT_DEFAULT, 1, LIMIT_MAX)
@@ -522,7 +526,7 @@ class AgentEvents:
                 last = self._last()
                 if after > last:
                     logger.info("AGENT_MODE: a cursor past the feed's end (reset) for %s", client or "?")
-                    return 200, {"events": [], "last": last, "reset": True, "now": self._clock()}
+                    return 200, {**identity, "events": [], "last": last, "reset": True, "now": self._clock()}
                 rows = self._conn.execute("SELECT id, ref, kind, who, at, n, created, late FROM agent_events WHERE id > ? "
                                           "ORDER BY id LIMIT ?", (after, limit)).fetchall()
                 # what the agent has now seen of the feed is not changed any more
@@ -536,7 +540,7 @@ class AgentEvents:
                         if not event.pop("late"):
                             continue
                         event["late"] = True
-                    body = {"events": events, "last": last, "first": first, "now": self._clock()}
+                    body = {**identity, "events": events, "last": last, "first": first, "now": self._clock()}
                     if after < first - 1:                # (events past its cursor are gone: it must look at its chats again)
                         body["dropped"] = True
                         logger.warning("AGENT_MODE: events %d..%d were deleted before %s fetched them", after + 1, first - 1,

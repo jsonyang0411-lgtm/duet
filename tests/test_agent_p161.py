@@ -148,13 +148,20 @@ def test_low_confidence_retry_is_one_shot_deduplicated_and_bounded(tmp_path, mon
     assert "排队补查" in assist_tools.seen_run(ctx, spec, {}).text
     assert "排队补查" not in assist_tools.seen_run(ctx, spec, {}).text
     calls = []
-    monkeypatch.setattr(sync, "recognise", lambda s, paths, timeout: (calls.append((paths, timeout)) or ("复核", [])))
+    def match(settings, paths, timeout):
+        calls.append((paths, timeout))
+        return [{"n": 1, "candidates": [{"colours": [{"codes": ["ABC-F"]}]}]}]
+
+    monkeypatch.setattr(sync, "_matches", match)
+    job = worker.pending[0]
     worker.replay()
     worker.replay()
-    assert calls == [([str(p.resolve())], 180)] and worker.replies == [("复核", [])]
-    worker.pending = [(0, [(p.name, sheetseen.file_sha(p))], ())]
+    assert calls == [([str(p.resolve())], 180)] and len(worker.reviews) == 1
+    assert "ABC-F" in worker.reviews[0][0]["line"]
+    job.expires = 0
+    worker.pending = [job]
     worker.replay()
-    assert len(calls) == 1 and "未完成" in worker.replies[-1][0]
+    assert len(calls) == 1 and len(worker.reviews) == 1
 
 
 def test_default_sync_waits_twelve_hours_but_manual_and_night_checks_still_run(tmp_path, monkeypatch):

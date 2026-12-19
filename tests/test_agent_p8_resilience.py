@@ -77,7 +77,7 @@ def listed(*rows, **kw):
 
 @pytest.fixture
 def node(tmp_path, monkeypatch):
-    return FakeNode(tmp_path / "mac", monkeypatch)
+    return FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
 
 
 @pytest.fixture

@@ -29,6 +29,8 @@ from test_chat_peek import JPEG, RECORD_TITLE, TOKEN as RELAY_TOKEN, TWIN, a_bur
 from test_chat_peek_tool import bots, clock, db  # noqa: F401  (fixtures)
 from test_new_friends import ME_SENDER
 
+from portable_fs import FILE_MODE
+
 THE_PHONE = "138" "0000" "0000"              # the number in the boss's forwarded record (test_chat_peek's)
 HER_PHONE = "139" "1111" "2222"              # hers
 SHOP_PHONE = "137" "3333" "4444"             # the shop's own (our return-address line)
@@ -137,7 +139,7 @@ def test_a_chat_reads_oldest_first_masks_numbers_saves_pictures_and_marks_nothin
     kept = numbers(pc)
     assert list(kept) == ["〈手机1〉"] and kept["〈手机1〉"]["value"] == THE_PHONE
     assert kept["〈手机1〉"]["seen"][0]["who"] == HER_NAME and kept["〈手机1〉"]["seen"][0]["via"] == BOSS_NAME
-    assert stat.S_IMODE(os.stat(pc.home / "assistant" / "numbers.json").st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(pc.home / "assistant" / "numbers.json").st_mode) == FILE_MODE
     assert bot_state(bot, db) == before
 
 

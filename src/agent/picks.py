@@ -38,8 +38,7 @@ VERBS = {"return": "退样", "sample": "认款"}
 PICTURES_MAX = 24
 CHOICES_MAX = 52
 DECISION_MARK = "【需拍板"
-BARE_ALL = ("  （店主只回了「全对」，没说退样还是认款：程序当成是在回上面这张单；要是他其实是在回你刚问他的别的事，"
-            "以上下文为准，拿不准就问他一句）")
+BARE_ALL = "  （店主只回了「全对」，没说退样还是认款，只适用于上面这张单的首选，不能当成批准执行。）"
 DECISION_CHARS = 1200
 
 _FULL = str.maketrans("０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ　，、",
@@ -225,18 +224,19 @@ def clean_picks(value: Any) -> List[Dict[str, Any]]:
         if m is None:
             continue
         out.append({"id": _text(e["id"], 16), "kind": m["kind"], "chat_ref": _text(e.get("chat_ref"), 64),
-                    "creator": m["creator"], "map": m, "at": _at(e["at"]), "sheet": _sheet(e.get("sheet"))})
+                    "task": _text(e.get("task"), 64), "creator": m["creator"], "map": m, "at": _at(e["at"]), "sheet": _sheet(e.get("sheet"))})
     return out[-PICKS_KEPT:]
 
 
-def remember(state: dict, m: Dict[str, Any], *, chat_ref: str = "", now: Optional[float] = None, sheet: str = "") -> str:
+def remember(state: dict, m: Dict[str, Any], *, chat_ref: str = "", now: Optional[float] = None, sheet: str = "",
+             task: str = "") -> str:
     """Keep a sent sheet's map (``state["pending_picks"]``): its id.  The same map sent again moves to the end.  ``sheet``
     (P14): the sheet's file, for the approval console's picture."""
     now = time.time() if now is None else float(now)
-    pid = hashlib.sha256(json.dumps(m, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    pid = hashlib.sha256(json.dumps([chat_ref, task, m], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
     kept = [e for e in clean_picks(state.get("pending_picks")) if e["id"] != pid]
     kept.append({"id": pid, "kind": m["kind"], "chat_ref": _text(chat_ref, 64), "creator": m["creator"], "map": m,
-                 "at": now, "sheet": _sheet(str(sheet) if sheet else "")})
+                 "task": task, "at": now, "sheet": _sheet(str(sheet) if sheet else "")})
     state["pending_picks"] = kept[-PICKS_KEPT:]
     return pid
 
@@ -305,7 +305,7 @@ def expand(state: dict, parsed: Tuple[Optional[str], Any], words: str, *, window
             + (f"，达人{framed(m['creator'])}" if m["creator"] else "")
             + (f"，聊天 {entry['chat_ref']}" if entry["chat_ref"] else "")
             + "：这是店主认过的，照它办，不用再问是哪几顶）")
-    lines = [head]
+    lines = [head + "只确认本单明示的图与编码，不推断其他图、尺码或数量，建单和发送仍须另行审批。"]
     for n, letter in chosen:
         lines.append(f"  第 {n} 张图 {m['pictures'][n]} → {letter}：{said_of(letters_of(m, n)[letter])}")
     left = [n for n in sorted(m["pictures"], key=int) if n not in {c[0] for c in chosen}]
@@ -323,7 +323,16 @@ def confirmed_codes(entry: Dict[str, Any], parsed: Tuple[Optional[str], Any]) ->
     chosen, why = chosen_of(m, parsed[1])
     if why:
         return {}
-    return {m["shas"][n]: letters_of(m, n)[letter]["code"] for n, letter in chosen if n in m["shas"]}
+    codes = {}
+    for n, letter in chosen:
+        if n in m["shas"]:
+            codes.setdefault(m["shas"][n], set()).add(letters_of(m, n)[letter]["code"])
+    return {sha: next(iter(group)) for sha, group in codes.items() if len(group) == 1}
+
+
+def scope(entry):
+    ref = entry.get("task") or entry["chat_ref"]
+    return ref if entry["kind"] == "sample" else "return:" + ref
 
 
 # ── decision cards ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -336,14 +345,20 @@ def clean_decisions(value: Any) -> List[Dict[str, Any]]:
     out = []
     for e in value if isinstance(value, list) else []:
         if isinstance(e, dict) and isinstance(e.get("text"), str) and e["text"].strip() and _at(e.get("at")) is not None:
-            out.append({"text": e["text"][:DECISION_CHARS], "at": _at(e["at"]), "done": e.get("done") is True})
+            row = {"text": e["text"][:DECISION_CHARS], "at": _at(e["at"]), "done": e.get("done") is True}
+            if isinstance(e.get("shas"), list) and isinstance(e.get("scope"), str):
+                row.update(scope=_text(e["scope"], 64), shas=[s for s in e["shas"][:PICTURES_MAX]
+                                                              if isinstance(s, str) and re.fullmatch("[a-f0-9]{64}", s)])
+            out.append(row)
     return out[-DECISIONS_KEPT:]
 
 
-def remember_decision(state: dict, text: str, now: Optional[float] = None) -> None:
+def remember_decision(state: dict, text: str, now: Optional[float] = None, *, scope="", shas=()) -> None:
     now = time.time() if now is None else float(now)
     kept = clean_decisions(state.get("decisions"))
     kept.append({"text": text.strip()[:DECISION_CHARS], "at": now, "done": False})
+    if shas:
+        kept[-1].update(scope=scope, shas=list(shas))
     state["decisions"] = kept[-DECISIONS_KEPT:]
 
 
@@ -380,7 +395,7 @@ def decision_rows(text: str) -> List[Dict[str, Any]]:
 
 
 def anchor(state: dict, answer: Any, words: str, *, window: float, now: Optional[float] = None,
-           at: Optional[float] = None) -> Tuple[str, str]:
+           at: Optional[float] = None, settings=None) -> Tuple[str, str]:
     """``(what the model reads, "")`` when exactly one decision card waits (his line goes with it, and the card is marked
     answered); ``("", what he is told)`` when his 「1B 2A」 names an option that card does not have; ``("", "")`` when no
     card or several wait (his words then go on as they are).  ``at`` (P14): the one card the console showed him (its time),
@@ -400,10 +415,13 @@ def anchor(state: dict, answer: Any, words: str, *, window: float, now: Optional
         bad = [f"{n}{letter}" for n, letter in answer if not (int(n) <= len(options) and letter in options[int(n) - 1])]
         if bad:
             return "", f"那张决策卡上没有 {'、'.join(bad)}：这句没有照办，请照卡上的序号和字母回（比如「1A」）。"
+    if settings is not None and card.get("shas") and answer == "follow":
+        from . import sheetseen
+        sheetseen.handled(settings, card["scope"], card["shas"], now)
     card["done"] = True
     state["decisions"] = kept
     when = time.strftime("%m-%d %H:%M", time.localtime(card["at"]))
     head = ("店主照推荐办（每一条都选卡上标「推荐」的那个）" if answer == "follow"
             else "店主选了：" + "，".join(f"第 {n} 条选 {letter}" for n, letter in answer) + "（没说的条照推荐）")
     return (f"（程序：店主这句是在回 {when} 发给他的那张决策卡，{head}。照他选的办，不用再问是哪件事；"
-            f"要对外做的仍然先提议）\n{wrap_untrusted(card['text'])}\n店主原话：{words.strip()}"), ""
+            f"只选方案，未确认图片、规格或授权执行。要对外做的仍然先提议）\n{wrap_untrusted(card['text'])}\n店主原话：{words.strip()}"), ""

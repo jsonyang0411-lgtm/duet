@@ -28,6 +28,8 @@ from src.relay.store import RelayStore
 from src.wechat import media, wcdb_backend
 from src.wechat.window_controller import SendRefused
 
+from portable_fs import DIR_MODE, FILE_MODE
+
 TOKEN = "t" * 32
 ADMIN = "wxid_admin_test"
 HER = "wxid_creator01"
@@ -601,7 +603,7 @@ def test_the_text_of_a_send_that_is_over_is_not_kept_but_the_row_is(d):
     import sqlite3
     row = sqlite3.connect(d.tmp_path / "data" / "agent_send.db").execute("SELECT text, status FROM agent_sends").fetchone()
     assert row == ("", "sent")
-    assert oct(stat.S_IMODE(os.stat(d.tmp_path / "data" / "agent_send.db").st_mode)) == "0o600"
+    assert stat.S_IMODE(os.stat(d.tmp_path / "data" / "agent_send.db").st_mode) == FILE_MODE
 
 
 # ── uploads ───────────────────────────────────────────────────────────────
@@ -614,8 +616,8 @@ def test_an_upload_is_kept_private_used_in_one_send_only_and_deleted_after_it(d)
     folder = d.tmp_path / "data" / "agent_send_uploads" / body["upload_id"]
     [kept] = list(folder.iterdir())
     assert kept.name == "图 1.png" and kept.read_bytes() == PNG
-    assert oct(stat.S_IMODE(os.stat(kept).st_mode)) == "0o600"
-    assert oct(stat.S_IMODE(os.stat(folder).st_mode)) == "0o700"
+    assert stat.S_IMODE(os.stat(kept).st_mode) == FILE_MODE
+    assert stat.S_IMODE(os.stat(folder).st_mode) == DIR_MODE
     assert d.post("one", d.ref(), uploads=[body["upload_id"]])[0] == 202
     status, answer = d.post("two", d.ref(GROUP), uploads=[body["upload_id"]])      # used by another send
     assert (status, answer["error"]) == (400, "bad upload")

@@ -50,6 +50,7 @@ class FakeRelay:
         self.images = {}                                      # (ref, line id) -> (bytes, content type, version)
         self.files = {}                                       # (ref, line id) -> (bytes, file name, content type) | "unproven" | "toobig" ("chat_file:1")
         self.file_route = True                                # False: an older bot with no /relay/chat/file (a plain 404)
+        self.source_id = "a" * 32
         self.events, self.last, self.first = [], 0, None
         self.clock = None                                     # the bot's clock is this (a Clock) plus ``bot_offset``; None: a fixed time
         self.bot_offset = 0.0                                 # (the bot's computer may be hours away from the one the agent runs on: nothing may depend on it)
@@ -168,7 +169,10 @@ class FakeRelay:
             return (query.get(key) or [default])[0]
 
         if method == "GET" and path == "/relay/health":
-            return 200, {"ok": True, "features": list(self.features), "agent": {"admin_ref": self.admin_ref, "last_poll_at": 1.0}}, None, ()
+            agent = {"admin_ref": self.admin_ref, "last_poll_at": 1.0}
+            if one("source") == "1" and self.source_id:
+                agent["source_id"] = self.source_id
+            return 200, {"ok": True, "features": list(self.features), "agent": agent}, None, ()
         if method == "GET" and path == "/relay/chats":
             q = one("q")
             found = [c for c in self.chats.values() if q in c["name"]][: int(one("limit", "20"))]
@@ -198,6 +202,8 @@ class FakeRelay:
         if method == "GET" and path == "/relay/events":
             after = int(one("after", "0"))
             now = {"now": self.bot_now()} if self.serves_clock else {}
+            if self.source_id:
+                now["source_id"] = self.source_id
             if after > self.last:
                 return 200, {"events": [], "last": self.last, "reset": True, **now}, None, ()
             rows = [e if self.serves_clock else {k: v for k, v in e.items() if k not in ("created", "late")}

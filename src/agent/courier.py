@@ -1,23 +1,4 @@
-"""Which courier a sample order takes when nobody named one (P8.6): ``agent.sample_logistics`` of config.json.
-
-    creator's platform            tier      default
-    抖音, a core / high-sales one   dy_vip    "" (the same as ``dy``): the operator writes 聚水潭's code of 「顺丰配送」 (air) here
-    抖音, anyone else              dy        SF   (聚水潭's 「顺丰速运」)
-    小红书                         xhs       ZTO  (中通)
-    anything else                 default   ZTO
-
-A 抖音 creator is ``dy_vip`` when one of these holds (the first that does is the reason shown on the card):
-
-* her account, or a name / alias of her dossier, is in ``dy_vip_accounts`` (this machine's config.json only: no creator's
-  name is ever written in this repository);
-* the note of her dossier, or a 备注 / 偏好 fact that she herself did not say, has one of ``dy_vip_tags``;
-* ``dy_vip_min_sales`` is above 0 and this session's ``site_tier_check`` read sales of at least that for her account.
-
-``platforms.jst_logistics`` (the couriers this machine may use at all; the order's preview refuses any other) stays the last
-word: a tier whose code is not listed there falls back to the next one (``dy_vip`` → ``dy`` → ``default``), and when none
-is listed nothing is chosen: the order goes as before, with the first courier of that list.  Nothing here writes, reads a
-platform or asks a model: ``choose`` reads the settings and, read only, the dossiers.
-"""
+"""P19. Select one service only. A missing service keeps the draft out of execution."""
 
 from __future__ import annotations
 
@@ -28,7 +9,7 @@ from .settings import SAMPLE_TIERS, sample_logistics_of
 
 TIER_WORDS = {"dy_vip": "抖音高销量 / 核心达人", "dy": "抖音普通带货达人", "xhs": "小红书达人", "default": "兜底默认"}
 OWN_WHO = ("店主", "老板", "我们", "旧系统")      # whose words in a dossier count for a tag (never what she or her side said of herself)
-_CHAIN = {"dy_vip": ("dy_vip", "dy", "default"), "dy": ("dy", "default"), "xhs": ("xhs", "default"), "default": ("default",)}
+SERVICES = {"SF.DIANSHNAG": "顺丰速运电商", "SF": "顺丰配送", "ZTO": "中通"}
 
 
 def _fold(text: Any) -> str:
@@ -97,7 +78,7 @@ def defaults(settings: Any) -> List[str]:
 
 def choose(settings: Any, platform: str, creator: str = "", sales: Optional[float] = None) -> Tuple[str, str]:
     """``(the courier's code, the line for the card)`` for a sample order nobody named a courier for; ``("", line)`` when no
-    configured courier is one this machine may use (the order then goes with the first of ``platforms.jst_logistics``)."""
+    matching service is available."""
     cfg = sample_logistics_of(settings)
     why = ""
     if platform == "dy":
@@ -107,12 +88,11 @@ def choose(settings: Any, platform: str, creator: str = "", sales: Optional[floa
         tier = "xhs" if platform == "xhs" else "default"
     allowed = allowed_codes(settings)
     who = TIER_WORDS[tier] + (f"（{why}）" if why else "")
-    passed: List[str] = []
-    for step in _CHAIN[tier]:
-        code = cfg[step]
-        if code and (not allowed or code in allowed):
-            via = "" if step == tier else f"；{'、'.join(passed)}，按「{TIER_WORDS[step]}」的"
-            return code, f"快递选定：{code}（没写 logistics，程序按 agent.sample_logistics 选的：{who}{via}）"
-        passed.append(f"{step} 没配" if not code else f"{step} 的 {code} 不在 platforms.jst_logistics 里")
-    first = allowed[0] if allowed else "?"
-    return "", (f"快递选定：{first}（没写 logistics；{who}，但 {'、'.join(passed)}：按原来的规矩用 platforms.jst_logistics 的第一个）")
+    code = cfg[tier]
+    expected = {"dy": "SF.DIANSHNAG", "dy_vip": "SF", "xhs": "ZTO", "default": "ZTO"}[tier]
+    if not code or code != expected and code in SERVICES:
+        return "", f"{who} 旧配置 {tier}={code or '空'}，当前规则 {expected}（{SERVICES[expected]}）。请确认本单服务，未改配置"
+    name = SERVICES.get(code, "自定义服务")
+    if (allowed or "jst_logistics" in ((getattr(settings, "config", {}) or {}).get("platforms") or {})) and code not in allowed:
+        return "", f"{who} 缺少 {code}（{name}），请核对 platforms.jst_logistics，不自动换快递"
+    return code, f"快递选定：{code}（{name}，按 agent.sample_logistics 选的：{who}）"

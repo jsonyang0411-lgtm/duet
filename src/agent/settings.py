@@ -5,6 +5,7 @@
                    "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                    "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": "",
                    "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30, "stream": true, "stream_idle_sec": 60},
+      "readonly_browser": {"allowed_domains": []},  # P18: exact public hostnames, empty disables web reads
       "max_steps": 40,            # model requests in one turn of the operator
       "workspace": "",            # the work folder; empty = <home>/agent/workspace
       "preview_minutes": 30,      # how long a proposal may wait for 「执行」
@@ -45,10 +46,10 @@
       "return_address": "",            # P8.6: the shop's official return address as it is typed to a creator (this machine only);
                                   # propose_wechat_send(append_return_address=true) puts it after the reply.  A mobile number
                                   # written in it counts as one of ``own_public_phones``
-      "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
+      "sample_logistics": {"dy_vip": "SF", "dy": "SF.DIANSHNAG", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                            "dy_vip_tags": ["核心达人", …], "dy_vip_accounts": []},
                                   # P8.6: the courier of a sample order nobody named one for (courier.py): 抖音 core creators
-                                  # (``dy_vip``; "" = the same as ``dy``), other 抖音 creators, 小红书 creators, anything else.
+                                  # (``dy_vip``; "" requires confirmation), other 抖音 creators, 小红书 creators, anything else.
                                   # A creator is ``dy_vip`` when her account / name is in ``dy_vip_accounts``, a note of her dossier
                                   # has one of ``dy_vip_tags``, or (``dy_vip_min_sales`` > 0) this session's site_tier_check read
                                   # sales of at least that.  A code that ``platforms.jst_logistics`` does not list is never chosen
@@ -83,8 +84,8 @@
                  "render_sec": 120, "native": true},
                                   # P13: what the critic checks: a picture smaller than ``min_picture_px`` on its short side, a
                                   # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
-                                  # ``commission_pct`` %, a 现货 under ``min_stock`` / repeated / a round ten (0 = no stock
-                                  # check); ``native``: LibreOffice renders the review pictures when it is installed
+                                  # ``commission_pct`` %, zero and unknown quantities (``min_stock`` is legacy only)
+                                  # ``native``: LibreOffice renders the review pictures when it is installed
       "router": {"enabled": true, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                  "deep_words": [], "fast_max_chars": 40},
                                   # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
@@ -181,7 +182,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0,
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
             "own_public_phones": [], "return_address": "", "rate_requeue_sec": [60.0, 120.0], "rate_requeue_max": 10,
-            "sample_logistics": {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
+            "sample_logistics": {"dy_vip": "SF", "dy": "SF.DIANSHNAG", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                  "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
             # P10 (typed fields too)
             "hat_auto_refresh": True, "hat_sync_minutes": 720, "hat_sync_gap_sec": 4, "ships_fast_path": True, "suppress_stale_on_again": True,
@@ -195,6 +196,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
                        "render_sec": 120.0, "native": True},
             "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
+            "readonly_browser": {"allowed_domains": []},
             "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
                          "cooldown_hours": 24, "daily_limit": 10, "try_followup_hours": 48,
                          "try_until_hours": 72, "return_remind_days": 14, "review_hours": 48,
@@ -312,6 +314,7 @@ class Settings:
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
     critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
     router: Dict[str, Any] = field(default_factory=lambda: router_of(None))     # P13 router.py: the fast / deep tracks of a look
+    readonly_browser: Dict[str, list] = field(default_factory=lambda: {"allowed_domains": []})
     pipeline: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["pipeline"]))
     trust: Dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["trust"]))
     memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
@@ -567,7 +570,7 @@ def check_sample_logistics(section: Any, platforms_section: Any = None) -> None:
         if code == "" and tier == "dy_vip":
             continue
         if not isinstance(code, str) or not _COURIER.match(code):
-            raise SettingsError(f"{where}.{tier} 要写聚水潭的快递代码（比如 SF、ZTO）" + ("，或者留空（跟 dy 一样）" if tier == "dy_vip" else ""))
+            raise SettingsError(f"{where}.{tier} 要写聚水潭的快递代码（比如 SF、ZTO）" + ("，或者留空（先核对服务）" if tier == "dy_vip" else ""))
         if allowed and code.upper() not in allowed:
             raise SettingsError(f"{where}.{tier} 写的 {code} 不在 platforms.jst_logistics 里（{'、'.join(sorted(allowed))}）：两边要对得上")
     sales = section.get("dy_vip_min_sales")
@@ -719,6 +722,22 @@ def trust_config(section: Any) -> Dict[str, int]:
     if cfg["window"] < cfg["min_samples"]:
         raise SettingsError("config.json 的 agent.trust.window 不得小于 min_samples")
     return cfg
+
+
+def browser_config(section: Any) -> Dict[str, list]:
+    if not isinstance(section, dict) or set(section) - {"allowed_domains"}:
+        raise SettingsError("agent.readonly_browser 只能设置 allowed_domains")
+    hosts = section.get("allowed_domains", [])
+    if not isinstance(hosts, list) or len(hosts) > 64:
+        raise SettingsError("agent.readonly_browser.allowed_domains 要是最多 64 个完整域名的列表")
+    result = []
+    for host in hosts:
+        if not isinstance(host, str) or len(host) > 253 or not re.fullmatch(
+                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host, re.I | re.ASCII
+        ) or host.lower().endswith((".localhost", ".local", ".internal", ".lan", ".home", ".arpa")):
+            raise SettingsError("agent.readonly_browser.allowed_domains 只接受完整公网域名，不填网址、通配符或 IP")
+        result.append(host.lower())
+    return {"allowed_domains": list(dict.fromkeys(result))}
 
 
 def pipeline_config(section: Any) -> Dict[str, Any]:
@@ -948,6 +967,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
                                 "critic_max_retries"),
         critic={**CRITIC_DEFAULTS, **(critic or {})},
         router={k: (list(v) if isinstance(v, list) else v) for k, v in {**ROUTER_DEFAULTS, **(router or {})}.items()},
+        readonly_browser=browser_config(section.get("readonly_browser", {})),
         pipeline=pipeline_config(section.get("pipeline", {})),
         trust=trust_config(section.get("trust", {})),
         memory=memory_config(section.get("memory", {})),

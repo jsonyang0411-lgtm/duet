@@ -24,6 +24,8 @@ from src.agent.base import Ctx, Registry
 from src.agent.tools import platform_tools
 from src.prm import generic
 
+from portable_fs import FILE_MODE
+
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = "4000000000000001"
 ACCOUNT = "test_dy_0427"
@@ -31,7 +33,7 @@ ACCOUNT = "test_dy_0427"
 
 @pytest.fixture
 def node(tmp_path, monkeypatch):
-    return FakeNode(tmp_path / "mac", monkeypatch)
+    return FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
 
 
 @pytest.fixture
@@ -172,7 +174,7 @@ def test_the_reads_of_a_turn_have_a_job_of_their_own_with_a_budget_and_a_private
     for _ in range(generic.READS_PER_JOB):
         assert not read(box, "catalog", platform="dy").error
     path = generic.log_path(box.settings.home, first)
-    assert path.exists() and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert path.exists() and stat.S_IMODE(path.stat().st_mode) == FILE_MODE
     assert len(generic.log_entries(box.settings.home, first)) == generic.READS_PER_JOB
     over = read(box, "catalog", platform="dy")
     assert over.error and "最多查 8 次" in over.text

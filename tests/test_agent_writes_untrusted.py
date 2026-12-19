@@ -102,7 +102,7 @@ def test_a_refused_doc_dry_run_comes_back_as_an_untrusted_error(tmp_path, monkey
 
 
 def test_a_refused_platform_preview_comes_back_as_an_untrusted_error(tmp_path, monkeypatch):
-    node = FakeNode(tmp_path / "mac", monkeypatch)
+    node = FakeNode(tmp_path / "mac", monkeypatch, python_cli=True)
     env = Env(tmp_path, monkeypatch, node.settings()["platforms"])
     node.rules([rule(["promotion-strategy-create-designated"], dy_designated_preview(), execute=False)])
     out = env.call("propose_platform_action", designated(rate=31))                       # over the 30 % cap: refused

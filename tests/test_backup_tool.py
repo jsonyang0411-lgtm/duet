@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from portable_fs import make_link
+
 from src.prm.store import PrmStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -237,7 +239,7 @@ def test_a_backup_holds_every_part_with_chinese_names_and_its_manifest_counts(wo
         info = zf.getinfo("workspace/kb/合作政策.md")
         assert info.flag_bits & 0x800                      # the name is marked UTF-8
         assert zf.read("workspace/kb/合作政策.md").decode("utf-8") == KB_TEXT
-        assert zf.read("workspace/.prm_db").decode() == world.db_id + "\n"
+        assert zf.read("workspace/.prm_db") == (world.ws / ".prm_db").read_bytes()
         assert zf.getinfo("workspace/inbox/job-9/图片.jpg").compress_type == zipfile.ZIP_STORED
     m = manifest_of(path)
     assert m["complete"] is True and m["problems"] == [] and m["zip"] == "webot-backup-20261120-043000.zip"
@@ -300,8 +302,8 @@ def test_what_is_left_out_stays_out_and_the_manifest_says_why(world):
 
 def test_a_link_inside_a_part_is_not_followed(world):
     outside = write(world.base / "elsewhere" / "secret.md", "外面的")
-    os.symlink(str(outside.parent), str(world.ws / "kb" / "linked"))
-    os.symlink(str(outside), str(world.ws / "deals" / "3.md"))
+    make_link(world.ws / "kb" / "linked", outside.parent)
+    make_link(world.ws / "deals" / "3.md", outside)
     assert world.run() == 0
     names = names_of(world.zip_path())
     assert not [n for n in names if "linked" in n or n.endswith("/3.md")]
@@ -865,8 +867,12 @@ def test_restore_unpacks_into_an_empty_folder_with_its_steps(world):
     assert "合作单 3 张（最大 3 号）" in doc and "一共 3 张、最大的是 3 号" in doc
     assert "先改名留着" in doc and "什么都还没放回去" in doc and "用完" not in doc.split("\n")[0]
     assert f"`{world.ws / 'kb'}`" in doc and f"`{world.data / 'prm.db'}`" in doc
-    assert f"cp -Rp \"{target / 'workspace' / 'kb'}\" \"{world.ws / 'kb'}\"" in doc
-    assert f"mv \"{world.data / 'prm.db-wal'}\"" in doc
+    if os.name == "nt":
+        assert f'robocopy "{target / "workspace" / "kb"}" "{world.ws / "kb"}" /E' in doc
+        assert f'ren "{world.data / "prm.db-wal"}" "prm.db-wal.old-20261120"' in doc
+    else:
+        assert f"cp -Rp \"{target / 'workspace' / 'kb'}\" \"{world.ws / 'kb'}\"" in doc
+        assert f"mv \"{world.data / 'prm.db-wal'}\"" in doc
     assert "worker.py --check --kinds prm" in doc and "`relay/platform/hat-index/`：帽子图库" in doc
     assert SECRET not in doc and KB_TEXT not in doc
     if os.name != "nt":

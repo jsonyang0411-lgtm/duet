@@ -119,8 +119,8 @@ class Relay:
         raise RelayError(_said(status, parsed), status, parsed)
 
     # ── reads ──
-    def health(self) -> dict:
-        return self._json("GET", "/relay/health")
+    def health(self, *, source: bool = False) -> dict:
+        return self._json("GET", "/relay/health" + ("?source=1" if source else ""))
 
     def chats(self, q: str = "", limit: int = 20) -> List[dict]:
         found = self._json("GET", "/relay/chats?" + urllib.parse.urlencode({"q": q, "limit": limit})).get("chats")
@@ -175,7 +175,7 @@ class Relay:
         raise RelayError(_said(status, body), status, body)
 
     def events(self, after: int, wait: float = 0.0, limit: int = 100) -> dict:
-        query = {"after": int(after), "wait": f"{max(0.0, min(25.0, float(wait))):g}", "limit": limit}
+        query = {"source": 1, "after": int(after), "wait": f"{max(0.0, min(25.0, float(wait))):g}", "limit": limit}
         return self._json("GET", "/relay/events?" + urllib.parse.urlencode(query), timeout=float(wait) + 15.0)
 
     # ── the send door ──

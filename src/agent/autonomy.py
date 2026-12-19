@@ -61,6 +61,7 @@ WHY = {
     "spec_unreadable": "单子文件读不了", "sample_off": "寄样单没开自动", "return_off": "退样单没开自动", "platform_off": "平台动作没开自动",
     "sample_risk": "达人连续持样未播或无法核实风险，须人工审批",
     "order_kind": "认不出是哪一种单", "commission_over": "佣金超过自动上限", "commission_unknown": "佣金比例读不出",
+    "price_check": "三平台到手价和优惠期限须店主核对",
     "custom_terms": "带了自定的价格 / 库存 / 折扣", "site_review": "选款网站的提交先给你看", "ships_off": "发货通知没开自动",
     "campaign": "建好的渠道品还要报大促（立减），先给你看",
 }
@@ -180,6 +181,8 @@ def _order_why(settings: Any, eff: dict, it: dict) -> str:
 
 
 def _platform_why(eff: dict, it: dict) -> str:
+    if (it.get("payload") or {}).get("price_check"):
+        return "price_check"
     cfg = eff["allow_auto_platform"]
     action = (it.get("payload") or {}).get("action")
     action = action if isinstance(action, dict) else {}

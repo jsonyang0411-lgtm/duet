@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from portable_fs import make_link
+
 from src.agent import assist as agent_assist
 from src.agent import llm, loop, readcache
 from src.agent import settings as agent_settings
@@ -604,12 +606,14 @@ def test_a_cut_into_more_than_four_shows_four_and_names_the_rest_for_one_view(re
     assert [p.name for p in rest.images] == names[4:]
 
 
-def test_only_real_pieces_inside_the_work_folder_are_attached(registry, ctx, run, tmp_path):
+@pytest.mark.parametrize("with_link", [False, True])
+def test_only_real_pieces_inside_the_work_folder_are_attached(registry, ctx, run, tmp_path, with_link):
     picture(ctx, "拼图.png")
     picture(ctx, "拼图-切-1.jpg")
     outside = tmp_path / "别处-切-1.jpg"
     outside.write_bytes(png_bytes())
-    (Path(ctx.workspace) / "图片" / "连出去-切-1.jpg").symlink_to(outside)
+    if with_link:
+        make_link(Path(ctx.workspace) / "图片" / "连出去-切-1.jpg", outside)
     run.answer = (0, cut_text(["拼图-切-1.jpg", "没有这张-切-2.jpg", "../../../别处-切-1.jpg", "连出去-切-1.jpg"]), "")
     got = registry.call(ctx, "picture_cut", {"picture": "图片/拼图.png", "box": [0, 0, 1, 1]})
     assert [p.name for p in got.images] == ["拼图-切-1.jpg"]

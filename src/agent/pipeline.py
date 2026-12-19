@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS deal_orders(no TEXT PRIMARY KEY, deal INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS deal_events(key TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS deal_notices(key TEXT PRIMARY KEY, at REAL NOT NULL, kind TEXT, creator INTEGER);
 CREATE TABLE IF NOT EXISTS deal_tickets(id INTEGER PRIMARY KEY AUTOINCREMENT, deal INTEGER UNIQUE, at REAL, version REAL);
+CREATE TABLE IF NOT EXISTS deal_alerts(key TEXT PRIMARY KEY, deal INTEGER, scene TEXT, issue TEXT, severity TEXT,
+ created REAL, delivered REAL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS scene_revisions(deal INTEGER, live_at REAL, recorded REAL, net REAL, cost REAL);
 CREATE TABLE IF NOT EXISTS deal_labels(creator INTEGER PRIMARY KEY, risk INTEGER DEFAULT 0, vip INTEGER DEFAULT 0);
 """
 
@@ -99,6 +102,10 @@ class Deals:
         self.db = self.store.db
         self.db.executescript(SCHEMA)
         with self.db:
+            columns = {r[1] for r in self.db.execute("PRAGMA table_info(deals)")}
+            for name, spec in (("shipped_codes", "TEXT DEFAULT '[]'"), ("return_pending", "INTEGER DEFAULT 0")):
+                if name not in columns:
+                    self.db.execute(f"ALTER TABLE deals ADD COLUMN {name} {spec}")
             self.db.execute("INSERT OR IGNORE INTO deal_events VALUES('start',?)", (clock(),))
         self.start = self.db.execute("SELECT at FROM deal_events WHERE key='start'").fetchone()[0]
 
@@ -218,8 +225,10 @@ class Deals:
         want = "trying" if signed_at else "in_transit" if status == "SENT" else "sampling"
         if list(STAGES).index(stage) < list(STAGES).index(want):
             stage = want
-        self.update(row, stage=stage, signed_at=signed_at, order_nos=json.dumps([no]),
-                    selected_codes=json.dumps(codes(order.get("codes", []))) if order.get("codes") else row["selected_codes"])
+        packed = json.dumps(codes(order.get("codes", [])))
+        shipped = packed if status in ("SENT", "SIGNED") and order.get("codes") else row["shipped_codes"]
+        self.update(row, stage=stage, signed_at=signed_at, order_nos=json.dumps([no]), shipped_codes=shipped,
+                    selected_codes=packed if row["selected_codes"] == "[]" else row["selected_codes"])
 
     def chat(self, ref, lines):
         for line in sorted(lines, key=lambda x: x.get("at") or 0):
@@ -301,7 +310,10 @@ class Deals:
                              account, at)
         for row in matching:
             # JST returns do not identify the original order. Freeze reminders on ambiguous matches too.
-            self.update(row, stage="returning", overdue=0, owner_notes="多单待核对" if len(matching) > 1 else "退样待仓库核收")
+            if len(matching) > 1 or row["live_date"] or row["return_pending"]:
+                self.update(row, return_pending=1, overdue=0, owner_notes="退样原单待核对")
+            else:
+                self.update(row, stage="returning", overdue=0, owner_notes="退样待仓库核收")
 
 
 def command(text):
@@ -326,7 +338,7 @@ def eligible(row, cfg, action, now):
     if action == "try":
         return (not row["tried"] and row["progress_at"] < row["signed_at"]
                 and cfg["try_followup_hours"] * HOUR <= elapsed <= cfg["try_until_hours"] * HOUR)
-    return not row["reminded"] and elapsed >= cfg["return_remind_days"] * DAY
+    return not row.get("return_pending") and not row["reminded"] and elapsed >= cfg["return_remind_days"] * DAY
 
 
 def guard(settings, payload, relay, now):
@@ -345,7 +357,7 @@ def guard(settings, payload, relay, now):
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
             row = db.execute("SELECT * FROM deals WHERE id=?", (meta["deal"],)).fetchone()
-            if (not row or row["stage"] != "trying" or row["live_date"] or row["updated_at"] != meta["version"] or
+            if (not row or row["return_pending"] or row["stage"] != "trying" or row["live_date"] or row["updated_at"] != meta["version"] or
                     now > meta["expires"] or dossier.linked_creator_ids(path, payload["ref"]) != [row["creator_id"]] or
                     dossier.creator_of_account(path, row["account"]) != row["creator_id"]):
                 return "跟进已过期或合作状态有变化"

@@ -244,8 +244,15 @@ class Scheduler:
             args.append(float(deliver_at))
         return self._q(f"UPDATE scheduled_sends SET {', '.join(sets)} WHERE id = ? AND state = ?", *args, int(row_id), was)[0] == 1
 
-    def claim(self, row_id: int, *, require_trust: bool = False) -> bool:
+    def claim(self, row_id: int, *, require_trust: bool = False, versions=None) -> bool:
         """``pending`` -> ``sending``, committed BEFORE the bot is given the message: a row is handed over by one caller only."""
+        if versions:
+            from .requirements import version
+            with self._lock, self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                if any(version(self._db, src) != rev for src, rev in versions.items()):
+                    return False
+                return self.claim(row_id, require_trust=require_trust)
         if require_trust:
             return self._q("UPDATE scheduled_sends SET state=?,updated_at=? WHERE id=? AND state=? AND EXISTS "
                            "(SELECT 1 FROM trust_attempts a JOIN trust_levels l ON l.unit=a.unit "

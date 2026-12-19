@@ -359,7 +359,7 @@ def test_a_number_with_two_readings_is_refused_with_both_ways_to_write_it(d):
 
 def test_a_reply_that_quotes_the_card_takes_compact_items_and_ranges(d):
     quote = f"{CARD_MARK}\n确认卡 #5001（4 项；…）"
-    assert watch.resolve_quoted_approval("执行1234", quote) == "执行 5001 的 1234"
+    assert watch.resolve_quoted_approval("执行1234", quote) is None
     assert watch.resolve_quoted_approval("发1-4", quote) == "执行 5001 的 1-4"
     assert watch.resolve_quoted_approval("发 1～4。", quote) == "执行 5001 的 1-4"
     assert watch.resolve_quoted_approval("只执行第1到第3条", quote) == "执行 5001 的 1-3"
@@ -370,13 +370,15 @@ def test_a_reply_that_quotes_the_card_takes_compact_items_and_ranges(d):
     assert watch.resolve_quoted_approval("执行1234", "执行 5001 的 1234") is None          # (not a card CODE sent)
     texts = card_of(d, 4)
     d.operator_says("执行1234", quote=quote)
+    assert not d.relay.sends_to(HER) and not d.client.calls
+    d.operator_says("执行1-4", quote=quote)
     assert d.relay.sends_to(HER) == texts and d.client.calls == []
 
 
 def test_a_quoted_range_and_a_quoted_item_past_the_card(d):
     texts = card_of(d, 4)
     quote = f"{CARD_MARK}\n确认卡 #5001（4 项；…）"
-    d.operator_says("发1235", quote=quote)
+    d.operator_says("发1、2、3、5", quote=quote)
     assert "#5001 上没有第 5 项，什么都没动。" in d.told()[-1] and d.relay.sends_to(HER) == []
     d.operator_says("发2-3", quote=quote)
     assert d.relay.sends_to(HER) == texts[1:3]
@@ -690,7 +692,7 @@ def test_the_marks_applied_after_the_turn_follow_the_same_rule(d):
 
 def test_the_defaults_name_no_creator_and_the_section_is_checked(tmp_path, monkeypatch):
     s = load(tmp_path, monkeypatch)
-    assert s.sample_logistics == {"dy_vip": "", "dy": "SF", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
+    assert s.sample_logistics == {"dy_vip": "SF", "dy": "SF.DIANSHNAG", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                   "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []}
     s = load(tmp_path, monkeypatch, {"sample_logistics": {"dy_vip": VIP_CODE, "dy": "sf", "dy_vip_min_sales": 500000, "dy_vip_accounts": ["demo_01"]}},
              platforms={"jst_logistics": ["ZTO", "SF", VIP_CODE]})
@@ -703,8 +705,8 @@ def test_the_defaults_name_no_creator_and_the_section_is_checked(tmp_path, monke
     why = refused(tmp_path, monkeypatch, {"sample_logistics": {"dy_vip": VIP_CODE}}, platforms={"jst_logistics": ["ZTO", "SF"]})
     assert "platforms.jst_logistics" in why and VIP_CODE in why
     # ... but a machine that never wrote the section loads as it did yesterday, whatever its list
-    assert load(tmp_path, monkeypatch, platforms={"jst_logistics": ["ZTO"]}).sample_logistics["dy"] == "SF"
-    assert agent_settings.sample_logistics_of(types.SimpleNamespace(sample_logistics={"dy": 5}))["dy"] == "SF"       # (a broken one: the defaults)
+    assert load(tmp_path, monkeypatch, platforms={"jst_logistics": ["ZTO"]}).sample_logistics["dy"] == "SF.DIANSHNAG"
+    assert agent_settings.sample_logistics_of(types.SimpleNamespace(sample_logistics={"dy": 5}))["dy"] == "SF.DIANSHNAG"       # (a broken one: the defaults)
 
 
 def plain(tmp_path, **logistics):
@@ -728,18 +730,18 @@ def dossier(settings, name="测试达人甲", account="demo_01", note="", facts=
 def test_each_platform_gets_its_own_default(tmp_path):
     s = plain(tmp_path)
     code, why = courier.choose(s, "dy", "demo_01")
-    assert code == "SF" and why == "快递选定：SF（没写 logistics，程序按 agent.sample_logistics 选的：抖音普通带货达人）"
+    assert code == "SF.DIANSHNAG" and why == "快递选定：SF.DIANSHNAG（顺丰速运电商，按 agent.sample_logistics 选的：抖音普通带货达人）"
     code, why = courier.choose(s, "xhs", "demo_02")
     assert code == "ZTO" and "小红书达人" in why
     assert courier.choose(s, "wx", "demo_03")[0] == "ZTO" and "兜底默认" in courier.choose(s, "wx", "demo_03")[1]
-    assert courier.defaults(s) == ["SF", "ZTO"] and courier.defaults(plain(tmp_path, dy_vip=VIP_CODE)) == [VIP_CODE, "SF", "ZTO"]
+    assert courier.defaults(s) == ["SF", "SF.DIANSHNAG", "ZTO"] and courier.defaults(plain(tmp_path, dy_vip=VIP_CODE)) == [VIP_CODE, "SF.DIANSHNAG", "ZTO"]
 
 
 def test_a_core_creator_is_one_by_the_local_list_a_note_or_the_sales(tmp_path):
     listed = plain(tmp_path, dy_vip=VIP_CODE, dy_vip_accounts=["Demo_01", "测试达人乙"])
     code, why = courier.choose(listed, "dy", "demo_01")
     assert code == VIP_CODE and "抖音高销量 / 核心达人（在本机 dy_vip_accounts 名单里）" in why
-    assert courier.choose(listed, "dy", "demo_09")[0] == "SF"
+    assert courier.choose(listed, "dy", "demo_09")[0] == "SF.DIANSHNAG"
     dossier(listed, name="测试达人乙", account="demo_05")                             # (listed by her NAME: found through her dossier)
     assert courier.choose(listed, "dy", "demo_05")[0] == VIP_CODE
     assert courier.choose(listed, "xhs", "demo_01")[0] == "ZTO"                     # (the tier is 抖音's only)
@@ -751,31 +753,31 @@ def test_a_core_creator_is_one_by_the_local_list_a_note_or_the_sales(tmp_path):
 
     said = plain(tmp_path / "c", dy_vip=VIP_CODE)
     dossier(said, facts=[("我是高销量的 VIP 主播", "她"), ("她助理说要顺丰空运", "她那边的人")])
-    assert courier.choose(said, "dy", "demo_01")[0] == "SF"                         # (what she says of herself decides nothing)
+    assert courier.choose(said, "dy", "demo_01")[0] == "SF.DIANSHNAG"                         # (what she says of herself decides nothing)
     owner = plain(tmp_path / "e", dy_vip=VIP_CODE)
     dossier(owner, facts=[("高销量，寄样优先", "店主")])
     assert courier.choose(owner, "dy", "demo_01")[0] == VIP_CODE
 
     sales = plain(tmp_path / "f", dy_vip=VIP_CODE, dy_vip_min_sales=250000)
     assert courier.choose(sales, "dy", "demo_01", 300000.0)[0] == VIP_CODE and "到了门槛" in courier.choose(sales, "dy", "demo_01", 300000.0)[1]
-    assert courier.choose(sales, "dy", "demo_01", 100000.0)[0] == "SF" and courier.choose(sales, "dy", "demo_01")[0] == "SF"
-    assert courier.choose(plain(tmp_path / "g", dy_vip=VIP_CODE), "dy", "demo_01", 9e9)[0] == "SF"        # (0 = sales decide nothing)
+    assert courier.choose(sales, "dy", "demo_01", 100000.0)[0] == "SF.DIANSHNAG" and courier.choose(sales, "dy", "demo_01")[0] == "SF.DIANSHNAG"
+    assert courier.choose(plain(tmp_path / "g", dy_vip=VIP_CODE), "dy", "demo_01", 9e9)[0] == "SF.DIANSHNAG"        # (0 = sales decide nothing)
 
 
-def test_an_empty_vip_code_is_the_ordinary_one_and_the_old_list_of_couriers_stays_the_last_word(tmp_path):
+def test_vip_and_ordinary_missing_services_never_fall_back(tmp_path):
     s = plain(tmp_path, dy_vip_accounts=["demo_01"])
     code, why = courier.choose(s, "dy", "demo_01")
-    assert code == "SF" and "dy_vip 没配，按「抖音普通带货达人」的" in why
+    assert code == "SF" and "顺丰配送" in why
     s = plain(tmp_path, dy_vip=VIP_CODE, dy_vip_accounts=["demo_01"])
     s.config = {"platforms": {"jst_logistics": ["ZTO", "SF"]}}
     code, why = courier.choose(s, "dy", "demo_01")
-    assert code == "SF" and f"dy_vip 的 {VIP_CODE} 不在 platforms.jst_logistics 里" in why
+    assert code == "" and f"缺少 {VIP_CODE}" in why
     s.config = {"platforms": {"jst_logistics": ["ZTO"]}}
     code, why = courier.choose(s, "dy", "demo_09")
-    assert code == "ZTO" and "dy 的 SF 不在 platforms.jst_logistics 里，按「兜底默认」的" in why
+    assert code == "" and "缺少 SF.DIANSHNAG" in why
     s.config = {"platforms": {"jst_logistics": ["YTO-TEST"]}}
     code, why = courier.choose(s, "dy", "demo_09")
-    assert code == "" and why.startswith("快递选定：YTO-TEST（没写 logistics") and "按原来的规矩用 platforms.jst_logistics 的第一个" in why
+    assert code == "" and "不自动换快递" in why
     assert courier.allowed_codes(types.SimpleNamespace(config={"platforms": {"jst_logistics": "sf"}})) == ["SF"]
 
 
@@ -795,9 +797,9 @@ def test_a_sample_order_without_a_courier_gets_its_platform_s_and_the_card_says_
     out = env.call("propose_sample_order", SAMPLE)
     assert not out.error, out.text
     payload, path = spec_of(env)
-    assert json.loads(path.read_text(encoding="utf-8"))["logistics"] == "SF"
+    assert json.loads(path.read_text(encoding="utf-8"))["logistics"] == "SF.DIANSHNAG"
     card = env.proposals.card("s1", env.turn).splitlines()
-    note = "快递选定：SF（没写 logistics，程序按 agent.sample_logistics 选的：抖音普通带货达人）"
+    note = "快递选定：SF.DIANSHNAG（顺丰速运电商，按 agent.sample_logistics 选的：抖音普通带货达人）"
     at = next(i for i, line in enumerate(card) if line.strip().startswith("快递："))
     assert card[at + 1].strip() == note and payload["courier_note"] == note
 
@@ -839,17 +841,15 @@ def test_a_core_creator_s_order_and_a_second_order_choose_the_same_way(env, fake
 def test_a_courier_this_machine_may_not_use_is_never_written_into_the_order(env, fake):
     env.settings.config["platforms"] = {"jst_logistics": ["YTO-TEST"]}
     out = env.call("propose_sample_order", SAMPLE)
-    assert not out.error, out.text
-    payload, path = spec_of(env)
-    assert "logistics" not in json.loads(path.read_text(encoding="utf-8"))          # (as before: the first of that list)
-    assert "按原来的规矩用 platforms.jst_logistics 的第一个" in payload["courier_note"]
+    assert out.error and "草稿保留" in out.text and "SF.DIANSHNAG" in out.text
+    assert not env.proposals.waiting()
 
 
 def test_the_tool_and_the_card_tell_the_model_the_new_rule(env):
     about = env.registry.get("propose_sample_order").schema["properties"]["logistics"]["description"]
     assert "程序按配置自动选" in about and "不写就是中通" not in about
     card = (Path(agent_settings.PLAYBOOK_DIR) / "01-寄样.md").read_text(encoding="utf-8")
-    assert "抖音高销量核心达人顺丰配送（空运）、抖音普通带货达人顺丰速运、小红书中通" in card and "不填 logistics，程序按配置选" in card
+    assert "抖音高销量核心达人顺丰配送 SF、普通顺丰速运电商 SF.DIANSHNAG、小红书中通 ZTO" in card and "不填 logistics，程序按配置选" in card
     assert "顺丰只有店主说了才用" not in card and "快递默认中通（ZTO）" not in card
     cards = sorted(Path(agent_settings.PLAYBOOK_DIR).glob("0[1-9]-*.md"))
     assert len(cards) == 9 and sum(len(c.read_text(encoding="utf-8")) for c in cards) < 20_100
@@ -862,7 +862,7 @@ def test_the_automation_counts_the_configured_defaults_as_standard_couriers(tmp_
     assert verdict(s, [order(s, logistics="ZTO")]) == ("L1", True, "ok") and verdict(s, [order(s)]) == ("L1", True, "ok")
     assert verdict(s, [order(s, logistics=VIP_CODE)]) == ("L2", False, "express")
     s.sample_logistics = {"dy_vip": VIP_CODE}
-    assert verdict(s, [order(s, logistics=VIP_CODE)]) == ("L1", True, "ok") and verdict(s, [order(s, logistics="sf")]) == ("L1", True, "ok")
+    assert verdict(s, [order(s, logistics=VIP_CODE)]) == ("L1", True, "ok") and verdict(s, [order(s, logistics="sf")]) == ("L2", False, "express")
     assert verdict(s, [order(s, logistics="YTO-TEST")]) == ("L2", False, "express")
     narrow = auto_env(tmp_path, allow_auto_sample_order={"allowed_express": ["ZTO"]})     # (config.json wrote its own list: that is the list)
     narrow.sample_logistics = {"dy_vip": VIP_CODE}

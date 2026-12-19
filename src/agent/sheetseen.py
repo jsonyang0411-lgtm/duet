@@ -37,7 +37,7 @@ def window_sec(settings: Any) -> float:
 
 
 def _path(settings: Any) -> Path:
-    return Path(settings.home) / "agent" / FILE
+    return Path(getattr(settings, "home", None) or settings.workspace) / "agent" / FILE
 
 
 def _load(path: Path) -> Dict[str, Any]:
@@ -83,6 +83,12 @@ def key_of(focus: str, tool: str, parts: List[str]) -> str:
     return hashlib.sha256(json.dumps([focus, tool, parts], ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def task(look):
+    """Keep retries with the triggering batch, including when the same chat resumes it."""
+    ref = str(look.get("ref") or "")
+    return key_of(ref, "look", [str(look["since"])]) if ref and look.get("since") else ref
+
+
 def lookup(settings: Any, key: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """``{"text", "at"}`` of the same call within the window, else None."""
     window = window_sec(settings)
@@ -109,7 +115,7 @@ def store(settings: Any, key: str, text: str, now: Optional[float] = None) -> No
             pass                                    # (not kept: the next look makes its sheet again, as before)
 
 
-def confirm(settings: Any, codes: Dict[str, str], now: Optional[float] = None) -> None:
+def confirm(settings: Any, codes: Dict[str, str], now: Optional[float] = None, *, scope=None) -> None:
     """Keep ``{picture sha256: code}`` the operator confirmed (``picks.confirmed_codes``)."""
     window = window_sec(settings)
     if window <= 0 or not codes:
@@ -119,14 +125,15 @@ def confirm(settings: Any, codes: Dict[str, str], now: Optional[float] = None) -
         path = _path(settings)
         data = _load(path)
         for sha, code in codes.items():
-            data["confirmed"][sha] = {"code": str(code)[:64], "at": now}
+            key = sha if scope is None else key_of(scope, "confirmed", [sha])
+            data["confirmed"][key] = {"code": str(code)[:64], "at": now, "sha": sha}
         try:
             _save(path, _fresh(data, now, window))
         except OSError:
             pass
 
 
-def confirmed(settings: Any, shas: List[str], now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+def confirmed(settings: Any, shas: List[str], now: Optional[float] = None, *, scope=None) -> Dict[str, Dict[str, Any]]:
     """``{sha256: {"code", "at"}}`` of these pictures he confirmed within the window."""
     window = window_sec(settings)
     if window <= 0 or not shas:
@@ -134,4 +141,41 @@ def confirmed(settings: Any, shas: List[str], now: Optional[float] = None) -> Di
     now = time.time() if now is None else float(now)
     with _LOCK:
         kept = _load(_path(settings))["confirmed"]
-    return {sha: kept[sha] for sha in shas if sha in kept and 0 <= now - kept[sha]["at"] <= window}
+    result = {}
+    for key, row in kept.items():
+        sha = row.get("sha", key)
+        if sha not in shas or not 0 <= now - row["at"] <= window:
+            continue
+        if scope is not None and key not in (sha, key_of(scope, "confirmed", [sha])):
+            continue
+        result[sha] = {"code": row["code"], "at": row["at"]}
+    return result
+
+
+def handled(settings, scope, shas, now=None):
+    """Decision-only answers retire the attached retries without choosing a SKU."""
+    window = window_sec(settings)
+    if window <= 0 or not shas:
+        return
+    now = time.time() if now is None else float(now)
+    with _LOCK:
+        path = _path(settings)
+        data = _load(path)
+        for sha in set(shas):
+            data["seen"][key_of(scope, "handled", [sha])] = {"text": "", "at": now}
+        try:
+            _save(path, _fresh(data, now, window))
+        except OSError:
+            pass
+
+
+def outstanding(settings, scope, shas, now=None):
+    window = window_sec(settings)
+    if window <= 0 or not shas:
+        return set(shas)
+    now = time.time() if now is None else float(now)
+    with _LOCK:
+        data = _fresh(_load(_path(settings)), now, window)
+    return {sha for sha in shas if sha not in data["confirmed"]
+            and key_of(scope, "confirmed", [sha]) not in data["confirmed"]
+            and key_of(scope, "handled", [sha]) not in data["seen"]}

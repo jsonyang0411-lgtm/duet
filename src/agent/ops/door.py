@@ -263,7 +263,11 @@ class ConsoleDoor:
         handler = {"approve": self._ops_approve, "reject": self._ops_reject, "edit_send": self._ops_edit_send,
                    "redo": self._ops_redo, "picks": self._ops_picks_job, "decide": self._ops_decide}.get(job.get("op"))
         try:
-            text = handler(job) if handler is not None else "看不懂的一件事：没有办。"
+            with self._op_lock:
+                if self.state.get("recovery"):
+                    text = "收件只读待核对，未办理。"
+                else:
+                    text = handler(job) if handler is not None else "看不懂的一件事：没有办。"
             state = "done"
         except Exception as e:                            # (one job that fails costs only itself)
             self.log(f"工作台的一件事出错（{type(e).__name__}）")
@@ -322,7 +326,7 @@ class ConsoleDoor:
 
     def _ops_reject(self, job: Dict[str, Any]) -> str:
         bundle, items = int(job["bundle"]), [int(n) for n in job["items"]]
-        why, snap = self._ops_check(bundle, items, {})
+        why, snap = self._ops_check(bundle, items, job.get("digests") or {})
         if why:
             return why
         tag, reason = str(job.get("tag") or ""), str(job.get("reason") or "")
@@ -436,7 +440,7 @@ class ConsoleDoor:
             said, reply, entry = picks_mod.expand(self.state, parsed, words, window=window, now=self.clock(), entry_id=pid)
         if reply:
             return reply
-        sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock())
+        sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock(), scope=picks_mod.scope(entry))
         with self._state_lock:
             self._ops_picked.add(pid)
         self._operator_turn({"kind": "text", "text": f"{MARK}店主在工作台上点了配对：\n{said}"})
@@ -449,7 +453,7 @@ class ConsoleDoor:
         words = "按推荐" if answer == "follow" else " ".join(f"{n}{letter}" for n, letter in answer)
         window = picks_mod.answer_sec(self.settings)
         with self._state_lock:
-            said, reply = picks_mod.anchor(self.state, answer, words, window=window, now=self.clock(), at=float(job["at"]))
+            said, reply = picks_mod.anchor(self.state, answer, words, window=window, now=self.clock(), at=float(job["at"]), settings=self.settings)
         if reply or not said:
             return reply or "那张决策卡找不到了：这次没有照办。"
         self._save()
@@ -565,7 +569,9 @@ class ConsoleDoor:
             return True
         titles = re.findall(r"^\d+\. (.+)$", card, re.M)
         brief = "；".join(t[:30] for t in titles[:BRIEF_TITLES]) + (f" 等 {len(titles)} 项" if len(titles) > BRIEF_TITLES else "")
-        self._post([f"{CARD_MARK}\n确认卡 #{bundle}（{len(titles)} 项）：{brief}\n到工作台看图批：{self.ops_url()}\n"
+        version = re.search(r"；版本 [0-9a-f]{12}", card.splitlines()[0])
+        stamp = version[0] if version else ""
+        self._post([f"{CARD_MARK}\n确认卡 #{bundle}（{len(titles)} 项）：{brief}{stamp}\n到工作台看图批：{self.ops_url()}\n"
                     f"也可以直接回「执行 {bundle}」，回「看 {bundle}」看全卡"], [], int(bundle))
         return True
 

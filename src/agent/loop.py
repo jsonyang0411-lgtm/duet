@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import compact, metrics
+from . import compact, metrics, readonly, requirements
 from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
 from .kinds import unlogged
 from .llm import observe_progress
@@ -87,6 +87,10 @@ def fence_card(card: str) -> str:
 
 _PHONE = re.compile(r"(?<![0-9])(1[3-9][0-9])[0-9]{4}([0-9]{4})(?![0-9])")
 _PLACEHOLDER = re.compile(r"^〈手机[0-9]+〉$")
+
+
+def _call_args(name, args):
+    return {} if name in ("readonly_sandbox", "readonly_browser") else log_args(args)
 
 
 def log_args(args: Any) -> Any:
@@ -247,6 +251,8 @@ class Session:
         NOT the operator's word (the WeChat door's note of new lines in a chat): it is never read as an approval, whatever it
         says; it goes to the model as it is."""
         self.ctx.turn += 1
+        self.ctx.read_links.clear()
+        readonly.remember_links(self.ctx, text)
         self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})
         self.last_handled, self.model_text, self.capped = None, "", False
         self.stats = metrics.blank()
@@ -350,7 +356,7 @@ class Session:
             timing = getattr(reply, "timing", None) or {}
             metrics.add_usage(self.stats, reply.usage)
             self.log({"event": "model", "step": step, "text": reply.text, **stamp,
-                      "tool_calls": [{**c, "args": log_args(c.get("args"))} for c in reply.tool_calls],
+                      "tool_calls": [{**c, "args": _call_args(c.get("name"), c.get("args"))} for c in reply.tool_calls],
                       "usage": reply.usage, "stop": reply.stop, "seconds": round(time.time() - started, 2),
                       **({"timing": timing} if timing else {})})
             if not reply.tool_calls:
@@ -453,16 +459,28 @@ class Session:
             res = ToolResult(f"给「{name}」的参数不是合法的 JSON，没有执行。请重新给出完整、合法的 JSON 参数。", error=True)
         else:
             try:
+                reading = (requirements.reading(self.proposals, self.ctx, args.get("target"))
+                           if name == "chat_read" and isinstance(args, dict) else None)
                 with self._activity("tool", name=str(name)[:64]) as stamp:
                     res = self.registry.call(self.ctx, name, args)
+                if name == "chat_read" and not res.error and getattr(self.proposals, "_relay", None):
+                    # Only the CLI header may identify a name lookup, never a quoted message.
+                    head = re.search(r"，ref ([0-9a-f]{12})）", "\n".join(res.text.splitlines()[:2]))
+                    if reading and (not head or head[1] == reading[0]):
+                        self.ctx.input_versions.setdefault(*reading)
+                    elif head:
+                        self.ctx.input_versions[head[1]] = [0, None]
             except Exception as e:   # (Registry.call never raises; a stand-in might)
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
+        if name == "chat_read" and not res.error and (not self.ctx.focus or args.get("target") == self.ctx.focus):
+            readonly.remember_links(self.ctx, res.text)
         block = self._result(call["id"], res)
         seconds = time.time() - started
         if getattr(self, "_spent", None):
             self._spent["tools"] += seconds
-        self.log({"event": "tool", "name": name, "args": log_args(args), "text": block["text"], "error": block["error"],
+        self.log({"event": "tool", "name": name, "args": _call_args(name, args), "error": block["error"],
+                  "text": "" if name in ("readonly_sandbox", "readonly_browser") else block["text"],
                   "images": block["images"], "seconds": round(seconds, 2), **stamp})
         hook = self.on_tool
         if hook is not None and not refuse:

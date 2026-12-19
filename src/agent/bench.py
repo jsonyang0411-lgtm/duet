@@ -1076,7 +1076,7 @@ class SuiteRelay(DryRelay):
         return self._meta(ref)
 
     def events(self, after: int, wait: float = 0.0, limit: int = 100) -> dict:
-        return {"events": [], "last": 0, "now": self.now}
+        return {"events": [], "source_id": "b" * 32, "last": 0, "now": self.now}
 
     def image(self, ref: str, line_id: str) -> Tuple[bytes, str, str]:
         raise RelayError("回放用例里没有图片", 404, {"absent": True})

@@ -300,7 +300,7 @@ def _sheet_areas(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> Tuple[int, int]:
             tail = data[cut:]
 
 
-def check_package(path: Path, suffix: str) -> None:
+def check_package(path: Path, suffix: str, *, snapshot=None) -> None:
     """The file is the kind asked for and not too big to be read here, judged from the zip's own directory and a streamed look at
     each worksheet's ``<dimension>`` / ``<mergeCell>`` tags (no office library, no XML parser): the package unpacks to at most
     ``MAX_UNPACKED``, one worksheet's XML is at most ``MAX_SHEET_PART``, the dimension and the merged cells (summed) cover at most
@@ -311,7 +311,7 @@ def check_package(path: Path, suffix: str) -> None:
         old = {".xlsx": ".xls / .xlsm", ".pptx": ".ppt / .pptm"}[suffix]
         raise OfficeError(f"只能处理 {suffix} 的 {what} 文件（{old} 不行：请店主在 {what} 里另存为 {suffix}）：{clip(path.name, 60)}")
     try:
-        with zipfile.ZipFile(path) as z:
+        with zipfile.ZipFile(snapshot if snapshot is not None else path) as z:
             infos = z.infolist()
             if len(infos) > MAX_PARTS or sum(i.file_size for i in infos) > MAX_UNPACKED:
                 raise _too_big("解开以后超过 120 MB")

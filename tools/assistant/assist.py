@@ -608,7 +608,7 @@ def cmd_doctor(env: dict, args) -> int:
         say("聚水潭子账号核对：" + ("设了（jst_expect_uid）" if cfg.get("jst_expect_uid") else "没设：不核对登录的是哪个子账号"))
         say("寄样单的店铺（来源店 / 成本店都从这里取 ID）：" + ("、".join(f"{SHOP_NAMES[s]}有" for s in ("dy", "xhs", "tb") if cfg["jst_shops"].get(s))
                               or "一个都没配（platforms.jst_shops）"))
-        say("寄样单能用的快递：" + ("、".join(cfg["jst_logistics"]) + "（第一个是默认）" if cfg["jst_logistics"]
+        say("寄样单能用的快递：" + ("、".join(cfg["jst_logistics"]) + "（请核对本单服务）" if cfg["jst_logistics"]
                                  else "没配（platforms.jst_logistics）：建不了寄样单"))
     catalog = env["catalog"]
     if catalog is None:
@@ -2135,7 +2135,7 @@ def cmd_products(env: dict, args) -> int:
             {"shop": s, "item": i, "matched": m, "by": h} for s, i, m, h in found[:args.limit]]})
         return 0
     say(f"商品目录 {when(catalog.get('synced_at')) or '不知道哪天'} 同步的{catalog_age(catalog)}；价格是目录里的售价，"
-        "直播价是 9 折取整到元；不说库存（聚水潭的库存不是真的，老板补货快）。")
+        "直播价是 9 折取整到元；库存按仓库和渠道分开核实，未知不承诺。")
     if not found:
         say(f"目录里没有「{args.query}」：编码照聚水潭的写（比如 A7…-F），或者换几个标题里的字")
         return 1
@@ -4133,8 +4133,8 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
     action = {"action": SAMPLE, "shop": shop, "creator_platform": platform, "items": items,
               given[0]: str(spec[given[0]]).strip(), "receiver": receiver,
               "note": "运营在助手里建的（Windows 上的 Claude Code）"}
-    if str(spec.get("logistics") or "").strip():
-        action["logistics"] = str(spec["logistics"]).strip().upper()
+    action["logistics"] = str(spec.get("logistics") or "").strip().upper() or (
+        "SF.DIANSHNAG" if platform == "dy" else "ZTO")
     if shop == "erp":
         action["cost_shop"] = platform
     if str(spec.get("cost_shop") or "").strip():
@@ -5310,7 +5310,7 @@ def what_lines(kind: str, action: dict, rows: list, catalog: Optional[dict], cfg
             lines.append(f"  归属成本店铺：{SHOP_NAMES[action['cost_shop']]}（和上面的商品来源店铺独立；最终 shopId 看下面聚水潭预览）")
         lines.append(f"  收件：{masked_receiver(action['receiver'])}")
         lines.append(f"  {phone_origin(str(action['receiver'].get('phone') or ''))}")
-        courier = action.get("logistics") or (cfg.get("jst_logistics") or ["?"])[0]
+        courier = action["logistics"]
         lines.append(f"  快递：{courier}（寄付，邮费我们出）")
         lines.append(f"  {platforms.AUDIT_FACT}")
         return lines
@@ -5321,9 +5321,33 @@ def what_lines(kind: str, action: dict, rows: list, catalog: Optional[dict], cfg
 
 def sample_digest(action, cfg):
     if action.get("shop") == "erp":
-        return digest([action, cfg.get("jst_shops", {}).get(action["cost_shop"]),
-                       action.get("logistics") or (cfg.get("jst_logistics") or [None])[0]])
+        return digest([action, cfg.get("jst_shops", {}).get(action["cost_shop"]), action["logistics"]])
     return digest(action)
+
+
+SERVICE_NAMES = {"SF": "顺丰配送", "SF.DIANSHNAG": "顺丰速运电商", "ZTO": "中通"}
+
+
+def service_problem(code, cfg, reported):
+    name = SERVICE_NAMES.get(code, "")
+    if code not in {c.upper() for c in cfg.get("jst_logistics", [])}:
+        return f"缺少指定快递 {code} {name}，请核对本机服务，不能替换"
+    if not reported or reported[0] != code or not reported[1] or reported[1] == "None" or name not in reported[1]:
+        return f"快递代码或服务名称未核实，要求 {code} {name}，保留草稿待核对"
+    return ""
+
+
+def sample_checks(action, cfg, block):
+    facts = [f for step in block.get("steps") or [] for f in step.get("facts") or []] + block.get("facts", [])
+    couriers = [re.fullmatch(r"(.+)（([^（）]+)）", str(f["value"])) for f in facts if f["label"] == "快递"]
+    seen = couriers[0] if len(couriers) == 1 else None
+    problem = service_problem(action["logistics"], cfg, (seen[2], seen[1]) if seen else None)
+    for fact in facts:
+        if fact["label"] == "商品":
+            stock = re.findall(r"×\s*(\d+)（[^）]*平台库存\s*([^）]+)", str(fact["value"]))
+            if not stock or any(not n.isdigit() or int(n) < int(qty) for qty, n in stock):
+                fact["value"] += "（库存风险：渠道可售不足或未知，不能推断仓库可用，同单人工核对）"
+    return problem
 
 
 def cmd_preview(env: dict, args, again: bool = False) -> int:
@@ -5363,6 +5387,10 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     blocks, recent, why = (bot_checks(env, kind, every, now) if kind in WRITABLE else ([], [], ""))
     tblocks, trecent = tool_checks(kind, every, now) if kind in WRITABLE else ([], [])
     blocks += tblocks
+    if kind == SAMPLE and ready:
+        problem = sample_checks(action, cfg, block)
+        if problem:
+            blocks.append(problem)
     recent = merge_recent(recent, trecent, recent_jst) if kind == SAMPLE else []
     if pairs and sheet[2]:                                # (her pictures named, the sheet not made: no order on them)
         blocks.append(f"对图单没做成（{sheet[2]}）：先把它弄好再预览；编码是老板 / 店主亲口给的，就把那几顶的 photo 去掉")
@@ -5876,8 +5904,8 @@ def loan_read(run) -> tuple:
 
 
 def loan_facts(data: Optional[dict], action: dict, coarse: bool = False) -> list:
-    """What the operator sees of the CLI's answer (its receiver comes masked; no stock, ever: the warehouse's 可用库存 and
-    the notes on it are left out, the shop's rule).  ``coarse`` (an execution's record: the ledger and logs/platform keep
+    """What the operator sees of the CLI's answer (its receiver comes masked; the warehouse's 可用库存 and
+    its notes are reviewed separately).  ``coarse`` (an execution's record: the ledger and logs/platform keep
     it for good; review 2026-12-04 L-j): the receiver as a sample order's is kept (``platforms.coarse_receiver``: the
     name's first character, the province and the city, the address cleared): the studio's street never stays."""
     if not isinstance(data, dict):
@@ -5902,6 +5930,9 @@ def loan_facts(data: Optional[dict], action: dict, coarse: bool = False) -> list
         for k in g.get("skus") or []:
             if isinstance(k, dict):
                 spec_ = k.get("properties") or " ".join(str(x) for x in (k.get("colour"), k.get("spec")) if x)
+                qty, stock = k.get("qty"), k.get("availableStock")
+                if type(stock) not in (int, float) or type(qty) not in (int, float) or stock < qty:
+                    out.append(f"库存风险：{k.get('itemCode') or '?'} 仓库可用不足或未知，保留同单待核")
                 out.append(f"仓库的货：{k.get('itemCode') or '?'} {spec_ or ''} × {k.get('qty')}「{g.get('title') or ''}」")
     if isinstance(data.get("repeat"), list) and data["repeat"]:
         hits = [str(h.get("orderNo") or h.get("productId")) for h in data["repeat"] if isinstance(h, dict)]
@@ -5957,6 +5988,11 @@ def loan_preview(env: dict, args, spec: dict) -> int:
     sheet = make_sheet(env, pairs) if pairs else (None, [], "")
     ids = [action["studio"]]
     blocks, recent = tool_checks(LOAN, ids, now)
+    if verdict == "ready":
+        service = data.get("logistics") or {}
+        problem = service_problem(action["logistics"], cfg, (service.get("code"), service.get("name")))
+        if problem:
+            blocks.append(problem)
     if pairs and sheet[2]:                                # (the same gate as a creator's order: no sheet, no order)
         blocks.append(f"对图单没做成（{sheet[2]}）：先把它弄好再预览；编码是老板 / 店主亲口给的，就把那几顶的 photo 去掉")
     if verdict == "ready":
@@ -6155,8 +6191,7 @@ TEMPLATES = {
     "sample": {"creator_platform": "dy", "creator_account": "她的抖音号（不是昵称；小红书写 xhs 和小红书号）", "shop": "dy",
                "hats": [{"code": "A7260000000A-F", "photo": "图片/她的第1张图.jpg"}, "A7260000000B-F"],
                "receiver": {"name": "收件人", "phone": "11 位手机号", "province": "广东省", "city": "佛山市",
-                            "district": "南海区", "address": "街道门牌"},
-               "logistics": "ZTO"},
+                            "district": "南海区", "address": "街道门牌"}},
     "return": {"action": RETURN, "creator_platform_id": "她的抖音号或小红书号", "waybills": ["她寄回的运单号"],
                "comments": "寄回了哪几件（她说了才写）"},
     "loan": {"loan": {"studio": "借给谁：造型工作室 / 艺人的称呼（聚水潭里线下达人的名字，30 字以内）",

@@ -19,6 +19,8 @@ from src.agent import office, office_pptx  # noqa: E402
 
 from agent_office_support import make_deck, package_parts, png_file, sha, slide_summary  # noqa: E402
 
+from portable_fs import FILE_MODE
+
 
 @pytest.fixture
 def deck(tmp_path):
@@ -85,7 +87,7 @@ def test_text_replaces_the_text_and_keeps_the_first_runs_font_size_and_colour(de
     assert [p.text for p in new.text_frame.paragraphs] == ["价格：283", "卖点甲", "卖点乙"]
     assert run_props(new)[0] == run_props(old)[0] and run_props(new)[0][:2] == (Pt28(), True)
     assert str(run_props(new)[0][2]) == "FF0000"
-    assert oct(done["path"].stat().st_mode & 0o777) == "0o600"
+    assert done["path"].stat().st_mode & 0o777 == FILE_MODE
 
 
 def Pt28():

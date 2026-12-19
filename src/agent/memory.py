@@ -69,23 +69,62 @@ def _key(value: str) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", value).casefold())
 
 
+def identity(kind, rule, tags, creator, chat, start, end):
+    # Keep decimal separators, percentages, units, model numbers, dates and campaign tags.
+    normalized = re.sub(r"[\s！!。]+", "", unicodedata.normalize("NFKC", rule).casefold())
+    scope = [kind, creator, chat, sorted(set(map(_key, tags)))]
+    def digest(values):
+        return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+    topic = re.sub(r"\d+(?:\.\d+)?(?=元|折|%|件|顶|天)", "#", normalized)
+    return digest(scope + [normalized, float(start or 0), float(end or 0)]), digest(scope + [topic])
+
+
+def migrate(db):
+    db.row_factory = sqlite3.Row
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        columns = {r[1] for r in db.execute("PRAGMA table_info(memories)")}
+        for name, kind in (("starts_at", "REAL"), ("topic", "TEXT"), ("replaces", "INTEGER"),
+                           ("previous", "TEXT"), ("legacy", "INTEGER DEFAULT 0")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
+        for row in db.execute("SELECT * FROM memories WHERE topic IS NULL").fetchall():
+            fp, topic = identity(row["kind"], row["rule"], json.loads(row["tags"]), row["creator_id"],
+                                 row["chat_ref"], row["starts_at"], row["expires_at"])
+            db.execute("UPDATE memories SET fingerprint=?,topic=?,legacy=1 WHERE id=?", (fp, topic, row["id"]))
+
+
 def describe(row, evidence=False):
     scope = KINDS[row["kind"]]
     if row["creator_id"]:
         scope += f" · 达人 #{row['creator_id']}"
     elif row["chat_ref"]:
         scope += f" · 聊天 {row['chat_ref'][:4]}…"
+    if row["starts_at"]:
+        scope += time.strftime(" · %Y-%m-%d %H:%M 起", time.localtime(row["starts_at"]))
     if row["expires_at"]:
         scope += time.strftime(" · %Y-%m-%d %H:%M 到期", time.localtime(row["expires_at"]))
     line = f"M{row['id']}〔{scope}〕{row['rule']}"
+    if row["state"] == "pending_review" and row["replaces"]:
+        line += f"（将替代 M{row['replaces']}，原为 {row['previous']}）"
+    if row["legacy"]:
+        line += "（旧指纹可能合并过不同规则，请复核）"
     if evidence:
         line += f"\n  场景：{'、'.join(json.loads(row['tags']))}。依据：{row['evidence']}"
     return line
 
 
 def _visible(db, state, now):
-    return db.execute("SELECT * FROM memories WHERE state=? AND (expires_at IS NULL OR expires_at>?) ORDER BY id",
+    rows = db.execute("SELECT * FROM memories WHERE state=? AND (expires_at IS NULL OR expires_at>?) ORDER BY id",
                       (state, now)).fetchall()
+    if state != "active":
+        return rows
+    if rows and "starts_at" not in rows[0].keys():
+        return []  # read-only lookup before the first migration
+    ready = [r for r in rows if not r["starts_at"] or r["starts_at"] <= now]
+    return [r for r in ready if not db.execute("SELECT 1 FROM memories WHERE replaces=? AND reviewed_at IS NOT NULL "
+                                              "AND state IN ('active','expired','disabled') AND starts_at<=?",
+                                              (r["id"], now)).fetchone()]
 
 
 class Memory:
@@ -98,6 +137,7 @@ class Memory:
         os.chmod(self.path, 0o600)
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
+            migrate(db)
 
     @contextmanager
     def transaction(self):
@@ -108,7 +148,8 @@ class Memory:
             yield db
 
     def suggest(self, kind: str, rule: str, tags: list, evidence: str, *, creator_id: Optional[int] = None,
-                chat_ref: Optional[str] = None, expires_at: Optional[float] = None) -> int:
+                chat_ref: Optional[str] = None, expires_at: Optional[float] = None,
+                starts_at: Optional[float] = None) -> int:
         now = self.clock()
         if kind not in KINDS or not isinstance(tags, list) or not 1 <= len(tags) <= 6:
             raise ValueError("类别或场景无效")
@@ -130,13 +171,18 @@ class Memory:
                 raise ValueError("有效期无效")
         elif kind == "brand_policy":
             raise ValueError("当期口径需要有效期")
-        scope = creator_id or chat_ref
-        fingerprint = hashlib.sha256(f"{kind}:{scope}:{_key(rule)}".encode()).hexdigest()
+        if starts_at is not None and (type(starts_at) not in (float, int) or not 0 < starts_at < (expires_at or 4102444800)):
+            raise ValueError("起始日无效")
+        fingerprint, topic = identity(kind, rule, tags, creator_id, chat_ref, starts_at, expires_at)
         with self.transaction() as db:
             db.execute("UPDATE memories SET state='expired' WHERE state IN ('pending_review','active') AND expires_at<=?", (now,))
-            db.execute("INSERT OR IGNORE INTO memories(created,kind,rule,tags,evidence,creator_id,chat_ref,expires_at,fingerprint)"
-                       " VALUES (?,?,?,?,?,?,?,?,?)", (now, kind, rule, json.dumps(tags, ensure_ascii=False), evidence,
-                                                       creator_id, chat_ref, expires_at, fingerprint))
+            old = db.execute("SELECT * FROM memories WHERE topic=? AND state='active' ORDER BY id DESC LIMIT 1",
+                             (topic,)).fetchone()
+            previous = describe(old) if old else ""
+            db.execute("INSERT OR IGNORE INTO memories(created,kind,rule,tags,evidence,creator_id,chat_ref,expires_at,"
+                       "fingerprint,starts_at,topic,replaces,previous) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (now, kind, rule, json.dumps(tags, ensure_ascii=False), evidence, creator_id, chat_ref, expires_at,
+                        fingerprint, starts_at, topic, old["id"] if old else None, previous))
             return db.execute("SELECT id FROM memories WHERE fingerprint=? AND state IN ('pending_review','active')",
                               (fingerprint,)).fetchone()[0]
 
@@ -185,9 +231,20 @@ class Memory:
                             "停用": ("active", "disabled", "已停用")}[verb]
         changed, lines = [], []
         for n in ids:
+            if verb == "记住":
+                candidate = db.execute("SELECT * FROM memories WHERE id=? AND state='pending_review'", (n,)).fetchone()
+                if candidate:
+                    current = db.execute("SELECT id FROM memories WHERE topic=? AND state='active' ORDER BY id DESC LIMIT 1",
+                                         (candidate["topic"],)).fetchone()
+                    if current and current[0] != candidate["replaces"]:
+                        lines.append(f"M{n} 未变更，原规则已有新版，请重新复核")
+                        continue
             updated = db.execute("UPDATE memories SET state=?, reviewed_at=? WHERE id=? AND state=? "
                                  "AND (expires_at IS NULL OR expires_at>?)", (new, now, n, state, now)).rowcount
             if updated:
+                if verb == "记住" and candidate["replaces"] and (candidate["starts_at"] or 0) <= now:
+                    db.execute("UPDATE memories SET state='disabled' WHERE topic=? AND id<>? AND state='active'",
+                               (candidate["topic"], n))
                 changed.append(n)
             lines.append(f"{word} M{n}" if updated else f"M{n} 未变更（已处理、已过期或编号不对）")
         return changed, "\n".join(lines)

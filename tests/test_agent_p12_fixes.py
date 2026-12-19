@@ -313,6 +313,8 @@ TITLE = "测试羊毛渔夫帽冬季保暖加厚款"
 
 def titled_plan(env, monkeypatch):
     """A 口令 preview whose coupon line names the product its 商品 line named (the same title, the same id's last 4)."""
+    from test_agent_writes_platform import canned_prices
+    canned_prices(monkeypatch)
     facts = [{"label": "商品 1", "value": f"{TITLE}（ID 尾号 {XHS_ITEM[-4:]}，售价 199 元）：佣金 25%"},
              {"label": "券 1", "value": f"{TITLE}（ID 尾号 {XHS_ITEM[-4:]}）：售价 199 元 → 满 199 减 20，直播价 179 元；"
                                        "券「测试-渔夫帽-9折」"}]

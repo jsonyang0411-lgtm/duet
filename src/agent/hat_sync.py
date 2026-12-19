@@ -12,6 +12,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from dataclasses import dataclass
+
+from . import sheetseen
 
 from tools.assistant import hat_refresh as store
 
@@ -262,14 +265,23 @@ def due(state, now, interval, requested):
     return ""
 
 
-def recognise(settings, pictures, timeout=180):
+def _matches(settings, pictures, timeout=180):
     from . import assist
     work = Path(settings.workspace).resolve()
     code, out, _ = assist.run(settings, work, ["match", *pictures, "--json"], timeout=timeout)
     if code:
         raise Problem("重新识别未完成，请检查原图和图库状态")
+    rows = json.loads(out)["pictures"]
+    if len(rows) != len(pictures) or any(p.get("n") != i for i, p in enumerate(rows, 1)):
+        raise Problem("重新识别图片顺序不明")
+    return rows
+
+
+def recognise(settings, pictures, timeout=180):
+    # An explicit request always gets a fresh answer, even for confirmed pictures.
+    work = Path(settings.workspace).resolve()
     lines, files = ["重新识别结果仅供人工复核，请确认款色和尺码。"], []
-    for p in json.loads(out)["pictures"]:
+    for p in _matches(settings, pictures, timeout):
         top = (p.get("candidates") or [{}])[0]
         colour = (top.get("colours") or [{}])[0]
         codes = " / ".join(colour.get("codes") or []) or "无明确编码"
@@ -281,6 +293,56 @@ def recognise(settings, pictures, timeout=180):
     return "\n".join(lines), files
 
 
+@dataclass
+class Retry:
+    expires: float
+    scope: str
+    pictures: list
+    priority: tuple
+
+
+def _current(settings, name, sha):
+    root = Path(settings.workspace).resolve()
+    try:
+        path = (root / name).resolve()
+        if root in path.parents and path.is_file() and sheetseen.file_sha(path) == sha:
+            return str(path)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return ""
+
+
+def _change(row, before):
+    if row.get("error") or row.get("cells"):
+        return ""
+    top = (row.get("candidates") or [{}])[0]
+    colour = (top.get("colours") or [{}])[0]
+    codes = sorted(set(str(c).upper() for c in colour.get("codes") or []
+                       if re.fullmatch(r"[A-Za-z0-9_-]{3,64}", str(c))))
+    if not codes or set(codes) == set(before):
+        return ""
+    was = " / ".join(before) or "无明确编码"
+    return f"原候选 {was} → 现候选 {' / '.join(codes)}"
+
+
+def review(settings, rows):
+    """Recheck both the original and the generated picture when leaving quiet hours or the outbox."""
+    if not rows:
+        return []
+    available = sheetseen.outstanding(settings, rows[0]["scope"], [r["sha"] for r in rows])
+    return [r for r in rows if r["scope"] == rows[0]["scope"] and r["sha"] in available and time.time() <= r["until"]
+            and _current(settings, r["original"], r["sha"])
+            and (not r["file"] or _current(settings, r["file"], r["digest"]))]
+
+
+def notice(rows):
+    text = "图库补查有变化，请人工核对款色和尺码（未改确认结果）："
+    files = list(dict.fromkeys(r["file"] for r in rows if r["file"]))
+    if len(files) > 9:
+        text += "（本条附前 9 张）"
+    return text + "\n" + "\n".join(r["line"] for r in rows), files[:9]
+
+
 class Service:
     def __init__(self, settings, root, python, busy):
         self.settings, self.root, self.python, self.busy = settings, root, python, busy
@@ -289,6 +351,7 @@ class Service:
         self.mutex = threading.Lock()
         self.thread = None
         self.requests, self.pending, self.seen, self.replies = set(), [], {}, []
+        self.reviews = []
         self.progress = ""
         self.interval = settings.hat_sync_minutes * 60
         self.last_call = 0
@@ -330,57 +393,88 @@ class Service:
             lines.append("图库尚未更新或已过期，旧结果只供复核。")
         return "\n".join(lines)
 
-    def retry(self, pictures, priority=()):
-        # Keep private photos in the existing workspace. Only a short-lived
-        # in-memory reference may cross the end of a turn, never a tool action.
+    def retry(self, pictures, priority=(), *, scope="", baseline=None):
         if not self.settings.hat_auto_refresh or not pictures:
             return False
         now = time.monotonic()
+        available = sheetseen.outstanding(self.settings, scope, [sha for _, sha in pictures])
         with self.mutex:
             self.seen = {k: t for k, t in self.seen.items() if t > now}
-            by_hash = {sha: p for p, sha in pictures if sha and sha not in self.seen}
-            batch = [(p, sha) for sha, p in by_hash.items()][:12]
+            batch = {}
+            for n, (path, sha) in enumerate(pictures, 1):
+                if sha and sha in available and (scope, sha) not in self.seen:
+                    batch.setdefault(sha, (n, str(path), sha, (baseline or {}).get(sha, [])))
             if not batch or len(self.pending) >= 4:
                 return False
-            self.seen.update({sha: now + 1800 for _, sha in batch})
-            self.pending.append((now + 900, batch, tuple(priority)[:10]))
+            chosen = list(batch.values())[:12]
+            self.seen.update({(scope, sha): now + 1800 for _, _, sha, _ in chosen})
+            self.pending.append(Retry(now + 900, scope, chosen, tuple(priority)[:10]))
             self.requests.add("quick")
         return True
 
     def replay(self):
-        from . import sheetseen
         with self.mutex:
             todo, self.pending = self.pending, []
         work = Path(self.settings.workspace).resolve()
-        for expires, batch, _ in todo:
+        for job in todo:
             if self.stop.is_set():
                 break
+            remaining = job.expires - time.monotonic()
+            if remaining <= 0:
+                continue
+            allowed = sheetseen.outstanding(self.settings, job.scope, [p[2] for p in job.pictures])
+            batch = [p for p in job.pictures if p[2] in allowed and _current(self.settings, p[1], p[2])]
+            if not batch:
+                continue
             try:
-                paths = []
-                for given, sha in batch:
-                    path = (work / given).resolve()
-                    if work in path.parents and path.is_file() and sheetseen.file_sha(path) == sha:
-                        paths.append(str(path))
-                remaining = expires - time.monotonic()
-                if remaining <= 0 or not paths:
-                    raise Problem("补认已过期")
-                result = recognise(self.settings, paths, min(180, remaining))
+                matches = _matches(self.settings, [str((work / p[1]).resolve()) for p in batch], min(180, remaining))
+                if time.monotonic() >= job.expires:
+                    continue
+                changes = []
+                until = time.time() + (sheetseen.window_sec(self.settings) or remaining)
+                for (n, name, sha, before), row in zip(batch, matches):
+                    change = _change(row, before)
+                    if not change:
+                        continue
+                    file, digest = "", ""
+                    if row.get("sheet"):
+                        path = (work / row["sheet"]).resolve()
+                        if work in path.parents and path.is_file() and path.suffix.lower() in (".png", ".jpg", ".jpeg"):
+                            file, digest = str(path), sheetseen.file_sha(path)
+                    changes.append(dict(scope=job.scope, sha=sha, original=name, file=file, digest=digest,
+                                        line=f"第 {n} 张 · {change}", until=until))
+                changes = review(self.settings, changes)
             except Exception:
-                result = ("补查后重新识别未完成，请人工复核或重发原图。", [])
-            with self.mutex:
-                self.replies.append(result)
+                # An inconclusive retry cannot supersede the original request for human review.
+                continue
+            if changes:
+                with self.mutex:
+                    self.reviews.append(changes)
 
-    def tick(self, tell, quiet):
+    def tick(self, tell, quiet, queue_review=None):
         if not self.settings.hat_auto_refresh:
             return
-        if not self.thread or not self.thread.is_alive():
-            self.thread = threading.Thread(target=self.loop, daemon=True, name="hat-sync")
-            self.thread.start()
-        if not quiet:
-            with self.mutex:
-                replies, self.replies = self.replies, []
-            for msg, files in replies:
-                tell(msg, files)
+        with self.mutex:
+            if not self.stop.is_set() and (not self.thread or not self.thread.is_alive()):
+                self.thread = threading.Thread(target=self.loop, daemon=True, name="hat-sync")
+                self.thread.start()
+            if quiet:
+                return
+            replies, self.replies = self.replies, []
+            reviews, self.reviews = self.reviews, []
+        for msg, files in replies:
+            tell(msg, files)
+        grouped = {}
+        for batch in reviews:
+            for row in batch:
+                grouped.setdefault(row["scope"], {})[row["sha"]] = row
+        for batch in grouped.values():
+            rows = review(self.settings, list(batch.values()))
+            if rows:
+                if queue_review:
+                    queue_review(rows)
+                else:
+                    tell(*notice(rows))
 
     def loop(self):
         lock = TryLock(self.folder / "writer.lock")
@@ -391,10 +485,7 @@ class Service:
                 state = store.status(self.root)
                 now = time.time()
                 with self.mutex:
-                    expired = [p for p in self.pending if p[0] < time.monotonic()]
-                    if expired:
-                        self.pending = [p for p in self.pending if p not in expired]
-                        self.replies.append(("本次补查超时，请先人工核对。图库更新后可说「重新识别」。", []))
+                    self.pending = [job for job in self.pending if job.expires >= time.monotonic()]
                     mode = due(state, now, self.interval, self.requests)
                 if mode and not self.busy():
                     self.run(mode, state)
@@ -410,7 +501,7 @@ class Service:
     def run(self, mode, state):
         with self.mutex:
             manual = mode in self.requests
-            priority = {key for _, _, keys in self.pending for key in keys}
+            priority = {key for job in self.pending for key in job.priority}
         state.setdefault("first", time.time())
         deadline = time.monotonic() + (5 * 3600 if mode == "full" else 3600)
 

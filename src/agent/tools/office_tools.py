@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 
-from .. import changes, critic, office, office_run
+from .. import changes, critic, office, office_run, readonly
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..phones import mask_phones, phone_in
 from ..sendkind import NOT_FOR_OTHERS, assets_of, attach_path, texts_of
@@ -119,7 +119,7 @@ def _picture_path(ctx: Ctx, value: Any, what: str) -> Path:
         if any(part in NOT_FOR_OTHERS for part in shown.split("/")):
             raise ToolError(f"{what}：{shown} 在单子 / 对图单 / 填表的文件夹里（有收件人的地址、表格的内容，或者是给店主看的）：不能放进要发出去的文件里。")
     if not path.is_file() or path.suffix.lower() not in PICTURE_EXTS:
-        raise ToolError(f"{what}：{shown} 不是工作目录或 assets/ 素材里的图片文件（只认 {'、'.join(PICTURE_EXTS)}）。")
+        raise ToolError(f"{what}：{shown} 不是工作目录里的图片文件，也不是 assets/ 里的有效素材（只认 {'、'.join(PICTURE_EXTS)}）。")
     if path.stat().st_size > FILE_MAX_BYTES:
         raise ToolError(f"{what}：这张图超过 20 MB。")
     return path
@@ -222,6 +222,8 @@ def _chat_file(ctx: Ctx, args: dict) -> ToolResult:
     except OSError:
         pass
     path, new = _store(folder, ext, data)
+    if not ctx.focus or ctx.focus == ref:
+        readonly.remember_table(ctx, path, data)
     suffix = path.suffix.lower()
     kind = by_type or suffix or "未知类型"
     return ToolResult(mask_phones(f"{'取到了' if new else '这个文件之前取过了'}：{relative(ctx, path)}（{max(1, len(data) // 1024)} KB，{kind}）。"
