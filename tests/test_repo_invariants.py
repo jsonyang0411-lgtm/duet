@@ -98,6 +98,7 @@ SECRET_RE = re.compile(
 
 ROOT_CLAUDE_MAX_BYTES = 4096
 ROOT_CLAUDE_MAX_LINES = 90
+AGENTS_MAX_BYTES = 8 * 1024
 STALE_ROOT_GLOBS = (
     "CODEBASE_REFERENCE.md",
     "probe-*.txt",
@@ -317,6 +318,20 @@ def test_root_claude_md_is_lean_and_free_of_obsolete_pointers():
     )
     for banned in ("CODEBASE_REFERENCE.md", "PRM_COPILOT", "PRM_PLAN"):
         assert banned not in txt, f"CLAUDE.md references obsolete {banned}"
+
+
+def test_agents_guides_stay_short_and_point_to_existing_files():
+    """防止测试清单重新挤满项目指令，并校验按需查阅的本地入口。"""
+    for guide in (ROOT / "AGENTS.md", *sorted((ROOT / "src").glob("*/AGENTS.md"))):
+        size = guide.stat().st_size
+        assert 0 < size <= AGENTS_MAX_BYTES, (
+            f"{guide.relative_to(ROOT)} 应保持精简，当前 {size} 字节，上限 {AGENTS_MAX_BYTES} 字节"
+        )
+        text = guide.read_text(encoding="utf-8")
+        for target in re.findall(r"\]\(([^)\s]+)\)", text):
+            path = target.partition("#")[0]
+            if path and "://" not in path:
+                assert (guide.parent / path).exists(), f"{guide.relative_to(ROOT)} 链接失效 {target}"
 
 
 def test_no_stale_root_docs_or_probe_artifacts():

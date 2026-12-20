@@ -8,7 +8,7 @@
   python -X utf8 tools\\report\\weekly.py run --config <…> --followup                 只看「寄样后跟进」那张表（打印出来）
 
 以前没人收这些数：运营要到四个后台里各看一遍，所以不知道漏斗该调哪一步。由 Windows 的计划任务每周一 09:30 起一次
-（``weekly-report.cmd``，windows-worker.md 第二节第 8 条），不靠电脑上的 AI 助手、不靠 worker。
+（``weekly-report.cmd``，docs/windows-worker.md 第二节第 8 条），不靠电脑上的 AI 助手、不靠 worker。
 
 七段（``SECTIONS``），每段自己读、自己出错（读不了的一段写一行「××没读到：原因」，别的照出）：
 

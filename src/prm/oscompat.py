@@ -5,7 +5,7 @@ exactly what the code did before it (the old path stays as it was); on Windows (
 plain equivalent, and where there is none it says so (a lock this system cannot take raises ``LockUnavailable``,
 never a silent no-op).  The Windows branches are small functions of their own (``*_windows``) that take what they
 call as arguments, so the tests on a Mac run them with fakes; what only a real Windows can show is listed in
-windows-worker.md.
+docs/windows-worker.md.
 
 - locks: ``open_lock`` / ``try_lock`` / ``unlock`` (fcntl.flock; on Windows msvcrt.locking on the first byte)
 - child processes: ``new_group`` (a session / process group of its own), ``signal_child`` / ``signal_group``

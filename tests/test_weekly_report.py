@@ -2673,7 +2673,7 @@ def test_the_follow_runs_file_is_the_one_the_invite_tool_writes(tmp_path):
 def test_the_scheduler_wrapper_and_the_documented_line():
     cmd = (ROOT / "tools" / "report" / "weekly-report.cmd").read_bytes()
     assert all(b < 128 for b in cmd) and b"-X utf8 tools\\report\\weekly.py run --config" in cmd
-    doc = (ROOT / "windows-worker.md").read_text(encoding="utf-8")
+    doc = (ROOT / "docs" / "windows-worker.md").read_text(encoding="utf-8")
     line = next(x for x in doc.splitlines() if "schtasks /create" in x and "weekly-report.cmd" in x)
     assert "/sc weekly /d MON /st 09:30" in line
     tr = re.search(r'/tr ("(?:[^"\\]|\\.)*")', line).group(1)

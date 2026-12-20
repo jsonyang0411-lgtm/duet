@@ -1,24 +1,9 @@
-# CLAUDE.md
+# Webot 开发入口
 
-## Active Scope vs Frozen Legacy
-- **Active code**: `src/agent/` (primary AI agent runtime, stdlib-only, Python 3.9+), `sample_site/` (product selection web app, strict CSP), `tools/assistant/assist.py` + `tdocs.py` (order/sheet CLI), `src/relay/agent_*.py` & `src/wechat/wcdb_*.py` (Windows gateway).
-- **Frozen legacy**: `src/prm/` and `PRM_*` switches are frozen (do not add modules or switches; only reuse `platforms.py`, `generic.py`, `handcards.py`, `oscompat.py`, `pii.py` as libraries). Ignore `src/edge/`, `src/influencer/`, and `tools/assistant/workfolder/`.
+先读本仓库的 [AGENTS.md](AGENTS.md)，按任务打开其中链接的模块指南。开发约束、目录入口与验证命令在该文件统一维护。
 
-## Irreducible Engineering Rules
-1. **Git**: Commit locally after verified changes; **never `git push`** unless explicitly requested. Never trigger real external platform writes or real WeChat sends.
-2. **Safety model**: Every external write must go through tool-layer `Propose -> Approve -> Execute` (never rely on prompt-only bans; never call executors/relays from `src/agent/tools/*.py`).
-3. **Configurability**: Put operational thresholds (concurrency, quiet hours, delays, limits) in `config.json` `agent.*` with safe defaults — never hardcode business thresholds.
-4. **No WeChat GUI clicking**: Never add mouse/scroll/OCR-click automation for WeChat 4.1. Un-downloaded pictures are reported to the operator.
-5. **Runtime business playbooks**: `src/agent/playbook/*.md` is loaded by the runtime agent (not developer docs); keep edits within `test_agent_reads_playbook.py` budgets.
+- 默认验证后停下，未经明确授权不提交、不推送、不发布。离线测试不得真实发微信或写入外部平台。
+- 达人助手与 LiveOps 的审批分开。写操作保留各自的审批、执行和结果核对流程，不能只靠提示词限制。
+- [店铺助手工作目录](tools/assistant/workfolder/) 和 [Agent 业务手册](src/agent/playbook/) 供运行时使用。清理开发文档时不要连带修改。
 
-## Verification Commands
-```bash
-# Fast executable invariants (< 1 s) — replaces prose checklists
-../webot-invite/.venv/bin/python tools/run_checks.py --lint
-
-# Active suite (invariants + agent + sample_site)
-../webot-invite/.venv/bin/python tools/run_checks.py
-
-# Targeted pytest
-../webot-invite/.venv/bin/python -m pytest tests/test_repo_invariants.py tests/test_agent_writes.py -q
-```
+仓库规则由 [自动检查](tests/test_repo_invariants.py) 验证，跨模块的测试选择见[测试与验收](docs/测试与验收.md)。

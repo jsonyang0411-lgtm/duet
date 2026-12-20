@@ -345,7 +345,7 @@ def replace_file(src, dst, *, windows: Optional[bool] = None, sleep: Callable = 
 def tool_command(windows: Optional[bool] = None) -> str:
     """How to start this tool, for the hints the operator copies: ``python3 tools/creator_invite/invite.py`` (as
     before); on Windows ``python -X utf8 tools\\creator_invite\\invite.py`` (``python3`` there is often only the Store's
-    stand-in; ``-X utf8``: its output in UTF-8, as start-follow.cmd and windows-worker.md run it)."""
+    stand-in; ``-X utf8``: its output in UTF-8, as start-follow.cmd and docs/windows-worker.md run it)."""
     windows = oscompat.IS_WINDOWS if windows is None else windows
     return "python -X utf8 tools\\creator_invite\\invite.py" if windows else "python3 tools/creator_invite/invite.py"
 

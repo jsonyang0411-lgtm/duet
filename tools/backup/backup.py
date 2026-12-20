@@ -96,7 +96,7 @@ RELAY_LEFT = (
     ("*.log", "日志"),
     ("*.lock", "锁文件"),
     ("token", "中转口令：和机器人 .env 的 CLAUDE_RELAY_TOKEN 一样（备份里有 .env）"),
-    ("deepseek.key", "DeepSeek 密钥：在这台电脑上重新建（windows-worker.md 第二节第 3 条）"),
+    ("deepseek.key", "DeepSeek 密钥：在这台电脑上重新建（docs/windows-worker.md 第二节第 3 条）"),
     ("claude-deepseek", "DeepSeek 用的 Claude Code 设置目录：worker 自己会建"),
     ("restart*", "重启文件"),
     ("*.stop", "停止文件"),
@@ -1166,7 +1166,7 @@ def _run_locked(cfg: dict, status: dict, stamp: str, started: datetime, *, runne
         prm = next((d.get("prm") for d in databases if d["name"].casefold() == PRM_DB and d.get("prm")), None)
         status["prm_db_marker"] = marker_state(workspace, (prm or {}).get("db_id", ""))
         if status["prm_db_marker"] == "mismatch":
-            warnings.append(".prm_db 和 prm.db 对不上：业务资料目录的案卷属于另一个机器人数据库？（windows-worker.md 第二节第 5 条）")
+            warnings.append(".prm_db 和 prm.db 对不上：业务资料目录的案卷属于另一个机器人数据库？（docs/windows-worker.md 第二节第 5 条）")
 
         # room
         need = sum(size for p in parts for _, _, size in p.files) + SPACE_MARGIN
@@ -1567,7 +1567,7 @@ def restore_doc(manifest: dict, staging: str, zip_file: str) -> str:
         lines.append("1. 启动机器人。")
     if prm:
         lines.append(f"2. 控制台「合作单」页：一共 {prm.get('deals')} 张、最大的是 {prm.get('max_deal')} 号，和备份时一样才往下走。"
-                     "对不上（比如从 1 号重新开始）马上关掉机器人，照 `windows-worker.md` 第二节第 5 条查。")
+                     "对不上（比如从 1 号重新开始）马上关掉机器人，照 `docs/windows-worker.md` 第二节第 5 条查。")
     else:
         lines.append("2. 控制台「合作单」页：看一眼合作单都在、编号接着原来的。")
     lines += ["3. `python -X utf8 tools\\claude_relay\\worker.py --check --kinds prm`：「case files' bot database (.prm_db)」"

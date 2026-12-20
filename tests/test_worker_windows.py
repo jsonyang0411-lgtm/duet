@@ -2,7 +2,7 @@
 
 Nothing here runs on Windows: the Windows branches are run with fakes of what Windows gives (msvcrt's byte locks,
 taskkill, kernel32, which / isfile with Windows paths, a model of ``ntpath.realpath`` on an NTFS volume).  Each test
-says what it proves and what it cannot; windows-worker.md lists what only a run on the PC shows.  The POSIX path is
+says what it proves and what it cannot; docs/windows-worker.md lists what only a run on the PC shows.  The POSIX path is
 proven by every other worker test, which runs unchanged.
 """
 
@@ -84,7 +84,7 @@ def windows_locks(oscompat, monkeypatch):
 def test_the_worker_lock_is_a_real_lock_on_windows(worker, windows_locks):
     """single_instance through msvcrt: a second worker of the same kinds gets None, the other kind runs beside it, the
     lock is the first byte from position 0, and the lock file is never truncated.  Cannot prove: that Windows' own
-    msvcrt.locking keeps another process out the way the model does (LockFile does: windows-worker.md checks it)."""
+    msvcrt.locking keeps another process out the way the model does (LockFile does: docs/windows-worker.md checks it)."""
     first = worker.single_instance()
     assert first is not None
     assert worker.single_instance() is None and worker.single_instance(("prm",)) is None
@@ -309,7 +309,7 @@ def test_the_invite_day_run_starts_in_a_group_of_its_own_and_is_stopped_by_its_s
     the worker's own Python); stopped with the worker it is asked through its stop file (no signal reaches another
     process on Windows: never kill_tree first, the card in hand must finish), and only one that does not end within
     INVITE_DAY_STOP_SEC has its tree ended (kill_tree).  Cannot prove: the real tree end on the PC (taskkill, above),
-    nor what the scheduled run does there (windows-worker.md)."""
+    nor what the scheduled run does there (docs/windows-worker.md)."""
     trees, started = [], []
     monkeypatch.setattr(oscompat, "IS_WINDOWS", True)
     monkeypatch.setattr(oscompat, "kill_tree", lambda p, run=None: trees.append(p.pid))
@@ -713,7 +713,7 @@ class FakeNTFS:
     real case (names compare without case), a name's trailing dots and spaces dropped (Win32 does), 8.3 short names of
     existing names expanded, symbolic links and junctions followed, ``\\\\?\\`` taken off a drive path; a name that does
     not exist ends the lookup and the rest stays as written.  Streams (``x:s``) give the file.  It is a model: what it
-    assumes of realpath is what only the PC proves (windows-worker.md)."""
+    assumes of realpath is what only the PC proves (docs/windows-worker.md)."""
 
     def __init__(self, paths, links=None, short=None):
         self.paths = {p.casefold(): p for p in paths}
@@ -991,7 +991,7 @@ def test_invite_writes_every_file_through_a_binary_descriptor_so_windows_writes_
     day's state and report, the ledger, follow's logs) is opened with ``O_BINARY`` (0 on macOS: the flags exactly as
     before) and a file object over it with ``newline="\\n"`` (the same bytes as before on macOS).  Modelled: O_BINARY
     as a flag of its own, every os.open and os.fdopen recorded.  Cannot prove: the C runtime's text mode itself (only
-    the files on the PC show it: windows-worker.md, 二.6)."""
+    the files on the PC show it: docs/windows-worker.md, 二.6)."""
     flag = 1 << 29
     real_open, real_fdopen = os.open, os.fdopen
     opened, newlines = {}, []
@@ -1093,7 +1093,7 @@ def test_a_day_run_on_windows_waiting_for_its_hours_ends_by_its_stop_file_not_by
     wait (``sleep`` is time.sleep): the stop file touched meanwhile ends the wait within a moment and the run ends by
     itself (``interrupted``, exit 0, not a card begun), long before the worker's INVITE_DAY_STOP_SEC would end its
     tree.  Before, that wait looked only at SIGTERM's event: on Windows the run slept on until it was killed.  Cannot
-    prove: the worker's own stop of a real run on the PC (windows-worker.md, item 19)."""
+    prove: the worker's own stop of a real run on the PC (docs/windows-worker.md, item 19)."""
     from test_invite_day import DAY, day_config, day_scenario, ids
     monkeypatch.setattr(invite_tool.oscompat, "IS_WINDOWS", True)
     monkeypatch.setattr(invite_tool, "STOP_POLL_SEC", 0.05)

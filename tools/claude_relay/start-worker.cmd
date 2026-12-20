@@ -2,7 +2,7 @@
 rem Claude relay worker (cc tasks and the creators' drafts) on Windows (the twin of start-worker.command).
 rem Needs %USERPROFILE%\.claude-relay\config.json; Git for Windows (Claude Code runs its hooks with Git Bash).
 rem Python: python.exe on PATH, or set WEBOT_PYTHON to the full path of python.exe (3.9 or newer).
-rem Start at logon: a shortcut to this file in the Startup folder (Win+R, shell:startup); windows-worker.md has more.
+rem Start at logon: a shortcut to this file in the Startup folder (Win+R, shell:startup); docs/windows-worker.md has more.
 rem Ctrl+C stops it once the job in hand is done (then answer Y to "Terminate batch job"); a crash restarts it in 30 s.
 rem Restart with new code (the job in hand finishes first, the same window goes on):
 rem   type nul > "%USERPROFILE%\.claude-relay\restart"       (Git Bash: touch ~/.claude-relay/restart)

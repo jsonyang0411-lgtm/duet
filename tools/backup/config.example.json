@@ -1,5 +1,5 @@
 {
-  "_说明": "复制一份到仓库外（比如 C:/Users/<你>/.claude-relay/backup.json）再填，路径用 / 最省事（\\ 要写成 \\\\）。以 _ 开头的键工具不读。windows-worker.md 第二节第 7 条。",
+  "_说明": "复制一份到仓库外（比如 C:/Users/<你>/.claude-relay/backup.json）再填，路径用 / 最省事（\\ 要写成 \\\\）。以 _ 开头的键工具不读。docs/windows-worker.md 第二节第 7 条。",
   "bot_dir": "C:/Users/<你>/webot/dist",
   "_bot_dir": "必填：webot.exe 所在的文件夹，旁边有 data/（prm.db 在里面）和 .env。工具从不猜：从别的文件夹启动的机器人用的是别的数据库。",
   "relay_home": "~/.claude-relay",
