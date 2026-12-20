@@ -153,7 +153,7 @@ class _RelayHandler(BaseHTTPRequestHandler):
             return True
         logger.warning("CLAUDE_RELAY: refused %s %s from %s (bad token)",
                        self.command, urlsplit(self.path).path, self.client_address[0])
-        if self.command == "POST" and urlsplit(self.path).path == agent_send.UPLOAD_PATH:
+        if self.command == "POST":
             self._discard_short_post()
         self._json(401, {"error": "unauthorized"})
         return False
@@ -387,18 +387,29 @@ class _RelayHandler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if not name or length <= 0:
+            self._discard_short_post()
             self._json(400, {"error": "name and Content-Length are needed"})
             return
+        started = False
+
+        def read(size):
+            nonlocal started
+            started = True
+            return self.rfile.read(size)
+
         try:
-            answer = (self.relay.operator_file if operator else self.relay.outfile)(job_id, name, self.rfile.read,
-                                                                                   length)
+            answer = (self.relay.operator_file if operator else self.relay.outfile)(job_id, name, read, length)
         except OSError as e:
             logger.warning("CLAUDE_RELAY: a file for #%d did not arrive whole: %s", job_id, e)
             self.close_connection = True
+            if not started:
+                self._discard_short_post()
             self._json(400, {"error": "incomplete upload"})
             return
         if answer is None:
-            self.close_connection = True               # the body may not have been read
+            self.close_connection = True
+            if not started:  # the file limit can also be reached after the whole stream was read
+                self._discard_short_post()
             self._json(404, {"error": "not a running prm job, too big, or too many files"})
         else:
             self._json(200, answer)
