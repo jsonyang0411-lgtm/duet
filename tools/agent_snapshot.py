@@ -6,6 +6,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import stat
 import time
 from contextlib import closing, ExitStack
 from pathlib import Path
@@ -43,14 +44,40 @@ def inventory(root, *, skip_manifest=False):
 GATEWAY = ("relay.db", "agent_events.db", "agent_send.db")
 
 
+SITE = "site_subs.json"
+
+
+def missing(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return True
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("状态或配置路径异常")
+    return False
+
+
+def site_disabled(config):
+    value = json.loads(config.read_text("utf-8-sig"))
+    section = value.get("agent", {}) if isinstance(value, dict) else None
+    minutes = section.get("site_poll_minutes", 0) if isinstance(section, dict) else None
+    if type(minutes) not in (int, float) or minutes != 0:
+        raise ValueError("无法确认选款站轮询关闭，不能缺少订阅状态")
+
+
+def site_absent(agent):
+    if not missing(agent / (SITE + ".tmp")):
+        raise ValueError("订阅状态存在未完成的临时文件")
+    return missing(agent / SITE)
+
+
 def verify(root, *, full=False):
     if not (root / "platform/ledger").is_dir() or (root / "manifest.json").is_symlink():
         raise ValueError("缺少执行账或清单异常")
     files = json.loads((root / "manifest.json").read_text("utf-8"))
-    if inventory(root, skip_manifest=True) != files or not all("agent/" + name in files for name in (*DATABASES, *STATE)):
+    if inventory(root, skip_manifest=True) != files:
         raise ValueError("快照不完整或校验不符")
-    for name in STATE:
-        json.loads((root / "agent" / name).read_text("utf-8"))
+    absent = []
     databases = [root / "agent" / name for name in DATABASES]
     if full or "machine/point.json" in files:
         required = {"gateway/" + name for name in GATEWAY} | {"machine/config.json", "machine/point.json"}
@@ -59,12 +86,24 @@ def verify(root, *, full=False):
         for name in ("point.json", "config.json"):
             if not isinstance(json.loads((root / "machine" / name).read_text("utf-8-sig")), dict):
                 raise ValueError("本机配置或停写记录格式错误")
+        absent = json.loads((root / "machine/point.json").read_text("utf-8-sig")).get("absent_state", [])
+        if absent != []:
+            if absent != [SITE] or not site_absent(root / "agent"):
+                raise ValueError("缺席记录与快照不一致")
+            site_disabled(root / "machine/config.json")
         databases.extend(root / "gateway" / name for name in GATEWAY)
         if not (root / "gateway/agent_send_uploads").is_dir():
             raise ValueError("缺少网关上传目录")
         for name, table in zip(GATEWAY, ("relay_jobs", "agent_events", "agent_sends")):
             with readonly(root / "gateway" / name) as db:
                 db.execute(f"SELECT 1 FROM {table} LIMIT 1")
+    for name in (*DATABASES, *STATE):
+        if name in absent:
+            continue
+        if "agent/" + name not in files:
+            raise ValueError("缺少助手数据库或状态")
+        if name in STATE:
+            json.loads((root / "agent" / name).read_text("utf-8"))
     for path in databases:
         with readonly(path) as db:
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -124,7 +163,17 @@ def snapshot(home, target, workspace=None, assets=None, sheets=None, *, relay_db
             guard.execute("BEGIN IMMEDIATE")
         target.mkdir(mode=0o700)
         dest.mkdir()
-        frozen = {agent / name: digest(agent / name) for name in STATE}
+        # Only a full snapshot has the frozen config to prove the site was off.
+        absent = [SITE] if relay_db and site_absent(agent) else []
+        frozen = {}
+        for name in STATE:
+            if name in absent:
+                continue
+            path = agent / name
+            if missing(path):
+                raise ValueError("缺少必需的助手状态")
+            frozen[path] = digest(path)
+            json.loads(path.read_text("utf-8"))
         original_ledger = inventory(ledger)
         if relay_db:
             machine = target / "machine"
@@ -134,11 +183,15 @@ def snapshot(home, target, workspace=None, assets=None, sheets=None, *, relay_db
             original_uploads = inventory(uploads)
             shutil.copytree(uploads, target / "gateway/agent_send_uploads", symlinks=True)
             config = home / "config.json"
-            if config.is_symlink() or not config.is_file():
+            if missing(config):
                 raise ValueError("缺少本机配置")
             frozen[config] = digest(config)
             shutil.copyfile(config, machine / "config.json")
-            (machine / "point.json").write_text(json.dumps({"stopped_at": time.time(), "databases": len(sources)}), "utf-8")
+            point = {"stopped_at": time.time(), "databases": len(sources)}
+            if absent:
+                site_disabled(machine / "config.json")
+                point["absent_state"] = absent
+            (machine / "point.json").write_text(json.dumps(point), "utf-8")
             if local_settings:
                 original_settings = inventory(local_settings)
                 shutil.copytree(local_settings, machine / "settings", symlinks=True)
@@ -147,7 +200,8 @@ def snapshot(home, target, workspace=None, assets=None, sheets=None, *, relay_db
                 source.backup(out)
                 out.execute("PRAGMA journal_mode=DELETE")
         for name in STATE:
-            shutil.copyfile(agent / name, dest / name)
+            if name not in absent:
+                shutil.copyfile(agent / name, dest / name)
         shutil.copytree(ledger, target / "platform/ledger", symlinks=True)
         with readonly(dest / "agent.db") as db:
             for entry in attachments(db):
@@ -169,7 +223,7 @@ def snapshot(home, target, workspace=None, assets=None, sheets=None, *, relay_db
                     raise ValueError("附件与预览不一致")
         for path, sha in frozen.items():
             copy = dest / path.name if path.parent == agent else target / "machine" / path.name
-            if digest(path) != sha or digest(copy) != sha:
+            if missing(path) or digest(path) != sha or digest(copy) != sha:
                 raise ValueError("停写期间配置或状态发生变化")
         if original_ledger != inventory(ledger) or inventory(target / "platform/ledger") != original_ledger:
             raise ValueError("停写期间执行账发生变化")
@@ -179,6 +233,8 @@ def snapshot(home, target, workspace=None, assets=None, sheets=None, *, relay_db
         if local_settings and (original_settings != inventory(local_settings)
                                or inventory(machine / "settings") != original_settings):
             raise ValueError("停写期间附加设置发生变化")
+        if relay_db and site_absent(agent) != bool(absent):
+            raise ValueError("停写期间订阅状态发生变化")
         (target / "manifest.json").write_text(json.dumps(inventory(target, skip_manifest=True), sort_keys=True), "utf-8")
         return verify(target, full=bool(relay_db))
 
