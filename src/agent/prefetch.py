@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Tuple
 
 from . import dossier, memory
-from .base import wrap_untrusted
+from .base import ReadLimited, wrap_untrusted
 from .settings import concurrency_of
 
 
@@ -44,8 +44,12 @@ def hydrate(session: Any, ref: str) -> str:
         if chat_future is not None:
             try:
                 result = chat_future.result()
+                if result.error and getattr(result, "retry_read_sec", 0):
+                    raise ReadLimited(result.retry_read_sec)
                 if not result.error:
                     chat = result.text
+            except ReadLimited:
+                raise
             except Exception as e:
                 problems.append(type(e).__name__)
         if dossier_future is not None:

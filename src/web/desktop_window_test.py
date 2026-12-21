@@ -8,7 +8,7 @@ import time
 from .desktop_selftest import closing_server, isolate, run
 
 PAGES = (("实时运行", "缪缪合作群"), ("确认与跟进", "待确认"),
-         ("平台体检", "双模型帽子图库"), ("本机设置", "保存本机设置"))
+         ("达人档案", "合作进度"), ("平台体检", "双模型帽子图库"), ("本机设置", "保存本机设置"))
 
 
 def exercise(evaluate, timeout=12):
@@ -128,7 +128,7 @@ def run_window(report, factory, *, auto_close):
         if worker.is_alive():
             raise RuntimeError("server still running")
         result.pop("stage")
-        result.update(renderer="edgechromium", pages=4, ui=UI_VERSION, no_console=True,
+        result.update(renderer="edgechromium", pages=len(PAGES), ui=UI_VERSION, no_console=True,
                       offline=True, closed=True, automatic=auto_close)
 
     return run(report, verify)

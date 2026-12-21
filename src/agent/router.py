@@ -155,7 +155,7 @@ class FastRegistry:
         if name in self._deep:
             if not self.escalated:
                 self.escalated, self.why = True, f"tool:{name}"
-            return ToolResult(ESCALATE_TEXT, error=True)
+            return ToolResult(ESCALATE_TEXT, error=True, issue="route")
         return self._registry.call(ctx, name, args)
 
     def __getattr__(self, name: str) -> Any:            # (tools / get / names: the registry's own)

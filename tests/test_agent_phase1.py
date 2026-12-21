@@ -315,7 +315,9 @@ def test_retry_counted_separately(tmp_path, server):
             stats["usage"] = ask(client(tmp_path, server)).usage
     view = status.snapshot()
     assert view["today"]["model_calls"] == 2 and view["today"]["tokens_total"] == 9
-    assert [s["status"] for s in view["recent"][0]["spans"]] == ["error", "ok"]
+    assert [s["status"] for s in view["recent"][0]["spans"]] == ["recovered", "ok"]
+    assert view["today"]["error_steps"] == view["today"]["errors"] == 0
+    assert view["today"]["recovered_steps"] == 1
 
 
 def test_background_heartbeat_and_tool_workers(door, monkeypatch):

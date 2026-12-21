@@ -57,7 +57,7 @@ def test_real_handler_with_fake_process(manager, monkeypatch):
         assert not manager.busy()
 
 
-def test_four_pages_readonly_picture_and_first_run():
+def test_five_pages_readonly_picture_and_first_run():
     with browser_on(preview(setup=True)) as page:
         def button(name):
             page.get_by_role("button", name=name, exact=True).first.click()
@@ -67,6 +67,13 @@ def test_four_pages_readonly_picture_and_first_run():
         button("下一步")
         button("以后再设置中转")
         page.get_by_text("缪缪合作群").first.wait_for()
+        page.get_by_text("异常任务", exact=True).wait_for()
+        button("重试中")
+        page.get_by_text("读取限流 · 已排队重试", exact=True).wait_for()
+        page.locator(".recordWrap button").first.click()
+        page.get_by_text("读取聊天与档案 · 读取限流", exact=True).wait_for()
+        button("步骤异常")
+        page.get_by_text("处理会话 · 查询库存失败").wait_for()
         button("偏慢")
         page.wait_for_function('document.querySelectorAll(".recordWrap").length === 1')
         page.locator(".recordWrap button").first.click()
@@ -120,8 +127,8 @@ def test_delegation_demo_switch_stays_visible_and_resets():
         assert switch.get_attribute("aria-checked") == "false"
         switch.click()
         page.get_by_role("button", name="开启全权托管").click()
-        for title in ("确认与跟进", "平台体检", "本机设置", "实时运行"):
-            page.get_by_role("button", name=title).click()
+        for title in ("确认与跟进", "达人档案", "平台体检", "本机设置", "实时运行"):
+            page.locator("aside nav").get_by_role("button", name=title).click()
             assert switch.get_attribute("aria-checked") == "true"
             assert switch.evaluate("e=>e.getBoundingClientRect().bottom < innerHeight && e.scrollWidth<=e.clientWidth")
         switch.click()
@@ -181,3 +188,65 @@ def test_sidebar_follows_owner_request_without_native_click(manager, monkeypatch
         (manager.home/"owner-off").touch()
         page.get_by_text("一键开启 · 自主办理").wait_for()
         assert switch.get_attribute("aria-checked") == "false" and not manager.delegated()
+
+
+def test_creator_search_filters_and_detail_at_minimum_width():
+    with browser_on(preview()) as page:
+        page.set_viewport_size(dict(width=900, height=600))
+        def click(name):
+            page.get_by_role("button", name=name, exact=True).click()
+        page.get_by_role("button",name="确认与跟进").click()
+        click("查看达人档案 夏日衣橱")
+        page.locator(".collab").first.wait_for()
+        assert page.get_by_label("搜索达人").input_value() == "#121"
+        assert page.locator(".identity h2").first.inner_text() == "夏日衣橱"
+        click("达人档案")
+        page.locator(".collab").first.wait_for()
+        assert page.locator(".roster>button").count() == 8
+        assert page.evaluate("document.body.scrollWidth<=innerWidth && document.querySelector('aside').scrollHeight<=innerHeight")
+        search = page.get_by_label("搜索达人")
+        for value in ("青柠老师", "6210", "120", "#120", "青柠穿搭合作群"):
+            search.fill(value)
+            assert page.locator(".roster>button").count() == 1
+        click("档案资料")
+        page.get_by_text("小红书号", exact=False).wait_for()
+        click("往来记录")
+        click("只看寄退样")
+        assert page.locator(".pastEvent").count() == 2
+        search.fill("未录入测试")
+        page.get_by_text("未找到匹配的达人").wait_for()
+        assert not page.locator(".dossier").count()
+        search.fill("")
+        page.get_by_label("达人平台").select_option("抖音")
+        assert page.locator(".roster>button").count() == 3
+        page.get_by_role("button", name="待跟进 3").click()
+        assert page.locator(".roster>button").count() == 2
+        page.locator(".roster>button").first.click()
+        click("档案资料")
+        page.get_by_text("共用聊天").wait_for()
+        assert "青柠" not in page.locator(".dossier").inner_text()
+        with page.expect_response(lambda r: r.url.endswith("/api/agent/creators/121")) as updated:
+            page.get_by_role("button", name="刷新", exact=True).click()
+        assert updated.value.ok
+        assert page.get_by_role("button", name="档案资料").get_attribute("aria-pressed") == "true"
+        page.get_by_text("共用聊天").wait_for()
+        click("合作进度")
+        page.locator(".collab").first.wait_for()
+
+
+def test_creator_paging_and_same_name_by_number(monkeypatch):
+    from tools import desktop_preview as demo
+    monkeypatch.setattr(demo, "PEOPLE", demo.PEOPLE + [("青柠穿搭", "快手", "接洽")] * 3)
+    with browser_on(preview()) as page:
+        page.get_by_role("button", name="达人档案", exact=True).click()
+        page.locator(".collab").first.wait_for()
+        assert page.locator(".roster>button").count() == 10
+        page.get_by_role("button", name="下一页").click()
+        assert page.locator(".roster>button").count() == 1
+        page.get_by_text("快手 · D161", exact=True).wait_for()
+        page.get_by_label("搜索达人").fill("青柠穿搭")
+        assert page.locator(".roster>button").count() == 4
+        page.get_by_label("搜索达人").fill("120")
+        page.get_by_text("小红书 · D151", exact=True).wait_for()
+        assert page.locator(".roster>button").count() == 1
+        assert "快手" not in page.locator(".dossier").inner_text()

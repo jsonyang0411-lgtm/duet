@@ -50,9 +50,12 @@ main{margin-left:var(--bar);padding:30px clamp(20px,3vw,50px) 48px;max-width:160
 .top .badge+.badge{margin-right:9px}
 .top .ok i{box-shadow:0 0 0 4px #159b7012}
 .ok{color:#08745a}
-.badge.ok{background:var(--pale)}
+.badge.recovered,.badge.ok{background:var(--pale)}
+.stepCounts{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:13px;color:var(--mid);padding:0 var(--pad)}
+.span.recovered,.span.routed{color:var(--green)}
+.span.waiting{color:var(--warm)}
 .top .badge.ok{background:none}
-.badge.slow{color:var(--warm);background:#fff3df}
+.badge.waiting,.badge.slow{color:var(--warm);background:#fff3df}
 .badge.error{color:var(--red);background:#feeeea}
 .notice,.note{border-radius:10px;padding:12px 16px;background:#fff2df;color:#915311;overflow-wrap:anywhere}
 .note.ok,.note.cy{background:var(--pale);color:var(--green)}
@@ -90,7 +93,7 @@ button.metric svg+svg{font-size:13px}
 .queue svg{font-size:15px}
 .listen{margin:20px 0 4px}
 .listen svg{color:var(--green);background:var(--pale);border-radius:14px;padding:10px;font-size:48px}
-.toolbar{padding:18px var(--pad)}
+.toolbar{padding:18px var(--pad);flex-wrap:wrap;gap:12px}
 .search{display:flex;align-items:center;gap:7px;padding:7px 10px;color:var(--mid)}
 .search input{border:none;padding:0;width:170px;box-shadow:none;color:var(--ink);font-size:13px}
 .seg{display:inline-flex;background:#f0f3f1;border-radius:9px;padding:3px}

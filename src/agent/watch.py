@@ -94,7 +94,7 @@ from .__main__ import _proposals_module, _utf8, setup
 from .autonomy import parse_autonomy_cmd
 from .autosend import (auto_ack_policy, auto_receipt, can_auto_send, parse_switch_cmd, policy_of, send_block_reason,  # noqa: F401
                        should_auto_ack, status_line)
-from .base import Ctx, ToolError, clean_terminal, wrap_untrusted
+from .base import Ctx, ReadLimited, ToolError, clean_terminal, wrap_untrusted
 from .filelock import TryLock
 from .kinds import HOW_TO, plain
 from .llm import Client, ModelError
@@ -495,6 +495,7 @@ class Watcher(ConsoleDoor, Marking):
         self._op_lock = threading.RLock()
         self._receiving = False
         self.state = self._load()
+        self._read_resume = max((p.get("hold", 0) for p in self.state["pending"].values()), default=0)
         if proposals is not None:
             proposals._relay = relay
             proposals._owner_unread = self._owner_unread
@@ -755,6 +756,11 @@ class Watcher(ConsoleDoor, Marking):
         now = self.mono()
         for p in state["pending"].values():             # (the times of a waiting chat are monotonic: it is looked at soon)
             p["first"], p["due"] = now, now + min(self._settle_sec(p["kind"]), RESTART_SETTLE_SEC)
+            p.pop("hold", None)
+            wait = p.get("read_until", 0) - self.clock()
+            if 0 < wait <= 660:  # CLI window rounded up to minutes
+                p["hold"] = now + wait
+                p["due"] = max(p["due"], p["hold"])
         return state
 
     def _save(self) -> None:
@@ -1010,6 +1016,12 @@ class Watcher(ConsoleDoor, Marking):
             state["recovery"] = reason
             watch_instance.revoke()
             self.log(f"只读待核对：{reason}，旧审批不会执行")
+        # Only the first migration from an unbound legacy cursor. Keep the
+        # checkpoint across pagination/restarts, never infer one from "now".
+        if (reason == "迁移补扫，待核账" and not state["source_id"] and state["cursor"]
+                and not state["legacy_before"] and state["alive_at"]):
+            state["legacy_before"] = min(state["alive_at"], self.clock())
+            state["legacy_cursor"] = state["cursor"]
         if not state["rescan_from"]:
             state["rescan_from"] = state["last_ok"] or state["alive_at"] or self.clock() - 3600
         state["recent"] = True
@@ -1122,7 +1134,20 @@ class Watcher(ConsoleDoor, Marking):
                 self._admin_generation += 1
                 self.admin_dirty = True
         elif who in ("other", "system"):
-            self._schedule(ref, "group" if e.get("kind") == "group" else "private", at, int(e.get("n") or 1) if _int(e.get("n")) else 1)
+            count = max(1, e["n"]) if _int(e.get("n")) else 1
+            cutoff = self.state["legacy_before"]
+            if (self.state["recovery"] and 0 < at < cutoff and not e.get("late")
+                    and 0 < e.get("id", 0) <= self.state["legacy_cursor"]
+                    and _num(e.get("created")) and 0 < e["created"] < cutoff):
+                # Journal and count historical work for review, never wake a
+                # fresh model session from it. Keep existing pending work intact.
+                history = self.state["legacy_chats"]
+                history[ref] = history.get(ref, 0) + count
+                if self.proposals is not None:
+                    with self.proposals._mutex:
+                        req.observe(self.proposals._db, ref)
+                return
+            self._schedule(ref, "group" if e.get("kind") == "group" else "private", at, count)
         elif who == "me" and not self.state["recovery"]:          # (whatever the chat's scope: a hand reply voids what was proposed for it)
             self._hand(ref, at)
 
@@ -1219,7 +1244,10 @@ class Watcher(ConsoleDoor, Marking):
             self.log(f"近期会话未覆盖 {int(since)}–{int(oldest)}，请人工核对")
         for chat in chats:
             ref = str(chat.get("ref") or "")
-            if REF.match(ref) and ref not in self.state["pending"] and ref != self.admin_ref and float(chat.get("last_at") or 0) >= since - 60:
+            at = float(chat.get("last_at") or 0)
+            if self.state["recovery"] and ref in self.state["legacy_chats"] and at < self.state["legacy_before"]:
+                continue
+            if REF.match(ref) and ref not in self.state["pending"] and ref != self.admin_ref and at >= since - 60:
                 self._schedule(ref, "group" if chat.get("kind") == "group" else "private", float(chat.get("last_at") or since))
         self.state["recent"] = False
         self.state["rescan_from"] = 0
@@ -1258,6 +1286,12 @@ class Watcher(ConsoleDoor, Marking):
             if self.stopping:
                 break
             if ref not in pending or pending[ref]["due"] > self.mono() or ref in self._in_flight:
+                continue
+            if self.mono() < self._read_resume:
+                # The assistant CLI has a single rolling read budget for all chats.
+                p = pending[ref]
+                p["due"] = p["hold"] = self._read_resume
+                p["read_until"] = self.clock() + self._read_resume - self.mono()
                 continue
             scope = self._scope_for_event(ref)
             if scope in (IGNORE, WAIT):
@@ -1416,11 +1450,16 @@ class Watcher(ConsoleDoor, Marking):
         if isinstance(error, RelayError) and error.status != 0 and not self._card_of(session) and not self.notices:
             return self._unreadable(ref, p, error)
         label = framed(name)
-        if isinstance(error, ModelError) and error.kind == "rate" and not self._card_of(session) and not self.notices \
-                and self._requeue_rate(ref, p, session, since, int(p.get("n") or 1) if not p.get("again") else None):
+        limited = isinstance(error, ReadLimited)
+        if ((limited or isinstance(error, ModelError) and error.kind == "rate") and not self._card_of(session)
+                and not self.notices and not manual and self._requeue_rate(
+                    ref, p, session, since, int(p.get("n") or 1) if not p.get("again") else None,
+                    read_wait=error.seconds if limited else 0)):
             return
         p.pop("rate_tries", None)                                    # (this look ended some other way: the count of limits IN A ROW starts again)
         p.pop("hold", None)
+        p.pop("read_until", None)
+        p.pop("read_tries", None)
         hand, overtaken = self._stale_gates(ref, p, session, since, spoke_before, manual, first) if error is None else (False, False)
         with self._state_lock:
             self._apply_marks("look", session.ctx.unlinked)
@@ -1602,6 +1641,10 @@ class Watcher(ConsoleDoor, Marking):
             began = self.mono()
             try:
                 text += prefetch_mod.hydrate(session, focus)
+            except ReadLimited as e:
+                self._mark_meter(outcome=metrics_mod.ERROR)
+                live_status.read_limit()
+                return session, e
             except Exception as e:
                 self.log(f"预取上下文没做成（{type(e).__name__}），本轮照常看")
             finally:
@@ -2027,6 +2070,7 @@ class Watcher(ConsoleDoor, Marking):
             self.tell_model(words, list(files) + extra, head=head)
             self._remember(f"{ask_note}\n{wrap_untrusted(words)}")
         if error is None and (session.capped or not said) and not quiet:
+            live_status.incomplete(session.capped)
             self.tell(f"{label}这次没看完（{'步数用完了' if session.capped else '没有写出结论'}）" + (later or "：请你看一下"))
 
     # ── parcels: the ERP's news ──
@@ -2552,7 +2596,7 @@ class Watcher(ConsoleDoor, Marking):
                     p["again"] = True
                 p["resume"] = platform
                 queued += 1
-        if got["told"] or (queued and not self._alert_quiet()):     # (2026-12-16: an outage he never heard of, back in
+        if got["told"] or (queued and not self._alert_quiet() and not self.health.alerted(platform, self.clock())):     # (2026-12-16: an outage he never heard of, back in
             self.tell(health_mod.recovered_text(platform, queued))   #  the quiet hours: its chats go on, nothing is said)
         self.log(f"{health_mod.PLATFORMS[platform]}恢复了，{queued} 个聊天重新排上")
         self._save()
@@ -2677,9 +2721,10 @@ class Watcher(ConsoleDoor, Marking):
                 self.tell(f"{label}的网站回执没写上（{type(e).__name__}）：网站还留着这份提交，下轮再试")
         self._save()
 
-    def _requeue_rate(self, ref: str, p: dict, session: Session, since: float, count: Optional[int]) -> bool:
-        """A look the model's rate limit ended (HTTP 429 / 529 after ``llm.py``'s own three tries) before it proposed or asked
-        anything: the chat goes back on the list for a random ``agent.rate_requeue_sec`` (60-120 s) with the ``since`` this
+    def _requeue_rate(self, ref: str, p: dict, session: Session, since: float, count: Optional[int],
+                      read_wait: int = 0) -> bool:
+        """A look stopped before proposing or asking anything waits for the local CLI's specified delay or,
+        on model HTTP 429 / 529, a random ``agent.rate_requeue_sec`` (60-120 s). Restore the ``since`` this
         look started from (lines that came in while it ran had moved it forward: ``_schedule``), so the same lines are read
         again and none is lost.  Nothing is counted against the chat (not a first-look try, not an unreadable try) and the
         operator gets no error line.  False (the caller reports the failure as before): the chat is not on the waiting list
@@ -2688,20 +2733,25 @@ class Watcher(ConsoleDoor, Marking):
         low, high = self._rate_window()
         most = getattr(self.settings, "rate_requeue_max", settings_mod.DEFAULTS["rate_requeue_max"])
         most = most if isinstance(most, int) and not isinstance(most, bool) else settings_mod.DEFAULTS["rate_requeue_max"]
-        tries = int(p.get("rate_tries") or 0) + 1
+        counter = "read_tries" if read_wait else "rate_tries"
+        tries = int(p.get(counter) or 0) + 1
         with self._state_lock:
             if tries > most or self.state["pending"].get(ref) is not p:
                 return False
             self._apply_marks("look", session.ctx.unlinked)          # (what the look marked before the limit stays marked)
             self._note_unlinks(session)
-            wait = self._rate_rand(low, high)
+            wait = read_wait or self._rate_rand(low, high)
+            if read_wait:
+                p["read_until"] = self.clock() + wait
+                self._read_resume = max(self._read_resume, self.mono() + wait)
             p.pop("again", None)                                     # (lines that came meanwhile are read by the same next look)
             p["since"] = min(float(since), float(p.get("since") or since))
             p["n"] = count if count is not None else int(p.get("n") or 1) + 1
-            p["rate_tries"], p["hold"] = tries, self.mono() + wait
+            p[counter], p["hold"] = tries, self.mono() + wait
             p["due"] = p["hold"]
         self._mark_meter(outcome=metrics_mod.RATE_REQUEUED)
-        self.log(f"看聊天 {ref[:4]}… 时模型限流了（第 {tries} 次），{int(wait)} 秒后自动重看，消息都还在")
+        source = "读取" if read_wait else "模型"
+        self.log(f"看聊天 {ref[:4]}… 时{source}限流了（第 {tries} 次），{int(wait)} 秒后自动重看，消息都还在")
         self._save()
         return True
 
@@ -3540,7 +3590,7 @@ class Watcher(ConsoleDoor, Marking):
         if self._state_lock.acquire(False):
             try:
                 eff = autonomy_mod.effective(self.settings, self.state)
-                pending = [(self._names.get(ref), p["kind"], p["due"]) for ref, p in self.state["pending"].items()
+                pending = [(self._names.get(ref), p["kind"], p["due"], p.get("read_until", 0)) for ref, p in self.state["pending"].items()
                            if ref not in self._in_flight or p.get("again")]
                 paused = bool(self.state["recovery"] or self._save_misses)
             finally:
@@ -3549,8 +3599,8 @@ class Watcher(ConsoleDoor, Marking):
             live.mode.update(autonomy=eff["mode"], quiet_active=scheduler_mod.in_quiet_hours(self.clock(), eff["quiet_hours"]))
             live.queued = [dict(chat_name=live_status.display(name, kind), chat_kind="group" if kind == "group" else "private",
                                 stage="settling",
-                                reason="等对方说完" if due > self.mono() else "等待处理",
-                                wait_left_sec=max(0, round(due - self.mono()))) for name, kind, due in pending]
+                                reason="等待读取额度" if until > self.clock() else "等对方说完" if due > self.mono() else "等待处理",
+                                wait_left_sec=max(0, round(due - self.mono()))) for name, kind, due, until in pending]
         if self.proposals and self.proposals._mutex.acquire(False):
             try:
                 from .proposals import MAX_AGE_SEC
@@ -3565,7 +3615,7 @@ class Watcher(ConsoleDoor, Marking):
         try:
             live = live_status.LiveStatus(self.settings, self.clock, self.mono, self._live_view)
             for platform in self.health.down():
-                live.platform(platform, False)
+                live.previous_outage(platform)
             live.poll(True, self.state.get("source_id", ""))
             live.start()
             self.live = live

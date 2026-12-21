@@ -279,7 +279,12 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
         shown = "\n".join(part for part in (out, err) if part) or f"（命令没有输出，退出码 {code}）"
         if spec.hint and code == 1:
             shown = spec.hint + "\n" + shown
-        return ToolResult(fit_text(shown), untrusted=spec.untrusted, error=True)
+        # Only the complete CLI refusal on a failed read is authoritative. Chat lines,
+        # document text and the model's own wording never schedule retries.
+        wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台和聊天：先停一下，过 ([1-9]|1[01]) 分钟再查"
+                            r"（查得太密聚水潭会要验证码，机器人用的是同一个登录）", out)
+        seconds = int(wait[1]) * 60 if code == 1 and wait and spec.kind == READ else 0
+        return ToolResult(fit_text(shown), untrusted=spec.untrusted, error=True, retry_read_sec=seconds)
     data = None
     if spec.as_json:
         try:

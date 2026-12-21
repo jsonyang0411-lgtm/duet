@@ -4,10 +4,10 @@ import { endpoint, useData, Badge, Empty, Notice, ago, clock } from './common'
 import { Seg } from './components/ui'
 
 const metrics = [['正在处理','active',ChatCircleDots],['待确认','waiting_cards',Stack],['今日已办','done',CheckCircle],
-  ['95 分位耗时','p95_sec',Clock],['模型请求','model_calls',Lightning],['异常步骤','error_steps',WarningCircle]]
+  ['95 分位耗时','p95_sec',Clock],['模型请求','model_calls',Lightning],['异常任务','errors',WarningCircle]]
 const stages = ['收齐消息','读取档案','分析查证','生成方案','确认与执行']
 const indices = {settling:0,reading:1,thinking:2,proposing:3,executing:4}
-const filters = [{value:'all',label:'全部'},{value:'slow',label:'偏慢'},{value:'error',label:'步骤异常'}]
+const filters = [{value:'all',label:'全部'},{value:'slow',label:'偏慢'},{value:'waiting',label:'重试中'},{value:'error',label:'步骤异常'}]
 const duration = n => n == null ? '—' : (n < 1000 ? Math.round(n)+' 毫秒' : +(n/1000).toFixed(3)+' 秒')
 
 function Current({data,offline}) {
@@ -37,7 +37,7 @@ function Waterfall({row}) {
   return <div className="waterfall">
     <div className="flex"><b>调用时间线</b><small>模型 {row.model_calls} 次　工具 {row.tool_calls} 次　输入 / 输出 {row.tokens_in} / {row.tokens_out} Token</small></div>
     {spans.map((s,i)=><div key={i} className={`span ${s.kind} ${s.status}`}>
-      <span>{s.label}{s.status==='error' && ' · 异常'}</span>
+      <span>{s.label}{s.reason ? ' · '+s.reason : s.status==='error' && ' · 失败'}</span>
       <div className="track"><i style={{left:Math.min(99.5,100*s.offset_ms/total)+'%',width:100*s.duration_ms/total+'%'}}/></div>
       <b>{duration(s.duration_ms)}</b>
       {s.kind==='llm' && <small>首包 {duration(s.ttft_ms)}　推理 {duration(s.think_ms)}　首次工具 {duration(s.first_tool_ms)}　输入 / 输出 {s.tokens_in} / {s.tokens_out}</small>}
@@ -76,13 +76,16 @@ export default function Activity({data,go,offline}) {
   return <>
     <section className="stats">{metrics.map(([name,key,Icon])=>{
       const Element = key==='waiting_cards' ? 'button':'div'
-      return <Element key={key} className={'metric '+(key==='error_steps'&&m[key]>0?'red':'')}
-        title={key==='p95_sec'?'今天 95% 的任务在该时间内完成':key==='done'?'今天至少完成一项操作的卡片数':undefined}
+      return <Element key={key} className={'metric '+(key==='errors'&&m[key]>0?'red':'')}
+        title={key==='errors'?'今日有失败步骤或未完成的任务数，每次处理只计一次':key==='p95_sec'?'今天 95% 的任务在该时间内完成':key==='done'?'今天至少完成一项操作的卡片数':undefined}
         onClick={Element==='button'?()=>go(1):undefined}>
         <span><Icon/>{name}{Element==='button' && <ArrowUpRight/>}</span>
         <strong>{offline?'—':m[key]??'—'}{key==='p95_sec' && m[key]!=null && <small> 秒</small>}</strong>
       </Element>
     })}</section>
+    {!offline && (m.error_steps>0 || m.recovered_steps>0 || m.requeues>0) && <div className="stepCounts">
+      <span>今日步骤统计</span><span>失败 {m.error_steps ?? 0} 步</span><span>重试成功 {m.recovered_steps ?? 0} 步</span><span>限流重排 {m.requeues ?? 0} 次</span>
+    </div>}
     <Current data={data} offline={offline}/>
     <History/>
   </>

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import live_status, metrics, readonly, requirements
-from .base import Ctx, ToolResult, clean_terminal, wrap_untrusted
+from .base import Ctx, ReadLimited, ToolResult, clean_terminal, wrap_untrusted
 from .kinds import unlogged
 from .settings import PLAYBOOK_DIR, concurrency_of
 from .words import CARD_MARK, CLEAN_HEADER
@@ -146,6 +146,7 @@ class Session:
         self.history: List[Dict[str, Any]] = []
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.model_text = ""                   # the model's own final words of the last turn ("" when it said none, or code answered)
+        self._read_wait = 0
         self.capped = False                    # the last turn had to be wound up because the steps ran out
         self.stats = metrics.blank()           # the last turn in numbers: round trips to the model and their tokens (``metrics.py``)
         self.on_tool: Any = None               # (tool name, args, answer text, error) after every tool call: the WeChat door reads
@@ -233,6 +234,7 @@ class Session:
         NOT the operator's word (the WeChat door's note of new lines in a chat): it is never read as an approval, whatever it
         says; it goes to the model as it is."""
         self.ctx.turn += 1
+        self._read_wait = 0
         self.ctx.shared_uids.clear()
         self.ctx.shared_request = text if operator and self.ctx.by in ("", "operator") else ""
         self.ctx.read_links.clear()
@@ -312,6 +314,8 @@ class Session:
                 self.model_text = reply.text
                 return reply.text + ("\n（答复被截断了，没有写完。）" if reply.stop == "length" else "")
             self._run_tools(reply.tool_calls, refuse=last)
+            if self._read_wait and self.ctx.by == "look":
+                raise ReadLimited(self._read_wait)
         self.model_text = reply.text
         return reply.text or "（这一轮用完了允许的步数，没有得出结论。）"
 
@@ -399,18 +403,18 @@ class Session:
 
     def _call(self, call: Dict[str, Any], refuse: bool, announce: bool = True) -> Dict[str, Any]:
         with live_status.span("tool", tool=call["name"]) as trace:
-            block = self._invoke(call, refuse, announce)
+            block = self._invoke(call, refuse, announce, trace)
             trace["error"] = block["error"]
             return block
 
-    def _invoke(self, call, refuse, announce):
+    def _invoke(self, call, refuse, announce, trace):
         name, args, started = call["name"], call["args"], time.time()
         if announce:
             self.say(f"  · {str(name)[:60]}")
         if refuse:
             res = ToolResult("这一轮的次数用完了，这个工具没有执行。", error=True)
         elif isinstance(args, dict) and set(args) == {"_raw"}:
-            res = ToolResult(f"给「{name}」的参数不是合法的 JSON，没有执行。请重新给出完整、合法的 JSON 参数。", error=True)
+            res = ToolResult(f"给「{name}」的参数不是合法的 JSON，没有执行。请重新给出完整、合法的 JSON 参数。", error=True, issue="invalid")
         else:
             try:
                 reading = (requirements.reading(self.proposals, self.ctx, args.get("target"))
@@ -425,9 +429,17 @@ class Session:
                         self.ctx.input_versions[head[1]] = [0, None]
             except Exception as e:   # (Registry.call never raises; a stand-in might)
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
-                res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True)
+                res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True, issue="crash")
         if name == "chat_read" and not res.error and (not self.ctx.focus or args.get("target") == self.ctx.focus):
             readonly.remember_links(self.ctx, res.text)
+        if res.error and res.retry_read_sec:
+            with self._tool_lock:
+                self._read_wait = max(self._read_wait, res.retry_read_sec)
+            trace["reason"] = "limit"
+        elif res.error and res.issue:
+            trace["reason"] = res.issue
+        elif refuse:
+            trace["reason"] = "budget"
         block = self._result(call["id"], res)
         self.log({"event": "tool", "name": name, "args": _call_args(name, args), "error": block["error"],
                   "text": "" if name in ("readonly_sandbox", "readonly_browser") else block["text"],

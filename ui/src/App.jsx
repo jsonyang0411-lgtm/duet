@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { Crown, Lightning, ArrowClockwise, Pulse, Stack, Heartbeat, SlidersHorizontal, Play, Stop, WechatLogo, TerminalWindow, Sparkle } from '@phosphor-icons/react'
+import { UsersThree, Crown, Lightning, ArrowClockwise, Pulse, Stack, Heartbeat, SlidersHorizontal, Play, Stop, WechatLogo, TerminalWindow, Sparkle } from '@phosphor-icons/react'
 import { post } from './api'
 import { endpoint, useData, Modal, Notice, Badge, Empty } from './common'
 import Onboarding from './components/Onboarding'
 import Activity from './Activity'
+import Creators from './Creators'
 import Cards from './Cards'
 import { Health, Settings, Logs } from './Settings'
 
-const pages = [['实时运行',Pulse],['确认与跟进',Stack],['平台体检',Heartbeat],['本机设置',SlidersHorizontal]]
+const pages = [['实时运行',Pulse],['确认与跟进',Stack],['达人档案',UsersThree],['平台体检',Heartbeat],['本机设置',SlidersHorizontal]]
 const states = {starting:'启动中',connecting:'连接中',running:'运行中',external_running:'外部运行',stopping:'收尾中',stopped:'已停止',backoff:'等待重试',failed:'启动失败'}
 
 function Sidebar({page, go, count, openLogs, preview, delegated, toggle, busy}) {
@@ -32,7 +33,9 @@ function Sidebar({page, go, count, openLogs, preview, delegated, toggle, busy}) 
 }
 
 function Desktop() {
-  const [page,go] = useState(0)
+  const [page,setPage] = useState(0)
+  const [creator,setCreator] = useState(null)
+  const go = (index, id=null) => { setPage(index); setCreator(id) }
   const [dialog,show] = useState('')
   const [busy,setBusy] = useState(false)
   const [error,fail] = useState('')
@@ -86,7 +89,7 @@ function Desktop() {
       <Notice>{offline || error || m.message || data?.alerts?.join(' · ')}</Notice>
       {!data ? <Empty>正在读取本机状态…</Empty> :
        page===0 ? <Activity data={data} go={go} offline={offline} /> :
-       page===1 ? <Cards/> : page===2 ? <Health data={data}/> : <Settings data={data} delegated={delegated} openLogs={()=>show('logs')}/>}
+       page===1 ? <Cards onCreator={id=>go(2,id)}/> : page===2 ? <Creators key={creator} initial={creator}/> : page===3 ? <Health data={data}/> : <Settings data={data} delegated={delegated} openLogs={()=>show('logs')}/>}
     </main>
     {dialog==='demo' ? <Modal title="开启全权托管？" close={()=>show('')}>
       <p>助手将自主查证、回复、接案、承诺价格、建单及写入平台，无需逐项确认。已执行的操作无法撤回。</p>

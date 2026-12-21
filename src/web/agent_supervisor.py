@@ -27,7 +27,7 @@ FIELDS = {"agent_repo_dir", "agent_python", "auto_start_agent", "card_style", "q
 STYLES = ("compact", "clean", "verbose")
 QUIET = dict(enabled=True, start="23:00", end="08:00")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-UI_VERSION = "webot-desktop-3"
+UI_VERSION = "webot-desktop-4"
 
 
 class Problem(Exception):

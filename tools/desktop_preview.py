@@ -14,8 +14,8 @@ GATEWAY = dict(ok=True, compatible=True, reason="来源校验通过")
 CARDS = [dict(bundle=5028-i, title=title, pending=1+i%2, total=1+i%2, at=START-80-i*317)
          for i, title in enumerate(("缪缪合作群 · 寄样与回复", "夏日衣橱 · 核对直播价格", "小岛造型 · 借样单"))]
 DATA = [("缪缪合作群", "已生成待确认 #5028", 16.3, "ok",5028), ("夏日衣橱", "已生成待确认 #5027", 36.82,"slow",5027),
-        ("青禾工作室", "核对库存 · 请检查异常步骤", 8.75,"error",0), ("小岛造型", "已生成待确认 #5026", 12.48,"ok",5026),
-        ("春日穿搭群", "查询平台与库存数据", 5.28,"ok",0), ("微风合作群", "执行已批准操作", 2.15,"ok",5024)]
+        ("青禾工作室", "处理会话 · 查询库存失败", 8.75,"error",0), ("小岛造型", "已生成待确认 #5026", 12.48,"ok",5026),
+        ("春日穿搭群", "读取限流 · 已排队重试", 5.28,"waiting",0), ("微风合作群", "执行已批准操作", 2.15,"ok",5024)]
 
 
 def traces(query):
@@ -27,9 +27,11 @@ def traces(query):
                       duration_ms=int(sec*[200,390,200,190][n]),status="error" if status=="error" and n==2 else "ok")
             if kind=="llm":
                 span.update(ttft_ms=246, think_ms=422,first_tool_ms=744,tokens_in=1842,tokens_out=220)
+            if status=="waiting" and n==2:
+                span.update(status="waiting", reason="读取限流", label="读取聊天与档案", tool="chat_read")
             spans.append(span)
         record=dict(id=str(i),at=START-80-i*317,chat_name=name,summary=summary,card_id=card,elapsed_sec=sec,status=status,
-                    badge={"ok":"正常","error":"步骤异常","slow":"偏慢"}[status],
+                    badge={"ok":"正常","error":"步骤异常","slow":"偏慢","waiting":"等候重试"}[status],
                     model_calls=2,tool_calls=2,tokens_in=3684,tokens_out=440,spans=spans)
         if query.get("q","").lower() in json.dumps(record,ensure_ascii=False).lower() and query.get("status","all") in ("all",status):
             yield record
@@ -42,10 +44,39 @@ def live(running):
                   backup=dict(label="备份完成",status="ok",last_at=START-4100))
     return dict(preview=True,manager=dict(state="running" if running else "stopped",gateway=GATEWAY),
                 mode=dict(autonomy="manual"),fresh=running,health=health,gateway=dict(last_poll_at=time.time()-2),
-                today=dict(waiting_cards=3,done=24,p95_sec=18.6,model_calls=86,error_steps=1),
+                today=dict(waiting_cards=3,done=24,p95_sec=18.6,model_calls=86,errors=1,error_steps=1,recovered_steps=2,requeues=1),
                 active_jobs=[dict(id="a",chat_name="青柠穿搭合作群",stage="thinking",step=2,detail="正在按图认款与三栏对图",
                                   started_at=START-12)] if running else [],
                 queued=[dict(chat_name="小满工作室",reason="等对方说完",wait_left_sec=5)] if running else [])
+
+
+PEOPLE = [
+    ("青柠穿搭", "小红书", "已排期"), ("夏日衣橱", "抖音", "试戴"), ("小岛造型", "小红书", "在途"),
+    ("微风日记", "视频号", "已播"), ("云朵小铺", "抖音", "退样中"), ("鹿鹿生活", "快手", "选款"),
+    ("缪缪", "抖音", "结案"), ("春日穿搭", "小红书", "接洽")]
+
+
+def people():
+    return [dict(id=i, name=name, stage=stage, platforms=[platform], aliases=["青柠老师"] if not j else [],
+                 chats=[name+"合作群"], tails=["…"+str(6210+j)], active=int(stage!="结案"), todo=int(j in (0,1)),
+                 risk=j==4, vip=j in (0,3), due=j==1, updated=START-j*86400)
+            for j,(name,platform,stage) in enumerate(PEOPLE) for i in (120+j,)]
+
+
+def person(row):
+    at, platform = row["updated"], row["platforms"][0]
+    deal = dict(id=row["id"]+31, stage=row["stage"], platform=platform, updated=at,
+                date=time.strftime("%Y-%m-%d",time.localtime(START+86400)) if row["stage"]=="已排期" else "",
+                next=at+86400 if row["active"] else 0, orders=2, selected=["QH-01","XL-02","MJ-03"],
+                shipped=["QH-01","XL-02"] if row["stage"] not in ("选款","接洽") else [], returning=row["risk"],
+                note="", signed=at-86400*3 if row["vip"] else 0)
+    return dict(id=row["id"], pipeline=True, deals=[deal], note="日常穿搭与试戴分享",
+                links=[dict(name=row["chats"][0],kind="群聊",role="商务对接",shared=row["id"]==121)],
+                accounts=[dict(kind=platform+"号",tail=row["tails"][0],proof="店主确认")], conflicts=[],
+                notes=[dict(kind="偏好",text="更喜欢低饱和的颜色，优先看上身图")],
+                tasks=[dict(kind="待办",text="核对下一场直播的专属券有效期")] if row["todo"] else [],
+                history=[dict(kind=k,text=t,at=at-days*86400) for k,t,days in (
+                    ("直播","已沟通下一场直播安排",1),("退样","收到退样反馈，等待仓库核实",2),("寄样","已寄出本季试戴款",6))])
 
 
 class Demo(SimpleHTTPRequestHandler):
@@ -97,13 +128,20 @@ class Demo(SimpleHTTPRequestHandler):
             return self.reply(self.server.prefs)
         if action=="traces":
             return self.reply(dict(records=list(traces(query))))
+        if action=="creators":
+            return self.reply(dict(available=True, records=people()))
+        if action.startswith("creators/"):
+            for row in people():
+                if action=="creators/"+str(row["id"]):
+                    return self.reply(person(row))
+            return self.send_error(404)
         if action=="logs":
             return self.reply(dict(events=["已接管微信监听","生成待确认方案"],console=["演示模式 · 未连接网关"]))
         if action=="cards":
             return self.reply(dict(available=True,waiting=CARDS,recent=[dict(CARDS[0],bundle=5024,pending=0,title="微风合作群 · 已回复")],
                                    operations=dict(morning="今日待播 4 场，已就绪 3 场，到期跟进 2 项",
                                                    evening="今日更新 8 项合作，签收 5 项，已播 2 场",
-                                                   risks=[dict(name="夏日衣橱",date="今日 19:30",issue="直播券跨期，需复核到手价")])))
+                                                   risks=[dict(creator_id=121,name="夏日衣橱",date="今日 19:30",issue="直播券跨期，需复核到手价")])))
         if action.startswith("cards/"):
             n=int(action.split("/")[-1])
             item=next((x for x in CARDS if x["bundle"]==n),None)

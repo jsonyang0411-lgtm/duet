@@ -40,7 +40,7 @@ function Detail({id,close}){
   </Modal>
 }
 
-export default function Cards(){
+export default function Cards({onCreator}){
   const [data,err]=useData(endpoint+'cards',4500)
   const [mode,select]=useState('waiting')
   const [id,show]=useState(0)
@@ -60,7 +60,7 @@ export default function Cards(){
       </section>
       <div className="stack">
         <section className="card pad"><h2><CalendarDots/>播前关注</h2>
-          {p?.risks.map((r,i)=><div className="plan" key={i}><div className="flex"><b>{r.name}</b><small>{r.date}</small></div><p className="risk">{r.issue}</p></div>)}
+          {p?.risks.map((r,i)=><div className="plan" key={i}><div className="flex">{r.creator_id ? <button className="creatorLink" onClick={()=>onCreator(r.creator_id)} aria-label={'查看达人档案 '+r.name}>{r.name}<CaretRight/></button> : <b>{r.name}</b>}<small>{r.date}</small></div><p className="risk">{r.issue}</p></div>)}
           {!p?.risks.length && <Empty>{p?<><Checks/>暂无待核对场次</>:'暂无播前巡检记录'}</Empty>}
         </section>
         <section className="card pad"><div className="flex"><h2>今日运营</h2><small>实时汇总</small></div>

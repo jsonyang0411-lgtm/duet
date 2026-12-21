@@ -24,10 +24,21 @@ from .words import shown_name
 STAGES = {"idle": "待命中 · 监听微信消息", "settling": "等对方说完", "reading": "读取聊天与档案",
           "thinking": "分析与查证中", "proposing": "正在生成待确认方案", "executing": "正在执行已批准操作",
           "degraded": "已暂停 · 待处理", "stopped": "已停止"}
-BADGES = {"ok": "正常", "slow": "偏慢", "error": "步骤异常"}
+BADGES = {"ok": "正常", "slow": "偏慢", "error": "步骤异常", "waiting": "等候重试", "recovered": "已恢复"}
+REASONS = {"limit": "读取限流", "budget": "步数用完", "route": "转完整处理", "retry": "重试成功",
+           "missing": "工具不可用", "invalid": "工具参数不完整", "crash": "工具运行失败",
+           "auth": "模型鉴权失败", "rate": "模型限流", "timeout": "请求超时", "network": "连接失败"}
 TOOLS = {name: label for label, names in (
     ("按图认款与三栏对图", "hat_match compare_sheet picture_cut view_image return_match"),
-    ("查询平台与库存数据", "stock_scan platform_read her_orders"),
+    ("查询平台与库存数据", "stock_scan platform_read shop_goods"),
+    ("查询寄样与退样", "order orders her_orders returns"),
+    ("查询选款网站", "site_status site_submissions"),
+    ("生成选款链接", "site_make_link"),
+    ("核对合作档位", "site_tier_check"),
+    ("读取商品资料", "products resolve_shop_link"),
+    ("查询达人资料", "find_creator creator_card"),
+    ("读取在线表格", "doc_info doc_read doc_check_empty"),
+    ("查阅本地资料", "asset_list list_files read_text_file playbook_list playbook_read"),
     ("制作表格 / 手卡并自检", "xlsx_fill pptx_fill handcard_make"),
     ("只读查证链接 / 核对表格", "readonly_browser readonly_sandbox"),
     ("预演寄样 / 退样单", "propose_sample_order propose_return_order"),
@@ -103,7 +114,7 @@ class LiveStatus:
         day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
         if self.day != day:
             self.day, self.times = day, []
-            self.today = dict.fromkeys(("looked", "cards", "auto_done", "errors", "error_steps",
+            self.today = dict.fromkeys(("recovered_steps", "requeues", "looked", "cards", "auto_done", "errors", "error_steps",
                                         "model_calls", "p95_sec", "tokens_total"), 0)
 
     def _restore_today(self):
@@ -115,7 +126,9 @@ class LiveStatus:
             times = saved["elapsed_ms"]
             if not isinstance(times, list) or any(type(t) is not int or not 0 <= t < 10**9 for t in times):
                 return
-            counts = {k: _count(saved["today"][k]) for k in self.today if k != "p95_sec"}
+            if not isinstance(saved["today"], dict):
+                return
+            counts = {k: _count(saved["today"].get(k, 0)) for k in self.today if k != "p95_sec"}
             self.times = sorted(times)
             self.today.update(counts)
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -160,6 +173,12 @@ class LiveStatus:
             if temp is not None:
                 with contextlib.suppress(OSError):
                     temp.unlink()
+
+    def previous_outage(self, code):
+        # A saved outage has not been checked by this process yet.
+        with self.lock:
+            if code in self.health:
+                self.health[code] = dict(status="warn", label="上次异常，等待复查", checked_at=0)
 
     def platform(self, code, ok):
         if code in ("dy", "xhs", "jst", "wx_shop", "site"):
@@ -215,6 +234,8 @@ class LiveStatus:
             t["auto_done"] += outcome == "auto_done" and not job.deferred
             t["errors"] += row["status"] == "error"
             t["error_steps"] += row["error_steps"]
+            t["recovered_steps"] += row["recovered_steps"]
+            t["requeues"] += outcome == "rate_requeued"
             t["model_calls"] += row["model_calls"]
             t["tokens_total"] += row["tokens_in"] + row["tokens_out"]
             bisect.insort(self.times, round(row["elapsed_sec"] * 1000))
@@ -226,6 +247,7 @@ class Job:
         self.live, self.source, self.start = live, source, live.mono()
         self.spans, self.cards = [], []
         self.deferred, self.executed = False, None
+        self.incomplete, self.read_limited = "", False
         with live.lock:
             live.seq += 1
             self.id = f"job-{live.seq}"
@@ -237,8 +259,16 @@ class Job:
 
     def result(self, outcome):
         elapsed = max(0, self.live.mono() - self.start)
+        waiting = outcome == "rate_requeued"
+        if waiting:
+            for span in self.spans:
+                if span["status"] == "error" and (span.get("reason") == REASONS["limit"]
+                        or not self.read_limited and span["kind"] == "llm"):
+                    span.update(status="waiting", reason="读取限流" if self.read_limited else "模型限流")
         errors = sum(s["status"] == "error" for s in self.spans)
-        status = "error" if errors or outcome == "error" else "slow" if elapsed > self.live.slow else "ok"
+        recovered = sum(s["status"] == "recovered" for s in self.spans)
+        status = ("error" if errors or outcome == "error" or self.incomplete else "waiting" if waiting
+                  else "slow" if elapsed > self.live.slow else "recovered" if recovered else "ok")
         card = self.executed or (self.cards[-1] if self.cards else 0)
         kind, label = ("card", "生成待确认方案") if card else ("look", "处理会话")
         if self.executed is not None:
@@ -248,15 +278,37 @@ class Job:
             summary = f"#{card} 执行结束" if card else "定时发送结束"
         if self.deferred:
             summary = "已排队，静默时段结束后复核发送"
-        if status == "error":
-            summary += " · 请核对异常步骤"
+        if waiting and not errors:
+            summary = ("读取限流" if self.read_limited else "模型限流") + " · 已排队重试"
+        elif status == "error":
+            first = next((s for s in self.spans if s["status"] == "error"), {})
+            reason = self.incomplete or first.get("reason") or (first.get("label", "") + "失败" if first else "处理未完成")
+            if waiting:
+                reason += " · 另有步骤待重试"
+            elif self.read_limited:
+                reason = "读取限流，未完成"
+            summary += " · " + reason
+        elif recovered:
+            summary += f" · 重试成功 {recovered} 步"
         return dict(id=self.id, at=self.live.clock(), chat_name=self.view["chat_name"], kind=kind, card_id=card,
                     action_label=label, summary=summary, elapsed_sec=round(elapsed, 3), status=status, badge=BADGES[status],
                     model_calls=sum(s["kind"] == "llm" for s in self.spans),
-                    tool_calls=sum(s["kind"] == "tool" for s in self.spans), error_steps=errors,
+                    tool_calls=sum(s["kind"] == "tool" for s in self.spans), error_steps=errors, recovered_steps=recovered,
                     tokens_in=sum(s.get("tokens_in", 0) for s in self.spans),
                     tokens_out=sum(s.get("tokens_out", 0) for s in self.spans),
                     spans=sorted(self.spans, key=lambda s: s["offset_ms"]))
+
+
+def read_limit():
+    job = _JOB.get()
+    if job:
+        job.read_limited = True
+
+
+def incomplete(capped):
+    job = _JOB.get()
+    if job:
+        job.incomplete = "步数用完" if capped else "未得出结论"
 
 
 @contextlib.contextmanager
@@ -319,12 +371,26 @@ def span(kind, tool="", step=0, total=0, bundle=0):
         job.executed = _count(bundle)
         stage("executing")
         row["label"] = STAGES["executing"]
-    request = [row, start, clock, False] if kind == "llm" else None
+    request = [row, start, clock, False, []] if kind == "llm" else None
     token = _REQUEST.set(request)
     stats = {}
     try:
         yield stats
         row["status"] = "error" if stats.get("error") else "ok"
+        reason = stats.get("reason")
+        if isinstance(reason, str) and reason in REASONS:
+            row["reason"] = REASONS[reason]
+            if reason == "route":
+                row["status"] = "routed"
+            elif reason == "limit":
+                job.read_limited = True
+        if request and row["status"] == "ok":
+            for previous in request[4]:
+                previous.update(status="recovered", reason=REASONS["retry"])
+    except Exception as exc:
+        if kind == "llm" and getattr(exc, "kind", "") in ("auth", "rate", "timeout", "network"):
+            row["reason"] = REASONS[exc.kind]
+        raise
     finally:
         _REQUEST.reset(token)
         if request:
@@ -346,11 +412,12 @@ def begin_request():
     job = _JOB.get()
     if request is None or job is None:
         return
-    row, start, clock, previous = request
+    row, start, clock, previous, retries = request
     now = clock()
     if previous:
         with job.live.lock:
-            job.spans.append(dict(row))
+            retries.append(dict(row))
+            job.spans.append(retries[-1])
         row.update(ttft_ms=None, think_ms=None, first_tool_ms=None)
     request[1], request[3] = now, True
     row.update(offset_ms=round((now - job.start) * 1000))
@@ -359,7 +426,7 @@ def begin_request():
 def failed_request():
     request = _REQUEST.get()
     if request is not None:
-        row, start, clock, _ = request
+        row, start, clock, _, _ = request
         row["duration_ms"] = round((clock() - start) * 1000)
         if "_thinking" in row:
             row["think_ms"] = row["duration_ms"] - row.pop("_thinking")
@@ -370,7 +437,7 @@ def stream_event(event, anthropic):
     request = _REQUEST.get()
     if not request:
         return
-    row, start, clock, _ = request
+    row, start, clock, _, _ = request
     ms = round((clock() - start) * 1000)
     if row["ttft_ms"] is None:
         row["ttft_ms"] = ms

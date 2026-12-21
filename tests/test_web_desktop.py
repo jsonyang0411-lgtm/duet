@@ -389,6 +389,7 @@ def test_cards_images_and_pipeline(manager, api):
     listing = api("cards")[1]
     assert len(listing["waiting"]) == 1 and len(listing["recent"]) == 2
     assert listing["operations"]["risks"][0]["issue"] == "待核价"
+    assert listing["operations"]["risks"][0]["creator_id"] == 1
     detail = api("cards/5")[1]
     assert len(detail["images"]) == 2 and "notvisible" not in str(detail)
     assert api("asset?card=5&idx=0") == (200, PNG)
@@ -630,3 +631,79 @@ def test_desktop_discards_invalid_wechat_request(manager, why, monkeypatch):
         s._wechat_grant()
         assert not s.granted and not path.exists() and not s.lease.exists()
         s.stopping = False
+
+
+def test_creator_directory_missing_or_legacy_is_read_only(manager, api):
+    from src.agent.dossier import Dossiers
+    path = manager.agent_home / "dossiers.db"
+    assert api("creators")[1] == dict(ok=True, available=False, records=[])
+    assert api("creators/5")[0] == 404 and not path.exists()
+    assert api("creators", {})[0] == api("creators/1", {})[0] == 405
+    assert api("creators", Origin="https://foreign.invalid")[0] == 403
+    assert api("creators/1?path=test")[0] == api("creators/1%20or%201")[0] == 404
+    store = Dossiers(path)
+    try:
+        cid = store.create("薄荷", aliases=["小薄荷"])
+        store.add_fact(cid, "prefers", "喜欢米色", source="测试", who="店主")
+        store.add_history(cid, "return", "退样在途", source="测试")
+    finally:
+        store.close()
+    before = path.read_bytes()
+    assert api("creators")[1]["records"][0]["aliases"] == ["小薄荷"]
+    record = api(f"creators/{cid}")[1]
+    assert record["deals"] == [] and not record["pipeline"]
+    assert record["history"][0]["kind"] == "退样" and record["notes"][0]["text"] == "喜欢米色"
+    assert path.read_bytes() == before
+
+
+def test_creator_identity_shared_chats_redaction_and_cooperation(manager, api):
+    from src.agent.dossier import Dossiers
+    from src.agent.pipeline import SCHEMA
+    path = manager.agent_home / "dossiers.db"
+    store = Dossiers(path)
+    now = time.time()
+    ref = "d1"*6
+    try:
+        cid = store.create("同名测试")
+        other = store.create("同名测试", allow_same_name=True)
+        obsolete = store.create("已合并达人")
+        store.merge(other, obsolete)
+        for i in (cid, other):
+            store.link_chat(i, ref, "测试合作群", kind="group")
+        for kind, value, state in [("dy_uid", "1234567890123456789", "confirmed"),
+                                   ("dy_uid", "577777799998888", "heard"),
+                                   ("xhs_no", "fake_5566", "checked"), ("xhs_no", "fake_5577", "heard"),
+                                   ("ks_no", "other_9999", "rejected"),
+                                   ("todo", "核对库存", "heard"), ("promise", "查清再回复", "heard")]:
+            store.add_fact(cid, kind, value, source="测试来源", who="店主", state=state)
+        store.verify_uid(cid, "1234567890123456789", "operator_confirmed")
+        store.add_history(cid, "sample_order", "本地寄样记录", source="私密来源")
+        store.add_history(cid, "koulin", "切勿返回", source="私密来源")
+        store.db.executescript(SCHEMA)
+        with store.db as db:
+            db.execute("UPDATE facts SET done_at=? WHERE kind='promise'", (now,))
+            db.execute("UPDATE creators SET note=? WHERE id=?", ("备忘 13800138000 wxid_test", cid))
+            db.execute("INSERT INTO deal_labels VALUES(?,1,0)", (cid,))
+            db.execute("INSERT INTO deals(creator_id,platform,account,stage,created_at,updated_at,order_nos,selected_codes,"
+                       "live_date,issues,reviewed_at,net,commission) VALUES (?,'xhs','fake_5566','scheduled',?,?,?,?,?,?,?,?,?)",
+                       (cid, now, now, '["YP123456789"]', '["MJ-1"]', "2026-12-25", "核对直播券", now, 580.5, 120))
+    finally:
+        store.close()
+    before = path.read_bytes()
+    records = api("creators")[1]["records"]
+    assert {r["id"] for r in records} == {cid, other}
+    summary = next(r for r in records if r["id"] == cid)
+    assert summary["active"] == 1 and summary["todo"] == 1 and summary["due"] and summary["risk"]
+    assert set(summary["platforms"]) == {"抖音", "小红书"} and summary["stage"] == "已排期"
+    data = api(f"creators/{cid}")[1]
+    assert data["conflicts"] == ["小红书号"]
+    assert next(a for a in data["accounts"] if a["main"])["tail"] == "…6789"
+    assert data["links"][0]["shared"] and len(data["tasks"]) == 1
+    deal = data["deals"][0]
+    assert deal["orders"] == 1 and deal["selected"] == ["MJ-1"] and deal["shipped"] == []
+    assert deal["net"] == 580.5 and deal["commission"] == 120 and deal["date"] == "2026-12-25"
+    assert not api(f"creators/{other}")[1]["deals"] and api(f"creators/{obsolete}")[0] == 404
+    for secret in (ref, "fake_5566", "13800138000", "wxid_test", "切勿返回", "YP123456789", "私密来源",
+                   "1234567890123456789", "查清再回复", "…9999"):
+        assert secret not in str([records, data])
+    assert path.read_bytes() == before

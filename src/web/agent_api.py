@@ -6,7 +6,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
-from . import agent_views as views
+from . import agent_creators, agent_views as views
 from .agent_supervisor import Problem
 
 
@@ -64,6 +64,10 @@ def handle(h, s):
             result = views.live(s)
         elif key == "traces":
             result = dict(records=views.traces(views.heartbeat(s), query))
+        elif key == "creators" and not query:
+            result = agent_creators.directory(s.agent_home)
+        elif re.fullmatch("creators/[1-9][0-9]{0,17}", key) and not query:
+            result = agent_creators.detail(s.agent_home, int(key.split("/")[1]))
         elif key == "cards":
             result = views.cards(s)
         elif re.fullmatch("cards/[1-9][0-9]{0,17}", key):

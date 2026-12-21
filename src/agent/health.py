@@ -76,6 +76,12 @@ def signals(tool: Any, args: Any, text: Any, error: bool = False) -> Dict[str, s
     text, asked = str(text or ""), platform_of_tool(tool, args)
     if not asked and str(tool or "") not in PLATFORM_TOOLS:
         return {}
+    # Tiering reads the ERP and a local dossier, not the selection site.
+    # In particular, words from the appended dossier are not health signals.
+    if tool == "site_tier_check":
+        if error and (_UNREACHABLE.search(text) or LOGIN.search(text)):
+            return {"jst": " ".join(text.split())[:WHY_MAX]}
+        return {}
     out: Dict[str, str] = {}
     for line in text.splitlines():
         if LOGIN.search(line):
@@ -85,7 +91,6 @@ def signals(tool: Any, args: Any, text: Any, error: bool = False) -> Dict[str, s
     if out:
         return out
     if asked == "site" and error and _UNREACHABLE.search(text):
-        # A site tool that reads 聚水潭 itself (site_tier_check) and could not reach it: 聚水潭 is down, not the site (P11).
         lines = [line for line in text.splitlines() if _UNREACHABLE.search(line)]
         platform = next((p for p in (platform_in(line) for line in lines) if p), "") or platform_in(text) or "site"
         return {platform: " ".join(text.split())[:WHY_MAX]}

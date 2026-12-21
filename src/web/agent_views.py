@@ -63,7 +63,7 @@ def operations(home):
     start = datetime.fromisoformat(today.isoformat()).timestamp()
     try:
         with db(home / "dossiers.db") as conn:
-            rows = conn.execute("""SELECT d.id, c.name, d.stage, d.live_date, d.issues, d.next_action_at,
+            rows = conn.execute("""SELECT d.id, d.creator_id, c.name, d.stage, d.live_date, d.issues, d.next_action_at,
                                    d.updated_at, d.signed_at, d.live_at FROM deals d JOIN creators c
                                    ON c.id=d.creator_id WHERE c.merged_into IS NULL
                                    AND (d.stage!='closed' OR d.updated_at>=?) ORDER BY d.live_date,d.id""", (start,)).fetchall()
@@ -72,7 +72,7 @@ def operations(home):
         ready = sum(r["stage"] == "pre_live_ready" for r in shows)
         due = sum(0 < r["next_action_at"] <= now and r not in shows for r in rows)
         changes, signed, played = (sum(start <= (r[k] or 0) <= now for r in rows) for k in ("updated_at", "signed_at", "live_at"))
-        risks = [dict(name=safe(r["name"])[:12], date=r["live_date"], issue=safe(r["issues"] or "待巡检"))
+        risks = [dict(creator_id=r["creator_id"], name=safe(r["name"])[:12], date=r["live_date"], issue=safe(r["issues"] or "待巡检"))
                  for r in plans if r["stage"] != "pre_live_ready"]
         return dict(morning=f"今日待播 {len(shows)} 场，已就绪 {ready} 场，到期跟进 {due} 项",
                     evening=f"今日更新 {changes} 项合作，签收 {signed} 项，已播 {played} 场", risks=risks)
@@ -192,8 +192,8 @@ def project(row, keys):
 def traces(status, query):
     out = []
     for raw in (status.get("recent") or [])[:30]:
-        row = project(raw, "id at chat_name kind card_id action_label summary elapsed_sec status badge model_calls tool_calls error_steps tokens_in tokens_out")
-        row["spans"] = [project(x, "kind label tool offset_ms duration_ms ttft_ms think_ms first_tool_ms tokens_in tokens_out status")
+        row = project(raw, "id at chat_name kind card_id action_label summary elapsed_sec status badge model_calls tool_calls error_steps recovered_steps tokens_in tokens_out")
+        row["spans"] = [project(x, "kind label tool offset_ms duration_ms ttft_ms think_ms first_tool_ms tokens_in tokens_out status reason")
                         for x in raw.get("spans", [])]
         if query.get("status", "all") not in ("", "all", row.get("status")):
             continue
@@ -247,7 +247,7 @@ def live(s):
     health = {k: project((data.get("health") or {}).get(k), "status label checked_at synced_at last_at")
               for k in ("jst", "dy", "xhs", "wx_shop", "hat_index", "site")}
     health["backup"] = backup(s)
-    totals = project(data.get("today"), "looked cards auto_done errors error_steps model_calls p95_sec tokens_total")
+    totals = project(data.get("today"), "looked cards auto_done errors error_steps recovered_steps requeues model_calls p95_sec tokens_total")
     if data.get("day") != time.strftime("%Y-%m-%d"):
         totals = {}
     try:
