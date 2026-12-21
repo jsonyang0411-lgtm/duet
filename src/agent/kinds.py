@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from . import assist as _assist, pricecheck, shared_channel
+from . import assist as _assist, pricecheck, shared_channel, xhs_samples
 from .base import ToolError, wrap_untrusted
 from .settings import ASSIST_FILE, WORKER_FILE, compact_cards, load_module
 
@@ -510,7 +510,8 @@ class PlatformKind(Kind):
         if (cfg.get("xhs_plan_coupons") and "xhs" in cfg.get("dirs", {}) and isinstance(raw, dict)
                 and raw.get("action") == "xhs.direct_plan" and raw.get("items_from") in ("samples", "named")):
             context["coupons"] = True
-        block = platforms.preview(raw, cfg, catalog=catalog, context=context)
+        block = platforms.preview(raw, cfg, catalog=catalog, context=context,
+                                  sample_source=lambda *args: xhs_samples.source(platforms, *args))
         action = block.get("action")
         ids = list(self.ids({"action": action or raw})) + [str((block.get("run") or {}).get("buyer_id") or "")]
         if block.get("verdict") != "ready" or not isinstance(action, dict):
@@ -524,7 +525,7 @@ class PlatformKind(Kind):
             return Preview(False, problems=said)
         idle = _idle_plan(action, block.get("run"))
         if idle:                                        # (2026-12-16: a card whose 「执行」 would write nothing is not made)
-            return Preview(False, problems=[safe(idle, ids)])
+            return Preview(False, problems=[safe(idle + block.get("plan_scope_note", ""), ids)])
         checks, extra = [], {}
         if action["action"] in pricecheck.ACTIONS:
             try:
@@ -537,12 +538,21 @@ class PlatformKind(Kind):
                 return Preview(False, problems=["三平台核价未通过，暂停建定向和配券。"
                                                 "整款补报影响所有达人，须店主单独审批并复核生效后再预览。"
                                                 + "；".join(safe(p, ids) for p in problems + checks)])
+        if "sample_balance" in block:
+            # Recomputed under the same CLI locks on every approval. A partial
+            # receipt must invalidate the old preview even if no product vanished.
+            extra["sample_balance"] = block["sample_balance"]
         old = self._ledger_block(action)
         if old:
             return Preview(False, problems=[old])
         entry = platforms.catalog_item(catalog, platforms.catalog_platform(action), action.get("item_id") or "")
         facts = [f for s in block.get("steps") or [] for f in s.get("facts") or []] + list(block.get("facts") or [])
         effect = platforms.effect_of(action)
+        if platforms.system_items(action):
+            selection = "已发未退的商品" if platforms.plan_from_samples(action) else "明确点名的商品"
+            effect = f"按{selection}核对定向计划并读回口令，原有商品和券保留"
+            if (block.get("run") or {}).get("coupons"):
+                effect += "，只为本次选中的缺券商品建券，逐张读回核验"
         caveat = (platforms.ACTIONS.get(action["action"]) or {}).get("caveat") or ""
         if action["action"] == "dy.designated_commission":
             effect = "建指定达人佣金策略（长期有效，仅对她；页面说次日 0 点生效）"

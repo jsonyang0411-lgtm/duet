@@ -458,7 +458,7 @@ PLATFORM_SCHEMA = {
         "title_prefix": _str("dy.channel_goods 的标题前缀，像「【某某专属】」"),
         "channel_id": _str("dy.campaign_apply：要报大促的渠道品 ID（数字，建渠道品的结果里有）"),
         "sku_ids": {"type": "array", "items": {"type": "string"}, "description": "dy.channel_goods 只做这几个颜色（SKU）；不写就是全部"},
-        "items_from": _str("xhs.direct_plan：samples 按寄样单挑款；named 点 1–6 款合并", enum=["samples", "named"]),
+        "items_from": _str("xhs.direct_plan：samples 按未退寄样挑款和补券；named 仅按明确点名的 1–6 款合并", enum=["samples", "named"]),
         "styles": {"type": "array", "items": {"type": "string"}, "maxItems": 6,
                    "description": "items_from = named 时写 1–6 个款式编码；同编码对应多个小红书商品时可直接写小红书 24 位商品 ID（不写 item_id）"}},
     "required": ["action", "creator_platform_id"], "additionalProperties": False}

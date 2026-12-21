@@ -1754,7 +1754,7 @@ def describe(action: Optional[dict], catalog_entry: Optional[dict] = None) -> li
         elif key == "items_from" and value == PLAN_NAMED:
             value = "点名的款：按编码在商品目录里找小红书的商品（每款是哪个商品、新建还是加进她的计划，预览里列出来）"
         elif key == "items_from":
-            value = "系统按她的小红书寄样单挑（她拿过的每一款，预览里列出来），全放进一个计划"
+            value = "系统按她的小红书寄样单挑，选出的商品见本次预览"
         elif key == "styles":
             value = "、".join(value)
         elif key == "coupon_discount":
@@ -3835,7 +3835,8 @@ def _runner(cfg: dict, heartbeat):
     return run_one
 
 
-def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context: Optional[dict] = None) -> dict:
+def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context: Optional[dict] = None,
+            sample_source=None) -> dict:
     """Phase 1 (the Mac, with the draft): the action checked and its CLI run WITHOUT
     --execute.  Returns the ``platform`` block: ``verdict`` (``ready`` = an operator may
     approve it), ``problems``, ``facts``, ``steps`` (each command, its exit code and JSON),
@@ -3876,7 +3877,7 @@ def preview(raw, cfg: dict, *, catalog: Optional[dict], heartbeat=None, context:
         block["problems"].append(held)
         return block
     _PREVIEWS[name](action, cfg, _runner(cfg, heartbeat), block,
-                    {**(context or {}), "catalog_entry": entry or None, "catalog": catalog})
+                    {**(context or {}), "catalog_entry": entry or None, "catalog": catalog, "sample_source": sample_source})
     verdict = "ready"
     for step in block["steps"]:
         verdict = _worse_verdict(verdict, step.get("verdict") or "error")
@@ -5395,7 +5396,7 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     coupons = _coupon_mode(action, cfg, context, block)     # (the 直播价券: on, off, or a reason it stops here)
     if coupons is None:
         return
-    orders = _her_samples(cfg, run_one, who, block)
+    orders = (context.get("sample_source") or _her_samples)(cfg, run_one, who, block)
     if orders is None:
         return
     step = block["steps"][-1]
@@ -5462,12 +5463,24 @@ def _preview_sampled_plan(action: dict, cfg: dict, run_one, block: dict, context
     _xhs_dry_run(action, cfg, run_one, block, plan)
 
 
+def _plan_targets(block, context, mine, rows):
+    """An agent request covers only the selected products, even on a larger existing plan."""
+    if not context.get("sample_source"):
+        return rows  # legacy worker
+    other = len(set(rows) - set(mine))
+    if other:
+        note = f"原计划另有 {other} 款不在本次选款范围，不补券、不移除，原口令仍覆盖原计划。"
+        block["plan_scope_note"] = note
+        block["facts"].append(_fact("原计划范围", note))
+    return mine
+
+
 def _existing_plan(action: dict, cfg: dict, run_one, block: dict, buyer: dict, hers: list, products: list,
                    sheet: dict, coupons: Optional[dict] = None) -> None:
     """She has running plans: the newest one that holds every product of hers and has a 口令 is the action (run
     ("code",): its 口令 read when approved, nothing written); none such: blocked, saying which products each lacks.
     ``coupons`` (the preview's context, ``on`` with the 直播价券, ``tail`` her number's last four): run ("code",
-    "coupons"), the coupons every item of that plan lacks (``_coupon_spec``: an item that has one is left alone)."""
+    "coupons"), the missing coupons in scope (``_coupon_spec``: an item that has one is left alone)."""
     coupons = coupons or {}
     mine = [p["item_id"] for p in products]
     if len(hers) > PLAN_READ_MAX:
@@ -5491,13 +5504,14 @@ def _existing_plan(action: dict, cfg: dict, run_one, block: dict, buyer: dict, h
             for row in sheet["rows"]:
                 row["rate"] = rates.get(row["item_id"]) or "?"
             block["facts"].append(_fact("口令", f"她已经有在跑的定向计划「{group['name']}」（{PLAN_LIVE[group['status']]}，"
-                                               f"{len(got['items'])} 款，含她寄样拿过的全部 {len(mine)} 款）：不新建，"
+                                               f"{len(got['items'])} 款，含本次选出的全部 {len(mine)} 款）：不新建，"
                                                "执行时只读出它的口令填进回复" + ("" if coupons.get("on") else "（不写平台）")))
             block["facts"].extend(_product_fact(n, p, rates.get(p["item_id"]) or "?") for n, p in enumerate(products, 1))
-            if coupons.get("on"):                 # her plan's 直播价券: every item of it that has none
+            targets = _plan_targets(block, coupons, mine, got["rows"])
+            if coupons.get("on"):
                 titles = {p["item_id"]: p["title"] for p in products}
                 spec = _coupon_spec(action, cfg, run_one, block, buyer, coupons.get("tail") or "",
-                                    [(item, titles.get(item, "")) for item in got["rows"]], got["rows"], coupons)
+                                    [(item, titles.get(item, "")) for item in targets], got["rows"], coupons)
                 if spec is None:
                     block["run"] = {}
                     return
@@ -5825,6 +5839,8 @@ def _existing_named(action: dict, cfg: dict, run_one, block: dict, buyer: dict, 
     state = PLAN_LIVE[group["status"]]
     for row in sheet["rows"]:
         row["rate"] = rates.get(row["item_id"]) or rate
+    rows = {**got["rows"], **{item: {"known": True, "coupons": 0, "plan_id": "new"} for item in lacking}}
+    targets = _plan_targets(block, coupons, mine, rows)
     if not lacking:
         block["run"] = {"steps": ["code"], "group_id": group["id"], "buyer_id": buyer["id"], "name": group["name"],
                         "items": items}
@@ -5836,7 +5852,7 @@ def _existing_named(action: dict, cfg: dict, run_one, block: dict, buyer: dict, 
                               for n, p in enumerate(products, 1))
         if coupons.get("on"):
             spec = _coupon_spec(action, cfg, run_one, block, buyer, coupons.get("tail") or "",
-                                [(item, titles.get(item, "")) for item in got["rows"]], got["rows"], coupons)
+                                [(item, titles.get(item, "")) for item in targets], got["rows"], coupons)
             if spec is None:
                 block["run"] = {}
                 return
@@ -5853,9 +5869,8 @@ def _existing_named(action: dict, cfg: dict, run_one, block: dict, buyer: dict, 
                                       "要加进她的计划" if p["item_id"] in lacking else "已经在她的计划里")
                           for n, p in enumerate(products, 1))
     if coupons.get("on"):                        # (the added ones: new rows of her plan, no coupon yet)
-        rows = {**got["rows"], **{item: {"known": True, "coupons": 0, "plan_id": "new"} for item in lacking}}
         spec = _coupon_spec(action, cfg, run_one, block, buyer, coupons.get("tail") or "",
-                            [(item, titles.get(item, "")) for item in rows], rows, coupons)
+                            [(item, titles.get(item, "")) for item in targets], rows, coupons)
         if spec is None:
             return
         plan["steps"].append("coupons")
@@ -6514,7 +6529,7 @@ def _coupon_spec(action: dict, cfg: dict, run_one, block: dict, buyer: dict, tai
                  rows: Optional[dict], context: dict) -> Optional[dict]:
     """The 直播价券 of her plan, for the approval (``run["coupons"]``): ``{"nick", "ratio", "start", "end", "make": [{item_id,
     price, discount, name}], "have": [item id], "skip": [{item_id, why}]}``.  ``targets`` (``(item id, title)``): every
-    item of her plan; ``rows`` (``_plan_rows``) of her running plan, None for a new one.  An item with a coupon there is
+    item in scope; ``rows`` (``_plan_rows``) of her running plan, None for a new one.  An item with a coupon there is
     left alone (``have``); one whose coupons the plan does not say, without its own plan id, with a coupon of hers 领取中
     the plan does not count, whose price is not read, that cannot be bought, under the Mac's price floor: ``skip``
     (said; the others go on); the rest are read for their price (``_coupon_prices``) and made at ``ratio``.  Facts for
