@@ -19,7 +19,7 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from src.agent import watch_instance
+from src.agent import heartbeat_io, watch_instance
 from src.prm import oscompat
 
 LAUNCH = "desktop_supervisor"
@@ -424,10 +424,15 @@ class Supervisor:
         if self.granted:
             try:
                 self.lease.unlink(missing_ok=True)
-            except OSError:
-                # Windows can temporarily deny deletion while the worker is reading.
-                # Revocation takes precedence over a concurrent renewal.
+            except OSError as exc:
+                # Deny this token before waiting for a Windows reader to close.
+                # Keep the marker even after cleanup in case an old lease reappears.
                 (self.lease.parent / self.granted).touch()
+                if isinstance(exc, PermissionError):
+                    try:
+                        heartbeat_io.retry_busy(lambda: self.lease.unlink(missing_ok=True))
+                    except PermissionError:
+                        pass  # The worker also checks the revocation marker.
             finally:
                 self.granted = self.bound = ""
             self.note("全权托管已收回")

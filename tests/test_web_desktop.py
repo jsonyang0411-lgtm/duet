@@ -589,6 +589,34 @@ def test_lease_cannot_resurrect(manager, why):
         assert not s.granted and not s.lease.exists()
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_withdraw_denies_before_retrying_a_busy_lease(manager, tmp_path, monkeypatch, persistent):
+    s = manager
+    s.lease = tmp_path / "lease.json"
+    instance, token = "a"*32, "b"*32
+    s.bound, s.granted = instance, token
+    s.renew()
+    assert watch_instance.read_grant(s.lease, instance) == token
+    unlink = Path.unlink
+    attempts = []
+
+    def busy(path, **kwargs):
+        if path == s.lease:
+            if attempts:
+                assert not watch_instance.read_grant(path, instance)
+            attempts.append(path)
+            if persistent or len(attempts) == 1:
+                raise PermissionError("reader still open")
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", busy)
+        s.withdraw()
+    assert 1 < len(attempts) <= 6
+    assert not s.granted and not s.bound and s.lease.exists() == persistent
+    assert not watch_instance.read_grant(s.lease, instance)
+
+
 @pytest.mark.parametrize("python", [os.path.abspath(sys.executable)] + (
     ["/usr/bin/python3"] if sys.platform == "darwin" and Path("/usr/bin/python3").is_file() else []))
 def test_wechat_request_crosses_the_real_child_boundary(manager, python):
