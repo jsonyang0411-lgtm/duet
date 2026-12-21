@@ -190,7 +190,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             # P11 (a typed field too)
             "ship_note_days": 14,
             # P12 (typed fields too)
-            "card_style": "compact", "live_slow_sec": 30.0, "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
+            "card_style": "compact", "notice_chars": 150, "live_slow_sec": 30.0, "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
             # P13 (typed fields too): the visual critic and the fast / deep tracks
             "critic_max_retries": 2,
             "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
@@ -309,6 +309,7 @@ class Settings:
     ships_fast_path: bool = True                       # watch._ships_fast: a parcel's news code settles alone takes no model turn
     suppress_stale_on_again: bool = True               # watch._stale_gates: a look overtaken by her newer lines says nothing
     ship_note_days: int = 14                           # dossier_update(on_ship_note): how long the words wait for her next waybill
+    notice_chars: int = 150                           # background notices to the owner only
     card_style: str = "compact"                        # P12: compact = cards without what they say twice; verbose = as before
     live_slow_sec: float = 30.0
     quick_answer_hours: float = 24.0                   # picks.py: how long a sheet's map / a decision card can be answered
@@ -990,6 +991,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
         sample_logistics={k: (list(v) if isinstance(v, list) else v) for k, v in {**SAMPLE_LOGISTICS_DEFAULTS, **(logistics or {})}.items()},
         ship_note_days=_int(section.get("ship_note_days"), DEFAULTS["ship_note_days"], 1, 60, "ship_note_days"),
         live_slow_sec=float(slow),
+        notice_chars=_int(section.get("notice_chars"), DEFAULTS["notice_chars"], 80, 4000, "notice_chars"),
         card_style=DEFAULTS["card_style"] if style is None else style,
         quick_answer_hours=hours["quick_answer_hours"], sheet_repeat_hours=hours["sheet_repeat_hours"],
         critic_max_retries=_int(section.get("critic_max_retries"), DEFAULTS["critic_max_retries"], 0, CRITIC_RETRIES_MAX,

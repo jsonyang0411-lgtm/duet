@@ -39,7 +39,7 @@ L0, L1, L2 = "L0", "L1", "L2"
 MODE_WORDS = {"manual": "关", "semi": "半自动", "full": "全自动"}
 RECEIPT_WORDS = {"realtime": "实时", "compact": "精简"}
 LEDGER_MAX = 200                        # silent successes kept for the next digest (the oldest go first)
-DIGEST_LINES = 30                       # ... and listed in one digest
+DIGEST_LINES = 4                       # ... and listed in one digest
 DONE_MARK, SCHEDULED_MARK, DIGEST_MARK = "【已自动办】", "【定时已发】", "【自动汇总】"
 ACTION_WORDS = {"dy.designated_commission": "已建定向佣金", "dy.channel_goods": "已建专属链接", "xhs.direct_plan": "已建小红书口令",
                 "wx.designated_commission": "已建微信小店定向计划", "wx.exclusive_price": "已建微信小店专属价"}
@@ -580,10 +580,19 @@ def digest_take(state: dict, now: float) -> str:
         return ""
     since = min(float(e.get("at") or now) for e in ledger)
     stamp = lambda at: time.strftime("%H:%M", time.localtime(float(at)))        # noqa: E731
-    lines = [f"{DIGEST_MARK}{scheduler.fmt_when(since)} 到 {stamp(now)} 自动办了 {len(ledger)} 件（都成功，不用你动）："]
+    done = sum(str(e.get("text") or "").startswith(DONE_MARK) for e in ledger)
+    title = f"{DIGEST_MARK}{scheduler.fmt_when(since)} 到 {stamp(now)} 自动办了 {done} 件"
+    lines = [title + (f"，另有 {len(ledger)-done} 条进展" if done != len(ledger) else "（都成功，不用你动）：")]
     for e in ledger[-DIGEST_LINES:]:
         text = str(e.get("text") or "")
-        lines.append(f"· {stamp(e.get('at') or now)} " + (text[len(DONE_MARK):] if text.startswith(DONE_MARK) else text))
+        if text.startswith(DONE_MARK):
+            text = text[len(DONE_MARK):]
+        else:
+            text = text.replace("助手说：", "", 1)
+            if len(text) > 58:
+                text = text[:40] + "…" + text[-16:]
+            text = "进展 · " + text
+        lines.append(f"· {stamp(e.get('at') or now)} " + text)
     if len(ledger) > DIGEST_LINES:
         lines.insert(1, f"（最早的 {len(ledger) - DIGEST_LINES} 件没列）")
     return "\n".join(lines)

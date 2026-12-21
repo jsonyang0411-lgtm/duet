@@ -408,7 +408,8 @@ def test_the_tool_offers_the_two_words_and_still_no_number(world):
     tool = world.registry.get("handcard_make")
     mode = tool.schema["properties"]["price_mode"]
     assert mode["type"] == "string" and mode["enum"] == ["live_discount", "final_promo"]
-    assert set(tool.schema["properties"]) == {"creator", "items", "call", "price_mode", "shop", "token"}   # (P11: shop, token)
+    assert set(tool.schema["properties"]) == {"creator", "items", "call", "price_mode", "shop", "token", "xhs_no"}
+    assert tool.schema["properties"]["xhs_no"]["type"] == "string"
     assert tool.schema["additionalProperties"] is False and "price" not in "".join(tool.schema["properties"]["shop"]["enum"])
     assert tool.schema["required"] == ["creator", "items"]                    # (optional: the default is the old cards)
 

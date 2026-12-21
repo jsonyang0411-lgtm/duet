@@ -197,6 +197,11 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("text 要写，是要告诉店主的话。")
     if len(text) > NOTE_MAX:
         raise ToolError(f"太长了（最多 {NOTE_MAX} 个字）：只写他要定的那件事。")
+    if ctx.by == "look":
+        limit = getattr(ctx.settings, "notice_chars", 150)
+        text = re.sub(r"\n(或回[「“]?全对[」”]?)$", r"；\1", text.strip())
+        if len(text) > limit or len(text.splitlines()) > 4:
+            raise ToolError(f"请重写为最多 4 行、{limit} 字。只写结果、缺什么、一个下一步。不要拆发、复述确认卡或推荐未经核实的操作。")
     if looks_like_card(text):
         raise ToolError("别在话里写「确认卡」，也别写「执行 编号」「取消 编号」「#编号」这样的话：确认卡由程序自己列在你的话前面，批准只看那张卡，"
                         "店主看着卡片自己回。")
@@ -276,7 +281,7 @@ def register(registry: Registry, settings) -> None:
     registry.add(Tool(
         "notify_operator",
         "只在后台看达人聊天或查发货时给店主发微信消息，用在只有他能答的问题或异常情况。正在和店主私聊对话时直接写最终回答即可，"
-        "不必调这个工具（除非要顺带发工作目录或对图单里的图）；不要把本机文件路径报给店主。text 要写清哪个聊天、哪位达人、要他定什么，"
+        "不必调这个工具（除非要顺带发工作目录或对图单里的图）；不要把本机文件路径报给店主。后台通知最多 4 行，写结果和一个要点，别列过程或重复群名，"
         "因为他的回答不会回到你这一轮；files 是要给他看的 outbox/ 成品（PPT、Excel、手卡图）或对图单图片。没事别打扰他：达人说「好的」「收到」不用告诉他。",
         {"type": "object", "properties": {
             "text": {"type": "string"}, "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}},

@@ -28,24 +28,93 @@ def _one(values, what):
     return values[0]
 
 
-def accounts(settings, who):
+class AccessStopped(Unclear):
+    """A login, account or rate-limit failure stops the whole batch."""
+
+
+def _check_access(response, platform):
+    issue = {76: "限流，暂停查询", 77: "需要重新登录", 79: "登录账号与配置不符"}.get(response.exit_code)
+    if issue:
+        raise AccessStopped(platform + issue)
+
+
+def _find_uid(api, cfg, run, number):
+    """One unambiguous, authenticated read. Never cache it or update a dossier."""
+    if not cfg.get("jst_expect_uid") or "jst" not in cfg["dirs"] or not api.creator_account_ok(number):
+        raise Unclear("抖音 UID 未核实，缺少可验证的聚水潭账号或抖音号")
+    response = run(api.find_argv(cfg, "DY", number), "jst", False)
+    _check_access(response, "聚水潭")
+    data = api.parse_json(response.stdout)
+    if (response.error or response.stopped or response.exit_code != 0 or not isinstance(data, dict)
+            or data.get("platform") != "DY" or data.get("stopped") or data.get("hasNext") is not False
+            or data.get("pagesRead") != 1 or not isinstance(data.get("rows"), list)
+            or type(data.get("total")) is not int or data["total"] != len(data["rows"])
+            or any(not isinstance(r, dict) or r.get("platform") != "DY" for r in data["rows"])):
+        raise Unclear("聚水潭未完整返回抖音账号")
+    row = _one([r for r in data["rows"] if api.find_matches(r, "no", number)], "聚水潭按抖音号查 UID ")
+    candidate = api.find_candidate(row, "DY")
+    if not candidate or not dossier._UID.fullmatch(candidate["uid"]) or not 15 <= len(candidate["uid"]) <= 19:
+        raise Unclear("聚水潭未返回完整抖音 UID")
+    return candidate["uid"]
+
+
+def accounts(settings, who, *, api=None, cfg=None, run=None, focus=""):
     """No nickname, last-four, heard fact, or account shared between dossiers."""
     path = Path(settings.agent_home) / "dossiers.db"
     if not path.is_file():
         raise Unclear("取不到同达人账号档案")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        rows = db.execute("SELECT creator_id,kind,value,vkey FROM facts f JOIN creators c ON c.id=f.creator_id "
-                          "WHERE c.merged_into IS NULL AND f.state IN ('confirmed','checked') "
-                          "AND kind IN ('xhs_no','dy_uid','wx_id')").fetchall()
-    def owner(kind, value):
-        return _one([cid for cid, k, _, key in rows if k == kind and key == dossier.akey(value)], "达人账号")
-    creator = owner("xhs_no", who)
-    result = {}
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT creator_id,kind,value,vkey,f.state,f.detail FROM facts f JOIN creators c "
+                          "ON c.id=f.creator_id WHERE c.merged_into IS NULL "
+                          "AND kind IN ('xhs_no','dy_uid','dy_no','wx_id')").fetchall()
+
+        def owners(kind, value):
+            return [r["creator_id"] for r in rows if r["kind"] == kind and r["state"] != "rejected"
+                    and r["vkey"] == dossier.akey(value)]
+
+        live = [r for r in rows if r["state"] in ("confirmed", "checked")]
+        creator = _one(owners("xhs_no", who), "达人账号")
+        if not any(r["kind"] == "xhs_no" and r["vkey"] == dossier.akey(who) for r in live):
+            raise Unclear("小红书号归属未核实")
+        if focus and not db.execute("SELECT 1 FROM links WHERE creator_id=? AND ref=?",
+                                    (creator, focus.strip().lower())).fetchone():
+            raise Unclear("当前聊天与小红书买手档案不符")
+
+    def mine(kind):
+        return [r for r in live if r["creator_id"] == creator and r["kind"] == kind]
+
+    result, missing = {}, []
     for kind, label in (("dy_uid", "抖音 UID"), ("wx_id", "微信带货 ID")):
-        value = _one([v for cid, k, v, _ in rows if cid == creator and k == kind], label)
-        if owner(kind, value) != creator:
+        matches = mine(kind)
+        if kind == "dy_uid" and len(matches) > 1:
+            primary = [r for r in matches if dossier._detail(r).get("verified") in dossier.VERIFIED]
+            if len(primary) == 1:
+                matches = primary
+        if kind == "dy_uid" and not matches and run and len(mine("dy_no")) == 1:
+            number = mine("dy_no")[0]["value"]
+            try:
+                if owners("dy_no", number) != [creator]:
+                    raise Unclear("抖音号归属冲突")
+                uid = _find_uid(api, cfg, run, number)
+                related = [r for r in rows if r["kind"] == kind and r["creator_id"] == creator]
+                rejected = any(r["vkey"] == uid and r["state"] == "rejected" for r in related)
+                conflict = any(r["vkey"] != uid and r["state"] != "rejected" for r in related)
+                if owners(kind, uid) not in ([], [creator]) or rejected or conflict:
+                    raise Unclear("补查的抖音 UID 与档案冲突")
+                result.update(dy_uid=uid, dy_no=number)
+            except Unclear as exc:
+                missing.append(str(exc))
+            continue
+        if len(matches) != 1:
+            missing.append(label + ("有多条，需核对归属" if matches else "未核实"))
+            continue
+        value = matches[0]["value"]
+        if owners(kind, value) != [creator]:
             raise Unclear("账号归属不一致")
         result[kind] = value
+    if missing:
+        raise Unclear("同一达人档案中" + "、".join(missing))
     return result
 
 
@@ -88,6 +157,7 @@ def _index(catalog, shop):
 
 def _read(api, run, argv, platform, *, campaign=False):
     response = run(argv, platform, False)
+    _check_access(response, "抖音" if platform == "dy" else "微信小店")
     data = api.parse_json(response.stdout)
     if (response.error or response.stopped or response.exit_code != 0 or not isinstance(data, dict)
             or ((data.get("list") or {}) if campaign else data).get("complete") is not True
@@ -121,6 +191,8 @@ def _dy(api, cfg, run, uid, item, now, layers, campaigns):
     filters = data.get("filters") or {}
     if str(filters.get("kolId")) != uid or str(filters.get("mainProductId")) != item:
         raise Unclear("抖音达人或主商品不匹配")
+    if not data["rows"]:
+        raise Unclear("抖音查询完整，该达人本款无绑定渠道品")
     row = _one([r for r in data["rows"] if str(r.get("mainProductId")) == item and r.get("status") == 2],
                "该达人在售抖音渠道品")
     end = None
@@ -240,7 +312,7 @@ def _when(api, epoch):
     return datetime.fromtimestamp(epoch, api._BEIJING).strftime("%Y-%m-%d %H:%M")
 
 
-def audit(settings, api, cfg, catalog, action, plan):
+def audit(settings, api, cfg, catalog, action, plan, *, card_prices=None, focus=""):
     """Return stable evidence for the approval digest. No model-supplied price or identity is accepted."""
     spec = plan.get("coupons") or {}
     if not spec and plan.get("steps") == ["code"]:
@@ -269,7 +341,7 @@ def audit(settings, api, cfg, catalog, action, plan):
     campaigns = {}
     channels, evidence, facts, problems = {}, [], [], []
     try:
-        ids = accounts(settings, action["creator_platform_id"])
+        ids = accounts(settings, action["creator_platform_id"], api=api, cfg=cfg, run=run, focus=focus)
         if not {"dy", "wx"} <= set(cfg["dirs"]):
             raise Unclear("取不到抖音或微信小店数据，检查平台配置")
         offers = _wx(api, cfg, run, ids["wx_id"])
@@ -294,7 +366,7 @@ def audit(settings, api, cfg, catalog, action, plan):
             problems.append(label + "，先核实整款所有规格生效情况")
             continue
         try:
-            if not rows and price["min"] != price["max"]:
+            if (not rows or card_prices is not None) and price["min"] != price["max"]:
                 raise Unclear("各规格售价不同，不能用最低价代替")
             if unknown:
                 raise Unclear(unknown)
@@ -318,6 +390,8 @@ def audit(settings, api, cfg, catalog, action, plan):
                     if product not in channels:
                         channels[product] = _dy(api, cfg, run, ids["dy_uid"], product, now, layers, campaigns)
                     d, until, channel = _dy_price(channels[product], dy_sku, code)
+                except AccessStopped:
+                    raise
                 except Unclear as exc:
                     raise Unclear(f"{code} 小红书 {api._fen_text(net)}、微信 {api._fen_text(w)} 元"
                                   + ("，到手价不一致" if net != w else "") + f"。{exc}") from exc
@@ -337,6 +411,9 @@ def audit(settings, api, cfg, catalog, action, plan):
                 line += "。现价已对齐，无需自动补报"
             facts.append(line)
             evidence.append((item, state, base, net, through, coupon_end, terms, quotes))
+        except AccessStopped as exc:
+            problems.append(str(exc))
+            break
         except Unclear as exc:
             problems.append(f"{label}，{exc}")
     if problems:
@@ -345,4 +422,9 @@ def audit(settings, api, cfg, catalog, action, plan):
     data = [ids, act["id"], act["until"], camp.get("id"), camp.get("until"),
             layers["dy_until"], layers["steps_until"], evidence]
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    if card_prices is not None:
+        # Publish figures only once the whole batch has passed, never on partial success.
+        card_prices.update({item: dict(base=base, net=net, until=through,
+                                       skus={q[0] for q in quotes}, daily=prices[item]["min"])
+                            for item, _, base, net, through, _, _, quotes in evidence})
     return facts, [], {"price_check": digest}

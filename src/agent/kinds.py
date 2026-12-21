@@ -222,7 +222,7 @@ class PlatformKind(Kind):
         names = ({"dy", "wx"} if action.get("action") == shared_channel.ACTION
                  else set(platforms.action_cli_names(action)))
         if action.get("action") in pricecheck.ACTIONS:
-            names.update(("dy", "wx", "xhs"))
+            names.update(("dy", "wx", "xhs", "jst"))
         held = []
         try:
             for name in sorted(names):                  # one global order for the rare multi-platform preview
@@ -535,9 +535,8 @@ class PlatformKind(Kind):
             except Exception as exc:
                 problems = [f"取不到完整核价数据（{type(exc).__name__}），请核实平台登录、账号及商品目录"]
             if problems:
-                return Preview(False, problems=["三平台核价未通过，暂停建定向和配券。"
-                                                "整款补报影响所有达人，须店主单独审批并复核生效后再预览。"
-                                                + "；".join(safe(p, ids) for p in problems + checks)])
+                return Preview(False, problems=["三平台核价未通过，口令和券暂未办。"
+                                                + "；".join(safe(p, ids) for p in problems)])
         if "sample_balance" in block:
             # Recomputed under the same CLI locks on every approval. A partial
             # receipt must invalidate the old preview even if no product vanished.

@@ -300,7 +300,12 @@ def _file_proposal_platform(settings, ctx: Ctx, raw: dict) -> ToolResult:
             raise ToolError(P.NO_MODULE + P.NOT_SET_UP + "。") from None
         raise
     if not pv.ok:
-        raise ToolError(P.refusal(pv), untrusted=True)
+        reason = P.refusal(pv)
+        if raw.get("action") in ("xhs.direct_plan", "xhs.coupon_replace") and "三平台核价未通过" in reason:
+            if not any(s in reason for s in ("限流", "登录", "账号与配置不符")):
+                reason += ("。先查达人档案和关联聊天，按需用 platform_read 的 jst.find、dy.channel_goods 交叉核实。"
+                           "只有新增可信证据才重做预览。缺专属价不能拿公开价代替，禁绕过核价或发送待定手卡。")
+        raise ToolError(reason, untrusted=True)
     payload = dict(pv.payload)
     return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
 
