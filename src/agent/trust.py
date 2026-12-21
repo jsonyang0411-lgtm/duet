@@ -168,7 +168,7 @@ class Trust:
                 row = db.execute("SELECT state FROM scheduled_sends WHERE id=?", (schedule,)).fetchone()
             else:
                 row = db.execute("SELECT state FROM items WHERE id=?", (item,)).fetchone()
-            if row and row["state"] in ("pending", "sending", "executing"):
+            if row and row["state"] in ("pending", "delegated", "sending", "executing"):
                 continue
             if row and row["state"] in ("sent", "done", "failed", "unknown"):
                 self._record(db, item, attempt["unit"], OK if row["state"] in ("sent", "done") else FAILED, True)

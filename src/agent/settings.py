@@ -190,6 +190,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             # P11 (a typed field too)
             "ship_note_days": 14,
             # P12 (typed fields too)
+            "sheet_min_side": 128,
             "card_style": "compact", "notice_chars": 150, "live_slow_sec": 30.0, "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
             # P13 (typed fields too): the visual critic and the fast / deep tracks
             "critic_max_retries": 2,
@@ -313,6 +314,7 @@ class Settings:
     card_style: str = "compact"                        # P12: compact = cards without what they say twice; verbose = as before
     live_slow_sec: float = 30.0
     quick_answer_hours: float = 24.0                   # picks.py: how long a sheet's map / a decision card can be answered
+    sheet_min_side: int = 128  # minimum short edge of a chat photo or cut for recognition
     sheet_repeat_hours: float = 24.0                   # sheetseen.py: the same pictures in one chat get no new sheet (0 = off)
     critic_max_retries: int = 2                        # P13 critic.py: reworks of a file the critic finds wrong, then the operator
     critic: Dict[str, Any] = field(default_factory=lambda: critic_of(None))     # P13 critic.py: what it checks and how it renders
@@ -993,6 +995,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
         live_slow_sec=float(slow),
         notice_chars=_int(section.get("notice_chars"), DEFAULTS["notice_chars"], 80, 4000, "notice_chars"),
         card_style=DEFAULTS["card_style"] if style is None else style,
+        sheet_min_side=_int(section.get("sheet_min_side"), DEFAULTS["sheet_min_side"], 96, 512, "sheet_min_side"),
         quick_answer_hours=hours["quick_answer_hours"], sheet_repeat_hours=hours["sheet_repeat_hours"],
         critic_max_retries=_int(section.get("critic_max_retries"), DEFAULTS["critic_max_retries"], 0, CRITIC_RETRIES_MAX,
                                 "critic_max_retries"),

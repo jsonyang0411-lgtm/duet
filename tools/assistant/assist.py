@@ -1274,6 +1274,8 @@ def cmd_return_match(env: dict, args) -> int:
     pictures, bad = [], []
     for given in args.pictures:
         path, why = picture_in(work, given, work, "工作目录")
+        if path is not None:
+            check_detail(env, path)
         if path is None:
             bad.append(f"「{given}」{why}，不认")
         else:
@@ -1792,6 +1794,18 @@ def note_pictures(folder: Path) -> None:
         write_private(path, made)
 
 
+def cached_originals(now):
+    """Called under numbers_lock. The lookup and the picture folders share a lifetime."""
+    index = scratch() / "chat-originals.json"
+    previous, _ = read_json(index)
+    kept = {k: v for k, v in (previous or {}).items() if isinstance(v, dict)
+            and isinstance(v.get("at"), (int, float))
+            and 0 <= now - v["at"] < CHAT_PICTURES_KEEP_DAYS * 86400}
+    if previous and len(previous) != len(kept):
+        write_private(index, kept)
+    return index, kept
+
+
 def prune_chat_files(now: float) -> None:
     """The placeholders past their life (numbers.json); the picture folders chat reads made, CHAT_PICTURES_KEEP_DAYS
     after (their pictures NN.ext and the pieces `cut` made of them, NN-切-N.jpg, and the folder when nothing else is
@@ -1809,6 +1823,7 @@ def prune_chat_files(now: float) -> None:
     try:
         lock = numbers_lock()
         with lock:
+            cached_originals(now)
             numbers = Numbers.read(now)
             if numbers.changed:
                 numbers.save()
@@ -1877,6 +1892,36 @@ class Pictures:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         return path.relative_to(self.base).as_posix() if self.base is not None else path.as_posix()
+
+    def save_message(self, message_id, data, content_type, version):
+        """A re-read can return a thumbnail of the same WeChat message. Never demote an original."""
+        if version not in ("original", "thumbnail"):
+            return "图片：" + self.save(data, content_type)
+        usable = (self.ref != "chat" and message_id and (Path.cwd() / WORK_PICTURES).is_dir())
+        if version == "original":
+            saved = self.save(data, content_type)
+        if usable:
+            key = hashlib.sha256((self.ref + ":" + message_id).encode()).hexdigest()
+            try:
+                with numbers_lock():
+                    now = time.time()
+                    index, kept = cached_originals(now)
+                    if version == "original":
+                        kept[key] = dict(at=now, path=saved, sha=hashlib.sha256(data).hexdigest())
+                        write_private(index, kept)
+                    elif key in kept:
+                        row = kept[key]
+                        root = (Path.cwd() / WORK_PICTURES).resolve()
+                        path = Path(row["path"]).resolve(strict=True)
+                        if (path.parent.parent == root and path.parent.name.startswith(self.ref + "-")
+                                and _PICS_FOLDER.fullmatch(path.parent.name) and _PICTURE_FILE.fullmatch(path.name)
+                                and file_sha(path) == row["sha"]):
+                            return "图片：" + shown_path(Path.cwd().resolve(), path) + "（已找回这条消息的原图）"
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+                pass
+        if version == "thumbnail":
+            return "图片没拿到：只有缩略图，不用于认款。请先在电脑微信点开原图，再读这条消息。"
+        return "图片：" + saved
 
     def save_folder_text(self) -> str:
         folder = self.folder
@@ -2747,6 +2792,12 @@ def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.
     missing = [str(p) for p, _ in pairs if not Path(p).is_file()]
     if missing:
         return None, [], "这几张图找不到：" + "、".join(missing), []
+    if not trial:
+        try:
+            for photo in dict.fromkeys(p for p, _ in pairs):
+                check_detail(env, photo)
+        except Refused as exc:
+            return None, [], str(exc), []
     try:
         out = new_sheet_folder(env)
     except OSError as e:
@@ -3494,21 +3545,72 @@ def parse_pairs(values: list) -> list:
     return pairs
 
 
+def check_detail(env, path, size=None):
+    """Refuse low-detail slices before ranking or composing. Never enlarge lost detail."""
+    path = Path(path)
+    if path.name.startswith("店主-缩略-"):
+        raise Refused("只有缩略图，请先打开或重发原图。")
+    if not (_PICS_FOLDER.fullmatch(path.parent.name) or CUT_MARK in path.stem
+            or path.name.startswith("店主-") or _MATCH_FOLDER.fullmatch(path.parent.name)):
+        return
+    configured = ((env.get("settings") or {}).get("agent") or {}).get("sheet_min_side", 128)
+    minimum = configured if type(configured) is int and 96 <= configured <= 512 else 128
+    if size is None:
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                size = im.size
+        except (ImportError, OSError, ValueError):
+            raise Refused("无法核实对图原图尺寸，请核对原图和 Pillow。") from None
+    if min(size) < minimum:
+        raise Refused(f"原图细节不足（{size[0]}×{size[1]} 像素）。请找回首次高清原图再认款，不用缩略图。")
+
+
+def freeze_pairs(env, pairs, revision):
+    """Pin exact bytes before invoking the renderer, independent of mutable cut filenames."""
+    copies = Pictures("chat")
+    saved = {}
+    sources = list(dict.fromkeys(p for p, _ in pairs))
+    expected = revision.split(",") if revision else []
+    if revision and len(expected) != len(sources):
+        raise Refused("换款原图数量不符，请核对原单。")
+    root = (Path.cwd() / WORK_PICTURES).resolve()
+    for i, photo in enumerate(sources):
+        path = Path(photo).resolve()
+        if not path.is_file() or root not in path.parents:
+            if revision:
+                raise Refused("换款原图不在工作区，请重新读取原图。")
+            continue
+        check_detail(env, path)
+        if not (_PICS_FOLDER.fullmatch(path.parent.name) or CUT_MARK in path.stem or revision
+                or path.name.startswith("店主-") or _MATCH_FOLDER.fullmatch(path.parent.name)):
+            continue
+        data = path.read_bytes()
+        if revision and hashlib.sha256(data).hexdigest() != expected[i]:
+            raise Refused("换款原图已变化，不能拿另一张图代替。")
+        saved[photo] = copies.save(data, "")
+    return [(saved.get(p, p), c) for p, c in pairs]
+
+
 def cmd_sheet(env: dict, args) -> int:
     pairs = parse_pairs(args.pairs)
+    revision = getattr(args, "originals", "")
+    pairs = freeze_pairs(env, pairs, revision)
     sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
                        else (set(), ""))
-    pairs = grouped_pairs(pairs, sent)                         # (P12: her picture's rows together, her sent hats first)
+    pairs = grouped_pairs(pairs, set() if revision else sent)   # (P12: her picture's rows together, her sent hats first)
     reads_left(env)
     budget = sheet_budget(env, len(pairs))
     path, rows, problem, _ = sheet_run(env, pairs, budget=budget)
     lines = sheet_lines(path, rows, pairs, problem)
-    if problem and budget > 0 and all(Path(p).is_file() for p, _ in pairs):
+    if not revision and problem and budget > 0 and all(Path(p).is_file() for p, _ in pairs):
         made, plain, _ = local_sheet(env, pairs, problem)      # (the index was slow or failed: a plain sheet to look at)
         if made is not None:
             path, rows, lines, problem = made, plain, local_sheet_lines(made, plain, pairs, problem), ""
     if path is not None and not problem:
         grouped, mapping = group_sheet(env, path, pairs, sent)
+        if revision and (not grouped or not Path(str(grouped) + PICKS_SIDECAR).is_file()):
+            raise Refused("换款对图单未能保留原编号，暂停认款。")
         if grouped is not None:
             lines = grouped_lines(lines, path, grouped, mapping)
     if sent_said:
@@ -3810,6 +3912,8 @@ def cmd_match(env: dict, args) -> int:
     pictures, bad = [], []
     for given in args.pictures:
         path, why = picture_in(work, given, work, "工作目录")
+        if path is not None:
+            check_detail(env, path)
         if path is None:
             bad.append(f"「{given}」{why}，不认")
         else:
@@ -3902,6 +4006,7 @@ def cmd_cut(env: dict, args) -> int:
     except Exception as e:                                 # (Pillow cannot read it: whatever it raises)
         raise Refused(f"「{args.picture}」打不开（{type(e).__name__}），不切") from None
     width, height = image.size
+    check_detail(env, path, image.size)
     left, top = round(box[0] * width), round(box[1] * height)
     right, bottom = round(box[2] * width), round(box[3] * height)
     pieces = []
@@ -3911,6 +4016,7 @@ def cmd_cut(env: dict, args) -> int:
             y0, y1 = top + round((bottom - top) * row / rows), top + round((bottom - top) * (row + 1) / rows)
             if x1 - x0 < CUT_MIN_PX or y1 - y0 < CUT_MIN_PX:
                 raise Refused(f"切出来的每一块太小了（{x1 - x0}×{y1 - y0} 像素，至少 {CUT_MIN_PX}）：框大一点或者格子少一点")
+            check_detail(env, path, (x1 - x0, y1 - y0))
             pieces.append((row + 1, col + 1, (x0, y0, x1, y1)))
     lines = []
     for n, (row, col, area) in enumerate(pieces, 1):
@@ -6542,6 +6648,7 @@ def parser() -> argparse.ArgumentParser:
     rl.add_argument("link", nargs="+", metavar="链接", help="她发来的链接（或者整段分享文字）")
     rl.add_argument("--json", action="store_true")
     s = add("sheet", "对图单")
+    s.add_argument("--originals", default="", help=argparse.SUPPRESS)
     s.add_argument("pairs", nargs="+", help="她的图=编码")
     m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")
     m.add_argument("pictures", nargs="+", metavar="图", help="工作目录里的图（chat 印的路径，或者 图片/ 里的文件）")

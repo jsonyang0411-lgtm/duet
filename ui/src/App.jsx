@@ -11,7 +11,7 @@ import { Health, Settings, Logs } from './Settings'
 const pages = [['实时运行',Pulse],['确认与跟进',Stack],['达人档案',UsersThree],['平台体检',Heartbeat],['本机设置',SlidersHorizontal]]
 const states = {starting:'启动中',connecting:'连接中',running:'运行中',external_running:'外部运行',stopping:'收尾中',stopped:'已停止',backoff:'等待重试',failed:'启动失败'}
 
-function Sidebar({page, go, count, openLogs, preview, delegated, toggle, busy}) {
+function Sidebar({page, go, count, openLogs, preview, daily, delegated, toggle, busy}) {
   return <aside>
     <div className="brand"><span className="mark"><WechatLogo weight="fill"/><Sparkle weight="fill"/></span>WeBot</div>
     <nav>{pages.map(([title,Icon],i)=><button key={title} aria-current={page===i?'page':undefined} className={page===i?'selected':''} onClick={()=>go(i)}>
@@ -27,7 +27,7 @@ function Sidebar({page, go, count, openLogs, preview, delegated, toggle, busy}) 
         {Array.from({length:19},(_,i)=><path key={i} d={`M-10 ${36+i*3} Q42 ${118+i} 106 ${51+i*2} T218 ${35+i*4}`} fill="none" stroke="currentColor" strokeWidth=".7"/>)}
       </svg>
       <button onClick={openLogs}><TerminalWindow/>排错日志</button>
-      <div className="local"><i/>{preview ? '离线演示' : '本机工作区'}</div>
+      <div className="local"><i/>{preview ? '离线演示' : daily ? '日常自动中' : '本机工作区'}</div>
     </div>
   </aside>
 }
@@ -50,6 +50,7 @@ function Desktop() {
   const down = data?.stage==='degraded'
   const link = m.gateway?.ok && !offline
   const delegated = data?.preview ? demo && state==='running' : !!m.delegated
+  const daily = !offline && !delegated && data?.fresh && (state==='running' || external) && data.mode?.autonomy==='daily'
   const toggle = async () => {
     fail('')
     if (!delegated && (state!=='running' || !data.fresh || !link || down))
@@ -73,7 +74,7 @@ function Desktop() {
   const disabled = busy || external || state==='stopping' || !!offline || !state
   const stamp = new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'})
   return <div className="shell">
-    <Sidebar {...{page,go,delegated,toggle,busy}} count={data?.today?.waiting_cards} openLogs={()=>show('logs')} preview={data?.preview}/>
+    <Sidebar {...{page,go,daily,delegated,toggle,busy}} count={data?.today?.waiting_cards} openLogs={()=>show('logs')} preview={data?.preview}/>
     <main>
       <header className="top flex"><div><h1>{pages[page][0]}</h1><p>{stamp}</p></div>
         <div className="actions">
@@ -89,7 +90,7 @@ function Desktop() {
       <Notice>{offline || error || m.message || data?.alerts?.join(' · ')}</Notice>
       {!data ? <Empty>正在读取本机状态…</Empty> :
        page===0 ? <Activity data={data} go={go} offline={offline} /> :
-       page===1 ? <Cards onCreator={id=>go(2,id)}/> : page===2 ? <Creators key={creator} initial={creator}/> : page===3 ? <Health data={data}/> : <Settings data={data} delegated={delegated} openLogs={()=>show('logs')}/>}
+       page===1 ? <Cards onCreator={id=>go(2,id)}/> : page===2 ? <Creators key={creator} initial={creator}/> : page===3 ? <Health data={data}/> : <Settings data={data} daily={daily} delegated={delegated} openLogs={()=>show('logs')}/>}
     </main>
     {dialog==='demo' ? <Modal title="开启全权托管？" close={()=>show('')}>
       <p>助手将自主查证、回复、接案、承诺价格、建单及写入平台，无需逐项确认。已执行的操作无法撤回。</p>

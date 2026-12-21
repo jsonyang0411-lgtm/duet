@@ -92,7 +92,7 @@ def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
         messages = _with_return_address(settings, messages)
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
-    return _file_send(settings, ctx, {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": bool(args.get("auto_ok"))})
+    return _file_send(settings, ctx, {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": args.get("auto_ok") is True})
 
 
 def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:

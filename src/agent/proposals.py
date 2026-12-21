@@ -49,6 +49,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_M
                     DocKind, Kind, Outcome, OrderKind, PlatformKind, Preview, digest_of, plain, preview_now, refusal, safe,
                     platform_detail, state_name, tail)
 from .delegation import OwnerApproval
+from .daily import DailyApproval
 from .inventory import StockKind
 from .sendkind import SendKind
 from . import clean_cards as clean, live_status
@@ -608,7 +609,7 @@ class Proposals:
                               inputs=json.loads(evidence[0][0]) if evidence else None,
                               targets=req.fingerprint(it["targets"])))
         self._q("INSERT INTO approval_log VALUES(?,?,?,?,?)", number, json.dumps(scope),
-                ("delegated" if type(automatic) is OwnerApproval else "auto" if automatic else "owner"), self._now(), verb)
+                ("delegated" if type(automatic) is OwnerApproval else "daily" if type(automatic) is DailyApproval else "auto" if automatic else "owner"), self._now(), verb)
         if verb == "取消":
             with self._mutex, self._db:
                 self._db.execute("BEGIN IMMEDIATE")
@@ -825,7 +826,7 @@ class Proposals:
     def _defer(self, item, schedule, result, trust):
         """Bind the queued reply to this exact preview and close it to manual execution atomically."""
         from .autonomy import owner_only
-        if (type(trust) is not OwnerApproval and owner_only(item, self.settings)) or req.check(self, item):
+        if (type(trust) not in (OwnerApproval, DailyApproval) and owner_only(item, self.settings)) or req.check(self, item):
             return False
         with self._mutex, self._db:
             self._db.execute("BEGIN IMMEDIATE")
@@ -849,7 +850,7 @@ class Proposals:
                 why = self._blocked(item)
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
-                if automatic is not None and type(automatic) is not OwnerApproval:
+                if automatic is not None and type(automatic) not in (OwnerApproval, DailyApproval):
                     from .autonomy import owner_only, WHY
                     if owner_only(item, self.settings):
                         why = WHY["owner_only"]

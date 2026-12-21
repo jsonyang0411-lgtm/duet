@@ -259,7 +259,7 @@ class Scheduler:
             args.append(float(deliver_at))
         return self._q(f"UPDATE scheduled_sends SET {', '.join(sets)} WHERE id = ? AND state = ?", *args, int(row_id), was)[0] == 1
 
-    def claim(self, row_id: int, *, require_trust: bool = False, versions=None) -> bool:
+    def claim(self, row_id: int, *, require_trust: bool = False, versions=None, daily_check=None) -> bool:
         """``pending`` -> ``sending``, committed BEFORE the bot is given the message: a row is handed over by one caller only."""
         from .requirements import version
         from .watch_instance import grant
@@ -268,7 +268,10 @@ class Scheduler:
             if any(version(self._db, src) != rev for src, rev in (versions or {}).items()):
                 return False
             token = self._grant_for(row_id)
-            if token and token != grant():
+            if token.startswith("daily:"):
+                if not daily_check or not daily_check(self._db, token):
+                    return False
+            elif token and token != grant():
                 return False
             if require_trust:
                 return self._q("UPDATE scheduled_sends SET state=?,updated_at=? WHERE id=? AND state=? AND EXISTS "

@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from .. import assist, readcache, sheetseen
+from .. import assist, readcache, sheetseen, revision
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
 from ..sendkind import sheets_of
 from .local_tools import IMAGE_EXTS, IMAGE_MAX_BYTES, PICTURES_PER_RESULT, TEXT_CAP, confine, fit_text, one_line, relative
@@ -383,7 +383,8 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
 
     def lookup():
         result = run_command(ctx, argv, spec, args)
-        if (getattr(ctx, "hat_retry", None) and spec.name in ("hat_match", "compare_sheet")
+        if (getattr(ctx, "hat_retry", None) and not getattr(ctx, "sheet_revision", None)
+                and spec.name in ("hat_match", "compare_sheet")
                 and re.search("没把握|要再看|图库尚未更新|缺少单品图|未找到编码", result.text)):
             _, batch = _seen_parts(ctx, argv)
             # Hints are intersected with the actual ERP catalogue. Never pass
@@ -603,10 +604,17 @@ def _sent(a: dict) -> list:
 
 
 def _hat_match(ctx, a):
-    return ["match", *_pictures(ctx, a), *_sent(a)]
+    pictures = _pictures(ctx, a)
+    if getattr(ctx, "sheet_revision", None):
+        sources = revision.photos(ctx.sheet_revision, ctx.workspace)
+        if any(sources.get(p) not in ctx.sheet_revision["nums"] for p in pictures):
+            raise ToolError("请用换款提示中的高清原图重新认款。")
+    return ["match", *pictures, *_sent(a)]
 
 
 def _cut(ctx, a):
+    if getattr(ctx, "sheet_revision", None):
+        raise ToolError("本轮换款请直接使用原单高清切片，无需再次裁图。")
     box = a.get("box")
     if not isinstance(box, list) or len(box) != 4 or any(isinstance(v, bool) or not isinstance(v, (int, float))
                                                           or not math.isfinite(v) for v in box):
@@ -626,9 +634,11 @@ def _cut(ctx, a):
 
 
 def _sheet(ctx, a):
-    return ["sheet", *[f"{path_of(ctx, p.get('picture') if isinstance(p, dict) else None)}="
-                       f"{code_of(p.get('code') if isinstance(p, dict) else None)}" for p in items(a, "pairs", 1, 24)],
-            *_sent(a)]
+    pairs = [f"{path_of(ctx, p.get('picture') if isinstance(p, dict) else None)}="
+             f"{code_of(p.get('code') if isinstance(p, dict) else None)}" for p in items(a, "pairs", 1, 24)]
+    if getattr(ctx, "sheet_revision", None):
+        return revision.rebuild(ctx.sheet_revision, ctx.workspace, pairs)
+    return ["sheet", *pairs, *_sent(a)]
 
 
 def _template(ctx, a):

@@ -48,12 +48,17 @@ def test_real_handler_with_fake_process(manager, monkeypatch):
         page.get_by_role("button", name="启动助手").click()
         page.get_by_text("助手心跳超时").wait_for()
         path = manager.agent_home / "live_status.json"
-        path.write_text(json.dumps(dict(schema_version=1, state="running", pid=manager.child.pid,
+        path.write_text(json.dumps(dict(schema_version=1, state="running", pid=manager.child.pid, mode={"autonomy": "daily"},
                                         heartbeat_at=time.time(), gateway={"last_poll_at": time.time()})))
         page.get_by_text("正在监听微信消息").wait_for()
+        page.get_by_text("日常自动中", exact=True).wait_for()
+        page.get_by_role("button", name="本机设置").click()
+        page.get_by_text("店主微信私聊发送「关闭日常自动」").wait_for()
+        page.get_by_role("button", name="实时运行").click()
         page.get_by_role("button", name="停止助手").click()
         page.get_by_role("button", name="确认停止").click()
         page.get_by_text("助手已停止", exact=True).first.wait_for()
+        assert not page.get_by_text("日常自动中", exact=True).count()
         assert not manager.busy()
 
 

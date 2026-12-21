@@ -89,6 +89,8 @@ def clean_autonomy(value: Any) -> dict:
     """The saved switches with every part that is not what it should be back at "not said" (one bad part is dropped alone:
     the rest of ``watch.json`` is not thrown away over it)."""
     out, value = _fresh_autonomy(), value if isinstance(value, dict) else {}
+    if value.get("mode") == "daily":  # a fresh owner command is required in each watcher
+        out["mode"] = "manual"
     if value.get("mode") in ("manual", "semi", "full"):
         out["mode"] = value["mode"]
     if isinstance(value.get("quiet_enabled"), bool):
