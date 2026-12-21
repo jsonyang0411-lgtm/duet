@@ -9,12 +9,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import dossier, selfcheck
+from .creator_fields import STAGES
 from .phones import mask_phones
 from .settings import pipeline_config
 
 HOUR, DAY = 3600, 86400
-STAGES = dict(lead="接洽", selecting="选款", sampling="寄样", in_transit="在途", trying="试戴",
-              scheduled="已排期", pre_live_ready="播前就绪", live_done="已播", returning="退样中", closed="结案")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deals(
  id INTEGER PRIMARY KEY, creator_id INTEGER NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL,

@@ -98,3 +98,17 @@ def test_native_picker_begins_in_fixture_without_saving(tmp_path):
     assert options["min_size"] == (900, 600)
     assert options["js_api"].choose_repository() == str(tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_creator_directory_stays_independent_of_the_assistant_runtime(tmp_path):
+    # Fresh interpreter: other tests have already loaded the proposal engine.
+    code = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from src.web import agent_creators
+print(json.dumps(sorted(m for m in sys.modules if m.startswith('src.agent.'))))
+"""
+    modules = subprocess.check_output([sys.executable, "-I", "-B", "-c", code, str(ROOT)],
+                                      cwd=tmp_path, timeout=20, text=True)
+    assert set(json.loads(modules)) == {"src.agent.watch_instance", "src.agent.heartbeat_io",
+                                        "src.agent.creator_fields", "src.agent.phones"}

@@ -6,8 +6,7 @@ import re
 import time
 import unicodedata
 
-from src.agent.dossier import ACCOUNTS, LABELS, OPEN_KINDS, RANK, VERIFIED, _detail
-from src.agent.pipeline import STAGES
+from src.agent.creator_fields import ACCOUNTS, LABELS, OPEN_KINDS, RANK, STAGES, VERIFIED, fact_detail
 from src.agent.phones import mask_phones
 from .agent_views import array, db, safe
 
@@ -122,7 +121,7 @@ def detail(home, cid):
                               "WHERE creator_id=? AND state!='rejected' ORDER BY said_at DESC,id DESC", (cid,)):
             kind = f["kind"]
             if kind in ACCOUNTS:
-                main = kind == "dy_uid" and _detail(f).get("verified") in VERIFIED
+                main = kind == "dy_uid" and fact_detail(f).get("verified") in VERIFIED
                 accounts.append(dict(kind=LABELS[kind], tail=account_tail(f["value"]), main=main,
                                      proof=PROOF.get(f["state"], "待核实"), rank=RANK.get(f["state"], 0)))
             elif kind in ("note", "prefers") or kind in OPEN_KINDS and f["done_at"] is None:
