@@ -116,7 +116,7 @@ def _source(root, rel, old):
         current = root
         for part in rel.parts[:-1]:
             current = _plain(current / part, directory=True)
-        return _plain(current / rel)
+        return _plain(current / rel.name)
     except FileNotFoundError as exc:
         if getattr(exc, "winerror", None) not in (None, 2, 3):
             raise

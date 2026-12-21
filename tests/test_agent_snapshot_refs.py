@@ -189,3 +189,69 @@ def test_present_old_picture_kept_and_missing_image_on_card_reported(old):
     assert any(r["field"] == "card_files" for r in checked["review"])
     backup.snapshot(home, target, relay_db=relay, legacy=legacy, reviewed=checked["token"])
     assert (target / "agent/old_sheets/old.png").read_bytes() == b"old"
+
+
+def test_nested_cutover_preserves_platform_assets_and_only_two_orders_missing(old, tmp_path):
+    home, target, relay, _, dbfile, work, assets = old
+    sheets = tmp_path / "对图单"
+    files = [dict(path=f"assets/主图/款式/{n}.png", sha256=sha(b"image")) for n in (1, 2)]
+    for entry in files:
+        path = assets.parent / entry["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"image")
+    # 21 references. One sheet and two specs were already absent before cutover.
+    (sheets / "历史").mkdir()
+    with closing(sqlite3.connect(dbfile)) as db, db:
+        for ident in (1, 2):
+            spec = dict(spec=f"单据/旧单/{ident}.json", spec_sha256=sha(b"lost"))
+            images = [str(sheets / "历史/缺失.png")] if ident == 1 else []
+            db.execute("UPDATE items SET payload=?, images=? WHERE id=?",
+                       (json.dumps(spec), json.dumps(images), ident))
+        db.execute("UPDATE items SET payload=?, images=? WHERE id=3",
+                   (json.dumps(dict(files=files)), json.dumps([f["path"] for f in files])))
+        (work / "单据/新单").mkdir(parents=True)
+        (work / "单据/新单/4.json").write_bytes(b"spec")
+        db.execute("UPDATE items SET payload=? WHERE id=4",
+                   (json.dumps(dict(spec="单据/新单/4.json", spec_sha256=sha(b"spec"))),))
+        pictures = []
+        for n in range(13):
+            picture = sheets / "历史" / f"{n}.png"
+            picture.write_bytes(str(n).encode())
+            pictures.append(str(picture))
+        db.execute("UPDATE items SET images=? WHERE id=5", (json.dumps(pictures[:6]),))
+        db.execute("INSERT INTO card_files VALUES(5005,?)", (json.dumps(pictures[6:]),))
+
+    before = backup.digest(dbfile)
+    report = backup.review(home)
+    assert (report["total"], report["present"], report["missing"]) == (21, 18, 3)
+    assert [e["owners"] for e in report["review"]] == [[(5001, 1, "order")]] * 2 + [[(5002, 1, "order")]]
+    assert [e["field"] for e in report["review"]] == ["spec", "images", "spec"]
+    token = report["token"]
+    backup.snapshot(home, target, relay_db=relay, reviewed=token)
+    restored = tmp_path / "还原"
+    backup.restore(target, restored, full=True, reviewed=token)
+    assert backup.digest(dbfile) == before
+    assert (restored / "agent/workspace/单据/新单/4.json").read_bytes() == b"spec"
+    for entry in files:
+        assert (restored / "agent" / entry["path"]).read_bytes() == b"image"
+    for n in range(13):
+        assert (restored / f"agent/sheets/历史/{n}.png").read_bytes() == str(n).encode()
+    (sheets / "历史/12.png").unlink()
+    with pytest.raises(ValueError, match="不可豁免"):
+        backup.review(home)
+
+
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_nested_duplicated_directory_must_not_substitute_a_file(old, separator):
+    home, _, _, legacy, dbfile, work, _ = old
+    raw = separator.join(["单据", "批次", "item.json"])
+    change(dbfile, "UPDATE items SET payload=? WHERE id=4", (json.dumps(dict(spec=raw, spec_sha256=sha(b"right"))),))
+    directory = work / "单据/批次"
+    duplicate = directory / "单据/批次/item.json"
+    duplicate.parent.mkdir(parents=True)
+    duplicate.write_bytes(b"right")
+    # The duplicate tree cannot hide an absent or changed original.
+    assert backup.review(home, legacy)["missing"] == 6
+    (directory / "item.json").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="附件与预览不一致"):
+        backup.review(home, legacy)
