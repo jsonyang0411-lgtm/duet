@@ -156,12 +156,20 @@ def test_not_done(state, icon):
 
 def read_when(status, check):
     end = time.monotonic() + 5
+    last_error = None
     while time.monotonic() < end:
-        if status.path.exists():
+        try:
             view = json.loads(status.path.read_text("utf-8"))
+        except (FileNotFoundError, PermissionError) as exc:
+            # First publication or a Windows handle conflict during replacement.
+            last_error = exc
+        else:
+            last_error = None
             if check(view):
                 return view
         time.sleep(.01)
+    if last_error:
+        raise last_error
     pytest.fail("timed out waiting for live_status")
 
 
@@ -192,7 +200,7 @@ def test_watcher_integration(door):
     d.look()
     assert status.snapshot()["recent"][0]["status"] == "error"
     d.w.shutdown()
-    assert json.loads(status.path.read_text())["state"] == "stopped"
+    read_when(status, lambda v: v["state"] == "stopped")
 
 
 def meter():
@@ -326,6 +334,68 @@ def test_background_heartbeat_and_tool_workers(door, monkeypatch):
     door.w.state["recovery"] = "原始错误不能外泄"
     view = read_when(status, lambda v: v["stage"] == "degraded")
     assert "原始错误" not in str(view)
+
+
+def test_heartbeat_poll_tolerates_busy_file_but_not_bad_json(tmp_path, monkeypatch):
+    status = live.LiveStatus(SimpleNamespace(agent_home=tmp_path))
+    status._write(status.snapshot())
+    original = type(tmp_path).open
+    failures = [PermissionError(13, "busy"), FileNotFoundError()]
+
+    def opening(path, *args, **kwargs):
+        if path == status.path and failures:
+            raise failures.pop()
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "open", opening)
+    assert read_when(status, lambda v: True)["state"] == "running"
+    assert not failures
+    status.path.write_text("{")
+    with pytest.raises(json.JSONDecodeError):
+        read_when(status, lambda v: True)
+
+
+def test_heartbeat_restart_after_busy_read(tmp_path, monkeypatch):
+    cfg = SimpleNamespace(agent_home=tmp_path)
+    status = live.LiveStatus(cfg)
+    status.today["looked"] = 7
+    status._write(status.snapshot())
+    original = type(tmp_path).read_text
+    attempts = []
+
+    def busy(path, *args, **kwargs):
+        if path == status.path:
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise PermissionError(13, "busy")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "read_text", busy)
+    assert live.LiveStatus(cfg, clock=lambda: status.started).today["looked"] == 7
+    assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_heartbeat_replace_contention(tmp_path, monkeypatch, persistent):
+    status = live.LiveStatus(SimpleNamespace(agent_home=tmp_path))
+    status._write(status.snapshot())
+    original = live.os.replace
+    attempts = []
+
+    def busy(src, dst):
+        if dst == status.path:
+            attempts.append(src)
+            assert json.loads(dst.read_text("utf-8"))["state"] == "running"
+            if persistent or len(attempts) <= 2:
+                raise PermissionError(13, "busy")
+        return original(src, dst)
+
+    monkeypatch.setattr(live.os, "replace", busy)
+    status.closed = True
+    status._write(status.snapshot())
+    assert 3 <= len(attempts) <= 5 and len(set(attempts)) == 1
+    assert json.loads(status.path.read_text("utf-8"))["state"] == ("running" if persistent else "stopped")
+    assert not list(tmp_path.glob(".live-*"))
 
 
 def test_clean_draft_link_and_timer_preserved():

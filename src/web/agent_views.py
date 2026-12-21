@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from src.agent import heartbeat_io
 from .agent_supervisor import FLAGS, Problem, read, repository
 
 MAX_AGE = 86400
@@ -204,8 +205,10 @@ def traces(status, query):
 
 
 def heartbeat(s):
-    data = read(s.agent_home / "live_status.json", 16_000_000)
-    return data if data.get("schema_version") == 1 else {}
+    try:
+        return heartbeat_io.read_snapshot(s.agent_home / "live_status.json")
+    except (OSError, ValueError, RecursionError):
+        return {}
 
 
 def remember(s, data):

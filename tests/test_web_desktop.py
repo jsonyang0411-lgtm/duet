@@ -398,6 +398,41 @@ def test_cards_images_and_pipeline(manager, api):
     assert path.read_bytes() == before
 
 
+def test_heartbeat_busy_read_never_reuses_last_good_status(tmp_path, monkeypatch):
+    s = SimpleNamespace(agent_home=tmp_path, child=SimpleNamespace(pid=42))
+    path = tmp_path / "live_status.json"
+    data = dict(schema_version=1, state="running", pid=42, heartbeat_at=time.time())
+    path.write_text(json.dumps(data))
+    original = Path.open
+    attempts = []
+
+    def busy(p, *args, **kwargs):
+        if p == path:
+            attempts.append(p)
+            if len(attempts) != 3:
+                raise PermissionError(13, "busy")
+        return original(p, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", busy)
+        assert sup.Supervisor._healthy_for_grant(s)
+        assert not sup.Supervisor._healthy_for_grant(s)
+        assert 4 <= len(attempts) <= 8
+    for raw in ("{", "[]", json.dumps(dict(data, schema_version=2)), json.dumps(dict(data, stage="degraded"))):
+        path.write_text(raw)
+        assert not sup.Supervisor._healthy_for_grant(s)
+
+
+def test_heartbeat_limit_applies_to_the_bytes_read(tmp_path):
+    path = tmp_path / "live_status.json"
+    raw = b'{"schema_version":1}'
+    path.write_bytes(raw)
+    assert views.heartbeat_io.read_snapshot(path, len(raw)) == {"schema_version": 1}
+    path.write_bytes(raw + b" ")
+    with pytest.raises(ValueError):
+        views.heartbeat_io.read_snapshot(path, len(raw))
+
+
 def test_lost_heartbeat_and_trace_filter(manager,api):
     manager.state="external_running"
     data = dict(schema_version=1,state="running",day=time.strftime("%Y-%m-%d"), heartbeat_at=time.time()-16,

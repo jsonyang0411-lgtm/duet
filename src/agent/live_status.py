@@ -18,6 +18,7 @@ import time
 import unicodedata
 from pathlib import Path
 
+from . import heartbeat_io
 from .words import shown_name
 
 STAGES = {"idle": "待命中 · 监听微信消息", "settling": "等对方说完", "reading": "读取聊天与档案",
@@ -108,7 +109,7 @@ class LiveStatus:
     def _restore_today(self):
         # Same-day restart. Never import free text, old jobs or decisions from disk.
         try:
-            saved = json.loads(self.path.read_text("utf-8"))
+            saved = json.loads(heartbeat_io.retry_busy(self.path.read_text, "utf-8"))
             if saved["schema_version"] != 1 or saved["day"] != self.day:
                 return
             times = saved["elapsed_ms"]
@@ -154,7 +155,7 @@ class LiveStatus:
                                              prefix=".live-", delete=False) as f:
                 temp = Path(f.name)
                 json.dump(view, f, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-            os.replace(temp, self.path)
+            heartbeat_io.retry_busy(os.replace, temp, self.path)
         except Exception:
             if temp is not None:
                 with contextlib.suppress(OSError):
