@@ -144,6 +144,8 @@ def _order_why(settings: Any, eff: dict, it: dict) -> str:
         return "loan"
     elif action != "jst.sample_order":
         return "order_kind"
+    if payload.get("manual_stock") or payload.get("recognition_only"):
+        return "sample_risk"
     if payload.get("replaces_samples"):
         return "sample_revision"
     if not sample["enabled"]:

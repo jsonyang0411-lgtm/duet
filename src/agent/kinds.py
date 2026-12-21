@@ -876,6 +876,8 @@ class OrderKind(_AssistKind):
                 if (record["fp"] != found or not all(re.fullmatch("[0-9a-f]{64}", identity[k]) for k in ("order", "after"))):
                     raise ValueError
                 extra["sample_identity"] = {k: identity[k] for k in ("order", "after")}
+                extra["manual_stock"] = record.get("manual_stock") is not False
+                extra["sample_evidence"] = record.get("evidence")
             except (OSError, ValueError, TypeError, KeyError):
                 if "sample_identity" in payload:
                     return Preview(False, problems=["未能核对寄样预览记录，请重新预览"])

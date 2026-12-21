@@ -104,6 +104,8 @@ class Ctx:
     sales: Dict[str, float] = field(default_factory=dict)     # "dy:<account>" -> the sales figure ``site_tier_check`` read in this session (courier.py: ``dy_vip_min_sales``)
     waybills: tuple = ()  # ERP-verified parcels of this look only, never a tool argument
     hat_retry: Any = None  # watch only, queue a read-only photo recheck
+    sample_drafts: dict = field(default_factory=dict)  # current turn, no receiver details
+    sample_selection: Any = None  # numbered map from the owner reply, this turn only
     sheet_revision: Any = None  # scoped to a single owner correction
     hat_scope: str = ""  # watch batch, supplied by the door
     pipeline: dict = field(default_factory=dict)  # trusted watch metadata; never a tool argument

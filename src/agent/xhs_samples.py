@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from tools.assistant.sample_balance import still_out
+from tools.assistant.sample_pages import Pages
 
 # Same upper bound as her-orders. The returns CLI itself stops after five pages of 50.
 SAMPLE_PAGES = 20
@@ -26,26 +27,15 @@ def _rows(api, run_one, argv, what):
 
 
 def _shipments(api, cfg, run_one, who):
-    orders, seen, total = {}, 0, None
+    orders = {}
+    scan = Pages(api.jst_time, Unclear, mine=True)
     for page in range(1, SAMPLE_PAGES + 1):
         argv = api.plan_samples_argv(cfg, page)
         data = _rows(api, run_one, argv, "寄样单")
         if page == 1 and api._samples_empty(data):
             time.sleep(api.PLAN_SAMPLES_EMPTY_SEC)
             data = _rows(api, run_one, argv, "寄样单")
-        mine = data.get("mine")
-        if (not isinstance(mine, dict) or type(mine.get("kept")) is not int
-                or mine["kept"] != len(data["rows"]) or mine.get("unknownOwner") != 0
-                or type(mine.get("others")) is not int or mine["others"] < 0
-                or type(data.get("hasNext")) is not bool or api._samples_empty(data)):
-            raise Unclear("聚水潭寄样单的分页或归属不完整")
-        # The CLI reports the company total before filtering to this sub-account.
-        seen += mine["kept"] + mine["others"]
-        if page == 1:
-            total = data.get("total")
-        if (type(total) is not int or data.get("total") != total or seen > total
-                or data["hasNext"] != (seen < total)):
-            raise Unclear("聚水潭寄样单分页总数不一致，请重新核对")
+        done = scan.add(data)
         for row in data["rows"]:
             if not row.get("status"):
                 raise Unclear("寄样单缺少发货状态")
@@ -63,7 +53,7 @@ def _shipments(api, cfg, run_one, who):
             if not isinstance(number, str) or not number.strip() or number != number.strip() or number in orders:
                 raise Unclear("寄样单号缺失或分页重复，不能确认实际发出数量")
             orders[number] = row
-        if not data["hasNext"]:
+        if done:
             return list(orders.values())
     raise Unclear("聚水潭寄样单还有未读页，请先核对更早的寄退样")
 
