@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import heartbeat_io
+
 # Shared with the frozen launcher. Import no agent runtime into the desktop.
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,19 +49,32 @@ def lease_clock():
     return time.monotonic()
 
 
+def marker_exists(path):
+    # Path.exists may treat an inaccessible marker as missing.
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def checked_lease(path, instance):
+    """One fresh read. Let the supervisor distinguish contention from revocation."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    token = data["token"]
+    if (not instance or data["instance"] != instance or not re.fullmatch("[a-f0-9]{32}", token)
+            or not 0 < data["until"] - lease_clock() <= LIFETIME or marker_exists(path.parent / token)):
+        raise ValueError("invalid lease")
+    return data
+
+
 def read_grant(path, instance):
     if not instance:
         return ""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        token = data["token"]
-        if (data["instance"] == instance and re.fullmatch("[a-f0-9]{32}", token)
-                and 0 < data["until"] - lease_clock() <= LIFETIME
-                and not (path.parent / token).exists()):
-            return token
-    except (OSError, TypeError, ValueError, RecursionError, KeyError):
-        pass
-    return ""
+        return heartbeat_io.retry_busy(checked_lease, path, instance)["token"]
+    except (OSError, TypeError, ValueError, RecursionError, KeyError, OverflowError):
+        return ""
 
 
 def grant():

@@ -149,7 +149,7 @@ def prepare(stack, base, name):
     package.mkdir(parents=True)
     for folder in (package, package.parent):
         (folder / "__init__.py").touch()
-    for module in (sup.watch_instance, sup.oscompat):
+    for module in (sup.watch_instance, sup.heartbeat_io, sup.oscompat):
         shutil.copy(module.__file__, package)
     (package / "watch.py").write_text(f"PROBE = {str(SCRIPT)!r}\nDIGEST = {digest!r}\n" + STUB, encoding="utf-8")
     (repo / "data").mkdir()

@@ -121,6 +121,21 @@ jobs:
           $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
           python -m pytest -q -rs --tb=short tests/test_web_desktop.py tests/test_web_desktop_ui.py tests/test_desktop_acceptance.py tests/test_agent_events.py tests/test_agent_upgrade.py
 
+      - name: Check active lease renewal under contention
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: |
+          $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
+          python -m pytest -q -rs -x --tb=short tests/test_web_lease.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($round in 1..20) {
+            Write-Host "lease regression round $round"
+            $lines = python -m pytest -q -rs -x --color=no --tb=short tests/test_web_desktop.py::test_lease_cannot_resurrect tests/test_web_desktop.py::test_withdraw_denies_before_retrying_a_busy_lease tests/test_web_desktop.py::test_native_grant_lifecycle
+            $rc = $LASTEXITCODE
+            $lines
+            if ($rc -ne 0 -or -not ($lines -match '^7 passed in ')) { throw "lease round $round failed or incomplete" }
+          }
+
       - name: Check heartbeat replacement and desktop preferences on Windows
         if: inputs.mode == 'acceptance'
         shell: pwsh

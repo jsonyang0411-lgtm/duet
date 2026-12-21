@@ -226,6 +226,8 @@ class Supervisor:
         self.lock = threading.RLock()
         self.controls = threading.RLock()
         self.closing = threading.Event()
+        self.stop_requested = threading.Event()
+        self.source = None
         self.child = self.monitor = None
         self.lease_dir = None
         self.lease = self.owner_request = None
@@ -329,6 +331,9 @@ class Supervisor:
             source = self.probe(read(self.config_file, strict=True), Path(self.repo))
             if prior and source != prior:
                 raise Problem("微信网关来源已变化，请先核对迁移与恢复状态")
+            if self.granted and self.source and self.source != source:
+                raise Problem("托管期间网关来源已变化")
+            self.source = source
             self.link = dict(ok=True, compatible=True, reason="来源校验通过")
         except Problem as e:
             self.link = dict(ok=False, compatible=False, reason=str(e))
@@ -359,6 +364,7 @@ class Supervisor:
 
     def delegation_target(self):
         if (self.lease and self.child and self.state == "running" and not self.stopping
+                and not self.stop_requested.is_set() and not self.closing.is_set()
                 and self.link["ok"] and self.child.poll() is None):
             record = self.instance()
             if (record and record.get("delegation") == 1 and record.get("launch") == LAUNCH
@@ -422,28 +428,117 @@ class Supervisor:
 
     def withdraw(self):
         if self.granted:
-            try:
-                self.lease.unlink(missing_ok=True)
-            except OSError as exc:
-                # Deny this token before waiting for a Windows reader to close.
-                # Keep the marker even after cleanup in case an old lease reappears.
-                (self.lease.parent / self.granted).touch()
-                if isinstance(exc, PermissionError):
-                    try:
-                        heartbeat_io.retry_busy(lambda: self.lease.unlink(missing_ok=True))
-                    except PermissionError:
-                        pass  # The worker also checks the revocation marker.
-            finally:
-                self.granted = self.bound = ""
-            self.note("全权托管已收回")
+            self._retire(self.bound, self.granted)
 
-    def renew(self):
-        now = time.monotonic()
+    def _retire(self, instance, token):
+
+        def remove_owned():
+            # Only this supervisor publishes under self.lock. Recheck ownership
+            # on every cleanup attempt, including after a sharing violation.
+            try:
+                data = json.loads(self.lease.read_bytes())
+            except FileNotFoundError:
+                return
+            except (ValueError, RecursionError):
+                return
+            if isinstance(data, dict) and (data.get("instance"), data.get("token")) == (instance, token):
+                self.lease.unlink(missing_ok=True)
+
+        try:
+            # Mark before any cleanup wait. Keep this token denied even if a
+            # stale copy is restored, and never remove another token's file.
+            try:
+                (self.lease.parent / token).touch()
+            except OSError:
+                remove_owned()
+                raise
+            try:
+                heartbeat_io.retry_busy(remove_owned)
+            except OSError as exc:
+                self.note(f"托管已撤权，清理受阻 errno={exc.errno}")
+        finally:
+            if (instance, token) == (self.bound, self.granted):
+                self.granted = self.bound = ""
+                self.renew_at = 0
+                self.note("全权托管已收回")
+
+    def renew(self, *, existing=False):
+        """First publication or maintenance under self.lock. Only maintenance can retry."""
+        token, instance = self.granted, self.bound
         temp = self.lease.with_suffix(".tmp")
-        temp.write_text(json.dumps(dict(instance=self.bound, token=self.granted,
-                                        until=watch_instance.lease_clock() + watch_instance.LIFETIME)), encoding="utf-8")
-        os.replace(temp, self.lease)
-        self.renew_at = now + 2
+        now = time.monotonic()
+        due = not existing or now >= self.renew_at
+        until = watch_instance.lease_clock() + watch_instance.LIFETIME
+        # Never move either the grant expiry or the retry deadline on contention.
+        deadline = now + .2
+        previous = None
+        attempts, published, stage = 0, False, "identity"
+
+        def validate():
+            nonlocal previous, stage
+            stage = "identity"
+            if ((instance, token) != (self.bound, self.granted) or self.delegation_target() != instance
+                    or watch_instance.marker_exists(watch_instance.request_file(self, {"id": instance}))):
+                raise ValueError()
+            if due or attempts > 1:
+                stage = "heartbeat"
+                if not self._healthy_for_grant():
+                    raise ValueError()
+            stage = "read"
+            data = watch_instance.checked_lease(self.lease, instance)
+            if data["token"] != token:
+                raise ValueError()
+            if previous is None:
+                previous = data["until"]
+            if data["until"] != (until if published else previous) or watch_instance.lease_clock() >= previous:
+                raise ValueError()
+            if attempts > 1 and time.monotonic() > deadline:
+                stage = "timeout"
+                raise ValueError()
+
+        def attempt():
+            nonlocal attempts, stage, published
+            attempts += 1
+            if existing:
+                if attempts > 1:
+                    stage = "timeout"
+                    if time.monotonic() > deadline:
+                        raise ValueError()
+                    stage = "source"
+                    if not self.link["ok"] or not self.check_link():
+                        raise ValueError()
+                validate()
+            if not due or published:
+                return
+            stage = "write"
+            temp.write_text(json.dumps(dict(instance=instance, token=token, until=until)), encoding="utf-8")
+            if existing:
+                validate()
+            stage = "replace"
+            os.replace(temp, self.lease)
+            published = True
+            if existing:
+                validate()
+
+        try:
+            if existing:
+                heartbeat_io.retry_busy(attempt)
+            else:
+                attempt()
+            if due:
+                self.renew_at = now + 2
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
+            if not existing:
+                raise
+            self.note(f"托管续租中止 {stage} {type(exc).__name__} errno={getattr(exc, 'errno', None)} "
+                      f"winerror={getattr(exc, 'winerror', None)} attempts={attempts}")
+            self._retire(instance, token)
+        finally:
+            if due and not published:
+                try:
+                    heartbeat_io.retry_busy(lambda: temp.unlink(missing_ok=True))
+                except OSError as exc:
+                    self.note(f"托管临时文件清理受阻 errno={exc.errno}")
 
     def set_delegation(self, target=""):
         with self.lock:
@@ -510,17 +605,18 @@ class Supervisor:
                         self.attempt = 0
                 if now - self.last_probe >= 5:
                     self.check_link()
+                # The worker can complete a revocation and receive a new explicit
+                # owner command between ticks. Retire the marked token first.
+                if (self.granted and self.owner_request and self.owner_request.exists()
+                        and (self.lease.parent / self.granted).exists()):
+                    self.withdraw()
                 if self.granted:
-                    if self.bound != self.delegation_target() or not self.delegated():
-                        self.withdraw()
-                    elif time.monotonic() >= self.renew_at:
-                        try:
-                            if self._healthy_for_grant():
-                                self.renew()
-                            else:
-                                self.withdraw()
-                        except OSError:
-                            self.withdraw()
+                    self.renew(existing=True)
+                    if not self.granted:
+                        # Never use a concurrent request to undo this tick's withdrawal.
+                        if self.owner_request:
+                            self.owner_request.unlink(missing_ok=True)
+                        return
                 self._wechat_grant()
                 return
             if self.busy():
@@ -609,8 +705,10 @@ class Supervisor:
         if not self.controls.acquire(timeout=timeout):
             return False
         try:
+            self.stop_requested.set()  # tick may be holding the lock during a bounded retry
             return self._stop_until(deadline, closing)
         finally:
+            self.stop_requested.clear()
             self.controls.release()
 
     def _stop_until(self, deadline, closing):

@@ -72,6 +72,7 @@ def manager(tmp_path, monkeypatch):
     for folder in (runtime, runtime.parent):
         (folder/"__init__.py").touch()
     shutil.copy(watch_instance.__file__, runtime)
+    shutil.copy(sup.heartbeat_io.__file__, runtime)
     shutil.copy(sup.oscompat.__file__, runtime)
     (runtime/"watch.py").write_text(FAKE, encoding="utf8")
     (home/"agent").mkdir(parents=True)
