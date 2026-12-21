@@ -459,6 +459,7 @@ class RunContext:
     delegation: str = ""
     daily: str = ""
     parcel: Optional[tuple] = None
+    commission: bool = False
     revision: Optional[dict] = None
     hat_scope: str = ""
     revises_send: tuple = ()
@@ -595,6 +596,54 @@ class Watcher(ConsoleDoor, Marking):
             self._daily = ""
             if self.state["autonomy"]["mode"] == "daily":
                 self.state["autonomy"]["mode"] = "manual"
+
+    def _set_daily(self, enabled, accept=None):
+        """Only the owner inbox or the instance-bound native confirmation can call this."""
+        if not enabled:
+            with self._state_lock:
+                if not self._daily:
+                    return False
+                token = self._daily
+                self._stop_daily()
+                self._save()
+                if self.live:
+                    self.live.changed.set()
+                if self.sched:
+                    for row in self.sched.pending(None, scheduler_mod.QUIET_DEFER):
+                        if self.sched._grant_for(row["id"]) == token:
+                            self.sched.cancel(row["id"], "日常自动已关闭")
+                return accept()
+        if not self.trust or not self._save_on or not self._own_mail:
+            return False
+        with self.trust.transaction() as db:
+            start = db.execute("SELECT COALESCE(MAX(seq),0) FROM trust_samples").fetchone()[0]
+        with self._state_lock:
+            if (self.stopping or self.state["recovery"] or self._save_misses or not self.admin_ref
+                    or self.state["admin"]["ref"] != self.admin_ref or not self.state["source_id"]):
+                return False
+            if accept is None:
+                watch_instance.revoke()  # explicit WeChat downgrade
+            if watch_instance.grant():
+                return False
+            if self._daily:
+                return accept is None or accept()
+            previous = self.state["autonomy"]["mode"]
+            token = "daily:" + secrets.token_hex(16)
+            self.state["autonomy"]["mode"] = "daily"
+            try:
+                self._save()
+                if self._save_misses or self.stopping or watch_instance.grant() or (accept and not accept()):
+                    return False
+                self._daily_since = start
+                self._daily = token
+                if self.live:
+                    self.live.changed.set()
+                return True
+            finally:
+                if not self._daily:
+                    self.state["autonomy"]["mode"] = previous
+                    if not self._save_misses:
+                        self._save()
 
     def _daily_quiet(self, by):
         return autonomy_mod.in_quiet(self.settings, self.state, self.clock(), "ships" if by == "ships" else "auto_send")
@@ -1659,13 +1708,18 @@ class Watcher(ConsoleDoor, Marking):
             with self.proposals._mutex:
                 session.ctx.input_versions = {"owner": [req.version(self.proposals._db, "owner"), None]}
             if focus:
-                session.ctx.input_versions[focus] = req.capture(self.proposals, focus)
+                context.commission = False
+                def observe_page(page):
+                    context.commission = daily.asked_commission(page, context.look or {})
+                observe = observe_page if context.daily and by == "look" and not add else None
+                session.ctx.input_versions[focus] = req.capture(self.proposals, focus, observe_page=observe)
             if account:
                 site = "site:" + req.fingerprint(account)
                 with self.proposals._mutex:
                     session.ctx.input_versions[site] = [req.version(self.proposals._db, site), None]
         if context.daily and not context.delegation and by == "look":
             text += ("\n【日常自动】常规接话、简单问答和明确索要的官方当季货盘用 propose_wechat_send，核实后标 auto_ok=true。"
+                     "仅对方私聊单独问标准佣金时，回「25%老师」，标 auto_ok=true。群里不报佣金，谈加佣和特批交店主。"
                      "货盘用 asset_list 找官方文件，配文「老师，这是我们当季的货盘，您看看～」。不确定、含承诺或需要决定时照常提审。")
         if by == "look" and self.hats:
             session.ctx.hat_retry = self.hats.retry
@@ -3177,22 +3231,8 @@ class Watcher(ConsoleDoor, Marking):
                     or not self.ages.fresh_private(line["at"], self._listening_since)):
                 return self.tell(unavailable)
             if limited:
-                if not self.trust:
+                if not self._set_daily(True):
                     return self.tell(unavailable)
-                with self.trust.transaction() as db:
-                    start = db.execute("SELECT COALESCE(MAX(seq),0) FROM trust_samples").fetchone()[0]
-                with self._state_lock:
-                    watch_instance.revoke()
-                    if watch_instance.grant():
-                        return self.tell(unavailable)
-                    if not self._daily:
-                        self._daily_since = start
-                        self._daily = "daily:" + secrets.token_hex(16)
-                        self.state["autonomy"]["mode"] = "daily"
-                        self._save()
-                        if self._save_misses:
-                            self._stop_daily()
-                            return self.tell(unavailable)
                 return self.tell("已开启日常自动。" + daily.SUMMARY)
             if not watch_instance.grant() and not watch_instance.request_grant():
                 return self.tell(unavailable)
@@ -3888,7 +3928,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("开始看微信了。Ctrl+C 停（做完手上这一件再停）。", file=sys.stderr)
         with watch_instance.running(settings) as stop:
             watcher.upgrade_stop = stop
-            watcher.serve()
+            with watch_instance.daily_listener(watcher._set_daily):
+                watcher.serve()
         return 0
     except RelayError as e:
         print(str(e), file=sys.stderr)

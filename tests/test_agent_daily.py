@@ -181,3 +181,120 @@ def test_no_cross_chat_and_no_retroactive_grant(d):
     d.now_look(HER)
     assert not d.relay.sends_to(HER) and not d.relay.sends_to(GROUP)
     assert d.item()["state"] == "proposed"
+
+
+@pytest.mark.parametrize("question,answer,allowed", [
+    ("佣金多少", "25%老师", True),
+    ("请问老师，标准佣金比例是多少呀？", "老师，标准佣金是25%～", True),
+    ("你们佣金几个点？", "佣金25％", True),
+    ("老师，能给到30%吗", "25%老师", False),
+    ("佣金多少，能加点吗", "25%老师", False),
+    ("佣金多少", "老师，佣金26%", False),
+    ("佣金多少", "佣金25%，再返2个点", False),
+    ("佣金多少", "佣金25%，给您开好了", False),
+    ("佣金多少", "佣金25%，可以保价", False),
+    ("佣金多少", "25.1%老师", False),
+    ("价格多少", "25%老师", False),
+    ("链接开好了吗", "25%老师", False),
+])
+def test_standard_commission_reply(d, question, answer, allowed):
+    enable(d)
+    d.relay.say(HER, question, at=int(d.clock()))
+    reply(d, text=answer)
+    d.now_look()
+    assert d.relay.sends_to(HER) == ([answer] if allowed else [])
+    assert d.item()["state"] == ("done" if allowed else "proposed")
+
+
+@pytest.mark.parametrize("case", ["group", "quote", "stale", "own", "bargain", "manual", "config", "mixed", "escalated"])
+def test_commission_must_be_a_fresh_private_question(d, case):
+    if case != "manual":
+        enable(d)
+    else:
+        d.operator_says("托管模式 手动")
+    if case == "config":
+        d.settings.critic["commission_pct"] = 20
+    ref = GROUP if case == "group" else HER
+    if case == "bargain":
+        d.relay.say(ref, "老规矩还有返点吗", at=int(d.clock()))
+    d.relay.say(ref, "佣金多少", at=int(d.clock()) - (60 if case == "stale" else 0),
+                who="me" if case == "own" else "她", quote="25%" if case == "quote" else "")
+    if case == "mixed":
+        d.settings.router["enabled"] = False
+    if case in ("mixed", "escalated"):
+        d.client.replies += [rep("", ("propose_platform_action", {"rate": 25}))]
+    reply(d, chat=ref, text="25%老师")
+    d.now_look(ref)
+    assert not d.relay.sends_to(ref) and not d.platform.ran
+    if case == "mixed":
+        assert d.item()["kind"] == "platform" and d.item(n=2)["state"] == "proposed"
+
+
+def test_native_daily_and_wechat_share_the_same_scope(d, supervisor, monkeypatch):
+    from types import SimpleNamespace
+    from src.agent import watch_instance as lease
+    from src.web.agent_supervisor import LAUNCH
+    from desktop import desktop_window
+    s = supervisor
+    monkeypatch.setattr(s, "instance", lambda: dict(id="a"*32, daily=1, delegation=1, launch=LAUNCH, pid=s.child.pid))
+    options = {}
+    origin = "http://127.0.0.1:7327"
+    answers = [False, True, True]
+    window = SimpleNamespace(get_current_url=lambda: origin, create_confirmation_dialog=lambda *args: answers.pop(0))
+    desktop_window(SimpleNamespace(create_window=lambda **kw: options.update(kw) or window), "fixture", origin, supervisor=s)
+    button = options["js_api"].set_daily
+    with lease.daily_listener(d.w._set_daily):
+        assert not button("true") and not button(True) and not d.w._daily
+        assert button(True) and d.w._daily and not lease.grant()
+        first = d.w._daily
+        d.relay.say(HER, "佣金多少", at=int(d.clock()))
+        reply(d, text="25%老师")
+        d.now_look()
+        assert d.relay.sends_to(HER) == ["25%老师"]
+        d.operator_says(daily.CLOSE)
+        assert not d.w._daily and d.auto()["mode"] == "manual"
+        owner_switch(d, daily.OPEN)
+        assert d.w._daily and d.w._daily != first
+        assert button(False) and not d.w._daily
+        assert not s.set_daily("bad", True)
+        monkeypatch.setattr(s, "check_link", lambda: False)
+        assert not button(True) and not d.w._daily
+        window.get_current_url = lambda: "https://example.invalid/"
+        assert not button(True)
+    assert not list(s.lease.parent.glob("daily-*"))
+
+
+def test_daily_expired_switch_cannot_enable(d, supervisor, monkeypatch):
+    from src.agent import watch_instance as lease
+    monkeypatch.setattr(lease, "LIFETIME", .05)
+    assert not lease.request_daily(supervisor.lease, "a"*32, True)
+    assert not list(supervisor.lease.parent.glob("daily-*"))
+    previous = d.auto()["mode"]
+    assert not d.w._set_daily(True, lambda: False) and not d.w._daily
+    assert d.auto()["mode"] == previous
+
+
+def test_daily_does_not_change_full_or_recovery(d, supervisor, monkeypatch):
+    from src.agent import watch_instance as lease
+    d.w.state["recovery"] = "待核账"
+    assert not d.w._set_daily(True, lambda: True)
+    d.w.state["recovery"] = ""
+    owner_switch(d)
+    assert lease.grant() and not d.w._set_daily(True, lambda: True)
+    assert lease.grant() and not d.w._daily
+
+
+def test_native_daily_close_cancels_its_deferred_reply(d):
+    enable(d)
+    d.at(NIGHT)
+    d.relay.say(HER, "佣金几个点", at=int(d.clock()))
+    reply(d, text="25%老师")
+    d.now_look()
+    row, = d.schedule()
+    assert not d.relay.sends_to(HER)
+    assert d.w._set_daily(False, lambda: True)
+    assert not d.w.sched.pending()
+    owner_switch(d, daily.OPEN)
+    d.at(row["deliver_at"]+1)
+    d.step()
+    assert not d.relay.sends_to(HER)

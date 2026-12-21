@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -106,6 +107,72 @@ def revoke():
         (Path(os.environ[LEASE]).parent / token).touch()
 
 
+def request_daily(lease, instance, enabled):
+    """Desktop → this worker only. A timeout and acceptance compete for the same file."""
+    if not instance or type(enabled) is not bool:
+        return False
+    token = secrets.token_hex(16)
+    name = "on" if enabled else "off"
+    path = lease.with_name(f"daily-{name}-{token}.switch")
+    temp, accepted = path.with_suffix(".writing"), path.with_suffix(".accepted")
+    until = lease_clock() + LIFETIME
+    try:
+        with temp.open("x", encoding="utf-8") as f:
+            json.dump(dict(instance=instance, token=token, until=until), f)
+        os.replace(temp, path)
+        while path.exists() and lease_clock() < until:
+            time.sleep(.05)
+        path.unlink(missing_ok=True)
+        return accepted.exists()
+    finally:
+        for item in (temp, path, accepted):
+            item.unlink(missing_ok=True)
+
+
+@contextmanager
+def daily_listener(apply):
+    """Keep desktop controls responsive even during the long poll. No HTTP or model input."""
+    request = _request_path()
+    if request is None:
+        yield
+        return
+    instance = _instance
+    stop = threading.Event()
+
+    def handle(path):
+        match = re.fullmatch(r"daily-(on|off)-([0-9a-f]{32})\.switch", path.name)
+        if not match or read_grant(path, instance) != match[2]:
+            return
+
+        def accept():
+            if stop.is_set() or instance != _instance or read_grant(path, instance) != match[2]:
+                return False
+            os.replace(path, path.with_suffix(".accepted"))
+            return True
+
+        try:
+            apply(match[1] == "on", accept)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def listen():
+        while not stop.wait(.2):
+            try:
+                for path in request.parent.glob("daily-*.switch"):
+                    handle(path)
+            except Exception:
+                # A busy ledger or a cancelled request must not disable later revocation.
+                continue
+
+    thread = threading.Thread(target=listen, daemon=True, name="daily-switch")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1)
+
+
 def request_file(settings, record):
     return settings.agent_home / ("watch.stop-" + record["id"])
 
@@ -118,6 +185,7 @@ def running(settings):
               "launch": os.environ.get("WEBOT_WATCH_LAUNCH", "")}
     if record["launch"] == "desktop_supervisor" and os.environ.get(LEASE):
         record["delegation"] = 1
+        record["daily"] = 1
     path = settings.agent_home / "watch.instance"
     stop = request_file(settings, record)
     temp = path.with_suffix("." + record["id"])

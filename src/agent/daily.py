@@ -10,7 +10,7 @@ OPEN = "开启日常自动"
 CLOSE = "关闭日常自动"
 STATUS = "日常自动状态"
 COMMANDS = (OPEN, CLOSE, STATUS)
-SUMMARY = "只办已核实发货、官方货盘和简单回复。其余仍需确认。重启回人工，回「关闭日常自动」停止。"
+SUMMARY = "只办已核实发货、官方货盘、私聊标准佣金问答和简单回复。其余仍需确认。重启回人工，回「关闭日常自动」停止。"
 
 # Only the shop's own standard catalogue names and neutral introductions.
 _SEASON = r"(?:当季|本季|秋冬|春夏|早春|春款|夏款|秋款|冬款)"
@@ -22,6 +22,36 @@ _INTRO = re.compile(r"(?:老师|您好|你好|欢迎关注|我是|我们|这份|
 _ACK = re.compile(r"(?:老师|您好|你好|好的|收到[了啦]?|谢谢|辛苦了|不客气|明白|稍等|一下|我|您|这边|"
                   r"马上|帮|核对|处理|确认|查|看|回复|稍后|尽快|哈|哦|啦|嗯|ok|[,.。!~、])+", re.I)
 _CARRIER = re.compile(r"顺丰|中通|圆通|韵达|申通|京东|极兔|邮政|EMS|德邦")
+
+
+# Only the shop's standard private answer, not a negotiated rate or a platform change.
+_ASK = re.compile(r"(?:老师|你好|您好|亲|请问|想问下|想问一下|咱们|你们|这边|的|一般|标准|正常|[,。~])*"
+                  r"(?:佣金(?:比例|率)?|佣点|佣|分成比例)(?:一般|标准|正常)?(?:是|有|给|给到|能给|能给到)?"
+                  r"(?:多少(?:个?点)?|几个点|怎么算|怎么给|怎么分|什么比例|百分之几)(?:呀|呢|啊|哦|哈|啦|嘛|吗|[?~.。!])*")
+_ANSWER = re.compile(r"(?:老师[,~]?)?(?:(?:我们|我们这边)?(?:标准|常规|正常)?佣金(?:比例)?(?:是|为|:)?|标准是)?"
+                     r"25%(?:[,~]?老师)?[哈哦呀呢~。.]*")
+
+
+def asked_commission(page, look):
+    """Use exactly the chat page captured by the proposal fence, never a model's claim."""
+    chat = page.get("chat") or {}
+    lines = page.get("lines")
+    if (look.get("kind") != "private" or chat.get("kind") != "private" or chat.get("ref") != look["ref"]
+            or not isinstance(lines, list) or not lines or not look.get("since")):
+        return False
+    line = lines[-1]
+    if (not line.get("id") or line.get("who") in ("me", "agent", "", None) or line.get("kind") != "text"
+            or line.get("quote") or line.get("record") or line.get("has_image")):
+        return False
+    if not (float(line.get("at") or 0) >= look["since"] - 1):
+        return False
+    for previous in reversed(lines[:-1]):
+        if float(previous.get("at") or 0) < look["since"] - 1:
+            break
+        if previous.get("kind") != "system" and not re.fullmatch(r"(?:老师|你好|您好|亲)[，。～！!]*", str(previous.get("text"))):
+            return False
+    words = "".join(unicodedata.normalize("NFKC", str(line.get("text"))).split())
+    return bool(_ASK.fullmatch(words))
 
 
 def parcel(event, target, text):
@@ -43,7 +73,7 @@ def parcel(event, target, text):
     return target["ref"], target["kind"], text
 
 
-def unit(settings, item, by, ref, evidence):
+def unit(settings, item, by, ref, evidence, commission=False):
     """Only classify the complete preview. Repeated during the execution claim."""
     from . import autonomy as a
     p = item.get("payload") or {}
@@ -67,6 +97,12 @@ def unit(settings, item, by, ref, evidence):
                 and all(_FILE.fullmatch(f["path"].replace("\\", "/")) and f.get("sha256") for f in files)):
             return "send.standard_qa"
         return ""
+    if commission and p["chat_kind"] == "private" and _ANSWER.fullmatch(words):
+        from .settings import critic_of
+        if (critic_of(settings)["commission_pct"] == 25
+                and a.effective(settings, {})["allow_auto_platform"]["max_commission_rate"] >= 25):
+            return "send.standard_qa"
+        return ""
     if _ACK.fullmatch(words) and a.unit_of(settings, item) == "send.routine_ack":
         return "send.routine_ack"
     if ("货盘" not in words and a.unit_of(settings, item) == "send.standard_qa"
@@ -83,6 +119,7 @@ class DailyApproval:
         self.by, self.first, self.decisions = by, first, decisions
         self.ref = (context.look or {}).get("ref") if by == "look" else (context.parcel or ("",))[0]
         self.evidence = context.parcel
+        self.commission = context.commission
         self.identity = item["id"], item["bundle"], item["digest"]
 
     def eligible(self, item):
@@ -101,7 +138,7 @@ class DailyApproval:
                 or a._send_why(w.settings, eff, pol, item, self.first, self.by)
                 or a._held_word(item, eff["hold_words"])):
             return ""
-        return unit(w.settings, item, self.by, self.ref, self.evidence)
+        return unit(w.settings, item, self.by, self.ref, self.evidence, self.commission)
 
     def authorize(self, db, item, schedule=None):
         w = self.watcher

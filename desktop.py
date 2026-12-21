@@ -83,6 +83,20 @@ def start_bot():
 
 def desktop_window(webview, title, url, *, picker_dir="", supervisor=None):
     class Picker:
+        def set_daily(self, enabled):
+            if (supervisor is None or type(enabled) is not bool
+                    or (window.get_current_url() or "").rstrip("/") != url.rstrip("/")):
+                return False
+            with supervisor.lock:
+                target = supervisor.daily_target()
+                if not target or supervisor.delegated():
+                    return False
+            if enabled and not window.create_confirmation_dialog(
+                    "开启日常自动？", "本次运行内，助手可发送已核实的发货通知、官方货盘和简单回复。"
+                    "仅达人私聊询问标准佣金时回复 25%。特批、建单和平台操作仍需确认。重启后失效。"):
+                return False
+            return supervisor.set_daily(target, enabled)
+
         def set_delegation(self, enabled):
             # This bridge requires an explicit click in the native dialog.
             # Neither a browser request nor a message to the model can do so.

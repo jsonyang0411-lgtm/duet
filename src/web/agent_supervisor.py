@@ -366,6 +366,28 @@ class Supervisor:
                 return record["id"]
         return ""
 
+    def daily_target(self):
+        if self.lease and self.child and self.state == "running" and not self.stopping and self.child.poll() is None:
+            record = self.instance()
+            if (record and record.get("daily") == 1 and record.get("launch") == LAUNCH
+                    and record["pid"] == self.child.pid):
+                return record["id"]
+        return ""
+
+    def set_daily(self, target, enabled):
+        with self.lock:
+            if (not target or type(enabled) is not bool or self.closing.is_set() or target != self.daily_target()
+                    or self.delegated() or (enabled and (not self.check_link() or not self._healthy_for_grant()
+                                                         or target != self.daily_target()))):
+                return False
+            try:
+                if not watch_instance.request_daily(self.lease, target, enabled):
+                    return False
+            except OSError:
+                return False
+            self.note("日常自动已开启" if enabled else "日常自动已关闭")
+            return True
+
     def _healthy_for_grant(self):
         from .agent_views import heartbeat
         data = heartbeat(self)
@@ -620,4 +642,5 @@ class Supervisor:
         with self.lock:
             return dict(state=self.state, message=self.error, gateway=dict(self.link),
                         delegated=self.delegated(), can_delegate=bool(self.delegation_target()),
+                        can_daily=bool(self.daily_target()),
                         retry_in=max(0, round(self.next_try-self.clock())) if self.state == "backoff" else 0)

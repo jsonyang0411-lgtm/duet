@@ -92,8 +92,8 @@ export function Settings({data,openLogs,delegated,daily}){
   if(!base)return <Empty>{error || '正在读取设置…'}</Empty>
   return <div className="stack settings">
     <section className="card pad"><div className="flex"><h2>助手偏好</h2><small>当前托管模式　{mode || '暂无记录'}</small></div>
-      <Option name="日常自动" hint="仅本次运行，处理已核实发货、官方货盘和简单回复。其他事项仍需确认。">
-        <small>店主微信私聊发送「{daily?'关闭':'开启'}日常自动」</small></Option>
+      <Option name="日常自动" hint="本次运行内自动发运单、官方货盘和简单回复。私聊问标准佣金时答 25%。">
+        <small style={{whiteSpace:"nowrap"}}>店主微信私聊发送「{daily?'关闭':'开启'}日常自动」</small></Option>
       <Option name="微信卡片样式"><Seg value={cfg.card_style} onChange={x=>update('card_style',x)}
         options={[{value:'clean',label:'极简'},{value:'compact',label:'紧凑'},{value:'verbose',label:'完整'}]}/></Option>
       <Option name="打开桌面端时启动助手" hint="微信网关就绪后自动启动，其他窗口已运行时只查看状态">

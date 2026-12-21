@@ -36,7 +36,13 @@ if os.name == "nt":
     import ctypes
     assert not ctypes.windll.kernel32.GetConsoleWindow()
 print("私聊原文 电话 13800138000 sk-test",flush=True)
-with watch_instance.running(settings) as flag:
+def daily(enabled, accept):
+    if accept():
+        status = dict(schema_version=1, state="running", pid=os.getpid(), heartbeat_at=time.time(),
+                      mode={"autonomy": "daily" if enabled else "manual"})
+        (settings.agent_home/"live_status.json").write_text(json.dumps(status), encoding="utf8")
+
+with watch_instance.running(settings) as flag, watch_instance.daily_listener(daily):
     (home/"started").write_text(os.environ.get("WEBOT_CARD_STYLE",""), encoding="utf8")
     until=time.monotonic()+12
     while not flag.exists() and time.monotonic()<until:

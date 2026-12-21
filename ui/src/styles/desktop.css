@@ -217,8 +217,26 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.9 monospace;backgrou
 }
 
 /* Owner control stays reachable from every page, including the minimum desktop size. */
+aside .dailyMode{
+  margin-top:20px;padding:12px 14px;flex:none;flex-direction:column;align-items:stretch;gap:5px;
+  color:#d6fff1;border-radius:16px;border:1px solid #78eac977;
+  background:linear-gradient(112deg,#195c55,#14504d);box-shadow:inset 0 1px #fff1
+}
+.dailyMode .powerTop{display:flex;align-items:center;gap:7px}
+.dailyMode .powerTop svg{color:#90ffdf;font-size:22px;filter:none}
+.dailyMode strong{font-size:16px;font-weight:650}
+.dailyMode .powerTop i{flex:none;margin-left:auto;background:#072d2b8c;box-shadow:0 0 0 1px #b2f2d78c}
+.dailyNote{font-size:12px;text-align:left;color:#b8e5dd}
+.dailyMode:hover:not(:disabled){background:#226d64}
+.dailyMode[aria-checked=true]:not(:disabled){
+  background:radial-gradient(ellipse at top right,#caffad,transparent 80%),linear-gradient(110deg,#66e7dc,#91ffd6);
+  color:#053632;border-color:#c5ffe7;box-shadow:0 3px 20px #42eeca33
+}
+.dailyMode[aria-checked=true] .dailyNote,.dailyMode[aria-checked=true] svg{color:#08524b}
+.dailyMode[aria-checked=true] i{background:#086044}
+.dailyMode[aria-checked=true] i::before{transform:translateX(17px)}
 aside .delegation{
-  position:relative;isolation:isolate;overflow:hidden;margin-top:22px;flex:none;
+  position:relative;isolation:isolate;overflow:hidden;margin-top:5px;flex:none;
   flex-direction:column;align-items:stretch;gap:0;padding:13px 15px 14px;
   border-radius:18px;color:#fff;text-align:left;border:1px solid #ffc8fb88;
   background:radial-gradient(ellipse at 116% 112%,#ffbc5d 4%,#fa527a 24%,transparent 55%),
@@ -247,12 +265,32 @@ aside .delegation{
 .delegation[aria-checked=true] .powerNote{text-shadow:none;font-weight:600}
 .delegation[aria-checked=true] i{background:#086044;box-shadow:none}
 .delegation[aria-checked=true] i::before{transform:translateX(17px)}
-@media(max-height:690px){
+@media(max-width:1120px){
+ aside .dailyMode{padding-inline:9px}
+ .dailyMode .powerTop{gap:4px}
+ .dailyMode .powerTop svg{font-size:19px}
+ .dailyMode strong{font-size:14px}
+}
+@media(max-height:860px){
  .sideBottom>svg{display:none}
- aside .delegation{margin-top:10px;padding-block:10px}
+}
+@media(max-height:760px){
+ aside .brand{margin-bottom:14px}
+ aside nav{gap:3px}
+ aside nav button{padding-block:10px}
+}
+@media(max-height:690px){
+ aside .dailyMode{margin-top:6px;padding-block:9px}
+ .dailyMode .dailyNote{display:none}
+ .sideBottom>svg{display:none}
+ aside .delegation{margin-top:3px;padding-block:9px}
+ aside{padding-block:16px}
+ .local{margin-top:6px;padding-top:9px}
 }
 @media(max-width:890px),(max-height:550px){
  aside{flex-wrap:wrap}
+ aside .dailyMode{width:auto;margin:0;padding:8px 10px}
+ .dailyMode .dailyNote{display:none}
  aside .delegation{width:auto;flex-direction:row;align-items:center;gap:9px;margin:0;padding:9px 12px}
  .delegation .powerTop{margin:0}
  .delegation strong{font-size:14px}

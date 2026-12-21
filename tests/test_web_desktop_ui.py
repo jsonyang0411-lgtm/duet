@@ -255,3 +255,68 @@ def test_creator_paging_and_same_name_by_number(monkeypatch):
         page.get_by_text("小红书 · D151", exact=True).wait_for()
         assert page.locator(".roster>button").count() == 1
         assert "快手" not in page.locator(".dossier").inner_text()
+
+
+def test_daily_demo_and_full_are_mutually_exclusive():
+    with browser_on(preview()) as page:
+        page.get_by_text("离线演示", exact=True).wait_for()
+        daily = page.get_by_role("switch", name="日常自动")
+        full = page.get_by_role("switch", name="全权托管")
+        daily.click()
+        page.get_by_text("达人私聊询问标准佣金时回复 25%。", exact=False).wait_for()
+        page.get_by_role("button", name="取消", exact=True).click()
+        assert daily.get_attribute("aria-checked") == "false"
+        daily.click()
+        page.get_by_role("button", name="开启日常自动").click()
+        page.get_by_role("button", name="本机设置").click()
+        page.get_by_text("店主微信私聊发送「关闭日常自动」").wait_for()
+        assert full.get_attribute("aria-checked") == "false"
+        for width, height in [(1280, 850), (1024, 768), (900, 600)]:
+            page.set_viewport_size(dict(width=width, height=height))
+            assert daily.get_attribute("aria-checked") == "true"
+            assert page.evaluate("document.body.scrollWidth<=innerWidth && document.querySelector('aside').scrollHeight<=innerHeight")
+            assert daily.evaluate("e=>e.scrollWidth<=e.clientWidth && e.getBoundingClientRect().bottom<innerHeight")
+        full.click()
+        page.get_by_role("button", name="开启全权托管").click()
+        assert daily.is_disabled() and daily.get_attribute("aria-checked") == "false"
+        full.click()
+        assert daily.get_attribute("aria-checked") == "false"
+        daily.click()
+        page.get_by_role("button", name="开启日常自动").click()
+        page.get_by_role("button", name="实时运行").click()
+        page.get_by_role("button", name="停止助手").click()
+        page.get_by_role("button", name="确认停止").click()
+        page.get_by_role("button", name="启动助手").wait_for()
+        assert daily.get_attribute("aria-checked") == "false"
+
+
+def test_daily_button_needs_native_and_live_confirmation(manager, monkeypatch):
+    from src import config
+    from test_web_desktop import wait
+    monkeypatch.setattr(config, "is_onboarding_done", lambda: True)
+    monkeypatch.setattr(server, "_agent", manager)
+    monkeypatch.setattr(server, "UI_DIR", DIST)
+    manager.start()
+    wait(lambda: manager.state == "running")
+    changes = []
+
+    def switch(enabled):
+        changes.append(enabled)
+        return manager.set_daily(manager.daily_target(), enabled)
+
+    (manager.agent_home/"live_status.json").write_text(json.dumps(dict(
+        schema_version=1, state="running", pid=manager.child.pid, heartbeat_at=time.time(), mode={"autonomy": "manual"})))
+    with browser_on(ThreadingHTTPServer(("127.0.0.1", 0), server._UIHandler)) as page:
+        page.get_by_text("正在监听微信消息").wait_for()
+        daily = page.get_by_role("switch", name="日常自动")
+        daily.click()
+        page.get_by_text("请在 WeBot 桌面窗口操作日常自动。").wait_for()
+        assert not changes and not manager.granted
+        page.expose_function("simulateDaily", switch)
+        page.evaluate("window.pywebview={api:{set_daily:window.simulateDaily}}")
+        daily.click()
+        page.get_by_text("日常自动中", exact=True).wait_for()
+        assert daily.get_attribute("aria-checked") == "true" and not manager.granted
+        daily.click()
+        page.get_by_text("本机工作区", exact=True).wait_for()
+        assert changes == [True, False] and daily.get_attribute("aria-checked") == "false"
