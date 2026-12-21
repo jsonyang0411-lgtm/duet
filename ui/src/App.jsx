@@ -114,7 +114,9 @@ function Desktop() {
        page===1 ? <Cards onCreator={id=>go(2,id)}/> : page===2 ? <Creators key={creator} initial={creator}/> : page===3 ? <Health data={data}/> : <Settings data={data} daily={daily} delegated={delegated} openLogs={()=>show('logs')}/>}
     </main>
     {dialog==='daily' ? <Modal title="开启日常自动？" close={()=>show('')}>
-      <p>自动发送已核实的发货通知、官方货盘和简单回复。达人私聊询问标准佣金时回复 25%。</p>
+      <p>已有待批卡和开启前已排队的发货通知不会自动发出。</p>
+      <p>新查到的发货，核实后自动发送。同一轮、同一平台账号、同一聊天的多笔发货合成一条。</p>
+      <p>还可发送官方货盘和简单回复。达人私聊询问标准佣金时回复 25%。</p>
       <p>特批、建单和平台操作仍需确认。仅本次运行有效。</p>
       <p className="ok">离线演示只模拟开关，不会发送消息。</p>
       <footer><button className="btn" onClick={()=>show('')}>取消</button>

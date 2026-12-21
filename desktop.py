@@ -92,7 +92,9 @@ def desktop_window(webview, title, url, *, picker_dir="", supervisor=None):
                 if not target or supervisor.delegated():
                     return False
             if enabled and not window.create_confirmation_dialog(
-                    "开启日常自动？", "本次运行内，助手可发送已核实的发货通知、官方货盘和简单回复。"
+                    "开启日常自动？", "已有待批卡和开启前已排队的发货通知不会自动发出。\n"
+                    "新查到的发货，核实后自动发送。同一轮、同一平台账号、同一聊天的多笔发货合成一条。\n"
+                    "本次运行内还可发送官方货盘和简单回复。"
                     "仅达人私聊询问标准佣金时回复 25%。特批、建单和平台操作仍需确认。重启后失效。"):
                 return False
             return supervisor.set_daily(target, enabled)

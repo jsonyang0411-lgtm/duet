@@ -29,8 +29,8 @@ Which chats are looked at at all (``scope.py``): a chat a dossier links, or one 
 is dropped at once; an unknown one gets ONE first look (its first message asks the agent to decide first whether it concerns us:
 ``chat_scope`` marks it, or a dossier links it) and, left unmarked, is not looked at again for 24 hours.  At most 12 first looks
 and 40 looks in all an hour (``pace.py``: the due chats wait, private chats before groups, the operator is told once an hour).  Every
-``ships_minutes`` the door also asks the ERP which parcels left or were signed for (``ships.py``) and gives each event a look of its
-own; the events are on a list in ``watch.json`` until their look is over, so a kill loses none.  The marking rules are in ``marking.py``.
+``ships_minutes`` the door also asks the ERP which parcels left or were signed for (``ships.py``). Standard shipments for a verified
+account and chat share one notice. Individual events stay in ``watch.json`` until handled. The marking rules are in ``marking.py``.
 
 P10: the ERP and the picking site are asked on a thread of their own (``_poll``), and the looks they bring run on a pool of their
 own (``agent.concurrency.bg_workers``): a slow ERP never stops the loop, and a chat is started before them and never waits for a
@@ -500,6 +500,7 @@ class Watcher(ConsoleDoor, Marking):
         self._default_run = RunContext()
         self._daily = ""
         self._daily_since = 0
+        self._before_daily = ()
         self._op_lock = threading.RLock()
         self._receiving = False
         self.state = self._load()
@@ -595,6 +596,7 @@ class Watcher(ConsoleDoor, Marking):
     def _stop_daily(self):
         with self._state_lock:
             self._daily = ""
+            self._before_daily = ()
             if self.state["autonomy"]["mode"] == "daily":
                 self.state["autonomy"]["mode"] = "manual"
 
@@ -636,6 +638,8 @@ class Watcher(ConsoleDoor, Marking):
                 if self._save_misses or self.stopping or watch_instance.grant() or (accept and not accept()):
                     return False
                 self._daily_since = start
+                # Keep the actual objects (not recycled ids). Never persist a grant with a parcel.
+                self._before_daily = tuple(self.state["ships_pending"])
                 self._daily = token
                 if self.live:
                     self.live.changed.set()
@@ -2202,16 +2206,18 @@ class Watcher(ConsoleDoor, Marking):
             return bool(self.pace.wait(False, self.clock())[0])
 
     def _ships(self) -> None:
-        """When the ERP is due (``ships.due``): one read; a problem is told once; each event gets a look of its own (a fresh
-        session, no chat ref, not the operator's word), at most ``SHIPS_PER_POLL`` and while the hour's allowance has room: the
-        rest is counted to the operator in one line (the ERP's news is never replayed).  An event is on ``ships_pending`` of
+        """When the ERP is due (``ships.due``): one read, report problems once. Group compatible shipments without changing
+        the per-event queue or the limit of ``SHIPS_PER_POLL``. While the hour's allowance has room, handle the events. The
+        rest are counted to the operator in one line (the ERP's news is never replayed).  An event is on ``ships_pending`` of
         ``watch.json`` from the poll until its look is over (a failed look too: the operator was told), so a kill in the middle loses
         none: the events found there at the start are looked at (the look's own check, "did we already tell her?", makes a
         second look harmless)."""
         if self.ships is None or self.stopping:
             return
         if self.ships.due(self.clock()):                             # (P10: asked off the poller's thread: ``_poll``)
-            self._poll("ships", self.ships.poll, lambda: self.ships.last_problem, self._ships_polled)
+            daily_at_start = self._daily
+            self._poll("ships", self.ships.poll, lambda: self.ships.last_problem,
+                       lambda events, problem: self._ships_polled(events, problem, daily_at_start))
         self._ships_dispatch()
 
     def _poll(self, name: str, poll: Callable[[], list], problem_of: Callable[[], str],
@@ -2242,7 +2248,7 @@ class Watcher(ConsoleDoor, Marking):
                 del self._polls[name]
             self._bg_dirty = True
 
-    def _ships_polled(self, polled: list, problem: str) -> None:
+    def _ships_polled(self, polled: list, problem: str, daily_at_start: Optional[str] = None) -> None:
         """What one poll of the ERP brought: the events go on ``ships_pending`` (saved before any look starts); a problem is
         told once (a lost login: the platform's one alert)."""
         with self._state_lock:
@@ -2260,6 +2266,9 @@ class Watcher(ConsoleDoor, Marking):
                         self.pipeline.events.put(("ship", {k: order.get(k) for k in
                             ("no", "status", "platform", "account", "signed_at", "codes")} | {"fresh": order["no"] in signed}))
             waiting = self.state["ships_pending"]
+            if self._daily and daily_at_start is not None and daily_at_start != self._daily:
+                # Poll began before this grant. Completing the read later must not authorize it.
+                self._before_daily += tuple(polled)
             waiting.extend(polled)
             del waiting[:-SHIPS_KEPT]
             self._bg_dirty = self._bg_dirty or bool(polled)
@@ -2276,25 +2285,29 @@ class Watcher(ConsoleDoor, Marking):
             self._platform_up("jst")
 
     def _ships_dispatch(self) -> None:
-        """Each waiting event gets a look of its own on the background pool (P10: never in a chat's place), at most
+        """Batch plain sent notices on the background pool (never in a chat's place), at most
         ``SHIPS_PER_POLL`` and while the hour's allowance has room; the rest is counted to the operator in one line."""
         with self._state_lock:                                       # (one already in flight is not counted again)
-            flying = set(self._in_flight_ships)
+            flying = {key for batch in self._in_flight_ships for key in batch}
             waiting = [e for e in self.state["ships_pending"] if id(e) not in flying]
         left, why = [], []
-        for n, event in enumerate(waiting):
+        ready = waiting[:SHIPS_PER_POLL]
+        groups = (ships_mod.dispatch_groups(ready) if getattr(self.settings, "ships_fast_path", True)
+                  else [[event] for event in ready])
+        for batch in groups:
             if self.stopping:
                 break                                                # (stays on the list: looked at after the restart)
-            if n >= SHIPS_PER_POLL:
-                left.append(event)
-                why.append(f"一轮最多看 {SHIPS_PER_POLL} 个")
-            elif self._pace_wait():
-                left.append(event)
+            if self._pace_wait():
+                left.extend(batch)
                 why.append("这一小时看的次数用完了")
             else:
                 self._between()
-                self._submit_task(lambda event=event: self._ships_look(event), self._in_flight_ships, id(event), background=True)
+                self._submit_task(lambda batch=batch: self._ships_batch(batch), self._in_flight_ships,
+                                  tuple(map(id, batch)), background=True)
                 self._flush()
+        if not self.stopping and len(waiting) > SHIPS_PER_POLL:
+            left.extend(waiting[SHIPS_PER_POLL:])
+            why.append(f"一轮最多看 {SHIPS_PER_POLL} 个")
         if left:
             orders = len({str(e.get("order_no") or "") for e in left})
             self.tell(f"寄样有 {orders} 个单子有动静，没有看（{'、'.join(dict.fromkeys(why))}）：请你到聚水潭看一眼")
@@ -2305,10 +2318,45 @@ class Watcher(ConsoleDoor, Marking):
         """These events are over (looked at, or counted to the operator): off the list, by identity."""
         with self._state_lock:
             self.state["ships_pending"][:] = [e for e in self.state["ships_pending"] if not any(e is x for x in events)]
+            self._before_daily = tuple(e for e in self._before_daily if not any(e is x for x in events))
+
+    def _ships_batch(self, batch: list) -> None:
+        if len(batch) == 1:
+            return self._ships_look(batch[0])
+        active = [e for e in batch if not self._ship_ignored(e)]
+        if len(active) >= 2:
+            # No nickname fallback for a cross-order message. All members share the full account.
+            known, chats = self._ships_chats({"account": active[0]["account"]})
+            if known and chats and self._ship_target(chats):
+                context = RunContext(marking={"by": "ships", "focus": ""})
+                with self._using_run(context), self._metered("ships"):
+                    self._hold_earlier_ships(context, active)
+                    label = "寄样单尾号 " + "、".join(dict.fromkeys(e["order_no"][-4:] for e in active))
+                    combined = ships_mod.combine_sent(active)
+                    if not combined or not self._ships_sent_fast(combined, label, chats, batch=active):
+                        self.tell(f"{label} 的发货通知未能合并核实，未发送，请核对快递、单号和收件聊天。")
+                self._ships_done(*batch)
+                return self._save()
+        for index, event in enumerate(batch):
+            if self.stopping:
+                break
+            if index and self._pace_wait():
+                rest = batch[index:]
+                count = len({e["order_no"] for e in rest})
+                self.tell(f"寄样有 {count} 个单子有动静，没有看（这一小时看的次数用完了）：请你到聚水潭看一眼")
+                self._ships_done(*rest)
+                return self._save()
+            self._ships_look(event)
+
+    def _hold_earlier_ships(self, context, events):
+        with self._state_lock:
+            if any(e is old for e in events for old in self._before_daily):
+                context.daily = ""
 
     def _ships_look(self, event: dict) -> None:
         context = RunContext(marking={"by": "ships", "focus": ""})
         with self._using_run(context), self._metered("ships"):
+            self._hold_earlier_ships(context, [event])
             return self._ships_look_in_context(event)
 
     def _ships_look_in_context(self, event: dict) -> None:
@@ -2496,9 +2544,9 @@ class Watcher(ConsoleDoor, Marking):
         pick = groups if groups else [c for c in chats if c.get("kind") != "group"]
         return pick[0] if len(pick) == 1 and REF.match(str(pick[0].get("ref") or "")) else None
 
-    def _ships_sent_fast(self, event: dict, label: str, chats: list) -> bool:
+    def _ships_sent_fast(self, event: dict, label: str, chats: list, *, batch=()) -> bool:
         """Fast path 2: a standard 「sent」 (every parcel with a courier and a waybill) for her one linked chat.  Code reads the
-        chat's latest ``SHIP_CHAT_LINES`` lines: a waybill of this event is there already → nothing to do; else the notice in
+        chat's latest ``SHIP_CHAT_LINES`` lines: skip previously notified numbers and file the remaining notice in
         the shop's words (``ships.format_sent_message``) is filed through ``propose_wechat_send`` like any reply (its checks,
         the card, 「执行」, the automation and the quiet hours exactly as a look's).  False (nothing was done): anything is
         not plain, and the look goes on as before."""
@@ -2507,14 +2555,23 @@ class Watcher(ConsoleDoor, Marking):
         if not text or self.proposals is None or self.registry.get("propose_wechat_send") is None:
             return False
         try:
-            lines = self.relay.chat(target["ref"], SHIP_CHAT_LINES).get("lines") or []
+            page = self.relay.chat(target["ref"], SHIP_CHAT_LINES)
+            chat = page.get("chat") or {}
+            if batch and (chat.get("ref") != target["ref"] or chat.get("kind") != target["kind"]
+                          or not isinstance(page.get("lines"), list)):
+                return False
+            lines = page.get("lines") or []
         except Exception as e:                                       # (a chat that cannot be read: the look decides)
             self.log(f"{label} 发货通知前读聊天没读成（{type(e).__name__}）：交给助手看")
             return False
         said = "\n".join(str(ln.get("text") or "") for ln in lines if isinstance(ln, dict))
         waybills = [w for _, w in ships_mod.sent_parcels(event) or []]
-        note = self._ship_note(event)                                # (P11: the operator's words for her next waybill)
-        if any(w in said for w in waybills):
+        if batch and not all(daily.parcel(e, target, ships_mod.format_sent_message(e, target["kind"] == "private"))
+                             for e in batch):
+            return False
+        note = self._ship_note(batch[0] if batch else event)
+        seen = {w for w in waybills if w in said}
+        if seen == set(waybills):
             self.log(f"{label} 的运单号聊天里已经有了：不用再发")
             with self._state_lock:
                 if autonomy_mod.effective(self.settings, self.state)["receipt_mode"] == "compact":
@@ -2522,8 +2579,13 @@ class Watcher(ConsoleDoor, Marking):
             if note is None:
                 return True
             text = note[1]["text"]                                   # (the waybill is there: his words go on their own)
-        elif note is not None:
-            text = f"{text}\n\n{note[1]['text']}"
+        else:
+            if seen:
+                event = dict(event, parcels=[p for p in event["parcels"] if p["waybill"].strip() not in seen])
+                text = ships_mod.format_sent_message(event, private=target["kind"] != "group")
+                waybills = [w for _, w in ships_mod.sent_parcels(event)]
+            if note is not None:
+                text = f"{text}\n\n{note[1]['text']}"
         sid = f"ships-{secrets.token_hex(6)}"
         ctx = Ctx(settings=self.settings, session=sid, workspace=Path(self.settings.workspace), proposals=self.proposals, turn=1,
                   by="ships", focus_account=str(event.get("account") or ""), waybills=tuple(waybills))

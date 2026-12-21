@@ -10,7 +10,8 @@ OPEN = "开启日常自动"
 CLOSE = "关闭日常自动"
 STATUS = "日常自动状态"
 COMMANDS = (OPEN, CLOSE, STATUS)
-SUMMARY = "只办已核实发货、官方货盘、私聊标准佣金问答和简单回复。其余仍需确认。重启回人工，回「关闭日常自动」停止。"
+SUMMARY = ("旧待批卡和开启前已排队的发货不会自动发。新查到的发货核实后，同轮同平台账号同聊天合成一条。"
+           "另办官方货盘、私聊标准佣金问答和简单回复。其余仍需确认。重启回人工，回「关闭日常自动」停止。")
 
 # Only the shop's own standard catalogue names and neutral introductions.
 _SEASON = r"(?:当季|本季|秋冬|春夏|早春|春款|夏款|秋款|冬款)"
