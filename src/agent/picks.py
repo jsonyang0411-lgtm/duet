@@ -105,6 +105,29 @@ def parse(text: Any) -> Optional[Tuple[Optional[str], Any]]:
     return None
 
 
+_TAG = re.compile(r"(对图单|退样图鉴)\s*#?([a-fA-F0-9]{12})(?![a-fA-F0-9])")
+
+
+def sheet_reply(text, quote=None):
+    """A quoted reply must never fall back to the newest sheet, even when only one is live."""
+    line = text.strip() if isinstance(text, str) else ""
+    tag = _TAG.match(line)
+    parsed = parse(line[tag.end():] if tag else line)
+    if parsed is None:
+        return None, None
+    refs = _TAG.findall(quote) if isinstance(quote, str) else []
+    if quote and (not refs or "多张图单" in quote):
+        return parsed, False
+    if tag:
+        refs.append(tag.groups())
+    if not refs:
+        return parsed, None
+    if len(set(refs)) != 1:
+        return parsed, False
+    label, pid = refs[0]
+    return parsed, (label, pid.lower())
+
+
 def parse_decision(text: Any) -> Optional[Any]:
     """His whole line as an answer to a decision card: "follow" (「按推荐」) or ``[(number, LETTER)]`` (「1B 2A」); None."""
     line = _clean(text)

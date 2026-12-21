@@ -461,6 +461,7 @@ class RunContext:
     parcel: Optional[tuple] = None
     commission: bool = False
     revision: Optional[dict] = None
+    sample_selection: Optional[dict] = None
     hat_scope: str = ""
     revises_send: tuple = ()
     notices: List[Tuple[str, List[str]]] = field(default_factory=list)
@@ -3132,17 +3133,22 @@ class Watcher(ConsoleDoor, Marking):
             more = [f"（还有 {len(late) - MISSED_SHOWN} 句没列出来）"] if len(late) > MISSED_SHOWN else []
             head, tail = {OLD: (MISSED, [AGAIN]), LATE: (SYNCED_LATE, [SYNCED_WHY])}.get(verdict, (OLD_BOT, []))
             self.tell("\n".join([head, *shown, *more, *tail]))
+        def separate(line):
+            # Keep sheet quotes attached to their own text without treating them as execution approvals.
+            return _is_approval_line(line) or (line.get("kind") == "text" and
+                                               picks_mod.sheet_reply(line.get("text"))[0] is not None)
+
         todo = [ln for ln in fresh if not any(ln is x for x in late)]
         deferred: List[dict] = []
         i = 0
         while i < len(todo):
             ln = todo[i]
             seconds = self._operator_coalesce_sec()
-            if _is_approval_line(ln) or seconds <= 0:                       # 0 restores the old one-line-at-a-time test/runtime mode
+            if separate(ln) or seconds <= 0:                       # 0 restores the old one-line-at-a-time test/runtime mode
                 group = [ln]
             else:
                 j = i + 1
-                while j < len(todo) and not _is_approval_line(todo[j]):
+                while j < len(todo) and not separate(todo[j]):
                     j += 1
                 group = todo[i:j]
             consumed = len(group)
@@ -3151,8 +3157,8 @@ class Watcher(ConsoleDoor, Marking):
             del seen[:-SEEN_KEPT]
             self._save()
             try:
-                if len(group) > 1 or not _is_approval_line(group[0]):
-                    commands_wait = any(_is_approval_line(x) for x in todo[i + consumed:])
+                if len(group) > 1 or not separate(group[0]):
+                    commands_wait = any(separate(x) for x in todo[i + consumed:])
                     if seconds > 0 and not commands_wait:
                         age = self.ages.age()
                         wait = max(0.0, seconds - max(0.0, float(age or 0.0)))
@@ -3169,7 +3175,7 @@ class Watcher(ConsoleDoor, Marking):
                             if self.ages.verdict() in (OLD, LATE):
                                 deferred.extend(extra)
                             else:
-                                first_command = next((n for n, x in enumerate(extra) if _is_approval_line(x)), len(extra))
+                                first_command = next((n for n, x in enumerate(extra) if separate(x)), len(extra))
                                 group.extend(extra[:first_command])
                                 deferred.extend(extra[first_command:])
                                 for part in extra[:first_command]:
@@ -3431,7 +3437,7 @@ class Watcher(ConsoleDoor, Marking):
                     bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
                     if bare_reply is not None:
                         return self.tell(bare_reply)
-                    quick, quick_reply = ("", "") if bare_cmd else self._quick_answer(text)
+                    quick, quick_reply = ("", "") if bare_cmd else self._quick_answer(text, line.get("quote"))
                     if quick_reply:                                  # (P12: 「退样 1Z」 names what the sheet does not have)
                         return self.tell(quick_reply)
                     said = bare_cmd or quick or text
@@ -3477,12 +3483,14 @@ class Watcher(ConsoleDoor, Marking):
                                 session.ctx.sheet_revision = context.revision
                         except ToolError as exc:
                             return self.tell(str(exc))
+                    session.ctx.sample_selection = context.sample_selection
                     session.ctx.revises_send = context.revises_send
                     session.ctx.delegated = bool(context.delegation)
                     out = session.turn(said, images)
                 finally:
                     session.ctx.revises_send = ()
                     session.ctx.sheet_revision = None
+                    session.ctx.sample_selection = None
                     if context.meter is not None and session.last_handled is None:
                         context.meter.took(session.stats)
                     taken = self.ops_wechat_after(settled, session.last_handled is not None, said, *feedback)
@@ -3551,25 +3559,35 @@ class Watcher(ConsoleDoor, Marking):
             for words, files in self.notices:
                 self.tell_model(words, files)
 
-    def _quick_answer(self, text: str) -> Tuple[str, str]:
+    def _quick_answer(self, text: str, quote=None) -> Tuple[str, str]:
         """P12: 「退样 1A 2C」「认款 1A」「全对」 against the newest sheet he can answer that way, 「按推荐」「1B 2A」 against the one
         decision card that waits (``picks.py``): ``(what the model reads instead of his bare words, "")``, ``("", what he
         is told)`` when the answer names what is not there, ``("", "")`` when the line is not such an answer (or a bare
         「全对」 / 「按推荐」 with nothing waiting: his words go on as they are)."""
         window = picks_mod.answer_sec(self.settings)
-        parsed = picks_mod.parse(text)
+        parsed, ref = picks_mod.sheet_reply(text, quote)
         if parsed is not None:
             with self._state_lock:
-                if parsed[0] is None and picks_mod.newest(self.state, None, window, self.clock()) is None:
-                    return "", ""
-                live = [e for e in picks_mod.live(self.state, window, self.clock())
+                now = self.clock()
+                live = [e for e in picks_mod.live(self.state, window, now)
                         if parsed[0] is None or e["kind"] == parsed[0]]
+                if ref is not None:
+                    live = [e for e in live if (picks_mod.KIND_WORDS[e["kind"]], e["id"]) == ref]
+                    if len(live) != 1:
+                        return "", "引用未能唯一对应有效版本，未确认任何图。请引用带编号的图单，或写明图单编号。"
+                elif parsed[0] is None and not live:
+                    return "", ""
                 if parsed[1] == "all" and len(live) > 1:
-                    return "", "有多张对图单或退样图鉴可回复，未确认任何图。请在工作台选定那张，或说明是哪张图、哪个编码。"
-                said, reply, entry = picks_mod.expand(self.state, parsed, text, window=window, now=self.clock())
+                    return "", "有多张对图单或退样图鉴可回复，未确认任何图。请引用带编号的那张，或写明图单编号。"
+                said, reply, entry = picks_mod.expand(self.state, parsed, text, window=window, now=now,
+                                                      entry_id=ref[1] if ref else "")
                 if entry is not None:
-                    sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock(),
+                    sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=now,
                                       scope=picks_mod.scope(entry))
+                    if entry["kind"] == "sample":
+                        self._run().sample_selection = {"map": entry["map"], "picks": parsed[1]}
+                    if ref:
+                        said = f"只认本次引用的{ref[0]} #{ref[1]}。\n" + said
             return said, reply
         answer = picks_mod.parse_decision(text)
         if answer is None:
@@ -3582,12 +3600,13 @@ class Watcher(ConsoleDoor, Marking):
             self._save()
         return said, reply
 
-    def _keep_picks(self, files: List[str]) -> None:
+    def _keep_picks(self, files: List[str]) -> str:
         """P12: a sheet he can answer by numbers and letters (a ``picks.json`` beside it) is going to him: its map is kept in
         ``watch.json`` (with the chat this run looks at) for his 「退样 1A」 / 「全对」."""
         maps = [(f, m) for f, m in ((f, picks_mod.read_sidecar(f)) for f in files) if m is not None]
+        tags = []
         if not maps:
-            return
+            return ""
         ref = str((self._run().look or {}).get("ref") or "")
         with self._state_lock:
             for f, m in maps:
@@ -3598,7 +3617,10 @@ class Watcher(ConsoleDoor, Marking):
                         and parent["map"]["shas"] == m["shas"]):
                     self.state["pending_picks"] = [e for e in self.state["pending_picks"] if e["id"] != parent["id"]]
                     chat_ref, task = parent["chat_ref"], parent["task"]
-                picks_mod.remember(self.state, m, chat_ref=chat_ref, now=self.clock(), sheet=str(f), task=task)
+                pid = picks_mod.remember(self.state, m, chat_ref=chat_ref, now=self.clock(), sheet=str(f), task=task)
+                tags.append(f"{picks_mod.KIND_WORDS[m['kind']]} #{pid}")
+        tags = list(dict.fromkeys(tags))
+        return ("多张图单 " if len(tags) > 1 else "") + "、".join(tags)
 
     def _fetch(self, line: dict) -> Tuple[Path, str, str]:
         if line.get("kind") == "file" and not line.get("has_image"):
@@ -3730,8 +3752,19 @@ class Watcher(ConsoleDoor, Marking):
 
     def _post(self, texts: List[str], files: Any = (), card: int = 0) -> None:
         files = [str(f) for f in files or () if not internal_file(f)]
-        self._keep_picks(files)
-        texts = texts or ([""] if files else [])
+        marker = self._keep_picks(files)
+        texts = list(texts) or ([""] if files else [])
+        if marker:
+            # Put the version near the start so a truncated WeChat quote still identifies the sheet.
+            first, sep, rest = texts[-1].partition("\n")
+            if first == CARD_MARK:
+                # _quoted_card needs the card number immediately after CARD_MARK.
+                header, sep, body = rest.partition("\n")
+                texts[-1] = first + "\n" + header + "\n" + marker + sep + body
+            elif card or first == MODEL_MARK:
+                texts[-1] = first + "\n" + marker + sep + rest
+            else:
+                texts[-1] = marker + "\n" + texts[-1]
         for i, text in enumerate(texts):
             self.mail.add(text, files[:9] if i == len(texts) - 1 else [], card)
         for i in range(9, len(files), 9):

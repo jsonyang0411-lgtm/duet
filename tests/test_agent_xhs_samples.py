@@ -287,3 +287,14 @@ def test_no_card_if_only_the_returned_product_lacks_a_coupon(shop):
     out = env.call("propose_platform_action", ASK)
     assert "不用出确认卡" in out.text and "原计划另有 1 款" in out.text
     assert not env.rows() and not executes(node)
+
+
+def test_filtered_company_total_overrides_early_false_but_never_accepts_repeat(shop):
+    env, node, configure = shop
+    newer, older = shipments()
+    first = rule(["samples", "--mine"], sample_page(newer, total=8))
+    configure([returned()], extra=[rule(["--page=2"], sample_page(newer, total=8)), first])
+    assert env.call("propose_platform_action", ASK).error and not env.rows()
+    configure([returned()], extra=[rule(["--page=2"], sample_page(older, total=8)), first])
+    assert {i["item_id"] for i in proposal(env)[0]["items"]} == {B, C, D}
+    assert not executes(node)

@@ -571,13 +571,16 @@ class ConsoleDoor:
         mode = self.ops_mode()
         if mode == "wechat_only" or not bundle:
             return False
-        self._keep_picks(files)                           # (a sheet not sent is still one he can answer: 「退样 1A」 or on the page)
+        marker = self._keep_picks(files)  # hybrid cards also need a quotable version
         if mode == "console_first":
             with self._state_lock:
                 self._ops_due.add(int(bundle))
             return True
         if CLEAN_HEADER.match(card):
             # Keep the exact approval scope and risks, including continuation headers.
+            if marker:
+                first, sep, rest = card.partition("\n")
+                card = first + "\n" + marker + sep + rest
             self._send_card(card.replace("\n\n回「执行」", f"\n\n工作台：{self.ops_url()}\n回「执行」"), full=True)
             return True
         titles = re.findall(r"^\d+\. (.+)$", card, re.M)
@@ -585,7 +588,7 @@ class ConsoleDoor:
         version = re.search(r"；版本 [0-9a-f]{12}", card.splitlines()[0])
         stamp = version[0] if version else ""
         notices = [s.strip() for s in card.splitlines() if s.startswith(("   寄样仍在 #", "   关联寄样 #", "   原寄样 #"))]
-        detail = "".join("\n" + line for line in dict.fromkeys(notices))
+        detail = ("\n" + marker if marker else "") + "".join("\n" + line for line in dict.fromkeys(notices))
         self._post([f"{CARD_MARK}\n确认卡 #{bundle}（{len(titles)} 项）：{brief}{stamp}{detail}\n到工作台看图批：{self.ops_url()}\n"
                     f"也可以直接回「执行 {bundle}」，回「看 {bundle}」看全卡"], [], int(bundle))
         return True

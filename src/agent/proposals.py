@@ -850,6 +850,13 @@ class Proposals:
                 why = self._blocked(item)
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
+                if automatic is not None and item["kind"] == "order":
+                    if item["payload"].get("manual_stock"):
+                        why = "库存待核实，请店主确认整单后手动执行"
+                    elif item["payload"].get("recognition_only"):
+                        why = "认款只确认图色，建单请另行审批"
+                    elif item["payload"].get("command") == "create-again":
+                        why = "另开补寄单须店主核实原单并明确批准"
                 if automatic is not None and type(automatic) not in (OwnerApproval, DailyApproval):
                     from .autonomy import owner_only, WHY
                     if owner_only(item, self.settings):

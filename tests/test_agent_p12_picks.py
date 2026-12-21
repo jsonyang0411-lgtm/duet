@@ -431,3 +431,47 @@ def test_her_sent_codes_go_to_the_sheet_tools_as_arguments(st, run, registry):
     registry.call(plain, "compare_sheet", {"pairs": [{"picture": PIC, "code": "A7TEST0002-F"}], "creator": "小美测试"})
     assert run.calls[-1][-2:] == ["--creator", "小美测试"]
     assert registry.call(plain, "hat_match", {"pictures": [PIC], "priority_codes": ["no good"]}).error
+
+
+def test_quoted_all_targets_one_version_among_two_sheets_and_a_return_atlas(d):
+    sheet_look(d)
+    first = d.w.state["pending_picks"][0]
+    quote = d.told()[-1]
+    assert "对图单 #" + first["id"] in quote
+    another = copy.deepcopy(SAMPLE)
+    another["best"]["1"] = "B"
+    picks.remember(d.w.state, picks.clean_map(another), chat_ref=HER, task="later", now=d.clock())
+    picks.remember(d.w.state, picks.clean_map(RETURN), chat_ref=HER, now=d.clock())
+    d.client.replies += [rep("只确认了这张对图单。")]
+    before = len(d.told())
+    d.operator_says("全对", quote=quote)
+    assert len(d.told()) == before + 1 and "未确认" not in d.told()[-1]
+    said = model_read(d)
+    assert first["id"] in said and "A7TEST0001-F" in said and "A7TEST0002-F" not in said
+    assert "建单和发送仍须另行审批" in said
+    assert not sheetseen.confirmed(d.settings, [SHA1], now=d.clock(), scope="later")
+    assert not d.proposals._open_bundles()
+
+
+@pytest.mark.parametrize("quote", ["[图片]", "对图单 #111111111111", "退样图鉴 #111111111111", "two"])
+def test_missing_stale_ambiguous_or_wrong_quote_asks_only_once(d, quote):
+    sheet_look(d)
+    if quote == "two":
+        second = picks.remember(d.w.state, picks.clean_map(RETURN), chat_ref=HER, now=d.clock())
+        quote = d.told()[-1] + " 退样图鉴 #" + second
+    calls, told = len(d.client.calls), len(d.told())
+    d.operator_says("全对", quote=quote)
+    assert len(d.client.calls) == calls and len(d.told()) == told + 1 and "未确认任何图" in d.told()[-1]
+    assert not sheetseen.confirmed(d.settings, [SHA1, SHA2], now=d.clock())
+
+
+def test_sheet_version_preserves_approval_header_and_partial_multi_quote(d, monkeypatch):
+    from src.agent.watch import CARD_MARK, _quoted_card
+    picks.sidecar_of(d.sheet).write_text(json.dumps(SAMPLE, ensure_ascii=False), encoding="utf-8")
+    sent = []
+    monkeypatch.setattr(d.w.mail, "add", lambda body, files, card: sent.append(body))
+    d.w._post([CARD_MARK + "\n确认卡 #5001（1 项）\n正文"], [d.sheet], 5001)
+    assert _quoted_card(sent[0]) == 5001
+    tag = "对图单 #" + d.w.state["pending_picks"][0]["id"]
+    assert tag in sent[0] and picks.sheet_reply(tag + " 全对")[1] == picks.sheet_reply("全对", sent[0])[1]
+    assert picks.sheet_reply("全对", "多张图单 " + tag + "、退")[1] is False
