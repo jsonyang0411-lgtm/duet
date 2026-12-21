@@ -146,6 +146,7 @@ UNTIL_WHY = "到了今天发卡时段的结束"                        # run_pla
 
 CATEGORY_NAMES = {"small": "小达人", "mid": "中大博主", "big": "大主播/专场型"}
 CATEGORY_ORDER = ("small", "mid", "big")
+TEMPLATE_NAMES = {**CATEGORY_NAMES, "own_clothing": "自有女装/主理人"}
 # 三类话术（用户 2026-10-28 定的要点；{品牌} 换成配置里的 brand；只写「包邮」，不写快递公司；
 # 2026-10-29 去掉了「视频素材支持」（卡上也不再勾这项权益）和「25%专属高佣」：佣金不在卡上，到微信里谈；
 # 同天下午加上「合作细节加微信详聊」：卡就是为了让达人加卡上的微信）
@@ -192,8 +193,11 @@ DEFAULT_RULES = {
     # 只标出来给人看：帽子占比高（可能自己做帽子）、近 30 天几乎只卖一类别的货（可能只带一个牌子：只在品牌集中度不知道时才这样猜）
     "own_hat_flag": 50.0, "single_category_flag": 90.0,
     # 只带一个牌子 / 自己的牌子的不进（用户 2026-11-13）：百应达人主页的「品牌集中度」（近 30 天 TOP5）里最大的那个牌子（不算「其他」）
-    # 占 ≥ 它（%）就不进；0 = 不查。以前按品类猜（一类货占 ≥ 90% 就提醒），可一位 93% 卖一类货的达人最大的牌子只占 5%
+    # 占 ≥ 它（%）就不进；0 = 不拦，fetch_brand_portrait 可以单独打开查询。
     "single_brand_max": 50.0,
+    "fetch_brand_portrait": False,
+    "hidden_sales_price_ok": 0,
+    "own_clothing_words": "", "own_clothing_brand_min": 0.0,
     "drop_ids": [], "keep_ids": [],                        # 手动：一定不要的抖音号 / 不按「自己牌子」「骗样」两组规则去掉的抖音号
 }
 # 清单里挑谁发（day 用，``pick_day``；2026-11-19 以前是 creator-invites/bin/make_only.py 和人眼看）。前一半是 make_only.py 的规则，
@@ -209,6 +213,11 @@ DEFAULT_PICKS = {
     "fans_min": 10000, "fans_need_sales_below": 30000,      # 粉丝 < 1 万不发；1～3 万要有月销数据
     "out_crowds": ["Z世代"], "crowd_out_level": 4,          # LV4 及以上、粉丝人群是这些的不发
     "female_min": 80.0,                                     # 女粉 < 80% 不发（清单的门槛可以更低）
+    "high_value_price_min": 0, "high_value_fans_price_min": 0, "female_min_high_price": 0.0,
+    "hold_own_hat": False, "hat_competitor_words": "",
+    "hat_competitor_brand_min": 0.0, "hat_buyer_brand_max": 0.0,
+    "allowed_categories": ["服饰内衣"], "extra_category_price_min": 0,
+    "score_profile": "legacy", "late_level_fans_min": 0,
     "price_min": 150,                                       # 件单价知道、< 150 的不发
     "jst_price_max": 250, "jst_fans_min": 300000,           # 只在聚水潭找到的：件单价 ≥ 250、粉丝 < 30 万的不发
     "late_fans": 1000000, "late_level": 5, "late_price": 600,   # 最后发：粉丝 100 万以上、正好 LV5、件单价 600 以上
@@ -515,7 +524,14 @@ def load_config(path: Optional[str]) -> dict:
     rules.update(raw.get("rules") or {})
     rules["fans_price_min"] = _number(rules, "fans_price_min", 0, 0, 500)   # 档位最高「500元以上」：再高谁都进不来
     rules["single_brand_max"] = _number(rules, "single_brand_max", 50.0, 0, 100)
-    for key in ("own_brand_words", "own_brand_except"):
+    rules["matrix_min"] = _number(rules, "matrix_min", 2, 0, 100, integer=True)
+    rules["suspect_hat_share"] = _number(rules, "suspect_hat_share", 90.0, 0, 100)
+    rules["hidden_sales_price_ok"] = _number(rules, "hidden_sales_price_ok", 0, 0, 100000)
+    rules["own_clothing_brand_min"] = _number(rules, "own_clothing_brand_min", 0.0, 0, 100)
+    _flag(rules, "fetch_brand_portrait", "rules")
+    if not isinstance(rules["own_clothing_words"], str):
+        raise ToolError("配置 rules.own_clothing_words 要是正则字符串", EXIT_USAGE)
+    for key in ("own_brand_words", "own_brand_except", "own_clothing_words"):
         try:
             re.compile(str(rules[key] or ""))
         except re.error as e:
@@ -531,17 +547,21 @@ def load_config(path: Optional[str]) -> dict:
     cfg["rules"] = rules
     templates = dict(DEFAULT_TEMPLATES)
     templates.update(raw.get("templates") or {})
+    if "own_clothing" in templates and not isinstance(templates["own_clothing"], str):
+        raise ToolError("配置 templates.own_clothing 要是非空字符串", EXIT_USAGE)
     cfg["templates"] = {}
-    for key in CATEGORY_ORDER:
+    for key, label in TEMPLATE_NAMES.items():
+        if key not in templates:
+            continue
         text = str(templates.get(key) or "")
         if "{品牌}" in text:
             if not cfg["brand"]:
                 raise ToolError("话术里有 {品牌}：在配置里写 brand", EXIT_USAGE)
             text = text.replace("{品牌}", cfg["brand"])
         if not text.strip() or js_length(text) > CONTENT_MAX:
-            raise ToolError(f"{CATEGORY_NAMES[key]}的话术要 1 到 {CONTENT_MAX} 字（现在 {js_length(text)} 字）", EXIT_USAGE)
+            raise ToolError(f"{label}的话术要 1 到 {CONTENT_MAX} 字（现在 {js_length(text)} 字）", EXIT_USAGE)
         if re.search(r"顺丰|中通|圆通|申通|韵达|京东快递|邮政", text):
-            raise ToolError(f"{CATEGORY_NAMES[key]}的话术里写了快递公司：只写「包邮」", EXIT_USAGE)
+            raise ToolError(f"{label}的话术里写了快递公司：只写「包邮」", EXIT_USAGE)
         cfg["templates"][key] = text
     cfg["weekly_cap"] = _number(raw, "weekly_cap", 800, 1, 5000, integer=True)
     # 每天最多发几张；0（默认）= 不限（2026-10-29 先加了 20 张一天，同天用户说去掉：发不发由用户说了算，节奏靠 wait_between）
@@ -644,24 +664,33 @@ def _flag(block: dict, key: str, name: str) -> bool:
 def load_picks(raw) -> dict:
     """The ``picks`` block (DEFAULT_PICKS), checked."""
     p = _known_keys(raw, DEFAULT_PICKS, "picks")
-    for key, high in (("one_brand_min", 100), ("female_min", 100), ("own_label_min", 100), ("single_brand_out", 100)):
-        p[key] = _number(p, key, p[key], 0, high)
+    for key in ("one_brand_min", "female_min", "own_label_min", "single_brand_out", "female_min_high_price",
+                "hat_competitor_brand_min", "hat_buyer_brand_max"):
+        p[key] = _number(p, key, p[key], 0, 100)
     for key, high in (("lv2_price_min", 100000), ("lv2_sales_min", 100000), ("price_min", 100000), ("jst_price_max", 1000000),
-                      ("late_price", 1000000)):
+                      ("late_price", 1000000), ("high_value_price_min", 100000), ("high_value_fans_price_min", 500),
+                      ("extra_category_price_min", 100000)):
         p[key] = _number(p, key, p[key], 0, high)
     for key, high in (("min_level", 8), ("crowd_out_level", 8), ("late_level", 8), ("fans_min", 10 ** 10),
-                      ("fans_need_sales_below", 10 ** 10), ("jst_fans_min", 10 ** 10), ("late_fans", 10 ** 10)):
+                      ("fans_need_sales_below", 10 ** 10), ("jst_fans_min", 10 ** 10), ("late_fans", 10 ** 10),
+                      ("late_level_fans_min", 10 ** 10)):
         p[key] = _number(p, key, p[key], 0, high, integer=True)
-    for key in ("accessory_words", "out_crowds", "own_label_generic"):
+    if p["score_profile"] not in ("legacy", "v2"):
+        raise ToolError("配置 picks.score_profile 只能是 legacy 或 v2", EXIT_USAGE)
+    if not p["allowed_categories"]:
+        raise ToolError("配置 picks.allowed_categories 至少要有一个类目", EXIT_USAGE)
+    for key in ("accessory_words", "out_crowds", "own_label_generic", "allowed_categories"):
         if not isinstance(p[key], list) or not all(isinstance(w, str) and w.strip() for w in p[key]):
             raise ToolError(f"配置 picks.{key} 要是一串字", EXIT_USAGE)
-    for key in ("sells_other", "company_words"):
+    if not isinstance(p["hat_competitor_words"], str):
+        raise ToolError("配置 picks.hat_competitor_words 要是正则字符串", EXIT_USAGE)
+    for key in ("sells_other", "company_words", "hat_competitor_words"):
         try:
             re.compile(str(p[key] or ""))
         except re.error as e:
             raise ToolError(f"配置 picks.{key} 不是正则表达式：{e}", EXIT_USAGE)
         p[key] = str(p[key] or "")
-    for key in ("hold_brand_unknown", "hold_lv2"):
+    for key in ("hold_brand_unknown", "hold_lv2", "hold_own_hat"):
         _flag(p, key, "picks")
     if not isinstance(p["force_ids"], list) or not all(isinstance(x, str) and AWEME_ID.match(x) for x in p["force_ids"]):
         raise ToolError("配置 picks.force_ids 要是抖音号的列表", EXIT_USAGE)
@@ -1049,7 +1078,11 @@ FANS_PRICE = re.compile(r"^\s*客单价\s*(?:(\d+)\s*-\s*(\d+)\s*元|(\d+)\s*元
 def fans_price(row: dict):
     """粉丝画像里占比最大的客单价档（她的粉丝平时一单花多少）和这一档的下限：「客单价100-200元 30.88%」→ ("100-200元", 100.0)，
     「客单价25元以下」→ ("25元以下", 0.0)，「客单价500元以上」→ ("500元以上", 500.0)；画像里没有、读不懂就 (None, None)。"""
-    m = FANS_PRICE.match(str((row.get("fans") or {}).get("price") or ""))
+    return _price_band(str((row.get("fans") or {}).get("price") or ""))
+
+
+def _price_band(text: str):
+    m = FANS_PRICE.match(text)
     if not m:
         return None, None
     lo, hi, under, over = m.groups()
@@ -1104,7 +1137,7 @@ def own_brand_reason(view: dict, rules: dict, stems: Dict[str, int]) -> Optional
     if hit and not (unless and re.search(unless, view["nickname"])):
         return f"名字像店铺 / 品牌号（「{hit.group(0)}」）：多半专门带自己的牌子"
     stem = name_stem(view["nickname"])
-    if stem and stems.get(stem, 0) >= rules["matrix_min"]:
+    if rules["matrix_min"] > 0 and stem and stems.get(stem, 0) >= rules["matrix_min"]:
         return f"店铺矩阵号（这次找到 {stems[stem]} 个「{stem}」开头的号）：多半专门带自己的牌子"
     return None
 
@@ -1116,6 +1149,10 @@ def sample_risk_reason(row: dict, view: dict, rules: dict) -> Optional[str]:
         return f"带货等级 LV{level}（低于 LV{rules['min_level']}）：卖得少，骗样风险高"
     floor = sales_floor(row)
     if floor is None:
+        minimum = rules["hidden_sales_price_ok"]
+        if minimum > 0 and all(type(v) in (int, float) and v >= minimum
+                               for v in (view.get("avg_price"), view.get("fans_price_low"))):
+            return None
         if level < rules["hidden_sales_min_level"]:
             return f"近 30 天销售额不公开、带货等级只有 LV{level}：骗样风险高"
         return None
@@ -1634,6 +1671,15 @@ def _brand_name(value) -> str:
     return re.sub(r"\s+", " ", str(value or "").replace("|", "/")).strip()[:40]
 
 
+def _top_named_category(items) -> Optional[str]:
+    if not isinstance(items, list):
+        return None
+    named = [b for b in items if isinstance(b, dict) and _brand_name(b.get("name")) not in ("", BRAND_OTHER)]
+    if not named:
+        return None
+    return _brand_name(max(named, key=lambda b: _num(b.get("ratio")) or 0)["name"])
+
+
 def brand_view(entry) -> dict:
     """一位达人的品牌集中度（``author-portrait`` 回答里的一项）：``brand_top`` 最大的牌子（不算「其他」）、``brand_top_share``
     它的占比（%，一位小数）、``brand_top5`` 平台给的 TOP5 [[名字, %], …]（「其他」也在里面）。没找到她、列表是空的、只有「其他」、
@@ -1653,6 +1699,10 @@ def brand_view(entry) -> dict:
         name, share = max(named, key=lambda b: b[1]) if named else ("", None)
     if name and share is not None:
         out["brand_top"], out["brand_top_share"] = name, share
+    for src, dest in (("secondCategoryTop", "brand_second_cat"), ("thirdCategoryTop", "brand_third_cat")):
+        cat = _top_named_category(entry.get(src))
+        if cat:
+            out[dest] = cat
     return out
 
 
@@ -1744,7 +1794,7 @@ def make_plan_id(moment: datetime) -> str:
 def list_rule(row: dict, view: dict, rules: dict, stems: Dict[str, int]):
     """The list's rules for one row past the ledger and rules.drop_ids, in their order: (why she is kept off or None, the
     extra fields of that exclusion, her category or None)."""
-    if view["hat_share"] is not None and view["hat_share"] >= rules["suspect_hat_share"]:
+    if rules["suspect_hat_share"] > 0 and view["hat_share"] is not None and view["hat_share"] >= rules["suspect_hat_share"]:
         return f"疑似同行自播号（帽子占比 {view['hat_share']}% ≥ {rules['suspect_hat_share']}%）", {"suspect": True}, None
     if view["female_share"] is not None and view["female_share"] < rules["female_min"]:
         return f"女性粉丝 {view['female_share']}%（低于 {rules['female_min']}%）", {}, None
@@ -1763,6 +1813,23 @@ def list_rule(row: dict, view: dict, rules: dict, stems: Dict[str, int]):
     if category not in rules["categories"]:
         return f"{CATEGORY_NAMES[category]}：这阵子不发（配置 rules.categories）", {}, category
     return None, {}, category
+
+
+def choose_template(cfg: dict, creator: dict) -> tuple:
+    templates = cfg["templates"]
+    key = creator["category"]
+    if "own_clothing" in templates:
+        rules = cfg["rules"]
+        clothing = ("服饰内衣" in str(creator.get("category_goods") or "")
+                    or "服装" in str(creator.get("brand_second_cat") or ""))
+        hat = creator.get("hat_share")
+        if clothing and (hat is None or hat < rules["own_hat_flag"]):
+            words, minimum = rules["own_clothing_words"], rules["own_clothing_brand_min"]
+            share = creator.get("brand_top_share")
+            if ((words and re.search(words, creator["nickname"], re.I))
+                    or (minimum > 0 and share is not None and share >= minimum)):
+                key = "own_clothing"
+    return templates[key], key
 
 
 NAMED_FLAG = "运营点名（find.named）：清单的规则不看"
@@ -1861,7 +1928,8 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
     quotas: List[dict] = list(named["quotas"]) if named else []
     quotas += [q for q in douyin["quotas"] if q not in quotas]
     early = {**(named["status"] if named else {}), **douyin["status"]}   # 先查过、是 1 的：不再查，用那一次的答案
-    brand = {"on": bool(rules["single_brand_max"]), "asked": 0, "known": 0, "excluded": 0, "calls": 0, "requests": 0,
+    brand = {"on": bool(rules["single_brand_max"] or rules["fetch_brand_portrait"]),
+             "asked": 0, "known": 0, "excluded": 0, "calls": 0, "requests": 0,
              "missing": False, "stopped": None, "failed": None}
 
     def screen(chunk: List[dict], named_ones: bool) -> List[dict]:
@@ -1908,9 +1976,12 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
             elif brand["on"] and not brand["missing"] and not named_ones:
                 flags.append(BRAND_UNKNOWN)               # 没找到、列表空、出错、限流：不去掉，标出来
             chosen = assign_products(c.get("avg_price"), usable)
-            entries.append({**c, **seen_brand, "flags": flags, "status": s.get("status"), "button": s.get("button"),
-                            "weekly_quota": s.get("weeklyQuota"), "products": {"main": chosen[0]["id"], "extras": [p["id"] for p in chosen[1:]]},
-                            "content": cfg["templates"][c["category"]]})
+            entry = {**c, **seen_brand, "flags": flags, "status": s.get("status"), "button": s.get("button"),
+                     "weekly_quota": s.get("weeklyQuota"), "products": {"main": chosen[0]["id"], "extras": [p["id"] for p in chosen[1:]]}}
+            entry["content"], template_key = choose_template(cfg, entry)
+            if template_key == "own_clothing":
+                entry["template"] = template_key
+            entries.append(entry)
         return entries
 
     listed: List[dict] = []                               # 点名的：都在清单上、在最前、不占 --count 的名额
@@ -1953,12 +2024,17 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
         for e in excluded:
             if e.get("named"):
                 e["final"] = named_final(e)
+    # Keep the saved rules of legacy plans byte-compatible when the new options are off.
+    saved_rules = rules.copy()
+    for key in ("fetch_brand_portrait", "hidden_sales_price_ok", "own_clothing_words", "own_clothing_brand_min"):
+        if not saved_rules[key]:
+            del saved_rules[key]
     plan = {
         "kind": "creator-invite-plan", "version": 1, "plan_id": make_plan_id(moment), "created_at": moment.isoformat(timespec="seconds"),
         "settings": {
             "commission_rate": cfg["commission_rate"], "rights": cfg["rights"],
             "contact": "微信" if cfg["invite_wechat"] else "手机号", "contact_masked": mask_contact(cfg["invite_wechat"] or cfg["invite_phone"]),
-            "weekly_cap": cfg["weekly_cap"], "quota_margin": cfg["quota_margin"], "find": cfg["find"], "rules": rules, "min_stock": cfg["min_stock"],
+            "weekly_cap": cfg["weekly_cap"], "quota_margin": cfg["quota_margin"], "find": cfg["find"], "rules": saved_rules, "min_stock": cfg["min_stock"],
         },
         "products": [{k: p[k] for k in ("id", "name", "price", "styles", "stock", "missing_styles", "in_stock")} for p in products],
         "weekly_quotas": quotas, "ledger_sent_this_week": ledger.sent_this_week(moment),
@@ -1973,6 +2049,8 @@ def build_plan(cfg: dict, clis: Clis, ledger: Ledger, count: int, *, moment: Opt
                   **{k: brand[k] for k in ("asked", "known", "excluded", "calls", "requests", "stopped", "failed")}},
         "notes": notes,
     }
+    if rules["fetch_brand_portrait"]:
+        plan["brand"]["fetch_brand_portrait"] = True
     if named:
         plan["named"] = named_summary(named_list, listed, excluded, named)
         cut = ("聚水潭的搜索被限流" if search_stopped else "抖音达人广场的搜索被限流"
@@ -2099,7 +2177,10 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
             w(f"- {dy_pages_line(dy['pages'])}\n")
     b = plan.get("brand") or {}                                # 2026-11-13 以前生成的清单没有
     rule = b.get("single_brand_max") or 0
-    if b and not rule:
+    if not rule and b.get("fetch_brand_portrait"):
+        w(f"- 品牌集中度：问了 {b.get('asked', 0)} 位、{b.get('known', 0)} 位查到，仅记录不拦截"
+          f"（调用 {b.get('calls', 0)} 次，请求 {b.get('requests', 0)} 次）\n")
+    elif b and not rule:
         w("- 品牌集中度：没查（rules.single_brand_max 是 0），「只带一个牌子」只按近 30 天的品类占比提醒\n")
     elif b and not b.get("missing_command"):
         w(f"- 品牌集中度（百应达人主页的 TOP5，近 30 天；最大的牌子不算「其他」）：平台上能邀约的问了 {b.get('asked', 0)} 位、"
@@ -2132,15 +2213,18 @@ def plan_markdown(plan: dict, plan_file: str) -> str:
               f"{c.get('fans_crowd') or '-'} | {brand_cell(c)} | {prods} | {c.get('button') or c.get('status')} | {'；'.join(c['flags'])} |\n")
         w("\n")
     w("## 话术（按类别，字数按命令行的算法）\n\n")
-    for key in CATEGORY_ORDER:
-        w(f"- **{CATEGORY_NAMES[key]}**（{js_length(plan['templates'][key])} 字）：{plan['templates'][key]}\n")
+    for key, label in TEMPLATE_NAMES.items():
+        if key in plan["templates"]:
+            w(f"- **{label}**（{js_length(plan['templates'][key])} 字）：{plan['templates'][key]}\n")
     suspects = [c for c in plan["excluded"] if c.get("suspect")]
     own = [c for c in plan["excluded"] if c.get("group") in ("own_brand", "single_brand")]
     risky = [c for c in plan["excluded"] if c.get("group") == "sample_risk"]
     others = [c for c in plan["excluded"] if not c.get("suspect") and c.get("group") not in ("own_brand", "single_brand", "sample_risk")]
-    w(f"\n## 疑似同行自播号（帽子占比 ≥ {plan['settings']['rules']['suspect_hat_share']:g}%，默认不进清单，{len(suspects)} 位）\n\n")
-    excluded_table(w, suspects)
-    w(f"\n## 专门带自己牌子的（名字像店铺 / 品牌号、店铺矩阵号"
+    if s["rules"]["suspect_hat_share"]:
+        w(f"\n## 疑似同行自播号（帽子占比 ≥ {s['rules']['suspect_hat_share']:g}%，默认不进清单，{len(suspects)} 位）\n\n")
+        excluded_table(w, suspects)
+    w("\n## 专门带自己牌子的（名字像店铺 / 品牌号"
+      + ("、店铺矩阵号" if s["rules"].get("matrix_min", 2) else "")
       + (f"、近 30 天最大的牌子占 ≥ {rule:g}%（品牌集中度）" if rule else "")
       + f"，不进清单，{len(own)} 位；要留下哪位，把抖音号写进配置 rules.keep_ids）\n\n")
     excluded_table(w, own)
@@ -2533,17 +2617,14 @@ def save_portraits(path: Path, found: Dict[str, dict]) -> None:
 
 
 def pick_brand(c: dict, portraits: Dict[str, dict]):
-    """(largest brand's share in %, its name, her largest second-level category): from the plan's fields, else from the
-    portraits (a look-up after the plan); None where unknown (make_only ``brand_view``)."""
-    share, name, cat = _num(c.get("brand_top_share")), c.get("brand_top"), None
+    """Largest brand share (%) and name prefer the plan. The second-level category prefers a later portrait."""
+    share, name = _num(c.get("brand_top_share")), c.get("brand_top")
     p = portraits.get(str(c.get("aweme_id"))) or {}
     named = [b for b in p.get("brandTop") or [] if isinstance(b, dict) and b.get("name") != BRAND_OTHER]
     if share is None and named:
         top = max(named, key=lambda b: _num(b.get("ratio")) or 0)
         share, name = round(100 * (_num(top.get("ratio")) or 0), 1), top.get("name")
-    cats = [b for b in p.get("secondCategoryTop") or [] if isinstance(b, dict) and b.get("name") != BRAND_OTHER]
-    if cats:
-        cat = max(cats, key=lambda b: _num(b.get("ratio")) or 0).get("name")
+    cat = _top_named_category(p.get("secondCategoryTop")) or c.get("brand_second_cat")
     return share, (str(name) if name else None), (str(cat) if cat else None)
 
 
@@ -2553,50 +2634,91 @@ def brand_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> str:
     share, _, cat = pick_brand(c, portraits)
     if share is None or share < picks["one_brand_min"]:
         return ""
+    allowed = picks["allowed_categories"]
     if cat is not None:
         if any(w in cat for w in picks["accessory_words"]):
             return "一个牌子而且主卖配饰/箱包"
-        if "服装" not in cat:
+        if not ("服装" in cat or ("钟表配饰" in allowed and "眼镜" in cat)
+                or ("鞋靴箱包" in allowed and ("鞋" in cat or "箱包" in cat))):
             return "一个牌子而且主卖的不是服装"
         return ""
     main = str(c.get("category_goods") or "").split("/")[0]     # no category reading: the plan's first goods category
-    if main and "服饰内衣" not in main:
+    if main and not any(cat in main for cat in allowed):
         return "一个牌子而且主卖的不是服装"
     return ""
+
+
+def _fans_price_low(c: dict) -> Optional[float]:
+    low = _num(c.get("fans_price_low"))
+    if low is not None:
+        return low
+    band = str(c.get("fans_price") or "").strip()
+    return _price_band(band if band.startswith("客单价") else "客单价" + band)[1]
+
+
+def _is_high_value(c: dict, picks: dict) -> bool:
+    minimum = picks["high_value_price_min"]
+    price = _num(c.get("avg_price"))
+    if not (minimum > 0 and price is not None and price >= minimum):
+        return False
+    floor = picks["high_value_fans_price_min"]
+    if not floor:
+        return True
+    low = _fans_price_low(c)
+    return low is not None and low >= floor
+
+
+def _own_hat_flag(c: dict) -> bool:
+    return any("可能自己做帽子" in str(flag) for flag in c.get("flags") or [])
 
 
 def why_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> str:
     """make_only ``why_out``: why a creator of a plan is not sent ("" = she may be), with ``picks``' values."""
     lv, fans = int(_num(c.get("level")) or 0), _num(c.get("fans")) or 0
-    flags = " ".join(str(f) for f in c.get("flags") or [])
-    if "可能自己做帽子" in flags:
-        return "像自己做帽子"
+    if _own_hat_flag(c):
+        if not picks["hold_own_hat"]:
+            return "像自己做帽子"
+        words = picks["hat_competitor_words"]
+        if words and re.search(words, str(c.get("nickname") or ""), re.I):
+            return "像自己做帽子（帽厂/自有帽牌）"
+        share, name, _ = pick_brand(c, portraits)
+        if share is not None and picks["hat_competitor_brand_min"] > 0 and share >= picks["hat_competitor_brand_min"]:
+            return f"像自己做帽子（单品牌 {share:g}%：{name or '?'}）"
     why = brand_out(c, picks, portraits)
     if why:
         return why
     cg = str(c.get("category_goods") or "")
-    if cg not in ("", "None") and "服饰内衣" not in cg:
-        return "不卖服饰"
+    price = _num(c.get("avg_price"))
+    if cg not in ("", "None"):
+        allowed = picks["allowed_categories"]
+        if not any(cat in cg for cat in allowed):
+            return "不卖服饰" if allowed == ["服饰内衣"] else "类目不符"
+        minimum = picks["extra_category_price_min"]
+        if "服饰内衣" not in cg and minimum > 0 and (price is None or price < minimum):
+            return f"跨类目件单价<{minimum:g}"
     if picks["sells_other"] and re.search(picks["sells_other"], str(c.get("nickname") or ""), re.I):
         return "名字像专卖鞋/珠宝"
     if lv < picks["min_level"]:
         return f"LV{picks['min_level'] - 1}-"
+    high_value = _is_high_value(c, picks)
     if lv == 2:
-        price2 = _num(c.get("avg_price"))
-        if price2 is None or price2 < picks["lv2_price_min"]:
+        if price is None or price < picks["lv2_price_min"]:
             return f"LV2件单价<{picks['lv2_price_min']:g}"
-        if (sales_wan(c) or 0) < picks["lv2_sales_min"]:
+        sales = sales_wan(c)
+        if (sales or 0) < picks["lv2_sales_min"] and not (high_value and sales is None):
             return f"LV2月销不到{picks['lv2_sales_min']:g}万"
     if fans < picks["fans_min"]:
         return f"粉丝<{_wan(picks['fans_min'])}"
-    if fans < picks["fans_need_sales_below"] and str(c.get("sales30d")) in ("", "None", "无数据"):
+    if not high_value and fans < picks["fans_need_sales_below"] and str(c.get("sales30d")) in ("", "None", "无数据"):
         return f"粉丝{_wan(picks['fans_min']).rstrip('万')}-{_wan(picks['fans_need_sales_below'])}没有月销数据"
     if lv >= picks["crowd_out_level"] and c.get("fans_crowd") in picks["out_crowds"]:
         return "人群"
     female = _num(c.get("female_share"))
-    if female is not None and female < picks["female_min"]:
-        return f"女粉<{picks['female_min']:g}%"
-    price = _num(c.get("avg_price"))
+    female_min = picks["female_min"]
+    if high_value and picks["female_min_high_price"] > 0:
+        female_min = min(female_min, picks["female_min_high_price"])
+    if female is not None and female < female_min:
+        return f"女粉<{female_min:g}%"
     if price is not None and price < picks["price_min"]:
         return f"件单价<{picks['price_min']:g}"
     if c.get("source") == "聚水潭":
@@ -2607,12 +2729,25 @@ def why_out(c: dict, picks: dict, portraits: Dict[str, dict]) -> str:
     return ""
 
 
-def pick_score(c: dict) -> int:
-    """make_only ``score`` (2026-11-14): by what the creators who really sold our hats look like."""
+def pick_score(c: dict, profile: str = "legacy") -> int:
+    """Rank within a group by make_only's original score or the December 2026 buyer profile."""
     fans = _num(c.get("fans")) or 0
     band = str(c.get("fans_price") or "")
     s = 2 if band.startswith("500") else 1 if band.startswith("200-500") else 0
     crowd = c.get("fans_crowd")
+    if profile == "v2":
+        s += 2 if crowd in ("新锐白领", "资深中产", "精致妈妈") else 1 if crowd == "都市银发" else 0
+        s += 1 if c.get("channel") == "直播" else 0
+        s += 1 if 10000 <= fans <= 300000 else 0
+        price = _num(c.get("avg_price"))
+        s += 1 if price is not None and 200 <= price <= 600 else 0
+        goods = str(c.get("category_goods") or "")
+        s += 1 if "鞋靴箱包" in goods or "配饰" in goods else 0
+        style = r"老钱|极简|轻奢|赫本|大衣|原创|设计师|高定|定制|主理人|集合|买手|女装|私服"
+        if (re.search(style, str(c.get("nickname") or ""), re.I)
+                or ((_num(c.get("brand_top_share")) or 0) >= 50 and "服饰内衣" in goods)):
+            s += 1
+        return s
     s += 2 if crowd in ("资深中产", "精致妈妈") else 1 if crowd == "都市银发" else 0
     s += 1 if c.get("channel") == "直播" else 0
     s += 1 if 100000 <= fans < 1000000 else 0
@@ -2625,8 +2760,11 @@ def pick_score(c: dict) -> int:
 def is_late(c: dict, picks: dict) -> bool:
     """make_only ``late`` (2026-11-18): the kinds that rarely answer a card go last."""
     price = _num(c.get("avg_price"))
-    return ((_num(c.get("fans")) or 0) >= picks["late_fans"] or int(_num(c.get("level")) or 0) == picks["late_level"]
-            or (price is not None and price >= picks["late_price"]))
+    fans = _num(c.get("fans")) or 0
+    return ((picks["late_fans"] > 0 and fans >= picks["late_fans"])
+            or (picks["late_level"] > 0 and int(_num(c.get("level")) or 0) == picks["late_level"]
+                and fans >= picks["late_level_fans_min"])
+            or (picks["late_price"] > 0 and price is not None and price >= picks["late_price"]))
 
 
 def pick_group(c: dict) -> str:
@@ -2714,13 +2852,27 @@ def decide(c: dict, picks: dict, portraits: Dict[str, dict], *, drop_ids=(), ask
     rule, why = proposal_out(c, picks, portraits)
     if rule:
         return "out", rule, why
-    if picks["hold_brand_unknown"] and pick_brand(c, portraits)[0] is None:
+    share = pick_brand(c, portraits)[0]
+    if picks["hold_brand_unknown"] and share is None:
         if aweme in asked_again:
             return "held", "brand_unknown", "品牌集中度问了两次都不知道（百应没给品牌列表）：要人看"
         return "held", "brand_unknown", "品牌集中度不知道：稍后再问一次百应"
+    if picks["hold_own_hat"] and _own_hat_flag(c):
+        if not (share is not None and picks["hat_buyer_brand_max"] > 0 and share < picks["hat_buyer_brand_max"]):
+            return "held", "own_hat", "帽子占比高：待人工确认非帽厂同行"
     if picks["hold_lv2"] and pick_group(c) == "lv2":
         return "held", "lv2", "LV2：不单独发，要人定"
     if late:
+        if picks["late_level_fans_min"] or not all(picks[k] for k in ("late_fans", "late_level", "late_price")):
+            conditions = []
+            if picks["late_fans"]:
+                conditions.append(f"粉丝 ≥ {_wan(picks['late_fans'])}")
+            if picks["late_level"]:
+                floor = picks["late_level_fans_min"]
+                conditions.append(f"LV{picks['late_level']}" + (f" 且粉丝 ≥ {_wan(floor)}" if floor else ""))
+            if picks["late_price"]:
+                conditions.append(f"件单价 ≥ {picks['late_price']:g}")
+            return "late", "late", "最后发（" + " / ".join(conditions) + "）"
         return "late", "late", "最后发（粉丝 100 万以上 / LV5 / 件单价 600 以上的很少回卡）"
     return "send", "", ""
 
@@ -2748,7 +2900,7 @@ def pick_day(plans: List[dict], never: set, picks: dict, portraits: Dict[str, di
                     continue
                 named_seen.add(aweme.casefold())
             entry = {"plan_id": plan.get("plan_id"), "nickname": str(c.get("nickname") or ""), "level": c.get("level"),
-                     "group": pick_group(c), "score": pick_score(c), "late": is_late(c, picks)}
+                     "group": pick_group(c), "score": pick_score(c, picks["score_profile"]), "late": is_late(c, picks)}
             is_named = aweme.casefold() in named
             if is_named:
                 entry["named"] = True

@@ -1945,3 +1945,104 @@ def test_a_plan_a_run_and_a_day_without_find_named_are_byte_for_byte_as_before(e
     for key in before:
         assert now[key] == before[key], key
     assert before["code"] == 0 and "[日报]" in before["err"]
+
+
+@pytest.mark.parametrize("key,bad", [
+    ("matrix_min", [-1, 1.5, 101, True]), ("suspect_hat_share", [-1, 100.1, "90"]),
+    ("fetch_brand_portrait", [1, "true", None]), ("hidden_sales_price_ok", [-1, 100001, False]),
+    ("own_clothing_words", ["[", 123, None]), ("own_clothing_brand_min", [-0.1, 101, True]),
+])
+def test_optional_list_rules_validation(env, key, bad):
+    for value in bad:
+        with pytest.raises(tool.ToolError, match=key):
+            tool.load_config(env.write_config(rules={key: value}))
+    assert not env.calls()
+
+
+def test_matrix_and_hat_cutoffs_can_be_disabled_independently(env):
+    r = row("fake_cutoff", 40000, nick="测试穿搭-甲", hat="100%")
+    view = tool.creator_view(r)
+    stems = {"测试穿搭": 100}
+
+    def check(matrix, hat):
+        rules = tool.load_config(env.write_config(rules={"matrix_min": matrix, "suspect_hat_share": hat}))["rules"]
+        return tool.list_rule(r, view, rules, stems)
+
+    assert check(0, 100)[1] == {"suspect": True}
+    assert check(100, 0)[1] == {"group": "own_brand"}
+    assert check(0, 0) == (None, {}, "small")
+
+
+def test_hidden_sales_requires_both_prices_and_respects_known_sales_and_level(env):
+    rules = tool.load_config(env.write_config(rules={"hidden_sales_price_ok": 200}))["rules"]
+    r = row("fake_hidden", 20000, level=2, hidden=True, avg=200, price="客单价200-500元")
+    c = tool.creator_view(r)
+    assert tool.sample_risk_reason(r, c, tool.DEFAULT_RULES)
+    assert tool.sample_risk_reason(r, c, rules) is None
+    for change in ({"level": 1}, {"avg_price": 199}, {"avg_price": "200"}, {"fans_price_low": None}, {"fans_price_low": 199}):
+        assert tool.sample_risk_reason(r, {**c, **change}, rules)
+    known = row("fake_hidden", 20000, level=2, live_min=9999, avg=300, price="客单价500元以上")
+    assert "低于" in tool.sample_risk_reason(known, tool.creator_view(known), rules)
+
+
+def test_portrait_record_only_and_clothing_template_in_saved_plan(env):
+    other = {"name": "其他", "ratio": 0.6}
+    profile = {**portrait("测试牌", 0.95),
+               "secondCategoryTop": [other, {"name": "鞋", "ratio": 0.1}, {"name": "女式服装", "ratio": 0.3}],
+               "thirdCategoryTop": [{"name": "大衣", "ratio": 0.4}, other]}
+    env.scenario(scenario(creators=[
+        {**row("fake_brand", 60000), "category": None},
+        row("fake_style", 300000, nick="测试Studio"),
+        row("fake_hat", 50000, nick="另一位主理人", hat="50%"),
+        row("fake_plain", 45000),
+    ], portrait={"fake_brand": profile, "fake_hat": profile, "fake_plain": {"secondCategoryTop": [other]}}))
+    config = {"rules": {"single_brand_max": 0, "fetch_brand_portrait": True, "own_clothing_words": "studio|主理人",
+                        "own_clothing_brand_min": 95}, "templates": {"own_clothing": "{品牌}邀您搭配女帽🎩"}}
+    code, out = plan_now(env, config=config)
+    assert code == 0, out
+    plan = tool.load_plan(out["files"]["json"])
+    b = plan["brand"]
+    assert b["fetch_brand_portrait"] is True and (b["asked"], b["known"], b["excluded"], b["calls"], b["requests"]) == (4, 2, 0, 1, 8)
+    by = {c["aweme_id"]: c for c in plan["creators"]}
+    assert set(portraits_asked(env)) == set(by)
+    assert (by["fake_brand"]["brand_second_cat"], by["fake_brand"]["brand_third_cat"]) == ("女式服装", "大衣")
+    text = "测试品牌邀您搭配女帽🎩"
+    for key in ("fake_brand", "fake_style"):
+        assert by[key]["template"] == "own_clothing" and by[key]["content"] == text
+    for key in ("fake_plain", "fake_hat"):
+        assert "template" not in by[key] and by[key]["content"] == plan["templates"]["small"]
+    assert "brand_second_cat" not in by["fake_plain"] and "brand_third_cat" not in by["fake_plain"]
+    md = Path(out["files"]["md"]).read_text(encoding="utf-8")
+    assert "品牌集中度：没查" not in md and "问了 4 位、2 位查到，仅记录不拦截（调用 1 次，请求 8 次）" in md
+    assert f"- **自有女装/主理人**（12 字）：{text}" in md
+
+
+def test_own_clothing_requires_template_clothing_and_one_signal(env):
+    c = {"category": "big", "nickname": "测试主理人", "category_goods": "服饰内衣", "hat_share": None}
+    cfg = tool.load_config(env.write_config(rules={"own_clothing_words": "主理人"}))
+    default = (cfg["templates"]["big"], "big")
+    assert "own_clothing" not in cfg["templates"] and tool.choose_template(cfg, c) == default
+    cfg["templates"]["own_clothing"] = "搭配邀约"
+    assert tool.choose_template(cfg, c) == ("搭配邀约", "own_clothing")
+    for change in ({"category_goods": "鞋靴箱包"}, {"hat_share": 50}, {"nickname": "测试穿搭", "brand_top_share": 100}):
+        assert tool.choose_template(cfg, {**c, **change}) == default
+
+
+def test_clothing_template_validation_after_substitution(env):
+    def load(text):
+        return tool.load_config(env.write_config(templates={"own_clothing": text}))
+
+    assert load("🎩" * 75)["templates"]["own_clothing"] == "🎩" * 75
+    for bad in ("", "  ", None, 123, "顺丰包邮", "🎩" * 75 + "字", "{品牌}" + "字" * 147):
+        with pytest.raises(tool.ToolError):
+            load(bad)
+
+
+def test_example_uses_legacy_selection_and_no_clothing_signal(env):
+    raw = json.loads((TOOL.parent / "config.example.json").read_text(encoding="utf-8"))
+    cfg = tool.load_config(env.write_config(**{key: raw[key] for key in ("rules", "picks", "templates")}))
+    assert cfg["picks"] == tool.load_picks(None)
+    assert not cfg["rules"]["fetch_brand_portrait"]
+    assert "own_clothing" in cfg["templates"]
+    c = {"category": "mid", "nickname": "测试主理人", "category_goods": "服饰内衣", "brand_top_share": 95}
+    assert tool.choose_template(cfg, c)[1] == "mid"
