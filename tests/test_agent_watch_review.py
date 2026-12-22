@@ -240,6 +240,8 @@ def test_k4_a_marked_ignore_chat_stays_ignored_during_the_outage_and_an_ours_one
 
 def test_k5_private_chats_get_their_first_look_before_groups_and_he_is_told_once_an_hour_how_many_wait(d):
     """The review's P8: 20 noisy groups held a new creator's first look for hours."""
+    d.settings.first_looks_per_hour = 12
+    d.restart()
     groups = more_chats(d, 14, kind="group")
     d.client.replies += [rep("拿不准") for _ in range(40)]
     for ref in groups[:12]:

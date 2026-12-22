@@ -10,7 +10,7 @@ from . import picks
 from .outbox import Outbox
 from .scope import clean_mark
 
-SETTLE_SEC = {"private": 8.0, "group": 18.0}       # default quiet time before a chat is looked at (overridable via agent.settle_sec)
+SETTLE_SEC = {"private": 5.0, "group": 9.0}       # default quiet time before a chat is looked at (overridable via agent.settle_sec)
 # Persist wall-clock limits and event type only, never a monotonic deadline or a friend's nickname.
 SAVED_PENDING = ("kind", "since", "n", "tries", "resume", "read_until", "read_tries", "gateway_limit", "friend")
 CANDIDATES_KEPT = 8                                 # parcels whose creator had no chat: the candidate chats told to the operator

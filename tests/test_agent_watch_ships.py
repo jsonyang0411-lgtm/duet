@@ -239,11 +239,11 @@ def test_ten_orders_are_all_looked_at_and_nothing_is_said_about_the_rest(d):
 
 
 def test_the_looks_for_parcels_count_in_the_hours_allowance_and_when_it_is_used_up_the_event_is_told_not_lost(d):
-    d.w.state["looks"] = [d.clock() - 60] * 39                                   # (39 looks in the last hour)
+    d.w.state["looks"] = [d.clock() - 60] * (d.w.pace.limit - 1)
     baseline(d, waiting(), waiting(NO2, wb="ZT0000000012"))
     d.client.replies += [rep("不用做什么")]
     poll(d, out(), out(NO2, wb="ZT0000000012"))
-    assert len(d.client.calls) == 1 and len(d.w.state["looks"]) == 40
+    assert len(d.client.calls) == 1 and len(d.w.state["looks"]) == d.w.pace.limit
     assert d.told() == ["寄样有 1 个单子有动静，没有看（这一小时看的次数用完了）：请你到聚水潭看一眼"]
 
 

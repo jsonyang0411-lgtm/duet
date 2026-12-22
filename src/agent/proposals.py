@@ -422,9 +422,9 @@ class Proposals:
         shown = safe(title, ids)
         shown = wrap_untrusted(shown) if k.names_others else shown                 # (a chat's name is in it: the model reads it fenced)
         replaced = (f"同一个聊天里还没发的旧话（{len(revised)} 项）已作废：{REVISED_WHY}。" if revised else "")
-        return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，但现在什么都没有做：要等店主回"
-                f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了；"
-                f"程序会自动把完整卡片发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。{replaced}{notice}")
+        return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，现在什么都没有做。程序按当前授权处理，需要确认时等店主回"
+                f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了。"
+                f"程序会把待批项发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。{replaced}{notice}")
 
     def _revised_sends(self, ref: Any, bundle: int, now: float) -> List[Tuple[int, int]]:
         """(Inside ``propose``'s transaction: the connection's own statements, never ``_set``.)  The operator's own session
@@ -677,8 +677,8 @@ class Proposals:
                 "（这只放开这里的拦截；助手自己的记录要另外用它的 settle 命令记。）")
         return Handled(tell, f"{said}，他核对过 #{number} 第 {n} 项，同样的事可以再提议了。")
 
-    def _blocked(self, item: dict) -> str:
-        why = sample_orders.blocked(self, item, MAX_AGE_SEC)
+    def _blocked(self, item: dict, automatic=None) -> str:
+        why = sample_orders.blocked(self, item, MAX_AGE_SEC, daily_reply=type(automatic) is DailyApproval)
         if why:
             return why
         mine = set(item["targets"])
@@ -839,7 +839,7 @@ class Proposals:
             return False
         with self._mutex, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if (self._paused() or not req.locked(self._db, item) or self._blocked(item)
+            if (self._paused() or not req.locked(self._db, item) or self._blocked(item, trust)
                     or not trust.authorize(self._db, item, schedule)):
                 return False
             changed = self._db.execute("UPDATE items SET state='stale',result=?,updated_at=? "
@@ -856,7 +856,7 @@ class Proposals:
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                why = self._blocked(item)
+                why = self._blocked(item, automatic)
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
                 if automatic is not None and item["kind"] == "order":
@@ -923,7 +923,7 @@ class Proposals:
         if self._now() - item["created_at"] > MAX_AGE_SEC:
             return stop(["没有执行：放太久了，请让我重新提议。"], "没有执行：放了超过 24 小时，作废了，要让模型重新提议",
                         "stale", result="放太久了（超过 24 小时）")
-        why = self._blocked(item)
+        why = self._blocked(item, automatic)
         if why:
             return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
         with contextlib.ExitStack() as stack:

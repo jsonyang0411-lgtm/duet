@@ -460,7 +460,6 @@ class RunContext:
     delegation: str = ""
     daily: str = ""
     parcel: Optional[tuple] = None
-    commission: bool = False
     revision: Optional[dict] = None
     sample_selection: Optional[dict] = None
     hat_scope: str = ""
@@ -522,7 +521,7 @@ class Watcher(ConsoleDoor, Marking):
         self._admin_generation = 0
         self.ships, self._ships_told = ships, ""
         self.sitesubs, self._sites_told = sitesubs, ""
-        self.scopes, self.pace, self.ages = Scopes(self.state, Path(settings.agent_home) / "dossiers.db", self.log), Pace(self.state), Ages(self.mono, self.clock)
+        self.scopes, self.pace, self.ages = Scopes(self.state, Path(settings.agent_home) / "dossiers.db", self.log), Pace(self.state, settings), Ages(self.mono, self.clock)
         concurrency = settings_mod.concurrency_of(settings)
         self._save_misses, self._save_said = 0, None
         chat_workers = int(concurrency["chat_workers"])
@@ -660,10 +659,11 @@ class Watcher(ConsoleDoor, Marking):
         return autonomy_mod.in_quiet(self.settings, self.state, self.clock(), "ships" if by == "ships" else "auto_send")
 
     def _daily_clean(self, db):
-        # An unverified automatic result or owner correction pauses this grant
-        # even when the legacy P16 permission was never promoted.
-        return not db.execute("SELECT 1 FROM trust_samples WHERE seq>? AND automatic=1 AND outcome<>? LIMIT 1",
-                              (self._daily_since, trust_mod.OK)).fetchone()
+        # Count consecutive outcomes within this grant only. A success breaks the streak.
+        limit = self.settings.daily_pause_after
+        rows = db.execute("SELECT outcome FROM trust_samples WHERE seq>? AND automatic=1 ORDER BY seq DESC LIMIT ?",
+                          (self._daily_since, limit)).fetchall()
+        return len(rows) < limit or any(r[0] == trust_mod.OK for r in rows)
 
     def _trust_tick(self):
         if not self.trust or not self._own_mail or not self.admin_ref:
@@ -676,7 +676,7 @@ class Watcher(ConsoleDoor, Marking):
                     clean = self._daily_clean(db)
                 if not clean:
                     self._stop_daily()
-                    self.tell("日常自动已暂停，发现未成功或被纠偏的自动回复，请先核对。")
+                    self.tell(f"日常自动已暂停，连续 {self.settings.daily_pause_after} 次自动回复未成功或被纠偏，请先核对。")
             for notice, text, unit, item, reason in self.trust.notices():
                 if not any(m["text"] == text for m in self.mail.dump()[0]):
                     self.tell(text)
@@ -689,7 +689,8 @@ class Watcher(ConsoleDoor, Marking):
     def _trust_command(self, verb, arg):
         if not self.trust:
             return self.tell("信任账本不可用，仅人工审批。")
-        if verb == "降级" and arg in ("send.standard_qa", "send.routine_ack", "send.waybill"):
+        if verb == "降级" and arg in ("send.standard_qa", "send.routine_ack", "send.waybill",
+                                    "send.clean_handcard", "office.sheet_clean"):
             self._stop_daily()
         if verb != "纠偏":
             return self.tell(self.trust.reply(verb, arg))
@@ -699,7 +700,7 @@ class Watcher(ConsoleDoor, Marking):
             return self.tell("找不到唯一可纠偏的自动项。回「信任状态」查卡号和项号。")
         item = self.ops_store.item(item_id)
         self.ops_store.record("wechat", "modified", item, reason=reason or "店主事后纠偏")
-        self.tell(f"已记下 #{bundle} 第 {item['n']} 项的纠偏，未重新执行。")
+        self.tell(f"已记下 #{bundle} 第 {item['n']} 项的纠偏，未重新执行。" + ("请核对原回复。" if self._daily else ""))
 
     def _automatic(self, session, command, items, *, ack=False):
         token = self._run().delegation
@@ -1464,11 +1465,11 @@ class Watcher(ConsoleDoor, Marking):
             self._flush()
         self._held = {r: t for r, t in held.items() if r in pending}
         if full and self.pace.tell_due(self.clock()):
-            self.tell(f"这一小时已经看了 {LOOKS_PER_HOUR} 次聊天，后面的 {full} 个先等着")
-            self.log(f"这一小时的 {LOOKS_PER_HOUR} 次看完了，{full} 个聊天在等")
+            self.tell(f"这一小时已经看了 {self.pace.limit} 次聊天，后面的 {full} 个先等着")
+            self.log(f"这一小时的 {self.pace.limit} 次看完了，{full} 个聊天在等")
         if firsts and self.pace.tell_due(self.clock(), FIRSTS):
-            self.tell(f"这一小时第一次看的新聊天已经看了 {FIRST_LOOKS_PER_HOUR} 个，还有 {firsts} 个没看过的聊天在等下一个小时（私聊先看，群后看）")
-            self.log(f"这一小时的 {FIRST_LOOKS_PER_HOUR} 次第一次看用完了，{firsts} 个没看过的聊天在等")
+            self.tell(f"这一小时第一次看的新聊天已经看了 {self.pace.first_limit} 个，还有 {firsts} 个没看过的聊天在等下一个小时（私聊先看，群后看）")
+            self.log(f"这一小时的 {self.pace.first_limit} 次第一次看用完了，{firsts} 个没看过的聊天在等")
 
     def _maybe_auto_ack(self, ref: str, kind: str, name: str, since: float, mark: dict,
                         first: bool, manual: bool, spoke: bool) -> bool:
@@ -1779,13 +1780,8 @@ class Watcher(ConsoleDoor, Marking):
             with self.proposals._mutex:
                 session.ctx.input_versions = {"owner": [req.version(self.proposals._db, "owner"), None]}
             if focus:
-                context.commission = False
                 observed = {}
-                def observe_page(page):
-                    observed.update(page)
-                    if context.daily and not add:
-                        context.commission = daily.asked_commission(page, context.look or {})
-                observe = observe_page if by == "look" else None
+                observe = observed.update if by == "look" else None
                 session.ctx.input_versions[focus] = req.capture(self.proposals, focus, observe_page=observe)
                 if by == "look":
                     text += friend_followup.prepare(self.proposals, session.ctx, observed, context.look, self.settings)
@@ -1794,9 +1790,7 @@ class Watcher(ConsoleDoor, Marking):
                 with self.proposals._mutex:
                     session.ctx.input_versions[site] = [req.version(self.proposals._db, site), None]
         if context.daily and not context.delegation and by == "look":
-            text += ("\n【日常自动】常规接话、简单问答和明确索要的官方当季货盘用 propose_wechat_send，核实后标 auto_ok=true。"
-                     "仅对方私聊单独问标准佣金时，回「25%老师」，标 auto_ok=true。群里不报佣金，谈加佣和特批交店主。"
-                     "货盘用 asset_list 找官方文件，配文「老师，这是我们当季的货盘，您看看～」。不确定、含承诺或需要决定时照常提审。")
+            text += daily.INSTRUCTION
         if by == "look" and self.hats:
             session.ctx.hat_retry = self.hats.retry
             context.hat_scope = session.ctx.hat_scope = sheetseen.task(context.look)
@@ -1854,13 +1848,12 @@ class Watcher(ConsoleDoor, Marking):
         with self._state_lock:
             eff = autonomy_mod.effective(self.settings, self.state)
             if not context.delegation and (context.daily or eff["mode"] == "daily"):
-                if (len(items) != 1 or items[0]["state"] != "proposed" or getattr(session, "capped", False)
-                        or items[0]["kind"] != "send"):
+                if getattr(session, "capped", False) or context.decisions:
                     return False
-                limited = daily.DailyApproval(self, context, items[0], by, first_look, context.decisions)
-                if not limited.eligible(items[0]):
+                limited = daily.DailyApproval(self, context, items, by)
+                alone = [it for it in items if limited.eligible(it)]
+                if not alone:
                     return False
-                verdict = autonomy_mod.Verdict(autonomy_mod.L0, True, "daily")
             elif not context.delegation:
                 verdict = autonomy_mod.evaluate_bundle(self.settings, self.state, items, first_look=first_look,
                                                        decisions=context.decisions, by=by, trusted=trusted)
@@ -1876,6 +1869,10 @@ class Watcher(ConsoleDoor, Marking):
         if self.sched is None and scheduler_mod.in_quiet_hours(
                 now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send") and any(i["kind"] == "send" for i in items):
             return False
+        if limited:
+            # Leave blocked dependencies on the card without suppressing unrelated replies.
+            alone = [it for it in alone if not self.proposals._blocked(it, limited)]
+            return bool(alone) and self._split_send(session, bundle, alone, eff, by, label, limited)
         if not verdict.auto:
             context.held_why = verdict.reason if eff["mode"] == "full" else ""
             with self._state_lock:
@@ -1887,10 +1884,7 @@ class Watcher(ConsoleDoor, Marking):
         what = "发送" if verdict.level == autonomy_mod.L0 else "办理"
         steps: List[str] = []
         if not quiet:
-            if limited:
-                handled = self.proposals.operator_line(session.id, f"执行 {bundle}", say=self._tool_line, automatic=limited)
-            else:
-                handled = self._automatic(session.id, f"执行 {bundle}", items)
+            handled = self._automatic(session.id, f"执行 {bundle}", items)
             if handled is None:
                 return False
             if not (handled.states and all(s == "done" for s in handled.states)):
@@ -1900,7 +1894,7 @@ class Watcher(ConsoleDoor, Marking):
             release = scheduler_mod.release_at(now, eff["quiet_hours"])
             for it in items:
                 if it.get("kind") == "send" and not it["payload"].get("deliver_at"):
-                    at = self._defer(it, bundle, release + len(steps), limited)        # (the order of the card is the order they go in)
+                    at = self._defer(it, bundle, release + len(steps))        # (the order of the card is the order they go in)
                     if at is None:
                         return self._auto_stopped(session, what, "静默时段里要顺延的一条回复没排上：这张卡请你看一下。")
                     self._mark_meter(quiet_deferred=True)
@@ -1923,8 +1917,8 @@ class Watcher(ConsoleDoor, Marking):
         self._remember(receipt)
         return True
 
-    def _split_send(self, session: Session, bundle: int, alone: List[dict], eff: dict, by: str, label: str) -> bool:
-        """P11: the plain replies ``autonomy.split_l0`` lets go ahead of a decision the look asked the operator for: sent now (in
+    def _split_send(self, session: Session, bundle: int, alone: List[dict], eff: dict, by: str, label: str, limited=None) -> bool:
+        """Send only selected daily replies or P11 replies allowed by autonomy.split_l0. Send now (in
         the quiet hours: put on the schedule for the morning), the rest of the card waiting for him as before.  True when
         nothing of the card is left (it was only that reply: he gets the decision's notice alone, no card)."""
         now = self.clock()
@@ -1932,7 +1926,11 @@ class Watcher(ConsoleDoor, Marking):
         steps: List[str] = []
         if not quiet:
             numbers = "、".join(str(it["n"]) for it in alone)
-            handled = self._automatic(session.id, f"执行 {bundle} 的 {numbers}", alone)
+            command = f"执行 {bundle} 的 {numbers}"
+            if limited:
+                handled = self.proposals.operator_line(session.id, command, say=self._tool_line, automatic=limited)
+            else:
+                handled = self._automatic(session.id, command, alone)
             if handled is None:
                 return False
             if not (handled.states and all(s == "done" for s in handled.states)):
@@ -1941,7 +1939,7 @@ class Watcher(ConsoleDoor, Marking):
         else:
             release = scheduler_mod.release_at(now, eff["quiet_hours"])
             for it in alone:
-                at = self._defer(it, bundle, release + len(steps))
+                at = self._defer(it, bundle, release + len(steps), limited)
                 if at is None:
                     return self._auto_stopped(session, "发送", "静默时段里要顺延的一条回复没排上：这张卡请你看一下。")
                 self._mark_meter(quiet_deferred=True)
@@ -1965,7 +1963,7 @@ class Watcher(ConsoleDoor, Marking):
     def _auto_stopped(self, session: Session, what: str, text: str) -> bool:
         """An automatic run that did not get to its end: the operator is told at once (never only in a digest); what is left of
         the card goes to him as a card."""
-        self.tell(f"自动{what}未完成：\n{text}")
+        self.tell(f"自动{what}未完成" + ("，请核对原回复" if self._daily else "") + f"：\n{text}")
         self._mark_meter(outcome=metrics_mod.ERROR)                  # (what is left of the card, when it goes out, makes it ``card``)
         return not self._card_of(session)
 
@@ -2083,6 +2081,10 @@ class Watcher(ConsoleDoor, Marking):
         if row.get("bundle") and self.proposals:
             bound = [it for it in self.proposals._items(row["bundle"]) if it["kind"] == "send"
                      and it["payload"].get("ref") == ref]
+            if daily_row:
+                # Several replies to one chat may share a bundle. Use the exact scheduled claim.
+                claims = self.proposals._q("SELECT item FROM trust_attempts WHERE schedule=?", rid)
+                bound = [it for it in bound if claims and it["id"] == claims[0][0]]
             if not bound or self.proposals._paused():
                 return over(req.UNREAD, "需求版本待核对，请重新预览。")
             for item in bound:
@@ -2100,9 +2102,14 @@ class Watcher(ConsoleDoor, Marking):
                 if not deferred or not row.get("bundle") or not self.proposals or len(bound) != 1:
                     return over("日常回复无法核实")
                 p = bound[0]["payload"]
-                if (bound[0]["state"] != "stale" or p["messages"] != row["messages"]
+                if (chat.get("ref") != ref or chat.get("kind") != row["chat_kind"]
+                        or bound[0]["state"] != "stale" or p["messages"] != row["messages"]
                         or p.get("files", []) != row["files"] or p.get("chat_kind") != row["chat_kind"]):
                     return over("日常回复预览不符")
+                if (daily.held(self.settings, bound[0], eff)
+                        or row["files"] and not daily.attachment_unit(
+                            self.settings, row["files"], eff["allow_outbox_clean_handcards"])):
+                    return over("日常回复需重新核对", "拦截词或附件自检结果已变，请重新核对。")
                 def check(db, expected):
                     self.trust._sync(db)
                     return (expected == self._daily and not watch_instance.grant() and not self.stopping

@@ -313,8 +313,14 @@ def note(rows):
     return ""
 
 
-def blocked(book, item, age):
+def blocked(book, item, age, *, daily_reply=False):
     if item["kind"] == "send":
+        if daily_reply and item["payload"].get("auto_ok") is True:
+            # auto_ok declares this reply independent of this turn's proposed order.
+            # Keep actual cross-card links and unresolved results. Never guess from the prose.
+            return note(book._q("SELECT i.id,i.bundle,i.n,i.state FROM sample_replies s JOIN items i "
+                                "ON i.id=s.ordering WHERE s.reply=? AND (i.bundle!=? OR i.state!='proposed')",
+                                item["id"], item["bundle"]))
         return note(dependencies(book, item))
     if item["kind"] != "order":
         return ""

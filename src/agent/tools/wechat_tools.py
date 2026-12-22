@@ -265,16 +265,16 @@ def register(registry: Registry, settings) -> None:
         "为店主列一张「往微信聊天里发话」的确认卡。chat 写聊天的 ref（chat_list 给的，或者这一轮开头给你的）；text 是要发的话，"
         "会原样一个字一个字打出去：不能有花括号占位符、〈手机N〉、手机号（店铺自己公开的退样 / 售后电话除外），最多 1500 字；"
         "按空行分成最多两条发（话越短越好，写法看「话术」那张卡）；要给她退样地址就写 append_return_address=true，"
-        "程序把店里配好的官方退样地址（收件人、电话、地址）原样接在后面，你不用也不要自己写地址和电话，合作群里也可以这样发；"
+        "程序把店里配好的官方退样地址（收件人、电话、地址）原样接在后面，你不用也不要自己写地址和电话，含电话请发私聊；"
         "files 是要一起发的文件（最多 9 个，每个 20 MB 内，只能是 png jpg jpeg gif webp pdf xlsx xls docx pptx zip）：只能来自 outbox/"
         "（工具做好的：填好的表、手卡的图）或者 assets/（店里自己的素材：货盘图、店铺卡、商品图，用 asset_list 找）；别人发来的文件（文件/、图片/）不能直接转发，"
         "不能是 对图单/ 寄样单/ 填表/ 里的东西；要说的话写在 text 里。填表工具做出来的文件，确认卡上会列出里面改了什么。预览会查聊天现在叫什么、是群还是私聊；"
-        "店主自己的聊天不能提议（跟店主说话直接在回答里说）。只是预览：现在什么都没有发，要等店主自己回「执行 <编号>」。你不能替他回，也别说已经发了。",
+        "店主自己的聊天不能提议（跟店主说话直接在回答里说）。现在只是提议，程序按授权核验后自动发或等店主回「执行 <编号>」。你不能替他回，也别说已经发了。",
         {"type": "object", "properties": {
             "chat": {"type": "string", "description": "聊天的 ref（12 位十六进制）"},
             "text": {"type": "string", "description": "要发的话，原样发；空行把它分成两条"},
             "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}, "description": "outbox/ 里的文件或 assets/ 里店里的素材，跟在最后一条后面发"},
-            "auto_ok": {"type": "boolean", "description": "常规、有把握、符合「微信里做事」里自动发口径的填 true（仅当店主打开对应自动开关时才会自动发）；拿不准、超规矩或需审的留 false"},
+            "auto_ok": {"type": "boolean", "description": "核实后可独立先发的日常回复填 true。依赖建单或写入结果的回复留 false。日常自动下拿不准或需拍板时留 false 并用 notify_operator 的 need_decision 私信店主"},
             "append_return_address": {"type": "boolean", "description": "true = 程序在这段话后面接上店铺的官方退样地址（config.json 的 agent.return_address；没配会告诉你）"}},
          "required": ["chat", "text"], "additionalProperties": False},
         WRITE, lambda ctx, args: _send(settings, ctx, args)))

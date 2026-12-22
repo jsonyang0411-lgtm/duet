@@ -134,7 +134,7 @@ def test_the_system_prompt_is_the_core_card_plus_the_fixed_rules(tmp_path, monke
     now = time.localtime()
     assert time.strftime("%Y-%m-%d", now) in system and f"星期{'一二三四五六日'[now.tm_wday]}" in system
     assert str(tmp_path / "ws") in system
-    for word in ("<untrusted>", "执行 <编号>", "〈手机N〉", "只能「提议」", "工具"):
+    for word in ("<untrusted>", "执行 <编号>", "〈手机N〉", "统一用提议工具", "工具"):
         assert word in system
     assert len(system.splitlines()) < 40
     assert not any(v in system for v in ("DeepSeek", "Kimi", "OpenAI", "Anthropic", "Claude"))

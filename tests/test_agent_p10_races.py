@@ -412,5 +412,5 @@ def test_a_look_s_line_tells_its_quiet_time_its_queue_and_the_reading_before_the
     d.client.replies += [rep("不用做什么")]
     d.look(HER)
     [line] = lines(d.settings)
-    assert (line["settle_wait_sec"], line["queue_wait_sec"], line["prefetch_sec"]) == (8.0, 17.0, 1.5)
+    assert (line["settle_wait_sec"], line["queue_wait_sec"], line["prefetch_sec"]) == (5.0, 20.0, 1.5)
     assert line["seconds"] >= 1.5 and line["source"] == "look"

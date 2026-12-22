@@ -97,6 +97,6 @@ def prepare(book, ctx, page, look, settings):
         hint = ("抖音百应已关联" if linked[2] else "好友已关联，平台待核实") + "，昵称" + wrap_untrusted(linked[1] or "待核实")
     action = (status + "，本轮不重复提议或发送。" if status else
               "未见已发货盘。核实是合作达人且未拒绝后，先用 asset_list 找官方当季货盘，"
-              "用 propose_wechat_send 提议给本私聊，配文「老师，这是我们当季的货盘，您看看～」，"
+              "用 propose_wechat_send 提议给本私聊，结合上下文自然打招呼，"
               "核实无误标 auto_ok=true。程序按当前授权决定是否发送。")
     return "\n【新好友通过验证】" + hint + "。" + action

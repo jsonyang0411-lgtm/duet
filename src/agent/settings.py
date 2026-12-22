@@ -87,7 +87,7 @@
                                   # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
                                   # ``commission_pct`` %, zero and unknown quantities (``min_stock`` is legacy only)
                                   # ``native``: LibreOffice renders the review pictures when it is installed
-      "router": {"enabled": true, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+      "router": {"enabled": true, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                  "deep_words": [], "fast_max_chars": 40},
                                   # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
                                   # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
@@ -172,6 +172,7 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
 DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
+            "looks_per_hour": 120, "first_looks_per_hour": 40, "daily_pause_after": 2,
             "max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
             # P8 (each one a typed field of ``Settings`` below)
@@ -196,7 +197,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             "critic_max_retries": 2,
             "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
                        "render_sec": 120.0, "native": True},
-            "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+            "router": {"enabled": True, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
             "readonly_browser": {"allowed_domains": []},
             "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
@@ -324,6 +325,9 @@ class Settings:
     trust: Dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["trust"]))
     memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
     ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
+    looks_per_hour: int = DEFAULTS["looks_per_hour"]
+    first_looks_per_hour: int = DEFAULTS["first_looks_per_hour"]
+    daily_pause_after: int = DEFAULTS["daily_pause_after"]
 
     @property
     def agent_home(self) -> Path:
@@ -656,7 +660,7 @@ def check_router(section: Any) -> None:
         raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
     if "enabled" in section and not isinstance(section["enabled"], bool):
         raise SettingsError(f"{where}.enabled 要是 true 或 false")
-    if section.get("fast_thinking", "off") not in THINKING_LEVELS:
+    if section.get("fast_thinking", ROUTER_DEFAULTS["fast_thinking"]) not in THINKING_LEVELS:
         raise SettingsError(f"{where}.fast_thinking 只能是 off（不想，最快）、low（少想一点）或 default（跟平时一样）")
     _int(section.get("fast_max_steps"), 4, 2, 20, "router.fast_max_steps")
     _int(section.get("fast_max_chars"), 40, 4, 200, "router.fast_max_chars")
@@ -966,6 +970,9 @@ def load(config_file: Optional[Path] = None) -> Settings:
         raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{THINKING_BUDGET_MIN}）：router.fast_thinking 写了 low")
     return Settings(
         home=base, config=config, config_file=path, provider=provider,
+        looks_per_hour=_int(section.get("looks_per_hour"), DEFAULTS["looks_per_hour"], 1, 3600, "looks_per_hour"),
+        first_looks_per_hour=_int(section.get("first_looks_per_hour"), DEFAULTS["first_looks_per_hour"], 1, 3600, "first_looks_per_hour"),
+        daily_pause_after=_int(section.get("daily_pause_after"), DEFAULTS["daily_pause_after"], 2, 100, "daily_pause_after"),
         stock_max_delta=_int(section.get("stock_max_delta"), DEFAULTS["stock_max_delta"], 1, 10000000, "stock_max_delta"),
         stock_max_rows=_int(section.get("stock_max_rows"), DEFAULTS["stock_max_rows"], 1, 100, "stock_max_rows"),
         stock_read_seconds=_int(section.get("stock_read_seconds"), DEFAULTS["stock_read_seconds"], 30, 3600, "stock_read_seconds"),
