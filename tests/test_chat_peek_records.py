@@ -39,6 +39,7 @@ from src.wechat.record_pictures import DECODE_MAX, SIZE_ABOVE
 
 OWN_NAME = "商务号测试"
 FULL_ID = "6f1e2d3c4b5a69788796a5b4c3d2e1f0"            # a dataid as WeChat writes one (32 hex)
+CDN = "3057020100044b30490201000204" + "ab" * 40
 
 
 @pytest.fixture
@@ -74,11 +75,11 @@ def xor(data: bytes, key: int = 0x5A) -> bytes:
 
 
 def pic_item(name=HER_NAME, at="2026-11-16 10:21", dataid="", full=b"", thumb=b"", sizes=True, size_tags=None,
-             stamp=0, more=""):
+             stamp=0, more="", cdn=CDN):
     """A picture ``<dataitem>`` of a 聊天记录 as WeChat writes one: its dataid, the md5s and sizes of the full picture
     and its thumbnail (``full`` / ``thumb``), the CDN fields (made up)."""
     tags = size_tags or ("datasize", "thumbsize")
-    body = "<datafmt>jpg</datafmt><cdndataurl>3057020100044b30490201000204" + "ab" * 40 + "</cdndataurl>"
+    body = f"<datafmt>jpg</datafmt><cdndataurl>{escape(cdn)}</cdndataurl>"
     if full:
         body += f"<fullmd5>{md5(full)}</fullmd5><head256md5>{md5(full[:256])}</head256md5>"
         body += f"<{tags[0]}>{len(full)}</{tags[0]}>" if sizes else ""
@@ -626,9 +627,6 @@ def test_the_tool_against_an_older_bot_fetches_nothing_of_a_record(tmp_path, for
 
 # ── review additions (2026-11-16): no size in the record, more facts in diag, the survey, a slow answer ───────────
 
-CDN = "3057020100044b30490201000204" + "ab" * 40       # pic_item's made-up cdndataurl
-
-
 def test_without_sizes_the_files_of_a_rec_folder_are_checked_by_their_md5(tmp_path, db, clock):
     t = clock.now - 60
     full = jpeg("full without a size")
@@ -679,14 +677,17 @@ def test_the_diag_says_which_folder_is_named_by_the_record_messages_own_ids(tmp_
     assert stamp_hex not in told and str(row["create_time"]) not in told
 
 
-def test_the_diag_says_which_field_value_a_name_carries_or_is_a_part_of(tmp_path, db, clock):
+def test_the_diag_says_which_field_value_a_name_carries_or_is_a_part_of(tmp_path_factory, db, clock):
+    # Keep the full field as the directory and a strict prefix as the file stem, within Windows MAX_PATH.
+    root = tmp_path_factory.mktemp("rec")
+    cdn = CDN[:40]
     t = clock.now - 60
-    forward(db, BOSS, [pic_item(full=jpeg("gone"))], t)
-    put(tmp_path, BOSS, "{m}/Rec/" + CDN, CDN[:24] + ".dat", xor(jpeg("z", 700)), t + 3)
-    backend = backend_of(db, tmp_path)
+    forward(db, BOSS, [pic_item(full=jpeg("gone"), cdn=cdn)], t)
+    put(root, BOSS, "{m}/Rec/" + cdn, cdn[:24] + ".dat", xor(jpeg("z", 700)), t + 3)
+    backend = backend_of(db, root)
     path, diag = backend.record_picture(BOSS, record_line(backend, BOSS)["id"], "1")
     assert path is None and diag["seen"] == {"field:cdndataurl": ["file-part", "folder"]}
-    assert CDN[:24] not in json.dumps(diag)
+    assert cdn[:24] not in json.dumps(diag)
 
 
 def test_asked_for_the_diag_surveys_the_other_chats_folders_and_never_takes_from_them(tmp_path, db, clock):

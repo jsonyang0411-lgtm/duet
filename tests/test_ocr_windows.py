@@ -8,6 +8,7 @@ import os
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -243,11 +244,13 @@ class TestEngine:
             seen.append(kwargs)
             return done('{"t": "在吗", "x": 40, "y": 90, "w": 80, "h": 20}\n')
 
-        assert win_ocr.no_window() == {}                                    # not Windows: nothing is added
+        # Test both branches independently of the host, without changing pytest's own sys.platform.
+        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+        monkeypatch.setattr(win_ocr, "sys", SimpleNamespace(platform="linux"))
+        assert win_ocr.no_window() == {}
         engine_with(FakeRunner(**{"*": powershell})).capture()
         assert "creationflags" not in seen[-1]
-        monkeypatch.setattr(win_ocr.sys, "platform", "win32")
-        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+        monkeypatch.setattr(win_ocr, "sys", SimpleNamespace(platform="win32"))
         assert win_ocr.no_window() == {"creationflags": 0x08000000}
         rows = engine_with(FakeRunner(**{"*": powershell})).capture()
         assert seen[-1]["creationflags"] == 0x08000000 and [r["t"] for r in rows] == ["在吗"]
