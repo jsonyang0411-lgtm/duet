@@ -81,6 +81,50 @@ def start_bot():
         _bot_exited()
 
 
+def desktop_window(webview, title, url, *, picker_dir="", supervisor=None):
+    class Picker:
+        def set_daily(self, enabled):
+            if (supervisor is None or type(enabled) is not bool
+                    or (window.get_current_url() or "").rstrip("/") != url.rstrip("/")):
+                return False
+            with supervisor.lock:
+                target = supervisor.daily_target()
+                if not target or supervisor.delegated():
+                    return False
+            if enabled and not window.create_confirmation_dialog(
+                    "开启日常自动？", "已有待批卡和开启前已排队的发货通知不会自动发出。\n"
+                    "新查到的发货，核实后自动发送。同一轮、同一平台账号、同一聊天的多笔发货合成一条。\n"
+                    "可发送简单回复。分平台 TOP30 货盘只发一张，需确认。"
+                    "仅达人私聊询问标准佣金时回复 25%。特批、建单和平台操作仍需确认。重启后失效。"):
+                return False
+            return supervisor.set_daily(target, enabled)
+
+        def set_delegation(self, enabled):
+            # This bridge requires an explicit click in the native dialog.
+            # Neither a browser request nor a message to the model can do so.
+            if supervisor is None or type(enabled) is not bool:
+                return False
+            if not enabled:
+                return supervisor.set_delegation()
+            with supervisor.lock:
+                target = supervisor.delegation_target()
+            if not target or (window.get_current_url() or "").rstrip("/") != url.rstrip("/"):
+                return False
+            if not window.create_confirmation_dialog(
+                    "开启全权托管？", "本次运行内，助手将自主查证、回复、接案、承诺价格、建单及写入平台，无需逐项确认。"
+                    "已执行的操作无法撤回。仅处理监听范围内的新提议，停止或重启后失效。"):
+                return False
+            return supervisor.set_delegation(target)
+
+        def choose_repository(self):
+            result = window.create_file_dialog(webview.FOLDER_DIALOG, directory=picker_dir)
+            return result[0] if result else ""
+
+    window = webview.create_window(title=title, url=url, width=1280, height=800,
+                                   min_size=(900, 600), js_api=Picker())
+    return window
+
+
 def main():
     try:                                                         # 在黑窗口里点一下不能把机器人的日志（和它自己）挂住
         from src.agent.console import no_quick_edit
@@ -102,11 +146,10 @@ def main():
     onboarding_needed = not is_onboarding_done()
 
     # Always start web server (needed for both onboarding and dashboard)
-    from src.web.server import start_web_server
+    from src.web.server import start_web_server, start_desktop_agent, close_desktop, _bound, _agent
     web_thread = start_web_server()
 
-    # Bot starts STOPPED — user must click "启动机器人" in the UI.
-    # This prevents auto-startup races with WeChat login / key availability.
+    # Never attach to an unrelated process that already owns 7327.
 
     # Wait for web server to be HTTP-ready (not just TCP socket bound).
     # A raw TCP check only confirms the port is bound, but the HTTP handler
@@ -114,7 +157,7 @@ def main():
     # when the webview loads too early.  We poll /api/status instead.
     import urllib.request as _urllib_request
     ready = False
-    for i in range(60):
+    for i in range(60 if web_thread and _bound.wait(4) else 0):
         try:
             req = _urllib_request.urlopen(
                 "http://127.0.0.1:7327/api/status", timeout=2
@@ -140,18 +183,21 @@ def main():
             pass
         return
 
-    title = "webot — 初始设置" if onboarding_needed else "webot — Dashboard"
+    start_desktop_agent(not onboarding_needed)
+    title = "WeBot · 微信助手"
+
+    def closing():
+        try:
+            return close_desktop()
+        except Exception:
+            _write_crash_log("助手尚未安全退出，请稍后重试")
+            return False
 
     # Try native WebView2, fall back to browser
     try:
         import webview
-        window = webview.create_window(
-            title=title,
-            url="http://127.0.0.1:7327",
-            width=1200,
-            height=800,
-            min_size=(900, 600),
-        )
+        window = desktop_window(webview, title, "http://127.0.0.1:7327", supervisor=_agent)
+        window.events.closing += closing
         webview.start(gui="edgechromium")
     except Exception as e:
         logger_available = False
@@ -168,8 +214,20 @@ def main():
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
-            pass
+            while not closing():
+                time.sleep(1)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        if len(sys.argv) != 3:
+            sys.exit(2)
+        mode, report = sys.argv[1], Path(sys.argv[2])
+        if mode == "--offline-selftest":
+            from src.web.desktop_selftest import run
+            sys.exit(run(report))
+        if mode in ("--offline-window", "--offline-window-test"):
+            from src.web.desktop_window_test import run_window
+            sys.exit(run_window(report, desktop_window, auto_close=mode == "--offline-window-test"))
+        sys.exit(2)
     main()

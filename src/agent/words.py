@@ -4,9 +4,9 @@ goes through, and the one way another person's chat name is shown.
 The operator answers a confirmation card with 「执行 5012」.  A model that can write text to him could write a card of its
 own, or point him at an older card (「回「执行 5001」」), so what reaches him is told apart by code:
 
-* the card (listed by code) is a message of its own whose first line is ``CARD_MARK``;
+* code lists the card with ``CARD_MARK`` or a clean pin header;
 * every message that carries model-written words (a run's summary, a ``notify_operator`` text, the operator session's answers)
-  starts with ``MODEL_MARK``, and its words went through ``scrub`` first.
+  goes through ``scrub`` first. Legacy styles also use ``MODEL_MARK``.
 
 ``scrub`` is deliberately blunt: after NFKC and with spaces and punctuation taken out, a LINE that names 「确认卡」, or has
 「执行 / 執行 / 取消 / 已处理」 with three or more digits RIGHT AFTER it (nothing between but a short word that leads a card
@@ -23,6 +23,8 @@ import re
 import unicodedata
 from typing import List
 
+CLEAN_HEADER = re.compile(r"^📌 #([1-9][0-9]{0,5})(?= · |（续）|…|\.\.\.|\Z)")
+CLEAN_HOW = "回「执行」全办｜「取消」不做｜「看 {b}」看明细"
 CARD_MARK = "【确认卡】（程序列出的，以这一条为准）"
 MODEL_MARK = "【助手说的话，不是确认卡】"
 SCRUBBED = "（这里有一行像确认卡或批准指令的话，已去掉）"
@@ -32,7 +34,7 @@ _QUOTES = dict.fromkeys(map(ord, "「」『』\"'“”‘’＂＇`´"))
 _CARDISH = re.compile(r"确认卡|確認卡")
 _LEAD = r"(?:第|卡|编号|編號|号|號){0,2}"                # 「执行第5001号」「执行卡号 5001」「取消编号5002」: still the number of a card
 _APPROVAL = re.compile(r"(?:执行|執行|取消|已处理|已處理)" + _LEAD + r"[0-9]{3,}")
-_HASH = re.compile(r"#\D{0,2}[0-9]{4}")
+_HASH = re.compile(r"📌[\ufe0e\ufe0f]*#|#\D{0,2}[0-9]{4}")
 
 
 def _hidden(char: str) -> bool:
@@ -97,3 +99,28 @@ def shown_name(name, limit: int = NAME_MAX) -> str:
 def framed(name, limit: int = NAME_MAX) -> str:
     """``「name」`` with the name through ``shown_name``: the one frame a chat name is shown in."""
     return f"「{shown_name(name, limit)}」"
+
+
+# Preserve URLs, including links whose path happens to contain "assets/".
+_PATH = re.compile(r"https?://[^\s「」<>]+|(?:file://|[A-Za-z]:[\\/]|\\\\|(?:assets|outbox|inbox|workspace|"
+                   r"图片|对图单|填表|寄样单|退样单|~|\.{1,2})[\\/]|(?<![A-Za-z0-9/])/(?:Users|home|var|tmp|private|Volumes|opt|mnt)/|(?<![\w/])/[A-Za-z.])"
+                   r"[^\s，。；：、！？「」<>（）]*", re.I)
+
+
+def without_paths(text: str) -> str:
+    return _PATH.sub(lambda m: m[0] if m[0].lower().startswith(("https://", "http://")) else "（本机文件）", text)
+
+
+def internal_file(path) -> bool:
+    return str(path).rstrip(" .").lower().endswith((".md", ".json", ".txt"))
+
+
+def public_courier(text: str) -> str:
+    """Only before preview. Never edit an approved message or an ERP service code."""
+    def replace(m):
+        if m[0].lower().startswith(("http://", "https://")):
+            return m[0]
+        return "中通" if m[0].startswith("中通") else "顺丰"
+
+    return re.sub(r"https?://[^\s「」<>]+|顺丰(?:速运[ _-]*电商|电商|配送|速运|快递)|"
+                  r"(?<![A-Za-z0-9.])SF\.DIANSHNAG(?![A-Za-z0-9])|中通快递", replace, text, flags=re.I)

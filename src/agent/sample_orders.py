@@ -175,6 +175,48 @@ def _link(book, ctx, iid):
             book._db.execute("INSERT OR IGNORE INTO sample_replies VALUES(?,?)", (reply["id"], iid))
 
 
+def complete_batch(ctx, spec):
+    """Carry forward a same-turn draft before preview. Never infer an addition from a colour swap."""
+    new = describe(spec)
+    key = (new["owner"], new["receiver"])
+    if ctx.sample_drafts.get("turn") != ctx.turn:
+        ctx.sample_drafts = {"turn": ctx.turn}
+    earlier = ctx.sample_drafts.get(key)
+    if not earlier:
+        return
+    before = {h["code"]: h for h in earlier["hats"]}
+    after = {h["code"]: h for h in spec["hats"]}
+    if len(after) != len(spec["hats"]):
+        raise ToolError("重复编码请核实数量，用 qty 写件数。")
+    if not before.keys() <= after.keys():
+        if getattr(ctx, "sample_selection", None):
+            raise ToolError("同批草稿和图单不一致，请核齐整批再预览。")
+        if any(earlier.get(k) != spec.get(k) for k in ("shop", "cost_shop", "logistics", "allow_repeat")):
+            raise ToolError("同批寄样来源、成本店、快递或重寄要求不同，请统一核对后整单预览。")
+        added = after.keys() - before.keys()
+        missing = before.keys() - after.keys()
+        if added and (before.keys() & after.keys() or
+                      {before[c]["photo"] for c in missing if before[c].get("photo")} &
+                      {after[c]["photo"] for c in added if after[c].get("photo")}):
+            raise ToolError("草稿同时减少和新增了款色，请核对是换色还是新增，整单重新预览。")
+        if len(before.keys() | after.keys()) > 10:
+            raise ToolError("整批超过单次容量，保留草稿等店主决定，不拆单。")
+    for code, hat in before.items():
+        if code not in after:
+            after[code] = hat
+        else:
+            for field in ("photo", "qty", "reference"):
+                if field in hat:
+                    after[code].setdefault(field, hat[field])
+    spec["hats"] = [after[c] for c in before] + [h for c, h in after.items() if c not in before]
+
+
+def remember_batch(ctx, spec):
+    info = describe(spec)
+    ctx.sample_drafts[info["owner"], info["receiver"]] = {
+        k: spec.get(k) for k in ("shop", "cost_shop", "logistics", "allow_repeat", "hats")}
+
+
 def filing(book, ctx, payload, evidence, cutoff):
     """Resolve first, then invalidate. A losing preview cannot partially supersede a winning one."""
     db = book._db
@@ -206,8 +248,8 @@ def filing(book, ctx, payload, evidence, cutoff):
                                                 row["bundle"], ctx.session, ctx.turn):
             old = _description(book, row["payload"])
             new = _description(book, payload)
-            if set(old["codes"]).isdisjoint(new["codes"]):
-                continue  # distinct parcels in a single turn
+            if old["receiver"] == new["receiver"] and set(old["codes"]).isdisjoint(new["codes"]):
+                raise ToolError("同批还有其他款色，请合并全部图片与编码重新预览，不分开寄。")
         replace.append(row)
     return replace
 

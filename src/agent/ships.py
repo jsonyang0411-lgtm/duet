@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from . import assist
+from .words import public_courier
 from .base import wrap_untrusted
 
 STATE_FILE = "ships.json"
@@ -436,6 +437,45 @@ def sent_parcels(event: Any) -> Optional[List[tuple]]:
     return out or None
 
 
+def dispatch_groups(events: List[dict]) -> List[list]:
+    """Candidate batches only. The worker must still resolve the exact account and destination."""
+    groups, by_account = [], {}
+    for event in events:
+        account, platform = event.get("account"), event.get("platform")
+        if (event.get("kind") == "sent" and isinstance(account, str) and _ACCOUNT.fullmatch(account)
+                and not account.startswith("…") and isinstance(platform, str) and platform in PLATFORMS
+                and _ORDER_NO.fullmatch(str(event.get("order_no") or ""))):
+            key = platform, account
+            if key not in by_account:
+                by_account[key] = []
+                groups.append(by_account[key])
+            by_account[key].append(event)
+        else:
+            groups.append([event])
+    return groups
+
+
+def _partial(event: dict) -> bool:
+    left, total = event.get("left"), event.get("total")
+    return (_num(left) and _num(total) and left < total) or (
+        _num(event.get("remaining_hats")) and event["remaining_hats"] > 0)
+
+
+def combine_sent(events: List[dict]) -> Optional[dict]:
+    """Do not sum per-order remainders. One parcel can cover several orders."""
+    parcels = {}
+    for event in events:
+        pairs = sent_parcels(event)
+        if not pairs:
+            return None
+        for courier, number in pairs:
+            carrier = public_courier({"SF": "顺丰", "ZTO": "中通"}.get(courier, courier))
+            if parcels.setdefault(number, carrier) != carrier:
+                return None
+    return {"kind": "sent", "account": events[0]["account"], "batch_partial": any(map(_partial, events)),
+            "parcels": [{"courier": carrier, "waybill": number} for number, carrier in parcels.items()]}
+
+
 def format_sent_message(event: dict, private: bool = False) -> str:
     """The notice of a ``sent`` event in the shop's words ("" when ``sent_parcels`` cannot vouch for every parcel).  A part
     of the order: the hats still to come are counted when the ERP counted them, except in her private chat (``private``),
@@ -443,7 +483,10 @@ def format_sent_message(event: dict, private: bool = False) -> str:
     parcels = sent_parcels(event)
     if not parcels:
         return ""
-    pairs = [f"{c} {w}" for c, w in parcels]
+    pairs = [f"{public_courier({'SF': '顺丰', 'ZTO': '中通'}.get(c, c))} {w}" for c, w in parcels]
+    if "batch_partial" in event:
+        rest = "\n其余的还在安排中～" if event["batch_partial"] else ""
+        return "老师，这次寄出的快递单号发您啦～\n" + "\n".join(pairs) + rest
     left, total = event.get("left"), event.get("total")
     total_hats, sent_hats, remaining = event.get("total_hats"), event.get("sent_hats"), event.get("remaining_hats")
     counted = all(_num(v) for v in (total_hats, sent_hats, remaining)) and remaining > 0

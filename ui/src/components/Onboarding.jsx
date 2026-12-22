@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Key, ArrowLeft, CheckCircle, XCircle, Warning, ArrowClockwise, Sun, Moon, Check, Copy, Sparkle } from '@phosphor-icons/react'
+import { Key, ArrowLeft, CheckCircle, XCircle, Warning, ArrowClockwise, Check, Copy, Sparkle } from '@phosphor-icons/react'
 import { api } from '../api'
 import { useKeyExtraction, diagnose } from '../lib/keyExtraction'
-import { useTheme } from '../lib/theme'
-import { LogoGlyph, FigurePlaceholder } from './art'
-import { SecDeco, Field, TextInput, Seg, Switch, Note, ChipsInput } from './ui'
-import { randomToken } from './AdvancedPanel'
+import { Field, TextInput, Seg, Switch, Note, ChipsInput } from './ui'
 
-// First run of the agent console: get the WeChat key, set up WeChat, set up the
-// relay to Claude Code on the Mac. Step 3 sends the server's onboarding step 3
-// (which private chats to read), which writes .env (ONBOARDING_DONE=true), then
-// saves the relay settings. The bot has no chat features to switch on or off.
+function randomToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  return Array.from(bytes, x => x.toString(16).padStart(2,'0')).join('')
+}
 
 const STEPS = [
   { id: 1, en: 'KEY', title: '微信密钥', sub: '让机器人能读微信消息' },
@@ -24,67 +21,24 @@ export default function Onboarding({ onDone }) {
   const [step, setStep] = useState(1)
   const [done, setDone] = useState({})
   const [keyInfo, setKeyInfo] = useState(null) // {wxid, db_path, manualKey?}
-  const { theme, toggle } = useTheme()
+
   const finish = (n, extra) => { setDone((d) => ({ ...d, [n]: true })); if (extra) setKeyInfo(extra); setStep(n + 1) }
 
-  const LINES = {
-    1: '先拿到微信密钥，才收得到消息。',
-    2: '我在微信里叫什么？读哪些群？',
-    3: '最后：你私聊发的 cc 任务我转给 Mac。',
-  }
-
   return (
-    <div className="app onboarding">
-      <header className="topbar">
-        <span className="brand"><span className="brand-mark"><LogoGlyph /></span><span className="brand-name"><b>WEBOT</b><small>首次设置</small></span></span>
-        <div className="top-title" aria-hidden="true"><span className="latin">SETUP</span></div>
-        <div className="top-actions">
-          <button type="button" className="icon-btn" onClick={toggle} title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'} aria-label={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}>
-            {theme === 'dark' ? <Sun /> : <Moon />}
-          </button>
-        </div>
-      </header>
-      <nav className="rail" aria-label="设置步骤">
-        <div className="rail-head">
-          <SecDeco no="01" en="SETUP" small />
-          <span className="label" style={{ marginLeft: 4 }}>首次设置</span>
-          <span className="sec-rule" aria-hidden="true" />
-        </div>
-        <ol className="steps">
-          {STEPS.map((s) => {
-            const cur = s.id === step
-            const ok = done[s.id]
-            const reachable = s.id <= step || done[s.id - 1]
-            return (
-              <li key={s.id}>
-                <button type="button" className={`step${cur ? ' cur' : ''}${ok ? ' ok' : ''}`} disabled={!reachable} aria-current={cur ? 'step' : undefined} onClick={() => setStep(s.id)}>
-                  <span className="st-no num">{ok ? <Check weight="bold" /> : `0${s.id}`}</span>
-                  <span className="st-text"><b>{s.title}</b><small>{s.sub}</small></span>
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-        <div className="dock" aria-hidden="true">
-          <div className="linebox"><div className="lb-name">webot<span className="latin">SETUP</span></div><div className="lb-line">{LINES[step]}</div></div>
-          <div className="bay"><span className="ring" /><span className="skew" /><span className="skew-2" /><span className="vtext">WEBOT</span></div>
-          <div className="figure"><FigurePlaceholder /></div>
-          <span className="shadow" />
-          <span className="figure-tag">立绘待定</span>
-        </div>
-      </nav>
-      <main className="main">
-        <div className="main-scroll scroll">
-          <div className="page ob-page">
-            <header className="page-head">
-              <SecDeco no={`0${step + 1}`} en={STEPS[step - 1].en} />
-              <div className="ph-titles"><h1>{STEPS[step - 1].title}</h1><div className="ph-sub">第 {step} 步，共 {STEPS.length} 步 · {STEPS[step - 1].sub}</div></div>
-            </header>
-            {step === 1 && <StepKey onNext={(info) => finish(1, info)} />}
-            {step === 2 && <StepWechat keyInfo={keyInfo} onBack={() => setStep(1)} onNext={() => finish(2)} />}
-            {step === 3 && <StepRelay onBack={() => setStep(2)} onDone={onDone} />}
-          </div>
-        </div>
+    <div className="onboarding">
+      <aside>
+        <div className="brand">WeBot <small>首次设置</small></div>
+        {STEPS.map(s => <button key={s.id} className={step === s.id ? 'selected' : ''}
+          disabled={s.id > step && !done[s.id-1]} onClick={() => setStep(s.id)}>
+          {done[s.id] ? <Check /> : s.id} {s.title}
+        </button>)}
+      </aside>
+      <main>
+        <h1>{STEPS[step-1].title}</h1>
+        <p>第 {step} 步，共 3 步 · {STEPS[step-1].sub}</p>
+        {step === 1 && <StepKey onNext={info => finish(1, info)} />}
+        {step === 2 && <StepWechat keyInfo={keyInfo} onBack={() => setStep(1)} onNext={() => finish(2)} />}
+        {step === 3 && <StepRelay onBack={() => setStep(2)} onDone={onDone} />}
       </main>
     </div>
   )
@@ -223,7 +177,7 @@ function StepWechat({ keyInfo, onBack, onNext }) {
         <Field label="机器人的微信昵称" hint="机器人账号在微信里显示的名字，用来认出它自己发的消息">
           <TextInput value={name} onChange={setName} placeholder="例如 商务号" autoFocus />
         </Field>
-        <Field label="读取哪些群" hint="群消息只记录，机器人从不在群里说话（@ 它也不回）">
+        <Field label="读取哪些群" hint="按当前机器的授权范围选择">
           <div><Seg value={mode} onChange={setMode} options={[{ value: 'all', label: '所有群' }, { value: 'some', label: '只读这些群' }]} /></div>
         </Field>
         {mode === 'some' && <ChipsInput split={false} value={groups} onChange={setGroups} placeholder="输入群名（和微信里完全一致）后按回车，一次一个" />}
@@ -302,7 +256,7 @@ function StepRelay({ onBack, onDone }) {
         </div>
         <Field label="token" hint="Mac 来取任务时带的密码。复制下来，写进 Mac 的 ~/.claude-relay/token（只放这一行），不要发到聊天里" error={!tokenOk ? '至少 16 个字符' : ''}>
           <div className="input-wrap">
-            <TextInput value={token} onChange={setToken} mono />
+            <TextInput value={token} onChange={setToken} mono type="password" />
             <button type="button" className="btn" onClick={() => setToken(randomToken())}><Sparkle />重新生成</button>
             <button type="button" className="btn" onClick={copy}><Copy />复制</button>
           </div>
@@ -310,7 +264,7 @@ function StepRelay({ onBack, onDone }) {
         <Field label="端口" hint="Mac 连这台电脑的这个端口；Windows 防火墙要放行它（只放行局域网；Mac 不在同一个网络时用 Tailscale，再放行 100.64.0.0/10）" error={!portOk ? '1 到 65535 之间的整数' : ''}>
           <div style={{ width: 168 }}><TextInput value={port} onChange={setPort} mono /></div>
         </Field>
-        {err && <Note kind="need">{err}{written && <> 其余设置已经写好，可以先进控制台，在「中转代理」页里再改。</>}</Note>}
+        {err && <Note kind="need">{err}{written && <> 其余设置已经写好，可以先进控制台，在「本机设置」里核对。</>}</Note>}
       </div>
       <div className="card-foot">
         <button type="button" className="btn" onClick={onBack} disabled={busy || written}><ArrowLeft />上一步</button>

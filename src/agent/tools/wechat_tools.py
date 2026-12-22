@@ -23,7 +23,7 @@ from ..dossier import chat_belongs_to_account, is_linked
 from ..sendkind import (MAX_CHARS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGES, SendKind, assets_of, clean_text, file_entry, sheets_of,
                         split_messages)
 from ..settings import own_phones, return_address_of
-from ..words import looks_like_card
+from ..words import internal_file, looks_like_card, public_courier, without_paths
 from . import write_tools as W
 from .local_tools import IMAGE_EXTS
 
@@ -86,12 +86,13 @@ def _send(settings, ctx: Ctx, args: dict) -> ToolResult:
     if append is not None and not isinstance(append, bool):
         raise ToolError("append_return_address 只能是 true 或 false。")
     messages = split_messages(clean_text(args.get("text") if args.get("text") is not None else "", own_phones(settings)))
+    messages = [public_courier(m) for m in messages]
     files = _files(ctx, args.get("files"))
     if append:
         messages = _with_return_address(settings, messages)
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
-    return _file_send(settings, ctx, {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": bool(args.get("auto_ok"))})
+    return _file_send(settings, ctx, {"ref": ref, "messages": messages or [""], "files": files, "auto_ok": args.get("auto_ok") is True})
 
 
 def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
@@ -103,6 +104,7 @@ def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
     if not _REF.match(ref):
         raise ToolError("chat 写聊天的 ref（chat_list 给的那 12 位，或者这一轮开头给你的）。")
     messages = split_messages(clean_text(args.get("text") if args.get("text") is not None else "", own_phones(settings)))
+    messages = [public_courier(m) for m in messages]
     files = _files(ctx, args.get("files"))
     if not messages and not files:
         raise ToolError("没有要发的内容：text 和 files 至少写一样。")
@@ -129,6 +131,8 @@ def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
         payload["verified_waybill"] = bool(ctx.waybills and sorted(numbers) == sorted(ctx.waybills))
     warn_other = bool(ctx.focus and ctx.focus != ref)
     warn_not_hers = bool(ctx.by in ("ships", "sites") and not _hers(settings, ref, ctx.focus_account))
+    if ctx.delegated and (warn_other or warn_not_hers or seen.flagged):
+        raise ToolError("请先核实收件聊天、达人归属和附件质量，修正后再提议。")
     if warn_other or warn_not_hers or seen.flagged:
         payload["auto_ok"] = False
     lines = ([OTHER_CHAT] if warn_other else []) + ([NOT_HERS] if warn_not_hers else []) + pv.lines + seen.lines
@@ -157,6 +161,8 @@ def _notify_files(ctx: Ctx, value: Any) -> List[str]:
     assets = assets_of(ctx.settings)
     out: List[str] = []
     for v in dict.fromkeys(value):
+        if internal_file(v):
+            raise ToolError("短清单请直接发精炼文字，多款表请生成 .xlsx 或图片，不能发 .md、.txt 或 .json。")
         cand = Path(v.strip())
         if cand.is_absolute():
             try:
@@ -173,6 +179,8 @@ def _notify_files(ctx: Ctx, value: Any) -> List[str]:
                 out.append(str(real))
                 continue
         entry = file_entry(work_root, W._inside(ctx, v), None, False, assets)
+        if internal_file(entry["path"]):
+            raise ToolError("请直接发精炼文字，或生成 .xlsx 或图片。")
         out.append(str(work_root / entry["path"]))
     return out
 
@@ -180,6 +188,8 @@ def _notify_files(ctx: Ctx, value: Any) -> List[str]:
 def _notify(ctx: Ctx, args: dict) -> ToolResult:
     W._only(args, ("text", "files", "level"))
     level = args.get("level") if args.get("level") not in (None, "") else "need_decision"
+    if ctx.delegated and level == "need_decision" and not args.get("files"):
+        raise ToolError("全权托管中，未打扰店主。先用工具核实再决定，缺必要信息向对方追问。异常告警可用 info。")
     if level not in NOTIFY_LEVELS:
         raise ToolError("level 只能写 info（只是告诉他一声进展）或 need_decision（要他拍板；不写就是这个）。")
     text = args.get("text")
@@ -187,6 +197,11 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("text 要写，是要告诉店主的话。")
     if len(text) > NOTE_MAX:
         raise ToolError(f"太长了（最多 {NOTE_MAX} 个字）：只写他要定的那件事。")
+    if ctx.by == "look":
+        limit = getattr(ctx.settings, "notice_chars", 150)
+        text = re.sub(r"\n(或回[「“]?全对[」”]?)$", r"；\1", text.strip())
+        if len(text) > limit or len(text.splitlines()) > 4:
+            raise ToolError(f"请重写为最多 4 行、{limit} 字。只写结果、缺什么、一个下一步。不要拆发、复述确认卡或推荐未经核实的操作。")
     if looks_like_card(text):
         raise ToolError("别在话里写「确认卡」，也别写「执行 编号」「取消 编号」「#编号」这样的话：确认卡由程序自己列在你的话前面，批准只看那张卡，"
                         "店主看着卡片自己回。")
@@ -194,7 +209,7 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
     files = _notify_files(ctx, args.get("files"))
     seen = critic.gate(ctx, critic.files_of(ctx, files), to_creator=False)      # (P13: the operator gets reviewed files too)
-    text = text.strip() + ("\n" + "\n".join(seen.lines) if seen.lines else "")
+    text = without_paths(text.strip()) + ("\n" + "\n".join(seen.lines) if seen.lines else "")
     files = list(dict.fromkeys(files + [str(Path(ctx.workspace).resolve() / r) for r in seen.images]))[:MAX_FILES]
     if level == "info" and not seen.flagged:
         ctx.notify(text, files, "info")          # (a plain report: it holds no automatic work back)
@@ -266,7 +281,7 @@ def register(registry: Registry, settings) -> None:
     registry.add(Tool(
         "notify_operator",
         "只在后台看达人聊天或查发货时给店主发微信消息，用在只有他能答的问题或异常情况。正在和店主私聊对话时直接写最终回答即可，"
-        "不必调这个工具（除非要顺带发工作目录或对图单里的图）；不要把本机文件路径报给店主。text 要写清哪个聊天、哪位达人、要他定什么，"
+        "不必调这个工具（除非要顺带发工作目录或对图单里的图）；不要把本机文件路径报给店主。后台通知最多 4 行，写结果和一个要点，别列过程或重复群名，"
         "因为他的回答不会回到你这一轮；files 是要给他看的 outbox/ 成品（PPT、Excel、手卡图）或对图单图片。没事别打扰他：达人说「好的」「收到」不用告诉他。",
         {"type": "object", "properties": {
             "text": {"type": "string"}, "files": {"type": "array", "maxItems": MAX_FILES, "items": {"type": "string"}},

@@ -39,7 +39,7 @@ L0, L1, L2 = "L0", "L1", "L2"
 MODE_WORDS = {"manual": "关", "semi": "半自动", "full": "全自动"}
 RECEIPT_WORDS = {"realtime": "实时", "compact": "精简"}
 LEDGER_MAX = 200                        # silent successes kept for the next digest (the oldest go first)
-DIGEST_LINES = 30                       # ... and listed in one digest
+DIGEST_LINES = 4                       # ... and listed in one digest
 DONE_MARK, SCHEDULED_MARK, DIGEST_MARK = "【已自动办】", "【定时已发】", "【自动汇总】"
 ACTION_WORDS = {"dy.designated_commission": "已建定向佣金", "dy.channel_goods": "已建专属链接", "xhs.direct_plan": "已建小红书口令",
                 "wx.designated_commission": "已建微信小店定向计划", "wx.exclusive_price": "已建微信小店专属价"}
@@ -79,9 +79,9 @@ def _own(state: Any) -> Dict[str, Any]:
 
 def effective(settings: Any, state: Any) -> Dict[str, Any]:
     """``agent.autonomy`` with the operator's switches of ``watch.json`` over it (the mode, the quiet hours, the receipts).
-    ``receipt_mode`` nobody chose is ``compact`` in ``full`` and ``realtime`` otherwise (``semi`` reports as it always did)."""
+    ``receipt_mode`` nobody chose is compact in full or daily and ``realtime`` otherwise (``semi`` reports as it always did)."""
     cfg, own = autonomy_of(settings), _own(state)
-    mode = own.get("mode") if own.get("mode") in AUTONOMY_MODES else cfg["mode"]
+    mode = own.get("mode") if own.get("mode") in (*AUTONOMY_MODES, "daily") else cfg["mode"]
     quiet = dict(cfg["quiet_hours"])
     if isinstance(own.get("quiet_enabled"), bool):
         quiet["enabled"] = own["quiet_enabled"]
@@ -90,7 +90,7 @@ def effective(settings: Any, state: Any) -> Dict[str, Any]:
         quiet.update(start=scheduler.hhmm(start), end=scheduler.hhmm(end))
     written = autonomy_written(settings).get("receipt_mode")
     receipt = own.get("receipt") if own.get("receipt") in RECEIPT_MODES else (
-        written if written in RECEIPT_MODES and cfg["receipt_mode"] == written else ("compact" if mode == "full" else "realtime"))
+        written if written in RECEIPT_MODES and cfg["receipt_mode"] == written else ("compact" if mode in ("full", "daily") else "realtime"))
     return {**cfg, "mode": mode, "quiet_hours": quiet, "receipt_mode": receipt}
 
 
@@ -144,6 +144,8 @@ def _order_why(settings: Any, eff: dict, it: dict) -> str:
         return "loan"
     elif action != "jst.sample_order":
         return "order_kind"
+    if payload.get("manual_stock") or payload.get("recognition_only"):
+        return "sample_risk"
     if payload.get("replaces_samples"):
         return "sample_revision"
     if not sample["enabled"]:
@@ -322,7 +324,7 @@ def _policy(settings: Any, state: Any, items: List[dict], *, first_look: bool = 
         return Verdict(L2, False, "empty")
     eff = effective(settings, state)
     level = L1 if any(it.get("kind") != "send" for it in items) else L0
-    if eff["mode"] == "manual":
+    if eff["mode"] in ("manual", "daily"):
         return Verdict(L2, False, "manual")
     switches = (state.get("auto") if isinstance(state, dict) else None) or {}
     if eff["mode"] == "semi":
@@ -504,11 +506,11 @@ def status_text(settings: Any, state: dict, now: float, waiting: int = 0, deferr
     eff, own = effective(settings, state), _own(state)
     stats = own.get("stats") if isinstance(own.get("stats"), dict) else {}
     today = stats if stats.get("day") == _day(now) else {}
-    mode = {"manual": "关（每张卡都等你回「执行」）", "semi": "半自动（只自动发已转正且开关允许的常规回复和接话）",
+    mode = {"daily": "日常自动（仅本次运行，回「关闭日常自动」停止）", "manual": "关（每张卡都等你回「执行」）", "semi": "半自动（只自动发已转正且开关允许的常规回复和接话）",
             "full": "全自动（仅自动办已转正的标准动作，其余发确认卡）"}[eff["mode"]]
     receipt = "精简（成功的不逐条说，每 %d 分钟汇总一次）" % int(eff["digest_minutes"]) if eff["receipt_mode"] == "compact" else "实时（每办一件说一行）"
     return "\n".join([
-        f"当前：{status_line(state.get('auto') or {})}",
+        ("当前：私聊和群聊仅限日常回复" if eff["mode"] == "daily" else f"当前：{status_line(state.get('auto') or {})}"),
         f"托管模式：{mode}",
         quiet_text(settings, state, now),
         f"回执：{receipt}",
@@ -580,10 +582,19 @@ def digest_take(state: dict, now: float) -> str:
         return ""
     since = min(float(e.get("at") or now) for e in ledger)
     stamp = lambda at: time.strftime("%H:%M", time.localtime(float(at)))        # noqa: E731
-    lines = [f"{DIGEST_MARK}{scheduler.fmt_when(since)} 到 {stamp(now)} 自动办了 {len(ledger)} 件（都成功，不用你动）："]
+    done = sum(str(e.get("text") or "").startswith(DONE_MARK) for e in ledger)
+    title = f"{DIGEST_MARK}{scheduler.fmt_when(since)} 到 {stamp(now)} 自动办了 {done} 件"
+    lines = [title + (f"，另有 {len(ledger)-done} 条进展" if done != len(ledger) else "（都成功，不用你动）：")]
     for e in ledger[-DIGEST_LINES:]:
         text = str(e.get("text") or "")
-        lines.append(f"· {stamp(e.get('at') or now)} " + (text[len(DONE_MARK):] if text.startswith(DONE_MARK) else text))
+        if text.startswith(DONE_MARK):
+            text = text[len(DONE_MARK):]
+        else:
+            text = text.replace("助手说：", "", 1)
+            if len(text) > 58:
+                text = text[:40] + "…" + text[-16:]
+            text = "进展 · " + text
+        lines.append(f"· {stamp(e.get('at') or now)} " + text)
     if len(ledger) > DIGEST_LINES:
         lines.insert(1, f"（最早的 {len(ledger) - DIGEST_LINES} 件没列）")
     return "\n".join(lines)

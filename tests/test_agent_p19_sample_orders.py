@@ -269,7 +269,7 @@ def test_final_claim_rechecks_duplicate_after_another_item_was_settled(env, fake
     assert not ok and "#1 第 1 项" in why and len(fake.writes()) == 1
 
 
-def test_same_turn_qty_correction_is_manual_and_a_distinct_parcel_is_independent(env, fake):
+def test_same_turn_qty_correction_and_added_colour_require_one_new_approval(env, fake):
     ctx = context(env)
     order(env, ctx, SAMPLE)
     more = dict(SAMPLE, hats=[{"code": SAMPLE["hats"][0], "qty": 2}])
@@ -279,7 +279,13 @@ def test_same_turn_qty_correction_is_manual_and_a_distinct_parcel_is_independent
     env.proposals.operator_line("test", "执行 1 的 2", automatic=lambda *a: True)
     assert not fake.writes()
     assert not order(env, ctx, dict(SAMPLE, hats=[NINE["hats"][-1]])).error
-    assert env.state(2) == env.state(3) == "proposed"
+    assert env.state(2) == "stale" and env.state(3) == "proposed"
+    spec = json.loads((ctx.workspace / env.proposals._items(1)[2]["payload"]["spec"]).read_text("utf-8"))
+    assert spec["hats"] == [*more["hats"], {"code": SAMPLE["hats"][1]}, {"code": NINE["hats"][-1]}]
+    approve(env, "执行 1 的 2")
+    assert not fake.writes()
+    approve(env, "执行 1 的 3")
+    assert len(fake.writes()) == 1
 
 
 def test_an_unrelated_chat_reply_is_not_held_by_a_sample_elsewhere(env, fake, monkeypatch):
@@ -368,3 +374,44 @@ def test_reply_before_rediscovering_an_order_without_a_chat_reference(env, fake,
     sent = record_sends(env.proposals, monkeypatch)
     assert "#1 第 1 项" in approve(env, "执行 2")
     assert not sent and not fake.writes()
+
+
+def test_confirmed_collage_duplicates_keep_first_photo_and_cannot_expand_or_split(env, fake):
+    from src.agent import sheetseen
+    ctx = context(env)
+    names = ["photo1.jpg", "photo2.jpg", "photo3.jpg"]
+    for name in names:
+        (ctx.workspace / name).write_bytes(name.encode())
+    a, b = SAMPLE["hats"]
+    m = {"kind": "sample", "pictures": dict(zip("123", names)),
+         "shas": {n: sheetseen.file_sha(ctx.workspace / f) for n, f in zip("123", names)},
+         "groups": {n: {"A": {"code": c}} for n, c in zip("123", [a, b, a])}, "best": dict.fromkeys("123", "A")}
+    ctx.sample_selection = {"map": m, "picks": "all"}
+    for hats in ([a], [a, b, NINE["hats"][-1]], [dict(code=a, photo=names[1]), b]):
+        assert order(env, ctx, dict(SAMPLE, hats=hats)).error
+    assert not order(env, ctx, dict(SAMPLE, hats=[b, a, a])).error
+    spec = json.loads(spec_of(env)[1].read_text("utf-8"))
+    assert spec["hats"] == [dict(code=a, photo=names[0]), dict(code=b, photo=names[1])]
+    assert not fake.writes()
+
+
+@pytest.mark.parametrize("flag", ["manual_stock", "recognition_only", "create-again"])
+def test_even_delegation_cannot_claim_owner_only_sample(env, fake, monkeypatch, flag):
+    from src.agent import watch_instance
+    from src.agent.delegation import OwnerApproval
+    real = P.OrderKind.preview
+
+    def preview(self, *args, **kwargs):
+        pv = real(self, *args, **kwargs)
+        if flag != "create-again":
+            pv.payload[flag] = True
+        return pv
+
+    monkeypatch.setattr(P.OrderKind, "preview", preview)
+    monkeypatch.setattr(watch_instance, "grant", lambda: "demo")
+    assert not order(env, context(env), dict(SAMPLE, again=flag == "create-again")).error
+    grant = OwnerApproval("demo", env.proposals._items(1))
+    verdict = env.proposals.operator_line("test", "执行 1", automatic=grant)
+    assert not fake.writes() and env.state() == "proposed", verdict
+    approve(env, "执行 1")
+    assert len(fake.writes()) == 1

@@ -76,6 +76,12 @@ def signals(tool: Any, args: Any, text: Any, error: bool = False) -> Dict[str, s
     text, asked = str(text or ""), platform_of_tool(tool, args)
     if not asked and str(tool or "") not in PLATFORM_TOOLS:
         return {}
+    # Tiering reads the ERP and a local dossier, not the selection site.
+    # In particular, words from the appended dossier are not health signals.
+    if tool == "site_tier_check":
+        if error and (_UNREACHABLE.search(text) or LOGIN.search(text)):
+            return {"jst": " ".join(text.split())[:WHY_MAX]}
+        return {}
     out: Dict[str, str] = {}
     for line in text.splitlines():
         if LOGIN.search(line):
@@ -85,7 +91,6 @@ def signals(tool: Any, args: Any, text: Any, error: bool = False) -> Dict[str, s
     if out:
         return out
     if asked == "site" and error and _UNREACHABLE.search(text):
-        # A site tool that reads 聚水潭 itself (site_tier_check) and could not reach it: 聚水潭 is down, not the site (P11).
         lines = [line for line in text.splitlines() if _UNREACHABLE.search(line)]
         platform = next((p for p in (platform_in(line) for line in lines) if p), "") or platform_in(text) or "site"
         return {platform: " ".join(text.split())[:WHY_MAX]}
@@ -264,7 +269,7 @@ class PlatformHealth:
 
 
 def alert_text(platform: str, why: str = "", label: str = "", hours: float = 2.0, cap: float = 0.0,
-               quiet_hours: bool = False, overnight: bool = False) -> str:
+               quiet_hours: bool = False, overnight: bool = False, clean: bool = False) -> str:
     """The one line the operator gets when a platform went down (code's words).  ``hours``: until it is told again;
     ``cap`` (2026-12-16): the longest window while it lasts; ``quiet_hours``: nothing is said inside them; ``overnight``:
     the alert owed since the quiet hours (it went down in them and is still down)."""
@@ -272,6 +277,9 @@ def alert_text(platform: str, why: str = "", label: str = "", hours: float = 2.0
     seen = "（静默时段里掉的，到现在还没恢复）" if overnight else f"（看{label}时发现的）" if label else ""
     lost = bool(LOGIN.search(why))                     # (what it said decides: a lost login, or no answer at all)
     unreachable = not lost and (platform == "site" or bool(_UNREACHABLE.search(why)))
+    if clean:
+        hint = "请检查网站和网络" if platform == "site" else "请重新登录" if lost else "请检查调试 Chrome 和网络"
+        return f"⚠️ {name}掉线（{hint}），恢复后会自动续办"
     how = "连不上了" if unreachable else "登录掉了"
     fix = ("请看一下网站和网络；" if platform == "site" else "请看一下网络和调试 Chrome；" if unreachable
            else "请在调试 Chrome 里重新登录；")

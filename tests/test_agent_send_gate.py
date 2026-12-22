@@ -305,6 +305,85 @@ def test_the_same_send_id_is_never_sent_twice(d):
     assert len(d.sent) == 1 and d.status("s1")[1]["status"] == "sent"
 
 
+@pytest.mark.parametrize("path", [
+    "/relay/send", "/relay/send/uploads?name=x", "/relay/notify", "/relay/jobs/7/heartbeat",
+    "/relay/jobs/7/outfiles?name=x", "/relay/jobs/7/operator-files?name=x", "/relay/unknown",
+])
+@pytest.mark.parametrize("authorization", ["", "Bearer wrong"])
+def test_bad_token_post_drains_before_401_without_dispatch(path, authorization):
+    handler = object.__new__(_RelayHandler)
+    handler.command, handler.path, handler.token = "POST", path, TOKEN.encode()
+    handler.client_address = ("127.0.0.1", 1)
+    handler.headers = {"Content-Length": "3"}
+    if authorization:
+        handler.headers["Authorization"] = authorization
+    handler.rfile = BytesIO(b"abcNEXT")
+    handler._body = lambda: pytest.fail("untrusted JSON must not be decoded")
+    replies, deadlines = [], []
+    handler.connection = SimpleNamespace(settimeout=deadlines.append)
+    handler._json = lambda status, result: replies.append((status, result, handler.rfile.tell()))
+    handler.do_POST()
+    assert replies == [(401, {"error": "unauthorized"}, 3)]
+    assert handler.close_connection and deadlines and 0 < deadlines[0] <= 1
+    assert handler.rfile.read() == b"NEXT"
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+def test_bad_token_without_post_does_not_read_a_body(method):
+    handler = object.__new__(_RelayHandler)
+    handler.command, handler.path = method, "/relay/send"
+    handler.client_address = ("127.0.0.1", 1)
+    handler.headers = {"Content-Length": "3"}
+    handler._discard_short_post = lambda: pytest.fail("not a POST")
+    replies = []
+    handler._json = lambda status, result: replies.append(status)
+    assert not handler._authorized() and replies == [401]
+
+
+def test_unauthorized_send_with_split_json_returns_complete_401(d):
+    import http.client
+    import time
+    body = json.dumps({"send_id": "denied", "ref": d.ref(), "text": "test"}).encode()
+    conn = http.client.HTTPConnection(*d.server.server_address[:2], timeout=5)
+    try:
+        conn.putrequest("POST", "/relay/send")
+        conn.putheader("Authorization", "Bearer wrong")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body[:1])
+        time.sleep(.04)
+        conn.send(body[1:])
+        response = conn.getresponse()
+        assert response.status == 401 and json.loads(response.read()) == {"error": "unauthorized"}
+    finally:
+        conn.close()
+    assert d.status("denied")[0] == 404 and not d.sent
+
+
+@pytest.mark.parametrize("action", ["outfiles", "operator-files"])
+@pytest.mark.parametrize("case,expected", [("unnamed", 400), ("missing", 404), ("already_read", 404), ("disk_error", 400)])
+def test_job_file_refusal_drains_only_before_reading(action, case, expected):
+    def store(job_id, name, read, length):
+        if case == "disk_error":
+            raise OSError("cannot open file")
+        if case == "already_read":
+            assert read(length) == b"abc"
+        return None
+
+    handler = object.__new__(_RelayHandler)
+    handler.command, handler.token = "POST", TOKEN.encode()
+    handler.path = f"/relay/jobs/7/{action}" + ("" if case == "unnamed" else "?name=x")
+    handler.relay = SimpleNamespace(outfile=store, operator_file=store)
+    handler.headers = {"Authorization": "Bearer " + TOKEN, "Content-Length": "3"}
+    handler.rfile = BytesIO(b"abcNEXT")
+    handler.connection = SimpleNamespace(settimeout=lambda t: None)
+    replies = []
+    handler._json = lambda status, result: replies.append((status, handler.rfile.tell()))
+    handler.do_POST()
+    assert replies == [(expected, 3)] and handler.close_connection
+    assert handler.rfile.read() == b"NEXT"
+
+
 def test_what_is_refused_and_how(d):
     ref = d.ref()
     cases = [
@@ -679,6 +758,106 @@ def test_an_upload_over_the_cap_or_without_a_name_or_a_body_is_refused(d, monkey
     assert d.call("/relay/send/uploads?name=a.png", data=b"abc", token="wrong")[0] == 401
     folders = list((d.tmp_path / "data" / "agent_send_uploads").iterdir())
     assert len(folders) == 1                                                       # (the refused ones left nothing)
+
+
+@pytest.mark.parametrize("case,expected", [("unnamed", 400), ("cap", 413), ("full", 429), ("token", 401)])
+def test_early_upload_refusal_consumes_only_the_declared_short_body(d, monkeypatch, case, expected):
+    if case == "cap":
+        monkeypatch.setattr(door, "MAX_UPLOAD_BYTES", 2)
+    if case == "full":
+        monkeypatch.setattr(door, "PENDING_UPLOADS_MAX", 0)
+    handler = object.__new__(_RelayHandler)
+    handler.relay, handler.command, handler.token = d.relay, "POST", TOKEN.encode()
+    handler.path = door.UPLOAD_PATH + ("" if case == "unnamed" else "?name=test.png")
+    handler.client_address = ("127.0.0.1", 1)
+    handler.close_connection = False
+    token = "wrong" if case == "token" else TOKEN
+    handler.headers = {"Authorization": "Bearer " + token, "Content-Length": "3"}
+    handler.rfile = BytesIO(b"abcNEXT")
+    deadlines, replies = [], []
+    handler.connection = SimpleNamespace(settimeout=deadlines.append)
+    handler._json = lambda status, result: replies.append((status, handler.rfile.tell()))
+    handler.do_POST()
+    assert replies == [(expected, 3)]
+    assert handler.close_connection and any(t and 0 < t <= 1 for t in deadlines)
+    assert handler.rfile.read() == b"NEXT"
+    assert d.relay.agent_send._reserved == [0, 0] and not d.sent
+    assert not list(d.relay.agent_send._files.rglob("*"))
+
+
+def test_upload_without_name_with_split_body_returns_complete_json(d):
+    import http.client
+    import time
+    host, port = d.server.server_address[:2]
+    conn = http.client.HTTPConnection(host, port, timeout=5)
+    try:
+        conn.putrequest("POST", door.UPLOAD_PATH)
+        conn.putheader("Authorization", "Bearer " + TOKEN)
+        conn.putheader("Content-Length", "3")
+        conn.endheaders(b"a")
+        time.sleep(.04)
+        conn.send(b"bc")
+        response = conn.getresponse()
+        assert response.status == 400 and "name" in json.loads(response.read())["why"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("headers", [
+    {}, {"Content-Length": "0"}, {"Content-Length": "-1"}, {"Content-Length": "+3"},
+    {"Content-Length": str(MAX_BODY_BYTES + 1)}, {"Content-Length": "3", "Transfer-Encoding": "chunked"},
+    {"Content-Length": "3,3"},
+])
+def test_refusal_never_drains_ambiguous_or_unbounded_input(headers):
+    handler = object.__new__(_RelayHandler)
+    handler.headers = headers
+    handler.rfile = BytesIO(b"abc")
+    handler._discard_short_post()
+    assert handler.close_connection and handler.rfile.tell() == 0
+
+
+def test_short_body_drain_has_a_total_budget_and_stops_at_eof(monkeypatch):
+    from src.relay import http
+    handler = object.__new__(_RelayHandler)
+    handler.headers = {"Content-Length": "4"}
+    timeouts = []
+    handler.connection = SimpleNamespace(settimeout=timeouts.append)
+    times = iter([10., 10., 10.75, 11.01])
+    monkeypatch.setattr(http, "time", SimpleNamespace(monotonic=lambda: next(times)))
+    handler.rfile = SimpleNamespace(read1=lambda n: b"x")
+    handler._discard_short_post()
+    assert timeouts == [1., .25]
+    times = iter([10., 10.])
+    handler.rfile = BytesIO()
+    handler._discard_short_post()
+    assert timeouts[-1] == 1.
+
+
+def test_refusal_ignores_duplicate_lengths():
+    from http.client import HTTPMessage
+    handler = object.__new__(_RelayHandler)
+    handler.headers = HTTPMessage()
+    handler.headers["Content-Length"] = "3"
+    handler.headers["Content-Length"] = "4"
+    handler.rfile = BytesIO(b"abc")
+    handler._discard_short_post()
+    assert handler.close_connection and handler.rfile.tell() == 0
+
+
+def test_incomplete_upload_does_not_try_to_drain_again(d):
+    handler = object.__new__(_RelayHandler)
+    handler.relay = d.relay
+    handler.client_address = ("127.0.0.1", 1)
+    handler.headers = {"Content-Length": "5"}
+    handler.connection = SimpleNamespace(settimeout=lambda seconds: None)
+    handler.rfile = BytesIO(b"part")
+    handler._discard_short_post = lambda: pytest.fail("an incomplete upload must not be read again")
+    replies = []
+    handler._json = lambda status, result: replies.append((status, result["error"]))
+    handler._agent_upload("name=test.png")
+    assert replies == [(400, "incomplete upload")] and handler.close_connection
+    assert d.relay.agent_send._reserved == [0, 0]
+    assert not list(d.relay.agent_send._files.rglob("*"))
 
 
 def test_a_file_name_cannot_leave_the_upload_folder_and_keeps_its_extension(d):

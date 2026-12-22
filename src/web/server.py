@@ -28,10 +28,31 @@ from src.config import _decode_wechat_groups
 logger = logging.getLogger(__name__)
 
 import sys as _sys
-if getattr(_sys, "frozen", False):
-    UI_DIR = (Path(_sys._MEIPASS) / "ui" / "dist").resolve()
-else:
-    UI_DIR = (Path(__file__).resolve().parent.parent.parent / "ui" / "dist").resolve()
+from . import agent_api
+from .agent_supervisor import Supervisor, read, ui_dir
+
+_APP_ROOT = Path(_sys.executable).resolve().parent if getattr(_sys, "frozen", False) else Path(__file__).resolve().parents[2]
+_agent = Supervisor(_APP_ROOT, os.environ.get("CLAUDE_RELAY_HOME") or Path.home() / ".claude-relay",
+                    lambda: _start_bot_in_thread())
+UI_DIR = ui_dir(_APP_ROOT, _agent.repo, getattr(_sys, "_MEIPASS", None))
+_bound = threading.Event()
+_gateway_start_lock = threading.Lock()
+
+
+def start_desktop_agent(onboarded):
+    auto = onboarded and read(_agent.launcher).get("auto_start_agent", True) is True
+    _agent.run(auto=auto)
+
+
+def close_desktop():
+    if not _agent.stop(closing=True):
+        return False
+    signal_shutdown()
+    if _bot_control.is_running():
+        _stop_bot()
+    return True
+
+
 def _messages_table_exists(conn) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'"
@@ -1441,6 +1462,11 @@ def _stop_bot():
 
 
 def _start_bot_in_thread():
+    with _gateway_start_lock:
+        return _launch_gateway()
+
+
+def _launch_gateway():
     """Start the bot in a new daemon thread. Call from API handler."""
     if _bot_control.is_running():
         return {"ok": False, "error": "Bot is already running"}
@@ -1609,6 +1635,8 @@ class _UIHandler(SimpleHTTPRequestHandler):
         if not self._request_origin_ok():
             self._forbid_cross_origin()
             return
+        if self.path.startswith("/api/agent/"):
+            return agent_api.handle(self, _agent)
         # Only delegate specific API paths; return 405 for unknown POST paths
         if self.path in ("/api/config", "/api/config/import", "/api/start", "/api/stop",
                          "/api/onboarding/reset",
@@ -1631,6 +1659,8 @@ class _UIHandler(SimpleHTTPRequestHandler):
         if not self._request_origin_ok():
             self._forbid_cross_origin()
             return
+        if self.path.startswith("/api/agent/"):
+            return agent_api.handle(self, _agent)
         # do_POST delegates here, so ``command`` tells a real GET from a POST.
         if self.command != "POST" and self.path.split("?", 1)[0] in _POST_ONLY_PATHS:
             self._method_not_allowed()
@@ -1879,6 +1909,8 @@ class _UIHandler(SimpleHTTPRequestHandler):
 
         # ── API: Stop bot ─────────────────────────────────────────────
         if self.path == "/api/stop":
+            if _agent.child or _agent.wanted:
+                return self._send_plain_json(409, {"ok": False, "error": "请先停止托管助手"})
             _stop_bot()
             self.send_json({"ok": True})
             return
@@ -2666,6 +2698,7 @@ def _run_server(host, port):
         logger.error("Failed to bind web server on %s:%s: %s", host, port, e)
         update_status(running=False, error=f"端口 {port} 被占用或无权绑定: {e}")
         return
+    _bound.set()
     server.daemon_threads = True  # HTTP handlers won't block exit
     logger.info("Web UI: http://%s:%s", host, port)
     try:

@@ -34,24 +34,19 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from . import settings as agent_settings
+from .creator_fields import ACCOUNTS, LABELS, OPEN_KINDS, RANK, VERIFIED, fact_detail as _detail
 
-ACCOUNTS = ("dy_no", "dy_uid", "xhs_no", "wx_id", "ks_no")
 FREE = ("receiver_at", "promise", "todo", "prefers", "note")
-LABELS = {"dy_no": "抖音号", "dy_uid": "抖音 UID", "xhs_no": "小红书号", "wx_id": "视频号带货 ID", "ks_no": "快手号",
-          "receiver_at": "收货信息在", "promise": "承诺", "todo": "待办", "prefers": "偏好", "note": "备注"}
 STATES = ("heard", "checked", "confirmed", "rejected")
 STATE_WORDS = {"heard": "聊天里说过、还没核", "checked": "查到过", "confirmed": "店主确认过", "rejected": "店主说不是她的"}
-RANK = {"rejected": 0, "heard": 1, "checked": 2, "confirmed": 3}
 WHO = ("她", "她那边的人", "老板", "我们", "店主")
 IMPORT_WHO = "旧系统"                       # only the one-time import writes this (the tools offer the five above)
 WHO_WORDS = {"她": "她说的", "她那边的人": "她那边的人说的", "老板": "老板说的", "我们": "我们记的", "店主": "店主说的", "旧系统": "旧系统记的"}
 HISTORY_KINDS = ("sample_order", "return", "link", "koulin", "commission", "live", "other")
 CHAT_KINDS = {"private": "私聊", "group": "群"}
 DEFAULT_ROLE = {"private": "她本人的私聊", "group": "她的群"}
-OPEN_KINDS = ("promise", "todo")
 READ_LINES = 80
 TWO = "有两个，用之前要问清"
-VERIFIED = {"jst_exact": "聚水潭精确命中唯一有效账号", "operator_confirmed": "店主确认"}   # (P11: her main UID, and who said so)
 SHIP_NOTE_MAX = 300                          # (P11: the words the operator wants sent with her next waybill)
 SHIP_NOTE_DAYS = 14.0
 
@@ -283,15 +278,6 @@ def day(at: Optional[float]) -> str:
         return time.strftime("%Y-%m-%d", time.localtime(float(at)))
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
-
-
-def _detail(row: Any) -> dict:
-    """A fact's ``detail`` JSON as a dict ({} when it is not one)."""
-    try:
-        value = json.loads(row["detail"] or "{}")
-    except (TypeError, ValueError, KeyError, IndexError):
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 def _line(value: Any, what: str, limit: int) -> str:

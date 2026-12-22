@@ -106,7 +106,8 @@ def test_a_scrubbed_only_reply_is_replaced_by_a_code_written_pending_card_summar
 
 
 def test_every_message_with_a_models_words_starts_with_the_mark_even_when_cut_in_parts(d):
-    d.client.replies += [rep("", ("notify_operator", {"text": "\n".join(f"第 {i} 行 " + "字" * 100 for i in range(30))})), rep("好")]
+    d.settings.notice_chars = 4000  # Exercise the splitter even with the four-line limit.
+    d.client.replies += [rep("", ("notify_operator", {"text": "\n".join(f"第 {i} 行 " + "字" * 900 for i in range(4))})), rep("好")]
     d.look()
     told = d.told()
     assert len(told) >= 3 and all(t.startswith(M) and len(t) <= 1400 for t in told)

@@ -371,6 +371,9 @@ def picture(bot: Bot, pictures: Pictures, ref: str, message_id: str) -> str:
         except (ValueError, UnicodeDecodeError):
             body = {}
         return "图片没拿到：" + refusal(status, body if isinstance(body, dict) else {})
+    if hasattr(pictures, "save_message"):
+        return pictures.save_message(message_id, data, str(headers.get("Content-Type") or ""),
+                                     str(headers.get("X-Relay-Picture") or ""))
     return f"图片：{pictures.save(data, str(headers.get('Content-Type') or ''))}"
 
 
@@ -404,6 +407,9 @@ def record_picture(bot: Bot, pictures: Pictures, ref: str, message_id: str, pic:
         bot.pictures_down = e.said
         return "图片没拿到：" + e.said, None
     if status == 200 and data:
+        if hasattr(pictures, "save_message"):
+            return pictures.save_message(f"record:{message_id}:{pic}", data, str(headers.get("Content-Type") or ""),
+                                         str(headers.get("X-Relay-Picture") or "")), None
         return f"图片：{pictures.save(data, str(headers.get('Content-Type') or ''))}", None
     try:
         body = json.loads(data.decode("utf-8")) if data else {}

@@ -505,3 +505,15 @@ def test_jst_cli_is_read_only_and_pinned(d, monkeypatch):
     with pytest.raises(ValueError):
         reader.returns()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("hours,words", [(48, TRY), (14*24, BACK)])
+def test_new_verified_followup_under_native_owner_grant(d, monkeypatch, hours, words):
+    from src.agent import watch_instance
+    monkeypatch.setattr(watch_instance, "grant", lambda: "a"*32)
+    ship(d)
+    after(d, hours)
+    assert d.relay.sends_to(HER) == [words], (d.told(), d.logs)
+    assert not d.proposals.waiting()
+    after(d, 1)
+    assert d.relay.sends_to(HER) == [words]

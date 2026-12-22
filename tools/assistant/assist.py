@@ -117,6 +117,8 @@ def _load(name: str, path: Path):
 
 
 hat_refresh = _load("webot_assistant_hat_refresh", Path(__file__).with_name("hat_refresh.py"))
+sample_goods = _load("webot_assistant_sample_goods", Path(__file__).with_name("sample_goods.py"))
+sample_pages = _load("webot_assistant_sample_pages", Path(__file__).with_name("sample_pages.py"))
 worker = _load("webot_assistant_worker", WORKER_FILE)
 platforms = worker.platforms              # src/prm/platforms.py, as the worker loaded it (None: not there)
 draft_context = worker.draft_context      # tools/claude_relay/draft_context.py
@@ -503,8 +505,8 @@ def jst_read(env: dict, words: list, timeout: Optional[float] = None, command: s
     run = platforms.run_cli(argv, cfg["dirs"]["jst"], timeout=timeout or cfg.get("preview_timeout_sec", 300),
                             env=platforms.cli_env(cfg), interruptible=True)
     data = platforms.parse_json(run.stdout)
-    if run.exit_code == 0 and isinstance(data, dict) and (isinstance(data.get("rows"), list)
-                                                         or isinstance(data.get("skus"), list)):
+    if (run.exit_code == 0 and not run.error and not run.stopped and isinstance(data, dict)
+            and (isinstance(data.get("rows"), list) or isinstance(data.get("skus"), list))):
         return data
     if run.error:
         raise Refused(f"聚水潭命令行起不来（{run.error}）")
@@ -531,29 +533,25 @@ def company_rows(env: dict, now: float, sleep: Callable[[float], None] = time.sl
     creator), page after page (COMPANY_PAGES at most, GAP_SEC apart) until they reach back RECENT_DAYS; an empty first
     page is asked once more; not reaching back that far, or empty: ``Refused`` (never read as 「none of hers」)."""
     rows: list = []
+    scan = sample_pages.Pages(platforms.jst_time, Refused)
     for page in range(1, COMPANY_PAGES + 1):
         if page > 1:
             sleep(GAP_SEC)
         words = [f"--page={page}", f"--page-size={MINE_PAGE}"]
+        reads_left(env)
         data = jst_read(env, words)
-        if page == 1 and not data.get("rows"):
+        if page == 1 and data.get("rows") == []:
             sleep(EMPTY_RETRY_SEC)
+            reads_left(env)
             data = jst_read(env, words)
             if not data.get("rows"):
-                raise Refused("聚水潭给的寄样单列表是空的（多半是调得太快了）：看不出她最近有没有单，过一分钟再试")
-        page_rows = data.get("rows")
-        if (not isinstance(page_rows, list) or not page_rows or not all(isinstance(r, dict) for r in page_rows)
-                or not isinstance(data.get("hasNext"), bool)):
-            raise Refused("聚水潭公司寄样单分页不完整，请先核对")
-        rows += page_rows
-        if (not data["hasNext"] and isinstance(data.get("total"), int) and data["total"] > len(rows)):
-            raise Refused("聚水潭寄样单总数与分页不符，请先核对")
-        times = [platforms.jst_time(r.get("applyTime")) for r in page_rows]
-        times = [t for t in times if t is not None]
-        if not data.get("hasNext") or (times and min(times) < now - RECENT_DAYS * 86400):
+                raise Refused("聚水潭给的寄样单列表是空的：看不出她最近有没有单，请核实")
+        done = scan.add(data, now - RECENT_DAYS * 86400)
+        rows.extend(data["rows"])
+        if done:
             return rows
-    raise Refused(f"聚水潭最近 {RECENT_DAYS} 天的寄样单超过 {COMPANY_PAGES * MINE_PAGE} 张，看不全她有没有单：请店主到聚水潭"
-                  "寄样管理按她的号查一下")
+    raise Refused(f"公司寄样单已达 {COMPANY_PAGES} 页读取上限（{scan.seen}/{scan.total} 张），"
+                  f"无法确认最近 {RECENT_DAYS} 天完整，请核实原单")
 
 
 def entry_of(row: dict, full: bool = False) -> Optional[dict]:
@@ -887,6 +885,7 @@ def her_orders(env: dict, wants: list, days: int, pages: int, now: float,
     folded = [w.casefold() for w in wants]
     cutoff = now - days * 86400
     out = {"rows": [], "close": set(), "pages": 0, "seen": 0, "oldest": None, "complete": False, "stop": ""}
+    scan = sample_pages.Pages(platforms.jst_time, Refused)
     for page in range(1, pages + 1):
         words = [f"--page={page}", f"--page-size={MINE_PAGE}"]
         try:
@@ -900,6 +899,7 @@ def her_orders(env: dict, wants: list, days: int, pages: int, now: float,
                 data = locked(env, lambda: jst_read(env, words))
                 if not data.get("rows"):
                     raise Refused("聚水潭给的寄样单列表是空的（多半是调得太快了）：不能当成「她一张都没有」，过一分钟再查")
+            done = scan.add(data, cutoff)
         except Refused as e:
             if page == 1:
                 raise
@@ -913,15 +913,13 @@ def her_orders(env: dict, wants: list, days: int, pages: int, now: float,
                 out["rows"].append(row)
             elif nick and any(len(w) >= 2 and w in nick.casefold() for w in folded):
                 out["close"].add(nick)
-        times = [t for t in (platforms.jst_time(r.get("applyTime")) for r in rows) if t is not None]
-        if times:
-            out["oldest"] = min(times) if out["oldest"] is None else min(out["oldest"], min(times))
-        if not data.get("hasNext") or not rows:
+        out["oldest"] = scan.oldest
+        if done:
             out["complete"] = True
             return out
-        if times and min(times) < cutoff:
-            out["complete"] = True
-            return out
+    if scan.repair:
+        out["stop"] = f"翻页标志提前结束，达到 {pages} 页上限，只核对了 {scan.seen}/{scan.total} 张"
+        return out
     out["stop"] = (f"读了 {pages} 页（{out['seen']} 张）还没读到 {days} 天以前：更早的单这次没看"
                    f"（要看更早的：加 --pages {min(HER_PAGES_MAX, pages * 2)}，最多 {HER_PAGES_MAX}）")
     return out
@@ -1066,42 +1064,8 @@ def her_return_rows(env: dict, wants: list, entries: list) -> tuple:
 
 
 def still_out(entries: list, returns: list, back: list) -> dict:
-    """Her pieces still out: every order of hers that went out (``draft_context.SENT_STATES``), oldest first, each item's
-    pieces sent less the ones the warehouse got back (her 退样单's items, by code) less the ones said back this time
-    (``back``: codes, once a piece).  ``{"orders": [{"entry", "out", "items": [{"item", "sent", "got", "back", "left"}]}],
-    "left", "got_extra", "back_extra", "shared"}``."""
-    got: dict = {}
-    for row in returns:
-        for item in row.get("items") or []:
-            code = str((item or {}).get("itemCode") or "").strip().upper() if isinstance(item, dict) else ""
-            count = item.get("count") if isinstance(item, dict) else None
-            if code:
-                got[code] = got.get(code, 0) + (count if isinstance(count, int) and not isinstance(count, bool)
-                                                and count > 0 else 1)
-    now: dict = {}
-    for code in back:
-        now[code] = now.get(code, 0) + 1
-    left_got, left_now, orders, holders = dict(got), dict(now), [], {}
-    for entry in sorted(entries, key=lambda e: e.get("applied_at") or 0):
-        went = entry.get("status") in draft_context.SENT_STATES
-        items = []
-        for item in entry.get("items") or []:
-            code = str(item.get("code") or "").upper()
-            sent = item.get("sent") if isinstance(item.get("sent"), int) else item.get("count")
-            sent = sent if went and isinstance(sent, int) and sent > 0 else 0
-            g = min(sent, left_got.get(code, 0)) if code else 0
-            b = min(sent - g, left_now.get(code, 0)) if code else 0
-            if code:
-                left_got[code] = left_got.get(code, 0) - g
-                left_now[code] = left_now.get(code, 0) - b
-                if sent:
-                    holders[code] = holders.get(code, 0) + 1
-            items.append({"item": item, "sent": sent, "got": g, "back": b, "left": sent - g - b})
-        orders.append({"entry": entry, "out": went, "items": items})
-    shared = sorted(c for c, n in holders.items() if n > 1 and (got.get(c) or now.get(c)))
-    return {"orders": orders[::-1], "left": sum(i["left"] for o in orders for i in o["items"]),
-            "got_extra": {c: n for c, n in left_got.items() if n > 0},
-            "back_extra": {c: n for c, n in left_now.items() if n > 0}, "shared": shared}
+    balance = _load("webot_assistant_sample_balance", Path(__file__).with_name("sample_balance.py"))
+    return balance.still_out(entries, returns, back, draft_context.SENT_STATES)
 
 
 def still_out_lines(result: dict, returns: Optional[list], why: str) -> list:
@@ -1308,6 +1272,8 @@ def cmd_return_match(env: dict, args) -> int:
     pictures, bad = [], []
     for given in args.pictures:
         path, why = picture_in(work, given, work, "工作目录")
+        if path is not None:
+            check_detail(env, path)
         if path is None:
             bad.append(f"「{given}」{why}，不认")
         else:
@@ -1826,6 +1792,18 @@ def note_pictures(folder: Path) -> None:
         write_private(path, made)
 
 
+def cached_originals(now):
+    """Called under numbers_lock. The lookup and the picture folders share a lifetime."""
+    index = scratch() / "chat-originals.json"
+    previous, _ = read_json(index)
+    kept = {k: v for k, v in (previous or {}).items() if isinstance(v, dict)
+            and isinstance(v.get("at"), (int, float))
+            and 0 <= now - v["at"] < CHAT_PICTURES_KEEP_DAYS * 86400}
+    if previous and len(previous) != len(kept):
+        write_private(index, kept)
+    return index, kept
+
+
 def prune_chat_files(now: float) -> None:
     """The placeholders past their life (numbers.json); the picture folders chat reads made, CHAT_PICTURES_KEEP_DAYS
     after (their pictures NN.ext and the pieces `cut` made of them, NN-切-N.jpg, and the folder when nothing else is
@@ -1843,6 +1821,7 @@ def prune_chat_files(now: float) -> None:
     try:
         lock = numbers_lock()
         with lock:
+            cached_originals(now)
             numbers = Numbers.read(now)
             if numbers.changed:
                 numbers.save()
@@ -1911,6 +1890,36 @@ class Pictures:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         return path.relative_to(self.base).as_posix() if self.base is not None else path.as_posix()
+
+    def save_message(self, message_id, data, content_type, version):
+        """A re-read can return a thumbnail of the same WeChat message. Never demote an original."""
+        if version not in ("original", "thumbnail"):
+            return "图片：" + self.save(data, content_type)
+        usable = (self.ref != "chat" and message_id and (Path.cwd() / WORK_PICTURES).is_dir())
+        if version == "original":
+            saved = self.save(data, content_type)
+        if usable:
+            key = hashlib.sha256((self.ref + ":" + message_id).encode()).hexdigest()
+            try:
+                with numbers_lock():
+                    now = time.time()
+                    index, kept = cached_originals(now)
+                    if version == "original":
+                        kept[key] = dict(at=now, path=saved, sha=hashlib.sha256(data).hexdigest())
+                        write_private(index, kept)
+                    elif key in kept:
+                        row = kept[key]
+                        root = (Path.cwd() / WORK_PICTURES).resolve()
+                        path = Path(row["path"]).resolve(strict=True)
+                        if (path.parent.parent == root and path.parent.name.startswith(self.ref + "-")
+                                and _PICS_FOLDER.fullmatch(path.parent.name) and _PICTURE_FILE.fullmatch(path.name)
+                                and file_sha(path) == row["sha"]):
+                            return "图片：" + shown_path(Path.cwd().resolve(), path) + "（已找回这条消息的原图）"
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+                pass
+        if version == "thumbnail":
+            return "图片没拿到：只有缩略图，不用于认款。请先在电脑微信点开原图，再读这条消息。"
+        return "图片：" + saved
 
     def save_folder_text(self) -> str:
         folder = self.folder
@@ -2781,6 +2790,12 @@ def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.
     missing = [str(p) for p, _ in pairs if not Path(p).is_file()]
     if missing:
         return None, [], "这几张图找不到：" + "、".join(missing), []
+    if not trial:
+        try:
+            for photo in dict.fromkeys(p for p, _ in pairs):
+                check_detail(env, photo)
+        except Refused as exc:
+            return None, [], str(exc), []
     try:
         out = new_sheet_folder(env)
     except OSError as e:
@@ -3528,21 +3543,72 @@ def parse_pairs(values: list) -> list:
     return pairs
 
 
+def check_detail(env, path, size=None):
+    """Refuse low-detail slices before ranking or composing. Never enlarge lost detail."""
+    path = Path(path)
+    if path.name.startswith("店主-缩略-"):
+        raise Refused("只有缩略图，请先打开或重发原图。")
+    if not (_PICS_FOLDER.fullmatch(path.parent.name) or CUT_MARK in path.stem
+            or path.name.startswith("店主-") or _MATCH_FOLDER.fullmatch(path.parent.name)):
+        return
+    configured = ((env.get("settings") or {}).get("agent") or {}).get("sheet_min_side", 128)
+    minimum = configured if type(configured) is int and 96 <= configured <= 512 else 128
+    if size is None:
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                size = im.size
+        except (ImportError, OSError, ValueError):
+            raise Refused("无法核实对图原图尺寸，请核对原图和 Pillow。") from None
+    if min(size) < minimum:
+        raise Refused(f"原图细节不足（{size[0]}×{size[1]} 像素）。请找回首次高清原图再认款，不用缩略图。")
+
+
+def freeze_pairs(env, pairs, revision):
+    """Pin exact bytes before invoking the renderer, independent of mutable cut filenames."""
+    copies = Pictures("chat")
+    saved = {}
+    sources = list(dict.fromkeys(p for p, _ in pairs))
+    expected = revision.split(",") if revision else []
+    if revision and len(expected) != len(sources):
+        raise Refused("换款原图数量不符，请核对原单。")
+    root = (Path.cwd() / WORK_PICTURES).resolve()
+    for i, photo in enumerate(sources):
+        path = Path(photo).resolve()
+        if not path.is_file() or root not in path.parents:
+            if revision:
+                raise Refused("换款原图不在工作区，请重新读取原图。")
+            continue
+        check_detail(env, path)
+        if not (_PICS_FOLDER.fullmatch(path.parent.name) or CUT_MARK in path.stem or revision
+                or path.name.startswith("店主-") or _MATCH_FOLDER.fullmatch(path.parent.name)):
+            continue
+        data = path.read_bytes()
+        if revision and hashlib.sha256(data).hexdigest() != expected[i]:
+            raise Refused("换款原图已变化，不能拿另一张图代替。")
+        saved[photo] = copies.save(data, "")
+    return [(saved.get(p, p), c) for p, c in pairs]
+
+
 def cmd_sheet(env: dict, args) -> int:
     pairs = parse_pairs(args.pairs)
+    revision = getattr(args, "originals", "")
+    pairs = freeze_pairs(env, pairs, revision)
     sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
                        else (set(), ""))
-    pairs = grouped_pairs(pairs, sent)                         # (P12: her picture's rows together, her sent hats first)
+    pairs = grouped_pairs(pairs, set() if revision else sent)   # (P12: her picture's rows together, her sent hats first)
     reads_left(env)
     budget = sheet_budget(env, len(pairs))
     path, rows, problem, _ = sheet_run(env, pairs, budget=budget)
     lines = sheet_lines(path, rows, pairs, problem)
-    if problem and budget > 0 and all(Path(p).is_file() for p, _ in pairs):
+    if not revision and problem and budget > 0 and all(Path(p).is_file() for p, _ in pairs):
         made, plain, _ = local_sheet(env, pairs, problem)      # (the index was slow or failed: a plain sheet to look at)
         if made is not None:
             path, rows, lines, problem = made, plain, local_sheet_lines(made, plain, pairs, problem), ""
     if path is not None and not problem:
         grouped, mapping = group_sheet(env, path, pairs, sent)
+        if revision and (not grouped or not Path(str(grouped) + PICKS_SIDECAR).is_file()):
+            raise Refused("换款对图单未能保留原编号，暂停认款。")
         if grouped is not None:
             lines = grouped_lines(lines, path, grouped, mapping)
     if sent_said:
@@ -3844,6 +3910,8 @@ def cmd_match(env: dict, args) -> int:
     pictures, bad = [], []
     for given in args.pictures:
         path, why = picture_in(work, given, work, "工作目录")
+        if path is not None:
+            check_detail(env, path)
         if path is None:
             bad.append(f"「{given}」{why}，不认")
         else:
@@ -3936,6 +4004,7 @@ def cmd_cut(env: dict, args) -> int:
     except Exception as e:                                 # (Pillow cannot read it: whatever it raises)
         raise Refused(f"「{args.picture}」打不开（{type(e).__name__}），不切") from None
     width, height = image.size
+    check_detail(env, path, image.size)
     left, top = round(box[0] * width), round(box[1] * height)
     right, bottom = round(box[2] * width), round(box[3] * height)
     pieces = []
@@ -3945,6 +4014,7 @@ def cmd_cut(env: dict, args) -> int:
             y0, y1 = top + round((bottom - top) * row / rows), top + round((bottom - top) * (row + 1) / rows)
             if x1 - x0 < CUT_MIN_PX or y1 - y0 < CUT_MIN_PX:
                 raise Refused(f"切出来的每一块太小了（{x1 - x0}×{y1 - y0} 像素，至少 {CUT_MIN_PX}）：框大一点或者格子少一点")
+            check_detail(env, path, (x1 - x0, y1 - y0))
             pieces.append((row + 1, col + 1, (x0, y0, x1, y1)))
     lines = []
     for n, (row, col, area) in enumerate(pieces, 1):
@@ -4105,6 +4175,15 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
     if extra:
         raise Refused("寄样单里不认识这些项：" + "、".join(extra) + "（照 template sample 写）")
     hats = spec.get("hats")
+    refs = []
+    if isinstance(hats, list):
+        hats = [dict(h) if isinstance(h, dict) else h for h in hats]
+        for h in hats:
+            ref = h.pop("reference", {}) if isinstance(h, dict) else {}
+            if (not isinstance(ref, dict) or set(ref) - {"link", "shop_id", "item_id", "sku_id", "properties", "pic"}
+                    or any(not isinstance(v, str) or not v.strip() for v in ref.values())):
+                raise Refused("reference 仅填写原链接、店铺、商品、SKU、规格或单品图依据")
+            refs.append(ref)
     live_only = isinstance(hats, list) and bool(hats) and all(isinstance(h, dict) and h.get("item_id") and h.get("title")
                                                                for h in hats)
     by_code = isinstance(hats, list) and bool(hats) and all(
@@ -4135,6 +4214,9 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
             raise
         shop = "erp"
         items, rows = hats_to_items(catalog, shop, hats)
+    for row, ref in zip(rows, refs):
+        if ref:
+            row["reference"] = ref
     action = {"action": SAMPLE, "shop": shop, "creator_platform": platform, "items": items,
               given[0]: str(spec[given[0]]).strip(), "receiver": receiver,
               "note": "运营在助手里建的（Windows 上的 Claude Code）"}
@@ -4151,7 +4233,7 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
     try:
         checked = platforms.check_action(action, catalog=catalog, limits=limits)
     except platforms.ActionError as e:
-        raise Refused(f"单子不对：{e}") from None
+        raise Refused("单子不对：" + str(e).replace("分成几张单", "保留整单，交店主决定")) from None
     hide(checked.get("creator_account"), checked.get("creator_uid"))
     return checked, rows
 
@@ -5212,14 +5294,34 @@ def tool_checks(kind: str, ids: list, now: float) -> tuple:
     return blocks, recent
 
 
-def jst_recent(company, action, ids, now, rows, cfg, *, exclude=""):
+def sample_response(block):
+    for step in block.get("steps") or []:
+        if step.get("name") == "preview":
+            data = platforms.parse_json(step.get("raw") or "")
+            if isinstance(data, dict):
+                return data
+    return {}
+
+
+def identity_key(value):
+    return digest("".join(unicodedata.normalize("NFKC", str(value)).casefold().split()))
+
+
+def creator_keys(daren):
+    if not isinstance(daren, dict):
+        return []
+    return sorted({identity_key(daren[k]) for k in ("darenId", "nickName", "platformNo", "platformUid", "referrerId")
+                   if str(daren.get(k) or "").strip()})
+
+
+def jst_recent(company, action, ids, now, rows, cfg, *, exclude="", identity=()):
     """Fresh company-wide list, including other subaccounts' pending orders. Compare merchant codes, not titles."""
     platform = action["creator_platform"].upper()
-    shop = action["cost_shop"] if action["shop"] == "erp" else action["shop"]
-    shop_id = str((cfg.get("jst_shops") or {}).get(shop) or "")
+    shops = cfg.get("jst_shops") or {}
+    shop_ids = {str(shops.get(k) or "") for k in (action["shop"], action.get("cost_shop")) if k and k != "erp"}
     wanted = {r["code"].upper() for r in rows}
     ids = {str(i).casefold() for i in ids}
-    if not shop_id or not wanted or not ids:
+    if not shop_ids or "" in shop_ids or not wanted or not ids:
         raise Refused("无法核对店铺、达人或款色码，先查原单")
     out = []
     for row in company:
@@ -5230,6 +5332,24 @@ def jst_recent(company, action, ids, now, rows, cfg, *, exclude=""):
             continue
         applied = info.get("applied_at")
         if applied is not None and now - applied > RECENT_DAYS * 86400:
+            continue
+        if applied is None or info.get("status") not in {"INIT", "WAITING_SEND", "SENT", "SIGNED"}:
+            raise Refused("聚水潭寄样单时间或状态不明，先核对原单")
+        raw = row.get("daren") or {}
+        if not isinstance(raw, dict):
+            raise Refused("聚水潭达人资料不完整，无法排除重复")
+        where = {str(p).strip().upper() for p in (raw.get("platform"), row.get("platform")) if p}
+        if len(where) != 1:
+            raise Refused("聚水潭平台缺失或互相矛盾，无法排除重复")
+        if where == {"SELF"}:
+            # The generic normalizer intentionally discards SELF. Only exclude identified offline creators.
+            offline_id, nick = raw.get("darenId"), raw.get("nickName")
+            keys = set(identity) | {identity_key(i) for i in ids}
+            if (not identity or not isinstance(offline_id, (str, int)) or isinstance(offline_id, bool)
+                    or not str(offline_id or "").strip() or not isinstance(nick, str) or not nick.strip()
+                    or any(str(raw.get(k) or "").strip() for k in ("platformNo", "platform_no", "platformUid", "referrerId"))
+                    or keys.intersection(creator_keys(raw))):
+                raise Refused("线下 SELF 寄样单身份不明或疑似同人，请先核对原单")
             continue
         daren = info.get("daren") or {}
         if daren.get("platform") and daren["platform"] != platform:
@@ -5242,24 +5362,29 @@ def jst_recent(company, action, ids, now, rows, cfg, *, exclude=""):
         store = row.get("shop")
         if not isinstance(store, dict) or not store.get("shopId") or applied is None:
             raise Refused("近期同达人订单缺店铺或时间，先核对原单")
-        if str(store["shopId"]) != shop_id:
+        shop_id = str(store["shopId"])
+        if shop_id not in shop_ids:
             continue
         items = platforms.sample_items(row)
         if not items or any(not i["code"] for i in items):
             raise Refused("近期同店同达人订单款色码或数量不全，先核对原单")
         goods = sorted((i["code"].upper(), i["count"]) for i in items)
         overlap = wanted.intersection(code for code, qty in goods)
-        if overlap:
-            status = draft_context.STATUS_WORDS.get(info.get("status"), info.get("status") or "状态不明")
-            out.append({"token": info["order_no"], "contents": digest([shop_id, goods]),
-                        "line": f"聚水潭里 {when(applied)} 同店寄样单 {info['order_no']}（{status}），"
-                                f"重合款色码 {'、'.join(sorted(overlap))}"})
+        # A supplement can consist entirely of different colours. Keep the whole original snapshot.
+        status = draft_context.STATUS_WORDS.get(info["status"], info["status"])
+        detail = "重合款色码 " + "、".join(sorted(overlap)) if overlap else "款色不同"
+        original = "、".join(f"{c} × {n}" for c, n in goods)
+        check = "待审核，优先查原单编辑" if info["status"] == "INIT" else "已审核，请到后台核对"
+        out.append({"token": info["order_no"], "contents": digest([shop_id, account.casefold(), applied, goods]),
+                    "overlap": sorted(overlap),
+                    "line": f"聚水潭里 {when(applied)} 同店寄样单 {info['order_no']}（{status}），"
+                            f"原单 {original}，{detail}。先核实原单能否追加（{check}），另开须明确同意，仅补差额"})
     return out
 
 
-def company_matches(env, action, ids, rows, exclude=""):
+def company_matches(env, action, ids, rows, exclude="", identity=()):
     now = time.time()
-    return jst_recent(company_rows(env, now), action, ids, now, rows, env["cfg"], exclude=exclude)
+    return jst_recent(company_rows(env, now), action, ids, now, rows, env["cfg"], exclude=exclude, identity=identity)
 
 
 def merge_recent(*groups) -> list:
@@ -5396,13 +5521,67 @@ def sample_checks(action, cfg, block):
     facts = [f for step in block.get("steps") or [] for f in step.get("facts") or []] + block.get("facts", [])
     couriers = [re.fullmatch(r"(.+)（([^（）]+)）", str(f["value"])) for f in facts if f["label"] == "快递"]
     seen = couriers[0] if len(couriers) == 1 else None
-    problem = service_problem(action["logistics"], cfg, (seen[2], seen[1]) if seen else None)
-    for fact in facts:
-        if fact["label"] == "商品":
-            stock = re.findall(r"×\s*(\d+)（[^）]*平台库存\s*([^）]+)", str(fact["value"]))
-            if not stock or any(not n.isdigit() or int(n) < int(qty) for qty, n in stock):
-                fact["value"] += "（库存风险：渠道可售不足或未知，不能推断仓库可用，同单人工核对）"
-    return problem
+    return service_problem(action["logistics"], cfg, (seen[2], seen[1]) if seen else None)
+
+
+def prepare_sample(env, spec, action, rows, *, held=False):
+    """Resolve before platform preview, never in response to a failed preview. Repeat under the create lock."""
+    def read(command, words):
+        def query():
+            reads_left(env)
+            time.sleep(GAP_SEC)
+            return jst_read(env, words, command=command)
+        try:
+            return query() if held else locked(env, query)
+        except Refused as exc:
+            raise sample_goods.ReadFailure(str(exc)) from None
+
+    try:
+        try:
+            stock = sample_goods.warehouse(read, rows)
+        except sample_goods.ReadFailure as exc:
+            stock = {r["code"]: dict(virtual=None, available=None, why=str(exc)) for r in rows}
+        missing = [c for c, s in stock.items() if s.get("missing")]
+        if missing and action["shop"] == "erp":
+            if spec.get("shop"):
+                raise Refused("已指定 ERP，仓库缺码 " + "、".join(missing) + "，虚拟库存未知，请店主核实，不换来源")
+            if any(not s.get("missing") and not s.get("style") for s in stock.values()):
+                raise Refused("其余规格的仓库明细未核实，不能自动换货源")
+            chosen = sample_goods.select_shop(read, rows, env["cfg"].get("jst_shops") or {}, link_product, stock)
+            live = dict(spec, shop=chosen[0][0], cost_shop=action["cost_shop"], hats=[v[1] for v in chosen])
+            action, rows = sample_action(live, env["catalog"], env["cfg"].get("limits"))
+            for row, (_, _, props, pic) in zip(rows, chosen):
+                row.update(sku_name=props, shop_pic=pic, recovered=True)
+        if action["shop"] != "erp":
+            for r in rows:
+                ref = r.get("reference") or {}
+                shop = str(env["cfg"].get("jst_shops", {}).get(action["shop"]) or "")
+                if ((ref.get("link") and link_product(ref["link"]) != (action["shop"], r["item_id"]))
+                        or ref.get("shop_id", shop) != shop or ref.get("item_id", r["item_id"]) != r["item_id"]
+                        or ref.get("sku_id", r["sku_id"]) != r["sku_id"]):
+                    raise Refused(f"{r['code']} 原链接、来源店、商品或 SKU 与当前选择不符，请核对")
+        return action, rows, stock
+    except (sample_goods.Unclear, sample_goods.ReadFailure) as exc:
+        raise Refused(f"整单选货暂停，{exc}。请核实款色，不拆单。") from None
+
+
+def sample_evidence(rows, stock):
+    try:
+        return digest([[r["code"], r["qty"], r["sku_name"], r.get("shop_pic"),
+                        file_sha(r["photo"]) if r.get("photo") else None,
+                        sample_goods.grade(stock[r["code"]]), stock[r["code"]].get("style"),
+                        stock[r["code"]].get("colour"), stock[r["code"]].get("size")] for r in rows])
+    except OSError:
+        raise Refused("对图原图缺失，请找回原图后重新预览") from None
+
+
+def sample_input_hash(spec, action):
+    # A phone placeholder can change its meaning independently of the draft file.
+    return digest([spec, action["receiver"]])
+
+
+def draft_marker(path):
+    return scratch() / PREVIEWS / ("draft-" + digest(str(Path(path).resolve())) + ".json")
 
 
 def cmd_preview(env: dict, args, again: bool = False) -> int:
@@ -5419,6 +5598,9 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
         raise Refused("preview-again 只给寄样单用（她 7 天内已经有寄样单、要再寄一张时）")
     reads_left(env)
     now = time.time()
+    if kind == SAMPLE:
+        action, rows, stock = prepare_sample(env, spec, action, rows)
+        reads_left(env)
     ids = creator_ids(action)
     cfg = env["cfg"]
     shown = preview_copy(action)
@@ -5428,20 +5610,41 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     wider = ""
     if kind == RETURN and return_not_ours(block):        # (her orders all older, or another sub-account's: 2026-12-04)
         block, wider = return_wider(env, shown, context, block, now)
+    identity = creator_keys(sample_response(block).get("daren") or {}) if kind == SAMPLE else []
     also = found_ids(block)
     every = sorted({*ids, *also})
     ready = block.get("verdict") == "ready"
     recent_jst, jst_why = [], ""
     if kind == SAMPLE and ready:
         try:                                              # (its own short hold: never the preview's and this together)
-            recent_jst = locked(env, lambda: company_matches(env, action, every, rows))
+            recent_jst = locked(env, lambda: company_matches(env, action, every, rows, identity=identity))
         except Refused as e:
             jst_why = str(e)
     sheet = make_sheet(env, pairs) if pairs else (None, [], "")
+    if kind == SAMPLE and sheet[0] and not sheet[2]:
+        # This is the final order sheet. Each row names one chosen colour, even for a shared collage.
+        pictures = {str(n): photo for n, (photo, _) in enumerate(pairs, 1)}
+        groups = {str(n): {"A": {"code": code}} for n, (_, code) in enumerate(pairs, 1)}
+        write_picks(sheet[0], {"kind": "sample", "pictures": pictures, "shas": picture_shas(pictures),
+                               "groups": groups, "best": dict.fromkeys(groups, "A")})
     blocks, recent, why = (bot_checks(env, kind, every, now) if kind in WRITABLE else ([], [], ""))
     tblocks, trecent = tool_checks(kind, every, now) if kind in WRITABLE else ([], [])
     blocks += tblocks
+    if kind == SAMPLE:
+        data = sample_response(block)
+        for step in block.get("steps") or []:
+            for fact in step.get("facts") or []:
+                if fact.get("label") == "仓库商品":
+                    fact["value"] = fact["value"].removesuffix("（库存风险，请人工确认）")
+        block.setdefault("facts", []).extend(sample_goods.facts(rows, stock, data))
+        if any(r.get("recovered") for r in rows):
+            block["facts"].append({"label": "来源复核", "value": "仓库缺码，已按店铺商品整单重选，请人工核对图片、规格和数量"})
+        if ready and action["shop"] != "erp" and any(r.get("live") or r.get("reference") for r in rows):
+            if not sample_goods.check_shop_preview(data, action, rows, cfg["jst_shops"]):
+                blocks.append("店铺预览与整单商品、SKU、数量、达人、快递或成本店不一致，请重新核实")
     if kind == SAMPLE and ready:
+        if again and not action.get("allow_repeat") and any(r["overlap"] for r in recent_jst):
+            blocks.append("补寄里含原单款色，请只列差额。店主明确要重寄相同款色才可用 allow_repeat 重新预览")
         problem = sample_checks(action, cfg, block)
         if problem:
             blocks.append(problem)
@@ -5464,13 +5667,27 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
               "run": block.get("run") or {}, "verdict": block.get("verdict"), "ids": [id_hash(i) for i in every],
               "also_ids": also, "again": again_tokens if again else [], "can_make": can_make}
     if kind == SAMPLE:
+        record["input_hash"] = sample_input_hash(spec, action)
+        record["manual_stock"] = any(sample_goods.grade(s) != "positive" for s in stock.values())
+        record["evidence"] = sample_evidence(rows, stock) if can_make else None
+        record["creator_keys"] = identity
         record["overlaps"] = {r["token"]: r["contents"] for r in recent_jst}
         record["sample_identity"] = sample_identity(action, record["again"], cfg)
         record["sample_identity"]["after"] = digest([record["again"], record["overlaps"]])
-    full = digest({"spec_hash": record["spec_hash"], "run": record["run"], "verdict": record["verdict"], "mode": mode,
+    full = digest({"evidence": record.get("evidence"), "input": record.get("input_hash"),
+                   "spec_hash": record["spec_hash"], "run": record["run"], "verdict": record["verdict"], "mode": mode,
                    "again": record["again"], "identity": record.get("sample_identity"), "previewed_at": block.get("previewed_at"), "at": now})
     record["fp"], record["full"] = full[:12], full
-    if kind in WRITABLE:
+    if kind == SAMPLE:
+        def publish():
+            marker = draft_marker(args.spec)
+            last, _ = read_json(marker)
+            if last and last["at"] > now:
+                raise Refused("已有更新的整单预览，请核对新版本")
+            save_record(record)
+            write_private(marker, {"at": now, "fp": record["fp"]})
+        locked(env, publish)
+    elif kind in WRITABLE:
         save_record(record)
     command = "create-again" if again else "create"
     if args.json:
@@ -5552,6 +5769,8 @@ def return_wider(env: dict, shown: dict, context: dict, block: dict, now: float)
         found = her_orders(env, [account], HER_DAYS_MAX, HER_PAGES, now)
     except Refused as e:
         return block, f"她的单不在我们子账号最近的寄样单里；全公司的单没读成（{e}）"
+    if not found["complete"]:
+        return block, "公司寄样单没读全：" + found["stop"]
     rows = [r for r in found["rows"] if same_account(_her_daren(r)[1], account)]
     if not rows:
         return block, (f"她的单不在我们子账号最近的寄样单里；全公司的单也往前读了（{her_reach(found, HER_DAYS_MAX)}），"
@@ -5610,19 +5829,29 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
     minutes = number(env["mine"], "preview_minutes", PREVIEW_MINUTES, 5, 240)
     if now - float(record.get("at") or 0) > minutes * 60:
         raise Refused(f"这份预览是 {when(record.get('at'))} 的，超过 {int(minutes)} 分钟了：重新预览再给人看")
-    if record.get("kind") != kind or record.get("spec_hash") != sample_digest(action, env["cfg"]):
-        raise Refused("单子在预览以后改过了（或者不是预览的那一份）：重新预览再给人看")
+    if kind == SAMPLE:
+        changed = record.get("input_hash") != sample_input_hash(spec, action)
+    else:
+        changed = record.get("spec_hash") != sample_digest(action, env["cfg"])
+    if record.get("kind") != kind or changed:
+        raise Refused("单子在预览以后改过了，请核对收件信息和整份草稿，重新预览再给人看")
     if not record.get("can_make") or record.get("verdict") != "ready":
         raise Refused("预览的时候就不能建：先处理预览说的问题，再预览一次")
-    if kind == SAMPLE and (not isinstance(record.get("overlaps"), dict)
-                           or record.get("sample_identity", {}).get("order") != sample_identity(action, [], env["cfg"])["order"]):
-        raise Refused("店铺或寄样内容已变化，或预览缺少店铺依据，请重新预览")
+    if kind == SAMPLE and not isinstance(record.get("overlaps"), dict):
+        raise Refused("缺少原单快照，请重新预览")
     ids = sorted({*creator_ids(action), *(str(i) for i in record.get("also_ids") or [])})
     allowed = set(record.get("again") or [])
-    say(*what_lines(kind, action, rows, env["catalog"], env["cfg"]))
     out: dict = {}
 
     def work():
+        nonlocal action, rows
+        if kind == SAMPLE:
+            action, rows, stock = prepare_sample(env, spec, action, rows, held=True)
+            if (record["spec_hash"] != sample_digest(action, env["cfg"])
+                    or record.get("sample_identity", {}).get("order") != sample_identity(action, [], env["cfg"])["order"]
+                    or record.get("evidence") != sample_evidence(rows, stock)):
+                raise Refused("来源、成本店、图片、款色、数量或库存判断变化，整单重新预览")
+        say(*what_lines(kind, action, rows, env["catalog"], env["cfg"]))
         # every check again, here, in the lock, right before the write (review 2026-12-01 #1): a second create of hers
         # (another window, a backgrounded one) or a bot draft approved meanwhile is seen now, not only at the preview
         blocks, recent, why = bot_checks(env, kind, ids, now)
@@ -5633,7 +5862,7 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
         if blocks:
             raise Refused("不建：" + "；".join(blocks))
         if kind == SAMPLE:                               # 聚水潭's own word: every sub-account's newest orders
-            matches = company_matches(env, action, ids, rows)
+            matches = company_matches(env, action, ids, rows, identity=record["creator_keys"])
             recent = merge_recent(recent, trecent, matches)
             if {r["token"]: r["contents"] for r in matches if r["token"] in allowed} != record["overlaps"]:
                 raise Refused("原寄样单的款色或数量已变，请核实后重新 preview-again")
@@ -5647,6 +5876,12 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
         key, why = ledger_key(action, sorted(allowed) if again else [])
         if key is None:
             raise Refused(why)
+        if kind == SAMPLE:
+            last, _ = read_json(draft_marker(args.spec))
+            latest = read_spec(args.spec)
+            checked, _ = sample_action(latest, env["catalog"], env["cfg"].get("limits"))
+            if not last or last.get("fp") != fp or sample_input_hash(latest, checked) != record["input_hash"]:
+                raise Refused("旧指纹已失效，请核对最新整单预览")
         out["key"] = key
         time.sleep(GAP_SEC)
         say("", "开始建（只发一次，不重试）…")
@@ -5670,15 +5905,22 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
             out["after"] = {"stopped": {"message": type(e).__name__}}
     conflict = ""
     if made:
+        status = (((out.get("after") or {}).get("orders") or {}).get(made) or {}).get("status")
+        if status not in ("INIT", "WAITING_SEND", "SENT", "SIGNED"):
+            conflict = "提交后未读回有效状态，请只查这张原单"
+        elif status == "INIT" and record_out.get("outcome") in DONE:
+            conflict = "审核回执与读回的待审核状态不一致，请核对原单"
         try:
             time.sleep(GAP_SEC)
-            after = locked(env, lambda: company_matches(env, action, ids, rows, made), wait=wait)
+            after = locked(env, lambda: company_matches(env, action, ids, rows, made, record["creator_keys"]), wait=wait)
             collisions = [r["token"] for r in after if r["token"] not in allowed
                           or r["contents"] != record["overlaps"].get(r["token"])]
             if set(record["overlaps"]) - {r["token"] for r in after}:
                 conflict = "提交后未查到预览中的原寄样单，请核对原单和新单"
             if collisions:
-                conflict = "提交后发现同店同达人重合款色订单 " + "、".join(collisions) + "，请核对两边单据"
+                conflict = "提交后发现同店同达人新增或变化的订单 " + "、".join(collisions) + "，请核对两边单据"
+        except Refused as exc:
+            conflict = f"提交后未能完整复查公司寄样单（{exc}）"
         except Exception:
             conflict = "提交后未能完整复查公司寄样单，请在后台核对"
     try:
@@ -5688,7 +5930,7 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
     outcome = record_out.get("outcome") or "UNKNOWN"
     # an order number back is an order made, whatever came after it (the audit refused: PARTIAL / FAILED)
     partial = outcome not in DONE and outcome != "ALREADY_RUN" and bool(made or created.get("return_order_no"))
-    if partial and action.get("shop") == "erp" and not any(
+    if partial and kind == SAMPLE and not any(
             step.get("name") == "create" and step.get("outcome") == platforms.VERIFIED for step in record_out.get("steps") or []):
         partial = False  # An unverified create must never prompt the owner to audit.
     written = "made" if partial or outcome in DONE else platforms.written_state(record_out)
@@ -5713,6 +5955,8 @@ def cmd_create(env: dict, args, again: bool = False) -> int:
         say(f"  读回：聚水潭现在写着「{draft_context.STATUS_WORDS.get(info.get('status'), info.get('status'))}」")
     elif made:
         say(f"  读回：这次没读到（聚水潭调得太快会给空的），过一会儿 order {made} 再看")
+    if made and info and info.get("status") == "WAITING_SEND" and outcome in DONE:
+        say("  已建、已审核，待发货。")
     if outcome == "ALREADY_RUN":
         say("这张单已经建过一次了，不会再建。要看结果：orders 或 order <单号>。")
         return 1
@@ -6576,6 +6820,7 @@ def parser() -> argparse.ArgumentParser:
     rl.add_argument("link", nargs="+", metavar="链接", help="她发来的链接（或者整段分享文字）")
     rl.add_argument("--json", action="store_true")
     s = add("sheet", "对图单")
+    s.add_argument("--originals", default="", help=argparse.SUPPRESS)
     s.add_argument("pairs", nargs="+", help="她的图=编码")
     m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")
     m.add_argument("pictures", nargs="+", metavar="图", help="工作目录里的图（chat 印的路径，或者 图片/ 里的文件）")

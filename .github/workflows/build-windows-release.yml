@@ -3,6 +3,12 @@ name: Build Windows Release
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "Build a private test artifact or explicitly publish a tag"
+        type: choice
+        options: [acceptance, publish]
+        default: acceptance
+        required: true
       tag:
         description: "Release tag to build and upload assets to"
         required: true
@@ -13,18 +19,24 @@ on:
         default: "v1.0.0"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
     name: Build Windows assets
     runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      NO_PROXY: localhost,127.0.0.1,::1
+      RELEASE_TAG: ${{ inputs.tag }}
 
     steps:
-      - name: Checkout release source
+      - name: Checkout selected source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.mode == 'publish' && inputs.tag || github.sha }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -40,96 +52,129 @@ jobs:
         shell: pwsh
         run: |
           Push-Location ui
-          npm install
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Pop-Location
 
       - name: Install Python build dependencies
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
+          # Local ASR and SILK are excluded by build.spec.
+          Get-Content requirements.txt | Where-Object { $_ -notmatch '^(silk-python|faster-whisper)' } |
+            Set-Content -Encoding utf8 "$env:RUNNER_TEMP\desktop.txt"
+          python -m pip install -r "$env:RUNNER_TEMP\desktop.txt" "pyinstaller>=6.10,<7"
 
-      - name: Restore bundled Windows DLLs
+      - name: Restore verified Windows DLLs
         shell: pwsh
+        env:
+          SOURCE: ${{ inputs.source_windows_release }}
         run: |
-          $sourceRelease = "${{ inputs.source_windows_release }}"
-          $previousExe = Join-Path $env:RUNNER_TEMP "webot-$sourceRelease.exe"
-          $extractor = Join-Path $env:RUNNER_TEMP "extract_windows_dlls.py"
-
-          Invoke-WebRequest `
-            -Uri "https://github.com/cancelGuMu/webot/releases/download/$sourceRelease/webot.exe" `
-            -OutFile $previousExe
-
-          @'
-          import argparse
-          from pathlib import Path
-          from PyInstaller.archive.readers import CArchiveReader
-
-          REQUIRED_DLLS = [
-              "MSVCP140.dll",
-              "VCRUNTIME140.dll",
-              "VCRUNTIME140_1.dll",
-              "WCDB.dll",
-              "wcdb_api.dll",
-              "wx_key.dll",
-          ]
-
-          def main() -> None:
-              parser = argparse.ArgumentParser()
-              parser.add_argument("--archive", required=True)
-              parser.add_argument("--dest", default="lib")
-              args = parser.parse_args()
-
-              archive = CArchiveReader(args.archive)
-              dest = Path(args.dest)
-              dest.mkdir(parents=True, exist_ok=True)
-
-              missing = []
-              for dll in REQUIRED_DLLS:
-                  entry_name = find_entry_name(archive.toc, dll)
-                  if not entry_name:
-                      missing.append(dll)
-                      continue
-                  data = archive.extract(entry_name)
-                  (dest / dll).write_bytes(data)
-                  print(f"restored {dll} from {entry_name}")
-
-              if missing:
-                  raise SystemExit(f"Missing DLLs in previous release archive: {', '.join(missing)}")
-
-          def find_entry_name(toc: dict, dll: str) -> str | None:
-              dll_lower = dll.lower()
-              preferred = []
-              fallbacks = []
-              for name in toc:
-                  normalized = str(name).replace("\\", "/").lower()
-                  if normalized == dll_lower:
-                      fallbacks.append(name)
-                  elif normalized.endswith("/" + dll_lower):
-                      if normalized.startswith("lib/"):
-                          preferred.append(name)
-                      else:
-                          fallbacks.append(name)
-              return (preferred or fallbacks or [None])[0]
-
-          if __name__ == "__main__":
-              main()
-          '@ | Set-Content -Encoding UTF8 $extractor
-
-          python $extractor --archive $previousExe --dest lib
+          if ($env:SOURCE -ne 'v1.0.0') { throw 'Only verified upstream v1.0.0 is supported' }
+          $archive = Join-Path $env:RUNNER_TEMP 'upstream.exe'
+          Invoke-WebRequest -Uri 'https://github.com/cancelGuMu/webot/releases/download/v1.0.0/webot.exe' -OutFile $archive
+          python tools/windows_bundle.py restore $archive
 
       - name: Build executable
         shell: pwsh
+        run: python -m PyInstaller --clean --noconfirm build.spec
+
+      - name: Verify packaged UI, gateway and offline startup
+        shell: pwsh
         run: |
-          python -m PyInstaller --clean --noconfirm build.spec
+          python tools/windows_bundle.py audit dist/webot.exe --revision (git rev-parse HEAD)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $p = Start-Process -FilePath (Resolve-Path dist/webot.exe) -WorkingDirectory (Resolve-Path dist) -ArgumentList '--offline-selftest','desktop-selftest.json' -PassThru
+          if (!$p.WaitForExit(90000)) { throw 'Offline self-test timed out' }
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
+          $report = Get-Content -Raw dist/desktop-selftest.json | ConvertFrom-Json
+          if (!$report.ok -or !$report.frozen -or !$report.dual_probe -or $report.polled -or !$report.stable -or !$report.independent) {
+            throw 'Unexpected offline report'
+          }
+          Get-Content dist/manifest.json,dist/desktop-selftest.json
+
+      - name: Render the isolated Windows WebView2 window
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path dist/webot.exe) -WorkingDirectory (Resolve-Path dist) -ArgumentList '--offline-window-test','window-test.json' -PassThru
+          if (!$p.WaitForExit(120000)) { throw 'WebView2 timeout' }
+          $report = Get-Content -Raw dist/window-test.json | ConvertFrom-Json
+          $report
+          if ($p.ExitCode -ne 0 -or !$report.ok -or !$report.frozen -or !$report.offline -or !$report.closed -or !$report.no_console -or $report.renderer -ne 'edgechromium' -or $report.pages -ne 5 -or !(Test-Path dist/window-test.png)) {
+            throw 'Unexpected WebView2 result'
+          }
+
+      - name: Check manual, desktop and on-demand scheduled launches with fake profiles
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: python -I -B -X utf8 tools/desktop_restart.py --scheduled
+
+      - name: Check gateway, process ownership and desktop pages offline
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements-dev.txt openpyxl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m playwright install --only-shell chromium
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
+          python -m pytest -q -rs --tb=short tests/test_web_desktop.py tests/test_web_desktop_ui.py tests/test_desktop_acceptance.py tests/test_agent_events.py tests/test_agent_upgrade.py
+
+      - name: Check active lease renewal under contention
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: |
+          $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
+          python -m pytest -q -rs -x --tb=short tests/test_web_lease.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($round in 1..20) {
+            Write-Host "lease regression round $round"
+            $lines = python -m pytest -q -rs -x --color=no --tb=short tests/test_web_desktop.py::test_lease_cannot_resurrect tests/test_web_desktop.py::test_withdraw_denies_before_retrying_a_busy_lease tests/test_web_desktop.py::test_native_grant_lifecycle
+            $rc = $LASTEXITCODE
+            $lines
+            if ($rc -ne 0 -or -not ($lines -match '^7 passed in ')) { throw "lease round $round failed or incomplete" }
+          }
+
+      - name: Check heartbeat replacement and desktop preferences on Windows
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: |
+          $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
+          foreach ($round in 1..5) {
+            python -m pytest -q --tb=short tests/test_agent_phase1.py::test_background_heartbeat_and_tool_workers tests/test_agent_phase1.py::test_watcher_integration
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python -m pytest -q -rs --tb=short tests/test_agent_phase1.py tests/test_agent_desktop_preferences.py tests/test_agent_cutover_status.py
+
+      - name: Check rejected uploads and owner delegation on Windows
+        if: inputs.mode == 'acceptance'
+        shell: pwsh
+        run: |
+          $env:CLAUDE_RELAY_HOME = Join-Path $env:RUNNER_TEMP "test-profile"
+          python -m pytest -q -rs --tb=short tests/test_agent_send_gate.py tests/test_agent_send_gate_fixes.py tests/test_agent_delegation.py tests/test_agent_p17.py
+
+      - name: Save acceptance files
+        if: inputs.mode == 'acceptance'
+        uses: actions/upload-artifact@v4
+        with:
+          name: webot-acceptance-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist/webot.exe
+            dist/manifest.json
+            dist/desktop-selftest.json
+            dist/window-test.json
+            dist/window-test.png
 
       - name: Build installer
+        if: inputs.mode == 'publish'
         shell: pwsh
         run: |
           choco install nsis -y --no-progress
           $env:PATH += ";C:\Program Files (x86)\NSIS"
-          $version = "${{ inputs.tag }}".TrimStart("v")
+          $version = $env:RELEASE_TAG.TrimStart("v")
 
           if (Select-String -Path installer.nsi -Pattern '!ifndef PRODUCT_VERSION' -Quiet) {
             makensis.exe "/DPRODUCT_VERSION=$version" installer.nsi
@@ -141,9 +186,10 @@ jobs:
           }
 
       - name: Package release zip
+        if: inputs.mode == 'publish'
         shell: pwsh
         run: |
-          $version = "${{ inputs.tag }}".TrimStart("v")
+          $version = $env:RELEASE_TAG.TrimStart("v")
           $zipPath = "dist/webot-windows-x64.zip"
           Compress-Archive `
             -Path "dist/webot.exe", "dist/webot-setup.exe", ".env.example" `
@@ -152,6 +198,27 @@ jobs:
           Get-ChildItem dist/webot.exe, dist/webot-setup.exe, $zipPath |
             Format-Table Name, Length
 
+      - name: Stage release assets
+        if: inputs.mode == 'publish'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/webot.exe
+            dist/webot-setup.exe
+            dist/webot-windows-x64.zip
+
+  publish:
+    if: inputs.mode == 'publish'
+    needs: build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
       - name: Upload assets to GitHub Release
         uses: softprops/action-gh-release@v2
         with:

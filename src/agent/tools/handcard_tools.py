@@ -5,7 +5,7 @@ What the model gives: which products (the 抖店 item id, a short name of at mos
 selling points, optionally the colours her picture shows, the cell of a 2×2 main image, whether the big brand letters at its
 bottom go, a material word the title also has).  What it NEVER gives, because the renderer derives it from the shop's catalogue
 and its settings file: prices (the live price is the daily price × 0.9 floored; ``price_mode`` only picks WHICH of the
-renderer's own two prices the live-price column shows, ``final_promo`` = daily × discount × the activity's factor), sizes, the stock (always 「充足」), the colour
+renderer's own two prices the live-price column shows, ``final_promo`` = daily × discount × the activity's factor), sizes, the stock (live XHS cards use verified SKU rows), the colour
 words, the commission, the shipping lines.  What the renderer cannot find stays a red 待定 on the card and is said in its verdict.
 
 How it is called: ``tools/claude_relay/worker.py`` ``make_handcards`` needs a relay job and a client, so it cannot be called here;
@@ -28,7 +28,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
-from .. import critic, selfcheck
+from .. import critic, selfcheck, xhs_handcard
+from .write_tools import _known
 from .. import settings as agent_settings
 from ..base import LOCAL, Ctx, Registry, Tool, ToolError, ToolResult
 from ..phones import phone_in
@@ -212,9 +213,9 @@ def promo_words(hc: Any, promo: Any, shop: str, made: dict, mode: str) -> str:
 
 
 def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
-    extra = sorted(set(args) - {"creator", "items", "call", "price_mode", "shop", "token"})
+    extra = sorted(set(args) - {"creator", "items", "call", "price_mode", "shop", "token", "xhs_no"})
     if extra:
-        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 creator、items、call、price_mode、shop、token；价格的数字不能写）。")
+        raise ToolError(f"不认识的参数：{'、'.join(extra)}（只有 creator、items、call、price_mode、shop、token、xhs_no；价格的数字不能写）。")
     creator = " ".join(str(args.get("creator") or "").split())
     if not creator or len(creator) > 60 or _CONTROL.search(creator):
         raise ToolError("creator 写达人的名字（微信备注或档案里的，用来写卡上的「…专属」；称呼另外写在 call 里更好）。")
@@ -230,6 +231,28 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
     report = hc.config_report(Path(settings.home) / hc.CONFIG_FILE)
     if report["config"] is None:
         raise ToolError(f"这台电脑没有设好直播手卡，做不了：{report['why']}。告诉店主，不要自己去配。")
+    account = args.get("xhs_no")
+    if account and shop != "xhs":
+        raise ToolError("小红书号只能用于小红书手卡。")
+    prices, stock = {}, {}
+    if shop == "xhs":
+        if ctx.by or account:
+            if not isinstance(account, str) or not account.strip():
+                raise ToolError("先核实买手小红书号 xhs_no 和已生效的口令、券。未核实不制卡，不发待定图。")
+            _known(ctx, account)
+            try:
+                token, prices, stock = xhs_handcard.read(
+                    ctx, account.strip(), [p["item_id"] for p in request["products"]], token,
+                    report["config"]["globals"].get("commission"))
+            except ToolError:
+                raise
+            except Exception as exc:
+                raise ToolError(f"手卡缺少完整的核价或库存依据（{type(exc).__name__}），未出图。") from None
+            if not _TOKEN.fullmatch(token) or phone_in(token):
+                raise ToolError("口令格式异常，未出图。")
+            report["config"] = dict(report["config"], promo=None)
+            asked_mode = hc.LIVE_DISCOUNT
+        hc = xhs_handcard.renderer(HANDCARDS_FILE, prices, stock)
     mode, fallback = hc.resolve_price_mode(asked_mode, hc.promo_for(report["config"].get("promo"), shop), hc.beijing_today())
     workspace = os.path.expanduser(str((settings.config or {}).get("prm_workspace") or ""))
     if not workspace or not Path(workspace).is_dir():
@@ -238,11 +261,17 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
         made, files = hc.make(request, workspace=workspace, config=report["config"], name=creator,
                               job_id=1_000_000 + secrets.randbelow(9_000_000), home=Path(settings.home) / "platform" / "handcards",
                               price_mode=mode, shop=shop, token=token)
+    except ToolError:
+        raise
     except Exception as e:                                           # (as the worker: never lose the turn over the cards)
         raise ToolError(f"做手卡出错了（{type(e).__name__}）：{str(e)[:200]}") from None
     if not made["ok"] or not files:
         raise ToolError("手卡没做成：" + "；".join(made.get("problems") or ["没说为什么"])
                         + "。把问题里说的改好再调用一次；商品目录太旧、同步没成功的，请店主先同步目录，别硬做。")
+    if prices:
+        if hc.flagged(made) or any(p["until"] <= time.time() for p in prices.values()):
+            raise ToolError("手卡仍有待定、截断或价格已过期，未交付。请重新核对。")
+        made["note"] = "已按买手计划、已生效专属券和三平台同价核对。现货为所列颜色的非预售可售合计，预售另列。"
     folder = _folder(ctx)
     saved = []
     for f in files:
@@ -264,8 +293,9 @@ def _make(settings, ctx: Ctx, args: dict) -> ToolResult:
                     and not made.get("promo_until"))
     verdict = critic.review_handcards(ctx, folder, saved, made, creator, standard_terms=standard)
     selfcheck.record_handcards(settings, folder, saved, items=made.get("items") or [],
-                               clean=not hc.flagged(made) and not fallback and not (verdict and verdict["issues"]))
-    lines = [f"做好了 {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",
+                               clean=(shop != "xhs" or bool(prices)) and not hc.flagged(made) and not fallback and not (verdict and verdict["issues"]))
+    result = "仅本机草稿，未核实价格库存，勿交付" if shop == "xhs" and not prices else "做好了"
+    lines = [f"{result} {len(saved)} 张手卡，放在 {relative(ctx, folder)}/：" + "、".join(p.name for p in saved) + "。",
              f"前 {min(SEEN_MAX, len(saved))} 张附在这条回答里给你看" + ("，其余的用 view_image 按路径看。" if len(saved) > SEEN_MAX else "。")
              + "每张都看一遍：卡上红字「待定」的、被截短的，发之前先跟店主说清楚。还没有发给任何人：要发用 propose_wechat_send，files 写这些图的路径。"]
     if asked_mode != hc.LIVE_DISCOUNT or fallback:
@@ -299,18 +329,19 @@ def register(registry: Registry, settings) -> None:
         "required": ["item_id", "short", "brand_line", "audience", "sells"], "additionalProperties": False}
     registry.add(Tool(
         "handcard_make",
-        "做直播手卡的图（一款一张，给达人上播时看）：用店里现成的手卡程序，价格（日常价、直播价 = 9 折取整）、尺码、库存（一律「充足」）、颜色的字、佣金、发货信息"
+        "做直播手卡的图（一款一张，给达人上播时看）：用店里现成的手卡程序，价格（抖店按设置计算，小红书核实券后价）、尺码、库存（小红书按实时可售批次）、颜色的字、佣金、发货信息"
         "都是程序按商品目录和设置算出来的，你不写也不能写；你只写哪几款（item_id）、卡上的名字和卖点这些话。做好的图放在 outbox/手卡-日期-几/，前 4 张直接给你看。"
         "程序的说明会列出哪里是红字「待定」、哪些话被截短、商品目录是哪天同步的：要先跟店主说清楚才发，从不自己编价格、颜色或库存。"
         "没设好手卡的电脑会直接说为什么。creator 是达人的名字，call 是卡上写的称呼（写 call 更稳）。最多 9 款。"
-        "小红书的卡写 shop: xhs（item_id 用小红书商品 ID，token 写她的带货口令）。卡上的活动价出自店里配置文件批准的当期活动，回答里会写明。",
+        "小红书的卡写 shop: xhs（item_id 用小红书商品 ID，xhs_no 写已核实的小红书号，程序查口令、专属券和库存，三平台核价不全不出图）。卡上的活动价出自店里配置文件批准的当期活动，回答里会写明。",
         {"type": "object", "properties": {
             "creator": {"type": "string", "description": "达人的名字（微信备注或档案里的）"},
             "items": {"type": "array", "minItems": 1, "maxItems": 9, "items": item},
             "call": {"type": "string", "description": "卡上「XX专属」里的称呼，16 个字以内"},
             "shop": {"type": "string", "enum": ["dy", "xhs"],
                      "description": "哪家店的卡：dy 抖店（默认）；xhs 小红书（item_id 写小红书商品 ID，价格、颜色、尺码、主图取商品目录的小红书部分）"},
-            "token": {"type": "string", "description": "小红书卡上的带货口令（只有 shop 是 xhs 才写，照定向计划读出来的抄；不写卡上是红字待定）"},
+            "xhs_no": {"type": "string", "description": "小红书手卡必填。已核对的买手小红书号。"},
+            "token": {"type": "string", "description": "可选，仅用于核对平台读回的带货口令。"},
             "price_mode": {"type": "string", "enum": ["live_discount", "final_promo"],
                            "description": "卡上直播价一栏的口径，只有店主明说才改：live_discount（默认）直播价 = 日常价打折，大促时下面另写活动到手价；"
                                           "final_promo 直播价一栏直接写最终优惠到手价、不再重复写活动价（没有在跑的大促会退回默认并说明）。"

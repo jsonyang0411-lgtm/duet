@@ -9,6 +9,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import autonomy, briefing, dossier, ships
 from .base import Ctx
@@ -52,6 +53,10 @@ class Worker:
         self.future = self.pool.submit(self.run, scan)
 
     def run(self, scan=True):
+        with self.watch._using_run():
+            self._process(scan)
+
+    def _process(self, scan):
         w = self.watch
         try:
             self.deals.receipts()
@@ -245,6 +250,7 @@ class Worker:
         if eligible(row, self.cfg, "return", now):
             sales = self.reads.sales(row)
             zero = all(sales[k] == 0 for k in ("netAmount", "orders", "amount"))
+            newly_overdue = zero and not row["overdue"]
             with self.db:
                 self.db.execute("UPDATE deals SET sales_at=? WHERE id=?", (now, row["id"]))
                 self.deals.update(row, overdue=int(zero), net=sales["netAmount"])
@@ -255,6 +261,9 @@ class Worker:
                                     (row["creator_id"],))
                     self.deals.update(row, tag="连续持样未见开播，寄样须 L2")
                 self.db.execute("UPDATE deals SET next_action_at=? WHERE id=?", (now + self.cfg["check_hours"] * HOUR, row["id"]))
+            # Only a newly established, verified overdue case. Never sweep an old ticket list.
+            if newly_overdue and self.watch._run().delegation:
+                self.draft(self.deals.get(row["id"]), "return")
         elif eligible(row, self.cfg, "try", now):
             if not self.draft(row, "try"):
                 self.retry(row)
@@ -348,6 +357,10 @@ class Worker:
         if result.error:
             w.tell(briefing.PREFIX + label(row) + " 未列成跟进卡，请人工核对。")
             return False
+        if w._run().delegation:
+            filed = SimpleNamespace(id=sid, ctx=ctx)
+            if w._try_auto_send(filed, False, by="pipeline", label=label(row)):
+                return True
         with w._state_lock:
             autonomy.count(w.state, self.clock(), cards=1)
         note = "试戴跟进" if action == "try" else "催退草稿"

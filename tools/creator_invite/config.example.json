@@ -31,6 +31,11 @@
     "dy_page_budget": 0,
     "named": []
   },
+  "_说明_画像": "只记录品牌画像时，将 single_brand_max 设为 0，fetch_brand_portrait 设为 true。matrix_min 和 suspect_hat_share 各自设为 0 可关闭对应拦截。",
+  "_说明_话术": "own_clothing 仅在设置 own_clothing_words（如 主理人|设计师）或 own_clothing_brand_min（如 60）后才可能使用。不需要时可删掉 templates。",
+  "templates": {
+    "own_clothing": "您好！我们是设计师女帽品牌{品牌}，想邀请您用我们的帽子搭配您自己的服装系列。可以按当季造型选款，免费寄样包邮，期待加微信聊聊搭配和合作细节。"
+  },
   "rules": {
     "small_fans_min": 5000,
     "mid_fans_min": 200000,
@@ -38,6 +43,11 @@
     "big_level_min": 4,
     "categories": ["small", "mid", "big"],
     "suspect_hat_share": 90,
+    "matrix_min": 2,
+    "hidden_sales_price_ok": 0,
+    "own_clothing_words": "",
+    "own_clothing_brand_min": 0,
+    "fetch_brand_portrait": false,
     "female_min": 60,
     "fans_price_min": 100,
     "low_hat_share": 1,
@@ -71,6 +81,16 @@
   },
   "_说明_picks": "day 挑人的门槛：默认就是 bin/make_only.py 的规则加 2026-11-19 人眼看时的规则（README「挑人」那张表）；不写的项用默认",
   "picks": {
+    "score_profile": "legacy",
+    "high_value_price_min": 0,
+    "high_value_fans_price_min": 0,
+    "female_min_high_price": 0,
+    "hold_own_hat": false,
+    "hat_competitor_words": "",
+    "hat_competitor_brand_min": 0,
+    "hat_buyer_brand_max": 0,
+    "allowed_categories": ["服饰内衣"],
+    "extra_category_price_min": 0,
     "one_brand_min": 50,
     "accessory_words": ["帽", "配饰", "饰品", "钟表", "眼镜", "珠宝", "箱包"],
     "sells_other": "鞋|靴|shoes|珠宝|翡翠|玉石|黄金|银饰|箱包|包包|皮具",
@@ -87,6 +107,7 @@
     "jst_fans_min": 300000,
     "late_fans": 1000000,
     "late_level": 5,
+    "late_level_fans_min": 0,
     "late_price": 600,
     "_own_label": "a. 她自己的牌子：默认 0 = 不看（主卖服装的自己的牌子是普通候选：店里卖得最好的达人主要卖的就是她自己的服装线）；一个牌子占 90% 以上、或者占一半以上而主卖配饰 / 箱包 / 不是服装的，照样不发",
     "own_label_min": 0,

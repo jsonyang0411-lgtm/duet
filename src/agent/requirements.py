@@ -70,9 +70,11 @@ def greeting(line):
                 and _GREETING.fullmatch(str(line.get("text", "")).strip()))
 
 
-def chat(relay, ref):
+def chat(relay, ref, *, observe_page=None):
     try:
         body = relay.chat(ref, 30)
+        if observe_page is not None:
+            observe_page(body)
         lines = body["lines"]
         if not isinstance(lines, list):
             return None
@@ -86,10 +88,10 @@ def chat(relay, ref):
         return None
 
 
-def capture(book, ref):
+def capture(book, ref, *, observe_page=None):
     with book._mutex:
         rev = version(book._db, ref)
-    return [rev, chat(book._relay, ref) if book._relay else None]
+    return [rev, chat(book._relay, ref, observe_page=observe_page) if book._relay else None]
 
 
 def check(book, item):

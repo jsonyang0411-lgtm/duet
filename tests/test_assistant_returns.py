@@ -91,7 +91,7 @@ def others(n, applied, start=0):
 
 def pages(*pages_rows):
     """The fake CLI's answers for `samples --page=N` (no --mine): page N is ``pages_rows[N-1]``, hasNext but the last."""
-    return [rule(["samples", f"--page={n}"], jst_samples(*rows, has_next=n < len(pages_rows)))
+    return [rule(["samples", f"--page={n}"], jst_samples(*rows, total=sum(map(len, pages_rows)), has_next=n < len(pages_rows)))
             for n, rows in enumerate(pages_rows, 1)]
 
 
@@ -200,7 +200,7 @@ def test_her_orders_none_found_is_never_she_has_none(tool, pc, capsys):
     assert code == 1 and "列表是空的" in out and "她一张都没有" in out and len(page_calls(pc)) == 2 + 3
     now = time.time()
     pc.node.rules([rule(["samples", "--page=1"], jst_samples(order_row(NEW_ORDER, NEW_CODES, applied=now - DAY),
-                                                              has_next=True)),
+                                                              total=2, has_next=True)),
                    rule(["samples", "--page=2"], {}, exit=77, stderr="[NOT_LOGGED_IN]\n")])
     code, out = run(tool, capsys, "her-orders", "--creator", ACCOUNT)
     assert code == 0 and NEW_ORDER in out and "只看到" in out and "聚水潭登录失效了" in out

@@ -977,7 +977,7 @@ def test_compact_says_nothing_for_a_success_and_sums_it_up_later(d):
     d.step()
     digest, = d.told()[told:]
     lines = digest.splitlines()
-    assert lines[0].startswith("【自动汇总】01-16 10:00 到 12:01 自动办了 3 件（都成功，不用你动）：") and len(lines) == 4
+    assert lines[0].startswith("【自动汇总】01-16 10:00 到 12:01 自动办了 2 件，另有 1 条进展") and len(lines) == 4
     assert "私聊「小美测试」：已回私聊" in lines[2] and d.auto()["ledger"] == []
     d.step(7200)
     assert len(d.told()) == told + 1                                                       # (an empty ledger is no digest)

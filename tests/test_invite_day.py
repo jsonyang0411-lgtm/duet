@@ -846,29 +846,22 @@ def test_a_plan_that_ends_after_the_hours_sends_nothing_and_a_run_alive_past_mid
     assert not [s for s in clock.slept if s > 3600], "it did not wait for the next day's hours"
 
 
-def test_telling_the_admin_never_raises_whatever_the_bot_answers(tmp_path):
+def test_telling_the_admin_never_raises_whatever_the_bot_answers(tmp_path, monkeypatch):
     """Finding 4: a relay_url that is not the bot (no HTTP at all), a health answer that is no JSON object, a teller
     that fails some other way: (False, why), never an exception."""
-    import socket
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(5)
-    port = srv.getsockname()[1]
+    from io import BytesIO
+    from unittest.mock import Mock
 
-    def serve(reply):
-        c, _ = srv.accept()
-        c.recv(4096)
-        c.sendall(reply)
-        c.close()
+    # Exercise urllib's real HTTP parser without binding a port or sending packets.
+    sock = Mock()
+    monkeypatch.setattr("socket.create_connection", Mock(return_value=sock))
     for reply in (b"SSH-2.0-OpenSSH_9.0\r\n",
                   b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]",
                   b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnope"):
-        t = threading.Thread(target=serve, args=(reply,))
-        t.start()
-        told, why = tool.tell_admin({"url": f"http://127.0.0.1:{port}", "token": "t" * 32}, "x", timeout=5)
-        t.join(5)
+        sock.makefile.return_value = BytesIO(reply)
+        told, why = tool.tell_admin({"url": "http://bot.invalid", "token": "t" * 32}, "x", timeout=5)
+        assert sock.makefile.return_value.closed
         assert told is False and why, reply
-    srv.close()
     cfg = tmp_path / "worker.json"
     cfg.write_text("[1, 2]", encoding="utf-8")                # (a config.json that is no object)
     told, why = tool.admin_teller(str(cfg), "invite-day")("x")
@@ -1779,3 +1772,156 @@ def test_named_ones_run_on_the_macs_python_3_9(env):  # noqa: F811
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
     assert out["picks"]["send"] == 4 and not executed(env) and "点名 3 位，进清单 2 位" in Path(out["report"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("key,bad", [
+    ("high_value_price_min", [-1, 100001, True]), ("high_value_fans_price_min", [-1, 501]),
+    ("female_min_high_price", [-1, 101]), ("hold_own_hat", [1, "false", None]),
+    ("hat_competitor_words", ["(", False, 1]), ("hat_competitor_brand_min", [101, -1]),
+    ("hat_buyer_brand_max", [101, -1]), ("extra_category_price_min", [-1, 100001]),
+    ("allowed_categories", [[], "服饰内衣", [" "], [1], None]),
+    ("late_level_fans_min", [-1, 1.5, 10 ** 10 + 1]), ("score_profile", ["v1", "V2", 2, None]),
+])
+def test_optional_picks_validation(key, bad):
+    for value in bad:
+        with pytest.raises(tool.ToolError, match=key):
+            tool.load_picks({key: value})
+
+
+@pytest.mark.parametrize("band,low", [
+    ("500元以上", 500), ("200-500元", 200), ("客单价100-200元 30%", 100), ("25元以下", 0), ("未知", None),
+])
+def test_legacy_plan_price_band_fallback(band, low):
+    assert tool._fans_price_low({"fans_price": band}) == low
+    assert tool._fans_price_low({"fans_price": band, "fans_price_low": 0}) == 0
+
+
+def test_high_value_relaxes_only_unknown_sales_and_female_threshold():
+    c = pc("fake_value", level=2, fans=10000, sales30d="无数据", female_share=70)
+    p = tool.load_picks({"high_value_price_min": 300, "high_value_fans_price_min": 200, "female_min_high_price": 70})
+    assert not tool._is_high_value(c, PICKS) and tool._is_high_value(c, p)
+    assert tool.decide(c, p, {})[:2] == ("held", "lv2")
+    assert tool.decide(c, {**p, "hold_lv2": False}, {})[0] == "send"
+    for change, reason in [
+        ({"avg_price": 299}, "LV2月销不到50万"), ({"fans_price": None}, "LV2月销不到50万"),
+        ({"fans_price_low": 199}, "LV2月销不到50万"), ({"sales30d": "49万~50万"}, "LV2月销不到50万"),
+        ({"sales30d": "0万~1万"}, "LV2月销不到50万"), ({"female_share": 69.9}, "女粉<70%"),
+        ({"fans": 9999}, "粉丝<1万"), ({"level": 3, "fans_price": None}, "粉丝1-3万没有月销数据"),
+    ]:
+        assert tool.why_out({**c, **change}, p, {}) == reason
+    assert tool._is_high_value({**c, "fans_price": None}, {**p, "high_value_fans_price_min": 0})
+    for minimum in (0, 90):
+        assert tool.why_out(c, {**p, "female_min_high_price": minimum}, {}) == "女粉<80%"
+
+
+def test_hat_buyers_competitors_and_review_boundaries():
+    c = pc("fake_hat", flags=["帽子占比 95%：可能自己做帽子"], brand_top_share=29.9)
+    p = tool.load_picks({"hold_own_hat": True, "hat_competitor_words": "帽厂|HATWORKS",
+                         "hat_competitor_brand_min": 70, "hat_buyer_brand_max": 30})
+    assert decide(c)[2] == "像自己做帽子"
+    assert tool.decide(c, p, {})[0] == "send"
+    assert tool.why_out({**c, "nickname": "测试HatWorks"}, p, {}) == "像自己做帽子（帽厂/自有帽牌）"
+    assert tool.why_out({**c, "brand_top_share": 70}, p, {}) == "像自己做帽子（单品牌 70%：某某牌）"
+    for share in (30, 69.9):
+        middle = {**c, "brand_top_share": share}
+        assert tool.why_out(middle, p, {}) == ""
+        assert tool.decide(middle, p, {}) == ("held", "own_hat", "帽子占比高：待人工确认非帽厂同行")
+        assert tool.decide({**middle, "nickname": "测试商贸"}, p, {})[:2] == ("out", "company")
+    assert decide(c, hold_own_hat=True)[1] == "own_hat"
+    assert tool.decide({**c, "flags": [], "nickname": "测试帽厂"}, p, {})[0] == "send"
+
+
+def test_hat_unknown_rechecks_before_manual_review():
+    c = pc("fake_retry", flags=["可能自己做帽子"], brand_top_share=None, brand_top=None)
+    p = tool.load_picks({"hold_own_hat": True, "hat_competitor_brand_min": 70, "hat_buyer_brand_max": 30})
+    assert tool.decide(c, p, {})[:2] == ("held", "brand_unknown")
+    assert tool.decide(c, {**p, "hold_brand_unknown": False}, {})[:2] == ("held", "own_hat")
+    for ratio, result in [(0.2, ("send", "")), (0.4, ("held", "own_hat")), (0.7, ("out", "make_only"))]:
+        found = {"fake_retry": portrait("测试帽牌", ratio)}
+        assert tool.decide(c, p, found, asked_again={"fake_retry"})[:2] == result
+
+
+def test_extra_categories_apply_price_only_without_clothing():
+    p = tool.load_picks({"allowed_categories": ["服饰内衣", "钟表配饰", "鞋靴箱包"], "extra_category_price_min": 300})
+    c = pc("fake_extra", category_goods="钟表配饰")
+    assert tool.why_out(c, PICKS, {}) == "不卖服饰"
+    assert tool.why_out(c, p, {}) == ""
+    assert tool.why_out({**c, "category_goods": "美妆"}, p, {}) == "类目不符"
+    for price in (None, 299.9):
+        assert tool.why_out({**c, "avg_price": price}, p, {}) == "跨类目件单价<300"
+        for goods in ("鞋靴箱包/服饰内衣", None, "", "None"):
+            assert tool.why_out({**c, "avg_price": price, "category_goods": goods}, p, {}) == ""
+
+
+@pytest.mark.parametrize("main,second", [("钟表配饰", "时尚眼镜"), ("鞋靴箱包", "女鞋"), ("鞋靴箱包", "箱包")])
+def test_pick_brand_category_priority_and_accessory_veto(main, second):
+    p = tool.load_picks({"allowed_categories": ["服饰内衣", main], "accessory_words": ["帽"]})
+    c = pc("fake_cat", brand_top_share=60, category_goods=main)
+    assert tool.brand_out(c, p, {}) == ""
+    c["brand_second_cat"] = second
+    only_other = {"fake_cat": {"secondCategoryTop": [{"name": "其他", "ratio": 1}]}}
+    assert tool.pick_brand(c, only_other)[2] == second and tool.brand_out(c, p, only_other) == ""
+    assert tool.brand_out(c, {**p, "accessory_words": [second]}, {}) == "一个牌子而且主卖配饰/箱包"
+    assert tool.brand_out(c, {**p, "allowed_categories": ["服饰内衣"]}, {}) == "一个牌子而且主卖的不是服装"
+    fresh = {"fake_cat": {"secondCategoryTop": [{"name": "其他", "ratio": 0.6}, {"name": second, "ratio": 0.1},
+                                               {"name": "美妆", "ratio": 0.3}]}}
+    assert tool.pick_brand(c, fresh)[2] == "美妆" and tool.brand_out(c, p, fresh) == "一个牌子而且主卖的不是服装"
+
+
+def test_late_switches_are_independent_and_fan_floor_only_applies_to_level():
+    off = tool.load_picks({"late_fans": 0, "late_level": 0, "late_price": 0, "late_level_fans_min": 20000})
+    c = pc("fake_late", level=5, fans=20000, avg_price=600)
+    assert not tool.is_late(c, off) and not tool.is_late({}, off)
+    for key, value in (("late_fans", 20000), ("late_level", 5), ("late_price", 600)):
+        assert tool.is_late(c, {**off, key: value})
+    assert not tool.is_late({**c, "fans": 19999}, {**off, "late_level": 5})
+    assert tool.is_late({**c, "fans": 19999}, {**off, "late_price": 600})
+    assert tool.decide(c, {**off, "late_level": 5}, {}) == ("late", "late", "最后发（LV5 且粉丝 ≥ 2万）")
+
+
+def test_score_profile_changes_group_order_without_changing_legacy():
+    old = pc("fake_old", fans=400000)
+    new = pc("fake_new", nickname="极简主理人", fans=10000, fans_price="500元以上", fans_crowd="新锐白领",
+             category_goods="服饰内衣/鞋靴箱包", avg_price=600, brand_top_share=50)
+    assert tool.pick_score(old) == tool.pick_score(old, "legacy") == 6
+    assert tool.pick_score(new, "v2") == 9
+    plans = [plan_of("Ptest", old, new)]
+    legacy = tool.pick_day(plans, set(), tool.load_picks({"late_price": 0}), {})
+    v2 = tool.pick_day(plans, set(), tool.load_picks({"score_profile": "v2", "late_price": 0}), {})
+    assert legacy["order"] == ["fake_old", "fake_new"]
+    assert v2["order"] == ["fake_new", "fake_old"] and v2["decisions"]["fake_new"]["score"] == 9
+
+
+def test_v2_score_boundaries_and_style_counted_once():
+    c = pc("fake_score", fans=300000, avg_price=200, channel="视频", fans_crowd="都市银发")
+    assert tool.pick_score(c, "v2") == 4
+    for change, expected in [
+        ({"fans": 300001}, 3), ({"fans": 9999}, 3), ({"avg_price": 600.1}, 3), ({"avg_price": None}, 3),
+        ({"fans_crowd": "精致妈妈"}, 5), ({"fans_crowd": "资深中产"}, 5), ({"nickname": "设计师买手"}, 5),
+        ({"brand_top_share": 50}, 5), ({"brand_top_share": 49.9}, 4), ({"brand_top_share": 60, "category_goods": "其他"}, 4),
+        ({"nickname": "私服", "brand_top_share": 50, "category_goods": "服饰内衣/配饰"}, 6),
+    ]:
+        assert tool.pick_score({**c, **change}, "v2") == expected
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system Python")
+def test_optional_rules_day_system_python(env):  # noqa: F811
+    names = ids(2)
+    s = day_scenario(names)
+    for i, name in enumerate(names):
+        s["lookup"][name].update(row(name, 20000, nick=f"测试主理人-{i}", level=2, hidden=True, price="客单价200-500元",
+                                     sex="女性 70%", hat="95%" if i else "10%"))
+    env.scenario(s)
+    cfg = env.write_config(find={**tool.DEFAULT_FIND, "dy_queries": [SQUARE]},
+                           rules={"matrix_min": 0, "suspect_hat_share": 0, "single_brand_max": 0, "fetch_brand_portrait": True,
+                                  "hidden_sales_price_ok": 200, "own_clothing_words": "主理人"},
+                           templates={"own_clothing": "邀约{品牌}搭配"},
+                           picks={"score_profile": "v2", "high_value_price_min": 300, "high_value_fans_price_min": 200,
+                                  "female_min_high_price": 70, "hold_lv2": False, "hold_own_hat": True})
+    done = subprocess.run(["/usr/bin/python3", str(TOOL), "day", "--config", cfg, "--no-send",
+                           "--ledger-dir", str(env.tmp / "ledger")], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert out["picks"] == {"send": 1, "late": 0, "held": 1, "out": 0} and not executed(env)
+    plan = tool.load_plan(env.tmp / "home" / "plans" / f"plan-{out['plan_id']}.json")
+    assert [c["aweme_id"] for c in plan["creators"] if c.get("template") == "own_clothing"] == names[:1]

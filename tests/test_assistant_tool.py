@@ -597,7 +597,9 @@ def test_the_same_spec_twice_makes_one_order(tool, pc, capsys, monkeypatch):
     fp1 = fingerprint(run(tool, capsys, "preview", name)[1])
     fp2 = fingerprint(run(tool, capsys, "preview", name)[1])          # another window previews the same order
     assert fp1 != fp2
-    assert run(tool, capsys, "create", name, "--yes-i-read-this", fp1)[0] == 0
+    assert "旧指纹" in run(tool, capsys, "create", name, "--yes-i-read-this", fp1)[1]
+    assert not creates(pc)
+    assert run(tool, capsys, "create", name, "--yes-i-read-this", fp2)[0] == 0
     code, out = run(tool, capsys, "preview", name)
     assert "7 天内她已经有" in out and "助手 " in out and MADE in out and "preview-again" in out and "指纹" not in out
     code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp2)
@@ -653,7 +655,7 @@ def test_create_again_is_its_own_command_for_her_second_order(tool, pc, capsys):
     reason to refuse (review #11: order numbers, not lines), a new order of hers after the preview is."""
     hers = her_row("YP2612010000777", "INIT", applied=time.time() - 86400)
     hers["items"][0]["itemCode"] = CODE_A
-    name = write_spec(pc)
+    name = write_spec(pc, allow_repeat=True)
     fp_create = fingerprint(run(tool, capsys, "preview", name)[1])      # (聚水潭 had none of hers yet)
     code, out = run(tool, capsys, "preview-again", name)
     assert "不是「再寄一张」" in out and "指纹" not in out
@@ -785,12 +787,13 @@ def test_the_company_list_must_reach_back_seven_days(tool, pc, capsys):
     hers」."""
     name = write_spec(pc)
     fp = fingerprint(run(tool, capsys, "preview", name)[1])
-    recent = [her_row(f"YP26120100{n:05d}", "INIT", account=SOMEONE) for n in range(3)]
-    pc.node.rules([*base_rules()[:5], rule(["samples", "--page=1"], jst_samples(*recent, has_next=True)),
-                   rule(["samples", "--page=2"], jst_samples(*recent, has_next=True)),
-                   rule(["samples", "--page=3"], jst_samples(*recent, has_next=True))])
+    recent = [her_row(f"YP26120100{n:05d}", "INIT", account=SOMEONE, applied=time.time() - n)
+              for n in range(300)]
+    pc.node.rules([*base_rules()[:5], *[
+        rule(["samples", f"--page={n+1}"], jst_samples(*recent[n*100:n*100+100], total=301, has_next=True))
+        for n in range(3)]])
     code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
-    assert code == 1 and "超过 300 张" in out and executes(pc) == []
+    assert code == 1 and "3 页读取上限" in out and executes(pc) == []
     pc.node.rules([*base_rules()[:5], rule(["samples", "--page=1"], jst_samples())])
     code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
     assert code == 1 and "看不出她最近有没有单" in out and executes(pc) == []
@@ -2239,7 +2242,7 @@ def test_shared_shop_two_writers_never_retry_an_uncertain_submission(tool, pc, c
     assert len(creates(pc)) == 1
 
 
-def test_company_matches_require_the_shop_and_at_least_one_common_sku(tool):
+def test_company_matches_snapshot_different_colours_in_same_shop(tool):
     row = her_row("YP2612010000777", "INIT")
 
     def matches():
@@ -2249,7 +2252,7 @@ def test_company_matches_require_the_shop_and_at_least_one_common_sku(tool):
     row["items"][0]["itemCode"] = CODE_A
     assert matches()[0]["token"] == "YP2612010000777"
     row["items"][0]["itemCode"] = CODE_B
-    assert not matches()
+    assert "核实原单能否追加" in matches()[0]["line"]
     row["items"][0]["itemCode"] = CODE_A
     row["shop"]["shopId"] = "different"
     assert not matches()

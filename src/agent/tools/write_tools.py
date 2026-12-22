@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import courier, sample_orders, shared_channel
+from .. import courier, picks, sample_orders, shared_channel, sheetseen
 from .. import proposals as P
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 
@@ -148,12 +148,18 @@ def _hats(ctx: Ctx, value: Any) -> list:
     out = []
     for hat in value:
         hat = {"code": hat} if isinstance(hat, str) else hat
-        if not isinstance(hat, dict) or set(hat) - {"code", "photo", "sku_id", "qty", "item_id", "title"}:
+        if not isinstance(hat, dict) or set(hat) - {"code", "photo", "sku_id", "qty", "item_id", "title", "reference"}:
             raise ToolError("hats 的每一顶写成编码，或者 {code, photo, sku_id, qty}；实时店铺商品另带 item_id、title。")
         code = _text(hat.get("code"), "hats.code", 64).upper()
         if not _CODE.match(code):
             raise ToolError(f"「{code}」不像聚水潭的编码。")
         one: Dict[str, Any] = {"code": code}
+        if "reference" in hat:
+            ref = hat["reference"]
+            if not isinstance(ref, dict):
+                raise ToolError("reference 要写原商品的核对依据。")
+            _only(ref, ("link", "shop_id", "item_id", "sku_id", "properties", "pic"))
+            one["reference"] = {k: _text(v, k, 1000) for k, v in ref.items()}
         if hat.get("photo") not in (None, ""):
             one["photo"] = _inside(ctx, _text(hat["photo"], "hats.photo", 300))
         if hat.get("sku_id") not in (None, ""):
@@ -169,6 +175,36 @@ def _hats(ctx: Ctx, value: Any) -> list:
             one["qty"] = hat["qty"]
         out.append(one)
     return out
+
+
+def _selected_hats(ctx, hats):
+    """An answer may confirm the same colour in several cells. Count it once and keep its first number."""
+    selection = getattr(ctx, "sample_selection", None)
+    if not selection:
+        return hats
+    m = selection["map"]
+    pairs, why = picks.chosen_of(m, selection["picks"])
+    if why or set(n for n, _ in pairs) != set(m["pictures"]):
+        raise ToolError("还有图片未确认，先核齐所有图色再整单预览。")
+    chosen = {}
+    for n, letter in sorted(pairs, key=lambda pair: int(pair[0])):
+        code = picks.letters_of(m, n)[letter]["code"].upper()
+        photo = _inside(ctx, m["pictures"][n])
+        if not m["shas"].get(n) or sheetseen.file_sha(Path(ctx.workspace) / photo) != m["shas"][n]:
+            raise ToolError(f"第 {n} 张原图已变化，请重新对图。")
+        chosen.setdefault(code, []).append(photo)
+    wanted = {}
+    for hat in hats:
+        code = hat["code"]
+        if code not in chosen or hat.get("photo", chosen[code][0]) not in chosen[code]:
+            raise ToolError("与本次确认的图色不符，不能扩选色卡或替换原图。")
+        normalized = dict(hat, photo=chosen[code][0])
+        if code in wanted and normalized != wanted[code]:
+            raise ToolError(f"{code} 重复且规格或数量不一致，请核对。")
+        wanted[code] = normalized
+    if wanted.keys() != chosen.keys():
+        raise ToolError("未包含全部确认图色，请核齐整批再预览，不拆单。")
+    return [wanted[c] for c in chosen]
 
 
 def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
@@ -215,7 +251,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     spec["hats"] = _hats(ctx, args.get("hats"))
     if spec.get("shop") == "erp" and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
         raise ToolError("整单 ERP 选货只写 code、photo、qty，不能混入店铺商品。")
-    if loan is not None and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title")):
+    if loan is not None and any(k in h for h in spec["hats"] for k in ("sku_id", "item_id", "title", "reference")):
         raise ToolError("借样单的 hats 不收 sku_id / item_id / title（只有 code、photo、qty）。")
     spec["receiver"] = _receiver(args.get("receiver"))
     note = ""
@@ -225,6 +261,9 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
         code, note = courier.choose(settings, platform, creator, ctx.sales.get(f"{platform}:{creator.lower()}"))
         if code:
             spec["logistics"] = code
+    if loan is None:
+        spec["hats"] = _selected_hats(ctx, spec["hats"])
+        sample_orders.complete_batch(ctx, spec)
     rel, sha = _write(ctx, "寄样单", spec)
     service = spec.get("logistics", "ZTO" if loan is not None else "")
     allowed = courier.allowed_codes(settings)
@@ -236,11 +275,16 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
                "action": action, "creator": creator}
     if action == sample_orders.SAMPLE:
         payload["sample_spec"] = sample_orders.describe(spec)
+        if ctx.sample_selection:
+            payload["recognition_only"] = True
     if note:
         payload["courier_note"] = note                      # (shown on the card under the courier: why this one)
     if repeat:
         payload["allow_repeat"] = True                      # (the card says so; ``autonomy`` never makes such an order alone)
-    return _file_proposal(ctx, P.OrderKind(settings), rel, payload)
+    result = _file_proposal(ctx, P.OrderKind(settings), rel, payload)
+    if loan is None:
+        sample_orders.remember_batch(ctx, spec)
+    return result
 
 
 def _return(settings, ctx: Ctx, args: dict) -> ToolResult:
@@ -300,7 +344,12 @@ def _file_proposal_platform(settings, ctx: Ctx, raw: dict) -> ToolResult:
             raise ToolError(P.NO_MODULE + P.NOT_SET_UP + "。") from None
         raise
     if not pv.ok:
-        raise ToolError(P.refusal(pv), untrusted=True)
+        reason = P.refusal(pv)
+        if raw.get("action") in ("xhs.direct_plan", "xhs.coupon_replace") and "三平台核价未通过" in reason:
+            if not any(s in reason for s in ("限流", "登录", "账号与配置不符")):
+                reason += ("。先查达人档案和关联聊天，按需用 platform_read 的 jst.find、dy.channel_goods 交叉核实。"
+                           "只有新增可信证据才重做预览。缺专属价不能拿公开价代替，禁绕过核价或发送待定手卡。")
+        raise ToolError(reason, untrusted=True)
     payload = dict(pv.payload)
     return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
 
@@ -416,6 +465,10 @@ HATS_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 10, "description": "�
                                                           "sku_id": _str("编码对上几个 SKU 时选一个；实时商品必填"),
                                                           "item_id": _str("shop_goods 选中商品的 productId"),
                                                           "title": _str("shop_goods 选中商品的完整标题"),
+                                                          "reference": {"type": "object", "description": "原商品核对依据，保留原链接、店铺和规格，不凭标题选货",
+                                                                        "properties": {k: {"type": "string"} for k in
+                                                                                       ("link", "shop_id", "item_id", "sku_id", "properties", "pic")},
+                                                                        "additionalProperties": False},
                                                           "qty": {"type": "integer", "minimum": 1, "maximum": 5}},
                          "required": ["code"], "additionalProperties": False}}
 SAMPLE_SCHEMA = {
@@ -458,7 +511,7 @@ PLATFORM_SCHEMA = {
         "title_prefix": _str("dy.channel_goods 的标题前缀，像「【某某专属】」"),
         "channel_id": _str("dy.campaign_apply：要报大促的渠道品 ID（数字，建渠道品的结果里有）"),
         "sku_ids": {"type": "array", "items": {"type": "string"}, "description": "dy.channel_goods 只做这几个颜色（SKU）；不写就是全部"},
-        "items_from": _str("xhs.direct_plan：samples 按寄样单挑款；named 点 1–6 款合并", enum=["samples", "named"]),
+        "items_from": _str("xhs.direct_plan：samples 按未退寄样挑款和补券；named 仅按明确点名的 1–6 款合并", enum=["samples", "named"]),
         "styles": {"type": "array", "items": {"type": "string"}, "maxItems": 6,
                    "description": "items_from = named 时写 1–6 个款式编码；同编码对应多个小红书商品时可直接写小红书 24 位商品 ID（不写 item_id）"}},
     "required": ["action", "creator_platform_id"], "additionalProperties": False}

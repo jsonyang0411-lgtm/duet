@@ -54,6 +54,15 @@ class ToolResult:
     images: List[Path] = field(default_factory=list)   # files of this computer the model should SEE (the loop attaches them)
     untrusted: bool = False   # other people's words (chat lines, a sheet, text read off a picture): the loop wraps it
     error: bool = False
+    retry_read_sec: int = 0  # local CLI budget, never inferred from chat content
+    issue: str = ""  # safe classification only, separate from the model-facing text
+
+
+class ReadLimited(Exception):
+    def __init__(self, seconds: int):
+        self.seconds = seconds
+        self.text = f"读取额度已用完，约 {seconds // 60} 分钟后再查"
+        super().__init__(self.text)
 
 
 class ProposeOnly:
@@ -95,6 +104,9 @@ class Ctx:
     sales: Dict[str, float] = field(default_factory=dict)     # "dy:<account>" -> the sales figure ``site_tier_check`` read in this session (courier.py: ``dy_vip_min_sales``)
     waybills: tuple = ()  # ERP-verified parcels of this look only, never a tool argument
     hat_retry: Any = None  # watch only, queue a read-only photo recheck
+    sample_drafts: dict = field(default_factory=dict)  # current turn, no receiver details
+    sample_selection: Any = None  # numbered map from the owner reply, this turn only
+    sheet_revision: Any = None  # scoped to a single owner correction
     hat_scope: str = ""  # watch batch, supplied by the door
     pipeline: dict = field(default_factory=dict)  # trusted watch metadata; never a tool argument
     read_links: set = field(default_factory=set)  # links seen in this turn, never from a page
@@ -105,6 +117,8 @@ class Ctx:
     shared_request: str = ""  # this operator turn only, never a tool argument
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
+
+    delegated: bool = False  # prompt/tool behaviour only, never proof of approval
 
     def __post_init__(self) -> None:
         store = self.proposals
@@ -160,16 +174,16 @@ class Registry:
         """Run one tool for the model.  Never raises: a refusal or a failure is an answer the model reads."""
         tool = self._tools.get(name)
         if tool is None:
-            return ToolResult(f"没有「{name}」这个工具。能用的：{'、'.join(self._tools)}", error=True)
+            return ToolResult(f"没有「{name}」这个工具。能用的：{'、'.join(self._tools)}", error=True, issue="missing")
         if not isinstance(args, dict):
-            return ToolResult(f"「{name}」的参数要是一个对象。", error=True)
+            return ToolResult(f"「{name}」的参数要是一个对象。", error=True, issue="invalid")
         try:
             result = tool.run(ctx, args)
         except ToolError as e:
             return ToolResult(str(e), error=True, untrusted=e.untrusted)
         except Exception as e:   # a tool's own bug must not end the session
             ctx.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
-            return ToolResult(f"「{name}」出错了（{type(e).__name__}）。换个办法，或者告诉店主。", error=True)
+            return ToolResult(f"「{name}」出错了（{type(e).__name__}）。换个办法，或者告诉店主。", error=True, issue="crash")
         if not isinstance(result, ToolResult):
-            return ToolResult(f"「{name}」没有给出结果。", error=True)
+            return ToolResult(f"「{name}」没有给出结果。", error=True, issue="crash")
         return result

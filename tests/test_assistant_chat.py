@@ -253,8 +253,10 @@ def test_the_numbers_can_only_be_used_as_the_receivers_phone(tool, pc, capsys, d
     data = json.loads(path.read_text(encoding="utf-8"))
     data["tokens"]["〈手机1〉"]["value"] = HER_PHONE                       # (the map changed after the preview)
     path.write_text(json.dumps(data), encoding="utf-8")
+    before_create = len(pc.node.calls())
     code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)
-    assert code == 1 and "改过了" in out
+    assert code == 1 and "改过了" in out and "收件信息" in out
+    assert len(pc.node.calls()) == before_create
     data["tokens"]["〈手机1〉"].update(value=THE_PHONE, last=time.time() - 2 * 86400)
     path.write_text(json.dumps(data), encoding="utf-8")
     code, out = run(tool, capsys, "create", name, "--yes-i-read-this", fp)

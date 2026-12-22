@@ -31,6 +31,7 @@ def report(db, raw):
                 would_reset=sum(r[1] != "manual" for r in rights),
                 reason=state["recovery"], cursor=state["cursor"], gaps=state["gaps"], unchecked=state["unchecked"],
                 received=state["received"], inbox=pending, chats=len(state["pending"]),
+                legacy_chats=len(state["legacy_chats"]), legacy_events=sum(state["legacy_chats"].values()),
                 approvals=[key for key, approval in state["recovery_seen"] if approval],
                 items=dict(Counter(row[3] for row in items)), schedules=dict(Counter(row[1] for row in schedules)),
                 review=[[b, n, status] for _, b, n, status, *_ in items
@@ -72,7 +73,7 @@ def review(home, resume_reviewed=None):
             db.execute("UPDATE scheduled_sends SET state='cancelled',reason=?,updated_at=? WHERE state='pending'", (why, now))
             db.execute("UPDATE trust_levels SET phase='manual',reset_at=(SELECT COALESCE(MAX(seq),0) FROM trust_samples) "
                        "WHERE phase<>'manual'")
-        data.update(recovery="", auto=dict(private=False, group=False, ack=False),
+        data.update(recovery="", legacy_before=0, legacy_cursor=0, auto=dict(private=False, group=False, ack=False),
                     autonomy=dict(state["autonomy"], mode="manual"))
         with tempfile.NamedTemporaryFile("w", dir=agent, encoding="utf8", delete=False) as out:
             json.dump(data, out, ensure_ascii=False)

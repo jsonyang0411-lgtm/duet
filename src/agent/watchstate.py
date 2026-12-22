@@ -11,7 +11,7 @@ from .outbox import Outbox
 from .scope import clean_mark
 
 SETTLE_SEC = {"private": 8.0, "group": 18.0}       # default quiet time before a chat is looked at (overridable via agent.settle_sec)
-SAVED_PENDING = ("kind", "since", "n", "tries", "resume")   # what is kept of a waiting chat (its times are monotonic: not kept;
+SAVED_PENDING = ("kind", "since", "n", "tries", "resume", "read_until", "read_tries")   # what is kept of a waiting chat (its times are monotonic: not kept;
                                                     # ``resume``: the platform whose outage it waited for, ``health.py``)
 CANDIDATES_KEPT = 8                                 # parcels whose creator had no chat: the candidate chats told to the operator
 CANDIDATE_KEEP_SEC = 3 * 86400
@@ -35,6 +35,7 @@ def _num(v: Any) -> bool:
 
 def _fresh_state() -> dict:
     return {"cursor": None, "source_id": "", "recovery": "", "gaps": [], "rescan_from": 0,
+            "legacy_before": 0, "legacy_cursor": 0, "legacy_chats": {},
             "received": 0, "unchecked": [], "last_ok": 0, "recovery_seen": [], "pending": {}, "marks": {}, "admin": {"ref": "", "seen": []}, "alive_at": 0.0, "recent": False,
             "outbox": [], "lost": [], "looks": [], "firsts": [], "ignored": [], "ignored_at": 0.0, "ships_pending": [], "drops": {},
             "drops_day": "", "auto": {"private": False, "group": False, "ack": False}, "autonomy": _fresh_autonomy(),
@@ -88,6 +89,8 @@ def clean_autonomy(value: Any) -> dict:
     """The saved switches with every part that is not what it should be back at "not said" (one bad part is dropped alone:
     the rest of ``watch.json`` is not thrown away over it)."""
     out, value = _fresh_autonomy(), value if isinstance(value, dict) else {}
+    if value.get("mode") == "daily":  # a fresh owner command is required in each watcher
+        out["mode"] = "manual"
     if value.get("mode") in ("manual", "semi", "full"):
         out["mode"] = value["mode"]
     if isinstance(value.get("quiet_enabled"), bool):
@@ -116,10 +119,14 @@ def checked_state(data: Any) -> dict:
         "cursor": lambda v: v is None or (_int(v) and v >= 0),
         "source_id": lambda v: isinstance(v, str), "recovery": lambda v: isinstance(v, str),
         "gaps": lambda v: isinstance(v, list), "rescan_from": _num, "received": _int,
+        "legacy_before": _num, "legacy_cursor": _int,
+        "legacy_chats": lambda v: isinstance(v, dict) and all(
+            isinstance(k, str) and _int(n) and n > 0 for k, n in v.items()),
         "unchecked": lambda v: isinstance(v, list), "last_ok": _num, "recovery_seen": lambda v: isinstance(v, list),
         "pending": lambda v: isinstance(v, dict) and all(
             isinstance(r, str) and isinstance(p, dict) and p.get("kind") in SETTLE_SEC and _num(p.get("since")) and _int(p.get("n"))
-            and _int(p.get("tries", 0)) for r, p in v.items()),
+            and _int(p.get("tries", 0)) and _num(p.get("read_until", 0))
+            and _int(p.get("read_tries", 0)) and p.get("read_tries", 0) >= 0 for r, p in v.items()),
         "marks": lambda v: isinstance(v, dict) and all(isinstance(r, str) for r in v),
         "admin": lambda v: isinstance(v, dict) and isinstance(v.get("ref", ""), str) and isinstance(v.get("seen", []), list)
                            and all(isinstance(x, str) for x in v.get("seen", [])),
