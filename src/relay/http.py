@@ -452,6 +452,22 @@ class _RelayHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         url = urlsplit(self.path)
+        if url.path == "/relay/chat-screenshot":
+            reader = getattr(self.relay, "peek", None)
+            if reader is None or self.client_address[0] not in ("127.0.0.1", "::1"):
+                self._post_not_found()
+                return
+            status, answer = reader.screenshot(self._body(), self.client_address[0])
+            if status != 200:
+                self._json(status, answer)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+            return
         if url.path == "/relay/notify":
             notify = getattr(self.relay, "notify", None)
             if notify is None:

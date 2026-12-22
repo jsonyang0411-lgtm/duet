@@ -236,6 +236,8 @@ class Session:
         NOT the operator's word (the WeChat door's note of new lines in a chat): it is never read as an approval, whatever it
         says; it goes to the model as it is."""
         self.ctx.turn += 1
+        self.ctx.screenshot_calls = 0
+        self.ctx.screenshot_reads.clear()
         self._read_wait = 0
         self._gateway_limit = False
         self.ctx.shared_uids.clear()
@@ -273,6 +275,8 @@ class Session:
                                                                         "「执行 编号」）：\n" + fence_card(card))]})
                 self.say("（这一轮没有做完，但已经列进确认卡的这些还在，可以照样回「执行 编号」或「取消 编号」：）\n" + f"{CARD_MARK}\n{card}")
             raise
+        finally:
+            self._discard_screenshots()
         card = self._card()
         if card:
             self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
@@ -280,6 +284,22 @@ class Session:
             marked = card if CLEAN_HEADER.match(card) else f"{CARD_MARK}\n{card}"
             answer = f"{answer}\n\n{marked}"      # (the card CODE listed, behind the same marker line the delivered cards have)
         return clean_terminal(answer)
+
+    def _discard_screenshots(self) -> None:
+        if not self.ctx.screenshots:
+            return
+        private = {str(p) for p in self.ctx.screenshots}
+        for message in self.history:
+            for block in message["content"]:
+                if block.get("type") == "tool_result" and private.intersection(block.get("images", ())):
+                    block["images"] = []
+                    block["text"] = OMITTED_PICTURE
+        for path in self.ctx.screenshots:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # run retention is the backstop
+        self.ctx.screenshots.clear()
 
     def _card(self) -> str:
         """The confirmation card of this turn ("" when it proposed nothing); logged."""
@@ -348,7 +368,7 @@ class Session:
         """Picture history follows the model's call order, never the workers' completion order."""
         with self._tool_lock:
             for call, block in zip(calls, results):
-                if block is not None and block["images"]:
+                if block is not None and block["images"] and call["name"] != "wechat_chat_screenshot":
                     self.shown.append((call["name"], list(block["images"])))
 
     def _run_tools(self, calls: List[Dict[str, Any]], refuse: bool = False) -> None:
@@ -435,6 +455,9 @@ class Session:
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True, issue="crash")
         if name == "chat_read" and not res.error and (not self.ctx.focus or args.get("target") == self.ctx.focus):
             readonly.remember_links(self.ctx, res.text)
+            target = str(args.get("target") or "").strip()
+            if re.fullmatch("[0-9a-f]{12}", target):
+                self.ctx.screenshot_reads.add(target)
         if res.error and res.retry_read_sec:
             with self._tool_lock:
                 if res.retry_read_sec >= self._read_wait:
@@ -448,7 +471,7 @@ class Session:
         block = self._result(call["id"], res)
         self.log({"event": "tool", "name": name, "args": _call_args(name, args), "error": block["error"],
                   "text": "" if name in ("readonly_sandbox", "readonly_browser") else block["text"],
-                  "images": block["images"], "seconds": round(time.time() - started, 2)})
+                  "images": [] if name == "wechat_chat_screenshot" else block["images"], "seconds": round(time.time() - started, 2)})
         hook = self.on_tool
         if hook is not None and not refuse:
             try:

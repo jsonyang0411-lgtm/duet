@@ -152,6 +152,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from .. import chat_vision
 from . import phones
 
 ROOT = Path(__file__).resolve().parents[2]          # the checkout
@@ -171,7 +172,7 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
                     "stream": True, "stream_idle_sec": 60}
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
-DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
+DEFAULTS = {**chat_vision.DEFAULTS, "stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
             "looks_per_hour": 120, "first_looks_per_hour": 40, "daily_pause_after": 2,
             "max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
@@ -286,6 +287,10 @@ class Settings:
     preview_minutes: int
     keep_days: int
     workspace: Path
+    chat_screenshot_enabled: bool = DEFAULTS["chat_screenshot_enabled"]
+    chat_screenshot_per_turn: int = DEFAULTS["chat_screenshot_per_turn"]
+    chat_screenshot_interval_sec: int = DEFAULTS["chat_screenshot_interval_sec"]
+    chat_screenshot_per_hour: int = DEFAULTS["chat_screenshot_per_hour"]
     stock_max_delta: int = 500
     stock_max_rows: int = 50
     stock_read_seconds: int = 900
@@ -904,6 +909,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
     workspace = section.get("workspace") or ""
     if not isinstance(workspace, str):
         raise SettingsError("config.json 的 agent.workspace 要是一个文件夹的路径")
+    try:
+        vision = chat_vision.limits(section)
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from None
     tolerant = section.get("continue_on_unverified_independent")
     if tolerant is not None and not isinstance(tolerant, bool):
         raise SettingsError("config.json 的 agent.continue_on_unverified_independent 要是 true 或 false")
@@ -969,7 +978,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if (router or {}).get("fast_thinking") == "low" and provider["max_tokens"] <= THINKING_BUDGET_MIN:
         raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{THINKING_BUDGET_MIN}）：router.fast_thinking 写了 low")
     return Settings(
-        home=base, config=config, config_file=path, provider=provider,
+        home=base, config=config, config_file=path, provider=provider, **vision,
         looks_per_hour=_int(section.get("looks_per_hour"), DEFAULTS["looks_per_hour"], 1, 3600, "looks_per_hour"),
         first_looks_per_hour=_int(section.get("first_looks_per_hour"), DEFAULTS["first_looks_per_hour"], 1, 3600, "first_looks_per_hour"),
         daily_pause_after=_int(section.get("daily_pause_after"), DEFAULTS["daily_pause_after"], 2, 100, "daily_pause_after"),

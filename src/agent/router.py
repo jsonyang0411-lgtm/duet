@@ -35,7 +35,7 @@ ESCALATE_TEXT = "这件事要换成完整处理：停下，不要再调用工具
 ESCALATE_WHY = "快速处理转为完整处理，这一轮作废，重新看"
 
 DEEP_TOOLS = frozenset({
-    "readonly_browser", "readonly_sandbox",
+    "readonly_browser", "readonly_sandbox", "wechat_chat_screenshot",
     "chat_file", "xlsx_read", "xlsx_fill", "pptx_read", "pptx_fill", "pptx_preview", "handcard_make", "view_image",
     "compare_sheet", "return_match", "hat_match", "picture_cut", "her_orders",
     "deck_info", "deck_page", "propose_deck_fill", "doc_info", "doc_read", "doc_check_empty", "propose_doc_fill",
@@ -104,7 +104,7 @@ def classify(settings: Any, lines: Sequence[Any], since: float, *, first: bool =
     texts = []
     for line in fresh:
         kind = str(line.get("kind") or "text")
-        if line.get("has_image") or kind != "text":
+        if line.get("has_image") or line.get("quoted_image_id") or kind != "text":
             return Route(DEEP, "media")
         texts.append(" ".join(str(line.get("text") or "").split()))
     text = " ".join(t for t in texts if t)

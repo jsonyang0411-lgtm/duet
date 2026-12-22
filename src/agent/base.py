@@ -121,6 +121,9 @@ class Ctx:
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
 
+    screenshot_reads: set = field(default_factory=set)  # successfully read this turn
+    screenshot_calls: int = 0
+    screenshots: list = field(default_factory=list)  # private, outside workspace, discarded at turn end
     delegated: bool = False  # prompt/tool behaviour only, never proof of approval
 
     def __post_init__(self) -> None:

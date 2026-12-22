@@ -132,8 +132,8 @@ class IdleGate:
         """Call after a send so its keystrokes do not delay the next one."""
         self._own_input_tick = self._desktop.last_input_tick()
 
-    def wait(self, alive: Optional[Callable[[], bool]] = None) -> bool:
-        """True when it is time to send; False when ``alive`` says the bot stopped."""
+    def wait(self, alive: Optional[Callable[[], bool]] = None, *, abandon_busy: bool = False) -> bool:
+        """Wait for idle. A screenshot must abandon a busy desktop even after the timeout."""
         if self._idle_sec <= 0:
             return True
         start = self._clock()
@@ -142,10 +142,12 @@ class IdleGate:
             idle = self.idle_seconds()
             if idle >= self._idle_sec:
                 if announced:
-                    logger.info("User paused after %.1fs; sending", self._clock() - start)
+                    logger.info("User paused after %.1fs", self._clock() - start)
                 return True
             waited = self._clock() - start
             if waited >= self._max_wait_sec:
+                if abandon_busy:
+                    return False
                 logger.info("User still busy after %.0fs; sending anyway", waited)
                 return True
             if alive is not None and not alive():

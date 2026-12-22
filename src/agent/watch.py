@@ -1798,10 +1798,12 @@ class Watcher(ConsoleDoor, Marking):
             context.sessions.append(session.id)
             self._live_sessions.add(session.id)
         session.ctx.known.update(str(k) for k in known if str(k).strip())
+        images = []
         if by == "look" and focus:
             began = self.mono()
             try:
-                text += prefetch_mod.hydrate(session, focus)
+                context_text, images = prefetch_mod.hydrate(session, focus)
+                text += context_text
             except ReadLimited as e:
                 self._mark_meter(outcome=metrics_mod.ERROR)
                 live_status.read_limit()
@@ -1812,7 +1814,7 @@ class Watcher(ConsoleDoor, Marking):
                 self._mark_meter(prefetch_sec=max(0.0, self.mono() - began))     # (P10: apart from the model's own time)
         try:
             with self._keepalive():
-                session.turn(text, operator=False)
+                session.turn(text, images=images, operator=False)
         except Exception as e:                                      # (a model error, a tool that crashed: told, not retried)
             self._mark_meter(outcome=metrics_mod.ERROR)
             return session, e
@@ -3439,14 +3441,50 @@ class Watcher(ConsoleDoor, Marking):
         hint = FILE_ONLY_HINT if alone and path.suffix.lower() in OFFICE_SUFFIXES else ""
         return f"（店主发来一个文件，存在 {rel}：要看用 {reader}）{hint}", []
 
+    def _visual_input(self, line: dict) -> Tuple[str, List[Path]]:
+        """Non-command evidence for an owner message. Keep quotations out of the approval parser."""
+        card = line.get("card") or line.get("quoted_card") or {}
+        image_id = line.get("quoted_image_id")
+        words = [line.get("quoted_preview") or ""]
+        if line.get("kind") == "link" and line.get("card"):
+            # Keep the original link available to the existing read-only URL checks.
+            words.append(line.get("text") or "")
+        if card:
+            words.extend(card.get(k) or "" for k in ("app", "title", "des"))
+            if card.get("xml_waybills"):
+                words.append("卡片上的运单号：" + "、".join(card["xml_waybills"]))
+                image_id = None
+            elif card.get("courier") and line.get("card"):
+                image_id = line.get("id")
+        pics = []
+        if image_id:
+            try:
+                path, _, version = self._fetch({"id": image_id, "kind": "card" if card else "image"})
+                pics.append(path)
+                words.append(("封面图" if card else "引用图片") + "：" +
+                             path.relative_to(self.settings.workspace.resolve()).as_posix())
+                if not card and version == "thumbnail":
+                    words.append("只有缩略图，不能定款")
+            except (RelayError, OSError):
+                words.append("封面图未看清运单号" if card.get("courier") else "引用图未取到")
+        return "（微信卡片或引用材料）" + wrap_untrusted(" · ".join(filter(None, words))), pics
+
     def _coalesced_input(self, lines: List[dict]) -> Tuple[str, List[Path]]:
         parts, images = [], []
         alone = not any((x.get("kind") in ("text", "link") and isinstance(x.get("text"), str) and x["text"].strip())
                         or voice_words(x) for x in lines)                 # (files and pictures, not one word of his)
         for line in lines:
             kind, text = line.get("kind"), line.get("text")
-            if kind in ("text", "link") and isinstance(text, str) and text.strip():
+            if line.get("card"):
+                said, pics = self._visual_input(line)
+                parts.append(said)
+                images.extend(pics)
+            elif kind in ("text", "link") and isinstance(text, str) and text.strip():
                 parts.append(text.strip())
+                if line.get("quoted_kind"):
+                    said, pics = self._visual_input(line)
+                    parts.append(said)
+                    images.extend(pics)
             elif kind in ("image", "file") or line.get("has_image"):
                 said, pics = self._media_input(line, alone=alone and not any(FILE_ONLY_HINT in x for x in parts))
                 if said:
@@ -3490,7 +3528,9 @@ class Watcher(ConsoleDoor, Marking):
                 return
         else:
             kind, text, images = line.get("kind"), line.get("text"), []
-            if kind in ("text", "link") and isinstance(text, str) and text.strip():
+            if line.get("card"):
+                said, images = self._visual_input(line)
+            elif kind in ("text", "link") and isinstance(text, str) and text.strip():
                 quoted = _quoted_card(line.get("quote"))
                 if quoted:
                     line_text = text.translate(_FULL).strip()
@@ -3590,6 +3630,9 @@ class Watcher(ConsoleDoor, Marking):
                     if quick_reply:                                  # (P12: 「退样 1Z」 names what the sheet does not have)
                         return self.tell(quick_reply)
                     said = bare_cmd or quick or text
+                    if not bare_cmd and not quick and line.get("quoted_kind") and not _is_approval_line(line):
+                        evidence, images = self._visual_input(line)
+                        said += "\n" + evidence
             elif kind in ("image", "file") or line.get("has_image"):
                 said, images = self._media_input(line, alone=True)
                 if not said:
@@ -3815,7 +3858,8 @@ class Watcher(ConsoleDoor, Marking):
                 n += 1
             version = "file"
         else:
-            data, ctype, version = self.relay.image(self.admin_ref, str(line.get("id")))
+            options = {"card": True} if line.get("kind") == "card" else {}
+            data, ctype, version = self.relay.image(self.admin_ref, str(line.get("id")), **options)
             folder = Path(self.settings.workspace).resolve() / "图片"
             folder.mkdir(parents=True, exist_ok=True)
             prefix = "店主-缩略-" if version == "thumbnail" else "店主-"

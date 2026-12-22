@@ -1762,9 +1762,13 @@ class Masker:
         self.context = {"who": name, "role": role, "when": peek.when(line.get("at"), day=True), "via": ""}
         out = dict(line)
         out["who_shown"] = shown
-        for key in ("text", "quote"):
+        for key in ("text", "quote", "quoted_preview"):
             if isinstance(out.get(key), str):
                 out[key] = self(out[key])
+        for key in ("card", "quoted_card"):
+            card = line.get(key)
+            if isinstance(card, dict):
+                out[key] = {**card, **{k: self(card.get(k) or "") for k in ("app", "title", "des")}}
         if isinstance(line.get("record"), dict):
             out["record"] = self.record(line["record"], name, self.context["when"])
         return out
@@ -1991,6 +1995,37 @@ def cmd_chats(env: dict, args) -> int:
     return 0
 
 
+def card_line(bot, pictures, ref, message_id, card, covers, attached, *, quoted_card=False, all_cards=False):
+    """Read only a proven local cover. Paths for automatic vision come from save(), never from chat text."""
+    fields = [card.get(key) for key in ("app", "title", "des")]
+    words = " · ".join(dict.fromkeys(s for s in fields if s))
+    label = ("引用卡片" if quoted_card else "卡片") + "：" + words
+    numbers = card.get("xml_waybills")
+    if numbers:
+        return label + "（卡片上的运单号：" + "、".join(numbers) + "）"
+    if not pictures or not message_id or not (card.get("courier") or quoted_card or all_cards):
+        return label
+    if message_id not in covers:
+        path = ""
+        if card.get("has_card_image") and not pictures.down:
+            query = urllib.parse.urlencode({"ref": ref, "id": message_id, "kind": "card"})
+            try:
+                status, headers, data = bot.get("/relay/image?" + query, timeout=peek.PICTURE_TIMEOUT_SEC)
+                if status == 200 and data and (any(data.startswith(m) for m, _ in peek.MAGIC)
+                                               or data.startswith(b"RIFF") and data[8:12] == b"WEBP"):
+                    path = pictures.save(data, headers.get("Content-Type", ""))
+            except peek.Stop as exc:
+                if exc.code == 4:
+                    pictures.down = True
+        covers[message_id] = path
+    path = covers[message_id]
+    if path and card.get("courier") and path not in attached:
+        attached.append(path)
+    if path:
+        return label + "（封面图：" + path + "）"
+    return label + ("（封面图未看清运单号，未取到封面）" if card.get("courier") else "（未取到封面）")
+
+
 def cmd_chat(env: dict, args) -> int:
     """One chat's latest lines, oldest first, through ``Masker`` (what the bot's own drafting model gets), between two
     marker lines with this read's id; this account's lines 「我们」, WeChat's 「（微信）」, anybody else in 「」; its
@@ -2026,32 +2061,53 @@ def cmd_chat(env: dict, args) -> int:
     read_id = secrets.token_hex(4)
     pictures = None if args.no_images else Pictures(ref)
     span = f"{peek.when(args.before, day=True)} 以前的" if args.before is not None else "最近"
-    say(CHAT_START.format(read=read_id),
+    covers, attached, saved, output = {}, [], {}, []
+
+    def picture(ident):
+        if ident not in saved:
+            saved[ident] = picture_line(bot, pictures, ref, ident)
+        return saved[ident]
+
+    def emit(*rows):
+        output.extend(rows)
+
+    emit(CHAT_START.format(read=read_id),
         f"聊天：{quoted(name)}（{peek.KINDS.get(chat.get('kind'), '私聊')}，ref {ref}），{span} {len(lines)} 条，旧的在前")
     for line in lines:
-        say(*peek.said(f"{peek.when(line.get('at'), day=True)} {line['who_shown']}: ", str(line.get("text") or ""), ""))
-        if line.get("quote"):
-            say(f"{INDENT}（引用：{line['quote']}）")
+        emit(*peek.said(f"{peek.when(line.get('at'), day=True)} {line['who_shown']}: ", str(line.get("text") or ""), ""))
+        preview = line.get("quoted_preview") or line.get("quote")
+        if preview:
+            emit(f"{INDENT}（引用：{preview}）")
+        for key, ident in (("quoted_card", "quoted_image_id"), ("card", "id")):
+            if isinstance(line.get(key), dict):
+                emit(INDENT + card_line(bot, pictures, ref, line.get(ident), line[key], covers, attached,
+                                        quoted_card=key == "quoted_card", all_cards=getattr(args, "card_images", False)))
+        if line.get("quoted_kind") == "image" and line.get("quoted_image_id") and pictures:
+            emit(INDENT + "引用" + picture(line["quoted_image_id"]))
         if isinstance(line.get("record"), dict):
             fetch = None if pictures is None else record_fetch(bot, pictures, ref, str(line.get("id") or ""))
             for row in peek.record_rows(line["record"], INDENT, fetch):
-                say(plain(row))
+                emit(plain(row))
         if line.get("has_image") and pictures is not None:
-            say(INDENT + picture_line(bot, pictures, ref, str(line.get("id") or "")))
+            emit(INDENT + picture(str(line.get("id") or "")))
     if not lines:
-        say("（这一段没有消息）")
-    say(CHAT_END.format(read=read_id))
+        emit("（这一段没有消息）")
+    emit(CHAT_END.format(read=read_id))
     if masker.used:
-        say(f"（聊天里的手机号换成了占位符：写寄样单时收件的 phone 照写占位符，助手建单时自己换回号码；最后一次读到它以后 "
+        emit(f"（聊天里的手机号换成了占位符：写寄样单时收件的 phone 照写占位符，助手建单时自己换回号码；最后一次读到它以后 "
             f"{NUMBER_KEEP_SEC // 3600} 小时内有效。每个号码是谁的、在哪儿：）")
         for token in masker.used:
-            say(f"  {token}：{where_seen(numbers.tokens[token])}")
-        say("（用之前先看清是谁发的：群里、老板的私聊里，号码不一定是她的）")
+            emit(f"  {token}：{where_seen(numbers.tokens[token])}")
+        emit("（用之前先看清是谁发的：群里、老板的私聊里，号码不一定是她的）")
     if pictures is not None and pictures.count:
-        say(f"（图片存在 {pictures.save_folder_text()}，{CHAT_PICTURES_KEEP_DAYS} 天后自动删掉；对图单直接用这些路径，"
+        emit(f"（图片存在 {pictures.save_folder_text()}，{CHAT_PICTURES_KEEP_DAYS} 天后自动删掉；对图单直接用这些路径，"
             "用之前先看清是谁发的）")
     if data.get("more") and lines:
-        say(f"（更早的还有：chat {ref or target} --before {lines[0].get('at')}）")
+        emit(f"（更早的还有：chat {ref or target} --before {lines[0].get('at')}）")
+    if getattr(args, "vision", False):
+        # Structured first line, before ANY quoted text. Never infer paths from the rendered answer.
+        print(json.dumps({"covers": attached, "ref": ref}, ensure_ascii=False))
+    say(*output)
     return 0
 
 
@@ -6797,6 +6853,8 @@ def parser() -> argparse.ArgumentParser:
     ch.add_argument("target", nargs="+", metavar="名字或ref", help="名字里有空格也行（几段连起来）")
     ch.add_argument("--last", type=int, default=CHAT_LAST_DEFAULT, help=f"读几条（1–{CHAT_LAST_MAX}）")
     ch.add_argument("--before", type=float, default=None, help="只读这个时间戳以前的（翻更早的）")
+    ch.add_argument("--vision", action="store_true", help=argparse.SUPPRESS)
+    ch.add_argument("--card-images", action="store_true", help="也读取普通小程序和链接的封面")
     ch.add_argument("--no-images", action="store_true", help="不存图片")
     pl = add("plans", "「大脑」记下的计划（机器人的数据库，只读）：会怎么回、会做什么；试运行的和现在的流程一不一样，"
                        "正式开着的机器人照它办了什么")

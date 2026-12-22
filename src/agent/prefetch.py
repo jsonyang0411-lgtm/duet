@@ -28,10 +28,11 @@ def _dossiers(session: Any, ref: str) -> Tuple[List[int], List[Tuple[int, str]]]
     return ids, out
 
 
-def hydrate(session: Any, ref: str) -> str:
-    """Text appended to the first user message of a background look; no synthetic model/tool history is invented."""
+def hydrate(session: Any, ref: str) -> Tuple[str, list]:
+    """The fenced text and local cover images for the first model request of a background look."""
     if not ref or not hasattr(session.registry, "get"):
-        return ""
+        return "", []
+    images = []
     can_chat = session.registry.get("chat_read") is not None
     can_dossier = session.registry.get("dossier_read") is not None
     chat, cards, problems = "", [], []
@@ -48,6 +49,7 @@ def hydrate(session: Any, ref: str) -> str:
                     raise ReadLimited(result.retry_read_sec, gateway=True)
                 if not result.error:
                     chat = result.text
+                    images = result.images
             except ReadLimited:
                 raise
             except Exception as e:
@@ -71,6 +73,6 @@ def hydrate(session: Any, ref: str) -> str:
     session.log({"event": "prefetch", "chat": bool(chat), "dossiers": len(cards), "problems": problems,
                  "seconds": round(time.monotonic() - began, 2)})
     if not chat and not cards:
-        return ("\n\n" + sections[0]) if sections else ""
+        return ("\n\n" + sections[0] if sections else ""), []
     return ("\n\n[系统记录] 以上为已预取的近 20 条聊天与已关联档案。除非需要翻更早记录或图片原图，否则无需重复调用 "
-            "chat_read / dossier_search，直接进入判断与办理！\n" + "\n\n".join(sections))
+            "chat_read / dossier_search，直接进入判断与办理！\n" + "\n\n".join(sections)), images

@@ -76,6 +76,9 @@ class Relay:
     # ── one request ──
     def _once(self, method: str, path: str, data: Optional[bytes], ctype: str,
               timeout: float) -> Tuple[int, Dict[str, str], bytes]:
+        if path == "/relay/chat-screenshot":
+            # Keep this POST inside _once so offline replays block it alongside every other POST.
+            return self._local_capture(data, timeout)
         req = urllib.request.Request(self.url + path, data=data, method=method)
         req.add_header("Authorization", "Bearer " + self._token)
         if data is not None:
@@ -147,10 +150,12 @@ class Relay:
             raise RelayError("机器人没有说这个聊天是谁", 0)
         return chat
 
-    def image(self, ref: str, line_id: str) -> Tuple[bytes, str, str]:
+    def image(self, ref: str, line_id: str, *, card: bool = False) -> Tuple[bytes, str, str]:
         """``(bytes, content type, version)`` of a picture line; version is ``original``, ``thumbnail`` or "" (older bot)."""
-        status, headers, data = self._ask("GET", "/relay/chat/image?" + urllib.parse.urlencode({"ref": ref, "id": line_id}),
-                                          timeout=60.0)
+        query = {"ref": ref, "id": line_id}
+        if card:
+            query["kind"] = "card"
+        status, headers, data = self._ask("GET", "/relay/chat/image?" + urllib.parse.urlencode(query), timeout=60.0)
         if status != 200 or not data:
             try:
                 body = json.loads(data.decode("utf-8")) if data else {}
@@ -158,6 +163,35 @@ class Relay:
                 body = {}
             raise RelayError(_said(status, body if isinstance(body, dict) else {}), status, body)
         return data, headers.get("content-type", ""), headers.get("x-relay-picture", "")
+
+    def screenshot(self, ref: str) -> bytes:
+        """No redirects, proxy or implicit retry for a read that may foreground a window."""
+        if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", self.url):
+            raise RelayError("窗口截图只允许本机回环网关。")
+        status, headers, data = self._once("POST", "/relay/chat-screenshot", json.dumps({"ref": ref}).encode(),
+                                           "application/json", 100)
+        if status != 200:
+            try:
+                body = json.loads(data)
+            except ValueError:
+                body = {}
+            raise RelayError(_said(status, body if isinstance(body, dict) else {}), status)
+        if (headers.get("content-type") != "image/jpeg" or len(data) > UPLOAD_MAX_BYTES
+                or not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9")):
+            raise RelayError("网关没有返回可读的聊天区图片。")
+        return data
+
+    def _local_capture(self, data, timeout):
+        conn = http.client.HTTPConnection(urllib.parse.urlsplit(self.url).netloc, timeout=timeout)
+        try:
+            conn.request("POST", "/relay/chat-screenshot", data,
+                         {"Content-Type": "application/json", "Authorization": "Bearer " + self._token})
+            response = conn.getresponse()
+            return response.status, {"content-type": response.getheader("Content-Type")}, response.read(UPLOAD_MAX_BYTES + 1)
+        except (OSError, ValueError, http.client.HTTPException):
+            raise RelayError("截图网关没有正常应答，本次不再重试。") from None
+        finally:
+            conn.close()
 
     def file(self, ref: str, line_id: str) -> Tuple[bytes, str, str]:
         """``(bytes, file name, content type)`` of a file line (``GET /relay/chat/file``, the bot's ``chat_file:1``).  The name is
@@ -261,6 +295,10 @@ class Relay:
 
 # ── read-only helpers for tools ────────────────────────────────────────────────────────────────────────────────────────────
 # A tool never holds a ``Relay`` (the object that can also send): it calls one of these, which make one, read, and let it go.
+
+def fetch_screenshot(settings, ref: str) -> bytes:
+    return Relay(settings).screenshot(ref)
+
 
 def fetch_file(settings, ref: str, line_id: str) -> Tuple[bytes, str, str]:
     """``Relay.file`` for a tool: one file line's ``(bytes, name, content type)``."""

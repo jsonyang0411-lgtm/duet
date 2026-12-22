@@ -38,7 +38,7 @@ def friend_notice(line):
 
 def attached(line):
     return ("quote" in line or any(line.get(k) for k in (
-        "quoted_server_id", "quoted_content", "record", "has_image", "files", "file", "file_name", "url", "link", "image")))
+        "quoted_server_id", "quoted_content", "card", "quoted_kind", "record", "has_image", "files", "file", "file_name", "url", "link", "image")))
 
 
 def fingerprint(value):

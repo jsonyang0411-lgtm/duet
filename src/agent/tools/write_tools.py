@@ -15,11 +15,13 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import courier, picks, sample_orders, shared_channel, sheetseen
 from .. import proposals as P
+from ..phones import phone_in
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
@@ -287,6 +289,17 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     return result
 
 
+def _return_number(value):
+    """Validate model-transcribed numbers before a preview can reach the order CLI."""
+    raw = _text(value, "waybills", 40)
+    number = re.sub(r"[\s\-—–]", "", unicodedata.normalize("NFKC", raw)).upper()
+    shape = (r"SF[0-9]{12,15}|JD(?:V[A-Z]?|X)?[0-9]{10,15}|YT[0-9]{10,15}"
+             if number.startswith(("SF", "JD", "YT")) else r"[A-Z]{2,4}[0-9]{9,16}|[0-9]{12,15}")
+    if phone_in(raw) or phone_in(number) or not re.fullmatch(shape, number):
+        raise ToolError("退回运单号格式不对或像手机号。请核对原文或封面，不猜、不补位。")
+    return number
+
+
 def _return(settings, ctx: Ctx, args: dict) -> ToolResult:
     _need(ctx)
     _only(args, ("creator_platform_id", "waybills", "comments"))
@@ -298,7 +311,7 @@ def _return(settings, ctx: Ctx, args: dict) -> ToolResult:
     if not isinstance(waybills, list) or not 1 <= len(waybills) <= 5:
         raise ToolError("waybills 写她寄回的运单号，1 到 5 个，照她发的抄。")
     spec: Dict[str, Any] = {"action": "jst.return_order", "creator_platform_id": creator,
-                            "waybills": [_text(w, "waybills", 40) for w in waybills]}
+                            "waybills": [_return_number(w) for w in waybills]}
     if args.get("comments") not in (None, ""):
         spec["comments"] = _text(args["comments"], "comments", 200)
     rel, sha = _write(ctx, "寄样单", spec)

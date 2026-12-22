@@ -4,8 +4,6 @@ import hashlib
 import json
 from pathlib import Path
 
-from PyInstaller.archive.readers import CArchiveReader
-
 UPSTREAM = "baf3ae423eeb39dc0a18b76d33aeb142f51885be6f943feed10c0df79657f97a"
 DLLS = ("MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "WCDB.dll", "wcdb_api.dll", "wx_key.dll")
 
@@ -15,6 +13,7 @@ def digest(path):
 
 
 def restore(path, dest):
+    from PyInstaller.archive.readers import CArchiveReader
     if digest(path) != UPSTREAM:
         raise ValueError("Unexpected v1.0.0 bundle digest")
     archive = CArchiveReader(str(path))
@@ -24,18 +23,25 @@ def restore(path, dest):
             output.write(archive.extract("lib\\" + dll))
 
 
-def audit(path, revision):
-    archive = CArchiveReader(str(path))
-    modules = archive.open_embedded_archive("PYZ.pyz").toc
+def check_modules(modules):
     # Only process protocols, display fields and phone masking may cross this boundary.
     shared = {"src.agent.watch_instance", "src.agent.heartbeat_io",
               "src.agent.creator_fields", "src.agent.phones"}
     required = {"src.web.agent_supervisor", "src.web.server", "src.web.desktop_selftest",
                 "src.web.agent_api", "src.web.agent_views", "src.web.agent_creators", "src.web.desktop_window_test", "tools.desktop_preview",
-                "src.relay.http", "src.relay.agent_events"} | shared
+                "src.relay.http", "src.relay.agent_events", "src.relay.peek", "src.chat_vision",
+                "src.wechat.wcdb_backend", "src.wechat.cards", "src.wechat.chat_screenshot",
+                "src.wechat.ocr.win_ocr", "src.prm.card_waybill"} | shared
     unexpected = {m for m in modules if m.startswith("src.agent.")} - shared
     if required.difference(modules) or unexpected:
         raise ValueError(f"Missing {required.difference(modules)}, unexpected {unexpected}")
+    return required
+
+
+def audit(path, revision):
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(str(path))
+    required = check_modules(archive.open_embedded_archive("PYZ.pyz").toc)
     files = {name.replace("\\", "/"): name for name in archive.toc}
     targets = ["native/windows/" + dll for dll in DLLS]
     targets.extend(p.as_posix() for p in Path("ui/dist").rglob("*") if p.is_file())

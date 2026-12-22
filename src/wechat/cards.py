@@ -72,6 +72,39 @@ HOW_WORDS = {"packed": "named by its packed_info_data", "md5": "named by the thu
              "content": "its decoded picture has the thumbnail md5 of its XML"}
 
 
+def preview(text, limit: int) -> str:
+    """Never forward an XML blob, URL parameters or an account identifier as a quoted preview."""
+    from ..pii import mask_pii
+    from ..prm.pii import mask_numbers
+
+    words = _clean(text)
+    if words.startswith("<"):
+        return "[消息]"
+    words = re.sub(r"https?://\S+|wxid_[\w-]+|\d+@chatroom", "…", words, flags=re.I)
+    return mask_numbers(mask_pii(words))[:limit]
+
+
+def summary(message: dict) -> dict:
+    # Only the pure XML readers. No switch, OCR worker, platform calls or PRM state.
+    from ..prm.card_waybill import WAYBILLS_MAX, courier, in_card, number, param_like
+
+    special = message["special"]
+    card = special.get("card") or {}
+    is_courier = courier(message)
+    bills = in_card(message)
+    for path, text in (card.get("texts") or {}).items():
+        # A labelled XML element or attribute can contain just the digits.
+        field = re.split("[/@]", path)[-1].split("#")[0]
+        if param_like(field, is_courier):
+            found = number(text)
+            if found and found not in bills:
+                bills.append(found)
+    bills = [n for n in bills if not re.fullmatch(r"[A-Z]{0,4}00861[3-9][0-9]{9}", n)]
+    return {"app": preview(card.get("app"), APP_CHARS), "title": preview(special.get("title"), 200),
+            "des": preview((card.get("texts") or {}).get("des"), 300),
+            "xml_waybills": bills[:WAYBILLS_MAX], "courier": is_courier, "has_card_image": True}
+
+
 def _clean(text) -> str:
     return " ".join(str(text or "").split())
 

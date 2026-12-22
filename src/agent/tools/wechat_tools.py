@@ -12,13 +12,14 @@ out only when the operator answers 「执行 N」, read by code.
 from __future__ import annotations
 
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, List
 
-from .. import critic
+from .. import critic, wechat
 from .. import proposals as P
 from .. import scheduler
-from ..base import LOCAL, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
+from ..base import LOCAL, READ, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
 from ..dossier import chat_belongs_to_account, is_linked
 from ..sendkind import (MAX_CHARS, MAX_FILE_BYTES, MAX_FILES, MAX_MESSAGES, SendKind, assets_of, clean_text, file_entry, sheets_of,
                         split_messages)
@@ -259,7 +260,45 @@ def _chat_scope(ctx: Ctx, args: dict) -> ToolResult:
     return ToolResult(str(ctx.scope(ref, scope, why)))
 
 
+def _screenshot(ctx: Ctx, args: dict) -> ToolResult:
+    settings = ctx.settings
+    if not settings.chat_screenshot_enabled:
+        raise ToolError("本机未开启聊天区截图。")
+    if settings.provider.get("vision") is False:
+        raise ToolError("当前模型不能看图，未操作微信。")
+    W._only(args, ("chat",))
+    ref = str(args.get("chat") or ctx.focus).strip()
+    if not _REF.fullmatch(ref) or (ctx.focus and ref != ctx.focus):
+        raise ToolError("只能查看本轮目标聊天，需明确聊天 ref。")
+    if not ctx.focus and (ctx.by not in ("", "operator") or ref not in ctx.screenshot_reads):
+        raise ToolError("请先用 chat_read 读取明确的目标 ref，再决定是否需要截图。")
+    if ctx.screenshot_calls >= settings.chat_screenshot_per_turn:
+        raise ToolError("本轮截图次数已用完，不再重试。")
+    folder = (settings.runs_dir / ctx.session).resolve()
+    if (folder.parent != settings.runs_dir.resolve() or folder == ctx.workspace.resolve()
+            or ctx.workspace.resolve() in folder.parents):
+        raise ToolError("截图临时目录未隔离。")
+    ctx.screenshot_calls += 1
+    try:
+        data = wechat.fetch_screenshot(settings, ref)
+    except wechat.RelayError as exc:
+        raise ToolError(str(exc), untrusted=True) from None
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".jpg", delete=False) as output:
+        path = Path(output.name)
+        ctx.screenshots.append(path)
+        output.write(data)
+    return ToolResult("仅供本轮分析的聊天区截图，不是原图。核对发送者、时间和上下文，勿转发、勿猜号码。",
+                      images=[path], untrusted=True)
+
+
 def register(registry: Registry, settings) -> None:
+    registry.add(Tool(
+        "wechat_chat_screenshot",
+        "只在聊天文字、引用、原图和封面仍不足时看当前聊天消息区。只读，不点开图片或链接。"
+        "后台只看本轮目标，店主会话先用 chat_read 读目标 ref。失败不要循环调用。",
+        {"type": "object", "properties": {"chat": {"type": "string"}}, "required": [], "additionalProperties": False},
+        READ, _screenshot, parallel_safe=False))
     registry.add(Tool(
         "propose_wechat_send",
         "为店主列一张「往微信聊天里发话」的确认卡。chat 写聊天的 ref（chat_list 给的，或者这一轮开头给你的）；text 是要发的话，"

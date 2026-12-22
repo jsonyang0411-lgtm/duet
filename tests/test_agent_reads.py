@@ -100,7 +100,7 @@ ARGV = [
      ["find-creator", ACCOUNT, "--by", "no", "--platform", "DY", "--full", "--json"]),
     ("chat_list", {}, ["chats"]),
     ("chat_list", {"words": "测试", "limit": 10}, ["chats", "测试", "--limit", "10"]),
-    ("chat_read", {"target": "abcdef123456"}, ["chat", "abcdef123456"]),
+    ("chat_read", {"target": "abcdef123456"}, ["chat", "abcdef123456", "--vision"]),
     ("chat_read", {"target": "abcdef123456", "last": 80, "before": 1765000000, "no_images": True},
      ["chat", "abcdef123456", "--last", "80", "--before", "1765000000.0", "--no-images"]),
     ("creator_card", {"name": "测试达人"}, ["card", "测试达人", "--json"]),
