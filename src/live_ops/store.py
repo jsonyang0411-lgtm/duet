@@ -359,6 +359,31 @@ class LiveStore:
                         changed += 1
         return changed
 
+    def recap_advice(self, first: str, cutoff: str) -> List[Dict[str, Any]]:
+        """只读建议关联，不触发审批状态同步；旧时点看不到后来才更新的反馈。"""
+        with self._lock:
+            if self._closed:
+                return []
+            rows = self._db.execute(
+                "SELECT advice_id, plan_ids_json, group_id, created_at, updated_at, status FROM advice "
+                "WHERE substr(created_at,1,19) BETWEEN ? AND ? ORDER BY created_at, advice_id",
+                (first[:19], cutoff[:19])).fetchall()
+            items = []
+            for r in rows:
+                item = _advice_row(r)
+                if r["updated_at"][:19] > cutoff[:19]:
+                    item["status"] = "pending"
+                # 审批表没有逐次变更时间，只能证明这次读取时的状态。
+                cards = {}
+                for q in item["plan_ids"]:
+                    card = self._db.execute(
+                        "SELECT created_at, status FROM approvals WHERE plan_id = ?", (q,)).fetchone()
+                    if card and card["created_at"][:19] <= cutoff[:19]:
+                        cards[q] = dict(card)
+                item.update(approvals=cards, approvals_at=self._now_iso())
+                items.append(item)
+            return items
+
     def list_advice(self, day: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
         self.sync_proposal_advice()
         with self._lock:

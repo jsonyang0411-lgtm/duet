@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ACE7CN 千川实时指挥台</title>
+  <!-- 服务器部署版：已移除 Google Fonts（国内访问会卡住），字体回退到系统字体栈 -->
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <canvas id="ambient-canvas" aria-hidden="true"></canvas>
+
+  <header class="topbar" id="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">ACE7CN 千川指挥台</span>
+        <span class="brand-meta" id="meta-line">载入中...</span>
+      </div>
+
+      <nav class="segmented" role="tablist" aria-label="视图切换">
+        <button class="seg-btn active" role="tab" aria-selected="true" data-tab="live">实时监控</button>
+        <button class="seg-btn" role="tab" aria-selected="false" data-tab="plans">计划情况</button>
+        <button class="seg-btn" role="tab" aria-selected="false" data-tab="videos">短视频报表</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span class="sync-time" id="sync-time">--:--:--</span>
+        <button class="action-btn" id="refresh-btn" type="button">刷新数据</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Tab 1: 实时监控 -->
+    <section id="view-live" class="view active">
+      <!-- 核心指标总览带 -->
+      <section class="kpi-strip" aria-label="核心指标">
+        <div class="kpi-cell spotlight">
+          <div class="kpi-label">全场成交金额 (GMV)</div>
+          <div class="kpi-value" id="kpi-gmv">--</div>
+          <div class="kpi-sub" id="kpi-gmv-sub">--</div>
+        </div>
+
+        <div class="kpi-cell spotlight">
+          <div class="kpi-label">主计划净成交 ROI</div>
+          <div class="kpi-value accent-green" id="kpi-main-roi">--</div>
+          <div class="kpi-sub" id="kpi-main-roi-sub">--</div>
+        </div>
+
+        <div class="kpi-cell spotlight">
+          <div class="kpi-label">大计划自身消耗占比</div>
+          <div class="kpi-value accent-blue" id="kpi-main-share">--</div>
+          <div class="kpi-sub" id="kpi-main-share-sub">--</div>
+        </div>
+
+        <div class="kpi-cell spotlight" id="kpi-pace-card">
+          <div class="kpi-label">前后 15 分钟大计划消耗对比</div>
+          <div class="kpi-value" id="kpi-pace-val">--</div>
+          <div class="kpi-sub" id="kpi-pace-sub">--</div>
+        </div>
+      </section>
+
+      <!-- 可视化走势 + 画面千次 & 操作流水 -->
+      <section class="split-stage">
+        <div class="panel spotlight">
+          <div class="panel-head">
+            <h2>大计划整点占比走势</h2>
+            <span class="panel-note">对比历史场次：12-07 (25.5%) / 12-08 (18.4%)</span>
+          </div>
+          <div class="chart-wrap" id="hourly-chart"></div>
+        </div>
+
+        <div class="panel spotlight">
+          <div class="panel-head">
+            <h2>画面千次成本与操作流水</h2>
+            <span class="panel-note" id="cpm-summary">整体千展 --</span>
+          </div>
+          <div class="cpm-grid" id="cpm-grid"></div>
+          <div class="divider"></div>
+          <ul class="ops-list" id="ops-list"></ul>
+        </div>
+      </section>
+
+      <!-- 表 1: ROI 总览 -->
+      <section class="panel spotlight">
+        <div class="panel-head">
+          <h2>表 1 ROI 总览</h2>
+          <span class="panel-note" id="t1-note">合计 ROI 均按合计成交额除以合计消耗计算</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="table-overview">
+            <thead>
+              <tr>
+                <th>口径</th>
+                <th class="num">消耗 (元)</th>
+                <th class="num">消耗占比</th>
+                <th class="num">成交单</th>
+                <th class="num">GMV (元)</th>
+                <th class="num">净成交 ROI</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 表 2: 大计划素材明细 -->
+      <section class="panel spotlight">
+        <div class="panel-head">
+          <h2>表 2 大计划素材明细</h2>
+          <span class="panel-note">仅大计划自己，不含追投；按消耗倒序</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="table-video-main">
+            <thead>
+              <tr>
+                <th>标题</th>
+                <th class="num">基础消耗</th>
+                <th class="num" hidden>调控消耗</th>
+                <th class="num">展现量</th>
+                <th class="num">千次展现成本</th>
+                <th class="num">点击率</th>
+                <th class="num">成交单</th>
+                <th class="num" hidden>调控成交订单数</th>
+                <th class="num">净成交 ROI</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 表 3: 追投明细 -->
+      <section class="panel spotlight">
+        <div class="panel-head">
+          <h2>表 3 追投明细</h2>
+          <div class="inline-controls">
+            <select id="chase-order-filter" class="select-ctrl" aria-label="按成交与预警筛选">
+              <option value="all">全部</option>
+              <option value="positive">有成交 (&gt;0单)</option>
+              <option value="zero">0单</option>
+              <option value="warning">有预警</option>
+            </select>
+            <select id="chase-filter" class="select-ctrl" aria-label="筛选追投状态">
+              <option value="active">仅看在跑与已汇总</option>
+              <option value="all">展开全部历史任务</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="table-chase">
+            <thead>
+              <tr>
+                <th>类别</th>
+                <th>任务 / 计划</th>
+                <th>状态 / 配置</th>
+                <th class="num">出价</th>
+                <th class="num">预算</th>
+                <th class="num">消耗</th>
+                <th class="num">展示</th>
+                <th class="num">点击</th>
+                <th class="num">点击率</th>
+                <th class="num">成交</th>
+                <th class="num">ROI</th>
+                <th>预警标记</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="table-foot" id="chase-foot">--</div>
+      </section>
+
+      <!-- 表 4: 直播加热明细（只读复用 plans.heating） -->
+      <section class="panel spotlight">
+        <div class="panel-head">
+          <h2>表 4 直播加热明细</h2>
+          <div class="inline-controls">
+            <span class="panel-note">有效看播指标为今日数据</span>
+            <select id="live-heating-filter" class="select-ctrl" aria-label="筛选实时监控直播加热">
+              <option value="all">全部</option>
+              <option value="active">在投</option>
+              <option value="spent">有消耗</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="table-live-heating">
+            <thead>
+              <tr>
+                <th>计划名称</th><th>方式 / 状态</th><th class="num">日预算</th><th class="num">出价</th>
+                <th class="num">消耗</th><th class="num">展示</th><th class="num">点击</th><th class="num">点击率 CTR</th>
+                <th class="num">有效看播</th><th class="num">看播成本</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="table-foot" id="live-heating-foot">--</div>
+      </section>
+    </section>
+
+    <!-- Tab 2: 大计划与直播加热计划情况 -->
+    <section id="view-plans" class="view">
+      <div class="report-toolbar">
+        <div class="toolbar-left">
+          <h1>计划情况</h1>
+          <span class="panel-note">大计划与品牌竞价 · 直播加热计划，数据随采集器刷新</span>
+        </div>
+      </div>
+      <section class="plan-summary" aria-label="计划数量汇总">
+        <div class="summary-cell spotlight"><span>大计划</span><strong id="main-plan-count">0</strong></div>
+        <div class="summary-cell spotlight"><span>在投大计划</span><strong class="accent-green" id="main-plan-active">0</strong></div>
+        <div class="summary-cell spotlight"><span>加热计划</span><strong id="heating-plan-count">0</strong></div>
+        <div class="summary-cell spotlight"><span>在投加热计划</span><strong class="accent-green" id="heating-plan-active">0</strong></div>
+      </section>
+      <section class="panel spotlight">
+        <div class="panel-head"><h2>全域直播大计划</h2><span class="panel-note">当前采集计划以蓝色标记</span></div>
+        <div class="table-scroll"><table class="data-table" id="table-main-plans">
+          <thead><tr><th>计划</th><th>方式 / 状态</th><th>直播间</th><th class="num">日预算</th><th class="num">ROI 目标</th><th class="num">消耗</th><th class="num">成交</th><th class="num">净 ROI</th><th>抖音号</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </section>
+      <section class="panel spotlight">
+        <div class="panel-head">
+          <h2>直播加热计划</h2>
+          <div class="inline-controls">
+            <span class="panel-note">有效看播指标为今日数据</span>
+            <select id="heating-plan-filter" class="select-ctrl" aria-label="筛选计划情况直播加热">
+              <option value="all">全部</option>
+              <option value="active">在投</option>
+              <option value="spent">有消耗</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-scroll"><table class="data-table" id="table-heating-plans">
+          <thead><tr><th>计划</th><th>方式 / 状态</th><th class="num">日预算</th><th class="num">出价</th><th class="num">消耗</th><th class="num">展示</th><th class="num">点击</th><th class="num">有效看播</th><th class="num">看播成本</th><th>创建时间</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </section>
+    </section>
+
+    <!-- Tab 3: 下播短视频单独报表 -->
+    <section id="view-videos" class="view">
+      <div class="report-toolbar">
+        <div class="toolbar-left">
+          <h1>下播短视频单独报表</h1>
+          <span class="panel-note" id="report-meta">主计划与追投分开统计，支持单日与跨天累计</span>
+        </div>
+        <div class="toolbar-right">
+          <select id="video-scope" class="select-ctrl" aria-label="选择统计周期"></select>
+          <a id="export-csv-btn" class="action-btn" href="./api/videos.csv?scope=all">导出 CSV</a>
+        </div>
+      </div>
+
+      <section class="panel spotlight">
+        <div class="panel-head">
+          <h2>主计划短视频明细（大计划自己）</h2>
+          <span class="panel-note" id="report-main-sum">--</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="table-report-main">
+            <thead>
+              <tr>
+                <th>标题</th>
+                <th class="num">消耗 (元)</th>
+                <th class="num">展示量</th>
+                <th class="num">千展 (CPM)</th>
+                <th class="num">成交单</th>
+                <th class="num">成交单价 (CPA)</th>
+                <th class="num">点击率</th>
+                <th class="num">净成交 ROI</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel spotlight">
+        <div class="panel-head">
+          <h2>追投短视频明细（叠投 / 铺底 / 控本）</h2>
+          <span class="panel-note" id="report-assist-sum">--</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="table-report-assist">
+            <thead>
+              <tr>
+                <th>标题</th>
+                <th class="num">消耗 (元)</th>
+                <th class="num">展示量</th>
+                <th class="num">千展 (CPM)</th>
+                <th class="num">成交单</th>
+                <th class="num">成交单价 (CPA)</th>
+                <th class="num">点击率</th>
+                <th class="num">净成交 ROI</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- 口令解锁遮罩（服务端开启 DASHBOARD_PASSWORD 时显示） -->
+  <div id="auth-gate" class="auth-gate" hidden>
+    <form id="auth-form" class="auth-card">
+      <h2>输入访问口令</h2>
+      <p>请输入运营看板口令以查看实时投放数据</p>
+      <input id="auth-input" type="password" placeholder="访问口令" autocomplete="current-password" required />
+      <div id="auth-err" class="auth-err" role="alert"></div>
+      <button type="submit" class="action-btn auth-submit">进入看板</button>
+    </form>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
