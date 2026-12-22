@@ -59,9 +59,10 @@ class ToolResult:
 
 
 class ReadLimited(Exception):
-    def __init__(self, seconds: int):
+    def __init__(self, seconds: int, gateway=False):
+        self.gateway = gateway
         self.seconds = seconds
-        self.text = f"读取额度已用完，约 {seconds // 60} 分钟后再查"
+        self.text = (f"网关聊天读取限频，{seconds} 秒后再读" if gateway else f"平台读取过于频繁，{seconds} 秒后再查")
         super().__init__(self.text)
 
 
@@ -105,6 +106,8 @@ class Ctx:
     waybills: tuple = ()  # ERP-verified parcels of this look only, never a tool argument
     hat_retry: Any = None  # watch only, queue a read-only photo recheck
     sample_drafts: dict = field(default_factory=dict)  # current turn, no receiver details
+    new_friend: bool = False  # verified notice / linked event on this background turn
+    friend_hold: str = ""
     sample_selection: Any = None  # numbered map from the owner reply, this turn only
     sheet_revision: Any = None  # scoped to a single owner correction
     hat_scope: str = ""  # watch batch, supplied by the door

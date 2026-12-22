@@ -363,6 +363,15 @@ class Proposals:
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                if kind == "send" and getattr(ctx, "new_friend", False):
+                    from . import friend_followup
+                    if friend_followup.catalogue(payload):
+                        if ref != ctx.focus or payload.get("chat_kind") != "private":
+                            raise ToolError("新好友货盘只能提议给当前私聊。")
+                        blocked = ctx.friend_hold or friend_followup.prior(self._db, ref)
+                        if blocked:
+                            raise ToolError(blocked + "，请勿重复发送。")
+                        payload = dict(payload, friend_catalogue=True)
                 again = k.duplicate(payload, [self._item(r) for r in self._db.execute(
                     "SELECT * FROM items WHERE kind = ? AND released = 0 AND (state IN ('proposed', 'approved', 'executing', 'unknown')"
                     " OR (state = 'done' AND updated_at > ?))", (kind, now - RECENT_DONE_SEC)).fetchall()]
@@ -982,7 +991,7 @@ class Proposals:
                             "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对", "unknown")
             finally:
                 readcache.clear()                # an executor was called: what the look-ups read before it is stale now
-        if out.state == "done" and req.check(self, item):
+        if out.state == "done" and req.check(self, item, after_execution=True):
             note = "已提交，正在核实。需求或读取状态有变，请只读核对影响，变更另出预览。"
             self._set(iid, "state = 'executing'", state="unknown", result=note, record=out.record)
             return Step(n, title, False, [note], note, "unknown")

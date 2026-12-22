@@ -283,7 +283,7 @@ def test_decision_does_not_authorize(door):
     door.client.replies += [rep("", ("chat_read", {"target": HER}), ("compare_sheet", {})),
                             rep("", ("notify_operator", {"text": DECISION + "\n或回全对"})), rep("请店主决定")]
     door.look()
-    assert door.told()[-1].endswith("回「按推荐」选方案，回「全对」认图（均不建单）")
+    assert door.told()[-1].endswith("回「按推荐」选方案，按图单编号回复认图（均不建单）")
     door.client.replies += [rep("收到"), rep("收到")]
     door.operator_says("按推荐")
     assert not sheetseen.confirmed(door.settings, [SHA1, SHA2], now=door.clock())

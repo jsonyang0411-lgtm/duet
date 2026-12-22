@@ -212,9 +212,27 @@ def test_a_private_chat_reads_oldest_first_with_who_kind_and_the_words_whole(tmp
         (BOSS_NAME, "text", "就这个", False),
         ("", "system", "对方撤回了一条消息", False)]
     assert [ln["at"] for ln in lines] == [int(t - s) for s in range(300, 200, -10)]
-    assert lines[8]["quote"] == "白色的还有吗"
+    assert lines[8]["quote"] == "白色的还有吗" and lines[8]["quoted_server_id"] == "77"
+    assert lines[1]["server_id"] == "svr2"
     assert set(lines[0]) == {"id", "at", "who", "kind", "text", "has_image"}       # (no chat id in a line)
     assert all(len(ln["id"]) == 32 for ln in lines) and len({ln["id"] for ln in lines}) == len(lines)
+
+
+def test_private_sheet_picture_reference_round_trip(tmp_path, db, clock):
+    from src.agent import picks
+    state = {"pending_picks": [{"id": "abcd12345678", "sheet": "sheet.jpg"}]}
+    msg = {"text": "对图单 #abcd12345678 · 回「对图单 #abcd 全对」", "files": ["sheet.jpg"]}
+    assert picks.delivered(state, msg, "owner", clock.now)
+    db.say(BOSS, ME_SENDER, msg["text"], clock.now)
+    db.say(BOSS, ME_SENDER, picture_xml(), clock.now, local_type=3)
+    db.chats[BOSS][0]["server_id"] = "77"
+    db.say(BOSS, BOSS, reply_xml("全对", picture_xml()), clock.now + 1, local_type=(57 << 32) | 49)
+    lines = backend_of(db, tmp_path).chat_lines(BOSS)["lines"]
+    assert lines[-1]["quote"] == "[消息]" and "server_id" not in lines[-1]
+    picks.bind_receipts(state, "owner", lines)
+    entry, = picks.referenced(state["pending_picks"], "owner", lines[-1]["quoted_server_id"])
+    assert entry["receipt"]["text_id"] == "svr1" and entry["receipt"]["image_id"] == "77"
+    assert entry["receipt"]["image_at"] == entry["receipt"]["text_at"] == int(clock.now)
 
 
 def test_a_reply_quoting_a_picture_says_so_not_its_xml(tmp_path, db, clock):
@@ -223,6 +241,7 @@ def test_a_reply_quoting_a_picture_says_so_not_its_xml(tmp_path, db, clock):
            local_type=(57 << 32) | 49)
     db.say(GROUP, BOSS, f"{BOSS}:\n" + reply_xml("可以", f"{HER}:\n这顶"), clock.now + 1, local_type=(57 << 32) | 49)
     lines = backend_of(db, tmp_path).chat_lines(GROUP)["lines"][-2:]
+    assert all("quoted_server_id" not in ln for ln in lines)
     assert [(ln["who"], ln["text"], ln["quote"]) for ln in lines] == [(HER_NAME, "这顶", "[消息]"),
                                                                        (BOSS_NAME, "可以", "这顶")]
 

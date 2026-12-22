@@ -119,7 +119,7 @@ never take a place of the chats' ``chat_workers``; the ERP and the site are poll
 ``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves) or ``low`` (the
 ``anthropic`` protocol: the smallest thinking budget, 1024 tokens; the ``openai`` protocol has no such word and treats
 it as ``default``).  ``thinking_budget`` (``anthropic``, with ``default``): 0 = the server's own, else 1024 up to less
-than ``max_tokens``.  ``background_thinking`` is the level of the door's own looks at a chat (``off`` / ``low`` /
+than ``max_tokens``. Use 32000 only for models with at least 32k output. Respect lower 8k/16k limits.  ``background_thinking`` is the level of the door's own looks at a chat (``off`` / ``low`` /
 ``default``; empty = the same as ``thinking``): they are many and routine, the operator's own session keeps
 ``thinking``.  ``temperature``: null = each protocol's habit (``openai`` sends 0, ``anthropic`` sends none), else 0–2
 (never sent with a request that thinks on a budget).  ``prompt_cache`` (``anthropic``): cache breakpoints on the system

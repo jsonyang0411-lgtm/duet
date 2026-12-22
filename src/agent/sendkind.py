@@ -5,8 +5,7 @@ Like every kind it only runs from ``Proposals.operator_line`` on the operator's 
 what the card showed, one message at a time (at most two: the owner's rule is short replies).
 
 Every message is one ``Relay.deliver`` with its own ``send_id`` (``<approval key>-<n>``): the bot never sends one id
-twice, so a retry cannot double a message.  A message that went is never taken back and a chat of another name than
-the one on the card is never written to.
+twice, so a retry cannot double a message.  Only a verified group rename on the same ref may change the display name.
 """
 
 from __future__ import annotations
@@ -198,6 +197,27 @@ def files_key(payload: dict) -> List[Tuple[str, str]]:
     return sorted((str(f.get("path") or ""), str(f.get("sha256") or "")) for f in (files or []) if isinstance(f, dict))
 
 
+def confirmed_rename(relay, ref, old_kind, chat):
+    """A changed display name alone is insufficient. Re-read the exact group and latest system rename."""
+    if old_kind != "group" or chat.get("kind") != "group" or chat.get("ref") != ref or not chat.get("name"):
+        return False
+    try:
+        page = relay.chat(ref, 30)
+        current = page["chat"]
+        if any(current.get(k) != chat.get(k) for k in ("ref", "kind", "name")):
+            return False
+        for line in reversed(page["lines"]):
+            if line.get("kind") != "system":
+                continue
+            words = str(line.get("text") or "").strip()
+            if re.search("修改.*群.*名|群.*名.*改", words):
+                return bool(re.fullmatch(r'.*?(?:修改了?群(?:聊)?名(?:称)?为|将群(?:聊)?名(?:称)?修改为)\s*[“「"]'
+                                         + re.escape(chat["name"]) + r'[”」"]。?', words))
+    except (RelayError, KeyError, TypeError, AttributeError):
+        pass
+    return False
+
+
 class SendKind(Kind):
     name = "send"
     names_others = True
@@ -273,7 +293,10 @@ class SendKind(Kind):
         if ref == str((health.get("agent") or {}).get("admin_ref") or ""):
             return {"name": name, "kind": kind}, OWN_CHAT, ""
         old = payload.get("name")
-        if same_name and old is not None and old != name and not nameless(old):
+        if payload.get("chat_kind") and payload["chat_kind"] != kind:
+            return {}, "聊天类型已变，请核对后重新提议。", ""
+        if same_name and old is not None and old != name and not nameless(old) and not confirmed_rename(
+                relay, ref, payload.get("chat_kind"), chat):
             return {"name": name, "kind": kind}, f"这个聊天改名了：提议的时候叫{framed(old)}，现在叫{framed(name)}，不发了（怕是换了别的聊天）。", ""
         return {"name": name, "kind": kind}, "", ""
 

@@ -778,3 +778,11 @@ def test_the_transport_and_the_dry_run_on_the_system_python_39(docs, tmp_path):
     assert done.returncode == 0 and "指纹：" in done.stdout and "E「日常价」 ← 399（数字）" in done.stdout, \
         done.stdout + done.stderr
     assert TOKEN not in done.stdout + done.stderr and docs.writes() == []
+
+
+def test_online_sheet_obeys_platform_read_limit(tool, sheet, docs, capsys):
+    for _ in range(30):
+        tool.note_read()
+    code, out = run(tool, capsys, "doc", "info", URL)
+    assert code == tool.tdocs.EXIT_REFUSED and "平台读取过于频繁" in out
+    assert not docs.requests

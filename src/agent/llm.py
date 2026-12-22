@@ -113,6 +113,10 @@ class ModelError(Exception):
         self.kind, self.text, self.detail, self.status, self.retry_after = kind, text, detail, status, retry_after
 
 
+class _EmptyLength(ModelError):
+    """No usable response or tool call was returned before the output cap."""
+
+
 @dataclass
 class Reply:
     text: str
@@ -217,12 +221,15 @@ def _parse_args(raw: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {"_raw": text}
 
 
-def _neutral(text: str, calls: List[Dict[str, Any]], extra: Dict[str, Any], stop: str) -> Dict[str, Any]:
+def _neutral(text: str, calls: List[Dict[str, Any]], extra: Dict[str, Any], stop: str, usage: dict) -> Dict[str, Any]:
     content: List[Dict[str, Any]] = [{"type": "text", "text": text}] if text else []
     content += [{"type": "tool_use", "id": c["id"], "name": c["name"], "args": c["args"]} for c in calls]
-    if not content:
-        raise ModelError("bad_answer", "模型的答复被截断，一个字都没出来（max_tokens 可能太小）。" if stop == "length"
-                         else "模型的答复是空的。")
+    if not calls and not text.strip():
+        if stop == "length":
+            error = _EmptyLength("bad_answer", "模型输出达到 max_tokens 上限，未返回正文或工具调用。")
+            error.usage = usage
+            raise error
+        raise ModelError("bad_answer", "模型的答复是空的。")
     message: Dict[str, Any] = {"role": "assistant", "content": content}
     if extra:
         message["extra"] = extra
@@ -659,6 +666,15 @@ class Client:
         while True:
             try:
                 return self._request(system, messages, tools, tool_choice)
+            except _EmptyLength as exc:
+                # A single fresh response, never a recursive retry or a higher model cap.
+                try:
+                    reply = self.variant("off")._request(system, messages, tools, tool_choice)
+                except _EmptyLength:
+                    raise ModelError("bad_answer", "模型降低思考量重试一次后仍被截断，请核对模型的 max_tokens 上限。") from None
+                for key, value in exc.usage.items():
+                    reply.usage[key] = reply.usage.get(key, 0) + value
+                return reply
             except ModelError as e:
                 if e.kind == "rate":
                     if rate_tries >= len(waits):
@@ -929,7 +945,7 @@ class Client:
         cached = _whole(details.get("cached_tokens")) or _whole(usage.get("prompt_cache_hit_tokens"))
         if cached:                                          # (P9.1: part of ``in``, read from the server's prompt cache)
             used["cache_read"] = cached
-        return Reply(text, calls, _neutral(text, calls, extra, stop), used, stop)
+        return Reply(text, calls, _neutral(text, calls, extra, stop, used), used, stop)
 
     # ── anthropic ──
     def _anthropic_body(self, system: str, messages: List[Dict[str, Any]], tools: List[Any], tool_choice: str,
@@ -978,4 +994,4 @@ class Client:
         for name, key in (("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
             if int(usage.get(key) or 0):                    # (in the trajectory: whether the prompt cache is being hit)
                 used[name] = int(usage.get(key) or 0)
-        return Reply(text, calls, _neutral(text, calls, {"anthropic_content": blocks} if thinking else {}, stop), used, stop)
+        return Reply(text, calls, _neutral(text, calls, {"anthropic_content": blocks} if thinking else {}, stop, used), used, stop)

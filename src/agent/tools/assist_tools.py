@@ -281,9 +281,15 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
             shown = spec.hint + "\n" + shown
         # Only the complete CLI refusal on a failed read is authoritative. Chat lines,
         # document text and the model's own wording never schedule retries.
-        wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台和聊天：先停一下，过 ([1-9]|1[01]) 分钟再查"
-                            r"（查得太密聚水潭会要验证码，机器人用的是同一个登录）", out)
-        seconds = int(wait[1]) * 60 if code == 1 and wait and spec.kind == READ else 0
+        refusal = out if code == 1 else ""
+        if argv[0] == "doc" and code == 2 and out.startswith("拒绝："):
+            refusal = out[3:]
+        wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台(?:和聊天：|：平台读取过于频繁，)先停一下，过 ([1-9]|1[01]) 分钟再查"
+                            r"（查得太密聚水潭会要验证码，机器人用的是同一个登录）", refusal)
+        seconds = int(wait[1]) * 60 if wait and spec.kind == READ else 0
+        gateway = re.fullmatch(r"网关聊天读取限频，请过 ([1-9]|[1-5][0-9]|6[01]) 秒再读", out)
+        if gateway and code == 1 and argv[0] in ("chat", "chats"):
+            seconds = int(gateway[1])
         return ToolResult(fit_text(shown), untrusted=spec.untrusted, error=True, retry_read_sec=seconds)
     data = None
     if spec.as_json:
@@ -729,7 +735,7 @@ def specs() -> List[Spec]:
              {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL,
              pieces=True),
         Spec("compare_sheet", "出对图单：每一行是她的图 | 店里这一款的模特图 | 这个颜色的图，下面写编码。pairs 是 [{picture, code}]，一张图一个编码"
-             "（拿不准的同一张图写几次、各配一个编码，最像的写在前面）。程序按她的图分组：每组 A 是首选、B C 备选，店主回「全对」或「认款 1A 2B」程序翻成编码。"
+             "（拿不准的同一张图写几次、各配一个编码，最像的写在前面）。程序按她的图分组：每组 A 是首选、B C 备选，店主引用带编号的说明回「全对」或「认款 1A 2B」程序翻成编码。"
              "creator / priority_codes 同 hat_match：她寄样单里有的排前面、标 [已寄样]。"
              "只给店主看，不发给达人（微信里程序会自动把对图单发给店主，不用自己再贴）；「！要再看」的行要店主仔细看。",
              {"pairs": {"type": "array", "items": {"type": "object", "properties": {"picture": S, "code": S},

@@ -108,10 +108,11 @@ from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
 from . import requirements as req
+from . import friend_followup
 from .proposals import _FULL, compact_digits, parse_line
 from .reflector import Reflector
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
-from .sendkind import assets_of, attach_path, sheets_of
+from .sendkind import assets_of, attach_path, sheets_of, confirmed_rename
 from . import live_status
 from .settings import clean_cards, compact_cards
 from .watchstate import (CANDIDATE_KEEP_SEC, CANDIDATES_KEPT, IGNORED_NICKNAMES_KEPT, IGNORED_ORDER_KEEP_SEC,  # noqa: F401
@@ -504,12 +505,17 @@ class Watcher(ConsoleDoor, Marking):
         self._op_lock = threading.RLock()
         self._receiving = False
         self.state = self._load()
-        self._read_resume = max((p.get("hold", 0) for p in self.state["pending"].values()), default=0)
+        self._friend_since = self.clock()
+        self._friend_poll = 0.0
+        self._gateway_resume = max((p.get("hold", 0) for p in self.state["pending"].values()
+                                    if p.get("gateway_limit") is True), default=0)
         if proposals is not None:
             proposals._relay = relay
             proposals._owner_unread = self._owner_unread
             proposals._paused = lambda: bool(self.state.get("recovery") or self._save_misses or self._receiving)
         self.mail = Outbox(relay, self.mono, lambda: DELIVER_WAIT_SEC, self.log, self._save, lock=self._state_lock)
+        self._read_receipts = False
+        self.mail.on_delivery = self._sheet_delivery
         if save and self._own_mail:                                  # (a look by hand has no mail of its own: the real watcher's is its own)
             self.mail.load(self.state["outbox"], self.state["lost"])
         self.admin_ref, self.admin_dirty, self.stopping, self.backoff = "", False, False, 0.0
@@ -940,6 +946,7 @@ class Watcher(ConsoleDoor, Marking):
         self._ops_drain()                                            # (P14: the console's buttons, when there is no operator worker)
         self._health_owed()                                          # (2026-12-16: what the quiet hours held back, told
         self._health_probe()                                         #  before a probe of the same step may alert again)
+        self._linked_friends()
         self._run_due()                                              # (P10: the chats first: a parcel never goes before her)
         with self._state_lock:
             self._bg_dirty = False
@@ -980,9 +987,19 @@ class Watcher(ConsoleDoor, Marking):
         except (KeyError, TypeError, ValueError, IndexError, AttributeError):
             return False
 
+    def _sheet_delivery(self, msg):
+        if picks_mod.delivered(self.state, msg, self.admin_ref, self.clock()):
+            self._read_receipts = True
+
     def _flush(self) -> None:
         if not self.state.get("recovery"):
             self.mail.flush(self.admin_ref)
+            if self._read_receipts:
+                self._read_receipts = False
+                try:
+                    self._admin_lines()
+                except RelayError:
+                    pass  # The next owner reply also reads back IDs. Never resend for a missing receipt.
 
     def _wait(self) -> float:
         """The long poll's wait: the normal one, shortened for what is due; none when the mail can really go now (an operator
@@ -1234,9 +1251,56 @@ class Watcher(ConsoleDoor, Marking):
                     with self.proposals._mutex:
                         req.observe(self.proposals._db, ref)
                 return
-            self._schedule(ref, "group" if e.get("kind") == "group" else "private", at, count)
+            kind = "group" if e.get("kind") == "group" else "private"
+            # No speculative read per ordinary burst. Verify notices and events
+            # that could invalidate a live card, interrupt a look or wake a snoozed DM.
+            scope = self._scope_for_event(ref)
+            if scope != IGNORE and (who == "system" or ref in self._in_flight or
+                                    (kind == "private" and scope == WAIT) or
+                                    (self.proposals and self.proposals._q(
+                                        "SELECT 1 FROM items i JOIN item_inputs x ON x.item=i.id "
+                                        "WHERE i.state IN ('proposed','approved','executing') AND instr(x.evidence,?) LIMIT 1", ref))):
+                lines = req.event_lines(self.relay, ref, at, count)
+                if kind == "private" and any(req.friend_notice(line) for line in lines):
+                    self._wake_friend(ref, at)
+                    if self.proposals and not all(req.greeting(line) or req.friend_notice(line) for line in lines):
+                        with self.proposals._mutex:
+                            req.observe(self.proposals._db, ref)
+                    return
+                elif lines and all(req.greeting(line) for line in lines):
+                    return
+            self._schedule(ref, kind, at, count)
         elif who == "me" and not self.state["recovery"]:          # (whatever the chat's scope: a hand reply voids what was proposed for it)
             self._hand(ref, at)
+
+    def _linked_friends(self):
+        if self.mono() < self._friend_poll or not self.admin_ref or self.stopping:
+            return
+        self._friend_poll = self.mono() + POLL_WAIT_SEC
+        now = self.clock()
+        try:
+            found = friend_followup.links(self.settings, self._friend_since, now)
+        except Exception as exc:
+            self.log(f"新好友关联暂未读到（{type(exc).__name__}），保留微信消息触发")
+            return
+        self._friend_since = now
+        for ref, (at, _, _) in found.items():
+            if ref == self.admin_ref:
+                continue
+            with self._state_lock:
+                mark = self.state["marks"].setdefault(ref, {})
+                if at <= mark.get("friend_link_at", 0):
+                    continue
+                mark["friend_link_at"] = at
+            self._wake_friend(ref, at)
+
+    def _wake_friend(self, ref, at):
+        with self._state_lock:
+            if self._scope_for_event(ref) == IGNORE:
+                return
+            self.state["marks"].setdefault(ref, {}).pop("first_at", None)
+            self._schedule(ref, "private", at, changed=False)
+            self.state["pending"][ref]["friend"] = True
 
     def _settle_sec(self, kind: str) -> float:
         """Quiet time before looking at a chat: ``config.json``'s ``agent.settle_sec[kind]`` (clamped 1–300 s), else ``SETTLE_SEC``."""
@@ -1250,8 +1314,8 @@ class Watcher(ConsoleDoor, Marking):
         scope = self.scopes.of(ref, self.clock())
         return FIRST if scope == WAIT and watch_instance.grant() else scope
 
-    def _schedule(self, ref: str, kind: str, at: float, count: int = 1) -> None:
-        if self.proposals is not None:
+    def _schedule(self, ref: str, kind: str, at: float, count: int = 1, *, changed=True) -> None:
+        if changed and self.proposals is not None:
             with self.proposals._mutex:
                 req.observe(self.proposals._db, ref)
         with self._state_lock:
@@ -1375,11 +1439,8 @@ class Watcher(ConsoleDoor, Marking):
                 break
             if ref not in pending or pending[ref]["due"] > self.mono() or ref in self._in_flight:
                 continue
-            if self.mono() < self._read_resume:
-                # The assistant CLI has a single rolling read budget for all chats.
-                p = pending[ref]
-                p["due"] = p["hold"] = self._read_resume
-                p["read_until"] = self.clock() + self._read_resume - self.mono()
+            if self.mono() < self._gateway_resume:
+                pending[ref]["due"] = self._gateway_resume
                 continue
             scope = self._scope_for_event(ref)
             if scope in (IGNORE, WAIT):
@@ -1521,6 +1582,8 @@ class Watcher(ConsoleDoor, Marking):
             text += (f"\n\n（程序提醒：上次看这个聊天时，{health_mod.PLATFORMS[resume]}掉线了，有的事没办完；现在它恢复了。"
                      "把没办完的接着办完；已经办好的、已经发过的话不要重复。）")
         self._run().look = {"ref": ref, "kind": kind, "since": since, "n": int(p.get("n") or 1), "label": framed(name)}
+        if p.get("friend") is True:
+            self._run().look["friend"] = True
         self.log(f"看聊天 {ref[:4]}…（{p.get('n', 1)} 次动静）" + ("，第一次看" if first else ""))
         if not manual:                                              # (a look the operator asked for by hand is outside the allowance)
             with self._state_lock:
@@ -1542,11 +1605,12 @@ class Watcher(ConsoleDoor, Marking):
         if ((limited or isinstance(error, ModelError) and error.kind == "rate") and not self._card_of(session)
                 and not self.notices and not manual and self._requeue_rate(
                     ref, p, session, since, int(p.get("n") or 1) if not p.get("again") else None,
-                    read_wait=error.seconds if limited else 0)):
+                    read_wait=error.seconds if limited else 0, gateway=getattr(error, "gateway", False))):
             return
         p.pop("rate_tries", None)                                    # (this look ended some other way: the count of limits IN A ROW starts again)
         p.pop("hold", None)
         p.pop("read_until", None)
+        p.pop("gateway_limit", None)
         p.pop("read_tries", None)
         hand, overtaken = self._stale_gates(ref, p, session, since, spoke_before, manual, first) if error is None else (False, False)
         with self._state_lock:
@@ -1557,6 +1621,8 @@ class Watcher(ConsoleDoor, Marking):
             if waits:
                 p["due"] = self.mono() + FIRST_RETRY_SEC            # (a first look that failed: the chat stays on the list, tried again later)
             elif ref in self.state["pending"] and p.pop("again", False):
+                if self._run().look.get("friend"):
+                    p.pop("friend", None)
                 now = self.mono()
                 p.update(first=now, due=now + self._settle_sec(p.get("kind") or kind))
             else:
@@ -1714,10 +1780,15 @@ class Watcher(ConsoleDoor, Marking):
                 session.ctx.input_versions = {"owner": [req.version(self.proposals._db, "owner"), None]}
             if focus:
                 context.commission = False
+                observed = {}
                 def observe_page(page):
-                    context.commission = daily.asked_commission(page, context.look or {})
-                observe = observe_page if context.daily and by == "look" and not add else None
+                    observed.update(page)
+                    if context.daily and not add:
+                        context.commission = daily.asked_commission(page, context.look or {})
+                observe = observe_page if by == "look" else None
                 session.ctx.input_versions[focus] = req.capture(self.proposals, focus, observe_page=observe)
+                if by == "look":
+                    text += friend_followup.prepare(self.proposals, session.ctx, observed, context.look, self.settings)
             if account:
                 site = "site:" + req.fingerprint(account)
                 with self.proposals._mutex:
@@ -1996,7 +2067,8 @@ class Watcher(ConsoleDoor, Marking):
                 return over("聊天找不到了", "没有发：这个聊天找不到了，或者机器人不让发到那里。")
             self.sched.postpone(rid, now + SCHEDULE_RETRY_SEC)       # (the bot is away: later, until it is too late)
             return
-        if str(chat.get("name") or "") != str(row.get("chat_name") or ""):
+        if (str(chat.get("name") or "") != str(row.get("chat_name") or "")
+                and not confirmed_rename(self.relay, ref, row.get("chat_kind"), chat)):
             return over("聊天改名了", "没有发：这个聊天改名了（怕是换了别的聊天）。")
         try:
             files = [(attach_path(Path(self.settings.workspace), assets_of(self.settings), str(f.get("path") or "")), f.get("sha256"))
@@ -2909,7 +2981,7 @@ class Watcher(ConsoleDoor, Marking):
         self._save()
 
     def _requeue_rate(self, ref: str, p: dict, session: Session, since: float, count: Optional[int],
-                      read_wait: int = 0) -> bool:
+                      read_wait: int = 0, gateway: bool = False) -> bool:
         """A look stopped before proposing or asking anything waits for the local CLI's specified delay or,
         on model HTTP 429 / 529, a random ``agent.rate_requeue_sec`` (60-120 s). Restore the ``since`` this
         look started from (lines that came in while it ran had moved it forward: ``_schedule``), so the same lines are read
@@ -2930,7 +3002,9 @@ class Watcher(ConsoleDoor, Marking):
             wait = read_wait or self._rate_rand(low, high)
             if read_wait:
                 p["read_until"] = self.clock() + wait
-                self._read_resume = max(self._read_resume, self.mono() + wait)
+                p["gateway_limit"] = gateway
+                if gateway:
+                    self._gateway_resume = max(self._gateway_resume, self.mono() + wait)
             p.pop("again", None)                                     # (lines that came meanwhile are read by the same next look)
             p["since"] = min(float(since), float(p.get("since") or since))
             p["n"] = count if count is not None else int(p.get("n") or 1) + 1
@@ -3004,6 +3078,9 @@ class Watcher(ConsoleDoor, Marking):
         """The card this session's turn filed ("" when it filed none, or nothing on it waits for his answer any more: a proposal voided
         since, for a chat marked ``ignore`` in the same look, leaves a card without the how-to line)."""
         card = self.proposals.card(session.id, session.ctx.turn) if self.proposals is not None else ""
+        if card and self.state["pending_picks"]:
+            with self._state_lock:
+                picks_mod.settle_orders(self.state, self.proposals, picks_mod.answer_sec(self.settings), self.clock())
         pin = CLEAN_HEADER.match(card)
         if pin:
             return card if card.endswith(CLEAN_HOW.format(b=pin[1])) else ""
@@ -3164,7 +3241,10 @@ class Watcher(ConsoleDoor, Marking):
             return True
 
     def _admin_lines(self) -> List[dict]:
-        return [ln for ln in self.relay.chat(self.admin_ref, ADMIN_LINES).get("lines") or [] if isinstance(ln, dict)]
+        lines = [ln for ln in self.relay.chat(self.admin_ref, ADMIN_LINES).get("lines") or [] if isinstance(ln, dict)]
+        with self._state_lock:
+            picks_mod.bind_receipts(self.state, self.admin_ref, lines)
+        return lines
 
     def _operator_coalesce_sec(self) -> float:
         cfg = (getattr(self.settings, "config", None) or {}).get("agent") or {}
@@ -3499,7 +3579,7 @@ class Watcher(ConsoleDoor, Marking):
                     bare_cmd, bare_reply = self._resolve_bare_approval(text, line.get("quote"))
                     if bare_reply is not None:
                         return self.tell(bare_reply)
-                    quick, quick_reply = ("", "") if bare_cmd else self._quick_answer(text, line.get("quote"))
+                    quick, quick_reply = ("", "") if bare_cmd else self._quick_answer(text, line.get("quote"), line.get("quoted_server_id"))
                     if quick_reply:                                  # (P12: 「退样 1Z」 names what the sheet does not have)
                         return self.tell(quick_reply)
                     said = bare_cmd or quick or text
@@ -3621,7 +3701,7 @@ class Watcher(ConsoleDoor, Marking):
             for words, files in self.notices:
                 self.tell_model(words, files)
 
-    def _quick_answer(self, text: str, quote=None) -> Tuple[str, str]:
+    def _quick_answer(self, text: str, quote=None, quoted_server_id=None) -> Tuple[str, str]:
         """P12: 「退样 1A 2C」「认款 1A」「全对」 against the newest sheet he can answer that way, 「按推荐」「1B 2A」 against the one
         decision card that waits (``picks.py``): ``(what the model reads instead of his bare words, "")``, ``("", what he
         is told)`` when the answer names what is not there, ``("", "")`` when the line is not such an answer (or a bare
@@ -3631,21 +3711,44 @@ class Watcher(ConsoleDoor, Marking):
         if parsed is not None:
             with self._state_lock:
                 now = self.clock()
+                picks_mod.settle_orders(self.state, self.proposals, window, now)
+                kept = picks_mod.clean_picks(self.state["pending_picks"])
                 live = [e for e in picks_mod.live(self.state, window, now)
                         if parsed[0] is None or e["kind"] == parsed[0]]
+                choices = picks_mod.options(live, kept, self._names)
+                invalid = "引用或编号未能唯一对应有效版本，未确认任何图。" + (
+                    "\n" + choices if choices else "请重新出图。")
+                if quoted_server_id:
+                    hits = picks_mod.referenced(kept, self.admin_ref, quoted_server_id)
+                    if hits:
+                        if len(hits) != 1:
+                            return "", invalid
+                        if quote in (None, "", "[消息]", "[图片]", "[文件]"):
+                            _, ref = picks_mod.sheet_reply(text)
+                        target = hits[0]
+                        label = picks_mod.KIND_WORDS[target["kind"]]
+                        if ref is False or ref and (ref[0] != label or not target["id"].startswith(ref[1])):
+                            return "", invalid
+                        ref = (label, target["id"])
+                    elif not ref or not quote:
+                        return "", invalid
                 if ref is not None:
-                    live = [e for e in live if (picks_mod.KIND_WORDS[e["kind"]], e["id"]) == ref]
-                    if len(live) != 1:
-                        return "", "引用未能唯一对应有效版本，未确认任何图。请引用带编号的图单，或写明图单编号。"
-                elif parsed[0] is None and not live:
-                    return "", ""
-                if parsed[1] == "all" and len(live) > 1:
-                    return "", "有多张对图单或退样图鉴可回复，未确认任何图。请引用带编号的那张，或写明图单编号。"
+                    matches = [e for e in kept if ref and picks_mod.KIND_WORDS[e["kind"]] == ref[0]
+                               and e["id"].startswith(ref[1])]
+                    if len(matches) != 1 or matches[0] not in live:
+                        return "", invalid
+                    ref = (ref[0], matches[0]["id"])
+                elif not live and parsed[0] is None:
+                    return ("", invalid) if kept else ("", "")
+                elif len(live) > 1:
+                    return "", "有多张图单待确认，未确认任何图。请选一张回复。\n" + choices
                 said, reply, entry = picks_mod.expand(self.state, parsed, text, window=window, now=now,
                                                       entry_id=ref[1] if ref else "")
                 if entry is not None:
                     sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=now,
                                       scope=picks_mod.scope(entry))
+                    picks_mod.resolve(self.state, entry["id"])
+                    self._save()
                     if entry["kind"] == "sample":
                         self._run().sample_selection = {"map": entry["map"], "picks": parsed[1]}
                     if ref:
@@ -3680,7 +3783,12 @@ class Watcher(ConsoleDoor, Marking):
                     self.state["pending_picks"] = [e for e in self.state["pending_picks"] if e["id"] != parent["id"]]
                     chat_ref, task = parent["chat_ref"], parent["task"]
                 pid = picks_mod.remember(self.state, m, chat_ref=chat_ref, now=self.clock(), sheet=str(f), task=task)
-                tags.append(f"{picks_mod.KIND_WORDS[m['kind']]} #{pid}")
+                tags.append(pid)
+            picks_mod.settle_orders(self.state, self.proposals, picks_mod.answer_sec(self.settings), self.clock())
+            kept = self.state["pending_picks"]
+            tags = [f"{picks_mod.KIND_WORDS[e['kind']]} #{e['id']}" +
+                    ("（已处理）" if e.get("done") else " · " + picks_mod.reply_hint(e, kept))
+                    for e in kept if e["id"] in tags]
         tags = list(dict.fromkeys(tags))
         return ("多张图单 " if len(tags) > 1 else "") + "、".join(tags)
 
@@ -3749,8 +3857,9 @@ class Watcher(ConsoleDoor, Marking):
                                                scope=self._run().hat_scope or sheetseen.task(self._run().look),
                                                shas=shas)
             if shas or "全对" in words:
-                words += ("\n回「按推荐」选方案，回「全对」认图（均不建单）" if short else
-                          "\n「按推荐」只选方案。「全对」只认对图单首选编码。两者都不批准执行。")
+                words += ("\n回「按推荐」选方案，按图单编号回复认图（均不建单）" if short else
+                          "\n「按推荐」只选方案。按编号认图只认首选编码。两者都不批准执行。")
+        words = re.sub(r"(?:直接)?回[「“]?全对[」”]?(?:就行)?", "引用带编号的图单说明回复「全对」", words)
         prefix = "" if short else MODEL_MARK + "\n"
         parts = parts_of(words, PART_CHARS - len(prefix) - len(head) - 1)
         if not parts and not files:
@@ -3814,7 +3923,7 @@ class Watcher(ConsoleDoor, Marking):
 
     def _post(self, texts: List[str], files: Any = (), card: int = 0) -> None:
         files = [str(f) for f in files or () if not internal_file(f)]
-        marker = self._keep_picks(files)
+        marker = self._keep_picks(files[:9])
         texts = list(texts) or ([""] if files else [])
         if marker:
             # Put the version near the start so a truncated WeChat quote still identifies the sheet.
@@ -3830,7 +3939,7 @@ class Watcher(ConsoleDoor, Marking):
         for i, text in enumerate(texts):
             self.mail.add(text, files[:9] if i == len(texts) - 1 else [], card)
         for i in range(9, len(files), 9):
-            self.mail.add("", files[i:i + 9], card)
+            self.mail.add(self._keep_picks(files[i:i + 9]), files[i:i + 9], card)
 
     def run_now(self, ref: str) -> bool:
         """``--chat``: look at one chat now (nothing of this is saved: the real watcher's state is its own).  False when the

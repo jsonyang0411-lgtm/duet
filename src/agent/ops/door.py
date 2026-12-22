@@ -445,6 +445,8 @@ class ConsoleDoor:
         sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock(), scope=picks_mod.scope(entry))
         with self._state_lock:
             self._ops_picked.add(pid)
+            picks_mod.resolve(self.state, pid)
+            self._save()
         self._operator_turn({"kind": "text", "text": f"{MARK}店主在工作台上点了配对：\n{said}"})
         return f"配对交给助手了（{words}）：它照这些编码往下办，要建单、退样会先出确认卡给你批。"
 

@@ -105,15 +105,17 @@ def parse(text: Any) -> Optional[Tuple[Optional[str], Any]]:
     return None
 
 
-_TAG = re.compile(r"(对图单|退样图鉴)\s*#?([a-fA-F0-9]{12})(?![a-fA-F0-9])")
+_TAG = re.compile(r"(对图单|退样图鉴)\s*#?([a-fA-F0-9]{4,12})(?![a-zA-Z0-9])")
 
 
 def sheet_reply(text, quote=None):
-    """A quoted reply must never fall back to the newest sheet, even when only one is live."""
+    """Never silently fall back from an explicit (even malformed) reference."""
     line = text.strip() if isinstance(text, str) else ""
     tag = _TAG.match(line)
     parsed = parse(line[tag.end():] if tag else line)
     if parsed is None:
+        if re.match(r"^(?:对图单|退样图鉴)\s*#", line) and re.search(_ALL_WORDS + r"[。！!～~]*$", line):
+            return (None, "all"), False
         return None, None
     refs = _TAG.findall(quote) if isinstance(quote, str) else []
     if quote and (not refs or "多张图单" in quote):
@@ -122,10 +124,110 @@ def sheet_reply(text, quote=None):
         refs.append(tag.groups())
     if not refs:
         return parsed, None
-    if len(set(refs)) != 1:
+    label, pid = max(refs, key=lambda pair: len(pair[1]))
+    if any(k != label or not pid.lower().startswith(v.lower()) for k, v in refs):
         return parsed, False
-    label, pid = refs[0]
     return parsed, (label, pid.lower())
+
+
+def short_tag(entry, kept):
+    pid = entry["id"]
+    for n in range(4, len(pid) + 1):
+        if sum(e["id"].startswith(pid[:n]) for e in kept) == 1:
+            break
+    return f"{KIND_WORDS[entry['kind']]} #{pid[:n]}"
+
+
+def reply_hint(entry, kept):
+    tag = short_tag(entry, kept)
+    m = entry["map"]
+    missing = sorted(set(m["pictures"]) - set(m["best"]), key=int)
+    if missing:
+        number = missing[0]
+        letter = next(iter(letters_of(m, number)), "A")
+        return f"按图选字母，例如「{tag} {VERBS[m['kind']]} {number}{letter}」"
+    return f"回「{tag} 全对」"
+
+
+def options(entries, kept, names):
+    from .phones import mask_phones
+    rows = []
+    for e in entries:
+        who = e["creator"] or names.get(e["chat_ref"]) or "未标名"
+        rows.append(f"{mask_phones(_text(who, 40))} · {reply_hint(e, kept)}")
+    return "\n".join(rows)
+
+
+def resolve(state, pid):
+    for e in state["pending_picks"]:
+        if e["id"] == pid:
+            e["done"] = True
+
+
+def settle_orders(state, book, window, now):
+    """Only a uniquely corresponding order can retire a map. A newer
+    version, a different chat or a different order kind is never inferred."""
+    entries = live(state, window, now, include_done=True)
+    if not any(not e.get('done') for e in entries) or not book:
+        return
+    rows = book._q("SELECT i.payload, i.created_at, x.evidence FROM items i JOIN item_inputs x ON x.item=i.id "
+                   "WHERE i.kind='order' AND i.created_at>=? AND i.state IN "
+                   "('proposed','approved','executing','done','unknown')", min(e["at"] for e in entries))
+    for row in rows:
+        payload, evidence = json.loads(row["payload"]), json.loads(row["evidence"])
+        kind = {"jst.sample_order": "sample", "jst.return_order": "return"}.get(payload.get("action"))
+        creator = str(payload.get("creator") or "").casefold()
+        refs = {key for key in evidence if re.fullmatch("[0-9a-f]{12}", key)}
+        choices = [e for e in entries if e["kind"] == kind and e["at"] <= row["created_at"]
+                   and (not refs or not e["chat_ref"] or e["chat_ref"] in refs)]
+        exact = [e for e in choices if creator and creator == e["creator"].casefold()]
+        matches = exact or [e for e in choices if refs == {e["chat_ref"]} and not (creator and e["creator"])]
+        if len(matches) == 1:
+            resolve(state, matches[0]["id"])
+
+
+def _digest(text):
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
+def delivered(state, msg, owner, now):
+    """Record the caption and attachment positions only after a successful send."""
+    recorded = False
+    for e in state["pending_picks"]:
+        if e["sheet"] in msg["files"] and e["id"] in msg["text"]:
+            e["receipt"] = dict(owner=owner, at=now, caption=_digest(msg["text"]),
+                                index=msg["files"].index(e["sheet"]), count=len(msg["files"]))
+            recorded = True
+    return recorded
+
+
+def bind_receipts(state, owner, lines):
+    """Read back our exact numbered caption and its ordered attachments.
+    The relay sends text first. Never infer a sheet from a timestamp alone."""
+    for e in state["pending_picks"]:
+        receipt = e.get("receipt")
+        if not receipt or receipt["owner"] != owner or (receipt.get("image_id") and receipt.get("text_id")):
+            continue
+        matches = [i for i, line in enumerate(lines) if line.get("who") == "me" and line.get("kind") == "text"
+                   and e["id"] in str(line.get("text")) and _digest(line["text"]) == receipt["caption"]]
+        if len(matches) != 1:
+            continue
+        i = matches[0]
+        caption = lines[i]
+        parts = lines[i+1:i+1+receipt["count"]]
+        if caption.get("server_id"):
+            receipt.update(text_id=str(caption["server_id"]), text_at=caption.get("at"))
+        if len(parts) != receipt["count"] or not all(
+                x.get("who") == "me" and x.get("kind") in ("image", "file") for x in parts):
+            continue
+        image = parts[receipt["index"]]
+        if image.get("server_id"):
+            receipt.update(image_id=str(image["server_id"]), image_at=image.get("at"))
+
+
+def referenced(kept, owner, server_id):
+    return [e for e in kept if (e.get("receipt") or {}).get("owner") == owner and
+            str(server_id) in (e["receipt"].get("text_id"), e["receipt"].get("image_id"))]
 
 
 def parse_decision(text: Any) -> Optional[Any]:
@@ -248,6 +350,18 @@ def clean_picks(value: Any) -> List[Dict[str, Any]]:
             continue
         out.append({"id": _text(e["id"], 16), "kind": m["kind"], "chat_ref": _text(e.get("chat_ref"), 64),
                     "task": _text(e.get("task"), 64), "creator": m["creator"], "map": m, "at": _at(e["at"]), "sheet": _sheet(e.get("sheet"))})
+        if e.get("done") is True:
+            out[-1]["done"] = True
+        r = e.get("receipt")
+        if (isinstance(r, dict) and isinstance(r.get("owner"), str) and _at(r.get("at")) is not None
+                and isinstance(r.get("caption"), str) and _SHA.fullmatch(r["caption"])
+                and type(r.get("index")) is int and type(r.get("count")) is int and 0 <= r["index"] < r["count"] <= 9):
+            out[-1]["receipt"] = {k: r[k] for k in ("owner", "caption", "index", "count", "at")}
+            for key in ("text", "image"):
+                sid = r.get(key + "_id")
+                if isinstance(sid, str) and 0 < len(sid) <= 64 and sid != "0":
+                    out[-1]["receipt"][key + "_id"] = sid
+                    out[-1]["receipt"][key + "_at"] = _at(r.get(key + "_at"))
     return out[-PICKS_KEPT:]
 
 
@@ -257,22 +371,26 @@ def remember(state: dict, m: Dict[str, Any], *, chat_ref: str = "", now: Optiona
     (P14): the sheet's file, for the approval console's picture."""
     now = time.time() if now is None else float(now)
     pid = hashlib.sha256(json.dumps([chat_ref, task, m], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
-    kept = [e for e in clean_picks(state.get("pending_picks")) if e["id"] != pid]
+    previous = clean_picks(state.get("pending_picks"))
+    if any(e["id"] == pid and e.get("done") for e in previous):
+        return pid
+    kept = [e for e in previous if e["id"] != pid]
     kept.append({"id": pid, "kind": m["kind"], "chat_ref": _text(chat_ref, 64), "creator": m["creator"], "map": m,
                  "task": task, "at": now, "sheet": _sheet(str(sheet) if sheet else "")})
     state["pending_picks"] = kept[-PICKS_KEPT:]
     return pid
 
 
-def live(state: dict, window: float, now: Optional[float] = None) -> List[Dict[str, Any]]:
+def live(state: dict, window: float, now: Optional[float] = None, *, include_done=False) -> List[Dict[str, Any]]:
     """(P14) every kept sheet that can still be answered, newest first."""
     now = time.time() if now is None else float(now)
-    return [e for e in reversed(clean_picks(state.get("pending_picks"))) if 0 <= now - e["at"] <= window]
+    return [e for e in reversed(clean_picks(state.get("pending_picks"))) if 0 <= now - e["at"] <= window
+            and (include_done or not e.get("done"))]
 
 
 def newest(state: dict, kind: Optional[str], window: float, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     now = time.time() if now is None else float(now)
-    live = [e for e in clean_picks(state.get("pending_picks")) if 0 <= now - e["at"] <= window
+    live = [e for e in clean_picks(state.get("pending_picks")) if not e.get("done") and 0 <= now - e["at"] <= window
             and (kind is None or e["kind"] == kind)]
     return live[-1] if live else None
 

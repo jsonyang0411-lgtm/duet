@@ -475,3 +475,49 @@ def test_sheet_version_preserves_approval_header_and_partial_multi_quote(d, monk
     tag = "对图单 #" + d.w.state["pending_picks"][0]["id"]
     assert tag in sent[0] and picks.sheet_reply(tag + " 全对")[1] == picks.sheet_reply("全对", sent[0])[1]
     assert picks.sheet_reply("全对", "多张图单 " + tag + "、退")[1] is False
+
+
+@pytest.mark.parametrize("quoted", ["9001", "9002"])
+def test_caption_or_image_id_binds_to_first_pending_even_after_restart(d, quoted):
+    from agent_wechat_support import ADMIN
+    sheet_look(d)
+    tag = d.w.state["pending_picks"][0]["id"]
+    assert f"回「对图单 #{tag[:4]} 全对」" in d.told()[-1]
+    d.relay.say(ADMIN, d.told()[-1], who="me", at=int(d.clock()), server_id="9001")
+    d.relay.say(ADMIN, "[图片]", who="me", at=int(d.clock()), kind="image", server_id="9002")
+    second = picks.remember(d.w.state, picks.clean_map(dict(SAMPLE, creator="测试乙")), now=d.clock())
+    d.w._save()
+    d.restart()
+    d.operator_says("全对")
+    assert "多张" in d.told()[-1]
+    for who, pid in (("小美测试", tag), ("测试乙", second)):
+        assert who in d.told()[-1] and f"对图单 #{pid[:4]} 全对" in d.told()[-1]
+    d.operator_says(f"对图单 #{second[:4]} 全对", quote="[消息]", quoted_server_id=quoted)
+    assert "未确认任何图" in d.told()[-1]
+    d.client.replies.append(rep("已认图"))
+    d.operator_says("全对", quote="[消息]", quoted_server_id=quoted)
+    assert tag in model_read(d) and "小美测试" in model_read(d)
+    assert [e["id"] for e in d.w.ops_picks()] == [second]
+    d.restart()
+    d.operator_says("全对", quote="[消息]", quoted_server_id=quoted)
+    assert "未确认任何图" in d.told()[-1]
+    d.client.replies.append(rep("已认图"))
+    d.operator_says("全对")
+    assert "测试乙" in model_read(d) and not d.w.ops_picks()
+
+
+def test_short_tag_and_expired_or_colliding_prefix(d):
+    sheet_look(d)
+    pid = d.w.state["pending_picks"][0]["id"]
+    for bad in ("xyz", "abcdef1234567", "1111"):
+        d.operator_says(f"对图单 #{bad} 全对")
+        assert "未确认任何图" in d.told()[-1]
+    d.client.replies.append(rep("已认图"))
+    d.operator_says(f"对图单 #{pid[:4].upper()} 全对")
+    assert pid in model_read(d)
+    picks.remember(d.w.state, picks.clean_map(SAMPLE), task="other", now=d.clock())
+    other = d.w.state["pending_picks"][-1]
+    other["id"] = pid[:4] + "12345678"
+    assert "未确认任何图" in d.w._quick_answer(f"对图单 #{pid[:4]} 全对")[1]
+    d.clock.advance(25 * H)
+    assert "未确认任何图" in d.w._quick_answer("对图单 #" + other["id"] + " 全对")[1]

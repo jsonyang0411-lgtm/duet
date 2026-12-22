@@ -414,26 +414,31 @@ def _reads(now: float) -> list:
     return [t for t in times if isinstance(t, (int, float)) and now - 600 < t <= now + 5]
 
 
-def note_read() -> None:
-    """One read more in reads.json (a platform command, a chat read of the bot's relay)."""
+def note_read(env=None) -> None:
+    """Reserve one platform read across concurrent workers. Never interrupt a write's own read-back."""
+    if platforms is None:
+        raise Refused("平台读取计数锁不可用，请检查助手安装")
     try:
-        now = time.time()
-        write_private(scratch() / READS_FILE, {"at": [*_reads(now), now]})
+        with platforms.CliLock(scratch() / "reads.lock", wait=LOCK_WAIT_SEC):
+            if env is not None:
+                reads_left(env)
+            now = time.time()
+            write_private(scratch() / READS_FILE, {"at": [*_reads(now), now]})
     except OSError:
-        pass
+        if env is not None:
+            raise Refused("无法记录平台读取次数，暂停查询") from None
 
 
 def counted_runs() -> None:
     """Every platform command the tool runs (``platforms.run_cli``: 聚水潭, 抖店, 千帆, hat_match) is written down in
-    reads.json (the last 10 minutes only), so ``reads_left`` can see a loop of read commands; a chat read
-    (``chats`` / ``chat``) is too (``note_read``).  ``match`` (local: the hat index with --no-stock, no platform) runs
+    reads.json (the last 10 minutes only). Local matching with --no-stock runs
     the one it wraps (``_assistant_real``), not counted."""
     if getattr(platforms.run_cli, "_assistant_counted", False):
         return
     real = platforms.run_cli
 
     def run_cli(*args, **kwargs):
-        note_read()
+        note_read(_STATE.get("read_env"))
         return real(*args, **kwargs)
 
     run_cli._assistant_counted = True
@@ -449,7 +454,7 @@ def reads_left(env: dict) -> None:
     done = _reads(now)
     if len(done) >= limit:
         wait = int(600 - (now - min(done))) // 60 + 1
-        raise Refused(f"最近 10 分钟助手已经读了 {len(done)} 次平台和聊天：先停一下，过 {wait} 分钟再查（查得太密聚水潭会要验证码，"
+        raise Refused(f"最近 10 分钟助手已经读了 {len(done)} 次平台：平台读取过于频繁，先停一下，过 {wait} 分钟再查（查得太密聚水潭会要验证码，"
                       "机器人用的是同一个登录）")
 
 
@@ -1524,6 +1529,10 @@ def relay_json(bot, path: str, names) -> dict:
     body = body if isinstance(body, dict) else {}
     if status == 200:
         return body
+    if status == 429:
+        seconds = body.get("retry_after")
+        wait = seconds if type(seconds) is int and 1 <= seconds <= 61 else 60
+        raise Refused(f"网关聊天读取限频，请过 {wait} 秒再读")
     if status == 401:
         raise Refused(CHAT_TOKEN)
     why = str(body.get("why") or "")
@@ -1962,10 +1971,8 @@ def record_fetch(bot, pictures: Pictures, ref: str, message_id: str):
 def cmd_chats(env: dict, args) -> int:
     if not 1 <= args.limit <= CHATS_LIMIT_MAX:
         raise Refused(f"--limit 要在 1 到 {CHATS_LIMIT_MAX} 之间")
-    reads_left(env)
     bot = relay(env)
     names = Names(env)
-    note_read()
     words = " ".join(" ".join(args.words).split())
     data = relay_json(bot, "/relay/chats?" + urllib.parse.urlencode({"q": words, "limit": args.limit}), names)
     chats = [c for c in data.get("chats") or [] if isinstance(c, dict)]
@@ -1996,10 +2003,8 @@ def cmd_chat(env: dict, args) -> int:
         raise Refused(f"--last 要在 1 到 {CHAT_LAST_MAX} 之间")
     if args.before is not None and not 0 < args.before < BEFORE_MAX:
         raise Refused("--before 是一条消息的时间戳（chat 最后那一行给的那个数）")
-    reads_left(env)
     bot = relay(env)
     names = Names(env)
-    note_read()
     params = {"ref": target} if peek.REF.match(target) else {"name": target}
     params["last"] = args.last
     if args.before is not None:
@@ -2811,12 +2816,12 @@ def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.
     if budget and budget > 0:
         timeout = min(timeout, float(budget))
     try:
+        if not trial:
+            note_read(env)
         run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
     except Refused as e:
         _remove_folder(out)
         return None, [], str(e), []
-    if not trial:
-        note_read()
     path, rows, problem, notes = sheet_answer(run, len(pairs), out, Path(opts["hat_index"]))
     if problem:
         _remove_folder(out)
@@ -3104,8 +3109,8 @@ ATLAS_PHOTO = 360                         # px: one of her pictures
 ATLAS_TEXT = 96                           # px under a hat: two lines
 ATLAS_HEAD = 76
 ATLAS_FOOT_PX = 110
-ATLAS_FOOT = "核对完直接回：退样 1A 2C 3D（全对回：退样全对）"
-PICK_FOOT = "全对回「全对」｜挑项回「认款 1A 2B 3A」"
+ATLAS_FOOT = "引用带编号的说明回「退样 1A 2C 3D」或「退样全对」"
+PICK_FOOT = "引用带编号的说明回「全对」或「认款 1A 2B 3A」"
 PICK_LEFT = 150                           # px left of a grouped sheet's rows: the letter and its marks
 PICK_HEAD = 70
 PICK_GREEN = "#1a9a3a"
@@ -3331,7 +3336,7 @@ def atlas_lines(pages: list, mapping: dict, said: str) -> list:
     for page, path in enumerate(pages, 1):
         lines.append(f"退样图鉴：{path}（" + (f"第 {page}/{len(pages)} 页；" if len(pages) > 1 else "")
                      + "只给店主看：上面是她寄回的图 1、2、3…，下面是她寄出的帽子 A、B、C…，绿框是图库觉得像的；"
-                     "店主回「退样 1A 2C」或「退样全对」，程序会把字母翻成编码）")
+                     "店主引用带编号的说明回「退样 1A 2C」或「退样全对」，程序会把字母翻成编码）")
     letters = mapping.get("letters") or {}
     lines.append("  图鉴上的字母：" + "；".join(f"{k} {c['code']}" + (f" {c['colour']}" if c.get("colour") else "")
                                              for k, c in letters.items()))
@@ -3457,7 +3462,7 @@ def grouped_lines(lines: list, path, grouped, mapping: dict) -> list:
     out = list(lines)
     out[0] = out[0].replace(str(path), str(grouped), 1)
     out.insert(1, "  （按她的图分组：每组 A 是首选（绿框）、B、C 是备选，标「[已寄样]」的是她寄样单里有的；"
-                  "店主回「全对」或「认款 1A 2B」，程序会把字母翻成编码）")
+                  "店主引用带编号的说明回「全对」或「认款 1A 2B」，程序会把字母翻成编码）")
     for number, group in (mapping.get("groups") or {}).items():
         out.append(f"  第 {number} 顶 {mapping['pictures'][number]}：" + "；".join(
             f"{letter} {c['code']}" + (f" {SENT_TAG}" if c.get("sent") else "") for letter, c in group.items()))
@@ -6607,6 +6612,8 @@ def _doc(env: dict, args) -> int:
         plan = tdocs.load_plan(args.plan, work_folder())
         say(*tdocs.paste_lines(plan))
         return tdocs.EXIT_OK
+    if not getattr(args, "write", False):
+        note_read(env)
     if args.doc == "info":
         say(*tdocs.info_lines(doc_connector(env, file_id), tab))
         return tdocs.EXIT_OK
@@ -6917,7 +6924,12 @@ def main(argv: Optional[list] = None) -> int:
             pass
         if platforms is not None:
             counted_runs()
-        return COMMANDS[args.command](env, args)
+        if args.command not in ("create", "create-again", "settle"):
+            _STATE["read_env"] = env
+        try:
+            return COMMANDS[args.command](env, args)
+        finally:
+            _STATE.pop("read_env", None)
     except Refused as e:
         say(str(e))
         return 1

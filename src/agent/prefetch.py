@@ -45,7 +45,7 @@ def hydrate(session: Any, ref: str) -> str:
             try:
                 result = chat_future.result()
                 if result.error and getattr(result, "retry_read_sec", 0):
-                    raise ReadLimited(result.retry_read_sec)
+                    raise ReadLimited(result.retry_read_sec, gateway=True)
                 if not result.error:
                     chat = result.text
             except ReadLimited:

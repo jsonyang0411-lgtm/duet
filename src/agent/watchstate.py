@@ -11,8 +11,8 @@ from .outbox import Outbox
 from .scope import clean_mark
 
 SETTLE_SEC = {"private": 8.0, "group": 18.0}       # default quiet time before a chat is looked at (overridable via agent.settle_sec)
-SAVED_PENDING = ("kind", "since", "n", "tries", "resume", "read_until", "read_tries")   # what is kept of a waiting chat (its times are monotonic: not kept;
-                                                    # ``resume``: the platform whose outage it waited for, ``health.py``)
+# Persist wall-clock limits and event type only, never a monotonic deadline or a friend's nickname.
+SAVED_PENDING = ("kind", "since", "n", "tries", "resume", "read_until", "read_tries", "gateway_limit", "friend")
 CANDIDATES_KEPT = 8                                 # parcels whose creator had no chat: the candidate chats told to the operator
 CANDIDATE_KEEP_SEC = 3 * 86400
 SHIPS_KINDS = ("sent", "signed", "changed")         # the kinds of a parcel's news (``ships.py``)
@@ -126,6 +126,7 @@ def checked_state(data: Any) -> dict:
         "pending": lambda v: isinstance(v, dict) and all(
             isinstance(r, str) and isinstance(p, dict) and p.get("kind") in SETTLE_SEC and _num(p.get("since")) and _int(p.get("n"))
             and _int(p.get("tries", 0)) and _num(p.get("read_until", 0))
+            and all(type(p.get(key, False)) is bool for key in ("gateway_limit", "friend"))
             and _int(p.get("read_tries", 0)) and p.get("read_tries", 0) >= 0 for r, p in v.items()),
         "marks": lambda v: isinstance(v, dict) and all(isinstance(r, str) for r in v),
         "admin": lambda v: isinstance(v, dict) and isinstance(v.get("ref", ""), str) and isinstance(v.get("seen", []), list)

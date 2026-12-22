@@ -73,6 +73,8 @@ def check(settings: Any, registry: Any) -> int:
     if not ok:
         problems.append("密钥文件：" + key)
     print(f"协议：{p['protocol']}\n地址：{host}\n模型：{p['model']}\n密钥文件：{key}")
+    print(f"模型输出上限 max_tokens={p.get('max_tokens', 16000)}（含思考）。请按服务端输出上限设置，"
+          "支持 32k 以上可用 32000，8k / 16k 模型请勿超限。空白截断仅降档重试一次。")
     tools = registry.tools()
     print(f"工具（{len(tools)} 个）：" + ("" if tools else "还没有（工具模块没做出来）"))
     for kind in KINDS:

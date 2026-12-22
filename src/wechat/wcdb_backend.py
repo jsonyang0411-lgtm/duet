@@ -2616,6 +2616,13 @@ class WcdbBackend(AbstractWeChatBackend):
             line["_sender"] = sender
         line.update(who=who, kind=kind, text=text if len(text) <= PEEK_TEXT_CHARS else
                     text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
+        # The local row id is intentionally stable across server acknowledgement.
+        # Expose only the two ids needed to bind replies to our own deliveries.
+        if not standardized.get("is_group"):
+            for key in ("server_id", "quoted_server_id"):
+                value = str(standardized.get(key) or "").strip()
+                if value and value != "0" and len(value) <= 64 and (key == "quoted_server_id" or who == "me"):
+                    line[key] = value
         if mentions and standardized.get("is_group"):
             line["at_me"] = bool(standardized.get("at_me"))
         if senders:
