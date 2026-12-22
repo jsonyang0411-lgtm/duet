@@ -5,26 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { mergePreviousVideoRows, mergeVideoAnswers } from '../video-utils.mjs';
+import { mergePreviousVideoRows } from '../video-utils.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const collector = path.join(root, 'collector.mjs');
 
-test('video answers merge all statuses and incomplete reads retain previous rows', () => {
+test('离线回放完整列表直接替换，缺页时保留上次素材', () => {
   const a = { materialId: 'a', title: '投放中' };
   const b = { materialId: 'b', title: '已暂停' };
   const c = { materialId: 'c', title: '已删除' };
-  const merged = mergeVideoAnswers([
-    { complete: true, rows: [a] },
-    { complete: true, rows: [b, a] },
-    { complete: true, rows: [c] },
-  ]);
-  assert.equal(merged.complete, true);
-  assert.deepEqual(merged.rows.map((row) => row.materialId), ['a', 'b', 'c']);
-
-  const partial = mergeVideoAnswers([{ complete: true, rows: [a] }, {}, { complete: true, rows: [c] }]);
-  assert.equal(partial.complete, false);
-  const restored = mergePreviousVideoRows(partial.rows, [b], partial.complete);
+  assert.deepEqual(mergePreviousVideoRows([a, c], [b], true), [a, c]);
+  const restored = mergePreviousVideoRows([a, c], [b], false);
   assert.deepEqual(new Set(restored.map((row) => row.materialId)), new Set(['a', 'b', 'c']));
 });
 
@@ -45,7 +36,8 @@ test('offline collector keeps zero-cost videos and does not erase them after a s
   for (const name of ['heat', 'search', 'boost', 'heating']) fs.writeFileSync(path.join(fixtures, `${name}.json`), '{}');
   fs.writeFileSync(path.join(fixtures, 'videos.json'), JSON.stringify({
     complete: true,
-    rows: [{ materialId: 'zero-video', title: '零消耗也要保留', metrics: {} }],
+    rows: [{ materialId: 'zero-video', title: '零消耗也要保留',
+      metrics: { basic_stat_cost_for_roi2_v2: { value: 0 }, additional_delivery_stat_cost_for_roi2_assist: { value: 0 } } }],
   }));
 
   const env = {
@@ -75,6 +67,27 @@ test('offline collector keeps zero-cost videos and does not erase them after a s
 test('同名素材缺完整编号时保留原行，不按标题或账号内短号合并', () => {
   const rows = [{ title: '同名', id: '1' }, { title: '同名', id: '1' },
     { materialId: '111', title: '同名' }, { materialId: '222', title: '同名' }];
-  assert.equal(mergeVideoAnswers([{ rows, complete: true }]).rows.length, 4);
   assert.equal(mergePreviousVideoRows(rows, [], false).length, 4);
+});
+
+test('日报只累计各计划的日终值，按完整素材和达人隔离，保留真实零和缺数', async () => {
+  const { aggregateVideos } = await import('../video-utils.mjs');
+  const materialId = '7222000011112222333';
+  const day = '2026-12-04';
+  const part = (planId, awemeId, cost, watch) => ({
+    meta: { day, planId, awemeId, scene: 'overall', bid: planId === 'A' ? 'nobid' : 'custom' },
+    videoMain: [{ materialId, cost, title: '同名', watch, click: null, ord: 0, gmv: cost * 3, netGmv: cost * 2 }],
+  });
+  const a = part('A', 'anchor', 10, 12);
+  const today = { ...a, planSnapshots: { A: a, B: part('B', 'anchor', 30, 3), C: part('C', 'other', 7, null) } };
+  const total = aggregateVideos([today]);
+  assert.equal(total.plans.length, 3);
+  assert.deepEqual(total.videoMain.map(r => r.cost), [40, 7]);
+  const filtered = aggregateVideos([today], { awemeId: 'anchor' });
+  assert.deepEqual(filtered.videoMain.map(r => [r.cost, r.watch, r.click, r.payRoi, r.roi, r.ord]), [[40, 15, null, 3, 2, 0]]);
+  const single = aggregateVideos([today], { planId: 'B' });
+  assert.equal(single.videoMain[0].cost, 30);
+  assert.equal(single.plans.length, 3);
+  assert.equal(aggregateVideos([today], { planId: 'C', awemeId: 'anchor' }).videoMain.length, 0);
+  assert.equal(aggregateVideos([a]).videoMain[0].cost, 10);
 });

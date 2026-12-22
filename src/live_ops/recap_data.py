@@ -31,7 +31,8 @@ def stamp(value):
 
 def number(value):
     if isinstance(value, dict):
-        if value.get("known") is False or value.get("estimated"):
+        if (value.get("known") is False or value.get("estimated") or value.get("controlType", 1) != 1
+                or ("valueStr" in value and str(value["valueStr"] or "").strip() in ("", "-", "—", "－"))):
             return None
         value = value.get("value")
     if value is None or isinstance(value, bool):
@@ -90,14 +91,17 @@ def _row(kind, row):
         item[key] = number(metrics.get(name if key == "net_roi" else name + suffix))
     if kind == "tasks":
         mats = row.get("materials") or []
-        ids = [_id(m.get("materialId")) for m in mats if m.get("kind") == "video"]
-        room = bool(mats) and all(m.get("kind") in ("room", "live") for m in mats)
-        video = bool(ids) and len(ids) == len(mats)
+        valid = (row.get("materialsComplete") is not False and isinstance(mats, list) and bool(mats)
+                 and all(isinstance(m, dict) and not m.get("invalid") for m in mats))
+        room = valid and all(m.get("kind") in ("room", "live") for m in mats)
+        video = valid and all(m.get("kind") == "video" and _id(m.get("materialId")) for m in mats)
+        ids = [_id(m.get("materialId")) for m in mats] if video else []
         mode_name = mode.get("name")
         custom = mode.get("code") == 0 or mode_name in ("custom", "控成本追投")
         nobid = mode.get("code") == 7 or mode_name in ("nobid", "放量追投")
-        item.update(materials=ids, video_ids=[m.get("videoId") for m in mats], room=room,
-                    material_known=room or (video and all(ids)),
+        item.update(materials=ids, video_ids=[m.get("videoId") for m in mats] if video else [], room=room,
+                    material_known=room or video,
+                    material_unavailable=row.get("materialsComplete") is False or (bool(mats) and not (video or room)),
                     channel="控成本追投" if custom else "画面放量" if nobid and room else
                     "视频放量" if nobid and video else "未归类",
                     goal=(row.get("goal") or {}).get("deepExternalAction"))
@@ -130,8 +134,9 @@ def sample(kind, data, at, source, *, full=None):
         marketing = (raw.get("overallMarketing") or {}).get("overall") or {}
         if scope["scene"] != "overall":
             marketing = {}
-        frame.update(scope, overall=stats(raw.get("overall")), basic=stats(raw.get("basic")),
-                     target=number(main.get("roi2Goal")), budget=number(main.get("budgetYuan")),
+        bid = {7: "nobid", 0: "custom"}.get(main.get("smartBidType"), main.get("bid"))
+        frame.update(scope, overall=stats(raw.get("overall")), basic=stats(raw.get("basic")), bid=bid,
+                     target=None if bid == "nobid" else number(main.get("roi2Goal")), budget=number(main.get("budgetYuan")),
                      status=status.get("delivery"), switch=status.get("switch"),
                      marketing={k: number(marketing.get(k)) for k in ("roi", "costYuan", "settleAmountYuan")})
         return frame
@@ -140,6 +145,9 @@ def sample(kind, data, at, source, *, full=None):
         rows = []
     by_id = {}
     for i, raw in enumerate(rows):
+        if kind == "tasks" and data.get("materialsComplete") is False and (
+                not raw.get("materials") or raw.get("id") in (data.get("missingMaterialIds") or [])):
+            raw = dict(raw, materialsComplete=False)
         row = _row(kind, raw)
         key = row["id"]
         if not key or key in by_id and by_id[key] != row:

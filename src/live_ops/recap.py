@@ -95,7 +95,10 @@ def reconcile(main, latest, video_frames):
     overall = main.get("overall", {})
     basic = main.get("basic", {})
     gaps = []
+    nobid = main.get("scene") == "overall" and main.get("bid") == "nobid"
     for key, label in (("main", "主计划"), ("tasks", "追投"), ("boost", "一键起量"), ("search", "搜索")):
+        if nobid and key != "main":
+            continue
         if not latest.get(key, {}).get("complete"):
             gaps.append(f"{label}列表缺失或不完整")
     buckets = defaultdict(list)
@@ -112,7 +115,7 @@ def reconcile(main, latest, video_frames):
         gaps.append(f"有 {len(buckets['未归类'])} 条追投缺投放类型或素材信息，按未归类列示")
     channels = {}
     for key in (*CHANNELS, "未归类"):
-        if key == "未归类" and not buckets[key]:
+        if (nobid and key != "主计划自身") or (key == "未归类" and not buckets[key]):
             continue
         source = {"一键起量": "boost", "搜索抢首屏": "search", "主计划自身": "main"}.get(key, "tasks")
         rows = buckets[key]
@@ -311,7 +314,7 @@ def task_history(frames):
                 if prior and (sorted(prior["materials"]), prior["room"]) != (sorted(row["materials"]), row["room"]):
                     mixed.add(tid)
                 last[tid] = dict(row, material_at=frame["at"])
-            elif prior and not row["materials"]:
+            elif prior and not row["materials"] and not row.get("material_unavailable"):
                 row.update({k: prior[k] for k in ("materials", "video_ids", "room", "material_known", "channel", "material_at")})
             if tid in mixed:
                 row["mixed"] = True
@@ -369,7 +372,7 @@ def analyze(samples, *, cutoff=None, verified=None):
     closing = {**latest, **videos}
     return {**reconcile(main, latest, videos), "day": frames[-1]["day"], "at": frames[-1]["at"],
             "room": next(iter(rooms), ""), "anchor": main.get("anchor"), "name": main.get("name"),
-            "scene": main.get("scene"), "plan": main.get("plan"), "marketing": main.get("marketing", {}),
+            "scene": main.get("scene"), "bid": main.get("bid"), "plan": main.get("plan"), "marketing": main.get("marketing", {}),
             "target": main.get("target"), "sources": {k: {t: f.get(t) for t in ("at", "source", "window", "complete")}
                                                    for k, f in closing.items()},
             "groups": groups(tasks, task_frames, verified or {}, history), "tasks": tasks, "changes": changes,

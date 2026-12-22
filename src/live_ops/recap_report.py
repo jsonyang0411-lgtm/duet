@@ -105,8 +105,9 @@ def render(r):
               f"整体净成交额 {fmt(r['overall']['net'])} 元（{r['overall']['net_source']}）。"]
     if r["scene"] == "overall":
         marketing = r["marketing"]
+        goal = "放量投放，追投和调速不适用" if r.get("bid") == "nobid" else f"目标 ROI {fmt(r['target'])}"
         lines.append(f"综合营销 ROI {fmt(marketing.get('roi'))}，对应消耗 {fmt(marketing.get('costYuan'))} 元、"
-                     f"成交额 {fmt(marketing.get('settleAmountYuan'))} 元，目标 ROI {fmt(r['target'])}。")
+                     f"成交额 {fmt(marketing.get('settleAmountYuan'))} 元，{goal}。")
     lines += [f"加热任务 {'、'.join(h['ids']) or '—'}。归属待核对 {fmt(h['unassigned'])} 元。",
               f"视频 {len(m['rows'])} 条（默认、暂停或不可投、删除分别新增 {'、'.join(map(str, m['counts'].values()))} 条），"
               f"合计 {fmt(m['video_cost'])} 元，直播画面 {fmt(m['room'].get('cost'))} 元，共 {fmt(m['cost'])} 元。"

@@ -25,7 +25,7 @@ PAD = 48
 MAX_GROUP_ROWS = 30
 MAX_VIDEO_ROWS = 15
 LIVE_STATUS = "delivery-ok"
-HEAT_GROUPS = ("叠投", "放量·画面", "铺底", "控本", "搜索")
+HEAT_GROUPS = ("叠投", "放量·画面", "铺底", "控本", "搜索", "放量·素材未知")
 
 BG, CARD, HEAD, SUBHEAD = "#F3F4F6", "#FFFFFF", "#111827", "#F9FAFB"
 INK, MUTED, LINE = "#111827", "#6B7280", "#E5E7EB"
@@ -199,6 +199,8 @@ def _group_of(task: dict) -> str:
         return "铺底"
     if task.get("mode") == "custom":
         return "控本"
+    if task.get("materials_complete") is False:
+        return "放量·素材未知"
     if task.get("mode") == "nobid" and any(w in name for w in ("画面", "直投")):
         return "放量·画面"
     return "叠投"
@@ -276,7 +278,7 @@ def _render_table1(c: _Canvas, snapshot: dict, plan: dict, tasks: list, y: int) 
     rows.append(("一键起量", boost.get("cost"), group_deltas.get("一键起量"),
                  boost.get("orders"), None, boost.get("net_roi"), False))
     # 放量·画面与搜索若单独有消耗，在表 1 也如实补一行，不并错组
-    for name in ("放量·画面", "搜索"):
+    for name in ("放量·画面", "搜索", "放量·素材未知"):
         g = groups.get(name) or {}
         if g.get("cost") or g.get("orders"):
             rows.append((name, g.get("cost"), group_deltas.get(name), g.get("orders"), None, g.get("net_roi"), False))
@@ -302,7 +304,8 @@ def _render_table2(c: _Canvas, snapshot: dict, y: int) -> int:
     videos = [v for v in (snapshot.get("videos") or []) if isinstance(v, dict)]
     videos.sort(key=lambda v: (v.get("cost") is None, -(v.get("cost") or 0)))
     shown = videos[:MAX_VIDEO_ROWS]
-    y = c.section_title(y, "表 2 · 大计划素材明细", f"共 {len(videos)} 条素材")
+    count = f"共 {len(videos)} 条素材" if snapshot.get("videos") is not None else "未读到"
+    y = c.section_title(y, "表 2 · 大计划素材明细", count)
     if not shown:
         c.box(y, 88)
         c.text((PAD + 32, y + 44), "没有读到素材数据", 28, MUTED, anchor="lm")
@@ -335,7 +338,7 @@ def _render_table3(c: _Canvas, snapshot: dict, tasks: list, alerts: list, y: int
     if alerts:
         # 预警置顶：金额与「0单」紧跟编号放在最前，绝不截断头部
         c.box(y, 48 + len(alerts) * 52 + 16, RED_BG)
-        c.text((PAD + 24, y + 28), f"⚠ 止损预警 {len(alerts)} 条（金额 / 0 单置顶）", 28, RED, "bold", anchor="lm")
+        c.text((PAD + 24, y + 28), f"止损预警 {len(alerts)} 条（金额 / 0 单置顶）", 28, RED, "bold", anchor="lm")
         ay = y + 48
         for alert in alerts:
             number = f"#{alert['short_no']}" if alert.get("short_no") is not None else "#?"
@@ -351,6 +354,10 @@ def _render_table3(c: _Canvas, snapshot: dict, tasks: list, alerts: list, y: int
 
     for group_name in HEAT_GROUPS:
         group = groups.get(group_name) or {}
+        if group_name == "搜索" and group.get("running") is None:
+            continue
+        if group_name == "放量·素材未知" and not (group.get("count") or group.get("running")):
+            continue
         running = [t for t in (group.get("running") or []) if isinstance(t, dict)]
         inactive = group.get("inactive_summary") if isinstance(group.get("inactive_summary"), dict) else None
         shown = running[:MAX_GROUP_ROWS]
@@ -434,8 +441,11 @@ def render(snapshot: dict, out_path) -> str:
     y = _render_table3(c, snapshot, tasks, alerts, y + 12) + 12
 
     # 其他投放（只数没结束的）、读不全的地方
-    others = [f"{label} {sum(1 for r in snapshot.get(key) or [] if not (isinstance(r, dict) and r.get('ended')))}"
-              for key, label in (("boost_tasks", "一键起量"), ("search_boost_tasks", "搜索抢首屏"), ("heating_plans", "直播加热"))]
+    others = []
+    for key, label in (("boost_tasks", "一键起量"), ("search_boost_tasks", "搜索抢首屏"), ("heating_plans", "直播加热")):
+        rows = snapshot.get(key)
+        count = "未读到" if rows is None else sum(1 for r in rows if not (isinstance(r, dict) and r.get("ended")))
+        others.append(f"{label} {count}")
     c.text((PAD, y), "｜".join(others), 28, MUTED, width=inner)
     y += 48
     if snapshot.get("problems"):

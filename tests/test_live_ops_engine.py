@@ -2261,14 +2261,22 @@ def test_boost_unchanged_fields_and_budget_step(overall_boost):
 
 def test_boost_stop_requires_one_running_task_and_fresh_orders(overall_boost):
     engine, fake, task = overall_boost
-    fake.tables["boost-tasks"] += [dict(task, id="91000001"), REAL_BOOST]
+    fake.tables["boost-tasks"] += [dict(task, id="91000001"), dict(REAL_BOOST, id="91000002")]
     for action, params in (("boost_edit", {"budget": 250}), ("boost_stop", {}), ("boost_stop", {"from": "12345"})):
         assert "调控中" in refused(qc.EXIT_USAGE, engine.prepare, action, params).message
     plan = engine.prepare("boost_stop", {"from": task["id"]})
     assert plan["dy_argv_preview"][-2:] == ["--from", task["id"]]
     task["metrics"] = {"total_pay_order_count_for_roi2_assist": {"value": 5}}
     assert refused(qc.EXIT_FRESH_READ_ABORTED, approve, engine, plan).extra["abort_reason"] == "new_orders"
+    assert all("--max-pages" in args for args in fake.calls if args[3] == "boost-tasks")
     assert not fake.executed()
+
+
+def test_boost_conflicting_states_for_one_id_block_preview(overall_boost):
+    engine, fake, task = overall_boost
+    fake.tables["boost-tasks"].append(REAL_BOOST)
+    assert "编号重复" in refused(qc.EXIT_USAGE, engine.prepare, "boost_stop", {"from": task["id"]}).message
+    assert all(c[3] != "boost-stop" for c in fake.calls)
 
 
 @pytest.mark.parametrize("fault", ["second_blocked", "wrong_target", "wrong_task", "missing", "wrong_step", "wrong_stop"])

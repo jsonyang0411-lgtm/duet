@@ -83,8 +83,8 @@ test('乘方素材保留整体数据，区分零值和缺失，零展示不计�
     { materialId: '2', overall: { liveShowCount: 0, liveWatchCount: 0, payOrderCount: 0 } },
     { materialId: '3', overall: {} },
   ]);
-  assert.deepEqual(videoMain.map(r => [r.show, r.clk, r.cpm, r.ctr, r.ord]), [
-    [1163, 57, 84.84, 4.9, 2], [0, 0, null, null, 0], [null, null, null, null, null],
+  assert.deepEqual(videoMain.map(r => [r.show, r.watch, r.click, r.clk, r.cpm, r.ctr, r.ord]), [
+    [1163, 57, null, null, 84.84, 4.9, 2], [0, 0, null, null, null, null, 0], Array(7).fill(null),
   ]);
 });
 

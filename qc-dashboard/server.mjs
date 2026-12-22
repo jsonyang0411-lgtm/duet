@@ -14,7 +14,10 @@
  *   DASHBOARD_PASSWORD 可选。原有的页面登录口令（Cookie / key 参数），保持兼容
  */
 
+import { aggregateVideos } from './video-utils.mjs';
 import http from 'node:http';
+import { gunzipSync } from 'node:zlib';
+import { realOperations } from './ops-log.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -77,7 +80,16 @@ function readBody(req) {
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      try {
+        const data = req.headers['content-encoding'] === 'gzip'
+          ? gunzipSync(body, { maxOutputLength: 4 * MAX_BODY_BYTES }) : body;
+        resolve(data.toString('utf-8'));
+      } catch {
+        reject(new Error('快照压缩格式或大小不合法'));
+      }
+    });
     req.on('error', reject);
   });
 }
@@ -85,15 +97,12 @@ function readBody(req) {
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };
-
-function r2(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
 
 function readJson(p) {
   if (!fs.existsSync(p)) return null;
@@ -108,79 +117,26 @@ function listDays() {
   if (!fs.existsSync(DAILY_DIR)) return [];
   return fs
     .readdirSync(DAILY_DIR)
-    .filter((f) => f.endsWith('.json'))
+    .filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f))
     .map((f) => f.replace(/\.json$/, ''))
     .sort()
     .reverse();
 }
 
-function aggregateVideos(days) {
-  const mainMap = new Map();
-  const assistMap = new Map();
-
-  const mergeList = (targetMap, list, meta) => {
-    for (const item of list || []) {
-      const key = item.materialId && meta?.awemeId && meta.scene
-        ? JSON.stringify([meta.awemeId, meta.scene, item.productId, item.refundWindow, item.materialId])
-        : Symbol();
-      const cur = targetMap.get(key) || {
-        materialId: item.materialId || '',
-        awemeId: meta?.awemeId, scene: meta?.scene,
-        productId: item.productId, refundWindow: item.refundWindow,
-        title: item.title,
-        cost: 0,
-        show: 0,
-        clk: 0,
-        ord: 0,
-        gmv: 0,
-        netGmv: 0,
-      };
-      cur.cost = r2(cur.cost + (item.cost || 0));
-      cur.show += item.show || 0;
-      cur.clk += item.clk || 0;
-      cur.ord += item.ord || 0;
-      cur.gmv = r2(cur.gmv + (item.gmv || 0));
-      cur.netGmv = r2(cur.netGmv + (item.netGmv || 0));
-      targetMap.set(key, cur);
-    }
-  };
-
-  for (const d of days) {
-    const snap = readJson(path.join(DAILY_DIR, `${d}.json`));
-    if (!snap) continue;
-    mergeList(mainMap, snap.videoMain, snap.meta);
-    mergeList(assistMap, snap.videoAssist, snap.meta);
-  }
-
-  const finalize = (m) =>
-    [...m.values()]
-      .map((x) => ({
-        ...x,
-        cpm: x.show > 0 ? r2((x.cost / x.show) * 1000) : 0,
-        ctr: x.show > 0 ? r2((x.clk / x.show) * 100) : 0,
-        cpa: x.ord > 0 ? r2(x.cost / x.ord) : 0,
-        roi: x.cost > 0 ? r2(x.netGmv / x.cost) : 0,
-      }))
-      .sort((a, b) => b.cost - a.cost);
-
-  return {
-    daysCount: days.length,
-    days,
-    videoMain: finalize(mainMap),
-    videoAssist: finalize(assistMap),
-  };
+function* dailySnapshots(days) {
+  for (const day of days) yield readJson(path.join(DAILY_DIR, day + '.json'));
 }
 
 function toCsv(scopeLabel, mainList, assistList) {
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const lines = [
-    ['口径', '统计范围', '标题', '消耗(元)', '展示量', '千展CPM(元)', '成交单', '成交单价CPA(元)', '点击率(%)', '净成交ROI'].join(','),
+    '口径,统计范围,达人 UID,计划 ID,素材 ID,标题,消耗(元),展示量,千展CPM(元),点击,看播,支付订单,净成交订单,成交单价CPA(元),成交金额,净成交金额,支付ROI,净成交ROI,退款率(%)',
   ];
-  for (const r of mainList) {
-    lines.push([esc('主计划'), esc(scopeLabel), esc(r.title), r.cost, r.show, r.cpm, r.ord, r.cpa, r.ctr, r.roi].join(','));
-  }
-  for (const r of assistList) {
-    lines.push([esc('追投'), esc(scopeLabel), esc(r.title), r.cost, r.show, r.cpm, r.ord, r.cpa, r.ctr, r.roi].join(','));
+  for (const [scope, rows] of [['主计划', mainList], ['追投', assistList]]) {
+    for (const r of rows) {
+      lines.push([scope, esc(scopeLabel), esc(r.awemeId), esc(r.planIds.join(' / ')), esc(r.materialId), esc(r.title),
+        r.cost, r.show, r.cpm, r.click, r.watch, r.ord, r.netOrd, r.cpa, r.gmv, r.netGmv, r.payRoi, r.roi, r.refundRate].join(','));
+    }
   }
   return '\uFEFF' + lines.join('\n');
 }
@@ -284,9 +240,18 @@ const server = http.createServer(async (req, res) => {
           res.end(JSON.stringify({ error: '快照缺少合法的 meta.day (YYYY-MM-DD)' }));
           return;
         }
-        const text = JSON.stringify(snap, null, 2);
+        const sourceTime = Date.parse(snap.meta.updatedAt);
+        const latest = Date.parse(readJson(LIVE_PATH)?.meta?.updatedAt);
+        if (snap.meta.complete !== true || !Number.isFinite(sourceTime) || sourceTime < latest) {
+          res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: '拒绝不完整、无时间或早于当前读数的快照' }));
+          return;
+        }
+        delete snap.recap;
+        delete snap.recaps;
+        const text = JSON.stringify(snap);
         fs.writeFileSync(LIVE_PATH, text);
-        fs.writeFileSync(path.join(DAILY_DIR, `${day}.json`), text);
+        if (!snap.meta.error) fs.writeFileSync(path.join(DAILY_DIR, `${day}.json`), text);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, day, updatedTime: snap.meta?.updatedTime || '' }));
       } catch (e) {
@@ -305,8 +270,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/live') {
-      const data = readJson(LIVE_PATH);
-      if (data) delete data.recap;
+      const day = url.searchParams.get('day');
+      if (day !== null && !listDays().includes(day)) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: '没有该日期的快照' }));
+        return;
+      }
+      const data = readJson(day ? path.join(DAILY_DIR, day + '.json') : LIVE_PATH);
+      if (data) {
+        delete data.recap;
+        delete data.recaps;
+        // 旧快照在新采集器首次成功前也不能把示例显示成操作流水。
+        if (data.meta?.complete == null) data.opsLog = realOperations(data.opsLog);
+      }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(data || { error: '暂无数据，请先运行 collector.mjs' }));
       return;
@@ -318,24 +294,23 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (pathname === '/api/videos') {
+    if (pathname === '/api/videos' || pathname === '/api/videos.csv') {
       const scope = url.searchParams.get('scope') || 'all';
       const allDays = listDays();
-      let selected = allDays;
-      if (scope === '7d') selected = allDays.slice(0, 7);
-      else if (scope !== 'all' && allDays.includes(scope)) selected = [scope];
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(aggregateVideos(selected)));
-      return;
-    }
-
-    if (pathname === '/api/videos.csv') {
-      const scope = url.searchParams.get('scope') || 'all';
-      const allDays = listDays();
-      let selected = allDays;
-      if (scope === '7d') selected = allDays.slice(0, 7);
-      else if (scope !== 'all' && allDays.includes(scope)) selected = [scope];
-      const agg = aggregateVideos(selected);
+      const days = scope === '7d' ? allDays.slice(0, 7) : scope === 'all' ? allDays : allDays.filter(d => d === scope);
+      const agg = aggregateVideos(dailySnapshots(days), {
+        planId: url.searchParams.get('planId'), awemeId: url.searchParams.get('awemeId'),
+      });
+      if (pathname === '/api/videos') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ days, daysCount: days.length, ...agg }));
+        return;
+      }
+      if (scope !== '7d' && scope !== 'all' && !days.length) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
       const csv = toCsv(scope === 'all' ? '全部场次累计' : scope === '7d' ? '近7天累计' : scope, agg.videoMain, agg.videoAssist);
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',

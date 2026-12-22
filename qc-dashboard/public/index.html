@@ -34,10 +34,41 @@
   <main class="shell">
     <!-- Tab 1: 实时监控 -->
     <section id="view-live" class="view active">
+      <section class="panel spotlight scope-panel">
+        <div class="report-toolbar">
+          <div class="toolbar-left">
+            <h2 id="scope-title">实时监控</h2>
+            <span class="panel-note" id="scope-meta"></span>
+          </div>
+          <div class="toolbar-right">
+            <select class="select-ctrl" id="live-day" aria-label="实时或历史快照"><option value="">实时</option></select>
+            <select class="select-ctrl" id="live-scope" aria-label="切换实时计划或达人当日汇总"></select>
+            <button class="action-btn" id="day-btn" type="button" hidden>当日汇总</button>
+          </div>
+        </div>
+        <div id="scope-metrics" class="scope-metrics"></div>
+        <div id="scope-warning" class="table-foot status-warn" role="status" hidden></div>
+      </section>
+
+      <section class="panel spotlight" id="day-view" hidden>
+        <div class="panel-head">
+          <h2>分计划表现</h2>
+          <span class="panel-note">按计划整体口径汇总，已含调控，直播加热单列</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="table-day">
+            <thead><tr><th>计划</th><th>方式 / 状态</th><th class="num">消耗</th><th class="num">支付订单</th><th class="num">成交金额</th><th class="num">净成交金额</th><th class="num">支付 ROI</th><th class="num">净 ROI</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <h2 class="day-title">当日累计消耗</h2>
+        <div id="day-history"></div>
+      </section>
+
       <!-- 核心指标总览带 -->
-      <section class="kpi-strip" aria-label="核心指标">
+      <section class="kpi-strip single-plan" aria-label="核心指标">
         <div class="kpi-cell spotlight">
-          <div class="kpi-label">全场成交金额 (GMV)</div>
+          <div class="kpi-label">计划整体成交金额 (GMV)</div>
           <div class="kpi-value" id="kpi-gmv">--</div>
           <div class="kpi-sub" id="kpi-gmv-sub">--</div>
         </div>
@@ -49,24 +80,24 @@
         </div>
 
         <div class="kpi-cell spotlight">
-          <div class="kpi-label">大计划自身消耗占比</div>
+          <div class="kpi-label" id="kpi-share-label">大计划自身消耗占比</div>
           <div class="kpi-value accent-blue" id="kpi-main-share">--</div>
           <div class="kpi-sub" id="kpi-main-share-sub">--</div>
         </div>
 
         <div class="kpi-cell spotlight" id="kpi-pace-card">
-          <div class="kpi-label">前后 15 分钟大计划消耗对比</div>
+          <div class="kpi-label" id="kpi-pace-label">前后 15 分钟大计划消耗对比</div>
           <div class="kpi-value" id="kpi-pace-val">--</div>
           <div class="kpi-sub" id="kpi-pace-sub">--</div>
         </div>
       </section>
 
       <!-- 可视化走势 + 画面千次 & 操作流水 -->
-      <section class="split-stage">
+      <section class="split-stage single-plan">
         <div class="panel spotlight">
           <div class="panel-head">
-            <h2>大计划整点占比走势</h2>
-            <span class="panel-note">对比历史场次：12-07 (25.5%) / 12-08 (18.4%)</span>
+            <h2 id="hourly-title">大计划整点占比走势</h2>
+            <span class="panel-note" id="hourly-ref">对比历史场次：12-07 (25.5%) / 12-08 (18.4%)</span>
           </div>
           <div class="chart-wrap" id="hourly-chart"></div>
         </div>
@@ -83,7 +114,7 @@
       </section>
 
       <!-- 表 1: ROI 总览 -->
-      <section class="panel spotlight">
+      <section class="panel spotlight single-plan">
         <div class="panel-head">
           <h2>表 1 ROI 总览</h2>
           <span class="panel-note" id="t1-note">合计 ROI 均按合计成交额除以合计消耗计算</span>
@@ -106,33 +137,44 @@
       </section>
 
       <!-- 表 2: 大计划素材明细 -->
-      <section class="panel spotlight">
+      <section class="panel spotlight single-plan">
         <div class="panel-head">
           <h2>表 2 大计划素材明细</h2>
-          <span class="panel-note">仅大计划自己，不含追投；按消耗倒序</span>
+          <span class="panel-note" id="material-note"></span>
         </div>
+        <div id="material-flow"></div>
+        <div id="material-history" hidden></div>
         <div class="table-scroll">
           <table class="data-table" id="table-video-main">
             <thead>
               <tr>
-                <th>标题</th>
-                <th class="num">基础消耗</th>
-                <th class="num" hidden>调控消耗</th>
-                <th class="num">展现量</th>
-                <th class="num">千次展现成本</th>
-                <th class="num">点击率</th>
-                <th class="num">成交单</th>
-                <th class="num" hidden>调控成交订单数</th>
-                <th class="num">净成交 ROI</th>
+                <th>素材 / 完整 ID</th>
+                <th class="num">整体消耗</th>
+                <th class="num">占比</th>
+                <th class="num">展示</th>
+                <th class="num">点击</th>
+                <th class="num">看播</th>
+                <th class="num">支付订单</th>
+                <th class="num">净成交订单</th>
+                <th class="num">成交金额</th>
+                <th class="num">净成交金额</th>
+                <th class="num">支付 ROI</th>
+                <th class="num">净 ROI</th>
+                <th class="num">1h 退款率</th>
+                <th class="num">千展成本</th>
+                <th class="num">看播转化率</th>
+                <th class="num">调控消耗</th>
+                <th class="num">调控成交单</th>
               </tr>
             </thead>
             <tbody></tbody>
           </table>
         </div>
+        <div class="table-foot" id="material-foot"></div>
       </section>
 
       <!-- 表 3: 追投明细 -->
-      <section class="panel spotlight">
+      <section class="panel spotlight single-plan">
         <div class="panel-head">
           <h2>表 3 追投明细</h2>
           <div class="inline-controls">
@@ -148,6 +190,7 @@
             </select>
           </div>
         </div>
+        <div class="section-status" id="chase-status"></div>
         <div class="table-scroll">
           <table class="data-table" id="table-chase">
             <thead>
@@ -177,7 +220,7 @@
         <div class="panel-head">
           <h2>表 4 直播加热明细</h2>
           <div class="inline-controls">
-            <span class="panel-note">有效看播指标为今日数据</span>
+            <span class="panel-note">直播加热独立统计</span>
             <select id="live-heating-filter" class="select-ctrl" aria-label="筛选实时监控直播加热">
               <option value="all">全部</option>
               <option value="active">在投</option>
@@ -185,6 +228,7 @@
             </select>
           </div>
         </div>
+        <div class="section-status" id="heating-status"></div>
         <div class="table-scroll">
           <table class="data-table" id="table-live-heating">
             <thead>
@@ -206,7 +250,7 @@
       <div class="report-toolbar">
         <div class="toolbar-left">
           <h1>计划情况</h1>
-          <span class="panel-note">大计划与品牌竞价 · 直播加热计划，数据随采集器刷新</span>
+          <span class="panel-note" id="plans-note"></span>
         </div>
       </div>
       <section class="plan-summary" aria-label="计划数量汇总">
@@ -216,9 +260,15 @@
         <div class="summary-cell spotlight"><span>在投加热计划</span><strong class="accent-green" id="heating-plan-active">0</strong></div>
       </section>
       <section class="panel spotlight">
-        <div class="panel-head"><h2>全域直播大计划</h2><span class="panel-note">当前采集计划以蓝色标记</span></div>
+        <div class="panel-head"><h2>全域与乘方直播大计划</h2><span class="panel-note">蓝底为当前采集计划，绿色为正在投放</span></div>
         <div class="table-scroll"><table class="data-table" id="table-main-plans">
-          <thead><tr><th>计划</th><th>方式 / 状态</th><th>直播间</th><th class="num">日预算</th><th class="num">ROI 目标</th><th class="num">消耗</th><th class="num">成交</th><th class="num">净 ROI</th><th>抖音号</th></tr></thead>
+          <thead><tr>
+            <th>计划 / 完整 ID</th><th>方式 / 状态</th><th>直播间</th>
+            <th class="num">日预算</th><th class="num">每日时长</th><th class="num">消耗</th><th class="num">预算进度</th>
+            <th class="num">支付订单</th><th class="num">成交金额</th><th class="num">净成交金额</th>
+            <th class="num">支付 ROI</th><th class="num">净 ROI</th><th class="num">目标 ROI</th>
+            <th class="num">综合营销 ROI</th><th class="num">综合营销消耗</th><th class="num">综合营销结算金额</th><th>抖音号</th>
+          </tr></thead>
           <tbody></tbody>
         </table></div>
       </section>
@@ -226,7 +276,7 @@
         <div class="panel-head">
           <h2>直播加热计划</h2>
           <div class="inline-controls">
-            <span class="panel-note">有效看播指标为今日数据</span>
+            <span class="panel-note">直播加热独立统计</span>
             <select id="heating-plan-filter" class="select-ctrl" aria-label="筛选计划情况直播加热">
               <option value="all">全部</option>
               <option value="active">在投</option>
@@ -234,6 +284,7 @@
             </select>
           </div>
         </div>
+        <div class="section-status" id="plans-heating-status"></div>
         <div class="table-scroll"><table class="data-table" id="table-heating-plans">
           <thead><tr><th>计划</th><th>方式 / 状态</th><th class="num">日预算</th><th class="num">出价</th><th class="num">消耗</th><th class="num">展示</th><th class="num">点击</th><th class="num">有效看播</th><th class="num">看播成本</th><th>创建时间</th></tr></thead>
           <tbody></tbody>
@@ -246,9 +297,10 @@
       <div class="report-toolbar">
         <div class="toolbar-left">
           <h1>下播短视频单独报表</h1>
-          <span class="panel-note" id="report-meta">主计划与追投分开统计，支持单日与跨天累计</span>
+          <span class="panel-note" id="report-meta">支持单日与跨天累计</span>
         </div>
         <div class="toolbar-right">
+          <select id="video-plan" class="select-ctrl" aria-label="选择复盘达人或计划"></select>
           <select id="video-scope" class="select-ctrl" aria-label="选择统计周期"></select>
           <a id="export-csv-btn" class="action-btn" href="./api/videos.csv?scope=all">导出 CSV</a>
         </div>
@@ -256,21 +308,28 @@
 
       <section class="panel spotlight">
         <div class="panel-head">
-          <h2>主计划短视频明细（大计划自己）</h2>
+          <h2>主计划短视频明细</h2>
           <span class="panel-note" id="report-main-sum">--</span>
         </div>
         <div class="table-scroll">
           <table class="data-table" id="table-report-main">
             <thead>
               <tr>
-                <th>标题</th>
+                <th>素材 / 完整 ID</th>
                 <th class="num">消耗 (元)</th>
                 <th class="num">展示量</th>
                 <th class="num">千展 (CPM)</th>
-                <th class="num">成交单</th>
+                <th class="num">支付订单</th>
                 <th class="num">成交单价 (CPA)</th>
-                <th class="num">点击率</th>
+                <th class="num">看播率</th>
                 <th class="num">净成交 ROI</th>
+                <th class="num">点击</th>
+                <th class="num">看播</th>
+                <th class="num">净成交订单</th>
+                <th class="num">成交金额</th>
+                <th class="num">净成交金额</th>
+                <th class="num">支付 ROI</th>
+                <th class="num">1h 退款率</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -287,7 +346,7 @@
           <table class="data-table" id="table-report-assist">
             <thead>
               <tr>
-                <th>标题</th>
+                <th>素材 / 完整 ID</th>
                 <th class="num">消耗 (元)</th>
                 <th class="num">展示量</th>
                 <th class="num">千展 (CPM)</th>
@@ -315,6 +374,6 @@
     </form>
   </div>
 
-  <script src="./app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -352,3 +352,13 @@ def test_bid_and_main_effects_separate_targets_from_results():
     target = actions[0]["children"][0]
     assert target["delta"]["basic"]["cost"] == 1 and target["delta"]["overall"]["cost"] == 2
     assert "目标或出价改变" in target["periods"]["overall"]["即时变化"]["break"]
+
+
+def test_nobid_has_no_target_or_missing_task_gaps():
+    stats = {"costYuan": 20, "payOrderCount": 2, "payOrderGmvYuan": 140}
+    plan = {"id": "1", "scene": "overall", "smartBidType": 7, "roi2Goal": 10,
+            "stats": {"overall": stats, "basic": stats}}
+    report = analyze([frame("main", [], 主计划=plan)])
+    assert not report["issues"] and report["target"] is None
+    assert list(report["channels"]) == ["主计划自身"]
+    assert "放量投放" in render(report) and "目标 ROI" not in render(report)
