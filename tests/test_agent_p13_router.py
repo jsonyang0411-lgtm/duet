@@ -114,12 +114,12 @@ class Variants:
         return other
 
 
-def test_the_fast_client_asks_without_thinking_and_with_its_own_model_when_one_is_named():
+def test_the_fast_client_asks_with_low_thinking_and_with_its_own_model_when_one_is_named():
     base = Variants({"model": "main-model", "thinking": "default"})
     fast = router.fast_client(base, conf())
-    assert base.asked == ["off"] and fast.provider == {"model": "main-model", "thinking": "off"}
-    other = router.fast_client(base, conf(fast_thinking="low", fast_model="small-model"))
-    assert other.provider == {"model": "small-model", "thinking": "low"} and base.provider["model"] == "main-model"
+    assert base.asked == ["low"] and fast.provider == {"model": "main-model", "thinking": "low"}
+    other = router.fast_client(base, conf(fast_thinking="off", fast_model="small-model"))
+    assert other.provider == {"model": "small-model", "thinking": "off"} and base.provider["model"] == "main-model"
     plain = ScriptClient()
     assert router.fast_client(plain, conf(fast_model="small-model")) is plain           # (a client without those: as it is)
 
@@ -129,7 +129,7 @@ def test_a_benchs_timed_client_gives_a_fast_look_its_variant_or_itself_and_write
     timed = bench.TimedClient(Variants({"model": "main-model", "thinking": "default"}))
     fast = router.fast_client(timed, conf())
     assert isinstance(fast, bench.TimedClient) and fast is not timed and fast.calls is timed.calls
-    assert fast.provider == {"model": "main-model", "thinking": "off"}
+    assert fast.provider == {"model": "main-model", "thinking": "low"}
     plain = bench.TimedClient(ScriptClient())
     assert router.fast_client(plain, conf()) is plain                                     # (a test's client: no variants)
 
@@ -184,13 +184,13 @@ def last_metric(d):
     return rows[-1] if rows else {}
 
 
-def test_a_greeting_closes_on_the_fast_track_without_thinking_and_in_few_steps(d):
+def test_a_greeting_closes_on_the_fast_track_with_low_thinking_and_in_few_steps(d):
     asked = []
     d.client.variant = lambda thinking: asked.append(thinking) or d.client
     d.relay.say(HER, "在吗", who="小美测试", at=T0)
     d.client.replies += [rep("在的，不用回卡")]
     d.look()
-    assert asked == ["off"] and len(d.client.calls) == 1
+    assert asked == ["low"] and len(d.client.calls) == 1
     assert any("走快速处理（greeting）" in str(line) for line in routed(d))
     assert last_metric(d)["route"] == "fast"
 

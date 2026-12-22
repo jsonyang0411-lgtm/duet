@@ -87,7 +87,7 @@
                                   # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
                                   # ``commission_pct`` %, zero and unknown quantities (``min_stock`` is legacy only)
                                   # ``native``: LibreOffice renders the review pictures when it is installed
-      "router": {"enabled": true, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+      "router": {"enabled": true, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                  "deep_words": [], "fast_max_chars": 40},
                                   # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
                                   # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
@@ -119,7 +119,7 @@ never take a place of the chats' ``chat_workers``; the ERP and the site are poll
 ``off`` (the request asks for no thinking: faster, for a provider or a model where thinking misbehaves) or ``low`` (the
 ``anthropic`` protocol: the smallest thinking budget, 1024 tokens; the ``openai`` protocol has no such word and treats
 it as ``default``).  ``thinking_budget`` (``anthropic``, with ``default``): 0 = the server's own, else 1024 up to less
-than ``max_tokens``.  ``background_thinking`` is the level of the door's own looks at a chat (``off`` / ``low`` /
+than ``max_tokens``. Use 32000 only for models with at least 32k output. Respect lower 8k/16k limits.  ``background_thinking`` is the level of the door's own looks at a chat (``off`` / ``low`` /
 ``default``; empty = the same as ``thinking``): they are many and routine, the operator's own session keeps
 ``thinking``.  ``temperature``: null = each protocol's habit (``openai`` sends 0, ``anthropic`` sends none), else 0–2
 (never sent with a request that thinks on a budget).  ``prompt_cache`` (``anthropic``): cache breakpoints on the system
@@ -152,6 +152,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from .. import chat_vision
 from . import phones
 
 ROOT = Path(__file__).resolve().parents[2]          # the checkout
@@ -171,7 +172,8 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
                     "stream": True, "stream_idle_sec": 60}
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
-DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
+DEFAULTS = {**chat_vision.DEFAULTS, "stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
+            "looks_per_hour": 120, "first_looks_per_hour": 40, "daily_pause_after": 2,
             "max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
             # P8 (each one a typed field of ``Settings`` below)
@@ -196,7 +198,7 @@ DEFAULTS = {"stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 
             "critic_max_retries": 2,
             "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
                        "render_sec": 120.0, "native": True},
-            "router": {"enabled": True, "fast_thinking": "off", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+            "router": {"enabled": True, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
             "readonly_browser": {"allowed_domains": []},
             "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
@@ -285,6 +287,10 @@ class Settings:
     preview_minutes: int
     keep_days: int
     workspace: Path
+    chat_screenshot_enabled: bool = DEFAULTS["chat_screenshot_enabled"]
+    chat_screenshot_per_turn: int = DEFAULTS["chat_screenshot_per_turn"]
+    chat_screenshot_interval_sec: int = DEFAULTS["chat_screenshot_interval_sec"]
+    chat_screenshot_per_hour: int = DEFAULTS["chat_screenshot_per_hour"]
     stock_max_delta: int = 500
     stock_max_rows: int = 50
     stock_read_seconds: int = 900
@@ -324,6 +330,9 @@ class Settings:
     trust: Dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["trust"]))
     memory: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULTS["memory"]))
     ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
+    looks_per_hour: int = DEFAULTS["looks_per_hour"]
+    first_looks_per_hour: int = DEFAULTS["first_looks_per_hour"]
+    daily_pause_after: int = DEFAULTS["daily_pause_after"]
 
     @property
     def agent_home(self) -> Path:
@@ -656,7 +665,7 @@ def check_router(section: Any) -> None:
         raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
     if "enabled" in section and not isinstance(section["enabled"], bool):
         raise SettingsError(f"{where}.enabled 要是 true 或 false")
-    if section.get("fast_thinking", "off") not in THINKING_LEVELS:
+    if section.get("fast_thinking", ROUTER_DEFAULTS["fast_thinking"]) not in THINKING_LEVELS:
         raise SettingsError(f"{where}.fast_thinking 只能是 off（不想，最快）、low（少想一点）或 default（跟平时一样）")
     _int(section.get("fast_max_steps"), 4, 2, 20, "router.fast_max_steps")
     _int(section.get("fast_max_chars"), 40, 4, 200, "router.fast_max_chars")
@@ -900,6 +909,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
     workspace = section.get("workspace") or ""
     if not isinstance(workspace, str):
         raise SettingsError("config.json 的 agent.workspace 要是一个文件夹的路径")
+    try:
+        vision = chat_vision.limits(section)
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from None
     tolerant = section.get("continue_on_unverified_independent")
     if tolerant is not None and not isinstance(tolerant, bool):
         raise SettingsError("config.json 的 agent.continue_on_unverified_independent 要是 true 或 false")
@@ -965,7 +978,10 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if (router or {}).get("fast_thinking") == "low" and provider["max_tokens"] <= THINKING_BUDGET_MIN:
         raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{THINKING_BUDGET_MIN}）：router.fast_thinking 写了 low")
     return Settings(
-        home=base, config=config, config_file=path, provider=provider,
+        home=base, config=config, config_file=path, provider=provider, **vision,
+        looks_per_hour=_int(section.get("looks_per_hour"), DEFAULTS["looks_per_hour"], 1, 3600, "looks_per_hour"),
+        first_looks_per_hour=_int(section.get("first_looks_per_hour"), DEFAULTS["first_looks_per_hour"], 1, 3600, "first_looks_per_hour"),
+        daily_pause_after=_int(section.get("daily_pause_after"), DEFAULTS["daily_pause_after"], 2, 100, "daily_pause_after"),
         stock_max_delta=_int(section.get("stock_max_delta"), DEFAULTS["stock_max_delta"], 1, 10000000, "stock_max_delta"),
         stock_max_rows=_int(section.get("stock_max_rows"), DEFAULTS["stock_max_rows"], 1, 100, "stock_max_rows"),
         stock_read_seconds=_int(section.get("stock_read_seconds"), DEFAULTS["stock_read_seconds"], 30, 3600, "stock_read_seconds"),

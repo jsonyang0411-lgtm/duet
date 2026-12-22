@@ -62,8 +62,11 @@ def checked_lease(path, instance):
     """One fresh read. Let the supervisor distinguish contention from revocation."""
     data = json.loads(path.read_text(encoding="utf-8"))
     token = data["token"]
+    # Compare deadlines in the same form we publish. Subtracting on the
+    # issuing tick can round a valid 10 s lease above its own limit.
+    now = lease_clock()
     if (not instance or data["instance"] != instance or not re.fullmatch("[a-f0-9]{32}", token)
-            or not 0 < data["until"] - lease_clock() <= LIFETIME or marker_exists(path.parent / token)):
+            or not now < data["until"] <= now + LIFETIME or marker_exists(path.parent / token)):
         raise ValueError("invalid lease")
     return data
 

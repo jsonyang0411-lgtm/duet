@@ -5,8 +5,7 @@ Like every kind it only runs from ``Proposals.operator_line`` on the operator's 
 what the card showed, one message at a time (at most two: the owner's rule is short replies).
 
 Every message is one ``Relay.deliver`` with its own ``send_id`` (``<approval key>-<n>``): the bot never sends one id
-twice, so a retry cannot double a message.  A message that went is never taken back and a chat of another name than
-the one on the card is never written to.
+twice, so a retry cannot double a message.  Only a verified group rename on the same ref may change the display name.
 """
 
 from __future__ import annotations
@@ -20,6 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from ..huopan import (conflicting_platforms, is_catalogue_request, is_category_chart, is_huopan,
+                      requested_platform, top30_path, top30_platform)
 from . import changes, scheduler
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
@@ -198,6 +199,71 @@ def files_key(payload: dict) -> List[Tuple[str, str]]:
     return sorted((str(f.get("path") or ""), str(f.get("sha256") or "")) for f in (files or []) if isinstance(f, dict))
 
 
+def confirmed_rename(relay, ref, old_kind, chat):
+    """A changed display name alone is insufficient. Re-read the exact group and latest system rename."""
+    if old_kind != "group" or chat.get("kind") != "group" or chat.get("ref") != ref or not chat.get("name"):
+        return False
+    try:
+        page = relay.chat(ref, 30)
+        current = page["chat"]
+        if any(current.get(k) != chat.get(k) for k in ("ref", "kind", "name")):
+            return False
+        for line in reversed(page["lines"]):
+            if line.get("kind") != "system":
+                continue
+            words = str(line.get("text") or "").strip()
+            if re.search("修改.*群.*名|群.*名.*改", words):
+                return bool(re.fullmatch(r'.*?(?:修改了?群(?:聊)?名(?:称)?为|将群(?:聊)?名(?:称)?修改为)\s*[“「"]'
+                                         + re.escape(chat["name"]) + r'[”」"]。?', words))
+    except (RelayError, KeyError, TypeError, AttributeError):
+        pass
+    return False
+
+def catalogue_review(ctx, payload: dict) -> bool:
+    """平台只取店主本轮要求或本轮目标聊天的原话。文案不能给自己授权。"""
+    files = payload.get("files") or []
+    if len(files) != 1:
+        return False
+    path = files[0]["path"]
+    platform = top30_platform(path)
+    if not platform and not is_category_chart(path):
+        return False
+    request = ctx.shared_request if ctx.by in ("", "operator") else ""
+    if ctx.by == "look" and ctx.focus == payload["ref"]:
+        request = ctx.focus_request
+    if not platform:
+        if is_catalogue_request(request):
+            raise ToolError("本轮要的是当季货盘，请只附一张对应平台的 TOP30 图，不能用分类图代替。")
+        return not request or conflicting_platforms(request)
+    wanted = requested_platform(request)
+    if wanted and wanted != platform:
+        raise ToolError(f"货盘与本轮指定的平台不一致，请只附 {top30_path(wanted)}。")
+    return not wanted or conflicting_platforms(" ".join(payload["messages"]))
+
+
+def huopan_problem(settings, payload: dict) -> str:
+    """预览、批准、定时到点共用。只拒绝错版，不能替换已审批的附件。"""
+    files = payload.get("files") or []
+    if not any(is_huopan(f["path"]) for f in files):
+        return ""
+    single = files[0]["path"] if len(files) == 1 else ""
+    if is_category_chart(single):
+        return ""
+    platform = top30_platform(single)
+    if platform:
+        words = " ".join(payload["messages"])
+        stated = requested_platform(words)
+        if stated and stated != platform:
+            return f"货盘与发送文案的平台不一致，请核对后只附 {top30_path(stated)}。"
+        if re.search(r"Excel|表格|分类图|TOP\s*12", words, re.I):
+            return "当季货盘只附一张 TOP30 图，请核对文案中提及的其他附件。"
+        return ""
+    assets = assets_of(settings)
+    if assets and any((assets / Path(top30_path(p)).relative_to("assets")).is_file() for p in ("dy", "xhs", "tb")):
+        return "当季货盘只附对应平台的一张 TOP30 图片，不要夹带其他版本、表格或其他附件。"
+    return ""
+
+
 class SendKind(Kind):
     name = "send"
     names_others = True
@@ -273,7 +339,10 @@ class SendKind(Kind):
         if ref == str((health.get("agent") or {}).get("admin_ref") or ""):
             return {"name": name, "kind": kind}, OWN_CHAT, ""
         old = payload.get("name")
-        if same_name and old is not None and old != name and not nameless(old):
+        if payload.get("chat_kind") and payload["chat_kind"] != kind:
+            return {}, "聊天类型已变，请核对后重新提议。", ""
+        if same_name and old is not None and old != name and not nameless(old) and not confirmed_rename(
+                relay, ref, payload.get("chat_kind"), chat):
             return {"name": name, "kind": kind}, f"这个聊天改名了：提议的时候叫{framed(old)}，现在叫{framed(name)}，不发了（怕是换了别的聊天）。", ""
         return {"name": name, "kind": kind}, "", ""
 
@@ -293,13 +362,16 @@ class SendKind(Kind):
                 return f"文件 {f['path']} 在提议以后被改过"
         if payload.get("deliver_at") and float(payload["deliver_at"]) <= scheduler.wall():
             return f"定的时间（{scheduler.fmt_when(payload['deliver_at'])}）已经过了"
-        return self.look(payload)[1]
+        return huopan_problem(self.s, payload) or self.look(payload)[1]
 
     def guard(self, item: dict) -> str:
         _, dead, down = self.look(item["payload"])
         return down or dead
 
     def preview(self, payload: dict, held: Any = None) -> Preview:
+        problem = huopan_problem(self.s, payload)
+        if problem:
+            return Preview(False, problems=[problem])
         chat, dead, down = self.look(payload, same_name=False)
         if dead or down:
             return Preview(False, problems=[dead or down], retry=down if not dead else "")

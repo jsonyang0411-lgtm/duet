@@ -82,6 +82,11 @@ def effective(settings: Any, state: Any) -> Dict[str, Any]:
     ``receipt_mode`` nobody chose is compact in full or daily and ``realtime`` otherwise (``semi`` reports as it always did)."""
     cfg, own = autonomy_of(settings), _own(state)
     mode = own.get("mode") if own.get("mode") in (*AUTONOMY_MODES, "daily") else cfg["mode"]
+    if mode == "daily":
+        written = autonomy_written(settings)
+        for key in ("hold_words", "block_patterns"):
+            if key not in written:
+                cfg[key] = []
     quiet = dict(cfg["quiet_hours"])
     if isinstance(own.get("quiet_enabled"), bool):
         quiet["enabled"] = own["quiet_enabled"]
@@ -109,7 +114,10 @@ def still_on(settings: Any, state: Any) -> bool:
 # ── the judgement ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _held_word(it: dict, words: List[str]) -> str:
-    for line in it.get("lines") or []:
+    lines = list(it.get("lines") or [])
+    if it.get("kind") == "send":
+        lines.extend((it.get("payload") or {}).get("messages") or [])
+    for line in lines:
         for word in words:
             if word and word in str(line):
                 return f"hold:{word}"

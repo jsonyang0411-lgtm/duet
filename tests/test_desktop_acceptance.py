@@ -100,15 +100,35 @@ def test_native_picker_begins_in_fixture_without_saving(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_creator_directory_stays_independent_of_the_assistant_runtime(tmp_path):
+def test_creator_directory_and_chat_vision_stay_independent_of_the_assistant_runtime(tmp_path):
     # Fresh interpreter: other tests have already loaded the proposal engine.
     code = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from src.web import agent_creators
+from src.relay import http, peek
+from src.wechat import chat_screenshot, cards
+cards.summary({"special": {}})
 print(json.dumps(sorted(m for m in sys.modules if m.startswith('src.agent.'))))
 """
     modules = subprocess.check_output([sys.executable, "-I", "-B", "-c", code, str(ROOT)],
                                       cwd=tmp_path, timeout=20, text=True)
     assert set(json.loads(modules)) == {"src.agent.watch_instance", "src.agent.heartbeat_io",
                                         "src.agent.creator_fields", "src.agent.phones"}
+
+
+def test_desktop_bundle_requires_chat_vision_without_agent_business_code():
+    from tools.windows_bundle import check_modules
+
+    modules = {"src.web.agent_supervisor", "src.web.server", "src.web.desktop_selftest",
+               "src.web.agent_api", "src.web.agent_views", "src.web.agent_creators",
+               "src.web.desktop_window_test", "tools.desktop_preview", "src.relay.http",
+               "src.relay.agent_events", "src.relay.peek", "src.chat_vision", "src.wechat.wcdb_backend",
+               "src.wechat.cards", "src.wechat.chat_screenshot", "src.wechat.ocr.win_ocr",
+               "src.prm.card_waybill", "src.agent.watch_instance", "src.agent.heartbeat_io",
+               "src.agent.creator_fields", "src.agent.phones"}
+    assert check_modules(modules | {"src", "src.agent"}) == modules
+    with pytest.raises(ValueError, match="src.wechat.chat_screenshot"):
+        check_modules(modules - {"src.wechat.chat_screenshot"})
+    with pytest.raises(ValueError, match="src.agent.tools.wechat_tools"):
+        check_modules(modules | {"src.agent.tools.wechat_tools"})

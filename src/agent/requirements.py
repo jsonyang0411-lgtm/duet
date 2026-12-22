@@ -16,7 +16,29 @@ CREATE TABLE IF NOT EXISTS approval_log(bundle INTEGER, scope TEXT, actor TEXT, 
 """
 CHANGED = "需求已变，请重新预览"
 UNREAD = "最新需求未核实，暂停执行"
-_GREETING = re.compile(r"(?:你好|您好|早上好|早安|晚安|谢谢|谢谢啦|辛苦了)[！!。～~]*")
+# Accept whole acknowledgements only. In particular, never strip arbitrary
+# bracketed words, digits, question marks, or a free-form suffix.
+_GREETING = re.compile(
+    r"(?:你好|您好|早上好|早安|晚安|谢谢|辛苦了|好的|好滴|好嘞|收到|ok)(?:啦|了|宝|老师|呀|哈)?",
+    re.I)
+_EMOJI = re.compile(r"\[(?:表情|微笑|抱拳|玫瑰|爱心|强|握手|呲牙|愉快|合十|OK)\]|"
+                    r"[\U0001F600-\U0001F64F\U0001F44A-\U0001F44F\U0001F900-\U0001F9FF"
+                    r"\U0001F3FB-\U0001F3FF☀☺❤✌✨👍👌🙏🌹💕💗🎉️]")
+_FRIEND = re.compile(r"我通过了你的朋友验证请求[，,]?现在我们可以开始聊天了[。.!！]?")
+
+
+def friend_notice(line):
+    if line.get("who") == "me" or attached(line):
+        return False
+    words = "".join(str(line.get("text") or "").split())
+    if line.get("kind") == "system":
+        return bool(re.search(r"以上是打招呼的消息|通过了你的(?:好友|朋友)验证请求|你已添加了.+[，,](?:现在可以开始聊天了|以上是打招呼的)", words))
+    return bool(line.get("kind") == "text" and _FRIEND.fullmatch(words))
+
+
+def attached(line):
+    return ("quote" in line or any(line.get(k) for k in (
+        "quoted_server_id", "quoted_content", "card", "quoted_kind", "record", "has_image", "files", "file", "file_name", "url", "link", "image")))
 
 
 def fingerprint(value):
@@ -66,8 +88,38 @@ def only_wording(db, old, now):
 
 
 def greeting(line):
-    return bool(line.get("kind") == "text" and not line.get("quote") and not line.get("has_image")
-                and _GREETING.fullmatch(str(line.get("text", "")).strip()))
+    if line.get("batch"):
+        return all(greeting(part) for part in line["batch"])
+    if attached(line):
+        return False
+    kind = line.get("kind")
+    words = str(line.get("text") or "").strip()
+    if friend_notice(line):
+        return True
+    if kind == "system":
+        if re.search(r"撤回|撤销|revoke|recall|删除|先别|等一?下|取消|不要|换|改(?:地址|色|款|价)|价格|排期|"
+                     r"https?://|\[(?:图片|文件|链接)\]", words, re.I):
+            return False
+        return bool(words and (not re.search(r"\d", words) or
+                               re.search(r"修改.*群.*名|群.*名.*改|加入.*群|邀请.*群|拍了拍", words)))
+    if kind not in ("text", "other", "emoji") or not words:
+        return False
+    rest = _EMOJI.sub("", words).strip(" ！!。～~，,")
+    return bool((_EMOJI.search(words) and not rest) or (kind == "text" and _GREETING.fullmatch(rest)))
+
+
+def event_lines(relay, ref, at, count):
+    """Events carry no content. Only trust a complete same-second match.
+    Missing, mixed or folded bursts keep the ordinary version fence."""
+    try:
+        page = relay.chat(ref, 30)
+        lines = page["lines"]
+        if not lines or (page.get("more") and lines[0]["at"] >= at):
+            return []
+        matched = [line for line in lines if line["at"] == at and line.get("who") != "me"]
+        return matched if len(matched) == count else []
+    except Exception:
+        return []
 
 
 def chat(relay, ref, *, observe_page=None):
@@ -78,7 +130,7 @@ def chat(relay, ref, *, observe_page=None):
         lines = body["lines"]
         if not isinstance(lines, list):
             return None
-        lines = [line for line in lines if line.get("who") != "me"]
+        lines = [line for line in lines if line.get("who") != "me" or line.get("kind") == "system"]
         for i, line in enumerate(reversed(lines)):
             if greeting(line):
                 continue
@@ -94,7 +146,7 @@ def capture(book, ref, *, observe_page=None):
     return [rev, chat(book._relay, ref, observe_page=observe_page) if book._relay else None]
 
 
-def check(book, item):
+def check(book, item, *, after_execution=False):
     """All remote reads outside the claim transaction. Return the exact generations to compare inside it."""
     rows = book._q("SELECT evidence FROM item_inputs WHERE item=?", item["id"])
     if not rows:
@@ -119,7 +171,15 @@ def check(book, item):
         relay = book._relay
         if relay is None and hasattr(book.kinds.get("send"), "relay"):
             relay = book.kinds["send"].relay()
-        latest = chat(relay, source) if relay else None
+        if (item.get("payload", {}).get("friend_catalogue") and not after_execution
+                and item["payload"]["ref"] == source):
+            from . import friend_followup
+            page = {}
+            latest = chat(relay, source, observe_page=page.update) if relay else None
+            if friend_followup.sent(page.get("lines") or []):
+                return f"{CHANGED}（货盘已发过）"
+        else:
+            latest = chat(relay, source) if relay else None
         if before is None or latest is None:
             return UNREAD
         if latest[0] != before[0] or now != old and latest[1] - before[1] < now - old:

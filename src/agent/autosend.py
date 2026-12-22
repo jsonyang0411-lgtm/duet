@@ -91,11 +91,13 @@ _SWITCH_CMDS: Dict[str, Tuple[str, Optional[Dict[str, bool]]]] = {
 }
 
 
-def policy_of(settings: Any) -> Dict[str, Any]:
+def policy_of(settings: Any, *, daily: bool = False) -> Dict[str, Any]:
     """Effective auto-send policy: ``DEFAULT_POLICY`` merged with ``config.json``'s optional ``agent.auto_send``."""
     cfg = (getattr(settings, "config", None) or {}).get("agent") or {}
     custom = cfg.get("auto_send") if isinstance(cfg, dict) else None
     out = dict(DEFAULT_POLICY)
+    if daily:
+        out["block_patterns"] = []
     if isinstance(custom, dict):
         for key in DEFAULT_POLICY:
             if key in custom:
@@ -233,7 +235,11 @@ def send_block_reason(pol: Dict[str, Any], it: dict, file_ok: Optional[Callable[
             continue
         return "non_asset_file"
     body = "\n".join(str(m) for m in (payload.get("messages") or []))
-    for pat in [str(p) for p in list(pol.get("block_patterns") or ()) + list(more_patterns) if str(p)]:
+    return blocked_pattern(body, [*(pol.get("block_patterns") or ()), *more_patterns])
+
+
+def blocked_pattern(body: str, patterns: Sequence[str]) -> str:
+    for pat in (str(p) for p in patterns if str(p)):
         try:
             if re.search(pat, body, re.IGNORECASE):
                 return f"blocked:{pat}"

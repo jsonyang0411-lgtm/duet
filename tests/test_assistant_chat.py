@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from test_assistant_tool import (ACCOUNT, KIT, RECEIVER, TOOL, TOOL_CMD, _decision, _hook, executes,  # noqa: F401
+from test_assistant_tool import (rule, jst_mine, her_row, ACCOUNT, KIT, RECEIVER, TOOL, TOOL_CMD, _decision, _hook, executes,  # noqa: F401
                                  fingerprint, pc, run, tool, write_spec)
 from test_boss_groups_backend import BOSS, BOSS_NAME, GROUP, GROUP_NAME, HER, HER_NAME
 from test_chat_peek import JPEG, RECORD_TITLE, TOKEN as RELAY_TOKEN, TWIN, a_burst, put_picture
@@ -103,8 +103,7 @@ def test_chats_lists_the_accounts_chats_between_two_marker_lines(tool, pc, capsy
     assert "（没有对得上的聊天）" in run(tool, capsys, "chats", "没有这个人")[1]
     out = run(tool, capsys, "chats", GROUP_NAME)[1]
     assert "名字对得上的不止一个" in out and "问是哪一个" in out
-    reads = json.loads((pc.home / "assistant" / "reads.json").read_text(encoding="utf-8"))["at"]
-    assert len(reads) == 4
+    assert not (pc.home / "assistant" / "reads.json").exists()
 
 
 def test_a_chat_reads_oldest_first_masks_numbers_saves_pictures_and_marks_nothing_seen(tool, pc, capsys, db, bots,
@@ -432,15 +431,22 @@ def test_a_read_of_later_pictures_never_takes_the_earlier_ones_files_for_the_bot
 
 # ── pacing, lifetimes, the gates, the kit ─────────────────────────────────────────────────────────────────────────
 
-def test_chat_reads_count_against_the_tools_pacing(tool, pc, capsys, db, bots):
-    """reads_per_10min: chat and chats reads count with the platform reads; past it, nothing is asked of the bot."""
+def test_chat_quota_is_independent_of_platform_reads(tool, pc, capsys, db, bots):
+    """Exercise both limits with a loopback gateway and fake orders."""
     bot = bots(db, pc.tmp, read_chats="*")
     wire(pc, bot.url)
-    (pc.home / "assistant.json").write_text(json.dumps({"bot_db": str(pc.db), "reads_per_10min": 5}), encoding="utf-8")
-    for _ in range(5):
+    (pc.home / "assistant.json").write_text(json.dumps({"bot_db": str(pc.db), "reads_per_10min": 30}), encoding="utf-8")
+    pc.node.rules([rule(["samples", "--mine"], jst_mine(her_row("YP2611300000002")))])
+    for _ in range(35):
         assert run(tool, capsys, "chat", BOSS_NAME, "--no-images", "--last", "1")[0] == 0
-    code, out = run(tool, capsys, "chats")
-    assert code == 1 and "最近 10 分钟助手已经读了 5 次平台和聊天" in out
+    for _ in range(30):
+        assert run(tool, capsys, "orders")[0] == 0
+    code, out = run(tool, capsys, "orders")
+    assert code == 1 and "平台读取过于频繁" in out and len(pc.node.calls()) == 30
+    assert run(tool, capsys, "chats")[0] == 0
+    assert run(tool, capsys, "chat", BOSS_NAME, "--no-images")[0] == 0
+    with pytest.raises(tool.Refused, match="网关聊天读取限频，请过 7 秒"):
+        tool.relay_json(type("Busy", (), {"get": lambda *_: (429, {}, b'{"retry_after":7}')})(), "", None)
 
 
 def test_a_reads_picture_folders_numbers_and_leftovers_are_pruned(tool, pc, capsys):

@@ -1,4 +1,4 @@
-"""S1 (which chats the WeChat door looks at: ``scope.py``, the ``chat_scope`` tool), S4 (at most 40 looks and 12 first looks an hour:
+"""S1 (which chats the WeChat door looks at: ``scope.py``, the ``chat_scope`` tool), S4 (configurable hourly look limits:
 ``pace.py``).  The door is driven as in tests/test_agent_watch.py (a fake relay, a fake clock, a scripted model); here the three
 chats of the fake relay are UNKNOWN ones (``Door(ours=False)``) unless a test says otherwise.  All data is invented."""
 
@@ -496,6 +496,8 @@ def test_the_marks_of_unmarked_chats_are_pruned_to_200_but_the_ones_with_a_scope
 # ── S4: the hour's allowance ──
 
 def test_at_most_12_first_looks_an_hour_the_rest_wait_oldest_first_and_there_is_no_busy_wait(d):
+    d.settings.first_looks_per_hour = 12
+    d.restart()
     refs = more_chats(d, 14)
     d.client.replies += [rep("拿不准") for _ in range(14)]
     for ref in refs[:12]:
@@ -518,6 +520,8 @@ def test_at_most_12_first_looks_an_hour_the_rest_wait_oldest_first_and_there_is_
 
 
 def test_a_chat_that_is_ours_is_not_held_back_by_the_first_look_allowance(d):
+    d.settings.first_looks_per_hour = 12
+    d.restart()
     refs = more_chats(d, 13)
     d.client.replies += [rep("拿不准") for _ in range(13)]
     ours = more_chats(d, 1, start=0x60, ours=True)[0]
@@ -531,6 +535,8 @@ def test_a_chat_that_is_ours_is_not_held_back_by_the_first_look_allowance(d):
 
 
 def test_at_most_40_looks_an_hour_in_all_the_rest_wait_and_the_operator_is_told_once_an_hour(d):
+    d.settings.looks_per_hour = 40
+    d.restart()
     refs = more_chats(d, 45, ours=True)
     d.client.replies += [rep("不用做什么") for _ in range(100)]
     for ref in refs:
@@ -560,6 +566,8 @@ def test_the_operators_turns_are_not_counted_in_the_hours_allowance(d):
 
 
 def test_the_looks_of_the_hour_survive_a_restart(d):
+    d.settings.looks_per_hour = 40
+    d.restart()
     refs = more_chats(d, 41, ours=True)
     d.client.replies += [rep("不用做什么") for _ in range(60)]
     for ref in refs[:40]:
@@ -579,6 +587,7 @@ def test_the_looks_of_the_hour_survive_a_restart(d):
 def test_the_allowance_is_a_rolling_hour_not_a_calendar_hour():
     state = {"looks": [], "firsts": []}
     p = pace.Pace(state)
+    assert (p.limit, p.first_limit) == (120, 40)
     for i in range(pace.LOOKS_PER_HOUR):
         p.note(False, 1000.0 + i)
     wait, why = p.wait(False, 1500.0)

@@ -78,6 +78,7 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py preview 寄样单/�
 
 ## 排障
 
+- 本机微信聊天读取只占网关分钟额度。平台命令及腾讯在线表的只读和演练共用 `reads_per_10min`。
 - 平台退出码 76、77、79 分别检查限流或验证码、登录、子账号。锁忙时先读提示，区分未开始与结果不明。
 - 图库乱码检查子进程的 `PYTHONUTF8=1`。单模型索引用 `hat_refresh.py --index 图库目录 --status --check-code 编码` 核对。双模型只读 `.webot-v2/current` 指向的已校验版本，勿混用构建命令。同步及回退见 [Windows 手册](../../docs/windows-worker.md)。
 - 数据库标识与业务目录不匹配时，核对 `bot_db` 和 `.prm_db` 对应关系，不要删标识或清台账。

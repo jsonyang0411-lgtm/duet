@@ -415,3 +415,22 @@ def test_even_delegation_cannot_claim_owner_only_sample(env, fake, monkeypatch, 
     assert not fake.writes() and env.state() == "proposed", verdict
     approve(env, "执行 1")
     assert len(fake.writes()) == 1
+
+
+def test_order_card_retires_only_matching_sheet(env, fake):
+    from test_agent_p12_picks import SAMPLE as MAP, RETURN
+    from test_agent_writes_orders import RETURN as GOODS_BACK
+    from src.agent import picks
+    state = {}
+    now = env.clock()
+    for mapping, ref, creator in [(MAP, REF, NINE["creator_account"]), (MAP, OTHER, "another"),
+                                  (RETURN, REF, NINE["creator_account"])]:
+        picks.remember(state, picks.clean_map(dict(mapping, creator=creator)), chat_ref=ref, now=now)
+    assert not order(env, context(env)).error
+    for _ in range(2):
+        picks.settle_orders(state, env.proposals, 86400, env.clock())
+        assert [(e["kind"], e["chat_ref"]) for e in picks.live(state, 86400, env.clock())] == [
+            ("return", REF), ("sample", OTHER)]
+    assert not env.call("propose_return_order", GOODS_BACK, context(env)).error
+    picks.settle_orders(state, env.proposals, 86400, env.clock())
+    assert [e["chat_ref"] for e in picks.live(state, 86400, env.clock())] == [OTHER]

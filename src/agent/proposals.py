@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from ..huopan import is_huopan, top30_platform
 from . import readcache, sample_orders, shared_channel
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
@@ -51,7 +52,7 @@ from .kinds import (CREATED_WORDS, DOC_PAGE_LINE, EXECUTE_WAIT_SEC, HOW_TO, NO_M
 from .delegation import OwnerApproval
 from .daily import DailyApproval
 from .inventory import StockKind
-from .sendkind import SendKind
+from .sendkind import SendKind, catalogue_review
 from . import clean_cards as clean, live_status
 from .settings import clean_cards, compact_cards, own_phones
 from .words import CARD_MARK
@@ -353,6 +354,12 @@ class Proposals:
         self._guard_single_xhs(ctx, kind, payload)
         evidence = dict(getattr(ctx, "input_versions", {}))
         ref = payload.get("ref")
+        if kind == "send" and catalogue_review(ctx, payload):
+            payload = dict(payload, auto_ok=False)
+            title += " · 请人工核对货盘平台"
+        if kind == "send" and (getattr(ctx, "new_friend", False) or
+                               any(is_huopan(f["path"]) for f in payload.get("files") or [])):
+            payload = dict(payload, auto_ok=False, owner_review=True)
         if self._relay and ref and ref not in evidence:
             evidence[ref] = req.capture(self, ref)
         k = self.kinds[kind]
@@ -363,6 +370,15 @@ class Proposals:
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                if kind == "send" and getattr(ctx, "new_friend", False):
+                    from . import friend_followup
+                    if friend_followup.catalogue(payload):
+                        if ref != ctx.focus or payload.get("chat_kind") != "private":
+                            raise ToolError("新好友货盘只能提议给当前私聊。")
+                        blocked = ctx.friend_hold or friend_followup.prior(self._db, ref)
+                        if blocked:
+                            raise ToolError(blocked + "，请勿重复发送。")
+                        payload = dict(payload, friend_catalogue=True)
                 again = k.duplicate(payload, [self._item(r) for r in self._db.execute(
                     "SELECT * FROM items WHERE kind = ? AND released = 0 AND (state IN ('proposed', 'approved', 'executing', 'unknown')"
                     " OR (state = 'done' AND updated_at > ?))", (kind, now - RECENT_DONE_SEC)).fetchall()]
@@ -376,6 +392,11 @@ class Proposals:
                         payload = dict(payload, replaces_samples=[sample_orders.label(r) for r in replace])
                 found = self._db.execute("SELECT id FROM bundles WHERE session = ? AND turn = ?",
                                          (ctx.session, int(ctx.turn))).fetchone()
+                if kind == "send" and payload.get("files") and top30_platform(payload["files"][0]["path"]):
+                    if found and any(it["kind"] == "send" and it["payload"].get("ref") == ref
+                                     and any(top30_platform(f["path"]) for f in it["payload"].get("files") or [])
+                                     for it in self._items(found[0])):
+                        raise ToolError("这一轮已给该聊天提议了一张 TOP30 货盘，不要拆开发多张。")
                 bundle = found[0] if found else self._db.execute(
                     "INSERT INTO bundles (session, turn, created_at) VALUES (?, ?, ?)",
                     (ctx.session, int(ctx.turn), now)).lastrowid
@@ -413,9 +434,9 @@ class Proposals:
         shown = safe(title, ids)
         shown = wrap_untrusted(shown) if k.names_others else shown                 # (a chat's name is in it: the model reads it fenced)
         replaced = (f"同一个聊天里还没发的旧话（{len(revised)} 项）已作废：{REVISED_WHY}。" if revised else "")
-        return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，但现在什么都没有做：要等店主回"
-                f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了；"
-                f"程序会自动把完整卡片发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。{replaced}{notice}")
+        return (f"已列入确认卡 #{bundle} 第 {n} 项：{shown}。预览通过，现在什么都没有做。程序按当前授权处理，需要确认时等店主回"
+                f"「执行 {bundle}」（只做这一项：「执行 {bundle} 的 {n}」）才会做。你不能替他回，也别说已经做了。"
+                f"程序会把待批项发给店主，你回答里不要复述卡里的清单/话术，也不要写「确认卡」或编号/执行字样。{replaced}{notice}")
 
     def _revised_sends(self, ref: Any, bundle: int, now: float) -> List[Tuple[int, int]]:
         """(Inside ``propose``'s transaction: the connection's own statements, never ``_set``.)  The operator's own session
@@ -668,8 +689,8 @@ class Proposals:
                 "（这只放开这里的拦截；助手自己的记录要另外用它的 settle 命令记。）")
         return Handled(tell, f"{said}，他核对过 #{number} 第 {n} 项，同样的事可以再提议了。")
 
-    def _blocked(self, item: dict) -> str:
-        why = sample_orders.blocked(self, item, MAX_AGE_SEC)
+    def _blocked(self, item: dict, automatic=None) -> str:
+        why = sample_orders.blocked(self, item, MAX_AGE_SEC, daily_reply=type(automatic) is DailyApproval)
         if why:
             return why
         mine = set(item["targets"])
@@ -826,11 +847,13 @@ class Proposals:
     def _defer(self, item, schedule, result, trust):
         """Bind the queued reply to this exact preview and close it to manual execution atomically."""
         from .autonomy import owner_only
+        if item["kind"] == "send" and item["payload"].get("owner_review"):
+            return None
         if (type(trust) not in (OwnerApproval, DailyApproval) and owner_only(item, self.settings)) or req.check(self, item):
             return False
         with self._mutex, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if (self._paused() or not req.locked(self._db, item) or self._blocked(item)
+            if (self._paused() or not req.locked(self._db, item) or self._blocked(item, trust)
                     or not trust.authorize(self._db, item, schedule)):
                 return False
             changed = self._db.execute("UPDATE items SET state='stale',result=?,updated_at=? "
@@ -847,9 +870,11 @@ class Proposals:
         with self._mutex:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                why = self._blocked(item)
+                why = self._blocked(item, automatic)
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
+                if automatic is not None and item["kind"] == "send" and item["payload"].get("owner_review"):
+                    why = "新好友开场白和货盘需要店主确认"
                 if automatic is not None and item["kind"] == "order":
                     if item["payload"].get("manual_stock"):
                         why = "库存待核实，请店主确认整单后手动执行"
@@ -914,7 +939,7 @@ class Proposals:
         if self._now() - item["created_at"] > MAX_AGE_SEC:
             return stop(["没有执行：放太久了，请让我重新提议。"], "没有执行：放了超过 24 小时，作废了，要让模型重新提议",
                         "stale", result="放太久了（超过 24 小时）")
-        why = self._blocked(item)
+        why = self._blocked(item, automatic)
         if why:
             return stop([f"没有执行：{why}"], "没有执行：被同一件事上次的结果挡住了")
         with contextlib.ExitStack() as stack:
@@ -982,7 +1007,7 @@ class Proposals:
                             "结果不确定：执行的时候出错了，不要再提同样的事，等运营核对", "unknown")
             finally:
                 readcache.clear()                # an executor was called: what the look-ups read before it is stale now
-        if out.state == "done" and req.check(self, item):
+        if out.state == "done" and req.check(self, item, after_execution=True):
             note = "已提交，正在核实。需求或读取状态有变，请只读核对影响，变更另出预览。"
             self._set(iid, "state = 'executing'", state="unknown", result=note, record=out.record)
             return Step(n, title, False, [note], note, "unknown")

@@ -281,7 +281,8 @@ def test_openai_tool_choice_none_keeps_the_tools(tmp_path, server):
 
 
 def test_openai_length_and_content_filter_and_empty(tmp_path, server):
-    server.add(Step(oa("写到一半", finish="length")), Step(oa(None, finish="length")), Step(oa("x", finish="content_filter")),
+    server.add(Step(oa("写到一半", finish="length")), Step(oa(None, finish="length")), Step(oa(None, finish="length")),
+               Step(oa("x", finish="content_filter")),
                Step(oa("")), Step({"choices": []}), Step({"nothing": 1}))
     c = client_for(tmp_path, server)
     assert c.chat("s", [user(text("q"))], []).stop == "length"
@@ -561,3 +562,21 @@ def test_an_unreadable_picture_becomes_a_sentence_in_the_request(tmp_path, serve
     client_for(tmp_path, server).chat("s", [user(text("看"), {"type": "image", "path": str(tmp_path / "gone.png")})], [])
     content = server.requests[0]["body"]["messages"][1]["content"]
     assert isinstance(content, str) and "gone.png" in content and "没有发给模型" in content
+
+
+@pytest.mark.parametrize("protocol", ["anthropic", "openai"])
+def test_empty_length_retries_once_without_raising_output_budget(tmp_path, server, protocol):
+    empty = an(stop="max_tokens", thinking="推理") if protocol == "anthropic" else oa(" ", finish="length", reasoning="推理")
+    success = an("已完成") if protocol == "anthropic" else oa("已完成")
+    server.add(Step(empty), Step(success), Step(empty), Step(empty))
+    c = client_for(tmp_path, server, protocol, thinking="default", max_tokens=8192)
+    result = c.chat("s", [user(text("q"))], [tool()])
+    assert result.text == "已完成" and result.usage["out"] == 14
+    with pytest.raises(ModelError, match="重试一次"):
+        c.chat("s", [user(text("q"))], [tool()])
+    assert len(server.requests) == 4
+    for i, request in enumerate(server.requests):
+        body = request["body"]
+        assert body["max_tokens"] == 8192
+        assert body.get("thinking") == ({"type": "disabled"} if i % 2 else None)
+        assert body["messages"] == server.requests[0]["body"]["messages"]

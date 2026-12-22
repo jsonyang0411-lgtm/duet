@@ -199,7 +199,12 @@ def test_a_line_typed_during_a_look_is_handled_before_the_next_look_not_after_al
     d.client.chat = slow_chat
     d.client.replies += [rep("不用做什么")] * 3
     d.relay.say(HER, "早安")  # a verified greeting leaves the old requirement intact
-    for ref in (GROUP, OTHER, HER):
+    # Greetings do not queue a look. Use a third real task to keep the same 1200-second backlog.
+    third = "f3" * 6
+    d.relay.chats[third] = dict(d.relay.chats[OTHER], ref=third, name="测试丙")
+    d.relay.lines[third] = []
+    d.w.state["marks"][third] = dict(scope="ours", scope_at=T0)
+    for ref in (GROUP, OTHER, third, HER):
         d.relay.event(ref, "other", at=T0)
     d.step()
     d.step(60)

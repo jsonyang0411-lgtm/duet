@@ -4,7 +4,7 @@ Two rolling windows of one hour, kept as the wall-clock times of the looks that 
 does not give a fresh allowance):
 
 * ``LOOKS_PER_HOUR`` looks in all: first looks, normal looks and the looks for a parcel that left (``ships``) together; the
-  operator's own turns are not counted.  The constants are the lead's to change (no setting).
+  operator's own turns are not counted.  Both limits are configurable under ``agent``.
 * ``FIRST_LOOKS_PER_HOUR`` of them may be first looks (a chat nobody has looked at before).
 
 A chat that is due while there is no room waits (the oldest first, a first look of a private chat before one of a group: the door
@@ -16,15 +16,19 @@ from __future__ import annotations
 
 from typing import List, Tuple
 
-LOOKS_PER_HOUR = 40
-FIRST_LOOKS_PER_HOUR = 12
+from .settings import DEFAULTS
+
+LOOKS_PER_HOUR = DEFAULTS["looks_per_hour"]
+FIRST_LOOKS_PER_HOUR = DEFAULTS["first_looks_per_hour"]
 WINDOW_SEC = 3600.0
 TOLD_EVERY_SEC = 3600.0
 ALL, FIRSTS = "all", "first"        # which allowance is used up
 
 
 class Pace:
-    def __init__(self, state: dict) -> None:
+    def __init__(self, state: dict, settings=None) -> None:
+        self.limit = getattr(settings, "looks_per_hour", LOOKS_PER_HOUR)
+        self.first_limit = getattr(settings, "first_looks_per_hour", FIRST_LOOKS_PER_HOUR)
         self.state = state
         self.told_at: dict = {}                     # (memory only) when the operator was last told that an allowance (``ALL`` / ``FIRSTS``) is used up
 
@@ -37,10 +41,10 @@ class Pace:
         """``(0.0, "")`` when a look (a first look when ``first``) may start now; else ``(seconds until it may, which allowance)``."""
         looks, firsts = self._live("looks", now), self._live("firsts", now)
         free, why = 0.0, ""
-        if len(looks) >= LOOKS_PER_HOUR:
-            free, why = looks[len(looks) - LOOKS_PER_HOUR] + WINDOW_SEC - now, ALL
-        if first and len(firsts) >= FIRST_LOOKS_PER_HOUR:
-            slot = firsts[len(firsts) - FIRST_LOOKS_PER_HOUR] + WINDOW_SEC - now
+        if len(looks) >= self.limit:
+            free, why = looks[-self.limit] + WINDOW_SEC - now, ALL
+        if first and len(firsts) >= self.first_limit:
+            slot = firsts[-self.first_limit] + WINDOW_SEC - now
             if slot > free:
                 free, why = slot, why or FIRSTS
         return (max(free, 1.0), why) if why else (0.0, "")

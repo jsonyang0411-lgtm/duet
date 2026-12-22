@@ -3,56 +3,39 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from pathlib import PurePosixPath
 
 from . import watch_instance
+from .phones import mask_phones, phone_in
+from .sendkind import ATTACH_TYPES, MAX_MESSAGES, NOT_FOR_OTHERS
 
 OPEN = "开启日常自动"
 CLOSE = "关闭日常自动"
 STATUS = "日常自动状态"
 COMMANDS = (OPEN, CLOSE, STATUS)
 SUMMARY = ("旧待批卡和开启前已排队的发货不会自动发。新查到的发货核实后，同轮同平台账号同聊天合成一条。"
-           "另办私聊标准佣金问答和简单回复。分平台 TOP30 货盘仍需确认。其余仍需确认。重启回人工，回「关闭日常自动」停止。")
+           "助手核实后可自行回复私聊和群聊、发常规素材和自检通过的成品。新好友开场白和货盘须店主确认。拿不准会私信问你，建单和平台操作仍需确认。"
+           "重启回人工，回「关闭日常自动」停止。")
 
-# Only the shop's own standard catalogue names and neutral introductions.
-_SEASON = r"(?:当季|本季|秋冬|春夏|早春|春款|夏款|秋款|冬款)"
-_FILE = re.compile(r"assets/(?:货盘/)?(?:ACE7CN[-_ ]?)?(?:官方)?" + _SEASON +
-                   r"?(?:货盘|上新货盘|货盘上新)\.(?:jpg|jpeg|png|xlsx|pdf)", re.I)
-_INTRO = re.compile(r"(?:老师|您好|你好|欢迎关注|我是|我们|这份|这是|的|运营|ACE7CN|官方|最新|"
-                    + _SEASON + r"|货盘|先发|发给|给您|发您|您|先|看一下|看下|看看|请查收|参考|整表|"
-                    r"有合适的随时跟我说|哈|啦|哦|呀|呢|[,.。!~、:])+", re.I)
-_ACK = re.compile(r"(?:老师|您好|你好|好的|收到[了啦]?|谢谢|辛苦了|不客气|明白|稍等|一下|我|您|这边|"
-                  r"马上|帮|核对|处理|确认|查|看|回复|稍后|尽快|哈|哦|啦|嗯|ok|[,.。!~、])+", re.I)
+INSTRUCTION = """
+【日常自动】你先读上下文、查证事实，再像运营一样自然回复，不必套固定句式。
+有把握的承接、记录、跟进、追问颜色尺码或账号、私聊补收件信息、回答材质退样或私聊标准佣金（25%），
+用一次 propose_wechat_send 提议给当前聊天，空行分成最多两条，标 auto_ok=true。新好友开场白和货盘必须提审，标 auto_ok=false。货盘先用 asset_list 核实本平台 TOP30 图。群里不报佣金或手机号。
+特批、改价、保价、额外福利或抽奖、虚拟库存为零或不明、口径冲突、纠纷、款色或对象拿不准，查完仍需拍板就留 auto_ok=false，
+用 notify_operator(level="need_decision") 私信店主。不可编运单号或把提议说成已办。
+同轮建单或平台写入等确认，独立的接话和追问可以先发。依赖办理结果的回复须留 auto_ok=false，未核实不报成功。"""
+
 _CARRIER = re.compile(r"顺丰|中通|圆通|韵达|申通|京东|极兔|邮政|EMS|德邦")
+# A look has no ERP parcel evidence. Match identifiers, not a discussion of shipping.
+_PARCEL_CODE = re.compile(r"(?:SF|ZTO?|YTO?|JD|JT|STO?|YD|EMS|DB|YP)\d{5,}|\d{10,}", re.I)
+_LABEL = re.compile(r"单号|运单|快递|物流|" + _CARRIER.pattern, re.I)
+_LABELLED_CODE = re.compile(r"\d{5,}|(?=[a-z0-9]{6,})(?=(?:[a-z]*\d){3})[a-z0-9]+", re.I)
 
 
-# Only the shop's standard private answer, not a negotiated rate or a platform change.
-_ASK = re.compile(r"(?:老师|你好|您好|亲|请问|想问下|想问一下|咱们|你们|这边|的|一般|标准|正常|[,。~])*"
-                  r"(?:佣金(?:比例|率)?|佣点|佣|分成比例)(?:一般|标准|正常)?(?:是|有|给|给到|能给|能给到)?"
-                  r"(?:多少(?:个?点)?|几个点|怎么算|怎么给|怎么分|什么比例|百分之几)(?:呀|呢|啊|哦|哈|啦|嘛|吗|[?~.。!])*")
-_ANSWER = re.compile(r"(?:老师[,~]?)?(?:(?:我们|我们这边)?(?:标准|常规|正常)?佣金(?:比例)?(?:是|为|:)?|标准是)?"
-                     r"25%(?:[,~]?老师)?[哈哦呀呢~。.]*")
-
-
-def asked_commission(page, look):
-    """Use exactly the chat page captured by the proposal fence, never a model's claim."""
-    chat = page.get("chat") or {}
-    lines = page.get("lines")
-    if (look.get("kind") != "private" or chat.get("kind") != "private" or chat.get("ref") != look["ref"]
-            or not isinstance(lines, list) or not lines or not look.get("since")):
-        return False
-    line = lines[-1]
-    if (not line.get("id") or line.get("who") in ("me", "agent", "", None) or line.get("kind") != "text"
-            or line.get("quote") or line.get("record") or line.get("has_image")):
-        return False
-    if not (float(line.get("at") or 0) >= look["since"] - 1):
-        return False
-    for previous in reversed(lines[:-1]):
-        if float(previous.get("at") or 0) < look["since"] - 1:
-            break
-        if previous.get("kind") != "system" and not re.fullmatch(r"(?:老师|你好|您好|亲)[，。～！!]*", str(previous.get("text"))):
-            return False
-    words = "".join(unicodedata.normalize("NFKC", str(line.get("text"))).split())
-    return bool(_ASK.fullmatch(words))
+def _unverified_number(words):
+    # clean_text already rejects non-shop phones. A private return address is not a waybill.
+    compact = re.sub(r"[\s-]", "", unicodedata.normalize("NFKC", mask_phones(words)))
+    return bool(_PARCEL_CODE.search(compact) or (_LABEL.search(compact) and _LABELLED_CODE.search(compact)))
 
 
 def parcel(event, target, text):
@@ -74,54 +57,82 @@ def parcel(event, target, text):
     return target["ref"], target["kind"], text
 
 
-def unit(settings, item, by, ref, evidence, commission=False):
-    """Only classify the complete preview. Repeated during the execution claim."""
-    from . import autonomy as a
+def _attachment(settings, file):
+    """Only file_entry snapshots. SendKind rechecks confinement and exact bytes before delivery."""
+    from .autonomy import _reviewed
+    if not isinstance(file, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(file.get("sha256") or "")):
+        return ""
+    path = str(file.get("path") or "").replace("\\", "/")
+    parts = path.split("/")
+    if (len(parts) < 2 or any(not part or part.startswith(".") for part in parts)
+            or any(part in NOT_FOR_OTHERS for part in parts) or phone_in(parts[-1])
+            or "对图单" in parts[-1] or "寄样单" in parts[-1]
+            or PurePosixPath(path).suffix.lower()[1:] not in ATTACH_TYPES):
+        return ""
+    if parts[0] == "assets":
+        return "asset"
+    return _reviewed(settings, file) if parts[0] == "outbox" else ""
+
+
+def attachment_unit(settings, files, allow_handcards):
+    """Re-read review records at approval and again when a deferred send comes due."""
+    kinds = {_attachment(settings, f) for f in files}
+    if "" in kinds or ("handcard" in kinds and not allow_handcards):
+        return ""
+    if "xlsx" in kinds:
+        return "office.sheet_clean"
+    return "send.clean_handcard" if "handcard" in kinds else "send.standard_qa"
+
+
+def unit(settings, item, by, ref, evidence, *, allow_handcards=True):
+    """A daily grant uses the model's decision, never the legacy trust ladder's wording tests."""
     p = item.get("payload") or {}
-    lines = "".join(item.get("lines") or [])
-    messages, files = p.get("messages") or [], p.get("files") or []
+    messages, files = p.get("messages"), p.get("files", [])
     if (item.get("kind") != "send" or p.get("auto_ok") is not True or p.get("deliver_at")
             or p.get("pipeline") or not ref or p.get("ref") != ref or p.get("chat_kind") not in ("group", "private")
-            or "⚠" in lines or a._RED.search("".join(lines.split())) or not messages):
+            or not isinstance(messages, list) or not 1 <= len(messages) <= MAX_MESSAGES
+            or not all(isinstance(m, str) for m in messages) or not isinstance(files, list)):
+        return ""
+    from .autosend import NOT_HERS, OTHER_CHAT
+    words = "\n".join(messages)
+    lines = item.get("lines") or []
+    if (not words.strip() and not files) or (p["chat_kind"] == "group" and phone_in(words)):
+        return ""
+    if "⚠" in words or any("⚠" in line or line in (NOT_HERS, OTHER_CHAT) for line in lines):
         return ""
     if by == "ships":
-        if (not files and evidence and p.get("verified_waybill") is True
-                and (ref, p["chat_kind"], "\n".join(messages)) == evidence):
+        if not files and p.get("verified_waybill") is True and (ref, p["chat_kind"], words) == evidence:
             return "send.waybill"
         return ""
-    if by != "look" or len(messages) != 1:
+    if by != "look" or "verified_waybill" in p or _unverified_number(words):
         return ""
-    words = "".join(unicodedata.normalize("NFKC", messages[0]).split())
-    if files:
-        seasons = set(re.findall(_SEASON, words + "".join(f["path"] for f in files))) - {"当季", "本季"}
-        if (len(seasons) <= 1 and "货盘" in words and _INTRO.fullmatch(words)
-                and all(_FILE.fullmatch(f["path"].replace("\\", "/")) and f.get("sha256") for f in files)):
-            return "send.standard_qa"
-        return ""
-    if commission and p["chat_kind"] == "private" and _ANSWER.fullmatch(words):
-        from .settings import critic_of
-        if (critic_of(settings)["commission_pct"] == 25
-                and a.effective(settings, {})["allow_auto_platform"]["max_commission_rate"] >= 25):
-            return "send.standard_qa"
-        return ""
-    if _ACK.fullmatch(words) and a.unit_of(settings, item) == "send.routine_ack":
+    if not files:
         return "send.routine_ack"
-    if ("货盘" not in words and a.unit_of(settings, item) == "send.standard_qa"
-            and not re.search("地址|寄回|退样|顺丰|到付|运费|我们这边出", words)):
-        return "send.standard_qa"
-    return ""
+    return attachment_unit(settings, files, allow_handcards)
+
+
+def held(settings, item, eff, pol=None):
+    """Only filters explicitly supplied by the owner apply to a daily reply."""
+    from .autonomy import _held_word
+    from .autosend import blocked_pattern, policy_of
+    if pol is None:
+        pol = policy_of(settings, daily=True)
+    body = "\n".join(item["payload"]["messages"])
+    return _held_word(item, eff["hold_words"]) or blocked_pattern(
+        body, [*(pol.get("block_patterns") or ()), *eff["block_patterns"]])
 
 
 class DailyApproval:
-    """Bound to one turn, one exact digest and one still-live authorization."""
-    def __init__(self, watcher, context, item, by, first, decisions):
+    """Bound to the exact send previews selected from one turn and a live authorization."""
+    def __init__(self, watcher, context, items, by):
         self.watcher = watcher
         self.token = context.daily
-        self.by, self.first, self.decisions = by, first, decisions
+        self.by, self.decisions = by, context.decisions
         self.ref = (context.look or {}).get("ref") if by == "look" else (context.parcel or ("",))[0]
         self.evidence = context.parcel
-        self.commission = context.commission
-        self.identity = item["id"], item["bundle"], item["digest"]
+        self.chat_kind = (context.look or {}).get("kind") if by == "look" else None
+        self.identities = {(i["id"], i["bundle"], i["digest"]) for i in items
+                           if i["state"] == "proposed" and i["kind"] == "send"}
 
     def eligible(self, item):
         from . import autonomy as a
@@ -129,17 +140,19 @@ class DailyApproval:
         if (not self.token or self.token != w._daily or w.stopping or watch_instance.grant()
                 or w._save_misses or w.state["recovery"] or not w.admin_ref or not w._own_mail
                 or not w.trust or self.decisions or self.by not in ("ships", "look")
-                or self.identity != (item["id"], item["bundle"], item["digest"])):
+                or (item["id"], item["bundle"], item["digest"]) not in self.identities):
             return ""
         eff = a.effective(w.settings, w.state)
         if eff["mode"] != "daily" or "send" not in eff["auto_kinds"]:
             return ""
-        pol = a.policy_of(w.settings)
+        pol = a.policy_of(w.settings, daily=True)
         if ("send" not in pol["allowed_kinds"] or pol["max_items"] < 1
-                or a._send_why(w.settings, eff, pol, item, self.first, self.by)
-                or a._held_word(item, eff["hold_words"])):
+                or (self.by == "ships" and not pol["allow_ships_auto"])
+                or (self.by == "look" and item["payload"].get("chat_kind") != self.chat_kind)):
             return ""
-        return unit(w.settings, item, self.by, self.ref, self.evidence, self.commission)
+        action = unit(w.settings, item, self.by, self.ref, self.evidence,
+                      allow_handcards=eff["allow_outbox_clean_handcards"])
+        return action if action and not held(w.settings, item, eff, pol) else ""
 
     def authorize(self, db, item, schedule=None):
         w = self.watcher

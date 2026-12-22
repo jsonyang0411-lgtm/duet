@@ -1,6 +1,7 @@
 """Only disposable leases and synthetic heartbeats. Faults start after a successful grant."""
 import errno
 import json
+import math
 import os
 import threading
 import time
@@ -39,6 +40,27 @@ def active(tmp_path, monkeypatch):
     assert s.check_link()
     authorize(s)
     return s
+
+
+def test_renew_on_same_clock_tick_across_float_boundary(active, monkeypatch):
+    # A coarse monotonic clock can still read 502.046 on immediate validation.
+    # (502.046 + 10) - 502.046 rounds to 10.000000000000057.
+    now = 502.046
+    monkeypatch.setattr(lease, "lease_clock", lambda: now)
+    s = active
+    s.renew()
+    s.renew_at = 0
+    s.tick()
+    assert s.renew_at > 0 and s.delegated()
+    record = json.loads(s.lease.read_text())
+    assert record["until"] == now + lease.LIFETIME
+    for invalid in (now, math.nextafter(record["until"], math.inf)):
+        s.lease.write_text(json.dumps(dict(record, until=invalid)))
+        assert not lease.read_grant(s.lease, s.bound)
+    s.lease.write_text(json.dumps(record))
+    (s.lease.parent / s.granted).touch()
+    s.tick()
+    assert not s.granted and not s.lease.exists()
 
 
 def interrupt(s, patch, stage, fault):

@@ -424,9 +424,9 @@ def test_a_look_that_does_nothing_leaves_one_line_of_numbers(d):
     assert lines(d) == [{"ts": d.clock(), "source": "look", "steps": 2, "seconds": 5.0, "tokens_in": 2100, "tokens_out": 28,
                          "cache_read": 900, "cache_write": 900, "outcome": "noop", "quiet_deferred": False,
                          "scrub_fallback": False, "concurrency_peak": 1,
-                         "settle_wait_sec": 8.0, "queue_wait_sec": 17.0, "prefetch_sec": 0.0, "route": "deep"}]
-    # (P10: her one line waited out the private chat's 8 quiet seconds; the door's next step came 25 seconds after it, so
-    # the look started 17 seconds after it was due; the fake clock does not move while the chats are read beforehand)
+                         "settle_wait_sec": 5.0, "queue_wait_sec": 20.0, "prefetch_sec": 0.0, "route": "deep"}]
+    # (P10: her one line waited out the private chat's 5 quiet seconds; the door's next step came 25 seconds after it, so
+    # the look started 20 seconds after it was due; the fake clock does not move while the chats are read beforehand)
     assert LINE.fullmatch(raw(d.settings)[0])
     if sys.platform != "win32":
         assert X.path_of(d.settings).stat().st_mode & 0o777 == 0o600
@@ -637,8 +637,8 @@ def test_the_status_ends_with_today_s_figures(d):
     d.operator_says("自动状态")
     said = d.told()[-1].splitlines()
     assert said[4] == "今天自动办了 2 件，发确认卡 1 张｜待发定时 1 条（其中静默顺延 1 条）"
-    assert said[-1] == "今日指标：处理 4 次｜均 2.0 步｜P50 4.0 秒｜自动闭环 67%｜缓存命中 79%｜静默顺延 1 次｜待发定时 1 条｜排队P50 17.0 秒"
-    assert today["p50_queue_wait"] == 17.0 and today["p50_settle_wait"] == 8.0 and today["p50_prefetch"] == 0.0
+    assert said[-1] == "今日指标：处理 4 次｜均 2.0 步｜P50 4.0 秒｜自动闭环 67%｜缓存命中 79%｜静默顺延 1 次｜待发定时 1 条｜排队P50 20.0 秒"
+    assert today["p50_queue_wait"] == 20.0 and today["p50_settle_wait"] == 5.0 and today["p50_prefetch"] == 0.0
     assert "信任状态" in said[5] and len(lines(d)) == 4                                          # (asking for the status is no session)
     d.operator_says("托管状态")                                                           # (the other spelling of the same question)
     assert d.told()[-1].splitlines()[5] == said[5]

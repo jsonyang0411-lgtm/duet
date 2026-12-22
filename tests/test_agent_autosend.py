@@ -110,7 +110,43 @@ def test_auto_send_holds_for_card_when_model_not_auto_ok_redline_or_notice_prese
     assert d.relay.sends_to(HER) == [] and any(t.startswith(C) for t in d.told())
 
 
-def test_default_policy_allows_assets_blocks_outbox_and_config_can_override_without_code_change(d):
+@pytest.mark.parametrize("incoming,attachment,expected", [
+    ("想看看小红书货盘", "货盘-抖音TOP30.jpg", "refused"),
+    ("想看看小红书货盘", "01-马术骑士帽.png", "refused"),
+    ("想看看小红书货盘", "货盘-小红书TOP30.jpg", "approval"),
+    ("看看淘宝和小红书的货盘", "货盘-小红书TOP30.jpg", "review"),
+    ("想看货盘", "货盘-抖音TOP30.jpg", "review"),
+])
+def test_catalogue_uses_only_this_turns_incoming_text(d, incoming, attachment, expected):
+    d.settings.config["prm_workspace"] = str(d.tmp)
+    rel = "assets/huopan/" + attachment
+    (d.tmp / "assets/huopan").mkdir(parents=True)
+    (d.tmp / rel).write_bytes(PNG)
+    (d.tmp / "assets/huopan/货盘-小红书TOP30.jpg").write_bytes(PNG)
+    d.operator_says("开私信自动")
+    d.relay.went.clear()
+    now = int(d.clock())
+    d.relay.say(HER, "抖音货盘", at=now - 1)
+    d.relay.say(HER, "抖音货盘", who="me", at=now)
+    d.relay.say(GROUP, "淘宝货盘", at=now)
+    d.relay.say(HER, incoming, at=now)
+    d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，请查收", "files": [rel],
+                                                          "auto_ok": True})), rep("好")]
+    d.look(HER, at=now)
+    assert not d.relay.sends_to(HER)
+    if expected == "approval":
+        assert d.item()["state"] == "proposed" and d.item()["payload"]["owner_review"]
+        d.operator_says("执行 5001")
+        assert d.relay.sends_to(HER) == ["老师，请查收"]
+    if expected == "review":
+        assert d.item()["payload"]["auto_ok"] is False and "请人工核对货盘平台" in d.item()["title"]
+        d.operator_says("执行 5001")
+        assert d.relay.sends_to(HER) == ["老师，请查收"]
+    if expected == "refused":
+        assert not d.proposals.waiting() and not d.relay.uploads
+
+
+def test_catalogue_always_waits_and_outbox_obeys_policy(d):
     # Prepare an assets/ image and an outbox/ image
     shop_ws = d.tmp / "shop_ws"
     asset_img = shop_ws / "assets" / "货盘.png"
@@ -123,12 +159,13 @@ def test_default_policy_allows_assets_blocks_outbox_and_config_can_override_with
 
     d.operator_says("开私信自动")
 
-    # assets/ file auto-sends under default policy
+    # 货盘即使来自官方素材目录，也要等店主确认。
     d.relay.went.clear()
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，货盘发您～", "files": ["assets/货盘.png"], "auto_ok": True})), rep("好")]
     d.look(HER)
+    assert d.item()["state"] == "proposed" and not d.relay.sends_to(HER)
+    d.operator_says("执行 5001")
     assert d.relay.sends_to(HER) == ["老师，货盘发您～"]
-    assert any("附 1 个文件" in t for t in d.told())
 
     # outbox/ file is held for review under default policy
     d.relay.went.clear()

@@ -141,22 +141,23 @@ def proposing_run(d, text=OK_TEXT, files=()):
 
 # ── settle, push back ──
 
-def test_a_private_chat_is_looked_at_after_8_seconds_and_a_group_after_18(d):
+def test_a_private_chat_is_looked_at_after_5_seconds_and_a_group_after_9(d):
     d.client.replies += [rep("不用做什么"), rep("不用做什么")]
     d.relay.event(HER, "other", at=T0)
     d.relay.event(GROUP, "other", at=T0)
     d.step()
-    d.step(7)
+    d.step(4)
     assert d.client.calls == []
-    d.step(2)
+    d.step(1)
     assert len(d.client.calls) == 1 and "私聊，ref " + HER in d.first_text()
-    d.step(8)
-    assert d.client.calls == d.client.calls[:1]
-    d.step(2)
+    d.step(3)
+    assert len(d.client.calls) == 1
+    d.step(1)
     assert len(d.client.calls) == 2 and "群聊，ref " + GROUP in d.first_text(1)
 
 
 def test_a_new_event_pushes_it_but_never_past_180_seconds_after_the_first(d):
+    d.settings.config["agent"]["settle_sec"] = {"group": 18}
     d.client.replies += [rep("不用做什么")]
     d.relay.event(GROUP, "other", at=T0)
     d.step()
@@ -479,7 +480,7 @@ def test_the_cursor_and_the_waiting_chats_survive_a_restart_and_nothing_is_handl
     d.relay.event(HER, "other", at=T0)
     d.relay.event(GROUP, "other", at=T0)
     d.step()
-    d.step(10)                                                       # her chat is due (8 s) and was looked at; the group (18 s) still waits
+    d.step(6)                                                        # private is due, the group still waits
     d.operator_says("执行 5001")
     assert d.relay.sends_to(HER) == [OK_TEXT]
     d.client.replies += [rep("不用做什么")]

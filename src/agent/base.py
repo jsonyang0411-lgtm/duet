@@ -59,9 +59,10 @@ class ToolResult:
 
 
 class ReadLimited(Exception):
-    def __init__(self, seconds: int):
+    def __init__(self, seconds: int, gateway=False):
+        self.gateway = gateway
         self.seconds = seconds
-        self.text = f"读取额度已用完，约 {seconds // 60} 分钟后再查"
+        self.text = (f"网关聊天读取限频，{seconds} 秒后再读" if gateway else f"平台读取过于频繁，{seconds} 秒后再查")
         super().__init__(self.text)
 
 
@@ -105,6 +106,8 @@ class Ctx:
     waybills: tuple = ()  # ERP-verified parcels of this look only, never a tool argument
     hat_retry: Any = None  # watch only, queue a read-only photo recheck
     sample_drafts: dict = field(default_factory=dict)  # current turn, no receiver details
+    new_friend: bool = False  # verified notice / linked event on this background turn
+    friend_hold: str = ""
     sample_selection: Any = None  # numbered map from the owner reply, this turn only
     sheet_revision: Any = None  # scoped to a single owner correction
     hat_scope: str = ""  # watch batch, supplied by the door
@@ -115,9 +118,13 @@ class Ctx:
     revises_send: tuple = ()  # original (bundle, n) from the operator's explicit edit, never from model args
     shared_uids: set = field(default_factory=set)  # current, exact dossier reads only
     shared_request: str = ""  # this operator turn only, never a tool argument
+    focus_request: str = field(default="", repr=False)  # 仅本轮目标聊天的对方原话，不能授权执行
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
 
+    screenshot_reads: set = field(default_factory=set)  # successfully read this turn
+    screenshot_calls: int = 0
+    screenshots: list = field(default_factory=list)  # private, outside workspace, discarded at turn end
     delegated: bool = False  # prompt/tool behaviour only, never proof of approval
 
     def __post_init__(self) -> None:

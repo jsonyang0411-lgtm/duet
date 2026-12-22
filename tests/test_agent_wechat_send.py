@@ -137,6 +137,48 @@ def test_only_files_is_a_proposal_too(w):
     assert w.relay.went == [(HER, "", ["说明.png"])]
 
 
+def test_top30_is_one_matching_picture_per_chat_and_turn(w, tmp_path):
+    w.settings.config["prm_workspace"] = str(tmp_path)
+    dy, xhs, tb = (f"assets/huopan/货盘-{name}TOP30.jpg" for name in ("抖音", "小红书", "淘宝"))
+    old, sheet, product = "assets/huopan/货盘-TOP12.jpg", "assets/货盘.xlsx", "assets/products/单款.jpg"
+    category = "assets/huopan/01-马术骑士帽.png"
+    for rel in (dy, xhs, tb, old, sheet, product, category):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(PNG)
+
+    for files in ([old], [sheet], [dy, xhs], [xhs, product], [xhs, sheet], [xhs, category], [category, sheet], [tb]):
+        refused = w.propose(HER, "老师，小红书货盘请查收", files)
+        assert refused.error and "TOP30" in refused.text
+    ctx = w.ctx()
+    ctx.shared_request = "给老师发小红书货盘"
+    wrong = w.registry.call(ctx, "propose_wechat_send", {"chat": HER, "text": "老师，请查收", "files": [dy]})
+    assert wrong.error and xhs in wrong.text
+    chart = w.registry.call(ctx, "propose_wechat_send", {"chat": HER, "text": "老师，请查收", "files": [category]})
+    assert chart.error and "分类图" in chart.text
+    assert w.propose(HER, "小红书货盘和表格请查收", [xhs]).error
+    assert w.relay.uploads == {} and w.proposals.card("s1", w.turn) == ""
+
+    assert not w.propose(HER, "小红书货盘请查收", [xhs]).error
+    assert w.propose(HER, "再来一份", [dy], new_turn=False).error
+    assert not w.propose(GROUP, "淘宝货盘", [tb], new_turn=False).error
+    assert w.approve().states == ("done", "done")
+    assert w.relay.went == [(HER, "小红书货盘请查收", [Path(xhs).name]), (GROUP, "淘宝货盘", [Path(tb).name])]
+    assert not w.propose(HER, "货盘里您点名的单款图", [product]).error
+    assert not w.propose(HER, "老师，您要的马术骑士帽分类图", [category]).error
+    assert not w.propose(HER, "老师，选款表请查收", [w.picture("outbox/选款表.xlsx")]).error
+
+
+def test_approval_does_not_swap_old_catalogue_when_top30_appears(w, tmp_path):
+    w.settings.config["prm_workspace"] = str(tmp_path)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets/货盘.jpg").write_bytes(PNG)
+    assert not w.propose(HER, "货盘请查收", ["assets/货盘.jpg"]).error
+    (tmp_path / "assets/huopan").mkdir()
+    (tmp_path / "assets/huopan/货盘-抖音TOP30.jpg").write_bytes(PNG)
+    assert "TOP30" in w.approve().text
+    assert w.item()["state"] == "stale" and not w.relay.went and not w.relay.uploads
+
+
 # ── the approval ──
 
 def test_the_approval_types_each_message_once_in_order_with_the_files_on_the_last(w):

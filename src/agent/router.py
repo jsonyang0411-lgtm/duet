@@ -1,7 +1,7 @@
 """Fast and deep tracks for a look at one chat (P13: 快慢脑分工).
 
 Most of what creators write needs a short answer from the 标准答案: a greeting, 「有货吗」, 「什么尺码」, 「佣金多少」, 「有货盘吗」,
-「单号多少」.  A look like that runs on the FAST track: the model asks with ``agent.router.fast_thinking`` (``off``: no thinking),
+「单号多少」.  A look like that runs on the FAST track: the model asks with ``agent.router.fast_thinking`` (``low`` by default),
 optionally another model of the same provider (``fast_model``), and at most ``fast_max_steps`` round trips; the answer is ready
 in seconds.  Everything else stays on the DEEP track, exactly as before P13: pictures, files, links, forms, cards, decks,
 returns, prices, disputes, a long or many-line burst, a first look, a look asked for by hand, a resumed one, and anything the
@@ -35,7 +35,7 @@ ESCALATE_TEXT = "这件事要换成完整处理：停下，不要再调用工具
 ESCALATE_WHY = "快速处理转为完整处理，这一轮作废，重新看"
 
 DEEP_TOOLS = frozenset({
-    "readonly_browser", "readonly_sandbox",
+    "readonly_browser", "readonly_sandbox", "wechat_chat_screenshot",
     "chat_file", "xlsx_read", "xlsx_fill", "pptx_read", "pptx_fill", "pptx_preview", "handcard_make", "view_image",
     "compare_sheet", "return_match", "hat_match", "picture_cut", "her_orders",
     "deck_info", "deck_page", "propose_deck_fill", "doc_info", "doc_read", "doc_check_empty", "propose_doc_fill",
@@ -104,7 +104,7 @@ def classify(settings: Any, lines: Sequence[Any], since: float, *, first: bool =
     texts = []
     for line in fresh:
         kind = str(line.get("kind") or "text")
-        if line.get("has_image") or kind != "text":
+        if line.get("has_image") or line.get("quoted_image_id") or kind != "text":
             return Route(DEEP, "media")
         texts.append(" ".join(str(line.get("text") or "").split()))
     text = " ".join(t for t in texts if t)
@@ -135,7 +135,7 @@ def fast_client(client: Any, settings: Any) -> Any:
     out = client
     variant = getattr(client, "variant", None)
     if callable(variant):
-        out = variant(str(conf.get("fast_thinking") or "off"))
+        out = variant(conf["fast_thinking"])
     model = str(conf.get("fast_model") or "")
     provider = getattr(out, "provider", None)
     if model and isinstance(provider, dict) and provider.get("model") != model:

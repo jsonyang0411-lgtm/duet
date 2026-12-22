@@ -284,7 +284,9 @@ def shadow_settings(base: Any, provider: Dict[str, Any], run_home: Path) -> Shad
     section["autonomy"] = {**(section.get("autonomy") if isinstance(section.get("autonomy"), dict) else {}), "mode": "manual"}
     config["agent"] = section
     values = {f.name: getattr(base, f.name) for f in dataclasses.fields(Settings)}
-    values.update(config=config, provider=settings_mod.provider_of(config), workspace=Path(run_home) / "workspace")
+    # A replay may read the chat as of a past instant, never today's live window.
+    values.update(config=config, provider=settings_mod.provider_of(config), workspace=Path(run_home) / "workspace",
+                  chat_screenshot_enabled=False)
     return ShadowSettings(**values, shadow_home=Path(run_home))
 
 

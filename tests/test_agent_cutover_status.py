@@ -8,7 +8,7 @@ from agent_wechat_support import ADMIN, HER, GROUP, OTHER
 from test_agent_loop import rep
 from test_agent_p19 import fake_door, close_watcher
 from src.agent import live_status as live, router
-from src.agent.base import ToolResult
+from src.agent.base import READ, Tool, ToolResult
 from src.agent.llm import ModelError
 from src.agent.tools import assist_tools
 from src.web.agent_views import traces
@@ -71,12 +71,22 @@ def test_preserve_preexisting_pending_and_newer_or_late_messages():
         assert {r: p["n"] for r, p in w.state["pending"].items()} == {HER: 2, GROUP: 1, OTHER: 1}
 
 
-@pytest.mark.parametrize("code,out,seconds", [(1, LIMIT, 420), (0, LIMIT, 0), (1, "聊天材料\n"+LIMIT, 0)])
+@pytest.mark.parametrize("code,out,seconds", [
+    (1, LIMIT.replace("平台和聊天：", "平台：平台读取过于频繁，"), 420),
+    (1, "网关聊天读取限频，请过 15 秒再读", 15),
+    (1, LIMIT, 420), (0, LIMIT, 0), (1, "聊天材料\n"+LIMIT, 0)])
 def test_only_cli_refusal_signals_read_limit(monkeypatch, code, out, seconds):
     monkeypatch.setattr(assist_tools, "run_cached", lambda *a: (code, out, ""))
     spec = next(s for s in assist_tools.specs() if s.name == "chat_read")
     result = assist_tools.run_command(None, ["chat"], spec, {})
     assert result.retry_read_sec == seconds
+
+
+def test_online_sheet_limit_uses_its_own_refusal_status(monkeypatch):
+    refusal = "拒绝：" + LIMIT.replace("平台和聊天：", "平台：平台读取过于频繁，")
+    monkeypatch.setattr(assist_tools, "run_cached", lambda *a: (2, refusal, ""))
+    spec = next(s for s in assist_tools.specs() if s.name == "doc_info")
+    assert assist_tools.run_command(None, ["doc", "info"], spec, {}).retry_read_sec == 420
 
 
 def test_prefetch_wait_survives_restart_and_coalesces_new_messages():
@@ -91,6 +101,7 @@ def test_prefetch_wait_survives_restart_and_coalesces_new_messages():
         assert snap["recent"][0]["status"] == "waiting" and "读取限流" in snap["recent"][0]["summary"]
         close_watcher(d.w)
         d.restart()
+        assert d.w.state["pending"][HER]["gateway_limit"] is True
         d.relay.event(HER)
         d.step(30)
         assert d.w.state["pending"][HER]["n"] == 2 and not d.told() and not d.client.calls
@@ -218,3 +229,14 @@ def test_old_day_totals_and_malformed_optional_counters(tmp_path):
     assert today["errors"] == 3 and today["error_steps"] == 4 and today["requeues"] == 0
     status._write(dict(status.snapshot(), today=None))
     assert live.LiveStatus(cfg).snapshot()["today"]["errors"] == 0
+
+
+def test_platform_wait_does_not_block_other_chats():
+    with fake_door() as (d, _):
+        d.registry.add(Tool("platform_probe", "查平台", {"type": "object", "properties": {}}, READ,
+                            lambda *a: ToolResult("busy", error=True, retry_read_sec=120)))
+        d.client.replies += [rep("", ("platform_probe", {})), rep("ok")]
+        d.look()
+        d.look(GROUP)
+        assert len(d.client.calls) == 2
+        assert HER in d.w.state["pending"] and GROUP not in d.w.state["pending"]

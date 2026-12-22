@@ -11,6 +11,8 @@ forward them on to their own WeChat and paste screenshots into a Claude Code ses
                           &item=<pic>          a picture inside the forwarded 聊天记录 <id> (its entry's ``pic``:
                                                「3」, 「3.2」); not on this PC: 404 with ``absent`` and ``diag``
                           &diag=1              (with item) the diag also surveys the other chats' folders
+    GET /relay/image?ref=<ref>&id=<id>         alias for /relay/chat/image; &kind=card reads a proven local cover
+    POST /relay/chat-screenshot {"ref": ...}   loopback only, explicit opt-in, cropped chat area as JPEG
     GET /relay/chat/file?ref=<ref>&id=<id>     a file message's bytes (2026-12-10, chat_file:1): the file WeChat downloaded
                                                to this PC for THAT message, proven to be its (src/relay/attachments.py
                                                ``prove_received_file``); at most FILE_MAX_BYTES; 404 ``absent`` (not
@@ -44,14 +46,17 @@ from __future__ import annotations
 import collections
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Optional
 
+from .. import chat_vision
 from ..config import read_chats_names
 
 logger = logging.getLogger(__name__)
@@ -59,7 +64,7 @@ logger = logging.getLogger(__name__)
 FEATURE = "chat_peek:1"          # GET /relay/health ``features`` while a reader is there (ClaudeRelay.set_chat_reader)
 FILE_FEATURE = "chat_file:1"     # ... and this one while that reader can also hand over a file message's file (``chat_file``)
 FILE_PATH = "/relay/chat/file"
-PATHS = ("/relay/chats", "/relay/chat", "/relay/chat/image", FILE_PATH)
+PATHS = ("/relay/chats", "/relay/chat", "/relay/chat/image", "/relay/image", FILE_PATH)
 READER_METHODS = ("recent_chats", "chat_lines", "chat_image")
 REF_CHARS = 12
 RATE_MAX = 60                    # reads (any of the paths) a minute, for the whole bot
@@ -147,6 +152,9 @@ class ChatPeek:
         self._clock = clock
         self._reader = None
         self._reads: collections.deque = collections.deque()
+        self._shots = collections.deque()
+        self._capturing = threading.Lock()
+        self._config_path = Path(os.environ.get("CLAUDE_RELAY_HOME") or Path.home() / ".claude-relay") / "config.json"
         self._lock = threading.Lock()
         self.list_keep_sec = LIST_KEEP_SEC
         self._listing: Optional[tuple[float, list]] = None      # (when, the session list) for ``admits_chat``
@@ -234,11 +242,54 @@ class ChatPeek:
                     len(lines), " (more before them)" if read.get("more") else "", client or "?")
         return 200, {"chat": self._out(found), "lines": lines, "more": bool(read.get("more"))}, None
 
+    def screenshot(self, body, client):
+        """Authenticated loopback only. Re-read the local switch on every request, including after agent restart."""
+        capture = getattr(self._reader, "chat_screenshot", None)
+        if not self.on or not callable(capture) or client not in ("127.0.0.1", "::1"):
+            return 404, dict(NOT_FOUND)
+        if (not isinstance(body, dict) or set(body) != {"ref"} or not isinstance(body["ref"], str)
+                or not re.fullmatch(r"[0-9a-f]{12}", body["ref"])):
+            return 400, {"why": "需要唯一的目标聊天 ref。"}
+        try:
+            config = json.loads(self._config_path.read_text(encoding="utf-8-sig"))
+            policy = chat_vision.limits(config.get("agent"))
+        except (OSError, ValueError, AttributeError):
+            policy = {}
+        if not policy.get("chat_screenshot_enabled"):
+            return 403, {"why": "网关未开启聊天区截图。"}
+        if not self._capturing.acquire(blocking=False):
+            return 429, {"why": "正在截图，请勿重复请求。"}
+        try:
+            now = self._clock()
+            while self._shots and now - self._shots[0] >= 3600:
+                self._shots.popleft()
+            if (len(self._shots) >= policy["chat_screenshot_per_hour"]
+                    or (self._shots and now - self._shots[-1] < policy["chat_screenshot_interval_sec"])):
+                return 429, {"why": "已达到截图频率限制，本次不再尝试。"}
+            if self._spend():
+                return 429, {"why": "网关读取过于频繁。"}
+            status, target = self.resolve(body["ref"])
+            if status != 200:
+                return status, target
+            self._shots.append(now)
+            data = capture(target["chat"], target.get("name") or "")
+            if not isinstance(data, bytes) or not 0 < len(data) <= PICTURE_MAX_BYTES:
+                return 409, {"why": "用户忙碌、目标不明确或无法确认聊天区域，未取得截图。"}
+            return 200, data
+        except Exception as exc:
+            logger.warning("聊天区截图失败 (%s)", type(exc).__name__)
+            return 503, {"why": "截图暂不可用。"}
+        finally:
+            self._capturing.release()
+
     def _image(self, query: dict, client: str):
         message_id = (query.get("id") or [""])[0].strip()
         if not message_id or len(message_id) > 64:
             return 404, {"error": "not found", "why": "要带消息的 id"}, None
         item = (query.get("item") or [""])[0].strip()
+        kind = (query.get("kind") or [""])[0]
+        if kind not in ("", "image", "card") or (kind == "card" and item):
+            return 400, {"error": "bad request", "why": "封面用 kind=card，不能带 item"}, None
         if item and not ITEM.match(item):
             return 400, {"error": "bad request", "why": "item 要像 3 或 3.2（聊天记录里的第几条，最多三层）"}, None
         status, found = self._find(query, by_name=False)
@@ -249,7 +300,13 @@ class ChatPeek:
             return self._record_image(found["chat"], message_id, item, client, survey)
         from ..wechat.media import claims_apart
         with claims_apart():                 # (a read claims no picture for the bot's own lookups: review 2026-12-01)
-            path = self._reader.chat_image(found["chat"], message_id)
+            if kind == "card":
+                picture = getattr(self._reader, "card_picture", None)
+                path = picture(found["chat"], message_id) if callable(picture) else None
+                if not path:
+                    return 404, {"error": "absent", "why": "这条卡片的封面图还读不到"}, None
+            else:
+                path = self._reader.chat_image(found["chat"], message_id)
         try:
             size = os.path.getsize(path) if path else -1
         except OSError:

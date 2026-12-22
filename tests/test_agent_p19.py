@@ -601,3 +601,29 @@ def test_fixture_releases_all_sqlite_handles_before_windows_cleanup():
     for db in held:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             db.execute("SELECT 1")
+
+
+@pytest.mark.parametrize("words,kind,safe", [
+    ("你修改群名为“ACE7CN x 测试”", "system", True), ("甲邀请乙加入了群聊", "system", True),
+    ("甲拍了拍我", "system", True), ("甲撤回了一条消息", "system", False),
+    ("好滴✌", "text", True), ("收到宝", "text", True), ("[表情]", "other", True),
+    ("好的，不过换黑色", "text", False), ("收到，先别发", "text", False), ("[图片]", "image", False),
+    ("OK 2", "text", False), ("等一下", "text", False), ("谢谢", "file", False),
+])
+def test_only_courtesies_leave_the_card_valid(words, kind, safe):
+    with fake_door() as (d, _):
+        d.propose(text="寄红色")
+        old = watch.req.version(d.proposals._db, HER)
+        d.relay.say(HER, words, kind=kind, at=int(d.clock()))
+        d.relay.event(HER, "system" if kind == "system" else "other", at=d.clock())
+        d.operator_says("执行 5001")
+        assert d.relay.sends_to(HER) == (["寄红色"] if safe else [])
+        assert (watch.req.version(d.proposals._db, HER) == old) == safe
+        if not safe:
+            assert "需求已变" in d.told()[-1]
+
+
+def test_attachment_or_quote_is_not_polite_even_with_ok():
+    for evidence in (dict(quote=""), dict(quoted_server_id="42"), dict(has_image=True), dict(files=["x"]),
+                     dict(link="https://example.com"), dict(record={"id": "x"})):
+        assert not watch.req.greeting(dict(kind="text", text="ok", **evidence))

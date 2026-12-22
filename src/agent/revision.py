@@ -31,12 +31,12 @@ def select(state, text, window, now):
     nums = {_number(s) for group in _NUMBER.findall(text) for s in re.findall(_NUM, group)}
     if not nums and not re.search("换款|重新对图|换一款|换个款|改款", text):
         return None
-    entries = [e for e in picks.live(state, window, now) if e["kind"] == "sample"]
+    entries = [e for e in picks.live(state, window, now, include_done=True) if e["kind"] == "sample"]
     if not entries:
         return None
-    specific = re.search(r"对图单\s*#?([0-9a-f]{12})(?![0-9a-f])", text)
+    specific = re.search(r"对图单\s*#?([0-9a-f]{4,12})(?![0-9a-f])", text)
     if specific:
-        entries = [e for e in entries if e["id"] == specific[1]]
+        entries = [e for e in entries if e["id"].startswith(specific[1])]
     if len(entries) != 1:
         options = "、".join("对图单 " + e["id"] for e in entries)
         raise ToolError("请指定要改的对图单，再说第几顶换款。" + options)

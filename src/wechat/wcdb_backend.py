@@ -456,7 +456,7 @@ def _extract_quote_appmsg(content: str,
         logger.debug("Failed to parse WeChat appmsg XML", exc_info=True)
         return None
 
-    appmsg = root.find("appmsg")
+    appmsg = root if root.tag == "appmsg" else root.find("appmsg")
     msg_type = _text_at(appmsg, "type")
     if msg_type != str(QUOTE_APPMSG_SUBTYPE) and msg_subtype != QUOTE_APPMSG_SUBTYPE:
         return None
@@ -672,8 +672,9 @@ class WcdbBackend(AbstractWeChatBackend):
         self._store = store  # MessageStore fallback for name resolution
         self._running = False
         self._client: Optional[WcdbNativeClient] = None
+        self._screenshot_quiet = QuietSendSettings.from_config(config)
         self._window = WeChatWindowController(
-            quiet=QuietSendSettings.from_config(config),
+            quiet=self._screenshot_quiet,
             paste_files_as=str(getattr(config, "sticker_paste", "file")),
         )
         # A quiet send that waits for the user gives up once the bot stops.
@@ -2272,17 +2273,58 @@ class WcdbBackend(AbstractWeChatBackend):
                 return None
             rows, more = read
             lines = []
+            pending = {}
             for row in reversed(rows):
                 standardized = self._standardize(row, name, chat, resolve_voice=False, is_group=is_group,
                                                  watched=True if is_group else None, quiet=True)
                 if standardized is not None:
-                    lines.append(self._peek_line(standardized, row, me, is_me, senders=senders, mentions=mentions))
+                    line = self._peek_line(standardized, row, me, is_me, senders=senders, mentions=mentions)
+                    lines.append(line)
+                    sid = str(standardized.get("quoted_server_id") or "").strip()
+                    if sid and sid != "0" and len(sid) <= 64 and line.get("quote") in ("", "[消息]", "[图片]", "[小程序]"):
+                        pending.setdefault(sid, []).append(line)
+            if pending:
+                try:
+                    self._resolve_quotes(chat, name, rows, pending, me, is_me)
+                except Exception as exc:
+                    logger.debug("引用原文暂不可读 (%s)", type(exc).__name__)
             self._peek_names(lines)
         except Exception:
             logger.warning("读聊天: the lines of %s… could not be read", chat[:8], exc_info=True)
             return None
         logger.debug("读聊天 %s…: %d line(s) read, more: %s", chat[:8], len(lines), more)
         return {"lines": lines, "more": more}
+
+    def _resolve_quotes(self, chat, name, rows, pending, me, is_me):
+        """One bounded scan for the whole page, including originals outside last/before. Never recurse or
+        use the id in a quote as an image id. Group server ids stay inside the backend."""
+        def server(row):
+            return str(row.get("server_id") or row.get("serverId") or "").strip()
+
+        matches = [row for row in rows if server(row) in pending]
+        missing = pending.keys() - {server(row) for row in matches}
+        if missing:
+            read = self._peek_rows(chat, lambda row: server(row) in missing, len(missing))
+            if read:
+                matches.extend(read[0])
+        group = chat.endswith("@chatroom")
+        for row in matches:
+            original = self._standardize(row, name, chat, resolve_voice=False, is_group=group,
+                                         watched=True if group else None, quiet=True)
+            if not original:
+                continue
+            src = self._peek_line(original, row, me, is_me)
+            card = src.get("card")
+            preview = card["title"] if card else src["text"]
+            for line in pending[server(row)]:
+                if src["id"] == line["id"] or src["at"] > line["at"]:
+                    continue
+                line.update(quoted_kind="card" if card else src["kind"],
+                            quoted_preview=cards.preview(preview, 120))
+                if card:
+                    line["quoted_card"] = card
+                if src["has_image"] or card:
+                    line["quoted_image_id"] = src["id"]
 
     def chat_image(self, chat: str, message_id: str, item: str = "") -> Optional[str]:
         """A readable picture file (WeChat's .dat decoded, src/wechat/media.py, as the relay finds a task's picture:
@@ -2611,11 +2653,20 @@ class WcdbBackend(AbstractWeChatBackend):
             else:
                 kind = PEEK_APPMSG_KINDS.get(str(special.get("type") or "")) if msg_type == APPMSG_TYPE else None
                 kind = kind or "other"
+        if msg_type == APPMSG_TYPE and special.get("type") in cards.CARD_KINDS and "quote" not in line:
+            line["card"] = cards.summary(standardized)
         if who != "me" and who == sender and sender:
             who = ""                                  # (a name the database does not give: _peek_names fills it)
             line["_sender"] = sender
         line.update(who=who, kind=kind, text=text if len(text) <= PEEK_TEXT_CHARS else
                     text[:PEEK_TEXT_CHARS - 1] + "…", has_image=kind == "image")
+        # The local row id is intentionally stable across server acknowledgement.
+        # Expose only the two ids needed to bind replies to our own deliveries.
+        if not standardized.get("is_group"):
+            for key in ("server_id", "quoted_server_id"):
+                value = str(standardized.get(key) or "").strip()
+                if value and value != "0" and len(value) <= 64 and (key == "quoted_server_id" or who == "me"):
+                    line[key] = value
         if mentions and standardized.get("is_group"):
             line["at_me"] = bool(standardized.get("at_me"))
         if senders:
@@ -4160,6 +4211,11 @@ class WcdbBackend(AbstractWeChatBackend):
             return refused
         with self._window_lock:
             return self._window.send_file_to_chat(name, path, **self._check_kwargs(talker, name))
+
+    def chat_screenshot(self, chat: str, name: str) -> Optional[bytes]:
+        """Agent-only cropped read. Never enter the old media fallback's search/send navigation."""
+        from .chat_screenshot import capture
+        return capture(self, chat, name)
 
     def _screenshot_of(self, group_name: str, talker: str) -> str:
         """A picture message's ``_capture_media_screenshot``: the chat window's screenshot, or "" when

@@ -298,6 +298,21 @@ def test_an_approved_scheduled_send_is_a_row_and_the_poller_sends_it_when_it_is_
     assert len(d.client.calls) == calls                              # (the poller sends it: no model call)
 
 
+def test_scheduled_old_catalogue_is_stopped_when_top30_appears(d, tmp_path):
+    d.settings.config["prm_workspace"] = str(tmp_path)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets/货盘.jpg").write_bytes(b"old")
+    ask(d, text="老师，货盘请查收", files=["assets/货盘.jpg"])
+    d.operator_says("执行 5001")
+    assert rows(d)[0]["state"] == S.PENDING
+    (tmp_path / "assets/huopan").mkdir()
+    (tmp_path / "assets/huopan/货盘-淘宝TOP30.jpg").write_bytes(b"new")
+    d.clock.t = local(16, 14, 31)
+    d.step()
+    assert rows(d)[0]["state"] == S.FAILED and "TOP30" in d.told()[-1]
+    assert not d.relay.sends_to(GROUP) and not d.relay.uploads
+
+
 def test_the_operator_sees_the_schedule_and_takes_a_row_back(d):
     d.operator_says("看定时")
     assert d.told()[-1] == "现在没有待发的定时消息。" and d.client.calls == []

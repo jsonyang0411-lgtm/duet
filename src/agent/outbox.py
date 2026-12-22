@@ -68,6 +68,7 @@ class Outbox:
         self.relay, self.mono, self.wait, self.log, self.persist = relay, mono, wait_sec, log, persist
         self._lock = lock or threading.RLock()
         self.on_sent = None
+        self.on_delivery = None
         self.refresh_review = None
         self.hold = lambda msg: False     # a quiet-hours digest must not block unrelated receipts behind it
         self.items: List[dict] = []
@@ -184,6 +185,11 @@ class Outbox:
             return True
         if status == "sent":
             self._slow = 0
+            if self.on_delivery and msg["files"]:
+                try:
+                    self.on_delivery(msg)
+                except Exception as exc:
+                    self.log(f"图单回执记录失败（{type(exc).__name__}），消息已发，不重发")
             self._drop(msg)
             if self.on_sent:
                 try:
