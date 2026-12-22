@@ -556,12 +556,34 @@ class PlatformKind(Kind):
         if action["action"] == "dy.designated_commission":
             effect = "建指定达人佣金策略（长期有效，仅对她；页面说次日 0 点生效）"
             if caveat:
-                caveat = "未推广时先建推广；写命令还没在真实平台跑过"
+                caveat = "未推广时先建推广"
         elif action["action"] == "dy.channel_goods":
             effect = "复查后按 9 折建渠道品（长期有效）并绑定她；两步核验才发链接"
         rows = list(platforms.describe(action, entry)) + facts
         lines = [f"要做的：{platforms.label(action['action'])}", *checks]
         nick = _nickname(facts)
+        if action["action"] in ("dy.channel_goods", "dy.designated_commission"):
+            if not nick:
+                from .dossier import creator_of_account, Dossiers
+                path = self.s.agent_home / "dossiers.db"
+                cid = creator_of_account(path, action.get("creator_platform_id"))
+                if cid:
+                    with contextlib.closing(Dossiers(path)) as store:
+                        nick = store.get(cid)["name"]
+            details, sku_names, warnings = [], {}, []
+            if (entry or {}).get("title"):
+                details.append(safe("商品全名：" + entry["title"], ids))
+            for fact in facts:
+                label, value = str(fact.get("label", "")), str(fact.get("value", ""))
+                if label.startswith("SKU "):
+                    parts = label.split(" ", 2)
+                    if len(parts) == 3:
+                        sku_names[parts[1]] = safe(parts[2], ids)
+                if label == "提醒" or (label == "页面提示" and re.search("冲突|低于|不足|异常|违规", value)):
+                    warnings.append(safe(value, ids))
+                if label and value:
+                    details.append(safe(f"{label}：{value}", ids))
+            extra.update(details=details, sku_names=sku_names, warnings=warnings)
         if nick:                                    # the id's last 4 characters alone do not say whom this is for
             lines.append(f"  达人：{tail(action.get('creator_platform_id'))}（昵称：{nick}）")
         compact = compact_cards(self.s)             # (2026-12-16: compact cards say a product's full title once and
@@ -570,6 +592,9 @@ class PlatformKind(Kind):
             lines.append("做了会怎样：" + self._compact_declaration(effect))
         if caveat:
             lines.append("提醒：" + self._compact_declaration(caveat))
+        if action["action"] == "dy.designated_commission":
+            for values in (lines, extra["details"]):
+                values[:] = [re.sub(r"这?条?写命令还没在真实平台上?跑过", "执行后核验", x) for x in values]
         return Preview(True, [safe(line, ids).replace("！", "。")[:400] for line in lines[:400]], block.get("run") or {},
                        payload={"action": action, **extra})
 
@@ -625,7 +650,7 @@ def platform_detail(payload: dict) -> List[str]:
     action = payload.get("action")
     if not isinstance(action, dict) or not action.get("item_id"):
         return []
-    return ["商品 ID：" + safe(action["item_id"])]
+    return ["商品 ID：" + safe(action["item_id"]), *payload.get("details", [])]
 
 
 def _nickname(facts) -> str:

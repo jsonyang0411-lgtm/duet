@@ -11,7 +11,7 @@ only the operator's own session (or the terminal) may touch any chat: a creator'
 wrote in another one.  A chat unlinked in a run is remembered in ``ctx.unlinked`` (it cannot be marked ``ignore`` in the same run).
 
 Search and read answers are our own notes but carry names other people chose (a nickname, a group title): ``untrusted``.
-``Dossiers.merge`` is NOT a tool: only the operator decides that two dossiers are one person (a later operator command).
+The explicit merge command belongs to the operator inbox, never the model.
 """
 
 from __future__ import annotations
@@ -179,7 +179,7 @@ def register(registry: Registry, settings) -> None:
         "新接触一位达人、问她要号之前，先看档案里有没有。",
         {"type": "object", "properties": {"text": STR}, "required": ["text"]}, READ, tools.search))
     registry.add(Tool(
-        "dossier_read", "读一位达人的档案：名字和别名、平台号（状态、来源、谁说的、哪天）、连着的聊天和角色、没办完的承诺和待办、最近的记录、要注意的冲突。"
+        "dossier_read", "需合并时请店主私聊明确发「合并档案 #旧编号 到 #保留编号」，不要让他只回合并。读一位达人的档案：名字和别名、平台号（状态、来源、谁说的、哪天）、连着的聊天和角色、没办完的承诺和待办、最近的记录、要注意的冲突。"
         "creator 写 #编号 最稳，也可以写她的名字、别名、号、聊天 ref。UID 只显示最后 4 位（要用就把号交给平台工具，它们自己查 UID）。"
         "档案里已经有的号和资料，不要再问她。「有两个，用之前要问清」的先问店主。",
         {"type": "object", "properties": {"creator": STR}, "required": ["creator"]}, READ, tools.read))

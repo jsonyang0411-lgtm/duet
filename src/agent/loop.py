@@ -59,6 +59,8 @@ def fence_card(card: str) -> str:
     other people's words (a nickname the platform printed, a cell of the agency's sheet, a title) and goes inside
     ``<untrusted>``.  The card's layout (``Proposals._render``) is what lets this be told apart: an item starts in column
     0 with 「N. 」, its other lines are indented, and no value can start a line of its own."""
+    if CLEAN_HEADER.match(card):
+        return wrap_untrusted(card)
     out: List[str] = []
     block: List[str] = []
 

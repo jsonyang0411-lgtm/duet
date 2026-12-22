@@ -534,6 +534,8 @@ def chat_label(payload: dict) -> str:
 def step_words(it: dict, deferred_to: Optional[float] = None) -> str:
     """What was done about one item of a bundle, in a few words."""
     kind, payload = it.get("kind"), it.get("payload") or {}
+    if kind == "wechat.name_group":
+        return "已起群名" + framed(payload["name"])
     if kind == "send":
         where = "群" if payload.get("chat_kind") == "group" else "私聊"
         if deferred_to is not None:

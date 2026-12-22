@@ -299,6 +299,30 @@ def safe(value: Any, what: str, limit: int, street: bool = False) -> str:
     return text
 
 
+MERGE = re.compile(r"合并档案\s*#?([1-9]\d{0,8})\s*(?:到|至|→)\s*#?([1-9]\d{0,8})")
+
+
+def merge_command(settings, command):
+    """Only called on a fresh, standalone command in the owner inbox. Source first."""
+    drop, keep = map(int, command.groups())
+    store = Dossiers(settings.agent_home / "dossiers.db")
+    try:
+        store.db.execute("BEGIN IMMEDIATE")
+        if any(store.get(cid)["id"] != cid for cid in (keep, drop)):
+            return "编号已被合并，请重新查档案。"
+        links = {r[0] for r in store.db.execute("SELECT ref FROM links WHERE creator_id IN (?,?)", (keep, drop))}
+        accounts = {(r["kind"], r["vkey"]) for cid in (keep, drop) for r in store.accounts(cid)}
+        message = store.merge(keep, drop)
+        if (store.get(drop)["id"] != keep or not all(store.has_link(keep, ref) for ref in links)
+                or not accounts.issubset({(r["kind"], r["vkey"]) for r in store.accounts(keep)})):
+            return "合并读回不完整，请核对档案，勿重复合并。"
+        return store.hide(message)
+    except DossierError as exc:
+        return store.hide(str(exc))
+    finally:
+        store.close()
+
+
 class Dossiers:
     """The store.  Every public write is one transaction; a refusal raises ``DossierError`` and changes nothing."""
 

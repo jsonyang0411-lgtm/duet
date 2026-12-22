@@ -30,6 +30,7 @@ def check_modules(modules):
     required = {"src.web.agent_supervisor", "src.web.server", "src.web.desktop_selftest",
                 "src.web.agent_api", "src.web.agent_views", "src.web.agent_creators", "src.web.desktop_window_test", "tools.desktop_preview",
                 "src.relay.http", "src.relay.agent_events", "src.relay.peek", "src.chat_vision",
+                "src.relay.group_naming", "src.wechat.chat_chores",
                 "src.wechat.wcdb_backend", "src.wechat.cards", "src.wechat.chat_screenshot",
                 "src.wechat.ocr.win_ocr", "src.prm.card_waybill"} | shared
     unexpected = {m for m in modules if m.startswith("src.agent.")} - shared

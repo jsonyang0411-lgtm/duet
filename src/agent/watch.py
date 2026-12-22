@@ -87,7 +87,7 @@ from . import settings as settings_mod
 from . import trust as trust_mod
 from . import sheetseen, watch_instance
 from .delegation import OwnerApproval
-from . import daily, revision
+from . import daily, revision, group_naming
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
@@ -109,7 +109,7 @@ from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
 from . import requirements as req
 from . import friend_followup
-from .proposals import _FULL, compact_digits, parse_line
+from .proposals import _FULL, compact_digits, execution_order, parse_line
 from .reflector import Reflector
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
 from .sendkind import assets_of, attach_path, sheets_of, confirmed_rename
@@ -348,7 +348,7 @@ def _is_approval_line(line: dict) -> bool:
     has_quote = isinstance(quote, str) and bool(quote.strip())
     if line.get("kind") == "voice":                                  # (a voice message is never a command, whatever its words)
         return False
-    return (parse_line(text) is not None
+    return (parse_line(text) is not None or (isinstance(text, str) and bool(dossier_mod.MERGE.fullmatch(text.strip())))
             or (_quoted_card(quote) and isinstance(text, str) and bool(_QUOTED_ACTION.match(text.translate(_FULL).strip())))
             or _parse_link_cmd(text) is not None
             or _parse_ignore_cmd(text) is not None
@@ -946,8 +946,12 @@ class Watcher(ConsoleDoor, Marking):
             self._kick_operator()
         self._ops_drain()                                            # (P14: the console's buttons, when there is no operator worker)
         self._health_owed()                                          # (2026-12-16: what the quiet hours held back, told
+        if getattr(self, "_opening_checks", False):
+            from . import opening
+            opening.tick(self)
         self._health_probe()                                         #  before a probe of the same step may alert again)
         self._linked_friends()
+        group_naming.tick(self)
         self._run_due()                                              # (P10: the chats first: a parcel never goes before her)
         with self._state_lock:
             self._bg_dirty = False
@@ -1269,6 +1273,9 @@ class Watcher(ConsoleDoor, Marking):
                             req.observe(self.proposals._db, ref)
                     return
                 elif lines and all(req.greeting(line) for line in lines):
+                    if (kind == "group" and self.settings.auto_name_group and
+                            any(x.get("kind") == "system" and re.search("邀请你加入|你加入了群聊", x.get("text", "")) for x in lines)):
+                        self._schedule(ref, kind, at, count, changed=False)
                     return
             self._schedule(ref, kind, at, count)
         elif who == "me" and not self.state["recovery"]:          # (whatever the chat's scope: a hand reply voids what was proposed for it)
@@ -1599,6 +1606,9 @@ class Watcher(ConsoleDoor, Marking):
             self.log(f"看聊天 {ref[:4]}… 快速处理转完整处理（{why}）：作废 {voided} 项，重新完整看一遍")
             self._mark_meter(route=router_mod.ESCALATED)
             session, error = self._turn(text, ref, "look", add=True)
+        if (error is None and not spoke and kind == "group" and group_naming.nameless(name)
+                and not p.get("again") and not any(scope == IGNORE for _, scope, _ in self._run().marks_q)):
+            group_naming.propose(self, session, ref)
         if isinstance(error, RelayError) and error.status != 0 and not self._card_of(session) and not self.notices:
             return self._unreadable(ref, p, error)
         label = framed(name)
@@ -1784,6 +1794,9 @@ class Watcher(ConsoleDoor, Marking):
                 observe = observed.update if by == "look" else None
                 session.ctx.input_versions[focus] = req.capture(self.proposals, focus, observe_page=observe)
                 if by == "look":
+                    chat = observed.get("chat") or {}
+                    if chat.get("ref") == focus and not group_naming.nameless(chat.get("name")):
+                        session.ctx.focus_name = chat["name"]
                     text += friend_followup.prepare(self.proposals, session.ctx, observed, context.look, self.settings)
             if account:
                 site = "site:" + req.fingerprint(account)
@@ -1829,7 +1842,7 @@ class Watcher(ConsoleDoor, Marking):
                 context.meter.took(session.stats, add=add)
         return session, None
 
-    def _try_auto_send(self, session: Session, first_look: bool, by: str = "look", label: str = "") -> bool:
+    def _try_auto_send(self, session: Session, first_look: bool, by: str = "look", label: str = "", resume=False) -> bool:
         """Carry this look's bundle out by code when the automation allows it (``autonomy.evaluate_bundle``: ``semi`` is the one
         routine reply of before; ``full`` also the standard orders and platform actions, in the card's order).  True when
         nothing of the card is left for the operator.  A step that is not ``done`` stops the rest (the reply that would have
@@ -1838,6 +1851,10 @@ class Watcher(ConsoleDoor, Marking):
         if self.proposals is None:
             return False
         bundle, items = self.proposals._bundle_of(session.id, session.ctx.turn)
+        if resume:
+            items = [i for i in items if i["state"] == "proposed"]
+            if len(items) != 1 or items[0]["kind"] != "send":
+                return False
         if not items or self.proposals._paused():
             return False
         for item in items:
@@ -1863,11 +1880,15 @@ class Watcher(ConsoleDoor, Marking):
             if (self.stopping or context.delegation != watch_instance.grant() or getattr(session, "capped", False)
                     or any(i["state"] != "proposed" or i["kind"] not in self.proposals.kinds for i in items)):
                 return False
-            if by == "look" and any(i["kind"] == "send" and i["payload"].get("ref") != context.look.get("ref")
+            if by == "look" and any(i["kind"] in ("send", group_naming.NAME) and i["payload"].get("ref") != context.look.get("ref")
                                     for i in items):
                 return False
             verdict = autonomy_mod.Verdict("delegated", True, "delegated")
             eff = dict(eff, mode="full", receipt_mode="realtime" if by == "operator" else "compact")
+        items = execution_order(items)
+        if any(i["kind"] == group_naming.NAME for i in items):
+            if self._daily_quiet(by):
+                return False
         if self.sched is None and scheduler_mod.in_quiet_hours(
                 now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send") and any(i["kind"] == "send" for i in items):
             return False
@@ -1886,7 +1907,8 @@ class Watcher(ConsoleDoor, Marking):
         what = "发送" if verdict.level == autonomy_mod.L0 else "办理"
         steps: List[str] = []
         if not quiet:
-            handled = self._automatic(session.id, f"执行 {bundle}", items)
+            cmd = f"执行 {bundle}" + (f" 的 {items[0]['n']}" if resume else "")
+            handled = self._automatic(session.id, cmd, items)
             if handled is None:
                 return False
             if not (handled.states and all(s == "done" for s in handled.states)):
@@ -1909,6 +1931,8 @@ class Watcher(ConsoleDoor, Marking):
             self.log(f"静默时段：#{bundle} 要发的话排到 {scheduler_mod.fmt_when(release)} 以后")
         legacy = eff["mode"] == "semi" and not quiet and all(it.get("kind") == "send" for it in items)
         receipt = auto_receipt(items) if legacy else autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps)
+        if not quiet and len(items) > 1 and any(i["kind"] == "platform" for i in items):
+            receipt = handled.text
         self._mark_meter(outcome=metrics_mod.AUTO_DONE)
         with self._state_lock:
             autonomy_mod.count(self.state, now, done=1)
@@ -3554,6 +3578,11 @@ class Watcher(ConsoleDoor, Marking):
                     if ((stamp and stamp[1] != req.stamp(current)) or (count and int(count[1]) != len(current))
                             or (not stamp and changed and (match or _parse_short_approval(line_text)))):
                         return self.tell(f"#{quoted} 预览或范围已变，未操作。请回「看 {quoted}」重新确认。")
+                merge = dossier_mod.MERGE.fullmatch(text.strip())
+                if merge:
+                    if note or kind != "text" or req.attached(line) or not self.proposals or self.proposals._paused():
+                        return self.tell("请单独发合并指令，核对收件状态后再办。")
+                    return self.tell(dossier_mod.merge_command(self.settings, merge))
                 deal_cmd = pipeline.command(text)
                 if deal_cmd:
                     if not self.pipeline or note or kind != "text":
@@ -3678,7 +3707,12 @@ class Watcher(ConsoleDoor, Marking):
                     session.ctx.sample_selection = context.sample_selection
                     session.ctx.revises_send = context.revises_send
                     session.ctx.delegated = bool(context.delegation)
-                    out = session.turn(said, images)
+                    explicit = (parse_line(line.get("text")) is not None or bool(_quoted_card(line.get("quote"))))
+                    token = req.explicit_card.set(explicit)
+                    try:
+                        out = session.turn(said, images)
+                    finally:
+                        req.explicit_card.reset(token)
                 finally:
                     session.ctx.revises_send = ()
                     session.ctx.sheet_revision = None
@@ -4042,6 +4076,7 @@ class Watcher(ConsoleDoor, Marking):
             self.log("桌面状态暂不可用，继续监听")
 
     def serve(self) -> None:
+        self._opening_checks = True
         if getattr(self.settings, "agent_home", None):
             self._start_live()
         try:

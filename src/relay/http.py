@@ -452,6 +452,13 @@ class _RelayHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         url = urlsplit(self.path)
+        if url.path in ("/relay/name-group", "/relay/group-info"):
+            reader = getattr(self.relay, "peek", None)
+            if reader is None or getattr(self.relay, "agent_send", None) is None or self.client_address[0] not in ("127.0.0.1", "::1"):
+                self._post_not_found()
+                return
+            self._json(*reader.group_request(self._body(), write=url.path == "/relay/name-group"))
+            return
         if url.path == "/relay/chat-screenshot":
             reader = getattr(self.relay, "peek", None)
             if reader is None or self.client_address[0] not in ("127.0.0.1", "::1"):

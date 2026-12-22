@@ -344,6 +344,10 @@ def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
         if args.get("item_id") not in (None, ""):
             raise ToolError("items_from = named 时不写 item_id：商品按 styles 里的编码或小红书 24 位商品 ID 找。")
     raw = {k: v for k, v in args.items() if v not in (None, "", [])}
+    if name == "dy.channel_goods":
+        prefixes = re.findall(r"(?:标题)?前缀[\s:：用为是改成写]*[「“]?(【[^】\n]+】)", ctx.shared_request or "")
+        if prefixes and raw.get("title_prefix") != prefixes[-1]:
+            raise ToolError("请原样采用指定标题前缀，禁止改写。")
     _known(ctx, raw.get("creator_platform_id"))
     return _file_proposal_platform(settings, ctx, raw)
 
@@ -521,7 +525,7 @@ PLATFORM_SCHEMA = {
         "channel_price": {"type": "number", "description": "仅限本轮店主明示的抖音渠道价，否则省略"},
         "commission_rate": {"type": "number", "minimum": 1, "maximum": 30, "description": "佣金率 %：标准 25；25 以上（最高 30）店主明说了才写；抖音是整数"},
         "extra_item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "wx.* 同时开的其他商品"},
-        "title_prefix": _str("dy.channel_goods 的标题前缀，像「【某某专属】」"),
+        "title_prefix": _str("达人指定标题前缀必须原样采用，未指定才用【某某专属】。新消息补充前缀或款色，重读后更新未批卡。"),
         "channel_id": _str("dy.campaign_apply：要报大促的渠道品 ID（数字，建渠道品的结果里有）"),
         "sku_ids": {"type": "array", "items": {"type": "string"}, "description": "dy.channel_goods 只做这几个颜色（SKU）；不写就是全部"},
         "items_from": _str("xhs.direct_plan：samples 按未退寄样挑款和补券；named 仅按明确点名的 1–6 款合并", enum=["samples", "named"]),

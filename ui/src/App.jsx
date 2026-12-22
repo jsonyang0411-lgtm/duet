@@ -18,7 +18,7 @@ function Sidebar({page, go, count, openLogs, preview, daily, delegated, toggle, 
       <Icon weight={page===i?'fill':'regular'}/>{title}{i===1 && count>0 && <em>{count}</em>}
     </button>)}</nav>
     <button className="dailyMode" role="switch" aria-label="日常自动" aria-checked={daily} disabled={busy || delegated}
-      title={delegated?'请先收回全权托管':'发货通知、官方货盘、简单回复和私聊标准佣金问答'} onClick={toggleDaily}>
+      title={delegated?'请先收回全权托管':'发货通知、官方货盘、新群起名和标准合作问答'} onClick={toggleDaily}>
       <span className="powerTop"><SunHorizon weight="fill"/><strong>日常自动</strong><i/></span>
       <span className="dailyNote">{delegated?'全权托管中':daily?'已开启 · 点击关闭':'发货 · 货盘 · 佣金问答'}</span>
     </button>
@@ -116,7 +116,8 @@ function Desktop() {
     {dialog==='daily' ? <Modal title="开启日常自动？" close={()=>show('')}>
       <p>已有待批卡和开启前已排队的发货通知不会自动发出。</p>
       <p>新查到的发货，核实后自动发送。同一轮、同一平台账号、同一聊天的多笔发货合成一条。</p>
-      <p>还可发送官方货盘和简单回复。达人私聊询问标准佣金时回复 25%。</p>
+      <p>可发官方货盘和常规回复，起名功能开启时可为归属明确的无名群起名并续发。</p>
+      <p>达人在私聊或单达人合作群主动询问时，可报标准 25% 佣金、直播日常价 9 折、当期活动及截止日和赠品。</p>
       <p>特批、建单和平台操作仍需确认。仅本次运行有效。</p>
       <p className="ok">离线演示只模拟开关，不会发送消息。</p>
       <footer><button className="btn" onClick={()=>show('')}>取消</button>

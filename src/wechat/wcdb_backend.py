@@ -3194,6 +3194,15 @@ class WcdbBackend(AbstractWeChatBackend):
         return said + (f" (only the first {WRITTEN_SCAN} files looked at)" if looked > WRITTEN_SCAN else "")
 
 
+    def live_group_name(self, chat: str):
+        """None means unreadable. Never treat a cached name or a read failure as an empty name."""
+        names = self._display_names([chat])
+        if names is None:
+            return None
+        if names.get(chat):
+            return self._group_name_now(chat) or None
+        return ""
+
     def name_group(self, chat: str, name: str, *, dry_run: bool = False) -> dict:
         """PRM_GROUP_AUTO_NAME: a group nobody named (WeChat's database gives it no name, read now) named ``name`` in
         the WeChat window (``ChatChores.name_group``: opened from the session list by the name WeChat makes of its

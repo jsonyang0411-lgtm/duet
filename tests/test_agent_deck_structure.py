@@ -39,7 +39,7 @@ def test_the_tools_are_registered_before_write_tools_with_the_right_kinds_and_sc
 def test_deck_is_one_of_the_stores_kinds_and_no_other_name_changed(env):
     kinds = env.proposals.kinds
     assert isinstance(kinds["deck"], P.DeckKind) and kinds["deck"].name == "deck" and kinds["deck"].recheck_always
-    assert set(kinds) == {"platform", "order", "doc", "send", "deck", "stock"}
+    assert set(kinds) == {"platform", "order", "doc", "send", "deck", "stock", "wechat.name_group"}
     assert kinds["deck"].names_others is False and kinds["deck"].title({"page": 3}) == "填在线手卡 · 第 3 页"
 
 

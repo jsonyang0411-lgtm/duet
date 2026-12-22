@@ -1,9 +1,14 @@
 """P19. Bind a proposal to observed inputs. No chat text goes into the version ledger."""
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
+import time
+
+# The watcher marks bare short replies as implicit before normalizing them into an operator command.
+explicit_card = contextvars.ContextVar("explicit_card", default=True)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS inbox(source TEXT, event_id INTEGER, event TEXT NOT NULL,
@@ -11,6 +16,7 @@ CREATE TABLE IF NOT EXISTS inbox(source TEXT, event_id INTEGER, event TEXT NOT N
 CREATE TABLE IF NOT EXISTS input_versions(source TEXT PRIMARY KEY, version INTEGER NOT NULL, marker TEXT);
 CREATE TABLE IF NOT EXISTS item_inputs(item INTEGER PRIMARY KEY, evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS claim_inputs(item INTEGER PRIMARY KEY, digest TEXT, versions TEXT, dependencies TEXT);
+CREATE TABLE IF NOT EXISTS owner_scope(version INTEGER PRIMARY KEY, affected TEXT, summary TEXT);
 CREATE TABLE IF NOT EXISTS wording_only(version INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS approval_log(bundle INTEGER, scope TEXT, actor TEXT, approved_at REAL, verb TEXT);
 """
@@ -71,12 +77,62 @@ def reword_only(words):
     return bool(re.fullmatch(rf"(?:{_PHOTOS_OK}[,，。 ]*)?{_REWORD}[。！!]*", words.strip()))
 
 
+def topic(line):
+    """Never echo free-form text, filenames, phone numbers, addresses or link parameters."""
+    stamp = line.get("at")
+    when = time.strftime("%H:%M ", time.localtime(stamp)) if type(stamp) in (int, float) and 0 < stamp < 4102444800 else ""
+    kind = line.get("kind")
+    words = str(line.get("text") or "")
+    if kind == "file" or line.get("file") or line.get("files"):
+        return when + "收到新文件"
+    if kind == "image" or line.get("has_image"):
+        return when + "收到新图片"
+    for pattern, description in ((r"暂停|先别|不要|取消|等一?下", "收到暂停或取消要求"),
+                                 ("标题|前缀", "收到标题前缀要求"), ("款|颜色|色|尺码", "收到款色或尺码消息"),
+                                 ("收件|电话|地址", "收到收件信息"), ("佣金|价格|折扣", "收到佣金或价格消息"),
+                                 ("话术|回复", "收到回复修改要求"), ("撤回", "有消息撤回")):
+        if re.search(pattern, words):
+            return when + description
+    return when + "收到新消息"
+
+
+def subject_keys(payload, lines):
+    action = payload.get("action")
+    action = action if isinstance(action, dict) else {}
+    names = [payload.get("name"), payload.get("creator_name"), payload.get("creator"), payload.get("nickname"), payload.get("source_chat"),
+             action.get("creator_platform_id"), action.get("nickname"), payload.get("ref")]
+    for value in lines:
+        m = re.search(r"(?:昵称|达人昵称|达人姓名)[：:]\s*([^）(（；]+)", value)
+        if m:
+            names.append(m[1])
+    for name in names:
+        if name and isinstance(name, str):
+            yield re.split(r"^ace7cn\s*[x×&]\s*", name.strip(), flags=re.I)[-1].casefold()
+    prefix = action.get("title_prefix")
+    if isinstance(prefix, str):
+        yield prefix.strip("【】").removesuffix("专属").casefold()
+
+
 def observe_owner(db, line):
-    # Preserve the owner fence for everything else, including unparsed edits and mixed batches.
+    # Retain only affected item ids and a classified summary. Automatic claims still check the entire generation.
     parts = line.get("batch") or [line]
     with db:
         db.execute("BEGIN IMMEDIATE")
         observe(db, "owner")
+        affected = set()
+        rows = db.execute("SELECT id,bundle,payload,lines FROM items WHERE state IN ('proposed','approved','executing')").fetchall()
+        for part in parts:
+            words = (str(part.get("text") or "") + " " + str(part.get("quote") or "")).casefold()
+            numbered = {int(x) for x in re.findall(r"(?:#|卡号?\s*)(\d{1,8})(?!\d)", words)}
+            matched = set()
+            for iid, bundle, raw, lines in rows:
+                if bundle in numbered or any(k and k in words for k in subject_keys(json.loads(raw), json.loads(lines))):
+                    matched.add(iid)
+            # Unscoped physical fulfilment changes remain binding if no creator can be identified.
+            if not numbered and not matched and (attached(part) or re.search(r"改地址|换成|先别|暂停|取消|不要寄", words)):
+                matched.update(i[0] for i in rows if json.loads(i[2]).get("action") == "jst.sample_order")
+            affected.update(matched)
+        db.execute("INSERT INTO owner_scope VALUES(?,?,?)", (version(db, "owner"), json.dumps(sorted(affected)), topic(parts[-1])))
         if all(p.get("kind") == "text" and not p.get("has_image") and not p.get("files")
                and _WORDING.fullmatch(str(p.get("text", "")).strip()) for p in parts):
             db.execute("INSERT INTO wording_only VALUES(?)", (version(db, "owner"),))
@@ -140,6 +196,39 @@ def chat(relay, ref, *, observe_page=None):
         return None
 
 
+def prefix_check(book, evidence, action):
+    """Only explicit instructions in the bound chat count. Never infer a prefix from a nickname."""
+    requested = set()
+    for ref in evidence:
+        if ref == "owner" or ref.startswith("site:"):
+            continue
+        page = book._relay.chat(ref, 30)
+        for line in reversed(page["lines"]):
+            if line.get("who") == "me" or line.get("kind") != "text":
+                continue
+            match = re.search(r"(?:标题)?前缀[\s:：用为是改成写]*[「“]?(【[^】\n]+】)", str(line.get("text") or ""))
+            if match:
+                requested.add(match[1])
+                break
+    return not requested or requested == {action.get("title_prefix")}
+
+
+def replace_platform(book, bundle, action, evidence):
+    """Invalidate earlier pending items only on the same creator and a changed shared chat."""
+    for row in book._q("SELECT i.id,i.payload,x.evidence FROM items i JOIN item_inputs x ON x.item=i.id "
+                       "WHERE i.bundle<>? AND i.kind='platform' AND i.state='proposed'", bundle):
+        old = json.loads(row[1]).get("action") or {}
+        if old.get("action") not in ("dy.channel_goods", "dy.designated_commission") or old.get("creator_platform_id") != action.get("creator_platform_id"):
+            continue
+        for source, (_, before) in json.loads(row[2]).items():
+            if source not in evidence or not before or source.startswith("site:") or source == "owner":
+                continue
+            latest = evidence[source][1]
+            if latest and latest[0] != before[0] and evidence[source][0] >= version(book._db, source):
+                book._set(row[0], "state='proposed'", state="stale", result=f"{CHANGED}，同一聊天新要求已转到 #{bundle}")
+                break
+
+
 def capture(book, ref, *, observe_page=None):
     with book._mutex:
         rev = version(book._db, ref)
@@ -165,8 +254,14 @@ def check(book, item, *, after_execution=False):
                     if only_wording(book._db, old, now):
                         continue
             if now != old:
-                label = "店主指令" if source == "owner" else "选款"
-                return f"{CHANGED}（{label}版本 {old} → {now}）"
+                if source != "owner":
+                    return f"{CHANGED}（选款站有新提交或选款内容更新）"
+                changes = book._q("SELECT affected,summary FROM owner_scope WHERE version>? AND version<=? ORDER BY version DESC", old, now)
+                relevant = [r[1] for r in changes if item["id"] in json.loads(r[0])]
+                if item.get("explicit") and explicit_card.get() and len(changes) == now - old and not relevant:
+                    continue
+                message = (relevant or [r[1] for r in changes] or ["收到新指令"])[0]
+                return f"{CHANGED}（店主私聊{message}）"
             continue
         relay = book._relay
         if relay is None and hasattr(book.kinds.get("send"), "relay"):
@@ -179,11 +274,18 @@ def check(book, item, *, after_execution=False):
             if friend_followup.sent(page.get("lines") or []):
                 return f"{CHANGED}（货盘已发过）"
         else:
-            latest = chat(relay, source) if relay else None
+            page = {}
+            latest = chat(relay, source, observe_page=page.update) if relay else None
         if before is None or latest is None:
             return UNREAD
         if latest[0] != before[0] or now != old and latest[1] - before[1] < now - old:
-            return f"{CHANGED}（原预览 {item['digest'][:8]}，消息 {before[0][:8]} → {latest[0][:8]}，版本 {old} → {now}）"
+            from .words import shown_name
+            from .phones import mask_phones
+            target = page.get("chat") or {}
+            name = shown_name(mask_phones(target.get("name") or "目标聊天"))
+            label = "群" if target.get("kind") == "group" else "聊天"
+            last = next((x for x in reversed(page["lines"]) if x.get("who") != "me" and not greeting(x)), {})
+            return f"{CHANGED}（{label}「{name}」{topic(last)}）"
     return ""
 
 

@@ -174,8 +174,10 @@ def test_five_platform_actions_fit_one_compact_card_without_losing_changing_para
         assert not out.error, out.text
     card = env.proposals.card("s1", env.turn)
     assert len(card) < 1400
-    assert card.count("佣金率（%）：20%") == 5 and card.count("将写入：固定佣金 20%") == 5
-    assert card.count("商品：") == 5 and "商品 ID" not in card and "达人平台账号" not in card
+    assert card.count("20%佣金") == 1 and all(f"[{n}]" in card for n in range(1, 6))
+    assert "商品 ID" not in card and "达人平台账号" not in card
+    full = env.proposals.operator_line("s1", "看 1").text
+    assert full.count("佣金率（%）：20%") == 5 and full.count("将写入：固定佣金 20%") == 5
     assert "create ONE designated-creator strategy" not in card and "！" not in card
 
 
@@ -562,3 +564,39 @@ def test_an_approval_key_the_ledger_already_has_is_reported_and_never_run_again(
     out = env.proposals.operator_line("s1", "执行 1")
     assert env.state() == "unknown" and "ALREADY_RUN" in out.text and "写入成功，读回核验通过" in out.text
     assert calls == [1] and "不能再执行" in env.proposals.operator_line("s1", "执行 1 的 1").text and calls == [1]
+
+
+def test_grouped_channel_uses_dossier_and_real_preview_shape(env, node):
+    from src.agent.dossier import Dossiers
+    from platform_fakes import (DY_SKU2, DY_SKU2B, dy_agreed_preview, dy_bound_list, dy_read_preview,
+                                dy_create_done, dy_bind_preview, dy_bind_done)
+
+    env.settings.card_style = "clean"
+    store = Dossiers(env.settings.agent_home / "dossiers.db")
+    cid = store.create("小美")
+    store.add_fact(cid, "dy_uid", DY_UID, source="店主说的", who="店主")
+    store.close()
+    action = {"action": "dy.channel_goods", "item_id": DY_ITEM2, "creator_platform_id": DY_UID,
+              "title_prefix": "【小美专属】"}
+    agreed = dy_agreed_preview([(DY_SKU2, "均码黑色", "315.00", "283.00", 100, 500),
+                                (DY_SKU2B, "均码咖啡", "290.00", "261.00", 30, 30)], item=DY_ITEM2)
+    read = dy_read_preview([(DY_SKU2, "均码黑色", "315.00", 500), (DY_SKU2B, "均码咖啡", "290.00", 30)], item=DY_ITEM2)
+    node.rules([rule(["channel-goods-list"], dy_bound_list(item=DY_ITEM2)),
+                rule(["channel-goods-create"], read, execute=False, agreement=False),
+                rule(["channel-goods-create"], agreed, execute=False, agreement=True),
+                rule(["channel-goods-create"], dy_create_done(item=DY_ITEM2), execute=True, agreement=True),
+                rule(["channel-goods-bind"], dy_bind_preview(), execute=False),
+                rule(["channel-goods-bind"], dy_bind_done(), execute=True), PREVIEW, DONE])
+    ctx = env.ctx()
+    for a in (action, designated(DY_ITEM2)):
+        result = env.call("propose_platform_action", a, ctx)
+        assert not result.error, result.text
+    card = env.proposals.card("s1", env.turn)
+    assert card.startswith("📌 #1 · 小美")
+    assert all(s in card for s in ["黑色", "咖啡", "283.00", "261.00", "库存30", "[2,1]"])
+    assert "同步主商品" not in card and "长期有效" not in card
+    receipt = env.proposals.operator_line("s1", "执行 1").text
+    assert env.state(1) == env.state(2) == "done"
+    assert [argv[2] for argv in executes(node)] == [
+        "promotion-strategy-create-designated", "channel-goods-create", "channel-goods-bind"]
+    assert "专属链接：https://" in receipt.splitlines()[-1]

@@ -1733,6 +1733,8 @@ def test_the_bot_gives_the_backend_window_chores_only_with_a_switch_on():
     bot._friend_mgr = manager
     bot._wire_window_chores(config, backend, prm=None)                   # (no PRM)
     assert backend.chores == "untouched"
+    bot._wire_window_chores(BotConfig(agent_send="on"), backend, prm=None)
+    assert isinstance(backend.chores, ChatChores) and backend.chores._ocr is manager._ocr
 
 
 # ── SEND_QUIET: the clipboard kept around a chore as around a send (review 2026-12-03) ─────────────────────────────

@@ -14,13 +14,13 @@ CLOSE = "关闭日常自动"
 STATUS = "日常自动状态"
 COMMANDS = (OPEN, CLOSE, STATUS)
 SUMMARY = ("旧待批卡和开启前已排队的发货不会自动发。新查到的发货核实后，同轮同平台账号同聊天合成一条。"
-           "助手核实后可自行回复私聊和群聊、发官方素材和自检通过的成品。拿不准会私信问你，建单和平台操作仍需确认。"
+           "助手核实后可自行回复私聊和群聊、发官方素材和自检通过的成品。起名开启时可为归属明确的无名群起名并续发。单达人合作群主动询问时可报标准 25% 佣金和直播机制。拿不准会私信问你，建单和平台操作仍需确认。"
            "重启回人工，回「关闭日常自动」停止。")
 
 INSTRUCTION = """
 【日常自动】你先读上下文、查证事实，再像运营一样自然回复，不必套固定句式。
-有把握的承接、记录、跟进、追问颜色尺码或账号、私聊补收件信息、发官方货盘、回答材质退样或私聊标准佣金（25%），
-用一次 propose_wechat_send 提议给当前聊天，空行分成最多两条，标 auto_ok=true。货盘先用 asset_list 核实。群里不报佣金或手机号。
+有把握的承接、记录、跟进、追问颜色尺码或账号、私聊补收件信息、发官方货盘、回答材质退样或标准佣金（25%），
+用一次 propose_wechat_send 提议给当前聊天，空行分成最多两条，标 auto_ok=true。货盘先用 asset_list 核实。群里不发手机号。单达人合作群对方主动问时，可直接报标准 25% 佣金、直播日常价 9 折、核实的当期活动及截止日、赠品小配件。跨月不承诺续期。超过 25%、坑位、保底、8.5 折等特批仍问店主。
 特批、改价、保价、额外福利或抽奖、虚拟库存为零或不明、口径冲突、纠纷、款色或对象拿不准，查完仍需拍板就留 auto_ok=false，
 用 notify_operator(level="need_decision") 私信店主。不可编运单号或把提议说成已办。
 同轮建单或平台写入等确认，独立的接话和追问可以先发。依赖办理结果的回复须留 auto_ok=false，未核实不报成功。"""
@@ -132,7 +132,7 @@ class DailyApproval:
         self.evidence = context.parcel
         self.chat_kind = (context.look or {}).get("kind") if by == "look" else None
         self.identities = {(i["id"], i["bundle"], i["digest"]) for i in items
-                           if i["state"] == "proposed" and i["kind"] == "send"}
+                           if i["state"] == "proposed" and i["kind"] in ("send", "wechat.name_group")}
 
     def eligible(self, item):
         from . import autonomy as a
@@ -150,6 +150,13 @@ class DailyApproval:
                 or (self.by == "ships" and not pol["allow_ships_auto"])
                 or (self.by == "look" and item["payload"].get("chat_kind") != self.chat_kind)):
             return ""
+        if item["kind"] == "wechat.name_group":
+            p = item["payload"]
+            if (self.by == "look" and self.chat_kind == "group" and p["ref"] == self.ref
+                    and w.settings.auto_name_group and not w._daily_quiet(self.by)
+                    and not held(w.settings, dict(item, lines=[p["name"]], payload=dict(p, messages=[p["name"]])), eff, pol)):
+                return "wechat.name_group"
+            return ""
         action = unit(w.settings, item, self.by, self.ref, self.evidence,
                       allow_handcards=eff["allow_outbox_clean_handcards"])
         return action if action and not held(w.settings, item, eff, pol) else ""
@@ -162,6 +169,8 @@ class DailyApproval:
         w.trust._sync(db)
         if not w._daily_clean(db):
             return False
+        if action == "wechat.name_group":
+            return schedule is None
         db.execute("INSERT INTO trust_attempts(item,unit,schedule) VALUES(?,?,?)", (item["id"], action, schedule))
         return True
 

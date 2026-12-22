@@ -235,6 +235,18 @@ def backup(s):
     return dict(status="unknown", label="暂无备份记录", last_at=0)
 
 
+def opening(s):
+    path = s.agent_home / "opening.json"
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+        statuses = {key: value for key, value in row["statuses"].items()
+                    if key in ("dy", "jst", "xhs", "site") and value in ("ok", "login_expired", "offline", "unconfigured")}
+        return dict(statuses=statuses, checked_at=int(row["checked_at"]), synced_at=int(row["synced_at"]),
+                    stale=row.get("stale") is not False)
+    except (OSError, KeyError, AttributeError, ValueError, TypeError, OverflowError):
+        return {}
+
+
 def live(s):
     data, manager = heartbeat(s), s.status()
     remember(s, data)
@@ -257,7 +269,7 @@ def live(s):
                                           (datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp(),)).fetchone()[0]
     except sqlite3.Error:
         pass
-    return dict(manager=manager, fresh=fresh, heartbeat_at=stamp, today=totals, health=health,
+    return dict(manager=manager, opening=opening(s), fresh=fresh, heartbeat_at=stamp, today=totals, health=health,
                 mode=project(data.get("mode"), "autonomy quiet_active card_style"),
                 gateway=project(data.get("gateway"), "ok last_poll_at"), stage=data.get("stage") if fresh else "",
                 alerts=[safe(x) for x in data.get("alerts", [])] if fresh else [],

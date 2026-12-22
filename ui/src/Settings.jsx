@@ -92,7 +92,7 @@ export function Settings({data,openLogs,delegated,daily}){
   if(!base)return <Empty>{error || '正在读取设置…'}</Empty>
   return <div className="stack settings">
     <section className="card pad"><div className="flex"><h2>助手偏好</h2><small>当前托管模式　{mode || '暂无记录'}</small></div>
-      <Option name="日常自动" hint="本次运行内自动发运单、官方货盘和简单回复。私聊问标准佣金时答 25%。">
+      <Option name="日常自动" hint="可发运单、货盘和常规回复，按配置为已确认归属的新群起名。私聊或单达人合作群主动问时可报标准 25% 佣金和直播机制。">
         <small style={{whiteSpace:"nowrap"}}>店主微信私聊发送「{daily?'关闭':'开启'}日常自动」</small></Option>
       <Option name="微信卡片样式"><Seg value={cfg.card_style} onChange={x=>update('card_style',x)}
         options={[{value:'clean',label:'极简'},{value:'compact',label:'紧凑'},{value:'verbose',label:'完整'}]}/></Option>

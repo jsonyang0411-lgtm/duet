@@ -44,7 +44,7 @@ REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "c
            "not_allowed": "机器人的「读聊天」设置不让发到这个聊天", "ttl_sec": "过了时限没来得及发，已经作废",
            "upload_missing": "附件在机器人那边不见了", "files_unsupported": "这个机器人发不了文件",
            "note_failed": "机器人那边记账没成功，没发", "send_error": "微信那边出错了，可能已经发出去了",
-           "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群在微信里还没有群名（按它的 ref 找过了，微信只能按名字打开聊天）：请在微信里给它起个群名，再回一次「执行」",
+           "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群在微信里还没有群名（按它的 ref 找过了，微信只能按名字打开聊天）：请在微信里起个群名，30 分钟内会重新核对待发消息",
            "WRONG_CHAT": "微信打开的不是这个聊天", "NOT_A_GROUP": "这个名字的聊天不是群", "UNKNOWN_NAME": "找不到这个名字的聊天",
            "bookkeeping_failed": "机器人那边记账出了错，可能已经发出去了", "restart": "机器人重启了，不知道发出去没有"}
 UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "只发出去了一部分（话和文件各一半）",
@@ -433,6 +433,9 @@ class SendKind(Kind):
         why, said_why = _why(error)
         definite = status in ("failed", "expired")
         if went == 0 and definite:
+            if (p.get("chat_kind") == "group" and nameless(p.get("name"))
+                    and _reason(error) == REASONS["GROUP_NO_NAME"] and not p.get("resumed_from")):
+                record["wait_name"] = True
             return Outcome("failed", [f"没有发出去，什么都没发：{why}。"], "没发出去，什么都没发", record, "没发出去")
         state = f"没有发出去（{why}）" if definite else f"不确定（{UNSURE.get(status, '状态不明')}）"
         said = (f"发出去了 {went} 条，" if went else "") + f"第 {went + 1} 条" + state
